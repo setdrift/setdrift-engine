@@ -55,7 +55,7 @@ func TestAKSPlaybook(t *testing.T) {
 		"role definition abc: AuthorizationFailed",
 		`az identity federated-credential create --name prod-orders-"$DST_CLUSTER" --identity-name orders --resource-group acme-identities`,
 		`--issuer "$DST_ISSUER" --subject system:serviceaccount:shop:orders --audiences api://AzureADTokenExchange`,
-		"- Storage Blob Data Reader on `/subscriptions/x/resourceGroups/acme-data`",
+		"- `Storage Blob Data Reader` on `/subscriptions/x/resourceGroups/acme-data`",
 	} {
 		// checking if the line is missing from the AKS playbook
 		if !strings.Contains(aks, want) {

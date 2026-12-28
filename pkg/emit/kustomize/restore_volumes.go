@@ -180,7 +180,7 @@ func (d *restoreData) ebsSteps(p *playbook, ebs []*snapshotv1alpha1.Volume) {
 		"per volume:\n\n")
 	// invoking ebsCopyCommands for the copy commands, its defined below
 	q.code(ebsCopyCommands(ebs)...)
-	// invoking oddHandles for the volumes whose handle the perl line couldnt show, its defined in restore_disks.go
+	// invoking oddHandles once for the volumes whose handle the perl lines couldnt show, it covers the copies in another region below too, its defined in restore_disks.go
 	oddHandles(q, ebs)
 	q.printf("**In another region**, copy each snapshot there and create the volume from\n" +
 		"the copy instead. KMS keys stay in their region, so an encrypted copy needs a\n" +
@@ -188,8 +188,6 @@ func (d *restoreData) ebsSteps(p *playbook, ebs []*snapshotv1alpha1.Volume) {
 		"(`topology.kubernetes.io/zone`) to the new volume's.\n\n")
 	// invoking d.ebsRegionCopyCommands for the cross-region commands, its defined below
 	q.code(d.ebsRegionCopyCommands(ebs)...)
-	// invoking oddHandles again, for the copies in another region
-	oddHandles(q, ebs)
 	var autoMode []string
 	// collecting the volumes of EKS Auto Mode's driver
 	for _, v := range ebs {

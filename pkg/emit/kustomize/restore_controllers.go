@@ -4,6 +4,8 @@ package kustomize
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"slices"
@@ -161,6 +163,8 @@ func (d *restoreData) helmSteps(p *playbook, releases map[string]*helmInstall) {
 func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys []string) (lines, borrowed []string, noChart, unknown, odd []*helmInstall) {
 	// invoking gitopsChartRepos for the repositories argo cd and flux install charts from, its defined below
 	gitops := gitopsChartRepos(d.s.GetResources(), &d.manifests)
+	// the values file names given out so far, so two releases never share one
+	used := map[string]bool{}
 	// building the commands for each release
 	for _, k := range keys {
 		r := releases[k]
@@ -207,7 +211,8 @@ func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys
 			unknown = append(unknown, r)
 		}
 		// the values file is outside the export, so the values (which can hold secrets) never reach git, SafeName is defined in kustomize.go
-		values := `"${TMPDIR:-/tmp}/setdrift-` + SafeName(r.ns) + "-" + SafeName(r.name) + `-values.yaml"`
+		// invoking valuesName for a name no other release has, its defined below
+		values := `"${TMPDIR:-/tmp}/setdrift-` + valuesName(used, r.ns, r.name) + `-values.yaml"`
 		install := fmt.Sprintf(`helm --kube-context "$DST" install %s %s -n %s --create-namespace -f %s`,
 			name, chart, ns, values)
 		// checking if the chart version is known, if so the install pins it
@@ -220,6 +225,26 @@ func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys
 			install)
 	}
 	return lines, borrowed, noChart, unknown, odd
+}
+
+// valuesName gives back the name of the values file for release name in namespace ns, one used doesnt have yet, and adds it to used
+// SafeName makes a b and a_b the same name, so a name thats taken gets a short hash of the namespace and release, and a count if thats taken too
+func valuesName(used map[string]bool, ns, name string) string {
+	// invoking SafeName for each part, its defined in kustomize.go
+	base := SafeName(ns) + "-" + SafeName(name)
+	n := base
+	// checking if the name is taken, if so the hash goes on it
+	if used[n] {
+		sum := sha256.Sum256([]byte(ns + "\x00" + name))
+		hashed := base + "-" + hex.EncodeToString(sum[:4])
+		n = hashed
+		// counting up while its still taken
+		for i := 2; used[n]; i++ {
+			n = fmt.Sprintf("%s-%d", hashed, i)
+		}
+	}
+	used[n] = true
+	return n
 }
 
 // shellArg gives back s quoted as one shell word, or placeholder when s cant go on a command line, and whether s could

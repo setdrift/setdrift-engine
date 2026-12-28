@@ -20,6 +20,7 @@ import (
 
 	yamlv3 "go.yaml.in/yaml/v3"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/text"
@@ -153,10 +154,11 @@ func fitsLine(s string) bool {
 	return utf8.ValidString(s) && strings.IndexFunc(s, hidden) < 0
 }
 
-// hidden reports if r is a rune a reader can't see as written, a control character, a format character (bidi, zero-width), a line or paragraph separator, or a blank letter
+// hidden reports if r is a rune a reader can't see as written, a control character, a format character (bidi, zero-width), a line or paragraph separator, a blank letter, or any other default ignorable code point (variation selectors, the combining grapheme joiner, tags)
 // escapedStart and escapedMark count as hidden, so a value that holds one is escaped and never reads as shellWord's mark
 func hidden(r rune) bool {
-	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || slices.Contains(blank, r) || r == escapedStart || r == escapedMark
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) ||
+		slices.Contains(blank, r) || r == escapedStart || r == escapedMark
 }
 
 // blank holds the runes that are letters or symbols but show as nothing, the Hangul fillers and the blank Braille pattern
@@ -215,7 +217,15 @@ func shellWord(s string) string {
 			b.WriteString(`\\`)
 		case hidden(r):
 			// strconv.QuoteRune writes it as an escape in single quotes, which are taken off
-			b.WriteString(strings.Trim(strconv.QuoteRune(r), "'"))
+			q := strings.Trim(strconv.QuoteRune(r), "'")
+			// checking if QuoteRune left it as it is, as it does for a variation selector, which it counts as printable, if so its written as a code point escape
+			if !strings.HasPrefix(q, `\`) {
+				q = fmt.Sprintf(`\u%04x`, r)
+				if r > 0xFFFF {
+					q = fmt.Sprintf(`\U%08x`, r)
+				}
+			}
+			b.WriteString(q)
 		default:
 			b.WriteRune(r)
 		}
@@ -782,7 +792,7 @@ func accessEntrySteps(q *playbook, all []*snapshotv1alpha1.AccessEntry) {
 		q.printf("**Access entries.** Who could reach the source cluster; give the same\n" +
 			"principals access to the new one (the creator of the new cluster may\n" +
 			"already have an entry):\n\n")
-		var lines []string
+		var lines, refused []string
 		// building the create command for each entry, and one associate command per policy
 		for _, a := range entries {
 			l := fmt.Sprintf(`aws eks create-access-entry --region "$REGION" --cluster-name "$DST_CLUSTER" --principal-arn %s`, shellWord(a.PrincipalArn))
@@ -796,6 +806,11 @@ func accessEntrySteps(q *playbook, all []*snapshotv1alpha1.AccessEntry) {
 				scope := "type=cluster"
 				// checking if the policy was scoped to namespaces, if so the scope names them
 				if pol.Scope == "namespace" {
+					// checking if a namespace isnt a namespace name, aws splits the list on commas, so shop,kube-system would also grant kube-system, if so the policy is listed to grant by hand
+					if !namespaceNames(pol.Namespaces) {
+						refused = append(refused, fmt.Sprintf("- %s for %s, namespaces %s", inlineCode(pol.PolicyArn), inlineCode(a.PrincipalArn), inlineCode(strings.Join(pol.Namespaces, ", "))))
+						continue
+					}
 					scope = "type=namespace,namespaces=" + strings.Join(pol.Namespaces, ",")
 				}
 				lines = append(lines, fmt.Sprintf(`aws eks associate-access-policy --region "$REGION" --cluster-name "$DST_CLUSTER" --principal-arn %s --policy-arn %s --access-scope %s`,
@@ -803,7 +818,28 @@ func accessEntrySteps(q *playbook, all []*snapshotv1alpha1.AccessEntry) {
 			}
 		}
 		q.code(lines...)
+		// checking if some policies named a namespace that isnt one, if so theyre listed to check on the source and grant by hand
+		if len(refused) > 0 {
+			q.printf("These access policies name a namespace that isn't a valid namespace name,\n" +
+				"so they get no command. Check them on the source and grant them by hand:\n\n")
+			// listing each refused policy
+			for _, r := range refused {
+				q.printf("%s\n", r)
+			}
+			q.printf("\n")
+		}
 	}
+}
+
+// namespaceNames reports if names has at least one name and each is a valid namespace name, a DNS-1123 label, which never holds a comma
+func namespaceNames(names []string) bool {
+	// going through the names, invoking validation.IsDNS1123Label on each, its defined in k8s.io/apimachinery
+	for _, n := range names {
+		if len(validation.IsDNS1123Label(n)) > 0 {
+			return false
+		}
+	}
+	return len(names) > 0
 }
 
 // defaultActivationPolicy takes the written files and gives back the path of Crossplane's default ManagedResourceActivationPolicy, or "" if it isnt one of them

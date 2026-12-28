@@ -189,7 +189,7 @@ func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 		update := fmt.Sprintf(`[ -n "$NEW_OIDC" ] && grep -qF -- "$NEW_OIDC" %s && aws iam update-assume-role-policy %s --policy-document file://%s || echo "trust policy not changed:" %s`,
 			file, flag, file, shellWord(name))
 		lines = append(lines,
-			fmt.Sprintf(`aws iam get-role %s --query Role.AssumeRolePolicyDocument > %s`, flag, file),
+			fmt.Sprintf(`aws iam get-role %s --query Role.AssumeRolePolicyDocument --output json > %s`, flag, file),
 			perl, update)
 	}
 	q.code(lines...)

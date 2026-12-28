@@ -230,9 +230,9 @@ func (d *restoreData) gkeDirectGrants(project string, grants []*snapshotv1alpha1
 		if sa == "*" {
 			member = "principalSet" + strings.TrimPrefix(pool, "principal") + "/namespace/" + inQuotes(ns)
 		}
-		// checking if the role has a condition, if so its listed to grant by hand, with its condition, comment keeps a line break in either from starting a line of its own, its defined in manifest.go
+		// checking if the role has a condition, if so its listed to grant by hand, with its condition, each a code span so it reads as text, never a link or HTML, inlineCode is defined in restore_controllers.go
 		if strings.Contains(g.GetRole(), " (when ") {
-			conditional = append(conditional, fmt.Sprintf("%s for %s", comment(g.GetRole()), comment(g.GetServiceAccount())))
+			conditional = append(conditional, fmt.Sprintf("%s for %s", inlineCode(g.GetRole()), inlineCode(g.GetServiceAccount())))
 			continue
 		}
 		cmds = append(cmds, fmt.Sprintf(`gcloud projects add-iam-policy-binding %s --role %s \`+"\n"+`  --member "%s"`,

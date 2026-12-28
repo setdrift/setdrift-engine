@@ -40,7 +40,7 @@ func TestIRSARoleStartingWithDash(t *testing.T) {
 	md := irsaBlock(role, "https://oidc.eks.us-east-1.amazonaws.com/id/ABC")
 	// checking if the role is joined to its flag and the file starts with ./
 	for _, w := range []string{
-		`aws iam get-role --role-name='-e;BEGIN{system"touch PWNED"}#' --query Role.AssumeRolePolicyDocument > './-e;BEGIN{system"touch PWNED"}#-trust.json'`,
+		`aws iam get-role --role-name='-e;BEGIN{system"touch PWNED"}#' --query Role.AssumeRolePolicyDocument --output json > './-e;BEGIN{system"touch PWNED"}#-trust.json'`,
 		`$n += s#\Q$ENV{OLD_OIDC}\E#$ENV{NEW_OIDC}#g; END { die "The old issuer is not in the trust policy\n" unless $n }' './-e;BEGIN{system"touch PWNED"}#-trust.json'`,
 		`aws iam update-assume-role-policy --role-name='-e;BEGIN{system"touch PWNED"}#' --policy-document file://'./-e;BEGIN{system"touch PWNED"}#-trust.json'`,
 	} {
@@ -74,7 +74,7 @@ func TestIRSARoleStartingWithDash(t *testing.T) {
 		t.Errorf("the trust policy is %s, want the new issuer: %s", got, out)
 	}
 	// checking if an ordinary role keeps its two-word flag and plain file
-	if md := irsaBlock("shop-web", "https://oidc.example/id/A"); !strings.Contains(md, "aws iam get-role --role-name shop-web --query Role.AssumeRolePolicyDocument > shop-web-trust.json\n") {
+	if md := irsaBlock("shop-web", "https://oidc.example/id/A"); !strings.Contains(md, "aws iam get-role --role-name shop-web --query Role.AssumeRolePolicyDocument --output json > shop-web-trust.json\n") {
 		t.Errorf("an ordinary role's commands changed:\n%s", md)
 	}
 }

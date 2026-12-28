@@ -179,9 +179,9 @@ func (d *restoreData) aksIdentity(p *playbook) {
 		// checking if it has roles, if so theyre listed, they apply wherever the identity is used
 		if len(mi.GetRoleAssignments()) > 0 {
 			q.printf("Its roles, unchanged, which apply in any cluster it's used from:\n\n")
-			// listing each role and its scope
+			// listing each role and its scope, each a code span since they come from the snapshot, inlineCode is defined in restore_controllers.go
 			for _, ra := range mi.GetRoleAssignments() {
-				q.printf("- %s on `%s`\n", ra.GetRole(), cell(ra.GetScope()))
+				q.printf("- %s on %s\n", inlineCode(ra.GetRole()), inlineCode(ra.GetScope()))
 			}
 			q.printf("\n")
 		}

@@ -62,7 +62,7 @@ func TestGKEPlaybook(t *testing.T) {
 		`gcloud projects add-iam-policy-binding example-project --role roles/pubsub.publisher`,
 		`--member "principal://iam.googleapis.com/projects/$DST_PROJECT_NUMBER/locations/global/workloadIdentityPools/$DST_PROJECT.svc.id.goog/subject/ns/shop/sa/cart"`,
 		`--member "principalSet://iam.googleapis.com/projects/$DST_PROJECT_NUMBER/locations/global/workloadIdentityPools/$DST_PROJECT.svc.id.goog/namespace/shop"`,
-		"- roles/secretmanager.secretAccessor (when db only) for shop/cart",
+		"- `roles/secretmanager.secretAccessor (when db only)` for `shop/cart`",
 	} {
 		// checking if the line is missing from the GKE playbook
 		if !strings.Contains(gke, want) {
