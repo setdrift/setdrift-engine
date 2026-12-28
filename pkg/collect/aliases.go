@@ -167,9 +167,10 @@ func mayAlias(data []byte) bool {
 
 // mayHide tells if a string in data, once data is parsed as yaml, could hold an alias naming an anchor it holds, without parsing data
 // such a string is written in data as it decodes, but for where it starts, so a * and a & before the same name count after any byte, and for escapes, which only a double-quoted string has, so a backslash counts only with a double quote
-// a string with neither, like an annotation holding a backslash, is never parsed for its strings, so its check costs a scan
+// a tag counts too, since a !!binary string decodes from base64 into any bytes, so a ! anywhere counts, a %TAG handle or a verbatim tag included
+// a string with none of these, like an annotation holding a backslash, is never parsed for its strings, so its check costs a scan
 func mayHide(data []byte) bool {
-	if bytes.IndexByte(data, '\\') >= 0 && bytes.IndexByte(data, '"') >= 0 {
+	if bytes.IndexByte(data, '\\') >= 0 && bytes.IndexByte(data, '"') >= 0 || bytes.IndexByte(data, '!') >= 0 {
 		return true
 	}
 	anchors := map[string]bool{}
@@ -502,8 +503,8 @@ func scalarsAdds(docs []*yaml.Node, depth int, seen checked) (Added, bool) {
 		var total Added
 		over := false
 		if n.Kind == yaml.ScalarNode {
-			// invoking stringAdds to parse it, its defined above
-			total, over = stringAdds(n.Value, depth, seen)
+			// invoking scalarValue for the string it decodes to, and stringAdds to parse it, theyre defined below and above
+			total, over = stringAdds(scalarValue(n), depth, seen)
 		}
 		for _, child := range n.Content {
 			if over {
@@ -529,6 +530,19 @@ func scalarsAdds(docs []*yaml.Node, depth int, seen checked) (Added, bool) {
 		}
 	}
 	return total, false
+}
+
+// scalarValue gives back the string a scalar decodes to, its text, but for a !!binary one, which yaml decodes from base64, so yaml hidden in one is checked as kustomize decodes it
+// ShortTag gives the tag as the parser resolved it, so a %TAG handle, a verbatim !<tag:yaml.org,2002:binary> and a uri-escaped one all count, and one whose base64 doesnt decode is checked as written
+func scalarValue(n *yaml.Node) string {
+	if n.ShortTag() != "!!binary" {
+		return n.Value
+	}
+	var s string
+	if err := n.Decode(&s); err != nil {
+		return n.Value
+	}
+	return s
 }
 
 // Copyright The SetDrift Authors

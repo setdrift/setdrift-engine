@@ -257,8 +257,9 @@ func generatorData(kustomizations map[string][]byte) map[string]bool {
 			continue
 		}
 		// checking if it has any plugin entry, if so no file is a generator's data alone
+		// invoking collect.FieldList so a field kustomize decodes whatever its case, like Transformers, counts too, its defined in pkg/collect/files.go
 		for _, field := range collect.PluginFields {
-			if entries, _ := k[field].([]any); len(entries) > 0 {
+			if len(collect.FieldList(k, field)) > 0 {
 				return nil
 			}
 		}
@@ -269,12 +270,11 @@ func generatorData(kustomizations map[string][]byte) map[string]bool {
 			return filepath.Join(filepath.Dir(dst), p)
 		}
 		// collecting each generator's files, a key=path entry by its path, and envs
-		for _, field := range []string{"configMapGenerator", "secretGenerator"} {
-			gens, _ := k[field].([]any)
-			for _, g := range gens {
+		// invoking collect.FieldList and collect.FieldValues so each field counts whatever its case, as kustomize decodes it, theyre defined in pkg/collect/files.go
+		for _, field := range generatorFields {
+			for _, g := range collect.FieldList(k, field) {
 				gen, _ := g.(map[string]any)
-				files, _ := gen["files"].([]any)
-				for _, f := range files {
+				for _, f := range collect.FieldList(gen, "files") {
 					if p, _ := f.(string); p != "" {
 						if _, after, ok := strings.Cut(p, "="); ok {
 							p = after
@@ -282,9 +282,11 @@ func generatorData(kustomizations map[string][]byte) map[string]bool {
 						data[at(p)] = true
 					}
 				}
-				envs, _ := gen["envs"].([]any)
-				if env, _ := gen["env"].(string); env != "" {
-					envs = append(envs, env)
+				envs := collect.FieldList(gen, "envs")
+				for _, v := range collect.FieldValues(gen, "env") {
+					if env, _ := v.(string); env != "" {
+						envs = append(envs, env)
+					}
 				}
 				for _, e := range envs {
 					if p, _ := e.(string); p != "" {
@@ -312,7 +314,7 @@ func generatorData(kustomizations map[string][]byte) map[string]bool {
 			}
 		}
 		for key, v := range k {
-			if key != "configMapGenerator" && key != "secretGenerator" {
+			if !slices.ContainsFunc(generatorFields, func(f string) bool { return strings.EqualFold(key, f) }) {
 				walk(v)
 			}
 		}
@@ -322,6 +324,9 @@ func generatorData(kustomizations map[string][]byte) map[string]bool {
 	}
 	return data
 }
+
+// generatorFields are the Kustomization fields that name a generator's data files
+var generatorFields = []string{"configMapGenerator", "secretGenerator"}
 
 // pluginEntries takes the copy, the directory read, a Kustomization file's path in the copy and its contents, and checks each generators, transformers or validators entry naming something in the copy
 // a file it names is refused when it holds a builtin plugin config naming anything kustomize would fetch, and a directory it names is refused outright
@@ -339,9 +344,9 @@ func pluginEntries(fSys filesys.FileSystem, dir, dst string, data []byte, added 
 	}
 	kdir := filepath.Join(dir, rel)
 	// checking each entry of each plugin field for a file or directory in the copy
+	// invoking collect.FieldList so a field kustomize decodes whatever its case, like Transformers, is checked too, its defined in pkg/collect/files.go
 	for _, field := range collect.PluginFields {
-		entries, _ := k[field].([]any)
-		for _, e := range entries {
+		for _, e := range collect.FieldList(k, field) {
 			entry, _ := e.(string)
 			// checking if its empty or on several lines, an inline config, collect.RefuseRemote checked those
 			if entry == "" || strings.Contains(entry, "\n") {

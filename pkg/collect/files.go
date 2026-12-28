@@ -283,7 +283,8 @@ func (f FileSource) kustomization(path string) (reason, build string, err error)
 	for key := range k {
 		// checking if its one of apiVersion, kind, metadata or resources, anything else changes the build
 		switch {
-		case helmFields[key]:
+		// invoking isAnyField so a key kustomize takes as a Helm field, whatever its case, counts, its defined below
+		case isAnyField(key, helmFields):
 			helm = append(helm, key)
 		case key == "apiVersion", key == "kind", key == "metadata", key == "resources":
 		default:
@@ -390,9 +391,9 @@ func CheckKustomization(path string, data []byte) (Added, error) {
 		added = added.Plus(a)
 	}
 	// checking each generators, transformers and validators entry written inline, a plugin config kustomize configures with the same loader, so a path in it is fetched like one in the Kustomization
+	// invoking FieldList so a field kustomize decodes whatever its case, like Transformers, is checked too, its defined below
 	for _, field := range PluginFields {
-		entries, _ := k[field].([]any)
-		for _, e := range entries {
+		for _, e := range FieldList(k, field) {
 			s, _ := e.(string)
 			// invoking pluginRemote to find a builtin plugin config in the entry that names anything remote, its defined below
 			if ref, ok := pluginRemote([]byte(s)); ok {
@@ -426,9 +427,12 @@ var kustomizationFields = map[string]bool{
 }
 
 // fieldName takes a top-level key of a Kustomization, and gives back how a message names it, by name when its a Kustomization field, otherwise only as a field, since a key can be anything, a secret pasted in included
+// a key kustomize decodes as a field whatever its case, like Transformers, is named as the field, see isField below
 func fieldName(key string) string {
-	if kustomizationFields[key] {
-		return "its " + key + " field"
+	for f := range kustomizationFields {
+		if isField(key, f) {
+			return "its " + f + " field"
+		}
 	}
 	return "a field"
 }
@@ -438,6 +442,45 @@ const aliasReason = " whose yaml aliases" + aliasBudget
 
 // PluginFields are the Kustomization fields that name plugin configs, as files, directories or inline documents
 var PluginFields = []string{"generators", "transformers", "validators"}
+
+// FieldValues takes a decoded Kustomization, or a part of one kustomize decodes the same way, like a generator, and a field name, and gives back the value of each key kustomize takes as that field, in key order
+// kustomize decodes a Kustomization as json, and json matches a key to a field ignoring case, so Transformers is transformers too, and a key written twice that way is checked both times
+func FieldValues(m map[string]any, name string) []any {
+	var values []any
+	for _, key := range slices.Sorted(maps.Keys(m)) {
+		// invoking isField, its defined below
+		if isField(key, name) {
+			values = append(values, m[key])
+		}
+	}
+	return values
+}
+
+// FieldList is FieldValues, giving back the items of each value that is a list, in turn, like the entries of a plugin field
+func FieldList(m map[string]any, name string) []any {
+	var items []any
+	// invoking FieldValues, its defined above
+	for _, v := range FieldValues(m, name) {
+		list, _ := v.([]any)
+		items = append(items, list...)
+	}
+	return items
+}
+
+// isField tells if kustomize decodes a key as the field name, matched the way encoding/json does, whose foldName is strings.EqualFold, so ſ matches s and the Kelvin sign matches k
+func isField(key, name string) bool {
+	return strings.EqualFold(key, name)
+}
+
+// isAnyField tells if kustomize decodes a key as any of fields, see isField
+func isAnyField(key string, fields map[string]bool) bool {
+	for f := range fields {
+		if isField(key, f) {
+			return true
+		}
+	}
+	return false
+}
 
 // RefusePluginConfig takes a Kustomization's directory, the plugin field and entry naming a file, and the file's contents, and gives back a KustomizeError when it holds a builtin plugin config that names anything kustomize would fetch
 // kustomize loads the paths in a plugin config, like a PatchTransformer's path or a ConfigMapGenerator's files, with the loader that downloads http and https
