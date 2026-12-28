@@ -33,8 +33,15 @@ func standInFor(n int) string {
 	return standIn + "-" + strconv.Itoa(n)
 }
 
-// secretLabel tells if a name or key looks like a secret itself, by the same checks judge makes on a value, its defined in assign.go
+// secretLabel tells if a name or key looks like a secret itself, whole or in any run of its parts, by the same checks judge makes on a value
+// a credential joined to other text, like shop then a space and a token, is found by its part
 func secretLabel(s string) bool {
+	// invoking secretWhole and secretSpans to judge the name whole and by its parts, theyre defined below
+	return secretWhole(s) || len(secretSpans(s)) > 0
+}
+
+// secretWhole tells if a name or key, judged whole, looks like a secret, by the checks judge makes on a value, its defined in assign.go
+func secretWhole(s string) bool {
 	// checking if its short and assigns nothing, if so its never a credential, which keeps a diff of a large object fast
 	if len(s) < minLabelJudged && !strings.ContainsAny(s, "=:@") {
 		return false
@@ -68,8 +75,8 @@ func (l *Labeler) Label(s string) string {
 	return l.hide(s)
 }
 
-// pathPart matches one name or key in a path, the text between dots, brackets, quotes and slashes
-var pathPart = regexp.MustCompile(`[^.\[\]"/]+`)
+// pathPart matches one part of a name, key or path, a run of letters and digits, so a credential joined to other text by any other character, a dot, a space, a comma, an @ or an _, is judged on its own
+var pathPart = regexp.MustCompile(`[A-Za-z0-9]+`)
 
 // maxSpanParts is the most parts of a path judged together, a key with more dots or slashes than that is judged by its spans up to it
 const maxSpanParts = 32
@@ -92,6 +99,10 @@ func (l *Labeler) hide(s string) string {
 // a key can hold dots and slashes, like a URL with a password in it, so each run of parts is judged whole as well as each part alone
 // no run of parts left showing looks like a secret, as any that did would hold one of the runs given back
 func secretSpans(path string) [][2]int {
+	// checking if its short and assigns nothing, if so no run of it is a credential, as secretWhole tells
+	if len(path) < minLabelJudged && !strings.ContainsAny(path, "=:@") {
+		return nil
+	}
 	locs := pathPart.FindAllStringIndex(path, -1)
 	// secret[i][j] tells if the run from part i to part i+j looks like a secret
 	secret := make([][]bool, len(locs))
@@ -107,8 +118,8 @@ func secretSpans(path string) [][2]int {
 				secret[i][n] = true
 				continue
 			}
-			// invoking secretLabel to judge the run whole, its defined above
-			if secretLabel(path[locs[i][0]:locs[i+n][1]]) {
+			// invoking secretWhole to judge the run whole, its defined above
+			if secretWhole(path[locs[i][0]:locs[i+n][1]]) {
 				secret[i][n] = true
 				out = append(out, [2]int{locs[i][0], locs[i+n][1]})
 			}
@@ -120,8 +131,8 @@ func secretSpans(path string) [][2]int {
 // Key takes one whole key or name, like a map key that holds dots and slashes, and gives it back as it can be shown
 // its the stand-in when the key, or any run of its parts, looks like a secret, so no part of a credential in a key is shown
 func (l *Labeler) Key(s string) string {
-	// invoking secretLabel and secretSpans to judge the key whole and by its parts, theyre defined above
-	if secretLabel(s) || len(secretSpans(s)) > 0 {
+	// invoking secretLabel to judge the key whole and by its parts, its defined above
+	if secretLabel(s) {
 		return l.hide(s)
 	}
 	return s

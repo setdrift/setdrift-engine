@@ -202,5 +202,23 @@ func TestValuesSecretLookingKey(t *testing.T) {
 	}
 }
 
+// check that a name holding a credential joined to other text, by a dot, space, comma, colon, @, tab, | or _, is hidden by Label, Key and Path, the heading of a rule uses Label
+func TestLabelJoinedParts(t *testing.T) {
+	for _, sep := range []string{".", " ", ",", ":", "@", "\t", "|", "_", ".old one."} {
+		for _, name := range []string{"DB_PASSWORD" + sep + randomName, "shop" + sep + randomName, "x" + sep + awsExample} {
+			if got := redact.Label(name); got != "redacted-key" {
+				t.Errorf("Label(%q) = %q", name, got)
+			}
+			var l redact.Labeler
+			if got := l.Key(name); got != "redacted-key" {
+				t.Errorf("Key(%q) = %q", name, got)
+			}
+			if got := redact.SafePath("data." + name + ".value"); strings.Contains(got, randomName) || strings.Contains(got, awsExample) {
+				t.Errorf("SafePath(%q) = %q", name, got)
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

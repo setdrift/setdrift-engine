@@ -28,6 +28,7 @@ The command skips these, and names each one on stderr with the reason, so none i
 | A compressed file, like a `.yaml.gz` | `compressed` |
 | A file with a NUL byte, like a `.png` | `binary` |
 | A file that isn't UTF-8 or UTF-16 with a byte order mark, like a Latin-1 `.properties` | `not UTF-8 text` |
+| A file in UTF-7 with a byte order mark, which would look clean read as ASCII | `UTF-7 text` |
 | A pipe, socket or device | `a special file` |
 | A Git checkout's `.git` directory | `a Git directory` |
 
@@ -42,7 +43,7 @@ It reads the files as they are on disk. In a Git checkout that's the current fil
 
 ## Output
 
-Each rule gets a heading, like `an AWS access key` or `secret-like name PGPASSWORD`, and under it one line for each value it found, with the file, the object and the path to the value. A key, kind, namespace or name that looks like a credential, or holds one between its dots or slashes, is shown as `redacted-key`, then `redacted-key-2` and on. A value in a comment is listed by its document, like `app.yaml  document 1, a comment  read as text`. The list goes to stdout and the count to stderr. A value is listed once for each file that holds it, so an export's snapshot `.pb` and its `.json` each list the same value. The rules are the ones an export uses, listed in [Secrets](../secrets.md#what-setdrift-replaces). Secrets themselves are never listed, since every version replaced their values.
+Each rule gets a heading, like `an AWS access key` or `secret-like name PGPASSWORD`, and under it one line for each value it found, with the file, the object and the path to the value. A key, kind, namespace or name that looks like a credential, or holds one joined to other text by a dot, slash, space or any other mark, is shown as `redacted-key`, then `redacted-key-2` and on. A value in a comment is listed by its line, like `app.yaml  line 3, a comment  read as text`. The list goes to stdout and the count to stderr. A value is listed once for each file that holds it, so an export's snapshot `.pb` and its `.json` each list the same value. The rules are the ones an export uses, listed in [Secrets](../secrets.md#what-setdrift-replaces). Secrets themselves are never listed, since every version replaced their values.
 
 | Exit status | Means |
 |---|---|

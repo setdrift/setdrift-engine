@@ -880,7 +880,7 @@ func TestSnapshotScanComments(t *testing.T) {
 	})
 	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
 	wantExit1(t, "comments", err)
-	for _, want := range []string{"secret-like key password\n  " + filepath.Join(dir, "cm.yaml") + "  document 1, a comment  read as text", "a GitHub token\n  " + filepath.Join(dir, "cm.yaml") + "  document 1, a comment", "only.yaml  document 1, a comment  read as text", "run.sh  line 1  read as text"} {
+	for _, want := range []string{"secret-like key password\n  " + filepath.Join(dir, "cm.yaml") + "  line 6, a comment  read as text", "a GitHub token\n  " + filepath.Join(dir, "cm.yaml") + "  line 7, a comment", "only.yaml  line 1, a comment  read as text", "run.sh  line 1  read as text"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}

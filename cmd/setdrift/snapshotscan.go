@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -201,7 +202,7 @@ func exportDoc(p string) bool {
 var compressedMagic = [][]byte{{0x1f, 0x8b}, {0x28, 0xb5, 0x2f, 0xfd}, []byte("BZh"), {0xfd, '7', 'z', 'X', 'Z', 0}, []byte("PK\x03\x04")}
 
 // textOf takes a file's bytes and gives them back as UTF-8 text, decoding UTF-16 with a byte order mark and taking off a UTF-8 one
-// it gives back why when its not text, compressed, binary or not UTF-8
+// it gives back why when its not text, compressed, binary, UTF-7 or not UTF-8
 func textOf(b []byte) ([]byte, string) {
 	// checking if its UTF-16 with a byte order mark, if so its decoded
 	if len(b) >= 2 && ((b[0] == 0xff && b[1] == 0xfe) || (b[0] == 0xfe && b[1] == 0xff)) {
@@ -224,6 +225,10 @@ func textOf(b []byte) ([]byte, string) {
 		return []byte(string(rs)), ""
 	}
 	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
+	// checking if it starts with UTF-7's byte order mark, if so its not read, as read as ASCII its encoded text would look clean
+	if len(b) >= 4 && bytes.HasPrefix(b, []byte("+/v")) && bytes.IndexByte([]byte("89+/"), b[3]) >= 0 {
+		return nil, "UTF-7 text, which scan doesn't decode"
+	}
 	// checking if it starts as a compressed file does
 	for _, m := range compressedMagic {
 		if bytes.HasPrefix(b, m) {
@@ -312,16 +317,10 @@ func scanFile(p string) ([]scanHit, string, error) {
 		if err != nil {
 			return textLines(p, b), "", err
 		}
-		var hits []scanHit
+		// invoking commentHits to read every comment in the file as text, as a credential can be left in one, its defined below
+		// its the file's own lines, so a comment the parser drops, like one on a --- line or after a ..., is read too
+		hits := commentHits(p, b)
 		for _, pt := range parts {
-			// checking if its the comments of a document, if so each line is read as text, as a credential can be left in a comment
-			if pt.comments != nil {
-				// invoking textLines, its defined below
-				for _, h := range textLines(p, []byte(strings.Join(pt.comments, "\n"))) {
-					hits = append(hits, scanHit{file: p, object: fmt.Sprintf("document %d, a comment", pt.doc), path: h.path, why: h.why})
-				}
-				continue
-			}
 			// checking if its an object, if so its scanned as one, the values around the objects are scanned as plain values
 			if pt.object != nil {
 				hits = append(hits, scanObject(p, pt.object)...)
@@ -502,12 +501,11 @@ func plainKeys(v any) bool {
 
 // docPart is one object in a file, or the values of a document around its objects, so every value in the file is scanned
 // an anchor defined outside the objects, or a key of a list beside its items, is in a document's rest
-// comments are a document's comments, each line without its #, given in a part of their own
+// comments arent in a part, commentHits reads them from the file's lines
 type docPart struct {
-	object   map[string]any
-	rest     any
-	comments []string
-	doc      int
+	object map[string]any
+	rest   any
+	doc    int
 }
 
 // documents takes a file of YAML or JSON and gives back the objects in it, a list's items, and a readable snapshot's manifests, and each document's values around them
@@ -531,10 +529,6 @@ func documents(b []byte) ([]docPart, error) {
 		// checking if the document is blank or only tabs and spaces, if so its skipped
 		if len(bytes.TrimSpace(doc)) == 0 {
 			continue
-		}
-		// invoking docComments to read the document's comments, its defined below
-		if c := docComments(doc); len(c) > 0 {
-			out = append(out, docPart{comments: c, doc: n})
 		}
 		var v any
 		// checking if the document parses, the parser's error is left out, invoking parseError for one that doesnt, its defined below
@@ -597,31 +591,52 @@ func documents(b []byte) ([]docPart, error) {
 	}
 }
 
-// docComments takes a document and gives back the lines of its comments, every comment yaml v3 keeps on a node, above, beside or below it
-// a document of only comments parses to no node, so then each of its lines is given back, theyre all comments
-func docComments(doc []byte) []string {
-	var root yamlv3.Node
-	if err := yamlv3.Unmarshal(doc, &root); err != nil {
-		return nil
-	}
-	// checking if it parsed to no node, if so its lines are the comments
-	if root.Kind == 0 {
-		return strings.Split(string(doc), "\n")
-	}
-	var out []string
-	var walk func(*yamlv3.Node)
-	// walking each node, an alias isnt followed, its anchor's comments are read where its defined
-	walk = func(nd *yamlv3.Node) {
-		for _, c := range []string{nd.HeadComment, nd.LineComment, nd.FootComment} {
-			if c != "" {
-				out = append(out, strings.Split(c, "\n")...)
+// commentHits takes a YAML or JSON file that parsed and gives back the hits in its comments, each comment's text read as a line of text by textLines
+// its the file's own lines, not what the parser keeps, so no comment is missed, one on a --- line, after a ..., or inside a flow collection
+// a # starts a comment at the start of a line, after a space, tab or line break, or anywhere on a line that starts --- or ..., a # inside a quoted value is read too, which can list a value twice but never misses one
+func commentHits(file string, b []byte) []scanHit {
+	var hits []scanHit
+	for i, line := range strings.Split(string(b), "\n") {
+		seen := map[string]bool{}
+		// going through each # that could start a comment, the text after each read on its own
+		for _, at := range commentStarts(line) {
+			// invoking textLines, its defined above
+			for _, h := range textLines(file, []byte(line[at:])) {
+				// checking if the line gave this rule already, if so its listed once
+				if seen[h.why] {
+					continue
+				}
+				seen[h.why] = true
+				hits = append(hits, scanHit{file: file, object: fmt.Sprintf("line %d, a comment", i+1), path: h.path, why: h.why})
 			}
 		}
-		for _, c := range nd.Content {
-			walk(c)
+	}
+	return hits
+}
+
+// commentStarts takes a line and gives back where each # in it could start a comment
+func commentStarts(line string) []int {
+	var out []int
+	// a line that starts a document or ends one, --- or ..., has a comment at any # after it, the k8s reader drops such a line
+	marker := strings.HasPrefix(line, "---") || strings.HasPrefix(line, "...")
+	start := 0
+	for i, r := range line {
+		// checking if its a line break YAML reads, a carriage return or a Unicode one, if so a new line starts after it
+		if r == '\r' || r == '\u0085' || r == '\u2028' || r == '\u2029' {
+			start = i + utf8.RuneLen(r)
+			rest := line[start:]
+			marker = marker || strings.HasPrefix(rest, "---") || strings.HasPrefix(rest, "...")
+			continue
+		}
+		if r != '#' {
+			continue
+		}
+		prev, _ := utf8.DecodeLastRuneInString(line[:i])
+		// checking if the # is at the start of a line, after a space, or on a --- or ... line
+		if i == start || unicode.IsSpace(prev) || marker {
+			out = append(out, i)
 		}
 	}
-	walk(&root)
 	return out
 }
 
@@ -638,8 +653,8 @@ func snapshotRest(b []byte, s *snapshotv1alpha1.Snapshot) (any, error) {
 		}
 		var rest []any
 		for _, pt := range parts {
-			// checking if its a manifest, if so its scanned from the parsed snapshot instead, JSON has no comments
-			if pt.object == nil && pt.comments == nil {
+			// checking if its a manifest, if so its scanned from the parsed snapshot instead
+			if pt.object == nil {
 				rest = append(rest, pt.rest)
 			}
 		}
