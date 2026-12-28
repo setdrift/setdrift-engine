@@ -581,5 +581,20 @@ func TestLongNamesFit(t *testing.T) {
 	}
 }
 
+// check that an export info file that doesnt parse is refused without its content, since yaml's message can quote a value
+func TestReadExportInfoParseErrorHidesValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ExportInfoFile), []byte("? {"+v+": x}\n: y\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// invoking ReadExportInfo, its defined in exportinfo.go
+	_, err := ReadExportInfo(root)
+	if err == nil || strings.Contains(err.Error(), v[4:12]) || !strings.Contains(err.Error(), "yaml doesn't parse") {
+		t.Errorf("got %v, want the file named without its content", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

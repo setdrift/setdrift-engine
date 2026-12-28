@@ -531,8 +531,9 @@ func localOnly(root string) error {
 			return err
 		}
 		var k map[string]any
+		// invoking redact.ParseError so yaml's message, which can quote a value, never reaches the error, its defined in pkg/redact/parse.go
 		if err := yaml.Unmarshal(b, &k); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
+			return fmt.Errorf("%s: %w", path, redact.ParseError(err))
 		}
 		// invoking kube.KustomizeRemoteValue to find the first value in any path field kustomize would fetch remotely, its defined in internal/kube/kube.go
 		// invoking redact.ShownURL so a credential in the ref never reaches the message, its defined in pkg/redact/url.go
@@ -583,8 +584,9 @@ func buildSealed(root, dir string) ([]*unstructured.Unstructured, error) {
 			return nil, fmt.Errorf("building %s: %w", dir, err)
 		}
 		u := &unstructured.Unstructured{}
+		// the decoder's message can quote the whole object, so only the object's kind and name are kept
 		if err := u.UnmarshalJSON(b); err != nil {
-			return nil, fmt.Errorf("building %s: %w", dir, err)
+			return nil, fmt.Errorf("building %s: %s %s doesn't decode as an object (content left out of this error, as it may hold secrets)", dir, r.GetKind(), r.GetName())
 		}
 		out = append(out, u)
 	}

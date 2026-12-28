@@ -21,6 +21,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/yaml"
 
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/translate"
 )
 
@@ -52,8 +53,9 @@ func readRanges(dir string) (*translate.StampRanges, error) {
 		return nil, err
 	}
 	var st translate.Stamp
+	// invoking redact.ParseError so yaml's message never quotes the file, its defined in pkg/redact/parse.go
 	if err := yaml.Unmarshal(b, &st); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s: %w", path, redact.ParseError(err))
 	}
 	return st.Ranges, nil
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"sigs.k8s.io/yaml"
+
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // Repos maps Helm releases or charts to the chart repository they were installed from, read from a YAML map of keys to URLs
@@ -34,8 +36,9 @@ func LoadRepos(path string) (*Repos, error) {
 	var entries map[string]string
 	// invoking yaml.UnmarshalStrict, so a key given twice fails instead of the last one silently winning
 	// a list or a nested map fails either way, its not a map of strings
+	// invoking redact.ParseError so a URL with a credential in it never reaches the error, its defined in pkg/redact/parse.go
 	if err := yaml.UnmarshalStrict(b, &entries); err != nil {
-		return nil, fmt.Errorf("%s: want a map of <chart> or <namespace>/<release> to a chart repository URL: %w", path, err)
+		return nil, fmt.Errorf("%s: want a map of <chart> or <namespace>/<release> to a chart repository URL: %w", path, redact.ParseError(err))
 	}
 	r := &Repos{byRelease: map[string]string{}, byChart: map[string]string{}, matched: map[string]bool{}}
 	// going over each entry to check it and file it as a chart or a release

@@ -27,6 +27,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/identity"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/profile"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -492,8 +493,9 @@ func rootResources(root string) ([]string, error) {
 		// the paths the kustomization lists
 		Resources []string `json:"resources"`
 	}
+	// invoking redact.ParseError so yaml's message never quotes the file, its defined in pkg/redact/parse.go
 	if err := yaml.Unmarshal(b, &k); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", filepath.Join(root, "kustomization.yaml"), redact.ParseError(err))
 	}
 	return k.Resources, nil
 }

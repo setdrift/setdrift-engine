@@ -625,5 +625,31 @@ func TestOwnersSkipEmptyEntry(t *testing.T) {
 	}
 }
 
+// check that a kustomization that doesnt parse is refused without any of its content, since yaml's own message can quote a value
+func TestLocalOnlyParseErrorHidesValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	cases := map[string]string{
+		"a scalar":         v + "\n",
+		"a list":           "- " + v + "\n",
+		"a complex key":    "? {" + v + ": x}\n: y\n",
+		"a bad indent":     "resources:\n- a\n  " + v + ": b\n",
+		"a tab":            "resources:\n\t- " + v + "\n",
+		"an unclosed flow": "resources: [" + v + "\n",
+	}
+	for name, k := range cases {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "kustomization.yaml"), []byte(k), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// invoking localOnly, its defined in dryrun.go
+		err := localOnly(root)
+		if err == nil || strings.Contains(err.Error(), v) || strings.Contains(err.Error(), v[4:12]) ||
+			!strings.Contains(err.Error(), filepath.Join(root, "kustomization.yaml")) {
+			t.Errorf("%s: got %v, want the path without the content", name, err)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
