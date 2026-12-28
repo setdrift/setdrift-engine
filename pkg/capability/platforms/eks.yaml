@@ -134,6 +134,8 @@ translate:
       provisioners: [efs.csi.aws.com]
       default: true
       class: {provisioner: efs.csi.aws.com, parameters: {provisioningMode: efs-ap, fileSystemId: "<EFS file system ID>", directoryPerms: "700"}}
+      # the EFS CSI driver makes an access point per claim in a file system that must already exist, https://docs.aws.amazon.com/eks/latest/userguide/efs-csi.html
+      setup: create an Amazon EFS file system with a mount target in each of the cluster's subnets and a security group that lets the nodes in on NFS (port 2049), then put its ID in the class's fileSystemId
   # the class --mode target-defaults writes: EKS marks no class default (Auto Mode has none, the EBS add-on's gp2 isn't marked since Kubernetes 1.30), so the general-purpose tier, gp3
   defaultClass: {tier: general-ssd}
   # the classes claims of EKS name without shipping, gp2 is the in-tree class standard clusters come with (Auto Mode has none), gp3 the name EKS's docs and most charts give the general-purpose class, which clusters don't come with
@@ -178,6 +180,10 @@ translate:
       default: its NLB's TCP listener closes an idle connection after 350 seconds
       # a Service on EKS may still have a Classic Load Balancer from the legacy cloud provider, an ALB serves only Ingresses
       sourceDefault: a Classic Load Balancer closes an idle connection after 60 seconds, an NLB's TCP listener after 350 seconds
+    # neither the Load Balancer Controller nor Auto Mode has an annotation for a PrivateLink endpoint service, read 2026-12-28
+    # https://docs.aws.amazon.com/vpc/latest/privatelink/create-endpoint-service.html
+    privateLink:
+      set: there's no annotation for it, so build an AWS PrivateLink VPC endpoint service on the NLB, outside the cluster
   ingress:
     # the AWS Load Balancer Controller's class, Auto Mode clusters name theirs in an IngressClass with controller eks.amazonaws.com/alb
     className: alb
@@ -254,6 +260,7 @@ translate:
       - {group: eks.amazonaws.com, kind: NodeClass, name: default, variant: auto-mode, check: "Auto Mode makes it when a built-in NodePool (general-purpose or system) is on. With both off, create a NodeClass named default first"}
       - {group: karpenter.k8s.aws, kind: EC2NodeClass, variant: standard, check: "Create it before the NodePool, with the node role (or instanceProfile), subnetSelectorTerms, securityGroupSelectorTerms and amiSelectorTerms for the new cluster, and install Karpenter's AWS provider to run it"}
   # what its block storage's disks are called, for the volumes that stay behind
+  diskCache: EBS volumes have no node cache setting
   diskName: an AWS EBS volume
   # the command that prints a new cluster's OIDC issuer, for the clouds that trust it
   oidcIssuerCommand: "ISSUER=$(aws eks describe-cluster --name <new cluster> --query cluster.identity.oidc.issuer --output text)"

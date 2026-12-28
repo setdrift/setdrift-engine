@@ -92,7 +92,7 @@ What has no 1:1 equivalent is a decision, kept in `translate-decisions.yaml` in 
 | `multi-az` | For zone-redundant disks, keep the data in several zones yourself, listed in RESTORE.md |
 | `single-zone` | For zone-redundant disks, accept the target's disks in one zone |
 | `none` | For a ServiceAccount whose cloud identity the export can't see, it uses none |
-| `below-source` | Under `--mode source-floor`, for a class no target tier matches, write it below the source's IOPS or throughput |
+| `below-source` | Under `--mode source-floor`, for a class no target tier matches, write it below the source's IOPS or throughput. For a class that sets IOPS per GiB, write the target's class at its own IOPS |
 | `keep` | For the network ranges, create the target with the source's pod and Service ranges where it can have them. The default, except under `--mode target-defaults` |
 | `assign` | For the network ranges, let the target choose its own |
 
@@ -140,6 +140,8 @@ Where a source is broken or hides something, translate stops and asks instead of
 | Zone-redundant disks the target keeps in one zone | `zone-redundancy/<class>` | `multi-az` or `single-zone` |
 | A ServiceAccount a GKE workload runs as, with no Google service account, from an export without `--cloud` (under `--mode source-floor`, an EKS one with no IAM role too) | `identity-trace/<namespace>/<name>` | `none`, or its identity in the target profile's `map.identities`, or export again with `--cloud` |
 | Under `--mode source-floor`, a class whose IOPS or throughput no target tier takes | `storage-floor/<class>` | `below-source` or `leave-out` |
+| A class that sets its IOPS per GiB of claim size, like EBS's `iopsPerGB`, which no other cloud's class reads | `storage-per-gib/<class>` | `below-source` or `leave-out` |
+| A class whose driver builds or names cloud resources outside the cluster, like Azure Files' `createAccount`, `storageAccount` or `networkEndpointType`. The entry names each one and what to set up on the target instead | `storage-built/<class>` | `equivalent` (the target's shared-file class, its storage set up by you) or `leave-out` |
 
 A class a cloud is known to have by name doesn't stop the translation. Claims often name `gp2` or `gp3` on EKS, `managed-csi`, `managed-csi-premium`, `azurefile-csi` or `azurefile-csi-premium` on AKS, and `standard-rwo`, `premium-rwo` or (from a GKE source) `standard` on GKE without the class in the input. When the target's clusters come with it, the claims stay as they are. Otherwise the translation adds a class by that name for the target's same kind of storage, or moves the claims to the target profile's class for it, and says so in the README.
 

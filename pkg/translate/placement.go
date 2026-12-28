@@ -138,8 +138,9 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 			}
 		}
 		// invoking NodeLabelOwners and foreign and checking if the key is another platform's, if so the toleration goes, theyre defined in pkg/capability/capability.go and translate.go
-		if key != "" && t.foreign(t.m.NodeLabelOwners(key)) {
+		if owners := t.m.NodeLabelOwners(key); key != "" && t.foreign(owners) {
 			tolsChanged = true
+			p.Why = append(p.Why, fmt.Sprintf("toleration for %s's taint %s removed: no %s node carries it", names(t.m, owners), key, t.tgt.Name))
 			continue
 		}
 		// invoking poolToleration and checking if its keyed by the target's own pool label and the profile renames its pool, if so it tolerates the new pool, its defined below

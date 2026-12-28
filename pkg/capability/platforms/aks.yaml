@@ -104,6 +104,9 @@ translate:
       performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
       zoneRedundant: [StandardSSD_ZRS, Premium_ZRS]
       shape: [cachingMode]
+      # the node's cache for the disk, from the Azure Disk CSI driver's parameters (2026), None turns it off, Premium SSD v2 and Ultra Disk take only None
+      hostCache: cachingMode
+      hostCacheOff: [None]
     - tier: premium-ssd
       provisioners: [disk.csi.azure.com]
       parameter: skuName
@@ -119,11 +122,26 @@ translate:
       values: [UltraSSD_LRS]
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: UltraSSD_LRS, cachingMode: None}}
       shape: [cachingMode]
+      hostCache: cachingMode
+      hostCacheOff: [None]
       performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, maxIOPS: 400000, maxThroughput: 10000}
     - tier: shared-file
       provisioners: [file.csi.azure.com, kubernetes.io/azure-file]
       default: true
       class: {provisioner: file.csi.azure.com, parameters: {skuName: Premium_LRS, protocol: nfs}}
+      # the parameters that have the Azure Files CSI driver build or name Azure resources outside the cluster, from its StorageClass parameters (2026)
+      # https://learn.microsoft.com/azure/aks/create-volume-azure-files#storage-class-parameters-for-dynamic-pvs-with-azure-files
+      builds:
+        createAccount: a new Azure storage account for its shares
+        storageAccount: the Azure storage account its shares are in, made by the driver when it doesn't exist
+        resourceGroup: the Azure resource group of that storage account
+        subscriptionID: the Azure subscription of that storage account
+        shareName: the Azure file share its volumes are in
+        networkEndpointType: a private endpoint to the storage account, with its private DNS zone privatelink.file.core.windows.net
+        vnetResourceGroup: the resource group of the virtual network the storage account lets in
+        vnetName: the virtual network the storage account lets in
+        subnetName: the subnet the storage account lets in
+      setup: "set up an Azure storage account for the shares, file.csi.azure.com makes one when the class names none"
   # the class --mode target-defaults writes: managed-csi, which AKS marks default, Standard SSD
   defaultClass: {name: managed-csi, tier: general-ssd, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
   # the classes every AKS cluster comes with, from its storage docs (2026), claims name them without shipping them
@@ -157,6 +175,12 @@ translate:
         - {annotation: service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout, unit: minutes}
       set: "service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout: <minutes>, from 4 to 100"
       default: its Azure load balancer closes an idle TCP connection after 4 minutes
+    # an Azure Private Link service in front of the internal load balancer, built by the azure-pls- annotations, read 2026-12-28
+    # https://cloud-provider-azure.sigs.k8s.io/topics/pls-integration/
+    privateLink:
+      prefix: service.beta.kubernetes.io/azure-pls-
+      what: Azure Private Link service
+      set: 'set service.beta.kubernetes.io/azure-pls-create: "true" on the internal load balancer, and AKS builds an Azure Private Link service in front of it'
   ingress:
     # Application Gateway for Containers, App Routing's managed NGINX is out of Azure support from November 2026
     className: azure-alb-external
@@ -232,6 +256,8 @@ translate:
     # from its node pool docs, https://learn.microsoft.com/azure/aks/node-auto-provisioning-node-pools, whose default NodePool names the AKSNodeClass default
     nodeClasses:
       - {group: karpenter.azure.com, kind: AKSNodeClass, name: default, check: "Node auto-provisioning makes it with its default NodePools, --node-provisioning-default-pools Auto. With None, create an AKSNodeClass named default first"}
+  # Premium SSD v2 and Ultra Disk, the classes a translation writes, take no node cache, cachingMode None
+  diskCache: "AKS's Premium SSD v2 and Ultra Disk classes take no node cache, only cachingMode None"
   diskName: an Azure managed disk
   oidcIssuerCommand: "ISSUER=$(az aks show --name <new cluster> --resource-group <resource group> --query oidcIssuerProfile.issuerUrl -o tsv)   # needs --enable-oidc-issuer on the cluster"
   # acr-import, az acr import pulls each image from the source with a password, after the setup lines

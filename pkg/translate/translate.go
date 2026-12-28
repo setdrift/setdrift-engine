@@ -942,9 +942,9 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	// invoking promoteTier and fallbackTier to move to the tier the IOPS or the claims' sizes need, theyre defined below
 	tt, why = t.promoteTier(tt, why, iops)
 	tt, why = t.fallbackTier(p, tt, why)
+	var stop bool
 	// checking if the mode keeps the source's floor, if so the class is raised to the lowest tier that holds its IOPS and throughput, else the user decides, its defined below
 	if t.mode == ModeSourceFloor {
-		var stop bool
 		if tt, why, stop = t.storageFloor(p, ref, c, tt, why, iops, thr); stop {
 			return
 		}
@@ -962,12 +962,26 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 		tt = &r
 		why = append(why, fmt.Sprintf("its disks stay in several zones (%s on the source), as --mode source-floor asks", zone))
 	}
+	// invoking perGiB for the choice a class setting its IOPS by claim size needs, its defined below
+	if why, stop = t.perGiB(p, ref, c, src, tt, params, why, perGi); stop {
+		return
+	}
+	// invoking builtStorage for the choice a class whose driver built cloud resources needs, its defined below
+	if why, stop = t.builtStorage(p, ref, c, src, tt, params, why); stop {
+		return
+	}
 	newParams := map[string]any{}
 	for k, v := range tt.Class.Parameters {
 		newParams[k] = v
 	}
-	// invoking carry to set the IOPS and throughput on the target's class, or say why they couldn't, its defined below
-	why = append(why, t.carry(ref, tt, newParams, iops, thr, perGi)...)
+	// invoking unreadPerf to say the performance settings that aren't numbers, and carry to set the IOPS and throughput on the target's class, or say why they couldn't, theyre defined below
+	t.unreadPerf(ref, src, tt, params)
+	why = append(why, t.carry(ref, src, tt, params, newParams, iops, thr)...)
+	// invoking hostCache and zoneSetting to say what the source's node cache and zone settings come to on the target, theyre defined below
+	why = append(why, t.hostCache(ref, src, params)...)
+	if !zoned {
+		why = append(why, t.zoneSetting(ref, src, params)...)
+	}
 	// invoking carryCSIParams to carry the parameters every driver reads and say what else doesnt come over, its defined below
 	t.carryCSIParams(ref, src, params, newParams)
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/provisioner", Value: tt.Class.Provisioner})
@@ -1112,7 +1126,8 @@ func sourceKnows(src *capability.StorageTier, k string) bool {
 	if src == nil {
 		return false
 	}
-	known := append([]string{src.Parameter, src.ZoneParameter}, src.Shape...)
+	known := append([]string{src.Parameter, src.ZoneParameter, src.HostCache}, src.Shape...)
+	known = append(known, slices.Collect(maps.Keys(src.Builds))...)
 	if pf := src.Performance; pf != nil {
 		known = append(known, pf.IOPS, pf.Throughput, pf.IOPSPerGi)
 	}
@@ -1138,59 +1153,213 @@ func perfOf(src *capability.StorageTier, params map[string]string) (iops, thr, p
 	if src == nil || src.Performance == nil {
 		return 0, 0, 0
 	}
-	// num reads the named parameter as a number, without the unit it's written with
 	num := func(name, unit string) int {
-		if name == "" {
-			return 0
-		}
-		v, ok := param(params, name)
-		if !ok {
-			return 0
-		}
-		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(v), unit))
-		if err != nil {
-			return 0
-		}
+		n, _ := perfNum(params, name, unit)
 		return n
 	}
 	pf := src.Performance
 	return num(pf.IOPS, ""), num(pf.Throughput, pf.ThroughputUnit), num(pf.IOPSPerGi, "")
 }
 
-// carry sets the source's IOPS and throughput on the target's class parameters, capped at its limits, and gives back what it says about them
-// a target class without performance settings, or a value set per GiB, cant take them, and thats a note to set them by hand
-func (t *translator) carry(ref string, tt *capability.StorageTier, params map[string]any, iops, thr, perGi int) []string {
-	var why []string
-	if perGi > 0 {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %d IOPS per GiB, which %s's class doesn't read: set its IOPS by hand for the size its claims ask for", ref, perGi, t.tgt.Name))
+// perfNum reads a class's named parameter as a number, without the unit it's written with, ok is false when its set but isn't a number
+func perfNum(params map[string]string, name, unit string) (n int, ok bool) {
+	if name == "" {
+		return 0, true
 	}
+	v, set := param(params, name)
+	if !set {
+		return 0, true
+	}
+	n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(v), unit))
+	return n, err == nil
+}
+
+// writtenKey gives back a class parameter's key as the class writes it, whatever its case, the name itself when its not there
+func writtenKey(params map[string]string, name string) string {
+	for k := range params {
+		if strings.EqualFold(k, name) {
+			return k
+		}
+	}
+	return name
+}
+
+// targetPerf gives back the target class's parameter for IOPS or throughput, or what it sets them by when it has none
+func targetPerf(tt *capability.StorageTier, iops bool) string {
+	if pf := tt.Performance; pf != nil {
+		if iops && pf.IOPS != "" {
+			return pf.IOPS
+		}
+		if !iops && pf.Throughput != "" {
+			return pf.Throughput
+		}
+	}
+	if iops {
+		return "its IOPS"
+	}
+	return "its throughput"
+}
+
+// unreadPerf says each of the source class's IOPS and throughput settings that isn't a whole number, so none is dropped without a word
+// the value isn't printed, whatever it holds
+func (t *translator) unreadPerf(ref string, src, tt *capability.StorageTier, params map[string]string) {
+	if src == nil || src.Performance == nil {
+		return
+	}
+	pf := src.Performance
+	for _, s := range []struct {
+		name, unit string
+		iops       bool
+	}{{pf.IOPS, "", true}, {pf.Throughput, pf.ThroughputUnit, false}, {pf.IOPSPerGi, "", true}} {
+		// checking if its set and isn't a number, if so its said with the target's parameter to set by hand
+		if _, ok := perfNum(params, s.name, s.unit); !ok {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's %s isn't a whole number SetDrift can read, so it doesn't carry over: set %s on %s's %s class by hand", ref, writtenKey(params, s.name), targetPerf(tt, s.iops), t.tgt.Name, tt.Tier))
+		}
+	}
+}
+
+// perGiB takes a class whose source sets its IOPS by claim size, which no target class reads, and has the user choose, below-source writes the target's class at its own IOPS, leave-out takes the class out
+// stop is true when its left out
+func (t *translator) perGiB(p *Patch, ref string, c map[string]any, src, tt *capability.StorageTier, params map[string]string, why []string, perGi int) ([]string, bool) {
+	if perGi == 0 {
+		return why, false
+	}
+	key := writtenKey(params, src.Performance.IOPSPerGi)
+	set := targetPerf(tt, true)
+	target := fmt.Sprintf("sets one %s for every disk. below-source writes the class at its own %s, and you set %s for the size its claims ask for by hand", set, set, set)
+	// checking if the target's class takes no IOPS, like pd-ssd, which sets them by the disk's size
+	if tt.Performance == nil || tt.Performance.IOPS == "" {
+		target = "takes no IOPS from a StorageClass. below-source writes the class as it is, and you check the IOPS its disks get for the size its claims ask for"
+	}
+	what := fmt.Sprintf("%s sets %s %d, IOPS that grow with each claim's size, and %s's %s class %s; leave-out takes the class out", ref, key, perGi, t.tgt.Name, tt.Tier, target)
+	switch t.decide(Decision{Feature: "storage-per-gib/" + qualifiedName(p), What: what, Options: []string{BelowSource, LeaveOut}, Basis: Fingerprint(c)}) {
+	case LeaveOut:
+		p.Delete = true
+		p.Why = append(p.Why, "left out, as decided: "+what)
+		return why, true
+	case BelowSource:
+		why = append(why, fmt.Sprintf("written as the %s class as it is, not the source's %s %d, as decided", tt.Tier, key, perGi))
+	}
+	return why, false
+}
+
+// builtStorage takes a class whose source driver builds or names cloud resources outside the cluster, like Azure Files' storage account, and has the user choose
+// none of them exist for the target, so equivalent writes the target's class and leaves its own storage to set up, leave-out takes the class out, stop is true when its left out
+func (t *translator) builtStorage(p *Patch, ref string, c map[string]any, src, tt *capability.StorageTier, params map[string]string, why []string) ([]string, bool) {
+	if src == nil || len(src.Builds) == 0 {
+		return why, false
+	}
+	var built []string
+	// going through the parameters that build, sorted, each named with what it built, never its value
+	for _, name := range slices.Sorted(maps.Keys(src.Builds)) {
+		if _, ok := param(params, name); ok {
+			built = append(built, fmt.Sprintf("%s (%s)", writtenKey(params, name), src.Builds[name]))
+		}
+	}
+	if len(built) == 0 {
+		return why, false
+	}
+	setup := "set up its storage yourself"
+	if tt.Setup != "" {
+		setup = tt.Setup
+	}
+	prov, _ := c["provisioner"].(string)
+	what := fmt.Sprintf("%s has %s build or use cloud resources outside the cluster, which don't exist for %s: %s. Before its claims can bind on %s, %s. equivalent writes %s's %s class and leaves that to you; leave-out takes the class out", ref, prov, t.tgt.Name, strings.Join(built, ", "), t.tgt.Name, setup, t.tgt.Name, tt.Tier)
+	switch t.decide(Decision{Feature: "storage-built/" + qualifiedName(p), What: what, Options: []string{Equivalent, LeaveOut}, Basis: Fingerprint(c)}) {
+	case LeaveOut:
+		p.Delete = true
+		p.Why = append(p.Why, "left out, as decided: "+what)
+		return why, true
+	case Equivalent:
+		why = append(why, fmt.Sprintf("written as %s's %s class, as decided, the source's own storage stays behind: %s", t.tgt.Name, tt.Tier, setup))
+	}
+	return why, false
+}
+
+// carry sets the source's IOPS and throughput on the target's class parameters, capped at its limits, and gives back what it says about them, each named by the source's key and the target's
+// a target class without performance settings cant take them, and thats a note to set them by hand
+func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParams map[string]string, params map[string]any, iops, thr int) []string {
 	if iops == 0 && thr == 0 {
 		return nil
 	}
+	spf := src.Performance
+	var keys []string
+	if iops > 0 {
+		keys = append(keys, fmt.Sprintf("%s %d", writtenKey(srcParams, spf.IOPS), iops))
+	}
+	if thr > 0 {
+		keys = append(keys, fmt.Sprintf("%s %d", writtenKey(srcParams, spf.Throughput), thr))
+	}
 	pf := tt.Performance
 	if pf == nil {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class doesn't take from a StorageClass: set them by hand if the workload needs them", ref, perfText(iops, thr), t.tgt.Name, tt.Tier))
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class doesn't take from a StorageClass: set them by hand if the workload needs them", ref, strings.Join(keys, " and "), t.tgt.Name, tt.Tier))
 		return nil
 	}
-	set := func(name, unit string, v, maxV, base int, what string) {
-		// checking if theres nothing to carry, or the value is what both classes give anyway, if so the target's class stays as it is
-		if v == 0 || (base > 0 && v == base) {
+	var why []string
+	set := func(name, unit string, v, maxV, base int, key string) {
+		if v == 0 {
 			return
 		}
+		key = writtenKey(srcParams, key)
 		if name == "" {
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s %d, which %s's %s class sets by its IOPS instead", ref, what, v, t.tgt.Name, tt.Tier))
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s %d, which %s's %s class sets by its IOPS instead", ref, key, v, t.tgt.Name, tt.Tier))
 			return
 		}
+		// checking if the value is at most what the target's class gives anyway, its baseline and least, if so the target's class stays as it is
+		if base > 0 && v <= base {
+			why = append(why, fmt.Sprintf("%s %d is within %s's baseline of %d, so %s stays at it", key, v, t.tgt.Name, base, name))
+			return
+		}
+		from := v
 		if maxV > 0 && v > maxV {
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s %d, above %d, the most %s's %s class takes, so it's capped at %d", ref, what, v, maxV, t.tgt.Name, tt.Tier, maxV))
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s %d, above %d, the most %s's %s class takes, so it's capped at %d", ref, key, v, maxV, t.tgt.Name, tt.Tier, maxV))
 			v = maxV
 		}
 		params[name] = strconv.Itoa(v) + unit
+		why = append(why, fmt.Sprintf("%s %d becomes %s %s", key, from, name, params[name]))
 	}
-	set(pf.IOPS, "", iops, pf.MaxIOPS, pf.BaseIOPS, "IOPS")
-	set(pf.Throughput, pf.ThroughputUnit, thr, pf.MaxThroughput, pf.BaseThroughput, "throughput")
-	why = append(why, fmt.Sprintf("%s carried over", perfText(iops, thr)))
+	set(pf.IOPS, "", iops, pf.MaxIOPS, pf.BaseIOPS, spf.IOPS)
+	set(pf.Throughput, pf.ThroughputUnit, thr, pf.MaxThroughput, pf.BaseThroughput, spf.Throughput)
 	return why
+}
+
+// hostCache says what a source class's cache for the disk on its node comes to on the target, a cache turned off is the same anywhere, one turned on is a note with the target's nearest
+func (t *translator) hostCache(ref string, src *capability.StorageTier, params map[string]string) []string {
+	if src == nil || src.HostCache == "" {
+		return nil
+	}
+	v, ok := param(params, src.HostCache)
+	if !ok {
+		return nil
+	}
+	key := writtenKey(params, src.HostCache)
+	// checking if it turns the cache off, if so nothing is lost
+	if slices.ContainsFunc(src.HostCacheOff, func(off string) bool { return strings.EqualFold(off, v) }) {
+		return []string{fmt.Sprintf("%s %s, no cache on the node, isn't written: %s's class keeps none either", key, v, t.tgt.Name)}
+	}
+	nearest := "set its equivalent by hand if the workload needs it"
+	if t.tgt.Translate.DiskCache != "" {
+		nearest = t.tgt.Translate.DiskCache
+	}
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s %s, a cache for its disks on the node, which doesn't carry over to %s: %s", ref, key, v, t.tgt.Name, nearest))
+	return nil
+}
+
+// zoneSetting says a source class's zone parameter that keeps each disk in one zone, like GKE's replication-type none, and notes a value SetDrift doesn't know
+func (t *translator) zoneSetting(ref string, src *capability.StorageTier, params map[string]string) []string {
+	if src == nil || src.ZoneParameter == "" {
+		return nil
+	}
+	v, ok := param(params, src.ZoneParameter)
+	if !ok {
+		return nil
+	}
+	key := writtenKey(params, src.ZoneParameter)
+	if strings.EqualFold(v, "none") {
+		return []string{fmt.Sprintf("%s none keeps each disk in one zone, as %s's class does", key, t.tgt.Name)}
+	}
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s %s, which SetDrift doesn't know (none or %s), so it doesn't carry over: check how many zones %s's class should keep its disks in", ref, key, v, strings.Join(src.ZoneRedundant, ", "), t.tgt.Name))
+	return nil
 }
 
 // perfText writes IOPS and throughput for people
@@ -1261,6 +1430,8 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	// an idle timeout is said on its own, with how the target sets it, a client holding a connection open breaks when it's shorter
 	// any idle timeout key counts as set, even one for a single listener, so the default's note is only for a Service setting none on any
 	var dropped []string
+	// linked are the dropped keys that built a private link to the load balancer, by what they built
+	linked := map[string][]string{}
 	idle := false
 	for _, k := range slices.Sorted(maps.Keys(ann)) {
 		// invoking idleTimeout to read whether the annotation sets a platform's idle timeout, its defined below
@@ -1275,6 +1446,10 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 				if len(others) > 0 {
 					dropped = append(dropped, fmt.Sprintf("%s's %s", k, strings.Join(others, ", ")))
 				}
+			// invoking privateLinkOf and checking if the key builds another platform's private link, if so its said with how the target builds one, its defined below
+			case t.privateLinkOf(k) != nil:
+				pl := t.privateLinkOf(k)
+				linked[pl.What] = append(linked[pl.What], k)
 			case !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return isExposureKey(pl.Translate.LoadBalancer, k) }):
 				dropped = append(dropped, k)
 			}
@@ -1282,6 +1457,10 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	if len(dropped) > 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer settings (%s) were dropped, set %s's equivalents for them (a certificate, health checks, a static address, source ranges) by hand", ref, strings.Join(dropped, ", "), t.tgt.Name))
+	}
+	// going through the private links the Service had built, each said with the target's own way to build one
+	for _, what := range slices.Sorted(maps.Keys(linked)) {
+		t.r.Notes = append(t.r.Notes, t.privateLinkNote(ref, what, linked[what]))
 	}
 	// checking if a load balancer Service moving between clouds sets no idle timeout, if so its default changes, said once for every such Service after the objects
 	if typ == "LoadBalancer" && !idle && t.from != t.to {
@@ -1305,6 +1484,26 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		p.Why = append(p.Why, fmt.Sprintf("%s load balancer (%s), written explicitly for %s", exp, source, t.tgt.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s is an %s load balancer on %s; its address will be new, so point DNS and clients at it", ref, exp, t.tgt.Name))
 	}
+}
+
+// privateLinkOf takes a Service annotation and gives back the private link of the platform whose annotations it starts like, nil when its none
+func (t *translator) privateLinkOf(k string) *capability.PrivateLink {
+	for _, pl := range t.m.Platforms {
+		if l := pl.Translate.LoadBalancer.PrivateLink; l != nil && l.Prefix != "" && strings.HasPrefix(k, l.Prefix) {
+			return l
+		}
+	}
+	return nil
+}
+
+// privateLinkNote says the dropped keys that built a private link to a load balancer, like an Azure Private Link service, and how the target builds one
+func (t *translator) privateLinkNote(ref, what string, keys []string) string {
+	n := fmt.Sprintf("%s: its %s (%s) was dropped, nothing on %s builds it from these annotations", ref, what, strings.Join(keys, ", "), t.tgt.Name)
+	// checking if SetDrift knows how the target builds one, if so its said, else its left to set by hand
+	if l := t.tgt.Translate.LoadBalancer.PrivateLink; l != nil && l.Set != "" {
+		return n + ". On " + t.tgt.Name + ", " + l.Set + ". Its consumers then connect to the new one, not the " + what
+	}
+	return n + ". Build " + t.tgt.Name + "'s private equivalent by hand"
 }
 
 // idleTimeout takes a Service annotation and gives back the platform whose load balancer idle timeout it sets, with its value, unit and the other attributes its list holds, nil when it sets none

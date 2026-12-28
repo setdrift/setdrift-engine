@@ -77,11 +77,11 @@ func TestStorageProvisionedIOPS(t *testing.T) {
 	if p["type"] != "io2" || p["iops"] != "3000" {
 		t.Errorf("pd-ssd %+v", p)
 	}
-	// IOPS per GiB isnt read elsewhere, and is said
+	// IOPS per GiB isnt read elsewhere, so the user chooses
 	_, _, r = storageCase(t, "provisioner: ebs.csi.aws.com\nparameters: {type: io1, iopsPerGB: \"50\"}", platform.EKS, platform.AKS)
-	// checking if the IOPS per GiB are said
-	if !strings.Contains(notes(r), "sets 50 IOPS per GiB") {
-		t.Errorf("per GiB %s", notes(r))
+	// checking if the translation stops on it, naming the key and the target's parameter
+	if d := decisionFor(r, "storage-per-gib/fast"); d == nil || !slices.Equal(d.Options, []string{BelowSource, LeaveOut}) || !strings.Contains(d.What, "sets iopsPerGB 50") || !strings.Contains(d.What, "sets one DiskIOPSReadWrite for every disk") {
+		t.Errorf("per GiB %+v", r.Decisions)
 	}
 }
 
@@ -162,7 +162,7 @@ func TestStorageGKERegionalDisks(t *testing.T) {
 func TestStoragePerformanceNotTaken(t *testing.T) {
 	_, _, r := storageCase(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: io2, iops: \"20000\"}", platform.EKS, platform.GKE)
 	// checking if the note says GKE's pd-ssd class doesnt take the IOPS
-	if !strings.Contains(notes(r), "sets 20000 IOPS, which GKE's premium-ssd class doesn't take") {
+	if !strings.Contains(notes(r), "sets iops 20000, which GKE's premium-ssd class doesn't take") {
 		t.Errorf("%s", notes(r))
 	}
 }
@@ -183,6 +183,130 @@ func TestStoragePerformanceGKE(t *testing.T) {
 	// checking if Ultra at 380000 IOPS becomes Hyperdisk Extreme capped at 350000, with a note
 	if p["type"] != "hyperdisk-extreme" || p["provisioned-iops-on-create"] != "350000" || !strings.Contains(notes(r), "capped at 350000") {
 		t.Errorf("to GKE extreme %+v\n%s", p, notes(r))
+	}
+}
+
+// whys takes a result and joins the class's reasons, for the checks
+func whys(r *Result) string { return strings.Join(patchFor(r, "StorageClass", "fast").Why, "\n") }
+
+// check that each carried IOPS and throughput setting is named by the source's key and the target's, and a value within the target's baseline is said and left at it
+func TestStoragePerformanceNamed(t *testing.T) {
+	p, _, r := storageCase(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3, iops: \"6000\", throughput: \"250\"}", platform.EKS, platform.GKE)
+	// checking if both are said with both keys
+	for _, w := range []string{"iops 6000 becomes provisioned-iops-on-create 6000", "throughput 250 becomes provisioned-throughput-on-create 250Mi"} {
+		if !strings.Contains(whys(r), w) {
+			t.Errorf("want %q in %s", w, whys(r))
+		}
+	}
+	p, _, r = storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: \"6000\", DiskMBpsReadWrite: \"125\"}", platform.AKS, platform.GKE)
+	// checking if 125 MB/s, under Hyperdisk Balanced's 140, isn't written and is said, the disk gets the baseline
+	if _, ok := p["provisioned-throughput-on-create"]; ok || p["provisioned-iops-on-create"] != "6000" || !strings.Contains(whys(r), "DiskMBpsReadWrite 125 is within GKE's baseline of 140") || !strings.Contains(whys(r), "DiskIOPSReadWrite 6000 becomes provisioned-iops-on-create 6000") {
+		t.Errorf("%+v\n%s", p, whys(r))
+	}
+}
+
+// check that a performance setting that isn't a number is said with the target's parameter, never dropped without a word, and its value isn't printed
+func TestStoragePerformanceUnread(t *testing.T) {
+	for _, c := range []struct {
+		class    string
+		from, to platform.Distribution
+		want     string
+	}{
+		{"provisioner: ebs.csi.aws.com\nparameters: {type: gp3, iops: \"{{ .Values.iops }}\"}", platform.EKS, platform.GKE, "fast's iops isn't a whole number SetDrift can read, so it doesn't carry over: set provisioned-iops-on-create on GKE's general-ssd class by hand"},
+		{"provisioner: ebs.csi.aws.com\nparameters: {type: io1, iopsPerGB: \"{{ .Values.iops }}\"}", platform.EKS, platform.AKS, "fast's iopsPerGB isn't a whole number SetDrift can read, so it doesn't carry over: set DiskIOPSReadWrite on AKS's premium-ssd class by hand"},
+		{"provisioner: disk.csi.azure.com\nparameters: {skuName: PremiumV2_LRS, diskMBpsReadWrite: fast}", platform.AKS, platform.EKS, "fast's diskMBpsReadWrite isn't a whole number SetDrift can read, so it doesn't carry over: set throughput on EKS's general-ssd class by hand"},
+	} {
+		_, _, r := storageCase(t, c.class, c.from, c.to)
+		if !strings.Contains(notes(r), c.want) || strings.Contains(notes(r), ".Values") {
+			t.Errorf("%s to %s: want %q in\n%s", c.from, c.to, c.want, notes(r))
+		}
+	}
+}
+
+// check that IOPS per GiB, which no target class reads, is decided: below-source writes the target class's own IOPS, leave-out takes the class out
+func TestStoragePerGiBDecided(t *testing.T) {
+	class := "provisioner: ebs.csi.aws.com\nparameters: {type: io1, iopsPerGB: \"50\"}"
+	_, _, r := storageCase(t, class, platform.EKS, platform.GKE)
+	d := decisionFor(r, "storage-per-gib/fast")
+	// checking if pd-ssd, which takes no IOPS from a class, is said as its IOPS
+	if d == nil || !strings.Contains(d.What, "sets iopsPerGB 50, IOPS that grow with each claim's size, and GKE's premium-ssd class takes no IOPS from a StorageClass") {
+		t.Fatalf("%+v", r.Decisions)
+	}
+	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\n"+class)}
+	for _, c := range []struct {
+		choose string
+		check  func(*Patch) bool
+	}{
+		{BelowSource, func(p *Patch) bool {
+			return !p.Delete && strings.Contains(strings.Join(p.Why, "\n"), "not the source's iopsPerGB 50, as decided")
+		}},
+		{LeaveOut, func(p *Patch) bool { return p.Delete }},
+	} {
+		d.Choose = c.choose
+		r, err := Translate(objs, platform.EKS, platform.AKS, load(t), []Decision{*d}, Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := patchFor(r, "StorageClass", "fast"); p == nil || !c.check(p) {
+			t.Errorf("%s: %+v", c.choose, p)
+		}
+	}
+}
+
+// check that Azure's node cache for a disk is said: off is the same on the target, on is a note naming the target's nearest
+func TestStorageHostCache(t *testing.T) {
+	_, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS, cachingMode: None}", platform.AKS, platform.EKS)
+	if !strings.Contains(whys(r), "cachingMode None, no cache on the node, isn't written: EKS's class keeps none either") {
+		t.Errorf("None: %s", whys(r))
+	}
+	for to, want := range map[platform.Distribution]string{
+		platform.GKE: "sets cachingMode ReadOnly, a cache for its disks on the node, which doesn't carry over to GKE: GKE's nearest is Data Cache, data-cache-mode and data-cache-size on the class",
+		platform.EKS: "sets cachingMode ReadOnly, a cache for its disks on the node, which doesn't carry over to EKS: EBS volumes have no node cache setting",
+	} {
+		_, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS, cachingMode: ReadOnly}", platform.AKS, to)
+		if !strings.Contains(notes(r), want) {
+			t.Errorf("%s: want %q in\n%s", to, want, notes(r))
+		}
+	}
+}
+
+// check that GKE's replication-type none is said as one zone, and a value SetDrift doesn't know is a note
+func TestStorageZoneSetting(t *testing.T) {
+	_, _, r := storageCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced, replication-type: none}", platform.GKE, platform.EKS)
+	if !strings.Contains(whys(r), "replication-type none keeps each disk in one zone, as EKS's class does") {
+		t.Errorf("none: %s", whys(r))
+	}
+	_, _, r = storageCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced, replication-type: zonal}", platform.GKE, platform.EKS)
+	if !strings.Contains(notes(r), "sets replication-type zonal, which SetDrift doesn't know (none or regional-pd, hyperdisk-balanced-high-availability)") {
+		t.Errorf("zonal: %s", notes(r))
+	}
+}
+
+// check that an Azure Files class whose driver builds Azure resources is decided, naming each parameter and what it built, never its value, and what to set up on the target
+func TestStorageAzureFilesBuilt(t *testing.T) {
+	class := "provisioner: file.csi.azure.com\nparameters: {skuName: Premium_LRS, protocol: nfs, createAccount: \"true\", subscriptionID: sub-0001, resourceGroup: shop-rg, storageAccount: shopfiles, networkEndpointType: privateEndpoint}"
+	for to, setup := range map[platform.Distribution]string{
+		platform.GKE: "enable the Filestore CSI driver and the Filestore API",
+		platform.EKS: "create an Amazon EFS file system with a mount target in each of the cluster's subnets",
+	} {
+		_, _, r := storageCase(t, class, platform.AKS, to)
+		d := decisionFor(r, "storage-built/fast")
+		if d == nil || !slices.Equal(d.Options, []string{Equivalent, LeaveOut}) {
+			t.Fatalf("%s: %+v", to, r.Decisions)
+		}
+		for _, w := range []string{"createAccount (a new Azure storage account for its shares)", "subscriptionID (the Azure subscription of that storage account)", "resourceGroup (the Azure resource group of that storage account)", "storageAccount (the Azure storage account its shares are in", "networkEndpointType (a private endpoint to the storage account", setup} {
+			if !strings.Contains(d.What, w) {
+				t.Errorf("%s: want %q in %s", to, w, d.What)
+			}
+		}
+		// checking if no value is printed and the built parameters aren't in the generic note too
+		if strings.Contains(d.What, "sub-0001") || strings.Contains(d.What, "shopfiles") || strings.Contains(notes(r), "createAccount") {
+			t.Errorf("%s: %s\n%s", to, d.What, notes(r))
+		}
+	}
+	// checking if a class that builds nothing asks nothing
+	if _, _, r := storageCase(t, "provisioner: file.csi.azure.com\nparameters: {skuName: Premium_LRS}", platform.AKS, platform.GKE); decisionFor(r, "storage-built/fast") != nil {
+		t.Errorf("%+v", r.Decisions)
 	}
 }
 
