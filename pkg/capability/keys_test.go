@@ -48,15 +48,29 @@ func covered(m *Map, r CatalogRow) bool {
 	return false
 }
 
-// coverage gives back the share of rows covered, and the rows that arent
-func coverage(m *Map, rows []CatalogRow) (float64, []CatalogRow) {
-	var missed []CatalogRow
+// coverage gives back the share of rows covered, the rows that arent, and the rows left out
+// a row of a kind with no place in a cluster, like a cloud resource tag, is left out, theres no object for it to sit on
+func coverage(m *Map, rows []CatalogRow) (float64, []CatalogRow, []CatalogRow) {
+	var missed, outside []CatalogRow
 	for _, r := range rows {
+		if m.Locations.OutsideCluster(r.Kind) {
+			outside = append(outside, r)
+			continue
+		}
 		if !covered(m, r) {
 			missed = append(missed, r)
 		}
 	}
-	return 1 - float64(len(missed))/float64(len(rows)), missed
+	return 1 - float64(len(missed))/float64(len(rows)-len(outside)), missed, outside
+}
+
+// rowNames gives back each row as its kind and name
+func rowNames(rows []CatalogRow) []string {
+	var names []string
+	for _, r := range rows {
+		names = append(names, r.Kind+" "+r.Name)
+	}
+	return names
 }
 
 // TestCatalogCoverage checks the engine recognizes at least 95% of the catalog where each key sits
@@ -66,12 +80,14 @@ func TestCatalogCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := readSnapshot(t)
-	got, missed := coverage(m, s.Keys)
+	got, missed, outside := coverage(m, s.Keys)
 	kinds := map[string]int{}
 	for _, r := range missed {
 		kinds[r.Kind]++
 	}
-	t.Logf("catalog of %s: %d of %d rows covered (%.1f%%), not covered by kind %v", s.Updated, len(s.Keys)-len(missed), len(s.Keys), got*100, kinds)
+	counted := len(s.Keys) - len(outside)
+	t.Logf("catalog of %s: %d of %d rows covered (%.1f%%), not covered by kind %v", s.Updated, counted-len(missed), counted, got*100, kinds)
+	t.Logf("left out, no place in a cluster: %d rows %v", len(outside), rowNames(outside))
 	if got < 0.95 {
 		t.Errorf("coverage %.1f%% is under 95%%", got*100)
 	}
@@ -98,7 +114,7 @@ func TestHeldOutCoverage(t *testing.T) {
 	for d, o := range owned {
 		m.Owned[d] = *o
 	}
-	got, missed := coverage(m, held)
+	got, missed, _ := coverage(m, held)
 	var names []string
 	for _, r := range missed {
 		names = append(names, r.Platform+" "+r.Kind+" "+r.Name)

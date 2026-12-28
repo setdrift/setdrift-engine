@@ -663,6 +663,11 @@ func (l *Locations) LocationOf(kind string) *Location {
 	return nil
 }
 
+// OutsideCluster tells if a catalog kind has no place in a cluster, like a tag on a cloud resource
+func (l *Locations) OutsideCluster(kind string) bool {
+	return slices.Contains(l.Generate.OutsideCluster, kind)
+}
+
 // BuildKeys turns catalog rows into each platform's key tables
 // each name is owned by the broadest rule every catalog name under it agrees on, a domain suffix, a domain, a prefix, or the name itself
 // so a new key under a domain one platform owns is that platform's with no change
@@ -676,9 +681,9 @@ func BuildKeys(rows []CatalogRow, locs *Locations) (owned map[platform.Distribut
 	}
 	for _, r := range rows {
 		l := locs.LocationOf(r.Kind)
-		if l == nil || l.Owners == "parent" || slices.Contains(locs.Generate.OutsideCluster, r.Kind) {
+		if l == nil || l.Owners == "parent" || locs.OutsideCluster(r.Kind) {
 			// a parameter is owned through its parent, which has rows of its own
-			if l == nil || slices.Contains(locs.Generate.OutsideCluster, r.Kind) {
+			if l == nil || locs.OutsideCluster(r.Kind) {
 				skipped = append(skipped, r)
 			}
 			continue
