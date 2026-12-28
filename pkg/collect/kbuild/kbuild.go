@@ -49,7 +49,7 @@ type aliasCount struct {
 	total collect.Added
 	// over is the path in the copy of the read that took the total past collect.MaxBuildAliasNodes or collect.MaxBuildAliasBytes
 	over string
-	// refused is the error for a file read whose own check refused it, an AliasError naming its path in the copy
+	// refused is the error for a file read whose own check refused it, an AliasError or SyntaxError naming its path in the copy
 	refused error
 }
 
@@ -74,13 +74,9 @@ func (r *recordingFS) ReadFile(path string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		// one holding anchors and aliases that doesnt parse adds nothing, kustomize parses yaml with the same yaml.v3, so it cant expand there, and sigs.k8s.io/yaml has an alias cap of its own, and a generator's files and envs are never parsed as yaml at all
-		// invoking collect.AliasesAdd, its defined in pkg/collect/aliases.go
-		var serr *collect.SyntaxError
-		n, err = collect.AliasesAdd(clean, b)
-		if errors.As(err, &serr) {
-			n, err = collect.Added{}, nil
-		}
+		// one holding anchors and aliases that doesnt parse is refused, since sigs.k8s.io/yaml reads the first node of a patch yaml.v3 refuses and expands its aliases, and a generator's files and envs, never parsed as yaml, were counted as adding nothing in copyTree
+		// invoking collect.FileAdds, which counts the aliases in its strings too, for a replacement that parses one, its defined in pkg/collect/aliases.go
+		n, err = collect.FileAdds(clean, b)
 		if err != nil {
 			a.mu.Lock()
 			if a.refused == nil {
@@ -126,7 +122,7 @@ func yamlNamed(name string) bool {
 
 // copyTree takes the directory read and copies its regular files into memory under copyRoot, the same files the read walks
 // dot-directories, symlinks and files over the manifest cap are left out, so a build can only read what the directory read would
-// the copy is refused when a file named like yaml has aliases expanding past the budget in pkg/collect/aliases.go, so nested aliases cant grow a build to gigabytes, and any other file is checked when kustomize reads it, see ReadFile
+// the copy is refused when a file named like yaml has aliases, or strings holding aliases, expanding past the budget in pkg/collect/aliases.go, or holds anchors and aliases and doesnt parse, so nested aliases cant grow a build to gigabytes, and any other file is checked when kustomize reads it, see ReadFile
 // it gives back the nodes and string bytes each file checked adds, by its path in the copy, so the builds can count them against collect.MaxBuildAliasNodes and collect.MaxBuildAliasBytes as kustomize reads them
 // the copy is refused when anything in it could make kustomize fetch, since kustomize cant be stopped from fetching once it runs, see the package doc
 // kustomize fetches only a path it reads from a Kustomization or a plugin config, so it checks
@@ -141,6 +137,8 @@ func copyTree(dir string) (filesys.FileSystem, map[string]collect.Added, error) 
 	kustomizations := map[string][]byte{}
 	// the files refused for their aliases, by their path in the copy, refused once the whole tree is there unless theyre only ever a generator's data
 	refused := map[string]error{}
+	// the files refused for the aliases in their strings alone, by their path in the copy, refused once the plugin entries are checked unless theyre a plugin config, whose strings collect.CheckPluginConfig counts, or only ever a generator's data
+	stringsRefused := map[string]error{}
 	// walking the directory read to copy it
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -169,16 +167,25 @@ func copyTree(dir string) (filesys.FileSystem, map[string]collect.Added, error) 
 			if err != nil {
 				return err
 			}
-			// checking if its named like yaml and its aliases expand past the budget, if so its refused before kustomize or any check here decodes it, since kustomize's decoder has no cap of its own
-			// one that doesnt parse is left to ReadFile, where it adds nothing, see there
-			// invoking collect.AliasesAdd, its defined in pkg/collect/aliases.go
+			// checking if its named like yaml and its aliases, or those in its strings, expand past the budget, or it holds anchors and aliases and doesnt parse, if so its refused before kustomize or any check here decodes it, since kustomize's decoders have no cap of their own
+			// a Kustomization that doesnt parse is left to collect.CheckKustomization, which refuses it, and its strings are counted there
+			// invoking collect.AliasesAdd and collect.FileAdds, theyre defined in pkg/collect/aliases.go
 			// a file a generator names as data is never parsed, so a refusal waits for the whole tree, see generatorData
 			if yamlNamed(d.Name()) {
+				kust := collect.IsKustomizationFile(d.Name())
 				n, err := collect.AliasesAdd(path, b)
+				// checking its strings when its own aliases pass, a plugin config's strings are counted again in pluginEntries, which then takes the place of this check, see there
+				if err == nil && !kust {
+					s, serr := collect.StringsAdd(path, b)
+					if serr != nil {
+						stringsRefused[dst] = serr
+					}
+					n = n.Plus(s)
+				}
 				var serr *collect.SyntaxError
 				switch {
-				case errors.As(err, &serr):
-				case err != nil && collect.IsKustomizationFile(d.Name()):
+				case kust && errors.As(err, &serr):
+				case err != nil && kust:
 					return err
 				case err != nil:
 					refused[dst] = err
@@ -217,18 +224,23 @@ func copyTree(dir string) (filesys.FileSystem, map[string]collect.Added, error) 
 		}
 		added[p] = collect.Added{}
 		delete(refused, p)
+		delete(stringsRefused, p)
 	}
 	// refusing a file whose aliases expand past the budget, in path order so the same one is refused every run
-	// invoking nearestKustomization to name the directory to render, its defined below, and collect.AliasFileReason to say why, its defined in pkg/collect/aliases.go
+	// invoking nearestKustomization to name the directory to render, its defined below, and collect.FileReason to say why, its defined in pkg/collect/aliases.go
 	if paths := slices.Sorted(maps.Keys(refused)); len(paths) > 0 {
-		return nil, nil, &collect.KustomizeError{Dir: realPath(dir, nearestKustomization(paths[0], kustomizations)), Reason: collect.AliasFileReason(realPath(dir, paths[0]))}
+		return nil, nil, &collect.KustomizeError{Dir: realPath(dir, nearestKustomization(paths[0], kustomizations)), Reason: collect.FileReason(refused[paths[0]], realPath(dir, paths[0]))}
 	}
 	// checking each Kustomization's plugin entries, in path order so the same one is refused every run
 	for _, dst := range slices.Sorted(maps.Keys(kustomizations)) {
 		// invoking pluginEntries to check the files its plugin entries name and refuse one naming a directory, its defined below
-		if err := pluginEntries(fSys, dir, dst, kustomizations[dst], added); err != nil {
+		if err := pluginEntries(fSys, dir, dst, kustomizations[dst], added, stringsRefused); err != nil {
 			return nil, nil, err
 		}
+	}
+	// refusing a file whose strings hold aliases expanding past the budget, in path order so the same one is refused every run
+	if paths := slices.Sorted(maps.Keys(stringsRefused)); len(paths) > 0 {
+		return nil, nil, &collect.KustomizeError{Dir: realPath(dir, nearestKustomization(paths[0], kustomizations)), Reason: collect.FileReason(stringsRefused[paths[0]], realPath(dir, paths[0]))}
 	}
 	return fSys, added, nil
 }
@@ -332,7 +344,8 @@ var generatorFields = []string{"configMapGenerator", "secretGenerator"}
 // a file it names is refused when it holds a builtin plugin config naming anything kustomize would fetch, and a directory it names is refused outright
 // kustomize builds such a directory before configuring the plugins in it, so its patches, replacements or generators can write a url into a config that no check of the files ever sees
 // what a file it names adds once kustomize parses it, the strings in it kustomize parses as yaml included, goes in added by its path in the copy
-func pluginEntries(fSys filesys.FileSystem, dir, dst string, data []byte, added map[string]collect.Added) error {
+// a file it names is dropped from stringsRefused, since collect.CheckPluginConfig counts its strings too, past where collect.StringsAdd does
+func pluginEntries(fSys filesys.FileSystem, dir, dst string, data []byte, added map[string]collect.Added, stringsRefused map[string]error) error {
 	var k map[string]any
 	// checking if it parses, collect.RefuseRemote already refused one that doesnt
 	if err := yaml.Unmarshal(data, &k); err != nil {
@@ -374,6 +387,7 @@ func pluginEntries(fSys filesys.FileSystem, dir, dst string, data []byte, added 
 					return err
 				}
 				added[target] = n
+				delete(stringsRefused, target)
 			}
 		}
 	}
@@ -430,10 +444,14 @@ func buildOne(fSys filesys.FileSystem, aliases *aliasCount, dir, file string) (c
 	aliases.mu.Lock()
 	over, refused := aliases.over, aliases.refused
 	aliases.mu.Unlock()
-	// invoking realPath to name the file in the directory read, its defined below, and collect.AliasFileReason to say why, its defined in pkg/collect/aliases.go
+	// invoking realPath to name the file in the directory read, its defined below, and collect.FileReason to say why, its defined in pkg/collect/aliases.go
 	var aerr *collect.AliasError
-	if errors.As(refused, &aerr) {
-		return collect.Built{}, &collect.KustomizeError{Dir: filepath.Dir(file), Reason: collect.AliasFileReason(realPath(dir, aerr.Path))}
+	var serr *collect.SyntaxError
+	switch {
+	case errors.As(refused, &aerr):
+		return collect.Built{}, &collect.KustomizeError{Dir: filepath.Dir(file), Reason: collect.FileReason(refused, realPath(dir, aerr.Path))}
+	case errors.As(refused, &serr):
+		return collect.Built{}, &collect.KustomizeError{Dir: filepath.Dir(file), Reason: collect.FileReason(refused, realPath(dir, serr.Path))}
 	}
 	if over != "" {
 		return collect.Built{}, &collect.KustomizeError{Dir: filepath.Dir(file), Reason: collect.BuildAliasReason + ", once it reads " + realPath(dir, over)}

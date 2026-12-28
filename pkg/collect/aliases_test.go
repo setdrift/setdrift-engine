@@ -510,5 +510,31 @@ func TestCheckPluginConfigDoesntParse(t *testing.T) {
 	}
 }
 
+// check that a resource with a large annotation holding a backslash, a string FileAdds scans but never parses, since it cant hold an alias naming its own anchor, costs about a parse of the file, under 256 MiB for 10 MB
+func TestFileAddsBackslashCost(t *testing.T) {
+	r := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shop\n  annotations:\n    acme.com/shop: \"[" + strings.Repeat("0,", 5_000_000) + "0] #\\\\\"\n"
+	var err error
+	took, alloc := measure(func() { _, err = collect.FileAdds("/acme/cm.yaml", []byte(r)) })
+	if err != nil {
+		t.Fatalf("got %v, want it to pass", err)
+	}
+	t.Logf("checked in %v, %d MiB allocated", took, alloc>>20)
+	if alloc > 256<<20 {
+		t.Errorf("allocated %d MiB, want at most 256", alloc>>20)
+	}
+}
+
+// check that FileAdds counts the aliases in a resource's strings, refusing json in a string whose 100 aliases copy a 1 MiB string, while AliasesAdd, which counts the file's own, passes it
+func TestFileAddsStringAliases(t *testing.T) {
+	r := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shop\ndata:\n  cfg: |\n    {\"a\": &s \"" + strings.Repeat("x", 1<<20) + "\", \"b\": [" + strings.TrimSuffix(strings.Repeat("*s, ", 100), ", ") + "]}\n"
+	if _, err := collect.AliasesAdd("/acme/cm.yaml", []byte(r)); err != nil {
+		t.Fatalf("AliasesAdd got %v, want it to pass", err)
+	}
+	var aerr *collect.AliasError
+	if _, err := collect.FileAdds("/acme/cm.yaml", []byte(r)); !errors.As(err, &aerr) || aerr.Path != "/acme/cm.yaml" {
+		t.Errorf("FileAdds got %v, want an AliasError naming cm.yaml", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -338,6 +338,7 @@ func kyamlDocs(data []byte, every bool) ([]*yaml.Node, error) {
 		return nil
 	}
 	// splitting on each separator, kyaml refuses the whole stream when a separator line holds anything but a comment
+	// sigs.k8s.io/yaml still reads the first document of such a stream, and expands its aliases, so one holding an anchor and an alias is a parseError, at the separator's line, since what they add isnt counted
 	for pos := 0; ; {
 		loc := kyamlSeparator.FindIndex(s[pos:])
 		if loc == nil {
@@ -345,6 +346,10 @@ func kyamlDocs(data []byte, every bool) ([]*yaml.Node, error) {
 		}
 		start, end := pos+loc[0], pos+loc[1]
 		if rest := bytes.TrimSpace(s[start+4 : end]); len(rest) > 0 && rest[0] != '#' {
+			// invoking mayAlias, its defined above
+			if mayAlias(s) {
+				return nil, &parseError{line: lines + bytes.Count(s[prev:start+1], []byte("\n")) + 1}
+			}
 			return nil, nil
 		}
 		if err := parse(s[prev : start+1]); err != nil {
@@ -714,6 +719,130 @@ func scalarValue(n *yaml.Node) string {
 		return n.Value
 	}
 	return s
+}
+
+// FileAdds takes a file's path and contents, a file kustomize reads, and gives back what its aliases add once expanded, and what the aliases in each string in it add once kustomize parses that string
+// a replacement whose target's field path runs into a string, like a ConfigMap's data.cfg holding json, parses that string with yaml.v3 and marshals it back, so an anchored string named by many aliases in it is copied once per alias, see setValueInStructuredData in sigs.k8s.io/kustomize/api/filters/replacement
+// it gives back an AliasError when either is past the budget, or a SyntaxError when a part holding anchors and aliases doesnt parse, since sigs.k8s.io/yaml reads only the first node of a patch that yaml.v3 refuses, and expands its aliases there, see jsonPatchFromBytes in sigs.k8s.io/kustomize/api/internal/builtins
+func FileAdds(path string, data []byte) (Added, error) {
+	// invoking AliasesAdd for the file's own aliases, its defined above
+	a, err := AliasesAdd(path, data)
+	if err != nil {
+		return a, err
+	}
+	// invoking StringsAdd, its defined below
+	s, err := StringsAdd(path, data)
+	return a.Plus(s), err
+}
+
+// StringsAdd takes a file's path and contents, and gives back what the aliases in each string in it add once kustomize parses that string, the part of FileAdds past the file's own aliases, and an AliasError when thats past the budget
+func StringsAdd(path string, data []byte) (Added, error) {
+	// invoking stringsAdd, its defined below
+	s, over := stringsAdd(data)
+	if over {
+		return s, &AliasError{Path: path}
+	}
+	return s, nil
+}
+
+// FileReason takes the error FileAdds gave back, and gives back why a Kustomization that can read the file is refused, naming only the file, as shown
+func FileReason(err error, shown string) string {
+	var serr *SyntaxError
+	if errors.As(err, &serr) {
+		return shown + " holds yaml anchors and aliases and doesn't parse, so what they add can't be counted"
+	}
+	// invoking AliasFileReason, its defined above
+	return AliasFileReason(shown)
+}
+
+// stringsAdd gives back what the aliases in each string in yaml documents add once each string is parsed as yaml.v3 parses it, each time the string appears, an alias naming it included, and tells if one is past the budget or all are past the build's
+// a string is only parsed when it could hold an alias naming an anchor it holds, see mayAlias, and the documents only when one could, see mayHide, so a file of plain strings costs a scan
+// a string that doesnt parse adds only what its documents that parse add, since kustomize parses a target's string with yaml.v3 and leaves it as it is when that fails
+func stringsAdd(data []byte) (Added, bool) {
+	// invoking mayHide, its defined above
+	if !mayHide(data) {
+		return Added{}, false
+	}
+	// invoking streamDocs and kyamlDocs to parse it the ways kustomize can, theyre defined above, the larger of the two counts and only one parse is in memory at a time
+	docs, _ := streamDocs(data, true)
+	n, over := scalarAliasesAdd(docs)
+	docs = nil
+	if over {
+		return n, true
+	}
+	chunks, _ := kyamlDocs(data, true)
+	m, over := scalarAliasesAdd(chunks)
+	return n.Max(m), over
+}
+
+// scalarAliasesAdd gives back what the aliases in the scalars of documents add once each scalar is parsed as yaml, each alias to a scalar or the node around it counted as the node it names, and tells if one is past the budget or all are past the build's
+// each anchored node's total is memoized and each string's count is kept, so each string is parsed once and each alias costs a lookup
+func scalarAliasesAdd(docs []*yaml.Node) (Added, bool) {
+	limit := Added{Nodes: MaxBuildAliasNodes, Bytes: MaxBuildAliasBytes}
+	sizes := map[*yaml.Node]Added{}
+	// stringCount is what a string's aliases add and if thats past the budget
+	type stringCount struct {
+		added Added
+		over  bool
+	}
+	strs := map[string]stringCount{}
+	open := map[*yaml.Node]bool{}
+	var walk func(n *yaml.Node) (Added, bool)
+	walk = func(n *yaml.Node) (Added, bool) {
+		if n == nil {
+			return Added{}, false
+		}
+		if n.Kind == yaml.AliasNode {
+			return walk(n.Alias)
+		}
+		anchored := n.Anchor != ""
+		if anchored {
+			if a, ok := sizes[n]; ok {
+				return a, false
+			}
+			if open[n] {
+				return Added{}, true
+			}
+			open[n] = true
+		}
+		var total Added
+		over := false
+		if n.Kind == yaml.ScalarNode {
+			// checking if its counted already, if not its parsed now, kustomize parses the scalar's value as written, so a !!binary one is parsed as its base64
+			r, ok := strs[n.Value]
+			if !ok {
+				// invoking aliasesAdd, its defined above, a parseError keeps what the documents before it add
+				a, err := aliasesAdd([]byte(n.Value))
+				var perr *parseError
+				r = stringCount{a, err != nil && !errors.As(err, &perr)}
+				strs[n.Value] = r
+			}
+			total, over = r.added, r.over
+		}
+		for _, child := range n.Content {
+			if over {
+				break
+			}
+			var a Added
+			a, over = walk(child)
+			total = total.Plus(a)
+			over = over || total.past(limit)
+		}
+		if anchored {
+			delete(open, n)
+			sizes[n] = total
+		}
+		return total, over
+	}
+	var total Added
+	for _, d := range docs {
+		a, over := walk(d)
+		total = total.Plus(a)
+		if over || total.past(limit) {
+			return total, true
+		}
+	}
+	return total, false
 }
 
 // Copyright The SetDrift Authors

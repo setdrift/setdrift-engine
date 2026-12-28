@@ -4,6 +4,7 @@ package collect_test
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	yaml "go.yaml.in/yaml/v3"
@@ -67,6 +68,11 @@ func FuzzAliasesAdd(f *testing.F) {
 		encode(breakBomb(7, "\u0085"), 2, true, false),
 		[]byte("a: &a [x, *a]\n"),
 		[]byte("defaults: &d {a: 1}\nx: {<<: *d}\n"),
+		// a flow list sigs.k8s.io/yaml reads the first node of, with a last line yaml.v3 refuses, plain and after a separator kyaml refuses
+		[]byte(" [&a " + strings.Repeat("x", 64) + strings.Repeat(", *a", 100) + "]\n: *\n"),
+		[]byte(" [&a " + strings.Repeat("x", 64) + strings.Repeat(", *a", 100) + "]\n--- : *\n"),
+		// json in a ConfigMap's string a replacement parses as structured data
+		[]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shop\ndata:\n  cfg: |\n    {\"a\": &s \"" + strings.Repeat("x", 64) + "\", \"b\": [" + strings.TrimSuffix(strings.Repeat("*s, ", 100), ", ") + "]}\n"),
 	} {
 		f.Add(seed)
 	}
@@ -80,7 +86,32 @@ func FuzzAliasesAdd(f *testing.F) {
 				t.Errorf("the check passed yaml whose aliases add %d nodes", got)
 			}
 		}
+		// checking that FileAdds refuses all AliasesAdd does, and that each string in a file it passes, parsed as a replacement parses it, adds no more than the budget
+		_, ferr := collect.FileAdds("shop.yaml", data)
+		if err != nil && ferr == nil {
+			t.Errorf("FileAdds passed yaml AliasesAdd refused: %v", err)
+		}
+		if ferr == nil {
+			var n yaml.Node
+			if yaml.Unmarshal(data, &n) == nil {
+				scalars(&n, func(s string) {
+					if got := oracleAdds([]byte(s)); got > 1_000_000 {
+						t.Errorf("the check passed yaml holding a string whose aliases add %d nodes", got)
+					}
+				})
+			}
+		}
 	})
+}
+
+// scalars calls f with each scalar's value in n as written, without following an alias
+func scalars(n *yaml.Node, f func(string)) {
+	if n.Kind == yaml.ScalarNode {
+		f(n.Value)
+	}
+	for _, c := range n.Content {
+		scalars(c, f)
+	}
 }
 
 // Copyright The SetDrift Authors
