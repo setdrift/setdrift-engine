@@ -198,7 +198,8 @@ func scrubLine(ps *patternSet, l string) string {
 		return cur
 	}
 	// checking if the line assigns a value, like admin_password = x, if so only the value is replaced, keeping its quotes
-	if m := assignment.FindStringSubmatchIndex(cur); m != nil && m[4] >= 0 && m[5] > m[4] {
+	// a URL's scheme isnt a key, like the postgres of postgres://app%3A<password>%40db, so a line that starts with a URL is replaced whole
+	if m := assignment.FindStringSubmatchIndex(cur); m != nil && m[4] >= 0 && m[5] > m[4] && !(cur[m[4]-1] == ':' && strings.HasPrefix(cur[m[4]:], "//")) {
 		v := cur[m[4]:m[5]]
 		start, end := m[4], m[5]
 		// checking if the value is quoted, if so the quotes stay

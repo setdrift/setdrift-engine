@@ -878,33 +878,103 @@ var userinfoPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://((?:
 
 // userinfoLastAt takes a value and the places of a match of userinfoPasswordPattern, and when the @ that ends its password is encoded, %40 or %2540, moves the password's end to the last @ before the URL ends (urlEnd)
 // thats the real host, so a password holding an encoded @ then what ends a host, like the ab mK2 after the first %40 of app%3Az7%40ab mK2%40db, is judged whole, the gatekeeper has it alike, and replaced as userinfoSpanEnd tells
-// a password thats the placeholder, in a URL scrubbed already with an email after it on the line, was replaced already, so it isnt moved and isnt judged again
+// a password thats the placeholder, in a URL scrubbed already with an email after it on the line, was replaced already, so it isnt moved and isnt judged again, unless the run after it is more of the password (hostRun)
 func userinfoLastAt(v string, ix []int) {
-	// checking if the @ is encoded and the password isnt the placeholder
-	if atLen(v[ix[5]:]) < 3 || strings.HasPrefix(v[ix[4]:ix[5]], Placeholder) {
+	// checking if the @ is encoded
+	if atLen(v[ix[5]:]) < 3 {
 		return
 	}
 	// invoking lastAt to find the last @ before the URL ends, its defined below
-	if at, _ := lastAt(v, ix[5], false); at > ix[5] {
+	at, _ := lastAt(v, ix[5], false)
+	// checking if the password is the placeholder and the run after it could be a host, invoking hostRun, its defined below, if so its replaced already
+	if strings.HasPrefix(v[ix[4]:ix[5]], Placeholder) && hostRun(v[ix[5]:at]) {
+		return
+	}
+	if at > ix[5] {
 		ix[5] = at
 		ix[1] = max(ix[1], at)
 	}
 }
 
+// hostRun takes the run from a placeholder's encoded @ to its URL's last @ and tells if it could be a host, up to a plain slash, ? or #, it holds only a letter, digit, ., -, _, ~ or @, plain, %40 or %2540
+// like the db.acme.io before /shop then an email, what scrub gives back, so its kept, but not the Pb2q Pc3q before a %40 then db.acme.io, which is more of the password
+func hostRun(s string) bool {
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
+	// going through the run, each byte or @
+	for k := 0; k < len(s); {
+		if n := atLen(s[k:]); n > 0 {
+			k += n
+			continue
+		}
+		if c := s[k]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' || c == '~') {
+			return false
+		}
+		k++
+	}
+	return true
+}
+
 // userinfoSpanEnd takes a value and the start and end of a password userinfoLastAt moved to the last @, and gives back where its replacement ends
-// thats that end when the run after its first @ holds nothing that ends a host, like the ab'mK2 of app%3Az7%40ab'mK2%40db, as a password holds it, else the first @
-// a run with a space, tab, slash, ?, #, ;, comma, &, quote, bracket or > in it, like the host, path and owner ops before an email after a URL, can be a host then text, so the password left before it makes the value replaced whole (leftUserinfo in scrub.go), no host is made up
+// thats that end when the run after its first @ can only be more of the password, as passwordRun tells, like the ab'mK2 of app%3Az7%40ab'mK2%40db, else the first @
+// a run that could be a host then text, like the db.acme.io'ops before an email after a URL, leaves the password before it, so the value is replaced whole (leftUserinfo in scrub.go), no host is made up
 func userinfoSpanEnd(v string, start, end int) int {
-	// going through the password to its first @, then checking the run after it
+	// going through the password to its first @, then invoking passwordRun to check the run after it, its defined below
 	for k := start; k < end; k++ {
 		if n := atLen(v[k:]); n > 0 {
-			if strings.ContainsAny(v[k+n:end], " \t\r\f/?#;,&\"<>`)]}") {
-				return k
+			if passwordRun(v[k+n : end]) {
+				return end
 			}
-			return end
+			return k
 		}
 	}
 	return end
+}
+
+// passwordRun tells if a run between a password's first @ and its last holds only what a password holds and no host does, a letter, digit, -, _, ~, ', or @, plain, %40 or %2540
+// or an escape of a letter, digit, -, _, ~ or ', like %27, so an encoded slash, ?, #, space, comma, ;, & or |, a colon, a pipe or a byte beyond ASCII, like the no-break space, isnt
+// a dot, plain or %2E, isnt either, a run with one reads as a host, like the db.acme.io of db.acme.io.ops or db.acme.io-ops before an email
+func passwordRun(s string) bool {
+	// going through the run, each byte or escape
+	for k := 0; k < len(s); {
+		if n := atLen(s[k:]); n > 0 {
+			k += n
+			continue
+		}
+		c := s[k]
+		// checking if its an escape, if so its decoded
+		if c == '%' {
+			hi, ok1 := hexDigit(s, k+1)
+			lo, ok2 := hexDigit(s, k+2)
+			if !ok1 || !ok2 {
+				return false
+			}
+			c = hi<<4 | lo
+			k += 2
+		}
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '~' || c == '\'') {
+			return false
+		}
+		k++
+	}
+	return true
+}
+
+// hexDigit takes a string and a place and gives back the value of the hex digit there, and whether one is there
+func hexDigit(s string, k int) (byte, bool) {
+	if k >= len(s) {
+		return 0, false
+	}
+	switch c := s[k]; {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
 }
 
 // lastAt takes a string, a place and whether a space ends the URL, and gives back the place of the last @ from there to where its URL ends, plain, %40 or %2540, -1 when theres none, and where the URL ends, in one pass

@@ -158,6 +158,75 @@ func TestURLLastAtPlaceholder(t *testing.T) {
 	}
 }
 
+// check that a password ending at an encoded @ is replaced to the last @ only when the run after its first @ holds only what a password holds, else the value is replaced whole, its URL never gets a host the value didnt hold
+func TestURLLastAtAllowList(t *testing.T) {
+	const pw = "s3cretpwZq9"
+	whole := "url: " + Placeholder
+	kept := "url: postgres://app%3A" + Placeholder + "%40db.acme.io/shop"
+	for _, c := range []struct{ in, want string }{
+		{"url: postgres://app%3A" + pw + "%40db.acme.io'ops" + "@acme.io", whole},
+		{"url: postgres://app%3A" + pw + "%40db.acme.io'ops%40acme.io", whole},
+		{"url: postgres://app%3A" + pw + "%40db.acme.io|ops" + "@acme.io", whole},
+		{"url: postgres://app%3A" + pw + "%40db.acme.io'|ops" + "@acme.io", whole},
+		{"url: postgres://app%3A" + pw + "%40db.acme.io:5432|owner=ops" + "@acme.io", whole},
+		{"url: postgres://app%3A" + pw + "%40db.acme.io%2Fops" + "@acme.io", whole},
+		{"url: postgres://app%3A" + pw + "%40db.acme.io%3Fops" + "@acme.io", whole},
+		{"url: postgres://app%3A" + pw + "%40db.acme.io\u00a0ops" + "@acme.io", whole},
+		{"url: postgres://app%3A" + pw + "%40db.acme.io\u2003ops" + "@acme.io", whole},
+		{"url: postgres://app%3A" + pw + "%40db.acme.io.ops" + "@acme.io", whole},
+		{"url: postgres://app%3A" + pw + "%40db.acme.io-ops" + "@acme.io", whole},
+		{"url: postgres://app%3A" + pw + "%40db.acme.io~ops" + "@acme.io", whole},
+		{"url: postgres://app%3A" + pw + "%40ab%7CmK2%40db.acme.io/shop", whole},
+		{"url: postgres://app%3A" + pw + "%40ab%2EmK2%40db.acme.io/shop", whole},
+		{"url: postgres://app%3A" + pw + "%40ab'mK2%40db.acme.io/shop", kept},
+		{"url: postgres://app%3A" + pw + "%40ab%27mK2%40db.acme.io/shop", kept},
+		{"url: postgres://app%3A" + pw + "%40ab_mK2~x-y%40db.acme.io/shop", kept},
+		{"url: postgres://app%3A" + pw + "%40ab%2540mK2%40db.acme.io/shop", kept},
+	} {
+		v := "name: shop\n" + c.in + "\ninterval: 5m"
+		out := scrub(v)
+		if want := "name: shop\n" + c.want + "\ninterval: 5m"; out != want {
+			t.Errorf("scrub(%q)\n = %q\nwant %q", c.in, out, want)
+		}
+		// checking that scrubbing the output again changes nothing
+		if again := scrub(out); again != out {
+			t.Errorf("scrub(scrub(%q)) = %q, want %q", c.in, again, out)
+		}
+	}
+}
+
+// check that a URL whose password is the placeholder with more of the password after its encoded @, like what an earlier scrub left, has that rest replaced, the value whole when the rest could be a host then text, and that scrubbing that again changes nothing
+func TestURLLastAtPlaceholderRest(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"url: postgres://app%3A" + Placeholder + "%40Pb2q Pc3q%40db.acme.io/shop", "url: " + Placeholder},
+		{"url: postgres://app%3A" + Placeholder + "%40Pb2q|Pc3q%40db.acme.io/shop", "url: " + Placeholder},
+		{"url: postgres://app%3A" + Placeholder + "%40Pb2q'Pc3q%40db.acme.io/shop", "url: postgres://app%3A" + Placeholder + "%40db.acme.io/shop"},
+	} {
+		v := "name: shop\n" + c.in + "\ninterval: 5m"
+		out := scrub(v)
+		if want := "name: shop\n" + c.want + "\ninterval: 5m"; out != want {
+			t.Errorf("scrub(%q)\n = %q\nwant %q", c.in, out, want)
+		}
+		if again := scrub(out); again != out {
+			t.Errorf("scrub(scrub(%q)) = %q, want %q", c.in, again, out)
+		}
+	}
+}
+
+// check that a line that is only a URL whose password is replaced whole is replaced whole, its scheme isnt read as a key, like postgres:<placeholder>
+func TestURLLastAtNoSchemeKey(t *testing.T) {
+	for _, in := range []string{
+		"postgres://app%3Axxx%40db.acme.io/shop mail ops" + "@acme.io",
+		"postgres://app%3A%2A%2A%2A%40db.acme.io/shop mail ops" + "@acme.io",
+		"postgres://app%3APa1q%40db.acme.io/shop ops" + "@acme.io and redis://u%3APb2q%40cache.acme.io",
+	} {
+		out := scrub("name: shop\n" + in + "\ninterval: 5m")
+		if want := "name: shop\n" + Placeholder + "\ninterval: 5m"; out != want {
+			t.Errorf("scrub(%q)\n = %q\nwant %q", in, out, want)
+		}
+	}
+}
+
 // check that a placeholder before an encoded @ counts as a password left only with another @ before its URL ends, not one later on the line
 func TestLeftUserinfoURLEnd(t *testing.T) {
 	for _, c := range []struct {
