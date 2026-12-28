@@ -324,6 +324,10 @@ func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
 				ix[k] += off
 			}
 		}
+		// checking if its the pattern of a URL whose userinfo alone is encoded, if so its password runs to the last @ before the URL ends, invoking userinfoLastAt, its defined below
+		if p.re == userinfoPasswordPattern {
+			userinfoLastAt(v, ix)
+		}
 		if skip != nil && passed < maxPassedOver && ix[1]-ix[0] <= maxPassedLen {
 			restart, past := skip(v, ix)
 			// checking if it runs past its host, if so the search goes on from where its user starts
@@ -866,7 +870,68 @@ var twicePasswordPattern = regexp.MustCompile(strings.ReplaceAll(strings.TrimSuf
 // userinfoPasswordPattern finds scheme://user%3Apassword%40host or scheme://user%3Apassword@host, a URL whose userinfo alone is encoded, its groups are the user and the password
 // the password holds no plain slash, ?, # or @, so a path after a port, like the 8443/acme/shop.git@v1.2.3 of https://git.acme.io%3A8443/acme/shop.git@v1.2.3, isnt one
 // the user can hold an encoded @, like the alice%40acme of https://alice%40acme%3A<password>@db, and the user and the password a ' plain or %27, as withQuotes has it
-var userinfoPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://((?:` + withQuotes(`(?:`+percentUser+`|\x2540)`, percentUserNear, encodedQuoteRun, "+") + `)?)\x253[aA](` + withQuotes(`(?:[^%\s"'<>\x60&/?#@]|`+percentPasswordEscape+`)`, percentPasswordNear, encodedQuoteRun, "+?") + `)(?:\x2540|@)` + percentHostStart + percentHost + `*` + percentHostEnd)
+var userinfoPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://((?:` + withQuotes(`(?:`+percentUser+`|\x2540)`, percentUserNear, encodedQuoteRun, "+") + `)?)\x253[aA](` + withQuotes(`(?:[^%\s"'<>\x60&/?#@]|`+percentPasswordEscape+`)`, percentPasswordNear, encodedQuoteRun, "+?") + `)(?:@` + percentHostStart + percentHost + `*` + percentHostEnd + `|(?:\x2540|\x252540)(?:` + percentHostStart + percentHost + `*` + percentHostEnd + `)?)`)
+
+// userinfoLastAt takes a value and the places of a match of userinfoPasswordPattern, and when the @ that ends its password is encoded, %40 or %2540, moves the password's end to the last @ before the URL ends (urlEnd)
+// thats the real host, so a password holding an encoded @ then what ends a host, like the ab mK2 after the first %40 of app%3Az7%40ab mK2%40db, is replaced whole and judged whole, the gatekeeper has it alike
+func userinfoLastAt(v string, ix []int) {
+	// checking if the @ is encoded
+	if atLen(v[ix[5]:]) < 3 {
+		return
+	}
+	// invoking lastAt to find the last @ before the URL ends, its defined below
+	if at, _ := lastAt(v, ix[5], false); at > ix[5] {
+		ix[5] = at
+		ix[1] = max(ix[1], at)
+	}
+}
+
+// lastAt takes a string, a place and whether a space ends the URL, and gives back the place of the last @ from there to where its URL ends, plain, %40 or %2540, -1 when theres none, and where the URL ends, in one pass
+// a space or tab ends a URL encoded whole, which holds none
+func lastAt(s string, from int, spaces bool) (at, end int) {
+	at = -1
+	// going through the URL, invoking urlEnd to check if it ends here, its defined below
+	for k := from; k < len(s); k++ {
+		if urlEnd(s, k) || spaces && (s[k] == ' ' || s[k] == '\t') {
+			return at, k
+		}
+		if atLen(s[k:]) > 0 {
+			at = k
+		}
+	}
+	return at, len(s)
+}
+
+// urlEnd tells if a URL ends at a place of a string, at a line break, an = after a space and a name, a quote then a comma, a space before a #, or what starts another URL, ://, %3A%2F%2F or %253A%252F%252F in any case
+// so the value after it, like the --git= flag, the ,"owner": field or the # owner comment after a URL, or another URL, like https://git.acme.io/acme/shop.git@v1.2.3, isnt read as its password
+// a space, quote, slash, ? or # alone doesnt end it, a password can hold them, like the ' mK2 of app%3Az7%40ab' mK2%40db
+func urlEnd(s string, k int) bool {
+	switch c := s[k]; c {
+	case '\n', '\r':
+		return true
+	case '=':
+		// checking if a name after a space is before it, like the --git of --git=, an = inside a password isnt
+		j := k
+		for j > 0 && nameByte(s[j-1]) {
+			j--
+		}
+		return j < k && j > 0 && (s[j-1] == ' ' || s[j-1] == '\t')
+	case '"', '\'':
+		return k+1 < len(s) && s[k+1] == ','
+	case ' ', '\t':
+		return k+1 < len(s) && s[k+1] == '#'
+	case ':':
+		return strings.HasPrefix(s[k:], "://")
+	case '%':
+		return len(s)-k >= 9 && strings.EqualFold(s[k:k+9], "%3A%2F%2F") || len(s)-k >= 15 && strings.EqualFold(s[k:k+15], "%253A%252F%252F")
+	}
+	return false
+}
+
+// nameByte tells if c can be in a name before an =, a letter, digit, _, . or -
+func nameByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-'
+}
 
 // percentPassword tells if a match of percentPasswordPattern or userinfoPasswordPattern holds a password, judged as urlPassword judges it once decoded
 // so an encoded ${PW}, 8443%2Facme or Windows drive's path, like the C and %2Fx of file%3A%2F%2FC%3A%2Fx%40y, isnt one

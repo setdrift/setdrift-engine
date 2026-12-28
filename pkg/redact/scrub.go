@@ -215,9 +215,12 @@ func scrubLine(ps *patternSet, l string) string {
 	return indent + Placeholder
 }
 
-// leftUserinfo tells if a line holds a placeholder right before a URL's @, plain or encoded once or twice, with another @ after it in the same host, before a plain slash, ?, # or what ends the URL, or right before an encoded @ with a plain @ anywhere after it on the line
+// leftUserinfo tells if a line holds a placeholder right before a URL's @, plain or encoded once or twice, with another @ after it in the same host, before a plain slash, ?, # or what ends the URL, or right before an encoded @ with another @ after it before the URL ends (urlEnd in patterns.go)
 // thats a password holding an encoded @ that was replaced only to that @, like the -'0'<rest>@db after app%3ASETDRIFT_REDACTED%40, so the rest of the password is still there and the value is replaced whole
+// the last @ of a URL is found once, so a line of many placeholders is gone through once
 func leftUserinfo(l string) bool {
+	// at is the last @ of the URL found last and end where it ends, so a placeholder before end is in it
+	at, end := -1, -1
 	// going through each placeholder
 	for from := 0; ; {
 		i := strings.Index(l[from:], Placeholder)
@@ -231,13 +234,14 @@ func leftUserinfo(l string) bool {
 		if n == 0 {
 			continue
 		}
-		// checking if the @ is encoded and a plain @ follows later on the line, if so the password went on past a space, slash, quote or other stop to that @, like the ' mK2 in app%3ASETDRIFT_REDACTED%40ab' mK2@db
+		// checking if the @ is encoded and another @ follows before the URL ends, if so the password went on past a space, slash, quote or other stop to that @, like the ' mK2 in app%3ASETDRIFT_REDACTED%40ab' mK2@db
+		// invoking lastAt to find the URL's last @ when the placeholder is past the URL found last, its defined in patterns.go
 		if n > 1 {
-			rest := l[k+n:]
-			if e := strings.IndexByte(rest, '\n'); e >= 0 {
-				rest = rest[:e]
+			if k >= end {
+				// invoking encodedWhole to check if its a URL encoded whole, which a space ends, its defined below
+				at, end = lastAt(l, k, encodedWhole(l, max(end, 0), k))
 			}
-			if strings.IndexByte(rest, '@') >= 0 {
+			if at > k {
 				return true
 			}
 		}
@@ -252,6 +256,21 @@ func leftUserinfo(l string) bool {
 			}
 		}
 	}
+}
+
+// encodedWhole tells if the URL a place is in is encoded whole, its :// written %3A%2F%2F or %253A%252F%252F in any case, looking back from the place to a space or a place before it
+// like the next: https%3A%2F%2Fapp%3A<placeholder>%40db.acme.io%2Fshop and mail ops of a URL encoded whole, whose URL ends at the space
+func encodedWhole(l string, from, k int) bool {
+	// going back from the place, checking what starts the URL
+	for j := k - 1; j >= from && !spaceByte(l[j]); j-- {
+		switch {
+		case strings.HasPrefix(l[j:], "://"):
+			return false
+		case l[j] == '%' && (len(l)-j >= 9 && strings.EqualFold(l[j:j+9], "%3A%2F%2F") || len(l)-j >= 15 && strings.EqualFold(l[j:j+15], "%253A%252F%252F")):
+			return true
+		}
+	}
+	return false
 }
 
 // atLen gives back the length of the @ a string starts with, plain, %40 or %2540 in any case, or 0 when it starts with none
