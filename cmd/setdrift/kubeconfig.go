@@ -88,8 +88,30 @@ func explainKubeconfig(err error, rules *clientcmd.ClientConfigLoadingRules, raw
 			"`aws eks update-kubeconfig --name <cluster>`, `az aks get-credentials`, `gcloud container clusters get-credentials` "+
 			"or `kind create cluster`, then check `kubectl get namespaces` works; or pass --kubeconfig <file>", lookedIn(rules))
 	}
+	// invoking hiddenKubeconfig to word an error that can quote the file, its defined below
+	if hidden := hiddenKubeconfig(err, source); hidden != nil {
+		return hidden
+	}
 	// anything else is a terminal error, wrapped as is
 	return fmt.Errorf("reading the kubeconfig: %w", err)
+}
+
+// loadFailed matches client-go's error for a kubeconfig file that doesnt parse, the groups are the file and the parser's message
+var loadFailed = regexp.MustCompile(`(?s)error loading config file "(.+?)": (.*)`)
+
+// hiddenKubeconfig takes a kubeconfig loading error and the flag or variable that named the file, and gives back one that never quotes the file, or nil when the error cant quote it
+// the parser's message can quote a complex key whole, token and all, and client-go's proxy-url error quotes the URL, password and all
+func hiddenKubeconfig(err error, source string) error {
+	msg := err.Error()
+	// checking if the file doesnt parse, if so the error names the file and the line, redact.ParseError is defined in pkg/redact/parse.go
+	if m := loadFailed.FindStringSubmatch(msg); m != nil {
+		return fmt.Errorf("%s %s: %w", source, m[1], redact.ParseError(errors.New(m[2])))
+	}
+	// checking if a cluster's proxy-url doesnt parse, if so the error says so without the URL
+	if strings.Contains(msg, "invalid 'proxy-url'") {
+		return errors.New("reading the kubeconfig: a cluster's proxy-url isn't a valid URL (left out of this error, as it may hold a password)")
+	}
+	return nil
 }
 
 // expandHome takes a path and expands a leading ~ the shell left alone, as in --kubeconfig=~/x

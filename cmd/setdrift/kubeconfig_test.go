@@ -38,7 +38,7 @@ contexts: [{name: a, context: {cluster: c, user: u}}, {name: b, context: {cluste
 	}{
 		{"missing --kubeconfig", filepath.Join(dir, "nope"), "", "no such file"},
 		{"empty", write("empty", ""), "", "no kubeconfig found"},
-		{"malformed", write("bad", "clusters: [ {"), "", "reading the kubeconfig"},
+		{"malformed", write("bad", "clusters: [ {"), "", "yaml doesn't parse at line 1"},
 		{"no current context", write("two", two), "", "pass --context with one of a, b"},
 		{"unknown context", filepath.Join(dir, "two"), "prod", `no context "prod"; its contexts are: a, b`},
 	} {
@@ -121,6 +121,32 @@ func TestWarnInsecure(t *testing.T) {
 	warnInsecure(&b, &kubeContext{name: "dev", config: &rest.Config{Host: "https://k.example.com", TLSClientConfig: rest.TLSClientConfig{Insecure: true}}})
 	if !strings.Contains(b.String(), "context dev skips the API server's certificate check") {
 		t.Errorf("no warning: %q", b.String())
+	}
+}
+
+// check that a malformed kubeconfig, or a bad proxy-url, fails without quoting the file, as client-go's own message can hold a token or password
+func TestKubeconfigErrorsHideValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	dir := t.TempDir()
+	for _, c := range []struct{ name, content, want string }{
+		{"complex key", "apiVersion: v1\nkind: Config\nusers:\n- name: u\n  user:\n    ? {token: " + v + "}\n    : x\n", "doesn't parse"},
+		{"bad type", "apiVersion: v1\nkind: Config\nusers:\n- name: u\n  user: [" + v + "]\n", "doesn't parse"},
+		{"proxy-url", "apiVersion: v1\nkind: Config\ncurrent-context: a\nclusters: [{name: c, cluster: {server: \"https://127.0.0.1:1\", proxy-url: \"http://u:" + v + "@proxy:bad port\"}}]\n" +
+			"users: [{name: u, user: {token: t}}]\ncontexts: [{name: a, context: {cluster: c, user: u}}]\n", "proxy-url"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := filepath.Join(dir, strings.ReplaceAll(c.name, " ", "-"))
+			if err := os.WriteFile(p, []byte(c.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("KUBECONFIG", "")
+			// invoking loadConfig, its defined in kubeconfig.go
+			_, err := loadConfig(p, "")
+			if err == nil || strings.Contains(err.Error(), v[4:12]) || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), p) && c.name != "proxy-url" {
+				t.Errorf("got %v, want %q and the path, without the content", err, c.want)
+			}
+		})
 	}
 }
 

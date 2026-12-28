@@ -9,7 +9,9 @@ package kbuild
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -235,7 +237,10 @@ var errPanicked = errors.New("kustomize panicked")
 
 // Run takes a filesystem and a Kustomization's directory in it, and gives back what kustomize builds with its default options, plugins and Helm off
 // kyaml panics on some fields of the wrong type, like annotations written as a list, so a panic comes back as errPanicked rather than a crash that prints the value
+// kustomize logs through the standard logger, and some of its lines quote a value, like a Secret's in a var or a label's in a selector, so the logger writes nowhere while it runs
 func Run(fSys filesys.FileSystem, dir string) (resMap resmap.ResMap, err error) {
+	// invoking quiet to send the standard logger nowhere until the build ends, its defined below
+	defer quiet()()
 	// checking if kustomize panicked, if so its message is dropped and errPanicked is given back
 	defer func() {
 		if recover() != nil {
@@ -243,6 +248,37 @@ func Run(fSys filesys.FileSystem, dir string) (resMap resmap.ResMap, err error) 
 		}
 	}()
 	return krusty.MakeKustomizer(krusty.MakeDefaultOptions()).Run(fSys, dir)
+}
+
+// logMu guards logQuiet and logWriter, as builds can run at once
+var logMu sync.Mutex
+
+// logQuiet counts the builds running, and logWriter is where the standard logger wrote before the first of them
+var (
+	logQuiet  int
+	logWriter io.Writer
+)
+
+// quiet sends the standard logger nowhere, and gives back the func that gives it back once the last build running ends
+func quiet() func() {
+	logMu.Lock()
+	defer logMu.Unlock()
+	// checking if this is the first build running, if so the logger's writer is kept and replaced
+	if logQuiet == 0 {
+		logWriter = log.Writer()
+		log.SetOutput(io.Discard)
+	}
+	logQuiet++
+	return func() {
+		logMu.Lock()
+		defer logMu.Unlock()
+		logQuiet--
+		// checking if this was the last build running, if so the logger writes where it did before
+		if logQuiet == 0 {
+			log.SetOutput(logWriter)
+			logWriter = nil
+		}
+	}
 }
 
 // buildError takes a Kustomization's directory and the kind of failure, and gives back the error, with the kubectl kustomize command that shows kustomize's own message
