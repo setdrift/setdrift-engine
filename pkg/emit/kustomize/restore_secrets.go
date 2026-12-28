@@ -104,7 +104,7 @@ func nothingToDo(p *playbook, nothing []writtenFile) {
 	// listing each one with the controller that writes it
 	for _, w := range nothing {
 		// the name comes from the snapshot, so its a code span, inlineCode is defined in restore_controllers.go
-		p.printf("- %s %s, by %s\n", w.resource.Kind, inlineCode(w.resource.Namespace+"/"+w.resource.Name), controllersOf(w.resource))
+		p.printf("- %s %s, by %s\n", w.resource.Kind, inlineCode(w.resource.Namespace+"/"+w.resource.Name), codeList(controllerNames(w.resource)))
 	}
 	p.printf("\n")
 }
@@ -200,7 +200,8 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 		merge := ""
 		// checking if a controller writes the other keys, if so the file is marked merge
 		if len(Generated(r)) > 0 {
-			merge = ", merge: " + controllersOf(r) + " writes the other keys"
+			// the controllers' names come from the snapshot, so each is a code span, codeList is defined below
+			merge = ", merge: " + codeList(controllerNames(r)) + " writes the other keys"
 		}
 		p.printf("- `%s` (%s %s%s)\n", w.path, r.Kind, inlineCode(r.Namespace+"/"+r.Name), merge)
 		// one Labeler for the file, so two secret-looking keys in it dont look the same, its defined in pkg/redact/label.go
@@ -375,6 +376,12 @@ func itemName(n *yamlv3.Node) string {
 
 // controllersOf names the field managers that wrote r's generated values, sorted and each once
 func controllersOf(r *snapshotv1alpha1.Resource) string {
+	// invoking controllerNames for the names, its defined below
+	return strings.Join(controllerNames(r), ", ")
+}
+
+// controllerNames gives back the field managers that wrote r's generated values, sorted and each once
+func controllerNames(r *snapshotv1alpha1.Resource) []string {
 	var names []string
 	// going through each generated value, Generated is defined in kustomize.go
 	for _, red := range Generated(r) {
@@ -387,7 +394,27 @@ func controllersOf(r *snapshotv1alpha1.Resource) string {
 		}
 	}
 	sort.Strings(names)
-	return strings.Join(names, ", ")
+	return names
+}
+
+// codeList gives back the names as code spans, comma separated, so a name from the snapshot reads as text, inlineCode is defined in restore_controllers.go
+func codeList(names []string) string {
+	spans := make([]string, len(names))
+	// making each name a code span
+	for i, n := range names {
+		spans[i] = inlineCode(n)
+	}
+	return strings.Join(spans, ", ")
+}
+
+// codeCell gives back s as a code span for a markdown table cell, empty when s is
+// cell leaves no backtick or "|" in, and comment no control character, theyre defined in manifest.go
+func codeCell(s string) string {
+	// checking if theres nothing to show, if so theres no span
+	if s == "" {
+		return ""
+	}
+	return "`" + cell(comment(s)) + "`"
 }
 
 // pullSecret tells if r is an image pull Secret, by its type
