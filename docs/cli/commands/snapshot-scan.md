@@ -18,7 +18,7 @@ Each `<path>` is a file or a directory, and a directory is read with everything 
 | `.pb`, the agent's `.pb.zst` and the readable `.json` | Snapshots |
 | Any other text file, like a `.txt`, a `.md` or a `cm.yaml.bak` | Text, one line at a time |
 
-Extensions match in any case, so `cm.YAML` is a manifest. A file in UTF-16 with a byte order mark is read as text too. Comments are read as well, since a credential can be left in one.
+Extensions match in any case, so `cm.YAML` is a manifest. A file in UTF-16 with a byte order mark is read as text too. Comments, YAML anchor names and tags are read as well, since a credential can be left in one. So is a key that looks like a credential itself, listed under `a key that looks like a credential`.
 
 The command skips these, and names each one on stderr with the reason, so none is skipped without saying so.
 

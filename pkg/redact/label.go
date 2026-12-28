@@ -46,7 +46,32 @@ func secretWhole(s string) bool {
 	if len(s) < minLabelJudged && !strings.ContainsAny(s, "=:@") {
 		return false
 	}
-	return s != Placeholder && judge(s) != ""
+	// invoking idShape to check if its a part shaped like a key or an ID, a long run of letters with digits, hex or a UUID, its defined below
+	return s != Placeholder && (idShape(s) || judge(s) != "")
+}
+
+// longPart matches a run of 16 or more letters and digits, hexPart one of hex digits, uuidShape a UUID, each can be an API key the patterns call an ID
+var (
+	longPart  = regexp.MustCompile(`^[A-Za-z0-9]{16,}$`)
+	hexPart   = regexp.MustCompile(`^[0-9A-Fa-f]{16,}$`)
+	uuidShape = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
+)
+
+// idShape tells if a name is shaped like a key or an ID, so its never shown in a name
+// thats 16 or more hex digits with a digit in them, a UUID, or 16 or more letters and digits a sixth or more of them digits, like a short random password
+// a name of words, like AmazonEKSWorkerNodePolicy or previousSnapshotSha256, isnt one
+func idShape(s string) bool {
+	digits := strings.Count(s, "0") + strings.Count(s, "1") + strings.Count(s, "2") + strings.Count(s, "3") + strings.Count(s, "4") +
+		strings.Count(s, "5") + strings.Count(s, "6") + strings.Count(s, "7") + strings.Count(s, "8") + strings.Count(s, "9")
+	switch {
+	case uuidShape.MatchString(s):
+		return true
+	case hexPart.MatchString(s):
+		return digits > 0
+	case longPart.MatchString(s):
+		return digits >= 3 && digits*6 >= len(s)
+	}
+	return false
 }
 
 // Label takes one list item name or map key and gives it back as it can be shown, the stand-in when it looks like a secret
@@ -148,9 +173,14 @@ func (l *Labeler) Path(path string) string {
 		return path
 	}
 	// marking each byte to hide, runs that overlap or touch are hidden as one
+	// each run is hidden on to the next bracket, quote or the end, as the rest of a key with a secret in it, like the end of a password, may not look like one alone
 	hidden := make([]bool, len(path))
 	for _, sp := range spans {
-		for i := sp[0]; i < sp[1]; i++ {
+		end := len(path)
+		if j := strings.IndexAny(path[sp[1]:], `[]"`); j >= 0 {
+			end = sp[1] + j
+		}
+		for i := sp[0]; i < end; i++ {
 			hidden[i] = true
 		}
 	}

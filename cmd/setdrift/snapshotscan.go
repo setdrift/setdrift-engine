@@ -321,6 +321,13 @@ func scanFile(p string) ([]scanHit, string, error) {
 		// its the file's own lines, so a comment the parser drops, like one on a --- line or after a ..., is read too
 		hits := commentHits(p, b)
 		for _, pt := range parts {
+			// checking if its a document's anchor names and tags, if so each is scanned as a value
+			if pt.names != nil {
+				for _, h := range redact.ScanValues(pt.names) {
+					hits = append(hits, scanHit{file: p, object: fmt.Sprintf("document %d, an anchor or tag", pt.doc), path: "read as a value", why: h.Why})
+				}
+				continue
+			}
 			// checking if its an object, if so its scanned as one, the values around the objects are scanned as plain values
 			if pt.object != nil {
 				hits = append(hits, scanObject(p, pt.object)...)
@@ -407,16 +414,16 @@ func linePairs(t string) (any, bool) {
 func textLines(file string, b []byte) []scanHit {
 	var hits []scanHit
 	prevName := ""
-	for i, line := range strings.Split(string(b), "\n") {
-		// taking off the indent, a list's dash and a trailing comma, so YAML and JSON lines read alike
+	// invoking lineBreak to split on a carriage return too, as YAML does, its defined below
+	for i, line := range lineBreak.Split(string(b), -1) {
+		// taking off the indent, a comment's #, a list's dash and a trailing comma, so YAML and JSON lines read alike
+		// a comment is read as any other line, so an env var commented out keeps its name with its value
 		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "#") {
+			t = strings.TrimSpace(strings.TrimLeft(t, "#"))
+		}
 		for strings.HasPrefix(t, "- ") || t == "-" {
 			t = strings.TrimSpace(strings.TrimPrefix(t, "-"))
-		}
-		// checking if its a comment, if so the text after its # is read as any other line, as a credential can be left in one
-		if strings.HasPrefix(t, "#") {
-			prevName = ""
-			t = strings.TrimSpace(strings.TrimLeft(t, "#"))
 		}
 		t = strings.TrimSpace(strings.TrimSuffix(t, ","))
 		// checking if its blank, if so theres nothing to scan
@@ -463,6 +470,9 @@ func textLines(file string, b []byte) []scanHit {
 	return hits
 }
 
+// lineBreak matches a line break, a newline, a carriage return or both
+var lineBreak = regexp.MustCompile(`\r\n|\r|\n`)
+
 // lineValue takes the value on a line of key: value and gives back what to scan, a flow mapping or list whose keys are all plain names as it parses, else the text without its quotes
 func lineValue(s string) any {
 	s = strings.TrimSpace(s)
@@ -502,9 +512,11 @@ func plainKeys(v any) bool {
 // docPart is one object in a file, or the values of a document around its objects, so every value in the file is scanned
 // an anchor defined outside the objects, or a key of a list beside its items, is in a document's rest
 // comments arent in a part, commentHits reads them from the file's lines
+// names are a document's anchor names and tags, which the parse drops, given in a part of their own
 type docPart struct {
 	object map[string]any
 	rest   any
+	names  []any
 	doc    int
 }
 
@@ -545,6 +557,10 @@ func documents(b []byte) ([]docPart, error) {
 		if err := hiddenError(h, fmt.Sprintf("document %d", n)); err != nil {
 			return nil, err
 		}
+		// invoking nodeNames to read the anchor names and tags the parse drops, its defined below
+		if names := nodeNames(doc); len(names) > 0 {
+			out = append(out, docPart{names: names, doc: n})
+		}
 		// checking if its an object, a document thats a list or a plain value holds no object, all of it is scanned as values
 		m, ok := v.(map[string]any)
 		if !ok {
@@ -570,13 +586,29 @@ func documents(b []byte) ([]docPart, error) {
 			rest["items"] = others
 		case isSnapshot && m["kind"] == nil:
 			// keeping each resource's manifest, and the rest of each resource in rest
+			// a manifest given as manifestJson, the protobuf field's JSON name, is parsed as one, as snapshot.Parse reads it
 			var rs []any
-			for _, r := range resources {
+			for i, r := range resources {
 				if rm, ok := r.(map[string]any); ok {
 					if mm, ok := rm["manifest"].(map[string]any); ok {
 						out = append(out, docPart{object: mm, doc: n})
 						rm = maps.Clone(rm)
 						delete(rm, "manifest")
+						r = rm
+					}
+					if js, ok := rm["manifestJson"].(string); ok && js != "" {
+						var mm map[string]any
+						// invoking hiddenValue to refuse a key given twice, as for a protobuf snapshot's manifest, its defined below
+						h, err := hiddenValue([]byte(js))
+						if err != nil || json.Unmarshal([]byte(js), &mm) != nil || mm == nil {
+							return nil, fmt.Errorf("can't be read as YAML or JSON, so it wasn't scanned: document %d, resource %d's manifestJson doesn't parse as a JSON object (content left out of this error, as it may hold secrets)", n, i+1)
+						}
+						if err := hiddenError(h, fmt.Sprintf("document %d, resource %d's manifestJson", n, i+1)); err != nil {
+							return nil, err
+						}
+						out = append(out, docPart{object: mm, doc: n})
+						rm = maps.Clone(rm)
+						delete(rm, "manifestJson")
 						r = rm
 					}
 				}
@@ -591,25 +623,73 @@ func documents(b []byte) ([]docPart, error) {
 	}
 }
 
+// nodeNames takes a document and gives back its anchor names and tags, a tag without its ! marks, the standard !! tags left out
+// the parse keeps neither, so a credential written as one would be dropped unread
+func nodeNames(doc []byte) []any {
+	var root yamlv3.Node
+	if yamlv3.Unmarshal(doc, &root) != nil {
+		return nil
+	}
+	var out []any
+	var walk func(*yamlv3.Node)
+	// walking each node, an alias isnt followed, its anchor is read where its defined
+	walk = func(nd *yamlv3.Node) {
+		if nd.Anchor != "" {
+			out = append(out, nd.Anchor)
+		}
+		// checking if its a tag of the files own, written there, not one the parser gives, like !!str
+		if nd.Tag != "" && !strings.HasPrefix(nd.Tag, "!!") && nd.Style&yamlv3.TaggedStyle != 0 {
+			out = append(out, strings.TrimLeft(nd.Tag, "!"))
+		}
+		for _, c := range nd.Content {
+			walk(c)
+		}
+	}
+	walk(&root)
+	return out
+}
+
 // commentHits takes a YAML or JSON file that parsed and gives back the hits in its comments, each comment's text read as a line of text by textLines
 // its the file's own lines, not what the parser keeps, so no comment is missed, one on a --- line, after a ..., or inside a flow collection
 // a # starts a comment at the start of a line, after a space, tab or line break, or anywhere on a line that starts --- or ..., a # inside a quoted value is read too, which can list a value twice but never misses one
 func commentHits(file string, b []byte) []scanHit {
+	lines := strings.Split(string(b), "\n")
+	// view is the file with each line replaced by its comment, or blank, so the comments are read together, a name on one line with the value on the next
+	view := make([]string, len(lines))
 	var hits []scanHit
-	for i, line := range strings.Split(string(b), "\n") {
-		seen := map[string]bool{}
-		// going through each # that could start a comment, the text after each read on its own
-		for _, at := range commentStarts(line) {
-			// invoking textLines, its defined above
-			for _, h := range textLines(file, []byte(line[at:])) {
-				// checking if the line gave this rule already, if so its listed once
-				if seen[h.why] {
-					continue
-				}
-				seen[h.why] = true
-				hits = append(hits, scanHit{file: file, object: fmt.Sprintf("line %d, a comment", i+1), path: h.path, why: h.why})
+	seen := map[[2]string]bool{}
+	// add takes the hits textLines gave and the line they are on, 0 to take the line each hit gives, as line N
+	add := func(hs []scanHit, line int) {
+		for _, h := range hs {
+			n := strconv.Itoa(line)
+			if line == 0 {
+				n = strings.TrimPrefix(h.object, "line ")
 			}
+			key := [2]string{n, h.why}
+			// checking if the line gave this rule already, if so its listed once
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			hits = append(hits, scanHit{file: file, object: "line " + n + ", a comment", path: h.path, why: h.why})
 		}
+	}
+	for i, line := range lines {
+		// invoking commentStarts to find each # that could start a comment, its defined below
+		starts := commentStarts(line)
+		if len(starts) == 0 {
+			continue
+		}
+		view[i] = line[starts[0]:]
+		// going through any later # on the line, the text after each read on its own, as an earlier one could be in a quoted value
+		for _, at := range starts[1:] {
+			// invoking textLines, its defined above
+			add(textLines(file, []byte(line[at:])), i+1)
+		}
+	}
+	// invoking textLines to read the comments together, each hit gives its line
+	for _, h := range textLines(file, []byte(strings.Join(view, "\n"))) {
+		add([]scanHit{h}, 0)
 	}
 	return hits
 }
@@ -654,7 +734,7 @@ func snapshotRest(b []byte, s *snapshotv1alpha1.Snapshot) (any, error) {
 		var rest []any
 		for _, pt := range parts {
 			// checking if its a manifest, if so its scanned from the parsed snapshot instead
-			if pt.object == nil {
+			if pt.object == nil && pt.names == nil {
 				rest = append(rest, pt.rest)
 			}
 		}

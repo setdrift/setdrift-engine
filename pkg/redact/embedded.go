@@ -126,9 +126,9 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 			continue
 		case "metadata":
 			// names and labels are not secret, annotations rarely are, so only unmistakable values count there
-			ann := o.GetAnnotations()
+			// invoking annotations to read each that's a string, even when another isnt, its defined below
+			ann, raw := annotations(v)
 			keys := slices.Sorted(maps.Keys(ann))
-			changed := false
 			// going through the annotations in sorted order
 			for _, k := range keys {
 				// checking if its Argo CD's tracking id in its usual form, if so its a name, not a secret
@@ -138,14 +138,9 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 				// invoking matchValue and checking if this annotation is unmistakably a credential, if so its value is dropped, its defined in patterns.go
 				if why := matchValue(ann[k]); why != "" {
 					// invoking scrub to replace only the secret lines of a longer annotation, its defined in scrub.go
-					ann[k] = scrub(ann[k])
-					changed = true
+					raw[k] = scrub(ann[k])
 					redact("metadata.annotations."+k, why)
 				}
-			}
-			// checking if any annotation was replaced, if so they are set back since GetAnnotations gives a copy
-			if changed {
-				o.SetAnnotations(ann)
 			}
 			continue
 		}
@@ -164,6 +159,21 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 		o.Object[key] = walk(v, key, refs, redact)
 	}
 	return found
+}
+
+// annotations takes an object's metadata and gives back its annotations that are strings, and the map they are in, so one replaced is set there
+// a value that isnt a string, like true unquoted in a file, is left out, the others are still read
+func annotations(meta any) (map[string]string, map[string]any) {
+	m, _ := meta.(map[string]any)
+	raw, _ := m["annotations"].(map[string]any)
+	out := map[string]string{}
+	// going through the annotations, keeping the strings
+	for k, v := range raw {
+		if s, ok := v.(string); ok {
+			out[k] = s
+		}
+	}
+	return out, raw
 }
 
 // Hit is a value Scan found that the redactor would replace, where it is and why, never the value
@@ -193,6 +203,53 @@ func Scan(obj map[string]any) []Hit {
 		// invoking PathIn so a key that looks like a secret, or holds one between its dots, isnt shown, its defined in label.go
 		hits = append(hits, Hit{Path: labels.PathIn(obj, f.path), Why: f.why})
 	}
+	// checking the rest of metadata, the redactor reads only its annotations, so a value anywhere else in it, labels or a field of its own, is found too
+	// a name or label shaped like an ID isnt a credential to judge, so its the same judging as values outside an object
+	if meta, ok := obj["metadata"]; ok {
+		rest := meta
+		if mm, ok := meta.(map[string]any); ok {
+			rest = maps.Clone(mm)
+			delete(rest.(map[string]any), "annotations")
+			delete(rest.(map[string]any), "managedFields")
+		}
+		walk(deepCopy(rest), "metadata", nil, func(path, why string) {
+			hits = append(hits, Hit{Path: labels.PathIn(obj, path), Why: why})
+		})
+	}
+	// invoking keyHits to find a key that looks like a credential itself, its defined below
+	return append(hits, keyHits(obj, &labels)...)
+}
+
+// wordsKey matches a key of lower-case words run together in camel case, the last one maybe ending in digits, like previousSnapshotSha256
+var wordsKey = regexp.MustCompile(`^[a-z]{2,}(?:[A-Z][a-z]{2,})*(?:[A-Z][a-z]*[0-9]+)?$`)
+
+// keyHits takes a value and the Labeler its paths are shown with, and gives back a hit for each key in it that looks like a credential itself, as the redactor keeps keys
+func keyHits(root any, labels *Labeler) []Hit {
+	var hits []Hit
+	var each func(v any, path string)
+	each = func(v any, path string) {
+		switch n := v.(type) {
+		case map[string]any:
+			// going through the keys in sorted order
+			for _, k := range slices.Sorted(maps.Keys(n)) {
+				p := k
+				if path != "" {
+					p = path + "." + k
+				}
+				// invoking secretLabel to check if the key looks like a secret, its defined in label.go
+				// a key of words run together, like previousSnapshotSha256, a snapshot's own field, is a name
+				if secretLabel(k) && !wordsKey.MatchString(k) {
+					hits = append(hits, Hit{Path: labels.PathIn(root, p), Why: "a key that looks like a credential"})
+				}
+				each(n[k], p)
+			}
+		case []any:
+			for i, it := range n {
+				each(it, fmt.Sprintf("%s[%d]", path, i))
+			}
+		}
+	}
+	each(root, "")
 	return hits
 }
 
@@ -219,7 +276,8 @@ func ScanValues(v any) []Hit {
 	walk(deepCopy(v), "", nil, func(path, why string) {
 		hits = append(hits, Hit{Path: labels.PathIn(v, strings.TrimPrefix(path, ".")), Why: why})
 	})
-	return hits
+	// invoking keyHits to find a key that looks like a credential itself, its defined above
+	return append(hits, keyHits(v, &labels)...)
 }
 
 // FieldValue takes the path of a live object's field, as diff writes paths like spec.template.spec.containers[web].env[DB_TOKEN].value, and its value v

@@ -189,7 +189,8 @@ func TestSecretLookingMapKey(t *testing.T) {
 	for _, h := range hits {
 		shown = append(shown, h.Path)
 	}
-	if strings.Join(shown, " ") != "data."+redact.Label(randomName)+" data.aws" {
+	// the key itself is a hit too, as the redactor keeps keys
+	if strings.Join(shown, " ") != "data."+redact.Label(randomName)+" data.aws data."+redact.Label(randomName) {
 		t.Errorf("Scan paths = %v", shown)
 	}
 }
@@ -216,6 +217,32 @@ func TestLabelJoinedParts(t *testing.T) {
 			if got := redact.SafePath("data." + name + ".value"); strings.Contains(got, randomName) || strings.Contains(got, awsExample) {
 				t.Errorf("SafePath(%q) = %q", name, got)
 			}
+		}
+	}
+}
+
+// check that Path hides the rest of a key after a run that looks like a secret, so the end of a credential that doesnt look like one alone isnt shown
+func TestPathHidesRest(t *testing.T) {
+	tail := "/OP" + "+QR" + "=="
+	key := "AccountKey=ab+cd/ef9+Gh2/ij+KL7/mn+op/qr+st/uv+wx" + tail
+	if got := redact.SafePath("data2.a.a.a." + key); strings.Contains(got, tail) || got != "data2.a.a.a.redacted-key" {
+		t.Errorf("SafePath = %q", got)
+	}
+	if got := redact.SafePath("spec.env[" + key + "].value"); got != "spec.env[redacted-key].value" {
+		t.Errorf("SafePath = %q", got)
+	}
+}
+
+// check that a hex, UUID or short mixed part is hidden, and a name of words with digits isnt
+func TestLabelIDShapes(t *testing.T) {
+	for _, name := range []string{"password." + "9f86d081884c7d65" + "9a2feaa0c55ad015", "token-" + "3f2c9a1e-7b4d-4e8a-" + "9c61-2d5f8e7a1b30", "password." + "zz63FfkC" + "zJr4i0B3"} {
+		if got := redact.Label(name); got != "redacted-key" {
+			t.Errorf("Label(%q) = %q", name, got)
+		}
+	}
+	for _, name := range []string{"clusterFingerprint", "AmazonEKSWorkerNodePolicy", "shop-api-6d4cf56db6", "kubernetes.io/service-account-token"} {
+		if got := redact.Label(name); got != name {
+			t.Errorf("Label(%q) = %q, want it kept", name, got)
 		}
 	}
 }
