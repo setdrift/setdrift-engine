@@ -208,5 +208,34 @@ func TestParseJSONRoundTrip(t *testing.T) {
 	}
 }
 
+// check that snapshot JSON that doesnt decode is refused without its content, since protojson's message quotes the token it stopped at
+func TestParseErrorHidesValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	for _, in := range []string{
+		`{"cluster":"` + v + `"}`,
+		`{"capturedAt":"` + v + `"}`,
+		`{"` + v + `":1}`,
+		`{"schemaVersion":"` + v + `"}`,
+	} {
+		// invoking Parse, its defined in snapshot.go
+		_, err := Parse([]byte(in))
+		if err == nil || strings.Contains(err.Error(), v[4:12]) {
+			t.Errorf("%s: got %v, want it refused without its content", in, err)
+		}
+	}
+}
+
+// check that a schema version this setdrift doesnt read is named, so the user knows to upgrade
+func TestParseNamesNewerSchema(t *testing.T) {
+	for _, v := range []string{"setdrift.snapshot.v1alpha3", "setdrift.snapshot.v2"} {
+		// invoking Parse, its defined in snapshot.go
+		_, err := Parse([]byte(`{"schemaVersion":"` + v + `"}`))
+		if err == nil || !strings.Contains(err.Error(), v) {
+			t.Errorf("%s: got %v, want it named", v, err)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

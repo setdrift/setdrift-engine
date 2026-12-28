@@ -274,15 +274,16 @@ func cloudID(c *capability.Cloud) string {
 func plainError(err error) string {
 	msg := err.Error()
 	// checking if its a key the profile shouldnt have, if so it names the key
-	if i := strings.Index(msg, `unknown field "`); i >= 0 {
-		key := strings.SplitN(msg[i+len(`unknown field "`):], `"`, 2)[0]
+	// only an error that starts with it counts, a key holding the same words in another error is never shown
+	if rest, ok := strings.CutPrefix(msg, `error unmarshaling JSON: while decoding JSON: json: unknown field "`); ok {
+		key := strings.SplitN(rest, `"`, 2)[0]
 		return fmt.Sprintf("it has an unknown key %q, a profile has apiVersion, kind, metadata, target, map and objects (check the spelling)", key)
 	}
-	// removing each of the library's prefixes
-	for _, p := range []string{"error converting YAML to JSON: ", "error unmarshaling JSON: while decoding JSON: ", "yaml: "} {
-		msg = strings.ReplaceAll(msg, p, "")
+	// invoking redact.ParseLine to say where, never the library's text, which can quote a value, its defined in pkg/redact/parse.go
+	if line := redact.ParseLine(err); line > 0 {
+		return fmt.Sprintf("it isn't readable YAML at line %d (content left out of this error, as it may hold secrets)", line)
 	}
-	return "it isn't readable YAML (" + msg + ")"
+	return "it isn't readable YAML (content left out of this error, as it may hold secrets)"
 }
 
 // checkNetwork takes the target's network part and its platform, and records a choice that isnt one and a range the platform cant have

@@ -88,5 +88,20 @@ only-in-another-cluster: https://charts.example.com
 	}
 }
 
+// check that a --helm-repos file that doesnt parse is refused without its content, since yaml's message can quote a URL with a credential
+func TestLoadReposParseErrorHidesValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	path := filepath.Join(t.TempDir(), "repos.yaml")
+	if err := os.WriteFile(path, []byte("? {https://deploy:"+v+"@charts.example.com: x}\n: y\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// invoking LoadRepos, its defined in repos.go
+	_, err := LoadRepos(path)
+	if err == nil || strings.Contains(err.Error(), v[4:12]) || !strings.Contains(err.Error(), "yaml doesn't parse") {
+		t.Errorf("got %v, want the file named without its content", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

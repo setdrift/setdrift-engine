@@ -15,7 +15,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -774,17 +773,11 @@ func readerError(err error) error {
 	return errors.New("yaml doesn't split into documents (content left out of this error, as it may hold secrets)")
 }
 
-// yamlLine finds the line number a yaml syntax error starts with
-var yamlLine = regexp.MustCompile(`^yaml: line (\d+):`)
-
 // syntaxError describes a yaml error without the document, keeping only the line number when the error starts with one
 // the parser's own text can quote the content, a complex map key prints the whole key, a Secret's value too
 func syntaxError(err error) error {
-	// checking if the error starts with its line, if so the line goes with it
-	if m := yamlLine.FindStringSubmatch(err.Error()); m != nil {
-		return fmt.Errorf("yaml doesn't parse at line %s (content left out of this error, as it may hold secrets)", m[1])
-	}
-	return errors.New("yaml doesn't parse (content left out of this error, as it may hold secrets)")
+	// invoking redact.ParseError, its defined in pkg/redact/parse.go
+	return redact.ParseError(err)
 }
 
 // decodeError describes a decode error without the document, since the content may hold secrets

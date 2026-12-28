@@ -613,5 +613,20 @@ func TestKeptIdentity(t *testing.T) {
 	}
 }
 
+// check that a decisions file that doesnt parse is refused without its content, since yaml's message can quote a value
+func TestReadDecisionsParseErrorHidesValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, DecisionsFile), []byte("? {"+v+": x}\n: y\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// invoking ReadDecisions, its defined in write.go
+	_, err := ReadDecisions(dir)
+	if err == nil || strings.Contains(err.Error(), v[4:12]) || !strings.Contains(err.Error(), "isn't readable YAML") {
+		t.Errorf("got %v, want the file named without its content", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

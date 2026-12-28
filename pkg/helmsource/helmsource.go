@@ -103,7 +103,8 @@ func Annotate(r io.Reader, w io.Writer, repo string) error {
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("reading rendered manifests: %w", err)
+			// invoking redact.ParseError so a rendered Secret's value never reaches the error, its defined in pkg/redact/parse.go
+			return fmt.Errorf("reading rendered manifests: %w", redact.ParseError(err))
 		}
 		// checking if the document is empty or not a mapping, if so its dropped instead of annotated
 		if len(doc.Content) == 0 || doc.Content[0].Kind != yamlv3.MappingNode {
