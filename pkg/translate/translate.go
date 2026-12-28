@@ -17,6 +17,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/identity"
@@ -1050,7 +1051,8 @@ func (t *translator) defaultClassMark(p *Patch, ann map[string]any) {
 // zoneRedundancy takes a class whose source keeps its disks in several zones on a target that keeps each in one, and records what happens to its redundancy
 // target-defaults takes the target's one zone without asking, the others have the user choose
 func (t *translator) zoneRedundancy(p *Patch, ref string, c map[string]any, v string) {
-	lost := Lost{What: ref + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, %s's in one", v, t.tgt.Name), ToDo: "Replicate the data across zones, like a database's replicas, or use shared files"}
+	// the values from the export are escaped for RESTORE.md's table, shellmd is defined in internal/shellmd
+	lost := Lost{What: shellmd.TextCell(ref) + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, %s's in one", shellmd.TextCell(v), t.tgt.Name), ToDo: "Replicate the data across zones, like a database's replicas, or use shared files"}
 	if t.mode == ModeTargetDefaults {
 		p.Why = append(p.Why, fmt.Sprintf("its disks are kept in one zone on %s, its default, as --mode target-defaults asks: the source kept them in several (%s)", t.tgt.Name, v))
 		t.r.Lost = append(t.r.Lost, lost)

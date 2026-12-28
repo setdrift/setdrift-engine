@@ -469,7 +469,7 @@ metadata:
 		"# Restoring prod on GKE",
 		"The data in claim shop/data-db-0 | Its disk is an AWS EBS volume, and a GKE node can't attach it",
 		"The source ran Kubernetes v1.37.1",
-		"gcloud container clusters describe <new cluster>",
+		"gcloud container clusters describe '<new cluster>'",
 		"aws iam create-open-id-connect-provider",
 		"system:serviceaccount:shop:orders",
 		"apply --server-side -k translations/te2g",

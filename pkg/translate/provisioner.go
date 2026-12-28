@@ -30,11 +30,11 @@ const karpenterAWSImage = "public.ecr.aws/karpenter/controller"
 // provisionerEquivalent is the target's own node provisioner, how to turn it on, and what to do with the NodePools left out, by platform
 var provisionerEquivalent = map[platform.Distribution]struct{ turnOn, pools string }{
 	platform.AKS: {
-		turnOn: "AKS's equivalent is node auto-provisioning, AKS's managed Karpenter. RESTORE.md's `az aks create` command turns it on with `--node-provisioning-mode Auto`, or on an existing cluster run `az aks update --resource-group <resource group> --name <cluster> --node-provisioning-mode Auto`",
+		turnOn: "AKS's equivalent is node auto-provisioning, AKS's managed Karpenter. RESTORE.md's `az aks create` command turns it on with `--node-provisioning-mode Auto`, or on an existing cluster run `az aks update --resource-group '<resource group>' --name '<cluster>' --node-provisioning-mode Auto`",
 		pools:  "Write each NodePool again for it, with an AKSNodeClass in place of its EC2NodeClass",
 	},
 	platform.GKE: {
-		turnOn: "GKE's equivalent is node auto-provisioning. Turn it on with `gcloud container clusters update <cluster> --enable-autoprovisioning --max-cpu <vCPUs> --max-memory <GiB>`",
+		turnOn: "GKE's equivalent is node auto-provisioning. Turn it on with `gcloud container clusters update '<cluster>' --enable-autoprovisioning --max-cpu '<vCPUs>' --max-memory '<GiB>'`",
 		pools:  "Set its limits to at least the NodePools' own, and use compute classes for what their requirements ask for",
 	},
 }

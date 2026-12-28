@@ -105,6 +105,16 @@ func profileRegistry(r *Result) string {
 	return r.Profile.Target.Registry
 }
 
+// profileRegion gives back the target profile's region for a command, or placeholder when there's no profile, it names none, or it isn't shaped like a region
+// a region a CLI could read as something else keeps the placeholder, as kustomize's does, so the command stays in its block for the user to fill in
+func profileRegion(r *Result, placeholder string) string {
+	// checking if theres a region shaped like one, only letters, digits and dashes, so it needs no quoting, IsRegion is defined in pkg/targetprofile
+	if r.Profile == nil || !targetprofile.IsRegion(r.Profile.Target.Region) {
+		return placeholder
+	}
+	return r.Profile.Target.Region
+}
+
 // profileRegistries gives back the profile's map of source registries, nil when there's no profile
 func profileRegistries(r *Result) map[string]string {
 	if r.Profile == nil {

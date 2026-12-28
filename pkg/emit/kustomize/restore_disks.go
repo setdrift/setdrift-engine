@@ -211,7 +211,7 @@ func volumeFile(v *snapshotv1alpha1.Volume) string {
 // a handle that cant go on a command line gets <volume-handle>, perl would look for the escaped handle as it is and change nothing, saying nothing, oddHandles below lists those
 func swapHandle(v *snapshotv1alpha1.Volume) string {
 	old := "<volume-handle>"
-	// checking if the handle can go on a command line, fitsLine is defined in restore.go
+	// checking if the handle can go on a command line, fitsLine is defined in internal/shellmd
 	if fitsLine(v.VolumeHandle) {
 		old = v.VolumeHandle
 	}
@@ -236,7 +236,7 @@ func oddHandles(q *playbook, vols []*snapshotv1alpha1.Volume) {
 	q.printf("These volumes have a handle with a line break or another character a\n" +
 		"command line can't show, so their `perl` line has `<volume-handle>` in its\n" +
 		"place. In each file, put the new ID (`$NEW`) in place of the handle by hand:\n\n")
-	// writing a line per volume, the claim comes from the snapshot, so its a code span, inlineCode is defined in restore_controllers.go
+	// writing a line per volume, the claim comes from the snapshot, so its a code span, inlineCode is defined in internal/shellmd
 	for _, v := range odd {
 		q.printf("- %s in %s\n", inlineCode(v.Namespace+"/"+v.Claim), inlineCode(volumeFile(v)))
 	}

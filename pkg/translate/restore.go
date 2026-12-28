@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
@@ -31,14 +32,15 @@ func restore(r *Result, ri RestoreInfo) string {
 	if from == "" {
 		from = "the source cluster"
 	}
-	fmt.Fprintf(&b, "# Restoring %s on %s\n\n", ri.Cluster, to)
+	fmt.Fprintf(&b, "# Restoring %s on %s\n\n", shellmd.TextCell(ri.Cluster), to)
 	fmt.Fprintf(&b, "The cross-cloud version of this export's RESTORE.md, for %s cluster. Follow this one instead of that one. Steps that are the same on any cluster point to its sections by name. Commands run from the cluster's directory (where that RESTORE.md is), with `SRC` and `DST` set as it says.\n\n", text.A(to))
 
 	b.WriteString("## What comes over, and what doesn't\n\n")
 	fmt.Fprintf(&b, "Everything in the export comes over, translated for %s (README.md says what changed), except these, and why.\n\n", to)
 	b.WriteString("| What | Why | What to do |\n|---|---|---|\n")
+	// the values from the export go through shellmd.TextCell, so none renders as a link or HTML or ends a cell, its defined in internal/shellmd
 	for _, v := range ri.Volumes {
-		fmt.Fprintf(&b, "| The data in claim %s | Its disk is %s, and %s node can't attach it. The claim comes over and gets a new, empty disk | Copy the data with Velero (file system backup with Kopia) or the app's own tools, like a database's dump or replication |\n", v, diskOf(r.capMap(), r.From), text.A(to))
+		fmt.Fprintf(&b, "| The data in claim %s | Its disk is %s, and %s node can't attach it. The claim comes over and gets a new, empty disk | Copy the data with Velero (file system backup with Kopia) or the app's own tools, like a database's dump or replication |\n", shellmd.TextCell(v), diskOf(r.capMap(), r.From), text.A(to))
 	}
 	for _, p := range r.Patches {
 		// checking if its a deleted object other than a cloud resource, those have rows of their own below
@@ -46,16 +48,17 @@ func restore(r *Result, ri RestoreInfo) string {
 			why, todo := "Left out, as decided in "+DecisionsFile, "See the decision there"
 			// checking if it was left out by a rule rather than a decision, like EKS's VPC CNI settings, if so its own reason is given
 			if len(p.Why) > 0 && !strings.Contains(p.Why[0], "as decided") {
-				why, todo = strings.TrimPrefix(p.Why[0], "left out: "), "None needed"
+				why, todo = shellmd.TextCell(strings.TrimPrefix(p.Why[0], "left out: ")), "None needed"
 			}
-			fmt.Fprintf(&b, "| %s %s | %s | %s |\n", p.Kind, qualifiedName(&p), why, todo)
+			fmt.Fprintf(&b, "| %s %s | %s | %s |\n", shellmd.TextCell(p.Kind), shellmd.TextCell(qualifiedName(&p)), why, todo)
 		}
 	}
 	for _, c := range r.CloudResources {
 		// invoking cloudResourceRow for what happens to it and what to do, its defined below
 		why, todo := cloudResourceRow(c, to)
-		fmt.Fprintf(&b, "| %s (a real %s resource, through %s) | %s | %s |\n", c.Ref, c.Cloud, c.Operator, why, todo)
+		fmt.Fprintf(&b, "| %s (a real %s resource, through %s) | %s | %s |\n", shellmd.TextCell(c.Ref), c.Cloud, c.Operator, why, todo)
 	}
+	// the lost items and warnings have their values from the export escaped already, where theyre made
 	for _, l := range r.Lost {
 		fmt.Fprintf(&b, "| **%s** | %s | %s |\n", l.What, l.Why, l.ToDo)
 	}
@@ -91,7 +94,7 @@ func restore(r *Result, ri RestoreInfo) string {
 	}
 
 	next("Check the Kubernetes version")
-	fmt.Fprintf(&b, "The source ran Kubernetes %s.\n\n```sh\nkubectl --context \"$DST\" version\n```\n\n", ri.SourceVersion)
+	fmt.Fprintf(&b, "The source ran Kubernetes %s.\n\n```sh\nkubectl --context \"$DST\" version\n```\n\n", shellmd.TextCell(ri.SourceVersion))
 	b.WriteString("If the target's version is older (clouds don't all offer the newest), the apply still goes ahead, and the API server refuses any object that uses a field or version it doesn't have yet. `setdrift verify` lists those.\n\n")
 
 	if r.NetworkPolicyEngine != "" {
@@ -116,7 +119,7 @@ func restore(r *Result, ri RestoreInfo) string {
 
 	if len(r.Identities) > 0 {
 		next(TrustStep)
-		fmt.Fprintf(&b, "These ServiceAccounts keep their cloud identity, as decided in %s, and their Pods already carry the token and settings to use it (README.md). What's left is the cloud's side, trusting this %s cluster's OIDC issuer for each. First get the issuer.\n\n```sh\n%s\n```\n\n", DecisionsFile, to, r.capMap().For(r.To).Translate.OIDCIssuerCommand)
+		fmt.Fprintf(&b, "These ServiceAccounts keep their cloud identity, as decided in %s, and their Pods already carry the token and settings to use it (README.md). What's left is the cloud's side, trusting this %s cluster's OIDC issuer for each. First get the issuer.\n\n%s", DecisionsFile, to, shellmd.Block("sh", []string{r.capMap().For(r.To).Translate.OIDCIssuerCommand}))
 		for _, id := range r.Identities {
 			// invoking trustSteps to write the commands for the identity's cloud, its defined below
 			b.WriteString(trustSteps(r.capMap(), id))
@@ -126,11 +129,11 @@ func restore(r *Result, ri RestoreInfo) string {
 	if len(r.Images) > 0 {
 		next("Copy the images")
 		// invoking imagesStep for the commands, its defined in images.go
-		imagesStep(r.capMap(), &b, r.Images, r.To, r.Dir, profileRegistry(r))
+		imagesStep(r.capMap(), &b, r.Images, r.To, r.Dir, profileRegistry(r), profileRegion(r, ""))
 	}
 
 	next("Apply the translation")
-	fmt.Fprintf(&b, "Apply this directory, not the generic set.\n\n```sh\nkubectl --context \"$DST\" apply --server-side -k %s\n```\n\n", r.Dir)
+	fmt.Fprintf(&b, "Apply this directory, not the generic set.\n\n%s", shellmd.Block("sh", []string{`kubectl --context "$DST" apply --server-side -k ` + shellmd.ArgWord(r.Dir)}))
 
 	next("Supply the secret values")
 	b.WriteString("The \"Secrets\" section of RESTORE.md, the same on any cluster.\n\n")
@@ -143,7 +146,8 @@ func restore(r *Result, ri RestoreInfo) string {
 	next("Check the result")
 	b.WriteString("```sh\nsetdrift verify --context \"$DST\" .\n```\n\n")
 	fmt.Fprintf(&b, "Verify picks this translation for %s cluster and counts what's decided in %s as explained.\n", text.A(to), DecisionsFile)
-	return b.String()
+	// invoking shellmd.Clean to take off any mark that reached the text outside a block, its defined in internal/shellmd
+	return shellmd.Clean(b.String())
 }
 
 // azureGUID matches an Azure client ID, a GUID
@@ -158,7 +162,7 @@ func cloudResourceRow(c CloudResource, to string) (why, todo string) {
 		return "Stays with the source cluster, whose operator keeps managing it, as decided in " + DecisionsFile,
 			"Keep the source cluster's object. Before you ever delete that cluster or the object, set " + c.Retain + " on it, or the resource is deleted with it"
 	case Equivalent:
-		return fmt.Sprintf("Written as %s's own (%s), a new, empty resource, as decided in %s. The source's stays where it is", to, strings.Join(c.Equivalent, ", "), DecisionsFile),
+		return fmt.Sprintf("Written as %s's own (%s), a new, empty resource, as decided in %s. The source's stays where it is", to, shellmd.TextCell(strings.Join(c.Equivalent, ", ")), DecisionsFile),
 			"Fill in what README.md lists before applying, and install the target's operator. Copy the data across with the cloud's tools"
 	}
 	return "Left out, as decided in " + DecisionsFile, "No controller on the new cluster manages it. Before you ever delete the source cluster or the object, set " + c.Retain + " on it if the resource must stay"
@@ -175,7 +179,7 @@ func diskOf(m *capability.Map, d platform.Distribution) string {
 // trustSteps writes the commands that make an identity's cloud trust the new cluster for one ServiceAccount, by the cloud's trust strategy
 func trustSteps(m *capability.Map, id Identity) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "**%s/%s**", id.Namespace, id.ServiceAccount)
+	fmt.Fprintf(&b, "**%s**", shellmd.TextPath(id.Namespace, id.ServiceAccount))
 	if c := m.Cloud(id.Cloud); c != nil {
 		if write := trusts[c.Identity.Trust]; write != nil {
 			write(&b, id, "system:serviceaccount:"+id.Namespace+":"+id.ServiceAccount)
@@ -192,7 +196,7 @@ func policyKindsStep(r *Result, to string) string {
 		if k.Choice == LeaveOut {
 			continue
 		}
-		fmt.Fprintf(&b, "- **%s**, %d on the source, enforced there by %s. Only %s enforces them.", k.Key, k.Count, k.Engine, k.Engines)
+		fmt.Fprintf(&b, "- **%s**, %d on the source, enforced there by %s. Only %s enforces them.", shellmd.TextCell(k.Key), k.Count, shellmd.TextCell(k.Engine), k.Engines)
 		if k.Choice == AcceptUnenforced {
 			fmt.Fprintf(&b, " **Accepted unenforced** in %s, verify passes without it and says so every run.", DecisionsFile)
 		}
