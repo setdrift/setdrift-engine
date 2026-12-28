@@ -940,7 +940,7 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 		if d, w := t.defaultTier(tt); d != nil {
 			why = append(why, w)
 			if iops > 0 || thr > 0 {
-				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which --mode target-defaults doesn't carry: %s's default class gives its own, which may be less. Use --mode match or source-floor to carry them", ref, perfText(iops, thr), t.tgt.Name))
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which --mode target-defaults doesn't carry: %s's default class gives its own, which may be less. Use --mode match or source-floor to carry them", ref, perfText(src, iops, thr), t.tgt.Name))
 			}
 			tt, iops, thr, perGi = d, 0, 0, 0
 		}
@@ -951,7 +951,7 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	var stop bool
 	// checking if the mode keeps the source's floor, if so the class is raised to the lowest tier that holds its IOPS and throughput, else the user decides, its defined below
 	if t.mode == ModeSourceFloor {
-		if tt, why, stop = t.storageFloor(p, ref, c, tt, why, iops, thr); stop {
+		if tt, why, stop = t.storageFloor(p, ref, c, src, tt, why, iops, thr); stop {
 			return
 		}
 	}
@@ -1092,22 +1092,22 @@ func (t *translator) zoneRedundancy(p *Patch, ref string, c map[string]any, v st
 
 // storageFloor takes a class's target tier and the source's IOPS and throughput, and raises the tier to the lowest that holds them, for source-floor
 // when no tier holds them the user decides, below-source writes the tier as it is, leave-out takes the class out, stop is true when its left out
-func (t *translator) storageFloor(p *Patch, ref string, c map[string]any, tt *capability.StorageTier, why []string, iops, thr int) (*capability.StorageTier, []string, bool) {
-	up, ok := t.floorTier(tt, iops, thr)
+func (t *translator) storageFloor(p *Patch, ref string, c map[string]any, src, tt *capability.StorageTier, why []string, iops, thr int) (*capability.StorageTier, []string, bool) {
+	up, ok := t.floorTier(src, tt, iops, thr)
 	if ok {
 		if up != tt {
-			why = append(why, fmt.Sprintf("%s is more than the %s class takes, so it becomes the %s class, as --mode source-floor asks", perfText(iops, thr), tt.Tier, up.Tier))
+			why = append(why, fmt.Sprintf("%s is more than the %s class takes, so it becomes the %s class, as --mode source-floor asks", perfText(src, iops, thr), tt.Tier, up.Tier))
 		}
 		return up, why, false
 	}
-	what := fmt.Sprintf("%s sets %s, more than any %s class SetDrift writes takes from a StorageClass. --mode source-floor never writes less than the source had without asking: below-source writes the %s class and leaves the rest to set by hand, leave-out takes the class out", ref, perfText(iops, thr), t.tgt.Name, tt.Tier)
+	what := fmt.Sprintf("%s sets %s, more than any %s class SetDrift writes takes from a StorageClass. --mode source-floor never writes less than the source had without asking: below-source writes the %s class and leaves the rest to set by hand, leave-out takes the class out", ref, perfText(src, iops, thr), t.tgt.Name, tt.Tier)
 	switch t.decide(Decision{Feature: "storage-floor/" + qualifiedName(p), What: what, Options: []string{BelowSource, LeaveOut}, Basis: Fingerprint(c)}) {
 	case LeaveOut:
 		p.Delete = true
 		p.Why = append(p.Why, "left out, as decided: "+what)
 		return tt, why, true
 	case BelowSource:
-		why = append(why, fmt.Sprintf("written below the source's %s, as decided", perfText(iops, thr)))
+		why = append(why, fmt.Sprintf("written below the source's %s, as decided", perfText(src, iops, thr)))
 	}
 	return tt, why, false
 }
@@ -1409,14 +1409,18 @@ func (t *translator) zoneSetting(ref string, src *capability.StorageTier, params
 	return nil
 }
 
-// perfText writes IOPS and throughput for people
-func perfText(iops, thr int) string {
+// perfText writes IOPS and throughput for people, the throughput in the source class's unit, MiB/s or MB/s
+func perfText(src *capability.StorageTier, iops, thr int) string {
 	var parts []string
 	if iops > 0 {
 		parts = append(parts, fmt.Sprintf("%d IOPS", iops))
 	}
 	if thr > 0 {
-		parts = append(parts, fmt.Sprintf("throughput %d", thr))
+		unit := "MiB/s"
+		if src != nil && src.Performance != nil {
+			unit = throughputUnit(src.Performance)
+		}
+		parts = append(parts, fmt.Sprintf("throughput %d %s", thr, unit))
 	}
 	return strings.Join(parts, " and ")
 }

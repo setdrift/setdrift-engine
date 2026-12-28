@@ -343,5 +343,15 @@ func TestStorageDecisionSubjects(t *testing.T) {
 	}
 }
 
+// check that source-floor compares throughput in the target's unit: 2,000 MiB/s is 2,098 MB/s, above Premium SSD v2's 2,000 MB/s, so it becomes Ultra Disk
+func TestStorageFloorThroughputUnits(t *testing.T) {
+	// invoking modeClass, its defined in mode_test.go
+	p, r := modeClass(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3, throughput: \"2000\"}", platform.EKS, platform.AKS, ModeSourceFloor)
+	why := strings.Join(patchFor(r, "StorageClass", "fast").Why, "\n")
+	if p["skuName"] != "UltraSSD_LRS" || p["DiskMBpsReadWrite"] != "2098" || !strings.Contains(why, "throughput 2000 MiB/s is more than the general-ssd class takes, so it becomes the extreme class") {
+		t.Errorf("%+v\n%s\n%s", p, why, notes(r))
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
