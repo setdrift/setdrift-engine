@@ -573,7 +573,7 @@ func restoreVolume(v *snapshotv1alpha1.Volume) ([]byte, error) {
 		return nil, err
 	}
 	// the file header says what the file restores and how to use a copy instead
-	// the names and handle come from the snapshot, comment keeps a line break in one from ending the comment and adding YAML of its own, its defined in manifest.go
+	// the names and handle come from the snapshot, comment keeps a line break in one from ending the comment and adding YAML of its own, its defined in internal/shellmd
 	header := fmt.Sprintf("# Restores %s/%s with the data of volume %s (see RESTORE.md).\n"+
 		"# To use a copy, replace the volume ID with the copy's.\n", comment(v.Namespace), comment(v.Claim), comment(v.VolumeHandle))
 	return []byte(header + string(out) + "---\n" + string(claim)), nil

@@ -342,7 +342,7 @@ func TestEscapedValuesNoted(t *testing.T) {
 			return err
 		}
 		b := string(mustRead(t, p))
-		// checking if a mark is left, escapedMark is defined in restore.go
+		// checking if a mark is left, escapedMark is defined in restore_args.go
 		if strings.ContainsRune(b, escapedMark) || strings.ContainsRune(b, escapedStart) {
 			t.Errorf("%s keeps a mark", p)
 		}

@@ -79,7 +79,7 @@ func createEmptySteps(p *playbook, fill []writtenFile) {
 		"the installation did, empty. Until it exists the controller fails to\n" +
 		"start. The files have no values; apply them, then restart the namespace:\n\n")
 	var lines, nss []string
-	// building an apply command per file, controllersOf is defined below, comment in manifest.go
+	// building an apply command per file, controllersOf is defined below, comment in internal/shellmd
 	for _, w := range fill {
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f %s   # filled in by %s`,
 			shellWord(w.path), comment(controllersOf(w.resource))))

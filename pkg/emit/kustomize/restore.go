@@ -810,7 +810,7 @@ func (d *restoreData) crds(p *playbook) {
 		p.printf("| API group | Kinds |\n|---|---|\n")
 		// writing a table row per api group
 		for _, g := range sortedMapKeys(missing) {
-			// the kinds come from the snapshot and are outside a code span, so textCell keeps them from rendering as a link or HTML, its defined in manifest.go
+			// the kinds come from the snapshot and are outside a code span, so textCell keeps them from rendering as a link or HTML, its defined in internal/shellmd
 			p.printf("| `%s` | %s |\n", cell(g), textCell(strings.Join(missing[g], ", ")))
 		}
 		p.printf("\n")

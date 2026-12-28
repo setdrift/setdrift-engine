@@ -237,8 +237,8 @@ func imagesStep(m *capability.Map, b *strings.Builder, imgs []Image, to platform
 // the placeholder is the line that sets REGISTRY, or ACR for Azure's import, which takes the registry's name
 func setupLines(setup []string, registry string) []string {
 	out := append([]string{}, setup...)
-	// checking if theres a registry to put in
-	if registry == "" {
+	// checking if theres a registry to put in, one a CLI could read as something else keeps the placeholder, so no command that reads the variable is left in the block without its setting
+	if registry == "" || shellmd.ArgRefused(registry, false) {
 		return out
 	}
 	for i, l := range out {

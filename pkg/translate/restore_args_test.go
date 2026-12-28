@@ -127,6 +127,16 @@ func badWords(cmd string) (bad []string, words int) {
 			}
 			value = v
 		}
+		// checking if an option's value has an @ after any =, az reads key=@path as a file
+		for _, after := range strings.Split(value, "=")[1:] {
+			if !strings.HasPrefix(w, "-") {
+				break
+			}
+			if strings.HasPrefix(strings.TrimLeftFunc(after, unicode.IsSpace), "@") {
+				bad = append(bad, w)
+				break
+			}
+		}
 		// checking if the value starts as one a CLI reads as something else
 		for _, pre := range argStarts {
 			if strings.HasPrefix(strings.ToLower(strings.TrimLeftFunc(value, unicode.IsSpace)), pre) {
