@@ -117,11 +117,8 @@ func createStep(b *strings.Builder, r *Result, ri RestoreInfo) bool {
 // azAKSCreate takes the result and the restore info and writes the az aks create command, from the source cluster's shape
 func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	s := ri.Shape
-	location := "--location '<location>'"
-	// checking if the target profile names the region, if so the command uses it, checked as a word of the command, shellmd is defined in internal/shellmd
-	if r.Profile != nil && r.Profile.Target.Region != "" {
-		location = shellmd.FlagArg("--location", r.Profile.Target.Region)
-	}
+	// invoking profileRegion for the target profile's region, or the placeholder, its defined in profile.go
+	location := "--location " + profileRegion(r, "'<location>'")
 	lines := []string{"az aks create --resource-group '<resource group>' --name '<new cluster>' " + location + " --tier standard"}
 	// checking if the source's version is known, and only digits, if so the same minor version is asked for
 	if v := minorVersion(ri.SourceVersion); minorDigits.MatchString(v) {
@@ -193,9 +190,9 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 		if s.Arm {
 			arch = " The nodes were arm64, so choose an Arm size, a name with a p after the number, like Standard_D2ps_v6."
 		}
-		fmt.Fprintf(b, "Each node had about %d vCPUs and %d GiB. These sizes have that:%s\n\n```sh\naz vm list-sizes --location '<location>' --query \"[?numberOfCores==\\`%d\\` && memoryInMB==\\`%d\\`].name\" -o tsv\n```\n\n", vcpus, gib, arch, vcpus, gib*1024)
+		fmt.Fprintf(b, "Each node had about %d vCPUs and %d GiB. These sizes have that:%s\n\n```sh\naz vm list-sizes %s --query \"[?numberOfCores==\\`%d\\` && memoryInMB==\\`%d\\`].name\" -o tsv\n```\n\n", vcpus, gib, arch, location, vcpus, gib*1024)
 	}
-	b.WriteString("If AKS doesn't offer the version yet, take the newest it does (`az aks get-versions --location <location>`). Then get its context, the `DST` the steps below use.\n\n")
+	fmt.Fprintf(b, "If AKS doesn't offer the version yet, take the newest it does (`az aks get-versions %s`). Then get its context, the `DST` the steps below use.\n\n", location)
 	b.WriteString("```sh\naz aks get-credentials --resource-group '<resource group>' --name '<new cluster>' --context '<new cluster>'\nDST='<new cluster>'\n```\n\n")
 }
 

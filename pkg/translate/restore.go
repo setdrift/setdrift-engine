@@ -129,7 +129,7 @@ func restore(r *Result, ri RestoreInfo) string {
 	if len(r.Images) > 0 {
 		next("Copy the images")
 		// invoking imagesStep for the commands, its defined in images.go
-		imagesStep(r.capMap(), &b, r.Images, r.To, r.Dir, profileRegistry(r))
+		imagesStep(r.capMap(), &b, r.Images, r.To, r.Dir, profileRegistry(r), profileRegion(r, ""))
 	}
 
 	next("Apply the translation")

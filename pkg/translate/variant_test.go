@@ -147,7 +147,7 @@ func TestVariantRegionMove(t *testing.T) {
 func TestVariantAKSCreate(t *testing.T) {
 	for prof, want := range map[string][2]string{
 		"": {"--location '<location>'", "--network-plugin azure --network-plugin-mode overlay"},
-		"  variant: kubenet\n  region: westus3\n": {"--location=westus3", "--network-plugin kubenet"},
+		"  variant: kubenet\n  region: westus3\n": {"--location westus3", "--network-plugin kubenet"},
 	} {
 		src := Source{}
 		// checking if the case has a profile

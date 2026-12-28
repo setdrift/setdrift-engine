@@ -22,6 +22,11 @@ import (
 // a line with a value ArgWord refused is left out, and listed after the block by ByHandNote to run by hand
 // each of lines is one command, with its lines joined by line breaks when they depend on each other, so a command is never left out with the ones that need it kept
 func Block(lang string, lines []string) string {
+	return BlockWhy(lang, lines, ByHandWhy)
+}
+
+// BlockWhy is Block with why leading the list of commands left out, for a playbook whose commands refuse more than ArgWord does, like kustomize's EBS volume IDs
+func BlockWhy(lang string, lines []string, why string) string {
 	var kept []string
 	var left []ByHand
 	// going through the commands, leaving out those with a refused value
@@ -35,7 +40,7 @@ func Block(lang string, lines []string) string {
 	}
 	// checking if no command is left, if so theres no block, only the list
 	if len(kept) == 0 {
-		return ByHandNote(left)
+		return ByHandNote(left, why)
 	}
 	// invoking Unmark to take off ShellWord's marks, its defined below
 	body, escaped := Unmark(strings.Join(kept, "\n"))
@@ -48,7 +53,7 @@ func Block(lang string, lines []string) string {
 			fence = strings.Repeat("`", n+1)
 		}
 	}
-	return fmt.Sprintf("%s%s\n%s\n%s\n\n", fence, lang, body, fence) + EscapeNote(escaped) + ByHandNote(left)
+	return fmt.Sprintf("%s%s\n%s\n%s\n\n", fence, lang, body, fence) + EscapeNote(escaped) + ByHandNote(left, why)
 }
 
 // Clean takes off any mark of ShellWord's that reached the text outside a block, and makes a refused value there a placeholder, it has nowhere to be listed, none should reach here
@@ -327,18 +332,21 @@ func TakeRefused(cmd string) ByHand {
 	return h
 }
 
-// ByHandNote gives back the list of commands left out for a refused value, empty when there are none
-func ByHandNote(cmds []ByHand) string {
+// ByHandWhy leads the list of commands left out, for the values ArgWord, URLWord and ListFlagArg refuse
+const ByHandWhy = "Left out to run by hand: a value from the snapshot starts with `-`, `@`,\n" +
+	"`[`, `{`, a file or web address, has a hidden character, or a comma or space\n" +
+	"that splits a list, which the command could read as an option, a file to\n" +
+	"send, a page to fetch or another item. Check each on the source and run it\n" +
+	"with the real value:\n\n"
+
+// ByHandNote gives back the list of commands left out for a refused value, led by why, empty when there are none
+func ByHandNote(cmds []ByHand, why string) string {
 	// checking if no command was left out
 	if len(cmds) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("Left out to run by hand: a value from the snapshot starts with `-`, `@`,\n" +
-		"`[`, `{`, a file or web address, has a hidden character, a comma or space\n" +
-		"that splits a list, or isn't an EBS volume ID (`vol-` and hex), which the\n" +
-		"command could read as an option, a file to send, a page to fetch or another\n" +
-		"item. Check each on the source and run it with the real value:\n\n")
+	b.WriteString(why)
 	// writing each command and its values as code spans, CodeSpan is defined below
 	for _, c := range cmds {
 		spans := make([]string, len(c.Commands))
@@ -404,6 +412,56 @@ func TextCell(s string) string {
 		// invoking CellText, MDEscaper escaped the backslashes already, so none before a | escapes it, its defined above
 		return CellText(MDEscaper.Replace(w))
 	})
+}
+
+// Prose makes s safe as a line of prose that keeps the code spans written in it, like a README note naming `--enable-acns`, TextCell on the text between them
+// a span is a run of backticks closed by a run as long, as CommonMark reads it, its text is shown as written and renders as nothing else, a run with no close is text
+// backslashes in the text are doubled by TextCell, so none escapes a backtick and the spans found here are the spans a renderer finds
+// a value from the snapshot with backticks can only make a span of its own, or of the text up to the next backtick, which renders as code, never a link or HTML
+func Prose(s string) string {
+	// invoking Comment and OneLine so no hidden character, control character or line break gets in, theyre defined in this file
+	s = OneLine(Comment(s))
+	var b strings.Builder
+	// going through s, from each run of backticks to the run that closes it
+	for s != "" {
+		i := strings.IndexByte(s, '`')
+		// checking if theres no backtick left, if so the rest is text
+		if i < 0 {
+			b.WriteString(TextCell(s))
+			break
+		}
+		n := len(s[i:]) - len(strings.TrimLeft(s[i:], "`"))
+		end := closingRun(s[i+n:], n)
+		// checking if the run isnt closed, if so its backticks are text, which TextCell writes as quotes
+		if end < 0 {
+			b.WriteString(TextCell(s[:i+n]))
+			s = s[i+n:]
+			continue
+		}
+		end += i + n
+		b.WriteString(TextCell(s[:i]) + s[i:end+n])
+		s = s[end+n:]
+	}
+	return b.String()
+}
+
+// closingRun gives back where in s a run of exactly n backticks starts, -1 when there's none
+func closingRun(s string, n int) int {
+	for j := 0; j < len(s); {
+		k := strings.IndexByte(s[j:], '`')
+		// checking if theres no backtick left
+		if k < 0 {
+			return -1
+		}
+		k += j
+		m := len(s[k:]) - len(strings.TrimLeft(s[k:], "`"))
+		// checking if the run is exactly n long, if so it closes the span
+		if m == n {
+			return k
+		}
+		j = k + m
+	}
+	return -1
 }
 
 // TextPath is TextCell for parts joined by /, like a namespace and a name, checked as one text, so two parts can't make an address between them, like https: and /evil.example/phish

@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
 // hostileArgs are export values a CLI could read as something else, or markdown could render, each holds evil so the scan can tell them from RESTORE.md's own words
@@ -23,7 +24,7 @@ var hostileArgs = []string{
 // argStarts are the starts of a value a cloud CLI or kubectl reads as an option, a file, a page to fetch or JSON
 var argStarts = []string{"-", "@", "[", "{", "file://", "fileb://", "http://", "https://"}
 
-// hostileRestore gives back the translation's RESTORE.md for each target, with v in every value the export supplies
+// hostileRestore gives back the translation's RESTORE.md for each target, with v in every value the export supplies, and in the target profile's region and registry
 func hostileRestore(v string) map[platform.Distribution]string {
 	imgs := []Image{
 		{Ref: v, Host: "111122223333.dkr.ecr.us-east-2.amazonaws.com", Repo: v, Tag: ":" + v, Cloud: "aws", Region: v},
@@ -45,6 +46,7 @@ func hostileRestore(v string) map[platform.Distribution]string {
 			Patches:        []Patch{{Kind: "ConfigMap", Namespace: v, Name: v, Delete: true, Why: []string{"left out: " + v}}},
 			CloudResources: []CloudResource{{Ref: "Bucket " + v, Cloud: "AWS", Operator: "ACK", Retain: "x", Choice: Equivalent, Equivalent: []string{"Bucket " + v}}},
 			PolicyKinds:    []PolicyKindUse{{Key: v, Engines: "Cilium", EnforcedBy: []string{"Cilium"}, Count: 1, Engine: v, Choice: Require}},
+			Profile:        &targetprofile.Profile{Target: targetprofile.Target{Region: v, Registry: v}},
 		}
 		shape := Shape{Nodes: 2, MilliCPU: 4000, MemoryBytes: 16 << 30, PodCIDRs: []string{v}, ServiceCIDRs: []string{v}}
 		// invoking restore to write RESTORE.md, its defined in restore.go
@@ -314,6 +316,10 @@ func TestTranslateRestoreArgsChecked(t *testing.T) {
 			// checking if the value is still there to read, so the test checks something
 			if !strings.Contains(strings.ToLower(md), "evil") {
 				t.Errorf("value %q, %s: the value isn't in RESTORE.md:\n%s", v, to, md)
+			}
+			// checking if the create command stayed in its block, a profile region it can't take leaves the placeholder, not the command to run by hand
+			if sh, _ := fenced(md, "sh"); to == platform.AKS && !strings.Contains(strings.Join(sh, "\n"), "az aks create --resource-group '<resource group>' --name '<new cluster>' --location '<location>'") {
+				t.Errorf("value %q, %s: the create command left its block:\n%s", v, to, md)
 			}
 		}
 		// checking if the commands rendered, so the scan checks something

@@ -102,10 +102,10 @@ func (p *playbook) code(lines ...string) {
 	p.block("sh", lines)
 }
 
-// block writes the lines as one fenced block of lang, with the notes on escaped and refused values after it, shellmd.Block is defined in internal/shellmd
+// block writes the lines as one fenced block of lang, with the notes on escaped and refused values after it, shellmd.BlockWhy is defined in internal/shellmd
 // each of lines is one command, with its lines joined by line breaks when they depend on each other, so a command is never left out with the ones that need it kept
 func (p *playbook) block(lang string, lines []string) {
-	p.printf("%s", shellmd.Block(lang, lines))
+	p.printf("%s", shellmd.BlockWhy(lang, lines, byHandWhy))
 }
 
 // inQuotes gives back s to go inside a double-quoted shell word, as it is when shellWord leaves it unquoted (letters, digits and -_./:=@,+ mean nothing there)
@@ -991,7 +991,7 @@ func (d *restoreData) after(p *playbook) {
 		// invoking escapeNote and checking if a command in the table has an escaped value, if so the note says the command needs the real one
 		p.printf("%s", escapeNote(escaped))
 		// invoking byHandNote for the commands left out, its defined in internal/shellmd
-		p.printf("%s", byHandNote(left))
+		p.printf("%s", byHandNote(left, byHandWhy))
 		// checking if a command got a placeholder for a |, if so the note says where the real name is
 		if piped {
 			p.printf("A namespace or name above has a `|`, which a table can't hold in a command,\n" +

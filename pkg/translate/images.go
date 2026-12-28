@@ -195,12 +195,17 @@ func sourceLogin(m *capability.Map, img Image) (user, password string) {
 
 // imagesStep writes RESTORE.md's step that copies the images to the target's registry, then points the translation at the copies
 // registry is the target profile's, empty without one, with it the commands name it and the overlay already points at the copies
-func imagesStep(m *capability.Map, b *strings.Builder, imgs []Image, to platform.Distribution, dir, registry string) {
-	fmt.Fprintf(b, "The workloads use %s from another cloud's registry, which the new cluster can't pull from without that cloud's credentials. Copy each to %s's registry, then point the translation at the copies. An image you know is public pulls as it is, skip it. Copy by tag as shown, or pin a digest (`crane digest <image>`). `crane copy` copies every platform of a multi-platform image.\n\n",
+// region is the target profile's region as profileRegion gives it, empty without one, with it the setup commands name it in place of the placeholder
+func imagesStep(m *capability.Map, b *strings.Builder, imgs []Image, to platform.Distribution, dir, registry, region string) {
+	fmt.Fprintf(b, "The workloads use %s from another cloud's registry, which the new cluster can't pull from without that cloud's credentials. Copy each to %s's registry, then point the translation at the copies. An image you know is public pulls as it is, skip it. Copy by tag as shown, or pin a digest (`crane digest '<image>'`). `crane copy` copies every platform of a multi-platform image.\n\n",
 		text.Plural(len(imgs), "image", "images"), to.Name())
 	ic := m.For(to).Translate.Images
-	// invoking setupLines for the target's setup, with the profile's registry in place of the placeholder, its defined below
-	cmds := setupLines(ic.Setup, registry)
+	// invoking setupLines for the target's setup, with the profile's registry and region in place of their placeholders, its defined below
+	cmds := setupLines(ic.Setup, registry, region)
+	// checking if the profile names the region, if so the command creating each repository names it too
+	if region != "" {
+		ic.CreateRepository = strings.ReplaceAll(ic.CreateRepository, regionPlaceholder, region)
+	}
 	// invoking the target's copy strategy for the commands after its setup, theyre in strategies.go
 	if copyImages := imageCopies[ic.Strategy]; copyImages != nil {
 		cmds = append(cmds, copyImages(m, imgs, ic)...)
@@ -233,10 +238,20 @@ func imagesStep(m *capability.Map, b *strings.Builder, imgs []Image, to platform
 	b.WriteString("```\n\n")
 }
 
-// setupLines takes the target's setup lines and the profile's registry, and gives back the lines with the registry in place of the placeholder that names it, unchanged without one
+// regionPlaceholder is the quoted region a setup line or a repository's create command names until the profile names one
+const regionPlaceholder = "'<region>'"
+
+// setupLines takes the target's setup lines, the profile's registry and region, and gives back the lines with the registry in place of the placeholder that names it, unchanged without one
 // the placeholder is the line that sets REGISTRY, or ACR for Azure's import, which takes the registry's name
-func setupLines(setup []string, registry string) []string {
+// region is the profile's region, a word profileRegion checked, put in place of the quoted region placeholder, empty to keep it
+func setupLines(setup []string, registry, region string) []string {
 	out := append([]string{}, setup...)
+	// checking if the profile names the region, if so it takes the quoted placeholder's place, the one inside REGISTRY's placeholder stays with it
+	if region != "" {
+		for i, l := range out {
+			out[i] = strings.ReplaceAll(l, regionPlaceholder, region)
+		}
+	}
 	// checking if theres a registry to put in, one a CLI could read as something else keeps the placeholder, so no command that reads the variable is left in the block without its setting
 	if registry == "" || shellmd.ArgRefused(registry, false) {
 		return out

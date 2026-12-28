@@ -51,6 +51,13 @@ var (
 	byHandNote  = shellmd.ByHandNote
 )
 
+// byHandWhy leads the list of commands left out, shellmd.ByHandWhy and the EBS volume IDs the volume commands refuse
+const byHandWhy = "Left out to run by hand: a value from the snapshot starts with `-`, `@`,\n" +
+	"`[`, `{`, a file or web address, has a hidden character, a comma or space\n" +
+	"that splits a list, or isn't an EBS volume ID (`vol-` and hex), which the\n" +
+	"command could read as an option, a file to send, a page to fetch or another\n" +
+	"item. Check each on the source and run it with the real value:\n\n"
+
 // byHand is a command left out for a refused value, with its values, shellmd.ByHand is defined in internal/shellmd
 type byHand = shellmd.ByHand
 
