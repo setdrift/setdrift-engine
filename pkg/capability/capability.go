@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
@@ -305,6 +306,7 @@ type IdleTimeoutKey struct {
 }
 
 // Read takes a Service annotation and gives back the idle timeout it sets, its unit and the names of the other attributes its list holds, ok false when it sets none
+// the value is given back only when its a whole number, empty otherwise, so a note never prints whatever else the annotation holds
 func (it *IdleTimeout) Read(k, v string) (value, unit string, others []string, ok bool) {
 	if it == nil {
 		return "", "", nil, false
@@ -315,23 +317,40 @@ func (it *IdleTimeout) Read(k, v string) (value, unit string, others []string, o
 			continue
 		}
 		if key.Attribute == "" {
-			return v, key.Unit, nil, true
+			return wholeNumber(v), key.Unit, nil, true
 		}
 		// checking each attribute in the list, if one is the timeout its value is given back, with the names of the rest
+		unnamed := false
 		for _, kv := range strings.Split(v, ",") {
-			a, val, _ := strings.Cut(strings.TrimSpace(kv), "=")
+			a, val, found := strings.Cut(kv, "=")
+			a = strings.TrimSpace(a)
 			switch {
-			case a == key.Attribute:
-				value, ok = val, true
-			case a != "":
+			case found && a == key.Attribute:
+				value, ok = wholeNumber(val), true
+			// an entry without a name or an = isn't printed, its text may be anything
+			case !found || a == "":
+				unnamed = unnamed || strings.TrimSpace(kv) != ""
+			default:
 				others = append(others, a)
 			}
+		}
+		if unnamed {
+			others = append(others, "an unnamed entry")
 		}
 		if ok {
 			return value, key.Unit, others, true
 		}
 	}
 	return "", "", nil, false
+}
+
+// wholeNumber takes a value and gives it back trimmed when its a whole number, empty when it isnt one
+func wholeNumber(v string) string {
+	v = strings.TrimSpace(v)
+	if _, err := strconv.Atoi(v); err != nil {
+		return ""
+	}
+	return v
 }
 
 // ExposureKey is one more annotation a platform reads a load balancer's exposure from, with the values that make it internal or external

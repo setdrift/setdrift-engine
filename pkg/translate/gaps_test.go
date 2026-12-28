@@ -378,5 +378,69 @@ spec: {type: LoadBalancer, ports: [{port: 80}]}`)
 	}
 }
 
+// check that an idle timeout that isn't a whole number is named by its key and its value is never printed, on each cloud's key
+func TestServiceIdleTimeoutNotNumberHidden(t *testing.T) {
+	for _, c := range []struct {
+		from, to platform.Distribution
+		key      string
+	}{
+		{platform.AKS, platform.EKS, "service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout"},
+		{platform.EKS, platform.AKS, "service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout"},
+	} {
+		svc := u(t, `
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    `+c.key+`: hunter2
+spec: {type: LoadBalancer, ports: [{port: 80}]}`)
+		// invoking Translate, its defined in translate.go
+		r, err := Translate([]*unstructured.Unstructured{svc}, c.from, c.to, load(t), nil, Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		notes := strings.Join(r.Notes, "\n")
+		// checking if the value is printed
+		if strings.Contains(notes, "hunter2") {
+			t.Errorf("%s's value is printed: %s", c.key, notes)
+		}
+		// checking if the key isn't named as an idle timeout that isn't a number
+		if !strings.Contains(notes, c.key+", whose value isn't a whole number") {
+			t.Errorf("%s isn't named: %s", c.key, notes)
+		}
+	}
+}
+
+// check that a listener attribute with spaces around its = is still read, and an entry without a name is never printed
+func TestServiceListenerIdleTimeoutSpaced(t *testing.T) {
+	svc := u(t, `
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-80: " tcp.idle_timeout.seconds = 600 ,hunter2"
+spec: {type: LoadBalancer, ports: [{port: 80}]}`)
+	// invoking Translate from EKS to AKS, its defined in translate.go
+	r, err := Translate([]*unstructured.Unstructured{svc}, platform.EKS, platform.AKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := strings.Join(r.Notes, "\n")
+	for _, s := range []string{"TCP-80: 600, in seconds", "TCP-80's an unnamed entry"} {
+		// checking if this part is missing
+		if !strings.Contains(notes, s) {
+			t.Errorf("%q isn't said: %s", s, notes)
+		}
+	}
+	// checking if the unnamed entry is printed
+	if strings.Contains(notes, "hunter2") {
+		t.Errorf("an unnamed entry is printed: %s", notes)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

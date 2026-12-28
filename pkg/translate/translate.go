@@ -1322,12 +1322,17 @@ func (t *translator) idleTimeout(k, v string) (*capability.Platform, string, str
 // idleTimeoutNote says a dropped idle timeout with its value and how the target sets it, the number isn't converted, the units are said when they differ
 func (t *translator) idleTimeoutNote(ref, k, value, unit string, src *capability.Platform) {
 	it := t.tgt.Translate.LoadBalancer.IdleTimeout
+	set := fmt.Sprintf("%s: %s, in %s", k, value, unit)
+	// checking if the value isn't a whole number, if so only the key is named, whatever it holds is never printed
+	if value == "" {
+		set = fmt.Sprintf("%s, whose value isn't a whole number of %s", k, unit)
+	}
 	// checking if SetDrift doesn't know how the target sets it, if so it's said as dropped all the same
 	if it == nil || len(it.Keys) == 0 {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer idle timeout (%s: %s, in %s) was dropped, and SetDrift knows no annotation that sets one on %s", ref, k, value, unit, t.tgt.Name))
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer idle timeout (%s) was dropped, and SetDrift knows no annotation that sets one on %s", ref, set, t.tgt.Name))
 		return
 	}
-	note := fmt.Sprintf("%s: its load balancer idle timeout (%s: %s, in %s) was dropped. Set it on %s with %s", ref, k, value, unit, t.tgt.Name, it.Set)
+	note := fmt.Sprintf("%s: its load balancer idle timeout (%s) was dropped. Set it on %s with %s", ref, set, t.tgt.Name, it.Set)
 	// checking if the target counts in another unit, if so the number is left for the user to convert
 	if want := it.Keys[0].Unit; want != unit {
 		note += fmt.Sprintf(". %s's is in %s and %s's in %s, so convert the number yourself", src.Name, unit, t.tgt.Name, want)
