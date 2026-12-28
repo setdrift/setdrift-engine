@@ -4,6 +4,7 @@
 package collect
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -205,9 +207,15 @@ func mayHide(data []byte) bool {
 // hexEscapes tells if data holds a \x, \u or \U escape writing a &, a *, or a byte a string parsed again could make an escape of, a backslash, x, u, U or a hex digit
 // a string a parse decodes can hold a string parsed again, a patch's json in a plugin config, so an escape written by escapes, like \\\x7826, is caught by its parts
 // each backslash is checked, an escaped one too, so \\x26, which decodes to \x26, counts as a &
+// a backslash before a line break counts as other too, since in a double-quoted string thats an escaped line break, which drops the break and the indent after it, so \\\ then a break and x26 decodes to \x26, and so does a line break escape after two backslashes, \\\n, which decodes to a backslash and a break for a string parsed again
 func hexEscapes(data []byte) (amp, star, other bool) {
 	for i := 0; i < len(data); i++ {
 		if data[i] != '\\' || i+1 >= len(data) {
+			continue
+		}
+		// invoking lineBreak for a raw line break after the backslash, its defined below
+		if lineBreak(data[i+1:]) {
+			other = true
 			continue
 		}
 		width := 0
@@ -218,6 +226,11 @@ func hexEscapes(data []byte) (amp, star, other bool) {
 			width = 4
 		case 'U':
 			width = 8
+		case 'n', 'r', 'N', 'L', 'P':
+			// checking if an escaped backslash comes before this line break escape, if so a string parsed again holds a backslash before a break
+			if i >= 2 && data[i-1] == '\\' && data[i-2] == '\\' {
+				other = true
+			}
 		}
 		if width == 0 || i+2+width > len(data) {
 			continue
@@ -227,6 +240,10 @@ func hexEscapes(data []byte) (amp, star, other bool) {
 			continue
 		}
 		switch c := rune(r); {
+		case breakRune(c):
+			if i >= 2 && data[i-1] == '\\' && data[i-2] == '\\' {
+				other = true
+			}
 		case c == '&':
 			amp = true
 		case c == '*':
@@ -236,6 +253,17 @@ func hexEscapes(data []byte) (amp, star, other bool) {
 		}
 	}
 	return amp, star, other
+}
+
+// lineBreak tells if data starts with a line break as yaml.v3 reads one, a carriage return, a line feed, or U+0085, U+2028 or U+2029 in utf-8
+func lineBreak(data []byte) bool {
+	r, _ := utf8.DecodeRune(data)
+	return len(data) > 0 && breakRune(r)
+}
+
+// breakRune tells if r is a line break as yaml.v3 reads one, see lineBreak
+func breakRune(r rune) bool {
+	return r == '\r' || r == '\n' || r == 0x85 || r == 0x2028 || r == 0x2029
 }
 
 // views gives back data as utf-8 each way a parser could decode it, data itself, and when it starts with a utf-16 or utf-32 byte order mark or holds a zero byte, data decoded as utf-16 and utf-32 in both byte orders
@@ -794,16 +822,28 @@ func DataAdds(path string, data []byte) (Added, error) {
 
 // EnvAdds takes a file's path and contents, a file a configMapGenerator or secretGenerator names in envs, and gives back what the aliases in each value in it add, as DataAdds has it, and an AliasError when thats past the budget
 // kustomize reads it a line at a time, each key=value line a value of its own, see keyValuesFromLines in sigs.k8s.io/kustomize/api/kv, so each value is counted on its own and their totals added
+// its read as kustomize reads it, with a bufio.Scanner, so a line kustomize skips, blank or a comment once its leading space is trimmed, is skipped, and the count stops where kustomize stops, at a line past the scanner's 64 KiB
 func EnvAdds(path string, data []byte) (Added, error) {
 	limit := Added{Nodes: MaxBuildAliasNodes, Bytes: MaxBuildAliasBytes}
 	var total Added
-	for line := range bytes.Lines(data) {
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	for first := true; scanner.Scan(); first = false {
+		line := scanner.Bytes()
+		// trimming a byte order mark from the first line and leading space from each, as kustomize does
+		if first {
+			line = bytes.TrimPrefix(line, []byte("\xef\xbb\xbf"))
+		}
+		line = bytes.TrimLeftFunc(line, unicode.IsSpace)
+		// checking if its blank or a comment, if so kustomize skips it
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
 		_, value, ok := bytes.Cut(line, []byte("="))
 		if !ok {
 			continue
 		}
 		// invoking DataAdds, its defined above
-		a, err := DataAdds(path, bytes.TrimRight(value, "\r\n"))
+		a, err := DataAdds(path, value)
 		total = total.Plus(a)
 		if err != nil {
 			return total, err

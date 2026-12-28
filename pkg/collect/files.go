@@ -396,7 +396,30 @@ func CheckKustomization(path string, data []byte) (Added, error) {
 		}
 		added = added.Plus(a)
 	}
-	// checking each generator's literals, whose value past the first = kustomize copies into a ConfigMap or Secret, where a replacement can parse it, so its counted as a resource's string is, not as the key=value string written here
+	// checking each generators, transformers and validators entry written inline, a plugin config kustomize configures with the same loader, so a path in it is fetched like one in the Kustomization
+	// invoking FieldList so a field kustomize decodes whatever its case, like Transformers, is checked too, its defined below
+	for _, field := range PluginFields {
+		for _, e := range FieldList(k, field) {
+			s, _ := e.(string)
+			// invoking pluginRemote to find a builtin plugin config in the entry that names anything remote, its defined below
+			if ref, ok := pluginRemote([]byte(s)); ok {
+				return Added{}, &KustomizeError{Dir: filepath.Dir(path), Reason: "its " + field + " hold a plugin config that pulls in " + shownRef(ref) + ", and the read never fetches anything"}
+			}
+		}
+	}
+	return added, nil
+}
+
+// LiteralsAdd takes a Kustomization file's path and contents, and gives back what its generators' literals add once a replacement parses them, and a KustomizeError when thats past the budget
+// a literal's value past the first = kustomize copies into a ConfigMap or Secret, where a replacement can parse it, so its counted as a resource's string is, not as the key=value string written here
+// its only for a tree where a replacement can parse them, one with a replacements field or a plugin entry, as a generator's files and envs are, so a literal past the budget builds where nothing parses it
+// one that doesnt parse adds nothing, CheckKustomization refuses it
+func LiteralsAdd(path string, data []byte) (Added, error) {
+	var k map[string]any
+	if err := yaml.Unmarshal(data, &k); err != nil {
+		return Added{}, nil
+	}
+	var added Added
 	// invoking FieldList so a field kustomize decodes whatever its case counts too, and literalValue for the value kustomize makes, theyre defined below, and DataAdds to count it, its defined in aliases.go
 	for _, field := range []string{"configMapGenerator", "secretGenerator"} {
 		for _, g := range FieldList(k, field) {
@@ -412,17 +435,6 @@ func CheckKustomization(path string, data []byte) (Added, error) {
 				if err != nil || added.past(Added{Nodes: MaxBuildAliasNodes, Bytes: MaxBuildAliasBytes}) {
 					return Added{}, &KustomizeError{Dir: filepath.Dir(path), Reason: "its " + field + " field holds a string" + aliasReason}
 				}
-			}
-		}
-	}
-	// checking each generators, transformers and validators entry written inline, a plugin config kustomize configures with the same loader, so a path in it is fetched like one in the Kustomization
-	// invoking FieldList so a field kustomize decodes whatever its case, like Transformers, is checked too, its defined below
-	for _, field := range PluginFields {
-		for _, e := range FieldList(k, field) {
-			s, _ := e.(string)
-			// invoking pluginRemote to find a builtin plugin config in the entry that names anything remote, its defined below
-			if ref, ok := pluginRemote([]byte(s)); ok {
-				return Added{}, &KustomizeError{Dir: filepath.Dir(path), Reason: "its " + field + " hold a plugin config that pulls in " + shownRef(ref) + ", and the read never fetches anything"}
 			}
 		}
 	}

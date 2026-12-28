@@ -3,9 +3,11 @@
 package collect_test
 
 import (
+	"bufio"
 	"bytes"
 	"strings"
 	"testing"
+	"unicode"
 
 	yaml "go.yaml.in/yaml/v3"
 
@@ -83,6 +85,9 @@ func FuzzAliasesAdd(f *testing.F) {
 	} {
 		f.Add(seed)
 	}
+	// a double-quoted string holding json whose \\x26 and \\x2a, escaped once more for a string parsed again, are split by escaped line breaks, so it shows no & or *, and an env file whose bomb is in a comment kustomize skips
+	f.Add([]byte("data:\n  cfg: \"{\\\"a\\\": \\\\\\\n  x26s \\\"" + strings.Repeat("x", 64) + "\\\", \\\"b\\\": [" + strings.TrimSuffix(strings.Repeat("\\\\\\\n  x2as, ", 100), ", ") + "]}\"\n"))
+	f.Add([]byte("  # cfg={\"d\":&a \"" + strings.Repeat("x", 64) + "\",\"l\":[" + strings.TrimSuffix(strings.Repeat("*a,", 100), ",") + "]}\nTIER=gold\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > 8<<10 {
 			return
@@ -115,9 +120,15 @@ func FuzzAliasesAdd(f *testing.F) {
 			}
 		}
 		if _, eerr := collect.EnvAdds("shop.env", data); eerr == nil {
-			for line := range bytes.Lines(data) {
+			// reading it as kustomize does, a line at a time with a bufio.Scanner, skipping a blank or comment line once its leading space is trimmed
+			scanner := bufio.NewScanner(bytes.NewReader(data))
+			for scanner.Scan() {
+				line := bytes.TrimLeftFunc(scanner.Bytes(), unicode.IsSpace)
+				if len(line) == 0 || line[0] == '#' {
+					continue
+				}
 				if _, v, ok := bytes.Cut(line, []byte("=")); ok {
-					if got := oracleAdds(bytes.TrimRight(v, "\r\n")); got > 1_000_000 {
+					if got := oracleAdds(v); got > 1_000_000 {
 						t.Errorf("the check passed an env value whose aliases add %d nodes", got)
 					}
 				}

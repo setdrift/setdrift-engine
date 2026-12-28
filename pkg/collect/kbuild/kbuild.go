@@ -216,7 +216,8 @@ func copyTree(dir string) (filesys.FileSystem, map[string]collect.Added, error) 
 	// kustomize copies their bytes into a ConfigMap or Secret as one string, or a string for each line of an env file, so their own aliases never expand, but a replacement whose field path runs into that string parses it, see collect.DataAdds
 	// so each counts what its values add when any Kustomization has a replacement or plugin entry, and one only ever a generator's data counts that alone, its own count and any refusal for it dropped, while one also read another way keeps both
 	// a Kustomization file is never one, and a file already counted keeps the larger count, so what it adds still counts
-	for p, use := range generatorData(kustomizations) {
+	gens, parsed := generatorData(kustomizations)
+	for p, use := range gens {
 		if _, ok := kustomizations[p]; ok {
 			continue
 		}
@@ -251,6 +252,17 @@ func copyTree(dir string) (filesys.FileSystem, map[string]collect.Added, error) 
 				continue
 			}
 			added[p] = f.Max(n)
+		}
+	}
+	// counting each Kustomization's generator literals the same way, only when a replacement could parse them, in path order so the same one is refused every run
+	// invoking collect.LiteralsAdd, its defined in pkg/collect/files.go, and realPath to name the Kustomization in the directory read, its defined below
+	if parsed {
+		for _, dst := range slices.Sorted(maps.Keys(kustomizations)) {
+			n, err := collect.LiteralsAdd(realPath(dir, dst), kustomizations[dst])
+			if err != nil {
+				return nil, nil, err
+			}
+			added[dst] = added[dst].Plus(n)
 		}
 	}
 	// refusing a file whose aliases expand past the budget, in path order so the same one is refused every run
@@ -311,10 +323,10 @@ func (u generatorUse) dataAdds(path string, data []byte) (collect.Added, error) 
 	return n, nil
 }
 
-// generatorData takes the Kustomization files, by their path in the copy, and gives back the paths in the copy that a configMapGenerator or secretGenerator names as files or envs, and how
+// generatorData takes the Kustomization files, by their path in the copy, and gives back the paths in the copy that a configMapGenerator or secretGenerator names as files or envs, and how, and if a replacement could parse a generator's data, see generatorUse
 // kustomize reads those files as bytes, never as yaml, so their aliases never expand, while a path also named as a resource, a patch or anything else is still parsed, so its not only a generator's data
 // no path is only a generator's data when any Kustomization has a generators, transformers or validators entry, since a plugin config, in a file or inline, can load any file as a patch or a replacement's source
-func generatorData(kustomizations map[string][]byte) map[string]generatorUse {
+func generatorData(kustomizations map[string][]byte) (map[string]generatorUse, bool) {
 	data, other := map[string]generatorUse{}, map[string]bool{}
 	plugins, replacements := false, false
 	for dst, b := range kustomizations {
@@ -398,7 +410,7 @@ func generatorData(kustomizations map[string][]byte) map[string]generatorUse {
 		u.parsed = plugins || replacements
 		data[p] = u
 	}
-	return data
+	return data, plugins || replacements
 }
 
 // generatorFields are the Kustomization fields that name a generator's data files

@@ -125,5 +125,67 @@ func TestBuildJSONEscapeCost(t *testing.T) {
 	}
 }
 
+// check that a patch written in a double-quoted string, in an inline PatchTransformer, whose \\x26 and \\x2a escapes are split by escaped line breaks so no & or * shows, is refused in bounded heap when a replacement parses the json it writes, about 750 MiB once built
+// and that a script whose lines end in a backslash, a string a replacement never parses, still builds
+func TestBuildEscapedLineBreak(t *testing.T) {
+	// the json, written in the patch as a double-quoted string with hex escapes for & and *
+	json := `{\"k\":\"a\",\"d\":\x26a \"` + strings.Repeat("x", 96<<10) + `\",\"l\":[` + strings.TrimSuffix(strings.Repeat(`\x2aa,`, 1000), ",") + "]}"
+	patch := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: gen\ndata:\n  cfg: \"" + json + "\"\n"
+	// the patch written as a double-quoted string, each \\x split by an escaped line break
+	e := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(patch)
+	e = strings.ReplaceAll(e, `\\x`, "\\\\\\\n    x")
+	if strings.Contains(e, `\x`) || strings.ContainsAny(e, "&*") {
+		t.Fatal("the patch still shows a hex escape, a & or a *")
+	}
+	pt := "apiVersion: builtin\nkind: PatchTransformer\nmetadata:\n  name: p\npatch: \"" + e + "\"\n"
+	rt := "apiVersion: builtin\nkind: ReplacementTransformer\nmetadata:\n  name: r\n" + genReplacement[strings.Index(genReplacement, "replacements:"):]
+	k := kustomizationHead + "configMapGenerator:\n- name: gen\n  literals:\n  - cfg={}\n" + genReplacement[:strings.Index(genReplacement, "replacements:")] + "transformers:\n- |\n" + indented(pt, "  ") + "- |\n" + indented(rt, "  ")
+	dir := writeTree(t, map[string]string{"kustomization.yaml": k})
+	var err error
+	heap := peakHeap(func() { _, err = Build(dir, []string{filepath.Join(dir, "kustomization.yaml")}) })
+	if want := "its transformers field holds a string whose yaml aliases expand past"; err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "xxx") {
+		t.Errorf("got %v, want %q", err, want)
+	}
+	t.Logf("peak heap %d MiB", heap>>20)
+	if heap > 256<<20 {
+		t.Errorf("heap reached %d MiB, want under 256 MiB", heap>>20)
+	}
+	t.Run("script", func(t *testing.T) {
+		script := "#!/bin/sh\ncd /srv/shop && \\\n  rm -f *.tmp && \\\n  echo \"done\"\n"
+		dir := writeTree(t, map[string]string{"kustomization.yaml": kustomizationHead + "resources:\n- cm.yaml\n", "cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shop\ndata:\n  run.sh: |\n" + indented(script, "    ")})
+		out, err := Build(dir, []string{filepath.Join(dir, "kustomization.yaml")})
+		if err != nil || len(out) != 1 || !strings.Contains(string(out[0].Output), "rm -f *.tmp") {
+			t.Errorf("got %v, want the ConfigMap holding the script", err)
+		}
+	})
+}
+
+// check that an env file builds as kustomize reads it, beside a replacement, when what the read would count is past the budget only in lines kustomize skips
+// a comment, indented or not, and every line after one past the 64 KiB kustomize's scanner reads, where kustomize stops
+func TestBuildEnvSkippedLines(t *testing.T) {
+	bomb := bombJSON(60<<10, 1200)
+	for _, tc := range []struct{ name, env string }{
+		{"comment", "# cfg=" + bomb + "\nTIER=gold\n"},
+		{"indented comment", "  \t# cfg=" + bomb + "\nTIER=gold\n"},
+		{"past a long line", "TIER=gold\nNOTE=" + strings.Repeat("x", 64<<10) + "\ncfg=" + bomb + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{"kustomization.yaml": kustomizationHead + "configMapGenerator:\n- name: gen\n  literals:\n  - cfg={\"k\":\"a\"}\n- name: env\n  envs:\n  - shop.env\n" + genReplacement, "shop.env": tc.env})
+			out, err := Build(dir, []string{filepath.Join(dir, "kustomization.yaml")})
+			if err != nil || len(out) != 1 || !strings.Contains(string(out[0].Output), "TIER: gold") || strings.Contains(string(out[0].Output), "xxx") {
+				t.Errorf("got %v, want the env ConfigMap holding only TIER", err)
+			}
+		})
+	}
+}
+
+// check that a generator's literal past the budget builds when nothing in the tree, no replacement or plugin entry, can parse it, as a files entry does
+func TestBuildLiteralNoReplacement(t *testing.T) {
+	dir := writeTree(t, map[string]string{"kustomization.yaml": kustomizationHead + "configMapGenerator:\n- name: gen\n  literals:\n  - cfg=" + bombJSON(1<<10, 100_000) + "\n"})
+	if _, err := Build(dir, []string{filepath.Join(dir, "kustomization.yaml")}); err != nil {
+		t.Errorf("got %v, want the build to pass", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
