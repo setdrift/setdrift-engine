@@ -285,6 +285,10 @@ func detectPlain(s string) string {
 			return f.rule
 		}
 	}
+	// checking if it holds a URL whose userinfo holds a quote, invoking quotedFind, its defined in quoted.go
+	if quotedFind(s) {
+		return "url-password"
+	}
 	// checking if it holds no @, if so only a URL encoded whole can be one, invoking detectPercent, its defined below
 	if !strings.Contains(s, "@") {
 		return detectPercent(s)
@@ -364,7 +368,7 @@ func percentFind(re *regexp.Regexp, s string, times int) bool {
 }
 
 // unquoted takes a URL's user and password and gives back the password without the ' that start or end it, and whether it can be one
-// a password that starts and ends in a ', like the 'x' of https%3A%2F%2Fapp.acme.io%3A'x'%40cache, is a quote around a field, and a user that ends in one before a password that starts with one
+// a password that starts and ends in a ', like the 'x' of https%3A%2F%2Fapp.acme.io%3A'x'%40cache, isnt replaced by span, quotedURL replaces that URL whole, and a user that ends in one before a password that starts with one
 // a quoted key and its value, like the 'redis://cache':'<address>' of a map, neither is a password, the collector has it alike
 func unquoted(user, p string) (string, bool) {
 	if strings.HasPrefix(p, "'") && (strings.HasSuffix(p, "'") || strings.HasSuffix(user, "'")) {
@@ -432,7 +436,8 @@ func urlFind(re *regexp.Regexp, s string, user int, past, ok func(m []string) bo
 			off += ix[user]
 			continue
 		}
-		off += ix[1]
+		// going on from the match's last character, a host's first, which the pattern takes to tell an @ ends the userinfo, so a URL starting right there is still found, like the s3:// of a://u@s3://<token>@bucket
+		off += max(ix[1]-1, ix[0]+1)
 	}
 	return false
 }
