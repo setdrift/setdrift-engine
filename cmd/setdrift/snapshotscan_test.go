@@ -36,7 +36,7 @@ func TestSnapshotScanFindsOldValues(t *testing.T) {
 		"namespaces/shop/configmap/app.yaml":                    "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\ndata:\n  app.env: |\n    LOG_LEVEL=info\n    DB_PASS=Hunter2Hunter2\n",
 		"redacted/namespaces/shop/deployment/api.yaml.redacted": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: api, namespace: shop}\nspec:\n  template:\n    spec:\n      containers:\n      - name: api\n        image: acme/shop:1.0\n        env:\n        - {name: PGPASSWORD, value: Hunter2Hunter2}\n",
 		"snapshots/old.json":                                    `{"id":"old","resources":[{"kind":"ConfigMap","manifest":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"settings","namespace":"shop"},"data":{"settings.yaml":"database:\n  pass: Hunter2Hunter2\n"}}}]}`,
-		"README.md":                                             "not scanned",
+		"README.md":                                             "read as text, as its not at an export's root",
 	}
 	// writing each file
 	for name, body := range files {
@@ -64,7 +64,7 @@ func TestSnapshotScanFindsOldValues(t *testing.T) {
 	if strings.Contains(stdout+stderr, "Hunter2") {
 		t.Error("the output holds the value")
 	}
-	if !strings.Contains(stderr, "3 files scanned, 3 values look like credentials") {
+	if !strings.Contains(stderr, "4 files scanned, 3 values look like credentials") {
 		t.Errorf("stderr = %q", stderr)
 	}
 }
@@ -854,6 +854,62 @@ func TestSnapshotScanCorpusProtobuf(t *testing.T) {
 			t.Errorf("%s: err = %v, stdout = %q, stderr = %q", p, err, stdout, stderr)
 		}
 	}
+}
+
+// fakeParts are made-up credentials and secret-looking names the scan tests use, none may be printed
+var fakeParts = []string{"Hunter2", "AKIAIOSFODNN7", "ghp_", "eyJ", "wJalr", "postgres://"}
+
+// noFake fails the test when the output holds any of fakeParts
+func noFake(t *testing.T, label string, out ...string) {
+	t.Helper()
+	all := strings.Join(out, "")
+	for _, part := range fakeParts {
+		if strings.Contains(all, part) {
+			t.Errorf("%s: the output holds %q:\n%s", label, part, all)
+		}
+	}
+}
+
+// check that a credential left in a comment is found, in a manifest, a document of only comments, and a text file, never called clean
+func TestSnapshotScanComments(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"cm.yaml":   "# a ConfigMap\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\ndata:\n  # password: Hunter2Hunter2\n  host: db  # ghp_abcdefghijklmnopqrstuvwxyz0123456789\n",
+		"only.yaml": "# aws: AKIAIOSFODNN7EXAMPLE\n",
+		"run.sh":    "# AKIAIOSFODNN7EXAMPLE\nexport A=1\n",
+	})
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	wantExit1(t, "comments", err)
+	for _, want := range []string{"secret-like key password\n  " + filepath.Join(dir, "cm.yaml") + "  document 1, a comment  read as text", "a GitHub token\n  " + filepath.Join(dir, "cm.yaml") + "  document 1, a comment", "only.yaml  document 1, a comment  read as text", "run.sh  line 1  read as text"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+	if strings.Contains(stderr, "no value looks like a credential") {
+		t.Errorf("stderr = %q, said clean", stderr)
+	}
+	noFake(t, "comments", stdout, stderr)
+}
+
+// check that a key holding a credential between dots and slashes is never shown in part, and a secret-looking kind, namespace or name isnt shown either
+func TestSnapshotScanSecretNames(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"keys.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\ndata:\n" +
+			"  \"eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" + ".eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0" + "." + "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U\": AKIAIOSFODNN7EXAMPLE\n" +
+			"  \"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\": AKIAIOSFODNN7EXAMPLE\n" +
+			"  \"https://admin:Hunter2Hunter2@db.example.com/x\": AKIAIOSFODNN7EXAMPLE\n",
+		"values.yaml": "creds:\n  \"postgres://admin:Hunter2Hunter2@db.example.com/app\": {password: Hunter2Hunter2}\n",
+		"names.yaml":  "kind: \"postgres://admin:Hunter2Hunter2@db/x\"\nmetadata:\n  name: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n  namespace: AKIAIOSFODNN7EXAMPLE\ndata:\n  password: Hunter2Hunter2\n",
+	})
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	wantExit1(t, "names", err)
+	for _, want := range []string{"ConfigMap shop/app  data.redacted-key\n", "ConfigMap shop/app  data.redacted-key-3\n", "outside its objects  creds.redacted-key.password", "names.yaml  redacted-key redacted-key-2/redacted-key-3  data.password"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+	noFake(t, "names", stdout, stderr)
 }
 
 // Copyright The SetDrift Authors

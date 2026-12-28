@@ -99,7 +99,7 @@ func gzipped(t *testing.T, s string) string {
 	return b.String()
 }
 
-// check that an extension in upper case is read, a backup copy and other text files are read as text, and Markdown and compressed or binary files are listed as not scanned by path
+// check that an extension in upper case is read, a backup copy, Markdown and other text files are read as text, and the files it cant read are listed as not scanned by path and why
 func TestSnapshotScanFileKinds(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
@@ -111,6 +111,7 @@ func TestSnapshotScanFileKinds(t *testing.T) {
 		"cm.json.zst":     "\x28\xb5\x2f\xfd\x00\x00",
 		"README.md":       "nothing here\n",
 		"logo.png":        "\x89PNG\r\n\x1a\n\x00\x00",
+		"app.properties":  "password=Hunter2\xe9\n",
 		"Snap.JSON":       `{"kind":"ConfigMap","metadata":{"name":"s","namespace":"shop"},"data":{"token":"Hunter2Hunter2"}}`,
 		"x.Yml":           scanSecret,
 		"y.YAML.redacted": scanSecret,
@@ -122,13 +123,96 @@ func TestSnapshotScanFileKinds(t *testing.T) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
 		}
 	}
-	// checking if each file it couldnt read is named, and the count says so
-	for _, want := range []string{"4 paths skipped, not scanned", "README.md", "cm.yaml.gz", "cm.json.zst", "logo.png", "7 files scanned"} {
+	// checking if each file it couldnt read is named with why, and the count says so
+	for _, want := range []string{"4 paths skipped, not scanned", "cm.yaml.gz (compressed)", "cm.json.zst (compressed)", "logo.png (binary)", "app.properties (not UTF-8 text)", "8 files scanned"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr lacks %q: %q", want, stderr)
 		}
 	}
 	noValue(t, "kinds", stdout, stderr)
+}
+
+// check that only the README.md and RESTORE.md at an export's root are skipped, by name and as export writes them, and any other Markdown is read as text
+func TestSnapshotScanMarkdown(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"export/.setdrift-export":   "cluster: prod\n",
+		"export/README.md":          "DB_PASSWORD: Hunter2Hunter2\n",
+		"export/RESTORE.md":         "DB_PASSWORD: Hunter2Hunter2\n",
+		"export/notes.md":           "DB_PASSWORD: Hunter2Hunter2\n",
+		"export/redacted/README.md": "DB_PASSWORD: Hunter2Hunter2\n",
+		"other/README.md":           "DB_PASSWORD: Hunter2Hunter2\n",
+		"other/RESTORE.markdown":    "DB_PASSWORD: Hunter2Hunter2\n",
+	})
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	wantExit1(t, "markdown", err)
+	for _, want := range []string{"export/notes.md  line 1", "export/redacted/README.md  line 1", "other/README.md  line 1", "other/RESTORE.markdown  line 1"} {
+		if !strings.Contains(stdout, filepath.FromSlash(want)) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+	for _, want := range []string{"2 paths skipped, not scanned", filepath.Join("export", "README.md") + " (the README.md export writes", filepath.Join("export", "RESTORE.md") + " (the RESTORE.md export writes"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr lacks %q: %q", want, stderr)
+		}
+	}
+	if strings.Contains(stdout, filepath.Join("export", "README.md")+" ") {
+		t.Errorf("stdout = %q, read the export's README.md", stdout)
+	}
+	noValue(t, "markdown", stdout, stderr)
+}
+
+// utf16 takes text and gives it back as UTF-16 with a byte order mark, little or big endian
+func utf16Text(s string, little bool) string {
+	b := []byte{0xfe, 0xff}
+	if little {
+		b = []byte{0xff, 0xfe}
+	}
+	for _, r := range s {
+		if little {
+			b = append(b, byte(r), byte(r>>8))
+		} else {
+			b = append(b, byte(r>>8), byte(r))
+		}
+	}
+	return string(b)
+}
+
+// check that a UTF-16 file with a byte order mark is decoded and read, a manifest as a manifest and other text as text
+func TestSnapshotScanUTF16(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"le.yaml": utf16Text(scanSecret, true), "be.txt": utf16Text("PGPASSWORD=Hunter2Hunter2\n", false)})
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	wantExit1(t, "utf16", err)
+	for _, want := range []string{"le.yaml  ConfigMap shop/app  data.DB_PASSWORD", "be.txt  line 1  read as text"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s\n%s", want, stdout, stderr)
+		}
+	}
+	if !strings.Contains(stderr, "2 files scanned") {
+		t.Errorf("stderr = %q", stderr)
+	}
+	noValue(t, "utf16", stdout, stderr)
+}
+
+// check that a link to a file is read by the file it links to, a link with no extension to a manifest is read as a manifest, and a .md link to an export's README.md is skipped as that README.md
+func TestSnapshotScanLinkTarget(t *testing.T) {
+	base := t.TempDir()
+	writeFiles(t, base, map[string]string{"real/app.yaml": scanSecret, "export/.setdrift-export": "cluster: prod\n", "export/README.md": "DB_PASSWORD: Hunter2Hunter2\n", "tree/plain.yaml": "a: b\n"})
+	for link, target := range map[string]string{"tree/linkfile": "../real/app.yaml", "tree/readme": "../export/README.md"} {
+		if err := os.Symlink(target, filepath.Join(base, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", filepath.Join(base, "tree"))
+	wantExit1(t, "link", err)
+	if !strings.Contains(stdout, "linkfile  ConfigMap shop/app  data.DB_PASSWORD") {
+		t.Errorf("stdout = %q, want the link read as a manifest", stdout)
+	}
+	if !strings.Contains(stderr, "readme (the README.md export writes") {
+		t.Errorf("stderr = %q, want the link skipped as the README.md", stderr)
+	}
+	noValue(t, "link", stdout, stderr)
 }
 
 // check that a scan that read no file is an error, an empty directory, one of only compressed files, and a compressed file named on its own
@@ -181,7 +265,7 @@ func TestSnapshotScanGitDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	for _, want := range []string{"1 path skipped, not scanned", filepath.Join(dir, ".git"), "1 file scanned, no value looks like a credential. 1 path skipped, not scanned, listed above"} {
+	for _, want := range []string{"1 path skipped, not scanned", filepath.Join(dir, ".git") + " (a Git directory", "1 file scanned, no value looks like a credential. 1 path skipped, not scanned, listed above"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr lacks %q: %q", want, stderr)
 		}

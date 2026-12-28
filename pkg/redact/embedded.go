@@ -190,8 +190,8 @@ func Scan(obj map[string]any) []Hit {
 	var labels Labeler
 	// invoking embeddedSecrets on the copy, its defined above
 	for _, f := range embeddedSecrets(o) {
-		// invoking Path so a key that looks like a secret isnt shown
-		hits = append(hits, Hit{Path: labels.Path(f.path), Why: f.why})
+		// invoking PathIn so a key that looks like a secret, or holds one between its dots, isnt shown, its defined in label.go
+		hits = append(hits, Hit{Path: labels.PathIn(obj, f.path), Why: f.why})
 	}
 	return hits
 }
@@ -215,8 +215,9 @@ func ScanValues(v any) []Hit {
 	var hits []Hit
 	var labels Labeler
 	// invoking walk on a copy with a redact that only records the path and rule, without the leading dot
+	// invoking PathIn so each key is judged whole, its defined in label.go
 	walk(deepCopy(v), "", nil, func(path, why string) {
-		hits = append(hits, Hit{Path: labels.Path(strings.TrimPrefix(path, ".")), Why: why})
+		hits = append(hits, Hit{Path: labels.PathIn(v, strings.TrimPrefix(path, ".")), Why: why})
 	})
 	return hits
 }
