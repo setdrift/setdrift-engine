@@ -192,8 +192,9 @@ func scrubLine(ps *patternSet, l string) string {
 		}
 		cur = cur[:start] + Placeholder + cur[end:]
 	}
-	// checking if the line is clean now
-	if judgeIn(ps, cur) == "" {
+	// checking if the line is clean now and no password is left after a replaced one, invoking leftUserinfo, its defined below
+	left := leftUserinfo(cur)
+	if !left && judgeIn(ps, cur) == "" {
 		return cur
 	}
 	// checking if the line assigns a value, like admin_password = x, if so only the value is replaced, keeping its quotes
@@ -206,12 +207,54 @@ func scrubLine(ps *patternSet, l string) string {
 		}
 		candidate := cur[:start] + Placeholder + cur[end:]
 		// checking if thats enough to make the line clean
-		if judgeIn(ps, candidate) == "" {
+		if !leftUserinfo(candidate) && judgeIn(ps, candidate) == "" {
 			return candidate
 		}
 	}
 	indent := l[:len(l)-len(strings.TrimLeft(l, " \t"))]
 	return indent + Placeholder
+}
+
+// leftUserinfo tells if a line holds a placeholder right before a URL's @, plain or encoded once or twice, with another @ after it in the same host, before a plain slash, ?, # or what ends the URL
+// thats a password holding an encoded @ that was replaced only to that @, like the -'0'<rest>@db after app%3ASETDRIFT_REDACTED%40, so the rest of the password is still there and the value is replaced whole
+func leftUserinfo(l string) bool {
+	// going through each placeholder
+	for from := 0; ; {
+		i := strings.Index(l[from:], Placeholder)
+		if i < 0 {
+			return false
+		}
+		k := from + i + len(Placeholder)
+		from = k
+		// checking if an @ follows it, if not its no URL's password
+		n := atLen(l[k:])
+		if n == 0 {
+			continue
+		}
+		// going through the rest of the host, checking if it holds another @
+		for k += n; k < len(l); k++ {
+			c := l[k]
+			if c == '/' || c == '?' || c == '#' || c == '"' || c == '<' || c == '>' || c == '`' || c == ' ' || c == '\t' {
+				break
+			}
+			if atLen(l[k:]) > 0 {
+				return true
+			}
+		}
+	}
+}
+
+// atLen gives back the length of the @ a string starts with, plain, %40 or %2540 in any case, or 0 when it starts with none
+func atLen(s string) int {
+	switch {
+	case strings.HasPrefix(s, "@"):
+		return 1
+	case len(s) >= 3 && s[0] == '%' && s[1:3] == "40":
+		return 3
+	case len(s) >= 5 && strings.EqualFold(s[:5], "%2540"):
+		return 5
+	}
+	return 0
 }
 
 // Copyright The SetDrift Authors

@@ -169,7 +169,7 @@ func TestURLApostropheLinear(t *testing.T) {
 		return best
 	}
 	// going through the shapes, none reaches a host
-	for _, unit := range []string{"a'b", "a''b'", "a://o'b:q'Z7", "a://o'b:q''Z'", "p://u:a'b'c'd", "a://a'a'a'a:", "x://u:${P}@h,a'b", "a://'b:'''c-'d", "a://u:!'!'!'", "a%3A%2F%2Fu%3Aq%27%27b%27", "a://u%3A%27'%27b", "a://u:q''''''b'.'c", "a://u:'.'..'-'", "a%3A%2F%2Fu%3Aq%2F%27%2E%27b", "a://u%3A%27%2E%27'.%27"} {
+	for _, unit := range []string{"a'b", "a''b'", "a://o'b:q'Z7", "a://o'b:q''Z'", "p://u:a'b'c'd", "a://a'a'a'a:", "x://u:${P}@h,a'b", "a://'b:'''c-'d", "a://u:!'!'!'", "a%3A%2F%2Fu%3Aq%27%27b%27", "a://u%3A%27'%27b", "a://u:q''''''b'.'c", "a://u:'.'..'-'", "a%3A%2F%2Fu%3Aq%2F%27%2E%27b", "a://u%3A%27%2E%27'.%27", "a://u%3Ap%40-'0'", "a://u%3Ap%40x'%40'", "a%3A%2F%2Fu%3Ap%40x%27y%27"} {
 		base := max(judge(unit, small, 5), time.Microsecond)
 		var took time.Duration
 		var ratio float64
@@ -187,6 +187,60 @@ func TestURLApostropheLinear(t *testing.T) {
 		}
 		if took > maxLarge {
 			t.Errorf("%d %q took %.2fs, the cap is %s", large, unit, took.Seconds(), maxLarge)
+		}
+	}
+}
+
+// check that a URL whose userinfo alone is encoded and whose password holds an encoded @ has its whole password replaced, none of it left after the first @ it holds
+// what follows that @ isnt a host, a host starts with a letter, digit or bracket and holds no ', so the password runs on to the real host, and a placeholder right before an @ with another @ after it in the same host has the value replaced whole
+func TestURLEncodedAtInPassword(t *testing.T) {
+	for _, c := range []struct{ name, in string }{
+		{"a ' after an encoded @", "url: postgres://app%3A-%2C%2F'Z7*%3A%40-'0'mK2" + "@db.acme.io/shop"},
+		{"a %27 after an encoded @", "url: postgres://app%3A-%2C%2F%27Z7%2A%3A%40-%270%27mK2" + "@db.acme.io/shop"},
+		{"a %27 after an encoded @, the host's @ encoded", "url: postgres://app%3A-%2C%2F%27Z7%2A%3A%40-%270%27mK2" + "%40db.acme.io/shop"},
+		{"two encoded @ and a run of '", "url: postgres://a.b%3AZ7'%23'0%40'%40mK2''" + "@db.acme.io/shop"},
+		{"two encoded @ and a run of %27", "url: postgres://a.b%3AZ7%27%23%270%40%27%40mK2%27%27" + "@db.acme.io/shop"},
+		{"two encoded @ and a run of %27, the host's @ encoded", "url: postgres://a.b%3AZ7%27%23%270%40%27%40mK2%27%27" + "%40db.acme.io/shop"},
+		{"two encoded @, the user's dot encoded", "url: postgres://a%2Eb%3AZ7%27%23%270%40%27%40mK2%27%27" + "@db.acme.io/shop"},
+		{"a ' in the user, ! after an encoded @", "url: postgres://'app'%3A1'~Z7%40!%2B-X~'mK2)X'" + "@db.acme.io/shop"},
+		{"an encoded @ before a ) and %23", "url: postgres://o'brien%3AZ7'%40)%23%40!mK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a %2F", "url: postgres://a.b%3AZ79%24%40mK2%2F%28%3A" + "%40db.acme.io/shop"},
+		{"an encoded @ before a %25 and %27", "url: postgres://app%3A%2FZ7%40X%251%27%27mK2%29%27%24%27" + "%40db.acme.io/shop"},
+		{"a joined user, an encoded @ before a dash", "url: postgres://app'.'q%3AZ7%3F1%40-%250'mK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a %3F", "url: postgres://app%3AZ7%40Z-%3FmK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a letter and %23", "url: postgres://a.b%3AZ7a'%40X-%239mK2%3B%3D%2C" + "@db.acme.io/shop"},
+		{"two encoded @ by %27", "url: postgres://o%27brien%3AZ7%27%27%40a%27%40%21mK2" + "@db.acme.io/shop"},
+		{"an encoded @ before a digit and %2F'", "url: postgres://app%3AZ70%401mK2%2F'%25%24" + "@db.acme.io/shop"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if why := judge(c.in); why == "" {
+				t.Fatalf("judge(%q) found nothing", c.in)
+			}
+			out := scrub("name: shop\n" + c.in + "\ninterval: 5m")
+			if strings.Contains(out, "mK2") {
+				t.Errorf("part of the password survived: %q", out)
+			}
+			if !strings.Contains(out, Placeholder) || !strings.HasPrefix(out, "name: shop\n") || !strings.HasSuffix(out, "\ninterval: 5m") {
+				t.Errorf("scrub = %q, want only the url line replaced", out)
+			}
+		})
+	}
+}
+
+// check that a placeholder right before an @ with another @ after it in the same host is told apart from one before a path holding an @
+func TestLeftUserinfo(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want bool
+	}{
+		{"url: postgres://app%3A" + Placeholder + "%40-'0'mK2" + "@db.acme.io/shop", true},
+		{"url: postgres://app%3A" + Placeholder + "%40)%23%40!mK2" + "@db.acme.io/shop", true},
+		{"url: postgres://app%3A" + Placeholder + "@db.acme.io/shop", false},
+		{"url: https://app%3A" + Placeholder + "@git.acme.io/acme/shop.git" + "@v1.2.3", false},
+		{"url: postgres://app%3A" + Placeholder + " owner" + "@acme.io", false},
+	} {
+		if got := leftUserinfo(c.in); got != c.want {
+			t.Errorf("leftUserinfo(%q) = %v, want %v", c.in, got, c.want)
 		}
 	}
 }
