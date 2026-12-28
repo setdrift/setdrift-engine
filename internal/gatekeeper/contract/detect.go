@@ -43,11 +43,34 @@ var formats = []format{
 // the collector takes the same forms, so the gatekeeper backstops a URL it finds in any of them
 const slash = `(?:\\{0,7}/|%2[fF]|\\{1,7}u002[fF]|\\{1,7}x2[fF]|&#[xX]0{0,4}2[fF];|&#0{0,4}47;)`
 
+// quoteRun matches a run of up to six plain ', YAML inside single quotes writes each one twice, so a password holding a run of two has four there and one holding three has six
+const quoteRun = `'{1,6}`
+
+// encodedQuoteRun matches the same in a URL encoded whole or with its userinfo alone encoded, each ' plain or %27, like the %27%27 of postgres%3A%2F%2Fapp%3Aq%27%27Z7<password>%40db
+const encodedQuoteRun = `(?:'|\x2527){1,6}`
+
+// withQuotes takes the pattern of one character of a URL's user or password, of one a run of ' can sit next to, a run of ' and the repeat, and gives back the pattern of the whole part
+// a run can start or end the part, like the ' of app:'Z7<password>@db or of app:Z7<password>'@db, inside it a run needs a neighbor on each side,
+// a neighbor is any character the part takes but one that splits fields, a comma, semicolon, colon, bracket, brace, parenthesis, |, +, =, & or @,
+// so a quoted list like 'a://u:p','x@y' runs into no password, and a part of quotes alone isnt one
+func withQuotes(char, near, run, repeat string) string {
+	return `(?:` + run + `)?(?:` + char + `|` + near + `(?:` + run + near + `)+)` + repeat + `(?:` + run + `)?`
+}
+
+// userChar and userNear are what withQuotes takes for a URL's user, passwordChar and passwordNear for its password
+const (
+	userChar     = `[^/\s:@\[\]"'<>?#\x60]`
+	userNear     = `[^/\s:@\[\]"'<>?#\x60,;(){}|+=&]`
+	passwordChar = `[^\s@"'<>\x60]`
+	passwordNear = `[^\s"'<>\x60@,;:\[\](){}|+=&]`
+)
+
 // urlPassword finds scheme://user:password@host, its groups are the scheme's first slash, the user and the password
 // a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
 // the scheme can have up to eight slashes, like https:///admin:<password>@db.acme.internal, a browser skips the extra ones
 // the host can be empty, as the collector has it, so a://:<password>@ and a://:<password>@/x are found, an @ right after the @ isnt a host's end
-var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):([^\s@"'<>\x60]+)@(?:[^@]|$)`)
+// the user and the password can hold a run of ' (withQuotes), like postgres://o'brien:q'Z7<password>@db or postgres://app:'Z7<password>@db
+var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}((?:` + withQuotes(userChar, userNear, quoteRun, "+") + `)?):(` + withQuotes(passwordChar, passwordNear, quoteRun, "+") + `)@(?:[^@]|$)`)
 
 // urlUser finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash, the user and the password
 var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{0,20}):(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::([^/\s@"'<>\x60]*))?@[^\s/@]`)
@@ -59,39 +82,137 @@ var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{0,20}):(` + slash + `)
 // a plain &, + or = or an encoded space, control character, quote, comma, semicolon, equals sign, <, >, | or backtick isnt one either, those are a form's fields or text around a URL,
 // like the %20owner of text=Alert%20from%20https%3A%2F%2Fgrafana.acme.io%20owner%3A%20ops%20on%20call or the %22%2C%22email of an encoded JSON object
 // so a user never holds the scheme's own %2F, a match runs past no host, and an image like https%3A%2F%2Fghcr.io%2Facme%2Fshop%3Av1%40sha256%3A0123 holds none
-// a plain ' between two letters or digits is one, encodeURIComponent leaves it, like the o'brien of https%3A%2F%2Fo'brien%3A<password>%40cache, a quote around a field isnt
-const percentUser = `(?:[^%/\s:@\[\]"'<>?#\x60&+=]|[A-Za-z0-9]'[A-Za-z0-9]|\x25(?:2[14-689abdeABDE]|3[0-9]|4[1-9a-fA-F]|5[0-9ac-fAC-F]|6[1-9a-fA-F]|7[0-9abdeABDE]|[89a-fA-F][0-9a-fA-F]))`
+// a ' plain or %27 is one as withQuotes has it, encodeURIComponent leaves it plain, like the o'brien of https%3A%2F%2Fo'brien%3A<password>%40cache, a quote around a field isnt
+const percentUser = `(?:[^%/\s:@\[\]"'<>?#\x60&+=]|\x25(?:2[14-689abdeABDE]|3[0-9]|4[1-9a-fA-F]|5[0-9ac-fAC-F]|6[1-9a-fA-F]|7[0-9abdeABDE]|[89a-fA-F][0-9a-fA-F]))`
 
 // percentPasswordEscape matches an escape in a URL's password when the URL is encoded whole, any but an encoded space, control character, quote, <, > or backtick
 // a % that starts no escape is one, like the % of 100%ZZ, but never the start of one of those escapes, so %22 is never read as a % then 22
 const percentPasswordEscape = `\x25(?:2[13-689a-fA-F]|3[0-9abdfABDF]|[45][0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F])|\x25(?:[^0-9a-fA-F%\s"'<>\x60&]|[0-9a-fA-F][^0-9a-fA-F%\s"'<>\x60&])`
 
 // percentPasswordChar matches one character of a URL's password when the URL is encoded whole, an escape percentPasswordEscape takes, or a plain one but a space, control character, quote, <, >, backtick or &
-// a plain ' between two letters or digits is one, as in percentUser, like the s3'cret of https%3A%2F%2Fo'brien%3As3'cret%40cache
-const percentPasswordChar = `(?:[^%\s"'<>\x60&]|[A-Za-z0-9]'[A-Za-z0-9]|` + percentPasswordEscape + `)`
+// a ' plain or %27 is one, as in percentUser, like the s3'cret of https%3A%2F%2Fo'brien%3As3'cret%40cache or the q%27Z7 of postgres%3A%2F%2Fapp%3Aq%27Z7<password>%40db
+const percentPasswordChar = `(?:[^%\s"'<>\x60&]|` + percentPasswordEscape + `)`
+
+// percentNearEscape matches an escape a run of ' can sit next to in an encoded URL's user, one of !, $, %, *, -, ., _ or ~ or a byte of a character past ASCII, none splits fields
+const percentNearEscape = `\x25(?:2[145aAdDeE]|5[fF]|7[eE]|[89a-fA-F][0-9a-fA-F])`
+
+// percentPasswordNearEscape matches the same in a password, or an encoded slash, ? or #, like the %2F of q%2F%27Z7<password>, as a plain one is in q/'Z7<password>
+const percentPasswordNearEscape = `\x25(?:2[13-5aAdDeEfF]|3[fF]|5[fF]|7[eE]|[89a-fA-F][0-9a-fA-F])`
+
+// percentUserNear and percentPasswordNear are what withQuotes takes for a neighbor in an encoded URL's user and password
+const (
+	percentUserNear     = `(?:[^%/\s:@\[\]"'<>?#\x60&+=,;(){}|]|` + percentNearEscape + `)`
+	percentPasswordNear = `(?:[^%\s"'<>\x60&@,;:\[\](){}|+=/?#]|` + percentPasswordNearEscape + `)`
+)
 
 // percentHost matches one character of the host after a URL's encoded @, any but a plain or encoded @, slash, ?, # or what ends a password, which end it
 // it can be an escape from the start, like the %5B of an IPv6 host or the %C3%A9 of a host with an accent
 const percentHost = `(?:[^%\s@/?#"'<>\x60&]|\x25(?:2[14-689a-eA-E]|3[0-9abdABD]|4[1-9a-fA-F]|5[0-9a-fA-F]|6[1-9a-fA-F]|7[0-9a-eA-E]|[89a-fA-F][0-9a-fA-F]))`
 
-// percentHostEnd matches what ends the host, a plain or encoded slash, ? or #, an encoded space, control character, quote, < or >, a plain one, an &, or the end of the string
-const percentHostEnd = `(?:\x252[fF]|\x253[fF]|\x2523|\x25[01][0-9a-fA-F]|\x252[027]|\x253[cCeE]|\x2560|\x257[fF]|[/?#&\s"'<>\x60]|$)`
+// percentHostStart matches the first character of that host, a letter, digit, bracket, $, { or _, plain or encoded, or one past ASCII, as a hostname, an IP or a variable starts
+// so what follows an encoded @ inside a password, like the -'0' or )%23 of app%3A-'Z7%40-'0'<password>@db, isnt a host and the password runs on to the next @
+const percentHostStart = `(?:[A-Za-z0-9\[$_{]|[^\x00-\x7f]|\x25(?:5[bBfF]|24|7[bB]|[3][0-9]|[46][1-9a-fA-F]|[57][0-9aA]|[89a-fA-F][0-9a-fA-F]))`
+
+// percentHostQuote matches a run of ' plain or %27 that closes a quote around the URL, one followed by what cant go on in a host or password, a space, quote, comma, bracket or the end
+// a ' between characters never ends a host, like the ' of %40-'0'<password>@db, a host holds none
+const percentHostQuote = `(?:'|\x2527)+(?:[\s"<>\x60,;)\]}&/?#|]|\x25(?:2[029cC]|3[bB]|5[dD]|7[dD])|$)`
+
+// percentHostEnd matches what ends the host, a plain or encoded slash, ? or #, an encoded space, control character, " , < or >, a plain one, an &, a closing quote, or the end of the string
+const percentHostEnd = `(?:\x252[fF]|\x253[fF]|\x2523|\x25[01][0-9a-fA-F]|\x252[02]|\x253[cCeE]|\x2560|\x257[fF]|[/?#&\s"<>\x60]|` + percentHostQuote + `|$)`
+
+// percentWholeHostEnd is what ends the host of a URL encoded whole or twice, as percentHostEnd but a plain ' or %27 always ends it and the host can start with any character it takes
+// these keep the wider host they had, so these keep the wider host, the gatekeeper only tells if a password is there
+const percentWholeHostEnd = `(?:\x252[fF]|\x253[fF]|\x2523|\x25[01][0-9a-fA-F]|\x252[027]|\x253[cCeE]|\x2560|\x257[fF]|[/?#&\s"'<>\x60]|$)`
 
 // percentURL is the pattern of scheme%3A%2F%2Fuser%3Apassword%40host, a URL encoded whole, its groups are the user and the password, an & ends it, encodeURIComponent writes a password's as %26
 // the password is the last before a host, which holds no @ and ends the URL or goes on with a path, query, fragment or the next field, the collector and the gatekeeper match it alike
-const percentURL = `[a-zA-Z][a-zA-Z0-9+.-]*\x253[aA]\x252[fF]\x252[fF](` + percentUser + `*)\x253[aA](` + percentPasswordChar + `+?)\x2540` + percentHost + `+` + percentHostEnd
+var percentURL = `[a-zA-Z][a-zA-Z0-9+.-]*\x253[aA]\x252[fF]\x252[fF]((?:` + withQuotes(percentUser, percentUserNear, encodedQuoteRun, "+") + `)?)\x253[aA](` + withQuotes(percentPasswordChar, percentPasswordNear, encodedQuoteRun, "+?") + `)\x2540` + percentHost + `+` + percentWholeHostEnd
 
 // urlPercentPassword finds a URL encoded whole with a password, as percentURL has it
 var urlPercentPassword = regexp.MustCompile(percentURL)
 
 // urlTwicePassword finds the same encoded twice, like https%253A%252F%252Fu%253A<password>%2540db.acme.io, each escape's % written %25
 // its host also ends at an escape encoded once but %25, like the %26 after redis%253A%252F%252F%253A<password>%2540cache inside a query encoded once
-var urlTwicePassword = regexp.MustCompile(strings.ReplaceAll(strings.TrimSuffix(percentURL, percentHostEnd), `\x25`, `%25`) + `(?:` + strings.ReplaceAll(percentHostEnd, `\x25`, `%25`) + `|%(?:[013-9a-fA-F][0-9a-fA-F]|2[0-46-9a-fA-F]))`)
+var urlTwicePassword = regexp.MustCompile(strings.ReplaceAll(strings.TrimSuffix(percentURL, percentWholeHostEnd), `\x25`, `%25`) + `(?:` + strings.ReplaceAll(percentWholeHostEnd, `\x25`, `%25`) + `|%(?:[013-9a-fA-F][0-9a-fA-F]|2[0-46-9a-fA-F]))`)
 
 // urlUserinfoPassword finds scheme://user%3Apassword%40host or scheme://user%3Apassword@host, a URL whose userinfo alone is encoded, its groups are the user and the password
 // the password holds no plain slash, ?, # or @, so a path after a port, like the 8443/acme/shop.git@v1.2.3 of https://git.acme.io%3A8443/acme/shop.git@v1.2.3, isnt one
-// the user can hold an encoded @, like the alice%40acme of https://alice%40acme%3A<password>@db, and the password a plain ' between two letters or digits, as the user can
-var urlUserinfoPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://((?:` + percentUser + `|\x2540)*)\x253[aA]((?:[^%\s"'<>\x60&/?#@]|[A-Za-z0-9]'[A-Za-z0-9]|` + percentPasswordEscape + `)+?)(?:\x2540|@)` + percentHost + `+` + percentHostEnd)
+// the user can hold an encoded @, like the alice%40acme of https://alice%40acme%3A<password>@db, and the user and the password a ' plain or %27, as withQuotes has it
+var urlUserinfoPassword = regexp.MustCompile(strings.TrimSuffix(userinfoURL, userinfoAt) + `(?:@` + percentHostStart + percentHost + `*` + percentHostEnd + `|(?:\x2540|\x252540)(?:` + percentHostStart + percentHost + `*` + percentHostEnd + `)?)`)
+
+// userinfoURL is the pattern of that URL up to its host, its user, password and @
+var userinfoURL = `[a-zA-Z][a-zA-Z0-9+.-]*://((?:` + withQuotes(`(?:`+percentUser+`|\x2540)`, percentUserNear, encodedQuoteRun, "+") + `)?)\x253[aA](` + withQuotes(`(?:[^%\s"'<>\x60&/?#@]|`+percentPasswordEscape+`)`, percentPasswordNear, encodedQuoteRun, "+?") + `)` + userinfoAt
+
+// userinfoAt is the @ that ends that URL's password, plain, %40 or %2540, an encoded one needs no host after it, the password runs on to the last @ (userinfoLastAt)
+const userinfoAt = `(?:\x2540|\x252540|@)`
+
+// userinfoLastAt takes a string and the places of a match of urlUserinfoPassword or urlUserinfoAnyHost, and when the @ that ends its password is encoded, %40 or %2540, moves the password's end to the last @ before the URL ends (urlEnd)
+// thats the real host, so a password holding an encoded @ then what ends a host, like the ab mK2 after the first %40 of app%3Az7%40ab mK2%40db, is judged whole, the collector has it alike
+func userinfoLastAt(s string, ix []int) {
+	// checking if the @ is encoded
+	if atLen(s[ix[5]:]) < 3 {
+		return
+	}
+	at := -1
+	// going through the URL to where it ends, invoking urlEnd, its defined below, keeping the last @
+	for k := ix[5] + 1; k < len(s) && !urlEnd(s, k); k++ {
+		if atLen(s[k:]) > 0 {
+			at = k
+		}
+	}
+	if at > ix[5] {
+		ix[5] = at
+		ix[1] = max(ix[1], at)
+	}
+}
+
+// urlEnd tells if a URL ends at a place of a string, at a line break, an = after a space and a name, a quote then a comma, a space before a #, or what starts another URL, ://, %3A%2F%2F or %253A%252F%252F in any case
+// so the value after it, like the --git= flag, the ,"owner": field or the # owner comment after a URL, or another URL, isnt read as its password, the collector has it alike
+// a space, quote, slash, ? or # alone doesnt end it, a password can hold them, like the ' mK2 of app%3Az7%40ab' mK2%40db
+func urlEnd(s string, k int) bool {
+	switch c := s[k]; c {
+	case '\n', '\r':
+		return true
+	case '=':
+		// checking if a name after a space is before it, like the --git of --git=, an = inside a password isnt
+		j := k
+		for j > 0 && nameByte(s[j-1]) {
+			j--
+		}
+		return j < k && j > 0 && (s[j-1] == ' ' || s[j-1] == '\t')
+	case '"', '\'':
+		return k+1 < len(s) && s[k+1] == ','
+	case ' ', '\t':
+		return k+1 < len(s) && s[k+1] == '#'
+	case ':':
+		return strings.HasPrefix(s[k:], "://")
+	case '%':
+		return len(s)-k >= 9 && strings.EqualFold(s[k:k+9], "%3A%2F%2F") || len(s)-k >= 15 && strings.EqualFold(s[k:k+15], "%253A%252F%252F")
+	}
+	return false
+}
+
+// nameByte tells if c can be in a name before an =, a letter, digit, _, . or -
+func nameByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-'
+}
+
+// atLen gives back the length of the @ a string starts with, plain, %40 or %2540 in any case, or 0 when it starts with none, the collector has it alike
+func atLen(s string) int {
+	switch {
+	case strings.HasPrefix(s, "@"):
+		return 1
+	case len(s) >= 3 && s[0] == '%' && s[1:3] == "40":
+		return 3
+	case len(s) >= 5 && strings.EqualFold(s[:5], "%2540"):
+		return 5
+	}
+	return 0
+}
+
+// urlUserinfoAnyHost finds the same with any host after an @ inside the password, as a ' or what follows it, like the -'0' of app%3A-'Z7%40-'0'<password>@db
+// so a password whose run to the real host holds what the pattern takes in no password, like a ; next to a ', is still found, the gatekeeper only tells if theres one, not where
+var urlUserinfoAnyHost = regexp.MustCompile(userinfoURL + percentHost + `+(?:` + percentHostEnd + `|'|\x2527)`)
 
 // with encoded slashes a user, which stops at a plain slash, runs on over the host and path to the next colon, like https:%2F%2Fghcr.io%2Facme%2Fshop:v1@sha256:0123
 // so a match whose user holds the slash its scheme is written with, or for a token as the user whose password does, runs past the host and isnt one
@@ -182,7 +303,8 @@ func detectPlain(s string) string {
 	}
 	// going over each URL with a password, one thats a reference, the marker, a port before a path or a Windows drive's path isnt a value
 	if urlFind(urlPassword, s, 4, func(m []string) bool { return sameSlash(m[1], m[2]) }, func(m []string) bool {
-		return !reference(m[3]) && !portPath.MatchString(m[3]) && !(driveURL.MatchString(m[0]) && drivePath(m[2], m[3]))
+		p, ok := unquoted(m[2], m[3])
+		return ok && !reference(p) && !portPath.MatchString(p) && !(driveURL.MatchString(m[0]) && drivePath(m[2], p))
 	}) {
 		return "url-password"
 	}
@@ -199,7 +321,7 @@ func detectPercent(s string) string {
 	if strings.Contains(s, "%253") && percentFind(urlTwicePassword, s, 2) {
 		return "url-password"
 	}
-	if strings.Contains(s, "://") && (strings.Contains(s, "%3A") || strings.Contains(s, "%3a")) && percentFind(urlUserinfoPassword, s, 1) {
+	if strings.Contains(s, "://") && (strings.Contains(s, "%3A") || strings.Contains(s, "%3a")) && (percentFind(urlUserinfoPassword, s, 1) || percentFind(urlUserinfoAnyHost, s, 1)) {
 		return "url-password"
 	}
 	return ""
@@ -218,12 +340,16 @@ func percentFind(re *regexp.Regexp, s string, times int) bool {
 		if ix == nil {
 			return false
 		}
+		// checking if its the pattern of a URL whose userinfo alone is encoded, if so its password runs to the last @ before the URL ends, invoking userinfoLastAt, its defined above
+		if re == urlUserinfoPassword || re == urlUserinfoAnyHost {
+			userinfoLastAt(s[off:], ix)
+		}
 		whole, user, p := s[off+ix[0]:off+ix[1]], s[off+ix[2]:off+ix[3]], s[off+ix[4]:off+ix[5]]
 		// decoding each part as many times as its encoded, checking if it decodes, if not its judged as it is
 		for range times {
 			whole, user, p = unescape(whole), unescape(user), unescape(p)
 		}
-		if !reference(p) && !portPath.MatchString(p) && !(driveURL.MatchString(fileScheme(whole)) && drivePath(user, p)) {
+		if p, ok := unquoted(user, p); ok && !reference(p) && !portPath.MatchString(p) && !(driveURL.MatchString(fileScheme(whole)) && drivePath(user, p)) {
 			return true
 		}
 		// checking if it holds what starts another URL, if so the search goes on from its user
@@ -235,6 +361,17 @@ func percentFind(re *regexp.Regexp, s string, times int) bool {
 		off += ix[1]
 	}
 	return false
+}
+
+// unquoted takes a URL's user and password and gives back the password without the ' that start or end it, and whether it can be one
+// a password that starts and ends in a ', like the 'x' of https%3A%2F%2Fapp.acme.io%3A'x'%40cache, is a quote around a field, and a user that ends in one before a password that starts with one
+// a quoted key and its value, like the 'redis://cache':'<address>' of a map, neither is a password, the collector has it alike
+func unquoted(user, p string) (string, bool) {
+	if strings.HasPrefix(p, "'") && (strings.HasSuffix(p, "'") || strings.HasSuffix(user, "'")) {
+		return "", false
+	}
+	p = strings.Trim(p, "'")
+	return p, p != ""
 }
 
 // encodedScheme matches what starts another URL with its colon encoded, once or twice, a colon then a slash plain or encoded, in any case, the collector has it alike
