@@ -180,7 +180,7 @@ var lineKey = regexp.MustCompile(`^(?:"([A-Za-z_][A-Za-z0-9_.\-/]*)"|([A-Za-z_][
 
 // textLines takes a file that doesnt parse and gives back the hits in its lines, each read on its own as text, so a value in a broken file is still found
 // a line of key: value is scanned under its key, a value: line under the name: line before it as an env var is, any other line as a plain value
-// a hit gives its line and rule, never the value, and a key only a plain name can be in its rule
+// a hit gives its line and rule, never the value, and an env var's name only when its a plain name
 func textLines(file string, b []byte) []scanHit {
 	var hits []scanHit
 	prevName := ""
@@ -216,7 +216,7 @@ func textLines(file string, b []byte) []scanHit {
 			if key == "value" && prevName != "" {
 				v = []any{map[string]any{"name": prevName, "value": val}}
 			}
-			if s, ok := val.(string); ok && key == "name" {
+			if s, ok := val.(string); ok && key == "name" && plainString.MatchString(s) {
 				name = s
 			}
 		}

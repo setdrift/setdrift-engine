@@ -257,11 +257,18 @@ func jsonWhy(s string) string {
 		return ""
 	}
 	// invoking jsonNamed to look for a secret-like name with a value, its defined below
+	// the name is shown only when its a plain name that doesnt look like a secret, as any other could be one, invoking secretLabel, its defined in label.go
 	if name := jsonNamed(v); name != "" {
+		if !plainJSONName.MatchString(name) || secretLabel(name) {
+			return "a secret-like key in JSON text"
+		}
 		return "secret-like key " + name + " in JSON text"
 	}
 	return ""
 }
+
+// plainJSONName matches a key in JSON text thats safe to show, letters, digits and a few separators, short enough to be a name
+var plainJSONName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.\-]{0,63}$`)
 
 // nameWords are the words, in lower case, one of which every name secretName takes for secret-like holds, from the lists in names.go
 // a test in keywords_test.go checks each list word holds one

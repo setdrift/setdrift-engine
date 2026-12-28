@@ -171,6 +171,31 @@ func TestSnapshotScanUnparseableFindsValues(t *testing.T) {
 	}
 }
 
+// check that a key in JSON text that itself looks like a credential is never shown in the rule, in a broken file or a parsed one
+func TestSnapshotScanJSONKeyLeftOut(t *testing.T) {
+	key := "secret wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+	for name, c := range map[string][2]string{
+		"broken": {"x.json", `"cfg": {"` + key + `": "s3cr3tVal"},` + "\n"},
+		"parsed": {"cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm, namespace: shop}\ndata:\n  cfg: '{\"" + key + "\": \"s3cr3tVal\"}'\n"},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, c[0]), []byte(c[1]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+		if err == nil {
+			t.Errorf("%s: exit status 0, stdout = %q", name, stdout)
+			continue
+		}
+		if !strings.Contains(stdout, "in JSON text") {
+			t.Errorf("%s: stdout = %q, want the JSON key rule", name, stdout)
+		}
+		if out := stdout + stderr + err.Error(); strings.Contains(out, "wJalrXUtnFEMI") || strings.Contains(out, "s3cr3tVal") {
+			t.Errorf("%s: the output holds the key or value: %s", name, out)
+		}
+	}
+}
+
 // check that good and broken files together are each reported, the good ones scanned, the broken ones named and read as text, and the scan isnt clean
 func TestSnapshotScanGoodAndBroken(t *testing.T) {
 	dir := t.TempDir()
