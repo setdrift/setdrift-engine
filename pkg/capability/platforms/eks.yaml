@@ -161,6 +161,20 @@ translate:
     internal: {service.beta.kubernetes.io/aws-load-balancer-scheme: internal}
     external: {service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing}
     class: eks.amazonaws.com/nlb
+    # the load balancers' idle timeouts, in seconds, read 2026-12-28
+    # a Classic Load Balancer's and an ALB's default to 60 seconds, an NLB's TCP listener's to 350
+    # https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/config-idle-timeout.html
+    # https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html#connection-idle-timeout
+    # https://docs.aws.amazon.com/elasticloadbalancing/latest/network/update-idle-timeout.html
+    # an NLB's is the listener attribute tcp.idle_timeout.seconds, set per listener by the Load Balancer Controller and Auto Mode, the legacy cloud provider's Classic Load Balancer reads connection-idle-timeout
+    # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/
+    # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+    idleTimeout:
+      keys:
+        - {annotation: service.beta.kubernetes.io/aws-load-balancer-listener-attributes., prefix: true, attribute: tcp.idle_timeout.seconds, unit: seconds}
+        - {annotation: service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout, unit: seconds}
+      set: "service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-<port>: tcp.idle_timeout.seconds=<seconds> for an NLB, or service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout: <seconds> for a Classic Load Balancer"
+      default: a Classic Load Balancer or an ALB closes an idle connection after 60 seconds, an NLB's TCP listener after 350 seconds
   ingress:
     # the AWS Load Balancer Controller's class, Auto Mode clusters name theirs in an IngressClass with controller eks.amazonaws.com/alb
     className: alb

@@ -149,6 +149,14 @@ translate:
     default: external
     internal: {service.beta.kubernetes.io/azure-load-balancer-internal: "true"}
     external: {}
+    # the Azure load balancer's idle timeout, in minutes, 4 by default and at least, up to 100, read 2026-12-28
+    # https://learn.microsoft.com/azure/load-balancer/load-balancer-tcp-idle-timeout
+    # https://cloud-provider-azure.sigs.k8s.io/topics/loadbalancer/#loadbalancer-annotations
+    idleTimeout:
+      keys:
+        - {annotation: service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout, unit: minutes}
+      set: "service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout: <minutes>, from 4 to 100"
+      default: its Azure load balancer closes an idle TCP connection after 4 minutes
   ingress:
     # Application Gateway for Containers, App Routing's managed NGINX is out of Azure support from November 2026
     className: azure-alb-external

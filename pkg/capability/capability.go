@@ -277,6 +277,52 @@ type LoadBalancer struct {
 	External map[string]string `json:"external,omitempty"`
 	// Class is the load balancer class a translation writes, empty when the platform gives a Service its load balancer without one
 	Class string `json:"class,omitempty"`
+	// IdleTimeout is how long the platform's load balancers keep an idle connection and the annotations that set it, nil where SetDrift doesn't know it
+	IdleTimeout *IdleTimeout `json:"idleTimeout,omitempty"`
+}
+
+// IdleTimeout says how a platform's load balancer idle timeout is set and what it is without a setting
+type IdleTimeout struct {
+	// Keys are the annotations that set it
+	Keys []IdleTimeoutKey `json:"keys"`
+	// Set says how to set it on the platform, for a note
+	Set string `json:"set"`
+	// Default says what the platform's load balancers do without it, for a note
+	Default string `json:"default"`
+}
+
+// IdleTimeoutKey is one annotation that sets a load balancer's idle timeout
+type IdleTimeoutKey struct {
+	// Annotation is the key, or with Prefix the start of keys like the listener attributes' .TCP-80
+	Annotation string `json:"annotation"`
+	Prefix     bool   `json:"prefix,omitempty"`
+	// Attribute is the attribute holding it in a key=value list, like tcp.idle_timeout.seconds, empty when the value is the timeout itself
+	Attribute string `json:"attribute,omitempty"`
+	// Unit is the unit of its value, minutes or seconds
+	Unit string `json:"unit"`
+}
+
+// Read takes a Service annotation and gives back the idle timeout it sets and its unit, ok false when it sets none
+func (it *IdleTimeout) Read(k, v string) (value, unit string, ok bool) {
+	if it == nil {
+		return "", "", false
+	}
+	for _, key := range it.Keys {
+		// checking if the annotation isn't this key, if so the next one is tried
+		if k != key.Annotation && !(key.Prefix && strings.HasPrefix(k, key.Annotation)) {
+			continue
+		}
+		if key.Attribute == "" {
+			return v, key.Unit, true
+		}
+		// checking each attribute in the list, if one is the timeout its value is given back
+		for _, kv := range strings.Split(v, ",") {
+			if a, val, found := strings.Cut(strings.TrimSpace(kv), "="); found && a == key.Attribute {
+				return val, key.Unit, true
+			}
+		}
+	}
+	return "", "", false
 }
 
 // ExposureKey is one more annotation a platform reads a load balancer's exposure from, with the values that make it internal or external

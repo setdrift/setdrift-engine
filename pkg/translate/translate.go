@@ -381,6 +381,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 		// invoking object to work out one object's patch and decisions, its defined below
 		t.object(o)
 	}
+	// invoking idleDefaults to say once that the load balancer idle timeout default changes, its defined below
+	t.idleDefaults()
 	claims := claimsOf(objs)
 	// invoking missingClasses for the classes claims name that the export doesnt hold, before moveClaims so a map entry for one moves its claims, its defined in misshapen.go
 	t.missingClasses(objs, claims)
@@ -559,6 +561,8 @@ type translator struct {
 	selected map[string][]string
 	// defined are the names of the export's objects, by group/Kind, for the cloud key pass
 	defined capability.Defined
+	// idleDefault are the load balancer Services moving between clouds that set no idle timeout, by namespace/name
+	idleDefault []string
 }
 
 // capMap gives back the capability map the translation was made with, the embedded one for a Result made another way, like a test's
@@ -1254,17 +1258,29 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	// every other platform's load balancer annotation goes, the target reads none of them
 	// what isn't its exposure, which is written for the target below, is said, like a certificate, a health check or a static address
+	// an idle timeout is said on its own, with how the target sets it, a client holding a connection open breaks when it's shorter
 	var dropped []string
+	idle := false
 	for _, k := range slices.Sorted(maps.Keys(ann)) {
+		// invoking idleTimeout to read whether the annotation sets a platform's idle timeout, its defined below
+		src, value, unit := t.idleTimeout(k, ann[k])
+		idle = idle || src != nil
 		if t.foreign(t.m.ServiceAnnotationOwners(k)) {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
-			if !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return isExposureKey(pl.Translate.LoadBalancer, k) }) {
+			switch {
+			case src != nil:
+				t.idleTimeoutNote(ref, k, value, unit, src)
+			case !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return isExposureKey(pl.Translate.LoadBalancer, k) }):
 				dropped = append(dropped, k)
 			}
 		}
 	}
 	if len(dropped) > 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer settings (%s) were dropped, set %s's equivalents for them (a certificate, health checks, a static address, source ranges) by hand", ref, strings.Join(dropped, ", "), t.tgt.Name))
+	}
+	// checking if a load balancer Service moving between clouds sets no idle timeout, if so its default changes, said once for every such Service after the objects
+	if typ == "LoadBalancer" && !idle && t.from != t.to {
+		t.idleDefault = append(t.idleDefault, qualified(o))
 	}
 	// checking if the exposure is still undecided, if so nothing is written for it, the translation stops for the decision
 	if exp == "" {
@@ -1284,6 +1300,45 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		p.Why = append(p.Why, fmt.Sprintf("%s load balancer (%s), written explicitly for %s", exp, source, t.tgt.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s is an %s load balancer on %s; its address will be new, so point DNS and clients at it", ref, exp, t.tgt.Name))
 	}
+}
+
+// idleTimeout takes a Service annotation and gives back the platform whose load balancer idle timeout it sets, with its value and unit, nil when it sets none
+func (t *translator) idleTimeout(k, v string) (*capability.Platform, string, string) {
+	for i := range t.m.Platforms {
+		pl := &t.m.Platforms[i]
+		// invoking Read for the timeout the annotation sets on this platform, its defined in pkg/capability/capability.go
+		if value, unit, ok := pl.Translate.LoadBalancer.IdleTimeout.Read(k, v); ok {
+			return pl, value, unit
+		}
+	}
+	return nil, "", ""
+}
+
+// idleTimeoutNote says a dropped idle timeout with its value and how the target sets it, the number isn't converted, the units are said when they differ
+func (t *translator) idleTimeoutNote(ref, k, value, unit string, src *capability.Platform) {
+	it := t.tgt.Translate.LoadBalancer.IdleTimeout
+	// checking if SetDrift doesn't know how the target sets it, if so it's said as dropped all the same
+	if it == nil || len(it.Keys) == 0 {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer idle timeout (%s: %s, in %s) was dropped, set %s's equivalent by hand", ref, k, value, unit, t.tgt.Name))
+		return
+	}
+	note := fmt.Sprintf("%s: its load balancer idle timeout (%s: %s, in %s) was dropped. Set it on %s with %s", ref, k, value, unit, t.tgt.Name, it.Set)
+	// checking if the target counts in another unit, if so the number is left for the user to convert
+	if want := it.Keys[0].Unit; want != unit {
+		note += fmt.Sprintf(". %s's is in %s and %s's in %s, so convert the number yourself", src.Name, unit, t.tgt.Name, want)
+	}
+	t.r.Notes = append(t.r.Notes, note)
+}
+
+// idleDefaults says once that the load balancer idle timeout default changes, for the Services moving between clouds that set none
+func (t *translator) idleDefaults() {
+	from, to := t.m.For(t.from), t.tgt.Translate.LoadBalancer.IdleTimeout
+	// checking if there are no such Services or SetDrift doesn't know either platform's default, if so there's nothing to say
+	if len(t.idleDefault) == 0 || from == nil || from.Translate.LoadBalancer.IdleTimeout == nil || to == nil {
+		return
+	}
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("the load balancer idle timeout default changes for %s, which set none. On %s %s; on %s %s. If a client holds a connection idle for longer, set it on %s with %s",
+		strings.Join(t.idleDefault, ", "), from.Name, from.Translate.LoadBalancer.IdleTimeout.Default, t.tgt.Name, to.Default, t.tgt.Name, to.Set))
 }
 
 // isExposureKey tells if an annotation is one a platform reads a load balancer's exposure from, its current one or an older one
