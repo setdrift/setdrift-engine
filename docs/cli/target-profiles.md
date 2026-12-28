@@ -64,6 +64,8 @@ A `target` value marked `required: true` stops the translation when a `map` or `
 
 The target's default class is the one a new cluster marks default, `managed-csi` on AKS and `standard-rwo` on GKE. EKS marks none, so `target-defaults` writes gp3, its general-purpose class.
 
+Every mode, `target-defaults` too, still asks about a StorageClass whose driver built cloud resources outside the cluster, like an Azure Files storage account (`storage-built`). The target needs its own storage set up, and no default can do that.
+
 Under `source-floor` an EKS export taken without `--cloud` also asks about each ServiceAccount a workload runs as that names no IAM role, since an EKS Pod Identity association gives a role the export can't see. A GKE export taken without `--cloud` asks about these in every mode.
 
 A class, map entry or decision in the target profile comes before the mode. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another.

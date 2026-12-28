@@ -106,6 +106,7 @@ translate:
       default: true
       # a regional persistent disk keeps a copy in two zones, set by replication-type beside the type
       zoneParameter: replication-type
+      zoneValues: [none, regional-pd]
       zoneRedundant: [regional-pd]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-standard}}
     - tier: general-ssd
@@ -114,6 +115,7 @@ translate:
       values: [pd-balanced, hyperdisk-balanced, hyperdisk-balanced-high-availability, dynamic]
       # a regional persistent disk keeps a copy in two zones, and so does Hyperdisk Balanced High Availability by its type
       zoneParameter: replication-type
+      zoneValues: [none, regional-pd]
       zoneRedundant: [regional-pd, hyperdisk-balanced-high-availability]
       # dynamic gives Hyperdisk Balanced where the node's machine supports it and pd-balanced where not (E2 machines cant attach Hyperdisk), found in M1
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: dynamic, hyperdisk-type: hyperdisk-balanced, pd-type: pd-balanced, use-allowed-disk-topology: "true"}}
@@ -128,6 +130,7 @@ translate:
       values: [pd-ssd]
       # a regional persistent disk keeps a copy in two zones
       zoneParameter: replication-type
+      zoneValues: [none, regional-pd]
       zoneRedundant: [regional-pd]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd}}
       # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several

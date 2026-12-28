@@ -39,8 +39,8 @@ func notes(r *Result) string { return strings.Join(r.Notes, "\n") }
 // check that gp3's IOPS and throughput carry over to Premium SSD v2 and back, the same model on both, and what doesnt carry is said
 func TestStorageCarriesPerformance(t *testing.T) {
 	p, prov, r := storageCase(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3, iops: \"6000\", throughput: \"250\", encrypted: \"true\", csi.storage.k8s.io/fstype: xfs}", platform.EKS, platform.AKS)
-	// checking if the class became Premium SSD v2 with the same IOPS, throughput and filesystem type
-	if prov != "disk.csi.azure.com" || p["skuName"] != "PremiumV2_LRS" || p["DiskIOPSReadWrite"] != "6000" || p["DiskMBpsReadWrite"] != "250" || p["csi.storage.k8s.io/fstype"] != "xfs" {
+	// checking if the class became Premium SSD v2 with the same IOPS, filesystem type and throughput, 250 MiB/s as 263 MB/s rounded up
+	if prov != "disk.csi.azure.com" || p["skuName"] != "PremiumV2_LRS" || p["DiskIOPSReadWrite"] != "6000" || p["DiskMBpsReadWrite"] != "263" || p["csi.storage.k8s.io/fstype"] != "xfs" {
 		t.Errorf("to AKS %s %+v", prov, p)
 	}
 	// checking if the encryption setting is said as not carried over
@@ -48,8 +48,8 @@ func TestStorageCarriesPerformance(t *testing.T) {
 		t.Errorf("encrypted isn't said:\n%s", notes(r))
 	}
 	p, _, _ = storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: \"6000\", DiskMBpsReadWrite: \"250\"}", platform.AKS, platform.EKS)
-	// checking if Premium SSD v2 comes back to EKS as gp3 with the same performance
-	if p["type"] != "gp3" || p["iops"] != "6000" || p["throughput"] != "250" {
+	// checking if Premium SSD v2 comes back to EKS as gp3 with the same performance, 250 MB/s as 239 MiB/s rounded up
+	if p["type"] != "gp3" || p["iops"] != "6000" || p["throughput"] != "239" {
 		t.Errorf("back to EKS %+v", p)
 	}
 }
@@ -200,7 +200,7 @@ func TestStoragePerformanceNamed(t *testing.T) {
 	}
 	p, _, r = storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: \"6000\", DiskMBpsReadWrite: \"125\"}", platform.AKS, platform.GKE)
 	// checking if 125 MB/s, under Hyperdisk Balanced's 140, isn't written and is said, the disk gets the baseline
-	if _, ok := p["provisioned-throughput-on-create"]; ok || p["provisioned-iops-on-create"] != "6000" || !strings.Contains(whys(r), "DiskMBpsReadWrite 125 is within GKE's baseline of 140") || !strings.Contains(whys(r), "DiskIOPSReadWrite 6000 becomes provisioned-iops-on-create 6000") {
+	if _, ok := p["provisioned-throughput-on-create"]; ok || p["provisioned-iops-on-create"] != "6000" || !strings.Contains(whys(r), "DiskMBpsReadWrite 125 MB/s (120 MiB/s) is within GKE's baseline of 140") || !strings.Contains(whys(r), "DiskIOPSReadWrite 6000 becomes provisioned-iops-on-create 6000") {
 		t.Errorf("%+v\n%s", p, whys(r))
 	}
 }
@@ -268,6 +268,11 @@ func TestStorageHostCache(t *testing.T) {
 			t.Errorf("%s: want %q in\n%s", to, want, notes(r))
 		}
 	}
+	// checking if a value SetDrift doesn't know is said without printing it
+	_, _, r = storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS, cachingMode: cache-secret}", platform.AKS, platform.GKE)
+	if !strings.Contains(notes(r), "sets cachingMode to a value SetDrift doesn't know (None, ReadOnly, ReadWrite)") || strings.Contains(notes(r), "cache-secret") {
+		t.Errorf("unknown: %s", notes(r))
+	}
 }
 
 // check that GKE's replication-type none is said as one zone, and a value SetDrift doesn't know is a note
@@ -276,9 +281,10 @@ func TestStorageZoneSetting(t *testing.T) {
 	if !strings.Contains(whys(r), "replication-type none keeps each disk in one zone, as EKS's class does") {
 		t.Errorf("none: %s", whys(r))
 	}
-	_, _, r = storageCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced, replication-type: zonal}", platform.GKE, platform.EKS)
-	if !strings.Contains(notes(r), "sets replication-type zonal, which SetDrift doesn't know (none or regional-pd, hyperdisk-balanced-high-availability)") {
-		t.Errorf("zonal: %s", notes(r))
+	_, _, r = storageCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced, replication-type: zonal-secret}", platform.GKE, platform.EKS)
+	// checking if an unknown value is said without printing it
+	if !strings.Contains(notes(r), "sets replication-type to a value SetDrift doesn't know (none or regional-pd)") || strings.Contains(notes(r), "zonal-secret") {
+		t.Errorf("unknown: %s", notes(r))
 	}
 }
 
@@ -287,7 +293,7 @@ func TestStorageAzureFilesBuilt(t *testing.T) {
 	class := "provisioner: file.csi.azure.com\nparameters: {skuName: Premium_LRS, protocol: nfs, createAccount: \"true\", subscriptionID: sub-0001, resourceGroup: shop-rg, storageAccount: shopfiles, networkEndpointType: privateEndpoint}"
 	for to, setup := range map[platform.Distribution]string{
 		platform.GKE: "enable the Filestore CSI driver and the Filestore API",
-		platform.EKS: "create an Amazon EFS file system with a mount target in each of the cluster's subnets",
+		platform.EKS: "create an Amazon EFS file system with one mount target in each Availability Zone the nodes run in",
 	} {
 		_, _, r := storageCase(t, class, platform.AKS, to)
 		d := decisionFor(r, "storage-built/fast")
@@ -304,9 +310,36 @@ func TestStorageAzureFilesBuilt(t *testing.T) {
 			t.Errorf("%s: %s\n%s", to, d.What, notes(r))
 		}
 	}
+	// checking if target-defaults still asks, its default can't set up the target's storage, modeClass is in mode_test.go
+	if _, r := modeClass(t, class, platform.AKS, platform.GKE, ModeTargetDefaults); decisionFor(r, "storage-built/fast") == nil {
+		t.Errorf("target-defaults: %+v", r.Decisions)
+	}
 	// checking if a class that builds nothing asks nothing
 	if _, _, r := storageCase(t, "provisioner: file.csi.azure.com\nparameters: {skuName: Premium_LRS}", platform.AKS, platform.GKE); decisionFor(r, "storage-built/fast") != nil {
 		t.Errorf("%+v", r.Decisions)
+	}
+}
+
+// check that a performance setting that isn't a number says nothing under --mode target-defaults, whose own note says the source's performance doesn't carry
+func TestStorageUnreadTargetDefaults(t *testing.T) {
+	// invoking modeClass, its defined in mode_test.go
+	_, r := modeClass(t, "provisioner: ebs.csi.aws.com\nparameters: {type: gp3, iops: x}", platform.EKS, platform.GKE, ModeTargetDefaults)
+	if strings.Contains(notes(r), "isn't a whole number") {
+		t.Errorf("%s", notes(r))
+	}
+}
+
+// check that the storage decisions read in words in what translate says about them
+func TestStorageDecisionSubjects(t *testing.T) {
+	for feature, want := range map[string]string{
+		"storage-per-gib/fast": "to leave out StorageClass fast's IOPS per GiB (leave-out)",
+		"storage-built/fast":   "to use the target's equivalent of the cloud storage StorageClass fast's driver built (equivalent)",
+		"storage-floor/fast":   "below-source for StorageClass fast's IOPS and throughput (below-source)",
+	} {
+		choice := want[strings.LastIndex(want, "(")+1 : len(want)-1]
+		if got := (Decision{Feature: feature}).Describe(choice); got != want {
+			t.Errorf("%s: %q, want %q", feature, got, want)
+		}
 	}
 }
 

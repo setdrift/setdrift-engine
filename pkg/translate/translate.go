@@ -156,6 +156,12 @@ func (d Decision) Subject() string {
 		return "the secret store " + rest
 	case "storage":
 		return "StorageClass " + rest
+	case "storage-floor":
+		return "StorageClass " + rest + "'s IOPS and throughput"
+	case "storage-per-gib":
+		return "StorageClass " + rest + "'s IOPS per GiB"
+	case "storage-built":
+		return "the cloud storage StorageClass " + rest + "'s driver built"
 	case "ingress":
 		return "Ingress " + rest
 	case "object", "cloud-resource":
@@ -1203,7 +1209,8 @@ func targetPerf(tt *capability.StorageTier, iops bool) string {
 // unreadPerf says each of the source class's IOPS and throughput settings that isn't a whole number, so none is dropped without a word
 // the value isn't printed, whatever it holds
 func (t *translator) unreadPerf(ref string, src, tt *capability.StorageTier, params map[string]string) {
-	if src == nil || src.Performance == nil {
+	// checking if the mode takes the target's defaults, if so none of the source's performance carries and its own note says so
+	if src == nil || src.Performance == nil || t.mode == ModeTargetDefaults {
 		return
 	}
 	pf := src.Performance
@@ -1296,31 +1303,62 @@ func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParam
 		return nil
 	}
 	var why []string
-	set := func(name, unit string, v, maxV, base int, key string) {
+	// set writes one value, v in the source's unit and tv in the target's, saying both units when they differ
+	set := func(name, unit string, v, tv, maxV, base int, key, from, to string) {
 		if v == 0 {
 			return
 		}
 		key = writtenKey(srcParams, key)
+		shown := fmt.Sprintf("%s %d", key, v)
+		if from != to {
+			shown = fmt.Sprintf("%s %d %s (%d %s)", key, v, from, tv, to)
+		}
 		if name == "" {
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s %d, which %s's %s class sets by its IOPS instead", ref, key, v, t.tgt.Name, tt.Tier))
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class sets by its IOPS instead", ref, shown, t.tgt.Name, tt.Tier))
 			return
 		}
 		// checking if the value is at most what the target's class gives anyway, its baseline and least, if so the target's class stays as it is
-		if base > 0 && v <= base {
-			why = append(why, fmt.Sprintf("%s %d is within %s's baseline of %d, so %s stays at it", key, v, t.tgt.Name, base, name))
+		if base > 0 && tv <= base {
+			why = append(why, fmt.Sprintf("%s is within %s's baseline of %d, so %s stays at it", shown, t.tgt.Name, base, name))
 			return
 		}
-		from := v
-		if maxV > 0 && v > maxV {
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s %d, above %d, the most %s's %s class takes, so it's capped at %d", ref, key, v, maxV, t.tgt.Name, tt.Tier, maxV))
-			v = maxV
+		if maxV > 0 && tv > maxV {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, above %d, the most %s's %s class takes, so it's capped at %d", ref, shown, maxV, t.tgt.Name, tt.Tier, maxV))
+			tv = maxV
 		}
-		params[name] = strconv.Itoa(v) + unit
-		why = append(why, fmt.Sprintf("%s %d becomes %s %s", key, from, name, params[name]))
+		params[name] = strconv.Itoa(tv) + unit
+		if from != to {
+			why = append(why, fmt.Sprintf("%s %d %s becomes %s %s, %s rounded up", key, v, from, name, params[name], to))
+			return
+		}
+		why = append(why, fmt.Sprintf("%s %d becomes %s %s", key, v, name, params[name]))
 	}
-	set(pf.IOPS, "", iops, pf.MaxIOPS, pf.BaseIOPS, spf.IOPS)
-	set(pf.Throughput, pf.ThroughputUnit, thr, pf.MaxThroughput, pf.BaseThroughput, spf.Throughput)
+	set(pf.IOPS, "", iops, iops, pf.MaxIOPS, pf.BaseIOPS, spf.IOPS, "", "")
+	set(pf.Throughput, pf.ThroughputUnit, thr, convertThroughput(thr, spf, pf), pf.MaxThroughput, pf.BaseThroughput, spf.Throughput, throughputUnit(spf), throughputUnit(pf))
 	return why
+}
+
+// throughputUnit names the unit a class's throughput is in, MB/s of 10^6 bytes or MiB/s
+func throughputUnit(pf *capability.Performance) string {
+	if pf.ThroughputDecimal {
+		return "MB/s"
+	}
+	return "MiB/s"
+}
+
+// convertThroughput takes a throughput in the source class's unit and gives it in the target's, rounded up so the target never gets less
+func convertThroughput(v int, from, to *capability.Performance) int {
+	bytes := func(pf *capability.Performance) int64 {
+		if pf.ThroughputDecimal {
+			return 1000000
+		}
+		return 1 << 20
+	}
+	fb, tb := bytes(from), bytes(to)
+	if fb == tb {
+		return v
+	}
+	return int((int64(v)*fb + tb - 1) / tb)
 }
 
 // hostCache says what a source class's cache for the disk on its node comes to on the target, a cache turned off is the same anywhere, one turned on is a note with the target's nearest
@@ -1341,7 +1379,12 @@ func (t *translator) hostCache(ref string, src *capability.StorageTier, params m
 	if t.tgt.Translate.DiskCache != "" {
 		nearest = t.tgt.Translate.DiskCache
 	}
-	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s %s, a cache for its disks on the node, which doesn't carry over to %s: %s", ref, key, v, t.tgt.Name, nearest))
+	set := key + " " + v
+	// checking if its a value SetDrift doesn't know, if so its never printed, whatever it holds
+	if !slices.ContainsFunc(src.HostCacheOn, func(on string) bool { return strings.EqualFold(on, v) }) {
+		set = fmt.Sprintf("%s to a value SetDrift doesn't know (%s)", key, strings.Join(slices.Concat(src.HostCacheOff, src.HostCacheOn), ", "))
+	}
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, a cache for its disks on the node, which doesn't carry over to %s: %s", ref, set, t.tgt.Name, nearest))
 	return nil
 }
 
@@ -1358,7 +1401,11 @@ func (t *translator) zoneSetting(ref string, src *capability.StorageTier, params
 	if strings.EqualFold(v, "none") {
 		return []string{fmt.Sprintf("%s none keeps each disk in one zone, as %s's class does", key, t.tgt.Name)}
 	}
-	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s %s, which SetDrift doesn't know (none or %s), so it doesn't carry over: check how many zones %s's class should keep its disks in", ref, key, v, strings.Join(src.ZoneRedundant, ", "), t.tgt.Name))
+	// a value SetDrift knows that keeps disks in several zones is the zone redundancy decision's, any other is said without printing it
+	if slices.ContainsFunc(src.ZoneValues, func(z string) bool { return strings.EqualFold(z, v) }) {
+		return nil
+	}
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s to a value SetDrift doesn't know (%s), so it doesn't carry over: check how many zones %s's class should keep its disks in", ref, key, strings.Join(src.ZoneValues, " or "), t.tgt.Name))
 	return nil
 }
 

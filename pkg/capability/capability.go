@@ -218,9 +218,13 @@ type StorageTier struct {
 	Redundant *StorageClass `json:"redundant,omitempty"`
 	// Shape are the class's own parameters that make it this tier, not a user's tuning, so a translation doesn't list them as not carried, like GKE's pd-type
 	Shape []string `json:"shape,omitempty"`
-	// HostCache is the parameter that sets a cache for the disk on its node, like Azure's cachingMode, and HostCacheOff its values that leave it off
+	// ZoneValues are the values of ZoneParameter SetDrift knows, like GKE's none and regional-pd, a value outside them is never printed
+	ZoneValues []string `json:"zoneValues,omitempty"`
+	// HostCache is the parameter that sets a cache for the disk on its node, like Azure's cachingMode, HostCacheOff its values that leave it off and HostCacheOn those that turn it on
+	// a value in neither is never printed
 	HostCache    string   `json:"hostCache,omitempty"`
 	HostCacheOff []string `json:"hostCacheOff,omitempty"`
+	HostCacheOn  []string `json:"hostCacheOn,omitempty"`
 	// Builds are the parameters that have the driver build or name cloud resources outside the cluster, like Azure Files' storage account, each with what it is
 	Builds map[string]string `json:"builds,omitempty"`
 	// Setup says what to set up on the platform for the tier's storage, for a decision when its the target and the source's class built its own
@@ -254,8 +258,10 @@ type Performance struct {
 	IOPS       string `json:"iops,omitempty"`
 	Throughput string `json:"throughput,omitempty"`
 	IOPSPerGi  string `json:"iopsPerGi,omitempty"`
-	// ThroughputUnit is the suffix the throughput value is written with, like GKE's Mi, empty for a bare number in MB/s
+	// ThroughputUnit is the suffix the throughput value is written with, like GKE's Mi, empty for a bare number
 	ThroughputUnit string `json:"throughputUnit,omitempty"`
+	// ThroughputDecimal means the throughput is in MB/s of 10^6 bytes, like Azure's disks, otherwise its in MiB/s, like EBS's and GKE's
+	ThroughputDecimal bool `json:"throughputDecimal,omitempty"`
 	// MaxIOPS and MaxThroughput are the most a disk of the class takes, a carried value above them is capped and said
 	MaxIOPS       int `json:"maxIOPS,omitempty"`
 	MaxThroughput int `json:"maxThroughput,omitempty"`

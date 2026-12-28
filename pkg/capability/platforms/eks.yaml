@@ -135,7 +135,7 @@ translate:
       default: true
       class: {provisioner: efs.csi.aws.com, parameters: {provisioningMode: efs-ap, fileSystemId: "<EFS file system ID>", directoryPerms: "700"}}
       # the EFS CSI driver makes an access point per claim in a file system that must already exist, https://docs.aws.amazon.com/eks/latest/userguide/efs-csi.html
-      setup: create an Amazon EFS file system with a mount target in each of the cluster's subnets and a security group that lets the nodes in on NFS (port 2049), then put its ID in the class's fileSystemId
+      setup: create an Amazon EFS file system with one mount target in each Availability Zone the nodes run in, and a security group that lets the nodes in on NFS port 2049. Then put its ID in the class's fileSystemId
   # the class --mode target-defaults writes: EKS marks no class default (Auto Mode has none, the EBS add-on's gp2 isn't marked since Kubernetes 1.30), so the general-purpose tier, gp3
   defaultClass: {tier: general-ssd}
   # the classes claims of EKS name without shipping, gp2 is the in-tree class standard clusters come with (Auto Mode has none), gp3 the name EKS's docs and most charts give the general-purpose class, which clusters don't come with

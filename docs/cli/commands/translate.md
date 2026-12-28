@@ -92,7 +92,7 @@ What has no 1:1 equivalent is a decision, kept in `translate-decisions.yaml` in 
 | `multi-az` | For zone-redundant disks, keep the data in several zones yourself, listed in RESTORE.md |
 | `single-zone` | For zone-redundant disks, accept the target's disks in one zone |
 | `none` | For a ServiceAccount whose cloud identity the export can't see, it uses none |
-| `below-source` | Under `--mode source-floor`, for a class no target tier matches, write it below the source's IOPS or throughput. For a class that sets IOPS per GiB, write the target's class at its own IOPS |
+| `below-source` | For a class that sets IOPS per GiB, in any mode that carries performance, write the target's class at its own IOPS. Under `--mode source-floor`, for a class no target tier matches, write it below the source's IOPS or throughput |
 | `keep` | For the network ranges, create the target with the source's pod and Service ranges where it can have them. The default, except under `--mode target-defaults` |
 | `assign` | For the network ranges, let the target choose its own |
 
