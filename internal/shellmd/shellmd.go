@@ -422,24 +422,32 @@ func Prose(s string) string {
 	// invoking Comment and OneLine so no hidden character, control character or line break gets in, theyre defined in this file
 	s = OneLine(Comment(s))
 	var b strings.Builder
+	// write adds a piece, a space before it when it starts with a backtick right after one, so TextCell's span around an address never joins a kept span's run into a longer one, which would pair the spans differently
+	write := func(piece string) {
+		if strings.HasSuffix(b.String(), "`") && strings.HasPrefix(piece, "`") {
+			b.WriteString(" ")
+		}
+		b.WriteString(piece)
+	}
 	// going through s, from each run of backticks to the run that closes it
 	for s != "" {
 		i := strings.IndexByte(s, '`')
 		// checking if theres no backtick left, if so the rest is text
 		if i < 0 {
-			b.WriteString(TextCell(s))
+			write(TextCell(s))
 			break
 		}
 		n := len(s[i:]) - len(strings.TrimLeft(s[i:], "`"))
 		end := closingRun(s[i+n:], n)
 		// checking if the run isnt closed, if so its backticks are text, which TextCell writes as quotes
 		if end < 0 {
-			b.WriteString(TextCell(s[:i+n]))
+			write(TextCell(s[:i+n]))
 			s = s[i+n:]
 			continue
 		}
 		end += i + n
-		b.WriteString(TextCell(s[:i]) + s[i:end+n])
+		write(TextCell(s[:i]))
+		write(s[i : end+n])
 		s = s[end+n:]
 	}
 	return b.String()

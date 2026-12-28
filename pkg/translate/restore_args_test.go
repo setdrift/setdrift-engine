@@ -19,6 +19,7 @@ import (
 var hostileArgs = []string{
 	"--evil=1", "-evil", "@evil", "x=@evil", "file://evil", "fileb://evil", "FILE://evil", "https://evil.example", "a,evil", "a|evil",
 	"evil\nrm -rf ~", "`evil`", "[x](https://evil.example)<img src=evil>", "evil\u202e", "evil\u200b", "evil\u3164", "evil\u034f",
+	"http://evil``a`<img src=evil>`b``", "a@evil`[x](https://evil.example)`",
 }
 
 // argStarts are the starts of a value a cloud CLI or kubectl reads as an option, a file, a page to fetch or JSON
