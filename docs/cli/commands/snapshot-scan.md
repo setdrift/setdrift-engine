@@ -30,7 +30,9 @@ Each rule gets a heading, like `an AWS access key` or `secret-like name PGPASSWO
 | `0` | No value looks like a credential |
 | `1` | At least one value looks like a credential, or an error, like a path that can't be read or a `.pb` that isn't a snapshot |
 
-An error prints a line starting `error:` to stderr and lists no values.
+An error prints a line starting `error:` to stderr for each path that wasn't scanned, and the scan goes on with the rest. A file that isn't counted as scanned is never called clean.
+
+A manifest that doesn't parse as YAML or JSON is still read one line at a time as text, so a credential in it is listed by its line, like `app.yaml  line 7  read as text`. Read this way, a value can be missed, such as one split over several lines. Fix the file and scan it again to be sure.
 
 ## Examples
 

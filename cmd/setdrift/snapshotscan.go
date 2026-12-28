@@ -63,9 +63,11 @@ func newSnapshotScanCmd() *cobra.Command {
 						return nil
 					}
 					// invoking scanFile to read the objects in the file and scan each, its defined below
+					// a file that doesnt parse is an error, and the hits its lines gave as text are listed too
 					found, ok, err := scanFile(p)
 					if err != nil {
 						errs = append(errs, fmt.Errorf("%s: %w", p, err))
+						hits = append(hits, found...)
 						return nil
 					}
 					// checking if it was a file scan reads
@@ -152,8 +154,9 @@ func scanFile(p string) ([]scanHit, bool, error) {
 		// invoking documents to split the file into objects and the values around them, its defined below
 		parts, err := documents(b)
 		// checking if the file doesnt parse, if so its an error, not a clean file
+		// invoking textLines to still find a value in its lines read as text, its defined below
 		if err != nil {
-			return nil, false, err
+			return textLines(p, b), false, err
 		}
 		var hits []scanHit
 		for _, pt := range parts {
@@ -170,6 +173,97 @@ func scanFile(p string) ([]scanHit, bool, error) {
 		return hits, true, nil
 	}
 	return nil, false, nil
+}
+
+// lineKey matches a line of a key and its value, key: value as YAML writes it or "key": value as JSON does, the key a plain name so its safe to show
+var lineKey = regexp.MustCompile(`^(?:"([A-Za-z_][A-Za-z0-9_.\-/]*)"|([A-Za-z_][A-Za-z0-9_.\-/]*))\s*:(?:\s+(.*))?$`)
+
+// textLines takes a file that doesnt parse and gives back the hits in its lines, each read on its own as text, so a value in a broken file is still found
+// a line of key: value is scanned under its key, a value: line under the name: line before it as an env var is, any other line as a plain value
+// a hit gives its line and rule, never the value, and a key only a plain name can be in its rule
+func textLines(file string, b []byte) []scanHit {
+	var hits []scanHit
+	prevName := ""
+	for i, line := range strings.Split(string(b), "\n") {
+		// taking off the indent, a list's dash and a trailing comma, so YAML and JSON lines read alike
+		t := strings.TrimSpace(line)
+		for strings.HasPrefix(t, "- ") || t == "-" {
+			t = strings.TrimSpace(strings.TrimPrefix(t, "-"))
+		}
+		t = strings.TrimSpace(strings.TrimSuffix(t, ","))
+		// checking if its blank or a comment, if so theres nothing to scan
+		if t == "" || strings.HasPrefix(t, "#") {
+			prevName = ""
+			continue
+		}
+		// invoking lineValue to read a flow mapping or list, or a quoted value, its defined below
+		v := lineValue(t)
+		// checking if its an env var as a flow mapping, if so its scanned as the list item
+		if m, ok := v.(map[string]any); ok && m["name"] != nil && m["value"] != nil {
+			v = []any{m}
+		}
+		name := ""
+		// checking if its a key and its value, if so the value is scanned under the key, a JSON object's opening brace before it is taken off
+		var m []string
+		if _, text := v.(string); text {
+			m = lineKey.FindStringSubmatch(strings.TrimSpace(strings.TrimPrefix(t, "{")))
+		}
+		if m != nil {
+			key := m[1] + m[2]
+			val := lineValue(m[3])
+			v = map[string]any{key: val}
+			// checking if its an env var's value after its name, if so its scanned as the list item
+			if key == "value" && prevName != "" {
+				v = []any{map[string]any{"name": prevName, "value": val}}
+			}
+			if s, ok := val.(string); ok && key == "name" {
+				name = s
+			}
+		}
+		prevName = name
+		// invoking redact.ScanValues, its defined in pkg/redact/embedded.go
+		// the hit gives the line only, not the key, as a line of a file that doesnt parse may not be what it looks like
+		for _, h := range redact.ScanValues(v) {
+			hits = append(hits, scanHit{file: file, object: fmt.Sprintf("line %d", i+1), path: "read as text", why: h.Why})
+		}
+	}
+	return hits
+}
+
+// lineValue takes the value on a line of key: value and gives back what to scan, a flow mapping or list whose keys are all plain names as it parses, else the text without its quotes
+func lineValue(s string) any {
+	s = strings.TrimSpace(s)
+	// checking if its a flow mapping or list, if so its parsed, a key that isnt a plain name could be the value, so then its scanned as text
+	if strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") {
+		var v any
+		if yaml.Unmarshal([]byte(s), &v) == nil && plainKeys(v) {
+			return v
+		}
+	}
+	// checking if its quoted, if so the quotes are taken off
+	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+// plainKeys takes a parsed value and tells if every key in it is a plain name, safe to show in a path
+func plainKeys(v any) bool {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, c := range t {
+			if !plainString.MatchString(k) || !plainKeys(c) {
+				return false
+			}
+		}
+	case []any:
+		for _, c := range t {
+			if !plainKeys(c) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // docPart is one object in a file, or the values of a document around its objects, so every value in the file is scanned

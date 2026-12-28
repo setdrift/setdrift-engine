@@ -125,6 +125,87 @@ func TestSnapshotScanUnparseable(t *testing.T) {
 	}
 }
 
+// check that a file that doesnt parse, alone, is never called clean, it isnt counted as scanned and the scan ends with an error
+func TestSnapshotScanUnparseableAlone(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n  level: [info\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	if err == nil || !strings.Contains(err.Error(), "app.yaml: can't be read as YAML or JSON, so it wasn't scanned: document 1 doesn't parse at line 6") {
+		t.Fatalf("err = %v, want the file named as unreadable", err)
+	}
+	if stdout != "" || !strings.Contains(stderr, "0 files scanned, 0 values look like credentials, 1 path wasn't scanned") {
+		t.Errorf("stdout = %q, stderr = %q", stdout, stderr)
+	}
+}
+
+// check that a file that doesnt parse is still read line by line as text, so a credential in it is listed by line and key, never the value
+func TestSnapshotScanUnparseableFindsValues(t *testing.T) {
+	dir := t.TempDir()
+	body := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n  aws: AKIAIOSFODNN7EXAMPLE\n  password: Hunter2Hunter2\n  level: [info\n" +
+		"spec:\n  containers:\n  - name: api\n    env:\n    - name: PGPASSWORD\n      value: Hunter2Hunter2\n    - {name: DB_PASS, value: Hunter2Hunter2}\n"
+	if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.json"), []byte(`{"token": "ghp_abcdefghijklmnopqrstuvwxyz0123456789",`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	if err == nil || !strings.Contains(err.Error(), "app.yaml: can't be read as YAML or JSON, so it wasn't scanned") {
+		t.Fatalf("err = %v, want the file named as unreadable", err)
+	}
+	// checking if each value is listed by its line and key
+	for _, want := range []string{"app.yaml  line 6  read as text", "app.yaml  line 7  read as text", "app.yaml  line 14  read as text", "app.yaml  line 15  read as text", "b.json  line 1  read as text"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+	if !strings.Contains(stderr, "0 files scanned, 5 values look like credentials, 2 paths weren't scanned") {
+		t.Errorf("stderr = %q", stderr)
+	}
+	for _, v := range []string{"AKIAIOSFODNN7EXAMPLE", "Hunter2", "ghp_"} {
+		if strings.Contains(stdout+stderr+err.Error(), v) {
+			t.Errorf("the output holds %q", v)
+		}
+	}
+}
+
+// check that good and broken files together are each reported, the good ones scanned, the broken ones named and read as text, and the scan isnt clean
+func TestSnapshotScanGoodAndBroken(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"clean.yaml":    "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: clean, namespace: shop}\ndata:\n  level: info\n",
+		"hit.yaml":      "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hit, namespace: shop}\ndata:\n  app.env: DB_PASS=Hunter2Hunter2\n",
+		"broken.yaml":   "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: broken\ndata:\n  key: AKIAIOSFODNN7EXAMPLE\n",
+		"empty-ish.yml": "kind: [\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	if err == nil {
+		t.Fatalf("exit status 0, stdout = %q, stderr = %q", stdout, stderr)
+	}
+	for _, want := range []string{"broken.yaml: can't be read", "empty-ish.yml: can't be read"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err lacks %q: %v", want, err)
+		}
+	}
+	for _, want := range []string{"hit.yaml  ConfigMap shop/hit  data.app.env", "broken.yaml  line 5  read as text"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, stdout)
+		}
+	}
+	if !strings.Contains(stderr, "2 files scanned, 2 values look like credentials, 2 paths weren't scanned") {
+		t.Errorf("stderr = %q", stderr)
+	}
+	if strings.Contains(stdout+stderr+err.Error(), "Hunter2") || strings.Contains(stdout+stderr+err.Error(), "AKIAIOSFODNN7EXAMPLE") {
+		t.Error("the output holds a value")
+	}
+}
+
 // check that a document the parser quotes a value from is an error with the document and line only, never the value
 // a null key, a list as a key and a value with the wrong tag each put the value in the parser's error
 func TestSnapshotScanErrorLeavesValueOut(t *testing.T) {
@@ -351,11 +432,11 @@ func scanFails(t *testing.T, label, name, body string, keys ...string) (string, 
 func TestSnapshotScanNegativeZeroKeys(t *testing.T) {
 	head := "kind: Shop\nmetadata: {name: shop}\nspec:\n"
 	for _, neg := range []string{"-0.0", "-0e0", "-0.", "-.0", "!!float -0"} {
-		_, err := scanFails(t, neg+" then 0.0", "shop.yaml", head+"  "+neg+": {password: Hunter2Hunter2}\n  0.0: {}\n", "password")
+		_, err := scanFails(t, neg+" then 0.0", "shop.yaml", head+"  "+neg+": {password: Hunter2Hunter2}\n  0.0: {}\n")
 		if err != nil && !strings.Contains(err.Error(), "line 5 has a key its mapping already has") {
 			t.Errorf("%s then 0.0: err = %v", neg, err)
 		}
-		_, err = scanFails(t, "0.0 then merged "+neg, "shop.yaml", head+"  0.0: {password: Hunter2Hunter2}\n  <<: {"+neg+": {}}\n", "password")
+		_, err = scanFails(t, "0.0 then merged "+neg, "shop.yaml", head+"  0.0: {password: Hunter2Hunter2}\n  <<: {"+neg+": {}}\n")
 		if err != nil && !strings.Contains(err.Error(), "line 5 has a << merge that hides a value") {
 			t.Errorf("0.0 then merged %s: err = %v", neg, err)
 		}
@@ -500,10 +581,13 @@ func TestSnapshotScanKeepsGoing(t *testing.T) {
 			t.Errorf("err lacks %q: %v", want, err)
 		}
 	}
-	if !strings.Contains(stdout, "ConfigMap shop/c  data.app.env") {
-		t.Errorf("stdout = %q, want the hit in c.yaml", stdout)
+	// a.yaml doesnt parse, so its lines are read as text and its value found by line
+	for _, want := range []string{"ConfigMap shop/c  data.app.env", "a.yaml  line 4  read as text"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout = %q, want %q", stdout, want)
+		}
 	}
-	if !strings.Contains(stderr, "1 file scanned, 1 value looks like a credential, 3 paths weren't scanned") {
+	if !strings.Contains(stderr, "1 file scanned, 2 values look like credentials, 3 paths weren't scanned") {
 		t.Errorf("stderr = %q", stderr)
 	}
 	if strings.Contains(stdout+stderr+err.Error(), "Hunter2") {
