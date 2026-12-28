@@ -396,6 +396,25 @@ func CheckKustomization(path string, data []byte) (Added, error) {
 		}
 		added = added.Plus(a)
 	}
+	// checking each generator's literals, whose value past the first = kustomize copies into a ConfigMap or Secret, where a replacement can parse it, so its counted as a resource's string is, not as the key=value string written here
+	// invoking FieldList so a field kustomize decodes whatever its case counts too, and literalValue for the value kustomize makes, theyre defined below, and DataAdds to count it, its defined in aliases.go
+	for _, field := range []string{"configMapGenerator", "secretGenerator"} {
+		for _, g := range FieldList(k, field) {
+			gen, _ := g.(map[string]any)
+			for _, l := range FieldList(gen, "literals") {
+				s, _ := l.(string)
+				v, ok := literalValue(s)
+				if !ok {
+					continue
+				}
+				a, err := DataAdds(path, []byte(v))
+				added = added.Plus(a)
+				if err != nil || added.past(Added{Nodes: MaxBuildAliasNodes, Bytes: MaxBuildAliasBytes}) {
+					return Added{}, &KustomizeError{Dir: filepath.Dir(path), Reason: "its " + field + " field holds a string" + aliasReason}
+				}
+			}
+		}
+	}
 	// checking each generators, transformers and validators entry written inline, a plugin config kustomize configures with the same loader, so a path in it is fetched like one in the Kustomization
 	// invoking FieldList so a field kustomize decodes whatever its case, like Transformers, is checked too, its defined below
 	for _, field := range PluginFields {
@@ -408,6 +427,18 @@ func CheckKustomization(path string, data []byte) (Added, error) {
 		}
 	}
 	return added, nil
+}
+
+// literalValue takes a generator's literal, key=value, and gives back the value kustomize makes of it, past the first = with a matching pair of quotes around it taken off, see parseLiteralSource in sigs.k8s.io/kustomize/api/kv, and false when it has no =
+func literalValue(s string) (string, bool) {
+	_, v, ok := strings.Cut(s, "=")
+	if !ok {
+		return "", false
+	}
+	if len(v) >= 2 && v[0] == v[len(v)-1] && (v[0] == '"' || v[0] == '\'') {
+		v = v[1 : len(v)-1]
+	}
+	return v, true
 }
 
 // notParse is the reason a Kustomization that doesnt parse is refused

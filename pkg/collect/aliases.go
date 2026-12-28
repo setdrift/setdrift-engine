@@ -175,14 +175,22 @@ func mayAlias(data []byte) bool {
 
 // mayHide tells if a string in data, once data is parsed as yaml, could hold an alias naming an anchor it holds, without parsing data
 // such a string is written in data as it decodes, but for where it starts, so a * and a & before the same name count after any byte, and for escapes, which only a double-quoted string has, so a backslash counts only with a double quote
+// an escape alone cant write an alias, so with a double quote a & and a * still have to be there, each written or escaped, and the name after either can be escaped, so any name counts, see hexEscapes
 // a tag counts too, since a !!binary string decodes from base64 into any bytes, so a ! anywhere counts, a %TAG handle or a verbatim tag included
-// a string with none of these, like an annotation holding a backslash, is never parsed for its strings, so its check costs a scan
+// a string with none of these, like an annotation or a json file holding \", is never parsed for its strings, so its check costs a scan
 // data in utf-16 or utf-32 is checked as it decodes, see views
 func mayHide(data []byte) bool {
 	// invoking views, its defined below
 	for _, v := range views(data) {
-		if bytes.IndexByte(v, '\\') >= 0 && bytes.IndexByte(v, '"') >= 0 || bytes.IndexByte(v, '!') >= 0 {
+		if bytes.IndexByte(v, '!') >= 0 {
 			return true
+		}
+		// invoking hexEscapes, its defined below
+		if bytes.IndexByte(v, '\\') >= 0 && bytes.IndexByte(v, '"') >= 0 {
+			amp, star, other := hexEscapes(v)
+			if other || (amp || bytes.IndexByte(v, '&') >= 0) && (star || bytes.IndexByte(v, '*') >= 0) {
+				return true
+			}
 		}
 		anchors := map[string]bool{}
 		// invoking tokens to collect each anchor's name, then to find an alias naming one, its defined below
@@ -192,6 +200,42 @@ func mayHide(data []byte) bool {
 		}
 	}
 	return false
+}
+
+// hexEscapes tells if data holds a \x, \u or \U escape writing a &, a *, or a byte a string parsed again could make an escape of, a backslash, x, u, U or a hex digit
+// a string a parse decodes can hold a string parsed again, a patch's json in a plugin config, so an escape written by escapes, like \\\x7826, is caught by its parts
+// each backslash is checked, an escaped one too, so \\x26, which decodes to \x26, counts as a &
+func hexEscapes(data []byte) (amp, star, other bool) {
+	for i := 0; i < len(data); i++ {
+		if data[i] != '\\' || i+1 >= len(data) {
+			continue
+		}
+		width := 0
+		switch data[i+1] {
+		case 'x':
+			width = 2
+		case 'u':
+			width = 4
+		case 'U':
+			width = 8
+		}
+		if width == 0 || i+2+width > len(data) {
+			continue
+		}
+		r, err := strconv.ParseUint(string(data[i+2:i+2+width]), 16, 32)
+		if err != nil {
+			continue
+		}
+		switch c := rune(r); {
+		case c == '&':
+			amp = true
+		case c == '*':
+			star = true
+		case c == '\\' || c == 'x' || c == 'u' || c == 'U' || c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F':
+			other = true
+		}
+	}
+	return amp, star, other
 }
 
 // views gives back data as utf-8 each way a parser could decode it, data itself, and when it starts with a utf-16 or utf-32 byte order mark or holds a zero byte, data decoded as utf-16 and utf-32 in both byte orders
@@ -733,6 +777,42 @@ func FileAdds(path string, data []byte) (Added, error) {
 	// invoking StringsAdd, its defined below
 	s, err := StringsAdd(path, data)
 	return a.Plus(s), err
+}
+
+// DataAdds takes a file's path and a value a configMapGenerator or secretGenerator makes, a literal's value or a files entry's contents, and gives back what its aliases add once a replacement parses it, and an AliasError when thats past the budget
+// kustomize copies the value into the ConfigMap or Secret as one string, and a replacement whose field path runs into it parses it with yaml.v3 and marshals it back, so it counts as a resource's string does, see StringsAdd
+// a value that doesnt parse adds what the documents before it add, since the replacement leaves it as it is, so plain data, a script or a config holding & and *, is never refused for it
+func DataAdds(path string, data []byte) (Added, error) {
+	// invoking aliasesAdd, its defined above, a parseError keeps what the documents before it add
+	a, err := aliasesAdd(data)
+	var perr *parseError
+	if err != nil && !errors.As(err, &perr) {
+		return a, &AliasError{Path: path}
+	}
+	return a, nil
+}
+
+// EnvAdds takes a file's path and contents, a file a configMapGenerator or secretGenerator names in envs, and gives back what the aliases in each value in it add, as DataAdds has it, and an AliasError when thats past the budget
+// kustomize reads it a line at a time, each key=value line a value of its own, see keyValuesFromLines in sigs.k8s.io/kustomize/api/kv, so each value is counted on its own and their totals added
+func EnvAdds(path string, data []byte) (Added, error) {
+	limit := Added{Nodes: MaxBuildAliasNodes, Bytes: MaxBuildAliasBytes}
+	var total Added
+	for line := range bytes.Lines(data) {
+		_, value, ok := bytes.Cut(line, []byte("="))
+		if !ok {
+			continue
+		}
+		// invoking DataAdds, its defined above
+		a, err := DataAdds(path, bytes.TrimRight(value, "\r\n"))
+		total = total.Plus(a)
+		if err != nil {
+			return total, err
+		}
+		if total.past(limit) {
+			return total, &AliasError{Path: path}
+		}
+	}
+	return total, nil
 }
 
 // StringsAdd takes a file's path and contents, and gives back what the aliases in each string in it add once kustomize parses that string, the part of FileAdds past the file's own aliases, and an AliasError when thats past the budget

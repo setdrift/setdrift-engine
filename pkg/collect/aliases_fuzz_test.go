@@ -73,6 +73,13 @@ func FuzzAliasesAdd(f *testing.F) {
 		[]byte(" [&a " + strings.Repeat("x", 64) + strings.Repeat(", *a", 100) + "]\n--- : *\n"),
 		// json in a ConfigMap's string a replacement parses as structured data
 		[]byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shop\ndata:\n  cfg: |\n    {\"a\": &s \"" + strings.Repeat("x", 64) + "\", \"b\": [" + strings.TrimSuffix(strings.Repeat("*s, ", 100), ", ") + "]}\n"),
+		// a generator's data, json a replacement parses, as a files entry's contents, a literal and an env file's line
+		[]byte(`{"k":"a","d":&a "` + strings.Repeat("x", 64) + `","l":[` + strings.TrimSuffix(strings.Repeat("*a,", 100), ",") + "]}\n"),
+		[]byte("apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nconfigMapGenerator:\n- name: gen\n  literals:\n  - cfg={\"d\":&a \"" + strings.Repeat("x", 64) + "\",\"l\":[" + strings.TrimSuffix(strings.Repeat("*a,", 100), ",") + "]}\n"),
+		[]byte("# shop\ncfg={\"l0\":&l0 [s,s,s],\"l1\":&l1 [*l0,*l0,*l0],\"l2\":[*l1,*l1,*l1]}\n"),
+		// json with escaped quotes and no & or *, and a string writing them as escapes
+		[]byte("[0,0,\"\\\"\",\"\\\"\"]\n"),
+		[]byte("data:\n  cfg: \"{\\\"a\\\": \\x26s \\\"" + strings.Repeat("x", 64) + "\\\", \\\"b\\\": [" + strings.TrimSuffix(strings.Repeat("\\x2as, ", 100), ", ") + "]}\"\n"),
 	} {
 		f.Add(seed)
 	}
@@ -99,6 +106,21 @@ func FuzzAliasesAdd(f *testing.F) {
 						t.Errorf("the check passed yaml holding a string whose aliases add %d nodes", got)
 					}
 				})
+			}
+		}
+		// checking that a generator's data DataAdds passes, a files entry's contents, and each value of an env file EnvAdds passes, adds no more than the budget once a replacement parses it
+		if _, derr := collect.DataAdds("shop.txt", data); derr == nil {
+			if got := oracleAdds(data); got > 1_000_000 {
+				t.Errorf("the check passed generator data whose aliases add %d nodes", got)
+			}
+		}
+		if _, eerr := collect.EnvAdds("shop.env", data); eerr == nil {
+			for line := range bytes.Lines(data) {
+				if _, v, ok := bytes.Cut(line, []byte("=")); ok {
+					if got := oracleAdds(bytes.TrimRight(v, "\r\n")); got > 1_000_000 {
+						t.Errorf("the check passed an env value whose aliases add %d nodes", got)
+					}
+				}
 			}
 		}
 	})

@@ -536,5 +536,37 @@ func TestFileAddsStringAliases(t *testing.T) {
 	}
 }
 
+// check that json in a resource's string whose & and * are written as escapes, \x26, \u002a or a \x5c that makes one, is still refused, while 15 MiB of json holding only an escaped quote is checked in a scan, under 200 MiB
+func TestFileAddsEscapedAliases(t *testing.T) {
+	body := `{\"a\": %sa \"` + strings.Repeat("x", 1<<20) + `\", \"b\": [` + strings.TrimSuffix(strings.Repeat("%sa, ", 100), ", ") + `]}`
+	for name, esc := range map[string][2]string{
+		"x26 and x2a":  {`\x26`, `\x2a`},
+		"u0026, raw *": {`\u0026`, `*`},
+		"raw &, U2A":   {`&`, `\U0000002A`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := strings.Replace(body, "%s", esc[0], 1)
+			s = strings.ReplaceAll(s, "%s", esc[1])
+			r := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shop\ndata:\n  cfg: \"" + s + "\"\n"
+			var aerr *collect.AliasError
+			if _, err := collect.FileAdds("/acme/cm.yaml", []byte(r)); !errors.As(err, &aerr) {
+				t.Errorf("got %v, want an AliasError", err)
+			}
+		})
+	}
+	t.Run("15 MiB, escaped quote", func(t *testing.T) {
+		data := []byte("[" + strings.Repeat("0,", 7_500_000) + "\"\\\"\"]\n")
+		var err error
+		took, alloc := measure(func() { _, err = collect.FileAdds("/acme/shop.json", data) })
+		if err != nil {
+			t.Fatalf("got %v, want it to pass", err)
+		}
+		t.Logf("checked in %v, %d MiB allocated", took, alloc>>20)
+		if alloc > 200<<20 {
+			t.Errorf("allocated %d MiB, want at most 200", alloc>>20)
+		}
+	})
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

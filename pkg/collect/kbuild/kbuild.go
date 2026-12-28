@@ -212,19 +212,46 @@ func copyTree(dir string) (filesys.FileSystem, map[string]collect.Added, error) 
 	if err != nil {
 		return nil, nil, err
 	}
-	// invoking generatorData for the files kustomize only ever reads as a generator's data, its defined below
-	// kustomize copies their bytes into a ConfigMap or Secret without parsing them, so one that would be refused, or that copyTree didnt check, is never checked nor counted
-	// a Kustomization file is never one, and neither is a file already counted, so what it adds still counts
-	for p := range generatorData(kustomizations) {
+	// invoking generatorData for the files a generator names as data, its defined below
+	// kustomize copies their bytes into a ConfigMap or Secret as one string, or a string for each line of an env file, so their own aliases never expand, but a replacement whose field path runs into that string parses it, see collect.DataAdds
+	// so each counts what its values add when any Kustomization has a replacement or plugin entry, and one only ever a generator's data counts that alone, its own count and any refusal for it dropped, while one also read another way keeps both
+	// a Kustomization file is never one, and a file already counted keeps the larger count, so what it adds still counts
+	for p, use := range generatorData(kustomizations) {
 		if _, ok := kustomizations[p]; ok {
 			continue
 		}
-		if _, ok := added[p]; ok {
+		b, err := fSys.ReadFile(p)
+		if err != nil {
 			continue
 		}
-		added[p] = collect.Added{}
-		delete(refused, p)
-		delete(stringsRefused, p)
+		// invoking dataAdds for what its values add when a replacement could parse them, its defined below
+		var n collect.Added
+		if use.parsed {
+			n, err = use.dataAdds(p, b)
+			if err != nil {
+				refused[p] = err
+				continue
+			}
+		}
+		_, counted := added[p]
+		_, isRefused := refused[p]
+		switch {
+		case counted:
+			added[p] = added[p].Max(n)
+		case use.only:
+			added[p] = n
+			delete(refused, p)
+			delete(stringsRefused, p)
+		case !isRefused:
+			// checking a file copyTree didnt check, as ReadFile would, since what it adds as data takes the place of that check, see ReadFile
+			// invoking collect.FileAdds, its defined in pkg/collect/aliases.go
+			f, ferr := collect.FileAdds(p, b)
+			if ferr != nil {
+				refused[p] = ferr
+				continue
+			}
+			added[p] = f.Max(n)
+		}
 	}
 	// refusing a file whose aliases expand past the budget, in path order so the same one is refused every run
 	// invoking nearestKustomization to name the directory to render, its defined below, and collect.FileReason to say why, its defined in pkg/collect/aliases.go
@@ -257,11 +284,39 @@ func nearestKustomization(path string, kustomizations map[string][]byte) string 
 	return copyRoot
 }
 
-// generatorData takes the Kustomization files, by their path in the copy, and gives back the paths in the copy that a configMapGenerator or secretGenerator names as files or envs, and no Kustomization names any other way
-// kustomize reads those files as bytes, never as yaml, so their aliases never expand, while a path also named as a resource, a patch or anything else is still parsed, so its left out
-// it gives back none when any Kustomization has a generators, transformers or validators entry, since a plugin config, in a file or inline, can load any file as a patch or a replacement's source
-func generatorData(kustomizations map[string][]byte) map[string]bool {
-	data, other := map[string]bool{}, map[string]bool{}
+// generatorUse is how the Kustomizations name a file for a configMapGenerator or secretGenerator's data, in files, in envs, and if thats the only way any names it
+// parsed is set when a replacement could parse its values, since a Kustomization in the copy has a replacements field or a plugin entry, which can be a ReplacementTransformer
+type generatorUse struct {
+	file, env, only, parsed bool
+}
+
+// dataAdds takes a file's path in the copy and contents, and gives back what its values add once a replacement parses them, as a files entry and as an env file, whichever its named as, added
+// invoking collect.DataAdds and collect.EnvAdds, theyre defined in pkg/collect/aliases.go
+func (u generatorUse) dataAdds(path string, data []byte) (collect.Added, error) {
+	var n collect.Added
+	if u.file {
+		a, err := collect.DataAdds(path, data)
+		if err != nil {
+			return a, err
+		}
+		n = a
+	}
+	if u.env {
+		a, err := collect.EnvAdds(path, data)
+		if err != nil {
+			return a, err
+		}
+		n = n.Plus(a)
+	}
+	return n, nil
+}
+
+// generatorData takes the Kustomization files, by their path in the copy, and gives back the paths in the copy that a configMapGenerator or secretGenerator names as files or envs, and how
+// kustomize reads those files as bytes, never as yaml, so their aliases never expand, while a path also named as a resource, a patch or anything else is still parsed, so its not only a generator's data
+// no path is only a generator's data when any Kustomization has a generators, transformers or validators entry, since a plugin config, in a file or inline, can load any file as a patch or a replacement's source
+func generatorData(kustomizations map[string][]byte) map[string]generatorUse {
+	data, other := map[string]generatorUse{}, map[string]bool{}
+	plugins, replacements := false, false
 	for dst, b := range kustomizations {
 		var k map[string]any
 		// checking if it parses, collect.CheckKustomization already refused one that doesnt
@@ -272,8 +327,11 @@ func generatorData(kustomizations map[string][]byte) map[string]bool {
 		// invoking collect.FieldList so a field kustomize decodes whatever its case, like Transformers, counts too, its defined in pkg/collect/files.go
 		for _, field := range collect.PluginFields {
 			if len(collect.FieldList(k, field)) > 0 {
-				return nil
+				plugins = true
 			}
+		}
+		if len(collect.FieldValues(k, "replacements")) > 0 {
+			replacements = true
 		}
 		at := func(p string) string {
 			if filepath.IsAbs(p) {
@@ -291,7 +349,9 @@ func generatorData(kustomizations map[string][]byte) map[string]bool {
 						if _, after, ok := strings.Cut(p, "="); ok {
 							p = after
 						}
-						data[at(p)] = true
+						u := data[at(p)]
+						u.file = true
+						data[at(p)] = u
 					}
 				}
 				envs := collect.FieldList(gen, "envs")
@@ -302,7 +362,9 @@ func generatorData(kustomizations map[string][]byte) map[string]bool {
 				}
 				for _, e := range envs {
 					if p, _ := e.(string); p != "" {
-						data[at(p)] = true
+						u := data[at(p)]
+						u.env = true
+						data[at(p)] = u
 					}
 				}
 			}
@@ -331,8 +393,10 @@ func generatorData(kustomizations map[string][]byte) map[string]bool {
 			}
 		}
 	}
-	for p := range other {
-		delete(data, p)
+	for p, u := range data {
+		u.only = !plugins && !other[p]
+		u.parsed = plugins || replacements
+		data[p] = u
 	}
 	return data
 }
