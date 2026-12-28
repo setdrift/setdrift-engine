@@ -118,6 +118,9 @@ func likelyCause(d verifyDocument) string {
 	// no resource differs, so the cause is empty
 	case n == 0:
 		return ""
+	// this isnt the export's cluster and some of the export isnt in it, so its not applied here yet, or not all of it
+	case d.SameCluster != nil && !*d.SameCluster && a.ByKind[verify.KindNotInCluster]+a.ByKind[verify.KindNotServed] > 0:
+		return notAppliedCause(r, a)
 	// this isnt the export's cluster, so differences are expected
 	case d.SameCluster != nil && !*d.SameCluster:
 		return fmt.Sprintf("This is a different cluster than the export came from (%s), so differences are expected: "+
@@ -147,6 +150,57 @@ func likelyCause(d verifyDocument) string {
 		return "Most are custom resources whose CustomResourceDefinitions the cluster lacks: create the CRDs first (see above), then verify again."
 	}
 	return ""
+}
+
+// notAppliedCause takes the report of another cluster missing some of the export and says its not applied there yet, with what applying it would overwrite
+func notAppliedCause(r verify.Report, a verify.Analysis) string {
+	n := a.ByKind[verify.KindNotInCluster] + a.ByKind[verify.KindNotServed]
+	msg := fmt.Sprintf("The export isn't applied to this cluster yet, or not all of it: %s here.", text.Plural(n, "resource isn't", "resources aren't"))
+	// counting what applying would overwrite, the objects already here with other contents
+	changes := 0
+	for _, c := range r.Collisions {
+		// checking if applying would change it, if so its counted
+		if c.Changes {
+			changes++
+		}
+	}
+	// checking if some would be overwritten, if so the cause says so before saying to apply
+	if changes > 0 {
+		// invoking unreadSuffix to add what couldnt be read, so the count above isnt taken as all of it, its defined below
+		return msg + fmt.Sprintf(" Applying it would change %s already here, listed under \"Already in this cluster\". Decide on each first.", text.Plural(changes, "object", "objects")) + unreadSuffix(r) + partlyCause(r)
+	}
+	// checking if some are listed without a change, a namespace already there or a refused dry-run, if so the cause points to them
+	if len(r.Collisions) > 0 {
+		msg += fmt.Sprintf(" %s already here, listed under \"Already in this cluster\". Check %s first.", text.Plural(len(r.Collisions), "object is", "objects are"), text.Choose(len(r.Collisions) == 1, "it", "them"))
+		// checking if some are namespaces whose contents couldnt be listed, if so the cause names the permission
+		if n, _ := unlisted(r); n > 0 {
+			msg += fmt.Sprintf(" For %s, verify couldn't list what %s, which needs the list permission.", text.Plural(n, "namespace", "namespaces"), text.Choose(n == 1, "it holds", "they hold"))
+		}
+		// checking if listing some failed for another reason, if so the cause says to run it again
+		if _, n := unlisted(r); n > 0 {
+			msg += fmt.Sprintf(" Listing what %s failed, so run verify again.", text.Plural(n, "namespace holds", "namespaces hold"))
+		}
+		return msg + unreadSuffix(r) + partlyCause(r)
+	}
+	// checking if some couldnt be read, if so the cause doesnt say to apply as if nothing collides
+	if r.UnreadOnTarget > 0 {
+		return msg + " " + unreadNote(r) + partlyCause(r)
+	}
+	// checking if a namespace was only partly read, if so the cause doesnt say to apply as if nothing collides
+	if p := partlyCause(r); p != "" {
+		return msg + p
+	}
+	return msg + " Apply it as RESTORE.md says, then run verify again."
+}
+
+// unreadSuffix takes the report and gives unreadNote with a space before it, for the end of a cause, empty when every resource was read
+func unreadSuffix(r verify.Report) string {
+	// checking if every one was read, if so theres nothing to add
+	if r.UnreadOnTarget == 0 {
+		return ""
+	}
+	// invoking unreadNote for the sentence, its defined below
+	return " " + unreadNote(r)
 }
 
 // writers takes the count of resources each field manager wrote and renders it like "kubectl-edit (4), helm (2)", the busiest first
@@ -202,6 +256,8 @@ func printVerify(w io.Writer, d verifyDocument, root, contextName string) {
 	for _, k := range slices.Sorted(maps.Keys(r.Skipped)) {
 		fmt.Fprintf(w, "Skipped %d: %s\n", r.Skipped[k], k)
 	}
+	// invoking printCollisions to say what this cluster already has of an export not applied to it yet, its defined below
+	printCollisions(w, r)
 	// checking if some resources need a step outside the cluster, if so each is listed with it, theyre clean so they dont count against the run
 	if n := len(r.OutsideCluster); n > 0 {
 		fmt.Fprintf(w, "Needs a step outside the cluster (%d, counted as would not change):\n", n)
@@ -278,6 +334,156 @@ func printVerify(w io.Writer, d verifyDocument, root, contextName string) {
 	if d.LikelyCause != "" {
 		fmt.Fprintf(w, "\nLikely cause: %s\n", d.LikelyCause)
 	}
+}
+
+// collisionTitles are the headings of the groups of Collision, as the result and the report list them
+var collisionTitles = map[verify.CollisionGroup]string{
+	verify.CollisionNamespace:    "Namespaces",
+	verify.CollisionCRD:          "CustomResourceDefinitions",
+	verify.CollisionWebhook:      "Webhooks",
+	verify.CollisionStorageClass: "StorageClasses",
+	verify.CollisionObject:       "Other objects",
+}
+
+// collisionLines takes the collisions and gives back one line per group, with the group's heading, its count and its names
+func collisionLines(cs []verify.Collision) []string {
+	var lines []string
+	// going through the groups in report order
+	for _, g := range verify.CollisionGroups {
+		var names []string
+		// collecting the names in this group, a webhook keeps its kind since there are two, other objects keep their whole ref
+		for _, c := range cs {
+			// checking which group its in and how its named
+			switch {
+			case c.Group != g:
+				continue
+			case g == verify.CollisionObject:
+				names = append(names, c.Ref)
+			case g == verify.CollisionWebhook:
+				names = append(names, strings.TrimPrefix(c.Ref, "admissionregistration.k8s.io/"))
+			default:
+				names = append(names, c.Name)
+			}
+			// checking if the cluster refused the dry-run, if so applying would fail on it rather than change it
+			if c.Refused {
+				names[len(names)-1] += " (dry-run refused)"
+			}
+			// checking if its a namespace whose contents couldnt be listed, if so the name says why its here
+			if c.Unlisted {
+				names[len(names)-1] += " (couldn't list its contents)"
+			}
+			// checking if listing its contents failed for another reason, if so the name says that instead
+			if c.ListFailed {
+				names[len(names)-1] += " (listing its contents failed)"
+			}
+		}
+		// checking if the group has any, if so it gets a line
+		if len(names) > 0 {
+			// invoking truncate to keep the line from running too long, its defined in summary.go
+			lines = append(lines, fmt.Sprintf("%s (%d): %s", collisionTitles[g], len(names), truncate(strings.Join(names, ", "), 400)))
+		}
+	}
+	return lines
+}
+
+// printCollisions takes the report and says what a cluster other than the export's already has of it before its applied, or that it has none of it
+func printCollisions(w io.Writer, r verify.Report) {
+	// invoking unreadNote for what couldnt be read, its defined below
+	unread := unreadNote(r)
+	// checking if the cluster has none of the export, or none that could be read, if so theres nothing to list
+	switch {
+	case r.NoneInCluster:
+		fmt.Fprintf(w, "None of the export's %s in this cluster yet, so applying it overwrites nothing.\n", text.Plural(r.Total, "resource is", "resources are"))
+		return
+	case len(r.Collisions) == 0 && unread != "":
+		fmt.Fprintf(w, "None of the export's resources that verify could read are in this cluster yet. %s\n", unread)
+		// invoking listNote and checking if a namespace was read only in part, if so its said too
+		if note := listNote(r); note != "" {
+			fmt.Fprintln(w, note)
+		}
+		return
+	case len(r.Collisions) == 0:
+		// invoking listNote and checking if a namespace was read only in part, if so its said
+		if note := listNote(r); note != "" {
+			fmt.Fprintln(w, note)
+		}
+		return
+	}
+	fmt.Fprintf(w, "Already in this cluster, before the export is applied (%d):\n", len(r.Collisions))
+	// invoking collisionLines for a line per group, its defined above
+	for _, line := range collisionLines(r.Collisions) {
+		fmt.Fprintf(w, "  %s\n", line)
+	}
+	fmt.Fprintln(w, collisionAdvice)
+	// invoking listNote and checking if some namespaces couldnt be listed or were read in part, if so its said
+	if note := listNote(r); note != "" {
+		fmt.Fprintln(w, note)
+	}
+	// checking if some couldnt be read, if so its said they may collide too
+	if unread != "" {
+		fmt.Fprintln(w, unread)
+	}
+}
+
+// collisionAdvice is what to do about the objects already in a cluster, for the result and the report
+const collisionAdvice = "Applying the export changes each one that differs (each is under \"Would change\" too) and adds its objects to the namespaces beside theirs. " +
+	"Decide first to stop, apply alongside, or overwrite on purpose."
+
+// unlisted takes the report and counts the namespaces whose contents the credentials may not list, and those whose list failed for another reason
+func unlisted(r verify.Report) (forbidden, failed int) {
+	// counting the collisions marked either way
+	for _, c := range r.Collisions {
+		// checking how its list went
+		switch {
+		case c.Unlisted:
+			forbidden++
+		case c.ListFailed:
+			failed++
+		}
+	}
+	return forbidden, failed
+}
+
+// partlyCause takes the report and says, for the likely cause, which namespaces were only partly read and to check them before applying, empty when none was
+func partlyCause(r verify.Report) string {
+	n := len(r.PartlyListed)
+	// checking if every namespace was read in full
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" %s only partly read. Check %s before applying.", text.Plural(n, "namespace was", "namespaces were"), text.Choose(n == 1, "it", "them"))
+}
+
+// listNote takes the report and says which namespaces verify couldnt list, and which it read only in part, empty when it read them all
+func listNote(r verify.Report) string {
+	var parts []string
+	// checking if some namespaces couldnt be listed, if so the note says why theyre shown and what permission reading them needs
+	if n, _ := unlisted(r); n > 0 {
+		parts = append(parts, fmt.Sprintf("The contents of %s couldn't be listed, so %s shown in case %s someone else's objects. "+
+			"Reading them needs the list permission on configmaps and on the export's types in %s.",
+			text.Plural(n, "namespace", "namespaces"), text.Choose(n == 1, "it's", "they're"), text.Choose(n == 1, "it holds", "they hold"), text.Choose(n == 1, "that namespace", "those namespaces")))
+	}
+	// checking if listing some failed for another reason, if so the note says so without blaming permissions
+	if _, n := unlisted(r); n > 0 {
+		parts = append(parts, fmt.Sprintf("Listing the contents of %s failed, so %s shown in case %s someone else's objects. Run verify again to read %s.",
+			text.Plural(n, "namespace", "namespaces"), text.Choose(n == 1, "it's", "they're"), text.Choose(n == 1, "it holds", "they hold"), text.Choose(n == 1, "it", "them")))
+	}
+	// checking if some were read only in part, if so the note says how far
+	if p := r.PartlyListed; len(p) > 0 {
+		parts = append(parts, fmt.Sprintf("Only the first %d objects in %s were read, and none of them is someone else's, so %s listed.",
+			verify.NamespaceReadCap, truncate(strings.Join(p, ", "), 200), text.Choose(len(p) == 1, "it isn't", "they aren't")))
+	}
+	return strings.Join(parts, " ")
+}
+
+// unreadNote takes the report and says how many of the export's resources couldnt be read on a cluster its not applied to yet, empty when every one was read
+func unreadNote(r verify.Report) string {
+	// checking if every one was read, if so theres nothing to say
+	if r.UnreadOnTarget == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s couldn't be read (see \"Would change\"), so verify can't tell whether applying would overwrite %s.",
+		text.Plural(r.UnreadOnTarget, "resource", "resources"), text.Choose(r.UnreadOnTarget == 1, "it", "them"))
 }
 
 // printVerifyDiff takes one difference and prints who wrote it since the export, its explanation, and its fields, up to fieldsShown, or what went wrong
@@ -507,6 +713,17 @@ func summaryRows(b *bytes.Buffer, d verifyDocument) {
 	if n := len(r.AlreadyThere); n > 0 {
 		fmt.Fprintf(b, "| Already on the cluster, unchanged | %d (counted as would not change) |\n", n)
 	}
+	// checking if the cluster has none of the export, or some of it before the apply, if so the table says so, the list is in its section below
+	switch {
+	case r.NoneInCluster:
+		fmt.Fprintf(b, "| Already in this cluster | none of the export, so applying it overwrites nothing |\n")
+	case len(r.Collisions) > 0:
+		fmt.Fprintf(b, "| Already in this cluster | %d, before the export is applied |\n", len(r.Collisions))
+	}
+	// checking if some couldnt be read on such a cluster, if so the table counts them
+	if n := r.UnreadOnTarget; n > 0 {
+		fmt.Fprintf(b, "| Couldn't be read on this cluster | %d, so whether they collide is unknown |\n", n)
+	}
 }
 
 // policyRows adds a row to the summary table for each network policy check that had something to say
@@ -542,6 +759,22 @@ func policyRows(b *bytes.Buffer, d verifyDocument) {
 
 // sectionsOutside writes the sections for resources counted as would not change, those needing a step outside the cluster and those the live object already carries
 func sectionsOutside(b *bytes.Buffer, r verify.Report) {
+	// checking if the cluster already has some of an export not applied to it yet, if so that section comes first, its decided before applying
+	if n := len(r.Collisions); n > 0 {
+		fmt.Fprintf(b, "\n## Already in this cluster (%d)\n\nThe export isn't applied to this cluster yet, and it already has these. %s\n\n", n, collisionAdvice)
+		// invoking collisionLines for a line per group, its defined above
+		for _, line := range collisionLines(r.Collisions) {
+			fmt.Fprintf(b, "- %s\n", line)
+		}
+	}
+	// invoking listNote and checking if some namespaces couldnt be listed or were read in part, if so the report says so
+	if note := listNote(r); note != "" {
+		fmt.Fprintf(b, "\n%s\n", note)
+	}
+	// invoking unreadNote and checking if some couldnt be read on such a cluster, if so the report says so too
+	if note := unreadNote(r); note != "" {
+		fmt.Fprintf(b, "\n%s\n", note)
+	}
 	// checking if some resources need a step outside the cluster, if so they get a section first, its what's left to do
 	if n := len(r.OutsideCluster); n > 0 {
 		fmt.Fprintf(b, "\n## Needs a step outside the cluster (%d)\n", n)

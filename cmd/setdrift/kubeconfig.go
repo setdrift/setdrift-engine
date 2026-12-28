@@ -75,11 +75,29 @@ func explainKubeconfig(err error, rules *clientcmd.ClientConfigLoadingRules, raw
 	}
 	// invoking sortedContexts to list the contexts the kubeconfig has, its defined below
 	contexts := sortedContexts(raw)
-	// checking if the context asked for is missing, if no context is current, or if theres no kubeconfig at all
+	// checking if the context asked for is missing, if the current one is missing or no context is current,
+	// if the context names a cluster the kubeconfig doesnt have or one without a server, or if theres no kubeconfig at all
 	// invoking listContexts and lookedIn to word the lists in those errors, theyre defined below
+	// the context in use, the one asked for or the current one, for the checks on what it points at
+	using := contextName
+	// checking if no context was asked for, if so its the current one
+	if using == "" {
+		using = raw.CurrentContext
+	}
+	kctx := raw.Contexts[using]
 	switch {
-	case contextName != "" && raw.Contexts[contextName] == nil && len(contexts) > 0:
+	case contextName != "" && kctx == nil && len(contexts) > 0:
 		return fmt.Errorf("the kubeconfig has no context %q; its contexts are: %s", contextName, listContexts(contexts))
+	case using != "" && kctx == nil && len(contexts) > 0:
+		return fmt.Errorf("the kubeconfig's current context %q isn't in it, so it points at no cluster. Pass --context with one of %s, or choose one with `kubectl config use-context <name>`",
+			using, listContexts(contexts))
+	case kctx != nil && raw.Clusters[kctx.Cluster] == nil:
+		// a context left behind after its cluster entry was removed, like by `kubectl config delete-cluster`
+		return fmt.Errorf("context %s names cluster %q, which isn't in the kubeconfig, so it points at no cluster. "+
+			"If the cluster was deleted, create it first; otherwise get its kubeconfig again, or pass --context with another context", using, kctx.Cluster)
+	case kctx != nil && raw.Clusters[kctx.Cluster].Server == "":
+		return fmt.Errorf("context %s names cluster %q, which has no server address in the kubeconfig. Get its kubeconfig again, or pass --context with another context",
+			using, kctx.Cluster)
 	case clientcmd.IsEmptyConfig(err) && len(contexts) > 0 && raw.CurrentContext == "":
 		return fmt.Errorf("the kubeconfig sets no current context: pass --context with one of %s, or choose one with `kubectl config use-context <name>`",
 			listContexts(contexts))
@@ -201,7 +219,8 @@ func explainUnreachable(err error, contextName, host string) error {
 		}
 		return fmt.Errorf("context %s gets its credentials from a command that failed: %w", contextName, err)
 	case errors.As(err, &dnsErr):
-		return fmt.Errorf("can't reach the API server of context %s: %s does not resolve (%v). If the cluster is private, connect to its network (VPN) first; %s",
+		return fmt.Errorf("can't reach the API server of context %s: %s does not resolve (%v). If the cluster was deleted, create it first; "+
+			"if it's private, connect to its network (VPN) first; %s",
 			contextName, host, dnsErr.Name, check)
 	case errors.As(err, &netErr) && netErr.Timeout(), errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("can't reach the API server of context %s at %s: no answer in %s. Is the cluster running, and reachable from here "+

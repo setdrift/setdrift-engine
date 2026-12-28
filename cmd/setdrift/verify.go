@@ -355,6 +355,8 @@ func (o *verifyOptions) announce(cmd *cobra.Command, w io.Writer, v *verify.DryR
 	}
 	// invoking sameCluster to tell if this is the cluster the export came from, its defined below
 	same := sameCluster(cmd.Context(), dyn, info)
+	// telling the verifier when its another cluster, so it lists what this cluster already has of an export not applied here yet
+	v.OtherCluster = same != nil && !*same
 	// invoking otherClusterNote and checking if it has something to say, if so it gets printed before the result
 	if note := otherClusterNote(info, same); note != "" {
 		fmt.Fprintln(w, note)
