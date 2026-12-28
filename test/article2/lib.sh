@@ -82,9 +82,20 @@ k() { kubectl --context "$context" "$@"; }
 render() { perl -pe 's/\$\{(A2_\w+)\}/exists $ENV{$1} ? $ENV{$1} : $&/ge' "$1"; }
 
 # kapply takes a manifest, renders it and applies it, in print-only mode it prints the rendered manifest as a heredoc
+# an apply refused because an Azure RBAC grant hasn't reached the API yet is tried again every 15 seconds for up to 5 minutes, apply is idempotent
 kapply() {
+  local err i
   if [[ $apply == 1 ]]; then
-    render "$1" | k apply -f - >&2
+    err=$(mktemp "$work/kapply.XXXXXX")
+    for i in $(seq 20); do
+      render "$1" | k apply -f - 2>"$err" >&2 && { rm -f "$err"; return 0; }
+      if ! grep -q 'does not have access to the resource in Azure' "$err" || ((i == 20)); then break; fi
+      note "apply of $(basename "$1") refused by Azure RBAC, trying again in 15 seconds"
+      sleep 15
+    done
+    cat "$err" >&2
+    rm -f "$err"
+    return 1
   else
     printf '%s <<EOF\n%s\nEOF\n' "$(quote kubectl --context "$context" apply -f -)" "$(render "$1" | grep -v -e '^# Copyright' -e '^# SPDX')" >&3
   fi

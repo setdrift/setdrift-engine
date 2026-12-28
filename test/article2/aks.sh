@@ -190,17 +190,29 @@ credentials() {
   x az aks get-credentials --subscription "$account" --resource-group "$rg" --name "$name" --file "$KUBECONFIG" --context "$context" --output none
 }
 
-# can_write_nodeclass succeeds when the login may create AKSNodeClasses on the cluster
-can_write_nodeclass() {
-  [[ $(kubectl --context "$context" auth can-i create aksnodeclasses.karpenter.azure.com 2>/dev/null) == yes ]]
+# rbac_in_effect succeeds when the login may get, create and patch every kind the run writes, cluster-wide and in the a2 namespaces
+# the cluster admin role az gives at create reaches the API unevenly, one kind can be allowed minutes before another
+rbac_in_effect() {
+  local verb kind
+  for verb in get create patch; do
+    for kind in namespaces storageclasses nodepools.karpenter.sh aksnodeclasses.karpenter.azure.com validatingwebhookconfigurations.admissionregistration.k8s.io \
+      clusterroles.rbac.authorization.k8s.io gatewayclasses.gateway.networking.k8s.io; do
+      [[ $(kubectl --context "$context" auth can-i "$verb" "$kind" 2>/dev/null) == yes ]] || return 1
+    done
+    for kind in deployments.apps services configmaps serviceaccounts pods jobs.batch networkpolicies.networking.k8s.io \
+      gateways.gateway.networking.k8s.io httproutes.gateway.networking.k8s.io; do
+      [[ $(kubectl --context "$context" auth can-i "$verb" "$kind" -n a2-placeholder 2>/dev/null) == yes ]] || return 1
+      [[ $(kubectl --context "$context" auth can-i "$verb" "$kind" -n a2-tests 2>/dev/null) == yes ]] || return 1
+    done
+  done
 }
 
 # pin makes the static NodePool of Automatic, 3 Standard_D2as_v7 nodes on Ubuntu, and caps the default pool at 0 CPUs so nothing else lands
 pin() {
   [[ $mode == auto ]] || return 0
-  # waiting until Azure RBAC lets the login write AKSNodeClasses, the cluster admin role az gives at create reaches the API minutes later
-  note "wait up to 10 minutes for the cluster admin role to reach the API"
-  [[ $apply == 1 ]] && e2e_wait_until 600 "the cluster admin role in effect" can_write_nodeclass
+  # waiting until Azure RBAC lets the login write every kind the run uses, the cluster admin role az gives at create reaches the API minutes later
+  note "wait up to 10 minutes for the cluster admin role to reach the API for every kind the run writes"
+  [[ $apply == 1 ]] && e2e_wait_until 600 "the cluster admin role in effect" rbac_in_effect
   kapply "$here/manifests/aks-nodepool.yaml"
   x kubectl --context "$context" patch nodepool default --type merge -p '{"spec":{"limits":{"cpu":"0"}}}'
 }
