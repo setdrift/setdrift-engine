@@ -7,6 +7,7 @@
 package kbuild
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -22,6 +23,7 @@ import (
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 	"sigs.k8s.io/yaml"
 
+	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
@@ -193,7 +195,8 @@ func buildOne(fSys filesys.FileSystem, dir, file string) (collect.Built, error) 
 	// running kustomize with its default options, plugins and Helm off and loads limited to the Kustomization's root
 	// invoking offline so any request it makes fails without touching the network, its defined in offline.go
 	fetched, err := offline(func() (err error) {
-		resMap, err = krusty.MakeKustomizer(krusty.MakeDefaultOptions()).Run(rec, filepath.Join(copyRoot, rel))
+		// invoking Run so a panic in kustomize comes back as an error, its defined below
+		resMap, err = Run(rec, filepath.Join(copyRoot, rel))
 		return err
 	})
 	// checking if kustomize tried to fetch anything, if so its refused whatever kustomize made of the failed request
@@ -227,9 +230,24 @@ func buildOne(fSys filesys.FileSystem, dir, file string) (collect.Built, error) 
 	return collect.Built{File: file, Output: out, Loaded: loaded}, nil
 }
 
+// errPanicked is what Run gives back when kustomize panics, its own message is never kept, as it can quote a value
+var errPanicked = errors.New("kustomize panicked")
+
+// Run takes a filesystem and a Kustomization's directory in it, and gives back what kustomize builds with its default options, plugins and Helm off
+// kyaml panics on some fields of the wrong type, like annotations written as a list, so a panic comes back as errPanicked rather than a crash that prints the value
+func Run(fSys filesys.FileSystem, dir string) (resMap resmap.ResMap, err error) {
+	// checking if kustomize panicked, if so its message is dropped and errPanicked is given back
+	defer func() {
+		if recover() != nil {
+			resMap, err = nil, errPanicked
+		}
+	}()
+	return krusty.MakeKustomizer(krusty.MakeDefaultOptions()).Run(fSys, dir)
+}
+
 // buildError takes a Kustomization's directory and the kind of failure, and gives back the error, with the kubectl kustomize command that shows kustomize's own message
 func buildError(dir, kind string) error {
-	return fmt.Errorf("%s: kustomize can't build it (%s); run kubectl kustomize %s to see kustomize's own message", dir, kind, dir)
+	return fmt.Errorf("%s: kustomize can't build it (%s); run kubectl kustomize %s to see kustomize's own message", dir, kind, text.ShellQuote(dir))
 }
 
 // BuildError takes a Kustomization's directory, kustomize's error and the root kustomize built the copy under, and gives back an error naming only the kind of failure, as the read gives it
@@ -264,6 +282,10 @@ var named = regexp.MustCompile("'[^'\\s]*'|\"[^\"\\s]*\"|`[^`]*`|\\([^()\\s]*\\)
 
 // failure takes kustomize's message and gives back the kind of failure it reports, a general one when no phrase matches
 func failure(msg string) string {
+	// checking if kustomize panicked, if so its a field of the wrong type
+	if msg == errPanicked.Error() {
+		return "kustomize crashed on it, often a field of the wrong type, like annotations written as a list"
+	}
 	// taking out what the message names, so only kustomize's own words are matched
 	msg = named.ReplaceAllString(msg, "")
 	// checking each kind in order for its phrase

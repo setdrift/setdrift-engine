@@ -226,5 +226,16 @@ func TestParseErrorHidesValues(t *testing.T) {
 	}
 }
 
+// check that a schema version this setdrift doesnt read is named, so the user knows to upgrade
+func TestParseNamesNewerSchema(t *testing.T) {
+	for _, v := range []string{"setdrift.snapshot.v1alpha3", "setdrift.snapshot.v2"} {
+		// invoking Parse, its defined in snapshot.go
+		_, err := Parse([]byte(`{"schemaVersion":"` + v + `"}`))
+		if err == nil || !strings.Contains(err.Error(), v) {
+			t.Errorf("%s: got %v, want it named", v, err)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

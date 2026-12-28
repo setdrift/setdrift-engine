@@ -26,7 +26,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/client-go/dynamic"
-	"sigs.k8s.io/kustomize/api/krusty"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 	"sigs.k8s.io/yaml"
 
@@ -541,6 +540,10 @@ func localOnly(root string) error {
 		if ref, ok := kube.KustomizeRemoteValue(k); ok {
 			return fmt.Errorf("%s names %s, which is not a file of the export: verify builds only local files", path, redact.ShownURL(ref))
 		}
+		// checking if it names an openapi schema, which an export never writes, if so its refused, since kustomize panics on a bad one and keeps it for every later build
+		if _, ok := k["openapi"]; ok {
+			return fmt.Errorf("%s names an openapi schema, which an export never does: verify builds only what export writes", path)
+		}
 		return nil
 	})
 }
@@ -571,7 +574,8 @@ func buildSealed(root, dir string) ([]*unstructured.Unstructured, error) {
 		return nil, fmt.Errorf("building %s: %w", dir, err)
 	}
 	// running kustomize with its default options on the copy, plugins and helm stay off
-	resMap, err := krusty.MakeKustomizer(krusty.MakeDefaultOptions()).Run(fSys, filepath.Join(sealedRoot, rel))
+	// invoking kbuild.Run so a panic in kustomize comes back as an error, its defined in pkg/collect/kbuild/kbuild.go
+	resMap, err := kbuild.Run(fSys, filepath.Join(sealedRoot, rel))
 	if err != nil {
 		// invoking kbuild.BuildError to name the kind of failure, never kustomize's own text, which can echo a generator literal, a patch or a value, its defined in pkg/collect/kbuild/kbuild.go
 		return nil, kbuild.BuildError(dir, err, sealedRoot)

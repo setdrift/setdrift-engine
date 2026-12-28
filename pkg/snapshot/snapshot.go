@@ -219,8 +219,8 @@ func Unmarshal(b []byte) (*snapshotv1alpha1.Snapshot, error) {
 	return checkSchema(s)
 }
 
-// schemaShape matches what a schema version looks like, like v1alpha1, the only shape a refused one is shown in
-var schemaShape = regexp.MustCompile(`^v[0-9]{1,2}((alpha|beta)[0-9]{1,2})?$`)
+// schemaShape matches what a schema version looks like, like setdrift.snapshot.v1alpha1, the only shape a refused one is shown in
+var schemaShape = regexp.MustCompile(`^setdrift\.snapshot\.v[0-9]{1,2}((alpha|beta)[0-9]{1,2})?$`)
 
 // checkSchema takes a decoded snapshot and gives it back when this version reads its schema, and an error saying why otherwise
 func checkSchema(s *snapshotv1alpha1.Snapshot) (*snapshotv1alpha1.Snapshot, error) {

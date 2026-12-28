@@ -679,5 +679,43 @@ func TestBuildErrorHidesValues(t *testing.T) {
 	}
 }
 
+// check that a kustomization kustomize panics on is refused with a fixed reason, not a crash or the panic's text, which can quote a value
+func TestBuildPanicHidesValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	cases := map[string]map[string]string{
+		"annotations as a list": {
+			"kustomization.yaml": "resources: [c.yaml]\n",
+			"c.yaml":             "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  annotations:\n  - " + v + "\n",
+		},
+	}
+	for name, files := range cases {
+		root := t.TempDir()
+		// writing each file of the export
+		for f, body := range files {
+			if err := os.WriteFile(filepath.Join(root, f), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// invoking Build to build it as verify does, its defined in dryrun.go
+		_, err := Build(root, root)
+		if err == nil || strings.Contains(err.Error(), v[4:12]) || !strings.Contains(err.Error(), root) {
+			t.Errorf("%s: got %v, want the directory without the content", name, err)
+		}
+	}
+}
+
+// check that an export naming an openapi schema is refused, since kustomize panics on a bad one and keeps it for every later build
+func TestLocalOnlyRefusesOpenAPI(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "kustomization.yaml"), []byte("openapi:\n  path: o.yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// invoking localOnly, its defined in dryrun.go
+	if err := localOnly(root); err == nil || !strings.Contains(err.Error(), "openapi") {
+		t.Errorf("got %v, want openapi refused", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
