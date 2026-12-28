@@ -46,6 +46,9 @@ var quotedCases = []struct{ name, in string }{
 	{"encoded whole, a ' by a comma", "url: postgres%3A%2F%2Fapp%3AZ7mK2',vL9" + "%40db.acme.io"},
 	{"encoded whole, a ' by a %2C", "url: postgres%3A%2F%2Fapp%3AZ7mK2'%2CvL9" + "%40db.acme.io"},
 	{"encoded whole, a %27 by a %2C", "url: postgres%3A%2F%2Fapp%3AZ7mK2%27%2CvL9" + "%40db.acme.io"},
+	{"an escaped-slash URL after a quoted list's first", `x: ['redis:\u002f\u002fcache:6379','postgres:\u002f\u002fapp:Z7mK2"vL9` + `@db.acme.io']`},
+	{"an entity-slash URL after a quoted list's first", `x: ['redis:&#47;&#47;cache:6379','postgres:&#47;&#47;app:Z7mK2"vL9` + `@db.acme.io']`},
+	{"a URL right after a quoted list's host", "x: redis://u','v" + "@acme.io&postgres://app:Z7mK2\"vL9" + "@db.acme.io"},
 	{"encoded whole, a ' at both edges", "url: https%3A%2F%2Fapp.acme.io%3A'Z7mK2vL9'" + "%40cache"},
 }
 

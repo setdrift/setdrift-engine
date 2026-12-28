@@ -9,6 +9,7 @@ import (
 )
 
 // quotedChar matches one character of that userinfo, any but a space, slash, < or >, or an escape but an encoded slash, once or twice, so it never runs into the path or another encoded URL
+// a slash escaped or written as an entity, like \u002f or &#47;, it can run over, a match whose check fails is searched again from its userinfo when it holds what starts another URL
 const quotedChar = `(?:[^\s/%<>]|%(?:[^2\s<>/%]|2[^5fF\s<>/%]|25(?:[^2\s<>/%]|2[^fF\s<>/%]|%[^2\s<>/%])))`
 
 // quotedMark matches a quote, ', " or a backtick, plain, encoded once or encoded twice
@@ -18,9 +19,9 @@ const quotedMark = `(?:['"\x60]|%2[27]|%60|%252[27]|%2560)`
 // the userinfo runs to its last @, plain, %40 or %2540, and the match on over the host, as the collector replaces it whole, scheme to host (quotedURL)
 var quotedURLPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*(?::` + slash + `{2,8}|%3[aA]%2[fF]%2[fF]|%253[aA]%252[fF]%252[fF])` + quotedChar + `*` + quotedMark + quotedChar + `*(?:@|%40|%2540)[^\s/@%?#"'<>\x60\\,;|]*`)
 
-// quotedPrecheck tells if a string could hold such a URL, a quote or what an encoded one starts with, %2 or %60, and a colon, plain or encoded
+// quotedPrecheck tells if a string could hold such a URL, a quote or what an encoded one starts with, %2 or %60, and a colon, plain, encoded or encoded twice
 func quotedPrecheck(s string) bool {
-	return (strings.ContainsAny(s, "'\"`") || strings.Contains(s, "%2") || strings.Contains(s, "%60")) && (strings.Contains(s, ":") || strings.Contains(s, "%3"))
+	return (strings.ContainsAny(s, "'\"`") || strings.Contains(s, "%2") || strings.Contains(s, "%60")) && (strings.Contains(s, ":") || strings.Contains(s, "%3") || strings.Contains(s, "%253"))
 }
 
 // quotedFind tells if a string holds a URL whose userinfo holds a quote and a credential, every match judged, invoking quotedURL, its defined below
@@ -28,10 +29,24 @@ func quotedFind(s string) bool {
 	if !quotedPrecheck(s) {
 		return false
 	}
-	for _, m := range quotedURLPattern.FindAllString(s, -1) {
+	passed := 0
+	// going through the matches, from where the last one ended, or from where the userinfo of one whose check fails and that holds what starts another URL starts, as the collector does
+	for off := 0; off <= len(s); {
+		ix := quotedURLPattern.FindStringIndex(s[off:])
+		if ix == nil {
+			return false
+		}
+		m := s[off+ix[0] : off+ix[1]]
 		if quotedURL([]string{m}) {
 			return true
 		}
+		// invoking quotedUserStart and nextScheme, theyre defined above and in detect.go
+		if user := quotedUserStart(m); user > 0 && passed < maxPassedOver && len(m) <= maxPassedLen && nextScheme(s, off+ix[0]+user, off+ix[1]) {
+			passed++
+			off += ix[0] + user
+			continue
+		}
+		off += max(ix[1], ix[0]+1)
 	}
 	return false
 }
@@ -56,17 +71,12 @@ func quotedURL(m []string) bool {
 
 // quotedUserinfo takes a match of quotedURLPattern and gives back its userinfo, decoded up to twice, from after the scheme's slashes to its last @
 func quotedUserinfo(s string) (string, bool) {
-	i := strings.IndexFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '+' || r == '.' || r == '-')
-	})
-	if i < 0 {
+	// invoking quotedUserStart to find where the userinfo starts, its defined below
+	start := quotedUserStart(s)
+	if start < 0 {
 		return "", false
 	}
-	end := quotedSchemeEnd.FindStringIndex(s[i:])
-	if end == nil {
-		return "", false
-	}
-	s = s[i+end[1]:]
+	s = s[start:]
 	// finding the last @, plain or encoded, the host after it holds none
 	at := max(strings.LastIndexByte(s, '@'), strings.LastIndex(s, "%40"), strings.LastIndex(s, "%2540"))
 	if at < 0 {
@@ -80,6 +90,21 @@ func quotedUserinfo(s string) (string, bool) {
 		}
 	}
 	return u, true
+}
+
+// quotedUserStart takes a match of quotedURLPattern and gives back where its userinfo starts, after the scheme's slashes, -1 when it cant tell
+func quotedUserStart(s string) int {
+	i := strings.IndexFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '+' || r == '.' || r == '-')
+	})
+	if i < 0 {
+		return -1
+	}
+	end := quotedSchemeEnd.FindStringIndex(s[i:])
+	if end == nil {
+		return -1
+	}
+	return i + end[1]
 }
 
 // unquote takes a part of a userinfo and gives it back without its quotes and backslashes, a shell's or a JSON string's, so 'pw'"'"'Z7 and pw\"Z7 are judged as pw'Z7 or pwZ7

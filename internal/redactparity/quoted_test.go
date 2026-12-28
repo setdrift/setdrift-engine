@@ -24,6 +24,9 @@ func TestQuotedURLParity(t *testing.T) {
 		"url: https://Z7mK2AbCdEfGhIjKlMnOpQrStUv'vL9XyZ012345" + "@dev.azure.com/acme",
 		"url: postgres%3A%2F%2Fapp%3AZ7mK2%27%2CvL9" + "%40db.acme.io",
 		"url: https%3A%2F%2Fapp.acme.io%3A'Z7mK2vL9'" + "%40cache",
+		"postgres%253A%252F%252Fapp%253AZ7mK2%2522vL9" + "%2540db.acme.io",
+		`['redis:\u002f\u002fcache:6379','postgres:\u002f\u002fapp:Z7mK2"vL9` + `@db.acme.io']`,
+		"redis://u','v" + "@acme.io&postgres://app:Z7mK2\"vL9" + "@db.acme.io",
 		"a://deploy" + "@b://ghp_" + "Z7mK2AbCdEfGhIjKlMnOpQrStUvWxYz0123" + "@github.com",
 		"git://deploy" + "@s3://Z7mK2AbCdEfGhIjKlMnOpQrStUvvL9XyZ012345" + "@bucket",
 	} {

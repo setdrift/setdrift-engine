@@ -1073,6 +1073,8 @@ var patternPrechecks = map[*regexp.Regexp]func(string) bool{
 var slashSkips = map[*regexp.Regexp]func(v string, ix []int) (restart int, past bool){
 	urlPasswordPattern:  func(v string, ix []int) (int, bool) { return ix[4], sameSlash(v[ix[2]:ix[3]], v[ix[4]:ix[5]]) },
 	urlTokenUserPattern: func(v string, ix []int) (int, bool) { return ix[6], sameSlash(v[ix[4]:ix[5]], v[ix[6]:ix[1]]) },
+	// a quoted URL never runs past its host, its search goes on from its userinfo when its check fails, invoking quotedUserStart, its defined in quoted.go
+	quotedURLPattern: func(v string, ix []int) (int, bool) { return ix[0] + max(quotedUserStart(v[ix[0]:ix[1]]), 1), false },
 }
 
 // sameSlash takes a slash as a scheme writes it and a string, and tells if the string holds that slash, in any case, and for one escaped by backslashes, by just as many

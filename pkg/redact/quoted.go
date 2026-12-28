@@ -9,6 +9,7 @@ import (
 )
 
 // quotedChar matches one character of that userinfo, any but a space, slash, < or >, or an escape but an encoded slash, once or twice, so it never runs into the path or another encoded URL
+// a slash escaped or written as an entity, like \u002f or &#47;, it can run over, a match whose check fails is searched again from its userinfo when it holds what starts another URL
 const quotedChar = `(?:[^\s/%<>]|%(?:[^2\s<>/%]|2[^5fF\s<>/%]|25(?:[^2\s<>/%]|2[^fF\s<>/%]|%[^2\s<>/%])))`
 
 // quotedMark matches a quote, ', " or a backtick, plain, encoded once or encoded twice
@@ -43,17 +44,12 @@ func quotedURL(m []string) bool {
 
 // quotedUserinfo takes a match of quotedURLPattern and gives back its userinfo, decoded up to twice, from after the scheme's slashes to its last @
 func quotedUserinfo(s string) (string, bool) {
-	i := strings.IndexFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '+' || r == '.' || r == '-')
-	})
-	if i < 0 {
+	// invoking quotedUserStart to find where the userinfo starts, its defined below
+	start := quotedUserStart(s)
+	if start < 0 {
 		return "", false
 	}
-	end := quotedSchemeEnd.FindStringIndex(s[i:])
-	if end == nil {
-		return "", false
-	}
-	s = s[i+end[1]:]
+	s = s[start:]
 	// finding the last @, plain or encoded, the host after it holds none
 	at := max(strings.LastIndexByte(s, '@'), strings.LastIndex(s, "%40"), strings.LastIndex(s, "%2540"))
 	if at < 0 {
@@ -67,6 +63,21 @@ func quotedUserinfo(s string) (string, bool) {
 		}
 	}
 	return u, true
+}
+
+// quotedUserStart takes a match of quotedURLPattern and gives back where its userinfo starts, after the scheme's slashes, -1 when it cant tell
+func quotedUserStart(s string) int {
+	i := strings.IndexFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '+' || r == '.' || r == '-')
+	})
+	if i < 0 {
+		return -1
+	}
+	end := quotedSchemeEnd.FindStringIndex(s[i:])
+	if end == nil {
+		return -1
+	}
+	return i + end[1]
 }
 
 // unquote takes a part of a userinfo and gives it back without its quotes and backslashes, a shell's or a JSON string's, so 'pw'"'"'Z7 and pw\"Z7 are judged as pw'Z7 or pwZ7
