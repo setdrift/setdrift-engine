@@ -216,9 +216,9 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 			shown := labels.Path(red.Path)
 			// invoking lineOf and checking if the field's line was found, if not only its path is listed, its defined below
 			if line := lineOf(w.yaml, red.Path); line > 0 {
-				p.printf("  - line %d: `%s`\n", line, shown)
+				p.printf("  - line %d: %s\n", line, inlineCode(shown))
 			} else {
-				p.printf("  - `%s`\n", shown)
+				p.printf("  - %s\n", inlineCode(shown))
 			}
 		}
 	}

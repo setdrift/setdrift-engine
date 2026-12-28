@@ -350,5 +350,48 @@ func TestHelmValuesMktemp(t *testing.T) {
 	}
 }
 
+// check that a kind kubectl would read as an option never reaches it, the secret's copy command is left out
+func TestKubectlKindRefused(t *testing.T) {
+	for _, kind := range []string{"--kubeconfig", "-f"} {
+		// kubeObject is defined in restore.go
+		if w := kubeObject(kind, "evil.yaml"); !hasRefused(w) {
+			t.Errorf("kubeObject(%q, evil.yaml) = %s", kind, w)
+		}
+		if w := kubeObject(kind, "-x"); !hasRefused(w) {
+			t.Errorf("kubeObject(%q, -x) = %s", kind, w)
+		}
+	}
+}
+
+// check that the cluster name in a playbook's title and a redaction path render as text, never a link or HTML
+func TestTitleAndRedactionPathEscaped(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: markup}, Producer: &snapshotv1alpha1.Producer{Version: "test"},
+		Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "Secret", Namespace: "shop", Name: "web",
+			ManifestJson: `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"web","namespace":"shop"},"data":{"x":"U0VURFJJRlRfUkVEQUNURUQ="}}`,
+			Redactions:   []*snapshotv1alpha1.Redaction{{Path: "data.x` " + markup + " `y", Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE}}}}}
+	md := emitRestore(t, s)
+	text := rendered(t, md)
+	for _, bad := range []string{"[x](", "<img"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("RESTORE.md renders %q:\n%s", bad, md)
+		}
+	}
+}
+
+// check that a claim named . or .. gets a file of its own inside restore/volumes/<namespace>/
+func TestDotClaimFiles(t *testing.T) {
+	seen := map[string]bool{}
+	for _, ns := range []string{"shop", "billing"} {
+		for _, claim := range []string{".", ".."} {
+			// volumeFile is defined in restore_disks.go
+			f := volumeFile(&snapshotv1alpha1.Volume{Namespace: ns, Claim: claim})
+			if !strings.HasPrefix(f, "restore/volumes/"+ns+"/") || seen[f] {
+				t.Errorf("claim %q in %s gets %s", claim, ns, f)
+			}
+			seen[f] = true
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

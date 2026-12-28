@@ -349,6 +349,10 @@ func volumeBase(v *snapshotv1alpha1.Volume) string {
 		ns = strings.Repeat("_", max(len(ns), 1))
 	}
 	claim := SafeName(v.Claim)
+	// checking if the claim is "", "." or "..", which filepath.Join would take as a directory, if so it becomes underscores and gets the hash below
+	if strings.Trim(claim, ".") == "" {
+		claim = strings.Repeat("_", max(len(claim), 1))
+	}
 	// checking if the claim is too long for a file name or SafeName changed it, if so its cut and gets the hash, shortHash is defined in kustomize.go
 	// the hash is of the namespace and the claim, SafeName makes the namespaces a b and a_b the same, so a claim in each gets a file of its own
 	if len(claim) > maxFileName || claim != v.Claim || ns != v.Namespace {
