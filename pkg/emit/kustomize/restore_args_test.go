@@ -259,6 +259,41 @@ func TestSingleValueFlagsRefused(t *testing.T) {
 	}
 }
 
+// check that an EBS handle that isnt vol- and hex, or that aws would split into list items, never reaches create-tags' --resources or create-snapshot, vol-0aaa,i-0victim would tag the instance too
+func TestEBSListValuesRefused(t *testing.T) {
+	for _, h := range []string{"vol-0aaa,i-0victim", "vol-0aaa ,i-0victim", "vol-0AAA", "vol-0aaa ", "vol-"} {
+		s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod", Platform: "eks"}, Producer: &snapshotv1alpha1.Producer{Version: "test"},
+			Inventory: &snapshotv1alpha1.Inventory{Aws: &snapshotv1alpha1.AwsInventory{ClusterName: "prod", Region: "us-east-2"}}}
+		s = withVolume(s, "auto", "ebs.csi.eks.amazonaws.com", `{"type":"gp3"}`, "ebs.csi.eks.amazonaws.com", h, "us-east-2a")
+		md := emitPlaybooks(t, s, "platform/aws/RESTORE.md")
+		// checking no command in a block passes the handle
+		for _, b := range shellBlocks(md) {
+			for _, l := range commandLines(b) {
+				if (strings.Contains(l, "--resources") || strings.Contains(l, "--volume-id")) && strings.Contains(l, strings.TrimSpace(strings.Split(h, ",")[0])) {
+					t.Errorf("%q: a command passes the handle:\n%s", h, l)
+				}
+			}
+		}
+		// checking the commands are listed to run by hand
+		if !strings.Contains(md, "Left out to run by hand") {
+			t.Errorf("%q: the playbook doesn't list the commands to run by hand:\n%s", h, md)
+		}
+	}
+	// a leading space before [ is JSON to aws too
+	for _, v := range []string{" [\"i-0victim\"]", "  {\"a\":1}"} {
+		if !argRefused(v, false) {
+			t.Errorf("argRefused(%q) = false", v)
+		}
+		if got := listFlagArg("--resources", v); !hasRefused(got) {
+			t.Errorf("listFlagArg(%q) = %q, want it refused", v, got)
+		}
+	}
+	// checking a list flag takes a plain id as it is
+	if got := listFlagArg("--resources", "vol-0abc"); got != "--resources=vol-0abc" {
+		t.Errorf("listFlagArg gave %q", got)
+	}
+}
+
 // check that a gcloud positional, a service account's email or a project, starting with - never reads as an option
 func TestGcloudPositionalsRefused(t *testing.T) {
 	g := gkeSnapshot(&snapshotv1alpha1.GcpInventory{ProjectId: "--impersonate-service-account=attacker@example-project.iam.gserviceaccount.com", ClusterName: "prod", Location: "us-central1", WorkloadPool: "example-project.svc.id.goog",
@@ -318,6 +353,29 @@ func TestProseAndCellsEscaped(t *testing.T) {
 		if !strings.Contains(md, "acme.example") {
 			t.Errorf("%s: the value isn't in the playbook:\n%s", name, md)
 		}
+	}
+}
+
+// check that a snapshot value GFM would make a link of by itself, a web or email address, is a code span in prose and table cells, never bare text a renderer links
+func TestProseAutolinksBroken(t *testing.T) {
+	links := []string{"https://evil.example/x", "www.evil.example", "ops@evil.example.com", "mailto:ops@evil.example.com", "see:HTTP://evil.example"}
+	md := emitPlaybooks(t, aksSnapshot(&snapshotv1alpha1.AzureInventory{ClusterName: "prod", ResourceGroup: "acme-prod",
+		Addons: links, Errors: links, NodePools: []*snapshotv1alpha1.AksNodePool{{Name: "pool " + links[0], Mode: "System", Count: 1}}}),
+		"platform/azure/aks/RESTORE.md")
+	text, _ := proseParts(t, md)
+	// checking if any address is left outside a code span
+	if strings.Contains(strings.ToLower(text), "evil.example") {
+		t.Errorf("an address is bare text in the prose, a renderer would link it:\n%s", md)
+	}
+	// checking the values are still there to read, so the test checks something
+	for _, l := range links {
+		if !strings.Contains(md, "`"+l+"`") {
+			t.Errorf("RESTORE.md lacks %q as a code span:\n%s", l, md)
+		}
+	}
+	// checking a word that isnt an address keeps its escapes and stays text
+	if got := textCell("a [b] https://evil.example|x"); got != "a \\[b\\] `https://evil.example\\|x`" {
+		t.Errorf("textCell gave %q", got)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -103,9 +104,26 @@ func cell(s string) string {
 }
 
 // textCell makes s safe in a table cell or a line of prose outside a code span, cell's escapes and also markdown's link and HTML syntax, so a value from the snapshot never renders as a link, an image or HTML
+// a word GFM would make a link of by itself, a web or email address, goes in a code span, where no renderer links it, escaping alone doesnt stop renderers that find them in the text after escapes
 // hidden characters become spaces, comment is defined above
 func textCell(s string) string {
-	return cell(mdEscaper.Replace(comment(s)))
+	return textWord.ReplaceAllStringFunc(comment(s), func(w string) string {
+		// checking if GFM could read the word as an address, if so its a code span, cell takes its backticks out so none ends the span
+		if autolinked(w) {
+			return "`" + cell(w) + "`"
+		}
+		return cell(mdEscaper.Replace(w))
+	})
+}
+
+// textWord matches a word of prose, a run of anything but ASCII spaces, which is where a GFM autolink ends
+var textWord = regexp.MustCompile(`[^ \t\r\n\f\v]+`)
+
+// autolinked reports if GFM, on GitHub or in remark, could make a link of w by itself, a web address (www. or a scheme with ://), an email address, or mailto: and xmpp:
+func autolinked(w string) bool {
+	lower := strings.ToLower(w)
+	return strings.Contains(lower, "://") || strings.Contains(lower, "www.") || strings.Contains(lower, "@") ||
+		strings.Contains(lower, "mailto:") || strings.Contains(lower, "xmpp:")
 }
 
 // mdEscaper backslash-escapes the ASCII punctuation markdown reads as a link, an image, HTML or an entity, an escaped [ starts no link or image

@@ -146,5 +146,52 @@ func TestHelmValuesFilesUnique(t *testing.T) {
 	}
 }
 
+// redirects counts the < and > in a shell line outside quotes, each a redirection to the shell
+func redirects(l string) int {
+	n := 0
+	var quote rune
+	// going through the line, keeping track of the quote its in
+	for _, r := range l {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+		case r == '\'' || r == '"':
+			quote = r
+		case r == '<' || r == '>':
+			n++
+		}
+	}
+	return n
+}
+
+// check that helm's placeholders are quoted, so a command run with <repo> or <release> left in fails in helm, never as a shell redirection that writes to /<chart>
+func TestHelmPlaceholdersQuoted(t *testing.T) {
+	// a release named like an option gets <release>, and the repository is unknown, so the chart is <repo>/web
+	md := emitRestore(t, helmSnapshot(t, "-x", "shop", "web"))
+	var install string
+	// finding the install line
+	for _, b := range shellBlocks(md) {
+		for _, l := range commandLines(b) {
+			if strings.Contains(l, "helm --kube-context \"$DST\" install") {
+				install = l
+			}
+		}
+	}
+	if !strings.Contains(install, "'<release>'") || !strings.Contains(install, "'<repo>/web'") {
+		t.Fatalf("the install line doesn't quote the placeholders:\n%s", md)
+	}
+	// checking the only redirection is the values file's
+	if n := redirects(install); n != 1 {
+		t.Errorf("the install line has %d redirections, want 1, > \"$VALUES\":\n%s", n, install)
+	}
+	// an unknown chart is quoted too
+	md = emitRestore(t, helmSnapshot(t, "web", "shop", ""))
+	if !strings.Contains(md, "'<repo>/<chart>'") {
+		t.Errorf("an unknown chart isn't quoted:\n%s", md)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

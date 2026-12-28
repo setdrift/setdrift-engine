@@ -178,13 +178,20 @@ func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys
 		if !nameOK || !nsOK || !chartOK || !versionOK {
 			odd = append(odd, r)
 		}
+		// the chart's name as it goes in a reference, its placeholder when its unknown or cant go on a command line
+		chartRef := r.chart
+		if !chartOK {
+			chartRef = "<chart>"
+		}
 		// checking if the chart is unknown, if so the command gets a placeholder and the release is listed to find
 		if r.chart == "" {
-			chartName = "<chart>"
+			chartRef = "<chart>"
+			chartName = shellWord(chartRef)
 			noChart = append(noChart, r)
 		}
 		// helm install <release> <chart ref> [--repo <url>]
-		chart := "<repo>/" + chartName
+		// the placeholders are quoted, so one left as it is is an argument helm refuses, never a shell redirection like <repo>/<chart> writing to /<chart>
+		chart := shellWord("<repo>/" + chartRef)
 		// invoking Lookup for the repository, the --helm-repos file first, then the post-renderer's annotation, its defined in pkg/helmsource/repos.go
 		repo := d.helmRepos.Lookup(r.ns, r.name, r.chart, r.meta.GetRepository())
 		// checking if theres still no repository and argo cd or flux installs the same chart, if so theirs is borrowed
@@ -199,12 +206,7 @@ func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys
 		case !fitsLine(repo):
 			unknown = append(unknown, r)
 		case strings.HasPrefix(repo, "oci://"):
-			// checking if the chart cant go on a command line, if so the reference gets the placeholder
-			ociChart := r.chart
-			if !chartOK {
-				ociChart = ""
-			}
-			chart = argWord(strings.TrimSuffix(repo, "/") + "/" + cmp.Or(ociChart, "<chart>"))
+			chart = argWord(strings.TrimSuffix(repo, "/") + "/" + chartRef)
 		case repo != "":
 			// invoking urlWord, a repository is a web address, but not a file or an option, its defined in restore_args.go
 			chart = chartName + " --repo " + urlWord(repo)
@@ -250,12 +252,13 @@ func valuesName(used map[string]bool, ns, name string) string {
 
 // shellArg gives back s quoted as one shell word, or placeholder when argRefused refuses it, and whether s could
 // a value starting with - gets the placeholder too, helm would read a release or chart like --kube-context=prod as an option
+// the placeholder is quoted, so left as it is helm refuses it as a name, never the shell reading <release> as a redirection
 // fitsLine is defined in restore.go, text.ShellQuote in internal/text/text.go
 func shellArg(s, placeholder string) (string, bool) {
 	// checking if s cant be shown on a command line, a line break in it would put what follows on a line of its own, or if it starts with -, if so the placeholder takes its place
 	// argRefused is defined in restore_args.go
 	if argRefused(s, false) {
-		return placeholder, false
+		return text.ShellQuote(placeholder), false
 	}
 	return text.ShellQuote(s), true
 }

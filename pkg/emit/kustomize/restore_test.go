@@ -323,7 +323,7 @@ func TestHelmRepoFromGitOps(t *testing.T) {
 		"install prom kube-prometheus-stack --repo https://prometheus-community.github.io/helm-charts",
 		"install nginx ingress-nginx --repo https://kubernetes.github.io/ingress-nginx",
 		"install podinfo-manual oci://ghcr.io/stefanprodan/charts/podinfo",
-		"install web <repo>/web",
+		"install web '<repo>/web'",
 		"- `prom`: `https://prometheus-community.github.io/helm-charts`, as Argo CD Application `argocd/monitoring` installs it",
 		"- `nginx`: `https://kubernetes.github.io/ingress-nginx`, as Flux HelmRelease `edge/ingress` installs it",
 		`helm --kube-context "$SRC" list -n shop --filter '^mystery$'`,

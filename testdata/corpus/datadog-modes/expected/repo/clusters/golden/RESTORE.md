@@ -38,7 +38,7 @@ outside the export:
 | `shop-pods` | `shop` | unknown | 1 |
 
 ```sh
-VALUES=$(mktemp "${TMPDIR:-/tmp}/setdrift-shop-shop-pods-values.XXXXXX") && helm --kube-context "$SRC" get values shop-pods -n shop -o yaml > "$VALUES" && helm --kube-context "$DST" install shop-pods <repo>/<chart> -n shop --create-namespace -f "$VALUES"   # get values reads the source cluster, read-only
+VALUES=$(mktemp "${TMPDIR:-/tmp}/setdrift-shop-shop-pods-values.XXXXXX") && helm --kube-context "$SRC" get values shop-pods -n shop -o yaml > "$VALUES" && helm --kube-context "$DST" install shop-pods '<repo>/<chart>' -n shop --create-namespace -f "$VALUES"   # get values reads the source cluster, read-only
 ```
 
 The export has no Helm release record for these (Helm keeps it in a Secret

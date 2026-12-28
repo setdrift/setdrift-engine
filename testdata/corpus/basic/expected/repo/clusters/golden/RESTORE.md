@@ -38,7 +38,7 @@ outside the export:
 | `web-config` | `shop` | unknown | 1 |
 
 ```sh
-VALUES=$(mktemp "${TMPDIR:-/tmp}/setdrift-shop-web-config-values.XXXXXX") && helm --kube-context "$SRC" get values web-config -n shop -o yaml > "$VALUES" && helm --kube-context "$DST" install web-config <repo>/<chart> -n shop --create-namespace -f "$VALUES"   # get values reads the source cluster, read-only
+VALUES=$(mktemp "${TMPDIR:-/tmp}/setdrift-shop-web-config-values.XXXXXX") && helm --kube-context "$SRC" get values web-config -n shop -o yaml > "$VALUES" && helm --kube-context "$DST" install web-config '<repo>/<chart>' -n shop --create-namespace -f "$VALUES"   # get values reads the source cluster, read-only
 ```
 
 The export has no Helm release record for these (Helm keeps it in a Secret

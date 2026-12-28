@@ -73,7 +73,7 @@ func TestAKSPlaybookWithoutCloud(t *testing.T) {
 	}
 	aks := readFile(t, ClusterDir(dir, "prod"), "platform/azure/aks/RESTORE.md")
 	// checking the AKS playbook has each line
-	for _, want := range []string{"Export with `--cloud`", "az aks show -g <source-resource-group> --name=prod", "These service accounts use a managed identity: `shop/orders`"} {
+	for _, want := range []string{"Export with `--cloud`", "az aks show -g '<source-resource-group>' --name=prod", "These service accounts use a managed identity: `shop/orders`"} {
 		// checking if the line is missing from the AKS playbook
 		if !strings.Contains(aks, want) {
 			t.Errorf("AKS RESTORE.md lacks %q:\n%s", want, aks)

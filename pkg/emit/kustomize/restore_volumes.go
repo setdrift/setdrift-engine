@@ -172,7 +172,7 @@ func (d *restoreData) ebsSteps(p *playbook, ebs []*snapshotv1alpha1.Volume) {
 	// building one create-snapshot command per volume, snapshotFile is defined below
 	for _, v := range ebs {
 		snaps = append(snaps, fmt.Sprintf(`aws ec2 create-snapshot --region "$REGION" %s %s --query SnapshotId --output text > %s`,
-			flagArg("--volume-id", v.VolumeHandle), flagArg("--description", "setdrift restore "+v.Namespace+"/"+v.Claim), shellWord(snapshotFile(v))))
+			ebsFlagArg("--volume-id", v.VolumeHandle, false), flagArg("--description", "setdrift restore "+v.Namespace+"/"+v.Claim), shellWord(snapshotFile(v))))
 	}
 	q.code(snaps...)
 	q.printf("**EBS volumes.** Either reuse each volume (same account and region, once\n" +
@@ -201,9 +201,9 @@ func (d *restoreData) ebsSteps(p *playbook, ebs []*snapshotv1alpha1.Volume) {
 		q.printf("EKS Auto Mode only attaches volumes tagged with its cluster's name. The\n" +
 			"copies above are tagged; when reusing a volume instead, tag it:\n\n")
 		var tags []string
-		// building one create-tags command per volume, so a refused handle leaves out only its own, flagArg is defined in restore_args.go
+		// building one create-tags command per volume, so a refused handle leaves out only its own, ebsFlagArg is defined in restore_args.go, --resources is a list
 		for _, h := range autoMode {
-			tags = append(tags, fmt.Sprintf(`aws ec2 create-tags --region "$REGION" %s --tags Key=eks:eks-cluster-name,Value="$DST_CLUSTER"`, flagArg("--resources", h)))
+			tags = append(tags, fmt.Sprintf(`aws ec2 create-tags --region "$REGION" %s --tags Key=eks:eks-cluster-name,Value="$DST_CLUSTER"`, ebsFlagArg("--resources", h, true)))
 		}
 		q.code(tags...)
 		q.printf("If the new cluster uses another EBS CSI driver than the source (Auto Mode's\n" +

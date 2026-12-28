@@ -35,7 +35,7 @@ func (d *restoreData) aksSettings() {
 	if az == nil {
 		q.printf("Networking, add-ons and node pools are AKS settings, not Kubernetes objects.\n" +
 			"Export with `--cloud` to have them listed here, or show them on the source:\n\n")
-		q.code(`az aks show -g <source-resource-group> ` + flagArg("--name", d.s.GetCluster().GetName()))
+		q.code(`az aks show -g '<source-resource-group>' ` + flagArg("--name", d.s.GetCluster().GetName()))
 		return
 	}
 	n := az.GetNetwork()

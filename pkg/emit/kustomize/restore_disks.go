@@ -5,6 +5,7 @@ package kustomize
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -64,12 +65,26 @@ func cloudDisks(vols []*snapshotv1alpha1.Volume) (azure []azureDisk, gce []gceDi
 	return azure, gce
 }
 
-// diskName gives back the name the commands give a volume's snapshot and copy, setdrift-<namespace>-<claim>
+// diskName gives back the name the commands give a volume's snapshot and copy, setdrift-<namespace>-<claim>, and whether sanitizing kept it as it is
 // lowercase letters, digits and hyphens, at most 63 characters, so both Azure and Compute Engine take it
-func diskName(v *snapshotv1alpha1.Volume) string {
+// a name sanitizing changed ends in a hash of the namespace and claim, so data.db and data-db in one namespace dont get one name, diskNames below makes them unique
+func diskName(v *snapshotv1alpha1.Volume) (string, bool) {
+	raw := "setdrift-" + v.Namespace + "-" + v.Claim
+	// invoking sanitizedDiskName for the name with only lowercase letters, digits and hyphens, its defined below
+	name := sanitizedDiskName(raw)
+	// checking if sanitizing kept the name, it had only lowercase letters, digits and inner hyphens and fits, if so its used as it is
+	if name == raw && len(name) <= 63 && !strings.HasSuffix(name, "-") {
+		return name, true
+	}
+	// invoking hashedDiskName for the name with a hash, its defined below
+	return hashedDiskName(name, v, 0), false
+}
+
+// sanitizedDiskName gives back raw with each rune that isnt a lowercase letter or digit as a hyphen, after lowercasing
+func sanitizedDiskName(raw string) string {
 	var b strings.Builder
 	// keeping each lowercase letter and digit, and turning the rest into a hyphen
-	for _, r := range strings.ToLower("setdrift-" + v.Namespace + "-" + v.Claim) {
+	for _, r := range strings.ToLower(raw) {
 		// checking if its a letter or digit, if so its kept
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
@@ -77,13 +92,94 @@ func diskName(v *snapshotv1alpha1.Volume) string {
 			b.WriteRune('-')
 		}
 	}
-	name := b.String()
-	// checking if its too long, if so its cut and ends in a hash of the namespace and claim, so two claims that share a long prefix, like a StatefulSet's, dont get one name
-	// invoking shortHash, its defined in kustomize.go
-	if len(name) > 63 {
-		return strings.TrimRight(name[:54], "-") + "-" + shortHash(v.Namespace+"/"+v.Claim)
+	return b.String()
+}
+
+// hashedDiskName gives back name, cut to fit, ending in a hash of v's namespace and claim, and of try when its above 0, for another hash when that name is taken
+// invoking shortHash, its defined in kustomize.go
+func hashedDiskName(name string, v *snapshotv1alpha1.Volume, try int) string {
+	key := v.Namespace + "/" + v.Claim
+	// checking if the first hash was taken, if so the try number goes in the hash
+	if try > 0 {
+		key += fmt.Sprintf("#%d", try)
 	}
-	return strings.TrimRight(name, "-")
+	// checking if its too long, if so its cut, so two claims that share a long prefix, like a StatefulSet's, keep apart by the hash
+	if len(name) > 54 {
+		name = name[:54]
+	}
+	return strings.TrimRight(name, "-") + "-" + shortHash(key)
+}
+
+// diskNames gives back the name for each volume's snapshot and copy, no two the same, with suffix ("-copy" for Azure's copied snapshots) added to each, none the same as another's name either
+// a name sanitizing kept is used when no other volume's name or suffixed name is the same, like setdrift-a-b-c for namespace a-b, claim c and namespace a, claim b-c, otherwise it gets a hash
+func diskNames(vols []*snapshotv1alpha1.Volume, suffix string) map[*snapshotv1alpha1.Volume]string {
+	// forms gives back the names a volume named n takes, n and n with suffix
+	forms := func(n string) []string {
+		if suffix == "" {
+			return []string{n}
+		}
+		return []string{n, n + suffix}
+	}
+	names := make(map[*snapshotv1alpha1.Volume]string, len(vols))
+	kept := make(map[*snapshotv1alpha1.Volume]bool, len(vols))
+	count := map[string]int{}
+	// working out each volume's first name, and counting the names they take
+	for _, v := range vols {
+		names[v], kept[v] = diskName(v)
+		for _, f := range forms(names[v]) {
+			count[f]++
+		}
+	}
+	used := map[string]bool{}
+	// keeping the sanitized names no other volume takes
+	for _, v := range vols {
+		// checking if its name is only its own, if so its kept
+		if kept[v] && count[names[v]] == 1 && (suffix == "" || count[names[v]+suffix] == 1) {
+			for _, f := range forms(names[v]) {
+				used[f] = true
+			}
+			continue
+		}
+		kept[v] = false
+	}
+	// giving each other volume a hashed name no volume has yet, in the snapshot's order
+	for _, v := range vols {
+		// checking if its name was kept, if so its done
+		if kept[v] {
+			continue
+		}
+		plain := sanitizedDiskName("setdrift-" + v.Namespace + "-" + v.Claim)
+		n := hashedDiskName(plain, v, 0)
+		// counting up while the name or its suffixed name is taken
+		for try := 1; slices.ContainsFunc(forms(n), func(f string) bool { return used[f] }); try++ {
+			n = hashedDiskName(plain, v, try)
+		}
+		for _, f := range forms(n) {
+			used[f] = true
+		}
+		names[v] = n
+	}
+	return names
+}
+
+// azureVolumes gives back the volumes of disks, in order
+func azureVolumes(disks []azureDisk) []*snapshotv1alpha1.Volume {
+	vols := make([]*snapshotv1alpha1.Volume, len(disks))
+	// going through the disks for their volumes
+	for i, a := range disks {
+		vols[i] = a.v
+	}
+	return vols
+}
+
+// gceVolumes gives back the volumes of disks, in order
+func gceVolumes(disks []gceDisk) []*snapshotv1alpha1.Volume {
+	vols := make([]*snapshotv1alpha1.Volume, len(disks))
+	// going through the disks for their volumes
+	for i, g := range disks {
+		vols[i] = g.v
+	}
+	return vols
 }
 
 // classParam gives back a parameter of the storage class a volume uses, the first of keys it has, empty when its not in the snapshot
@@ -167,11 +263,13 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 		"outlives the source cluster, not its node resource group, and in the disk's\n" +
 		"region. Each snapshot's ID is saved next to its volume file for the copy\n" +
 		"below.\n\n")
+	// invoking diskNames for a name per disk no other disk's snapshot, copied snapshot or copy has, its defined above
+	names := diskNames(azureVolumes(disks), "-copy")
 	snaps := []string{"SNAP_RG=<snapshot-resource-group>   # keeps the snapshots, in the source's subscription"}
 	// building one snapshot command per disk, snapshotFile is defined in restore_volumes.go
 	for _, a := range disks {
 		// each value from the snapshot is checked by flagArg, az reads a value starting with @ as a file, its defined in restore_args.go
-		create := fmt.Sprintf(`az snapshot create --resource-group "$SNAP_RG" --name %s %s --incremental true`, shellWord(diskName(a.v)), flagArg("--source", a.v.VolumeHandle))
+		create := fmt.Sprintf(`az snapshot create --resource-group "$SNAP_RG" --name %s %s --incremental true`, shellWord(names[a.v]), flagArg("--source", a.v.VolumeHandle))
 		// checking if the zone names the region, like eastus2-1, if so the snapshot goes there, otherwise it takes the resource group's
 		if region, _, ok := strings.Cut(a.v.Zone, "-"); ok && region != "" {
 			create += " " + flagArg("--location", region)
@@ -190,7 +288,7 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 		copies = append(copies, strings.Join([]string{
 			"# " + comment(a.v.Namespace+"/"+a.v.Claim),
 			fmt.Sprintf(`SNAP=$(az snapshot create --resource-group "$SNAP_RG" --name %s --location "$DST_LOCATION" --source "$(cat %s)" --incremental true --copy-start true --query id --output tsv)`,
-				shellWord(diskName(a.v)+"-copy"), file),
+				shellWord(names[a.v]+"-copy"), file),
 			"az snapshot wait --ids \"$SNAP\" --custom 'completionPercent==`100`'",
 			fmt.Sprintf(`echo "$SNAP" > %s`, file)}, "\n"))
 	}
@@ -207,7 +305,7 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 	}
 	// building the commands for each disk
 	for _, a := range disks {
-		create := fmt.Sprintf(`NEW=$(az disk create --resource-group "$DST_DISK_RG" --name %s --source "$SNAP"`, shellWord(diskName(a.v)))
+		create := fmt.Sprintf(`NEW=$(az disk create --resource-group "$DST_DISK_RG" --name %s --source "$SNAP"`, shellWord(names[a.v]))
 		// checking if the volume is in a numbered zone, like eastus2-1, if so the copy goes in the same zone number
 		if i := strings.LastIndex(a.v.Zone, "-"); i >= 0 && a.v.Zone[i+1:] != "" && a.v.Zone[i+1:] != "0" && strings.Trim(a.v.Zone[i+1:], "0123456789") == "" {
 			create += " --zone " + a.v.Zone[i+1:]
@@ -237,6 +335,8 @@ func (d *restoreData) gceDiskSteps(p *playbook, disks []gceDisk) {
 	q := d.diskPlaybook(p, d.gkep, "GKE", "persistent disks", "Persistent disks")
 	q.printf("**First, on the source cluster.** Snapshot the persistent disks. Snapshots\n" +
 		"are global, so a disk in any region can be created from one.\n\n")
+	// invoking diskNames for a name per disk no other disk's snapshot or copy has, its defined above
+	names := diskNames(gceVolumes(disks), "")
 	var snaps []string
 	// building one snapshot command per disk, a zonal disk by its zone and a regional one by its region
 	for _, g := range disks {
@@ -247,7 +347,7 @@ func (d *restoreData) gceDiskSteps(p *playbook, disks []gceDisk) {
 		}
 		// each value from the snapshot is checked by argWord, its defined in restore_args.go
 		snaps = append(snaps, fmt.Sprintf(`gcloud compute snapshots create %s --project=%s --source-disk=%s %s%s`,
-			shellWord(diskName(g.v)), argWord(g.project), argWord(g.name), where, argWord(g.location)))
+			shellWord(names[g.v]), argWord(g.project), argWord(g.name), where, argWord(g.location)))
 	}
 	q.code(snaps...)
 	q.printf("**Persistent disks.** Either reuse each disk (same project and zone, once the\n" +
@@ -262,7 +362,7 @@ func (d *restoreData) gceDiskSteps(p *playbook, disks []gceDisk) {
 	}
 	// building the commands for each disk
 	for _, g := range disks {
-		name := diskName(g.v)
+		name := names[g.v]
 		snap := "projects/" + g.project + "/global/snapshots/" + name
 		var create, handle string
 		// checking if its a regional disk, if so the copy is regional too, in two zones of the new region

@@ -5,6 +5,7 @@ package kustomize
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -28,17 +29,46 @@ func argRefused(s string, url bool) bool {
 		return true
 	}
 	lower := strings.ToLower(s)
+	// aws takes spaces off before it looks for [ or {, so a prefix after leading spaces counts too
+	trimmed := strings.TrimLeft(lower, " ")
 	// going through the prefixes a tool reads as something else
 	for _, p := range argPrefixes {
 		// checking if a web address is expected, if so its prefixes are fine
 		if url && (p == "http://" || p == "https://") {
 			continue
 		}
-		if strings.HasPrefix(lower, p) {
+		if strings.HasPrefix(lower, p) || strings.HasPrefix(trimmed, p) {
 			return true
 		}
 	}
 	return false
+}
+
+// listFlagArg is flagArg for a flag aws reads as a list, like create-tags' --resources, where a comma splits the value into two items and spaces around it are taken off
+// a value with a comma or a leading or trailing space is refused, so vol-0aaa,i-0victim never tags the instance too
+func listFlagArg(flag, value string) string {
+	// checking if the value would be read as more than one item, or differently than written, if so its refused
+	if strings.Contains(value, ",") || strings.TrimSpace(value) != value {
+		return flag + "=" + refused(value)
+	}
+	return flagArg(flag, value)
+}
+
+// ebsVolumeID matches an EBS volume id, vol- and hex digits, the only form a handle the EBS commands use can have
+var ebsVolumeID = regexp.MustCompile(`^vol-[0-9a-f]+$`)
+
+// ebsFlagArg is flagArg for an EBS volume id, a handle that isnt one is refused, so the command is left out and listed
+// list says the flag is a list, as create-tags' --resources is, listFlagArg is defined above
+func ebsFlagArg(flag, id string, list bool) string {
+	// checking if its not an EBS volume id, if so its refused
+	if !ebsVolumeID.MatchString(id) {
+		return flag + "=" + refused(id)
+	}
+	// checking if the flag is a list, if so its checked as one
+	if list {
+		return listFlagArg(flag, id)
+	}
+	return flagArg(flag, id)
 }
 
 // argWord gives back s quoted as one CLI argument, a positional or a flag's value, or marked as refused when argRefused refuses it
@@ -171,9 +201,10 @@ func byHandNote(cmds []byHand) string {
 	}
 	var b strings.Builder
 	b.WriteString("Left out to run by hand: a value from the snapshot starts with `-`, `@`,\n" +
-		"`[`, `{`, a file or web address, or has a hidden character, which the\n" +
-		"command could read as an option, a file to send or a page to fetch. Check\n" +
-		"each on the source and run it with the real value:\n\n")
+		"`[`, `{`, a file or web address, has a hidden character, a comma or space\n" +
+		"that splits a list, or isn't an EBS volume ID (`vol-` and hex), which the\n" +
+		"command could read as an option, a file to send, a page to fetch or another\n" +
+		"item. Check each on the source and run it with the real value:\n\n")
 	// writing each command and its values as code spans, codeSpan is defined in restore_controllers.go
 	for _, c := range cmds {
 		spans := make([]string, len(c.commands))

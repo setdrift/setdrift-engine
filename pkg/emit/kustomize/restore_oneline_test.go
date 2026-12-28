@@ -204,7 +204,7 @@ func TestHelmValuesOneLine(t *testing.T) {
 	md := emitRestore(t, helmSnapshot(t, "web", "shop", "web"))
 	for _, w := range []string{
 		`VALUES=$(mktemp "${TMPDIR:-/tmp}/setdrift-shop-web-values.XXXXXX") && helm --kube-context "$SRC" get values web -n shop -o yaml > "$VALUES" && ` +
-			`helm --kube-context "$DST" install web <repo>/web -n shop --create-namespace -f "$VALUES" --version 1.0.0   # get values reads the source cluster, read-only`,
+			`helm --kube-context "$DST" install web '<repo>/web' -n shop --create-namespace -f "$VALUES" --version 1.0.0   # get values reads the source cluster, read-only`,
 		"\nweb: <url>\n",
 	} {
 		if !strings.Contains(md, w) {
@@ -411,7 +411,7 @@ func TestValuesStartingWithDash(t *testing.T) {
 			t.Errorf("a helm command takes a value as an option: %s", l)
 		}
 	}
-	if !strings.Contains(md, `helm --kube-context "$DST" install <release> <repo>/<chart>`) || !strings.Contains(md, "or that starts with `-`") {
+	if !strings.Contains(md, `helm --kube-context "$DST" install '<release>' '<repo>/<chart>'`) || !strings.Contains(md, "or that starts with `-`") {
 		t.Errorf("the helm commands lack the placeholders, or the step doesn't say why:\n%s", md)
 	}
 	for kind, want := range map[string]string{"web": "secret web", "-x": "secret/-x", "--all": "secret/--all", "a b": "secret 'a b'", "-a b": "'secret/-a b'"} {
