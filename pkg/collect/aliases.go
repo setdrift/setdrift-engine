@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	yaml "go.yaml.in/yaml/v3"
 )
@@ -157,26 +159,85 @@ func aliasesAdd(data []byte) (Added, error) {
 }
 
 // mayAlias tells if data holds an alias naming an anchor it holds, a * and a & each where a node starts and before the same name, without parsing it
-// anything in quotes or comments counts too, and a zero byte counts as a name byte or a space, so utf-16 and utf-32 files are covered, which only costs a parse
+// anything in quotes or comments counts too, and data in utf-16 or utf-32 is checked as it decodes, see views
 func mayAlias(data []byte) bool {
-	anchors := map[string]bool{}
-	// invoking tokens to collect each anchor's name, then to find an alias naming one, its defined below
-	tokens(data, '&', false, func(name string) bool { anchors[name] = true; return false })
-	return len(anchors) > 0 && tokens(data, '*', false, func(name string) bool { return anchors[name] })
+	// invoking views for each way a parser could decode data, its defined below
+	for _, v := range views(data) {
+		anchors := map[string]bool{}
+		// invoking tokens to collect each anchor's name, then to find an alias naming one, its defined below
+		tokens(v, '&', false, func(name string) bool { anchors[name] = true; return false })
+		if len(anchors) > 0 && tokens(v, '*', false, func(name string) bool { return anchors[name] }) {
+			return true
+		}
+	}
+	return false
 }
 
 // mayHide tells if a string in data, once data is parsed as yaml, could hold an alias naming an anchor it holds, without parsing data
 // such a string is written in data as it decodes, but for where it starts, so a * and a & before the same name count after any byte, and for escapes, which only a double-quoted string has, so a backslash counts only with a double quote
 // a tag counts too, since a !!binary string decodes from base64 into any bytes, so a ! anywhere counts, a %TAG handle or a verbatim tag included
 // a string with none of these, like an annotation holding a backslash, is never parsed for its strings, so its check costs a scan
+// data in utf-16 or utf-32 is checked as it decodes, see views
 func mayHide(data []byte) bool {
-	if bytes.IndexByte(data, '\\') >= 0 && bytes.IndexByte(data, '"') >= 0 || bytes.IndexByte(data, '!') >= 0 {
-		return true
+	// invoking views, its defined below
+	for _, v := range views(data) {
+		if bytes.IndexByte(v, '\\') >= 0 && bytes.IndexByte(v, '"') >= 0 || bytes.IndexByte(v, '!') >= 0 {
+			return true
+		}
+		anchors := map[string]bool{}
+		// invoking tokens to collect each anchor's name, then to find an alias naming one, its defined below
+		tokens(v, '&', true, func(name string) bool { anchors[name] = true; return false })
+		if len(anchors) > 0 && tokens(v, '*', true, func(name string) bool { return anchors[name] }) {
+			return true
+		}
 	}
-	anchors := map[string]bool{}
-	// invoking tokens to collect each anchor's name, then to find an alias naming one, its defined above
-	tokens(data, '&', true, func(name string) bool { anchors[name] = true; return false })
-	return len(anchors) > 0 && tokens(data, '*', true, func(name string) bool { return anchors[name] })
+	return false
+}
+
+// views gives back data as utf-8 each way a parser could decode it, data itself, and when it starts with a utf-16 or utf-32 byte order mark or holds a zero byte, data decoded as utf-16 and utf-32 in both byte orders
+// yaml.v3 decodes utf-16 that starts with a byte order mark, and a zero byte is part of every utf-16 or utf-32 file of ascii text, so a file in either is checked as the parser sees it, not by its bytes, where a name's bytes in utf-16 differ by what follows them
+// a guess that doesnt fit only costs a parse, so each order is tried rather than guessed at
+func views(data []byte) [][]byte {
+	vs := [][]byte{data}
+	if !bytes.HasPrefix(data, []byte{0xfe, 0xff}) && !bytes.HasPrefix(data, []byte{0xff, 0xfe}) && bytes.IndexByte(data, 0) < 0 {
+		return vs
+	}
+	// invoking decodeUnits for each width and byte order, its defined below
+	for _, w := range []int{2, 4} {
+		for _, big := range []bool{false, true} {
+			vs = append(vs, decodeUnits(data, w, big))
+		}
+	}
+	return vs
+}
+
+// decodeUnits decodes data as utf-16, when width is 2, or utf-32, when its 4, in big-endian order when big is set, into utf-8, a byte order mark and a unit that doesnt decode each as U+FFFD
+func decodeUnits(data []byte, width int, big bool) []byte {
+	out := make([]byte, 0, len(data))
+	unit := func(i int) uint32 {
+		var u uint32
+		for k := range width {
+			b := uint32(data[i+k])
+			if big {
+				u = u<<8 | b
+			} else {
+				u |= b << (8 * k)
+			}
+		}
+		return u
+	}
+	for i := 0; i+width <= len(data); i += width {
+		r := rune(unit(i))
+		// checking if its the first half of a utf-16 surrogate pair, if so its joined with the second
+		if width == 2 && utf16.IsSurrogate(r) && i+2*width <= len(data) {
+			if d := utf16.DecodeRune(r, rune(unit(i+width))); d != utf8.RuneError {
+				r = d
+				i += width
+			}
+		}
+		out = utf8.AppendRune(out, r)
+	}
+	return out
 }
 
 // tokens calls found with the name after each ind in data that follows a byte a node can start after, or any byte when anywhere is set, and gives back true once found does
@@ -188,7 +249,7 @@ func tokens(data []byte, ind byte, anywhere bool, found func(name string) bool) 
 		}
 		j += i
 		i = j + 1
-		// checking the byte before, a byte past 0x7f covers a byte order mark and unicode line breaks
+		// checking the byte before, a byte past 0x7f covers a byte order mark and the unicode line breaks U+0085, U+2028 and U+2029, and a zero byte one of a wider encoding
 		if !anywhere && j > 0 && strings.IndexByte(" \t\r\n[{,:\x00", data[j-1]) < 0 && data[j-1] < 0x80 {
 			continue
 		}
@@ -203,9 +264,9 @@ func tokens(data []byte, ind byte, anywhere bool, found func(name string) bool) 
 	return false
 }
 
-// nameByte tells if b can follow & or * in an anchor's name, as yaml.v3's is_alpha has it, or is a zero byte of a wider encoding
+// nameByte tells if b can follow & or * in an anchor's name, as yaml.v3's is_alpha has it, so a byte past 0x7f, like those of U+0085, U+2028 and U+2029, ends a name, and so does a zero byte, as views decodes a wider encoding
 func nameByte(b byte) bool {
-	return b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b == '_' || b == '-' || b == 0
+	return b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b == '_' || b == '-'
 }
 
 // streamDocs parses data as yaml.v3's decoder reads a stream, each document until the end or one that doesnt parse, and tells if it parsed to the end
@@ -397,21 +458,24 @@ func (c *expansion) size(n *yaml.Node) Added {
 // checked holds each string already checked, with how many strings deep, and what it adds, so a string named by many aliases, or seen by both parses of the string around it, is parsed once
 type checked map[checkedString]checkResult
 
-// checkedString is a string checked and how many strings deep
+// checkedString is a string checked, how many strings deep, and if its own nodes were counted, see ownAdds
 type checkedString struct {
 	s     string
 	depth int
+	own   bool
 }
 
-// checkResult is what a string checked adds once kustomize parses it, its own aliases and those of the strings in it, and if any is past the budget
+// checkResult is what a string checked adds once kustomize parses it, its own aliases and those of the strings in it, the nodes and bytes it parses to as written when they were counted, and if any is past the budget
 type checkResult struct {
 	added Added
+	own   Added
 	over  bool
 }
 
 // valueAdds gives back what the strings in a decoded value add once kustomize parses them as yaml, depth strings deep, each time one appears, and tells if any string holds yaml whose aliases expand past the budget
 // kustomize parses strings as yaml, a patches entry's patch, an inline patchesStrategicMerge entry, a patchesJson6902 patch, an inline plugin config and a PatchTransformer's patch in it, so each string is checked as it decodes, escapes and all
 // the value is decoded with its aliases expanded, so a string appears once for each alias naming it, and kustomize parses it each time, so its counted each time, while seen keeps it to one parse here
+// this counts what aliases add, see ParsedAdds for the nodes the strings kustomize parses are written with
 // counting stops once a string is over
 func valueAdds(v any, depth int, seen checked) (Added, bool) {
 	var total Added
@@ -443,34 +507,129 @@ func valueAdds(v any, depth int, seen checked) (Added, bool) {
 // s is parsed for its strings only when one could hold an anchor and an alias, see mayHide
 // a string already in seen at the same depth gives back what it gave the first time, without parsing it again
 func stringAdds(s string, depth int, seen checked) (Added, bool) {
-	key := checkedString{s, depth}
-	if r, ok := seen[key]; ok {
-		return r.added, r.over
+	// invoking checkString, its defined below
+	r := checkString(s, depth, false, seen)
+	return r.added, r.over
+}
+
+// ownAdds gives back what s adds once kustomize parses it as yaml, as stringAdds does, and also the nodes and bytes it parses to as written, but for a lone scalar, which the file around it counts already
+// such a string is one node in the file, however much yaml it holds, but kustomize parses it each time it appears, an alias naming it or the map around it included, so a patch of 30,000 nodes named by 1,000 aliases is 30 million nodes there and here
+// its only for a string kustomize parses, see parsedStrings and parsedKeys, since a large string it never parses, like an annotation, would cost a parse here alone
+func ownAdds(s string, depth int, seen checked) (Added, bool) {
+	// invoking checkString, its defined below
+	r := checkString(s, depth, true, seen)
+	return r.added.Plus(r.own), r.over
+}
+
+// parsedAdds gives back the nodes and bytes the strings in a Kustomization's field key are written with, each time one appears, for a field whose strings kustomize parses as yaml, and tells if any is over the budget
+// valueAdds counts what their aliases add, this counts the rest, so a patch named by many aliases costs what kustomize parses for each, see ownAdds
+func parsedAdds(key string, v any, depth int, seen checked) (Added, bool) {
+	var total Added
+	// invoking parsedStrings for the strings kustomize parses in the field, its defined below
+	for _, e := range parsedStrings(key, v) {
+		r := checkString(e, depth, true, seen)
+		total = total.Plus(r.own)
+		if r.over || total.past(Added{Nodes: MaxBuildAliasNodes, Bytes: MaxBuildAliasBytes}) {
+			return total, true
+		}
 	}
+	return total, false
+}
+
+// parsedStrings gives back each string kustomize parses as yaml in a Kustomization's field key, once for each time it appears in v, decoded with its aliases expanded
+// a patchesStrategicMerge entry and an inline generators, transformers or validators entry is one, and so is a patches or patchesJson6902 entry's patch, a string that names a file is a lone scalar, so it adds nothing
+// invoking isField so a key kustomize decodes as the field whatever its case counts too, its defined in files.go
+func parsedStrings(key string, v any) []string {
+	items, _ := v.([]any)
+	var out []string
+	switch {
+	case isField(key, "patchesStrategicMerge") || isAnyField(key, map[string]bool{"generators": true, "transformers": true, "validators": true}):
+		for _, e := range items {
+			if s, ok := e.(string); ok {
+				out = append(out, s)
+			}
+		}
+	case isField(key, "patches") || isField(key, "patchesJson6902"):
+		for _, e := range items {
+			m, _ := e.(map[string]any)
+			for k, x := range m {
+				if s, ok := x.(string); ok && isField(k, "patch") {
+					out = append(out, s)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// parsedKeys are the keys of a builtin plugin config whose strings kustomize parses as yaml, a PatchTransformer's patch, a PatchStrategicMergeTransformer's patches and a PatchJson6902Transformer's jsonOp
+var parsedKeys = map[string]bool{"patch": true, "patches": true, "jsonOp": true}
+
+// checkString checks s as stringAdds and ownAdds have it, counting the nodes and bytes it parses to as written only when own is set
+func checkString(s string, depth int, own bool, seen checked) checkResult {
+	key := checkedString{s, depth, own}
+	if r, ok := seen[key]; ok {
+		return r
+	}
+	data := []byte(s)
 	// invoking aliasesAdd to check s itself, its defined above, one that doesnt parse counts as over
-	a, err := aliasesAdd([]byte(s))
+	a, err := aliasesAdd(data)
 	if err != nil {
-		seen[key] = checkResult{added: a, over: true}
-		return a, true
+		r := checkResult{added: a, over: true}
+		seen[key] = r
+		return r
 	}
 	// invoking mayHide, its defined above
-	if depth == 0 || !mayHide([]byte(s)) {
-		seen[key] = checkResult{added: a}
-		return a, false
+	hide := depth > 0 && mayHide(data)
+	if !hide && !own {
+		r := checkResult{added: a}
+		seen[key] = r
+		return r
 	}
-	// invoking streamDocs and kyamlDocs to parse it the ways kustomize can, and scalarsAdds to check each string in it, theyre defined above and below
-	// kustomize parses it one way or the other, so the larger of the two counts
-	docs, _ := streamDocs([]byte(s), true)
-	n, over := scalarsAdds(docs, depth-1, seen)
+	// invoking streamDocs and kyamlDocs to parse it the ways kustomize can, ownSize to count its nodes as written, and scalarsAdds to check each string in it, theyre defined above and below
+	// kustomize parses it one way or the other, so the larger of the two counts, and only one parse is in memory at a time
+	var n, w Added
+	over := false
+	docs, _ := streamDocs(data, true)
+	if own {
+		w = ownSize(docs)
+	}
+	if hide {
+		n, over = scalarsAdds(docs, depth-1, seen)
+	}
+	docs = nil
 	if !over {
-		chunks, _ := kyamlDocs([]byte(s), true)
-		var m Added
-		m, over = scalarsAdds(chunks, depth-1, seen)
-		n = Added{Nodes: max(n.Nodes, m.Nodes), Bytes: max(n.Bytes, m.Bytes)}
+		chunks, _ := kyamlDocs(data, true)
+		if own {
+			w = w.Max(ownSize(chunks))
+		}
+		if hide {
+			var m Added
+			m, over = scalarsAdds(chunks, depth-1, seen)
+			n = n.Max(m)
+		}
 	}
-	r := checkResult{added: a.Plus(n), over: over}
+	r := checkResult{added: a.Plus(n), own: w, over: over}
 	seen[key] = r
-	return r.added, r.over
+	return r
+}
+
+// ownSize counts the nodes and string bytes written in documents, as writtenSize does, leaving out a document that holds only a scalar, since a string that parses to one is the node the file counts already
+func ownSize(docs []*yaml.Node) Added {
+	var total Added
+	for _, d := range docs {
+		if len(d.Content) == 1 && d.Content[0].Kind == yaml.ScalarNode {
+			continue
+		}
+		// invoking writtenSize, its defined above
+		total = total.Plus(writtenSize(d))
+	}
+	return total
+}
+
+// Max gives back the larger of a and b in nodes and in bytes, each on its own
+func (a Added) Max(b Added) Added {
+	return Added{Nodes: max(a.Nodes, b.Nodes), Bytes: max(a.Bytes, b.Bytes)}
 }
 
 // scalarsAdds gives back what the scalars in documents add once kustomize parses them as yaml, depth strings deep, each alias counted as the node it names, and tells if any is over or the total passes the build's budget
@@ -478,21 +637,26 @@ func stringAdds(s string, depth int, seen checked) (Added, bool) {
 // each anchored node's total is memoized, as expansion.size has it, so each string is parsed once here and each alias costs no more than a lookup
 func scalarsAdds(docs []*yaml.Node, depth int, seen checked) (Added, bool) {
 	limit := Added{Nodes: MaxBuildAliasNodes, Bytes: MaxBuildAliasBytes}
-	sizes := map[*yaml.Node]Added{}
+	// sizes is keyed by the node and if its a value kustomize parses, see parsedKeys, since a scalar named by aliases under two keys counts its own nodes under one only
+	type sized struct {
+		n      *yaml.Node
+		parsed bool
+	}
+	sizes := map[sized]Added{}
 	// open holds the anchored nodes being counted, so an alias inside the node it names counts as over rather than recursing forever
 	open := map[*yaml.Node]bool{}
-	var walk func(n *yaml.Node) (Added, bool)
-	walk = func(n *yaml.Node) (Added, bool) {
+	var walk func(n *yaml.Node, parsed bool) (Added, bool)
+	walk = func(n *yaml.Node, parsed bool) (Added, bool) {
 		if n == nil {
 			return Added{}, false
 		}
 		// checking if its an alias, if so it counts as the node it names
 		if n.Kind == yaml.AliasNode {
-			return walk(n.Alias)
+			return walk(n.Alias, parsed)
 		}
 		anchored := n.Anchor != ""
 		if anchored {
-			if a, ok := sizes[n]; ok {
+			if a, ok := sizes[sized{n, parsed}]; ok {
 				return a, false
 			}
 			if open[n] {
@@ -503,27 +667,34 @@ func scalarsAdds(docs []*yaml.Node, depth int, seen checked) (Added, bool) {
 		var total Added
 		over := false
 		if n.Kind == yaml.ScalarNode {
-			// invoking scalarValue for the string it decodes to, and stringAdds to parse it, theyre defined below and above
-			total, over = stringAdds(scalarValue(n), depth, seen)
+			// invoking scalarValue for the string it decodes to, and stringAdds or ownAdds to parse it, theyre defined below and above
+			// ownAdds counts the nodes it parses to as well, for a value kustomize parses, since kustomize parses a PatchTransformer's patch each time the config around it names it
+			if parsed {
+				total, over = ownAdds(scalarValue(n), depth, seen)
+			} else {
+				total, over = stringAdds(scalarValue(n), depth, seen)
+			}
 		}
-		for _, child := range n.Content {
+		for i, child := range n.Content {
 			if over {
 				break
 			}
+			// checking if its a mapping's value under a key kustomize parses, invoking isAnyField so a key in any case counts, its defined in files.go
+			p := n.Kind == yaml.MappingNode && i%2 == 1 && isAnyField(n.Content[i-1].Value, parsedKeys)
 			var a Added
-			a, over = walk(child)
+			a, over = walk(child, p)
 			total = total.Plus(a)
 			over = over || total.past(limit)
 		}
 		if anchored {
 			delete(open, n)
-			sizes[n] = total
+			sizes[sized{n, parsed}] = total
 		}
 		return total, over
 	}
 	var total Added
 	for _, d := range docs {
-		a, over := walk(d)
+		a, over := walk(d, false)
 		total = total.Plus(a)
 		if over || total.past(limit) {
 			return total, true

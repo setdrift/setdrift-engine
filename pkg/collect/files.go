@@ -384,6 +384,12 @@ func CheckKustomization(path string, data []byte) (Added, error) {
 	var added Added
 	for _, key := range slices.Sorted(maps.Keys(k)) {
 		a, over := valueAdds(k[key], nestedDepth, seen)
+		// invoking parsedAdds to count the nodes the strings kustomize parses are written with, each time one appears, an alias naming it included, its defined in aliases.go
+		if !over {
+			var p Added
+			p, over = parsedAdds(key, k[key], nestedDepth, seen)
+			a = a.Plus(p)
+		}
 		if over {
 			// invoking fieldName so a key thats not a Kustomization field, which could be anything, never reaches the message, its defined below
 			return Added{}, &KustomizeError{Dir: filepath.Dir(path), Reason: fieldName(key) + " holds a string" + aliasReason}

@@ -282,6 +282,7 @@ func TestFileSourceOverlaysAnchorsBuild(t *testing.T) {
 }
 
 // check that a string in a Kustomization named by many aliases is checked once, so a 1 MB patch aliased 50 times, just under the bytes aliases may add, is checked in well under 2 seconds past the decode itself, ten times that under the race detector
+// kustomize parses the patch once for each alias, about 120,000 nodes each, so 50 aliases are refused for the nodes they cost there, while one passes
 // sigs.k8s.io/yaml's decode expands the aliases into 100 copies, which takes most of the time under -race, so its timed alone and taken off
 func TestRefuseRemoteAliasedString(t *testing.T) {
 	// each \\ decodes to one backslash in the Kustomization's string, so the patch decodes to valid yaml with a backslash, which the check parses for its strings
@@ -295,8 +296,11 @@ func TestRefuseRemoteAliasedString(t *testing.T) {
 			})
 			var err error
 			took, _ := measure(func() { err = collect.RefuseRemote("kustomization.yaml", k) })
-			if err != nil {
+			switch {
+			case n == 1 && err != nil:
 				t.Fatal(err)
+			case n > 1 && (err == nil || !strings.Contains(err.Error(), "its patchesStrategicMerge field holds a string whose yaml aliases expand past")):
+				t.Fatalf("got %v, want a refusal naming the patchesStrategicMerge field", err)
 			}
 			t.Logf("%d aliases of a %.1f MB string checked in %v, %v of it the decode", n, float64(len(patch))/1e6, took, decode)
 			if took-decode > 2*time.Second*raceSlowdown {
