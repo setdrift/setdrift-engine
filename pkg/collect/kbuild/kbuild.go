@@ -232,6 +232,18 @@ func buildError(dir, kind string) error {
 	return fmt.Errorf("%s: kustomize can't build it (%s); run kubectl kustomize %s to see kustomize's own message", dir, kind, dir)
 }
 
+// BuildError takes a Kustomization's directory, kustomize's error and the root kustomize built the copy under, and gives back an error naming only the kind of failure, as the read gives it
+// verify builds its own sealed copy, so its root is taken out of the message along with the read's
+func BuildError(dir string, err error, root string) error {
+	msg := err.Error()
+	// checking if the copy has a root, if so its paths come out before any phrase is matched
+	if root != "" {
+		msg = regexp.MustCompile(regexp.QuoteMeta(root)+`\S*`).ReplaceAllString(msg, "")
+	}
+	// invoking buildError and failure, both defined below
+	return buildError(dir, failure(msg))
+}
+
 // failures name the kinds of failure kustomize reports, matched in order by a phrase in its message
 // kustomize's message can echo a generator literal or a value a replacement reads, so its only matched, never shown
 // a file being outside the root or missing comes first, since kustomize names it along with what was loading it, a patch or a generator

@@ -166,8 +166,9 @@ func IdentityKept(ds []Decision) func(*unstructured.Unstructured) string {
 func plainYAMLError(err error) string {
 	msg := err.Error()
 	// checking if its a key the file shouldnt have, if so it names the key and the ones it may have
-	if i := strings.Index(msg, `unknown field "`); i >= 0 {
-		key := strings.SplitN(msg[i+len(`unknown field "`):], `"`, 2)[0]
+	// only an error that starts with it counts, a key holding the same words in another error is never shown
+	if rest, ok := strings.CutPrefix(msg, `error unmarshaling JSON: while decoding JSON: json: unknown field "`); ok {
+		key := strings.SplitN(rest, `"`, 2)[0]
 		return fmt.Sprintf("it has an unknown key %q (an entry has feature, what, options, default, previous, choose and basis)", key)
 	}
 	// invoking redact.ParseLine to say where, never the library's text, which can quote a value, its defined in pkg/redact/parse.go

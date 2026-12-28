@@ -216,10 +216,13 @@ func TestLoadAndCopy(t *testing.T) {
 func TestParseErrorHidesValues(t *testing.T) {
 	// split so the scanners dont read it as a real token
 	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
-	// invoking Parse, its defined in targetprofile.go
-	_, err := Parse([]byte("? {"+v+": x}\n: y\n"), capMap(t))
-	if err == nil || strings.Contains(err.Error(), v[4:12]) || !strings.Contains(err.Error(), "isn't readable YAML") {
-		t.Errorf("got %v, want the profile refused without its content", err)
+	// a complex key, and a key holding the words of an unknown key error
+	for _, in := range []string{"? {" + v + ": x}\n: y\n", "objects:\n  'unknown field \"" + v + "': 5\n"} {
+		// invoking Parse, its defined in targetprofile.go
+		_, err := Parse([]byte(in), capMap(t))
+		if err == nil || strings.Contains(err.Error(), v[4:12]) || !strings.Contains(err.Error(), "isn't readable YAML") {
+			t.Errorf("%q: got %v, want the profile refused without its content", in, err)
+		}
 	}
 }
 

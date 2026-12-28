@@ -32,6 +32,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	sdiff "setdrift.io/setdrift-engine/pkg/diff"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/normalize"
@@ -572,16 +573,17 @@ func buildSealed(root, dir string) ([]*unstructured.Unstructured, error) {
 	// running kustomize with its default options on the copy, plugins and helm stay off
 	resMap, err := krusty.MakeKustomizer(krusty.MakeDefaultOptions()).Run(fSys, filepath.Join(sealedRoot, rel))
 	if err != nil {
-		// putting the real directory back in kustomize's message in place of the copy's path
-		return nil, fmt.Errorf("building %s: %s", dir, strings.ReplaceAll(err.Error(), sealedRoot, root))
+		// invoking kbuild.BuildError to name the kind of failure, never kustomize's own text, which can echo a generator literal, a patch or a value, its defined in pkg/collect/kbuild/kbuild.go
+		return nil, kbuild.BuildError(dir, err, sealedRoot)
 	}
 	var out []*unstructured.Unstructured
 	// turning each built resource into an unstructured object
 	for _, r := range resMap.Resources() {
 		// reading it as JSON, so numbers are int64 and float64 as everywhere else in Kubernetes, kustomize's own map holds Go ints, which the unstructured helpers refuse
+		// the encoder's message can quote a value it cant encode, like a complex map key, so only the object's kind and name are kept
 		b, err := r.MarshalJSON()
 		if err != nil {
-			return nil, fmt.Errorf("building %s: %w", dir, err)
+			return nil, fmt.Errorf("building %s: %s %s doesn't encode as JSON (content left out of this error, as it may hold secrets)", dir, r.GetKind(), r.GetName())
 		}
 		u := &unstructured.Unstructured{}
 		// the decoder's message can quote the whole object, so only the object's kind and name are kept

@@ -651,5 +651,33 @@ func TestLocalOnlyParseErrorHidesValues(t *testing.T) {
 	}
 }
 
+// check that a kustomization kustomize cant build is refused without kustomize's own message, which can echo a generator literal, a patch or a value
+func TestBuildErrorHidesValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	secret := "apiVersion: v1\nkind: Secret\nmetadata: {name: s}\n"
+	cases := map[string]map[string]string{
+		"a literal without =":         {"kustomization.yaml": "secretGenerator:\n- name: s\n  literals: [" + v + "]\n"},
+		"a patch that doesnt parse":   {"kustomization.yaml": "resources: [s.yaml]\npatches:\n- patch: |\n    " + secret[:len(secret)-1] + "\n    stringData: [" + v + "\n"},
+		"a complex key in a resource": {"kustomization.yaml": "resources: [s.yaml]\n", "s.yaml": secret + "stringData:\n  ? {t: " + v + "}\n  : y\n"},
+		"an unknown key":              {"kustomization.yaml": v + ": x\n"},
+	}
+	for name, files := range cases {
+		root := t.TempDir()
+		// writing each file of the export
+		for f, body := range files {
+			if err := os.WriteFile(filepath.Join(root, f), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// invoking buildSealed to build it as verify does, its defined in dryrun.go
+		_, err := buildSealed(root, root)
+		if err == nil || strings.Contains(err.Error(), v[4:12]) ||
+			!strings.Contains(err.Error(), "kustomize can't build it") && !strings.Contains(err.Error(), "content left out") {
+			t.Errorf("%s: got %v, want the directory without kustomize's message", name, err)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
