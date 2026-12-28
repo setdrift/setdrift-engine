@@ -611,6 +611,46 @@ func TestMarkOnlyAfterGitOps(t *testing.T) {
 	}
 }
 
+// check that an Argo CD Application whose operation the application controller wrote during the check is explained, and one a person wrote with kubectl isnt
+func TestArgoOperationExplained(t *testing.T) {
+	repo := writeRepo(t, map[string]string{
+		"kustomization.yaml": kustomization("app.yaml"),
+		"app.yaml":           "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata: {name: guestbook, namespace: argocd}\nspec: {project: default}\n",
+	})
+	m := meta.NewDefaultRESTMapper(nil)
+	m.Add(schema.GroupVersionKind{Group: "argoproj.io", Version: "v1alpha1", Kind: "Application"}, meta.RESTScopeNamespace)
+	// building a live Application with an operation the manager wrote, and the dry-run's result after the sync ended and the operation went
+	run := func(manager string) Diff {
+		live := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+			"metadata":  map[string]any{"name": "guestbook", "namespace": "argocd"},
+			"spec":      map[string]any{"project": "default"},
+			"operation": map[string]any{"initiatedBy": map[string]any{"automated": true}, "sync": map[string]any{"prune": true}},
+		}}
+		after := live.DeepCopy()
+		delete(after.Object, "operation")
+		live.SetManagedFields([]metav1.ManagedFieldsEntry{
+			{Manager: "kubectl-client-side-apply", Operation: metav1.ManagedFieldsOperationUpdate, FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:project":{}}}`)},
+			{Manager: manager, Operation: metav1.ManagedFieldsOperationUpdate, FieldsV1: metav1.NewFieldsV1(`{"f:operation":{".":{},"f:initiatedBy":{},"f:sync":{}}}`)},
+		})
+		report, err := DryRunVerifier{Cluster: fakeCluster{live: map[string]*unstructured.Unstructured{"guestbook": live},
+			results: map[string]*unstructured.Unstructured{"guestbook": after}}, Mapper: m}.Verify(context.Background(), repo)
+		// checking if the run failed or found other than one difference
+		if err != nil || len(report.Diffs) != 1 {
+			t.Fatalf("%v %+v", err, report)
+		}
+		return report.Diffs[0]
+	}
+	// checking if the controller's operation is explained, naming the controller
+	if d := run("argocd-application-controller"); !strings.Contains(d.Explanation, "argocd-application-controller") {
+		t.Errorf("controller's operation: explanation %q", d.Explanation)
+	}
+	// checking if an operation a person wrote stays unexplained
+	if d := run("kubectl-edit"); d.Explanation != "" {
+		t.Errorf("person's operation: explanation %q", d.Explanation)
+	}
+}
+
 // check that a bare labels entry isnt named as the owner of a label, owns would take its empty map as owning every key in it
 func TestOwnersSkipEmptyEntry(t *testing.T) {
 	live := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "settings", "labels": map[string]any{"team": "shop"}}}}

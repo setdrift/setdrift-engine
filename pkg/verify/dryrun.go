@@ -759,7 +759,58 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	if d.Explanation == "" {
 		d.Explanation = istioRewrote(live)
 	}
+	// checking if nothing explains it yet, if so invoking controllerOnly to tell if only a field a controller keeps for itself differs, its defined below
+	if d.Explanation == "" {
+		d.Explanation = controllerOnly(gvk.GroupKind(), live, result, fields)
+	}
 	return d, nil
+}
+
+// controllerField is a top-level field a controller writes for its own bookkeeping, not what anyone asked for, with the managers that write it
+type controllerField struct {
+	// field is the top-level field
+	field string
+	// managers are the field managers whose write of it is the controller's
+	managers map[string]bool
+	// why says what the field holds, for the explanation
+	why string
+}
+
+// controllerFields are the fields controllerOnly explains, by GroupKind
+// Argo CD's application controller writes an Application's operation when it starts an automated sync and removes it once the sync ends, so it can come or go between the read and the dry-run, the export drops it, see argoOperation in pkg/normalize/normalize.go
+// a person who sets operation to start a sync writes it with their own manager, like kubectl, which stays unexplained, its a request made during the check
+var controllerFields = map[schema.GroupKind]controllerField{
+	{Group: "argoproj.io", Kind: "Application"}: {field: "operation", managers: map[string]bool{"argocd-application-controller": true},
+		why: "the sync it's running and removes it once the sync ends"},
+}
+
+// controllerOnly takes an object's GroupKind, the live object, the dry-run's result and the fields that differ, and explains a difference in nothing but a field its controller keeps for itself, empty when more differs or anyone else wrote the field
+func controllerOnly(gk schema.GroupKind, live, result *unstructured.Unstructured, fields []sdiff.Field) string {
+	cf, ok := controllerFields[gk]
+	// checking if the kind has no such field
+	if !ok {
+		return ""
+	}
+	key := "f:" + cf.field
+	// going through each differing field, checking if its under the controller's field
+	for _, f := range fields {
+		if len(f.Keys) == 0 || f.Keys[0] != key {
+			return ""
+		}
+	}
+	// invoking ownership and owners on both sides, the field can be on only one of them, theyre defined below
+	owners := append(ownership(live).owners([]string{key}), ownership(result).owners([]string{key})...)
+	// checking if nobody owns it, if so its not known to be the controller's
+	if len(owners) == 0 {
+		return ""
+	}
+	// checking if every owner is the controller
+	for _, o := range owners {
+		if !cf.managers[o.Manager] {
+			return ""
+		}
+	}
+	return fmt.Sprintf("only %s differs: %s writes it for %s, so it changed during the check", cf.field, owners[0].Manager, cf.why)
 }
 
 // istioRewrote takes a live object and explains its difference from the export when its a Pod Istio's sidecar injection rewrote, empty otherwise
