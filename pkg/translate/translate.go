@@ -1324,7 +1324,13 @@ func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParam
 		}
 		if maxV > 0 && tv > maxV {
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, above %d, the most %s's %s class takes, so it's capped at %d", ref, shown, maxV, t.tgt.Name, tt.Tier, maxV))
-			tv = maxV
+			params[name] = strconv.Itoa(maxV) + unit
+			limit := strconv.Itoa(maxV)
+			if to != "" {
+				limit += " " + to
+			}
+			why = append(why, fmt.Sprintf("%s becomes %s %s, capped at the class's %s maximum", shown, name, params[name], limit))
+			return
 		}
 		params[name] = strconv.Itoa(tv) + unit
 		if from != to {

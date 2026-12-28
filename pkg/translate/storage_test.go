@@ -67,8 +67,8 @@ func TestStorageProvisionedIOPS(t *testing.T) {
 		t.Errorf("io2 100000 %+v", p)
 	}
 	p, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: UltraSSD_LRS, cachingMode: None, DiskIOPSReadWrite: \"300000\"}", platform.AKS, platform.EKS)
-	// checking if Ultra at 300000 IOPS becomes io2 capped at 256000, with a note
-	if p["type"] != "io2" || p["iops"] != "256000" || !strings.Contains(notes(r), "capped at 256000") {
+	// checking if Ultra at 300000 IOPS becomes io2 capped at 256000, with a note and a reason saying the cap
+	if p["type"] != "io2" || p["iops"] != "256000" || !strings.Contains(notes(r), "capped at 256000") || !strings.Contains(whys(r), "DiskIOPSReadWrite 300000 becomes iops 256000, capped at the class's 256000 maximum") {
 		t.Errorf("Ultra 300000 %+v\n%s", p, notes(r))
 	}
 	// io2 without carried IOPS still sets them, io2 needs them
@@ -350,6 +350,14 @@ func TestStorageFloorThroughputUnits(t *testing.T) {
 	why := strings.Join(patchFor(r, "StorageClass", "fast").Why, "\n")
 	if p["skuName"] != "UltraSSD_LRS" || p["DiskMBpsReadWrite"] != "2098" || !strings.Contains(why, "throughput 2000 MiB/s is more than the general-ssd class takes, so it becomes the extreme class") {
 		t.Errorf("%+v\n%s\n%s", p, why, notes(r))
+	}
+}
+
+// check that a throughput capped at the target class's maximum says the cap in both units, not a rounding
+func TestStorageThroughputCapped(t *testing.T) {
+	p, _, r := storageCase(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3, throughput: \"2000\"}", platform.EKS, platform.AKS)
+	if p["DiskMBpsReadWrite"] != "2000" || !strings.Contains(whys(r), "throughput 2000 MiB/s (2098 MB/s) becomes DiskMBpsReadWrite 2000, capped at the class's 2000 MB/s maximum") || strings.Contains(whys(r), "rounded up") {
+		t.Errorf("%+v\n%s", p, whys(r))
 	}
 }
 
