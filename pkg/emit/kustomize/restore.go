@@ -834,8 +834,9 @@ func (d *restoreData) after(p *playbook) {
 			if lb.Kind == "Ingress" {
 				res = "ingress"
 			}
-			p.printf("| %s %s/%s | `%s` | `kubectl --context \"$DST\" -n %s get %s %s -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{.status.loadBalancer.ingress[0].ip}'` |\n",
-				cell(lb.Kind), cell(lb.Namespace), cell(lb.Name), cell(addr), cell(text.ShellQuote(lb.Namespace)), res, cell(text.ShellQuote(lb.Name)))
+			// the name comes from the snapshot, so its a code span, codeCell is defined in restore_secrets.go
+			p.printf("| %s %s | `%s` | `kubectl --context \"$DST\" -n %s get %s %s -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{.status.loadBalancer.ingress[0].ip}'` |\n",
+				cell(lb.Kind), codeCell(lb.Namespace+"/"+lb.Name), cell(addr), cell(text.ShellQuote(lb.Namespace)), res, cell(text.ShellQuote(lb.Name)))
 		}
 		p.printf("\n")
 	}
@@ -860,7 +861,7 @@ func (d *restoreData) after(p *playbook) {
 		// writing a row per job, jobSummary is defined below and of in manifest.go
 		for _, r := range ranOnce {
 			result, image, command := jobSummary(r, d.manifests.of(r))
-			p.printf("| %s/%s | %s | `%s` | `%s` |\n", cell(r.Namespace), cell(r.Name), cell(result), image, command)
+			p.printf("| %s | %s | `%s` | `%s` |\n", codeCell(r.Namespace+"/"+r.Name), cell(result), image, command)
 		}
 		p.printf("\n")
 	}

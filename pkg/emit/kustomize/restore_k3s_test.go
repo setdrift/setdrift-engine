@@ -255,7 +255,7 @@ func TestRanOnceLeavesOutPlatformJobs(t *testing.T) {
 	}
 	md := readFile(t, ClusterDir(dir, "shop"), "RESTORE.md")
 	// checking if k3s's Job is listed or yours isnt
-	if strings.Contains(md, "helm-install-traefik-crd") || !strings.Contains(md, "| shop/migrate | Complete |") {
+	if strings.Contains(md, "helm-install-traefik-crd") || !strings.Contains(md, "| `shop/migrate` | Complete |") {
 		t.Errorf("ran-once table wants shop/migrate only:\n%s", md)
 	}
 }
@@ -269,7 +269,7 @@ func TestLoadBalancersLeaveOutPlatform(t *testing.T) {
 	}
 	md := readFile(t, ClusterDir(dir, "shop"), "RESTORE.md")
 	// checking if k3s's Service is listed or yours isnt
-	if strings.Contains(md, "Service kube-system/traefik") || !strings.Contains(md, "| Service shop/web | `172.19.0.4` |") {
+	if strings.Contains(md, "Service kube-system/traefik") || !strings.Contains(md, "| Service `shop/web` | `172.19.0.4` |") {
 		t.Errorf("load balancer table wants shop/web only:\n%s", md)
 	}
 }

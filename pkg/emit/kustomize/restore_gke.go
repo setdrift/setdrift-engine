@@ -83,7 +83,8 @@ func (d *restoreData) gkeSettings() {
 		if len(p.GetLocations()) > 0 {
 			extra += ", zones " + strings.Join(p.GetLocations(), ", ")
 		}
-		row("Node pool "+p.GetName(), fmt.Sprintf("%s, %s %s per zone%s", p.GetMachineType(), size, text.Choose(size == "1", "node", "nodes"), extra))
+		// the pool's name comes from the snapshot, so its a code span, codeCell is defined in restore_secrets.go
+		row("Node pool "+codeCell(p.GetName()), fmt.Sprintf("%s, %s %s per zone%s", p.GetMachineType(), size, text.Choose(size == "1", "node", "nodes"), extra))
 	}
 	q.printf("\n")
 	// checking if its Autopilot, if so GKE runs workload identity and the add-ons itself
@@ -179,7 +180,8 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 	q.code(`DST_PROJECT_NUMBER=$(gcloud projects describe "$DST_PROJECT" --format 'value(projectNumber)')`)
 	// going through the Google service accounts, a binding for each ServiceAccount that may act as it
 	for _, ga := range g.GetGoogleServiceAccounts() {
-		q.printf("**%s**, named by %s.\n\n", cell(ga.GetEmail()), strings.Join(ga.GetServiceAccounts(), ", "))
+		// the names come from the snapshot, so each is a code span, codeList is defined in restore_secrets.go
+		q.printf("**%s**, named by %s.\n\n", inlineCode(ga.GetEmail()), codeList(ga.GetServiceAccounts()))
 		var cmds []string
 		// building a binding for each ServiceAccount that may act as it
 		for _, sa := range ga.GetWorkloadIdentityUsers() {
