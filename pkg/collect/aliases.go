@@ -207,14 +207,14 @@ func mayHide(data []byte) bool {
 // hexEscapes tells if data holds a \x, \u or \U escape writing a &, a *, or a byte a string parsed again could make an escape of, a backslash, x, u, U or a hex digit
 // a string a parse decodes can hold a string parsed again, a patch's json in a plugin config, so an escape written by escapes, like \\\x7826, is caught by its parts
 // each backslash is checked, an escaped one too, so \\x26, which decodes to \x26, counts as a &
-// a backslash before a line break counts as other too, since in a double-quoted string thats an escaped line break, which drops the break and the indent after it, so \\\ then a break and x26 decodes to \x26, and so does a line break escape after two backslashes, \\\n, which decodes to a backslash and a break for a string parsed again
+// a backslash before a line break counts as other too, since in a double-quoted string thats an escaped line break, which drops the break and the indent after it, so \\\ then a break and x26 decodes to \x26, and spaces or tabs before a break count too, since a fold strips them and a blank line after leaves a backslash before a break, and so does a line break escape after two backslashes, \\\n, which decodes to a backslash and a break for a string parsed again
 func hexEscapes(data []byte) (amp, star, other bool) {
 	for i := 0; i < len(data); i++ {
 		if data[i] != '\\' || i+1 >= len(data) {
 			continue
 		}
-		// invoking lineBreak for a raw line break after the backslash, its defined below
-		if lineBreak(data[i+1:]) {
+		// invoking lineBreak for a raw line break after the backslash and any spaces or tabs, which a fold strips before a break, its defined below
+		if lineBreak(bytes.TrimLeft(data[i+1:], " \t")) {
 			other = true
 			continue
 		}
