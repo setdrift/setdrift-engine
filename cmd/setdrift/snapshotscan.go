@@ -42,9 +42,10 @@ type scanHit struct {
 }
 
 // newSnapshotScanCmd builds snapshot scan, it walks the files and directories given and lists the hits by rule
-// it ends with exit status 1 when it finds any, so a script can stop on it
+// it ends with exit status 1 when it finds any, so a script can stop on it, and with --strict when it skipped a file too
 func newSnapshotScanCmd() *cobra.Command {
-	return &cobra.Command{
+	var strict bool
+	cmd := &cobra.Command{
 		Use:   "scan <path>...",
 		Short: "List values in an export or snapshot that look like credentials, by path and rule, never the value",
 		Args:  cobra.MinimumNArgs(1),
@@ -74,6 +75,10 @@ func newSnapshotScanCmd() *cobra.Command {
 			// checking if nothing was found
 			if len(hits) == 0 {
 				fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, no value looks like a credential%s\n", text.Plural(files, "file", "files"), notRead)
+				// checking if --strict is set and a file was skipped, if so its exit status 1, as what was skipped wasnt called clean
+				if strict && len(sc.skipped) > 0 {
+					return &exitError{code: 1}
+				}
 				return nil
 			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "%s scanned, %s. %s in the files in clear: rotate it, then export again%s\n",
@@ -81,6 +86,8 @@ func newSnapshotScanCmd() *cobra.Command {
 			return &exitError{code: 1}
 		},
 	}
+	cmd.Flags().BoolVar(&strict, "strict", false, "End with exit status 1 when a file under a directory was skipped, not only when a value looks like a credential")
+	return cmd
 }
 
 // scanRun is what a scan found, the hits, the paths that couldnt be scanned, the files under a directory of a kind it doesnt read, each with why, and the count of files scanned

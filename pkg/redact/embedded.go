@@ -186,18 +186,18 @@ type Hit struct {
 
 // Scan takes an object as decoded JSON, a manifest from an export or a snapshot, and gives back the values in it the redactor would replace today
 // a value already replaced isnt found again, so an export this version wrote gives none, and one an older version wrote gives what that version missed
-// Secrets give none, their values were always replaced, and obj itself isnt changed
+// a Secret gives a hit for each value thats not the placeholder and for its last-applied annotation, and obj itself isnt changed
 func Scan(obj map[string]any) []Hit {
 	m, _ := deepCopy(obj).(map[string]any)
 	u := &unstructured.Unstructured{Object: m}
-	// checking if its a Secret, its values were replaced whatever the version
+	// one Labeler for the object, so two secret-looking keys dont look the same, its defined in label.go
+	var labels Labeler
+	// checking if its a Secret, if so each value thats not the placeholder is a hit, as an older tool or a person can have written it, invoking secretHits, its defined in secretscan.go
 	if u.GroupVersionKind().Group == "" && u.GetKind() == "Secret" {
-		return nil
+		return secretHits(obj, &labels)
 	}
 	o := resource.New(u)
 	var hits []Hit
-	// one Labeler for the object, so two secret-looking keys dont look the same, its defined in label.go
-	var labels Labeler
 	// invoking embeddedSecrets on the copy, its defined above
 	for _, f := range embeddedSecrets(o) {
 		// invoking PathIn so a key that looks like a secret, or holds one between its dots, isnt shown, its defined in label.go

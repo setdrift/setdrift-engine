@@ -43,16 +43,18 @@ It reads the files as they are on disk. In a Git checkout that's the current fil
 
 ## Output
 
-Each rule gets a heading, like `an AWS access key` or `secret-like name PGPASSWORD`, and under it one line for each value it found, with the file, the object and the path to the value. A key, kind, namespace or name that looks like a credential, or holds one joined to other text by a dot, slash, space or any other mark, is shown as `redacted-key`, then `redacted-key-2` and on. A value in a comment is listed by its line, like `app.yaml  line 3, a comment  read as text`. The list goes to stdout and the count to stderr. A value is listed once for each file that holds it, so an export's snapshot `.pb` and its `.json` each list the same value. The rules are the ones an export uses, listed in [Secrets](../secrets.md#what-setdrift-replaces). Secrets themselves are never listed, since every version replaced their values.
+Each rule gets a heading, like `an AWS access key` or `secret-like name PGPASSWORD`, and under it one line for each value it found, with the file, the object and the path to the value. A key, kind, namespace or name that looks like a credential, or holds one joined to other text by a dot, slash, space or any other mark, is shown as `redacted-key`, then `redacted-key-2` and on. A value in a comment is listed by its line, like `app.yaml  line 3, a comment  read as text`. The list goes to stdout and the count to stderr. A value is listed once for each file that holds it, so an export's snapshot `.pb` and its `.json` each list the same value. The rules are the ones an export uses, listed in [Secrets](../secrets.md#what-setdrift-replaces).
+
+A Secret is listed under `a Secret value that isn't redacted` for each key in its `data` or `stringData` that holds anything but SetDrift's placeholder, like a Secret another tool or a person wrote into the files. A key that's empty or null is clean. A Secret that keeps its `kubectl.kubernetes.io/last-applied-configuration` annotation is listed under `a Secret's last-applied annotation, a copy of its values`, since that annotation can hold the values in plain text and an export always removes it.
 
 | Exit status | Means |
 |---|---|
 | `0` | No value looks like a credential |
-| `1` | At least one value looks like a credential, or an error, like a path that can't be read, a link to nothing, a `.pb` that isn't a snapshot, a file named on its own that the command skips, or no file scanned at all |
+| `1` | At least one value looks like a credential, a file was skipped and you passed `--strict`, or an error, like a path that can't be read, a link to nothing, a `.pb` that isn't a snapshot, a file named on its own that the command skips, or no file scanned at all |
 
 An error prints a line starting `error:` to stderr for each path that wasn't scanned, and the scan goes on with the rest. A file that isn't counted as scanned is never called clean.
 
-A file skipped under a directory, like an export's `README.md` or a `.yaml.gz`, doesn't change the exit status. It's listed on stderr before the count, and the count says how many were skipped. Check that list before you share the files, since a skipped file can still hold a credential.
+A file skipped under a directory, like an export's `README.md` or a `.yaml.gz`, doesn't change the exit status unless you pass `--strict`. It's listed on stderr before the count, and the count says how many were skipped. Check that list before you share the files, since a skipped file can still hold a credential.
 
 A manifest that doesn't parse as YAML or JSON is still read one line at a time as text, so a credential in it is listed by its line, like `app.yaml  line 7  read as text`. So is any other text file. A line of JSON is read key by key, so a minified file is read too. Read this way, a value can be missed, such as one split over several lines. Fix the file and scan it again to be sure.
 
@@ -86,6 +88,19 @@ setdrift snapshot scan setdrift-export
 16 files scanned, no value looks like a credential. 2 paths skipped, not scanned, listed above
 ```
 
+A Git checkout in a pipeline, which fails when any file was skipped. The `.gz` file wasn't read, so the scan can't call it clean.
+
+```sh
+setdrift snapshot scan --strict ~/src/acme-gitops/clusters/prod
+```
+
+```
+1 path skipped, not scanned: /home/acme/src/acme-gitops/clusters/prod/shop/app.yaml.gz (compressed)
+1 file scanned, no value looks like a credential. 1 path skipped, not scanned, listed above
+```
+
+The exit status is `1`. Unpack the file, or move it out of the directory, and scan again.
+
 ## Flags
 
 ### `--help`, `-h`
@@ -93,6 +108,12 @@ setdrift snapshot scan setdrift-export
 *on/off · default off*
 
 Prints the command's help.
+
+### `--strict`
+
+*on/off · default off*
+
+Ends with exit status `1` when a file under a directory was skipped, as well as when a value looks like a credential. Use it in a pipeline, so a file the scan couldn't read stops the job. Without it, a skipped file is listed on stderr and doesn't change the exit status.
 
 ## See also
 
