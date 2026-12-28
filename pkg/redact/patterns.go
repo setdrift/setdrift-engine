@@ -769,9 +769,14 @@ func assignedValue(m []string) bool {
 	return plausibleAssigned(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
 }
 
+// innerQuote matches a run of letters or digits with a plain ' inside, like the o'brien of postgres://o'brien:<password>@db, or one written twice, as YAML has it inside single quotes
+// a ' with no letter or digit on either side, like a quote around a URL or a field, isnt one, so a quoted list like 'a://u:p','x@y' runs into no password
+const innerQuote = `[A-Za-z0-9](?:''?[A-Za-z0-9])+`
+
 // urlPasswordPattern finds scheme://user:password@host, its groups are the scheme's first slash, the user and the password
 // the scheme can have up to eight slashes, like https:///admin:<password>@db.acme.internal, a browser skips the extra ones
-var urlPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(` + schemeSlash + `)` + schemeSlash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):([^\s"'<>\x60]+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`)
+// the user and the password can hold a ' inside a run of letters or digits (innerQuote), like postgres://o'brien:q'Z7<password>@db
+var urlPasswordPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*:(` + schemeSlash + `)` + schemeSlash + `{1,7}((?:[^/\s:@\[\]"'<>?#\x60]|` + innerQuote + `)*):((?:[^\s"'<>\x60]|` + innerQuote + `)+?)@[^\s@/?#"'<>\x60]*(?:[/?#\s"'<>\x60]|$)`)
 
 // scpTokenUserPattern finds git's scp form, user@host:path, its group is the user
 var scpTokenUserPattern = regexp.MustCompile(`(?:^|[\s"'=,(\[<;|\x60])([A-Za-z0-9_.~+-]{20,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+:`)

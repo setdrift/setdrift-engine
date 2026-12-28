@@ -43,11 +43,16 @@ var formats = []format{
 // the collector takes the same forms, so the gatekeeper backstops a URL it finds in any of them
 const slash = `(?:\\{0,7}/|%2[fF]|\\{1,7}u002[fF]|\\{1,7}x2[fF]|&#[xX]0{0,4}2[fF];|&#0{0,4}47;)`
 
+// quoted matches a run of letters or digits with a plain ' inside, like the o'brien of postgres://o'brien:<password>@db, or one written twice, as YAML has it inside single quotes
+// a ' with no letter or digit on either side, like a quote around a URL or a field, isnt one, so a quoted list like 'a://u:p','x@y' runs into no password
+const quoted = `[A-Za-z0-9](?:''?[A-Za-z0-9])+`
+
 // urlPassword finds scheme://user:password@host, its groups are the scheme's first slash, the user and the password
 // a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
 // the scheme can have up to eight slashes, like https:///admin:<password>@db.acme.internal, a browser skips the extra ones
 // the host can be empty, as the collector has it, so a://:<password>@ and a://:<password>@/x are found, an @ right after the @ isnt a host's end
-var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]*):([^\s@"'<>\x60]+)@(?:[^@]|$)`)
+// the user and the password can hold a ' inside a run of letters or digits (quoted), like postgres://o'brien:q'Z7<password>@db
+var urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{0,20}:(` + slash + `)` + slash + `{1,7}((?:[^/\s:@\[\]"'<>?#\x60]|` + quoted + `)*):((?:[^\s@"'<>\x60]|` + quoted + `)+)@(?:[^@]|$)`)
 
 // urlUser finds scheme://user@host, with or without a password after the user, its groups are the scheme, the scheme's first slash, the user and the password
 var urlUser = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]{0,20}):(` + slash + `)` + slash + `{1,7}([^/\s:@\[\]"'<>?#\x60]+)(?::([^/\s@"'<>\x60]*))?@[^\s/@]`)
