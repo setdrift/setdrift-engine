@@ -80,6 +80,54 @@ func TestSafePath(t *testing.T) {
 	}
 }
 
+// keysWithSecrets are map keys that hold a made-up credential between dots and slashes, a JWT, a URL with a password, an AWS secret key's shape and a token
+var keysWithSecrets = []string{
+	"eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" + ".eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0" + "." + "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+	"https://admin:Hunter2Hunter2@db.example.com/x",
+	"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+	"shop.io/" + randomName,
+}
+
+// secretParts are the parts of keysWithSecrets that must never be shown
+var secretParts = []string{"eyJ", "dozj", "Hunter2", "wJalr", "bPxRfi", randomName}
+
+// check that a key holding a credential between its dots or slashes is never shown in part, by Path, by PathIn with the object and by Key
+// Path has no object to tell where a key ends, so it can hide a part beside it too, PathIn hides the key and only the key
+func TestPathWholeKey(t *testing.T) {
+	obj := map[string]any{"data": map[string]any{}}
+	for _, k := range keysWithSecrets {
+		obj["data"].(map[string]any)[k] = "x"
+		var l redact.Labeler
+		for name, got := range map[string]string{"Path": l.Path("data." + k), "PathIn": l.PathIn(obj, "data."+k), "SafePath": redact.SafePath("data." + k)} {
+			for _, part := range secretParts {
+				if strings.Contains(got, part) {
+					t.Errorf("%s(data.%s) = %q, shows part of it", name, k, got)
+				}
+			}
+		}
+		// checking if PathIn and Key hide the whole key, not only the part that looks like a secret
+		var l2 redact.Labeler
+		if got := l2.PathIn(obj, "data."+k); got != "data.redacted-key" {
+			t.Errorf("PathIn(data.%s) = %q, want data.redacted-key", k, got)
+		}
+		var l3 redact.Labeler
+		if got := l3.Key(k); got != "redacted-key" {
+			t.Errorf("Key(%q) = %q", k, got)
+		}
+	}
+	// checking if ordinary keys with dots and slashes are kept
+	plain := map[string]any{"metadata": map[string]any{"annotations": map[string]any{"app.kubernetes.io/name": "x"}}, "data": map[string]any{"app.env": "x"}}
+	var l redact.Labeler
+	for _, p := range []string{"metadata.annotations.app.kubernetes.io/name", "data.app.env"} {
+		if got := l.PathIn(plain, p); got != p {
+			t.Errorf("PathIn(%q) = %q, want it kept", p, got)
+		}
+		if got := l.Key(p); got != p {
+			t.Errorf("Key(%q) = %q, want it kept", p, got)
+		}
+	}
+}
+
 // check that an env var named like a secret is labelled by its index in the redactions and the finding, and an ordinary name by itself
 func TestSecretLookingItemName(t *testing.T) {
 	o := process(t, `{
@@ -141,7 +189,8 @@ func TestSecretLookingMapKey(t *testing.T) {
 	for _, h := range hits {
 		shown = append(shown, h.Path)
 	}
-	if strings.Join(shown, " ") != "data."+redact.Label(randomName)+" data.aws" {
+	// the key itself is a hit too, as the redactor keeps keys
+	if strings.Join(shown, " ") != "data."+redact.Label(randomName)+" data.aws data."+redact.Label(randomName) {
 		t.Errorf("Scan paths = %v", shown)
 	}
 }
@@ -151,6 +200,50 @@ func TestValuesSecretLookingKey(t *testing.T) {
 	_, got := redact.Values(map[string]any{"agent": map[string]any{randomName: awsExample}})
 	if len(got) != 1 || got[0] != "agent."+redact.Label(randomName) {
 		t.Errorf("Values paths = %v", got)
+	}
+}
+
+// check that a name holding a credential joined to other text, by a dot, space, comma, colon, @, tab, | or _, is hidden by Label, Key and Path, the heading of a rule uses Label
+func TestLabelJoinedParts(t *testing.T) {
+	for _, sep := range []string{".", " ", ",", ":", "@", "\t", "|", "_", ".old one."} {
+		for _, name := range []string{"DB_PASSWORD" + sep + randomName, "shop" + sep + randomName, "x" + sep + awsExample} {
+			if got := redact.Label(name); got != "redacted-key" {
+				t.Errorf("Label(%q) = %q", name, got)
+			}
+			var l redact.Labeler
+			if got := l.Key(name); got != "redacted-key" {
+				t.Errorf("Key(%q) = %q", name, got)
+			}
+			if got := redact.SafePath("data." + name + ".value"); strings.Contains(got, randomName) || strings.Contains(got, awsExample) {
+				t.Errorf("SafePath(%q) = %q", name, got)
+			}
+		}
+	}
+}
+
+// check that Path hides the rest of a key after a run that looks like a secret, so the end of a credential that doesnt look like one alone isnt shown
+func TestPathHidesRest(t *testing.T) {
+	tail := "/OP" + "+QR" + "=="
+	key := "AccountKey=ab+cd/ef9+Gh2/ij+KL7/mn+op/qr+st/uv+wx" + tail
+	if got := redact.SafePath("data2.a.a.a." + key); strings.Contains(got, tail) || got != "data2.a.a.a.redacted-key" {
+		t.Errorf("SafePath = %q", got)
+	}
+	if got := redact.SafePath("spec.env[" + key + "].value"); got != "spec.env[redacted-key].value" {
+		t.Errorf("SafePath = %q", got)
+	}
+}
+
+// check that a hex, UUID or short mixed part is hidden, and a name of words with digits isnt
+func TestLabelIDShapes(t *testing.T) {
+	for _, name := range []string{"password." + "9f86d081884c7d65" + "9a2feaa0c55ad015", "token-" + "3f2c9a1e-7b4d-4e8a-" + "9c61-2d5f8e7a1b30", "password." + "zz63FfkC" + "zJr4i0B3"} {
+		if got := redact.Label(name); got != "redacted-key" {
+			t.Errorf("Label(%q) = %q", name, got)
+		}
+	}
+	for _, name := range []string{"clusterFingerprint", "AmazonEKSWorkerNodePolicy", "shop-api-6d4cf56db6", "kubernetes.io/service-account-token"} {
+		if got := redact.Label(name); got != name {
+			t.Errorf("Label(%q) = %q, want it kept", name, got)
+		}
 	}
 }
 

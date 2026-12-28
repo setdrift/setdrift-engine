@@ -126,9 +126,9 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 			continue
 		case "metadata":
 			// names and labels are not secret, annotations rarely are, so only unmistakable values count there
-			ann := o.GetAnnotations()
+			// invoking annotations to read each that's a string, even when another isnt, its defined below
+			ann, raw := annotations(v)
 			keys := slices.Sorted(maps.Keys(ann))
-			changed := false
 			// going through the annotations in sorted order
 			for _, k := range keys {
 				// checking if its Argo CD's tracking id in its usual form, if so its a name, not a secret
@@ -138,14 +138,9 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 				// invoking matchValue and checking if this annotation is unmistakably a credential, if so its value is dropped, its defined in patterns.go
 				if why := matchValue(ann[k]); why != "" {
 					// invoking scrub to replace only the secret lines of a longer annotation, its defined in scrub.go
-					ann[k] = scrub(ann[k])
-					changed = true
+					raw[k] = scrub(ann[k])
 					redact("metadata.annotations."+k, why)
 				}
-			}
-			// checking if any annotation was replaced, if so they are set back since GetAnnotations gives a copy
-			if changed {
-				o.SetAnnotations(ann)
 			}
 			continue
 		}
@@ -166,6 +161,21 @@ func embeddedSecrets(o *resource.Object) []embeddedFinding {
 	return found
 }
 
+// annotations takes an object's metadata and gives back its annotations that are strings, and the map they are in, so one replaced is set there
+// a value that isnt a string, like true unquoted in a file, is left out, the others are still read
+func annotations(meta any) (map[string]string, map[string]any) {
+	m, _ := meta.(map[string]any)
+	raw, _ := m["annotations"].(map[string]any)
+	out := map[string]string{}
+	// going through the annotations, keeping the strings
+	for k, v := range raw {
+		if s, ok := v.(string); ok {
+			out[k] = s
+		}
+	}
+	return out, raw
+}
+
 // Hit is a value Scan found that the redactor would replace, where it is and why, never the value
 type Hit struct {
 	// Path is the field, like data.app.env or spec.template.spec.containers[api].env[DB_PASS].value
@@ -176,23 +186,72 @@ type Hit struct {
 
 // Scan takes an object as decoded JSON, a manifest from an export or a snapshot, and gives back the values in it the redactor would replace today
 // a value already replaced isnt found again, so an export this version wrote gives none, and one an older version wrote gives what that version missed
-// Secrets give none, their values were always replaced, and obj itself isnt changed
+// a Secret gives a hit for each value thats not the placeholder and for its last-applied annotation, and obj itself isnt changed
 func Scan(obj map[string]any) []Hit {
 	m, _ := deepCopy(obj).(map[string]any)
 	u := &unstructured.Unstructured{Object: m}
-	// checking if its a Secret, its values were replaced whatever the version
+	// one Labeler for the object, so two secret-looking keys dont look the same, its defined in label.go
+	var labels Labeler
+	// checking if its a Secret, if so each value thats not the placeholder is a hit, as an older tool or a person can have written it, invoking secretHits, its defined in secretscan.go
 	if u.GroupVersionKind().Group == "" && u.GetKind() == "Secret" {
-		return nil
+		return secretHits(obj, &labels)
 	}
 	o := resource.New(u)
 	var hits []Hit
-	// one Labeler for the object, so two secret-looking keys dont look the same, its defined in label.go
-	var labels Labeler
 	// invoking embeddedSecrets on the copy, its defined above
 	for _, f := range embeddedSecrets(o) {
-		// invoking Path so a key that looks like a secret isnt shown
-		hits = append(hits, Hit{Path: labels.Path(f.path), Why: f.why})
+		// invoking PathIn so a key that looks like a secret, or holds one between its dots, isnt shown, its defined in label.go
+		hits = append(hits, Hit{Path: labels.PathIn(obj, f.path), Why: f.why})
 	}
+	// checking the rest of metadata, the redactor reads only its annotations, so a value anywhere else in it, labels or a field of its own, is found too
+	// a name or label shaped like an ID isnt a credential to judge, so its the same judging as values outside an object
+	if meta, ok := obj["metadata"]; ok {
+		rest := meta
+		if mm, ok := meta.(map[string]any); ok {
+			rest = maps.Clone(mm)
+			delete(rest.(map[string]any), "annotations")
+			delete(rest.(map[string]any), "managedFields")
+		}
+		walk(deepCopy(rest), "metadata", nil, func(path, why string) {
+			hits = append(hits, Hit{Path: labels.PathIn(obj, path), Why: why})
+		})
+	}
+	// invoking nestedSecretHits to find a Secret inside the object, like in a List or a Template's objects, its defined in secretscan.go
+	hits = append(hits, nestedSecretHits(obj, false, &labels)...)
+	// invoking keyHits to find a key that looks like a credential itself, its defined below
+	return append(hits, keyHits(obj, &labels)...)
+}
+
+// wordsKey matches a key of lower-case words run together in camel case, the last one maybe ending in digits, like previousSnapshotSha256
+var wordsKey = regexp.MustCompile(`^[a-z]{2,}(?:[A-Z][a-z]{2,})*(?:[A-Z][a-z]*[0-9]+)?$`)
+
+// keyHits takes a value and the Labeler its paths are shown with, and gives back a hit for each key in it that looks like a credential itself, as the redactor keeps keys
+func keyHits(root any, labels *Labeler) []Hit {
+	var hits []Hit
+	var each func(v any, path string)
+	each = func(v any, path string) {
+		switch n := v.(type) {
+		case map[string]any:
+			// going through the keys in sorted order
+			for _, k := range slices.Sorted(maps.Keys(n)) {
+				p := k
+				if path != "" {
+					p = path + "." + k
+				}
+				// invoking secretLabel to check if the key looks like a secret, its defined in label.go
+				// a key of words run together, like previousSnapshotSha256, a snapshot's own field, is a name
+				if secretLabel(k) && !wordsKey.MatchString(k) {
+					hits = append(hits, Hit{Path: labels.PathIn(root, p), Why: "a key that looks like a credential"})
+				}
+				each(n[k], p)
+			}
+		case []any:
+			for i, it := range n {
+				each(it, fmt.Sprintf("%s[%d]", path, i))
+			}
+		}
+	}
+	each(root, "")
 	return hits
 }
 
@@ -215,10 +274,14 @@ func ScanValues(v any) []Hit {
 	var hits []Hit
 	var labels Labeler
 	// invoking walk on a copy with a redact that only records the path and rule, without the leading dot
+	// invoking PathIn so each key is judged whole, its defined in label.go
 	walk(deepCopy(v), "", nil, func(path, why string) {
-		hits = append(hits, Hit{Path: labels.Path(strings.TrimPrefix(path, ".")), Why: why})
+		hits = append(hits, Hit{Path: labels.PathIn(v, strings.TrimPrefix(path, ".")), Why: why})
 	})
-	return hits
+	// invoking nestedSecretHits to find a Secret among the values, like one in a top-level array, its defined in secretscan.go
+	hits = append(hits, nestedSecretHits(v, true, &labels)...)
+	// invoking keyHits to find a key that looks like a credential itself, its defined above
+	return append(hits, keyHits(v, &labels)...)
 }
 
 // FieldValue takes the path of a live object's field, as diff writes paths like spec.template.spec.containers[web].env[DB_TOKEN].value, and its value v

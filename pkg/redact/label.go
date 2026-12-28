@@ -7,10 +7,14 @@
 package redact
 
 import (
+	"cmp"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // standIn is what a secret-looking name is shown as, the first one in an object or map
@@ -31,13 +35,71 @@ func standInFor(n int) string {
 	return standIn + "-" + strconv.Itoa(n)
 }
 
-// secretLabel tells if a name or key looks like a secret itself, by the same checks judge makes on a value, its defined in assign.go
+// secretLabel tells if a name or key looks like a secret itself, whole or in any run of its parts, by the same checks judge makes on a value
+// a credential joined to other text, like shop then a space and a token, is found by its part
 func secretLabel(s string) bool {
+	// checking if its short and assigns nothing, if so its never a credential, as secretWhole tells
+	if len(s) < minLabelJudged && !strings.ContainsAny(s, "=:@") {
+		return false
+	}
+	// checking if its a name already judged not a secret, as the same names come up in every object
+	if _, ok := plainLabels.Load(s); ok {
+		return false
+	}
+	// invoking secretWhole and secretSpans to judge the name whole and by its parts, theyre defined below
+	if secretWhole(s) || len(secretSpans(s)) > 0 {
+		return true
+	}
+	// keeping it, up to maxPlainLabels, only names that arent secrets are kept
+	if plainCount.Load() < maxPlainLabels {
+		if _, loaded := plainLabels.LoadOrStore(s, struct{}{}); !loaded {
+			plainCount.Add(1)
+		}
+	}
+	return false
+}
+
+// plainLabels holds names secretLabel judged not a secret, plainCount how many, up to maxPlainLabels
+var (
+	plainLabels sync.Map
+	plainCount  atomic.Int64
+)
+
+// maxPlainLabels is the most names plainLabels keeps
+const maxPlainLabels = 1 << 16
+
+// secretWhole tells if a name or key, judged whole, looks like a secret, by the checks judge makes on a value, its defined in assign.go
+func secretWhole(s string) bool {
 	// checking if its short and assigns nothing, if so its never a credential, which keeps a diff of a large object fast
 	if len(s) < minLabelJudged && !strings.ContainsAny(s, "=:@") {
 		return false
 	}
-	return s != Placeholder && judge(s) != ""
+	// invoking idShape to check if its a part shaped like a key or an ID, a long run of letters with digits, hex or a UUID, its defined below
+	return s != Placeholder && (idShape(s) || judge(s) != "")
+}
+
+// longPart matches a run of 16 or more letters and digits, hexPart one of hex digits, uuidShape a UUID, each can be an API key the patterns call an ID
+var (
+	longPart  = regexp.MustCompile(`^[A-Za-z0-9]{16,}$`)
+	hexPart   = regexp.MustCompile(`^[0-9A-Fa-f]{16,}$`)
+	uuidShape = regexp.MustCompile(`^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
+)
+
+// idShape tells if a name is shaped like a key or an ID, so its never shown in a name
+// thats 16 or more hex digits with a digit in them, a UUID, or 16 or more letters and digits a sixth or more of them digits, like a short random password
+// a name of words, like AmazonEKSWorkerNodePolicy or previousSnapshotSha256, isnt one
+func idShape(s string) bool {
+	digits := strings.Count(s, "0") + strings.Count(s, "1") + strings.Count(s, "2") + strings.Count(s, "3") + strings.Count(s, "4") +
+		strings.Count(s, "5") + strings.Count(s, "6") + strings.Count(s, "7") + strings.Count(s, "8") + strings.Count(s, "9")
+	switch {
+	case uuidShape.MatchString(s):
+		return true
+	case hexPart.MatchString(s):
+		return digits > 0
+	case longPart.MatchString(s):
+		return digits >= 3 && digits*6 >= len(s)
+	}
+	return false
 }
 
 // Label takes one list item name or map key and gives it back as it can be shown, the stand-in when it looks like a secret
@@ -62,6 +124,18 @@ func (l *Labeler) Label(s string) string {
 	if !secretLabel(s) {
 		return s
 	}
+	// invoking hide to number it, its defined below
+	return l.hide(s)
+}
+
+// pathPart matches one part of a name, key or path, a run of letters and digits, so a credential joined to other text by any other character, a dot, a space, a comma, an @ or an _, is judged on its own
+var pathPart = regexp.MustCompile(`[A-Za-z0-9]+`)
+
+// maxSpanParts is the most parts of a path judged together, a key with more dots or slashes than that is judged by its spans up to it
+const maxSpanParts = 32
+
+// hide gives the stand-in for a name, numbering it in the order names are first seen, whether or not it looks like a secret
+func (l *Labeler) hide(s string) string {
 	// checking if its been seen, if so it keeps its number
 	if n, ok := l.seen[s]; ok {
 		return standInFor(n)
@@ -74,13 +148,178 @@ func (l *Labeler) Label(s string) string {
 	return standInFor(l.seen[s])
 }
 
-// pathPart matches one name or key in a path, the text between dots, brackets, quotes and slashes
-var pathPart = regexp.MustCompile(`[^.\[\]"/]+`)
+// secretSpans takes a path or a key and gives back the byte ranges to hide, each a run of its parts that looks like a secret with no shorter run in it that does
+// a key can hold dots and slashes, like a URL with a password in it, so each run of parts is judged whole as well as each part alone
+// no run of parts left showing looks like a secret, as any that did would hold one of the runs given back
+func secretSpans(path string) [][2]int {
+	// checking if its short and assigns nothing, if so no run of it is a credential, as secretWhole tells
+	if len(path) < minLabelJudged && !strings.ContainsAny(path, "=:@") {
+		return nil
+	}
+	locs := pathPart.FindAllStringIndex(path, -1)
+	// secret[i][j] tells if the run from part i to part i+j looks like a secret
+	secret := make([][]bool, len(locs))
+	var out [][2]int
+	for i := range locs {
+		secret[i] = make([]bool, min(maxSpanParts, len(locs)-i))
+	}
+	// going through the runs shortest first, so a run that holds a shorter secret run is left out
+	for n := 0; n < maxSpanParts; n++ {
+		for i := 0; i+n < len(locs); i++ {
+			// checking if a shorter run in it already looks like a secret, if so its that run thats hidden
+			if n > 0 && (secret[i][n-1] || secret[i+1][n-1]) {
+				secret[i][n] = true
+				continue
+			}
+			// invoking secretWhole to judge the run whole, its defined above
+			if secretWhole(path[locs[i][0]:locs[i+n][1]]) {
+				secret[i][n] = true
+				out = append(out, [2]int{locs[i][0], locs[i+n][1]})
+			}
+		}
+	}
+	return out
+}
+
+// Key takes one whole key or name, like a map key that holds dots and slashes, and gives it back as it can be shown
+// its the stand-in when the key, or any run of its parts, looks like a secret, so no part of a credential in a key is shown
+func (l *Labeler) Key(s string) string {
+	// invoking secretLabel to judge the key whole and by its parts, its defined above
+	if secretLabel(s) {
+		return l.hide(s)
+	}
+	return s
+}
 
 // Path takes a path as the redactor writes them, like data.app.env or spec.containers[web].env[DB_PASS].value, and gives it back for showing
-// each part that looks like a secret is replaced with its stand-in, the rest is kept as it is
+// each run of parts that looks like a secret is replaced with its stand-in, the rest is kept as it is, a key with dots or slashes in it is judged whole too
+// use PathIn when the object the path is in is at hand, so each key is judged and hidden whole
 func (l *Labeler) Path(path string) string {
-	return pathPart.ReplaceAllStringFunc(path, l.Label)
+	spans := secretSpans(path)
+	// checking if theres nothing to hide
+	if len(spans) == 0 {
+		return path
+	}
+	// marking each byte to hide, runs that overlap or touch are hidden as one
+	// each run is hidden on to the next bracket, quote or the end, as the rest of a key with a secret in it, like the end of a password, may not look like one alone
+	hidden := make([]bool, len(path))
+	for _, sp := range spans {
+		end := len(path)
+		if j := strings.IndexAny(path[sp[1]:], `[]"`); j >= 0 {
+			end = sp[1] + j
+		}
+		for i := sp[0]; i < end; i++ {
+			hidden[i] = true
+		}
+	}
+	var b strings.Builder
+	for i := 0; i < len(path); {
+		// checking if this byte is shown
+		if !hidden[i] {
+			b.WriteByte(path[i])
+			i++
+			continue
+		}
+		j := i
+		for j < len(path) && hidden[j] {
+			j++
+		}
+		b.WriteString(l.hide(path[i:j]))
+		i = j
+	}
+	return b.String()
+}
+
+// PathIn takes the object or value a path is in and the path, and gives it back for showing, each key and list item name found in the object judged whole by Key
+// a key can hold dots, slashes and brackets, so the object tells where each key ends, the longest key that leads to the rest of the path first
+// a path that doesnt lead through the object is given back as Path gives it
+func (l *Labeler) PathIn(root any, path string) string {
+	// invoking resolve to follow the path through the object, its defined below
+	if parts, ok := resolve(root, path, true); ok {
+		var b strings.Builder
+		for _, p := range parts {
+			// checking if its a list item's label, if so its in brackets
+			switch {
+			case p.item:
+				b.WriteString("[" + l.Key(p.name) + "]")
+			case p.top:
+				b.WriteString(l.Key(p.name))
+			default:
+				b.WriteString("." + l.Key(p.name))
+			}
+		}
+		return b.String()
+	}
+	return l.Path(path)
+}
+
+// pathStep is one key or list item label in a path, as resolve finds it
+type pathStep struct {
+	name      string
+	item, top bool
+}
+
+// maxResolve is the most ways resolve tries to read one path, so a path that could be read many ways ends quickly
+const maxResolve = 4096
+
+// resolve takes a value, the rest of a path into it and whether its the top, and gives back the keys and list item labels the path goes through, and false when it doesnt lead through the value
+func resolve(v any, rest string, top bool) ([]pathStep, bool) {
+	tries := 0
+	var step func(v any, rest string, top bool) ([]pathStep, bool)
+	step = func(v any, rest string, top bool) ([]pathStep, bool) {
+		tries++
+		// checking if the path is done, or too many ways were tried
+		if rest == "" {
+			return nil, true
+		}
+		if tries > maxResolve {
+			return nil, false
+		}
+		switch n := v.(type) {
+		case map[string]any:
+			r := rest
+			// checking if its below the top, if so a key starts with a dot
+			if !top {
+				if !strings.HasPrefix(r, ".") {
+					return nil, false
+				}
+				r = r[1:]
+			}
+			// going through the keys the path starts with, longest first
+			keys := slices.Collect(maps.Keys(n))
+			slices.SortFunc(keys, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+			for _, k := range keys {
+				after, ok := strings.CutPrefix(r, k)
+				if !ok || (after != "" && after[0] != '.' && after[0] != '[') {
+					continue
+				}
+				if parts, ok := step(n[k], after, false); ok {
+					return append([]pathStep{{name: k, top: top}}, parts...), true
+				}
+			}
+		case []any:
+			// going through the items, each by its index and by its name when it has one, as walk labels them
+			for i, it := range n {
+				labels := []string{strconv.Itoa(i)}
+				if m, ok := it.(map[string]any); ok {
+					if name, ok := m["name"].(string); ok {
+						labels = append(labels, name)
+					}
+				}
+				for _, lb := range labels {
+					after, ok := strings.CutPrefix(rest, "["+lb+"]")
+					if !ok {
+						continue
+					}
+					if parts, ok := step(it, after, false); ok {
+						return append([]pathStep{{name: lb, item: true}}, parts...), true
+					}
+				}
+			}
+		}
+		return nil, false
+	}
+	return step(v, rest, top)
 }
 
 // SafePath takes one path and gives it back for showing, as a new Labeler's Path does
