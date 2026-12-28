@@ -8,7 +8,7 @@ it. Set these first:
 
 ```sh
 SRC='<source-context>'   # kubeconfig context of golden
-DST=<target-context>   # kubeconfig context of the new cluster
+DST='<target-context>'   # kubeconfig context of the new cluster
 ```
 
 

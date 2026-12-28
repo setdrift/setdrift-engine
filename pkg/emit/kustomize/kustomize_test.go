@@ -241,7 +241,7 @@ func TestExternalSecretStores(t *testing.T) {
 	}
 	restore := mustRead(t, filepath.Join(root, "platform", "aws", "RESTORE.md"))
 	// checking if the aws playbook lacks the ssm command or has a Secrets Manager one
-	if !strings.Contains(string(restore), "aws ssm put-parameter --region \"$REGION\" --type SecureString --name /prod/billing/db-1") ||
+	if !strings.Contains(string(restore), "aws ssm put-parameter --region \"$REGION\" --type SecureString --name=/prod/billing/db-1") ||
 		strings.Contains(string(restore), "aws secretsmanager create-secret") {
 		t.Errorf("RESTORE.md remote secret commands:\n%s", restore)
 	}

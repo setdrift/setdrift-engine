@@ -43,17 +43,17 @@ func TestEBSRegionCopy(t *testing.T) {
 	aws := readFile(t, ClusterDir(dir, "prod"), "platform/aws/RESTORE.md")
 	// checking the AWS playbook has each line
 	for _, want := range []string{
-		"DST_REGION=<target-region>\nDST_KMS_KEY=<target-region-kms-key>",
+		"DST_REGION='<target-region>'\nDST_KMS_KEY='<target-region-kms-key>'",
 		`aws ec2 wait snapshot-completed --region "$REGION" --snapshot-ids "$(cat restore/volumes/shop/data-db-0.snapshot)"`,
-		`SNAP=$(aws ec2 copy-snapshot --source-region "$REGION" --source-snapshot-id "$(cat restore/volumes/shop/data-db-0.snapshot)" --region "$DST_REGION" --description 'setdrift restore shop/data-db-0' --encrypted --kms-key-id "$DST_KMS_KEY" --query SnapshotId --output text)`,
+		`SNAP=$(aws ec2 copy-snapshot --source-region "$REGION" --source-snapshot-id "$(cat restore/volumes/shop/data-db-0.snapshot)" --region "$DST_REGION" --description='setdrift restore shop/data-db-0' --encrypted --kms-key-id "$DST_KMS_KEY" --query SnapshotId --output text)`,
 		`aws ec2 wait snapshot-completed --region "$DST_REGION" --snapshot-ids "$SNAP"`,
-		`NEW=$(aws ec2 create-volume --region "$DST_REGION" --snapshot-id "$SNAP" --availability-zone '<target-zone>' --volume-type gp3 --iops 4000 --throughput 250 --encrypted --query VolumeId --output text)`,
-		`--description 'setdrift restore shop/data-db-1' --encrypted --kms-key-id "$DST_KMS_KEY" --query`,
-		`--description 'setdrift restore shop/cache' --query SnapshotId`,
-		`NEW=$(aws ec2 create-volume --region "$DST_REGION" --snapshot-id "$SNAP" --availability-zone '<target-zone>' --volume-type gp2 --query VolumeId --output text)`,
-		`OLD=vol-0fed NEW="$NEW" perl -pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/' restore/volumes/shop/cache.yaml`,
+		`NEW=$(aws ec2 create-volume --region "$DST_REGION" --snapshot-id "$SNAP" --availability-zone='<target-zone>' --volume-type=gp3 --iops 4000 --throughput 250 --encrypted --query VolumeId --output text)`,
+		`--description='setdrift restore shop/data-db-1' --encrypted --kms-key-id "$DST_KMS_KEY" --query`,
+		`--description='setdrift restore shop/cache' --query SnapshotId`,
+		`NEW=$(aws ec2 create-volume --region "$DST_REGION" --snapshot-id "$SNAP" --availability-zone='<target-zone>' --volume-type=gp2 --query VolumeId --output text)`,
+		`OLD=vol-0fed NEW="$NEW" perl -pi -e '$n += s/^(\s*volumeHandle: )\Q$ENV{OLD}\E$/$1$ENV{NEW}/; END { die "volume handle not found in file\n" unless $n }' restore/volumes/shop/cache.yaml`,
 		// the same-region copy keeps the source's own key
-		`--volume-type gp3 --iops 4000 --throughput 250 --encrypted --kms-key-id arn:aws:kms:us-east-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab --query VolumeId`,
+		`--volume-type=gp3 --iops 4000 --throughput 250 --encrypted --kms-key-id=arn:aws:kms:us-east-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab --query VolumeId`,
 	} {
 		// checking if the line is missing from the AWS playbook
 		if !strings.Contains(aws, want) {
@@ -86,14 +86,14 @@ func TestAKSDiskCopy(t *testing.T) {
 	}
 	// checking the AKS playbook has each line
 	for _, want := range []string{
-		"Azure disks", "SNAP_RG=<snapshot-resource-group>",
-		"az snapshot create --resource-group \"$SNAP_RG\" --name setdrift-shop-data-db-0 --source " + azureHandle + " --incremental true --location eastus2 --query id --output tsv > restore/volumes/shop/data-db-0.snapshot",
-		"DST_LOCATION=<target-region>",
+		"Azure disks", "SNAP_RG='<snapshot-resource-group>'",
+		"az snapshot create --resource-group \"$SNAP_RG\" --name setdrift-shop-data-db-0 --source=" + azureHandle + " --incremental true --location=eastus2 --query id --output tsv > restore/volumes/shop/data-db-0.snapshot",
+		"DST_LOCATION='<target-region>'",
 		`SNAP=$(az snapshot create --resource-group "$SNAP_RG" --name setdrift-shop-data-db-0-copy --location "$DST_LOCATION" --source "$(cat restore/volumes/shop/data-db-0.snapshot)" --incremental true --copy-start true --query id --output tsv)`,
 		"az snapshot wait --ids \"$SNAP\" --custom 'completionPercent==`100`'",
 		`echo "$SNAP" > restore/volumes/shop/data-db-0.snapshot`,
 		`DST_DISK_RG=$(az aks show -g "$DST_RG" -n "$DST_CLUSTER" --query nodeResourceGroup -o tsv)`,
-		`NEW=$(az disk create --resource-group "$DST_DISK_RG" --name setdrift-shop-data-db-0 --source "$SNAP" --zone 1 --sku Premium_ZRS --query id --output tsv)`,
+		`NEW=$(az disk create --resource-group "$DST_DISK_RG" --name setdrift-shop-data-db-0 --source "$SNAP" --zone 1 --sku=Premium_ZRS --query id --output tsv)`,
 		`OLD=` + azureHandle + ` NEW="$NEW" perl -pi -e`,
 	} {
 		// checking if the line is missing from the AKS playbook
@@ -159,7 +159,7 @@ func TestDiskCopyWithoutPlaybook(t *testing.T) {
 	md := readFile(t, ClusterDir(dir, "prod"), "RESTORE.md")
 	// checking RESTORE.md has each line
 	for _, want := range []string{
-		"DST_PROJECT=<target-project-id>", "DST_DISK_RG=<target-node-resource-group>",
+		"DST_PROJECT='<target-project-id>'", "DST_DISK_RG='<target-node-resource-group>'",
 		`gcloud compute disks create setdrift-shop-data-db-0 --project="$DST_PROJECT" --zone=us-central1-a --source-snapshot=projects/example-project/global/snapshots/setdrift-shop-data-db-0` + "\n",
 		`NEW=$(az disk create --resource-group "$DST_DISK_RG" --name setdrift-shop-logs --source "$SNAP" --query id --output tsv)`,
 	} {
@@ -178,22 +178,68 @@ func TestDiskCopyWithoutPlaybook(t *testing.T) {
 func TestDiskName(t *testing.T) {
 	for _, c := range []struct{ ns, claim, want string }{
 		{"shop", "data-db-0", "setdrift-shop-data-db-0"},
-		{"Shop", "data.db_0", "setdrift-shop-data-db-0"},
+		{"Shop", "data.db_0", "setdrift-shop-data-db-0-" + shortHash("Shop/data.db_0")},
 		{"shop", strings.Repeat("a", 80), "setdrift-shop-" + strings.Repeat("a", 40) + "-" + shortHash("shop/"+strings.Repeat("a", 80))},
 		{"shop", strings.Repeat("a", 39) + "-" + strings.Repeat("b", 20), "setdrift-shop-" + strings.Repeat("a", 39) + "-" + shortHash("shop/"+strings.Repeat("a", 39)+"-"+strings.Repeat("b", 20))},
 		{"shop", strings.Repeat("a", 40) + "-xyz-" + strings.Repeat("b", 9), "setdrift-shop-" + strings.Repeat("a", 40) + "-" + shortHash("shop/"+strings.Repeat("a", 40)+"-xyz-"+strings.Repeat("b", 9))},
 	} {
 		// checking if the name differs from the expected one
-		if got := diskName(&snapshotv1alpha1.Volume{Namespace: c.ns, Claim: c.claim}); got != c.want {
+		if got, _ := diskName(&snapshotv1alpha1.Volume{Namespace: c.ns, Claim: c.claim}); got != c.want {
 			t.Errorf("diskName(%s/%s) = %q, want %q", c.ns, c.claim, got, c.want)
 		}
 	}
 	// two claims of one StatefulSet that differ only past the cut get two names
 	long := "datadir-mongodb-replicaset-payments-"
-	a := diskName(&snapshotv1alpha1.Volume{Namespace: "production-payments", Claim: long + "0"})
-	b := diskName(&snapshotv1alpha1.Volume{Namespace: "production-payments", Claim: long + "1"})
+	a, _ := diskName(&snapshotv1alpha1.Volume{Namespace: "production-payments", Claim: long + "0"})
+	b, _ := diskName(&snapshotv1alpha1.Volume{Namespace: "production-payments", Claim: long + "1"})
 	if a == b || len(a) > 63 || len(b) > 63 {
 		t.Errorf("diskName gave %q and %q, want two names of at most 63", a, b)
+	}
+}
+
+// check that claims sanitizing would give one disk name, data.db and data-db, or a namespace and claim split at another hyphen, get two, so no copy's NEW points one claim's volume at another claim's disk
+func TestDiskNamesUnique(t *testing.T) {
+	gce := func(ns, claim, disk string) *snapshotv1alpha1.Volume {
+		return &snapshotv1alpha1.Volume{Namespace: ns, Claim: claim, StorageClass: "standard", Driver: "pd.csi.storage.gke.io",
+			VolumeHandle: "projects/example-project/zones/us-central1-a/disks/" + disk, Zone: "us-central1-a"}
+	}
+	s := gkeSnapshot(nil)
+	s.Inventory.Volumes = []*snapshotv1alpha1.Volume{
+		gce("shop", "data.db", "pvc-1"), gce("shop", "data-db", "pvc-2"),
+		gce("shop-data", "db", "pvc-3"),
+		// a claim named like another's hashed name
+		gce("shop", "data-db-"+shortHash("shop/data.db"), "pvc-4"),
+	}
+	gke := emitPlaybooks(t, s, "platform/gcp/gke/RESTORE.md")
+	var handles []string
+	// collecting each NEW= line, one per volume
+	for _, l := range strings.Split(gke, "\n") {
+		if strings.HasPrefix(l, "NEW=") {
+			handles = append(handles, l)
+		}
+	}
+	if len(handles) != 4 {
+		t.Fatalf("GKE RESTORE.md has %d NEW= lines, want 4:\n%s", len(handles), gke)
+	}
+	seen := map[string]bool{}
+	// checking no two volumes get one disk
+	for _, h := range handles {
+		if seen[h] {
+			t.Errorf("two volumes get the disk %s:\n%s", h, gke)
+		}
+		seen[h] = true
+	}
+	// checking the Azure names, a copied snapshot's -copy name is taken too
+	vols := []*snapshotv1alpha1.Volume{{Namespace: "shop", Claim: "db"}, {Namespace: "shop", Claim: "db-copy"}, {Namespace: "shop", Claim: "data.db"}, {Namespace: "shop", Claim: "data-db"}}
+	names := diskNames(vols, "-copy")
+	taken := map[string]bool{}
+	for _, v := range vols {
+		for _, n := range []string{names[v], names[v] + "-copy"} {
+			if taken[n] {
+				t.Errorf("Azure name %s is taken twice: %v", n, names)
+			}
+			taken[n] = true
+		}
 	}
 }
 

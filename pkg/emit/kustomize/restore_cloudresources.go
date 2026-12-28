@@ -61,7 +61,7 @@ func (d *restoreData) cloudResources(p *playbook) {
 	for _, h := range d.held {
 		r := h.file.resource
 		// the name comes from the snapshot, so its a code span cell leaves no backtick in, and comment no control character, comment is defined in manifest.go
-		p.printf("| %s `%s` | %s | `%s` |\n", cell(r.Kind), cell(comment(qualifiedRef(r))), cell(h.op.Name), cell(h.file.path))
+		p.printf("| %s `%s` | %s | `%s` |\n", textCell(r.Kind), cell(comment(qualifiedRef(r))), cell(h.op.Name), cell(h.file.path))
 	}
 	p.printf("\n**To leave a resource with the source cluster**, leave it as it is: the source's operator keeps managing it. " +
 		"**For a cluster on another cloud**, `setdrift translate` asks what to do with each one.")
@@ -72,8 +72,9 @@ func (d *restoreData) cloudResources(p *playbook) {
 		r := h.file.resource
 		if group, _, _ := strings.Cut(r.ApiVersion, "/"); h.op.Stays(group, r.Kind) {
 			n++
-			if !slices.Contains(stays, r.Kind) {
-				stays = append(stays, r.Kind)
+			// the kind comes from the snapshot, textCell is defined in manifest.go
+			if k := textCell(r.Kind); !slices.Contains(stays, k) {
+				stays = append(stays, k)
 			}
 		}
 	}
@@ -92,15 +93,15 @@ func (d *restoreData) cloudResources(p *playbook) {
 		ns := ""
 		// checking if its namespaced, if so the commands name the namespace
 		if r.Namespace != "" {
-			ns = " -n " + text.ShellQuote(r.Namespace)
+			ns = " -n " + argWord(r.Namespace)
 		}
 		// checking if its a kind thats never moved, like ACK's AdoptedResource, if so the step says not to apply it and why
 		if group, _, _ := strings.Cut(r.ApiVersion, "/"); h.op.Stays(group, r.Kind) {
 			// the name comes from the snapshot, so its a code span, inlineCode is defined in restore_controllers.go
-			p.printf("Don't apply %s %s (%s) here. %s.%s\n\n", r.Kind, inlineCode(qualifiedRef(r)), h.op.Name, h.op.StayNote, madeObject(r))
+			p.printf("Don't apply %s %s (%s) here. %s.%s\n\n", textCell(r.Kind), inlineCode(qualifiedRef(r)), h.op.Name, h.op.StayNote, madeObject(r))
 			continue
 		}
-		p.printf("%s %s, with %s:\n\n", r.Kind, inlineCode(qualifiedRef(r)), h.op.Name)
+		p.printf("%s %s, with %s:\n\n", textCell(r.Kind), inlineCode(qualifiedRef(r)), h.op.Name)
 		p.printf("1. On the source cluster, set %s, so deleting its object leaves the resource in place.\n", h.op.Retain)
 		p.printf("2. Delete its object from the source cluster. The resource stays, and no cluster manages it until you apply it here.\n")
 		// checking if the operator needs a setting to adopt the resource, if so the step names it
@@ -114,11 +115,12 @@ func (d *restoreData) cloudResources(p *playbook) {
 		// checking if adopting takes an annotation, if so its added as the object is applied
 		if h.op.Adopt != nil && h.op.Adopt.Annotation != "" {
 			lines = append(lines, fmt.Sprintf(`kubectl annotate --local -f %s %s -o yaml | kubectl --context "$DST" apply --server-side -f -`,
-				text.ShellQuote(h.file.path), text.ShellQuote(h.op.Adopt.Annotation+"="+h.op.Adopt.Value)))
+				shellWord(h.file.path), shellWord(h.op.Adopt.Annotation+"="+h.op.Adopt.Value)))
 		} else {
-			lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" apply --server-side -f %s`, text.ShellQuote(h.file.path)))
+			lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" apply --server-side -f %s`, shellWord(h.file.path)))
 		}
-		p.code(lines...)
+		// the lines are one command for block, so a refused value never leaves the delete without the retain before it
+		p.code(strings.Join(lines, "\n"))
 	}
 }
 
@@ -164,7 +166,7 @@ var plainKind = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
 func retainCommand(s capability.Setting, ns, res string) string {
 	// checking if the setting is an annotation, if not its a field in the spec
 	if s.Annotation != "" {
-		return fmt.Sprintf(`kubectl --context "$SRC"%s annotate %s %s --overwrite`, ns, res, text.ShellQuote(s.Annotation+"="+s.Value))
+		return fmt.Sprintf(`kubectl --context "$SRC"%s annotate %s %s --overwrite`, ns, res, shellWord(s.Annotation+"="+s.Value))
 	}
 	// a spec field, as a merge patch built from its dotted path
 	parts := strings.Split(s.Field, ".")
@@ -173,7 +175,7 @@ func retainCommand(s capability.Setting, ns, res string) string {
 	for i := len(parts) - 1; i >= 0; i-- {
 		patch = fmt.Sprintf("{%q:%s}", parts[i], patch)
 	}
-	return fmt.Sprintf(`kubectl --context "$SRC"%s patch %s --type merge -p %s`, ns, res, text.ShellQuote(patch))
+	return fmt.Sprintf(`kubectl --context "$SRC"%s patch %s --type merge -p %s`, ns, res, shellWord(patch))
 }
 
 // kubectlRef names an object for kubectl by its kind and group, like bucket.s3.services.k8s.aws/acme-orders
@@ -188,7 +190,8 @@ func kubectlRef(r *snapshotv1alpha1.Resource) string {
 	if group != "" {
 		kind += "." + group
 	}
-	return text.ShellQuote(kind + "/" + r.Name)
+	// invoking argWord, a kind kubectl could read as an option leaves the commands out, its defined in restore_args.go
+	return argWord(kind + "/" + r.Name)
 }
 
 // qualifiedRef is namespace/name, or the name alone for a cluster-scoped object

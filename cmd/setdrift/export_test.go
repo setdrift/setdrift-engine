@@ -428,7 +428,7 @@ func TestHelmRepos(t *testing.T) {
 		t.Fatal(err)
 	}
 	// checking that RESTORE.md has the repository in the install command and no placeholder left
-	if !strings.Contains(string(restore), "install web-config <chart> --repo https://charts.example.com ") {
+	if !strings.Contains(string(restore), "install web-config '<chart>' --repo https://charts.example.com ") {
 		t.Errorf("RESTORE.md has no install command with the repository:\n%s", restore)
 	}
 	if strings.Contains(string(restore), "<repo>/") {

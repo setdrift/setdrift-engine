@@ -50,19 +50,19 @@ func TestGKEPlaybook(t *testing.T) {
 	}
 	// checking the GKE playbook has each line
 	for _, want := range []string{
-		"DST_PROJECT=<target-project-id>", "| Network | `acme-vpc` |", "| Dataplane | `Dataplane V2` |", "| Release channel | `REGULAR` |",
+		"DST_PROJECT='<target-project-id>'", "| Network | `acme-vpc` |", "| Dataplane | `Dataplane V2` |", "| Release channel | `REGULAR` |",
 		"| Node pool `web` | `e2-standard-4, 1 to 5 nodes per zone, spot, zones us-central1-a, us-central1-b` |",
 		`--workload-pool "$DST_PROJECT.svc.id.goog"`,
-		"--update-addons GcsFuseCsiDriver=ENABLED", "by GKE's name: somethingNew",
+		"--update-addons GcsFuseCsiDriver=ENABLED", "by GKE's name: `somethingNew`",
 		"IAM policy of x: PERMISSION_DENIED",
 		"**A new cluster in the same project\nneeds no change here**",
 		`gcloud iam service-accounts add-iam-policy-binding orders@example-project.iam.gserviceaccount.com --role roles/iam.workloadIdentityUser`,
 		`--member "serviceAccount:$DST_PROJECT.svc.id.goog[shop/orders]"`,
-		"- roles/storage.objectViewer",
-		`gcloud projects add-iam-policy-binding example-project --role roles/pubsub.publisher`,
+		"- `roles/storage.objectViewer`",
+		`gcloud projects add-iam-policy-binding example-project --role=roles/pubsub.publisher`,
 		`--member "principal://iam.googleapis.com/projects/$DST_PROJECT_NUMBER/locations/global/workloadIdentityPools/$DST_PROJECT.svc.id.goog/subject/ns/shop/sa/cart"`,
 		`--member "principalSet://iam.googleapis.com/projects/$DST_PROJECT_NUMBER/locations/global/workloadIdentityPools/$DST_PROJECT.svc.id.goog/namespace/shop"`,
-		"- roles/secretmanager.secretAccessor (when db only) for shop/cart",
+		"- `roles/secretmanager.secretAccessor (when db only)` for `shop/cart`",
 	} {
 		// checking if the line is missing from the GKE playbook
 		if !strings.Contains(gke, want) {
@@ -79,8 +79,8 @@ func TestGKEPlaybookWithoutCloud(t *testing.T) {
 	}
 	gke := readFile(t, ClusterDir(dir, "prod"), "platform/gcp/gke/RESTORE.md")
 	// checking the GKE playbook has each line
-	for _, want := range []string{"Export with `--cloud`", "gcloud container clusters describe prod --location <source-location>",
-		"These service accounts act as a Google service account: shop/orders"} {
+	for _, want := range []string{"Export with `--cloud`", "gcloud container clusters describe prod --location '<source-location>'",
+		"These service accounts act as a Google service account: `shop/orders`"} {
 		// checking if the line is missing from the GKE playbook
 		if !strings.Contains(gke, want) {
 			t.Errorf("GKE RESTORE.md lacks %q:\n%s", want, gke)

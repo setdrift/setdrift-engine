@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -81,25 +82,69 @@ func annotation(m map[string]any, key string) string {
 	return str(m, "metadata", "annotations", key)
 }
 
-// comment makes s safe after "#" on a command line, control characters become spaces
-// a newline would end the comment and start a command
+// comment makes s safe after "#" on a command line, control and format characters become spaces
+// a newline would end the comment and start a command, and a bidi or zero-width character would reorder or hide the rest of the line
 func comment(s string) string {
-	// mapping every rune of s, control characters to a space
+	// mapping every rune of s, hidden ones to a space
 	return strings.Map(func(r rune) rune {
-		// checking if r is a control character, if so it becomes a space
-		if unicode.IsControl(r) {
+		// invoking hidden to check if r is a control or format character or a line separator, if so it becomes a space, its defined in restore.go
+		if hidden(r) {
 			return ' '
 		}
 		return r
 	}, s)
 }
 
-// cell makes s safe inside a markdown table cell, with or without backticks
+// cell makes s safe inside a code span in a markdown table cell
 // no "|" ends the cell, no backtick ends the code span, no line break ends the row, no control character like ESC gets through
+// a backslash before a | would escape the backslash that escapes the |, so x\| written as x\\| would end the cell, the backslashes before a | are doubled first
+// GFM and remark split the row before they read the code span, a \\ or \| there keeps the cell going, then in the span only \| becomes |
+// a \| in s shows one backslash too many on GitHub, which keeps \\| in the span, accepted so remark cant split the cell
 func cell(s string) string {
 	// invoking oneLine for the line breaks and control characters, its defined below
-	return strings.NewReplacer("|", `\|`, "`", "'").Replace(oneLine(s))
+	return cellText(pipeEscapes.ReplaceAllString(oneLine(s), `${1}${1}|`))
 }
+
+// pipeEscapes matches a run of backslashes right before a |
+var pipeEscapes = regexp.MustCompile(`(\\+)\|`)
+
+// cellText makes s safe in a table cell outside a code span, with its backslashes escaped already, as mdEscaper does
+// shellWord's private marks become spaces, so a value can't fake an escape note
+func cellText(s string) string {
+	return strings.NewReplacer("|", `\|`, "`", "'", "\uE001", " ", "\uE000", " ", "\uE002", " ", "\uE003", " ").Replace(oneLine(s))
+}
+
+// textCell makes s safe in a table cell or a line of prose outside a code span, cell's escapes and also markdown's link and HTML syntax, so a value from the snapshot never renders as a link, an image or HTML
+// a word GFM would make a link of by itself, a web or email address, goes in a code span, where no renderer links it, escaping alone doesnt stop renderers that find them in the text after escapes
+// hidden characters become spaces, comment is defined above
+func textCell(s string) string {
+	return textWord.ReplaceAllStringFunc(comment(s), func(w string) string {
+		// checking if GFM could read the word as an address, if so its a code span, cell takes its backticks out so none ends the span
+		if autolinked(w) {
+			return "`" + cell(w) + "`"
+		}
+		// invoking cellText, mdEscaper escaped the backslashes already, so none before a | escapes it, its defined above
+		return cellText(mdEscaper.Replace(w))
+	})
+}
+
+// textPath is textCell for parts joined by /, like a namespace and a name, checked as one text, so two parts can't make an address between them, like https: and /evil.example/phish
+func textPath(parts ...string) string {
+	return textCell(strings.Join(parts, "/"))
+}
+
+// textWord matches a word of prose, a run of anything but ASCII spaces, which is where a GFM autolink ends
+var textWord = regexp.MustCompile(`[^ \t\r\n\f\v]+`)
+
+// autolinked reports if GFM, on GitHub or in remark, could make a link of w by itself, a web address (www. or a scheme with ://), an email address, or mailto: and xmpp:
+func autolinked(w string) bool {
+	lower := strings.ToLower(w)
+	return strings.Contains(lower, "://") || strings.Contains(lower, "www.") || strings.Contains(lower, "@") ||
+		strings.Contains(lower, "mailto:") || strings.Contains(lower, "xmpp:")
+}
+
+// mdEscaper backslash-escapes the ASCII punctuation markdown reads as a link, an image, HTML or an entity, an escaped [ starts no link or image
+var mdEscaper = strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "<", `\<`, ">", `\>`, "&", `\&`)
 
 // oneLine gives s back on one line, a line break or tab as a space and any other control character, ESC among them, as U+FFFD
 // so nothing read from the cluster ends a markdown line or reaches a terminal as an escape sequence

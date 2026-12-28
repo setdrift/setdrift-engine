@@ -35,7 +35,7 @@ func (d *restoreData) aksSettings() {
 	if az == nil {
 		q.printf("Networking, add-ons and node pools are AKS settings, not Kubernetes objects.\n" +
 			"Export with `--cloud` to have them listed here, or show them on the source:\n\n")
-		q.code(`az aks show -g <source-resource-group> -n ` + text.ShellQuote(d.s.GetCluster().GetName()))
+		q.code(`az aks show -g '<source-resource-group>' ` + flagArg("--name", d.s.GetCluster().GetName()))
 		return
 	}
 	n := az.GetNetwork()
@@ -44,6 +44,7 @@ func (d *restoreData) aksSettings() {
 		"the new cluster's virtual network.\n\n")
 	q.printf("| Setting | Source |\n|---|---|\n")
 	// row writes one setting of the table, leaving out a value thats unknown
+	// name is a fixed label, or a node pool's with its name already a code span by codeCell
 	row := func(name, value string) {
 		// checking if the value is known, an unset one is left out
 		if value != "" {
@@ -102,7 +103,7 @@ func (d *restoreData) aksSettings() {
 		}
 		// checking if some arent in the map, if so theyre named for the user to find
 		if len(unknown) > 0 {
-			q.printf("Also on in the source, by Azure's name: %s.\n\n", strings.Join(unknown, ", "))
+			q.printf("Also on in the source, by Azure's name: %s.\n\n", codeList(unknown))
 		}
 	}
 	// checking if some azure reads failed, if so the step lists them since the playbook may be missing those
@@ -110,7 +111,7 @@ func (d *restoreData) aksSettings() {
 		q.printf("Not read from Azure (the playbook may be missing these):\n\n")
 		// listing each failed read
 		for _, e := range az.GetErrors() {
-			q.printf("- %s\n", e)
+			q.printf("- %s\n", textCell(e))
 		}
 		q.printf("\n")
 	}
@@ -139,7 +140,7 @@ func (d *restoreData) aksIdentity(p *playbook) {
 		p.section("Workload identity")
 		p.printf("These service accounts sign in to Azure as a managed identity with AKS\n"+
 			"workload identity, which needs an AKS cluster with a federated credential for\n"+
-			"it. Elsewhere, give them the target's own identity: %s.\n", strings.Join(named, ", "))
+			"it. Elsewhere, give them the target's own identity: %s.\n", codeList(named))
 		return
 	}
 	q.section("Workload identity")
@@ -147,7 +148,7 @@ func (d *restoreData) aksIdentity(p *playbook) {
 	if az == nil {
 		q.printf("These service accounts use a managed identity: %s. Export with `--cloud`\n"+
 			"to have each identity's federated credential and roles listed here, or list\n"+
-			"them on the source with `az identity federated-credential list`.\n", strings.Join(named, ", "))
+			"them on the source with `az identity federated-credential list`.\n", codeList(named))
 		return
 	}
 	q.printf("Each managed identity trusts the source cluster's OIDC issuer for its\n" +
@@ -162,13 +163,18 @@ func (d *restoreData) aksIdentity(p *playbook) {
 		// going through its credentials for the source's issuer, one for the new cluster each
 		for _, f := range mi.GetFederatedCredentials() {
 			aud := "api://AzureADTokenExchange"
-			// checking if the credential names its audiences, if so the same go on the new one
+			// checking if the credential names its audiences, if so the same go on the new one, each checked by argWord, an audience like --issuer=... would replace the new issuer, its defined in restore_args.go
 			if len(f.GetAudiences()) > 0 {
-				aud = strings.Join(f.GetAudiences(), " ")
+				auds := make([]string, len(f.GetAudiences()))
+				for i, a := range f.GetAudiences() {
+					auds[i] = argWord(a)
+				}
+				aud = strings.Join(auds, " ")
 			}
-			cmds = append(cmds, fmt.Sprintf(`az identity federated-credential create --name %s-"$DST_CLUSTER" --identity-name %s --resource-group %s \`+"\n"+
-				`  --issuer "$DST_ISSUER" --subject %s --audiences %s`,
-				text.ShellQuote(f.GetName()), text.ShellQuote(mi.GetName()), text.ShellQuote(mi.GetResourceGroup()), text.ShellQuote(f.GetSubject()), aud))
+			// each value from the snapshot is checked by argWord or flagArg, az reads a value starting with @ as a file, theyre defined in restore_args.go
+			cmds = append(cmds, fmt.Sprintf(`az identity federated-credential create --name=%s-"$DST_CLUSTER" %s %s \`+"\n"+
+				`  --issuer "$DST_ISSUER" %s --audiences %s`,
+				argWord(f.GetName()), flagArg("--identity-name", mi.GetName()), flagArg("--resource-group", mi.GetResourceGroup()), flagArg("--subject", f.GetSubject()), aud))
 		}
 		// checking if it had none for this issuer, if so the step says so rather than leaving a gap
 		if len(cmds) == 0 {
@@ -179,9 +185,9 @@ func (d *restoreData) aksIdentity(p *playbook) {
 		// checking if it has roles, if so theyre listed, they apply wherever the identity is used
 		if len(mi.GetRoleAssignments()) > 0 {
 			q.printf("Its roles, unchanged, which apply in any cluster it's used from:\n\n")
-			// listing each role and its scope
+			// listing each role and its scope, each a code span since they come from the snapshot, inlineCode is defined in restore_controllers.go
 			for _, ra := range mi.GetRoleAssignments() {
-				q.printf("- %s on `%s`\n", ra.GetRole(), cell(ra.GetScope()))
+				q.printf("- %s on %s\n", inlineCode(ra.GetRole()), inlineCode(ra.GetScope()))
 			}
 			q.printf("\n")
 		}

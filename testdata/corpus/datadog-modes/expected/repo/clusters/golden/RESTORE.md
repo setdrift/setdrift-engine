@@ -8,7 +8,7 @@ it. Set these first:
 
 ```sh
 SRC='<source-context>'   # kubeconfig context of golden
-DST=<target-context>   # kubeconfig context of the new cluster
+DST='<target-context>'   # kubeconfig context of the new cluster
 ```
 
 
@@ -38,8 +38,7 @@ outside the export:
 | `shop-pods` | `shop` | unknown | 1 |
 
 ```sh
-helm --kube-context "$SRC" get values shop-pods -n shop -o yaml > "${TMPDIR:-/tmp}/setdrift-shop-shop-pods-values.yaml"   # source cluster, read-only
-helm --kube-context "$DST" install shop-pods <repo>/<chart> -n shop --create-namespace -f "${TMPDIR:-/tmp}/setdrift-shop-shop-pods-values.yaml"
+VALUES=$(mktemp "${TMPDIR:-/tmp}/setdrift-shop-shop-pods-values.XXXXXX") && helm --kube-context "$SRC" get values shop-pods -n shop -o yaml > "$VALUES" && helm --kube-context "$DST" install shop-pods '<repo>/<chart>' -n shop --create-namespace -f "$VALUES"   # get values reads the source cluster, read-only
 ```
 
 The export has no Helm release record for these (Helm keeps it in a Secret

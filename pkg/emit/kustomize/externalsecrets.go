@@ -415,9 +415,14 @@ func (x *ExternalSecrets) readme(s *snapshotv1alpha1.Snapshot, remotes []remoteS
 | Remote secret | Properties | Replaces Secret |
 |---|---|---|
 `)
-	// adding a table row for each remote secret
+	// adding a table row for each remote secret, the key, properties and Secret come from the snapshot, cell keeps a line break or | in one from ending the row, its defined in manifest.go
 	for _, r := range remotes {
-		fmt.Fprintf(&b, "| `%s` | %s | %s |\n", r.key, "`"+strings.Join(r.properties, "`, `")+"`", r.secret)
+		props := make([]string, len(r.properties))
+		// making each property safe in its cell
+		for i, pr := range r.properties {
+			props[i] = cell(pr)
+		}
+		fmt.Fprintf(&b, "| `%s` | %s | %s |\n", cell(r.key), "`"+strings.Join(props, "`, `")+"`", textCell(r.secret))
 	}
 	// checking if theres no aws service or the store was written to a file, if so invoking storeExamples to add the examples for other secret managers, its defined below
 	if x.Service == "" || storeFile != "" {
