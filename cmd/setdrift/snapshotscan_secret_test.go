@@ -139,5 +139,38 @@ func TestSnapshotScanStrict(t *testing.T) {
 	}
 }
 
+// check that a Secret is a hit wherever it is in a file, inside a List in a List, in another object, in a top-level array, or with an items list of its own, from the #476 review
+func TestSnapshotScanSecretNested(t *testing.T) {
+	sec := `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db","namespace":"shop"},"data":{"password":"` + secretB64 + `"}}`
+	for name, body := range map[string]string{
+		"nested.yaml":   "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: List\n  items:\n  - " + sec + "\n",
+		"template.yaml": "apiVersion: template.openshift.io/v1\nkind: Template\nmetadata: {name: shop}\nobjects:\n- " + sec + "\n",
+		"array.json":    "[" + sec + "]",
+		"items.yaml":    secretHead + "data:\n  password: " + secretB64 + "\nitems: []\n",
+		"s.pb":          pbFile(t, &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{{Kind: "List", ManifestJson: `{"apiVersion":"v1","kind":"List","items":[` + sec + `]}`}}}, false),
+	} {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{name: body})
+		stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+		wantExit1(t, name, err)
+		if !strings.Contains(stdout, "a Secret value that isn't redacted") {
+			t.Errorf("%s: stdout lacks the Secret's hit:\n%s", name, stdout)
+		}
+		noneOf(t, name, stdout+stderr, secretPlain, secretB64)
+	}
+}
+
+// check that a Secret's other annotations are judged as any object's are, a credential in one is a hit, from the #476 review
+func TestSnapshotScanSecretAnnotations(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"db.yaml": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: shop\n  annotations:\n    acme.com/note: " + scanAWS + "\ndata:\n  password: " + redactedB64 + "\n"})
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	wantExit1(t, "annotation", err)
+	if !strings.Contains(stdout, "Secret shop/db  metadata.annotations.acme.com/note") {
+		t.Errorf("stdout lacks the annotation's hit:\n%s", stdout)
+	}
+	noneOf(t, "annotation", stdout+stderr, scanAWS)
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

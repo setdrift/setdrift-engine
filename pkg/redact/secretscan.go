@@ -4,6 +4,7 @@ package redact
 
 import (
 	"encoding/base64"
+	"fmt"
 	"maps"
 	"slices"
 )
@@ -50,6 +51,16 @@ func secretHits(obj map[string]any, labels *Labeler) []Hit {
 	}
 	meta, _ := obj["metadata"].(map[string]any)
 	ann, _ := meta["annotations"].(map[string]any)
+	// checking the rest of its metadata as any object's is, so a credential in another annotation or a label is found, invoking Scan on a ConfigMap holding only that metadata
+	if meta != nil {
+		rest := maps.Clone(meta)
+		if ann != nil {
+			others := maps.Clone(ann)
+			delete(others, lastAppliedAnnotation)
+			rest["annotations"] = others
+		}
+		hits = append(hits, Scan(map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": rest})...)
+	}
 	// checking if it carries the last-applied annotation, the redactor always removes it from a Secret, so one thats there is a copy of the Secret as it was applied
 	// its never read for placeholders, as JSON can give a key twice and a reader takes only one
 	if v, ok := ann[lastAppliedAnnotation]; ok && v != nil && v != "" {
@@ -80,6 +91,53 @@ func secretFields(obj map[string]any) []string {
 		}
 	}
 	return paths
+}
+
+// coreSecret takes a value and tells if its a core Secret, kind Secret with apiVersion v1 or none
+func coreSecret(v any) bool {
+	m, ok := v.(map[string]any)
+	if !ok || m["kind"] != "Secret" {
+		return false
+	}
+	av, has := m["apiVersion"]
+	return !has || av == "v1"
+}
+
+// nestedSecretHits takes a value and gives back the hits of each Secret inside it, at any depth, like in a List in a List, a Template's objects or a top-level array
+// root says whether v itself is checked, Scan checks an object on its own, and each path is from v, its keys judged by labels
+func nestedSecretHits(v any, root bool, labels *Labeler) []Hit {
+	var hits []Hit
+	var each func(n any, path string, top bool)
+	each = func(n any, path string, top bool) {
+		// checking if its a Secret, if so its hits are given under its path and whats in it isnt walked further
+		if !top && coreSecret(n) {
+			var own Labeler
+			for _, h := range secretHits(n.(map[string]any), &own) {
+				p := h.Path
+				if path != "" {
+					p = path + "." + h.Path
+				}
+				hits = append(hits, Hit{Path: labels.PathIn(v, p), Why: h.Why})
+			}
+			return
+		}
+		switch c := n.(type) {
+		case map[string]any:
+			for _, k := range slices.Sorted(maps.Keys(c)) {
+				p := k
+				if path != "" {
+					p = path + "." + k
+				}
+				each(c[k], p, false)
+			}
+		case []any:
+			for i, it := range c {
+				each(it, fmt.Sprintf("%s[%d]", path, i), false)
+			}
+		}
+	}
+	each(v, "", !root)
+	return hits
 }
 
 // Copyright The SetDrift Authors

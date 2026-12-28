@@ -216,6 +216,8 @@ func Scan(obj map[string]any) []Hit {
 			hits = append(hits, Hit{Path: labels.PathIn(obj, path), Why: why})
 		})
 	}
+	// invoking nestedSecretHits to find a Secret inside the object, like in a List or a Template's objects, its defined in secretscan.go
+	hits = append(hits, nestedSecretHits(obj, false, &labels)...)
 	// invoking keyHits to find a key that looks like a credential itself, its defined below
 	return append(hits, keyHits(obj, &labels)...)
 }
@@ -276,6 +278,8 @@ func ScanValues(v any) []Hit {
 	walk(deepCopy(v), "", nil, func(path, why string) {
 		hits = append(hits, Hit{Path: labels.PathIn(v, strings.TrimPrefix(path, ".")), Why: why})
 	})
+	// invoking nestedSecretHits to find a Secret among the values, like one in a top-level array, its defined in secretscan.go
+	hits = append(hits, nestedSecretHits(v, true, &labels)...)
 	// invoking keyHits to find a key that looks like a credential itself, its defined above
 	return append(hits, keyHits(v, &labels)...)
 }
