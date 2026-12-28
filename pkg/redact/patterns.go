@@ -848,16 +848,20 @@ const percentHostQuote = `(?:'|\x2527)+(?:[\s"<>\x60,;)\]}&/?#|]|\x25(?:2[029cC]
 // percentHostEnd matches what ends the host, a plain or encoded slash, ? or #, an encoded space, control character, " , < or >, a plain one, an &, a closing quote, or the end of the string
 const percentHostEnd = `(?:\x252[fF]|\x253[fF]|\x2523|\x25[01][0-9a-fA-F]|\x252[02]|\x253[cCeE]|\x2560|\x257[fF]|[/?#&\s"<>\x60]|` + percentHostQuote + `|$)`
 
+// percentWholeHostEnd is what ends the host of a URL encoded whole or twice, as percentHostEnd but a plain ' or %27 always ends it and the host can start with any character it takes
+// these keep the wider host they had, a password partly replaced there has its whole value replaced (leftUserinfo in scrub.go)
+const percentWholeHostEnd = `(?:\x252[fF]|\x253[fF]|\x2523|\x25[01][0-9a-fA-F]|\x252[027]|\x253[cCeE]|\x2560|\x257[fF]|[/?#&\s"'<>\x60]|$)`
+
 // percentURL is the pattern of scheme%3A%2F%2Fuser%3Apassword%40host, a URL encoded whole, its groups are the user and the password, an & ends it, encodeURIComponent writes a password's as %26
 // the password is the last before a host, which holds no @ and ends the URL or goes on with a path, query, fragment or the next field, the collector and the gatekeeper match it alike
-var percentURL = `[a-zA-Z][a-zA-Z0-9+.-]*\x253[aA]\x252[fF]\x252[fF]((?:` + withQuotes(percentUser, percentUserNear, encodedQuoteRun, "+") + `)?)\x253[aA](` + withQuotes(percentPasswordChar, percentPasswordNear, encodedQuoteRun, "+?") + `)\x2540` + percentHostStart + percentHost + `*` + percentHostEnd
+var percentURL = `[a-zA-Z][a-zA-Z0-9+.-]*\x253[aA]\x252[fF]\x252[fF]((?:` + withQuotes(percentUser, percentUserNear, encodedQuoteRun, "+") + `)?)\x253[aA](` + withQuotes(percentPasswordChar, percentPasswordNear, encodedQuoteRun, "+?") + `)\x2540` + percentHost + `+` + percentWholeHostEnd
 
 // percentPasswordPattern finds a URL encoded whole with a password, as percentURL has it
 var percentPasswordPattern = regexp.MustCompile(percentURL)
 
 // twicePasswordPattern finds the same encoded twice, like https%253A%252F%252Fu%253A<password>%2540db.acme.io, each escape's % written %25
 // its host also ends at an escape encoded once but %25, like the %26 after redis%253A%252F%252F%253A<password>%2540cache inside a query encoded once
-var twicePasswordPattern = regexp.MustCompile(strings.ReplaceAll(strings.TrimSuffix(percentURL, percentHostEnd), `\x25`, `%25`) + `(?:` + strings.ReplaceAll(percentHostEnd, `\x25`, `%25`) + `|%(?:[013-9a-fA-F][0-9a-fA-F]|2[0-46-9a-fA-F]))`)
+var twicePasswordPattern = regexp.MustCompile(strings.ReplaceAll(strings.TrimSuffix(percentURL, percentWholeHostEnd), `\x25`, `%25`) + `(?:` + strings.ReplaceAll(percentWholeHostEnd, `\x25`, `%25`) + `|%(?:[013-9a-fA-F][0-9a-fA-F]|2[0-46-9a-fA-F]))`)
 
 // userinfoPasswordPattern finds scheme://user%3Apassword%40host or scheme://user%3Apassword@host, a URL whose userinfo alone is encoded, its groups are the user and the password
 // the password holds no plain slash, ?, # or @, so a path after a port, like the 8443/acme/shop.git@v1.2.3 of https://git.acme.io%3A8443/acme/shop.git@v1.2.3, isnt one

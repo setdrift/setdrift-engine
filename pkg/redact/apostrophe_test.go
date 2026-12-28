@@ -211,6 +211,13 @@ func TestURLEncodedAtInPassword(t *testing.T) {
 		{"an encoded @ before a letter and %23", "url: postgres://a.b%3AZ7a'%40X-%239mK2%3B%3D%2C" + "@db.acme.io/shop"},
 		{"two encoded @ by %27", "url: postgres://o%27brien%3AZ7%27%27%40a%27%40%21mK2" + "@db.acme.io/shop"},
 		{"an encoded @ before a digit and %2F'", "url: postgres://app%3AZ70%401mK2%2F'%25%24" + "@db.acme.io/shop"},
+		{"encoded twice, a host starting with a dash", "url: postgres%253A%252F%252Fapp%253Az7mK2" + "%2540-db.acme.io"},
+		{"encoded twice, a %2527 after the host", "url: postgres%253A%252F%252Fapp%253Az7mK2" + "%2540db.acme.io%2527x"},
+		{"encoded whole, a host starting with a dash", "url: postgres%3A%2F%2Fapp%3Az7mK2" + "%40-db.acme.io"},
+		{"encoded whole, a host starting with a dot", "url: postgres%3A%2F%2Fapp%3Az7mK2" + "%40.acme.io"},
+		{"encoded whole, an empty host and a port", "url: postgres%3A%2F%2Fapp%3Az7mK2" + "%40%3A5432"},
+		{"encoded whole, quoted, a letter after the quote", "url: 'postgres%3A%2F%2Fapp%3Az7mK2" + "%40db.acme.io'x"},
+		{"encoded whole, a ' in the host", "url: postgres%3A%2F%2Fapp%3Az7mK2" + "%40db'acme.io"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if why := judge(c.in); why == "" {
