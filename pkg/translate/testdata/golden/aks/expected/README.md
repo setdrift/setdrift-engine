@@ -38,6 +38,7 @@ What a new EKS cluster does on its own, for anything this translation doesn't se
 - ZONE REDUNDANCY BY HAND: StorageClass default keeps its disks in several zones (StandardSSD_ZRS), and its claims move to the target profile's class gp3. Check gp3 keeps disks in several zones, or replicate the data yourself
 - ServiceAccount shop/orders gets AWS identity arn:aws:iam::123456789012:role/shop-orders from the target profile: have it trust the new cluster's OIDC issuer for this ServiceAccount before its Pods start
 - Service shop/web is an internal load balancer on EKS; its address will be new, so point DNS and clients at it
+- Service shop/web: the load balancer idle timeout default changes, none is set. On AKS its Azure load balancer closes an idle TCP connection after 4 minutes; on EKS its NLB's TCP listener closes an idle connection after 350 seconds. If a client holds a connection idle for longer, set it on EKS with service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-<port>: tcp.idle_timeout.seconds=<seconds>, from 60 to 6000
 
 ## Decisions
 

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
@@ -277,6 +278,79 @@ type LoadBalancer struct {
 	External map[string]string `json:"external,omitempty"`
 	// Class is the load balancer class a translation writes, empty when the platform gives a Service its load balancer without one
 	Class string `json:"class,omitempty"`
+	// IdleTimeout is how long the platform's load balancers keep an idle connection and the annotations that set it, nil where SetDrift doesn't know it
+	IdleTimeout *IdleTimeout `json:"idleTimeout,omitempty"`
+}
+
+// IdleTimeout says how a platform's load balancer idle timeout is set and what it is without a setting
+type IdleTimeout struct {
+	// Keys are the annotations that set it
+	Keys []IdleTimeoutKey `json:"keys"`
+	// Set says how to set it on the platform, for a note when the platform is the target
+	Set string `json:"set"`
+	// Default says what the load balancer a translation writes for the platform does without it, for a note when the platform is the target
+	Default string `json:"default"`
+	// SourceDefault says what the platform's load balancers do without it, for a note when the platform is the source, Default when empty
+	SourceDefault string `json:"sourceDefault,omitempty"`
+}
+
+// IdleTimeoutKey is one annotation that sets a load balancer's idle timeout
+type IdleTimeoutKey struct {
+	// Annotation is the key, or with Prefix the start of keys like the listener attributes' .TCP-80
+	Annotation string `json:"annotation"`
+	Prefix     bool   `json:"prefix,omitempty"`
+	// Attribute is the attribute holding it in a key=value list, like tcp.idle_timeout.seconds, empty when the value is the timeout itself
+	Attribute string `json:"attribute,omitempty"`
+	// Unit is the unit of its value, minutes or seconds
+	Unit string `json:"unit"`
+}
+
+// Read takes a Service annotation and gives back the idle timeout it sets, its unit and the names of the other attributes its list holds, ok false when it sets none
+// the value is given back only when its a whole number, empty otherwise, so a note never prints whatever else the annotation holds
+func (it *IdleTimeout) Read(k, v string) (value, unit string, others []string, ok bool) {
+	if it == nil {
+		return "", "", nil, false
+	}
+	for _, key := range it.Keys {
+		// checking if the annotation isn't this key, if so the next one is tried
+		if k != key.Annotation && !(key.Prefix && strings.HasPrefix(k, key.Annotation)) {
+			continue
+		}
+		if key.Attribute == "" {
+			return wholeNumber(v), key.Unit, nil, true
+		}
+		// checking each attribute in the list, if one is the timeout its value is given back, with the names of the rest
+		unnamed := false
+		for _, kv := range strings.Split(v, ",") {
+			a, val, found := strings.Cut(kv, "=")
+			a = strings.TrimSpace(a)
+			switch {
+			case found && a == key.Attribute:
+				value, ok = wholeNumber(val), true
+			// an entry without a name or an = isn't printed, its text may be anything
+			case !found || a == "":
+				unnamed = unnamed || strings.TrimSpace(kv) != ""
+			default:
+				others = append(others, a)
+			}
+		}
+		if unnamed {
+			others = append(others, "an unnamed entry")
+		}
+		if ok {
+			return value, key.Unit, others, true
+		}
+	}
+	return "", "", nil, false
+}
+
+// wholeNumber takes a value and gives it back trimmed when its a whole number, empty when it isnt one
+func wholeNumber(v string) string {
+	v = strings.TrimSpace(v)
+	if _, err := strconv.Atoi(v); err != nil {
+		return ""
+	}
+	return v
 }
 
 // ExposureKey is one more annotation a platform reads a load balancer's exposure from, with the values that make it internal or external
