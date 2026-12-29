@@ -18,7 +18,12 @@ identity:
     - {name: AZURE_CLIENT_ID, value: "{id}"}
     - {name: AZURE_TENANT_ID, value: "{tenant}", placeholder: "<Azure tenant ID>"}
     - {name: AZURE_FEDERATED_TOKEN_FILE, value: "{tokenPath}"}
-    - {name: AZURE_AUTHORITY_HOST, value: "https://login.microsoftonline.com/"}
+    # the webhook writes its configured cloud's sign-in endpoint, the public cloud's when it names none, Azure/azure-workload-identity@v1.6.3 pkg/webhook/webhook.go:578-590
+    - {name: AZURE_AUTHORITY_HOST, value: "https://login.microsoftonline.com/", caveat: "AZURE_AUTHORITY_HOST is written as Azure's public cloud, what Azure Workload Identity's webhook gives when its configuration names no cloud. The export doesn't show the source webhook's cloud, so for an identity in a sovereign cloud, like Azure Government or Azure China, change it to that cloud's sign-in endpoint"}
+  # the token's expiration and the containers left alone, as Azure Workload Identity's webhook reads them
+  # Azure/azure-workload-identity@v1.6.3 pkg/webhook/webhook.go:384-395 (skip-containers split on ;), 399-424 (the Pod's expiration, then the ServiceAccount's), consts.go:24-29 (3600 to 86400, 3600 by default, the webhook refuses others)
+  expiration: {annotation: azure.workload.identity/service-account-token-expiration, default: 3600, min: 3600, max: 86400, refuses: true}
+  skipContainers: {annotation: azure.workload.identity/skip-containers, separator: ";"}
   trust: azure-federated-credential
 registry:
   hosts: ['^[a-z0-9]+\.azurecr\.io$']

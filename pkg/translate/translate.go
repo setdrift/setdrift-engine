@@ -158,8 +158,12 @@ func (d Decision) Subject() string {
 		return "the shared claim " + rest
 	case "zone-redundancy":
 		return "StorageClass " + rest + "'s zones"
+	case "storage-zones":
+		return "StorageClass " + rest + "'s allowed zones"
 	case "secret-store":
 		return "the secret store " + rest
+	case "secret-files":
+		return "SecretProviderClass " + rest + "'s split files"
 	case "storage":
 		return "StorageClass " + rest
 	case "storage-floor":
@@ -383,7 +387,9 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}}
+	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
+	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
 	// invoking nodeProvisioner for the decision on Karpenter's AWS install, its defined in provisioner.go
 	// the objects it leaves out have nothing else to translate, so the passes below dont see them
 	if out := t.nodeProvisioner(objs); len(out) > 0 {
@@ -584,6 +590,16 @@ type translator struct {
 	idleDefault []string
 	// classWritten are the Services given the target's load balancer class, by namespace/name, for variantClassNote
 	classWritten []string
+	// cloudRead tells if the export read the source's cloud, --cloud
+	cloudRead bool
+	// podIdentity is the role an EKS Pod Identity association gives each ServiceAccount, by namespace/name, from what --cloud read
+	podIdentity map[string]string
+	// awsRoles are the AWS roles of identity reports that dont say whether an annotation or an association gave them, an older export's, by namespace/name
+	awsRoles map[string][]string
+	// direct are the roles Google Cloud grants each ServiceAccount's principal directly, by namespace/name or namespace/* for all of a namespace, from what --cloud read
+	direct map[string][]string
+	// saidEnv are the injected env vars whose caveat a note said already
+	saidEnv map[string]bool
 }
 
 // capMap gives back the capability map the translation was made with, the embedded one for a Result made another way, like a test's
@@ -1012,6 +1028,8 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	// invoking carryCSIParams to carry the parameters every driver reads and say what else doesnt come over, its defined below
 	t.carryCSIParams(ref, src, params, newParams)
+	// invoking allowedZones for the decision on a pin to the source's zones, its defined in zones.go
+	t.allowedZones(p, ref, c)
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/provisioner", Value: tt.Class.Provisioner})
 	p.Ops = append(p.Ops, Op{Op: "add", Path: "/parameters", Value: newParams})
 	// invoking defaultClassMark to keep or remove the default class mark, its defined below
@@ -1735,17 +1753,63 @@ func (t *translator) identity(p *Patch, ref string, o *unstructured.Unstructured
 	if t.mappedIdentity(p, ref, o) {
 		return
 	}
+	// invoking podIdentity for a role an EKS Pod Identity association gives it, which wins over an IRSA annotation, its defined below
+	assoc := t.podIdentityOf(ref, o)
 	for _, k := range slices.Sorted(maps.Keys(o.GetAnnotations())) {
 		owners := t.m.ServiceAccountAnnotationOwners(k)
-		if !t.foreign(owners) {
+		// checking if another platform owns the annotation, and it isnt an IRSA one an association's role decided over
+		if !t.foreign(owners) || (assoc && slices.Contains(owners, platform.EKS)) {
 			continue
 		}
 		src, dst := clouds(t.m, owners), clouds(t.m, []platform.Distribution{t.to})
 		what := fmt.Sprintf("%s uses the %s identity %s (%s), and its Pods call %s services with it. keep-source federates the %s cluster to that identity, so the same calls work unchanged. Moving to %s services and %s identity is a change to the app, outside SetDrift", ref, src, o.GetAnnotations()[k], k, src, t.tgt.Name, dst, text.A(dst))
+		// checking if its IRSA on an export that didnt read AWS, where an association it can't see would win, if so its said
+		if slices.Contains(owners, platform.EKS) && t.from == platform.EKS && !t.cloudRead && t.podIdentityAgentMayRun() {
+			what += ". The export didn't read AWS, so an EKS Pod Identity association for it can't be seen, and one would take precedence over the annotation: export again with --cloud to check"
+		}
 		if t.decide(Decision{Feature: "identity/" + qualified(o), What: what, Options: []string{KeepSource, LeaveOut}, Default: KeepSource, Basis: Fingerprint(o.Object)}) == KeepSource {
 			t.keepIdentity(ref, o, k)
 		}
 	}
+}
+
+// podIdentityOf takes a ServiceAccount and, when --cloud read an EKS Pod Identity association for it on a move off AWS, records the decision for the association's role, and tells if it did
+// the association's role is the one its Pods run as, an IRSA annotation naming another is passed over, aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/handler/handler.go:450-475
+// an association lives in the EKS API and names no annotation, so without this the ServiceAccount would go without the role silently
+func (t *translator) podIdentityOf(ref string, o *unstructured.Unstructured) bool {
+	ann := o.GetAnnotations()
+	irsa := ""
+	if c := t.m.Cloud(capability.AWS); c != nil {
+		irsa = c.Identity.Annotation
+	}
+	role, ok := t.podIdentity[qualified(o)]
+	// checking if a report of an older export names a role the annotation doesnt, if so its an association's, the only other way an AWS report is made (pkg/identity/report.go's fromAWS)
+	for _, r := range t.awsRoles[qualified(o)] {
+		if !ok && r != ann[irsa] {
+			role, ok = r, true
+		}
+	}
+	if !ok || !t.foreign([]platform.Distribution{platform.EKS}) {
+		return false
+	}
+	what := fmt.Sprintf("%s gets the AWS role %s from an EKS Pod Identity association, which --cloud read, and its Pods call AWS services with it", ref, role)
+	// checking if an IRSA annotation names another role, if so its said which one the Pods ran as
+	if v := ann[irsa]; v != "" && v != role {
+		what += fmt.Sprintf(". Pod Identity takes precedence over its %s annotation (%s), so the association's role is the one its Pods run as", irsa, v)
+	}
+	dst := clouds(t.m, []platform.Distribution{t.to})
+	what += fmt.Sprintf(". keep-source federates the %s cluster to that role, so the same calls work unchanged. Moving to %s services and %s identity is a change to the app, outside SetDrift", t.tgt.Name, dst, text.A(dst))
+	if t.decide(Decision{Feature: "identity/" + qualified(o), What: what, Options: []string{KeepSource, LeaveOut}, Default: KeepSource, Basis: Fingerprint([]any{o.Object, role})}) == KeepSource {
+		t.kept[o.GetNamespace()+"/"+o.GetName()] = Identity{Namespace: o.GetNamespace(), ServiceAccount: o.GetName(), Cloud: capability.AWS, ID: role, annotations: ann}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s keeps its AWS role %s from its EKS Pod Identity association: in AWS, have the role trust the %s cluster's OIDC issuer for it, as RESTORE.md shows", ref, role, t.tgt.Name))
+	}
+	return true
+}
+
+// podIdentityAgentMayRun tells if the source may have run the EKS Pod Identity Agent, which every association needs, true unless the source's components are known and it isn't among them
+// https://docs.aws.amazon.com/eks/latest/userguide/pod-id-agent-setup.html read 2026-12-29
+func (t *translator) podIdentityAgentMayRun() bool {
+	return !t.comps.Known || slices.Contains(t.comps.Names, "eks-pod-identity-agent")
 }
 
 // keepIdentity keeps a ServiceAccount's identity of another cloud, the one its annotation k names, so its Pods get what that cloud's webhook would give them

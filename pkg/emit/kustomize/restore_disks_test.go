@@ -66,6 +66,25 @@ func TestEBSRegionCopy(t *testing.T) {
 	}
 }
 
+// check that a class asking for encryption with its key in any case is read as encrypted, as the EBS driver reads it
+// kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:156 lowercases each parameter key before matching it, so Encrypted is encrypted
+func TestEBSEncryptedKeyCase(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{
+		Cluster:   &snapshotv1alpha1.Cluster{Name: "prod", Platform: "eks"},
+		Producer:  &snapshotv1alpha1.Producer{Version: "test"},
+		Inventory: &snapshotv1alpha1.Inventory{Aws: &snapshotv1alpha1.AwsInventory{ClusterName: "prod", Region: "us-east-2"}},
+	}
+	s = withVolume(s, "secure", "ebs.csi.aws.com", `{"type":"gp3","Encrypted":"true"}`, "ebs.csi.aws.com", "vol-0def", "us-east-2b")
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	aws := readFile(t, ClusterDir(dir, "prod"), "platform/aws/RESTORE.md")
+	if !strings.Contains(aws, `--description='setdrift restore shop/data-db-0' --encrypted --kms-key-id "$DST_KMS_KEY"`) {
+		t.Errorf("the copy isn't encrypted:\n%s", aws)
+	}
+}
+
 // check that the AKS playbook snapshots each Azure disk incrementally, copies the snapshot to another region, and creates the copy in the new node resource group
 func TestAKSDiskCopy(t *testing.T) {
 	s := withVolume(aksSnapshot(nil), "managed-premium", "disk.csi.azure.com", `{"skuName":"Premium_ZRS"}`, "disk.csi.azure.com", azureHandle, "eastus2-1")

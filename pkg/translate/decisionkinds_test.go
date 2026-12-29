@@ -22,6 +22,7 @@ var decisionKinds = []struct {
 	{"ingress/shop/web", [][]string{{Equivalent, LeaveOut}}},
 	{"ingress-exposure/shop/web", [][]string{{Internal, External}}},
 	{"zone-redundancy/fast", [][]string{{MultiAZ, SingleZone}}},
+	{"storage-zones/fast", [][]string{{LeaveOut}}},
 	{"claim-class/fast", [][]string{{KeepSource, LeaveOut}, {KeepSource}}},
 	{"shared-claim/shop/data", [][]string{{LeaveOut}, {SharedFile, LeaveOut}, {AsIs, LeaveOut}, {SharedFile, AsIs, LeaveOut}, {AsIs}, {SharedFile, AsIs}}},
 	{"identity-trace/shop/web", [][]string{{NoIdentity}}},
@@ -38,6 +39,7 @@ var decisionKinds = []struct {
 	{"storage-built/fast", [][]string{{Equivalent, LeaveOut}}},
 	{"identity/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"secret-store/shop/vault", [][]string{{KeepSource, Equivalent}}},
+	{"secret-files/shop/orders", [][]string{{AsIs, LeaveOut}}},
 }
 
 // check that every option of every decision kind, written to translate-decisions.yaml and chosen there, reads back as chosen, so no decision is one the user can't answer

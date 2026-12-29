@@ -19,9 +19,16 @@ identity:
   env:
     - {name: AWS_ROLE_ARN, value: "{id}"}
     - {name: AWS_WEB_IDENTITY_TOKEN_FILE, value: "{tokenPath}"}
-    - {name: AWS_STS_REGIONAL_ENDPOINTS, value: regional}
+    # left out when the ServiceAccount turns it off, aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/cache/cache.go:238-246
+    - {name: AWS_STS_REGIONAL_ENDPOINTS, value: regional, offWhen: eks.amazonaws.com/sts-regional-endpoints}
     - {name: AWS_REGION, value: "{region}"}
     - {name: AWS_DEFAULT_REGION, value: "{region}"}
+  # the token's audience, expiration and the containers left alone, as the EKS Pod Identity Webhook reads them
+  # aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/cache/cache.go:233-258 (audience, token-expiration on the ServiceAccount), pkg/handler/handler.go:155-171 and 294-310 (the Pod's token-expiration wins, skip-containers as CSV)
+  # pkg/constants.go:19-25 and pkg/validation.go:68-73 (a day by default, raised to 600 seconds when under)
+  audienceAnnotation: eks.amazonaws.com/audience
+  expiration: {annotation: eks.amazonaws.com/token-expiration, default: 86400, min: 600}
+  skipContainers: {annotation: eks.amazonaws.com/skip-containers, separator: ","}
   # how RESTORE.md has the cloud trust the new cluster's OIDC issuer
   trust: aws-iam-role
 registry:
@@ -33,6 +40,8 @@ secretManager:
   # how a SecretProviderClass names its secrets for this cloud's provider
   format: aws-objects
   provider: aws
+  # its objects split a JSON secret into files with jmesPath, aws/secrets-store-csi-driver-provider-aws@4.0.0 provider/secret_descriptor.go:43-73
+  jsonKeys: true
 buckets: ack-s3
 
 # Copyright The SetDrift Authors

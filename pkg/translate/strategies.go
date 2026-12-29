@@ -12,7 +12,6 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/pkg/capability"
-	"sigs.k8s.io/yaml"
 )
 
 // trusts write RESTORE.md's steps that make an identity's cloud trust a new cluster's OIDC issuer for one ServiceAccount, subject is its OIDC subject
@@ -102,30 +101,6 @@ var bucketWriters = map[string]func(o *unstructured.Unstructured, b bucket, obj 
 	capability.BucketsACKS3:                ackS3Bucket,
 	capability.BucketsConfigConnector:      configConnectorBucket,
 	capability.BucketsAzureServiceOperator: azureBlobContainer,
-}
-
-// secretFormats name the secrets in a Secrets Store CSI class's parameters as a cloud's provider reads them
-var secretFormats = map[string]func(names []string, params map[string]any){
-	capability.SecretsAWSObjects: func(names []string, params map[string]any) {
-		params["objects"] = listYAML(names, func(n string) map[string]any { return map[string]any{"objectName": n, "objectType": "secretsmanager"} })
-	},
-	// Azure's objects are an array of YAML strings, one per secret
-	capability.SecretsAzureObjects: func(names []string, params map[string]any) {
-		var arr []string
-		for _, n := range names {
-			// the error is dropped: marshalling plain maps, strings and slices can't fail
-			b, _ := yaml.Marshal(map[string]any{"objectName": n, "objectType": "secret"})
-			arr = append(arr, string(b))
-		}
-		// the error is dropped: marshalling plain maps, strings and slices can't fail
-		b, _ := yaml.Marshal(map[string]any{"array": arr})
-		params["objects"] = string(b)
-	},
-	capability.SecretsGCPSecrets: func(names []string, params map[string]any) {
-		params["secrets"] = listYAML(names, func(n string) map[string]any {
-			return map[string]any{"resourceName": "projects/<project>/secrets/" + n + "/versions/latest", "path": n}
-		})
-	},
 }
 
 // createCommands write RESTORE.md's step that creates the target cluster from the source's shape

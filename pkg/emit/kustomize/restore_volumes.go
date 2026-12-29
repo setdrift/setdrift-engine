@@ -284,6 +284,7 @@ func (d *restoreData) ebsEncrypted(v *snapshotv1alpha1.Volume) bool {
 		return a.Encrypted
 	}
 	// invoking d.classParam for the class's parameter, its defined in restore_disks.go
+	// the driver encrypts only on exactly "true" (aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:1512-1514), any case is read as encrypted here, so a doubtful copy is encrypted rather than not
 	return strings.EqualFold(d.classParam(v, "encrypted"), "true")
 }
 

@@ -40,7 +40,12 @@ type Report struct {
 	Identity string `json:"identity"`
 	// Statements are what the identity is granted and denied
 	Statements []Statement `json:"statements"`
+	// Via is pod-identity for an AWS role an EKS Pod Identity association gives, which the Pods run as even when an IRSA annotation names another, empty otherwise
+	Via string `json:"via,omitempty"`
 }
+
+// PodIdentity is Report.Via for an EKS Pod Identity association
+const PodIdentity = "pod-identity"
 
 // File gives back the report's file name, <namespace>-<name>.json, or <namespace>-all.json for every ServiceAccount of a namespace
 func (r Report) File() string {
@@ -85,9 +90,13 @@ func fromAWS(resources []*snapshotv1alpha1.Resource, inv *snapshotv1alpha1.AwsIn
 			}
 		}
 	}
-	// going through the Pod Identity associations too
+	// going through the Pod Identity associations too, noting each, since an association's role is the one the Pods run as
+	// aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/handler/handler.go:450-475 gives container credentials precedence over an IRSA annotation
+	assoc := map[string]bool{}
 	for _, a := range inv.GetPodIdentityAssociations() {
-		users[a.GetRoleArn()] = append(users[a.GetRoleArn()], a.GetNamespace()+"/"+a.GetServiceAccount())
+		sa := a.GetNamespace() + "/" + a.GetServiceAccount()
+		users[a.GetRoleArn()] = append(users[a.GetRoleArn()], sa)
+		assoc[sa+" "+a.GetRoleArn()] = true
 	}
 	var out []Report
 	// going over the roles the inventory read
@@ -104,7 +113,11 @@ func fromAWS(resources []*snapshotv1alpha1.Resource, inv *snapshotv1alpha1.AwsIn
 		}
 		// giving each ServiceAccount using the role its own report, invoking dedupe so one found both ways gets one, its defined below
 		for _, sa := range dedupe(users[role.GetArn()]) {
-			out = append(out, Report{ServiceAccount: sa, Cloud: capability.AWS, Identity: role.GetArn(), Statements: sts})
+			r := Report{ServiceAccount: sa, Cloud: capability.AWS, Identity: role.GetArn(), Statements: sts}
+			if assoc[sa+" "+role.GetArn()] {
+				r.Via = PodIdentity
+			}
+			out = append(out, r)
 		}
 	}
 	return out

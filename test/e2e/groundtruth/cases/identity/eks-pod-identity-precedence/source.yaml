@@ -1,0 +1,37 @@
+# identity/eks-pod-identity-precedence's source objects, applied in the case's own namespace
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: web
+  annotations: {eks.amazonaws.com/role-arn: "<test-role-web-irsa>"}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: api}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      serviceAccountName: web
+      containers:
+        - {name: app, image: public.ecr.aws/aws-cli/aws-cli:2.27.0, command: [sleep, infinity]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api}
+spec:
+  selector: {matchLabels: {app: api}}
+  template:
+    metadata: {labels: {app: api}}
+    spec:
+      serviceAccountName: api
+      containers:
+        - {name: app, image: public.ecr.aws/aws-cli/aws-cli:2.27.0, command: [sleep, infinity]}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

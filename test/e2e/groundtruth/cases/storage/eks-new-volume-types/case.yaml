@@ -1,0 +1,29 @@
+# EBS classes of the newer types gp3a and io2a, moved to GKE and AKS
+# upstream-audit.md, Storage, no gp3a or io2a values (medium)
+id: storage/eks-new-volume-types
+covers: [ST1, ST2]
+source:
+  cloud: aws
+  needs: [ebs-csi, ebs-csi-at-least-v1.70.0]
+  manifest: source.yaml
+probe: storage-claim-binding
+reads:
+  source:
+    - the EBS volume's VolumeType for each claim, aws ec2 describe-volumes
+  target:
+    - the disk's type, gcloud compute disks describe or az disk show, and that each claim is Bound
+expect:
+  source: {shop-general: {type: gp3a, kind: general-ssd}, shop-iops: {type: io2a, kind: premium-ssd}}
+  evidence:
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:61-68 (io2a a provisioned IOPS SSD, gp3a a general purpose SSD)
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 docs/parameters.md:11
+    - https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volume-types.html read 2026-12-29
+translate:
+  targets: [gke, aks]
+  args: [--mode, match]
+  decisions: {}
+# the same kind of disk on the target, general SSD for gp3a and premium SSD for io2a
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
