@@ -18,7 +18,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-//go:embed platforms/*.yaml clouds/*.yaml policies.yaml features.yaml permissions.yaml locations.yaml keys/*.yaml
+//go:embed platforms/*.yaml clouds/*.yaml policies.yaml features.yaml permissions.yaml locations.yaml keys/*.yaml secretsources.yaml
 var files embed.FS
 
 // Platform is one platform's markers, read from its YAML file
@@ -230,6 +230,8 @@ type StorageTier struct {
 	Values       []string `json:"values,omitempty"`
 	// Default means a class of one of these provisioners without the parameter is this tier, as the driver's default
 	Default bool `json:"default,omitempty"`
+	// DriverDefault is the Parameter's value the driver takes when a class doesn't set it, like disk.csi.azure.com's StandardSSD_LRS, read for what such a class gives, empty when the tier's provisioners differ
+	DriverDefault string `json:"driverDefault,omitempty"`
 	// Class is what a StorageClass of this tier is written as on this platform
 	Class StorageClass `json:"class"`
 	// Performance names the class's IOPS and throughput parameters and their limits, so a source class's values carry over, nil when the platform's class sets none
@@ -313,18 +315,41 @@ type Performance struct {
 }
 
 // SizePerformance is what a disk type gives by its size, each size the smallest disk Azure, or another cloud, provisions for a claim up to it
+// a disk type listed with no sizes goes by its size too, and SetDrift doesn't know what it gives, so a class moved to or from it is asked about
 type SizePerformance struct {
 	// ThroughputDecimal means the throughput is in MB/s of 10^6 bytes, like Azure's disks, otherwise its in MiB/s
 	ThroughputDecimal bool `json:"throughputDecimal,omitempty"`
-	// Sizes are in order of size
+	// Sizes are in order of size, a disk above the largest is one SetDrift doesn't know
 	Sizes []DiskSize `json:"sizes"`
 }
 
-// DiskSize is one size of a disk type, what a disk up to UpToGi gives
+// DiskSize is one size of a disk type, what a disk up to UpToGi gives, IOPS and Throughput plus the per-GiB rates for each GiB, capped at the maximums
+// a value with neither a number nor a rate is one the cloud doesn't say, like gp2's throughput between 170 and 334 GiB, which only bursts to 250 MiB/s
 type DiskSize struct {
-	UpToGi     int `json:"upToGi"`
-	IOPS       int `json:"iops"`
-	Throughput int `json:"throughput"`
+	UpToGi          int     `json:"upToGi"`
+	IOPS            int     `json:"iops,omitempty"`
+	Throughput      int     `json:"throughput,omitempty"`
+	IOPSPerGi       float64 `json:"iopsPerGi,omitempty"`
+	ThroughputPerGi float64 `json:"throughputPerGi,omitempty"`
+	MaxIOPS         int     `json:"maxIOPS,omitempty"`
+	MaxThroughput   int     `json:"maxThroughput,omitempty"`
+}
+
+// Gives is what a disk of gi GiB of this size gives, its IOPS and throughput, each ok false when the cloud doesn't say
+func (d DiskSize) Gives(gi int) (iops, thr int, iopsOK, thrOK bool) {
+	at := func(base int, rate float64, most int) (int, bool) {
+		if base == 0 && rate == 0 {
+			return 0, false
+		}
+		v := base + int(rate*float64(gi))
+		if most > 0 && v > most {
+			v = most
+		}
+		return v, true
+	}
+	iops, iopsOK = at(d.IOPS, d.IOPSPerGi, d.MaxIOPS)
+	thr, thrOK = at(d.Throughput, d.ThroughputPerGi, d.MaxThroughput)
+	return iops, thr, iopsOK, thrOK
 }
 
 // At gives back what a disk of gi GiB gives, the first size holding it, ok false when it's above the largest
@@ -798,6 +823,24 @@ type Map struct {
 	Locations Locations
 	// Owned are the keys, values and groups each platform owns, from keys/*.yaml, generated from the cloud keys catalog
 	Owned map[platform.Distribution]Owned
+	// SecretSources are the External Secrets generators and providers that don't run with a cloud identity, from secretsources.yaml
+	SecretSources SecretSources
+}
+
+// SecretSources are the External Secrets generator kinds and store providers that don't run with a cloud identity of their own, any other naming no credential runs as the controller's
+type SecretSources struct {
+	LocalGenerators []string `json:"localGenerators"`
+	LocalProviders  []string `json:"localProviders"`
+}
+
+// LocalSecretGenerator tells if an External Secrets generator kind runs with no cloud identity, like Password, false for any other, one a later release adds among them
+func (m *Map) LocalSecretGenerator(kind string) bool {
+	return slices.Contains(m.SecretSources.LocalGenerators, kind)
+}
+
+// LocalSecretProvider tells if an External Secrets store's provider, its key under spec.provider, runs with no cloud identity, like fake
+func (m *Map) LocalSecretProvider(name string) bool {
+	return slices.Contains(m.SecretSources.LocalProviders, name)
 }
 
 // Load reads the platforms and clouds embedded in the binary, and checks them
@@ -838,6 +881,14 @@ func Load() (*Map, error) {
 	// invoking readPermissions for the identity table, its defined in permissions.go
 	if m.Permissions, err = readPermissions(); err != nil {
 		return nil, err
+	}
+	// the External Secrets generators and providers that don't run with a cloud identity
+	b, err := files.ReadFile("secretsources.yaml")
+	if err != nil {
+		return nil, err
+	}
+	if err := yaml.UnmarshalStrict(b, &m.SecretSources); err != nil {
+		return nil, fmt.Errorf("secretsources.yaml: %w", err)
 	}
 	// invoking readKeys for where cloud keys sit and who owns them, its defined in keys.go
 	if err := m.readKeys(); err != nil {

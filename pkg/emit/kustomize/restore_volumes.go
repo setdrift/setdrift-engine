@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -513,14 +514,47 @@ func accessModes(v *snapshotv1alpha1.Volume) []string {
 	return v.AccessModes
 }
 
-// volumeAttributes gives back the volumeAttributes a restored volume needs for its driver to mount it as the source did, nil for none
-// an Azure Files share of a class naming protocol nfs needs protocol: nfs, the node plugin reads it from the volume's context alone and mounts SMB without it,
-// kubernetes-sigs/azurefile-csi-driver@v1.35.11 pkg/azurefile/nodeserver.go:373-378, 492-494 and 528-530, and pkg/azurefile/azurefile.go:917 and 964-973, where an NFS share needs no account key
+// volumeAttributes gives back the volumeAttributes a restored volume needs for its driver to mount it as the source did, nil for none, invoking fileAttributes, its defined below
 func (d *restoreData) volumeAttributes(v *snapshotv1alpha1.Volume) map[string]string {
-	if v.Driver == "file.csi.azure.com" && strings.EqualFold(d.classParam(v, "protocol"), "nfs") {
-		return map[string]string{"protocol": "nfs"}
+	attrs, _ := d.fileAttributes(v)
+	return attrs
+}
+
+// fileAccountKeys are the Azure Files volume context keys naming the account and share, which the handle names, and which win over it when set, so they're never written
+// kubernetes-sigs/azurefile-csi-driver@v1.35.11 pkg/azurefile/azurefile.go:100-121 and 900-924
+var fileAccountKeys = []string{"storageaccount", "resourcegroup", "subscriptionid", "sharename", "diskname"}
+
+// fileSourceKeys are those naming what's the source account's or cluster's, its key's Secret, its endpoint and the managed identity mounting it, kept for a share used in place,
+// and held for one copied to a new account, said in RESTORE.md, the driver then reading the key with the target's kubelet identity, which the copy steps give a role, azurefile.go:1046-1070
+var fileSourceKeys = []string{"secretname", "secretnamespace", "server", "clientid", "tenantid"}
+
+// fileAttributes gives back an Azure Files volume's volumeAttributes, its class's parameters, as dynamic provisioning gives them, azurefile-csi-driver@v1.35.11 pkg/azurefile/controllerserver.go:901,
+// so the node plugin mounts it as the source did, its protocol, encryptInTransit, mountPermissions, folderName, mountWithManagedIdentity, nodeserver.go:373-378, 492-494 and 528-530
+// the account keys aren't written, the handle names the account, and for a share copied to a new account the source's own keys are held, given back for RESTORE.md, nil for another driver
+// a csi.storage.k8s.io/ key is the external provisioner's, which it takes off before the driver sees them, an NFS share needs no key, azurefile.go:959-966
+func (d *restoreData) fileAttributes(v *snapshotv1alpha1.Volume) (map[string]string, []string) {
+	if v.Driver != "file.csi.azure.com" {
+		return nil, nil
 	}
-	return nil
+	parts := strings.Split(v.VolumeHandle, "#")
+	copied := len(parts) >= 3 && d.ownedGroup(parts[0])
+	params := d.classParams(v)
+	attrs := map[string]string{}
+	var held []string
+	for _, k := range slices.Sorted(maps.Keys(params)) {
+		lk := strings.ToLower(k)
+		switch {
+		case strings.HasPrefix(lk, "csi.storage.k8s.io/") || slices.Contains(fileAccountKeys, lk) || params[k] == "":
+		case copied && slices.Contains(fileSourceKeys, lk):
+			held = append(held, k)
+		default:
+			attrs[k] = params[k]
+		}
+	}
+	if len(attrs) == 0 {
+		attrs = nil
+	}
+	return attrs, held
 }
 
 // restoreVolume gives back the yaml for a PersistentVolume for v, with the volumeAttributes attrs, bound in advance to its claim, and the claim itself

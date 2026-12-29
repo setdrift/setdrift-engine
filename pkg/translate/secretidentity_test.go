@@ -321,11 +321,73 @@ spec:
 		t.Fatal(err)
 	}
 	for _, f := range []string{"secret-identity/ECRAuthorizationToken/shop/ecr", "secret-identity/ClusterGenerator/sts"} {
-		if d := decisionOf(r, f); d == nil || d.Default != "" || !strings.Contains(d.What, "controller") {
+		// a generator of a cloud the map names says it calls that cloud
+		if d := decisionOf(r, f); d == nil || d.Default != "" || !strings.Contains(d.What, "controller") || !strings.Contains(d.What, "calls AWS on GKE") {
 			t.Errorf("%s: decision %+v", f, d)
 		}
 	}
 	for _, f := range []string{"secret-identity/Password/shop/pw", "secret-identity/ECRAuthorizationToken/shop/keys"} {
+		if d := decisionOf(r, f); d != nil {
+			t.Errorf("%s: decision %+v, want none", f, d)
+		}
+	}
+}
+
+// check that a generator kind the map doesn't list as running with no cloud identity, one a later release adds or Vault's, naming no credential is asked about, with no default
+// and that Vault's AWS IAM auth with no jwt and no secretRef, which signs as the controller pod's own identity, is asked about on a store too, a fake store and a Vault token aren't
+func TestUnlistedGeneratorAsked(t *testing.T) {
+	objs := []*unstructured.Unstructured{u(t, `
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: ClusterGenerator
+metadata: {name: later}
+spec:
+  kind: AcmeCloudToken
+  generator:
+    acmeCloudTokenSpec: {region: east}`), u(t, `
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: VaultDynamicSecret
+metadata: {name: db, namespace: shop}
+spec:
+  path: database/creds/shop
+  provider:
+    server: https://vault.acme.example
+    auth: {iam: {region: us-east-1, role: shop}}`), u(t, `
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: {name: vault, namespace: shop}
+spec:
+  provider:
+    vault:
+      server: https://vault.acme.example
+      auth: {iam: {region: us-east-1, role: shop}}`), u(t, `
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: {name: token, namespace: shop}
+spec:
+  provider:
+    vault:
+      server: https://vault.acme.example
+      auth: {tokenSecretRef: {name: vault, key: token}}`), u(t, `
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: {name: fake, namespace: shop}
+spec:
+  provider:
+    fake: {data: [{key: shop, value: acme}]}`), u(t, `
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: UUID
+metadata: {name: id, namespace: shop}
+spec: {}`)}
+	r, err := Translate(objs, platform.EKS, platform.GKE, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"secret-identity/ClusterGenerator/later", "secret-identity/VaultDynamicSecret/shop/db", "secret-identity/SecretStore/shop/vault"} {
+		if d := decisionOf(r, f); d == nil || d.Default != "" || !strings.Contains(d.What, "controller's cloud identity") {
+			t.Errorf("%s: decision %+v", f, d)
+		}
+	}
+	for _, f := range []string{"secret-identity/SecretStore/shop/token", "secret-identity/SecretStore/shop/fake", "secret-identity/UUID/shop/id"} {
 		if d := decisionOf(r, f); d != nil {
 			t.Errorf("%s: decision %+v, want none", f, d)
 		}

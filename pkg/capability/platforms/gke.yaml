@@ -107,6 +107,8 @@ translate:
       parameter: type
       values: [pd-standard, hyperdisk-throughput]
       default: true
+      # a class without type gets pd-standard, kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@v1.26.15 pkg/parameters/parameters.go:34
+      driverDefault: pd-standard
       # a regional persistent disk keeps a copy in two zones, set by replication-type beside the type
       zoneParameter: replication-type
       zoneValues: [none, regional-pd]
@@ -254,6 +256,21 @@ translate:
         # the protocol of each backend Service port, by port name, the older key first
         # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/service.go#L28-L35
         backendProtocol: {servicePorts: [service.alpha.kubernetes.io/app-protocols, cloud.google.com/app-protocols]}
+  # the Persistent Disk types whose performance goes by their size, compared at the claims' sizes, in MiB/s, up to 64 TiB
+  # a baseline plus a rate a GiB, capped at the most any machine reaches, a smaller machine gives less, https://cloud.google.com/compute/docs/disks/performance read 2026-12-29
+  # pd-standard reads at 0.75 IOPS a GiB and writes at 1.5, the lower is the one written, and writes at 400 MiB/s at most
+  storageBySize:
+    pd-standard:
+      sizes:
+        - {upToGi: 65536, iopsPerGi: 0.75, throughputPerGi: 0.12, maxIOPS: 7500, maxThroughput: 400}
+    pd-balanced:
+      sizes:
+        - {upToGi: 65536, iops: 3000, iopsPerGi: 6, maxIOPS: 80000, throughput: 140, throughputPerGi: 0.28, maxThroughput: 1200}
+    pd-ssd:
+      sizes:
+        - {upToGi: 65536, iops: 6000, iopsPerGi: 30, maxIOPS: 100000, throughput: 240, throughputPerGi: 0.48, maxThroughput: 1200}
+    # provisioned on the disk with defaults SetDrift has no table for, so a class moved to or from one is asked about
+    hyperdisk-throughput: {}
   snapshotDriver: pd.csi.storage.gke.io
   nodes:
     pools: [cloud.google.com/gke-nodepool]

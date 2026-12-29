@@ -89,10 +89,10 @@ spec:
 		objs []*unstructured.Unstructured
 		ask  string
 	}{
-		{"100Gi claim", []*unstructured.Unstructured{class, claim("100Gi")}, "at 100 GiB 500 IOPS and 100 MB/s where the source gives 3000 IOPS"},
+		{"100Gi claim", []*unstructured.Unstructured{class, claim("100Gi")}, "at 100 GiB it gives 500 IOPS and 100 MB/s where the source gives 3000 IOPS and 131 MB/s"},
 		{"StatefulSet template", []*unstructured.Unstructured{class, sts}, "500 IOPS"},
 		{"1Ti claim", []*unstructured.Unstructured{class, claim("1Ti")}, ""},
-		{"no claims", []*unstructured.Unstructured{class}, "no claim of the class asks for a size"},
+		{"no claims", []*unstructured.Unstructured{class}, "with no size SetDrift can read it gives performance SetDrift doesn't know"},
 	} {
 		r, err := Translate(c.objs, platform.EKS, platform.AKS, load(t), nil, Source{})
 		if err != nil {
@@ -208,14 +208,16 @@ func TestStorageAKSToEKSTiers(t *testing.T) {
 
 // check that a zone-redundant disk says, loudly, that EBS keeps each disk in one zone, in the notes and RESTORE.md
 func TestStorageZoneRedundancyLost(t *testing.T) {
-	_, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_ZRS}", platform.AKS, platform.EKS)
+	// a claim of 100 GiB, Standard SSD's 500 IOPS and 100 MB/s, which gp3 holds
+	_, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_ZRS}", platform.AKS, platform.EKS, "100Gi")
 	// checking if the translation stops for the choice, with no note or lost item yet
 	d := decisionFor(r, "zone-redundancy/fast")
 	if d == nil || !slices.Equal(d.Options, []string{MultiAZ, SingleZone}) || d.Default != "" || len(r.Undecided()) != 1 || len(r.Lost) != 0 {
 		t.Fatalf("%+v\n%s", r.Decisions, notes(r))
 	}
 	// checking if multi-az gives the class gp3 with the loud note and one lost item
-	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_ZRS}")}
+	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_ZRS}"),
+		u(t, "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: ca, namespace: shop}\nspec: {storageClassName: fast, resources: {requests: {storage: 100Gi}}}")}
 	d.Choose = MultiAZ
 	r, err := Translate(objs, platform.AKS, platform.EKS, load(t), []Decision{*d}, Source{})
 	if err != nil {

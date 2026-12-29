@@ -187,6 +187,17 @@ func gceVolumes(disks []gceDisk) []*snapshotv1alpha1.Volume {
 	return vols
 }
 
+// classParams gives back the parameters of the storage class a volume uses, nil when its not in the snapshot
+func (d *restoreData) classParams(v *snapshotv1alpha1.Volume) map[string]string {
+	for _, r := range d.s.GetResources() {
+		if r.Kind == "StorageClass" && strings.HasPrefix(r.ApiVersion, "storage.k8s.io/") && r.Name == v.StorageClass {
+			params, _, _ := unstructured.NestedStringMap(d.manifests.of(r), "parameters")
+			return params
+		}
+	}
+	return nil
+}
+
 // classParam gives back a parameter of the storage class a volume uses, the first of keys it has, empty when its not in the snapshot
 func (d *restoreData) classParam(v *snapshotv1alpha1.Volume, keys ...string) string {
 	// finding the class in the snapshot's resources
@@ -450,10 +461,10 @@ func (d *restoreData) ownedShares(vols []*snapshotv1alpha1.Volume) []azureFileSh
 
 // azureFileSteps writes the commands that copy each Azure Files share in the source cluster's node resource group to a storage account outside it, and point its volume file at the copy
 // a share left there is deleted with the source cluster, so it's always copied, never reused in place
-// the volume file names no volumeAttributes and no nodeStageSecretRef, restoreVolume in restore_volumes.go writes only the handle, so the handle alone names the new account,
+// the volume file names no nodeStageSecretRef, and its volumeAttributes, fileAttributes in restore_volumes.go, leave out the keys naming the account, so the handle alone names the new account,
 // which the driver would take from those otherwise, kubernetes-sigs/azurefile-csi-driver@v1.35.11 pkg/azurefile/azurefile.go:900-924 and 1076-1084
 // an SMB share's key is read from the Secret azure-storage-account-<account>-secret in default, and without one with the cluster's identity from the account, azurefile.go:1046-1070,
-// so the target's kubelet identity, which the node plugin runs as, is given a role that reads the keys, and no key is ever printed or stored; an NFS share takes no key, azurefile.go:964-973
+// so the target's kubelet identity, which the node plugin runs as, is given a role that reads the keys, and no key is ever printed or stored; an NFS share takes no key, azurefile.go:959-966
 func (d *restoreData) azureFileSteps(p *playbook, shares []azureFileShare) {
 	q := d.diskPlaybook(p, d.aksp, "AKS", "Azure Files shares", "Azure Files shares")
 	q.printf("**Azure Files shares.** These shares are in the source cluster's node\n" +
@@ -478,8 +489,12 @@ func (d *restoreData) azureFileSteps(p *playbook, shares []azureFileShare) {
 		"azcopy login",
 	}
 	var vols []*snapshotv1alpha1.Volume
-	var odd, nfs []string
+	var odd, nfs, held []string
 	for _, f := range shares {
+		// the class's settings naming the source's account, its key's Secret, endpoint or identity, which the copy's volume file leaves out
+		if _, h := d.fileAttributes(f.v); len(h) > 0 {
+			held = append(held, fmt.Sprintf("%s (%s)", inlineCode(f.v.Namespace+"/"+f.v.Claim), strings.Join(codeSpans(h), ", ")))
+		}
 		// checking if the account and share are names Azure allows, which go on the command line as they are, if not the share is listed to copy by hand
 		if !accountName.MatchString(f.account) || !shareName.MatchString(f.share) {
 			odd = append(odd, f.v.Namespace+"/"+f.v.Claim)
@@ -510,6 +525,12 @@ func (d *restoreData) azureFileSteps(p *playbook, shares []azureFileShare) {
 	q.code(lines...)
 	// invoking oddHandles for the volumes whose handle the perl line couldnt show, its defined above
 	oddHandles(q, vols)
+	if len(held) > 0 {
+		q.printf("The volume files of %s leave out their class's settings that name the\n"+
+			"source's account, its key's Secret, endpoint or managed identity, which the new\n"+
+			"account doesn't have. Set the target's own in the volume file's\n"+
+			"`volumeAttributes` where the share needs them, like a private endpoint's server.\n\n", strings.Join(held, ", "))
+	}
 	if len(nfs) > 0 {
 		q.printf("The shares of %s are NFS. AzCopy copies an NFS share only between\n"+
 			"classic shares, made in a storage account, which the driver makes, keeping\n"+

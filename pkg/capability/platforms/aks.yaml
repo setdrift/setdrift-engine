@@ -103,6 +103,8 @@ translate:
       # Premium SSD (v1) sets its performance by size, so it reads as general SSD, gp3 on EKS
       values: [StandardSSD_LRS, StandardSSD_ZRS, PremiumV2_LRS, Premium_LRS, Premium_ZRS]
       default: true
+      # a class without skuName gets Standard SSD, kubernetes-sigs/azuredisk-csi-driver@v1.36.4 pkg/azureutils/azure_disk_utils.go:58 and 549-555, the in-tree provisioner's classes migrate to it
+      driverDefault: StandardSSD_LRS
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: "3000", DiskMBpsReadWrite: "125"}}
       # in most regions with zones Premium SSD v2 attaches only to VMs in a zone, so without zones in the target profile it's Premium SSD, whose performance is its size's
       # https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#premium-ssd-v2-limitations read 2026-12-29
@@ -285,7 +287,7 @@ translate:
   # Premium SSD (v1) gives by its size, the smallest size holding the claim, its base provisioned IOPS and MB/s, without bursting or performance plus
   # https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssds read 2026-12-29
   storageBySize:
-    Premium_LRS:
+    Premium_LRS: &premium
       throughputDecimal: true
       sizes:
         - {upToGi: 4, iops: 120, throughput: 25}
@@ -302,6 +304,25 @@ translate:
         - {upToGi: 8192, iops: 16000, throughput: 500}
         - {upToGi: 16384, iops: 18000, throughput: 750}
         - {upToGi: 32767, iops: 20000, throughput: 900}
+    # ZRS disks have the same scale targets as LRS ones, https://learn.microsoft.com/azure/virtual-machines/disks-redundancy#compare-zrs-and-lrs-disks read 2026-12-29
+    Premium_ZRS: *premium
+    # Standard SSD gives up to 500 IOPS and 100 MB/s through E50, then more by size, https://learn.microsoft.com/azure/virtual-machines/disks-types#standard-ssds read 2026-12-29
+    StandardSSD_LRS: &standardssd
+      throughputDecimal: true
+      sizes:
+        - {upToGi: 4096, iops: 500, throughput: 100}
+        - {upToGi: 8192, iops: 2000, throughput: 400}
+        - {upToGi: 16384, iops: 4000, throughput: 600}
+        - {upToGi: 32767, iops: 6000, throughput: 750}
+    StandardSSD_ZRS: *standardssd
+    # Standard HDD gives up to 500 IOPS and 60 MB/s through S50, then more by size, https://learn.microsoft.com/azure/virtual-machines/disks-types#standard-hdds read 2026-12-29
+    Standard_LRS:
+      throughputDecimal: true
+      sizes:
+        - {upToGi: 4096, iops: 500, throughput: 60}
+        - {upToGi: 8192, iops: 1300, throughput: 300}
+        - {upToGi: 16384, iops: 2000, throughput: 500}
+        - {upToGi: 32767, iops: 2000, throughput: 500}
   snapshotDriver: disk.csi.azure.com
   # the Pod label Azure CNI reads to put default-deny ingress and egress ACLs on a Windows Pod's NIC, with no NetworkPolicy object, read with strconv.ParseBool
   # only CNS's SwiftV2 middleware reads it, attached only on nodes labeled for SwiftV2, and only its Windows build applies it, so Linux Pods stay open

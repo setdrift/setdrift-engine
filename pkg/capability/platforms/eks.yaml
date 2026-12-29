@@ -129,6 +129,8 @@ translate:
       parameter: type
       values: [gp3, gp2]
       default: true
+      # a class without type gets gp3, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:801-805
+      driverDefault: gp3
       zoneParameter: configurationType
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
@@ -466,6 +468,27 @@ translate:
           params: [sslRedirectPort, wafv2AclArn, wafv2AclName]
         # a renamed field below another is named by its path, subnets.tags and listeners' listenerAttributes, which Auto Mode doesn't read under their old names
         renames: {certificateArn: certificateARNs, PrefixListsIDs: prefixListsIDs, subnets.tags: subnets.matchTags, listeners.listenerAttributes: listeners.attributes}
+  # the EBS types whose performance goes by their size, compared at the claims' sizes, in MiB/s
+  storageBySize:
+    # gp2 gives 3 IOPS a GiB, 100 at least and 16,000 at most, and 128 MiB/s up to 170 GiB, 250 MiB/s from 334 GiB, between them it only bursts to 250, so its throughput there isn't known
+    # https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html#gp2-performance read 2026-12-29, up to 16 TiB
+    gp2:
+      sizes:
+        - {upToGi: 33, iops: 100, throughput: 128}
+        - {upToGi: 170, iopsPerGi: 3, throughput: 128}
+        - {upToGi: 333, iopsPerGi: 3}
+        - {upToGi: 5333, iopsPerGi: 3, throughput: 250}
+        - {upToGi: 16384, iops: 16000, throughput: 250}
+    # st1 gives a baseline of 40 MiB/s a TiB, 500 at most, and sc1 12 MiB/s a TiB, 192 at most, from 125 GiB to 16 TiB, https://docs.aws.amazon.com/ebs/latest/userguide/hdd-vols.html read 2026-12-29
+    # their IOPS are 500 and 250 at most, of 1 MiB each, https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volume-types.html#vol-type-hdd read 2026-12-29
+    st1:
+      sizes:
+        - {upToGi: 16384, iops: 500, throughputPerGi: 0.0390625, maxThroughput: 500}
+    sc1:
+      sizes:
+        - {upToGi: 16384, iops: 250, throughputPerGi: 0.01171875, maxThroughput: 192}
+    # previous-generation magnetic volumes, which SetDrift has no table for, so a class moved to or from one is asked about
+    standard: {}
   snapshotDriver: ebs.csi.eks.amazonaws.com
   nodes:
     pools: [eks.amazonaws.com/nodegroup, karpenter.sh/nodepool]

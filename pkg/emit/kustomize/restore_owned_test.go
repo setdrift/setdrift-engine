@@ -116,9 +116,47 @@ func TestNFSVolumeProtocol(t *testing.T) {
 	if !strings.Contains(string(b), "volumeAttributes:\n      protocol: nfs") {
 		t.Errorf("volume file:\n%s", b)
 	}
+	// an SMB share's gets its class's parameters, as dynamic provisioning gives them, and a disk's none
 	smb := withVolume(aksSnapshot(&snapshotv1alpha1.AzureInventory{}), "azurefile-csi", "file.csi.azure.com", `{"skuName":"Premium_LRS"}`, "file.csi.azure.com", "MC_acme_prod_eastus2#f1234abcd#pvc-4", "")
-	if got := (&restoreData{s: smb}).volumeAttributes(smb.Inventory.Volumes[0]); got != nil {
+	if got := (&restoreData{s: smb}).volumeAttributes(smb.Inventory.Volumes[0]); len(got) != 1 || got["skuName"] != "Premium_LRS" {
 		t.Errorf("SMB attributes %v", got)
+	}
+	disk := withVolume(aksSnapshot(&snapshotv1alpha1.AzureInventory{}), "managed-csi", "disk.csi.azure.com", `{"skuName":"Premium_LRS"}`, "disk.csi.azure.com", azureHandle, "")
+	if got := (&restoreData{s: disk}).volumeAttributes(disk.Inventory.Volumes[0]); got != nil {
+		t.Errorf("disk attributes %v", got)
+	}
+}
+
+// check that a copied share's volume file carries its class's parameters as its volumeAttributes, as dynamic provisioning does, so encryptInTransit and mountPermissions survive,
+// without the keys naming the source's account, which win over the handle, and that those naming its endpoint or key's Secret are held and said in RESTORE.md
+// kubernetes-sigs/azurefile-csi-driver@v1.35.11 pkg/azurefile/controllerserver.go:901 and azurefile.go:900-924
+func TestCopiedShareAttributes(t *testing.T) {
+	s := aksSnapshot(&snapshotv1alpha1.AzureInventory{ClusterName: "prod", ResourceGroup: "acme-prod", NodeResourceGroup: "MC_acme_prod_eastus2"})
+	s = withVolume(s, "azurefile-nfs", "file.csi.azure.com",
+		`{"protocol":"nfs","encryptInTransit":"true","mountPermissions":"0750","storageAccount":"f1234abcd","resourceGroup":"MC_acme_prod_eastus2","server":"f1234abcd.privatelink.file.core.windows.net","csi.storage.k8s.io/provisioner-secret-name":"azure"}`,
+		"file.csi.azure.com", "MC_acme_prod_eastus2#f1234abcd#pvc-3###shop", "")
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	vol := readFile(t, ClusterDir(dir, "prod"), "restore/volumes/shop/data-db-0.yaml")
+	for _, want := range []string{"encryptInTransit: \"true\"", "mountPermissions: \"0750\"", "protocol: nfs"} {
+		if !strings.Contains(vol, want) {
+			t.Errorf("volume file lacks %q:\n%s", want, vol)
+		}
+	}
+	for _, not := range []string{"storageAccount", "resourceGroup", "server", "provisioner-secret"} {
+		if strings.Contains(vol, not) {
+			t.Errorf("volume file has %q:\n%s", not, vol)
+		}
+	}
+	if got := readFile(t, ClusterDir(dir, "prod"), "platform/azure/aks/RESTORE.md"); !strings.Contains(got, "The volume files of `shop/data-db-0` (`server`) leave out") {
+		t.Errorf("RESTORE.md:\n%s", got)
+	}
+	// a share used in place, outside the node resource group, keeps its endpoint
+	s.Inventory.Volumes[0].VolumeHandle = "acme-data#f1234abcd#pvc-3###shop"
+	if got := (&restoreData{s: s}).volumeAttributes(s.Inventory.Volumes[0]); got["server"] == "" || got["storageAccount"] != "" {
+		t.Errorf("in place %v", got)
 	}
 }
 

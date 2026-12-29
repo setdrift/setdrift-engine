@@ -26,6 +26,8 @@ func (t *translator) volumeAttributesClass(p *Patch, ref string, o *unstructured
 	tt := t.targetTier(tier)
 	newParams := map[string]any{}
 	var why []string
+	// decided is true when the user left it out already, for storage-attributes
+	decided := false
 	// the tiers as a VolumeAttributesClass's parameters name the IOPS and throughput, ForAttributes is defined in pkg/capability/capability.go
 	var asSrc, asTgt *capability.StorageTier
 	if src != nil && tt != nil && tt.Performance != nil && src.Performance != nil {
@@ -41,7 +43,16 @@ func (t *translator) volumeAttributesClass(p *Patch, ref string, o *unstructured
 		what := fmt.Sprintf("%s sets %s on %s's %s class, which comes out as %s on a node whose machine can't attach the other type, and %s's driver refuses a VolumeAttributesClass setting IOPS or throughput on %s, so a claim naming it there stays Pending. as-is writes it, for nodes whose disks take them; leave-out leaves it out, and the claims naming it get their StorageClass's performance",
 			ref, formatParams(params), t.tgt.Name, tt.Tier, tt.MayComeOutAs, t.tgt.Name, tt.MayComeOutAs)
 		if t.decide(Decision{Feature: "storage-attributes/" + o.GetName(), What: what, Options: []string{AsIs, LeaveOut}, Basis: Fingerprint(o.Object)}) == LeaveOut {
-			newParams = map[string]any{}
+			newParams, decided = map[string]any{}, true
+		}
+	}
+	// checking if it's left out and it sets anything, if so its claims get their StorageClass's performance on the target, which SetDrift can't say holds what it set, and it's the below-source decision with no default
+	// below-source leaves it out, the claims naming it getting their StorageClass's, unless leave-out was decided already for storage-attributes
+	if len(newParams) == 0 && len(params) > 0 && !decided {
+		what := fmt.Sprintf("%s sets %s, which %s's class for it doesn't take, so it's left out and the claims naming it get their StorageClass's performance on %s, which may be less. below-source leaves it out, for you to set what the claims need by hand",
+			ref, formatParams(params), t.tgt.Name, t.tgt.Name)
+		if t.decide(Decision{Feature: "storage-floor/" + "VolumeAttributesClass/" + o.GetName(), What: what, Options: []string{BelowSource}, Basis: Fingerprint(o.Object)}) == "" {
+			return
 		}
 	}
 	if len(newParams) == 0 {

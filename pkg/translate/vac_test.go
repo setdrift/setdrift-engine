@@ -54,9 +54,23 @@ func TestVACToGKE(t *testing.T) {
 	}
 }
 
-// check that on AKS without zones, whose Premium SSD takes no IOPS, the class is left out and the claim loses its name for it, so it provisions
+// belowVAC answers the left-out VolumeAttributesClass's storage-floor below-source
+var belowVAC = []Decision{{Feature: "storage-floor/VolumeAttributesClass/io2-fast", Choose: BelowSource}}
+
+// check that on AKS without zones, whose Premium SSD takes no IOPS, leaving the class out is the below-source decision, with no default, which SetDrift can't say the claims' StorageClass holds
+// and below-source leaves it out, the claim losing its name for it, so it provisions
 func TestVACLeftOutOnAKS(t *testing.T) {
 	r, err := Translate(vacObjects(t), platform.EKS, platform.AKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := decisionOf(r, "storage-floor/VolumeAttributesClass/io2-fast"); d == nil || d.Default != "" || !strings.Contains(d.What, "iops=40000") {
+		t.Errorf("decision %+v", d)
+	}
+	if p := patchFor(r, "VolumeAttributesClass", "io2-fast"); p != nil {
+		t.Errorf("left out undecided %+v", p)
+	}
+	r, err = Translate(vacObjects(t), platform.EKS, platform.AKS, load(t), belowVAC, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +112,7 @@ spec:
   instances: 3
   storage:
     pvcTemplate: {storageClassName: fast, volumeAttributesClassName: io2-fast, accessModes: [ReadWriteOnce], resources: {requests: {storage: 100Gi}}}`))
-	r, err := Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{})
+	r, err := Translate(objs, platform.EKS, platform.AKS, load(t), belowVAC, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}

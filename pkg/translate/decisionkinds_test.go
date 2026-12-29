@@ -38,7 +38,7 @@ var decisionKinds = []struct {
 	{PolicyKindFeature("ciliumnetworkpolicy.cilium.io"), [][]string{{Require, AcceptUnenforced, LeaveOut}}},
 	{"storage/fast", [][]string{{LeaveOut}}},
 	{"storage-encryption/fast", [][]string{{Encrypted, AccountDefault}}},
-	{"storage-floor/fast", [][]string{{BelowSource, LeaveOut}}},
+	{"storage-floor/fast", [][]string{{BelowSource, LeaveOut}, {BelowSource}}},
 	{"storage-per-gib/fast", [][]string{{BelowSource, LeaveOut}}},
 	{"storage-built/fast", [][]string{{Equivalent, LeaveOut}}},
 	{"identity/shop/web", [][]string{{KeepSource, LeaveOut}}},

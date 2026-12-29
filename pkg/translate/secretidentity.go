@@ -7,6 +7,7 @@ package translate
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -201,16 +202,19 @@ func (t *translator) storeIdentities(objs []*unstructured.Unstructured) {
 			continue
 		}
 		cloud := t.storeCloud(o)
-		// checking if it's a generator of a cloud the map names, or a ClusterGenerator of one by its kind, if so it reads that cloud
-		gen := false
-		if cloud == "" && o.GroupVersionKind().Group == "generators.external-secrets.io" {
+		spec, _ := o.Object["spec"].(map[string]any)
+		// checking if it's a generator, or a ClusterGenerator by the kind it names, if so the map says if its kind runs with a cloud identity, and whose
+		// a ClusterGenerator names its generator's kind, external-secrets/external-secrets@v3.0.0 apis/generators/v1alpha1/types_cluster.go:26 and 32-66
+		gen, local := o.GroupVersionKind().Group == "generators.external-secrets.io", false
+		if gen {
 			kind := o.GetKind()
-			// a ClusterGenerator names its generator's kind, external-secrets/external-secrets@v3.0.0 apis/generators/v1alpha1/types_cluster.go:26 and 38-66
 			if kind == "ClusterGenerator" {
-				kind, _, _ = unstructured.NestedString(o.Object, "spec", "kind")
+				kind, _, _ = unstructured.NestedString(spec, "kind")
 			}
-			cloud = t.cloudOf(t.m.SecretGeneratorOwners(kind))
-			gen = cloud != ""
+			local = t.m.LocalSecretGenerator(kind)
+			if cloud == "" {
+				cloud = t.cloudOf(t.m.SecretGeneratorOwners(kind))
+			}
 		}
 		// lacks tells if a ServiceAccount, on the target, hasn't the identity the object reads with
 		lacks := func(sa string) bool {
@@ -221,15 +225,16 @@ func (t *translator) storeIdentities(objs []*unstructured.Unstructured) {
 			return !ok || src != "" && t.identityCloud(sa) != src
 		}
 		var off, wild []string
-		refs := saRefs(o.Object["spec"])
+		refs := saRefs(spec)
 		if len(refs) == 0 {
-			// checking if it's a store or generator of a known cloud naming no credentials, if so it runs as the External Secrets controller's ServiceAccount
-			// a generator the map doesn't name, like Password or UUID, isn't cloud-bound, and is passed over
-			spec, _ := o.Object["spec"].(map[string]any)
-			if _, store := spec["provider"]; !store && !gen || cloud == "" || credentialRef(spec) {
+			// checking if it names no credential, if so it runs as the External Secrets controller's ServiceAccount, and its cloud identity, which changes on the target
+			// only a generator kind or a provider the map knows runs with none is passed over, like Password or fake, any other, Vault's AWS IAM auth with no jwt and no secretRef among them, is asked about
+			// a store's provider is the one key under spec.provider, external-secrets@v3.0.0 providers/v1/vault/auth_iam.go:91-94 signs with the pod's own AWS identity
+			prov, store := spec["provider"].(map[string]any)
+			if !store && !gen || local || credentialRef(spec) || !gen && len(prov) == 1 && t.m.LocalSecretProvider(slices.Collect(maps.Keys(prov))[0]) {
 				continue
 			}
-			wild = append(wild, "the External Secrets controller's own ServiceAccount, as it names none")
+			wild = append(wild, "the External Secrets controller's own ServiceAccount, as it names none, and the controller's cloud identity")
 		}
 		for _, ref := range refs {
 			name := ref["name"].(string)
@@ -261,8 +266,10 @@ func (t *translator) storeIdentities(objs []*unstructured.Unstructured) {
 		ref := o.GetKind() + " " + qualified(o)
 		reads := "reads its secrets"
 		switch {
-		case gen:
+		case gen && cloud != "":
 			reads = "calls " + cloudName(t, cloud)
+		case gen:
+			reads = "generates its secrets"
 		case cloud != "":
 			reads = fmt.Sprintf("reads %s's secret manager", cloudName(t, cloud))
 		}

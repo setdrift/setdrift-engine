@@ -5,6 +5,7 @@
 package translate
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -421,7 +422,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), claimGi: claimGiOf(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, nonZonal: nonZonal}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), claimGi: claimGiOf(objs), vacs: vacsOf(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, nonZonal: nonZonal}
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
 	t.jwtStores, t.storeUsers = jwtStoresOf(objs), storeUsersOf(objs)
@@ -622,21 +623,43 @@ func claimSizes(objs []*unstructured.Unstructured) map[string]int {
 	return out
 }
 
-// claimGiOf takes the objects and gives back the sizes, in GiB rounded up, the claims of each StorageClass ask for, by class name, each once and sorted
-// the claims are the PersistentVolumeClaims and the claim templates claimsOf reads, a StatefulSet's among them
-func claimGiOf(objs []*unstructured.Unstructured) map[string][]int {
-	out := map[string][]int{}
+// vacsOf gives back the export's VolumeAttributesClasses, by name
+func vacsOf(objs []*unstructured.Unstructured) map[string]*unstructured.Unstructured {
+	out := map[string]*unstructured.Unstructured{}
+	for _, o := range objs {
+		if o.GetKind() == "VolumeAttributesClass" {
+			out[o.GetName()] = o
+		}
+	}
+	return out
+}
+
+// claimAt is one size a claim of a class asks for, in GiB rounded up, 0 when SetDrift can't read it, with the VolumeAttributesClass it names, empty for none
+type claimAt struct {
+	gi  int
+	vac string
+}
+
+// claimGiOf takes the objects and gives back the sizes, in GiB rounded up, and VolumeAttributesClasses, the claims of each StorageClass ask for, by class name, each once and sorted
+// the claims are the PersistentVolumeClaims and the claim templates claimsOf reads, a StatefulSet's among them, a size SetDrift can't read is 0, which asks when the class goes by size
+func claimGiOf(objs []*unstructured.Unstructured) map[string][]claimAt {
+	out := map[string][]claimAt{}
 	for _, c := range claimsOf(objs) {
 		cls, _ := c.spec["storageClassName"].(string)
-		size, _, _ := unstructured.NestedString(c.spec, "resources", "requests", "storage")
-		q, err := resource.ParseQuantity(size)
-		if cls == "" || err != nil {
+		if cls == "" {
 			continue
 		}
-		gi := int((q.Value() + (1 << 30) - 1) >> 30)
-		if !slices.Contains(out[cls], gi) {
-			out[cls] = append(out[cls], gi)
-			slices.Sort(out[cls])
+		vac, _ := c.spec["volumeAttributesClassName"].(string)
+		size, _, _ := unstructured.NestedString(c.spec, "resources", "requests", "storage")
+		gi := 0
+		if q, err := resource.ParseQuantity(size); err == nil {
+			// rounding up, the disk holding the claim is never smaller than it
+			gi = int((q.Value() + (1 << 30) - 1) >> 30)
+		}
+		at := claimAt{gi: gi, vac: vac}
+		if !slices.Contains(out[cls], at) {
+			out[cls] = append(out[cls], at)
+			slices.SortFunc(out[cls], func(a, b claimAt) int { return cmp.Or(cmp.Compare(a.gi, b.gi), strings.Compare(a.vac, b.vac)) })
 		}
 	}
 	return out
@@ -661,8 +684,10 @@ type translator struct {
 	storeUsers map[string][]storeUser
 	// claimMin is the smallest size, in GiB rounded up, a claim of each StorageClass asks for, by class name
 	claimMin map[string]int
-	// claimGi are the sizes, in GiB rounded up, the claims of each StorageClass ask for, by class name, sorted, claimGiOf gives them
-	claimGi map[string][]int
+	// claimGi are the sizes, in GiB rounded up, and VolumeAttributesClasses the claims of each StorageClass ask for, by class name, sorted, claimGiOf gives them
+	claimGi map[string][]claimAt
+	// vacs are the export's VolumeAttributesClasses, by name
+	vacs map[string]*unstructured.Unstructured
 	// profile is the target profile, nil when there's none
 	profile *targetprofile.Profile
 	// comps are what the translation knows of the source's components, for a Service a class mutator's webhook may change
@@ -1319,36 +1344,55 @@ func (t *translator) storageFloor(p *Patch, ref string, c map[string]any, src, t
 	return tt, why, false
 }
 
-// gives is what a class gives a disk of gi GiB, its IOPS and throughput in bytes a second, from the platform's size table for its type when its performance is its size's,
-// else what it sets, else its tier's baseline, sized is true when it went by the size, and ok false when the map doesn't say
-func gives(tr *capability.Translate, tier *capability.StorageTier, params map[string]string, gi int) (iops int, thr int64, sized, ok bool) {
+// diskPerf is what a class gives a disk of one size, its IOPS and its throughput in bytes a second, each ok false when the map doesn't say
+// sized is true when its type's performance goes by its size, and described when the map says anything of its performance, a share's tier says nothing
+type diskPerf struct {
+	iops          int
+	thr           int64
+	iopsOK, thrOK bool
+	sized         bool
+	described     bool
+}
+
+// gives is what a class gives a disk of gi GiB, from the platform's size table for its type when its performance goes by its size, else what it sets, else its tier's baseline
+// a class that doesn't set its tier's parameter is read as the driver's default type, and when the map doesn't name one its type isn't known, so neither is what it gives
+func gives(tr *capability.Translate, tier *capability.StorageTier, params map[string]string, gi int) diskPerf {
 	if tier == nil {
-		return 0, 0, false, false
+		return diskPerf{}
 	}
-	if v, set := param(params, tier.Parameter); set {
+	v, set := param(params, tier.Parameter)
+	if !set && tier.DriverDefault != "" {
+		v, set = tier.DriverDefault, true
+	}
+	if set {
 		if bs, found := tr.BySize(v); found {
-			if gi <= 0 {
-				return 0, 0, true, false
+			out := diskPerf{sized: true, described: true}
+			if d, in := bs.At(gi); in && gi > 0 {
+				iops, thr, iok, tok := d.Gives(gi)
+				out.iops, out.thr, out.iopsOK, out.thrOK = iops, throughputBytes(thr, bs.ThroughputDecimal), iok, tok
 			}
-			d, in := bs.At(gi)
-			return d.IOPS, throughputBytes(d.Throughput, bs.ThroughputDecimal), true, in
+			return out
 		}
 	}
-	pf := tier.Performance
-	if pf == nil {
-		return 0, 0, false, false
+	// checking if the tier goes by a parameter the class doesn't set, and the map names no driver default, if so its type isn't known, nor what it gives
+	if tier.Parameter != "" && !set {
+		return diskPerf{described: true}
 	}
-	iops, thrN := pf.BaseIOPS, pf.BaseThroughput
+	pf := tier.Performance
+	// checking if the map says nothing of its performance, if so a disk's, its tier going by a parameter, isn't known, and a share's isn't compared
+	if pf == nil {
+		return diskPerf{described: tier.Parameter != ""}
+	}
+	out := diskPerf{described: true, iops: pf.BaseIOPS}
+	thrN := pf.BaseThroughput
 	if n, _ := perfNum(params, pf.IOPS, ""); n > 0 {
-		iops = n
+		out.iops = n
 	}
 	if n, _ := perfNum(params, pf.Throughput, pf.ThroughputUnit); n > 0 {
 		thrN = n
 	}
-	if iops == 0 && thrN == 0 {
-		return 0, 0, false, false
-	}
-	return iops, throughputBytes(thrN, pf.ThroughputDecimal), false, true
+	out.thr, out.iopsOK, out.thrOK = throughputBytes(thrN, pf.ThroughputDecimal), out.iops > 0, thrN > 0
+	return out
 }
 
 // throughputBytes takes a throughput in MB/s, or MiB/s when not decimal, and gives it in bytes a second
@@ -1359,10 +1403,73 @@ func throughputBytes(v int, decimal bool) int64 {
 	return int64(v) << 20
 }
 
+// perfShown says a disk's IOPS and throughput, the ones the map knows
+func perfShown(d diskPerf) string {
+	var parts []string
+	if d.iopsOK {
+		parts = append(parts, fmt.Sprintf("%d IOPS", d.iops))
+	}
+	if d.thrOK {
+		parts = append(parts, fmt.Sprintf("%d MB/s", d.thr/1_000_000))
+	}
+	if len(parts) == 0 {
+		return "performance SetDrift doesn't know"
+	}
+	return strings.Join(parts, " and ")
+}
+
+// withAttributes takes what a claim's StorageClass gives and the VolumeAttributesClass it names, and gives back what the claim gets, the class's IOPS and throughput winning where it sets them
+// on the target the class's values count only where its tier takes them, capped at its limits, else the claim gets its StorageClass's
+func (t *translator) withAttributes(d diskPerf, vac string, target bool) diskPerf {
+	o := t.vacs[vac]
+	if o == nil {
+		return d
+	}
+	drv, _, _ := unstructured.NestedString(o.Object, "driverName")
+	params, _, _ := unstructured.NestedStringMap(o.Object, "parameters")
+	_, src := t.tierOf(drv, params)
+	if src == nil || src.Performance == nil {
+		// checking if it sets anything, if so the source's claim gets what SetDrift doesn't know
+		if !target && len(params) > 0 {
+			return diskPerf{sized: d.sized, described: true}
+		}
+		return d
+	}
+	pf := src.Performance.ForAttributes()
+	iops, _ := perfNum(params, pf.IOPS, "")
+	thr, _ := perfNum(params, pf.Throughput, pf.ThroughputUnit)
+	thrB := throughputBytes(thr, src.Performance.ThroughputDecimal)
+	if target {
+		tt := t.targetTier(src.Tier)
+		if tt == nil || tt.Performance == nil || slices.Contains(t.vacOut, vac) {
+			return d
+		}
+		if m := tt.Performance.MaxIOPS; m > 0 && iops > m {
+			iops = m
+		}
+		if m := throughputBytes(tt.Performance.MaxThroughput, tt.Performance.ThroughputDecimal); m > 0 && thrB > m {
+			thrB = m
+		}
+		if tt.Performance.Throughput == "" {
+			thr = 0
+		}
+	}
+	if iops > 0 {
+		d.iops, d.iopsOK = iops, true
+	}
+	if thr > 0 {
+		d.thr, d.thrOK = thrB, true
+	}
+	d.described = true
+	return d
+}
+
 // sizeFloor takes a class's target tier and the parameters written for it, and asks when, at the size of a claim of the class, it gives less IOPS or throughput than the source's class gives at that size,
-// like gp3's 3,000 IOPS becoming a 100 GiB Premium SSD's 500, the sizes from the claims and StatefulSet claim templates naming the class, and the per-size performance from the platforms' storageBySize
-// a class whose performance goes by size, on either side, with no claim of a known size asks as well, there's no size to say it holds at
-// it's the below-source decision source-floor asks, with no default: below-source writes the class as it is and leaves the rest to set by hand, leave-out takes the class out, stop is true when it's left out
+// like gp3's 3,000 IOPS becoming a 100 GiB Premium SSD's 500, the sizes from the claims and StatefulSet claim templates naming the class, the per-size performance from the platforms' storageBySize,
+// and a claim's VolumeAttributesClass winning over its class where it sets them
+// whatever SetDrift doesn't know asks too, with no default: a class whose type goes by its size with no claim of a known size, a type with no table, a size above the table, a side that gives no numbers
+// only two classes that both set their performance, neither going by size, aren't compared, carry caps them at the target's limits with a note, and source-floor raises them
+// it's the below-source decision source-floor asks: below-source writes the class as it is and leaves the rest to set by hand, leave-out takes the class out, stop is true when it's left out
 func (t *translator) sizeFloor(p *Patch, ref string, c map[string]any, src, tt *capability.StorageTier, params map[string]string, newParams map[string]any, why []string) ([]string, bool) {
 	feature := "storage-floor/" + qualifiedName(p)
 	// checking if source-floor asked it already, storageFloor found no tier holding them
@@ -1384,46 +1491,72 @@ func (t *translator) sizeFloor(p *Patch, ref string, c map[string]any, src, tt *
 		written[k] = fmt.Sprint(v)
 	}
 	written[tt.Parameter] = fmt.Sprint(tt.Class.Parameters[tt.Parameter])
-	sizes := t.claimGi[qualifiedName(p)]
-	var less []string
-	check := func(gi int) bool {
-		si, st, ssized, sok := gives(srcTr, src, params, gi)
-		ti, tth, tsized, tok := gives(&t.tgt.Translate, tt, written, gi)
-		if (ssized || tsized) && gi <= 0 {
-			return false
-		}
-		// a class whose performance doesn't go by size on either side is carried, capped at the target's limits with a note, as before, source-floor raising it
-		if !ssized && !tsized || !sok || !tok {
-			return true
-		}
-		if ti < si || tth < st {
-			less = append(less, fmt.Sprintf("at %d GiB %d IOPS and %d MB/s where the source gives %d IOPS and %d MB/s", gi, ti, tth/1_000_000, si, st/1_000_000))
-		}
-		return true
+	claims := t.claimGi[qualifiedName(p)]
+	if len(claims) == 0 {
+		claims = []claimAt{{}}
 	}
-	if len(sizes) == 0 {
-		sizes = []int{0}
+	var less, unknown []string
+	for _, ca := range claims {
+		s := t.withAttributes(gives(srcTr, src, params, ca.gi), ca.vac, false)
+		d := t.withAttributes(gives(&t.tgt.Translate, tt, written, ca.gi), ca.vac, true)
+		at := "with no size SetDrift can read"
+		if ca.gi > 0 {
+			at = fmt.Sprintf("at %d GiB", ca.gi)
+		}
+		if ca.vac != "" {
+			at += " with VolumeAttributesClass " + ca.vac
+		}
+		// checking if neither side says anything of its performance, like a file share's, if so there's nothing to compare
+		if !s.described && !d.described {
+			continue
+		}
+		some := func(d diskPerf) bool { return d.iopsOK || d.thrOK }
+		// checking if neither goes by size, if so two classes that both set theirs are carry's, capped with a note
+		if !s.sized && !d.sized && ca.vac == "" && some(s) && some(d) {
+			continue
+		}
+		short, gap := false, !some(s) || !some(d)
+		for _, m := range []struct {
+			sOK, dOK bool
+			sv, dv   int64
+		}{{s.iopsOK, d.iopsOK, int64(s.iops), int64(d.iops)}, {s.thrOK, d.thrOK, s.thr, d.thr}} {
+			switch {
+			// a source that sets its performance and doesn't set this one has none of it to keep, a source going by size whose table doesn't say isn't known
+			case !m.sOK:
+				gap = gap || s.sized
+			case !m.dOK:
+				gap = true
+			case m.dv < m.sv:
+				short = true
+			}
+		}
+		if short {
+			less = append(less, fmt.Sprintf("%s it gives %s where the source gives %s", at, perfShown(d), perfShown(s)))
+		}
+		if gap && !short {
+			unknown = append(unknown, fmt.Sprintf("%s it gives %s where the source gives %s", at, perfShown(d), perfShown(s)))
+		}
 	}
-	known := true
-	for _, gi := range sizes {
-		known = check(gi) && known
-	}
-	if known && len(less) == 0 {
+	if len(less) == 0 && len(unknown) == 0 {
 		return why, false
 	}
 	class := fmt.Sprint(tt.Class.Parameters[tt.Parameter])
-	what := fmt.Sprintf("%s is written as %s on %s, which gives less than the source's class", ref, class, t.tgt.Name)
+	what := fmt.Sprintf("%s is written as %s on %s", ref, class, t.tgt.Name)
 	if len(less) > 0 {
-		what += ", " + strings.Join(less, "; ")
+		what += ", which gives less than the source's class, " + strings.Join(less, "; ")
 	}
-	if !known {
-		what += ". Its performance goes by the disk's size, and no claim of the class asks for a size SetDrift can read, so it can't say the class holds the source's"
+	if len(unknown) > 0 {
+		also := ""
+		if len(less) > 0 {
+			also = " also"
+		}
+		what += fmt.Sprintf(". SetDrift%s can't say it holds the source's performance, %s. A disk whose performance goes by its size needs a claim of a size SetDrift can read, within its type's table", also, strings.Join(unknown, "; "))
 	}
 	what += fmt.Sprintf(". below-source writes %s and leaves the rest to set by hand, or a larger claim; leave-out takes the class out", class)
 	if zonal, ok := t.nonZonal[tt.Tier]; ok {
 		what += fmt.Sprintf(". Name the target's zones in target.zones to write %s, which sets them", zonal)
 	}
-	switch t.decide(Decision{Feature: feature, What: what, Options: []string{BelowSource, LeaveOut}, Basis: Fingerprint([]any{c, class, sizes})}) {
+	switch t.decide(Decision{Feature: feature, What: what, Options: []string{BelowSource, LeaveOut}, Basis: Fingerprint([]any{c, class, fmt.Sprint(claims)})}) {
 	case LeaveOut:
 		p.Delete = true
 		p.Why = append(p.Why, "left out, as decided: "+what)
