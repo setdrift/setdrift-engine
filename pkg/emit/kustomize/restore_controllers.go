@@ -16,6 +16,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/emit/exportset"
 	"setdrift.io/setdrift-engine/pkg/helmsource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -525,15 +526,8 @@ func chartOf(label string) (chart, version string) {
 	return label, ""
 }
 
-// helmRelease gives back "<namespace>/<release>" of the helm release that installed r, or "" if helm didnt (or only the low-confidence label says so)
-func helmRelease(r *snapshotv1alpha1.Resource) string {
-	p := r.GetProvenance()
-	// checking if helm didnt install it, or only the low-confidence label says so
-	if p.GetSource() != snapshotv1alpha1.Source_SOURCE_HELM || p.GetEvidence()["confidence"] == "low" {
-		return ""
-	}
-	return p.GetManager()
-}
+// helmRelease gives back "<namespace>/<release>" of the helm release that installed r, invoking exportset.HelmRelease, its defined in pkg/emit/exportset/exportset.go
+func helmRelease(r *snapshotv1alpha1.Resource) string { return exportset.HelmRelease(r) }
 
 // webhookServices gives back "<namespace>/<service>" of the services a webhook configuration calls
 func webhookServices(m map[string]any) []string {
