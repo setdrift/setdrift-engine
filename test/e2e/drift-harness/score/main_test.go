@@ -297,6 +297,34 @@ func TestLeaveOut(t *testing.T) {
 	}
 }
 
+func TestLeaveOutAfterCRDCollision(t *testing.T) {
+	// the set ships applications.argoproj.io serving v1beta1, the cluster's own serves only v1alpha1
+	served := map[string]bool{"argoproj.io/v1alpha1 Application": true, "apiextensions.k8s.io/v1 CustomResourceDefinition": true}
+	exists := map[string]bool{"CustomResourceDefinition/applications.argoproj.io": true}
+	crd := map[string]any{"kind": "CustomResourceDefinition", "metadata": map[string]any{"name": "applications.argoproj.io"}, "spec": map[string]any{
+		"group": "argoproj.io", "names": map[string]any{"kind": "Application"},
+		"versions": []any{map[string]any{"name": "v1beta1", "served": true}},
+	}}
+	cart := map[string]any{"kind": "CustomResourceDefinition", "metadata": map[string]any{"name": "carts.acme.example"}, "spec": map[string]any{
+		"group": "acme.example", "names": map[string]any{"kind": "Cart"},
+		"versions": []any{map[string]any{"name": "v1", "served": true}},
+	}}
+	addCRDVersions([]map[string]any{crd, cart}, served, exists)
+	plain := map[string]any{"metadata": map[string]any{}}
+	app := Object{Ref: Ref{Kind: "Application", Namespace: "sd-c-x", Name: "shop"}, APIVersion: "argoproj.io/v1beta1"}
+	if got := leaveOut(app, plain, served, exists, true); !strings.Contains(got, "doesn't serve argoproj.io/v1beta1") {
+		t.Errorf("leaveOut(v1beta1 Application) = %q, want left out as not served", got)
+	}
+	app.APIVersion = "argoproj.io/v1alpha1"
+	if got := leaveOut(app, plain, served, exists, true); got != "" {
+		t.Errorf("leaveOut(v1alpha1 Application) = %q, want kept", got)
+	}
+	c := Object{Ref: Ref{Kind: "Cart", Namespace: "sd-c-x", Name: "shop"}, APIVersion: "acme.example/v1"}
+	if got := leaveOut(c, plain, served, exists, true); got != "" {
+		t.Errorf("leaveOut(Cart) = %q, want kept, its CRD is written", got)
+	}
+}
+
 func TestCRDVersions(t *testing.T) {
 	m := map[string]any{"kind": "CustomResourceDefinition", "spec": map[string]any{
 		"group": "acme.example", "names": map[string]any{"kind": "Cart"},
@@ -337,6 +365,9 @@ func TestHoldShare(t *testing.T) {
 		t.Errorf("line %q", line)
 	}
 	if _, line := holdShare([]Object{a, b}, map[Ref]bool{a.Ref: true, b.Ref: true}, 0.8); line != "plan: 2 of 2 objects held by before" {
+		t.Errorf("line %q", line)
+	}
+	if _, line := holdShare(nil, map[Ref]bool{}, 0.8); !strings.Contains(line, "WARNING: prep wrote no objects") {
 		t.Errorf("line %q", line)
 	}
 }

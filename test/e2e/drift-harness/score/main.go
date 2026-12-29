@@ -419,12 +419,13 @@ func runPrep(args []string, w io.Writer) error {
 			docs = append(docs, m)
 		}
 	}
-	// the versions the set's own CRDs serve are served once those CRDs are created, and its ServiceAccounts move with it
+	if *servedPath != "" && len(served) == 0 {
+		fmt.Fprintf(os.Stderr, "WARNING: prep: %s lists no served kinds, so every object of %s is left out\n", *servedPath, *ns)
+	}
+	addCRDVersions(docs, served, exists)
+	// the set's ServiceAccounts move into ns with it
 	sas := map[string]bool{}
 	for _, m := range docs {
-		for _, k := range crdVersions(m) {
-			served[k] = true
-		}
 		if meta, _ := m["metadata"].(map[string]any); m["kind"] == "ServiceAccount" && meta != nil {
 			if n, _ := meta["name"].(string); n != "" {
 				sas[n] = true
@@ -456,6 +457,10 @@ func runPrep(args []string, w io.Writer) error {
 		to.WriteString("---\n")
 		to.Write(y)
 		objs = append(objs, o)
+	}
+	fmt.Fprintf(os.Stderr, "prep: %s kept %d of %d objects, left out %d\n", *ns, len(objs), len(docs), len(docs)-len(objs))
+	if len(objs) == 0 {
+		fmt.Fprintf(os.Stderr, "WARNING: prep kept no objects of the set for %s, it tests nothing\n", *ns)
 	}
 	if err := os.WriteFile(*out, buf.Bytes(), 0o644); err != nil {
 		return err
@@ -523,6 +528,21 @@ func crdVersions(m map[string]any) []string {
 		out = append(out, servedKey(group+"/"+v, kind))
 	}
 	return out
+}
+
+// addCRDVersions adds to served the versions the set's CRDs serve, since they're served once those CRDs are created
+// a CRD already on the cluster is left out as a collision and never written, so the cluster's own versions stand and its versions aren't added
+func addCRDVersions(docs []map[string]any, served, exists map[string]bool) {
+	for _, m := range docs {
+		meta, _ := m["metadata"].(map[string]any)
+		name, _ := meta["name"].(string)
+		if exists["CustomResourceDefinition/"+name] {
+			continue
+		}
+		for _, k := range crdVersions(m) {
+			served[k] = true
+		}
+	}
 }
 
 // hookAnnotation is the annotation Helm reads an object's hook from, its weight and delete policy share the prefix
@@ -833,7 +853,9 @@ func holdShare(objs []Object, held map[Ref]bool, minHeld float64) ([]Object, str
 	if len(missing) > 0 {
 		line += ", missing: " + strings.Join(missing, ", ")
 	}
-	if len(objs) > 0 && float64(len(kept)) < minHeld*float64(len(objs)) {
+	if len(objs) == 0 {
+		line += "\nWARNING: prep wrote no objects, so the run tests nothing"
+	} else if float64(len(kept)) < minHeld*float64(len(objs)) {
 		line += fmt.Sprintf("\nWARNING: before holds %.0f%% of the objects prep wrote, below the %.0f%% floor (--min-held)",
 			100*float64(len(kept))/float64(len(objs)), 100*minHeld)
 	}
