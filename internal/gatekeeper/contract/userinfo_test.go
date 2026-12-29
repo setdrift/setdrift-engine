@@ -612,6 +612,11 @@ func TestDetectURLPasswordHostEnds(t *testing.T) {
 	for _, form := range []struct{ start, at, ref string }{
 		{"x%3A%2F%2Fu%3A", "%40cache", "%24%7BPW%7D"},
 		{"x%253A%252F%252Fu%253A", "%2540cache", "%2524%257BPW%257D"},
+		// a URL whose userinfo alone is encoded, its @ plain or encoded, with a host and with a host and port
+		{"s3://ops%3A", "@db", "%24%7BPW%7D"},
+		{"s3://ops%3A", "%40db", "%24%7BPW%7D"},
+		{"redis://ops%3A", "@cache:6379", "%24%7BPW%7D"},
+		{"redis://ops%3A", "@10.0.0.1", "%24%7BPW%7D"},
 	} {
 		for _, end := range []string{",%Zfoo", ",", "%Z", "%", "%2", "%2G", ";", ")", "'", `"`, " ", "\t", ""} {
 			if in := form.start + "Hunter2Hunter2" + form.at + end; Detect(in) == "" {

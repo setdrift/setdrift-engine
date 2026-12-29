@@ -389,6 +389,12 @@ func TestPartlyEncodedParity(t *testing.T) {
 		"https%3A//ops%40" + "acme.io:pw" + "@db.acme.io",
 		"https://ops%40" + "acme.io%3Apw%40" + "db.acme.io",
 		"https%3A//o'brien:s3'cret" + "%40cache",
+		// a URL whose userinfo alone is encoded with its host ending at a stray %
+		"s3://ops%3As3cret" + "@db%",
+		"s3://ops%3As3cret" + "@db%Z",
+		"s3://ops%3As3cret" + "@db,%Zfoo",
+		"s3://ops%3As3cret" + "@10.0.0.1%2",
+		"redis://ops%3As3cret" + "@cache:6379%",
 	} {
 		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
 			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
@@ -411,6 +417,9 @@ func TestPartlyEncodedParity(t *testing.T) {
 		"https%3A//git.acme.io:8443/acme/shop.git@v1.2.3",
 		"text=see%20https%3A//app.acme.io%20from%20ops:x%40" + "acme.io",
 		"https%3A//app.acme.io&from=ops:x%40" + "acme.io",
+		// a Windows drive's file URL whose host ends at a stray %
+		"file%3A%2F%2FC%3A%2Fx%40y%Z",
+		"file%3A/%2FC:%2fx%40y,%Zx",
 	} {
 		if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
 			t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
@@ -430,13 +439,16 @@ func TestPartlyEncodedCombinationsParity(t *testing.T) {
 				}
 				return plain
 			}
-			in := "https" + pick(0, ":", hex.colon) + pick(1, "/", hex.slash) + pick(2, "/", hex.slash) + "admin" + pick(3, ":", hex.other) + "s3cret" + pick(4, "@", "%40") + "db.acme.io"
-			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
-				t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
-			}
-			out, _ := redact.Values(map[string]any{"url": in})
-			if got := out.(map[string]any)["url"].(string); strings.Contains(got, "s3cret") || contract.Detect(got) != "" {
-				t.Errorf("%q: redacted to %q, want the password gone and nothing the gatekeeper flags", in, got)
+			// each with its host ending the value, at a stray %, at a % then a letter, at a comma then one and at a % then one hex digit
+			for _, end := range []string{"", "%", "%Z", ",%Zfoo", "%2"} {
+				in := "https" + pick(0, ":", hex.colon) + pick(1, "/", hex.slash) + pick(2, "/", hex.slash) + "admin" + pick(3, ":", hex.other) + "s3cret" + pick(4, "@", "%40") + "db.acme.io" + end
+				if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+					t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+				}
+				out, _ := redact.Values(map[string]any{"url": in})
+				if got := out.(map[string]any)["url"].(string); strings.Contains(got, "s3cret") || contract.Detect(got) != "" {
+					t.Errorf("%q: redacted to %q, want the password gone and nothing the gatekeeper flags", in, got)
+				}
 			}
 		}
 	}
@@ -555,6 +567,8 @@ func TestURLPasswordAfterCapParity(t *testing.T) {
 			strings.Repeat("https://git.acme.io:8443/acme/shop.git@v1.2.3,", n) + "redis://u:" + pw + "@cache.acme.io",
 			strings.Repeat("https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2C", n) + "https%3A%2F%2Fu%3A" + pw + "%40db",
 			strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + "redis://u:" + pw + "@cache.acme.io",
+			// a password that starts with an @, the judged match ends inside it
+			strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + "redis://u:@" + pw + "@cache.acme.io",
 		} {
 			// invoking Values, its defined in pkg/redact
 			out, _ := redact.Values(map[string]any{"v": in})
@@ -564,8 +578,9 @@ func TestURLPasswordAfterCapParity(t *testing.T) {
 			if got := out.(map[string]any)["v"].(string); strings.Contains(got, pw) || contract.Detect(got) != "" {
 				t.Errorf("%d: %.60q: want the password gone and nothing the gatekeeper flags", n, in)
 			}
+			// a password of an @ then a reference, like @${PW}, is a value to both, so the one that starts with an @ isnt checked with one
 			ref := strings.ReplaceAll(in, pw, "${PW}")
-			if c, g := redact.CredentialKind(ref), contract.Detect(ref); c != "" || g != "" {
+			if c, g := redact.CredentialKind(ref), contract.Detect(ref); !strings.Contains(in, ":@") && (c != "" || g != "") {
 				t.Errorf("%d: %.60q with a reference: collector %q, gatekeeper %q, want neither to find one", n, in, c, g)
 			}
 		}

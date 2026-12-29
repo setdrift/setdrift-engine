@@ -478,13 +478,14 @@ func schemeColon(v string, c int, encoded bool) bool {
 var encodedSchemeAt = regexp.MustCompile(`^(?:` + encodedSchemeStart.String() + `)`)
 
 // startsMatch takes a URL pattern whose last group is a password, a value, where the password starts, a scheme's colon inside it and where the judged match ends,
+// a match from there can run up to maxPassedLen past that end, like redis://u:@<password>@cache, whose password the judged match ended inside
 // and gives back where a match of the URL with that colon starts, and whether one does before that end, from the scheme's first letter, or for a scheme longer than the gatekeeper's 21 before the colon
 func startsMatch(p *passwordPattern, v string, from, colon, stop int) (int, bool) {
 	i := firstLetter(v, schemeStart(v, from, colon), colon)
 	if i < 0 {
 		return 0, false
 	}
-	if p.anchor.MatchString(v[i:stop]) {
+	if p.anchor.MatchString(v[i:min(len(v), stop+maxPassedLen)]) {
 		return i, true
 	}
 	// checking if the scheme is longer than the gatekeeper takes, if so a match starts 21 before the colon, as it does there
@@ -492,7 +493,7 @@ func startsMatch(p *passwordPattern, v string, from, colon, stop int) (int, bool
 		return 0, false
 	}
 	j := firstLetter(v, colon-maxScheme, colon)
-	return j, j >= 0 && p.anchor.MatchString(v[j:stop])
+	return j, j >= 0 && p.anchor.MatchString(v[j:min(len(v), stop+maxPassedLen)])
 }
 
 // schemeStart takes a value, a place to go back no further than and a scheme's colon, and gives back where the scheme's characters before the colon start
@@ -1015,7 +1016,7 @@ const percentHostStart = `(?:[A-Za-z0-9\[$_{]|[^\x00-\x7f]|\x25(?:5[bBfF]|24|7[b
 const percentHostQuote = `(?:'|\x2527)+(?:[\s"<>\x60,;)\]}&/?#|]|\x25(?:2[029cC]|3[bB]|5[dD]|7[dD])|$)`
 
 // percentHostEnd matches what ends the host, a plain or encoded slash, ? or #, an encoded space, control character, " , < or >, a plain one, an &, a closing quote, or the end of the string
-const percentHostEnd = `(?:\x252[fF]|\x253[fF]|\x2523|\x25[01][0-9a-fA-F]|\x252[02]|\x253[cCeE]|\x2560|\x257[fF]|[/?#&\s"<>\x60]|` + percentHostQuote + `|$)`
+const percentHostEnd = `(?:\x252[fF]|\x253[fF]|\x2523|\x25[01][0-9a-fA-F]|\x252[02]|\x253[cCeE]|\x2560|\x257[fF]|` + strayEnd + `|[/?#&\s"<>\x60]|` + percentHostQuote + `|$)`
 
 // percentWholeHostEnd is what ends the host of a URL encoded whole or twice, as percentHostEnd but a plain ' or %27 always ends it and the host can start with any character it takes
 // these keep the wider host they had, a password partly replaced there has its whole value replaced (leftUserinfo in scrub.go)
@@ -1247,6 +1248,10 @@ func twicePassword(m []string) bool { return encodedPassword(m, 2) }
 // encodedPassword takes a match of a URL's encoded pattern, its user and password, and how many times its encoded, and tells if it holds a password once decoded that many times
 func encodedPassword(m []string, times int) bool {
 	d := []string{m[0], m[len(m)-2], m[len(m)-1]}
+	// checking if its host ends at a %, if so that end is trimmed before decoding, so a drive's path after a stray %, like file%3A%2F%2FC%3A%2Fx%40y%Z, is still told
+	if k := max(0, len(d[0])-maxStrayTail); strayTail.MatchString(d[0][k:]) {
+		d[0] = d[0][:k+strayTail.FindStringIndex(d[0][k:])[0]]
+	}
 	// decoding each part as many times as its encoded, checking if it decodes, if not its judged as it is
 	for range times {
 		for i, s := range d {
