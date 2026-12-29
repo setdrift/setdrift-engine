@@ -270,7 +270,7 @@ func checkObject(r *snapshotv1alpha1.Resource) *Violation {
 			return &Violation{"not-redacted", "metadata.managedFields"}
 		}
 		if !metadataFields[k] {
-			return &Violation{"extra-field", "metadata." + clip(k)}
+			return &Violation{"extra-field", "metadata." + shownKey(k)}
 		}
 	}
 	if ann, ok := meta["annotations"].(map[string]any); ok {
@@ -283,7 +283,7 @@ func checkObject(r *snapshotv1alpha1.Resource) *Violation {
 	builtin := builtinGroup(r.GetApiVersion())
 	for k := range top {
 		if deniedFields[k] || (builtin && !builtinFields[k]) || !fieldName.MatchString(k) {
-			return &Violation{"extra-field", clip(k)}
+			return &Violation{"extra-field", shownKey(k)}
 		}
 	}
 	return walkJSON(top, "", 0)
@@ -343,6 +343,19 @@ func clip(s string) string {
 		return s[:80] + "..."
 	}
 	return s
+}
+
+// hiddenKey stands in Where for a key that isnt shown
+const hiddenKey = "(a key not shown)"
+
+// shownKey gives back an extra field's key for Where, or hiddenKey when its not a plain field name or holds a credential
+// Where reaches the gatekeeper's logs, the lock record and an Event, so a key that could be a value, like a credential written as a key, never does
+func shownKey(k string) string {
+	// checking if its a plain field name with nothing detect finds in it, fieldName keeps it short
+	if !fieldName.MatchString(k) || detect(k) != "" {
+		return hiddenKey
+	}
+	return k
 }
 
 // keys gives back a set's keys in order

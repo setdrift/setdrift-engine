@@ -99,6 +99,11 @@ func TestCheckDeviations(t *testing.T) {
 		{"odd top-level key on a custom resource", func(s *snapshotv1alpha1.Snapshot) {
 			s.Resources[1].ManifestJson = `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","metadata":{"name":"shop","namespace":"argocd"},"a key with spaces":1}`
 		}, "extra-field"},
+		{"planted credential as a metadata key", setManifest(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web","namespace":"shop","` + fakeKey + `":"x"}}`), "extra-field"},
+		{"planted credential as a top-level key", setManifest(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"},"` + fakeKey + `":"x"}`), "extra-field"},
+		{"planted credential in an odd key on a custom resource", func(s *snapshotv1alpha1.Snapshot) {
+			s.Resources[1].ManifestJson = `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","metadata":{"name":"shop","namespace":"argocd"},"token ` + fakeKey + `":1}`
+		}, "extra-field"},
 		{"oversized object", setManifest(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"},"data":{"blob":"` + big + `"}}`), "object-too-large"},
 		{"another object's manifest", setManifest(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"api","namespace":"shop"}}`), "identity-mismatch"},
 		{"not JSON", setManifest(`[1,2]`), "bad-manifest"},
