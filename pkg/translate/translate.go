@@ -591,13 +591,20 @@ func (r *Result) capMap() *capability.Map {
 // patchOf gives back the index of the object's patch, starting one when it has none yet
 func (t *translator) patchOf(o *unstructured.Unstructured) int {
 	gvk := o.GroupVersionKind()
-	for i, p := range t.r.Patches {
-		if p.Group == gvk.Group && p.Kind == gvk.Kind && p.Namespace == o.GetNamespace() && p.Name == o.GetName() {
-			return i
-		}
+	// invoking findPatch for the object's patch when it has one, its defined below
+	if i := t.findPatch(o); i >= 0 {
+		return i
 	}
 	t.r.Patches = append(t.r.Patches, Patch{Group: gvk.Group, Version: gvk.Version, Kind: gvk.Kind, Namespace: o.GetNamespace(), Name: o.GetName()})
 	return len(t.r.Patches) - 1
+}
+
+// findPatch gives back the index of the object's patch, -1 when it has none yet, without adding one
+func (t *translator) findPatch(o *unstructured.Unstructured) int {
+	gvk := o.GroupVersionKind()
+	return slices.IndexFunc(t.r.Patches, func(p Patch) bool {
+		return p.Group == gvk.Group && p.Kind == gvk.Kind && p.Namespace == o.GetNamespace() && p.Name == o.GetName()
+	})
 }
 
 // decide records a decision and gives back what to act on, the earlier choice when there was one, else the default

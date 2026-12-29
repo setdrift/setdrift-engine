@@ -185,7 +185,7 @@ func (t *translator) proxyNotes(objs []*unstructured.Unstructured) {
 }
 
 // outputLabel takes a Pod template's object, the path of its spec and a label, and tells if the translated object has the label set to "true"
-// the source's label unless the patch removes or changes it, or the one the patch adds, like labelPod's
+// the source's label unless the patch removes or changes it, or the one the patch adds, like labelPod's, and false when the translation leaves the object out
 func (t *translator) outputLabel(o *unstructured.Unstructured, base []string, label string) bool {
 	path := append(append([]string{}, base[:len(base)-1]...), "metadata", "labels")
 	labels, _, _ := unstructured.NestedStringMap(o.Object, path...)
@@ -193,12 +193,15 @@ func (t *translator) outputLabel(o *unstructured.Unstructured, base []string, la
 	// invoking pointer and escape for the paths an op would name, theyre defined in mapping.go and translate.go
 	at := pointer(path)
 	key := at + "/" + escape(label)
-	i := slices.IndexFunc(t.r.Patches, func(p Patch) bool {
-		return p.Kind == o.GetKind() && p.Namespace == o.GetNamespace() && p.Name == o.GetName()
-	})
+	// invoking findPatch for the object's patch, its defined in translate.go
+	i := t.findPatch(o)
 	// checking if the object has no patch, if so its labels are the source's
 	if i < 0 {
 		return on
+	}
+	// checking if the translation leaves the object out, if so no Pod of it is created
+	if t.r.Patches[i].Delete {
+		return false
 	}
 	// going through the patch's ops in order, each one that touches the label decides it
 	for _, op := range t.r.Patches[i].Ops {

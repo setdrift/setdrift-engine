@@ -76,5 +76,29 @@ func TestProxySidecarNote(t *testing.T) {
 	}
 }
 
+// TestProxySidecarNoteLeftOut checks a StatefulSet the translation leaves out gets no note, no Pod of it is created
+func TestProxySidecarNoteLeftOut(t *testing.T) {
+	sts := "apiVersion: apps/v1\nkind: StatefulSet\nmetadata: {name: db, namespace: shop}\nspec:\n  serviceName: db\n  volumeClaimTemplates:\n  - metadata: {name: data}\n    spec: {storageClassName: fast-local, accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}\n" +
+		"  template:\n    metadata: {annotations: " + proxyAnn(`"false"`) + ", labels: " + useLabel + "}\n    spec: {containers: [{name: db, image: postgres:16}]}"
+	r := translateObjs(t, platform.EKS, platform.AKS, nil, Source{}, sts)
+	// checking if the StatefulSet is noted while its kept, so the leave-out below is what takes the note away
+	if len(proxyNote(r.Notes)) != 1 {
+		t.Fatalf("kept: notes %q", r.Notes)
+	}
+	d := decisionFor(r, "claim-class/fast-local")
+	if d == nil {
+		t.Fatalf("decisions %+v", r.Decisions)
+	}
+	d.Choose = LeaveOut
+	r = translateObjs(t, platform.EKS, platform.AKS, []Decision{*d}, Source{}, sts)
+	// checking if the StatefulSet is left out and has no note
+	if p := patchFor(r, "StatefulSet", "db"); p == nil || !p.Delete {
+		t.Fatalf("StatefulSet: %+v", p)
+	}
+	if got := proxyNote(r.Notes); len(got) != 0 {
+		t.Errorf("left out: notes %q", got)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
