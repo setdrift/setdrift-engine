@@ -71,6 +71,8 @@ func TestLoadCaseRules(t *testing.T) {
 		{"a decision option with no expectation", "meaning: same", "  decisions: {\"exposure/{ns}/shop\": [internal]}\nmeaning: expected", "no expected target fact"},
 		{"a manifest outside the case", "manifest: source.yaml", "manifest: ../other.yaml", "must be a file"},
 		{"an unknown field", "meaning: same", "meaning: same\nmeanings: same", "unknown field"},
+		{"an aks-automatic source, which has no sweep yet", "source: {cloud: azure,", "source: {cloud: azure, cluster: aks-automatic,", "no sweep"},
+		{"an aks-standard source, which has no sweep yet", "source: {cloud: azure,", "source: {cloud: azure, cluster: aks-standard,", "no sweep"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := strings.Replace(goodCase, tc.from, tc.to, 1)
@@ -472,6 +474,17 @@ func TestSweepSelect(t *testing.T) {
 	}
 	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(azure), NodeRG: "setdrift-fixtures-rg"}); err == nil {
 		t.Error("a group that isnt MC_ was taken")
+	}
+	// a resource whose id only names the node group further along its path isnt in it
+	deeper := strings.Replace(azure, "/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Compute/disks/pvc-1",
+		"/subscriptions/s/resourceGroups/setdrift-fixtures-rg/providers/x/resourceGroups/MC_fixture/providers/Microsoft.Compute/disks/pvc-1", 1)
+	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(deeper), NodeRG: "MC_fixture"}); err == nil || !strings.Contains(err.Error(), "isnt in") {
+		t.Errorf("a resource naming the node group only further along its id gave %v", err)
+	}
+	// Azure gives a type in either case, a lower case one is still the kind the guard deletes, never other
+	lowered := strings.Replace(azure, `"type":"Microsoft.Compute/disks"`, `"type":"microsoft.compute/disks"`, 1)
+	if got, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(lowered), NodeRG: "MC_fixture"}); err != nil || len(got) != 2 || got[1].Kind != "disk" {
+		t.Errorf("a lower case disk type picked %+v, %v, want a disk", got, err)
 	}
 	if _, err := SweepSelect(SweepInput{Cloud: "aws", Listing: []byte(aws)}); err == nil {
 		t.Error("an empty run id was taken, it would match every run")

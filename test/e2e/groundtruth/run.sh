@@ -15,7 +15,8 @@
 #   gcp    sd-gcp-fixture-gke in us-central1-a, its project from FIXTURE_GCP_PROJECT
 # testclusters.sh up fixture, from PR #507, brings a fixture's nodes up first, a fixture without Ready nodes counts as down and its cases are skipped
 # a per-run cluster, like EKS Auto Mode or GKE Autopilot, is used only when GT_KUBECONFIG_<CLOUD>_<CLUSTER> and GT_NAME_<CLOUD>_<CLUSTER> name it,
-# like GT_KUBECONFIG_AWS_AUTO_MODE, made and deleted by the caller, otherwise its cases are skipped
+# like GT_KUBECONFIG_AWS_AUTO_MODE, made and deleted by the caller, otherwise its cases are skipped, aks-automatic and aks-standard are refused until they have a sweep
+# a real run starts only on the Studio, E2E_NOT_STUDIO=1 starts one elsewhere with a warning
 #
 # everything a run makes sits in namespaces sd-gt-<run>-, labeled setdrift.io/e2e-run=<run>, each case's deleted when the case ends
 # each source cloud is a lane, GT_LANE_WORKERS cases at once, 3 by default, and each cloud holds GT_MAX_LB_<CLOUD> load balancers of the run at once, 10 by default
@@ -60,11 +61,17 @@ while (($#)); do
   esac
 done
 case $cloud in all | aws | azure | gcp) ;; *) say "the cloud is all, aws, azure or gcp, not $cloud"; exit 2 ;; esac
-[[ -n $gt_run ]] || gt_run=$(date -u +%m%d%H%M)$(od -An -N1 -tx1 /dev/urandom | tr -d ' \n')
+[[ -n $gt_run ]] || gt_run=$(gt_new_run)
 [[ $gt_run =~ ^[a-z0-9]{4,12}$ ]] || { say "REFUSED: the run id $gt_run isnt 4 to 12 lowercase letters and digits"; exit 2; }
 workers=${GT_LANE_WORKERS:-3}
 [[ $workers =~ ^[1-9]$ ]] || { say "REFUSED: GT_LANE_WORKERS is $workers, it must be 1 to 9"; exit 2; }
 for c in aws azure gcp; do gt_slot_cap "$c" >/dev/null || exit 2; done
+# a real run takes the fixtures' locks, files on the host it runs on, so it starts only on the Studio, whose backstop reads them, E2E_NOT_STUDIO=1 overrides
+((dry)) || e2e_studio_only "a ground-truth run" || exit 1
+# aks-automatic and aks-standard have no sweep yet, see unswept in compare/case.go, so a run never reads or applies on one
+for v in GT_KUBECONFIG_AZURE_AKS_AUTOMATIC GT_KUBECONFIG_AZURE_AKS_STANDARD GT_NAME_AZURE_AKS_AUTOMATIC GT_NAME_AZURE_AKS_STANDARD; do
+  [[ -z ${!v:-} ]] || { say "REFUSED: $v is set, but aks-automatic and aks-standard have no sweep yet, so what Azure builds for them would be left behind"; exit 2; }
+done
 # every CLI runs without a prompt, a lane has no one to answer it
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1 AZURE_CORE_ONLY_SHOW_ERRORS=1 AZURE_CORE_NO_COLOR=1 AZURE_CORE_COLLECT_TELEMETRY=0 AWS_PAGER="" KUBECTL_INTERACTIVE_DELETE=false
 
@@ -161,7 +168,7 @@ gt_caps='{}'
 # used holds cloud|kubeconfig for every cluster that is up, the cleanup deletes the run's namespaces on each
 used=()
 for c in aws azure gcp; do
-  for cl in fixture auto-mode autopilot aks-automatic aks-standard; do
+  for cl in fixture auto-mode autopilot; do
     kc=$(gt_kubeconfig "$c" "$cl")
     if [[ -z $kc ]] || ! gt_cluster_up "$kc"; then continue; fi
     case $c in
@@ -203,15 +210,18 @@ done
 
 # cleanup stops every lane first, deletes the run's namespaces left on every cluster, sweeps the clouds, confirms the fixture org's findings closed,
 # and gives the locks back, it runs on every exit, and anything left stops the run for the owner
+# it deletes namespaces only once the run held every lock, so a run that stopped at a lock another run holds never deletes that run's namespaces
 cleanup() {
   local rc=$? u kc c ended
   rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   gt_lanes_stop || { say "FAILED: a lane of run $gt_run wouldnt stop"; rc=1; }
-  for u in ${used[@]+"${used[@]}"}; do
-    c=${u%%|*} kc=${u#*|}
-    gt_cleanup_cluster "$kc" "$gt_work/record-$c" || { say "FAILED: the run's namespaces on $kc didnt all go"; rc=1; }
-  done
+  if ((locked)); then
+    for u in ${used[@]+"${used[@]}"}; do
+      c=${u%%|*} kc=${u#*|}
+      gt_cleanup_cluster "$kc" "$gt_work/record-$c" || { say "FAILED: the run's namespaces on $kc didnt all go"; rc=1; }
+    done
+  fi
   # nothing was applied when the run stopped before its lanes, so theres nothing to sweep and no finding to wait for
   if ((applied)); then
     for c in $clouds; do
@@ -232,6 +242,7 @@ cleanup() {
 
 gt_locks=()
 applied=0
+locked=0
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -239,6 +250,7 @@ for c in $clouds; do
   e2e_lock "testcluster-$c-fixture"
   gt_locks+=("$e2e_lock_dir")
 done
+locked=1
 e2e_stay_awake
 # listing setdrift-fixture's node resource group before any lane applies anything, so the run leaves it as it found it
 if [[ " $clouds " == *" azure "* ]]; then gt_az_start || exit 1; fi

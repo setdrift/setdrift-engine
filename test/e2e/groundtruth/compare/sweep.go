@@ -280,6 +280,24 @@ var azureKinds = map[string]string{
 	"Microsoft.Compute/disks": "disk", "Microsoft.Compute/snapshots": "snapshot",
 }
 
+// azureKind takes a resource type and gives back its kind in azureKinds, compared without case since Azure gives types in either, other when its none
+func azureKind(t string) string {
+	for k, v := range azureKinds {
+		if strings.EqualFold(k, t) {
+			return v
+		}
+	}
+	return "other"
+}
+
+// inAzureGroup takes a resource id and a resource group and says whether the id is a resource of that group,
+// /subscriptions/<id>/resourceGroups/<group>/<more>, compared without case from the start of the id, so a group of that name further along never passes
+func inAzureGroup(id, group string) bool {
+	p := strings.SplitN(strings.ToLower(id), "/", 6)
+	return group != "" && !strings.Contains(id, "..") && len(p) == 6 && p[0] == "" && p[1] == "subscriptions" && p[2] != "" &&
+		p[3] == "resourcegroups" && p[4] == strings.ToLower(group) && p[5] != ""
+}
+
 // azureLBPart is a named part of an Azure load balancer, a rule, probe or frontend
 type azureLBPart struct {
 	Name string `json:"name"`
@@ -320,9 +338,7 @@ func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
 	if listing.Resources == nil || listing.LBs == nil || listing.NSGs == nil {
 		return nil, errors.New("azure listing needs resources, lbs and nsgs, a missing one would read as nothing left")
 	}
-	inGroup := func(id string) bool {
-		return strings.Contains(strings.ToLower(id), "/resourcegroups/"+strings.ToLower(in.NodeRG)+"/")
-	}
+	inGroup := func(id string) bool { return inAzureGroup(id, in.NodeRG) }
 	var out []Leftover
 	for _, r := range listing.Resources {
 		mine := strings.HasPrefix(r.Tags["kubernetes.io-created-for-pvc-namespace"], prefix) || strings.HasPrefix(r.Tags["kubernetes.io-created-for-volumesnapshot-namespace"], prefix)
@@ -342,11 +358,7 @@ func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
 		if !inGroup(r.ID) {
 			return nil, fmt.Errorf("resource %s is tagged for the run but isnt in %s", r.ID, in.NodeRG)
 		}
-		kind := azureKinds[r.Type]
-		if kind == "" {
-			kind = "other"
-		}
-		out = append(out, Leftover{ID: r.ID, Kind: kind})
+		out = append(out, Leftover{ID: r.ID, Kind: azureKind(r.Type)})
 	}
 	fes, err := lbNamesOf(in.UIDs)
 	if err != nil {

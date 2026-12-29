@@ -7,6 +7,10 @@
 
 gt_label=setdrift.io/e2e-run
 
+# gt_new_run prints a new run id, the time to the minute and 4 random hex digits, 12 characters,
+# so two runs started in one minute share an id, and so each other's namespaces, once in 65536 times, not once in 256
+gt_new_run() { echo "$(date -u +%m%d%H%M)$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"; }
+
 # gt_tmp prints a new temporary file in the run folder's tmp, which run.sh's cleanup removes whole, so no early return leaves one behind
 gt_tmp() {
   mkdir -p "$gt_work/tmp"

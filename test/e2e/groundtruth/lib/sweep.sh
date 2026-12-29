@@ -36,9 +36,11 @@ gt_az_inventory() {
 
 # gt_az_start writes the start inventory of the node resource group, $gt_work/azure-start.jsonl, before any lane applies anything
 # what is on it stays as it was, the guard refuses to delete or change it, and the run passes only when the group matches it at the end
+# it refuses to start while the group holds what an earlier run left, see azure_leftovers_check in azure-guard.sh, E2E_FIXTURE_ACCEPT_LEFTOVERS=1 keeps them as found
 gt_az_start() {
   local inv
   inv=$(gt_az_inventory) || { say "FAILED: couldnt list the node resource group of $gt_az_cluster before the run"; return 1; }
+  azure_leftovers_check <(printf '%s\n' "$inv") || return 1
   printf '%s\n' "$inv" >"$gt_work/azure-start.jsonl"
   say "$(grep -c . "$gt_work/azure-start.jsonl") items in the node resource group of $gt_az_cluster at the start of run $gt_run, none of them is deleted or changed"
 }

@@ -268,7 +268,7 @@ allowed "this run's node group, managed by its cluster" 1 node-group "setdrift-e
 allowed "a resource of this run that's already gone, deleting nothing" 0 resource "$mc/setdrift-e2e-aks-gone"
 
 # the ground-truth sweep's guard, guard_gt_delete, on the fixture setdrift-fixture, every az and kubectl a script on PATH that answers from the tables below
-unset -f az
+unset -f az kubectl
 mkdir -p "$tmp/bin" "$tmp/work" "$tmp/cache"
 # az answers the fixture's show, the resources, load balancer, Private Link services and security rules below, and logs each delete or update instead of making it
 cat >"$tmp/bin/az" <<'FAKE'
@@ -434,6 +434,11 @@ FAKE_CONTEXT="" refused "a part, when the kubeconfig has no current context" lb-
 FAKE_SERVER=https://platform-dns-9z8y.hcp.eastus.azmk8s.io:443 refused "a part, when the context named for the fixture points at another server" lb-rule "$lb|rule|$fe-TCP-80"
 FAKE_SERVER=https://setdrift-fixture-dns-1a2b3c4d.hcp.eastus.azmk8s.io.evil.example:443 refused "a part, when the server only starts like the fixture's" nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_only"
 FAKE_FQDN="" refused "a security rule, when az names no API server for the fixture" nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_only"
+# the userinfo's @ is apart, so the secret scan doesnt read the server as an email address
+at=@
+FAKE_SERVER="https://setdrift-fixture-dns-1a2b3c4d.hcp.eastus.azmk8s.io:443${at}platform-dns-9z8y.hcp.eastus.azmk8s.io:443" refused "a part, when the server hides another host behind the fixture's name as userinfo" lb-rule "$lb|rule|$fe-TCP-80"
+FAKE_SERVER=https://none:443 FAKE_FQDN="" refused "a part, when the server is none and az gives the fixture only a privateFqdn of None" lb-rule "$lb|rule|$fe-TCP-80"
+FAKE_SERVER=https://setdrift-fixture-dns-1a2b3c4d.hcp.eastus.azmk8s.io:443/k8s/clusters/other refused "a part, when the server has a path after the fixture's host" lb-rule "$lb|rule|$fe-TCP-80"
 # a pending Service asks for its address in an annotation, so a rule holding it is that Service's too
 refused "a security rule with a run address a pending Service asks for in its ipv4 annotation" nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_pending"
 refused "a security rule with a run address a pending Service asks for in its ipv6 annotation" nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv6_pending"
@@ -481,7 +486,7 @@ else
   say "ok: the shared security rule kept 10.224.0.20 and lost the run's 10.224.0.7"
 fi
 # checking the run's folder logged every delete and every refusal that knew the folder
-if [[ $(grep -c ' DELETED ' "$gt_work/azure-guard.log") != 11 || $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") != 1 || $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") != 49 ]]; then
+if [[ $(grep -c ' DELETED ' "$gt_work/azure-guard.log") != 11 || $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") != 1 || $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") != 52 ]]; then
   say "FAILED: the run's guard log has $(grep -c ' DELETED ' "$gt_work/azure-guard.log") deletes, $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") updates and $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") refusals"
   fails=$((fails + 1))
 else

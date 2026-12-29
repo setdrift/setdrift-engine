@@ -1,0 +1,109 @@
+// checks the parts of run.sh that decide where a run starts and what its cleanup deletes, with a fake hostname, without a cluster or a cloud
+
+package groundtruth_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// runScript takes a hostname and the environment, runs run.sh with a fake hostname first on PATH, and gives back the output and the exit code
+func runScript(t *testing.T, host string, env ...string) (string, int) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the e2e scripts run on macOS and Linux")
+	}
+	if _, err := os.Stat("/bin/bash"); err != nil {
+		t.Skip("no /bin/bash")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "hostname"), []byte("#!/bin/bash\necho "+host+"\n"), 0o700); err != nil { //#nosec G306 -- a fake the test runs
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/bash", "run.sh")
+	cmd.Env = append(os.Environ(), append([]string{"PATH=" + bin + ":" + os.Getenv("PATH"), "XDG_CACHE_HOME=" + filepath.Join(dir, "cache"), "E2E_NOT_STUDIO="}, env...)...)
+	out, err := cmd.CombinedOutput()
+	code := 0
+	if exit, ok := err.(*exec.ExitError); ok {
+		code = exit.ExitCode()
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cache")); err == nil {
+		t.Errorf("run.sh made its folder before it refused:\n%s", out)
+	}
+	return string(out), code
+}
+
+// check a real run starts only on the Studio, where the locks the backstop reads are, and E2E_NOT_STUDIO=1 starts one elsewhere with a warning
+func TestRunStartsOnlyOnTheStudio(t *testing.T) {
+	out, code := runScript(t, "laptop")
+	if code != 1 || !strings.Contains(out, "REFUSED: a ground-truth run starts only on the Studio, this is laptop") {
+		t.Errorf("a run on another host wasnt refused, exit %d:\n%s", code, out)
+	}
+	// the next check, an unswept cluster, stops it right after, so the override is seen without a build
+	out, code = runScript(t, "laptop", "E2E_NOT_STUDIO=1", "GT_KUBECONFIG_AZURE_AKS_AUTOMATIC=/nonexistent")
+	if code != 2 || !strings.Contains(out, "WARNING: a ground-truth run on laptop, not the Studio") {
+		t.Errorf("E2E_NOT_STUDIO=1 didnt let the run past the Studio check with a warning, exit %d:\n%s", code, out)
+	}
+}
+
+// check a run refuses the aks-automatic and aks-standard clusters, which have no sweep yet, before it makes anything
+func TestRunRefusesUnsweptClusters(t *testing.T) {
+	for _, v := range []string{"GT_KUBECONFIG_AZURE_AKS_AUTOMATIC", "GT_KUBECONFIG_AZURE_AKS_STANDARD", "GT_NAME_AZURE_AKS_STANDARD"} {
+		out, code := runScript(t, "studio", v+"=/nonexistent")
+		if code != 2 || !strings.Contains(out, "REFUSED: "+v+" is set, but aks-automatic and aks-standard have no sweep yet") {
+			t.Errorf("%s wasnt refused, exit %d:\n%s", v, code, out)
+		}
+	}
+}
+
+// check the cleanup deletes the run's namespaces only once the run held every lock, so a run that stopped at another run's lock
+// never deletes the namespaces of a run whose id it shares
+func TestCleanupWaitsForTheLocks(t *testing.T) {
+	run, err := filepath.Abs("run.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `eval "$(sed -n '/^cleanup() {/,/^}/p' ` + run + `)"
+gt_lanes_stop() { :; }
+e2e_cleanup_begins() { :; }
+gt_cleanup_cluster() { echo "CLEANED $1"; }
+used=("azure|kc-fixture") applied=0 gt_locks=()
+locked=0
+(cleanup) 2>&1
+locked=1
+(cleanup) 2>&1
+echo END`
+	out, _, _ := runLib(t, body)
+	if strings.Count(out, "CLEANED kc-fixture") != 1 || !strings.Contains(out, "END") {
+		t.Errorf("want the namespaces deleted once, only after every lock was held:\n%s", out)
+	}
+}
+
+// check a run's default id has 4 random hex digits after the minute, so two runs in one minute rarely share one
+func TestRunIDHasTwoRandomBytes(t *testing.T) {
+	out, _, _ := runLib(t, `gt_new_run`)
+	if !regexp.MustCompile(`^[0-9]{8}[0-9a-f]{4}$`).MatchString(strings.TrimSpace(out)) {
+		t.Errorf("run id %q, want the minute and 4 hex digits", out)
+	}
+	src, err := os.ReadFile("run.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "gt_run=$(gt_new_run)") {
+		t.Error("run.sh doesnt take its default id from gt_new_run")
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

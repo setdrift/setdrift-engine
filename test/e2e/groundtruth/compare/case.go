@@ -118,6 +118,9 @@ const (
 // the clusters a case can run on, fixture is the standing one, the rest are made and deleted per run
 var clusters = []string{"fixture", "auto-mode", "autopilot", "aks-automatic", "aks-standard"}
 
+// unswept are the clusters a case cant run on yet, since no sweep deletes what the cloud builds for them, see lib/sweep.sh
+var unswept = []string{"aks-automatic", "aks-standard"}
+
 // the targets a translation can be for
 var targets = []string{"eks", "eks/standard", "eks/auto-mode", "aks", "gke", "gke/autopilot"}
 
@@ -382,6 +385,9 @@ func (s *Source) check(dir string) error {
 	}
 	if !slices.Contains(clusters, s.Cluster) {
 		return fmt.Errorf("source cluster %q isnt one of %v", s.Cluster, clusters)
+	}
+	if slices.Contains(unswept, s.Cluster) {
+		return fmt.Errorf("source cluster %q has no sweep yet, so what Azure builds for it would be left behind", s.Cluster)
 	}
 	for _, n := range s.Needs {
 		if !needPattern.MatchString(n) {

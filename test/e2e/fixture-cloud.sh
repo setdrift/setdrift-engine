@@ -162,29 +162,13 @@ fx_azure_inventory() {
 fx_start_file() { echo "${1%.txt}.azure-start.jsonl"; }
 
 # fx_azure_start takes the record file and writes the start inventory, before the run makes anything
-# an item there that looks like what an earlier run left, tagged for an sd-e2e- namespace, would become part of what the run leaves as it found it,
-# so the run refuses to start and names the command that cleans it, E2E_FIXTURE_ACCEPT_LEFTOVERS=1 keeps them as found, with a warning
+# an item there that looks like what an earlier run left, tagged for an sd-e2e- or sd-gt- namespace, would become part of what the run leaves as it found it,
+# so the run refuses to start and names how to clean it, see azure_leftovers_check in azure-guard.sh, E2E_FIXTURE_ACCEPT_LEFTOVERS=1 keeps them as found
 fx_azure_start() {
-  local file inv old runs r found keep
+  local file inv
   file=$(fx_start_file "$1")
   inv=$(fx_azure_inventory) || { say "FAILED: couldn't list the fixture's node resource group $fixture_node_rg"; return 1; }
-  old=$(azure_leftovers <(printf '%s\n' "$inv") sd-e2e-) || { say "FAILED: couldn't read the inventory of $fixture_node_rg for leftovers"; return 1; }
-  if [[ -n $old ]]; then
-    if [[ ${E2E_FIXTURE_ACCEPT_LEFTOVERS:-} != 1 ]]; then
-      say "REFUSED: $fixture_node_rg holds what looks like an earlier run left, which this run would keep as the fixture's own:"
-      printf '%s\n' "$old" | sed 's/^/    /' >&2
-      keep=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}
-      runs=$(awk '{print $2}' <<<"$old" | sed -n 's|^sd-e2e-\([a-z0-9]*\)-.*|\1|p' | sort -u)
-      for r in $runs; do
-        found=$(grep -lx "ns sd-e2e-$r-.*" "$keep"/fixture-azure-*/made.txt 2>/dev/null | head -1 || true)
-        [[ -n $found ]] || found="<the made.txt in the folder of run $r under $keep>"
-        say "clean run $r first: E2E_FIXTURE_RUN=$r E2E_FIXTURE_RECORD=$found test/e2e/testclusters.sh empty azure fixture"
-      done
-      say "or set E2E_FIXTURE_ACCEPT_LEFTOVERS=1 to keep them as found, the run then leaves them as they are"
-      return 1
-    fi
-    say "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1, keeping what looks like an earlier run left as found, the run leaves it as it is: $(awk '{print $1}' <<<"$old" | tr '\n' ' ')"
-  fi
+  azure_leftovers_check <(printf '%s\n' "$inv") || return 1
   printf '%s\n' "$inv" >"$file"
   say "$(grep -c . "$file") items in $fixture_node_rg at the start of run ${E2E_FIXTURE_RUN:-}, none of them is deleted or changed, the list is in $file"
 }

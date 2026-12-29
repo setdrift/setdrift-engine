@@ -244,6 +244,30 @@ func TestSweepAzureStartInventory(t *testing.T) {
 	}
 }
 
+// check a run wont start on a node resource group holding what an earlier fixture or ground-truth run left, which it would keep as the fixture's own,
+// and E2E_FIXTURE_ACCEPT_LEFTOVERS=1 keeps them on the start list instead, with a warning
+func TestAzStartRefusesLeftovers(t *testing.T) {
+	n := "/subscriptions/s/resourcegroups/mc_x/providers"
+	inv := `{"kind":"resource","key":"resource|` + n + `/microsoft.network/publicipaddresses/shop","id":"` + n + `/microsoft.network/publicipaddresses/shop","props":{"tags":{"k8s-azure-service":"shop/front"}}}
+{"kind":"resource","key":"resource|` + n + `/microsoft.network/publicipaddresses/old","id":"` + n + `/microsoft.network/publicipaddresses/old","props":{"tags":{"k8s-azure-service":"shop/front, sd-gt-0000beef-lb-x/shop"}}}
+{"kind":"resource","key":"resource|` + n + `/microsoft.compute/disks/olddisk","id":"` + n + `/microsoft.compute/disks/olddisk","props":{"tags":{"kubernetes.io-created-for-pvc-namespace":"sd-e2e-0101abcd-apps"}}}`
+	stub := "gt_az_inventory() { printf '%s\\n' '" + inv + "'; }\n"
+	out, _, _ := runLib(t, stub+`gt_az_start && echo STARTED || echo REFUSED-RC; ls "$gt_work"`)
+	for _, w := range []string{"REFUSED-RC", "publicipaddresses/old sd-gt-0000beef-lb-x/shop", "disks/olddisk sd-e2e-0101abcd-apps", "ground-truth run 0000beef left these",
+		"E2E_FIXTURE_RUN=0101abcd E2E_FIXTURE_RECORD=", "testclusters.sh empty azure fixture", "E2E_FIXTURE_ACCEPT_LEFTOVERS=1"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("the start on leftovers missed %q:\n%s", w, out)
+		}
+	}
+	if strings.Contains(out, "azure-start.jsonl") || strings.Contains(out, "publicipaddresses/shop ") {
+		t.Errorf("a refused start wrote its list, or named the fixture's own address:\n%s", out)
+	}
+	out, _, _ = runLib(t, stub+`gt_az_start && echo STARTED || echo REFUSED-RC; grep -c . "$gt_work/azure-start.jsonl"`, "E2E_FIXTURE_ACCEPT_LEFTOVERS=1")
+	if !strings.Contains(out, "STARTED") || !strings.Contains(out, "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1") || !strings.HasSuffix(strings.TrimSpace(out), "3") {
+		t.Errorf("E2E_FIXTURE_ACCEPT_LEFTOVERS=1 didnt keep the leftovers on the start list with a warning:\n%s", out)
+	}
+}
+
 // check that a case building more load balancers on a cloud than its cap fails at once instead of waiting forever
 func TestSlotsCap(t *testing.T) {
 	out, _, _ := runLib(t, `gt_slots_take lb/x gcp gcp && echo TOOK || echo FAILED-RC; gt_slots_take lb/y gcp && echo TOOK-ONE; gt_slots_give lb/y; ls "$gt_work/slots/gcp" | wc -l`, "GT_MAX_LB_GCP=1")

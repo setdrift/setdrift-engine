@@ -230,6 +230,33 @@ azure_leftovers() {
     | select($hit | length > 0) | "\(.id) \($hit[0])"' "$file"
 }
 
+# azure_leftovers_check takes an inventory file of the node resource group, and refuses it when it holds what a fixture run, sd-e2e-, or a ground-truth run,
+# sd-gt-, left when it ended before its cleanup, naming each and how to clean it, since a run would keep them on its start list as the fixture's own
+# the one check both runs make at their start, fx_azure_start in fixture-cloud.sh and gt_az_start in groundtruth/lib/sweep.sh,
+# E2E_FIXTURE_ACCEPT_LEFTOVERS=1 keeps them as found instead, with a warning, and the run then leaves them as they are
+azure_leftovers_check() {
+  local old r found keep
+  old=$(azure_leftovers "$1" sd-e2e- sd-gt-) || { say "FAILED: couldn't read the inventory $1 for leftovers"; return 1; }
+  [[ -n $old ]] || return 0
+  if [[ ${E2E_FIXTURE_ACCEPT_LEFTOVERS:-} == 1 ]]; then
+    say "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1, keeping what looks like an earlier run left as found, the run leaves it as it is: $(awk '{print $1}' <<<"$old" | tr '\n' ' ')"
+    return 0
+  fi
+  say "REFUSED: the node resource group holds what looks like an earlier run left, which this run would keep as the fixture's own:"
+  printf '%s\n' "$old" | sed 's/^/    /' >&2
+  keep=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}
+  for r in $(awk '{print $2}' <<<"$old" | sed -n 's|^sd-e2e-\([a-z0-9]*\)-.*|\1|p' | sort -u); do
+    found=$(grep -lx "ns sd-e2e-$r-.*" "$keep"/fixture-azure-*/made.txt 2>/dev/null | head -1 || true)
+    [[ -n $found ]] || found="<the made.txt in the folder of run $r under $keep>"
+    say "clean fixture run $r first: E2E_FIXTURE_RUN=$r E2E_FIXTURE_RECORD=$found test/e2e/testclusters.sh empty azure fixture"
+  done
+  for r in $(awk '{print $2}' <<<"$old" | sed -n 's|^sd-gt-\([a-z0-9]*\)-.*|\1|p' | sort -u); do
+    say "ground-truth run $r left these, the owner deletes them, its folder ${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/groundtruth-$r names what it made in record-azure"
+  done
+  say "or set E2E_FIXTURE_ACCEPT_LEFTOVERS=1 to keep them as found, the run then leaves them as they are"
+  return 1
+}
+
 # guard_nsg_strip takes a refusal function, a function that prints every Service of the cluster as json, the subscription id, the node resource group,
 # the security group's name, the rule's name and the run's addresses, one per line, and takes the run's addresses out of the rule's destinations,
 # deleting the rule only when no other destination is left, the one way the fixture sweep and the ground-truth sweep change a security rule
@@ -510,12 +537,15 @@ guard_gt_kube_ok() {
     return 1
   fi
   server=$(kubectl --kubeconfig "$gt_az_kubeconfig" config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null) || server=""
-  host=${server#https://}
-  host=${host%%/*}
-  host=$(lower "${host%%:*}")
-  fqdns=$(az aks show --subscription "$gt_az_sub" -g "$gt_az_rg" -n "$gt_az_cluster" --query '[fqdn, privateFqdn]' -o tsv 2>/dev/null | tr '\t' '\n' | tr '[:upper:]' '[:lower:]') || fqdns=""
+  # the server is https://<host>, a port and a slash at most, never a userinfo@ that would hide the real host behind the fixture's name
+  local re='^https://([A-Za-z0-9.-]+)(:[0-9]{1,5})?/?$'
+  host=""
+  if [[ $server != *@* && $server =~ $re ]]; then host=$(lower "${BASH_REMATCH[1]}"); fi
+  # az prints None for a privateFqdn a public cluster doesnt have, which no server may match, nor may an empty line
+  fqdns=$(az aks show --subscription "$gt_az_sub" -g "$gt_az_rg" -n "$gt_az_cluster" --query '[fqdn, privateFqdn]' -o tsv 2>/dev/null | tr '\t' '\n' | tr '[:upper:]' '[:lower:]' |
+    grep -vxE '[[:space:]]*|none|null') || fqdns=""
   if [[ -z $host ]] || ! grep -qxF "$host" <<<"$fqdns"; then
-    guard_gt_refuse "the server of context $ctx is ${host:-none}, not the API server of $gt_az_cluster"
+    guard_gt_refuse "the server of context $ctx is ${server:-none}, not https:// and the API server of $gt_az_cluster"
     return 1
   fi
 }
@@ -679,11 +709,10 @@ guard_gt_lb_part() {
 }
 
 # guard_gt_nsg_rule takes the id the sweep gives a security rule, <security group id>|rule|<name>, the subscription id and the node resource group,
-# and takes this run's addresses out of the rule's destinations, deleting the rule only when no other destination is left
-# cloud-provider-azure names the rule by a hash of protocol, sources and ports, so it can serve other Services too,
-# kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/securitygroup/securityrule.go:44-71
+# and takes this run's addresses out of the rule's destinations, deleting the rule only when no other destination is left, with guard_nsg_strip,
+# which the fixture sweep's guard uses too
 guard_gt_nsg_rule() {
-  local target=$1 sub=$2 rg=$3 nsg name nsgname err out run_ips svc dests ip keep_ips=() drop_ips=() live
+  local target=$1 sub=$2 rg=$3 nsg name nsgname out
   nsg=${target%%|*} name=${target##*|}
   if [[ $target != "$nsg|rule|$name" || $name != k8s-azure-lb_* || $name == *[!A-Za-z0-9_.-]* ]]; then
     guard_gt_refuse "$target isnt a k8s-azure-lb_ security rule"
@@ -695,57 +724,13 @@ guard_gt_nsg_rule() {
     guard_gt_refuse "$nsg isnt a network security group of $rg"
     return 1
   fi
-  run_ips=$(guard_gt_record ip)
-  if [[ -z $run_ips ]]; then
-    guard_gt_refuse "run $gt_run recorded no address, so no destination of $name can be shown to be its"
-    return 1
-  fi
-  err=$(mktemp)
-  # reading the rule again just before the change
-  if ! out=$(az network nsg rule show --subscription "$sub" -g "$rg" --nsg-name "$nsgname" -n "$name" -o json 2>"$err"); then
-    if guard_gt_gone "$err"; then
-      rm -f "$err"
-      guard_gt_log GONE "nsg-rule $target"
-      say "already gone: $target"
-      return 0
-    fi
-    rm -f "$err"
-    guard_gt_refuse "could not read the security rule $name of $nsgname"
-    return 1
-  fi
-  rm -f "$err"
-  dests=$(jq -r '[.destinationAddressPrefix // empty] + (.destinationAddressPrefixes // []) | .[] | select(. != "")' <<<"$out" | sort -u)
-  for ip in $dests; do
-    if grep -qxF "$ip" <<<"$run_ips"; then drop_ips+=("$ip"); else keep_ips+=("$ip"); fi
-  done
-  if ((${#drop_ips[@]} == 0)); then
-    guard_gt_log GONE "nsg-rule $target, none of run $gt_run's addresses is left in it"
-    say "already clean: $target"
-    return 0
-  fi
-  # an address a live Service holds again, as Azure can hand a freed address to another Service, stays in the rule
-  svc=$(guard_gt_services) || return 1
-  # with the addresses a pending Service asks for, in spec.loadBalancerIP or the azure-load-balancer-ipv4 and -ipv6 annotations, comma separated
-  live=$(jq -r '.items[] | ((.status.loadBalancer.ingress // [])[] | .ip // empty), (.spec.loadBalancerIP // empty),
-      ((.metadata.annotations // {}) | (.["service.beta.kubernetes.io/azure-load-balancer-ipv4"] // ""), (.["service.beta.kubernetes.io/azure-load-balancer-ipv6"] // "")
-        | split(",")[] | gsub("^\\s+|\\s+$"; "") | select(. != ""))' <<<"$svc")
-  for ip in "${drop_ips[@]}"; do
-    if grep -qxF "$ip" <<<"$live"; then
-      guard_gt_refuse "$ip in $name of $nsgname is an address of a live Service again, the owner checks it"
-      return 1
-    fi
-  done
-  if ((${#keep_ips[@]} == 0)); then
-    say "deleting security rule $name of $nsgname, its only destinations were run $gt_run's ${drop_ips[*]}"
-    az network nsg rule delete --subscription "$sub" -g "$rg" --nsg-name "$nsgname" -n "$name" --output none ||
-      { guard_gt_refuse "deleting $name of $nsgname failed"; return 1; }
-    guard_gt_log DELETED "nsg-rule $target"
-    return 0
-  fi
-  say "taking run $gt_run's ${drop_ips[*]} out of security rule $name of $nsgname, keeping ${keep_ips[*]}"
-  az network nsg rule update --subscription "$sub" -g "$rg" --nsg-name "$nsgname" -n "$name" --destination-address-prefixes "${keep_ips[@]}" --output none ||
-    { guard_gt_refuse "updating $name of $nsgname failed"; return 1; }
-  guard_gt_log UPDATED "nsg-rule $target, removed ${drop_ips[*]}, kept ${keep_ips[*]}"
+  out=$(guard_nsg_strip guard_gt_refuse guard_gt_services "$sub" "$rg" "$nsgname" "$name" "$(guard_gt_record ip)") || return 1
+  case $out in
+    gone) guard_gt_log GONE "nsg-rule $target"; say "already gone: $target" ;;
+    clean) guard_gt_log GONE "nsg-rule $target, none of run $gt_run's addresses is left in it"; say "already clean: $target" ;;
+    deleted*) guard_gt_log DELETED "nsg-rule $target" ;;
+    updated*) out=${out#updated }; guard_gt_log UPDATED "nsg-rule $target, removed ${out%%|*}, kept ${out#*|}" ;;
+  esac
 }
 
 # guard_gt_key takes a kind and an id as gt sweep-select prints them, and prints the item's key in the start inventory, see azure_inventory
