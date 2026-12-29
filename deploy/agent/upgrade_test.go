@@ -79,29 +79,51 @@ func TestRetiredGatekeeper(t *testing.T) {
 	}
 }
 
-// check the chart fails on gatekeeper v0.2.1 beside a collector older than v0.6.2, whose snapshots it would lock down on, and renders every other pair
+// check the chart fails on gatekeeper v0.2.1 or newer beside a collector older than v0.6.2, whose snapshots it would lock down on, comparing by semver with or without the v, and renders every other pair
+// a gatekeeper pinned by a digest the chart doesnt list passes, the way out the failure names, and a tag that isnt a version gets a plain message
 func TestGatekeeperNeedsNewerAgent(t *testing.T) {
-	needs := []string{"--set", "gatekeeper.image.digest=", "--set", "gatekeeper.image.tag=v0.2.1"}
+	gk := func(tag string) []string {
+		return []string{"--set", "gatekeeper.image.digest=", "--set", "gatekeeper.image.tag=" + tag}
+	}
+	needs := gk("v0.2.1")
+	agent := func(tag string, args []string) []string {
+		return append([]string{"--set", "image.tag=" + tag}, args...)
+	}
+	const tooOld, odd = "needs agent v0.6.2 or newer", "isn't a version"
 	for _, c := range []struct {
 		name, appVersion string
 		args             []string
-		fails            bool
+		want             string
 	}{
-		{"an older agent tag you set", "v0.7.0", append([]string{"--set", "image.tag=v0.6.1"}, needs...), true},
-		{"an older chart's own agent", "v0.6.1", needs, true},
-		{"the first agent it fits", "v0.6.2", needs, false},
-		{"a newer agent", "v0.7.0", needs, false},
-		{"a newer prerelease", "v0.7.0-rc.1", needs, false},
-		{"a collector you pin by digest", "v0.6.1", append([]string{"--set", "image.digest=sha256:" + strings.Repeat("b", 64)}, needs...), false},
-		{"an older gatekeeper", "v0.6.1", []string{"--set", "gatekeeper.image.digest=", "--set", "gatekeeper.image.tag=v0.2.0"}, false},
+		{"an older agent tag you set", "v0.7.0", agent("v0.6.1", needs), tooOld},
+		{"an older chart's own agent", "v0.6.1", needs, tooOld},
+		{"an older agent tag without the v", "v0.7.0", agent("0.6.1", needs), tooOld},
+		{"the gatekeeper tag without the v", "v0.6.1", gk("0.2.1"), tooOld},
+		{"a newer gatekeeper", "v0.6.1", gk("v0.3.0"), tooOld},
+		{"a gatekeeper prerelease", "v0.6.1", gk("v0.2.1-rc.1"), tooOld},
+		{"an older agent's prerelease", "v0.6.1-rc.2", needs, tooOld},
+		{"the first agent it fits", "v0.6.2", needs, ""},
+		{"the first agent's prerelease", "v0.6.2-rc.1", needs, ""},
+		{"the first agent without the v", "v0.7.0", agent("0.6.2", needs), ""},
+		{"a newer agent", "v0.7.0", needs, ""},
+		{"a newer prerelease", "v0.7.0-rc.1", needs, ""},
+		{"a collector you pin by digest", "v0.6.1", append([]string{"--set", "image.digest=sha256:" + strings.Repeat("b", 64)}, needs...), ""},
+		{"an older gatekeeper", "v0.6.1", gk("v0.2.0"), ""},
+		{"a gatekeeper you pin by digest", "v0.6.1", []string{"--set", "gatekeeper.image.digest=sha256:" + strings.Repeat("c", 64), "--set", "gatekeeper.image.tag=v0.2.1"}, ""},
+		{"a gatekeeper tag that isnt a version", "v0.6.1", gk("latest"), odd},
+		{"an agent tag that isnt a version", "v0.7.0", agent("latest", needs), odd},
+		{"an appVersion that isnt a version", "main", needs, odd},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out := renderAt(t, c.appVersion, c.args...)
-			if c.fails != (out != "") {
-				t.Fatalf("helm template failed %v, want %v\n%s", out != "", c.fails, out)
+			if (c.want != "") != (out != "") {
+				t.Fatalf("helm template failed %v, want %v\n%s", out != "", c.want != "", out)
 			}
-			if c.fails && (!strings.Contains(out, "needs agent v0.6.2 or newer") || !strings.Contains(out, "image.tag")) {
-				t.Fatalf("the failure doesn't say how to fix it\n%s", out)
+			if c.want != "" && (!strings.Contains(out, c.want) || strings.Contains(out, "Invalid Semantic Version") || !strings.Contains(out, "gatekeeper.image.digest")) {
+				t.Fatalf("the failure doesn't say %q and how to fix it\n%s", c.want, out)
+			}
+			if c.want == tooOld && !strings.Contains(out, "image.tag") {
+				t.Fatalf("the failure doesn't name image.tag\n%s", out)
 			}
 		})
 	}
