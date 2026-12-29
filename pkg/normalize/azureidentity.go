@@ -8,7 +8,11 @@ package normalize
 import (
 	"crypto/sha256"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -17,6 +21,9 @@ import (
 
 // AzureIdentityRemoved is the code of the finding on a Pod whose Azure Workload Identity injection was left out
 const AzureIdentityRemoved = "AZURE_IDENTITY_REMOVED"
+
+// AzureProxyOn is the code of the finding on a Pod or Pod template whose inject-proxy-sidecar annotation reads as off, which the webhook takes as on
+const AzureProxyOn = "AZURE_PROXY_SIDECAR_ON"
 
 // the label a Pod carries for the webhook to mutate it, the annotations on its ServiceAccount, and the Pod annotation asking for the proxy
 const (
@@ -153,6 +160,36 @@ func azureIdentity(o *resource.Object, accounts map[[2]string][2]string) {
 	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, AzureIdentityRemoved,
 		"left out what Azure Workload Identity added (%s, %s%s and their mounts); "+
 			"its webhook adds them again when the Pod is created with the %s label set to \"true\"", text.Plural(envs, "env var", "env vars"), text.Plural(vols, "volume", "volumes"), extra, azureUseLabel)
+}
+
+// azureProxyOn takes a Pod or a workload and adds a finding when its Pod's inject-proxy-sidecar annotation reads as off, like "false"
+// the webhook checks only that the key is there, shouldInjectProxySidecar in its pkg/webhook/webhook.go, so any value turns the proxy on
+// it sees only Pods with the use label set to "true", its objectSelector in deploy/azure-wi-webhook.yaml, so a Pod without it gets no finding
+// a value that reads as on is what the user asked for and gets no finding
+func azureProxyOn(o *resource.Object) {
+	path, ok := podSpecPath[o.GroupVersionKind().GroupKind()]
+	// checking if the kind has no Pod spec
+	if !ok {
+		return
+	}
+	// the Pod's own metadata, or the template's, which sits next to its spec
+	meta := append(slices.Clone(path[:len(path)-1]), "metadata")
+	v, found, _ := unstructured.NestedString(o.Object, append(slices.Clone(meta), "annotations", azureProxyAnn)...)
+	use, _, _ := unstructured.NestedString(o.Object, append(slices.Clone(meta), "labels", azureUseLabel)...)
+	// checking if the webhook sees the Pod and the key is there with a value that reads as off
+	if use != "true" || !found || !proxyOff(v) {
+		return
+	}
+	// invoking AddFinding to say the proxy is on, its defined in pkg/resource/resource.go
+	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, AzureProxyOn,
+		"the Pod annotation %s is %q. Azure Workload Identity's webhook checks only that the key is there, so any value turns on the proxy sidecar. Delete the key to keep the proxy off.", azureProxyAnn, v)
+}
+
+// proxyOff tells if an inject-proxy-sidecar value reads as off, false as ParseBool reads it, or no, off, disabled or empty, whatever the case
+func proxyOff(v string) bool {
+	v = strings.ToLower(strings.TrimSpace(v))
+	b, err := strconv.ParseBool(v)
+	return (err == nil && !b) || slices.Contains([]string{"no", "off", "disabled", ""}, v)
 }
 
 // azureVolume takes a Pod and its ServiceAccount's client and tenant IDs, and gives back what the webhook adds to each container when the Pod has the token volume as the webhook writes it, nil when it doesnt
