@@ -9,11 +9,12 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
+	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/profile"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+	"setdrift.io/setdrift-engine/pkg/translate"
 )
 
 // componentsExport takes the test and the images of the source's ExternalDNS workloads, one Deployment each, and writes a small EKS export whose snapshot's profile lists them, giving back its cluster directory
@@ -62,10 +63,20 @@ func componentsExport(t *testing.T, images ...string) string {
 	return cluster
 }
 
+// exportShape takes the test and an export's cluster directory and gives back the source's shape translate reads from it, from the snapshot the export took
+func exportShape(t *testing.T, cluster string) translate.Shape {
+	t.Helper()
+	// invoking translate.FromExport, its defined in pkg/translate/export.go
+	_, in, err := translate.FromExport(cluster, platform.GKE, translate.Options{Mode: translate.ModeMatch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in.Shape
+}
+
 // check that the source's shape keeps a component's version only when its workloads run one, and leaves it out for two versions or a digest, in either order
 func TestSourceShapeComponentVersions(t *testing.T) {
 	const old, current, digest = "registry.k8s.io/external-dns/external-dns:v0.21.0", "registry.k8s.io/external-dns/external-dns:v0.22.0", "registry.k8s.io/external-dns/external-dns@sha256:0123abcd"
-	info := &kustomize.ExportInfo{ExportedAt: "2026-12-26T10:00:00Z"}
 	for _, c := range []struct {
 		name   string
 		images []string
@@ -78,49 +89,10 @@ func TestSourceShapeComponentVersions(t *testing.T) {
 		{"tagged then digest", []string{current, digest}, ""},
 		{"digest then tagged", []string{digest, current}, ""},
 	} {
-		sh := sourceShape(componentsExport(t, c.images...), info)
+		sh := exportShape(t, componentsExport(t, c.images...))
 		if got, ok := sh.ComponentVersions["external-dns"]; got != c.want || ok != (c.want != "") || !slices.Contains(sh.Components, "external-dns") {
 			t.Errorf("%s: components %q, versions %v, want external-dns at %q", c.name, sh.Components, sh.ComponentVersions, c.want)
 		}
-	}
-}
-
-// check that oneVersion gives the version only when the workloads and the profile agree on one, and leaves it unknown when the profile lists another or its tag isnt a version
-func TestOneVersion(t *testing.T) {
-	for _, c := range []struct {
-		name     string
-		versions []string
-		listed   string
-		want     string
-	}{
-		{"workloads and profile agree", []string{"v0.22.0"}, "v0.22.0", "v0.22.0"},
-		{"profile lists none", []string{"v0.22.0"}, "", "v0.22.0"},
-		{"profile lists another", []string{"v0.22.0"}, "v0.21.0", ""},
-		{"profile's tag isnt a version", []string{"v0.22.0"}, "latest", ""},
-		{"no workloads", nil, "v0.22.0", ""},
-		{"workloads disagree", []string{"v0.22.0", "v0.21.0"}, "v0.22.0", ""},
-		{"a workload's tag isnt a version", []string{"v0.22.0", ""}, "v0.22.0", ""},
-	} {
-		if got := oneVersion(c.versions, c.listed); got != c.want {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
-		}
-	}
-}
-
-// check that imageVersions reads only the apps group's workloads, not another group's kind of the same name or a Pod
-func TestImageVersionsGroups(t *testing.T) {
-	d := deployment("external-dns", "dns", "registry.k8s.io/external-dns/external-dns:v0.22.0")
-	m, err := json.Marshal(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{
-		{ApiVersion: "apps/v1", Kind: "Deployment", Namespace: "external-dns", Name: "dns", ManifestJson: string(m)},
-		{ApiVersion: "shop.example.com/v1", Kind: "Deployment", Namespace: "external-dns", Name: "dns", ManifestJson: strings.Replace(string(m), "v0.22.0", "v0.21.0", 1)},
-		{ApiVersion: "v1", Kind: "Pod", Namespace: "external-dns", Name: "dns", ManifestJson: strings.Replace(string(m), "v0.22.0", "v0.21.0", 1)},
-	}}
-	if got := imageVersions(s); len(got) != 1 || !slices.Equal(got["external-dns"], []string{"v0.22.0"}) {
-		t.Errorf("versions %v, want external-dns at v0.22.0 alone", got)
 	}
 }
 
@@ -143,7 +115,7 @@ func TestSourceShapeVersionWithoutWorkload(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, path, string(body))
-	sh := sourceShape(cluster, &kustomize.ExportInfo{ExportedAt: "2026-12-26T10:00:00Z"})
+	sh := exportShape(t, cluster)
 	if _, ok := sh.ComponentVersions["external-dns"]; ok || !slices.Contains(sh.Components, "external-dns") {
 		t.Errorf("components %q, versions %v, want external-dns without a version", sh.Components, sh.ComponentVersions)
 	}
