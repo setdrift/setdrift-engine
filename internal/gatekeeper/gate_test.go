@@ -581,7 +581,7 @@ func TestLoadLockAfterUpgrade(t *testing.T) {
 	}{
 		{"v0.1.1 extra-field", `{"id":"0a1b2c3d","rule":"extra-field","where":"spec.x",` + at + `,"acknowledged":false}`, true},
 		{"older extra-field", `{"id":"0a1b2c3d","rule":"extra-field","where":"spec.x",` + at + `,"contract":` + older + `}`, true},
-		{"older acknowledged extra-field", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"acknowledged":true,"contract":` + older + `}`, true},
+		{"older acknowledged extra-field", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"acknowledged":true,"contract":` + older + `}`, false},
 		{"same extra-field", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"contract":` + same + `}`, false},
 		{"newer extra-field", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"contract":` + newer + `}`, false},
 		{"v0.1.1 credential", `{"id":"0a1b2c3d","rule":"credential:aws-key","where":"ConfigMap shop/web",` + at + `}`, false},
@@ -610,7 +610,9 @@ func TestLoadLockAfterUpgrade(t *testing.T) {
 				}
 				return
 			}
-			if g.Locked() == nil || statErr != nil || strings.Contains(log.String(), "lockdown cleared") {
+			// an acknowledged record is kept, forwarding, so its snapshot is still refused for good
+			acked := strings.Contains(c.record, `"acknowledged":true`)
+			if g.lock == nil || (g.Locked() == nil) != acked || statErr != nil || strings.Contains(log.String(), "lockdown cleared") || g.cleared != "" {
 				t.Fatalf("locked %v, record kept %v, log %s", g.Locked(), statErr == nil, log.String())
 			}
 		})
@@ -632,6 +634,38 @@ func TestLockdownRecordsContract(t *testing.T) {
 	}
 	if !bytes.Contains(b, []byte(`"contract":`+strconv.Itoa(contract.ContractVersion))) {
 		t.Fatalf("the record doesn't name the contract: %s", b)
+	}
+}
+
+// check a lockdown cleared at start is said once in health, then health goes back to saying nothing
+func TestClearedLockdownInHealth(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "gate"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := `{"id":"0a1b2c3d","rule":"extra-field","where":"spec.x","at":"2026-12-28T19:00:00Z","acknowledged":false}`
+	if err := os.WriteFile(filepath.Join(dir, "gate", lockFile), []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := start(t, fake, dir, "")
+	if got := r.gate.Health().LastError; !strings.Contains(got, "lockdown 0a1b2c3d cleared") || strings.Contains(got, "spec.x") {
+		t.Fatalf("health before the report %q", got)
+	}
+	// a snapshot forwarded first, which enrolls, doesn't take the note away
+	_, clean := shot(t, nil)
+	if code, _ := r.post(clean); code != http.StatusOK {
+		t.Fatalf("clean snapshot after the clear: %d", code)
+	}
+	r.gate.Tick(context.Background())
+	fake.Mu.Lock()
+	reported, _ := fake.Health[len(fake.Health)-1]["last_error"].(string)
+	fake.Mu.Unlock()
+	if !strings.Contains(reported, "lockdown 0a1b2c3d cleared") {
+		t.Fatalf("ingest was told %q", reported)
+	}
+	if got := r.gate.Health().LastError; got != "" {
+		t.Fatalf("health after the report %q, want it said once", got)
 	}
 }
 

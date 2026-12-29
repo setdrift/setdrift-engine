@@ -3,10 +3,12 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -60,17 +62,72 @@ func TestRetiredGatekeeper(t *testing.T) {
 		{"the gatekeeper's own agent", "v0.6.1", retired, false},
 		{"an agent tag you set", "v0.7.0", append([]string{"--set", "image.tag=v0.6.1"}, retired...), false},
 		{"a newer gatekeeper", "v0.7.0", []string{"--set", "gatekeeper.image.digest=sha256:" + strings.Repeat("a", 64)}, false},
+		{"the retired gatekeeper by tag", "v0.7.0", []string{"--set", "gatekeeper.image.digest=", "--set", "gatekeeper.image.tag=v0.1.1"}, true},
+		{"a newer gatekeeper by tag", "v0.7.0", []string{"--set", "gatekeeper.image.digest=", "--set", "gatekeeper.image.tag=v0.2.0"}, false},
+		{"a collector you pin by digest", "v0.7.0", append([]string{"--set", "image.digest=sha256:" + strings.Repeat("b", 64)}, retired...), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			out := renderAt(t, c.appVersion, c.args...)
 			if c.fails != (out != "") {
 				t.Fatalf("helm template failed %v, want %v\n%s", out != "", c.fails, out)
 			}
-			if c.fails && (!strings.Contains(out, "retired gatekeeper") || !strings.Contains(out, "--reset-then-reuse-values") || !strings.Contains(out, "values file")) {
+			if c.fails && (!strings.Contains(out, "is retired") || !strings.Contains(out, "--reset-then-reuse-values") || !strings.Contains(out, "values file")) {
 				t.Fatalf("the failure doesn't say how to upgrade\n%s", out)
 			}
 		})
 	}
+}
+
+// check an appVersion that isn't a semantic version gets a plain message, not a template error
+func TestRetiredGatekeeperOddVersion(t *testing.T) {
+	out := renderAt(t, "main", "--set", "gatekeeper.image.digest="+retiredDigest)
+	if !strings.Contains(out, "isn't a semantic version") || strings.Contains(out, "Invalid Semantic Version") {
+		t.Fatalf("helm template said\n%s", out)
+	}
+}
+
+// check the chart's own defaults render in topology split at the version being released, so no release ships a retired default gatekeeper
+// on a release, CI runs on the version tag and this fails until the gatekeeper is released and gatekeeper.image.digest moves to it, see docs/contributing/releasing.md
+// on any other run it renders the next minor version after the newest tag and says so when that release would fail, without failing
+func TestDefaultGatekeeperFitsRelease(t *testing.T) {
+	version, release := strings.CutPrefix(os.Getenv("GITHUB_REF"), "refs/tags/")
+	if !release || !strings.HasPrefix(version, "v") {
+		release = false
+		version = nextMinor(t)
+	}
+	out := renderAt(t, version)
+	switch {
+	case out == "":
+	case release:
+		t.Fatalf("the chart's defaults don't render at %s, release the gatekeeper and move gatekeeper.image.digest first\n%s", version, out)
+	default:
+		t.Skipf("release %s would fail here: release the gatekeeper and move gatekeeper.image.digest before tagging it\n%s", version, out)
+	}
+}
+
+// nextMinor gives one minor version above the newest v* tag, v0.7.0 after v0.6.1, skipping the test without tags
+func nextMinor(t *testing.T) string {
+	t.Helper()
+	out, err := exec.Command("git", "tag", "--list", "v*").Output()
+	if err != nil {
+		t.Skipf("git tag: %v", err)
+	}
+	major, minor := -1, -1
+	for _, tag := range strings.Fields(string(out)) {
+		m := regexp.MustCompile(`^v([0-9]+)\.([0-9]+)\.[0-9]+$`).FindStringSubmatch(tag)
+		if m == nil {
+			continue
+		}
+		a, _ := strconv.Atoi(m[1])
+		b, _ := strconv.Atoi(m[2])
+		if a > major || (a == major && b > minor) {
+			major, minor = a, b
+		}
+	}
+	if major < 0 {
+		t.Skip("no version tags, as in a shallow clone")
+	}
+	return fmt.Sprintf("v%d.%d.0", major, minor+1)
 }
 
 // Copyright The SetDrift Authors
