@@ -211,7 +211,7 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 		Log:            log,
 		// the chart sets SERVICE_ACCOUNT from the pod's spec, so the check knows which RoleBindings name the agent
 		SelfCheck: &agent.SelfCheck{Authorization: authz, RBAC: rbac, Namespaces: coreClient.Namespaces(),
-			Namespace: o.namespace, ServiceAccount: os.Getenv("SERVICE_ACCOUNT")},
+			Namespace: o.namespace, ServiceAccount: os.Getenv("SERVICE_ACCOUNT"), Discovery: dc, Limits: lim},
 		Refresh: func(ctx context.Context) {
 			// forgetting the types read so far, so the watch and the capture both see ones added since, like a new CRD
 			dc.Invalidate()

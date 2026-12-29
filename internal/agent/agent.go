@@ -120,6 +120,8 @@ type Agent struct {
 	lastRequest time.Time
 	// the last self-check's outcome, nil before the first
 	permissions *Permissions
+	// the groups other than the built-in ones the last self-check found the agent's rules grant, for the command that grants more
+	granted []string
 	// when the next send may be tried, after a failure
 	nextTry time.Time
 	backoff time.Duration
@@ -471,6 +473,11 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	}
 	// blanking what the customer reported as secrets before anything is hashed or sealed, reported.go
 	a.blankReported(ctx, s)
+	// naming in one finding every API group the agent can't read, with the command that grants them, its defined in unread.go
+	a.mu.Lock()
+	unread, granted := unreadOf(a.permissions), a.granted
+	a.mu.Unlock()
+	a.unreadFinding(s, unread, granted)
 	// invoking userHash to hash only the manifests export writes, its defined below
 	content := userHash(s)
 	a.mu.Lock()
@@ -521,8 +528,11 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	a.Log.Info("snapshot", "id", s.GetId(), a.sequenceKey(), next.Sequence, "objects", len(s.GetResources()), "bytes", len(z), "trigger", trigger)
 	// naming each type the capture couldnt read, like a CRD added after the chart's RBAC was rendered, which a helm upgrade fixes
 	for _, f := range s.GetFindings() {
-		if f.GetCode() == "LIST_FAILED" || f.GetCode() == collect.ListDenied {
+		if f.GetCode() == "LIST_FAILED" || f.GetCode() == collect.ListDenied || f.GetCode() == snapshot.UnreadGroups {
 			a.Log.Warn("not read", "code", f.GetCode(), "detail", f.GetMessage())
+		}
+		if f.GetCode() == snapshot.UnreadAggregatedGroup {
+			a.Log.Info("not read, opt-in", "code", f.GetCode(), "group", f.GetNames(), "detail", f.GetMessage())
 		}
 	}
 }

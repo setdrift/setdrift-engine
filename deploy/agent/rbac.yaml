@@ -37,6 +37,7 @@ rules:
   - admissionregistration.k8s.io
   - apiextensions.k8s.io
   - apiregistration.k8s.io
+  - approuting.kubernetes.azure.com
   - apps
   - argoproj.io
   - autoscaling
@@ -44,6 +45,8 @@ rules:
   - cert-manager.io
   - certificates.k8s.io
   - discovery.k8s.io
+  - eks.amazonaws.com
+  - elbv2.k8s.aws
   - external-secrets.io
   - flowcontrol.apiserver.k8s.io
   - gateway.networking.k8s.io

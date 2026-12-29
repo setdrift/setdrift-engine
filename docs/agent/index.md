@@ -151,7 +151,7 @@ helm:
         - cilium.io
 ```
 
-If every CRD in the cluster is in `rbac.renderedGroups`, set `rbac.renderedGroupsOnly=true` instead. To read no custom resources, set `rbac.customResourceGroups=false`. The list doesn't grow on its own, so when you install a CRD with a new group, add the group. Until then, each snapshot names the types the agent couldn't read as `LIST_FAILED` findings, and the agent logs each one as `not read`.
+If every CRD in the cluster is in `rbac.renderedGroups`, set `rbac.renderedGroupsOnly=true` instead. To read no custom resources, set `rbac.customResourceGroups=false`. The list doesn't grow on its own, so when you install a CRD with a new group, add the group. Until then, each snapshot names the groups the agent can't read in an `UNREAD_GROUPS` finding, with the line to add (see [Groups it can't read](#groups-it-cant-read)).
 
 ## Destinations
 
@@ -184,14 +184,38 @@ Each snapshot is protobuf, compressed with zstd (`.pb.zst`). The agent signs the
 
 ## Permissions
 
-What the chart grants the agent's ServiceAccount, from its RBAC templates.
+The agent reads everything except Secrets, and can't change anything or reach into pods or nodes. What the chart grants its ServiceAccount, from its RBAC templates:
 
 | Kind | API group | Resource | Verbs | Scope | For |
 |---|---|---|---|---|---|
 | ClusterRole | (core) | `configmaps`, `endpoints`, `limitranges`, `namespaces`, `nodes`, `persistentvolumeclaims`, `persistentvolumes`, `pods`, `podtemplates`, `replicationcontrollers`, `resourcequotas`, `serviceaccounts`, `services` | `get`, `list`, `watch` | the whole cluster | Capturing the cluster as `export` does, and watching for changes, metadata only. Endpoints, EndpointSlices, HorizontalPodAutoscalers and ResourceQuotas are watched whole, and the agent keeps only a hash of what each holds |
 | ClusterRole | the built-in groups (`apps`, `batch`, `networking.k8s.io`, `rbac.authorization.k8s.io`, `storage.k8s.io` and the rest), each CRD's group, and `rbac.extraApiGroups` | every resource | `get`, `list`, `watch` | the whole cluster | The same |
 
-The ClusterRole names each group and core resource rather than using `*`, which would also reach subresources like `pods/exec`, `pods/log` and `nodes/proxy`. It takes the CRD groups in the cluster when the chart is installed or upgraded, so after you install new CRDs, run `helm upgrade` so the agent can read them. Until then, each snapshot names the types it couldn't read as `LIST_FAILED` findings, and the agent logs each one as `not read`. It grants none on Secrets, and the chart makes no Role. The agent can't create, change or delete anything. The enrollment token reaches the pod as a mounted volume, so the agent needs no access to its Secret. To apply this RBAC from a file yourself, see [Guardrails](guardrails.md#apply-the-rbac-yourself).
+### Why the groups are named
+
+RBAC can only grant, never deny. A rule for every group (`*`) would also grant Secrets, and every subresource that reaches into a pod or node, like `pods/exec`, `pods/log` and `nodes/proxy`. So the ClusterRole names each group and core resource instead. It takes the CRD groups in the cluster when the chart is installed or upgraded. It never grants `aks.clusterconfig.azure.com`, whose ExtensionConfigs hold the protected parameters of AKS extensions. It grants none on Secrets, and the chart makes no Role. The agent can't create, change or delete anything. The enrollment token reaches the pod as a mounted volume, so the agent needs no access to its Secret. To apply this RBAC from a file yourself, see [Guardrails](guardrails.md#apply-the-rbac-yourself).
+
+### Groups it can't read
+
+A named list can miss a group: a CRD installed after the chart, a group the chart couldn't look up because it was rendered without a cluster, or an API that isn't a CRD. So the agent checks when it starts and before every snapshot. It reads the groups the cluster serves, and asks the API server which ones it can't list. Each snapshot names them in one `UNREAD_GROUPS` finding, with the command that grants them, and the agent logs it as `not read`. Secrets and `aks.clusterconfig.azure.com` aren't counted, and neither are types the agent skips as runtime state, like Events and Leases.
+
+```text
+the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart, Order). To read it, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 -n setdrift --reuse-values. With Argo CD or helm template, add it to your values beside the groups listed there now: rbac.extraApiGroups: [shop.acme.example.com]
+```
+
+A plain `helm upgrade` grants every CRD's group. A group that isn't a CRD's goes in `rbac.extraApiGroups`, and the command sets it with the groups the list holds now. `setdrift diff` prints the finding under "Not readable by the agent, so not compared". The types it names still show one by one as `LIST_FAILED` findings.
+
+### Aggregated APIs are opt-in
+
+An aggregated API is a separate server the API server passes requests to, registered with an APIService, like KubeVirt's `subresources.kubevirt.io`. The agent doesn't read one unless you opt in. Aggregated APIs can serve subresources that reach into workloads, like a VM's console, and granting the group grants those too.
+
+Each aggregated group the agent can't read gets its own `UNREAD_AGGREGATED_GROUP` finding, marked optional, apart from `UNREAD_GROUPS`. It says what serves the group, and gives the command and the `rbac.extraApiGroups` line that opt in. Declining is a choice, not a gap. The groups that only compute metrics live, `metrics.k8s.io`, `custom.metrics.k8s.io` and `external.metrics.k8s.io`, hold nothing to capture and get no finding.
+
+```text
+optional: subresources.kubevirt.io (VirtualMachineInstance) is an aggregated API, served by the Service kubevirt/virt-api rather than the API server itself, so the agent doesn't read it unless you opt in. Aggregated APIs can serve subresources that reach into workloads, like a VM's console, and granting the group grants those too. To opt in, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 -n setdrift --reuse-values --set-json 'rbac.extraApiGroups=["subresources.kubevirt.io"]'. With Argo CD or helm template, add it to your values beside the groups listed there now: rbac.extraApiGroups: [subresources.kubevirt.io]
+```
+
+### What the agent must not do
 
 The agent checks its own permissions when it starts and before every snapshot. It asks the API server, with a SelfSubjectAccessReview for each permission below in every namespace, and a SelfSubjectRulesReview in its own namespace and in each one whose RoleBindings name its ServiceAccount, its groups or every authenticated user.
 
@@ -260,7 +284,7 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | `rbac.create` | `true` | Makes the agent's ClusterRole and ClusterRoleBinding; `false` when you apply them yourself (see [Guardrails](guardrails.md)) |
 | `rbac.customResourceGroups` | `true` | Reads the custom resources of every CRD in the cluster at install or upgrade |
 | `rbac.extraApiGroups` | none | More API groups to read, like an aggregated API's; never `""` or `*` |
-| `rbac.renderedGroups` | common groups like `argoproj.io`, `cert-manager.io` and `monitoring.coreos.com` | The custom resource groups read when the chart is rendered without a cluster, as under Argo CD, along with `rbac.extraApiGroups` |
+| `rbac.renderedGroups` | common groups like `argoproj.io`, `cert-manager.io`, `monitoring.coreos.com`, `eks.amazonaws.com`, `elbv2.k8s.aws` and `approuting.kubernetes.azure.com` | The custom resource groups read when the chart is rendered without a cluster, as under Argo CD, along with `rbac.extraApiGroups` |
 | `rbac.renderedGroupsOnly` | `false` | Rendered without a cluster and with no `rbac.extraApiGroups`, reads only `rbac.renderedGroups` instead of failing (see [Install with Argo CD](#install-with-argo-cd)) |
 | `image.repository` | `ghcr.io/setdrift/agent` | The image the agent runs |
 | `image.tag` | the chart's `appVersion`, like `v0.5.0` | The image tag |

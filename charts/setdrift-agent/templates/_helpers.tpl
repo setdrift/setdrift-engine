@@ -113,6 +113,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- fail `rendered without a cluster (Argo CD, helm template, a client dry run), so the chart can't look up your CRDs and the agent would read only the common groups in rbac.renderedGroups. List your CRDs' groups in rbac.extraApiGroups, from kubectl get crd -o jsonpath='{.items[*].spec.group}', or set rbac.renderedGroupsOnly=true to read only rbac.renderedGroups, or rbac.customResourceGroups=false to read no custom resources` }}
 {{- end }}
 {{- range (dig "renderedGroups" list $rbac) }}
+{{- if or (eq . "") (eq . "*") }}
+{{- fail "rbac.renderedGroups can't hold \"\" or \"*\", either would reach pod and node subresources like nodes/proxy" }}
+{{- end }}
 {{- if has . $never }}
 {{- fail (printf "rbac.renderedGroups can't hold %s, its objects hold secrets the agent never reads" .) }}
 {{- end }}

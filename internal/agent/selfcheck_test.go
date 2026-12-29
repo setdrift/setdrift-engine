@@ -26,10 +26,11 @@ import (
 
 // grant is one thing the fake API server allows, in ns or every namespace when empty, with the reason RBAC would give
 // limited to names when given, and only listed by rules reviews, never allowed by an access review, when rulesOnly
+// and only allowed by an access review, never listed by a rules review, when accessOnly, as a webhook authorizer does
 type grant struct {
 	ns, group, resource, verb, reason string
 	names                             []string
-	rulesOnly                         bool
+	rulesOnly, accessOnly             bool
 }
 
 // fakeAuthz is a fake clientset whose reviews answer from grants, and counts the reviews asked
@@ -80,7 +81,7 @@ func newFakeAuthz(grants []grant, objs ...runtime.Object) *fakeAuthz {
 			{Verbs: []string{"create"}, APIGroups: []string{"authorization.k8s.io"}, Resources: []string{"selfsubjectaccessreviews", "selfsubjectrulesreviews"}},
 		}
 		for _, g := range grants {
-			if g.ns == "" || g.ns == r.Spec.Namespace {
+			if !g.accessOnly && (g.ns == "" || g.ns == r.Spec.Namespace) {
 				rules = append(rules, authorizationv1.ResourceRule{Verbs: []string{g.verb}, APIGroups: []string{g.group}, Resources: []string{g.resource}, ResourceNames: g.names})
 			}
 		}
