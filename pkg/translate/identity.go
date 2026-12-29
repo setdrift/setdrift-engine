@@ -5,6 +5,7 @@ package translate
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -140,6 +141,34 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 	}
 	p.Why = append(p.Why, fmt.Sprintf("uses %s/%s, which keeps its %s identity: given the projected token and environment %s's webhook gives on its own platform, so the %s SDK works unchanged", id.Namespace, id.ServiceAccount, c.Name, t.m.For(ci.Webhook).Name, c.Name))
 	return true
+}
+
+// azureProxyAnn is the Pod annotation asking Azure Workload Identity's webhook for its proxy sidecar
+const azureProxyAnn = "azure.workload.identity/inject-proxy-sidecar"
+
+// proxyNotes takes the export's objects and, on an Azure target, says which Pods ask for no proxy sidecar in a way the webhook takes as yes, like "false"
+// the webhook checks only that the key is there, shouldInjectProxySidecar in azure-workload-identity's pkg/webhook/webhook.go, so any value turns the proxy on
+// a value that reads as true is what the user asked for and gets no note, and on another cloud no webhook reads the key
+func (t *translator) proxyNotes(objs []*unstructured.Unstructured) {
+	// checking if the target runs on Azure, if not nothing reads the key
+	if t.tgt.Cloud != "azure" {
+		return
+	}
+	for _, o := range objs {
+		// invoking podSpecPath for where the kind keeps its Pod spec, its defined in placement.go
+		base, ok := podSpecPath(o.GetKind())
+		// checking if the kind has no Pod spec
+		if !ok {
+			continue
+		}
+		v, found, _ := unstructured.NestedString(o.Object, append(metaPath(base), azureProxyAnn)...)
+		// checking if the key is there with a value that reads as off
+		if on, err := strconv.ParseBool(strings.TrimSpace(v)); !found || (err == nil && on) {
+			continue
+		}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s: the Pod annotation %s is %q, but on %s Azure Workload Identity's webhook checks only that the key is there, so any value, \"false\" included, turns on the proxy sidecar; delete the key to keep the Pod plain",
+			o.GetKind(), qualified(o), azureProxyAnn, v, t.tgt.Name))
+	}
 }
 
 // metaPath takes the path of a Pod template's spec and gives back the path to its annotations

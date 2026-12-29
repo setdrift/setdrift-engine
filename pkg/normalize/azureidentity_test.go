@@ -5,8 +5,11 @@ package normalize
 import (
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // the client and tenant IDs of the shop's managed identity, made up for the tests
@@ -177,6 +180,45 @@ func TestImageRepo(t *testing.T) {
 		if got := imageRepo(image); got != want {
 			t.Errorf("%s: got %s, want %s", image, got, want)
 		}
+	}
+}
+
+// shopDeployment gives back the web Deployment with the inject-proxy-sidecar annotation set to v on its Pod template, none when v is empty
+func shopDeployment(v string) string {
+	ann := ""
+	// checking if a value is given, if so the template has the annotation
+	if v != "" {
+		ann = `,"annotations":{"azure.workload.identity/inject-proxy-sidecar":` + v + `}`
+	}
+	return `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"shop"},
+	  "spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","azure.workload.identity/use":"true"}` + ann + `},
+	    "spec":{"containers":[{"name":"web","image":"ghcr.io/acme/shop-web:1.0"}]}}}}`
+}
+
+// check that an inject-proxy-sidecar value that reads as off gets a warning saying the proxy is on, and one that reads as on, or no key, gets none
+func TestAzureProxyOn(t *testing.T) {
+	for v, want := range map[string]bool{`"false"`: true, `"False"`: true, `"no"`: true, `""`: true, `"true"`: false, `"True"`: false, "": false} {
+		o := runAll(t, shopDeployment(v))
+		got := slices.ContainsFunc(o.Findings, func(f *snapshotv1alpha1.Finding) bool { return f.Code == AzureProxyOn })
+		// checking if the warning is there only when the value reads as off
+		if got != want {
+			t.Errorf("%s: findings %v", v, o.Findings)
+			continue
+		}
+		// checking if the warning says any value turns the proxy on and to delete the key
+		if want && (!strings.Contains(o.Findings[0].Message, `"false" included, turns on the proxy sidecar`) || !strings.Contains(o.Findings[0].Message, "delete the key")) {
+			t.Errorf("%s: message %q", v, o.Findings[0].Message)
+		}
+	}
+}
+
+// check that a bare Pod with the annotation set to "false" still has what the webhook added removed, and gets the warning too
+func TestAzureProxyOnPod(t *testing.T) {
+	o := runAll(t, strings.Replace(azurePod(managed(azureLabels), legacyShape, azureAudience),
+		`"labels":`, `"annotations":{"azure.workload.identity/inject-proxy-sidecar":"false"},"labels":`, 1), azureSA(shopClientID))
+	// checking if the warning is there, after the removal's finding
+	if c := codes(o); c != AzureIdentityRemoved+","+AzureProxyOn {
+		t.Errorf("codes %s", c)
 	}
 }
 

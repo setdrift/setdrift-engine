@@ -400,6 +400,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// invoking defaultClass to give claims that name no class one on a target with no default class, its defined in misshapen.go
 	t.defaultClass(objs, claims)
 	t.untracedIdentities(objs, src.CloudRead)
+	// invoking proxyNotes to say which Pods get Azure Workload Identity's proxy though they ask for none, its defined in identity.go
+	t.proxyNotes(objs)
 	// invoking passThrough to say what comes over as it is but needs something on the target, its defined in passthrough.go
 	t.passThrough(objs)
 	// invoking ownConfigMaps to warn about a kube-system ConfigMap with the name of one the target keeps, like coredns, its defined in configmaps.go
