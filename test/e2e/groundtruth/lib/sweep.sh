@@ -4,10 +4,17 @@
 # gt sweep-select picks the run's resources, by the tags and descriptions the clouds wrote for a namespace of the run, sd-gt-<run>-,
 # by the uids and names the run recorded before its namespaces went, and on a per-run Auto Mode cluster by that cluster's own tag, never by a broad name
 # every kind the sweep can pick is listed here, a listing that fails fails the sweep, so a type it cant read never reads as nothing left
-# on Azure every delete must go through guard_delete in azure-guard.sh, which knows only sd-e2e- namespaces yet, so Azure leftovers stop for the owner
-# the rules a controller adds to a shared security group for the run, an AWS node group's or the AKS cluster's NSG, are found only, the owner deletes them
+# on Azure every delete goes through guard_gt_delete in azure-guard.sh, which reads each target again and refuses anything not the run's,
+# and a refusal stops the run for the owner, naming the resource
+# the rules an AWS controller adds to a node group's shared security group for the run are found only, the owner deletes them,
+# on Azure the guard takes only the run's addresses out of a shared k8s-azure-lb_ rule
 #
 # the caller sources the three probe files for their settings, and sets gt, gt_run and gt_work
+# it holds the lock testcluster-azure-fixture across the sweep, which run.sh takes before its lanes and gives back after the findings check
+
+# azure-guard.sh sits two folders up, beside the other e2e scripts
+# shellcheck source-path=SCRIPTDIR source=../../azure-guard.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../azure-guard.sh"
 
 # gt_sweep_kinds_gcp are the compute lists the sweep reads, each the gcloud compute group of a kind gt sweep-select picks
 gt_sweep_kinds_gcp="service-attachments forwarding-rules target-http-proxies target-https-proxies url-maps target-pools backend-services network-endpoint-groups health-checks firewall-rules addresses disks snapshots"
@@ -96,10 +103,10 @@ gt_sweep_delete() {
       case $id in
         */serviceAttachments/*) group=service-attachments ;;
         */forwardingRules/*) group=forwarding-rules ;;
-        */targetHttpProxies/*) group=target-http-proxies ;;
-        */targetHttpsProxies/*) group=target-https-proxies ;;
+        */targetHttpProxies/*) group="target-http-proxies" ;;
+        */targetHttpsProxies/*) group="target-https-proxies" ;;
         */urlMaps/*) group=url-maps ;;
-        */targetPools/*) group=target-pools ;;
+        */targetPools/*) group="target-pools" ;;
         */backendServices/*) group=backend-services ;;
         */networkEndpointGroups/*) group=network-endpoint-groups ;;
         */healthChecks/*) group=health-checks ;;
@@ -112,8 +119,9 @@ gt_sweep_delete() {
       retry gcloud 300 -- gcloud compute "$group" delete "$id" --project "$gt_gcp_project" --quiet >/dev/null
       ;;
     azure/*)
-      say "STOP: $kind $id is left in the fixture's node resource group, azure-guard.sh doesnt know sd-gt- namespaces yet, so the owner deletes it"
-      return 1
+      # the guard reads the fixture, the lock and the target again, and logs each delete and refusal in $gt_work/azure-guard.log
+      gt_az_kubeconfig=${gt_az_kubeconfig:-$(gt_kubeconfig azure fixture)}
+      guard_gt_delete "$kind" "$id" || { say "STOP: the guard refused $kind $id, see $gt_work/azure-guard.log, the owner deletes it"; return 1; }
       ;;
     *) say "REFUSED: $kind on $cloud isnt a kind the sweep deletes"; return 1 ;;
   esac
@@ -123,6 +131,11 @@ gt_sweep_delete() {
 gt_sweep() {
   local cloud=$1 left deadline start kind id fails=0
   deadline=$("$gt" deadline --delete load-balancer) || return 1
+  # the sweep runs only while this run holds the fixture's lock, so nothing else changes the fixture's node resource group meanwhile
+  if [[ $cloud == azure ]] && ! guard_gt_locked; then
+    say "FAILED: run $gt_run doesnt hold the lock testcluster-azure-fixture, so it doesnt sweep setdrift-fixture"
+    return 1
+  fi
   start=$(date +%s)
   say "waiting up to $deadline seconds for $cloud to delete what it built for run $gt_run"
   while :; do

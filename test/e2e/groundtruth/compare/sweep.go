@@ -2,7 +2,8 @@
 // by the uids of the run's own Services, by the names the run's Ingresses recorded, or on a per-run cluster by that cluster's own tag
 // it never matches a broad name, so nothing a fixture made for itself or another run is picked
 // a resource of the run whose kind the sweep cant delete is an error, never a resource left out
-// the rules a cloud adds to a shared security group for the run's Services are found only, see FoundOnly, the owner deletes them
+// the rules AWS adds to a shared security group for the run's Services are found only, see FoundOnly, the owner deletes them,
+// on Azure azure-guard.sh takes only the run's addresses out of a shared security rule
 
 package compare
 
@@ -53,8 +54,9 @@ var deleteOrder = []string{
 	"private-link-service", "lb-rule", "lb-probe", "lb-frontend", "address", "disk", "snapshot", "sg-rule", "nsg-rule",
 }
 
-// FoundOnly are the kinds the sweep lists but never deletes, rules in a security group the cluster shares with other Services, which the owner deletes
-var FoundOnly = map[string]bool{"sg-rule": true, "nsg-rule": true}
+// FoundOnly are the kinds the sweep lists but never deletes, rules in an AWS security group the cluster shares with other Services, which the owner deletes
+// an Azure nsg-rule isnt one, guard_gt_delete in azure-guard.sh removes only the run's addresses from it and deletes it only when none other is left
+var FoundOnly = map[string]bool{"sg-rule": true}
 
 // RecordKinds maps the ingress-gce annotation an Ingress records a name under to the sweep's kind of that name
 // kubernetes/ingress-gce@v1.44.3 pkg/annotations, every name starts k8s, k8s-um- or k8s2-um- for a url map, pkg/utils/namer/namer.go and frontendnamer.go
@@ -371,7 +373,7 @@ func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
 	}
 	// a Service's security rules arent named by its uid, k8s-azure-lb_allow_IPv4_<hash of protocol, sources and ports>,
 	// shared by every Service with those, kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/securitygroup/securityrule.go:44-71,
-	// so a rule is the run's when its destination names an address of the run's Services, found only, as another Service may share it
+	// so a rule is the run's when its destination names an address of the run's Services, and the guard takes only those addresses out of it
 	ips := map[string]bool{}
 	for _, ip := range in.IPs {
 		if net.ParseIP(ip) == nil {

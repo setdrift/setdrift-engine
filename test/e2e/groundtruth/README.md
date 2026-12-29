@@ -48,28 +48,28 @@ Every CLI runs without prompts, and each lane's stdin is `/dev/null`, so a quest
 
 The trap stops every lane first, with everything each lane started, then deletes the run's namespaces left on every cluster.
 
-`lib/sweep.sh` then waits for the clouds to delete what they built, and deletes anything left. It finds a resource by the tags and descriptions the clouds wrote for the run's namespaces, by the uids of the run's Services and the names its Ingresses recorded, and on a per-run Auto Mode cluster by that cluster's `eks:eks-cluster-name` tag. A listing it can't read fails the sweep. On Azure a leftover stops the run for the owner, since `azure-guard.sh` doesn't know `sd-gt-` namespaces yet.
+`lib/sweep.sh` then waits for the clouds to delete what they built, and deletes anything left. It finds a resource by the tags and descriptions the clouds wrote for the run's namespaces, by the uids of the run's Services and the names its Ingresses recorded, and on a per-run Auto Mode cluster by that cluster's `eks:eks-cluster-name` tag. A listing it can't read fails the sweep. On Azure every delete goes through `guard_gt_delete` in `azure-guard.sh`, below, and a refusal stops the run and names the resource.
 
 Before a namespace goes, the run records the uid and addresses of each load balancer Service, and the url map, target proxy and forwarding rule names GKE wrote on each Ingress. A recorded name matches only a resource of its own kind. The `static-ip` annotation isn't recorded, since it can name an address the user reserved, and the sweep never deletes an address by its name.
 
-Some rules live in a security group the cluster shares with other Services. The sweep lists them for the owner and never deletes them.
+Some rules live in a security group the cluster shares with other Services.
 
-- **Azure.** `cloud-provider-azure` names a Service's NSG rules by a hash of protocol, sources and ports, not by its uid, so one rule can serve several Services. A `k8s-azure-lb_` rule whose destination is an address of the run's Services is listed.
-- **AWS.** A rule in another group, like the nodes' group, that lets in a security group of the run is listed. The run's group waits for that rule, so it isn't tried.
+- **Azure.** `cloud-provider-azure` names a Service's NSG rules by a hash of protocol, sources and ports, not by its uid, so one rule can serve several Services. A `k8s-azure-lb_` rule whose destination is an address of the run's Services is picked, and the guard takes only the run's addresses out of it.
+- **AWS.** A rule in another group, like the nodes' group, that lets in a security group of the run is listed for the owner and never deleted. The run's group waits for that rule, so it isn't tried.
 
 Disks of a claim or StatefulSet are found by the namespace each cloud tags or describes them with, and service attachments by the ServiceAttachment they name.
 
-## Planned step: Azure deletes
+## Azure deletes
 
-`azure-guard.sh` isn't extended to `sd-gt-` namespaces yet. That's a new delete path on `setdrift-fixture`, and it needs the owner's go-ahead. Until then an Azure leftover stops the run. The safe design:
+On `setdrift-fixture` the sweep deletes only through `guard_gt_delete` in `azure-guard.sh`. It reads each target again just before it acts, and refuses anything it can't show is the run's.
 
-1. **Exact node resource group.** The guard reads the node resource group from `setdrift-fixture` itself, and refuses any id outside that one group.
-2. **Ownership at delete time.** It reads the resource's tags again just before the delete. Every Service its `k8s-azure-service` or `k8s-azure-owner-service` tag names must be in an `sd-gt-<run>-` namespace of this run.
-3. **Load balancer parts.** It deletes only rules, probes and frontends named `a<uid31>` or `a<uid31>-...` for a recorded uid, and only when no live Service on the cluster has that uid. It never deletes a load balancer itself.
-4. **NSG rules.** It removes a run address from a `k8s-azure-lb_` rule, and deletes the rule only when no other destination is left.
-5. **Refusals.** A Private Link service with a connection and a frontend a Private Link service still uses are refused for the owner.
-6. **Refusal tests.** `azure-guard-test.sh` gets a test for each refusal, with a fake `az`.
-7. **Lock and log.** The run holds `testcluster-azure-fixture` across the whole sweep, and every delete and refusal is logged in the run's folder.
+1. **Exact node resource group.** The guard reads the node resource group from `setdrift-fixture` itself with `az aks show`, for every delete. It refuses an answer that isn't that cluster, a group that isn't `MC_`, and any id outside that one group. Ids are compared whole and without case, so a group whose name only starts the same is refused.
+2. **Ownership at delete time.** For an address, Private Link service, disk or snapshot it reads the tags again just before the delete. Every Service its `k8s-azure-service` or `k8s-azure-owner-service` tag names, and every claim namespace, must be in an `sd-gt-<run>-` namespace of this run. A resource with none of those tags is refused, and so is one whose type isn't the kind the sweep picked.
+3. **Load balancer parts.** It deletes only rules, probes and frontends named `a<uid31>` or `a<uid31>-...` for a uid the run recorded, and only when no live Service on the cluster has that name. It never deletes a load balancer itself. The name is `a` and the uid without dashes, cut to 32 characters, from `DefaultLoadBalancerName` in `k8s.io/cloud-provider@v0.37.4 cloud.go:89-98`, which `cloud-provider-azure@v1.37.7` returns from `GetLoadBalancerName` (`azure_loadbalancer.go:534-536`). Frontends add `-<subnet>` (`azure_loadbalancer.go:5210-5229`), rules add `-<subnet>-<protocol>-<port>` (`azure_standard.go:286-303`), dual stack adds `-IPv6` (`azure_utils.go:499-504`), and a probe takes its rule's name (`azure_loadbalancer_healthprobe.go:199`).
+4. **NSG rules.** It removes the run's recorded addresses from a `k8s-azure-lb_` rule and keeps every other destination. It deletes the rule only when no other destination is left. An address a live Service holds again stays, and is refused for the owner.
+5. **Refusals.** A Private Link service with a private endpoint connection, and a frontend a Private Link service still uses, are refused for the owner.
+6. **Tests.** `azure-guard-test.sh` has a test for each refusal and each allowed delete, with a fake `az` and `kubectl` on `PATH`, so no test reaches a cloud.
+7. **Lock and log.** `run.sh` holds `testcluster-azure-fixture` from before its lanes until after the findings check. The sweep and every delete check this run still holds it. Every delete, update and refusal is logged in the run's folder, in `azure-guard.log`.
 
 ## Fixture org findings
 

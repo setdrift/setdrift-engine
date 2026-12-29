@@ -54,6 +54,12 @@ echo "ERROR: (gcloud.compute.url-maps.list) PERMISSION_DENIED" >&2
 exit 1
 `
 
+// fakeAz logs and fails every call, so a test can see the Azure guard refused before it asked Azure anything
+const fakeAz = `#!/bin/bash
+echo "az $*" >>"$FAKE_LOG"
+exit 1
+`
+
 // runLib takes a bash body and the environment, sources e2e-lib.sh and the suite's lib files with fakes first on PATH, and gives back the output, the exit code and the fakes' log
 func runLib(t *testing.T, body string, env ...string) (string, int, string) {
 	t.Helper()
@@ -71,7 +77,7 @@ func runLib(t *testing.T, body string, env ...string) (string, int, string) {
 	if err := os.MkdirAll(bin, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	for name, src := range map[string]string{"kubectl": fakeKubectl, "gcloud": fakeGcloud, "curl": fakeCurl} {
+	for name, src := range map[string]string{"kubectl": fakeKubectl, "gcloud": fakeGcloud, "curl": fakeCurl, "az": fakeAz} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(src), 0o700); err != nil { //#nosec G306 -- a fake the test runs
 			t.Fatal(err)
 		}
@@ -102,7 +108,7 @@ func runLib(t *testing.T, body string, env ...string) (string, int, string) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("/bin/bash", script)
-	cmd.Env = append(os.Environ(), append([]string{"PATH=" + bin + ":" + os.Getenv("PATH"), "FAKE_LOG=" + log, "E2E_RETRY_SECONDS=1", "E2E_RETRY_FIRST_PAUSE=0"}, env...)...)
+	cmd.Env = append(os.Environ(), append([]string{"PATH=" + bin + ":" + os.Getenv("PATH"), "FAKE_LOG=" + log, "XDG_CACHE_HOME=" + filepath.Join(dir, "cache"), "E2E_RETRY_SECONDS=1", "E2E_RETRY_FIRST_PAUSE=0"}, env...)...)
 	out, err := cmd.CombinedOutput()
 	code := 0
 	if exit, ok := err.(*exec.ExitError); ok {
@@ -174,7 +180,8 @@ func TestFindingsExport(t *testing.T) {
 	}
 }
 
-// check that a listing the sweep cant read fails it, and a kind it doesnt know or an Azure leftover is refused, never deleted blind
+// check that a listing the sweep cant read fails it, a kind it doesnt know is refused, and an Azure leftover goes to the guard,
+// which refuses it without the fixture's lock before asking Azure anything, and a refusal stops the run naming the resource
 func TestSweepRefuses(t *testing.T) {
 	out, _, _ := runLib(t, `gt_sweep_list gcp && echo LISTED || echo FAILED-RC`, "FIXTURE_GCP_PROJECT=sd-gt-test-0001")
 	if !strings.Contains(out, "FAILED-RC") {
@@ -184,11 +191,16 @@ func TestSweepRefuses(t *testing.T) {
 	if !strings.Contains(out, "REFUSED-RC") {
 		t.Errorf("an unknown kind was deleted:\n%s", out)
 	}
-	out, _, _ = runLib(t, `gt_sweep_delete azure address /subscriptions/s/resourceGroups/MC_x/providers/Microsoft.Network/publicIPAddresses/ip && echo DELETED || echo STOPPED-RC`)
-	if !strings.Contains(out, "STOPPED-RC") || !strings.Contains(out, "the owner deletes it") {
-		t.Errorf("an Azure leftover didnt stop for the owner:\n%s", out)
+	ip := "/subscriptions/s/resourceGroups/MC_x/providers/Microsoft.Network/publicIPAddresses/ip"
+	out, _, log := runLib(t, `gt_az_kubeconfig=kc gt_sweep_delete azure address `+ip+` && echo DELETED || echo STOPPED-RC; cat "$gt_work/azure-guard.log"`)
+	if !strings.Contains(out, "STOPPED-RC") || !strings.Contains(out, "the guard refused address "+ip) || !strings.Contains(out, "REFUSED run abcd1234 doesnt hold the lock") || strings.Contains(log, "az ") {
+		t.Errorf("an Azure leftover without the fixture's lock wasnt refused before any az call, logged and stopped:\n%s\n%s", out, log)
 	}
-	out, _, log := runLib(t, `gt_sweep_delete aws sg-rule "sg-node|sg-run" && echo DELETED || echo STOPPED-RC`)
+	out, _, log = runLib(t, `gt_sweep azure && echo SWEPT || echo STOPPED-RC`)
+	if !strings.Contains(out, "STOPPED-RC") || !strings.Contains(out, "doesnt hold the lock testcluster-azure-fixture") || strings.Contains(log, "az ") {
+		t.Errorf("the Azure sweep ran without the fixture's lock:\n%s\n%s", out, log)
+	}
+	out, _, log = runLib(t, `gt_sweep_delete aws sg-rule "sg-node|sg-run" && echo DELETED || echo STOPPED-RC`)
 	if !strings.Contains(out, "STOPPED-RC") || !strings.Contains(out, "the owner deletes the rule") || strings.Contains(log, "revoke") {
 		t.Errorf("a rule in a shared security group didnt stop for the owner:\n%s", out)
 	}
