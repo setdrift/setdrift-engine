@@ -80,7 +80,7 @@ func touched(p *Patch, i int) bool {
 // pod identity statements, a role allowed to read a bucket
 var s3Read = []identity.Statement{{Effect: "Allow", Actions: []string{"s3:GetObject"}, Resources: []string{"arn:aws:s3:::acme-orders/*"}, From: "orders"}}
 
-// check that a ServiceAccount with an EKS Pod Identity association keeps the association's role, the one its Pods run as, and that one with only an association gets the decision an annotated one gets
+// check that a ServiceAccount with an EKS Pod Identity association keeps the association's role, the one its Pods' containers run as, and that one with only an association gets the decision an annotated one gets
 // aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/handler/handler.go:450-475, "Container credentials method takes precedence" over the IRSA role-arn annotation
 func TestPodIdentityWins(t *testing.T) {
 	web := "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: web, namespace: shop, annotations: {eks.amazonaws.com/role-arn: 'arn:aws:iam::111122223333:role/web-irsa'}}"
@@ -93,6 +93,10 @@ func TestPodIdentityWins(t *testing.T) {
 	d := decisionFor(r, "identity/shop/web")
 	if d == nil || !strings.Contains(d.What, "web-pod-identity") || !strings.Contains(d.What, "Pod Identity") {
 		t.Fatalf("web: %+v", r.Decisions)
+	}
+	// the annotation's role is still the one a Secrets Store CSI mount without usePodIdentity ran as, aws/secrets-store-csi-driver-provider-aws@4.0.0 server/server.go:167-176 and 252-280
+	if !strings.Contains(d.What, "containers run as the association's role") || !strings.Contains(d.What, "without usePodIdentity ran as arn:aws:iam::111122223333:role/web-irsa") {
+		t.Errorf("web says: %s", d.What)
 	}
 	if id, ok := keptOf(r, "shop", "web"); !ok || id.ID != "arn:aws:iam::111122223333:role/web-pod-identity" {
 		t.Errorf("web keeps %+v", id)

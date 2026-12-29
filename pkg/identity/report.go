@@ -90,7 +90,7 @@ func fromAWS(resources []*snapshotv1alpha1.Resource, inv *snapshotv1alpha1.AwsIn
 			}
 		}
 	}
-	// going through the Pod Identity associations too, noting each, since an association's role is the one the Pods run as
+	// going through the Pod Identity associations too, noting each, since an association's role is the one the Pods' containers run as
 	// aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/handler/handler.go:450-475 gives container credentials precedence over an IRSA annotation
 	assoc := map[string]bool{}
 	for _, a := range inv.GetPodIdentityAssociations() {

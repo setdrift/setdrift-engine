@@ -36,7 +36,7 @@ func TestFromAWS(t *testing.T) {
 	if len(rs) != 2 || rs[0].ServiceAccount != "shop/cart" || rs[1].ServiceAccount != "shop/orders" || rs[1].Identity != role || len(rs[1].Statements) != 2 {
 		t.Fatalf("reports: %+v", rs)
 	}
-	// checking that the association's report says so and the IRSA one doesn't, the association's role is the one its Pods run as
+	// checking that the association's report says so and the IRSA one doesn't, the association's role is the one its Pods' containers run as
 	// aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/handler/handler.go:450-475
 	if rs[0].Via != PodIdentity || rs[1].Via != "" {
 		t.Errorf("via: %q %q", rs[0].Via, rs[1].Via)

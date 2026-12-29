@@ -3,6 +3,7 @@
 package translate
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -537,6 +538,199 @@ spec:
 	for _, w := range []string{"us-east1", "Parameter Manager"} {
 		if !strings.Contains(notes, w) {
 			t.Errorf("notes lack %q:\n%s", w, notes)
+		}
+	}
+}
+
+// check that as-is keeps every file the target's provider can split and leaves out only those it can't, each named in the note, onto GKE and onto EKS
+func TestSecretAsIsKeepsSplittable(t *testing.T) {
+	aws := `apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata: {name: orders, namespace: shop}
+spec:
+  provider: aws
+  parameters:
+    objects: |
+      - objectName: orders-db
+        jmesPath:
+          - {path: user, objectAlias: db-user}
+          - {path: creds.pass, objectAlias: db-pass}`
+	gcp := `apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata: {name: orders, namespace: shop}
+spec:
+  provider: gcp
+  parameters:
+    secrets: |
+      - {resourceName: "projects/acme/secrets/orders-db/versions/latest", path: db.json}
+      - {resourceName: "projects/acme/secrets/orders-db/versions/latest", path: db-user, extractJSONKey: user}
+      - {resourceName: "projects/acme/secrets/orders-db/versions/latest", path: db-pass, extractYAMLKey: pass}`
+	for _, c := range []struct {
+		from, to   platform.Distribution
+		doc        string
+		kept, gone []string
+	}{
+		{platform.EKS, platform.GKE, aws, []string{"orders-db", "db-user"}, []string{"db-pass"}},
+		{platform.GKE, platform.EKS, gcp, []string{"db.json", "db-user"}, []string{"db-pass"}},
+	} {
+		d := decisionFor(translateObjs(t, c.from, c.to, nil, Source{}, c.doc), "secret-files/shop/orders")
+		if d == nil {
+			t.Fatalf("%s: not asked", c.to)
+		}
+		d.Choose = AsIs
+		r := translateObjs(t, c.from, c.to, []Decision{*d}, Source{}, c.doc)
+		prov, params := writtenParams(t, r)
+		got := mountedFiles(t, prov, params)
+		for _, f := range c.kept {
+			if !slices.Contains(got, f) {
+				t.Errorf("%s as-is lacks %q: %q", c.to, f, got)
+			}
+		}
+		var note string
+		for _, n := range r.Notes {
+			if strings.Contains(n, "aren't mounted on") {
+				note = n
+			}
+		}
+		for _, f := range c.gone {
+			if slices.Contains(got, f) {
+				t.Errorf("%s as-is mounts %q: %q", c.to, f, got)
+			}
+			if !strings.Contains(note, f) {
+				t.Errorf("%s: the note lacks %q: %q", c.to, f, note)
+			}
+		}
+		// the note names only the files that are gone
+		for _, f := range c.kept {
+			if strings.Contains(note, f+" (") {
+				t.Errorf("%s: the note names %q, which is mounted: %q", c.to, f, note)
+			}
+		}
+	}
+}
+
+// check that each file's permission is read by its source provider's rule and written only where the target's provider takes it, the rest said
+// aws/secrets-store-csi-driver-provider-aws@4.0.0 provider/secret_descriptor.go:16 and 244-251 takes four octal digits, so 1755 and not 400
+// Azure/secrets-store-csi-driver-provider-azure@v1.8.2 pkg/provider/types/parameters.go:133-144 takes any octal number
+// GoogleCloudPlatform/secrets-store-csi-driver-provider-gcp@v1.23.0 config/config.go:55-57 takes 0 to 0777
+func TestSecretModeRules(t *testing.T) {
+	aws := `apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata: {name: orders, namespace: shop}
+spec:
+  provider: aws
+  parameters:
+    objects: |
+      - {objectName: orders-db, objectAlias: db.json, filePermission: "1755"}
+      - {objectName: orders-api, objectAlias: api.json, filePermission: "400"}`
+	r := translateObjs(t, platform.EKS, platform.AKS, nil, Source{}, aws)
+	prov, params := writtenParams(t, r)
+	if got := fileModes(t, prov, params); got["db.json"] != "1755" || got["api.json"] != "" {
+		t.Errorf("AKS modes %v", got)
+	}
+	notes := strings.Join(r.Notes, "\n")
+	if strings.Contains(notes, "1755 isn't") || !strings.Contains(notes, "filePermission 400 isn't four octal digits") {
+		t.Errorf("AKS notes:\n%s", notes)
+	}
+	// GKE's provider takes 0 to 0777, so 1755 gets its default, and the note says so
+	r = translateObjs(t, platform.EKS, platform.GKE, nil, Source{}, aws)
+	prov, params = writtenParams(t, r)
+	if got := fileModes(t, prov, params); got["db.json"] != "" {
+		t.Errorf("GKE modes %v", got)
+	}
+	if notes := strings.Join(r.Notes, "\n"); !strings.Contains(notes, "db.json (1755)") {
+		t.Errorf("GKE notes:\n%s", notes)
+	}
+	// Azure's octal numbers beyond four digits aren't the AWS provider's, and a short one is written as four
+	az := `apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata: {name: orders, namespace: shop}
+spec:
+  provider: azure
+  parameters:
+    keyvaultName: acme
+    tenantId: "00000000-0000-0000-0000-000000000000"
+    objects: |
+      array:
+        - |
+          {objectName: orders-db, objectAlias: db.json, filePermission: "400"}
+        - |
+          {objectName: orders-api, objectAlias: api.json, filePermission: "10000"}`
+	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, az)
+	prov, params = writtenParams(t, r)
+	got := fileModes(t, prov, params)
+	if got["db.json"] != "0400" || got["api.json"] != "" {
+		t.Errorf("EKS modes %v", got)
+	}
+	if !strings.Contains(params["objects"].(string), `filePermission: "0400"`) {
+		t.Errorf("EKS objects:\n%s", params["objects"])
+	}
+	if notes := strings.Join(r.Notes, "\n"); !strings.Contains(notes, "api.json (10000)") {
+		t.Errorf("EKS notes:\n%s", notes)
+	}
+}
+
+// check that a key with a quote or a backslash is written as a JMESPath that reads the same key, and read back as that key
+// jmespath/go-jmespath@v0.4.0 lexer.go:364-381 decodes a quoted identifier as a JSON string
+func TestJMESPathEscaped(t *testing.T) {
+	for _, k := range []string{"user", "user-name", `pa"ss`, `back\slash`, "a<b>&c"} {
+		p := jmesPathOf(k)
+		var back string
+		if jmesIdentifier.MatchString(p) {
+			back = p
+		} else if err := json.Unmarshal([]byte(p), &back); err != nil {
+			t.Errorf("%q writes %s, not a JSON string: %v", k, p, err)
+		}
+		if back != k {
+			t.Errorf("%q writes %s, which reads %q", k, p, back)
+		}
+		if got, ok := jmesKey(p); !ok || got != k {
+			t.Errorf("%s reads %q, %v", p, got, ok)
+		}
+	}
+	// two quoted identifiers are a nested path, not one key
+	if k, ok := jmesKey(`"a"."b"`); ok {
+		t.Errorf("a nested path reads %q", k)
+	}
+}
+
+// check that a class written for EKS says where the AWS provider reads its role, with usePodIdentity a placeholder, and that every target says to fill in angle brackets only when its class has them
+// aws/secrets-store-csi-driver-provider-aws@4.0.0 server/server.go:167-176 and 252-280
+func TestSecretTargetNotes(t *testing.T) {
+	gcp := `apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata: {name: orders, namespace: shop}
+spec:
+  provider: gcp
+  parameters:
+    auth: pod-adc
+    secrets: |
+      - {resourceName: "projects/acme/secrets/orders-db/versions/latest", path: db.json}`
+	r := translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, gcp)
+	_, params := writtenParams(t, r)
+	if v, _ := params["usePodIdentity"].(string); !placeholder.MatchString(v) {
+		t.Errorf("usePodIdentity %q", v)
+	}
+	notes := strings.Join(r.Notes, "\n")
+	for _, w := range []string{"eks.amazonaws.com/role-arn", "usePodIdentity", "auth=pod-adc"} {
+		if !strings.Contains(notes, w) {
+			t.Errorf("EKS notes lack %q:\n%s", w, notes)
+		}
+	}
+	for _, c := range []struct {
+		from, to platform.Distribution
+		doc      string
+	}{{platform.GKE, platform.EKS, gcp}, {platform.GKE, platform.AKS, gcp}, {platform.EKS, platform.GKE, awsClass}, {platform.EKS, platform.AKS, awsClass}} {
+		r := translateObjs(t, c.from, c.to, nil, Source{}, c.doc)
+		_, params := writtenParams(t, r)
+		has := false
+		for _, v := range params {
+			if s, ok := v.(string); ok && placeholder.MatchString(s) {
+				has = true
+			}
+		}
+		if says := strings.Contains(strings.Join(r.Notes, "\n"), "angle brackets"); says != has {
+			t.Errorf("%s: says angle brackets %v, the class has them %v", c.to, says, has)
 		}
 	}
 }

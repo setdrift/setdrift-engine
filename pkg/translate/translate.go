@@ -1784,7 +1784,9 @@ func (t *translator) identity(p *Patch, ref string, o *unstructured.Unstructured
 }
 
 // podIdentityOf takes a ServiceAccount and, when --cloud read an EKS Pod Identity association for it on a move off AWS, records the decision for the association's role, and tells if it did
-// the association's role is the one its Pods run as, an IRSA annotation naming another is passed over, aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/handler/handler.go:450-475
+// the association's role is the one its Pods' containers run as, the webhook gives it precedence over an IRSA annotation naming another, aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/handler/handler.go:450-475
+// the annotation's role served only a Secrets Store CSI mount of an AWS class without usePodIdentity, aws/secrets-store-csi-driver-provider-aws@4.0.0 server/server.go:167-176 and 252-280,
+// and secretProviderClass moves every such class to the target's provider, so it's said and passed over
 // an association lives in the EKS API and names no annotation, so without this the ServiceAccount would go without the role silently
 func (t *translator) podIdentityOf(ref string, o *unstructured.Unstructured) bool {
 	ann := o.GetAnnotations()
@@ -1814,7 +1816,7 @@ func (t *translator) podIdentityOf(ref string, o *unstructured.Unstructured) boo
 	what := fmt.Sprintf("%s gets the AWS role %s from an EKS Pod Identity association, which --cloud read, and its Pods call AWS services with it", ref, role)
 	// checking if an IRSA annotation names another role, if so its said which one the Pods ran as
 	if v := ann[irsa]; v != "" && v != role {
-		what += fmt.Sprintf(". Pod Identity takes precedence over its %s annotation (%s), so the association's role is the one its Pods run as", irsa, v)
+		what += fmt.Sprintf(". Its Pods' containers run as the association's role, which takes precedence over its %s annotation (%s). Only a Secrets Store CSI mount of an AWS class without usePodIdentity ran as %s, and translate moves such a class to %s's provider, which doesn't use it", irsa, v, v, t.tgt.Name)
 	}
 	dst := clouds(t.m, []platform.Distribution{t.to})
 	what += fmt.Sprintf(". keep-source federates the %s cluster to that role, so the same calls work unchanged. Moving to %s services and %s identity is a change to the app, outside SetDrift", t.tgt.Name, dst, text.A(dst))

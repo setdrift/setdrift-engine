@@ -4,7 +4,9 @@
 package translate
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -36,14 +38,30 @@ type secretKey struct {
 	Key, File, Mode string
 }
 
-// octalMode takes a permission the AWS or Azure provider reads, octal digits, and gives it back as four octal digits, ok false when the provider wouldn't read it
-// aws/secrets-store-csi-driver-provider-aws@4.0.0 provider/secret_descriptor.go:16, 237, 244-251, Azure/secrets-store-csi-driver-provider-azure@v1.8.2 pkg/provider/types/parameters.go:133-144
-func octalMode(v string) (string, bool) {
-	n, err := strconv.ParseInt(v, 8, 32)
-	if err != nil || n < 0 || n > 0o777 {
-		return "", false
+// awsFilePermission is the filePermission the AWS provider takes, four octal digits, aws/secrets-store-csi-driver-provider-aws@4.0.0 provider/secret_descriptor.go:16 and 244-251
+var awsFilePermission = regexp.MustCompile(`^[0-7]{4}$`)
+
+// modeTakes tell, by format, if a cloud's provider takes a permission, as a number
+var modeTakes = map[string]func(n int64) bool{
+	// four octal digits, aws/secrets-store-csi-driver-provider-aws@4.0.0 provider/secret_descriptor.go:16 and 244-251
+	capability.SecretsAWSObjects: func(n int64) bool { return n >= 0 && n <= 0o7777 },
+	// any octal number of 32 bits, Azure/secrets-store-csi-driver-provider-azure@v1.8.2 pkg/provider/types/parameters.go:133-144
+	capability.SecretsAzureObjects: func(n int64) bool { return n >= math.MinInt32 && n <= math.MaxInt32 },
+	// 0 to 0777, GoogleCloudPlatform/secrets-store-csi-driver-provider-gcp@v1.23.0 config/config.go:55-57
+	capability.SecretsGCPSecrets: func(n int64) bool { return n >= 0 && n <= 0o777 },
+}
+
+// modeOf takes a target's format, a file and the permission its source's provider read, as octal digits, and gives back the permission as a number, ok false when there's none or the target's provider doesn't take it, which is said
+func modeOf(format, file, mode string, said *[]string) (int64, bool) {
+	if mode == "" {
+		return 0, false
 	}
-	return fmt.Sprintf("%04o", n), true
+	n, err := strconv.ParseInt(mode, 8, 64)
+	if err != nil || !modeTakes[format](n) {
+		*said = append(*said, file+" ("+mode+")")
+		return 0, false
+	}
+	return n, true
 }
 
 // secretReaders read the secrets of a class's parameters as each cloud's provider reads them, by the cloud's format
@@ -62,9 +80,6 @@ var secretParams = map[string][]string{
 
 // jmesIdentifier is a JMESPath unquoted identifier, which reads one top-level key, https://jmespath.org/specification.html#identifiers read 2026-12-29
 var jmesIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-// jmesQuoted is a JMESPath quoted identifier without escapes, which reads one top-level key too
-var jmesQuoted = regexp.MustCompile(`^"([^"\\]*)"$`)
 
 // gcpResource is a resource the Google Cloud provider reads, a Secret Manager secret, global or regional, or a Parameter Manager parameter, by project, location, kind, name and version
 // GoogleCloudPlatform/secrets-store-csi-driver-provider-gcp@v1.23.0 util/constants.go:18-29
@@ -144,20 +159,19 @@ func awsSecrets(params map[string]string) []secretObject {
 			if v == "" {
 				return ""
 			}
-			m, ok := octalMode(v)
-			if !ok {
+			if !awsFilePermission.MatchString(v) {
 				o.Said = append(o.Said, "its filePermission "+v+" isn't four octal digits, which the AWS provider refuses, so the target's default is used")
+				return ""
 			}
-			return m
+			return v
 		}
 		o.Mode = mode(it.FilePermission)
 		for _, j := range it.JMESPath {
 			km := cmpOrStr(mode(j.FilePermission), o.Mode)
 			// checking if the path reads one top-level key, if so another provider can split the same key out
-			if jmesIdentifier.MatchString(j.Path) {
-				o.Keys = append(o.Keys, secretKey{Key: j.Path, File: file(j.ObjectAlias), Mode: km})
-			} else if m := jmesQuoted.FindStringSubmatch(j.Path); m != nil {
-				o.Keys = append(o.Keys, secretKey{Key: m[1], File: file(j.ObjectAlias), Mode: km})
+			// the AWS provider takes only a string there (provider/secret_value.go:48-52), as Google Cloud's extractJSONKey does (GoogleCloudPlatform/secrets-store-csi-driver-provider-gcp@v1.23.0 util/key_extractor.go:52-59), so a key that mounts on one mounts on the other
+			if k, ok := jmesKey(j.Path); ok {
+				o.Keys = append(o.Keys, secretKey{Key: k, File: file(j.ObjectAlias), Mode: km})
 			} else {
 				o.Unsplit = append(o.Unsplit, fmt.Sprintf("%s (jmesPath %s)", file(j.ObjectAlias), j.Path))
 			}
@@ -204,9 +218,11 @@ func azureSecrets(params map[string]string) []secretObject {
 		if it.ObjectFormat != "" || it.ObjectEncoding != "" {
 			o.Said = append(o.Said, "its objectFormat or objectEncoding is Azure's provider's own, so put the value in the form the app reads")
 		}
+		// Azure's provider reads filePermission as an octal number of 32 bits, pkg/provider/types/parameters.go:133-144
 		if it.FilePermission != "" {
-			var ok bool
-			if o.Mode, ok = octalMode(it.FilePermission); !ok {
+			if n, err := strconv.ParseInt(it.FilePermission, 8, 32); err == nil {
+				o.Mode = fmt.Sprintf("%04o", n)
+			} else {
 				o.Said = append(o.Said, "its filePermission "+it.FilePermission+" isn't an octal number, which Azure's provider refuses, so the target's default is used")
 			}
 		}
@@ -249,7 +265,7 @@ func gcpSecrets(params map[string]string) []secretObject {
 		o.Name, o.File = name, file
 		// the provider reads mode as a number, octal or decimal in the YAML, config/config.go:55-57
 		if it.Mode != nil {
-			if *it.Mode >= 0 && *it.Mode <= 0o777 {
+			if modeTakes[capability.SecretsGCPSecrets](int64(*it.Mode)) {
 				o.Mode = fmt.Sprintf("%04o", *it.Mode)
 			} else {
 				o.Said = append(o.Said, fmt.Sprintf("its mode %d is outside 0 to 0777, which the provider refuses, so the target's default is used", *it.Mode))
@@ -277,21 +293,41 @@ func cmpOrStr(a, b string) string {
 	return b
 }
 
-// jmesPathOf writes a top-level key as a JMESPath, quoted when it isn't an identifier
+// jmesKey takes a JMESPath and gives back the top-level key it reads, ok false when it reads anything else
+// a quoted identifier is a JSON string and reads one top-level key too, jmespath/go-jmespath@v0.4.0 lexer.go:364-381 decodes it as JSON, the version aws/secrets-store-csi-driver-provider-aws@4.0.0 go.mod:13 builds with
+func jmesKey(path string) (string, bool) {
+	if jmesIdentifier.MatchString(path) {
+		return path, true
+	}
+	var k string
+	// checking if its one quoted identifier, a JSON string with nothing after it, which Unmarshal refuses
+	if strings.HasPrefix(path, `"`) && json.Unmarshal([]byte(path), &k) == nil {
+		return k, true
+	}
+	return "", false
+}
+
+// jmesPathOf writes a top-level key as a JMESPath, quoted as a JSON string when it isn't an identifier, so a quote or backslash in it is escaped
 func jmesPathOf(k string) string {
 	if jmesIdentifier.MatchString(k) {
 		return k
 	}
-	return `"` + k + `"`
+	var b strings.Builder
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	// the error is dropped, encoding a string cant fail
+	_ = e.Encode(k)
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 // secretFormats name the secrets in a Secrets Store CSI class's parameters as a cloud's provider reads them, each file under the name the source wrote it to
-// keys is false when the split files are left out, as decided
-var secretFormats = map[string]func(objs []secretObject, params map[string]any, keys bool){
+// keys is false when the target's provider can't split by key, and each gives back the files whose permission the target's provider doesn't take, written with its default
+var secretFormats = map[string]func(objs []secretObject, params map[string]any, keys bool) []string{
 	// the AWS provider names a file by objectAlias with slashes made _, so an alias with a slash turns that off (provider/secret_descriptor.go:115-129, 393-403)
 	// it refuses two objects of one objectName unless their aliases or version labels tell them apart, and an alias used twice, a jmesPath entry's too (lines 435-505),
 	// so a secret's files are merged by name: one object per whole file, aliased where its file isn't the name's own, and every key on the first
-	capability.SecretsAWSObjects: func(objs []secretObject, params map[string]any, keys bool) {
+	capability.SecretsAWSObjects: func(objs []secretObject, params map[string]any, keys bool) []string {
+		var said []string
 		tr := "_"
 		for _, o := range objs {
 			hasSlash := strings.Contains(o.File, "/")
@@ -319,15 +355,15 @@ var secretFormats = map[string]func(objs []secretObject, params map[string]any, 
 				if w.file != "" && w.file != def {
 					it["objectAlias"] = w.file
 				}
-				if w.mode != "" {
-					it["filePermission"] = w.mode
+				if n, ok := modeOf(capability.SecretsAWSObjects, cmpOrStr(w.file, def), w.mode, &said); ok {
+					it["filePermission"] = fmt.Sprintf("%04o", n)
 				}
 				if keys && i == 0 && len(g.keys) > 0 {
 					var js []any
 					for _, k := range g.keys {
 						j := map[string]any{"path": jmesPathOf(k.Key), "objectAlias": k.File}
-						if k.Mode != "" {
-							j["filePermission"] = k.Mode
+						if n, ok := modeOf(capability.SecretsAWSObjects, k.File, k.Mode, &said); ok {
+							j["filePermission"] = fmt.Sprintf("%04o", n)
 						}
 						js = append(js, j)
 					}
@@ -337,11 +373,12 @@ var secretFormats = map[string]func(objs []secretObject, params map[string]any, 
 			}
 		}
 		params["objects"] = yamlString(l)
+		return said
 	},
 	// Azure's objects are an array of YAML strings, one per secret, its provider names a file by objectAlias and takes filePermission in octal
 	// an object written twice is written once, its file would be the same
-	capability.SecretsAzureObjects: func(objs []secretObject, params map[string]any, _ bool) {
-		var arr []string
+	capability.SecretsAzureObjects: func(objs []secretObject, params map[string]any, _ bool) []string {
+		var arr, said []string
 		for _, g := range secretGroups(objs) {
 			wholes := g.wholes
 			if len(wholes) == 0 {
@@ -352,8 +389,8 @@ var secretFormats = map[string]func(objs []secretObject, params map[string]any, 
 				if w.file != "" && w.file != g.name {
 					it["objectAlias"] = w.file
 				}
-				if w.mode != "" {
-					it["filePermission"] = w.mode
+				if n, ok := modeOf(capability.SecretsAzureObjects, cmpOrStr(w.file, g.name), w.mode, &said); ok {
+					it["filePermission"] = fmt.Sprintf("%04o", n)
 				}
 				if y := yamlString(it); !slices.Contains(arr, y) {
 					arr = append(arr, y)
@@ -361,10 +398,12 @@ var secretFormats = map[string]func(objs []secretObject, params map[string]any, 
 			}
 		}
 		params["objects"] = yamlString(map[string]any{"array": arr})
+		return said
 	},
 	// the Google Cloud provider names a file by path, extractJSONKey writes one top-level key, and mode is a number (config/config.go:41-58)
-	capability.SecretsGCPSecrets: func(objs []secretObject, params map[string]any, keys bool) {
+	capability.SecretsGCPSecrets: func(objs []secretObject, params map[string]any, keys bool) []string {
 		var l []any
+		var said []string
 		for _, g := range secretGroups(objs) {
 			res := "projects/<project>/secrets/" + g.name + "/versions/latest"
 			wholes := g.wholes
@@ -373,7 +412,7 @@ var secretFormats = map[string]func(objs []secretObject, params map[string]any, 
 			}
 			for _, w := range wholes {
 				it := map[string]any{"resourceName": res, "path": cmpOrStr(w.file, g.name)}
-				if n, err := strconv.ParseInt(w.mode, 8, 32); w.mode != "" && err == nil {
+				if n, ok := modeOf(capability.SecretsGCPSecrets, it["path"].(string), w.mode, &said); ok {
 					it["mode"] = n
 				}
 				l = append(l, it)
@@ -381,7 +420,7 @@ var secretFormats = map[string]func(objs []secretObject, params map[string]any, 
 			if keys {
 				for _, k := range g.keys {
 					it := map[string]any{"resourceName": res, "path": k.File, "extractJSONKey": k.Key}
-					if n, err := strconv.ParseInt(k.Mode, 8, 32); k.Mode != "" && err == nil {
+					if n, ok := modeOf(capability.SecretsGCPSecrets, k.File, k.Mode, &said); ok {
 						it["mode"] = n
 					}
 					l = append(l, it)
@@ -389,6 +428,7 @@ var secretFormats = map[string]func(objs []secretObject, params map[string]any, 
 			}
 		}
 		params["secrets"] = yamlString(l)
+		return said
 	},
 }
 

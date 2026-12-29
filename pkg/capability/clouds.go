@@ -190,6 +190,8 @@ type SecretManager struct {
 	Provider string `json:"provider,omitempty"`
 	// Parameters are the parameters every class names, placeholders for the user to fill in
 	Parameters map[string]string `json:"parameters,omitempty"`
+	// Identity says where the cloud's provider reads the identity a mount runs as, and how to set it, said in a note on every class written for it, empty when the cloud's own identity handling covers it
+	Identity string `json:"identity,omitempty"`
 	// JSONKeys tells if the cloud's provider writes one top-level key of a JSON secret to a file of its own, like AWS's jmesPath and Google Cloud's extractJSONKey
 	JSONKeys bool `json:"jsonKeys,omitempty"`
 	// NameCharacters are the characters a secret name may have, as a regular expression's class, anything else becomes a dash, empty when any name is allowed

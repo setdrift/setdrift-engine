@@ -5,6 +5,7 @@ package translate
 import (
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -196,7 +197,6 @@ func (t *translator) secretProviderClass(p *Patch, ref string, o *unstructured.U
 	// renaming them for the target's rules, Azure Key Vault allows letters, digits and dashes, Google Secret Manager underscores too, neither a slash
 	// the files keep the source's names whatever the secret is called, so the app and the class's synced Secrets find them
 	var renamed, said, unsplit []string
-	keys := false
 	for i := range objs {
 		o := &objs[i]
 		// invoking secretName and checking if the target's rules, from its cloud's YAML, change the name, if so its renamed, its defined below
@@ -209,12 +209,9 @@ func (t *translator) secretProviderClass(p *Patch, ref string, o *unstructured.U
 		}
 		// a split the target's provider can't make, any split at all when it can't split by key
 		unsplit = append(unsplit, o.Unsplit...)
-		if len(o.Keys) > 0 {
-			keys = true
-			if !sm.JSONKeys {
-				for _, k := range o.Keys {
-					unsplit = append(unsplit, fmt.Sprintf("%s (key %s of %s)", k.File, k.Key, o.Name))
-				}
+		if !sm.JSONKeys {
+			for _, k := range o.Keys {
+				unsplit = append(unsplit, fmt.Sprintf("%s (key %s of %s)", k.File, k.Key, o.Name))
 			}
 		}
 	}
@@ -236,12 +233,9 @@ func (t *translator) secretProviderClass(p *Patch, ref string, o *unstructured.U
 			dropped = append(dropped, k+"="+params[k])
 		}
 	}
-	if len(dropped) > 0 {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the source provider's settings %s don't carry over to %s's provider: set what the target needs in the values in angle brackets", ref, strings.Join(dropped, ", "), clouds(t.m, []platform.Distribution{t.to})))
-	}
 	// checking if some files are split out of a secret in a way the target's provider can't, if so the user decides
 	if len(unsplit) > 0 {
-		what := fmt.Sprintf("%s mounts these files split out of a secret: %s. %s's provider can't split a secret that way, so those files won't be there, and an app or a synced Secret (secretObjects) reading them fails. as-is mounts each whole secret and leaves the split files out, for you to change what reads them; leave-out leaves the class out, and Pods mounting it won't start",
+		what := fmt.Sprintf("%s mounts these files split out of a secret: %s. %s's provider can't split a secret that way, so those files won't be there, and an app or a synced Secret (secretObjects) reading them fails. as-is mounts each whole secret and every file the target's provider can split, and leaves out only those files, for you to change what reads them; leave-out leaves the class out, and Pods mounting it won't start",
 			ref, strings.Join(unsplit, ", "), clouds(t.m, []platform.Distribution{t.to}))
 		switch t.decide(Decision{Feature: "secret-files/" + qualified(o), What: what, Options: []string{AsIs, LeaveOut}, Basis: Fingerprint(o.Object)}) {
 		case LeaveOut:
@@ -249,10 +243,9 @@ func (t *translator) secretProviderClass(p *Patch, ref string, o *unstructured.U
 			p.Why = append(p.Why, "left out, as decided: "+what)
 			return
 		case AsIs:
-			keys = false
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the files %s aren't mounted on %s, as decided: change what reads them", ref, strings.Join(unsplit, ", "), t.tgt.Name))
 		default:
-			// undecided, the class is written with what the target can split, for the user's choice to settle
+			// undecided, the class is written as as-is writes it, for the user's choice to settle
 		}
 	}
 	newProv := sm.Provider
@@ -261,18 +254,42 @@ func (t *translator) secretProviderClass(p *Patch, ref string, o *unstructured.U
 	for k, v := range sm.Parameters {
 		newParams[k] = v
 	}
-	// a JSON key is written only where the target's provider reads one
-	keys = keys && sm.JSONKeys
-	// invoking the cloud's format to name the secrets as its provider reads them, theyre in secretfiles.go
-	secretFormats[sm.Format](objs, newParams, keys)
+	// invoking the cloud's format to name the secrets as its provider reads them, a JSON key written only where the target's provider reads one, theyre in secretfiles.go
+	if modes := secretFormats[sm.Format](objs, newParams, sm.JSONKeys); len(modes) > 0 {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s's provider doesn't take these files' permissions, so they get its default: %s", ref, clouds(t.m, []platform.Distribution{t.to}), strings.Join(modes, ", ")))
+	}
+	// checking if the written class has values in angle brackets, if so the notes say to fill them in, a target whose class has none isn't told to
+	fill := slices.ContainsFunc(slices.Collect(maps.Values(newParams)), func(v any) bool {
+		s, _ := v.(string)
+		return placeholder.MatchString(s)
+	})
+	dst := clouds(t.m, []platform.Distribution{t.to})
+	if len(dropped) > 0 {
+		how := "set on the class what the target's provider needs in their place"
+		if fill {
+			how = "set what the target needs in the values in angle brackets"
+		}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the source provider's settings %s don't carry over to %s's provider, %s", ref, strings.Join(dropped, ", "), dst, how))
+	}
 	var names []string
 	for _, so := range objs {
 		names = append(names, so.Name)
 	}
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/spec/provider", Value: newProv}, Op{Op: "replace", Path: "/spec/parameters", Value: newParams})
 	p.Why = append(p.Why, fmt.Sprintf("provider %s becomes %s, keeping its secret names (%s) and the files it mounts them as", prov, newProv, strings.Join(names, ", ")))
-	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: put the secrets %s in %s's secret manager yourself (SetDrift never copies secret values), and fill in the values in angle brackets in the overlay's kustomization.yaml", ref, strings.Join(names, ", "), clouds(t.m, []platform.Distribution{t.to})))
+	put := fmt.Sprintf("%s: put the secrets %s in %s's secret manager yourself (SetDrift never copies secret values)", ref, strings.Join(names, ", "), dst)
+	if fill {
+		put += ", and fill in the values in angle brackets in the overlay's kustomization.yaml"
+	}
+	t.r.Notes = append(t.r.Notes, put)
+	// checking if the target's provider reads the mount's identity from somewhere translate doesn't write, if so its said where, from the cloud's YAML
+	if sm.Identity != "" {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s", ref, sm.Identity))
+	}
 }
+
+// placeholder is a value in angle brackets, for the user to fill in
+var placeholder = regexp.MustCompile(`<[^<>\n]+>`)
 
 // secretsOf takes a class's provider and parameters and gives back the source cloud's format and the secrets it mounts, read by the cloud whose provider it is
 // a provider no cloud's YAML names is read in each format in turn, the first that finds secrets answers
