@@ -61,6 +61,8 @@ type Location struct {
 	Confirm string `json:"confirm,omitempty"`
 	// BareKeys says a key without a domain counts here, elsewhere one is the user's own, like an agentpool label on a Deployment
 	BareKeys bool `json:"bareKeys,omitempty"`
+	// Tolerations is the path of a Pod's tolerations, a toleration of a platform's GPU taint, value included, is that platform's
+	Tolerations string `json:"tolerations,omitempty"`
 }
 
 // Generate is the generator's settings
@@ -360,7 +362,54 @@ func (m *Map) foundAt(l *Location, base map[string]any, gk, root string, defined
 			out = append(out, f)
 		}
 	}
+	// invoking gpuTolerations for the tolerations of a platform's own GPU taint, its defined below
+	if l.Tolerations != "" {
+		out = append(out, m.gpuTolerations(l, base, root, out)...)
+	}
 	return out
+}
+
+// gpuTolerations gives back a finding for each toleration of a platform's GPU taint, like GKE's nvidia.com/gpu=present:NoSchedule
+// only a taint with a value counts, a bare nvidia.com/gpu isn't any one platform's
+func (m *Map) gpuTolerations(l *Location, base map[string]any, root string, have []Finding) []Finding {
+	var out []Finding
+	lists, _ := follow(base, split(l.Tolerations))
+	if len(lists) == 0 {
+		return nil
+	}
+	nodes, _ := lists[0].([]any)
+	for i, n := range nodes {
+		tol, _ := n.(map[string]any)
+		key, _ := tol["key"].(string)
+		// checking if a finding already names the key, if so its not given twice
+		if key == "" || slices.ContainsFunc(have, func(f Finding) bool { return f.Key == key }) {
+			continue
+		}
+		set := map[platform.Distribution]bool{}
+		for _, p := range m.Platforms {
+			for _, g := range p.Translate.Nodes.GPUTaints {
+				if gpuToleration(tol, g) {
+					set[p.Distribution] = true
+				}
+			}
+		}
+		if owners := m.ordered(set); len(owners) > 0 {
+			out = append(out, Finding{Location: l, Key: key, Owners: owners, Pointer: fmt.Sprintf("%s%s/%d/key", pointer(root), pointer(l.Tolerations), i)})
+			have = append(have, out[len(out)-1])
+		}
+	}
+	return out
+}
+
+// gpuToleration tells if a toleration names a GPU taint, written key=value:Effect, by its key and value
+func gpuToleration(tol map[string]any, taint string) bool {
+	kv, effect, _ := strings.Cut(taint, ":")
+	k, v, _ := strings.Cut(kv, "=")
+	tk, _ := tol["key"].(string)
+	op, _ := tol["operator"].(string)
+	tv, _ := tol["value"].(string)
+	te, _ := tol["effect"].(string)
+	return v != "" && tk == k && tv == v && (op == "" || op == "Equal") && (te == "" || te == effect)
 }
 
 // ownersAt gives back how a location finds the owners of a key on an object, and the pointer of the value that confirms them
@@ -376,10 +425,23 @@ func (m *Map) ownersAt(l *Location, base map[string]any, gk string) (func(string
 		cv, _ := walk(base, l.Confirm, gk, "value")
 		agree := m.tableOwners("values", first(cv))
 		return func(k string) []platform.Distribution {
-			return slices.DeleteFunc(m.tableOwners(l.Owners, k), func(d platform.Distribution) bool { return !slices.Contains(agree, d) })
+			owned := m.tableOwners(l.Owners, k)
+			// a platform's built-in class, like AKS's default, is its own when its provisioner is too
+			for _, d := range agree {
+				if !slices.Contains(owned, d) && m.builtin(d, k) {
+					owned = append(owned, d)
+				}
+			}
+			return slices.DeleteFunc(owned, func(d platform.Distribution) bool { return !slices.Contains(agree, d) })
 		}, pointer(l.Confirm)
 	}
 	return func(k string) []platform.Distribution { return m.tableOwners(l.Owners, k) }, ""
+}
+
+// builtin tells if a platform comes with a StorageClass of this name
+func (m *Map) builtin(d platform.Distribution, name string) bool {
+	p := m.For(d)
+	return p != nil && slices.ContainsFunc(p.Translate.BuiltinClasses, func(b BuiltinClass) bool { return b.Name == name })
 }
 
 // podRoots gives back where a Pod sits in an object of a kind, nothing for a kind without one
