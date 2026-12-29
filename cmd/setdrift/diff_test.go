@@ -543,7 +543,9 @@ func TestPrintIdentityPaired(t *testing.T) {
 func writeCloudSnapshot(t *testing.T, name, dist string, objs ...[2]string) string {
 	t.Helper()
 	s := &snapshotv1alpha1.Snapshot{SchemaVersion: snapshot.SchemaVersion,
-		Cluster: &snapshotv1alpha1.Cluster{Name: name, Classification: &snapshotv1alpha1.Platform{Distribution: dist, Confidence: "high"}}}
+		Cluster: &snapshotv1alpha1.Cluster{Name: name, Classification: &snapshotv1alpha1.Platform{Distribution: dist, Confidence: "high"}},
+		// read across the whole cluster, so a side with no IngressClass holds none for certain
+		Scope: &snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeCluster}}
 	for _, o := range objs {
 		api := map[string]string{"Ingress": "networking.k8s.io/v1"}[o[0]]
 		if api == "" {

@@ -17,6 +17,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/redact"
+	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -144,8 +145,22 @@ func ingressFacts(s *snapshotv1alpha1.Snapshot) *capability.IngressFacts {
 		}
 	}
 	f := capability.NewIngressFacts(objs)
-	f.NoClasses = len(f.Classes) == 0
+	// a side holds no IngressClass for certain only when it read the whole cluster's, so a class it didn't read, like the chart's alb under -n, is one whose params are unknown
+	f.NoClasses = len(f.Classes) == 0 && readIngressClasses(s.GetScope())
 	return f
+}
+
+// readIngressClasses tells if a read scope read every IngressClass, the whole cluster with none skipped, a snapshot that doesn't say isn't taken as one
+func readIngressClasses(sc *snapshotv1alpha1.ReadScope) bool {
+	if sc.GetMode() != snapshot.ScopeCluster {
+		return false
+	}
+	for _, s := range sc.GetSkipped() {
+		if s.GetKind() == "IngressClass" || s.GetKind() == snapshot.UnreadAllKinds {
+			return false
+		}
+	}
+	return true
 }
 
 // mapOf gives back string annotations as a manifest holds them

@@ -260,5 +260,34 @@ func TestLBCEmptySchemeRefused(t *testing.T) {
 	}
 }
 
+// check that an empty group.name is a group the LBC rejects, so it builds no load balancer, not one of the Ingress's own implicit group
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L280-L284, an empty group name is errInvalidIngressGroup
+func TestLBCEmptyGroupRefused(t *testing.T) {
+	cls := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: alb}, spec: {controller: ingress.k8s.aws/alb}}`
+	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {alb.ingress.kubernetes.io/group.name: "", alb.ingress.kubernetes.io/scheme: internet-facing}}, spec: {ingressClassName: alb, rules: [{host: shop.acme.com}]}}`
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, cls, ing)
+	if got := written(t, r, "web"); got != "" {
+		t.Errorf("wrote %q, want nothing, the source builds no load balancer", got)
+	}
+	if d := asked(r, "ingress-group/shop/web"); len(d) != 1 || !strings.Contains(d[0].What, "invalid IngressGroup") {
+		t.Errorf("decisions %+v", r.Decisions)
+	}
+}
+
+// check that the Ingress decisions name what they're about for people
+func TestIngressDecisionSubjects(t *testing.T) {
+	for feature, want := range map[string]string{
+		"ingress-group/shop":                       "IngressGroup shop",
+		"ingress-group/shop/web":                   "Ingress shop/web",
+		"ingress-group/eks.amazonaws.com/alb/shop": "IngressGroup shop of eks.amazonaws.com/alb",
+		"ingress-class/azure/application-gateway":  "the Ingresses of class azure/application-gateway",
+		"ingress-exposure/shop/web":                "Ingress shop/web's exposure",
+	} {
+		if got := (Decision{Feature: feature}).Subject(); got != want {
+			t.Errorf("%s: %q, want %q", feature, got, want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

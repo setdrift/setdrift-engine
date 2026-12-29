@@ -170,6 +170,20 @@ func (d Decision) Subject() string {
 		return "the cloud storage StorageClass " + rest + "'s driver built"
 	case "ingress":
 		return "Ingress " + rest
+	case "ingress-exposure":
+		return "Ingress " + rest + "'s exposure"
+	case "ingress-class":
+		return "the Ingresses of class " + rest
+	case "ingress-group":
+		// an IngressGroup's name has no slash, an implicit group is its Ingress's namespace/name, and Auto Mode's is keyed after its controller, which has one
+		switch strings.Count(rest, "/") {
+		case 0:
+			return "IngressGroup " + rest
+		case 1:
+			return "Ingress " + rest
+		}
+		i := strings.LastIndex(rest, "/")
+		return "IngressGroup " + rest[i+1:] + " of " + rest[:i]
 	case "object", "cloud-resource":
 		k, name, _ := strings.Cut(rest, "/")
 		return k + " " + name

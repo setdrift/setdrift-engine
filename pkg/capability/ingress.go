@@ -394,6 +394,13 @@ func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts)
 		slices.SortFunc(members, func(a, b map[string]any) int { return strings.Compare(objectRef(a), objectRef(b)) })
 	}
 	r := IngressReading{Key: key, Subject: where}
+	// an empty group.name the controller rejects as an invalid IngressGroup, so it builds nothing for the Ingress, Auto Mode doesn't read the annotation
+	// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L280-L284
+	if g, ok := str(ing, "metadata", "annotations", "alb.ingress.kubernetes.io/group.name"); group == "" && ok && g == "" && !s.Reader.ParamsGroupOnly {
+		r.By, r.Basis = `alb.ingress.kubernetes.io/group.name: ""`, []any{ing, s.ClassObject}
+		r.Why, r.Shown = []string{where + ` has an empty alb.ingress.kubernetes.io/group.name, which the AWS Load Balancer Controller rejects as an invalid IngressGroup, so it builds no load balancer for it on the source`}, true
+		return r
+	}
 	var explicit []lbcScheme
 	var unknown []string
 	for _, o := range members {

@@ -47,11 +47,15 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	exp, source := rd.Exposure, rd.By
 	// checking if it can't be read for certain, if so the user decides for its class, never by a guess
 	if exp == "" {
-		// invoking classExposure for the class's decision, its defined below
+		// invoking askExposure for the group's or the class's decision, its defined below
 		if exp = t.askExposure(rd); exp == "" {
 			return
 		}
-		source = "your decision for " + strings.TrimPrefix(strings.TrimPrefix(rd.Key, capability.IngressGroupFeature), capability.IngressClassFeature)
+		subject := rd.Subject
+		if subject == "" {
+			subject = "class " + strings.TrimPrefix(rd.Key, capability.IngressClassFeature)
+		}
+		source = "your decision for " + subject
 	}
 	tgt := t.tgt.Translate.Ingress
 	// checking if the mode takes the target's defaults, if so its controller's default exposure is written, targetExposure is in modes.go
@@ -158,11 +162,11 @@ func (t *translator) askExposure(rd capability.IngressReading) string {
 	why := strings.Join(rd.Why, ". ")
 	var what string
 	isGroup := strings.HasPrefix(rd.Key, capability.IngressGroupFeature)
-	// an IngressGroup's name has no slash, an Ingress of its own implicit group is named by its namespace/name
+	// the reading names what it's for, an IngressGroup, or an Ingress of its own implicit group
 	subject := rd.Subject
 	switch {
 	case rd.Shown && isGroup:
-		what = fmt.Sprintf("%s. So there's nothing to carry over yet. Fix its schemes, or choose internal or external for %s on %s. An internal Ingress must never become public by a guess", why, subject, t.tgt.Name)
+		what = fmt.Sprintf("%s. So there's nothing to carry over yet. Fix it on the source, or choose internal or external for %s on %s. An internal Ingress must never become public by a guess", why, subject, t.tgt.Name)
 	case isGroup:
 		what = fmt.Sprintf("The exposure of %s (%s) can't be read for certain. %s. Choose internal or external for it on %s. An internal Ingress must never become public by a guess", subject, rd.By, why, t.tgt.Name)
 	default:
