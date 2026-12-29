@@ -143,7 +143,7 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 	return true
 }
 
-// azureProxyAnn is the Pod annotation asking Azure Workload Identity's webhook for its proxy sidecar
+// azureProxyAnn is the Pod annotation asking Azure Workload Identity's webhook for its proxy sidecar, pkg/normalize and pkg/verify keep the same key
 const azureProxyAnn = "azure.workload.identity/inject-proxy-sidecar"
 
 // proxyOff tells if an inject-proxy-sidecar value reads as off, false as ParseBool reads it, or no, off, disabled or empty, whatever the case

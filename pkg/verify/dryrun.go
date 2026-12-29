@@ -266,45 +266,65 @@ func (v DryRunVerifier) unserved(objs []*unstructured.Unstructured) []capability
 	return out
 }
 
-// the Pod label Azure Workload Identity's webhook selects on, and the Pod annotation asking it for the proxy sidecar
-const (
-	azureUseLabel = "azure.workload.identity/use"
-	azureProxyAnn = "azure.workload.identity/inject-proxy-sidecar"
-)
+// azureProxyAnn is the Pod annotation asking Azure Workload Identity's webhook for its proxy sidecar, the same key as azureProxyAnn in pkg/translate/identity.go
+const azureProxyAnn = "azure.workload.identity/inject-proxy-sidecar"
 
-// proxyRejected takes the export's objects and, on AKS, finds the Pods and Pod templates Azure Workload Identity's webhook refuses to create
+// azureUseLabel is the Pod label the webhook selects on, used when theres no capability map, the map's Azure Identity.PodLabel in pkg/capability is the source of truth
+const azureUseLabel = "azure.workload.identity/use"
+
+// proxyRejected takes the export's objects and the live ones and, on AKS, finds the Pods and Pod templates Azure Workload Identity's webhook refuses to create
 // thats a Pod with hostNetwork true, the use label set to "true" and the inject-proxy-sidecar key with any value, Handle in its pkg/webhook/webhook.go rejects it
 // the dry-run of a workload passes, only its Pods are refused, so without this the workload looks fine and never runs
-func (v DryRunVerifier) proxyRejected(objs []*unstructured.Unstructured) []capability.Misfit {
-	// checking if the cluster is AKS, if not no webhook reads the key
-	if v.Target != platform.AKS {
-		return nil
-	}
+// the webhook sees only a CREATE, so a bare Pod already in the cluster isnt refused, applying it again is an UPDATE
+func (v DryRunVerifier) proxyRejected(objs, live []*unstructured.Unstructured) []capability.Misfit {
 	var out []capability.Misfit
-	for _, o := range objs {
-		var base []string
-		// checking which kind it is, a Pod, a workload with a template, or a CronJob with a job template
-		switch o.GetKind() {
-		case "Pod":
-			base = []string{}
-		case "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "ReplicationController":
-			base = []string{"spec", "template"}
-		case "CronJob":
-			base = []string{"spec", "jobTemplate", "spec", "template"}
-		default:
+	for i, o := range objs {
+		// checking if its a Pod already in the cluster, if so the webhook never sees it again
+		if o.GetKind() == "Pod" && i < len(live) && live[i] != nil {
 			continue
 		}
-		use, _, _ := unstructured.NestedString(o.Object, append(slices.Clone(base), "metadata", "labels", azureUseLabel)...)
-		_, found, _ := unstructured.NestedString(o.Object, append(slices.Clone(base), "metadata", "annotations", azureProxyAnn)...)
-		hostNet, _, _ := unstructured.NestedBool(o.Object, append(slices.Clone(base), "spec", "hostNetwork")...)
-		// checking if the webhook sees the Pod, asks for the proxy and is on the node's network
-		if use != "true" || !found || !hostNet {
-			continue
+		// invoking proxyReason, its defined below
+		if r := v.proxyReason(o); r != "" {
+			out = append(out, capability.Misfit{Ref: Ref(o), Reasons: []string{r}})
 		}
-		out = append(out, capability.Misfit{Ref: Ref(o), Reasons: []string{fmt.Sprintf("the Pod has hostNetwork set to true and the annotation %s, so Azure Workload Identity's webhook refuses to create it. "+
-			"The webhook can't add its proxy sidecar to a Pod on the node's network, and any value of the key asks for one. Delete the key, or set hostNetwork to false", azureProxyAnn)}})
 	}
 	return out
+}
+
+// proxyReason takes an object and, on AKS, gives back why the webhook refuses its Pods, empty when it doesnt
+func (v DryRunVerifier) proxyReason(o *unstructured.Unstructured) string {
+	// checking if the cluster is AKS, if not no webhook reads the key
+	if v.Target != platform.AKS {
+		return ""
+	}
+	label := azureUseLabel
+	// checking if the capability map names the label, if so its used
+	if v.Capability != nil {
+		if cl := v.Capability.Cloud("azure"); cl != nil && cl.Identity.PodLabel != "" {
+			label = cl.Identity.PodLabel
+		}
+	}
+	var base []string
+	// checking which kind it is, a Pod, a workload with a template, or a CronJob with a job template
+	switch o.GetKind() {
+	case "Pod":
+		base = []string{}
+	case "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "ReplicationController":
+		base = []string{"spec", "template"}
+	case "CronJob":
+		base = []string{"spec", "jobTemplate", "spec", "template"}
+	default:
+		return ""
+	}
+	use, _, _ := unstructured.NestedString(o.Object, append(slices.Clone(base), "metadata", "labels", label)...)
+	_, found, _ := unstructured.NestedString(o.Object, append(slices.Clone(base), "metadata", "annotations", azureProxyAnn)...)
+	hostNet, _, _ := unstructured.NestedBool(o.Object, append(slices.Clone(base), "spec", "hostNetwork")...)
+	// checking if the webhook sees the Pod, asks for the proxy and is on the node's network
+	if use != "true" || !found || !hostNet {
+		return ""
+	}
+	return fmt.Sprintf("the Pod has hostNetwork set to true and the annotation %s, so Azure Workload Identity's webhook refuses to create it. "+
+		"The webhook can't add its proxy sidecar to a Pod on the node's network, and any value of the key asks for one. Delete the key, or set hostNetwork to false", azureProxyAnn)
 }
 
 // ebsVariant takes a provisioner and the cluster's CSI drivers and names EKS's other EBS driver when the cluster runs it, the add-on's and EKS Auto Mode's have different names
@@ -442,6 +462,26 @@ func (v DryRunVerifier) misfits(objs, live []*unstructured.Unstructured, diffs [
 	}
 	// invoking liveMisfits for the reasons the live objects give already, its defined below
 	before := v.liveMisfits(objs, live)
+	// adding the proxy reason each live object gives too, so a live workload that already has it is a note, its Pods are refused already
+	for i, l := range live {
+		// checking if the object is in the cluster, and invoking proxyReason for whether the webhook refuses it there, its defined above
+		if l == nil {
+			continue
+		}
+		r := v.proxyReason(l)
+		if r == "" {
+			continue
+		}
+		// checking if theres no map yet, liveMisfits gives back nil without a capability map
+		if before == nil {
+			before = map[string]map[string]bool{}
+		}
+		ref := Ref(objs[i])
+		if before[ref] == nil {
+			before[ref] = map[string]bool{}
+		}
+		before[ref][r] = true
+	}
 	// invoking unserved for what names something this cluster doesnt run, its defined above, an object in both gets one entry with every reason
 	for _, u := range v.unserved(objs) {
 		// checking if Misfits already found the object, if so the reasons are added to its entry
@@ -452,7 +492,7 @@ func (v DryRunVerifier) misfits(objs, live []*unstructured.Unstructured, diffs [
 		}
 	}
 	// invoking proxyRejected for the Pods Azure Workload Identity's webhook refuses to create, its defined below, an object found already gets the reason added
-	for _, r := range v.proxyRejected(objs) {
+	for _, r := range v.proxyRejected(objs, live) {
 		// checking if the object is already found, if so the reason is added to its entry
 		if j := slices.IndexFunc(found, func(m capability.Misfit) bool { return m.Ref == r.Ref }); j >= 0 {
 			found[j].Reasons = append(found[j].Reasons, r.Reasons...)

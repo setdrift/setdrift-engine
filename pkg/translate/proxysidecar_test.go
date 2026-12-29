@@ -100,44 +100,87 @@ func TestProxySidecarNoteLeftOut(t *testing.T) {
 	}
 }
 
-// TestProxySidecarHostNetwork checks a Pod on the node's network with the key, any value, gets a note that the webhook refuses to create it, and no proxy-on note, on an AKS target only, and only with the use label
+// hostNetDoc gives back an object of the kind, named web in shop, whose Pod has the annotations, labels and hostNetwork given, a Pod, a CronJob, or a Deployment
+func hostNetDoc(kind, ann, labels, hostNet string) string {
+	meta := "{annotations: " + ann + ", labels: " + labels + "}"
+	spec := "{hostNetwork: " + hostNet + ", serviceAccountName: orders, containers: [{name: web, image: acme/web}]}"
+	// checking which kind it is
+	switch kind {
+	case "Pod":
+		return "apiVersion: v1\nkind: Pod\nmetadata: {name: web, namespace: shop, annotations: " + ann + ", labels: " + labels + "}\nspec: " + spec
+	case "CronJob":
+		return "apiVersion: batch/v1\nkind: CronJob\nmetadata: {name: web, namespace: shop}\nspec: {schedule: '0 * * * *', jobTemplate: {spec: {template: {metadata: " + meta + ", spec: " + spec + "}}}}"
+	}
+	return "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: shop}\nspec: {template: {metadata: " + meta + ", spec: " + spec + "}}"
+}
+
+// hostNetNotes gives back the notes that say the webhook refuses the Pod
+func hostNetNotes(notes []string) []string {
+	return slices.DeleteFunc(slices.Clone(notes), func(n string) bool { return !strings.Contains(n, "refuses to create it") })
+}
+
+// TestProxySidecarHostNetwork checks a Pod on the node's network with the key, any value, gets a note that the webhook refuses to create it, and no proxy-on note, on an AKS target only, and only when the output Pod has the use label
 func TestProxySidecarHostNetwork(t *testing.T) {
 	for name, c := range map[string]struct {
-		ann, labels, hostNet string
-		to                   platform.Distribution
-		want                 bool
+		kind, ann, labels, hostNet, prof string
+		to                               platform.Distribution
+		want                             bool
 	}{
-		"true on host network":  {proxyAnn(`"true"`), useLabel, "true", platform.AKS, true},
-		"false on host network": {proxyAnn(`"false"`), useLabel, "true", platform.AKS, true},
-		"hostNetwork false":     {proxyAnn(`"true"`), useLabel, "false", platform.AKS, false},
-		"no key":                {`{app.kubernetes.io/part-of: shop}`, useLabel, "true", platform.AKS, false},
-		"no use label":          {proxyAnn(`"true"`), noUseLabel, "true", platform.AKS, false},
-		"host network to EKS":   {proxyAnn(`"true"`), useLabel, "true", platform.EKS, false},
+		"true on host network":  {"Deployment", proxyAnn(`"true"`), useLabel, "true", "", platform.AKS, true},
+		"false on host network": {"Deployment", proxyAnn(`"false"`), useLabel, "true", "", platform.AKS, true},
+		"bare Pod":              {"Pod", proxyAnn(`"true"`), useLabel, "true", "", platform.AKS, true},
+		"CronJob":               {"CronJob", proxyAnn(`""`), useLabel, "true", "", platform.AKS, true},
+		"hostNetwork false":     {"Deployment", proxyAnn(`"true"`), useLabel, "false", "", platform.AKS, false},
+		"no key":                {"Deployment", `{app.kubernetes.io/part-of: shop}`, useLabel, "true", "", platform.AKS, false},
+		"no use label":          {"Deployment", proxyAnn(`"true"`), noUseLabel, "true", "", platform.AKS, false},
+		"use label set off":     {"Deployment", proxyAnn(`"true"`), useLabel, "true", "objects:\n  Deployment/shop/web:\n    set:\n      spec.template.metadata.labels.azure.workload.identity/use: \"false\"\n", platform.AKS, false},
+		"host network to EKS":   {"Deployment", proxyAnn(`"true"`), useLabel, "true", "", platform.EKS, false},
 	} {
-		dep := "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: shop}\nspec:\n  template:\n    metadata: {annotations: " + c.ann + ", labels: " + c.labels + "}\n" +
-			"    spec: {hostNetwork: " + c.hostNet + ", serviceAccountName: orders, containers: [{name: web, image: acme/web}]}"
 		from := platform.GKE
 		// checking if the target is EKS, if so the source is AKS
 		if c.to == platform.EKS {
 			from = platform.AKS
 		}
-		r := translateObjs(t, from, c.to, nil, Source{}, dep)
-		var got []string
-		// collecting the notes that say the webhook refuses the Pod
-		for _, n := range r.Notes {
-			if strings.Contains(n, "refuses to create it") {
-				got = append(got, n)
-			}
+		src := Source{}
+		// checking if the case has a target profile, if so it changes the use label
+		if c.prof != "" {
+			src.Profile = profile(t, "target:\n  platform: aks\n"+c.prof)
 		}
+		r := translateObjs(t, from, c.to, nil, src, hostNetDoc(c.kind, c.ann, c.labels, c.hostNet))
+		got := hostNetNotes(r.Notes)
 		// checking if the note is there only when it should be
 		if (len(got) == 1) != c.want || len(got) > 1 {
 			t.Errorf("%s: notes %q", name, r.Notes)
 			continue
 		}
-		// checking if the note names the Deployment and says what to change, and the proxy-on note is left out
-		if c.want && (!strings.HasPrefix(got[0], "Deployment shop/web: the Pod has hostNetwork set to true") || !strings.Contains(got[0], "Delete the key, or set hostNetwork to false.") || len(proxyNote(r.Notes)) != 1) {
+		// checking if the note names the object and says what to change, and the proxy-on note is left out
+		if c.want && (!strings.HasPrefix(got[0], c.kind+" shop/web: the Pod has hostNetwork set to true") || !strings.Contains(got[0], "Delete the key, or set hostNetwork to false.") || len(proxyNote(r.Notes)) != 1) {
 			t.Errorf("%s: notes %q", name, r.Notes)
 		}
+	}
+}
+
+// TestProxySidecarHostNetworkLeftOut checks a StatefulSet on the node's network that the translation leaves out gets no note, no Pod of it is created
+func TestProxySidecarHostNetworkLeftOut(t *testing.T) {
+	sts := "apiVersion: apps/v1\nkind: StatefulSet\nmetadata: {name: db, namespace: shop}\nspec:\n  serviceName: db\n  volumeClaimTemplates:\n  - metadata: {name: data}\n    spec: {storageClassName: fast-local, accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}\n" +
+		"  template:\n    metadata: {annotations: " + proxyAnn(`"true"`) + ", labels: " + useLabel + "}\n    spec: {hostNetwork: true, containers: [{name: db, image: postgres:16}]}"
+	r := translateObjs(t, platform.EKS, platform.AKS, nil, Source{}, sts)
+	// checking if the StatefulSet is noted while its kept, so the leave-out below is what takes the note away
+	if len(hostNetNotes(r.Notes)) != 1 {
+		t.Fatalf("kept: notes %q", r.Notes)
+	}
+	d := decisionFor(r, "claim-class/fast-local")
+	if d == nil {
+		t.Fatalf("decisions %+v", r.Decisions)
+	}
+	d.Choose = LeaveOut
+	r = translateObjs(t, platform.EKS, platform.AKS, []Decision{*d}, Source{}, sts)
+	// checking if the StatefulSet is left out and has no note
+	if p := patchFor(r, "StatefulSet", "db"); p == nil || !p.Delete {
+		t.Fatalf("StatefulSet: %+v", p)
+	}
+	if got := hostNetNotes(r.Notes); len(got) != 0 {
+		t.Errorf("left out: notes %q", got)
 	}
 }
 
