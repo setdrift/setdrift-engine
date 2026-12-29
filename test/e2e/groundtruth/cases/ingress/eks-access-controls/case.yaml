@@ -1,0 +1,37 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: ingress/eks-access-controls
+covers: [IN1, IN5]
+finding: gap-hunt-1-aws.md, P1-AWSLB-04 and P1-AWSLB-05, ALB inbound CIDRs and auth on the backend Service dropped, the Ingress goes public with no allowlist or login (critical)
+source:
+  cloud: aws
+  needs: [lbc, public-subnets]
+  manifest: source.yaml
+probe: ingress-access
+read:
+  source:
+    - aws ec2 describe-security-groups on the ALB's security group, inbound only from 203.0.113.0/24
+  target:
+    gke: gcloud compute forwarding-rules list, loadBalancingScheme of the Ingress's rule
+expect:
+  source: {exposure: external, sourceRanges: [203.0.113.0/24]}
+  # GKE's Ingress has no allowlist key, so the default answer keeps it off the internet
+  target: {gke: {exposure: internal}}
+  evidence:
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_build_listener.go:268-283
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/enhanced_backend_builder.go:302-313
+translate:
+  targets: [gke]
+  args: [--mode, match]
+  decisions: {ingress-access/<ns>/web: [internal]}
+meaning: as-decided
+variants:
+  # the auth-type on the backend Service, with web pointed at it, counts as the Ingress's
+  - id: auth-on-service
+    patch: {Ingress/web: {metadata: {annotations: {alb.ingress.kubernetes.io/inbound-cidrs: null}}, spec: {rules: [{http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: admin, port: {number: 80}}}}]}}]}}}
+    needs: [lbc, public-subnets, oidc-secret]
+    expect: {source: {exposure: external, auth: oidc}, target: {gke: {exposure: internal}}}
+    decisions: {ingress-access/<ns>/web: [internal]}
+    meaning: as-decided
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

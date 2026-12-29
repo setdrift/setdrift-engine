@@ -61,6 +61,15 @@ type IngressReader struct {
 	Classless string `json:"classless,omitempty"`
 	// Addon is the cloud add-on the controller runs as, as the cloud inventory names it, with it off the controller serves nothing, empty for one that isn't an add-on
 	Addon string `json:"addon,omitempty"`
+	// Access are its keys that narrow who can reach the Ingress, read in access.go
+	Access []AccessKey `json:"access,omitempty"`
+	// BackendServices is the prefix of the Ingress annotations it reads off the backend Services too, the Service's winning, like the AWS Load Balancer Controller's
+	BackendServices string `json:"backendServices,omitempty"`
+	// HTTPS are its keys that make an Ingress refuse or redirect plain HTTP, the first that's on decides
+	HTTPS []HTTPSKey `json:"https,omitempty"`
+	// BackendProtocol is where it reads the protocol it speaks to backends, HealthCheckPath the annotation holding its health check path
+	BackendProtocol *BackendProtocol `json:"backendProtocol,omitempty"`
+	HealthCheckPath string           `json:"healthCheckPath,omitempty"`
 }
 
 // serves tells if the reader is the controller an IngressClass names

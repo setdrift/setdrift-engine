@@ -1,0 +1,38 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: network/eks-ranges-to-aks
+covers: [LB7]
+finding: gap-hunt-1-aks.md, AKS-4, source ranges moved to AKS still let in the whole VNet and its peers unless deny-all-except is set (high)
+source:
+  cloud: aws
+  needs: [lbc, internal-subnets]
+  manifest: source.yaml
+probe: service-access
+read:
+  source:
+    # the managed security group lets in only 10.1.0.0/24, VPC hosts outside it included
+    - aws ec2 describe-security-groups on the NLB's security group, its inbound rules
+  target:
+    # a per-run AKS cluster in setdrift-e2e-testing-rg, after owner approval
+    aks: az network nsg rule list on the node resource group's NSG, a deny rule for VirtualNetwork beside the allow rule for 10.1.0.0/24
+expect:
+  source: {exposure: internal, sourceRanges: [10.1.0.0/24], vnetOutsideRanges: denied}
+  target: {aks: {exposure: internal, sourceRanges: [10.1.0.0/24], vnetOutsideRanges: denied}}
+  evidence:
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/service/model_build_managed_sg.go:152-170
+    - kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/loadbalancer/accesscontrol.go:219-227
+    - kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/consts/consts.go:318-320
+translate:
+  targets: [aks]
+  args: [--mode, match]
+  # ranges-only is the default, chosen here as written
+  decisions: {source-ranges/<ns>/web: [ranges-only]}
+meaning: same
+variants:
+  # with-network takes AKS's default, so the VNet gets in, as decided
+  - id: with-network
+    decisions: {source-ranges/<ns>/web: [with-network]}
+    expect: {target: {aks: {vnetOutsideRanges: allowed}}}
+    meaning: as-decided
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

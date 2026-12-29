@@ -63,6 +63,17 @@ type Variant struct {
 	NoDefaultClass bool `json:"noDefaultClass,omitempty"`
 	// EnforcesNetworkPolicies says the variant's clusters enforce NetworkPolicies from the start, like GKE Autopilot's Dataplane V2
 	EnforcesNetworkPolicies bool `json:"enforcesNetworkPolicies,omitempty"`
+	// IngressClass is the IngressClass and its params the variant's clusters don't come with and its Ingresses need, like Auto Mode's, nil when its controller brings its own
+	IngressClass *IngressClassWrite `json:"ingressClass,omitempty"`
+}
+
+// IngressClassWrite is an IngressClass a translation writes for the platform's class, with the params object it names
+type IngressClassWrite struct {
+	Controller string `json:"controller"`
+	// ParamsAPIVersion and ParamsKind are the params object's, Params its spec
+	ParamsAPIVersion string         `json:"paramsAPIVersion,omitempty"`
+	ParamsKind       string         `json:"paramsKind,omitempty"`
+	Params           map[string]any `json:"params,omitempty"`
 }
 
 // VariantNames gives back the names of the platform's variants, in order
@@ -187,6 +198,17 @@ type Translate struct {
 	NetworkPolicy NetworkPolicy `json:"networkPolicy"`
 	// LeaveOut are the platform's own objects, which nothing reads on another, left out of a translation to another
 	LeaveOut []OwnObject `json:"leaveOut,omitempty"`
+	// DefaultDeny are the Pod labels that make the platform deny a Pod's traffic with no NetworkPolicy object, like AKS's enable-default-deny
+	DefaultDeny []PodDefaultDeny `json:"defaultDeny,omitempty"`
+}
+
+// PodDefaultDeny is a Pod label the platform reads to deny the Pod's ingress and egress itself
+type PodDefaultDeny struct {
+	// Label is the key, Bool the value turning it on, read with strconv.ParseBool
+	Label string `json:"label"`
+	Bool  string `json:"bool"`
+	// What says where it applies, for the decision
+	What string `json:"what"`
 }
 
 // StorageTier is one kind of storage on a platform, how a StorageClass for it is recognized and how one is written
@@ -315,6 +337,27 @@ type LoadBalancer struct {
 	IdleTimeout *IdleTimeout `json:"idleTimeout,omitempty"`
 	// PrivateLink is how the platform publishes a load balancer to other networks privately, nil where SetDrift doesn't know it
 	PrivateLink *PrivateLink `json:"privateLink,omitempty"`
+	// Access are the platform's keys that narrow who can reach a load balancer, read in access.go, a translation never drops one as a setting
+	Access []AccessKey `json:"access,omitempty"`
+	// RangesOnly is what the platform needs written so its source ranges keep out its own network too, nil where they always do
+	RangesOnly *RangesOnly `json:"rangesOnly,omitempty"`
+	// TLS is how the platform's load balancer terminates TLS itself, nil where it can't, so a Service whose every port it served as TLS asks on a target without it
+	TLS *ServiceTLS `json:"tls,omitempty"`
+}
+
+// RangesOnly is the annotation a platform reads to let only a Service's source ranges in, where its default lets in its own network as well
+type RangesOnly struct {
+	Annotation string `json:"annotation"`
+	Value      string `json:"value"`
+	// What says what the platform lets in without it, for the decision
+	What string `json:"what"`
+}
+
+// ServiceTLS is the annotations that make a platform's load balancer terminate TLS
+type ServiceTLS struct {
+	// Certificate turns it on, Ports picks the ports, every port when unset or *
+	Certificate string `json:"certificate"`
+	Ports       string `json:"ports,omitempty"`
 }
 
 // PrivateLink says how a platform publishes a load balancer to other networks privately
@@ -453,6 +496,19 @@ type Ingress struct {
 	// Internal and External are the annotations a translation writes for each
 	Internal map[string]string `json:"internal,omitempty"`
 	External map[string]string `json:"external,omitempty"`
+	// SourceRanges is the annotation a translation writes an Ingress's source ranges in, comma-separated, empty when the platform's controller has none
+	SourceRanges string `json:"sourceRanges,omitempty"`
+	// HTTPSOnly are the annotations a translation writes for an Ingress that refuses plain HTTP, HTTPSRedirect for one that redirects it, nil when the platform's controller has none
+	HTTPSOnly     map[string]string `json:"httpsOnly,omitempty"`
+	HTTPSRedirect map[string]string `json:"httpsRedirect,omitempty"`
+	// HTTPSNeeds says what the target needs for HTTPS-only to come up, like a certificate for the hosts, for a note
+	HTTPSNeeds string `json:"httpsNeeds,omitempty"`
+	// Always are the annotations a translation writes on every Ingress it moves, like the AWS Load Balancer Controller's ip target type for ClusterIP backends
+	Always map[string]string `json:"always,omitempty"`
+	// BackendProtocol is the annotation a translation writes the backends' protocol in, with HTTPS its value for HTTPS, and HealthCheckPath the one for the health check path
+	BackendProtocol string `json:"backendProtocol,omitempty"`
+	HTTPSValue      string `json:"httpsValue,omitempty"`
+	HealthCheckPath string `json:"healthCheckPath,omitempty"`
 }
 
 // IngressClassOwners gives back the platforms an ingress class name belongs to, as the kubernetes.io/ingress.class annotation or ingressClassName names it

@@ -1,0 +1,32 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: network/aks-default-deny
+covers: [NP1]
+finding: gap-hunt-1-aks.md, AKS-3, a Windows Pod default-deny on AKS by label runs open on EKS or GKE (critical)
+source:
+  cloud: azure
+  # a Windows node pool on Azure CNI is money, so a per-run AKS cluster in setdrift-e2e-testing-rg after owner approval
+  needs: [per-run-aks, windows-pool, azure-cni]
+  manifest: source.yaml
+probe: pod-reachability
+read:
+  source:
+    # a client Pod in another namespace can't reach the web Pod, and the web Pod can't reach out
+    - kubectl run client --rm -i --image=busybox -- wget -T 5 -qO- http://<web pod ip>
+  target:
+    eks: the same probe on the target, with its network policy agent on
+    gke: the same probe on the target, with Dataplane V2
+expect:
+  source: {ingress: denied, egress: denied}
+  target: {eks: {ingress: denied, egress: denied}, gke: {ingress: denied, egress: denied}}
+  evidence:
+    - Azure/azure-container-networking@v1.8.21 cns/middlewares/k8sSwiftV2_windows.go:265-281
+    - Azure/azure-container-networking@v1.8.21 cns/configuration/env.go:23
+translate:
+  targets: [eks, gke]
+  args: [--mode, match]
+  # equivalent is the default, it writes NetworkPolicy web-default-deny
+  decisions: {default-deny/Deployment/<ns>/web: [equivalent]}
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

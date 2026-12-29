@@ -183,6 +183,20 @@ translate:
       - service.beta.kubernetes.io/azure-load-balancer-ipv4
       - service.beta.kubernetes.io/azure-load-balancer-ipv6
       - service.beta.kubernetes.io/azure-load-balancer-configurations
+    # the keys that narrow who can reach the load balancer, which a translation never drops as a setting, read 2026-12-29
+    # allowed-ip-ranges is unioned with spec.loadBalancerSourceRanges, and service tags let in only that Azure service, with either set there's no Internet rule
+    # https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/configuration.go#L38-L118
+    # https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/consts/consts.go#L308-L320
+    # deny-all-except keeps the VNet out too, which is what source ranges already do on EKS and GKE, so with ranges written it's matched there
+    access:
+      - {key: service.beta.kubernetes.io/azure-allowed-ip-ranges, ranges: true, what: "lets in only these CIDRs"}
+      - {key: service.beta.kubernetes.io/azure-allowed-service-tags, what: "lets in only these Azure service tags, like AzureFrontDoor.Backend"}
+    # with source ranges, AKS's network security group still lets in the whole VNet and its peers, unless deny-all-except is true, matched without regard to case
+    # https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/accesscontrol.go#L219-L227
+    rangesOnly:
+      annotation: service.beta.kubernetes.io/azure-deny-all-except-load-balancer-source-ranges
+      value: "true"
+      what: "AKS lets every host in the cluster's VNet, and in VNets peered with it, reach a load balancer with source ranges, unless this is set"
     # internal-subnet and enable-high-availability-ports stay out, they only go with an internal load balancer, so a Service carrying one is a decision
     held:
       - {key: service.beta.kubernetes.io/azure-load-balancer-internal-subnet, what: "picks the subnet of an internal load balancer"}
@@ -221,6 +235,20 @@ translate:
         annotations: [azure/application-gateway]
         classes: [azure-application-gateway]
         onlyClasses: true
+        # who it lets in, a WAF policy on its paths, https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/annotations/ingress_annotations.go#L91-L94
+        # https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/appgw/requestroutingrules.go#L347
+        access:
+          - {key: appgw.ingress.kubernetes.io/waf-policy-for-path, what: "puts its paths behind an Azure WAF policy"}
+        # ssl-redirect, read with strconv.ParseBool, redirects plain HTTP to HTTPS
+        # https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/annotations/ingress_annotations.go#L152-L154
+        # https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/annotations/ingress_annotations.go#L327-L339
+        https:
+          - {key: appgw.ingress.kubernetes.io/ssl-redirect, bool: "true", redirect: true}
+        # the backend protocol, http or https in any case, and the health probe path
+        # https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/annotations/ingress_annotations.go#L261-L273
+        # https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/appgw/health_probes.go#L159-L180
+        backendProtocol: {annotation: appgw.ingress.kubernetes.io/backend-protocol}
+        healthCheckPath: appgw.ingress.kubernetes.io/health-probe-path
       # application routing's default NginxIngressController, then each other one, whose controller is approuting.kubernetes.azure.com/<its name>
       # https://github.com/Azure/aks-app-routing-operator/blob/v0.2.27/pkg/controller/nginxingress/default.go#L131-L148
       # https://github.com/Azure/aks-app-routing-operator/blob/v0.2.27/pkg/controller/nginxingress/nginx_ingress_controller.go#L531
@@ -241,6 +269,11 @@ translate:
         internalClasses: [azure-alb-internal]
         externalClasses: [azure-alb-external]
   snapshotDriver: disk.csi.azure.com
+  # the Pod label Azure CNI reads to put default-deny ingress and egress ACLs on a Windows Pod's NIC, with no NetworkPolicy object, read with strconv.ParseBool
+  # https://github.com/Azure/azure-container-networking/blob/v1.8.21/cns/middlewares/k8sSwiftV2_windows.go#L265-L281
+  # https://github.com/Azure/azure-container-networking/blob/v1.8.21/cns/configuration/env.go#L23
+  defaultDeny:
+    - {label: kubernetes.azure.com/enable-default-deny, bool: "true", what: "Azure CNI denies the Pod's ingress and egress on Windows nodes, with no NetworkPolicy object"}
   nodes:
     pools: [kubernetes.azure.com/agentpool, agentpool, karpenter.sh/nodepool]
     # priority is the label AKS recommends, scalesetpriority is deprecated but still read, and AKS still keys its spot taint on it

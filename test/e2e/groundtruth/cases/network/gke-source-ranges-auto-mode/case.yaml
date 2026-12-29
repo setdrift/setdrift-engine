@@ -1,0 +1,32 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: network/gke-source-ranges-auto-mode
+covers: [LB7]
+finding: gap-hunt-1-aws.md, P1-AWSLB-01, Auto Mode doesn't read the source-ranges annotation, so a public NLB open to one CIDR opens to the internet (critical)
+source:
+  cloud: gcp
+  # the standing GKE fixture, the Service is the test's own in its own namespace, deleted when it ends
+  needs: [fixture-gke]
+  manifest: source.yaml
+probe: service-access
+read:
+  source:
+    # the firewall rule GKE made for the Service lets in only the range
+    - gcloud compute firewall-rules list --filter="name~k8s-fw-" --format="value(name,sourceRanges)"
+  target:
+    eks: aws elbv2 describe-load-balancers for the Service's NLB, then aws ec2 describe-security-groups on its security group, the inbound rules' CIDRs
+expect:
+  source: {exposure: external, sourceRanges: [203.0.113.0/24]}
+  # on Auto Mode the target lets in only 203.0.113.0/24, written in spec.loadBalancerSourceRanges
+  target: {eks: {exposure: external, sourceRanges: [203.0.113.0/24]}}
+  evidence:
+    - kubernetes/cloud-provider@v0.36.8 service/helpers/helper.go:61-85
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/service/model_build_managed_sg.go:152-170
+    - https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html read 2026-12-29, load-balancer-source-ranges "Not supported, use spec.loadBalancerSourceRanges"
+translate:
+  targets: [eks]
+  args: [--mode, match]
+  decisions: {}
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
