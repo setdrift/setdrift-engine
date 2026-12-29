@@ -263,14 +263,14 @@ translate:
   diskCache: EBS volumes have no node cache setting
   diskName: an AWS EBS volume
   # the command that prints a new cluster's OIDC issuer, for the clouds that trust it
-  oidcIssuerCommand: "ISSUER=$(aws eks describe-cluster --name <new cluster> --query cluster.identity.oidc.issuer --output text)"
+  oidcIssuerCommand: "ISSUER=$(aws eks describe-cluster --name '<new cluster>' --query cluster.identity.oidc.issuer --output text)"
   # how RESTORE.md copies images to this platform's registry, crane copies them after the setup lines, creating each repository first where createRepository says how
   images:
     strategy: crane
     setup:
-      - "REGISTRY=<account>.dkr.ecr.<region>.amazonaws.com   # the cluster's account and region; EKS nodes pull from it"
-      - 'aws ecr get-login-password --region <region> | crane auth login "$REGISTRY" -u AWS --password-stdin'
-    createRepository: "aws ecr create-repository --repository-name {repository} --region <region> >/dev/null"
+      - "REGISTRY='<account>.dkr.ecr.<region>.amazonaws.com'   # the cluster's account and region; EKS nodes pull from it"
+      - 'aws ecr get-login-password --region ''<region>'' | crane auth login "$REGISTRY" -u AWS --password-stdin'
+    createRepository: "aws ecr create-repository --repository-name={repository} --region '<region>' >/dev/null"
   # the command RESTORE.md writes to create the target cluster, none where it points to the cloud's docs
   createCommand: none
   networkPolicy:

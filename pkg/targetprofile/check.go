@@ -86,7 +86,7 @@ func (ps *problems) checkTarget(t *Target, pl *capability.Platform, cloud *capab
 		ps.add("target.variant", "%s comes as %s, not %q", pl.Name, strings.Join(pl.VariantNames(), ", "), t.Variant)
 	}
 	// checking if the region is named and isnt shaped like one
-	if t.Region != "" && !region.MatchString(t.Region) {
+	if t.Region != "" && !IsRegion(t.Region) {
 		ps.add("target.region", "%q isn't a region name, like us-east-1", t.Region)
 	}
 	// checking if the account is named and isnt shaped like the cloud's
@@ -308,6 +308,11 @@ func (ps *problems) checkNetwork(n *Network, pl *capability.Platform) {
 			ps.add("target.network.services", "%v, on %s", err, pl.Name)
 		}
 	}
+}
+
+// IsRegion reports if s is shaped like a cloud region, like us-east-1 or eastus2, as the profile's target.region must be
+func IsRegion(s string) bool {
+	return region.MatchString(s)
 }
 
 // Copyright The SetDrift Authors

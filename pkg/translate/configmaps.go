@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"setdrift.io/setdrift-engine/internal/shellmd"
 )
 
 // ownConfigMaps takes the export's objects and adds a README note and a RESTORE.md warning for each kube-system ConfigMap the target keeps one of, or reads
@@ -30,7 +32,8 @@ func (t *translator) ownConfigMaps(objs []*unstructured.Unstructured) {
 			if !rc.Applies(data) {
 				continue
 			}
-			t.r.Warnings = append(t.r.Warnings, Lost{What: ref, Why: sentence(rc.Why), ToDo: rc.Then})
+			// the warning's values from the export are escaped for RESTORE.md's table, shellmd is defined in internal/shellmd
+			t.r.Warnings = append(t.r.Warnings, Lost{What: shellmd.TextCell(ref), Why: sentence(rc.Why), ToDo: rc.Then})
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s comes over as it is. %s. RESTORE.md says what to do", ref, sentence(rc.Why)))
 			continue
 		}
@@ -40,8 +43,8 @@ func (t *translator) ownConfigMaps(objs []*unstructured.Unstructured) {
 		}
 		owner := strings.TrimSpace(t.tgt.Name + " " + own.Variant)
 		// the export writes a ConfigMap to configmap/<name>.yaml in its namespace's directory
-		todo := fmt.Sprintf("Take `configmap/%s.yaml` out of `namespaces/kube-system/kustomization.yaml`, which this overlay lists as `%snamespaces/kube-system`, then %s", o.GetName(), up, own.Then)
-		t.r.Warnings = append(t.r.Warnings, Lost{What: ref, Why: fmt.Sprintf("%s keeps a ConfigMap of this name (%s). %s", owner, own.What, sentence(own.Why)), ToDo: todo})
+		todo := fmt.Sprintf("Take %s out of `namespaces/kube-system/kustomization.yaml`, which this overlay lists as %s, then %s", shellmd.InlineCode("configmap/"+o.GetName()+".yaml"), shellmd.InlineCode(up+"namespaces/kube-system"), own.Then)
+		t.r.Warnings = append(t.r.Warnings, Lost{What: shellmd.TextCell(ref), Why: fmt.Sprintf("%s keeps a ConfigMap of this name (%s). %s", owner, own.What, sentence(own.Why)), ToDo: todo})
 		// the DNS feature note says how to move the Corefile, so this one only points to RESTORE.md
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s comes over as it is, and %s keeps a ConfigMap of this name. %s. RESTORE.md says what to do", ref, owner, sentence(own.Why)))
 	}

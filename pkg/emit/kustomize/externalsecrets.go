@@ -415,7 +415,7 @@ func (x *ExternalSecrets) readme(s *snapshotv1alpha1.Snapshot, remotes []remoteS
 | Remote secret | Properties | Replaces Secret |
 |---|---|---|
 `)
-	// adding a table row for each remote secret, the key, properties and Secret come from the snapshot, cell keeps a line break or | in one from ending the row, its defined in manifest.go
+	// adding a table row for each remote secret, the key, properties and Secret come from the snapshot, cell keeps a line break or | in one from ending the row, its defined in internal/shellmd
 	for _, r := range remotes {
 		props := make([]string, len(r.properties))
 		// making each property safe in its cell

@@ -60,7 +60,7 @@ func (d *restoreData) cloudResources(p *playbook) {
 	// writing a table row per held-back object
 	for _, h := range d.held {
 		r := h.file.resource
-		// the name comes from the snapshot, so its a code span cell leaves no backtick in, and comment no control character, comment is defined in manifest.go
+		// the name comes from the snapshot, so its a code span cell leaves no backtick in, and comment no control character, comment is defined in internal/shellmd
 		p.printf("| %s `%s` | %s | `%s` |\n", textCell(r.Kind), cell(comment(qualifiedRef(r))), cell(h.op.Name), cell(h.file.path))
 	}
 	p.printf("\n**To leave a resource with the source cluster**, leave it as it is: the source's operator keeps managing it. " +
@@ -72,7 +72,7 @@ func (d *restoreData) cloudResources(p *playbook) {
 		r := h.file.resource
 		if group, _, _ := strings.Cut(r.ApiVersion, "/"); h.op.Stays(group, r.Kind) {
 			n++
-			// the kind comes from the snapshot, textCell is defined in manifest.go
+			// the kind comes from the snapshot, textCell is defined in internal/shellmd
 			if k := textCell(r.Kind); !slices.Contains(stays, k) {
 				stays = append(stays, k)
 			}
@@ -97,7 +97,7 @@ func (d *restoreData) cloudResources(p *playbook) {
 		}
 		// checking if its a kind thats never moved, like ACK's AdoptedResource, if so the step says not to apply it and why
 		if group, _, _ := strings.Cut(r.ApiVersion, "/"); h.op.Stays(group, r.Kind) {
-			// the name comes from the snapshot, so its a code span, inlineCode is defined in restore_controllers.go
+			// the name comes from the snapshot, so its a code span, inlineCode is defined in internal/shellmd
 			p.printf("Don't apply %s %s (%s) here. %s.%s\n\n", textCell(r.Kind), inlineCode(qualifiedRef(r)), h.op.Name, h.op.StayNote, madeObject(r))
 			continue
 		}
@@ -190,7 +190,7 @@ func kubectlRef(r *snapshotv1alpha1.Resource) string {
 	if group != "" {
 		kind += "." + group
 	}
-	// invoking argWord, a kind kubectl could read as an option leaves the commands out, its defined in restore_args.go
+	// invoking argWord, a kind kubectl could read as an option leaves the commands out, its defined in internal/shellmd
 	return argWord(kind + "/" + r.Name)
 }
 

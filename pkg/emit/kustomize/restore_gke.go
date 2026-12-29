@@ -200,7 +200,7 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 		// checking if it has roles, if so theyre listed, they apply wherever the account is used
 		if len(ga.GetProjectRoles()) > 0 {
 			q.printf("Its roles on %s, unchanged, which apply from any cluster:\n\n", inlineCode(g.GetProjectId()))
-			// listing each role as a code span, so a line break or fence in one cant start a block, inlineCode is defined in restore_controllers.go
+			// listing each role as a code span, so a line break or fence in one cant start a block, inlineCode is defined in internal/shellmd
 			for _, r := range ga.GetProjectRoles() {
 				q.printf("- %s\n", inlineCode(r))
 			}
@@ -232,7 +232,7 @@ func (d *restoreData) gkeDirectGrants(project string, grants []*snapshotv1alpha1
 		if sa == "*" {
 			member = "principalSet" + strings.TrimPrefix(pool, "principal") + "/namespace/" + inQuotes(ns)
 		}
-		// checking if the role has a condition, if so its listed to grant by hand, with its condition, each a code span so it reads as text, never a link or HTML, inlineCode is defined in restore_controllers.go
+		// checking if the role has a condition, if so its listed to grant by hand, with its condition, each a code span so it reads as text, never a link or HTML, inlineCode is defined in internal/shellmd
 		if strings.Contains(g.GetRole(), " (when ") {
 			conditional = append(conditional, fmt.Sprintf("%s for %s", inlineCode(g.GetRole()), inlineCode(g.GetServiceAccount())))
 			continue

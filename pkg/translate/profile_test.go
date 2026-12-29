@@ -175,7 +175,7 @@ func TestProfileRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	var b strings.Builder
-	imagesStep(load(t), &b, r.Images, platform.EKS, r.Dir, profileRegistry(r))
+	imagesStep(load(t), &b, r.Images, platform.EKS, r.Dir, profileRegistry(r), "")
 	if s := b.String(); !strings.Contains(s, "REGISTRY=123456789012.dkr.ecr.us-east-1.amazonaws.com/acme   # the target profile's registry") || !strings.Contains(s, "already points the Pods at the copies") || strings.Contains(s, "<registry>") {
 		t.Errorf("RESTORE.md step:\n%s", s)
 	}
@@ -184,7 +184,7 @@ func TestProfileRegistry(t *testing.T) {
 		t.Errorf("images: %+v", es)
 	}
 	// Azure's import takes the registry's name, the host's first label
-	if got := setupLines([]string{"ACR=<your registry name>   # attach it"}, "acmeprod.azurecr.io"); got[0] != "ACR=acmeprod   # the target profile's registry" {
+	if got := setupLines([]string{"ACR=<your registry name>   # attach it"}, "acmeprod.azurecr.io", ""); got[0] != "ACR=acmeprod   # the target profile's registry" {
 		t.Errorf("ACR line %q", got[0])
 	}
 }

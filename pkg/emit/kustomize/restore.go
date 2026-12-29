@@ -16,13 +16,13 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	yamlv3 "go.yaml.in/yaml/v3"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 
+	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/helmsource"
 	"setdrift.io/setdrift-engine/pkg/lifecycle"
@@ -92,15 +92,8 @@ func (p *playbook) render() []byte {
 		fmt.Fprintf(&b, "\n## %d. %s\n\n", i+1, s.title)
 		b.Write(s.body.Bytes())
 	}
-	// invoking unmark to take off any mark of shellWord's that reached the text outside a block, its defined below
-	out, _ := unmark(b.String())
-	// a refused value outside a block has nowhere to be listed, so it becomes a placeholder, none should reach here
-	for hasRefused(out) {
-		before, after, _ := strings.Cut(out, string(refusedStart))
-		_, rest, _ := strings.Cut(after, string(refusedMark))
-		out = before + "<value>" + rest
-	}
-	return []byte(out)
+	// invoking shellmd.Clean to take off any mark of shellWord's that reached the text outside a block, and make a refused value there a placeholder, its defined in internal/shellmd
+	return []byte(shellmd.Clean(b.String()))
 }
 
 // code writes the lines as one shell block
@@ -109,135 +102,15 @@ func (p *playbook) code(lines ...string) {
 	p.block("sh", lines)
 }
 
-// block writes the lines as one fenced block of lang
-// its fence is longer than any fence a line starts with, a name from a crafted snapshot can hold a line break and one, which would end the block early
-// when a line has a word shellWord escaped, escapeNote follows the block, so the reader knows the command needs the real value
-// a line with a value argWord refused is left out, and listed after the block by byHandNote to run by hand, both are defined in restore_args.go
+// block writes the lines as one fenced block of lang, with the notes on escaped and refused values after it, shellmd.BlockWhy is defined in internal/shellmd
 // each of lines is one command, with its lines joined by line breaks when they depend on each other, so a command is never left out with the ones that need it kept
 func (p *playbook) block(lang string, lines []string) {
-	var kept []string
-	var left []byHand
-	// going through the commands, leaving out those with a refused value
-	for _, l := range lines {
-		// checking if the command has a refused value, if so its listed instead
-		if hasRefused(l) {
-			left = append(left, takeRefused(l))
-			continue
-		}
-		kept = append(kept, l)
-	}
-	// checking if no command is left, if so theres no block, only the list
-	if len(kept) == 0 {
-		p.printf("%s", byHandNote(left))
-		return
-	}
-	// invoking unmark to take off shellWord's marks, its defined below
-	body, escaped := unmark(strings.Join(kept, "\n"))
-	fence := "```"
-	// going through the lines for one that starts with a fence as long
-	for _, l := range strings.Split(body, "\n") {
-		l = strings.TrimLeft(l, " ")
-		// checking if its backticks run is as long as the fence, if so the fence takes one more
-		if n := len(l) - len(strings.TrimLeft(l, "`")); n >= len(fence) {
-			fence = strings.Repeat("`", n+1)
-		}
-	}
-	// invoking printf to write the fenced block, its defined above
-	p.printf("%s%s\n%s\n%s\n\n", fence, lang, body, fence)
-	// invoking escapeNote for the note on the words shellWord escaped, empty when there are none, its defined below
-	p.printf("%s", escapeNote(escaped))
-	p.printf("%s", byHandNote(left))
-}
-
-// escapeNote gives back the note that follows a block or table with words shellWord escaped, naming each, empty when there are none
-// the escapes look like part of the value but the command takes them as they are, and only the words named have them, a backslash in any other word is real
-func escapeNote(words []string) string {
-	// checking if no word was escaped, if so theres no note
-	if len(words) == 0 {
-		return ""
-	}
-	spans := make([]string, len(words))
-	// writing each word as a code span, codeSpan is defined in restore_controllers.go
-	for i, w := range words {
-		spans[i] = codeSpan(w)
-	}
-	// checking if its one word, if so the note speaks of one value
-	if len(words) == 1 {
-		return "This value has a line break or another hidden character, so it's shown\n" +
-			"escaped (`\\n`, `\\u202e`, and `\\\\` for a backslash): " + spans[0] + ".\n" +
-			"Put in the real value before running it.\n\n"
-	}
-	return "These values have a line break or another hidden character, so they're\n" +
-		"shown escaped (`\\n`, `\\u202e`, and `\\\\` for a backslash): " + strings.Join(spans, ", ") + ".\n" +
-		"Put in the real values before running them.\n\n"
-}
-
-// fitsLine reports if s can be shown on a command line as it is
-// it has no line break, which would make a line copied alone run something else, no other control character, no invisible format character (bidi, zero-width) that reorders or hides text, and no broken UTF-8
-func fitsLine(s string) bool {
-	// invoking hidden for each rune, its defined below
-	return utf8.ValidString(s) && strings.IndexFunc(s, hidden) < 0
-}
-
-// hidden reports if r is a rune a reader can't see as written, a control character, a format character (bidi, zero-width), a line or paragraph separator, a blank letter, or any other default ignorable code point (variation selectors, the combining grapheme joiner, tags)
-// escapedStart and escapedMark count as hidden, so a value that holds one is escaped and never reads as shellWord's mark
-func hidden(r rune) bool {
-	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) ||
-		slices.Contains(blank, r) || r == escapedStart || r == escapedMark || r == refusedStart || r == refusedMark
-}
-
-// blank holds the runes that are letters or symbols but show as nothing, the Hangul fillers and the blank Braille pattern
-var blank = []rune{'\u115F', '\u1160', '\u2800', '\u3164', '\uFFA0'}
-
-// escapedStart and escapedMark go before and after each word shellWord escaped, private-use runes that block and render take off again
-const (
-	escapedStart = '\uE001'
-	escapedMark  = '\uE000'
-)
-
-// unmark gives back s without shellWord's marks, and the words they were around, each once, in the order they first appear
-func unmark(s string) (string, []string) {
-	// checking if s has no mark, if so it stays as it is
-	if !strings.ContainsRune(s, escapedMark) {
-		return s, nil
-	}
-	var words []string
-	// going through the marked words, each from its start mark to its end mark
-	for rest := s; ; {
-		_, after, ok := strings.Cut(rest, string(escapedStart))
-		// checking if theres no word left, if so the words are all found
-		if !ok {
-			break
-		}
-		word, next, ok := strings.Cut(after, string(escapedMark))
-		// checking if the word has no end mark, if so its not one of shellWord's
-		if !ok {
-			break
-		}
-		// checking if the word is new, if so its kept
-		if !slices.Contains(words, word) {
-			words = append(words, word)
-		}
-		rest = next
-	}
-	return strings.NewReplacer(string(escapedStart), "", string(escapedMark), "").Replace(s), words
-}
-
-// shellWord quotes s as one shell word, text.ShellQuote is defined in internal/text/text.go
-// a value from the snapshot that fitsLine refuses has each hidden rune and each backslash written as an escape (\n, \u202e, \\), so the command stays on one line, shows what is odd about it, and a real backslash before an n never reads as a line break
-// an escaped word is between escapedStart and escapedMark, which block takes off when it adds escapeNote
-func shellWord(s string) string {
-	// checking if s can be shown as it is, if so its only quoted, text.ShellQuote quotes a word starting with = too
-	if fitsLine(s) {
-		return text.ShellQuote(s)
-	}
-	// invoking shown for s with its hidden runes and backslashes escaped, its defined in restore_args.go
-	return string(escapedStart) + text.ShellQuote(shown(s)) + string(escapedMark)
+	p.printf("%s", shellmd.BlockWhy(lang, lines, byHandWhy))
 }
 
 // inQuotes gives back s to go inside a double-quoted shell word, as it is when shellWord leaves it unquoted (letters, digits and -_./:=@,+ mean nothing there)
 // otherwise the double quotes close around shellWord's quoted s, so no $, backtick or " in s is read by the shell
-// a value with a hidden character is refused, so block leaves its command out, partWord is defined in restore_args.go
+// a value with a hidden character is refused, so block leaves its command out, partWord is defined in internal/shellmd
 func inQuotes(s string) string {
 	// checking if s cant go on one line, if so its refused
 	if !fitsLine(s) {
@@ -413,7 +286,7 @@ func (e Emitter) writeRestore(out *outDir, s *snapshotv1alpha1.Snapshot, written
 	} else {
 		d.region = cmp.Or(e.Region, regionPlaceholder)
 	}
-	// checking if the region cant go on a command line, argRefused is defined in restore_args.go, if so its placeholder takes its place
+	// checking if the region cant go on a command line, argRefused is defined in internal/shellmd, if so its placeholder takes its place
 	if d.region != regionPlaceholder && argRefused(d.region, false) {
 		d.region = regionPlaceholder
 	}
@@ -433,7 +306,7 @@ func (e Emitter) writeRestore(out *outDir, s *snapshotv1alpha1.Snapshot, written
 	}
 	p := &playbook{}
 	c := s.GetCluster()
-	// writing the title and the line saying where the playbook came from, textCell is defined in manifest.go, inlineCode in restore_controllers.go
+	// writing the title and the line saying where the playbook came from, textCell and inlineCode are defined in internal/shellmd
 	p.printf("# Restoring %s to another cluster\n\n", textCell(c.GetName()))
 	p.printf("Generated by SetDrift %s from a snapshot of %s", s.GetProducer().GetVersion(), inlineCode(c.GetName()))
 	var about []string
@@ -459,7 +332,7 @@ none of them; the ones marked *source cluster* are the only ones that change
 it. Set these first:
 
 `)
-	// the shell variables every command reads, shellWord is defined in restore.go
+	// the shell variables every command reads, shellWord is defined in internal/shellmd
 	vars := []string{
 		fmt.Sprintf("SRC=%s   # kubeconfig context of %s", shellWord(srcContext), comment(c.GetName())),
 		"DST='<target-context>'   # kubeconfig context of the new cluster",
@@ -629,7 +502,7 @@ func missingAPIs(s *snapshotv1alpha1.Snapshot, written []writtenFile, man *manif
 // platformPlaybook starts one of the platform's playbooks, with its title, when to follow it and its shell variables
 func platformPlaybook(cluster, name, what string, vars []string) *playbook {
 	p := &playbook{}
-	// writing the title and intro, comment is defined in manifest.go and SafeName in kustomize.go
+	// writing the title and intro, comment is defined in internal/shellmd and SafeName in kustomize.go
 	p.printf("# Restoring %s: %s steps\n\n", textCell(cluster), name)
 	p.printf("For a new cluster on %s too, these are %s. RESTORE.md in the cluster's directory\n"+
 		"says when to follow these; on another platform, skip them. Commands run from\n"+
@@ -937,7 +810,7 @@ func (d *restoreData) crds(p *playbook) {
 		p.printf("| API group | Kinds |\n|---|---|\n")
 		// writing a table row per api group
 		for _, g := range sortedMapKeys(missing) {
-			// the kinds come from the snapshot and are outside a code span, so textCell keeps them from rendering as a link or HTML, its defined in manifest.go
+			// the kinds come from the snapshot and are outside a code span, so textCell keeps them from rendering as a link or HTML, its defined in internal/shellmd
 			p.printf("| `%s` | %s |\n", cell(g), textCell(strings.Join(missing[g], ", ")))
 		}
 		p.printf("\n")
@@ -1091,7 +964,7 @@ func (d *restoreData) after(p *playbook) {
 			if lb.Kind == "Ingress" {
 				res = "ingress"
 			}
-			// argWord and kubeObject refuse a namespace or name kubectl could read as something else, argWord is defined in restore_args.go
+			// argWord and kubeObject refuse a namespace or name kubectl could read as something else, argWord is defined in internal/shellmd
 			ns, obj := argWord(lb.Namespace), kubeObject(res, lb.Name)
 			// checking if the namespace or name has a |, which would end the cell, and copied raw as \| would be another name, if so the command gets a placeholder
 			if strings.Contains(lb.Namespace, "|") {
@@ -1101,9 +974,9 @@ func (d *restoreData) after(p *playbook) {
 				obj, piped = res+" '<name>'", true
 			}
 			cmd := fmt.Sprintf(`kubectl --context "$DST" -n %s get %s -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{.status.loadBalancer.ingress[0].ip}'`, ns, obj)
-			// the command is a code span with a fence longer than any backticks in it, so a backtick in a name stays inside its quotes, codeSpan is defined in restore_controllers.go
+			// the command is a code span with a fence longer than any backticks in it, so a backtick in a name stays inside its quotes, codeSpan is defined in internal/shellmd
 			span := codeSpan(cmd)
-			// checking if the command has a refused value, if so its listed below the table to run by hand instead, takeRefused is defined in restore_args.go
+			// checking if the command has a refused value, if so its listed below the table to run by hand instead, takeRefused is defined in internal/shellmd
 			if hasRefused(cmd) {
 				left = append(left, takeRefused(cmd))
 				span = "by hand, listed below"
@@ -1112,13 +985,13 @@ func (d *restoreData) after(p *playbook) {
 			fmt.Fprintf(&rows, "| %s %s | `%s` | %s |\n",
 				textCell(lb.Kind), codeCell(lb.Namespace+"/"+lb.Name), cell(addr), span)
 		}
-		// invoking unmark for the table without shellWord's marks and the words it escaped, its defined above
+		// invoking unmark for the table without shellWord's marks and the words it escaped, its defined in internal/shellmd
 		table, escaped := unmark(rows.String())
 		p.printf("%s\n", table)
 		// invoking escapeNote and checking if a command in the table has an escaped value, if so the note says the command needs the real one
 		p.printf("%s", escapeNote(escaped))
-		// invoking byHandNote for the commands left out, its defined in restore_args.go
-		p.printf("%s", byHandNote(left))
+		// invoking byHandNote for the commands left out, its defined in internal/shellmd
+		p.printf("%s", byHandNote(left, byHandWhy))
 		// checking if a command got a placeholder for a |, if so the note says where the real name is
 		if piped {
 			p.printf("A namespace or name above has a `|`, which a table can't hold in a command,\n" +
@@ -1183,7 +1056,7 @@ func jobSummary(r *snapshotv1alpha1.Resource, m map[string]any) (result, image, 
 	if command == "" {
 		command = "(the image's own)"
 	}
-	// invoking cell for the pipes, line breaks and backticks, which would end the table cell or its code span, its defined in manifest.go
+	// invoking cell for the pipes, line breaks and backticks, which would end the table cell or its code span, its defined in internal/shellmd
 	return result, cell(strings.Join(images, ", ")), cell(command)
 }
 

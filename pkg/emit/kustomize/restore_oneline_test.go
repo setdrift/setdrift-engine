@@ -68,13 +68,13 @@ func TestShellWord(t *testing.T) {
 		"a\\nb\n":         `'a\\nb\n'`,
 		"a\ue000b":        `'a\ue000b'`,
 	} {
-		// invoking unmark for the word without its mark, and whether it had one, its defined in restore.go
+		// invoking unmark for the word without its mark, and whether it had one, its defined in internal/shellmd
 		got, marked := unmark(shellWord(in))
 		// checking if the word is the one expected
 		if got != want {
 			t.Errorf("shellWord(%q) = %s, want %s", in, got, want)
 		}
-		// checking if the word itself could go on a command line, fitsLine is defined in restore.go
+		// checking if the word itself could go on a command line, fitsLine is defined in internal/shellmd
 		if !fitsLine(got) {
 			t.Errorf("shellWord(%q) = %q, which still has a hidden rune", in, got)
 		}
@@ -122,7 +122,7 @@ func TestYAMLString(t *testing.T) {
 		"'x'", `"quoted"`, "web\nevil: oci://evil.example", "aa: <url>\nweb: oci://evil.example/charts\nzz", "web\u202e", "x\x1b", "a\u0085b", "a\x00b", "a\ue000b", "a\\b",
 		strings.Repeat("a", 1100)} {
 		got := yamlString(s)
-		// checking if its on one line, fitsLine is defined in restore.go
+		// checking if its on one line, fitsLine is defined in internal/shellmd
 		if !fitsLine(got) {
 			t.Errorf("yamlString(%q) = %q, not one line", s, got)
 		}
@@ -191,7 +191,7 @@ func TestHelmValuesOneLine(t *testing.T) {
 				sh = b
 			}
 		}
-		// checking if the commands have the placeholder and no hidden rune, fitsLine is defined in restore.go
+		// checking if the commands have the placeholder and no hidden rune, fitsLine is defined in internal/shellmd
 		if !strings.Contains(sh, c.placeholder) || !fitsLine(strings.ReplaceAll(sh, "\n", "")) {
 			t.Errorf("%s: helm commands lack %s or keep a hidden rune:\n%s", c.which, c.placeholder, sh)
 		}
@@ -342,7 +342,7 @@ func TestEscapedValuesNoted(t *testing.T) {
 			return err
 		}
 		b := string(mustRead(t, p))
-		// checking if a mark is left, escapedMark is defined in restore.go
+		// checking if a mark is left, escapedMark is defined in restore_args.go
 		if strings.ContainsRune(b, escapedMark) || strings.ContainsRune(b, escapedStart) {
 			t.Errorf("%s keeps a mark", p)
 		}

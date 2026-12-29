@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
+	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/identity"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -425,9 +426,11 @@ func readme(r *Result) string {
 		b.WriteString("## What changed\n\n")
 		// listing each patched object with its reasons
 		for _, p := range r.Patches {
-			fmt.Fprintf(&b, "- **%s %s**\n", p.Kind, qualifiedName(&p))
+			// each value from the export goes in as text, never a link or HTML, shellmd is defined in internal/shellmd
+			fmt.Fprintf(&b, "- **%s %s**\n", shellmd.TextCell(p.Kind), shellmd.TextCell(qualifiedName(&p)))
 			for _, w := range p.Why {
-				fmt.Fprintf(&b, "  - %s\n", w)
+				// invoking shellmd.Prose for the reason, which names export values beside code spans of its own
+				fmt.Fprintf(&b, "  - %s\n", shellmd.Prose(w))
 			}
 		}
 		b.WriteString("\n")
@@ -444,7 +447,7 @@ func readme(r *Result) string {
 		fmt.Fprintf(&b, "## Equivalents written\n\nChosen with equivalent in %s, in %s/. Each is new and empty: the source's resource and its data stay where they are.\n\n", DecisionsFile, equivalentsDir)
 		// listing each equivalent
 		for _, a := range eqs {
-			fmt.Fprintf(&b, "- %s %s (%s)\n", a.GetKind(), qualified(a), a.GetAPIVersion())
+			fmt.Fprintf(&b, "- %s %s (%s)\n", shellmd.TextCell(a.GetKind()), shellmd.TextCell(qualified(a)), shellmd.TextCell(a.GetAPIVersion()))
 		}
 		b.WriteString("\n")
 	}
@@ -458,7 +461,8 @@ func readme(r *Result) string {
 	if len(r.Notes) > 0 {
 		b.WriteString("## Before you apply\n\n")
 		for _, n := range r.Notes {
-			fmt.Fprintf(&b, "- %s\n", n)
+			// invoking shellmd.Prose for the note, so a ref from the export renders as text and the note's own code spans stay
+			fmt.Fprintf(&b, "- %s\n", shellmd.Prose(n))
 		}
 		b.WriteString("\n")
 	}
@@ -475,7 +479,8 @@ func readme(r *Result) string {
 			} else if d.Choose == "" {
 				c += " (the default)"
 			}
-			fmt.Fprintf(&b, "- `%s`: %s\n", d.Feature, c)
+			// the feature names an object from the export, so its code span is one nothing in it can end
+			fmt.Fprintf(&b, "- %s: %s\n", shellmd.InlineCode(d.Feature), shellmd.Prose(c))
 		}
 	}
 	return b.String()
@@ -578,7 +583,7 @@ func rangesSection(b *strings.Builder, r *Result) {
 	if len(rp.Written) > 0 {
 		b.WriteString("Addresses the export names inside the source's ranges, to change once the target exists (`setdrift verify` shows its ranges):\n\n")
 		for _, w := range rp.Written {
-			fmt.Fprintf(b, "- %s, `%s`: %s, in the source's %s range\n", w.Object, w.Field, w.Address, w.Range)
+			fmt.Fprintf(b, "- %s, %s: %s, in the source's %s range\n", shellmd.TextCell(w.Object), shellmd.InlineCode(w.Field), shellmd.TextCell(w.Address), w.Range)
 		}
 		b.WriteString("\n")
 	}
@@ -653,10 +658,10 @@ func identitiesSection(b *strings.Builder, r *Result) {
 		if len(got) > 0 {
 			line = strings.Join(got, ", ") + " in " + identitiesDir + "/" + e.Source.File()
 		}
-		fmt.Fprintf(b, "- **%s** (%s): %s\n", e.Source.ServiceAccount, e.Source.Identity, line)
+		fmt.Fprintf(b, "- **%s** (%s): %s\n", shellmd.TextCell(e.Source.ServiceAccount), shellmd.TextCell(e.Source.Identity), shellmd.Prose(line))
 		// listing each action that didnt come over, with why
 		for _, u := range e.Unmapped {
-			fmt.Fprintf(b, "  - not %s, %s\n", u.Action, u.Why)
+			fmt.Fprintf(b, "  - not %s, %s\n", shellmd.TextCell(u.Action), shellmd.Prose(u.Why))
 		}
 	}
 	b.WriteString("\n")

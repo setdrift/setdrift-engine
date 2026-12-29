@@ -262,12 +262,12 @@ translate:
   # Premium SSD v2 and Ultra Disk, the classes a translation writes, take no node cache, cachingMode None
   diskCache: "AKS's Premium SSD v2 and Ultra Disk classes take no node cache, only cachingMode None"
   diskName: an Azure managed disk
-  oidcIssuerCommand: "ISSUER=$(az aks show --name <new cluster> --resource-group <resource group> --query oidcIssuerProfile.issuerUrl -o tsv)   # needs --enable-oidc-issuer on the cluster"
+  oidcIssuerCommand: "ISSUER=$(az aks show --name '<new cluster>' --resource-group '<resource group>' --query oidcIssuerProfile.issuerUrl -o tsv)   # needs --enable-oidc-issuer on the cluster"
   # acr-import, az acr import pulls each image from the source with a password, after the setup lines
   images:
     strategy: acr-import
     setup:
-      - 'ACR=<your registry name>   # az acr create, or one you have; the cluster pulls from it once attached: az aks update --attach-acr "$ACR"'
+      - "ACR='<your registry name>'   # az acr create, or one you have; the cluster pulls from it once attached: az aks update --attach-acr \"$ACR\""
   createCommand: az-aks-create
   networkPolicy:
     howToEnforce: "choose a network policy engine for the cluster (az aks create --network-policy cilium, calico or azure; an existing cluster can switch to one with az aks update --network-policy)"
