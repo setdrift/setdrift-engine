@@ -5,6 +5,9 @@
 package profile
 
 import (
+	"fmt"
+	"io"
+	"os"
 	"regexp"
 	"slices"
 	"sync"
@@ -32,6 +35,9 @@ var eksAutoModeLB = known{role: "load-balancer", name: "eks-auto-mode-load-balan
 
 // rules is the embedded capability map, read once, whose load balancer rules and feature table say which classes and annotations are each cloud's, so the profile keeps no list of its own
 var rules = sync.OnceValues(capability.Load)
+
+// warnings is where AddLoadBalancers says the embedded map didn't read, stderr, a test swaps it
+var warnings io.Writer = os.Stderr
 
 // classOf takes a load balancer class and tells if its one of the feature table's row name serves, like GKE's L4 classes or Auto Mode's eks.amazonaws.com/nlb
 func classOf(m *capability.Map, name, class string) bool {
@@ -160,8 +166,9 @@ func AddLoadBalancers(p *snapshotv1alpha1.Profile, c *snapshotv1alpha1.Cluster, 
 	// invoking hasLBC for whether the profile as Build made it lists the AWS Load Balancer Controller, its defined above
 	lbc := hasLBC(b.p)
 	m, err := rules()
-	// checking if the embedded map reads, it always does in a released binary, a test reads it too, if not no load balancing is listed rather than a guess
+	// checking if the embedded map reads, it always does in a released binary, a test reads it too, if not no load balancing is listed rather than a guess, and the warning says so
 	if err != nil {
+		fmt.Fprintf(warnings, "warning: the capability map didn't read, so no load balancing is listed: %v\n", err)
 		b.sort()
 		return b.p
 	}

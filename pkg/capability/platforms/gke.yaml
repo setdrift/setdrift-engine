@@ -177,7 +177,8 @@ translate:
     # cloud.google.com/l4-rbs asks for a backend service-based external load balancer
     # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters
     family: [networking.gke.io/load-balancer-, networking.gke.io/internal-load-balancer-, cloud.google.com/load-balancer-, cloud.google.com/l4-rbs]
-    settings: [cloud.google.com/l4-rbs]
+    # networking.gke.io/internal-load-balancer- stays out, its keys only go with an internal load balancer, so a Service carrying one is a decision
+    settings: [cloud.google.com/l4-rbs, networking.gke.io/load-balancer-ip-addresses, networking.gke.io/load-balancer-subnet]
     default: external
     internal: {networking.gke.io/load-balancer-type: Internal}
     external: {}

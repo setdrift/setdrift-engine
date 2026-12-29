@@ -59,7 +59,7 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, opts Opt
 	}
 	known.Profile, known.Mode = opts.Profile, opts.Mode
 	known.Ranges = Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
-	known.Components, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.WorkloadIdentity, shape.ComponentVersions
+	known.Components, known.ComponentsKnown, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.ComponentsKnown, shape.WorkloadIdentity, shape.ComponentVersions
 	var err error
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
@@ -133,6 +133,7 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 			sh.ComponentVersions[c.GetName()] = v
 		}
 	}
+	sh.ComponentsKnown = s.GetInventory().GetProfile() != nil
 	sh.WorkloadIdentity = s.GetInventory().GetProfile().GetWorkloadIdentity()
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())

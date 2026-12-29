@@ -29,6 +29,8 @@ type Shape struct {
 	Arm bool
 	// Components are the names of the components the source cluster's profile lists
 	Components []string
+	// ComponentsKnown tells if the snapshot had a profile, so Components are what the source ran, not unknown
+	ComponentsKnown bool
 	// WorkloadIdentity are the workload identities the source cluster's profile lists, like IRSA
 	WorkloadIdentity []string
 	// ComponentVersions are the versions the source's components run at, by name, read from the snapshot's workloads, a component without exactly one isnt in it

@@ -169,6 +169,10 @@ translate:
         - {value: external, controller: aws-load-balancer-controller, default: internal}
         - {value: nlb-ip, controller: aws-load-balancer-controller, default: internal}
         - {value: nlb, default: external}
+    # the Load Balancer Controller's mutating webhook, on by default since v2.5 (enableServiceMutatorWebhook), sets service.k8s.aws/nlb on every LoadBalancer Service created naming no class
+    # it skips no type annotation, so type nlb gets the class too, and the controller makes it internal with no scheme
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/7dad58c169e1/webhooks/core/service_mutator.go
+    mutator: {component: aws-load-balancer-controller, class: service.k8s.aws/nlb}
     # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
     # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/
     family: [service.beta.kubernetes.io/aws-load-balancer-]
@@ -192,6 +196,25 @@ translate:
       - service.beta.kubernetes.io/aws-load-balancer-listener-attributes.
       - service.beta.kubernetes.io/aws-load-balancer-target-node-labels
       - service.beta.kubernetes.io/aws-load-balancer-manage-backend-security-group-rules
+      - service.beta.kubernetes.io/aws-load-balancer-security-groups
+      - service.beta.kubernetes.io/aws-load-balancer-extra-security-groups
+      - service.beta.kubernetes.io/aws-load-balancer-security-group-prefix-lists
+      - service.beta.kubernetes.io/aws-load-balancer-ip-address-type
+      - service.beta.kubernetes.io/aws-load-balancer-dual-stack-routing
+      - service.beta.kubernetes.io/aws-load-balancer-ipv6-addresses
+      - service.beta.kubernetes.io/aws-load-balancer-enable-prefix-for-ipv6-source-nat
+      - service.beta.kubernetes.io/aws-load-balancer-source-nat-ipv6-prefixes
+      - service.beta.kubernetes.io/aws-load-balancer-proxy-protocol-per-target-group
+      - service.beta.kubernetes.io/aws-load-balancer-mutual-authentication
+      - service.beta.kubernetes.io/aws-load-balancer-multi-cluster-target-group
+      - service.beta.kubernetes.io/aws-load-balancer-minimum-load-balancer-capacity
+      - service.beta.kubernetes.io/aws-load-balancer-enable-icmp-for-path-mtu-discovery
+      - service.beta.kubernetes.io/aws-load-balancer-enable-tcp-udp-listener
+      - service.beta.kubernetes.io/aws-load-balancer-disable-nlb-sg
+      - service.beta.kubernetes.io/aws-load-balancer-inbound-sg-rules-on-private-link-traffic
+      - service.beta.kubernetes.io/aws-load-balancer-quic-
+      - service.beta.kubernetes.io/aws-load-balancer-eip-allocations
+      # private-ipv4-addresses and subnets stay out, they pick where an internal load balancer lives or which subnets a public one goes in, so a Service carrying one is a decision
     default: external
     internal: {service.beta.kubernetes.io/aws-load-balancer-scheme: internal}
     external: {service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing}

@@ -77,6 +77,160 @@ func TestServiceExposureFailSafe(t *testing.T) {
 	}
 }
 
+// check that a class's external default counts only on its own cloud, or with no platform to go by, and that another cloud's internal class stays internal
+func TestClassExposureByCloud(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		from platform.Distribution
+		cls  string
+		want string
+	}{
+		{"GKE external class on EKS", platform.EKS, "networking.gke.io/l4-regional-external", ""},
+		{"GKE external class on AKS", platform.AKS, "networking.gke.io/l4-regional-external", ""},
+		{"GKE external legacy class on AKS", platform.AKS, "networking.gke.io/l4-regional-external-legacy", ""},
+		{"GKE external class on GKE", platform.GKE, "networking.gke.io/l4-regional-external", "external"},
+		{"GKE external class with no platform", platform.Unknown, "networking.gke.io/l4-regional-external", "external"},
+		{"GKE internal class on EKS", platform.EKS, "networking.gke.io/l4-regional-internal", "internal"},
+		{"EKS controller class on GKE", platform.GKE, "service.k8s.aws/nlb", "internal"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got, by := m.ServiceExposure(c.cls, nil, c.from); got != c.want {
+				t.Errorf("got %q by %s, want %q", got, by, c.want)
+			}
+		})
+	}
+}
+
+// check that the settings added from each cloud's annotation docs keep the cloud's default, and the keys that only go with an internal load balancer or pick its subnets stay decisions
+func TestServiceExposureSettings(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, z := "service.beta.kubernetes.io/aws-load-balancer-", "service.beta.kubernetes.io/azure-load-balancer-"
+	cases := []struct {
+		name string
+		from platform.Distribution
+		ann  map[string]string
+		want string
+	}{
+		{"EKS security groups", platform.EKS, map[string]string{a + "security-groups": "sg-1"}, "external"},
+		{"EKS ip address type", platform.EKS, map[string]string{a + "ip-address-type": "dualstack"}, "external"},
+		{"EKS QUIC prefix", platform.EKS, map[string]string{a + "quic-enabled-ports": "443"}, "external"},
+		{"EKS nlb with EIPs", platform.EKS, map[string]string{lbcType: "nlb", a + "eip-allocations": "eipalloc-1"}, "external"},
+		{"EKS subnets", platform.EKS, map[string]string{a + "subnets": "subnet-a"}, ""},
+		{"EKS private addresses", platform.EKS, map[string]string{a + "private-ipv4-addresses": "10.0.0.5"}, ""},
+		{"AKS IPv4", platform.AKS, map[string]string{z + "ipv4": "203.0.113.10"}, "external"},
+		{"AKS configurations", platform.AKS, map[string]string{z + "configurations": "lb-a"}, "external"},
+		{"AKS HA ports", platform.AKS, map[string]string{z + "enable-high-availability-ports": "true"}, ""},
+		{"GKE IP addresses", platform.GKE, map[string]string{"networking.gke.io/load-balancer-ip-addresses": "ip-a"}, "external"},
+		{"GKE subnet", platform.GKE, map[string]string{"networking.gke.io/load-balancer-subnet": "apps"}, "external"},
+		{"GKE global access", platform.GKE, map[string]string{"networking.gke.io/internal-load-balancer-allow-global-access": "true"}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got, by := m.ServiceExposure("", c.ann, c.from); got != c.want {
+				t.Errorf("got %q by %s, want %q", got, by, c.want)
+			}
+		})
+	}
+}
+
+// check that no cloud's settings match a key that only goes with an internal load balancer, so carrying one never leaves the public default standing
+func TestInternalKeysNeverSettings(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []string{
+		"service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses",
+		"service.beta.kubernetes.io/azure-load-balancer-internal-subnet",
+		"service.beta.kubernetes.io/azure-load-balancer-enable-high-availability-ports",
+		"networking.gke.io/internal-load-balancer-subnet",
+		"networking.gke.io/internal-load-balancer-allow-global-access",
+		"networking.gke.io/internal-load-balancer-zz-new",
+		"networking.gke.io/allow-global-access",
+	}
+	for _, p := range m.Platforms {
+		for _, k := range keys {
+			if p.Translate.LoadBalancer.isSetting(k) {
+				t.Errorf("%s's settings match %s", p.Name, k)
+			}
+		}
+	}
+}
+
+// check that a Service taking EKS's public default is a decision when the AWS Load Balancer Controller's webhook may give it the controller's internal class, the profile lists the controller or the components aren't known
+// with the components known and no controller, the in-tree default stands, a scheme still decides, and other clouds have no such webhook
+func TestServiceExposureClassMutator(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	none, lbc, unknown := Components{Known: true}, Components{Known: true, Names: []string{"aws-load-balancer-controller"}}, Components{}
+	scheme := "service.beta.kubernetes.io/aws-load-balancer-scheme"
+	cases := []struct {
+		name  string
+		from  platform.Distribution
+		ann   map[string]string
+		comps Components
+		want  string
+	}{
+		{"EKS no annotations, controller listed", platform.EKS, nil, lbc, ""},
+		{"EKS no annotations, components unknown", platform.EKS, nil, unknown, ""},
+		{"EKS no annotations, no controller", platform.EKS, nil, none, "external"},
+		{"EKS type nlb, controller listed", platform.EKS, map[string]string{lbcType: "nlb"}, lbc, ""},
+		{"EKS type nlb, components unknown", platform.EKS, map[string]string{lbcType: "nlb"}, unknown, ""},
+		{"EKS type nlb, no controller", platform.EKS, map[string]string{lbcType: "nlb"}, none, "external"},
+		{"EKS health check, components unknown", platform.EKS, map[string]string{"service.beta.kubernetes.io/aws-load-balancer-healthcheck-path": "/healthz"}, unknown, ""},
+		{"EKS internet-facing, controller listed", platform.EKS, map[string]string{scheme: "internet-facing"}, lbc, "external"},
+		{"EKS internal, components unknown", platform.EKS, map[string]string{scheme: "internal"}, unknown, "internal"},
+		{"AKS no annotations, components unknown", platform.AKS, nil, unknown, "external"},
+		{"GKE no annotations, components unknown", platform.GKE, nil, unknown, "external"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got, by := m.SourceExposure("", c.ann, c.from, c.comps); got != c.want {
+				t.Errorf("got %q by %s, want %q", got, by, c.want)
+			}
+		})
+	}
+}
+
+// check that the platform's own exposure keys alone decide OwnExposure, internal winning over external, another cloud's keys counting for nothing
+func TestOwnExposure(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lb := &m.For(platform.GKE).Translate.LoadBalancer
+	cases := []struct {
+		name string
+		ann  map[string]string
+		want string
+	}{
+		{"none", nil, ""},
+		{"AWS scheme internal", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internal"}, ""},
+		{"Azure internal", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": "true"}, ""},
+		{"Internal and older External", map[string]string{"networking.gke.io/load-balancer-type": "Internal", "cloud.google.com/load-balancer-type": "External"}, "internal"},
+		{"older Internal", map[string]string{"cloud.google.com/load-balancer-type": "internal"}, "internal"},
+		{"External", map[string]string{"networking.gke.io/load-balancer-type": "External"}, "external"},
+		{"unknown value", map[string]string{"networking.gke.io/load-balancer-type": "Regional"}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := lb.OwnExposure(c.ann); got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // check that every load balancer class a feature row serves has an exposure in its platform's rules, so no class the profile or diff knows falls to a guess
 func TestEveryClassHasExposure(t *testing.T) {
 	m, err := Load()

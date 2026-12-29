@@ -44,9 +44,22 @@ func Param(params map[string]string, name string) (string, bool) {
 	return "", false
 }
 
-// ServiceExposure reads a load balancer Service's exposure, internal or external, from its class and annotations on the platform that owns them, else by the rules of platform from, and says what it went by
-// the exposure is empty, a decision, when an exposure annotation has a value it doesn't know, two of them disagree, or nothing positively says public: an internal load balancer must never be guessed public
+// Components is what a reading knows of the source cluster's components, Known false when it knows nothing, like a manifest directory with no snapshot, else Names are the ones its profile lists
+type Components struct {
+	Known bool
+	Names []string
+}
+
+// ServiceExposure reads a live load balancer Service's exposure, invoking SourceExposure, its defined below, with the components taken as known and none of them a class mutator
+// a live Service already carries the class a mutating webhook gave it, so no webhook is left to change it
 func (m *Map) ServiceExposure(cls string, ann map[string]string, from platform.Distribution) (exposure, source string) {
+	return m.SourceExposure(cls, ann, from, Components{Known: true})
+}
+
+// SourceExposure reads a load balancer Service's exposure, internal or external, from its class and annotations on the platform that owns them, else by the rules of platform from, and says what it went by
+// the exposure is empty, a decision, when an exposure annotation has a value it doesn't know, two of them disagree, or nothing positively says public: an internal load balancer must never be guessed public
+// comps are the source's components, a Service that would take the public default is a decision when a class mutator, like the AWS Load Balancer Controller's webhook, may give it an internal class on the target
+func (m *Map) SourceExposure(cls string, ann map[string]string, from platform.Distribution, comps Components) (exposure, source string) {
 	src := m.For(from)
 	var found, by []string
 	for i := range m.Platforms {
@@ -76,11 +89,15 @@ func (m *Map) ServiceExposure(cls string, ann map[string]string, from platform.D
 	}
 	if cls != "" {
 		for _, pl := range m.Platforms {
-			if d, ok := pl.Translate.LoadBalancer.ClassDefaults[cls]; ok {
-				return d, "the default of " + pl.Name + "'s class " + cls
+			d, ok := pl.Translate.LoadBalancer.ClassDefaults[cls]
+			// checking if another cloud's class reads external on a known source, if so its skipped, that cloud's controller never builds the source's load balancer, so it can't say its public
+			// an internal default counts from any cloud, its the safe side
+			if !ok || (d == "external" && src != nil && pl.Distribution != src.Distribution) {
+				continue
 			}
+			return d, "the default of " + pl.Name + "'s class " + cls
 		}
-		// checking if theres a platform to go by, if so a class none of the rules know is a decision, its controller's default can't be guessed
+		// checking if theres a platform to go by, if so a class none of its rules know is a decision, its controller's default can't be guessed
 		if src != nil {
 			return "", "load balancer class " + cls + ", which SetDrift doesn't know"
 		}
@@ -109,7 +126,34 @@ func (m *Map) ServiceExposure(cls string, ann map[string]string, from platform.D
 	if def == "" {
 		return "internal", "no default on " + src.Name + ", so the safe reading"
 	}
+	// checking if a class mutator may run, the profile lists it or the components aren't known, if so its webhook may give the Service a class whose default is internal, so the public default is a decision
+	if mu := lb.Mutator; mu != nil && (!comps.Known || slices.Contains(comps.Names, mu.Component)) && lb.ClassDefaults[mu.Class] != def {
+		why := "the source may run " + mu.Component + ", whose webhook gives a Service naming no class " + mu.Class
+		if comps.Known {
+			why = "the source runs " + mu.Component + ", whose webhook gives a Service naming no class " + mu.Class
+		}
+		return "", why + ", internal unless a scheme says otherwise"
+	}
 	return def, went
+}
+
+// OwnExposure reads the exposure the platform itself builds from its own exposure keys alone, by their own matching, internal when any reads internal, else external when one reads external, empty when none is set or none reads
+// verify asks what the platform builds, so another cloud's keys, which its controller never reads, count for nothing
+func (lb *LoadBalancer) OwnExposure(ann map[string]string) string {
+	out := ""
+	for _, k := range lb.ExposureKeys() {
+		v, ok := ann[k.Annotation]
+		if !ok {
+			continue
+		}
+		switch k.read(v) {
+		case "internal":
+			return "internal"
+		case "external":
+			out = "external"
+		}
+	}
+	return out
 }
 
 // ExposureKeys gives back the annotations the platform reads a load balancer's exposure from, its current one first, then the older ones

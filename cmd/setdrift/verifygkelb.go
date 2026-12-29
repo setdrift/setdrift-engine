@@ -80,9 +80,10 @@ func takesDefaultGKELoadBalancer(o *unstructured.Unstructured) bool {
 		return false
 	}
 	a := o.GetAnnotations()
-	// checking if its internal by GKE's load balancer rules, the annotation or the older one GKE still reads, invoking ServiceExposure, its defined in pkg/capability/readers.go
+	// checking if its internal by GKE's own exposure keys, the annotation or the older one GKE still reads, invoking OwnExposure, its defined in pkg/capability/readers.go
+	// another cloud's keys don't count, verify asks what GKE itself builds
 	if m, err := gkeRules(); err == nil {
-		if x, _ := m.ServiceExposure("", a, platform.GKE); x == "internal" {
+		if p := m.For(platform.GKE); p != nil && p.Translate.LoadBalancer.OwnExposure(a) == "internal" {
 			return false
 		}
 	}

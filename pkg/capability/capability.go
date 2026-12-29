@@ -288,6 +288,8 @@ type LoadBalancer struct {
 	ClassDefaults map[string]string `json:"classDefaults,omitempty"`
 	// Types is the annotation that picks which provisioner builds a Service naming no class, like EKS's aws-load-balancer-type, nil where the platform has none
 	Types *ProvisionerTypes `json:"types,omitempty"`
+	// Mutator is a component whose webhook gives a LoadBalancer Service naming no class its own class when the Service is created, like the AWS Load Balancer Controller's, nil where the platform has none
+	Mutator *ClassMutator `json:"mutator,omitempty"`
 	// Family are the prefixes of the platform's load balancer annotations, and Settings the keys among them known to leave the exposure alone, a prefix when it ends in - or .
 	// a Service carrying a family key that's none of these, the exposure keys or Types never gets Default, its exposure is a decision
 	Family   []string `json:"family,omitempty"`
@@ -398,6 +400,13 @@ type ExposureKey struct {
 type ProvisionerTypes struct {
 	Annotation string            `json:"annotation"`
 	Values     []ProvisionerType `json:"values"`
+}
+
+// ClassMutator is a component whose webhook sets a load balancer class on a Service naming none
+type ClassMutator struct {
+	// Component is the profile's name for it, like aws-load-balancer-controller, and Class the class its webhook sets, whose exposure is in ClassDefaults
+	Component string `json:"component"`
+	Class     string `json:"class"`
 }
 
 // ProvisionerType is one value of a ProvisionerTypes annotation, matched as written

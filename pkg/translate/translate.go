@@ -84,6 +84,8 @@ type Source struct {
 	Ranges Ranges
 	// Components are the names of the components the source cluster's profile lists, from the export's snapshot, like aks-istio-addon, empty when it has none
 	Components []string
+	// ComponentsKnown tells if the export's snapshot had a profile, so Components are what the source ran, false for a manifest directory with no snapshot, whose components aren't known
+	ComponentsKnown bool
 	// WorkloadIdentity are the workload identities the source cluster's profile lists, from the export's snapshot, like IRSA, empty when it has none
 	WorkloadIdentity []string
 	// ComponentVersions are the versions the source's components run at, by name, like v0.21.0 for external-dns, read from the snapshot's workloads, a component without exactly one isnt in it
@@ -378,7 +380,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
 	// invoking nodeProvisioner for the decision on Karpenter's AWS install, its defined in provisioner.go
 	// the objects it leaves out have nothing else to translate, so the passes below dont see them
 	if out := t.nodeProvisioner(objs); len(out) > 0 {
@@ -549,6 +551,8 @@ type translator struct {
 	claimMin map[string]int
 	// profile is the target profile, nil when there's none
 	profile *targetprofile.Profile
+	// comps are what the translation knows of the source's components, for a Service a class mutator's webhook may change
+	comps capability.Components
 	// classTo is the profile's class each left-out source StorageClass's claims move to, by the source class's name
 	classTo map[string]string
 	// variant is the target's variant, the profile's or the platform's default
@@ -1633,9 +1637,10 @@ func hasAddedAnnotations(p *Patch) bool {
 	return slices.ContainsFunc(p.Ops, func(o Op) bool { return o.Op == "add" && o.Path == "/metadata/annotations" })
 }
 
-// exposure reads a Service's exposure on the platform that owns its class or annotations, else on the source platform, and says what it went by, invoking ServiceExposure, its defined in pkg/capability/readers.go
+// exposure reads a Service's exposure on the platform that owns its class or annotations, else on the source platform, and says what it went by, invoking SourceExposure, its defined in pkg/capability/readers.go
+// the source's components count, a Service naming no class from a source running a class mutator, or one whose components aren't known, may have taken an internal class there
 func (t *translator) exposure(cls string, ann map[string]string) (exposure, source string) {
-	return t.m.ServiceExposure(cls, ann, t.from)
+	return t.m.SourceExposure(cls, ann, t.from, t.comps)
 }
 
 // identity records the decision for a ServiceAccount carrying another platform's cloud identity

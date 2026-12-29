@@ -176,6 +176,10 @@ translate:
       - service.beta.kubernetes.io/azure-load-balancer-health-probe-
       - service.beta.kubernetes.io/azure-load-balancer-mode
       - service.beta.kubernetes.io/azure-load-balancer-resource-group
+      - service.beta.kubernetes.io/azure-load-balancer-ipv4
+      - service.beta.kubernetes.io/azure-load-balancer-ipv6
+      - service.beta.kubernetes.io/azure-load-balancer-configurations
+      # internal-subnet and enable-high-availability-ports stay out, they only go with an internal load balancer, so a Service carrying one is a decision
     default: external
     internal: {service.beta.kubernetes.io/azure-load-balancer-internal: "true"}
     external: {}

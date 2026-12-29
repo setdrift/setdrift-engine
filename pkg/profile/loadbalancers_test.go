@@ -3,6 +3,7 @@
 package profile
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,18 @@ import (
 func withLoadBalancers(c *snapshotv1alpha1.Cluster, objs []*resource.Object) *snapshotv1alpha1.Profile {
 	// invoking Build, its defined in profile.go, and AddLoadBalancers, its defined in loadbalancers.go
 	return AddLoadBalancers(Build(objs), c, LoadBalancerServices(objs))
+}
+
+// check that AddLoadBalancers says so on its warnings when the capability map doesn't read, instead of listing nothing silently
+func TestAddLoadBalancersWarns(t *testing.T) {
+	was, wasOut := rules, warnings
+	t.Cleanup(func() { rules, warnings = was, wasOut })
+	var b strings.Builder
+	rules, warnings = func() (*capability.Map, error) { return nil, errors.New("bad map") }, &b
+	AddLoadBalancers(nil, nil, nil)
+	if !strings.Contains(b.String(), "bad map") {
+		t.Errorf("no warning: %q", b.String())
+	}
 }
 
 // check that with no platform known each LoadBalancer Service with a cloud's marker lists that cloud's load balancing, and Services without one, or with another controller's class, list none
