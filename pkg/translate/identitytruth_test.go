@@ -97,7 +97,7 @@ func TestPodIdentityWins(t *testing.T) {
 	// the annotation's role is still the one a Secrets Store CSI mount without usePodIdentity ran as, aws/secrets-store-csi-driver-provider-aws@4.0.0 server/server.go:167-176 and 252-280
 	// what reads the annotation itself ran as its role, a Secrets Store CSI mount without usePodIdentity and an External Secrets jwt store
 	// aws/secrets-store-csi-driver-provider-aws@4.0.0 server/server.go:167-176 and 252-280, external-secrets/external-secrets@v3.0.0 providers/v1/aws/auth/auth.go:56 and 292
-	for _, w := range []string{"containers run as the association's role", "ran as arn:aws:iam::111122223333:role/web-irsa", "without usePodIdentity", "External Secrets AWS store with jwt auth", "identity-store/shop/web"} {
+	for _, w := range []string{"containers run as the association's role", "ran as arn:aws:iam::111122223333:role/web-irsa", "without usePodIdentity", "External Secrets store or generator naming this ServiceAccount", "identity-store/shop/web"} {
 		if !strings.Contains(d.What, w) {
 			t.Errorf("web lacks %q: %s", w, d.What)
 		}
@@ -383,7 +383,10 @@ func TestPodIdentityJWTClusterStore(t *testing.T) {
 		t.Errorf("no user: %s", d.What)
 	}
 	es := "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: db, namespace: billing}\nspec: {secretStoreRef: {name: shared, kind: ClusterSecretStore}}"
-	if d := ask("a user in another namespace", cluster, es); d != nil && !strings.Contains(d.What, "ExternalSecret billing/db") {
+	if d := ask("a user in another namespace", cluster, es); d != nil && strings.Contains(d.What, "ExternalSecret billing/db") {
+		t.Errorf("a user of another namespace's ServiceAccount told: %s", d.What)
+	}
+	if d := ask("a user in its namespace", cluster, strings.Replace(es, "billing", "shop", 1)); d != nil && !strings.Contains(d.What, "ExternalSecret shop/db") {
 		t.Errorf("users not told: %s", d.What)
 	}
 	// a ClusterExternalSecret selecting by kubernetes.io/metadata.name, which the export's Namespaces lose, and a PushSecret, still ask
@@ -412,6 +415,25 @@ func TestPodIdentityJWTClusterStore(t *testing.T) {
 	}
 	cg := "apiVersion: generators.external-secrets.io/v1alpha1\nkind: ClusterGenerator\nmetadata: {name: sts}\nspec: {kind: STSSessionToken, generator: {stsSessionTokenSpec: {region: us-east-1, auth: {jwt: {serviceAccountRef: {name: web}}}}}}"
 	ask("a ClusterGenerator", cg)
+	// a generator's users are its generatorRefs, and a store's never lend to a generator of the same name
+	gen := "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: token, namespace: shop}\nspec: {dataFrom: [{sourceRef: {generatorRef: {apiVersion: generators.external-secrets.io/v1alpha1, kind: ClusterGenerator, name: sts}}}]}"
+	if d := ask("a ClusterGenerator's user", cg, gen); d != nil && !strings.Contains(d.What, "ExternalSecret shop/token") {
+		t.Errorf("generatorRef user not told: %s", d.What)
+	}
+	same := strings.Replace(cg, "name: sts}", "name: shared}", 1)
+	if d := ask("a store user and a same-named generator", same, strings.Replace(es, "billing", "shop", 1)); d != nil && strings.Contains(d.What, "ExternalSecret shop/db") {
+		t.Errorf("a store's user lent to a generator: %s", d.What)
+	}
+	// any External Secrets provider or generator naming the ServiceAccount asks, those that read its eks.amazonaws.com/role-arn and any shape SetDrift doesn't know
+	for name, obj := range map[string]string{
+		"a Vault iam SecretStore":    "apiVersion: external-secrets.io/v1\nkind: SecretStore\nmetadata: {name: vault, namespace: shop}\nspec: {provider: {vault: {server: 'https://vault.acme.example', auth: {iam: {jwt: {serviceAccountRef: {name: web}}}}}}}",
+		"a VaultDynamicSecret":       "apiVersion: generators.external-secrets.io/v1alpha1\nkind: VaultDynamicSecret\nmetadata: {name: db, namespace: shop}\nspec: {path: aws/creds/shop, provider: {server: 'https://vault.acme.example', auth: {iam: {jwt: {serviceAccountRef: {name: web}}}}}}",
+		"a ClusterGenerator vault":   "apiVersion: generators.external-secrets.io/v1alpha1\nkind: ClusterGenerator\nmetadata: {name: vault}\nspec: {kind: VaultDynamicSecret, generator: {vaultDynamicSecretSpec: {path: aws/creds/shop, provider: {auth: {iam: {jwt: {serviceAccountRef: {name: web}}}}}}}}",
+		"an Akeyless store":          "apiVersion: external-secrets.io/v1\nkind: SecretStore\nmetadata: {name: akeyless, namespace: shop}\nspec: {provider: {akeyless: {akeylessGWApiURL: 'https://api.akeyless.io', authSecretRef: {serviceAccountRef: {name: web}}}}}",
+		"an unknown future provider": "apiVersion: external-secrets.io/v2\nkind: SecretStore\nmetadata: {name: future, namespace: shop}\nspec: {provider: {acmecloud: {auth: {federated: [{workload: {serviceAccountRef: {name: web}}}]}}}}",
+	} {
+		ask(name, obj)
+	}
 }
 
 // check that a store whose secret-store decision is equivalent, so it moves to the target's secret manager, asks nothing about its jwt ServiceAccount's role
@@ -431,6 +453,12 @@ func TestPodIdentityJWTStoreMoves(t *testing.T) {
 	r = translateObjs(t, platform.EKS, platform.AKS, []Decision{*d}, src, objs...)
 	if d := decisionFor(r, "identity-store/shop/web"); d != nil {
 		t.Errorf("asked for a store that moves: %+v", d)
+	}
+	// a generator of the same name never reads the store's decision, so it still asks
+	ecr := "apiVersion: generators.external-secrets.io/v1alpha1\nkind: ECRAuthorizationToken\nmetadata: {name: orders, namespace: shop}\nspec: {region: us-east-1, auth: {jwt: {serviceAccountRef: {name: web}}}}"
+	r = translateObjs(t, platform.EKS, platform.AKS, []Decision{*d}, src, append(slices.Clone(objs), ecr)...)
+	if d := decisionFor(r, "identity-store/shop/web"); d == nil || !strings.Contains(d.What, "ECRAuthorizationToken shop/orders") || strings.Contains(d.What, "SecretStore shop/orders") {
+		t.Errorf("a same-named generator: %+v", d)
 	}
 	// the store changed since, so its decision is asked again and so is the role
 	changed := strings.Replace(store, "us-east-1", "us-west-2", 1)
