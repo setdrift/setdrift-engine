@@ -216,7 +216,7 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 		if errors.As(err, &read) {
 			return in.spend(tokenHash, "its answer couldn't be read: "+err.Error())
 		}
-		return in.spend(tokenHash, "its answer is not the enrollment JSON")
+		return in.spend(tokenHash, "its answer is not the enrollment JSON, something other than ingest may be answering, check --ingest-url")
 	}
 	if err != nil {
 		return fmt.Errorf("enrollment: %w", err)

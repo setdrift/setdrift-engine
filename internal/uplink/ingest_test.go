@@ -277,7 +277,7 @@ func TestReportedNotJSON(t *testing.T) {
 		if got := in.Reported(context.Background()); len(got) != 1 {
 			t.Errorf("%s: the last list wasn't kept: %v", tc.name, got)
 		}
-		if strings.Contains(log.String(), "acme-token") || strings.Contains(log.String(), "123456") {
+		if quotesBody(errors.New(log.String())) {
 			t.Errorf("%s: the log quotes the body: %s", tc.name, log.String())
 		}
 		if !strings.Contains(log.String(), "check --ingest-url") {
