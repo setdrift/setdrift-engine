@@ -50,7 +50,7 @@ func (d *restoreData) volumes(p *playbook, out *outDir) (bool, error) {
 	p.printf("\n")
 
 	// invoking writeVolumes to write restore/volumes/ and sort the volumes by what they need, its defined below
-	ebs, local, wrote, err := writeVolumes(out, vols)
+	ebs, local, wrote, err := writeVolumes(out, vols, d.volumeAttributes)
 	if err != nil {
 		return false, err
 	}
@@ -92,7 +92,7 @@ func (d *restoreData) volumes(p *playbook, out *outDir) (bool, error) {
 
 // writeVolumes writes restore/volumes/, a volume and its claim for each volume another cluster can reach
 // it gives back the EBS volumes, the claims whose data stays on a node, and how many it wrote
-func writeVolumes(out *outDir, vols []*snapshotv1alpha1.Volume) (ebs []*snapshotv1alpha1.Volume, local []string, wrote int, err error) {
+func writeVolumes(out *outDir, vols []*snapshotv1alpha1.Volume, attrs func(*snapshotv1alpha1.Volume) map[string]string) (ebs []*snapshotv1alpha1.Volume, local []string, wrote int, err error) {
 	// going through the volumes, local collects the claims whose volume isnt a csi volume (hostPath, local), so its data stays on a node
 	for _, v := range vols {
 		// checking if its not a csi volume, if so theres no file to write for it
@@ -104,7 +104,7 @@ func writeVolumes(out *outDir, vols []*snapshotv1alpha1.Volume) (ebs []*snapshot
 			continue
 		}
 		// invoking restoreVolume for the volume and claim yaml, its defined below
-		pv, err := restoreVolume(v)
+		pv, err := restoreVolume(v, attrs(v))
 		if err != nil {
 			return nil, nil, 0, err
 		}
@@ -513,8 +513,18 @@ func accessModes(v *snapshotv1alpha1.Volume) []string {
 	return v.AccessModes
 }
 
-// restoreVolume gives back the yaml for a PersistentVolume for v, bound in advance to its claim, and the claim itself
-func restoreVolume(v *snapshotv1alpha1.Volume) ([]byte, error) {
+// volumeAttributes gives back the volumeAttributes a restored volume needs for its driver to mount it as the source did, nil for none
+// an Azure Files share of a class naming protocol nfs needs protocol: nfs, the node plugin reads it from the volume's context alone and mounts SMB without it,
+// kubernetes-sigs/azurefile-csi-driver@v1.35.11 pkg/azurefile/nodeserver.go:373-378, 492-494 and 528-530, and pkg/azurefile/azurefile.go:917 and 964-973, where an NFS share needs no account key
+func (d *restoreData) volumeAttributes(v *snapshotv1alpha1.Volume) map[string]string {
+	if v.Driver == "file.csi.azure.com" && strings.EqualFold(d.classParam(v, "protocol"), "nfs") {
+		return map[string]string{"protocol": "nfs"}
+	}
+	return nil
+}
+
+// restoreVolume gives back the yaml for a PersistentVolume for v, with the volumeAttributes attrs, bound in advance to its claim, and the claim itself
+func restoreVolume(v *snapshotv1alpha1.Volume, attrs map[string]string) ([]byte, error) {
 	driver := v.Driver
 	// checking if its the old in-tree EBS driver, if so the csi driver takes its place
 	if driver == "kubernetes.io/aws-ebs" {
@@ -524,6 +534,10 @@ func restoreVolume(v *snapshotv1alpha1.Volume) ([]byte, error) {
 	// checking if the volume recorded a filesystem type, if so the new one keeps it
 	if v.FsType != "" {
 		csi["fsType"] = v.FsType
+	}
+	// checking if the driver needs attributes to mount it as the source did, like an NFS share's protocol
+	if len(attrs) > 0 {
+		csi["volumeAttributes"] = attrs
 	}
 	// the volume keeps its data when released (Retain) and is reserved for its claim through claimRef
 	spec := map[string]any{

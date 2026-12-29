@@ -62,10 +62,55 @@ func TestNonZonalPremiumSSD(t *testing.T) {
 			t.Errorf("%s: leave-out kept the class %+v", class, p)
 		}
 	}
-	// gp3 at its baseline loses nothing, so there's nothing to ask
-	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: ebs.csi.aws.com\nparameters: {type: gp3, iops: \"3000\"}")}
-	if r, _ := Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{}); decisionOf(r, "storage-floor/fast") != nil {
-		t.Errorf("baseline gp3 asked: %+v", r.Decisions)
+}
+
+// check that gp3 at its 3,000 IOPS baseline, written as Premium SSD without zones, is compared at its claims' sizes with Premium SSD's per-size performance:
+// a 100 GiB claim gets 500 IOPS, below the source, and asks, a 1 TiB claim gets 5,000 and 200 MB/s and doesn't, and a class with no claim of a known size asks
+// https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssds read 2026-12-29
+func TestPremiumSSDBySize(t *testing.T) {
+	class := u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: ebs.csi.aws.com\nparameters: {type: gp3}")
+	claim := func(size string) *unstructured.Unstructured {
+		return u(t, "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\nspec: {storageClassName: fast, accessModes: [ReadWriteOnce], resources: {requests: {storage: "+size+"}}}")
+	}
+	sts := u(t, `
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db, namespace: shop}
+spec:
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec: {containers: [{name: db, image: acme/db}]}
+  volumeClaimTemplates:
+  - metadata: {name: data}
+    spec: {storageClassName: fast, accessModes: [ReadWriteOnce], resources: {requests: {storage: 100Gi}}}`)
+	for _, c := range []struct {
+		name string
+		objs []*unstructured.Unstructured
+		ask  string
+	}{
+		{"100Gi claim", []*unstructured.Unstructured{class, claim("100Gi")}, "at 100 GiB 500 IOPS and 100 MB/s where the source gives 3000 IOPS"},
+		{"StatefulSet template", []*unstructured.Unstructured{class, sts}, "500 IOPS"},
+		{"1Ti claim", []*unstructured.Unstructured{class, claim("1Ti")}, ""},
+		{"no claims", []*unstructured.Unstructured{class}, "no claim of the class asks for a size"},
+	} {
+		r, err := Translate(c.objs, platform.EKS, platform.AKS, load(t), nil, Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := decisionOf(r, "storage-floor/fast")
+		switch {
+		case c.ask == "" && d != nil:
+			t.Errorf("%s: asked %+v", c.name, d)
+		case c.ask != "" && (d == nil || d.Default != "" || !strings.Contains(d.What, c.ask)):
+			t.Errorf("%s: decision %+v", c.name, d)
+		}
+		// source-floor refuses the same
+		if c.ask != "" {
+			if r, _ := Translate(c.objs, platform.EKS, platform.AKS, load(t), nil, Source{Mode: ModeSourceFloor}); decisionOf(r, "storage-floor/fast") == nil {
+				t.Errorf("%s: source-floor didn't ask", c.name)
+			}
+		}
 	}
 }
 

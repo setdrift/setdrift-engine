@@ -49,6 +49,8 @@ markers:
     - azurekv
   secretProviderClassProviders:
     - azure
+  # the External Secrets generator that reads Azure, with ACRAuth, external-secrets/external-secrets@v3.0.0 apis/generators/v1alpha1/types_acr.go:30 and 59-70
+  secretGenerators: [ACRAccessToken]
   apiGroupSuffixes:
     - karpenter.sh
     - karpenter.azure.com
@@ -280,6 +282,26 @@ translate:
         classes: [azure-alb-external, azure-alb-internal]
         internalClasses: [azure-alb-internal]
         externalClasses: [azure-alb-external]
+  # Premium SSD (v1) gives by its size, the smallest size holding the claim, its base provisioned IOPS and MB/s, without bursting or performance plus
+  # https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssds read 2026-12-29
+  storageBySize:
+    Premium_LRS:
+      throughputDecimal: true
+      sizes:
+        - {upToGi: 4, iops: 120, throughput: 25}
+        - {upToGi: 8, iops: 120, throughput: 25}
+        - {upToGi: 16, iops: 120, throughput: 25}
+        - {upToGi: 32, iops: 120, throughput: 25}
+        - {upToGi: 64, iops: 240, throughput: 50}
+        - {upToGi: 128, iops: 500, throughput: 100}
+        - {upToGi: 256, iops: 1100, throughput: 125}
+        - {upToGi: 512, iops: 2300, throughput: 150}
+        - {upToGi: 1024, iops: 5000, throughput: 200}
+        - {upToGi: 2048, iops: 7500, throughput: 250}
+        - {upToGi: 4096, iops: 7500, throughput: 250}
+        - {upToGi: 8192, iops: 16000, throughput: 500}
+        - {upToGi: 16384, iops: 18000, throughput: 750}
+        - {upToGi: 32767, iops: 20000, throughput: 900}
   snapshotDriver: disk.csi.azure.com
   # the Pod label Azure CNI reads to put default-deny ingress and egress ACLs on a Windows Pod's NIC, with no NetworkPolicy object, read with strconv.ParseBool
   # only CNS's SwiftV2 middleware reads it, attached only on nodes labeled for SwiftV2, and only its Windows build applies it, so Linux Pods stay open

@@ -421,7 +421,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, nonZonal: nonZonal}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), claimGi: claimGiOf(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, nonZonal: nonZonal}
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
 	t.jwtStores, t.storeUsers = jwtStoresOf(objs), storeUsersOf(objs)
@@ -622,6 +622,26 @@ func claimSizes(objs []*unstructured.Unstructured) map[string]int {
 	return out
 }
 
+// claimGiOf takes the objects and gives back the sizes, in GiB rounded up, the claims of each StorageClass ask for, by class name, each once and sorted
+// the claims are the PersistentVolumeClaims and the claim templates claimsOf reads, a StatefulSet's among them
+func claimGiOf(objs []*unstructured.Unstructured) map[string][]int {
+	out := map[string][]int{}
+	for _, c := range claimsOf(objs) {
+		cls, _ := c.spec["storageClassName"].(string)
+		size, _, _ := unstructured.NestedString(c.spec, "resources", "requests", "storage")
+		q, err := resource.ParseQuantity(size)
+		if cls == "" || err != nil {
+			continue
+		}
+		gi := int((q.Value() + (1 << 30) - 1) >> 30)
+		if !slices.Contains(out[cls], gi) {
+			out[cls] = append(out[cls], gi)
+			slices.Sort(out[cls])
+		}
+	}
+	return out
+}
+
 // patchKey orders patches by kind, namespace and name
 func patchKey(p Patch) string { return p.Kind + "/" + p.Namespace + "/" + p.Name }
 
@@ -641,6 +661,8 @@ type translator struct {
 	storeUsers map[string][]storeUser
 	// claimMin is the smallest size, in GiB rounded up, a claim of each StorageClass asks for, by class name
 	claimMin map[string]int
+	// claimGi are the sizes, in GiB rounded up, the claims of each StorageClass ask for, by class name, sorted, claimGiOf gives them
+	claimGi map[string][]int
 	// profile is the target profile, nil when there's none
 	profile *targetprofile.Profile
 	// comps are what the translation knows of the source's components, for a Service a class mutator's webhook may change
@@ -1126,13 +1148,6 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	// checking if the tier's own class attaches only to VMs in a zone and the profile names none, if so the class any VM takes is written, withZones in variant.go chose it
 	if zonal, ok := t.nonZonal[tt.Tier]; ok {
 		why = append(why, fmt.Sprintf("it's %s, not %s: %s attaches only to VMs in a zone in most regions, and the target profile names no zones. Name the target's zones in target.zones to write %s, with the IOPS and throughput it can set", tt.Class.Parameters[tt.Parameter], zonal, zonal, zonal))
-		// invoking nonZonalFloor for the choice the source's IOPS or throughput the class that attaches to any VM can't set needs, its defined below
-		// source-floor asked already, storageFloor found no tier holding them, a tier written for any VM taking none
-		if t.mode == ModeMatch {
-			if why, stop = t.nonZonalFloor(p, ref, c, src, tt, why, iops, thr, zonal); stop {
-				return
-			}
-		}
 	}
 	// invoking perGiB for the choice a class setting its IOPS by claim size needs, its defined below
 	if why, stop = t.perGiB(p, ref, c, src, tt, params, why, perGi); stop {
@@ -1149,6 +1164,12 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	// invoking unreadPerf to say the performance settings that aren't numbers, and carry to set the IOPS and throughput on the target's class, or say why they couldn't, theyre defined below
 	t.unreadPerf(ref, src, tt, params)
 	why = append(why, t.carry(ref, src, tt, params, newParams, iops, thr)...)
+	// invoking sizeFloor for the choice a class that gives less than the source at its claims' sizes needs, like gp3's 3,000 IOPS on a small Premium SSD, its defined below
+	if t.mode != ModeTargetDefaults {
+		if why, stop = t.sizeFloor(p, ref, c, src, tt, params, newParams, why); stop {
+			return
+		}
+	}
 	// invoking hostCache and zoneSetting to say what the source's node cache and zone settings come to on the target, theyre defined below
 	why = append(why, t.hostCache(ref, src, params)...)
 	if !zoned {
@@ -1298,10 +1319,54 @@ func (t *translator) storageFloor(p *Patch, ref string, c map[string]any, src, t
 	return tt, why, false
 }
 
-// nonZonalFloor takes a class written as its tier's class for any VM, since the profile names no zones, and asks when the source sets IOPS or throughput above its own baseline, which that class can't set, its performance being its size's
-// it's the below-source decision source-floor asks, with no default: below-source writes the class for any VM and leaves the rest to set by hand, leave-out takes the class out, stop is true when it's left out
-func (t *translator) nonZonalFloor(p *Patch, ref string, c map[string]any, src, tt *capability.StorageTier, why []string, iops, thr int, zonal string) ([]string, bool) {
-	if src == nil || src.Performance == nil || iops <= src.Performance.BaseIOPS && thr <= src.Performance.BaseThroughput {
+// gives is what a class gives a disk of gi GiB, its IOPS and throughput in bytes a second, from the platform's size table for its type when its performance is its size's,
+// else what it sets, else its tier's baseline, sized is true when it went by the size, and ok false when the map doesn't say
+func gives(tr *capability.Translate, tier *capability.StorageTier, params map[string]string, gi int) (iops int, thr int64, sized, ok bool) {
+	if tier == nil {
+		return 0, 0, false, false
+	}
+	if v, set := param(params, tier.Parameter); set {
+		if bs, found := tr.BySize(v); found {
+			if gi <= 0 {
+				return 0, 0, true, false
+			}
+			d, in := bs.At(gi)
+			return d.IOPS, throughputBytes(d.Throughput, bs.ThroughputDecimal), true, in
+		}
+	}
+	pf := tier.Performance
+	if pf == nil {
+		return 0, 0, false, false
+	}
+	iops, thrN := pf.BaseIOPS, pf.BaseThroughput
+	if n, _ := perfNum(params, pf.IOPS, ""); n > 0 {
+		iops = n
+	}
+	if n, _ := perfNum(params, pf.Throughput, pf.ThroughputUnit); n > 0 {
+		thrN = n
+	}
+	if iops == 0 && thrN == 0 {
+		return 0, 0, false, false
+	}
+	return iops, throughputBytes(thrN, pf.ThroughputDecimal), false, true
+}
+
+// throughputBytes takes a throughput in MB/s, or MiB/s when not decimal, and gives it in bytes a second
+func throughputBytes(v int, decimal bool) int64 {
+	if decimal {
+		return int64(v) * 1_000_000
+	}
+	return int64(v) << 20
+}
+
+// sizeFloor takes a class's target tier and the parameters written for it, and asks when, at the size of a claim of the class, it gives less IOPS or throughput than the source's class gives at that size,
+// like gp3's 3,000 IOPS becoming a 100 GiB Premium SSD's 500, the sizes from the claims and StatefulSet claim templates naming the class, and the per-size performance from the platforms' storageBySize
+// a class whose performance goes by size, on either side, with no claim of a known size asks as well, there's no size to say it holds at
+// it's the below-source decision source-floor asks, with no default: below-source writes the class as it is and leaves the rest to set by hand, leave-out takes the class out, stop is true when it's left out
+func (t *translator) sizeFloor(p *Patch, ref string, c map[string]any, src, tt *capability.StorageTier, params map[string]string, newParams map[string]any, why []string) ([]string, bool) {
+	feature := "storage-floor/" + qualifiedName(p)
+	// checking if source-floor asked it already, storageFloor found no tier holding them
+	if slices.ContainsFunc(t.r.Decisions, func(d Decision) bool { return d.Feature == feature }) {
 		return why, false
 	}
 	// checking if the target profile writes the class itself, in its objects, if so what it sets is what the target gets
@@ -1310,15 +1375,61 @@ func (t *translator) nonZonalFloor(p *Patch, ref string, c map[string]any, src, 
 			return why, false
 		}
 	}
-	what := fmt.Sprintf("%s sets %s. With no zones in the target profile it's written as %s, which attaches to any VM but takes no IOPS or throughput from a StorageClass, its performance being its size's, where %s takes them but attaches only to VMs in a zone in most regions. Name the target's zones in target.zones to write %s with them; below-source writes %s and leaves the rest to set by hand, leave-out takes the class out",
-		ref, perfText(src, iops, thr), tt.Class.Parameters[tt.Parameter], zonal, zonal, tt.Class.Parameters[tt.Parameter])
-	switch t.decide(Decision{Feature: "storage-floor/" + qualifiedName(p), What: what, Options: []string{BelowSource, LeaveOut}, Basis: Fingerprint([]any{c, zonal})}) {
+	srcTr := &t.tgt.Translate
+	if sp := t.m.For(t.from); sp != nil {
+		srcTr = &sp.Translate
+	}
+	written := map[string]string{}
+	for k, v := range newParams {
+		written[k] = fmt.Sprint(v)
+	}
+	written[tt.Parameter] = fmt.Sprint(tt.Class.Parameters[tt.Parameter])
+	sizes := t.claimGi[qualifiedName(p)]
+	var less []string
+	check := func(gi int) bool {
+		si, st, ssized, sok := gives(srcTr, src, params, gi)
+		ti, tth, tsized, tok := gives(&t.tgt.Translate, tt, written, gi)
+		if (ssized || tsized) && gi <= 0 {
+			return false
+		}
+		// a class whose performance doesn't go by size on either side is carried, capped at the target's limits with a note, as before, source-floor raising it
+		if !ssized && !tsized || !sok || !tok {
+			return true
+		}
+		if ti < si || tth < st {
+			less = append(less, fmt.Sprintf("at %d GiB %d IOPS and %d MB/s where the source gives %d IOPS and %d MB/s", gi, ti, tth/1_000_000, si, st/1_000_000))
+		}
+		return true
+	}
+	if len(sizes) == 0 {
+		sizes = []int{0}
+	}
+	known := true
+	for _, gi := range sizes {
+		known = check(gi) && known
+	}
+	if known && len(less) == 0 {
+		return why, false
+	}
+	class := fmt.Sprint(tt.Class.Parameters[tt.Parameter])
+	what := fmt.Sprintf("%s is written as %s on %s, which gives less than the source's class", ref, class, t.tgt.Name)
+	if len(less) > 0 {
+		what += ", " + strings.Join(less, "; ")
+	}
+	if !known {
+		what += ". Its performance goes by the disk's size, and no claim of the class asks for a size SetDrift can read, so it can't say the class holds the source's"
+	}
+	what += fmt.Sprintf(". below-source writes %s and leaves the rest to set by hand, or a larger claim; leave-out takes the class out", class)
+	if zonal, ok := t.nonZonal[tt.Tier]; ok {
+		what += fmt.Sprintf(". Name the target's zones in target.zones to write %s, which sets them", zonal)
+	}
+	switch t.decide(Decision{Feature: feature, What: what, Options: []string{BelowSource, LeaveOut}, Basis: Fingerprint([]any{c, class, sizes})}) {
 	case LeaveOut:
 		p.Delete = true
 		p.Why = append(p.Why, "left out, as decided: "+what)
 		return why, true
 	case BelowSource:
-		why = append(why, fmt.Sprintf("written below the source's %s, as decided", perfText(src, iops, thr)))
+		why = append(why, "written below the source's performance, as decided")
 	}
 	return why, false
 }

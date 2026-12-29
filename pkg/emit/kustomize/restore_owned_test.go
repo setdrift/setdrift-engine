@@ -100,5 +100,27 @@ func TestNodeResourceGroupChecked(t *testing.T) {
 	}
 }
 
+// check that an NFS share's restored volume asks for protocol nfs, which the Azure Files driver reads from the volume alone, mounting SMB without it, and an SMB share's asks for nothing
+// kubernetes-sigs/azurefile-csi-driver@v1.35.11 pkg/azurefile/nodeserver.go:373-378 and 492-494
+func TestNFSVolumeProtocol(t *testing.T) {
+	s := aksSnapshot(&snapshotv1alpha1.AzureInventory{ClusterName: "prod", ResourceGroup: "acme-prod", NodeResourceGroup: "MC_acme_prod_eastus2"})
+	s = withVolume(s, "azurefile-nfs", "file.csi.azure.com", `{"protocol":"nfs"}`, "file.csi.azure.com", "MC_acme_prod_eastus2#f1234abcd#pvc-3###shop", "")
+	d := &restoreData{s: s}
+	if got := d.volumeAttributes(s.Inventory.Volumes[0]); got["protocol"] != "nfs" {
+		t.Fatalf("attributes %v", got)
+	}
+	b, err := restoreVolume(s.Inventory.Volumes[0], d.volumeAttributes(s.Inventory.Volumes[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "volumeAttributes:\n      protocol: nfs") {
+		t.Errorf("volume file:\n%s", b)
+	}
+	smb := withVolume(aksSnapshot(&snapshotv1alpha1.AzureInventory{}), "azurefile-csi", "file.csi.azure.com", `{"skuName":"Premium_LRS"}`, "file.csi.azure.com", "MC_acme_prod_eastus2#f1234abcd#pvc-4", "")
+	if got := (&restoreData{s: smb}).volumeAttributes(smb.Inventory.Volumes[0]); got != nil {
+		t.Errorf("SMB attributes %v", got)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

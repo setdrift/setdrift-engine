@@ -62,6 +62,8 @@ markers:
     - aws
   secretProviderClassProviders:
     - aws
+  # the External Secrets generators that read AWS, both with AWSAuth, external-secrets/external-secrets@v3.0.0 apis/generators/v1alpha1/types_ecr.go:32 and types_sts.go:52
+  secretGenerators: [ECRAuthorizationToken, STSSessionToken]
   apiGroupSuffixes:
     - karpenter.sh
     - karpenter.k8s.aws

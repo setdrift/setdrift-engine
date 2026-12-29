@@ -292,5 +292,45 @@ spec:
 	}
 }
 
+// check that a cloud generator naming no ServiceAccount, which runs as the External Secrets controller's identity, is asked, alone or in a ClusterGenerator, and a Password generator isn't
+func TestAmbientGeneratorAsked(t *testing.T) {
+	objs := []*unstructured.Unstructured{u(t, `
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: ECRAuthorizationToken
+metadata: {name: ecr, namespace: shop}
+spec: {region: us-east-1}`), u(t, `
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: ClusterGenerator
+metadata: {name: sts}
+spec:
+  kind: STSSessionToken
+  generator:
+    stsSessionTokenSpec: {region: us-east-1}`), u(t, `
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: Password
+metadata: {name: pw, namespace: shop}
+spec: {length: 32}`), u(t, `
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: ECRAuthorizationToken
+metadata: {name: keys, namespace: shop}
+spec:
+  region: us-east-1
+  auth: {secretRef: {accessKeyIDSecretRef: {name: aws, key: id}, secretAccessKeySecretRef: {name: aws, key: secret}}}`)}
+	r, err := Translate(objs, platform.EKS, platform.GKE, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"secret-identity/ECRAuthorizationToken/shop/ecr", "secret-identity/ClusterGenerator/sts"} {
+		if d := decisionOf(r, f); d == nil || d.Default != "" || !strings.Contains(d.What, "controller") {
+			t.Errorf("%s: decision %+v", f, d)
+		}
+	}
+	for _, f := range []string{"secret-identity/Password/shop/pw", "secret-identity/ECRAuthorizationToken/shop/keys"} {
+		if d := decisionOf(r, f); d != nil {
+			t.Errorf("%s: decision %+v, want none", f, d)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

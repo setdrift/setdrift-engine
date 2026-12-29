@@ -181,6 +181,8 @@ type Translate struct {
 	BuiltinClasses []BuiltinClass `json:"builtinClasses,omitempty"`
 	LoadBalancer   LoadBalancer   `json:"loadBalancer"`
 	Ingress        Ingress        `json:"ingress"`
+	// StorageBySize is what a disk type whose performance is its size's gives at each size, by the tier parameter's value, like Premium_LRS, so a class moved to or from one is compared at its claims' sizes
+	StorageBySize map[string]SizePerformance `json:"storageBySize,omitempty"`
 	// SnapshotDriver is the VolumeSnapshotClass driver of the platform's block storage
 	SnapshotDriver string          `json:"snapshotDriver,omitempty"`
 	Nodes          NodeTranslation `json:"nodes"`
@@ -308,6 +310,41 @@ type Performance struct {
 	BaseThroughput int `json:"baseThroughput,omitempty"`
 	// Attributes are the names a VolumeAttributesClass gives the IOPS and throughput, as bare numbers, when the driver's differ from its StorageClass's, empty when theyre the same
 	Attributes *Attributes `json:"attributes,omitempty"`
+}
+
+// SizePerformance is what a disk type gives by its size, each size the smallest disk Azure, or another cloud, provisions for a claim up to it
+type SizePerformance struct {
+	// ThroughputDecimal means the throughput is in MB/s of 10^6 bytes, like Azure's disks, otherwise its in MiB/s
+	ThroughputDecimal bool `json:"throughputDecimal,omitempty"`
+	// Sizes are in order of size
+	Sizes []DiskSize `json:"sizes"`
+}
+
+// DiskSize is one size of a disk type, what a disk up to UpToGi gives
+type DiskSize struct {
+	UpToGi     int `json:"upToGi"`
+	IOPS       int `json:"iops"`
+	Throughput int `json:"throughput"`
+}
+
+// At gives back what a disk of gi GiB gives, the first size holding it, ok false when it's above the largest
+func (s SizePerformance) At(gi int) (DiskSize, bool) {
+	for _, d := range s.Sizes {
+		if gi <= d.UpToGi {
+			return d, true
+		}
+	}
+	return DiskSize{}, false
+}
+
+// BySize gives back the size table of a tier parameter's value, matched without regard to case, ok false when its performance isn't its size's
+func (t *Translate) BySize(value string) (SizePerformance, bool) {
+	for k, v := range t.StorageBySize {
+		if strings.EqualFold(k, value) {
+			return v, true
+		}
+	}
+	return SizePerformance{}, false
 }
 
 // Attributes are a driver's VolumeAttributesClass parameter names for IOPS and throughput
@@ -742,7 +779,9 @@ type Markers struct {
 	NodeLabelPrefixes            []string `json:"nodeLabelPrefixes,omitempty"`
 	SecretStoreProviders         []string `json:"secretStoreProviders,omitempty"`
 	SecretProviderClassProviders []string `json:"secretProviderClassProviders,omitempty"`
-	APIGroupSuffixes             []string `json:"apiGroupSuffixes,omitempty"`
+	// SecretGenerators are the External Secrets generator kinds that read the platform's cloud, like ECRAuthorizationToken, so one naming no ServiceAccount is known to run as the controller's identity there
+	SecretGenerators []string `json:"secretGenerators,omitempty"`
+	APIGroupSuffixes []string `json:"apiGroupSuffixes,omitempty"`
 }
 
 // Map is every platform's markers and every cloud's settings
@@ -1192,6 +1231,11 @@ func (m *Map) ServiceAccountAnnotationOwners(a string) []platform.Distribution {
 // SecretStoreProviderOwners gives back the platforms an External Secrets provider belongs to
 func (m *Map) SecretStoreProviderOwners(p string) []platform.Distribution {
 	return m.owners(p, func(k Markers) []string { return k.SecretStoreProviders }, false)
+}
+
+// SecretGeneratorOwners gives back the platforms an External Secrets generator kind reads the cloud of, none for one that isn't cloud-bound, like Password
+func (m *Map) SecretGeneratorOwners(kind string) []platform.Distribution {
+	return m.owners(kind, func(k Markers) []string { return k.SecretGenerators }, false)
 }
 
 // FinalizerOwners gives back the platforms a finalizer belongs to, by prefix

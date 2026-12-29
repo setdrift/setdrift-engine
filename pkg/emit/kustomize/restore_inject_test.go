@@ -155,7 +155,7 @@ func TestVolumeHeaderOneLine(t *testing.T) {
 		{Namespace: "shop" + doc, Claim: "data", VolumeHandle: "vol-1"},
 	} {
 		v.Driver, v.Capacity = "ebs.csi.aws.com", "1Gi"
-		b, err := restoreVolume(v)
+		b, err := restoreVolume(v, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -227,7 +227,7 @@ func TestSwapHandleFailsLoudly(t *testing.T) {
 		v := &snapshotv1alpha1.Volume{Namespace: "shop", Claim: "data", Driver: "ebs.csi.aws.com", VolumeHandle: tc.handle}
 		dir := t.TempDir()
 		// writing the volume's file as restoreVolume does, defined in restore_volumes.go
-		y, err := restoreVolume(v)
+		y, err := restoreVolume(v, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

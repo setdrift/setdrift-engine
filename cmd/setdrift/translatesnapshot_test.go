@@ -33,7 +33,7 @@ func TestFromSnapshotMatchesTranslate(t *testing.T) {
 		{"EKS for AKS, NetworkPolicies accepted", filepath.Join(roundtrip, "eks.yaml"), platform.AKS,
 			[]string{"--unmatched", "leave-out", "--accept-unenforced-network-policies"}, translate.Options{Unmatched: translate.LeaveOut, AcceptUnenforced: true}},
 		{"AKS for EKS", filepath.Join(roundtrip, "aks.yaml"), platform.EKS, []string{"--unmatched", "keep-source"}, translate.Options{Unmatched: translate.KeepSource}},
-		// export --from-dir reads no cloud, so GKE's HttpLoadBalancing add-on is unknown and the Ingress is internal by default, which AKS's public-only class can't serve, so it's left out
+		// leave-out, export --from-dir reads no cloud, so GKE's HttpLoadBalancing add-on is unknown and the internal Ingress, which AKS's public-only class can't serve, is left out, and the fixture's classes have no claims of a known size, so AKS's Premium SSD, written without zones, asks storage-floor
 		{"GKE for AKS", filepath.Join(roundtrip, "gke.yaml"), platform.AKS, []string{"--unmatched", "leave-out"}, translate.Options{Unmatched: translate.LeaveOut}},
 		{"the small shop on AWS for GKE", filepath.Join(corpusSets, "shop-aws-small", "manifests.yaml"), platform.GKE, []string{"--unmatched", "keep-source"}, translate.Options{Unmatched: translate.KeepSource}},
 		{"the small shop on Azure for EKS, target defaults", filepath.Join(corpusSets, "shop-azure-small", "manifests.yaml"), platform.EKS,

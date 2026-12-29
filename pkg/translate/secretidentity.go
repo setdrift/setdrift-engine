@@ -186,7 +186,7 @@ func credentialRef(v any) bool {
 // every object in External Secrets' API groups is read, and every serviceAccountRef in its spec, saRefs gives them, so a provider or generator SetDrift doesn't know is covered too
 // a namespaced object reads as the ServiceAccount in its own namespace, a ClusterSecretStore in the ref's namespace when it names one, and one wildcard tells reads in the namespace of whatever uses it,
 // which the export may not show, so it's always asked, external-secrets/external-secrets@v3.0.0 providers/v1/aws/auth/auth.go:278-281
-// a store of a known cloud that names no ServiceAccount and no credential Secret runs as the External Secrets controller's own identity, which changes with the cluster, so it's asked too
+// a store of a known cloud, or a generator the capability map names a cloud for, that names no ServiceAccount and no credential Secret runs as the External Secrets controller's own identity, which changes with the cluster, so it's asked too
 // for a store of a known cloud the ServiceAccount needs that cloud's identity, for any other one its identity must be the one it had on the source
 // as-is writes it as decided, for you to give the ServiceAccount the identity, leave-out takes it out, there's no default
 func (t *translator) storeIdentities(objs []*unstructured.Unstructured) {
@@ -201,6 +201,17 @@ func (t *translator) storeIdentities(objs []*unstructured.Unstructured) {
 			continue
 		}
 		cloud := t.storeCloud(o)
+		// checking if it's a generator of a cloud the map names, or a ClusterGenerator of one by its kind, if so it reads that cloud
+		gen := false
+		if cloud == "" && o.GroupVersionKind().Group == "generators.external-secrets.io" {
+			kind := o.GetKind()
+			// a ClusterGenerator names its generator's kind, external-secrets/external-secrets@v3.0.0 apis/generators/v1alpha1/types_cluster.go:26 and 38-66
+			if kind == "ClusterGenerator" {
+				kind, _, _ = unstructured.NestedString(o.Object, "spec", "kind")
+			}
+			cloud = t.cloudOf(t.m.SecretGeneratorOwners(kind))
+			gen = cloud != ""
+		}
 		// lacks tells if a ServiceAccount, on the target, hasn't the identity the object reads with
 		lacks := func(sa string) bool {
 			if cloud != "" {
@@ -212,9 +223,10 @@ func (t *translator) storeIdentities(objs []*unstructured.Unstructured) {
 		var off, wild []string
 		refs := saRefs(o.Object["spec"])
 		if len(refs) == 0 {
-			// checking if it's a store of a known cloud naming no credentials, if so it runs as the External Secrets controller's ServiceAccount
+			// checking if it's a store or generator of a known cloud naming no credentials, if so it runs as the External Secrets controller's ServiceAccount
+			// a generator the map doesn't name, like Password or UUID, isn't cloud-bound, and is passed over
 			spec, _ := o.Object["spec"].(map[string]any)
-			if _, ok := spec["provider"]; !ok || cloud == "" || credentialRef(spec) {
+			if _, store := spec["provider"]; !store && !gen || cloud == "" || credentialRef(spec) {
 				continue
 			}
 			wild = append(wild, "the External Secrets controller's own ServiceAccount, as it names none")
@@ -248,7 +260,10 @@ func (t *translator) storeIdentities(objs []*unstructured.Unstructured) {
 		off, wild = slices.Compact(slices.Sorted(slices.Values(off))), slices.Compact(slices.Sorted(slices.Values(wild)))
 		ref := o.GetKind() + " " + qualified(o)
 		reads := "reads its secrets"
-		if cloud != "" {
+		switch {
+		case gen:
+			reads = "calls " + cloudName(t, cloud)
+		case cloud != "":
 			reads = fmt.Sprintf("reads %s's secret manager", cloudName(t, cloud))
 		}
 		what := fmt.Sprintf("%s %s on %s", ref, reads, t.tgt.Name)
