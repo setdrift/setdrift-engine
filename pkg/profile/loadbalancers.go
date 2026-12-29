@@ -112,7 +112,7 @@ func loadBalancer(o *resource.Object, have platform.Distribution, lbc bool) *kno
 	case class != "":
 	// checking if the cluster is EKS, if so the AWS cloud provider serves it, unless the controller takes it by its annotation
 	case have == platform.EKS:
-		if lbc && slices.Contains(lbcTypes, o.GetAnnotations()["service.beta.kubernetes.io/aws-load-balancer-type"]) {
+		if lbc && slices.Contains(platform.LBCTypes, o.GetAnnotations()[platform.LBCTypeAnnotation]) {
 			return nil
 		}
 		return &eksCloudLB
@@ -130,10 +130,6 @@ func loadBalancer(o *resource.Object, have platform.Distribution, lbc bool) *kno
 func hasLBC(p *snapshotv1alpha1.Profile) bool {
 	return slices.ContainsFunc(p.GetComponents(), func(c *snapshotv1alpha1.ProfileComponent) bool { return c.GetName() == "aws-load-balancer-controller" })
 }
-
-// lbcTypes are the service.beta.kubernetes.io/aws-load-balancer-type values that hand a Service naming no class to the AWS Load Balancer Controller, nlb-ip from before 2.2
-// https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/
-var lbcTypes = []string{"external", "nlb-ip"}
 
 // LoadBalancerServices takes the objects as the redactor gave them and gives back a copy of the LoadBalancer Services, for AddLoadBalancers
 // theyre copied so the stages between profile.Build and AddLoadBalancers cant change or drop them

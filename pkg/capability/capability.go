@@ -384,6 +384,8 @@ type ExposureKey struct {
 	Annotation     string   `json:"annotation"`
 	InternalValues []string `json:"internalValues,omitempty"`
 	ExternalValues []string `json:"externalValues,omitempty"`
+	// Exact means the platform reads the values as written, so a value that matches one only without regard to case is a decision
+	Exact bool `json:"exact,omitempty"`
 }
 
 // Ingress says how an Ingress's controller and exposure read and are written on a platform

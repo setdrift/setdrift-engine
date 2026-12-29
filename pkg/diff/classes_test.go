@@ -254,7 +254,8 @@ func TestLoadBalancerClass(t *testing.T) {
 // check that each cloud's own load balancer annotations, unset on the other side, are set apart with their keys named, either way round
 func TestLoadBalancerSettings(t *testing.T) {
 	m := featureMap(t)
-	eks := identitySnap("eks-prod", "eks", service(`{"service.beta.kubernetes.io/aws-load-balancer-nlb-target-type":"ip","service.beta.kubernetes.io/aws-load-balancer-type":"external"}`, ""))
+	// the legacy cloud provider's nlb type, internet-facing like GKE's default, external would hand it to the Load Balancer Controller and read internal
+	eks := identitySnap("eks-prod", "eks", service(`{"service.beta.kubernetes.io/aws-load-balancer-nlb-target-type":"ip","service.beta.kubernetes.io/aws-load-balancer-type":"nlb"}`, ""))
 	gke := identitySnap("gke-prod", "gke", service(`{"cloud.google.com/l4-rbs":"enabled"}`, ""))
 	r := mustCompare(t, eks, gke, Options{Capability: m})
 	c := changeOf(t, r, "Service", "web")

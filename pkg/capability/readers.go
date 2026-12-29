@@ -57,10 +57,15 @@ func (m *Map) ServiceExposure(cls string, ann map[string]string, from platform.D
 				continue
 			}
 			by = append(by, k.Annotation+": "+v)
+			// a key the platform reads exactly matches its values as written, so False on the legacy AWS key is a decision, not external
+			same := func(x string) bool { return strings.EqualFold(x, v) }
+			if k.Exact {
+				same = func(x string) bool { return x == v }
+			}
 			switch {
-			case slices.ContainsFunc(k.InternalValues, func(x string) bool { return strings.EqualFold(x, v) }):
+			case slices.ContainsFunc(k.InternalValues, same):
 				found = append(found, "internal")
-			case slices.ContainsFunc(k.ExternalValues, func(x string) bool { return strings.EqualFold(x, v) }):
+			case slices.ContainsFunc(k.ExternalValues, same):
 				found = append(found, "external")
 			default:
 				found = append(found, "")
@@ -79,6 +84,10 @@ func (m *Map) ServiceExposure(cls string, ann map[string]string, from platform.D
 		if d, ok := pl.Translate.LoadBalancer.ClassDefaults[cls]; ok {
 			return d, "the default of " + pl.Name + "'s class " + cls
 		}
+	}
+	// checking if a Service naming no class hands itself to the AWS Load Balancer Controller by its type, if so its internal, the controller's default with no scheme
+	if t := ann[platform.LBCTypeAnnotation]; cls == "" && slices.Contains(platform.LBCTypes, t) {
+		return "internal", "the AWS Load Balancer Controller's default for " + platform.LBCTypeAnnotation + ": " + t
 	}
 	if src := m.For(from); src != nil && src.Translate.LoadBalancer.Default != "" {
 		return src.Translate.LoadBalancer.Default, src.Name + "'s default"

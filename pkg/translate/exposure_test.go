@@ -29,6 +29,10 @@ func TestOlderExposureKeys(t *testing.T) {
 		{"legacy GKE internal", `cloud.google.com/load-balancer-type: Internal`, "", platform.GKE, platform.EKS, "service.beta.kubernetes.io/aws-load-balancer-scheme", "internal", "cloud.google.com/load-balancer-type"},
 		{"legacy GKE internal class", ``, "networking.gke.io/l4-regional-internal-legacy", platform.GKE, platform.AKS, "service.beta.kubernetes.io/azure-load-balancer-internal", "true", ""},
 		{"legacy AWS value unknown", `service.beta.kubernetes.io/aws-load-balancer-internal: 10.0.0.0/8`, "", platform.EKS, platform.AKS, "", "", "service.beta.kubernetes.io/aws-load-balancer-internal"},
+		{"LBC type external", `service.beta.kubernetes.io/aws-load-balancer-type: external`, "", platform.EKS, platform.AKS, "service.beta.kubernetes.io/azure-load-balancer-internal", "true", ""},
+		{"LBC type nlb-ip", `service.beta.kubernetes.io/aws-load-balancer-type: nlb-ip`, "", platform.EKS, platform.GKE, "networking.gke.io/load-balancer-type", "Internal", ""},
+		{"legacy AWS False", `service.beta.kubernetes.io/aws-load-balancer-internal: "False"`, "", platform.EKS, platform.GKE, "", "", "service.beta.kubernetes.io/aws-load-balancer-internal"},
+		{"legacy AWS FALSE", `service.beta.kubernetes.io/aws-load-balancer-internal: "FALSE"`, "", platform.EKS, platform.AKS, "", "", "service.beta.kubernetes.io/aws-load-balancer-internal"},
 		{"two keys disagree", "service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing\n    service.beta.kubernetes.io/aws-load-balancer-internal: \"true\"", "", platform.EKS, platform.GKE, "", "", "service.beta.kubernetes.io/aws-load-balancer-scheme"},
 	}
 	// going through the cases

@@ -123,6 +123,14 @@ func (c *Classification) On(i Infrastructure) bool {
 	return c != nil && c.Infrastructure == i && (c.InfraConfidence == HighConfidence || c.InfraConfidence == MediumConfidence)
 }
 
+// LBCTypeAnnotation is the annotation whose LBCTypes values hand a Service naming no class to the AWS Load Balancer Controller, which provisions it internal unless its scheme says internet-facing
+// the legacy cloud provider leaves those Services to the controller, nlb-ip is from before 2.2
+// https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/
+const LBCTypeAnnotation = "service.beta.kubernetes.io/aws-load-balancer-type"
+
+// LBCTypes are the LBCTypeAnnotation values the AWS Load Balancer Controller takes a Service by
+var LBCTypes = []string{"external", "nlb-ip"}
+
 // the display names of the distributions and infrastructures, the unknown ones have none
 var (
 	distributionNames = map[Distribution]string{
