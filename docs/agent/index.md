@@ -231,7 +231,7 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | `gatekeeper.serviceAccountKeys` | none, required with `split` | The cluster's public ServiceAccount signing keys, the JSON `kubectl get --raw /openid/v1/jwks` prints. Pass them on every upgrade with `--set-file` |
 | `gatekeeper.acknowledge` | none | The ID of a lockdown you acknowledge, from the Warning event on the gatekeeper's pod. The gatekeeper forwards again and refuses that one snapshot for good |
 | `gatekeeper.image.repository` | `ghcr.io/setdrift/gatekeeper` | The image the gatekeeper runs, released apart from the agent |
-| `gatekeeper.image.tag` | the gatekeeper release the chart was tested with, like `v0.1.1` | The gatekeeper's image tag, for people. The digest is what runs |
+| `gatekeeper.image.tag` | the gatekeeper release the chart was tested with, like `v0.2.0` | The gatekeeper's image tag, for people. The digest is what runs |
 | `gatekeeper.image.digest` | that release's digest | The gatekeeper's image digest. Set, the pod runs it and the tag is ignored. The digest you pin is the contract the gatekeeper checks |
 | `gatekeeper.clusterIP` | none | A fixed address for the gatekeeper's Service, from the cluster's Service range, for clusters whose pods run without service links. The collector never uses DNS |
 | `gatekeeper.resources` | requests `20m` CPU and `64Mi`, limit `512Mi` | CPU and memory for the gatekeeper |
