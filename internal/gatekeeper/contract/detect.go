@@ -27,8 +27,8 @@ var formats = []format{
 	// so a placeholder after the BEGIN line, like the <private-key> in a CRD description's example layout, isn't one
 	{"private-key", regexp.MustCompile(`-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:\s|\\[nr])*(?:[A-Za-z-]{2,20}: [^\n\\]{1,200}(?:\s|\\[nr])+)*[A-Za-z0-9+/]{32}`)},
 	{"aws-key", regexp.MustCompile(`(^|[^A-Z0-9])(AKIA|ASIA)[A-Z2-7]{16}($|[^A-Z0-9])`)},
-	// a classic token cant hold an _ after its prefix, so an _ before it is a boundary, like prod_ then a token, a fine-grained one can, so an _ before it isnt
-	{"github-token", regexp.MustCompile(`(^|[^A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{36,}|(^|[^A-Za-z0-9_])github_pat_[A-Za-z0-9_]{60,}`)},
+	// each starts with a fixed prefix, so an _ before it is a boundary, like prod_ then a token, a fine-grained one can hold an _ after its prefix but none runs on before it
+	{"github-token", regexp.MustCompile(`(^|[^A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})`)},
 	{"slack-token", regexp.MustCompile(`(^|[^A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{20,}`)},
 	{"stripe-key", regexp.MustCompile(`(^|[^A-Za-z0-9])[sr]k_live_[A-Za-z0-9]{20,}`)},
 	{"google-key", regexp.MustCompile(`(^|[^A-Za-z0-9_-])AIza[A-Za-z0-9_-]{35}($|[^A-Za-z0-9_-])`)},

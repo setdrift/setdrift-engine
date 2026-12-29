@@ -17,6 +17,16 @@ var gluedTokens = []struct{ v, want string }{
 	{"ghp_" + strings.Repeat("A1b2C3", 6) + "_x", "a GitHub token"},
 	{"shop_" + "npm_" + strings.Repeat("a1B2c3", 6), "an npm token"},
 	{"shop_" + "LTAI" + strings.Repeat("a1B2", 5) + "_v2", "an Alibaba Cloud access key"},
+	{"prod_" + "github_pat_" + strings.Repeat("a1B2c3D4", 10), "a GitHub fine-grained token"},
+	{"prod_" + "eyJ" + strings.Repeat("hbGc", 4) + ".eyJ" + strings.Repeat("zdWI", 4) + "." + strings.Repeat("Sf1K", 4), "a JSON web token"},
+	{"prod_" + "glpat-" + strings.Repeat("a1B2c", 5), "a GitLab token"},
+	{"prod_" + "AIza" + strings.Repeat("Sy1B2", 7), "a Google API key"},
+	{"prod_" + "dckr_pat_" + strings.Repeat("a1B2c3", 5), "a Docker Hub token"},
+	{"prod_" + "sk-ant-" + "api03-" + strings.Repeat("a1B2", 9), "an Anthropic API key"},
+	{"prod_" + "sk-" + "proj-" + strings.Repeat("a1B2c", 9), "an OpenAI API key"},
+	{"prod_" + "sntr" + "y_" + strings.Repeat("a1B2c", 9), "a Sentry token"},
+	{"prod_" + "sq0" + "atp-" + strings.Repeat("a1B2c3", 5), "a Square token"},
+	{"prod_" + "glc_" + strings.Repeat("a1B2", 9), "a Grafana token"},
 }
 
 // check each value is found as its kind, kept out of an export and given as a hit by a scan
@@ -36,11 +46,25 @@ func TestGluedByUnderscore(t *testing.T) {
 	}
 }
 
-// check a run of letters and digits before or after the token still isnt a boundary, so an ID inside a longer word isnt one
+// check a letter or digit before or after the token still isnt a boundary, so an ID inside a longer word isnt one
+// an AWS access key is upper case and digits, so only those join it to a word, as the gatekeeper has it
 func TestUnderscoreNotLetters(t *testing.T) {
-	for _, v := range []string{"prod" + awsKey, awsKey + "prod", "x" + "ghp_" + strings.Repeat("A1b2C3", 6)} {
+	for _, v := range []string{"PROD" + awsKey, "9" + awsKey, awsKey + "PROD", awsKey + "9", "x" + "ghp_" + strings.Repeat("A1b2C3", 6)} {
 		if got := redact.CredentialKind(v); got == "an AWS access key" || got == "a GitHub token" {
 			t.Errorf("value %d: CredentialKind = %q, want no token shape", len(v), got)
+		}
+	}
+}
+
+// check a lower-case letter on either side of an AWS access key is a boundary, as the gatekeeper has it, so a value it would block is redacted
+func TestAWSKeyAfterLowercase(t *testing.T) {
+	for _, v := range []string{"prod" + awsKey, awsKey + "prod", "prod" + awsKey + "prod"} {
+		if got := redact.CredentialKind(v); got != "an AWS access key" {
+			t.Errorf("value %d: CredentialKind = %q, want an AWS access key", len(v), got)
+		}
+		out, _ := redact.Values(map[string]any{"note": v})
+		if strings.Contains(out.(map[string]any)["note"].(string), awsKey) {
+			t.Errorf("value %d: Values kept the key", len(v))
 		}
 	}
 }
