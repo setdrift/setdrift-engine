@@ -483,7 +483,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range r.Decisions {
 		seen[d.Feature] = true
 		if d.Choose != "" && !slices.Contains(d.Options, d.Choose) {
-			bad = append(bad, fmt.Sprintf("%s: %s isn't an option here, choose %s", d.Feature, d.Choose, strings.Join(d.Options, " or ")))
+			// invoking shellmd.Comment so no control or bidi character from the file reaches the terminal, it's defined in internal/shellmd
+			bad = append(bad, fmt.Sprintf("%s: %s isn't an option here, choose %s", shellmd.Comment(d.Feature), shellmd.Comment(d.Choose), strings.Join(d.Options, " or ")))
 		}
 	}
 	if len(bad) > 0 {
