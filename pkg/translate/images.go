@@ -150,7 +150,9 @@ func imagesToCopy(m *capability.Map, objs []*unstructured.Unstructured, to platf
 		for _, field := range []string{"initContainers", "containers"} {
 			cs, _, _ := unstructured.NestedSlice(o.Object, append(append([]string{}, base...), field)...)
 			for _, c := range cs {
-				ref, _ := c.(map[string]any)["image"].(string)
+				// a null container is skipped, reading a nil map gives no image
+				ctr, _ := c.(map[string]any)
+				ref, _ := ctr["image"].(string)
 				host, repo, tag := parseImage(ref)
 				cloud, region := cloudOf(m, host)
 				// invoking registryFor for the map's key naming the image's registry, its defined above

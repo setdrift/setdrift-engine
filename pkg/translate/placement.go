@@ -462,6 +462,10 @@ func (pl *placer) affinity(aff map[string]any) (map[string]any, bool) {
 		// going through the preferences, rewriting each
 		for _, pr := range prefs {
 			pm, _ := pr.(map[string]any)
+			// checking if its a preference at all, a null item is skipped
+			if pm == nil {
+				continue
+			}
 			term, _ := pm["preference"].(map[string]any)
 			nt, had, left := pl.expressions(term)
 			// checking if the preference asked for something and no longer does, if so it goes

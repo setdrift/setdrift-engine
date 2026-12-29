@@ -49,7 +49,9 @@ func (t *translator) passThrough(objs []*unstructured.Unstructured) {
 		for _, field := range []string{"initContainers", "containers"} {
 			cs, _, _ := unstructured.NestedSlice(o.Object, append(append([]string{}, base...), field)...)
 			for _, c := range cs {
-				img, _ := c.(map[string]any)["image"].(string)
+				// a null container is skipped, reading a nil map gives no image
+				ctr, _ := c.(map[string]any)
+				img, _ := ctr["image"].(string)
 				// invoking unknownRegistry to tell if the image comes from a registry SetDrift doesnt know, its defined below
 				host, unknown := t.unknownRegistry(mapped, img)
 				if unknown && !slices.Contains(registries[host], ref) {
