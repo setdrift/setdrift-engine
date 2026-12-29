@@ -262,6 +262,10 @@ func TestClasslessIngress(t *testing.T) {
 	if p := patchFor(r, "Ingress", "web"); p != nil {
 		t.Errorf("class-less from EKS with no default class: changed %+v", p)
 	}
+	// GKE would serve it as external, so its exposure is asked, never left to that default
+	if d := asked(r, "ingress-exposure/shop/web"); len(d) != 1 {
+		t.Errorf("class-less from EKS with no default class: decisions %+v", r.Decisions)
+	}
 	// with the LBC's IngressClass marked default, the class-less Ingress is the LBC's and moves
 	def := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: alb, annotations: {ingressclass.kubernetes.io/is-default-class: "true"}}, spec: {controller: ingress.k8s.aws/alb}}`
 	r = translateIngress(t, platform.EKS, platform.GKE, nil, def, ing)

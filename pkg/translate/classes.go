@@ -23,16 +23,27 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	clsName, _, _ := unstructured.NestedString(o.Object, "spec", "ingressClassName")
 	// invoking IngressServedBy for the controller that serves it on the source, its defined in pkg/capability/ingress.go
 	s := t.m.IngressServedBy(o.Object, t.from, t.ingressFacts)
+	var rd capability.IngressReading
+	cls := "(none)"
+	switch {
+	// checking if it names no class, no source controller is shown to serve it, and the target serves such an Ingress as public, if so the user decides, never left to the target's default
+	case s == nil && clsName == "" && ann["kubernetes.io/ingress.class"] == "" && t.from != t.tgt.Distribution && t.classlessPublic():
+		// invoking classlessExposure for the decision, its defined below
+		exp := t.classlessExposure(ref, o)
+		if exp == "" {
+			return
+		}
+		rd = capability.IngressReading{Exposure: exp, By: "your decision for " + qualified(o)}
 	// checking if another platform's controller serves it, a self-managed one like nginx or traefik comes over as it is
-	if s == nil || !t.foreign([]platform.Distribution{s.Platform}) {
+	case s == nil || !t.foreign([]platform.Distribution{s.Platform}):
 		return
+	default:
+		if s.Class != "" {
+			cls = s.Class
+		}
+		// invoking ReadIngressExposure to read whether its internal or external by that controller's rules, its defined in pkg/capability/ingress.go
+		rd = t.m.ReadIngressExposure(s, o.Object, t.ingressFacts)
 	}
-	cls := s.Class
-	if cls == "" {
-		cls = "(none)"
-	}
-	// invoking ReadIngressExposure to read whether its internal or external by that controller's rules, its defined in pkg/capability/ingress.go
-	rd := t.m.ReadIngressExposure(s, o.Object, t.ingressFacts)
 	exp, source := rd.Exposure, rd.By
 	// checking if it can't be read for certain, if so the user decides for its class, never by a guess
 	if exp == "" {
@@ -116,6 +127,25 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	if len(dropped) > 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer settings (%s) were dropped, set %s's equivalents for them (certificates, health checks, WAF) by hand", ref, strings.Join(dropped, ", "), t.tgt.Name))
 	}
+}
+
+// classlessPublic tells if the target's own controller serves an Ingress that names no class as external, like GKE's ingress-gce
+// https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/utils/utils.go#L339-L344
+func (t *translator) classlessPublic() bool {
+	for _, r := range t.tgt.Translate.Ingress.Controllers {
+		if r.Classless == "external" {
+			return true
+		}
+	}
+	return false
+}
+
+// classlessExposure takes an Ingress's ref and the object, one that names no class and that no controller the export shows serves on the source, and gives back the exposure the user chose, empty while its undecided
+// a source controller may still serve it by a setting the export can't show, like the AWS Load Balancer Controller's --ingress-class flag left empty, so its intent may be internal
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L265
+func (t *translator) classlessExposure(ref string, o *unstructured.Unstructured) string {
+	what := fmt.Sprintf("%s names no class, and no controller the export shows serves it on %s, though one may by a setting the export can't show. %s serves an Ingress with no class as external. Choose internal or external for it on %s. An internal Ingress must never become public by a guess", ref, t.m.For(t.from).Name, t.tgt.Name, t.tgt.Name)
+	return t.decide(Decision{Feature: "ingress-exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Basis: Fingerprint(o.Object)})
 }
 
 // askExposure takes the reading of an Ingress whose exposure can't be read for certain, and gives back the exposure the user chose, empty while its undecided

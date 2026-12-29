@@ -190,5 +190,23 @@ func TestAppRoutingClassByNginxController(t *testing.T) {
 	}
 }
 
+// check that a class-less EKS Ingress marked internal isn't left class-less for GKE, which serves it as external, but asked about, and moved as decided
+// https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/utils/utils.go#L339-L344, GKE serves an Ingress with no class as an external load balancer
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L265, the LBC may serve it with --ingress-class empty, a flag the export can't show
+func TestClasslessIngressTargetPublic(t *testing.T) {
+	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {alb.ingress.kubernetes.io/scheme: internal}}, spec: {rules: [{host: shop.acme.com}]}}`
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, ing)
+	if moved(r, "web") {
+		t.Errorf("moved before a decision: %+v", patchFor(r, "Ingress", "web"))
+	}
+	if d := asked(r, "ingress-exposure/shop/web"); len(d) != 1 || !strings.Contains(d[0].What, "names no class") {
+		t.Errorf("decisions %+v", r.Decisions)
+	}
+	r = translateIngress(t, platform.EKS, platform.GKE, []Decision{{Feature: "ingress-exposure/shop/web", Choose: Internal}}, ing)
+	if got := written(t, r, "web"); got != "internal" {
+		t.Errorf("decided internal: wrote %q", got)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
