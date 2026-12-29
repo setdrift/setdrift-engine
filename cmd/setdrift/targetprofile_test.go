@@ -44,6 +44,22 @@ func TestTargetProfileWrites(t *testing.T) {
 	}
 }
 
+// check that an export whose class carries an earlier version's setdrift.io/source-class record gets a profile that ignores it, says so in one line, and names the class
+func TestTargetProfileIgnoresRecords(t *testing.T) {
+	root := miniExport(t, false)
+	writeFile(t, filepath.Join(root, "kustomization.yaml"), "resources:\n- namespaces/shop\n- storageclass.storage.k8s.io/tuned.yaml\n")
+	writeFile(t, filepath.Join(root, "storageclass.storage.k8s.io", "tuned.yaml"), "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata:\n  name: tuned\n  annotations:\n    setdrift.io/source-class: '{\"platform\":\"aks\",\"provisioner\":\"disk.csi.azure.com\",\"parameters\":{\"skuName\":\"Premium_LRS\"}}'\nprovisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3}\n")
+	for _, args := range [][]string{{root}, {root, "--platform", "aks"}} {
+		out, err := runTargetProfile(args...)
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+		if !strings.Contains(out, "# the setdrift.io/source-class records on StorageClass/tuned were ignored") || strings.Contains(out, "Premium_LRS") || strings.Contains(out, "disk.csi.azure.com") {
+			t.Errorf("%v:\n%s", args, out)
+		}
+	}
+}
+
 // check that --platform names a platform, and a path that isnt an export is said plainly
 func TestTargetProfileRefuses(t *testing.T) {
 	root := miniExport(t, false)

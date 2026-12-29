@@ -151,10 +151,13 @@ translate:
   defaultClass: {name: standard-rwo, tier: general-ssd, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}}
   # the classes every GKE cluster comes with, from its storage docs (2026), claims name them without shipping them
   # standard is also kind's and minikube's default class, so its only read as GKE's from a GKE source
+  # standard-rwo binds on WaitForFirstConsumer, "In the pre-installed StorageClass (standard-rwo), volumeBindingMode is set to WaitForFirstConsumer", https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gce-pd-csi-driver read 2026-12-29
+  # GKE's docs don't say premium-rwo's or standard's binding mode, or any built-in's allowVolumeExpansion, so those are left unset and a class by their name that sets them is asked about
+  # storage/gke-builtin-class-fields in test/e2e/groundtruth reads them on the fixtures
   builtinClasses:
-    - {name: standard-rwo, onCluster: true, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}, volumeBindingMode: WaitForFirstConsumer, allowVolumeExpansion: true}
-    - {name: premium-rwo, onCluster: true, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd}}, volumeBindingMode: WaitForFirstConsumer, allowVolumeExpansion: true}
-    - {name: standard, onCluster: true, sourceOnly: true, class: {provisioner: kubernetes.io/gce-pd, parameters: {type: pd-standard}}, allowVolumeExpansion: true}
+    - {name: standard-rwo, onCluster: true, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}, volumeBindingMode: WaitForFirstConsumer}
+    - {name: premium-rwo, onCluster: true, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd}}}
+    - {name: standard, onCluster: true, sourceOnly: true, class: {provisioner: kubernetes.io/gce-pd, parameters: {type: pd-standard}}}
   # the cluster's ranges, from the GKE docs (2026): the pod range is at least a /24, a Service range you set is a /16 to /28
   network:
     pods: {maxPrefix: 24}

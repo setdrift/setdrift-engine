@@ -11,6 +11,7 @@
 # E2E_POLICY_KINDS is a choice like leave-out, written into the decision of every other policy kind
 # E2E_LB_CLASS is the load balancer class choice for an EKS target, auto-mode, standard or none
 # when its not set, auto-mode is chosen only when the target has Auto Mode's NodeClass API, else the steps stop and ask for it
+# E2E_BUILTIN_CLASS is the choice for a StorageClass named like one the target comes with, leave-out, its only option; with none set and one asked, the steps stop and ask for it
 # E2E_KEEP_DIR is where the results go
 
 # steps_run takes the settings above, translates the export, restores it on the target, verifies and diffs it
@@ -57,6 +58,16 @@ steps_run() {
       fi
       say "choosing $lb for the load balancer class"
       awk -v c="$lb" '/^- feature: load-balancer-class/{f=1} f && /^  choose:/{sub(/choose:.*/, "choose: " c); f=0} {print}' "$dec" >"$out/decisions.yaml" && cp "$out/decisions.yaml" "$dec"
+    fi
+    # checking if it asked about a class named like one the target comes with, if so E2E_BUILTIN_CLASS is chosen for each and translate runs again
+    # without it the steps stop, nothing is chosen for a class without being told
+    if [[ -n $dec ]] && grep -q "^- feature: builtin-class/" "$dec"; then
+      if [[ ${E2E_BUILTIN_CLASS:-} != leave-out ]]; then
+        say "FAILED: translate asks about $(grep "^- feature: builtin-class/" "$dec" | sed 's/^- feature: //' | paste -sd, -), named like the target's own classes. Set E2E_BUILTIN_CLASS=leave-out to leave them out"
+        return 1
+      fi
+      say "choosing leave-out for the classes named like the target's own"
+      awk '/^- feature: builtin-class\//{f=1} f && /^  choose:/{sub(/choose:.*/, "choose: leave-out"); f=0} {print}' "$dec" >"$out/decisions.yaml" && cp "$out/decisions.yaml" "$dec"
     fi
     if [[ -z $dec ]] || ! "$setdrift" translate "$exp" --to "$E2E_TO" --unmatched keep-source ${accept[@]+"${accept[@]}"} >>"$out/translate.log" 2>&1; then
       cat "$out/translate.log" >&2

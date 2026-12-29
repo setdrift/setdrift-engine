@@ -25,7 +25,7 @@ const betaDefaultClassAnnotation = "storageclass.beta.kubernetes.io/is-default-c
 
 // ProfileFor takes an export's objects, the platform the profile is for, its name and region, and gives back a target profile of the cluster
 // for the export's own platform its objects part holds what each object loses on a trip to another platform
-// for another platform it holds the classes an earlier version of SetDrift recorded for that platform, read once from the export's setdrift.io/source-class records
+// for another platform it holds only the platform, the export's objects say nothing of a cluster on another platform
 func ProfileFor(objs []*unstructured.Unstructured, from, d platform.Distribution, name, region string, m *capability.Map) (*targetprofile.Profile, error) {
 	pl := m.For(d)
 	if pl == nil {
@@ -33,15 +33,13 @@ func ProfileFor(objs []*unstructured.Unstructured, from, d platform.Distribution
 	}
 	p := &targetprofile.Profile{APIVersion: targetprofile.APIVersion, Kind: targetprofile.Kind, Metadata: targetprofile.Metadata{Name: name}, Target: targetprofile.Target{Platform: string(d), Region: region}, Objects: map[string]targetprofile.Object{}}
 	g := generator{m: m, d: d}
+	// checking if the profile is for the export's own platform, if so each object is read as it is
+	// a profile for another platform holds nothing from the export's objects: what an earlier translation recorded on them is never read, each translation is source to destination
 	for _, o := range objs {
-		var set map[string]any
-		// checking if the profile is for the export's own platform, if so the object is read as it is, otherwise only the records of that platform are
-		if from == d {
-			set = g.own(o)
-		} else {
-			set = g.recorded(o)
+		if from != d {
+			break
 		}
-		if len(set) > 0 {
+		if set := g.own(o); len(set) > 0 {
 			p.Objects[objectKey(o)] = targetprofile.Object{Set: set}
 		}
 	}
@@ -173,32 +171,6 @@ func (g generator) zonePins(o *unstructured.Unstructured, set map[string]any) {
 	}
 }
 
-// recorded takes a class of the export, and gives back the driver and parameters an earlier version of SetDrift recorded for the platform the profile is for, nothing when it recorded none
-func (g generator) recorded(o *unstructured.Unstructured) map[string]any {
-	field, params := "", ""
-	switch o.GroupVersionKind().GroupKind().String() {
-	case "StorageClass.storage.k8s.io":
-		field, params = "provisioner", "parameters"
-	case "VolumeSnapshotClass.snapshot.storage.k8s.io":
-		field, params = "driver", "parameters"
-	case "SecretProviderClass.secrets-store.csi.x-k8s.io":
-		field, params = "spec.provider", "spec.parameters"
-	default:
-		return nil
-	}
-	// invoking sourceOf to read the record by the field's own name, its defined in source.go
-	rec, ok := sourceOf(annotationsOf(o), field[strings.LastIndex(field, ".")+1:])
-	// checking if theres a record for this platform, if not the class isnt in the profile
-	if !ok || platform.Distribution(rec.Platform) != g.d {
-		return nil
-	}
-	set := map[string]any{field: rec.Value}
-	if len(rec.Parameters) > 0 {
-		set[params] = anyMap(rec.Parameters)
-	}
-	return set
-}
-
 // exportVariant takes the export's objects and its platform, and gives back the variant its StorageClasses show, empty for the platform's first
 // a variant is told by a provisioner only it writes, like EKS standard's ebs.csi.aws.com
 func exportVariant(objs []*unstructured.Unstructured, pl *capability.Platform) string {
@@ -212,6 +184,19 @@ func exportVariant(objs []*unstructured.Unstructured, pl *capability.Platform) s
 		}
 	}
 	return ""
+}
+
+// RecordedClasses takes an export's objects and gives back each one, Kind/namespace/name, that carries an earlier version's setdrift.io/source-class record
+// a profile never reads them, target-profile says they were ignored
+func RecordedClasses(objs []*unstructured.Unstructured) []string {
+	var out []string
+	for _, o := range objs {
+		if _, ok := annotationsOf(o)[capability.SourceClassAnnotation]; ok {
+			out = append(out, objectKey(o))
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // Copyright The SetDrift Authors

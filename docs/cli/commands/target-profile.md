@@ -20,7 +20,7 @@ setdrift translate acme-shop --to gke
 setdrift translate acme-shop-gke --target-profile acme-shop-eks.yaml
 ```
 
-Name the profile yourself, or write one from an export made before v0.5.0, whose translated classes recorded where they came from: here a GKE cluster translated from EKS, going back to EKS.
+Name the profile yourself, or write one for another platform, here EKS for a GKE cluster's export. It names only that platform, and you add what the cluster there should be.
 
 ```sh
 setdrift target-profile acme-shop --name shop-prod -o shop-prod.yaml
@@ -84,7 +84,7 @@ The file to write the profile to. Left out, the profile goes to standard output.
 
 *text · default none*
 
-The platform the profile is for, the export's own when left out. Exports made by SetDrift before v0.5.0 record, on each translated class, the class it was translated from. With `--platform` naming that platform, the profile holds those classes, read once from the export: translate back with it to restore them.
+The platform the profile is for, the export's own when left out. A profile for another platform names only that platform, since the export's objects say nothing of a cluster there. Exports made by SetDrift before v0.5.0 recorded on each translated class the class it was translated from, in `setdrift.io/source-class`. Those records are ignored, since each translation is source to destination, and the profile's first lines name the classes that carry one. Say the classes you want in `target.storage` or `objects`.
 
 ## See also
 

@@ -37,7 +37,8 @@ func newTargetProfileCmd() *cobra.Command {
 		Short: "Write a target profile of an export's cluster",
 		Long: "Writes a target profile, the file setdrift translate --target-profile reads, that says what the export's cluster is: its platform, variant and region, " +
 			"and, for each object, what a trip to another platform changes, like a class's driver and parameters or a load balancer's certificate. " +
-			"Translating back to the cluster with it restores what it records. What it doesn't record takes the target's shape, as in any translation. With --platform another platform, it reads the classes an earlier version of SetDrift recorded for that platform.",
+			"Translating back to the cluster with it restores what it records. What it doesn't record takes the target's shape, as in any translation. With --platform another platform, the profile names only that platform: " +
+			"the export's objects say nothing of a cluster there, and the setdrift.io/source-class records an earlier version of SetDrift kept on translated classes are ignored, since each translation is source to destination.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// invoking run with the export directory, its defined below
@@ -125,7 +126,13 @@ func (o *targetProfileOptions) run(cmd *cobra.Command, dir string) error {
 	if _, err := targetprofile.Parse(b, m); err != nil {
 		return fmt.Errorf("the profile written from %s doesn't load, so it isn't written: %w", dir, err)
 	}
-	b = append([]byte(fmt.Sprintf("# the target profile of %s, written by setdrift target-profile: translating back to the cluster with it restores what it records\n", filepath.Base(root))), b...)
+	head := fmt.Sprintf("# the target profile of %s, written by setdrift target-profile: translating back to the cluster with it restores what it records\n", filepath.Base(root))
+	// invoking translate.RecordedClasses for the classes with an earlier version's records, its defined in pkg/translate/generate.go
+	// checking if any has one, if so the profile says they were ignored and why, in one line
+	if rec := translate.RecordedClasses(objs); len(rec) > 0 {
+		head += fmt.Sprintf("# the setdrift.io/source-class records on %s were ignored: theyre an earlier translation's, and each translation is source to destination, so say the classes you want in target.storage or objects\n", strings.Join(rec, ", "))
+	}
+	b = append([]byte(head), b...)
 	// checking if --output names a file, if not the profile goes to standard output
 	if o.output == "" {
 		_, err = cmd.OutOrStdout().Write(b)

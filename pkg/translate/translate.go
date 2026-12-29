@@ -1132,7 +1132,7 @@ func (t *translator) targetBuiltin(p *Patch, ref string, c map[string]any) bool 
 		p.Why = append(p.Why, fmt.Sprintf("left out: it has the name of %s and stands in for it, so its claims bind to that class as they are, and the overlay doesn't write over it", builtin))
 		return true
 	}
-	what := fmt.Sprintf("%s has the name of %s, but it sets %s, which the target's class doesn't. The overlay can't write it, that would replace the target's own class, which can't change once made. leave-out leaves it out, and its claims get the target's %s; to keep this class's storage, rename it and its claims in the source and export again",
+	what := fmt.Sprintf("%s has the name of %s, but it sets %s, which the target's class doesn't, or isn't known to. The overlay can't write it, that would replace the target's own class, which can't change once made. leave-out leaves it out, and its claims get the target's %s; to keep this class's storage, rename it and its claims in the source and export again",
 		ref, builtin, strings.Join(differs, ", "), p.Name)
 	if t.decide(Decision{Feature: "builtin-class/" + p.Name, What: what, Options: []string{LeaveOut}, Basis: Fingerprint(c)}) == LeaveOut {
 		p.Delete = true

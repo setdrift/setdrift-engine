@@ -34,15 +34,18 @@ func builtinCase(t *testing.T, from platform.Distribution, name, rest string, ea
 // check that a class that is the built-in, another platform's stock class of its kind of storage or GKE's own driver and parameters, with every other field absent, at its default or the built-in's own, is left out with a reason
 func TestBuiltinClassLeftOut(t *testing.T) {
 	for name, rest := range map[string]string{
-		"EKS's stock premium SSD":             "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: io2, iops: \"3000\"}",
-		"EKS's, with the API's defaults":      "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: io2, iops: \"3000\"}\nreclaimPolicy: Delete\nvolumeBindingMode: Immediate",
-		"GKE's own driver and parameters":     "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd}",
-		"GKE's, with the built-in's settings": "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd}\nvolumeBindingMode: WaitForFirstConsumer\nallowVolumeExpansion: true",
+		"EKS's stock premium SSD":         "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: io2, iops: \"3000\"}",
+		"EKS's, with the API's defaults":  "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: io2, iops: \"3000\"}\nreclaimPolicy: Delete\nvolumeBindingMode: Immediate",
+		"GKE's own driver and parameters": "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd}",
 	} {
 		p, d := builtinCase(t, platform.EKS, "premium-rwo", rest, nil)
 		if p == nil || !p.Delete || d != nil || !strings.Contains(strings.Join(p.Why, " "), "stands in for it") {
 			t.Errorf("%s: patch %+v, decision %+v", name, p, d)
 		}
+	} // checking if a field the built-in is documented to set, standard-rwo's binding mode, still matches it
+	p, d := builtinCase(t, platform.EKS, "standard-rwo", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced}\nvolumeBindingMode: WaitForFirstConsumer", nil)
+	if p == nil || !p.Delete || d != nil {
+		t.Errorf("GKE's standard-rwo with its binding mode: patch %+v, decision %+v", p, d)
 	}
 }
 
@@ -60,6 +63,7 @@ func TestBuiltinClassAsks(t *testing.T) {
 		"mount options":            {platform.EKS, "standard-rwo", "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3}\nmountOptions: [noatime]", "mountOptions"},
 		"marked default":           {platform.EKS, "premium-rwo", "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: io2, iops: \"3000\"}\nmetadata: {name: premium-rwo, annotations: {storageclass.kubernetes.io/is-default-class: \"true\"}}", "is-default-class=true"},
 		"a third-party driver":     {platform.EKS, "premium-rwo", "provisioner: driver.longhorn.io\nparameters: {numberOfReplicas: \"3\"}", "driver.longhorn.io"},
+		"a setting not known":      {platform.EKS, "premium-rwo", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd}\nallowVolumeExpansion: true", "allowVolumeExpansion=true"},
 		"GKE's driver, other disk": {platform.EKS, "premium-rwo", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced}", "type=pd-balanced"},
 		"a third-party standard":   {platform.AKS, "standard", "provisioner: rancher.io/local-path", "rancher.io/local-path"},
 	} {
