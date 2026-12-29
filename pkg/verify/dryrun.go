@@ -181,6 +181,7 @@ type DryRunVerifier struct {
 	// zero when unknown
 	ExportedAt time.Time
 	// MovedSecrets are the Secrets the export made from workloads' redacted values, as namespace/name, from .setdrift-export
+	// nil when the export doesnt list them, as one from an earlier version, and empty when it lists none
 	// only a workload reading one of these differs in an explained way for its moved values, a Secret of the cluster's own with the same name explains nothing
 	MovedSecrets []string
 	// Threshold is the share of resources, in percent, that must not change, zero means AcceptancePercent
@@ -764,7 +765,7 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	}
 	// checking if nothing explains it yet, if so invoking controllerOnly to tell if only a field a controller keeps for itself differs, its defined below
 	if d.Explanation == "" {
-		d.Explanation = controllerOnly(gvk.GroupKind(), live, result, fields)
+		d.Explanation = controllerOnly(gvk.GroupKind(), obj, live, result, fields)
 	}
 	// checking if its still unexplained, if so invoking movedHint to say when exporting again would record the Secret its values differ in, its defined in moved.go
 	if d.Explanation == "" {
@@ -791,11 +792,16 @@ var controllerFields = map[schema.GroupKind]controllerField{
 		why: "the sync it's running and removes it once the sync ends"},
 }
 
-// controllerOnly takes an object's GroupKind, the live object, the dry-run's result and the fields that differ, and explains a difference in nothing but a field its controller keeps for itself, empty when more differs or anyone else wrote the field
-func controllerOnly(gk schema.GroupKind, live, result *unstructured.Unstructured, fields []sdiff.Field) string {
+// controllerOnly takes an object's GroupKind, the export object, the live object, the dry-run's result and the fields that differ, and explains a difference in nothing but a field its controller keeps for itself, empty when more differs or anyone else wrote the field
+// the export drops the field, so an export object that sets it was written by hand, and the difference is its own
+func controllerOnly(gk schema.GroupKind, obj, live, result *unstructured.Unstructured, fields []sdiff.Field) string {
 	cf, ok := controllerFields[gk]
 	// checking if the kind has no such field
 	if !ok {
+		return ""
+	}
+	// checking if the export object sets the field, if so its not the controller's
+	if _, set := obj.Object[cf.field]; set {
 		return ""
 	}
 	key := "f:" + cf.field
@@ -829,11 +835,21 @@ func istioRewrote(live *unstructured.Unstructured, fields []sdiff.Field) string 
 	if gvk.Group != "" || gvk.Kind != "Pod" || live.GetAnnotations()[normalize.IstioStatusAnnotation] == "" {
 		return ""
 	}
+	rewrote := false
 	// going through the differing fields, invoking istioField to check each is one Istio rewrites, its defined below
 	for _, f := range fields {
+		// checking if its generation, which counts only alongside a field Istio rewrote
+		if slices.Equal(f.Keys, []string{"f:metadata", "f:generation"}) {
+			continue
+		}
 		if !istioField(f.Keys) {
 			return ""
 		}
+		rewrote = true
+	}
+	// checking if no probe or scrape annotation differs, if so generation alone isnt Istio's doing
+	if !rewrote {
+		return ""
 	}
 	return "Istio's sidecar injection rewrote this Pod's probes or scrape annotations when it was created; the export keeps the Pod's own, which Istio rewrites again on create"
 }
@@ -845,11 +861,9 @@ var istioScrape = map[string]bool{"f:prometheus.io/scrape": true, "f:prometheus.
 var istioProbes = map[string]bool{"f:readinessProbe": true, "f:livenessProbe": true, "f:startupProbe": true}
 
 // istioField takes a differing field's keys, as managedFields names them, and tells if its one Istio's sidecar injection rewrites, a scrape annotation or a container's probe
-// generation counts too, it moves with the probes
+// generation, which moves with the probes, istioRewrote takes only alongside one of these
 func istioField(keys []string) bool {
 	switch {
-	case slices.Equal(keys, []string{"f:metadata", "f:generation"}):
-		return true
 	case len(keys) == 3 && keys[0] == "f:metadata" && keys[1] == "f:annotations":
 		return istioScrape[keys[2]]
 	case len(keys) >= 4 && keys[0] == "f:spec" && (keys[1] == "f:containers" || keys[1] == "f:initContainers"):
