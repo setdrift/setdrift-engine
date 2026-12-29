@@ -191,6 +191,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 					"replicas left out: a HorizontalPodAutoscaler scales this workload")
 			}
 		}
+		// invoking azureProxyOn to warn when the Pod asks for no proxy in a way the webhook takes as yes, its defined in azureidentity.go
+		azureProxyOn(o)
 		// invoking podSpecDefaults to drop the defaults in the pod spec or pod template, its defined in defaults.go
 		podSpecDefaults(o)
 		// removing status

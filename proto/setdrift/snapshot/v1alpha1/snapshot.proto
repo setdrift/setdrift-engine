@@ -329,6 +329,10 @@ message Finding {
   repeated string kinds = 6;
   // the objects it's about by name, sorted, when the message names them
   repeated string names = 7;
+  // the full ARNs behind names that leave out the account, sorted, like the
+  // IAM roles of the node role mappings left out of aws-auth; never in the
+  // message, export records them in .setdrift-export for verify
+  repeated string arns = 8;
 }
 
 enum Severity {

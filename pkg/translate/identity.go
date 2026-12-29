@@ -5,6 +5,7 @@ package translate
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -140,6 +141,83 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 	}
 	p.Why = append(p.Why, fmt.Sprintf("uses %s/%s, which keeps its %s identity: given the projected token and environment %s's webhook gives on its own platform, so the %s SDK works unchanged", id.Namespace, id.ServiceAccount, c.Name, t.m.For(ci.Webhook).Name, c.Name))
 	return true
+}
+
+// azureProxyAnn is the Pod annotation asking Azure Workload Identity's webhook for its proxy sidecar
+const azureProxyAnn = "azure.workload.identity/inject-proxy-sidecar"
+
+// proxyOff tells if an inject-proxy-sidecar value reads as off, false as ParseBool reads it, or no, off, disabled or empty, whatever the case
+func proxyOff(v string) bool {
+	v = strings.ToLower(strings.TrimSpace(v))
+	b, err := strconv.ParseBool(v)
+	return (err == nil && !b) || slices.Contains([]string{"no", "off", "disabled", ""}, v)
+}
+
+// proxyNotes takes the export's objects and, on an Azure target, says which Pods ask for no proxy sidecar in a way the webhook takes as yes, like "false"
+// the webhook checks only that the key is there, shouldInjectProxySidecar in azure-workload-identity's pkg/webhook/webhook.go, so any value turns the proxy on
+// it sees only Pods with the use label set to "true", its objectSelector in deploy/azure-wi-webhook.yaml, so the output's label is judged, the source's or the one labelPod adds
+// a value that reads as on is what the user asked for and gets no note, and on another cloud no webhook reads the key
+func (t *translator) proxyNotes(objs []*unstructured.Unstructured) {
+	cl := t.m.Cloud(t.tgt.Cloud)
+	// checking if the target runs on Azure, if not nothing reads the key
+	if t.tgt.Cloud != "azure" || cl == nil || cl.Identity.PodLabel == "" {
+		return
+	}
+	for _, o := range objs {
+		// invoking podSpecPath for where the kind keeps its Pod spec, its defined in placement.go
+		base, ok := podSpecPath(o.GetKind())
+		// checking if the kind has no Pod spec
+		if !ok {
+			continue
+		}
+		v, found, _ := unstructured.NestedString(o.Object, append(metaPath(base), azureProxyAnn)...)
+		// checking if the key is there with a value that reads as off
+		if !found || !proxyOff(v) {
+			continue
+		}
+		// checking if the output's Pod has the use label set to "true", if not the webhook never sees it
+		if !t.outputLabel(o, base, cl.Identity.PodLabel) {
+			continue
+		}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s: the Pod annotation %s is %q. Azure Workload Identity's webhook checks only that the key is there, so any value turns on the proxy sidecar. Delete the key to keep the proxy off.",
+			o.GetKind(), qualified(o), azureProxyAnn, v))
+	}
+}
+
+// outputLabel takes a Pod template's object, the path of its spec and a label, and tells if the translated object has the label set to "true"
+// the source's label unless the patch removes or changes it, or the one the patch adds, like labelPod's, and false when the translation leaves the object out
+func (t *translator) outputLabel(o *unstructured.Unstructured, base []string, label string) bool {
+	path := append(append([]string{}, base[:len(base)-1]...), "metadata", "labels")
+	labels, _, _ := unstructured.NestedStringMap(o.Object, path...)
+	on := labels[label] == "true"
+	// invoking pointer and escape for the paths an op would name, theyre defined in mapping.go and translate.go
+	at := pointer(path)
+	key := at + "/" + escape(label)
+	// invoking findPatch for the object's patch, its defined in translate.go
+	i := t.findPatch(o)
+	// checking if the object has no patch, if so its labels are the source's
+	if i < 0 {
+		return on
+	}
+	// checking if the translation leaves the object out, if so no Pod of it is created
+	if t.r.Patches[i].Delete {
+		return false
+	}
+	// going through the patch's ops in order, each one that touches the label decides it
+	for _, op := range t.r.Patches[i].Ops {
+		switch {
+		case op.Path == key && op.Op == "remove":
+			on = false
+		case op.Path == key:
+			on = op.Value == "true"
+		case op.Path == at && op.Op == "remove":
+			on = false
+		case op.Path == at:
+			m, _ := op.Value.(map[string]any)
+			on = m[label] == "true"
+		}
+	}
+	return on
 }
 
 // metaPath takes the path of a Pod template's spec and gives back the path to its annotations

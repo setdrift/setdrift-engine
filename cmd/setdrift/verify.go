@@ -197,7 +197,7 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 		return err
 	}
 	// invoking checkTotal to stop when nothing could be checked, its defined below
-	identity, err := o.checkTotal(cmd, dyn, report)
+	identity, err := o.checkTotal(cmd, dyn, info, report)
 	if err != nil {
 		return err
 	}
@@ -269,6 +269,8 @@ func (o *verifyOptions) verifier(cmd *cobra.Command, kc *kubeContext, dc *discov
 		}
 		// the Secrets the export made from workloads' values, so only reading one of those explains a moved value
 		v.MovedSecrets = info.MovedSecrets
+		// the full ARNs of the node roles the export left out of aws-auth, for telling that from a real difference
+		v.AWSAuthNodeRoleARNs = info.AWSAuthNodeRoleARNs
 	}
 	// invoking platform.FromKubeconfig to read the hints the kubeconfig gives, its defined in pkg/platform/signals.go
 	signals := platform.FromKubeconfig(kc.platform)
@@ -378,8 +380,8 @@ func (o *verifyOptions) announce(cmd *cobra.Command, w io.Writer, v *verify.DryR
 	return same
 }
 
-// checkTotal takes the report and gives back who the credentials belong to when some resources couldnt be checked, and a terminal error when nothing was checked
-func (o *verifyOptions) checkTotal(cmd *cobra.Command, dyn dynamic.Interface, report *verify.Report) (string, error) {
+// checkTotal takes what the export recorded and the report, and gives back who the credentials belong to when some resources couldnt be checked, and a terminal error when nothing was checked
+func (o *verifyOptions) checkTotal(cmd *cobra.Command, dyn dynamic.Interface, info *kustomize.ExportInfo, report *verify.Report) (string, error) {
 	identity := ""
 	// checking if some resources couldnt be checked, if so we look up who the credentials belong to so the error can name them
 	if len(report.NotChecked) > 0 {
@@ -403,6 +405,10 @@ func (o *verifyOptions) checkTotal(cmd *cobra.Command, dyn dynamic.Interface, re
 	// invoking skippedTotal and checking if any redacted files were skipped, if so the message says how many, its defined below
 	if n := skippedTotal(report); n > 0 {
 		msg += fmt.Sprintf(" (%s skipped)", text.Plural(n, "redacted file", "redacted files"))
+	}
+	// checking if the export left out aws-auth, and kube-system is checked, if so the message says why it isnt built
+	if info != nil && info.AWSAuthLeftOut && (len(o.namespaces) == 0 || slices.Contains(o.namespaces, "kube-system")) {
+		msg += ". ConfigMap kube-system/aws-auth held only the source cluster's node role mappings, so the export leaves it out"
 	}
 	return identity, errors.New(msg)
 }
