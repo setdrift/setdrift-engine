@@ -3,6 +3,7 @@
 package capability
 
 import (
+	"strings"
 	"testing"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
@@ -188,6 +189,51 @@ func TestAWSSchemeExact(t *testing.T) {
 	}
 }
 
+// check that every decision says its real reason, a value SetDrift doesn't know, keys that disagree, a class it doesn't know, another cloud's class, the Load Balancer Controller's webhook, or an unknown source's external reading
+func TestExposureWhy(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scheme, legacy := "service.beta.kubernetes.io/aws-load-balancer-scheme", "service.beta.kubernetes.io/aws-load-balancer-internal"
+	cases := []struct {
+		name  string
+		from  platform.Distribution
+		cls   string
+		ann   map[string]string
+		comps Components
+		want  string
+	}{
+		{"unknown value", platform.EKS, "", map[string]string{scheme: "Internet-Facing"}, Components{Known: true}, `Its annotation ` + scheme + ` is "Internet-Facing", a value SetDrift doesn't know`},
+		{"empty value", platform.AKS, "", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": ""}, Components{Known: true}, "is empty, a value SetDrift doesn't know"},
+		{"keys disagree", platform.EKS, "", map[string]string{scheme: "internet-facing", legacy: "true"}, Components{Known: true}, "Its annotations " + scheme + " and " + legacy + " disagree"},
+		{"keys disagree on a class", platform.EKS, "service.k8s.aws/nlb", map[string]string{scheme: "internal", legacy: "false"}, Components{Known: true}, "disagree"},
+		{"unknown class", platform.EKS, "example.com/metal-lb", nil, Components{Known: true}, "Its load balancer class example.com/metal-lb is one SetDrift doesn't know"},
+		{"another cloud's class", platform.EKS, "networking.gke.io/l4-regional-external", nil, Components{Known: true}, "is GKE's, and only GKE's controller builds it public"},
+		{"unknown type", platform.EKS, "", map[string]string{lbcType: "alb"}, Components{Known: true}, "a load balancer type SetDrift doesn't know"},
+		{"unknown family key", platform.EKS, "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-subnets": "a"}, Components{Known: true}, "It carries service.beta.kubernetes.io/aws-load-balancer-subnets, a load balancer annotation SetDrift doesn't know"},
+		{"webhook, components unknown", platform.EKS, "", nil, Components{}, "The export didn't read the whole cluster, so SetDrift can't tell if the AWS Load Balancer Controller runs there"},
+		{"webhook, controller listed", platform.EKS, "", nil, Components{Known: true, Names: []string{"aws-load-balancer-controller"}}, "The source runs the AWS Load Balancer Controller"},
+		{"unknown source key", platform.Unknown, "", map[string]string{"networking.gke.io/load-balancer-type": "External"}, Components{}, "The export doesn't say which cloud it came from"},
+		{"unknown source class", platform.Unknown, "networking.gke.io/l4-regional-external", nil, Components{}, "The export doesn't say which cloud it came from"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			x, _, why := m.SourceExposure(c.cls, c.ann, c.from, c.comps)
+			if x != "" || !strings.Contains(why, c.want) {
+				t.Errorf("got %q, why %q, want a decision saying %q", x, why, c.want)
+			}
+			if strings.Contains(why, ": ") {
+				t.Errorf("why has a colon: %q", why)
+			}
+		})
+	}
+	// a reading with an exposure has no reason
+	if x, _, why := m.SourceExposure("", map[string]string{scheme: "internal"}, platform.EKS, Components{}); x != "internal" || why != "" {
+		t.Errorf("internal scheme: %q, why %q", x, why)
+	}
+}
+
 // check that the settings added from each cloud's annotation docs keep the cloud's default, and the keys that only go with an internal load balancer or pick its subnets stay decisions
 func TestServiceExposureSettings(t *testing.T) {
 	m, err := Load()
@@ -277,7 +323,7 @@ func TestServiceExposureClassMutator(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got, by := m.SourceExposure("", c.ann, c.from, c.comps); got != c.want {
+			if got, by, _ := m.SourceExposure("", c.ann, c.from, c.comps); got != c.want {
 				t.Errorf("got %q by %s, want %q", got, by, c.want)
 			}
 		})

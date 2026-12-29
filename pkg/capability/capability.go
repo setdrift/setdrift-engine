@@ -410,7 +410,9 @@ type ProvisionerTypes struct {
 type ClassMutator struct {
 	// Component is the profile's name for it, like aws-load-balancer-controller, and Class the class its webhook sets, whose exposure is in ClassDefaults
 	Component string `json:"component"`
-	Class     string `json:"class"`
+	// What names it for people, like AWS Load Balancer Controller
+	What  string `json:"what"`
+	Class string `json:"class"`
 }
 
 // ProvisionerType is one value of a ProvisionerTypes annotation, matched as written

@@ -281,6 +281,10 @@ func TestExposureNeverGuessedPublic(t *testing.T) {
 			public := positivelyPublic(from, s)
 			for _, to := range lbClouds {
 				got := exposureOut(t, m, s, from, to)
+				// checking that a decision always says why, and a reading never does
+				if x, _, why := m.SourceExposure(s.class, s.ann, from, s.comps); (x == "") != (why != "") {
+					t.Errorf("service %d from %s: exposure %q with reason %q", i, from, x, why)
+				}
 				seen[got]++
 				if got == "public" && !public {
 					t.Errorf("service %d, %s to %s: public, but the source isn't positively public: %s", i, from, to, s)
@@ -321,6 +325,24 @@ func TestEKSWebhookDecision(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// check that the exposure decision a translation asks says the reason, with no stock wording about values or disagreeing annotations
+func TestExposureDecisionSaysWhy(t *testing.T) {
+	m := load(t)
+	r, err := Translate([]*unstructured.Unstructured{lbService{ann: map[string]string{}}.object()}, platform.EKS, platform.GKE, m, nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(r.Decisions, func(d Decision) bool { return d.Feature == "exposure/shop/web" })
+	if i < 0 {
+		t.Fatalf("no exposure decision: %+v", r.Decisions)
+	}
+	what := r.Decisions[i].What
+	want := "Service shop/web's load balancer exposure can't be read. The export didn't read the whole cluster, so SetDrift can't tell if the AWS Load Balancer Controller runs there."
+	if !strings.HasPrefix(what, want) || strings.Contains(what, "two annotations disagree") || strings.Contains(what, ": ") {
+		t.Errorf("what %q, want it to start %q", what, want)
 	}
 }
 

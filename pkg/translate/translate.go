@@ -1466,10 +1466,10 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	ann := o.GetAnnotations()
 	// invoking exposure to read whether the source load balancer is internal or external, its defined below
-	exp, source := t.exposure(cls, ann)
-	// checking if the exposure couldn't be read, if so the user decides, with no default
+	exp, source, why := t.exposure(cls, ann)
+	// checking if the exposure couldn't be read, if so the user decides, with no default, told why
 	if exp == "" {
-		what := fmt.Sprintf("%s's load balancer exposure can't be read (%s): the value isn't one SetDrift knows, or two annotations disagree. Choose internal or external for %s; an internal load balancer must never become public by a guess", ref, source, t.tgt.Name)
+		what := fmt.Sprintf("%s's load balancer exposure can't be read. %s. Choose internal or external for %s. An internal load balancer must never become public by a guess", ref, why, t.tgt.Name)
 		exp = t.decide(Decision{Feature: "exposure/" + qualified(o), What: what, Options: []string{"internal", "external"}, Basis: Fingerprint(o.Object)})
 		source = "your decision"
 	}
@@ -1637,9 +1637,9 @@ func hasAddedAnnotations(p *Patch) bool {
 	return slices.ContainsFunc(p.Ops, func(o Op) bool { return o.Op == "add" && o.Path == "/metadata/annotations" })
 }
 
-// exposure reads a Service's exposure on the platform that owns its class or annotations, else on the source platform, and says what it went by, invoking SourceExposure, its defined in pkg/capability/readers.go
+// exposure reads a Service's exposure on the platform that owns its class or annotations, else on the source platform, and says what it went by and, for a decision, why, invoking SourceExposure, its defined in pkg/capability/readers.go
 // the source's components count, a Service naming no class from a source running a class mutator, or one whose components aren't known, may have taken an internal class there
-func (t *translator) exposure(cls string, ann map[string]string) (exposure, source string) {
+func (t *translator) exposure(cls string, ann map[string]string) (exposure, source, why string) {
 	return t.m.SourceExposure(cls, ann, t.from, t.comps)
 }
 

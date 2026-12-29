@@ -176,7 +176,7 @@ translate:
     # the Load Balancer Controller's mutating webhook, on by default since v2.5 (enableServiceMutatorWebhook), sets service.k8s.aws/nlb on every LoadBalancer Service created naming no class
     # it skips no type annotation, so type nlb gets the class too, and the controller makes it internal with no scheme
     # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/7dad58c169e1/webhooks/core/service_mutator.go
-    mutator: {component: aws-load-balancer-controller, class: service.k8s.aws/nlb}
+    mutator: {component: aws-load-balancer-controller, what: AWS Load Balancer Controller, class: service.k8s.aws/nlb}
     # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
     # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/
     family: [service.beta.kubernetes.io/aws-load-balancer-]
