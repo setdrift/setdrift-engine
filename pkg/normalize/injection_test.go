@@ -284,5 +284,109 @@ func TestIstioProbePortNamedKept(t *testing.T) {
 	}
 }
 
+// the managedFields entry a Pod made each way has, as kind shows them with Istio 1.32.2, owning the app container with its ports and probes and none of what the injector added
+// kubectl create and Helm 3 write with Update, which owns the defaults the API server set too, server-side apply and Helm 4 with Apply, which owns only what was sent,
+// none leaves a last-applied annotation, and neither shape records a port's value, so nothing in them tells a name from a number
+var probeManagers = map[string]string{
+	"kubectl create":    `{"manager":"kubectl-create","operation":"Update"` + updateOwned,
+	"server-side apply": `{"manager":"kubectl","operation":"Apply"` + applyOwned,
+	"helm 4":            `{"manager":"helm","operation":"Apply"` + applyOwned,
+	"helm 3":            `{"manager":"helm","operation":"Update"` + updateOwned,
+}
+
+// updateOwned and applyOwned are the fieldsV1 an Update and an Apply own in a Pod made with named port probes
+const (
+	updateOwned = `,"apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{"f:metadata":{"f:labels":{".":{},"f:app":{}}},"f:spec":{"f:containers":{"k:{\"name\":\"api\"}":{
+  ".":{},"f:image":{},"f:name":{},"f:ports":{".":{},"k:{\"containerPort\":8080,\"protocol\":\"TCP\"}":{".":{},"f:containerPort":{},"f:name":{},"f:protocol":{}}},
+  "f:readinessProbe":{".":{},"f:failureThreshold":{},"f:httpGet":{".":{},"f:path":{},"f:port":{},"f:scheme":{}},"f:periodSeconds":{},"f:successThreshold":{},"f:timeoutSeconds":{}},
+  "f:livenessProbe":{".":{},"f:failureThreshold":{},"f:periodSeconds":{},"f:successThreshold":{},"f:tcpSocket":{".":{},"f:port":{}},"f:timeoutSeconds":{}}}},
+  "f:dnsPolicy":{},"f:enableServiceLinks":{},"f:restartPolicy":{},"f:schedulerName":{},"f:securityContext":{},"f:terminationGracePeriodSeconds":{}}}}`
+	applyOwned = `,"apiVersion":"v1","fieldsType":"FieldsV1","fieldsV1":{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:containers":{"k:{\"name\":\"api\"}":{
+  ".":{},"f:image":{},"f:name":{},"f:ports":{"k:{\"containerPort\":8080,\"protocol\":\"TCP\"}":{".":{},"f:containerPort":{},"f:name":{}}},
+  "f:readinessProbe":{"f:httpGet":{"f:path":{},"f:port":{}}},"f:livenessProbe":{"f:tcpSocket":{"f:port":{}}}}}}}}`
+)
+
+// unrecordedProbePod gives back a Pod made with the given managedFields entry, its ports json, and a readiness httpGet and liveness tcpSocket the injector rewrote from port 8080,
+// as Istio's injector leaves it, with no last-applied annotation
+func unrecordedProbePod(t *testing.T, manager, ports string) *resource.Object {
+	t.Helper()
+	probers, _ := json.Marshal(`{"/app-health/api/readyz":{"httpGet":{"path":"/ready","port":8080,"scheme":"HTTP"}},"/app-health/api/livez":{"tcpSocket":{"port":8080}}}`)
+	managed := ""
+	if manager != "" {
+		managed = `,"managedFields":[` + manager + `]`
+	}
+	return parse(t, `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"api","namespace":"shop","labels":{"app":"api"}`+managed+`,
+	  "annotations":{"sidecar.istio.io/status":"{\"initContainers\":[\"istio-proxy\"],\"containers\":null,\"volumes\":null,\"imagePullSecrets\":null}"}},
+	  "spec":{"initContainers":[{"name":"istio-proxy","image":"docker.io/istio/proxyv2:1.32.2","restartPolicy":"Always","env":[
+	    {"name":"ISTIO_KUBE_APP_PROBERS","value":`+string(probers)+`}]}],
+	  "containers":[{"name":"api","image":"ghcr.io/acme/shop-api:1.0","ports":`+ports+`,
+	    "readinessProbe":{"httpGet":{"path":"/app-health/api/readyz","port":15020,"scheme":"HTTP"}},
+	    "livenessProbe":{"httpGet":{"path":"/app-health/api/livez","port":15020,"scheme":"HTTP"}}}]}}`)
+}
+
+// probePorts gives back the readiness and liveness probes of the Pod's first container as json
+func probePorts(got map[string]any) string {
+	c := items(got, "spec", "containers")[0]
+	return jsonOf([]any{c["readinessProbe"], c["livenessProbe"]})
+}
+
+// check that a rewritten probe on a Pod no client-side apply made, so with no record of the name it was sent with,
+// gets the name of the container's one port with that number, for each way such a Pod is made
+func TestIstioProbePortNamedUnrecorded(t *testing.T) {
+	const want = `[{"httpGet":{"path":"/ready","port":"http"}},{"tcpSocket":{"port":"http"}}]`
+	for how, manager := range probeManagers {
+		t.Run(how, func(t *testing.T) {
+			o := unrecordedProbePod(t, manager, `[{"name":"http","containerPort":8080,"protocol":"TCP"}]`)
+			got := run(t, o)
+			// checking if the injection went and both probes are back with the port's name
+			if s := probePorts(got); s != want || len(items(got, "spec", "initContainers")) != 0 {
+				t.Errorf("got  %s\nwant %s", s, want)
+			}
+		})
+	}
+}
+
+// check that with no record a rewritten probe keeps its number when no single named port has it, two named ports share it, none has it, or the only one with it has no name,
+// while an unnamed port beside the named one doesnt stand in the way
+func TestIstioProbePortUnrecordedAmbiguous(t *testing.T) {
+	const number = `[{"httpGet":{"path":"/ready","port":8080}},{"tcpSocket":{"port":8080}}]`
+	cases := map[string]struct{ ports, want string }{
+		"two names, one number": {`[{"name":"http","containerPort":8080,"protocol":"TCP"},{"name":"http-udp","containerPort":8080,"protocol":"UDP"}]`, number},
+		"another number":        {`[{"name":"http","containerPort":9090}]`, number},
+		"unnamed only":          {`[{"containerPort":8080}]`, number},
+		"no ports":              {`null`, number},
+		"unnamed beside named":  {`[{"containerPort":8080,"protocol":"UDP"},{"name":"http","containerPort":8080}]`, `[{"httpGet":{"path":"/ready","port":"http"}},{"tcpSocket":{"port":"http"}}]`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := run(t, unrecordedProbePod(t, probeManagers["kubectl create"], tc.ports))
+			// checking if the probes have the name only when one named port has the number
+			if s := probePorts(got); s != tc.want {
+				t.Errorf("got  %s\nwant %s", s, tc.want)
+			}
+		})
+	}
+}
+
+// check that a client-side apply's record wins over the container's ports, a probe it shows was sent with the number keeps it, even with no names at all in the record
+func TestIstioProbePortRecordedNumber(t *testing.T) {
+	o := unrecordedProbePod(t, "", `[{"name":"http","containerPort":8080}]`)
+	ann := o.GetAnnotations()
+	ann["kubectl.kubernetes.io/last-applied-configuration"] = `{"apiVersion":"v1","kind":"Pod","spec":{"containers":[{"name":"api",` +
+		`"readinessProbe":{"httpGet":{"path":"/ready","port":8080}},"livenessProbe":{"tcpSocket":{"port":8080}}}]}}`
+	o.SetAnnotations(ann)
+	// invoking Process on the redactor first, as the export does, its defined in pkg/redact/redact.go
+	if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), []*resource.Object{o}); err != nil {
+		t.Fatal(err)
+	}
+	// checking if the redactor kept an empty record, not none
+	if o.ProbePortNames == nil || len(o.ProbePortNames) != 0 {
+		t.Fatalf("names %v, want an empty record", o.ProbePortNames)
+	}
+	if s := probePorts(run(t, o)); s != `[{"httpGet":{"path":"/ready","port":8080}},{"tcpSocket":{"port":8080}}]` {
+		t.Errorf("probes %s", s)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
