@@ -8,11 +8,11 @@ source:
   needs: [lbc, public-subnets, wafv2-web-acl]
   manifest: source.yaml
 probe: ingress-access
-read:
+reads:
   source:
     - aws wafv2 get-web-acl-for-resource --resource-arn <alb arn>, the probe's web ACL
   target:
-    gke: gcloud compute forwarding-rules list, loadBalancingScheme of the Ingress's rule
+    - 'gke: gcloud compute forwarding-rules list, loadBalancingScheme of the Ingress''s rule'
 expect:
   source: {exposure: external, waf: true}
   # GKE's Ingress has no key for a web ACL, so the default answer keeps it off the internet
@@ -24,7 +24,7 @@ translate:
   targets: [gke]
   args: [--mode, match]
   decisions: {ingress-access/<ns>/web: [internal]}
-meaning: as-decided
+meaning: declared-loss
 variants:
   # the legacy spelling of the prefix lists still narrows who connects
   - id: legacy-prefix-lists

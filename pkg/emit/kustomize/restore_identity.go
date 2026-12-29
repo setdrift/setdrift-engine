@@ -231,9 +231,14 @@ func (d *restoreData) podIdentitySteps(q *playbook, pods []*snapshotv1alpha1.Pod
 		var lines []string
 		// building a create command per association
 		for _, a := range pods {
+			role := flagArg("--role-arn", a.RoleArn)
+			// checking if --cloud couldn't describe it, if so its role is the source's to look up, aws eks describe-pod-identity-association shows it
+			if a.RoleArn == "" {
+				role = "--role-arn '<role ARN, see aws eks describe-pod-identity-association on the source>'"
+			}
 			// each value from the snapshot is checked by flagArg, aws reads a value starting with file:// as a file, its defined in restore_args.go
 			lines = append(lines, fmt.Sprintf(`aws eks create-pod-identity-association --region "$REGION" --cluster-name "$DST_CLUSTER" %s %s %s`,
-				flagArg("--namespace", a.Namespace), flagArg("--service-account", a.ServiceAccount), flagArg("--role-arn", a.RoleArn)))
+				flagArg("--namespace", a.Namespace), flagArg("--service-account", a.ServiceAccount), role))
 		}
 		q.code(lines...)
 	case d.eks && notRead:

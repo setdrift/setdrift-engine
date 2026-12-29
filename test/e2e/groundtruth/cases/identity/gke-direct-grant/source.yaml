@@ -1,0 +1,19 @@
+# identity/gke-direct-grant's source objects, applied in the case's own namespace
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: orders}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: orders}
+spec:
+  selector: {matchLabels: {app: orders}}
+  template:
+    metadata: {labels: {app: orders}}
+    spec:
+      serviceAccountName: orders
+      containers:
+        - {name: app, image: gcr.io/google.com/cloudsdktool/google-cloud-cli:stable, command: [sleep, infinity]}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

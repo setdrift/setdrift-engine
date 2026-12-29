@@ -7,13 +7,13 @@ source:
   needs: [fixture-gke]
   manifest: source.yaml
 probe: ingress-listeners
-read:
+reads:
   source:
     # no HTTP forwarding rule, only the HTTPS one
     - gcloud compute forwarding-rules list --filter="description~<ns>/web" --format="value(name,portRange)"
   target:
-    eks: aws elbv2 describe-listeners for the Ingress's ALB, HTTPS:443 and no HTTP listener
-    aks: the translation's decision https-only/Ingress/<ns>/web, leave-out by default
+    - 'eks: aws elbv2 describe-listeners for the Ingress''s ALB, HTTPS:443 and no HTTP listener'
+    - 'aks: the translation''s decision https-only/Ingress/<ns>/web, leave-out by default'
 expect:
   source: {listeners: ["HTTPS:443"]}
   target: {eks: {listeners: ["HTTPS:443"]}}

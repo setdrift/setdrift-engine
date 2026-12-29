@@ -7,13 +7,13 @@ source:
   needs: [lbc, internal-subnets]
   manifest: source.yaml
 probe: service-access
-read:
+reads:
   source:
     # the managed security group lets in only 10.1.0.0/24, VPC hosts outside it included
     - aws ec2 describe-security-groups on the NLB's security group, its inbound rules
   target:
     # a per-run AKS cluster in setdrift-e2e-testing-rg, after owner approval
-    aks: az network nsg rule list on the node resource group's NSG, a deny rule for VirtualNetwork beside the allow rule for 10.1.0.0/24
+    - 'aks: az network nsg rule list on the node resource group''s NSG, a deny rule for VirtualNetwork beside the allow rule for 10.1.0.0/24'
 expect:
   source: {exposure: internal, sourceRanges: [10.1.0.0/24], vnetOutsideRanges: denied}
   target: {aks: {exposure: internal, sourceRanges: [10.1.0.0/24], vnetOutsideRanges: denied}}

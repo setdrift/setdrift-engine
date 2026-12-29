@@ -7,7 +7,7 @@ source:
   needs: []
   manifest: source.yaml
 probe: ingress-exposure
-read:
+reads:
   source:
     - gcloud compute forwarding-rules list --filter="description~<ns>/web", loadBalancingScheme EXTERNAL or EXTERNAL_MANAGED, and an IPAddress
     # the add-on is on, and the export's --cloud inventory lists it, whether the API sent addonsConfig.httpLoadBalancing or left it out
@@ -15,8 +15,8 @@ read:
     - the export's snapshot, inventory.gcp.addons holds httpLoadBalancing
     - kubectl -n <ns> get ingress web -o jsonpath='{.metadata.annotations.ingress\.kubernetes\.io/forwarding-rule}'
   target:
-    eks: aws elbv2 describe-load-balancers, Scheme internet-facing for the ALB tagged ingress.k8s.aws/stack=<ns>/web
-    aks: az network alb frontend list on Application Gateway for Containers, a public frontend (needs AGC, later phase)
+    - 'eks: aws elbv2 describe-load-balancers, Scheme internet-facing for the ALB tagged ingress.k8s.aws/stack=<ns>/web'
+    - 'aks: az network alb frontend list on Application Gateway for Containers, a public frontend (needs AGC, later phase)'
 expect:
   source: {exposure: external, controller: ingress-gce}
   evidence:

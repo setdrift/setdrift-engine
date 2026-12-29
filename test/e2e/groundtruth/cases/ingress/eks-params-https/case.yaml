@@ -8,11 +8,11 @@ source:
   needs: [lbc, public-subnets, acm-certificate]
   manifest: source.yaml
 probe: ingress-listeners
-read:
+reads:
   source:
     - aws elbv2 describe-listeners for the Ingress's ALB, HTTPS:443 and no HTTP listener
   target:
-    gke: gcloud compute forwarding-rules list --filter="description~<ns>/web", the HTTPS rule only
+    - 'gke: gcloud compute forwarding-rules list --filter="description~<ns>/web", the HTTPS rule only'
 expect:
   source: {listeners: ["HTTPS:443"]}
   target: {gke: {listeners: ["HTTPS:443"]}}

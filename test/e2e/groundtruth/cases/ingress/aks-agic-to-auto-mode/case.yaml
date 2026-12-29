@@ -7,12 +7,12 @@ source:
   needs: [per-run-aks, agic]
   manifest: source.yaml
 probe: ingress-backends
-read:
+reads:
   source:
     - az network application-gateway show -g <rg> -n <appgw> --query "{settings:backendHttpSettingsCollection[].protocol,probes:probes[].path,redirects:redirectConfigurations[].redirectType}"
   target:
     # a per-run EKS Auto Mode cluster
-    eks-auto-mode: aws elbv2 describe-target-groups for the Ingress's ALB, TargetType ip, Protocol HTTPS, HealthCheckPath /healthz, and describe-listeners, HTTP:80 redirecting to HTTPS:443
+    - 'eks-auto-mode: aws elbv2 describe-target-groups for the Ingress''s ALB, TargetType ip, Protocol HTTPS, HealthCheckPath /healthz, and describe-listeners, HTTP:80 redirecting to HTTPS:443'
 expect:
   source: {backendProtocol: HTTPS, healthCheckPath: /healthz, httpRedirect: true}
   target: {eks-auto-mode: {targetType: ip, backendProtocol: HTTPS, healthCheckPath: /healthz, httpRedirect: true, address: assigned}}

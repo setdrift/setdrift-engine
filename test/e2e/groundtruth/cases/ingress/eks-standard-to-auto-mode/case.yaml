@@ -7,11 +7,11 @@ source:
   needs: [lbc, public-subnets, waf-classic-web-acl]
   manifest: source.yaml
 probe: ingress-access
-read:
+reads:
   source:
     - aws waf-regional get-web-acl-for-resource --resource-arn <alb arn>, the probe's web ACL
   target:
-    eks: the translation's decision ingress-access/<ns>/web, leave-out by default, on an Auto Mode cluster
+    - 'eks: the translation''s decision ingress-access/<ns>/web, leave-out by default, on an Auto Mode cluster'
 expect:
   source: {exposure: external, waf: true}
   target: {eks: {left-out: true}}
@@ -22,7 +22,7 @@ translate:
   targets: [eks]
   args: [--mode, match, --target-profile, target-profile.yaml]
   decisions: {ingress-access/<ns>/web: [leave-out]}
-meaning: as-decided
+meaning: declared-loss
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

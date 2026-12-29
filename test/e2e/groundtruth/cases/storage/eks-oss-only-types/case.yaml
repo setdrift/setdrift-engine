@@ -1,0 +1,31 @@
+# EKS Auto Mode classes setting the open-source driver's gp3a and configurationType, which Auto Mode's driver isn't shown to take
+# review of #512, finding 7 (low)
+id: storage/eks-oss-only-types
+covers: [ST1, ST2]
+source:
+  cloud: aws
+  variant: auto-mode
+  needs: [eks-auto-mode]
+  manifest: source.yaml
+probe: storage-claim-binding
+reads:
+  source:
+    - each claim's phase and events, and the EBS volume's VolumeType where one is made, aws ec2 describe-volumes
+  target:
+    - nothing applied until the decision is answered; translate exits waiting with storage/shop-gp3a, and the README notes configurationType=multi-az-1 on shop-multi-az as not carried
+expect:
+  source: {shop-gp3a: "the phase and volume type Auto Mode gives, recorded, not assumed", shop-multi-az: "the same"}
+  evidence:
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:61
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:89
+    - https://docs.aws.amazon.com/eks/latest/userguide/create-storage-class.html read 2026-12-29
+translate:
+  targets: [gke]
+  args: [--mode, match]
+  decisions: {storage/shop-gp3a: [leave-out]}
+# the run settles whether Auto Mode takes gp3a and multi-az-1. Until it shows it does, SetDrift asks rather than claims
+meaning: declared-loss
+loss: {field: class, readme: "don't carry over"}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

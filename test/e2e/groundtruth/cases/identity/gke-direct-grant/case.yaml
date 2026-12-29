@@ -1,0 +1,30 @@
+# a ServiceAccount granted a role to its own principal, no Google service account, exported with --cloud and moved to EKS
+# upstream-audit.md, Workload identity, gcp.yaml reads only the annotation (medium)
+id: identity/gke-direct-grant
+covers: [ID3, ID7]
+source:
+  cloud: gcp
+  needs: [workload-identity-federation, test-bucket]
+  manifest: source.yaml
+  cloudSetup:
+    - gcloud storage buckets add-iam-policy-binding gs://<test-bucket> --role roles/storage.objectViewer --member principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project>.svc.id.goog/subject/ns/<case namespace>/sa/orders
+probe: pod-identity
+reads:
+  source:
+    - gcloud storage ls gs://<test-bucket> run in the Pod succeeds as the ServiceAccount's principal
+  target:
+    - nothing applied until the decision is answered; translate exits waiting with identity-trace/<case namespace>/orders naming roles/storage.objectViewer
+expect:
+  source: {orders: can-read-bucket}
+  evidence:
+    - https://cloud.google.com/kubernetes-engine/docs/concepts/workload-identity read 2026-12-29
+translate:
+  targets: [eks]
+  args: [--mode, match]
+  export: [--cloud]
+  decisions: {identity-trace/shop/orders: [none]}
+meaning: declared-loss
+loss: {field: identity, readme: "uses no Google Cloud identity, as decided"}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

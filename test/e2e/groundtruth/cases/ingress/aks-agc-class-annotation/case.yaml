@@ -8,13 +8,13 @@ source:
   needs: [agc-helm-1.13]
   manifest: source.yaml
 probe: ingress-exposure
-read:
+reads:
   source:
     # each frontend the ALB Controller made, a private one has publicNetworkAccess disabled and no public IP address
     - az rest --method GET --url ".../providers/Microsoft.ServiceNetworking/trafficControllers/<agc>/frontends?api-version=2026-03-01", properties.publicNetworkAccess of each Ingress's frontend
   target:
-    gke: gcloud compute forwarding-rules list, loadBalancingScheme of each Ingress's rule
-    eks: aws elbv2 describe-load-balancers, Scheme of each Ingress's ALB
+    - 'gke: gcloud compute forwarding-rules list, loadBalancingScheme of each Ingress''s rule'
+    - 'eks: aws elbv2 describe-load-balancers, Scheme of each Ingress''s ALB'
 expect:
   source: {exposure: {web-external: external, web-internal: internal}, controller: alb.networking.azure.io/alb-controller}
   evidence:

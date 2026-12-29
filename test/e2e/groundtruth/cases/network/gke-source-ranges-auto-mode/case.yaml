@@ -8,12 +8,12 @@ source:
   needs: [fixture-gke]
   manifest: source.yaml
 probe: service-access
-read:
+reads:
   source:
     # the firewall rule GKE made for the Service lets in only the range
     - gcloud compute firewall-rules list --filter="name~k8s-fw-" --format="value(name,sourceRanges)"
   target:
-    eks: aws elbv2 describe-load-balancers for the Service's NLB, then aws ec2 describe-security-groups on its security group, the inbound rules' CIDRs
+    - 'eks: aws elbv2 describe-load-balancers for the Service''s NLB, then aws ec2 describe-security-groups on its security group, the inbound rules'' CIDRs'
 expect:
   source: {exposure: external, sourceRanges: [203.0.113.0/24]}
   # on Auto Mode the target lets in only 203.0.113.0/24, written in spec.loadBalancerSourceRanges

@@ -7,12 +7,12 @@ source:
   needs: [lbc, public-subnets]
   manifest: source.yaml
 probe: service-access
-read:
+reads:
   source:
     - aws ec2 describe-security-groups on the NLB's security groups, only the test's own group, letting in 203.0.113.0/24
   target:
-    gke: gcloud compute forwarding-rules list, loadBalancingScheme of the Service's rule
-    aks: az network lb frontend-ip list, the Service's frontend has a private address
+    - 'gke: gcloud compute forwarding-rules list, loadBalancingScheme of the Service''s rule'
+    - 'aks: az network lb frontend-ip list, the Service''s frontend has a private address'
 expect:
   source: {exposure: external, sourceRanges: [203.0.113.0/24]}
   # neither target has a key for an AWS security group, so the default answer keeps it off the internet
@@ -23,7 +23,7 @@ translate:
   targets: [gke, aks]
   args: [--mode, match]
   decisions: {service-access/<ns>/web: [internal]}
-meaning: as-decided
+meaning: declared-loss
 variants:
   # answered external it's public on the target, with a note to restrict it by hand
   - id: answered-external

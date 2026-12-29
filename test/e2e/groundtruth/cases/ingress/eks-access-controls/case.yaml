@@ -7,11 +7,11 @@ source:
   needs: [lbc, public-subnets]
   manifest: source.yaml
 probe: ingress-access
-read:
+reads:
   source:
     - aws ec2 describe-security-groups on the ALB's security group, inbound only from 203.0.113.0/24
   target:
-    gke: gcloud compute forwarding-rules list, loadBalancingScheme of the Ingress's rule
+    - 'gke: gcloud compute forwarding-rules list, loadBalancingScheme of the Ingress''s rule'
 expect:
   source: {exposure: external, sourceRanges: [203.0.113.0/24]}
   # GKE's Ingress has no allowlist key, so the default answer keeps it off the internet
@@ -23,7 +23,7 @@ translate:
   targets: [gke]
   args: [--mode, match]
   decisions: {ingress-access/<ns>/web: [internal]}
-meaning: as-decided
+meaning: declared-loss
 variants:
   # the auth-type on the backend Service, with web pointed at it, counts as the Ingress's
   - id: auth-on-service

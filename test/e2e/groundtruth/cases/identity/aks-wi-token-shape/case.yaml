@@ -1,0 +1,28 @@
+# an Azure Workload Identity ServiceAccount with a token expiration, and a Pod skipping two containers, moved to EKS and GKE
+# upstream-audit.md, Workload identity, authority host hardcoded, skip-containers and expiration ignored (medium)
+id: identity/aks-wi-token-shape
+covers: [ID2, ID4]
+source:
+  cloud: azure
+  needs: [workload-identity, test-managed-identity]
+  manifest: source.yaml
+probe: pod-token
+reads:
+  source:
+    - the mutated Pod from the API server, its projected token's expirationSeconds, AZURE_AUTHORITY_HOST, AZURE_TENANT_ID, and which containers have the mount
+  target:
+    - the same fields of the translated Pod, and an Entra token exchange with its token from the target, once RESTORE.md's federated credential is made
+expect:
+  source: {expirationSeconds: 7200, AZURE_AUTHORITY_HOST: "https://login.microsoftonline.com/", mounted: [app], skipped: [sidecar, logger]}
+  evidence:
+    - Azure/azure-workload-identity@v1.6.3 pkg/webhook/webhook.go:384-395, 399-424, 452-458 and 578-590
+    - Azure/azure-workload-identity@v1.6.3 pkg/webhook/consts.go:24-29
+translate:
+  targets: [eks, gke]
+  args: [--mode, match]
+  decisions: {identity/shop/orders: [keep-source]}
+# the authority host is the public cloud's, said in a note, since the export doesn't show the webhook's cloud. A sovereign cloud fixture would be the only way to see it differ
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

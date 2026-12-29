@@ -25,6 +25,7 @@ var decisionKinds = []struct {
 	{"ingress-class/webapprouting.kubernetes.azure.com", [][]string{{Internal, External}}},
 	{"ingress-group/shop", [][]string{{Internal, External}}},
 	{"zone-redundancy/fast", [][]string{{MultiAZ, SingleZone}}},
+	{"storage-zones/fast", [][]string{{LeaveOut}}},
 	{"claim-class/fast", [][]string{{KeepSource, LeaveOut}, {KeepSource}}},
 	{"shared-claim/shop/data", [][]string{{LeaveOut}, {SharedFile, LeaveOut}, {AsIs, LeaveOut}, {SharedFile, AsIs, LeaveOut}, {AsIs}, {SharedFile, AsIs}}},
 	{"identity-trace/shop/web", [][]string{{NoIdentity}}},
@@ -40,12 +41,14 @@ var decisionKinds = []struct {
 	{"storage-per-gib/fast", [][]string{{BelowSource, LeaveOut}}},
 	{"storage-built/fast", [][]string{{Equivalent, LeaveOut}}},
 	{"identity/shop/web", [][]string{{KeepSource, LeaveOut}}},
+	{"identity-store/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"secret-store/shop/vault", [][]string{{KeepSource, Equivalent}}},
 	{"service-access/shop/web", [][]string{{Internal, External, LeaveOut}, {Internal, LeaveOut}}},
 	{"ingress-access/shop/web", [][]string{{Internal, External, LeaveOut}, {Internal, LeaveOut}}},
 	{"source-ranges/shop/web", [][]string{{RangesOnly, WithNetwork}}},
 	{"https-only/Service/shop/web", [][]string{{LeaveOut, AllowPlain}}},
 	{"default-deny/Deployment/shop/web", [][]string{{Equivalent, AcceptUnenforced}}},
+	{"secret-files/shop/orders", [][]string{{AsIs, LeaveOut}}},
 }
 
 // check that every option of every decision kind, written to translate-decisions.yaml and chosen there, reads back as chosen, so no decision is one the user can't answer

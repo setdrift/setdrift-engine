@@ -1,0 +1,34 @@
+# storage/eks-new-volume-types's source objects, applied in the case's own namespace
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: general}
+provisioner: ebs.csi.aws.com
+parameters: {type: gp3a}
+volumeBindingMode: WaitForFirstConsumer
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: iops}
+provisioner: ebs.csi.aws.com
+parameters: {type: io2a, iops: "3000"}
+volumeBindingMode: WaitForFirstConsumer
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: shop-general}
+spec: {storageClassName: general, accessModes: [ReadWriteOnce], resources: {requests: {storage: 4Gi}}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: shop-iops}
+spec: {storageClassName: iops, accessModes: [ReadWriteOnce], resources: {requests: {storage: 4Gi}}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: shop}
+spec:
+  containers: [{name: app, image: nginx, volumeMounts: [{name: a, mountPath: /a}, {name: b, mountPath: /b}]}]
+  volumes: [{name: a, persistentVolumeClaim: {claimName: shop-general}}, {name: b, persistentVolumeClaim: {claimName: shop-iops}}]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

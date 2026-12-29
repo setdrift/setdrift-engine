@@ -9,13 +9,13 @@ source:
   needs: [per-run-aks, windows-pool, swiftv2-pool, azure-cni]
   manifest: source.yaml
 probe: pod-reachability
-read:
+reads:
   source:
     # a client Pod in another namespace can't reach the web Pod, and the web Pod can't reach out
     - kubectl run client --rm -i --image=busybox -- wget -T 5 -qO- http://<web pod ip>
   target:
-    eks: the same probe on the target, with its network policy agent on
-    gke: the same probe on the target, with Dataplane V2
+    - 'eks: the same probe on the target, with its network policy agent on'
+    - 'gke: the same probe on the target, with Dataplane V2'
 expect:
   source: {ingress: denied, egress: denied}
   target: {eks: {ingress: denied, egress: denied}, gke: {ingress: denied, egress: denied}}

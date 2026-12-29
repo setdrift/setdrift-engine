@@ -8,14 +8,14 @@ source:
   needs: [per-run-aks, agic]
   manifest: source.yaml
 probe: ingress-exposure
-read:
+reads:
   source:
     # the listener AGIC wrote for each Ingress and the frontend IP configuration it uses
     - az network application-gateway show -g <rg> -n <appgw> --query "httpListeners[].{name:name,frontend:frontendIPConfiguration.id}"
     - az network application-gateway frontend-ip list -g <rg> --gateway-name <appgw> --query "[].{id:id,private:privateIPAddress,public:publicIPAddress.id}"
     - kubectl -n kube-system get configmap ingress-appgw-cm -o jsonpath='{.data.USE_PRIVATE_IP}'
   target:
-    eks: aws elbv2 describe-load-balancers, Scheme of each Ingress's ALB
+    - 'eks: aws elbv2 describe-load-balancers, Scheme of each Ingress''s ALB'
 expect:
   # web-true, web-one and web-t are on a private listener whatever USE_PRIVATE_IP is
   source: {exposure: {web-true: internal, web-one: internal, web-t: internal}, controller: azure/application-gateway}

@@ -1,0 +1,32 @@
+# an EBS Multi-AZ class, moved to GKE and AKS
+# upstream-audit.md, Storage, no zoneRedundant for configurationType multi-az-1 (medium)
+id: storage/eks-multi-az
+covers: [ST5]
+source:
+  cloud: aws
+  needs: [ebs-csi, ebs-csi-at-least-v1.70.0, nodes-in-two-zones]
+  manifest: source.yaml
+probe: storage-claim-binding
+reads:
+  source:
+    - the EBS volume's Multi-AZ configuration, aws ec2 describe-volumes (its configuration and standby zone)
+  target:
+    - the disk's replication, gcloud compute disks describe (replicaZones) or az disk show (sku ZRS), and the claim's phase
+expect:
+  source: {zones: 2}
+  evidence:
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:238-243 (configurationType multi-az-1 is the only value)
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 docs/parameters.md:28 (a standby copy in a second zone)
+translate:
+  targets: [gke, aks]
+  args: [--mode, match]
+  decisions: {zone-redundancy/multi: [multi-az, single-zone]}
+# multi-az lists the redundancy as work to do and the disk is in one zone, single-zone says it in the README
+meaning: declared-loss
+loss: {field: zones, readme: "multi's zone redundancy"}
+# --mode source-floor writes GKE's regional-pd and AKS's ZRS, both two-zone, checked as a second run
+also:
+  - {args: [--mode, source-floor], meaning: same}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

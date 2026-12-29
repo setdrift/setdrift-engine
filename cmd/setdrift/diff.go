@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect"
@@ -875,6 +876,13 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 		// printing each limit on its own line
 		for _, n := range r.Limited {
 			fmt.Fprintf(w, "  %s\n", n)
+		}
+	}
+	// checking if a side's agent couldn't read some API groups, if so each side's finding is printed with its fix
+	if len(r.UnreadGroups) > 0 {
+		fmt.Fprintln(w, "\nNot readable by the agent, so not compared:")
+		for _, n := range r.UnreadGroups {
+			fmt.Fprintf(w, "  %s\n", shellmd.Comment(n))
 		}
 	}
 	// checking if the later side was refused types the earlier one listed, if so each is printed apart from deletions

@@ -1,0 +1,31 @@
+# a ServiceAccount with only a Pod Identity association on an EKS Auto Mode cluster, which runs the agent on its nodes, exported without --cloud
+# review of #512, finding 2 (medium-high)
+id: identity/eks-auto-mode-pod-identity
+covers: [ID7, ID8]
+source:
+  cloud: aws
+  variant: auto-mode
+  needs: [eks-auto-mode, test-role-api-pod-identity]
+  manifest: source.yaml
+  cloudSetup:
+    - aws eks create-pod-identity-association --cluster-name <auto fixture> --namespace <case namespace> --service-account api --role-arn <test-role-api-pod-identity>
+probe: pod-identity
+reads:
+  source:
+    - aws sts get-caller-identity in the Pod, the association's role, with no eks-pod-identity-agent DaemonSet in kube-system
+  target:
+    - nothing applied until the decision is answered; translate exits waiting with identity-trace/<case namespace>/api in translate-decisions.yaml
+expect:
+  source: {api: test-role-api-pod-identity, agentDaemonSet: false}
+  evidence:
+    - https://docs.aws.amazon.com/eks/latest/userguide/automode.html read 2026-12-29
+    - https://docs.aws.amazon.com/eks/latest/userguide/pod-id-agent-setup.html read 2026-12-29
+translate:
+  targets: [gke]
+  args: [--mode, match]
+  decisions: {identity-trace/shop/api: [none]}
+meaning: declared-loss
+loss: {field: identity, readme: "uses no AWS identity, as decided"}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

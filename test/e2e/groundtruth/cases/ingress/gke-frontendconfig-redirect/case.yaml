@@ -7,12 +7,12 @@ source:
   needs: [fixture-gke]
   manifest: source.yaml
 probe: ingress-listeners
-read:
+reads:
   source:
     # the HTTP forwarding rule's URL map answers with a redirect to HTTPS
-    - curl -sI http://<ingress ip>/ -H "Host: web.shop.acme.com", a 301 to https
+    - 'curl -sI http://<ingress ip>/ -H "Host: web.shop.acme.com", a 301 to https'
   target:
-    eks: aws elbv2 describe-listeners and describe-rules for the Ingress's ALB, HTTP:80 redirecting to HTTPS:443
+    - 'eks: aws elbv2 describe-listeners and describe-rules for the Ingress''s ALB, HTTP:80 redirecting to HTTPS:443'
 expect:
   source: {http: redirect-to-https}
   target: {eks: {http: redirect-to-https}}

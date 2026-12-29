@@ -1,0 +1,30 @@
+# a ServiceAccount with an IRSA annotation and a Pod Identity association, exported with --cloud by credentials denied eks:DescribePodIdentityAssociation
+# review of #512, finding 4 (medium)
+id: identity/eks-pod-identity-undescribed
+covers: [ID7, ID8]
+source:
+  cloud: aws
+  needs: [pod-identity-agent, irsa, test-role-api-pod-identity, test-role-api-irsa, export-role-without-describe-pod-identity-association]
+  manifest: source.yaml
+  cloudSetup:
+    - aws eks create-pod-identity-association --cluster-name <fixture> --namespace <case namespace> --service-account api --role-arn <test-role-api-pod-identity>
+probe: pod-identity
+reads:
+  source:
+    - aws sts get-caller-identity in the Pod, the association's role and not the annotation's
+  target:
+    - nothing applied until the decision is answered; translate exits waiting with identity-trace/<case namespace>/api, and no identity/<case namespace>/api offering the IRSA role
+expect:
+  source: {api: test-role-api-pod-identity}
+  evidence:
+    - aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/handler/handler.go:450
+    - https://docs.aws.amazon.com/eks/latest/APIReference/API_ListPodIdentityAssociations.html read 2026-12-29
+translate:
+  targets: [gke]
+  args: [--mode, match]
+  decisions: {identity-trace/shop/api: [none]}
+meaning: declared-loss
+loss: {field: identity, readme: "uses no AWS identity, as decided"}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

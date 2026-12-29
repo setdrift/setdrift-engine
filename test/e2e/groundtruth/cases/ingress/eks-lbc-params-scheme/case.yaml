@@ -8,13 +8,13 @@ source:
   needs: [lbc, internal-subnets]
   manifest: source.yaml
 probe: ingress-exposure
-read:
+reads:
   source:
     - aws elbv2 describe-load-balancers, then describe-tags for ingress.k8s.aws/stack=<ns>/web, its Scheme
     - kubectl -n <ns> describe ingress web, no error event
   target:
-    gke: gcloud compute forwarding-rules list, loadBalancingScheme of the Ingress's rule
-    aks: the translation's decision ingress/<ns>/web, AKS's Application Gateway for Containers has no private Ingress frontend
+    - 'gke: gcloud compute forwarding-rules list, loadBalancingScheme of the Ingress''s rule'
+    - 'aks: the translation''s decision ingress/<ns>/web, AKS''s Application Gateway for Containers has no private Ingress frontend'
 expect:
   source: {exposure: internal, controller: ingress.k8s.aws/alb}
   evidence:

@@ -1,0 +1,27 @@
+# identity/aks-wi-token-shape's source objects, applied in the case's own namespace
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders
+  labels: {azure.workload.identity/use: "true"}
+  annotations:
+    azure.workload.identity/client-id: "<test-managed-identity client ID>"
+    azure.workload.identity/tenant-id: "<Entra tenant ID>"
+    azure.workload.identity/service-account-token-expiration: "7200"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: orders}
+spec:
+  selector: {matchLabels: {app: orders}}
+  template:
+    metadata: {labels: {app: orders, azure.workload.identity/use: 'true'}, annotations: {azure.workload.identity/skip-containers: 'sidecar; logger'}}
+    spec:
+      serviceAccountName: orders
+      containers:
+        - {name: app, image: public.ecr.aws/aws-cli/aws-cli:2.27.0, command: [sleep, infinity]}
+        - {name: sidecar, image: public.ecr.aws/aws-cli/aws-cli:2.27.0, command: [sleep, infinity]}
+        - {name: logger, image: public.ecr.aws/aws-cli/aws-cli:2.27.0, command: [sleep, infinity]}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

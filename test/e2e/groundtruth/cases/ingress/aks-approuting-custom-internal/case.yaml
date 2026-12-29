@@ -8,14 +8,14 @@ source:
   needs: [app-routing]
   manifest: source.yaml
 probe: ingress-exposure
-read:
+reads:
   source:
     - kubectl get ingressclass nginx-internal -o jsonpath='{.spec.controller}'
     - kubectl -n app-routing-system get service -l app.kubernetes.io/component=controller -o json, the nginx-internal controller's Service annotations and status.loadBalancer.ingress[0].ip
     - az network lb frontend-ip list -g <fixture MC_ group> --lb-name kubernetes-internal, the frontend with that IP has a privateIPAddress and a subnet
   target:
-    eks: aws elbv2 describe-load-balancers, Scheme of the ALB tagged ingress.k8s.aws/stack=<ns>/web, and kubectl get ingressclass nginx-internal (expect not found, it was left out)
-    gke: gcloud compute forwarding-rules list, loadBalancingScheme INTERNAL_MANAGED for the Ingress
+    - 'eks: aws elbv2 describe-load-balancers, Scheme of the ALB tagged ingress.k8s.aws/stack=<ns>/web, and kubectl get ingressclass nginx-internal (expect not found, it was left out)'
+    - 'gke: gcloud compute forwarding-rules list, loadBalancingScheme INTERNAL_MANAGED for the Ingress'
 expect:
   source: {exposure: internal, controller: approuting.kubernetes.azure.com/nginx-internal}
   evidence:

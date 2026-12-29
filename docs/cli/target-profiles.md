@@ -62,11 +62,13 @@ A `target` value marked `required: true` stops the translation when a `map` or `
 | `target-defaults` | The target's default class, with none of the source's IOPS or throughput | One zone, the target's default, listed in what doesn't carry over | The target's default, except an internal load balancer is never made public without a decision | `accept-unenforced` by default |
 | `source-floor` | The same tier or higher, never below the source's IOPS or throughput, otherwise a decision | Redundant on the target where it can be, like GKE's regional persistent disk, otherwise a decision | The same exposure, otherwise a decision | `require`, with no default |
 
-The target's default class is the one a new cluster marks default, `managed-csi` on AKS and `standard-rwo` on GKE. EKS marks none, so `target-defaults` writes gp3, its general-purpose class.
+On GKE the class `target-defaults` writes is `standard-rwo`, the class a new cluster marks default. On AKS it's `managed-csi`, which has the same Standard SSD disks as `default`, the class AKS marks default. EKS marks none, so `target-defaults` writes gp3, its general-purpose class.
 
 Every mode, `target-defaults` too, still asks about a StorageClass whose driver built cloud resources outside the cluster, like an Azure Files storage account (`storage-built`). The target needs its own storage set up, and no default can do that.
 
-Under `source-floor` an EKS export taken without `--cloud` also asks about each ServiceAccount a workload runs as that names no IAM role, since an EKS Pod Identity association gives a role the export can't see. A GKE export taken without `--cloud` asks about these in every mode.
+In every mode, an EKS export taken without `--cloud` asks about each ServiceAccount a workload runs as that names no IAM role, since an EKS Pod Identity association gives a role the export can't see. It doesn't ask when the export shows the source ran neither the Pod Identity Agent, which every association needs, nor EKS Auto Mode, which runs the agent on its own nodes. A GKE export taken without `--cloud` asks about these in every mode too.
+
+This used to be asked under `source-floor` only. It's asked in every mode now because a missed association loses the role whatever the mode, so `match` and `target-defaults` would otherwise give the Pods no AWS identity without saying so.
 
 A class, map entry or decision in the target profile comes before the mode. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another.
 
@@ -112,7 +114,7 @@ map:
     shop/orders: role/shop-orders
 ```
 
-Either way, the claims land on `gp3` and `efs-sc`, the images on `123456789012.dkr.ecr.us-east-1.amazonaws.com/shop/...`, and `shop/orders` on the role `shop-orders`. A Pod pinned to AKS's `userpool` is pinned to the node group `shop-ng`, and one pinned to a GKE pool keeps its pool's name. On GKE the role was granted to the ServiceAccount directly, so the export shows no trace of it, and the profile declares it. Here the AKS `default` class uses zone-redundant disks (ZRS) and gp3 doesn't, so translate also asks about that once.
+Either way, the claims land on `gp3` and `efs-sc`, the images on `123456789012.dkr.ecr.us-east-1.amazonaws.com/shop/...`, and `shop/orders` on the role `shop-orders`. A Pod pinned to AKS's `userpool` is pinned to the node group `shop-ng`, and one pinned to a GKE pool keeps its pool's name. On GKE the role was granted to the ServiceAccount directly, so the export shows no trace of it, and the profile declares it. A source class with zone-redundant disks, like `skuName: StandardSSD_ZRS`, gets one more question, since gp3 is in one zone.
 
 ```sh
 setdrift translate acme-shop-aks --target-profile eks-prod-from-aks.yaml

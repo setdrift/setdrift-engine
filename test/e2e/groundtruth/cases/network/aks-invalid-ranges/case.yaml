@@ -7,11 +7,11 @@ source:
   needs: [fixture-aks]
   manifest: source.yaml
 probe: lb-source-ranges
-read:
+reads:
   source:
     - az network nsg rule list for the cluster's NSG, only 203.0.113.0/24 allowed and the VNet denied
   target:
-    eks: aws ec2 describe-security-groups on the NLB's security group, only 203.0.113.0/24, and the NLB internal by the default answer
+    - 'eks: aws ec2 describe-security-groups on the NLB''s security group, only 203.0.113.0/24, and the NLB internal by the default answer'
 expect:
   source: {sourceRanges: [203.0.113.0/24], denyAllExcept: true}
   target: {eks: {sourceRanges: [203.0.113.0/24], exposure: internal}}
@@ -22,7 +22,7 @@ translate:
   targets: [eks]
   args: [--mode, match]
   decisions: {service-access/<ns>/web: [internal]}
-meaning: as-decided
+meaning: declared-loss
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
