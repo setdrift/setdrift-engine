@@ -77,6 +77,9 @@ func redactObject(o *resource.Object) {
 		}
 	}
 
+	// invoking dropCopies to drop every other annotation holding a copy of an object, like kapp's or wrangler's, plain or encoded, its defined in copies.go
+	dropCopies(o, isSecret)
+
 	// invoking cleanOrigins to drop credentials from the repo URLs in Kustomize's build metadata, its defined in origin.go
 	cleanOrigins(o)
 
@@ -166,6 +169,7 @@ const serviceAccountTokenType = "kubernetes.io/service-account-token" //#nosec G
 
 // redactMap takes a Secret and one of its fields, data or stringData, and drops every value in it, encoded says the values are base64 like in data
 // a key a controller generated is deleted outright, since the controller writes it again in a new cluster, every other key keeps its name with a placeholder value
+// a key that looks like a credential itself, as some tools write a token as a key, is renamed to its stand-in, redacted-key, so the name leaves the cluster in no export, snapshot or redaction path
 func redactMap(o *resource.Object, field string, encoded bool) {
 	m, ok := o.Object[field].(map[string]any)
 	// checking if the field is missing or not a map, if so the object is left as it is
@@ -180,8 +184,17 @@ func redactMap(o *resource.Object, field string, encoded bool) {
 	sort.Strings(keys)
 	// invoking keyOwners to find the field managers of each key, its defined in generated.go
 	owners := keyOwners(o, field)
+	// invoking SiblingLabels to find the keys that look like a credential and the stand-in each is renamed to, its defined in label.go
+	standIns := SiblingLabels(keys)
 	// replacing each key's value, in sorted order
 	for _, k := range keys {
+		// checking if the key looks like a credential, if so its value goes under its stand-in from here on
+		if standIn, ok := standIns[k]; ok {
+			m[standIn] = m[k]
+			delete(m, k)
+			owners[standIn] = owners[k]
+			k = standIn
+		}
 		// invoking generated and checking if only controllers own this key, if so its deleted, its defined in generated.go
 		if controller, ok := generated(owners[k]); ok {
 			// the controller writes it again in a new cluster

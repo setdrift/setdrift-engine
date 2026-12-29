@@ -27,7 +27,8 @@ type valuePattern struct {
 // locators are, for a kind of credential, how to find it inside its pattern's last group, like one part of a URL's path, a kind without one is the whole group
 // each takes the match and its groups, so it can go by the others, like a webhook URL's host, a match it finds none in isnt a credential
 var locators = map[string]func(m []string) (start, end int, ok bool){
-	"a webhook URL token": hookPath,
+	"a webhook URL token":     hookPath,
+	"a token in a URL's path": urlPathToken,
 }
 
 // valuePatterns match values that are credentials whatever theyre called
@@ -91,6 +92,9 @@ var valuePatterns = []valuePattern{
 	// it needs a path after the host, and nothing like a letter, dot or slash before it, so its not the end of a longer host
 	// a slash can be before it when its a proxy's path holding the URL, like forward/ or forward\/, not the scheme's, that URL is the one above
 	{"a webhook URL token", regexp.MustCompile(`(?i)(?:^|[^a-z0-9._/-]|(?:^|[^:/\\])\\?/)(` + makeHosts + `|hooks\.slack\.com)\.?(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
+	// a URL on any host whose path holds a token, like https://discord.com/api/webhooks/<id>/<token> or https://api.telegram.org/bot<id>:<token>/sendMessage, whoever has the URL can use it
+	// its first group is the host and its second the path, the path is judged part by part (urlPathToken), a webhook host is judged by the patterns above first
+	{"a token in a URL's path", regexp.MustCompile(`(?i)\bhttps?:\\?/\\?/(?:[^\s/@?#]+@)?([a-z0-9.-]+)(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
 	{"a Google API key", alnumBound(`AIza[0-9A-Za-z_-]{35}`, false), nil},
 	{"a Google OAuth client secret", alnumBound(`GOCSPX-[A-Za-z0-9_-]{28}`, false), nil},
 	{"a Stripe key", alnumBound(`[rs]k_(?:live|test)_[0-9A-Za-z]{24,}`, false), nil},
@@ -128,6 +132,8 @@ var valuePatterns = []valuePattern{
 	// it starts with 6 random characters, not a fixed prefix, so it keeps \b, after an _ they could be the end of a longer word
 	{"a Kubernetes bootstrap token", regexp.MustCompile(`\b[a-z0-9]{6}\.([a-z0-9]{16})\b`), last(mixedToken)},
 	{"a password in a config file", regexp.MustCompile(`(?im)^[ \t]*(?:requirepass|masterauth|bindpw|rootpw)[ \t]+["']?([^\s"']{4,})`), last(plausibleAssigned)},
+	// a MySQL or MariaDB client given its password joined to -p, like mysql -uroot -p<password> shop in a shell command, not one read from a variable
+	{"a password after a MySQL client's -p", regexp.MustCompile(`(?:^|[\s;&|(\x60'"])(?:mysql|mysqldump|mysqladmin|mysqlimport|mariadb|mariadb-dump|mariadb-admin)(?:\s+[^\s;&|]+)*?\s-p([^\s;&|'"\x60]{4,})`), last(mysqlPassword)},
 	{"a password in a .netrc file", regexp.MustCompile(`(?i)\blogin\s+\S+\s+password\s+(\S{4,})`), last(plausibleAssigned)},
 	{"a password in an XML file", regexp.MustCompile(`(?i)<[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret)>\s*([^<\s]{4,})\s*</`), last(plausibleAssigned)},
 	// a password assigned in a config file held in a ConfigMap, not one read from a variable ($VAR, ${VAR}, {{ .x }})
@@ -582,8 +588,12 @@ func locateEach(p valuePattern, locate func(m []string) (start, end int, ok bool
 		for j < len(v) && !spaceByte(v[j]) {
 			j++
 		}
-		// checking if it could hold a webhook URL, invoking mayHoldHook, its defined below
-		if j > i && mayHoldHook(v[i:j]) {
+		// checking if it could hold a URL the pattern finds, invoking mayHoldHook or the pattern's own check in runChecks, theyre defined below
+		may := mayHoldHook
+		if c, ok := runChecks[p.what]; ok {
+			may = c
+		}
+		if j > i && may(v[i:j]) {
 			// going through the matches in the run, from where the last one ended
 			for off := i; off < j; {
 				ix := p.re.FindStringSubmatchIndex(v[off:j])
@@ -640,6 +650,24 @@ func mayHoldHook(run string) bool {
 	return false
 }
 
+// runChecks are, for a pattern with a locator that isnt a webhook pattern, what a run between spaces must hold to be searched, in place of mayHoldHook
+var runChecks = map[string]func(run string) bool{
+	"a token in a URL's path": mayHoldURL,
+}
+
+// mayHoldURL tells if a run holds http in any case, or a character beyond ASCII, which can match a letter of it without case
+func mayHoldURL(run string) bool {
+	// going through each byte
+	for k := 0; k < len(run); k++ {
+		c := run[k]
+		// checking if its beyond ASCII, or the start of http
+		if c >= 0x80 || ((c == 'h' || c == 'H') && k+4 <= len(run) && strings.EqualFold(run[k:k+4], "http")) {
+			return true
+		}
+	}
+	return false
+}
+
 // groupsInto takes a value and a match's places and gives back the match and its groups as strings, empty for a group that took no part
 // it puts them in buf when its large enough, so a loop over matches makes the list once
 func groupsInto(buf []string, v string, ix []int) []string {
@@ -664,61 +692,63 @@ func groupsInto(buf []string, v string, ix []int) []string {
 // a value with none of them cant match, so the pattern isnt run, which keeps a large ConfigMap fast
 // a kind missing here is always run, and every keyword must be in every match, or a credential would be missed
 var keywords = map[string][]string{
-	"a private key":                       {"-----begin", "putty-user-key-file-"},
-	"an AWS access key":                   {"akia", "asia"},
-	"a JSON web token":                    {"eyj"},
-	"a URL with a token as its user":      {"@"},
-	"a DSN with a password":               {"@tcp(", "@unix(", "@udp("},
-	"a connection string with a password": {"password", "pwd"},
-	"a .pgpass line":                      {":"},
-	"an Azure SAS signature":              {"sig="},
-	"an Azure shared access key":          {"sharedaccesskey="},
-	"an Azure storage account key":        {"accountkey="},
-	"an Azure AD client secret":           {"q~"},
-	"a bearer token":                      {"bearer"},
-	"a basic auth credential":             {"basic"},
-	"a registry auth":                     {`"auth"`},
-	"a password hash":                     {"$"},
-	"a credential in a URL query":         {"token=", "api_key=", "apikey=", "password=", "secret=", "auth="},
-	"a signed URL signature":              {"signature="},
-	"a GitHub token":                      {"ghp_", "gho_", "ghu_", "ghs_", "ghr_"},
-	"a GitHub fine-grained token":         {"github_pat_"},
-	"a GitLab token":                      {"gl"},
-	"a Slack token":                       {"xox", "xapp-"},
-	"a Slack webhook URL":                 {"hooks.slack.com"},
-	"a webhook URL token":                 {"hook"},
-	"a Google API key":                    {"aiza"},
-	"a Google OAuth client secret":        {"gocspx-"},
-	"a Stripe key":                        {"k_live_", "k_test_"},
-	"an npm token":                        {"npm_"},
-	"a PyPI token":                        {"pypi-"},
-	"a Docker Hub token":                  {"dckr_pat_"},
-	"a SendGrid API key":                  {"sg."},
-	"an Anthropic API key":                {"sk-ant-"},
-	"an OpenAI API key":                   {"sk-"},
-	"a Hugging Face token":                {"hf_"},
-	"a HashiCorp Vault token":             {"hvs.", "hvb.", "hvr."},
-	"a Terraform Cloud token":             {".atlasv1."},
-	"a DigitalOcean token":                {"_v1_"},
-	"a Shopify token":                     {"shp"},
-	"a Doppler token":                     {"dp."},
-	"a Grafana token":                     {"glc_", "glsa_"},
-	"a Linear API key":                    {"lin_api_"},
-	"an Atlassian API token":              {"atatt3"},
-	"a Postman API key":                   {"pmak-"},
-	"a New Relic key":                     {"nrak-"},
-	"a Sentry token":                      {"sntr"},
-	"a Telegram bot token":                {":aa"},
-	"a Square token":                      {"eaaa", "sq0atp-", "sq0csp-"},
-	"a Mailchimp API key":                 {"-us"},
-	"a Mailgun API key":                   {"key-"},
-	"a Twilio API key":                    {"sk"},
-	"a Databricks token":                  {"dapi"},
-	"an Alibaba Cloud access key":         {"ltai"},
-	"a SetDrift API token":                {"sdt_"},
-	"an age secret key":                   {"age-secret-key-1"},
-	"a password in a .netrc file":         {"login"},
-	"a password in an XML file":           {"<"},
+	"a private key":                        {"-----begin", "putty-user-key-file-"},
+	"an AWS access key":                    {"akia", "asia"},
+	"a JSON web token":                     {"eyj"},
+	"a URL with a token as its user":       {"@"},
+	"a DSN with a password":                {"@tcp(", "@unix(", "@udp("},
+	"a connection string with a password":  {"password", "pwd"},
+	"a .pgpass line":                       {":"},
+	"an Azure SAS signature":               {"sig="},
+	"an Azure shared access key":           {"sharedaccesskey="},
+	"an Azure storage account key":         {"accountkey="},
+	"an Azure AD client secret":            {"q~"},
+	"a bearer token":                       {"bearer"},
+	"a basic auth credential":              {"basic"},
+	"a registry auth":                      {`"auth"`},
+	"a password hash":                      {"$"},
+	"a credential in a URL query":          {"token=", "api_key=", "apikey=", "password=", "secret=", "auth="},
+	"a signed URL signature":               {"signature="},
+	"a GitHub token":                       {"ghp_", "gho_", "ghu_", "ghs_", "ghr_"},
+	"a GitHub fine-grained token":          {"github_pat_"},
+	"a GitLab token":                       {"gl"},
+	"a Slack token":                        {"xox", "xapp-"},
+	"a Slack webhook URL":                  {"hooks.slack.com"},
+	"a webhook URL token":                  {"hook"},
+	"a token in a URL's path":              {"http"},
+	"a password after a MySQL client's -p": {"mysql", "mariadb"},
+	"a Google API key":                     {"aiza"},
+	"a Google OAuth client secret":         {"gocspx-"},
+	"a Stripe key":                         {"k_live_", "k_test_"},
+	"an npm token":                         {"npm_"},
+	"a PyPI token":                         {"pypi-"},
+	"a Docker Hub token":                   {"dckr_pat_"},
+	"a SendGrid API key":                   {"sg."},
+	"an Anthropic API key":                 {"sk-ant-"},
+	"an OpenAI API key":                    {"sk-"},
+	"a Hugging Face token":                 {"hf_"},
+	"a HashiCorp Vault token":              {"hvs.", "hvb.", "hvr."},
+	"a Terraform Cloud token":              {".atlasv1."},
+	"a DigitalOcean token":                 {"_v1_"},
+	"a Shopify token":                      {"shp"},
+	"a Doppler token":                      {"dp."},
+	"a Grafana token":                      {"glc_", "glsa_"},
+	"a Linear API key":                     {"lin_api_"},
+	"an Atlassian API token":               {"atatt3"},
+	"a Postman API key":                    {"pmak-"},
+	"a New Relic key":                      {"nrak-"},
+	"a Sentry token":                       {"sntr"},
+	"a Telegram bot token":                 {":aa"},
+	"a Square token":                       {"eaaa", "sq0atp-", "sq0csp-"},
+	"a Mailchimp API key":                  {"-us"},
+	"a Mailgun API key":                    {"key-"},
+	"a Twilio API key":                     {"sk"},
+	"a Databricks token":                   {"dapi"},
+	"an Alibaba Cloud access key":          {"ltai"},
+	"a SetDrift API token":                 {"sdt_"},
+	"an age secret key":                    {"age-secret-key-1"},
+	"a password in a .netrc file":          {"login"},
+	"a password in an XML file":            {"<"},
 	// both config-file patterns share the name, so these cover both, the words of the generic one and requirepass, masterauth, bindpw and rootpw
 	"a password in a config file": {"password", "passwd", "pwd", "secret", "token", "apikey", "api_key", "api-key", "accesskey", "access_key", "access-key",
 		"privatekey", "private_key", "private-key", "requirepass", "masterauth", "bindpw", "rootpw"},
@@ -1606,6 +1636,98 @@ func hookPath(m []string) (start, end int, ok bool) {
 		i += j + 1
 	}
 	return 0, 0, false
+}
+
+// urlPathToken takes a URL's match on any host, its host and path, and gives back where in the path its token is
+// once a part names a hook, like webhooks in /api/webhooks/<id>/<token> or hooks in /hooks/<id>, the parts after it are judged as a webhook URL's are, lower-case tokens too (hookPieces)
+// before that, a piece is a token only when it looks random by itself (pathTokenPiece), so a git ID, a UUID, a word or a file named by a build hash is kept
+// a host in the cluster gives no token
+func urlPathToken(m []string) (start, end int, ok bool) {
+	host, path := m[1], m[len(m)-1]
+	// invoking inCluster to check the host, its defined above
+	if inCluster(host) {
+		return 0, 0, false
+	}
+	prev, hooked := "", false
+	// going through the parts between slashes, keeping where each starts
+	for i := 0; i < len(path); {
+		j := strings.IndexByte(path[i:], '/')
+		if j < 0 {
+			j = len(path) - i
+		}
+		raw := path[i : i+j]
+		part := strings.TrimRight(raw, "\\")
+		// checking if a part before named a hook, if so this one is judged as a webhook URL's, invoking hookPieces, its defined below
+		if hooked {
+			if st, en, found := hookPieces(prev, part, hookSplits, hookMoreSplits, true); found {
+				return i + st, i + en, true
+			}
+		} else if st, en, found := randomPiece(part); found {
+			// invoking randomPiece to find a piece that looks random by itself, its defined below
+			return i + st, i + en, true
+		}
+		// invoking hookWord to check if the part names a hook, its defined below
+		hooked = hooked || hookWord(part)
+		name, _, _ := strings.Cut(raw, ";")
+		prev = strings.ToLower(name)
+		i += j + 1
+	}
+	return 0, 0, false
+}
+
+// hookWord tells if a part of a URL's path names a hook, letters only and holding hook, like hooks, webhooks, webhookb2 or IncomingWebhook
+func hookWord(part string) bool {
+	// checking each byte is a letter or a digit
+	for i := range len(part) {
+		if c := part[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return strings.Contains(strings.ToLower(part), "hook")
+}
+
+// randomPiece takes a part of a URL's path and gives back where in it a piece that looks random is, split at the separators a webhook URL's path is split at and at equals signs
+// like the <token> of bot<id>:<token>
+func randomPiece(part string) (start, end int, ok bool) {
+	// going through the pieces between separators, keeping where each starts
+	for k := 0; k <= len(part); {
+		e := strings.IndexAny(part[k:], hookSplits+hookMoreSplits+"=")
+		if e < 0 {
+			e = len(part) - k
+		}
+		// invoking pathTokenPiece to judge the piece, its defined below
+		if pathTokenPiece(strings.TrimRight(part[k:k+e], ")")) {
+			return k, k + e, true
+		}
+		k += e + 1
+	}
+	return 0, 0, false
+}
+
+// mysqlPassword tells if what follows a MySQL client's -p is a password, not a variable like $MYSQL_PASSWORD or ${PW}, invoking plausibleAssigned and shellVariable, theyre defined above and in assign.go
+func mysqlPassword(v string) bool { return plausibleAssigned(v) && !shellVariable(v) }
+
+// minPathToken is the fewest characters a piece of a URL's path on any host needs to be taken for a token
+const minPathToken = 24
+
+// pathTokenPiece tells if a piece of a URL's path on any host is a token, minPathToken or more characters a token is made of, with a digit, mixing case like a random one and not a name
+// hex isnt one, its a git ID or a digest as often as a key, nor a UUID, a word, words in camel case or a file named by a build hash
+func pathTokenPiece(p string) bool {
+	p = strings.TrimRight(p, "=")
+	// checking its length, its characters and that its not hex, invoking urlTokenChars, its defined below
+	if len(p) < minPathToken || !urlTokenChars(p) || strings.Trim(p, "0123456789abcdefABCDEF-") == "" {
+		return false
+	}
+	// checking if it names a file, invoking hookFileExt, its defined below
+	if hookFileExt(p) >= 0 {
+		return false
+	}
+	// invoking mixedCase, entropy and camelParts, theyre defined in entropy.go
+	if !strings.ContainsAny(p, "0123456789") || !mixedCase(p) || entropy(p) < minEntropy {
+		return false
+	}
+	_, name := camelParts(p)
+	return !name
 }
 
 // hookPieces takes a part of a webhook URL's path, the part before it, the separators that split it, the ones that split each piece further and whether the host gives lower-case tokens, and gives back where in the part its token is

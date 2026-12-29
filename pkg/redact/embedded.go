@@ -148,6 +148,8 @@ func embeddedSecrets(o *resource.Object) ([]embeddedFinding, expandForms) {
 			Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE,
 		})
 	}
+	// invoking inlineStore to replace the values a SecretStore's fake provider holds inline, its defined below
+	inlineStore(o.Object, group, kind, redact)
 	// going through the top-level fields in a fixed order
 	for _, key := range slices.Sorted(maps.Keys(o.Object)) {
 		v := o.Object[key]
@@ -187,6 +189,37 @@ func embeddedSecrets(o *resource.Object) ([]embeddedFinding, expandForms) {
 	return found, forms
 }
 
+// inlineStore takes an object and, when its an External Secrets SecretStore or ClusterSecretStore, replaces each value its fake provider holds inline, data[].value and data[].valueMap, calling redact for each
+// the fake provider serves those values as if from a secret manager, so each is a secret value whatever its key is called
+func inlineStore(obj map[string]any, group, kind string, redact func(path, why string)) {
+	// checking if its a store
+	if group != "external-secrets.io" || (kind != "SecretStore" && kind != "ClusterSecretStore") {
+		return
+	}
+	data, _, _ := unstructured.NestedSlice(obj, "spec", "provider", "fake", "data")
+	// going through the items, replacing the value and every value in the valueMap of each
+	for i, item := range data {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		path := fmt.Sprintf("spec.provider.fake.data[%d]", i)
+		// checking if it has a value, if so its replaced
+		if v, ok := m["value"].(string); ok && v != "" && v != Placeholder {
+			m["value"] = Placeholder
+			redact(path+".value", "a value a fake secret store serves")
+		}
+		// checking if it has a valueMap, if so every value in it is replaced, invoking blankAll, its defined below
+		if vm, ok := m["valueMap"]; ok {
+			m["valueMap"] = blankAll(vm, path+".valueMap", func(p, _ string) { redact(p, "a value a fake secret store serves") })
+		}
+	}
+	// checking if there were items, if so theyre set back, NestedSlice gives a copy
+	if len(data) > 0 {
+		_ = unstructured.SetNestedSlice(obj, data, "spec", "provider", "fake", "data")
+	}
+}
+
 // redactAnnotations takes an object's metadata and replaces each annotation thats unmistakably a credential, calling redact with its path and why
 // a Secret's go through it too, after its data, so a credential in another annotation isnt left in an export
 func redactAnnotations(meta any, redact func(path, why string)) {
@@ -202,6 +235,12 @@ func redactAnnotations(meta any, redact func(path, why string)) {
 		if why := matchValue(ann[k]); why != "" {
 			// invoking scrub to replace only the secret lines of a longer annotation, its defined in scrub.go
 			raw[k] = scrub(ann[k])
+			redact("metadata.annotations."+k, why)
+			continue
+		}
+		// invoking decodedSecret and checking if it holds a secret once decoded, as JSON, base64, gzip or more than one of those, its defined in copies.go
+		if out, why, ok := decodedSecret(ann[k], maxLayers); ok {
+			raw[k] = out
 			redact("metadata.annotations."+k, why)
 		}
 	}
@@ -363,6 +402,10 @@ func FieldValue(path string, v any) any {
 		// invoking judge and checking if the value holds a secret, if so its replaced where it is, as walk does, judge is defined in assign.go and scrub in scrub.go
 		if judge(s) != "" {
 			return scrub(s)
+		}
+		// invoking decodedSecret and checking if it holds a secret once decoded, like a copy of an object in an annotation, its defined in copies.go
+		if out, _, ok := decodedSecret(s, maxLayers); ok {
+			return out
 		}
 		return s
 	}

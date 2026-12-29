@@ -1,0 +1,295 @@
+// tests that a secret value an annotation holds under its encodings never survives, a copy of an object an apply tool keeps, other JSON, base64, gzip or several of those
+// the tool annotations are named here only as cases, the redactor goes by what a value decodes to
+
+package redact_test
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/base32"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"strings"
+	"testing"
+
+	"setdrift.io/setdrift-engine/internal/leakfixture"
+	"setdrift.io/setdrift-engine/pkg/redact"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// manifestJSON gives back v as JSON text
+func manifestJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// strings in gives back every string in decoded JSON, keys too
+func allStrings(v any) []string {
+	var out []string
+	switch n := v.(type) {
+	case string:
+		out = append(out, n)
+	case map[string]any:
+		for k, e := range n {
+			out = append(out, k)
+			out = append(out, allStrings(e)...)
+		}
+	case []any:
+		for _, e := range n {
+			out = append(out, allStrings(e)...)
+		}
+	}
+	return out
+}
+
+// check that every gap hunt case loses its values in the redactor, and that Scan finds each in the object as it was
+func TestGapHuntCases(t *testing.T) {
+	for _, c := range leakfixture.Cases() {
+		t.Run(c.String(), func(t *testing.T) {
+			in := manifestJSON(t, c.Object)
+			// invoking process to run the redactor on it, its defined in embedded_test.go
+			o := process(t, in)
+			if found := leakfixture.Holds(manifestJSON(t, o.Object), c.Values); len(found) > 0 {
+				t.Errorf("%d values survived", len(found))
+			}
+			var obj map[string]any
+			if err := json.Unmarshal([]byte(in), &obj); err != nil {
+				t.Fatal(err)
+			}
+			// checking that Scan, which judges an export an older version wrote, finds it, invoking Scan, its defined in embedded.go
+			if len(redact.Scan(obj)) == 0 {
+				t.Error("Scan found nothing")
+			}
+		})
+	}
+}
+
+// check that a copy of an object in an annotation is dropped whatever the annotation is called, and that a Secret records it
+// kapp's and wrangler's are the ones the gap hunt found, a third name stands for any other tool
+func TestObjectCopiesDropped(t *testing.T) {
+	copyOf := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web"},"data":{"mode":"debug"}}`
+	for _, name := range []string{"objectset.rio.cattle.io/applied", "kapp.k14s.io/original", "shop.example.com/applied"} {
+		for _, value := range []string{copyOf, leakfixture.GzipBase64(copyOf), base64.StdEncoding.EncodeToString([]byte(copyOf))} {
+			for _, kind := range []string{"ConfigMap", "Secret"} {
+				o := process(t, manifestJSON(t, map[string]any{"apiVersion": "v1", "kind": kind,
+					"metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": map[string]any{name: value, "shop.example.com/team": "payments"}}}))
+				ann := o.GetAnnotations()
+				if _, ok := ann[name]; ok {
+					t.Errorf("%s on a %s was kept", name, kind)
+				}
+				if ann["shop.example.com/team"] != "payments" {
+					t.Errorf("another annotation on a %s was changed: %v", kind, ann)
+				}
+				recorded := false
+				for _, r := range o.Redactions {
+					if r.GetPath() == "metadata.annotations."+name && r.GetReason() == snapshotv1alpha1.RedactionReason_REDACTION_REASON_LAST_APPLIED_CONFIGURATION {
+						recorded = true
+					}
+				}
+				// checking that a Secret records the removal and any other kind doesnt, as last-applied is recorded
+				if recorded != (kind == "Secret") {
+					t.Errorf("%s on a %s: recorded %v", name, kind, recorded)
+				}
+			}
+		}
+	}
+}
+
+// check that JSON annotations that hold no secret are kept as they are, an ID in them isnt judged by how random it looks
+func TestPlainJSONAnnotationsKept(t *testing.T) {
+	ann := map[string]any{
+		"control-plane.alpha.kubernetes.io/leader": `{"holderIdentity":"web-7f9c4b6d5-x2k9q_3f6c1a2e-8b4d-4e5f-9a1b-2c3d4e5f6a7b","leaseDurationSeconds":15}`,
+		"cloud.google.com/neg-status":              `{"network_endpoint_groups":{"80":"k8s1-3a5b9c1d-shop-web-80-9f8e7d6c"},"zones":["us-central1-a"]}`,
+		"k8s.v1.cni.cncf.io/network-status":        `[{"name":"cbr0","interface":"eth0","ips":["10.0.0.5"],"mac":"0a:58:0a:00:00:05","default":true}]`,
+		"shop.example.com/settings":                base64.StdEncoding.EncodeToString([]byte(`{"replicas":3,"region":"us-east-1"}`)),
+	}
+	o := process(t, manifestJSON(t, map[string]any{"apiVersion": "v1", "kind": "Service",
+		"metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": ann}}))
+	if len(o.Redactions) > 0 {
+		t.Fatalf("redacted %v", paths(o))
+	}
+	for k, v := range ann {
+		if o.GetAnnotations()[k] != v {
+			t.Errorf("%s was changed", k)
+		}
+	}
+}
+
+// layer is one way of wrapping a value, its name for the test's output and how
+type layer struct {
+	name string
+	wrap func(string) string
+}
+
+// layers are the encodings and wrappings the fuzz test puts around a secret, in any order
+var layers = []layer{
+	{"base64", func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }},
+	{"base64url", func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }},
+	{"base32", func(s string) string { return base32.StdEncoding.EncodeToString([]byte(s)) }},
+	{"hex", func(s string) string { return hex.EncodeToString([]byte(s)) }},
+	{"gzip", gzipBase64},
+	{"json string", func(s string) string { b, _ := json.Marshal(s); return string(b) }},
+	{"json object", func(s string) string {
+		b, _ := json.Marshal(map[string]any{"blob": s, "replicas": 3})
+		return string(b)
+	}},
+	{"json list", func(s string) string { b, _ := json.Marshal([]any{"web", s}); return string(b) }},
+}
+
+// gzipBase64 gives back s gzipped then in base64
+func gzipBase64(s string) string {
+	var b bytes.Buffer
+	w := gzip.NewWriter(&b)
+	_, _ = w.Write([]byte(s))
+	_ = w.Close()
+	return base64.StdEncoding.EncodeToString(b.Bytes())
+}
+
+// check that a secret wrapped in random layers of base64, base32, hex, gzip and JSON, up to five, never comes out of the redactor, in an annotation of any kind
+// each wrapping it went through is looked for too, as each holds the secret, and Scan and FieldValue must find it in the value as it was
+func TestLayeredSecretNeverSurvives(t *testing.T) {
+	r := rand.New(rand.NewPCG(5, 8))
+	pick := func(n int) string {
+		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = alphabet[r.IntN(len(alphabet))]
+		}
+		return string(b)
+	}
+	for i := range 600 {
+		secret := "Zq" + pick(2) + "x9K" + pick(14)
+		// the innermost form, a value the redactor finds by its name, its shape or as a copy of an object
+		inner := []string{
+			`{"password":"` + secret + `"}`,
+			`{"env":[{"name":"DB_PASSWORD","value":"` + secret + `"}]}`,
+			`{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db"},"stringData":{"token":"` + secret + `"}}`,
+			`{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web"},"spec":{"template":{"spec":{"containers":[{"name":"c","env":[{"name":"API_TOKEN","value":"` + secret + `"}]}]}}}}`,
+			"password=" + secret,
+			"ghp" + "_" + secret + pick(17),
+		}[r.IntN(6)]
+		forms := []string{inner}
+		var how []string
+		// wrapping it in up to five layers
+		for range 1 + r.IntN(5) {
+			l := layers[r.IntN(len(layers))]
+			forms = append(forms, l.wrap(forms[len(forms)-1]))
+			how = append(how, l.name)
+		}
+		value := forms[len(forms)-1]
+		kind := []string{"ConfigMap", "Secret", "Deployment"}[i%3]
+		apiVersion := map[string]string{"ConfigMap": "v1", "Secret": "v1", "Deployment": "apps/v1"}[kind]
+		obj := map[string]any{"apiVersion": apiVersion, "kind": kind,
+			"metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": map[string]any{"shop.example.com/state": value}}}
+		in := manifestJSON(t, obj)
+		label := fmt.Sprintf("case %d, %s around a %d-character form, on a %s", i, strings.Join(how, " in "), len(inner), kind)
+		// invoking process to run the redactor, its defined in embedded_test.go
+		o := process(t, in)
+		// checking every string of the result for the secret and each wrapping of it
+		for _, s := range allStrings(o.Object) {
+			for _, f := range append(forms, secret) {
+				if strings.Contains(s, f) {
+					t.Fatalf("%s: a form of the secret survived", label)
+				}
+			}
+		}
+		var orig map[string]any
+		if err := json.Unmarshal([]byte(in), &orig); err != nil {
+			t.Fatal(err)
+		}
+		// invoking Scan and FieldValue, theyre defined in embedded.go, the first judges an older export, the second a live value diff shows
+		if len(redact.Scan(orig)) == 0 {
+			t.Fatalf("%s: Scan found nothing", label)
+		}
+		if out := redact.FieldValue("metadata.annotations.shop.example.com/state", value).(string); strings.Contains(out, secret) || out == value {
+			t.Fatalf("%s: FieldValue kept it", label)
+		}
+	}
+}
+
+// check that a token in a URL's path is found on any host, once the path names a hook or when a piece looks random, and that a git ID, a UUID, a digest or words are kept
+// Discord, Telegram, Mattermost and Teams are named here only as cases
+func TestURLPathTokens(t *testing.T) {
+	r := rand.New(rand.NewPCG(7, 9))
+	pick := func(alphabet string, n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = alphabet[r.IntN(len(alphabet))]
+		}
+		return string(b)
+	}
+	const mixed, lower, hexd = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", "abcdefghijklmnopqrstuvwxyz0123456789", "0123456789abcdef"
+	discord, telegram, mattermost, share := pick(mixed, 68), "AA"+pick(mixed, 33), pick(lower, 26), "Zq9"+pick(mixed, 29)
+	for _, c := range []struct{ name, url, token string }{
+		{"Discord", "https://discord.com/api/webhooks/123456789012345678/" + discord, discord},
+		{"Discord, older host", "https://discordapp.com/api/webhooks/123456789012345678/" + discord, discord},
+		{"Discord in JSON text", `https:\/\/discord.com\/api\/webhooks\/123456789012345678\/` + discord, discord},
+		{"Telegram bot", "https://api.telegram.org/bot123456789:" + telegram + "/sendMessage", telegram},
+		{"Mattermost", "https://chat.shop.example/hooks/" + mattermost, mattermost},
+		{"Teams workflow", "https://shop.webhook.office.com/webhookb2/" + pick(hexd, 32) + "/IncomingWebhook/" + share, share},
+		{"random piece", "https://files.shop.example/share/" + share + "/download", share},
+	} {
+		v := "region: us-east-1\nurl: " + c.url
+		if out := redact.FieldValue("data.config", v).(string); strings.Contains(out, c.token) {
+			t.Errorf("%s: the token was kept", c.name)
+		} else if !strings.Contains(out, "region: us-east-1") {
+			t.Errorf("%s: the other line was replaced too", c.name)
+		}
+	}
+	for _, url := range []string{
+		"https://github.com/acme/shop/commit/" + pick(hexd, 40),
+		"https://oidc.eks.us-east-1.amazonaws.com/id/" + strings.ToUpper(pick(hexd, 32)),
+		"https://login.microsoftonline.com/3f6c1a2e-8b4d-4e5f-9a1b-2c3d4e5f6a7b/v2.0",
+		"https://ghcr.io/v2/acme/shop/blobs/sha256:" + pick(hexd, 64),
+		"https://docs.shop.example/guides/ConfiguringOrderWebhooksV2InKubernetes",
+		"https://api.github.com/repos/acme/shop/hooks/123456789",
+		"https://shop-webhook.shop.svc:443/" + share,
+	} {
+		if got := redact.FieldValue("data.url", url); got != url {
+			t.Errorf("%s was redacted", url)
+		}
+	}
+}
+
+// check the smaller gap hunt rows: a key-like name holding a random value in a .env file, mysql -p, a fake SecretStore's values and a Secret key that is a value
+func TestSmallerGapRows(t *testing.T) {
+	value := "ZqE00x9K2mP7vL3qR8tW"
+	for _, line := range []string{"STRIPE_KEY=" + value, "OPENAI_KEY=" + value, "HMAC=" + value} {
+		if out := redact.FieldValue("data.app.env", "LOG_LEVEL=debug\n"+line+"\n").(string); strings.Contains(out, value) {
+			t.Errorf("%s was kept", strings.Split(line, "=")[0])
+		}
+	}
+	// a key-like name holding a word isnt a secret
+	if out := redact.FieldValue("data.app.env", "LOG_LEVEL=debug\nCACHE_KEY=user-profile\n"); out != "LOG_LEVEL=debug\nCACHE_KEY=user-profile\n" {
+		t.Errorf("a lookup key was redacted: %q", out)
+	}
+	for _, cmd := range []string{"mysql -uroot -p" + value + " shop", "sh -c 'mariadb -h db -p" + value + "'"} {
+		if out := redact.FieldValue("spec.containers[c].command[2]", cmd).(string); strings.Contains(out, value) {
+			t.Errorf("%q was kept", cmd)
+		}
+	}
+	if out := redact.FieldValue("spec.containers[c].command[2]", "mysql -uroot -p$MYSQL_PASSWORD shop"); out != "mysql -uroot -p$MYSQL_PASSWORD shop" {
+		t.Errorf("a variable was redacted: %q", out)
+	}
+	o := process(t, manifestJSON(t, map[string]any{"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
+		"metadata": map[string]any{"name": "keys", "namespace": "shop"}, "data": map[string]any{value: "eA==", "password": "eA=="}}))
+	data, _ := o.Object["data"].(map[string]any)
+	if _, ok := data[value]; ok || len(data) != 2 {
+		t.Errorf("the key that is a value was kept: %d keys", len(data))
+	}
+	for _, r := range o.Redactions {
+		if strings.Contains(r.GetPath(), value) {
+			t.Error("a redaction path holds the key")
+		}
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

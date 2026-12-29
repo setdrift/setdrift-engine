@@ -49,6 +49,15 @@ func secretHits(obj map[string]any, labels *Labeler) []Hit {
 	for _, p := range secretFields(obj) {
 		hits = append(hits, Hit{Path: labels.PathIn(obj, p), Why: secretWhy})
 	}
+	// going through the keys of data and stringData, a key that looks like a credential itself is a hit, as the redactor renames it, invoking secretLabel, its defined in label.go
+	for _, field := range []string{"data", "stringData"} {
+		m, _ := obj[field].(map[string]any)
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			if secretLabel(k) {
+				hits = append(hits, Hit{Path: labels.PathIn(obj, field+"."+k), Why: "a Secret key that looks like a credential"})
+			}
+		}
+	}
 	meta, _ := obj["metadata"].(map[string]any)
 	ann, _ := meta["annotations"].(map[string]any)
 	// checking the rest of its metadata as any object's is, so a credential in another annotation or a label is found, invoking Scan on a ConfigMap holding only that metadata

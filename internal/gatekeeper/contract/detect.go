@@ -4,7 +4,11 @@
 package contract
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/base64"
+	"encoding/json"
+	"io"
 	"math"
 	"net/url"
 	"regexp"
@@ -305,14 +309,31 @@ var encoded = regexp.MustCompile(`[A-Za-z0-9+/]{40,}={0,2}`)
 func Detect(s string) string { return detect(s) }
 
 // detect takes one string and gives back the rule code of the first credential shape in it, empty when theres none
-// it looks at the string as it is and at one layer of base64 inside it
+// it looks at the string as it is and at what base64 inside it holds, gzipped or not, up to maxPeel layers, like wrangler's base64 of gzip of an object
 func detect(s string) string {
+	budget := maxInflate
+	return detectIn(s, maxPeel, &budget)
+}
+
+const (
+	// maxPeel is how many layers of base64, each gzipped or not, detect looks under
+	maxPeel = 4
+	// maxInflate is the most bytes detect inflates from gzip for one string, over every layer, so a small string cant be made to fill the memory
+	maxInflate = 4 << 20
+)
+
+// detectIn is detect with the layers left to look under and the bytes left to inflate
+func detectIn(s string, layers int, budget *int) string {
 	// nothing shorter holds any of the shapes but a URL with a password, like s3://:pw@redis, which has an @, or x://u%3Apw%40h, which has it encoded
 	if len(s) < 16 && !strings.Contains(s, "@") && !strings.Contains(s, "%40") {
 		return ""
 	}
 	if rule := detectPlain(s); rule != "" {
 		return rule
+	}
+	// checking if theres a layer left to look under
+	if layers <= 0 {
+		return ""
 	}
 	// going over each base64-looking run, decoding it and looking once more, like a key in a ConfigMap's binaryData
 	for _, run := range encoded.FindAllString(s, 16) {
@@ -323,11 +344,67 @@ func detect(s string) string {
 		if err != nil {
 			continue
 		}
-		if rule := detectPlain(string(raw)); rule != "" {
+		// checking if its gzipped, if so whats inflated is looked at, invoking inflate, its defined below
+		if text, ok := inflate(raw, budget); ok {
+			raw = text
+		}
+		if rule := detectIn(string(raw), layers-1, budget); rule != "" {
 			return rule
 		}
 	}
 	return ""
+}
+
+// inflate takes bytes and, when they start like gzip, gives them back inflated, taking what it inflates from budget
+func inflate(b []byte, budget *int) ([]byte, bool) {
+	if len(b) < 2 || b[0] != 0x1f || b[1] != 0x8b || *budget <= 0 {
+		return nil, false
+	}
+	r, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		return nil, false
+	}
+	out, err := io.ReadAll(io.LimitReader(r, int64(*budget)))
+	// a stream cut short at the budget still gives its first part
+	if err != nil && len(out) == 0 {
+		return nil, false
+	}
+	*budget -= len(out)
+	return out, true
+}
+
+// secretCopy tells if an annotation's value is a copy of a core Secret, as JSON, or base64 of it, gzipped or not, up to maxPeel layers
+// kubectl, kapp and wrangler keep the object they applied in an annotation, and the collector drops every such copy, so a Secret's left in means it didnt
+func secretCopy(s string) bool {
+	budget := maxInflate
+	// going through the layers, one each time round
+	for range maxPeel + 1 {
+		t := strings.TrimSpace(s)
+		// checking if its JSON of an object, if so its a copy when it names a core Secret
+		if strings.HasPrefix(t, "{") {
+			var m map[string]any
+			if json.Unmarshal([]byte(t), &m) != nil {
+				return false
+			}
+			av, _ := m["apiVersion"].(string)
+			return m["kind"] == "Secret" && av == "v1"
+		}
+		raw, err := base64.StdEncoding.DecodeString(t)
+		if err != nil {
+			raw, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(t, "="))
+		}
+		if err != nil {
+			raw, err = base64.RawURLEncoding.DecodeString(strings.TrimRight(t, "="))
+		}
+		if err != nil {
+			return false
+		}
+		if text, ok := inflate(raw, &budget); ok {
+			raw = text
+		}
+		s = string(raw)
+	}
+	return false
 }
 
 // detectPlain is detect without the decoding

@@ -1,0 +1,133 @@
+// tests the second security gap hunt's cases on the agent's side: the pipeline the agent runs drops every value, the gatekeeper passes what it gives back,
+// and the gatekeeper stops a snapshot that still holds a copy of a Secret or a token under base64 and gzip, the backstop for a collector that missed one
+
+package redactparity_test
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
+	"setdrift.io/setdrift-engine/internal/leakfixture"
+	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/pipeline"
+	"setdrift.io/setdrift-engine/pkg/snapshot"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+const (
+	gapID          = "0193f2a0-7b1c-7e5d-9a44-1c2d3e4f5a6b"
+	gapFingerprint = "3f8a2b1c-9d4e-4f6a-8b7c-0d1e2f3a4b5c"
+)
+
+// gapSnapshot runs the cases through the pipeline the agent runs, as the agent reads a cluster, and gives back its snapshot
+func gapSnapshot(t *testing.T, now time.Time) *snapshotv1alpha1.Snapshot {
+	t.Helper()
+	dir := t.TempDir()
+	for i, c := range leakfixture.Cases() {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%02d.yaml", i)), c.YAML(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := pipeline.New(collect.FileSource{Dir: dir}).Run(context.Background(), snapshot.Meta{ID: gapID, CapturedAt: now,
+		Cluster: &snapshotv1alpha1.Cluster{Name: "acme"}, Producer: &snapshotv1alpha1.Producer{Name: "setdrift-agent", Version: "v0.6.0-test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// gapBody seals and compresses a snapshot the way the collector does
+func gapBody(t *testing.T, s *snapshotv1alpha1.Snapshot) []byte {
+	t.Helper()
+	raw, err := snapshot.Seal(s, snapshot.Chain{Fingerprint: gapFingerprint, Sequence: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, err := snapshot.Compress(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return z
+}
+
+// check that the agent's pipeline drops every value of every case from its snapshot, plain or under base64 and gzip
+func TestGapHuntValuesDontReachTheSnapshot(t *testing.T) {
+	s := gapSnapshot(t, time.Now())
+	text, err := protojson.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := string(text)
+	// the manifests are JSON inside JSON, each is checked as it is too
+	for _, r := range s.GetResources() {
+		all += "\n" + r.GetManifestJson()
+	}
+	for _, c := range leakfixture.Cases() {
+		if found := leakfixture.Holds(all, c.Values); len(found) > 0 {
+			t.Errorf("the snapshot holds %d values of %s", len(found), c)
+		}
+	}
+}
+
+// check that the gatekeeper passes what the agent's pipeline makes of every case, so the fix never locks a healthy collector down
+// the agent never reads a Secret, so the Secrets are left out as its collector leaves them
+func TestGapHuntPipelinePassesGatekeeper(t *testing.T) {
+	now := time.Now()
+	s := gapSnapshot(t, now)
+	var kept []*snapshotv1alpha1.Resource
+	for _, r := range s.GetResources() {
+		if !(r.GetApiVersion() == "v1" && r.GetKind() == "Secret") {
+			kept = append(kept, r)
+		}
+	}
+	s.Resources = kept
+	if _, v := contract.Check(gapBody(t, s), now); v != nil {
+		t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
+	}
+}
+
+// check that the gatekeeper stops an object a collector didnt redact, a copy of a Secret in an annotation, plain or encoded, and a strong token under layers of base64 and gzip
+func TestGatekeeperStopsEncodedCopies(t *testing.T) {
+	secret := `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db"},"stringData":{"password":"Hunter2Hunter2"}}`
+	token := "ghp" + "_" + strings.Repeat("a1B2", 9)
+	cases := []struct{ name, value, rule string }{
+		{"plain Secret copy", secret, "not-redacted"},
+		{"wrangler Secret copy", leakfixture.GzipBase64(secret), "not-redacted"},
+		{"base64 Secret copy", base64.StdEncoding.EncodeToString([]byte(secret)), "not-redacted"},
+		{"Secret copy under two layers", leakfixture.GzipBase64(leakfixture.GzipBase64(secret)), "not-redacted"},
+		{"token gzipped", leakfixture.GzipBase64(`{"env":[{"name":"T","value":"` + token + `"}]}`), "credential:github-token"},
+		{"token under four layers", leakfixture.GzipBase64(leakfixture.GzipBase64("token: " + token)), "credential:github-token"},
+	}
+	now := time.Now()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			quoted, err := json.Marshal(c.value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := `{"apiVersion":"v1","data":{"mode":"debug"},"kind":"ConfigMap","metadata":{"annotations":{"shop.example.com/state":` + string(quoted) + `},"name":"web","namespace":"shop"}}`
+			s := &snapshotv1alpha1.Snapshot{Id: gapID, Cluster: &snapshotv1alpha1.Cluster{Name: "acme"},
+				Producer:  &snapshotv1alpha1.Producer{Name: "setdrift-agent", Version: "v0.6.0-test"},
+				Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "web", ManifestJson: manifest}}}
+			s.CapturedAt = timestamppb.New(now)
+			_, v := contract.Check(gapBody(t, s), now)
+			if v == nil || v.Rule != c.rule {
+				t.Fatalf("got %v, want %s", v, c.rule)
+			}
+		})
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

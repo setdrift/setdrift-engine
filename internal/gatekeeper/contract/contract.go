@@ -279,6 +279,12 @@ func checkObject(r *snapshotv1alpha1.Resource) *Violation {
 				return &Violation{"not-redacted", "metadata.annotations." + k}
 			}
 		}
+		// checking each annotation for a copy of a Secret under any name, invoking secretCopy, its defined in detect.go
+		for k, v := range ann {
+			if s, ok := v.(string); ok && secretCopy(s) {
+				return &Violation{"not-redacted", "metadata.annotations." + shownKey(k)}
+			}
+		}
 	}
 	builtin := builtinGroup(r.GetApiVersion())
 	for k := range top {
