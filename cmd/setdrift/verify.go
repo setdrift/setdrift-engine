@@ -197,7 +197,7 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 		return err
 	}
 	// invoking checkTotal to stop when nothing could be checked, its defined below
-	identity, err := o.checkTotal(cmd, dyn, report)
+	identity, err := o.checkTotal(cmd, dyn, info, report)
 	if err != nil {
 		return err
 	}
@@ -205,6 +205,10 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	doc := newDocument(kc, info, report, started, target, why, identity, same)
 	// invoking checkPolicies for the network policy and range checks, its defined below
 	if err := o.checkPolicies(cmd, &doc, dyn, info, root, target, cls, decisions); err != nil {
+		return err
+	}
+	// invoking gkeLoadBalancers for the Services whose load balancer changes in a GKE to GKE move across 1.37, its defined below
+	if doc.LoadBalancers, err = o.gkeLoadBalancers(info, root, target, cls, same); err != nil {
 		return err
 	}
 	// invoking likelyCause to sum up why things differ, its defined in verifyreport.go
@@ -269,6 +273,8 @@ func (o *verifyOptions) verifier(cmd *cobra.Command, kc *kubeContext, dc *discov
 		}
 		// the Secrets the export made from workloads' values, so only reading one of those explains a moved value
 		v.MovedSecrets = info.MovedSecrets
+		// the full ARNs of the node roles the export left out of aws-auth, for telling that from a real difference
+		v.AWSAuthNodeRoleARNs = info.AWSAuthNodeRoleARNs
 	}
 	// invoking platform.FromKubeconfig to read the hints the kubeconfig gives, its defined in pkg/platform/signals.go
 	signals := platform.FromKubeconfig(kc.platform)
@@ -378,8 +384,8 @@ func (o *verifyOptions) announce(cmd *cobra.Command, w io.Writer, v *verify.DryR
 	return same
 }
 
-// checkTotal takes the report and gives back who the credentials belong to when some resources couldnt be checked, and a terminal error when nothing was checked
-func (o *verifyOptions) checkTotal(cmd *cobra.Command, dyn dynamic.Interface, report *verify.Report) (string, error) {
+// checkTotal takes what the export recorded and the report, and gives back who the credentials belong to when some resources couldnt be checked, and a terminal error when nothing was checked
+func (o *verifyOptions) checkTotal(cmd *cobra.Command, dyn dynamic.Interface, info *kustomize.ExportInfo, report *verify.Report) (string, error) {
 	identity := ""
 	// checking if some resources couldnt be checked, if so we look up who the credentials belong to so the error can name them
 	if len(report.NotChecked) > 0 {
@@ -403,6 +409,10 @@ func (o *verifyOptions) checkTotal(cmd *cobra.Command, dyn dynamic.Interface, re
 	// invoking skippedTotal and checking if any redacted files were skipped, if so the message says how many, its defined below
 	if n := skippedTotal(report); n > 0 {
 		msg += fmt.Sprintf(" (%s skipped)", text.Plural(n, "redacted file", "redacted files"))
+	}
+	// checking if the export left out aws-auth, and kube-system is checked, if so the message says why it isnt built
+	if info != nil && info.AWSAuthLeftOut && (len(o.namespaces) == 0 || slices.Contains(o.namespaces, "kube-system")) {
+		msg += ". ConfigMap kube-system/aws-auth held only the source cluster's node role mappings, so the export leaves it out"
 	}
 	return identity, errors.New(msg)
 }
@@ -458,6 +468,32 @@ func (o *verifyOptions) checkPolicies(cmd *cobra.Command, doc *verifyDocument, d
 	return nil
 }
 
+// gkeLoadBalancers takes what the export recorded and this cluster, and on a GKE to GKE move gives back the Services whose load balancer changes, nil otherwise
+// GKE picks the load balancer when a Service is created, so on the export's own cluster, where its Services already exist, nothing is said
+func (o *verifyOptions) gkeLoadBalancers(info *kustomize.ExportInfo, root, target string, cls *platform.Classification, same *bool) (*loadBalancerCheck, error) {
+	// checking if the export recorded its source, this cluster is GKE, and its another cluster, if not theres nothing to check
+	if info == nil || !cls.Is(platform.GKE) || (same != nil && *same) {
+		return nil, nil
+	}
+	// invoking capability.Load for GKE's platform set, its defined in pkg/capability/capability.go
+	m, err := capability.Load()
+	if err != nil {
+		return nil, err
+	}
+	gke := m.For(platform.GKE)
+	// checking if the export came from GKE, by its platform set
+	if gke == nil || info.PlatformDir != gke.Translate.Dir {
+		return nil, nil
+	}
+	// invoking verify.Build to build what was checked, its defined in pkg/verify/dryrun.go
+	objs, err := verify.Build(root, target)
+	if err != nil {
+		return nil, err
+	}
+	// invoking checkGKELoadBalancers, its defined in verifygkelb.go
+	return checkGKELoadBalancers(objs, o.namespaces, info.KubernetesVersion, o.serverVersion), nil
+}
+
 // finish takes the document and prints the result, writes the report and the sarif when asked for, and gives back the error a failed run ends with
 func (o *verifyOptions) finish(cmd *cobra.Command, w io.Writer, doc verifyDocument, report *verify.Report, dir, root, target, contextName string, started time.Time) error {
 	// invoking printVerify to print the result, its defined in verifyreport.go
@@ -472,6 +508,8 @@ func (o *verifyOptions) finish(cmd *cobra.Command, w io.Writer, doc verifyDocume
 		printNetworkPolicy(w, c)
 	}
 	printRanges(w, doc.Ranges)
+	// invoking printLoadBalancers, its defined in verifygkelb.go
+	printLoadBalancers(w, doc.LoadBalancers)
 	// checking if a report was wanted, if so its written next to the export or where -o says
 	if !o.noReport {
 		out, ignore := o.output, false

@@ -198,6 +198,8 @@ type DryRunVerifier struct {
 	Kept func(*unstructured.Unstructured) string
 	// Served is what this cluster runs that objects name, its CSI drivers and IngressClasses, nil skips the check that each named one is there
 	Served *Served
+	// AWSAuthNodeRoleARNs are the full ARNs of the node roles the export left out of kube-system's aws-auth, from .setdrift-export, empty when it left out none or doesnt say
+	AWSAuthNodeRoleARNs []string
 }
 
 // Served is what a cluster runs that objects name, each nil when it couldnt be read, which skips that part of the check
@@ -857,6 +859,10 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	if d.Explanation == "" {
 		d.Explanation = controllerOnly(gvk.GroupKind(), obj, live, result, fields)
 	}
+	// checking if nothing explains it yet, if so invoking nodeRolesLeftOut to tell if only the node role mappings the export leaves out of aws-auth differ, its defined below
+	if d.Explanation == "" {
+		d.Explanation = nodeRolesLeftOut(live, result, v.AWSAuthNodeRoleARNs)
+	}
 	// checking if its still unexplained, if so invoking movedHint to say when exporting again would record the Secret its values differ in, its defined in moved.go
 	if d.Explanation == "" {
 		d.Hint = movedHint(obj, live, result, v.MovedSecrets)
@@ -914,6 +920,28 @@ func controllerOnly(gk schema.GroupKind, obj, live, result *unstructured.Unstruc
 		}
 	}
 	return fmt.Sprintf("only %s differs: %s writes it for %s, so it changed during the check", cf.field, owners[0].Manager, cf.why)
+}
+
+// nodeRolesLeftOut takes a live object, the dry-run's result and the full ARNs of the node roles the export recorded leaving out, and explains their difference when its kube-system's aws-auth and only the mappings of exactly those roles differ, empty otherwise
+// export leaves them out so the source cluster's nodes cant join a cluster its applied to, see awsAuthNodeRoles in pkg/normalize/awsauth.go
+// a cluster mapping other node roles, like another cluster or a node group added since the export, isnt explained, as applying the export would unmap them
+// the ARNs match exactly, so the same role name in another account, as in a staging cluster built by the same Terraform as prod, isnt explained
+// IAM treats role names as unique in any case, but a rolearn in another case is still another string in aws-auth, so its left unexplained rather than guessed at
+func nodeRolesLeftOut(live, result *unstructured.Unstructured, recorded []string) string {
+	// checking if its kube-system's aws-auth and the export recorded leaving out node roles
+	if live.GroupVersionKind().Group != "" || live.GetKind() != "ConfigMap" || live.GetNamespace() != "kube-system" || live.GetName() != "aws-auth" || len(recorded) == 0 {
+		return ""
+	}
+	// invoking unmarked for a copy of the live object without a translation's annotations, and normalize.AWSAuthNodeRoles to take its node role mappings out the way export does, theyre defined below and in pkg/normalize/awsauth.go
+	c := unmarked(live)
+	// the ARNs are nil when a mapping taken out had no IAM role's ARN, so that never matches
+	roles, arns := normalize.AWSAuthNodeRoles(c)
+	// checking if the roles taken out are exactly the ones the export left out, by ARN, and nothing else differs without them, if not its a real difference
+	if arns == nil || !slices.Equal(arns, slices.Compact(slices.Sorted(slices.Values(recorded)))) || len(sdiff.Fields(c, unmarked(result))) > 0 {
+		return ""
+	}
+	return fmt.Sprintf("the export leaves out the node role mappings for %s, so their nodes can't join a cluster it's applied to; applying aws-auth here would unmap them, so leave it out of the apply as RESTORE.md says",
+		strings.Join(roles, ", "))
 }
 
 // istioRewrote takes a live object and explains its difference from the export when its a Pod Istio's sidecar injection rewrote, empty otherwise

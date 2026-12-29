@@ -55,6 +55,13 @@ type ExportInfo struct {
 	MovedSecrets []string `json:"movedSecrets"`
 	// CloudRead says the export read what the cloud holds about the cluster (export --cloud), false for an export without it or from an earlier version
 	CloudRead bool `json:"cloudRead,omitempty"`
+	// AWSAuthLeftOut says the export left out kube-system's aws-auth, as it held only the source cluster's node role mappings, see EmptyAWSAuth in kustomize.go
+	// verify reads it to say why the kustomization builds nothing when aws-auth was all there was
+	AWSAuthLeftOut bool `json:"awsAuthLeftOut,omitempty"`
+	// AWSAuthNodeRoleARNs are the full ARNs of the node roles whose mappings the export left out of kube-system's aws-auth, sorted, whether or not it left aws-auth out too
+	// ARNs and not names, as a staging cluster built by the same Terraform as prod has the same role names in another account
+	// verify explains aws-auth differing from the cluster only when the cluster maps exactly these, an export from an earlier version doesnt have it, and the difference stays unexplained
+	AWSAuthNodeRoleARNs []string `json:"awsAuthNodeRoleARNs,omitempty"`
 }
 
 // exportInfoHeader goes at the top of ExportInfoFile, so a person opening it knows what its for
@@ -92,8 +99,32 @@ func exportInfo(s *snapshotv1alpha1.Snapshot) ExportInfo {
 		if MadeByExport(r) {
 			info.MovedSecrets = append(info.MovedSecrets, r.Namespace+"/"+r.Name)
 		}
+		// invoking EmptyAWSAuth and checking if the export leaves aws-auth out, its defined in kustomize.go
+		if EmptyAWSAuth(r) {
+			info.AWSAuthLeftOut = true
+		}
+		// invoking awsAuthNodeRoleARNs for the ARNs of the node roles the export left out of aws-auth, its defined below
+		if arns := awsAuthNodeRoleARNs(r); arns != nil {
+			info.AWSAuthNodeRoleARNs = arns
+		}
 	}
 	return info
+}
+
+// awsAuthNodeRoleARNs takes a resource and, when its kube-system's aws-auth, gives back the full ARNs of the node roles the export left out of it, sorted, nil otherwise
+// a mapping left out without an IAM role's ARN has none, and a snapshot from an earlier version gives none
+func awsAuthNodeRoleARNs(r *snapshotv1alpha1.Resource) []string {
+	if r.GetApiVersion() != "v1" || r.GetKind() != "ConfigMap" || r.GetNamespace() != "kube-system" || r.GetName() != "aws-auth" {
+		return nil
+	}
+	// going through its findings for the one with the roles left out
+	for _, f := range r.GetFindings() {
+		// checking if its that finding and has an ARN, if so theyre given back sorted
+		if f.GetCode() == awsAuthNodeRolesDropped && len(f.GetArns()) > 0 {
+			return slices.Compact(slices.Sorted(slices.Values(f.GetArns())))
+		}
+	}
+	return nil
 }
 
 // sourceNetworkPolicy reads the source's system DaemonSets, the VPC CNI's ConfigMap and the engines' settings ConfigMaps from the snapshot, for netpolicy.Detect, netpolicy.Versions and netpolicy.Settings
