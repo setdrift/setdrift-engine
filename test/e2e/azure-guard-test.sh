@@ -31,6 +31,9 @@ lbn=a${fixture_uids:0:31}
 fx=/subscriptions/$account/resourceGroups/$fixture_node_rg/providers
 # the names of the run's volumes, a disk named for one is the run's whatever its tags
 fixture_disks="pvc-named"
+# the addresses of the run's load balancer Services, 10.224.0.11 held again by a live one, and the context the guard reads the fixture's live Services through
+fixture_ips="10.224.0.7 10.224.0.9 10.224.0.11"
+e2e_ctx=setdrift-fixture
 nsg=$fx/Microsoft.Network/networkSecurityGroups/aks-agentpool-nsg
 fxc=/subscriptions/$account/resourceGroups/$fixture_rg/providers/Microsoft.ContainerService/managedClusters/$fixture_name
 fxp=sd-e2e-$run-
@@ -44,7 +47,7 @@ lfx=$(lower "$fx")
   echo "{\"key\": \"resource|$lfx/microsoft.network/publicipaddresses/ip-left\", \"props\": {}}"
   echo "{\"key\": \"resource|$lfx/microsoft.compute/disks/pvc-changed\", \"props\": {\"tags\": {}}}"
   echo "{\"key\": \"rule|$lfx/microsoft.network/loadbalancers/kubernetes|$lbn-TCP-8080\", \"props\": {}}"
-  echo "{\"key\": \"nsg-rule|$(lower "$nsg")|$lbn-TCP-8080-Internet\", \"props\": {}}"
+  echo "{\"key\": \"nsg-rule|$(lower "$nsg")|k8s-azure-lb_allow_IPv4_before\", \"props\": {}}"
 } >"$fixture_start"
 # cleanup deletes the delete log and the start inventory however the test ends
 cleanup() {
@@ -95,9 +98,32 @@ az() {
     *) echo "ERROR: (ResourceGroupNotFound) Resource group could not be found." >&2; return 3 ;;
     esac
     ;;
-  "resource delete" | "group delete" | "role assignment" | "network lb" | "network nsg") echo "$*" >>"$log" ;;
+  "network nsg")
+    # a security rule's destinations, by its name in -n, every other nsg call only logged
+    if [[ "$3 $4" == "rule show" ]]; then
+      case $(printf '%s\n' "$@" | sed -n '/^-n$/{n;p;}') in
+      k8s-azure-lb_allow_IPv4_only) echo '{"destinationAddressPrefix": "10.224.0.7", "destinationAddressPrefixes": []}' ;;
+      k8s-azure-lb_allow_IPv4_shared) echo '{"destinationAddressPrefixes": ["10.224.0.9", "10.224.0.20"]}' ;;
+      k8s-azure-lb_allow_IPv4_clean) echo '{"destinationAddressPrefix": "10.224.0.20"}' ;;
+      k8s-azure-lb_allow_IPv4_live) echo '{"destinationAddressPrefixes": ["10.224.0.7", "10.224.0.11"]}' ;;
+      k8s-azure-lb_allow_IPv4_before) echo '{"destinationAddressPrefixes": ["10.224.0.7"]}' ;;
+      *) echo "ERROR: (NotFound) The security rule was not found." >&2; return 3 ;;
+      esac
+      return 0
+    fi
+    echo "$*" >>"$log"
+    ;;
+  "resource delete" | "group delete" | "role assignment" | "network lb") echo "$*" >>"$log" ;;
   *) echo "unexpected az $*" >&2; return 1 ;;
   esac
+}
+
+# kubectl stands in for the fixture's live Services, read through its context only, one of them holding 10.224.0.11 again
+# shellcheck disable=SC2329 # the guard calls it, until the ground-truth cases put a fake kubectl on PATH instead
+kubectl() {
+  [[ "$*" == "--context setdrift-fixture "*"get services -A -o json" ]] || { echo "unexpected kubectl $*" >&2; return 1; }
+  [[ -n ${KUBECTL_FAIL:-} ]] && { echo "Unable to connect to the server" >&2; return 1; }
+  echo '{"items": [{"metadata": {"namespace": "shop", "name": "front"}, "status": {"loadBalancer": {"ingress": [{"ip": "10.224.0.11"}]}}}]}'
 }
 
 fails=0
@@ -166,6 +192,8 @@ refused "a load balancer rule in another group" fixture-lb-part "/subscriptions/
 refused "a load balancer part that isnt a rule, frontend or probe" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|backend-pool|$lbn"
 refused "a load balancer rule named with the uid's full 32 hex, not the run's" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|rule|a${fixture_uids}-TCP-80"
 refused "a load balancer rule whose name only starts with the run's" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|rule|${lbn}0-TCP-80"
+refused "a load balancer part given as a path under the load balancer" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes/frontendIPConfigurations/x|rule|$lbn-TCP-80"
+refused "a load balancer part given as a path climbing back to one" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/x/y/Microsoft.Network/loadBalancers/kubernetes|rule|$lbn-TCP-80"
 fixture_node_rg="" refused "anything in the node resource group when it isnt known" fixture-resource "$fx/Microsoft.Compute/disks/pvc-run"
 allowed "this run's public IP in the fixture's node resource group" 1 fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
 allowed "this run's claim disk in the fixture's node resource group" 1 fixture-resource "$fx/Microsoft.Compute/disks/pvc-run"
@@ -177,19 +205,33 @@ allowed "a fixture resource already gone" 0 fixture-resource "$fx/Microsoft.Comp
 # a pre-existing item that looks like a leftover of the run
 refused "an address there before the run, though tagged for a Service of the run" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-left"
 refused "a load balancer rule there before the run, though named for a uid of the run" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|rule|$lbn-TCP-8080"
-refused "a security rule there before the run, though named for a uid of the run" fixture-nsg-rule "$nsg|$lbn-TCP-8080-Internet"
+refused "a shared security rule there before the run, though it holds an address of the run" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_before"
 # a pre-existing item that changed during the run
 refused "a disk there before the run that has changed since, now tagged for a claim of the run" fixture-resource "$fx/Microsoft.Compute/disks/pvc-changed"
 # a new item tied to the run
-allowed "a new security rule named for a uid of the run" 1 fixture-nsg-rule "$nsg|$lbn-TCP-80-Internet"
+# a new security rule loses only the run's addresses, and goes only when none other is left
+allowed "a new security rule whose only destination was the run's" 1 fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_only"
+allowed "a new security rule shared with another Service, losing only the run's address" 1 fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_shared"
+allowed "a new security rule with none of the run's addresses, changing nothing" 0 fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_clean"
+allowed "a new security rule already gone, changing nothing" 0 fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_gone"
+if grep -q 'nsg rule update .*-n k8s-azure-lb_allow_IPv4_shared --destination-address-prefixes 10.224.0.20 ' "$log" && ! grep -q 'nsg rule delete .*_shared' "$log" &&
+  grep -q 'nsg rule delete .*-n k8s-azure-lb_allow_IPv4_only ' "$log"; then
+  say "ok: the shared security rule kept 10.224.0.20 and lost the run's 10.224.0.9, the run's own rule went"
+else
+  say "FAILED: the fixture's security rules werent left with only their other destinations"
+  fails=$((fails + 1))
+fi
+refused "a new security rule with a run address a live Service holds again" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_live"
+KUBECTL_FAIL=1 refused "a new security rule, when the live Services cant be read" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_only"
+fixture_ips="" refused "a new security rule, when the run recorded no address" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_only"
+refused "a new security rule that isnt k8s-azure-lb_, though named for a uid of the run" fixture-nsg-rule "$nsg|$lbn-TCP-80-Internet"
 allowed "a new disk named for a volume the run recorded, with no tags" 1 fixture-resource "$fx/Microsoft.Compute/disks/pvc-named"
 allowed "a new load balancer probe of the run" 1 fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|probe|$lbn-TCP-80"
 # a new item not tied to the run
 refused "a new disk with no tags and no volume of the run named for it" fixture-resource "$fx/Microsoft.Compute/disks/pvc-untied"
-refused "a new security rule AKS shares between Services" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_0123abcd"
 refused "a new security rule named with the uid's full 32 hex" fixture-nsg-rule "$nsg|a${fixture_uids}-TCP-80-Internet"
-refused "a security rule of a group outside the node resource group" fixture-nsg-rule "/subscriptions/$account/resourceGroups/setdrift-platform-rg/providers/Microsoft.Network/networkSecurityGroups/nsg|$lbn-TCP-80-Internet"
-refused "a security rule given as a path under the group" fixture-nsg-rule "$nsg/securityRules/x|$lbn-TCP-80-Internet"
+refused "a security rule of a group outside the node resource group" fixture-nsg-rule "/subscriptions/$account/resourceGroups/setdrift-platform-rg/providers/Microsoft.Network/networkSecurityGroups/nsg|k8s-azure-lb_allow_IPv4_only"
+refused "a security rule given as a path under the group" fixture-nsg-rule "$nsg/securityRules/x|k8s-azure-lb_allow_IPv4_only"
 # without a start inventory, or one that cant be read, nothing there is new
 fixture_start="" refused "this run's address with no start inventory" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
 fixture_start=/nonexistent/start.jsonl refused "this run's load balancer rule with the start inventory missing" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|rule|$lbn-TCP-80"

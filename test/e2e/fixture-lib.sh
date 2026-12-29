@@ -217,7 +217,8 @@ fx_labeled() {
 }
 
 # fx_record takes a file and adds to it what the run made that a cloud sweep or the findings check needs after the cluster forgets it
-# each line is ns <name>, svc <namespace>/<name> <uid>, pv <name> <namespace>/<claim> <volume handle> or obj <type> <name> for a cluster-wide object
+# each line is ns <name>, svc <namespace>/<name> <uid>, ip <address> of such a Service, pv <name> <namespace>/<claim> <volume handle>
+# or obj <type> <name> for a cluster-wide object
 # its called before the cleanup deletes anything, and again during it, so what a run made late is in it too
 fx_record() {
   local file=$1 nss svcs pvs n
@@ -226,7 +227,7 @@ fx_record() {
     for n in $nss; do echo "ns $n"; done
     svcs=$(kc get services -A -o json) || return 1
     jq -r --arg ns "$nss" '($ns | split("\n")) as $mine | .items[] | select(.spec.type == "LoadBalancer" and (.metadata.namespace as $n | any($mine[]; . == $n)))
-      | "svc \(.metadata.namespace)/\(.metadata.name) \(.metadata.uid)"' <<<"$svcs"
+      | "svc \(.metadata.namespace)/\(.metadata.name) \(.metadata.uid)", ((.status.loadBalancer.ingress // [])[] | .ip // empty | "ip \(.)")' <<<"$svcs"
     pvs=$(kc get pv -o json) || return 1
     jq -r --arg ns "$nss" '($ns | split("\n")) as $mine | .items[] | select(.spec.claimRef.namespace as $n | $n != null and any($mine[]; . == $n))
       | "pv \(.metadata.name) \(.spec.claimRef.namespace)/\(.spec.claimRef.name) \(.spec.csi.volumeHandle // .spec.azureDisk.diskURI // .spec.awsElasticBlockStore.volumeID // .spec.gcePersistentDisk.pdName // "-")"' <<<"$pvs"
@@ -243,6 +244,9 @@ fx_recorded() { [[ -f $1 ]] && awk -v k="$2" '$1 == k { $1 = ""; sub(/^ /, ""); 
 # fx_uids takes the record file and prints the uid of each of the run's load balancer Services without its dashes
 # the clouds name a Service's load balancer parts a and the first 31 of these, so they find them, the uid being the run's own
 fx_uids() { fx_recorded "$1" svc | awk '{gsub(/-/, "", $2); print $2}'; }
+
+# fx_ips takes the record file and prints the address of each of the run's load balancer Services, which a k8s-azure-lb_ security rule names
+fx_ips() { fx_recorded "$1" ip | sort -u; }
 
 # fx_disks takes the record file and prints, in lower case, the name of each of the run's volumes and the last part of its volume handle
 # a disk a CSI driver made for a claim of the run has one of these names, on Azure the handle is the disk's id
@@ -287,11 +291,30 @@ fx_clean_cluster() {
       kc delete "$t" "${n#-/}" --ignore-not-found --wait=false >/dev/null || true
     done <<<"$objs"
   done
-  # a volume with the Retain policy outlives its claim, so the run's are deleted here, the cloud sweep takes their disks
-  fx_recorded "$rec" pv | while read -r n _; do
-    kc delete pv "$n" --ignore-not-found --wait=false >/dev/null || true
-  done
+  fx_delete_volumes "$rec"
   ((gone == 1))
+}
+
+# fx_delete_volumes takes the record file and deletes each volume it names that is the run's, a volume with the Retain policy outlives its claim,
+# the cloud sweep takes their disks
+# a volume is the run's when it carries the run's label, or a provisioner made it, its pv.kubernetes.io/provisioned-by annotation, for a claim
+# in one of the run's namespaces, so a volume someone made by hand and bound to a claim of the run is never deleted
+fx_delete_volumes() {
+  local rec=$1 n out
+  fx_recorded "$rec" pv | while read -r n _; do
+    out=$(kc get pv "$n" --ignore-not-found -o json) || { say "WARNING: couldn't read volume $n, left for the end check"; continue; }
+    [[ -n $out ]] || continue
+    if jq -e --arg l "$fx_label" --arg run "$E2E_FIXTURE_RUN" --arg p "$(fx_prefix)" --arg ns "$(fx_recorded "$rec" ns)" '
+        (.spec.claimRef.namespace // "") as $c
+        | ((.metadata.labels // {})[$l] // "") == $run
+          or (((.metadata.annotations // {})["pv.kubernetes.io/provisioned-by"] // "") != ""
+            and $c != "" and (($c | startswith($p)) or any($ns | split("\n")[]; . == $c)))' <<<"$out" >/dev/null; then
+      say "deleting volume $n"
+      kc delete pv "$n" --ignore-not-found --wait=false >/dev/null || true
+    else
+      say "WARNING: volume $n was bound to a claim of the run but has neither its label nor a provisioner's annotation, so it stays for the owner"
+    fi
+  done
 }
 
 # fx_none_left_of takes lines of type namespace/name and succeeds when none of them exists

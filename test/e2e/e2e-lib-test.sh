@@ -197,6 +197,26 @@ mkdir -p "$locks/race"
 echo $$ >"$locks/race/pid"
 expect "a live holder keeps its lock" not env XDG_CACHE_HOME="$scratch/cache" bash "$scratch/taker.sh"
 expect "e2e_unlock leaves a lock this run doesnt hold" bash -c "say() { :; }; source '$here/e2e-lib.sh'; e2e_lock_dir='$locks/race'; echo 1 >'$locks/race/pid'; e2e_unlock; test -d '$locks/race'"
+# a lock folder with no pid yet is held for e2e_lock_grace, 60 seconds, the grace lock_held in testclusters.sh gives it too, then taken over
+# ago takes seconds and prints that time ago for touch -t, BSD date then GNU date
+ago() { date -v-"$1"S +%Y%m%d%H%M.%S 2>/dev/null || date -d "-$1 sec" +%Y%m%d%H%M.%S; }
+rm -rf "$locks"
+mkdir -p "$locks/race"
+touch -t "$(ago 30)" "$locks/race"
+expect "a lock folder 30 seconds old with no pid yet is held" not env XDG_CACHE_HOME="$scratch/cache" bash "$scratch/taker.sh"
+expect "the grace of a lock folder with no pid is 60 seconds" test "${e2e_lock_grace:-}" = 60
+touch -t "$(ago 90)" "$locks/race"
+expect "a lock folder 90 seconds old with no pid is taken over" env XDG_CACHE_HOME="$scratch/cache" bash "$scratch/taker.sh"
+# a takeover writes the new lock's pid before it removes its .takeover folder, so a reader always finds one of them with a pid
+rm -rf "$locks" "$scratch/order"
+mkdir -p "$locks/race"
+bash -c 'echo $$' >"$locks/race/pid"
+expect "a takeover writes the pid before it removes .takeover" bash -c "
+  say() { :; }
+  source '$here/e2e-lib.sh'
+  rm() { if [[ \${!#} == *.takeover ]]; then if [[ -s \${!#%.takeover}/pid ]]; then echo pid-first >>'$scratch/order'; else echo pid-late >>'$scratch/order'; fi; fi; command rm \"\$@\"; }
+  XDG_CACHE_HOME='$scratch/cache' e2e_lock race && [[ \$(cat '$scratch/order') == pid-first ]]"
+rm -rf "$locks"
 
 # e2e_mkdir_once lets exactly one of many racers make a folder, which the mkdir of uutils coreutils doesnt, and fails on one already there
 mk_ok=1

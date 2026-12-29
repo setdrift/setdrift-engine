@@ -162,32 +162,50 @@ fx_azure_inventory() {
 fx_start_file() { echo "${1%.txt}.azure-start.jsonl"; }
 
 # fx_azure_start takes the record file and writes the start inventory, before the run makes anything
-# an item there that looks like what an earlier run left, named for an sd-e2e- namespace, is named and left untouched, the owner decides on it
+# an item there that looks like what an earlier run left, tagged for an sd-e2e- namespace, would become part of what the run leaves as it found it,
+# so the run refuses to start and names the command that cleans it, E2E_FIXTURE_ACCEPT_LEFTOVERS=1 keeps them as found, with a warning
 fx_azure_start() {
-  local file inv old
+  local file inv old runs r found keep
   file=$(fx_start_file "$1")
   inv=$(fx_azure_inventory) || { say "FAILED: couldn't list the fixture's node resource group $fixture_node_rg"; return 1; }
+  old=$(azure_leftovers <(printf '%s\n' "$inv") sd-e2e-) || { say "FAILED: couldn't read the inventory of $fixture_node_rg for leftovers"; return 1; }
+  if [[ -n $old ]]; then
+    if [[ ${E2E_FIXTURE_ACCEPT_LEFTOVERS:-} != 1 ]]; then
+      say "REFUSED: $fixture_node_rg holds what looks like an earlier run left, which this run would keep as the fixture's own:"
+      printf '%s\n' "$old" | sed 's/^/    /' >&2
+      keep=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}
+      runs=$(awk '{print $2}' <<<"$old" | sed -n 's|^sd-e2e-\([a-z0-9]*\)-.*|\1|p' | sort -u)
+      for r in $runs; do
+        found=$(grep -lx "ns sd-e2e-$r-.*" "$keep"/fixture-azure-*/made.txt 2>/dev/null | head -1 || true)
+        [[ -n $found ]] || found="<the made.txt in the folder of run $r under $keep>"
+        say "clean run $r first: E2E_FIXTURE_RUN=$r E2E_FIXTURE_RECORD=$found test/e2e/testclusters.sh empty azure fixture"
+      done
+      say "or set E2E_FIXTURE_ACCEPT_LEFTOVERS=1 to keep them as found, the run then leaves them as they are"
+      return 1
+    fi
+    say "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1, keeping what looks like an earlier run left as found, the run leaves it as it is: $(awk '{print $1}' <<<"$old" | tr '\n' ' ')"
+  fi
   printf '%s\n' "$inv" >"$file"
   say "$(grep -c . "$file") items in $fixture_node_rg at the start of run ${E2E_FIXTURE_RUN:-}, none of them is deleted or changed, the list is in $file"
-  old=$(jq -r 'select(.kind == "resource") | select([.props.tags["k8s-azure-service"] // "", .props.tags["kubernetes.io-created-for-pvc-namespace"] // "",
-      .props.tags["kubernetes.io-created-for-volumesnapshot-namespace"] // ""] | map(split(",")[] | select(startswith("sd-e2e-"))) | length > 0) | .id' "$file")
-  [[ -z $old ]] || say "WARNING: these look like what an earlier run left, the run leaves them as it found them, delete them by hand if they are: $(tr '\n' ' ' <<<"$old")"
 }
 
 # fx_azure_tied takes the record file and reads json lines of the inventory, and prints the ones tied to the run, each with tied set
-# tied is a Service or claim namespace of the run in its tags, a load balancer or security rule part named a and the first 31 hex of a uid of
-# the run's Services (k8s.io/cloud-provider's DefaultLoadBalancerName, which cloud-provider-azure uses, then -<protocol>-<port>), or a disk
-# named for a volume the run recorded
+# tied is a Service or claim namespace of the run in its tags, a load balancer part named a and the first 31 hex of a uid of
+# the run's Services (k8s.io/cloud-provider's DefaultLoadBalancerName, which cloud-provider-azure uses, then -<protocol>-<port>),
+# a security rule with an address of the run's Services among its destinations, since cloud-provider-azure names it k8s-azure-lb_<hash>
+# for its protocol, sources and ports and shares it between Services, securityrule.go:44-71 of v1.37.7, or a disk named for a volume the run recorded
 fx_azure_tied() {
   local rec=$1
-  jq -c --arg p "$(fx_prefix)" --arg uids "$(fx_uids "$rec")" --arg disks "$(fx_disks "$rec")" '
+  jq -c --arg p "$(fx_prefix)" --arg uids "$(fx_uids "$rec")" --arg disks "$(fx_disks "$rec")" --arg ips "$(fx_ips "$rec")" '
     ($uids | split("\n") | map(select(. != "") | "a" + .[0:31])) as $u | ($disks | split("\n") | map(select(. != ""))) as $d |
+    ($ips | split("\n") | map(select(. != ""))) as $i |
     def runs($t): ($t // "" | split(",") | map(select(. != "") | startswith($p)) | any);
     . + {tied: (
       if .kind == "resource" then
         runs(.props.tags["k8s-azure-service"]) or runs(.props.tags["kubernetes.io-created-for-pvc-namespace"])
         or runs(.props.tags["kubernetes.io-created-for-volumesnapshot-namespace"])
         or ((.props.type == "microsoft.compute/disks" or .props.type == "microsoft.compute/snapshots") and ((.name | ascii_downcase) as $n | [$d[] | . == $n] | any))
+      elif .kind == "nsg-rule" then [(.props.destinations // [])[] as $x | $i | index($x) != null] | any
       else .name as $n | [$u[] as $x | $n == $x or ($n | startswith($x + "-"))] | any end)}'
 }
 

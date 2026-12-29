@@ -322,23 +322,13 @@ auto_cap() {
 }
 
 # lock_held takes a mode and succeeds when a live process other than the one in its second argument holds the test lock of the cloud's cluster of that mode
-# a lock folder, or its .takeover, with no pid yet is a run between its e2e_lock mkdir and its pid, so one made in the last 60 seconds is held too
+# a lock folder, or its .takeover, with no pid yet is a run between its e2e_lock mkdir and its pid, so one younger than e2e_lock_grace is held too,
+# read by e2e_lock_holder in e2e-lib.sh, as e2e_lock reads it
 lock_held() {
-  local dir=$locks/testcluster-$cloud-$1 not=${2:-} d pid mt
+  local dir=$locks/testcluster-$cloud-$1 not=${2:-} d
   for d in "$dir" "$dir.takeover"; do
     [[ -d $d ]] || continue
-    pid=$(cat "$d/pid" 2>/dev/null || true)
-    if [[ -n $pid ]]; then
-      [[ $pid != "$not" ]] && kill -0 "$pid" 2>/dev/null && return 0
-      continue
-    fi
-    # GNU stat's -c %Y, then BSD stat's -f %m, a folder whose age cant be read counts as held while its still there
-    mt=$(stat -c %Y "$d" 2>/dev/null || stat -f %m "$d" 2>/dev/null || true)
-    if [[ ! $mt =~ ^[0-9]+$ ]]; then
-      [[ -d $d ]] && return 0
-      continue
-    fi
-    (($(date +%s) - mt < 60)) && return 0
+    e2e_lock_alive "$(e2e_lock_holder "$d")" "$not" && return 0
   done
   return 1
 }
@@ -587,9 +577,13 @@ empty() {
 # empty_fixture deletes what the run in E2E_FIXTURE_RUN made in the fixture and in the cloud, then checks nothing of it is left
 # it never deletes by a namespace list as empty does on the std clusters, since the fixture runs the agent, acme/shop and on Azure CI runners
 # the record of what the run made is $E2E_FIXTURE_RECORD, which fixture.sh keeps in the run's folder, or a new one
+# it starts only on the Studio and holds the fixture's lock testcluster-<cloud>-fixture, so it never cleans under a run, and gives it back as it exits
 empty_fixture() {
   local name rec left
   fx_check_run || exit 2
+  e2e_studio_only "empty $cloud fixture" || exit 1
+  e2e_lock "testcluster-$cloud-fixture" || { say "REFUSED: a run holds the fixture's lock, empty $cloud fixture waits for it to end"; exit 1; }
+  trap e2e_unlock EXIT
   name=$(cluster_of "$mode")
   check_login || exit 1
   running "$name" || { say "$name isn't running, up it first"; exit 1; }
@@ -608,6 +602,7 @@ empty_fixture() {
     name=$fixture_name
     fixture_node_rg=$(az_aks show -n "$fixture_name" --query nodeResourceGroup -o tsv) || exit 1
     fixture_uids=$(fx_uids "$rec" | tr '\n' ' ')
+    fixture_ips=$(fx_ips "$rec" | tr '\n' ' ')
     # the list of the node resource group fixture.sh made at the start of the run, without it nothing there is deleted
     fixture_start=$(fx_start_file "$rec")
   fi
@@ -615,6 +610,7 @@ empty_fixture() {
   fx_record "$rec" 2>/dev/null || true
   if [[ $cloud == azure ]]; then
     fixture_uids=$(fx_uids "$rec" | tr '\n' ' ')
+    fixture_ips=$(fx_ips "$rec" | tr '\n' ' ')
     fixture_disks=$(fx_disks "$rec" | tr '\n' ' ')
     # without the start list nothing in the node resource group can be told the run's, so the cluster is cleaned and the cloud left to the owner
     if [[ ! -f $fixture_start ]]; then
