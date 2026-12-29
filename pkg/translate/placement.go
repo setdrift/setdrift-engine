@@ -194,6 +194,9 @@ type placer struct {
 	offSpot bool
 	// set when the node affinity changed
 	affChanged bool
+	// the target's GPU count keys a no-GPU DoesNotExist became In 0 on, in the term being rewritten
+	// a platform setting 0 may still have nodes without the label, AKS's node pools outside node auto-provisioning, so the term is written again with DoesNotExist
+	gpuNone []string
 }
 
 // label takes a label key, the operator and the values its matched to, and works out what the target selects for it, the key, operator and values, and whether it stays
@@ -235,9 +238,13 @@ func (pl *placer) label(k, op string, values []string) (string, string, []string
 		if nop != op {
 			how := "leaves it off nodes without GPUs"
 			if tn.GPUCountZero {
-				how = "sets it on every node, 0 without GPUs"
+				how = "sets it as 0 on nodes without GPUs, on the nodes that carry it"
 			}
 			why += " " + strings.TrimSpace(nop+" "+strings.Join(nv, ",")) + ", since " + t.tgt.Name + " " + how
+		}
+		// checking if a no-GPU DoesNotExist became In 0, if so its noted for affinity, which also asks for nodes without the label
+		if tn.GPUCountZero && op == "DoesNotExist" && nop == "In" {
+			pl.gpuNone = append(pl.gpuNone, nk)
 		}
 		pl.p.Why = append(pl.p.Why, why)
 		return nk, nop, nv, true
@@ -438,6 +445,7 @@ func (pl *placer) affinity(aff map[string]any) (map[string]any, bool) {
 		// going through its terms, rewriting each
 		for _, term := range terms {
 			tm, _ := term.(map[string]any)
+			pl.gpuNone = nil
 			// invoking expressions to rewrite the term, its defined below
 			nt, had, left := pl.expressions(tm)
 			// checking if the term asked for something and no longer does
@@ -445,6 +453,10 @@ func (pl *placer) affinity(aff map[string]any) (map[string]any, bool) {
 				emptied = true
 			}
 			newTerms = append(newTerms, nt)
+			// invoking gpuAbsentTerm for the same term on nodes without the GPU count label, terms are ORed, its defined below
+			if twin := pl.gpuAbsentTerm(nt); twin != nil {
+				newTerms = append(newTerms, twin)
+			}
 		}
 		// checking if any term was emptied, if so the requirement goes with all its terms, otherwise its kept with the rewritten terms
 		if emptied {
@@ -467,6 +479,7 @@ func (pl *placer) affinity(aff map[string]any) (map[string]any, bool) {
 				continue
 			}
 			term, _ := pm["preference"].(map[string]any)
+			pl.gpuNone = nil
 			nt, had, left := pl.expressions(term)
 			// checking if the preference asked for something and no longer does, if so it goes
 			if had && !left {
@@ -476,6 +489,12 @@ func (pl *placer) affinity(aff map[string]any) (map[string]any, bool) {
 			np := maps.Clone(pm)
 			np["preference"] = nt
 			newPrefs = append(newPrefs, np)
+			// checking if theres the same preference on nodes without the GPU count label, if so its added with the same weight, no node matches both
+			if twin := pl.gpuAbsentTerm(nt); twin != nil {
+				tp := maps.Clone(pm)
+				tp["preference"] = twin
+				newPrefs = append(newPrefs, tp)
+			}
 		}
 		// checking if any preference is left, if so theyre kept
 		if len(newPrefs) > 0 {
@@ -483,6 +502,30 @@ func (pl *placer) affinity(aff map[string]any) (map[string]any, bool) {
 		}
 	}
 	return out, pl.affChanged
+}
+
+// gpuAbsentTerm takes a rewritten term and gives back a copy with each no-GPU In 0 on the target's GPU count label as DoesNotExist, nil when the term had none
+// the target sets the label as 0 only on the nodes that carry it, so nodes without GPUs either have it as 0 or dont have it
+func (pl *placer) gpuAbsentTerm(term map[string]any) map[string]any {
+	if len(pl.gpuNone) == 0 {
+		return nil
+	}
+	exprs, _ := term["matchExpressions"].([]any)
+	var out []any
+	// going through the expressions, swapping each In 0 on a noted key for DoesNotExist
+	for _, e := range exprs {
+		em, _ := e.(map[string]any)
+		if k, _ := em["key"].(string); slices.Contains(pl.gpuNone, k) && em["operator"] == "In" && fmt.Sprint(em["values"]) == "[0]" {
+			out = append(out, map[string]any{"key": k, "operator": "DoesNotExist"})
+			continue
+		}
+		out = append(out, e)
+	}
+	nt := maps.Clone(term)
+	nt["matchExpressions"] = out
+	pl.p.Why = append(pl.p.Why, fmt.Sprintf("the term is written again with %s DoesNotExist, since %s's node pools outside node auto-provisioning leave the label off", strings.Join(pl.gpuNone, ", "), pl.t.tgt.Name))
+	pl.gpuNone = nil
+	return nt
 }
 
 // expressions takes one node selector term and rewrites its matchExpressions, giving back the term, whether it asked for anything, and whether it still does
