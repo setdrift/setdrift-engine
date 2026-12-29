@@ -207,3 +207,35 @@ rendered without a cluster, the private ranges stand in, so DNS works on every c
 {{- include "setdrift-agent.name" . }}
 {{- end }}
 {{- end -}}
+
+{{/* refuses a retired gatekeeper beside the chart's own collector, the pair two things leave
+helm upgrade --reuse-values keeps the old chart's defaults, so the gatekeeper stays on its old digest while image.tag "" moves the collector to this appVersion,
+and a chart whose own default gatekeeper is retired, which a release must not ship; either way the old contract locks down on the new snapshot schema
+each retired gatekeeper, by digest or by tag when there's no digest, maps to the last agent version its contract knows
+a collector you pin by image.tag or image.digest is yours and passes */}}
+{{- define "setdrift-agent.gatekeeperRetired" -}}
+{{- $digests := dict
+  "sha256:8dee4cffed82ae7e51441646a07e54c3d13af59e241fb6b9e02835ba01f96f16" "v0.6.1"
+}}
+{{- $tags := dict
+  "v0.1.1" "v0.6.1"
+}}
+{{- $image := dig "image" dict (.Values.gatekeeper | default dict) }}
+{{- $digest := dig "digest" "" $image | toString }}
+{{- $tag := dig "tag" "" $image | toString }}
+{{- $name := $digest }}
+{{- $last := get $digests $digest }}
+{{- if not $digest }}
+{{- $name = $tag }}
+{{- $last = get $tags $tag }}
+{{- end }}
+{{- $agent := .Values.image | default dict }}
+{{- if and $last (not (dig "tag" "" $agent)) (not (dig "digest" "" $agent)) }}
+{{- if not (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$" .Chart.AppVersion) }}
+{{- fail (printf "the chart's appVersion %q isn't a semantic version, so the chart can't tell whether gatekeeper %s fits its collector. Set image.tag, or set gatekeeper.image.digest to a newer gatekeeper release" .Chart.AppVersion $name) }}
+{{- end }}
+{{- if gt ((semver .Chart.AppVersion).Compare (semver $last)) 0 }}
+{{- fail (printf "gatekeeper %s is retired. Its contract knows agents up to %s and locks down on agent %s snapshots. After helm upgrade --reuse-values, which keeps the old chart's defaults, upgrade with --reset-then-reuse-values or with your values file instead. If this chart's own default gatekeeper is retired, set gatekeeper.image.digest to a newer gatekeeper release" $name $last .Chart.AppVersion) }}
+{{- end }}
+{{- end }}
+{{- end -}}

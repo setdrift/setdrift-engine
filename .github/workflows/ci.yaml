@@ -91,6 +91,10 @@ jobs:
       # actions are pinned to a commit, not a tag, since a tag can be moved to other code and a commit cant
       # Dependabot keeps the pins current
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # tags, so the release check can warn on pull requests
+          fetch-tags: true
+          fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # the Go version in go.mod, so CI and local builds match
