@@ -287,20 +287,56 @@ func TestOneSidedAKSService(t *testing.T) {
 	}
 }
 
-// check that a load balancer whose exposure can't be read on either side isn't an exposure difference, unknown against unknown says nothing changed
+// exposureDiffers tells if a change counts the load balancer's exposure as differing, by its field or its reason
+func exposureDiffers(c Change) bool {
+	return slices.ContainsFunc(c.Fields, func(f Field) bool { return f.Path == "(load balancer) exposure" }) || slices.ContainsFunc(c.Reasons, func(r string) bool { return strings.HasPrefix(r, "load balancer exposure differs") })
+}
+
+// check that a load balancer whose exposure can't be read on either side is an exposure difference when the sides read it from different keys, unknown against unknown can hide a change
+// and isn't one when both carry the same class and the same exposure keys and values
 func TestUnknownExposureBothSides(t *testing.T) {
 	m := featureMap(t)
-	a := fixture(t, "aks-dr")
-	edit(t, a, "Service", "api", func(m map[string]any) map[string]any {
-		m["metadata"].(map[string]any)["annotations"].(map[string]any)["service.beta.kubernetes.io/azure-load-balancer-internal"] = "yes"
-		return m
-	})
-	g := fixture(t, "gke-dr")
-	g.Resources = append(g.Resources, res("v1", "Service", "shop", "api",
-		`{"apiVersion":"v1","kind":"Service","metadata":{"name":"api","namespace":"shop","annotations":{"networking.gke.io/load-balancer-type":"Regional"}},"spec":{"ports":[{"port":8080}],"selector":{"app":"api"},"type":"LoadBalancer"}}`, unmanaged, ""))
-	c := changeOf(t, mustCompare(t, a, g, Options{Capability: m}), "Service", "api")
-	if slices.ContainsFunc(c.Fields, func(f Field) bool { return f.Path == "(load balancer) exposure" }) || slices.ContainsFunc(c.Reasons, func(r string) bool { return strings.HasPrefix(r, "load balancer exposure differs") }) {
-		t.Errorf("fields %+v, reasons %q, want no exposure difference", c.Fields, c.Reasons)
+	cases := []struct {
+		name    string
+		aks     string
+		gke     string
+		differs bool
+	}{
+		{"different keys", `{"service.beta.kubernetes.io/azure-load-balancer-internal":"yes"}`, `{"networking.gke.io/load-balancer-type":"Regional"}`, true},
+		{"same keys and values", `{"service.beta.kubernetes.io/azure-load-balancer-internal":"yes","networking.gke.io/load-balancer-type":"Regional"}`, `{"service.beta.kubernetes.io/azure-load-balancer-internal":"yes","networking.gke.io/load-balancer-type":"Regional"}`, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := fixture(t, "aks-dr")
+			edit(t, a, "Service", "api", func(m map[string]any) map[string]any {
+				var ann map[string]any
+				if err := json.Unmarshal([]byte(c.aks), &ann); err != nil {
+					t.Fatal(err)
+				}
+				m["metadata"].(map[string]any)["annotations"] = ann
+				return m
+			})
+			g := fixture(t, "gke-dr")
+			g.Resources = append(g.Resources, res("v1", "Service", "shop", "api",
+				`{"apiVersion":"v1","kind":"Service","metadata":{"name":"api","namespace":"shop","annotations":`+c.gke+`},"spec":{"ports":[{"port":8080}],"selector":{"app":"api"},"type":"LoadBalancer"}}`, unmanaged, ""))
+			r := mustCompare(t, a, g, Options{Capability: m})
+			i := slices.IndexFunc(r.Changed, func(x Change) bool { return x.A.Key.Kind == "Service" && x.A.Key.Name == "api" })
+			if got := i >= 0 && exposureDiffers(r.Changed[i]); got != c.differs {
+				t.Errorf("exposure differs %t, want %t: %+v", got, c.differs, r.Changed)
+			}
+		})
+	}
+}
+
+// check that an EKS Service of the Load Balancer Controller's class with the legacy internal key True, against an AKS one with Azure's internal key True, is an exposure difference
+// both read unknown, True matches neither key as written, but the controller and AKS may build them differently
+func TestUnknownExposureEKSAgainstAKS(t *testing.T) {
+	m := featureMap(t)
+	eks := identitySnap("eks-prod", "eks", service(`{"service.beta.kubernetes.io/aws-load-balancer-internal":"True"}`, "service.k8s.aws/nlb"))
+	aks := identitySnap("aks-dr", "aks", service(`{"service.beta.kubernetes.io/azure-load-balancer-internal":"True"}`, ""))
+	c := changeOf(t, mustCompare(t, eks, aks, Options{Capability: m}), "Service", "web")
+	if !exposureDiffers(c) {
+		t.Errorf("fields %+v, reasons %q, want an exposure difference", c.Fields, c.Reasons)
 	}
 }
 
