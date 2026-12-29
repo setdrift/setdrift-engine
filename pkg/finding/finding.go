@@ -89,6 +89,8 @@ var kinds = map[string]Kind{
 	"PLATFORM":                    {Class: Elsewhere, Why: "the summary's Platform line and README.md"},
 	"PLATFORM_EVIDENCE_LIMITED":   {Class: Elsewhere, Why: "the summary's Platform line says the platform wasn't certain enough"},
 	"BEING_DELETED":               {Class: Elsewhere, Why: "the summary's count of resources being deleted"},
+	"UNREAD_GROUPS":               {Class: Elsewhere, Why: "the agent's snapshot only, the platform shows it in the cluster's Findings with the command to grant the groups"},
+	"UNREAD_AGGREGATED_GROUP":     {Class: Elsewhere, Why: "the agent's snapshot only, the platform shows it in the cluster's Findings as optional, with the command to opt in"},
 	"DELETION_STUCK":              {Class: Elsewhere, Why: "the cleanup suggestions"},
 	"TERMINATED_PODS_TO_CLEANUP":  {Class: Elsewhere, Why: "the cleanup suggestions"},
 	"JOBS_WITHOUT_TTL":            {Class: Elsewhere, Why: "the cleanup suggestions"},
