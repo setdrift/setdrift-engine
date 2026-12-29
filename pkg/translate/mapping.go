@@ -272,6 +272,9 @@ func findObject(objs []*unstructured.Unstructured, key string) *unstructured.Uns
 // freeKeys are the fields whose keys are free-form and may hold dots, like an annotation's, so in a dotted path everything after one is a single key
 var freeKeys = map[string]bool{"annotations": true, "labels": true, "parameters": true, "nodeSelector": true, "matchLabels": true, "data": true, "stringData": true}
 
+// PathSegments splits a target profile's dotted path into its keys, as translate reads them, everything after a free-form field, like annotations, is one key
+func PathSegments(path string) []string { return pathSegments(path) }
+
 // pathSegments splits a dotted path into its keys, everything after a free-form field, like annotations, is one key
 func pathSegments(path string) []string {
 	parts := strings.Split(path, ".")

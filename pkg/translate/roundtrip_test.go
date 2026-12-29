@@ -81,10 +81,11 @@ func translatedWith(t *testing.T, objs []*unstructured.Unstructured, from, to pl
 	t.Helper()
 	root := writeSet(t, objs)
 	// invoking Translate with the source region, its defined in translate.go
-	// with no profile a target whose kinds of cluster serve different load balancer classes asks which, answered here with its first, as every default would take one
+	// with no profile a target whose kinds of cluster serve different load balancer classes, EKS, asks which with no default, so the test answers it as a person with an Auto Mode cluster would
+	// other targets don't ask, and an unused answer changes nothing
 	var earlier []Decision
 	if prof == nil {
-		earlier = []Decision{{Feature: LoadBalancerClassFeature, Choose: AutoMode}}
+		earlier = []Decision{{Feature: LoadBalancerClassFeature, Choose: "auto-mode"}}
 	}
 	r, err := Translate(objs, from, to, load(t), earlier, Source{Region: "us-east-2", Profile: prof})
 	if err != nil {
@@ -191,7 +192,7 @@ parameters: {type: pd-balanced}`), u(t, `
 apiVersion: v1
 kind: Service
 metadata: {name: web, namespace: shop, annotations: {networking.gke.io/load-balancer-type: Internal}}
-spec: {type: LoadBalancer, ports: [{port: 80}]}`)}, platform.GKE, platform.EKS, load(t), []Decision{{Feature: LoadBalancerClassFeature, Choose: AutoMode}}, Source{})
+spec: {type: LoadBalancer, ports: [{port: 80}]}`)}, platform.GKE, platform.EKS, load(t), []Decision{{Feature: LoadBalancerClassFeature, Choose: "auto-mode"}}, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}

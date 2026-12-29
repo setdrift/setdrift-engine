@@ -150,12 +150,12 @@ translate:
   defaultClass: {name: managed-csi, marked: default, tier: general-ssd, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
   # the classes every AKS cluster comes with, from its storage docs (2026), claims name them without shipping them
   builtinClasses:
-    - {name: managed-csi, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
+    - {name: managed-csi, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}, volumeBindingMode: WaitForFirstConsumer, allowVolumeExpansion: true}
     # default is the same as managed-csi, from AKS's storage docs (2026), and other platforms name classes default too, so its only read as AKS's from an AKS source
-    - {name: default, onCluster: true, sourceOnly: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
-    - {name: managed-csi-premium, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}}
-    - {name: azurefile-csi, onCluster: true, class: {provisioner: file.csi.azure.com, parameters: {skuName: Standard_LRS}}}
-    - {name: azurefile-csi-premium, onCluster: true, class: {provisioner: file.csi.azure.com, parameters: {skuName: Premium_LRS}}}
+    - {name: default, onCluster: true, sourceOnly: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}, volumeBindingMode: WaitForFirstConsumer, allowVolumeExpansion: true}
+    - {name: managed-csi-premium, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}, volumeBindingMode: WaitForFirstConsumer, allowVolumeExpansion: true}
+    - {name: azurefile-csi, onCluster: true, class: {provisioner: file.csi.azure.com, parameters: {skuName: Standard_LRS}}, allowVolumeExpansion: true}
+    - {name: azurefile-csi-premium, onCluster: true, class: {provisioner: file.csi.azure.com, parameters: {skuName: Premium_LRS}}, allowVolumeExpansion: true}
   # the cluster's ranges, from the AKS docs (2026): with Azure CNI Overlay each node gets a /24 of the pod range, the Service range must be smaller than a /12
   network:
     pods: {maxPrefix: 24}

@@ -1,5 +1,6 @@
-// tests the round trip target-profile promises, through the commands as a person runs them: export a cluster, translate it to another cloud,
-// export what that cluster would hold, translate it back with the source's target profile, and get the cluster as it was
+// tests a round trip through the commands as a person runs them: export a cluster, translate it to another cloud, export what that cluster would hold, and translate it back with the source's target profile
+// every translation is source to destination, so the trip back comes back to the target's shape, not to the cluster as it was: it must build, keep exactly what the profile records,
+// write over none of the target's own classes, and leave nothing out without saying so
 
 package main
 
@@ -7,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +16,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
-	"setdrift.io/setdrift-engine/pkg/diff"
+	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
+	"setdrift.io/setdrift-engine/pkg/translate"
 	"setdrift.io/setdrift-engine/pkg/verify"
 )
 
@@ -78,19 +83,31 @@ func writeManifests(t *testing.T, objs map[string]map[string]any) string {
 // answerLoadBalancerClass takes an export's cluster directory, sets choose: auto-mode on the load-balancer-class decision in its one translation's decisions file, and says whether there was one to answer
 func answerLoadBalancerClass(t *testing.T, cluster string) bool {
 	t.Helper()
+	return answer(t, cluster, map[string]string{translate.LoadBalancerClassFeature: "auto-mode"})
+}
+
+// answer takes an export's cluster directory and a choice by feature, or by feature prefix ending in /, sets choose on each open decision they name in its one translation's decisions file, and says whether there was one to answer
+func answer(t *testing.T, cluster string, choose map[string]string) bool {
+	t.Helper()
 	path := filepath.Join(translationOf(t, cluster), "translate-decisions.yaml")
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //#nosec G304 -- the test's own translation
 	if err != nil {
 		return false
 	}
 	lines := strings.Split(string(b), "\n")
-	in, done := false, false
+	want, done := "", false
 	for i, l := range lines {
 		switch {
 		case strings.HasPrefix(l, "- feature: "):
-			in = l == "- feature: load-balancer-class"
-		case in && strings.HasPrefix(l, "  choose: "):
-			lines[i], in, done = "  choose: auto-mode", false, true
+			f := strings.TrimPrefix(l, "- feature: ")
+			want = choose[f]
+			for k, c := range choose {
+				if strings.HasSuffix(k, "/") && strings.HasPrefix(f, k) {
+					want = c
+				}
+			}
+		case want != "" && l == `  choose: ""`:
+			lines[i], want, done = "  choose: "+want, "", true
 		}
 	}
 	if !done {
@@ -102,9 +119,151 @@ func answerLoadBalancerClass(t *testing.T, cluster string) bool {
 	return true
 }
 
-// cliRoundTrip takes a sample set and a platform to go to, runs export, target-profile, translate, export and translate back as a person would, and gives back each difference from where it started
+// personChoices are what the trip answers when translate stops, as a person would: Auto Mode's class for an EKS cluster's load balancers, and leave-out for a class named like one the target comes with, its only choice
+var personChoices = map[string]string{translate.LoadBalancerClassFeature: "auto-mode", "builtin-class/": translate.LeaveOut}
+
+// translated takes an export's root and cluster directory and translate's arguments, runs translate, answering what it stops for with personChoices and running it again, and fails the test if it still stops
+func translated(t *testing.T, root, cluster string, args ...string) {
+	t.Helper()
+	full := append([]string{"translate", root}, args...)
+	_, stderr, err := runCmd(t, full...)
+	for i := 0; err != nil && i < 2 && answer(t, cluster, personChoices); i++ {
+		_, stderr, err = runCmd(t, full...)
+	}
+	if err != nil {
+		t.Fatalf("translate %v: %v\n%s", args, err, stderr)
+	}
+}
+
+// unsaid takes the objects a step started from, what it built and its translation directory, and gives back each object it left out that its README doesn't name, and each StorageClass it wrote with the name of a class the target comes with
+func unsaid(t *testing.T, from, built map[string]map[string]any, tdir string, to platform.Distribution, m *capability.Map) []string {
+	t.Helper()
+	readme, err := os.ReadFile(filepath.Join(tdir, "README.md")) //#nosec G304 -- the test's own translation
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, k := range sortedKeys(from) {
+		if _, ok := built[k]; ok {
+			continue
+		}
+		parts := strings.SplitN(k, "/", 3)
+		ref := parts[0] + " " + strings.TrimPrefix(parts[1]+"/"+parts[2], "/")
+		if !strings.Contains(string(readme), "**"+ref+"**") {
+			out = append(out, k+": left out, and the README doesn't say")
+		}
+	}
+	for _, k := range sortedKeys(built) {
+		name := strings.TrimPrefix(k, "StorageClass//")
+		if name == k {
+			continue
+		}
+		if owner, b := m.BuiltinClass(name, to); b != nil && owner == to && b.OnCluster {
+			out = append(out, k+": written over the target's own class")
+		}
+	}
+	return out
+}
+
+// sortedKeys gives back a map's keys in order
+func sortedKeys[V any](m map[string]V) []string {
+	return slices.Sorted(func(yield func(string) bool) {
+		for k := range m {
+			if !yield(k) {
+				return
+			}
+		}
+	})
+}
+
+// atPath takes an object and a target profile's dotted path, and gives back the value there and whether its set
+func atPath(o map[string]any, path string) (any, bool) {
+	var cur any = o
+	// invoking translate.PathSegments to split it as translate does, its defined in pkg/translate/mapping.go
+	for _, seg := range translate.PathSegments(path) {
+		mp, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if cur, ok = mp[seg]; !ok {
+			return nil, false
+		}
+	}
+	return cur, true
+}
+
+// stated takes the profile and what the trip back built, and gives back each value the profile records that the trip back didn't write as recorded
+// the objects part's set and keep, and the load balancer class every load balancer Service gets
+func stated(p *targetprofile.Profile, start, back map[string]map[string]any) []string {
+	var out []string
+	for _, key := range sortedKeys(p.Objects) {
+		k := key
+		// checking if its a cluster-scoped object's key, Kind/name, if so its made Kind//name like the built objects'
+		if strings.Count(k, "/") == 1 {
+			k = strings.Replace(k, "/", "//", 1)
+		}
+		got, ok := back[k]
+		if !ok {
+			out = append(out, key+": the profile records it, and the trip back didn't write it")
+			continue
+		}
+		for _, path := range sortedKeys(p.Objects[key].Set) {
+			want := p.Objects[key].Set[path]
+			if v, ok := atPath(got, path); !ok || !reflect.DeepEqual(jsonValue(v), jsonValue(want)) {
+				out = append(out, fmt.Sprintf("%s: %s: %v, the profile says %v", key, path, v, want))
+			}
+		}
+		for _, path := range p.Objects[key].Keep {
+			v, _ := atPath(got, path)
+			w, _ := atPath(start[k], path)
+			if !reflect.DeepEqual(v, w) {
+				out = append(out, fmt.Sprintf("%s: %s: %v, kept from %v", key, path, v, w))
+			}
+		}
+	}
+	if c := p.Target.LoadBalancerClass; c != "" {
+		want := c
+		if c == targetprofile.NoLoadBalancerClass {
+			want = ""
+		}
+		for _, k := range sortedKeys(back) {
+			if !strings.HasPrefix(k, "Service/") {
+				continue
+			}
+			typ, _ := atPath(back[k], "spec.type")
+			cls, _ := atPath(back[k], "spec.loadBalancerClass")
+			if typ == "LoadBalancer" && fmt.Sprint(cmpOr(cls, "")) != want {
+				out = append(out, fmt.Sprintf("%s: load balancer class %v, the profile says %s", k, cls, c))
+			}
+		}
+	}
+	return out
+}
+
+// cmpOr gives back v, or empty when its nil
+func cmpOr(v any, empty string) any {
+	if v == nil {
+		return empty
+	}
+	return v
+}
+
+// jsonValue gives back a value as JSON decodes it, so a profile's int and a built object's float64 compare alike
+func jsonValue(v any) any {
+	o := &unstructured.Unstructured{Object: map[string]any{"v": v}}
+	b, _ := o.MarshalJSON()
+	back := &unstructured.Unstructured{}
+	_ = back.UnmarshalJSON(b)
+	return back.Object["v"]
+}
+
+// cliRoundTrip takes a sample set and a platform to go to, runs export, target-profile, translate, export and translate back as a person would, and gives back each thing the trip did that it mustn't
 func cliRoundTrip(t *testing.T, set, away string) []string {
 	t.Helper()
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
 	home := t.TempDir()
 	// invoking runCmd to export the set, its defined in cmd_test.go
 	if _, stderr, err := runCmd(t, "export", "--from-dir", filepath.Join(corpusSets, set), "-o", home); err != nil {
@@ -116,68 +275,37 @@ func cliRoundTrip(t *testing.T, set, away string) []string {
 	if _, stderr, err := runCmd(t, "target-profile", homeCluster, "-o", profile); err != nil {
 		t.Fatalf("target-profile: %v\n%s", err, stderr)
 	}
-	start := builtObjects(t, homeCluster, homeCluster)
-	// translating it away with every default, and building what the other cloud's cluster would hold
-	// checking if it stopped for the load balancer class, which has no default, if so auto-mode is chosen as a person on an Auto Mode cluster would, and translate runs again
-	if _, stderr, err := runCmd(t, "translate", home, "--to", away); err != nil {
-		if !answerLoadBalancerClass(t, homeCluster) {
-			t.Fatalf("translate --to %s: %v\n%s", away, err, stderr)
-		}
-		if _, stderr, err := runCmd(t, "translate", home, "--to", away); err != nil {
-			t.Fatalf("translate --to %s, with the load balancer class chosen: %v\n%s", away, err, stderr)
-		}
+	prof, err := targetprofile.Load(profile, m)
+	if err != nil {
+		t.Fatal(err)
 	}
+	start := builtObjects(t, homeCluster, homeCluster)
+	// translating it away with every default and what a person answers, and building what the other cloud's cluster would hold
+	translated(t, home, homeCluster, "--to", away)
 	there := builtObjects(t, homeCluster, translationOf(t, homeCluster))
+	out := unsaid(t, start, there, translationOf(t, homeCluster), platform.Distribution(away), m)
 	awayRoot := t.TempDir()
 	// exporting that cluster's objects, as an export of the cluster on the other cloud would read them
 	if _, stderr, err := runCmd(t, "export", "--from-dir", writeManifests(t, there), "-o", awayRoot); err != nil {
 		t.Fatalf("export of the %s side: %v\n%s", away, err, stderr)
 	}
 	awayCluster := filepath.Join(awayRoot, "clusters", "local")
+	awayStart := builtObjects(t, awayCluster, awayCluster)
 	// translating it back with the source's target profile
-	if _, stderr, err := runCmd(t, "translate", awayRoot, "--target-profile", profile); err != nil {
-		t.Fatalf("translate back with the target profile: %v\n%s", err, stderr)
-	}
+	translated(t, awayRoot, awayCluster, "--target-profile", profile)
 	back := builtObjects(t, awayCluster, translationOf(t, awayCluster))
-	var out []string
-	// comparing every object it started with to what came back, and listing any object that came back new
-	for _, k := range slices.Sorted(func(yield func(string) bool) {
-		for k := range start {
-			if !yield(k) {
-				return
-			}
-		}
-	}) {
-		got, ok := back[k]
-		if !ok {
-			out = append(out, k+": missing after the round trip")
-			continue
-		}
-		// invoking diff.Fields without the translation's own marks, as roundtrip_all_test.go in pkg/translate does, its defined in pkg/diff/diff.go
-		for _, f := range diff.Fields(diff.WithoutTranslationMark(start[k]), diff.WithoutTranslationMark(got)) {
-			out = append(out, fmt.Sprintf("%s: %s: %v -> %v", k, f.Path, f.A, f.B))
-		}
-	}
-	for k := range back {
-		if _, ok := start[k]; !ok {
-			out = append(out, k+": added by the round trip")
-		}
-	}
+	out = append(out, unsaid(t, awayStart, back, translationOf(t, awayCluster), platform.Distribution(prof.Target.Platform), m)...)
+	out = append(out, stated(prof, start, back)...)
 	slices.Sort(out)
 	return out
 }
 
-// check that each sample cluster, exported, translated to each other cloud, exported there and translated back with its own target profile, comes back as it was
-// target-profile --help promises it: "Translating back to the cluster with it gives the cluster as it was"
+// check that each sample cluster, exported, translated to each other cloud, exported there and translated back with its own target profile, builds each way,
+// comes back with exactly what the profile records, writes over none of the target's own classes and leaves nothing out without saying so
+// what the profile doesn't record takes the target's shape, like a class EKS clusters don't come with that the claims name, so its not compared
 func TestCLIRoundTrip(t *testing.T) {
 	sets := map[string]string{"shop-aws-small": "eks", "shop-azure-small": "aks", "shop-gcp-small": "gke"}
-	for _, set := range slices.Sorted(func(yield func(string) bool) {
-		for s := range sets {
-			if !yield(s) {
-				return
-			}
-		}
-	}) {
+	for _, set := range sortedKeys(sets) {
 		for _, away := range []string{"eks", "aks", "gke"} {
 			if away == sets[set] {
 				continue

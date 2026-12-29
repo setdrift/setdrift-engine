@@ -241,6 +241,10 @@ type BuiltinClass struct {
 	OnCluster bool `json:"onCluster,omitempty"`
 	// SourceOnly means the name is read as this platform's only when the source is the platform, since others use it too, like GKE's standard, kind's default
 	SourceOnly bool `json:"sourceOnly,omitempty"`
+	// VolumeBindingMode and AllowVolumeExpansion are the class's own, when they arent the API server's defaults, Immediate and unset
+	// a class by its name that sets them the same is still the built-in
+	VolumeBindingMode    string `json:"volumeBindingMode,omitempty"`
+	AllowVolumeExpansion bool   `json:"allowVolumeExpansion,omitempty"`
 }
 
 // DefaultClass is the StorageClass a new cluster of a platform marks default, by its name and tier

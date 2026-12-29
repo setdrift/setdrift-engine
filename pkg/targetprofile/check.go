@@ -3,6 +3,7 @@
 package targetprofile
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -76,6 +77,15 @@ func (p *Profile) check(b []byte, m *capability.Map) error {
 	// checking if a load balancer class is named that isnt the platform's own, nothing on its clusters would serve it
 	if c := p.Target.LoadBalancerClass; c != "" && c != NoLoadBalancerClass && !slices.Contains(m.LoadBalancerClassOwners(c), d) {
 		ps.add("target.loadBalancerClass", "must be %s or a load balancer class %s serves, not %q", NoLoadBalancerClass, pl.Name, c)
+	}
+	// checking if the class is another kind of cluster's than the profile's variant, like Auto Mode's on a standard EKS cluster, if so the Services would stay Pending
+	if v := pl.Variant(p.Target.Variant); v != nil && p.Target.Variant != "" {
+		own := cmp.Or(v.LoadBalancerClass, pl.Translate.LoadBalancer.Class)
+		for _, o := range pl.Variants {
+			if c, theirs := p.Target.LoadBalancerClass, cmp.Or(o.LoadBalancerClass, pl.Translate.LoadBalancer.Class); o.Name != v.Name && theirs != "" && c == theirs && c != own {
+				ps.add("target.loadBalancerClass", "%s is the %s variant's class, and nothing on a %s cluster serves it. Name %s, or the variant whose class it is", c, o.Name, v.Name, cmp.Or(own, NoLoadBalancerClass))
+			}
+		}
 	}
 	ps.checkMap(&p.Map, &p.Target, cloud)
 	ps.checkObjects(p.Objects)

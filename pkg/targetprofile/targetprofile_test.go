@@ -106,6 +106,7 @@ func TestParseRefused(t *testing.T) {
 		{"two defaults", "  ingress: {className: alb}", "    hdd: {class: st1, default: true}\n  ingress: {className: alb}", "only one tier can be the default, general-ssd, hdd"},
 		{"no default class with a default", "  ingress: {className: alb}", "  noDefaultClass: true\n  ingress: {className: alb}", "target.noDefaultClass: says the target has no default StorageClass, but target.storage.general-ssd says default: true"},
 		{"load balancer class", "  ingress: {className: alb}", "  ingress: {className: alb}\n  loadBalancerClass: networking.gke.io/l4-regional-external", "target.loadBalancerClass: must be none or a load balancer class EKS serves"},
+		{"load balancer class of another variant", "  ingress: {className: alb}", "  ingress: {className: alb}\n  loadBalancerClass: eks.amazonaws.com/nlb", "target.loadBalancerClass: eks.amazonaws.com/nlb is the auto-mode variant's class, and nothing on a standard cluster serves it. Name service.k8s.aws/nlb"},
 		{"ingress class", "{className: alb}", "{className: ALB}", "target.ingress.className: must be an IngressClass name"},
 		{"registry cloud", "registry: 123456789012.dkr.ecr.us-east-1.amazonaws.com", "registry: acmeprod.azurecr.io", "target.registry: acmeprod.azurecr.io isn't AWS's registry"},
 		{"map class", "default: gp3", "default: Fast Disk", `map.storageClasses.default: must be a StorageClass name or keep`},
@@ -144,10 +145,10 @@ func TestParseRefused(t *testing.T) {
 	}
 }
 
-// check that a load balancer class the platform serves, or none, is read as the class the translation writes
+// check that a load balancer class the profile's variant serves, or none, is read as the class the translation writes
 func TestParseLoadBalancerClass(t *testing.T) {
 	m := capMap(t)
-	for _, cls := range []string{"none", "service.k8s.aws/nlb", "eks.amazonaws.com/nlb"} {
+	for _, cls := range []string{"none", "service.k8s.aws/nlb"} {
 		p, err := Parse([]byte(strings.Replace(eksFromAKS, "  ingress: {className: alb}", "  ingress: {className: alb}\n  loadBalancerClass: "+cls, 1)), m)
 		if err != nil {
 			t.Fatalf("%s: %v", cls, err)

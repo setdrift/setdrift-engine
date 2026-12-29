@@ -9,7 +9,8 @@
 # E2E_SOURCE_CONTEXT names the context of the source while its still there, for its Helm values, without it a release gets the defaults of its chart
 # E2E_ACCEPT_UNENFORCED=1 lets a target that doesnt enforce NetworkPolicies pass, said loudly
 # E2E_POLICY_KINDS is a choice like leave-out, written into the decision of every other policy kind
-# E2E_LB_CLASS is the load balancer class choice for an EKS target, auto-mode, standard or no-class, auto-mode when not set
+# E2E_LB_CLASS is the load balancer class choice for an EKS target, auto-mode, standard or none
+# when its not set, auto-mode is chosen only when the target has Auto Mode's NodeClass API, else the steps stop and ask for it
 # E2E_KEEP_DIR is where the results go
 
 # steps_run takes the settings above, translates the export, restores it on the target, verifies and diffs it
@@ -43,10 +44,19 @@ steps_run() {
       say "choosing add-default for the claims that name no StorageClass"
       awk '/^- feature: default-class/{f=1} f && /^  choose:/{sub(/choose:.*/, "choose: add-default"); f=0} {print}' "$dec" >"$out/decisions.yaml" && cp "$out/decisions.yaml" "$dec"
     fi
-    # checking if it asked about the load balancer class, if so E2E_LB_CLASS is chosen, auto-mode when not set, what translate wrote before it asked, and translate runs again
+    # checking if it asked about the load balancer class, if so E2E_LB_CLASS is chosen and translate runs again
+    # without it, the target's own kind of cluster says: Auto Mode's NodeClass API means auto-mode, and anything else stops, since a class the cluster doesn't serve leaves Services Pending
     if [[ -n $dec ]] && grep -q "^- feature: load-balancer-class" "$dec"; then
-      say "choosing ${E2E_LB_CLASS:-auto-mode} for the load balancer class"
-      awk -v c="${E2E_LB_CLASS:-auto-mode}" '/^- feature: load-balancer-class/{f=1} f && /^  choose:/{sub(/choose:.*/, "choose: " c); f=0} {print}' "$dec" >"$out/decisions.yaml" && cp "$out/decisions.yaml" "$dec"
+      local lb=${E2E_LB_CLASS:-}
+      if [[ -z $lb ]] && kubectl --context "$context" get crd nodeclasses.eks.amazonaws.com >/dev/null 2>&1; then
+        lb=auto-mode
+      fi
+      if [[ -z $lb ]]; then
+        say "FAILED: translate asks for the load balancer class, and the target isn't Auto Mode. Set E2E_LB_CLASS to standard or none for this cluster"
+        return 1
+      fi
+      say "choosing $lb for the load balancer class"
+      awk -v c="$lb" '/^- feature: load-balancer-class/{f=1} f && /^  choose:/{sub(/choose:.*/, "choose: " c); f=0} {print}' "$dec" >"$out/decisions.yaml" && cp "$out/decisions.yaml" "$dec"
     fi
     if [[ -z $dec ]] || ! "$setdrift" translate "$exp" --to "$E2E_TO" --unmatched keep-source ${accept[@]+"${accept[@]}"} >>"$out/translate.log" 2>&1; then
       cat "$out/translate.log" >&2

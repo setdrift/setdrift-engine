@@ -1,6 +1,6 @@
 # setdrift target-profile
 
-Writes a target profile of an export's cluster: the file [`setdrift translate --target-profile`](translate.md#--target-profile) reads to know what the target cluster is. It says the cluster's platform, variant and region, and, for each object, what a trip to another platform changes, like a class's driver and parameters, a load balancer's certificate and health check, or a zone a workload is pinned to. Translating back to the cluster with it gives the cluster as it was. It only reads the export.
+Writes a target profile of an export's cluster: the file [`setdrift translate --target-profile`](translate.md#--target-profile) reads to know what the target cluster is. It says the cluster's platform, variant and region, and, for each object, what a trip to another platform changes, like a class's driver and parameters, a load balancer's certificate and health check, or a zone a workload is pinned to. Translating back to the cluster with it restores what it records. What it doesn't record takes the target's shape, as in any translation, like a class the cluster's claims name that the export doesn't hold. It only reads the export.
 
 A translation doesn't remember where it came from. Going back is a translation like any other, and the profile is what says where back is.
 

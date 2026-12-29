@@ -51,11 +51,9 @@ const (
 	SingleZone = "single-zone"
 	// NoIdentity says a ServiceAccount uses no cloud identity
 	NoIdentity = "none"
-	// NoClass leaves load balancer Services with no class, for a target whose controller takes them by their annotations
-	NoClass = "no-class"
-	// AutoMode and Standard are EKS's kinds of cluster, chosen for the load balancer class its Services get
-	AutoMode = "auto-mode"
-	Standard = "standard"
+	// NoLoadBalancerClass leaves load balancer Services with no class, for a target whose controller takes them by their annotations, the target profile's word for it too
+	// the decision's other options are the target's kinds of cluster, by their names in the capability map
+	NoLoadBalancerClass = targetprofile.NoLoadBalancerClass
 	// Internal and External are a load balancer's or Ingress's exposure, chosen when the source's can't be read or target-defaults would make it public
 	Internal = "internal"
 	External = "external"
@@ -75,7 +73,7 @@ const DefaultClassFeature = "default-class"
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
 // choices are every choice a decision can take, a decision's own options are some of them
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, NoClass, AutoMode, Standard, MultiAZ, SingleZone, NoIdentity, BelowSource, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges}
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, MultiAZ, SingleZone, NoIdentity, BelowSource, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
@@ -405,7 +403,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), lbServices: loadBalancerServices(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
 	// invoking nodeProvisioner for the decision on Karpenter's AWS install, its defined in provisioner.go
 	// the objects it leaves out have nothing else to translate, so the passes below dont see them
 	if out := t.nodeProvisioner(objs); len(out) > 0 {
@@ -604,7 +602,9 @@ type translator struct {
 	idleDefault []string
 	// lbAnswered is set once the class load balancer Services get is settled, lbWant is it, and lbOK says it was, not left undecided
 	lbAnswered, lbOK bool
-	lbWant           string
+	// lbServices are the export's load balancer Services, namespace/name, which the load balancer class decision names
+	lbServices []string
+	lbWant     string
 }
 
 // capMap gives back the capability map the translation was made with, the embedded one for a Result made another way, like a test's
@@ -952,6 +952,10 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 		}
 		return
 	}
+	// invoking targetBuiltin for a class named like one the target's clusters come with, whatever its driver, which the overlay must not write over, its defined below
+	if t.from != t.to && t.targetBuiltin(p, ref, c) {
+		return
+	}
 	if !t.foreign(t.m.ProvisionerOwners(prov)) {
 		return
 	}
@@ -977,10 +981,6 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	// the source's IOPS and throughput, where its class sets them
 	iops, thr, perGi := perfOf(src, params)
-	// invoking targetBuiltin for a class named like one the target's clusters come with, which the overlay must not write over, its defined below
-	if t.targetBuiltin(p, ref, c, tier, src, params, iops, thr) {
-		return
-	}
 	var why []string
 	// checking if the mode takes the target's defaults, if so its default class is written and nothing of the source's performance carries, its defined in modes.go
 	if t.mode == ModeTargetDefaults {
@@ -1056,44 +1056,126 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 }
 
-// targetBuiltin takes a class of another platform, its tier, its platform's class of that tier, its parameters and the IOPS and throughput it sets, and tells if its named like a class the target's clusters come with, answering for it when it is
+// targetBuiltin takes a class and tells if its named like a class the target's clusters come with, answering for it when it is
 // writing it would replace the target's own class, which its platform recreates, and a StorageClass's provisioner and parameters can't change once made
-// a class of the built-in's kind of storage that sets no IOPS or throughput, or only its platform's own class of the tier, is the built-in, and so is a stock class an earlier translation wrote for claims naming it, so its left out and the claims bind to the target's
-// any other is asked, since its claims would get the built-in's storage, not the class's
-func (t *translator) targetBuiltin(p *Patch, ref string, c map[string]any, tier string, src *capability.StorageTier, params map[string]string, iops, thr int) bool {
+// its left out, so the claims bind to the target's class, only when it is that class: the built-in's own driver and parameters, or another platform's stock class of the built-in's kind of storage,
+// and every other field absent, at the API server's default or the built-in's own value. What an earlier translation wrote on it counts for nothing, each translation is source to destination
+// any other is asked with no default, naming what differs, since its claims would get the built-in's storage, not the class's
+func (t *translator) targetBuiltin(p *Patch, ref string, c map[string]any) bool {
 	// invoking BuiltinClass with the target as the source, so a name only the target reads as its own counts too, its defined in pkg/capability/capability.go
 	owner, b := t.m.BuiltinClass(p.Name, t.to)
 	if b == nil || owner != t.to || !b.OnCluster {
 		return false
 	}
+	prov, _ := c["provisioner"].(string)
+	params := map[string]string{}
+	if pm, ok := c["parameters"].(map[string]any); ok {
+		for k, v := range pm {
+			params[k] = fmt.Sprint(v)
+		}
+	}
 	bTier, _ := t.tierOf(b.Class.Provisioner, b.Class.Parameters)
+	tier, src := t.tierOf(prov, params)
 	builtin := fmt.Sprintf("%s's own StorageClass %s (%s, %s), which every %s cluster comes with", t.tgt.Name, p.Name, b.Class.Provisioner, formatParams(b.Class.Parameters), t.tgt.Name)
-	// checking if the class has its kind of storage's stock parameters and nothing of its own, like a changed IOPS or replication
-	stock := src != nil && maps.Equal(params, src.Class.Parameters)
-	ann, _ := c["metadata"].(map[string]any)["annotations"].(map[string]any)
-	_, marked := ann[capability.TranslationAnnotation]
-	// checking if its stock and the built-in's kind of storage, or stock and written by an earlier translation, whose tier may not read back the same, like GKE's pd-ssd written as AKS's Premium SSD v2
-	// if so the target's class serves its claims as they are, else its asked, so parameters of its own aren't dropped unseen
-	if stock && ((tier != "" && tier == bTier) || marked) {
+	var differs []string
+	switch {
+	// checking if its the built-in's own driver and parameters
+	case prov == b.Class.Provisioner:
+		if !maps.Equal(params, b.Class.Parameters) {
+			differs = append(differs, fmt.Sprintf("parameters (%s)", formatParams(params)))
+		}
+	// checking if its another platform's stock class of the built-in's kind of storage, which the translation would write as the target's class of that kind
+	case t.foreign(t.m.ProvisionerOwners(prov)) && src != nil && maps.Equal(params, src.Class.Parameters) && tier != "" && tier == bTier:
+	case t.foreign(t.m.ProvisionerOwners(prov)) && tier != "" && tier == bTier:
+		differs = append(differs, fmt.Sprintf("parameters (%s)", formatParams(params)))
+	default:
+		differs = append(differs, fmt.Sprintf("driver %s with parameters (%s)", cmp.Or(prov, "none"), formatParams(params)))
+	}
+	// invoking classFieldsDiffer for the fields other than its driver and parameters that the built-in doesn't have, its defined below
+	differs = append(differs, t.classFieldsDiffer(c, b)...)
+	if len(differs) == 0 {
 		p.Delete = true
 		p.Why = append(p.Why, fmt.Sprintf("left out: it has the name of %s and stands in for it, so its claims bind to that class as they are, and the overlay doesn't write over it", builtin))
 		return true
 	}
-	what := fmt.Sprintf("%s has the name of %s, but it's %s. The overlay can't write it, that would replace the target's own class, which can't change once made. leave-out leaves it out, and its claims get the target's %s; to keep this class's storage, rename it and its claims in the source and export again",
-		ref, builtin, cmp.Or(tier, "a kind of storage SetDrift doesn't recognize"), p.Name)
-	// checking if its the built-in's kind of storage, if so what it sets of its own is named instead
-	if tier == bTier && tier != "" {
-		own := fmt.Sprintf("parameters (%s) the target's class doesn't", formatParams(params))
-		if pw := perfWords(iops, thr); pw != "" {
-			own = pw + ", which the target's class doesn't"
-		}
-		what = strings.Replace(what, "but it's "+tier, "but it sets "+own, 1)
-	}
+	what := fmt.Sprintf("%s has the name of %s, but it sets %s, which the target's class doesn't. The overlay can't write it, that would replace the target's own class, which can't change once made. leave-out leaves it out, and its claims get the target's %s; to keep this class's storage, rename it and its claims in the source and export again",
+		ref, builtin, strings.Join(differs, ", "), p.Name)
 	if t.decide(Decision{Feature: "builtin-class/" + p.Name, What: what, Options: []string{LeaveOut}, Basis: Fingerprint(c)}) == LeaveOut {
 		p.Delete = true
 		p.Why = append(p.Why, fmt.Sprintf("left out, as decided: it has the name of %s, and its claims bind to that class", builtin))
 	}
 	return true
+}
+
+// classFieldsDiffer takes a StorageClass and the built-in class it's named like, and gives back each of its fields, besides its kind, name, driver and parameters, that differs from the built-in's, like reclaimPolicy=Retain
+// a field matches when its absent, empty, at the API server's default or the built-in's own value, and the translation's own annotations and what the API server sets in metadata are left out
+// any field it doesn't know differs, so a new field is asked about, not dropped
+func (t *translator) classFieldsDiffer(c map[string]any, b *capability.BuiltinClass) []string {
+	marks := cmp.Or(t.tgt.Translate.DefaultClass, &capability.DefaultClass{})
+	isDefault := b.Name == cmp.Or(marks.Marked, marks.Name)
+	var out []string
+	for _, k := range slices.Sorted(maps.Keys(c)) {
+		v := c[k]
+		switch k {
+		case "apiVersion", "kind", "provisioner", "parameters":
+			continue
+		case "metadata":
+			md, _ := v.(map[string]any)
+			for _, mk := range slices.Sorted(maps.Keys(md)) {
+				switch mk {
+				case "name", "uid", "resourceVersion", "creationTimestamp", "generation", "managedFields", "selfLink":
+					continue
+				case "annotations":
+					a, _ := md[mk].(map[string]any)
+					for _, ak := range slices.Sorted(maps.Keys(a)) {
+						av := fmt.Sprint(a[ak])
+						switch {
+						case ak == capability.TranslationAnnotation || ak == capability.SourceClassAnnotation || ak == "kubectl.kubernetes.io/last-applied-configuration":
+						case (ak == defaultClassAnnotation || ak == betaDefaultClassAnnotation) && (av != "true" || isDefault):
+						default:
+							out = append(out, fmt.Sprintf("annotation %s=%s", ak, av))
+						}
+					}
+				default:
+					if !emptyValue(md[mk]) {
+						out = append(out, fmt.Sprintf("metadata.%s %v", mk, md[mk]))
+					}
+				}
+			}
+		case "reclaimPolicy":
+			if fmt.Sprint(v) != "Delete" {
+				out = append(out, fmt.Sprintf("reclaimPolicy=%v", v))
+			}
+		case "volumeBindingMode":
+			if s := fmt.Sprint(v); s != "Immediate" && s != b.VolumeBindingMode {
+				out = append(out, fmt.Sprintf("volumeBindingMode=%v", v))
+			}
+		case "allowVolumeExpansion":
+			if on, _ := v.(bool); on && !b.AllowVolumeExpansion {
+				out = append(out, "allowVolumeExpansion=true")
+			}
+		default:
+			if !emptyValue(v) {
+				out = append(out, fmt.Sprintf("%s %v", k, v))
+			}
+		}
+	}
+	return out
+}
+
+// emptyValue tells if a field's value is absent in effect, nil, an empty string, list or map
+func emptyValue(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case string:
+		return x == ""
+	case []any:
+		return len(x) == 0
+	case map[string]any:
+		return len(x) == 0
+	}
+	return false
 }
 
 // promoteTier takes the target tier and the source's IOPS, and gives back the tier it promotes to when the IOPS are above the target tier's, like Ultra Disk above Premium SSD v2's 80,000
@@ -1681,21 +1763,29 @@ func (t *translator) matchClass(p *Patch, cls, exp string, written map[string]st
 	p.Why = append(p.Why, fmt.Sprintf("load balancer class %s removed: %s builds it %s whatever the annotations say, and this one is %s", kept, t.tgt.Name, builds, exp))
 }
 
+// profileLBClass gives back the load balancer class the target profile names, empty for none, and whether it names one
+func (t *translator) profileLBClass() (string, bool) {
+	if t.profile == nil || t.profile.Target.LoadBalancerClass == "" {
+		return "", false
+	}
+	if c := t.profile.Target.LoadBalancerClass; c != NoLoadBalancerClass {
+		return c, true
+	}
+	return "", true
+}
+
 // lbClass gives back the load balancer class a translation across clouds writes on load balancer Services, empty for none, and whether its settled
-// the target profile's loadBalancerClass says first, then its variant; without either, a target whose kinds of cluster serve different classes, like EKS Auto Mode's and the Load Balancer Controller's, is asked once
+// the target profile's loadBalancerClass says first, then its variant; without either, a target whose kinds of cluster serve different classes, like EKS Auto Mode's and the Load Balancer Controller's, is asked once, naming the Services
 // a class only one kind of cluster serves is never guessed, the Service would stay Pending on any other with no error
+// the options are the target's kinds of cluster by their names in the capability map, and none, so a choice is checked against the target's, not every decision's
 func (t *translator) lbClass() (string, bool) {
 	if t.lbAnswered {
 		return t.lbWant, t.lbOK
 	}
 	t.lbAnswered = true
 	t.lbWant, t.lbOK = t.tgt.Translate.LoadBalancer.Class, true
-	if t.profile != nil && t.profile.Target.LoadBalancerClass != "" {
-		if c := t.profile.Target.LoadBalancerClass; c != targetprofile.NoLoadBalancerClass {
-			t.lbWant = c
-		} else {
-			t.lbWant = ""
-		}
+	if c, ok := t.profileLBClass(); ok {
+		t.lbWant = c
 		return t.lbWant, t.lbOK
 	}
 	if t.profile != nil && t.profile.Target.Variant != "" {
@@ -1718,23 +1808,43 @@ func (t *translator) lbClass() (string, bool) {
 	if len(classes) < 2 {
 		return t.lbWant, t.lbOK
 	}
-	opts = append(opts, NoClass)
 	var each []string
-	for _, v := range opts[:len(opts)-1] {
+	for _, v := range opts {
 		each = append(each, fmt.Sprintf("%s writes %s", v, byVariant[v]))
 	}
-	what := fmt.Sprintf("%s's kinds of cluster serve different load balancer classes (%s), and a Service with a class only another kind serves stays Pending with no error. %s leaves Services with no class, for a cluster whose controller takes them by their annotations, like the AWS Load Balancer Controller with aws-load-balancer-type external, or the legacy cloud provider. Set target.variant or target.loadBalancerClass in the target profile to answer for every translation",
-		t.tgt.Name, strings.Join(each, "; "), NoClass)
-	switch c := t.decide(Decision{Feature: LoadBalancerClassFeature, What: what, Options: opts, Basis: Fingerprint([]string{string(t.to)})}); c {
-	case "":
+	opts = append(opts, NoLoadBalancerClass)
+	what := fmt.Sprintf("%s's kinds of cluster serve different load balancer classes (%s), and a Service with a class only another kind serves stays Pending with no error. It's for the load balancer Services %s. %s leaves them with no class, for a cluster whose controller takes them by their annotations, like the AWS Load Balancer Controller with aws-load-balancer-type external, or the legacy cloud provider. Set target.variant or target.loadBalancerClass in the target profile to answer for every translation",
+		t.tgt.Name, strings.Join(each, "; "), strings.Join(t.lbServices, ", "), NoLoadBalancerClass)
+	c := t.decide(Decision{Feature: LoadBalancerClassFeature, What: what, Options: opts, Basis: Fingerprint([]string{string(t.to)})})
+	switch {
+	case c == "":
 		// undecided, nothing is written for the class and the translation stops
 		t.lbWant, t.lbOK = "", false
-	case NoClass:
+	case c == NoLoadBalancerClass:
 		t.lbWant = ""
-	default:
+	case slices.Contains(opts, c):
 		t.lbWant = byVariant[c]
+	default:
+		// a choice that isn't one of the target's kinds of cluster, from a decisions file of an older capability map, is asked again
+		t.r.Decisions[len(t.r.Decisions)-1].Previous, t.r.Decisions[len(t.r.Decisions)-1].Choose = c, ""
+		t.lbWant, t.lbOK = "", false
 	}
 	return t.lbWant, t.lbOK
+}
+
+// loadBalancerServices gives back the export's load balancer Services, namespace/name, the ones the load balancer class decision is for
+func loadBalancerServices(objs []*unstructured.Unstructured) []string {
+	var out []string
+	for _, o := range objs {
+		if o.GetKind() != "Service" || o.GetAPIVersion() != "v1" {
+			continue
+		}
+		if typ, _, _ := unstructured.NestedString(o.Object, "spec", "type"); typ == "LoadBalancer" {
+			out = append(out, qualified(o))
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // opAtPath tells if a patch already has an op at a path

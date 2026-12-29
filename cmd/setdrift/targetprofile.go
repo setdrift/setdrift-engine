@@ -1,4 +1,4 @@
-// writes a target profile from an export, for setdrift target-profile: the file that says what the export's cluster is, so translating back to it gives it as it was
+// writes a target profile from an export, for setdrift target-profile: the file that says what the export's cluster is, so translating back to it restores what the profile records
 // the profile itself is worked out in pkg/translate/generate.go, this file reads the export and writes the file
 
 package main
@@ -37,7 +37,7 @@ func newTargetProfileCmd() *cobra.Command {
 		Short: "Write a target profile of an export's cluster",
 		Long: "Writes a target profile, the file setdrift translate --target-profile reads, that says what the export's cluster is: its platform, variant and region, " +
 			"and, for each object, what a trip to another platform changes, like a class's driver and parameters or a load balancer's certificate. " +
-			"Translating back to the cluster with it gives the cluster as it was. With --platform another platform, it reads the classes an earlier version of SetDrift recorded for that platform.",
+			"Translating back to the cluster with it restores what it records. What it doesn't record takes the target's shape, as in any translation. With --platform another platform, it reads the classes an earlier version of SetDrift recorded for that platform.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// invoking run with the export directory, its defined below
@@ -125,7 +125,7 @@ func (o *targetProfileOptions) run(cmd *cobra.Command, dir string) error {
 	if _, err := targetprofile.Parse(b, m); err != nil {
 		return fmt.Errorf("the profile written from %s doesn't load, so it isn't written: %w", dir, err)
 	}
-	b = append([]byte(fmt.Sprintf("# the target profile of %s, written by setdrift target-profile: translating back to the cluster with it gives it as it was\n", filepath.Base(root))), b...)
+	b = append([]byte(fmt.Sprintf("# the target profile of %s, written by setdrift target-profile: translating back to the cluster with it restores what it records\n", filepath.Base(root))), b...)
 	// checking if --output names a file, if not the profile goes to standard output
 	if o.output == "" {
 		_, err = cmd.OutOrStdout().Write(b)

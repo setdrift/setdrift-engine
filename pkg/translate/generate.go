@@ -1,4 +1,4 @@
-// writes a target profile from an export, for setdrift target-profile: what the cluster is, so a translation back to it gives it as it was
+// writes a target profile from an export, for setdrift target-profile: what the cluster is, so a translation back to it restores what the profile records
 // its objects part holds what a trip to another platform loses, the platform's own drivers, parameters, annotations and zone pins, read from the export, never remembered by a translation
 
 package translate
@@ -19,6 +19,9 @@ import (
 
 // defaultClassAnnotation marks a cluster's default StorageClass, which a translation to another platform takes off
 const defaultClassAnnotation = "storageclass.kubernetes.io/is-default-class"
+
+// betaDefaultClassAnnotation is the older key Kubernetes still reads for a default StorageClass
+const betaDefaultClassAnnotation = "storageclass.beta.kubernetes.io/is-default-class"
 
 // ProfileFor takes an export's objects, the platform the profile is for, its name and region, and gives back a target profile of the cluster
 // for the export's own platform its objects part holds what each object loses on a trip to another platform
@@ -42,50 +45,23 @@ func ProfileFor(objs []*unstructured.Unstructured, from, d platform.Distribution
 			p.Objects[objectKey(o)] = targetprofile.Object{Set: set}
 		}
 	}
-	// invoking exportVariant for the variant the export's classes show, builtinStorage for the built-in classes its claims name, and exportLoadBalancerClass for the class its load balancers have, theyre defined below
+	// invoking exportVariant for the variant the export's classes show, and exportLoadBalancerClass for the class its load balancers have, theyre defined below
 	if from == d {
 		p.Target.Variant = exportVariant(objs, pl)
-		p.Target.Storage = builtinStorage(objs, d, m)
-		p.Target.LoadBalancerClass = exportLoadBalancerClass(objs)
+		p.Target.LoadBalancerClass = exportLoadBalancerClass(objs, d, m)
+		// checking if the Services' class is another kind of cluster's than the classes' drivers show, like Auto Mode's beside the EBS CSI add-on's driver, if so the Services say it better and the variant isn't guessed
+		if v := pl.Variant(p.Target.Variant); v != nil && p.Target.LoadBalancerClass != "" && p.Target.LoadBalancerClass != targetprofile.NoLoadBalancerClass &&
+			p.Target.LoadBalancerClass != cmp.Or(v.LoadBalancerClass, pl.Translate.LoadBalancer.Class) {
+			p.Target.Variant = ""
+		}
 	}
 	return p, nil
 }
 
-// builtinStorage takes the export's objects, its platform and the capability map, and gives back a tier for each built-in class of the platform its claims name that the export doesn't hold, the cluster has it
-// so a translation back leaves out the class a trip away wrote for those claims, and they bind to the cluster's own, a tier two such classes share is left out, nil when theres none
-func builtinStorage(objs []*unstructured.Unstructured, d platform.Distribution, m *capability.Map) map[string]targetprofile.StorageTier {
-	have := exportClasses(objs)
-	byTier := map[string][]string{}
-	for _, c := range claimsOf(objs) {
-		cls := c.class()
-		// checking if the claim names a class the export doesnt hold, if not theres nothing the cluster has beside it
-		if cls == "" || have[cls] != nil {
-			continue
-		}
-		// invoking BuiltinClass and TierOf for the platform's built-in by that name and its kind of storage, theyre defined in pkg/capability
-		owner, b := m.BuiltinClass(cls, d)
-		if b == nil || owner != d {
-			continue
-		}
-		if tier, _ := m.TierOf(b.Class.Provisioner, b.Class.Parameters); tier != "" && !slices.Contains(byTier[tier], cls) {
-			byTier[tier] = append(byTier[tier], cls)
-		}
-	}
-	out := map[string]targetprofile.StorageTier{}
-	for tier, names := range byTier {
-		if len(names) == 1 {
-			out[tier] = targetprofile.StorageTier{Class: names[0]}
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
 // exportLoadBalancerClass takes the export's objects and gives back the load balancer class its LoadBalancer Services all have, NoLoadBalancerClass when none has one, empty when they differ or there are none
 // a translation back writes it, so a Service the cluster's controller took by annotation, with no class, doesn't get a class only another kind of cluster serves
-func exportLoadBalancerClass(objs []*unstructured.Unstructured) string {
+// a class of a controller the platform doesn't serve, like MetalLB's or Tailscale's, isn't recorded, the profile names only the platform's own
+func exportLoadBalancerClass(objs []*unstructured.Unstructured, d platform.Distribution, m *capability.Map) string {
 	seen := map[string]bool{}
 	for _, o := range objs {
 		if o.GetKind() != "Service" || o.GetAPIVersion() != "v1" {
@@ -101,7 +77,10 @@ func exportLoadBalancerClass(objs []*unstructured.Unstructured) string {
 		return ""
 	}
 	for cls := range seen {
-		return cls
+		// invoking LoadBalancerClassOwners for the platforms that serve it, its defined in pkg/capability/capability.go
+		if cls == targetprofile.NoLoadBalancerClass || slices.Contains(m.LoadBalancerClassOwners(cls), d) {
+			return cls
+		}
 	}
 	return ""
 }

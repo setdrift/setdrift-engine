@@ -3,6 +3,7 @@
 package translate
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
@@ -29,7 +32,7 @@ var decisionKinds = []struct {
 	{RangesFeature, [][]string{{targetprofile.KeepRanges, targetprofile.AssignRanges}}},
 	{NodeProvisionerFeature, [][]string{{Equivalent, LeaveOut}}},
 	{DefaultClassFeature, [][]string{{AddDefault, AsIs}}},
-	{LoadBalancerClassFeature, [][]string{{AutoMode, Standard, NoClass}}},
+	{LoadBalancerClassFeature, [][]string{lbOptions(platform.EKS)}},
 	{"object/Widget/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"cloud-resource/Bucket/shop/web", [][]string{{KeepSource, LeaveOut}, {KeepSource, Equivalent, LeaveOut}}},
 	{NetworkPolicyFeature, [][]string{{Require, AcceptUnenforced}}},
@@ -41,6 +44,32 @@ var decisionKinds = []struct {
 	{"storage-built/fast", [][]string{{Equivalent, LeaveOut}}},
 	{"identity/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"secret-store/shop/vault", [][]string{{KeepSource, Equivalent}}},
+}
+
+// lbOptions takes a platform and gives back the load balancer class decision's options for it, the names of its kinds of cluster that serve a class, read from the capability map, and none
+func lbOptions(d platform.Distribution) []string {
+	m, err := capability.Load()
+	if err != nil {
+		panic(err)
+	}
+	var out []string
+	for _, v := range m.For(d).Variants {
+		if cmp.Or(v.LoadBalancerClass, m.For(d).Translate.LoadBalancer.Class) != "" {
+			out = append(out, v.Name)
+		}
+	}
+	return append(out, NoLoadBalancerClass)
+}
+
+// check that a load balancer class choice that isn't one of the entry's kinds of cluster is refused, though other decisions take it
+func TestLoadBalancerClassChoiceNotOffered(t *testing.T) {
+	dir := t.TempDir()
+	if err := WriteDecisions(dir, []Decision{{Feature: LoadBalancerClassFeature, What: "shop/web", Options: lbOptions(platform.EKS), Choose: KeepSource}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadDecisions(dir); err == nil || !strings.Contains(err.Error(), "choose must be auto-mode, standard, none") {
+		t.Errorf("got %v, want EKS's kinds of cluster named", err)
+	}
 }
 
 // check that every option of every decision kind, written to translate-decisions.yaml and chosen there, reads back as chosen, so no decision is one the user can't answer

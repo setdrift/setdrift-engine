@@ -152,9 +152,9 @@ translate:
   # the classes every GKE cluster comes with, from its storage docs (2026), claims name them without shipping them
   # standard is also kind's and minikube's default class, so its only read as GKE's from a GKE source
   builtinClasses:
-    - {name: standard-rwo, onCluster: true, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}}
-    - {name: premium-rwo, onCluster: true, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd}}}
-    - {name: standard, onCluster: true, sourceOnly: true, class: {provisioner: kubernetes.io/gce-pd, parameters: {type: pd-standard}}}
+    - {name: standard-rwo, onCluster: true, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}, volumeBindingMode: WaitForFirstConsumer, allowVolumeExpansion: true}
+    - {name: premium-rwo, onCluster: true, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd}}, volumeBindingMode: WaitForFirstConsumer, allowVolumeExpansion: true}
+    - {name: standard, onCluster: true, sourceOnly: true, class: {provisioner: kubernetes.io/gce-pd, parameters: {type: pd-standard}}, allowVolumeExpansion: true}
   # the cluster's ranges, from the GKE docs (2026): the pod range is at least a /24, a Service range you set is a /16 to /28
   network:
     pods: {maxPrefix: 24}
