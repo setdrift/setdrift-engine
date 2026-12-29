@@ -62,6 +62,7 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, opts Opt
 	known.Components, known.ComponentsKnown, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.ComponentsKnown, shape.WorkloadIdentity, shape.ComponentVersions
 	known.Addons, known.AddonsRead = shape.Addons, shape.AddonsRead
 	known.PodIdentity = shape.PodIdentity
+	known.IngressesKnown = shape.IngressesKnown
 	if shape.MarkedRead {
 		known.Nodes = &Nodes{Platforms: shape.Platforms, Marked: shape.Marked}
 	}
@@ -129,6 +130,31 @@ func componentsKnown(s *snapshotv1alpha1.Snapshot) bool {
 	})
 }
 
+// ingressesKnown takes the source's snapshot and tells if the capture read every Ingress in the cluster, so an IngressGroup member it doesn't hold didn't exist
+// an IngressGroup spans namespaces, so only a capture of the whole cluster that listed Ingresses, with no namespace unreadable and no Ingress list refused or left out, shows them all
+// a snapshot from before the listed types were recorded doesn't say, so its unknown
+func ingressesKnown(s *snapshotv1alpha1.Snapshot) bool {
+	sc := s.GetScope()
+	if sc.GetMode() != snapshot.ScopeCluster || len(sc.GetUnreadable()) > 0 {
+		return false
+	}
+	ingress := func(group, kind string) bool {
+		return group == "networking.k8s.io" && (kind == "Ingress" || kind == "" || kind == "*")
+	}
+	if !slices.ContainsFunc(sc.GetListed(), func(l *snapshotv1alpha1.ListedType) bool {
+		return l.GetGroup() == "networking.k8s.io" && l.GetKind() == "Ingress"
+	}) {
+		return false
+	}
+	if slices.ContainsFunc(sc.GetSkipped(), func(k *snapshotv1alpha1.SkippedType) bool { return ingress(k.GetGroup(), k.GetKind()) }) {
+		return false
+	}
+	// a namespace the capture's settings left out is unread as kind "*" with any group
+	return !slices.ContainsFunc(sc.GetUnread(), func(u *snapshotv1alpha1.Unread) bool {
+		return ingress(u.GetGroup(), u.GetKind()) || u.GetKind() == "*"
+	})
+}
+
 // ShapeOf takes the source's snapshot and gives back the source cluster's shape, its ranges, components and nodes, an empty shape for nil
 func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 	var sh Shape
@@ -172,6 +198,8 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())
 	sh.MarkedRead = n.GetMarkedRead()
+	// invoking ingressesKnown for whether the capture read every Ingress, its defined below
+	sh.IngressesKnown = ingressesKnown(s)
 	for k, c := range n.GetPlatforms() {
 		if sh.Platforms == nil {
 			sh.Platforms = map[string]int{}

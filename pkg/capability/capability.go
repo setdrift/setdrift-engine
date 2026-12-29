@@ -213,6 +213,8 @@ type PodDefaultDeny struct {
 	Nodes map[string]string `json:"nodes,omitempty"`
 	// Mark is a node label the nodes must carry too, whatever its value, for the platform to enforce it, like AKS's SwiftV2 node pools', read from the snapshot's node counts by the node's kubernetes.io/os, so it must be one inventory.MarkLabels lists
 	Mark string `json:"mark,omitempty"`
+	// UnsureWith are Pod labels whose presence may take the Pod out of the label's reach, like AKS's SwiftV2 Pods with a network interface of their own, so the decision has no default
+	UnsureWith []string `json:"unsureWith,omitempty"`
 }
 
 // StorageTier is one kind of storage on a platform, how a StorageClass for it is recognized and how one is written

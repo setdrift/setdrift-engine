@@ -64,6 +64,32 @@ func TestActionForwardAuth(t *testing.T) {
 	}
 }
 
+// check that every Service a forward to several target groups reaches is read for annotations SetDrift doesn't know, and asked about when the export doesn't hold it, review four L4
+func TestActionForwardSeveralUnread(t *testing.T) {
+	const two = `    alb.ingress.kubernetes.io/actions.admin: '{"type":"forward","forwardConfig":{"targetGroups":[{"serviceName":"admin","servicePort":"80"},{"serviceName":"billing","servicePort":"80"}]}}'`
+	ing := u(t, strings.Replace(actionIngress, "%s", two, 1))
+	for _, c := range []struct {
+		name    string
+		billing *unstructured.Unstructured
+		want    string
+	}{
+		{"unknown annotation", svcWith(t, "billing", `{alb.ingress.kubernetes.io/zz-new-allowlist: 203.0.113.0/24}`), "Service billing's alb.ingress.kubernetes.io/zz-new-allowlist"},
+		{"not in the export", nil, "Service billing isn't in the export"},
+	} {
+		objs := []*unstructured.Unstructured{u(t, albClass), ing, svcWith(t, "admin", `{}`), svcWith(t, "web", `{}`)}
+		if c.billing != nil {
+			objs = append(objs, c.billing)
+		}
+		r, err := Translate(objs, platform.EKS, platform.GKE, load(t), nil, Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := decisionOf(r, "ingress-access/shop/web"); d == nil || !strings.Contains(d.What, c.want) {
+			t.Errorf("%s: not asked: %+v", c.name, r.Decisions)
+		}
+	}
+}
+
 // check that a backend Service the export doesn't hold is asked about, on the Load Balancer Controller and on GKE, third review item 2
 func TestMissingBackendServiceAsked(t *testing.T) {
 	ing := u(t, strings.Replace(eksIngress, "%s", "", 1))
@@ -137,7 +163,7 @@ func TestAutoModeGroupLoss(t *testing.T) {
 		if c.other != "" {
 			objs = append(objs, groupIngress(t, "admin", c.other))
 		}
-		r, err := Translate(objs, platform.EKS, platform.EKS, load(t), nil, Source{Profile: auto})
+		r, err := Translate(objs, platform.EKS, platform.EKS, load(t), nil, Source{Profile: auto, IngressesKnown: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,6 +174,83 @@ func TestAutoModeGroupLoss(t *testing.T) {
 		noted := slices.ContainsFunc(r.Notes, func(n string) bool { return strings.HasPrefix(n, "shop/web leaves IngressGroup shop") })
 		if noted == c.ask {
 			t.Errorf("%s: noted %v: %v", c.name, noted, r.Notes)
+		}
+	}
+}
+
+// check that losing group.name is asked when the export may not hold every Ingress, a member in a namespace it left out may set a WAF, and the group's scheme is written on a member that would get another alone, review four H1 and M1
+func TestAutoModeGroupLossPartial(t *testing.T) {
+	auto := profile(t, "target:\n  platform: eks\n  variant: auto-mode\n")
+	objs := []*unstructured.Unstructured{u(t, albClass), groupIngress(t, "web", ""), svcWith(t, "web", "{}")}
+	r, err := Translate(objs, platform.EKS, platform.EKS, load(t), nil, Source{Profile: auto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := decisionOf(r, "ingress-access/shop/web"); d == nil || !strings.Contains(d.What, "may not hold every Ingress") {
+		t.Errorf("partial export not asked: %+v", r.Decisions)
+	}
+	// web sets no scheme, admin internet-facing, so the group is public and web alone would be internal
+	web := groupIngress(t, "web", "")
+	ann := web.GetAnnotations()
+	delete(ann, "alb.ingress.kubernetes.io/scheme")
+	web.SetAnnotations(ann)
+	objs = []*unstructured.Unstructured{u(t, albClass), web, groupIngress(t, "admin", ""), svcWith(t, "web", "{}"), svcWith(t, "admin", "{}")}
+	r, err = Translate(objs, platform.EKS, platform.EKS, load(t), nil, Source{Profile: auto, IngressesKnown: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := decisionOf(r, "ingress-access/shop/web"); d != nil {
+		t.Errorf("asked: %+v", d)
+	}
+	if pw := patchFor(r, "Ingress", "web"); pw == nil || opAt(pw, "/metadata/annotations/alb.ingress.kubernetes.io~1scheme") == nil || opAt(pw, "/metadata/annotations/alb.ingress.kubernetes.io~1scheme").Value != "internet-facing" {
+		t.Errorf("group's scheme not written on web: %+v", patchFor(r, "Ingress", "web"))
+	}
+	// admin sets its own internet-facing, so nothing is written on it
+	if pa := patchFor(r, "Ingress", "admin"); pa != nil && opAt(pa, "/metadata/annotations/alb.ingress.kubernetes.io~1scheme") != nil {
+		t.Errorf("scheme written on admin: %+v", pa)
+	}
+}
+
+// check that the snapshot reads as holding every Ingress only for a capture of the whole cluster that listed Ingresses, nothing unread or unreadable, review four H1
+func TestIngressesKnown(t *testing.T) {
+	listed := []*snapshotv1alpha1.ListedType{{Group: "networking.k8s.io", Kind: "Ingress"}}
+	for _, c := range []struct {
+		name  string
+		scope *snapshotv1alpha1.ReadScope
+		want  bool
+	}{
+		{"whole cluster", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed}, true},
+		{"before listed types were recorded", &snapshotv1alpha1.ReadScope{Mode: "cluster"}, false},
+		{"-n", &snapshotv1alpha1.ReadScope{Mode: "namespaces", Namespaces: []string{"shop"}, Listed: listed}, false},
+		{"an unreadable namespace", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, Unreadable: []string{"admin"}}, false},
+		{"Ingresses refused in one namespace", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, Unread: []*snapshotv1alpha1.Unread{{Namespace: "admin", Group: "networking.k8s.io", Kind: "Ingress"}}}, false},
+		{"a namespace left out", &snapshotv1alpha1.ReadScope{Mode: "cluster", Listed: listed, Unread: []*snapshotv1alpha1.Unread{{Namespace: "admin", Kind: "*"}}}, false},
+		{"no scope", nil, false},
+	} {
+		if got := ShapeOf(&snapshotv1alpha1.Snapshot{Scope: c.scope}).IngressesKnown; got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// check that a SwiftV2 Pod with a network of its own, which AKS doesn't read the label for, and a Pod pinned to SwiftV2 nodes the source didn't have, are asked with no default, review four L1 and L2
+func TestDefaultDenyUnsure(t *testing.T) {
+	for _, c := range []struct {
+		name, labels, spec string
+		nodes              *Nodes
+		want               string
+	}{
+		{"SwiftV2 Pod network", "kubernetes.azure.com/pod-network: shop, ", winPinned, swiftAll, "kubernetes.azure.com/pod-network"},
+		{"SwiftV2 Pod network instance", "kubernetes.azure.com/pod-network-instance: shop, ", winPinned, swiftAll, "kubernetes.azure.com/pod-network-instance"},
+		{"pinned to the mark, no marked nodes", "", markSpec, swiftNone, "but the source had none"},
+	} {
+		dep := u(t, strings.Replace(strings.Replace(denyDeployment, "{app: web, ", "{app: web, "+c.labels, 1), "%s", c.spec, 1))
+		r, err := Translate([]*unstructured.Unstructured{dep}, platform.AKS, platform.EKS, load(t), nil, Source{Nodes: c.nodes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := decisionOf(r, "default-deny/Deployment/shop/web"); d == nil || d.Default != "" || !strings.Contains(d.What, c.want) {
+			t.Errorf("%s: decision %+v", c.name, d)
 		}
 	}
 }

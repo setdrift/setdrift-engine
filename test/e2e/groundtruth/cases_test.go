@@ -131,8 +131,10 @@ func checkVariants(f string, variants []map[string]any) []string {
 				errorf("%s: reads.%s isn't a list of what's read", where, side)
 			}
 		}
-		if m, ok := v["meaning"]; ok && !slices.Contains(meanings, m.(string)) {
-			errorf("%s: meaning %v", where, m)
+		if m, ok := v["meaning"]; ok {
+			if ms, isString := m.(string); !isString || !slices.Contains(meanings, ms) {
+				errorf("%s: meaning %v isn't one of %v", where, m, meanings)
+			}
 		}
 		var ev []any
 		if e, ok := v["evidence"].([]any); ok {
@@ -173,6 +175,7 @@ func TestCheckVariantsRefuses(t *testing.T) {
 		{"read", `{id: a, read: {source: [x]}}`, "read is reads"},
 		{"reads not lists", `{id: a, reads: {target: {gke: x}}}`, "reads.target"},
 		{"meaning", `{id: a, meaning: as-decided}`, "meaning"},
+		{"meaning not a string", `{id: a, meaning: [same]}`, "meaning"},
 		{"evidence", `{id: a, evidence: [the docs]}`, "evidence"},
 		{"expect evidence", `{id: a, expect: {evidence: [the docs]}}`, "evidence"},
 		{"own cloud", `{id: a, cloud: aws-auto-mode}`, "reads.source"},

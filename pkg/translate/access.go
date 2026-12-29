@@ -405,24 +405,27 @@ func (t *translator) serviceAuth(o *unstructured.Unstructured, r *capability.Ing
 				merged[k] = v
 			}
 		}
-		// invoking forwardService for the one Service the rule forwards to, its defined below
-		name, hit := forwardService(r, ann, b)
+		// invoking forwardService for the Services the rule forwards to, and the one whose sign-in counts, its defined below
+		name, all, hit := forwardService(r, ann, b)
 		if hit != nil {
 			add(*hit)
 		}
 		var svc *unstructured.Unstructured
-		if name != "" {
-			if svc = t.services[o.GetNamespace()+"/"+name]; svc == nil {
-				add(capability.AccessHit{Key: "Service " + name, What: "isn't in the export, and its annotations may narrow who can connect"})
+		for _, n := range all {
+			sv := t.services[o.GetNamespace()+"/"+n]
+			if sv == nil {
+				add(capability.AccessHit{Key: "Service " + n, What: "isn't in the export, and its annotations may narrow who can connect"})
+				continue
 			}
-		}
-		if svc != nil {
-			for _, k := range sortedAnnotations(svc.GetAnnotations()) {
-				if capability.IsAccessKey(keys, k) {
-					merged[k] = svc.GetAnnotations()[k]
+			if n == name {
+				svc = sv
+			}
+			for _, k := range sortedAnnotations(sv.GetAnnotations()) {
+				if n == name && capability.IsAccessKey(keys, k) {
+					merged[k] = sv.GetAnnotations()[k]
 				}
 				if r.Unread(k) {
-					add(capability.AccessHit{Key: "Service " + name + "'s " + k, What: "is an annotation of " + r.Controller + " SetDrift doesn't know, so it may narrow who can connect"})
+					add(capability.AccessHit{Key: "Service " + n + "'s " + k, What: "is an annotation of " + r.Controller + " SetDrift doesn't know, so it may narrow who can connect"})
 				}
 			}
 		}
@@ -438,11 +441,11 @@ func (t *translator) serviceAuth(o *unstructured.Unstructured, r *capability.Ing
 	return out
 }
 
-// forwardService takes the controller reading an Ingress, its annotations and one of its backends, and gives back the one Service that backend forwards to, none for an action forwarding elsewhere or to several
+// forwardService takes the controller reading an Ingress, its annotations and one of its backends, and gives back the one Service whose sign-in the rule reads, empty for an action forwarding elsewhere or to several, and every Service it forwards to
 // a use-annotation backend's action that's missing or doesn't parse gives back a hit, the source's controller refused it or served a 503, and SetDrift can't tell which Service it meant
-func forwardService(r *capability.IngressReader, ann map[string]string, b backend) (string, *capability.AccessHit) {
+func forwardService(r *capability.IngressReader, ann map[string]string, b backend) (string, []string, *capability.AccessHit) {
 	if b.portName != "use-annotation" {
-		return b.service, nil
+		return b.service, []string{b.service}, nil
 	}
 	key := r.Family + "actions." + b.service
 	v, ok := ann[key]
@@ -455,12 +458,21 @@ func forwardService(r *capability.IngressReader, ann map[string]string, b backen
 		} `json:"forwardConfig"`
 	}
 	if !ok || json.Unmarshal([]byte(v), &action) != nil {
-		return "", &capability.AccessHit{Key: key, What: "is missing or doesn't parse, so SetDrift can't read which Service the rule forwards to, and that Service's annotations may narrow who can connect"}
+		return "", nil, &capability.AccessHit{Key: key, What: "is missing or doesn't parse, so SetDrift can't read which Service the rule forwards to, and that Service's annotations may narrow who can connect"}
 	}
-	if action.Type != "forward" || action.ForwardConfig == nil || len(action.ForwardConfig.TargetGroups) != 1 || action.ForwardConfig.TargetGroups[0].ServiceName == nil {
-		return "", nil
+	if action.Type != "forward" || action.ForwardConfig == nil {
+		return "", nil, nil
 	}
-	return *action.ForwardConfig.TargetGroups[0].ServiceName, nil
+	var all []string
+	for _, tg := range action.ForwardConfig.TargetGroups {
+		if tg.ServiceName != nil && !slices.Contains(all, *tg.ServiceName) {
+			all = append(all, *tg.ServiceName)
+		}
+	}
+	if len(action.ForwardConfig.TargetGroups) != 1 || len(all) != 1 {
+		return "", all, nil
+	}
+	return all[0], all, nil
 }
 
 // backend is one Service port an Ingress sends to, by name or number
@@ -903,7 +915,7 @@ func (t *translator) variantUnsupported(p *Patch, ref string, o *unstructured.Un
 	// invoking Lost for what the source's controller reads and the variant's doesn't, its defined in pkg/capability/ingress.go
 	hits := own.Lost(s.Reader, o.GetAnnotations(), params)
 	// invoking groupLoss for an IngressGroup the variant's controller doesn't read, its defined below
-	hits = t.groupLoss(o, s, hits)
+	hits = t.groupLoss(p, o, s, hits)
 	if len(hits) == 0 {
 		return
 	}
@@ -918,12 +930,16 @@ func (t *translator) variantUnsupported(p *Patch, ref string, o *unstructured.Un
 	}
 }
 
-// groupLoss takes an Ingress, the controller serving it on the source and what the variant's controller doesn't read of it, and takes out the key that puts it in its IngressGroup when nothing else of the group is lost with it
+// groupLoss takes an Ingress's patch, the Ingress, the controller serving it on the source and what the variant's controller doesn't read of it, and takes out the key that puts it in its IngressGroup when nothing else of the group is lost with it
 // a key is the group's when the Ingress without it is in no group, worked out by the source's reader, so no key is named here
 // with the group gone the Ingress gets a load balancer of its own, which keeps all it sets itself, so that's a note
 // what another member sets for the whole load balancer, its ranges, WAF or redirect, would no longer cover it, so then it stays a hit and is asked about
+// a group spans namespaces, so with an export that may not hold every Ingress a member it doesn't hold may set one, and it stays a hit too
+// the group's scheme comes from any member, so when the Ingress alone would get another, the group's is written on it, keeping a public Ingress public, and one that can't be read for certain stays a hit
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer_addons.go#L36-L80
-func (t *translator) groupLoss(o *unstructured.Unstructured, s *capability.IngressServed, hits []capability.AccessHit) []capability.AccessHit {
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer.go#L138-L167
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L232-L284, the members of a group are listed across every namespace
+func (t *translator) groupLoss(p *Patch, o *unstructured.Unstructured, s *capability.IngressServed, hits []capability.AccessHit) []capability.AccessHit {
 	group := t.m.IngressGroupOf(s, o.Object, t.ingressFacts)
 	if group == "" {
 		return hits
@@ -943,13 +959,37 @@ func (t *translator) groupLoss(o *unstructured.Unstructured, s *capability.Ingre
 			out = append(out, h)
 			continue
 		}
+		if !t.ingressesKnown {
+			h.What += ", so it leaves IngressGroup " + group + ", and the export may not hold every Ingress, so a member in a namespace it left out may set what covers it too, like a WAF or source ranges"
+			out = append(out, h)
+			continue
+		}
 		// invoking groupShared for what the other members set for the whole group, its defined below
 		if by := t.groupShared(o, s); by != "" {
 			h.What += ", so it leaves IngressGroup " + group + ", where " + by + " covers it too"
 			out = append(out, h)
 			continue
 		}
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s leaves IngressGroup %s on %s %s, whose controller doesn't read %s, so it gets a load balancer of its own. No other member sets anything for the whole group, so who can connect stays the same", qualified(o), group, t.tgt.Name, variantTitle(t.variant), h.Key))
+		// invoking ReadIngressExposure for the group's scheme and the one the Ingress gets alone, its defined in pkg/capability/ingress.go
+		grp := t.m.ReadIngressExposure(s, o.Object, t.ingressFacts)
+		alone := t.m.ReadIngressExposure(s, without.Object, t.ingressFacts)
+		if grp.Exposure == "" {
+			h.What += ", so it leaves IngressGroup " + group + ", whose scheme can't be read for certain"
+			out = append(out, h)
+			continue
+		}
+		scheme := ""
+		if alone.Exposure != grp.Exposure {
+			want := t.tgt.Translate.Ingress.Internal
+			if grp.Exposure == External {
+				want = t.tgt.Translate.Ingress.External
+			}
+			for _, k := range slices.Sorted(maps.Keys(want)) {
+				p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations/" + escape(k), Value: want[k]})
+			}
+			scheme = fmt.Sprintf(". The group's scheme is %s (%s), so that's written on it, which it would lose alone", grp.Exposure, grp.By)
+		}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s leaves IngressGroup %s on %s %s, whose controller doesn't read %s, so it gets a load balancer of its own. No other member sets anything for the whole group, so who can connect stays the same%s", qualified(o), group, t.tgt.Name, variantTitle(t.variant), h.Key, scheme))
 	}
 	return out
 }
