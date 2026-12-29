@@ -100,5 +100,46 @@ func TestProxySidecarNoteLeftOut(t *testing.T) {
 	}
 }
 
+// TestProxySidecarHostNetwork checks a Pod on the node's network with the key, any value, gets a note that the webhook refuses to create it, and no proxy-on note, on an AKS target only, and only with the use label
+func TestProxySidecarHostNetwork(t *testing.T) {
+	for name, c := range map[string]struct {
+		ann, labels, hostNet string
+		to                   platform.Distribution
+		want                 bool
+	}{
+		"true on host network":  {proxyAnn(`"true"`), useLabel, "true", platform.AKS, true},
+		"false on host network": {proxyAnn(`"false"`), useLabel, "true", platform.AKS, true},
+		"hostNetwork false":     {proxyAnn(`"true"`), useLabel, "false", platform.AKS, false},
+		"no key":                {`{app.kubernetes.io/part-of: shop}`, useLabel, "true", platform.AKS, false},
+		"no use label":          {proxyAnn(`"true"`), noUseLabel, "true", platform.AKS, false},
+		"host network to EKS":   {proxyAnn(`"true"`), useLabel, "true", platform.EKS, false},
+	} {
+		dep := "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: shop}\nspec:\n  template:\n    metadata: {annotations: " + c.ann + ", labels: " + c.labels + "}\n" +
+			"    spec: {hostNetwork: " + c.hostNet + ", serviceAccountName: orders, containers: [{name: web, image: acme/web}]}"
+		from := platform.GKE
+		// checking if the target is EKS, if so the source is AKS
+		if c.to == platform.EKS {
+			from = platform.AKS
+		}
+		r := translateObjs(t, from, c.to, nil, Source{}, dep)
+		var got []string
+		// collecting the notes that say the webhook refuses the Pod
+		for _, n := range r.Notes {
+			if strings.Contains(n, "refuses to create it") {
+				got = append(got, n)
+			}
+		}
+		// checking if the note is there only when it should be
+		if (len(got) == 1) != c.want || len(got) > 1 {
+			t.Errorf("%s: notes %q", name, r.Notes)
+			continue
+		}
+		// checking if the note names the Deployment and says what to change, and the proxy-on note is left out
+		if c.want && (!strings.HasPrefix(got[0], "Deployment shop/web: the Pod has hostNetwork set to true") || !strings.Contains(got[0], "Delete the key, or set hostNetwork to false.") || len(proxyNote(r.Notes)) != 1) {
+			t.Errorf("%s: notes %q", name, r.Notes)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
