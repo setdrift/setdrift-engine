@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
@@ -19,6 +20,10 @@ import (
 // check that FromSnapshot on the snapshot setdrift export took writes the overlay setdrift translate writes from that export, file for file and byte for byte
 func TestFromSnapshotMatchesTranslate(t *testing.T) {
 	roundtrip := filepath.Join("..", "..", "pkg", "translate", "testdata", "roundtrip")
+	// pinning the stamp's translatedAt, so the two runs agree when they straddle a second
+	at := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	translate.Now = func() time.Time { return at }
+	t.Cleanup(func() { translate.Now = time.Now })
 	for _, c := range []struct {
 		name string
 		// the manifests, one file each, copied into a directory for export --from-dir

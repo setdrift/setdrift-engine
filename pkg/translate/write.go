@@ -254,6 +254,9 @@ func writeEquivalents(eqDir string, added []*unstructured.Unstructured) ([]strin
 	return res, nil
 }
 
+// Now gives the time Write stamps a translation with, time.Now, a test sets it to pin two runs to one time
+var Now = time.Now
+
 // Write takes the export's root, the result, the generic set's directories, the setdrift version and the restore info, and writes the translation's overlay into root at r.Dir
 // resources are the generic set's directories, as the cluster's kustomization.yaml lists them, the overlay names them relative to itself
 // it refuses a directory that isnt a translation, like the export's own platform set
@@ -341,7 +344,7 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), append([]byte(kHead), kb...), 0o600); err != nil {
 		return err
 	}
-	st := Stamp{Code: r.Code, ID: r.ID, From: string(r.From), To: string(r.To), TranslatedAt: time.Now().UTC().Format(time.RFC3339), SetDrift: version, Mode: r.Mode}
+	st := Stamp{Code: r.Code, ID: r.ID, From: string(r.From), To: string(r.To), TranslatedAt: Now().UTC().Format(time.RFC3339), SetDrift: version, Mode: r.Mode}
 	// checking if the translation planned the target's ranges, if so theyre recorded with the source's, for verify
 	if rp := r.Ranges; rp != nil {
 		st.Ranges = &StampRanges{Choice: rp.Choice, SourcePods: rp.Source.Pods, SourceServices: rp.Source.Services, SourceNodes: rp.Source.Nodes, Pods: rp.Pods, Services: rp.Services}

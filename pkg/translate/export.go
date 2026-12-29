@@ -23,7 +23,7 @@ type Options struct {
 	Mode string
 	// Profile is the target profile, nil when none was given
 	Profile *targetprofile.Profile
-	// Earlier are the choices of an earlier run, nil reads them from the export's own decisions file, if it has one
+	// Earlier are the choices of an earlier run, nil reads them from the export's own decisions file, if it has one, and a non-nil empty slice means none
 	Earlier []Decision
 	// Unmatched is one choice for every undecided feature, KeepSource or LeaveOut, empty when none
 	Unmatched string
@@ -56,6 +56,7 @@ func FromExport(root string, to platform.Distribution, opts Options) (*Result, *
 
 // FromSnapshot takes a snapshot, an empty directory, the platform to translate for, the export's settings and the options, writes the export of the snapshot into the directory with e and translates it as FromExport does
 // the result is the same as setdrift export then setdrift translate on the same objects, the export's directory holds the overlay once WriteExport writes it
+// the caller owns dir and cleans it up on an error too, Emit writes its export whole or not at all but the steps after it dont
 func FromSnapshot(snap *snapshotv1alpha1.Snapshot, dir string, to platform.Distribution, e kustomize.Emitter, opts Options) (*Result, *Export, error) {
 	// invoking Emit to write the export, its defined in pkg/emit/kustomize/kustomize.go
 	if err := e.Emit(snap, dir); err != nil {
