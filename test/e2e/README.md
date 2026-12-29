@@ -32,8 +32,8 @@ after two hours without use.
 | [azure-guard.sh](azure-guard.sh) | `guard_delete`, the only way the AKS run deletes anything. It refuses anything the run didn't make |
 | [azure-guard-test.sh](azure-guard-test.sh) | Tests `guard_delete` without Azure, with a stand-in `az` that deletes nothing |
 | [matrix.sh](matrix.sh) | The translation matrix, `matrix.sh`: EKS, AKS and GKE up together, each populated and exported with `--cloud`, then every export translated and restored into every other cloud (six directions), the target reset before each restore. All three clusters are deleted however the run ends, GKE then AKS then EKS. Needs `AWS_PROFILE`, `AZURE_SUBSCRIPTION` and `GCP_PROJECT`; about 1½ to 2 hours and $6 to $9. Its steps are [matrix-steps.sh](matrix-steps.sh), and the results are in `~/.cache/setdrift-e2e/matrix-<time>/results.txt` |
-| [testclusters.sh](testclusters.sh) | Turns the standing test clusters of fixtures v2 on and off and empties them, `up\|empty\|down azure std\|auto` and `status`. See [Test clusters](#test-clusters) |
-| [testclusters-test.sh](testclusters-test.sh) | Tests testclusters.sh without Azure, with a stand-in `az` |
+| [testclusters.sh](testclusters.sh) | Turns the standing test clusters of fixtures v2 on and off and empties them, `up\|empty\|down azure\|aws\|gcp std\|auto` and `status`. See [Test clusters](#test-clusters) |
+| [testclusters-test.sh](testclusters-test.sh) | Tests testclusters.sh without a cloud, with a stand-in `az`, `aws`, `gcloud` and `kubectl` |
 
 ## How a run works
 
@@ -221,7 +221,15 @@ test/e2e/testclusters.sh status
   only, capped at 6 vCPU, so at most three nodes, and caps AKS's default pool
   at 0. `down azure auto` caps it at 0 and waits for its nodes to go. Its
   control plane and the system nodes AKS runs for it stay on.
-- A test holds the lock `testcluster-azure-<mode>` (`e2e_lock` in
+- On AWS and GCP only `setdrift-test-std` stands: EKS in `us-east-2`, node
+  group `std` of `m6a.large`, and zonal GKE Standard in `us-central1-a`, node
+  pool `std` of `e2-standard-2`. `up aws|gcp std` scales it to 3 nodes
+  (`TESTCLUSTERS_STD_NODES`) and writes `~/.kube/setdrift-test-<cloud>-std`.
+  `down` scales it to 0 and waits for the nodes to go. Their control planes
+  stay on. AWS calls use the profile `setdrift`, GCP calls only the project
+  `TESTCLUSTERS_GCP_PROJECT` names. `TESTCLUSTERS_STD_NODES` must be 1 to 3.
+  `status` and the backstop read Azure only so far.
+- A test holds the lock `testcluster-<cloud>-<mode>` (`e2e_lock` in
   e2e-lib.sh) while it runs. A launchd job on the Studio runs every 15
   minutes and downs any test cluster up over an hour whose lock no live
   process holds, and logs it.
