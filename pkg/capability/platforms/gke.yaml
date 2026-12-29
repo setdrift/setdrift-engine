@@ -165,12 +165,31 @@ translate:
     serviceDefault: a /20 GKE manages
   loadBalancer:
     annotation: networking.gke.io/load-balancer-type
-    internalValues: [Internal]
+    # GKE reads the first key set, this one before the older, Internal or internal as internal and any other value as external, so only those spellings and External match, as written
+    # https://github.com/kubernetes/ingress-gce/blob/17c783d49d20/pkg/l4/annotations/gce_annotations.go#L102-L126
+    internalValues: [Internal, internal]
     externalValues: [External]
+    exact: true
     # the older key GKE still reads for an internal passthrough load balancer
     older:
-      - {annotation: cloud.google.com/load-balancer-type, internalValues: [Internal], externalValues: [External]}
+      - {annotation: cloud.google.com/load-balancer-type, internalValues: [Internal, internal], externalValues: [External], exact: true}
+    # l4-regional-internal-legacy is the cloud controller manager's older internal class, named in cloud-provider-gcp's code
+    # https://github.com/kubernetes/cloud-provider-gcp/blob/32874fd0d904/providers/gce/gce_annotations.go#L51-L57
     classDefaults: {networking.gke.io/l4-regional-internal: internal, networking.gke.io/l4-regional-external: external, networking.gke.io/l4-regional-internal-legacy: internal, networking.gke.io/l4-regional-external-legacy: external}
+    # each class reads no exposure annotation, so a translation writing the other exposure swaps it for the class beside it
+    classCounterparts:
+      networking.gke.io/l4-regional-internal: networking.gke.io/l4-regional-external
+      networking.gke.io/l4-regional-external: networking.gke.io/l4-regional-internal
+      networking.gke.io/l4-regional-internal-legacy: networking.gke.io/l4-regional-external-legacy
+      networking.gke.io/l4-regional-external-legacy: networking.gke.io/l4-regional-internal-legacy
+    # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
+    # cloud.google.com/l4-rbs asks for a backend service-based external load balancer
+    # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters
+    family: [networking.gke.io/load-balancer-, networking.gke.io/internal-load-balancer-, cloud.google.com/load-balancer-, cloud.google.com/l4-rbs]
+    # networking.gke.io/internal-load-balancer- stays out, its keys only go with an internal load balancer, so a Service carrying one is a decision
+    held:
+      - {key: networking.gke.io/internal-load-balancer-, what: "sets up an internal load balancer, like its subnet or global access"}
+    settings: [cloud.google.com/l4-rbs, networking.gke.io/load-balancer-ip-addresses, networking.gke.io/load-balancer-subnet]
     default: external
     internal: {networking.gke.io/load-balancer-type: Internal}
     external: {}

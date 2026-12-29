@@ -1,0 +1,142 @@
+// tests that every kind of decision translate asks can be answered from translate-decisions.yaml, written and read back from a real file
+
+package translate
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
+)
+
+// decisionKinds are every decision translate asks, by its feature, with each set of options it can offer
+// a decision added to the code must be added here, TestDecisionKindsListed checks the code for them
+var decisionKinds = []struct {
+	feature string
+	options [][]string
+}{
+	{"ingress/shop/web", [][]string{{Equivalent, LeaveOut}}},
+	{"ingress-exposure/shop/web", [][]string{{Internal, External}}},
+	{"zone-redundancy/fast", [][]string{{MultiAZ, SingleZone}}},
+	{"claim-class/fast", [][]string{{KeepSource, LeaveOut}, {KeepSource}}},
+	{"shared-claim/shop/data", [][]string{{LeaveOut}, {SharedFile, LeaveOut}, {AsIs, LeaveOut}, {SharedFile, AsIs, LeaveOut}, {AsIs}, {SharedFile, AsIs}}},
+	{"identity-trace/shop/web", [][]string{{NoIdentity}}},
+	{"exposure/shop/web", [][]string{{Internal, External}}},
+	{RangesFeature, [][]string{{targetprofile.KeepRanges, targetprofile.AssignRanges}}},
+	{NodeProvisionerFeature, [][]string{{Equivalent, LeaveOut}}},
+	{"object/Widget/shop/web", [][]string{{KeepSource, LeaveOut}}},
+	{"cloud-resource/Bucket/shop/web", [][]string{{KeepSource, LeaveOut}, {KeepSource, Equivalent, LeaveOut}}},
+	{NetworkPolicyFeature, [][]string{{Require, AcceptUnenforced}}},
+	{PolicyKindFeature("ciliumnetworkpolicy.cilium.io"), [][]string{{Require, AcceptUnenforced, LeaveOut}}},
+	{"storage/fast", [][]string{{LeaveOut}}},
+	{"storage-floor/fast", [][]string{{BelowSource, LeaveOut}}},
+	{"storage-per-gib/fast", [][]string{{BelowSource, LeaveOut}}},
+	{"storage-built/fast", [][]string{{Equivalent, LeaveOut}}},
+	{"identity/shop/web", [][]string{{KeepSource, LeaveOut}}},
+	{"secret-store/shop/vault", [][]string{{KeepSource, Equivalent}}},
+}
+
+// check that every option of every decision kind, written to translate-decisions.yaml and chosen there, reads back as chosen, so no decision is one the user can't answer
+func TestEveryDecisionAnswerable(t *testing.T) {
+	for _, k := range decisionKinds {
+		for _, opts := range k.options {
+			for _, c := range opts {
+				dir := t.TempDir()
+				if err := WriteDecisions(dir, []Decision{{Feature: k.feature, What: "shop/web", Options: opts}}); err != nil {
+					t.Fatal(err)
+				}
+				// choosing c in the file as a person would, on the entry's choose line
+				p := filepath.Join(dir, DecisionsFile)
+				b, err := os.ReadFile(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				re := regexp.MustCompile(`(?m)^(\s*)choose:.*$`)
+				if !re.Match(b) {
+					t.Fatalf("%s: no choose line in %s", k.feature, b)
+				}
+				if err := os.WriteFile(p, re.ReplaceAll(b, []byte("${1}choose: "+c)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				ds, err := ReadDecisions(dir)
+				if err != nil {
+					t.Errorf("%s choosing %s of %v: %v", k.feature, c, opts, err)
+					continue
+				}
+				if len(ds) != 1 || ds[0].Choose != c {
+					t.Errorf("%s choosing %s: read back %+v", k.feature, c, ds)
+				}
+			}
+		}
+	}
+}
+
+// check that a choice the decision doesn't offer is refused, even one another decision offers
+func TestDecisionChoiceNotOffered(t *testing.T) {
+	dir := t.TempDir()
+	if err := WriteDecisions(dir, []Decision{{Feature: "exposure/shop/web", What: "shop/web", Options: []string{Internal, External}, Choose: KeepSource}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadDecisions(dir); err == nil || !strings.Contains(err.Error(), "choose must be internal, external") {
+		t.Errorf("got %v, want the exposure options named", err)
+	}
+}
+
+// check that every decision the code asks, each t.decide call and its feature, is in decisionKinds, so a new kind gets its answerable test
+func TestDecisionKindsListed(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a feature is a quoted prefix ending in / or a named constant or function, the expression after Feature:
+	feat := regexp.MustCompile(`t\.decide\(Decision\{Feature: ("[a-z-]+/"|[A-Za-z]+)`)
+	calls := regexp.MustCompile(`t\.decide\(`)
+	n, found := 0, 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f) //#nosec G304 -- the package's own source
+		if err != nil {
+			t.Fatal(err)
+		}
+		n += len(calls.FindAll(b, -1))
+		for _, m := range feat.FindAllSubmatch(b, -1) {
+			found++
+			name := strings.Trim(string(m[1]), `"`)
+			var prefix string
+			switch name {
+			case "RangesFeature":
+				prefix = RangesFeature
+			case "NodeProvisionerFeature":
+				prefix = NodeProvisionerFeature
+			case "NetworkPolicyFeature", "PolicyKindFeature":
+				prefix = NetworkPolicyFeature
+			case "feature":
+				// targetExposure's, its callers name exposure/ and ingress-exposure/, both listed
+				continue
+			default:
+				prefix = name
+			}
+			if !slices.ContainsFunc(decisionKinds, func(k struct {
+				feature string
+				options [][]string
+			}) bool {
+				return strings.HasPrefix(k.feature, prefix)
+			}) {
+				t.Errorf("%s asks a decision %s that decisionKinds doesn't list", f, name)
+			}
+		}
+	}
+	// checking that every call named its feature the way the pattern reads, if not the pattern missed one
+	if found != n {
+		t.Errorf("%d t.decide calls, %d read for their feature", n, found)
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

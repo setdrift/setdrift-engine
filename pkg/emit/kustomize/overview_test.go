@@ -161,6 +161,12 @@ func TestOverviewAWSAuthNodeRoles(t *testing.T) {
 	if !empty.AWSAuthLeftOut || len(empty.NodeRoles) != 2 {
 		t.Errorf("empty aws-auth: roles %v, left out %v", empty.NodeRoles, empty.AWSAuthLeftOut)
 	}
+	// checking if a crafted role name is code in the README, invoking crafted, its defined in restore_awsauth_test.go
+	for _, n := range crafted {
+		if md := overview(awsAuthMap("", n)).markdown(); !strings.Contains(md, "**Node roles left out: "+inlineCode(n)+".**") {
+			t.Errorf("README has %q raw:\n%s", n, md)
+		}
+	}
 	md = empty.markdown()
 	for _, want := range []string{"**Node roles left out: a mapping with no rolearn and `acme-shop-nodes`.**", "The ConfigMap held only these mappings, so the export leaves it out."} {
 		if !strings.Contains(md, want) {

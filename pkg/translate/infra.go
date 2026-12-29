@@ -29,6 +29,8 @@ type Shape struct {
 	Arm bool
 	// Components are the names of the components the source cluster's profile lists
 	Components []string
+	// ComponentsKnown tells if Components are all of what the source ran, a capture of the whole cluster that read kube-system, where the Load Balancer Controller runs
+	ComponentsKnown bool
 	// WorkloadIdentity are the workload identities the source cluster's profile lists, like IRSA
 	WorkloadIdentity []string
 	// ComponentVersions are the versions the source's components run at, by name, read from the snapshot's workloads, a component without exactly one isnt in it

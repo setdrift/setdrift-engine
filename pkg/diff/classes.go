@@ -448,7 +448,9 @@ func (c *cloudChange) exposure() (*Field, string) {
 	}
 	xa, wa := read(c.p.a, c.ma, c.implied[0])
 	xb, wb := read(c.p.b, c.mb, c.implied[1])
-	if xa == xb && xa != "" {
+	// checking if both sides read the same, if so its no difference, unknown on both only when both carry the same class and the same exposure keys and values
+	// two unknowns from different keys, like AWS's legacy internal key True against Azure's internal key True, may build different load balancers
+	if xa == xb && (xa != "" || c.sameExposureKeys()) {
 		return nil, ""
 	}
 	// unread says an exposure that cant be read
@@ -460,6 +462,29 @@ func (c *cloudChange) exposure() (*Field, string) {
 	}
 	return &Field{Path: "(load balancer) exposure", A: unread(xa), B: unread(xb)},
 		fmt.Sprintf("load balancer exposure differs: %s in %s (%s), %s in %s (%s)", unread(xa), c.p.a.label, wa, unread(xb), c.p.b.label, wb)
+}
+
+// sameExposureKeys tells if both sides name the same load balancer class and carry the same annotations any platform reads exposure from, with the same values
+func (c *cloudChange) sameExposureKeys() bool {
+	class := func(m any) string {
+		if c.k.Kind == "Ingress" {
+			return ingressClass(m)
+		}
+		v, _ := mapKey(m, "spec", "loadBalancerClass")
+		s, _ := v.(string)
+		return s
+	}
+	// keys gives back a side's annotations any platform reads exposure from, invoking ReadsExposure, its defined in pkg/capability/readers.go
+	keys := func(m any) map[string]string {
+		out := map[string]string{}
+		for k, v := range annotations(m) {
+			if c.p.m.ReadsExposure(k) {
+				out[k] = v
+			}
+		}
+		return out
+	}
+	return class(c.ma) == class(c.mb) && maps.Equal(keys(c.ma), keys(c.mb))
 }
 
 // reasons gives back what the pairing tells about the resource, its storage and class reasons, then the load balancer settings each side keeps

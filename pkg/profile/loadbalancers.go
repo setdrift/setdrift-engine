@@ -5,12 +5,16 @@
 package profile
 
 import (
+	"fmt"
+	"io"
+	"os"
 	"regexp"
 	"slices"
-	"strings"
+	"sync"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -29,28 +33,22 @@ var eksCloudLB = known{role: "load-balancer", name: "eks-cloud-provider-load-bal
 // https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
 var eksAutoModeLB = known{role: "load-balancer", name: "eks-auto-mode-load-balancing"}
 
-// eksAutoModeClass is the load balancer class Auto Mode serves and sets as the cluster default
-const eksAutoModeClass = "eks.amazonaws.com/nlb"
+// rules is the embedded capability map, read once, whose load balancer rules and feature table say which classes and annotations are each cloud's, so the profile keeps no list of its own
+var rules = sync.OnceValues(capability.Load)
 
-// gkeL4Classes are the load balancer classes GKE's L4 controller serves
-// https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters
-// l4-regional-internal-legacy is the cloud controller manager's older internal one, named in cloud-provider-gcp's code
-// https://github.com/kubernetes/cloud-provider-gcp/blob/32874fd0d904/providers/gce/gce_annotations.go#L51-L57
-var gkeL4Classes = []string{
-	"networking.gke.io/l4-regional-external",
-	"networking.gke.io/l4-regional-internal",
-	"networking.gke.io/l4-regional-external-legacy",
-	"networking.gke.io/l4-regional-internal-legacy",
+// warnings is where AddLoadBalancers says the embedded map didn't read, stderr, a test swaps it
+var warnings io.Writer = os.Stderr
+
+// classOf takes a load balancer class and tells if its one of the feature table's row name serves, like GKE's L4 classes or Auto Mode's eks.amazonaws.com/nlb
+func classOf(m *capability.Map, name, class string) bool {
+	f := m.Feature(name)
+	return f != nil && slices.Contains(f.LoadBalancerClasses, class)
 }
 
-// gkeL4Annotations are the annotations that show GKE's L4 controller serves a Service naming no class
-// networking.gke.io/load-balancer-type and cloud.google.com/l4-rbs ask GKE for an internal or a backend service-based load balancer
-// https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters
-// the L4 controller records the backend service and forwarding rules it made in service.kubernetes.io/ annotations of its own
+// gkeL4Written are the annotations GKE's L4 controller writes on a Service naming no class, recording the backend service and forwarding rules it made
+// the ones asking GKE for a load balancer are GKE's load balancer family in platforms/gke.yaml
 // https://github.com/kubernetes/ingress-gce/blob/c54c06e38302/pkg/l4/annotations/service.go#L37-L82
-var gkeL4Annotations = []string{
-	"networking.gke.io/load-balancer-type",
-	"cloud.google.com/l4-rbs",
+var gkeL4Written = []string{
 	"service.kubernetes.io/backend-service",
 	"service.kubernetes.io/tcp-forwarding-rule",
 	"service.kubernetes.io/udp-forwarding-rule",
@@ -65,18 +63,27 @@ var gkeL4Finalizer = regexp.MustCompile(`^gke\.networking\.io/l4-(ilb|netlb)-v\d
 // https://learn.microsoft.com/azure/aks/configure-load-balancer-standard#custom-load-balancer-health-probe-for-port
 var azurePortAnnotation = regexp.MustCompile(`^service\.beta\.kubernetes\.io/port_\d+_(no_lb_rule|no_probe_rule|health-probe_)`)
 
-// gkeL4Marked takes a Service and tells if it carries GKE's markers, an annotation asking for or written by its L4 controller, or one of its finalizers
-func gkeL4Marked(o *resource.Object) bool {
-	ann := o.GetAnnotations()
-	return slices.ContainsFunc(gkeL4Annotations, func(k string) bool { _, ok := ann[k]; return ok }) || slices.ContainsFunc(o.GetFinalizers(), gkeL4Finalizer.MatchString)
+// gkeL4Marked takes a Service and tells if it carries GKE's markers, an annotation of GKE's load balancer family or one its L4 controller writes, or one of its finalizers
+func gkeL4Marked(m *capability.Map, o *resource.Object) bool {
+	var lb *capability.LoadBalancer
+	if p := m.For(platform.GKE); p != nil {
+		lb = &p.Translate.LoadBalancer
+	}
+	// going through the annotations for one of GKE's
+	for k := range o.GetAnnotations() {
+		if (lb != nil && lb.InFamily(k)) || slices.Contains(gkeL4Written, k) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(o.GetFinalizers(), gkeL4Finalizer.MatchString)
 }
 
-// aksMarked takes a Service and tells if it carries AKS's markers, its load balancer's settings are service.beta.kubernetes.io/azure- annotations and per port ones
+// aksMarked takes a Service and tells if it carries AKS's markers, its load balancer's settings are the Service annotations the map gives AKS, service.beta.kubernetes.io/azure-, and per port ones
 // https://learn.microsoft.com/azure/aks/configure-load-balancer-standard#customize-the-load-balancer-using-kubernetes-annotations
-func aksMarked(o *resource.Object) bool {
+func aksMarked(m *capability.Map, o *resource.Object) bool {
 	// going through the annotations for one of AKS's
 	for k := range o.GetAnnotations() {
-		if strings.HasPrefix(k, "service.beta.kubernetes.io/azure-") || azurePortAnnotation.MatchString(k) {
+		if slices.Contains(m.ServiceAnnotationOwners(k), platform.AKS) || azurePortAnnotation.MatchString(k) {
 			return true
 		}
 	}
@@ -90,7 +97,7 @@ func aksMarked(o *resource.Object) bool {
 // https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
 // https://docs.aws.amazon.com/eks/latest/userguide/aws-load-balancer-controller.html
 // with no distribution known, like a directory of manifests with no nodes, a GKE or Auto Mode class or the cloud's markers decide, and a Service with none could be any cloud's
-func loadBalancer(o *resource.Object, have platform.Distribution, lbc bool) *known {
+func loadBalancer(m *capability.Map, o *resource.Object, have platform.Distribution, lbc bool) *known {
 	// checking if its a LoadBalancer Service, the others get no cloud load balancer
 	if t, _, _ := unstructured.NestedString(o.Object, "spec", "type"); t != "LoadBalancer" {
 		return nil
@@ -99,12 +106,13 @@ func loadBalancer(o *resource.Object, have platform.Distribution, lbc bool) *kno
 	switch {
 	// checking if it names one of GKE's classes, if so GKE's L4 controller serves it, when the cluster is GKE or isnt known
 	// invoking cloudOwns, its defined in dns.go
-	case slices.Contains(gkeL4Classes, class):
+	// invoking classOf, its defined above
+	case classOf(m, gkeL4.name, class):
 		if cloudOwns(have, platform.GKE, true) {
 			return &gkeL4
 		}
 	// checking if it names Auto Mode's class, if so Auto Mode serves it, when the cluster is EKS or isnt known
-	case class == eksAutoModeClass:
+	case classOf(m, eksAutoModeLB.name, class):
 		if cloudOwns(have, platform.EKS, true) {
 			return &eksAutoModeLB
 		}
@@ -112,28 +120,28 @@ func loadBalancer(o *resource.Object, have platform.Distribution, lbc bool) *kno
 	case class != "":
 	// checking if the cluster is EKS, if so the AWS cloud provider serves it, unless the controller takes it by its annotation
 	case have == platform.EKS:
-		if lbc && slices.Contains(lbcTypes, o.GetAnnotations()["service.beta.kubernetes.io/aws-load-balancer-type"]) {
+		// invoking ServiceController for the controller the Service's type hands it to, its defined in pkg/capability/readers.go
+		if lbc && m.ServiceController(o.GetAnnotations(), platform.EKS) == lbcName {
 			return nil
 		}
 		return &eksCloudLB
 	// checking if GKE's L4 controller serves it, invoking gkeL4Marked, its defined above
-	case cloudOwns(have, platform.GKE, gkeL4Marked(o)):
+	case cloudOwns(have, platform.GKE, gkeL4Marked(m, o)):
 		return &gkeL4
 	// checking if AKS's Standard Load Balancer serves it, invoking aksMarked, its defined above
-	case cloudOwns(have, platform.AKS, aksMarked(o)):
+	case cloudOwns(have, platform.AKS, aksMarked(m, o)):
 		return &aksStandardLB
 	}
 	return nil
 }
 
+// lbcName is the AWS Load Balancer Controller's component and feature table row
+const lbcName = "aws-load-balancer-controller"
+
 // hasLBC takes the profile and tells if it lists the AWS Load Balancer Controller
 func hasLBC(p *snapshotv1alpha1.Profile) bool {
-	return slices.ContainsFunc(p.GetComponents(), func(c *snapshotv1alpha1.ProfileComponent) bool { return c.GetName() == "aws-load-balancer-controller" })
+	return slices.ContainsFunc(p.GetComponents(), func(c *snapshotv1alpha1.ProfileComponent) bool { return c.GetName() == lbcName })
 }
-
-// lbcTypes are the service.beta.kubernetes.io/aws-load-balancer-type values that hand a Service naming no class to the AWS Load Balancer Controller, nlb-ip from before 2.2
-// https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/
-var lbcTypes = []string{"external", "nlb-ip"}
 
 // LoadBalancerServices takes the objects as the redactor gave them and gives back a copy of the LoadBalancer Services, for AddLoadBalancers
 // theyre copied so the stages between profile.Build and AddLoadBalancers cant change or drop them
@@ -157,10 +165,17 @@ func AddLoadBalancers(p *snapshotv1alpha1.Profile, c *snapshotv1alpha1.Cluster, 
 	have := distribution(c)
 	// invoking hasLBC for whether the profile as Build made it lists the AWS Load Balancer Controller, its defined above
 	lbc := hasLBC(b.p)
+	m, err := rules()
+	// checking if the embedded map reads, it always does in a released binary, a test reads it too, if not no load balancing is listed rather than a guess, and the warning says so
+	if err != nil {
+		fmt.Fprintf(warnings, "warning. SetDrift's capability map didn't read, so no load balancing is listed (%v)\n", err)
+		b.sort()
+		return b.p
+	}
 	// going through the Services
 	for _, o := range svcs {
 		// invoking loadBalancer, its defined above, and addComponent to list it once, its defined in components.go
-		if k := loadBalancer(o, have, lbc); k != nil {
+		if k := loadBalancer(m, o, have, lbc); k != nil {
 			b.addComponent(*k, "", o.Ref())
 		}
 	}

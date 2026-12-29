@@ -154,11 +154,83 @@ translate:
     annotation: service.beta.kubernetes.io/aws-load-balancer-scheme
     internalValues: [internal]
     externalValues: [internet-facing]
-    # the legacy cloud provider's key, which the Load Balancer Controller still reads: any value but false is internal, a source range like 0.0.0.0/0 included
+    # the Load Balancer Controller matches the scheme as written and errors on any other value, so Internet-Facing is a decision
+    exact: true
+    # the legacy cloud provider's key, which the Load Balancer Controller still reads: any value but an exact false is internal, a source range like 0.0.0.0/0 included
+    # exact, since the provider reads False as internal where a case-blind reading would say external, so any value not written as listed is a decision
     older:
-      - {annotation: service.beta.kubernetes.io/aws-load-balancer-internal, internalValues: ["true", 0.0.0.0/0], externalValues: ["false"]}
+      - {annotation: service.beta.kubernetes.io/aws-load-balancer-internal, internalValues: ["true", 0.0.0.0/0], externalValues: ["false"], exact: true}
     # with no annotation the Load Balancer Controller and Auto Mode classes default to internal, the legacy cloud provider to internet-facing
     classDefaults: {service.k8s.aws/nlb: internal, eks.amazonaws.com/nlb: internal}
+    # the exposure keys each class's controller reads
+    # the Load Balancer Controller reads the scheme, matched as written, and only without it the legacy internal key, its default is internal
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/c87e16e435f3/pkg/service/model_build_load_balancer.go#L256-L285
+    # Auto Mode reads the scheme only, it doesn't support the legacy internal key, and its sample sets internet-facing for a public load balancer
+    # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+    classKeys:
+      service.k8s.aws/nlb: [service.beta.kubernetes.io/aws-load-balancer-scheme, service.beta.kubernetes.io/aws-load-balancer-internal]
+      eks.amazonaws.com/nlb: [service.beta.kubernetes.io/aws-load-balancer-scheme]
+    # a Service naming no class goes to the Load Balancer Controller by its type, external or nlb-ip, and the controller makes it internal with no scheme, nlb is the legacy cloud provider's NLB, internet-facing like its Classic one
+    # the legacy cloud provider leaves external and nlb-ip to the controller, nlb-ip is from before 2.2, both match as written
+    # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/
+    types:
+      annotation: service.beta.kubernetes.io/aws-load-balancer-type
+      values:
+        - {value: external, controller: aws-load-balancer-controller, default: internal}
+        - {value: nlb-ip, controller: aws-load-balancer-controller, default: internal}
+        - {value: nlb, default: external}
+    # the Load Balancer Controller's mutating webhook, on by default since v2.5 (enableServiceMutatorWebhook), sets service.k8s.aws/nlb on every LoadBalancer Service created naming no class
+    # it skips no type annotation, so type nlb gets the class too, and the controller makes it internal with no scheme
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/7dad58c169e1/webhooks/core/service_mutator.go
+    # Auto Mode sets eks.amazonaws.com/nlb as the cluster's default class, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+    mutators:
+      - {component: aws-load-balancer-controller, what: the AWS Load Balancer Controller, class: service.k8s.aws/nlb}
+      - {component: eks-auto-mode-load-balancing, what: EKS Auto Mode, class: eks.amazonaws.com/nlb}
+    # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
+    # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/
+    family: [service.beta.kubernetes.io/aws-load-balancer-]
+    settings:
+      - service.beta.kubernetes.io/aws-load-balancer-nlb-target-type
+      - service.beta.kubernetes.io/aws-load-balancer-name
+      - service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled
+      - service.beta.kubernetes.io/aws-load-balancer-healthcheck-
+      - service.beta.kubernetes.io/aws-load-balancer-backend-protocol
+      - service.beta.kubernetes.io/aws-load-balancer-ssl-cert
+      - service.beta.kubernetes.io/aws-load-balancer-ssl-ports
+      - service.beta.kubernetes.io/aws-load-balancer-ssl-negotiation-policy
+      - service.beta.kubernetes.io/aws-load-balancer-alpn-policy
+      - service.beta.kubernetes.io/aws-load-balancer-connection-draining-
+      - service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout
+      - service.beta.kubernetes.io/aws-load-balancer-access-log-
+      - service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags
+      - service.beta.kubernetes.io/aws-load-balancer-proxy-protocol
+      - service.beta.kubernetes.io/aws-load-balancer-attributes
+      - service.beta.kubernetes.io/aws-load-balancer-target-group-attributes
+      - service.beta.kubernetes.io/aws-load-balancer-listener-attributes.
+      - service.beta.kubernetes.io/aws-load-balancer-target-node-labels
+      - service.beta.kubernetes.io/aws-load-balancer-manage-backend-security-group-rules
+      - service.beta.kubernetes.io/aws-load-balancer-security-groups
+      - service.beta.kubernetes.io/aws-load-balancer-extra-security-groups
+      - service.beta.kubernetes.io/aws-load-balancer-security-group-prefix-lists
+      - service.beta.kubernetes.io/aws-load-balancer-ip-address-type
+      - service.beta.kubernetes.io/aws-load-balancer-dual-stack-routing
+      - service.beta.kubernetes.io/aws-load-balancer-ipv6-addresses
+      - service.beta.kubernetes.io/aws-load-balancer-enable-prefix-for-ipv6-source-nat
+      - service.beta.kubernetes.io/aws-load-balancer-source-nat-ipv6-prefixes
+      - service.beta.kubernetes.io/aws-load-balancer-proxy-protocol-per-target-group
+      - service.beta.kubernetes.io/aws-load-balancer-mutual-authentication
+      - service.beta.kubernetes.io/aws-load-balancer-multi-cluster-target-group
+      - service.beta.kubernetes.io/aws-load-balancer-minimum-load-balancer-capacity
+      - service.beta.kubernetes.io/aws-load-balancer-enable-icmp-for-path-mtu-discovery
+      - service.beta.kubernetes.io/aws-load-balancer-enable-tcp-udp-listener
+      - service.beta.kubernetes.io/aws-load-balancer-disable-nlb-sg
+      - service.beta.kubernetes.io/aws-load-balancer-inbound-sg-rules-on-private-link-traffic
+      - service.beta.kubernetes.io/aws-load-balancer-quic-
+      - service.beta.kubernetes.io/aws-load-balancer-eip-allocations
+    # private-ipv4-addresses and subnets stay out, they pick where an internal load balancer lives or which subnets a public one goes in, so a Service carrying one is a decision
+    held:
+      - {key: service.beta.kubernetes.io/aws-load-balancer-subnets, what: "picks the subnets the load balancer goes in, public or private ones"}
+      - {key: service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses, what: "picks the private addresses of an internal load balancer"}
     default: external
     internal: {service.beta.kubernetes.io/aws-load-balancer-scheme: internal}
     external: {service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing}

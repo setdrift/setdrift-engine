@@ -282,11 +282,27 @@ type LoadBalancer struct {
 	Annotation     string   `json:"annotation"`
 	InternalValues []string `json:"internalValues,omitempty"`
 	ExternalValues []string `json:"externalValues,omitempty"`
+	// Exact says the annotation's values match only as written, like the Load Balancer Controller's scheme, so any other spelling is a decision
+	Exact bool `json:"exact,omitempty"`
 	// Older are older annotations the platform still reads for the exposure, like the legacy cloud provider's, each with its own values
 	Older []ExposureKey `json:"older,omitempty"`
 	// ClassDefaults is the exposure a load balancer class gives without the annotation, internal or external
 	ClassDefaults map[string]string `json:"classDefaults,omitempty"`
-	// Default is the exposure with neither, internal or external
+	// ClassCounterparts are, for each class that decides alone, the platform's class building the other exposure with the same controller, like GKE's l4-regional-internal for l4-regional-external
+	ClassCounterparts map[string]string `json:"classCounterparts,omitempty"`
+	// ClassKeys are the exposure annotations each class's controller reads, by class, like the Load Balancer Controller's scheme and legacy internal key, a class not in it decides alone and its annotations count for nothing, as on GKE
+	ClassKeys map[string][]string `json:"classKeys,omitempty"`
+	// Types is the annotation that picks which provisioner builds a Service naming no class, like EKS's aws-load-balancer-type, nil where the platform has none
+	Types *ProvisionerTypes `json:"types,omitempty"`
+	// Mutators are the components that give a LoadBalancer Service naming no class their own class when the Service is created, like the AWS Load Balancer Controller's webhook or Auto Mode's default class
+	Mutators []ClassMutator `json:"mutators,omitempty"`
+	// Held are family keys left out of Settings on purpose, each with what it does, so a Service carrying one is a decision that says so
+	Held []HeldKey `json:"held,omitempty"`
+	// Family are the prefixes of the platform's load balancer annotations, and Settings the keys among them known to leave the exposure alone, a prefix when it ends in - or .
+	// a Service carrying a family key that's none of these, the exposure keys or Types never gets Default, its exposure is a decision
+	Family   []string `json:"family,omitempty"`
+	Settings []string `json:"settings,omitempty"`
+	// Default is the exposure with no class and no family annotation but Settings, internal or external
 	Default string `json:"default"`
 	// Internal and External are the annotations a translation writes for each
 	Internal map[string]string `json:"internal,omitempty"`
@@ -384,6 +400,38 @@ type ExposureKey struct {
 	Annotation     string   `json:"annotation"`
 	InternalValues []string `json:"internalValues,omitempty"`
 	ExternalValues []string `json:"externalValues,omitempty"`
+	// Exact means the platform reads the values as written, so a value that matches one only without regard to case is a decision
+	Exact bool `json:"exact,omitempty"`
+}
+
+// ProvisionerTypes is the annotation whose values hand a Service naming no class to a provisioner, with each value the platform knows
+type ProvisionerTypes struct {
+	Annotation string            `json:"annotation"`
+	Values     []ProvisionerType `json:"values"`
+}
+
+// HeldKey is a load balancer annotation left out of the settings on purpose, a prefix when it ends in - or ., with what it does, for the decision's reason
+type HeldKey struct {
+	Key  string `json:"key"`
+	What string `json:"what"`
+}
+
+// ClassMutator is a component that sets a load balancer class on a Service naming none
+type ClassMutator struct {
+	// Component is the profile's name for it, like aws-load-balancer-controller, and Class the class its webhook sets, whose exposure is in ClassDefaults
+	Component string `json:"component"`
+	// What names it for people, like AWS Load Balancer Controller
+	What  string `json:"what"`
+	Class string `json:"class"`
+}
+
+// ProvisionerType is one value of a ProvisionerTypes annotation, matched as written
+type ProvisionerType struct {
+	Value string `json:"value"`
+	// Controller is the feature table's row for the controller the value hands the Service to, empty when its the platform's own cloud provider
+	Controller string `json:"controller,omitempty"`
+	// Default is the exposure the provisioner gives with no exposure annotation, internal or external
+	Default string `json:"default"`
 }
 
 // Ingress says how an Ingress's controller and exposure read and are written on a platform

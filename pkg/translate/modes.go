@@ -103,7 +103,7 @@ func (t *translator) targetExposure(feature, ref, exp, def string, o map[string]
 	}
 	if exp == "internal" {
 		what := fmt.Sprintf("%s is internal on the source, and %s's default is %s. --mode target-defaults takes the target's defaults, but never makes an internal load balancer public without asking: choose internal or external for %s", ref, t.tgt.Name, def, t.tgt.Name)
-		return t.decide(Decision{Feature: feature, What: what, Options: []string{"internal", "external"}, Basis: Fingerprint(o)}), "your decision"
+		return t.decide(Decision{Feature: feature, What: what, Options: []string{Internal, External}, Basis: Fingerprint(o)}), "your decision"
 	}
 	return def, t.tgt.Name + "'s default, as --mode target-defaults asks"
 }

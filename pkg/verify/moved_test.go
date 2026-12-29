@@ -178,14 +178,30 @@ spec:
 	if len(report.Diffs) != 1 || report.Diffs[0].Explanation != "" || report.Unexplained() != 1 {
 		t.Errorf("diffs = %+v, want one unexplained", report.Diffs)
 	}
-	// checking the run, with no list of the Secrets the export made, hints at exporting again
-	if len(report.Diffs) == 1 && !strings.Contains(report.Diffs[0].Hint, "export again with this version") {
+	// checking the run gets no hint either, the live side reads another key, which exporting again wouldnt move
+	if len(report.Diffs) == 1 && report.Diffs[0].Hint != "" {
 		t.Errorf("hint = %q", report.Diffs[0].Hint)
 	}
-	// checking the same difference is explained when the export made the Secret
-	if got := movedOnly(obj, live, obj, []string{"shop/api-deployment-secrets"}); got == "" {
-		t.Error("no explanation when the export made the Secret")
+	// checking the other key isnt explained even when the export made the Secret, only the key the export wrote is
+	if got := movedOnly(obj, live, obj, []string{"shop/api-deployment-secrets"}); got != "" {
+		t.Errorf("explanation = %q, want none, the live side reads another key", got)
 	}
+	// checking the live side reading exactly the key the export wrote, or holding the value itself, is explained when the export made the Secret
+	for _, l := range []*unstructured.Unstructured{ref("password"), literalEnv("api", "app:1", "DB_PASSWORD", "live-password")} {
+		if got := movedOnly(obj, l, obj, []string{"shop/api-deployment-secrets"}); got == "" {
+			t.Errorf("no explanation for live %v", l.Object["spec"])
+		}
+	}
+}
+
+// literalEnv gives back the shop Deployment with one container of the name and image holding the env var's value itself, as the cluster the export came from does
+func literalEnv(name, image, env, value string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": name, "namespace": "shop"},
+		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{
+			"name": name, "image": image, "env": []any{map[string]any{"name": env, "value": value}},
+		}}}}},
+	}}
 }
 
 // check that an export listing no Secrets it made, like one from an earlier version, gets a hint to export again when only a moved value differs, and one listing them doesnt
@@ -199,7 +215,7 @@ func TestMovedHint(t *testing.T) {
 			}}}}},
 		}}
 	}
-	obj, live := ref("password"), ref("db-password")
+	obj, live := ref("password"), literalEnv("api", "app:1", "DB_PASSWORD", "live-password")
 	// invoking movedHint with no list, its defined in moved.go, checking the hint names the Secret and says to export again
 	if got := movedHint(obj, live, obj, nil); !strings.Contains(got, "api-deployment-secrets") || !strings.Contains(got, "export again with this version") {
 		t.Errorf("hint = %q", got)
@@ -217,6 +233,58 @@ func TestMovedHint(t *testing.T) {
 	unstructured.SetNestedField(other.Object, int64(3), "spec", "replicas")
 	if got := movedHint(obj, other, obj, nil); got != "" {
 		t.Errorf("other change: hint = %q", got)
+	}
+}
+
+// revDeploy gives back the shop/web Deployment with one container of the env vars and args, nil args for none
+func revDeploy(env, args []any) *unstructured.Unstructured {
+	c := map[string]any{"name": "web", "image": "nginx", "env": env}
+	// checking if there are args, if so theyre added
+	if args != nil {
+		c["args"] = args
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"name": "web", "namespace": "shop"},
+		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{c}}}},
+	}}
+}
+
+// revRef gives back a valueFrom reading the key from the Secret the export makes for shop/web
+func revRef(key string) map[string]any {
+	return map[string]any{"secretKeyRef": map[string]any{"name": "web-deployment-secrets", "key": key}}
+}
+
+// check that a moved env var the live side doesnt have at all isnt explained
+func TestMovedOnlyLiveMissing(t *testing.T) {
+	obj := revDeploy([]any{map[string]any{"name": "LOG", "value": "info"}, map[string]any{"name": "API_TOKEN", "valueFrom": revRef("API_TOKEN")}}, nil)
+	live := revDeploy([]any{map[string]any{"name": "LOG", "value": "info"}}, nil)
+	if got := movedOnly(obj, live, obj, []string{"shop/web-deployment-secrets"}); got != "" {
+		t.Errorf("explained a missing env var: %q", got)
+	}
+}
+
+// check that a moved env var the live side reads from another Secret isnt explained
+func TestMovedOnlyLiveOtherSecret(t *testing.T) {
+	obj := revDeploy([]any{map[string]any{"name": "API_TOKEN", "valueFrom": revRef("API_TOKEN")}}, nil)
+	live := revDeploy([]any{map[string]any{"name": "API_TOKEN", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "vault-token", "key": "t"}}}}, nil)
+	if got := movedOnly(obj, live, obj, []string{"shop/web-deployment-secrets"}); got != "" {
+		t.Errorf("explained a different Secret ref: %q", got)
+	}
+}
+
+// check that a moved args item the live side holds another flag in isnt explained, and one holding the secret value is
+func TestMovedOnlyLiveArgChanged(t *testing.T) {
+	obj := revDeploy([]any{map[string]any{"name": "SETDRIFT_ARGS_1", "valueFrom": revRef("web.args.1")}}, []any{"--token", "$(SETDRIFT_ARGS_1)"})
+	live := revDeploy([]any{}, []any{"--token", "--insecure-skip-verify"})
+	if got := movedOnly(obj, live, obj, []string{"shop/web-deployment-secrets"}); got != "" {
+		t.Errorf("explained a changed arg: %q", got)
+	}
+	// checking a live side holding the token itself, or with no item there at all
+	if got := movedOnly(obj, revDeploy([]any{}, []any{"--token", "live-token"}), obj, []string{"shop/web-deployment-secrets"}); got == "" {
+		t.Error("no explanation for the live token")
+	}
+	if got := movedOnly(obj, revDeploy([]any{}, []any{"--token"}), obj, []string{"shop/web-deployment-secrets"}); got != "" {
+		t.Errorf("explained a missing arg: %q", got)
 	}
 }
 

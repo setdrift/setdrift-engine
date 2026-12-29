@@ -31,6 +31,9 @@ func TestAWSAuthCode(t *testing.T) {
 	if awsAuthRolesUnread != normalize.AWSAuthRolesUnread {
 		t.Errorf("code %q, normalize's %q", awsAuthRolesUnread, normalize.AWSAuthRolesUnread)
 	}
+	if awsAuthNoRoleARN != normalize.AWSAuthNoRoleARN || awsAuthNotRoleARN != normalize.AWSAuthNotRoleARN {
+		t.Errorf("words %q and %q, normalize's %q and %q", awsAuthNoRoleARN, awsAuthNotRoleARN, normalize.AWSAuthNoRoleARN, normalize.AWSAuthNotRoleARN)
+	}
 }
 
 // check that a written aws-auth gets the warning to merge it, and the node roles left out are named with what to give the new node role
@@ -133,6 +136,20 @@ func TestEmptyAWSAuth(t *testing.T) {
 	}
 	if !strings.Contains(got, "for a mapping with no rolearn, a mapping whose rolearn isn't a role ARN and `acme-shop-nodes`,") || strings.Contains(got, "replaces the new cluster's own") {
 		t.Errorf("RESTORE.md:\n%s", got)
+	}
+}
+
+// crafted are aws-auth role names a cluster could hold, with a space, HTML, a link and backticks, which RESTORE.md and the README must show as code
+var crafted = []string{"x y<img src=x onerror=alert(1)>[link](https://evil.example)", "a`<b>`c"}
+
+// check that a crafted role name reaches RESTORE.md as inline code, never as markdown or HTML
+func TestRestoreAWSAuthRoleMarkdown(t *testing.T) {
+	got := restoreOf(t, "eks", awsAuthMap(`,"data":{"mapRoles":"- rolearn: arn:aws:iam::1:role/admin\n"}`, crafted...))
+	// checking each name is written as inlineCode writes it, and not as it is
+	for _, n := range crafted {
+		if !strings.Contains(got, inlineCode(n)) || strings.Contains(got, "for "+n) || strings.Contains(got, "and "+n) {
+			t.Errorf("RESTORE.md has %q raw:\n%s", n, got)
+		}
 	}
 }
 

@@ -688,6 +688,12 @@ func RanOnce(r *snapshotv1alpha1.Resource) bool { return exportset.RanOnce(r) }
 // awsAuthNodeRolesDropped is the code normalize.AWSAuthNodeRolesDropped in pkg/normalize/awsauth.go puts on an aws-auth whose node role mappings it left out
 const awsAuthNodeRolesDropped = exportset.AWSAuthNodeRolesDropped
 
+// awsAuthNoRoleARN and awsAuthNotRoleARN are normalize.AWSAuthNoRoleARN and normalize.AWSAuthNotRoleARN, the words normalize names a node mapping by when it has no role's name
+const (
+	awsAuthNoRoleARN  = "a mapping with no rolearn"
+	awsAuthNotRoleARN = "a mapping whose rolearn isn't a role ARN"
+)
+
 // awsAuthRolesUnread is the code normalize.AWSAuthRolesUnread in pkg/normalize/awsauth.go puts on an aws-auth whose mapRoles it couldnt read, so it kept it as written
 const awsAuthRolesUnread = "AWS_AUTH_ROLES_UNREAD"
 

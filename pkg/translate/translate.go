@@ -48,6 +48,9 @@ const (
 	SingleZone = "single-zone"
 	// NoIdentity says a ServiceAccount uses no cloud identity
 	NoIdentity = "none"
+	// Internal and External are a load balancer's or Ingress's exposure, chosen when the source's can't be read or target-defaults would make it public
+	Internal = "internal"
+	External = "external"
 )
 
 // NetworkPolicyFeature is the decision for the export's NetworkPolicies, when the source enforced them
@@ -57,8 +60,8 @@ const NetworkPolicyFeature = "network-policy-enforcement"
 // PolicyKindFeature is the decision name for one policy kind, NetworkPolicyFeature followed by /kind.group
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
-// choices are every choice a decision can take
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, MultiAZ, SingleZone, NoIdentity, BelowSource}
+// choices are every choice a decision can take, a decision's own options are some of them
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, MultiAZ, SingleZone, NoIdentity, BelowSource, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
@@ -84,6 +87,8 @@ type Source struct {
 	Ranges Ranges
 	// Components are the names of the components the source cluster's profile lists, from the export's snapshot, like aks-istio-addon, empty when it has none
 	Components []string
+	// ComponentsKnown tells if Components are all of what the source ran, true only for a snapshot of the whole cluster that read every type in kube-system, false with no snapshot, for export --from-dir, -n or the namespaces the credentials could read
+	ComponentsKnown bool
 	// WorkloadIdentity are the workload identities the source cluster's profile lists, from the export's snapshot, like IRSA, empty when it has none
 	WorkloadIdentity []string
 	// ComponentVersions are the versions the source's components run at, by name, like v0.21.0 for external-dns, read from the snapshot's workloads, a component without exactly one isnt in it
@@ -378,7 +383,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
 	// invoking nodeProvisioner for the decision on Karpenter's AWS install, its defined in provisioner.go
 	// the objects it leaves out have nothing else to translate, so the passes below dont see them
 	if out := t.nodeProvisioner(objs); len(out) > 0 {
@@ -549,6 +554,8 @@ type translator struct {
 	claimMin map[string]int
 	// profile is the target profile, nil when there's none
 	profile *targetprofile.Profile
+	// comps are what the translation knows of the source's components, for a Service a class mutator's webhook may change
+	comps capability.Components
 	// classTo is the profile's class each left-out source StorageClass's claims move to, by the source class's name
 	classTo map[string]string
 	// variant is the target's variant, the profile's or the platform's default
@@ -1462,11 +1469,11 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	ann := o.GetAnnotations()
 	// invoking exposure to read whether the source load balancer is internal or external, its defined below
-	exp, source := t.exposure(cls, ann)
-	// checking if the exposure couldn't be read, if so the user decides, with no default
+	exp, source, why := t.exposure(cls, ann)
+	// checking if the exposure couldn't be read, if so the user decides, with no default, told why
 	if exp == "" {
-		what := fmt.Sprintf("%s's load balancer exposure can't be read (%s): the value isn't one SetDrift knows, or two annotations disagree. Choose internal or external for %s; an internal load balancer must never become public by a guess", ref, source, t.tgt.Name)
-		exp = t.decide(Decision{Feature: "exposure/" + qualified(o), What: what, Options: []string{"internal", "external"}, Basis: Fingerprint(o.Object)})
+		what := fmt.Sprintf("%s's load balancer exposure can't be read. %s. Choose internal or external for %s. An internal load balancer must never become public by a guess", ref, why, t.tgt.Name)
+		exp = t.decide(Decision{Feature: "exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Basis: Fingerprint(o.Object)})
 		source = "your decision"
 	}
 	want := t.tgt.Translate.LoadBalancer.Class
@@ -1519,7 +1526,8 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 			case t.privateLinkOf(k) != nil:
 				pl := t.privateLinkOf(k)
 				linked[pl.What] = append(linked[pl.What], k)
-			case !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return isExposureKey(pl.Translate.LoadBalancer, k) }):
+			// invoking IsExposureKey, its defined in pkg/capability/readers.go
+			case !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.IsExposureKey(k) }):
 				dropped = append(dropped, k)
 			}
 		}
@@ -1543,15 +1551,92 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	if exp == "internal" {
 		wantAnn = t.tgt.Translate.LoadBalancer.Internal
 	}
+	// the target's own exposure keys the Service carries and the translation doesn't write go, so none of them can build another exposure than the one written
+	// like GKE's networking.gke.io/load-balancer-type: Internal on a Service the user chose external for, where external writes no key
+	for _, k := range t.tgt.Translate.LoadBalancer.ExposureKeys() {
+		if _, carried := ann[k.Annotation]; !carried || opAtPath(p, "/metadata/annotations/"+escape(k.Annotation)) {
+			continue
+		}
+		if _, written := wantAnn[k.Annotation]; written {
+			continue
+		}
+		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k.Annotation)})
+		p.Why = append(p.Why, fmt.Sprintf("annotation %s removed: the exposure is written for %s", k.Annotation, t.tgt.Name))
+	}
 	for _, k := range slices.Sorted(maps.Keys(wantAnn)) {
 		if len(ann) == 0 && !hasAddedAnnotations(p) {
 			p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations", Value: map[string]any{}})
 		}
 		p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations/" + escape(k), Value: wantAnn[k]})
 	}
+	// invoking matchClass so a class the target keeps can't build another exposure than the one written, its defined below
+	t.matchClass(p, cls, exp, wantAnn)
 	if len(p.Ops) > 0 {
 		p.Why = append(p.Why, fmt.Sprintf("%s load balancer (%s), written explicitly for %s", exp, source, t.tgt.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s is an %s load balancer on %s; its address will be new, so point DNS and clients at it", ref, exp, t.tgt.Name))
+	}
+}
+
+// matchClass takes a Service's patch, its class on the source, the exposure written and its annotations, and makes the class the target keeps build that exposure
+// a class whose controller doesn't read the annotations written decides alone, like GKE's l4-regional-external, which ingress-gce reads before networking.gke.io/load-balancer-type
+// so a class building the other exposure becomes the target's class for this one, its counterpart, or goes when the target has none
+func (t *translator) matchClass(p *Patch, cls, exp string, written map[string]string) {
+	lb := t.tgt.Translate.LoadBalancer
+	kept := classAfter(p, cls)
+	builds, ok := lb.ClassDefaults[kept]
+	// checking if the target knows what the kept class builds, and it differs from what was written
+	if kept == "" || !ok || builds == exp {
+		return
+	}
+	// checking if the class's controller reads one of the annotations written, if so they decide and the class agrees
+	if slices.ContainsFunc(lb.ClassKeys[kept], func(k string) bool { _, w := written[k]; return w }) {
+		return
+	}
+	if other := lb.ClassCounterparts[kept]; other != "" && lb.ClassDefaults[other] == exp {
+		setClass(p, other)
+		p.Why = append(p.Why, fmt.Sprintf("load balancer class %s becomes %s: %s builds the class's own exposure, %s, whatever the annotations say, and this one is %s", kept, other, t.tgt.Name, builds, exp))
+		return
+	}
+	setClass(p, "")
+	p.Why = append(p.Why, fmt.Sprintf("load balancer class %s removed: %s builds it %s whatever the annotations say, and this one is %s", kept, t.tgt.Name, builds, exp))
+}
+
+// opAtPath tells if a patch already has an op at a path
+func opAtPath(p *Patch, path string) bool {
+	return slices.ContainsFunc(p.Ops, func(o Op) bool { return o.Path == path })
+}
+
+// classAfter gives back the load balancer class a Service has once its patch applies, its source class cls unless an op sets or removes it
+func classAfter(p *Patch, cls string) string {
+	for _, op := range p.Ops {
+		if op.Path != "/spec/loadBalancerClass" {
+			continue
+		}
+		cls = ""
+		if v, ok := op.Value.(string); ok && op.Op != "remove" {
+			cls = v
+		}
+	}
+	return cls
+}
+
+// setClass makes a Service's patch leave it with class cls, none when empty, changing the patch's own op on the class where it has one
+func setClass(p *Patch, cls string) {
+	const path = "/spec/loadBalancerClass"
+	i := slices.IndexFunc(p.Ops, func(o Op) bool { return o.Path == path })
+	switch {
+	// the patch doesn't touch the class, so the source's is there to replace or remove
+	case i < 0 && cls == "":
+		p.Ops = append(p.Ops, Op{Op: "remove", Path: path})
+	case i < 0:
+		p.Ops = append(p.Ops, Op{Op: "replace", Path: path, Value: cls})
+	// the patch adds the class to a Service that had none, so none is left by not adding it
+	case cls == "" && p.Ops[i].Op == "add":
+		p.Ops = slices.Delete(p.Ops, i, i+1)
+	case cls == "":
+		p.Ops[i] = Op{Op: "remove", Path: path}
+	default:
+		p.Ops[i].Value = cls
 	}
 }
 
@@ -1627,19 +1712,15 @@ func (t *translator) idleDefaults() {
 		label, strings.Join(t.idleDefault, ", "), from.Name, was, t.tgt.Name, to.Default, t.tgt.Name, to.Set))
 }
 
-// isExposureKey tells if an annotation is one a platform reads a load balancer's exposure from, its current one or an older one
-func isExposureKey(lb capability.LoadBalancer, k string) bool {
-	return lb.Annotation == k || slices.ContainsFunc(lb.Older, func(o capability.ExposureKey) bool { return o.Annotation == k })
-}
-
 // hasAddedAnnotations tells if a patch already creates the annotations map
 func hasAddedAnnotations(p *Patch) bool {
 	return slices.ContainsFunc(p.Ops, func(o Op) bool { return o.Op == "add" && o.Path == "/metadata/annotations" })
 }
 
-// exposure reads a Service's exposure on the platform that owns its class or annotations, else on the source platform, and says what it went by, invoking ServiceExposure, its defined in pkg/capability/readers.go
-func (t *translator) exposure(cls string, ann map[string]string) (exposure, source string) {
-	return t.m.ServiceExposure(cls, ann, t.from)
+// exposure reads a Service's exposure on the platform that owns its class or annotations, else on the source platform, and says what it went by and, for a decision, why, invoking SourceExposure, its defined in pkg/capability/readers.go
+// the source's components count, a Service naming no class from a source running a class mutator, or one whose components aren't known, may have taken an internal class there
+func (t *translator) exposure(cls string, ann map[string]string) (exposure, source, why string) {
+	return t.m.SourceExposure(cls, ann, t.from, t.comps)
 }
 
 // identity records the decision for a ServiceAccount carrying another platform's cloud identity

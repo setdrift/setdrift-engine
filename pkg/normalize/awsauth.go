@@ -33,10 +33,11 @@ var configMapGK = schema.GroupKind{Kind: "ConfigMap"}
 // nodeGroups are the groups EKS gives a node's role, Linux, Fargate and Windows, a mapping with any other group isnt only a node's
 var nodeGroups = map[string]bool{"system:bootstrappers": true, "system:nodes": true, "system:node-proxier": true, "eks:kube-proxy-windows": true}
 
-// noRoleARN names a node mapping without a rolearn in the finding, and notRoleARN one whose rolearn isnt an IAM role's ARN, which could hold an account ID
+// AWSAuthNoRoleARN names a node mapping without a rolearn in the finding, and AWSAuthNotRoleARN one whose rolearn isnt an IAM role's ARN, which could hold an account ID
+// theyre SetDrift's own words, the emitter writes them as prose and every other name as code
 const (
-	noRoleARN  = "a mapping with no rolearn"
-	notRoleARN = "a mapping whose rolearn isn't a role ARN"
+	AWSAuthNoRoleARN  = "a mapping with no rolearn"
+	AWSAuthNotRoleARN = "a mapping whose rolearn isn't a role ARN"
 )
 
 // maxAliasNodes caps the nodes resolving mapRoles' aliases may add to the ones written, so a document of nested aliases cant blow up
@@ -92,13 +93,13 @@ func awsAuthNodeRoles(o *resource.Object) {
 		// invoking nodeMapping to check, its defined below
 		if arn, ok := nodeMapping(m); ok {
 			// invoking roleName for the role's name without the account, its defined below
-			name := noRoleARN
+			name := AWSAuthNoRoleARN
 			if arn != "" {
 				name = roleName(arn)
 			}
 			dropped = append(dropped, name)
 			// checking if its an IAM role's ARN, if so its kept whole for the finding's Arns, a mapping without one has none
-			if name != noRoleARN && name != notRoleARN {
+			if name != AWSAuthNoRoleARN && name != AWSAuthNotRoleARN {
 				arns = append(arns, arn)
 			}
 			if i == 0 {
@@ -157,7 +158,7 @@ func AWSAuthNodeRoles(obj map[string]any) (names, arns []string) {
 	for _, f := range o.Findings {
 		if f.GetCode() == AWSAuthNodeRolesDropped {
 			// checking if a removed mapping had no role ARN, if so no ARNs are given back
-			if slices.Contains(f.GetNames(), noRoleARN) || slices.Contains(f.GetNames(), notRoleARN) {
+			if slices.Contains(f.GetNames(), AWSAuthNoRoleARN) || slices.Contains(f.GetNames(), AWSAuthNotRoleARN) {
 				return f.GetNames(), nil
 			}
 			return f.GetNames(), f.GetArns()
@@ -346,13 +347,13 @@ func header(s string) (string, string) {
 	return "", ""
 }
 
-// roleName takes a role ARN and gives back the role's name, without its path, like acme-shop-nodes, or notRoleARN when its no IAM role's ARN, so no account ID is named
+// roleName takes a role ARN and gives back the role's name, without its path, like acme-shop-nodes, or AWSAuthNotRoleARN when its no IAM role's ARN, so no account ID is named
 func roleName(arn string) string {
 	prefix, role, ok := strings.Cut(arn, ":role/")
 	name := role[strings.LastIndex(role, "/")+1:]
 	// checking if its an IAM role's ARN with a name, in any partition
 	if !ok || !strings.HasPrefix(prefix, "arn:") || !strings.Contains(prefix, ":iam::") || name == "" {
-		return notRoleARN
+		return AWSAuthNotRoleARN
 	}
 	return name
 }

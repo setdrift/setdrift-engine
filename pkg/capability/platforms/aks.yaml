@@ -167,6 +167,25 @@ translate:
     annotation: service.beta.kubernetes.io/azure-load-balancer-internal
     internalValues: ["true"]
     externalValues: ["false"]
+    # cloud-provider-azure builds an internal load balancer only for exactly true, so True is public there and a decision here
+    # https://github.com/kubernetes-sigs/cloud-provider-azure/blob/89ca3b94e9b2/pkg/provider/azure_loadbalancer.go#L4330-L4336
+    exact: true
+    # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
+    # https://cloud-provider-azure.sigs.k8s.io/topics/loadbalancer/#loadbalancer-annotations
+    family: [service.beta.kubernetes.io/azure-load-balancer-]
+    settings:
+      - service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout
+      - service.beta.kubernetes.io/azure-load-balancer-disable-tcp-reset
+      - service.beta.kubernetes.io/azure-load-balancer-health-probe-
+      - service.beta.kubernetes.io/azure-load-balancer-mode
+      - service.beta.kubernetes.io/azure-load-balancer-resource-group
+      - service.beta.kubernetes.io/azure-load-balancer-ipv4
+      - service.beta.kubernetes.io/azure-load-balancer-ipv6
+      - service.beta.kubernetes.io/azure-load-balancer-configurations
+    # internal-subnet and enable-high-availability-ports stay out, they only go with an internal load balancer, so a Service carrying one is a decision
+    held:
+      - {key: service.beta.kubernetes.io/azure-load-balancer-internal-subnet, what: "picks the subnet of an internal load balancer"}
+      - {key: service.beta.kubernetes.io/azure-load-balancer-enable-high-availability-ports, what: "turns on HA ports, which only an internal load balancer has"}
     default: external
     internal: {service.beta.kubernetes.io/azure-load-balancer-internal: "true"}
     external: {}

@@ -141,16 +141,6 @@ func kubeObject(kind, name string) string {
 	return argWord(kind) + " " + argWord(name)
 }
 
-// shellWords quotes each of ss with shellWord, its defined above
-func shellWords(ss []string) []string {
-	out := make([]string, len(ss))
-	// going through each word
-	for i, s := range ss {
-		out[i] = shellWord(s)
-	}
-	return out
-}
-
 // yamlString gives back s as a YAML string on one line, plain when it reads back as exactly s, as a string, both as a value and as a key, otherwise double-quoted with escapes
 // a value from the snapshot can hold a line break that would start another key, or read as a number, bool, null, timestamp or merge key
 // broken UTF-8 can't be written in YAML, each bad byte becomes U+FFFD, the only case where it doesnt read back as s
