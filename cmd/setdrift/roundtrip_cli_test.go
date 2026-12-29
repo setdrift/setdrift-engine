@@ -75,6 +75,33 @@ func writeManifests(t *testing.T, objs map[string]map[string]any) string {
 	return dir
 }
 
+// answerLoadBalancerClass takes an export's cluster directory, sets choose: auto-mode on the load-balancer-class decision in its one translation's decisions file, and says whether there was one to answer
+func answerLoadBalancerClass(t *testing.T, cluster string) bool {
+	t.Helper()
+	path := filepath.Join(translationOf(t, cluster), "translate-decisions.yaml")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	lines := strings.Split(string(b), "\n")
+	in, done := false, false
+	for i, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "- feature: "):
+			in = l == "- feature: load-balancer-class"
+		case in && strings.HasPrefix(l, "  choose: "):
+			lines[i], in, done = "  choose: auto-mode", false, true
+		}
+	}
+	if !done {
+		return false
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return true
+}
+
 // cliRoundTrip takes a sample set and a platform to go to, runs export, target-profile, translate, export and translate back as a person would, and gives back each difference from where it started
 func cliRoundTrip(t *testing.T, set, away string) []string {
 	t.Helper()
@@ -91,8 +118,14 @@ func cliRoundTrip(t *testing.T, set, away string) []string {
 	}
 	start := builtObjects(t, homeCluster, homeCluster)
 	// translating it away with every default, and building what the other cloud's cluster would hold
+	// checking if it stopped for the load balancer class, which has no default, if so auto-mode is chosen as a person on an Auto Mode cluster would, and translate runs again
 	if _, stderr, err := runCmd(t, "translate", home, "--to", away); err != nil {
-		t.Fatalf("translate --to %s: %v\n%s", away, err, stderr)
+		if !answerLoadBalancerClass(t, homeCluster) {
+			t.Fatalf("translate --to %s: %v\n%s", away, err, stderr)
+		}
+		if _, stderr, err := runCmd(t, "translate", home, "--to", away); err != nil {
+			t.Fatalf("translate --to %s, with the load balancer class chosen: %v\n%s", away, err, stderr)
+		}
 	}
 	there := builtObjects(t, homeCluster, translationOf(t, homeCluster))
 	awayRoot := t.TempDir()

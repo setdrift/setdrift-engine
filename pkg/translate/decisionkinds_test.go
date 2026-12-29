@@ -29,11 +29,13 @@ var decisionKinds = []struct {
 	{RangesFeature, [][]string{{targetprofile.KeepRanges, targetprofile.AssignRanges}}},
 	{NodeProvisionerFeature, [][]string{{Equivalent, LeaveOut}}},
 	{DefaultClassFeature, [][]string{{AddDefault, AsIs}}},
+	{LoadBalancerClassFeature, [][]string{{AutoMode, Standard, NoClass}}},
 	{"object/Widget/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"cloud-resource/Bucket/shop/web", [][]string{{KeepSource, LeaveOut}, {KeepSource, Equivalent, LeaveOut}}},
 	{NetworkPolicyFeature, [][]string{{Require, AcceptUnenforced}}},
 	{PolicyKindFeature("ciliumnetworkpolicy.cilium.io"), [][]string{{Require, AcceptUnenforced, LeaveOut}}},
 	{"storage/fast", [][]string{{LeaveOut}}},
+	{"builtin-class/fast", [][]string{{LeaveOut}}},
 	{"storage-floor/fast", [][]string{{BelowSource, LeaveOut}}},
 	{"storage-per-gib/fast", [][]string{{BelowSource, LeaveOut}}},
 	{"storage-built/fast", [][]string{{Equivalent, LeaveOut}}},
@@ -117,6 +119,8 @@ func TestDecisionKindsListed(t *testing.T) {
 				prefix = NodeProvisionerFeature
 			case "DefaultClassFeature":
 				prefix = DefaultClassFeature
+			case "LoadBalancerClassFeature":
+				prefix = LoadBalancerClassFeature
 			case "NetworkPolicyFeature", "PolicyKindFeature":
 				prefix = NetworkPolicyFeature
 			case "feature":

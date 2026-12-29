@@ -81,7 +81,12 @@ func translatedWith(t *testing.T, objs []*unstructured.Unstructured, from, to pl
 	t.Helper()
 	root := writeSet(t, objs)
 	// invoking Translate with the source region, its defined in translate.go
-	r, err := Translate(objs, from, to, load(t), nil, Source{Region: "us-east-2", Profile: prof})
+	// with no profile a target whose kinds of cluster serve different load balancer classes asks which, answered here with its first, as every default would take one
+	var earlier []Decision
+	if prof == nil {
+		earlier = []Decision{{Feature: LoadBalancerClassFeature, Choose: AutoMode}}
+	}
+	r, err := Translate(objs, from, to, load(t), earlier, Source{Region: "us-east-2", Profile: prof})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +180,7 @@ spec:
 	}
 }
 
-// check that a translation for EKS writes for Auto Mode, its EBS driver and its load balancer class on a load balancer Service
+// check that a translation for EKS writes for Auto Mode, its EBS driver, and with auto-mode chosen its load balancer class on a load balancer Service
 func TestForEKSAutoMode(t *testing.T) {
 	r, err := Translate([]*unstructured.Unstructured{u(t, `
 apiVersion: storage.k8s.io/v1
@@ -186,7 +191,7 @@ parameters: {type: pd-balanced}`), u(t, `
 apiVersion: v1
 kind: Service
 metadata: {name: web, namespace: shop, annotations: {networking.gke.io/load-balancer-type: Internal}}
-spec: {type: LoadBalancer, ports: [{port: 80}]}`)}, platform.GKE, platform.EKS, load(t), nil, Source{})
+spec: {type: LoadBalancer, ports: [{port: 80}]}`)}, platform.GKE, platform.EKS, load(t), []Decision{{Feature: LoadBalancerClassFeature, Choose: AutoMode}}, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}

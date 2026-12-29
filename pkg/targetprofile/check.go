@@ -73,6 +73,10 @@ func (p *Profile) check(b []byte, m *capability.Map) error {
 	cloud := m.CloudOf(d)
 	// invoking checkTarget and checkMap for the target and map parts, theyre defined below
 	ps.checkTarget(&p.Target, pl, cloud)
+	// checking if a load balancer class is named that isnt the platform's own, nothing on its clusters would serve it
+	if c := p.Target.LoadBalancerClass; c != "" && c != NoLoadBalancerClass && !slices.Contains(m.LoadBalancerClassOwners(c), d) {
+		ps.add("target.loadBalancerClass", "must be %s or a load balancer class %s serves, not %q", NoLoadBalancerClass, pl.Name, c)
+	}
 	ps.checkMap(&p.Map, &p.Target, cloud)
 	ps.checkObjects(p.Objects)
 	return ps.err()

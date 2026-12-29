@@ -3,12 +3,14 @@
 package translate
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
 // an EKS standard export, an EBS class of the standard driver, a snapshot class, an internal NLB of the Load Balancer Controller, and a Deployment pulling from ECR in us-east-1
@@ -69,53 +71,73 @@ func TestVariantEKSStandardToAutoMode(t *testing.T) {
 	}
 }
 
-// check that across clouds a standard EKS target gets the standard driver and the Load Balancer Controller's class, and no profile keeps Auto Mode's, as v0.4 wrote
+// check that across clouds a standard EKS target gets the standard driver and the Load Balancer Controller's class, auto-mode chosen gets Auto Mode's,
+// and with no profile and no choice the class is asked, with no default, and none is written
 func TestVariantAcrossClouds(t *testing.T) {
 	objs := []*unstructured.Unstructured{
 		u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: managed}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_LRS}"),
 		u(t, "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}\nspec: {type: LoadBalancer, ports: [{port: 80}]}"),
 	}
-	for variant, want := range map[string][2]string{"": {"ebs.csi.eks.amazonaws.com", "eks.amazonaws.com/nlb"}, "standard": {"ebs.csi.aws.com", "service.k8s.aws/nlb"}} {
-		src := Source{}
-		// checking if the case names a variant, if so a profile names it
-		if variant != "" {
-			src.Profile = profile(t, "target:\n  platform: eks\n  variant: "+variant+"\n")
-		}
-		r, err := Translate(objs, platform.AKS, platform.EKS, load(t), nil, src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if p := patchFor(r, "StorageClass", "managed"); p == nil || opAt(p, "/provisioner").Value != want[0] {
-			t.Errorf("%q StorageClass: %+v", variant, p)
-		}
-		if p := patchFor(r, "Service", "web"); p == nil || opAt(p, "/spec/loadBalancerClass") == nil || opAt(p, "/spec/loadBalancerClass").Value != want[1] {
-			t.Errorf("%q Service: %+v", variant, p)
-		}
-	}
-}
-
-// check that with no profile naming a variant, a Service given Auto Mode's class gets a note that only Auto Mode serves it, and a profile naming one gets none
-// on a standard cluster nothing serves eks.amazonaws.com/nlb, so the Service would stay Pending with no error
-func TestVariantClassNote(t *testing.T) {
-	objs := []*unstructured.Unstructured{u(t, "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}\nspec: {type: LoadBalancer, ports: [{port: 80}]}")}
 	r, err := Translate(objs, platform.AKS, platform.EKS, load(t), nil, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := notes(r)
-	for _, want := range []string{"Service shop/web: written with load balancer class eks.amazonaws.com/nlb, which only EKS's Auto Mode clusters serve", "stays Pending", "target.variant: standard writes service.k8s.aws/nlb"} {
-		if !strings.Contains(n, want) {
-			t.Errorf("notes don't say %q:\n%s", want, n)
-		}
+	d := decisionFor(r, LoadBalancerClassFeature)
+	if d == nil || !slices.Equal(d.Options, []string{AutoMode, Standard, NoClass}) || d.Default != "" || len(r.Undecided()) != 1 ||
+		!strings.Contains(d.What, "auto-mode writes eks.amazonaws.com/nlb; standard writes service.k8s.aws/nlb") || !strings.Contains(d.What, "stays Pending") {
+		t.Fatalf("decisions %+v", r.Decisions)
 	}
-	for _, v := range []string{"auto-mode", "standard"} {
-		r, err := Translate(objs, platform.AKS, platform.EKS, load(t), nil, Source{Profile: profile(t, "target:\n  platform: eks\n  variant: "+v+"\n")})
+	if p := patchFor(r, "Service", "web"); p != nil && opAt(p, "/spec/loadBalancerClass") != nil {
+		t.Errorf("undecided Service got a class: %+v", p)
+	}
+	for name, c := range map[string]struct {
+		earlier []Decision
+		src     Source
+		want    [2]string
+	}{
+		"auto-mode chosen": {[]Decision{{Feature: LoadBalancerClassFeature, Choose: AutoMode}}, Source{}, [2]string{"ebs.csi.eks.amazonaws.com", "eks.amazonaws.com/nlb"}},
+		"standard chosen":  {[]Decision{{Feature: LoadBalancerClassFeature, Choose: Standard}}, Source{}, [2]string{"ebs.csi.eks.amazonaws.com", "service.k8s.aws/nlb"}},
+		"standard profile": {nil, Source{Profile: profile(t, "target:\n  platform: eks\n  variant: standard\n")}, [2]string{"ebs.csi.aws.com", "service.k8s.aws/nlb"}},
+	} {
+		r, err := Translate(objs, platform.AKS, platform.EKS, load(t), c.earlier, c.src)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(notes(r), "stays Pending") {
-			t.Errorf("a profile naming %s must get no class note:\n%s", v, notes(r))
+		if p := patchFor(r, "StorageClass", "managed"); p == nil || opAt(p, "/provisioner").Value != c.want[0] {
+			t.Errorf("%s StorageClass: %+v", name, p)
 		}
+		if p := patchFor(r, "Service", "web"); p == nil || opAt(p, "/spec/loadBalancerClass") == nil || opAt(p, "/spec/loadBalancerClass").Value != c.want[1] || len(r.Undecided()) != 0 {
+			t.Errorf("%s Service: %+v", name, p)
+		}
+	}
+}
+
+// check that no-class, chosen or from a profile's loadBalancerClass: none, writes no class and keeps the exposure, and a profile's class is written as it says
+func TestLoadBalancerClassNone(t *testing.T) {
+	objs := []*unstructured.Unstructured{u(t, "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}\nspec: {type: LoadBalancer, ports: [{port: 80}]}")}
+	for name, c := range map[string]struct {
+		earlier []Decision
+		src     Source
+		want    string
+	}{
+		"no-class chosen": {[]Decision{{Feature: LoadBalancerClassFeature, Choose: NoClass}}, Source{}, ""},
+		"profile none":    {nil, Source{Profile: profile(t, "target:\n  platform: eks\n  loadBalancerClass: none\n")}, ""},
+		"profile class":   {nil, Source{Profile: profile(t, "target:\n  platform: eks\n  loadBalancerClass: service.k8s.aws/nlb\n")}, "service.k8s.aws/nlb"},
+	} {
+		r, err := Translate(objs, platform.AKS, platform.EKS, load(t), c.earlier, c.src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := patchFor(r, "Service", "web")
+		op := opAt(p, "/spec/loadBalancerClass")
+		if len(r.Undecided()) != 0 || decisionFor(r, LoadBalancerClassFeature) != nil && c.earlier == nil || (c.want == "" && op != nil) || (c.want != "" && (op == nil || op.Value != c.want)) ||
+			opAt(p, "/metadata/annotations/service.beta.kubernetes.io~1aws-load-balancer-scheme") == nil {
+			t.Errorf("%s: %+v decisions %+v", name, p, r.Decisions)
+		}
+	}
+	// checking if a profile naming another platform's class is refused
+	if _, err := targetprofile.Parse([]byte("apiVersion: setdrift.io/v1alpha1\nkind: TargetProfile\nmetadata: {name: x}\ntarget:\n  platform: eks\n  loadBalancerClass: networking.gke.io/l4-regional-external\n"), load(t)); err == nil || !strings.Contains(err.Error(), "target.loadBalancerClass") {
+		t.Errorf("another platform's class: %v", err)
 	}
 }
 

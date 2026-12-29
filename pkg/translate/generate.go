@@ -4,6 +4,7 @@
 package translate
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -41,11 +42,68 @@ func ProfileFor(objs []*unstructured.Unstructured, from, d platform.Distribution
 			p.Objects[objectKey(o)] = targetprofile.Object{Set: set}
 		}
 	}
-	// invoking exportVariant for the variant the export's classes show, its defined below
+	// invoking exportVariant for the variant the export's classes show, builtinStorage for the built-in classes its claims name, and exportLoadBalancerClass for the class its load balancers have, theyre defined below
 	if from == d {
 		p.Target.Variant = exportVariant(objs, pl)
+		p.Target.Storage = builtinStorage(objs, d, m)
+		p.Target.LoadBalancerClass = exportLoadBalancerClass(objs)
 	}
 	return p, nil
+}
+
+// builtinStorage takes the export's objects, its platform and the capability map, and gives back a tier for each built-in class of the platform its claims name that the export doesn't hold, the cluster has it
+// so a translation back leaves out the class a trip away wrote for those claims, and they bind to the cluster's own, a tier two such classes share is left out, nil when theres none
+func builtinStorage(objs []*unstructured.Unstructured, d platform.Distribution, m *capability.Map) map[string]targetprofile.StorageTier {
+	have := exportClasses(objs)
+	byTier := map[string][]string{}
+	for _, c := range claimsOf(objs) {
+		cls := c.class()
+		// checking if the claim names a class the export doesnt hold, if not theres nothing the cluster has beside it
+		if cls == "" || have[cls] != nil {
+			continue
+		}
+		// invoking BuiltinClass and TierOf for the platform's built-in by that name and its kind of storage, theyre defined in pkg/capability
+		owner, b := m.BuiltinClass(cls, d)
+		if b == nil || owner != d {
+			continue
+		}
+		if tier, _ := m.TierOf(b.Class.Provisioner, b.Class.Parameters); tier != "" && !slices.Contains(byTier[tier], cls) {
+			byTier[tier] = append(byTier[tier], cls)
+		}
+	}
+	out := map[string]targetprofile.StorageTier{}
+	for tier, names := range byTier {
+		if len(names) == 1 {
+			out[tier] = targetprofile.StorageTier{Class: names[0]}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// exportLoadBalancerClass takes the export's objects and gives back the load balancer class its LoadBalancer Services all have, NoLoadBalancerClass when none has one, empty when they differ or there are none
+// a translation back writes it, so a Service the cluster's controller took by annotation, with no class, doesn't get a class only another kind of cluster serves
+func exportLoadBalancerClass(objs []*unstructured.Unstructured) string {
+	seen := map[string]bool{}
+	for _, o := range objs {
+		if o.GetKind() != "Service" || o.GetAPIVersion() != "v1" {
+			continue
+		}
+		typ, _, _ := unstructured.NestedString(o.Object, "spec", "type")
+		cls, _, _ := unstructured.NestedString(o.Object, "spec", "loadBalancerClass")
+		if typ == "LoadBalancer" || cls != "" {
+			seen[cmp.Or(cls, targetprofile.NoLoadBalancerClass)] = true
+		}
+	}
+	if len(seen) != 1 {
+		return ""
+	}
+	for cls := range seen {
+		return cls
+	}
+	return ""
 }
 
 // generator holds what writing one profile needs, the capability map and the platform the profile is for

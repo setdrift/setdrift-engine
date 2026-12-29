@@ -113,7 +113,7 @@ func TestGKESiblingKeysAlike(t *testing.T) {
 		"networking.gke.io/l4-regional-external-legacy": "internet-facing",
 		"networking.gke.io/l4-regional-internal-legacy": "internal",
 	} {
-		r, err := Translate([]*unstructured.Unstructured{u(t, "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}\nspec: {type: LoadBalancer, loadBalancerClass: "+cls+", ports: [{port: 80}]}")}, platform.GKE, platform.EKS, m, nil, Source{})
+		r, err := Translate([]*unstructured.Unstructured{u(t, "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}\nspec: {type: LoadBalancer, loadBalancerClass: "+cls+", ports: [{port: 80}]}")}, platform.GKE, platform.EKS, m, []Decision{{Feature: LoadBalancerClassFeature, Choose: AutoMode}}, Source{})
 		if err != nil {
 			t.Fatal(err)
 		}
