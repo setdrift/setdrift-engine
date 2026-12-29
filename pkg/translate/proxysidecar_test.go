@@ -12,24 +12,9 @@ import (
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
-// proxyDeployment gives back the web Deployment with the inject-proxy-sidecar annotation set to v on its Pod template
-func proxyDeployment(t *testing.T, v string) *unstructured.Unstructured {
-	return u(t, `
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: web
-  namespace: shop
-spec:
-  template:
-    metadata:
-      annotations:
-        azure.workload.identity/inject-proxy-sidecar: `+v+`
-      labels:
-        app: web
-        azure.workload.identity/use: "true"
-    spec:
-      containers: [{name: web, image: acme/web}]`)
+// proxyDeployment gives back the web Deployment, using the orders ServiceAccount, with the Pod template annotations and labels given as YAML flow maps
+func proxyDeployment(t *testing.T, ann, labels string) *unstructured.Unstructured {
+	return u(t, "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web, namespace: shop}\nspec:\n  template:\n    metadata: {annotations: "+ann+", labels: "+labels+"}\n    spec: {serviceAccountName: orders, containers: [{name: web, image: acme/web}]}")
 }
 
 // proxyNote gives back the notes that name the proxy sidecar
@@ -37,31 +22,56 @@ func proxyNote(notes []string) []string {
 	return slices.DeleteFunc(slices.Clone(notes), func(n string) bool { return !strings.Contains(n, "proxy sidecar") })
 }
 
-// TestProxySidecarNote checks a value that reads as off gets a note saying the proxy is on and to delete the key, on an AKS target only
+const (
+	// useLabel is the Pod labels with the label Azure Workload Identity's webhook selects on
+	useLabel = `{app: web, azure.workload.identity/use: "true"}`
+	// noUseLabel is the Pod labels without it
+	noUseLabel = `{app: web}`
+)
+
+// proxyAnn gives back the Pod annotations with inject-proxy-sidecar set to v
+func proxyAnn(v string) string {
+	return `{azure.workload.identity/inject-proxy-sidecar: ` + v + `}`
+}
+
+// TestProxySidecarNote checks a value that reads as off gets a note saying the proxy is on and to delete the key, on an AKS target only, and only when the output Pod has the use label
 func TestProxySidecarNote(t *testing.T) {
-	for _, c := range []struct {
-		value    string
-		from, to platform.Distribution
-		want     bool
+	for name, c := range map[string]struct {
+		ann, labels, prof string
+		from, to          platform.Distribution
+		want              bool
 	}{
-		{`"false"`, platform.EKS, platform.AKS, true},
-		{`"no"`, platform.GKE, platform.AKS, true},
-		{`"true"`, platform.EKS, platform.AKS, false},
-		{`"false"`, platform.AKS, platform.EKS, false},
+		"false to AKS":             {proxyAnn(`"false"`), useLabel, "", platform.EKS, platform.AKS, true},
+		"no to AKS":                {proxyAnn(`"no"`), useLabel, "", platform.GKE, platform.AKS, true},
+		"true to AKS":              {proxyAnn(`"true"`), useLabel, "", platform.EKS, platform.AKS, false},
+		"on to AKS":                {proxyAnn(`"on"`), useLabel, "", platform.EKS, platform.AKS, false},
+		"no key":                   {`{app.kubernetes.io/part-of: shop}`, useLabel, "", platform.EKS, platform.AKS, false},
+		"no use label":             {proxyAnn(`"false"`), noUseLabel, "", platform.GKE, platform.AKS, false},
+		"use label translate adds": {proxyAnn(`"false"`), noUseLabel, "target:\n  platform: aks\nmap:\n  identities:\n    shop/orders: 11111111-2222-3333-4444-555555555555\n", platform.GKE, platform.AKS, true},
+		"false to EKS":             {proxyAnn(`"false"`), useLabel, "", platform.AKS, platform.EKS, false},
 	} {
-		r, err := Translate([]*unstructured.Unstructured{proxyDeployment(t, c.value)}, c.from, c.to, load(t), nil, Source{})
+		objs := []*unstructured.Unstructured{
+			u(t, "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: orders, namespace: shop, annotations: {iam.gke.io/gcp-service-account: orders@example-project.iam.gserviceaccount.com}}"),
+			proxyDeployment(t, c.ann, c.labels),
+		}
+		src := Source{}
+		// checking if the case has a target profile, if so it maps the identity, so translate adds the use label
+		if c.prof != "" {
+			src.Profile = profile(t, c.prof)
+		}
+		r, err := Translate(objs, c.from, c.to, load(t), nil, src)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := proxyNote(r.Notes)
 		// checking if the note is there only when it should be
 		if (len(got) == 1) != c.want || len(got) > 1 {
-			t.Errorf("%s %s to %s: notes %q", c.value, c.from, c.to, r.Notes)
+			t.Errorf("%s: notes %q", name, r.Notes)
 			continue
 		}
 		// checking if the note names the Deployment, says any value turns the proxy on, and says to delete the key
-		if c.want && (!strings.HasPrefix(got[0], "Deployment shop/web: ") || !strings.Contains(got[0], `"false" included, turns on the proxy sidecar`) || !strings.Contains(got[0], "delete the key to keep the Pod plain")) {
-			t.Errorf("%s: note %q", c.value, got[0])
+		if c.want && (!strings.HasPrefix(got[0], "Deployment shop/web: ") || !strings.Contains(got[0], "checks only that the key is there, so any value turns on the proxy sidecar.") || !strings.Contains(got[0], "Delete the key to keep the proxy off.")) {
+			t.Errorf("%s: note %q", name, got[0])
 		}
 	}
 }
