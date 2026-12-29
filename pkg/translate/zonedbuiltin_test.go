@@ -159,7 +159,7 @@ func TestZonedBuiltinRecorded(t *testing.T) {
 		if strings.Join(got, ",") != c.asks {
 			t.Errorf("%s: asked %v, want %q", name, got, c.asks)
 		}
-		if n := strings.Join(r.Notes, " "); strings.Contains(n, ", )") || (c.asks == "claim-class/managed-csi" && !strings.Contains(n, "The source's snapshot records StorageClass managed-csi as "+classText(c.cls)+", which isn't AKS's managed-csi")) {
+		if n := strings.Join(r.Notes, " "); strings.Contains(n, ", )") || strings.Contains(n, ", ,") || (len(c.cls.Parameters) == 0 && !strings.Contains(n, "as disk.csi.azure.com with no parameters")) || (c.asks == "claim-class/managed-csi" && !strings.Contains(n, "The source's snapshot records StorageClass managed-csi as "+classText(c.cls)+", which isn't AKS's managed-csi")) {
 			t.Errorf("%s: %q", name, n)
 		}
 	}

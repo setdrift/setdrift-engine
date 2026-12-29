@@ -38,7 +38,8 @@ func TestDefaultClassZones(t *testing.T) {
 					t.Errorf("%s %s: %+v %+v %+v", to, mode, d, r.Added, p)
 				}
 			default:
-				if d == nil || d.Default != "" {
+				// on AKS the claims get its own default, which keeps disks in several zones only on a cluster in zones, which the target profile doesn't say
+				if d == nil || d.Default != "" || (to == platform.AKS) != strings.Contains(d.What, "the target profile doesn't say the target's zones or version") {
 					t.Errorf("%s %s: %+v", to, mode, r.Decisions)
 				}
 			}
