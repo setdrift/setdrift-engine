@@ -50,3 +50,6 @@ func variantTitle(v *capability.Variant) string {
 	}
 	return v.Name
 }
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
