@@ -388,5 +388,27 @@ func TestIngressGKEAddon(t *testing.T) {
 	}
 }
 
+// check that a whole-cluster side whose IngressClasses were refused, excluded, skipped or left unlisted doesn't take class alb as loading no params, so the public annotation counts
+func TestIngressClassesUnreadCount(t *testing.T) {
+	m := featureMap(t)
+	ingressClass := &snapshotv1alpha1.ListedType{Group: "networking.k8s.io", Kind: "IngressClass"}
+	for name, sc := range map[string]*snapshotv1alpha1.ReadScope{
+		"unread forbidden": {Unread: []*snapshotv1alpha1.Unread{{Group: "networking.k8s.io", Kind: "IngressClass", Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN}}},
+		"unread excluded":  {Unread: []*snapshotv1alpha1.Unread{{Group: "networking.k8s.io", Kind: "IngressClass", Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_EXCLUDED}}},
+		"skipped":          {Skipped: []*snapshotv1alpha1.SkippedType{{Group: "networking.k8s.io", Kind: "IngressClass"}}},
+		"not listed":       {Listed: []*snapshotv1alpha1.ListedType{{Group: "networking.k8s.io", Kind: "Ingress"}}},
+		"listed":           {Listed: []*snapshotv1alpha1.ListedType{{Group: "networking.k8s.io", Kind: "Ingress"}, ingressClass}},
+	} {
+		sc.Mode = snapshot.ScopeCluster
+		eks := identitySnap("eks-prod", "eks", ingress(`{"alb.ingress.kubernetes.io/scheme":"internet-facing"}`, "alb"))
+		eks.Scope = sc
+		r := mustCompare(t, eks, gkeRead(identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, ""))), Options{Capability: m})
+		c := changeOf(t, r, "Ingress", "web")
+		if counts := !c.EnvOnly() && hasReason(c, "load balancer exposure differs: unknown in eks-prod"); counts == (name == "listed") {
+			t.Errorf("%s: fields %+v, reasons %q", name, c.Fields, c.Reasons)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

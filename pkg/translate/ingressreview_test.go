@@ -262,17 +262,43 @@ func TestLBCEmptySchemeRefused(t *testing.T) {
 	}
 }
 
-// check that an empty group.name is a group the LBC rejects, so it builds no load balancer, not one of the Ingress's own implicit group
-// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L280-L284, an empty group name is errInvalidIngressGroup
+// check that a group.name the LBC rejects, an empty one or one off its pattern, builds no load balancer, rather than the Ingress's own implicit group or a group of that name
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L31, the pattern ^([a-z0-9][-a-z0-9.]*)?[a-z0-9]$ and at most 63 characters
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L280-L284 and #L354-L362, any other name is errInvalidIngressGroup
 func TestLBCEmptyGroupRefused(t *testing.T) {
 	cls := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: alb}, spec: {controller: ingress.k8s.aws/alb}}`
-	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {alb.ingress.kubernetes.io/group.name: "", alb.ingress.kubernetes.io/scheme: internet-facing}}, spec: {ingressClassName: alb, rules: [{host: shop.acme.com}]}}`
-	r := translateIngress(t, platform.EKS, platform.GKE, nil, cls, ing)
-	if got := written(t, r, "web"); got != "" {
-		t.Errorf("wrote %q, want nothing, the source builds no load balancer", got)
+	ing := func(group string) string {
+		return `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {alb.ingress.kubernetes.io/group.name: "` + group + `", alb.ingress.kubernetes.io/scheme: internet-facing}}, spec: {ingressClassName: alb, rules: [{host: shop.acme.com}]}}`
 	}
-	if d := asked(r, "ingress-group/shop/web"); len(d) != 1 || !strings.Contains(d[0].What, "invalid IngressGroup") {
-		t.Errorf("decisions %+v", r.Decisions)
+	for _, g := range []string{"", "Shop", "shop_web", "-shop", strings.Repeat("a", 64)} {
+		r := translateIngress(t, platform.EKS, platform.GKE, nil, cls, ing(g))
+		if got := written(t, r, "web"); got != "" {
+			t.Errorf("%q: wrote %q, want nothing, the source builds no load balancer", g, got)
+		}
+		if d := asked(r, "ingress-group/shop/web"); len(d) != 1 || !strings.Contains(d[0].What, "invalid alb.ingress.kubernetes.io/group.name") || !strings.Contains(d[0].What, "nothing to carry over") {
+			t.Errorf("%q: decisions %+v", g, r.Decisions)
+		}
+	}
+	// a name it takes is a group
+	if r := translateIngress(t, platform.EKS, platform.GKE, nil, cls, ing("shop.web-1")); written(t, r, "web") != "external" {
+		t.Errorf("shop.web-1: decisions %+v", r.Decisions)
+	}
+	// without the IngressClass in the export its params may set a group, which comes before the annotation, so it isn't certain
+	// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L271-L278
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, ing("Shop"))
+	if d := asked(r, "ingress-group/shop/web"); len(d) != 1 || !strings.Contains(d[0].What, "unless its class's IngressClassParams set a group") || strings.Contains(d[0].What, "nothing to carry over") {
+		t.Errorf("class not exported: decisions %+v", r.Decisions)
+	}
+}
+
+// check that Auto Mode, which doesn't read the group.name annotation, isn't refused for an empty one
+// https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#_ingress_annotations read 2026-12-29, group.name is "Not supported"
+func TestAutoModeEmptyGroupIgnored(t *testing.T) {
+	auto := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: auto}, spec: {controller: eks.amazonaws.com/alb}}`
+	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {alb.ingress.kubernetes.io/group.name: "", alb.ingress.kubernetes.io/scheme: internet-facing}}, spec: {ingressClassName: auto, rules: [{host: shop.acme.com}]}}`
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, auto, ing)
+	if got := written(t, r, "web"); got != "external" || len(r.Decisions) != 0 {
+		t.Errorf("wrote %q, decisions %+v", got, r.Decisions)
 	}
 }
 

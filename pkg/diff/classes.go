@@ -154,15 +154,26 @@ func ingressFacts(s *snapshotv1alpha1.Snapshot) *capability.IngressFacts {
 	return f
 }
 
-// readIngressClasses tells if a read scope read every IngressClass, the whole cluster with none skipped, a snapshot that doesn't say isn't taken as one
+// readIngressClasses tells if a read scope read every IngressClass, the whole cluster, listed when the scope lists types, and neither skipped nor unread, a snapshot that doesn't say isn't taken as one
+// a refused or excluded type is recorded as unread with no namespace, by its kind, or by its group with no kind
 func readIngressClasses(sc *snapshotv1alpha1.ReadScope) bool {
+	const group, kind = "networking.k8s.io", "IngressClass"
 	if sc.GetMode() != snapshot.ScopeCluster {
 		return false
 	}
 	for _, s := range sc.GetSkipped() {
-		if s.GetKind() == "IngressClass" || s.GetKind() == snapshot.UnreadAllKinds {
+		if s.GetKind() == kind {
 			return false
 		}
+	}
+	for _, u := range sc.GetUnread() {
+		if u.GetNamespace() == "" && (u.GetKind() == kind || u.GetKind() == snapshot.UnreadAllKinds || u.GetGroup() == group && u.GetKind() == "") {
+			return false
+		}
+	}
+	// checking if the scope lists the types it read, if so IngressClass must be among them
+	if l := sc.GetListed(); len(l) > 0 {
+		return slices.ContainsFunc(l, func(t *snapshotv1alpha1.ListedType) bool { return t.GetGroup() == group && t.GetKind() == kind })
 	}
 	return true
 }
