@@ -306,7 +306,7 @@ func TestAzureProxyRejectedNot(t *testing.T) {
 	}
 }
 
-// check that on AKS a bare Pod and a CronJob's job template on the node's network get the rejected finding too
+// check that on AKS a bare Pod, a CronJob's job template and a ReplicationController's template on the node's network get the rejected finding too
 func TestAzureProxyRejectedKinds(t *testing.T) {
 	for name, doc := range map[string]string{
 		"pod": `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"web","namespace":"shop","labels":{"azure.workload.identity/use":"true"},"annotations":{"azure.workload.identity/inject-proxy-sidecar":"true"}},
@@ -314,6 +314,9 @@ func TestAzureProxyRejectedKinds(t *testing.T) {
 		"cronjob": `{"apiVersion":"batch/v1","kind":"CronJob","metadata":{"name":"report","namespace":"shop"},
 		  "spec":{"schedule":"0 * * * *","jobTemplate":{"spec":{"template":{"metadata":{"labels":{"azure.workload.identity/use":"true"},"annotations":{"azure.workload.identity/inject-proxy-sidecar":"true"}},
 		    "spec":{"containers":[{"name":"report","image":"ghcr.io/acme/shop-report:1.0"}],"restartPolicy":"Never"}}}}}}`,
+		"replicationcontroller": `{"apiVersion":"v1","kind":"ReplicationController","metadata":{"name":"web","namespace":"shop"},
+		  "spec":{"replicas":1,"selector":{"app":"web"},"template":{"metadata":{"labels":{"app":"web","azure.workload.identity/use":"true"},"annotations":{"azure.workload.identity/inject-proxy-sidecar":"true"}},
+		    "spec":{"containers":[{"name":"web","image":"ghcr.io/acme/shop-web:1.0"}]}}}}`,
 	} {
 		// checking if the object has the rejected finding
 		if c := codes(runOn(t, platform.AKS, onNodeNetwork(doc))); c != AzureProxyRejected {
