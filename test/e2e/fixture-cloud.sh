@@ -5,7 +5,7 @@
 # it finds a resource only by what the cloud tagged it with for the run, the run's namespace or Service, or by the uid of a Service of the run
 # it never matches a broad name pattern, so nothing the fixture made for itself is touched
 # on Azure it also lists the node resource group at the start of the run, deletes only what is new since and tied to the run,
-# and the run passes only when the group matches that start list again, see fx_azure_inventory
+# and the run passes only when the group matches that start list again, see azure_inventory in azure-guard.sh
 #
 #   fx_cloud_left <record>    prints each cloud resource of the run still there, one per line, nothing when its clean
 #   fx_cloud_sweep <record>   deletes them, every Azure delete through guard_delete in azure-guard.sh
@@ -147,42 +147,15 @@ fx_gcp_delete() {
   retry gcloud 300 -- gcloud compute "$kind" delete "$uri" --project "$fx_project" --quiet >/dev/null
 }
 
-# the Azure fixture's node resource group is a friend's house, what was there when the run came stays as it was, what the run made goes
-# fx_azure_inventory lists it at the start of the run, before anything is made, and again at the end, and the run passes only when they match
-# every item is one json line, its key, kind|id or kind|id|part, and the fields a change would show in, in props
-#   resource      every resource az resource list shows, its type, sku and tags, not managedBy, which a disk changes as its Pod moves node
-#   frontend-ip   a frontend of a load balancer, its public IP or private address and subnet
-#   rule          a load balancing rule, its frontend, ports, protocol, probe and timeouts
-#   probe         a health probe, its port, protocol and path
-#   nsg-rule      a rule of a network security group, its priority, direction, access, protocol, ports and prefixes
-# ids are compared in lower case, since Azure gives them in either
-
-# fx_azure_inventory prints the inventory of the fixture's node resource group, it fails when any of it cant be read
+# fx_azure_inventory prints the inventory of the fixture's node resource group, see azure_inventory in azure-guard.sh
+# it fails when any of it cant be read
 fx_azure_inventory() {
   local res lbs nsgs
   [[ -n ${fixture_node_rg:-} ]] || { say "the fixture's node resource group isn't known"; return 1; }
   res=$(az resource list --subscription "$account" --resource-group "$fixture_node_rg" -o json) || return 1
   lbs=$(az network lb list --subscription "$account" --resource-group "$fixture_node_rg" -o json) || return 1
   nsgs=$(az network nsg list --subscription "$account" --resource-group "$fixture_node_rg" -o json) || return 1
-  jq -cn --argjson res "$res" --argjson lbs "$lbs" --argjson nsgs "$nsgs" '
-    def l: if type == "string" then ascii_downcase else . end;
-    def ref: if . == null then null else (.id // null | l) end;
-    def arr($a; $b): ([$a // empty] + ($b // []) | map(tostring) | sort);
-    ($res[] | {key: "resource|\(.id | l)", kind: "resource", id: (.id | l), name: .name,
-      props: {type: (.type | l), sku: (.sku // null), tags: (.tags // {})}}),
-    ($lbs[] | (.id | l) as $lb |
-      ((.frontendIPConfigurations // [])[] | {key: "frontend-ip|\($lb)|\(.name)", kind: "frontend-ip", id: $lb, name: .name,
-        props: {publicIp: (.publicIPAddress | ref), privateIp: (.privateIPAddress // null), subnet: (.subnet | ref)}}),
-      ((.loadBalancingRules // [])[] | {key: "rule|\($lb)|\(.name)", kind: "rule", id: $lb, name: .name,
-        props: {frontend: (.frontendIPConfiguration | ref), probe: (.probe | ref), protocol: .protocol, frontendPort: .frontendPort,
-          backendPort: .backendPort, idle: (.idleTimeoutInMinutes // null), floating: (.enableFloatingIP // null), reset: (.enableTcpReset // null)}}),
-      ((.probes // [])[] | {key: "probe|\($lb)|\(.name)", kind: "probe", id: $lb, name: .name,
-        props: {protocol: .protocol, port: .port, path: (.requestPath // null), interval: (.intervalInSeconds // null), count: (.numberOfProbes // null)}})),
-    ($nsgs[] | (.id | l) as $nsg | (.securityRules // [])[] | {key: "nsg-rule|\($nsg)|\(.name)", kind: "nsg-rule", id: $nsg, name: .name,
-      props: {priority: .priority, direction: .direction, access: .access, protocol: .protocol,
-        sourcePorts: arr(.sourcePortRange; .sourcePortRanges), destinationPorts: arr(.destinationPortRange; .destinationPortRanges),
-        sources: arr(.sourceAddressPrefix; .sourceAddressPrefixes), destinations: arr(.destinationAddressPrefix; .destinationAddressPrefixes)}})
-  ' | sort
+  azure_inventory "$res" "$lbs" "$nsgs"
 }
 
 # fx_start_file takes the record file and prints the file the start inventory of its run is kept in, beside it in the run's folder
@@ -218,18 +191,6 @@ fx_azure_tied() {
       else .name as $n | [$u[] as $x | $n == $x or ($n | startswith($x + "-"))] | any end)}'
 }
 
-# fx_azure_diff takes the start inventory file and the inventory now, and prints a line for each difference
-#   missing <key>   in the start inventory, gone now
-#   changed <key>   in both, its props differ
-#   new <key>       not in the start inventory
-fx_azure_diff() {
-  jq -rn --slurpfile a "$1" --argjson b "$(jq -sc . <<<"$2")" '
-    ($a | map({(.key): .props}) | add // {}) as $s | ($b | map({(.key): .props}) | add // {}) as $n |
-    ($s | keys[] | select($n[.] == null) | "missing \(.)"),
-    ($s | keys[] | select($n[.] != null and $n[.] != $s[.]) | "changed \(.)"),
-    ($n | keys[] | select($s[.] == null) | "new \(.)")'
-}
-
 # fx_azure_found takes the record file and prints each item new since the start inventory and tied to the run, which the sweep may delete
 # a public IP, disk or snapshot as resource <id>, a load balancer part as lb-part <lb id>|<part>|<name>, a security rule as nsg-rule <nsg id>|<name>
 # an item new and not tied to the run is never listed here, so never deleted, the end check names it and fails the run
@@ -254,7 +215,7 @@ fx_azure_left() {
   [[ -f $start ]] || { say "there's no start inventory of run ${E2E_FIXTURE_RUN:-}, $start"; return 1; }
   inv=$(fx_azure_inventory) || return 1
   tied=$(jq -c --slurpfile s "$start" '($s | map({(.key): true}) | add // {}) as $k | select($k[.key] | not)' <<<"$inv" | fx_azure_tied "$rec" | jq -r 'select(.tied) | .key')
-  d=$(fx_azure_diff "$start" "$inv") || return 1
+  d=$(azure_inventory_diff "$start" "$inv") || return 1
   while read -r line; do
     [[ -n $line ]] || continue
     case $line in

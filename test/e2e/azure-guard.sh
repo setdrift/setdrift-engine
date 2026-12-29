@@ -87,17 +87,71 @@ guard_aks_op() {
   return 1
 }
 
-# guard_fixture_new takes an inventory key, kind|id or kind|id|name, and succeeds only when the start inventory is there and doesnt hold it
-# the id is compared in lower case, as the inventory keeps it
-guard_fixture_new() {
-  local kind=${1%%|*} rest=${1#*|} id name="" found
+# the Azure fixture's node resource group is a friend's house, what was there when the run came stays as it was, what the run made goes
+# a run lists it with azure_inventory at its start, before anything is made, and again at the end, and passes only when they match
+# fixture.sh through fx_azure_inventory in fixture-cloud.sh, the ground-truth run through gt_az_inventory in groundtruth/lib/sweep.sh
+# every item is one json line, its key, kind|id or kind|id|part, and the fields a change would show in, in props
+#   resource      every resource az resource list shows, its type, sku and tags, not managedBy, which a disk changes as its Pod moves node
+#   frontend-ip   a frontend of a load balancer, its public IP or private address and subnet
+#   rule          a load balancing rule, its frontend, ports, protocol, probe and timeouts
+#   probe         a health probe, its port, protocol and path
+#   nsg-rule      a rule of a network security group, its priority, direction, access, protocol, ports and prefixes
+# ids are compared in lower case, since Azure gives them in either
+
+# azure_inventory takes the json of az resource list, az network lb list and az network nsg list of one group, and prints its inventory, sorted
+azure_inventory() {
+  local res=$1 lbs=$2 nsgs=$3
+  jq -cn --argjson res "$res" --argjson lbs "$lbs" --argjson nsgs "$nsgs" '
+    def l: if type == "string" then ascii_downcase else . end;
+    def ref: if . == null then null else (.id // null | l) end;
+    def arr($a; $b): ([$a // empty] + ($b // []) | map(tostring) | sort);
+    ($res[] | {key: "resource|\(.id | l)", kind: "resource", id: (.id | l), name: .name,
+      props: {type: (.type | l), sku: (.sku // null), tags: (.tags // {})}}),
+    ($lbs[] | (.id | l) as $lb |
+      ((.frontendIPConfigurations // [])[] | {key: "frontend-ip|\($lb)|\(.name)", kind: "frontend-ip", id: $lb, name: .name,
+        props: {publicIp: (.publicIPAddress | ref), privateIp: (.privateIPAddress // null), subnet: (.subnet | ref)}}),
+      ((.loadBalancingRules // [])[] | {key: "rule|\($lb)|\(.name)", kind: "rule", id: $lb, name: .name,
+        props: {frontend: (.frontendIPConfiguration | ref), probe: (.probe | ref), protocol: .protocol, frontendPort: .frontendPort,
+          backendPort: .backendPort, idle: (.idleTimeoutInMinutes // null), floating: (.enableFloatingIP // null), reset: (.enableTcpReset // null)}}),
+      ((.probes // [])[] | {key: "probe|\($lb)|\(.name)", kind: "probe", id: $lb, name: .name,
+        props: {protocol: .protocol, port: .port, path: (.requestPath // null), interval: (.intervalInSeconds // null), count: (.numberOfProbes // null)}})),
+    ($nsgs[] | (.id | l) as $nsg | (.securityRules // [])[] | {key: "nsg-rule|\($nsg)|\(.name)", kind: "nsg-rule", id: $nsg, name: .name,
+      props: {priority: .priority, direction: .direction, access: .access, protocol: .protocol,
+        sourcePorts: arr(.sourcePortRange; .sourcePortRanges), destinationPorts: arr(.destinationPortRange; .destinationPortRanges),
+        sources: arr(.sourceAddressPrefix; .sourceAddressPrefixes), destinations: arr(.destinationAddressPrefix; .destinationAddressPrefixes)}})
+  ' | sort
+}
+
+# azure_inventory_diff takes the start inventory file and the inventory now, and prints a line for each difference
+#   missing <key>   in the start inventory, gone now
+#   changed <key>   in both, its props differ
+#   new <key>       not in the start inventory
+azure_inventory_diff() {
+  jq -rn --slurpfile a "$1" --argjson b "$(jq -sc . <<<"$2")" '
+    ($a | map({(.key): .props}) | add // {}) as $s | ($b | map({(.key): .props}) | add // {}) as $n |
+    ($s | keys[] | select($n[.] == null) | "missing \(.)"),
+    ($s | keys[] | select($n[.] != null and $n[.] != $s[.]) | "changed \(.)"),
+    ($n | keys[] | select($s[.] == null) | "new \(.)")'
+}
+
+# azure_inventory_has takes a start inventory file and a key, kind|id or kind|id|name, and prints true when the file holds it, false when not
+# the id is compared in lower case, as the inventory keeps it, and a file that cant be read prints nothing and fails
+azure_inventory_has() {
+  local kind=${2%%|*} rest=${2#*|} id part=""
   id=${rest%%|*}
-  [[ $rest == *"|"* ]] && name=${rest#*|}
+  [[ $rest == *"|"* ]] && part=${rest#*|}
+  [[ -f $1 ]] || return 1
+  jq -n --arg k "$kind|$(lower "$id")${part:+|$part}" '[inputs | select(.key == $k)] | length > 0' "$1" 2>/dev/null
+}
+
+# guard_fixture_new takes an inventory key, kind|id or kind|id|name, and succeeds only when the start inventory is there and doesnt hold it
+guard_fixture_new() {
+  local found
   if [[ -z ${fixture_start:-} || ! -f $fixture_start ]]; then
     refuse "there's no start inventory of the fixture's node resource group, so nothing in it can be told new"
     return 1
   fi
-  found=$(jq -n --arg k "$kind|$(lower "$id")${name:+|$name}" '[inputs | select(.key == $k)] | length > 0' "$fixture_start" 2>/dev/null)
+  found=$(azure_inventory_has "$fixture_start" "$1") || found=""
   case $found in
     false) return 0 ;;
     true) refuse "$1 was in the fixture's node resource group before the run, so it stays as it was"; return 1 ;;
