@@ -100,7 +100,9 @@ image in each region, an ARN, a hostname with the cluster's name in it.
 So 111111111111.dkr.ecr.us-east-1.amazonaws.com/app:v1.4.2 and
 222222222222.dkr.ecr.us-west-2.amazonaws.com/app:v1.4.2 match, while a
 different tag, app:v1.4.3, always counts. The region comes from the
-cluster's nodes on any platform, the account from EKS.
+cluster's nodes on any platform, the account from EKS. A snapshot without
+them, like one from export --from-dir, takes them from its ECR image
+hosts when every host names the same account and region.
 
 Volumes compare as bound, so a claim that names no storage class shows
 each cluster's default class. Replicas a HorizontalPodAutoscaler sets are

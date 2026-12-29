@@ -487,7 +487,7 @@ func wontWork(m *capability.Map, s *snapshotv1alpha1.Snapshot, es map[Key]entry,
 }
 
 // side takes a snapshot and describes it, its cluster, when it was taken, platform, region and account
-// the region and account come from the classification first, then the AWS inventory, then the cluster's EKS ARN
+// the region and account come from the classification first, then the AWS inventory, then the cluster's EKS ARN, then the profile, then its ECR image hosts
 func side(s *snapshotv1alpha1.Snapshot) Side {
 	c := s.GetCluster()
 	sd := Side{
@@ -541,7 +541,49 @@ func side(s *snapshotv1alpha1.Snapshot) Side {
 	if sd.Region == "" {
 		sd.Region = cloud.GetRegion()
 	}
+	// checking if the account or region is still unknown, like on a snapshot read from files, if so its ECR image hosts may say
+	if sd.Account == "" || sd.Region == "" {
+		// invoking ecrHost to find the one account and region the hosts agree on, its defined below
+		if account, region := ecrHost(s); account != "" {
+			// checking if the account is still unknown
+			if sd.Account == "" {
+				sd.Account, sd.AccountKind = account, "account"
+			}
+			// checking if the region is still unknown
+			if sd.Region == "" {
+				sd.Region = region
+			}
+		}
+	}
 	return sd
+}
+
+// ecrRe matches an ECR registry host, <account>.dkr.ecr.<region>.amazonaws.com, its FIPS form and its China form
+var ecrRe = regexp.MustCompile(`\b(\d{12})\.dkr\.ecr(?:-fips)?\.([a-z]{2}(?:-[a-z]+)+-\d)\.amazonaws\.com(?:\.cn)?\b`)
+
+// ecrHost takes a snapshot and gives back the account and region its ECR image hosts name, when every one names the same, or nothing
+// the platform's own resources are left out, they pull from AWS's accounts
+func ecrHost(s *snapshotv1alpha1.Snapshot) (account, region string) {
+	// going through each resource of the snapshot
+	for _, r := range s.GetResources() {
+		// checking if the platform created it, if so its left out
+		if r.GetProvenance().GetSource() == snapshotv1alpha1.Source_SOURCE_PLATFORM {
+			continue
+		}
+		// going through each ECR host in its manifest
+		for _, m := range ecrRe.FindAllStringSubmatch(r.GetManifestJson(), -1) {
+			// checking if its the first host
+			if account == "" {
+				account, region = m[1], m[2]
+				continue
+			}
+			// checking if it names another account or region, if so nothing is inferred
+			if m[1] != account || m[2] != region {
+				return "", ""
+			}
+		}
+	}
+	return account, region
 }
 
 // index takes a snapshot and keys its resources, leaving out the platform's own, with the Helm release, bound volume and autoscaling each one needs
@@ -786,12 +828,22 @@ func compareNodes(a, b *snapshotv1alpha1.NodeSummary, la, lb string) ([]NodeChan
 	return out, nil
 }
 
-// regionBound tells if two field values are both strings holding region- or account-bound values of the same kinds, like two subnet IDs
+// regionBound tells if two field values are both strings holding region- or account-bound values of the same kinds, like two subnet IDs, and match with those values taken out
+// so two ECR images with different tags dont match
 func regionBound(a, b any) bool {
 	sa, okA := a.(string)
 	sb, okB := b.(string)
-	// invoking portability.SameKinds to compare what each value is bound to, its defined in pkg/portability/portability.go
-	return okA && okB && portability.SameKinds(sa, sb)
+	// invoking portability.SameKinds to compare what each value is bound to, its defined in pkg/portability/portability.go, and unbound to compare the rest, its defined below
+	return okA && okB && portability.SameKinds(sa, sb) && unbound(sa) == unbound(sb)
+}
+
+// unbound takes a string and gives it back with its region- or account-bound values taken out
+func unbound(s string) string {
+	// invoking portability.Find for each bound value, its defined in pkg/portability/portability.go
+	for _, m := range portability.Find(s) {
+		s = strings.ReplaceAll(s, m.Value, "")
+	}
+	return s
 }
 
 // sinceOld takes a side's snapshot, its profile and the components a release before features were recorded never listed, and gives back the profile to compare against a snapshot of that release
