@@ -35,6 +35,7 @@ func (in *Ingest) Reported(ctx context.Context) []agentprotocol.ReportedValue {
 	}
 	var ans agentprotocol.ReportedValues
 	code, _, _, err := in.post(ctx, in.client(true), agentprotocol.PathReportedValues, struct{}{}, &ans)
+	err = notJSON("reported values request", code, err)
 	switch {
 	case err != nil:
 		// keeping the last list, ingest blanks the same fields on receipt
