@@ -49,8 +49,9 @@ func TestIncompleteAndWarningsShown(t *testing.T) {
 			}
 			// checking both findings are in the summary and README.md, the README reflows long lines, so its read as one line
 			flat := strings.Join(strings.Fields(string(readme)), " ")
-			for _, want := range []string{"Read " + strings.ToLower(code), "ConfigMap shop/settings: on " + strings.ToLower(code)} {
-				if !strings.Contains(out.String(), want) {
+			// the summary has finding.Safe's wording too, the same as README.md
+			for _, want := range []string{finding.Safe(code, "read "+strings.ToLower(code)), "ConfigMap shop/settings: " + finding.Safe(code, "on "+strings.ToLower(code))} {
+				if !strings.Contains(strings.ToLower(out.String()), strings.ToLower(want)) {
 					t.Errorf("%s (%v): the summary lacks %q:\n%s", code, class, want, out.String())
 				}
 			}
@@ -77,7 +78,7 @@ func TestIncompleteAndWarningsShown(t *testing.T) {
 	}
 }
 
-// check that a conversion webhook's error, which can quote the object it was sent, never reaches README.md, and reaches the terminal with its credentials replaced
+// check that a conversion webhook's error, which can quote the object it was sent, never reaches README.md or the terminal, both have finding.Safe's wording
 func TestErrorTextKeptOutOfReadme(t *testing.T) {
 	// a fake token, put together so no scanner reads it as a real one
 	token := "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
@@ -107,9 +108,11 @@ func TestErrorTextKeptOutOfReadme(t *testing.T) {
 			t.Errorf("README.md has %q from the error:\n%s", leak, readme)
 		}
 	}
-	// checking the terminal shows the error, without the token
-	if strings.Contains(out.String(), token) || !strings.Contains(out.String(), "conversion webhook") {
-		t.Errorf("summary:\n%s", out.String())
+	// checking the terminal shows the same wording, without the error's text
+	for _, leak := range []string{token, "apiToken", "is invalid"} {
+		if strings.Contains(out.String(), leak) || !strings.Contains(out.String(), "acme.io/v1, Resource=widgets couldn't be listed (webhook failed) (LIST_FAILED)") {
+			t.Errorf("summary has %q or lacks the wording:\n%s", leak, out.String())
+		}
 	}
 }
 

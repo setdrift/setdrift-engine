@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -79,8 +80,6 @@ type Overview struct {
 	Incomplete []string
 	// Warnings are the findings shown as warnings, each as "<message> (<CODE>)", with the resource first for one on a resource, for README.md, see finding.Warning
 	Warnings []string
-	// IncompleteShown and WarningsShown are the same findings for the terminal, with the error text kept but each credential in it replaced, see shownText
-	IncompleteShown, WarningsShown []string
 }
 
 // Held is a resource written to redacted/ for a secret value in its manifest
@@ -177,29 +176,37 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 
 // listed takes a finding and the resource its on, empty for one about the read itself, and keeps it in Incomplete or Warnings by its class
 // invoking finding.Of for the class, its defined in pkg/finding/finding.go, a code without one is a warning
-// the README line has finding.Safe's wording for a message ending with an error a cluster gave, the terminal one invoking shownText for the message, its defined below
+// the line, on the terminal and in README.md alike, has finding.Safe's wording, so a message ending with an error a cluster gave has the reason class in place of the error's text
+// invoking shownText on the wording too, its defined below, for a credential a message quotes some other way
 func (o *Overview) listed(f *snapshotv1alpha1.Finding, on string) {
-	line := func(msg string) string {
-		l := msg + " (" + f.GetCode() + ")"
-		// checking if its about a resource, if so the resource goes first
-		if on != "" {
-			l = on + ": " + l
-		}
-		return l
+	l := shownText(finding.Safe(f.GetCode(), f.GetMessage())) + " (" + f.GetCode() + ")"
+	// checking if its about a resource, if so the resource goes first
+	if on != "" {
+		l = on + ": " + l
 	}
-	readme, shown := line(finding.Safe(f.GetCode(), f.GetMessage())), line(shownText(f.GetMessage()))
 	// checking the finding's class, the others are shown by a section of their own or stay in the snapshot
 	switch finding.Of(f.GetCode()).Class {
 	case finding.Incomplete:
-		o.Incomplete, o.IncompleteShown = append(o.Incomplete, readme), append(o.IncompleteShown, shown)
+		o.Incomplete = append(o.Incomplete, l)
 	case finding.Warning:
-		o.Warnings, o.WarningsShown = append(o.Warnings, readme), append(o.WarningsShown, shown)
+		o.Warnings = append(o.Warnings, l)
 	}
 }
 
-// shownText takes a finding's message and gives it back for the terminal, each word that reads as a credential replaced by redact.Placeholder, the summary cuts each line to two terminal lines
-// an error a cluster or a webhook gave can quote what it was sent, which never went through the redactor, invoking redact.HasCredential on each word, its defined in pkg/redact/embedded.go
+// credentialKey matches a key that holds a credential, like password, token or authorization, and what parts it from its value, = or :, quoted or not
+// with an auth scheme after it, like Bearer, so the value after the scheme is the one taken, as in Authorization: Bearer x
+// the key can end a longer name, like db_password, apiToken or data.key, which a Secret's data or a flag can hold
+var credentialKey = regexp.MustCompile(`(?i)((?:password|passwd|token|secret|api[_-]?key|authorization|bearer|credentials?|\bkey)["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?)([^\s"',;}\]]+)`)
+
+// credentialWord matches a flag or the Bearer scheme followed by its value after a space, as --password x and Bearer x, a flag starting a word
+var credentialWord = regexp.MustCompile(`(?i)((?:(?:^|[\s"'(=])--?[\w-]*(?:password|passwd|token|secret|api-?key)|\bbearer)\s+)([^\s"',;}\]-][^\s"',;}\]]*)`)
+
+// shownText takes a finding's wording and gives it back with each credential replaced by redact.Placeholder, the summary cuts each line to two terminal lines
+// the value after a key like password, token or authorization goes, credentialKey and credentialWord are defined above
+// then each word that reads as a credential on its own, invoking redact.HasCredential, its defined in pkg/redact/embedded.go
 func shownText(msg string) string {
+	msg = credentialKey.ReplaceAllString(msg, "${1}"+redact.Placeholder)
+	msg = credentialWord.ReplaceAllString(msg, "${1}"+redact.Placeholder)
 	words := strings.Fields(msg)
 	// going through each word, without the punctuation around it
 	for i, w := range words {
