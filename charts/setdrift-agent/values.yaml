@@ -131,7 +131,8 @@ rbac:
   # until then each snapshot names every group the agent can't read, with the command that grants them (an UNREAD_GROUPS finding), and the agent logs it as "not read"
   customResourceGroups: true
   # More API groups to read, like an aggregated API's; never "" or "*", which would reach pod and node subresources like nodes/proxy
-  # and never aks.clusterconfig.azure.com, whose ExtensionConfigs hold AKS extensions' protected parameters; the chart refuses it in renderedGroups too and leaves it out of the CRD lookup
+  # and never aks.clusterconfig.azure.com or clusterconfig.azure.com, which hold the protected settings and Git credentials Azure sends the cluster, or tap.linkerd.io, which streams live traffic;
+  # the chart refuses them in renderedGroups too and leaves them out of the CRD lookup
   extraApiGroups: []
   # Custom resource groups read when the chart is rendered without a cluster to look CRDs up in, as Argo CD and helm template do, along with extraApiGroups
   # rendered that way the chart fails unless extraApiGroups names your CRDs' groups or renderedGroupsOnly is true

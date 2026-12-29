@@ -32,9 +32,10 @@ import (
 // UnreadGroup is an API group the agent can't list, with the kinds it can't
 type UnreadGroup = agentprotocol.UnreadGroup
 
-// neverRead are the groups the chart never grants, whose objects hold secrets, so the agent not reading them is no gap
-// aks.clusterconfig.azure.com holds the protected parameters of AKS extensions, written from Azure
-var neverRead = []string{"aks.clusterconfig.azure.com"}
+// neverRead are the groups the chart never grants, so the agent not reading them is no gap; the collector skips them too (collect.NeverReadGroup)
+// aks.clusterconfig.azure.com and clusterconfig.azure.com hold the protected settings and Git credentials Azure sends AKS and Arc clusters,
+// and tap.linkerd.io streams live traffic, which isn't configuration
+var neverRead = []string{"aks.clusterconfig.azure.com", "clusterconfig.azure.com", "tap.linkerd.io"}
 
 // computedGroups are aggregated APIs that compute every answer live from metrics, with nothing to capture
 var computedGroups = []string{"metrics.k8s.io", "custom.metrics.k8s.io", "external.metrics.k8s.io"}

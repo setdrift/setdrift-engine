@@ -143,6 +143,42 @@ func TestCheckDeviations(t *testing.T) {
 	}
 }
 
+// backendConfig gives back a GKE BackendConfig in shop with secret and key as its IAP client secret and its one Cloud CDN signing key
+func backendConfig(secret, key string) *snapshotv1alpha1.Resource {
+	return &snapshotv1alpha1.Resource{ApiVersion: "cloud.google.com/v1", Kind: "BackendConfig", Namespace: "shop", Name: "web",
+		ManifestJson: `{"apiVersion":"cloud.google.com/v1","kind":"BackendConfig","metadata":{"name":"web","namespace":"shop"},"spec":{` +
+			`"iap":{"enabled":true,"oauthclientCredentials":{"clientID":"acme-client","clientSecret":"` + secret + `"}},` +
+			`"cdn":{"enabled":true,"signedUrlKeys":[{"keyName":"k0","keyValue":"` + redactedPlaceholder + `"},{"keyName":"k1","keyValue":"` + key + `"}]}}}`}
+}
+
+// check that a BackendConfig's IAP client secret and CDN signing keys pass only redacted, since the API defines them to hold the secret in plain text
+func TestCheckBackendConfigSecrets(t *testing.T) {
+	// fake values made here, short and plain, which no credential pattern would take for one
+	plain := strings.Repeat("ab", 4)
+	for _, c := range []struct {
+		name, secret, key, where string
+	}{
+		{"redacted", redactedPlaceholder, redactedPlaceholder, ""},
+		{"empty", "", "", ""},
+		{"client secret left in", plain, redactedPlaceholder, "spec.iap.oauthclientCredentials.clientSecret"},
+		{"signing key left in", redactedPlaceholder, plain, "spec.cdn.signedUrlKeys[1].keyValue"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, v := Check(body(t, clean(func(s *snapshotv1alpha1.Snapshot) {
+				s.Resources = append(s.Resources, backendConfig(c.secret, c.key))
+			})), now)
+			switch {
+			case c.where == "" && v != nil:
+				t.Fatalf("broke the contract: %v", v)
+			case c.where != "" && (v == nil || v.Rule != "not-redacted" || !strings.HasSuffix(v.Where, ": "+c.where)):
+				t.Fatalf("got %v, want not-redacted at %s", v, c.where)
+			case v != nil && strings.Contains(v.Error(), plain):
+				t.Fatal("the violation holds the planted value")
+			}
+		})
+	}
+}
+
 // check the envelope rules Seal would otherwise put right, and bodies that arent snapshots
 func TestCheckBodies(t *testing.T) {
 	raw := func(mut func(*snapshotv1alpha1.Snapshot)) []byte {

@@ -121,6 +121,8 @@ func TestRBACLookupGroups(t *testing.T) {
           group: cilium.io
       - spec:
           group: aks.clusterconfig.azure.com
+      - spec:
+          group: clusterconfig.azure.com
 `)
 	role, out := helmRBAC(t, withLookups(t), values)
 	if role == nil {
@@ -132,14 +134,14 @@ func TestRBACLookupGroups(t *testing.T) {
 			t.Errorf("with a cluster the ClusterRole doesn't grant the CRD group %s: %v", g, groups)
 		}
 	}
-	for _, g := range []string{"aks.clusterconfig.azure.com", "eks.amazonaws.com"} {
+	for _, g := range []string{"aks.clusterconfig.azure.com", "clusterconfig.azure.com", "eks.amazonaws.com"} {
 		if slices.Contains(groups, g) {
 			t.Errorf("with a cluster the ClusterRole grants %s, which no CRD there has or which it never grants", g)
 		}
 	}
 }
 
-// check that "" and "*" are refused in each list of groups, since either would reach pod and node subresources like nodes/proxy, and so is aks.clusterconfig.azure.com
+// check that "" and "*" are refused in each list of groups, since either would reach pod and node subresources like nodes/proxy, and so is each group the agent never reads
 func TestRBACRefusesWildcards(t *testing.T) {
 	for _, c := range []struct{ values, want string }{
 		{"rbac:\n  extraApiGroups: [\"\"]\n", `can't hold "" or "*"`},
@@ -148,6 +150,10 @@ func TestRBACRefusesWildcards(t *testing.T) {
 		{"rbac:\n  renderedGroupsOnly: true\n  renderedGroups: [\"*\"]\n", `can't hold "" or "*"`},
 		{"rbac:\n  extraApiGroups: [aks.clusterconfig.azure.com]\n", "can't hold aks.clusterconfig.azure.com"},
 		{"rbac:\n  renderedGroupsOnly: true\n  renderedGroups: [aks.clusterconfig.azure.com]\n", "can't hold aks.clusterconfig.azure.com"},
+		{"rbac:\n  extraApiGroups: [clusterconfig.azure.com]\n", "can't hold clusterconfig.azure.com"},
+		{"rbac:\n  renderedGroupsOnly: true\n  renderedGroups: [clusterconfig.azure.com]\n", "can't hold clusterconfig.azure.com"},
+		{"rbac:\n  extraApiGroups: [tap.linkerd.io]\n", "can't hold tap.linkerd.io"},
+		{"rbac:\n  renderedGroupsOnly: true\n  renderedGroups: [tap.linkerd.io]\n", "can't hold tap.linkerd.io"},
 	} {
 		role, out := helmRBAC(t, "../../charts/setdrift-agent", writeValues(t, c.values))
 		if role != nil {

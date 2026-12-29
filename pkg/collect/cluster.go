@@ -98,11 +98,20 @@ func init() {
 	}
 }
 
-// DefaultSkip tells if the collector leaves out a type by default, one that holds runtime state rather than configuration
-func DefaultSkip(gr schema.GroupResource) bool { return skipResources[gr] }
+// skipGroups are the API groups never read, whatever their types, since their schemas are closed or their types aren't configuration
+// clusterconfig.azure.com holds Azure Arc's ExtensionConfigs and AKS's FluxConfigs, which carry the protected settings and Git credentials Azure sends the cluster
+// (https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/conceptual-data-exchange); aks.clusterconfig.azure.com is AKS's own, listed by type above too
+// tap.linkerd.io is linkerd-viz's aggregated API, which streams live requests and their headers, traffic rather than configuration
+var skipGroups = map[string]bool{"aks.clusterconfig.azure.com": true, "clusterconfig.azure.com": true, "tap.linkerd.io": true}
+
+// NeverReadGroup tells if the collector never reads any type of group, by skipGroups
+func NeverReadGroup(group string) bool { return skipGroups[group] }
+
+// DefaultSkip tells if the collector leaves out a type by default, one that holds runtime state rather than configuration, or one of a group it never reads
+func DefaultSkip(gr schema.GroupResource) bool { return skipResources[gr] || skipGroups[gr.Group] }
 
 // DefaultSkipKind is DefaultSkip by kind, for objects read without discovery
-func DefaultSkipKind(gk schema.GroupKind) bool { return skipKinds[gk] }
+func DefaultSkipKind(gk schema.GroupKind) bool { return skipKinds[gk] || skipGroups[gk.Group] }
 
 // metadataOnlyTypes are high-volume types whose objects are usually children of others
 // theyre listed metadata-only first, and fetched in full only when no collected object owns them

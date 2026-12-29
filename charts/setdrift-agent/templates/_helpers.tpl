@@ -92,8 +92,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
   "certificates.k8s.io" "discovery.k8s.io" "flowcontrol.apiserver.k8s.io"
   "internal.apiserver.k8s.io" "networking.k8s.io" "node.k8s.io" "policy" "rbac.authorization.k8s.io" "resource.k8s.io"
   "scheduling.k8s.io" "storage.k8s.io" "storagemigration.k8s.io" -}}
-{{- /* aks.clusterconfig.azure.com holds the protected parameters of AKS extensions, written from Azure, so its never granted */}}
-{{- $never := list "aks.clusterconfig.azure.com" }}
+{{- /* never granted: aks.clusterconfig.azure.com and clusterconfig.azure.com hold the protected settings and Git credentials Azure sends AKS and Arc clusters
+(https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/conceptual-data-exchange), and tap.linkerd.io streams live traffic, which isnt configuration */}}
+{{- $never := list "aks.clusterconfig.azure.com" "clusterconfig.azure.com" "tap.linkerd.io" }}
 {{- /* read with defaults, so an upgrade with --reuse-values from a chart without rbac still renders */}}
 {{- $rbac := .Values.rbac | default dict }}
 {{- range (dig "extraApiGroups" list $rbac) }}
@@ -101,7 +102,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- fail "rbac.extraApiGroups can't hold \"\" or \"*\", either would reach pod and node subresources like nodes/proxy" }}
 {{- end }}
 {{- if has . $never }}
-{{- fail (printf "rbac.extraApiGroups can't hold %s, its objects hold secrets the agent never reads" .) }}
+{{- fail (printf "rbac.extraApiGroups can't hold %s, the agent never reads it: its objects hold secrets or live traffic" .) }}
 {{- end }}
 {{- $groups = append $groups . }}
 {{- end }}
@@ -117,7 +118,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- fail "rbac.renderedGroups can't hold \"\" or \"*\", either would reach pod and node subresources like nodes/proxy" }}
 {{- end }}
 {{- if has . $never }}
-{{- fail (printf "rbac.renderedGroups can't hold %s, its objects hold secrets the agent never reads" .) }}
+{{- fail (printf "rbac.renderedGroups can't hold %s, the agent never reads it: its objects hold secrets or live traffic" .) }}
 {{- end }}
 {{- $groups = append $groups . }}
 {{- end }}

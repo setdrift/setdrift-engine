@@ -184,7 +184,7 @@ Each snapshot is protobuf, compressed with zstd (`.pb.zst`). The agent signs the
 
 ## Permissions
 
-The agent reads everything except Secrets, `aks.clusterconfig.azure.com` and the aggregated APIs you haven't opted in to, and it can't change anything or reach into pods or nodes. The table shows what the chart grants its ServiceAccount, from its RBAC templates.
+The agent reads everything except Secrets, `aks.clusterconfig.azure.com`, `clusterconfig.azure.com`, `tap.linkerd.io` and the aggregated APIs you haven't opted in to, and it can't change anything or reach into pods or nodes. The table shows what the chart grants its ServiceAccount, from its RBAC templates.
 
 | Kind | API group | Resource | Verbs | Scope | For |
 |---|---|---|---|---|---|
@@ -193,13 +193,13 @@ The agent reads everything except Secrets, `aks.clusterconfig.azure.com` and the
 
 ### Why the groups are named
 
-RBAC can only grant, never deny. A rule for every group (`*`) would also grant Secrets, and every subresource that reaches into a pod or node, like `pods/exec`, `pods/log` and `nodes/proxy`. So the ClusterRole names each group and core resource instead. It takes the CRD groups in the cluster when the chart is installed or upgraded. It never grants `aks.clusterconfig.azure.com`, whose ExtensionConfigs hold the protected parameters of AKS extensions. It grants none on Secrets, and the chart makes no Role. The agent can't create, change or delete anything. The enrollment token reaches the pod as a mounted volume, so the agent needs no access to its Secret. To apply this RBAC from a file yourself, see [Guardrails](guardrails.md#apply-the-rbac-yourself).
+RBAC can only grant, never deny. A rule for every group (`*`) would also grant Secrets, and every subresource that reaches into a pod or node, like `pods/exec`, `pods/log` and `nodes/proxy`. So the ClusterRole names each group and core resource instead. It takes the CRD groups in the cluster when the chart is installed or upgraded. It never grants `aks.clusterconfig.azure.com` or `clusterconfig.azure.com`, whose ExtensionConfigs and FluxConfigs hold the protected settings and Git credentials Azure sends AKS and Arc clusters ([Microsoft's data exchange page](https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/conceptual-data-exchange)). It never grants `tap.linkerd.io` either, which streams live requests, not configuration. The chart refuses all three in `rbac.extraApiGroups` and `rbac.renderedGroups`. It grants none on Secrets, and the chart makes no Role. The agent can't create, change or delete anything. The enrollment token reaches the pod as a mounted volume, so the agent needs no access to its Secret. To apply this RBAC from a file yourself, see [Guardrails](guardrails.md#apply-the-rbac-yourself).
 
 ### Groups it can't read
 
 A named list can miss a group. It can be a CRD installed after the chart, a group the chart couldn't look up because it was rendered without a cluster, or an API that isn't a CRD. So the agent checks when it starts and before every snapshot. It reads the groups the cluster serves, and asks the API server which ones it can't list across the cluster. Each snapshot names them in one `UNREAD_GROUPS` finding, with the command that grants them, and the agent logs it as `not read`.
 
-Some types the agent doesn't read on purpose, and they aren't counted. These are Secrets, `aks.clusterconfig.azure.com`, the groups that only compute metrics live (`metrics.k8s.io`, `custom.metrics.k8s.io` and `external.metrics.k8s.io`), the types it skips as runtime state, like Events and Leases, and the kinds your capture settings leave out. A core type it can't read shows only as a `LIST_FAILED` finding, since `rbac.extraApiGroups` can't add one.
+Some types the agent doesn't read on purpose, and they aren't counted. These are Secrets, the three groups it never reads, the groups that only compute metrics live (`metrics.k8s.io`, `custom.metrics.k8s.io` and `external.metrics.k8s.io`), the types it skips as runtime state, like Events and Leases, and the kinds your capture settings leave out. A core type it can't read shows only as a `LIST_FAILED` finding, since `rbac.extraApiGroups` can't add one.
 
 ```text
 the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart, Order). To read it, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 -n setdrift --reset-then-reuse-values.
