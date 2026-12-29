@@ -13,6 +13,7 @@ aliases: [aws]
 # neither comes with a default StorageClass, Auto Mode has none and the add-on's gp2 isn't marked default since Kubernetes 1.30
 variants:
   - name: auto-mode
+    title: Auto Mode
     noDefaultClass: true
   - name: standard
     provisioners: {ebs.csi.eks.amazonaws.com: ebs.csi.aws.com}

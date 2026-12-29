@@ -395,6 +395,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	}
 	// invoking idleDefaults to say once that the load balancer idle timeout default changes, its defined below
 	t.idleDefaults()
+	// invoking variantClassNote to say when the class written serves only the variant assumed, its defined in lbclass.go
+	t.variantClassNote()
 	claims := claimsOf(objs)
 	// invoking missingClasses for the classes claims name that the export doesnt hold, before moveClaims so a map entry for one moves its claims, its defined in misshapen.go
 	t.missingClasses(objs, claims)
@@ -580,6 +582,8 @@ type translator struct {
 	defined capability.Defined
 	// idleDefault are the load balancer Services moving between clouds that set no idle timeout, by namespace/name
 	idleDefault []string
+	// classWritten are the Services given the target's load balancer class, by namespace/name, for variantClassNote
+	classWritten []string
 }
 
 // capMap gives back the capability map the translation was made with, the embedded one for a Result made another way, like a test's
@@ -1494,9 +1498,11 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	case want != "" && cls == "":
 		p.Ops = append(p.Ops, Op{Op: "add", Path: "/spec/loadBalancerClass", Value: want})
 		p.Why = append(p.Why, fmt.Sprintf("load balancer class %s added: %s's load balancer controller serves it", want, t.tgt.Name))
+		t.classWritten = append(t.classWritten, qualified(o))
 	case want != "" && t.foreign(t.m.LoadBalancerClassOwners(cls)):
 		p.Ops = append(p.Ops, Op{Op: "replace", Path: "/spec/loadBalancerClass", Value: want})
 		p.Why = append(p.Why, fmt.Sprintf("load balancer class %s becomes %s, %s's", cls, want, t.tgt.Name))
+		t.classWritten = append(t.classWritten, qualified(o))
 	case cls != "" && t.foreign(t.m.LoadBalancerClassOwners(cls)):
 		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/spec/loadBalancerClass"})
 		p.Why = append(p.Why, fmt.Sprintf("load balancer class %s removed: %s gives a Service its load balancer without one", cls, t.tgt.Name))

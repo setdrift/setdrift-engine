@@ -17,7 +17,7 @@ Without a profile, translate writes for a typical cluster of the target platform
 | Key | Value |
 |---|---|
 | `platform` | `eks`, `aks` or `gke`. It's the target when `--to` is left out |
-| `variant` | The kind of cluster. EKS `auto-mode` (the default) or `standard`, AKS `azure-cni-overlay` (the default), `azure-cni` or `kubenet`, GKE `standard` (the default) or `autopilot` |
+| `variant` | The kind of cluster. EKS `auto-mode` (the default) or `standard`, AKS `azure-cni-overlay` (the default), `azure-cni` or `kubenet`, GKE `standard` (the default) or `autopilot`. Without it, a translation for EKS writes Auto Mode's load balancer class, `eks.amazonaws.com/nlb`, and the README says so. Nothing on an EKS standard cluster serves that class, so name `standard` for one |
 | `region`, `account` | Where the target runs. The account is an AWS account, a Google Cloud project or an Azure subscription. A move to another region or account lists each value bound to the source's, like a certificate's ARN |
 | `storage.<tier>` | The class the target uses for a tier, `hdd`, `general-ssd`, `premium-ssd`, `extreme` or `shared-file`, with `class`, and optionally `default: true` for claims that name no class and `required: true` |
 | `ingress` | `className`, or `internalClass` and `externalClass` by exposure, and optionally `required: true` |
