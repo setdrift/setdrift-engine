@@ -128,19 +128,65 @@ func TestSeveralDefaultClasses(t *testing.T) {
 	}
 }
 
-// check that an LBC Ingress and an Auto Mode Ingress with the same group name aren't one group, each controller groups its own
+// check that an LBC Ingress and an Auto Mode Ingress in groups of the same name aren't one group, each controller groups its own
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L259, only Ingresses of its own controller are its
+// Auto Mode's group comes from its IngressClassParams' group.name, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#_ingressclassparams_reference read 2026-12-29
 func TestLBCAutoModeGroupsApart(t *testing.T) {
 	lbc := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: alb}, spec: {controller: ingress.k8s.aws/alb}}`
-	auto := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: auto}, spec: {controller: eks.amazonaws.com/alb}}`
+	auto := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: auto}, spec: {controller: eks.amazonaws.com/alb, parameters: {apiGroup: eks.amazonaws.com, kind: IngressClassParams, name: auto}}}`
+	params := `{apiVersion: eks.amazonaws.com/v1, kind: IngressClassParams, metadata: {name: auto}, spec: {group: {name: shop}}}`
 	web := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {alb.ingress.kubernetes.io/group.name: shop, alb.ingress.kubernetes.io/scheme: internet-facing}}, spec: {ingressClassName: alb, rules: [{host: web.acme.com}]}}`
-	api := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: api, namespace: shop, annotations: {alb.ingress.kubernetes.io/group.name: shop}}, spec: {ingressClassName: auto, rules: [{host: api.acme.com}]}}`
-	r := translateIngress(t, platform.EKS, platform.GKE, nil, lbc, auto, web, api)
+	api := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: api, namespace: shop}, spec: {ingressClassName: auto, rules: [{host: api.acme.com}]}}`
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, lbc, auto, params, web, api)
 	if got := written(t, r, "web"); got != "external" {
 		t.Errorf("web: wrote %q, want external", got)
 	}
 	if got := written(t, r, "api"); got != "internal" {
 		t.Errorf("api, Auto Mode's: wrote %q, want internal", got)
+	}
+}
+
+// check that EKS Auto Mode doesn't group Ingresses by the group.name annotation, so each is its own load balancer with its own scheme
+// fact, from the Ingress annotations table of https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#_ingress_annotations read 2026-12-29,
+// alb.ingress.kubernetes.io/group.name is "Not supported, Specify groups in IngressClassParams only"
+func TestAutoModeGroupFromParamsOnly(t *testing.T) {
+	auto := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: auto}, spec: {controller: eks.amazonaws.com/alb}}`
+	web := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {alb.ingress.kubernetes.io/group.name: shop, alb.ingress.kubernetes.io/scheme: internet-facing}}, spec: {ingressClassName: auto, rules: [{host: web.acme.com}]}}`
+	api := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: api, namespace: shop, annotations: {alb.ingress.kubernetes.io/group.name: shop}}, spec: {ingressClassName: auto, rules: [{host: api.acme.com}]}}`
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, auto, web, api)
+	if got := written(t, r, "web"); got != "external" {
+		t.Errorf("web: wrote %q, want external", got)
+	}
+	if got := written(t, r, "api"); got != "internal" {
+		t.Errorf("api: wrote %q, want internal, the annotation doesn't put it in web's group", got)
+	}
+	if d := asked(r, "ingress-group/"); len(d) != 0 {
+		t.Errorf("decisions %+v", d)
+	}
+}
+
+// check that a scheme the export can't confirm doesn't count toward a conflict, so the decision names the unseen params instead of a certain conflict
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer.go#L138-L167, the params' scheme comes before the annotation
+func TestLBCConflictNeedsKnownSchemes(t *testing.T) {
+	plain := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: alb}, spec: {controller: ingress.k8s.aws/alb}}`
+	web := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {alb.ingress.kubernetes.io/group.name: shop, alb.ingress.kubernetes.io/scheme: internet-facing}}, spec: {ingressClassName: alb, rules: [{host: web.acme.com}]}}`
+	api := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: api, namespace: shop, annotations: {alb.ingress.kubernetes.io/group.name: shop, alb.ingress.kubernetes.io/scheme: internal}}, spec: {ingressClassName: alb-internal, rules: [{host: api.acme.com}]}}`
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, plain, lbcClass, web, api)
+	d := asked(r, "ingress-group/shop")
+	if len(d) != 1 || strings.Contains(d[0].What, "conflict") || !strings.Contains(d[0].What, "IngressClassParams internal") {
+		t.Errorf("decisions %+v", r.Decisions)
+	}
+}
+
+// check that an Ingress naming an NginxIngressController's class reads by that controller when the export doesn't hold the IngressClass it makes
+// the controller's spec.ingressClassName is both the IngressClass it creates and NGINX's --ingress-class
+// https://github.com/Azure/aks-app-routing-operator/blob/v0.2.27/pkg/controller/nginxingress/nginx_ingress_controller.go#L531-L565
+func TestAppRoutingClassByNginxController(t *testing.T) {
+	nic := `{apiVersion: approuting.kubernetes.azure.com/v1alpha1, kind: NginxIngressController, metadata: {name: nginx-internal}, spec: {ingressClassName: nginx-internal, controllerNamePrefix: nginx-internal, loadBalancerAnnotations: {service.beta.kubernetes.io/azure-load-balancer-internal: "true"}}}`
+	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop}, spec: {ingressClassName: nginx-internal, rules: [{host: shop.acme.com}]}}`
+	r := translateIngress(t, platform.AKS, platform.EKS, nil, nic, ing)
+	if got := written(t, r, "web"); got != "internal" {
+		t.Errorf("wrote %q, want internal", got)
 	}
 }
 

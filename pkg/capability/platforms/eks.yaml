@@ -278,9 +278,11 @@ translate:
         classes: [alb]
         params: [elbv2.k8s.aws]
       # EKS Auto Mode's, which reads its own IngressClassParams, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html read 2026-12-29
+      # it takes groups only from IngressClassParams, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#_ingress_annotations read 2026-12-29
       - controller: eks.amazonaws.com/alb
         reads: lbc
         params: [eks.amazonaws.com]
+        paramsGroupOnly: true
   snapshotDriver: ebs.csi.eks.amazonaws.com
   nodes:
     pools: [eks.amazonaws.com/nodegroup, karpenter.sh/nodepool]

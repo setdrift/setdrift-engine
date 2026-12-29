@@ -49,6 +49,8 @@ type IngressReader struct {
 	Reads string `json:"reads"`
 	// Params are the API groups of the IngressClassParams it reads, for reads lbc
 	Params []string `json:"params,omitempty"`
+	// ParamsGroupOnly says it takes an IngressGroup only from IngressClassParams' spec.group.name, never the group.name annotation, as EKS Auto Mode
+	ParamsGroupOnly bool `json:"paramsGroupOnly,omitempty"`
 	// InternalClasses and ExternalClasses say the exposure by the class name, for reads class
 	InternalClasses []string `json:"internalClasses,omitempty"`
 	ExternalClasses []string `json:"externalClasses,omitempty"`
@@ -196,7 +198,7 @@ func (m *Map) IngressServedBy(ing map[string]any, src platform.Distribution, f *
 	}
 	// with no IngressClass in the export, only the class an IngressClass-reading controller's install creates is known
 	// a controller that reads only the annotation, like ingress-gce, serves no Ingress by its ingressClassName
-	if s := m.byName(cls, skip); s != nil {
+	if s := m.byName(cls, f, skip); s != nil {
 		s.By = "class " + cls
 		return s
 	}
@@ -230,11 +232,18 @@ func (m *Map) byClass(cls string, o map[string]any, skip func(*IngressReader) bo
 }
 
 // byName takes an ingressClassName the export holds no IngressClass for and gives back the controller whose install creates that class, nil when none does
-func (m *Map) byName(cls string, skip func(*IngressReader) bool) *IngressServed {
+// an NginxIngressController's spec.ingressClassName is the IngressClass application routing creates for it, so one in the export names its class too
+// https://github.com/Azure/aks-app-routing-operator/blob/v0.2.27/pkg/controller/nginxingress/nginx_ingress_controller.go#L531-L565
+func (m *Map) byName(cls string, f *IngressFacts, skip func(*IngressReader) bool) *IngressServed {
+	_, nic := f.Nginx[cls]
 	for i := range m.Platforms {
 		p := &m.Platforms[i]
 		for j := range p.Translate.Ingress.Controllers {
-			if r := &p.Translate.Ingress.Controllers[j]; r.Controller != "" && slices.Contains(r.Classes, cls) && !skip(r) {
+			r := &p.Translate.Ingress.Controllers[j]
+			if skip(r) || r.Controller == "" {
+				continue
+			}
+			if slices.Contains(r.Classes, cls) || (r.Reads == ReadsAppRouting && nic) {
 				return &IngressServed{Platform: p.Distribution, Reader: r, Class: cls, Controller: r.Controller}
 			}
 		}
@@ -397,11 +406,16 @@ func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts)
 			explicit = append(explicit, sc)
 		}
 	}
+	// only schemes the export shows for certain count toward a conflict or a refused scheme, a member with unseen params may have another
 	schemes := map[string]bool{}
 	var by []string
+	var sure []lbcScheme
 	for _, e := range explicit {
-		schemes[e.scheme] = true
 		by = append(by, e.by)
+		if e.known {
+			schemes[e.scheme] = true
+			sure = append(sure, e)
+		}
 	}
 	slices.Sort(by)
 	by = slices.Compact(by)
@@ -410,8 +424,8 @@ func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts)
 	case len(schemes) > 1:
 		r.Why, r.Shown = []string{fmt.Sprintf("The schemes in %s conflict (%s), so the AWS Load Balancer Controller builds no load balancer for it on the source", where, r.By)}, true
 		return r
-	case len(schemes) == 1 && explicit[0].scheme != "internal" && explicit[0].scheme != "internet-facing":
-		r.Why, r.Shown = []string{fmt.Sprintf("%s has the scheme %q, which the AWS Load Balancer Controller refuses, so it builds no load balancer for it on the source", where, explicit[0].scheme)}, true
+	case len(schemes) == 1 && sure[0].scheme != "internal" && sure[0].scheme != "internet-facing":
+		r.Why, r.Shown = []string{fmt.Sprintf("%s has the scheme %q, which the AWS Load Balancer Controller refuses, so it builds no load balancer for it on the source", where, sure[0].scheme)}, true
 		return r
 	case len(unknown) > 0:
 		// each member whose params the export doesn't show is its own reason
@@ -423,7 +437,7 @@ func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts)
 		}
 		return r
 	case len(schemes) == 1:
-		r.Exposure = map[string]string{"internal": "internal", "internet-facing": "external"}[explicit[0].scheme]
+		r.Exposure = map[string]string{"internal": "internal", "internet-facing": "external"}[sure[0].scheme]
 		return r
 	}
 	r.Exposure, r.By = "internal", "no scheme set, the AWS Load Balancer Controller's default (its --default-load-balancer-scheme flag isn't in an export, taken as internal)"
@@ -494,6 +508,11 @@ func (m *Map) lbcGroup(s *IngressServed, ing map[string]any, f *IngressFacts) (s
 		if g, ok := str(p, "spec", "group", "name"); ok && g != "" {
 			return g, "Ingress " + objectRef(ing)
 		}
+	}
+	// EKS Auto Mode doesn't read the group.name annotation, its groups come from IngressClassParams only
+	// https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#_ingress_annotations read 2026-12-29
+	if s != nil && s.Reader != nil && s.Reader.ParamsGroupOnly {
+		return "", "Ingress " + objectRef(ing)
 	}
 	if g, ok := str(ing, "metadata", "annotations", "alb.ingress.kubernetes.io/group.name"); ok && g != "" {
 		return g, "Ingress " + objectRef(ing)

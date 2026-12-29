@@ -46,6 +46,30 @@ variants:
     expect: {source: {exposure: external}}
     decisions: {ingress-group/shop/web: [internal, external]}
     meaning: as-decided
+  # the members really conflict, but the export (-n) leaves out their IngressClass, so the conflict isn't certain and SetDrift names what it can't see
+  - id: group-conflict-params-unseen
+    manifest: group.yaml
+    export-args: [-n, sd-gt-<run>-<case>]
+    patch: {Ingress/api: {metadata: {annotations: {alb.ingress.kubernetes.io/scheme: internal}}}}
+    expect: {source: {exposure: none, event: "conflicting scheme"}}
+    decisions: {ingress-group/sd-gt-shop: [internal, external]}
+    meaning: as-decided
+  # EKS Auto Mode doesn't support the group.name annotation, groups come only from IngressClassParams
+  # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#_ingress_annotations read 2026-12-29
+  # so web and api each get their own ALB, web internet-facing and api internal, Auto Mode's default scheme
+  - id: auto-mode-group-annotation
+    cloud: aws-auto-mode
+    needs: [auto-mode, internal-subnets]
+    manifest: auto-mode.yaml
+    read:
+      source:
+        - aws elbv2 describe-load-balancers, then describe-tags for each Ingress's load balancer, two load balancers and each one's Scheme
+    expect:
+      source: {exposure: {web: external, api: internal}, controller: eks.amazonaws.com/alb, load-balancers: 2}
+      evidence:
+        - https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html Ingress annotations table, alb.ingress.kubernetes.io/group.name "Not supported"
+    decisions: {}
+    meaning: same
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
