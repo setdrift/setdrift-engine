@@ -452,7 +452,8 @@ translate:
         ignores:
           annotations: [alb.ingress.kubernetes.io/group.name, alb.ingress.kubernetes.io/waf-acl-id, alb.ingress.kubernetes.io/web-acl-id, alb.ingress.kubernetes.io/create-acm-cert, alb.ingress.kubernetes.io/dry-run-plan, alb.ingress.kubernetes.io/acm-pca-arn]
           params: [sslRedirectPort, wafv2AclArn, wafv2AclName]
-        renames: {certificateArn: certificateARNs, PrefixListsIDs: prefixListsIDs}
+        # a renamed field below another is named by its path, subnets.tags and listeners' listenerAttributes, which Auto Mode doesn't read under their old names
+        renames: {certificateArn: certificateARNs, PrefixListsIDs: prefixListsIDs, subnets.tags: subnets.matchTags, listeners.listenerAttributes: listeners.attributes}
   snapshotDriver: ebs.csi.eks.amazonaws.com
   nodes:
     pools: [eks.amazonaws.com/nodegroup, karpenter.sh/nodepool]

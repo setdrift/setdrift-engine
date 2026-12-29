@@ -10,10 +10,14 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"setdrift.io/setdrift-engine/pkg/capability"
 )
 
 // defaultDeny takes the export's objects and, for each Pod or Pod template carrying another platform's default-deny label, asks whether to write a NetworkPolicy denying the same
-// the default follows what the source enforced: equivalent for a Pod pinned to the nodes the platform enforces it on, accept-unenforced for one that isn't, whose traffic was open there, so its not broken without a word
+// the default is never what breaks something that worked on the source (owner, 12-29), so it follows what the source enforced
+// equivalent for a Pod pinned to the nodes the platform enforces it on, which it denied there, accept-unenforced for one pinned off them or on a source with no such nodes, whose traffic was open there
+// a source with such nodes and a Pod not pinned to them, or nodes the export didn't read, has no default, the decision lays out both outcomes
 // the policy selects on the label itself and the Pod's other labels together, so it catches only these Pods, cloudKeys keeps a label a selector selects on
 func (t *translator) defaultDeny(objs []*unstructured.Unstructured) {
 	for _, o := range objs {
@@ -37,17 +41,26 @@ func (t *translator) defaultDeny(objs []*unstructured.Unstructured) {
 					continue
 				}
 				ref := o.GetKind() + " " + qualified(o)
-				// invoking podPlacement for whether its Pods run only on the nodes the platform enforces it on, shown off them, or can't be told, its defined below
-				def, enforced := Equivalent, "so its traffic was denied there"
-				switch t.podPlacement(spec, dd.Nodes) {
-				case placedOff:
+				where := formatParams(dd.Nodes) + " nodes"
+				if dd.Mark != "" {
+					where += " carrying " + dd.Mark
+				}
+				// invoking podPlacement and markedNodes for whether its Pods run only on the nodes the platform enforces it on and whether the source had any, theyre defined below
+				placed := t.podPlacement(spec, dd.Nodes)
+				marked, all := t.markedNodes(dd)
+				def, enforced := "", ""
+				switch {
+				case placed == placedOff:
 					def, enforced = AcceptUnenforced, fmt.Sprintf("Its Pods are pinned off %s nodes, so %s didn't enforce it and their traffic was open there. accept-unenforced, the default, keeps them open as they were", formatParams(dd.Nodes), pl.Name)
-				case placedOn:
-					if len(dd.Nodes) > 0 {
-						enforced = fmt.Sprintf("Its Pods are pinned to %s nodes, so %s denied their traffic if they ran in such a node pool. equivalent, the default, denies it on the target too", formatParams(dd.Nodes), pl.Name)
-					}
+				case marked == markedNone:
+					def, enforced = AcceptUnenforced, fmt.Sprintf("The source had no %s, so the label did nothing there and their traffic was open. accept-unenforced, the default, keeps them open as they were", where)
+					t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: carries %s: %s, which did nothing on the source, it had no %s, so its Pods' traffic was open there and stays open", ref, dd.Label, v, where))
+				case placed == placedOn && marked == markedSome && (dd.Mark == "" || all || markPinned(spec, dd.Mark)):
+					def, enforced = Equivalent, fmt.Sprintf("Its Pods are pinned to %s, so %s denied their traffic there. equivalent, the default, denies it on the target too", where, pl.Name)
+				case marked == markedUnknown:
+					enforced = fmt.Sprintf("The export didn't read the source's nodes, so SetDrift can't tell whether it had %s, where %s denied the Pods' traffic, or none, where their traffic was open. There's no default. Choose equivalent if they ran on such nodes, accept-unenforced if they didn't", where, pl.Name)
 				default:
-					enforced = fmt.Sprintf("SetDrift can't tell whether its Pods ran on %s nodes, by a selector, affinity or RuntimeClass it can't resolve or none at all, so it may have denied their traffic. equivalent, the default, denies it on the target, the safe reading; choose accept-unenforced if they ran elsewhere", formatParams(dd.Nodes))
+					enforced = fmt.Sprintf("The source had %s, but its Pods aren't pinned to them, by a selector, affinity or RuntimeClass SetDrift can resolve, so %s denied their traffic only if they ran there. There's no default. Choose equivalent if they ran on such nodes, accept-unenforced if they ran elsewhere", where, pl.Name)
 				}
 				what := fmt.Sprintf("%s carries %s: %s. On %s, %s. %s. Nothing on %s reads it. equivalent writes a NetworkPolicy denying the same Pods' ingress and egress, which blocks all their traffic until you add the policies they need, and the target must enforce NetworkPolicies; accept-unenforced writes none, so their traffic flows freely", ref, dd.Label, v, pl.Name, dd.What, enforced, t.tgt.Name)
 				if t.decide(Decision{Feature: "default-deny/" + o.GetKind() + "/" + qualified(o), What: what, Options: []string{Equivalent, AcceptUnenforced}, Default: def, Basis: Fingerprint(o.Object)}) != Equivalent {
@@ -70,6 +83,55 @@ func (t *translator) defaultDeny(objs []*unstructured.Unstructured) {
 			}
 		}
 	}
+}
+
+// what the source's node counts say of the nodes a default-deny label is enforced on
+const (
+	markedUnknown = iota
+	markedNone
+	markedSome
+)
+
+// markedNodes takes a default-deny label, and tells if the source had nodes it's enforced on, none, or the export didn't read its nodes, and if every node of its OS was such a node
+// a label with no mark is enforced on every node of its OS, so the source's nodes are taken to have it
+func (t *translator) markedNodes(dd capability.PodDefaultDeny) (int, bool) {
+	if dd.Mark == "" {
+		return markedSome, true
+	}
+	if t.nodes == nil {
+		return markedUnknown, false
+	}
+	os := dd.Nodes["kubernetes.io/os"]
+	n := t.nodes.Marked[dd.Mark+" "+os]
+	if n == 0 {
+		return markedNone, false
+	}
+	total := 0
+	for k, c := range t.nodes.Platforms {
+		if strings.HasPrefix(k, os+"/") {
+			total += c
+		}
+	}
+	return markedSome, n >= total
+}
+
+// markPinned tells if a Pod spec pins its Pods to nodes carrying a label, whatever its value, by its node selector or every required node affinity term
+func markPinned(spec map[string]any, key string) bool {
+	if sel, _, _ := unstructured.NestedStringMap(spec, "nodeSelector"); sel != nil {
+		if _, ok := sel[key]; ok {
+			return true
+		}
+	}
+	terms, _, _ := unstructured.NestedSlice(spec, "affinity", "nodeAffinity", "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms")
+	return len(terms) > 0 && !slices.ContainsFunc(terms, func(term any) bool {
+		m, _ := term.(map[string]any)
+		exprs, _, _ := unstructured.NestedSlice(m, "matchExpressions")
+		return !slices.ContainsFunc(exprs, func(e any) bool {
+			em, _ := e.(map[string]any)
+			vals, _, _ := unstructured.NestedStringSlice(em, "values")
+			return em["key"] == key && (em["operator"] == "Exists" || (em["operator"] == "In" && len(vals) > 0))
+		})
+	})
 }
 
 // where a Pod spec places its Pods against some node labels

@@ -1,7 +1,7 @@
 # ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
 id: ingress/eks-standard-to-auto-mode
 covers: [IN1, IN5]
-finding: review of setdrift-engine#522, item 8, moving within EKS to Auto Mode loses WAF Classic and the params' redirect, which Auto Mode's controller doesn't read (low)
+finding: review of setdrift-engine#522, item 8, moving within EKS to Auto Mode loses WAF Classic and the other keys Auto Mode's controller doesn't read (low)
 source:
   cloud: aws
   needs: [lbc, public-subnets, waf-classic-web-acl]
@@ -11,7 +11,8 @@ reads:
   source:
     - aws waf-regional get-web-acl-for-resource --resource-arn <alb arn>, the probe's web ACL
   target:
-    - 'eks: the translation''s decision ingress-access/<ns>/web, leave-out by default, on an Auto Mode cluster'
+    # the Ingress is left out, so the Auto Mode cluster has no load balancer for it
+    - 'eks: aws elbv2 describe-load-balancers, then describe-tags, no ALB tagged ingress.k8s.aws/stack=<ns>/web on the Auto Mode cluster'
 expect:
   source: {exposure: external, waf: true}
   target: {eks: {left-out: true}}

@@ -31,7 +31,7 @@ variants:
     needs: [lbc, public-subnets, oidc-secret]
     expect: {source: {exposure: external, auth: oidc}, target: {gke: {exposure: internal}}}
     decisions: {ingress-access/<ns>/web: [internal]}
-    meaning: as-decided
+    meaning: declared-loss
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

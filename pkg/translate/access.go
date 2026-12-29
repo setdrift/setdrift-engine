@@ -334,7 +334,7 @@ func (t *translator) memberAccess(o *unstructured.Unstructured, s *capability.In
 	}
 	hits := capability.ReadAccess(keys, ann)
 	// invoking serviceAuth, paramsAccess and backendConfigAccess for the rules' Services, the params and the BackendConfigs, theyre defined below
-	hits = append(hits, t.serviceAuth(o, svcKeys)...)
+	hits = append(hits, t.serviceAuth(o, r, svcKeys)...)
 	hits = append(t.paramsAccess(s), hits...)
 	if !groupOnly {
 		hits = append(hits, t.backendConfigAccess(o, r.Access)...)
@@ -374,11 +374,16 @@ func sortedAnnotations(ann map[string]string) []string {
 	return slices.Sorted(maps.Keys(ann))
 }
 
-// serviceAuth takes an Ingress and the access keys its controller reads off a backend Service too, and reads them for each of its rules
-// a rule forwarding to one Service the export holds reads them off that Service over the Ingress, the Service's winning, any other rule off the Ingress alone, and every rule's restriction counts
+// serviceAuth takes an Ingress, the controller reading it and the access keys it reads off a backend Service too, and reads them for each of its rules
+// a rule forwarding to one Service reads them off that Service over the Ingress, the Service's winning, any other rule off the Ingress alone, and every rule's restriction counts
+// a rule naming use-annotation forwards as its actions annotation says, and one forwarding to a single Service reads that Service the same way
+// a Service the export doesn't hold, or an action that's missing or doesn't parse, may narrow who connects, so its asked about
+// so is an annotation of the controller's family on a Service it reads that SetDrift doesn't know
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/enhanced_backend_builder.go#L129-L150
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/enhanced_backend_builder.go#L201-L220
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/enhanced_backend_builder.go#L302-L313
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/algorithm/maps.go#L23-L35
-func (t *translator) serviceAuth(o *unstructured.Unstructured, keys []capability.AccessKey) []capability.AccessHit {
+func (t *translator) serviceAuth(o *unstructured.Unstructured, r *capability.IngressReader, keys []capability.AccessKey) []capability.AccessHit {
 	if len(keys) == 0 {
 		return nil
 	}
@@ -388,6 +393,11 @@ func (t *translator) serviceAuth(o *unstructured.Unstructured, keys []capability
 		return capability.ReadAccess(keys, ann)
 	}
 	var out []capability.AccessHit
+	add := func(h capability.AccessHit) {
+		if !slices.ContainsFunc(out, func(x capability.AccessHit) bool { return x.Key == h.Key }) {
+			out = append(out, h)
+		}
+	}
 	for _, b := range bs {
 		merged := map[string]string{}
 		for k, v := range ann {
@@ -395,38 +405,62 @@ func (t *translator) serviceAuth(o *unstructured.Unstructured, keys []capability
 				merged[k] = v
 			}
 		}
-		svc := t.services[o.GetNamespace()+"/"+b.service]
-		// a backend naming use-annotation is an action of the Ingress's, which may forward to several Services, so only the Ingress's own keys count
-		if svc != nil && b.portName != "use-annotation" {
-			for k, v := range svc.GetAnnotations() {
+		// invoking forwardService for the one Service the rule forwards to, its defined below
+		name, hit := forwardService(r, ann, b)
+		if hit != nil {
+			add(*hit)
+		}
+		var svc *unstructured.Unstructured
+		if name != "" {
+			if svc = t.services[o.GetNamespace()+"/"+name]; svc == nil {
+				add(capability.AccessHit{Key: "Service " + name, What: "isn't in the export, and its annotations may narrow who can connect"})
+			}
+		}
+		if svc != nil {
+			for _, k := range sortedAnnotations(svc.GetAnnotations()) {
 				if capability.IsAccessKey(keys, k) {
-					merged[k] = v
+					merged[k] = svc.GetAnnotations()[k]
+				}
+				if r.Unread(k) {
+					add(capability.AccessHit{Key: "Service " + name + "'s " + k, What: "is an annotation of " + r.Controller + " SetDrift doesn't know, so it may narrow who can connect"})
 				}
 			}
 		}
 		for _, h := range capability.ReadAccess(keys, merged) {
-			if svc != nil && svc.GetAnnotations()[h.Key] == merged[h.Key] && b.portName != "use-annotation" {
-				if _, ok := svc.GetAnnotations()[h.Key]; ok {
-					h.Key = "Service " + b.service + "'s " + h.Key
+			if svc != nil {
+				if v, ok := svc.GetAnnotations()[h.Key]; ok && v == merged[h.Key] {
+					h.Key = "Service " + name + "'s " + h.Key
 				}
 			}
-			if !slices.ContainsFunc(out, func(x capability.AccessHit) bool { return x.Key == h.Key }) {
-				out = append(out, h)
-			}
+			add(h)
 		}
 	}
 	return out
 }
 
-// backendServices gives back the Services an Ingress's rules and default backend name, those the export holds, in order
-func (t *translator) backendServices(o *unstructured.Unstructured) []*unstructured.Unstructured {
-	var out []*unstructured.Unstructured
-	for _, b := range ingressBackends(o) {
-		if svc := t.services[o.GetNamespace()+"/"+b.service]; svc != nil && !slices.Contains(out, svc) {
-			out = append(out, svc)
-		}
+// forwardService takes the controller reading an Ingress, its annotations and one of its backends, and gives back the one Service that backend forwards to, none for an action forwarding elsewhere or to several
+// a use-annotation backend's action that's missing or doesn't parse gives back a hit, the source's controller refused it or served a 503, and SetDrift can't tell which Service it meant
+func forwardService(r *capability.IngressReader, ann map[string]string, b backend) (string, *capability.AccessHit) {
+	if b.portName != "use-annotation" {
+		return b.service, nil
 	}
-	return out
+	key := r.Family + "actions." + b.service
+	v, ok := ann[key]
+	var action struct {
+		Type          string `json:"type"`
+		ForwardConfig *struct {
+			TargetGroups []struct {
+				ServiceName *string `json:"serviceName"`
+			} `json:"targetGroups"`
+		} `json:"forwardConfig"`
+	}
+	if !ok || json.Unmarshal([]byte(v), &action) != nil {
+		return "", &capability.AccessHit{Key: key, What: "is missing or doesn't parse, so SetDrift can't read which Service the rule forwards to, and that Service's annotations may narrow who can connect"}
+	}
+	if action.Type != "forward" || action.ForwardConfig == nil || len(action.ForwardConfig.TargetGroups) != 1 || action.ForwardConfig.TargetGroups[0].ServiceName == nil {
+		return "", nil
+	}
+	return *action.ForwardConfig.TargetGroups[0].ServiceName, nil
 }
 
 // backend is one Service port an Ingress sends to, by name or number
@@ -520,7 +554,20 @@ func (t *translator) backendConfigAccess(o *unstructured.Unstructured, keys []ca
 	}
 	var out []capability.AccessHit
 	seen := map[string]bool{}
-	for _, svc := range t.backendServices(o) {
+	for _, b := range ingressBackends(o) {
+		svc := t.services[o.GetNamespace()+"/"+b.service]
+		// a Service the export doesn't hold may name a BackendConfig, so its asked about
+		if svc == nil {
+			if !seen["Service "+b.service] {
+				seen["Service "+b.service] = true
+				out = append(out, capability.AccessHit{Key: "Service " + b.service, What: "isn't in the export, and the BackendConfig it may name may narrow who can connect"})
+			}
+			continue
+		}
+		if seen["Service "+b.service] {
+			continue
+		}
+		seen["Service "+b.service] = true
 		ann := svc.GetAnnotations()
 		v := ann["cloud.google.com/backend-config"]
 		if v == "" {
@@ -855,6 +902,8 @@ func (t *translator) variantUnsupported(p *Patch, ref string, o *unstructured.Un
 	_, params := t.paramsOf(s)
 	// invoking Lost for what the source's controller reads and the variant's doesn't, its defined in pkg/capability/ingress.go
 	hits := own.Lost(s.Reader, o.GetAnnotations(), params)
+	// invoking groupLoss for an IngressGroup the variant's controller doesn't read, its defined below
+	hits = t.groupLoss(o, s, hits)
 	if len(hits) == 0 {
 		return
 	}
@@ -867,6 +916,64 @@ func (t *translator) variantUnsupported(p *Patch, ref string, o *unstructured.Un
 		p.Delete = true
 		p.Why = append(p.Why, "left out, as decided: "+what)
 	}
+}
+
+// groupLoss takes an Ingress, the controller serving it on the source and what the variant's controller doesn't read of it, and takes out the key that puts it in its IngressGroup when nothing else of the group is lost with it
+// a key is the group's when the Ingress without it is in no group, worked out by the source's reader, so no key is named here
+// with the group gone the Ingress gets a load balancer of its own, which keeps all it sets itself, so that's a note
+// what another member sets for the whole load balancer, its ranges, WAF or redirect, would no longer cover it, so then it stays a hit and is asked about
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer_addons.go#L36-L80
+func (t *translator) groupLoss(o *unstructured.Unstructured, s *capability.IngressServed, hits []capability.AccessHit) []capability.AccessHit {
+	group := t.m.IngressGroupOf(s, o.Object, t.ingressFacts)
+	if group == "" {
+		return hits
+	}
+	var out []capability.AccessHit
+	for _, h := range hits {
+		ann := o.GetAnnotations()
+		if _, ok := ann[h.Key]; !ok {
+			out = append(out, h)
+			continue
+		}
+		without := o.DeepCopy()
+		ann = without.GetAnnotations()
+		delete(ann, h.Key)
+		without.SetAnnotations(ann)
+		if t.m.IngressGroupOf(s, without.Object, t.ingressFacts) == group {
+			out = append(out, h)
+			continue
+		}
+		// invoking groupShared for what the other members set for the whole group, its defined below
+		if by := t.groupShared(o, s); by != "" {
+			h.What += ", so it leaves IngressGroup " + group + ", where " + by + " covers it too"
+			out = append(out, h)
+			continue
+		}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s leaves IngressGroup %s on %s %s, whose controller doesn't read %s, so it gets a load balancer of its own. No other member sets anything for the whole group, so who can connect stays the same", qualified(o), group, t.tgt.Name, variantTitle(t.variant), h.Key))
+	}
+	return out
+}
+
+// groupShared takes an Ingress and the controller serving it, and gives back what another member of its IngressGroup sets for the whole load balancer, empty for nothing
+func (t *translator) groupShared(o *unstructured.Unstructured, s *capability.IngressServed) string {
+	for _, mo := range t.m.IngressGroupMembers(s, o.Object, t.ingressFacts) {
+		mu := &unstructured.Unstructured{Object: mo}
+		ms := t.m.IngressServedBy(mo, t.from, t.ingressFacts)
+		if ms == nil || ms.Reader == nil {
+			continue
+		}
+		ma := t.memberAccess(mu, ms, true)
+		if len(ma.blocked) > 0 {
+			return "member " + qualified(mu) + "'s " + ma.blocked[0].Key
+		}
+		if len(ma.ranges) > 0 {
+			return "member " + qualified(mu) + "'s source ranges"
+		}
+	}
+	if rd := t.groupHTTPS(o, s); rd.Key != "" {
+		return rd.Key
+	}
+	return ""
 }
 
 // frontendConfigKind tells if a group and kind are the FrontendConfig some platform's Ingress controller reads

@@ -32,7 +32,7 @@ variants:
     patch: {FrontendConfig/shop-redirect: null}
     expect: {target: {eks: {listeners: ["HTTPS:443"]}}}
     decisions: {ingress-exposure/<ns>/web: [external], https-only/Ingress/<ns>/web: [equivalent]}
-    meaning: as-decided
+    meaning: declared-loss
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

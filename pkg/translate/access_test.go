@@ -346,7 +346,7 @@ spec:
   template:
     metadata: {labels: {app: web, kubernetes.azure.com/enable-default-deny: "true"}}
     spec: {containers: [{name: web, image: nginx}], nodeSelector: {kubernetes.io/os: windows}}`)
-	r, err := Translate([]*unstructured.Unstructured{dep}, platform.AKS, platform.EKS, load(t), nil, Source{})
+	r, err := Translate([]*unstructured.Unstructured{dep}, platform.AKS, platform.EKS, load(t), nil, Source{Nodes: swiftAll})
 	if err != nil {
 		t.Fatal(err)
 	}

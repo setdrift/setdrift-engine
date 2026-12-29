@@ -62,6 +62,9 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, opts Opt
 	known.Components, known.ComponentsKnown, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.ComponentsKnown, shape.WorkloadIdentity, shape.ComponentVersions
 	known.Addons, known.AddonsRead = shape.Addons, shape.AddonsRead
 	known.PodIdentity = shape.PodIdentity
+	if shape.MarkedRead {
+		known.Nodes = &Nodes{Platforms: shape.Platforms, Marked: shape.Marked}
+	}
 	var err error
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
@@ -168,6 +171,19 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 	}
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())
+	sh.MarkedRead = n.GetMarkedRead()
+	for k, c := range n.GetPlatforms() {
+		if sh.Platforms == nil {
+			sh.Platforms = map[string]int{}
+		}
+		sh.Platforms[k] = int(c)
+	}
+	for k, c := range n.GetMarked() {
+		if sh.Marked == nil {
+			sh.Marked = map[string]int{}
+		}
+		sh.Marked[k] = int(c)
+	}
 	// checking if the allocatable totals read as quantities, if so theyre kept as millicores and bytes
 	if q, err := apiresource.ParseQuantity(n.GetCpu()); err == nil {
 		sh.MilliCPU = q.MilliValue()

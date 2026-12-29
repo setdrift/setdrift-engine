@@ -580,6 +580,13 @@ message NodeSummary {
   string cpu = 7;
   string memory = 8;
   int64 pods = 9;
+  // node counts by a node label that marks what runs on the node, and the
+  // node's OS (kubernetes.io/os), as "label os", e.g.
+  // "kubernetes.azure.com/podnetwork-multi-tenancy-enabled windows" for AKS's
+  // SwiftV2 Windows nodes; only the labels inventory.MarkLabels lists
+  map<string, int32> marked = 10;
+  // the marks were read, unset in a snapshot from before they were
+  bool marked_read = 11;
 }
 
 message HelmRelease {

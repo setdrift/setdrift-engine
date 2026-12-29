@@ -22,13 +22,13 @@ expect:
   evidence:
     - Azure/azure-container-networking@v1.8.21 cns/middlewares/k8sSwiftV2_windows.go:147-160
     - Azure/azure-container-networking@v1.8.21 cns/middlewares/k8sSwiftV2_windows.go:265-281
-    - Azure/azure-container-networking@v1.8.21 cns/service/main.go:1437-1438
+    - Azure/azure-container-networking@v1.8.21 cns/service/main.go:1435-1438
     - Azure/azure-container-networking@v1.8.21 cns/service/main.go:1602-1608
     - Azure/azure-container-networking@v1.8.21 cns/configuration/env.go:23
 translate:
   targets: [eks, gke]
   args: [--mode, match]
-  # equivalent is the default for a Pod pinned to Windows, it writes NetworkPolicy web-deployment-default-deny
+  # the export reads the nodes, and every Windows node is in the SwiftV2 pool, so equivalent is the default for a Pod pinned to Windows, it writes NetworkPolicy web-deployment-default-deny
   decisions: {default-deny/Deployment/<ns>/web: [equivalent]}
 meaning: same
 variants:
@@ -37,6 +37,22 @@ variants:
     patch: {Deployment/web: {spec: {template: {spec: {nodeSelector: {kubernetes.io/os: linux}, containers: [{name: web, image: nginx}]}}}}}
     needs: [per-run-aks, azure-cni]
     expect: {source: {ingress: allowed, egress: allowed}, target: {eks: {ingress: allowed, egress: allowed}, gke: {ingress: allowed, egress: allowed}}}
+    decisions: {default-deny/Deployment/<ns>/web: [accept-unenforced]}
+    meaning: same
+  # with a Windows pool not labeled for SwiftV2, CNS never attaches the middleware, so the label does nothing and the Pod is open on the source
+  # the source has no Windows SwiftV2 nodes, so accept-unenforced is the default and the README notes the label did nothing
+  - id: windows-without-swiftv2
+    needs: [per-run-aks, windows-pool, azure-cni]
+    reads:
+      source:
+        - kubectl get nodes -l kubernetes.io/os=windows -o jsonpath='{.items[*].metadata.labels}', no kubernetes.azure.com/podnetwork-multi-tenancy-enabled
+        - kubectl run client --rm -i --image=busybox -- wget -T 5 -qO- http://<web pod ip>
+    expect:
+      source: {ingress: allowed, egress: allowed}
+      target: {eks: {ingress: allowed, egress: allowed}, gke: {ingress: allowed, egress: allowed}}
+      evidence:
+        - Azure/azure-container-networking@v1.8.21 cns/service/main.go:1435-1438
+        - Azure/azure-container-networking@v1.8.21 cns/configuration/env.go:15
     decisions: {default-deny/Deployment/<ns>/web: [accept-unenforced]}
     meaning: same
 

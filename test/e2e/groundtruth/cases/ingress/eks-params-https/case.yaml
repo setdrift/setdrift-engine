@@ -31,7 +31,8 @@ variants:
     patch: {IngressClassParams/shop-https: {spec: {sslRedirectPort: "443"}}, Ingress/web: {metadata: {annotations: {alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'}}}}
     expect: {source: {http: redirect-to-https}, target: {gke: {listeners: ["HTTPS:443"]}}}
     evidence: ["kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_builder.go:519-528"]
-    meaning: same
+    # GKE refuses plain HTTP rather than redirect it, so the redirect is lost and declared
+    meaning: declared-loss
   # create-acm-cert needs the controller's ACM flag, read as on, the safe reading
   - id: create-acm-cert
     patch: {IngressClassParams/shop-https: {spec: {certificateArn: null}}, Ingress/web: {metadata: {annotations: {alb.ingress.kubernetes.io/create-acm-cert: "true"}}}}

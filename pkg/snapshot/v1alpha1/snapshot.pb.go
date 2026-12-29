@@ -2977,9 +2977,16 @@ type NodeSummary struct {
 	// pools, GKE node pools, AKS agent pools
 	Pools map[string]int32 `protobuf:"bytes,6,rep,name=pools,proto3" json:"pools,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
 	// allocatable totals, as Kubernetes quantities
-	Cpu           string `protobuf:"bytes,7,opt,name=cpu,proto3" json:"cpu,omitempty"`
-	Memory        string `protobuf:"bytes,8,opt,name=memory,proto3" json:"memory,omitempty"`
-	Pods          int64  `protobuf:"varint,9,opt,name=pods,proto3" json:"pods,omitempty"`
+	Cpu    string `protobuf:"bytes,7,opt,name=cpu,proto3" json:"cpu,omitempty"`
+	Memory string `protobuf:"bytes,8,opt,name=memory,proto3" json:"memory,omitempty"`
+	Pods   int64  `protobuf:"varint,9,opt,name=pods,proto3" json:"pods,omitempty"`
+	// node counts by a node label that marks what runs on the node, and the
+	// node's OS (kubernetes.io/os), as "label os", e.g.
+	// "kubernetes.azure.com/podnetwork-multi-tenancy-enabled windows" for AKS's
+	// SwiftV2 Windows nodes; only the labels inventory.MarkLabels lists
+	Marked map[string]int32 `protobuf:"bytes,10,rep,name=marked,proto3" json:"marked,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	// the marks were read, unset in a snapshot from before they were
+	MarkedRead    bool `protobuf:"varint,11,opt,name=marked_read,json=markedRead,proto3" json:"marked_read,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3075,6 +3082,20 @@ func (x *NodeSummary) GetPods() int64 {
 		return x.Pods
 	}
 	return 0
+}
+
+func (x *NodeSummary) GetMarked() map[string]int32 {
+	if x != nil {
+		return x.Marked
+	}
+	return nil
+}
+
+func (x *NodeSummary) GetMarkedRead() bool {
+	if x != nil {
+		return x.MarkedRead
+	}
+	return false
 }
 
 type HelmRelease struct {
@@ -5478,7 +5499,7 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\bworkload\x18\x04 \x01(\tR\bworkload\"?\n" +
 	"\x0fProfileEvidence\x12\x14\n" +
 	"\x05value\x18\x01 \x01(\tR\x05value\x12\x16\n" +
-	"\x06source\x18\x02 \x01(\tR\x06source\"\xcf\x06\n" +
+	"\x06source\x18\x02 \x01(\tR\x06source\"\xf8\a\n" +
 	"\vNodeSummary\x12\x14\n" +
 	"\x05count\x18\x01 \x01(\x05R\x05count\x12a\n" +
 	"\x0einstance_types\x18\x02 \x03(\v2:.setdrift.snapshot.v1alpha1.NodeSummary.InstanceTypesEntryR\rinstanceTypes\x12H\n" +
@@ -5488,7 +5509,11 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\x05pools\x18\x06 \x03(\v22.setdrift.snapshot.v1alpha1.NodeSummary.PoolsEntryR\x05pools\x12\x10\n" +
 	"\x03cpu\x18\a \x01(\tR\x03cpu\x12\x16\n" +
 	"\x06memory\x18\b \x01(\tR\x06memory\x12\x12\n" +
-	"\x04pods\x18\t \x01(\x03R\x04pods\x1a@\n" +
+	"\x04pods\x18\t \x01(\x03R\x04pods\x12K\n" +
+	"\x06marked\x18\n" +
+	" \x03(\v23.setdrift.snapshot.v1alpha1.NodeSummary.MarkedEntryR\x06marked\x12\x1f\n" +
+	"\vmarked_read\x18\v \x01(\bR\n" +
+	"markedRead\x1a@\n" +
 	"\x12InstanceTypesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\x1a8\n" +
@@ -5504,6 +5529,9 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\x1a8\n" +
 	"\n" +
 	"PoolsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\x1a9\n" +
+	"\vMarkedEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\"\x85\x02\n" +
 	"\vHelmRelease\x12\x1c\n" +
@@ -5761,7 +5789,7 @@ func file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDescGZIP() []byte {
 }
 
 var file_setdrift_snapshot_v1alpha1_snapshot_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes = make([]protoimpl.MessageInfo, 60)
+var file_setdrift_snapshot_v1alpha1_snapshot_proto_msgTypes = make([]protoimpl.MessageInfo, 61)
 var file_setdrift_snapshot_v1alpha1_snapshot_proto_goTypes = []any{
 	(UnreadReason)(0),              // 0: setdrift.snapshot.v1alpha1.UnreadReason
 	(SkipReason)(0),                // 1: setdrift.snapshot.v1alpha1.SkipReason
@@ -5828,10 +5856,11 @@ var file_setdrift_snapshot_v1alpha1_snapshot_proto_goTypes = []any{
 	nil,                            // 62: setdrift.snapshot.v1alpha1.NodeSummary.PlatformsEntry
 	nil,                            // 63: setdrift.snapshot.v1alpha1.NodeSummary.KubeletVersionsEntry
 	nil,                            // 64: setdrift.snapshot.v1alpha1.NodeSummary.PoolsEntry
-	(*timestamppb.Timestamp)(nil),  // 65: google.protobuf.Timestamp
+	nil,                            // 65: setdrift.snapshot.v1alpha1.NodeSummary.MarkedEntry
+	(*timestamppb.Timestamp)(nil),  // 66: google.protobuf.Timestamp
 }
 var file_setdrift_snapshot_v1alpha1_snapshot_proto_depIdxs = []int32{
-	65, // 0: setdrift.snapshot.v1alpha1.Snapshot.captured_at:type_name -> google.protobuf.Timestamp
+	66, // 0: setdrift.snapshot.v1alpha1.Snapshot.captured_at:type_name -> google.protobuf.Timestamp
 	10, // 1: setdrift.snapshot.v1alpha1.Snapshot.cluster:type_name -> setdrift.snapshot.v1alpha1.Cluster
 	13, // 2: setdrift.snapshot.v1alpha1.Snapshot.producer:type_name -> setdrift.snapshot.v1alpha1.Producer
 	14, // 3: setdrift.snapshot.v1alpha1.Snapshot.resources:type_name -> setdrift.snapshot.v1alpha1.Resource
@@ -5849,7 +5878,7 @@ var file_setdrift_snapshot_v1alpha1_snapshot_proto_depIdxs = []int32{
 	19, // 15: setdrift.snapshot.v1alpha1.Resource.redactions:type_name -> setdrift.snapshot.v1alpha1.Redaction
 	20, // 16: setdrift.snapshot.v1alpha1.Resource.findings:type_name -> setdrift.snapshot.v1alpha1.Finding
 	15, // 17: setdrift.snapshot.v1alpha1.Resource.field_managers:type_name -> setdrift.snapshot.v1alpha1.FieldManager
-	65, // 18: setdrift.snapshot.v1alpha1.FieldManager.time:type_name -> google.protobuf.Timestamp
+	66, // 18: setdrift.snapshot.v1alpha1.FieldManager.time:type_name -> google.protobuf.Timestamp
 	2,  // 19: setdrift.snapshot.v1alpha1.Provenance.source:type_name -> setdrift.snapshot.v1alpha1.Source
 	57, // 20: setdrift.snapshot.v1alpha1.Provenance.evidence:type_name -> setdrift.snapshot.v1alpha1.Provenance.EvidenceEntry
 	17, // 21: setdrift.snapshot.v1alpha1.Provenance.sources:type_name -> setdrift.snapshot.v1alpha1.SourceCoordinates
@@ -5883,28 +5912,29 @@ var file_setdrift_snapshot_v1alpha1_snapshot_proto_depIdxs = []int32{
 	62, // 49: setdrift.snapshot.v1alpha1.NodeSummary.platforms:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.PlatformsEntry
 	63, // 50: setdrift.snapshot.v1alpha1.NodeSummary.kubelet_versions:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.KubeletVersionsEntry
 	64, // 51: setdrift.snapshot.v1alpha1.NodeSummary.pools:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.PoolsEntry
-	36, // 52: setdrift.snapshot.v1alpha1.Volume.aws:type_name -> setdrift.snapshot.v1alpha1.AwsVolume
-	39, // 53: setdrift.snapshot.v1alpha1.AwsInventory.pod_identity_associations:type_name -> setdrift.snapshot.v1alpha1.PodIdentityAssociation
-	40, // 54: setdrift.snapshot.v1alpha1.AwsInventory.iam_roles:type_name -> setdrift.snapshot.v1alpha1.IamRole
-	42, // 55: setdrift.snapshot.v1alpha1.AwsInventory.access_entries:type_name -> setdrift.snapshot.v1alpha1.AccessEntry
-	44, // 56: setdrift.snapshot.v1alpha1.AwsInventory.addons:type_name -> setdrift.snapshot.v1alpha1.Addon
-	41, // 57: setdrift.snapshot.v1alpha1.IamRole.statements:type_name -> setdrift.snapshot.v1alpha1.PolicyStatement
-	43, // 58: setdrift.snapshot.v1alpha1.AccessEntry.policies:type_name -> setdrift.snapshot.v1alpha1.AccessPolicy
-	46, // 59: setdrift.snapshot.v1alpha1.AzureInventory.network:type_name -> setdrift.snapshot.v1alpha1.AksNetwork
-	47, // 60: setdrift.snapshot.v1alpha1.AzureInventory.node_pools:type_name -> setdrift.snapshot.v1alpha1.AksNodePool
-	48, // 61: setdrift.snapshot.v1alpha1.AzureInventory.managed_identities:type_name -> setdrift.snapshot.v1alpha1.ManagedIdentity
-	49, // 62: setdrift.snapshot.v1alpha1.ManagedIdentity.federated_credentials:type_name -> setdrift.snapshot.v1alpha1.FederatedCredential
-	50, // 63: setdrift.snapshot.v1alpha1.ManagedIdentity.role_assignments:type_name -> setdrift.snapshot.v1alpha1.RoleAssignment
-	53, // 64: setdrift.snapshot.v1alpha1.GcpInventory.network:type_name -> setdrift.snapshot.v1alpha1.GkeNetwork
-	54, // 65: setdrift.snapshot.v1alpha1.GcpInventory.node_pools:type_name -> setdrift.snapshot.v1alpha1.GkeNodePool
-	55, // 66: setdrift.snapshot.v1alpha1.GcpInventory.google_service_accounts:type_name -> setdrift.snapshot.v1alpha1.GoogleServiceAccount
-	56, // 67: setdrift.snapshot.v1alpha1.GcpInventory.direct_grants:type_name -> setdrift.snapshot.v1alpha1.WorkloadGrant
-	52, // 68: setdrift.snapshot.v1alpha1.GcpInventory.roles:type_name -> setdrift.snapshot.v1alpha1.GcpRole
-	69, // [69:69] is the sub-list for method output_type
-	69, // [69:69] is the sub-list for method input_type
-	69, // [69:69] is the sub-list for extension type_name
-	69, // [69:69] is the sub-list for extension extendee
-	0,  // [0:69] is the sub-list for field type_name
+	65, // 52: setdrift.snapshot.v1alpha1.NodeSummary.marked:type_name -> setdrift.snapshot.v1alpha1.NodeSummary.MarkedEntry
+	36, // 53: setdrift.snapshot.v1alpha1.Volume.aws:type_name -> setdrift.snapshot.v1alpha1.AwsVolume
+	39, // 54: setdrift.snapshot.v1alpha1.AwsInventory.pod_identity_associations:type_name -> setdrift.snapshot.v1alpha1.PodIdentityAssociation
+	40, // 55: setdrift.snapshot.v1alpha1.AwsInventory.iam_roles:type_name -> setdrift.snapshot.v1alpha1.IamRole
+	42, // 56: setdrift.snapshot.v1alpha1.AwsInventory.access_entries:type_name -> setdrift.snapshot.v1alpha1.AccessEntry
+	44, // 57: setdrift.snapshot.v1alpha1.AwsInventory.addons:type_name -> setdrift.snapshot.v1alpha1.Addon
+	41, // 58: setdrift.snapshot.v1alpha1.IamRole.statements:type_name -> setdrift.snapshot.v1alpha1.PolicyStatement
+	43, // 59: setdrift.snapshot.v1alpha1.AccessEntry.policies:type_name -> setdrift.snapshot.v1alpha1.AccessPolicy
+	46, // 60: setdrift.snapshot.v1alpha1.AzureInventory.network:type_name -> setdrift.snapshot.v1alpha1.AksNetwork
+	47, // 61: setdrift.snapshot.v1alpha1.AzureInventory.node_pools:type_name -> setdrift.snapshot.v1alpha1.AksNodePool
+	48, // 62: setdrift.snapshot.v1alpha1.AzureInventory.managed_identities:type_name -> setdrift.snapshot.v1alpha1.ManagedIdentity
+	49, // 63: setdrift.snapshot.v1alpha1.ManagedIdentity.federated_credentials:type_name -> setdrift.snapshot.v1alpha1.FederatedCredential
+	50, // 64: setdrift.snapshot.v1alpha1.ManagedIdentity.role_assignments:type_name -> setdrift.snapshot.v1alpha1.RoleAssignment
+	53, // 65: setdrift.snapshot.v1alpha1.GcpInventory.network:type_name -> setdrift.snapshot.v1alpha1.GkeNetwork
+	54, // 66: setdrift.snapshot.v1alpha1.GcpInventory.node_pools:type_name -> setdrift.snapshot.v1alpha1.GkeNodePool
+	55, // 67: setdrift.snapshot.v1alpha1.GcpInventory.google_service_accounts:type_name -> setdrift.snapshot.v1alpha1.GoogleServiceAccount
+	56, // 68: setdrift.snapshot.v1alpha1.GcpInventory.direct_grants:type_name -> setdrift.snapshot.v1alpha1.WorkloadGrant
+	52, // 69: setdrift.snapshot.v1alpha1.GcpInventory.roles:type_name -> setdrift.snapshot.v1alpha1.GcpRole
+	70, // [70:70] is the sub-list for method output_type
+	70, // [70:70] is the sub-list for method input_type
+	70, // [70:70] is the sub-list for extension type_name
+	70, // [70:70] is the sub-list for extension extendee
+	0,  // [0:70] is the sub-list for field type_name
 }
 
 func init() { file_setdrift_snapshot_v1alpha1_snapshot_proto_init() }
@@ -5919,7 +5949,7 @@ func file_setdrift_snapshot_v1alpha1_snapshot_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc), len(file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   60,
+			NumMessages:   61,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

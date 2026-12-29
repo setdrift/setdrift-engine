@@ -32,7 +32,7 @@ variants:
   - id: with-network
     decisions: {source-ranges/<ns>/web: [with-network]}
     expect: {target: {aks: {vnetOutsideRanges: allowed}}}
-    meaning: as-decided
+    meaning: declared-loss
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

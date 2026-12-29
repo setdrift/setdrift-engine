@@ -23,6 +23,9 @@ type Shape struct {
 	NodeCIDRs []string
 	// Nodes is how many nodes ran, Zones how many zones they ran in
 	Nodes, Zones int
+	// Platforms are the node counts by OS and architecture, like windows/amd64, Marked by a mark label and the node's OS, as inventory.MarkLabels lists, MarkedRead tells if the snapshot read the marks
+	Platforms, Marked map[string]int
+	MarkedRead        bool
 	// MilliCPU and MemoryBytes are the nodes' allocatable totals, Kubernetes quantities read into millicores and bytes
 	MilliCPU, MemoryBytes int64
 	// Arm tells if the nodes were arm64

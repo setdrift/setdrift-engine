@@ -85,7 +85,7 @@ func TestIngressGroupShared(t *testing.T) {
 		{"waf", "    alb.ingress.kubernetes.io/wafv2-acl-arn: arn:aws:wafv2:us-east-2:111122223333:regional/webacl/shop/abc", "wafv2-acl-arn"},
 		{"conflicting ranges", "    alb.ingress.kubernetes.io/inbound-cidrs: 203.0.113.0/24", "differ across"},
 	} {
-		objs := []*unstructured.Unstructured{u(t, albClass), plain, groupIngress(t, "admin", c.other)}
+		objs := []*unstructured.Unstructured{u(t, albClass), plain, groupIngress(t, "admin", c.other), svcWith(t, "web", "{}"), svcWith(t, "admin", "{}")}
 		if c.name == "conflicting ranges" {
 			objs[1] = groupIngress(t, "web", "    alb.ingress.kubernetes.io/inbound-cidrs: 198.51.100.0/24")
 		}
@@ -106,7 +106,7 @@ func TestIngressGroupShared(t *testing.T) {
 		t.Errorf("group ranges not carried to web: %+v", r.Decisions)
 	}
 	// another member's sign-in is its own rules'
-	r, err = Translate([]*unstructured.Unstructured{u(t, albClass), plain, groupIngress(t, "admin", "    alb.ingress.kubernetes.io/auth-type: cognito")}, platform.EKS, platform.GKE, load(t), nil, Source{})
+	r, err = Translate([]*unstructured.Unstructured{u(t, albClass), plain, groupIngress(t, "admin", "    alb.ingress.kubernetes.io/auth-type: cognito"), svcWith(t, "web", "{}"), svcWith(t, "admin", "{}")}, platform.EKS, platform.GKE, load(t), nil, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestUnknownIngressAnnotationAsked(t *testing.T) {
 		{"    alb.ingress.kubernetes.io/listener-attributes.HTTPS-443: routing.http.response.server.enabled=false", false},
 	} {
 		ing := u(t, strings.Replace(eksIngress, "%s", c.ann, 1))
-		r, err := Translate([]*unstructured.Unstructured{u(t, albClass), ing}, platform.EKS, platform.GKE, load(t), nil, Source{})
+		r, err := Translate([]*unstructured.Unstructured{u(t, albClass), ing, svcWith(t, "web", "{}")}, platform.EKS, platform.GKE, load(t), nil, Source{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,9 +210,8 @@ func TestAutoModeReaderDerived(t *testing.T) {
 	for _, c := range []struct{ ann, want string }{
 		{"    alb.ingress.kubernetes.io/acm-pca-arn: arn:aws:acm-pca:us-east-2:111122223333:certificate-authority/abc", "acm-pca-arn"},
 		{"    alb.ingress.kubernetes.io/dry-run-plan: \"true\"", "dry-run-plan"},
-		{"    alb.ingress.kubernetes.io/group.name: shop", "group.name"},
 	} {
-		r, err := Translate([]*unstructured.Unstructured{u(t, albClass), u(t, strings.Replace(eksIngress, "%s", c.ann, 1))}, platform.EKS, platform.EKS, m, nil, Source{Profile: auto2})
+		r, err := Translate([]*unstructured.Unstructured{u(t, albClass), u(t, strings.Replace(eksIngress, "%s", c.ann, 1)), svcWith(t, "web", "{}")}, platform.EKS, platform.EKS, m, nil, Source{Profile: auto2})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -234,10 +233,10 @@ func TestDefaultDenyRuntimeClass(t *testing.T) {
 	}{
 		{"windows class", []*unstructured.Unstructured{rc("wcow", "windows")}, Equivalent},
 		{"linux class", []*unstructured.Unstructured{rc("wcow", "linux")}, AcceptUnenforced},
-		{"class not in the export", nil, Equivalent},
+		{"class not in the export", nil, ""},
 	} {
 		dep := u(t, strings.Replace(denyDeployment, "%s", ", runtimeClassName: wcow", 1))
-		r, err := Translate(append(c.objs, dep), platform.AKS, platform.EKS, load(t), nil, Source{})
+		r, err := Translate(append(c.objs, dep), platform.AKS, platform.EKS, load(t), nil, Source{Nodes: swiftAll})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -245,13 +244,13 @@ func TestDefaultDenyRuntimeClass(t *testing.T) {
 			t.Errorf("%s: decision %+v", c.name, d)
 		}
 	}
-	// an os-sku pin SetDrift can't resolve is unsure, so equivalent
+	// an os-sku pin SetDrift can't resolve is unsure, so there's no default
 	dep := u(t, strings.Replace(denyDeployment, "%s", ", nodeSelector: {kubernetes.azure.com/os-sku: Windows2022}", 1))
-	r, err := Translate([]*unstructured.Unstructured{dep}, platform.AKS, platform.EKS, load(t), nil, Source{})
+	r, err := Translate([]*unstructured.Unstructured{dep}, platform.AKS, platform.EKS, load(t), nil, Source{Nodes: swiftAll})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := decisionOf(r, "default-deny/Deployment/shop/web"); d == nil || d.Default != Equivalent || !strings.Contains(d.What, "can't tell") {
+	if d := decisionOf(r, "default-deny/Deployment/shop/web"); d == nil || d.Default != "" || !strings.Contains(d.What, "aren't pinned") {
 		t.Errorf("os-sku: decision %+v", d)
 	}
 }

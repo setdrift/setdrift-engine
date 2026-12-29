@@ -211,6 +211,8 @@ type PodDefaultDeny struct {
 	What string `json:"what"`
 	// Nodes are the node labels a Pod must be pinned to, by nodeSelector or required node affinity, for the platform to enforce it, like Windows nodes, empty for every Pod
 	Nodes map[string]string `json:"nodes,omitempty"`
+	// Mark is a node label the nodes must carry too, whatever its value, for the platform to enforce it, like AKS's SwiftV2 node pools', read from the snapshot's node counts by the node's kubernetes.io/os, so it must be one inventory.MarkLabels lists
+	Mark string `json:"mark,omitempty"`
 }
 
 // StorageTier is one kind of storage on a platform, how a StorageClass for it is recognized and how one is written

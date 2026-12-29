@@ -34,7 +34,7 @@ func TestHTTPSFromParams(t *testing.T) {
 		{"nothing", `{}`, "", false},
 	} {
 		ing := u(t, strings.Replace(eksIngress, "%s", c.ann, 1))
-		r, err := Translate([]*unstructured.Unstructured{u(t, lbcParamsClass), shopParams(t, c.spec), ing}, platform.EKS, platform.GKE, load(t), nil, Source{})
+		r, err := Translate([]*unstructured.Unstructured{u(t, lbcParamsClass), shopParams(t, c.spec), ing, svcWith(t, "web", "{}")}, platform.EKS, platform.GKE, load(t), nil, Source{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -112,7 +112,7 @@ func TestParamsFieldsRead(t *testing.T) {
 		{"tags", `{tags: [{key: team, value: shop}]}`, "", ""},
 	} {
 		ing := u(t, strings.Replace(eksIngress, "%s", c.ann, 1))
-		r, err := Translate([]*unstructured.Unstructured{u(t, lbcParamsClass), shopParams(t, c.spec), ing}, platform.EKS, platform.GKE, load(t), nil, Source{})
+		r, err := Translate([]*unstructured.Unstructured{u(t, lbcParamsClass), shopParams(t, c.spec), ing, svcWith(t, "web", "{}")}, platform.EKS, platform.GKE, load(t), nil, Source{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,18 +148,39 @@ spec:
     metadata: {labels: {app: web, kubernetes.azure.com/enable-default-deny: "true"}}
     spec: {containers: [{name: web, image: nginx}]%s}`
 
-// check that default-deny defaults to accept-unenforced only for Pods shown off Windows, the only nodes AKS enforces it on, and equivalent otherwise, review item 4 and the second review's item 6
+// the source's node counts, every Windows node in a SwiftV2 pool, one of three, none, for the default-deny tests
+var (
+	swiftMark = "kubernetes.azure.com/podnetwork-multi-tenancy-enabled windows"
+	swiftAll  = &Nodes{Platforms: map[string]int{"windows/amd64": 2, "linux/amd64": 3}, Marked: map[string]int{swiftMark: 2}}
+	swiftSome = &Nodes{Platforms: map[string]int{"windows/amd64": 3, "linux/amd64": 3}, Marked: map[string]int{swiftMark: 1}}
+	swiftNone = &Nodes{Platforms: map[string]int{"windows/amd64": 2, "linux/amd64": 3}, Marked: map[string]int{}}
+	winPinned = ", nodeSelector: {kubernetes.io/os: windows}"
+	markSpec  = ", nodeSelector: {kubernetes.io/os: windows, kubernetes.azure.com/podnetwork-multi-tenancy-enabled: \"true\"}"
+)
+
+// check that default-deny never defaults to what breaks a Pod that worked on the source (owner, 12-29), equivalent only for Pods pinned to Windows SwiftV2 nodes, accept-unenforced for Pods off them or a source with none, and no default when it can't be told
 func TestDefaultDenyWindowsOnly(t *testing.T) {
-	for _, c := range []struct{ name, spec, want string }{
-		{"unpinned, unsure", "", Equivalent},
-		{"pinned to linux", ", nodeSelector: {kubernetes.io/os: linux}", AcceptUnenforced},
-		{"node selector", ", nodeSelector: {kubernetes.io/os: windows}", Equivalent},
-		{"affinity", ", affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/os, operator: In, values: [windows]}]}]}}}", Equivalent},
-		{"affinity off windows", ", affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/os, operator: NotIn, values: [windows]}]}]}}}", AcceptUnenforced},
-		{"affinity with a linux term, unsure", ", affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/os, operator: In, values: [windows]}]}, {matchExpressions: [{key: kubernetes.io/os, operator: In, values: [linux]}]}]}}}", Equivalent},
+	for _, c := range []struct {
+		name, spec string
+		nodes      *Nodes
+		want       string
+	}{
+		{"unpinned, nodes unread", "", nil, ""},
+		{"unpinned, SwiftV2 pools", "", swiftAll, ""},
+		{"unpinned, no SwiftV2 pools", "", swiftNone, AcceptUnenforced},
+		{"pinned to linux, nodes unread", ", nodeSelector: {kubernetes.io/os: linux}", nil, AcceptUnenforced},
+		{"windows, every Windows node SwiftV2", winPinned, swiftAll, Equivalent},
+		{"windows, some Windows nodes SwiftV2", winPinned, swiftSome, ""},
+		{"windows and the SwiftV2 mark", markSpec, swiftSome, Equivalent},
+		{"windows and the mark by affinity", ", affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/os, operator: In, values: [windows]}, {key: kubernetes.azure.com/podnetwork-multi-tenancy-enabled, operator: Exists}]}]}}}", swiftSome, Equivalent},
+		{"windows, nodes unread", winPinned, nil, ""},
+		{"windows, no SwiftV2 pools", winPinned, swiftNone, AcceptUnenforced},
+		{"affinity", ", affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/os, operator: In, values: [windows]}]}]}}}", swiftAll, Equivalent},
+		{"affinity off windows", ", affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/os, operator: NotIn, values: [windows]}]}]}}}", swiftAll, AcceptUnenforced},
+		{"affinity with a linux term", ", affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/os, operator: In, values: [windows]}]}, {matchExpressions: [{key: kubernetes.io/os, operator: In, values: [linux]}]}]}}}", swiftAll, ""},
 	} {
 		dep := u(t, strings.Replace(denyDeployment, "%s", c.spec, 1))
-		r, err := Translate([]*unstructured.Unstructured{dep}, platform.AKS, platform.EKS, load(t), nil, Source{})
+		r, err := Translate([]*unstructured.Unstructured{dep}, platform.AKS, platform.EKS, load(t), nil, Source{Nodes: c.nodes})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -167,8 +188,15 @@ func TestDefaultDenyWindowsOnly(t *testing.T) {
 		if d == nil || d.Default != c.want || !strings.Contains(d.What, "SwiftV2") {
 			t.Errorf("%s: decision %+v", c.name, d)
 		}
+		if d != nil && c.want == "" && !strings.Contains(d.What, "There's no default") {
+			t.Errorf("%s: both outcomes not laid out: %s", c.name, d.What)
+		}
 		if got := slices.ContainsFunc(r.Added, func(a *unstructured.Unstructured) bool { return a.GetKind() == "NetworkPolicy" }); got != (c.want == Equivalent) {
 			t.Errorf("%s: policy written %v", c.name, got)
+		}
+		noted := slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "did nothing on the source") })
+		if noted != (c.nodes == swiftNone && c.want == AcceptUnenforced && !strings.Contains(c.spec, "linux") && !strings.Contains(c.spec, "NotIn")) {
+			t.Errorf("%s: noted %v: %v", c.name, noted, r.Notes)
 		}
 	}
 }

@@ -132,12 +132,14 @@ func (r *IngressReader) Lost(base *IngressReader, ann map[string]string, params 
 		}
 		out = append(out, AccessHit{Key: k, What: base.what(k)})
 	}
-	for _, f := range slices.Sorted(maps.Keys(params)) {
-		if !setField(params, f) {
-			continue
+	// a renamed field may sit below another, like subnets.tags, or in each item of a list, like listeners' listenerAttributes
+	for _, f := range slices.Sorted(maps.Keys(r.Renames)) {
+		if setPath(params, strings.Split(f, ".")) {
+			out = append(out, AccessHit{Key: "params." + f, What: "is a field its params call " + r.Renames[f]})
 		}
-		if to, ok := r.Renames[f]; ok {
-			out = append(out, AccessHit{Key: "params." + f, What: "is a field its params call " + to})
+	}
+	for _, f := range slices.Sorted(maps.Keys(params)) {
+		if _, renamed := r.Renames[f]; renamed || !setField(params, f) {
 			continue
 		}
 		if r.Ignores != nil && slices.Contains(r.Ignores.Params, f) {
@@ -148,6 +150,24 @@ func (r *IngressReader) Lost(base *IngressReader, ann map[string]string, params 
 		}
 	}
 	return out
+}
+
+// setPath tells if a field is set at a path below a params spec, any item of a list on the way counting
+func setPath(spec map[string]any, path []string) bool {
+	if len(path) == 1 {
+		return setField(spec, path[0])
+	}
+	switch v := spec[path[0]].(type) {
+	case map[string]any:
+		return setPath(v, path[1:])
+	case []any:
+		for _, item := range v {
+			if m, ok := item.(map[string]any); ok && setPath(m, path[1:]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // setsAnnotation tells if an annotation's value turns on what the reader reads it for, an open value or a false bool doesn't
@@ -708,6 +728,15 @@ func (m *Map) IngressGroupMembers(s *IngressServed, ing map[string]any, f *Ingre
 		}
 	}
 	return out
+}
+
+// IngressGroupOf takes the controller serving an Ingress, the Ingress and the facts, and gives back its explicit AWS Load Balancer Controller IngressGroup, empty for none or another controller
+func (m *Map) IngressGroupOf(s *IngressServed, ing map[string]any, f *IngressFacts) string {
+	if s == nil || s.Reader == nil || s.Reader.Reads != ReadsLBC || f == nil {
+		return ""
+	}
+	g, _ := m.lbcGroup(s, ing, f)
+	return g
 }
 
 // IngressParams takes the controller serving an Ingress and the facts, and gives back the IngressClassParams its class loads, nil for none, whether the export shows that, and why not

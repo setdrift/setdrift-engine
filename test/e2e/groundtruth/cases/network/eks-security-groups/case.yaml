@@ -29,7 +29,7 @@ variants:
   - id: answered-external
     decisions: {service-access/<ns>/web: [external]}
     expect: {target: {gke: {exposure: external}, aks: {exposure: external}}}
-    meaning: as-decided
+    meaning: declared-loss
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

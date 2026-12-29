@@ -280,7 +280,10 @@ translate:
   # https://github.com/Azure/azure-container-networking/blob/v1.8.21/cns/service/main.go#L1602-L1608
   # https://github.com/Azure/azure-container-networking/blob/v1.8.21/cns/configuration/env.go#L23
   defaultDeny:
-    - {label: kubernetes.azure.com/enable-default-deny, bool: "true", nodes: {kubernetes.io/os: windows}, what: "Azure CNI denies the Pod's ingress and egress, with no NetworkPolicy object, only on Windows nodes in SwiftV2 node pools"}
+    # CNS attaches the middleware only on a node carrying kubernetes.azure.com/podnetwork-multi-tenancy-enabled, whatever its value
+    # https://github.com/Azure/azure-container-networking/blob/v1.8.21/cns/service/main.go#L1435-L1438
+    # https://github.com/Azure/azure-container-networking/blob/v1.8.21/cns/configuration/env.go#L15
+    - {label: kubernetes.azure.com/enable-default-deny, bool: "true", nodes: {kubernetes.io/os: windows}, mark: kubernetes.azure.com/podnetwork-multi-tenancy-enabled, what: "Azure CNI denies the Pod's ingress and egress, with no NetworkPolicy object, only on Windows nodes in SwiftV2 node pools"}
   nodes:
     pools: [kubernetes.azure.com/agentpool, agentpool, karpenter.sh/nodepool]
     # priority is the label AKS recommends, scalesetpriority is deprecated but still read, and AKS still keys its spot taint on it

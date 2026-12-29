@@ -13,7 +13,8 @@ reads:
     - gcloud compute forwarding-rules list --filter="description~<ns>/web" --format="value(name,portRange)"
   target:
     - 'eks: aws elbv2 describe-listeners for the Ingress''s ALB, HTTPS:443 and no HTTP listener'
-    - 'aks: the translation''s decision https-only/Ingress/<ns>/web, leave-out by default'
+    # the Ingress is left out, leave-out by default, so Application Gateway for Containers has no frontend for it
+    - 'aks: az network alb frontend list, no frontend for the Ingress, and kubectl get ingress web finds none'
 expect:
   source: {listeners: ["HTTPS:443"]}
   target: {eks: {listeners: ["HTTPS:443"]}}
