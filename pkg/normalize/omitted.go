@@ -6,6 +6,7 @@ package normalize
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -33,8 +34,13 @@ type omitted struct {
 	mu sync.Mutex
 	// paths is each map in the copy, by its address, with its path from the root, the maps in lists are left out
 	paths map[uintptr][]string
-	out   []Default
+	// present is each field the copy had before any rule ran, by its path joined with pathSep, so a field one rule drops still counts as set when another checks it
+	present map[string]bool
+	out     []Default
 }
+
+// pathSep joins a path's keys for present, a byte no key holds
+const pathSep = "\x00"
 
 // saw takes a map, a default and a path in the map, from dropIf, and keeps the default when the map is the copy's and the field isnt there
 // a map that isnt the copy's is another object, normalized at the same time, and is skipped
@@ -46,11 +52,12 @@ func (p *omitted) saw(m map[string]any, def any, path []string) {
 	if !ok {
 		return
 	}
-	// checking if the field is there, if so the object sets it, and the default isnt left out
-	if _, found, _ := unstructured.NestedFieldNoCopy(m, path...); found {
+	full := append(slices.Clone(base), path...)
+	// checking if the field was there before any rule ran, if so the object sets it, and the default isnt left out
+	// asking the map now would miss a field an earlier rule dropped, like a StatefulSet's update strategy in its first form, which the next forms would then call left out
+	if p.present[strings.Join(full, pathSep)] {
 		return
 	}
-	full := append(slices.Clone(base), path...)
 	// checking if another form of this default was seen, if so its added to that one, the field is one field however many forms its default has
 	for i := range p.out {
 		if slices.Equal(p.out[i].Path, full) {
@@ -61,13 +68,15 @@ func (p *omitted) saw(m map[string]any, def any, path []string) {
 	p.out = append(p.out, Default{Path: full, Values: []any{def}})
 }
 
-// index adds each map under m, by its address, with its path from the root, without going into lists
+// index adds each map under m, by its address, with its path from the root, and each field under m to present, without going into lists
 func (p *omitted) index(m map[string]any, path []string) {
 	p.paths[reflect.ValueOf(m).Pointer()] = path
-	// going through each key holding a map
+	// going through each key, noting it present, and going into the ones holding a map
 	for k, v := range m {
-		if sub, ok := v.(map[string]any); ok {
-			p.index(sub, append(slices.Clone(path), k))
+		sub := append(slices.Clone(path), k)
+		p.present[strings.Join(sub, pathSep)] = true
+		if sm, ok := v.(map[string]any); ok {
+			p.index(sm, sub)
 		}
 	}
 }
@@ -79,8 +88,8 @@ func OmittedDefaults(u *unstructured.Unstructured) []Default {
 	omitMu.Lock()
 	defer omitMu.Unlock()
 	c := resource.New(u.DeepCopy())
-	p := &omitted{paths: map[uintptr][]string{}}
-	// invoking index to note where each map of the copy is, its defined above
+	p := &omitted{paths: map[uintptr][]string{}, present: map[string]bool{}}
+	// invoking index to note where each map of the copy is, and each field it has, before any rule runs, its defined above
 	p.index(c.Object, nil)
 	omitProbe.Store(p)
 	defer omitProbe.Store(nil)

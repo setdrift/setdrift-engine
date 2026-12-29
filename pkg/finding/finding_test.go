@@ -98,6 +98,20 @@ func scan(fset *token.FileSet, files []file) (map[string]string, []string) {
 			}
 		}
 	}
+	// fields are the names of the module's struct fields, a selector with one of them may be a field rather than a method value
+	fields := map[string]bool{}
+	for _, fl := range files {
+		ast.Inspect(fl.f, func(n ast.Node) bool {
+			if st, ok := n.(*ast.StructType); ok {
+				for _, f := range st.Fields.List {
+					for _, id := range f.Names {
+						fields[id.Name] = true
+					}
+				}
+			}
+			return true
+		})
+	}
 	codes := map[string]string{}
 	// want is each function that takes a code, by name, and the place of the code among its arguments
 	want := map[string]int{}
@@ -148,10 +162,16 @@ func scan(fset *token.FileSet, files []file) (map[string]string, []string) {
 		for _, fl := range files {
 			for _, d := range fl.f.Decls {
 				fn, _ := d.(*ast.FuncDecl)
+				// invoking declared for the names the function declares, its defined below
+				locals := declared(d)
 				ast.Inspect(d, func(n ast.Node) bool {
 					where := ""
 					switch x := n.(type) {
 					case *ast.CallExpr:
+						// checking each argument for a function that takes a code passed as a value, funcValue is defined below
+						for _, a := range x.Args {
+							funcValue(a, fset, want, locals, fields, &unresolved)
+						}
 						name := ""
 						switch f := x.Fun.(type) {
 						case *ast.Ident:
@@ -167,23 +187,38 @@ func scan(fset *token.FileSet, files []file) (map[string]string, []string) {
 						resolve(fl.pkg, fn, x.Args[i], where)
 					case *ast.CompositeLit:
 						// checking if its a Finding, as snapshotv1alpha1.Finding or as Finding inside its own package
+						// or with no type, an element of a list or map of Findings like []*snapshotv1alpha1.Finding{{Code: "X"}}, read when it has a Code key
 						name := ""
 						switch ty := x.Type.(type) {
 						case *ast.SelectorExpr:
 							name = ty.Sel.Name
 						case *ast.Ident:
 							name = ty.Name
+						case nil:
+							name = "Finding"
 						}
 						if name != "Finding" {
 							return true
 						}
 						for _, el := range x.Elts {
 							kv, ok := el.(*ast.KeyValueExpr)
-							if k, _ := kv.Key.(*ast.Ident); ok && k != nil && k.Name == "Code" {
+							if !ok {
+								continue
+							}
+							if k, _ := kv.Key.(*ast.Ident); k != nil && k.Name == "Code" {
 								resolve(fl.pkg, fn, kv.Value, fset.Position(kv.Pos()).String())
 							}
 						}
+					case *ast.ValueSpec:
+						// checking each function that takes a code kept as a value, like var n = resource.NewFinding
+						for _, v := range x.Values {
+							funcValue(v, fset, want, locals, fields, &unresolved)
+						}
 					case *ast.AssignStmt:
+						// checking each function that takes a code kept as a value, like warn := res.warn, calls through it arent read, so its unresolved
+						for _, r := range x.Rhs {
+							funcValue(r, fset, want, locals, fields, &unresolved)
+						}
 						// checking each assignment to a Code field, like f.Code = "X"
 						for i, l := range x.Lhs {
 							sel, ok := l.(*ast.SelectorExpr)
@@ -211,6 +246,61 @@ func scan(fset *token.FileSet, files []file) (map[string]string, []string) {
 	return codes, slices.Compact(unresolved)
 }
 
+// declared takes a declaration and gives back each name it declares inside, its parameters, results, receiver and variables
+func declared(d ast.Decl) map[string]bool {
+	out := map[string]bool{}
+	ast.Inspect(d, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.Field:
+			for _, id := range x.Names {
+				out[id.Name] = true
+			}
+		case *ast.AssignStmt:
+			if x.Tok == token.DEFINE {
+				for _, l := range x.Lhs {
+					if id, ok := l.(*ast.Ident); ok {
+						out[id.Name] = true
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for _, id := range x.Names {
+				out[id.Name] = true
+			}
+		case *ast.RangeStmt:
+			for _, e := range []ast.Expr{x.Key, x.Value} {
+				if id, ok := e.(*ast.Ident); ok {
+					out[id.Name] = true
+				}
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// funcValue takes an expression on an assignment's right or given as an argument, and when its a function that takes a code, by name, not called, adds where to unresolved
+// a call through the local value has another name, so scan cant follow the code given to it
+// a name the function around it declares, like a findings slice, is a variable, not the function of that name, locals holds them, and a selector naming a struct field is likely that field, fields holds those
+func funcValue(e ast.Expr, fset *token.FileSet, want map[string]int, locals, fields map[string]bool, unresolved *[]string) {
+	name := ""
+	switch f := e.(type) {
+	case *ast.Ident:
+		if locals[f.Name] {
+			return
+		}
+		name = f.Name
+	case *ast.SelectorExpr:
+		if fields[f.Sel.Name] {
+			return
+		}
+		name = f.Sel.Name
+	}
+	if _, ok := want[name]; ok {
+		*unresolved = append(*unresolved, fset.Position(e.Pos()).String()+" (a function taking a code, kept as a value)")
+	}
+}
+
 // TestScanFindsEveryWay checks scan reads a code however its set, so a code set some other way cant slip past TestEveryCodeHasAClass
 func TestScanFindsEveryWay(t *testing.T) {
 	src := `package mutant
@@ -223,6 +313,7 @@ func all() {
 	_ = resource.NewFinding(0, "BY_CALL", "")
 	_ = &snapshotv1alpha1.Finding{Code: named}
 	_ = Finding{Code: "IN_ITS_PACKAGE"}
+	_ = []*snapshotv1alpha1.Finding{{Code: "IN_A_LIST"}}
 	f := &snapshotv1alpha1.Finding{}
 	f.Code = "BY_ASSIGNMENT"
 	st := metav1.Status{}
@@ -237,13 +328,38 @@ func all() {
 	}
 	codes, unresolved := scan(fset, []file{{pkg: "mutant", f: f}})
 	// checking every way is found, and nothing is left unread
-	for _, want := range []string{"BY_CONSTANT", "BY_CALL", "IN_ITS_PACKAGE", "BY_ASSIGNMENT", "THROUGH_A_PARAMETER"} {
+	for _, want := range []string{"BY_CONSTANT", "BY_CALL", "IN_ITS_PACKAGE", "IN_A_LIST", "BY_ASSIGNMENT", "THROUGH_A_PARAMETER"} {
 		if _, ok := codes[want]; !ok {
 			t.Errorf("scan missed %s, found %v", want, codes)
 		}
 	}
 	if len(unresolved) > 0 {
 		t.Errorf("unresolved %v", unresolved)
+	}
+}
+
+// TestScanFlagsFunctionValues checks a function that takes a code, kept in a local value and called through it, is unresolved, as scan cant read the code given to it
+func TestScanFlagsFunctionValues(t *testing.T) {
+	src := `package mutant
+
+func (r *Result) warn(code, msg string) {}
+
+func all(res *Result) {
+	w := res.warn
+	w("HIDDEN", "")
+	var n = resource.NewFinding
+	_ = n(0, "ALSO_HIDDEN", "")
+	each(res.warn)
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "mutant.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unresolved := scan(fset, []file{{pkg: "mutant", f: f}})
+	if len(unresolved) != 3 {
+		t.Errorf("unresolved %v, want the three function values", unresolved)
 	}
 }
 
