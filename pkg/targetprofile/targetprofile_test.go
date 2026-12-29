@@ -104,6 +104,7 @@ func TestParseRefused(t *testing.T) {
 		{"tier", "general-ssd: {class: gp3, default: true}", "fast: {class: gp3, default: true}", `target.storage.fast: EKS has no storage tier "fast"`},
 		{"class name", "{class: gp3, default: true}", "{class: GP3_Fast, default: true}", `target.storage.general-ssd.class: must be a StorageClass name`},
 		{"two defaults", "  ingress: {className: alb}", "    hdd: {class: st1, default: true}\n  ingress: {className: alb}", "only one tier can be the default, general-ssd, hdd"},
+		{"no default class with a default", "  ingress: {className: alb}", "  noDefaultClass: true\n  ingress: {className: alb}", "target.noDefaultClass: says the target has no default StorageClass, but target.storage.general-ssd says default: true"},
 		{"ingress class", "{className: alb}", "{className: ALB}", "target.ingress.className: must be an IngressClass name"},
 		{"registry cloud", "registry: 123456789012.dkr.ecr.us-east-1.amazonaws.com", "registry: acmeprod.azurecr.io", "target.registry: acmeprod.azurecr.io isn't AWS's registry"},
 		{"map class", "default: gp3", "default: Fast Disk", `map.storageClasses.default: must be a StorageClass name or keep`},

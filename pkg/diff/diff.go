@@ -175,6 +175,24 @@ type Result struct {
 	RanOnce []Sorted `json:"ranOnce,omitempty"`
 	// OnSource are the source's own objects that name another platform's features, already true of it before the translation, shown and not counted
 	OnSource []Sorted `json:"onSource,omitempty"`
+	// Images says how images were compared, by the digests the Pods run when both snapshots recorded them, else by the reference each spec names
+	Images ImageComparison `json:"images"`
+}
+
+// the ways images are compared
+const (
+	// ImagesByDigest compares the digests the Pods run as well as the spec's reference, both snapshots recorded them
+	ImagesByDigest = "digest"
+	// ImagesByReference compares only the reference each spec names, a tag or a digest, as a snapshot recorded no running digests
+	ImagesByReference = "reference"
+)
+
+// ImageComparison says how images were compared and why
+type ImageComparison struct {
+	// By is ImagesByDigest or ImagesByReference
+	By string `json:"by"`
+	// Why says what made it so, like the side that recorded no running digests
+	Why string `json:"why"`
 }
 
 // WontWork is a resource on one side that names features its side's platform doesnt have, from the capability map
@@ -326,6 +344,9 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	}
 	fs.hostA[0], fs.hostA[1] = res.A.imageHost()
 	fs.hostB[0], fs.hostB[1] = res.B.imageHost()
+	// invoking compareImagesBy to settle how images are compared and read each side's running digests, its defined in images.go
+	var runA, runB runningImages
+	res.Images, runA, runB = compareImagesBy(a, b, back, res.A.Label, res.B.Label)
 	// going through the first side's resources in sorted order, sortedKeys is defined below
 	for _, k := range sortedKeys(as) {
 		ea := as[k]
@@ -349,8 +370,10 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 		if f, why := ids.heldBinding(k, ea, eb); f != nil {
 			vol, identity = append(vol, *f), append(identity, why)
 		}
-		// checking if neither the manifests nor the volumes differ, if so its identical
-		if len(raw) == 0 && len(vol) == 0 {
+		// invoking digestFields for the containers whose running digests differ, when both sides recorded them, its defined in images.go
+		digests := digestFields(k, runA, runB)
+		// checking if neither the manifests, the volumes nor the running digests differ, if so its identical
+		if len(raw) == 0 && len(vol) == 0 && len(digests) == 0 {
 			res.Identical++
 			continue
 		}
@@ -368,13 +391,18 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 		if f, why := cc.exposure(); f != nil {
 			c.Fields, exposed = append(c.Fields, *f), []string{why}
 		}
+		// a running digest that differs always counts, the same reference can name two images
+		var ran []string
+		if len(digests) > 0 {
+			c.Fields, ran = append(c.Fields, digests...), []string{"the running image digests differ, so the same reference names different images on each side"}
+		}
 		// checking if the only difference was the mapped namespace, if so its identical
 		if len(c.Fields) == 0 && len(c.EnvFields) == 0 {
 			res.Identical++
 			continue
 		}
 		// invoking reasons to say what the snapshots tell about why it differs, its defined below
-		c.Reasons = slices.Concat(reasons(ea, eb, res.A.Label, res.B.Label), volWhy, bound, identity, cc.reasons(), exposed)
+		c.Reasons = slices.Concat(reasons(ea, eb, res.A.Label, res.B.Label), volWhy, bound, identity, cc.reasons(), exposed, ran)
 		res.Changed = append(res.Changed, c)
 	}
 	// going through the second side's resources in sorted order, for those the first side lacks

@@ -141,7 +141,7 @@ setdrift export --from-dir ./manifests --cluster-name test -o ./out
 
 *on/off · default off · not with `--from-dir`*
 
-Lists every resource in full. By default, high-volume types (Pods, ReplicaSets, Jobs, ControllerRevisions, EndpointSlices) are listed metadata-only first, and only those no collected object owns are fetched in full, which is much lighter on a big cluster. With this flag every resource is read in one full list per type instead.
+Lists every resource in full. By default, high-volume types (Pods, ReplicaSets, Jobs, ControllerRevisions, EndpointSlices) are listed metadata-only first, and only those no collected object owns are fetched in full, which is much lighter on a big cluster. With this flag every resource is read in one full list per type instead. The snapshot then also records the image digests each workload's Pods run, from their status, which [`diff`](diff.md#output) compares between two such snapshots.
 
 ```sh
 setdrift export --full-list
@@ -229,7 +229,7 @@ setdrift export --unmanaged-only -o ./adopt
 
 ### `--argocd-instance-label`
 
-*text · default `app.kubernetes.io/instance`*
+*text · default none*
 
 A custom label Argo CD's label tracking uses, for an Argo CD whose `argocd-cm` sets `application.instanceLabelKey`. Resources with that label count as managed by Argo CD.
 

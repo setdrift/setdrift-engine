@@ -28,6 +28,7 @@ var decisionKinds = []struct {
 	{"exposure/shop/web", [][]string{{Internal, External}}},
 	{RangesFeature, [][]string{{targetprofile.KeepRanges, targetprofile.AssignRanges}}},
 	{NodeProvisionerFeature, [][]string{{Equivalent, LeaveOut}}},
+	{DefaultClassFeature, [][]string{{AddDefault, AsIs}}},
 	{"object/Widget/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"cloud-resource/Bucket/shop/web", [][]string{{KeepSource, LeaveOut}, {KeepSource, Equivalent, LeaveOut}}},
 	{NetworkPolicyFeature, [][]string{{Require, AcceptUnenforced}}},
@@ -114,6 +115,8 @@ func TestDecisionKindsListed(t *testing.T) {
 				prefix = RangesFeature
 			case "NodeProvisionerFeature":
 				prefix = NodeProvisionerFeature
+			case "DefaultClassFeature":
+				prefix = DefaultClassFeature
 			case "NetworkPolicyFeature", "PolicyKindFeature":
 				prefix = NetworkPolicyFeature
 			case "feature":

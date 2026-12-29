@@ -34,9 +34,19 @@ steps_run() {
   # invoking setdrift translate for the target with --unmatched keep-source
   # checking if it failed, if so its log is printed and the steps stop
   if ! "$setdrift" translate "$exp" --to "$E2E_TO" --unmatched keep-source ${accept[@]+"${accept[@]}"} >"$out/translate.log" 2>&1; then
-    cat "$out/translate.log" >&2
-    say "FAILED: translate"
-    return 1
+    local dec
+    dec=$(ls "$exp"/clusters/*/translations/t*2"${E2E_TO:0:1}"/translate-decisions.yaml 2>/dev/null || true)
+    # checking if it asked about a default StorageClass, if so add-default is chosen, what translate did before it asked, and translate runs again
+    # --unmatched doesnt answer it, and the e2e targets are treated as clusters with no default class
+    if [[ -n $dec ]] && grep -q "^- feature: default-class" "$dec"; then
+      say "choosing add-default for the claims that name no StorageClass"
+      awk '/^- feature: default-class/{f=1} f && /^  choose:/{sub(/choose:.*/, "choose: add-default"); f=0} {print}' "$dec" >"$out/decisions.yaml" && cp "$out/decisions.yaml" "$dec"
+    fi
+    if [[ -z $dec ]] || ! "$setdrift" translate "$exp" --to "$E2E_TO" --unmatched keep-source ${accept[@]+"${accept[@]}"} >>"$out/translate.log" 2>&1; then
+      cat "$out/translate.log" >&2
+      say "FAILED: translate"
+      return 1
+    fi
   fi
   root=$(ls -d "$exp"/clusters/*)
   # finding the translation for this target, its code ends in the first letter of the target, like te2a for AKS

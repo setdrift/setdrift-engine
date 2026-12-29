@@ -186,7 +186,7 @@ func TestDiffArgs(t *testing.T) {
 		{[]string{a, a, "-o", "json"}, "unknown shorthand flag: 'o'"},
 		{[]string{a, a, "--map-namespace", "shop"}, "--map-namespace shop: use A_NS=B_NS"},
 		{[]string{a, filepath.Join(t.TempDir(), "missing.pb")}, "missing.pb: no such file or directory"},
-		{[]string{a, "prod", "--kubeconfig", filepath.Join(t.TempDir(), "none")}, "prod is neither a file or directory here nor a kubeconfig context: --kubeconfig"},
+		{[]string{a, "prod", "--kubeconfig", filepath.Join(t.TempDir(), "none")}, "prod is neither a file, a directory nor a kubeconfig context: --kubeconfig"},
 	} {
 		// checking if each bad argument fails with its message
 		_, err := runDiff(t, tc.args...)

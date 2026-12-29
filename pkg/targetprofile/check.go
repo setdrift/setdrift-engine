@@ -119,6 +119,10 @@ func (ps *problems) checkTarget(t *Target, pl *capability.Platform, cloud *capab
 	if len(defaults) > 1 {
 		ps.add("target.storage", "only one tier can be the default, %s all say default: true", strings.Join(defaults, ", "))
 	}
+	// checking if the target is said to have no default class while a tier says its class is the default
+	if t.NoDefaultClass && len(defaults) > 0 {
+		ps.add("target.noDefaultClass", "says the target has no default StorageClass, but target.storage.%s says default: true", defaults[0])
+	}
 	// checking each ingress class named is a name an IngressClass can have
 	if in := t.Ingress; in != nil {
 		for k, v := range map[string]string{"className": in.ClassName, "internalClass": in.InternalClass, "externalClass": in.ExternalClass} {

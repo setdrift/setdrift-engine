@@ -42,6 +42,8 @@ const (
 	SharedFile = "shared-file"
 	// AsIs keeps a claim as the source has it, for a target that serves it some other way
 	AsIs = "as-is"
+	// AddDefault writes the target's general-ssd StorageClass marked default, for a target with no default class
+	AddDefault = "add-default"
 	// MultiAZ keeps data in several zones on a target that can only do it by hand, so its listed as work to do
 	MultiAZ = "multi-az"
 	// SingleZone accepts a class's disks being kept in one zone on the target
@@ -57,11 +59,14 @@ const (
 // the decisions for other policy kinds, like CiliumNetworkPolicy, are this followed by /kind.group
 const NetworkPolicyFeature = "network-policy-enforcement"
 
+// DefaultClassFeature is the decision on adding a default StorageClass for the claims that name no class, on a target whose clusters come with none
+const DefaultClassFeature = "default-class"
+
 // PolicyKindFeature is the decision name for one policy kind, NetworkPolicyFeature followed by /kind.group
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
 // choices are every choice a decision can take, a decision's own options are some of them
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, MultiAZ, SingleZone, NoIdentity, BelowSource, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges}
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, MultiAZ, SingleZone, NoIdentity, BelowSource, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
@@ -175,6 +180,8 @@ func (d Decision) Subject() string {
 		return k + " " + name
 	case NodeProvisionerFeature:
 		return "Karpenter's AWS install"
+	case DefaultClassFeature:
+		return "the claims that name no StorageClass"
 	case NetworkPolicyFeature:
 		// checking if its another policy kind, if so its named
 		if rest != "" {
@@ -204,6 +211,8 @@ func (d Decision) Describe(choice string) string {
 		words = "to require the target to enforce " + s
 	case AcceptUnenforced:
 		words = "to accept " + s + " not being enforced"
+	case AddDefault:
+		words = "to add a default StorageClass for " + s
 	default:
 		words = choice + " for " + s
 	}

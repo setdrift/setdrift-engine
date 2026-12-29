@@ -251,15 +251,18 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 }
 
 // defaultClass takes the export's objects and its claims, and on a target whose clusters come with no default StorageClass, like EKS, gives the claims that name no class one
-// without it they stay Pending, the class the source marked default is kept as the default, otherwise the target's default tier is written as one, or a profile's class is named
+// without it they stay Pending, the class the source marked default is kept as the default, a profile's default class serves them, or a profile's class is named to mark
+// the target's default tier is written as a default class only when the target profile says the cluster has none, otherwise its decided:
+// a cluster that has a default already would take the overlay's, the newest default, for every other claim that names no class
 func (t *translator) defaultClass(objs []*unstructured.Unstructured, claims []claim) {
 	if !t.variant.NoDefaultClass {
 		return
 	}
 	var names []string
 	for _, c := range claims {
-		// checking if the claim names no class and isnt left out, if so it needs the default
-		if c.class() == "" && !t.r.Patches[t.patchOf(c.o)].Delete {
+		p := t.r.Patches[t.patchOf(c.o)]
+		// checking if the claim names no class, isnt left out, and wasnt given a class above, like a shared one moved to the shared-file class, if so it needs the default
+		if c.class() == "" && !p.Delete && !slices.ContainsFunc(p.Ops, func(op Op) bool { return op.Path == c.path+"/storageClassName" }) {
 			names = append(names, c.what())
 		}
 	}
@@ -273,32 +276,58 @@ func (t *translator) defaultClass(objs []*unstructured.Unstructured, claims []cl
 		}
 	}
 	claimed := fmt.Sprintf("%s %s no StorageClass, and %s clusters come with no default class", strings.Join(names, ", "), text.Word(len(names), "names", "name"), t.tgt.Name)
-	// checking if the profile names the target's general-ssd class, if so it exists on the cluster and only needs marking default
 	if t.profile != nil {
+		// checking if the profile marks a block tier's class the default, if so the target has it and it serves the claims
+		for _, tier := range slices.Sorted(maps.Keys(t.profile.Target.Storage)) {
+			if st := t.profile.Target.Storage[tier]; st.Default && st.Class != "" && tier != "shared-file" {
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the target profile's default class %s serves them", claimed, st.Class))
+				return
+			}
+		}
+		// checking if the profile names the target's general-ssd class, if so it exists on the cluster and only needs marking default
 		if cls := t.profile.Target.Storage["general-ssd"].Class; cls != "" {
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: mark the profile's class %s the default before applying, kubectl annotate storageclass %s %s=true, or the claims stay Pending", claimed, cls, cls, defaultClassAnnotation))
 			return
 		}
 	}
 	// invoking targetTier for the target's default disk tier, its defined in translate.go
-	if tier := t.targetTier("general-ssd"); tier != nil {
-		// invoking ownProvisioner for the target variant's driver, its defined in variant.go
-		prov, _ := t.ownProvisioner(tier.Class.Provisioner)
-		params := map[string]any{}
-		for k, v := range tier.Class.Parameters {
-			params[k] = v
-		}
-		sc := &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
-			"metadata":          map[string]any{"name": tier.Tier, "annotations": map[string]any{defaultClassAnnotation: "true"}},
-			"provisioner":       prov,
-			"parameters":        params,
-			"volumeBindingMode": "WaitForFirstConsumer",
-			"reclaimPolicy":     "Delete",
-		}}
-		t.r.Added = append(t.r.Added, sc)
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the translation adds the StorageClass %s (%s, %s), marked the default, so they bind; leave it out if the cluster already has a default class", claimed, tier.Tier, prov, formatParams(stringParams(params))))
+	tier := t.targetTier("general-ssd")
+	if tier == nil {
+		return
 	}
+	// invoking ownProvisioner for the target variant's driver, its defined in variant.go
+	prov, _ := t.ownProvisioner(tier.Class.Provisioner)
+	params := map[string]any{}
+	for k, v := range tier.Class.Parameters {
+		params[k] = v
+	}
+	why := "as the target profile says the cluster has none (target.noDefaultClass)"
+	// checking if the profile says the cluster has no default class, if not its decided, a default the overlay adds would take other teams' claims too
+	if t.profile == nil || !t.profile.Target.NoDefaultClass {
+		what := fmt.Sprintf("%s. add-default adds the StorageClass %s (%s, %s) marked the default, so they bind. On a cluster that already has a default class, Kubernetes then gives this one, the newest default, to every new claim that names no class, other teams' too. "+
+			"as-is leaves them to the cluster's own default class, and with none they stay Pending. Set target.noDefaultClass: true in the target profile, or mark the target's default class in target.storage, to answer for every translation",
+			claimed, tier.Tier, prov, formatParams(stringParams(params)))
+		switch t.decide(Decision{Feature: DefaultClassFeature, What: what, Options: []string{AddDefault, AsIs}, Basis: Fingerprint(names)}) {
+		case AddDefault:
+			why = "as decided"
+		case AsIs:
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: they're left to the cluster's own default class, as decided, and stay Pending if it has none", claimed))
+			return
+		default:
+			// undecided, the translation stops for it
+			return
+		}
+	}
+	sc := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+		"metadata":          map[string]any{"name": tier.Tier, "annotations": map[string]any{defaultClassAnnotation: "true"}},
+		"provisioner":       prov,
+		"parameters":        params,
+		"volumeBindingMode": "WaitForFirstConsumer",
+		"reclaimPolicy":     "Delete",
+	}}
+	t.r.Added = append(t.r.Added, sc)
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the translation adds the StorageClass %s (%s, %s), marked the default, so they bind, %s", claimed, tier.Tier, prov, formatParams(stringParams(params)), why))
 }
 
 // stringParams takes a class's parameters and gives them back as strings, for formatParams

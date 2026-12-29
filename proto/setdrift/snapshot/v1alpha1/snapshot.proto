@@ -369,6 +369,24 @@ message Inventory {
   // from the objects alone: set by the agent, which never reads Secrets,
   // so what a restore must supply is still known
   repeated SecretReference secret_references = 9;
+  // the image digests each workload's containers run, from its Pods'
+  // status.containerStatuses[].imageID: read only from Pods listed in
+  // full (export --full-list), so diff compares digests and not only tags
+  repeated RunningImage running_images = 10;
+}
+
+// The digests one container of a workload runs, from its Pods' status.
+message RunningImage {
+  string namespace = 1;
+  // the workload the Pods belong to, its controller at the top, like
+  // apps Deployment web; the Pod itself when no controller owns it
+  string group = 2;
+  string kind = 3;
+  string name = 4;
+  // the container's name, init containers included
+  string container = 5;
+  // each sha256 digest its Pods run, sorted; more than one mid-rollout
+  repeated string digests = 6;
 }
 
 // A Secret the captured objects name, found without reading any Secret.

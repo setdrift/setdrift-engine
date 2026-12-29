@@ -162,8 +162,42 @@ func newRootCmd() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "setdrift %s (%s)\n", version.Version, version.Commit)
 		},
 	})
+	// setting root.Version so setdrift --version prints the same line as setdrift version
+	// defining the flag here, as cobra would otherwise add it with -v and a help line of its own
+	root.Version = version.Version
+	root.Flags().Bool("version", false, "print the version, the same as setdrift version")
+	root.SetVersionTemplate(fmt.Sprintf("setdrift %s (%s)\n", version.Version, version.Commit))
+	// invoking plainFlagUsages in the usage text in place of FlagUsages, so a bool flag shows as --force and not --force[=true|false], its defined below
+	cobra.AddTemplateFunc("plainFlagUsages", plainFlagUsages)
+	root.SetUsageTemplate(strings.NewReplacer(
+		".LocalFlags.FlagUsages", "plainFlagUsages .LocalFlags",
+		".InheritedFlags.FlagUsages", "plainFlagUsages .InheritedFlags",
+	).Replace(root.UsageTemplate()))
 	return root
 }
+
+// plainFlagUsages takes a command's flags and gives back their usage lines with no [=true|false] after a bool flag
+// pflag adds it for every bool, so the bools are shown through plainValue, which hides that the flag takes no value
+func plainFlagUsages(fs *pflag.FlagSet) string {
+	shown := pflag.NewFlagSet(fs.Name(), pflag.ContinueOnError)
+	shown.SortFlags = fs.SortFlags
+	fs.VisitAll(func(f *pflag.Flag) {
+		c := *f
+		// checking if its a bool, if so its value is wrapped so the line shows only its name
+		if f.Value.Type() == "bool" {
+			c.Value = plainValue{f.Value}
+		}
+		shown.AddFlag(&c)
+	})
+	return shown.FlagUsages()
+}
+
+// plainValue holds a flag's value for its usage line only, without the IsBoolFlag that makes pflag print [=true|false]
+type plainValue struct{ v pflag.Value }
+
+func (p plainValue) String() string     { return p.v.String() }
+func (p plainValue) Set(s string) error { return p.v.Set(s) }
+func (p plainValue) Type() string       { return p.v.Type() }
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

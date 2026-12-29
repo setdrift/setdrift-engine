@@ -132,7 +132,7 @@ under redacted/, outside every kustomization.yaml.`,
 	f.BoolVar(&o.noSnapshot, "no-snapshot", false, "write no snapshot files")
 	f.BoolVar(&o.force, "force", false, "write into a non-empty output directory, replacing clusters/<cluster>/ in it (asks first)")
 	f.BoolVarP(&o.yes, "yes", "y", false, "with --force, replace without asking")
-	f.StringVar(&o.argoInstanceLabel, "argocd-instance-label", provenance.DefaultArgoInstanceLabel, "custom label Argo CD's label tracking uses (application.instanceLabelKey in argocd-cm); the default app.kubernetes.io/instance is never read, since every Helm chart sets it")
+	f.StringVar(&o.argoInstanceLabel, "argocd-instance-label", "", "custom label Argo CD's label tracking uses; set it when argocd-cm sets application.instanceLabelKey. Argo CD's own default, app.kubernetes.io/instance, is never read, since every Helm chart sets it")
 	f.StringVar(&o.externalSecrets, "external-secrets", "auto", "secret manager the ExternalSecrets written for redacted Secrets read from: "+strings.Join(kustomize.ExternalSecretProviders, ", ")+
 		", or none (auto: AWS Secrets Manager on a cluster on AWS, otherwise generic, with store examples for the common secret managers)")
 	f.StringVar(&o.secretStore, "secret-store", "", "name of the External Secrets store the ExternalSecrets reference (default "+kustomize.DefaultStoreName+")")
@@ -466,11 +466,31 @@ type source struct {
 	cluster *snapshotv1alpha1.Cluster
 }
 
+// checkFromDir takes the --from-dir path and gives back an error that says what to give when it cant be read, or nil when its empty or there
+func checkFromDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	_, err := os.Stat(dir)
+	// checking if the path doesnt exist, if so the error says what to give, like translate's
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s doesn't exist: give --from-dir a directory of manifests or a manifest file", dir)
+	}
+	if err != nil {
+		return fmt.Errorf("can't read --from-dir %s: %w", dir, err)
+	}
+	return nil
+}
+
 // open connects to the cluster or the directory the flags name, failing fast on a bad kubeconfig, an unreachable cluster or bad cloud credentials
 func (o *exportOptions) open(cmd *cobra.Command) (*source, error) {
 	src := &source{plat: &platform.Stage{}, cluster: &snapshotv1alpha1.Cluster{Name: o.clusterName}}
 	// checking if --from-dir was given, if so a directory is read and no cluster is contacted
 	if o.fromDir != "" {
+		// invoking checkFromDir to say plainly when --from-dir names a path that isnt there, its defined above
+		if err := checkFromDir(o.fromDir); err != nil {
+			return nil, err
+		}
 		// collect.FileSource reads the manifests from the directory, its defined in pkg/collect/files.go, building its Kustomizations with kbuild.Build, its defined in pkg/collect/kbuild/kbuild.go
 		src.collector = collect.FileSource{Dir: o.fromDir, Build: kbuild.Build}
 		// a directory has no nodes or API server, so the platform comes from what the manifests name
