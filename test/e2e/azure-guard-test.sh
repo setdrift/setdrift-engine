@@ -21,6 +21,14 @@ g=/subscriptions/$account/resourceGroups/$e2e_group
 mc=$g/providers/Microsoft.ContainerService/managedClusters
 mi=$g/providers/Microsoft.ManagedIdentity/userAssignedIdentities
 ra=providers/Microsoft.Authorization/roleAssignments
+# the fixture cluster, its group and the node resource group read from it, as a fixture run sets them
+fixture_name=setdrift-fixture
+fixture_rg=setdrift-fixtures-rg
+fixture_node_rg=MC_setdrift-fixtures-rg_setdrift-fixture_eastus
+fixture_uids="0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+fx=/subscriptions/$account/resourceGroups/$fixture_node_rg/providers
+fxc=/subscriptions/$account/resourceGroups/$fixture_rg/providers/Microsoft.ContainerService/managedClusters/$fixture_name
+fxp=sd-e2e-$run-
 log=$(mktemp)
 # cleanup deletes the delete log however the test ends
 cleanup() {
@@ -39,6 +47,21 @@ az() {
     # reading the id from --ids, wherever it sits among the flags
     id=$(printf '%s\n' "$@" | sed -n '/^--ids$/{n;p;}')
     # the tags of each resource the table knows, by id
+    # the fixture's node resource group answers its tags as json, as a fixture run reads them
+    if [[ $* == *"--query tags -o json"* ]]; then
+      case $id in
+      "$fx/Microsoft.Network/publicIPAddresses/ip-run") echo "{\"k8s-azure-service\": \"${fxp}apps/web\"}" ;;
+      "$fx/Microsoft.Network/publicIPAddresses/ip-shared") echo "{\"k8s-azure-service\": \"${fxp}apps/web,shop/front\"}" ;;
+      "$fx/Microsoft.Network/publicIPAddresses/ip-shop") echo '{"k8s-azure-service": "shop/front"}' ;;
+      "$fx/Microsoft.Network/publicIPAddresses/ip-other-run") echo '{"k8s-azure-service": "sd-e2e-0000other-apps/web"}' ;;
+      "$fx/Microsoft.Network/publicIPAddresses/egress") echo '{}' ;;
+      "$fx/Microsoft.Compute/disks/pvc-run") echo "{\"kubernetes.io-created-for-pvc-namespace\": \"${fxp}apps\"}" ;;
+      "$fx/Microsoft.Compute/disks/pvc-shop") echo '{"kubernetes.io-created-for-pvc-namespace": "shop"}' ;;
+      "$fx/Microsoft.Compute/virtualMachineScaleSets/nodes") echo "{\"k8s-azure-service\": \"${fxp}apps/web\"}" ;;
+      *) echo "ERROR: (ResourceNotFound) The Resource was not found." >&2; return 3 ;;
+      esac
+      return 0
+    fi
     case $id in
     "$mc/$name" | "$mi/sd-e2e-orders-$run") echo "$run" ;;
     "$mc/setdrift-e2e-aks-20261220110000beef") echo 20261220110000beef ;;
@@ -53,7 +76,7 @@ az() {
     *) echo "ERROR: (ResourceGroupNotFound) Resource group could not be found." >&2; return 3 ;;
     esac
     ;;
-  "resource delete" | "group delete" | "role assignment") echo "$*" >>"$log" ;;
+  "resource delete" | "group delete" | "role assignment" | "network lb") echo "$*" >>"$log" ;;
   *) echo "unexpected az $*" >&2; return 1 ;;
   esac
 }
@@ -104,6 +127,44 @@ refused "a role assignment on another run's cluster" role-assignment "$mc/setdri
 refused "something that isn't a role assignment, as one" role-assignment "$mc/platform"
 refused "an unknown kind" group "$e2e_group"
 run="" refused "anything, with no run id" resource "$mc/platform"
+
+# a fixture run: only what AKS made in the fixture's node resource group for this run alone, never the fixture itself
+refused "the fixture cluster" resource "$fxc"
+refused "the fixture cluster, as a fixture resource" fixture-resource "$fxc"
+refused "the fixture's group" node-group "$fixture_rg"
+refused "the fixture's node resource group" node-group "$fixture_node_rg"
+refused "the fixture's node resource group, as a resource" resource "/subscriptions/$account/resourceGroups/$fixture_node_rg"
+refused "a public IP serving a Service of the fixture" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-shop"
+refused "a public IP shared by this run and the fixture" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-shared"
+refused "a public IP of another run" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-other-run"
+refused "a public IP with no Service tag, like the egress" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/egress"
+refused "a disk of the fixture's own claim" fixture-resource "$fx/Microsoft.Compute/disks/pvc-shop"
+refused "a node scale set, even tagged for this run" fixture-resource "$fx/Microsoft.Compute/virtualMachineScaleSets/nodes"
+refused "a resource of this run's tags in another group" fixture-resource "/subscriptions/$account/resourceGroups/setdrift-platform-rg/providers/Microsoft.Compute/disks/pvc-run"
+refused "an id climbing out of the node resource group" fixture-resource "$fx/../../setdrift-platform-rg/providers/Microsoft.Compute/disks/pvc-run"
+refused "a load balancer rule of another Service" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|rule|a11112222333344445555666677778888-TCP-80"
+refused "a load balancer rule in another group" fixture-lb-part "/subscriptions/$account/resourceGroups/setdrift-platform-rg/providers/Microsoft.Network/loadBalancers/kubernetes|rule|a${fixture_uids}-TCP-80"
+refused "a load balancer part that isnt a rule, frontend or probe" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|backend-pool|a${fixture_uids}"
+fixture_node_rg="" refused "anything in the node resource group when it isnt known" fixture-resource "$fx/Microsoft.Compute/disks/pvc-run"
+allowed "this run's public IP in the fixture's node resource group" 1 fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+allowed "this run's claim disk in the fixture's node resource group" 1 fixture-resource "$fx/Microsoft.Compute/disks/pvc-run"
+allowed "this run's load balancer rule" 1 fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes-internal|rule|a${fixture_uids}-TCP-80"
+allowed "a fixture resource already gone" 0 fixture-resource "$fx/Microsoft.Compute/disks/gone"
+
+# az aks on the fixture: reads only
+aks_op() {
+  local what=$1 want=$2
+  shift 2
+  if (guard_aks_op "$@") 2>/dev/null; then got=allowed; else got=refused; fi
+  if [[ $got == "$want" ]]; then say "ok: $want $what"; else say "FAILED: $what was $got"; fails=$((fails + 1)); fi
+}
+for verb in stop start delete scale update upgrade nodepool-delete; do
+  aks_op "az aks $verb on the fixture" refused "$verb" "$fixture_name" "$fixture_rg"
+done
+aks_op "az aks stop on the fixture, named in other case" refused stop SetDrift-Fixture SETDRIFT-FIXTURES-RG
+aks_op "az aks show on the fixture" allowed show "$fixture_name" "$fixture_rg"
+aks_op "az aks get-credentials on the fixture" allowed get-credentials "$fixture_name" "$fixture_rg"
+aks_op "az aks stop on a test cluster" allowed stop setdrift-test-std setdrift-testclusters-rg
 
 allowed "this run's role assignment on its cluster" 1 role-assignment "$mc/$name/$ra/22222222-2222-2222-2222-222222222222"
 allowed "this run's identity" 1 resource "$mi/sd-e2e-orders-$run"

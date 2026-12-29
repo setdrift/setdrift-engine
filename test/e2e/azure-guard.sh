@@ -5,9 +5,15 @@
 #   a resource in setdrift-e2e-testing-rg tagged setdrift-e2e-run with the id of this run
 #   a role assignment scoped to such a resource
 #   the node resource group setdrift-e2e-node-<run> whose managedBy is the cluster of this run
+#   on a fixture run, a public IP, disk or snapshot in the fixture cluster's own node resource group that the cluster made for this run alone,
+#   found by the tags AKS puts on it, the Service or claim namespace it was made for, which must be one of this run's sd-e2e-<run>- namespaces
+#   on a fixture run, a rule, frontend or probe of a load balancer in that group named for a load balancer Service of this run, a<uid>
 # the group setdrift-e2e-testing-rg itself is never a target, it stays between runs
+# the fixture cluster, its group and its node resource group are never a target, and guard_aks_op refuses any az aks call that would stop, start, change or delete it
 #
 # the caller sets account to the subscription id, run to the id of the run and name to the name of its cluster
+# on a fixture run it also sets fixture_name and fixture_rg to the fixture cluster and its group, fixture_node_rg to the node resource group
+# it read from that cluster's nodeResourceGroup, and fixture_uids to the uids, without dashes, of the run's load balancer Services
 # it also defines say, which cloud-run.sh does
 
 # the one group the Azure e2e works in
@@ -50,7 +56,81 @@ guard_owned() {
   echo present
 }
 
-# guard_delete takes a kind, resource, role-assignment or node-group, and the resource id, assignment id or group name
+# guard_fixture_target takes a target and refuses it when its the fixture cluster, its group or its node resource group
+guard_fixture_target() {
+  local lt
+  lt=$(lower "$1")
+  [[ -n ${fixture_name:-} && -n ${fixture_rg:-} ]] || return 0
+  if [[ $lt == "$(lower "/subscriptions/$account/resourceGroups/$fixture_rg/providers/Microsoft.ContainerService/managedClusters/$fixture_name")" ||
+    $lt == "$(lower "$fixture_rg")" || $lt == "$(lower "/subscriptions/$account/resourceGroups/$fixture_rg")" ||
+    (-n ${fixture_node_rg:-} && ($lt == "$(lower "$fixture_node_rg")" || $lt == "$(lower "/subscriptions/$account/resourceGroups/$fixture_node_rg")")) ]]; then
+    refuse "$1 is the fixture cluster $fixture_name or one of its groups, which a test never deletes"
+    return 1
+  fi
+}
+
+# guard_aks_op takes an az aks verb, a cluster and its group, and refuses any verb but a read on the fixture cluster
+# the fixture always runs, so a test never stops, starts, scales, updates or deletes it
+guard_aks_op() {
+  local verb=$1 cluster=$2 group=$3
+  [[ -n ${fixture_name:-} ]] || return 0
+  [[ $(lower "$cluster") == "$(lower "$fixture_name")" && $(lower "$group") == "$(lower "${fixture_rg:-}")" ]] || return 0
+  case $verb in
+    show | get-credentials | list | nodepool-list) return 0 ;;
+  esac
+  refuse "az aks $verb on the fixture cluster $fixture_name, a test only reads it"
+  return 1
+}
+
+# guard_fixture_owned takes a resource id in the fixture's node resource group and checks AKS made it for this run alone
+# it prints present when it did, gone when no such resource exists, and returns 1 with a reason for anything else
+guard_fixture_owned() {
+  local id=$1 lid prefix tags err value e own
+  if [[ -z ${fixture_node_rg:-} ]]; then
+    refuse "the fixture's node resource group isnt known, so nothing in it can be checked"
+    return 1
+  fi
+  lid=$(lower "$id")
+  prefix=$(lower "/subscriptions/$account/resourceGroups/$fixture_node_rg/providers/")
+  if [[ $id == *..* || $id == *[[:space:]]* || $lid != "$prefix"?* ]]; then
+    refuse "$id is not a resource in the fixture's node resource group $fixture_node_rg"
+    return 1
+  fi
+  err=$(mktemp)
+  if ! tags=$(az resource show --subscription "$account" --ids "$id" --query tags -o json 2>"$err"); then
+    if grep -qiE 'notfound|not found|could not be found' "$err"; then
+      rm -f "$err"
+      echo gone
+      return 0
+    fi
+    rm -f "$err"
+    refuse "could not read the tags of $id"
+    return 1
+  fi
+  rm -f "$err"
+  own="sd-e2e-$run-"
+  case $lid in
+    "$prefix"microsoft.network/publicipaddresses/*)
+      # AKS tags an address with every Service it serves, namespace/name joined by commas, each must be the run's
+      value=$(jq -r '.["k8s-azure-service"] // ""' <<<"${tags:-null}" 2>/dev/null)
+      [[ -n $value ]] || { refuse "$id has no k8s-azure-service tag, so AKS didn't make it for a Service"; return 1; }
+      for e in ${value//,/ }; do
+        [[ $e == "$own"*/* ]] || { refuse "$id serves $e, which isn't a Service of this run"; return 1; }
+      done
+      ;;
+    "$prefix"microsoft.compute/disks/* | "$prefix"microsoft.compute/snapshots/*)
+      value=$(jq -r '.["kubernetes.io-created-for-pvc-namespace"] // .["kubernetes.io-created-for-volumesnapshot-namespace"] // ""' <<<"${tags:-null}" 2>/dev/null)
+      [[ $value == "$own"* ]] || { refuse "$id was made for the namespace ${value:-<none>}, not one of this run's"; return 1; }
+      ;;
+    *)
+      refuse "$id is not a public IP, disk or snapshot, the only kinds a fixture run deletes there"
+      return 1
+      ;;
+  esac
+  echo present
+}
+
+# guard_delete takes a kind, resource, role-assignment, node-group, fixture-resource or fixture-lb-part, and the resource id, assignment id, group name or load balancer part
 # it deletes the target only when the rules at the top of this file allow it, returns 0 when its gone, and 1 with a reason when refused
 guard_delete() {
   local kind=$1 target=$2 state lt lscope scope managed cluster err
@@ -59,6 +139,7 @@ guard_delete() {
     refuse "no run id, subscription or cluster name set"
     return 1
   fi
+  guard_fixture_target "$target" || return 1
   case $kind in
   resource)
     state=$(guard_owned "$target") || return 1
@@ -111,6 +192,29 @@ guard_delete() {
     fi
     say "deleting node resource group $target"
     az group delete --subscription "$account" --name "$target" --yes --output none
+    ;;
+  fixture-resource)
+    state=$(guard_fixture_owned "$target") || return 1
+    [[ $state == gone ]] && { say "already gone: $target"; return 0; }
+    say "deleting $target"
+    az resource delete --subscription "$account" --ids "$target" --output none
+    ;;
+  fixture-lb-part)
+    # the target is the load balancer's id, the part, rule, frontend-ip or probe, and its name, joined by |
+    local lb part pname uid ok=""
+    IFS='|' read -r lb part pname <<<"$target"
+    if [[ -z ${fixture_node_rg:-} || $(lower "$lb") != "$(lower "/subscriptions/$account/resourceGroups/$fixture_node_rg/providers/Microsoft.Network/loadBalancers/")"?* || $lb == *..* ]]; then
+      refuse "$lb is not a load balancer in the fixture's node resource group"
+      return 1
+    fi
+    case $part in rule | frontend-ip | probe) ;; *) refuse "$part is not a rule, frontend-ip or probe"; return 1 ;; esac
+    # checking the part is named for a load balancer Service of this run, a<uid>, so a part of any other Service is refused
+    for uid in ${fixture_uids:-}; do
+      [[ -n $uid && $pname == a"$uid"* ]] && ok=1
+    done
+    [[ -n $ok ]] || { refuse "$pname is not named for a load balancer Service of this run"; return 1; }
+    say "deleting load balancer $part $pname"
+    az network lb "$part" delete --subscription "$account" --resource-group "$fixture_node_rg" --lb-name "${lb##*/}" --name "$pname" --output none
     ;;
   *)
     refuse "unknown kind $kind"

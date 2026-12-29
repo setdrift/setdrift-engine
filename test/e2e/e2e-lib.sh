@@ -35,6 +35,21 @@ e2e_transient_aws='Throttling|RequestLimitExceeded|TooManyRequests|ServiceUnavai
 # a download of a pinned input, curl's 5xx, 429 and 408 answers and its network errors by exit code, and helm pull's, never a 404 or a bad digest
 e2e_transient_fetch='returned error: (5[0-9][0-9]|429|408)|curl: \((5|6|7|16|18|28|35|52|55|56|92)\)|failed to fetch|failed to download|could not download|5[0-9][0-9] [A-Z][a-z]+|TLS handshake timeout|connection reset|connection refused|i/o timeout|no such host|unexpected EOF|Client\.Timeout exceeded'
 
+# the namespaces the fixtures make, which a fixture run renames sd-e2e-<run>-<name> so they are its own and easy to tell apart
+e2e_fixture_namespaces="sd-apps sd-ssa sd-imperative sd-flux sd-argo sd-helm sd-identity"
+
+# e2e_ns takes a namespace of the fixtures and prints the name it has in this run
+# on a fixture run, when E2E_FIXTURE_RUN holds the run's id, sd-apps is sd-e2e-<run>-apps, on any other run its sd-apps
+e2e_ns() {
+  local n
+  if [[ -n ${E2E_FIXTURE_RUN:-} ]]; then
+    for n in $e2e_fixture_namespaces; do
+      [[ $1 == "$n" ]] && { echo "sd-e2e-$E2E_FIXTURE_RUN-${1#sd-}"; return 0; }
+    done
+  fi
+  echo "$1"
+}
+
 # e2e_reads_stdin takes a command and succeeds when it reads its input from stdin, like kubectl apply -f -
 e2e_reads_stdin() {
   local prev=""
@@ -257,16 +272,17 @@ e2e_dns_probe() {
 }
 
 # e2e_dns_probe_once takes a context and runs a short Pod that resolves the cluster's own API service and github.com, then deletes it
+# the Pod runs in default, or in the namespace E2E_PROBE_NS names, which a fixture run sets to one of its own
 # it shows in-cluster DNS and egress work before anything installs, and it is gone before any export
 e2e_dns_probe_once() {
-  local ctx=$1 state=""
-  kubectl --context "$ctx" -n default delete pod sd-e2e-dns-probe --ignore-not-found --request-timeout=60s >/dev/null 2>&1 || true
+  local ctx=$1 state="" pns=${E2E_PROBE_NS:-default}
+  kubectl --context "$ctx" -n "$pns" delete pod sd-e2e-dns-probe --ignore-not-found --request-timeout=60s >/dev/null 2>&1 || true
   retry kube 180 -- kubectl --context "$ctx" --request-timeout=60s apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: Pod
 metadata:
   name: sd-e2e-dns-probe
-  namespace: default
+  namespace: $pns
 spec:
   restartPolicy: Never
   containers:
@@ -277,21 +293,21 @@ spec:
       requests: {cpu: 10m, memory: 16Mi}
 YAML
   e2e_dns_probe_done() {
-    state=$(kubectl --context "$ctx" -n default get pod sd-e2e-dns-probe --request-timeout=20s -o jsonpath='{.status.phase}')
+    state=$(kubectl --context "$ctx" -n "$pns" get pod sd-e2e-dns-probe --request-timeout=20s -o jsonpath='{.status.phase}')
     [[ $state == Succeeded || $state == Failed ]]
   }
   e2e_wait_until 300 "the DNS probe Pod finishing" e2e_dns_probe_done || true
   # checking if the probe resolved both names, if not its log goes to the run's folder and the gate fails
   if [[ $state != Succeeded ]]; then
     # the log and the describe of the Pod, whose events say why one is still Pending, such as an image pull or no node to run on
-    { kubectl --context "$ctx" -n default logs sd-e2e-dns-probe 2>&1; echo "--- describe"
-      kubectl --context "$ctx" -n default describe pod sd-e2e-dns-probe 2>&1; } >"${e2e_keep:-/tmp}/dns-probe.log" || true
+    { kubectl --context "$ctx" -n "$pns" logs sd-e2e-dns-probe 2>&1; echo "--- describe"
+      kubectl --context "$ctx" -n "$pns" describe pod sd-e2e-dns-probe 2>&1; } >"${e2e_keep:-/tmp}/dns-probe.log" || true
     say "FAILED: in-cluster DNS or egress (pod $state), its log and describe are in ${e2e_keep:-/tmp}/dns-probe.log, its events:"
     sed -n '/^Events:/,$p' "${e2e_keep:-/tmp}/dns-probe.log" >&2
-    kubectl --context "$ctx" -n default delete pod sd-e2e-dns-probe --ignore-not-found --request-timeout=60s >/dev/null 2>&1 || true
+    kubectl --context "$ctx" -n "$pns" delete pod sd-e2e-dns-probe --ignore-not-found --request-timeout=60s >/dev/null 2>&1 || true
     return 1
   fi
-  retry kube 120 -- kubectl --context "$ctx" --request-timeout=60s -n default delete pod sd-e2e-dns-probe --ignore-not-found >/dev/null
+  retry kube 120 -- kubectl --context "$ctx" --request-timeout=60s -n "$pns" delete pod sd-e2e-dns-probe --ignore-not-found >/dev/null
 }
 
 # gate_cluster_ready takes a context and the node count to expect, 0 for modes that start without nodes, and gates a fresh cluster

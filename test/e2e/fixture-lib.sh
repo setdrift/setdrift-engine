@@ -1,0 +1,428 @@
+#!/usr/bin/env bash
+# holds what a run on a standing fixture cluster needs, sourced by fixture.sh and testclusters.sh, and tested by fixture-test.sh
+# a fixture cluster stays between runs and runs other things too, the agent of the fixture org, acme/shop and on Azure CI runners
+# so a run works only in what it makes, and finds that only by its own id, never by a broad name pattern
+#   its namespaces are sd-e2e-<run>-<name>, see e2e_ns in e2e-lib.sh
+#   every other object it applies carries the label setdrift.io/e2e-run=<run>
+#   the cloud resources the cluster makes for it are found by the namespace or service they were made for, which the cloud tags them with
+# it refuses to apply over an object that exists without its label, so a run never changes what the fixture runs
+#
+# the caller sources e2e-lib.sh first, for say, retry, kc and e2e_wait_until, and sets e2e_ctx to the fixture's context
+
+# the label every object a fixture run applies carries, its value the run's id
+fx_label=setdrift.io/e2e-run
+
+# fx_config takes a cloud, azure, aws or gcp, and sets the fixture of that cloud from the FIXTURE_ variables or their defaults
+# the defaults are the names the infrastructure repo gives them, an account, subscription id or project id is never one, it comes from the environment
+# every value is checked before any call, so none can carry a flag or a second name
+fx_config() {
+  fx_cloud=$1
+  fx_nodes=${FIXTURE_NODES:-${TESTCLUSTERS_STD_NODES:-3}}
+  case $fx_cloud in
+    azure)
+      fx_cluster=${FIXTURE_AZURE_CLUSTER:-setdrift-fixture}
+      fx_rg=${FIXTURE_AZURE_RESOURCE_GROUP:-setdrift-fixtures-rg}
+      fx_sub=${FIXTURE_AZURE_SUBSCRIPTION:-setdrift-mfs-sub}
+      fx_org_cluster=${FIXTURE_ORG_CLUSTER:-azure-fixture}
+      [[ $fx_rg =~ ^[A-Za-z0-9._-]{1,90}$ ]] || { say "REFUSED: $fx_rg is not a resource group name"; return 1; }
+      [[ $fx_sub =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { say "REFUSED: $fx_sub is not a subscription name or id"; return 1; }
+      ;;
+    aws)
+      fx_cluster=${FIXTURE_AWS_CLUSTER:-sd-aws-fixture-eks}
+      fx_pool=${FIXTURE_AWS_NODEGROUP:-sd-aws-fixture-ng}
+      fx_region=${FIXTURE_AWS_REGION:-us-east-2}
+      # an empty profile leaves the AWS CLI to its own chain, like the environment's keys of a headless run
+      fx_profile=${FIXTURE_AWS_PROFILE-setdrift}
+      fx_org_cluster=${FIXTURE_ORG_CLUSTER:-}
+      [[ $fx_region =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]] || { say "REFUSED: $fx_region is not an AWS region"; return 1; }
+      [[ -z $fx_profile || $fx_profile =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { say "REFUSED: $fx_profile is not an AWS profile name"; return 1; }
+      ;;
+    gcp)
+      fx_cluster=${FIXTURE_GCP_CLUSTER:-sd-gcp-fixture-gke}
+      fx_pool=${FIXTURE_GCP_POOL:-sd-gcp-fixture-pool}
+      fx_zone=${FIXTURE_GCP_ZONE:-us-central1-a}
+      fx_project=${FIXTURE_GCP_PROJECT:-${TESTCLUSTERS_GCP_PROJECT:-}}
+      fx_org_cluster=${FIXTURE_ORG_CLUSTER:-}
+      [[ -n $fx_project ]] || { say "set FIXTURE_GCP_PROJECT to the exact project id of the GCP fixture"; return 1; }
+      [[ $fx_project =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || { say "REFUSED: $fx_project is not a GCP project id"; return 1; }
+      [[ $fx_zone =~ ^[a-z]+-[a-z]+[0-9]-[a-z]$ ]] || { say "REFUSED: $fx_zone is not a GCP zone"; return 1; }
+      ;;
+    *) say "the cloud is azure, aws or gcp, not ${fx_cloud:-none}"; return 1 ;;
+  esac
+  [[ $fx_cluster =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { say "REFUSED: $fx_cluster is not a cluster name"; return 1; }
+  [[ -z ${fx_pool:-} || $fx_pool =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { say "REFUSED: $fx_pool is not a node group or pool name"; return 1; }
+  [[ -z $fx_org_cluster || $fx_org_cluster =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { say "REFUSED: $fx_org_cluster is not a cluster name"; return 1; }
+  [[ $fx_nodes =~ ^[1-3]$ ]] || { say "REFUSED: FIXTURE_NODES is $fx_nodes, it must be a whole number from 1 to 3"; return 1; }
+}
+
+# fx_new_run picks the id of a run and sets E2E_FIXTURE_RUN to it, the time to the minute and 4 random hex digits
+# it stays short so sd-e2e-<run>-<name> fits a namespace name, and lower case so it fits every label and tag
+fx_new_run() {
+  E2E_FIXTURE_RUN=$(date -u +%m%d%H%M)$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')
+  export E2E_FIXTURE_RUN
+}
+
+# fx_check_run succeeds when E2E_FIXTURE_RUN is a run id, so an empty or odd one never matches what another run made
+fx_check_run() {
+  [[ ${E2E_FIXTURE_RUN:-} =~ ^[a-z0-9]{6,20}$ ]] || { say "REFUSED: E2E_FIXTURE_RUN '${E2E_FIXTURE_RUN:-}' is not a run id"; return 1; }
+}
+
+# fx_prefix prints the start of every namespace of this run
+fx_prefix() { echo "sd-e2e-$E2E_FIXTURE_RUN-"; }
+
+# fixture_kubefile prints the kubeconfig testclusters.sh writes for the fixture, its context named for the cluster
+fixture_kubefile() { echo "$HOME/.kube/$fx_cluster"; }
+
+# fx_gate gates the fixture before the run's load, as gate_cluster_ready does a fresh cluster, but only reads the cluster
+# and runs its DNS probe in a namespace of the run, E2E_PROBE_NS, never in default
+fx_gate() {
+  local host
+  say "gating $e2e_ctx: DNS, API steady, nodes Ready, kube-system available, in-cluster DNS in ${E2E_PROBE_NS:?}"
+  host=$(e2e_api_host "$e2e_ctx")
+  e2e_wait_until 180 "the API name $host resolving" e2e_resolves "$host"
+  e2e_api_steady "$e2e_ctx" 12 600
+  e2e_wait_until 600 "the nodes Ready" e2e_nodes_ready "$e2e_ctx" 1
+  e2e_wait_until 600 "every kube-system Deployment available" e2e_all_available "$e2e_ctx" kube-system ||
+    { say "not available in kube-system: $(e2e_unavailable "$e2e_ctx" kube-system 2>/dev/null | tr '\n' ' ')"; return 1; }
+  kc create namespace "$E2E_PROBE_NS" --dry-run=client -o yaml | fx_render - | kc apply -f - >/dev/null
+  e2e_dns_probe "$e2e_ctx"
+  # e2e_ready_at is read by e2e-lib.sh's teardown steps
+  # shellcheck disable=SC2034
+  e2e_ready_at=$(date +%s)
+}
+
+# fx_render takes a manifest file, - for stdin, and prints it as this run applies it: the fixtures' namespaces renamed and every object labeled
+# off a fixture run it prints the file as it is
+fx_render() {
+  if [[ -z ${E2E_FIXTURE_RUN:-} ]]; then
+    cat "$1"
+    return
+  fi
+  fx_check_run || return 1
+  # renaming only whole names, never one inside a longer name, then labeling offline, so nothing reaches the cluster here
+  # kubectl prints the objects as a stream of JSON objects, which are split here into YAML documents, one per object, in their order
+  perl -pe 'BEGIN { $r = shift } s/(?<![A-Za-z0-9-])sd-(apps|ssa|imperative|flux|argo|helm|identity)(?![A-Za-z0-9-])/sd-e2e-$r-$1/g' "$E2E_FIXTURE_RUN" "$1" |
+    KUBECONFIG=/dev/null kubectl label --local -f - -o json "$fx_label=$E2E_FIXTURE_RUN" --overwrite |
+    python3 -I -c '
+import json, sys
+text, dec, i = sys.stdin.read(), json.JSONDecoder(), 0
+while True:
+    while i < len(text) and text[i].isspace():
+        i += 1
+    if i >= len(text):
+        break
+    obj, i = dec.raw_decode(text, i)
+    for o in obj.get("items", [obj]) if obj.get("kind") == "List" else [obj]:
+        print("---")
+        print(json.dumps(o))
+'
+}
+
+# fx_foreign takes a rendered manifest file and kubectl flags, like -n argocd, and prints each object in it that exists without this run's label
+# a failed read fails, so an object that couldnt be checked is never applied over
+fx_foreign() {
+  local file=$1 out
+  shift
+  out=$(kc get -f "$file" "$@" --ignore-not-found -o json) || return 1
+  [[ -n $out ]] || return 0
+  jq -r --arg l "$fx_label" --arg run "$E2E_FIXTURE_RUN" '(if .items then .items[] else . end)
+    | select((.metadata.labels[$l] // "") != $run) | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name)"' <<<"$out"
+}
+
+# fx_apply takes a manifest file and the flags of kubectl apply, and applies it as this run, refusing it when any object in it belongs to someone else
+# kubectl flags after -- are given to the check alone, like the -n of a manifest with no namespaces, which the apply flags carry too
+# off a fixture run its kubectl apply as before
+fx_apply() {
+  local file=$1 rendered foreign
+  shift
+  local flags=() extra=()
+  while (($#)); do
+    if [[ $1 == -- ]]; then shift; extra=("$@"); break; fi
+    flags+=("$1")
+    shift
+  done
+  if [[ -z ${E2E_FIXTURE_RUN:-} ]]; then
+    kc apply ${flags[@]+"${flags[@]}"} -f "$file"
+    return
+  fi
+  rendered=$(mktemp)
+  fx_render "$file" >"$rendered" || { rm -f "$rendered"; return 1; }
+  if ! foreign=$(fx_foreign "$rendered" ${extra[@]+"${extra[@]}"}); then
+    rm -f "$rendered"
+    say "REFUSED: couldn't check $(basename "$file") against the cluster, nothing of it applied"
+    return 1
+  fi
+  if [[ -n $foreign ]]; then
+    rm -f "$rendered"
+    say "REFUSED: $(basename "$file") would change objects this run didn't make, nothing of it applied:"
+    printf '%s\n' "$foreign" | sed 's/^/    /' >&2
+    return 1
+  fi
+  kc apply ${flags[@]+"${flags[@]}"} -f "$rendered"
+  local rc=$?
+  rm -f "$rendered"
+  return "$rc"
+}
+
+# fx_free takes a namespace and CRD names and succeeds when each is missing or carries this run's label
+# a tool the fixture runs itself, like the Argo CD of the Azure fixture, isnt free, so a run never installs over it
+fx_free() {
+  local ns=$1 out crd
+  shift
+  out=$(kc get namespace "$ns" --ignore-not-found -o jsonpath="{.metadata.labels.setdrift\.io/e2e-run}|{.metadata.name}") || return 1
+  [[ -z $out || ${out%%|*} == "$E2E_FIXTURE_RUN" ]] || return 1
+  for crd in "$@"; do
+    out=$(kc get crd "$crd" --ignore-not-found -o jsonpath="{.metadata.labels.setdrift\.io/e2e-run}|{.metadata.name}") || return 1
+    [[ -z $out || ${out%%|*} == "$E2E_FIXTURE_RUN" ]] || return 1
+  done
+}
+
+# fx_label_live takes a manifest on stdin and labels the live objects it names as this run's, for what Helm made
+# it labels only objects Helm just made for this run, in a namespace fx_free found free
+fx_label_live() { kc label -f - "$fx_label=$E2E_FIXTURE_RUN" --overwrite >/dev/null; }
+
+# fx_types takes namespaced or cluster and prints every resource type of that scope the cluster lets the caller list and delete
+fx_types() {
+  local scoped=true
+  [[ $1 == cluster ]] && scoped=false
+  kc api-resources --verbs=list,delete --namespaced="$scoped" -o name | grep -vE '^events(\.events\.k8s\.io)?$' | sort -u
+}
+
+# fx_namespaces prints this run's namespaces, those named with its prefix and those carrying its label, like an argocd it installed
+fx_namespaces() {
+  local out
+  out=$(kc get namespaces -o json) || return 1
+  jq -r --arg p "$(fx_prefix)" --arg l "$fx_label" --arg run "$E2E_FIXTURE_RUN" \
+    '.items[] | select((.metadata.name | startswith($p)) or ((.metadata.labels[$l] // "") == $run)) | .metadata.name' <<<"$out"
+}
+
+# fx_labeled takes a scope, namespaced or cluster, and prints every object of that scope carrying this run's label, as type namespace/name
+# a type that cant be read fails it, so an object of the run is never missed by a failed read
+fx_labeled() {
+  local t out err ns=()
+  [[ $1 == namespaced ]] && ns=(-A)
+  err=$(mktemp)
+  for t in $(fx_types "$1"); do
+    # stderr apart, since a deprecation warning there would break the json
+    out=$(kubectl --context "$e2e_ctx" --request-timeout=60s get "$t" ${ns[@]+"${ns[@]}"} -l "$fx_label=$E2E_FIXTURE_RUN" -o json 2>"$err") || {
+      # a type served by an API thats gone, like a removed aggregated API, has nothing of the run
+      grep -qE 'the server could not find the requested resource|no matches for kind' "$err" && continue
+      say "couldn't read $t: $(head -1 "$err")"
+      rm -f "$err"
+      return 1
+    }
+    jq -r --arg t "$t" '.items[] | "\($t) \(.metadata.namespace // "-")/\(.metadata.name)"' <<<"$out"
+  done
+  rm -f "$err"
+}
+
+# fx_record takes a file and adds to it what the run made that a cloud sweep or the findings check needs after the cluster forgets it
+# each line is ns <name>, svc <namespace>/<name> <uid>, pv <name> <namespace>/<claim> <volume handle> or obj <type> <name> for a cluster-wide object
+# its called before the cleanup deletes anything, and again during it, so what a run made late is in it too
+fx_record() {
+  local file=$1 nss svcs pvs n
+  nss=$(fx_namespaces) || return 1
+  {
+    for n in $nss; do echo "ns $n"; done
+    svcs=$(kc get services -A -o json) || return 1
+    jq -r --arg ns "$nss" '($ns | split("\n")) as $mine | .items[] | select(.spec.type == "LoadBalancer" and (.metadata.namespace as $n | any($mine[]; . == $n)))
+      | "svc \(.metadata.namespace)/\(.metadata.name) \(.metadata.uid)"' <<<"$svcs"
+    pvs=$(kc get pv -o json) || return 1
+    jq -r --arg ns "$nss" '($ns | split("\n")) as $mine | .items[] | select(.spec.claimRef.namespace as $n | $n != null and any($mine[]; . == $n))
+      | "pv \(.metadata.name) \(.spec.claimRef.namespace)/\(.spec.claimRef.name) \(.spec.csi.volumeHandle // .spec.azureDisk.diskURI // .spec.awsElasticBlockStore.volumeID // .spec.gcePersistentDisk.pdName // "-")"' <<<"$pvs"
+    fx_labeled cluster | awk '{split($2, a, "/"); print "obj", $1, a[2]}'
+  } >>"$file.new" || { rm -f "$file.new"; return 1; }
+  cat "$file.new" >>"$file"
+  rm -f "$file.new"
+  sort -u "$file" -o "$file"
+}
+
+# fx_recorded takes the record file and a kind, ns, svc, pv or obj, and prints the rest of each of its lines
+fx_recorded() { [[ -f $1 ]] && awk -v k="$2" '$1 == k { $1 = ""; sub(/^ /, ""); print }' "$1"; return 0; }
+
+# fx_uids takes the record file and prints the uid of each of the run's load balancer Services without its dashes
+# the clouds name a Service's load balancer parts a<uid>, so these find them, the uid being the run's own
+fx_uids() { fx_recorded "$1" svc | awk '{gsub(/-/, "", $2); print $2}'; }
+
+# fx_clean_cluster takes the record file and deletes everything this run made in the cluster, never anything else
+# Flux and Argo CD objects go first, while their controllers still run their finalizers, then the run's namespaces,
+# then its cluster-wide objects with its CRDs last, then any volume a claim of the run left
+fx_clean_cluster() {
+  local rec=$1 objs t n ns pass gone=1
+  fx_check_run || return 1
+  fx_record "$rec" || say "WARNING: couldn't record everything the run made before cleaning up"
+  # clearing the finalizer the fixtures put on sd-apps/stuck on purpose, which would hold its namespace terminating
+  kc -n "$(e2e_ns sd-apps)" patch configmap stuck --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
+  # the run's Flux and Argo CD objects, which prune what they made while their controllers run
+  objs=$(fx_labeled namespaced | grep -E '^(kustomizations|gitrepositories|helmreleases|helmrepositories|ocirepositories)\.[a-z.]*fluxcd\.io |^applications\.argoproj\.io ' || true)
+  while read -r t n; do
+    [[ -n $t ]] || continue
+    say "deleting $t $n"
+    kc -n "${n%%/*}" delete "$t" "${n#*/}" --ignore-not-found --wait=false >/dev/null || true
+  done <<<"$objs"
+  [[ -z $objs ]] || e2e_wait_until 180 "the run's Flux and Argo CD objects gone" fx_none_left_of "$objs" || say "some Flux or Argo CD objects of the run are still there, their finalizers go below"
+  for ns in $(fx_namespaces); do
+    say "deleting namespace $ns"
+    kc delete namespace "$ns" --ignore-not-found --wait=false >/dev/null || true
+  done
+  if ! e2e_wait_until 600 "the run's namespaces gone" fx_no_namespaces; then
+    # a namespace held by finalizers whose controller went with it, like Flux's, has them cleared, only on objects in the run's namespaces
+    for ns in $(fx_namespaces); do
+      fx_unfinalize_namespace "$ns"
+    done
+    e2e_wait_until 300 "the run's namespaces gone" fx_no_namespaces || gone=0
+  fi
+  # the run's cluster-wide objects, its CRDs last, which takes the custom resources of the run with them
+  objs=$(fx_labeled cluster) || objs=""
+  for pass in other crds; do
+    while read -r t n; do
+      [[ -n $t ]] || continue
+      if [[ $pass == crds ]]; then [[ $t == customresourcedefinitions.apiextensions.k8s.io ]] || continue
+      else [[ $t != customresourcedefinitions.apiextensions.k8s.io ]] || continue; fi
+      say "deleting $t ${n#-/}"
+      kc delete "$t" "${n#-/}" --ignore-not-found --wait=false >/dev/null || true
+    done <<<"$objs"
+  done
+  # a volume with the Retain policy outlives its claim, so the run's are deleted here, the cloud sweep takes their disks
+  fx_recorded "$rec" pv | while read -r n _; do
+    kc delete pv "$n" --ignore-not-found --wait=false >/dev/null || true
+  done
+  ((gone == 1))
+}
+
+# fx_none_left_of takes lines of type namespace/name and succeeds when none of them exists
+fx_none_left_of() {
+  local t n
+  while read -r t n; do
+    [[ -n $t ]] || continue
+    [[ -z $(kc -n "${n%%/*}" get "$t" "${n#*/}" --ignore-not-found -o name) ]] || return 1
+  done <<<"$1"
+}
+
+# fx_no_namespaces succeeds when the run has no namespace left
+fx_no_namespaces() {
+  local left
+  left=$(fx_namespaces) || return 1
+  [[ -z $left ]]
+}
+
+# fx_unfinalize_namespace takes a namespace of the run and clears the finalizers of every object left in it
+fx_unfinalize_namespace() {
+  local ns=$1 t o
+  [[ $ns == "$(fx_prefix)"* || -n $(kc get namespace "$ns" -l "$fx_label=$E2E_FIXTURE_RUN" -o name --ignore-not-found) ]] || return 0
+  for t in $(fx_types namespaced); do
+    for o in $(kubectl --context "$e2e_ctx" --request-timeout=60s -n "$ns" get "$t" -o name 2>/dev/null); do
+      say "clearing the finalizers of $ns/$o"
+      kc -n "$ns" patch "$o" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
+    done
+  done
+}
+
+# fx_cluster_left takes the record file and prints what the run made that is still in the cluster, nothing when its clean
+# it fails when the cluster cant be read, so a failed read never passes as clean
+fx_cluster_left() {
+  local rec=$1 n out
+  out=$(fx_namespaces) || return 1
+  for n in $out; do echo "namespace $n"; done
+  fx_labeled cluster || return 1
+  fx_labeled namespaced || return 1
+  out=$(kc get pv -o json) || return 1
+  fx_recorded "$rec" pv | while read -r n _; do
+    jq -r --arg n "$n" '.items[] | select(.metadata.name == $n) | "pv \(.metadata.name)"' <<<"$out"
+  done
+}
+
+# fx_cluster_clean succeeds when nothing of the run is left in the cluster
+fx_cluster_clean() {
+  local left
+  left=$(fx_cluster_left "$1") || return 1
+  [[ -z $left ]]
+}
+
+# fx_owned_by_run takes a comma-separated list of namespace/name and succeeds when every entry is in one of the run's namespaces
+# the clouds tag a load balancer's address with each Service it serves, so an address another Service shares isnt the run's alone
+fx_owned_by_run() {
+  local p e
+  p=$(fx_prefix)
+  [[ -n $1 ]] || return 1
+  for e in ${1//,/ }; do
+    [[ $e == "$p"*/* ]] || return 1
+  done
+}
+
+# fx_findings_open takes the record file and prints each open finding of the fixture's cluster in the fixture org that is the run's
+# it downloads the cluster's findings CSV with the read-only API token in SETDRIFT_TOKEN, sent in a header read from stdin, so its never in an argument or a log
+# a finding is the run's when its namespace is one of the run's, or its a cluster-wide object the run made
+fx_findings_open() {
+  local rec=$1 csv rc=0
+  csv=$(mktemp)
+  printf 'Authorization: Bearer %s\n' "$SETDRIFT_TOKEN" |
+    curl -fsS --max-time 60 -H @- -o "$csv" "${SETDRIFT_API:-https://app.setdrift.io}/api/v1/clusters/$fx_org_cluster/findings/export.csv" || rc=$?
+  if ((rc != 0)); then
+    rm -f "$csv"
+    say "couldn't download the findings of $fx_org_cluster (curl exit $rc)"
+    return 1
+  fi
+  python3 -I - "$csv" "$(fx_prefix)" "$(fx_recorded "$rec" ns)" "$(fx_recorded "$rec" obj | awk '{print $2}')" <<'PY'
+import csv, sys
+path, prefix, nss, objs = sys.argv[1], sys.argv[2], set(sys.argv[3].split()), set(sys.argv[4].split())
+for row in csv.DictReader(open(path, newline="")):
+    ns, name = row.get("namespace", ""), row.get("name", "")
+    if ns.startswith(prefix) or ns in nss or (ns == "" and (name in objs or name in nss)):
+        print("%s %s/%s" % (row.get("kind", ""), ns or "-", name))
+PY
+  local prc=$?
+  rm -f "$csv"
+  return "$prc"
+}
+
+# fx_findings_clean takes the record file and succeeds when no open finding of the fixture org is the run's
+fx_findings_clean() {
+  local left
+  left=$(fx_findings_open "$1") || return 1
+  [[ -z $left ]]
+}
+
+# fx_snapshot_after takes a time as epoch seconds and succeeds when the fixture's agent took a snapshot after it and sent it
+# it reads the agent's own log, a read, in FIXTURE_AGENT_NAMESPACE, setdrift by default, by the label of the agent's chart
+fx_snapshot_after() {
+  local since logs
+  since=$(date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ)
+  logs=$(kubectl --context "$e2e_ctx" --request-timeout=60s -n "${FIXTURE_AGENT_NAMESPACE:-setdrift}" logs -l app.kubernetes.io/name=setdrift-agent \
+    --since-time="$since" --tail=-1 2>/dev/null) || return 1
+  # a snapshot line, then a sent line after it, so the snapshot taken after the cleanup has reached the platform
+  awk '/"msg":"snapshot"/ { s = 1 } s && /"msg":"sent"/ { ok = 1 } END { exit !ok }' <<<"$logs"
+}
+
+# fx_findings_check takes the record file and the time the cleanup ended, waits for the agent's next snapshot, then for the run's findings to close
+# E2E_FINDINGS is auto by default, the check runs when SETDRIFT_TOKEN and the org's cluster name are set and is skipped with a note otherwise,
+# require fails a run that cant check, off skips it, E2E_FINDINGS_SECONDS bounds the wait, 1800 by default, twice the agent's 15-minute snapshot timer
+fx_findings_check() {
+  local rec=$1 after=$2 mode=${E2E_FINDINGS:-auto} limit=${E2E_FINDINGS_SECONDS:-1800} left
+  case $mode in
+    off) say "NOTE: the fixture org findings check is off (E2E_FINDINGS=off)"; return 0 ;;
+    auto | require) ;;
+    *) say "E2E_FINDINGS is auto, require or off, not $mode"; return 1 ;;
+  esac
+  if [[ -z ${SETDRIFT_TOKEN:-} || -z ${fx_org_cluster:-} ]]; then
+    say "SKIPPED: the fixture org findings check needs SETDRIFT_TOKEN, a findings API token of the fixture org, and FIXTURE_ORG_CLUSTER, the fixture's cluster name there"
+    [[ $mode == require ]] && return 1
+    return 0
+  fi
+  e2e_wait_until "$limit" "the fixture's agent sending a snapshot taken after the cleanup" fx_snapshot_after "$after" || return 1
+  # ingest reads a snapshot within moments, polled once a minute, under the token's 10 requests a minute
+  local end=$(( $(date +%s) + limit ))
+  until fx_findings_clean "$rec"; do
+    if (( $(date +%s) >= end )); then
+      left=$(fx_findings_open "$rec" 2>/dev/null || true)
+      say "FAILED: findings of run $E2E_FIXTURE_RUN still open in the fixture org after ${limit}s:"
+      printf '%s\n' "${left:-(the findings could not be read)}" | sed 's/^/    /' >&2
+      return 1
+    fi
+    sleep "${E2E_FINDINGS_POLL:-60}"
+  done
+  say "ok: no finding of run $E2E_FIXTURE_RUN is open in the fixture org"
+}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
