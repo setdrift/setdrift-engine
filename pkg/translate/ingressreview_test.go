@@ -208,5 +208,18 @@ func TestClasslessIngressTargetPublic(t *testing.T) {
 	}
 }
 
+// check that an Application Gateway for Containers Ingress named by the class annotation moves, azure-alb-external as public and azure-alb-internal as internal
+// https://learn.microsoft.com/azure/application-gateway/for-containers/private-ingress#frontend-types read 2026-12-29, the Ingress API takes the class by the kubernetes.io/ingress.class annotation,
+// azure-alb-external makes a frontend with a public IP address and azure-alb-internal one with none, reached only through private endpoints
+func TestAGCClassAnnotation(t *testing.T) {
+	for cls, want := range map[string]string{"azure-alb-external": "external", "azure-alb-internal": "internal"} {
+		ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {kubernetes.io/ingress.class: ` + cls + `}}, spec: {rules: [{host: shop.acme.com}]}}`
+		r := translateIngress(t, platform.AKS, platform.GKE, nil, ing)
+		if got := written(t, r, "web"); got != want {
+			t.Errorf("%s: wrote %q, want %s, decisions %+v", cls, got, want, r.Decisions)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

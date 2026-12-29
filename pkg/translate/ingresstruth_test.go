@@ -19,6 +19,15 @@ func written(t *testing.T, r *Result, name string) string {
 	if p == nil {
 		return ""
 	}
+	// the last op at a path is what's written, a class annotation is removed before the target's is added
+	opAt := func(p *Patch, path string) *Op {
+		for i := len(p.Ops) - 1; i >= 0; i-- {
+			if p.Ops[i].Path == path {
+				return &p.Ops[i]
+			}
+		}
+		return nil
+	}
 	// EKS's scheme annotation, https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/#scheme
 	if op := opAt(p, "/metadata/annotations/alb.ingress.kubernetes.io~1scheme"); op != nil && op.Op == "add" {
 		switch op.Value {

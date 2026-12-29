@@ -638,7 +638,9 @@ func TestReadDecisionsParseErrorHidesValues(t *testing.T) {
 // check that an internal Ingress for AKS is a decision whose reason names AKS's private Ingress options, not that AKS has none
 func TestInternalIngressToAKSMessage(t *testing.T) {
 	ing := u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: shop, namespace: shop, annotations: {alb.ingress.kubernetes.io/scheme: internal}}\nspec: {ingressClassName: alb, rules: [{host: shop.acme.com}]}")
-	r, err := Translate([]*unstructured.Unstructured{ing}, platform.EKS, platform.AKS, load(t), nil, Source{})
+	// the IngressClass alb loads no IngressClassParams, so the scheme annotation is certain
+	cls := u(t, "apiVersion: networking.k8s.io/v1\nkind: IngressClass\nmetadata: {name: alb}\nspec: {controller: ingress.k8s.aws/alb}")
+	r, err := Translate([]*unstructured.Unstructured{cls, ing}, platform.EKS, platform.AKS, load(t), nil, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}

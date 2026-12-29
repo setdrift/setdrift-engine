@@ -231,11 +231,14 @@ translate:
       - controller: approuting.kubernetes.azure.com/
         prefix: true
         reads: app-routing
-      # Application Gateway for Containers' ALB Controller, whose Ingress frontends are public
+      # Application Gateway for Containers' ALB Controller, azure-alb-external makes a public frontend and azure-alb-internal a private one, reached only by private endpoints
+      # an Ingress names either with the kubernetes.io/ingress.class annotation, https://learn.microsoft.com/azure/application-gateway/for-containers/private-ingress#frontend-types read 2026-12-29
       - controller: alb.networking.azure.io/
         prefix: true
         reads: class
-        classes: [azure-alb-external]
+        annotations: [azure-alb-external, azure-alb-internal]
+        classes: [azure-alb-external, azure-alb-internal]
+        internalClasses: [azure-alb-internal]
         externalClasses: [azure-alb-external]
   snapshotDriver: disk.csi.azure.com
   nodes:
