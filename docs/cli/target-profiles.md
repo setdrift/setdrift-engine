@@ -61,7 +61,7 @@ A `target` value marked `required: true` stops the translation when a `map` or `
 | `target-defaults` | The target's default class, with none of the source's IOPS or throughput | One zone, the target's default, listed in what doesn't carry over | The target's default, except an internal load balancer is never made public without a decision | `accept-unenforced` by default |
 | `source-floor` | The same tier or higher, never below the source's IOPS or throughput, otherwise a decision | Redundant on the target where it can be, like GKE's regional persistent disk, otherwise a decision | The same exposure, otherwise a decision | `require`, with no default |
 
-The target's default class is the one a new cluster marks default, `managed-csi` on AKS and `standard-rwo` on GKE. EKS marks none, so `target-defaults` writes gp3, its general-purpose class.
+On GKE the class `target-defaults` writes is `standard-rwo`, the class a new cluster marks default. On AKS it's `managed-csi`, which has the same Standard SSD disks as `default`, the class AKS marks default. EKS marks none, so `target-defaults` writes gp3, its general-purpose class.
 
 Under `source-floor` an EKS export taken without `--cloud` also asks about each ServiceAccount a workload runs as that names no IAM role, since an EKS Pod Identity association gives a role the export can't see. A GKE export taken without `--cloud` asks about these in every mode.
 
@@ -107,7 +107,7 @@ map:
     shop/orders: role/shop-orders
 ```
 
-Either way, the claims land on `gp3` and `efs-sc`, the images on `123456789012.dkr.ecr.us-east-1.amazonaws.com/shop/...`, and `shop/orders` on the role `shop-orders`. On GKE the role was granted to the ServiceAccount directly, so the export shows no trace of it, and the profile declares it. Here the AKS `default` class uses zone-redundant disks (ZRS) and gp3 doesn't, so translate also asks about that once.
+Either way, the claims land on `gp3` and `efs-sc`, the images on `123456789012.dkr.ecr.us-east-1.amazonaws.com/shop/...`, and `shop/orders` on the role `shop-orders`. On GKE the role was granted to the ServiceAccount directly, so the export shows no trace of it, and the profile declares it. A source class with zone-redundant disks, like `skuName: StandardSSD_ZRS`, gets one more question, since gp3 is in one zone.
 
 ```sh
 setdrift translate acme-shop-aks --target-profile eks-prod-from-aks.yaml
