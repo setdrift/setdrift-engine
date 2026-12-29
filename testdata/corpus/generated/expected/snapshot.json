@@ -145,6 +145,9 @@
           "message": "left out the node role mappings for nodes, which would let the source cluster's nodes join any cluster this is applied to. A new EKS cluster maps its own managed node groups and Fargate profiles, and a self-managed node group's or Karpenter's node role needs mapping by hand",
           "names": [
             "nodes"
+          ],
+          "arns": [
+            "arn:aws:iam::111122223333:role/nodes"
           ]
         }
       ],

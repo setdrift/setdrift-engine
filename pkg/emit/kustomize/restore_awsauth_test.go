@@ -5,6 +5,7 @@ package kustomize
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,7 +66,7 @@ func TestRestoreAWSAuthUnread(t *testing.T) {
 	r.Findings = []*snapshotv1alpha1.Finding{{Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING, Code: awsAuthRolesUnread}}
 	got := restoreOf(t, "eks", r)
 	want := "**Node roles not checked.** The export couldn't read `mapRoles` in aws-auth, so it may still map the source cluster's node roles. " +
-		"Check each `mapRoles` item by hand and take out any whose username is `system:node:{{EC2PrivateDNSName}}` before applying."
+		"Check each `mapRoles` item by hand and take out any whose username is `system:node:{{EC2PrivateDNSName}}`, or `system:node:{{SessionName}}` for Fargate, before applying."
 	if !strings.Contains(got, want) || !strings.Contains(got, "replaces the new cluster's own mappings") {
 		t.Errorf("RESTORE.md misses %q:\n%s", want, got)
 	}
@@ -79,6 +80,38 @@ func TestEmptyAWSAuth(t *testing.T) {
 	empty := awsAuthMap("", "a mapping with no rolearn", "a mapping whose rolearn isn't a role ARN", "acme-shop-nodes")
 	if !EmptyAWSAuth(empty) || !NotWritten(empty) {
 		t.Error("empty aws-auth written")
+	}
+	// invoking exportInfo and checking if .setdrift-export records aws-auth was left out, for verify, and not when it was written, its defined in exportinfo.go
+	if !exportInfo(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{empty}}).AWSAuthLeftOut {
+		t.Error("aws-auth left out not recorded")
+	}
+	if exportInfo(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{awsAuthMap(`,"data":{"mapUsers":"[]"}`, "acme-shop-nodes")}}).AWSAuthLeftOut {
+		t.Error("written aws-auth recorded as left out")
+	}
+	// withARNs takes a resource from awsAuthMap and gives its finding the node roles' full ARNs, as normalize does, unsorted to check theyre sorted
+	withARNs := func(r *snapshotv1alpha1.Resource, arns ...string) *snapshotv1alpha1.Resource {
+		r.Findings[0].Arns = arns
+		return r
+	}
+	const nodesARN, fargateARN = "arn:aws:iam::111122223333:role/acme-shop-nodes", "arn:aws:iam::111122223333:role/acme-shop-fargate"
+	// checking if .setdrift-export records the full ARNs of the node roles left out, whether aws-auth was written or not, and none when none were or the finding has no ARNs, as from an earlier version
+	for _, c := range []struct {
+		r    *snapshotv1alpha1.Resource
+		want []string
+	}{
+		{withARNs(awsAuthMap("", "a mapping with no rolearn", "acme-shop-nodes"), nodesARN), []string{nodesARN}},
+		{withARNs(awsAuthMap(`,"data":{"mapUsers":"[]"}`, "acme-shop-fargate", "acme-shop-nodes"), nodesARN, fargateARN), []string{fargateARN, nodesARN}},
+		{awsAuthMap(`,"data":{"mapUsers":"[]"}`, "acme-shop-nodes"), nil},
+		{awsAuthMap(`,"data":{"mapUsers":"[]"}`), nil},
+	} {
+		if got := exportInfo(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{c.r}}).AWSAuthNodeRoleARNs; !slices.Equal(got, c.want) {
+			t.Errorf("%s: recorded %q, want %q", c.r.GetManifestJson(), got, c.want)
+		}
+	}
+	other := withARNs(awsAuthMap(`,"data":{"mapUsers":"[]"}`, "acme-shop-nodes"), nodesARN)
+	other.Namespace = "shop"
+	if got := exportInfo(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{other}}).AWSAuthNodeRoleARNs; got != nil {
+		t.Errorf("shop/aws-auth recorded %q", got)
 	}
 	for _, r := range []*snapshotv1alpha1.Resource{awsAuthMap(""), awsAuthMap(`,"data":{"mapUsers":"[]"}`, "acme-shop-nodes"), awsAuthMap(`,"binaryData":{"x":"eA=="}`, "acme-shop-nodes")} {
 		if EmptyAWSAuth(r) {

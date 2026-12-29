@@ -1690,7 +1690,11 @@ type Finding struct {
 	// the kinds it's about, sorted, when the message names them
 	Kinds []string `protobuf:"bytes,6,rep,name=kinds,proto3" json:"kinds,omitempty"`
 	// the objects it's about by name, sorted, when the message names them
-	Names         []string `protobuf:"bytes,7,rep,name=names,proto3" json:"names,omitempty"`
+	Names []string `protobuf:"bytes,7,rep,name=names,proto3" json:"names,omitempty"`
+	// the full ARNs behind names that leave out the account, sorted, like the
+	// IAM roles of the node role mappings left out of aws-auth; never in the
+	// message, export records them in .setdrift-export for verify
+	Arns          []string `protobuf:"bytes,8,rep,name=arns,proto3" json:"arns,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1770,6 +1774,13 @@ func (x *Finding) GetKinds() []string {
 func (x *Finding) GetNames() []string {
 	if x != nil {
 		return x.Names
+	}
+	return nil
+}
+
+func (x *Finding) GetArns() []string {
+	if x != nil {
+		return x.Arns
 	}
 	return nil
 }
@@ -5347,7 +5358,7 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\n" +
 	"controller\x18\x03 \x01(\tR\n" +
 	"controller\x12\x18\n" +
-	"\aexpands\x18\x04 \x01(\bR\aexpands\"\xd9\x01\n" +
+	"\aexpands\x18\x04 \x01(\bR\aexpands\"\xed\x01\n" +
 	"\aFinding\x12@\n" +
 	"\bseverity\x18\x01 \x01(\x0e2$.setdrift.snapshot.v1alpha1.SeverityR\bseverity\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12\x18\n" +
@@ -5355,7 +5366,8 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\tnamespace\x18\x04 \x01(\tR\tnamespace\x12\x14\n" +
 	"\x05count\x18\x05 \x01(\x05R\x05count\x12\x14\n" +
 	"\x05kinds\x18\x06 \x03(\tR\x05kinds\x12\x14\n" +
-	"\x05names\x18\a \x03(\tR\x05names\"\xfa\x04\n" +
+	"\x05names\x18\a \x03(\tR\x05names\x12\x12\n" +
+	"\x04arns\x18\b \x03(\tR\x04arns\"\xfa\x04\n" +
 	"\tInventory\x12<\n" +
 	"\avolumes\x18\x01 \x03(\v2\".setdrift.snapshot.v1alpha1.VolumeR\avolumes\x12O\n" +
 	"\x0eload_balancers\x18\x02 \x03(\v2(.setdrift.snapshot.v1alpha1.LoadBalancerR\rloadBalancers\x12:\n" +
