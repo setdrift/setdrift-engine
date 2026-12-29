@@ -9,7 +9,7 @@ acme's shop runs in production on EKS (Auto Mode) in us-east-2, managed partly b
 | In the shop | Why it's hard | What SetDrift does |
 |---|---|---|
 | A gp3 StorageClass with IOPS and throughput set, and a claim with order data | AKS has no gp3, and its default disk is slower | Writes AKS's Premium SSD v2 under the same name, with the same IOPS and throughput, so claims need no change. The data is yours to copy, RESTORE.md says how |
-| An internal NLB | AKS makes a load balancer public unless told otherwise | Writes an internal Azure load balancer, explicitly |
+| An internal NLB | AKS makes a load balancer public unless told otherwise | Writes AKS's internal load balancer setting, explicitly |
 | `reports` reads S3 through IRSA | An AKS Pod has no AWS credentials | A decision. By default the AWS role is kept, and the AKS cluster federated to it, so the code runs unchanged |
 | 12 NetworkPolicies enforced by the VPC CNI | An AKS cluster created without a policy engine applies them without enforcing them | Requires enforcement. `verify` fails on an AKS cluster that doesn't enforce them |
 | External Secrets reading AWS Secrets Manager | The store authenticates as the EKS cluster | A decision, keep reading AWS's store or move the secrets to Azure Key Vault yourself. Values never pass through SetDrift |
@@ -19,7 +19,7 @@ acme's shop runs in production on EKS (Auto Mode) in us-east-2, managed partly b
 | 4 nodes of 2 vCPUs and 4 GiB, Services in 172.20.0.0/16 | The new cluster has to be built to match | An `az aks create` command written from that shape |
 | ACM certificate, KMS key and SQS queue ARNs, subnet IDs | They exist only in that AWS account and region | Listed, with where each one is, to change before applying |
 
-The rows through hotfixes were proven on real EKS and AKS clusters. The image commands and the `az aks create` command are written from the export and tested offline, not yet run in a live migration.
+We ran the rows through hotfixes on real EKS and AKS clusters. The translation applied cleanly, and `verify` and `diff` found nothing left over. Those runs didn't check what the cloud did with the result. We haven't yet checked that a disk came up at the source's IOPS, that the load balancer is internal, that the kept AWS role works from AKS, or that the policies block traffic, so check those on your own clusters before you cut over. The image commands and the `az aks create` command are written from the export and tested offline, not yet run in a live migration.
 
 ## Before you start
 
@@ -94,6 +94,8 @@ kubectl --context aks-prod apply --server-side -k ./prod-export/clusters/prod/tr
 setdrift verify --context aks-prod ./prod-export
 ```
 
+For the shop it prints something like this.
+
 ```
 PASSED: 205 of 207 resources would not change (99.0%; 95% required)
 Skipped 10: redacted (Secret values were replaced; not applied on purpose)
@@ -112,6 +114,8 @@ Then `diff` compares the two live clusters through the translation, so what was 
 ```sh
 setdrift diff eks-prod aks-prod --translation-dir ./prod-export/clusters/prod/translations/te2a
 ```
+
+Something like this.
 
 ```
 208 in both: 204 identical, 4 as translated, 0 differ
@@ -144,7 +148,7 @@ SetDrift doesn't move traffic. A checklist for the cutover.
 | Karpenter itself, its controller, EC2NodeClasses and NodePools | Left out, with the [`node-provisioner`](../commands/translate.md#node-provisioning) decision. Its default, `equivalent`, turns on node auto-provisioning, AKS's managed Karpenter, in the `az aks create` command. Write the NodePools again with an AKSNodeClass, see [Node autoscaling](../cloud-features/node-autoscaling.md) |
 | Spot nodes | AKS's spot label and the toleration its spot taint needs |
 | A GPU count, pinned by label | AKS's `karpenter.azure.com/sku-gpu-count`, with "no GPUs" as `In 0` or `DoesNotExist`, since node auto-provisioning sets the count to `0` on its nodes and AKS's other node pools leave it off |
-| An ALB Ingress | An Ingress on AKS's controller, internal kept internal. Certificates, health checks and WAF settings are listed to set again |
+| An ALB Ingress | An Ingress on Application Gateway for Containers, public kept public. An internal one is a decision, see [translate](../commands/translate.md#what-it-rewrites). Certificates, health checks and WAF settings are listed to set again |
 | EKS Pod Identity | Its associations live in AWS, not in the cluster, so translate doesn't see them yet. An export with `--cloud` lists them in its RESTORE.md, set up the AKS side by hand |
 | Cilium or Calico policies (`CiliumNetworkPolicy`, `GlobalNetworkPolicy`) | Exported as they are, each kind a decision. AKS created with Cilium enforces Cilium's L3 and L4 rules. FQDN rules need Advanced Container Networking Services, and L7 rules need it with `--acns-advanced-networkpolicies L7`. AKS blocks those policies without it, so translate lists each one that has them in a note to check on the new cluster. `verify` fails on an AKS cluster that doesn't run the engine a kind needs |
 | `ClusterNetworkPolicy`, in `policy.networking.k8s.io` | Exported as it is, a decision. AKS's Cilium is older than 1.20, the first Cilium that enforces it, so run Calico 3.32.0 or later on AKS for it, or choose `leave-out`. `verify` reads Calico's version from its image and fails on an older one |
