@@ -121,10 +121,10 @@ func (d *restoreData) helmSteps(p *playbook, releases map[string]*helmInstall) {
 	p.printf("| Release | Namespace | Chart | Objects |\n|---|---|---|---|\n")
 	// sortedMapKeys is defined in restore.go
 	keys := sortedMapKeys(releases)
-	// writing a table row per release, cell is defined in manifest.go
+	// writing a table row per release, cell is defined in internal/shellmd
 	for _, k := range keys {
 		r := releases[k]
-		// the release, namespace and chart come from the snapshot, so each is a code span cell leaves no backtick in, and comment no control character, comment is defined in manifest.go
+		// the release, namespace and chart come from the snapshot, so each is a code span cell leaves no backtick in, and comment no control character, comment is defined in internal/shellmd
 		chart := "`" + cell(comment(r.chart)) + "`"
 		// checking if the chart is unknown, otherwise if the version is known its added
 		if r.chart == "" {
@@ -197,12 +197,12 @@ func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys
 		// checking if theres still no repository and argo cd or flux installs the same chart, if so theirs is borrowed
 		if g, ok := gitops[r.chart]; ok && repo == "" && r.chart != "" && fitsLine(g.repo) {
 			repo = g.repo
-			// the name and repository come from the snapshot, so each is a code span, from has its own, inlineCode is defined below
+			// the name and repository come from the snapshot, so each is a code span, from has its own, inlineCode is defined in internal/shellmd
 			borrowed = append(borrowed, fmt.Sprintf("- %s: %s, as %s installs it", inlineCode(r.name), inlineCode(g.repo), g.from))
 		}
 		// checking what kind of repository it is, an oci one takes the chart in its url, an https one goes in --repo, none is unknown
 		switch {
-		// checking if the repository cant go on a command line, if so its for the user to fill in like an unknown one, fitsLine is defined in restore.go
+		// checking if the repository cant go on a command line, if so its for the user to fill in like an unknown one, fitsLine is defined in internal/shellmd
 		case !fitsLine(repo):
 			unknown = append(unknown, r)
 		case strings.HasPrefix(repo, "oci://"):
@@ -212,7 +212,7 @@ func (d *restoreData) helmInstallCommands(releases map[string]*helmInstall, keys
 			if chartOK && helmLocal(r.chart) {
 				chartName = refused(r.chart)
 			}
-			// invoking urlWord, a repository is a web address, but not a file or an option, its defined in restore_args.go
+			// invoking urlWord, a repository is a web address, but not a file or an option, its defined in internal/shellmd
 			chart = chartName + " --repo " + urlWord(repo)
 		default:
 			unknown = append(unknown, r)
@@ -265,10 +265,10 @@ func valuesName(used map[string]bool, ns, name string) string {
 // shellArg gives back s quoted as one shell word, or placeholder when argRefused refuses it, and whether s could
 // a value starting with - gets the placeholder too, helm would read a release or chart like --kube-context=prod as an option
 // the placeholder is quoted, so left as it is helm refuses it as a name, never the shell reading <release> as a redirection
-// fitsLine and shellWord are defined in restore.go, text.ShellQuote in internal/text/text.go
+// fitsLine and shellWord are defined in internal/shellmd, text.ShellQuote in internal/text/text.go
 func shellArg(s, placeholder string) (string, bool) {
 	// checking if s cant be shown on a command line, a line break in it would put what follows on a line of its own, or if it starts with -, if so the placeholder takes its place
-	// argRefused is defined in restore_args.go
+	// argRefused is defined in internal/shellmd
 	if argRefused(s, false) {
 		return text.ShellQuote(placeholder), false
 	}
@@ -283,7 +283,7 @@ func oddValues(p *playbook, odd []*helmInstall) {
 		"or a file, so their commands have `<release>`,\n" +
 		"`<namespace>`, `<chart>` or `<version>` in their place. Check them on the\n" +
 		"source with `helm --kube-context \"$SRC\" list -A`:\n\n")
-	// writing a line per release, each value from the snapshot is a code span, inlineCode is defined below
+	// writing a line per release, each value from the snapshot is a code span, inlineCode is defined in internal/shellmd
 	for _, r := range odd {
 		line := fmt.Sprintf("- release %s in namespace %s", inlineCode(r.name), inlineCode(r.ns))
 		// checking if the chart is known, if so its named too
@@ -293,38 +293,6 @@ func oddValues(p *playbook, odd []*helmInstall) {
 		p.printf("%s\n", line)
 	}
 	p.printf("\n")
-}
-
-// inlineCode gives back s as a markdown code span nothing in s can end, so a value from the snapshot reads as text, never a link, HTML or a code fence
-// its fence is a run of backticks longer than any run in s, and comment turns line breaks, other control characters and bidi or zero-width characters into spaces, its defined in manifest.go
-// TODO merge with code() in manifest.go once #469 lands
-func inlineCode(s string) string {
-	// invoking codeSpan on s with its hidden characters made spaces, comment is defined in manifest.go
-	return codeSpan(comment(s))
-}
-
-// codeSpan gives back s, on one line already, as a markdown code span nothing in s can end, its backticks kept as they are
-// a command copied out of it, rendered or raw, is the command as written
-func codeSpan(s string) string {
-	// checking if theres nothing to show, if so theres no span
-	if s == "" {
-		return s
-	}
-	longest, run := 0, 0
-	// finding the longest run of backticks in s
-	for _, r := range s {
-		run++
-		if r != '`' {
-			run = 0
-		}
-		longest = max(longest, run)
-	}
-	fence := strings.Repeat("`", longest+1)
-	// checking if s starts or ends with a backtick, or with a space at both ends, if so a space pads each side, which markdown takes off again
-	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") || (strings.HasPrefix(s, " ") && strings.HasSuffix(s, " ") && strings.Trim(s, " ") != "") {
-		s = " " + s + " "
-	}
-	return fence + s + fence
 }
 
 // chartsToFind says how to find the charts of releases the export has no record of, by listing them on the source
@@ -361,7 +329,7 @@ func reposToFind(p *playbook, unknown []*helmInstall) {
 		if len(hints) == 0 {
 			hints = append(hints, "no home page or sources")
 		}
-		// the name, home page and sources come from the snapshot, so each is a code span, inlineCode is defined below
+		// the name, home page and sources come from the snapshot, so each is a code span, inlineCode is defined in internal/shellmd
 		p.printf("- %s: %s\n", inlineCode(r.name), strings.Join(hints, ", "))
 	}
 	// a ready-to-fill --helm-repos file, one entry per chart

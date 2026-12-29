@@ -51,7 +51,7 @@ func (d *restoreData) ownConfigMaps(p *playbook) {
 		}
 		if len(owners) > 0 {
 			bucket := path.Dir(path.Dir(w.path))
-			// the name comes from the snapshot, so its a code span, inlineCode is defined in restore_controllers.go
+			// the name comes from the snapshot, so its a code span, inlineCode is defined in internal/shellmd
 			p.printf("**%s %s a ConfigMap of this name, %s.** %s\n"+
 				"%s, take `%s` out of `%s/kustomization.yaml` before applying. %s\n\n",
 				lowerList(owners), text.Choose(len(owners) == 1, "keeps", "keep"), inlineCode("kube-system/"+r.GetName()), strings.Join(why, " "),

@@ -22,7 +22,7 @@ var argValues = []string{
 // check that argRefused refuses each kind of value and keeps ordinary ones
 func TestArgRefused(t *testing.T) {
 	for _, v := range argValues {
-		// argRefused is defined in restore_args.go
+		// argRefused is defined in internal/shellmd
 		if !argRefused(v, false) {
 			t.Errorf("argRefused(%q) = false", v)
 		}
@@ -454,11 +454,11 @@ func TestDotClaimFiles(t *testing.T) {
 // check that a by-hand command quotes its placeholders, pasted unfilled -n <value 1> get svc would truncate a file named get
 func TestByHandPlaceholderQuoted(t *testing.T) {
 	h := takeRefused("kubectl -n " + string(refusedStart) + "shop" + string(refusedMark) + " get svc")
-	if want := "kubectl -n '<value 1>' get svc"; len(h.commands) != 1 || h.commands[0] != want {
-		t.Fatalf("commands = %q, want %q", h.commands, want)
+	if want := "kubectl -n '<value 1>' get svc"; len(h.Commands) != 1 || h.Commands[0] != want {
+		t.Fatalf("commands = %q, want %q", h.Commands, want)
 	}
 	// invoking shellWordsOf on the command, the placeholder must stay one word
-	if got := shellWordsOf(h.commands[0]); strings.Join(got, "|") != "kubectl|-n|<value 1>|get|svc" {
+	if got := shellWordsOf(h.Commands[0]); strings.Join(got, "|") != "kubectl|-n|<value 1>|get|svc" {
 		t.Errorf("words = %q", got)
 	}
 }

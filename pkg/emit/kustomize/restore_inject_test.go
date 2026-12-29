@@ -253,7 +253,7 @@ func TestSwapHandleFailsLoudly(t *testing.T) {
 // check that letters and symbols that show as nothing are hidden, so a value with one is escaped
 func TestBlankRunesHidden(t *testing.T) {
 	for _, r := range []rune{'\u115F', '\u1160', '\u2800', '\u3164', '\uFFA0'} {
-		// fitsLine is defined in restore.go
+		// fitsLine is defined in internal/shellmd
 		if fitsLine("shop" + string(r) + "web") {
 			t.Errorf("fitsLine takes U+%04X as it is", r)
 		}

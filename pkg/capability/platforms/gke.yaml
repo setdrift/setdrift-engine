@@ -237,11 +237,11 @@ translate:
   # GKE Data Cache keeps a disk's reads on the node's local SSDs, https://cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/data-cache
   diskCache: "GKE's nearest is Data Cache, data-cache-mode and data-cache-size on the class, which needs a node pool with Data Cache local SSDs"
   diskName: a Google Cloud persistent disk
-  oidcIssuerCommand: "ISSUER=$(gcloud container clusters describe <new cluster> --location <location> --format='value(selfLink)')"
+  oidcIssuerCommand: "ISSUER=$(gcloud container clusters describe '<new cluster>' --location '<location>' --format='value(selfLink)')"
   images:
     strategy: crane
     setup:
-      - "REGISTRY=<location>-docker.pkg.dev/<project>/<repository>   # an Artifact Registry Docker repository; GKE's nodes pull from their own project's"
+      - "REGISTRY='<location>-docker.pkg.dev/<project>/<repository>'   # an Artifact Registry Docker repository; GKE's nodes pull from their own project's"
       - 'gcloud auth print-access-token | crane auth login "${REGISTRY%%/*}" -u oauth2accesstoken --password-stdin'
   createCommand: none
   networkPolicy:

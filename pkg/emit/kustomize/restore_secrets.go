@@ -79,7 +79,7 @@ func createEmptySteps(p *playbook, fill []writtenFile) {
 		"the installation did, empty. Until it exists the controller fails to\n" +
 		"start. The files have no values; apply them, then restart the namespace:\n\n")
 	var lines, nss []string
-	// building an apply command per file, controllersOf is defined below, comment in manifest.go
+	// building an apply command per file, controllersOf is defined below, comment in internal/shellmd
 	for _, w := range fill {
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f %s   # filled in by %s`,
 			shellWord(w.path), comment(controllersOf(w.resource))))
@@ -89,7 +89,7 @@ func createEmptySteps(p *playbook, fill []writtenFile) {
 		}
 	}
 	sort.Strings(nss)
-	// building a restart command per namespace, shellWord is defined in restore.go
+	// building a restart command per namespace, shellWord is defined in internal/shellmd
 	for _, ns := range nss {
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset`, argWord(ns)))
 	}
@@ -103,7 +103,7 @@ func nothingToDo(p *playbook, nothing []writtenFile) {
 		"writes them again in the new cluster. Restoring the old values would fight it.\n\n")
 	// listing each one with the controller that writes it
 	for _, w := range nothing {
-		// the name comes from the snapshot, so its a code span, inlineCode is defined in restore_controllers.go
+		// the name comes from the snapshot, so its a code span, inlineCode is defined in internal/shellmd
 		p.printf("- %s %s, by %s\n", textCell(w.resource.Kind), inlineCode(w.resource.Namespace+"/"+w.resource.Name), codeList(controllerNames(w.resource)))
 	}
 	p.printf("\n")
@@ -397,7 +397,7 @@ func controllerNames(r *snapshotv1alpha1.Resource) []string {
 	return names
 }
 
-// codeList gives back the names as code spans, comma separated, so a name from the snapshot reads as text, inlineCode is defined in restore_controllers.go
+// codeList gives back the names as code spans, comma separated, so a name from the snapshot reads as text, inlineCode is defined in internal/shellmd
 func codeList(names []string) string {
 	spans := make([]string, len(names))
 	// making each name a code span
