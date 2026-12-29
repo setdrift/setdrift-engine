@@ -73,7 +73,7 @@ func rowNames(rows []CatalogRow) []string {
 	return names
 }
 
-// TestCatalogCoverage checks the engine recognizes at least 95% of the catalog where each key sits
+// TestCatalogCoverage checks the engine recognizes at least 99.5% of the catalog where each key sits
 func TestCatalogCoverage(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -91,8 +91,8 @@ func TestCatalogCoverage(t *testing.T) {
 	if counted == 0 {
 		t.Fatal("no catalog rows counted")
 	}
-	if got < 0.99 {
-		t.Errorf("coverage %.1f%% is under 99%%", got*100)
+	if got < 0.995 {
+		t.Errorf("coverage %.1f%% is under 99.5%%", got*100)
 	}
 }
 
@@ -123,8 +123,8 @@ func TestHeldOutCoverage(t *testing.T) {
 		names = append(names, r.Platform+" "+r.Kind+" "+r.Name)
 	}
 	t.Logf("held out %d rows, %d counted, %.1f%% recognized from the rest, not recognized %v", len(held), len(held)-len(out), got*100, names)
-	if got < 0.80 {
-		t.Errorf("held-out coverage %.1f%% is under 80%%", got*100)
+	if got < 0.95 {
+		t.Errorf("held-out coverage %.1f%% is under 95%%", got*100)
 	}
 }
 
@@ -141,6 +141,42 @@ func TestMissedKeysCovered(t *testing.T) {
 	} {
 		if !covered(m, r) {
 			t.Errorf("%s %s %s isnt recognized", r.Platform, r.Kind, r.Name)
+		}
+	}
+}
+
+// TestPlatformEntryKeys checks GPU taints and built-in classes are recognized only where their platform entry puts them
+func TestPlatformEntryKeys(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := func(tol map[string]any) Object {
+		return Object{Kind: "Pod", Content: map[string]any{"spec": map[string]any{"tolerations": []any{tol}}}}
+	}
+	class := func(provisioner string) Object {
+		return Object{Group: "storage.k8s.io", Kind: "StorageClass", Content: map[string]any{"metadata": map[string]any{"name": "default"}, "provisioner": provisioner}}
+	}
+	for _, c := range []struct {
+		name string
+		o    Object
+		key  string
+		want []platform.Distribution
+	}{
+		{"GKE GPU taint", pod(map[string]any{"key": "nvidia.com/gpu", "operator": "Equal", "value": "present", "effect": "NoSchedule"}), "nvidia.com/gpu", []platform.Distribution{platform.GKE}},
+		{"AKS GPU taint", pod(map[string]any{"key": "sku", "operator": "Equal", "value": "gpu", "effect": "NoSchedule"}), "sku", []platform.Distribution{platform.AKS}},
+		{"any GPU taint", pod(map[string]any{"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"}), "nvidia.com/gpu", nil},
+		{"AKS default class", class("disk.csi.azure.com"), "default", []platform.Distribution{platform.AKS}},
+		{"other default class", class("ebs.csi.aws.com"), "default", nil},
+	} {
+		var got []platform.Distribution
+		for _, f := range m.Findings(c.o, nil) {
+			if f.Key == c.key {
+				got = f.Owners
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: owners %v, want %v", c.name, got, c.want)
 		}
 	}
 }

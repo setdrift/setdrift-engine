@@ -114,6 +114,8 @@ locations:
     owners: keys
     # a bare node label, like AKS's agentpool, is read only where a Pod asks for a node, a label of the same name elsewhere is the user's own
     bareKeys: true
+    # a toleration of a platform's GPU taint with its value, from the platform file, is the platform's
+    tolerations: spec.tolerations
     catalog: [Node label, Node taint, Node label / Extended resource]
   - name: extended-resource
     what: extended resource
