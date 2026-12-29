@@ -120,6 +120,11 @@ func TestKubernetesGenerated(t *testing.T) {
 		{mk("cilium.io/v2alpha1", "CiliumEndpointSlice", "", "ces-7bsnrybbw-72qrx", true), true},
 		{mk("cilium.io/v2", "CiliumIdentity", "", "12345", true), true},
 		{mk("cilium.io/v2", "CiliumNetworkPolicy", "shop", "web", true), false},
+		{mk("crd.projectcalico.org/v1", "IPAMBlock", "", "10-244-1-0-26", true), true},
+		{mk("crd.projectcalico.org/v1", "BlockAffinity", "", "node-1-10-244-1-0-26", true), true},
+		{mk("crd.projectcalico.org/v1", "IPAMHandle", "", "k8s-pod-network.0f3c", true), true},
+		{mk("crd.projectcalico.org/v1", "NetworkPolicy", "shop", "web", true), false},
+		{mk("crd.projectcalico.org/v1", "IPPool", "", "default-ipv4-ippool", true), false},
 	} {
 		if got := generatedBy(tc.o, index{}) != ""; got != tc.want {
 			t.Errorf("%s: generated %v, want %v", tc.o.Ref(), got, tc.want)

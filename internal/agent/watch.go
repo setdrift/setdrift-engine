@@ -12,6 +12,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/metadata/metadatainformer"
 	"k8s.io/client-go/tools/cache"
@@ -21,14 +23,11 @@ import (
 )
 
 // noisyTypes change all the time without changing what a snapshot holds, so watching them would never let the cluster settle
-// endpoints follow pods, and the collector already skips the runtime state types like Events, Leases and Nodes, so theyre never watched
-// HorizontalPodAutoscalers and ResourceQuotas have no generation and a status that changes all the time, so they wait for the full snapshot
+// the collector already skips the runtime state types like Events, Leases and Nodes, so theyre never watched
 // Cilium's endpoints and nodes and Calico's IPAM blocks, handles and affinities are the network's own records, written as pods come and go and nodes report
+// the capture leaves them out as generated, see pkg/ownership/generated.go
+// Endpoints, EndpointSlices, HorizontalPodAutoscalers and ResourceQuotas change all the time too, but a person can write them, so theyre watched by their spec, see specwatch.go
 var noisyTypes = map[schema.GroupResource]bool{
-	{Group: "", Resource: "endpoints"}:                            true,
-	{Group: "discovery.k8s.io", Resource: "endpointslices"}:       true,
-	{Group: "autoscaling", Resource: "horizontalpodautoscalers"}:  true,
-	{Group: "", Resource: "resourcequotas"}:                       true,
 	{Group: "cilium.io", Resource: "ciliumendpoints"}:             true,
 	{Group: "cilium.io", Resource: "ciliumendpointslices"}:        true,
 	{Group: "cilium.io", Resource: "ciliumnodes"}:                 true,
@@ -51,6 +50,8 @@ type Watcher struct {
 	Discovery discover.Interface
 	// watches them, metadata only, so the agent never holds every object in memory
 	Metadata metadata.Interface
+	// Dynamic watches the specTypes whole, keeping only a hash of their spec, nil leaves them to the timer
+	Dynamic dynamic.Interface
 	// Changes gets a value for each change that counts, a full channel drops it since one waiting signal is enough
 	Changes chan struct{}
 	Log     *slog.Logger
@@ -62,7 +63,10 @@ type Watcher struct {
 	mu sync.Mutex
 	// factories holds an informer factory per field selector, the excluded namespaces make one for namespaced types and one for Namespaces
 	factories map[string]metadatainformer.SharedInformerFactory
-	watched   map[schema.GroupVersionResource]bool
+	// specFactories holds the dynamic informer factories for the specTypes, one per field selector as for factories
+	specFactories map[string]dynamicinformer.DynamicSharedInformerFactory
+	specInformers map[schema.GroupVersionResource]cache.SharedIndexInformer
+	watched       map[schema.GroupVersionResource]bool
 }
 
 // Start discovers the types and starts watching them, call it again to pick up types added since, like a new CRD
@@ -71,6 +75,8 @@ func (w *Watcher) Start(ctx context.Context) error {
 	defer w.mu.Unlock()
 	if w.factories == nil {
 		w.factories = map[string]metadatainformer.SharedInformerFactory{}
+		w.specFactories = map[string]dynamicinformer.DynamicSharedInformerFactory{}
+		w.specInformers = map[schema.GroupVersionResource]cache.SharedIndexInformer{}
 		w.watched = map[schema.GroupVersionResource]bool{}
 	}
 	lists, err := discover.PreferredResources(ctx, w.Discovery)
@@ -93,6 +99,17 @@ func (w *Watcher) Start(ctx context.Context) error {
 				w.Limits.SkipKind(schema.GroupKind{Group: gvr.Group, Kind: r.Kind}) {
 				continue
 			}
+			// checking if its one of the types watched by their spec, if so it needs the dynamic client, without one it waits for the timer
+			if specTypes[gvr.GroupResource()] {
+				if w.Dynamic == nil {
+					continue
+				}
+				w.watched[gvr] = true
+				added++
+				// invoking watchSpec to start its informer, its defined in specwatch.go
+				w.watchSpec(gvr, r.Namespaced)
+				continue
+			}
 			w.watched[gvr] = true
 			added++
 			// invoking watchType to start this type's informer, its defined below
@@ -101,6 +118,9 @@ func (w *Watcher) Start(ctx context.Context) error {
 	}
 	// starting the informers added, a started factory starts only the new ones
 	for _, f := range w.factories {
+		f.Start(ctx.Done())
+	}
+	for _, f := range w.specFactories {
 		f.Start(ctx.Done())
 	}
 	if added > 0 && w.Log != nil {
@@ -179,11 +199,15 @@ func (w *Watcher) factory(gr schema.GroupResource, namespaced bool) metadatainfo
 func (w *Watcher) WaitSynced(ctx context.Context) {
 	w.mu.Lock()
 	fs := slices.Collect(maps.Values(w.factories))
+	specs := slices.Collect(maps.Values(w.specFactories))
 	w.mu.Unlock()
 	sctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	// waiting on each factory
 	for _, f := range fs {
+		f.WaitForCacheSync(sctx.Done())
+	}
+	for _, f := range specs {
 		f.WaitForCacheSync(sctx.Done())
 	}
 }

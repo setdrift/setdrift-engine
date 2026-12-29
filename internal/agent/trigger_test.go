@@ -230,10 +230,18 @@ func TestUserHashAgreesWithExport(t *testing.T) {
 			hashed[keyOf(r)] = true
 		}
 		leftOut += len(inSnap) - len(hashed)
-		// the hash itself covers only those objects, the same with everything else taken out
-		only := &snapshotv1alpha1.Snapshot{Resources: exportset.Kept(s)}
+		// the hash itself covers only those objects and the finished one-off Jobs by name, the same with everything else taken out
+		jobs := oneOffJobs(s)
+		ranOnce := slices.DeleteFunc(slices.Clone(s.GetResources()), func(r *snapshotv1alpha1.Resource) bool {
+			return r.GetKind() != "Job" || !slices.Contains(jobs, r.GetNamespace()+"/"+r.GetName()+"/"+r.GetSourceUid())
+		})
+		only := &snapshotv1alpha1.Snapshot{Resources: append(exportset.Kept(s), ranOnce...)}
 		if userHash(s) != userHash(only) {
 			t.Errorf("%s: the user hash changes with objects export doesnt write", name)
+		}
+		// and without the finished Jobs it changes, when the snapshot has any
+		if len(jobs) > 0 && userHash(s) == userHash(&snapshotv1alpha1.Snapshot{Resources: exportset.Kept(s)}) {
+			t.Errorf("%s: the user hash leaves out the finished one-off Jobs %v", name, jobs)
 		}
 		dir := t.TempDir()
 		if err := (kustomize.Emitter{}).Emit(s, dir); err != nil {
@@ -288,6 +296,94 @@ func TestUserHashAgreesWithExport(t *testing.T) {
 	}
 }
 
+// finishedJob takes a Job's name, uid and extra annotations and gives back a finished Job's manifest, one the export leaves out as ran once
+func finishedJob(name, uid, ann string) string {
+	return "---\napiVersion: batch/v1\nkind: Job\nmetadata: {name: " + name + ", namespace: shop, uid: " + uid + ann + "}\n" +
+		"spec: {template: {spec: {restartPolicy: Never, containers: [{name: migrate, image: acme/shop-migrate:1.4}]}}}\n" +
+		"status: {conditions: [{type: Complete, status: \"True\"}]}\n"
+}
+
+// check that a one-off Job that finished before the capture still sends on a watch, and again when its run again under the same name
+// a Job a CronJob made sends nothing, those come and go on the CronJob's schedule
+func TestFinishedJobSends(t *testing.T) {
+	d := &fakeDest{outcome: Delivered}
+	a, in := newTestAgent(t, d)
+	ctx := context.Background()
+	base := aks("4870", "a", "teal")
+	writeInput(t, in, base)
+	a.snapshot(ctx, triggerStart)
+	a.Drain(ctx)
+	cron := ", annotations: {batch.kubernetes.io/cronjob-scheduled-timestamp: \"2026-12-29T13:00:00Z\"}"
+	steps := []struct {
+		name      string
+		manifests string
+		sends     bool
+	}{
+		{"one-off Job finished", base + finishedJob("migrate", "9d1f-a", ""), true},
+		{"the same Job again", base + finishedJob("migrate", "9d1f-a", ""), false},
+		{"run again under the same name", base + finishedJob("migrate", "9d1f-b", ""), true},
+		{"a CronJob's Job", base + finishedJob("migrate", "9d1f-b", "") + finishedJob("report-29457180", "c4e2-a", cron), false},
+		{"the CronJob's next Job", base + finishedJob("migrate", "9d1f-b", "") + finishedJob("report-29457240", "c4e2-b", cron), false},
+	}
+	for _, st := range steps {
+		before := d.sent()
+		writeInput(t, in, st.manifests)
+		watchSnapshot(ctx, a)
+		if got := d.sent() > before; got != st.sends {
+			t.Fatalf("%s: sent %v, want %v", st.name, got, st.sends)
+		}
+	}
+}
+
+// check that a Job counts as a CronJob's by the annotation the CronJob controller sets, or by the uncollected CronJob owner the capture names
+func TestCronJobRun(t *testing.T) {
+	job := func(manifest string, findings ...*snapshotv1alpha1.Finding) *snapshotv1alpha1.Resource {
+		return &snapshotv1alpha1.Resource{ApiVersion: "batch/v1", Kind: "Job", Namespace: "shop", Name: "report-29457180", ManifestJson: manifest, Findings: findings}
+	}
+	owner := func(kind string) *snapshotv1alpha1.Finding {
+		return &snapshotv1alpha1.Finding{Code: "OWNER_NOT_EXPORTED", Message: "controller owner " + kind + " report was not collected (its type was skipped, outside the requested namespaces, or not readable); kept as a top-level object"}
+	}
+	for _, tc := range []struct {
+		name string
+		r    *snapshotv1alpha1.Resource
+		want bool
+	}{
+		{"annotation", job(`{"metadata":{"annotations":{"` + cronJobScheduled + `":"2026-12-29T13:00:00Z"}}}`), true},
+		{"uncollected CronJob owner", job(`{"metadata":{}}`, owner("CronJob")), true},
+		{"another owner", job(`{"metadata":{}}`, owner("Workflow")), false},
+		{"one-off", job(`{"metadata":{"annotations":{"team":"shop"}}}`), false},
+	} {
+		if got := cronJobRun(tc.r); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// check that a snapshot the destination refused for good becomes the baseline, so the same content isnt sealed and refused again on every watch
+func TestDroppedContentIsBaseline(t *testing.T) {
+	d := &fakeDest{outcome: Drop, err: errors.New("413")}
+	a, in := newTestAgent(t, d)
+	ctx := context.Background()
+	writeInput(t, in, aks("4870", "a", "teal"))
+	a.snapshot(ctx, triggerStart)
+	a.Drain(ctx)
+	if d.sent() != 1 {
+		t.Fatalf("%d tries, want the start snapshot's", d.sent())
+	}
+	// the platform reinstalls its add-on, the user's objects are the ones just refused
+	writeInput(t, in, aks("4871", "b", "teal"))
+	watchSnapshot(ctx, a)
+	if d.sent() != 1 {
+		t.Fatal("the refused content was sealed and sent again on a watch")
+	}
+	// a real change is still tried
+	writeInput(t, in, aks("4871", "b", "green"))
+	watchSnapshot(ctx, a)
+	if d.sent() != 2 {
+		t.Fatalf("%d tries after a user change, want 2", d.sent())
+	}
+}
+
 // check that the timer falls at the cluster's offset each interval, the same across restarts, and the start time stands in without an identity
 func TestTimerAlignment(t *testing.T) {
 	at := func(s string) time.Time {
@@ -327,8 +423,74 @@ func TestTimerAlignment(t *testing.T) {
 		"metadata": map[string]any{"name": "kube-system", "uid": uid}}}
 	a.Capturer.Dynamic = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		{Version: "v1", Resource: "nodes"}: "NodeList", {Version: "v1", Resource: "namespaces"}: "NamespaceList"}, kubeSystem)
-	if got := a.timerOffset(context.Background()); got != o {
+	if got, known := a.timerOffset(context.Background()); got != o || !known {
 		t.Fatalf("the agent's offset is %s, want %s from the kube-system UID", got, o)
+	}
+}
+
+// check that an agent that couldnt read the fingerprint at start moves its timer to the cluster's offset at the next timer snapshot once its known
+func TestTimerOffsetOnceKnown(t *testing.T) {
+	a, _ := newTestAgent(t, &fakeDest{outcome: Delivered})
+	a.Interval = time.Hour
+	now := time.Date(2026, 12, 29, 12, 34, 56, 0, time.UTC)
+	a.Now = func() time.Time { return now }
+	slots := &timerSlots{}
+	// the fingerprint cant be read at start, so the start time stands in
+	if wait := a.nextFull(context.Background(), slots); wait != time.Hour {
+		t.Fatalf("the first timer is %s away, want an hour", wait)
+	}
+	// a snapshot read it since
+	uid := "0b5e5a6e-acme-shop"
+	a.fingerprint = uid
+	now = slots.next
+	a.nextFull(context.Background(), slots)
+	want := nextTimer(now, time.Hour, clusterOffset(uid, time.Time{}, time.Hour))
+	if !slots.next.Equal(want) {
+		t.Fatalf("after the fingerprint was read the next timer is %s, want %s at the cluster's offset", slots.next, want)
+	}
+}
+
+// check that a timer that fires a little before its slot by the wall clock, as the monotonic clock can, sets the next slot an interval on, not the same slot again
+func TestTimerSlotStrictlyAfter(t *testing.T) {
+	a, _ := newTestAgent(t, &fakeDest{outcome: Delivered})
+	a.Interval = time.Hour
+	a.fingerprint = "0b5e5a6e-acme-shop"
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	a.Now = func() time.Time { return now }
+	slots := &timerSlots{}
+	a.nextFull(context.Background(), slots)
+	fired := slots.next
+	// the wall clock was slewed back a second while the timer waited
+	now = fired.Add(-time.Second)
+	a.nextFull(context.Background(), slots)
+	if !slots.next.Equal(fired.Add(time.Hour)) {
+		t.Fatalf("after the slot at %s fired the next is %s, want an hour on", fired, slots.next)
+	}
+}
+
+// check that a timer snapshot within 2 minutes of the last timer snapshot is skipped, whatever made the timer fire twice
+func TestTimerAfterTimer(t *testing.T) {
+	d := &fakeDest{outcome: Delivered}
+	a, _ := newTestAgent(t, d)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 29, 13, 17, 23, 0, time.UTC)
+	a.Now = func() time.Time { return now }
+	if err := a.timer(ctx, &settle{}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	if err := a.timer(ctx, &settle{}); err != nil {
+		t.Fatal(err)
+	}
+	if d.sent() != 1 {
+		t.Fatalf("%d timer snapshots a second apart were sent, want 1", d.sent())
+	}
+	now = now.Add(time.Hour)
+	if err := a.timer(ctx, &settle{}); err != nil {
+		t.Fatal(err)
+	}
+	if d.sent() != 2 {
+		t.Fatal("the next hour's timer snapshot wasn't sent")
 	}
 }
 
@@ -395,7 +557,7 @@ func (f *failingStore) Save(context.Context, *State) error {
 	return errors.New("no space left on device")
 }
 
-// check that lastContent moves only when the destination takes a snapshot, a failed send or seal leaves it, and an unchanged watch adds no copy behind a waiting one
+// check that lastContent moves only when the destination takes or refuses a snapshot, a failed send or seal leaves it, and an unchanged watch adds no copy behind a waiting one
 func TestFailedSendKeepsLastContent(t *testing.T) {
 	d := &fakeDest{outcome: Delivered}
 	a, in := newTestAgent(t, d)
@@ -422,23 +584,23 @@ func TestFailedSendKeepsLastContent(t *testing.T) {
 	if n, _, _ := a.Buffer.Stats(); n != 1 {
 		t.Fatalf("%d buffered, want the one waiting", n)
 	}
-	// refused for good, its forgotten and lastContent stays, so the next watch tries again
+	// refused for good, its content becomes the baseline, so the same content isnt tried again on a watch
 	d.outcome, d.err = Drop, errors.New("413")
 	now = now.Add(time.Minute)
 	a.Drain(ctx)
-	if n, _, _ := a.Buffer.Stats(); n != 0 {
-		t.Fatalf("%d buffered after the refusal, want none", n)
+	if n, _, _ := a.Buffer.Stats(); n != 0 || len(a.pending) != 0 {
+		t.Fatalf("%d buffered and %d pending after the refusal, want none", n, len(a.pending))
 	}
-	if a.lastContent != teal {
-		t.Fatal("a refused snapshot moved lastContent")
+	if a.lastContent == teal {
+		t.Fatal("a refused snapshot didn't become the baseline")
 	}
+	green := a.lastContent
 	d.outcome, d.err = Delivered, nil
 	watchSnapshot(ctx, a)
-	if a.lastContent == teal {
-		t.Fatal("the change wasn't sent again after the refusal")
+	if a.lastContent != green || len(a.pending) != 0 {
+		t.Fatal("the refused content was tried again on a watch")
 	}
 	// a seal that cant save its chain leaves lastContent too
-	green := a.lastContent
 	a.Store = &failingStore{}
 	writeInput(t, in, aks("4870", "a", "blue"))
 	watchSnapshot(ctx, a)
@@ -486,15 +648,21 @@ func TestWatchHandlerSignals(t *testing.T) {
 	}
 }
 
-// check that the types that change all the time with no meaning are never watched, Nodes because the collector skips them and the network's per-pod records as noisy
+// check that the types that change all the time with no meaning are never watched, Nodes because the collector skips them and the network's per-pod records as noisy, and the spec types are
 func TestNoisyTypesNotWatched(t *testing.T) {
 	for _, gr := range []schema.GroupResource{
-		{Resource: "nodes"}, {Resource: "endpoints"}, {Group: "coordination.k8s.io", Resource: "leases"},
+		{Resource: "nodes"}, {Group: "coordination.k8s.io", Resource: "leases"},
 		{Group: "cilium.io", Resource: "ciliumendpoints"}, {Group: "cilium.io", Resource: "ciliumnodes"},
 		{Group: "crd.projectcalico.org", Resource: "ipamblocks"}, {Group: "crd.projectcalico.org", Resource: "ipamhandles"},
 	} {
 		if !collect.DefaultSkip(gr) && !noisyTypes[gr] {
 			t.Errorf("%s is watched", gr)
+		}
+	}
+	// the types a person can still write are watched by their spec instead, see TestWatchSpecTypes
+	for gr := range specTypes {
+		if noisyTypes[gr] || collect.DefaultSkip(gr) {
+			t.Errorf("%s is never watched", gr)
 		}
 	}
 }

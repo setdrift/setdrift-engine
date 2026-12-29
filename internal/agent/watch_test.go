@@ -4,13 +4,16 @@ package agent
 
 import (
 	"context"
+	"maps"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	fakediscovery "k8s.io/client-go/discovery/fake"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	metadatafake "k8s.io/client-go/metadata/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -113,6 +116,110 @@ func TestWatchLimits(t *testing.T) {
 	}
 	if sels["configmaps"] != "metadata.namespace!=vault" || sels["namespaces"] != "metadata.name!=vault" {
 		t.Fatalf("the watches didn't leave the excluded namespace out: %v", sels)
+	}
+}
+
+// check that HorizontalPodAutoscalers, ResourceQuotas and hand-made Endpoints and EndpointSlices signal when their spec changes, and status or the controllers' own endpoints dont
+// the cache keeps only metadata and a hash of the spec, so it stays as small as the metadata watch
+func TestWatchSpecTypes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	obj := func(apiVersion, kind, name string, labels map[string]any, rest map[string]any) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind,
+			"metadata": map[string]any{"name": name, "namespace": "shop", "labels": labels}}}
+		maps.Copy(u.Object, rest)
+		return u
+	}
+	hpa := obj("autoscaling/v2", "HorizontalPodAutoscaler", "web", nil, map[string]any{
+		"spec":   map[string]any{"minReplicas": int64(2), "maxReplicas": int64(10)},
+		"status": map[string]any{"currentReplicas": int64(2)}})
+	quota := obj("v1", "ResourceQuota", "shop", nil, map[string]any{
+		"spec": map[string]any{"hard": map[string]any{"pods": "50"}}, "status": map[string]any{"used": map[string]any{"pods": "3"}}})
+	legacy := obj("v1", "Endpoints", "legacy-db", nil, map[string]any{
+		"subsets": []any{map[string]any{"addresses": []any{map[string]any{"ip": "10.0.0.5"}}}}})
+	controller := obj("discovery.k8s.io/v1", "EndpointSlice", "web-x7k2p", map[string]any{"endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io"},
+		map[string]any{"addressType": "IPv4", "endpoints": []any{map[string]any{"addresses": []any{"10.244.1.7"}}}})
+	gvrs := map[string]schema.GroupVersionResource{
+		"hpa":        {Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"},
+		"quota":      {Version: "v1", Resource: "resourcequotas"},
+		"endpoints":  {Version: "v1", Resource: "endpoints"},
+		"controller": {Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"},
+	}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		gvrs["hpa"]: "HorizontalPodAutoscalerList", gvrs["quota"]: "ResourceQuotaList", gvrs["endpoints"]: "EndpointsList", gvrs["controller"]: "EndpointSliceList",
+	}, hpa, quota, legacy, controller)
+	scheme := runtime.NewScheme()
+	if err := metav1.AddMetaToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	verbs := []string{"get", "list", "watch"}
+	disc := &fakediscovery.FakeDiscovery{Fake: &k8stesting.Fake{Resources: []*metav1.APIResourceList{
+		{GroupVersion: "v1", APIResources: []metav1.APIResource{
+			{Name: "resourcequotas", Kind: "ResourceQuota", Namespaced: true, Verbs: verbs},
+			{Name: "endpoints", Kind: "Endpoints", Namespaced: true, Verbs: verbs}}},
+		{GroupVersion: "autoscaling/v2", APIResources: []metav1.APIResource{{Name: "horizontalpodautoscalers", Kind: "HorizontalPodAutoscaler", Namespaced: true, Verbs: verbs}}},
+		{GroupVersion: "discovery.k8s.io/v1", APIResources: []metav1.APIResource{{Name: "endpointslices", Kind: "EndpointSlice", Namespaced: true, Verbs: verbs}}},
+	}}}
+	w := &Watcher{Discovery: disc, Metadata: metadatafake.NewSimpleMetadataClient(scheme), Dynamic: dyn, Changes: make(chan struct{}, 1)}
+	if err := w.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.WaitSynced(ctx)
+	// update takes a step's name, the type and the changed object, writes it and tells if it signalled
+	update := func(name, key string, u *unstructured.Unstructured) bool {
+		t.Helper()
+		if _, err := dyn.Resource(gvrs[key]).Namespace("shop").Update(ctx, u, metav1.UpdateOptions{}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		select {
+		case <-w.Changes:
+			return true
+		case <-time.After(500 * time.Millisecond):
+			return false
+		}
+	}
+	set := func(u *unstructured.Unstructured, value any, fields ...string) *unstructured.Unstructured {
+		u = u.DeepCopy()
+		if err := unstructured.SetNestedField(u.Object, value, fields...); err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	select {
+	case <-w.Changes:
+		t.Fatal("the initial list counted as a change")
+	case <-time.After(300 * time.Millisecond):
+	}
+	hpa2 := set(hpa, int64(5), "status", "currentReplicas")
+	steps := []struct {
+		name, key string
+		u         *unstructured.Unstructured
+		want      bool
+	}{
+		{"HPA status", "hpa", hpa2, false},
+		{"HPA spec", "hpa", set(hpa2, int64(20), "spec", "maxReplicas"), true},
+		{"quota status", "quota", set(quota, "4", "status", "used", "pods"), false},
+		{"quota spec", "quota", set(quota, "80", "spec", "hard", "pods"), true},
+		{"hand-made Endpoints", "endpoints", set(legacy, []any{map[string]any{"addresses": []any{map[string]any{"ip": "10.0.0.6"}}}}, "subsets"), true},
+		{"the controller's EndpointSlice", "controller", set(controller, []any{map[string]any{"addresses": []any{"10.244.2.9"}}}, "endpoints"), false},
+	}
+	for _, st := range steps {
+		if got := update(st.name, st.key, st.u); got != st.want {
+			t.Errorf("%s: signalled %v, want %v", st.name, got, st.want)
+		}
+	}
+	// the cache holds metadata and the hash, no spec or status
+	for key, gvr := range gvrs {
+		inf, ok := w.specInformer(gvr)
+		if !ok {
+			t.Fatalf("%s isn't watched", key)
+		}
+		for _, it := range inf.GetStore().List() {
+			m, ok := it.(*metav1.PartialObjectMetadata)
+			if !ok || m.Annotations[specHashKey] == "" {
+				t.Fatalf("%s: the cache holds %T without a spec hash", key, it)
+			}
+		}
 	}
 }
 

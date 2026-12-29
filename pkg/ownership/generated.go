@@ -159,6 +159,9 @@ func generatedBy(o *resource.Object, idx index) string {
 	case "cilium.io/CiliumEndpoint", "cilium.io/CiliumEndpointSlice", "cilium.io/CiliumIdentity", "cilium.io/CiliumNode":
 		// Cilium's agent and operator record each pod's endpoint, each security identity and each node, nobody writes these by hand
 		return "Cilium (the endpoints, identities and nodes it records)"
+	case "crd.projectcalico.org/IPAMBlock", "crd.projectcalico.org/BlockAffinity", "crd.projectcalico.org/IPAMHandle":
+		// Calico's IPAM writes a block per node's address range, its claim on the block and a handle per pod address as pods come and go, nobody writes these by hand
+		return "Calico (the IPAM blocks, affinities and handles it records)"
 	case "gateway.networking.k8s.io/GatewayClass":
 		// checking if only istiod wrote it, if so its one of the GatewayClasses istiod creates for itself, like istio and istio-remote
 		if onlyWriter(o, "pilot-discovery") {

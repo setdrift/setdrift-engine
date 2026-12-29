@@ -190,7 +190,7 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	w := &agent.Watcher{Discovery: dc, Metadata: md, Changes: make(chan struct{}, 1), Log: log, Limits: lim}
+	w := &agent.Watcher{Discovery: dc, Metadata: md, Dynamic: dyn, Changes: make(chan struct{}, 1), Log: log, Limits: lim}
 	// checking if change capture is on, if so the watch finds hand edits to GitOps-owned objects
 	if o.changeCapture {
 		w.Detector = &agent.Detector{MaxObjects: o.changeCaptureMax, Log: log}
