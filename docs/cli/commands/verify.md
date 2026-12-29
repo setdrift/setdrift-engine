@@ -94,6 +94,12 @@ To pass without one on purpose, `--accept-unenforced-network-policies` accepts e
 
 For a translation that recorded the source's pod and Service ranges, `verify` says whether this cluster's are inside them: the Service range from the `kubernetes` Service's address in `default`, the pod range from each node's `podCIDRs`. Where they changed, change the addresses the translation's README lists. This never fails a run.
 
+### Load balancers
+
+GKE 1.37 changed the load balancer a LoadBalancer Service with no `loadBalancerClass` gets. Before 1.37 it's a target pool-based passthrough Network Load Balancer, and from 1.37 it's a backend service-based one. When an export from GKE below 1.37, by its recorded version, is checked against another GKE cluster at 1.37 or later, `verify` lists these Services, like `Service shop/web`. Their load balancer type changes, and so does their external IP unless `spec.loadBalancerIP` or the `networking.gke.io/load-balancer-ip-addresses` annotation names a static address you reserved. To keep a target pool, set `spec.loadBalancerClass` to `networking.gke.io/l4-regional-external-legacy` when the Service is created, since the class can't be changed later. A translation doesn't write it for you.
+
+Internal Services, with `networking.gke.io/load-balancer-type: Internal` or an internal class, aren't listed. Nor are Services that already set a class or the `cloud.google.com/l4-rbs` annotation. GKE picks the load balancer when a Service is created, so on the export's own cluster, where its Services already exist, nothing is said. This never fails a run. See [GKE's LoadBalancer Service parameters](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters).
+
 ## Examples
 
 The export against the cluster it came from.
