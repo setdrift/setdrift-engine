@@ -110,27 +110,51 @@ translate:
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: st1}}
       minSizeGi: 125
       fallback: general-ssd
+    # the open-source driver reads gp3a and io2a, and configurationType multi-az-1, which keeps a standby copy in a second zone, the only value it takes
+    # aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:61-68, pkg/driver/controller.go:238-243, docs/parameters.md:28
+    # EKS Auto Mode's ebs.csi.eks.amazonaws.com and the in-tree kubernetes.io/aws-ebs aren't shown to take them, so their own entries below don't list them, and a class of theirs that sets them is read as unknown
+    # a tier's first entry is the one written on the target, the zone fields are read on the source only
     - tier: general-ssd
-      provisioners: [ebs.csi.aws.com, ebs.csi.eks.amazonaws.com, kubernetes.io/aws-ebs]
+      provisioners: [ebs.csi.aws.com]
       parameter: type
-      # gp3a is a general purpose SSD too, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:67-68
-      values: [gp3, gp2, gp3a]
+      values: [gp3, gp2]
       default: true
-      # configurationType multi-az-1 keeps a standby copy in a second zone, the only value the driver takes (pkg/driver/controller.go:238-243, docs/parameters.md:28)
       zoneParameter: configurationType
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
       performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
-    - tier: premium-ssd
-      provisioners: [ebs.csi.aws.com, ebs.csi.eks.amazonaws.com]
+    - tier: general-ssd
+      provisioners: [ebs.csi.aws.com]
       parameter: type
-      # io2a is a provisioned IOPS SSD too, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:61-62
+      values: [gp3a]
+      zoneParameter: configurationType
+      zoneValues: [multi-az-1]
+      zoneRedundant: [multi-az-1]
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
+      # gp3a's least IOPS is 1000, not gp3's 3000, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:89, 3307-3309, its baseline throughput isn't in the driver, so none is claimed
+      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 1000}
+    - tier: general-ssd
+      provisioners: [ebs.csi.eks.amazonaws.com, kubernetes.io/aws-ebs]
+      parameter: type
+      values: [gp3, gp2]
+      default: true
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
+      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
+    - tier: premium-ssd
+      provisioners: [ebs.csi.aws.com]
+      parameter: type
       values: [io1, io2, io2a]
       zoneParameter: configurationType
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
       # io2 needs its IOPS set, 3000 like the other clouds' baseline unless the source's carry over
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000}
+    - tier: premium-ssd
+      provisioners: [ebs.csi.eks.amazonaws.com]
+      parameter: type
+      values: [io1, io2]
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
       performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000}
     - tier: extreme

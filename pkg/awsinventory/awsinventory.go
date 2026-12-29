@@ -152,7 +152,7 @@ func Collect(ctx context.Context, c Clients, cluster, region string, snap *snaps
 }
 
 // podIdentity lists and describes every Pod Identity association into the inventory, sorted by namespace and ServiceAccount, and adds their roles to roles
-// a failed call goes to fail, a failed list stops it, a failed describe only skips that association
+// a failed call goes to fail, a failed list stops it, a failed describe keeps that association with no role
 func podIdentity(ctx context.Context, c EKS, cluster string, inv *snapshotv1alpha1.AwsInventory, roles map[string]bool, fail func(string, error)) {
 	var token *string
 	// going over each page of associations
@@ -168,9 +168,12 @@ func podIdentity(ctx context.Context, c EKS, cluster string, inv *snapshotv1alph
 			d, err := c.DescribePodIdentityAssociation(ctx, &eks.DescribePodIdentityAssociationInput{
 				ClusterName: aws.String(cluster), AssociationId: a.AssociationId,
 			})
-			// checking if the describe failed, if so its recorded and this association skipped
+			// checking if the describe failed, if so its recorded, and the association kept with no role, so its ServiceAccount isn't taken to have none
 			if err != nil {
 				fail("Pod Identity association "+aws.ToString(a.AssociationId), err)
+				inv.PodIdentityAssociations = append(inv.PodIdentityAssociations, &snapshotv1alpha1.PodIdentityAssociation{
+					Namespace: aws.ToString(a.Namespace), ServiceAccount: aws.ToString(a.ServiceAccount),
+				})
 				continue
 			}
 			role := aws.ToString(d.Association.RoleArn)

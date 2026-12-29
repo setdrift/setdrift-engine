@@ -27,6 +27,16 @@ type Identity struct {
 	TenantID string
 	// annotations are the ServiceAccount's, which tune the token its cloud's webhook gives, like IRSA's audience
 	annotations map[string]string
+	// audience is the token's audience the cloud's webhook gives it, the ServiceAccount's annotation where the cloud reads one, else the cloud's, which the trust RESTORE.md writes must name
+	audience string
+}
+
+// audienceOf takes a cloud's identity settings and a ServiceAccount's annotations and gives back the audience the cloud's webhook puts in its token
+func audienceOf(ci capability.CloudIdentity, ann map[string]string) string {
+	if v, ok := ann[ci.AudienceAnnotation]; ci.AudienceAnnotation != "" && ok && v != "" {
+		return v
+	}
+	return ci.Audience
 }
 
 // federationToken names the projected token's volume a translation injects, federationMarker on a Pod template records what it injected, the env var names
@@ -44,7 +54,7 @@ func keptIdentity(m *capability.Map, o *unstructured.Unstructured) (Identity, bo
 	for _, c := range m.Clouds {
 		// checking if the cloud has an identity annotation and the ServiceAccount sets it
 		if v := ann[c.Identity.Annotation]; c.Identity.Annotation != "" && v != "" {
-			id.Cloud, id.ID = c.ID, v
+			id.Cloud, id.ID, id.audience = c.ID, v, audienceOf(c.Identity, ann)
 			// checking if the cloud names its tenant in another annotation, if so its read too
 			if c.Identity.TenantAnnotation != "" {
 				id.TenantID = ann[c.Identity.TenantAnnotation]
@@ -167,20 +177,34 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 // tokenShape takes a cloud's identity settings, the kept identity, its Pod template's annotations and the object's name, and gives back the token's audience and expiration as the cloud's webhook sets them
 // the audience is the ServiceAccount's annotation where the cloud reads one, the expiration the Pod's annotation, then the ServiceAccount's, then the webhook's default, kept in its range
 func (t *translator) tokenShape(ci capability.CloudIdentity, id Identity, podAnn map[string]string, ref string) (string, int64) {
-	audience := ci.Audience
-	if v, ok := id.annotations[ci.AudienceAnnotation]; ci.AudienceAnnotation != "" && ok {
-		audience = v
-	}
+	audience := audienceOf(ci, id.annotations)
 	ex := ci.Expiration
 	// checking if the cloud says nothing of its token's lifetime, if so its a day, the most a projected token is issued for on these clouds
 	if ex == nil {
 		return audience, 86400
 	}
 	exp := ex.Default
-	// the ServiceAccount's value, then the Pod's over it, each only when it reads as a number
-	for _, v := range []string{id.annotations[ex.Annotation], podAnn[ex.Annotation]} {
+	switch {
+	// checking if the webhook refuses a Pod it can't give a token, if so the Pod's annotation alone is read when set, else the ServiceAccount's, and one that isn't a number refuses the Pod
+	// Azure/azure-workload-identity@v1.6.3 pkg/webhook/webhook.go:398-424
+	case ex.Refuses:
+		v, from := podAnn[ex.Annotation], "the Pod's"
+		if v == "" {
+			v, from = id.annotations[ex.Annotation], "the ServiceAccount's"
+		}
 		if n, err := strconv.ParseInt(v, 10, 64); v != "" && err == nil {
 			exp = n
+		} else if v != "" {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its token expiration, %q by %s %s, isn't a number, so the source's webhook refused its Pods there. It's written as %d", ref, v, from, ex.Annotation, ex.Default))
+			return audience, ex.Default
+		}
+	// the ServiceAccount's value, then the Pod's over it, each only when it reads as a number
+	// aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/cache/cache.go:233-258, pkg/handler/handler.go:294-310
+	default:
+		for _, v := range []string{id.annotations[ex.Annotation], podAnn[ex.Annotation]} {
+			if n, err := strconv.ParseInt(v, 10, 64); v != "" && err == nil {
+				exp = n
+			}
 		}
 	}
 	switch {

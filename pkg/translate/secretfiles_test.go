@@ -3,7 +3,9 @@
 package translate
 
 import (
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -280,6 +282,262 @@ spec:
 	// a key that isn't a JMESPath identifier is quoted, so it reads the same top-level key
 	if s := params["objects"].(string); !strings.Contains(s, `path: '"user-name"'`) {
 		t.Errorf("objects:\n%s", s)
+	}
+}
+
+// awsRefused takes the AWS provider's objects and gives back why the provider refuses the class, empty when it takes it
+// aws/secrets-store-csi-driver-provider-aws@4.0.0 provider/secret_descriptor.go:435-505: a name seen before is refused with the same alias and no labels (case 1),
+// no aliases and the same label (case 2), the same alias and label (case 3), or no aliases and no labels (case 4), and an alias, an object's or a jmesPath entry's, used twice
+func awsRefused(t *testing.T, objects string) string {
+	t.Helper()
+	var objs []struct {
+		ObjectName         string `json:"objectName"`
+		ObjectAlias        string `json:"objectAlias"`
+		ObjectVersionLabel string `json:"objectVersionLabel"`
+		JMESPath           []struct {
+			ObjectAlias string `json:"objectAlias"`
+		} `json:"jmesPath"`
+	}
+	if err := yaml.Unmarshal([]byte(objects), &objs); err != nil {
+		t.Fatal(err)
+	}
+	type seen struct{ alias, label string }
+	names, aliases := map[string]seen{}, map[string]bool{}
+	for _, d := range objs {
+		if f, ok := names[d.ObjectName]; ok {
+			da, fa, dl, fl := d.ObjectAlias != "", f.alias != "", d.ObjectVersionLabel != "", f.label != ""
+			switch {
+			case da && fa && !dl && !fl && d.ObjectAlias == f.alias:
+				return "case 1, " + d.ObjectName
+			case !da && !fa && dl && fl && d.ObjectVersionLabel == f.label:
+				return "case 2, " + d.ObjectName
+			case da && fa && dl && fl && d.ObjectAlias == f.alias && d.ObjectVersionLabel == f.label:
+				return "case 3, " + d.ObjectName
+			case !da && !fa && !dl && !fl:
+				return "case 4, " + d.ObjectName
+			}
+		}
+		names[d.ObjectName] = seen{d.ObjectAlias, d.ObjectVersionLabel}
+		if aliases[d.ObjectAlias] {
+			return "alias " + d.ObjectAlias
+		}
+		if d.ObjectAlias != "" {
+			aliases[d.ObjectAlias] = true
+		}
+		for _, j := range d.JMESPath {
+			if aliases[j.ObjectAlias] {
+				return "jmesPath alias " + j.ObjectAlias
+			}
+			aliases[j.ObjectAlias] = true
+		}
+	}
+	return ""
+}
+
+// gcpSplit lists one GKE secret four ways, the whole value at two paths and two keys, and another secret by key only, each an entry of its own as the Google Cloud provider takes them
+// GoogleCloudPlatform/secrets-store-csi-driver-provider-gcp@v1.23.0 config/config.go:41-58, each entry is one file
+const gcpSplit = `apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata: {name: orders, namespace: shop}
+spec:
+  provider: gcp
+  parameters:
+    secrets: |
+      - resourceName: "projects/acme/secrets/orders-db/versions/latest"
+        path: db.json
+      - resourceName: "projects/acme/secrets/orders-db/versions/latest"
+        path: copy/db.json
+      - resourceName: "projects/acme/secrets/orders-db/versions/latest"
+        path: db-user
+        extractJSONKey: user
+      - resourceName: "projects/acme/secrets/orders-db/versions/latest"
+        path: db-pass
+        extractJSONKey: pass
+      - resourceName: "projects/acme/secrets/orders-api/versions/latest"
+        path: api-key
+        extractJSONKey: key
+      - resourceName: "projects/acme/secrets/orders-api/versions/latest"
+        path: api-key
+        extractJSONKey: key`
+
+// check that a secret GKE lists more than once is one AWS object per whole file, its keys on one of them, so the AWS provider takes the class, and every source file is mounted
+func TestSecretMergedForAWS(t *testing.T) {
+	want := sourceFiles(t, gcpSplit)
+	r := translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, gcpSplit)
+	prov, params := writtenParams(t, r)
+	objects := params["objects"].(string)
+	if why := awsRefused(t, objects); why != "" {
+		t.Fatalf("the AWS provider refuses it, %s:\n%s", why, objects)
+	}
+	got := mountedFiles(t, prov, params)
+	for _, f := range want {
+		if !slices.Contains(got, f) {
+			t.Errorf("EKS lacks %q: %q", f, got)
+		}
+	}
+	// the earlier GKE case too
+	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, strings.Replace(gcpSplit, "copy/db.json", "db-copy", 1))
+	if _, params := writtenParams(t, r); awsRefused(t, params["objects"].(string)) != "" {
+		t.Errorf("refused:\n%s", params["objects"])
+	}
+}
+
+// check that the same Azure object listed twice, as a GKE class's keys become on AKS kept as-is, is written once, the second would be the same file
+func TestSecretDedupedForAzure(t *testing.T) {
+	r := translateObjs(t, platform.GKE, platform.AKS, nil, Source{}, gcpSplit)
+	d := decisionFor(r, "secret-files/shop/orders")
+	if d == nil {
+		t.Fatalf("not asked: %+v", r.Decisions)
+	}
+	d.Choose = AsIs
+	r = translateObjs(t, platform.GKE, platform.AKS, []Decision{*d}, Source{}, gcpSplit)
+	prov, params := writtenParams(t, r)
+	got := mountedFiles(t, prov, params)
+	if !slices.Equal(got, slices.Compact(slices.Clone(got))) {
+		t.Errorf("AKS writes a file twice: %q", got)
+	}
+	for _, f := range []string{"db.json", "copy/db.json"} {
+		if !slices.Contains(got, f) {
+			t.Errorf("AKS lacks %q: %q", f, got)
+		}
+	}
+}
+
+// fileModes gives back each file's permission as four octal digits, by each provider's own reading, empty for its default
+// aws/secrets-store-csi-driver-provider-aws@4.0.0 provider/secret_descriptor.go:189-193, 233-238, a jmesPath entry's own or else the object's
+// Azure/secrets-store-csi-driver-provider-azure@v1.8.2 pkg/provider/types/parameters.go:133-144, octal
+// GoogleCloudPlatform/secrets-store-csi-driver-provider-gcp@v1.23.0 config/config.go:55-57, a number
+func fileModes(t *testing.T, provider string, params map[string]any) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	octal := func(v string) string {
+		if v == "" {
+			return ""
+		}
+		n, err := strconv.ParseInt(v, 8, 32)
+		if err != nil {
+			t.Fatalf("mode %q", v)
+		}
+		return fmt.Sprintf("%04o", n)
+	}
+	switch provider {
+	case "aws":
+		var objs []struct {
+			ObjectName, ObjectAlias, FilePermission string
+			JMESPath                                []struct{ ObjectAlias, FilePermission string } `json:"jmesPath"`
+		}
+		if err := yaml.Unmarshal([]byte(params["objects"].(string)), &objs); err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range objs {
+			out[cmpOr(o.ObjectAlias, o.ObjectName)] = octal(o.FilePermission)
+			for _, j := range o.JMESPath {
+				out[j.ObjectAlias] = octal(cmpOr(j.FilePermission, o.FilePermission))
+			}
+		}
+	case "azure":
+		var arr struct{ Array []string }
+		if err := yaml.Unmarshal([]byte(params["objects"].(string)), &arr); err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range arr.Array {
+			var o struct{ ObjectName, ObjectAlias, FilePermission string }
+			if err := yaml.Unmarshal([]byte(it), &o); err != nil {
+				t.Fatal(err)
+			}
+			out[cmpOr(o.ObjectAlias, o.ObjectName)] = octal(o.FilePermission)
+		}
+	case "gcp":
+		var secs []struct {
+			Path string
+			Mode *int32
+		}
+		if err := yaml.Unmarshal([]byte(params["secrets"].(string)), &secs); err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range secs {
+			out[s.Path] = ""
+			if s.Mode != nil {
+				out[s.Path] = fmt.Sprintf("%04o", *s.Mode)
+			}
+		}
+	}
+	return out
+}
+
+// check that each file's permission is the source's on every target, each provider taking one
+func TestSecretFileModes(t *testing.T) {
+	aws := `apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata: {name: orders, namespace: shop}
+spec:
+  provider: aws
+  parameters:
+    objects: |
+      - objectName: orders-db
+        objectAlias: db.json
+        filePermission: "0400"
+        jmesPath:
+          - {path: user, objectAlias: db-user}
+          - {path: pass, objectAlias: db-pass, filePermission: "0440"}`
+	want := map[string]string{"db.json": "0400", "db-user": "0400", "db-pass": "0440"}
+	r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{}, aws)
+	prov, params := writtenParams(t, r)
+	got := fileModes(t, prov, params)
+	for f, m := range want {
+		if got[f] != m {
+			t.Errorf("GKE %s is %q, the source %q: %v", f, got[f], m, got)
+		}
+	}
+	// back to AWS from GKE, whose mode is a number
+	gcp := `apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata: {name: orders, namespace: shop}
+spec:
+  provider: gcp
+  parameters:
+    secrets: |
+      - {resourceName: "projects/acme/secrets/orders-db/versions/latest", path: db.json, mode: 0400}
+      - {resourceName: "projects/acme/secrets/orders-db/versions/latest", path: db-user, extractJSONKey: user, mode: 288}`
+	for _, to := range []platform.Distribution{platform.EKS, platform.AKS} {
+		var ds []Decision
+		if to == platform.AKS {
+			d := decisionFor(translateObjs(t, platform.GKE, to, nil, Source{}, gcp), "secret-files/shop/orders")
+			d.Choose = AsIs
+			ds = []Decision{*d}
+		}
+		r = translateObjs(t, platform.GKE, to, ds, Source{}, gcp)
+		prov, params = writtenParams(t, r)
+		got = fileModes(t, prov, params)
+		if got["db.json"] != "0400" || (to == platform.EKS && got["db-user"] != "0440") {
+			t.Errorf("%s modes %v", to, got)
+		}
+	}
+}
+
+// check that a GKE class's regional secret and Parameter Manager parameter are named by their own name, and their location and kind said, not dropped
+// GoogleCloudPlatform/secrets-store-csi-driver-provider-gcp@v1.23.0 util/constants.go:18-29 reads both
+func TestSecretGCPPaths(t *testing.T) {
+	gcp := `apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata: {name: orders, namespace: shop}
+spec:
+  provider: gcp
+  parameters:
+    secrets: |
+      - {resourceName: "projects/acme/locations/us-east1/secrets/orders-db/versions/latest", path: db}
+      - {resourceName: "projects/acme/locations/global/parameters/orders-flags/versions/v1", path: flags}`
+	r := translateObjs(t, platform.GKE, platform.AKS, nil, Source{}, gcp)
+	prov, params := writtenParams(t, r)
+	names := writtenNames(t, prov, params)
+	if !slices.Contains(names, "orders-db") || !slices.Contains(names, "orders-flags") {
+		t.Errorf("names %q", names)
+	}
+	notes := strings.Join(r.Notes, "\n")
+	for _, w := range []string{"us-east1", "Parameter Manager"} {
+		if !strings.Contains(notes, w) {
+			t.Errorf("notes lack %q:\n%s", w, notes)
+		}
 	}
 }
 

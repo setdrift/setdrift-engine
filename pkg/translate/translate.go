@@ -93,6 +93,9 @@ type Source struct {
 	WorkloadIdentity []string
 	// ComponentVersions are the versions the source's components run at, by name, like v0.21.0 for external-dns, read from the snapshot's workloads, a component without exactly one isnt in it
 	ComponentVersions map[string]string
+	// PodIdentity are the EKS Pod Identity associations the export's snapshot holds, the role ARN by namespace/ServiceAccount, empty when its role couldn't be read
+	// an association is an EKS API object, not a manifest, so its read here as well as from the identity reports, which hold only roles whose policies were read
+	PodIdentity map[string]string
 }
 
 // the modes, what a translation does with what the target profile leaves unsaid
@@ -390,6 +393,13 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}}
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
+	// adding the associations the snapshot holds whose roles the reports don't name, a role whose policies weren't read, or one --cloud couldn't describe
+	for sa, role := range src.PodIdentity {
+		if _, ok := t.podIdentity[sa]; !ok {
+			t.podIdentity[sa] = role
+		}
+		t.cloudRead = true
+	}
 	// invoking nodeProvisioner for the decision on Karpenter's AWS install, its defined in provisioner.go
 	// the objects it leaves out have nothing else to translate, so the passes below dont see them
 	if out := t.nodeProvisioner(objs); len(out) > 0 {
@@ -1792,6 +1802,15 @@ func (t *translator) podIdentityOf(ref string, o *unstructured.Unstructured) boo
 	if !ok || !t.foreign([]platform.Distribution{platform.EKS}) {
 		return false
 	}
+	// checking if --cloud saw the association but couldn't read its role, if so theres no role to keep, and the annotation's isn't the one its Pods ran as
+	if role == "" {
+		what := fmt.Sprintf("%s has an EKS Pod Identity association, which --cloud saw but couldn't describe, so its role isn't known. Its Pods ran as that role, which takes precedence over any %s annotation, so on %s it would have none. Export again with --cloud and eks:DescribePodIdentityAssociation allowed, or give it its %s identity in the target profile's map.identities, or choose none if it uses no AWS API",
+			ref, irsa, t.tgt.Name, t.tgt.Name)
+		if t.decide(Decision{Feature: "identity-trace/" + qualified(o), What: what, Options: []string{NoIdentity}, Basis: Fingerprint(o.Object)}) == NoIdentity {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s uses no AWS identity, as decided", ref))
+		}
+		return true
+	}
 	what := fmt.Sprintf("%s gets the AWS role %s from an EKS Pod Identity association, which --cloud read, and its Pods call AWS services with it", ref, role)
 	// checking if an IRSA annotation names another role, if so its said which one the Pods ran as
 	if v := ann[irsa]; v != "" && v != role {
@@ -1800,16 +1819,19 @@ func (t *translator) podIdentityOf(ref string, o *unstructured.Unstructured) boo
 	dst := clouds(t.m, []platform.Distribution{t.to})
 	what += fmt.Sprintf(". keep-source federates the %s cluster to that role, so the same calls work unchanged. Moving to %s services and %s identity is a change to the app, outside SetDrift", t.tgt.Name, dst, text.A(dst))
 	if t.decide(Decision{Feature: "identity/" + qualified(o), What: what, Options: []string{KeepSource, LeaveOut}, Default: KeepSource, Basis: Fingerprint([]any{o.Object, role})}) == KeepSource {
-		t.kept[o.GetNamespace()+"/"+o.GetName()] = Identity{Namespace: o.GetNamespace(), ServiceAccount: o.GetName(), Cloud: capability.AWS, ID: role, annotations: ann}
+		t.kept[o.GetNamespace()+"/"+o.GetName()] = Identity{Namespace: o.GetNamespace(), ServiceAccount: o.GetName(), Cloud: capability.AWS, ID: role, annotations: ann, audience: audienceOf(t.m.Cloud(capability.AWS).Identity, ann)}
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s keeps its AWS role %s from its EKS Pod Identity association: in AWS, have the role trust the %s cluster's OIDC issuer for it, as RESTORE.md shows", ref, role, t.tgt.Name))
 	}
 	return true
 }
 
-// podIdentityAgentMayRun tells if the source may have run the EKS Pod Identity Agent, which every association needs, true unless the source's components are known and it isn't among them
+// podIdentityAgentMayRun tells if the source may have run the EKS Pod Identity Agent, which every association needs, true unless the source's components are known and neither the agent nor EKS Auto Mode, which runs the agent on its own nodes, is among them
 // https://docs.aws.amazon.com/eks/latest/userguide/pod-id-agent-setup.html read 2026-12-29
+// https://docs.aws.amazon.com/eks/latest/userguide/automode.html read 2026-12-29
 func (t *translator) podIdentityAgentMayRun() bool {
-	return !t.comps.Known || slices.Contains(t.comps.Names, "eks-pod-identity-agent")
+	return !t.comps.Known || slices.ContainsFunc(t.comps.Names, func(n string) bool {
+		return n == "eks-pod-identity-agent" || n == "eks-auto-mode" || strings.HasPrefix(n, "eks-auto-mode-")
+	})
 }
 
 // keepIdentity keeps a ServiceAccount's identity of another cloud, the one its annotation k names, so its Pods get what that cloud's webhook would give them

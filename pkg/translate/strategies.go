@@ -4,6 +4,7 @@
 package translate
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -28,10 +29,19 @@ var trusts = map[string]func(b *strings.Builder, id Identity, subject string){
 			get = shellmd.CodeSpan("aws iam get-role "+shellmd.FlagArg("--role-name", role)) + " shows it"
 		}
 		fmt.Fprintf(b, " keeps AWS IAM role %s. Register the issuer with AWS IAM once, then add a statement to the role's trust policy (%s; keep its other statements).\n\n", shellmd.InlineCode(id.ID), get)
-		b.WriteString(shellmd.Block("sh", []string{`aws iam create-open-id-connect-provider --url "$ISSUER" --client-id-list sts.amazonaws.com`}))
+		// the token's audience is the ServiceAccount's eks.amazonaws.com/audience where it set one, STS takes the token only when the provider lists it and the trust's aud condition matches it
+		// aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/cache/cache.go:233-258 reads the audience annotation
+		// https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html read 2026-12-29: the client ID list is the audiences the provider accepts
+		aud := cmp.Or(id.audience, "sts.amazonaws.com")
+		add := `aws iam create-open-id-connect-provider --url "$ISSUER" --client-id-list sts.amazonaws.com`
+		if aud != "sts.amazonaws.com" {
+			add = `aws iam create-open-id-connect-provider --url "$ISSUER" ` + shellmd.FlagArg("--client-id-list", aud) + "\n# when the provider is already there, add the audience to it\naws iam add-client-id-to-open-id-connect-provider --open-id-connect-provider-arn " +
+				shellmd.ArgWord("arn:aws:iam::"+account+":oidc-provider/<ISSUER without https://>") + " " + shellmd.FlagArg("--client-id", aud)
+		}
+		b.WriteString(shellmd.Block("sh", []string{add}))
 		// the account and subject are JSON strings, so a value from the cluster cant end one and add to the policy, jsonString is defined in images.go
-		fmt.Fprintf(b, "```json\n{\n  \"Effect\": \"Allow\",\n  \"Principal\": {\"Federated\": %s},\n  \"Action\": \"sts:AssumeRoleWithWebIdentity\",\n  \"Condition\": {\"StringEquals\": {\n    \"<ISSUER without https://>:sub\": %s,\n    \"<ISSUER without https://>:aud\": \"sts.amazonaws.com\"\n  }}\n}\n```\n\n",
-			jsonString("arn:aws:iam::"+account+":oidc-provider/<ISSUER without https://>"), jsonString(subject))
+		fmt.Fprintf(b, "```json\n{\n  \"Effect\": \"Allow\",\n  \"Principal\": {\"Federated\": %s},\n  \"Action\": \"sts:AssumeRoleWithWebIdentity\",\n  \"Condition\": {\"StringEquals\": {\n    \"<ISSUER without https://>:sub\": %s,\n    \"<ISSUER without https://>:aud\": %s\n  }}\n}\n```\n\n",
+			jsonString("arn:aws:iam::"+account+":oidc-provider/<ISSUER without https://>"), jsonString(subject), jsonString(aud))
 	},
 	capability.TrustAzureFederatedCredential: func(b *strings.Builder, id Identity, subject string) {
 		find := "`az identity list` finds the identity with this client ID, and its name and resource group"

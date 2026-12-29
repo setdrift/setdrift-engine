@@ -94,6 +94,10 @@ func fromAWS(resources []*snapshotv1alpha1.Resource, inv *snapshotv1alpha1.AwsIn
 	// aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/handler/handler.go:450-475 gives container credentials precedence over an IRSA annotation
 	assoc := map[string]bool{}
 	for _, a := range inv.GetPodIdentityAssociations() {
+		// checking if its role couldn't be read, if so theres no role to report on
+		if a.GetRoleArn() == "" {
+			continue
+		}
 		sa := a.GetNamespace() + "/" + a.GetServiceAccount()
 		users[a.GetRoleArn()] = append(users[a.GetRoleArn()], sa)
 		assoc[sa+" "+a.GetRoleArn()] = true

@@ -11,6 +11,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/identity"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // runsAs is a Deployment in shop running as the ServiceAccount sa, with Pod annotations ann, a YAML flow map, and the containers named
@@ -125,6 +126,7 @@ func TestPodIdentityWins(t *testing.T) {
 func TestPodIdentityUnseen(t *testing.T) {
 	sa := "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: orders, namespace: shop}"
 	dep := runsAs("orders", "{}", "app")
+	ann := "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: orders, namespace: shop, annotations: {eks.amazonaws.com/role-arn: 'arn:aws:iam::111122223333:role/orders'}}"
 	for _, mode := range []string{ModeMatch, ModeTargetDefaults, ModeSourceFloor} {
 		r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{Mode: mode}, sa, dep)
 		if d := decisionFor(r, "identity-trace/shop/orders"); d == nil || !strings.Contains(d.What, "Pod Identity") {
@@ -135,11 +137,20 @@ func TestPodIdentityUnseen(t *testing.T) {
 	if r := translateObjs(t, platform.EKS, platform.GKE, nil, agent, sa, dep); decisionFor(r, "identity-trace/shop/orders") == nil {
 		t.Errorf("agent ran: %+v", r.Decisions)
 	}
+	// EKS Auto Mode runs the agent on its own nodes, not as a DaemonSet the profile sees
+	// https://docs.aws.amazon.com/eks/latest/userguide/automode.html read 2026-12-29
+	auto := Source{ComponentsKnown: true, Components: []string{"eks-auto-mode"}}
+	if r := translateObjs(t, platform.EKS, platform.GKE, nil, auto, sa, dep); decisionFor(r, "identity-trace/shop/orders") == nil {
+		t.Errorf("Auto Mode: %+v", r.Decisions)
+	}
+	if r := translateObjs(t, platform.EKS, platform.GKE, nil, auto, ann, dep); decisionFor(r, "identity/shop/orders") == nil || !strings.Contains(decisionFor(r, "identity/shop/orders").What, "Pod Identity") {
+		t.Errorf("Auto Mode annotated: %+v", r.Decisions)
+	}
 	if r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{ComponentsKnown: true}, sa, dep); decisionFor(r, "identity-trace/shop/orders") != nil {
 		t.Errorf("no agent: %+v", r.Decisions)
 	}
 	// an annotated one is told that an association it can't see would win over its annotation
-	ann := "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: orders, namespace: shop, annotations: {eks.amazonaws.com/role-arn: 'arn:aws:iam::111122223333:role/orders'}}"
+	ann = "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: orders, namespace: shop, annotations: {eks.amazonaws.com/role-arn: 'arn:aws:iam::111122223333:role/orders'}}"
 	r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{}, ann, dep)
 	if d := decisionFor(r, "identity/shop/orders"); d == nil || !strings.Contains(d.What, "Pod Identity") || !strings.Contains(d.What, "--cloud") {
 		t.Errorf("annotated: %+v", r.Decisions)
@@ -204,6 +215,74 @@ func TestAzureTokenShape(t *testing.T) {
 	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, withExp, runsAs("orders", "{}", "app"))
 	if tok := tokenSource(t, patchFor(r, "Deployment", "orders")); fmt.Sprint(tok["expirationSeconds"]) != "7200" {
 		t.Errorf("ServiceAccount expiration: %+v", tok)
+	}
+	// a Pod's annotation is read alone once set, the ServiceAccount's isn't a fallback for one that isn't a number, the webhook refuses that Pod
+	// Azure/azure-workload-identity@v1.6.3 pkg/webhook/webhook.go:398-424
+	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, withExp, runsAs("orders", "{azure.workload.identity/service-account-token-expiration: soon}", "app"))
+	if tok := tokenSource(t, patchFor(r, "Deployment", "orders")); fmt.Sprint(tok["expirationSeconds"]) != "3600" {
+		t.Errorf("Pod expiration that isn't a number: %+v", tok)
+	}
+	if !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, `"soon"`) && strings.Contains(n, "refused") }) {
+		t.Errorf("refusal isn't said: %q", r.Notes)
+	}
+	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, withExp, runsAs("orders", "{azure.workload.identity/service-account-token-expiration: '10800'}", "app"))
+	if tok := tokenSource(t, patchFor(r, "Deployment", "orders")); fmt.Sprint(tok["expirationSeconds"]) != "10800" {
+		t.Errorf("Pod expiration: %+v", tok)
+	}
+}
+
+// check that RESTORE.md's trust for a kept IRSA role takes the audience the token carries, STS accepts a web identity token only when the OIDC provider lists its aud as a client ID and the trust's aud condition matches
+// aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/cache/cache.go:233-258 reads eks.amazonaws.com/audience into the token's audience
+// https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html read 2026-12-29: the provider's client IDs are the audiences it accepts
+// https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html read 2026-12-29: the aud condition key is the token's audience
+func TestIRSATrustAudience(t *testing.T) {
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ ann, aud string }{
+		{"", "sts.amazonaws.com"},
+		{", eks.amazonaws.com/audience: acme-sts", "acme-sts"},
+	} {
+		sa := "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: orders, namespace: shop, annotations: {eks.amazonaws.com/role-arn: 'arn:aws:iam::111122223333:role/orders'" + tc.ann + "}}"
+		r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{}, sa, runsAs("orders", "{}", "app"))
+		id, ok := keptOf(r, "shop", "orders")
+		if !ok {
+			t.Fatalf("not kept: %+v", r.Identities)
+		}
+		steps := trustSteps(m, id)
+		if !(strings.Contains(steps, "--client-id-list "+tc.aud) || strings.Contains(steps, "--client-id-list="+tc.aud)) || !strings.Contains(steps, `:aud": "`+tc.aud+`"`) {
+			t.Errorf("%s:\n%s", tc.aud, steps)
+		}
+	}
+}
+
+// check that an association the export's snapshot holds decides the ServiceAccount's identity though no report names its role, and that one whose role --cloud couldn't describe is asked about, never the IRSA role kept in its place
+// aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/handler/handler.go:450-475: container credentials, Pod Identity's, take precedence over the IRSA annotation's web identity
+func TestPodIdentityFromSnapshot(t *testing.T) {
+	sa := "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: orders, namespace: shop, annotations: {eks.amazonaws.com/role-arn: 'arn:aws:iam::111122223333:role/irsa'}}"
+	dep := runsAs("orders", "{}", "app")
+	// the association's role whose policies weren't read, so no report names it
+	r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{PodIdentity: map[string]string{"shop/orders": "arn:aws:iam::111122223333:role/assoc"}}, sa, dep)
+	if id, ok := keptOf(r, "shop", "orders"); !ok || id.ID != "arn:aws:iam::111122223333:role/assoc" {
+		t.Errorf("kept %+v, %+v", id, r.Decisions)
+	}
+	// an association --cloud saw but couldn't describe
+	r = translateObjs(t, platform.EKS, platform.GKE, nil, Source{PodIdentity: map[string]string{"shop/orders": ""}}, sa, dep)
+	if id, ok := keptOf(r, "shop", "orders"); ok {
+		t.Errorf("kept %+v though the association's role isn't known", id)
+	}
+	if d := decisionFor(r, "identity-trace/shop/orders"); d == nil || !strings.Contains(d.What, "couldn't describe") {
+		t.Errorf("not asked: %+v", r.Decisions)
+	}
+	if d := decisionFor(r, "identity/shop/orders"); d != nil {
+		t.Errorf("the IRSA role is offered: %+v", d)
+	}
+	// ShapeOf reads the associations from the snapshot, a describe that failed left its role empty
+	snap := &snapshotv1alpha1.Snapshot{Inventory: &snapshotv1alpha1.Inventory{Aws: &snapshotv1alpha1.AwsInventory{PodIdentityAssociations: []*snapshotv1alpha1.PodIdentityAssociation{
+		{Namespace: "shop", ServiceAccount: "orders", RoleArn: "arn:aws:iam::111122223333:role/assoc"}, {Namespace: "shop", ServiceAccount: "web"}}}}}
+	if got := ShapeOf(snap).PodIdentity; got["shop/orders"] != "arn:aws:iam::111122223333:role/assoc" || got["shop/web"] != "" || len(got) != 2 {
+		t.Errorf("shape: %v", got)
 	}
 }
 

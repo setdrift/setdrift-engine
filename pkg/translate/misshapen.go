@@ -430,8 +430,8 @@ func (t *translator) untracedIdentities(objs []*unstructured.Unstructured, cloud
 	}
 	for _, key := range slices.Sorted(maps.Keys(runs)) {
 		o := accounts[key]
-		// checking if the export doesnt hold it, or the profile's map answers for it, an identity, keep or none, if so theres nothing hidden
-		if o == nil || t.used["identities/"+key] {
+		// checking if the export doesnt hold it, or the profile's map answers for it, an identity, keep or none, or an EKS Pod Identity association was seen for it, which identity decides on, if so theres nothing hidden
+		if _, assoc := t.podIdentity[key]; o == nil || t.used["identities/"+key] || assoc {
 			continue
 		}
 		// checking if it names a cloud identity with an annotation, if so its traced
