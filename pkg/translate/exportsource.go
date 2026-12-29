@@ -62,7 +62,7 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, opts Opt
 	known.Profile, known.Mode = opts.Profile, opts.Mode
 	known.Ranges = Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
 	known.Components, known.ComponentsKnown, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.ComponentsKnown, shape.WorkloadIdentity, shape.ComponentVersions
-	known.PodIdentity = shape.PodIdentity
+	known.PodIdentity, known.StorageClasses = shape.PodIdentity, shape.StorageClasses
 	var err error
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
@@ -163,10 +163,17 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 		}
 		sh.PodIdentity[a.GetNamespace()+"/"+a.GetServiceAccount()] = a.GetRoleArn()
 	}
+	// going through the StorageClasses the profile records, the source's own, which say a built-in class's form better than its nodes and version do
+	for _, c := range s.GetInventory().GetProfile().GetStorageClasses() {
+		if sh.StorageClasses == nil {
+			sh.StorageClasses = map[string]capability.StorageClass{}
+		}
+		sh.StorageClasses[c.GetName()] = capability.StorageClass{Provisioner: c.GetProvisioner(), Parameters: c.GetParameters()}
+	}
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())
-	// going through the zones for the availability zones, AKS labels a node in a pool without zones with its fault domain's number, like 0
-	// https://learn.microsoft.com/azure/architecture/aws-professional/eks-to-aks/node-pools read 2026-12-29
+	// going through the zones for the availability zones, AKS labels a node in a pool without zones with its fault domain's number, like 0:
+	// "If the node is not running with availability zone, then it returns fault domain", GetZoneByNodeName in cloud-provider-azure's pkg/provider/azure_vmss.go, read 2026-12-29
 	for z := range n.GetZones() {
 		if strings.Trim(z, "0123456789") != "" {
 			sh.AvailabilityZones++

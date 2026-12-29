@@ -111,6 +111,9 @@ type Source struct {
 	Zones             int
 	ZonesRead         bool
 	KubernetesVersion string
+	// StorageClasses are the source's StorageClasses its snapshot's profile records, their driver and parameters by name, empty with no snapshot
+	// a built-in class the export leaves out is read from them first, its nodes and version only say its form when theyre not recorded
+	StorageClasses map[string]capability.StorageClass
 	// PodIdentity are the EKS Pod Identity associations the export's snapshot holds, the role ARN by namespace/ServiceAccount, empty when its role couldn't be read
 	// an association is an EKS API object, not a manifest, so its read here as well as from the identity reports, which hold only roles whose policies were read
 	PodIdentity map[string]string
@@ -416,7 +419,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), lbServices: loadBalancerServices(objs), zones: src.Zones, zonesRead: src.ZonesRead, kubeVersion: src.KubernetesVersion, profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), lbServices: loadBalancerServices(objs), zones: src.Zones, zonesRead: src.ZonesRead, kubeVersion: src.KubernetesVersion, srcClasses: src.StorageClasses, profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}}
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
 	t.jwtStores, t.storeUsers = jwtStoresOf(objs), storeUsersOf(objs)
@@ -636,7 +639,9 @@ type translator struct {
 	zones       int
 	zonesRead   bool
 	kubeVersion string
-	lbWant      string
+	// srcClasses are the source's StorageClasses its snapshot's profile records, by name
+	srcClasses map[string]capability.StorageClass
+	lbWant     string
 	// cloudRead tells if the export read the source's cloud, --cloud
 	cloudRead bool
 	// podIdentity is the role an EKS Pod Identity association gives each ServiceAccount, by namespace/name, from what --cloud read
@@ -1151,6 +1156,10 @@ func (t *translator) targetBuiltin(p *Patch, ref string, c map[string]any) bool 
 	if len(differs) == 0 {
 		p.Delete = true
 		p.Why = append(p.Why, fmt.Sprintf("left out: it has the name of %s and stands in for it, so its claims bind to that class as they are, and the overlay doesn't write over it", builtin))
+		// checking if the class kept its disks in several zones, like an AKS class of ZRS disks, if so its decided what the target's class keeps, builtinZones is above
+		if v, zoned := zoneValue(src, params); zoned {
+			t.builtinZones(p, ref, c, v, b)
+		}
 		return true
 	}
 	what := fmt.Sprintf("%s has the name of %s, but it sets %s, which the target's class doesn't, or isn't known to. The overlay can't write it, that would replace the target's own class, which can't change once made. leave-out leaves it out, and its claims get the target's %s; to keep this class's storage, rename it and its claims in the source and export again",
@@ -1312,6 +1321,35 @@ func (t *translator) zoneRedundancy(p *Patch, ref string, c map[string]any, v st
 		t.r.Lost = append(t.r.Lost, lost)
 	case SingleZone:
 		p.Why = append(p.Why, fmt.Sprintf("its disks are kept in one zone on %s, as decided: the source kept them in several (%s)", t.tgt.Name, v))
+	}
+}
+
+// builtinZones takes a class whose source kept its disks in several zones, or may have, and the target's own class by its name, which its claims bind to, and records what happens to its redundancy
+// a built-in with a zoned form, like AKS's managed-csi, keeps disks in several zones only on a cluster in availability zones from a Kubernetes version, and the target profile doesn't say the target's zones or version
+// target-defaults binds the claims to it without asking and says what may be lost, the others have the user choose: source-floor too, the claims bind to the target's class by its name, which the overlay can't write over
+func (t *translator) builtinZones(p *Patch, ref string, c map[string]any, v string, b *capability.BuiltinClass) {
+	zp := b.ZonedParameters()
+	if zp == nil {
+		t.zoneRedundancy(p, ref, c, v)
+		return
+	}
+	zv, cond := formatParams(zp), fmt.Sprintf("only on a cluster in availability zones from Kubernetes %s, and the target profile doesn't say the target's zones or version", b.Zoned.From)
+	lost := Lost{What: shellmd.TextCell(ref) + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, %s's %s keeps them in several (%s) %s", shellmd.TextCell(v), t.tgt.Name, b.Name, zv, cond),
+		ToDo: fmt.Sprintf("Run the %s cluster in availability zones on Kubernetes %s or later, or replicate the data across zones, like a database's replicas", t.tgt.Name, b.Zoned.From)}
+	if t.mode == ModeTargetDefaults {
+		p.Why = append(p.Why, fmt.Sprintf("its claims bind to %s's own %s, as --mode target-defaults asks, which keeps disks in several zones (%s) %s: the source kept them in several (%s)", t.tgt.Name, b.Name, zv, cond, v))
+		t.r.Lost = append(t.r.Lost, lost)
+		return
+	}
+	what := fmt.Sprintf("%s keeps its disks in several zones (%s), and its claims bind to %s's own %s, which keeps them in several zones (%s) %s, so on a cluster outside availability zones a zone outage takes its volumes down. multi-az lists running the cluster in availability zones as work to do, single-zone accepts that it may keep each disk in one zone",
+		ref, v, t.tgt.Name, b.Name, zv, cond)
+	switch t.decide(Decision{Feature: "zone-redundancy/" + qualifiedName(p), What: what, Options: []string{MultiAZ, SingleZone}, Basis: Fingerprint(c)}) {
+	case MultiAZ:
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY ON THE CLUSTER: %s keeps its disks in several zones (%s), and %s's %s keeps them in several only on a cluster in availability zones from Kubernetes %s. Run the %s cluster in availability zones on Kubernetes %s or later, or replicate the data across zones yourself",
+			ref, v, t.tgt.Name, b.Name, b.Zoned.From, t.tgt.Name, b.Zoned.From))
+		t.r.Lost = append(t.r.Lost, lost)
+	case SingleZone:
+		p.Why = append(p.Why, fmt.Sprintf("its claims bind to %s's own %s, as decided, which may keep each disk in one zone: the source kept them in several (%s)", t.tgt.Name, b.Name, v))
 	}
 }
 

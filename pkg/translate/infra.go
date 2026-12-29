@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/shellmd"
+	"setdrift.io/setdrift-engine/pkg/capability"
 )
 
 // Shape is what the source cluster was built as, read from its profile and nodes, what the target's create command starts from
@@ -39,6 +40,8 @@ type Shape struct {
 	ComponentVersions map[string]string
 	// PodIdentity are the EKS Pod Identity associations the snapshot's --cloud read, the role ARN by namespace/ServiceAccount, empty when its role couldn't be read
 	PodIdentity map[string]string
+	// StorageClasses are the StorageClasses the snapshot's profile records, their driver and parameters by name, empty when it records none
+	StorageClasses map[string]capability.StorageClass
 }
 
 // minorVersion takes a Kubernetes version and gives back its major.minor, like 1.37 from v1.37.1-eks-91f89a9

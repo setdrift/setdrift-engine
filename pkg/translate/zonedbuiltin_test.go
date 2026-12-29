@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -67,11 +68,102 @@ func TestZonedBuiltinClassTarget(t *testing.T) {
 			t.Errorf("%s: %q", sku, why)
 		}
 	}
+	// a class of ZRS disks is asked about its zone redundancy, AKS's managed-csi is ZRS only on a cluster in zones from 1.29, which the target profile doesn't say, and LRS isn't
+	for sku, asks := range map[string]bool{"StandardSSD_LRS": false, "StandardSSD_ZRS": true} {
+		r := translateObjs(t, platform.GKE, platform.AKS, nil, Source{},
+			"apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: managed-csi}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: "+sku+"}", claimOf("managed-csi", "10Gi"))
+		if d := decisionFor(r, "zone-redundancy/managed-csi"); (d != nil) != asks || (d != nil && (d.Default != "" || !strings.Contains(d.What, "the target profile doesn't say the target's zones or version"))) {
+			t.Errorf("%s: %+v", sku, d)
+		}
+	}
+	// target-defaults binds them to AKS's class without asking and says what may be lost
+	r := translateObjs(t, platform.GKE, platform.AKS, nil, Source{Mode: ModeTargetDefaults},
+		"apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: managed-csi}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_ZRS}", claimOf("managed-csi", "10Gi"))
+	if p := patchFor(r, "StorageClass", "managed-csi"); p == nil || !p.Delete || decisionFor(r, "zone-redundancy/managed-csi") != nil || len(r.Lost) == 0 {
+		t.Errorf("target-defaults: %+v %+v %+v", p, r.Decisions, r.Lost)
+	}
+	// from a zoned AKS cluster to AKS, a claim of managed-csi, which the export doesn't hold, is asked about too, but not from a cluster without zones
+	prof := profile(t, "target:\n  platform: aks\n  region: westus3\n")
+	for name, c := range map[string]struct {
+		src  Source
+		asks bool
+	}{
+		"zoned":        {Source{Zones: 3, ZonesRead: true, KubernetesVersion: "v1.33.2"}, true},
+		"source-floor": {Source{Zones: 3, ZonesRead: true, KubernetesVersion: "v1.33.2", Mode: ModeSourceFloor}, true},
+		"no zones":     {Source{Zones: 0, ZonesRead: true, KubernetesVersion: "v1.33.2"}, false},
+	} {
+		c.src.Profile = prof
+		r := translateObjs(t, platform.AKS, platform.AKS, nil, c.src, claimOf("managed-csi", "10Gi"))
+		if d := decisionFor(r, "zone-redundancy/managed-csi"); (d != nil) != c.asks || addedClass(r, "managed-csi") != nil {
+			t.Errorf("AKS to AKS, %s: %+v %+v", name, r.Decisions, r.Added)
+		}
+	}
+	r = translateObjs(t, platform.AKS, platform.AKS, nil, Source{Zones: 3, ZonesRead: true, KubernetesVersion: "v1.33.2", Mode: ModeTargetDefaults, Profile: prof}, claimOf("managed-csi", "10Gi"))
+	if decisionFor(r, "zone-redundancy/managed-csi") != nil || len(r.Lost) == 0 {
+		t.Errorf("AKS to AKS, target-defaults: %+v %+v", r.Decisions, r.Lost)
+	}
 	// another SKU is asked about
-	r := translateObjs(t, platform.GKE, platform.AKS, nil, Source{},
+	r = translateObjs(t, platform.GKE, platform.AKS, nil, Source{},
 		"apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: managed-csi}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: Premium_ZRS}", claimOf("managed-csi", "10Gi"))
 	if decisionFor(r, "builtin-class/managed-csi") == nil {
 		t.Errorf("%+v", r.Decisions)
+	}
+}
+
+// check that source-floor keeps a zoned AKS source's disks in several zones where the target has a redundant class, GKE's regional disks, and says when the zoned form was assumed
+func TestZonedBuiltinSourceFloor(t *testing.T) {
+	r := translateObjs(t, platform.AKS, platform.GKE, nil, Source{Zones: 3, ZonesRead: true, KubernetesVersion: "v1.33.2", Mode: ModeSourceFloor}, claimOf("managed-csi", "10Gi"))
+	sc := addedClass(r, "managed-csi")
+	if decisionFor(r, "zone-redundancy/managed-csi") != nil || sc == nil || sc.Object["parameters"].(map[string]any)["replication-type"] != "regional-pd" {
+		t.Errorf("%+v %+v", r.Decisions, r.Added)
+	}
+	if strings.Contains(strings.Join(r.Notes, " "), "taken to be") {
+		t.Errorf("zones and version known, but said assumed: %q", r.Notes)
+	}
+	r = translateObjs(t, platform.AKS, platform.GKE, nil, Source{Mode: ModeSourceFloor}, claimOf("managed-csi", "10Gi"))
+	if !strings.Contains(strings.Join(r.Notes, " "), "taken to be skuName=StandardSSD_ZRS, its form on a cluster in availability zones from Kubernetes 1.29, since the export doesn't say the source's zones or version") {
+		t.Errorf("assumed form not said: %q", r.Notes)
+	}
+}
+
+// check that a claim of AKS's default class, from a zoned AKS cluster, is asked about its zone redundancy on EKS like managed-csi
+func TestZonedDefaultClass(t *testing.T) {
+	r := translateObjs(t, platform.AKS, platform.EKS, nil, Source{Zones: 3, ZonesRead: true, KubernetesVersion: "v1.33.2"}, claimOf("default", "10Gi"))
+	if d := decisionFor(r, "zone-redundancy/default"); d == nil || d.Default != "" {
+		t.Errorf("%+v", r.Decisions)
+	}
+}
+
+// check that the StorageClasses the source's snapshot records come before its nodes and version, and one by the name with another driver isn't read as the built-in
+func TestZonedBuiltinRecorded(t *testing.T) {
+	zoned := Source{Zones: 3, ZonesRead: true, KubernetesVersion: "v1.33.2"}
+	for name, c := range map[string]struct {
+		src  Source
+		cls  capability.StorageClass
+		asks string
+	}{
+		"recorded LRS on a zoned cluster": {zoned, capability.StorageClass{Provisioner: "disk.csi.azure.com", Parameters: map[string]string{"skuName": "StandardSSD_LRS"}}, ""},
+		"recorded ZRS without zones":      {Source{Zones: 0, ZonesRead: true, KubernetesVersion: "v1.33.2"}, capability.StorageClass{Provisioner: "disk.csi.azure.com", Parameters: map[string]string{"skuName": "StandardSSD_ZRS"}}, "zone-redundancy/managed-csi"},
+		"recorded with another driver":    {zoned, capability.StorageClass{Provisioner: "ebs.csi.aws.com", Parameters: map[string]string{"type": "gp3"}}, "claim-class/managed-csi"},
+	} {
+		c.src.StorageClasses = map[string]capability.StorageClass{"managed-csi": c.cls}
+		r := translateObjs(t, platform.AKS, platform.EKS, nil, c.src, claimOf("managed-csi", "10Gi"))
+		var got []string
+		for _, d := range r.Decisions {
+			got = append(got, d.Feature)
+		}
+		if strings.Join(got, ",") != c.asks {
+			t.Errorf("%s: asked %v, want %q", name, got, c.asks)
+		}
+	}
+}
+
+// check that the export's source carries the StorageClasses its snapshot's profile records
+func TestShapeStorageClasses(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{Inventory: &snapshotv1alpha1.Inventory{Profile: &snapshotv1alpha1.Profile{StorageClasses: []*snapshotv1alpha1.ProfileStorageClass{{Name: "managed-csi", Provisioner: "disk.csi.azure.com", Parameters: map[string]string{"skuName": "StandardSSD_ZRS"}}}}}}
+	src, err := exportSource(t.TempDir(), nil, ShapeOf(s), Options{})
+	if c := src.StorageClasses["managed-csi"]; err != nil || c.Provisioner != "disk.csi.azure.com" || c.Parameters["skuName"] != "StandardSSD_ZRS" {
+		t.Errorf("%+v %v", src.StorageClasses, err)
 	}
 }
 

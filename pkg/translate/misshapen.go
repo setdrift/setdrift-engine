@@ -197,11 +197,27 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 		return false
 	}
 	claimed := fmt.Sprintf("%s %s StorageClass %s, which isn't in the export", strings.Join(names, ", "), text.Word(len(names), "names", "name"), cls)
+	// invoking builtinForm for the form of the class the source had, like AKS's ZRS disks on a zoned cluster, its defined below
+	f := t.builtinForm(cls, owner, b)
+	// checking if the source's snapshot records a class by the name with another driver, if so its not the built-in, and the claims are asked about
+	if f.other {
+		return false
+	}
+	params, zone, zoned := f.params, f.zone, f.zoned
+	zc := map[string]any{"name": cls, "provisioner": b.Class.Provisioner, "parameters": params, "zone": zone}
 	// checking if its the target's own and its clusters come with it, if so the claims bind as they are
 	if owner == t.to && b.OnCluster {
 		// checking if the target's clusters come with it only from a Kubernetes version, if so its said, an older cluster doesn't have it
 		if b.Since != "" {
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s clusters come with it from Kubernetes %s. On an older one create it before applying, or the claims stay Pending", claimed, t.tgt.Name, b.Since))
+		}
+		// checking if the source kept its disks in several zones, or may have, if so its decided what the target's class keeps, builtinZones is in translate.go
+		if zoned {
+			zp := &Patch{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClass", Name: cls}
+			t.builtinZones(zp, "StorageClass "+cls, zc, zone, b)
+			for _, w := range zp.Why {
+				t.r.Notes = append(t.r.Notes, "StorageClass "+cls+": "+w)
+			}
 		}
 		return true
 	}
@@ -210,8 +226,6 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 		return false
 	}
 	src := t.m.For(owner)
-	// invoking builtinForm for the form of the class the source had, like AKS's ZRS disks on a zoned cluster, its defined below
-	params, zone, zoned := t.builtinForm(owner, b)
 	// invoking tierOf to recognize the class's kind of storage, and targetTier for the target's class of it, theyre defined in translate.go
 	tier, _ := t.tierOf(b.Class.Provisioner, params)
 	tt := t.targetTier(tier)
@@ -231,6 +245,11 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 		}
 	}
 	known := fmt.Sprintf("%s is %s's %s class (%s, %s)", cls, src.Name, tier, b.Class.Provisioner, formatParams(params))
+	// checking if its zoned form was assumed, if so its said as an assumption, not a fact
+	if f.assumed {
+		known = fmt.Sprintf("%s is %s's %s class (%s, taken to be %s, its form on a cluster in availability zones from Kubernetes %s, since the export doesn't say the source's zones or version; %s otherwise)",
+			cls, src.Name, tier, b.Class.Provisioner, formatParams(params), b.Zoned.From, formatParams(b.Class.Parameters))
+	}
 	// checking if the source kept its disks in several zones, or may have, if so the target keeps them in several only under source-floor with a redundant class, else its decided, zoneRedundancy is in translate.go
 	keepZones := zoned && t.mode == ModeSourceFloor && tt.Redundant != nil
 	if keepZones {
@@ -240,7 +259,7 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 	}
 	if zoned && !keepZones {
 		zp := &Patch{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClass", Name: cls}
-		t.zoneRedundancy(zp, "StorageClass "+cls, map[string]any{"name": cls, "provisioner": b.Class.Provisioner, "parameters": params, "zone": zone}, zone)
+		t.zoneRedundancy(zp, "StorageClass "+cls, zc, zone)
 		for _, w := range zp.Why {
 			t.r.Notes = append(t.r.Notes, "StorageClass "+cls+": "+w)
 		}
@@ -275,29 +294,51 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 	return true
 }
 
-// builtinForm takes a built-in class's platform and the class, and gives back the parameters the source's class had, the zone redundancy it kept, and whether it kept its disks in several zones or may have
-// a built-in with a zoned form, like AKS's managed-csi, is that form on a source whose nodes ran in availability zones from its Kubernetes version on
+// builtinForm takes a class's name, the built-in class's platform and the class, and gives back the form the source's class had
+// the source's snapshot's profile records its StorageClasses, so a class it records is read as it was, and one with another driver isn't the built-in
+// otherwise a built-in with a zoned form, like AKS's managed-csi, is that form on a source whose nodes ran in availability zones from its Kubernetes version on
 // when the export doesn't say the zones or the version, its zoned form is assumed with the zone redundancy said to be unknown, so its asked about, never dropped as one zone
-func (t *translator) builtinForm(owner platform.Distribution, b *capability.BuiltinClass) (map[string]string, string, bool) {
+func (t *translator) builtinForm(cls string, owner platform.Distribution, b *capability.BuiltinClass) classForm {
+	// checking if the source's snapshot records the class, if so its driver and parameters are what it was
+	if rc, ok := t.srcClasses[cls]; ok {
+		if rc.Provisioner != b.Class.Provisioner {
+			return classForm{other: true}
+		}
+		_, st := t.tierOf(rc.Provisioner, rc.Parameters)
+		v, redundant := zoneValue(st, rc.Parameters)
+		return classForm{params: rc.Parameters, zone: v, zoned: redundant}
+	}
 	params := b.Class.Parameters
 	zp := b.ZonedParameters()
 	if owner != t.from || zp == nil {
-		return params, "", false
+		return classForm{params: params}
 	}
 	_, srcTier := t.tierOf(b.Class.Provisioner, zp)
 	v, redundant := zoneValue(srcTier, zp)
 	if !redundant {
-		return params, "", false
+		return classForm{params: params}
 	}
 	ver := minorVersion(t.kubeVersion)
 	switch {
 	// checking if the nodes ran in no availability zone, or the version is before the zoned form, if so its the class as it is everywhere
 	case t.zonesRead && t.zones == 0, ver != "" && minorBefore(ver, b.Zoned.From):
-		return params, "", false
+		return classForm{params: params}
 	case t.zonesRead && ver != "":
-		return zp, v, true
+		return classForm{params: zp, zone: v, zoned: true}
 	}
-	return zp, fmt.Sprintf("%s on a cluster in availability zones from Kubernetes %s, %s otherwise, and the export doesn't say the source's zones or version", v, b.Zoned.From, formatParams(params)), true
+	return classForm{params: zp, zone: fmt.Sprintf("%s on a cluster in availability zones from Kubernetes %s, %s otherwise, and the export doesn't say the source's zones or version", v, b.Zoned.From, formatParams(params)), zoned: true, assumed: true}
+}
+
+// classForm is the form a built-in class had on the source
+type classForm struct {
+	// params are its parameters, zone the zone redundancy it kept, and zoned whether it kept its disks in several zones or may have
+	params map[string]string
+	zone   string
+	zoned  bool
+	// assumed means its zoned form is taken without the export saying the source's zones or version
+	assumed bool
+	// other means the source's snapshot records a class by the name with another driver, so its not the built-in
+	other bool
 }
 
 // minorBefore tells if a major.minor Kubernetes version is before another, like 1.28 before 1.29
