@@ -694,7 +694,7 @@ func TestJMESPathEscaped(t *testing.T) {
 	}
 }
 
-// check that a class written for EKS says where the AWS provider reads its role, with usePodIdentity a placeholder, and that every target says to fill in angle brackets only when its class has them
+// check that a class written for EKS or AKS says where the target's provider reads its identity, with usePodIdentity or clientID a placeholder, and that every target says to fill in angle brackets only when its class has them
 // aws/secrets-store-csi-driver-provider-aws@4.0.0 server/server.go:167-176 and 252-280
 func TestSecretTargetNotes(t *testing.T) {
 	gcp := `apiVersion: secrets-store.csi.x-k8s.io/v1
@@ -715,6 +715,18 @@ spec:
 	for _, w := range []string{"eks.amazonaws.com/role-arn", "usePodIdentity", "auth=pod-adc"} {
 		if !strings.Contains(notes, w) {
 			t.Errorf("EKS notes lack %q:\n%s", w, notes)
+		}
+	}
+	// Azure's provider reads workload identity's client ID from the class alone, Azure/secrets-store-csi-driver-provider-azure@v1.8.2 pkg/provider/provider.go:212 and pkg/auth/auth.go:180 and 205-207
+	r = translateObjs(t, platform.GKE, platform.AKS, nil, Source{}, gcp)
+	_, params = writtenParams(t, r)
+	if v, _ := params["clientID"].(string); !placeholder.MatchString(v) {
+		t.Errorf("clientID %q", v)
+	}
+	notes = strings.Join(r.Notes, "\n")
+	for _, w := range []string{"managed identity", "clientID", "azure.workload.identity/client-id"} {
+		if !strings.Contains(notes, w) {
+			t.Errorf("AKS notes lack %q:\n%s", w, notes)
 		}
 	}
 	for _, c := range []struct {

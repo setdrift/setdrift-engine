@@ -33,7 +33,10 @@ secretManager:
   format: azure-objects
   provider: azure
   # the parameters every class names, for the user to fill in
-  parameters: {keyvaultName: "<Key Vault name>", tenantId: "<Azure tenant ID>"}
+  # workload identity reads clientID from the class alone, never the ServiceAccount's azure.workload.identity/client-id annotation, Azure/secrets-store-csi-driver-provider-azure@v1.8.2 pkg/provider/provider.go:212 and pkg/auth/auth.go:180 and 205-207
+  # without it the provider looks for a service principal in nodePublishSecretRef and fails the mount when there's none (pkg/auth/auth.go:182-186 and 359-362), and the placeholder fails it at sign-in, so it can't be left in by mistake
+  parameters: {keyvaultName: "<Key Vault name>", tenantId: "<Azure tenant ID>", clientID: "<client ID of the managed identity federated to the ServiceAccount>"}
+  identity: "the Pods mounting it need a managed identity that may read these secrets, federated to their ServiceAccount. Azure's provider reads that identity's client ID from the class's clientID alone, not from the ServiceAccount's azure.workload.identity/client-id annotation. A source cloud's identity kept on the ServiceAccount doesn't serve the mount"
   # the characters a secret name may have, anything else becomes a dash
   nameCharacters: A-Za-z0-9-
 buckets: azure-service-operator
