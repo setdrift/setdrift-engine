@@ -144,9 +144,9 @@ func printRead(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCo
 		// invoking Dir and checking if theres a platform set for it, if so the line names it, Dir and Summary are defined in pkg/platform/platform.go
 		// otherwise checking if anything about the platform is known, if so the line says it wasnt certain enough
 		if dir := cls.Dir(); dir != "" {
-			fmt.Fprintf(w, "Platform: %s. The export is generic (any cluster); %s/ is the set for the same platform.\n", cls.Summary(), dir)
+			fmt.Fprintf(w, "Platform: %s. The export is generic (any cluster); %s/ is the set for the same platform.\n", shellmd.Comment(cls.Summary()), shellmd.Comment(dir))
 		} else if cls.Distribution != platform.Unknown || cls.Infrastructure != platform.UnknownInfra {
-			fmt.Fprintf(w, "Platform: %s, not certain enough for platform-specific output; the export is generic.\n", cls.Summary())
+			fmt.Fprintf(w, "Platform: %s, not certain enough for platform-specific output; the export is generic.\n", shellmd.Comment(cls.Summary()))
 		}
 	}
 	// going through every source from unmanaged to Config Sync, in the order the summary lists them
@@ -230,7 +230,7 @@ func printRedacted(w io.Writer, c exportCounts, externalSecrets bool) {
 // printNext takes the snapshot, the output directory, the counts and the overview, points to RESTORE.md and README.md with what they ask, and lists the cleanup suggestions
 func printNext(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCounts, ov kustomize.Overview) {
 	// invoking kustomize.ClusterDir to find the cluster's directory in the export, its defined in pkg/emit/kustomize/kustomize.go
-	fmt.Fprintf(w, "\nTo recreate this cluster elsewhere, follow %s", shellmd.Comment(filepath.Join(kustomize.ClusterDir(out, s.Cluster.GetName()), "RESTORE.md")))
+	fmt.Fprintf(w, "\nTo recreate this cluster elsewhere, follow %s", filepath.Join(kustomize.ClusterDir(out, s.Cluster.GetName()), "RESTORE.md"))
 	// invoking restoreTodo and checking if RESTORE.md asks anything, if so its listed on the same line, its defined below
 	if todo := restoreTodo(s, c.needsValues, c.regenerated); len(todo) > 0 {
 		fmt.Fprintf(w, ": %s", strings.Join(todo, ", "))
@@ -238,7 +238,7 @@ func printNext(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCo
 	fmt.Fprintln(w, ".")
 	// invoking kustomize.ClusterDir again for the README.md and text.Plural to word the counts, its defined in internal/text/text.go
 	fmt.Fprintf(w, "Overview: %s (%s, %s; every finding is in the snapshot).\n",
-		shellmd.Comment(filepath.Join(kustomize.ClusterDir(out, s.Cluster.GetName()), "README.md")), text.Plural(c.redactions, "redaction", "redactions"), text.Plural(c.findings, "finding", "findings"))
+		filepath.Join(kustomize.ClusterDir(out, s.Cluster.GetName()), "README.md"), text.Plural(c.redactions, "redaction", "redactions"), text.Plural(c.findings, "finding", "findings"))
 
 	// checking if there are cleanup suggestions, if so up to maxSuggestions of them are printed
 	if lines := ov.Cleanup; len(lines) > 0 {

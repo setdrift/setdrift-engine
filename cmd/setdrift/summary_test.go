@@ -13,11 +13,12 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// check that an ESC sequence or a bidi override in a name, a namespace, an identity or a finding's message prints as spaces
+// check that an ESC sequence or a bidi override in the platform classification, a name, a namespace, an identity or a finding's message prints as spaces
 func TestSummaryHidesControlCharacters(t *testing.T) {
 	esc, bidi := "\x1b]0;owned\x07", "\u202e"
 	s := &snapshotv1alpha1.Snapshot{
-		Cluster: &snapshotv1alpha1.Cluster{Name: "acme" + esc + "prod"},
+		Cluster: &snapshotv1alpha1.Cluster{Name: "acme" + esc + "prod", Classification: &snapshotv1alpha1.Platform{
+			Distribution: "kubeadm", Infrastructure: "aws\x1b[31m", InfraConfidence: "high", Region: "us-east-1" + esc, Confidence: "high" + bidi}},
 		Scope: &snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeReadableNamespaces, Identity: "shop" + bidi + "admin",
 			Namespaces: []string{"shop" + esc}, Unreadable: []string{"acme" + bidi}},
 		Findings: []*snapshotv1alpha1.Finding{
@@ -38,7 +39,7 @@ func TestSummaryHidesControlCharacters(t *testing.T) {
 		t.Errorf("summary prints a control or bidi character:\n%q", got)
 	}
 	// checking that the names are still there, the hidden characters made spaces
-	for _, want := range []string{"Role orders ]0;owned reader", "shop admin", "shop : clean up", "Namespace shop ]0;owned x: forbidden"} {
+	for _, want := range []string{"Platform: kubeadm on  (us-east-1 ]0;owned ), high  confidence. The export is generic (any cluster); platform/aws [31m/vm/ is the set", "Role orders ]0;owned reader", "shop admin", "shop : clean up", "Namespace shop ]0;owned x: forbidden"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("summary lacks %q:\n%s", want, got)
 		}
