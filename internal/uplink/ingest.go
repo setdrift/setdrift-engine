@@ -506,9 +506,6 @@ func (in *Ingest) ReportHealth(ctx context.Context, h agentprotocol.Health) (age
 		// checking if the body couldnt be read, if so its that error, a cut-off connection gives io.ErrUnexpectedEOF like a JSON body cut short does
 		case errors.As(err, &read):
 			return agentprotocol.HealthReply{}, err
-		// checking if the deadline or a cancel cut the body short, a read it stops can surface as a JSON body cut short
-		case ctx.Err() != nil:
-			return agentprotocol.HealthReply{}, ctx.Err()
 		case errors.Is(err, io.EOF):
 			return agentprotocol.HealthReply{}, nil
 		// the decoder's own errors quote a character or a number of the body, so they're never passed on
@@ -587,6 +584,10 @@ func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, o
 		// checking if reading the body failed, if so thats the error, not what the decoder made of the bytes it got
 		if err != nil && body.err != nil {
 			return res.StatusCode, "", 0, &readError{body.err}
+		}
+		// checking if the deadline or a cancel ended the body, the server can end it cleanly before the client sees the cancel, so the decoder's error isnt the reason
+		if err != nil && ctx.Err() != nil {
+			return res.StatusCode, "", 0, &readError{ctx.Err()}
 		}
 		return res.StatusCode, "", 0, err
 	}
