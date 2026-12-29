@@ -232,7 +232,7 @@ a collector you pin by image.tag or image.digest is yours and passes */}}
 {{- $agent := .Values.image | default dict }}
 {{- if and $last (not (dig "tag" "" $agent)) (not (dig "digest" "" $agent)) }}
 {{- if not (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$" .Chart.AppVersion) }}
-{{- fail (printf "the chart's appVersion %q isn't a semantic version, so the chart can't tell whether gatekeeper %s fits its collector. Set image.tag, or a gatekeeper.image.digest newer than gatekeeper %s" .Chart.AppVersion $name $last) }}
+{{- fail (printf "the chart's appVersion %q isn't a semantic version, so the chart can't tell whether gatekeeper %s fits its collector. Set image.tag, or set gatekeeper.image.digest to a newer gatekeeper release" .Chart.AppVersion $name) }}
 {{- end }}
 {{- if gt ((semver .Chart.AppVersion).Compare (semver $last)) 0 }}
 {{- fail (printf "gatekeeper %s is retired. Its contract knows agents up to %s and locks down on agent %s snapshots. After helm upgrade --reuse-values, which keeps the old chart's defaults, upgrade with --reset-then-reuse-values or with your values file instead. If this chart's own default gatekeeper is retired, set gatekeeper.image.digest to a newer gatekeeper release" $name $last .Chart.AppVersion) }}
