@@ -3,6 +3,7 @@
 package translate
 
 import (
+	"encoding/csv"
 	"fmt"
 	"slices"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/identity"
 )
 
 // Identity is a ServiceAccount's cloud identity a translation keeps, keep-source, so its Pods call the same cloud's services from the target through federation
@@ -23,6 +25,20 @@ type Identity struct {
 	ID string
 	// TenantID is the Azure tenant, when the ServiceAccount names it
 	TenantID string
+	// annotations are the ServiceAccount's, which tune the token its cloud's webhook gives, like IRSA's audience
+	annotations map[string]string
+	// stores are the External Secrets stores the identity is kept for, by kind and name, when its the role of their jwt ServiceAccount and not its Pods'
+	stores []string
+	// audience is the token's audience the cloud's webhook gives it, the ServiceAccount's annotation where the cloud reads one, else the cloud's, which the trust RESTORE.md writes must name
+	audience string
+}
+
+// audienceOf takes a cloud's identity settings and a ServiceAccount's annotations and gives back the audience the cloud's webhook puts in its token
+func audienceOf(ci capability.CloudIdentity, ann map[string]string) string {
+	if v, ok := ann[ci.AudienceAnnotation]; ci.AudienceAnnotation != "" && ok && v != "" {
+		return v
+	}
+	return ci.Audience
 }
 
 // federationToken names the projected token's volume a translation injects, federationMarker on a Pod template records what it injected, the env var names
@@ -35,12 +51,12 @@ const (
 // keptIdentity takes the capability map and a ServiceAccount and reads its identity from its annotations, the first cloud whose identity annotation it has, ok false when it has none
 func keptIdentity(m *capability.Map, o *unstructured.Unstructured) (Identity, bool) {
 	ann := o.GetAnnotations()
-	id := Identity{Namespace: o.GetNamespace(), ServiceAccount: o.GetName()}
+	id := Identity{Namespace: o.GetNamespace(), ServiceAccount: o.GetName(), annotations: ann}
 	// going through the clouds in the map's order
 	for _, c := range m.Clouds {
 		// checking if the cloud has an identity annotation and the ServiceAccount sets it
 		if v := ann[c.Identity.Annotation]; c.Identity.Annotation != "" && v != "" {
-			id.Cloud, id.ID = c.ID, v
+			id.Cloud, id.ID, id.audience = c.ID, v, audienceOf(c.Identity, ann)
 			// checking if the cloud names its tenant in another annotation, if so its read too
 			if c.Identity.TenantAnnotation != "" {
 				id.TenantID = ann[c.Identity.TenantAnnotation]
@@ -70,6 +86,15 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 	var env []any
 	// going through the cloud's variables
 	for _, e := range ci.Env {
+		// checking if the ServiceAccount turns the variable off, if so its left out, as the webhook leaves it out
+		if b, err := strconv.ParseBool(id.annotations[e.OffWhen]); e.OffWhen != "" && err == nil && !b {
+			continue
+		}
+		// checking if the value is one the export can't confirm, if so its said once
+		if e.Caveat != "" && !t.saidEnv[e.Name] {
+			t.saidEnv[e.Name] = true
+			t.r.Notes = append(t.r.Notes, e.Caveat)
+		}
 		// filling in the identity's own values
 		v := strings.NewReplacer("{id}", id.ID, "{tenant}", id.TenantID, "{tokenPath}", tokenPath, "{region}", t.region).Replace(e.Value)
 		// checking if the value came out empty, like a tenant the ServiceAccount doesnt name
@@ -83,10 +108,14 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 		}
 		env = append(env, map[string]any{"name": e.Name, "value": v})
 	}
-	// the projected token for the cloud's audience, issued for a day at a time
+	podAnn, _, _ := unstructured.NestedStringMap(o.Object, metaPath(base)...)
+	// the projected token for the cloud's audience, or the one the ServiceAccount names, for as long as the webhook would issue it, tokenShape is defined below
+	audience, expiration := t.tokenShape(ci, id, podAnn, qualified(o))
 	vol := map[string]any{"name": federationToken, "projected": map[string]any{"sources": []any{
-		map[string]any{"serviceAccountToken": map[string]any{"audience": ci.Audience, "expirationSeconds": int64(86400), "path": ci.TokenFile}},
+		map[string]any{"serviceAccountToken": map[string]any{"audience": audience, "expirationSeconds": expiration, "path": ci.TokenFile}},
 	}}}
+	// invoking skippedContainers for the containers the Pod asks the webhook to leave alone, its defined below
+	skip := skippedContainers(ci, podAnn)
 	// checking if the Pod has volumes already, if so the volume is appended, otherwise the list is added with it
 	if _, ok := spec["volumes"]; ok {
 		p.Ops = append(p.Ops, Op{Op: "add", Path: path + "/volumes/-", Value: vol})
@@ -100,6 +129,10 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 		// going through each container of this kind
 		for i, c := range cs {
 			cm, _ := c.(map[string]any)
+			// checking if the Pod asks the webhook to leave this container alone, if so it gets nothing, init containers too
+			if name, _ := cm["name"].(string); skip[name] {
+				continue
+			}
 			cpath := fmt.Sprintf("%s/%s/%d", path, field, i)
 			mount := map[string]any{"name": federationToken, "mountPath": ci.TokenDir, "readOnly": true}
 			// checking if the container has mounts already, if so the mount is appended, otherwise the list is added with it
@@ -141,6 +174,99 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 	}
 	p.Why = append(p.Why, fmt.Sprintf("uses %s/%s, which keeps its %s identity: given the projected token and environment %s's webhook gives on its own platform, so the %s SDK works unchanged", id.Namespace, id.ServiceAccount, c.Name, t.m.For(ci.Webhook).Name, c.Name))
 	return true
+}
+
+// tokenShape takes a cloud's identity settings, the kept identity, its Pod template's annotations and the object's name, and gives back the token's audience and expiration as the cloud's webhook sets them
+// the audience is the ServiceAccount's annotation where the cloud reads one, the expiration the Pod's annotation, then the ServiceAccount's, then the webhook's default, kept in its range
+func (t *translator) tokenShape(ci capability.CloudIdentity, id Identity, podAnn map[string]string, ref string) (string, int64) {
+	audience := audienceOf(ci, id.annotations)
+	ex := ci.Expiration
+	// checking if the cloud says nothing of its token's lifetime, if so its a day, the most a projected token is issued for on these clouds
+	if ex == nil {
+		return audience, 86400
+	}
+	exp := ex.Default
+	switch {
+	// checking if the webhook refuses a Pod it can't give a token, if so the Pod's annotation alone is read when set, else the ServiceAccount's, and one that isn't a number refuses the Pod
+	// Azure/azure-workload-identity@v1.6.3 pkg/webhook/webhook.go:398-424
+	case ex.Refuses:
+		v, from := podAnn[ex.Annotation], "the Pod's"
+		if v == "" {
+			v, from = id.annotations[ex.Annotation], "the ServiceAccount's"
+		}
+		if n, err := strconv.ParseInt(v, 10, 64); v != "" && err == nil {
+			exp = n
+		} else if v != "" {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its token expiration, %q by %s %s, isn't a number, so the source's webhook refused its Pods there. It's written as %d", ref, v, from, ex.Annotation, ex.Default))
+			return audience, ex.Default
+		}
+	// the ServiceAccount's value, then the Pod's over it, each only when it reads as a number
+	// aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/cache/cache.go:233-258, pkg/handler/handler.go:294-310
+	default:
+		for _, v := range []string{id.annotations[ex.Annotation], podAnn[ex.Annotation]} {
+			if n, err := strconv.ParseInt(v, 10, 64); v != "" && err == nil {
+				exp = n
+			}
+		}
+	}
+	switch {
+	// checking if its in range, if so its written as it is
+	case (ex.Min == 0 || exp >= ex.Min) && (ex.Max == 0 || exp <= ex.Max):
+	// checking if the webhook refuses a Pod out of range, if so the default is written and its said
+	case ex.Refuses:
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its token expiration, %d seconds by %s, is outside the %d to %d the source's webhook takes, so the webhook refused its Pods there. It's written as %d", ref, exp, ex.Annotation, ex.Min, ex.Max, ex.Default))
+		exp = ex.Default
+	case ex.Min > 0 && exp < ex.Min:
+		exp = ex.Min
+	default:
+		exp = ex.Max
+	}
+	return audience, exp
+}
+
+// skippedContainers takes a cloud's identity settings and a Pod template's annotations, and gives back the containers the Pod asks the webhook to leave alone, by name
+// a comma list is read as CSV, the AWS webhook's way, which gives none for a list it can't read, any other separator splits the list with each name trimmed, Azure's way
+func skippedContainers(ci capability.CloudIdentity, podAnn map[string]string) map[string]bool {
+	out := map[string]bool{}
+	sc := ci.SkipContainers
+	if sc == nil || podAnn[sc.Annotation] == "" {
+		return out
+	}
+	v := podAnn[sc.Annotation]
+	var names []string
+	if sc.Separator == "," {
+		names, _ = csv.NewReader(strings.NewReader(v)).Read()
+	} else {
+		for _, n := range strings.Split(v, sc.Separator) {
+			names = append(names, strings.TrimSpace(n))
+		}
+	}
+	for _, n := range names {
+		out[n] = true
+	}
+	return out
+}
+
+// cloudIdentities takes the identity reports --cloud read and gives back what no manifest shows, the role each EKS Pod Identity association gives, the AWS roles of reports that dont say how,
+// and the roles Google Cloud grants ServiceAccounts directly, each by namespace/name
+func cloudIdentities(reps []identity.Report) (podIdentity map[string]string, unmarked, direct map[string][]string) {
+	podIdentity, unmarked, direct = map[string]string{}, map[string][]string{}, map[string][]string{}
+	for _, r := range reps {
+		switch {
+		case r.Cloud == capability.AWS && r.Via == identity.PodIdentity:
+			podIdentity[r.ServiceAccount] = r.Identity
+		// a report of an export from before Via was written, which is the association's when the ServiceAccount's annotation names another role, podIdentityOf checks that
+		case r.Cloud == capability.AWS:
+			unmarked[r.ServiceAccount] = append(unmarked[r.ServiceAccount], r.Identity)
+		case r.Cloud == capability.GCP && r.Identity == "direct":
+			for _, st := range r.Statements {
+				if !slices.Contains(direct[r.ServiceAccount], st.From) {
+					direct[r.ServiceAccount] = append(direct[r.ServiceAccount], st.From)
+				}
+			}
+		}
+	}
+	return podIdentity, unmarked, direct
 }
 
 // azureProxyAnn is the Pod annotation asking Azure Workload Identity's webhook for its proxy sidecar, pkg/normalize and pkg/verify keep the same key

@@ -1,0 +1,30 @@
+# a ServiceAccount with only a Pod Identity association, exported without --cloud, in each mode
+# upstream-audit.md, Workload identity, one with only an association gets no keep-source decision (high)
+id: identity/eks-pod-identity-unseen
+covers: [ID7, ID8]
+source:
+  cloud: aws
+  needs: [pod-identity-agent, test-role-api-pod-identity]
+  manifest: source.yaml
+  cloudSetup:
+    - aws eks create-pod-identity-association --cluster-name <fixture> --namespace <case namespace> --service-account api --role-arn <test-role-api-pod-identity>
+probe: pod-identity
+reads:
+  source:
+    - aws sts get-caller-identity in the Pod, the association's role
+  target:
+    - nothing applied until the decision is answered; translate exits waiting with identity-trace/<case namespace>/api in translate-decisions.yaml
+expect:
+  source: {api: test-role-api-pod-identity}
+  evidence:
+    - https://docs.aws.amazon.com/eks/latest/userguide/pod-id-agent-setup.html read 2026-12-29
+translate:
+  targets: [gke]
+  args: [--mode, match]
+  also-args: [[--mode, target-defaults], [--mode, source-floor]]
+  decisions: {identity-trace/shop/api: [none]}
+meaning: declared-loss
+loss: {field: identity, readme: "uses no AWS identity, as decided"}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

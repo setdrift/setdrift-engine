@@ -1,0 +1,28 @@
+# an IRSA ServiceAccount with a custom audience, token expiration and regional STS off, and a Pod skipping its sidecar, moved to GKE and AKS
+# upstream-audit.md, Workload identity, audience, expiration and skip-containers ignored (medium)
+id: identity/eks-irsa-token-shape
+covers: [ID1, ID4]
+source:
+  cloud: aws
+  needs: [irsa, test-role-orders-custom-audience]
+  manifest: source.yaml
+probe: pod-token
+reads:
+  source:
+    - the mutated Pod from the API server, kubectl get pod -o yaml, its projected token's audience and expirationSeconds, AWS_STS_REGIONAL_ENDPOINTS, and which containers have the mount
+  target:
+    - the same fields of the translated Pod, and aws sts assume-role-with-web-identity with its token, which the role's audience condition accepts
+expect:
+  source: {audience: acme-sts, expirationSeconds: 3600, AWS_STS_REGIONAL_ENDPOINTS: absent, mounted: [app], skipped: [sidecar]}
+  evidence:
+    - aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/cache/cache.go:233-258
+    - aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/handler/handler.go:155-171 and 294-310
+    - aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/validation.go:68-73
+translate:
+  targets: [gke, aks]
+  args: [--mode, match]
+  decisions: {identity/shop/orders: [keep-source]}
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

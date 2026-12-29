@@ -66,7 +66,9 @@ On GKE the class `target-defaults` writes is `standard-rwo`, the class a new clu
 
 Every mode, `target-defaults` too, still asks about a StorageClass whose driver built cloud resources outside the cluster, like an Azure Files storage account (`storage-built`). The target needs its own storage set up, and no default can do that.
 
-Under `source-floor` an EKS export taken without `--cloud` also asks about each ServiceAccount a workload runs as that names no IAM role, since an EKS Pod Identity association gives a role the export can't see. A GKE export taken without `--cloud` asks about these in every mode.
+In every mode, an EKS export taken without `--cloud` asks about each ServiceAccount a workload runs as that names no IAM role, since an EKS Pod Identity association gives a role the export can't see. It doesn't ask when the export shows the source ran neither the Pod Identity Agent, which every association needs, nor EKS Auto Mode, which runs the agent on its own nodes. A GKE export taken without `--cloud` asks about these in every mode too.
+
+This used to be asked under `source-floor` only. It's asked in every mode now because a missed association loses the role whatever the mode, so `match` and `target-defaults` would otherwise give the Pods no AWS identity without saying so.
 
 A class, map entry or decision in the target profile comes before the mode. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another.
 
