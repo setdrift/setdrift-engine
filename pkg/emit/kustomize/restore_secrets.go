@@ -19,21 +19,34 @@ import (
 
 // secrets writes the step for the secret values to supply, by file and line, and the ones a controller writes again
 func (d *restoreData) secrets(p *playbook) {
-	var redacted, generated []writtenFile
+	var redacted, generated, tokenFiles []writtenFile
 	var tokens []string
 	// sorting the written files into redacted ones, controller-generated ones and service account tokens
 	for _, w := range d.written {
-		// checking if a reference-only file needs values from the user, or only holds what a controller generated
-		// NeedsValues and Generated are defined in kustomize.go
-		switch {
-		case w.referenceOnly && NeedsValues(w.resource):
-			redacted = append(redacted, w)
-		case w.referenceOnly && len(Generated(w.resource)) > 0:
-			generated = append(generated, w)
-		}
 		// checking if its a service account token Secret, if so its listed, str and of are defined in manifest.go
-		if w.resource.Kind == "Secret" && w.resource.ApiVersion == "v1" && str(d.manifests.of(w.resource), "type") == "kubernetes.io/service-account-token" {
+		token := w.resource.Kind == "Secret" && w.resource.ApiVersion == "v1" && str(d.manifests.of(w.resource), "type") == "kubernetes.io/service-account-token"
+		if token {
 			tokens = append(tokens, w.resource.Namespace+"/"+w.resource.Name)
+		}
+		// checking if a reference-only file needs values from the user, or only holds what a controller generated
+		// NeedsValues and Generated are defined in kustomize.go, hasFinding in restore.go
+		switch {
+		case !w.referenceOnly:
+		case token:
+			// a token Secret is never copied from the source, its token wont work in the new cluster, so a value to fill, like an annotation, is filled in its file
+			if NeedsValues(w.resource) {
+				tokenFiles = append(tokenFiles, w)
+			}
+		case hasFinding(w.resource, redact.SecretFilledByController):
+			// a Secret its controller fills in is created empty, as the finding says, and a value a person wrote, like an annotation, is supplied after
+			generated = append(generated, w)
+			if NeedsValues(w.resource) {
+				redacted = append(redacted, w)
+			}
+		case NeedsValues(w.resource):
+			redacted = append(redacted, w)
+		case len(Generated(w.resource)) > 0:
+			generated = append(generated, w)
 		}
 	}
 	// checking if there are none of the three, if so theres no step
@@ -54,7 +67,7 @@ func (d *restoreData) secrets(p *playbook) {
 	}
 	// checking if some must be created empty, if so createEmptySteps writes how, its defined below
 	if len(fill) > 0 {
-		createEmptySteps(p, fill)
+		createEmptySteps(p, fill, redacted)
 	}
 	// checking if some are created and written by their controller alone, if so nothingToDo lists them, its defined below
 	if len(nothing) > 0 {
@@ -70,10 +83,33 @@ func (d *restoreData) secrets(p *playbook) {
 			"tokens copied out of the source cluster stop working in the new one.\n",
 			codeList(tokens))
 	}
+	// checking if a token Secret holds another redacted value, if so its filled in its file and applied, tokenFillSteps is defined below
+	if len(tokenFiles) > 0 {
+		tokenFillSteps(p, tokenFiles)
+	}
+}
+
+// tokenFillSteps writes the files of service account token Secrets that hold a redacted value besides the token, to fill in and apply, the token controller writes the token
+func tokenFillSteps(p *playbook, files []writtenFile) {
+	p.printf("\nSome of them also hold redacted values. Fill those in from wherever they\n" +
+		"are kept, then apply each file; the token controller writes the token:\n\n")
+	// listing each file with the lines to fill in, fillLines is defined below
+	for _, w := range files {
+		p.printf("- %s (%s %s)\n", inlineCode(w.path), textCell(w.resource.Kind), inlineCode(w.resource.Namespace+"/"+w.resource.Name))
+		fillLines(p, w)
+	}
+	p.printf("\n")
+	var apply []string
+	// building an apply command per file
+	for _, w := range files {
+		apply = append(apply, fmt.Sprintf(`kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f %s`, shellWord(w.path)))
+	}
+	p.code(apply...)
 }
 
 // createEmptySteps writes the commands that create, empty, the Secrets a tool creates and only a controller fills in, then restart their namespaces
-func createEmptySteps(p *playbook, fill []writtenFile) {
+// a Secret also in redacted holds a value a person wrote, like an annotation, so the step says its supplied after
+func createEmptySteps(p *playbook, fill, redacted []writtenFile) {
 	p.printf("**Create these empty.** Only their controller wrote their values, and it\n" +
 		"writes them again in the new cluster, but it does not create the Secret:\n" +
 		"the installation did, empty. Until it exists the controller fails to\n" +
@@ -94,6 +130,13 @@ func createEmptySteps(p *playbook, fill []writtenFile) {
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset`, argWord(ns)))
 	}
 	p.code(lines...)
+	// checking if one also holds a value a person wrote, if so its supplied with the others below
+	if slices.ContainsFunc(fill, func(w writtenFile) bool {
+		return slices.ContainsFunc(redacted, func(x writtenFile) bool { return x.resource == w.resource })
+	}) {
+		p.printf("Some of these also hold a value a person wrote, listed below. Supply it\n" +
+			"after creating them.\n\n")
+	}
 }
 
 // nothingToDo lists the Secrets whose controller writes them again, so restoring them would only fight it
@@ -151,8 +194,8 @@ func copyFromSource(p *playbook, redacted []writtenFile, moved map[*snapshotv1al
 		}
 		// checking if a controller writes some of its keys, if so only the keys a person wrote are copied, under their own field manager
 		if len(Generated(r)) > 0 {
-			var keys []string
-			// collecting the keys that were redacted as secret values
+			var keys, anns []string
+			// collecting the keys and annotations that were redacted as secret values
 			for _, red := range r.Redactions {
 				// checking if the redaction is a secret value, if so its key may be copied
 				if red.Reason == snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE {
@@ -162,9 +205,26 @@ func copyFromSource(p *playbook, redacted []writtenFile, moved map[*snapshotv1al
 						k := jqString(key)
 						keys = append(keys, k+": .data["+k+"]")
 					}
+					// checking if its an annotation, if so its copied too
+					if ann, ok := strings.CutPrefix(red.Path, "metadata.annotations."); ok {
+						k := jqString(ann)
+						anns = append(anns, k+": .metadata.annotations["+k+"]")
+					}
 				}
 			}
-			program := `{apiVersion: "v1", kind: "Secret", metadata: {name: .metadata.name, namespace: .metadata.namespace}, data: {` + strings.Join(keys, ", ") + `}}`
+			meta := "name: .metadata.name, namespace: .metadata.namespace"
+			// checking if the Secret was created empty from its file under the same field manager, if so all of that metadata is copied, so the apply doesnt drop what the file set
+			if hasFinding(r, redact.SecretFilledByController) {
+				meta += `, labels: (.metadata.labels // {}), annotations: ((.metadata.annotations // {}) | del(.["kubectl.kubernetes.io/last-applied-configuration"]))`
+			} else if len(anns) > 0 {
+				meta += ", annotations: {" + strings.Join(anns, ", ") + "}"
+			}
+			program := `{apiVersion: "v1", kind: "Secret", metadata: {` + meta + `}`
+			// checking if a data key is copied, if so theres a data map, an empty one would claim nothing
+			if len(keys) > 0 {
+				program += `, data: {` + strings.Join(keys, ", ") + `}`
+			}
+			program += `}`
 			lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s -o json | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # merge`,
 				argWord(r.Namespace), kubeObject("secret", r.Name), shellWord(program)))
 			continue
@@ -204,23 +264,8 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 			merge = ", merge: " + codeList(controllerNames(r)) + " writes the other keys"
 		}
 		p.printf("- %s (%s %s%s)\n", inlineCode(w.path), textCell(r.Kind), inlineCode(r.Namespace+"/"+r.Name), merge)
-		// one Labeler for the file, so two secret-looking keys in it dont look the same, its defined in pkg/redact/label.go
-		var labels redact.Labeler
-		// going through the redactions for the secret values
-		for _, red := range r.Redactions {
-			// invoking needsValue and checking if the redaction left no value to fill in, if so its skipped, its defined in kustomize.go
-			if !needsValue(red) {
-				continue
-			}
-			// invoking Path to show the path without a key that looks like a secret, lineOf finds the line by the path as written
-			shown := labels.Path(red.Path)
-			// invoking lineOf and checking if the field's line was found, if not only its path is listed, its defined below
-			if line := lineOf(w.yaml, red.Path); line > 0 {
-				p.printf("  - line %d: %s\n", line, inlineCode(shown))
-			} else {
-				p.printf("  - %s\n", inlineCode(shown))
-			}
-		}
+		// invoking fillLines to list the lines to fill in, its defined below
+		fillLines(p, w)
 	}
 	p.printf("\n")
 	var apply []string
@@ -293,6 +338,27 @@ func restartSteps(p *playbook, redacted []writtenFile) {
 		restart = append(restart, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset,daemonset`, argWord(ns)))
 	}
 	p.code(restart...)
+}
+
+// fillLines lists the lines of a file to fill in, one per redacted value someone must supply
+func fillLines(p *playbook, w writtenFile) {
+	// one Labeler for the file, so two secret-looking keys in it dont look the same, its defined in pkg/redact/label.go
+	var labels redact.Labeler
+	// going through the redactions for the secret values
+	for _, red := range w.resource.Redactions {
+		// invoking needsValue and checking if the redaction left no value to fill in, if so its skipped, its defined in kustomize.go
+		if !needsValue(red) {
+			continue
+		}
+		// invoking Path to show the path without a key that looks like a secret, lineOf finds the line by the path as written
+		shown := labels.Path(red.Path)
+		// invoking lineOf and checking if the field's line was found, if not only its path is listed, its defined below
+		if line := lineOf(w.yaml, red.Path); line > 0 {
+			p.printf("  - line %d: %s\n", line, inlineCode(shown))
+		} else {
+			p.printf("  - %s\n", inlineCode(shown))
+		}
+	}
 }
 
 // lineOf gives back the line in doc of the field at path, a redaction path like data.password or spec.template.spec.containers[web].env[TOKEN].value, or 0 if its not found
