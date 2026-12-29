@@ -83,9 +83,34 @@ type IngressFacts struct {
 	Nginx map[string]map[string]any
 	// Ingresses are every Ingress, for the members of an IngressGroup
 	Ingresses []map[string]any
-	// NoClasses says the objects read hold no IngressClass at all, as a snapshot that didn't read cluster-scoped kinds, so a class's IngressClass is taken to load no params rather than asked about
+	// NoClasses says the objects read hold no IngressClass at all for certain, a snapshot that read every IngressClass, so a class's IngressClass is taken to load no params rather than asked about
 	// diff reads with it, translate never does
 	NoClasses bool
+	// Addons are the source's cloud add-ons that are on, from its cloud inventory, AddonsRead tells if the inventory read them
+	Addons     []string
+	AddonsRead bool
+}
+
+// the states IngressAddon gives back for a controller that runs as a cloud add-on
+const (
+	AddonOn      = "on"
+	AddonOff     = "off"
+	AddonUnknown = "unknown"
+)
+
+// IngressAddon takes the controller serving an Ingress, the source platform and the facts, and tells if the cloud add-on it runs as is on, off or unknown, empty when it doesn't run as one
+// a controller run as an add-on serves nothing while the add-on is off, like GKE's Ingress controller and its HttpLoadBalancing add-on
+func (m *Map) IngressAddon(s *IngressServed, src platform.Distribution, f *IngressFacts) string {
+	if s == nil || s.Reader == nil || s.Reader.Addon == "" || s.Platform != src {
+		return ""
+	}
+	switch {
+	case f == nil || !f.AddonsRead:
+		return AddonUnknown
+	case slices.Contains(f.Addons, s.Reader.Addon):
+		return AddonOn
+	}
+	return AddonOff
 }
 
 // NewIngressFacts takes an export's objects and gives back the facts its Ingresses' controllers read

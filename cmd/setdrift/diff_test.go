@@ -546,6 +546,10 @@ func writeCloudSnapshot(t *testing.T, name, dist string, objs ...[2]string) stri
 		Cluster: &snapshotv1alpha1.Cluster{Name: name, Classification: &snapshotv1alpha1.Platform{Distribution: dist, Confidence: "high"}},
 		// read across the whole cluster, so a side with no IngressClass holds none for certain
 		Scope: &snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeCluster}}
+	// a GKE side read its cluster from the cloud, with the HttpLoadBalancing add-on on, so its Ingress controller runs
+	if dist == "gke" {
+		s.Inventory = &snapshotv1alpha1.Inventory{Gcp: &snapshotv1alpha1.GcpInventory{KubernetesVersion: "1.33.5-gke.1000", Addons: []string{"httpLoadBalancing"}}}
+	}
 	for _, o := range objs {
 		api := map[string]string{"Ingress": "networking.k8s.io/v1"}[o[0]]
 		if api == "" {

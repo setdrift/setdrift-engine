@@ -39,12 +39,19 @@ variants:
       - kubernetes/ingress-gce@v1.44.3 pkg/utils/utils.go:333-354
     decisions: {}
     meaning: same
-  # GKE-4, an export without --cloud can't show the add-on, so translate asks rather than call it external
+  # GKE-4, an export without --cloud can't show the add-on, so translate takes internal by default and lists the decision to choose external
   - id: gke-no-inventory
     export-args: []
     expect: {source: {exposure: external}}
-    decisions: {ingress-exposure/<ns>/web: [internal, external]}
+    decisions: {ingress-exposure/<ns>/web: {default: internal, options: [internal, external]}}
     meaning: as-decided
+  # the same rule for class gce by annotation, ingress-gce serves it only while the add-on is on
+  - id: gke-class-gce-addon-off
+    patch: {Ingress/web: {metadata: {annotations: {kubernetes.io/ingress.class: gce}}}}
+    cluster-args: [--update-addons, HttpLoadBalancing=DISABLED]
+    expect: {source: {exposure: none}}
+    decisions: {}
+    meaning: same
   # ingressClassName gce with no annotation and no IngressClass is served by nothing on GKE, so the source probe finds no forwarding rule and translate leaves it as it is
   - id: gke-ingressclassname-gce
     patch: {Ingress/web: {spec: {ingressClassName: gce}}}

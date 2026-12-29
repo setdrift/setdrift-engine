@@ -24,16 +24,18 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	// invoking IngressServedBy for the controller that serves it on the source, its defined in pkg/capability/ingress.go
 	s := t.m.IngressServedBy(o.Object, t.from, t.ingressFacts)
 	var rd capability.IngressReading
-	// checking if a cloud add-on's controller would serve it by naming no class, if so it does only while the add-on is on
-	if s != nil && s.Class == "" && s.Reader != nil && s.Reader.Addon != "" && s.Platform == t.from {
-		switch {
-		// with the add-on off nothing on the source serves it
-		case t.addonsRead && !slices.Contains(t.addons, s.Reader.Addon):
-			s = nil
-		// without the cloud inventory the add-on can't be read, so the user decides, never a public default
-		case !t.addonsRead:
-			what := fmt.Sprintf("%s names no class, so %s's Ingress controller serves it as external only while the cluster's %s add-on is on, which an export without --cloud doesn't show. Choose internal or external for it on %s. An internal Ingress must never become public by a guess", ref, t.m.For(t.from).Name, s.Reader.Addon, t.tgt.Name)
-			exp := t.decide(Decision{Feature: "ingress-exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Basis: Fingerprint(o.Object)})
+	// checking if its served by a controller that runs as a cloud add-on, like GKE's Ingress controller, if so it serves it only while the add-on is on
+	// invoking IngressAddon for the add-on's state, its defined in pkg/capability/ingress.go
+	switch t.m.IngressAddon(s, t.from, t.ingressFacts) {
+	// with the add-on off nothing on the source serves it
+	case capability.AddonOff:
+		s = nil
+	// without the cloud inventory the add-on can't be read, so a public reading is a decision, internal until the user chooses, internal is internal either way
+	case capability.AddonUnknown:
+		// invoking ReadIngressExposure for what it is while the add-on is on, its defined in pkg/capability/ingress.go
+		if on := t.m.ReadIngressExposure(s, o.Object, t.ingressFacts); on.Exposure == "external" {
+			what := fmt.Sprintf("%s is external (%s) only while the cluster's %s add-on runs %s's Ingress controller, and an export without --cloud doesn't show the add-on. Internal is taken until you choose. Choose external if the add-on is on and it should stay public on %s", ref, on.By, s.Reader.Addon, t.m.For(t.from).Name, t.tgt.Name)
+			exp := t.decide(Decision{Feature: "ingress-exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Default: Internal, Basis: Fingerprint(o.Object)})
 			if exp == "" {
 				return
 			}

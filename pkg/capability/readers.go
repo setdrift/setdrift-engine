@@ -394,9 +394,18 @@ func (m *Map) IngressExposure(ing map[string]any, src platform.Distribution, f *
 	if s == nil {
 		return "internal", "no platform to go by, so the safe reading"
 	}
+	// invoking IngressAddon for the add-on its controller runs as, its defined in ingress.go
+	addon := m.IngressAddon(s, src, f)
+	if addon == AddonOff {
+		return "internal", "served by nothing, the cluster's " + s.Reader.Addon + " add-on is off"
+	}
 	r := m.ReadIngressExposure(s, ing, f)
 	if r.Exposure == "" {
 		return "", r.By + ". " + strings.Join(r.Why, ". ")
+	}
+	// a public reading holds only while the add-on runs its controller, which a side without the cloud inventory doesn't show
+	if addon == AddonUnknown && r.Exposure == "external" {
+		return "", r.By + ", but only while the cluster's " + s.Reader.Addon + " add-on is on, which a snapshot without the cloud inventory doesn't show"
 	}
 	return r.Exposure, r.By
 }

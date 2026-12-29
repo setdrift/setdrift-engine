@@ -147,6 +147,10 @@ func ingressFacts(s *snapshotv1alpha1.Snapshot) *capability.IngressFacts {
 	f := capability.NewIngressFacts(objs)
 	// a side holds no IngressClass for certain only when it read the whole cluster's, so a class it didn't read, like the chart's alb under -n, is one whose params are unknown
 	f.NoClasses = len(f.Classes) == 0 && readIngressClasses(s.GetScope())
+	// checking if the side read its GKE cluster from the cloud, the cluster's version says the read went through, if so its add-ons are known
+	if g := s.GetInventory().GetGcp(); g.GetKubernetesVersion() != "" {
+		f.Addons, f.AddonsRead = g.GetAddons(), true
+	}
 	return f
 }
 

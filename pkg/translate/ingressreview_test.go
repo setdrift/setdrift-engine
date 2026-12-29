@@ -305,16 +305,17 @@ func TestGKEClasslessNeedsAddon(t *testing.T) {
 	if got := written(t, r, "web"); got != "external" {
 		t.Errorf("add-on on: wrote %q, want external", got)
 	}
+	// without the inventory the add-on can't be read, so the secure choice, internal, is taken by default and listed to override
 	r = translateIngress(t, platform.GKE, platform.EKS, nil, ing)
-	if moved(r, "web") {
-		t.Errorf("no inventory: moved before a decision %+v", patchFor(r, "Ingress", "web"))
+	if got := written(t, r, "web"); got != "internal" {
+		t.Errorf("no inventory: wrote %q, want internal by default", got)
 	}
-	if d := asked(r, "ingress-exposure/shop/web"); len(d) != 1 || !strings.Contains(d[0].What, "httpLoadBalancing add-on") {
+	if d := decisionFor(r, "ingress-exposure/shop/web"); d == nil || d.Default != Internal || !strings.Contains(d.What, "httpLoadBalancing add-on") {
 		t.Errorf("no inventory: decisions %+v", r.Decisions)
 	}
-	r = translateIngress(t, platform.GKE, platform.EKS, []Decision{{Feature: "ingress-exposure/shop/web", Choose: Internal}}, ing)
-	if got := written(t, r, "web"); got != "internal" {
-		t.Errorf("no inventory, decided internal: wrote %q", got)
+	r = translateIngress(t, platform.GKE, platform.EKS, []Decision{{Feature: "ingress-exposure/shop/web", Choose: External}}, ing)
+	if got := written(t, r, "web"); got != "external" {
+		t.Errorf("no inventory, decided external: wrote %q", got)
 	}
 }
 
@@ -328,6 +329,32 @@ func TestShapeGKEAddons(t *testing.T) {
 		if ShapeOf(s).AddonsRead {
 			t.Errorf("%s: add-ons read", name)
 		}
+	}
+}
+
+// check that an Ingress of class gce gets the add-on rule too, unserved with HttpLoadBalancing off, external with it on, and internal by default without the inventory
+// https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/utils/utils.go#L333-L354, class gce is served only where ingress-gce runs
+// https://cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress read 2026-12-29, GKE runs it as the HttpLoadBalancing add-on
+func TestGKEClassNeedsAddon(t *testing.T) {
+	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {kubernetes.io/ingress.class: gce}}, spec: {rules: [{host: shop.acme.com}]}}`
+	r := translateIngressFrom(t, platform.GKE, platform.EKS, nil, Source{AddonsRead: true}, ing)
+	if moved(r, "web") || len(r.Decisions) != 0 {
+		t.Errorf("add-on off: moved %+v, decisions %+v", patchFor(r, "Ingress", "web"), r.Decisions)
+	}
+	if got := written(t, translateIngressFrom(t, platform.GKE, platform.EKS, nil, gkeIngressOn, ing), "web"); got != "external" {
+		t.Errorf("add-on on: wrote %q, want external", got)
+	}
+	r = translateIngress(t, platform.GKE, platform.EKS, nil, ing)
+	if got := written(t, r, "web"); got != "internal" {
+		t.Errorf("no inventory: wrote %q, want internal by default", got)
+	}
+	if d := decisionFor(r, "ingress-exposure/shop/web"); d == nil || d.Default != Internal {
+		t.Errorf("no inventory: decisions %+v", r.Decisions)
+	}
+	// gce-internal is internal whether or not the add-on runs, so theres nothing to ask
+	internal := strings.Replace(ing, "ingress.class: gce}", "ingress.class: gce-internal}", 1)
+	if r = translateIngress(t, platform.GKE, platform.EKS, nil, internal); written(t, r, "web") != "internal" || len(r.Decisions) != 0 {
+		t.Errorf("gce-internal: wrote %q, decisions %+v", written(t, r, "web"), r.Decisions)
 	}
 }
 
