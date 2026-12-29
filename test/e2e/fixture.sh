@@ -3,7 +3,9 @@
 #   up        aws and gcp scale the fixture's node group or pool from 0 to FIXTURE_NODES (3) and wait for Ready, the Azure fixture always runs
 #   test      populate, export with --cloud, verify and diff, as cloud-run.sh does, only in the run's own namespaces sd-e2e-<run>-<name>
 #   clean up  delete what the run made in the cluster, then each cloud resource the cluster made for it, by the run's label, namespaces and Services
-#   verify    list both again and fail loudly when anything of the run is left, then wait for the fixture's agent to send a snapshot and
+#             on Azure only what is new since the list of the fixture's node resource group made before the run, and tied to the run
+#   verify    list both again and fail loudly when anything of the run is left, on Azure also when that group doesnt match its start list,
+#             then wait for the fixture's agent to send a snapshot and
 #             check no finding of the run is open in the fixture org, see fx_findings_check in fixture-lib.sh
 #   down      aws and gcp scale the node group or pool to 0 at once, then the backstop runs, the Azure fixture stays on
 # clean up, verify and down run from the trap, so a failed, stopped or crashed run still leaves nothing of it and no node billing
@@ -61,6 +63,7 @@ E2E_PROBE_NS=$(fx_prefix)probe
 # shellcheck source=fixture-gcp.sh
 source "$here/fixture-$cloud.sh"
 
+e2e_studio_only "a fixture run on $cloud" || exit 1
 e2e_lock "testcluster-$cloud-fixture"
 e2e_stay_awake
 e2e_keep_dir "fixture-$cloud"
@@ -71,6 +74,11 @@ say "run $run on $fx_cluster, its namespaces start with $(fx_prefix), its folder
 
 # signing in and building before anything changes, so a broken login or build costs nothing
 phase login fixture_login
+# on Azure, listing the fixture's node resource group before the run makes anything, so the run leaves it as it found it
+if [[ $cloud == azure ]]; then
+  fixture_start=$(fx_start_file "$rec")
+  phase inventory fx_azure_start "$rec"
+fi
 e2e_build
 e2e_fetch_inputs
 
@@ -92,6 +100,7 @@ cleanup() {
     fixture_cleanup || { say "WARNING: the cloud side of the test wasn't all removed"; rc=1; }
     # the cloud deletes a Service's load balancer within minutes of the Service, so the sweep waits for that before deleting any itself
     fixture_uids=$(fx_uids "$rec" | tr '\n' ' ')
+    fixture_disks=$(fx_disks "$rec" | tr '\n' ' ')
     e2e_wait_until 300 "the cloud resources of run $run gone" fx_cloud_clean "$rec" || fx_cloud_sweep "$rec" || true
     # verifying, both lists again, each failing the run when anything of it is left
     if ! e2e_wait_until 600 "nothing of run $run left in $fx_cluster" fx_cluster_clean "$rec"; then
@@ -106,6 +115,8 @@ cleanup() {
       printf '%s\n' "$left" | sed 's/^/    /' >&2
       rc=1
     fi
+    # on Azure the fixture's node resource group must match what the run found, nothing of it gone or changed, nothing new left
+    if [[ $cloud == azure ]]; then fx_azure_verify "$rec" || rc=1; fi
     cleaned=$(date +%s)
     # the findings need the agent, which on aws and gcp runs on the nodes, so they come before down
     fx_findings_check "$rec" "$cleaned" || rc=1

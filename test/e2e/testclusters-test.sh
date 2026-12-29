@@ -35,10 +35,15 @@ case "$1 $2" in
     esac ;;
   "aks get-credentials") file=$(sed -n 's/.*--file \([^ ]*\).*/\1/p' <<<"$*"); echo "apiVersion: v1" >"$file" ;;
   "aks stop") ;;
-  "resource list" | "network lb") echo "[]" ;;
+  "resource list" | "network lb" | "network nsg") echo "[]" ;;
   "monitor activity-log") echo "" ;;
   *) echo "unexpected az $*" >&2; exit 9 ;;
 esac
+SH
+# the fake hostname is the Studio's, studio, or the one in FAKE_HOST
+cat >"$tmp/bin/hostname" <<'SH'
+#!/usr/bin/env bash
+echo "${FAKE_HOST:-studio}"
 SH
 cat >"$tmp/bin/kubelogin" <<'SH'
 #!/usr/bin/env bash
@@ -73,6 +78,11 @@ echo "gcloud $*" >>"$FAKE_LOG"
 case "$1 $2 $3" in
   "projects describe "*) echo "$3" ;;
   "container clusters describe")
+    # FAKE_TAKE_LOCK names a lock folder a test takes while status reads gcp, after it read aws, with the pid in FAKE_LOCK_PID or none
+    if [[ -n ${FAKE_TAKE_LOCK:-} && ! -d $FAKE_TAKE_LOCK ]]; then
+      mkdir -p "$FAKE_TAKE_LOCK"
+      [[ -z ${FAKE_LOCK_PID:-} ]] || echo "$FAKE_LOCK_PID" >"$FAKE_TAKE_LOCK/pid"
+    fi
     [[ $FAKE_GKE == missing ]] && { echo "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: sd-gcp-fixture-gke. NOT_FOUND" >&2; exit 1; }
     case "$*" in *'value(id)'*) echo 0123abcd ;; *) printf '%s\n' "$FAKE_GKE" ;; esac ;;
   "container clusters resize") [[ $* == *"--num-nodes 0"* ]] && touch "$FAKE_LOG.zero"; true ;;
@@ -238,6 +248,12 @@ check "every az aks call on the fixture names the subscription and the fixture's
 reset
 check "empty on a fixture needs the run's id" bash -c '! E2E_FIXTURE_RUN= FAKE_NODES=1 "$0" empty azure fixture 2>/dev/null' "$t"
 reset
+check "empty on the Azure fixture without the run's start inventory cleans the cluster, deletes nothing in the cloud and fails" \
+  bash -c 'out=$(E2E_FIXTURE_RUN=0101abcd FAKE_NODES=1 "$0" empty azure fixture 2>&1); rc=$?; ((rc != 0)) && run_gone && kept_all &&
+    grep -q "FAILED: there.s no start inventory of run 0101abcd" <<<"$out" && ! grep -qE "^az (resource|network) " "$FAKE_LOG"' "$t"
+reset
+mkdir -p "$XDG_CACHE_HOME/setdrift-e2e/testclusters"
+: >"$XDG_CACHE_HOME/setdrift-e2e/testclusters/run-0101abcd.azure-start.jsonl"
 check "empty on the Azure fixture deletes only what run 0101abcd made, and checks the node resource group" \
   bash -c 'E2E_FIXTURE_RUN=0101abcd FAKE_NODES=1 "$0" empty azure fixture 2>/dev/null && run_gone && kept_all &&
     grep -q "^az resource list --subscription 00000000-0000-0000-0000-000000000000 --resource-group MC_setdrift-fixtures-rg_setdrift-fixture_eastus" "$FAKE_LOG"' "$t"
@@ -336,6 +352,72 @@ check "a cloud whose login fails reads unknown, and the backstop leaves it alone
   bash -c 'printf "#!/usr/bin/env bash\necho \"An error occurred (ExpiredToken)\" >&2; exit 255\n" >"$FAKE_DIR/aws" && chmod +x "$FAKE_DIR/aws" &&
     out=$(PATH=$FAKE_DIR:$PATH "$0" backstop 2>&1) && grep -q "aws fixture: its state can.t be read, left alone" <<<"$out"' "$t"
 rm -f "$FAKE_DIR/aws"
+
+# a lock folder with no pid yet is a run between its mkdir and its pid, held while its younger than 60 seconds, and so is a takeover
+reset
+up_two_hours
+mkdir -p "$locks/testcluster-aws-fixture"
+check "a lock folder made just now with no pid yet is held" \
+  bash -c 'out=$("$0" status --tsv 2>/dev/null) && grep -qE "^aws.fixture.up.72[0-9]{2}.yes$" <<<"$out"' "$t"
+touch -t 202601010000 "$locks/testcluster-aws-fixture"
+check "a lock folder with no pid an hour old is free" \
+  bash -c 'out=$("$0" status --tsv 2>/dev/null) && grep -qE "^aws.fixture.up.72[0-9]{2}.no$" <<<"$out"' "$t"
+mkdir -p "$locks/testcluster-aws-fixture.takeover"
+check "a takeover made just now with no pid yet is held" \
+  bash -c 'out=$("$0" status --tsv 2>/dev/null) && grep -qE "^aws.fixture.up.72[0-9]{2}.yes$" <<<"$out"' "$t"
+rm -rf "$locks/testcluster-aws-fixture" "$locks/testcluster-aws-fixture.takeover"
+sleep 60 &
+live=$!
+mkdir -p "$locks/testcluster-aws-fixture.takeover"
+echo "$live" >"$locks/testcluster-aws-fixture.takeover/pid"
+check "a takeover a live run holds is held" \
+  bash -c 'out=$("$0" status --tsv 2>/dev/null) && grep -qE "^aws.fixture.up.72[0-9]{2}.yes$" <<<"$out"' "$t"
+rm -rf "$locks/testcluster-aws-fixture.takeover"
+
+# the backstop reads the lock again and takes it around down, so a test that took it after status read it keeps its cluster
+reset
+up_two_hours
+check "backstop leaves a fixture a live test locked after status read it" \
+  bash -c 'out=$(FAKE_TAKE_LOCK=$1/testcluster-aws-fixture FAKE_LOCK_PID=$2 "$0" backstop 2>&1) &&
+    grep -q "aws fixture: a test took its lock, left on" <<<"$out" && ! grep -q "update-nodegroup-config .*desiredSize=0" "$FAKE_LOG" &&
+    grep -q "clusters resize .*--num-nodes 0" "$FAKE_LOG"' "$t" "$locks" "$live"
+rm -rf "$locks/testcluster-aws-fixture"
+reset
+up_two_hours
+check "backstop leaves a fixture a test is locking, its pid not yet written" \
+  bash -c 'out=$(FAKE_TAKE_LOCK=$1/testcluster-aws-fixture "$0" backstop 2>&1) &&
+    grep -q "aws fixture: a test took its lock, left on" <<<"$out" && ! grep -q "update-nodegroup-config .*desiredSize=0" "$FAKE_LOG"' "$t" "$locks"
+rm -rf "$locks/testcluster-aws-fixture"
+reset
+up_two_hours
+check "backstop gives back the lock it took around down" \
+  bash -c '"$0" backstop 2>/dev/null && grep -q "update-nodegroup-config .*desiredSize=0" "$FAKE_LOG" && [[ -z $(ls -A "$1") ]]' "$t" "$locks"
+
+# down by hand refuses while another live process holds the lock, and the test that holds it can still down its own cluster
+reset
+mkdir -p "$locks/testcluster-aws-fixture"
+echo "$live" >"$locks/testcluster-aws-fixture/pid"
+check "down by hand refuses while a test holds the lock" \
+  bash -c 'out=$("$0" down aws fixture 2>&1); rc=$?; ((rc != 0)) && grep -q "REFUSED: a test holds the lock" <<<"$out" && ! grep -q "update-nodegroup-config" "$FAKE_LOG"' "$t"
+rm -rf "$locks/testcluster-aws-fixture"
+reset
+check "down from the test that holds the lock goes ahead" \
+  bash -c 'mkdir -p "$1/testcluster-aws-fixture" && echo $$ >"$1/testcluster-aws-fixture/pid" && "$0" down aws fixture 2>/dev/null; rc=$?; rm -rf "$1/testcluster-aws-fixture"; ((rc == 0)) && grep -q "update-nodegroup-config .*desiredSize=0" "$FAKE_LOG"' "$t" "$locks"
+kill "$live" 2>/dev/null || true
+wait "$live" 2>/dev/null || true
+
+# up and the backstop start only on the Studio, since the locks and stamps they read are on the host, E2E_NOT_STUDIO=1 overrides with a warning
+reset
+check "up refuses on a host that isnt the Studio, before any call" \
+  bash -c 'out=$(FAKE_HOST=laptop "$0" up aws fixture 2>&1); rc=$?; ((rc != 0)) && grep -q "REFUSED: up aws fixture starts only on the Studio, this is laptop" <<<"$out" && [[ ! -s $FAKE_LOG ]]' "$t"
+check "the backstop refuses on a host that isnt the Studio" \
+  bash -c 'out=$(FAKE_HOST=laptop "$0" backstop 2>&1); rc=$?; ((rc != 0)) && grep -q "REFUSED: backstop starts only on the Studio" <<<"$out"' "$t"
+reset
+up_two_hours
+check "the backstop dry run reads from any host" bash -c 'FAKE_HOST=laptop "$0" backstop --dry-run >/dev/null 2>&1' "$t"
+reset
+check "E2E_NOT_STUDIO=1 lets up start on another host, with a warning" \
+  bash -c 'out=$(FAKE_HOST=laptop E2E_NOT_STUDIO=1 FAKE_AWS=$(printf "ACTIVE\t0") FAKE_NODES=3 "$0" up aws fixture 2>&1) && grep -q "WARNING: up aws fixture on laptop, not the Studio" <<<"$out"' "$t"
 
 ((fails == 0)) || { echo "$fails failed"; exit 1; }
 echo "testclusters-test: ok"

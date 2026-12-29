@@ -241,8 +241,12 @@ fx_record() {
 fx_recorded() { [[ -f $1 ]] && awk -v k="$2" '$1 == k { $1 = ""; sub(/^ /, ""); print }' "$1"; return 0; }
 
 # fx_uids takes the record file and prints the uid of each of the run's load balancer Services without its dashes
-# the clouds name a Service's load balancer parts a<uid>, so these find them, the uid being the run's own
+# the clouds name a Service's load balancer parts a and the first 31 of these, so they find them, the uid being the run's own
 fx_uids() { fx_recorded "$1" svc | awk '{gsub(/-/, "", $2); print $2}'; }
+
+# fx_disks takes the record file and prints, in lower case, the name of each of the run's volumes and the last part of its volume handle
+# a disk a CSI driver made for a claim of the run has one of these names, on Azure the handle is the disk's id
+fx_disks() { fx_recorded "$1" pv | awk '{print tolower($1); n = split($3, a, "/"); if (a[n] != "-") print tolower(a[n])}' | sort -u; }
 
 # fx_clean_cluster takes the record file and deletes everything this run made in the cluster, never anything else
 # Flux and Argo CD objects go first, while their controllers still run their finalizers, then the run's namespaces,

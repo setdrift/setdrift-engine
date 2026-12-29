@@ -321,11 +321,26 @@ auto_cap() {
   fi
 }
 
-# lock_held takes a mode and succeeds when a live process holds the test lock of the cloud's cluster of that mode
+# lock_held takes a mode and succeeds when a live process other than the one in its second argument holds the test lock of the cloud's cluster of that mode
+# a lock folder, or its .takeover, with no pid yet is a run between its e2e_lock mkdir and its pid, so one made in the last 60 seconds is held too
 lock_held() {
-  local pid
-  pid=$(cat "$locks/testcluster-$cloud-$1/pid" 2>/dev/null) || return 1
-  [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null
+  local dir=$locks/testcluster-$cloud-$1 not=${2:-} d pid mt
+  for d in "$dir" "$dir.takeover"; do
+    [[ -d $d ]] || continue
+    pid=$(cat "$d/pid" 2>/dev/null || true)
+    if [[ -n $pid ]]; then
+      [[ $pid != "$not" ]] && kill -0 "$pid" 2>/dev/null && return 0
+      continue
+    fi
+    # GNU stat's -c %Y, then BSD stat's -f %m, a folder whose age cant be read counts as held while its still there
+    mt=$(stat -c %Y "$d" 2>/dev/null || stat -f %m "$d" 2>/dev/null || true)
+    if [[ ! $mt =~ ^[0-9]+$ ]]; then
+      [[ -d $d ]] && return 0
+      continue
+    fi
+    (($(date +%s) - mt < 60)) && return 0
+  done
+  return 1
 }
 
 # the NodePool of auto, Standard_D2as_v7 only and capped at cap_cpu vCPU, on a node class of Ubuntu with 30 GB disks
@@ -593,10 +608,21 @@ empty_fixture() {
     name=$fixture_name
     fixture_node_rg=$(az_aks show -n "$fixture_name" --query nodeResourceGroup -o tsv) || exit 1
     fixture_uids=$(fx_uids "$rec" | tr '\n' ' ')
+    # the list of the node resource group fixture.sh made at the start of the run, without it nothing there is deleted
+    fixture_start=$(fx_start_file "$rec")
   fi
   fx_clean_cluster "$rec" || say "WARNING: some namespaces of run $E2E_FIXTURE_RUN are still going"
   fx_record "$rec" 2>/dev/null || true
-  [[ $cloud == azure ]] && fixture_uids=$(fx_uids "$rec" | tr '\n' ' ')
+  if [[ $cloud == azure ]]; then
+    fixture_uids=$(fx_uids "$rec" | tr '\n' ' ')
+    fixture_disks=$(fx_disks "$rec" | tr '\n' ' ')
+    # without the start list nothing in the node resource group can be told the run's, so the cluster is cleaned and the cloud left to the owner
+    if [[ ! -f $fixture_start ]]; then
+      say "FAILED: there's no start inventory of run $E2E_FIXTURE_RUN, $fixture_start, so nothing in $fixture_node_rg is deleted or checked"
+      say "set E2E_FIXTURE_RECORD to the made.txt in the run's folder, beside its made.azure-start.jsonl, or check $fixture_node_rg by hand"
+      exit 1
+    fi
+  fi
   # the cloud deletes a Service's load balancer within minutes of the Service, so the sweep waits for that before deleting any itself
   e2e_wait_until 300 "the cloud resources of run $E2E_FIXTURE_RUN gone" fx_cloud_clean "$rec" || fx_cloud_sweep "$rec" || true
   if ! e2e_wait_until 600 "nothing of run $E2E_FIXTURE_RUN left in $name" fx_cluster_clean "$rec"; then
@@ -611,6 +637,8 @@ empty_fixture() {
     printf '%s\n' "$left" | sed 's/^/    /' >&2
     exit 1
   fi
+  # on Azure the fixture's node resource group must match what the run found at its start, nothing gone, changed or left over
+  if [[ $cloud == azure ]]; then fx_azure_verify "$rec" || exit 1; fi
   say "$name is empty of run $E2E_FIXTURE_RUN: none of its namespaces, objects, volumes or cloud resources left"
 }
 
@@ -761,7 +789,17 @@ backstop() {
       continue
     fi
     say "$c $m: $why with no test running, downing it"
-    ( use_cloud "$c" && mode=$m && down ) || { say "FAILED: down $c $m, it may still be billing"; fails=$((fails + 1)); }
+    # the lock is read again and taken around down, so a test that took it since status read it keeps its cluster
+    (
+      use_cloud "$c" || exit 1
+      mode=$m
+      lock_held "$m" && { say "$c $m: a test took its lock, left on"; exit 0; }
+      e2e_lock "testcluster-$c-$m" 2>/dev/null || { say "$c $m: a test is taking its lock, left on"; exit 0; }
+      rc=0
+      down || rc=$?
+      e2e_unlock
+      exit "$rc"
+    ) || { say "FAILED: down $c $m, it may still be billing"; fails=$((fails + 1)); }
   done <<<"$lines"
   ((fails == 0))
 }
@@ -778,10 +816,22 @@ case $cmd in
     esac
     mode=${3:-}
     cluster_of "$mode" >/dev/null || usage
+    # a run's lock and a cluster's .up stamp are files on the machine it runs on, so up starts only on the Studio, whose backstop reads them
+    if [[ $cmd == up ]]; then e2e_studio_only "up $cloud $mode" || exit 1; fi
+    # down by hand refuses while a test holds the lock, the test that called it, its parent, excepted
+    if [[ $cmd == down ]] && lock_held "$mode" "$PPID"; then
+      say "REFUSED: a test holds the lock $locks/testcluster-$cloud-$mode, down $cloud $mode would take its cluster mid-run"
+      exit 1
+    fi
     "$cmd"
     ;;
   status) status "${2:-}" ;;
-  backstop) shift; backstop "$@" ;;
+  backstop)
+    shift
+    # the backstop reads the locks and .up stamps on this machine, so it downs only from the Studio, where the runs start
+    [[ " $* " == *" --dry-run "* ]] || e2e_studio_only backstop || exit 1
+    backstop "$@"
+    ;;
   *) usage ;;
 esac
 

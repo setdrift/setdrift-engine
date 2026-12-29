@@ -75,10 +75,12 @@ makes, and finds that only by its own id, never by a broad name pattern.
    or Services: load balancers, target groups, security groups, volumes and
    snapshots on AWS; forwarding rules, target pools, backend services,
    health checks, firewall rules, addresses, disks and snapshots on GCP;
-   public IPs, disks, snapshots and load balancer rules, frontends and
-   probes in the fixture's own node resource group on Azure.
+   public IPs, disks, snapshots, load balancer rules, frontends and probes,
+   and security rules in the fixture's own node resource group on Azure,
+   only those new since the run's start list (see below).
 4. **Verify**: both lists again; anything of the run still there fails the
-   run with its name. Then the run waits for the fixture's agent to send a
+   run with its name. On Azure the node resource group must also match its
+   start list. Then the run waits for the fixture's agent to send a
    snapshot taken after the cleanup, and for no finding of the run to be
    open in the fixture org.
 5. **Down**: on AWS and GCP the node group or pool goes to 0 at once, then
@@ -92,13 +94,30 @@ testclusters.sh empty <cloud> fixture` cleans up after a run by hand.
 
 On Azure the run makes its test identity in `setdrift-e2e-testing-rg`, tagged
 with the run, with its Reader role scoped to the identity itself, so it
-writes nothing in the fixture's group. Every delete goes through
-`guard_delete`, which also allows a public IP, disk or snapshot in the
-fixture's node resource group (read from the cluster's `nodeResourceGroup`,
-never a pattern) that AKS tagged for the run's namespaces alone, and a load
-balancer rule, frontend or probe named for one of the run's Services. It
-refuses the fixture, its group and its node resource group, and
-`guard_aks_op` refuses any `az aks` call on the fixture but a read.
+writes nothing in the fixture's group.
+
+The run leaves the fixture's node resource group (read from the cluster's
+`nodeResourceGroup`, never a pattern) as it found it:
+
+- Before it makes anything, the run lists every resource there, every load
+  balancer frontend, rule and probe, and every security rule, in
+  `made.azure-start.jsonl` in its folder. Nothing on that list is ever
+  deleted or changed by the run, even when it looks like what an earlier run
+  left; the run names those and leaves them for the owner.
+- Cleanup goes through Kubernetes: deleting the run's Services and claims
+  lets the cloud controller and the disk driver remove what they made.
+- The sweep is only a backstop. It deletes what is new since the start list
+  and tied to the run: a part named `a` and the first 31 hex of the uid of a
+  Service the run recorded, a public IP, disk or snapshot AKS tagged for the
+  run's namespaces alone, or a disk named for a volume the run recorded.
+  Something new that can't be tied to the run is never deleted.
+- The run passes only when the group matches the start list again. Anything
+  missing, changed or new fails the run with its name.
+
+Every delete goes through `guard_delete`, which checks the same rules, and
+refuses what is on the start list, the fixture, its group and its node
+resource group. `guard_aks_op` refuses any `az aks` call on the fixture but
+a read.
 
 | Setting | Default | What it is |
 |---|---|---|
@@ -156,7 +175,8 @@ their endpoints, node use, the API probes and the cloud's view. It never holds
 a Secret or Helm values, and restore.sh's work folder is never copied into it.
 
 Each run keeps its folder in `~/.cache/setdrift-e2e/<cloud>-<time>/`, never in
-Git. Runs start from the Studio by default.
+Git. Runs start from the Studio by default, and fixture runs only from the
+Studio (see [Test clusters](#test-clusters)).
 
 ## Use
 
@@ -323,4 +343,13 @@ test/e2e/testclusters.sh backstop --dry-run
   cluster up for a time not known counting as past it. It never downs the
   Azure fixture or a cluster whose state can't be read. A launchd job on the
   Studio runs a backstop every 15 minutes, and `fixture.sh` runs
-  `backstop <cloud>` as its last step.
+  `backstop <cloud>` as its last step. It reads each lock again and takes it
+  while it downs a cluster, so a test that started since keeps its cluster.
+  A lock with no pid yet counts as held for its first 60 seconds.
+- `down` by hand refuses while a test holds the cluster's lock.
+- Fixture runs start only from the Studio. The locks and `.up` stamps are
+  files on the host a run starts from, so the Studio's backstop can't see a
+  run from another host and would down its cluster mid-run. `fixture.sh`,
+  `testclusters.sh up` and `backstop` (not `--dry-run`) refuse on any host
+  whose `hostname -s` isn't `studio`. `E2E_NOT_STUDIO=1` starts one anyway,
+  with a warning; stop the Studio's backstop job for as long as it runs.

@@ -7,13 +7,18 @@
 #   the node resource group setdrift-e2e-node-<run> whose managedBy is the cluster of this run
 #   on a fixture run, a public IP, disk or snapshot in the fixture cluster's own node resource group that the cluster made for this run alone,
 #   found by the tags AKS puts on it, the Service or claim namespace it was made for, which must be one of this run's sd-e2e-<run>- namespaces
-#   on a fixture run, a rule, frontend or probe of a load balancer in that group named for a load balancer Service of this run, a<uid>
+#   on a fixture run, a rule, frontend or probe of a load balancer in that group named for a load balancer Service of this run, a and its uid's first 31 hex
+#   on a fixture run, a rule of a network security group in that group named the same way
+#   or a disk named for a volume the run recorded, in fixture_disks
+#   and on a fixture run only what isnt in the start inventory, the list of that group fixture.sh made before the run made anything,
+#   so what was there when the run came is never deleted, whatever it looks like
 # the group setdrift-e2e-testing-rg itself is never a target, it stays between runs
 # the fixture cluster, its group and its node resource group are never a target, and guard_aks_op refuses any az aks call that would stop, start, change or delete it
 #
 # the caller sets account to the subscription id, run to the id of the run and name to the name of its cluster
 # on a fixture run it also sets fixture_name and fixture_rg to the fixture cluster and its group, fixture_node_rg to the node resource group
-# it read from that cluster's nodeResourceGroup, and fixture_uids to the uids, without dashes, of the run's load balancer Services
+# it read from that cluster's nodeResourceGroup, fixture_uids to the uids, without dashes, of the run's load balancer Services,
+# fixture_disks to the names of the run's volumes and fixture_start to the start inventory file, see fx_azure_inventory in fixture-cloud.sh
 # it also defines say, which cloud-run.sh does
 
 # the one group the Azure e2e works in
@@ -82,6 +87,24 @@ guard_aks_op() {
   return 1
 }
 
+# guard_fixture_new takes an inventory key, kind|id or kind|id|name, and succeeds only when the start inventory is there and doesnt hold it
+# the id is compared in lower case, as the inventory keeps it
+guard_fixture_new() {
+  local kind=${1%%|*} rest=${1#*|} id name="" found
+  id=${rest%%|*}
+  [[ $rest == *"|"* ]] && name=${rest#*|}
+  if [[ -z ${fixture_start:-} || ! -f $fixture_start ]]; then
+    refuse "there's no start inventory of the fixture's node resource group, so nothing in it can be told new"
+    return 1
+  fi
+  found=$(jq -n --arg k "$kind|$(lower "$id")${name:+|$name}" '[inputs | select(.key == $k)] | length > 0' "$fixture_start" 2>/dev/null)
+  case $found in
+    false) return 0 ;;
+    true) refuse "$1 was in the fixture's node resource group before the run, so it stays as it was"; return 1 ;;
+    *) refuse "couldn't read the start inventory $fixture_start"; return 1 ;;
+  esac
+}
+
 # guard_fixture_owned takes a resource id in the fixture's node resource group and checks AKS made it for this run alone
 # it prints present when it did, gone when no such resource exists, and returns 1 with a reason for anything else
 guard_fixture_owned() {
@@ -120,7 +143,11 @@ guard_fixture_owned() {
       ;;
     "$prefix"microsoft.compute/disks/* | "$prefix"microsoft.compute/snapshots/*)
       value=$(jq -r '.["kubernetes.io-created-for-pvc-namespace"] // .["kubernetes.io-created-for-volumesnapshot-namespace"] // ""' <<<"${tags:-null}" 2>/dev/null)
-      [[ $value == "$own"* ]] || { refuse "$id was made for the namespace ${value:-<none>}, not one of this run's"; return 1; }
+      # a disk named for a volume the run recorded is the run's too, whatever its tags
+      if [[ $value != "$own"* ]] && ! [[ $lid == "$prefix"microsoft.compute/disks/* && " ${fixture_disks:-} " == *" ${lid##*/} "* ]]; then
+        refuse "$id was made for the namespace ${value:-<none>}, not one of this run's, and isn't a volume the run recorded"
+        return 1
+      fi
       ;;
     *)
       refuse "$id is not a public IP, disk or snapshot, the only kinds a fixture run deletes there"
@@ -130,7 +157,8 @@ guard_fixture_owned() {
   echo present
 }
 
-# guard_delete takes a kind, resource, role-assignment, node-group, fixture-resource or fixture-lb-part, and the resource id, assignment id, group name or load balancer part
+# guard_delete takes a kind, resource, role-assignment, node-group, fixture-resource, fixture-lb-part or fixture-nsg-rule,
+# and the resource id, assignment id, group name, load balancer part or security rule
 # it deletes the target only when the rules at the top of this file allow it, returns 0 when its gone, and 1 with a reason when refused
 guard_delete() {
   local kind=$1 target=$2 state lt lscope scope managed cluster err
@@ -194,6 +222,7 @@ guard_delete() {
     az group delete --subscription "$account" --name "$target" --yes --output none
     ;;
   fixture-resource)
+    guard_fixture_new "resource|$target" || return 1
     state=$(guard_fixture_owned "$target") || return 1
     [[ $state == gone ]] && { say "already gone: $target"; return 0; }
     say "deleting $target"
@@ -208,13 +237,36 @@ guard_delete() {
       return 1
     fi
     case $part in rule | frontend-ip | probe) ;; *) refuse "$part is not a rule, frontend-ip or probe"; return 1 ;; esac
-    # checking the part is named for a load balancer Service of this run, a<uid>, so a part of any other Service is refused
+    # checking the part is named for a load balancer Service of this run, so a part of any other Service is refused
+    # the name is a and the first 31 of the uid's hex, k8s.io/cloud-provider's DefaultLoadBalancerName, then -<protocol>-<port> or -IPv6
+    local n
     for uid in ${fixture_uids:-}; do
-      [[ -n $uid && $pname == a"$uid"* ]] && ok=1
+      n=a${uid:0:31}
+      [[ -n $uid && ( $pname == "$n" || $pname == "$n"-* ) ]] && ok=1
     done
     [[ -n $ok ]] || { refuse "$pname is not named for a load balancer Service of this run"; return 1; }
+    guard_fixture_new "$part|$lb|$pname" || return 1
     say "deleting load balancer $part $pname"
     az network lb "$part" delete --subscription "$account" --resource-group "$fixture_node_rg" --lb-name "${lb##*/}" --name "$pname" --output none
+    ;;
+  fixture-nsg-rule)
+    # the target is the security group's id and the rule's name, joined by |, a rule the cloud controller made for a Service of this run
+    local nsg lnsg rname ruid n2 rok=""
+    IFS='|' read -r nsg rname <<<"$target"
+    lnsg=$(lower "$nsg")
+    # the id must be a security group right under the node resource group's provider, never a path below one
+    if [[ -z ${fixture_node_rg:-} || $lnsg != "$(lower "/subscriptions/$account/resourceGroups/$fixture_node_rg/providers/Microsoft.Network/networkSecurityGroups/")"?* || $nsg == *..* || ${lnsg##*/networksecuritygroups/} == */* ]]; then
+      refuse "$nsg is not a network security group in the fixture's node resource group"
+      return 1
+    fi
+    for ruid in ${fixture_uids:-}; do
+      n2=a${ruid:0:31}
+      [[ -n $ruid && $rname == "$n2"-* ]] && rok=1
+    done
+    [[ -n $rok ]] || { refuse "$rname is not named for a load balancer Service of this run"; return 1; }
+    guard_fixture_new "nsg-rule|$nsg|$rname" || return 1
+    say "deleting security rule $rname"
+    az network nsg rule delete --subscription "$account" --resource-group "$fixture_node_rg" --nsg-name "${nsg##*/}" --name "$rname" --output none
     ;;
   *)
     refuse "unknown kind $kind"

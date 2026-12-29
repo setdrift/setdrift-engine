@@ -4,9 +4,13 @@
 # the cluster deletes most of it as the run's Services and claims go, this finds what it left and deletes it, then lists again
 # it finds a resource only by what the cloud tagged it with for the run, the run's namespace or Service, or by the uid of a Service of the run
 # it never matches a broad name pattern, so nothing the fixture made for itself is touched
+# on Azure it also lists the node resource group at the start of the run, deletes only what is new since and tied to the run,
+# and the run passes only when the group matches that start list again, see fx_azure_inventory
 #
 #   fx_cloud_left <record>    prints each cloud resource of the run still there, one per line, nothing when its clean
 #   fx_cloud_sweep <record>   deletes them, every Azure delete through guard_delete in azure-guard.sh
+#   fx_azure_start <record>   lists the Azure fixture's node resource group before the run makes anything
+#   fx_azure_verify <record>  waits for the group to match that list again and fails loudly when it doesnt
 #
 # the caller runs fx_config and sources fixture-lib.sh first, on Azure it also sources azure-guard.sh and sets account, run, name,
 # fixture_name, fixture_rg and fixture_node_rg as the guard asks, on gcp fx_project, fx_zone, on aws fx_region and fx_profile
@@ -143,24 +147,131 @@ fx_gcp_delete() {
   retry gcloud 300 -- gcloud compute "$kind" delete "$uri" --project "$fx_project" --quiet >/dev/null
 }
 
-# fx_azure_found takes the record file and prints each resource AKS made for the run in the fixture's node resource group
-# public IPs, disks and snapshots by their tags, and the load balancer rules, frontends and probes named for a Service of the run, a<uid>
-fx_azure_found() {
-  local rec=$1 out uids
+# the Azure fixture's node resource group is a friend's house, what was there when the run came stays as it was, what the run made goes
+# fx_azure_inventory lists it at the start of the run, before anything is made, and again at the end, and the run passes only when they match
+# every item is one json line, its key, kind|id or kind|id|part, and the fields a change would show in, in props
+#   resource      every resource az resource list shows, its type, sku and tags, not managedBy, which a disk changes as its Pod moves node
+#   frontend-ip   a frontend of a load balancer, its public IP or private address and subnet
+#   rule          a load balancing rule, its frontend, ports, protocol, probe and timeouts
+#   probe         a health probe, its port, protocol and path
+#   nsg-rule      a rule of a network security group, its priority, direction, access, protocol, ports and prefixes
+# ids are compared in lower case, since Azure gives them in either
+
+# fx_azure_inventory prints the inventory of the fixture's node resource group, it fails when any of it cant be read
+fx_azure_inventory() {
+  local res lbs nsgs
   [[ -n ${fixture_node_rg:-} ]] || { say "the fixture's node resource group isn't known"; return 1; }
-  out=$(az resource list --subscription "$account" --resource-group "$fixture_node_rg" --query "[?type=='Microsoft.Network/publicIPAddresses' || type=='Microsoft.Compute/disks' || type=='Microsoft.Compute/snapshots'].{id:id, tags:tags}" -o json) || return 1
-  # any address that serves a Service of the run is listed, one shared with another Service too, which the guard then refuses
-  jq -r --arg p "$(fx_prefix)" '.[] | select(
-      ((.tags // {})["k8s-azure-service"] // "" | split(",") | map(startswith($p)) | any)
-      or (((.tags // {})["kubernetes.io-created-for-pvc-namespace"] // "") | startswith($p))
-      or (((.tags // {})["kubernetes.io-created-for-volumesnapshot-namespace"] // "") | startswith($p)))
-    | "resource \(.id)"' <<<"$out"
-  uids=$(fx_uids "$rec")
-  [[ -n $uids ]] || return 0
-  out=$(az network lb list --subscription "$account" --resource-group "$fixture_node_rg" -o json) || return 1
-  jq -r --arg uids "$uids" '($uids | split("\n") | map(select(. != "") | "a" + .)) as $u | .[] | .id as $lb |
-    ([(.loadBalancingRules // [])[] | {k: "rule", n: .name}] + [(.frontendIPConfigurations // [])[] | {k: "frontend-ip", n: .name}] + [(.probes // [])[] | {k: "probe", n: .name}])[]
-    | select(.n as $n | [$u[] | . as $x | $n | startswith($x)] | any) | "lb-part \($lb)|\(.k)|\(.n)"' <<<"$out"
+  res=$(az resource list --subscription "$account" --resource-group "$fixture_node_rg" -o json) || return 1
+  lbs=$(az network lb list --subscription "$account" --resource-group "$fixture_node_rg" -o json) || return 1
+  nsgs=$(az network nsg list --subscription "$account" --resource-group "$fixture_node_rg" -o json) || return 1
+  jq -cn --argjson res "$res" --argjson lbs "$lbs" --argjson nsgs "$nsgs" '
+    def l: if type == "string" then ascii_downcase else . end;
+    def ref: if . == null then null else (.id // null | l) end;
+    def arr($a; $b): ([$a // empty] + ($b // []) | map(tostring) | sort);
+    ($res[] | {key: "resource|\(.id | l)", kind: "resource", id: (.id | l), name: .name,
+      props: {type: (.type | l), sku: (.sku // null), tags: (.tags // {})}}),
+    ($lbs[] | (.id | l) as $lb |
+      ((.frontendIPConfigurations // [])[] | {key: "frontend-ip|\($lb)|\(.name)", kind: "frontend-ip", id: $lb, name: .name,
+        props: {publicIp: (.publicIPAddress | ref), privateIp: (.privateIPAddress // null), subnet: (.subnet | ref)}}),
+      ((.loadBalancingRules // [])[] | {key: "rule|\($lb)|\(.name)", kind: "rule", id: $lb, name: .name,
+        props: {frontend: (.frontendIPConfiguration | ref), probe: (.probe | ref), protocol: .protocol, frontendPort: .frontendPort,
+          backendPort: .backendPort, idle: (.idleTimeoutInMinutes // null), floating: (.enableFloatingIP // null), reset: (.enableTcpReset // null)}}),
+      ((.probes // [])[] | {key: "probe|\($lb)|\(.name)", kind: "probe", id: $lb, name: .name,
+        props: {protocol: .protocol, port: .port, path: (.requestPath // null), interval: (.intervalInSeconds // null), count: (.numberOfProbes // null)}})),
+    ($nsgs[] | (.id | l) as $nsg | (.securityRules // [])[] | {key: "nsg-rule|\($nsg)|\(.name)", kind: "nsg-rule", id: $nsg, name: .name,
+      props: {priority: .priority, direction: .direction, access: .access, protocol: .protocol,
+        sourcePorts: arr(.sourcePortRange; .sourcePortRanges), destinationPorts: arr(.destinationPortRange; .destinationPortRanges),
+        sources: arr(.sourceAddressPrefix; .sourceAddressPrefixes), destinations: arr(.destinationAddressPrefix; .destinationAddressPrefixes)}})
+  ' | sort
+}
+
+# fx_start_file takes the record file and prints the file the start inventory of its run is kept in, beside it in the run's folder
+fx_start_file() { echo "${1%.txt}.azure-start.jsonl"; }
+
+# fx_azure_start takes the record file and writes the start inventory, before the run makes anything
+# an item there that looks like what an earlier run left, named for an sd-e2e- namespace, is named and left untouched, the owner decides on it
+fx_azure_start() {
+  local file inv old
+  file=$(fx_start_file "$1")
+  inv=$(fx_azure_inventory) || { say "FAILED: couldn't list the fixture's node resource group $fixture_node_rg"; return 1; }
+  printf '%s\n' "$inv" >"$file"
+  say "$(grep -c . "$file") items in $fixture_node_rg at the start of run ${E2E_FIXTURE_RUN:-}, none of them is deleted or changed, the list is in $file"
+  old=$(jq -r 'select(.kind == "resource") | select([.props.tags["k8s-azure-service"] // "", .props.tags["kubernetes.io-created-for-pvc-namespace"] // "",
+      .props.tags["kubernetes.io-created-for-volumesnapshot-namespace"] // ""] | map(split(",")[] | select(startswith("sd-e2e-"))) | length > 0) | .id' "$file")
+  [[ -z $old ]] || say "WARNING: these look like what an earlier run left, the run leaves them as it found them, delete them by hand if they are: $(tr '\n' ' ' <<<"$old")"
+}
+
+# fx_azure_tied takes the record file and reads json lines of the inventory, and prints the ones tied to the run, each with tied set
+# tied is a Service or claim namespace of the run in its tags, a load balancer or security rule part named a and the first 31 hex of a uid of
+# the run's Services (k8s.io/cloud-provider's DefaultLoadBalancerName, which cloud-provider-azure uses, then -<protocol>-<port>), or a disk
+# named for a volume the run recorded
+fx_azure_tied() {
+  local rec=$1
+  jq -c --arg p "$(fx_prefix)" --arg uids "$(fx_uids "$rec")" --arg disks "$(fx_disks "$rec")" '
+    ($uids | split("\n") | map(select(. != "") | "a" + .[0:31])) as $u | ($disks | split("\n") | map(select(. != ""))) as $d |
+    def runs($t): ($t // "" | split(",") | map(select(. != "") | startswith($p)) | any);
+    . + {tied: (
+      if .kind == "resource" then
+        runs(.props.tags["k8s-azure-service"]) or runs(.props.tags["kubernetes.io-created-for-pvc-namespace"])
+        or runs(.props.tags["kubernetes.io-created-for-volumesnapshot-namespace"])
+        or ((.props.type == "microsoft.compute/disks" or .props.type == "microsoft.compute/snapshots") and ((.name | ascii_downcase) as $n | [$d[] | . == $n] | any))
+      else .name as $n | [$u[] as $x | $n == $x or ($n | startswith($x + "-"))] | any end)}'
+}
+
+# fx_azure_diff takes the start inventory file and the inventory now, and prints a line for each difference
+#   missing <key>   in the start inventory, gone now
+#   changed <key>   in both, its props differ
+#   new <key>       not in the start inventory
+fx_azure_diff() {
+  jq -rn --slurpfile a "$1" --argjson b "$(jq -sc . <<<"$2")" '
+    ($a | map({(.key): .props}) | add // {}) as $s | ($b | map({(.key): .props}) | add // {}) as $n |
+    ($s | keys[] | select($n[.] == null) | "missing \(.)"),
+    ($s | keys[] | select($n[.] != null and $n[.] != $s[.]) | "changed \(.)"),
+    ($n | keys[] | select($s[.] == null) | "new \(.)")'
+}
+
+# fx_azure_found takes the record file and prints each item new since the start inventory and tied to the run, which the sweep may delete
+# a public IP, disk or snapshot as resource <id>, a load balancer part as lb-part <lb id>|<part>|<name>, a security rule as nsg-rule <nsg id>|<name>
+# an item new and not tied to the run is never listed here, so never deleted, the end check names it and fails the run
+fx_azure_found() {
+  local rec=$1 start inv
+  start=$(fx_start_file "$rec")
+  [[ -f $start ]] || { say "there's no start inventory of run ${E2E_FIXTURE_RUN:-}, $start, so nothing in $fixture_node_rg can be told the run's"; return 1; }
+  inv=$(fx_azure_inventory) || return 1
+  # the ids in the lines are the inventory's, in lower case, which the guard compares without case
+  jq -c --slurpfile s "$start" '($s | map({(.key): true}) | add // {}) as $k | select($k[.key] | not)' <<<"$inv" | fx_azure_tied "$rec" |
+    jq -r 'select(.tied) | if .kind == "resource" then "resource \(.id)" elif .kind == "nsg-rule" then "nsg-rule \(.id)|\(.name)" else "lb-part \(.id)|\(.kind)|\(.name)" end'
+}
+
+# fx_azure_matches takes the record file and succeeds when the node resource group matches the start inventory, nothing missing, changed or new
+fx_azure_matches() { [[ -z $(fx_azure_left "$1") ]]; }
+
+# fx_azure_left takes the record file and prints each difference from the start inventory, a new item tied to the run marked so
+# it fails when the group or the start inventory cant be read, so a failed read never passes as clean
+fx_azure_left() {
+  local rec=$1 start inv d tied
+  start=$(fx_start_file "$rec")
+  [[ -f $start ]] || { say "there's no start inventory of run ${E2E_FIXTURE_RUN:-}, $start"; return 1; }
+  inv=$(fx_azure_inventory) || return 1
+  tied=$(jq -c --slurpfile s "$start" '($s | map({(.key): true}) | add // {}) as $k | select($k[.key] | not)' <<<"$inv" | fx_azure_tied "$rec" | jq -r 'select(.tied) | .key')
+  d=$(fx_azure_diff "$start" "$inv") || return 1
+  while read -r line; do
+    [[ -n $line ]] || continue
+    case $line in
+      new\ *) if grep -qxF "${line#new }" <<<"$tied"; then echo "$line, the run's, left by the sweep"; else echo "$line, not tied to the run, left for the owner"; fi ;;
+      *) echo "$line, from before the run" ;;
+    esac
+  done <<<"$d"
+}
+
+# fx_azure_verify takes the record file and waits for the node resource group to match the start inventory, failing loudly when it doesnt
+fx_azure_verify() {
+  local rec=$1 left
+  e2e_wait_until "${FX_AZURE_VERIFY_SECONDS:-300}" "$fixture_node_rg as run ${E2E_FIXTURE_RUN:-} found it" fx_azure_matches "$rec" && return 0
+  left=$(fx_azure_left "$rec" 2>&1 || true)
+  say "FAILED: $fixture_node_rg doesn't match what run ${E2E_FIXTURE_RUN:-} found at its start, $(fx_start_file "$rec"):"
+  printf '%s\n' "$left" | sed 's/^/    /' >&2
+  return 1
 }
 
 # fx_cloud_left takes the record file and prints each cloud resource of the run still there, nothing when its clean
@@ -211,12 +322,16 @@ fx_cloud_sweep() {
       done
       ;;
     azure)
-      # the load balancer's rules and probes before its frontends, then the addresses the frontends used, then disks
+      # the security rules and the load balancer's rules and probes before its frontends, then the addresses the frontends used, then disks
+      while read -r line; do
+        [[ -n $line ]] || continue
+        guard_delete fixture-nsg-rule "${line#nsg-rule }" || fails=$((fails + 1))
+      done <<<"$(grep '^nsg-rule ' <<<"$left" || true)"
       for kind in '|rule|' '|probe|' '|frontend-ip|'; do
         while read -r line; do
           [[ -n $line ]] || continue
           guard_delete fixture-lb-part "${line#lb-part }" || fails=$((fails + 1))
-        done <<<"$(grep -F "$kind" <<<"$left" || true)"
+        done <<<"$(grep '^lb-part ' <<<"$left" | grep -F "$kind" || true)"
       done
       while read -r line; do
         [[ -n $line ]] || continue

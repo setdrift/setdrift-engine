@@ -26,15 +26,31 @@ fixture_name=setdrift-fixture
 fixture_rg=setdrift-fixtures-rg
 fixture_node_rg=MC_setdrift-fixtures-rg_setdrift-fixture_eastus
 fixture_uids="0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+# AKS names the parts of a Service's load balancer a and the first 31 of its uid's hex
+lbn=a${fixture_uids:0:31}
 fx=/subscriptions/$account/resourceGroups/$fixture_node_rg/providers
+# the names of the run's volumes, a disk named for one is the run's whatever its tags
+fixture_disks="pvc-named"
+nsg=$fx/Microsoft.Network/networkSecurityGroups/aks-agentpool-nsg
 fxc=/subscriptions/$account/resourceGroups/$fixture_rg/providers/Microsoft.ContainerService/managedClusters/$fixture_name
 fxp=sd-e2e-$run-
 log=$(mktemp)
-# cleanup deletes the delete log however the test ends
+# the start inventory of the fixture's node resource group, what was there before the run, in lower case ids as fx_azure_inventory writes them
+# it holds items that look like the run's, an address tagged for a Service of the run, a disk of a claim of the run that has changed since,
+# a load balancer rule and a security rule named for a uid of the run, which the guard must leave as it found them
+fixture_start=$(mktemp)
+lfx=$(lower "$fx")
+{
+  echo "{\"key\": \"resource|$lfx/microsoft.network/publicipaddresses/ip-left\", \"props\": {}}"
+  echo "{\"key\": \"resource|$lfx/microsoft.compute/disks/pvc-changed\", \"props\": {\"tags\": {}}}"
+  echo "{\"key\": \"rule|$lfx/microsoft.network/loadbalancers/kubernetes|$lbn-TCP-8080\", \"props\": {}}"
+  echo "{\"key\": \"nsg-rule|$(lower "$nsg")|$lbn-TCP-8080-Internet\", \"props\": {}}"
+} >"$fixture_start"
+# cleanup deletes the delete log and the start inventory however the test ends
 cleanup() {
   local rc=$?
   rc=$(e2e_rc "$rc")
-  rm -f "$log"
+  rm -f "$log" "$fixture_start"
   exit "$rc"
 }
 trap cleanup EXIT
@@ -58,6 +74,9 @@ az() {
       "$fx/Microsoft.Compute/disks/pvc-run") echo "{\"kubernetes.io-created-for-pvc-namespace\": \"${fxp}apps\"}" ;;
       "$fx/Microsoft.Compute/disks/pvc-shop") echo '{"kubernetes.io-created-for-pvc-namespace": "shop"}' ;;
       "$fx/Microsoft.Compute/virtualMachineScaleSets/nodes") echo "{\"k8s-azure-service\": \"${fxp}apps/web\"}" ;;
+      "$fx/Microsoft.Network/publicIPAddresses/ip-left") echo "{\"k8s-azure-service\": \"${fxp}apps/web\"}" ;;
+      "$fx/Microsoft.Compute/disks/pvc-changed") echo "{\"kubernetes.io-created-for-pvc-namespace\": \"${fxp}apps\"}" ;;
+      "$fx/Microsoft.Compute/disks/pvc-named" | "$fx/Microsoft.Compute/disks/pvc-untied") echo '{}' ;;
       *) echo "ERROR: (ResourceNotFound) The Resource was not found." >&2; return 3 ;;
       esac
       return 0
@@ -76,7 +95,7 @@ az() {
     *) echo "ERROR: (ResourceGroupNotFound) Resource group could not be found." >&2; return 3 ;;
     esac
     ;;
-  "resource delete" | "group delete" | "role assignment" | "network lb") echo "$*" >>"$log" ;;
+  "resource delete" | "group delete" | "role assignment" | "network lb" | "network nsg") echo "$*" >>"$log" ;;
   *) echo "unexpected az $*" >&2; return 1 ;;
   esac
 }
@@ -143,13 +162,41 @@ refused "a node scale set, even tagged for this run" fixture-resource "$fx/Micro
 refused "a resource of this run's tags in another group" fixture-resource "/subscriptions/$account/resourceGroups/setdrift-platform-rg/providers/Microsoft.Compute/disks/pvc-run"
 refused "an id climbing out of the node resource group" fixture-resource "$fx/../../setdrift-platform-rg/providers/Microsoft.Compute/disks/pvc-run"
 refused "a load balancer rule of another Service" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|rule|a11112222333344445555666677778888-TCP-80"
-refused "a load balancer rule in another group" fixture-lb-part "/subscriptions/$account/resourceGroups/setdrift-platform-rg/providers/Microsoft.Network/loadBalancers/kubernetes|rule|a${fixture_uids}-TCP-80"
-refused "a load balancer part that isnt a rule, frontend or probe" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|backend-pool|a${fixture_uids}"
+refused "a load balancer rule in another group" fixture-lb-part "/subscriptions/$account/resourceGroups/setdrift-platform-rg/providers/Microsoft.Network/loadBalancers/kubernetes|rule|$lbn-TCP-80"
+refused "a load balancer part that isnt a rule, frontend or probe" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|backend-pool|$lbn"
+refused "a load balancer rule named with the uid's full 32 hex, not the run's" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|rule|a${fixture_uids}-TCP-80"
+refused "a load balancer rule whose name only starts with the run's" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|rule|${lbn}0-TCP-80"
 fixture_node_rg="" refused "anything in the node resource group when it isnt known" fixture-resource "$fx/Microsoft.Compute/disks/pvc-run"
 allowed "this run's public IP in the fixture's node resource group" 1 fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
 allowed "this run's claim disk in the fixture's node resource group" 1 fixture-resource "$fx/Microsoft.Compute/disks/pvc-run"
-allowed "this run's load balancer rule" 1 fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes-internal|rule|a${fixture_uids}-TCP-80"
+allowed "this run's load balancer rule" 1 fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes-internal|rule|$lbn-TCP-80"
+allowed "this run's load balancer frontend" 1 fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|frontend-ip|$lbn"
 allowed "a fixture resource already gone" 0 fixture-resource "$fx/Microsoft.Compute/disks/gone"
+
+# the fixture's node resource group is left as the run found it: only what is new since the start inventory and tied to the run is deleted
+# a pre-existing item that looks like a leftover of the run
+refused "an address there before the run, though tagged for a Service of the run" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-left"
+refused "a load balancer rule there before the run, though named for a uid of the run" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|rule|$lbn-TCP-8080"
+refused "a security rule there before the run, though named for a uid of the run" fixture-nsg-rule "$nsg|$lbn-TCP-8080-Internet"
+# a pre-existing item that changed during the run
+refused "a disk there before the run that has changed since, now tagged for a claim of the run" fixture-resource "$fx/Microsoft.Compute/disks/pvc-changed"
+# a new item tied to the run
+allowed "a new security rule named for a uid of the run" 1 fixture-nsg-rule "$nsg|$lbn-TCP-80-Internet"
+allowed "a new disk named for a volume the run recorded, with no tags" 1 fixture-resource "$fx/Microsoft.Compute/disks/pvc-named"
+allowed "a new load balancer probe of the run" 1 fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|probe|$lbn-TCP-80"
+# a new item not tied to the run
+refused "a new disk with no tags and no volume of the run named for it" fixture-resource "$fx/Microsoft.Compute/disks/pvc-untied"
+refused "a new security rule AKS shares between Services" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_0123abcd"
+refused "a new security rule named with the uid's full 32 hex" fixture-nsg-rule "$nsg|a${fixture_uids}-TCP-80-Internet"
+refused "a security rule of a group outside the node resource group" fixture-nsg-rule "/subscriptions/$account/resourceGroups/setdrift-platform-rg/providers/Microsoft.Network/networkSecurityGroups/nsg|$lbn-TCP-80-Internet"
+refused "a security rule given as a path under the group" fixture-nsg-rule "$nsg/securityRules/x|$lbn-TCP-80-Internet"
+# without a start inventory, or one that cant be read, nothing there is new
+fixture_start="" refused "this run's address with no start inventory" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+fixture_start=/nonexistent/start.jsonl refused "this run's load balancer rule with the start inventory missing" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|rule|$lbn-TCP-80"
+bad=$(mktemp)
+echo "not json" >"$bad"
+fixture_start=$bad refused "this run's address with a start inventory that cant be read" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+rm -f "$bad"
 
 # az aks on the fixture: reads only
 aks_op() {
