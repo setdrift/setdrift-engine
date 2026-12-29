@@ -76,7 +76,9 @@ func TestGapHuntCases(t *testing.T) {
 func TestObjectCopiesDropped(t *testing.T) {
 	copyOf := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web"},"data":{"mode":"debug"}}`
 	for _, name := range []string{"objectset.rio.cattle.io/applied", "kapp.k14s.io/original", "shop.example.com/applied"} {
-		for _, value := range []string{copyOf, leakfixture.GzipBase64(copyOf), base64.StdEncoding.EncodeToString([]byte(copyOf))} {
+		wrapped := base64.StdEncoding.EncodeToString([]byte(copyOf))
+		wrapped = wrapped[:40] + "\n" + wrapped[40:]
+		for _, value := range []string{copyOf, leakfixture.GzipBase64(copyOf), base64.StdEncoding.EncodeToString([]byte(copyOf)), wrapped} {
 			for _, kind := range []string{"ConfigMap", "Secret"} {
 				o := process(t, manifestJSON(t, map[string]any{"apiVersion": "v1", "kind": kind,
 					"metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": map[string]any{name: value, "shop.example.com/team": "payments"}}}))

@@ -47,8 +47,8 @@ func peel(s string, layers int) (doc any, text string, took int, ok bool) {
 		if took >= layers {
 			return nil, s, took, false
 		}
-		// invoking decodedText to take off one encoding, its defined in decode.go
-		next, _, decoded := decodedText(t)
+		// invoking decodedText to take off one encoding, without the line breaks base64 can be wrapped at, as the gatekeeper reads it, its defined in decode.go
+		next, _, decoded := decodedText(strings.NewReplacer("\n", "", "\r", "").Replace(t))
 		if !decoded {
 			return nil, s, took, false
 		}
