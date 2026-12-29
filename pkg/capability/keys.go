@@ -605,7 +605,25 @@ func (m *Map) Sample(r CatalogRow) (*Object, string) {
 	if l.Confirm != "" && gk == l.Defines {
 		setAt(c, l.Confirm, parentFor(m, catalogOwners(r, m.Locations.Generate)[0]))
 	}
+	// a taint, written key=value:Effect, sits in a manifest only as a Pod's toleration of it, so the example tolerates it where the location reads tolerations
+	if tol := toleration(r.Name); tol != nil && slices.Contains(l.Paths, "spec.tolerations[].key") {
+		c = map[string]any{"metadata": map[string]any{"name": "web"}, "spec": map[string]any{"tolerations": []any{tol}}}
+	}
 	return &Object{Ref: gk + " web", Group: g, Kind: k, Content: c}, key
+}
+
+// toleration takes a catalog name and, when its a taint with an effect, like nvidia.com/gpu=present:NoSchedule, gives back the toleration of it, else nil
+func toleration(name string) map[string]any {
+	kv, effect, ok := strings.Cut(name, ":")
+	if !ok || !strings.Contains(kv, "/") || !slices.Contains([]string{"NoSchedule", "PreferNoSchedule", "NoExecute"}, effect) {
+		return nil
+	}
+	k, v, _ := strings.Cut(kv, "=")
+	// checking if the taint has no value, if so the toleration matches the key alone
+	if v == "" {
+		return map[string]any{"key": k, "operator": "Exists", "effect": effect}
+	}
+	return map[string]any{"key": k, "operator": "Equal", "value": v, "effect": effect}
 }
 
 // parentFor gives back a driver, provisioner or provider a platform owns, for its parameters

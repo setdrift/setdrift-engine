@@ -202,5 +202,34 @@ func TestMisfitsNameCatalogKeys(t *testing.T) {
 	}
 }
 
+// TestSampleTolerates checks a catalog taint is sampled as a Pod's toleration of it, where a manifest holds a taint, and a taint without a value as an Exists
+func TestSampleTolerates(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		want map[string]any
+	}{
+		{"nvidia.com/gpu=present:NoSchedule", map[string]any{"key": "nvidia.com/gpu", "operator": "Equal", "value": "present", "effect": "NoSchedule"}},
+		{"node-role.eks-local.amazonaws.com/control-plane:NoSchedule", map[string]any{"key": "node-role.eks-local.amazonaws.com/control-plane", "operator": "Exists", "effect": "NoSchedule"}},
+	} {
+		o, key := m.Sample(CatalogRow{Name: c.name, Platform: "GKE", Kind: "Node taint"})
+		if o == nil {
+			t.Fatalf("%s: no sample", c.name)
+		}
+		tols, _ := o.Content["spec"].(map[string]any)["tolerations"].([]any)
+		// checking if the sample holds just the toleration, and the key is the taint's
+		if len(tols) != 1 || !reflect.DeepEqual(tols[0], c.want) || key != c.want["key"] {
+			t.Errorf("%s: sample %v, key %s, want toleration %v", c.name, o.Content, key, c.want)
+		}
+	}
+	// checking if a taint key without an effect is still sampled where a Pod asks for a node
+	if o, _ := m.Sample(CatalogRow{Name: "karpenter.sh/disrupted", Platform: "Karpenter", Kind: "Node taint"}); o == nil || o.Content["spec"].(map[string]any)["tolerations"] != nil {
+		t.Errorf("karpenter.sh/disrupted sampled as %v", o)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

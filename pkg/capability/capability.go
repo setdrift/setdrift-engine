@@ -173,6 +173,8 @@ type Translate struct {
 	// SnapshotDriver is the VolumeSnapshotClass driver of the platform's block storage
 	SnapshotDriver string          `json:"snapshotDriver,omitempty"`
 	Nodes          NodeTranslation `json:"nodes"`
+	// DiskCache says what the platform offers for a disk cache on the node, for a note when a source class sets one
+	DiskCache string `json:"diskCache,omitempty"`
 	// DiskName is what its block storage's disks are called, like an AWS EBS volume, for the volumes that stay behind
 	DiskName string `json:"diskName"`
 	// OIDCIssuerCommand prints a new cluster's OIDC issuer, for the clouds that trust it
@@ -216,6 +218,17 @@ type StorageTier struct {
 	Redundant *StorageClass `json:"redundant,omitempty"`
 	// Shape are the class's own parameters that make it this tier, not a user's tuning, so a translation doesn't list them as not carried, like GKE's pd-type
 	Shape []string `json:"shape,omitempty"`
+	// ZoneValues are the values of ZoneParameter SetDrift knows, like GKE's none and regional-pd, a value outside them is never printed
+	ZoneValues []string `json:"zoneValues,omitempty"`
+	// HostCache is the parameter that sets a cache for the disk on its node, like Azure's cachingMode, HostCacheOff its values that leave it off and HostCacheOn those that turn it on
+	// a value in neither is never printed
+	HostCache    string   `json:"hostCache,omitempty"`
+	HostCacheOff []string `json:"hostCacheOff,omitempty"`
+	HostCacheOn  []string `json:"hostCacheOn,omitempty"`
+	// Builds are the parameters that have the driver build or name cloud resources outside the cluster, like Azure Files' storage account, each with what it is
+	Builds map[string]string `json:"builds,omitempty"`
+	// Setup says what to set up on the platform for the tier's storage, for a decision when its the target and the source's class built its own
+	Setup string `json:"setup,omitempty"`
 }
 
 // BuiltinClass is a StorageClass known by its name on a platform, one its clusters come with or the name its docs give, so a claim naming it can be translated without the class in the export
@@ -245,8 +258,10 @@ type Performance struct {
 	IOPS       string `json:"iops,omitempty"`
 	Throughput string `json:"throughput,omitempty"`
 	IOPSPerGi  string `json:"iopsPerGi,omitempty"`
-	// ThroughputUnit is the suffix the throughput value is written with, like GKE's Mi, empty for a bare number in MB/s
+	// ThroughputUnit is the suffix the throughput value is written with, like GKE's Mi, empty for a bare number
 	ThroughputUnit string `json:"throughputUnit,omitempty"`
+	// ThroughputDecimal means the throughput is in MB/s of 10^6 bytes, like Azure's disks, otherwise its in MiB/s, like EBS's and GKE's
+	ThroughputDecimal bool `json:"throughputDecimal,omitempty"`
 	// MaxIOPS and MaxThroughput are the most a disk of the class takes, a carried value above them is capped and said
 	MaxIOPS       int `json:"maxIOPS,omitempty"`
 	MaxThroughput int `json:"maxThroughput,omitempty"`
@@ -280,6 +295,17 @@ type LoadBalancer struct {
 	Class string `json:"class,omitempty"`
 	// IdleTimeout is how long the platform's load balancers keep an idle connection and the annotations that set it, nil where SetDrift doesn't know it
 	IdleTimeout *IdleTimeout `json:"idleTimeout,omitempty"`
+	// PrivateLink is how the platform publishes a load balancer to other networks privately, nil where SetDrift doesn't know it
+	PrivateLink *PrivateLink `json:"privateLink,omitempty"`
+}
+
+// PrivateLink says how a platform publishes a load balancer to other networks privately
+type PrivateLink struct {
+	// Prefix starts the annotations that have the platform build it, like AKS's azure-pls-, and What names what they build, for a note when the platform is the source
+	Prefix string `json:"prefix,omitempty"`
+	What   string `json:"what,omitempty"`
+	// Set says how to build it on the platform, for a note when the platform is the target
+	Set string `json:"set"`
 }
 
 // IdleTimeout says how a platform's load balancer idle timeout is set and what it is without a setting
