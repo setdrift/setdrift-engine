@@ -58,7 +58,9 @@ capture:
   # Quiet time after a change before a snapshot is taken
   settle: 60s
   # Time between full snapshots, taken whether or not anything changed
-  interval: 15m
+  # Each cluster keeps its own point in the interval, a hash of its kube-system namespace's UID, so a fleet doesn't snapshot all at once
+  # A snapshot after a change is sent only when an object export would write changed, and the timer's snapshot is always sent
+  interval: 1h
 
 destination:
   # Required, where snapshots go: s3 (your bucket, works today) or ingest (the SetDrift beta, by invitation); dir writes in the pod, for tests

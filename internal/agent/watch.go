@@ -21,13 +21,20 @@ import (
 )
 
 // noisyTypes change all the time without changing what a snapshot holds, so watching them would never let the cluster settle
-// endpoints follow pods, and the collector already skips the runtime state types like Events and Leases
+// endpoints follow pods, and the collector already skips the runtime state types like Events, Leases and Nodes, so theyre never watched
 // HorizontalPodAutoscalers and ResourceQuotas have no generation and a status that changes all the time, so they wait for the full snapshot
+// Cilium's endpoints and nodes and Calico's IPAM blocks, handles and affinities are the network's own records, written as pods come and go and nodes report
 var noisyTypes = map[schema.GroupResource]bool{
-	{Group: "", Resource: "endpoints"}:                           true,
-	{Group: "discovery.k8s.io", Resource: "endpointslices"}:      true,
-	{Group: "autoscaling", Resource: "horizontalpodautoscalers"}: true,
-	{Group: "", Resource: "resourcequotas"}:                      true,
+	{Group: "", Resource: "endpoints"}:                            true,
+	{Group: "discovery.k8s.io", Resource: "endpointslices"}:       true,
+	{Group: "autoscaling", Resource: "horizontalpodautoscalers"}:  true,
+	{Group: "", Resource: "resourcequotas"}:                       true,
+	{Group: "cilium.io", Resource: "ciliumendpoints"}:             true,
+	{Group: "cilium.io", Resource: "ciliumendpointslices"}:        true,
+	{Group: "cilium.io", Resource: "ciliumnodes"}:                 true,
+	{Group: "crd.projectcalico.org", Resource: "ipamblocks"}:      true,
+	{Group: "crd.projectcalico.org", Resource: "ipamhandles"}:     true,
+	{Group: "crd.projectcalico.org", Resource: "blockaffinities"}: true,
 }
 
 // metadataOnlyTypes count only label, annotation and owner changes when they have no generation, like Pods before Kubernetes gave them one, whose status changes all the time
@@ -121,7 +128,14 @@ func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string, namesp
 	if metadataOnlyTypes[gr] {
 		counts = changedMetadata
 	}
-	_, _ = inf.AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
+	// invoking handler for the events that count, its defined below
+	_, _ = inf.AddEventHandler(w.handler(gr.Group, kind, counts))
+}
+
+// handler takes a type's group and kind and how its updates count, and gives back its informer's event handler
+// an add after the initial list, an update that counts and every delete signal, a delete the informer missed comes as a DeletedFinalStateUnknown and signals too
+func (w *Watcher) handler(group, kind string, counts func(old, cur any) bool) cache.ResourceEventHandlerDetailedFuncs {
+	return cache.ResourceEventHandlerDetailedFuncs{
 		AddFunc: func(obj any, initial bool) {
 			// the initial list isnt a change
 			if !initial {
@@ -131,7 +145,7 @@ func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string, namesp
 		UpdateFunc: func(old, cur any) {
 			// checking if change capture is on, if so the update is checked for hand edits before the counts filter, update is defined in handedit.go
 			if w.Detector != nil {
-				w.Detector.update(gr.Group, kind, old, cur)
+				w.Detector.update(group, kind, old, cur)
 			}
 			if counts(old, cur) {
 				w.signal()
@@ -144,7 +158,7 @@ func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string, namesp
 			}
 			w.signal()
 		},
-	})
+	}
 }
 
 // factory takes a type and gives back the informer factory for it, the one whose lists and watches carry the field selector leaving out the excluded namespaces
