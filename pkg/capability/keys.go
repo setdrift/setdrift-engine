@@ -61,7 +61,7 @@ type Location struct {
 	Confirm string `json:"confirm,omitempty"`
 	// BareKeys says a key without a domain counts here, elsewhere one is the user's own, like an agentpool label on a Deployment
 	BareKeys bool `json:"bareKeys,omitempty"`
-	// Tolerations is the path of a Pod's tolerations, one of a platform's GPU taint with its value is the platform's
+	// Tolerations is the path of a Pod's tolerations, a toleration of a platform's GPU taint, value included, is that platform's
 	Tolerations string `json:"tolerations,omitempty"`
 }
 
@@ -364,17 +364,21 @@ func (m *Map) foundAt(l *Location, base map[string]any, gk, root string, defined
 	}
 	// invoking gpuTolerations for the tolerations of a platform's own GPU taint, its defined below
 	if l.Tolerations != "" {
-		out = append(out, m.gpuTolerations(l, base, out)...)
+		out = append(out, m.gpuTolerations(l, base, root, out)...)
 	}
 	return out
 }
 
 // gpuTolerations gives back a finding for each toleration of a platform's GPU taint, like GKE's nvidia.com/gpu=present:NoSchedule
-// only a taint with a value counts, a bare nvidia.com/gpu is every platform's
-func (m *Map) gpuTolerations(l *Location, base map[string]any, have []Finding) []Finding {
+// only a taint with a value counts, a bare nvidia.com/gpu isn't any one platform's
+func (m *Map) gpuTolerations(l *Location, base map[string]any, root string, have []Finding) []Finding {
 	var out []Finding
-	nodes, _ := follow(base, split(l.Tolerations+"[]"))
-	for _, n := range nodes {
+	lists, _ := follow(base, split(l.Tolerations))
+	if len(lists) == 0 {
+		return nil
+	}
+	nodes, _ := lists[0].([]any)
+	for i, n := range nodes {
 		tol, _ := n.(map[string]any)
 		key, _ := tol["key"].(string)
 		// checking if a finding already names the key, if so its not given twice
@@ -390,7 +394,7 @@ func (m *Map) gpuTolerations(l *Location, base map[string]any, have []Finding) [
 			}
 		}
 		if owners := m.ordered(set); len(owners) > 0 {
-			out = append(out, Finding{Location: l, Key: key, Owners: owners})
+			out = append(out, Finding{Location: l, Key: key, Owners: owners, Pointer: fmt.Sprintf("%s%s/%d/key", pointer(root), pointer(l.Tolerations), i)})
 			have = append(have, out[len(out)-1])
 		}
 	}

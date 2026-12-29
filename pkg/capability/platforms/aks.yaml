@@ -205,6 +205,7 @@ translate:
     gpuCountZero: true
     # AKS doesnt taint GPU nodes itself, the taint here is the one its GPU node pool docs set, https://learn.microsoft.com/azure/aks/use-nvidia-gpu
     # its spot taint is set by AKS on every Spot node pool, https://learn.microsoft.com/azure/aks/spot-node-pool
+    # sku=gpu:NoSchedule is AKS's documented convention, not a taint AKS sets itself
     gpuTaints: ["sku=gpu:NoSchedule"]
     # node autoprovisioning names a node's VM size on its own label too, beside the well-known one
     instanceTypeLabels: [karpenter.azure.com/sku-name]
