@@ -6,11 +6,13 @@ package contract
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"regexp"
 	"strings"
@@ -83,33 +85,64 @@ func (c *checker) late() bool {
 	return !c.deadline.IsZero() && c.ticks%64 == 0 && time.Now().After(c.deadline)
 }
 
-// unpack takes bytes and, when theyre compressed, gzip, zlib or zstd, gives them back inflated, taking what it inflates from the checker's budget
+// minCut is the least a stream with a weak start, zlib's header or raw deflate with none, must inflate to before its cut counts, as random bytes start either often
+// a cut stream counts only when its input ran out, what came out reads as text and its bytes are varied, so random bytes, which almost always fail on a bad code first, dont
+// and neither do the bytes under a run of one letter or a few, like XXXX or abab, which can read as deflate that runs on to their end
+// the collector's rule is the same
+const minCut = 16
+
+// varied tells if bytes are as varied as compressed ones are, at least half of them, up to 256 of them, different, the bytes under a run of a few letters repeat
+func varied(b []byte) bool {
+	var seen [256]bool
+	n := 0
+	for _, c := range b {
+		if !seen[c] {
+			seen[c] = true
+			n++
+		}
+	}
+	return 2*n >= min(len(b), 256)
+}
+
+// unpack takes bytes and, when theyre compressed, gzip, zlib, zstd or raw deflate, gives them back inflated, taking what it inflates from the checker's budget
+// gzip and zstd are told by their magic numbers, once one matched any error from the decoder means the stream couldnt be inflated in full, so it sets over or cut
+// zlib's two-byte header random bytes can have, and raw deflate has none, so its tried only on bytes that arent text, and either counts as cut by minCut's rule, and raw deflate is kept only when it ends cleanly and reads as text
 // a stream that would inflate past what is left gives false and sets over, one cut short gives false and sets cut, as only its first part could be checked
-// a zlib header is two bytes random ones can have, so a cut zlib stream counts only when what came out reads as text, as the collector judges it
+// the collector's unpack has the same rules, so what it keeps never stops the gatekeeper
 func (c *checker) unpack(b []byte) ([]byte, bool) {
 	var r io.Reader
-	weak := false
+	// strong is a stream told by its magic number, raw is deflate with no header
+	strong, raw := false, false
 	// checking how it starts
 	switch {
 	case len(b) >= 2 && b[0] == 0x1f && b[1] == 0x8b:
 		g, err := gzip.NewReader(bytes.NewReader(b))
+		// checking if the rest of its header is gzip's, if not its other bytes that start the same
 		if err != nil {
 			return nil, false
 		}
-		r = g
+		r, strong = g, true
 	case len(b) >= 4 && b[0] == 0x28 && b[1] == 0xb5 && b[2] == 0x2f && b[3] == 0xfd:
 		z, err := zstd.NewReader(bytes.NewReader(b), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(max(c.inflate, 1))))
+		// checking if the decoder refused it already, if so it couldnt be inflated, invoking overflow, its defined below
 		if err != nil {
+			if overflow(err) {
+				c.over = true
+			} else {
+				c.cut = true
+			}
 			return nil, false
 		}
 		defer z.Close()
-		r = z
+		r, strong = z, true
 	case len(b) >= 2 && b[0]&0x0f == 8 && (uint16(b[0])<<8|uint16(b[1]))%31 == 0:
 		z, err := zlib.NewReader(bytes.NewReader(b))
 		if err != nil {
 			return nil, false
 		}
-		r, weak = z, true
+		r = z
+	case len(b) >= 2 && !readable(b):
+		r, raw = flate.NewReader(bytes.NewReader(b)), true
 	default:
 		return nil, false
 	}
@@ -119,19 +152,30 @@ func (c *checker) unpack(b []byte) ([]byte, bool) {
 		c.over = true
 		return nil, false
 	}
-	// checking if nothing inflated, if so its not compressed
-	if err != nil && len(out) == 0 {
-		return nil, false
-	}
-	// checking if the stream was cut short, if so its first part isnt passed on as all of it, invoking readable, its defined below
 	if err != nil {
-		if !weak || readable(out) {
+		switch {
+		// checking if its gzip or zstd, if so any error means it wasnt inflated in full, invoking overflow, its defined below
+		case strong && overflow(err):
+			c.over = true
+		case strong:
+			c.cut = true
+		// checking if its input ran out with text already out and its bytes are as varied as compressed ones, if so its a weak stream cut short, invoking readable and varied, theyre defined below
+		case errors.Is(err, io.ErrUnexpectedEOF) && len(out) >= minCut && readable(out) && varied(b):
 			c.cut = true
 		}
 		return nil, false
 	}
+	// checking if raw deflate ended cleanly in something other than text, if so its taken for bytes that arent compressed
+	if raw && (len(out) == 0 || !readable(out)) {
+		return nil, false
+	}
 	c.inflate -= len(out)
 	return out, true
+}
+
+// overflow tells if a decoder's error is zstd saying the stream needs more memory or would inflate past its limit
+func overflow(err error) bool {
+	return errors.Is(err, zstd.ErrDecoderSizeExceeded) || errors.Is(err, zstd.ErrWindowSizeExceeded) || errors.Is(err, zstd.ErrFrameSizeExceeded)
 }
 
 // secretCopy tells if an annotation's value is a copy of a Secret, as JSON or YAML, a list or a List holding one, JSON text of one, or base64 or hex of any of those, compressed or not, up to layers deep
@@ -231,6 +275,10 @@ type yamlBlock struct{ secret, named, values bool }
 
 // yamlSecret tells if text is YAML of a Secret: a document, an item of a document's items, or an item of a document that is a list, whose kind is Secret, unless its a reference, a name beside its kind and no values
 // its read line by line, not parsed, so only those shapes count, the collector parses the YAML and drops each of them
+// the two read YAML differently, known and left as they are: this reads block style indented with spaces only, so a Secret in flow style ({kind: Secret}), indented with tabs,
+// under a quoted key ("kind": Secret), an anchor or alias, a tag (!!str Secret) or a key over two lines isnt seen here, the collector's parser reads those,
+// and a line that only looks like a key, inside a block scalar (|) or a multi-line string, is read here as one, the parser reads it as text
+// the collector also takes YAML that doesnt parse for a Secret when a line names one, and reads only documents with a line that starts an object, see yamlDoc in pkg/redact/copies.go
 func yamlSecret(t string) bool {
 	// checking if it could be, without splitting
 	if !strings.Contains(t, "Secret") {

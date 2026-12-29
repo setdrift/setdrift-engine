@@ -57,24 +57,44 @@ type embeddedFinding struct{ path, why string }
 // b is what its annotations may still decode
 func redactEmbedded(o *resource.Object, b *budget) {
 	// invoking embeddedSecrets to replace the secret values and record each, its defined below
-	found, forms := embeddedSecrets(o, b)
-	// checking if no value was dropped, if so the object gets no finding
+	all, forms := embeddedSecrets(o, b)
+	// one Labeler for the object, so two secret-looking keys in the findings dont look the same, its defined in label.go
+	var labels Labeler
+	// shown lists the first three paths of some found values with why, and how many more there are after that
+	shown := func(found []embeddedFinding) []string {
+		paths := make([]string, 0, min(len(found), 4))
+		for i, f := range found {
+			// checking if three are listed already, if so the rest is a count
+			if i == 3 {
+				paths = append(paths, fmt.Sprintf("and %d more", len(found)-3))
+				break
+			}
+			// invoking Path so a key that looks like a secret isnt shown
+			paths = append(paths, fmt.Sprintf("%s (%s)", labels.Path(f.path), f.why))
+		}
+		return paths
+	}
+	// splitting the values that couldnt be checked in full from those that looked like a secret, invoking notChecked, its defined in preview.go
+	var found, unchecked []embeddedFinding
+	for _, f := range all {
+		if notChecked(f.why) {
+			unchecked = append(unchecked, f)
+		} else {
+			found = append(found, f)
+		}
+	}
+	// checking if a value couldnt be checked in full, if so its own finding says so, as it wasnt found to be a secret
+	if len(unchecked) > 0 {
+		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "VALUE_NOT_CHECKED",
+			"holds encoded text in %s that couldn't be checked in full; it was redacted, since what wasn't checked could hold a secret, so this resource is kept out of the applied manifests. "+
+				"Keep compressed values under 1 MiB once inflated and whole, or move the value into a Secret",
+			strings.Join(shown(unchecked), ", "))
+	}
+	// checking if no value looked like a secret, if so the object gets no other finding
 	if len(found) == 0 {
 		return
 	}
-	paths := make([]string, 0, len(found))
-	// one Labeler for the object, so two secret-looking keys in the finding dont look the same, its defined in label.go
-	var labels Labeler
-	// listing the first three paths with why, and how many more there are after that
-	for i, f := range found {
-		// checking if three are listed already, if so the rest is a count
-		if i == 3 {
-			paths = append(paths, fmt.Sprintf("and %d more", len(found)-3))
-			break
-		}
-		// invoking Path so a key that looks like a secret isnt shown
-		paths = append(paths, fmt.Sprintf("%s (%s)", labels.Path(f.path), f.why))
-	}
+	paths := shown(found)
 	gvk := o.GroupVersionKind()
 	// checking if a value uses $(VAR) or $$, which Kubernetes expands only in a literal value, so it cant move into a Secret
 	expands := slices.ContainsFunc(o.Redactions, func(r *snapshotv1alpha1.Redaction) bool { return r.Expands })
@@ -125,9 +145,28 @@ func redactEmbedded(o *resource.Object, b *budget) {
 // b is what its annotations may still decode
 func embeddedSecrets(o *resource.Object, b *budget) ([]embeddedFinding, expandForms) {
 	group := o.GroupVersionKind().Group
-	// checking if the object will be dropped anyway, or is in a group meant to hold references or ciphertext, if so its left alone
-	if o.Partial || skipGroups[group] {
+	// checking if the object will be dropped anyway, if so its left alone
+	if o.Partial {
 		return nil, expandForms{}
+	}
+	var found []embeddedFinding
+	// redact records one dropped value, for the finding and as a SECRET_VALUE redaction that keeps the resource out of the applied set
+	redact := func(path, why string) {
+		found = append(found, embeddedFinding{path, why})
+		o.Redactions = append(o.Redactions, &snapshotv1alpha1.Redaction{
+			Path:   path,
+			Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE,
+		})
+	}
+	// checking if its the object that goes into the snapshot, not a copy found inside one, if so each value the gatekeeper would stop on as it inflates is replaced first
+	// an object in a group left alone goes into the snapshot too, so it gets this one check, invoking previewInflate, its defined in preview.go
+	if b.preview {
+		b.preview = false
+		previewInflate(o.Object, redact)
+	}
+	// checking if its in a group meant to hold references or ciphertext, if so its left alone
+	if skipGroups[group] {
+		return found, expandForms{}
 	}
 	refs := referenceKeys[group]
 	// invoking holdName to keep a ConstraintTemplate's kind out of the walk, its put back when this returns, its defined in known.go
@@ -141,15 +180,6 @@ func embeddedSecrets(o *resource.Object, b *budget) ([]embeddedFinding, expandFo
 		held, _ = deepCopy(o.Object).(map[string]any)
 	}
 	start := len(o.Redactions)
-	var found []embeddedFinding
-	// redact records one dropped value, for the finding and as a SECRET_VALUE redaction that keeps the resource out of the applied set
-	redact := func(path, why string) {
-		found = append(found, embeddedFinding{path, why})
-		o.Redactions = append(o.Redactions, &snapshotv1alpha1.Redaction{
-			Path:   path,
-			Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE,
-		})
-	}
 	// invoking inlineStore to replace the values a SecretStore's fake provider holds inline, its defined below
 	inlineStore(o.Object, group, kind, redact)
 	// invoking blankPlainSecretFields to replace the fields the object's API defines to hold a secret, whatever the value looks like, its defined in fields.go
@@ -314,8 +344,10 @@ func Scan(obj map[string]any) []Hit {
 	}
 	o := resource.New(u)
 	var hits []Hit
-	// invoking embeddedSecrets on the copy with a full budget, its defined above and newBudget in copies.go
-	found, _ := embeddedSecrets(o, newBudget())
+	// invoking embeddedSecrets on the copy with a full budget, its defined above and newBudget in copies.go, reading its values as the gatekeeper inflates them as the redactor does
+	b := newBudget()
+	b.preview = true
+	found, _ := embeddedSecrets(o, b)
 	for _, f := range found {
 		// invoking PathIn so a key that looks like a secret, or holds one between its dots, isnt shown, its defined in label.go
 		hits = append(hits, Hit{Path: labels.PathIn(obj, f.path), Why: f.why})
@@ -749,10 +781,10 @@ func walkBinary(v any, redact func(path, why string)) {
 			continue
 		}
 		// invoking gunzip and checking if its gzipped, if so its inflated text is judged, and a value that couldnt be inflated in full is replaced, its defined in decode.go
-		if g, whole, ok := gunzip(b); ok {
-			if !whole {
+		if g, short, ok := gunzip(b); ok {
+			if short != "" {
 				m[k] = base64.StdEncoding.EncodeToString([]byte(Placeholder))
-				redact("binaryData."+k, notJudged+" in binaryData")
+				redact("binaryData."+k, short+" in binaryData")
 				continue
 			}
 			b = g

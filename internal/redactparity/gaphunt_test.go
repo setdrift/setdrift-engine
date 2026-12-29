@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,14 +131,14 @@ func TestGatekeeperStopsEncodedCopies(t *testing.T) {
 }
 
 // check that the gatekeeper stops each of the third review's Secret copies in an annotation as a collector that missed it would send it
-// raw deflate has no header to tell it by, so only the collector reads it, it drops what it cant tell isnt a copy
+// raw deflate has no header to tell it by, the gatekeeper reads it too, on bytes that arent text, as the collector does
 func TestGatekeeperStopsReviewCopies(t *testing.T) {
 	now := time.Now()
 	n := 0
 	for _, c := range leakfixture.Cases() {
 		meta, _ := c.Object["metadata"].(map[string]any)
 		ann, _ := meta["annotations"].(map[string]any)
-		if !strings.HasPrefix(c.Row, "REV-") || ann["acme.io/state"] == nil || strings.Contains(c.Name, "raw deflate") {
+		if !strings.HasPrefix(c.Row, "REV-") || ann["acme.io/state"] == nil {
 			continue
 		}
 		n++
@@ -184,6 +185,90 @@ func TestCutStreamPipelinePassesGatekeeper(t *testing.T) {
 	}
 	if _, v := contract.Check(gapBody(t, s), now); v != nil {
 		t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
+	}
+}
+
+// pipelineObjects runs objects through the agent's pipeline, as the agent reads a cluster, and gives back the snapshot's body
+func pipelineObjects(t *testing.T, now time.Time, objs ...map[string]any) []byte {
+	t.Helper()
+	dir := t.TempDir()
+	for i, obj := range objs {
+		b, err := json.Marshal(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%02d.yaml", i)), append(b, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := pipeline.New(collect.FileSource{Dir: dir}).Run(context.Background(), snapshot.Meta{ID: gapID, CapturedAt: now,
+		Cluster: &snapshotv1alpha1.Cluster{Name: "acme"}, Producer: &snapshotv1alpha1.Producer{Name: "setdrift-agent", Version: "v0.6.0-test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return gapBody(t, s)
+}
+
+// settingsText gives back about n bytes of a settings file with nothing secret in it, its owners random and made at run time
+func settingsText(r *rand.Rand, n int) string {
+	var b strings.Builder
+	for i := 0; b.Len() < n; i++ {
+		fmt.Fprintf(&b, "line %d of the shop's settings, region us-east-1, owner team-%d\n", i, r.IntN(1000))
+	}
+	return b.String()
+}
+
+// check that the gatekeeper passes what the agent's pipeline makes of each value the gatekeeper stops on as it inflates, so the two agree and a real cluster doesnt lock down
+// raw deflate and zstd cut short, zstd past the budget whole and with the budget partly spent, twelve gzipped values that only together run past it, and a trust bundle of random lines
+// each one locks the gatekeeper down when it meets it directly, so the collector must have replaced it
+func TestInflatePipelinePassesGatekeeper(t *testing.T) {
+	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 29))
+	text := settingsText(r, 64<<10)
+	half := func(b []byte) string { return base64.StdEncoding.EncodeToString(b[:len(b)/2]) }
+	b64 := base64.StdEncoding.EncodeToString
+	cm := func(name string, data, ann map[string]any) map[string]any {
+		m := map[string]any{"name": name, "namespace": "shop"}
+		if ann != nil {
+			m["annotations"] = ann
+		}
+		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": m, "data": data}
+	}
+	logs := map[string]any{}
+	for i := range 12 {
+		logs[fmt.Sprintf("log-%02d.gz", i)] = leakfixture.GzipBase64(settingsText(r, 900<<10))
+	}
+	var bundle strings.Builder
+	raw := make([]byte, 48)
+	for range 3000 {
+		for j := range raw {
+			raw[j] = byte(r.Uint32())
+		}
+		bundle.WriteString(b64(raw) + "\n")
+	}
+	cases := map[string]map[string]any{
+		"cut deflate":    cm("cut-deflate", map[string]any{"settings": half(leakfixture.Deflate(text)), "notes": "owner: team-web\nblob: " + half(leakfixture.Deflate(text))}, map[string]any{"acme.io/state": half(leakfixture.Deflate(text))}),
+		"cut zstd":       cm("cut-zstd", map[string]any{"settings": half(leakfixture.Zstd(text))}, map[string]any{"acme.io/state": half(leakfixture.Zstd(text))}),
+		"zstd too large": cm("big-zstd", map[string]any{"settings": b64(leakfixture.Zstd(settingsText(r, 9<<20)))}, map[string]any{"acme.io/state": b64(leakfixture.Zstd(settingsText(r, 5<<20)))}),
+		"zstd after gzip": cm("spent-zstd", map[string]any{"a": leakfixture.GzipBase64(settingsText(r, 3<<20)), "b": b64(leakfixture.Zstd(settingsText(r, 3<<20)))},
+			map[string]any{"acme.io/state": leakfixture.GzipBase64(settingsText(r, 2<<20))}),
+		"twelve gzipped logs": cm("logs", logs, nil),
+		"a trust bundle":      cm("bundle", map[string]any{"ca.crt": "-----BEGIN CERTIFICATE-----\n" + bundle.String() + "-----END CERTIFICATE-----\n"}, nil),
+	}
+	now := time.Now()
+	for name, obj := range cases {
+		t.Run(name, func(t *testing.T) {
+			// the gatekeeper meeting the object directly stops it, but for the trust bundle
+			m, _ := json.Marshal(obj)
+			direct := &snapshotv1alpha1.Snapshot{Id: gapID, Cluster: &snapshotv1alpha1.Cluster{Name: "acme"},
+				Producer: &snapshotv1alpha1.Producer{Name: "setdrift-agent", Version: "v0.6.0-test"}, CapturedAt: timestamppb.New(now), Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: obj["metadata"].(map[string]any)["name"].(string), ManifestJson: string(m)}}}
+			_, v := contract.Check(gapBody(t, direct), now)
+			if name != "a trust bundle" && (v == nil || (v.Rule != "inflate-limit" && v.Rule != "inflate-incomplete")) {
+				t.Fatalf("the gatekeeper meeting it directly: %v", v)
+			}
+			if _, v := contract.Check(pipelineObjects(t, now, obj), now); v != nil {
+				t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
+			}
+		})
 	}
 }
 

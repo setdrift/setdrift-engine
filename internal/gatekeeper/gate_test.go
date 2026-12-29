@@ -586,6 +586,8 @@ func TestLoadLockAfterUpgrade(t *testing.T) {
 		{"newer extra-field", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"contract":` + newer + `}`, false},
 		{"v0.1.1 credential", `{"id":"0a1b2c3d","rule":"credential:aws-key","where":"ConfigMap shop/web",` + at + `}`, false},
 		{"older credential", `{"id":"0a1b2c3d","rule":"credential:aws-key",` + at + `,"contract":` + older + `}`, false},
+		{"contract 12 extra-field, main's and this contract's before it moved to 13", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"contract":12}`, true},
+		{"contract 12 inflate-limit", `{"id":"0a1b2c3d","rule":"inflate-limit",` + at + `,"contract":12}`, false},
 		{"older oversized object", `{"id":"0a1b2c3d","rule":"object-too-large",` + at + `,"contract":` + older + `}`, false},
 		{"negative contract", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"contract":-1}`, false},
 		{"contract not a number", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"contract":"1"}`, false},

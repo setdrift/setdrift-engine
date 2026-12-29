@@ -12,11 +12,14 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/klauspost/compress/zstd"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -47,9 +50,11 @@ const secretCopyWhy = "a copy of a Secret"
 // budget is what one object may still decode, shared by all of its annotations and every string in them
 // refused counts the times it said no, a value that got a no while it was judged holds something nobody looked at
 // strict reads only YAML that parses, for a field's text rather than an annotation's
+// preview says the object is one that goes into the snapshot, whose values are read once as the gatekeeper inflates them, previewInflate in preview.go, a copy found inside it isnt
+// ranOut is set once the budget said no for want of bytes, rather than for a stream cut short
 type budget struct {
 	bytes, decodes, refused int
-	strict                  bool
+	strict, preview, ranOut bool
 }
 
 // newBudget gives back a full budget, for one object
@@ -60,6 +65,7 @@ func (b *budget) take(n int) bool {
 	if n > b.bytes {
 		b.bytes = 0
 		b.refused++
+		b.ranOut = true
 		return false
 	}
 	b.bytes -= n
@@ -131,6 +137,7 @@ var (
 // yamlDoc takes text and, when its YAML with a line that starts an object a tool keeps, gives back each document of it that is an object or a list, taking what it parses from b
 // one document comes back as it is, more than one as a list
 // a document that doesnt parse but names a Secret on a line of its own comes back as a Secret, so a copy of one that only nearly parses isnt kept, unless b is strict
+// the gatekeeper reads YAML line by line rather than parsing it, so the two differ on flow style, tabs, quoted keys, anchors, tags and block scalars, known and left as they are, see yamlSecret in internal/gatekeeper/contract/budget.go
 func yamlDoc(t string, b *budget) (any, bool) {
 	// checking if it has a line that starts an object, otherwise its not parsed
 	if !yamlKey.MatchString(t) {
@@ -208,36 +215,60 @@ func decodeOne(t string, b *budget) (string, bool) {
 	return "", false
 }
 
+// minCut is the least a stream with a weak start, zlib's header or raw deflate with none, must inflate to before its cut counts, as random bytes start either often
+// a cut stream counts only when its input ran out, what came out reads as text and its bytes are varied, so random bytes, which almost always fail on a bad code first, dont
+// and neither do the bytes under a run of one letter or a few, like XXXX or abab, which can read as deflate that runs on to their end
+// the gatekeeper's rule is the same
+const minCut = 16
+
+// varied tells if bytes are as varied as compressed ones are, at least half of them, up to 256 of them, different, the bytes under a run of a few letters repeat
+func varied(b []byte) bool {
+	var seen [256]bool
+	n := 0
+	for _, c := range b {
+		if !seen[c] {
+			seen[c] = true
+			n++
+		}
+	}
+	return 2*n >= min(len(b), 256)
+}
+
 // unpack takes bytes and, when theyre compressed, gzip, zlib, zstd or raw deflate, gives them back inflated, taking what it inflates from b
-// gzip, zlib and zstd are told by how they start, raw deflate has no header, so its tried only on bytes that arent text, and kept only when it ends cleanly
+// gzip and zstd are told by their magic numbers, once one matched any error from the decoder means the stream couldnt be inflated in full, and b counts it as refused
+// zlib's two-byte header random bytes can have, and raw deflate has none, so its tried only on bytes that arent text, and either counts as cut by minCut's rule, and raw deflate is kept only when it ends cleanly
 // a stream that would inflate past what b has left, or is cut short, gives false, and b counts it as refused
+// the gatekeeper's unpack has the same rules
 func unpack(raw []byte, b *budget) ([]byte, bool) {
 	var r io.Reader
-	// strict is raw deflate, kept only when it ends cleanly, weak is zlib, whose two-byte header random bytes can have
-	strict, weak := false, false
+	// strong is a stream told by its magic number, deflate is raw deflate with no header
+	strong, deflate := false, false
 	// checking how it starts
 	switch {
 	case len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b:
 		g, err := gzip.NewReader(bytes.NewReader(raw))
+		// checking if the rest of its header is gzip's, if not its other bytes that start the same
 		if err != nil {
 			return nil, false
 		}
-		r = g
+		r, strong = g, true
 	case len(raw) >= 4 && raw[0] == 0x28 && raw[1] == 0xb5 && raw[2] == 0x2f && raw[3] == 0xfd:
 		z, err := zstd.NewReader(bytes.NewReader(raw), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(max(b.bytes, 1))))
+		// checking if the decoder refused it already, if so it couldnt be inflated
 		if err != nil {
+			b.refused++
 			return nil, false
 		}
 		defer z.Close()
-		r = z
+		r, strong = z, true
 	case len(raw) >= 2 && raw[0]&0x0f == 8 && (uint16(raw[0])<<8|uint16(raw[1]))%31 == 0:
 		z, err := zlib.NewReader(bytes.NewReader(raw))
 		if err != nil {
 			return nil, false
 		}
-		r, weak = z, true
+		r = z
 	case len(raw) >= 2 && !printable(string(raw)):
-		r, strict = flate.NewReader(bytes.NewReader(raw)), true
+		r, deflate = flate.NewReader(bytes.NewReader(raw)), true
 	default:
 		return nil, false
 	}
@@ -247,21 +278,41 @@ func unpack(raw []byte, b *budget) ([]byte, bool) {
 		b.take(len(out))
 		return nil, false
 	}
-	// checking if it inflated, raw deflate only when it ended cleanly, as any bytes can start one
-	if len(out) == 0 || (err != nil && strict) {
-		return nil, false
-	}
-	// checking if the stream was cut short, if so what came out is only its first part, and the budget refuses the value rather than pass that on
-	// a zlib header is two bytes random ones can have, so a cut stream counts only when what came out reads as text
-	if err != nil && (!weak || printable(string(out))) {
-		b.refused++
-		return nil, false
-	}
+	// checking if the stream was cut short or the decoder refused it, if so what came out is only its first part, and the budget refuses the value rather than pass that on
+	// gzip and zstd always count, a weak stream only when its input ran out after minCut bytes of text and its bytes are varied, invoking readable and varied, theyre defined below
 	if err != nil {
+		if strong || (errors.Is(err, io.ErrUnexpectedEOF) && len(out) >= minCut && readable(out) && varied(raw)) {
+			b.refused++
+		}
+		return nil, false
+	}
+	// checking if raw deflate ended cleanly in nothing, if so its taken for bytes that arent compressed
+	if deflate && len(out) == 0 {
 		return nil, false
 	}
 	b.take(len(out))
 	return out, true
+}
+
+// readable tells if b is text, valid UTF-8 with no control character but a tab or line break, as the gatekeeper's readable does
+// its printable in patterns.go but for a U+FFFD written out, which printable takes for a rune that didnt decode, so a cut stream counts here whenever it does there
+func readable(b []byte) bool {
+	if !utf8.Valid(b) {
+		return false
+	}
+	for _, r := range string(b) {
+		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
+			return false
+		}
+	}
+	return true
+}
+
+// headed tells if bytes start like gzip, zstd or zlib, a stream unpack knows by how it starts rather than raw deflate, which has no header
+func headed(raw []byte) bool {
+	return (len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b) ||
+		(len(raw) >= 4 && raw[0] == 0x28 && raw[1] == 0xb5 && raw[2] == 0x2f && raw[3] == 0xfd) ||
+		(len(raw) >= 2 && raw[0]&0x0f == 8 && (uint16(raw[0])<<8|uint16(raw[1]))%31 == 0)
 }
 
 // objectCopy tells if decoded JSON is a Kubernetes object, a map naming its apiVersion and kind, or a Secret in any form, invoking secretShaped, its defined below

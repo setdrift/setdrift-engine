@@ -301,6 +301,9 @@ var portPath = regexp.MustCompile(`^\d{1,5}(?:` + slash + `|[?#])`)
 // encoded finds a run long enough to be base64 of something worth decoding
 var encoded = regexp.MustCompile(`[A-Za-z0-9+/]{40,}={0,2}`)
 
+// maxRuns is the most base64 runs looked under in one string, the collector decodes as many, its maxEncodedWords
+const maxRuns = 256
+
 // Detect is detect for the gatekeeper's own texts, like an error from ingest it is about to log
 func Detect(s string) string { return detect(s) }
 
@@ -336,7 +339,7 @@ func (c *checker) detectIn(s string, layers int) string {
 		return ""
 	}
 	// going over each base64-looking run, decoding it and looking once more, like a key in a ConfigMap's binaryData
-	for _, run := range encoded.FindAllString(s, 16) {
+	for _, run := range encoded.FindAllString(s, maxRuns) {
 		raw, err := base64.StdEncoding.DecodeString(run)
 		if err != nil {
 			raw, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(run, "="))

@@ -4,14 +4,18 @@ package contract
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -61,7 +65,7 @@ func TestManifestInflateBounded(t *testing.T) {
 	// the same in annotations, which secretCopy reads too
 	ann := map[string]any{}
 	for i := range 40 {
-		ann[fmt.Sprintf("shop.example.com/k%02d", i)] = gzipped(gzipped(strings.Repeat("a", 4<<20)))
+		ann[fmt.Sprintf("shop.example.com/k%02d", i)] = gzipped(gzipped(strings.Repeat("region: us-east-1\n", 4<<20/18)))
 	}
 	start = time.Now()
 	got = newChecker().checkObject(configMap(t, map[string]any{"mode": "debug"}, ann))
@@ -191,6 +195,167 @@ func TestSecretCopyForms(t *testing.T) {
 		if newChecker().secretCopy(v, maxPeel) {
 			t.Errorf("%s: taken for a Secret's copy", name)
 		}
+	}
+}
+
+// deflated gives back s as raw deflate, with no header
+func deflated(s string) []byte {
+	var b bytes.Buffer
+	w, _ := flate.NewWriter(&b, flate.BestCompression)
+	_, _ = w.Write([]byte(s))
+	_ = w.Close()
+	return b.Bytes()
+}
+
+// zstded gives back s as zstd, the frame naming its size, as encoders write it
+func zstded(t *testing.T, s string) []byte {
+	t.Helper()
+	w, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	return w.EncodeAll([]byte(s), nil)
+}
+
+// randomText gives back n letters and digits, random and made at run time
+func randomText(r *rand.Rand, n int) string {
+	return randomOf(r, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", n)
+}
+
+// awsKey gives back an AWS access key ID's shape, random and made at run time
+func awsKey(r *rand.Rand) string { return "AKIA" + randomOf(r, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 16) }
+
+// randomOf gives back n characters of alphabet, random and made at run time
+func randomOf(r *rand.Rand, alphabet string, n int) string {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = alphabet[r.IntN(len(alphabet))]
+	}
+	return string(b)
+}
+
+// check that raw deflate cut short stops the snapshot as inflate-incomplete, in data and in an annotation, like zlib, and that a whole raw deflate stream is read for what it holds
+// a stream cut before minCut bytes of text came out, which random bytes can be, doesnt count
+func TestRawDeflateRead(t *testing.T) {
+	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 3))
+	var text strings.Builder
+	for i := 0; text.Len() < 64<<10; i++ {
+		fmt.Fprintf(&text, "line %d of the shop's settings, region us-east-1, owner team-%s\n", i, randomText(r, 6))
+	}
+	full := deflated(text.String())
+	cut := base64.StdEncoding.EncodeToString(full[:len(full)/2])
+	for name, res := range map[string]*snapshotv1alpha1.Resource{
+		"in data":          configMap(t, map[string]any{"settings": cut}, nil),
+		"in an annotation": configMap(t, map[string]any{"mode": "debug"}, map[string]any{"shop.example.com/state": cut}),
+	} {
+		if got := newChecker().checkObject(res); got == nil || got.Rule != ruleIncomplete {
+			t.Errorf("%s: got %v, want %s", name, got, ruleIncomplete)
+		}
+	}
+	// the whole stream passes
+	if got := newChecker().checkObject(configMap(t, map[string]any{"settings": base64.StdEncoding.EncodeToString(full)}, nil)); got != nil {
+		t.Errorf("the whole stream: %v", got)
+	}
+	// a stream cut before minCut bytes came out passes, nothing readable came of it
+	short := deflated("mode: debug, region: us-east-1, owner: team-web")
+	if got := newChecker().checkObject(configMap(t, map[string]any{"settings": base64.StdEncoding.EncodeToString(append(short[:4:4], bytes.Repeat([]byte{0xff}, 30)...))}, nil)); got != nil {
+		t.Errorf("a short cut stream: %v", got)
+	}
+	// a Secret's copy in raw deflate is found, and so is a credential, invoking secretCopy and detect, theyre defined in budget.go and detect.go
+	secret := `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"db"},"stringData":{"mode":"debug"}}`
+	if !newChecker().secretCopy(base64.StdEncoding.EncodeToString(deflated(secret)), maxPeel) {
+		t.Error("a Secret's copy in raw deflate wasnt found")
+	}
+	key := awsKey(r)
+	if got := detect("aws_access_key_id = " + base64.StdEncoding.EncodeToString(deflated("[default]\naws_access_key_id = "+key+"\nregion = us-east-1\n"))); got == "" {
+		t.Error("a credential in raw deflate wasnt found")
+	}
+}
+
+// check that zstd stops the snapshot once its magic matched and the decoder fails, as inflate-limit when its past the budget, with a full budget and one partly spent, and as inflate-incomplete when its cut short
+// the decoder refuses a frame larger than its memory limit without inflating any of it, which read as not compressed before
+func TestZstdPastBudget(t *testing.T) {
+	big := base64.StdEncoding.EncodeToString(zstded(t, strings.Repeat("region: us-east-1\n", (MaxInflate+(1<<20))/18)))
+	if got := newChecker().checkObject(configMap(t, map[string]any{"settings": big}, nil)); got == nil || got.Rule != ruleInflate {
+		t.Errorf("past a full budget: got %v, want %s", got, ruleInflate)
+	}
+	// a budget partly spent by a gzipped value, then zstd that fits a full one but not what is left
+	gz := gzipped(strings.Repeat("owner: team-web\n", (6<<20)/16))
+	mid := base64.StdEncoding.EncodeToString(zstded(t, strings.Repeat("region: us-east-1\n", (3<<20)/18)))
+	if got := newChecker().checkObject(configMap(t, map[string]any{"a": gz, "b": mid}, nil)); got == nil || got.Rule != ruleInflate {
+		t.Errorf("past a budget partly spent: got %v, want %s", got, ruleInflate)
+	}
+	if got := newChecker().checkObject(configMap(t, map[string]any{"b": mid}, nil)); got != nil {
+		t.Errorf("the same zstd with a full budget: %v", got)
+	}
+	// cut short
+	z := zstded(t, strings.Repeat("region: us-east-1\n", 4096))
+	if got := newChecker().checkObject(configMap(t, map[string]any{"b": base64.StdEncoding.EncodeToString(z[:len(z)-8])}, nil)); got == nil || got.Rule != ruleIncomplete {
+		t.Errorf("cut short: got %v, want %s", got, ruleIncomplete)
+	}
+}
+
+// check that random base64 runs, like a trust bundle's lines, never stop the snapshot as a stream cut short, 300,000 of them and as many again starting with a zlib header
+// a cut zlib stream counted on any text, about once in 60,000 runs, and a trust bundle holds thousands of runs, now it needs minCut bytes of text and its input to run out
+// each run's bytes go to unpack, the step detect and secretCopy both take, a few go through detect whole
+func TestRandomRunsDontStop(t *testing.T) {
+	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 5))
+	raw := make([]byte, 48)
+	hits := 0
+	for i := range 600_000 {
+		for j := range raw {
+			raw[j] = byte(r.Uint32())
+		}
+		// the second half starts with a zlib header, one random bytes have about once in 500 runs
+		if i >= 300_000 {
+			raw[0] = 0x78
+			raw[1] = byte(31 - (uint16(0x78)<<8)%31)
+		}
+		c := newChecker()
+		c.unpack(raw)
+		if c.stopped() != "" {
+			hits++
+		}
+		// every thousandth run goes through detect whole, as a certificate's line
+		if i%1000 == 0 && detect("-----BEGIN CERTIFICATE-----\n"+base64.StdEncoding.EncodeToString(raw)+"\n-----END CERTIFICATE-----") == ruleIncomplete {
+			hits++
+		}
+	}
+	if hits > 0 {
+		t.Fatalf("%d of 600,000 random runs stopped the check", hits)
+	}
+}
+
+// check that runs of one letter or a few, like a kind's padded name, never stop the snapshot, the bytes under them can read as raw deflate that runs on to their end
+func TestRepeatedRunsDontStop(t *testing.T) {
+	for _, unit := range []string{"X", "x", "y", "z", "a", "ab", "abc", "Kind", "0", "AAAB", "XyZ1"} {
+		for n := 40; n <= 130; n++ {
+			for i := range 9 {
+				// the run alone, as in a group's name between its dots, then after a kind's name
+				run := strings.Repeat(unit, n/len(unit)+1)
+				if i > 0 {
+					run = fmt.Sprintf("Kind%03d", i) + run
+				}
+				if rule := detect("g000." + run + ".example.com"); rule == ruleIncomplete || rule == ruleInflate {
+					t.Errorf("%d of %q after Kind%03d: %s", n, unit, i, rule)
+				}
+			}
+		}
+	}
+}
+
+// check that detect looks under as many base64 runs in one string as the collector decodes, a credential in the 200th is found
+func TestManyRunsRead(t *testing.T) {
+	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 7))
+	var b strings.Builder
+	for range 199 {
+		b.WriteString(base64.StdEncoding.EncodeToString([]byte("owner: team-web, region: us-east-1")) + "\n")
+	}
+	key := awsKey(r)
+	b.WriteString(base64.StdEncoding.EncodeToString([]byte("aws_access_key_id = " + key)))
+	if detect(b.String()) == "" {
+		t.Fatal("the credential in the 200th run wasnt found")
 	}
 }
 

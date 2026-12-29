@@ -58,7 +58,10 @@ func Object(o *resource.Object) {
 // redactObject is Object without the check, for an object not redacted yet
 func redactObject(o *resource.Object) {
 	// invoking redactObjectIn with a full budget for the object's annotations, its defined below and newBudget in copies.go
-	redactObjectIn(o, newBudget())
+	// its the object that goes into the snapshot, so its values are read as the gatekeeper inflates them too
+	b := newBudget()
+	b.preview = true
+	redactObjectIn(o, b)
 }
 
 // redactObjectIn is redactObject with what the object's annotations may still decode, a copy found inside an annotation shares its object's budget

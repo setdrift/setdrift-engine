@@ -22,7 +22,7 @@ import (
 )
 
 // ContractVersion names this contract, it changes whenever a rule or a limit does
-const ContractVersion = 12
+const ContractVersion = 13
 
 // the limits, fixed
 const (
@@ -451,7 +451,7 @@ func Describe() map[string]any {
 		"limits": map[string]any{"compressedBytes": MaxCompressed, "decompressedBytes": MaxDecompressed, "objects": MaxObjects,
 			"manifestBytes": MaxManifest, "stringBytes": MaxString, "manifestDepth": MaxDepth, "captureSkew": MaxSkew.String(),
 			"urlMatchesPassedOver": maxPassedOver, "urlMatchPassedOverBytes": maxPassedLen,
-			"inflateBytesPerManifest": MaxInflate, "encodedLayers": maxPeel, "checkTime": MaxCheckTime.String()},
+			"inflateBytesPerManifest": MaxInflate, "encodedLayers": maxPeel, "encodedRunsPerString": maxRuns, "cutStreamTextBytes": minCut, "checkTime": MaxCheckTime.String()},
 		"deniedKinds":        []string{"v1 Secret"},
 		"metadataFields":     keys(metadataFields),
 		"removedAnnotations": removedAnnotations,
