@@ -122,7 +122,7 @@ func restore(r *Result, ri RestoreInfo) string {
 		fmt.Fprintf(&b, "These ServiceAccounts keep their cloud identity, as decided in %s, and their Pods already carry the token and settings to use it (README.md). ", DecisionsFile)
 		// checking if a role is kept for External Secrets stores, if so the controller requests its token, not the ServiceAccount's Pods
 		if slices.ContainsFunc(r.Identities, func(id Identity) bool { return len(id.stores) > 0 }) {
-			b.WriteString("A role kept for External Secrets stores is different. The External Secrets controller requests the ServiceAccount's token for those stores itself. ")
+			b.WriteString("A role kept for External Secrets stores or generators is different. The External Secrets controller requests the ServiceAccount's token for them itself. ")
 		}
 		fmt.Fprintf(&b, "What's left is the cloud's side, trusting this %s cluster's OIDC issuer for each. First get the issuer.\n\n%s", to, shellmd.Block("sh", []string{r.capMap().For(r.To).Translate.OIDCIssuerCommand}))
 		for _, id := range r.Identities {
@@ -185,9 +185,9 @@ func diskOf(m *capability.Map, d platform.Distribution) string {
 func trustSteps(m *capability.Map, id Identity) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**%s**", shellmd.TextPath(id.Namespace, id.ServiceAccount))
-	// checking if the identity is kept for External Secrets stores, if so the heading names them, so the role for the stores isn't taken for its Pods'
+	// checking if the identity is kept for External Secrets stores, if so the heading names them, so the role for them isn't taken for its Pods'
 	if len(id.stores) > 0 {
-		fmt.Fprintf(&b, ", for the External Secrets %s %s,", text.Word(len(id.stores), "store", "stores"), shellmd.TextCell(strings.Join(id.stores, ", ")))
+		fmt.Fprintf(&b, ", for the External Secrets %s,", shellmd.TextCell(esObjects(id.stores)))
 	}
 	if c := m.Cloud(id.Cloud); c != nil {
 		if write := trusts[c.Identity.Trust]; write != nil {

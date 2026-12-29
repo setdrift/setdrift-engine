@@ -363,51 +363,55 @@ func TestPodIdentityJWTStore(t *testing.T) {
 	}
 }
 
-// check that a ClusterSecretStore whose jwt ServiceAccount has no namespace authenticates as it only in the namespaces of the ExternalSecrets that use the store
-// external-secrets/external-secrets@v3.0.0 providers/v1/aws/auth/auth.go:278-281
+// check that a ClusterSecretStore whose jwt ServiceAccount has no namespace asks about the ServiceAccount of that name in every namespace, whatever the export shows using it
+// it authenticates in the namespace of whatever uses it, external-secrets/external-secrets@v3.0.0 providers/v1/aws/auth/auth.go:278-281, and a user the export doesn't show must not drop the question
 func TestPodIdentityJWTClusterStore(t *testing.T) {
 	web := "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: web, namespace: shop, annotations: {eks.amazonaws.com/role-arn: 'arn:aws:iam::111122223333:role/web-irsa'}}"
 	cluster := "apiVersion: external-secrets.io/v1\nkind: ClusterSecretStore\nmetadata: {name: shared}\nspec: {provider: {aws: {service: SecretsManager, region: us-east-1, auth: {jwt: {serviceAccountRef: {name: web}}}}}}"
 	src := Source{CloudRead: true, Identities: []identity.Report{
 		{ServiceAccount: "shop/web", Cloud: capability.AWS, Identity: "arn:aws:iam::111122223333:role/web-pod-identity", Statements: s3Read, Via: identity.PodIdentity},
 	}}
-	es := func(ns, kind string) string {
-		return "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: db, namespace: " + ns + "}\nspec: {secretStoreRef: {name: shared, kind: " + kind + "}}"
+	ask := func(name string, objs ...string) *Decision {
+		r := translateObjs(t, platform.EKS, platform.AKS, nil, src, append([]string{web, runsAs("web", "{}", "app")}, objs...)...)
+		d := decisionFor(r, "identity-store/shop/web")
+		if d == nil {
+			t.Errorf("%s: not asked: %+v", name, r.Decisions)
+		}
+		return d
 	}
-	asked := func(objs ...string) bool {
-		r := translateObjs(t, platform.EKS, platform.AKS, nil, src, append([]string{web, cluster, runsAs("web", "{}", "app")}, objs...)...)
-		return decisionFor(r, "identity-store/shop/web") != nil
+	if d := ask("no user", cluster); d != nil && !strings.Contains(d.What, "the export shows nothing,") {
+		t.Errorf("no user: %s", d.What)
 	}
-	if asked() {
-		t.Errorf("asked with no ExternalSecret using the store")
+	es := "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: db, namespace: billing}\nspec: {secretStoreRef: {name: shared, kind: ClusterSecretStore}}"
+	if d := ask("a user in another namespace", cluster, es); d != nil && !strings.Contains(d.What, "ExternalSecret billing/db") {
+		t.Errorf("users not told: %s", d.What)
 	}
-	if asked(es("billing", "ClusterSecretStore")) {
-		t.Errorf("asked for an ExternalSecret in another namespace")
+	// a ClusterExternalSecret selecting by kubernetes.io/metadata.name, which the export's Namespaces lose, and a PushSecret, still ask
+	ns := "apiVersion: v1\nkind: Namespace\nmetadata: {name: shop}"
+	ces := "apiVersion: external-secrets.io/v1\nkind: ClusterExternalSecret\nmetadata: {name: db}\nspec: {namespaceSelectors: [{matchLabels: {kubernetes.io/metadata.name: shop}}], externalSecretSpec: {secretStoreRef: {name: shared, kind: ClusterSecretStore}}}"
+	ask("a ClusterExternalSecret selecting by name", cluster, ns, ces)
+	push := "apiVersion: external-secrets.io/v1alpha1\nkind: PushSecret\nmetadata: {name: db, namespace: shop}\nspec: {secretStoreRefs: [{labelSelector: {matchLabels: {team: shop}}, kind: ClusterSecretStore}]}"
+	ask("a PushSecret by label selector", cluster, push)
+	pushed := strings.Replace(push, "labelSelector: {matchLabels: {team: shop}}", "name: shared", 1)
+	if d := ask("a PushSecret by name", cluster, pushed); d != nil && !strings.Contains(d.What, "PushSecret shop/db") {
+		t.Errorf("PushSecret not told: %s", d.What)
 	}
-	if asked(es("shop", "SecretStore")) {
-		t.Errorf("asked for an ExternalSecret using a SecretStore of that name")
+	// one naming another namespace for its ServiceAccount asks only there
+	elsewhere := strings.Replace(cluster, "{name: web}", "{name: web, namespace: billing}", 1)
+	if r := translateObjs(t, platform.EKS, platform.AKS, nil, src, web, elsewhere, runsAs("web", "{}", "app")); decisionFor(r, "identity-store/shop/web") != nil {
+		t.Errorf("asked for a store naming another namespace")
 	}
-	if !asked(es("shop", "ClusterSecretStore")) {
-		t.Errorf("not asked for an ExternalSecret in its namespace")
+	// the AWS generators with jwt auth ask the same way, a namespaced one in its own namespace, a ClusterGenerator in every one
+	ecr := "apiVersion: generators.external-secrets.io/v1alpha1\nkind: ECRAuthorizationToken\nmetadata: {name: ecr, namespace: shop}\nspec: {region: us-east-1, auth: {jwt: {serviceAccountRef: {name: web}}}}"
+	if d := ask("an ECRAuthorizationToken", ecr); d != nil && !strings.Contains(d.What, "generator ECRAuthorizationToken shop/ecr") {
+		t.Errorf("generator not named: %s", d.What)
 	}
-	from := "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: db, namespace: shop}\nspec: {dataFrom: [{sourceRef: {storeRef: {name: shared, kind: ClusterSecretStore}}}]}"
-	if !asked(from) {
-		t.Errorf("not asked for a dataFrom source")
+	sts := "apiVersion: generators.external-secrets.io/v1alpha1\nkind: STSSessionToken\nmetadata: {name: sts, namespace: billing}\nspec: {region: us-east-1, auth: {jwt: {serviceAccountRef: {name: web}}}}"
+	if r := translateObjs(t, platform.EKS, platform.AKS, nil, src, web, sts, runsAs("web", "{}", "app")); decisionFor(r, "identity-store/shop/web") != nil {
+		t.Errorf("asked for a generator in another namespace")
 	}
-	// a ClusterExternalSecret's ExternalSecrets are in the namespaces it lists or its selectors match
-	ces := func(spec string) string {
-		return "apiVersion: external-secrets.io/v1\nkind: ClusterExternalSecret\nmetadata: {name: db}\nspec: {" + spec + ", externalSecretSpec: {secretStoreRef: {name: shared, kind: ClusterSecretStore}}}"
-	}
-	ns := "apiVersion: v1\nkind: Namespace\nmetadata: {name: shop, labels: {team: shop}}"
-	if !asked(ces("namespaces: [shop]")) {
-		t.Errorf("not asked for a listed namespace")
-	}
-	if !asked(ns, ces("namespaceSelectors: [{matchLabels: {team: shop}}]")) {
-		t.Errorf("not asked for a matched namespace")
-	}
-	if asked(ns, ces("namespaceSelectors: [{matchLabels: {team: billing}}]")) {
-		t.Errorf("asked for an unmatched namespace")
-	}
+	cg := "apiVersion: generators.external-secrets.io/v1alpha1\nkind: ClusterGenerator\nmetadata: {name: sts}\nspec: {kind: STSSessionToken, generator: {stsSessionTokenSpec: {region: us-east-1, auth: {jwt: {serviceAccountRef: {name: web}}}}}}"
+	ask("a ClusterGenerator", cg)
 }
 
 // check that a store whose secret-store decision is equivalent, so it moves to the target's secret manager, asks nothing about its jwt ServiceAccount's role

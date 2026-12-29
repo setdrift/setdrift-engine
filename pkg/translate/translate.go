@@ -16,10 +16,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime"
 	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
@@ -396,7 +393,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}}
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
-	t.jwtStores = jwtStoresOf(objs)
+	t.jwtStores, t.storeUsers = jwtStoresOf(objs), storeUsersOf(objs)
 	// adding the associations the snapshot holds whose roles the reports don't name, a role whose policies weren't read, or one --cloud couldn't describe
 	for sa, role := range src.PodIdentity {
 		if _, ok := t.podIdentity[sa]; !ok {
@@ -575,6 +572,8 @@ type translator struct {
 	kept map[string]Identity
 	// jwtStores are the External Secrets AWS stores that authenticate with jwt, by the namespace/name of their ServiceAccount, jwtStoresOf gives them
 	jwtStores map[string][]*unstructured.Unstructured
+	// storeUsers are the External Secrets objects the export shows using each ClusterSecretStore, by its name, storeUsersOf gives them
+	storeUsers map[string][]string
 	// claimMin is the smallest size, in GiB rounded up, a claim of each StorageClass asks for, by class name
 	claimMin map[string]int
 	// profile is the target profile, nil when there's none
@@ -1839,33 +1838,65 @@ func (t *translator) podIdentityOf(ref string, o *unstructured.Unstructured) (st
 	return role, true
 }
 
-// storeRole takes a ServiceAccount with an EKS Pod Identity association, its IRSA annotation k and the association's role, and asks about the annotation's role when an External Secrets AWS store authenticates as the ServiceAccount with jwt
+// storeRole takes a ServiceAccount with an EKS Pod Identity association, its IRSA annotation k and the association's role, and asks about the annotation's role when an External Secrets AWS store or generator authenticates as the ServiceAccount with jwt
 // External Secrets reads the role from the annotation alone, never an association, external-secrets/external-secrets@v3.0.0 providers/v1/aws/auth/auth.go:56 and 269-296,
 // so keeping only the association's role would break the store, and it's a decision with no default
 func (t *translator) storeRole(p *Patch, ref string, o *unstructured.Unstructured, k, role string) {
 	v := o.GetAnnotations()[k]
-	var stores []string
-	for _, st := range t.jwtStores[qualified(o)] {
+	var stores, known []string
+	cluster := false
+	for _, st := range append(slices.Clone(t.jwtStores[qualified(o)]), t.jwtStores["*/"+o.GetName()]...) {
 		// checking if the store's secret-store decision is equivalent, if so it moves to the target's secret manager and doesn't authenticate as this ServiceAccount there
-		if !t.storeMoves(st) {
-			stores = append(stores, st.GetKind()+" "+qualified(st))
+		if t.storeMoves(st) {
+			continue
+		}
+		stores = append(stores, st.GetKind()+" "+qualified(st))
+		// checking if the store is cluster-wide and names no namespace for the ServiceAccount, if so it authenticates as it in whichever namespace uses it, and the users the export shows are only told
+		if wildcard(st) {
+			cluster = true
+			known = append(known, t.storeUsers[st.GetName()]...)
 		}
 	}
 	if v == "" || v == role || len(stores) == 0 {
 		return
 	}
 	slices.Sort(stores)
-	what := fmt.Sprintf("%s has the IRSA role %s (%s) as well as its EKS Pod Identity association's role. The External Secrets stores %s authenticate as it with jwt, and External Secrets reads the role from the annotation alone, so they ran as %s. keep-source keeps that role for them too, federating the %s cluster to it; leave-out takes the annotation off, and the stores fail until they authenticate another way",
-		ref, v, k, strings.Join(stores, ", "), v, t.tgt.Name)
+	names := esObjects(stores)
+	what := fmt.Sprintf("%s has the IRSA role %s (%s) as well as its EKS Pod Identity association's role. The External Secrets %s authenticate as it with jwt, and External Secrets reads the role from the annotation alone, so they ran as %s",
+		ref, v, k, names, v)
+	if cluster {
+		slices.Sort(known)
+		known = slices.Compact(known)
+		users := "nothing"
+		if len(known) > 0 {
+			users = strings.Join(known, ", ")
+		}
+		what += fmt.Sprintf(". A cluster-wide one that names no namespace for its ServiceAccount authenticates as the ServiceAccount of that name in the namespace of whatever uses it. Of what uses one, the export shows %s, and anything else in %s that uses one authenticates as this ServiceAccount too", users, o.GetNamespace())
+	}
+	what += fmt.Sprintf(". keep-source keeps that role for them too, federating the %s cluster to it; leave-out takes the annotation off, and they fail until they authenticate another way", t.tgt.Name)
 	switch t.decide(Decision{Feature: "identity-store/" + qualified(o), What: what, Options: []string{KeepSource, LeaveOut}, Basis: Fingerprint([]any{o.Object, stores})}) {
 	case KeepSource:
 		// kept beside the association's role under a key of its own, so RESTORE.md trusts both and the Pods are still given the association's
 		t.kept[qualified(o)+" external-secrets"] = Identity{Namespace: o.GetNamespace(), ServiceAccount: o.GetName(), Cloud: capability.AWS, ID: v, stores: stores, annotations: o.GetAnnotations(), audience: audienceOf(t.m.Cloud(capability.AWS).Identity, o.GetAnnotations())}
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s keeps its AWS role %s for the External Secrets stores %s: in AWS, have the role trust the %s cluster's OIDC issuer for it, as RESTORE.md shows", ref, v, strings.Join(stores, ", "), t.tgt.Name))
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s keeps its AWS role %s for the External Secrets %s: in AWS, have the role trust the %s cluster's OIDC issuer for it, as RESTORE.md shows", ref, v, names, t.tgt.Name))
 	case LeaveOut:
 		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
-		p.Why = append(p.Why, "its IRSA role "+v+" is left out, as decided, and the External Secrets stores "+strings.Join(stores, ", ")+" that authenticate as it fail until they authenticate another way")
+		p.Why = append(p.Why, "its IRSA role "+v+" is left out, as decided, and the External Secrets "+names+" that authenticate as it fail until they authenticate another way")
 	}
+}
+
+// esObjects names External Secrets stores and generators for people, like stores SecretStore shop/orders, ClusterSecretStore shared, from their kind and name
+func esObjects(objs []string) string {
+	noun := "stores"
+	if slices.ContainsFunc(objs, func(s string) bool {
+		return !strings.HasPrefix(s, "SecretStore ") && !strings.HasPrefix(s, "ClusterSecretStore ")
+	}) {
+		noun = "stores and generators"
+	}
+	if len(objs) == 1 {
+		noun = map[bool]string{true: "store", false: "generator"}[strings.HasPrefix(objs[0], "SecretStore ") || strings.HasPrefix(objs[0], "ClusterSecretStore ")]
+	}
+	return noun + " " + strings.Join(objs, ", ")
 }
 
 // storeMoves tells if an External Secrets store's secret-store decision is equivalent, chosen for the store as it is now, so it moves to the target's secret manager
@@ -1881,104 +1912,97 @@ func (t *translator) storeMoves(o *unstructured.Unstructured) bool {
 	return d.Basis == "" || d.Basis == basis
 }
 
-// jwtStoresOf takes the objects and gives back the External Secrets AWS stores that authenticate with jwt, by the namespace/name of the ServiceAccount each names
-// a SecretStore names one in its own namespace, a ClusterSecretStore one in the namespace it names, or else in the namespace of each ExternalSecret that uses the store
+// jwtPaths are where an External Secrets object authenticating to AWS with jwt names its ServiceAccount, by kind
+// a store's AWS provider, and the AWS generators', ECRAuthorizationToken and STSSessionToken, on their own or in a ClusterGenerator
+// external-secrets/external-secrets@v3.0.0 apis/generators/v1alpha1/types_ecr.go, types_sts.go and types_cluster.go:80 and 88, the only generators with AWSAuth
+var jwtPaths = map[string][][]string{
+	"SecretStore":           {{"spec", "provider", "aws", "auth", "jwt", "serviceAccountRef"}},
+	"ClusterSecretStore":    {{"spec", "provider", "aws", "auth", "jwt", "serviceAccountRef"}},
+	"ECRAuthorizationToken": {{"spec", "auth", "jwt", "serviceAccountRef"}},
+	"STSSessionToken":       {{"spec", "auth", "jwt", "serviceAccountRef"}},
+	"ClusterGenerator": {
+		{"spec", "generator", "ecrAuthorizationTokenSpec", "auth", "jwt", "serviceAccountRef"},
+		{"spec", "generator", "stsSessionTokenSpec", "auth", "jwt", "serviceAccountRef"},
+	},
+}
+
+// wildcard tells if an External Secrets object authenticates as its jwt ServiceAccount in the namespace of whatever uses it, a ClusterSecretStore naming no namespace for it, or a ClusterGenerator
+// a namespaced store or generator uses its own namespace, external-secrets/external-secrets@v3.0.0 providers/v1/aws/auth/auth.go:278-281 reads the ServiceAccount's namespace only for a cluster store
+func wildcard(o *unstructured.Unstructured) bool {
+	switch o.GetKind() {
+	case "ClusterGenerator":
+		return true
+	case "ClusterSecretStore":
+		v, _, _ := unstructured.NestedString(o.Object, "spec", "provider", "aws", "auth", "jwt", "serviceAccountRef", "namespace")
+		return v == ""
+	}
+	return false
+}
+
+// jwtStoresOf takes the objects and gives back the External Secrets AWS stores and generators that authenticate with jwt, by the namespace/name of the ServiceAccount each names
+// a namespaced one names one in its own namespace, a ClusterSecretStore one in the namespace it names, and one that authenticates in the namespace of whatever uses it is keyed */name, matching the ServiceAccount in every namespace
+// so a user the export doesn't show, through a label selector or a kind SetDrift doesn't read, never drops the question
 // external-secrets/external-secrets@v3.0.0 providers/v1/aws/auth/auth.go:278-281
 func jwtStoresOf(objs []*unstructured.Unstructured) map[string][]*unstructured.Unstructured {
-	// invoking clusterStoreNamespaces for the namespaces each ClusterSecretStore is used in
-	used := clusterStoreNamespaces(objs)
 	out := map[string][]*unstructured.Unstructured{}
 	for _, o := range objs {
-		if o.GroupVersionKind().Group != "external-secrets.io" || (o.GetKind() != "SecretStore" && o.GetKind() != "ClusterSecretStore") {
+		paths, ok := jwtPaths[o.GetKind()]
+		if o.GroupVersionKind().Group != "external-secrets.io" && o.GroupVersionKind().Group != "generators.external-secrets.io" || !ok {
 			continue
 		}
-		name, _, _ := unstructured.NestedString(o.Object, "spec", "provider", "aws", "auth", "jwt", "serviceAccountRef", "name")
-		if name == "" {
-			continue
-		}
-		nss := []string{o.GetNamespace()}
-		if o.GetKind() == "ClusterSecretStore" {
-			nss = slices.Sorted(maps.Keys(used[o.GetName()]))
-			if v, ok, _ := unstructured.NestedString(o.Object, "spec", "provider", "aws", "auth", "jwt", "serviceAccountRef", "namespace"); ok && v != "" {
-				nss = []string{v}
+		for _, path := range paths {
+			name, _, _ := unstructured.NestedString(o.Object, append(slices.Clone(path), "name")...)
+			if name == "" {
+				continue
 			}
-		}
-		for _, ns := range nss {
+			ns := o.GetNamespace()
+			switch {
+			case wildcard(o):
+				ns = "*"
+			case o.GetKind() == "ClusterSecretStore":
+				ns, _, _ = unstructured.NestedString(o.Object, append(slices.Clone(path), "namespace")...)
+			}
 			out[ns+"/"+name] = append(out[ns+"/"+name], o)
+			break
 		}
 	}
 	return out
 }
 
-// clusterStoreNamespaces takes the objects and gives back, by ClusterSecretStore name, the namespaces of the ExternalSecrets that use it
-// a ClusterExternalSecret's ExternalSecrets are in the namespaces it lists, and those of the exported Namespaces its selectors match
-func clusterStoreNamespaces(objs []*unstructured.Unstructured) map[string]map[string]bool {
-	out := map[string]map[string]bool{}
-	add := func(store, ns string) {
-		if out[store] == nil {
-			out[store] = map[string]bool{}
-		}
-		out[store][ns] = true
-	}
-	var nsObjs []*unstructured.Unstructured
-	for _, o := range objs {
-		if o.GroupVersionKind().Group == "" && o.GetKind() == "Namespace" {
-			nsObjs = append(nsObjs, o)
-		}
-	}
+// storeUsersOf takes the objects and gives back, by ClusterSecretStore name, the External Secrets objects the export shows using it, for the decision's text only
+// ExternalSecret and ClusterExternalSecret through their store refs, PushSecret and ClusterPushSecret through secretStoreRefs that name it, a ref by label selector isn't counted
+func storeUsersOf(objs []*unstructured.Unstructured) map[string][]string {
+	out := map[string][]string{}
 	for _, o := range objs {
 		if o.GroupVersionKind().Group != "external-secrets.io" {
 			continue
 		}
+		var refs []any
 		switch o.GetKind() {
 		case "ExternalSecret":
-			for _, s := range clusterStoresOf(o.Object, "spec") {
-				add(s, o.GetNamespace())
-			}
+			refs = storeRefsOf(o.Object, "spec")
 		case "ClusterExternalSecret":
-			stores := clusterStoresOf(o.Object, "spec", "externalSecretSpec")
-			if len(stores) == 0 {
+			refs = storeRefsOf(o.Object, "spec", "externalSecretSpec")
+		case "PushSecret":
+			refs, _, _ = unstructured.NestedSlice(o.Object, "spec", "secretStoreRefs")
+		case "ClusterPushSecret":
+			refs, _, _ = unstructured.NestedSlice(o.Object, "spec", "pushSecretSpec", "secretStoreRefs")
+		}
+		for _, r := range refs {
+			m, ok := r.(map[string]any)
+			if !ok {
 				continue
 			}
-			nss, _, _ := unstructured.NestedStringSlice(o.Object, "spec", "namespaces")
-			var sels []any
-			if v, ok, _ := unstructured.NestedMap(o.Object, "spec", "namespaceSelector"); ok {
-				sels = append(sels, v)
-			}
-			if v, ok, _ := unstructured.NestedSlice(o.Object, "spec", "namespaceSelectors"); ok {
-				sels = append(sels, v...)
-			}
-			for _, sel := range sels {
-				m, ok := sel.(map[string]any)
-				if !ok {
-					continue
-				}
-				var ls metav1.LabelSelector
-				if runtime.DefaultUnstructuredConverter.FromUnstructured(m, &ls) != nil {
-					continue
-				}
-				s, err := metav1.LabelSelectorAsSelector(&ls)
-				if err != nil {
-					continue
-				}
-				for _, n := range nsObjs {
-					if s.Matches(labels.Set(n.GetLabels())) {
-						nss = append(nss, n.GetName())
-					}
-				}
-			}
-			for _, s := range stores {
-				for _, ns := range nss {
-					add(s, ns)
-				}
+			if name, _ := m["name"].(string); name != "" && m["kind"] == "ClusterSecretStore" {
+				out[name] = append(out[name], o.GetKind()+" "+qualified(o))
 			}
 		}
 	}
 	return out
 }
 
-// clusterStoresOf gives back the ClusterSecretStores an ExternalSecret spec at path names, in its secretStoreRef and the storeRefs of its data and dataFrom sources
-func clusterStoresOf(obj map[string]any, path ...string) []string {
+// storeRefsOf gives back the store refs of an ExternalSecret spec at path, its secretStoreRef and the storeRefs of its data and dataFrom sources
+func storeRefsOf(obj map[string]any, path ...string) []any {
 	spec, _, _ := unstructured.NestedMap(obj, path...)
 	refs := []any{spec["secretStoreRef"]}
 	for _, k := range []string{"data", "dataFrom"} {
@@ -1991,17 +2015,7 @@ func clusterStoresOf(obj map[string]any, path ...string) []string {
 			}
 		}
 	}
-	var out []string
-	for _, r := range refs {
-		m, ok := r.(map[string]any)
-		if !ok {
-			continue
-		}
-		if name, _ := m["name"].(string); name != "" && m["kind"] == "ClusterSecretStore" {
-			out = append(out, name)
-		}
-	}
-	return out
+	return refs
 }
 
 // podIdentityAgentMayRun tells if the source may have run the EKS Pod Identity Agent, which every association needs, true unless the source's components are known and neither the agent nor EKS Auto Mode, which runs the agent on its own nodes, is among them
