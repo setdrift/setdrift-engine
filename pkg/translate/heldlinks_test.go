@@ -1,6 +1,6 @@
 // tests that translate refuses a link in cloud-resources/ rather than following it out of the export
 
-package main
+package translate
 
 import (
 	"os"
@@ -30,7 +30,7 @@ func TestHeldObjectsRefusesLinks(t *testing.T) {
 	if err := os.Symlink(secret, filepath.Join(dir, "bucket.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	// invoking heldObjects to read cloud-resources/, its defined in translate.go
+	// invoking heldObjects to read cloud-resources/, its defined in exportsource.go
 	objs, err := heldObjects(root)
 	// checking if the link was refused, if not the file outside was read
 	if err == nil || !strings.Contains(err.Error(), "isn't a regular file") {

@@ -1,37 +1,24 @@
 // writes an export's set for another platform, like an EKS export for GKE, as an overlay beside the export's own sets, for setdrift translate
-// the translation itself lives in pkg/translate, this file handles the flags, the export's files and the printed result
+// reading the export and the translation itself live in pkg/translate, this file handles the flags and the printed result
 
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
-	apiresource "k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"sigs.k8s.io/yaml"
 
-	"setdrift.io/setdrift-engine/internal/imageref"
 	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/capability"
-	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
-	"setdrift.io/setdrift-engine/pkg/identity"
 	"setdrift.io/setdrift-engine/pkg/platform"
-	"setdrift.io/setdrift-engine/pkg/profile"
-	"setdrift.io/setdrift-engine/pkg/redact"
-	"setdrift.io/setdrift-engine/pkg/resource"
-	"setdrift.io/setdrift-engine/pkg/snapshot"
-	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 	"setdrift.io/setdrift-engine/pkg/translate"
 	"setdrift.io/setdrift-engine/pkg/verify"
@@ -107,33 +94,18 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 	if err != nil {
 		return err
 	}
-	// invoking kustomize.ReadExportInfo to learn which platform the export came from, its defined in pkg/emit/kustomize/exportinfo.go
-	info, err := kustomize.ReadExportInfo(root)
+	// invoking translate.FromExport to read the export and work out the translation with the choices the flags make, its defined in pkg/translate/export.go
+	r, in, err := translate.FromExport(root, to, translate.Options{Mode: o.mode, Profile: prof, Unmatched: o.unmatched, AcceptUnenforced: o.acceptUnenforced, Map: m})
+	// checking if a flag had nothing to act on, if so its said on stderr, also when the translation then failed
+	if in != nil {
+		for _, w := range in.Warnings {
+			fmt.Fprintln(cmd.ErrOrStderr(), w)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	// invoking sourcePlatform to tell which platform the export came from, its defined below
-	from := sourcePlatform(m, info)
-	// invoking verify.Build to build the generic set the same way verify does, its defined in pkg/verify/dryrun.go
-	objs, err := verify.Build(root, root)
-	if err != nil {
-		return err
-	}
-	// invoking translate.ReadDecisions to carry over the choices of an earlier run, its defined in pkg/translate/write.go
-	earlier, err := translate.ReadDecisions(filepath.Join(root, filepath.FromSlash(m.TranslationDir(from, to))))
-	if err != nil {
-		return err
-	}
-	// invoking source to gather what the export recorded about its source, its defined below
-	known, shape, err := o.source(root, info, prof)
-	if err != nil {
-		return err
-	}
-	// invoking decide to work out the patches and decisions with the choices the flags make, its defined below
-	r, err := o.decide(cmd, objs, from, to, m, earlier, known)
-	if err != nil {
-		return err
-	}
+	from := in.From
 	tgt := m.For(to)
 	// the overlay's directory, like translations/te2g
 	outDir := filepath.Join(root, filepath.FromSlash(r.Dir))
@@ -142,8 +114,12 @@ func (o *translateOptions) run(cmd *cobra.Command, dir string) error {
 		// invoking askDecisions to write the file and say what needs choosing, its defined below
 		return askDecisions(cmd.OutOrStdout(), outDir, tgt.Name, r.Decisions, und)
 	}
-	// invoking writeOverlay to write the translation into the export, its defined below
-	if err := writeOverlay(cmd, root, r, info, shape); err != nil {
+	// checking if earlier decisions name what the export no longer has, if so theyre dropped and said
+	if len(r.Stale) > 0 {
+		printStale(cmd.ErrOrStderr(), r.Stale)
+	}
+	// invoking translate.WriteExport to write the overlay with its RESTORE.md into the export, its defined in pkg/translate/export.go
+	if err := translate.WriteExport(r, in, version.Version); err != nil {
 		return err
 	}
 	src := "a cluster on no known cloud"
@@ -201,86 +177,6 @@ func (o *translateOptions) checkSource(dir string, to platform.Distribution) err
 	return nil
 }
 
-// sourcePlatform takes the capability map and what the export recorded, and gives back the platform whose directory the export's platform set is, Unknown when it recorded none
-func sourcePlatform(m *capability.Map, info *kustomize.ExportInfo) platform.Distribution {
-	from := platform.Unknown
-	// checking if the export recorded its platform set, if not the source is unknown
-	if info == nil || info.PlatformDir == "" {
-		return from
-	}
-	// going through the map's platforms for the one with that directory
-	for _, p := range m.Platforms {
-		// checking if its directory is the export's platform set, if so its the source
-		if p.Translate.Dir == info.PlatformDir {
-			from = p.Distribution
-		}
-	}
-	return from
-}
-
-// source takes the cluster's directory, what the export recorded and the target profile, and gathers what the translation knows about the source
-// it also gives back the source's shape, its ranges go to the translation and its nodes to the target's create command
-func (o *translateOptions) source(root string, info *kustomize.ExportInfo, prof *targetprofile.Profile) (translate.Source, translate.Shape, error) {
-	known := translate.Source{}
-	// checking if the export recorded the source's region and network policy engine, if so the translation uses them
-	if info != nil {
-		known.Region, known.NetworkPolicy, known.CloudRead = info.Region, info.NetworkPolicy, info.CloudRead
-		known.NetworkPolicyVersions, known.NetworkPolicySettings = info.NetworkPolicyVersions, info.NetworkPolicySettings
-	}
-	known.Profile, known.Mode = prof, o.mode
-	// invoking sourceShape to read the source cluster's shape from the export's snapshot, its defined below
-	shape := sourceShape(root, info)
-	known.Ranges = translate.Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
-	known.Components, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.WorkloadIdentity, shape.ComponentVersions
-	var err error
-	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
-	if known.Held, err = heldObjects(root); err != nil {
-		return known, shape, err
-	}
-	// invoking identityReports to read what each identity may do, from the export's platform/<cloud>/identities/, its defined below
-	if known.Identities, err = identityReports(root); err != nil {
-		return known, shape, err
-	}
-	// checking if the export holds identity reports, if so it read the cloud, which an export from before cloudRead was recorded doesnt say
-	known.CloudRead = known.CloudRead || len(known.Identities) > 0
-	return known, shape, nil
-}
-
-// decide takes the generic set and what translate.Translate needs, works out the patches and decisions, and applies the choices --accept-unenforced-network-policies and --unmatched make
-// a flag with nothing to choose warns, a flag that chooses something works the translation out again so the choice takes effect
-func (o *translateOptions) decide(cmd *cobra.Command, objs []*unstructured.Unstructured, from, to platform.Distribution, m *capability.Map, earlier []translate.Decision, known translate.Source) (*translate.Result, error) {
-	// invoking translate.Translate to work out the patches and decisions, its defined in pkg/translate/translate.go
-	r, err := translate.Translate(objs, from, to, m, earlier, known)
-	if err != nil {
-		return nil, err
-	}
-	// checking if the NetworkPolicies were accepted unenforced, if so the decision records it, and a flag with no policies to accept warns
-	if o.acceptUnenforced {
-		i := slices.IndexFunc(r.Decisions, func(d translate.Decision) bool { return d.Feature == translate.NetworkPolicyFeature })
-		// checking if theres a NetworkPolicy decision to record it in, if not the warning says why
-		switch {
-		case i >= 0:
-			r.Decisions[i].Choose = translate.AcceptUnenforced
-		case r.NetworkPolicies == 0:
-			fmt.Fprintln(cmd.ErrOrStderr(), "--accept-unenforced-network-policies: the export has no NetworkPolicies, so the flag has no effect")
-		default:
-			fmt.Fprintln(cmd.ErrOrStderr(), "--accept-unenforced-network-policies: the export doesn't say the source enforced its NetworkPolicies, so there's no decision to record")
-		}
-	}
-	// checking if no choice was given for the undecided features and the NetworkPolicies werent accepted, if so the first translation stands
-	if o.unmatched == "" && !o.acceptUnenforced {
-		return r, nil
-	}
-	for i := range r.Decisions {
-		// checking if --unmatched was given and the decision is open and offers a choice it answers, if so its chosen, its defined in pkg/translate/translate.go
-		if c := r.Decisions[i].Unmatched(o.unmatched); o.unmatched != "" && r.Decisions[i].Choose == "" && c != "" {
-			r.Decisions[i].Choose = c
-		}
-	}
-	// working the translation out again, so the choices take effect
-	return translate.Translate(objs, from, to, m, r.Decisions, known)
-}
-
 // askDecisions takes the overlay's directory, the target's name, every decision and the undecided ones, writes the decisions file and says what needs choosing
 // it gives back the terminal error translate stops with
 func askDecisions(w io.Writer, outDir, target string, decisions, und []translate.Decision) error {
@@ -319,32 +215,6 @@ func askDecisions(w io.Writer, outDir, target string, decisions, und []translate
 	// saying where the file is and how to finish, then stopping with a terminal error
 	fmt.Fprintf(w, "\nWrote %s: set choose for each (%s), then run translate again%s.\n", filepath.Join(outDir, translate.DecisionsFile), strings.Join(und[0].Options, ", "), unmatchedHint(und))
 	return errors.New("translation stopped: decisions needed")
-}
-
-// writeOverlay takes the cluster's directory, the translation, what the export recorded and the source's shape, and writes the overlay with its RESTORE.md
-func writeOverlay(cmd *cobra.Command, root string, r *translate.Result, info *kustomize.ExportInfo, shape translate.Shape) error {
-	// invoking rootResources to read the generic set's directories from the cluster's kustomization, its defined below
-	res, err := rootResources(root)
-	if err != nil {
-		return err
-	}
-	// checking if earlier decisions name what the export no longer has, if so theyre dropped and said
-	if len(r.Stale) > 0 {
-		printStale(cmd.ErrOrStderr(), r.Stale)
-	}
-	// what RESTORE.md says about the source, the directory's name until the export says better
-	ri := translate.RestoreInfo{Cluster: filepath.Base(root)}
-	// checking if the export recorded the source, if so RESTORE.md names its cluster and version
-	if info != nil {
-		ri.Cluster, ri.SourceVersion = info.Cluster, info.KubernetesVersion
-	}
-	// invoking volumeClaims to list the claims whose disks stay on the source cloud, its defined below
-	if ri.Volumes, err = volumeClaims(root); err != nil {
-		return err
-	}
-	ri.Shape = shape
-	// invoking translate.Write to write the overlay, its defined in pkg/translate/write.go
-	return translate.Write(root, r, res, version.Version, ri)
 }
 
 // printStale takes the dropped decisions and says them on one line, shellmd.Comment keeps control and bidi characters off the terminal, it's defined in internal/shellmd
@@ -422,236 +292,6 @@ func checkExportPath(dir string) error {
 		return fmt.Errorf("%s is a snapshot, and translate works on an export, the directory setdrift export writes (setdrift export -o <directory>). A snapshot can be compared with setdrift diff", dir)
 	}
 	return fmt.Errorf("%s is a file: give the directory setdrift export wrote", dir)
-}
-
-// heldObjects takes the cluster's directory and reads the cloud-resource objects export held back in cloud-resources/, none for an export without it
-// translate gives each one a decision, theyre not in the generic set it builds
-func heldObjects(root string) ([]*unstructured.Unstructured, error) {
-	var out []*unstructured.Unstructured
-	dir := filepath.Join(root, "cloud-resources")
-	// walking cloud-resources/ for its yaml files
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		// checking if cloud-resources/ doesnt exist, if so the walk ends with none
-		if errors.Is(err, os.ErrNotExist) && path == dir {
-			return filepath.SkipDir
-		}
-		// checking if the walk failed here, or its a directory or another file, if so its passed over or the error given back
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".yaml") {
-			return err
-		}
-		// checking if its a regular file, a link could point outside the export, at a file that isnt the export's to read, like verify's sealed build refuses
-		if !d.Type().IsRegular() {
-			return fmt.Errorf("%s isn't a regular file: an export holds only files, so a link here isn't followed", path)
-		}
-		b, err := os.ReadFile(path) //#nosec G304,G122 -- a regular file inside the export directory the user named
-		if err != nil {
-			return err
-		}
-		var m map[string]any
-		// checking if the file is a readable object, if not its named in the error
-		if err := yaml.Unmarshal(b, &m); err != nil || m == nil {
-			return fmt.Errorf("%s isn't a readable Kubernetes object: fix it, or export again", path)
-		}
-		out = append(out, &unstructured.Unstructured{Object: m})
-		return nil
-	})
-	return out, err
-}
-
-// volumeClaims takes the cluster's directory and lists the claims the export pre-binds a volume for, restore/volumes/<namespace>/<claim>.yaml, as namespace/claim
-// an export without volumes has no restore/volumes
-// any other read error is given back, since otherwise RESTORE.md would leave out data that doesnt come over
-func volumeClaims(root string) ([]string, error) {
-	var out []string
-	dir := filepath.Join(root, "restore", "volumes")
-	nss, err := os.ReadDir(dir)
-	// checking if theres no restore/volumes, if so the export pre-binds no volume
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	// going through each namespace directory
-	for _, ns := range nss {
-		// checking if its a file, if so its skipped
-		if !ns.IsDir() {
-			continue
-		}
-		files, err := os.ReadDir(filepath.Join(dir, ns.Name()))
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range files {
-			// checking if its a yaml file, if so its name is the claim
-			if name, ok := strings.CutSuffix(f.Name(), ".yaml"); ok {
-				out = append(out, ns.Name()+"/"+name)
-			}
-		}
-	}
-	return out, nil
-}
-
-// rootResources takes the cluster's directory and reads the resources its kustomization.yaml lists, the generic set's directories, for the overlay to build on
-func rootResources(root string) ([]string, error) {
-	b, err := os.ReadFile(filepath.Join(root, "kustomization.yaml")) //#nosec G304 -- the export directory the user named
-	if err != nil {
-		return nil, err
-	}
-	// the one part of the kustomization read here
-	var k struct {
-		// the paths the kustomization lists
-		Resources []string `json:"resources"`
-	}
-	// invoking redact.ParseError so yaml's message never quotes the file, its defined in pkg/redact/parse.go
-	if err := yaml.Unmarshal(b, &k); err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(root, "kustomization.yaml"), redact.ParseError(err))
-	}
-	return k.Resources, nil
-}
-
-// imageVersions takes a snapshot and gives back the versions its Deployments, DaemonSets and StatefulSets run each component at, by component name
-// the profile keeps only its first workload's version, so a component run at two versions shows here, and the objects are decoded only for the workload kinds, read from each resource's apiVersion and kind
-func imageVersions(s *snapshotv1alpha1.Snapshot) map[string][]string {
-	var objs []*resource.Object
-	for _, r := range s.GetResources() {
-		// the group is the apiVersion's part before its slash, empty for the core group, whose apiVersion has none
-		group, _, ok := strings.Cut(r.GetApiVersion(), "/")
-		if !ok {
-			group = ""
-		}
-		// checking if its a workload, by group and kind, the rest arent decoded
-		if !slices.Contains(profile.WorkloadKinds, group+"/"+r.GetKind()) {
-			continue
-		}
-		var m map[string]any
-		// checking if the manifest decodes, one that doesnt is left out, and its component then shows no version
-		if err := json.Unmarshal([]byte(r.GetManifestJson()), &m); err != nil {
-			continue
-		}
-		objs = append(objs, resource.New(&unstructured.Unstructured{Object: m}))
-	}
-	// invoking profile.ImageVersions to read the versions, its defined in pkg/profile/components.go
-	return profile.ImageVersions(objs)
-}
-
-// oneVersion takes the versions a component's workloads run and the version the profile listed it with, and gives back its version when theres one, empty when its unknown
-// its unknown when no workload in the snapshot runs it, when its workloads run more than one, or when a tag isnt a version, and the profile's own, when it has one, must agree, so a gap gated on a version is said whenever the snapshot cant settle it
-func oneVersion(versions []string, listed string) string {
-	if len(versions) == 0 {
-		return ""
-	}
-	// checking if the profile listed a version, if so its one of the values, empty when its tag isnt a version
-	if listed != "" {
-		if _, ok := imageref.ParseVersion(listed); !ok {
-			listed = ""
-		}
-		versions = append(slices.Clone(versions), listed)
-	}
-	if v := versions[0]; v != "" && !slices.ContainsFunc(versions, func(o string) bool { return o != v }) {
-		return v
-	}
-	return ""
-}
-
-// sourceShape takes the cluster's directory and the export info, and reads the source cluster's shape from the snapshot the export took, its ranges and nodes
-// it gives back an empty shape when theres no snapshot or it cant be read, the target's create command then leaves those out
-func sourceShape(root string, info *kustomize.ExportInfo) translate.Shape {
-	var sh translate.Shape
-	// invoking exportSnapshot to find the snapshot taken with the export, its defined in difftranslation.go
-	path, err := exportSnapshot(root, info)
-	// checking if theres no snapshot to find, if so the shape stays empty
-	if err != nil {
-		return sh
-	}
-	// checking if its a regular file, a link could point outside the export
-	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
-		return sh
-	}
-	raw, err := os.ReadFile(path) //#nosec G304 -- the export's own snapshot, a regular file found by the time the export recorded
-	// checking if it cant be read, if so the shape stays empty
-	if err != nil {
-		return sh
-	}
-	// invoking snapshot.Parse to decode it, its defined in pkg/snapshot/snapshot.go
-	s, err := snapshot.Parse(raw)
-	// checking if it doesnt decode, if so the shape stays empty
-	if err != nil {
-		return sh
-	}
-	net := s.GetInventory().GetProfile().GetNetwork()
-	sh.PodCIDRs, sh.ServiceCIDRs = net.GetPodCidrs(), net.GetServiceCidrs()
-	for _, n := range net.GetNodeRanges() {
-		if c := n.GetCidr(); c != "" {
-			sh.NodeCIDRs = append(sh.NodeCIDRs, c)
-		}
-	}
-	// invoking imageVersions for the versions the snapshot's workloads run each component at, its defined below
-	versions := imageVersions(s)
-	// going through the profile's components for their names and versions, translate's feature notes read them
-	for _, c := range s.GetInventory().GetProfile().GetComponents() {
-		sh.Components = append(sh.Components, c.GetName())
-		// invoking oneVersion for the single version the component runs at, its defined below
-		if v := oneVersion(versions[c.GetName()], c.GetVersion()); v != "" {
-			if sh.ComponentVersions == nil {
-				sh.ComponentVersions = map[string]string{}
-			}
-			sh.ComponentVersions[c.GetName()] = v
-		}
-	}
-	sh.WorkloadIdentity = s.GetInventory().GetProfile().GetWorkloadIdentity()
-	n := s.GetInventory().GetNodes()
-	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())
-	// checking if the allocatable totals read as quantities, if so theyre kept as millicores and bytes
-	if q, err := apiresource.ParseQuantity(n.GetCpu()); err == nil {
-		sh.MilliCPU = q.MilliValue()
-	}
-	if q, err := apiresource.ParseQuantity(n.GetMemory()); err == nil {
-		sh.MemoryBytes = q.Value()
-	}
-	// going through the nodes' platforms for arm64
-	for p := range n.GetPlatforms() {
-		// checking if its arm64, if so the shape needs arm nodes
-		if strings.HasSuffix(p, "/arm64") {
-			sh.Arm = true
-		}
-	}
-	return sh
-}
-
-// identityReports takes the cluster's directory and reads the identity reports export wrote in platform/<cloud>/identities/, none when --cloud read no permissions
-// translate maps each identity on another cloud to the target cloud's equivalent
-func identityReports(root string) ([]identity.Report, error) {
-	paths, err := filepath.Glob(filepath.Join(root, "platform", "*", "identities", "*.json"))
-	if err != nil {
-		return nil, err
-	}
-	var out []identity.Report
-	// reading each report
-	for _, path := range paths {
-		// checking if its a regular file, a link could point outside the export
-		fi, err := os.Lstat(path)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
-		}
-		if !fi.Mode().IsRegular() {
-			return nil, fmt.Errorf("%s isn't a regular file: an export holds only files, so a link here isn't followed", path)
-		}
-		b, err := os.ReadFile(path) //#nosec G304 -- a regular file inside the export directory the user named
-		if err != nil {
-			return nil, err
-		}
-		var r identity.Report
-		// checking if the file is a report, if not its named in the error
-		if err := json.Unmarshal(b, &r); err != nil {
-			return nil, fmt.Errorf("%s isn't an identity report SetDrift wrote: %w", path, err)
-		}
-		if r.ServiceAccount == "" || r.Cloud == "" {
-			return nil, fmt.Errorf("%s isn't an identity report SetDrift wrote: fix it, or export again", path)
-		}
-		out = append(out, r)
-	}
-	return out, nil
 }
 
 // unmatchedHint gives back the end of the stopping line that offers --unmatched, only with the values that answer every open decision, empty when none does

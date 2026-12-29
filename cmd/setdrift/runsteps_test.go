@@ -6,10 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"setdrift.io/setdrift-engine/pkg/capability"
-	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
-	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
 // check that --map-namespace and --map-value turn into maps, and that a pair given wrong is refused naming its flag
@@ -65,27 +61,6 @@ func TestDiffNamespacesToRead(t *testing.T) {
 	}
 	if !slices.Equal(a, []string{"shop", "web"}) || !slices.Equal(b, []string{"shop-prod", "web"}) {
 		t.Errorf("namespaces with -n = %v, %v", a, b)
-	}
-}
-
-// check that translate's source is the platform whose directory the export's platform set is, and unknown without one
-func TestTranslateSourcePlatform(t *testing.T) {
-	// invoking capability.Load for the map that names the platforms, its defined in pkg/capability/capability.go
-	m, err := capability.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := m.For(platform.EKS).Translate.Dir
-	// invoking sourcePlatform on an export with the EKS platform set, its defined in translate.go
-	if got := sourcePlatform(m, &kustomize.ExportInfo{PlatformDir: dir}); got != platform.EKS {
-		t.Errorf("sourcePlatform(%s) = %q, want eks", dir, got)
-	}
-	// checking an export without a recorded platform set, or none at all, is from an unknown platform
-	if got := sourcePlatform(m, &kustomize.ExportInfo{}); got != platform.Unknown {
-		t.Errorf("sourcePlatform(no set) = %q", got)
-	}
-	if got := sourcePlatform(m, nil); got != platform.Unknown {
-		t.Errorf("sourcePlatform(nil) = %q", got)
 	}
 }
 
