@@ -122,8 +122,8 @@ type Agent struct {
 	lastRequest time.Time
 	// the last self-check's outcome, nil before the first
 	permissions *Permissions
-	// the groups other than the built-in ones the last self-check found the agent's rules grant, for the command that grants more
-	granted []string
+	// what the last self-check found for the findings besides the groups: the groups its rules grant, and the aggregated APIs
+	unread unreadState
 	// when the next send may be tried, after a failure
 	nextTry time.Time
 	backoff time.Duration
@@ -477,9 +477,18 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	a.blankReported(ctx, s)
 	// naming in one finding every API group the agent can't read, with the command that grants them, its defined in unread.go
 	a.mu.Lock()
-	unread, granted := unreadOf(a.permissions), a.granted
+	st := a.unread
+	st.checked = unreadOf(a.permissions)
 	a.mu.Unlock()
-	a.unreadFinding(s, unread, granted)
+	named := healthUnread(a.unreadFinding(s, st))
+	// the health report names what the findings do, the capture's listed types left out
+	a.mu.Lock()
+	if a.permissions != nil && !slices.EqualFunc(a.permissions.Unread, named, sameUnread) {
+		p := *a.permissions
+		p.Unread = named
+		a.permissions = &p
+	}
+	a.mu.Unlock()
 	// invoking userHash to hash only the manifests export writes, its defined below
 	content := userHash(s)
 	a.mu.Lock()

@@ -59,7 +59,7 @@ func newFakeAuthz(grants []grant, objs ...runtime.Object) *fakeAuthz {
 			// a grant in every namespace answers in any, a namespace's only there
 			// a grant limited to names allows only a review of one of them, as RBAC does
 			named := len(g.names) == 0 || slices.Contains(g.names, ra.Name)
-			if !g.rulesOnly && named && g.group == ra.Group && (g.resource == res || (g.resource == "*" && ra.Subresource == "")) && (g.verb == ra.Verb || g.verb == "*") && (g.ns == "" || g.ns == ra.Namespace) {
+			if !g.rulesOnly && named && g.group == ra.Group && resourceMatches(g.resource, ra.Resource, ra.Subresource) && (g.verb == ra.Verb || g.verb == "*") && (g.ns == "" || g.ns == ra.Namespace) {
 				r.Status = authorizationv1.SubjectAccessReviewStatus{Allowed: true, Reason: g.reason}
 				return true, r, nil
 			}
@@ -414,6 +414,23 @@ func sortedCopy(s []string) []string {
 		set[x] = true
 	}
 	return sortedKeys(set)
+}
+
+// resourceMatches tells if a rule's resource covers the one asked about, as RBAC's does: * covers every resource and subresource,
+// */sub the subresource of any, res/* every subresource of res
+func resourceMatches(rule, resource, subresource string) bool {
+	asked := resource
+	if subresource != "" {
+		asked += "/" + subresource
+	}
+	switch {
+	case rule == "*" || rule == asked:
+		return true
+	case subresource != "" && rule == "*/"+subresource:
+		return true
+	default:
+		return subresource != "" && rule == resource+"/*"
+	}
 }
 
 // Copyright The SetDrift Authors

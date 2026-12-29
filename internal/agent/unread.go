@@ -18,6 +18,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 
@@ -233,32 +234,45 @@ func grantedGroups(rules []authorizationv1.ResourceRule) []string {
 // since a longer one locks the gatekeeper down; lists past their share are cut short with a count
 const maxFindingText = 4 << 10
 
-// the shares of maxFindingText: the groups named, each group's kinds, and the command
+// the shares of maxFindingText: the groups named, each group's kinds within them, the command and the values line, which with the rest of the text
+// stay inside it, so capText never cuts a real message
 const (
-	maxNamedText   = 1200
+	maxNamedText   = 1000
 	maxKindsText   = 200
-	maxCommandText = 1600
+	maxCommandText = 1200
+	maxValuesText  = 1200
 )
 
 // semver is a release's version, the chart's version is the same without the v; a dev build like v0.5.0-3-gabc names no chart
 var semver = regexp.MustCompile(`^v?([0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?)$`)
 
-// the chart's rbac modes, the RBAC_GROUPS it sets: CRD groups looked up at install, the rendered list without a cluster, or no custom resources
+// the chart's rbac modes, the RBAC_GROUPS it sets: CRD groups looked up at install, the rendered list without a cluster, no custom resources,
+// or a ClusterRole you apply yourself, with rbac.create=false
 const (
 	RBACLookup   = "lookup"
 	RBACRendered = "rendered"
 	RBACOff      = "off"
+	RBACManual   = "manual"
 )
+
+// unreadState is what the last self-check found for the findings: the groups it can't read, the groups other than built-in ones its rules grant,
+// the groups an aggregated API serves, by the APIServices it read, and whether it could read them
+type unreadState struct {
+	checked     []UnreadGroup
+	granted     []string
+	aggregated  map[string]string
+	apiServices bool
+}
 
 // unreadFinding takes the snapshot and the groups the last check found, and adds the findings naming every group the agent can't read
 // with them it counts the types the capture was refused everywhere (the LIST_FAILED ones), so a type the check missed is still named,
 // and leaves out the types the capture listed, so a check's kept answer that's out of date names nothing
 // a group an aggregated API serves is opt-in, so it gets its own UNREAD_AGGREGATED_GROUP finding, optional, and the rest one UNREAD_GROUPS finding to fix
-func (a *Agent) unreadFinding(s *snapshotv1alpha1.Snapshot, checked []UnreadGroup, granted []string) {
-	listed := map[schema.GroupKind]bool{}
-	for _, l := range s.GetScope().GetListed() {
-		listed[schema.GroupKind{Group: l.GetGroup(), Kind: l.GetKind()}] = true
-	}
+// a group that may be one, when neither the check nor the snapshot read the APIServices, is held back as optional too, so the fix never grants it
+// it gives back the groups the findings name, for the health report
+func (a *Agent) unreadFinding(s *snapshotv1alpha1.Snapshot, st unreadState) []UnreadGroup {
+	checked, granted := st.checked, st.granted
+	listed := listedKinds(s)
 	byGroup := map[string][]string{}
 	add := func(group, kind string) {
 		if listed[schema.GroupKind{Group: group, Kind: kind}] {
@@ -292,11 +306,26 @@ func (a *Agent) unreadFinding(s *snapshotv1alpha1.Snapshot, checked []UnreadGrou
 		}
 	}
 	crds, aggregated := crdGroups(s), aggregatedGroups(s)
+	// known tells if the APIServices were read, by the check, or by the capture, which listed them or holds one, as every cluster has the built-in groups' own
+	known := st.apiServices || listed[schema.GroupKind{Group: "apiregistration.k8s.io", Kind: "APIService"}] ||
+		slices.ContainsFunc(s.GetResources(), func(r *snapshotv1alpha1.Resource) bool {
+			return r.GetKind() == "APIService" && strings.HasPrefix(r.GetApiVersion(), "apiregistration.k8s.io/")
+		})
+	for g, svc := range st.aggregated {
+		if aggregated[g] == "" {
+			aggregated[g] = svc
+		}
+	}
 	var fix, optional []UnreadGroup
 	for _, g := range unreadGroups(byGroup) {
-		if aggregated[g.Group] != "" && !crds[g.Group] {
+		switch {
+		case aggregated[g.Group] != "" && !crds[g.Group]:
 			optional = append(optional, g)
-		} else {
+		case !known && !crds[g.Group] && !slices.Contains(builtinGroups, g.Group):
+			// it may be an aggregated API, so it's held back from the fix
+			aggregated[g.Group] = unknownService
+			optional = append(optional, g)
+		default:
 			fix = append(fix, g)
 		}
 	}
@@ -313,6 +342,37 @@ func (a *Agent) unreadFinding(s *snapshotv1alpha1.Snapshot, checked []UnreadGrou
 	for _, g := range optional {
 		a.aggregatedFinding(s, g, aggregated[g.Group], a.extraGroups(granted, crds, append(slices.Clone(pending), g.Group)))
 	}
+	return unreadGroups(byGroup)
+}
+
+// the most groups the health report names, and kinds of each, the findings name them all
+const (
+	maxHealthGroups = 50
+	maxHealthKinds  = 20
+)
+
+// healthUnread gives back the groups cut to what the health report holds
+func healthUnread(groups []UnreadGroup) []UnreadGroup {
+	if len(groups) == 0 {
+		return nil
+	}
+	out := make([]UnreadGroup, 0, min(len(groups), maxHealthGroups))
+	for _, g := range groups[:min(len(groups), maxHealthGroups)] {
+		out = append(out, UnreadGroup{Group: g.Group, Kinds: slices.Clone(g.Kinds[:min(len(g.Kinds), maxHealthKinds)])})
+	}
+	return out
+}
+
+// unknownService stands for the server of a group the agent couldn't tell from an aggregated API, since it couldn't read the APIServices
+const unknownService = "unknown"
+
+// listedKinds gives back the kinds the snapshot's capture listed
+func listedKinds(s *snapshotv1alpha1.Snapshot) map[schema.GroupKind]bool {
+	listed := map[schema.GroupKind]bool{}
+	for _, l := range s.GetScope().GetListed() {
+		listed[schema.GroupKind{Group: l.GetGroup(), Kind: l.GetKind()}] = true
+	}
+	return listed
 }
 
 // extraGroups gives back what rbac.extraApiGroups must hold to grant add: add, and every group the rules grant now that isn't built in,
@@ -346,9 +406,9 @@ func (a *Agent) unreadGroupsFinding(s *snapshotv1alpha1.Snapshot, groups []Unrea
 	}
 	slices.Sort(kinds)
 	n := len(groups)
-	msg := fmt.Sprintf("the agent can't read %d API %s, so %s objects aren't in this snapshot: %s. To read %s, %s",
+	msg := fmt.Sprintf("the agent can't read %d API %s, so %s objects aren't in this snapshot: %s. To read %s, %s %s",
 		n, text.Word(n, "group", "groups"), text.Word(n, "its", "their"), capJoin(named, maxNamedText, "more"), text.Word(n, "it", "them"),
-		a.fixText(extra, all, "this finding's names"))
+		a.fixText(extra, all, "this finding's names"), oneAtATime)
 	s.Findings = append(s.Findings, &snapshotv1alpha1.Finding{
 		Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING,
 		Code:     snapshot.UnreadGroups,
@@ -363,10 +423,14 @@ func (a *Agent) unreadGroupsFinding(s *snapshotv1alpha1.Snapshot, groups []Unrea
 // an aggregated API is another server behind the API server, and it can serve subresources like a VM's console, which granting its group would reach
 // its command grants the groups UNREAD_GROUPS names too, so whichever is run last leaves nothing out
 func (a *Agent) aggregatedFinding(s *snapshotv1alpha1.Snapshot, g UnreadGroup, service string, extra []string) {
-	msg := fmt.Sprintf("optional: %s is an aggregated API, served by %s rather than the API server itself, so the agent doesn't read it unless you opt in. "+
+	what := fmt.Sprintf("%s is an aggregated API, served by %s rather than the API server itself, so the agent doesn't read it", groupLabel(g), service)
+	if service == unknownService {
+		what = fmt.Sprintf("the agent couldn't read the cluster's APIServices, so it can't tell if %s is an aggregated API, served by another server rather than the API server itself, and doesn't read it", groupLabel(g))
+	}
+	msg := fmt.Sprintf("optional: %s unless you opt in. "+
 		"Aggregated APIs can serve subresources that reach into workloads, like a VM's console, and granting the group grants those too. "+
-		"To opt in, %s The command also grants any group the UNREAD_GROUPS finding names, so run it in place of that one; to opt in to more than one aggregated API, put every group in one list.",
-		groupLabel(g), service, a.fixText(extra, []string{g.Group}, "this group"))
+		"To opt in, %s The command also grants any groups the UNREAD_GROUPS finding names. %s",
+		what, a.fixText(extra, []string{g.Group}, "this group"), oneAtATime)
 	s.Findings = append(s.Findings, &snapshotv1alpha1.Finding{
 		Severity: snapshotv1alpha1.Severity_SEVERITY_INFO,
 		Code:     snapshot.UnreadAggregatedGroup,
@@ -376,6 +440,9 @@ func (a *Agent) aggregatedFinding(s *snapshotv1alpha1.Snapshot, g UnreadGroup, s
 		Names:    []string{g.Group},
 	})
 }
+
+// oneAtATime says how to run more than one of the commands: each sets the whole list from what the agent reads now, so a second from the same snapshot would drop the first's
+const oneAtATime = "Each command sets the whole list from what the agent reads now, so run one, then take the next from the following snapshot's findings."
 
 // groupLabel names a group with its kinds, cut short past their share
 func groupLabel(g UnreadGroup) string {
@@ -388,9 +455,18 @@ func groupLabel(g UnreadGroup) string {
 // fixText says how to grant: the helm upgrade with extra as rbac.extraApiGroups, and for a chart rendered without a cluster the values line adding groups
 // a command too long to show becomes the values file to edit, which keeps the groups there; which names where the groups are listed in full
 func (a *Agent) fixText(extra, groups []string, which string) string {
+	if a.RBACMode == RBACManual {
+		// the chart made no ClusterRole, so the groups go in the one you apply, added to the list there rather than set as a whole
+		rule := fmt.Sprintf("add %s to the apiGroups of the second rule of the agent's ClusterRole, the rule that grants every resource, as deploy/agent/rbac.yaml has it: %s.",
+			text.Word(len(groups), "it", "them"), strings.Join(groups, ", "))
+		if len(rule) > maxValuesText {
+			rule = fmt.Sprintf("add the %d groups in %s to the apiGroups of the second rule of the agent's ClusterRole, the rule that grants every resource, as deploy/agent/rbac.yaml has it.", len(groups), which)
+		}
+		return "since the chart was installed with rbac.create=false, " + rule
+	}
 	values := fmt.Sprintf("add %s to rbac.extraApiGroups in your values, beside the groups listed there now: rbac.extraApiGroups: [%s].",
 		text.Word(len(groups), "it", "them"), strings.Join(groups, ", "))
-	if len(values) > maxCommandText {
+	if len(values) > maxValuesText {
 		values = fmt.Sprintf("add the %d groups in %s to rbac.extraApiGroups in your values, beside the groups listed there now.", len(groups), which)
 	}
 	if a.RBACMode == RBACRendered {
@@ -404,6 +480,7 @@ func (a *Agent) fixText(extra, groups []string, which string) string {
 	if len(cmd) > maxCommandText {
 		return fmt.Sprintf("%s Then run %s -f VALUES, with your values file. The list is too long to set on the command line here.%s", values, a.upgradeCommand(nil), keys)
 	}
+	// an older chart doesn't say how it was installed, so both, and without custom resources a helm upgrade adds only these
 	if a.RBACMode == RBACOff || a.RBACMode == "" {
 		return fmt.Sprintf("run %s.%s With Argo CD or helm template, %s", cmd, keys, values)
 	}
@@ -471,25 +548,52 @@ func aggregatedGroups(s *snapshotv1alpha1.Snapshot) map[string]string {
 		if r.GetKind() != "APIService" || !strings.HasPrefix(r.GetApiVersion(), "apiregistration.k8s.io/") {
 			continue
 		}
-		var svc struct {
-			Spec struct {
-				Group   string `json:"group"`
-				Service *struct {
-					Namespace string `json:"namespace"`
-					Name      string `json:"name"`
-				} `json:"service"`
-			} `json:"spec"`
-		}
-		if json.Unmarshal([]byte(r.GetManifestJson()), &svc) != nil || svc.Spec.Service == nil || svc.Spec.Group == "" {
+		var obj map[string]any
+		if json.Unmarshal([]byte(r.GetManifestJson()), &obj) != nil {
 			continue
 		}
-		out[svc.Spec.Group] = "a Service"
-		// naming the Service only when its namespace and name are ones Kubernetes allows
-		if len(validation.IsDNS1123Label(svc.Spec.Service.Namespace)) == 0 && len(validation.IsDNS1123Label(svc.Spec.Service.Name)) == 0 {
-			out[svc.Spec.Group] = "the Service " + svc.Spec.Service.Namespace + "/" + svc.Spec.Service.Name
+		if g, svc, ok := apiServiceGroup(obj); ok {
+			out[g] = svc
 		}
 	}
 	return out
+}
+
+// apiServiceGroup takes an APIService and gives back its group and the Service it hands it to, ok only when it hands it to one, an aggregated API
+// the Service is named only when its namespace and name are ones Kubernetes allows
+func apiServiceGroup(obj map[string]any) (group, service string, ok bool) {
+	group, _, _ = unstructured.NestedString(obj, "spec", "group")
+	svc, found, _ := unstructured.NestedMap(obj, "spec", "service")
+	if group == "" || !found || svc == nil {
+		return "", "", false
+	}
+	ns, _ := svc["namespace"].(string)
+	name, _ := svc["name"].(string)
+	if len(validation.IsDNS1123Label(ns)) == 0 && len(validation.IsDNS1123Label(name)) == 0 {
+		return group, "the Service " + ns + "/" + name, true
+	}
+	return group, "a Service", true
+}
+
+// apiServicesGVR is the APIServices' resource, which the chart grants the agent with apiregistration.k8s.io
+var apiServicesGVR = schema.GroupVersionResource{Group: "apiregistration.k8s.io", Version: "v1", Resource: "apiservices"}
+
+// Aggregated gives back each group an aggregated API serves, by the cluster's APIServices, with the Service that serves it, and false when they can't be read
+func (c *SelfCheck) Aggregated(ctx context.Context) (map[string]string, bool) {
+	if c.Dynamic == nil {
+		return nil, false
+	}
+	list, err := c.Dynamic.Resource(apiServicesGVR).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, false
+	}
+	out := map[string]string{}
+	for _, item := range list.Items {
+		if g, svc, ok := apiServiceGroup(item.Object); ok {
+			out[g] = svc
+		}
+	}
+	return out, true
 }
 
 // crdGroups gives back the group of each CustomResourceDefinition the snapshot holds

@@ -5,14 +5,21 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	fakediscovery "k8s.io/client-go/discovery/fake"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
@@ -246,7 +253,7 @@ func mustNotSay(t *testing.T, msg string, parts ...string) {
 func TestUnreadFinding(t *testing.T) {
 	a := lookupAgent(t)
 	s := unreadSnapshot()
-	a.unreadFinding(s, []UnreadGroup{{Group: "shop.acme.example.com", Kinds: []string{"Cart"}}}, []string{"cilium.io", "acme.example.com"})
+	a.unreadFinding(s, unreadState{checked: []UnreadGroup{{Group: "shop.acme.example.com", Kinds: []string{"Cart"}}}, granted: []string{"cilium.io", "acme.example.com"}, apiServices: true})
 	fix := findingsWith(s, snapshot.UnreadGroups)
 	if len(fix) != 1 {
 		t.Fatalf("%d UNREAD_GROUPS findings, want 1: %v", len(fix), s.GetFindings())
@@ -274,7 +281,7 @@ func TestUnreadFinding(t *testing.T) {
 		"optional: subresources.kubevirt.io (VirtualMachineInstance) is an aggregated API, served by the Service kubevirt/virt-api",
 		"like a VM's console",
 		`--set-json 'rbac.extraApiGroups=["acme.example.com","billing.acme.example.com","subresources.kubevirt.io"]'`,
-		"in place of that one")
+		"also grants any groups the UNREAD_GROUPS finding names", "run one, then take the next from the following snapshot's findings")
 	// the gatekeeper's contract checks every finding's text for credentials, and these must pass it
 	for _, f := range s.GetFindings() {
 		if rule := contract.Detect(f.GetMessage()); rule != "" {
@@ -294,11 +301,12 @@ func TestUnreadFindingModes(t *testing.T) {
 		{RBACOff, []string{`--set-json 'rbac.extraApiGroups=["acme.example.com","billing.acme.example.com","cilium.io","shop.acme.example.com"]'`, "With Argo CD"}, nil},
 		{RBACRendered, []string{"rendered without a cluster", "rbac.extraApiGroups: [billing.acme.example.com, shop.acme.example.com]."}, []string{"helm upgrade"}},
 		{"", []string{`--set-json 'rbac.extraApiGroups=["acme.example.com","billing.acme.example.com"]'`, "With Argo CD", "rbac.extraApiGroups: [billing.acme.example.com, shop.acme.example.com]."}, nil},
+		{RBACManual, []string{"rbac.create=false", "second rule of the agent's ClusterRole", ": billing.acme.example.com, shop.acme.example.com."}, []string{"helm upgrade", "rbac.extraApiGroups"}},
 	} {
 		a := lookupAgent(t)
 		a.RBACMode = c.mode
 		s := unreadSnapshot()
-		a.unreadFinding(s, nil, granted)
+		a.unreadFinding(s, unreadState{checked: nil, granted: granted, apiServices: true})
 		msg := findingsWith(s, snapshot.UnreadGroups)[0].GetMessage()
 		mustSay(t, msg, c.say...)
 		mustNotSay(t, msg, c.not...)
@@ -311,7 +319,7 @@ func TestUnreadFindingCRDsOnly(t *testing.T) {
 	a.Version = "v0.7.0-3-gabcdef0"
 	a.RBACMode = RBACLookup
 	s := &snapshotv1alpha1.Snapshot{Resources: unreadSnapshot().GetResources()[:1]}
-	a.unreadFinding(s, []UnreadGroup{{Group: "shop.acme.example.com", Kinds: []string{"Cart"}}}, nil)
+	a.unreadFinding(s, unreadState{checked: []UnreadGroup{{Group: "shop.acme.example.com", Kinds: []string{"Cart"}}}, granted: nil, apiServices: true})
 	fix := findingsWith(s, snapshot.UnreadGroups)
 	if len(fix) != 1 {
 		t.Fatalf("findings %v", s.GetFindings())
@@ -324,7 +332,7 @@ func TestUnreadFindingCRDsOnly(t *testing.T) {
 func TestUnreadFindingCommandGroups(t *testing.T) {
 	a := lookupAgent(t)
 	s := unreadSnapshot()
-	a.unreadFinding(s, nil, []string{"aks.clusterconfig.azure.com", "apps", "acme.example.com", "Bad_Group'; rm -rf /"})
+	a.unreadFinding(s, unreadState{checked: nil, granted: []string{"aks.clusterconfig.azure.com", "apps", "acme.example.com", "Bad_Group'; rm -rf /"}, apiServices: true})
 	msg := findingsWith(s, snapshot.UnreadGroups)[0].GetMessage()
 	mustSay(t, msg, `'rbac.extraApiGroups=["acme.example.com","billing.acme.example.com"]'`)
 	mustNotSay(t, msg, "aks.clusterconfig", `"apps"`, "Bad_Group", "rm -rf")
@@ -343,7 +351,7 @@ func TestUnreadFindingLeftOut(t *testing.T) {
 		Listed: []*snapshotv1alpha1.ListedType{{Group: "shop.acme.example.com", Kind: "Cart"}},
 	}}
 	// the check's answer kept from before says Cart can't be read, but this capture listed it
-	a.unreadFinding(s, []UnreadGroup{{Group: "shop.acme.example.com", Kinds: []string{"Cart"}}}, nil)
+	a.unreadFinding(s, unreadState{checked: []UnreadGroup{{Group: "shop.acme.example.com", Kinds: []string{"Cart"}}}, granted: nil, apiServices: true})
 	if len(s.GetFindings()) != 0 {
 		t.Fatalf("findings %v, want none", s.GetFindings())
 	}
@@ -354,7 +362,7 @@ func TestUnreadFindingSplit(t *testing.T) {
 	a := lookupAgent(t)
 	a.Collector = true
 	s := unreadSnapshot()
-	a.unreadFinding(s, nil, nil)
+	a.unreadFinding(s, unreadState{checked: nil, granted: nil, apiServices: true})
 	mustSay(t, findingsWith(s, snapshot.UnreadGroups)[0].GetMessage(), "--set-file gatekeeper.serviceAccountKeys=keys.json.", "kubectl get --raw /openid/v1/jwks")
 }
 
@@ -383,7 +391,7 @@ func TestUnreadFindingSize(t *testing.T) {
 		s.Resources = append(s.Resources, &snapshotv1alpha1.Resource{ApiVersion: "apiregistration.k8s.io/v1", Kind: "APIService",
 			ManifestJson: `{"spec":{"group":"` + g + `","service":{"namespace":"acme","name":"api"}}}`})
 	}
-	a.unreadFinding(s, checked, granted)
+	a.unreadFinding(s, unreadState{checked: checked, granted: granted, apiServices: true})
 	if len(findingsWith(s, snapshot.UnreadGroups)) != 1 || len(findingsWith(s, snapshot.UnreadAggregatedGroup)) != 5 {
 		t.Fatalf("findings %d", len(s.GetFindings()))
 	}
@@ -399,7 +407,11 @@ func TestUnreadFindingSize(t *testing.T) {
 				t.Errorf("%s names a string of %d bytes", f.GetCode(), len(n))
 			}
 		}
-		mustSay(t, f.GetMessage(), "more kinds", "-f VALUES", "too long to set on the command line")
+		mustSay(t, f.GetMessage(), "more kinds", "-f VALUES", "too long to set on the command line", oneAtATime)
+		// the shares keep the real message inside maxFindingText, so capText never cuts it
+		if strings.HasSuffix(f.GetMessage(), "...") {
+			t.Errorf("%s was cut short", f.GetCode())
+		}
 		mustNotSay(t, f.GetMessage(), "--set-json")
 	}
 	fix := findingsWith(s, snapshot.UnreadGroups)[0]
@@ -416,7 +428,7 @@ func TestUnreadFindingNone(t *testing.T) {
 		{Kind: "Secret", Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_BY_DESIGN},
 		{Group: "aks.clusterconfig.azure.com", Kind: "ExtensionConfig", Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN},
 	}}}
-	a.unreadFinding(s, nil, nil)
+	a.unreadFinding(s, unreadState{checked: nil, granted: nil, apiServices: true})
 	if len(s.GetFindings()) != 0 {
 		t.Fatalf("findings %v, want none", s.GetFindings())
 	}
@@ -429,6 +441,7 @@ func TestAgentReportsUnreadGroups(t *testing.T) {
 	f := newFakeAuthz(chartGrants)
 	a.SelfCheck = f.check()
 	a.SelfCheck.Discovery = fakeServed()
+	a.SelfCheck.Dynamic = fakeAPIServices()
 	ctx := context.Background()
 	if err := a.CheckPermissions(ctx); err != nil {
 		t.Fatal(err)
@@ -452,6 +465,111 @@ func TestAgentReportsUnreadGroups(t *testing.T) {
 	fix := findingsWith(s, snapshot.UnreadGroups)
 	if len(fix) != 1 || !slices.Equal(fix[0].GetNames(), []string{"shop.acme.example.com"}) {
 		t.Fatalf("the snapshot's findings are %v", s.GetFindings())
+	}
+}
+
+// fakeAPIServices is a fake dynamic client serving the APIServices given
+func fakeAPIServices(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{apiServicesGVR: "APIServiceList"}, objs...)
+}
+
+// apiService is an APIService for the group, handed to the Service when one is given, the API server's own when it isn't
+func apiService(group string, service ...string) *unstructured.Unstructured {
+	spec := map[string]any{"group": group, "version": "v1"}
+	if len(service) == 2 {
+		spec["service"] = map[string]any{"namespace": service[0], "name": service[1]}
+	}
+	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apiregistration.k8s.io/v1", "kind": "APIService",
+		"metadata": map[string]any{"name": "v1." + group}, "spec": spec}}
+}
+
+// check that the check reads the aggregated APIs from the APIServices, a Service named only when its name is one Kubernetes allows, and says when it can't
+func TestSelfCheckAggregated(t *testing.T) {
+	ctx := context.Background()
+	c := &SelfCheck{Dynamic: fakeAPIServices(apiService("apps"), apiService("metrics.acme.example.com", "acme", "metrics-api"),
+		apiService("odd.acme.example.com", "acme", "Bad_Name"))}
+	got, ok := c.Aggregated(ctx)
+	want := map[string]string{"metrics.acme.example.com": "the Service acme/metrics-api", "odd.acme.example.com": "a Service"}
+	if !ok || !maps.Equal(got, want) {
+		t.Fatalf("aggregated %v %v, want %v", got, ok, want)
+	}
+	if _, ok := (&SelfCheck{}).Aggregated(ctx); ok {
+		t.Error("a check without a dynamic client says it read the APIServices")
+	}
+	refused := fakeAPIServices()
+	refused.PrependReactor("list", "apiservices", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("apiservices.apiregistration.k8s.io is forbidden")
+	})
+	if _, ok := (&SelfCheck{Dynamic: refused}).Aggregated(ctx); ok {
+		t.Error("a refused list says it read the APIServices")
+	}
+}
+
+// check that the check's APIServices make a group optional when the snapshot holds none of them
+func TestUnreadFindingCheckedAggregated(t *testing.T) {
+	a := lookupAgent(t)
+	s := &snapshotv1alpha1.Snapshot{}
+	a.unreadFinding(s, unreadState{checked: []UnreadGroup{{Group: "metrics.acme.example.com", Kinds: []string{"Usage"}}}, apiServices: true,
+		aggregated: map[string]string{"metrics.acme.example.com": "the Service acme/metrics-api"}})
+	opt := findingsWith(s, snapshot.UnreadAggregatedGroup)
+	if len(opt) != 1 || len(findingsWith(s, snapshot.UnreadGroups)) != 0 {
+		t.Fatalf("findings %v", s.GetFindings())
+	}
+	mustSay(t, opt[0].GetMessage(), "is an aggregated API, served by the Service acme/metrics-api")
+}
+
+// check that when neither the check nor the snapshot read the APIServices, a group that isn't a CRD's or built in is held back as optional, never in the fix's command,
+// and a CRD's group or a built-in one is still fixed
+func TestUnreadFindingUnknownAggregated(t *testing.T) {
+	a := lookupAgent(t)
+	s := &snapshotv1alpha1.Snapshot{Resources: unreadSnapshot().GetResources()[:1]}
+	a.unreadFinding(s, unreadState{checked: []UnreadGroup{
+		{Group: "shop.acme.example.com", Kinds: []string{"Cart"}},
+		{Group: "metrics.acme.example.com", Kinds: []string{"Usage"}},
+		{Group: "batch", Kinds: []string{"Job"}},
+	}})
+	fix := findingsWith(s, snapshot.UnreadGroups)
+	if len(fix) != 1 || !slices.Equal(fix[0].GetNames(), []string{"batch", "shop.acme.example.com"}) {
+		t.Fatalf("fix findings %v", s.GetFindings())
+	}
+	mustNotSay(t, fix[0].GetMessage(), "metrics.acme.example.com")
+	opt := findingsWith(s, snapshot.UnreadAggregatedGroup)
+	if len(opt) != 1 || !slices.Equal(opt[0].GetNames(), []string{"metrics.acme.example.com"}) {
+		t.Fatalf("optional findings %v", s.GetFindings())
+	}
+	mustSay(t, opt[0].GetMessage(), "couldn't read the cluster's APIServices, so it can't tell if metrics.acme.example.com (Usage) is an aggregated API")
+	// a snapshot that listed the APIServices tells, so the group is fixed
+	s = &snapshotv1alpha1.Snapshot{Scope: &snapshotv1alpha1.ReadScope{Listed: []*snapshotv1alpha1.ListedType{{Group: "apiregistration.k8s.io", Kind: "APIService"}}}}
+	a.unreadFinding(s, unreadState{checked: []UnreadGroup{{Group: "metrics.acme.example.com", Kinds: []string{"Usage"}}}})
+	if len(findingsWith(s, snapshot.UnreadGroups)) != 1 || len(findingsWith(s, snapshot.UnreadAggregatedGroup)) != 0 {
+		t.Fatalf("findings with the APIServices listed %v", s.GetFindings())
+	}
+}
+
+// check that capText leaves a message inside maxFindingText as it is and cuts a longer one to fit, on a whole character
+func TestCapText(t *testing.T) {
+	short := strings.Repeat("a", maxFindingText)
+	if capText(short) != short {
+		t.Error("capText changed a message that fits")
+	}
+	got := capText(strings.Repeat("é", maxFindingText))
+	if len(got) > maxFindingText || !strings.HasSuffix(got, "...") || !utf8.ValidString(got) {
+		t.Errorf("capText gave back %d bytes, valid %v", len(got), utf8.ValidString(got))
+	}
+}
+
+// check that the health report holds at most its share of groups and kinds
+func TestHealthUnread(t *testing.T) {
+	var groups []UnreadGroup
+	for i := range maxHealthGroups + 5 {
+		groups = append(groups, UnreadGroup{Group: fmt.Sprintf("g%03d.acme.example.com", i), Kinds: make([]string, maxHealthKinds+5)})
+	}
+	got := healthUnread(groups)
+	if len(got) != maxHealthGroups || len(got[0].Kinds) != maxHealthKinds {
+		t.Fatalf("health holds %d groups of %d kinds", len(got), len(got[0].Kinds))
+	}
+	if healthUnread(nil) != nil {
+		t.Error("no groups gave back a list")
 	}
 }
 

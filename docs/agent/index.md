@@ -184,7 +184,7 @@ Each snapshot is protobuf, compressed with zstd (`.pb.zst`). The agent signs the
 
 ## Permissions
 
-The agent reads everything except Secrets, `aks.clusterconfig.azure.com`, `clusterconfig.azure.com`, `tap.linkerd.io` and the aggregated APIs you haven't opted in to, and it can't change anything or reach into pods or nodes. The table shows what the chart grants its ServiceAccount, from its RBAC templates.
+The agent reads everything except Secrets, `aks.clusterconfig.azure.com`, `clusterconfig.azure.com`, `tap.linkerd.io` and the aggregated APIs you haven't opted in to, and it can't change anything or reach into pods or nodes. It also skips runtime state like Events and Leases, and a CRD installed after the chart isn't read until the next `helm upgrade`. An aggregated API you opt in to can reach into workloads, so opting in is your call. The table shows what the chart grants its ServiceAccount, from its RBAC templates.
 
 | Kind | API group | Resource | Verbs | Scope | For |
 |---|---|---|---|---|---|
@@ -202,27 +202,28 @@ A named list can miss a group. It can be a CRD installed after the chart, a grou
 Some types the agent doesn't read on purpose, and they aren't counted. These are Secrets, the three groups it never reads, the groups that only compute metrics live (`metrics.k8s.io`, `custom.metrics.k8s.io` and `external.metrics.k8s.io`), the types it skips as runtime state, like Events and Leases, and the kinds your capture settings leave out. A core type it can't read shows only as a `LIST_FAILED` finding, since `rbac.extraApiGroups` can't add one.
 
 ```text
-the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart, Order). To read it, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 -n setdrift --reset-then-reuse-values.
+the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart, Order). To read it, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 -n setdrift --reset-then-reuse-values. Each command sets the whole list from what the agent reads now, so run one, then take the next from the following snapshot's findings.
 ```
 
 The command follows how the chart chose its custom resource groups.
 
 | The chart | The command |
 |---|---|
-| Looked up the CRDs at install, the default | A plain `helm upgrade` grants every CRD's group. A group that isn't a CRD's goes in `rbac.extraApiGroups`, set with every group the agent's rules grant now outside the built-in ones, since a list set on the command line replaces the one there |
+| Looked up the CRDs at install, the default | A plain `helm upgrade` grants every CRD's group. A group that isn't a CRD's goes in `rbac.extraApiGroups`, set with every group the agent's rules grant now outside the built-in ones and CRD groups, since a list set on the command line replaces the one there |
 | Set `rbac.customResourceGroups=false` | Every group goes in `rbac.extraApiGroups`, CRD groups too, with the ones the rules grant now |
 | Was rendered without a cluster, as under Argo CD | The `rbac.extraApiGroups` line to add to your values, beside the groups listed there now |
+| Set `rbac.create=false`, with a ClusterRole you apply yourself | The groups to add to the second rule of that ClusterRole |
 
-The command uses `--reset-then-reuse-values`, as every upgrade should. With the Guarded install it passes `gatekeeper.serviceAccountKeys` too. When the agent can't tell its release, namespace or chart version, the command holds `RELEASE`, `NAMESPACE` or `CHART` to replace. A list too long for the command becomes the groups to add to your values file. `setdrift diff` prints the finding under "Not readable by the agent, so not compared". The types it names still show one by one as `LIST_FAILED` findings.
+The command uses `--reset-then-reuse-values`, as every upgrade should. With the Guarded install it passes `gatekeeper.serviceAccountKeys` too. When the agent can't tell its release, namespace or chart version, the command holds `RELEASE`, `NAMESPACE` or `CHART` to replace. A list too long for the command becomes the groups to add to your values file. Each command sets the whole list from what the agent reads now, so run one, then take the next from the following snapshot's findings. `setdrift diff` prints the finding under "Not readable by the agent, so not compared". The types it names still show one by one as `LIST_FAILED` findings.
 
 ### Aggregated APIs are opt-in
 
-An aggregated API is a separate server the API server passes requests to, registered with an APIService, like KubeVirt's `subresources.kubevirt.io`. The agent doesn't read one unless you opt in. Aggregated APIs can serve subresources that reach into workloads, like a VM's console, and granting the group grants those too.
+An aggregated API is a separate server the API server passes requests to, registered with an APIService, like a made-up `usage.acme.example.com` served by the Service `acme/usage-api`. The agent doesn't read one unless you opt in. Aggregated APIs can serve subresources that reach into workloads, like a VM's console, and granting the group grants those too.
 
-Each aggregated group the agent can't read gets its own `UNREAD_AGGREGATED_GROUP` finding, marked optional, apart from `UNREAD_GROUPS`. It says what serves the group, and gives the command or the `rbac.extraApiGroups` line that opts in. The command also grants the groups `UNREAD_GROUPS` names, so run it in place of that one. To opt in to several aggregated APIs, put them all in one list. Declining is a choice, not a gap.
+Each aggregated group the agent can't read gets its own `UNREAD_AGGREGATED_GROUP` finding, marked optional, apart from `UNREAD_GROUPS`. It says what serves the group, and gives the command or the `rbac.extraApiGroups` line that opts in. The command also grants the groups `UNREAD_GROUPS` names. When the agent can't read the cluster's APIServices to tell whether a group is aggregated, and the group isn't a CRD's or built in, it's held back the same way, so no fix command grants it by surprise. Declining is a choice, not a gap.
 
 ```text
-optional: subresources.kubevirt.io (VirtualMachineInstance) is an aggregated API, served by the Service kubevirt/virt-api rather than the API server itself, so the agent doesn't read it unless you opt in. Aggregated APIs can serve subresources that reach into workloads, like a VM's console, and granting the group grants those too. To opt in, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 -n setdrift --reset-then-reuse-values --set-json 'rbac.extraApiGroups=["subresources.kubevirt.io"]'. The command also grants any group the UNREAD_GROUPS finding names, so run it in place of that one; to opt in to more than one aggregated API, put every group in one list.
+optional: usage.acme.example.com (Usage) is an aggregated API, served by the Service acme/usage-api rather than the API server itself, so the agent doesn't read it unless you opt in. Aggregated APIs can serve subresources that reach into workloads, like a VM's console, and granting the group grants those too. To opt in, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 -n setdrift --reset-then-reuse-values --set-json 'rbac.extraApiGroups=["usage.acme.example.com"]'. The command also grants any groups the UNREAD_GROUPS finding names. Each command sets the whole list from what the agent reads now, so run one, then take the next from the following snapshot's findings.
 ```
 
 ### What the agent must not do

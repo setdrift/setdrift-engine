@@ -15,6 +15,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	rbacv1client "k8s.io/client-go/kubernetes/typed/rbac/v1"
@@ -85,6 +86,8 @@ type SelfCheck struct {
 	Discovery discover.Interface
 	// what the capture leaves out by its settings, which the agent not reading is no gap
 	Limits collect.Limits
+	// lists the APIServices, to tell an aggregated API's group from the rest, nil leaves that to the snapshot
+	Dynamic dynamic.Interface
 
 	// guards the access reviews' answers kept between checks, by type, and the rules and ClusterRole they hold for
 	mu       sync.Mutex
@@ -495,7 +498,7 @@ func (a *Agent) CheckPermissions(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	first := a.permissions == nil
-	before, granted := unreadOf(a.permissions), a.granted
+	before, st := unreadOf(a.permissions), a.unread
 	a.mu.Unlock()
 	if len(excess) == 0 {
 		// invoking Unread for the groups the agent can't read, its defined in unread.go; a check that fails keeps the last answer, the capture still records what it was refused
@@ -504,7 +507,11 @@ func (a *Agent) CheckPermissions(ctx context.Context) error {
 			a.Log.Warn("couldn't check which API groups it can read", "error", err.Error())
 			unread = before
 		} else {
-			granted = g
+			st.granted = g
+		}
+		// invoking Aggregated for the groups aggregated APIs serve, its defined in unread.go; a list that fails keeps the last answer
+		if agg, ok := a.SelfCheck.Aggregated(ctx); ok {
+			st.aggregated, st.apiServices = agg, true
 		}
 		p.Unread = unread
 		// logging the groups when they change, every capture runs a check
@@ -513,7 +520,7 @@ func (a *Agent) CheckPermissions(ctx context.Context) error {
 		}
 	}
 	a.mu.Lock()
-	a.permissions, a.granted = p, granted
+	a.permissions, a.unread = p, st
 	a.mu.Unlock()
 	if len(excess) == 0 {
 		// logging the first check only, every capture runs one

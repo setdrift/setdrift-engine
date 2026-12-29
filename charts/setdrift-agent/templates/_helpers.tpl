@@ -135,9 +135,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{/* how the ClusterRole gets its custom resource groups: lookup when the chart looks every CRD's group up at install, rendered when it was rendered without a cluster
-and takes rbac.renderedGroups, off with rbac.customResourceGroups=false; the agent's command for a group it can't read follows it */}}
+and takes rbac.renderedGroups, off with rbac.customResourceGroups=false, manual with rbac.create=false, when you apply the ClusterRole yourself;
+the agent's command for a group it can't read follows it */}}
 {{- define "setdrift-agent.rbacGroups" -}}
-{{- if not (dig "customResourceGroups" true (.Values.rbac | default dict)) }}off
+{{- if not (dig "create" true (.Values.rbac | default dict)) }}manual
+{{- else if not (dig "customResourceGroups" true (.Values.rbac | default dict)) }}off
 {{- else if include "setdrift-agent.rendered" . }}rendered
 {{- else }}lookup
 {{- end }}

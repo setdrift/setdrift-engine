@@ -180,6 +180,7 @@ func TestRBACGroupsEnv(t *testing.T) {
 		{"../../charts/setdrift-agent", "", []string{"rbac.renderedGroupsOnly=true"}, "rendered"},
 		{"../../charts/setdrift-agent", "", []string{"rbac.customResourceGroups=false"}, "off"},
 		{withLookups(t), lookups, nil, "lookup"},
+		{"../../charts/setdrift-agent", "", []string{"rbac.create=false"}, "manual"},
 	} {
 		args := []string{"template", "setdrift-agent", c.chart, "--namespace", "setdrift", "--set", "destination.type=s3", "--set", "s3.bucket=acme-snapshots",
 			"--show-only", "templates/deployment.yaml"}
