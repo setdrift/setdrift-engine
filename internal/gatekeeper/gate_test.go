@@ -330,7 +330,7 @@ func TestDeviationsLockDown(t *testing.T) {
 		"oversized object": func(s *snapshotv1alpha1.Snapshot) {
 			s.Resources[0].ManifestJson = `{"apiVersion":"v1","data":{"blob":"` + strings.Repeat("a", 2<<20) + `"},"kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"}}`
 		},
-		"another cluster": func(s *snapshotv1alpha1.Snapshot) {},
+		"another cluster": func(_ *snapshotv1alpha1.Snapshot) {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := agentconformance.New(t, "acme-token", time.Hour)

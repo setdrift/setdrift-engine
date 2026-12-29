@@ -60,7 +60,7 @@ func FuzzHelmRelease(f *testing.F) {
 	for _, s := range []string{"", "{}", "\x1f\x8b\x08\x00", "{\"name\":\"x\",\"chart\":{\"metadata\":{\"name\":\"c\"}}}"} {
 		f.Add([]byte(s))
 	}
-	f.Fuzz(func(t *testing.T, raw []byte) {
+	f.Fuzz(func(_ *testing.T, raw []byte) {
 		// encoding twice, as the Secret and Helm each do
 		enc := base64.StdEncoding.EncodeToString([]byte(base64.StdEncoding.EncodeToString(raw)))
 		helmRelease(resource.New(&unstructured.Unstructured{Object: map[string]any{

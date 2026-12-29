@@ -37,7 +37,7 @@ func FuzzParseTrackingID(f *testing.F) {
 	for _, s := range []string{"app:apps/Deployment:ns/web", "app:/ConfigMap:ns/x", ":", "a:b", "a:b:c/d/e"} {
 		f.Add(s)
 	}
-	f.Fuzz(func(t *testing.T, s string) { parseTrackingID(s) })
+	f.Fuzz(func(_ *testing.T, s string) { parseTrackingID(s) })
 }
 
 // Copyright The SetDrift Authors

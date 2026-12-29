@@ -160,10 +160,8 @@ func encodedByte(c byte) bool {
 	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '_' || c == '-'
 }
 
-// decodedWhy takes text decoded from a value and how it was encoded, and tells why the value is a secret, or empty when it isnt one
-func decodedWhy(text, how string) string { return decodedWhyIn(nil, text, how) }
-
-// decodedWhyIn is decodedWhy by one set of patterns, or both when its nil
+// decodedWhyIn takes text decoded from a value and how it was encoded, and tells why the value is a secret, or empty when it isnt one
+// it judges by one set of patterns, or both when ps is nil
 func decodedWhyIn(ps *patternSet, text, how string) string {
 	// invoking matchValueIn and assignedSecret to judge the text, theyre defined in patterns.go and assign.go
 	if why := matchValueIn(ps, text); why != "" {
@@ -206,11 +204,9 @@ func credentialPair(text string) bool {
 // hasUpper tells if s has an upper-case letter
 func hasUpper(s string) bool { return strings.IndexFunc(s, unicode.IsUpper) >= 0 }
 
-// decodePasses takes a value with no name to go on and tells why its a secret once decoded, or empty when it isnt one
+// decodePassesIn takes a value with no name to go on and tells why its a secret once decoded, or empty when it isnt one
 // it decodes each encoded word in a longer value, a URL-encoded value, and JSON text one level deep
-func decodePasses(s string) string { return decodePassesIn(nil, s) }
-
-// decodePassesIn is decodePasses by one set of patterns, or both when its nil
+// it judges by one set of patterns, or both when ps is nil
 func decodePassesIn(ps *patternSet, s string) string {
 	// going through the words that could be encoded, when the value is more than that one word, invoking encodedWords, its defined below
 	for _, w := range encodedWords(s) {
@@ -218,7 +214,7 @@ func decodePassesIn(ps *patternSet, s string) string {
 		if w == s {
 			continue
 		}
-		// invoking decodedText and decodedWhy to judge the decoded word, theyre defined above
+		// invoking decodedText and decodedWhyIn to judge the decoded word, theyre defined above
 		if text, how, ok := decodedText(w); ok {
 			if why := decodedWhyIn(ps, text, how); why != "" {
 				return why

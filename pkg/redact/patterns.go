@@ -1327,9 +1327,7 @@ func inCluster(host string) bool {
 	return strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".svc.cluster.local")
 }
 
-// hookSeparators are what splits a part of a webhook URL's path into the pieces judged, like notify;retry=3, <token>&v=2, notify,<token> or a%<token>
-const hookSeparators = hookSplits + hookMoreSplits
-
+// hookSplits and hookMoreSplits are what split a part of a webhook URL's path into the pieces judged, like notify;retry=3, <token>&v=2, notify,<token> or a%<token>
 // hookSplits split a part into the pieces judged first, the ones judged before the others split them, and hookMoreSplits split each of those further
 const (
 	hookSplits     = ";&,"
@@ -1337,7 +1335,7 @@ const (
 )
 
 // hookPath takes a webhook URL's match, its host and path, and gives back where in the path its token is, the first part hookToken takes for one
-// a part can hold settings or more than one piece, split by hookSeparators, like notify;retry=3 or <token>&v=2, each piece is judged, and the values of one like id=<token>
+// a part can hold settings or more than one piece, split by hookSplits and hookMoreSplits, like notify;retry=3 or <token>&v=2, each piece is judged, and the values of one like id=<token>
 // what names the next part is the part up to its first semicolon, like commit before a git object's ID, the other separators only split the pieces judged
 // only the part's first piece is named by the part before, so a hex ID after commit; is judged, as a token could be put there
 // a slash escaped as JSON text writes it, like \/, splits parts too, and a path can hold the next URL of a list, like ,https://hooks.shop.example/<token>, judged by that URL's host

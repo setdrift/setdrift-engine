@@ -513,7 +513,7 @@ func TestPathsStayInsideExport(t *testing.T) {
 	if err := (Emitter{}).Emit(s, dir); err != nil {
 		t.Fatal(err)
 	}
-	err := filepath.WalkDir(parent, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(parent, func(p string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -556,7 +556,7 @@ func TestLongNamesFit(t *testing.T) {
 	}
 	root := filepath.Join(dir, "clusters", "c")
 	// checking every file name fits in 255 bytes
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
 		if err == nil && len(d.Name()) > 255 {
 			t.Errorf("file name of %d bytes: %s", len(d.Name()), d.Name())
 		}
