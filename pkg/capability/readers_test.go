@@ -395,5 +395,24 @@ func TestEveryClassHasExposure(t *testing.T) {
 	}
 }
 
+// check that a Service whose type hands it to the AWS Load Balancer Controller, on a source known not to run it, is a decision even when its scheme says internet-facing, since nothing built its load balancer there
+func TestTypeControllerNotRunning(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ann := map[string]string{lbcType: "external", "service.beta.kubernetes.io/aws-load-balancer-scheme": "internet-facing"}
+	if x, _, why := m.SourceExposure("", ann, platform.EKS, Components{Known: true}); x != "" || !strings.Contains(why, "nothing built its load balancer") {
+		t.Errorf("no controller: got %q, why %q, want a decision", x, why)
+	}
+	if x, _, _ := m.SourceExposure("", ann, platform.EKS, Components{Known: true, Names: []string{"aws-load-balancer-controller"}}); x != "external" {
+		t.Errorf("controller listed: got %q, want external", x)
+	}
+	// a live Service is read as it runs, whatever ran
+	if x, _ := m.ServiceExposure("", ann, platform.EKS); x != "external" {
+		t.Errorf("live: got %q, want external", x)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -288,6 +288,8 @@ type LoadBalancer struct {
 	Older []ExposureKey `json:"older,omitempty"`
 	// ClassDefaults is the exposure a load balancer class gives without the annotation, internal or external
 	ClassDefaults map[string]string `json:"classDefaults,omitempty"`
+	// ClassCounterparts are, for each class that decides alone, the platform's class building the other exposure with the same controller, like GKE's l4-regional-internal for l4-regional-external
+	ClassCounterparts map[string]string `json:"classCounterparts,omitempty"`
 	// ClassKeys are the exposure annotations each class's controller reads, by class, like the Load Balancer Controller's scheme and legacy internal key, a class not in it decides alone and its annotations count for nothing, as on GKE
 	ClassKeys map[string][]string `json:"classKeys,omitempty"`
 	// Types is the annotation that picks which provisioner builds a Service naming no class, like EKS's aws-load-balancer-type, nil where the platform has none

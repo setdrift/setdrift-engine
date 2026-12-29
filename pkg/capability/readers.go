@@ -49,12 +49,14 @@ func Param(params map[string]string, name string) (string, bool) {
 type Components struct {
 	Known bool
 	Names []string
+	// live says the Service is read as it runs, so its type's controller isn't asked about, the components aren't really known
+	live bool
 }
 
 // ServiceExposure reads a live load balancer Service's exposure, invoking SourceExposure, its defined below, with the components taken as known and none of them a class mutator
 // a live Service already carries the class a mutating webhook gave it, so no webhook is left to change it
 func (m *Map) ServiceExposure(cls string, ann map[string]string, from platform.Distribution) (exposure, source string) {
-	x, by, _ := m.SourceExposure(cls, ann, from, Components{Known: true})
+	x, by, _ := m.SourceExposure(cls, ann, from, Components{Known: true, live: true})
 	return x, by
 }
 
@@ -133,6 +135,13 @@ func (m *Map) SourceExposure(cls string, ann map[string]string, from platform.Di
 	x, by, why := m.noClassExposure(ann, src)
 	if x == "" || src == nil {
 		return x, by, why
+	}
+	// checking if the type hands the Service to a controller the source is known not to run, with no class mutator running to give it a class, if so nothing built its load balancer there and an external reading is a decision
+	if lb := &src.Translate.LoadBalancer; x == "external" && comps.Known && !comps.live && !slices.ContainsFunc(lb.Mutators, func(mu ClassMutator) bool { return slices.Contains(comps.Names, mu.Component) }) {
+		if t, v, ok := lb.TypeOf(ann); ok && t != nil && t.Controller != "" && !slices.Contains(comps.Names, t.Controller) {
+			return "", lb.Types.Annotation + ": " + v + ", which " + t.Controller + " serves, and the source doesn't run it",
+				"Its annotation " + lb.Types.Annotation + " is " + value(v) + ", which hands it to " + t.Controller + ". The source doesn't run it, so nothing built its load balancer there"
+		}
 	}
 	// going through the source's class mutators, checking if one may run, the profile lists it or the components aren't known, if so it may give the Service its class, and that class's reading must agree
 	// the Load Balancer Controller's class reads the scheme and its legacy key, Auto Mode's the scheme only, so a Service the legacy provider makes public may come out internal
@@ -345,6 +354,14 @@ func (lb *LoadBalancer) UnknownKey(ann map[string]string) string {
 // InFamily tells if an annotation is one of the platform's load balancer annotations
 func (lb *LoadBalancer) InFamily(k string) bool {
 	return slices.ContainsFunc(lb.Family, func(p string) bool { return strings.HasPrefix(k, p) })
+}
+
+// ReadsExposure tells if any platform may read a load balancer's exposure from annotation k, an exposure key, a type key, a family key not known as a setting, or an Ingress's exposure key
+func (m *Map) ReadsExposure(k string) bool {
+	return slices.ContainsFunc(m.Platforms, func(pl Platform) bool {
+		lb := &pl.Translate.LoadBalancer
+		return lb.IsExposureKey(k) || (lb.Types != nil && lb.Types.Annotation == k) || (lb.InFamily(k) && !lb.isSetting(k)) || (pl.Translate.Ingress.ExposureAnnotation != "" && pl.Translate.Ingress.ExposureAnnotation == k)
+	})
 }
 
 // isSetting tells if a family annotation is one known to leave the exposure alone, by its key or a prefix ending in - or .

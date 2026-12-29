@@ -1551,15 +1551,92 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	if exp == "internal" {
 		wantAnn = t.tgt.Translate.LoadBalancer.Internal
 	}
+	// the target's own exposure keys the Service carries and the translation doesn't write go, so none of them can build another exposure than the one written
+	// like GKE's networking.gke.io/load-balancer-type: Internal on a Service the user chose external for, where external writes no key
+	for _, k := range t.tgt.Translate.LoadBalancer.ExposureKeys() {
+		if _, carried := ann[k.Annotation]; !carried || opAtPath(p, "/metadata/annotations/"+escape(k.Annotation)) {
+			continue
+		}
+		if _, written := wantAnn[k.Annotation]; written {
+			continue
+		}
+		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k.Annotation)})
+		p.Why = append(p.Why, fmt.Sprintf("annotation %s removed: the exposure is written for %s", k.Annotation, t.tgt.Name))
+	}
 	for _, k := range slices.Sorted(maps.Keys(wantAnn)) {
 		if len(ann) == 0 && !hasAddedAnnotations(p) {
 			p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations", Value: map[string]any{}})
 		}
 		p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations/" + escape(k), Value: wantAnn[k]})
 	}
+	// invoking matchClass so a class the target keeps can't build another exposure than the one written, its defined below
+	t.matchClass(p, cls, exp, wantAnn)
 	if len(p.Ops) > 0 {
 		p.Why = append(p.Why, fmt.Sprintf("%s load balancer (%s), written explicitly for %s", exp, source, t.tgt.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s is an %s load balancer on %s; its address will be new, so point DNS and clients at it", ref, exp, t.tgt.Name))
+	}
+}
+
+// matchClass takes a Service's patch, its class on the source, the exposure written and its annotations, and makes the class the target keeps build that exposure
+// a class whose controller doesn't read the annotations written decides alone, like GKE's l4-regional-external, which ingress-gce reads before networking.gke.io/load-balancer-type
+// so a class building the other exposure becomes the target's class for this one, its counterpart, or goes when the target has none
+func (t *translator) matchClass(p *Patch, cls, exp string, written map[string]string) {
+	lb := t.tgt.Translate.LoadBalancer
+	kept := classAfter(p, cls)
+	builds, ok := lb.ClassDefaults[kept]
+	// checking if the target knows what the kept class builds, and it differs from what was written
+	if kept == "" || !ok || builds == exp {
+		return
+	}
+	// checking if the class's controller reads one of the annotations written, if so they decide and the class agrees
+	if slices.ContainsFunc(lb.ClassKeys[kept], func(k string) bool { _, w := written[k]; return w }) {
+		return
+	}
+	if other := lb.ClassCounterparts[kept]; other != "" && lb.ClassDefaults[other] == exp {
+		setClass(p, other)
+		p.Why = append(p.Why, fmt.Sprintf("load balancer class %s becomes %s: %s builds the class's own exposure, %s, whatever the annotations say, and this one is %s", kept, other, t.tgt.Name, builds, exp))
+		return
+	}
+	setClass(p, "")
+	p.Why = append(p.Why, fmt.Sprintf("load balancer class %s removed: %s builds it %s whatever the annotations say, and this one is %s", kept, t.tgt.Name, builds, exp))
+}
+
+// opAtPath tells if a patch already has an op at a path
+func opAtPath(p *Patch, path string) bool {
+	return slices.ContainsFunc(p.Ops, func(o Op) bool { return o.Path == path })
+}
+
+// classAfter gives back the load balancer class a Service has once its patch applies, its source class cls unless an op sets or removes it
+func classAfter(p *Patch, cls string) string {
+	for _, op := range p.Ops {
+		if op.Path != "/spec/loadBalancerClass" {
+			continue
+		}
+		cls = ""
+		if v, ok := op.Value.(string); ok && op.Op != "remove" {
+			cls = v
+		}
+	}
+	return cls
+}
+
+// setClass makes a Service's patch leave it with class cls, none when empty, changing the patch's own op on the class where it has one
+func setClass(p *Patch, cls string) {
+	const path = "/spec/loadBalancerClass"
+	i := slices.IndexFunc(p.Ops, func(o Op) bool { return o.Path == path })
+	switch {
+	// the patch doesn't touch the class, so the source's is there to replace or remove
+	case i < 0 && cls == "":
+		p.Ops = append(p.Ops, Op{Op: "remove", Path: path})
+	case i < 0:
+		p.Ops = append(p.Ops, Op{Op: "replace", Path: path, Value: cls})
+	// the patch adds the class to a Service that had none, so none is left by not adding it
+	case cls == "" && p.Ops[i].Op == "add":
+		p.Ops = slices.Delete(p.Ops, i, i+1)
+	case cls == "":
+		p.Ops[i] = Op{Op: "remove", Path: path}
+	default:
+		p.Ops[i].Value = cls
 	}
 }
 

@@ -176,6 +176,12 @@ translate:
     # l4-regional-internal-legacy is the cloud controller manager's older internal class, named in cloud-provider-gcp's code
     # https://github.com/kubernetes/cloud-provider-gcp/blob/32874fd0d904/providers/gce/gce_annotations.go#L51-L57
     classDefaults: {networking.gke.io/l4-regional-internal: internal, networking.gke.io/l4-regional-external: external, networking.gke.io/l4-regional-internal-legacy: internal, networking.gke.io/l4-regional-external-legacy: external}
+    # each class reads no exposure annotation, so a translation writing the other exposure swaps it for the class beside it
+    classCounterparts:
+      networking.gke.io/l4-regional-internal: networking.gke.io/l4-regional-external
+      networking.gke.io/l4-regional-external: networking.gke.io/l4-regional-internal
+      networking.gke.io/l4-regional-internal-legacy: networking.gke.io/l4-regional-external-legacy
+      networking.gke.io/l4-regional-external-legacy: networking.gke.io/l4-regional-internal-legacy
     # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
     # cloud.google.com/l4-rbs asks for a backend service-based external load balancer
     # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters

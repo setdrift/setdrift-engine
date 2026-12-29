@@ -188,12 +188,15 @@ func autoModeBuilds(ann map[string]string) string {
 }
 
 // legacyAWSBuilds is what the legacy AWS cloud provider builds for a Service naming no class
-// it leaves type external and nlb-ip to the Load Balancer Controller, so those are what the controller builds once its there, a translation installs it on the target
+// it leaves type external and nlb-ip to the Load Balancer Controller, so those are what the controller builds where it may run, and nothing where the components are known and it doesn't
 // https://github.com/kubernetes/cloud-provider-aws/blob/24d4e22227af/pkg/providers/v1/aws_loadbalancer.go#L91-L96
 // else internal for any value of the legacy internal key but empty or false, and the scheme it doesn't read
 // https://github.com/kubernetes/cloud-provider-aws/blob/24d4e22227af/pkg/providers/v1/aws.go#L2473-L2480
-func legacyAWSBuilds(ann map[string]string) string {
+func legacyAWSBuilds(ann map[string]string, lbc bool) string {
 	if t := ann[eksType]; t == "external" || t == "nlb-ip" {
+		if !lbc {
+			return builtNone
+		}
 		return lbcBuilds(ann, true)
 	}
 	if v := ann[awsInternal]; v != "" && v != "false" {
@@ -227,7 +230,7 @@ func eksBuilds(s lbService) string {
 	}
 	// the webhook can be turned off, then the controller serves only its types, and without the controller or Auto Mode the legacy provider serves the rest
 	if !auto {
-		could = append(could, legacyAWSBuilds(s.ann))
+		could = append(could, legacyAWSBuilds(s.ann, lbc || !s.comps.Known))
 	}
 	// checking if every controller that may serve it builds the same, if not the oracle can't tell
 	for _, c := range could {
@@ -285,17 +288,35 @@ func onlyOwnKeys(from platform.Distribution, s lbService) bool {
 	return true
 }
 
+// builds is what cloud d builds for s, by the oracle above, nothing for a cloud it doesn't know
+func builds(d platform.Distribution, s lbService) string {
+	switch d {
+	case platform.EKS:
+		return eksBuilds(s)
+	case platform.AKS:
+		return aksBuilds(s)
+	case platform.GKE:
+		return gkeBuilds(s)
+	}
+	return builtNone
+}
+
 // positivelyPublic tells if cloud from builds s public, by the oracle above, a source whose cloud isn't known never is
 func positivelyPublic(from platform.Distribution, s lbService) bool {
-	switch from {
-	case platform.EKS:
-		return eksBuilds(s) == builtPublic
-	case platform.AKS:
-		return aksBuilds(s) == builtPublic
-	case platform.GKE:
-		return gkeBuilds(s) == builtPublic
-	}
-	return false
+	return builds(from, s) == builtPublic
+}
+
+// servedClasses are the load balancer classes each cloud's controllers serve, by the oracle above
+var servedClasses = map[platform.Distribution][]string{
+	platform.EKS: {"service.k8s.aws/nlb", "eks.amazonaws.com/nlb"},
+	platform.GKE: {"networking.gke.io/l4-regional-internal", "networking.gke.io/l4-regional-internal-legacy", "networking.gke.io/l4-regional-external", "networking.gke.io/l4-regional-external-legacy"},
+}
+
+// targetComponents are the components the target cluster runs, by what a translation writes for it, EKS's first variant being Auto Mode
+var targetComponents = map[platform.Distribution]capability.Components{
+	platform.EKS: {Known: true, Names: []string{autoModeName}},
+	platform.AKS: {Known: true},
+	platform.GKE: {Known: true},
 }
 
 // object builds the shop/web LoadBalancer Service
@@ -314,32 +335,142 @@ func (s lbService) object() *unstructured.Unstructured {
 	return o
 }
 
-// exposureOut translates s from one cloud to another and gives back what the target gets, internal, decision or public
-// anything that isn't the target's internal annotations written, or a decision waiting, counts as public, so a translation can't pass by writing nothing
+// exposureOut is exposureIn in match mode
 func exposureOut(t *testing.T, m *capability.Map, s lbService, from, to platform.Distribution) string {
 	t.Helper()
-	src := Source{Components: s.comps.Names, ComponentsKnown: s.comps.Known}
+	return exposureIn(t, m, s, from, to, "")
+}
+
+// exposureIn translates s from one cloud to another in a mode, applies its patch, and gives back what the target's oracle says the target builds, internal, public or none, or decision when the translation asked about the exposure
+// every decision is answered with each of its options through translate-decisions.yaml, and each answer's patch is applied and checked against the target's oracle
+// an exposure answered internal must build internal there and one answered external public, so a class kept from the source can't build the other
+// the oracle reads the patched Service as the target's controllers would, never the capability map, so a translation can't pass by writing what its own table expects
+func exposureIn(t *testing.T, m *capability.Map, s lbService, from, to platform.Distribution, mode string) string {
+	t.Helper()
+	src := Source{Components: s.comps.Names, ComponentsKnown: s.comps.Known, Mode: mode}
 	if from == to {
 		src.Profile = &targetprofile.Profile{Target: targetprofile.Target{Platform: string(to)}}
 	}
-	r, err := Translate([]*unstructured.Unstructured{s.object()}, from, to, m, nil, src)
-	if err != nil {
-		t.Fatalf("%s to %s, %s: %v", from, to, s, err)
-	}
-	if exposureWaiting(r) {
-		return "decision"
-	}
-	p := patchFor(r, "Service", "web")
-	internal := m.For(to).Translate.LoadBalancer.Internal
-	if p == nil || len(internal) == 0 {
-		return "public"
-	}
-	for k, v := range internal {
-		if op := opAt(p, "/metadata/annotations/"+escape(k)); op == nil || op.Op != "add" || op.Value != v {
-			return "public"
+	out := ""
+	dir := ""
+	// walk translates with the decisions answered so far, and branches on each option of the first left open
+	var walk func(earlier []Decision, answer string)
+	walk = func(earlier []Decision, answer string) {
+		r, err := Translate([]*unstructured.Unstructured{s.object()}, from, to, m, earlier, src)
+		if err != nil {
+			t.Fatalf("%s to %s, %s: %v", from, to, s, err)
+		}
+		if i := slices.IndexFunc(r.Decisions, func(d Decision) bool { return d.Choose == "" }); i >= 0 {
+			d := r.Decisions[i]
+			if d.Feature == "exposure/shop/web" && out == "" {
+				out = "decision"
+			}
+			if dir == "" {
+				dir = t.TempDir()
+			}
+			for _, o := range d.Options {
+				// writing the decisions with this one chosen and reading them back, as a person answering in the file
+				ds := slices.Clone(r.Decisions)
+				ds[i].Choose = o
+				if err := WriteDecisions(dir, ds); err != nil {
+					t.Fatal(err)
+				}
+				back, err := ReadDecisions(dir)
+				if err != nil {
+					t.Fatalf("%s to %s, %s: reading %s choosing %s: %v", from, to, s, d.Feature, o, err)
+				}
+				a := answer
+				if d.Feature == "exposure/shop/web" {
+					a = o
+				}
+				walk(back, a)
+			}
+			return
+		}
+		pt := patchFor(r, "Service", "web")
+		ps := patched(t, s, pt, to)
+		got := builds(to, ps)
+		wrote := wroteExposure(pt)
+		// checking if the patch says nothing of the exposure after an answer in match mode, if so the answer needed nothing written, like external on GKE
+		if wrote == "" && mode == "" {
+			wrote = answer
+		}
+		switch {
+		// a class no controller of the target's serves builds nothing whatever the answer, as it built nothing on a source not serving it
+		case got == builtNone && ps.class != "" && !slices.Contains(servedClasses[to], ps.class):
+		case answer == Internal && got != builtInternal:
+			t.Errorf("%s to %s, mode %q, %s: answered internal, the target builds %s from %s", from, to, mode, s, got, ps)
+		// target-defaults may write the target's default over an external answer, internal on EKS, else the answer is what's written
+		case answer == External && mode == "" && wrote != External:
+			t.Errorf("%s to %s, %s: answered external, the translation writes %q", from, to, s, wrote)
+		case wrote == Internal && got != builtInternal, wrote == External && got != builtPublic:
+			t.Errorf("%s to %s, mode %q, %s: the translation writes %s, the target builds %s from %s", from, to, mode, s, wrote, got, ps)
+		}
+		if out == "" {
+			out = got
 		}
 	}
-	return "internal"
+	walk(nil, "")
+	return out
+}
+
+// wroteExposure gives back the exposure a Service's patch says it writes, internal or external, empty when it writes none
+func wroteExposure(p *Patch) string {
+	if p == nil {
+		return ""
+	}
+	for _, w := range p.Why {
+		for _, x := range []string{Internal, External} {
+			if strings.HasPrefix(w, x+" load balancer (") {
+				return x
+			}
+		}
+	}
+	return ""
+}
+
+// patched gives back s with patch p applied, as the target cluster gets it, with the target's components
+func patched(t *testing.T, s lbService, p *Patch, to platform.Distribution) lbService {
+	t.Helper()
+	o := s.object().Object
+	if p != nil {
+		for _, op := range p.Ops {
+			applyOp(t, o, op)
+		}
+	}
+	u := &unstructured.Unstructured{Object: o}
+	cls, _, _ := unstructured.NestedString(o, "spec", "loadBalancerClass")
+	ann := u.GetAnnotations()
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	return lbService{ann: ann, class: cls, comps: targetComponents[to]}
+}
+
+// applyOp applies a JSON patch op to an object, on the maps a Service's patch touches
+func applyOp(t *testing.T, o map[string]any, op Op) {
+	t.Helper()
+	steps := strings.Split(strings.TrimPrefix(op.Path, "/"), "/")
+	for i, st := range steps {
+		steps[i] = strings.ReplaceAll(strings.ReplaceAll(st, "~1", "/"), "~0", "~")
+	}
+	cur := o
+	for _, st := range steps[:len(steps)-1] {
+		next, ok := cur[st].(map[string]any)
+		if !ok {
+			t.Fatalf("op %+v: no map at %s", op, st)
+		}
+		cur = next
+	}
+	last := steps[len(steps)-1]
+	switch op.Op {
+	case "add", "replace":
+		cur[last] = op.Value
+	case "remove":
+		delete(cur, last)
+	default:
+		t.Fatalf("op %+v: not one a Service's patch uses", op)
+	}
 }
 
 // check that over many Services built at random, from every cloud and from one not known to every cloud, a translation writes a public load balancer only when the source is positively public
@@ -358,20 +489,24 @@ func TestExposureNeverGuessedPublic(t *testing.T) {
 		for _, from := range froms {
 			public := positivelyPublic(from, s)
 			for _, to := range lbClouds {
-				got := exposureOut(t, m, s, from, to)
 				// checking that a decision always says why, and a reading never does
 				if x, _, why := m.SourceExposure(s.class, s.ann, from, s.comps); (x == "") != (why != "") {
 					t.Errorf("service %d from %s: exposure %q with reason %q", i, from, x, why)
 				}
-				seen[got]++
-				if got == "public" && !public {
-					t.Errorf("service %d, %s to %s: public, but the source isn't positively public: %s", i, from, to, s)
-				}
-				// checking that a Service the source cloud builds public never comes out internal without asking, a value the cloud reads as public, like True on AKS, must not be taken as internal
-				// only on AKS and GKE and with no other cloud's exposure key, another cloud's internal key counts as internal on purpose, the safe side
-				// EKS is left out, the legacy provider ignores the scheme the reader takes as said, a gap on the safe side the ground-truth e2e covers
-				if got == "internal" && public && (from == platform.AKS || from == platform.GKE) && onlyOwnKeys(from, s) {
-					t.Errorf("service %d, %s to %s: internal, but the source cloud builds it public: %s", i, from, to, s)
+				// target-defaults is checked too, it writes the target's default, which a class kept from the source must not undo
+				for _, mode := range []string{"", ModeTargetDefaults} {
+					got := exposureIn(t, m, s, from, to, mode)
+					seen[got]++
+					if got == "public" && !public {
+						t.Errorf("service %d, %s to %s, mode %q: public, but the source isn't positively public: %s", i, from, to, mode, s)
+					}
+					// checking that a Service the source cloud builds public never comes out internal without asking, a value the cloud reads as public, like True on AKS, must not be taken as internal
+					// only on AKS and GKE and with no other cloud's exposure key, another cloud's internal key counts as internal on purpose, the safe side
+					// EKS is left out, the legacy provider ignores the scheme the reader takes as said, a gap on the safe side the ground-truth e2e covers
+					// target-defaults is left out, it writes the target's default, internal on EKS, on purpose
+					if mode == "" && got == "internal" && public && (from == platform.AKS || from == platform.GKE) && onlyOwnKeys(from, s) {
+						t.Errorf("service %d, %s to %s: internal, but the source cloud builds it public: %s", i, from, to, s)
+					}
 				}
 			}
 		}
@@ -506,6 +641,85 @@ func TestInternalSpellings(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// answered translates s with the exposure decision answered, through translate-decisions.yaml, and gives back the patched Service as the target gets it, with the patch
+func answered(t *testing.T, m *capability.Map, s lbService, from, to platform.Distribution, mode, choose string) (lbService, *Patch) {
+	t.Helper()
+	src := Source{Components: s.comps.Names, ComponentsKnown: s.comps.Known, Mode: mode}
+	r, err := Translate([]*unstructured.Unstructured{s.object()}, from, to, m, nil, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if choose != "" {
+		ds := slices.Clone(r.Decisions)
+		i := slices.IndexFunc(ds, func(d Decision) bool { return d.Feature == "exposure/shop/web" })
+		if i < 0 {
+			t.Fatalf("no exposure decision: %+v", ds)
+		}
+		ds[i].Choose = choose
+		dir := t.TempDir()
+		if err := WriteDecisions(dir, ds); err != nil {
+			t.Fatal(err)
+		}
+		back, err := ReadDecisions(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r, err = Translate([]*unstructured.Unstructured{s.object()}, from, to, m, back, src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if u := r.Undecided(); len(u) > 0 {
+		t.Fatalf("still undecided: %+v", u)
+	}
+	p := patchFor(r, "Service", "web")
+	return patched(t, s, p, to), p
+}
+
+// check that a Service carrying GKE's external class, chosen internal for GKE from EKS or an unknown source, gets GKE's internal class, since ingress-gce reads the class before networking.gke.io/load-balancer-type
+// and the mirror, an internal class chosen external under target-defaults, gets GKE's external class
+func TestGKEClassFollowsExposure(t *testing.T) {
+	m := load(t)
+	cases := []struct {
+		name   string
+		from   platform.Distribution
+		mode   string
+		class  string
+		ann    map[string]string
+		choose string
+		want   string
+		class2 string
+	}{
+		{"EKS, external class chosen internal", platform.EKS, "", "networking.gke.io/l4-regional-external", map[string]string{awsScheme: "internal"}, Internal, builtInternal, "networking.gke.io/l4-regional-internal"},
+		{"unknown source, external class chosen internal", platform.Unknown, "", "networking.gke.io/l4-regional-external", nil, Internal, builtInternal, "networking.gke.io/l4-regional-internal"},
+		{"EKS, external legacy class chosen internal", platform.EKS, "", "networking.gke.io/l4-regional-external-legacy", nil, Internal, builtInternal, "networking.gke.io/l4-regional-internal-legacy"},
+		{"EKS, internal class chosen external under target-defaults", platform.EKS, ModeTargetDefaults, "networking.gke.io/l4-regional-internal", nil, External, builtPublic, "networking.gke.io/l4-regional-external"},
+		{"unknown source, internal class chosen external under target-defaults", platform.Unknown, ModeTargetDefaults, "networking.gke.io/l4-regional-internal", nil, External, builtPublic, "networking.gke.io/l4-regional-external"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ps, _ := answered(t, m, lbService{ann: c.ann, class: c.class, comps: componentStates[1]}, c.from, platform.GKE, c.mode, c.choose)
+			if got := gkeBuilds(ps); got != c.want || ps.class != c.class2 {
+				t.Errorf("GKE builds %s from %s, want %s with class %s", got, ps, c.want, c.class2)
+			}
+		})
+	}
+}
+
+// check that a classless EKS Service saying only aws-load-balancer-scheme: internal, from a source whose components aren't known, comes out internal on AKS and GKE with no decision
+// every controller that may serve it on EKS reads the scheme or makes it internal by default, except the legacy provider, which ignores the scheme and is the safe side's gap
+func TestEKSSchemeInternalComponentsUnknown(t *testing.T) {
+	m := load(t)
+	s := lbService{ann: map[string]string{awsScheme: "internal"}, comps: componentStates[3]}
+	for _, to := range []platform.Distribution{platform.AKS, platform.GKE} {
+		t.Run(string(to), func(t *testing.T) {
+			ps, _ := answered(t, m, s, platform.EKS, to, "", "")
+			if got := builds(to, ps); got != builtInternal {
+				t.Errorf("%s builds %s from %s, want internal", to, got, ps)
+			}
+		})
 	}
 }
 
