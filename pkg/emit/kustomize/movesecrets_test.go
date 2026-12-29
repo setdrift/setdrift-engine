@@ -87,6 +87,31 @@ func TestMoveSecrets(t *testing.T) {
 	}
 }
 
+// check that a value using $(VAR) or $$ isnt moved, an env value and an args item the redactor marked, and a value whose kept text holds $$
+// Kubernetes expands those only in a literal value, so read from a Secret the value would be restored unexpanded
+func TestMoveSecretsExpands(t *testing.T) {
+	env := "spec.template.spec.containers[api].env[DB_PASSWORD].value"
+	arg := "spec.template.spec.containers[api].args[1]"
+	envMarked, argMarked := workload("env", env), workload("args", arg)
+	envMarked.Redactions[0].Expands = true
+	argMarked.Redactions[0].Expands = true
+	// a value an older snapshot didnt mark, its kept text still shows $$
+	dollar := workload("dollar", env)
+	dollar.ManifestJson = strings.Replace(dollar.ManifestJson, `"env":[{"name":"DB_PASSWORD","value":"SETDRIFT_REDACTED"}]},{"name":"sidecar"`,
+		`"env":[{"name":"DB_PASSWORD","value":"SETDRIFT_REDACTED$$x"}]},{"name":"sidecar"`, 1)
+	// checking the value was changed for the test
+	if !strings.Contains(dollar.ManifestJson, "$$x") {
+		t.Fatal("test manifest unchanged")
+	}
+	for _, r := range []*snapshotv1alpha1.Resource{envMarked, argMarked, dollar} {
+		s := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{r}}
+		// invoking moveSecrets, its defined in movesecrets.go, checking the snapshot is given back as is and the workload stays reference-only
+		if out, moved := moveSecrets(s); out != s || len(moved) != 0 || !ReferenceOnly(r) {
+			t.Errorf("%s: moved %d", r.Name, len(moved))
+		}
+	}
+}
+
 // check that each moved value gets its own valid Secret key, the same name in an init container and a container, twice in one container, or with characters a key cant have
 // and that the copy command picks the right one of two env vars with one name
 func TestMoveSecretsKeys(t *testing.T) {

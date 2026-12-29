@@ -14,5 +14,7 @@ real values in the cluster with the placeholder.
   the values from a secret manager instead; its README says how to set it up.
 - Secrets named <workload>-<kind>-secrets: made from a workload's values,
   which it reads from them. Create each one before the workload's Pods start.
+- Workloads with a secret value using $(VAR) or $$: Kubernetes expands those
+  only in literal values, so they can't read it from a Secret and stay here.
 - Other resources: move the value into a Secret, reference it (env
   valueFrom.secretKeyRef, or a Secret volume), and export again.

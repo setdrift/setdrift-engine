@@ -76,13 +76,19 @@ Do not apply them: applying a resource from this directory would overwrite
 the real values in the cluster with the placeholder.
 
 %s
-%s- Other resources: move the value into a Secret, reference it (env
+%s%s- Other resources: move the value into a Secret, reference it (env
   valueFrom.secretKeyRef, or a Secret volume), and export again.
 `
 
 // readmeMoved is the line of redactedReadme for the Secrets the export made from workloads' values, there when it made any
 const readmeMoved = `- Secrets named <workload>-<kind>-secrets: made from a workload's values,
   which it reads from them. Create each one before the workload's Pods start.
+`
+
+// readmeExpands is the line of redactedReadme for workloads kept here because a secret value uses $(VAR) or $$, there when any is
+// a list item stays two lines, text.Reflow refills a third line as a paragraph
+const readmeExpands = `- Workloads with a secret value using $(VAR) or $$: Kubernetes expands those
+  only in literal values, so they can't read it from a Secret and stay here.
 `
 
 // the Secrets line of redactedReadme, one with ExternalSecrets and one without
@@ -352,6 +358,18 @@ func replaceDir(tmp, root string) error {
 	return nil
 }
 
+// keptForExpansion tells if a reference-only file is a workload kept because a secret value uses $(VAR) or $$, which cant move into a Secret
+func keptForExpansion(written []writtenFile) bool {
+	// going through the files, looking for a reference-only one with such a value
+	for _, w := range written {
+		// checking if its reference-only and has a value marked as using $(VAR) or $$
+		if w.referenceOnly && slices.ContainsFunc(w.resource.Redactions, func(r *snapshotv1alpha1.Redaction) bool { return r.Expands }) {
+			return true
+		}
+	}
+	return false
+}
+
 // write writes the export into out, name is the cluster directory's final name, for README.md
 func (e Emitter) write(s *snapshotv1alpha1.Snapshot, out *outDir, name string) error {
 	// invoking moveSecrets so workloads whose redacted values can move read them from a new Secret and are still applied, its defined in movesecrets.go
@@ -397,7 +415,7 @@ func (e Emitter) write(s *snapshotv1alpha1.Snapshot, out *outDir, name string) e
 			esText = readmeWithExternalSecrets
 		}
 		// invoking out.write to write redacted/README.md with the matching Secrets line, its defined below
-		if err := out.write(filepath.Join(redactedDir, "README.md"), []byte(text.Reflow(fmt.Sprintf(redactedReadme, esText, text.Choose(len(moved) > 0, readmeMoved, "")), text.ReadmeWidth))); err != nil {
+		if err := out.write(filepath.Join(redactedDir, "README.md"), []byte(text.Reflow(fmt.Sprintf(redactedReadme, esText, text.Choose(len(moved) > 0, readmeMoved, ""), text.Choose(keptForExpansion(written), readmeExpands, "")), text.ReadmeWidth))); err != nil {
 			return err
 		}
 		// checking if ExternalSecrets were asked for, if so invoking emit to write external-secrets/, its defined in externalsecrets.go

@@ -288,6 +288,10 @@ func printVerifyDiff(w io.Writer, diff verify.Diff) {
 	if diff.Explanation != "" {
 		fmt.Fprintf(w, "        explained: %s\n", diff.Explanation)
 	}
+	// checking if theres a hint for explaining it, if so it gets printed
+	if diff.Hint != "" {
+		fmt.Fprintf(w, "        hint: %s\n", diff.Hint)
+	}
 	// checking if there are no field values, if so the paths say what differs or what went wrong
 	if len(diff.Fields) == 0 {
 		// printing each path on its own line
@@ -578,6 +582,10 @@ func causeSections(b *bytes.Buffer, r verify.Report) {
 			// checking if the difference has a known explanation, if so it gets written
 			if diff.Explanation != "" {
 				fmt.Fprintf(b, "Explained: %s\n\n", diff.Explanation)
+			}
+			// checking if theres a hint for explaining it, if so it gets written
+			if diff.Hint != "" {
+				fmt.Fprintf(b, "Hint: %s\n\n", diff.Hint)
 			}
 			// listing who wrote the resource after the export, with the operation and the time
 			for _, wr := range diff.ChangedAfterExport {

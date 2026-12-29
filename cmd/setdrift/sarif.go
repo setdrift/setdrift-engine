@@ -263,6 +263,10 @@ func verifyMessage(d verify.Diff) string {
 	if d.Explanation != "" {
 		msg += " (explained: " + d.Explanation + ")"
 	}
+	// checking if theres a hint for explaining it, if so it goes after
+	if d.Hint != "" {
+		msg += " (hint: " + d.Hint + ")"
+	}
 	return msg
 }
 

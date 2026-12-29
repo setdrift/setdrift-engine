@@ -81,5 +81,63 @@ func TestProbeHeadersAndMovedFinding(t *testing.T) {
 	}
 }
 
+// check that a value using $(VAR) or $$ is marked, an env value, an args item and one with $$, so the export keeps the workload in place, and a value without either isnt
+func TestMovedExpands(t *testing.T) {
+	for _, c := range []struct {
+		name, container string
+		want            bool
+	}{
+		{"env value", `"env": [{"name": "DB_HOST", "value": "db"}, {"name": "DATABASE_URL", "value": "postgres://app:hunter2hunter2@$(DB_HOST):5432/app"}]`, true},
+		{"args item", `"env": [{"name": "DB_HOST", "value": "db"}], "args": ["--db-password", "hunter2hunter2$(DB_HOST)"]`, true},
+		{"dollar escape", `"env": [{"name": "DB_PASSWORD", "value": "hunter2$$hunter2"}]`, true},
+		{"plain", `"env": [{"name": "DB_PASSWORD", "value": "hunter2hunter2"}]`, false},
+	} {
+		o := process(t, `{
+		  "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "api", "namespace": "shop"},
+		  "spec": {"template": {"spec": {"containers": [{"name": "api", "image": "app:1", `+c.container+`}]}}}}`)
+		var marked int
+		// counting the redactions marked as using $(VAR) or $$
+		for _, r := range o.Redactions {
+			// checking if its marked
+			if r.Expands {
+				marked++
+			}
+		}
+		// checking one value was redacted, marked when it should be, and the finding says if it moves, never with the value
+		moved := len(o.Findings) == 1 && strings.Contains(o.Findings[0].Message, "reads it from the Secret")
+		if len(o.Redactions) != 1 || (marked == 1) != c.want || moved == c.want || strings.Contains(o.Findings[0].Message, "hunter2") {
+			t.Errorf("%s: %v, %v", c.name, paths(o), o.Findings)
+		}
+		// checking the finding says why a marked value stays, $(VAR) or $$ as the value used
+		dollarOnly := c.name == "dollar escape"
+		if c.want && (strings.Contains(o.Findings[0].Message, "$(VAR), which") == dollarOnly || strings.Contains(o.Findings[0].Message, "single $ for each $$") != dollarOnly) {
+			t.Errorf("%s: finding = %v", c.name, o.Findings)
+		}
+	}
+}
+
+// check that a workload kept for a value using $(VAR) and for a value no Secret reference can replace names both reasons
+func TestMovedExpandsAndUnmovable(t *testing.T) {
+	o := process(t, `{
+	  "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "admin", "namespace": "shop"},
+	  "spec": {"template": {"spec": {"containers": [{"name": "server", "image": "app:1",
+	    "env": [{"name": "DB_HOST", "value": "db"}, {"name": "DATABASE_URL", "value": "postgres://app:hunter2hunter2@$(DB_HOST):5432/app"}],
+	    "livenessProbe": {"httpGet": {"path": "/", "port": 8080, "httpHeaders": [{"name": "Authorization", "value": "Basic aHVudGVyOmh1bnRlcjJodW50ZXIy"}]}}
+	  }]}}}}`)
+	// checking one finding names the $(VAR) value and the field no Secret reference can replace, never the value
+	if len(o.Findings) != 1 {
+		t.Fatalf("findings = %v", o.Findings)
+	}
+	msg := o.Findings[0].Message
+	for _, want := range []string{"$(VAR), which", "a field the export can't read from a Secret", "kept out of the applied manifests"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("finding lacks %q: %s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "hunter2") || strings.Contains(msg, "single $ for each $$") {
+		t.Errorf("finding = %s", msg)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

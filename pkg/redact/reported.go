@@ -116,8 +116,9 @@ func BlankResource(r *snapshotv1alpha1.Resource, keys []string, path string) (bo
 	if keys[0] == "f:binaryData" {
 		stand = base64.StdEncoding.EncodeToString([]byte(Placeholder))
 	}
-	// invoking setReported to put the placeholder at the field, its defined below
-	if !setReported(root, keys, stand) {
+	// invoking setReported to put the placeholder at the field and keep what was there, its defined below
+	old, ok := setReported(root, keys, stand)
+	if !ok {
 		return false, nil
 	}
 	var b bytes.Buffer
@@ -135,24 +136,29 @@ func BlankResource(r *snapshotv1alpha1.Resource, keys []string, path string) (bo
 	}
 	// invoking SafePath so the record holds no secret-looking name, even from a report sent with the steps as written, its defined in label.go
 	path = SafePath(path)
+	// checking if the value can move into a Secret and used $(VAR) or $$, the way markExpands judges it in moved.go, if so the export keeps it in place
+	_, movable := Movable(APIGroup(r.GetApiVersion()), r.GetKind(), path)
+	s, isString := old.(string)
+	expands := movable && isString && Expands(s)
 	// recording the redaction once per path
 	for _, red := range r.GetRedactions() {
 		if red.GetPath() == path && red.GetReason() == snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE {
+			red.Expands = red.Expands || expands
 			return true, nil
 		}
 	}
-	r.Redactions = append(r.Redactions, &snapshotv1alpha1.Redaction{Path: path, Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE})
+	r.Redactions = append(r.Redactions, &snapshotv1alpha1.Redaction{Path: path, Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE, Expands: expands})
 	return true, nil
 }
 
-// setReported follows keys from v and replaces what the last one names with stand, giving back if it changed anything
+// setReported follows keys from v and replaces what the last one names with stand, giving back what was there and if it changed anything
 // the field can hold any value, a map or a list is replaced whole
-func setReported(v any, keys []string, stand string) bool {
+func setReported(v any, keys []string, stand string) (any, bool) {
 	// going down every step but the last
 	for _, k := range keys[:len(keys)-1] {
 		next, ok := child(v, k)
 		if !ok {
-			return false
+			return nil, false
 		}
 		v = next
 	}
@@ -161,25 +167,26 @@ func setReported(v any, keys []string, stand string) bool {
 	case map[string]any:
 		// checking the step names a map key there
 		if last[:2] != "f:" {
-			return false
+			return nil, false
 		}
 		// invoking mapKey to find the key the step names, its defined below
 		key := mapKey(c, last[2:])
 		old, ok := c[key]
 		if !ok || old == stand {
-			return false
+			return nil, false
 		}
 		c[key] = stand
-		return true
+		return old, true
 	case []any:
 		i := index(c, last)
 		if i < 0 || c[i] == stand {
-			return false
+			return nil, false
 		}
+		old := c[i]
 		c[i] = stand
-		return true
+		return old, true
 	}
-	return false
+	return nil, false
 }
 
 // child gives back the value one step k below v

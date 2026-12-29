@@ -267,5 +267,36 @@ func TestReportedStandInListItem(t *testing.T) {
 	}
 }
 
+// check that a reported env value or args item using $(VAR) or $$ is marked, so the export keeps its workload in place, and a plain value or a ConfigMap field isnt
+func TestBlankReportedExpands(t *testing.T) {
+	for _, c := range []struct {
+		name, value string
+		keys        []string
+		path        string
+		want        bool
+	}{
+		{"env value", `postgres://shop:` + fakeValue + `@$(DB_HOST)/shop`, envValue.Keys, envValue.Path, true},
+		{"dollar escape", fakeValue + `$$x`, envValue.Keys, envValue.Path, true},
+		{"plain", fakeValue, envValue.Keys, envValue.Path, false},
+		{"args item", fakeValue + `$(DB_HOST)`, []string{"f:spec", "f:template", "f:spec", "f:containers", "n:web", "f:args", "i:0"}, "spec.template.spec.containers[web].args[0]", true},
+	} {
+		manifest := `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"shop-web","namespace":"shop"},"spec":{"template":{"spec":{"containers":[{"args":["` + c.value + `"],"env":[{"name":"DB_URL","value":"` + c.value + `"}],"image":"acme/shop:1.42","name":"web"}]}}}}`
+		r := &snapshotv1alpha1.Resource{ApiVersion: "apps/v1", Kind: "Deployment", Namespace: "shop", Name: "shop-web", ManifestJson: manifest}
+		ok, err := redact.BlankResource(r, c.keys, c.path)
+		if err != nil || !ok || len(r.GetRedactions()) != 1 {
+			t.Fatalf("%s: blank = %v, %v, %v", c.name, ok, err, r.GetRedactions())
+		}
+		if got := r.GetRedactions()[0].GetExpands(); got != c.want {
+			t.Errorf("%s: expands = %v, want %v", c.name, got, c.want)
+		}
+	}
+	// a ConfigMap field cant move into a Secret, so its never marked
+	r := &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "shop-config",
+		ManifestJson: `{"apiVersion":"v1","data":{"app.properties":"` + fakeValue + `$(DB_HOST)"},"kind":"ConfigMap","metadata":{"name":"shop-config","namespace":"shop"}}`}
+	if ok, err := redact.BlankResource(r, dottedKey.Keys, dottedKey.Path); err != nil || !ok || r.GetRedactions()[0].GetExpands() {
+		t.Errorf("ConfigMap: blank = %v, %v, %v", ok, err, r.GetRedactions())
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

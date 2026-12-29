@@ -290,6 +290,11 @@ message Redaction {
   // for REDACTION_REASON_GENERATED_VALUE: the field manager of the
   // controller that wrote the value, e.g. argocd-server
   string controller = 3;
+  // for REDACTION_REASON_SECRET_VALUE in a container's env value, command or
+  // args: the value held $(VAR) or $$, which Kubernetes expands only in a
+  // literal value, never in one read from a Secret, so the export can't move
+  // it into a Secret and keeps the workload for reference only
+  bool expands = 4;
 }
 
 //  enum not message
