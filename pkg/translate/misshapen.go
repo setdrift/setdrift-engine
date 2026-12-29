@@ -422,17 +422,19 @@ func (t *translator) sharedClaims(objs []*unstructured.Unstructured, claims []cl
 	}
 }
 
-// untracedIdentities takes the export's objects, and has each ServiceAccount a workload runs as that may use the source's cloud with no trace in the export decided
-// GKE grants a role to a ServiceAccount itself, with no annotation, and only an export that read the cloud (--cloud) sees it
-// under source-floor EKS too: a Pod Identity association names the ServiceAccount in AWS, not in the cluster
+// untracedIdentities takes the export's objects, and has each ServiceAccount a workload runs as that may use the source's cloud with no trace in the manifests decided
+// GKE grants a role to a ServiceAccount's principal itself, with no annotation, which only an export that read the cloud (--cloud) sees, so its asked either way: unseen, or seen and naming roles no other cluster can use
+// EKS gives one a role through a Pod Identity association, which names the ServiceAccount in AWS, not in the cluster, so its asked in every mode when the export didnt read AWS and the Pod Identity Agent may have run
+// an association --cloud read is the identity decision's, podIdentityOf in translate.go
 func (t *translator) untracedIdentities(objs []*unstructured.Unstructured, cloudRead bool) {
 	hidden := map[platform.Distribution]string{platform.GKE: "names no Google service account, and the export didn't read Google Cloud, so a role GKE grants it directly can't be seen"}
-	if t.mode == ModeSourceFloor {
+	// invoking podIdentityAgentMayRun, its defined in translate.go
+	if t.podIdentityAgentMayRun() {
 		hidden[platform.EKS] = "names no IAM role, and the export didn't read AWS, so an EKS Pod Identity association for it can't be seen"
 	}
 	why, ok := hidden[t.from]
-	// checking if the source hides no grants, the export read the cloud, or the target is the same cloud, if so a grant is seen or still works
-	if !ok || cloudRead || t.to == t.from {
+	// checking if the target is the same cloud, or the source hides nothing and --cloud read nothing to ask about, if so a grant is seen or still works
+	if t.to == t.from || (cloudRead && len(t.direct) == 0) || (!cloudRead && !ok) {
 		return
 	}
 	accounts := map[string]*unstructured.Unstructured{}
@@ -457,16 +459,28 @@ func (t *translator) untracedIdentities(objs []*unstructured.Unstructured, cloud
 	}
 	for _, key := range slices.Sorted(maps.Keys(runs)) {
 		o := accounts[key]
-		// checking if the export doesnt hold it, or the profile's map answers for it, an identity, keep or none, if so theres nothing hidden
-		if o == nil || t.used["identities/"+key] {
+		// checking if the export doesnt hold it, or the profile's map answers for it, an identity, keep or none, or an EKS Pod Identity association was seen for it, which identity decides on, if so theres nothing hidden
+		if _, assoc := t.podIdentity[key]; o == nil || t.used["identities/"+key] || assoc {
 			continue
 		}
 		// checking if it names a cloud identity with an annotation, if so its traced
 		if slices.ContainsFunc(slices.Collect(maps.Keys(o.GetAnnotations())), func(k string) bool { return len(t.m.ServiceAccountAnnotationOwners(k)) > 0 }) {
 			continue
 		}
-		what := fmt.Sprintf("ServiceAccount %s, which %s %s as, %s: on %s it would have none. Give it its %s identity in the target profile's map.identities, or export again with --cloud to see its roles, or choose none if it uses no %s API",
-			key, strings.Join(runs[key], ", "), text.Word(len(runs[key]), "runs", "run"), why, t.tgt.Name, t.tgt.Name, clouds(t.m, []platform.Distribution{t.from}))
+		runsText := strings.Join(runs[key], ", ") + " " + text.Word(len(runs[key]), "runs", "run")
+		what := fmt.Sprintf("ServiceAccount %s, which %s as, %s: on %s it would have none. Give it its %s identity in the target profile's map.identities, or export again with --cloud to see its roles, or choose none if it uses no %s API",
+			key, runsText, why, t.tgt.Name, t.tgt.Name, clouds(t.m, []platform.Distribution{t.from}))
+		// checking if --cloud read the source, if so only roles Google Cloud grants it directly are asked about, by name
+		if cloudRead {
+			ns, _, _ := strings.Cut(key, "/")
+			roles := append(slices.Clone(t.direct[key]), t.direct[ns+"/*"]...)
+			if len(roles) == 0 {
+				continue
+			}
+			// https://cloud.google.com/kubernetes-engine/docs/concepts/workload-identity read 2026-12-29: the grant names the ServiceAccount's principal in the project's GKE workload identity pool
+			what = fmt.Sprintf("ServiceAccount %s, which %s as, is granted %s on Google Cloud to its own principal, which --cloud read. That principal is in the project's GKE workload identity pool, which a cluster outside GKE can't use, so on %s it would have none. Give it its %s identity in the target profile's map.identities, or choose none if it uses no Google Cloud API",
+				key, runsText, strings.Join(roles, ", "), t.tgt.Name, t.tgt.Name)
+		}
 		if t.decide(Decision{Feature: "identity-trace/" + key, What: what, Options: []string{NoIdentity}, Basis: Fingerprint(o.Object)}) == NoIdentity {
 			p := &t.r.Patches[t.patchOf(o)]
 			p.Why = append(p.Why, fmt.Sprintf("uses no %s identity, as decided", clouds(t.m, []platform.Distribution{t.from})))

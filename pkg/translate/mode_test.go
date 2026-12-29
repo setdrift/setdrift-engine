@@ -141,7 +141,7 @@ func TestModePolicyDefault(t *testing.T) {
 	}
 }
 
-// check that source-floor asks about an EKS ServiceAccount with no role, which a Pod Identity association may give one the export can't see, and match doesn't
+// check that source-floor asks about an EKS ServiceAccount with no role, which a Pod Identity association may give one the export can't see, as match does, and --cloud doesn't
 func TestSourceFloorIdentity(t *testing.T) {
 	sa := "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: orders, namespace: shop}"
 	dep := "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: orders, namespace: shop}\nspec: {template: {spec: {serviceAccountName: orders, containers: [{name: app, image: nginx}]}}}"
@@ -149,7 +149,7 @@ func TestSourceFloorIdentity(t *testing.T) {
 	if d := decisionFor(r, "identity-trace/shop/orders"); d == nil || !strings.Contains(d.What, "Pod Identity") || !strings.Contains(d.What, "AWS API") {
 		t.Fatalf("%+v", r.Decisions)
 	}
-	if r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{}, sa, dep); decisionFor(r, "identity-trace/shop/orders") != nil {
+	if r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{}, sa, dep); decisionFor(r, "identity-trace/shop/orders") == nil {
 		t.Errorf("match: %+v", r.Decisions)
 	}
 	if r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{Mode: ModeSourceFloor, CloudRead: true}, sa, dep); decisionFor(r, "identity-trace/shop/orders") != nil {

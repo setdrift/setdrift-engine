@@ -141,6 +141,15 @@ type Permissions struct {
 	CheckedAt string `json:"checked_at"`
 	// each permission past what the agent needs, empty with PermissionsOK
 	Excess []ExcessPermission `json:"excess,omitempty"`
+	// each API group the cluster serves that the agent can't list, Secrets and the groups it never reads aside, absent from an agent older than the field
+	Unread []UnreadGroup `json:"unread,omitempty"`
+}
+
+// UnreadGroup is an API group the cluster serves and the agent can't list, so its objects aren't in the snapshots
+type UnreadGroup struct {
+	Group string `json:"group"`
+	// the kinds of the group the agent can't list, sorted, empty when discovery of the whole group was refused
+	Kinds []string `json:"kinds,omitempty"`
 }
 
 // ExcessPermission is one permission the agent found it holds and never needs

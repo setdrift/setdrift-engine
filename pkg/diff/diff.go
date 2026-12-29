@@ -151,6 +151,8 @@ type Result struct {
 	// Limited says what the comparison left out because a side read only some namespaces
 	// only what both read is compared, so no resource shows as in one side only for not having been read in the other
 	Limited []string `json:"limited,omitempty"`
+	// UnreadGroups are an agent side's UNREAD_GROUPS and UNREAD_AGGREGATED_GROUP findings, each with its side's label: the API groups the agent couldn't read and how to grant them
+	UnreadGroups []string `json:"unreadGroups,omitempty"`
 	// LostAccess are the types one side listed and the later side was refused, left out like any unread type, shown and not counted
 	LostAccess []LostAccess `json:"lostAccess,omitempty"`
 	// NotCompared are the cluster-scoped types a side didnt read because it read only some namespaces, left out of both sides
@@ -298,6 +300,17 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	// invoking pruneUnread and checking if it left out types a side couldnt list, if so its note is added, its defined below
 	if n := pruneUnread(a.GetScope(), b.GetScope(), back, as, bs, res.LostAccess); n != "" {
 		res.Limited = append(res.Limited, n)
+	}
+	// naming each side's API groups its agent couldn't read, so a gap in its RBAC isn't read as nothing being there
+	for _, side := range []struct {
+		label string
+		s     *snapshotv1alpha1.Snapshot
+	}{{res.A.Label, a}, {res.B.Label, b}} {
+		for _, f := range side.s.GetFindings() {
+			if f.GetCode() == snapshot.UnreadGroups || f.GetCode() == snapshot.UnreadAggregatedGroup {
+				res.UnreadGroups = append(res.UnreadGroups, side.label+": "+f.GetMessage())
+			}
+		}
 	}
 	// invoking pruneSkipped and checking if it left out cluster-scoped types a side didnt read, if so its note is added, its defined in coverage.go
 	var n string

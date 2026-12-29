@@ -1,0 +1,21 @@
+# identity/eks-irsa-trust-audience's source objects, applied in the case's own namespace
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: api
+  annotations: {eks.amazonaws.com/role-arn: "<test-role-api-irsa>", eks.amazonaws.com/audience: acme-sts}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api}
+spec:
+  selector: {matchLabels: {app: api}}
+  template:
+    metadata: {labels: {app: api}}
+    spec:
+      serviceAccountName: api
+      containers:
+        - {name: app, image: public.ecr.aws/aws-cli/aws-cli:2.27.0, command: [sleep, infinity]}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

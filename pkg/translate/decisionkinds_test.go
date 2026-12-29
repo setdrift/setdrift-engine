@@ -25,6 +25,7 @@ var decisionKinds = []struct {
 	{"ingress/shop/web", [][]string{{Equivalent, LeaveOut}}},
 	{"ingress-exposure/shop/web", [][]string{{Internal, External}}},
 	{"zone-redundancy/fast", [][]string{{MultiAZ, SingleZone}}},
+	{"storage-zones/fast", [][]string{{LeaveOut}}},
 	{"claim-class/fast", [][]string{{KeepSource, LeaveOut}, {KeepSource}}},
 	{"shared-claim/shop/data", [][]string{{LeaveOut}, {SharedFile, LeaveOut}, {AsIs, LeaveOut}, {SharedFile, AsIs, LeaveOut}, {AsIs}, {SharedFile, AsIs}}},
 	{"identity-trace/shop/web", [][]string{{NoIdentity}}},
@@ -43,7 +44,9 @@ var decisionKinds = []struct {
 	{"storage-per-gib/fast", [][]string{{BelowSource, LeaveOut}}},
 	{"storage-built/fast", [][]string{{Equivalent, LeaveOut}}},
 	{"identity/shop/web", [][]string{{KeepSource, LeaveOut}}},
+	{"identity-store/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"secret-store/shop/vault", [][]string{{KeepSource, Equivalent}}},
+	{"secret-files/shop/orders", [][]string{{AsIs, LeaveOut}}},
 }
 
 // lbOptions takes a platform and gives back the load balancer class decision's options for it, the names of its kinds of cluster that serve a class, read from the capability map, and none

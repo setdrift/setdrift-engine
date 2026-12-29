@@ -26,10 +26,11 @@ import (
 
 // grant is one thing the fake API server allows, in ns or every namespace when empty, with the reason RBAC would give
 // limited to names when given, and only listed by rules reviews, never allowed by an access review, when rulesOnly
+// and only allowed by an access review, never listed by a rules review, when accessOnly, as a webhook authorizer does
 type grant struct {
 	ns, group, resource, verb, reason string
 	names                             []string
-	rulesOnly                         bool
+	rulesOnly, accessOnly             bool
 }
 
 // fakeAuthz is a fake clientset whose reviews answer from grants, and counts the reviews asked
@@ -58,7 +59,7 @@ func newFakeAuthz(grants []grant, objs ...runtime.Object) *fakeAuthz {
 			// a grant in every namespace answers in any, a namespace's only there
 			// a grant limited to names allows only a review of one of them, as RBAC does
 			named := len(g.names) == 0 || slices.Contains(g.names, ra.Name)
-			if !g.rulesOnly && named && g.group == ra.Group && g.resource == res && (g.verb == ra.Verb || g.verb == "*") && (g.ns == "" || g.ns == ra.Namespace) {
+			if !g.rulesOnly && named && g.group == ra.Group && resourceMatches(g.resource, ra.Resource, ra.Subresource) && (g.verb == ra.Verb || g.verb == "*") && (g.ns == "" || g.ns == ra.Namespace) {
 				r.Status = authorizationv1.SubjectAccessReviewStatus{Allowed: true, Reason: g.reason}
 				return true, r, nil
 			}
@@ -80,7 +81,7 @@ func newFakeAuthz(grants []grant, objs ...runtime.Object) *fakeAuthz {
 			{Verbs: []string{"create"}, APIGroups: []string{"authorization.k8s.io"}, Resources: []string{"selfsubjectaccessreviews", "selfsubjectrulesreviews"}},
 		}
 		for _, g := range grants {
-			if g.ns == "" || g.ns == r.Spec.Namespace {
+			if !g.accessOnly && (g.ns == "" || g.ns == r.Spec.Namespace) {
 				rules = append(rules, authorizationv1.ResourceRule{Verbs: []string{g.verb}, APIGroups: []string{g.group}, Resources: []string{g.resource}, ResourceNames: g.names})
 			}
 		}
@@ -413,6 +414,23 @@ func sortedCopy(s []string) []string {
 		set[x] = true
 	}
 	return sortedKeys(set)
+}
+
+// resourceMatches tells if a rule's resource covers the one asked about, as RBAC's does: * covers every resource and subresource,
+// */sub the subresource of any, res/* every subresource of res
+func resourceMatches(rule, resource, subresource string) bool {
+	asked := resource
+	if subresource != "" {
+		asked += "/" + subresource
+	}
+	switch {
+	case rule == "*" || rule == asked:
+		return true
+	case subresource != "" && rule == "*/"+subresource:
+		return true
+	default:
+		return subresource != "" && rule == resource+"/*"
+	}
 }
 
 // Copyright The SetDrift Authors

@@ -109,8 +109,11 @@ func (ps *problems) checkTarget(t *Target, pl *capability.Platform, cloud *capab
 		ps.add("target.account", "must be %s, not %q", accountWords[cloud.ID], t.Account)
 	}
 	var tiers []string
+	// a tier can have more than one entry, one per provisioner that reads it its own way, so each is named once
 	for _, st := range pl.Translate.Storage {
-		tiers = append(tiers, st.Tier)
+		if !slices.Contains(tiers, st.Tier) {
+			tiers = append(tiers, st.Tier)
+		}
 	}
 	var defaults []string
 	// going through the tiers in order, so the problems come out the same every time

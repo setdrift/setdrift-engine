@@ -115,8 +115,30 @@ type CloudIdentity struct {
 	TokenDir  string   `json:"tokenDir,omitempty"`
 	TokenFile string   `json:"tokenFile,omitempty"`
 	Env       []EnvVar `json:"env,omitempty"`
+	// AudienceAnnotation is the ServiceAccount annotation that sets the token's audience in place of Audience, where the webhook reads one
+	AudienceAnnotation string `json:"audienceAnnotation,omitempty"`
+	// Expiration is how long the webhook's token lasts and what sets it, nil for a day
+	Expiration *TokenExpiration `json:"expiration,omitempty"`
+	// SkipContainers is the Pod annotation listing containers the webhook leaves alone, and how it splits the list, nil when it has none
+	SkipContainers *SkipContainers `json:"skipContainers,omitempty"`
 	// Trust is how RESTORE.md has the cloud trust a new cluster's OIDC issuer, a strategy
 	Trust string `json:"trust"`
+}
+
+// TokenExpiration is how long a webhook's projected token lasts, in seconds, the Pod's annotation first, then the ServiceAccount's, then Default
+// a value under Min or over Max is raised or lowered to it, or with Refuses the webhook refuses the Pod and Default is written with a note
+type TokenExpiration struct {
+	Annotation string `json:"annotation"`
+	Default    int64  `json:"default"`
+	Min        int64  `json:"min,omitempty"`
+	Max        int64  `json:"max,omitempty"`
+	Refuses    bool   `json:"refuses,omitempty"`
+}
+
+// SkipContainers is a Pod annotation naming the containers a webhook gives nothing, Separator splits it, a comma read as CSV
+type SkipContainers struct {
+	Annotation string `json:"annotation"`
+	Separator  string `json:"separator"`
 }
 
 // EnvVar is an environment variable a federation injects, its Value may hold {id}, {tenant}, {tokenPath} and {region}
@@ -125,6 +147,10 @@ type EnvVar struct {
 	Name        string `json:"name"`
 	Value       string `json:"value"`
 	Placeholder string `json:"placeholder,omitempty"`
+	// OffWhen is a ServiceAccount annotation that leaves the variable out when it reads as false, as strconv.ParseBool reads it
+	OffWhen string `json:"offWhen,omitempty"`
+	// Caveat is said once in a note when the variable is written, for a value the export can't confirm
+	Caveat string `json:"caveat,omitempty"`
 }
 
 // Registry is a cloud's private image registry
@@ -164,6 +190,10 @@ type SecretManager struct {
 	Provider string `json:"provider,omitempty"`
 	// Parameters are the parameters every class names, placeholders for the user to fill in
 	Parameters map[string]string `json:"parameters,omitempty"`
+	// Identity says where the cloud's provider reads the identity a mount runs as, and how to set it, said in a note on every class written for it, empty when the cloud's own identity handling covers it
+	Identity string `json:"identity,omitempty"`
+	// JSONKeys tells if the cloud's provider writes one top-level key of a JSON secret to a file of its own, like AWS's jmesPath and Google Cloud's extractJSONKey
+	JSONKeys bool `json:"jsonKeys,omitempty"`
 	// NameCharacters are the characters a secret name may have, as a regular expression's class, anything else becomes a dash, empty when any name is allowed
 	NameCharacters string `json:"nameCharacters,omitempty"`
 	notAllowed     *regexp.Regexp

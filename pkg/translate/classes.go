@@ -5,13 +5,13 @@ package translate
 import (
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
-	"sigs.k8s.io/yaml"
 )
 
 // ingress takes an Ingress's patch, its ref for messages and the object, and carries it over to the target's controller, keeping its exposure, internal stays internal, written explicitly
@@ -192,21 +192,61 @@ func (t *translator) secretProviderClass(p *Patch, ref string, o *unstructured.U
 	params, _, _ := unstructured.NestedStringMap(o.Object, "spec", "parameters")
 	// invoking dropRecord to remove the record an earlier version kept on the class, its defined in source.go
 	t.dropRecord(p, annotationsOf(o))
-	// invoking secretNames to read the secret names the class names, whichever provider wrote them, its defined below
-	names := secretNames(params)
+	// invoking secretsOf to read the secrets the class mounts as its own provider reads them, its defined below
+	format, objs := t.secretsOf(prov, params)
 	// renaming them for the target's rules, Azure Key Vault allows letters, digits and dashes, Google Secret Manager underscores too, neither a slash
-	var renamed []string
-	// going through each name
-	for i, n := range names {
+	// the files keep the source's names whatever the secret is called, so the app and the class's synced Secrets find them
+	var renamed, said, unsplit []string
+	for i := range objs {
+		o := &objs[i]
 		// invoking secretName and checking if the target's rules, from its cloud's YAML, change the name, if so its renamed, its defined below
-		if nn := secretName(sm, n); nn != n {
-			renamed = append(renamed, n+" as "+nn)
-			names[i] = nn
+		if nn := secretName(sm, o.Name); nn != o.Name {
+			renamed = append(renamed, o.Name+" as "+nn)
+			o.Name = nn
 		}
+		for _, w := range o.Said {
+			said = append(said, o.Name+": "+w)
+		}
+		// a split the target's provider can't make, any split at all when it can't split by key
+		unsplit = append(unsplit, o.Unsplit...)
+		if !sm.JSONKeys {
+			for _, k := range o.Keys {
+				unsplit = append(unsplit, fmt.Sprintf("%s (key %s of %s)", k.File, k.Key, o.Name))
+			}
+		}
+	}
+	// checking if no secret was read, if so a placeholder stands in for the user to fill
+	if len(objs) == 0 {
+		objs = []secretObject{{Name: "<secret name>"}}
 	}
 	// checking if any were renamed, if so its said in a note
 	if len(renamed) > 0 {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s's secret manager doesn't allow these names, so they're renamed: %s", ref, clouds(t.m, []platform.Distribution{t.to}), strings.Join(renamed, ", ")))
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s's secret manager doesn't allow these names, so they're renamed, their files keep their names: %s", ref, clouds(t.m, []platform.Distribution{t.to}), strings.Join(renamed, ", ")))
+	}
+	if len(said) > 0 {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s", ref, strings.Join(said, "; ")))
+	}
+	// the source provider's own parameters, like AWS's region, which the target's provider doesn't read
+	var dropped []string
+	for _, k := range slices.Sorted(maps.Keys(params)) {
+		if !slices.Contains(secretParams[format], k) && !strings.HasPrefix(k, "csi.storage.k8s.io/") {
+			dropped = append(dropped, k+"="+params[k])
+		}
+	}
+	// checking if some files are split out of a secret in a way the target's provider can't, if so the user decides
+	if len(unsplit) > 0 {
+		what := fmt.Sprintf("%s mounts these files split out of a secret: %s. %s's provider can't split a secret that way, so those files won't be there, and an app or a synced Secret (secretObjects) reading them fails. as-is mounts each whole secret and every file the target's provider can split, and leaves out only those files, for you to change what reads them; leave-out leaves the class out, and Pods mounting it won't start",
+			ref, strings.Join(unsplit, ", "), clouds(t.m, []platform.Distribution{t.to}))
+		switch t.decide(Decision{Feature: "secret-files/" + qualified(o), What: what, Options: []string{AsIs, LeaveOut}, Basis: Fingerprint(o.Object)}) {
+		case LeaveOut:
+			p.Delete = true
+			p.Why = append(p.Why, "left out, as decided: "+what)
+			return
+		case AsIs:
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the files %s aren't mounted on %s, as decided: change what reads them", ref, strings.Join(unsplit, ", "), t.tgt.Name))
+		default:
+			// undecided, the class is written as as-is writes it, for the user's choice to settle
+		}
 	}
 	newProv := sm.Provider
 	newParams := map[string]any{}
@@ -214,67 +254,57 @@ func (t *translator) secretProviderClass(p *Patch, ref string, o *unstructured.U
 	for k, v := range sm.Parameters {
 		newParams[k] = v
 	}
-	// invoking the cloud's format to name the secrets as its provider reads them, theyre in strategies.go
-	secretFormats[sm.Format](names, newParams)
+	// invoking the cloud's format to name the secrets as its provider reads them, a JSON key written only where the target's provider reads one, theyre in secretfiles.go
+	if modes := secretFormats[sm.Format](objs, newParams, sm.JSONKeys); len(modes) > 0 {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s's provider doesn't take these files' permissions, so they get its default: %s", ref, clouds(t.m, []platform.Distribution{t.to}), strings.Join(modes, ", ")))
+	}
+	// checking if the written class has values in angle brackets, if so the notes say to fill them in, a target whose class has none isn't told to
+	fill := slices.ContainsFunc(slices.Collect(maps.Values(newParams)), func(v any) bool {
+		s, _ := v.(string)
+		return placeholder.MatchString(s)
+	})
+	dst := clouds(t.m, []platform.Distribution{t.to})
+	if len(dropped) > 0 {
+		how := "set on the class what the target's provider needs in their place"
+		if fill {
+			how = "set what the target needs in the values in angle brackets"
+		}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the source provider's settings %s don't carry over to %s's provider, %s", ref, strings.Join(dropped, ", "), dst, how))
+	}
+	var names []string
+	for _, so := range objs {
+		names = append(names, so.Name)
+	}
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/spec/provider", Value: newProv}, Op{Op: "replace", Path: "/spec/parameters", Value: newParams})
-	p.Why = append(p.Why, fmt.Sprintf("provider %s becomes %s, keeping its secret names (%s)", prov, newProv, strings.Join(names, ", ")))
-	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: put the secrets %s in %s's secret manager yourself (SetDrift never copies secret values), and fill in the values in angle brackets in the overlay's kustomization.yaml", ref, strings.Join(names, ", "), clouds(t.m, []platform.Distribution{t.to})))
+	p.Why = append(p.Why, fmt.Sprintf("provider %s becomes %s, keeping its secret names (%s) and the files it mounts them as", prov, newProv, strings.Join(names, ", ")))
+	put := fmt.Sprintf("%s: put the secrets %s in %s's secret manager yourself (SetDrift never copies secret values)", ref, strings.Join(names, ", "), dst)
+	if fill {
+		put += ", and fill in the values in angle brackets in the overlay's kustomization.yaml"
+	}
+	t.r.Notes = append(t.r.Notes, put)
+	// checking if the target's provider reads the mount's identity from somewhere translate doesn't write, if so its said where, from the cloud's YAML
+	if sm.Identity != "" {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s", ref, sm.Identity))
+	}
 }
 
-// secretNames takes a SecretProviderClass's parameters and reads the secret names they name, from AWS's objects, Azure's objects array or Google Cloud's secrets
-func secretNames(params map[string]string) []string {
-	var names []string
-	// add takes a name from any of the formats and keeps it once
-	add := func(n string) {
-		// keeping the last path segment of a resource name or ARN, the secret's own name
-		// checking if its a Google Cloud resource name, if so the name follows /secrets/
-		if i := strings.Index(n, "/secrets/"); i >= 0 {
-			n = strings.SplitN(n[i+len("/secrets/"):], "/", 2)[0]
-		}
-		// checking if its an AWS ARN, if so the name follows its secret segment
-		if i := strings.LastIndex(n, ":secret:"); i >= 0 {
-			n = n[i+len(":secret:"):]
-		}
-		// checking if theres a name and its not listed yet
-		if n != "" && !slices.Contains(names, n) {
-			names = append(names, n)
+// placeholder is a value in angle brackets, for the user to fill in
+var placeholder = regexp.MustCompile(`<[^<>\n]+>`)
+
+// secretsOf takes a class's provider and parameters and gives back the source cloud's format and the secrets it mounts, read by the cloud whose provider it is
+// a provider no cloud's YAML names is read in each format in turn, the first that finds secrets answers
+func (t *translator) secretsOf(prov string, params map[string]string) (string, []secretObject) {
+	for _, c := range t.m.Clouds {
+		if c.SecretManager.Provider == prov && secretReaders[c.SecretManager.Format] != nil {
+			return c.SecretManager.Format, secretReaders[c.SecretManager.Format](params)
 		}
 	}
-	var list []map[string]any
-	// checking if objects parses as AWS's list, if so each objectName is a secret
-	if yaml.Unmarshal([]byte(params["objects"]), &list) == nil {
-		// adding each objectName
-		for _, it := range list {
-			add(fmt.Sprint(it["objectName"]))
+	for _, f := range []string{capability.SecretsAWSObjects, capability.SecretsAzureObjects, capability.SecretsGCPSecrets} {
+		if objs := secretReaders[f](params); len(objs) > 0 {
+			return f, objs
 		}
 	}
-	var az struct {
-		Array []string `json:"array"`
-	}
-	// checking if objects parses as Azure's array, if so each item holds an objectName
-	if yaml.Unmarshal([]byte(params["objects"]), &az) == nil {
-		// going through the array's items
-		for _, it := range az.Array {
-			var m map[string]any
-			// checking if this item parses
-			if yaml.Unmarshal([]byte(it), &m) == nil {
-				add(fmt.Sprint(m["objectName"]))
-			}
-		}
-	}
-	var gcp []map[string]any
-	// checking if secrets parses as Google Cloud's list, if so each resourceName is a secret
-	if yaml.Unmarshal([]byte(params["secrets"]), &gcp) == nil {
-		// adding each resourceName
-		for _, it := range gcp {
-			add(fmt.Sprint(it["resourceName"]))
-		}
-	}
-	// checking if no name was found, if so a placeholder stands in for the user to fill
-	if len(names) == 0 {
-		names = []string{"<secret name>"}
-	}
-	return names
+	return "", nil
 }
 
 // secretName takes a secret manager and a secret name and renames it for that manager, every character it doesnt allow becomes a dash, a placeholder stays as it is
@@ -284,18 +314,6 @@ func secretName(sm *capability.SecretManager, n string) string {
 		return n
 	}
 	return sm.SecretName(n)
-}
-
-// listYAML takes names and a function that makes each an item, and writes the list as the YAML string a SecretProviderClass parameter holds
-func listYAML(names []string, item func(string) map[string]any) string {
-	var l []any
-	// making an item for each name
-	for _, n := range names {
-		l = append(l, item(n))
-	}
-	// the error is dropped, marshalling maps, strings and slices cant fail
-	b, _ := yaml.Marshal(l)
-	return string(b)
 }
 
 // Copyright The SetDrift Authors
