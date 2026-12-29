@@ -18,8 +18,8 @@
 # aws std is setdrift-test-std on EKS in us-east-2, its managed node group std scaled between 0 and 3 x m6a.large
 # gcp std is setdrift-test-std on zonal GKE Standard in us-central1-a, its node pool std resized between 0 and 3 x e2-standard-2
 # OpenTofu leaves the size of both to this script, and their control planes stay on, EKS's bills at 0 nodes too
-# TESTCLUSTERS_STD_NODES sets the nodes up scales them to, 3 like the std_node_count output of the infrastructure repo
-# aws calls use the profile setdrift, gcp calls the project in GCP_PROJECT_ID, the project the infrastructure repo makes them in
+# TESTCLUSTERS_STD_NODES sets the nodes up scales them to, 1 to 3, 3 like the std_node_count output of the infrastructure repo, any other value is refused before any call
+# aws calls use the profile setdrift, gcp calls only the project TESTCLUSTERS_GCP_PROJECT names exactly, the project the infrastructure repo makes them in
 #
 # a test that uses a cluster holds the lock testcluster-azure-<mode> while it runs, with e2e_lock from e2e-lib.sh
 # the Studio's backstop job downs any cluster up over an hour whose lock no live process holds
@@ -52,6 +52,8 @@ aws_profile=setdrift
 aws_region=us-east-2
 gcp_zone=us-central1-a
 np=std
+# the most nodes the infrastructure repo lets the std node group or pool have
+std_max=3
 std_nodes=${TESTCLUSTERS_STD_NODES:-3}
 # the cloud of the command, status reads azure
 cloud=azure
@@ -120,7 +122,7 @@ check_login() {
         { say "can't sign in with the AWS profile $aws_profile, sign in with aws sso login --profile $aws_profile"; exit 1; } ;;
     gcp)
       [[ $(retry gcloud 120 -- gcloud projects describe "$project" --format='value(projectId)') == "$project" ]] ||
-        { say "can't read the project in GCP_PROJECT_ID, sign in with gcloud auth login"; exit 1; } ;;
+        { say "can't read the project $project, sign in with gcloud auth login"; exit 1; } ;;
   esac
 }
 
@@ -148,6 +150,11 @@ show() {
   err=$(mktemp)
   if out=$(read_state "$1" 2>"$err"); then
     rm -f "$err"
+    # on azure the fields as az gives them, so a missing power state leaves only the provisioning state, as before
+    if [[ $cloud == azure ]]; then
+      tr '\t\n' '  ' <<<"$out" | xargs
+      return 0
+    fi
     read -r a b <<<"$(tr '\t\n' '  ' <<<"$out")"
     # gcloud leaves a count of 0 out
     echo "$a ${b:-0}"
@@ -576,14 +583,17 @@ status() {
 cmd=${1:-}
 case $cmd in
   up | empty | down)
+    # checking the node count is a whole number from 1 to std_max, if not the script stops before any call
+    [[ $std_nodes =~ ^[1-9][0-9]*$ && ${#std_nodes} -le 2 ]] && ((std_nodes <= std_max)) ||
+      { say "REFUSED: TESTCLUSTERS_STD_NODES is $std_nodes, it must be a whole number from 1 to $std_max"; exit 2; }
     cloud=${2:-}
     case $cloud in
       azure | aws) ;;
       gcp)
-        project=${GCP_PROJECT_ID:-}
-        [[ -n $project ]] || { say "set GCP_PROJECT_ID to the project of the test clusters"; exit 2; }
-        # checking if the project id contains setdrift, if not the script stops before any call
-        [[ $project == *setdrift* ]] || { say "REFUSED: $project is not a SetDrift project"; exit 1; } ;;
+        # the project is the exact id TESTCLUSTERS_GCP_PROJECT names, a malformed id is refused before any call
+        project=${TESTCLUSTERS_GCP_PROJECT:-}
+        [[ -n $project ]] || { say "set TESTCLUSTERS_GCP_PROJECT to the exact project id of the test clusters"; exit 2; }
+        [[ $project =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || { say "REFUSED: $project is not a GCP project id"; exit 1; } ;;
       *) say "the cloud is azure, aws or gcp, not ${cloud:-none}"; usage ;;
     esac
     mode=${3:-}

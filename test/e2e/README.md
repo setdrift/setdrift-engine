@@ -226,8 +226,9 @@ test/e2e/testclusters.sh status
   pool `std` of `e2-standard-2`. `up aws|gcp std` scales it to 3 nodes
   (`TESTCLUSTERS_STD_NODES`) and writes `~/.kube/setdrift-test-<cloud>-std`.
   `down` scales it to 0 and waits for the nodes to go. Their control planes
-  stay on. AWS calls use the profile `setdrift`, GCP calls the project in
-  `GCP_PROJECT_ID`. `status` and the backstop read Azure only so far.
+  stay on. AWS calls use the profile `setdrift`, GCP calls only the project
+  `TESTCLUSTERS_GCP_PROJECT` names. `TESTCLUSTERS_STD_NODES` must be 1 to 3.
+  `status` and the backstop read Azure only so far.
 - A test holds the lock `testcluster-<cloud>-<mode>` (`e2e_lock` in
   e2e-lib.sh) while it runs. A launchd job on the Studio runs every 15
   minutes and downs any test cluster up over an hour whose lock no live
