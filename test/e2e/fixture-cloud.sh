@@ -54,14 +54,16 @@ fx_aws_exists() {
 # fx_aws_found takes the record file and prints every AWS resource the run caused, read by its tags, whether or not its still there
 # the tagging API can lag a delete by minutes, so fx_cloud_left checks each one again by id
 fx_aws_found() {
-  local rec=$1 svc ns key handle
-  for svc in $(fx_recorded "$rec" svc | awk '{print $1}'); do
+  local rec=$1 svc ns key handle p
+  # only what sits in the run's own sd-e2e-<run>- namespaces, as on GCP and Azure, never a namespace the run labeled, like an argocd it installed
+  p=$(fx_prefix)
+  for svc in $(fx_recorded "$rec" svc | awk -v p="$p" 'index($1, p) == 1 {print $1}'); do
     # the cloud controller's load balancers and security groups, and the AWS Load Balancer Controller's
     for key in kubernetes.io/service-name service.k8s.aws/stack; do
       fx_aws_tagged "$key" "$svc" || return 1
     done
   done
-  for ns in $(fx_recorded "$rec" ns); do
+  for ns in $(fx_recorded "$rec" ns | awk -v p="$p" 'index($1, p) == 1'); do
     # the EBS CSI driver's volumes and snapshots, tagged with the namespace of their claim or snapshot
     for key in kubernetes.io/created-for/pvc/namespace kubernetes.io/created-for/volumesnapshot/namespace; do
       fx_aws_tagged "$key" "$ns" || return 1
@@ -162,29 +164,15 @@ fx_azure_inventory() {
 fx_start_file() { echo "${1%.txt}.azure-start.jsonl"; }
 
 # fx_azure_start takes the record file and writes the start inventory, before the run makes anything
-# an item there that looks like what an earlier run left, tagged for an sd-e2e- namespace, would become part of what the run leaves as it found it,
-# so the run refuses to start and names the command that cleans it, E2E_FIXTURE_ACCEPT_LEFTOVERS=1 keeps them as found, with a warning
+# an item there that looks like what an earlier run left would become part of what the run leaves as it found it, so the run refuses
+# to start and names how to clean it, see azure_leftovers_check in azure-guard.sh, E2E_FIXTURE_ACCEPT_LEFTOVERS=1 keeps them as found
+# it reads the cluster's Services, so the fixture's kubeconfig is in place first
 fx_azure_start() {
-  local file inv old runs r found keep
+  local file inv svc
   file=$(fx_start_file "$1")
   inv=$(fx_azure_inventory) || { say "FAILED: couldn't list the fixture's node resource group $fixture_node_rg"; return 1; }
-  old=$(azure_leftovers <(printf '%s\n' "$inv") sd-e2e-) || { say "FAILED: couldn't read the inventory of $fixture_node_rg for leftovers"; return 1; }
-  if [[ -n $old ]]; then
-    if [[ ${E2E_FIXTURE_ACCEPT_LEFTOVERS:-} != 1 ]]; then
-      say "REFUSED: $fixture_node_rg holds what looks like an earlier run left, which this run would keep as the fixture's own:"
-      printf '%s\n' "$old" | sed 's/^/    /' >&2
-      keep=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}
-      runs=$(awk '{print $2}' <<<"$old" | sed -n 's|^sd-e2e-\([a-z0-9]*\)-.*|\1|p' | sort -u)
-      for r in $runs; do
-        found=$(grep -lx "ns sd-e2e-$r-.*" "$keep"/fixture-azure-*/made.txt 2>/dev/null | head -1 || true)
-        [[ -n $found ]] || found="<the made.txt in the folder of run $r under $keep>"
-        say "clean run $r first: E2E_FIXTURE_RUN=$r E2E_FIXTURE_RECORD=$found test/e2e/testclusters.sh empty azure fixture"
-      done
-      say "or set E2E_FIXTURE_ACCEPT_LEFTOVERS=1 to keep them as found, the run then leaves them as they are"
-      return 1
-    fi
-    say "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1, keeping what looks like an earlier run left as found, the run leaves it as it is: $(awk '{print $1}' <<<"$old" | tr '\n' ' ')"
-  fi
+  svc=$(kc get services -A -o json) || { say "FAILED: couldn't list the Services of $e2e_ctx to tell a leftover part from a live one"; return 1; }
+  azure_leftovers_check <(printf '%s\n' "$inv") "$svc" || return 1
   printf '%s\n' "$inv" >"$file"
   say "$(grep -c . "$file") items in $fixture_node_rg at the start of run ${E2E_FIXTURE_RUN:-}, none of them is deleted or changed, the list is in $file"
 }
@@ -209,7 +197,8 @@ fx_azure_tied() {
       else .name as $n | [$u[] as $x | $n == $x or ($n | startswith($x + "-"))] | any end)}'
 }
 
-# fx_azure_found takes the record file and prints each item new since the start inventory and tied to the run, which the sweep may delete
+# fx_azure_found takes the record file and prints each item new since the start inventory and tied to the run, which the sweep may delete,
+# and each security rule there at the start that holds an address of the run it didnt hold then, which the sweep takes back out
 # a public IP, disk or snapshot as resource <id>, a load balancer part as lb-part <lb id>|<part>|<name>, a security rule as nsg-rule <nsg id>|<name>
 # an item new and not tied to the run is never listed here, so never deleted, the end check names it and fails the run
 fx_azure_found() {
@@ -220,6 +209,12 @@ fx_azure_found() {
   # the ids in the lines are the inventory's, in lower case, which the guard compares without case
   jq -c --slurpfile s "$start" '($s | map({(.key): true}) | add // {}) as $k | select($k[.key] | not)' <<<"$inv" | fx_azure_tied "$rec" |
     jq -r 'select(.tied) | if .kind == "resource" then "resource \(.id)" elif .kind == "nsg-rule" then "nsg-rule \(.id)|\(.name)" else "lb-part \(.id)|\(.kind)|\(.name)" end'
+  # a shared security rule there at the start that holds an address of the run it didnt hold then, which the guard takes back out
+  jq -r --slurpfile s "$start" --arg ips "$(fx_ips "$rec")" '($ips | split("\n") | map(select(. != ""))) as $i
+    | ($s | map(select(.kind == "nsg-rule") | {(.key): (.props.destinations // [])}) | add // {}) as $k
+    | select(.kind == "nsg-rule" and $k[.key] != null)
+    | select([(.props.destinations // [])[] as $x | select(($i | index($x)) != null and ($k[.key] | index($x)) == null)] | length > 0)
+    | "nsg-rule \(.id)|\(.name)"' <<<"$inv"
 }
 
 # fx_azure_matches takes the record file and succeeds when the node resource group matches the start inventory, nothing missing, changed or new
@@ -281,6 +276,11 @@ fx_cloud_clean() {
 # fx_cloud_sweep takes the record file and deletes each cloud resource of the run still there, load balancers before what they use
 fx_cloud_sweep() {
   local rec=$1 left line kind id fails=0
+  # while a namespace of the run is still going its Services and claims may still own what the cloud made, so nothing is swept yet
+  if ! fx_no_namespaces; then
+    say "SKIPPED: the cloud sweep, namespaces of run $E2E_FIXTURE_RUN are still terminating, the end check fails the run if anything stays"
+    return 1
+  fi
   left=$(fx_cloud_left "$rec") || { say "couldn't list the run's cloud resources"; return 1; }
   [[ -n $left ]] || { say "no cloud resource of run $E2E_FIXTURE_RUN left"; return 0; }
   case $fx_cloud in

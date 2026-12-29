@@ -93,7 +93,8 @@ guard_aks_op() {
 # a run lists it with azure_inventory at its start, before anything is made, and again at the end, and passes only when they match
 # fixture.sh through fx_azure_inventory in fixture-cloud.sh, the ground-truth run through gt_az_inventory in groundtruth/lib/sweep.sh
 # every item is one json line, its key, kind|id or kind|id|part, and the fields a change would show in, in props
-#   resource      every resource az resource list shows, its type, sku and tags, not managedBy, which a disk changes as its Pod moves node
+#   resource      every resource az resource list shows, its type, sku and tags, not managedBy, which a disk changes as its Pod moves node,
+#                 nor the sku's capacity, which the cluster autoscaler changes on a node pool's scale set by itself
 #   frontend-ip   a frontend of a load balancer, its public IP or private address and subnet
 #   rule          a load balancing rule, its frontend, ports, protocol, probe and timeouts
 #   probe         a health probe, its port, protocol and path
@@ -108,7 +109,7 @@ azure_inventory() {
     def ref: if . == null then null else (.id // null | l) end;
     def arr($a; $b): ([$a // empty] + ($b // []) | map(tostring) | sort);
     ($res[] | {key: "resource|\(.id | l)", kind: "resource", id: (.id | l), name: .name,
-      props: {type: (.type | l), sku: (.sku // null), tags: (.tags // {})}}),
+      props: {type: (.type | l), sku: (.sku // null | if type == "object" then del(.capacity) else . end), tags: (.tags // {})}}),
     ($lbs[] | (.id | l) as $lb |
       ((.frontendIPConfigurations // [])[] | {key: "frontend-ip|\($lb)|\(.name)", kind: "frontend-ip", id: $lb, name: .name,
         props: {publicIp: (.publicIPAddress | ref), privateIp: (.privateIPAddress // null), subnet: (.subnet | ref)}}),
@@ -175,6 +176,15 @@ guard_fixture_owned() {
     refuse "$id is not a resource in the fixture's node resource group $fixture_node_rg"
     return 1
   fi
+  # the id must be one public IP, disk or snapshot right under the group's provider, never a path below one, see guard_fixture_child
+  local k kind=""
+  for k in microsoft.network/publicipaddresses/ microsoft.compute/disks/ microsoft.compute/snapshots/; do
+    guard_fixture_child "$id" "$prefix$k" && kind=$k
+  done
+  if [[ -z $kind ]]; then
+    refuse "$id is not one public IP, disk or snapshot right under the fixture's node resource group, the only kinds a fixture run deletes there"
+    return 1
+  fi
   err=$(mktemp)
   if ! tags=$(az resource show --subscription "$account" --ids "$id" --query tags -o json 2>"$err"); then
     if grep -qiE 'notfound|not found|could not be found' "$err"; then
@@ -188,8 +198,8 @@ guard_fixture_owned() {
   fi
   rm -f "$err"
   own="sd-e2e-$run-"
-  case $lid in
-    "$prefix"microsoft.network/publicipaddresses/*)
+  case $kind in
+    microsoft.network/publicipaddresses/)
       # AKS tags an address with every Service it serves, namespace/name joined by commas, each must be the run's
       value=$(jq -r '.["k8s-azure-service"] // ""' <<<"${tags:-null}" 2>/dev/null)
       [[ -n $value ]] || { refuse "$id has no k8s-azure-service tag, so AKS didn't make it for a Service"; return 1; }
@@ -197,10 +207,10 @@ guard_fixture_owned() {
         [[ $e == "$own"*/* ]] || { refuse "$id serves $e, which isn't a Service of this run"; return 1; }
       done
       ;;
-    "$prefix"microsoft.compute/disks/* | "$prefix"microsoft.compute/snapshots/*)
+    microsoft.compute/disks/ | microsoft.compute/snapshots/)
       value=$(jq -r '.["kubernetes.io-created-for-pvc-namespace"] // .["kubernetes.io-created-for-volumesnapshot-namespace"] // ""' <<<"${tags:-null}" 2>/dev/null)
       # a disk named for a volume the run recorded is the run's too, whatever its tags
-      if [[ $value != "$own"* ]] && ! [[ $lid == "$prefix"microsoft.compute/disks/* && " ${fixture_disks:-} " == *" ${lid##*/} "* ]]; then
+      if [[ $value != "$own"* ]] && ! [[ $kind == microsoft.compute/disks/ && " ${fixture_disks:-} " == *" ${lid##*/} "* ]]; then
         refuse "$id was made for the namespace ${value:-<none>}, not one of this run's, and isn't a volume the run recorded"
         return 1
       fi
@@ -226,17 +236,73 @@ azure_leftovers() {
     | select($hit | length > 0) | "\(.id) \($hit[0])"' "$file"
 }
 
+# azure_orphan_parts takes an inventory file and every Service of the cluster as json, and prints each load balancer part or security rule there
+# named a and the first 31 hex of a uid, as cloud-provider-azure names a Service's, that no live Service has, as its key and orphan,
+# what a Service that went without its cleanup left, which carries no tag that could name its run
+azure_orphan_parts() {
+  jq -r --argjson svc "$2" '([$svc.items[]?.metadata.uid // empty | gsub("-"; "") | "a" + .[0:31]]) as $live
+    | select(.kind == "rule" or .kind == "probe" or .kind == "frontend-ip" or .kind == "nsg-rule")
+    | select(.name | test("^a[0-9a-f]{31}(-|$)")) | select((.name[0:32]) as $n | $live | index($n) | not) | "\(.key) orphan"' "$1"
+}
+
+# azure_leftovers_check takes an inventory file of the node resource group and every Service of the cluster as json, and refuses the inventory
+# when it holds what a fixture run, sd-e2e-, or a ground-truth run, sd-gt-, left when it ended before its cleanup, or a load balancer part
+# or security rule of a Service that is gone, see azure_orphan_parts, naming each and how to clean it, since a run would keep them on its
+# start list as the fixture's own, the one check both runs make at their start, fx_azure_start in fixture-cloud.sh and gt_az_start in groundtruth/lib/sweep.sh
+# E2E_FIXTURE_ACCEPT_LEFTOVERS=1 keeps them as found instead, with a warning, and the run then leaves them as they are
+azure_leftovers_check() {
+  local inv old orphans r found keep
+  # read once, since the file may be a pipe, like a process substitution
+  inv=$(cat "$1") || { say "FAILED: couldn't read the inventory $1 for leftovers"; return 1; }
+  old=$(azure_leftovers <(printf '%s\n' "$inv") sd-e2e- sd-gt-) || { say "FAILED: couldn't read the inventory $1 for leftovers"; return 1; }
+  orphans=$(azure_orphan_parts <(printf '%s\n' "$inv") "$2") || { say "FAILED: couldn't read the inventory $1 and the live Services for leftover parts"; return 1; }
+  [[ -n $old || -n $orphans ]] || return 0
+  if [[ ${E2E_FIXTURE_ACCEPT_LEFTOVERS:-} == 1 ]]; then
+    say "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1, keeping what looks like an earlier run left as found, the run leaves it as it is: $(printf '%s\n%s\n' "$old" "$orphans" | awk 'NF {print $1}' | tr '\n' ' ')"
+    return 0
+  fi
+  say "REFUSED: the node resource group holds what looks like an earlier run left, which this run would keep as the fixture's own:"
+  printf '%s\n%s\n' "$old" "$orphans" | sed '/^$/d; s/^/    /' >&2
+  keep=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}
+  for r in $(awk '{print $2}' <<<"$old" | sed -n 's|^sd-e2e-\([a-z0-9]*\)-.*|\1|p' | sort -u); do
+    found=$(grep -lx "ns sd-e2e-$r-.*" "$keep"/fixture-azure-*/made.txt 2>/dev/null | head -1 || true)
+    [[ -n $found ]] || found="<the made.txt in the folder of run $r under $keep>"
+    say "clean fixture run $r first: E2E_FIXTURE_RUN=$r E2E_FIXTURE_RECORD=$found test/e2e/testclusters.sh empty azure fixture"
+  done
+  for r in $(awk '{print $2}' <<<"$old" | sed -n 's|^sd-gt-\([a-z0-9]*\)-.*|\1|p' | sort -u); do
+    say "ground-truth run $r left these, the owner deletes them, its folder ${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/groundtruth-$r names what it made in record-azure"
+  done
+  [[ -z $orphans ]] || say "each orphan is a load balancer part or security rule named for a Service no longer in the cluster, the owner deletes it"
+  say "or set E2E_FIXTURE_ACCEPT_LEFTOVERS=1 to keep them as found, the run then leaves them as they are"
+  return 1
+}
+
+# azure_start_destinations takes a start inventory file and a security rule's key, nsg-rule|<group id>|<name>, and prints the rule's destinations
+# at the start, one per line, and fails when the rule wasnt on the list or the list cant be read
+azure_start_destinations() {
+  local kind=${2%%|*} rest=${2#*|} id name
+  id=${rest%%|*} name=${rest#*|}
+  [[ -f $1 ]] || return 1
+  jq -er --arg k "$kind|$(lower "$id")|$name" 'select(.key == $k) | (.props.destinations // []) | .[]' "$1" 2>/dev/null ||
+    jq -e --arg k "$kind|$(lower "$id")|$name" 'select(.key == $k)' "$1" >/dev/null 2>&1
+}
+
 # guard_nsg_strip takes a refusal function, a function that prints every Service of the cluster as json, the subscription id, the node resource group,
-# the security group's name, the rule's name and the run's addresses, one per line, and takes the run's addresses out of the rule's destinations,
-# deleting the rule only when no other destination is left, the one way the fixture sweep and the ground-truth sweep change a security rule
+# the security group's name, the rule's name, the run's addresses, one per line, and, for a rule that was there when the run started,
+# its destinations then, one per line, and the word before
+# it takes the run's addresses out of the rule's destinations, the one way the fixture sweep and the ground-truth sweep change a security rule
+#   a new rule loses each of the run's addresses, and goes only when no other destination is left
+#   a rule there before the run loses only the run's addresses it didnt hold then, and is never deleted, so it goes back to how the run found it
 # cloud-provider-azure names the rule k8s-azure-lb_<access>_<IPv4 or IPv6>_<hash> of its protocol, sources and ports, so one rule can serve many Services,
 # kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/securitygroup/securityrule.go:44-71
 # an address a live Service holds again, as Azure can hand a freed address to another Service, or a pending Service asks for, refuses the change
+# the rule is read with its etag through az rest and changed only with If-Match on it, so a change the cloud controller made since is never overwritten
 # it prints what it did, gone, clean, deleted <the run's addresses> or updated <the run's addresses>|<the kept ones>, and returns 1 when it refuses
-# the caller checks the security group is in the node resource group and the rule wasnt there when the run started
+# the caller checks the security group is in the node resource group
 guard_nsg_strip() {
-  local refuser=$1 services=$2 sub=$3 rg=$4 nsgname=$5 name=$6 run_ips=$7 err out svc dests ip live keep_ips=() drop_ips=()
-  if [[ $name != k8s-azure-lb_* || $name == *[!A-Za-z0-9_.-]* || -z $nsgname || $nsgname == *[!A-Za-z0-9_.-]* ]]; then
+  local refuser=$1 services=$2 sub=$3 rg=$4 nsgname=$5 name=$6 run_ips=$7 start_ips=${8:-} before=${9:-} err out svc dests ip live etag url body
+  local keep_ips=() drop_ips=()
+  if [[ $name != k8s-azure-lb_* || $name == *[!A-Za-z0-9_.-]* || -z $nsgname || $nsgname == *[!A-Za-z0-9_.-]* || $sub == *[!A-Za-z0-9-]* || $rg == *[!A-Za-z0-9_.\(\)-]* ]]; then
     "$refuser" "$name of ${nsgname:-<none>} isnt a k8s-azure-lb_ security rule"
     return 1
   fi
@@ -244,9 +310,10 @@ guard_nsg_strip() {
     "$refuser" "the run recorded no address, so no destination of $name can be shown to be its"
     return 1
   fi
+  url="https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Network/networkSecurityGroups/$nsgname/securityRules/$name?api-version=2024-05-01"
   err=$(mktemp)
-  # reading the rule again just before the change
-  if ! out=$(az network nsg rule show --subscription "$sub" -g "$rg" --nsg-name "$nsgname" -n "$name" -o json 2>"$err"); then
+  # reading the rule and its etag again just before the change
+  if ! out=$(az rest --method get --url "$url" 2>"$err"); then
     if grep -qiE 'notfound|not found|could not be found' "$err"; then
       rm -f "$err"
       echo gone
@@ -257,9 +324,11 @@ guard_nsg_strip() {
     return 1
   fi
   rm -f "$err"
-  dests=$(jq -r '[.destinationAddressPrefix // empty] + (.destinationAddressPrefixes // []) | .[] | select(. != "")' <<<"$out" | sort -u)
+  etag=$(jq -r '.etag // ""' <<<"$out")
+  [[ -n $etag ]] || { "$refuser" "the security rule $name of $nsgname came back without an etag, so a change couldnt be made safely"; return 1; }
+  dests=$(jq -r '.properties // {} | [.destinationAddressPrefix // empty] + (.destinationAddressPrefixes // []) | .[] | select(. != "")' <<<"$out" | sort -u)
   for ip in $dests; do
-    if grep -qxF "$ip" <<<"$run_ips"; then drop_ips+=("$ip"); else keep_ips+=("$ip"); fi
+    if grep -qxF "$ip" <<<"$run_ips" && ! grep -qxF "$ip" <<<"$start_ips"; then drop_ips+=("$ip"); else keep_ips+=("$ip"); fi
   done
   if ((${#drop_ips[@]} == 0)); then
     echo clean
@@ -277,15 +346,20 @@ guard_nsg_strip() {
     fi
   done
   if ((${#keep_ips[@]} == 0)); then
+    if [[ $before == before ]]; then
+      "$refuser" "$name of $nsgname was there before the run and would be left with no destination, a rule there before is never deleted, the owner checks it"
+      return 1
+    fi
     say "deleting security rule $name of $nsgname, its only destinations were the run's ${drop_ips[*]}"
-    az network nsg rule delete --subscription "$sub" -g "$rg" --nsg-name "$nsgname" -n "$name" --output none ||
-      { "$refuser" "deleting $name of $nsgname failed"; return 1; }
+    az rest --method delete --url "$url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --output none ||
+      { "$refuser" "deleting $name of $nsgname failed, or it changed since it was read"; return 1; }
     echo "deleted ${drop_ips[*]}"
     return 0
   fi
   say "taking the run's ${drop_ips[*]} out of security rule $name of $nsgname, keeping ${keep_ips[*]}"
-  az network nsg rule update --subscription "$sub" -g "$rg" --nsg-name "$nsgname" -n "$name" --destination-address-prefixes "${keep_ips[@]}" --output none ||
-    { "$refuser" "updating $name of $nsgname failed"; return 1; }
+  body=$(jq -c --args '{properties: (.properties | del(.provisioningState, .destinationAddressPrefix) | .destinationAddressPrefixes = $ARGS.positional)}' "${keep_ips[@]}" <<<"$out")
+  az rest --method put --url "$url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --body "$body" --output none ||
+    { "$refuser" "updating $name of $nsgname failed, or it changed since it was read"; return 1; }
   echo "updated ${drop_ips[*]}|${keep_ips[*]}"
 }
 
@@ -397,6 +471,25 @@ guard_delete() {
     done
     [[ -n $ok ]] || { refuse "$pname is not named for a load balancer Service of this run"; return 1; }
     guard_fixture_new "$part|$lb|$pname" || return 1
+    # a live Service whose uid the part is named for still uses it, whatever namespace its in
+    local svc live pls
+    svc=$(guard_fixture_services) || return 1
+    for live in $(jq -r '.items[].metadata.uid // empty' <<<"$svc" | tr -d '-'); do
+      n=a${live:0:31}
+      if [[ $pname == "$n" || $pname == "$n"-* ]]; then
+        refuse "$part $pname belongs to a live Service, uid $live"
+        return 1
+      fi
+    done
+    # a frontend a Private Link service still uses is the owner's to free, the service would lose its load balancer
+    if [[ $part == frontend-ip ]]; then
+      pls=$(az network private-link-service list --subscription "$account" --resource-group "$fixture_node_rg" -o json 2>/dev/null) ||
+        { refuse "could not list the Private Link services of $fixture_node_rg to check none uses $pname"; return 1; }
+      if jq -e --arg fe "$(lower "$lb/frontendIPConfigurations/$pname")" 'any(.[]; any((.loadBalancerFrontendIpConfigurations // [])[]; (.id // "" | ascii_downcase) == $fe))' <<<"$pls" >/dev/null; then
+        refuse "the frontend $pname is still used by a Private Link service, the owner removes that first"
+        return 1
+      fi
+    fi
     say "deleting load balancer $part $pname"
     az network lb "$part" delete --subscription "$account" --resource-group "$fixture_node_rg" --lb-name "${lb##*/}" --name "$pname" --output none
     ;;
@@ -409,9 +502,18 @@ guard_delete() {
       refuse "$nsg is not a network security group in the fixture's node resource group"
       return 1
     fi
-    # a rule there when the run started is never changed, whatever addresses it holds
-    guard_fixture_new "nsg-rule|$nsg|$rname" || return 1
-    out=$(guard_nsg_strip refuse guard_fixture_services "$account" "$fixture_node_rg" "${nsg##*/}" "$rname" "$(printf '%s\n' ${fixture_ips:-})") || return 1
+    # a rule there when the run started loses only the run's addresses it didnt hold then, and is never deleted
+    local start_ips before="" found
+    if [[ -z ${fixture_start:-} || ! -f $fixture_start ]]; then
+      refuse "there's no start inventory of the fixture's node resource group, so nothing in it can be told new"
+      return 1
+    fi
+    found=$(azure_inventory_has "$fixture_start" "nsg-rule|$nsg|$rname") || { refuse "couldn't read the start inventory $fixture_start"; return 1; }
+    if [[ $found == true ]]; then
+      before=before
+      start_ips=$(azure_start_destinations "$fixture_start" "nsg-rule|$nsg|$rname" || true)
+    fi
+    out=$(guard_nsg_strip refuse guard_fixture_services "$account" "$fixture_node_rg" "${nsg##*/}" "$rname" "$(printf '%s\n' ${fixture_ips:-})" "${start_ips:-}" "$before") || return 1
     case $out in gone | clean) say "already clean: $rname of ${nsg##*/} holds none of this run's addresses" ;; esac
     ;;
   *)

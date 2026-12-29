@@ -74,11 +74,8 @@ say "run $run on $fx_cluster, its namespaces start with $(fx_prefix), its folder
 
 # signing in and building before anything changes, so a broken login or build costs nothing
 phase login fixture_login
-# on Azure, listing the fixture's node resource group before the run makes anything, so the run leaves it as it found it
-if [[ $cloud == azure ]]; then
-  fixture_start=$(fx_start_file "$rec")
-  phase inventory fx_azure_start "$rec"
-fi
+# on Azure, the file the start inventory of the node resource group is kept in, which the guard reads, see below
+[[ $cloud != azure ]] || fixture_start=$(fx_start_file "$rec")
 e2e_build
 e2e_fetch_inputs
 
@@ -141,6 +138,9 @@ up_started=1
 phase up "$here/testclusters.sh" up "$cloud" fixture
 cp "$(fixture_kubefile)" "$KUBECONFIG"
 chmod 600 "$KUBECONFIG"
+# on Azure, listing the fixture's node resource group before the run makes anything, so the run leaves it as it found it,
+# once the cluster is up, since its Services tell a leftover load balancer part from a live one
+[[ $cloud != azure ]] || phase inventory fx_azure_start "$rec"
 upped=1
 phase ready fx_gate
 
