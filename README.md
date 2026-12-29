@@ -173,7 +173,7 @@ setdrift verify ./out -o ./verify-reports --threshold 100
 setdrift diff staging prod
 
 # Compare a cluster with an earlier snapshot of itself 
-setdrift diff ./out/snapshots/2026-11-16T090000Z-prod.pb prod   # what changed since Monday
+setdrift diff ./out/snapshots/2026-11-16T090000Z-prod-000-7c1a.pb prod   # what changed since Monday
 
 # what differs, who manages it on each side 
 setdrift diff staging prod --map-namespace shop-staging=shop --exit-code
@@ -182,7 +182,7 @@ setdrift diff staging prod --map-namespace shop-staging=shop --exit-code
 setdrift diff prod prod --map-namespace shop=shop-canary   # two namespaces of one cluster
 
 # Inspect a snapshot (the .json beside each .pb is the same, written by export)
-setdrift snapshot json ./out/snapshots/2026-11-16T090000Z-prod.pb
+setdrift snapshot json ./out/snapshots/2026-11-16T090000Z-prod-000-7c1a.pb
 ```
 
 ## Further reading
