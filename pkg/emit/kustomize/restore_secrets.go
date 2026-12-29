@@ -108,26 +108,70 @@ func (d *restoreData) unlisted() string {
 
 // unlistedSteps writes the note on the Secrets the cluster refused, then each Secret the workloads name, to make again with its keys, from the inventory's references
 // the references come from a walk of every object, inventory.SecretReferences in pkg/inventory/secretrefs.go, names and keys only, the export read no value
+// when only some namespaces refused them, the table holds only the Secrets of those, the others were read and are in the export
 func (d *restoreData) unlistedSteps(p *playbook, note string) {
 	p.printf("%s.\n", note)
-	refs := d.s.GetInventory().GetSecretReferences()
+	// invoking unreadSecretNamespaces for where they werent read, its defined below
+	all, unread := d.unreadSecretNamespaces()
+	var refs []*snapshotv1alpha1.SecretReference
+	// keeping the references to Secrets in a namespace that wasnt read
+	for _, r := range d.s.GetInventory().GetSecretReferences() {
+		if all || unread[r.GetNamespace()] {
+			refs = append(refs, r)
+		}
+	}
 	// checking if no object names one, if so theres nothing to list
 	if len(refs) == 0 {
-		p.printf("\nNo exported object names a Secret.\n")
+		p.printf("\nNo exported object names a Secret%s.\n", text.Choose(all, "", " in those namespaces"))
 		return
 	}
-	p.printf("\nCreate these in the new cluster before the workloads that read them start. They're the Secrets\n" +
-		"the exported objects name, with the keys they read:\n\n")
+	p.printf("\nCreate these in the new cluster before the workloads that read them start, all but\n" +
+		"those a controller fills in. The table lists only the Secrets the exported objects\n" +
+		"name, with the keys they read. The source cluster may hold others nothing here\n" +
+		"names, like Argo CD's repository credentials or Secrets an operator reads by\n" +
+		"name, so check it for those too:\n\n")
 	p.printf("| Secret | Keys | Named by |\n|---|---|---|\n")
 	// a row for each Secret, every key when a reference takes them all, like envFrom
 	for _, r := range refs {
-		keys := codeList(r.GetKeys())
+		var keys []string
+		// making each key a code span safe in a table cell, invoking codeCell, its defined below
+		for _, k := range r.GetKeys() {
+			keys = append(keys, codeCell(k))
+		}
 		// checking if a reference takes every key, if so the row says so
 		if r.GetAllKeys() {
-			keys = strings.TrimPrefix(keys+", every key", ", ")
+			keys = append(keys, "every key")
 		}
-		p.printf("| %s | %s | %s |\n", codeCell(r.GetNamespace()+"/"+r.GetName()), keys, cell(comment(strings.Join(r.GetReferencedBy(), ", "))))
+		cellKeys := strings.Join(keys, ", ")
+		// checking if a controller writes it, if so the row says not to make it, invoking textCell for the controller's name, its defined in manifest.go
+		if c := r.GetFilledBy(); c != "" {
+			cellKeys = "filled in by " + textCell(c) + "; don't create by hand"
+		}
+		name := codeCell(r.GetNamespace() + "/" + r.GetName())
+		// checking if the redactor took the name, if so the row says so rather than show the placeholder
+		if strings.Contains(r.GetName(), redact.Placeholder) {
+			name = "a redacted name in " + codeCell(r.GetNamespace())
+		}
+		p.printf("| %s | %s | %s |\n", name, cellKeys, cell(comment(strings.Join(r.GetReferencedBy(), ", "))))
 	}
+}
+
+// unreadSecretNamespaces gives back where the read left core Secrets unread, all true when its every namespace, otherwise the namespaces, from the snapshot's scope
+func (d *restoreData) unreadSecretNamespaces() (bool, map[string]bool) {
+	ns := map[string]bool{}
+	// going through what the read couldnt read, for core Secrets
+	for _, u := range d.s.GetScope().GetUnread() {
+		if u.GetGroup() != "" || u.GetKind() != "Secret" {
+			continue
+		}
+		// checking if its every namespace, if so theres no need to look further
+		if u.GetNamespace() == "" {
+			return true, nil
+		}
+		ns[u.GetNamespace()] = true
+	}
+	// checking if the scope says nothing of Secrets, if so the note stands for all of them
+	return len(ns) == 0, ns
 }
 
 // tokenFillSteps writes the files of service account token Secrets that hold a redacted value besides the token, to fill in and apply, the token controller writes the token

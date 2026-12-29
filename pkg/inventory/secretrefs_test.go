@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
@@ -57,6 +58,82 @@ func TestSecretReferences(t *testing.T) {
 	}
 	if len(got) != len(want) {
 		t.Errorf("found %d Secrets, want %d: %v", len(got), len(want), got)
+	}
+}
+
+// check the Secrets a controller writes say which one, with the keys it writes, and arent also listed as Secrets a person makes
+// a cert-manager Certificate's secretName, an ExternalSecret's target, its own name without one, and a SecretProviderClass's secretObjects
+func TestSecretReferencesFilledBy(t *testing.T) {
+	objs := []*resource.Object{
+		parse(t, `{"apiVersion":"cert-manager.io/v1","kind":"Certificate","metadata":{"namespace":"shop","name":"web"},"spec":{"secretName":"web-tls","keystores":{"jks":{"passwordSecretRef":{"name":"jks-pass","key":"password"}}}}}`),
+		parse(t, `{"apiVersion":"external-secrets.io/v1","kind":"ExternalSecret","metadata":{"namespace":"shop","name":"db"},"spec":{"target":{"name":"db-creds"},"data":[{"secretKey":"password","remoteRef":{"key":"shop/db"}}]}}`),
+		parse(t, `{"apiVersion":"external-secrets.io/v1","kind":"ExternalSecret","metadata":{"namespace":"shop","name":"api"},"spec":{"dataFrom":[{"extract":{"key":"shop/api"}}]}}`),
+		parse(t, `{"apiVersion":"secrets-store.csi.x-k8s.io/v1","kind":"SecretProviderClass","metadata":{"namespace":"shop","name":"vault"},"spec":{"secretObjects":[{"secretName":"synced","type":"Opaque","data":[{"objectName":"pw","key":"pw"}]}]}}`),
+	}
+	got := map[string]string{}
+	for _, r := range SecretReferences(objs) {
+		b, _ := json.Marshal(map[string]any{"keys": r.Keys, "all": r.AllKeys, "by": r.FilledBy})
+		got[r.Namespace+"/"+r.Name] = string(b)
+	}
+	want := map[string]string{
+		"shop/web-tls":  `{"all":false,"by":"cert-manager","keys":["ca.crt","tls.crt","tls.key"]}`,
+		"shop/jks-pass": `{"all":true,"by":"","keys":null}`,
+		"shop/db-creds": `{"all":false,"by":"External Secrets Operator","keys":["password"]}`,
+		"shop/api":      `{"all":true,"by":"External Secrets Operator","keys":null}`,
+		"shop/synced":   `{"all":false,"by":"Secrets Store CSI Driver","keys":["pw"]}`,
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s = %s, want %s", k, got[k], w)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("found %d Secrets, want %d: %v", len(got), len(want), got)
+	}
+}
+
+// check a StorageClass's CSI parameters and ingress-nginx's auth annotations name their Secrets, a templated one is skipped
+func TestSecretReferencesParametersAndAnnotations(t *testing.T) {
+	objs := []*resource.Object{
+		parse(t, `{"apiVersion":"storage.k8s.io/v1","kind":"StorageClass","metadata":{"name":"fast"},"provisioner":"csi.acme.io","parameters":{
+			"csi.storage.k8s.io/provisioner-secret-name":"csi-prov","csi.storage.k8s.io/provisioner-secret-namespace":"storage",
+			"csi.storage.k8s.io/node-stage-secret-name":"${pvc.name}","csi.storage.k8s.io/node-stage-secret-namespace":"storage",
+			"csi.storage.k8s.io/controller-expand-secret-name":"no-namespace","type":"ssd"}}`),
+		parse(t, `{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"namespace":"shop","name":"admin","annotations":{
+			"nginx.ingress.kubernetes.io/auth-secret":"basic-auth","nginx.ingress.kubernetes.io/auth-tls-secret":"edge/client-ca"}},"spec":{}}`),
+		parse(t, `{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"namespace":"shop","name":"ops","annotations":{
+			"nginx.ingress.kubernetes.io/auth-secret":"ops/users","nginx.ingress.kubernetes.io/auth-secret-type":"auth-map"}},"spec":{}}`),
+	}
+	got := map[string]string{}
+	for _, r := range SecretReferences(objs) {
+		b, _ := json.Marshal(map[string]any{"keys": r.Keys, "all": r.AllKeys, "by": r.ReferencedBy})
+		got[r.Namespace+"/"+r.Name] = string(b)
+	}
+	want := map[string]string{
+		"storage/csi-prov": `{"all":true,"by":["storage.k8s.io/StorageClass fast"],"keys":null}`,
+		"shop/basic-auth":  `{"all":false,"by":["networking.k8s.io/Ingress shop/admin"],"keys":["auth"]}`,
+		"edge/client-ca":   `{"all":false,"by":["networking.k8s.io/Ingress shop/admin"],"keys":["ca.crt"]}`,
+		"ops/users":        `{"all":true,"by":["networking.k8s.io/Ingress shop/ops"],"keys":null}`,
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s = %s, want %s", k, got[k], w)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("found %d Secrets, want %d: %v", len(got), len(want), got)
+	}
+}
+
+// check two references whose names the redactor took stay two entries, not one merged SETDRIFT_REDACTED Secret
+func TestSecretReferencesRedactedNames(t *testing.T) {
+	objs := []*resource.Object{
+		parse(t, `{"apiVersion":"v1","kind":"Pod","metadata":{"namespace":"shop","name":"a"},"spec":{"containers":[{"name":"a","envFrom":[{"secretRef":{"name":"`+redact.Placeholder+`"}}]}]}}`),
+		parse(t, `{"apiVersion":"v1","kind":"Pod","metadata":{"namespace":"shop","name":"b"},"spec":{"containers":[{"name":"b","env":[{"name":"X","valueFrom":{"secretKeyRef":{"name":"`+redact.Placeholder+`","key":"x"}}}]}]}}`),
+	}
+	refs := SecretReferences(objs)
+	if len(refs) != 2 || refs[0].ReferencedBy[0] != "Pod shop/a" || refs[1].ReferencedBy[0] != "Pod shop/b" {
+		t.Errorf("references %v, want one per Pod", refs)
 	}
 }
 

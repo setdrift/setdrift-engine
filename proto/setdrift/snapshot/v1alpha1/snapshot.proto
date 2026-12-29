@@ -382,6 +382,9 @@ message SecretReference {
   // a reference takes every key (envFrom, a volume without items), so keys
   // may not be all of them
   bool all_keys = 5;
+  // the controller that writes it, like cert-manager for a Certificate's
+  // secretName, empty for one a person makes
+  string filled_by = 6;
 }
 
 // Profile describes the cluster as infrastructure, what recreating it on

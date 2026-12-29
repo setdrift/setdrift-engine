@@ -1921,7 +1921,10 @@ type SecretReference struct {
 	ReferencedBy []string `protobuf:"bytes,4,rep,name=referenced_by,json=referencedBy,proto3" json:"referenced_by,omitempty"`
 	// a reference takes every key (envFrom, a volume without items), so keys
 	// may not be all of them
-	AllKeys       bool `protobuf:"varint,5,opt,name=all_keys,json=allKeys,proto3" json:"all_keys,omitempty"`
+	AllKeys bool `protobuf:"varint,5,opt,name=all_keys,json=allKeys,proto3" json:"all_keys,omitempty"`
+	// the controller that writes it, like cert-manager for a Certificate's
+	// secretName, empty for one a person makes
+	FilledBy      string `protobuf:"bytes,6,opt,name=filled_by,json=filledBy,proto3" json:"filled_by,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1989,6 +1992,13 @@ func (x *SecretReference) GetAllKeys() bool {
 		return x.AllKeys
 	}
 	return false
+}
+
+func (x *SecretReference) GetFilledBy() string {
+	if x != nil {
+		return x.FilledBy
+	}
+	return ""
 }
 
 // Profile describes the cluster as infrastructure, what recreating it on
@@ -5377,13 +5387,14 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\aprofile\x18\x06 \x01(\v2#.setdrift.snapshot.v1alpha1.ProfileR\aprofile\x12@\n" +
 	"\x05azure\x18\a \x01(\v2*.setdrift.snapshot.v1alpha1.AzureInventoryR\x05azure\x12:\n" +
 	"\x03gcp\x18\b \x01(\v2(.setdrift.snapshot.v1alpha1.GcpInventoryR\x03gcp\x12X\n" +
-	"\x11secret_references\x18\t \x03(\v2+.setdrift.snapshot.v1alpha1.SecretReferenceR\x10secretReferences\"\x97\x01\n" +
+	"\x11secret_references\x18\t \x03(\v2+.setdrift.snapshot.v1alpha1.SecretReferenceR\x10secretReferences\"\xb4\x01\n" +
 	"\x0fSecretReference\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
 	"\x04keys\x18\x03 \x03(\tR\x04keys\x12#\n" +
 	"\rreferenced_by\x18\x04 \x03(\tR\freferencedBy\x12\x19\n" +
-	"\ball_keys\x18\x05 \x01(\bR\aallKeys\"\xfa\x05\n" +
+	"\ball_keys\x18\x05 \x01(\bR\aallKeys\x12\x1b\n" +
+	"\tfilled_by\x18\x06 \x01(\tR\bfilledBy\"\xfa\x05\n" +
 	"\aProfile\x12>\n" +
 	"\x05cloud\x18\x01 \x01(\v2(.setdrift.snapshot.v1alpha1.ProfileCloudR\x05cloud\x12D\n" +
 	"\anetwork\x18\x02 \x01(\v2*.setdrift.snapshot.v1alpha1.ProfileNetworkR\anetwork\x128\n" +

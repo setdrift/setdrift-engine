@@ -1,13 +1,16 @@
 // finds the Secrets the captured objects name, and the keys they name, from the objects alone, for a capture that reads no Secret
-// workloads name them in env, envFrom, volumes, projected volumes and imagePullSecrets, Ingresses and Gateways for TLS,
-// ServiceAccounts in secrets, and custom resources in secretRef, *SecretRef and secretName fields, like cert-manager, Flux and CSI drivers
+// workloads name them in env, envFrom, volumes, projected volumes and imagePullSecrets, Ingresses and Gateways for TLS, ingress-nginx in its auth annotations,
+// ServiceAccounts in secrets, StorageClasses in their CSI parameters, and custom resources in secretRef, *SecretRef and secretName fields, like cert-manager, Flux and CSI drivers
+// a Secret a controller writes, a cert-manager Certificate's, an ExternalSecret's target or a SecretProviderClass's synced one, says which controller
 
 package inventory
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -25,7 +28,29 @@ type secretRef struct {
 	keys []string
 	// it takes every key
 	all bool
+	// the controller that writes the Secret, empty for one a person makes
+	filledBy string
 }
+
+// the controllers that write a Secret an object names, by the object's group and kind
+const (
+	certManager     = "cert-manager"
+	externalSecrets = "External Secrets Operator"
+	secretsStoreCSI = "Secrets Store CSI Driver"
+)
+
+// csiSecretPrefix and csiSecretSuffix bound a StorageClass parameter naming a Secret for the CSI sidecars, as csi.storage.k8s.io/provisioner-secret-name, with -namespace in place of -name for its namespace
+const (
+	csiSecretPrefix = "csi.storage.k8s.io/"
+	csiSecretSuffix = "-secret-name"
+)
+
+// ingress-nginx's annotations naming a Secret, as name or namespace/name, basic auth's and the client certificate CA's
+const (
+	nginxAuthSecret     = "nginx.ingress.kubernetes.io/auth-secret"
+	nginxAuthSecretType = "nginx.ingress.kubernetes.io/auth-secret-type"
+	nginxAuthTLSSecret  = "nginx.ingress.kubernetes.io/auth-tls-secret"
+)
 
 // SecretReferences takes the collected objects and gives back each Secret they name, with the keys named and who names them, sorted by namespace and name
 // Secrets themselves and metadata and status are never searched, a reference without a name, like one templated, is skipped
@@ -37,7 +62,7 @@ func SecretReferences(objs []*resource.Object) []*snapshotv1alpha1.SecretReferen
 		if gvk.Group == "" && gvk.Kind == "Secret" {
 			continue
 		}
-		var found []secretRef
+		var found, filled []secretRef
 		// add records one reference in the object's namespace, unless it names its own
 		add := func(name, ns string, keys []string, all bool) {
 			// checking if theres no name, if so theres no Secret to name
@@ -56,14 +81,31 @@ func SecretReferences(objs []*resource.Object) []*snapshotv1alpha1.SecretReferen
 				walk(v, k, gvk.Kind, add)
 			}
 		}
+		// invoking annotationRefs and storageClassRefs for the references outside spec, theyre defined below
+		annotationRefs(o, add)
+		storageClassRefs(o, add)
+		// invoking controllerRefs for the Secrets a controller writes from this object, its defined below
+		filled = controllerRefs(o)
+		// dropping each reference walk found to a Secret a controller writes from this object, its entry from controllerRefs says so
+		found = slices.DeleteFunc(found, func(r secretRef) bool {
+			return slices.ContainsFunc(filled, func(f secretRef) bool { return f.namespace == r.namespace && f.name == r.name })
+		})
 		// merging each reference into the one for its Secret
-		for _, r := range found {
+		for i, r := range append(found, filled...) {
 			id := r.namespace + "/" + r.name
+			// checking if the redactor took the name, if so the reference is its own entry, as two redacted names are likely two Secrets
+			if strings.Contains(r.name, redact.Placeholder) {
+				id += "\x00" + o.Ref() + "\x00" + strconv.Itoa(i)
+			}
 			ref := byKey[id]
 			// checking if this Secret is new, if so its entry is started
 			if ref == nil {
 				ref = &snapshotv1alpha1.SecretReference{Namespace: r.namespace, Name: r.name}
 				byKey[id] = ref
+			}
+			// checking if a controller writes it, if so the entry names the controller
+			if r.filledBy != "" {
+				ref.FilledBy = r.filledBy
 			}
 			// adding the keys and the object, each once
 			for _, k := range r.keys {
@@ -84,9 +126,126 @@ func SecretReferences(objs []*resource.Object) []*snapshotv1alpha1.SecretReferen
 		slices.Sort(ref.ReferencedBy)
 		out = append(out, ref)
 	}
+	// sorting by who names them after the name, so redacted names keep one order
 	slices.SortFunc(out, func(a, b *snapshotv1alpha1.SecretReference) int {
-		return strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name)
+		if c := strings.Compare(a.Namespace+"/"+a.Name, b.Namespace+"/"+b.Name); c != 0 {
+			return c
+		}
+		return slices.Compare(a.ReferencedBy, b.ReferencedBy)
 	})
+	return out
+}
+
+// annotationRefs takes an object and calls add for each Secret ingress-nginx reads from its annotations, basic auth's users and the CA client certificates are checked against
+// either annotation names the Secret as name or namespace/name
+func annotationRefs(o *resource.Object, add func(name, ns string, keys []string, all bool)) {
+	// checking if its an Ingress, the one kind ingress-nginx reads them on
+	if o.GroupVersionKind().Kind != "Ingress" {
+		return
+	}
+	anns := o.GetAnnotations()
+	// checking if basic auth names a Secret, auth-map reads every key as a user, auth-file, the default, reads the key auth
+	if v := anns[nginxAuthSecret]; v != "" {
+		ns, name := splitRef(v)
+		if anns[nginxAuthSecretType] == "auth-map" {
+			add(name, ns, nil, true)
+		} else {
+			add(name, ns, []string{"auth"}, false)
+		}
+	}
+	// checking if client certificates are checked against a CA Secret, its ca.crt key
+	if v := anns[nginxAuthTLSSecret]; v != "" {
+		ns, name := splitRef(v)
+		add(name, ns, []string{"ca.crt"}, false)
+	}
+}
+
+// splitRef takes namespace/name or name and gives back the two, the namespace empty for a name alone
+func splitRef(v string) (string, string) {
+	if ns, name, ok := strings.Cut(v, "/"); ok {
+		return ns, name
+	}
+	return "", v
+}
+
+// storageClassRefs takes an object and calls add for each Secret a StorageClass's CSI parameters name, with the namespace its -namespace parameter gives
+// a name or namespace templated from the claim, like ${pvc.name}, names no one Secret and is skipped, as is a name without a namespace, which the sidecars refuse
+func storageClassRefs(o *resource.Object, add func(name, ns string, keys []string, all bool)) {
+	gvk := o.GroupVersionKind()
+	// checking if its a StorageClass
+	if gvk.Group != "storage.k8s.io" || gvk.Kind != "StorageClass" {
+		return
+	}
+	params, _ := o.Object["parameters"].(map[string]any)
+	// going through each parameter naming a Secret
+	for k, v := range params {
+		name, _ := v.(string)
+		if !strings.HasPrefix(k, csiSecretPrefix) || !strings.HasSuffix(k, csiSecretSuffix) {
+			continue
+		}
+		ns, _ := params[strings.TrimSuffix(k, "-name")+"-namespace"].(string)
+		// checking if either is templated or the namespace is missing, if so theres no one Secret to name
+		if ns == "" || strings.Contains(name, "${") || strings.Contains(ns, "${") {
+			continue
+		}
+		// the driver reads its own keys, so every key
+		add(name, ns, nil, true)
+	}
+}
+
+// controllerRefs takes an object and gives back each Secret a controller writes from it, cert-manager for a Certificate, External Secrets Operator for an ExternalSecret and the Secrets Store CSI Driver for a SecretProviderClass's secretObjects
+// an ExternalSecret without target.name writes a Secret of its own name, as the operator does
+func controllerRefs(o *resource.Object) []secretRef {
+	gvk := o.GroupVersionKind()
+	ns := o.GetNamespace()
+	spec, _ := o.Object["spec"].(map[string]any)
+	var out []secretRef
+	// checking which kind it is
+	switch {
+	case gvk.Group == "cert-manager.io" && gvk.Kind == "Certificate":
+		if name, _ := spec["secretName"].(string); name != "" {
+			out = append(out, secretRef{namespace: ns, name: name, keys: []string{"ca.crt", "tls.crt", "tls.key"}, filledBy: certManager})
+		}
+	case gvk.Group == "external-secrets.io" && gvk.Kind == "ExternalSecret":
+		target, _ := spec["target"].(map[string]any)
+		name, _ := target["name"].(string)
+		// checking if the target names none, if so its the ExternalSecret's name
+		if name == "" {
+			name = o.GetName()
+		}
+		var keys []string
+		data, _ := spec["data"].([]any)
+		// collecting each key data writes, dataFrom writes keys the remote secret holds, so every key
+		for _, d := range data {
+			if m, ok := d.(map[string]any); ok {
+				if k, _ := m["secretKey"].(string); k != "" {
+					keys = append(keys, k)
+				}
+			}
+		}
+		dataFrom, _ := spec["dataFrom"].([]any)
+		out = append(out, secretRef{namespace: ns, name: name, keys: keys, all: len(dataFrom) > 0 || len(keys) == 0, filledBy: externalSecrets})
+	case gvk.Group == "secrets-store.csi.x-k8s.io" && gvk.Kind == "SecretProviderClass":
+		objs, _ := spec["secretObjects"].([]any)
+		// going through each Secret the driver syncs, with the keys its data names
+		for _, so := range objs {
+			m, _ := so.(map[string]any)
+			name, _ := m["secretName"].(string)
+			if name == "" {
+				continue
+			}
+			var keys []string
+			data, _ := m["data"].([]any)
+			for _, d := range data {
+				if dm, ok := d.(map[string]any); ok {
+					if k, _ := dm["key"].(string); k != "" {
+						keys = append(keys, k)
+					}
+				}
+			}
+			out = append(out, secretRef{namespace: ns, name: name, keys: keys, all: len(keys) == 0, filledBy: secretsStoreCSI})
+		}
+	}
 	return out
 }
 
