@@ -1,0 +1,27 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: network/aks-ranges-union
+covers: [NP1]
+finding: review of setdrift-engine#522, item 6, AKS lets in the field's and the annotation's ranges together, the translation kept only the field's (low)
+source:
+  cloud: azure
+  needs: [fixture-aks]
+  manifest: source.yaml
+probe: lb-source-ranges
+read:
+  source:
+    - az network nsg rule list for the cluster's NSG, the rules for the Service's frontend IP, both ranges allowed
+  target:
+    eks: aws ec2 describe-security-groups on the NLB's security group, both ranges allowed
+    gke: gcloud compute firewall-rules list for the Service, both ranges as sourceRanges
+expect:
+  source: {sourceRanges: [198.51.100.0/24, 203.0.113.0/24]}
+  target: {eks: {sourceRanges: [198.51.100.0/24, 203.0.113.0/24]}, gke: {sourceRanges: [198.51.100.0/24, 203.0.113.0/24]}}
+  evidence:
+    - kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/loadbalancer/configuration.go:56-118
+translate:
+  targets: [eks, gke]
+  args: [--mode, match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

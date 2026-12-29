@@ -67,9 +67,26 @@ type IngressReader struct {
 	BackendServices string `json:"backendServices,omitempty"`
 	// HTTPS are its keys that make an Ingress refuse or redirect plain HTTP, the first that's on decides
 	HTTPS []HTTPSKey `json:"https,omitempty"`
+	// ParamsRead are the IngressClassParams spec fields read for its exposure, ParamsSettings those that only configure its load balancer, which are listed as dropped
+	// any other field is one SetDrift doesn't model, so it counts as an access control, never deleted unread
+	ParamsRead     []string `json:"paramsRead,omitempty"`
+	ParamsSettings []string `json:"paramsSettings,omitempty"`
+	// FrontendConfig is the object an Ingress names that can redirect its plain HTTP, like GKE's FrontendConfig
+	FrontendConfig *FrontendConfig `json:"frontendConfig,omitempty"`
 	// BackendProtocol is where it reads the protocol it speaks to backends, HealthCheckPath the annotation holding its health check path
 	BackendProtocol *BackendProtocol `json:"backendProtocol,omitempty"`
 	HealthCheckPath string           `json:"healthCheckPath,omitempty"`
+}
+
+// FrontendConfig is an object in the Ingress's namespace, named in an annotation, that configures its frontend, as GKE's FrontendConfig
+type FrontendConfig struct {
+	Annotation string `json:"annotation"`
+	Group      string `json:"group"`
+	Kind       string `json:"kind"`
+	// Redirect is the dotted spec field that, true, redirects plain HTTP to HTTPS
+	Redirect string `json:"redirect"`
+	// Settings are its other spec fields, by name, what each does, for a note, any field not here or in Redirect is one SetDrift doesn't model
+	Settings map[string]string `json:"settings,omitempty"`
 }
 
 // serves tells if the reader is the controller an IngressClass names

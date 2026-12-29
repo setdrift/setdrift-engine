@@ -335,7 +335,7 @@ spec:
 	}
 }
 
-// check that an AKS Pod template with enable-default-deny gets a NetworkPolicy denying its traffic by default, and none with accept-unenforced, AKS-3
+// check that an AKS Pod template pinned to Windows with enable-default-deny gets a NetworkPolicy denying its traffic by default, and none with accept-unenforced, AKS-3
 func TestDefaultDenyPolicy(t *testing.T) {
 	dep := u(t, `
 apiVersion: apps/v1
@@ -345,7 +345,7 @@ spec:
   selector: {matchLabels: {app: web}}
   template:
     metadata: {labels: {app: web, kubernetes.azure.com/enable-default-deny: "true"}}
-    spec: {containers: [{name: web, image: nginx}]}`)
+    spec: {containers: [{name: web, image: nginx}], nodeSelector: {kubernetes.io/os: windows}}`)
 	r, err := Translate([]*unstructured.Unstructured{dep}, platform.AKS, platform.EKS, load(t), nil, Source{})
 	if err != nil {
 		t.Fatal(err)
@@ -360,7 +360,7 @@ spec:
 	np := r.Added[i]
 	sel, _, _ := unstructured.NestedStringMap(np.Object, "spec", "podSelector", "matchLabels")
 	types, _, _ := unstructured.NestedStringSlice(np.Object, "spec", "policyTypes")
-	if np.GetNamespace() != "shop" || len(sel) != 1 || sel["app"] != "web" || !slices.Equal(types, []string{"Ingress", "Egress"}) {
+	if np.GetNamespace() != "shop" || len(sel) != 2 || sel["app"] != "web" || !slices.Equal(types, []string{"Ingress", "Egress"}) {
 		t.Errorf("policy %v", np.Object)
 	}
 	r, err = Translate([]*unstructured.Unstructured{dep}, platform.AKS, platform.EKS, load(t), []Decision{{Feature: "default-deny/Deployment/shop/web", Choose: AcceptUnenforced}}, Source{})

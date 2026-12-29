@@ -1,0 +1,28 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: ingress/eks-standard-to-auto-mode
+covers: [IN1, IN5]
+finding: review of setdrift-engine#522, item 8, moving within EKS to Auto Mode loses WAF Classic and the params' redirect, which Auto Mode's controller doesn't read (low)
+source:
+  cloud: aws
+  needs: [lbc, public-subnets, waf-classic-web-acl]
+  manifest: source.yaml
+probe: ingress-access
+read:
+  source:
+    - aws waf-regional get-web-acl-for-resource --resource-arn <alb arn>, the probe's web ACL
+  target:
+    eks: the translation's decision ingress-access/<ns>/web, leave-out by default, on an Auto Mode cluster
+expect:
+  source: {exposure: external, waf: true}
+  target: {eks: {left-out: true}}
+  evidence:
+    - https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html read 2026-12-29, the migration reference, waf-acl-id, web-acl-id, sslRedirectPort and wafv2AclArn not supported
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_build_load_balancer_addons.go:110-140
+translate:
+  targets: [eks]
+  args: [--mode, match, --target-profile, target-profile.yaml]
+  decisions: {ingress-access/<ns>/web: [leave-out]}
+meaning: as-decided
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

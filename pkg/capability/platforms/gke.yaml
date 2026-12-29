@@ -234,6 +234,16 @@ translate:
         # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/ingress.go#L126-L138
         https:
           - {key: kubernetes.io/ingress.allow-http, bool: "false"}
+        # a FrontendConfig the Ingress names redirects plain HTTP with redirectToHttps.enabled, and sets the TLS policy with sslPolicy
+        # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/ingress.go#L82-L88
+        # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/apis/frontendconfig/v1beta1/types.go#L37-L49
+        # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/translator/translator.go#L231-L241
+        frontendConfig:
+          annotation: networking.gke.io/v1beta1.FrontendConfig
+          group: networking.gke.io
+          kind: FrontendConfig
+          redirect: redirectToHttps.enabled
+          settings: {sslPolicy: "sets the TLS versions and ciphers the load balancer accepts, set the target's TLS policy by hand"}
         # the protocol of each backend Service port, by port name, the older key first
         # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/service.go#L28-L35
         backendProtocol: {servicePorts: [service.alpha.kubernetes.io/app-protocols, cloud.google.com/app-protocols]}

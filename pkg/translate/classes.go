@@ -60,6 +60,8 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	// checking if another platform's controller serves it, a self-managed one like nginx or traefik comes over as it is
 	case rd.Exposure != "":
 	case s == nil || !t.foreign([]platform.Distribution{s.Platform}):
+		// invoking variantUnsupported for what the target variant's own controller wouldn't read, its defined in access.go
+		t.variantUnsupported(p, ref, o, s)
 		return
 	default:
 		// invoking ReadIngressExposure to read whether its internal or external by that controller's rules, its defined in pkg/capability/ingress.go
@@ -128,6 +130,10 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 				dropped = append(dropped, k)
 			}
 		}
+	}
+	// the IngressClassParams fields that only configured its load balancer are listed with the annotations, ReadParams is in pkg/capability/access.go
+	if name, spec := t.paramsOf(s); spec != nil {
+		dropped = append(dropped, capability.ReadParams(s.Reader, name, spec).Settings...)
 	}
 	// checking if the class is named in the spec, if so its removed there too
 	if clsName != "" {

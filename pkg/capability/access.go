@@ -5,6 +5,8 @@ package capability
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -96,7 +98,9 @@ func ValidRanges(rs []string) bool {
 // HTTPSKey is a key that makes an Ingress refuse plain HTTP or redirect it to HTTPS
 type HTTPSKey struct {
 	// Key is the annotation
-	Key string `json:"key"`
+	Key string `json:"key,omitempty"`
+	// Params is the IngressClassParams spec field holding it instead, any value set turns it on
+	Params string `json:"params,omitempty"`
 	// Bool is the value that turns HTTPS-only on, read with strconv.ParseBool as the controllers do, a value that doesn't parse leaves plain HTTP on
 	Bool string `json:"bool,omitempty"`
 	// ListenPorts says its a JSON list of protocol to port, HTTPS-only when every entry is HTTPS, as the AWS Load Balancer Controller's listen-ports
@@ -109,23 +113,42 @@ type HTTPSKey struct {
 	Redirect bool `json:"redirect,omitempty"`
 }
 
+// where gives back where the key is read, its annotation or params.<field>
+func (h HTTPSKey) where() string {
+	if h.Params != "" {
+		return "params." + h.Params
+	}
+	return h.Key
+}
+
 // HTTPSReading is how an Ingress treats plain HTTP on its source
 type HTTPSReading struct {
-	// Key is the annotation that decided it, empty when plain HTTP is served
+	// Key is the annotation or field that decided it, empty when plain HTTP is served
 	Key string
 	// Redirect says plain HTTP is redirected to HTTPS rather than refused
 	Redirect bool
+	// Unknown says something SetDrift can't read may refuse or redirect it, like a FrontendConfig the export doesn't hold, Key saying what
+	Unknown bool
 }
 
-// ReadHTTPS takes the HTTPS keys of the controller serving an Ingress and its annotations, and tells if it refuses or redirects plain HTTP
-// a value the controller can't parse leaves it serving plain HTTP, as each controller's own default does
-func ReadHTTPS(keys []HTTPSKey, ann map[string]string) HTTPSReading {
+// ReadHTTPS takes the HTTPS keys of the controller serving an Ingress, its annotations and the spec of the IngressClassParams its class loads, nil for none, and tells if it refuses or redirects plain HTTP
+// the listeners are worked out as the controller does, from the annotations and params together, a value the controller can't parse leaves it serving plain HTTP, as each controller's own default does
+func ReadHTTPS(keys []HTTPSKey, ann map[string]string, params map[string]any) HTTPSReading {
 	for _, k := range keys {
-		v, ok := ann[k.Key]
-		if !ok {
-			continue
+		var v string
+		if k.Params != "" {
+			// a params field counts when its set at all, a list or a string, the controller takes the params' over the annotation
+			if !setField(params, k.Params) {
+				continue
+			}
+			v = "set"
+		} else {
+			var ok bool
+			if v, ok = ann[k.Key]; !ok {
+				continue
+			}
 		}
-		on := false
+		on := strings.TrimSpace(v) != ""
 		switch {
 		case k.Bool != "":
 			want, _ := strconv.ParseBool(k.Bool)
@@ -133,17 +156,109 @@ func ReadHTTPS(keys []HTTPSKey, ann map[string]string) HTTPSReading {
 			on = err == nil && got == want
 		case k.ListenPorts:
 			on = httpsListenPortsOnly(v)
-		case k.AloneHTTPS != "":
+		}
+		// a key that gives HTTPS alone does so only with no listeners named
+		if k.AloneHTTPS != "" {
 			_, set := ann[k.AloneHTTPS]
-			on = !set && strings.TrimSpace(v) != ""
-		case k.Present:
-			on = strings.TrimSpace(v) != ""
+			on = on && !set
 		}
 		if on {
-			return HTTPSReading{Key: k.Key, Redirect: k.Redirect}
+			return HTTPSReading{Key: k.where(), Redirect: k.Redirect}
 		}
 	}
 	return HTTPSReading{}
+}
+
+// setField tells if a spec's field is set, a non-empty string, list or object, or any other value
+func setField(spec map[string]any, field string) bool {
+	switch v := spec[field].(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(v) != ""
+	case []any:
+		return len(v) > 0
+	case map[string]any:
+		return len(v) > 0
+	}
+	return true
+}
+
+// ParamsReading is what an Ingress's IngressClassParams say about it, field by field
+type ParamsReading struct {
+	// Access are its access controls, Settings the fields that only configure the load balancer, both by field
+	Access   []AccessHit
+	Settings []string
+}
+
+// ReadParams takes the controller reading an IngressClassParams, its name and spec, and sorts each field set: an access control, an HTTPS key, one read for exposure, a setting, or else one SetDrift doesn't model, which counts as an access control
+// no field is passed over, so nothing the params set is lost without a decision or a note
+func ReadParams(r *IngressReader, name string, spec map[string]any) ParamsReading {
+	var out ParamsReading
+	for _, f := range slices.Sorted(maps.Keys(spec)) {
+		if !setField(spec, f) {
+			continue
+		}
+		where := "params." + f
+		i := slices.IndexFunc(r.Access, func(a AccessKey) bool { return a.Params == f })
+		switch {
+		case i >= 0:
+			a := r.Access[i]
+			h := AccessHit{Key: where, What: fmt.Sprintf("(IngressClassParams %s) %s", name, a.What), IsRanges: a.Ranges}
+			if s, ok := spec[f].(string); ok && slices.Contains(a.Open, s) {
+				continue
+			}
+			if a.Ranges {
+				for _, v := range asList(spec[f]) {
+					h.Ranges = append(h.Ranges, strings.TrimSpace(v))
+				}
+			}
+			out.Access = append(out.Access, h)
+		case slices.ContainsFunc(r.HTTPS, func(h HTTPSKey) bool { return h.Params == f }), slices.Contains(r.ParamsRead, f):
+		case slices.Contains(r.ParamsSettings, f):
+			out.Settings = append(out.Settings, where)
+		default:
+			out.Access = append(out.Access, AccessHit{Key: where, What: fmt.Sprintf("(IngressClassParams %s) is a field SetDrift doesn't model, so it may narrow who can connect", name)})
+		}
+	}
+	return out
+}
+
+// ReadParamsSet tells if a params spec sets a field to anything but one of the open values
+func ReadParamsSet(spec map[string]any, field string, open []string) bool {
+	if !setField(spec, field) {
+		return false
+	}
+	v, ok := spec[field].(string)
+	return !ok || !slices.Contains(open, v)
+}
+
+// asList gives back a list field's strings, or a string field alone
+func asList(v any) []string {
+	switch v := v.(type) {
+	case string:
+		return []string{v}
+	case []any:
+		var out []string
+		for _, it := range v {
+			out = append(out, fmt.Sprint(it))
+		}
+		return out
+	}
+	return nil
+}
+
+// SplitValid takes ranges and gives back those that parse as CIDRs and those that don't
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/configuration.go#L58-L91
+func SplitValid(rs []string) (valid, invalid []string) {
+	for _, r := range rs {
+		if _, err := netip.ParsePrefix(r); err != nil {
+			invalid = append(invalid, r)
+			continue
+		}
+		valid = append(valid, r)
+	}
+	return valid, invalid
 }
 
 // httpsListenPortsOnly takes a listen-ports value and tells if every listener it opens is HTTPS

@@ -1,0 +1,7 @@
+# the target profile the case translates with, EKS Auto Mode
+target:
+  platform: eks
+  variant: auto-mode
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -1,0 +1,46 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: ingress/eks-params-waf
+covers: [IN1, IN5]
+finding: review of setdrift-engine#522, item 3, an ALB behind a WAF web ACL set in its IngressClassParams goes public on GKE with no WAF (medium)
+source:
+  cloud: aws
+  # a web ACL blocking everything but 203.0.113.0/24, made and deleted by the probe
+  needs: [lbc, public-subnets, wafv2-web-acl]
+  manifest: source.yaml
+probe: ingress-access
+read:
+  source:
+    - aws wafv2 get-web-acl-for-resource --resource-arn <alb arn>, the probe's web ACL
+  target:
+    gke: gcloud compute forwarding-rules list, loadBalancingScheme of the Ingress's rule
+expect:
+  source: {exposure: external, waf: true}
+  # GKE's Ingress has no key for a web ACL, so the default answer keeps it off the internet
+  target: {gke: {exposure: internal}}
+  evidence:
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 apis/elbv2/v1beta1/ingressclassparams_types.go:185-200
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_build_load_balancer_addons.go:36-107
+translate:
+  targets: [gke]
+  args: [--mode, match]
+  decisions: {ingress-access/<ns>/web: [internal]}
+meaning: as-decided
+variants:
+  # the legacy spelling of the prefix lists still narrows who connects
+  - id: legacy-prefix-lists
+    patch: {IngressClassParams/shop-waf: {spec: {wafv2AclArn: null, PrefixListsIDs: [<prefix list id>]}}}
+    needs: [lbc, public-subnets, managed-prefix-list]
+    evidence: ["kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_build_listener.go:296-301"]
+    expect: {source: {exposure: external, prefixLists: true}, target: {gke: {exposure: internal}}}
+    decisions: {ingress-access/<ns>/web: [internal]}
+    meaning: as-decided
+  # none puts no web ACL on the ALB, so nothing is asked
+  - id: waf-none
+    patch: {IngressClassParams/shop-waf: {spec: {wafv2AclArn: none}}}
+    needs: [lbc, public-subnets]
+    expect: {source: {exposure: external, waf: false}, target: {gke: {exposure: external}}}
+    decisions: {ingress-exposure/<ns>/web: [external]}
+    meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

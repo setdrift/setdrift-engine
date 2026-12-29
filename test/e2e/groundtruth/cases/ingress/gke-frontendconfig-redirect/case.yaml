@@ -1,0 +1,38 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: ingress/gke-frontendconfig-redirect
+covers: [IN1, IN7]
+finding: review of setdrift-engine#522, item 2, a GKE Ingress redirecting plain HTTP through its FrontendConfig serves plain HTTP on EKS (medium)
+source:
+  cloud: gcp
+  needs: [fixture-gke]
+  manifest: source.yaml
+probe: ingress-listeners
+read:
+  source:
+    # the HTTP forwarding rule's URL map answers with a redirect to HTTPS
+    - curl -sI http://<ingress ip>/ -H "Host: web.shop.acme.com", a 301 to https
+  target:
+    eks: aws elbv2 describe-listeners and describe-rules for the Ingress's ALB, HTTP:80 redirecting to HTTPS:443
+expect:
+  source: {http: redirect-to-https}
+  target: {eks: {http: redirect-to-https}}
+  evidence:
+    - kubernetes/ingress-gce@v1.44.3 pkg/annotations/ingress.go:82-88
+    - kubernetes/ingress-gce@v1.44.3 pkg/apis/frontendconfig/v1beta1/types.go:37-49
+    - kubernetes/ingress-gce@v1.44.3 pkg/translator/translator.go:231-241
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_builder.go:519-540
+translate:
+  targets: [eks]
+  args: [--mode, match]
+  decisions: {ingress-exposure/<ns>/web: [external]}
+meaning: same
+variants:
+  # a FrontendConfig the export doesn't hold may redirect, so it's asked, HTTPS only by default
+  - id: frontendconfig-missing
+    patch: {FrontendConfig/shop-redirect: null}
+    expect: {target: {eks: {listeners: ["HTTPS:443"]}}}
+    decisions: {ingress-exposure/<ns>/web: [external], https-only/Ingress/<ns>/web: [equivalent]}
+    meaning: as-decided
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

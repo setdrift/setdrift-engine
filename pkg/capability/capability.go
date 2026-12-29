@@ -65,6 +65,8 @@ type Variant struct {
 	EnforcesNetworkPolicies bool `json:"enforcesNetworkPolicies,omitempty"`
 	// IngressClass is the IngressClass and its params the variant's clusters don't come with and its Ingresses need, like Auto Mode's, nil when its controller brings its own
 	IngressClass *IngressClassWrite `json:"ingressClass,omitempty"`
+	// Unsupported are the keys of the platform's other controller that this variant's own ignores, like Auto Mode's for WAF Classic, so a translation within the cloud that would lose them asks
+	Unsupported []AccessKey `json:"unsupported,omitempty"`
 }
 
 // IngressClassWrite is an IngressClass a translation writes for the platform's class, with the params object it names
@@ -209,6 +211,8 @@ type PodDefaultDeny struct {
 	Bool  string `json:"bool"`
 	// What says where it applies, for the decision
 	What string `json:"what"`
+	// Nodes are the node labels a Pod must be pinned to, by nodeSelector or required node affinity, for the platform to enforce it, like Windows nodes, empty for every Pod
+	Nodes map[string]string `json:"nodes,omitempty"`
 }
 
 // StorageTier is one kind of storage on a platform, how a StorageClass for it is recognized and how one is written
@@ -341,6 +345,8 @@ type LoadBalancer struct {
 	Access []AccessKey `json:"access,omitempty"`
 	// RangesOnly is what the platform needs written so its source ranges keep out its own network too, nil where they always do
 	RangesOnly *RangesOnly `json:"rangesOnly,omitempty"`
+	// UnionRanges says the platform lets in the ranges of spec.loadBalancerSourceRanges and of the source-ranges annotation together, as AKS does, where the others read the annotation only with the field empty
+	UnionRanges bool `json:"unionRanges,omitempty"`
 	// TLS is how the platform's load balancer terminates TLS itself, nil where it can't, so a Service whose every port it served as TLS asks on a target without it
 	TLS *ServiceTLS `json:"tls,omitempty"`
 }
