@@ -3,6 +3,7 @@
 package translate
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -199,8 +200,10 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 	claimed := fmt.Sprintf("%s %s StorageClass %s, which isn't in the export", strings.Join(names, ", "), text.Word(len(names), "names", "name"), cls)
 	// invoking builtinForm for the form of the class the source had, like AKS's ZRS disks on a zoned cluster, its defined below
 	f := t.builtinForm(cls, owner, b)
-	// checking if the source's snapshot records a class by the name with another driver, if so its not the built-in, and the claims are asked about
+	// checking if the source's snapshot records a class by the name that isn't the built-in, another driver or other parameters, if so the claims are asked about
 	if f.other {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. The source's snapshot records StorageClass %s as %s, which isn't %s's %s (%s), so the claims are asked about, not read as that class",
+			claimed, cls, classText(f.recorded), t.m.For(owner).Name, cls, classText(b.Class)))
 		return false
 	}
 	params, zone, zoned := f.params, f.zone, f.zoned
@@ -244,7 +247,7 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 			tt = fb
 		}
 	}
-	known := fmt.Sprintf("%s is %s's %s class (%s, %s)", cls, src.Name, tier, b.Class.Provisioner, formatParams(params))
+	known := fmt.Sprintf("%s is %s's %s class (%s)", cls, src.Name, tier, classText(capability.StorageClass{Provisioner: b.Class.Provisioner, Parameters: params}))
 	// checking if its zoned form was assumed, if so its said as an assumption, not a fact
 	if f.assumed {
 		known = fmt.Sprintf("%s is %s's %s class (%s, taken to be %s, its form on a cluster in availability zones from Kubernetes %s, since the export doesn't say the source's zones or version; %s otherwise)",
@@ -295,14 +298,16 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 }
 
 // builtinForm takes a class's name, the built-in class's platform and the class, and gives back the form the source's class had
-// the source's snapshot's profile records its StorageClasses, so a class it records is read as it was, and one with another driver isn't the built-in
+// the source's snapshot's profile records its StorageClasses, so a class it records is read as it was: the built-in in either of its forms, its driver and parameters exactly,
+// and any other, another driver, a setting like networkAccessPolicy or diskEncryptionSetID, or a SKU SetDrift doesn't know, isn't the built-in, so its asked about, never read as one zone
 // otherwise a built-in with a zoned form, like AKS's managed-csi, is that form on a source whose nodes ran in availability zones from its Kubernetes version on
 // when the export doesn't say the zones or the version, its zoned form is assumed with the zone redundancy said to be unknown, so its asked about, never dropped as one zone
 func (t *translator) builtinForm(cls string, owner platform.Distribution, b *capability.BuiltinClass) classForm {
 	// checking if the source's snapshot records the class, if so its driver and parameters are what it was
 	if rc, ok := t.srcClasses[cls]; ok {
-		if rc.Provisioner != b.Class.Provisioner {
-			return classForm{other: true}
+		zp := b.ZonedParameters()
+		if rc.Provisioner != b.Class.Provisioner || (!maps.Equal(rc.Parameters, b.Class.Parameters) && (zp == nil || !maps.Equal(rc.Parameters, zp))) {
+			return classForm{other: true, recorded: rc}
 		}
 		_, st := t.tierOf(rc.Provisioner, rc.Parameters)
 		v, redundant := zoneValue(st, rc.Parameters)
@@ -337,8 +342,17 @@ type classForm struct {
 	zoned  bool
 	// assumed means its zoned form is taken without the export saying the source's zones or version
 	assumed bool
-	// other means the source's snapshot records a class by the name with another driver, so its not the built-in
-	other bool
+	// other means the source's snapshot records a class by the name with another driver or other parameters, recorded, so its not the built-in
+	other    bool
+	recorded capability.StorageClass
+}
+
+// classText takes a StorageClass's driver and parameters and gives them back as text, like disk.csi.azure.com, skuName=StandardSSD_LRS, or the driver with no parameters
+func classText(c capability.StorageClass) string {
+	if len(c.Parameters) == 0 {
+		return cmp.Or(c.Provisioner, "no driver") + " with no parameters"
+	}
+	return cmp.Or(c.Provisioner, "no driver") + ", " + formatParams(c.Parameters)
 }
 
 // minorBefore tells if a major.minor Kubernetes version is before another, like 1.28 before 1.29
@@ -353,6 +367,113 @@ func minorBefore(v, than string) bool {
 	return a < c || (a == c && b < d)
 }
 
+// noClassClaims takes the export's objects and its claims, and gives back the claims the source's default class served and what each is, none when the export holds a class marked default, which stays the default, its own patch says so
+// a claim is served by it when it names no class, isnt left out, and wasnt given a class above, like a shared one moved to the shared-file class
+func (t *translator) noClassClaims(objs []*unstructured.Unstructured, claims []claim) ([]claim, []string) {
+	for _, o := range exportClasses(objs) {
+		if o.GetAnnotations()[defaultClassAnnotation] == "true" {
+			return nil, nil
+		}
+	}
+	var cs []claim
+	var names []string
+	for _, c := range claims {
+		p := t.r.Patches[t.patchOf(c.o)]
+		if c.class() == "" && !p.Delete && !slices.ContainsFunc(p.Ops, func(op Op) bool { return op.Path == c.path+"/storageClassName" }) {
+			cs, names = append(cs, c), append(names, c.what())
+		}
+	}
+	return cs, names
+}
+
+// defaultZones takes the export's objects and its claims, and when the source's default class is a built-in that kept its disks in several zones, like AKS's default on a zoned cluster from 1.29, has the claims that name no class keep them or decided
+// those claims get the target's default class, so like a claim naming the class, source-floor writes the target's redundant class under the source class's name and names it on them, where the target has one and no class of its own by that name,
+// target-defaults takes the target's default and says what's lost, and the others ask. On the source's own platform the claims get its default class, which may be in one zone, so its asked the same way
+func (t *translator) defaultZones(objs []*unstructured.Unstructured, claims []claim) {
+	src := t.m.For(t.from)
+	if src == nil || src.Translate.DefaultClass == nil {
+		return
+	}
+	dc := src.Translate.DefaultClass
+	name := cmp.Or(dc.Marked, dc.Name)
+	owner, b := t.m.BuiltinClass(name, t.from)
+	if b == nil || owner != t.from || b.Zoned == nil {
+		return
+	}
+	cs, names := t.noClassClaims(objs, claims)
+	if len(cs) == 0 {
+		return
+	}
+	// invoking builtinForm for the form of the class the source had, its defined above
+	f := t.builtinForm(name, owner, b)
+	if f.other || !f.zoned {
+		return
+	}
+	ref := "StorageClass " + name
+	feature := "zone-redundancy/" + name
+	served := fmt.Sprintf("%s %s no StorageClass, so the source's default class %s served %s", strings.Join(names, ", "), text.Word(len(names), "names", "name"), name, text.Word(len(names), "it", "them"))
+	// checking if a claim naming the class has it decided already, if so that answer is the class's, and these claims share it
+	if slices.ContainsFunc(t.r.Decisions, func(d Decision) bool { return d.Feature == feature }) {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s, and the decision %s answers for them too", served, feature))
+		if t.added(name) {
+			t.nameClass(cs, name, served)
+		}
+		return
+	}
+	zc := map[string]any{"name": name, "provisioner": b.Class.Provisioner, "parameters": f.params, "zone": f.zone, "claims": names}
+	zp := &Patch{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClass", Name: name}
+	switch tt, theirs := t.targetTier("general-ssd"), t.targetOwn(name); {
+	// checking if its a translation within the platform, if so the claims get its default class, builtinZones is in translate.go
+	case t.to == t.from:
+		_, tb := t.m.BuiltinClass(name, t.to)
+		t.builtinZones(zp, ref, zc, f.zone, tb)
+	// checking if source-floor keeps the disks in several zones, the target has a redundant class and no class of its own by the name, if so its written and the claims name it
+	case t.mode == ModeSourceFloor && tt != nil && tt.Redundant != nil && !theirs:
+		prov, _ := t.ownProvisioner(tt.Redundant.Provisioner)
+		written := map[string]any{}
+		for k, v := range tt.Redundant.Parameters {
+			written[k] = v
+		}
+		t.r.Added = append(t.r.Added, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+			"metadata":          map[string]any{"name": name},
+			"provisioner":       prov,
+			"parameters":        written,
+			"volumeBindingMode": "WaitForFirstConsumer",
+			"reclaimPolicy":     "Delete",
+		}})
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s, which kept its disks in several zones (%s). As --mode source-floor asks, the translation adds a StorageClass %s for %s's class that keeps them in several (%s), and the claims name it",
+			served, f.zone, name, t.tgt.Name, classText(capability.StorageClass{Provisioner: prov, Parameters: tt.Redundant.Parameters})))
+		t.nameClass(cs, name, served)
+		return
+	default:
+		t.zoneRedundancy(zp, ref+", the source's default class", zc, f.zone)
+	}
+	for _, w := range zp.Why {
+		t.r.Notes = append(t.r.Notes, served+": "+w)
+	}
+}
+
+// added tells if the translation adds a StorageClass by the name
+func (t *translator) added(name string) bool {
+	return slices.ContainsFunc(t.r.Added, func(o *unstructured.Unstructured) bool { return o.GetKind() == "StorageClass" && o.GetName() == name })
+}
+
+// targetOwn tells if the target has a class of its own by the name, one its clusters come with, which the overlay mustn't write over
+func (t *translator) targetOwn(name string) bool {
+	owner, b := t.m.BuiltinClass(name, t.to)
+	return b != nil && owner == t.to && b.OnCluster
+}
+
+// nameClass takes claims that name no class and a class, and has each name it
+func (t *translator) nameClass(cs []claim, name, served string) {
+	for _, c := range cs {
+		p := &t.r.Patches[t.patchOf(c.o)]
+		p.Ops = append(p.Ops, Op{Op: "add", Path: c.path + "/storageClassName", Value: name})
+		p.Why = append(p.Why, fmt.Sprintf("%s names StorageClass %s, the source's default class, which the translation adds so its disks stay in several zones", c.what(), name))
+	}
+}
+
 // defaultClass takes the export's objects and its claims, and on a target whose clusters come with no default StorageClass, like EKS, gives the claims that name no class one
 // without it they stay Pending, the class the source marked default is kept as the default, a profile's default class serves them, or a profile's class is named to mark
 // the target's default tier is written as a default class only when the target profile says the cluster has none, otherwise its decided:
@@ -361,22 +482,10 @@ func (t *translator) defaultClass(objs []*unstructured.Unstructured, claims []cl
 	if !t.variant.NoDefaultClass {
 		return
 	}
-	var names []string
-	for _, c := range claims {
-		p := t.r.Patches[t.patchOf(c.o)]
-		// checking if the claim names no class, isnt left out, and wasnt given a class above, like a shared one moved to the shared-file class, if so it needs the default
-		if c.class() == "" && !p.Delete && !slices.ContainsFunc(p.Ops, func(op Op) bool { return op.Path == c.path+"/storageClassName" }) {
-			names = append(names, c.what())
-		}
-	}
+	// invoking noClassClaims for the claims the default class serves, its defined below
+	_, names := t.noClassClaims(objs, claims)
 	if len(names) == 0 {
 		return
-	}
-	// checking if the export holds a class marked default, if so it stays the default, the class's own patch says so
-	for _, o := range exportClasses(objs) {
-		if o.GetAnnotations()[defaultClassAnnotation] == "true" {
-			return
-		}
 	}
 	claimed := fmt.Sprintf("%s %s no StorageClass, and %s clusters come with no default class", strings.Join(names, ", "), text.Word(len(names), "names", "name"), t.tgt.Name)
 	if t.profile != nil {

@@ -145,6 +145,10 @@ func TestZonedBuiltinRecorded(t *testing.T) {
 		"recorded LRS on a zoned cluster": {zoned, capability.StorageClass{Provisioner: "disk.csi.azure.com", Parameters: map[string]string{"skuName": "StandardSSD_LRS"}}, ""},
 		"recorded ZRS without zones":      {Source{Zones: 0, ZonesRead: true, KubernetesVersion: "v1.33.2"}, capability.StorageClass{Provisioner: "disk.csi.azure.com", Parameters: map[string]string{"skuName": "StandardSSD_ZRS"}}, "zone-redundancy/managed-csi"},
 		"recorded with another driver":    {zoned, capability.StorageClass{Provisioner: "ebs.csi.aws.com", Parameters: map[string]string{"type": "gp3"}}, "claim-class/managed-csi"},
+		"recorded closed to the network":  {zoned, capability.StorageClass{Provisioner: "disk.csi.azure.com", Parameters: map[string]string{"skuName": "StandardSSD_LRS", "networkAccessPolicy": "DenyAll"}}, "claim-class/managed-csi"},
+		"recorded with its own key":       {zoned, capability.StorageClass{Provisioner: "disk.csi.azure.com", Parameters: map[string]string{"skuName": "StandardSSD_LRS", "diskEncryptionSetID": "<des>"}}, "claim-class/managed-csi"},
+		"recorded with an unknown SKU":    {Source{Zones: 0, ZonesRead: true, KubernetesVersion: "v1.33.2"}, capability.StorageClass{Provisioner: "disk.csi.azure.com", Parameters: map[string]string{"skuName": "PremiumV3_ZRS"}}, "claim-class/managed-csi"},
+		"recorded with no parameters":     {zoned, capability.StorageClass{Provisioner: "disk.csi.azure.com"}, "claim-class/managed-csi"},
 	} {
 		c.src.StorageClasses = map[string]capability.StorageClass{"managed-csi": c.cls}
 		r := translateObjs(t, platform.AKS, platform.EKS, nil, c.src, claimOf("managed-csi", "10Gi"))
@@ -154,6 +158,9 @@ func TestZonedBuiltinRecorded(t *testing.T) {
 		}
 		if strings.Join(got, ",") != c.asks {
 			t.Errorf("%s: asked %v, want %q", name, got, c.asks)
+		}
+		if n := strings.Join(r.Notes, " "); strings.Contains(n, ", )") || (c.asks == "claim-class/managed-csi" && !strings.Contains(n, "The source's snapshot records StorageClass managed-csi as "+classText(c.cls)+", which isn't AKS's managed-csi")) {
+			t.Errorf("%s: %q", name, n)
 		}
 	}
 }
