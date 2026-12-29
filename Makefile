@@ -99,8 +99,9 @@ e2e-setup: ## Deploy the e2e reaper (once per account and region)
 e2e-up: ## Start creating the e2e cluster in the background
 	test/e2e/cluster.sh up
 
-e2e-ready: ## Create the e2e cluster if needed and wait until it is ready
+e2e-ready: ## Create the e2e cluster if needed and wait until it is ready, and start measuring SetDrift's footprint on it
 	test/e2e/cluster.sh ensure
+	test/e2e/footprint.sh begin --context "$$(test/e2e/cluster.sh context)" --namespaces setdrift,setdrift-agent --keep auto --cloud eks
 
 e2e-populate: e2e-ready ## Install Argo CD, Flux, ESO and the fixtures
 	test/e2e/populate.sh
@@ -111,8 +112,8 @@ e2e-restore: ## Follow RESTORE.md into a second e2e cluster and check the result
 e2e-status: ## Show the e2e cluster's state and time until teardown
 	test/e2e/cluster.sh status
 
-e2e-down: ## Tear the e2e cluster down now
-	test/e2e/cluster.sh down
+e2e-down: ## Check SetDrift's footprint against its budget, then tear the e2e cluster down now
+	test/e2e/footprint.sh end --cloud eks; rc=$$?; test/e2e/cluster.sh down && exit $$rc
 
 release-snapshot: ## Build the release archives and Homebrew formula into dist/ without publishing (needs goreleaser)
 	goreleaser release --snapshot --clean

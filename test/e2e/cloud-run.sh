@@ -45,6 +45,18 @@ e2e_build() {
   "$setdrift" version 2>/dev/null | grep -q "$head" || { say "bin/setdrift doesnt name commit $head"; return 1; }
 }
 
+# the release namespaces the footprint measures, the agent step's and the Guarded install's
+footprint_namespaces=${E2E_FOOTPRINT_NAMESPACES:-setdrift,setdrift-agent}
+# footprint_begin starts measuring SetDrift's footprint once the cluster is ready, see footprint.sh; a failure to start is only a warning
+footprint_begin() {
+  "$e2e_root/test/e2e/footprint.sh" begin --context "$context" --namespaces "$footprint_namespaces" --keep "$e2e_keep" --cloud "$distribution" ||
+    say "WARNING: the footprint didn't start, the run goes on without it"
+}
+# footprint_mark takes a label and takes an inventory, like after-install
+footprint_mark() { "$e2e_root/test/e2e/footprint.sh" mark "$1" --keep "$e2e_keep" || say "WARNING: footprint inventory $1 failed"; }
+# footprint_end stops the measurement and checks the budget, called by the cleanup before the cluster goes; it fails on a breach
+footprint_end() { "$e2e_root/test/e2e/footprint.sh" end --keep "$e2e_keep"; }
+
 # first_of takes a glob pattern and prints the first path it matches, or nothing, in place of ls piped to head
 first_of() {
   local matches

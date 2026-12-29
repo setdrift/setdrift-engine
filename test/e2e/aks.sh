@@ -108,6 +108,8 @@ diag_cloud() {
 
 started=$(date +%s)
 created=""
+# set once the footprint begins, so cleanup ends it only then
+footprint_ready=""
 # cleanup takes the exit status of the run, deletes what the run made through guard_delete, then exits with that status
 # it writes diagnostics when a phase failed, keeps a cluster that showed ready up 15 minutes, and snapshots it before deleting anything
 # the order is the role assignment, the identity with its federated credential, then the cluster, whose node resource group AKS deletes after it
@@ -118,6 +120,8 @@ cleanup() {
   e2e_cleanup_begins
   # checking if a phase failed on a live cluster, if so its diagnostics are written before anything changes
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
+  # checking if the footprint began, if so its measured before the minimum uptime and teardown, and a budget breach fails a run that passed
+  if [[ -n $footprint_ready ]]; then footprint_end || { ((rc != 0)) || rc=1; }; fi
   # checking if the cluster was asked for, if so it gets its minimum uptime and teardown snapshot
   if [[ -n $created ]]; then
     e2e_min_uptime
@@ -193,6 +197,9 @@ phase create az aks create --subscription "$account" --resource-group "$rg" --na
 # writing the credentials into the kubeconfig of the run under the context name
 retry az 300 -- az aks get-credentials --subscription "$account" --resource-group "$rg" --name "$name" --file "$KUBECONFIG" --context "$context" --output none
 phase ready gate_cluster_ready "$context" "$nodes"
+# measuring SetDrift's footprint from here to the end of the run, see footprint.sh
+footprint_begin
+footprint_ready=1
 
 # running export with --cloud, which reads with the az login
 # it finds the cluster from the nodes only when their group is AKS's MC_<group>_<cluster>_<location>, and this run names its own, so the cluster, group and location are given here

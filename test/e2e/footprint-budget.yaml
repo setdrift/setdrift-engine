@@ -1,0 +1,64 @@
+# the most SetDrift may put on or ask of a cluster in an e2e run, read by footprint.sh end
+# one item a line, item: number; an item over its number fails the run, one at 80% or more of it warns
+# an item footprint.json doesn't have this run, like usage on a cluster with no metrics API, is named in the report and not checked
+#
+# the first numbers are the kind measurement of footprint-test.sh on 2026-12-29 (the Guarded install, collector and gatekeeper, v0.6.0 images)
+# with a modest margin; raise one only with the change that needs it, so growth is a choice someone made
+# units: CPU in millicores (m), memory and storage in MiB, images compressed as the registry stores them
+
+# workloads: kind ran 2 pods of one container each
+pods: 3
+containers: 3
+init_containers: 1
+workloads: 3
+# no CronJob on main; room for one, like the RBAC syncer in #524, at most every 10 minutes
+cronjobs: 1
+cronjob_runs_per_hour: 6
+
+# what the pods ask the scheduler for: kind 70m and 192 MiB requested, 1024 MiB of limits
+requests_cpu_m: 90
+requests_memory_mib: 256
+limits_memory_mib: 1400
+# every container sets a memory limit
+containers_without_memory_limit: 0
+
+# what they use, summed over SetDrift's containers at each sample: kind peaked at 12m to 18m and 238 MiB over two runs on a near-empty cluster
+# the agent's memory grows with the objects it reads, so these get the widest margin
+usage_cpu_peak_m: 50
+usage_memory_peak_mib: 320
+
+# images: kind 2, 14.7 MiB for the node's architecture
+images: 3
+images_total_mib: 20
+
+# RBAC: kind 1 ClusterRole, 1 binding, 2 rules naming 31 built-in resources or groups
+# the custom resource groups the agent reads grow with the cluster's CRDs, so they're reported and not budgeted
+cluster_roles: 2
+roles: 1
+bindings: 2
+rbac_rules: 4
+rbac_resources: 40
+
+# other objects: kind 2 ServiceAccounts, 2 NetworkPolicies (split-steps.sh adds a third of its own), 1 claim of 314 MiB,
+# 1 Secret besides Helm's release history, 2 ConfigMaps, 1 Service
+service_accounts: 3
+network_policies: 4
+pvcs: 2
+pvc_storage_mib: 400
+secrets: 2
+configmaps: 3
+services: 2
+priority_classes: 1
+# the chart installs none of these
+crds: 0
+webhooks: 0
+admission_policies: 0
+admission_policy_bindings: 0
+
+# SetDrift makes no cloud resources: no load balancer, ingress or cloud operator object
+cloud_resources: 0
+# a cloud disk backs the buffer's claim when persistence is on, as it is with ingest; kind's claims are host paths, so it measured 0
+cloud_disks: 1
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -47,7 +47,7 @@ jobs:
       - name: Article guard test
         run: test/article2/guard-test.sh
       - name: Library and guard tests
-        run: test/e2e/e2e-lib-test.sh && test/e2e/azure-guard-test.sh
+        run: test/e2e/e2e-lib-test.sh && test/e2e/azure-guard-test.sh && test/e2e/footprint-unit-test.sh
       # pwsh comes with the runner, the test checks the groups the Azure kill switch leaves out of its deny
       - name: Kill switch test
         run: pwsh -NoProfile -File test/e2e/guardrails/azure/kill-switch-test.ps1
@@ -62,6 +62,9 @@ jobs:
           key: e2e-inputs-${{ hashFiles('test/e2e/inputs.sha256') }}
       - name: Kind run
         run: test/e2e/kind.sh
+      # the footprint of the Guarded install, checked against test/e2e/footprint-budget.yaml
+      - name: Footprint
+        run: test/e2e/footprint-test.sh
       - name: Kind run with chaos
         run: E2E_CHAOS=1 test/e2e/kind.sh
       # the run folders hold diagnostics, never a Secret or Helm values, and the kind cluster holds nothing private

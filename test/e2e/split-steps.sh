@@ -269,6 +269,8 @@ YAML
   check "split: the collector runs" split_until 400 split_running
   check "split: the collector's log says its NetworkPolicy is enforced" sh -c "kubectl --context '$context' -n $split_ns logs deploy/$split_release | grep -q 'NetworkPolicy is enforced'"
   check "split: the gatekeeper is ready" split_until 300 split_gk_ready
+  # the footprint's inventory with the collector and gatekeeper running, see footprint.sh
+  footprint_mark after-install
   check "split: ingest has a snapshot, so the gatekeeper took the collector's token by the published keys" split_until 300 split_more 0
   sk create ns shop >/dev/null
   sk -n shop create configmap web --from-literal=color=teal >/dev/null
