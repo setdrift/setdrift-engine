@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
+	"strconv"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -54,7 +55,62 @@ func (w *Watcher) watchSpec(gvr schema.GroupVersionResource, namespaced bool) {
 	// invoking specDigest so the cache keeps metadata and a hash only, its defined below
 	_ = inf.SetTransform(specDigest(gvr.GroupResource()))
 	// invoking specHandler for the events that count, its defined below
-	_, _ = inf.AddEventHandler(w.specHandler())
+	_, _ = inf.AddEventHandler(w.specHandler(gvr.GroupResource()))
+	// checking if its Endpoints, if so the Services are watched for whether each has a selector, invoking watchSelectors, its defined below
+	if gvr.GroupResource() == (schema.GroupResource{Resource: "endpoints"}) {
+		w.watchSelectors(f)
+	}
+}
+
+// hasSelectorKey is the annotation the Service cache keeps whether a Service has a selector in, only in the agent's memory
+const hasSelectorKey = "setdrift.io/has-selector"
+
+// watchSelectors takes the Endpoints' informer factory and starts a Service informer on it that keeps only whether each Service has a selector, the caller holds the lock
+// the endpoints controller writes the Endpoints of every Service with a selector, as pkg/ownership/generated.go tells them, its trigger-time annotation is often missing
+// and its managed-by label came only in Kubernetes 1.33, so without this a pod's readiness changing would signal on 1.31 and 1.32
+// it never signals itself, the metadata watch already counts a change to a Service
+func (w *Watcher) watchSelectors(f dynamicinformer.DynamicSharedInformerFactory) {
+	inf := f.ForResource(schema.GroupVersionResource{Version: "v1", Resource: "services"}).Informer()
+	_ = inf.SetWatchErrorHandlerWithContext(func(context.Context, *cache.Reflector, error) {})
+	_ = inf.SetTransform(func(obj any) (any, error) {
+		u, ok := obj.(*unstructured.Unstructured)
+		// checking if its not a whole object, like one already turned into its digest, if so its kept as it is
+		if !ok {
+			return obj, nil
+		}
+		sel, _, _ := unstructured.NestedMap(u.Object, "spec", "selector")
+		return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: u.GetNamespace(), Name: u.GetName(), UID: u.GetUID(),
+			ResourceVersion: u.GetResourceVersion(), Annotations: map[string]string{hasSelectorKey: strconv.FormatBool(len(sel) > 0)}}}, nil
+	})
+	// set takes a Service from the cache and notes whether it has a selector
+	set := func(obj any) {
+		if m, ok := obj.(*metav1.PartialObjectMetadata); ok {
+			w.selMu.Lock()
+			w.selectors[m.Namespace+"/"+m.Name] = m.Annotations[hasSelectorKey] == "true"
+			w.selMu.Unlock()
+		}
+	}
+	_, _ = inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc:    set,
+		UpdateFunc: func(_, cur any) { set(cur) },
+		DeleteFunc: func(obj any) {
+			if t, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+				obj = t.Obj
+			}
+			if m, ok := obj.(*metav1.PartialObjectMetadata); ok {
+				w.selMu.Lock()
+				delete(w.selectors, m.Namespace+"/"+m.Name)
+				w.selMu.Unlock()
+			}
+		},
+	})
+}
+
+// hasSelector tells if the Service of a namespace and name has a selector, as last seen
+func (w *Watcher) hasSelector(ns, name string) bool {
+	w.selMu.RLock()
+	defer w.selMu.RUnlock()
+	return w.selectors[ns+"/"+name]
 }
 
 // specInformer takes a spec type and gives back its informer, if its watched
@@ -110,7 +166,7 @@ func specDigest(gr schema.GroupResource) cache.TransformFunc {
 // generatedSpec takes a spec type's group and an object and tells if a controller writes it, as the capture's generated rules do in pkg/ownership/generated.go
 // the EndpointSlice controllers label their slices with a managed-by ending in .k8s.io, the endpoints controller annotates the Endpoints it writes with the last change's trigger time
 // and from Kubernetes 1.33 labels them, the API server writes the kubernetes Service's, and the Prometheus Operator the kubelet Service's
-// the capture tells a selector Service's Endpoints by the Service too, an Endpoints this misses only causes a read, the user hash catches it
+// an Endpoints of a Service with a selector is told by the Service when its event comes, see hasSelector
 func generatedSpec(gr schema.GroupResource, u *unstructured.Unstructured) bool {
 	labels := u.GetLabels()
 	// checking if its the kubernetes Service's or the Prometheus Operator's kubelet Service's, either way Endpoints or EndpointSlice
@@ -128,18 +184,19 @@ func generatedSpec(gr schema.GroupResource, u *unstructured.Unstructured) bool {
 	return false
 }
 
-// specHandler gives back a spec type's informer event handler, an add after the initial list, an update that changes the hash and a delete signal
+// specHandler takes a spec type and gives back its informer event handler, an add after the initial list, an update that changes the hash and a delete signal
 // the objects a controller writes never signal, they come and go with the Services and pods that do
-func (w *Watcher) specHandler() cache.ResourceEventHandlerDetailedFuncs {
+func (w *Watcher) specHandler(gr schema.GroupResource) cache.ResourceEventHandlerDetailedFuncs {
 	return cache.ResourceEventHandlerDetailedFuncs{
 		AddFunc: func(obj any, initial bool) {
 			// the initial list isnt a change, invoking specHash, its defined below
-			if !initial && specHash(obj) != generatedHash {
+			if !initial && w.specHash(gr, obj) != generatedHash {
 				w.signal()
 			}
 		},
 		UpdateFunc: func(old, cur any) {
-			if specHash(old) != specHash(cur) {
+			// checking if the controller writes it now, if so its update doesnt count, whatever the hash says
+			if h := w.specHash(gr, cur); h != generatedHash && h != w.specHash(gr, old) {
 				w.signal()
 			}
 		},
@@ -148,19 +205,24 @@ func (w *Watcher) specHandler() cache.ResourceEventHandlerDetailedFuncs {
 			if t, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 				obj = t.Obj
 			}
-			if specHash(obj) != generatedHash {
+			if w.specHash(gr, obj) != generatedHash {
 				w.signal()
 			}
 		},
 	}
 }
 
-// specHash takes an object from a spec type's cache and gives back its hash, empty when it isnt a digest, so it counts as a change
-func specHash(obj any) string {
-	if m, ok := obj.(*metav1.PartialObjectMetadata); ok {
-		return m.Annotations[specHashKey]
+// specHash takes a spec type and an object from its cache and gives back its hash, generatedHash for an Endpoints whose Service has a selector, empty when it isnt a digest, so it counts as a change
+func (w *Watcher) specHash(gr schema.GroupResource, obj any) string {
+	m, ok := obj.(*metav1.PartialObjectMetadata)
+	if !ok {
+		return ""
 	}
-	return ""
+	// invoking hasSelector to tell the endpoints controller's Endpoints by their Service, its defined above
+	if gr == (schema.GroupResource{Resource: "endpoints"}) && w.hasSelector(m.Namespace, m.Name) {
+		return generatedHash
+	}
+	return m.Annotations[specHashKey]
 }
 
 // Copyright The SetDrift Authors

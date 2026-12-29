@@ -66,7 +66,11 @@ type Watcher struct {
 	// specFactories holds the dynamic informer factories for the specTypes, one per field selector as for factories
 	specFactories map[string]dynamicinformer.DynamicSharedInformerFactory
 	specInformers map[schema.GroupVersionResource]cache.SharedIndexInformer
-	watched       map[schema.GroupVersionResource]bool
+	// selMu guards selectors, which the Service informer's handler writes while Start may hold mu
+	selMu sync.RWMutex
+	// selectors holds whether each "<namespace>/<name>" Service has a selector, see watchSelectors in specwatch.go
+	selectors map[string]bool
+	watched   map[schema.GroupVersionResource]bool
 }
 
 // Start discovers the types and starts watching them, call it again to pick up types added since, like a new CRD
@@ -77,6 +81,7 @@ func (w *Watcher) Start(ctx context.Context) error {
 		w.factories = map[string]metadatainformer.SharedInformerFactory{}
 		w.specFactories = map[string]dynamicinformer.DynamicSharedInformerFactory{}
 		w.specInformers = map[schema.GroupVersionResource]cache.SharedIndexInformer{}
+		w.selectors = map[string]bool{}
 		w.watched = map[schema.GroupVersionResource]bool{}
 	}
 	lists, err := discover.PreferredResources(ctx, w.Discovery)

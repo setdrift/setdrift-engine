@@ -12,15 +12,18 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	fakediscovery "k8s.io/client-go/discovery/fake"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	metadatafake "k8s.io/client-go/metadata/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/yaml"
 
-	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/emit/exportset"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
@@ -428,6 +431,76 @@ func TestTimerAlignment(t *testing.T) {
 	}
 }
 
+// check that without an identity the first timer comes one interval after the start for an interval that doesnt divide the hour too, like 7 minutes
+func TestTimerStartOffsetAnyInterval(t *testing.T) {
+	start := time.Date(2026, 12, 29, 12, 34, 56, 0, time.UTC)
+	for _, every := range []time.Duration{7 * time.Minute, time.Hour, 25 * time.Hour} {
+		if got := nextTimer(start, every, clusterOffset("", start, every)); !got.Equal(start.Add(every)) {
+			t.Errorf("every %s the first timer is %s, want %s", every, got, start.Add(every))
+		}
+	}
+}
+
+// check that a change only to the cluster's profile, a node pool's new node, sends at the timer and not on a watch, it isnt an object export writes
+func TestProfileChangeSendsAtTimer(t *testing.T) {
+	d := &fakeDest{outcome: Delivered}
+	a, in := newTestAgent(t, d)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 29, 13, 0, 0, 0, time.UTC)
+	a.Now = func() time.Time { return now }
+	writeInput(t, in, aks("4870", "a", "teal"))
+	node := func(name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Node", "metadata": map[string]any{"name": name,
+			"labels": map[string]any{"node.kubernetes.io/instance-type": "Standard_D4s_v5", "kubernetes.io/os": "linux"}},
+			"status": map[string]any{"capacity": map[string]any{"cpu": "4", "memory": "16Gi"}, "nodeInfo": map[string]any{"kubeletVersion": "v1.33.2"}}}}
+	}
+	nodes := schema.GroupVersionResource{Version: "v1", Resource: "nodes"}
+	kinds := map[schema.GroupVersionResource]string{nodes: "NodeList", {Version: "v1", Resource: "namespaces"}: "NamespaceList"}
+	kubeSystem := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Namespace",
+		"metadata": map[string]any{"name": "kube-system", "uid": "0b5e5a6e-acme-shop"}}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), kinds, node("aks-nodepool1-0"), kubeSystem)
+	a.Capturer.Dynamic = dyn
+	a.snapshot(ctx, triggerStart)
+	a.Drain(ctx)
+	if d.sent() != 1 {
+		t.Fatal("the start snapshot wasn't sent")
+	}
+	before, err := a.Capturer.Capture(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dyn.Resource(nodes).Create(ctx, node("aks-nodepool1-1"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := a.Capturer.Capture(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the test only counts if the capture tells the two apart
+	if proto.Equal(after.GetInventory(), before.GetInventory()) {
+		t.Fatal("the new node didn't change the capture's inventory or profile")
+	}
+	if userHash(before) != userHash(after) {
+		t.Fatal("a new node changed the user hash")
+	}
+	now = now.Add(10 * time.Minute)
+	watchSnapshot(ctx, a)
+	if d.sent() != 1 {
+		t.Fatalf("a profile-only change sent on a watch, %d sent", d.sent())
+	}
+	now = now.Add(time.Hour)
+	if err := a.timer(ctx, &settle{}); err != nil {
+		t.Fatal(err)
+	}
+	if d.sent() != 2 {
+		t.Fatal("the timer didn't send the profile change")
+	}
+	last := d.got[len(d.got)-1]
+	if last.Sequence != 2 {
+		t.Fatalf("the timer's snapshot is sequence %d, want 2", last.Sequence)
+	}
+}
+
 // check that an agent that couldnt read the fingerprint at start moves its timer to the cluster's offset at the next timer snapshot once its known
 func TestTimerOffsetOnceKnown(t *testing.T) {
 	a, _ := newTestAgent(t, &fakeDest{outcome: Delivered})
@@ -650,20 +723,66 @@ func TestWatchHandlerSignals(t *testing.T) {
 
 // check that the types that change all the time with no meaning are never watched, Nodes because the collector skips them and the network's per-pod records as noisy, and the spec types are
 func TestNoisyTypesNotWatched(t *testing.T) {
-	for _, gr := range []schema.GroupResource{
-		{Resource: "nodes"}, {Group: "coordination.k8s.io", Resource: "leases"},
-		{Group: "cilium.io", Resource: "ciliumendpoints"}, {Group: "cilium.io", Resource: "ciliumnodes"},
-		{Group: "crd.projectcalico.org", Resource: "ipamblocks"}, {Group: "crd.projectcalico.org", Resource: "ipamhandles"},
-	} {
-		if !collect.DefaultSkip(gr) && !noisyTypes[gr] {
-			t.Errorf("%s is watched", gr)
-		}
+	verbs := []string{"get", "list", "watch"}
+	res := func(name, kind string) metav1.APIResource {
+		return metav1.APIResource{Name: name, Kind: kind, Verbs: verbs}
 	}
-	// the types a person can still write are watched by their spec instead, see TestWatchSpecTypes
-	for gr := range specTypes {
-		if noisyTypes[gr] || collect.DefaultSkip(gr) {
-			t.Errorf("%s is never watched", gr)
+	lists := []*metav1.APIResourceList{
+		{GroupVersion: "v1", APIResources: []metav1.APIResource{res("nodes", "Node"), res("configmaps", "ConfigMap"),
+			res("endpoints", "Endpoints"), res("resourcequotas", "ResourceQuota"), res("services", "Service")}},
+		{GroupVersion: "coordination.k8s.io/v1", APIResources: []metav1.APIResource{res("leases", "Lease")}},
+		{GroupVersion: "autoscaling/v2", APIResources: []metav1.APIResource{res("horizontalpodautoscalers", "HorizontalPodAutoscaler")}},
+		{GroupVersion: "discovery.k8s.io/v1", APIResources: []metav1.APIResource{res("endpointslices", "EndpointSlice")}},
+		{GroupVersion: "cilium.io/v2", APIResources: []metav1.APIResource{res("ciliumendpoints", "CiliumEndpoint"), res("ciliumnodes", "CiliumNode")}},
+		{GroupVersion: "crd.projectcalico.org/v1", APIResources: []metav1.APIResource{res("ipamblocks", "IPAMBlock"),
+			res("ipamhandles", "IPAMHandle"), res("blockaffinities", "BlockAffinity")}},
+	}
+	never := []string{"nodes", "leases", "ciliumendpoints", "ciliumnodes", "ipamblocks", "ipamhandles", "blockaffinities"}
+	spec := []string{"endpoints", "resourcequotas", "horizontalpodautoscalers", "endpointslices"}
+	for _, withDynamic := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		scheme := runtime.NewScheme()
+		if err := metav1.AddMetaToScheme(scheme); err != nil {
+			t.Fatal(err)
 		}
+		md := metadatafake.NewSimpleMetadataClient(scheme)
+		w := &Watcher{Discovery: &fakediscovery.FakeDiscovery{Fake: &k8stesting.Fake{Resources: lists}}, Metadata: md, Changes: make(chan struct{}, 1)}
+		listKinds := map[schema.GroupVersionResource]string{}
+		for _, l := range lists {
+			gv, _ := schema.ParseGroupVersion(l.GroupVersion)
+			for _, r := range l.APIResources {
+				listKinds[gv.WithResource(r.Name)] = r.Kind + "List"
+			}
+		}
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds)
+		if withDynamic {
+			w.Dynamic = dyn
+		}
+		if err := w.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		w.WaitSynced(ctx)
+		// the types the informers listed, through either client
+		listed := map[string]bool{}
+		for _, a := range append(md.Actions(), dyn.Actions()...) {
+			if l, ok := a.(k8stesting.ListAction); ok {
+				listed[l.GetResource().Resource] = true
+			}
+		}
+		for _, r := range never {
+			if listed[r] {
+				t.Errorf("dynamic %v: %s is watched", withDynamic, r)
+			}
+		}
+		for _, r := range spec {
+			if listed[r] != withDynamic {
+				t.Errorf("dynamic %v: %s watched %v", withDynamic, r, listed[r])
+			}
+		}
+		if !listed["configmaps"] {
+			t.Errorf("dynamic %v: configmaps isn't watched, the test lists nothing", withDynamic)
+		}
+		cancel()
 	}
 }
 

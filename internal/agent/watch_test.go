@@ -137,6 +137,11 @@ func TestWatchSpecTypes(t *testing.T) {
 		"spec": map[string]any{"hard": map[string]any{"pods": "50"}}, "status": map[string]any{"used": map[string]any{"pods": "3"}}})
 	legacy := obj("v1", "Endpoints", "legacy-db", nil, map[string]any{
 		"subsets": []any{map[string]any{"addresses": []any{map[string]any{"ip": "10.0.0.5"}}}}})
+	// the endpoints controller's Endpoints for the web Service, without the trigger-time annotation or the 1.33 managed-by label, as on 1.31 and 1.32
+	webEndpoints := obj("v1", "Endpoints", "web", nil, map[string]any{
+		"subsets": []any{map[string]any{"addresses": []any{map[string]any{"ip": "10.244.1.7"}}}}})
+	web := obj("v1", "Service", "web", nil, map[string]any{"spec": map[string]any{"selector": map[string]any{"app": "web"}}})
+	legacySvc := obj("v1", "Service", "legacy-db", nil, map[string]any{"spec": map[string]any{"ports": []any{map[string]any{"port": int64(5432)}}}})
 	controller := obj("discovery.k8s.io/v1", "EndpointSlice", "web-x7k2p", map[string]any{"endpointslice.kubernetes.io/managed-by": "endpointslice-controller.k8s.io"},
 		map[string]any{"addressType": "IPv4", "endpoints": []any{map[string]any{"addresses": []any{"10.244.1.7"}}}})
 	gvrs := map[string]schema.GroupVersionResource{
@@ -145,9 +150,11 @@ func TestWatchSpecTypes(t *testing.T) {
 		"endpoints":  {Version: "v1", Resource: "endpoints"},
 		"controller": {Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"},
 	}
+	services := schema.GroupVersionResource{Version: "v1", Resource: "services"}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		gvrs["hpa"]: "HorizontalPodAutoscalerList", gvrs["quota"]: "ResourceQuotaList", gvrs["endpoints"]: "EndpointsList", gvrs["controller"]: "EndpointSliceList",
-	}, hpa, quota, legacy, controller)
+		services: "ServiceList",
+	}, hpa, quota, legacy, webEndpoints, web, legacySvc, controller)
 	scheme := runtime.NewScheme()
 	if err := metav1.AddMetaToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -156,7 +163,8 @@ func TestWatchSpecTypes(t *testing.T) {
 	disc := &fakediscovery.FakeDiscovery{Fake: &k8stesting.Fake{Resources: []*metav1.APIResourceList{
 		{GroupVersion: "v1", APIResources: []metav1.APIResource{
 			{Name: "resourcequotas", Kind: "ResourceQuota", Namespaced: true, Verbs: verbs},
-			{Name: "endpoints", Kind: "Endpoints", Namespaced: true, Verbs: verbs}}},
+			{Name: "endpoints", Kind: "Endpoints", Namespaced: true, Verbs: verbs},
+			{Name: "services", Kind: "Service", Namespaced: true, Verbs: verbs}}},
 		{GroupVersion: "autoscaling/v2", APIResources: []metav1.APIResource{{Name: "horizontalpodautoscalers", Kind: "HorizontalPodAutoscaler", Namespaced: true, Verbs: verbs}}},
 		{GroupVersion: "discovery.k8s.io/v1", APIResources: []metav1.APIResource{{Name: "endpointslices", Kind: "EndpointSlice", Namespaced: true, Verbs: verbs}}},
 	}}}
@@ -202,10 +210,30 @@ func TestWatchSpecTypes(t *testing.T) {
 		{"quota spec", "quota", set(quota, "80", "spec", "hard", "pods"), true},
 		{"hand-made Endpoints", "endpoints", set(legacy, []any{map[string]any{"addresses": []any{map[string]any{"ip": "10.0.0.6"}}}}, "subsets"), true},
 		{"the controller's EndpointSlice", "controller", set(controller, []any{map[string]any{"addresses": []any{"10.244.2.9"}}}, "endpoints"), false},
+		{"the endpoints controller's Endpoints", "endpoints", set(webEndpoints, []any{map[string]any{"addresses": []any{map[string]any{"ip": "10.244.2.9"}}}}, "subsets"), false},
 	}
 	for _, st := range steps {
 		if got := update(st.name, st.key, st.u); got != st.want {
 			t.Errorf("%s: signalled %v, want %v", st.name, got, st.want)
+		}
+	}
+	// a delete of an object a person wrote signals, one of the controller's doesnt
+	for _, del := range []struct {
+		key, name string
+		want      bool
+	}{{"hpa", "web", true}, {"endpoints", "web", false}, {"endpoints", "legacy-db", true}} {
+		if err := dyn.Resource(gvrs[del.key]).Namespace("shop").Delete(ctx, del.name, metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-w.Changes:
+			if !del.want {
+				t.Errorf("deleting %s %s signalled", del.key, del.name)
+			}
+		case <-time.After(500 * time.Millisecond):
+			if del.want {
+				t.Errorf("deleting %s %s didn't signal", del.key, del.name)
+			}
 		}
 	}
 	// the cache holds metadata and the hash, no spec or status

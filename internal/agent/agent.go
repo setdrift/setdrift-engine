@@ -1,5 +1,5 @@
 // Package agent runs inside a cluster, captures it on change and on a timer, signs each snapshot and sends it to one destination through a bounded buffer
-// a snapshot after a change is sent only when an object export would write changed, so the platform's own churn, like AKS reinstalling its add-ons, sends nothing
+// a snapshot after a change is sent only when one of the manifests export writes changed, so the platform's own churn, like AKS reinstalling its add-ons, sends nothing
 // it reads every object but Secrets, which it has no permission on, and the pipeline removes secret-like values right after collect, as the CLI does
 // it checks its own permissions on start and before every capture, and stops when it finds more than reads
 package agent
@@ -308,9 +308,9 @@ func clusterOffset(identity string, start time.Time, interval time.Duration) tim
 	if interval <= 0 {
 		return 0
 	}
-	// checking if theres no identity, if so the start time stands in
+	// checking if theres no identity, if so the start time's place in the interval stands in, counted as nextTimer counts, from Go's zero time
 	if identity == "" {
-		return time.Duration(start.UnixNano() % int64(interval))
+		return start.Sub(start.Truncate(interval))
 	}
 	h := fnv.New64a()
 	_, _ = h.Write([]byte(identity))
@@ -471,7 +471,7 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	}
 	// blanking what the customer reported as secrets before anything is hashed or sealed, reported.go
 	a.blankReported(ctx, s)
-	// invoking userHash to hash only what export would write, its defined below
+	// invoking userHash to hash only the manifests export writes, its defined below
 	content := userHash(s)
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -704,7 +704,8 @@ func errorText(err error) string {
 	return text
 }
 
-// userHash takes a snapshot and gives back a hash of what export would write from it, the objects it keeps as it writes them, in sorted order
+// userHash takes a snapshot and gives back a hash of the manifests export writes from it, the objects it keeps as it writes them, in sorted order
+// the files export works out from the snapshot's inventory, like the restore steps' reference copies under restore/, arent in it, the next timer snapshot records a change to them
 // the platform's own objects, finished Jobs and objects being deleted are left out, and Helm release records never reach the snapshot's objects
 // a finished one-off Job counts by its name and uid alone, see oneOffJobs
 // the manifests are normalized already, so resourceVersion, managedFields and status dont change it
