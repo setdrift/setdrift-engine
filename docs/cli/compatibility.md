@@ -1,5 +1,5 @@
 # Compatibility
 
 - Built against client-go v0.37 (Kubernetes 1.37), for any conformant cluster.
-- Tested end to end on each release, on EKS 1.37 (Auto Mode), AKS 1.36, GKE 1.36 (regular channel) and kind.
+- Export and verify are tested end to end on each release, on EKS 1.37 (Auto Mode), AKS 1.36, GKE 1.36 (regular channel) and kind. Translate is tested on real clusters from time to time, not on every release, and those runs check that a translation applies, not yet how each cloud then behaves.
 - Supported on EKS for the current version and the two before it (EKS n-2).
