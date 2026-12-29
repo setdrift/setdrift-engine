@@ -508,6 +508,63 @@ func TestSummaryCountsShownFindings(t *testing.T) {
 	}
 }
 
+// check that the summary names the node roles left out of aws-auth, and says when aws-auth itself was left out
+func TestSummaryAWSAuthNodeRoles(t *testing.T) {
+	// summary takes aws-auth's data, as JSON, and gives back the summary of an export of it with two node roles left out
+	summary := func(data string) string {
+		return awsAuthSummary(data, &snapshotv1alpha1.Finding{Code: "AWS_AUTH_NODE_ROLES_DROPPED", Names: []string{"acme-shop-fargate", "acme-shop-nodes"}})
+	}
+	want := "\nNode role mappings left out of ConfigMap kube-system/aws-auth (RESTORE.md says how to map the new cluster's nodes):\n  acme-shop-fargate, acme-shop-nodes\n"
+	if got := summary(`,"data":{"mapRoles":"- rolearn: x"}`); !strings.Contains(got, want) || strings.Contains(got, "leaves it out") {
+		t.Errorf("summary:\n%s", got)
+	}
+	if got := summary(""); !strings.Contains(got, want+"  aws-auth held nothing else, so the export leaves it out.\n") {
+		t.Errorf("summary of an empty aws-auth:\n%s", got)
+	}
+	// checking that an aws-auth without the finding gets no node role block
+	if got := awsAuthSummary(`,"data":{"mapRoles":"- rolearn: x"}`); strings.Contains(got, "Node role mappings") {
+		t.Errorf("summary of an aws-auth without the finding:\n%s", got)
+	}
+}
+
+// check that the summary says when aws-auth was kept as written for a mapRoles it couldnt read, and says nothing without the finding or on a Platform aws-auth
+func TestSummaryAWSAuthRolesUnread(t *testing.T) {
+	want := "\nConfigMap kube-system/aws-auth kept as written, since its mapRoles couldn't be read (RESTORE.md says what to look for):\n  Check each mapRoles item by hand before applying.\n"
+	unread := &snapshotv1alpha1.Finding{Code: "AWS_AUTH_ROLES_UNREAD"}
+	if got := awsAuthSummary(`,"data":{"mapRoles":"- rolearn: x"}`, unread); !strings.Contains(got, want) {
+		t.Errorf("summary:\n%s", got)
+	}
+	if got := awsAuthSummary(`,"data":{"mapRoles":"- rolearn: x"}`); strings.Contains(got, "kept as written") {
+		t.Errorf("summary of an aws-auth without the finding:\n%s", got)
+	}
+	// checking that a Platform aws-auth carrying the finding gets nothing, as RESTORE.md does
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Resources: []*snapshotv1alpha1.Resource{{
+		ApiVersion: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "aws-auth",
+		Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM},
+		ManifestJson: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"aws-auth","namespace":"kube-system"},"data":{"mapRoles":"- rolearn: x"}}`,
+		Findings:     []*snapshotv1alpha1.Finding{unread},
+	}}}
+	var out bytes.Buffer
+	printSummary(&out, s, "out", false, false)
+	if strings.Contains(out.String(), "kept as written") {
+		t.Errorf("summary of a Platform aws-auth:\n%s", out.String())
+	}
+}
+
+// awsAuthSummary takes aws-auth's data, as JSON, and its findings, and gives back the summary of an export of it
+func awsAuthSummary(data string, findings ...*snapshotv1alpha1.Finding) string {
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}, Resources: []*snapshotv1alpha1.Resource{{
+		ApiVersion: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "aws-auth",
+		Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED},
+		ManifestJson: `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"aws-auth","namespace":"kube-system"}` + data + `}`,
+		Findings:     findings,
+	}}}
+	var out bytes.Buffer
+	// invoking printSummary, its defined in summary.go
+	printSummary(&out, s, "out", false, false)
+	return out.String()
+}
+
 // exportProd takes the test and extra args, and exports the corpus input as cluster prod with them, for the snapshot tests below
 func exportProd(t *testing.T, args ...string) error {
 	t.Helper()

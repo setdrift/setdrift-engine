@@ -141,6 +141,72 @@ func TestOverviewSecretLookingKey(t *testing.T) {
 	}
 }
 
+// check that the overview names the node roles left out of aws-auth, says when aws-auth was left out for holding nothing else, and names no roles without the finding
+func TestOverviewAWSAuthNodeRoles(t *testing.T) {
+	unmanaged := &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}
+	// overview takes an aws-auth, invoking awsAuthMap defined in restore_awsauth_test.go, and gives back its overview
+	overview := func(r *snapshotv1alpha1.Resource) Overview {
+		r.Provenance = unmanaged
+		return NewOverview(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{r}}, false)
+	}
+	kept := overview(awsAuthMap(`,"data":{"mapRoles":"- rolearn: x"}`, "acme-shop-fargate", "acme-shop-nodes"))
+	if strings.Join(kept.NodeRoles, ",") != "acme-shop-fargate,acme-shop-nodes" || kept.AWSAuthLeftOut {
+		t.Errorf("kept aws-auth: roles %v, left out %v", kept.NodeRoles, kept.AWSAuthLeftOut)
+	}
+	md := kept.markdown()
+	if !strings.Contains(md, "**Node roles left out: `acme-shop-fargate` and `acme-shop-nodes`.**") || strings.Contains(md, "leaves it out") {
+		t.Errorf("README section:\n%s", md)
+	}
+	empty := overview(awsAuthMap("", "a mapping with no rolearn", "acme-shop-nodes"))
+	if !empty.AWSAuthLeftOut || len(empty.NodeRoles) != 2 {
+		t.Errorf("empty aws-auth: roles %v, left out %v", empty.NodeRoles, empty.AWSAuthLeftOut)
+	}
+	md = empty.markdown()
+	for _, want := range []string{"**Node roles left out: a mapping with no rolearn and `acme-shop-nodes`.**", "The ConfigMap held only these mappings, so the export leaves it out."} {
+		if !strings.Contains(md, want) {
+			t.Errorf("README section lacks %q:\n%s", want, md)
+		}
+	}
+	if o := overview(awsAuthMap(`,"data":{"mapRoles":"- rolearn: x"}`)); len(o.NodeRoles) != 0 || strings.Contains(o.markdown(), "Node roles") {
+		t.Errorf("aws-auth without the finding names roles %v", o.NodeRoles)
+	}
+	// checking that an aws-auth with only binaryData is kept
+	if o := overview(awsAuthMap(`,"binaryData":{"k":"eA=="}`, "acme-shop-nodes")); o.AWSAuthLeftOut {
+		t.Error("aws-auth with binaryData said left out")
+	}
+	// checking that a Platform aws-auth carrying the finding names nothing, as RESTORE.md does
+	platform := awsAuthMap("", "acme-shop-nodes")
+	platform.Provenance = &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM}
+	if o := NewOverview(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{platform}}, false); len(o.NodeRoles) != 0 || o.AWSAuthLeftOut || strings.Contains(o.markdown(), "Node roles") {
+		t.Errorf("Platform aws-auth: roles %v, left out %v", o.NodeRoles, o.AWSAuthLeftOut)
+	}
+}
+
+// check that the overview says when aws-auth was kept as written for a mapRoles it couldnt read, and says nothing without the finding or on a Platform aws-auth
+func TestOverviewAWSAuthRolesUnread(t *testing.T) {
+	// unread takes a provenance source and gives back an aws-auth from it carrying the finding
+	unread := func(src snapshotv1alpha1.Source) *snapshotv1alpha1.Resource {
+		r := awsAuthMap(`,"data":{"mapRoles":"- rolearn: x"}`)
+		r.Provenance = &snapshotv1alpha1.Provenance{Source: src}
+		r.Findings = []*snapshotv1alpha1.Finding{{Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING, Code: awsAuthRolesUnread}}
+		return r
+	}
+	o := NewOverview(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{unread(snapshotv1alpha1.Source_SOURCE_UNMANAGED)}}, false)
+	if !o.AWSAuthUnread {
+		t.Error("aws-auth with the finding not marked unread")
+	}
+	if md := o.markdown(); !strings.Contains(md, "**Node roles not checked.** The export couldn't read `mapRoles` in ConfigMap\nkube-system/aws-auth, so it kept the ConfigMap as written.") || !strings.Contains(md, "RESTORE.md's apply step says what to look for.") {
+		t.Errorf("README section:\n%s", md)
+	}
+	if o := NewOverview(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "kube-system", Name: "aws-auth", ManifestJson: "{}"}}}, false); o.AWSAuthUnread || strings.Contains(o.markdown(), "not checked") {
+		t.Error("aws-auth without the finding marked unread")
+	}
+	// checking that a Platform aws-auth carrying the finding gets nothing, as RESTORE.md does
+	if o := NewOverview(&snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{unread(snapshotv1alpha1.Source_SOURCE_PLATFORM)}}, false); o.AWSAuthUnread || strings.Contains(o.markdown(), "not checked") {
+		t.Error("Platform aws-auth marked unread")
+	}
+}
+
 // check that code fences a value past its longest backtick run, keeps it on one line and pads one that starts or ends with a backtick
 func TestCode(t *testing.T) {
 	// going over values and the code span each should get
