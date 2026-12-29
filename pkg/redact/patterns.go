@@ -54,6 +54,8 @@ var valuePatterns = []valuePattern{
 	// the same in git's scp form, <token>@github.com:acme/shop.git, a host with a dot then a colon, so an image digest like shop@sha256: isnt one
 	// it starts the value or follows a space, a quote, =, a comma, a bracket, <, ;, | or a backtick, like repo=<token>@host:path or x;<token>@host:path
 	{"a URL with a token as its user", scpTokenUserPattern, last(tokenUser)},
+	// a URL whose userinfo holds a quote anywhere, like a shell's 'postgres://app:<password>'"'"'<password>@db or a " or backtick in a password, replaced scheme to host (quotedURL)
+	{"a URL with a password", quotedURLPattern, quotedURL},
 	{"a DSN with a password", regexp.MustCompile(`\b[A-Za-z0-9_.-]+:([^\s@/:]+)@(?:tcp|unix|udp)\(`), last(notReference)},
 	{"a connection string with a password", regexp.MustCompile(`(?i)(?:^|[;\s"'])(?:password|pwd)\s*=\s*([^;\s"']{3,})`), last(plausibleAssigned)},
 	{"a .pgpass line", regexp.MustCompile(`(?m)^[^:\s#]+:(?:\d+|\*):[^:\s]+:[^:\s]+:([^:\s]{3,})$`), last(plausibleValue)},
@@ -279,6 +281,7 @@ var everyMatch = map[*regexp.Regexp]bool{
 	percentPasswordPattern:  true,
 	twicePasswordPattern:    true,
 	userinfoPasswordPattern: true,
+	quotedURLPattern:        true,
 }
 
 // matchLimit takes a pattern and gives back how many of its matches are checked, every one, as -1, for a pattern in everyMatch, else 32
@@ -1060,6 +1063,7 @@ func fileScheme(s string) string {
 var patternPrechecks = map[*regexp.Regexp]func(string) bool{
 	twicePasswordPattern:    func(lower string) bool { return strings.Contains(lower, "%253a%252f%252f") },
 	userinfoPasswordPattern: func(lower string) bool { return strings.Contains(lower, "%3a") && strings.Contains(lower, "://") },
+	quotedURLPattern:        quotedPrecheck,
 }
 
 // slashSkips are, for a URL's pattern, how to tell a match that runs past the URL's host, and where its user starts
@@ -1069,6 +1073,8 @@ var patternPrechecks = map[*regexp.Regexp]func(string) bool{
 var slashSkips = map[*regexp.Regexp]func(v string, ix []int) (restart int, past bool){
 	urlPasswordPattern:  func(v string, ix []int) (int, bool) { return ix[4], sameSlash(v[ix[2]:ix[3]], v[ix[4]:ix[5]]) },
 	urlTokenUserPattern: func(v string, ix []int) (int, bool) { return ix[6], sameSlash(v[ix[4]:ix[5]], v[ix[6]:ix[1]]) },
+	// a quoted URL never runs past its host, its search goes on from its userinfo when its check fails, invoking quotedUserStart, its defined in quoted.go
+	quotedURLPattern: func(v string, ix []int) (int, bool) { return ix[0] + max(quotedUserStart(v[ix[0]:ix[1]]), 1), false },
 }
 
 // sameSlash takes a slash as a scheme writes it and a string, and tells if the string holds that slash, in any case, and for one escaped by backslashes, by just as many
@@ -1127,7 +1133,7 @@ func urlPassword(m []string) bool {
 }
 
 // unquoted takes a URL's user and password and gives back the password without the ' that start or end it, and whether it can be one
-// a password that starts and ends in a ', like the 'x' of https%3A%2F%2Fapp.acme.io%3A'x'%40cache, is a quote around a field, and a user that ends in one before a password that starts with one
+// a password that starts and ends in a ', like the 'x' of https%3A%2F%2Fapp.acme.io%3A'x'%40cache, isnt replaced by span, quotedURL replaces that URL whole, and a user that ends in one before a password that starts with one
 // a quoted key and its value, like the 'redis://cache':'<address>' of a map, neither is a password, as the gatekeeper's detector has it
 func unquoted(user, p string) (string, bool) {
 	if strings.HasPrefix(p, "'") && (strings.HasSuffix(p, "'") || strings.HasSuffix(user, "'")) {
