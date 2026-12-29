@@ -95,8 +95,16 @@ func TestPodIdentityWins(t *testing.T) {
 		t.Fatalf("web: %+v", r.Decisions)
 	}
 	// the annotation's role is still the one a Secrets Store CSI mount without usePodIdentity ran as, aws/secrets-store-csi-driver-provider-aws@4.0.0 server/server.go:167-176 and 252-280
-	if !strings.Contains(d.What, "containers run as the association's role") || !strings.Contains(d.What, "without usePodIdentity ran as arn:aws:iam::111122223333:role/web-irsa") {
-		t.Errorf("web says: %s", d.What)
+	// what reads the annotation itself ran as its role, a Secrets Store CSI mount without usePodIdentity and an External Secrets jwt store
+	// aws/secrets-store-csi-driver-provider-aws@4.0.0 server/server.go:167-176 and 252-280, external-secrets/external-secrets@v3.0.0 providers/v1/aws/auth/auth.go:56 and 292
+	for _, w := range []string{"containers run as the association's role", "ran as arn:aws:iam::111122223333:role/web-irsa", "without usePodIdentity", "External Secrets AWS store with jwt auth", "identity-store/shop/web"} {
+		if !strings.Contains(d.What, w) {
+			t.Errorf("web lacks %q: %s", w, d.What)
+		}
+	}
+	// with no store naming it, nothing more is asked
+	if d := decisionFor(r, "identity-store/shop/web"); d != nil {
+		t.Errorf("asked with no store: %+v", d)
 	}
 	if id, ok := keptOf(r, "shop", "web"); !ok || id.ID != "arn:aws:iam::111122223333:role/web-pod-identity" {
 		t.Errorf("web keeps %+v", id)
@@ -287,6 +295,64 @@ func TestPodIdentityFromSnapshot(t *testing.T) {
 		{Namespace: "shop", ServiceAccount: "orders", RoleArn: "arn:aws:iam::111122223333:role/assoc"}, {Namespace: "shop", ServiceAccount: "web"}}}}}
 	if got := ShapeOf(snap).PodIdentity; got["shop/orders"] != "arn:aws:iam::111122223333:role/assoc" || got["shop/web"] != "" || len(got) != 2 {
 		t.Errorf("shape: %v", got)
+	}
+}
+
+// check that a ServiceAccount with an association and another IRSA role, which an External Secrets AWS store authenticates as with jwt, is a decision with no default for that role
+// External Secrets reads the role from the annotation alone, external-secrets/external-secrets@v3.0.0 providers/v1/aws/auth/auth.go:56 and 269-296, so keeping only the association's would break the store
+func TestPodIdentityJWTStore(t *testing.T) {
+	web := "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: web, namespace: shop, annotations: {eks.amazonaws.com/role-arn: 'arn:aws:iam::111122223333:role/web-irsa'}}"
+	store := "apiVersion: external-secrets.io/v1\nkind: SecretStore\nmetadata: {name: orders, namespace: shop}\nspec: {provider: {aws: {service: SecretsManager, region: us-east-1, auth: {jwt: {serviceAccountRef: {name: web}}}}}}"
+	cluster := "apiVersion: external-secrets.io/v1\nkind: ClusterSecretStore\nmetadata: {name: shared}\nspec: {provider: {aws: {service: SecretsManager, region: us-east-1, auth: {jwt: {serviceAccountRef: {name: web, namespace: shop}}}}}}"
+	src := Source{CloudRead: true, Identities: []identity.Report{
+		{ServiceAccount: "shop/web", Cloud: capability.AWS, Identity: "arn:aws:iam::111122223333:role/web-pod-identity", Statements: s3Read, Via: identity.PodIdentity},
+	}}
+	objs := []string{web, store, cluster, runsAs("web", "{}", "app")}
+	r := translateObjs(t, platform.EKS, platform.AKS, nil, src, objs...)
+	d := decisionFor(r, "identity-store/shop/web")
+	if d == nil || !slices.Equal(d.Options, []string{KeepSource, LeaveOut}) || d.Default != "" {
+		t.Fatalf("not asked: %+v", r.Decisions)
+	}
+	for _, w := range []string{"web-irsa", "SecretStore shop/orders", "ClusterSecretStore shared"} {
+		if !strings.Contains(d.What, w) {
+			t.Errorf("lacks %q: %s", w, d.What)
+		}
+	}
+	roles := func(r *Result) []string {
+		var out []string
+		for _, id := range r.Identities {
+			if id.Namespace == "shop" && id.ServiceAccount == "web" {
+				out = append(out, id.ID)
+			}
+		}
+		return out
+	}
+	// keep-source trusts both roles, and the Pods still run as the association's
+	d.Choose = KeepSource
+	r = translateObjs(t, platform.EKS, platform.AKS, []Decision{*d}, src, objs...)
+	if got := roles(r); !slices.Equal(got, []string{"arn:aws:iam::111122223333:role/web-irsa", "arn:aws:iam::111122223333:role/web-pod-identity"}) {
+		t.Errorf("keep-source keeps %q", got)
+	}
+	if v, _ := envAdded(patchFor(r, "Deployment", "web"), "AWS_ROLE_ARN"); v != "arn:aws:iam::111122223333:role/web-pod-identity" {
+		t.Errorf("web runs as %q", v)
+	}
+	// leave-out takes the annotation off and keeps only the association's role
+	d.Choose = LeaveOut
+	r = translateObjs(t, platform.EKS, platform.AKS, []Decision{*d}, src, objs...)
+	if got := roles(r); !slices.Equal(got, []string{"arn:aws:iam::111122223333:role/web-pod-identity"}) {
+		t.Errorf("leave-out keeps %q", got)
+	}
+	if p := patchFor(r, "ServiceAccount", "web"); p == nil || opAt(p, "/metadata/annotations/eks.amazonaws.com~1role-arn") == nil {
+		t.Errorf("leave-out: %+v", p)
+	}
+	// a store naming another ServiceAccount, or the same role on both, asks nothing
+	other := strings.Replace(store, "name: web}", "name: api}", 1)
+	if r := translateObjs(t, platform.EKS, platform.AKS, nil, src, web, other, runsAs("web", "{}", "app")); decisionFor(r, "identity-store/shop/web") != nil {
+		t.Errorf("asked for another ServiceAccount's store")
+	}
+	same := strings.Replace(web, "web-irsa", "web-pod-identity", 1)
+	if r := translateObjs(t, platform.EKS, platform.AKS, nil, src, same, store, runsAs("web", "{}", "app")); decisionFor(r, "identity-store/shop/web") != nil {
+		t.Errorf("asked with one role")
 	}
 }
 

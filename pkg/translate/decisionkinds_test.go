@@ -38,6 +38,7 @@ var decisionKinds = []struct {
 	{"storage-per-gib/fast", [][]string{{BelowSource, LeaveOut}}},
 	{"storage-built/fast", [][]string{{Equivalent, LeaveOut}}},
 	{"identity/shop/web", [][]string{{KeepSource, LeaveOut}}},
+	{"identity-store/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"secret-store/shop/vault", [][]string{{KeepSource, Equivalent}}},
 	{"secret-files/shop/orders", [][]string{{AsIs, LeaveOut}}},
 }

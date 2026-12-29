@@ -47,7 +47,7 @@ var modeTakes = map[string]func(n int64) bool{
 	capability.SecretsAWSObjects: func(n int64) bool { return n >= 0 && n <= 0o7777 },
 	// any octal number of 32 bits, Azure/secrets-store-csi-driver-provider-azure@v1.8.2 pkg/provider/types/parameters.go:133-144
 	capability.SecretsAzureObjects: func(n int64) bool { return n >= math.MinInt32 && n <= math.MaxInt32 },
-	// 0 to 0777, GoogleCloudPlatform/secrets-store-csi-driver-provider-gcp@v1.23.0 config/config.go:55-57
+	// 0 to 0777, the range GoogleCloudPlatform/secrets-store-csi-driver-provider-gcp@v1.23.0 config/config.go:55-56 documents, server/server.go:288-291 passes any int32 on, so it's the conservative reading
 	capability.SecretsGCPSecrets: func(n int64) bool { return n >= 0 && n <= 0o777 },
 }
 
@@ -268,7 +268,7 @@ func gcpSecrets(params map[string]string) []secretObject {
 			if modeTakes[capability.SecretsGCPSecrets](int64(*it.Mode)) {
 				o.Mode = fmt.Sprintf("%04o", *it.Mode)
 			} else {
-				o.Said = append(o.Said, fmt.Sprintf("its mode %d is outside 0 to 0777, which the provider refuses, so the target's default is used", *it.Mode))
+				o.Said = append(o.Said, fmt.Sprintf("its mode %d is outside the range the provider documents, 0 to 0777, so the target's default is used", *it.Mode))
 			}
 		}
 		switch {

@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
@@ -728,6 +729,18 @@ spec:
 		if !strings.Contains(notes, w) {
 			t.Errorf("AKS notes lack %q:\n%s", w, notes)
 		}
+	}
+	// a cloud whose class has no value in angle brackets isn't told to fill any in, and is told where to set what the dropped settings did
+	m := load(t)
+	m.Cloud(capability.AWS).SecretManager.Parameters = nil
+	objs := []*unstructured.Unstructured{u(t, gcp)}
+	r, err := Translate(objs, platform.GKE, platform.EKS, m, nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes = strings.Join(r.Notes, "\n")
+	if strings.Contains(notes, "angle brackets") || !strings.Contains(notes, "auth=pod-adc don't carry over to AWS's provider, set on the class what the target's provider needs in their place") {
+		t.Errorf("no placeholders, notes:\n%s", notes)
 	}
 	for _, c := range []struct {
 		from, to platform.Distribution
