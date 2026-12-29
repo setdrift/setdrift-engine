@@ -154,12 +154,16 @@ translate:
     annotation: service.beta.kubernetes.io/aws-load-balancer-scheme
     internalValues: [internal]
     externalValues: [internet-facing]
+    # the Load Balancer Controller matches the scheme as written and errors on any other value, so Internet-Facing is a decision
+    exact: true
     # the legacy cloud provider's key, which the Load Balancer Controller still reads: any value but an exact false is internal, a source range like 0.0.0.0/0 included
     # exact, since the provider reads False as internal where a case-blind reading would say external, so any value not written as listed is a decision
     older:
       - {annotation: service.beta.kubernetes.io/aws-load-balancer-internal, internalValues: ["true", 0.0.0.0/0], externalValues: ["false"], exact: true}
     # with no annotation the Load Balancer Controller and Auto Mode classes default to internal, the legacy cloud provider to internet-facing
     classDefaults: {service.k8s.aws/nlb: internal, eks.amazonaws.com/nlb: internal}
+    # the controllers of these classes, the Load Balancer Controller and Auto Mode's, read the scheme and the legacy internal key, unlike GKE's, whose class decides alone
+    classesReadKeys: true
     # a Service naming no class goes to the Load Balancer Controller by its type, external or nlb-ip, and the controller makes it internal with no scheme, nlb is the legacy cloud provider's NLB, internet-facing like its Classic one
     # the legacy cloud provider leaves external and nlb-ip to the controller, nlb-ip is from before 2.2, both match as written
     # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/

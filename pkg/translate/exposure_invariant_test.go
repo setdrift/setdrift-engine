@@ -14,6 +14,7 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
@@ -34,7 +35,7 @@ type exposureKey struct {
 
 // exposureKeys are every cloud's exposure annotations, with values that read, case variants, empty ones and ones no cloud knows
 var exposureKeys = []exposureKey{
-	{platform.EKS, "service.beta.kubernetes.io/aws-load-balancer-scheme", []string{"internet-facing"}, []string{"internal"}, false,
+	{platform.EKS, "service.beta.kubernetes.io/aws-load-balancer-scheme", []string{"internet-facing"}, []string{"internal"}, true,
 		[]string{"internal", "Internal", "INTERNAL", "internet-facing", "Internet-Facing", "", "private", "public"}},
 	{platform.EKS, "service.beta.kubernetes.io/aws-load-balancer-internal", []string{"false"}, []string{"true", "0.0.0.0/0"}, true,
 		[]string{"true", "True", "TRUE", "false", "False", "0.0.0.0/0", "10.0.0.0/8", "", "1", "yes"}},
@@ -69,21 +70,23 @@ var families = map[platform.Distribution][]string{
 // unknownSuffixes end the unknown keys made under a family, the real ones that only go with an internal load balancer, private-ipv4-addresses, internal-subnet and allow-global-access, and some made up
 var unknownSuffixes = []string{"private-ipv4-addresses", "internal-subnet", "allow-global-access", "zz-new-spelling", "Internal", "scheme-v2"}
 
-// lbClass is a load balancer class the generator picks, the cloud whose controller serves it, and whether it reads public there
+// lbClass is a load balancer class the generator picks, the cloud whose controller serves it, whether it reads public there by default, and whether its controller reads its cloud's exposure keys
 type lbClass struct {
-	name   string
-	cloud  platform.Distribution
-	public bool
+	name      string
+	cloud     platform.Distribution
+	public    bool
+	readsKeys bool
 }
 
 // classes are the load balancer classes the generator picks, empty for none
 // the GKE external ones are positively public on GKE only, another cloud's controller never builds them, every other class is internal or one no cloud knows
+// EKS's classes read the scheme and the legacy internal key, GKE's decide alone and ignore annotations
 var classes = []lbClass{
-	{"", "", false}, {"", "", false}, {"", "", false},
-	{"service.k8s.aws/nlb", platform.EKS, false}, {"eks.amazonaws.com/nlb", platform.EKS, false},
-	{"networking.gke.io/l4-regional-internal", platform.GKE, false}, {"networking.gke.io/l4-regional-internal-legacy", platform.GKE, false},
-	{"networking.gke.io/l4-regional-external", platform.GKE, true}, {"networking.gke.io/l4-regional-external-legacy", platform.GKE, true},
-	{"example.com/metal-lb", "", false}, {"Service.k8s.aws/nlb", "", false},
+	{"", "", false, false}, {"", "", false, false}, {"", "", false, false},
+	{"service.k8s.aws/nlb", platform.EKS, false, true}, {"eks.amazonaws.com/nlb", platform.EKS, false, true},
+	{"networking.gke.io/l4-regional-internal", platform.GKE, false, false}, {"networking.gke.io/l4-regional-internal-legacy", platform.GKE, false, false},
+	{"networking.gke.io/l4-regional-external", platform.GKE, true, false}, {"networking.gke.io/l4-regional-external-legacy", platform.GKE, true, false},
+	{"example.com/metal-lb", "", false, false}, {"Service.k8s.aws/nlb", "", false, false},
 }
 
 // lbcName is the AWS Load Balancer Controller's name in a profile, whose webhook gives a Service naming no class its internal class
@@ -163,9 +166,33 @@ func (k exposureKey) reads(v string) string {
 
 // positivelyPublic tells if a Service on cloud from is public by the rules, an explicit public value with nothing saying otherwise, or the cloud's true default
 // the true default is a Service naming no class and carrying none of the cloud's load balancer annotations but the known settings and, on EKS, the legacy NLB type
+// a class goes first, Kubernetes' service controller leaves a Service naming any class to that class's controller
 // another cloud's key or class reading public says nothing on from, its controller isn't there
 // on EKS the true default also needs the source not to run the Load Balancer Controller, known, since its webhook gives the Service an internal class
 func positivelyPublic(from platform.Distribution, s lbService) bool {
+	// checking if it names a class, if so only that class's controller decides, the class's own cloud's keys where it reads them, else its default, and only on its own cloud
+	if s.class != "" {
+		i := slices.IndexFunc(classes, func(c lbClass) bool { return c.name == s.class })
+		if i < 0 || classes[i].cloud != from {
+			return false
+		}
+		c := classes[i]
+		if !c.readsKeys {
+			return c.public
+		}
+		set := false
+		for _, k := range exposureKeys {
+			v, ok := s.ann[k.key]
+			if !ok || k.cloud != c.cloud {
+				continue
+			}
+			if k.reads(v) != "public" {
+				return false
+			}
+			set = true
+		}
+		return set || c.public
+	}
 	explicit := false
 	for _, k := range exposureKeys {
 		v, ok := s.ann[k.key]
@@ -181,10 +208,6 @@ func positivelyPublic(from platform.Distribution, s lbService) bool {
 	}
 	if explicit {
 		return true
-	}
-	// checking if it names a class, if so only a class that reads public is
-	if s.class != "" {
-		return slices.ContainsFunc(classes, func(c lbClass) bool { return c.name == s.class && c.public && c.cloud == from })
 	}
 	if from == platform.EKS && (!s.comps.Known || slices.Contains(s.comps.Names, lbcName)) {
 		return false
@@ -301,16 +324,30 @@ func TestEKSWebhookDecision(t *testing.T) {
 	}
 }
 
-// check that a snapshot with a profile says its components are known, and none or one without a profile says they aren't
+// check that the components are known only from a capture of the whole cluster that read every type in kube-system, the pipeline builds a profile for every capture so the profile alone doesn't tell
 func TestShapeComponentsKnown(t *testing.T) {
-	if ShapeOf(nil).ComponentsKnown {
-		t.Error("no snapshot: components known")
+	snap := func(sc *snapshotv1alpha1.ReadScope) *snapshotv1alpha1.Snapshot {
+		return &snapshotv1alpha1.Snapshot{Scope: sc, Inventory: &snapshotv1alpha1.Inventory{Profile: &snapshotv1alpha1.Profile{}}}
 	}
-	if ShapeOf(&snapshotv1alpha1.Snapshot{Inventory: &snapshotv1alpha1.Inventory{}}).ComponentsKnown {
-		t.Error("no profile: components known")
+	cases := []struct {
+		name string
+		snap *snapshotv1alpha1.Snapshot
+		want bool
+	}{
+		{"no snapshot", nil, false},
+		{"no profile", &snapshotv1alpha1.Snapshot{Scope: &snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeCluster}, Inventory: &snapshotv1alpha1.Inventory{}}, false},
+		{"no scope, export --from-dir", snap(nil), false},
+		{"namespaces, -n", snap(&snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeNamespaces, Namespaces: []string{"shop"}}), false},
+		{"readable namespaces", snap(&snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeReadableNamespaces, Namespaces: []string{"shop"}, Unreadable: []string{"kube-system"}}), false},
+		{"cluster, kube-system unread", snap(&snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeCluster, Unread: []*snapshotv1alpha1.Unread{{Namespace: "kube-system", Group: "apps", Kind: "Deployment"}}}), false},
+		{"cluster, a type unread everywhere", snap(&snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeCluster, Unread: []*snapshotv1alpha1.Unread{{Group: "apps", Kind: "Deployment"}}}), false},
+		{"cluster, another namespace unread", snap(&snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeCluster, Unread: []*snapshotv1alpha1.Unread{{Namespace: "shop", Kind: "Secret"}}}), true},
+		{"cluster", snap(&snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeCluster}), true},
 	}
-	if !ShapeOf(&snapshotv1alpha1.Snapshot{Inventory: &snapshotv1alpha1.Inventory{Profile: &snapshotv1alpha1.Profile{}}}).ComponentsKnown {
-		t.Error("a profile: components not known")
+	for _, c := range cases {
+		if got := ShapeOf(c.snap).ComponentsKnown; got != c.want {
+			t.Errorf("%s: components known %t, want %t", c.name, got, c.want)
+		}
 	}
 }
 
@@ -349,6 +386,8 @@ func TestInternalSpellings(t *testing.T) {
 		{"GKE older type Internal", platform.GKE, map[string]string{"cloud.google.com/load-balancer-type": "Internal"}, ""},
 		{"GKE internal class", platform.GKE, nil, "networking.gke.io/l4-regional-internal"},
 		{"GKE internal legacy class", platform.GKE, nil, "networking.gke.io/l4-regional-internal-legacy"},
+		{"GKE internal class with External", platform.GKE, map[string]string{"networking.gke.io/load-balancer-type": "External"}, "networking.gke.io/l4-regional-internal"},
+		{"EKS class with GKE External", platform.EKS, map[string]string{"networking.gke.io/load-balancer-type": "External"}, "service.k8s.aws/nlb"},
 	}
 	for _, c := range cases {
 		for _, to := range lbClouds {

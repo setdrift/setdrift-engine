@@ -66,7 +66,7 @@ func TestServiceExposureFailSafe(t *testing.T) {
 		{"AKS idle timeout", platform.AKS, "", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout": "10"}, "external"},
 		{"GKE internal subnet alone", platform.GKE, "", map[string]string{"networking.gke.io/internal-load-balancer-subnet": "apps"}, ""},
 		{"GKE l4-rbs", platform.GKE, "", map[string]string{"cloud.google.com/l4-rbs": "enabled"}, "external"},
-		{"no platform, unknown class", platform.Unknown, "example.com/metal-lb", nil, "internal"},
+		{"no platform, unknown class", platform.Unknown, "example.com/metal-lb", nil, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -93,7 +93,8 @@ func TestClassExposureByCloud(t *testing.T) {
 		{"GKE external class on AKS", platform.AKS, "networking.gke.io/l4-regional-external", ""},
 		{"GKE external legacy class on AKS", platform.AKS, "networking.gke.io/l4-regional-external-legacy", ""},
 		{"GKE external class on GKE", platform.GKE, "networking.gke.io/l4-regional-external", "external"},
-		{"GKE external class with no platform", platform.Unknown, "networking.gke.io/l4-regional-external", "external"},
+		{"GKE external class with no platform", platform.Unknown, "networking.gke.io/l4-regional-external", ""},
+		{"GKE internal class with no platform", platform.Unknown, "networking.gke.io/l4-regional-internal", "internal"},
 		{"GKE internal class on EKS", platform.EKS, "networking.gke.io/l4-regional-internal", "internal"},
 		{"EKS controller class on GKE", platform.GKE, "service.k8s.aws/nlb", "internal"},
 	}
@@ -103,6 +104,87 @@ func TestClassExposureByCloud(t *testing.T) {
 				t.Errorf("got %q by %s, want %q", got, by, c.want)
 			}
 		})
+	}
+}
+
+// check that a class goes before every annotation, only its controller decides: EKS's classes read EKS's own keys, a GKE class takes its default whatever the annotations say, and a class SetDrift doesn't know is a decision
+func TestClassGoesFirst(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scheme, legacy, gkeType := "service.beta.kubernetes.io/aws-load-balancer-scheme", "service.beta.kubernetes.io/aws-load-balancer-internal", "networking.gke.io/load-balancer-type"
+	cases := []struct {
+		name string
+		from platform.Distribution
+		cls  string
+		ann  map[string]string
+		want string
+	}{
+		{"GKE internal class, External annotation", platform.GKE, "networking.gke.io/l4-regional-internal", map[string]string{gkeType: "External"}, "internal"},
+		{"GKE internal class, older External annotation", platform.GKE, "networking.gke.io/l4-regional-internal", map[string]string{"cloud.google.com/load-balancer-type": "External"}, "internal"},
+		{"GKE external class, Internal annotation", platform.GKE, "networking.gke.io/l4-regional-external", map[string]string{gkeType: "Internal"}, "external"},
+		{"GKE internal class from EKS, scheme internet-facing", platform.EKS, "networking.gke.io/l4-regional-internal", map[string]string{scheme: "internet-facing"}, "internal"},
+		{"EKS class, scheme internet-facing", platform.EKS, "service.k8s.aws/nlb", map[string]string{scheme: "internet-facing"}, "external"},
+		{"Auto Mode class, scheme internet-facing", platform.EKS, "eks.amazonaws.com/nlb", map[string]string{scheme: "internet-facing"}, "external"},
+		{"EKS class, legacy internal true", platform.EKS, "service.k8s.aws/nlb", map[string]string{legacy: "true"}, "internal"},
+		{"EKS class, GKE External", platform.EKS, "service.k8s.aws/nlb", map[string]string{gkeType: "External"}, "internal"},
+		{"EKS class, scheme and legacy disagree", platform.EKS, "service.k8s.aws/nlb", map[string]string{scheme: "internet-facing", legacy: "true"}, ""},
+		{"EKS class from AKS, scheme internet-facing", platform.AKS, "service.k8s.aws/nlb", map[string]string{scheme: "internet-facing"}, ""},
+		{"unknown class, scheme internet-facing", platform.EKS, "example.com/metal-lb", map[string]string{scheme: "internet-facing"}, ""},
+		{"unknown class, Azure internal false", platform.AKS, "example.com/metal-lb", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": "false"}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got, by := m.ServiceExposure(c.cls, c.ann, c.from); got != c.want {
+				t.Errorf("got %q by %s, want %q", got, by, c.want)
+			}
+		})
+	}
+}
+
+// check that with no source platform an external reading, from any cloud's key or class, is a decision, and an internal one still counts
+func TestUnknownSourceExternal(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		cls  string
+		ann  map[string]string
+		want string
+	}{
+		{"GKE External", "", map[string]string{"networking.gke.io/load-balancer-type": "External"}, ""},
+		{"AWS internet-facing", "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internet-facing"}, ""},
+		{"Azure internal false", "", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": "false"}, ""},
+		{"GKE external class", "networking.gke.io/l4-regional-external", nil, ""},
+		{"Azure internal true", "", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": "true"}, "internal"},
+		{"AWS internal", "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internal"}, "internal"},
+		{"EKS class", "service.k8s.aws/nlb", nil, "internal"},
+		{"nothing", "", nil, "internal"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got, by := m.ServiceExposure(c.cls, c.ann, platform.Unknown); got != c.want {
+				t.Errorf("got %q by %s, want %q", got, by, c.want)
+			}
+		})
+	}
+}
+
+// check that the AWS scheme matches only as written, the Load Balancer Controller errors on any other spelling, so a case variant is a decision
+func TestAWSSchemeExact(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for v, want := range map[string]string{"internet-facing": "external", "internal": "internal", "Internet-Facing": "", "Internal": "", "INTERNAL": ""} {
+		for _, cls := range []string{"", "service.k8s.aws/nlb"} {
+			if got, by := m.ServiceExposure(cls, map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": v}, platform.EKS); got != want {
+				t.Errorf("scheme %q, class %q: got %q by %s, want %q", v, cls, got, by, want)
+			}
+		}
 	}
 }
 

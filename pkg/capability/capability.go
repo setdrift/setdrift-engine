@@ -282,10 +282,14 @@ type LoadBalancer struct {
 	Annotation     string   `json:"annotation"`
 	InternalValues []string `json:"internalValues,omitempty"`
 	ExternalValues []string `json:"externalValues,omitempty"`
+	// Exact says the annotation's values match only as written, like the Load Balancer Controller's scheme, so any other spelling is a decision
+	Exact bool `json:"exact,omitempty"`
 	// Older are older annotations the platform still reads for the exposure, like the legacy cloud provider's, each with its own values
 	Older []ExposureKey `json:"older,omitempty"`
 	// ClassDefaults is the exposure a load balancer class gives without the annotation, internal or external
 	ClassDefaults map[string]string `json:"classDefaults,omitempty"`
+	// ClassesReadKeys says the controllers of the platform's classes read its exposure keys, like the Load Balancer Controller's scheme, where false a class decides alone and its annotations count for nothing, as on GKE
+	ClassesReadKeys bool `json:"classesReadKeys,omitempty"`
 	// Types is the annotation that picks which provisioner builds a Service naming no class, like EKS's aws-load-balancer-type, nil where the platform has none
 	Types *ProvisionerTypes `json:"types,omitempty"`
 	// Mutator is a component whose webhook gives a LoadBalancer Service naming no class its own class when the Service is created, like the AWS Load Balancer Controller's, nil where the platform has none

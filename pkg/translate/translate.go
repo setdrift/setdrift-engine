@@ -84,7 +84,7 @@ type Source struct {
 	Ranges Ranges
 	// Components are the names of the components the source cluster's profile lists, from the export's snapshot, like aks-istio-addon, empty when it has none
 	Components []string
-	// ComponentsKnown tells if the export's snapshot had a profile, so Components are what the source ran, false for a manifest directory with no snapshot, whose components aren't known
+	// ComponentsKnown tells if Components are all of what the source ran, true only for a snapshot of the whole cluster that read every type in kube-system, false with no snapshot, for export --from-dir, -n or the namespaces the credentials could read
 	ComponentsKnown bool
 	// WorkloadIdentity are the workload identities the source cluster's profile lists, from the export's snapshot, like IRSA, empty when it has none
 	WorkloadIdentity []string

@@ -107,6 +107,23 @@ func exportSnapshot(root string, info *kustomize.ExportInfo) *snapshotv1alpha1.S
 	return s
 }
 
+// lbcNamespace is where the AWS Load Balancer Controller runs, the namespace its chart and EKS's docs install it in
+const lbcNamespace = "kube-system"
+
+// componentsKnown takes the source's snapshot and tells if its profile's components are all of what ran, so a component it doesn't list didn't
+// the pipeline builds a profile for every capture, so its the scope that tells, a capture of the whole cluster that read the controller's namespace, every type in it
+// a nil scope, as for export --from-dir, namespaces asked for with -n, or the namespaces the credentials could read leave the controller unseen
+func componentsKnown(s *snapshotv1alpha1.Snapshot) bool {
+	sc := s.GetScope()
+	if s.GetInventory().GetProfile() == nil || sc.GetMode() != snapshot.ScopeCluster || slices.Contains(sc.GetUnreadable(), lbcNamespace) {
+		return false
+	}
+	// checking if a type went unread in the controller's namespace or in all of them, if so its Deployment may be among them
+	return !slices.ContainsFunc(sc.GetUnread(), func(u *snapshotv1alpha1.Unread) bool {
+		return u.GetNamespace() == lbcNamespace || u.GetNamespace() == ""
+	})
+}
+
 // ShapeOf takes the source's snapshot and gives back the source cluster's shape, its ranges, components and nodes, an empty shape for nil
 func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 	var sh Shape
@@ -133,7 +150,8 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 			sh.ComponentVersions[c.GetName()] = v
 		}
 	}
-	sh.ComponentsKnown = s.GetInventory().GetProfile() != nil
+	// invoking componentsKnown for whether the profile's components are all of what ran, its defined below
+	sh.ComponentsKnown = componentsKnown(s)
 	sh.WorkloadIdentity = s.GetInventory().GetProfile().GetWorkloadIdentity()
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())

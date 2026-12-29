@@ -61,6 +61,12 @@ func (m *Map) ServiceExposure(cls string, ann map[string]string, from platform.D
 // comps are the source's components, a Service that would take the public default is a decision when a class mutator, like the AWS Load Balancer Controller's webhook, may give it an internal class on the target
 func (m *Map) SourceExposure(cls string, ann map[string]string, from platform.Distribution, comps Components) (exposure, source string) {
 	src := m.For(from)
+	// checking if the Service names a class, if so only that class's controller decides, Kubernetes' service controller leaves a Service naming any class alone, and GKE's gives the class precedence over its annotations
+	if cls != "" {
+		// invoking classExposure, its defined below
+		x, by := m.classExposure(cls, ann, src)
+		return x, by
+	}
 	var found, by []string
 	for i := range m.Platforms {
 		pl := &m.Platforms[i]
@@ -85,22 +91,11 @@ func (m *Map) SourceExposure(cls string, ann map[string]string, from platform.Di
 		if found[0] == "" || found[0] != found[len(found)-1] {
 			return "", strings.Join(by, ", ")
 		}
+		// checking if theres no platform to go by, if so an external reading is a decision, with no source cloud no key is positively its own
+		if found[0] == "external" && src == nil {
+			return "", strings.Join(by, ", ") + ", with no source platform to say its key is the one that counts"
+		}
 		return found[0], strings.Join(by, ", ")
-	}
-	if cls != "" {
-		for _, pl := range m.Platforms {
-			d, ok := pl.Translate.LoadBalancer.ClassDefaults[cls]
-			// checking if another cloud's class reads external on a known source, if so its skipped, that cloud's controller never builds the source's load balancer, so it can't say its public
-			// an internal default counts from any cloud, its the safe side
-			if !ok || (d == "external" && src != nil && pl.Distribution != src.Distribution) {
-				continue
-			}
-			return d, "the default of " + pl.Name + "'s class " + cls
-		}
-		// checking if theres a platform to go by, if so a class none of its rules know is a decision, its controller's default can't be guessed
-		if src != nil {
-			return "", "load balancer class " + cls + ", which SetDrift doesn't know"
-		}
 	}
 	// with no platform to go by, internal is the safe reading: a public load balancer is a choice to make, not to fall into
 	if src == nil {
@@ -137,6 +132,42 @@ func (m *Map) SourceExposure(cls string, ann map[string]string, from platform.Di
 	return def, went
 }
 
+// classExposure reads the exposure of a Service naming class cls on source src, nil when theres no platform to go by, by that class's controller alone
+// a class whose platform's controllers read its exposure keys, like EKS's, reads those keys and no other cloud's, falling back to the class's default, any other known class takes its default and ignores annotations, and a class SetDrift doesn't know is a decision
+// an external reading counts only when the class is the source's own, another cloud's controller never builds the source's load balancer, and with no source no class is positively its own, an internal reading counts from any cloud, its the safe side
+func (m *Map) classExposure(cls string, ann map[string]string, src *Platform) (string, string) {
+	for i := range m.Platforms {
+		pl := &m.Platforms[i]
+		lb := &pl.Translate.LoadBalancer
+		d, ok := lb.ClassDefaults[cls]
+		if !ok {
+			continue
+		}
+		x, went := d, "the default of "+pl.Name+"'s class "+cls
+		// checking if the class's controller reads the platform's exposure keys, if so a key set decides, they must all read the same
+		if lb.ClassesReadKeys {
+			var found, by []string
+			for _, k := range lb.ExposureKeys() {
+				if v, ok := ann[k.Annotation]; ok {
+					found, by = append(found, k.read(v)), append(by, k.Annotation+": "+v)
+				}
+			}
+			if len(found) > 0 {
+				slices.Sort(found)
+				if found[0] == "" || found[0] != found[len(found)-1] {
+					return "", strings.Join(by, ", ")
+				}
+				x, went = found[0], strings.Join(by, ", ")
+			}
+		}
+		if x == "external" && (src == nil || pl.Distribution != src.Distribution) {
+			return "", went + ", which only " + pl.Name + "'s controller builds"
+		}
+		return x, went
+	}
+	return "", "load balancer class " + cls + ", which SetDrift doesn't know"
+}
+
 // OwnExposure reads the exposure the platform itself builds from its own exposure keys alone, by their own matching, internal when any reads internal, else external when one reads external, empty when none is set or none reads
 // verify asks what the platform builds, so another cloud's keys, which its controller never reads, count for nothing
 func (lb *LoadBalancer) OwnExposure(ann map[string]string) string {
@@ -158,7 +189,7 @@ func (lb *LoadBalancer) OwnExposure(ann map[string]string) string {
 
 // ExposureKeys gives back the annotations the platform reads a load balancer's exposure from, its current one first, then the older ones
 func (lb *LoadBalancer) ExposureKeys() []ExposureKey {
-	return append([]ExposureKey{{Annotation: lb.Annotation, InternalValues: lb.InternalValues, ExternalValues: lb.ExternalValues}}, lb.Older...)
+	return append([]ExposureKey{{Annotation: lb.Annotation, InternalValues: lb.InternalValues, ExternalValues: lb.ExternalValues, Exact: lb.Exact}}, lb.Older...)
 }
 
 // IsExposureKey tells if an annotation is one the platform reads a load balancer's exposure from, its current one or an older one
