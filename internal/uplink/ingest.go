@@ -210,9 +210,13 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 	var resp agentprotocol.Enrolled
 	// the answer's text is never kept, ingest or a proxy in front of it could quote the token back
 	code, _, wait, err := in.post(ctx, in.client(false), agentprotocol.PathEnroll, req, &resp)
-	// a 200 whose body cant be read still burned the token
+	// a 200 whose body cant be read still burned the token, the reason is the transport's or the deadline's when reading failed, never the decoder's
 	if err != nil && code == http.StatusOK {
-		return in.spend(tokenHash, "its answer is not the enrollment JSON")
+		var read *readError
+		if errors.As(err, &read) {
+			return in.spend(tokenHash, "its answer couldn't be read: "+err.Error())
+		}
+		return in.spend(tokenHash, "its answer is not the enrollment JSON, something other than ingest may be answering, check --ingest-url")
 	}
 	if err != nil {
 		return fmt.Errorf("enrollment: %w", err)
@@ -274,7 +278,7 @@ func (in *Ingest) renew(ctx context.Context, st *State, key ed25519.PrivateKey) 
 	var resp agentprotocol.Renewed
 	code, _, wait, err := in.post(ctx, in.client(true), agentprotocol.PathRenew, agentprotocol.RenewRequest{PublicKey: publicKey(key)}, &resp)
 	if err != nil {
-		return fmt.Errorf("renewal: %w", err)
+		return notJSON("renewal", code, fmt.Errorf("renewal: %w", err))
 	}
 	if code == http.StatusForbidden {
 		in.mu.Lock()
@@ -355,7 +359,7 @@ func (in *Ingest) recoverWith(ctx context.Context, st *State, key ed25519.Privat
 func (in *Ingest) recoverAnswer(code int, wait time.Duration, err error) error {
 	switch {
 	case err != nil:
-		return fmt.Errorf("recovery: %w", err)
+		return notJSON("recovery", code, fmt.Errorf("recovery: %w", err))
 	case code == http.StatusOK:
 		return nil
 	case code == http.StatusUnauthorized || code == http.StatusNotFound:
@@ -613,6 +617,16 @@ type readError struct{ err error }
 
 func (e *readError) Error() string { return e.err.Error() }
 func (e *readError) Unwrap() error { return e.err }
+
+// notJSON gives back post's error for call, with a 200 that didnt decode made a plain error, the decoder's own quote a character or a value of the body
+// a readError, the transport's or the deadline's, and any error before an answer come back as they are
+func notJSON(call string, code int, err error) error {
+	var read *readError
+	if err == nil || code != http.StatusOK || errors.As(err, &read) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	return fmt.Errorf("ingest answered the %s 200 with a body that isn't the expected JSON, something other than ingest may be answering, check --ingest-url", call)
+}
 
 // message reads the start of an answer for a log line, never its raw text
 // only a JSON answer's error field is kept, in printable characters, at most 200 of them, and one HasCredential knows as a credential is left out whole

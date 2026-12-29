@@ -217,5 +217,101 @@ func TestReportHealthDeadlineCleanEnd(t *testing.T) {
 	}
 }
 
+// notJSONBodies are 200 answers that aren't ingest's JSON, each plants acme-token where a decoder error could quote it
+var notJSONBodies = []struct{ name, body string }{
+	{"a proxy's page", "<html>login acme-token</html>"},
+	{"a string for an object", `"acme-token"`},
+	{"a number for a string", `{"certificate":123456,"nonce":123456,"values":"acme-token"}`},
+}
+
+// quotesBody tells if err names a byte or value of a notJSONBodies body
+func quotesBody(err error) bool {
+	return strings.Contains(err.Error(), "acme-token") || strings.Contains(err.Error(), "<") || strings.Contains(err.Error(), "123456")
+}
+
+// answering gives back an ingest whose clients reach a server answering 200 with body
+func answering(t *testing.T, body string) *Ingest {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return &Ingest{URL: srv.URL, cert: &tls.Certificate{}, mutual: srv.Client(), plain: srv.Client(), Now: time.Now}
+}
+
+// check that a renewal or recovery answered 200 with a body that isn't JSON is an error that says so and quotes none of the body
+func TestRenewRecoverNotJSON(t *testing.T) {
+	key, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range notJSONBodies {
+		for call, run := range map[string]func(*Ingest) error{
+			"renewal": func(in *Ingest) error { return in.renew(context.Background(), &State{Key: key}, key) },
+			"recovery": func(in *Ingest) error {
+				return in.recoverWith(context.Background(), &State{Key: key, ClusterID: "acme-cluster"}, key)
+			},
+		} {
+			err := run(answering(t, tc.body))
+			if err == nil {
+				t.Fatalf("%s, %s: no error", call, tc.name)
+			}
+			if quotesBody(err) {
+				t.Errorf("%s, %s: the error quotes the body: %v", call, tc.name, err)
+			}
+			if !strings.Contains(err.Error(), "the "+call+" 200") || !strings.Contains(err.Error(), "check --ingest-url") {
+				t.Errorf("%s, %s: want the error that the body isn't JSON, got %v", call, tc.name, err)
+			}
+		}
+	}
+}
+
+// check that a reported values answer that isn't JSON keeps the last list and logs an error that quotes none of the body
+func TestReportedNotJSON(t *testing.T) {
+	for _, tc := range notJSONBodies {
+		var log strings.Builder
+		in := answering(t, tc.body)
+		in.Log = slog.New(slog.NewTextHandler(&log, nil))
+		last := []agentprotocol.ReportedValue{{}}
+		in.reported.values = last
+		if got := in.Reported(context.Background()); len(got) != 1 {
+			t.Errorf("%s: the last list wasn't kept: %v", tc.name, got)
+		}
+		if quotesBody(errors.New(log.String())) {
+			t.Errorf("%s: the log quotes the body: %s", tc.name, log.String())
+		}
+		if !strings.Contains(log.String(), "check --ingest-url") {
+			t.Errorf("%s: want the error that the body isn't JSON, got %s", tc.name, log.String())
+		}
+	}
+}
+
+// check that an enrollment answer cut off by the deadline spends the token and names the deadline, not a body that isn't JSON
+func TestEnrollDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("acme-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Request: r,
+			Body: &cleanEndBody{ctx: ctx, part: strings.NewReader(`{"certificate":"acme-token`)}}, nil
+	})}
+	in := &Ingest{URL: "https://ingest.acme.test", TokenFile: tokenFile, plain: c,
+		Fingerprint: func(context.Context) (string, error) { return "kube-system-uid", nil }}
+	err = in.enroll(ctx, &State{Key: key})
+	if !errors.Is(err, ErrSpentToken) || !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Fatalf("want a spent token for the deadline, got %v", err)
+	}
+	if strings.Contains(err.Error(), "enrollment JSON") || strings.Contains(err.Error(), "acme-token") {
+		t.Errorf("the reason isn't the deadline or quotes the body: %v", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
