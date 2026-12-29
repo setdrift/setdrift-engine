@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -28,9 +27,6 @@ import (
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
-
-// snapshotsDir is the folder in the export's root where setdrift export puts its snapshot, beside clusters/
-const snapshotsDir = "snapshots"
 
 // SourcePlatform takes the capability map and what the export recorded, and gives back the platform whose directory the export's platform set is, Unknown when it recorded none
 func SourcePlatform(m *capability.Map, info *kustomize.ExportInfo) platform.Distribution {
@@ -74,36 +70,12 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, opts Opt
 	return known, nil
 }
 
-// exportSnapshot takes the cluster's directory and the export info, and reads the snapshot the export took, from snapshots/ in the export's root, named by when it was taken
+// exportSnapshot takes the cluster's directory and the export info, and reads the snapshot the export took, from snapshots/ in the export's root
 // it gives back nil when theres none or it cant be read, the shape is then empty and the target's create command leaves those out
 func exportSnapshot(root string, info *kustomize.ExportInfo) *snapshotv1alpha1.Snapshot {
-	// checking if the export recorded when it was taken, the snapshot is named by it
-	if info == nil || info.ExportedAt == "" {
-		return nil
-	}
-	at, err := time.Parse(time.RFC3339, info.ExportedAt)
-	if err != nil {
-		return nil
-	}
-	// the export's root is two levels up from clusters/<cluster>, the error is dropped, filepath.Glob only fails on a malformed pattern and this one is fixed
-	m, _ := filepath.Glob(filepath.Join(filepath.Dir(filepath.Dir(root)), snapshotsDir, at.UTC().Format("2006-01-02T150405Z")+"-*.pb"))
-	// checking if the snapshot is there, export --no-snapshot leaves it out
-	if len(m) == 0 {
-		return nil
-	}
-	// checking if its a regular file, a link could point outside the export
-	if fi, err := os.Lstat(m[0]); err != nil || !fi.Mode().IsRegular() {
-		return nil
-	}
-	raw, err := os.ReadFile(m[0]) //#nosec G304 -- the export's own snapshot, a regular file found by the time the export recorded
-	if err != nil {
-		return nil
-	}
-	// invoking snapshot.Parse to decode it, its defined in pkg/snapshot/snapshot.go
-	s, err := snapshot.Parse(raw)
-	if err != nil {
-		return nil
-	}
+	// invoking kustomize.ExportSnapshot to find the export's own snapshot, by the name and id the export recorded, its defined in pkg/emit/kustomize/exportinfo.go
+	// the export's root is two levels up from clusters/<cluster>
+	_, s := kustomize.ExportSnapshot(filepath.Dir(filepath.Dir(root)), info)
 	return s
 }
 

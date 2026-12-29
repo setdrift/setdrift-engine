@@ -90,6 +90,8 @@ type exportOptions struct {
 	helmRepos string
 	// the platform to translate the export for once its written, as --to gave it, empty for no translation
 	to string
+	// exits 0 when the export is incomplete, which otherwise exits 3, see incompleteError
+	allowIncomplete bool
 }
 
 // newExportCmd builds the export command with its help text and flags, main.go adds it to the command tree
@@ -127,8 +129,8 @@ under redacted/, outside every kustomization.yaml.`,
 	f.StringVar(&o.fromDir, "from-dir", "", "read manifests from a directory instead of a cluster (not with the cluster and AWS flags, e.g. -n)")
 	f.StringVar(&o.clusterName, "cluster-name", "", "cluster name used in the repo layout (default: derived from the context)")
 	f.StringVarP(&o.output, "output", "o", "setdrift-export", "directory to write the repository to")
-	f.StringVar(&o.snapshotPath, "snapshot", "", "file or directory for the protobuf snapshot (default: <output>/snapshots/<time>-<cluster>.pb, kept out of Git)")
-	f.StringVar(&o.snapshotJSON, "snapshot-json", "", "file or directory for the snapshot as readable JSON (default: <output>/snapshots/<time>-<cluster>.json)")
+	f.StringVar(&o.snapshotPath, "snapshot", "", "file or directory for the protobuf snapshot (default: <output>/snapshots/<time>-<cluster>-<suffix>.pb, kept out of Git)")
+	f.StringVar(&o.snapshotJSON, "snapshot-json", "", "file or directory for the snapshot as readable JSON (default: <output>/snapshots/<time>-<cluster>-<suffix>.json)")
 	f.BoolVar(&o.noSnapshot, "no-snapshot", false, "write no snapshot files")
 	f.BoolVar(&o.force, "force", false, "write into a non-empty output directory, replacing clusters/<cluster>/ in it (asks first)")
 	f.BoolVarP(&o.yes, "yes", "y", false, "with --force, replace without asking")
@@ -149,6 +151,7 @@ under redacted/, outside every kustomization.yaml.`,
 		to += ": " + m.Names("or")
 	}
 	f.StringVar(&o.to, "to", "", to)
+	f.BoolVar(&o.allowIncomplete, "allow-incomplete", false, "exit 0 when SetDrift couldn't read everything, such as types the credentials may not list; the export is still written and the summary lists what it lacks (default: exit 3)")
 	f.BoolVar(&o.cloud, "cloud", false, "also read what the cluster's cloud holds about it, for RESTORE.md, with your cloud credentials; read-only. EKS (Pod Identity, IRSA role trust, access entries, add-ons, EBS volumes) AKS (settings, add-ons, workload identities and their roles) and GKE (settings, add-ons, workload identity IAM); the cloud is detected")
 	f.StringVar(&o.cloudCluster, "cloud-cluster", "", "the cluster's name in its cloud, for --cloud (default: from the kubeconfig context or the nodes)")
 	f.StringVar(&o.cloudLocation, "cloud-location", "", "the cluster's region or zone, for --cloud (default: from the kubeconfig context or the nodes)")
@@ -216,10 +219,19 @@ func (o *exportOptions) run(cmd *cobra.Command) error {
 	}
 	kc := src.kc
 	at := now().UTC()
-	// invoking snapshotPaths to work out the snapshot files, before the read so a bad path fails at once, its defined below
-	snapPB, snapJSON, err := o.snapshotPaths(cmd, src.cluster.Name, at)
+	// invoking newID for the snapshot's random id, before the read since the snapshot's file name ends with part of it, its defined below
+	id, err := newID()
 	if err != nil {
 		return err
+	}
+	// invoking snapshotPaths to work out the snapshot files, before the read so a bad path fails at once, its defined below
+	snapPB, snapJSON, err := o.snapshotPaths(cmd, src.cluster.Name, at, id)
+	if err != nil {
+		return err
+	}
+	// checking if the protobuf snapshot goes in the export's own snapshots/, if so .setdrift-export names it, so translate and diff read that one
+	if snapPB != "" && filepath.Dir(filepath.Clean(snapPB)) == filepath.Clean(filepath.Join(o.output, snapshotsDir)) {
+		emitter.SnapshotFile = filepath.Base(snapPB)
 	}
 
 	interactive := false
@@ -235,7 +247,9 @@ func (o *exportOptions) run(cmd *cobra.Command) error {
 	}
 
 	// invoking capture to read the source into a snapshot with the settings from settings, both defined below
-	snap, err := capture(cmd.Context(), src, o.settings(), at)
+	cs := o.settings()
+	cs.id = id
+	snap, err := capture(cmd.Context(), src, cs, at)
 	if err != nil {
 		return err
 	}
@@ -273,9 +287,29 @@ func (o *exportOptions) run(cmd *cobra.Command) error {
 	if tr != nil {
 		fmt.Fprintln(cmd.OutOrStdout())
 		// invoking run on the cluster's directory, so an output holding other clusters still translates this one, its defined in translate.go
-		return tr.run(cmd, kustomize.ClusterDir(o.output, snap.GetCluster().GetName()))
+		if err := tr.run(cmd, kustomize.ClusterDir(o.output, snap.GetCluster().GetName())); err != nil {
+			return err
+		}
 	}
-	return nil
+	// invoking incompleteError to end with exit status 3 when the export lacks what the source holds, its defined below
+	return o.incompleteError(snap)
+}
+
+// incompleteStatus is the exit status of an export that was written but lacks what the source holds, 1 stays an error that wrote nothing whole
+const incompleteStatus = 3
+
+// incompleteError takes the snapshot and gives back an exitError with incompleteStatus when it has a finding that means the export is incomplete, nil when it has none or --allow-incomplete was given
+// the summary already listed them, so the message only counts them and says how to accept them
+func (o *exportOptions) incompleteError(snap *snapshotv1alpha1.Snapshot) error {
+	// invoking kustomize.NewOverview to gather the incomplete findings the summary printed, its defined in pkg/emit/kustomize/overview.go
+	n := len(kustomize.NewOverview(snap, o.unmanagedOnly).Incomplete)
+	// checking if theres none, or theyre accepted, if so the export exits 0
+	if n == 0 || o.allowIncomplete {
+		return nil
+	}
+	// invoking text.Plural to word the count, its defined in internal/text/text.go
+	return &exitError{code: incompleteStatus, err: fmt.Errorf("the export is incomplete (%s, listed above and in README.md): fix them and export again, or pass --allow-incomplete to exit 0 with what was read",
+		text.Plural(n, "finding", "findings"))}
 }
 
 // translation gives back the translate options --to sets up, nil when --to wasnt given
@@ -300,18 +334,18 @@ func (o *exportOptions) translation() (*translateOptions, error) {
 
 // snapshotsDir is the folder in the export where snapshots go by default, kept out of git by the export's .gitignore
 // each export adds one, so they build up a history to compare with setdrift diff
-const snapshotsDir = "snapshots"
+const snapshotsDir = kustomize.SnapshotsDir
 
-// snapshotPaths takes the cluster name and the export time and gives back where the snapshot files go, empty for none
-// by default thats <output>/snapshots/<time>-<cluster>.pb and .json, --snapshot and --snapshot-json name a file or a directory for either, --no-snapshot writes none
+// snapshotPaths takes the cluster name, the export time and the snapshot's id, and gives back where the snapshot files go, empty for none
+// by default thats <output>/snapshots/<time>-<cluster>-<suffix>.pb and .json, --snapshot and --snapshot-json name a file or a directory for either, --no-snapshot writes none
 // an existing file is replaced only with --force
-func (o *exportOptions) snapshotPaths(cmd *cobra.Command, cluster string, at time.Time) (pb, js string, err error) {
+func (o *exportOptions) snapshotPaths(cmd *cobra.Command, cluster string, at time.Time, id string) (pb, js string, err error) {
 	// checking if --no-snapshot was given, if so no paths are needed, checkFlags in flagrules.go already refused it with a snapshot path
 	if o.noSnapshot {
 		return "", "", nil
 	}
-	// invoking fileName to make the cluster name safe for a file name, its defined in verifyreport.go
-	base := at.Format("2006-01-02T150405Z") + "-" + fileName(cluster)
+	// invoking snapshotBase for the file name without its extension, its defined below
+	base := snapshotBase(cluster, at, id)
 	def := filepath.Join(o.output, snapshotsDir)
 	// invoking snapshotFile to resolve each of the two flags, its defined below
 	if pb, err = snapshotFile("--snapshot", o.snapshotPath, def, base+".pb", o.force); err != nil {
@@ -332,12 +366,21 @@ func (o *exportOptions) snapshotPaths(cmd *cobra.Command, cluster string, at tim
 	return pb, js, nil
 }
 
+// snapshotBase takes the cluster name, the export time and the snapshot's id, and gives back the snapshot's file name without its extension, like 2026-11-23T223643Z-east-482-3fa9
+// the time to the second comes first, so the names still sort by it, then the cluster, then the milliseconds and the id's first 4 characters
+// so two exports in the same second, of one cluster or of two, never get the same name
+func snapshotBase(cluster string, at time.Time, id string) string {
+	// invoking fileName to make the cluster name safe for a file name, its defined in verifyreport.go
+	return fmt.Sprintf("%s-%s-%03d-%s", at.Format("2006-01-02T150405Z"), fileName(cluster), at.Nanosecond()/int(time.Millisecond), id[:min(4, len(id))])
+}
+
 // snapshotFile takes one snapshot flag's value and gives back the file it names
 // empty means name in def, a directory (existing, or ending in /) gets name in it, and ~ is the home directory, for --snapshot=~/x which the shell doesnt expand
 func snapshotFile(flag, arg, def, name string, force bool) (string, error) {
 	// checking if the flag was left out, if so the file goes in the default directory
 	if arg == "" {
-		return filepath.Join(def, name), nil
+		// invoking newFile to make sure no snapshot has the name already, its defined below
+		return newFile(flag, filepath.Join(def, name))
 	}
 	// a path ending in a separator names a directory even when it doesnt exist yet, noted before ~ is expanded since filepath.Join drops the separator
 	dir := strings.HasSuffix(arg, "/") || strings.HasSuffix(arg, string(filepath.Separator))
@@ -351,17 +394,29 @@ func snapshotFile(flag, arg, def, name string, force bool) (string, error) {
 	}
 	// checking if the path named a directory, if so the file goes in it
 	if dir {
-		return filepath.Join(arg, name), nil
+		// invoking newFile to make sure no snapshot has the name already, its defined below
+		return newFile(flag, filepath.Join(arg, name))
 	}
 	fi, err := os.Stat(arg)
 	// checking what is at the path, an existing directory gets the file in it, an existing file needs --force, anything else is used as the file name
 	switch {
 	case err == nil && fi.IsDir():
-		return filepath.Join(arg, name), nil
+		// invoking newFile to make sure no snapshot has the name already, its defined below
+		return newFile(flag, filepath.Join(arg, name))
 	case err == nil && !force:
 		return "", fmt.Errorf("%s %s: the file exists; pass --force to replace it, or name another file or a directory", flag, arg)
 	}
 	return arg, nil
+}
+
+// newFile takes a snapshot file export named itself and gives it back, an error when a file has that name already, which --force never replaces, as its another export's snapshot
+// the name ends with a random part, so this only stops a clash that should never happen
+func newFile(flag, path string) (string, error) {
+	// checking if anything is at the path, if so its refused
+	if _, err := os.Lstat(path); err == nil {
+		return "", fmt.Errorf("%s: %s exists already, another export's snapshot: export again", flag, path)
+	}
+	return path, nil
 }
 
 // writeSnapshots writes the snapshot files that are set, creating their directories, and keeps the export's snapshots/ out of git
@@ -486,7 +541,15 @@ func (o *exportOptions) open(cmd *cobra.Command) (*source, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openCluster(cmd.Context(), t, cmd.ErrOrStderr())
+	src, err = openCluster(cmd.Context(), t, cmd.ErrOrStderr())
+	if err != nil {
+		return nil, err
+	}
+	// checking if its the cluster reader, if so it leaves out the objects whose keys would fail the export's kustomize build, as --from-dir refuses them
+	if c, ok := src.collector.(*collect.ClusterCollector); ok {
+		c.SkipUnbuildable = true
+	}
+	return src, nil
 }
 
 // target gives back the cluster the flags name and how to read it, for openCluster below
@@ -578,15 +641,20 @@ type captureSettings struct {
 	argoInstanceLabel string
 	// keeps values the source cluster's own defaults set
 	keepSourceDefaults bool
+	// the snapshot's id, a new random one when its empty
+	id string
 }
 
 // capture takes an opened source and reads it through the pipeline into a snapshot stamped with at, adding the node shape and the AWS settings when it can
 // export and diff both read their source through it
 func capture(ctx context.Context, src *source, cs captureSettings, at time.Time) (*snapshotv1alpha1.Snapshot, error) {
-	// invoking newID for the snapshot's random id, its defined below
-	id, err := newID()
-	if err != nil {
-		return nil, err
+	id := cs.id
+	// checking if the caller gave no id, if so invoking newID for a random one, its defined below
+	if id == "" {
+		var err error
+		if id, err = newID(); err != nil {
+			return nil, err
+		}
 	}
 	// invoking pipeline.New to set up the pipeline around the collector, its defined in pkg/pipeline/pipeline.go
 	// then plugging in the stages, the lifecycle filter, the platform classifier, the provenance classifier and the normalizer

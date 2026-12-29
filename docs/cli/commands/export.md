@@ -52,7 +52,7 @@ Applied by hand, so this export is their only record (no GitOps tool, Helm or op
 
 To recreate this cluster elsewhere, follow setdrift-export/clusters/east/RESTORE.md.
 Overview: setdrift-export/clusters/east/README.md (0 redactions, 0 findings; every finding is in the snapshot).
-Snapshot: setdrift-export/snapshots/2026-11-23T223643Z-east.pb, setdrift-export/snapshots/2026-11-23T223643Z-east.json
+Snapshot: setdrift-export/snapshots/2026-11-23T223643Z-east-482-3fa9.pb, setdrift-export/snapshots/2026-11-23T223643Z-east-482-3fa9.json
 ```
 
 One cluster's two namespaces, into a directory of your choosing.
@@ -191,7 +191,7 @@ setdrift export -o ./prod-export --force --yes
 
 *text · default none*
 
-Where the protobuf snapshot goes, a file or a directory. Without it the snapshot goes to `<output>/snapshots/<time>-<cluster>.pb`, which the export's `.gitignore` keeps out of Git. A directory gets the default file name in it, and an existing file is replaced only with `--force`. See [Snapshots](../snapshots.md).
+Where the protobuf snapshot goes, a file or a directory. Without it the snapshot goes to `<output>/snapshots/<time>-<cluster>-<suffix>.pb`, which the export's `.gitignore` keeps out of Git. The time is to the second, like `2026-11-23T223643Z`, and the suffix is the milliseconds and the start of the snapshot's ID, like `482-3fa9`, so two exports in the same second never share a name. A directory gets the default file name in it, and an existing file is replaced only with `--force`. See [Snapshots](../snapshots.md).
 
 ```sh
 setdrift export -o ./out --snapshot ~/snapshots/
@@ -201,7 +201,7 @@ setdrift export -o ./out --snapshot ~/snapshots/
 
 *text · default none*
 
-Where the same snapshot goes as readable JSON, a file or a directory, `<output>/snapshots/<time>-<cluster>.json` by default. [`diff`](diff.md) reads either form.
+Where the same snapshot goes as readable JSON, a file or a directory, `<output>/snapshots/<time>-<cluster>-<suffix>.json` by default. [`diff`](diff.md) reads either form.
 
 ```sh
 setdrift export -o ./out --snapshot-json ./review/prod.json
@@ -369,16 +369,33 @@ Translates the export for another platform once it's written, the same as runnin
 setdrift export --context prod -o ./prod-export --to gke
 ```
 
+### `--allow-incomplete`
+
+*on/off · default off*
+
+Exits `0` when SetDrift couldn't read everything. Without it, such an export is still written whole, but it exits `3`. An export is incomplete when a type couldn't be listed, a namespace refused some types, the credentials could read only some namespaces, or an object was left out because no kustomize build can hold it. The terminal and the export's README.md list each one. Use the flag when you know the credentials can't read everything and the export is still what you want.
+
+```sh
+setdrift export --context stage-reader -o ./stage-export --allow-incomplete
+```
+
 ### `--help`, `-h`
 
 *on/off · default off*
 
 Prints the command's help.
 
-
 ## Output
 
 The terminal shows what was applied by hand, by namespace, then where the README, RESTORE.md and the snapshots are, with how many values were redacted and how many findings there are. The export holds these. The count and the README leave out findings on the platform's own objects, which nobody can change, unless someone edited the object or its deletion is stuck. The snapshot keeps every finding.
+
+When SetDrift couldn't read everything, the terminal lists what it lacks under `Incomplete`, before anything else it found, and README.md starts with the same list. Warnings, like a resource that appears twice under `--from-dir`, come after what was applied by hand.
+
+| Exit status | Means |
+|---|---|
+| `0` | The export was written, and SetDrift read everything it was asked to |
+| `1` | An error, printed on stderr |
+| `3` | The export was written, but it's incomplete. `--allow-incomplete` makes this `0` |
 
 - **`clusters/<cluster>/` -** The repository, with a `kustomization.yaml` that applies everything in order, CRDs first, then cluster-scoped resources, then each namespace. Platform-specific resources go in `platform/<cloud>/<distribution>/`.
 - **`README.md` and `RESTORE.md` -** What the export found and who manages it, and the playbook for recreating the cluster.

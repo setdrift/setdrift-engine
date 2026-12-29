@@ -151,6 +151,9 @@ type ClusterCollector struct {
 	Limits Limits
 	// Redact drops an object's secret values as its list page arrives, after Limits, nil leaves them all to the redact stage
 	Redact func(*resource.Object)
+	// SkipUnbuildable leaves out each object whose label or annotation keys would fail a kustomize build, with an UnbuildableKeys finding, see SkipUnbuildable in files.go
+	// export sets it, as it writes a kustomization, a capture for anything else keeps them
+	SkipUnbuildable bool
 
 	// readable is set on the collector scope gives back when it reads the namespaces the credentials can read, rather than the ones asked for
 	// no type is listed across them then, scope found the credentials may not read across the cluster
@@ -243,6 +246,8 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	// invoking retryFailed to list again the types that failed, where theres another way to read them, its defined in retry.go
+	sc.retryFailed(ctx, res, tasks, results)
 	// invoking merge to add the lists to res in a stable order, its defined below
 	partials, listed := sc.merge(ctx, res, tasks, results)
 	// checking if theres a scope, if so the types left out on purpose, and the groups discovery couldnt read, go with it
@@ -273,6 +278,12 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 	if err := sc.hydrate(ctx, res, partials); err != nil {
 		return nil, err
 	}
+	// checking if objects kustomize cant build are left out, if so invoking SkipUnbuildable to leave them out with a finding each, its defined in files.go
+	if c.SkipUnbuildable {
+		var skipped []*snapshotv1alpha1.Finding
+		res.Objects, skipped = SkipUnbuildable(res.Objects)
+		res.Findings = append(res.Findings, skipped...)
+	}
 	return res, nil
 }
 
@@ -290,7 +301,12 @@ func (c *ClusterCollector) discover(ctx context.Context, res *Result) ([]*typeIn
 			return nil, nil, nil, fmt.Errorf("discovering API resources: %w", err)
 		}
 		// an aggregated API like metrics-server may be registered but unreachable, a warning, not a terminal error
-		res.warn("DISCOVERY_PARTIAL", err.Error())
+		// invoking metricsOnly to tell if only the metrics APIs failed, which hold live metrics and nothing an export writes, its defined below
+		if metricsOnly(err) {
+			res.warn(MetricsUnavailable, err.Error())
+		} else {
+			res.warn("DISCOVERY_PARTIAL", err.Error())
+		}
 	}
 	kinds := map[schema.GroupKind]*typeInfo{}
 	var discovered []*typeInfo
@@ -321,6 +337,28 @@ func (c *ClusterCollector) discover(ctx context.Context, res *Result) ([]*typeIn
 	}
 	// invoking undiscovered for the groups that couldnt be read, its defined below
 	return discovered, kinds, undiscovered(lists, err), nil
+}
+
+// MetricsUnavailable is the code of the finding on a discovery that failed only for the metrics APIs, which hold live metrics and nothing an export writes, so the export lacks nothing
+const MetricsUnavailable = "METRICS_API_UNAVAILABLE"
+
+// metricsGroups are the aggregated APIs that serve live metrics, computed on read, metrics-server's and the custom and external metrics adapters'
+var metricsGroups = map[string]bool{"metrics.k8s.io": true, "custom.metrics.k8s.io": true, "external.metrics.k8s.io": true}
+
+// metricsOnly takes discovery's error and tells if every group version it failed for is one of metricsGroups
+func metricsOnly(err error) bool {
+	var p *discover.PartialError
+	// checking if its the partial error, if not it cant be told
+	if !errors.As(err, &p) || len(p.Failed) == 0 {
+		return false
+	}
+	// going through each failed group version, any other group means the export lacks it
+	for gvs := range p.Failed {
+		if gv, err := schema.ParseGroupVersion(gvs); err != nil || !metricsGroups[gv.Group] {
+			return false
+		}
+	}
+	return true
 }
 
 // undiscovered takes what discovery read and its error, and gives back an Unread entry, kind empty, per group whose every version failed, sorted by group

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -742,6 +743,57 @@ func checkMetadata(o *unstructured.Unstructured) error {
 		}
 	}
 	return nil
+}
+
+// UnbuildableKeys is the code of the finding on an object a cluster holds that the export leaves out, as a label or annotation key would fail the kustomize build
+const UnbuildableKeys = "UNBUILDABLE_KEY_SKIPPED"
+
+// unbuildableKeys takes an object and gives back its label and annotation keys kustomize would read as a number or true or false, as "metadata.labels: 9, true"
+// the API server takes any of them, but kustomize writes them back unquoted, so the whole build fails, quoting them in the file doesnt help, kustomize sets them again
+// its the check checkMetadata makes on --from-dir, for a live read, which leaves the object out rather than failing
+func unbuildableKeys(o *unstructured.Unstructured) []string {
+	var out []string
+	// checking labels and annotations
+	for _, f := range []string{"labels", "annotations"} {
+		m, _, err := unstructured.NestedStringMap(o.Object, "metadata", f)
+		// invoking keysSurviveKustomize on the whole map first, its defined below, so an object without such a key costs one check
+		if err != nil || keysSurviveKustomize(f, m) {
+			continue
+		}
+		var bad []string
+		// going through each key to name the ones that fail on their own
+		for k, v := range m {
+			if !keysSurviveKustomize(f, map[string]string{k: v}) {
+				bad = append(bad, strconv.Quote(k))
+			}
+		}
+		slices.Sort(bad)
+		out = append(out, "metadata."+f+": "+strings.Join(bad, ", "))
+	}
+	return out
+}
+
+// SkipUnbuildable takes the objects a cluster gave and leaves out each one whose label or annotation keys would fail the kustomize build, with a finding naming it and the keys
+// invoking unbuildableKeys to find them, its defined above
+func SkipUnbuildable(objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding) {
+	out := objs[:0:0]
+	var findings []*snapshotv1alpha1.Finding
+	// going through each object, keeping the ones that build
+	for _, o := range objs {
+		bad := unbuildableKeys(o.Unstructured)
+		// checking if it builds, if so its kept
+		if len(bad) == 0 {
+			out = append(out, o)
+			continue
+		}
+		// invoking resource.NewFinding to say why its left out and what to do, its defined in pkg/resource/resource.go
+		f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, UnbuildableKeys,
+			"%s left out: kustomize reads a key of it as a number or true or false, so no build can include it; rename the key in the cluster, or apply the object with kubectl apply -f (%s)",
+			o.Ref(), strings.Join(bad, "; "))
+		f.Namespace, f.Kinds, f.Names = o.GetNamespace(), []string{o.GetKind()}, []string{o.GetName()}
+		findings = append(findings, f)
+	}
+	return out, findings
 }
 
 // keysSurviveKustomize takes labels or annotations, by which of the two they are, and tells if kustomize keeps every key a string when it sets them

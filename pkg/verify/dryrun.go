@@ -169,6 +169,7 @@ func (c DynamicCluster) DryRunApply(ctx context.Context, gvr schema.GroupVersion
 // force is set, the question is what the export would do, not whether another field manager owns a field
 // only what the cluster's root kustomization.yaml builds is checked, as kubectl kustomize would build it, resources written for reference only under redacted/ are counted in Report.Skipped, and external-secrets/, which isnt applied, is left out
 // a server-side apply only changes the fields it sends, so a field missing from the export doesnt show up as a difference, lost fields are caught only when a resource lost all of its spec or data, see lostFields
+// and a default the export leaves out where the live object has another value, see defaultsDiffer
 type DryRunVerifier struct {
 	// Cluster is the cluster the export is checked against
 	Cluster Cluster
@@ -804,6 +805,9 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	}
 	// invoking applyComparable on both sides and sdiff.Fields to list the fields that differ, theyre defined below and in pkg/diff/diff.go
 	fields := sdiff.Fields(applyComparable(live.Object), applyComparable(result.Object))
+	// invoking defaultsDiffer for the defaults the export leaves out that the live object doesnt have, which the apply keeps unseen, its defined below
+	defaults := defaultsDiffer(obj, live)
+	fields = append(fields, defaults...)
 	// checking if no field differs, if so the resource is clean
 	if len(fields) == 0 {
 		return nil, nil
@@ -836,6 +840,10 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 			// the live value never went through the redactor, so redact.FieldValue replaces a secret in it before it reaches the terminal or the report, its defined in pkg/redact/embedded.go
 			// owners says who set the live value, its defined below
 			a, b := show.values(f)
+			// checking if its a default the export leaves out, if so the live value and the default are shown as they are, they dont differ in the dry-run
+			if slices.ContainsFunc(defaults, func(df sdiff.Field) bool { return df.Path == f.Path }) {
+				a, b = f.A, f.B
+			}
 			d.Fields = append(d.Fields, Field{Path: f.Path, Cluster: redact.FieldValue(f.Path, a), Export: redact.FieldValue(f.Path, b),
 				SetBy: owned.owners(f.Keys)})
 		}
@@ -868,7 +876,41 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	if d.Explanation == "" {
 		d.Hint = movedHint(obj, live, result, v.MovedSecrets)
 	}
+	// checking if a default the export leaves out differs, if so nothing above explains it, they read only what the dry-run changed
+	if len(defaults) > 0 {
+		d.Explanation, d.Hint = "", ""
+	}
 	return d, nil
+}
+
+// scaledPaths are the defaults defaultsDiffer leaves alone, as something scales them on the cluster, a HorizontalPodAutoscaler, KEDA or kubectl scale, and the export leaves them out for that too
+var scaledPaths = map[string]bool{"spec.replicas": true}
+
+// defaultsDiffer takes the exported object and the live one, and gives back each field the export leaves out as a default where the live object has another value
+// a server-side apply keeps a field it isnt sent, so applying the export here leaves the live value, but a new cluster gets the default, like a Service the cluster has as ExternalName and the export, without a type, makes ClusterIP
+// each is a field with the live value as A and the default as B, invoking normalize.OmittedDefaults for the defaults, its defined in pkg/normalize/omitted.go
+func defaultsDiffer(exported, live *unstructured.Unstructured) []sdiff.Field {
+	var out []sdiff.Field
+	// going through each default the export leaves out
+	for _, d := range normalize.OmittedDefaults(exported) {
+		path := strings.Join(d.Path, ".")
+		// checking if its scaled on the cluster, if so its left alone
+		if scaledPaths[path] {
+			continue
+		}
+		v, found, _ := unstructured.NestedFieldNoCopy(live.Object, d.Path...)
+		// checking if the live object has the field with another value, if so it differs, invoking normalize.Equal to compare as the rules do
+		if !found || normalize.Equal(v, d.Value) {
+			continue
+		}
+		keys := make([]string, len(d.Path))
+		// naming each step as managedFields does, for who set the live value
+		for i, k := range d.Path {
+			keys[i] = "f:" + k
+		}
+		out = append(out, sdiff.Field{Path: path, A: v, B: d.Value, Keys: keys})
+	}
+	return out
 }
 
 // controllerField is a top-level field a controller writes for its own bookkeeping, not what anyone asked for, with the managers that write it

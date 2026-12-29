@@ -908,5 +908,53 @@ func TestLocalOnlyRefusesOpenAPI(t *testing.T) {
 	}
 }
 
+// check that a Service the export leaves without a type, so ClusterIP, fails against a live ExternalName Service, though the dry-run keeps the live type, the chaos hunt's CH-6
+// and that a live type of ClusterIP, the default, and replicas a scaler set, stay clean
+func TestOmittedDefaultDiffers(t *testing.T) {
+	repo := writeRepo(t, map[string]string{
+		"kustomization.yaml": kustomization("web.yaml", "api.yaml"),
+		"web.yaml":           "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}\nspec: {ports: [{port: 80}], selector: {app: web}}\n",
+		"api.yaml":           "apiVersion: v1\nkind: Service\nmetadata: {name: api, namespace: shop}\nspec: {ports: [{port: 80}], selector: {app: api}}\n",
+	})
+	svc := func(name, typ string) *unstructured.Unstructured {
+		spec := map[string]any{"ports": []any{map[string]any{"port": int64(80)}}, "selector": map[string]any{"app": name}, "type": typ}
+		// checking if its ExternalName, if so it points outside the cluster, as kubectl create service externalname makes it
+		if typ == "ExternalName" {
+			spec["externalName"] = "example.com"
+		}
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Service",
+			"metadata": map[string]any{"name": name, "namespace": "shop", "managedFields": []any{map[string]any{"manager": "kubectl-create"}}}, "spec": spec}}
+	}
+	m := meta.NewDefaultRESTMapper(nil)
+	m.Add(schema.GroupVersionKind{Version: "v1", Kind: "Service"}, meta.RESTScopeNamespace)
+	// the dry-run gives back the live object, a server-side apply keeps a type it isnt sent
+	cluster := fakeCluster{live: map[string]*unstructured.Unstructured{"web": svc("web", "ExternalName"), "api": svc("api", "ClusterIP")}}
+	report, err := DryRunVerifier{Cluster: cluster, Mapper: m}.Verify(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking the ExternalName Service is the only difference, on its type, with the live value and the default
+	if len(report.Diffs) != 1 {
+		t.Fatalf("diffs %+v, want web's type only", report.Diffs)
+	}
+	d := report.Diffs[0]
+	if d.Ref != "Service shop/web" || d.Kind != KindChanged || len(d.Fields) != 1 || d.Fields[0].Path != "spec.type" ||
+		d.Fields[0].Cluster != "ExternalName" || d.Fields[0].Export != "ClusterIP" || d.Explanation != "" {
+		t.Errorf("web: %+v", d)
+	}
+	// checking the run fails, it passed before
+	if report.Passed() {
+		t.Error("passed with a Service whose type the export would change")
+	}
+	// checking replicas a scaler set arent counted, the export leaves them out for it
+	dep := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "web", "namespace": "shop"}, "spec": map[string]any{"selector": map[string]any{}}}}
+	live := dep.DeepCopy()
+	live.Object["spec"].(map[string]any)["replicas"] = int64(5)
+	if got := defaultsDiffer(dep, live); len(got) != 0 {
+		t.Errorf("replicas a scaler set: %+v", got)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
