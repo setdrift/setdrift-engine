@@ -300,7 +300,7 @@ azure_start_destinations() {
 # it prints what it did, gone, clean, deleted <the run's addresses> or updated <the run's addresses>|<the kept ones>, and returns 1 when it refuses
 # the caller checks the security group is in the node resource group
 guard_nsg_strip() {
-  local refuser=$1 services=$2 sub=$3 rg=$4 nsgname=$5 name=$6 run_ips=$7 start_ips=${8:-} before=${9:-} err out svc dests ip live etag url body
+  local refuser=$1 services=$2 sub=$3 rg=$4 nsgname=$5 name=$6 run_ips=$7 start_ips=${8:-} before=${9:-} err out svc dests ip live etag rule_url body
   local keep_ips=() drop_ips=()
   if [[ $name != k8s-azure-lb_* || $name == *[!A-Za-z0-9_.-]* || -z $nsgname || $nsgname == *[!A-Za-z0-9_.-]* || $sub == *[!A-Za-z0-9-]* || $rg == *[!A-Za-z0-9_.\(\)-]* ]]; then
     "$refuser" "$name of ${nsgname:-<none>} isnt a k8s-azure-lb_ security rule"
@@ -310,10 +310,10 @@ guard_nsg_strip() {
     "$refuser" "the run recorded no address, so no destination of $name can be shown to be its"
     return 1
   fi
-  url="https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Network/networkSecurityGroups/$nsgname/securityRules/$name?api-version=2024-05-01"
+  rule_url="https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Network/networkSecurityGroups/$nsgname/securityRules/$name?api-version=2024-05-01"
   err=$(mktemp)
   # reading the rule and its etag again just before the change
-  if ! out=$(az rest --method get --url "$url" 2>"$err"); then
+  if ! out=$(az rest --method get --url "$rule_url" 2>"$err"); then
     if grep -qiE 'notfound|not found|could not be found' "$err"; then
       rm -f "$err"
       echo gone
@@ -351,14 +351,14 @@ guard_nsg_strip() {
       return 1
     fi
     say "deleting security rule $name of $nsgname, its only destinations were the run's ${drop_ips[*]}"
-    az rest --method delete --url "$url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --output none ||
+    az rest --method delete --url "$rule_url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --output none ||
       { "$refuser" "deleting $name of $nsgname failed, or it changed since it was read"; return 1; }
     echo "deleted ${drop_ips[*]}"
     return 0
   fi
   say "taking the run's ${drop_ips[*]} out of security rule $name of $nsgname, keeping ${keep_ips[*]}"
   body=$(jq -c --args '{properties: (.properties | del(.provisioningState, .destinationAddressPrefix) | .destinationAddressPrefixes = $ARGS.positional)}' "${keep_ips[@]}" <<<"$out")
-  az rest --method put --url "$url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --body "$body" --output none ||
+  az rest --method put --url "$rule_url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --body "$body" --output none ||
     { "$refuser" "updating $name of $nsgname failed, or it changed since it was read"; return 1; }
   echo "updated ${drop_ips[*]}|${keep_ips[*]}"
 }
