@@ -16,7 +16,10 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
@@ -571,7 +574,7 @@ type translator struct {
 	// kept are the cloud identities kept, by namespace/serviceaccount, a second one for the same ServiceAccount under a key of its own
 	kept map[string]Identity
 	// jwtStores are the External Secrets AWS stores that authenticate with jwt, by the namespace/name of their ServiceAccount, jwtStoresOf gives them
-	jwtStores map[string][]string
+	jwtStores map[string][]*unstructured.Unstructured
 	// claimMin is the smallest size, in GiB rounded up, a claim of each StorageClass asks for, by class name
 	claimMin map[string]int
 	// profile is the target profile, nil when there's none
@@ -1841,7 +1844,13 @@ func (t *translator) podIdentityOf(ref string, o *unstructured.Unstructured) (st
 // so keeping only the association's role would break the store, and it's a decision with no default
 func (t *translator) storeRole(p *Patch, ref string, o *unstructured.Unstructured, k, role string) {
 	v := o.GetAnnotations()[k]
-	stores := append(slices.Clone(t.jwtStores[qualified(o)]), t.jwtStores["*/"+o.GetName()]...)
+	var stores []string
+	for _, st := range t.jwtStores[qualified(o)] {
+		// checking if the store's secret-store decision is equivalent, if so it moves to the target's secret manager and doesn't authenticate as this ServiceAccount there
+		if !t.storeMoves(st) {
+			stores = append(stores, st.GetKind()+" "+qualified(st))
+		}
+	}
 	if v == "" || v == role || len(stores) == 0 {
 		return
 	}
@@ -1851,7 +1860,7 @@ func (t *translator) storeRole(p *Patch, ref string, o *unstructured.Unstructure
 	switch t.decide(Decision{Feature: "identity-store/" + qualified(o), What: what, Options: []string{KeepSource, LeaveOut}, Basis: Fingerprint([]any{o.Object, stores})}) {
 	case KeepSource:
 		// kept beside the association's role under a key of its own, so RESTORE.md trusts both and the Pods are still given the association's
-		t.kept[qualified(o)+" external-secrets"] = Identity{Namespace: o.GetNamespace(), ServiceAccount: o.GetName(), Cloud: capability.AWS, ID: v, annotations: o.GetAnnotations(), audience: audienceOf(t.m.Cloud(capability.AWS).Identity, o.GetAnnotations())}
+		t.kept[qualified(o)+" external-secrets"] = Identity{Namespace: o.GetNamespace(), ServiceAccount: o.GetName(), Cloud: capability.AWS, ID: v, stores: stores, annotations: o.GetAnnotations(), audience: audienceOf(t.m.Cloud(capability.AWS).Identity, o.GetAnnotations())}
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s keeps its AWS role %s for the External Secrets stores %s: in AWS, have the role trust the %s cluster's OIDC issuer for it, as RESTORE.md shows", ref, v, strings.Join(stores, ", "), t.tgt.Name))
 	case LeaveOut:
 		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
@@ -1859,11 +1868,26 @@ func (t *translator) storeRole(p *Patch, ref string, o *unstructured.Unstructure
 	}
 }
 
+// storeMoves tells if an External Secrets store's secret-store decision is equivalent, chosen for the store as it is now, so it moves to the target's secret manager
+func (t *translator) storeMoves(o *unstructured.Unstructured) bool {
+	d, ok := t.chosen["secret-store/"+qualified(o)]
+	if !ok || d.Choose != Equivalent {
+		return false
+	}
+	basis := Fingerprint(o.Object)
+	if t.mode != ModeMatch {
+		basis = Fingerprint([]string{basis, t.mode})
+	}
+	return d.Basis == "" || d.Basis == basis
+}
+
 // jwtStoresOf takes the objects and gives back the External Secrets AWS stores that authenticate with jwt, by the namespace/name of the ServiceAccount each names
-// a SecretStore names one in its own namespace, a ClusterSecretStore one in the namespace it names, or else in each ExternalSecret's, keyed */name
+// a SecretStore names one in its own namespace, a ClusterSecretStore one in the namespace it names, or else in the namespace of each ExternalSecret that uses the store
 // external-secrets/external-secrets@v3.0.0 providers/v1/aws/auth/auth.go:278-281
-func jwtStoresOf(objs []*unstructured.Unstructured) map[string][]string {
-	out := map[string][]string{}
+func jwtStoresOf(objs []*unstructured.Unstructured) map[string][]*unstructured.Unstructured {
+	// invoking clusterStoreNamespaces for the namespaces each ClusterSecretStore is used in
+	used := clusterStoreNamespaces(objs)
+	out := map[string][]*unstructured.Unstructured{}
 	for _, o := range objs {
 		if o.GroupVersionKind().Group != "external-secrets.io" || (o.GetKind() != "SecretStore" && o.GetKind() != "ClusterSecretStore") {
 			continue
@@ -1872,14 +1896,110 @@ func jwtStoresOf(objs []*unstructured.Unstructured) map[string][]string {
 		if name == "" {
 			continue
 		}
-		ns := o.GetNamespace()
+		nss := []string{o.GetNamespace()}
 		if o.GetKind() == "ClusterSecretStore" {
-			ns = "*"
+			nss = slices.Sorted(maps.Keys(used[o.GetName()]))
 			if v, ok, _ := unstructured.NestedString(o.Object, "spec", "provider", "aws", "auth", "jwt", "serviceAccountRef", "namespace"); ok && v != "" {
-				ns = v
+				nss = []string{v}
 			}
 		}
-		out[ns+"/"+name] = append(out[ns+"/"+name], o.GetKind()+" "+qualified(o))
+		for _, ns := range nss {
+			out[ns+"/"+name] = append(out[ns+"/"+name], o)
+		}
+	}
+	return out
+}
+
+// clusterStoreNamespaces takes the objects and gives back, by ClusterSecretStore name, the namespaces of the ExternalSecrets that use it
+// a ClusterExternalSecret's ExternalSecrets are in the namespaces it lists, and those of the exported Namespaces its selectors match
+func clusterStoreNamespaces(objs []*unstructured.Unstructured) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	add := func(store, ns string) {
+		if out[store] == nil {
+			out[store] = map[string]bool{}
+		}
+		out[store][ns] = true
+	}
+	var nsObjs []*unstructured.Unstructured
+	for _, o := range objs {
+		if o.GroupVersionKind().Group == "" && o.GetKind() == "Namespace" {
+			nsObjs = append(nsObjs, o)
+		}
+	}
+	for _, o := range objs {
+		if o.GroupVersionKind().Group != "external-secrets.io" {
+			continue
+		}
+		switch o.GetKind() {
+		case "ExternalSecret":
+			for _, s := range clusterStoresOf(o.Object, "spec") {
+				add(s, o.GetNamespace())
+			}
+		case "ClusterExternalSecret":
+			stores := clusterStoresOf(o.Object, "spec", "externalSecretSpec")
+			if len(stores) == 0 {
+				continue
+			}
+			nss, _, _ := unstructured.NestedStringSlice(o.Object, "spec", "namespaces")
+			var sels []any
+			if v, ok, _ := unstructured.NestedMap(o.Object, "spec", "namespaceSelector"); ok {
+				sels = append(sels, v)
+			}
+			if v, ok, _ := unstructured.NestedSlice(o.Object, "spec", "namespaceSelectors"); ok {
+				sels = append(sels, v...)
+			}
+			for _, sel := range sels {
+				m, ok := sel.(map[string]any)
+				if !ok {
+					continue
+				}
+				var ls metav1.LabelSelector
+				if runtime.DefaultUnstructuredConverter.FromUnstructured(m, &ls) != nil {
+					continue
+				}
+				s, err := metav1.LabelSelectorAsSelector(&ls)
+				if err != nil {
+					continue
+				}
+				for _, n := range nsObjs {
+					if s.Matches(labels.Set(n.GetLabels())) {
+						nss = append(nss, n.GetName())
+					}
+				}
+			}
+			for _, s := range stores {
+				for _, ns := range nss {
+					add(s, ns)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// clusterStoresOf gives back the ClusterSecretStores an ExternalSecret spec at path names, in its secretStoreRef and the storeRefs of its data and dataFrom sources
+func clusterStoresOf(obj map[string]any, path ...string) []string {
+	spec, _, _ := unstructured.NestedMap(obj, path...)
+	refs := []any{spec["secretStoreRef"]}
+	for _, k := range []string{"data", "dataFrom"} {
+		items, _ := spec[k].([]any)
+		for _, it := range items {
+			if m, ok := it.(map[string]any); ok {
+				if src, ok := m["sourceRef"].(map[string]any); ok {
+					refs = append(refs, src["storeRef"])
+				}
+			}
+		}
+	}
+	var out []string
+	for _, r := range refs {
+		m, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, _ := m["name"].(string); name != "" && m["kind"] == "ClusterSecretStore" {
+			out = append(out, name)
+		}
 	}
 	return out
 }

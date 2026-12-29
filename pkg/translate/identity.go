@@ -27,6 +27,8 @@ type Identity struct {
 	TenantID string
 	// annotations are the ServiceAccount's, which tune the token its cloud's webhook gives, like IRSA's audience
 	annotations map[string]string
+	// stores are the External Secrets stores the identity is kept for, by kind and name, when its the role of their jwt ServiceAccount and not its Pods'
+	stores []string
 	// audience is the token's audience the cloud's webhook gives it, the ServiceAccount's annotation where the cloud reads one, else the cloud's, which the trust RESTORE.md writes must name
 	audience string
 }

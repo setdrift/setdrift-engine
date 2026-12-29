@@ -336,6 +336,13 @@ func TestPodIdentityJWTStore(t *testing.T) {
 	if v, _ := envAdded(patchFor(r, "Deployment", "web"), "AWS_ROLE_ARN"); v != "arn:aws:iam::111122223333:role/web-pod-identity" {
 		t.Errorf("web runs as %q", v)
 	}
+	// RESTORE.md says the controller requests the stores' token and names the stores in the role's heading
+	md := restore(r, RestoreInfo{})
+	for _, w := range []string{"The External Secrets controller requests the ServiceAccount's token", "**shop/web**, for the External Secrets stores ClusterSecretStore shared, SecretStore shop/orders, keeps AWS IAM role `arn:aws:iam::111122223333:role/web-irsa`", "**shop/web** keeps AWS IAM role `arn:aws:iam::111122223333:role/web-pod-identity`"} {
+		if !strings.Contains(md, w) {
+			t.Errorf("RESTORE.md lacks %q:\n%s", w, md)
+		}
+	}
 	// leave-out takes the annotation off and keeps only the association's role
 	d.Choose = LeaveOut
 	r = translateObjs(t, platform.EKS, platform.AKS, []Decision{*d}, src, objs...)
@@ -353,6 +360,79 @@ func TestPodIdentityJWTStore(t *testing.T) {
 	same := strings.Replace(web, "web-irsa", "web-pod-identity", 1)
 	if r := translateObjs(t, platform.EKS, platform.AKS, nil, src, same, store, runsAs("web", "{}", "app")); decisionFor(r, "identity-store/shop/web") != nil {
 		t.Errorf("asked with one role")
+	}
+}
+
+// check that a ClusterSecretStore whose jwt ServiceAccount has no namespace authenticates as it only in the namespaces of the ExternalSecrets that use the store
+// external-secrets/external-secrets@v3.0.0 providers/v1/aws/auth/auth.go:278-281
+func TestPodIdentityJWTClusterStore(t *testing.T) {
+	web := "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: web, namespace: shop, annotations: {eks.amazonaws.com/role-arn: 'arn:aws:iam::111122223333:role/web-irsa'}}"
+	cluster := "apiVersion: external-secrets.io/v1\nkind: ClusterSecretStore\nmetadata: {name: shared}\nspec: {provider: {aws: {service: SecretsManager, region: us-east-1, auth: {jwt: {serviceAccountRef: {name: web}}}}}}"
+	src := Source{CloudRead: true, Identities: []identity.Report{
+		{ServiceAccount: "shop/web", Cloud: capability.AWS, Identity: "arn:aws:iam::111122223333:role/web-pod-identity", Statements: s3Read, Via: identity.PodIdentity},
+	}}
+	es := func(ns, kind string) string {
+		return "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: db, namespace: " + ns + "}\nspec: {secretStoreRef: {name: shared, kind: " + kind + "}}"
+	}
+	asked := func(objs ...string) bool {
+		r := translateObjs(t, platform.EKS, platform.AKS, nil, src, append([]string{web, cluster, runsAs("web", "{}", "app")}, objs...)...)
+		return decisionFor(r, "identity-store/shop/web") != nil
+	}
+	if asked() {
+		t.Errorf("asked with no ExternalSecret using the store")
+	}
+	if asked(es("billing", "ClusterSecretStore")) {
+		t.Errorf("asked for an ExternalSecret in another namespace")
+	}
+	if asked(es("shop", "SecretStore")) {
+		t.Errorf("asked for an ExternalSecret using a SecretStore of that name")
+	}
+	if !asked(es("shop", "ClusterSecretStore")) {
+		t.Errorf("not asked for an ExternalSecret in its namespace")
+	}
+	from := "apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: db, namespace: shop}\nspec: {dataFrom: [{sourceRef: {storeRef: {name: shared, kind: ClusterSecretStore}}}]}"
+	if !asked(from) {
+		t.Errorf("not asked for a dataFrom source")
+	}
+	// a ClusterExternalSecret's ExternalSecrets are in the namespaces it lists or its selectors match
+	ces := func(spec string) string {
+		return "apiVersion: external-secrets.io/v1\nkind: ClusterExternalSecret\nmetadata: {name: db}\nspec: {" + spec + ", externalSecretSpec: {secretStoreRef: {name: shared, kind: ClusterSecretStore}}}"
+	}
+	ns := "apiVersion: v1\nkind: Namespace\nmetadata: {name: shop, labels: {team: shop}}"
+	if !asked(ces("namespaces: [shop]")) {
+		t.Errorf("not asked for a listed namespace")
+	}
+	if !asked(ns, ces("namespaceSelectors: [{matchLabels: {team: shop}}]")) {
+		t.Errorf("not asked for a matched namespace")
+	}
+	if asked(ns, ces("namespaceSelectors: [{matchLabels: {team: billing}}]")) {
+		t.Errorf("asked for an unmatched namespace")
+	}
+}
+
+// check that a store whose secret-store decision is equivalent, so it moves to the target's secret manager, asks nothing about its jwt ServiceAccount's role
+func TestPodIdentityJWTStoreMoves(t *testing.T) {
+	web := "apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: web, namespace: shop, annotations: {eks.amazonaws.com/role-arn: 'arn:aws:iam::111122223333:role/web-irsa'}}"
+	store := "apiVersion: external-secrets.io/v1\nkind: SecretStore\nmetadata: {name: orders, namespace: shop}\nspec: {provider: {aws: {service: SecretsManager, region: us-east-1, auth: {jwt: {serviceAccountRef: {name: web}}}}}}"
+	src := Source{CloudRead: true, Identities: []identity.Report{
+		{ServiceAccount: "shop/web", Cloud: capability.AWS, Identity: "arn:aws:iam::111122223333:role/web-pod-identity", Statements: s3Read, Via: identity.PodIdentity},
+	}}
+	objs := []string{web, store, runsAs("web", "{}", "app")}
+	r := translateObjs(t, platform.EKS, platform.AKS, nil, src, objs...)
+	d := decisionFor(r, "secret-store/shop/orders")
+	if d == nil || decisionFor(r, "identity-store/shop/web") == nil {
+		t.Fatalf("not asked: %+v", r.Decisions)
+	}
+	d.Choose = Equivalent
+	r = translateObjs(t, platform.EKS, platform.AKS, []Decision{*d}, src, objs...)
+	if d := decisionFor(r, "identity-store/shop/web"); d != nil {
+		t.Errorf("asked for a store that moves: %+v", d)
+	}
+	// the store changed since, so its decision is asked again and so is the role
+	changed := strings.Replace(store, "us-east-1", "us-west-2", 1)
+	r = translateObjs(t, platform.EKS, platform.AKS, []Decision{*d}, src, web, changed, runsAs("web", "{}", "app"))
+	if decisionFor(r, "identity-store/shop/web") == nil {
+		t.Errorf("not asked for a changed store")
 	}
 }
 
