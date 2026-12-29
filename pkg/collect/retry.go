@@ -42,6 +42,7 @@ func (c *ClusterCollector) retryFailed(ctx context.Context, res *Result, tasks [
 				rules = &namespaceRules{names: listedNamespaces(tasks, results), allowed: map[string][]any{}}
 			}
 			// invoking perNamespace to list it in the namespaces that allow it, its defined below
+			// the retry's error decides, so a timeout or a 5xx there is that failure, never a refusal, a Secrets one included
 			if r, ok := c.perNamespace(ctx, t, rules); ok {
 				results[i] = r
 			}
@@ -91,7 +92,9 @@ func listedNamespaces(tasks []listTask, results []listResult) []string {
 
 // perNamespace takes a namespaced type the cluster refused to list across namespaces and lists it in each namespace a rules review allows it in
 // a namespace the review couldnt answer for is tried as well, the list then says, and the namespaces left are recorded as denied, so the type shows as unread there
-// ok is false when no namespace allows it, or every one tried refused it, the type then stays failed
+// core Secrets are tried only where a review answered in full and allows them, a view-only role like EKS's AmazonEKSViewPolicy refuses them everywhere and its webhook authorizer answers every review incomplete, so trying would only add a refusal per namespace to the audit log
+// ok is false when no namespace allows it, the type then stays refused
+// when the lists fail, the result holds their error, a refusal in every namespace tried or the first other error, so a timeout is never read as a refusal
 func (c *ClusterCollector) perNamespace(ctx context.Context, t listTask, rules *namespaceRules) (listResult, bool) {
 	// checking if the namespaces havent been asked about, if so invoking ask to ask about each once, its defined below
 	if !rules.asked {
@@ -102,8 +105,8 @@ func (c *ClusterCollector) perNamespace(ctx context.Context, t listTask, rules *
 	// going through each namespace, trying the ones that allow listing the type, or that the review couldnt answer for
 	for _, ns := range rules.names {
 		rs, answered := rules.allowed[ns]
-		// invoking allowsList to read the rules, its defined below
-		if !answered || allowsList(rs, gr) {
+		// invoking allowsList to read the rules, its defined below, and coreSecrets, its defined in cluster.go, as Secrets need the review's answer
+		if (!answered && !coreSecrets(t.info.gvr)) || (answered && allowsList(rs, gr)) {
 			try = append(try, ns)
 		} else {
 			denied = append(denied, ns)
@@ -119,9 +122,9 @@ func (c *ClusterCollector) perNamespace(ctx context.Context, t listTask, rules *
 	scoped.readable = true
 	// invoking listOne to list it, its defined in cluster.go
 	r := scoped.listOne(ctx, t)
-	// checking if it failed in every namespace tried, if so it stays failed
+	// checking if it failed, if so its that error, a refusal in every namespace tried or the first other error, the way paginate gives it back
 	if r.err != nil {
-		return listResult{}, false
+		return listResult{err: r.err}, true
 	}
 	r.denied = append(r.denied, denied...)
 	slices.Sort(r.denied)
@@ -130,6 +133,7 @@ func (c *ClusterCollector) perNamespace(ctx context.Context, t listTask, rules *
 
 // ask sends a SelfSubjectRulesReview for each namespace, up to 8 at once, and keeps the rules of each one the review answered in full
 // the review is never refused, so it leaves no refusal in the audit log, and its one request per namespace for every type
+// an incomplete answer, as a webhook authorizer like EKS's gives, leaves the namespace unanswered, perNamespace then tries it for any type but core Secrets
 func (c *ClusterCollector) ask(ctx context.Context, rules *namespaceRules) {
 	rules.asked = true
 	got := make([][]any, len(rules.names))

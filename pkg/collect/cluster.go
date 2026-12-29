@@ -695,8 +695,12 @@ func (c *ClusterCollector) hydrate(ctx context.Context, res *Result, partials []
 				// if so its a warning, the stubs are marked gone and unreadable and their children are fetched next round
 				if kube.IsObjectError(err) {
 					// checking if its core Secrets the cluster refused to get, if so its what a view-only role does, as for a refused list
+					// the scope records Secrets as unread, so the pipeline still finds the Secrets the objects name, for RESTORE.md
 					if apierrors.IsForbidden(err) && coreSecrets(pt.gvr) {
 						res.warn(SecretsNotListed, fmt.Sprintf(secretsRefused, " in full"))
+						if res.Scope != nil {
+							res.Scope.Unread = append(res.Scope.Unread, &snapshotv1alpha1.Unread{Group: pt.gvr.Group, Kind: pt.kind, Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN})
+						}
 					} else {
 						res.warn("HYDRATE_FAILED", fmt.Sprintf("%s: %v", pt.gvr, err))
 					}
