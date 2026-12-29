@@ -485,7 +485,7 @@ func (o *verifyOptions) gkeLoadBalancers(info *kustomize.ExportInfo, root, targe
 		return nil, err
 	}
 	// invoking checkGKELoadBalancers, its defined in verifygkelb.go
-	return checkGKELoadBalancers(objs, o.namespaces, true, info.KubernetesVersion, true, o.serverVersion), nil
+	return checkGKELoadBalancers(objs, o.namespaces, info.KubernetesVersion, o.serverVersion), nil
 }
 
 // finish takes the document and prints the result, writes the report and the sarif when asked for, and gives back the error a failed run ends with

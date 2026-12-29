@@ -31,11 +31,8 @@ type loadBalancerCheck struct {
 }
 
 // checkGKELoadBalancers takes what was checked and both sides' GKE versions, and gives back the external LoadBalancer Services naming no class, nil when theres none or the move doesnt cross 1.37
-// sourceGKE and targetGKE say each side is GKE, a version that doesnt read is taken as unknown and nothing is said
-func checkGKELoadBalancers(objs []*unstructured.Unstructured, namespaces []string, sourceGKE bool, sourceVersion string, targetGKE bool, targetVersion string) *loadBalancerCheck {
-	if !sourceGKE || !targetGKE {
-		return nil
-	}
+// both sides are GKE, a version that doesnt read is taken as unknown and nothing is said
+func checkGKELoadBalancers(objs []*unstructured.Unstructured, namespaces []string, sourceVersion, targetVersion string) *loadBalancerCheck {
 	src, err := version.ParseGeneric(sourceVersion)
 	if err != nil || src.AtLeast(gkeBackendServiceDefault) {
 		return nil
@@ -57,9 +54,10 @@ func checkGKELoadBalancers(objs []*unstructured.Unstructured, namespaces []strin
 	n := len(c.Services)
 	them := text.Word(n, "it", "them")
 	c.Message = fmt.Sprintf("%s %s no loadBalancerClass. GKE %s gave %s a target pool-based load balancer, and GKE %s here gives %s a backend service-based one. "+
-		"The external IP changes too, unless spec.loadBalancerIP or the networking.gke.io/load-balancer-ip-addresses annotation names a static address you reserved. "+
+		"Like any Service created on another cluster, %s a new external IP unless spec.loadBalancerIP names a static address you reserved in this cluster's region. "+
 		"To keep a target pool, set spec.loadBalancerClass to %s.",
-		text.Plural(n, "LoadBalancer Service", "LoadBalancer Services"), text.Word(n, "names", "name"), sourceVersion, them, targetVersion, them, gkeLegacyExternalClass)
+		text.Plural(n, "LoadBalancer Service", "LoadBalancer Services"), text.Word(n, "names", "name"), sourceVersion, them, targetVersion, them,
+		text.Word(n, "it gets", "each gets"), gkeLegacyExternalClass)
 	return c
 }
 
@@ -70,13 +68,17 @@ func takesDefaultGKELoadBalancer(o *unstructured.Unstructured) bool {
 	if typ != "LoadBalancer" || cls != "" {
 		return false
 	}
+	// checking if it serves IPv6, if so its backend service-based already, target pools dont serve IPv6
+	families, _, _ := unstructured.NestedStringSlice(o.Object, "spec", "ipFamilies")
+	if slices.Contains(families, "IPv6") {
+		return false
+	}
 	a := o.GetAnnotations()
 	// checking if its internal, by the annotation or the older one GKE still reads, or already asks for a backend service-based load balancer
 	if strings.EqualFold(a["networking.gke.io/load-balancer-type"], "Internal") || strings.EqualFold(a["cloud.google.com/load-balancer-type"], "Internal") {
 		return false
 	}
-	_, rbs := a["cloud.google.com/l4-rbs"]
-	return !rbs
+	return !strings.EqualFold(a["cloud.google.com/l4-rbs"], "enabled")
 }
 
 // printLoadBalancers takes the output and the check, and says which Services get another load balancer
