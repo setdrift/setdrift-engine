@@ -544,13 +544,21 @@ func (pl *placer) gpuAbsentTerm(term map[string]any) map[string]any {
 		em, _ := e.(map[string]any)
 		if k, _ := em["key"].(string); slices.Contains(pl.gpuNone, k) && em["operator"] == "In" && fmt.Sprint(em["values"]) == "[0]" {
 			out = append(out, map[string]any{"key": k, "operator": "DoesNotExist"})
+			// a node pool's GPU node leaves the count off too, so the label the target writes on those is asked not to exist
+			for _, l := range pl.t.tgt.Translate.Nodes.GPUPoolLabels {
+				out = withExprs(out, []any{map[string]any{"key": l, "operator": "DoesNotExist"}})
+			}
 			continue
 		}
 		out = append(out, e)
 	}
 	nt := maps.Clone(term)
 	nt["matchExpressions"] = out
-	pl.p.Why = append(pl.p.Why, fmt.Sprintf("the term is written again with %s DoesNotExist, since %s's node pools outside node auto-provisioning leave the label off", strings.Join(pl.gpuNone, ", "), pl.t.tgt.Name))
+	what := strings.Join(pl.gpuNone, ", ") + " DoesNotExist"
+	if l := pl.t.tgt.Translate.Nodes.GPUPoolLabels; len(l) > 0 {
+		what += " and " + strings.Join(l, ", ") + " DoesNotExist, which keeps their GPU nodes out"
+	}
+	pl.p.Why = append(pl.p.Why, fmt.Sprintf("the term is written again with %s, since %s's node pools outside node auto-provisioning leave the label off", what, pl.t.tgt.Name))
 	pl.gpuNone = nil
 	return nt
 }

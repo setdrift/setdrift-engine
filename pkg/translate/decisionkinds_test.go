@@ -51,6 +51,8 @@ var decisionKinds = []struct {
 	{"https-only/Ingress/shop/web", [][]string{{LeaveOut, AllowPlain}, {Equivalent, AllowPlain}}},
 	{"default-deny/Deployment/shop/web", [][]string{{Equivalent, AcceptUnenforced}}},
 	{"secret-files/shop/orders", [][]string{{AsIs, LeaveOut}}},
+	{"storage-attributes/fast", [][]string{{AsIs, LeaveOut}}},
+	{"node-exclusion/Deployment/shop/web", [][]string{{AsIs, LeaveOut}}},
 	{"secret-identity/SecretProviderClass/shop/orders", [][]string{{Equivalent, LeaveOut}, {KeepSource, Equivalent, LeaveOut}, {AsIs, LeaveOut}}},
 }
 

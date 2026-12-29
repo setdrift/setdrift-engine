@@ -51,13 +51,6 @@ spec:
 }
 
 // decisionOf gives back the decision of a feature, nil when theres none
-func decisionOf(r *Result, f string) *Decision {
-	if i := slices.IndexFunc(r.Decisions, func(d Decision) bool { return d.Feature == f }); i >= 0 {
-		return &r.Decisions[i]
-	}
-	return nil
-}
-
 // check that a Key Vault class moved to AWS's provider, mounted by Pods that keep their Azure identity, waits for a decision, and each choice does what it says
 func TestSecretClassIdentityMismatch(t *testing.T) {
 	objs := akvObjects(t)
@@ -144,6 +137,158 @@ metadata:
 	r, _ = Translate(objs, platform.EKS, platform.GKE, load(t), []Decision{{Feature: "secret-store/shop/aws", Choose: Equivalent}, {Feature: f, Choose: LeaveOut}}, Source{})
 	if p := patchFor(r, "SecretStore", "aws"); p == nil || !p.Delete {
 		t.Errorf("leave-out kept the store: %+v", p)
+	}
+}
+
+// check that a ClusterSecretStore naming no namespace for its ServiceAccount is always asked, it reads as the ServiceAccount of that name wherever it's used
+func TestClusterStoreNoNamespaceAsked(t *testing.T) {
+	objs := []*unstructured.Unstructured{u(t, `
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata: {name: aws}
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+      region: us-east-1
+      auth: {jwt: {serviceAccountRef: {name: orders}}}`), u(t, `
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders
+  namespace: shop
+  annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::111111111111:role/orders"}`)}
+	r, err := Translate(objs, platform.EKS, platform.GKE, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := decisionOf(r, "secret-identity/ClusterSecretStore/aws")
+	if d == nil || d.Default != "" || !strings.Contains(d.What, "shop/orders") {
+		t.Fatalf("decision %+v", d)
+	}
+}
+
+// check that a store of a provider SetDrift doesn't know, Vault's AWS IAM auth, is asked when its ServiceAccount loses the identity it had on the source, and not when it keeps it
+func TestVaultStoreIdentityAsked(t *testing.T) {
+	objs := []*unstructured.Unstructured{u(t, `
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: {name: vault, namespace: shop}
+spec:
+  provider:
+    vault:
+      server: https://vault.acme.example
+      auth:
+        iam:
+          region: us-east-1
+          vaultRole: orders
+          jwt: {serviceAccountRef: {name: orders}}`), u(t, `
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders
+  namespace: shop
+  annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::111111111111:role/orders"}`)}
+	const f = "secret-identity/SecretStore/shop/vault"
+	r, err := Translate(objs, platform.EKS, platform.GKE, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := decisionOf(r, f); d != nil {
+		t.Errorf("identity kept, decision %+v", d)
+	}
+	r, _ = Translate(objs, platform.EKS, platform.GKE, load(t), []Decision{{Feature: "identity/shop/orders", Choose: LeaveOut}}, Source{})
+	if d := decisionOf(r, f); d == nil || d.Default != "" || !slices.Equal(d.Options, []string{AsIs, LeaveOut}) {
+		t.Errorf("decision %+v", d)
+	}
+}
+
+// check that a store naming no ServiceAccount and no credentials, which runs as the External Secrets controller's identity, is asked
+func TestAmbientStoreAsked(t *testing.T) {
+	objs := []*unstructured.Unstructured{u(t, `
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: {name: aws, namespace: shop}
+spec:
+  provider:
+    aws: {service: SecretsManager, region: us-east-1}`), u(t, `
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: {name: keys, namespace: shop}
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+      region: us-east-1
+      auth: {secretRef: {accessKeyIDSecretRef: {name: aws, key: id}, secretAccessKeySecretRef: {name: aws, key: secret}}}`)}
+	r, err := Translate(objs, platform.EKS, platform.GKE, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := decisionOf(r, "secret-identity/SecretStore/shop/aws"); d == nil || !strings.Contains(d.What, "controller") {
+		t.Errorf("decision %+v", d)
+	}
+	if d := decisionOf(r, "secret-identity/SecretStore/shop/keys"); d != nil {
+		t.Errorf("static keys, decision %+v", d)
+	}
+}
+
+// check that a namespaced store reads as the ServiceAccount in its own namespace, whatever namespace its ref names
+func TestNamespacedStoreOwnNamespace(t *testing.T) {
+	objs := []*unstructured.Unstructured{u(t, `
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: {name: aws, namespace: shop}
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+      region: us-east-1
+      auth: {jwt: {serviceAccountRef: {name: orders, namespace: other}}}`), u(t, `
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders
+  namespace: shop
+  annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::111111111111:role/orders"}`)}
+	r, err := Translate(objs, platform.EKS, platform.GKE, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := decisionOf(r, "secret-identity/SecretStore/shop/aws"); d != nil {
+		t.Errorf("decision %+v, want none", d)
+	}
+}
+
+// check that keep-source isn't offered when one mounter has the target cloud's identity, it can't read the source's provider
+func TestSecretClassKeepNeedsEveryMounter(t *testing.T) {
+	objs := append(akvObjects(t), u(t, `
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: billing
+  namespace: shop
+  annotations: {azure.workload.identity/client-id: "22222222-2222-2222-2222-222222222222"}`), u(t, `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: billing, namespace: shop}
+spec:
+  selector: {matchLabels: {app: billing}}
+  template:
+    metadata: {labels: {app: billing}}
+    spec:
+      serviceAccountName: billing
+      containers: [{name: app, image: acme/billing}]
+      volumes:
+      - name: secrets
+        csi: {driver: secrets-store.csi.k8s.io, readOnly: true, volumeAttributes: {secretProviderClass: kv}}`))
+	prof := &targetprofile.Profile{Map: targetprofile.Map{Identities: map[string]string{"shop/orders": "arn:aws:iam::111111111111:role/orders"}}}
+	r, err := Translate(objs, platform.AKS, platform.EKS, load(t), nil, Source{Profile: prof})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := decisionOf(r, "secret-identity/SecretProviderClass/shop/kv"); d == nil || !slices.Equal(d.Options, []string{Equivalent, LeaveOut}) {
+		t.Errorf("decision %+v", d)
 	}
 }
 

@@ -53,6 +53,40 @@ func TestNonZonalPremiumSSD(t *testing.T) {
 		if params["skuName"] != "Premium_LRS" || params["DiskIOPSReadWrite"] != nil || !strings.Contains(whys(r), "Name the target's zones in target.zones to write PremiumV2_LRS") {
 			t.Errorf("%s: %+v\n%s", class, params, whys(r))
 		}
+		// the IOPS Premium SSD can't take are a below-source decision with no default, never dropped silently
+		if d := decisionOf(r, "storage-floor/fast"); d == nil || d.Default != "" || !slices.Equal(d.Options, []string{BelowSource, LeaveOut}) {
+			t.Errorf("%s: decision %+v", class, d)
+		}
+		r, _ = Translate(objs, platform.EKS, platform.AKS, load(t), []Decision{{Feature: "storage-floor/fast", Choose: LeaveOut}}, Source{})
+		if p := patchFor(r, "StorageClass", "fast"); p == nil || !p.Delete {
+			t.Errorf("%s: leave-out kept the class %+v", class, p)
+		}
+	}
+	// gp3 at its baseline loses nothing, so there's nothing to ask
+	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: ebs.csi.aws.com\nparameters: {type: gp3, iops: \"3000\"}")}
+	if r, _ := Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{}); decisionOf(r, "storage-floor/fast") != nil {
+		t.Errorf("baseline gp3 asked: %+v", r.Decisions)
+	}
+}
+
+// check that io2 above Premium SSD v2's maximum, promoted to Ultra Disk, which attaches only to VMs in a zone too, is Premium SSD without zones and asks the same
+func TestNonZonalUltraDisk(t *testing.T) {
+	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"100000\"}")}
+	r, err := Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := patchFor(r, "StorageClass", "fast")
+	if params := opAt(p, "/parameters").Value.(map[string]any); params["skuName"] != "Premium_LRS" {
+		t.Errorf("params %+v", params)
+	}
+	if d := decisionOf(r, "storage-floor/fast"); d == nil || d.Default != "" {
+		t.Errorf("decision %+v", d)
+	}
+	// source-floor refuses it too
+	r, _ = Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{Mode: ModeSourceFloor})
+	if d := decisionOf(r, "storage-floor/fast"); d == nil || d.Default != "" {
+		t.Errorf("source-floor decision %+v", d)
 	}
 }
 

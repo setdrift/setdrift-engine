@@ -28,7 +28,7 @@ func TestNodeResourceGroupCopied(t *testing.T) {
 		for _, want := range []string{
 			"Copy, don't reuse, the disks of `shop/data-db-0`",
 			"**Azure Files shares.** These shares are in the source cluster's node",
-			`azcopy copy "https://f1234abcd.file.core.windows.net/pvc-2" "https://$DST_ACCOUNT.file.core.windows.net/pvc-2" --recursive`,
+			`azcopy copy "https://f1234abcd.file.core.windows.net/pvc-2" "https://$DST_ACCOUNT.file.core.windows.net/pvc-2" --recursive --preserve-permissions=true --preserve-info=true`,
 			`NEW="$DST_ACCOUNT_RG#$DST_ACCOUNT#pvc-2"`,
 		} {
 			if !strings.Contains(got, want) {
@@ -52,6 +52,51 @@ func TestOddShareNotWritten(t *testing.T) {
 	}
 	if !strings.Contains(got, "Copy each the same way by hand") {
 		t.Errorf("no by-hand line:\n%s", got)
+	}
+}
+
+// check that a copied share's new account is one the target cluster can read: its kubelet identity gets a role reading the key, no key is printed, and the share keeps its size
+// kubernetes-sigs/azurefile-csi-driver@v1.35.11 pkg/azurefile/azurefile.go:1046-1070 reads an SMB share's key with the cluster's identity when no Secret holds it
+func TestCopiedShareReadable(t *testing.T) {
+	s := ownedSnapshot("MC_acme_prod_eastus2")
+	s.Inventory.Volumes[1].Capacity = "50Gi"
+	got := emitPlaybooks(t, s, "platform/azure/aks/RESTORE.md")
+	for _, want := range []string{
+		`KUBELET_ID=$(az aks show -g "$DST_RG" -n "$DST_CLUSTER" --query identityProfile.kubeletidentity.objectId -o tsv)`,
+		`az role assignment create --assignee-object-id "$KUBELET_ID" --assignee-principal-type ServicePrincipal --role "Reader and Data Access"`,
+		"--name pvc-2 --enabled-protocols SMB --quota 50   # a Premium share starts at 100",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("RESTORE.md lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "keys list") || strings.Contains(got, "account-key") {
+		t.Errorf("RESTORE.md reads a key:\n%s", got)
+	}
+}
+
+// check that an NFS share, by its class's protocol, is made NFS and copied as NFS, with a note on what AzCopy copies of it
+func TestCopiedNFSShare(t *testing.T) {
+	s := aksSnapshot(&snapshotv1alpha1.AzureInventory{ClusterName: "prod", ResourceGroup: "acme-prod", NodeResourceGroup: "MC_acme_prod_eastus2"})
+	s = withVolume(s, "azurefile-nfs", "file.csi.azure.com", `{"protocol":"nfs"}`, "file.csi.azure.com", "MC_acme_prod_eastus2#f1234abcd#pvc-3###shop", "")
+	got := emitPlaybooks(t, s, "platform/azure/aks/RESTORE.md")
+	for _, want := range []string{"--name pvc-3 --enabled-protocols NFS", "--from-to=FileNFSFileNFS", "are NFS. AzCopy copies an NFS share only between"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("RESTORE.md lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+// check that without the node resource group's name, which --cloud reads, RESTORE.md prints it, so disks and shares in one of a custom name are still copied
+func TestNodeResourceGroupChecked(t *testing.T) {
+	got := emitPlaybooks(t, ownedSnapshot(""), "platform/azure/aks/RESTORE.md")
+	for _, want := range []string{"**Check the source's node resource group.**", "az aks show -g acme-prod -n prod --query nodeResourceGroup -o tsv", "The disks and shares are in `acme-data`."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("RESTORE.md lacks %q:\n%s", want, got)
+		}
+	}
+	if got := emitPlaybooks(t, ownedSnapshot("MC_acme_prod_eastus2"), "platform/azure/aks/RESTORE.md"); strings.Contains(got, "Check the source's node resource group") {
+		t.Errorf("named node resource group still checked:\n%s", got)
 	}
 }
 

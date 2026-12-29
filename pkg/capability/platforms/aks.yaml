@@ -129,6 +129,9 @@ translate:
       parameter: skuName
       values: [UltraSSD_LRS]
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: UltraSSD_LRS, cachingMode: None}}
+      # Ultra Disk too attaches only to VMs in a zone in a region with zones that support it, so without zones in the target profile it's Premium SSD, as above
+      # https://learn.microsoft.com/azure/virtual-machines/disks-types#ultra-disks read 2026-12-29
+      nonZonal: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}
       shape: [cachingMode]
       hostCache: cachingMode
       hostCacheOff: [None]
@@ -306,6 +309,8 @@ translate:
     # node autoprovisioning sets it on every node it creates, 0 without GPUs
     gpuCount: [karpenter.azure.com/sku-gpu-count]
     gpuCountZero: true
+    # AKS writes the accelerator on its node pools' GPU nodes, nvidia, and no value on the others, https://learn.microsoft.com/azure/aks/use-labels#unavailable-labels read 2026-12-29
+    gpuPoolLabels: [kubernetes.azure.com/accelerator]
     # AKS doesnt taint GPU nodes itself, the taint here is the one its GPU node pool docs set, https://learn.microsoft.com/azure/aks/use-nvidia-gpu
     # its spot taint is set by AKS on every Spot node pool, https://learn.microsoft.com/azure/aks/spot-node-pool
     # sku=gpu:NoSchedule is AKS's documented convention, not a taint AKS sets itself

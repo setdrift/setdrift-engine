@@ -79,10 +79,16 @@ func homeProfile(t *testing.T, objs []*unstructured.Unstructured, d platform.Dis
 // translatedWith is translated with a target profile, nil for none
 func translatedWith(t *testing.T, objs []*unstructured.Unstructured, from, to platform.Distribution, prof *targetprofile.Profile) []*unstructured.Unstructured {
 	t.Helper()
+	return translatedChoosing(t, objs, from, to, prof, nil)
+}
+
+// translatedChoosing is translatedWith with decisions made, for those with no default
+func translatedChoosing(t *testing.T, objs []*unstructured.Unstructured, from, to platform.Distribution, prof *targetprofile.Profile, ds []Decision) []*unstructured.Unstructured {
+	t.Helper()
 	root := writeSet(t, objs)
 	// invoking Translate with the source region, its defined in translate.go
 	// the source was read with --cloud, so GKE's HttpLoadBalancing add-on is known on, as it is by default
-	r, err := Translate(objs, from, to, load(t), nil, Source{Region: "us-east-2", Profile: prof, Addons: []string{"httpLoadBalancing"}, AddonsRead: true})
+	r, err := Translate(objs, from, to, load(t), ds, Source{Region: "us-east-2", Profile: prof, Addons: []string{"httpLoadBalancing"}, AddonsRead: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -74,6 +74,8 @@ func (d *restoreData) volumes(p *playbook, out *outDir) (bool, error) {
 	if shares := d.ownedShares(vols); len(shares) > 0 {
 		d.azureFileSteps(p, shares)
 	}
+	// invoking nodeGroupCheck for the command that names the source's node resource group when the export doesn't, its defined in restore_disks.go
+	d.nodeGroupCheck(p, vols)
 	// checking if there are persistent disks, if so gceDiskSteps writes their snapshot and copy commands
 	if len(gce) > 0 {
 		d.gceDiskSteps(p, gce)

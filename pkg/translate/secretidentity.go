@@ -1,18 +1,18 @@
 // checks that a secret store and the ServiceAccount it reads as are on the same cloud on the target, and makes a mismatch a decision, never written silently
 // a SecretProviderClass moved to the target's provider needs the target cloud's identity on the Pods' ServiceAccount, the AWS provider an IRSA role or Pod Identity, aws/secrets-store-csi-driver-provider-aws@4.0.0 server/server.go:167-176,
 // Azure's a managed identity federated to it, Azure/secrets-store-csi-driver-provider-azure@v1.8.2 pkg/auth/auth.go:193-215, so a source identity kept on the ServiceAccount, or none, fails the mount
-// an External Secrets store reads as the ServiceAccount its auth names, external-secrets/external-secrets@v3.0.0 apis/externalsecrets/v1/secretstore_aws_types.go:51, secretstore_azurekv_types.go:110 and secretstore_gcpsm_types.go:54
+// an External Secrets store or generator reads as each ServiceAccount a serviceAccountRef in its spec names, saRefs in translate.go gives them, or as the controller's own when it names none
 
 package translate
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
@@ -111,9 +111,11 @@ func (t *translator) providerClass(o *unstructured.Unstructured, objs []*unstruc
 	var off []string
 	keep := true
 	for _, sa := range mounters(objs, o.GetNamespace(), o.GetName()) {
-		if c := t.identityCloud(sa); c != t.tgt.Cloud {
+		c := t.identityCloud(sa)
+		// keep-source reads the source's provider, so every mounter needs the source cloud's identity, one with the target's can't read it
+		keep = keep && c == src
+		if c != t.tgt.Cloud {
 			off = append(off, t.identityText(sa))
-			keep = keep && c == src
 		}
 	}
 	if len(off) == 0 {
@@ -140,46 +142,132 @@ func (t *translator) providerClass(o *unstructured.Unstructured, objs []*unstruc
 	}
 }
 
-// storeAccount gives back the ServiceAccount an External Secrets store reads as, by namespace/name, empty when its auth names none, like static credentials or the controller's own
-// a ClusterSecretStore's names its namespace, one that doesn't is read in each ExternalSecret's, which isn't known here, so it's passed over
-func storeAccount(o *unstructured.Unstructured) string {
-	prov, _, _ := unstructured.NestedMap(o.Object, "spec", "provider")
-	paths := map[string][]string{
-		"aws":     {"auth", "jwt", "serviceAccountRef"},
-		"azurekv": {"serviceAccountRef"},
-		"gcpsm":   {"auth", "workloadIdentity", "serviceAccountRef"},
-	}
-	for _, k := range slices.Sorted(maps.Keys(paths)) {
-		pm, _ := prov[k].(map[string]any)
-		name, _, _ := unstructured.NestedString(pm, append(slices.Clone(paths[k]), "name")...)
-		if name == "" {
-			continue
+// storeCloud gives back the cloud an External Secrets object reads on the target, as secretStore recorded it, empty when SetDrift doesn't know its provider, like Vault, Akeyless or a generator
+func (t *translator) storeCloud(o *unstructured.Unstructured) string {
+	for _, s := range t.stores {
+		if s.o == o {
+			return s.cloud
 		}
-		ns := o.GetNamespace()
-		if v, _, _ := unstructured.NestedString(pm, append(slices.Clone(paths[k]), "namespace")...); v != "" {
-			ns = v
-		}
-		if ns == "" {
-			return ""
-		}
-		return ns + "/" + name
 	}
 	return ""
 }
 
-// storeIdentities decides each External Secrets store whose ServiceAccount, on the target, has another cloud's identity than the secret manager the store reads, or none
-// as-is writes the store as decided, for you to give the ServiceAccount the identity, leave-out takes the store out, there's no default
-func (t *translator) storeIdentities() {
-	for _, s := range t.stores {
-		sa := storeAccount(s.o)
-		if sa == "" || t.identityCloud(sa) == s.cloud {
+// sourceCloud gives back the cloud of the identity a ServiceAccount had on the source, by namespace/name, from its annotations or an EKS Pod Identity association, empty for none, and ok false when the export doesn't show it
+func (t *translator) sourceCloud(objs []*unstructured.Unstructured, sa string) (string, bool) {
+	if _, ok := t.podIdentity[sa]; ok {
+		return capability.AWS, true
+	}
+	for _, o := range objs {
+		if o.GetKind() != "ServiceAccount" || o.GroupVersionKind().Group != "" || qualified(o) != sa {
 			continue
 		}
-		ref := s.o.GetKind() + " " + qualified(s.o)
-		what := fmt.Sprintf("%s reads %s's secret manager on %s as ServiceAccount %s, which there has %s. as-is writes it as decided, for you to give the ServiceAccount %s identity that may read the secrets; leave-out leaves the store out, and its ExternalSecrets stop syncing",
-			ref, cloudName(t, s.cloud), t.tgt.Name, sa, identityWords(t, sa), text.A(cloudName(t, s.cloud)))
-		if t.decide(Decision{Feature: "secret-identity/" + s.o.GetKind() + "/" + qualified(s.o), What: what, Options: []string{AsIs, LeaveOut}, Basis: Fingerprint([]any{s.o.Object, t.identityCloud(sa)})}) == LeaveOut {
-			p := &t.r.Patches[t.patchOf(s.o)]
+		id, _ := keptIdentity(t.m, o)
+		return id.Cloud, true
+	}
+	return "", false
+}
+
+// credentialRef tells if a spec names a Secret holding credentials, a secretRef or a key ending in SecretRef at any depth, so its store doesn't run as the controller's identity
+func credentialRef(v any) bool {
+	switch v := v.(type) {
+	case map[string]any:
+		for k, it := range v {
+			if k == "secretRef" || strings.HasSuffix(k, "SecretRef") || credentialRef(it) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(v, credentialRef)
+	}
+	return false
+}
+
+// storeIdentities decides each External Secrets object that may read a cloud with a ServiceAccount's identity, when one it names has, on the target, another identity than it reads with, or may
+// every object in External Secrets' API groups is read, and every serviceAccountRef in its spec, saRefs gives them, so a provider or generator SetDrift doesn't know is covered too
+// a namespaced object reads as the ServiceAccount in its own namespace, a ClusterSecretStore in the ref's namespace when it names one, and one wildcard tells reads in the namespace of whatever uses it,
+// which the export may not show, so it's always asked, external-secrets/external-secrets@v3.0.0 providers/v1/aws/auth/auth.go:278-281
+// a store of a known cloud that names no ServiceAccount and no credential Secret runs as the External Secrets controller's own identity, which changes with the cluster, so it's asked too
+// for a store of a known cloud the ServiceAccount needs that cloud's identity, for any other one its identity must be the one it had on the source
+// as-is writes it as decided, for you to give the ServiceAccount the identity, leave-out takes it out, there's no default
+func (t *translator) storeIdentities(objs []*unstructured.Unstructured) {
+	byName := map[string][]string{}
+	for _, o := range objs {
+		if o.GetKind() == "ServiceAccount" && o.GroupVersionKind().Group == "" {
+			byName[o.GetName()] = append(byName[o.GetName()], qualified(o))
+		}
+	}
+	for _, o := range objs {
+		if !esGroup(o) {
+			continue
+		}
+		cloud := t.storeCloud(o)
+		// lacks tells if a ServiceAccount, on the target, hasn't the identity the object reads with
+		lacks := func(sa string) bool {
+			if cloud != "" {
+				return t.identityCloud(sa) != cloud
+			}
+			src, ok := t.sourceCloud(objs, sa)
+			return !ok || src != "" && t.identityCloud(sa) != src
+		}
+		var off, wild []string
+		refs := saRefs(o.Object["spec"])
+		if len(refs) == 0 {
+			// checking if it's a store of a known cloud naming no credentials, if so it runs as the External Secrets controller's ServiceAccount
+			spec, _ := o.Object["spec"].(map[string]any)
+			if _, ok := spec["provider"]; !ok || cloud == "" || credentialRef(spec) {
+				continue
+			}
+			wild = append(wild, "the External Secrets controller's own ServiceAccount, as it names none")
+		}
+		for _, ref := range refs {
+			name := ref["name"].(string)
+			if wildcard(o, ref) {
+				known := byName[name]
+				if len(known) == 0 {
+					known = []string{"none the export shows"}
+				}
+				wild = append(wild, fmt.Sprintf("the ServiceAccount %s in the namespace of whatever uses it, of those the export shows %s", name, strings.Join(known, ", ")))
+				for _, sa := range byName[name] {
+					if lacks(sa) {
+						off = append(off, t.identityText(sa))
+					}
+				}
+				continue
+			}
+			ns := o.GetNamespace()
+			if ns == "" {
+				ns, _ = ref["namespace"].(string)
+			}
+			if sa := ns + "/" + name; lacks(sa) {
+				off = append(off, t.identityText(sa))
+			}
+		}
+		if len(off) == 0 && len(wild) == 0 {
+			continue
+		}
+		off, wild = slices.Compact(slices.Sorted(slices.Values(off))), slices.Compact(slices.Sorted(slices.Values(wild)))
+		ref := o.GetKind() + " " + qualified(o)
+		reads := "reads its secrets"
+		if cloud != "" {
+			reads = fmt.Sprintf("reads %s's secret manager", cloudName(t, cloud))
+		}
+		what := fmt.Sprintf("%s %s on %s", ref, reads, t.tgt.Name)
+		if len(wild) > 0 {
+			what += " as " + strings.Join(wild, "; and ") + ", whose identity there SetDrift can't confirm"
+		}
+		if len(off) > 0 {
+			what += ". It reads as " + strings.Join(off, ", ")
+			if cloud == "" {
+				what += ", not the identity it had on the source"
+			}
+		}
+		need := "the identity it reads with"
+		if cloud != "" {
+			need = text.A(cloudName(t, cloud)) + " identity that may read the secrets"
+		}
+		what += fmt.Sprintf(". as-is writes it as decided, for you to give the ServiceAccount %s; leave-out leaves it out, and what uses it stops syncing", need)
+		if t.decide(Decision{Feature: "secret-identity/" + o.GetKind() + "/" + qualified(o), What: what, Options: []string{AsIs, LeaveOut}, Basis: Fingerprint([]any{o.Object, off, wild})}) == LeaveOut {
+			p := &t.r.Patches[t.patchOf(o)]
 			p.Delete = true
 			p.Why = append(p.Why, "left out, as decided: "+what)
 		}

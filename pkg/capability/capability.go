@@ -247,6 +247,9 @@ type StorageTier struct {
 	// NonZonal is the class written instead when the target profile names no zones, for a class whose disks attach only to VMs in a zone, nil when any VM takes them
 	// its performance is the disk size's, so none carries
 	NonZonal *StorageClass `json:"nonZonal,omitempty"`
+	// MayComeOutAs is a disk type the class may provision that takes no IOPS or throughput, like pd-balanced for GKE's dynamic class on a machine without Hyperdisk, empty when it always takes them
+	// a VolumeAttributesClass setting them on such a disk is refused, so its claim stays Pending
+	MayComeOutAs string `json:"mayComeOutAs,omitempty"`
 	// Shape are the class's own parameters that make it this tier, not a user's tuning, so a translation doesn't list them as not carried, like GKE's pd-type
 	Shape []string `json:"shape,omitempty"`
 	// ZoneValues are the values of ZoneParameter SetDrift knows, like GKE's none and regional-pd, a value outside them is never printed
@@ -570,6 +573,8 @@ type NodeTranslation struct {
 	// GPUCountZero means the platform sets the count on nodes without GPUs too, as 0, where others leave the label off
 	// so a selector for nodes without GPUs is DoesNotExist on one and In 0 on the other
 	GPUCountZero bool `json:"gpuCountZero,omitempty"`
+	// GPUPoolLabels are labels the platform writes on its node pools' GPU nodes and leaves off the others, so a node pool term for nodes without GPUs asks they don't exist
+	GPUPoolLabels []string `json:"gpuPoolLabels,omitempty"`
 	// InstanceTypeLabels are the platform's own labels naming a node's instance type, read beside node.kubernetes.io/instance-type, which a translation writes
 	InstanceTypeLabels []string `json:"instanceTypeLabels,omitempty"`
 	// InstanceTypes are the platform's common instance types by shape, so a selector on another platform's type becomes the nearest of these

@@ -40,7 +40,16 @@ func roundTrip(t *testing.T, home, away platform.Distribution) map[string][]stri
 	t.Helper()
 	start := cluster(t, home)
 	// invoking translated there and translatedWith back with home's profile, theyre defined in roundtrip_test.go
-	there := translated(t, start, home, away)
+	// a tuned class written for a target with no zones in its profile asks below-source, with no default, the class that attaches to any VM taking no IOPS, and it's chosen, home's profile bringing them back
+	var ds []Decision
+	if r, err := Translate(start, home, away, load(t), nil, Source{Region: "us-east-2", Addons: []string{"httpLoadBalancing"}, AddonsRead: true}); err == nil {
+		for _, d := range r.Undecided() {
+			if strings.HasPrefix(d.Feature, "storage-floor/") {
+				ds = append(ds, Decision{Feature: d.Feature, Choose: BelowSource})
+			}
+		}
+	}
+	there := translatedChoosing(t, start, home, away, nil, ds)
 	// the away cluster's export holds its own controller's IngressClasses, which its install made, so they come from its representative cluster
 	m := load(t)
 	for _, o := range cluster(t, away) {

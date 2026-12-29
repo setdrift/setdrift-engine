@@ -123,6 +123,10 @@ translate:
       # a dynamic disk that comes out as pd-balanced drops the IOPS and throughput, the driver keeps them only for Hyperdisk
       # a VolumeAttributesClass names them iops and throughput, bare numbers, kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@7c31624 pkg/parameters/parameters.go:305-336
       performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, attributes: {iops: iops, throughput: throughput}}
+      # a VolumeAttributesClass with IOPS or throughput on a claim that comes out pd-balanced is refused, InvalidArgument, so the claim stays Pending,
+      # the driver takes them only on the types its supports-dynamic-iops-provisioning and supports-dynamic-throughput-provisioning flags list, Hyperdisk's,
+      # kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@7c31624 pkg/gce-pd-csi-driver/controller.go:434-463 and 1067-1080, deploy/kubernetes/base/controller/controller.yaml:147-148
+      mayComeOutAs: pd-balanced
       # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
       redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced, replication-type: regional-pd}}
       shape: [hyperdisk-type, pd-type, use-allowed-disk-topology]

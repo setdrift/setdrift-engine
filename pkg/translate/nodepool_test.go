@@ -229,5 +229,47 @@ func TestNodeProvisionerPoolRequirements(t *testing.T) {
 	}
 }
 
+// check that a NotIn on Karpenter's vCPU label, which AKS's node pools' nodes don't carry, keeps them out too, by the AKS types of the other shapes, terms being ORed
+func TestShapeNotInKeepsPoolsOut(t *testing.T) {
+	d := deployment(t, "web", `
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - {key: karpenter.k8s.aws/instance-cpu, operator: NotIn, values: ["4"]}`)
+	got := requiredTerms(podSpecOf(t, translated(t, []*unstructured.Unstructured{d}, platform.EKS, platform.AKS), "web"))
+	if len(got) != 1 || len(got[0]) != 2 || got[0][0] != "karpenter.azure.com/sku-cpu NotIn 4" || !strings.HasPrefix(got[0][1], "node.kubernetes.io/instance-type In ") || strings.Contains(got[0][1], "Standard_D4s_v5") {
+		t.Errorf("required terms %v, want sku-cpu NotIn 4 and the other shapes' types", got)
+	}
+}
+
+// check that an exclusion no AKS node pool label can say, a vCPU label that doesn't exist, is a decision, and until it's made node pool nodes are kept out by Karpenter's NodePool label
+func TestExclusionWithoutPoolLabelAsked(t *testing.T) {
+	d := deployment(t, "web", `
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - {key: karpenter.k8s.aws/instance-cpu, operator: DoesNotExist}`)
+	objs := []*unstructured.Unstructured{d}
+	r, err := Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(r.Decisions, func(d Decision) bool { return strings.HasPrefix(d.Feature, "node-exclusion/Deployment/") })
+	if i < 0 || r.Decisions[i].Default != "" || !slices.Equal(r.Decisions[i].Options, []string{AsIs, LeaveOut}) {
+		t.Fatalf("decisions %+v", r.Decisions)
+	}
+	if got := fmt.Sprint(r.Patches); !strings.Contains(got, "key:karpenter.sh/nodepool operator:Exists") {
+		t.Errorf("undecided, patches %s, want node pool nodes kept out", got)
+	}
+	r, _ = Translate(objs, platform.EKS, platform.AKS, load(t), []Decision{{Feature: r.Decisions[i].Feature, Choose: AsIs}}, Source{})
+	if strings.Contains(fmt.Sprint(r.Patches), "karpenter.sh/nodepool") {
+		t.Errorf("as-is still kept node pool nodes out: %v", r.Patches)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

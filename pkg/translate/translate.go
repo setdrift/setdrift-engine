@@ -467,7 +467,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, o := range t.spcs {
 		t.providerClass(o, objs)
 	}
-	t.storeIdentities()
+	t.storeIdentities(objs)
 	// invoking vacClaims to take a left-out VolumeAttributesClass's name off its claims, its defined in vac.go
 	t.vacClaims(objs)
 	// invoking idleDefaults to say once that the load balancer idle timeout default changes, its defined below
@@ -1126,6 +1126,13 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	// checking if the tier's own class attaches only to VMs in a zone and the profile names none, if so the class any VM takes is written, withZones in variant.go chose it
 	if zonal, ok := t.nonZonal[tt.Tier]; ok {
 		why = append(why, fmt.Sprintf("it's %s, not %s: %s attaches only to VMs in a zone in most regions, and the target profile names no zones. Name the target's zones in target.zones to write %s, with the IOPS and throughput it can set", tt.Class.Parameters[tt.Parameter], zonal, zonal, zonal))
+		// invoking nonZonalFloor for the choice the source's IOPS or throughput the class that attaches to any VM can't set needs, its defined below
+		// source-floor asked already, storageFloor found no tier holding them, a tier written for any VM taking none
+		if t.mode == ModeMatch {
+			if why, stop = t.nonZonalFloor(p, ref, c, src, tt, why, iops, thr, zonal); stop {
+				return
+			}
+		}
 	}
 	// invoking perGiB for the choice a class setting its IOPS by claim size needs, its defined below
 	if why, stop = t.perGiB(p, ref, c, src, tt, params, why, perGi); stop {
@@ -1289,6 +1296,31 @@ func (t *translator) storageFloor(p *Patch, ref string, c map[string]any, src, t
 		why = append(why, fmt.Sprintf("written below the source's %s, as decided", perfText(src, iops, thr)))
 	}
 	return tt, why, false
+}
+
+// nonZonalFloor takes a class written as its tier's class for any VM, since the profile names no zones, and asks when the source sets IOPS or throughput above its own baseline, which that class can't set, its performance being its size's
+// it's the below-source decision source-floor asks, with no default: below-source writes the class for any VM and leaves the rest to set by hand, leave-out takes the class out, stop is true when it's left out
+func (t *translator) nonZonalFloor(p *Patch, ref string, c map[string]any, src, tt *capability.StorageTier, why []string, iops, thr int, zonal string) ([]string, bool) {
+	if src == nil || src.Performance == nil || iops <= src.Performance.BaseIOPS && thr <= src.Performance.BaseThroughput {
+		return why, false
+	}
+	// checking if the target profile writes the class itself, in its objects, if so what it sets is what the target gets
+	if t.profile != nil {
+		if _, ok := t.profile.Objects["StorageClass/"+p.Name]; ok {
+			return why, false
+		}
+	}
+	what := fmt.Sprintf("%s sets %s. With no zones in the target profile it's written as %s, which attaches to any VM but takes no IOPS or throughput from a StorageClass, its performance being its size's, where %s takes them but attaches only to VMs in a zone in most regions. Name the target's zones in target.zones to write %s with them; below-source writes %s and leaves the rest to set by hand, leave-out takes the class out",
+		ref, perfText(src, iops, thr), tt.Class.Parameters[tt.Parameter], zonal, zonal, tt.Class.Parameters[tt.Parameter])
+	switch t.decide(Decision{Feature: "storage-floor/" + qualifiedName(p), What: what, Options: []string{BelowSource, LeaveOut}, Basis: Fingerprint([]any{c, zonal})}) {
+	case LeaveOut:
+		p.Delete = true
+		p.Why = append(p.Why, "left out, as decided: "+what)
+		return why, true
+	case BelowSource:
+		why = append(why, fmt.Sprintf("written below the source's %s, as decided", perfText(src, iops, thr)))
+	}
+	return why, false
 }
 
 // zoneValue gives back the source class's parameter value when it keeps disks in several zones, read from its tier parameter or its zone parameter

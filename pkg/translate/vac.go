@@ -35,6 +35,15 @@ func (t *translator) volumeAttributesClass(p *Patch, ref string, o *unstructured
 		iops, thr, _ := perfOf(asSrc, params)
 		why = t.carry(ref, asSrc, asTgt, params, newParams, iops, thr)
 	}
+	// checking if the target's class may come out as a disk type that takes none of them, if so its claims there would stay Pending, and it's a decision with no default
+	// as-is writes the class with them, leave-out takes it out as below, its claims getting their StorageClass's performance
+	if len(newParams) > 0 && tt.MayComeOutAs != "" {
+		what := fmt.Sprintf("%s sets %s on %s's %s class, which comes out as %s on a node whose machine can't attach the other type, and %s's driver refuses a VolumeAttributesClass setting IOPS or throughput on %s, so a claim naming it there stays Pending. as-is writes it, for nodes whose disks take them; leave-out leaves it out, and the claims naming it get their StorageClass's performance",
+			ref, formatParams(params), t.tgt.Name, tt.Tier, tt.MayComeOutAs, t.tgt.Name, tt.MayComeOutAs)
+		if t.decide(Decision{Feature: "storage-attributes/" + o.GetName(), What: what, Options: []string{AsIs, LeaveOut}, Basis: Fingerprint(o.Object)}) == LeaveOut {
+			newParams = map[string]any{}
+		}
+	}
 	if len(newParams) == 0 {
 		t.vacOut = append(t.vacOut, o.GetName())
 		p.Delete = true
@@ -57,29 +66,48 @@ func (t *translator) volumeAttributesClass(p *Patch, ref string, o *unstructured
 	p.Why = append(p.Why, why...)
 }
 
-// vacClaims takes the claims naming a VolumeAttributesClass left out, and takes the name off each, a claim and a StatefulSet's claim templates, so the claim provisions with its StorageClass
+// vacClaims takes the objects naming a VolumeAttributesClass left out, and takes the name off each, so the claim provisions with its StorageClass
+// every object is walked for volumeAttributesClassName at any depth, a claim, a StatefulSet's claim templates, a Pod template's ephemeral volume claim template, a bound PersistentVolume,
+// and an operator's own kind that embeds a claim spec, so a kind SetDrift doesn't know never keeps a name the target has no class for, its status and metadata aside
 func (t *translator) vacClaims(objs []*unstructured.Unstructured) {
 	if len(t.vacOut) == 0 {
 		return
 	}
 	for _, o := range objs {
-		switch o.GetKind() {
-		case "PersistentVolumeClaim":
-			if n, _, _ := unstructured.NestedString(o.Object, "spec", "volumeAttributesClassName"); slices.Contains(t.vacOut, n) {
-				p := &t.r.Patches[t.patchOf(o)]
-				p.Ops = append(p.Ops, Op{Op: "remove", Path: "/spec/volumeAttributesClassName"})
-				p.Why = append(p.Why, fmt.Sprintf("volumeAttributesClassName %s removed: the VolumeAttributesClass is left out", n))
+		var paths []string
+		var names []string
+		for _, k := range slices.Sorted(maps.Keys(o.Object)) {
+			if k == "status" || k == "metadata" {
+				continue
 			}
-		case "StatefulSet":
-			tmpls, _, _ := unstructured.NestedSlice(o.Object, "spec", "volumeClaimTemplates")
-			for i, tm := range tmpls {
-				m, _ := tm.(map[string]any)
-				if n, _, _ := unstructured.NestedString(m, "spec", "volumeAttributesClassName"); slices.Contains(t.vacOut, n) {
-					p := &t.r.Patches[t.patchOf(o)]
-					p.Ops = append(p.Ops, Op{Op: "remove", Path: fmt.Sprintf("/spec/volumeClaimTemplates/%d/spec/volumeAttributesClassName", i)})
-					p.Why = append(p.Why, fmt.Sprintf("volumeAttributesClassName %s removed from claim template %d: the VolumeAttributesClass is left out", n, i))
-				}
+			vacRefs(o.Object[k], "/"+escape(k), t.vacOut, &paths, &names)
+		}
+		if len(paths) == 0 {
+			continue
+		}
+		p := &t.r.Patches[t.patchOf(o)]
+		for i, at := range paths {
+			p.Ops = append(p.Ops, Op{Op: "remove", Path: at})
+			p.Why = append(p.Why, fmt.Sprintf("volumeAttributesClassName %s removed at %s: the VolumeAttributesClass is left out", names[i], at))
+		}
+	}
+}
+
+// vacRefs walks a value at the JSON pointer at, and adds the pointer of each volumeAttributesClassName naming one of out to paths, and the name to names
+func vacRefs(v any, at string, out []string, paths, names *[]string) {
+	switch v := v.(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			if n, ok := v[k].(string); ok && k == "volumeAttributesClassName" && slices.Contains(out, n) {
+				*paths = append(*paths, at+"/"+escape(k))
+				*names = append(*names, n)
+				continue
 			}
+			vacRefs(v[k], at+"/"+escape(k), out, paths, names)
+		}
+	case []any:
+		for i, it := range v {
+			vacRefs(it, fmt.Sprintf("%s/%d", at, i), out, paths, names)
 		}
 	}
 }

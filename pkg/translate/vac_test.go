@@ -35,7 +35,7 @@ spec: {storageClassName: fast, volumeAttributesClassName: io2-fast, accessModes:
 func TestVACToGKE(t *testing.T) {
 	objs := vacObjects(t)
 	objs[1].Object["parameters"] = map[string]any{"type": "gp3", "iops": "6000", "throughput": "250"}
-	r, err := Translate(objs, platform.EKS, platform.GKE, load(t), nil, Source{})
+	r, err := Translate(objs, platform.EKS, platform.GKE, load(t), []Decision{{Feature: "storage-attributes/io2-fast", Choose: AsIs}}, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,6 +71,63 @@ func TestVACLeftOutOnAKS(t *testing.T) {
 	p := patchFor(r, "VolumeAttributesClass", "io2-fast")
 	if p == nil || p.Delete || opAt(p, "/parameters").Value.(map[string]any)["DiskIOPSReadWrite"] != "40000" {
 		t.Errorf("zonal %+v", p)
+	}
+}
+
+// check that a left-out class's name comes off wherever a claim spec names it, a Pod template's ephemeral volume and an operator's own kind, not only a claim and StatefulSet template
+func TestVACNameOffEveryClaimSpec(t *testing.T) {
+	objs := append(vacObjects(t), u(t, `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: shop}
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers: [{name: app, image: acme/web}]
+      volumes:
+      - name: scratch
+        ephemeral:
+          volumeClaimTemplate:
+            spec: {storageClassName: fast, volumeAttributesClassName: io2-fast, accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Gi}}}`), u(t, `
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: {name: orders, namespace: shop}
+spec:
+  instances: 3
+  storage:
+    pvcTemplate: {storageClassName: fast, volumeAttributesClassName: io2-fast, accessModes: [ReadWriteOnce], resources: {requests: {storage: 100Gi}}}`))
+	r, err := Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := patchFor(r, "Deployment", "web"); p == nil || opAt(p, "/spec/template/spec/volumes/0/ephemeral/volumeClaimTemplate/spec/volumeAttributesClassName") == nil {
+		t.Errorf("ephemeral claim kept the name: %+v", p)
+	}
+	if p := patchFor(r, "Cluster", "orders"); p == nil || opAt(p, "/spec/storage/pvcTemplate/volumeAttributesClassName") == nil {
+		t.Errorf("operator's claim spec kept the name: %+v", p)
+	}
+}
+
+// check that a class moved to GKE's dynamic class, which comes out as pd-balanced on a machine without Hyperdisk, whose driver refuses IOPS there, is a decision, and leave-out takes it and its name off the claims
+// kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@7c31624 pkg/gce-pd-csi-driver/controller.go:434-463
+func TestVACDynamicOnGKEAsked(t *testing.T) {
+	objs := vacObjects(t)
+	objs[1].Object["parameters"] = map[string]any{"type": "gp3", "iops": "6000"}
+	r, err := Translate(objs, platform.EKS, platform.GKE, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := decisionOf(r, "storage-attributes/io2-fast"); d == nil || d.Default != "" || !strings.Contains(d.What, "pd-balanced") {
+		t.Fatalf("decision %+v", d)
+	}
+	r, _ = Translate(objs, platform.EKS, platform.GKE, load(t), []Decision{{Feature: "storage-attributes/io2-fast", Choose: LeaveOut}}, Source{})
+	if p := patchFor(r, "VolumeAttributesClass", "io2-fast"); p == nil || !p.Delete {
+		t.Errorf("class %+v", p)
+	}
+	if c := patchFor(r, "PersistentVolumeClaim", "data"); c == nil || opAt(c, "/spec/volumeAttributesClassName") == nil {
+		t.Errorf("claim %+v", c)
 	}
 }
 
