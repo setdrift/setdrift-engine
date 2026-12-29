@@ -46,6 +46,10 @@ func (t *translator) defaultTier(tt *capability.StorageTier) (*capability.Storag
 		d.Performance = nil
 	}
 	why := fmt.Sprintf("written as %s's default class, %s, as --mode target-defaults asks", t.tgt.Name, cmpName(dc.Name, d.Tier))
+	// checking if the cluster marks another class of the same disks default, if so the reason names both
+	if dc.Marked != "" {
+		why = fmt.Sprintf("written as %s, the same disks as %s's default class %s, as --mode target-defaults asks", dc.Name, t.tgt.Name, dc.Marked)
+	}
 	if dc.Name == "" {
 		why = fmt.Sprintf("written as %s's general-purpose class, %s, as --mode target-defaults asks: %s clusters mark no class default", t.tgt.Name, d.Tier, t.tgt.Name)
 	}

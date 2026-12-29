@@ -633,5 +633,26 @@ func TestReadDecisionsParseErrorHidesValues(t *testing.T) {
 	}
 }
 
+// check that an internal Ingress for AKS is a decision whose reason names AKS's private Ingress options, not that AKS has none
+func TestInternalIngressToAKSMessage(t *testing.T) {
+	ing := u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: shop, namespace: shop, annotations: {alb.ingress.kubernetes.io/scheme: internal}}\nspec: {ingressClassName: alb, rules: [{host: shop.acme.com}]}")
+	r, err := Translate([]*unstructured.Unstructured{ing}, platform.EKS, platform.AKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Decisions) != 1 {
+		t.Fatalf("decisions %+v", r.Decisions)
+	}
+	what := r.Decisions[0].What
+	for _, want := range []string{"translate writes AKS's public Ingress class (azure-alb-external)", "azure-alb-internal", "internal application routing controller", "private IP"} {
+		if !strings.Contains(what, want) {
+			t.Errorf("reason lacks %q: %s", want, what)
+		}
+	}
+	if strings.Contains(what, "only public") {
+		t.Errorf("reason says AKS has only public Ingresses: %s", what)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

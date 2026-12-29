@@ -231,5 +231,35 @@ func TestAntiSpotEmptyTerms(t *testing.T) {
 	}
 }
 
+// check that AKS's scalesetpriority DoesNotExist, or NotIn regular, says it also kept the Pods off node auto-provisioning's on-demand nodes, which carry scalesetpriority=regular
+// and that the priority label, on every node, says nothing of the kind
+func TestAntiSpotNAPScaleSetPriority(t *testing.T) {
+	affinity := func(expr string) string {
+		return `
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - ` + expr
+	}
+	for expr, want := range map[string]bool{
+		`{key: kubernetes.azure.com/scalesetpriority, operator: DoesNotExist}`:                   true,
+		`{key: kubernetes.azure.com/scalesetpriority, operator: NotIn, values: [spot, regular]}`: true,
+		`{key: kubernetes.azure.com/scalesetpriority, operator: NotIn, values: [spot]}`:          false,
+		`{key: kubernetes.azure.com/priority, operator: NotIn, values: [spot]}`:                  false,
+	} {
+		r, err := Translate([]*unstructured.Unstructured{deployment(t, "orders", affinity(expr))}, platform.AKS, platform.EKS, load(t), nil, Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		why := strings.Join(patchFor(r, "Deployment", "orders").Why, "\n")
+		said := strings.Contains(why, "also kept them off the on-demand nodes AKS node auto-provisioning makes, which carry kubernetes.azure.com/scalesetpriority=regular")
+		if said != want || !strings.Contains(why, "stays off spot") {
+			t.Errorf("%s: why %q, want the node auto-provisioning line %v", expr, why, want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

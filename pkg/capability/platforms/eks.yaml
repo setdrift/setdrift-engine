@@ -13,6 +13,7 @@ aliases: [aws]
 # neither comes with a default StorageClass, Auto Mode has none and the add-on's gp2 isn't marked default since Kubernetes 1.30
 variants:
   - name: auto-mode
+    title: Auto Mode
     noDefaultClass: true
   - name: standard
     provisioners: {ebs.csi.eks.amazonaws.com: ebs.csi.aws.com}
@@ -156,7 +157,10 @@ translate:
     externalValues: [internet-facing]
     # the Load Balancer Controller matches the scheme as written and errors on any other value, so Internet-Facing is a decision
     exact: true
-    # the legacy cloud provider's key, which the Load Balancer Controller still reads: any value but an exact false is internal, a source range like 0.0.0.0/0 included
+    # the legacy cloud provider's key, the legacy provider reads any value but false as internal, a source range like 0.0.0.0/0 included
+    # https://github.com/kubernetes/cloud-provider-aws/blob/v1.32.9/pkg/providers/v1/aws.go#L2234-L2241
+    # the Load Balancer Controller reads it with strconv.ParseBool, so 0.0.0.0/0 is a parse error and no load balancer gets made, and the scheme wins over it
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/annotations/parser.go#L92, Auto Mode doesn't support the key at all, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
     # exact, since the provider reads False as internal where a case-blind reading would say external, so any value not written as listed is a decision
     older:
       - {annotation: service.beta.kubernetes.io/aws-load-balancer-internal, internalValues: ["true", 0.0.0.0/0], externalValues: ["false"], exact: true}
@@ -164,7 +168,7 @@ translate:
     classDefaults: {service.k8s.aws/nlb: internal, eks.amazonaws.com/nlb: internal}
     # the exposure keys each class's controller reads
     # the Load Balancer Controller reads the scheme, matched as written, and only without it the legacy internal key, its default is internal
-    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/c87e16e435f3/pkg/service/model_build_load_balancer.go#L256-L285
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_build_load_balancer.go#L256-L285
     # Auto Mode reads the scheme only, it doesn't support the legacy internal key, and its sample sets internet-facing for a public load balancer
     # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
     classKeys:
