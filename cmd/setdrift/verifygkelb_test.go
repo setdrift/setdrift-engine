@@ -79,6 +79,8 @@ func TestGKEOwnExposure(t *testing.T) {
 		{"GKE internal lowercase", map[string]any{"networking.gke.io/load-balancer-type": "internal"}, false},
 		{"GKE INTERNAL, which GKE reads as External", map[string]any{"networking.gke.io/load-balancer-type": "INTERNAL"}, true},
 		{"GKE unknown value before older Internal", map[string]any{"networking.gke.io/load-balancer-type": "Regional", "cloud.google.com/load-balancer-type": "Internal"}, true},
+		{"l4-rbs enabled", map[string]any{"cloud.google.com/l4-rbs": "enabled"}, false},
+		{"l4-rbs Enabled, which GKE doesn't take", map[string]any{"cloud.google.com/l4-rbs": "Enabled"}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

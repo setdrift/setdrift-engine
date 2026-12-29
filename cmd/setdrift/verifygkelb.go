@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"sync"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -87,8 +86,8 @@ func takesDefaultGKELoadBalancer(o *unstructured.Unstructured) bool {
 			return false
 		}
 	}
-	// checking if it already asks for a backend service-based load balancer
-	return !strings.EqualFold(a["cloud.google.com/l4-rbs"], "enabled")
+	// checking if it already asks for a backend service-based load balancer, ingress-gce takes only enabled, as written
+	return a["cloud.google.com/l4-rbs"] != "enabled"
 }
 
 // printLoadBalancers takes the output and the check, and says which Services get another load balancer
