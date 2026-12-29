@@ -888,7 +888,7 @@ var scaledPaths = map[string]bool{"spec.replicas": true}
 
 // defaultsDiffer takes the exported object and the live one, and gives back each field the export leaves out as a default where the live object has another value
 // a server-side apply keeps a field it isnt sent, so applying the export here leaves the live value, but a new cluster gets the default, like a Service the cluster has as ExternalName and the export, without a type, makes ClusterIP
-// each is a field with the live value as A and the default as B, invoking normalize.OmittedDefaults for the defaults, its defined in pkg/normalize/omitted.go
+// each is a field with the live value as A and the default's first form as B, invoking normalize.OmittedDefaults for the defaults, its defined in pkg/normalize/omitted.go
 func defaultsDiffer(exported, live *unstructured.Unstructured) []sdiff.Field {
 	var out []sdiff.Field
 	// going through each default the export leaves out
@@ -899,8 +899,8 @@ func defaultsDiffer(exported, live *unstructured.Unstructured) []sdiff.Field {
 			continue
 		}
 		v, found, _ := unstructured.NestedFieldNoCopy(live.Object, d.Path...)
-		// checking if the live object has the field with another value, if so it differs, invoking normalize.Equal to compare as the rules do
-		if !found || normalize.Equal(v, d.Value) {
+		// checking if the live object has the field with a value matching none of the default's forms, if so it differs, invoking normalize.Equal to compare as the rules do
+		if !found || slices.ContainsFunc(d.Values, func(def any) bool { return normalize.Equal(v, def) }) {
 			continue
 		}
 		keys := make([]string, len(d.Path))
@@ -908,7 +908,7 @@ func defaultsDiffer(exported, live *unstructured.Unstructured) []sdiff.Field {
 		for i, k := range d.Path {
 			keys[i] = "f:" + k
 		}
-		out = append(out, sdiff.Field{Path: path, A: v, B: d.Value, Keys: keys})
+		out = append(out, sdiff.Field{Path: path, A: v, B: d.Values[0], Keys: keys})
 	}
 	return out
 }

@@ -956,5 +956,32 @@ func TestOmittedDefaultDiffers(t *testing.T) {
 	}
 }
 
+// TestStatefulSetStrategyForms checks a StatefulSet whose update strategy is in any form a Kubernetes version defaults it to passes, as the CI round trip on 1.37 failed
+// and one with another strategy differs once
+func TestStatefulSetStrategyForms(t *testing.T) {
+	sts := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet",
+		"metadata": map[string]any{"name": "db", "namespace": "shop"}, "spec": map[string]any{"serviceName": "db", "selector": map[string]any{}}}}
+	withStrategy := func(s map[string]any) *unstructured.Unstructured {
+		live := sts.DeepCopy()
+		live.Object["spec"].(map[string]any)["updateStrategy"] = s
+		return live
+	}
+	// going through each form the default takes, 1.37's first
+	for _, s := range []map[string]any{
+		{"type": "RollingUpdate", "rollingUpdate": map[string]any{"partition": int64(0), "maxUnavailable": int64(1)}},
+		{"type": "RollingUpdate", "rollingUpdate": map[string]any{"partition": int64(0)}},
+		{"type": "RollingUpdate"},
+	} {
+		if got := defaultsDiffer(sts, withStrategy(s)); len(got) != 0 {
+			t.Errorf("default strategy %v: %+v", s, got)
+		}
+	}
+	// checking OnDelete differs, on one field
+	got := defaultsDiffer(sts, withStrategy(map[string]any{"type": "OnDelete"}))
+	if len(got) != 1 || got[0].Path != "spec.updateStrategy" {
+		t.Errorf("OnDelete: %+v", got)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

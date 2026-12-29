@@ -14,12 +14,12 @@ import (
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
-// Default is a field an object leaves out, which the API server then sets to Value
+// Default is a field an object leaves out, which the API server then sets to one of Values
 type Default struct {
 	// Path is the field's path from the object's root, through maps only
 	Path []string
-	// Value is the default the API server sets
-	Value any
+	// Values are the forms the default takes, a field like a StatefulSet's update strategy has one per Kubernetes version, so a live value matching any of them is the default
+	Values []any
 }
 
 // omitProbe is what dropIf tells of each default it checks while OmittedDefaults runs, nil the rest of the time
@@ -50,7 +50,15 @@ func (p *omitted) saw(m map[string]any, def any, path []string) {
 	if _, found, _ := unstructured.NestedFieldNoCopy(m, path...); found {
 		return
 	}
-	p.out = append(p.out, Default{Path: append(slices.Clone(base), path...), Value: def})
+	full := append(slices.Clone(base), path...)
+	// checking if another form of this default was seen, if so its added to that one, the field is one field however many forms its default has
+	for i := range p.out {
+		if slices.Equal(p.out[i].Path, full) {
+			p.out[i].Values = append(p.out[i].Values, def)
+			return
+		}
+	}
+	p.out = append(p.out, Default{Path: full, Values: []any{def}})
 }
 
 // index adds each map under m, by its address, with its path from the root, without going into lists
