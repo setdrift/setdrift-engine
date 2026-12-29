@@ -38,7 +38,9 @@ variants:
     evidence:
       - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/group_loader.go:261-265
     translate: {targets: [gke]}
-    meaning: same
+    # GKE would serve it as external, so the translation asks rather than leave it class-less
+    decisions: {ingress-exposure/<ns>/web: [internal, external]}
+    meaning: as-decided
   # gap-hunt AWSLB-03, the same Ingress marked internal, GKE would serve it external, so the translation asks and the decision internal gives gce-internal
   - id: eks-classless-internal-to-gke
     source: {cloud: aws, needs: [lbc]}

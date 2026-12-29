@@ -157,12 +157,9 @@ func (t *translator) askExposure(rd capability.IngressReading) string {
 	}
 	why := strings.Join(rd.Why, ". ")
 	var what string
-	group, isGroup := strings.CutPrefix(rd.Key, capability.IngressGroupFeature)
+	isGroup := strings.HasPrefix(rd.Key, capability.IngressGroupFeature)
 	// an IngressGroup's name has no slash, an Ingress of its own implicit group is named by its namespace/name
-	subject := "IngressGroup " + group
-	if strings.Contains(group, "/") {
-		subject = "Ingress " + group
-	}
+	subject := rd.Subject
 	switch {
 	case rd.Shown && isGroup:
 		what = fmt.Sprintf("%s. So there's nothing to carry over yet. Fix its schemes, or choose internal or external for %s on %s. An internal Ingress must never become public by a guess", why, subject, t.tgt.Name)

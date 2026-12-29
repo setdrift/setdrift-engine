@@ -293,8 +293,10 @@ type IngressReading struct {
 	Why []string
 	// Shown says the export shows the cause, like conflicting schemes, so the source builds no load balancer at all, rather than a setting it can't show
 	Shown bool
-	// Key is the decision it's asked by, ingress-group/<group> for an IngressGroup, else ingress-class/<class>
+	// Key is the decision it's asked by, ingress-group/<group> for an IngressGroup, ingress-group/<controller>/<group> for one whose controller takes groups only from params, else ingress-class/<class>
 	Key string
+	// Subject names what the decision is for, like IngressGroup shop, empty for a class
+	Subject string
 	// Basis are the objects it went by, for the decision's fingerprint
 	Basis []any
 }
@@ -347,9 +349,11 @@ func (m *Map) ReadIngressExposure(s *IngressServed, ing map[string]any, f *Ingre
 }
 
 // lbcScheme is one IngressGroup member's explicit scheme, known says the export shows where it comes from
+// set says a scheme is written, an empty one too, which the controller refuses as an unknown scheme
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer.go#L138-L167
 type lbcScheme struct {
 	scheme, by string
-	known      bool
+	known, set bool
 }
 
 // lbcExposure reads an Ingress's scheme as the AWS Load Balancer Controller builds it, for its whole IngressGroup
@@ -365,6 +369,10 @@ func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts)
 	key := IngressGroupFeature + objectRef(ing)
 	if group != "" {
 		where, key = "IngressGroup "+group, IngressGroupFeature+group
+		// a group of Auto Mode's is apart from the Load Balancer Controller's of the same name, so it gets its own decision, keyed by its controller
+		if s.Reader.ParamsGroupOnly {
+			where, key = "IngressGroup "+group+" of "+s.Reader.Controller, IngressGroupFeature+s.Reader.Controller+"/"+group
+		}
 	}
 	members := []map[string]any{ing}
 	if group != "" {
@@ -385,7 +393,7 @@ func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts)
 		}
 		slices.SortFunc(members, func(a, b map[string]any) int { return strings.Compare(objectRef(a), objectRef(b)) })
 	}
-	r := IngressReading{Key: key}
+	r := IngressReading{Key: key, Subject: where}
 	var explicit []lbcScheme
 	var unknown []string
 	for _, o := range members {
@@ -402,7 +410,7 @@ func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts)
 				unknown = append(unknown, why)
 			}
 		}
-		if sc.scheme != "" {
+		if sc.set {
 			explicit = append(explicit, sc)
 		}
 	}
@@ -454,23 +462,31 @@ func (m *Map) lbcMemberScheme(s *IngressServed, ing map[string]any, f *IngressFa
 	params, known, why := m.lbcParams(s, f)
 	// params the export doesn't show may set the scheme over the annotation, so the annotation counts but isn't certain
 	if !known {
-		v, _ := str(ing, "metadata", "annotations", "alb.ingress.kubernetes.io/scheme")
+		v, ok := str(ing, "metadata", "annotations", "alb.ingress.kubernetes.io/scheme")
 		by := why
-		if v != "" {
-			by = ref + "alb.ingress.kubernetes.io/scheme: " + v
+		if ok {
+			by = ref + "alb.ingress.kubernetes.io/scheme: " + shownValue(v)
 		}
-		return lbcScheme{scheme: v, by: by}
+		return lbcScheme{scheme: v, by: by, set: ok}
 	}
 	if params != nil {
 		if v, ok := str(params, "spec", "scheme"); ok && v != "" {
 			name, _ := str(params, "metadata", "name")
-			return lbcScheme{scheme: v, by: "IngressClassParams " + name + " scheme: " + v, known: true}
+			return lbcScheme{scheme: v, by: "IngressClassParams " + name + " scheme: " + v, known: true, set: true}
 		}
 	}
 	if v, ok := str(ing, "metadata", "annotations", "alb.ingress.kubernetes.io/scheme"); ok {
-		return lbcScheme{scheme: v, by: ref + "alb.ingress.kubernetes.io/scheme: " + v, known: true}
+		return lbcScheme{scheme: v, by: ref + "alb.ingress.kubernetes.io/scheme: " + shownValue(v), known: true, set: true}
 	}
 	return lbcScheme{known: true}
+}
+
+// shownValue gives back an annotation's value as a message shows it, an empty one as ""
+func shownValue(v string) string {
+	if v == "" {
+		return strconv.Quote(v)
+	}
+	return v
 }
 
 // lbcParams gives back the IngressClassParams an LBC class loads, nil when it loads none, and whether the export shows that, with why not

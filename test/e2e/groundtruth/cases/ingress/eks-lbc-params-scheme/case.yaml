@@ -23,7 +23,7 @@ expect:
 translate:
   targets: [gke, aks]
   args: [--mode, match]
-  decisions: {ingress/shop/web: [leave-out]}
+  decisions: {ingress/<ns>/web: [leave-out]}
 meaning: same
 variants:
   # two members of IngressGroup shop on the chart's class alb, one internet-facing and one with no scheme, share one internet-facing ALB
@@ -44,7 +44,7 @@ variants:
     export-args: [-n, sd-gt-<run>-<case>]
     patch: {IngressClassParams/sd-gt-internal: {spec: {scheme: internet-facing}}}
     expect: {source: {exposure: external}}
-    decisions: {ingress-group/shop/web: [internal, external]}
+    decisions: {ingress-group/<ns>/web: [internal, external]}
     meaning: as-decided
   # the members really conflict, but the export (-n) leaves out their IngressClass, so the conflict isn't certain and SetDrift names what it can't see
   - id: group-conflict-params-unseen

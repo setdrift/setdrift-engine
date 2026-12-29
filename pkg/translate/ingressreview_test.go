@@ -221,5 +221,44 @@ func TestAGCClassAnnotation(t *testing.T) {
 	}
 }
 
+// check that an LBC IngressGroup and an Auto Mode IngressGroup of the same name are two decisions, so an answer for one isn't applied to the other
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L259, each controller groups only its own Ingresses
+// https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#_ingressclassparams_reference read 2026-12-29, Auto Mode's group is its IngressClassParams' group.name
+func TestAutoModeGroupDecisionApart(t *testing.T) {
+	lbc := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: alb}, spec: {controller: ingress.k8s.aws/alb}}`
+	auto := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: auto}, spec: {controller: eks.amazonaws.com/alb, parameters: {apiGroup: eks.amazonaws.com, kind: IngressClassParams, name: auto}}}`
+	params := `{apiVersion: eks.amazonaws.com/v1, kind: IngressClassParams, metadata: {name: auto}, spec: {group: {name: shop}}}`
+	ing := func(name, cls, scheme string) string {
+		return `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: ` + name + `, namespace: shop, annotations: {alb.ingress.kubernetes.io/group.name: shop, alb.ingress.kubernetes.io/scheme: ` + scheme + `}}, spec: {ingressClassName: ` + cls + `, rules: [{host: ` + name + `.acme.com}]}}`
+	}
+	docs := []string{lbc, auto, params, ing("web", "alb", "internet-facing"), ing("api", "alb", "internal"), ing("admin", "auto", "internal"), ing("shop", "auto", "internet-facing")}
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, docs...)
+	lb, am := asked(r, "ingress-group/shop"), asked(r, "ingress-group/eks.amazonaws.com/alb/shop")
+	if len(lb) != 1 || len(am) != 1 || lb[0].Basis == am[0].Basis {
+		t.Fatalf("decisions %+v", r.Decisions)
+	}
+	r = translateIngress(t, platform.EKS, platform.GKE, []Decision{{Feature: "ingress-group/shop", Choose: External}}, docs...)
+	if got := written(t, r, "admin"); got != "" {
+		t.Errorf("admin, Auto Mode's: wrote %q from the LBC group's answer", got)
+	}
+	if got := written(t, r, "web"); got != "external" {
+		t.Errorf("web: wrote %q, want external as decided", got)
+	}
+}
+
+// check that an empty scheme annotation is a scheme the LBC refuses, so it builds no load balancer, not one with the default scheme
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer.go#L138-L167, any value but internal or internet-facing is "unknown scheme"
+func TestLBCEmptySchemeRefused(t *testing.T) {
+	cls := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: alb}, spec: {controller: ingress.k8s.aws/alb}}`
+	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {alb.ingress.kubernetes.io/scheme: ""}}, spec: {ingressClassName: alb, rules: [{host: shop.acme.com}]}}`
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, cls, ing)
+	if got := written(t, r, "web"); got != "" {
+		t.Errorf("wrote %q, want nothing, the source builds no load balancer", got)
+	}
+	if d := asked(r, "ingress-group/shop/web"); len(d) != 1 || !strings.Contains(d[0].What, "builds no load balancer") {
+		t.Errorf("decisions %+v", r.Decisions)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
