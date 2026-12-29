@@ -41,7 +41,7 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	// checking if its internal and the target's controller only offers public Ingresses, if so the user decides
 	if exp == "internal" && tgt.InternalUnsupported {
-		what := fmt.Sprintf("%s is an internal Ingress (%s), and %s's Ingress controller (%s) offers only public ones. equivalent makes it public on %s, so restrict who can reach it yourself; leave-out leaves it for you to put behind an internal load balancer of your own", ref, source, t.tgt.Name, tgt.ClassName, t.tgt.Name)
+		what := fmt.Sprintf("%s is an internal Ingress (%s), and translate writes %s's public Ingress class (%s). %s can serve a private Ingress only through a controller you set up first, like Application Gateway for Containers' azure-alb-internal, an internal application routing controller or the Application Gateway Ingress Controller's private IP. equivalent makes it public on %s, so restrict who can reach it yourself; leave-out leaves it for you to put behind a private controller of your own", ref, source, t.tgt.Name, tgt.ClassName, t.tgt.Name, t.tgt.Name)
 		// invoking decide for the user's choice, leave-out takes it out, equivalent makes it public, its defined in translate.go
 		switch t.decide(Decision{Feature: "ingress/" + qualified(o), What: what, Options: []string{Equivalent, LeaveOut}, Basis: Fingerprint(o.Object)}) {
 		case LeaveOut:
