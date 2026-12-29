@@ -99,10 +99,12 @@ is shown apart and not counted as a difference (--exit-code too): an ECR
 image in each region, an ARN, a hostname with the cluster's name in it.
 So 111111111111.dkr.ecr.us-east-1.amazonaws.com/app:v1.4.2 and
 222222222222.dkr.ecr.us-west-2.amazonaws.com/app:v1.4.2 match, while a
-different tag, app:v1.4.3, always counts. The region comes from the
-cluster's nodes on any platform, the account from EKS. A snapshot without
-them, like one from export --from-dir, takes them from its ECR image
-hosts when every host names the same account and region.
+different image tag or digest, app:v1.4.3, always counts. The region
+comes from the cluster's nodes on any platform, the account from EKS. A
+snapshot without them, like one from export --from-dir, reads the account
+and region its ECR image hosts name, if every host names the same ones
+(AWS's own registries left out). The header marks them "from image hosts".
+They set aside only ECR hosts in image references, not other values.
 
 Volumes compare as bound, so a claim that names no storage class shows
 each cluster's default class. Replicas a HorizontalPodAutoscaler sets are
@@ -852,6 +854,10 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 			if v != "" {
 				about = append(about, v)
 			}
+		}
+		// checking if the image hosts named an account, if so the region and account they name are shown, said to be the hosts'
+		if s.ImageAccount != "" {
+			about = append(about, s.ImageRegion+", account "+s.ImageAccount+" (from image hosts)")
 		}
 		// checking if this is a snapshot file whose label doesnt already say when it was taken, like one of another cluster, if so thats added
 		if s.CapturedAt != "" && !strings.Contains(s.Label, s.CapturedAt) {
