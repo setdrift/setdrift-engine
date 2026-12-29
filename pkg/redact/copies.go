@@ -210,10 +210,11 @@ func decodeOne(t string, b *budget) (string, bool) {
 
 // unpack takes bytes and, when theyre compressed, gzip, zlib, zstd or raw deflate, gives them back inflated, taking what it inflates from b
 // gzip, zlib and zstd are told by how they start, raw deflate has no header, so its tried only on bytes that arent text, and kept only when it ends cleanly
-// a stream that would inflate past what b has left gives false, and b counts it as refused
+// a stream that would inflate past what b has left, or is cut short, gives false, and b counts it as refused
 func unpack(raw []byte, b *budget) ([]byte, bool) {
 	var r io.Reader
-	strict := false
+	// strict is raw deflate, kept only when it ends cleanly, weak is zlib, whose two-byte header random bytes can have
+	strict, weak := false, false
 	// checking how it starts
 	switch {
 	case len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b:
@@ -234,7 +235,7 @@ func unpack(raw []byte, b *budget) ([]byte, bool) {
 		if err != nil {
 			return nil, false
 		}
-		r = z
+		r, weak = z, true
 	case len(raw) >= 2 && !printable(string(raw)):
 		r, strict = flate.NewReader(bytes.NewReader(raw)), true
 	default:
@@ -246,8 +247,17 @@ func unpack(raw []byte, b *budget) ([]byte, bool) {
 		b.take(len(out))
 		return nil, false
 	}
-	// checking if it inflated, a stream cut short still gives its first part, raw deflate only when it ended cleanly, as any bytes can start one
+	// checking if it inflated, raw deflate only when it ended cleanly, as any bytes can start one
 	if len(out) == 0 || (err != nil && strict) {
+		return nil, false
+	}
+	// checking if the stream was cut short, if so what came out is only its first part, and the budget refuses the value rather than pass that on
+	// a zlib header is two bytes random ones can have, so a cut stream counts only when what came out reads as text
+	if err != nil && (!weak || printable(string(out))) {
+		b.refused++
+		return nil, false
+	}
+	if err != nil {
 		return nil, false
 	}
 	b.take(len(out))

@@ -39,8 +39,12 @@ var (
 	percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 )
 
+// cutOff is the text decodedText gives back for a gzipped value it couldnt inflate in full, past maxGunzip or a stream cut short
+// decodedWhyIn judges it as a secret, as what wasnt inflated could hold anything, so only the first part of a value is never passed on
+const cutOff = "\x00not inflated in full\x00"
+
 // decodedText takes a value and gives back the text its base64, base32 or hex of, gzipped or not, and how it was encoded
-// it gives back false when its none of those, or doesnt decode to readable text
+// it gives back false when its none of those, or doesnt decode to readable text, and cutOff when its gzipped and couldnt be inflated in full
 func decodedText(s string) (text, how string, ok bool) {
 	// checking if its too short to be worth decoding, or not a single word of the characters encodings use
 	if len(s) < minDecoded || !tokenShape.MatchString(s) {
@@ -55,7 +59,11 @@ func decodedText(s string) (text, how string, ok bool) {
 		}
 		how := d.name
 		// checking if its gzipped, if so its inflated first, invoking gunzip, its defined below
-		if g, ok := gunzip(b); ok {
+		if g, whole, ok := gunzip(b); ok {
+			// checking if it inflated in full, if not its cutOff, never its first part
+			if !whole {
+				return cutOff, "gzipped " + how, true
+			}
 			b, how = g, "gzipped "+how
 		}
 		// checking if it decoded to readable text, invoking printable, its defined in patterns.go
@@ -108,22 +116,24 @@ var decoders = []decoder{
 	}},
 }
 
-// gunzip takes bytes and, when they start like gzip, gives them back inflated, up to maxGunzip
-func gunzip(b []byte) ([]byte, bool) {
+// gunzip takes bytes and, when they start like gzip, gives them back inflated, up to maxGunzip, and whether that was all of it
+// whole is false when the stream runs past maxGunzip or is cut short, then what came out is only its first part and mustnt be judged as the value
+func gunzip(b []byte) (out []byte, whole, ok bool) {
 	// checking if they start with the gzip magic number
 	if len(b) < 2 || b[0] != 0x1f || b[1] != 0x8b {
-		return nil, false
+		return nil, false, false
 	}
 	r, err := gzip.NewReader(bytes.NewReader(b))
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
-	out, err := io.ReadAll(io.LimitReader(r, maxGunzip))
-	// checking if it inflated, a stream cut short at the limit still gives its first part
+	// reading one byte past the limit, so a stream that runs past it is told from one that ends at it
+	out, err = io.ReadAll(io.LimitReader(r, maxGunzip+1))
+	// checking if nothing inflated, if so its not gzip
 	if err != nil && len(out) == 0 {
-		return nil, false
+		return nil, false, false
 	}
-	return out, true
+	return out, err == nil && len(out) <= maxGunzip, true
 }
 
 // encodedWords takes a value and gives back its runs that could be base64, base64url, base32 or hex, at least 16 characters with up to 6 = after, up to maxEncodedWords of them
@@ -163,6 +173,10 @@ func encodedByte(c byte) bool {
 // decodedWhyIn takes text decoded from a value and how it was encoded, and tells why the value is a secret, or empty when it isnt one
 // it judges by one set of patterns, or both when ps is nil
 func decodedWhyIn(ps *patternSet, text, how string) string {
+	// checking if it couldnt be inflated in full, if so its a secret, what wasnt inflated could hold one
+	if text == cutOff {
+		return notJudged + " in " + how
+	}
 	// invoking matchValueIn and assignedSecret to judge the text, theyre defined in patterns.go and assign.go
 	if why := matchValueIn(ps, text); why != "" {
 		return why + " in " + how

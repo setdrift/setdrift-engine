@@ -746,6 +746,15 @@ func walkBinary(v any, redact func(path, why string)) {
 		if err != nil {
 			continue
 		}
+		// invoking gunzip and checking if its gzipped, if so its inflated text is judged, and a value that couldnt be inflated in full is replaced, its defined in decode.go
+		if g, whole, ok := gunzip(b); ok {
+			if !whole {
+				m[k] = base64.StdEncoding.EncodeToString([]byte(Placeholder))
+				redact("binaryData."+k, notJudged+" in binaryData")
+				continue
+			}
+			b = g
+		}
 		text := string(b)
 		// invoking matchValue on the decoded value, and on its text when its text, checking for a credential, its defined in patterns.go
 		why := matchValue(text)

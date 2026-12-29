@@ -425,5 +425,54 @@ func TestLinkAnnotationDropped(t *testing.T) {
 	}
 }
 
+// check that a gzipped value too long to inflate in full, or cut short, is replaced and never judged by its first part, in a ConfigMap's data, binaryData, an annotation and what diff shows
+// the setting sits after the first MiB, past where inflating stops, so only replacing the value whole keeps it out
+func TestGzipPastLimitReplaced(t *testing.T) {
+	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 17))
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, 20)
+	for i := range b {
+		b[i] = alphabet[r.IntN(len(alphabet))]
+	}
+	value := "Zq9" + string(b)
+	var text strings.Builder
+	for i := 0; text.Len() <= 1<<20; i++ {
+		fmt.Fprintf(&text, "line %d of the shop's settings, region us-east-1\n", i)
+	}
+	text.WriteString("password=" + value + "\n")
+	long := gzipBase64(text.String())
+	// a stream cut short, its first part clean
+	clean := gzipBase64(strings.Repeat("region: us-east-1\n", 4096))
+	raw, _ := base64.StdEncoding.DecodeString(clean)
+	cut := base64.StdEncoding.EncodeToString(raw[:len(raw)-12])
+	binary, _ := base64.StdEncoding.DecodeString(long)
+	for name, v := range map[string]string{"past the limit": long, "cut short": cut} {
+		o := process(t, manifestJSON(t, map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata":   map[string]any{"name": "web", "namespace": "shop", "annotations": map[string]any{"shop.example.com/state": v}},
+			"data":       map[string]any{"settings": v, "notes": "owner: team-web\nblob: " + v + "\n"},
+			"binaryData": map[string]any{"settings.gz": base64.StdEncoding.EncodeToString(binary)}}))
+		out := manifestJSON(t, o.Object)
+		if strings.Contains(out, v) || strings.Contains(out, value) {
+			t.Errorf("%s: the value was kept", name)
+		}
+		data, _ := o.Object["data"].(map[string]any)
+		if data["settings"] != redact.Placeholder {
+			t.Errorf("%s: data wasnt replaced", name)
+		}
+		if !strings.Contains(data["notes"].(string), "owner: team-web") {
+			t.Errorf("%s: the other line was replaced too", name)
+		}
+		if got := redact.FieldValue("data.settings", v); got != redact.Placeholder {
+			t.Errorf("%s: FieldValue kept it", name)
+		}
+	}
+	// a gzipped value that inflates in full and holds nothing is kept
+	o := process(t, manifestJSON(t, map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "web", "namespace": "shop"}, "data": map[string]any{"settings": clean}}))
+	if len(o.Redactions) > 0 {
+		t.Errorf("a gzipped value that holds nothing was redacted: %v", paths(o))
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
