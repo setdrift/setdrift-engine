@@ -2,7 +2,7 @@
 //
 //	score score --key answer-key.yaml --diff diff.json [--findings findings.json]
 //	score prep --dir SET_DIR --namespace NS --out FILE [--argocd APP | --flux NAME] [--served FILE] [--exists FILE] [--crds FILE]
-//	score plan --seed N --objects objects.json --before before.pb --changes M --key KEY --script SCRIPT
+//	score plan --seed N --objects objects.json --before before.pb --changes M --key KEY --script SCRIPT [--min-held F]
 
 // score compares setdrift diff --format json of the before and after
 // snapshots with the answer key, and prints what was caught, missed and
@@ -16,11 +16,15 @@
 // labels of a Flux Kustomization, as those tools would when they apply.
 // --served and --exists leave out objects that can't apply here, --crds
 // writes the set's CRDs apart, and the set's webhooks are made to fail open.
+// Helm tests and hook Jobs and Pods are left out, other hook objects lose
+// their hook annotations, and each object left out is logged with why.
 //
 // plan picks M changes at random from the objects with the seed, one change
 // per object from the templates below, among the objects the before snapshot
 // holds (a set's object that failed to apply gets no change), and writes the shell script that makes
-// them and the answer key that scores them.
+// them and the answer key that scores them. It logs how many of prep's
+// objects the before snapshot holds, and which are missing, in the key's
+// header too, with a WARNING below --min-held (0.8).
 package main
 
 import (
@@ -415,19 +419,30 @@ func runPrep(args []string, w io.Writer) error {
 			docs = append(docs, m)
 		}
 	}
-	// the kinds the set's own CRDs define are served once those CRDs are created
+	// the versions the set's own CRDs serve are served once those CRDs are created, and its ServiceAccounts move with it
+	sas := map[string]bool{}
 	for _, m := range docs {
-		if k := crdKind(m); k != "" {
+		for _, k := range crdVersions(m) {
 			served[k] = true
+		}
+		if meta, _ := m["metadata"].(map[string]any); m["kind"] == "ServiceAccount" && meta != nil {
+			if n, _ := meta["name"].(string); n != "" {
+				sas[n] = true
+			}
 		}
 	}
 	var buf, crds bytes.Buffer
 	var objs []Object
 	for _, m := range docs {
-		o, ok := prepObject(m, *ns)
-		if !ok || !keep(o, served, exists, *servedPath != "") {
+		o, why := prepObject(m, *ns, sas)
+		if why == "" {
+			why = leaveOut(o, m, served, exists, *servedPath != "")
+		}
+		if why != "" {
+			fmt.Fprintf(os.Stderr, "prep: left out %s %s: %s\n", o.APIVersion, refName(o), why)
 			continue
 		}
+		unhook(m)
 		soften(m, *ns)
 		stamp(m, o, *argoApp, *fluxName)
 		y, err := yaml.Marshal(m)
@@ -471,40 +486,85 @@ func readLines(path string) (map[string]bool, error) {
 	return set, nil
 }
 
-// kindKey names a kind as Kind.group, a core kind by itself, the way the harness lists what the cluster serves
-func kindKey(group, kind string) string {
-	if group == "" {
-		return kind
+// servedKey names a served version of a kind as apiVersion and Kind, the way the harness lists what the cluster serves
+func servedKey(apiVersion, kind string) string { return apiVersion + " " + kind }
+
+// refName names an object for a log line, Kind namespace/name
+func refName(o Object) string {
+	if o.Namespace == "" {
+		return o.Kind + " " + o.Name
 	}
-	return kind + "." + group
+	return o.Kind + " " + o.Namespace + "/" + o.Name
 }
 
-// crdKind gives the Kind.group a CRD defines, or "" for any other object
-func crdKind(m map[string]any) string {
+// crdVersions gives the served versions a CRD defines, as servedKey names them, or none for any other object
+func crdVersions(m map[string]any) []string {
 	if m["kind"] != "CustomResourceDefinition" {
-		return ""
+		return nil
 	}
 	spec, _ := m["spec"].(map[string]any)
 	names, _ := spec["names"].(map[string]any)
 	group, _ := spec["group"].(string)
 	kind, _ := names["kind"].(string)
-	if kind == "" {
-		return ""
+	if kind == "" || group == "" {
+		return nil
 	}
-	return kindKey(group, kind)
+	var out []string
+	vs, _ := spec["versions"].([]any)
+	for _, v := range vs {
+		vm, _ := v.(map[string]any)
+		name, _ := vm["name"].(string)
+		if served, ok := vm["served"].(bool); name != "" && (!ok || served) {
+			out = append(out, servedKey(group+"/"+name, kind))
+		}
+	}
+	// a v1beta1 CRD names one version in spec.version
+	if v, _ := spec["version"].(string); v != "" {
+		out = append(out, servedKey(group+"/"+v, kind))
+	}
+	return out
 }
 
-// keep tells if prep writes o: a kind the cluster doesn't serve would fail, and fail a whole helm release with it,
+// hookAnnotation is the annotation Helm reads an object's hook from, its weight and delete policy share the prefix
+const hookAnnotation = "helm.sh/hook"
+
+// leaveOut tells why prep leaves o out, or "" to write it: a version the cluster doesn't serve would fail, and fail a whole helm release with it,
 // and a cluster-scoped object already there, like the CRDs of the harness's own Argo CD, would take it over or fail the release
 // an APIService is left out, since its service doesn't run here and an unavailable APIService breaks discovery for every client
-func keep(o Object, served, exists map[string]bool, checkServed bool) bool {
-	if o.Kind == "APIService" {
-		return false
+// a Helm test, and a hook Job or Pod, is left out, since it runs once and is gone, and one that can't finish on kind would hold the release
+func leaveOut(o Object, m map[string]any, served, exists map[string]bool, checkServed bool) string {
+	meta, _ := m["metadata"].(map[string]any)
+	ann, _ := meta["annotations"].(map[string]any)
+	hook, _ := ann[hookAnnotation].(string)
+	switch {
+	case o.Kind == "APIService":
+		return "an APIService, its service doesn't run here"
+	case strings.Contains(hook, "test"):
+		return "a Helm test (" + hook + ")"
+	case hook != "" && (o.Kind == "Job" || o.Kind == "Pod"):
+		return "a Helm hook " + o.Kind + " (" + hook + ")"
+	case checkServed && !served[servedKey(o.APIVersion, o.Kind)]:
+		return "the cluster doesn't serve " + o.APIVersion + " " + o.Kind + " and the set's CRDs don't define it"
+	case o.Namespace == "" && exists[o.Kind+"/"+o.Name] && o.Kind == "CustomResourceDefinition":
+		return "CRD collision, the cluster already has this CRD"
+	case o.Namespace == "" && exists[o.Kind+"/"+o.Name]:
+		return "already on the cluster"
 	}
-	if checkServed && !served[kindKey(o.Group, o.Kind)] {
-		return false
+	return ""
+}
+
+// unhook takes the Helm hook annotations off an object prep keeps, so a helm set installs it as a plain template and the before snapshot holds it
+func unhook(m map[string]any) {
+	meta, _ := m["metadata"].(map[string]any)
+	ann, _ := meta["annotations"].(map[string]any)
+	for k := range ann {
+		if strings.HasPrefix(k, hookAnnotation) {
+			delete(ann, k)
+		}
 	}
-	return o.Namespace != "" || !exists[o.Kind+"/"+o.Name]
+	if ann != nil && len(ann) == 0 {
+		delete(meta, "annotations")
+	}
 }
 
 // soften points a set's admission webhooks at the set's namespace and makes them fail open,
@@ -538,20 +598,23 @@ func splitDocs(b []byte) [][]byte {
 	return out
 }
 
-// prepObject moves a namespaced object into ns and reads what plan needs;
+// prepObject moves a namespaced object into ns and reads what plan needs, or tells why it's left out;
 // a Namespace or a List is left out, since the set gets its own namespace
-func prepObject(m map[string]any, ns string) (Object, bool) {
+// sas are the names of the set's ServiceAccounts, which move into ns with it
+func prepObject(m map[string]any, ns string, sas map[string]bool) (Object, string) {
 	kind, _ := m["kind"].(string)
 	api, _ := m["apiVersion"].(string)
 	meta, _ := m["metadata"].(map[string]any)
-	if meta == nil || kind == "Namespace" || strings.HasSuffix(kind, "List") {
-		return Object{}, false
-	}
 	name, _ := meta["name"].(string)
-	if name == "" {
-		return Object{}, false
-	}
 	o := Object{Ref: Ref{Kind: kind, Name: name}, APIVersion: api}
+	switch {
+	case meta == nil || name == "":
+		return o, "no name"
+	case kind == "Namespace":
+		return o, "a Namespace, the set gets its own"
+	case strings.HasSuffix(kind, "List"):
+		return o, "a List"
+	}
 	if i := strings.LastIndexByte(api, '/'); i >= 0 {
 		o.Group = api[:i]
 	}
@@ -559,12 +622,14 @@ func prepObject(m map[string]any, ns string) (Object, bool) {
 		meta["namespace"] = ns
 		o.Namespace = ns
 	}
-	// a binding's ServiceAccounts moved into ns with the set, so its subjects follow them
+	// the set's ServiceAccounts moved into ns with it, so a binding's subjects naming them follow, and any other subject stays as written
 	if kind == "RoleBinding" || kind == "ClusterRoleBinding" {
 		subjects, _ := m["subjects"].([]any)
 		for _, sub := range subjects {
 			if sm, ok := sub.(map[string]any); ok && sm["kind"] == "ServiceAccount" {
-				sm["namespace"] = ns
+				if n, _ := sm["name"].(string); sas[n] {
+					sm["namespace"] = ns
+				}
 			}
 		}
 	}
@@ -598,7 +663,7 @@ func prepObject(m map[string]any, ns string) (Object, bool) {
 			o.Service = "ClusterIP"
 		}
 	}
-	return o, true
+	return o, ""
 }
 
 // stamp writes the marker Argo CD or Flux puts on what it applies, so the
@@ -694,6 +759,7 @@ func runPlan(args []string) error {
 	beforePath := fs.String("before", "", "the before snapshot, only objects it holds get a change")
 	keyPath := fs.String("key", "", "the answer key to write")
 	scriptPath := fs.String("script", "", "the script of changes to write")
+	minHeld := fs.Float64("min-held", defaultMinHeld, "warn when the before snapshot holds a smaller share of prep's objects than this")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -702,6 +768,7 @@ func runPlan(args []string) error {
 		return err
 	}
 	var objs []Object
+	holdLine := ""
 	dec := json.NewDecoder(bytes.NewReader(b))
 	for {
 		var part []Object
@@ -729,18 +796,48 @@ func runPlan(args []string) error {
 			}
 			held[Ref{Group: g, Kind: r.GetKind(), Namespace: r.GetNamespace(), Name: r.GetName()}] = true
 		}
-		objs = slices.DeleteFunc(objs, func(o Object) bool { return !held[o.Ref] })
+		var line string
+		objs, line = holdShare(objs, held, *minHeld)
+		fmt.Fprintln(os.Stderr, line)
+		holdLine = "# " + strings.ReplaceAll(line, "\n", "\n# ") + "\n"
 	}
 	key, script := plan(*seed, objs, *n)
 	y, err := yaml.Marshal(key)
 	if err != nil {
 		return err
 	}
-	header := fmt.Sprintf("# the answer key of seed %d, made by score plan from the change templates\n", *seed)
+	header := fmt.Sprintf("# the answer key of seed %d, made by score plan from the change templates\n", *seed) + holdLine
 	if err := os.WriteFile(*keyPath, append([]byte(header), y...), 0o644); err != nil {
 		return err
 	}
 	return os.WriteFile(*scriptPath, []byte(script), 0o644)
+}
+
+// defaultMinHeld is the share of prep's objects the before snapshot should hold; below it a run tests much less of its sets than it picked
+// the bulk sample of bad YAML from the-stack is the usual set to fall short, by design
+const defaultMinHeld = 0.8
+
+// holdShare keeps the objects the before snapshot holds, the ones that applied, and says how many of how many, which are missing,
+// and with a WARNING line when the share is below minHeld
+func holdShare(objs []Object, held map[Ref]bool, minHeld float64) ([]Object, string) {
+	var kept []Object
+	var missing []string
+	for _, o := range objs {
+		if held[o.Ref] {
+			kept = append(kept, o)
+		} else {
+			missing = append(missing, refName(o))
+		}
+	}
+	line := fmt.Sprintf("plan: %d of %d objects held by before", len(kept), len(objs))
+	if len(missing) > 0 {
+		line += ", missing: " + strings.Join(missing, ", ")
+	}
+	if len(objs) > 0 && float64(len(kept)) < minHeld*float64(len(objs)) {
+		line += fmt.Sprintf("\nWARNING: before holds %.0f%% of the objects prep wrote, below the %.0f%% floor (--min-held)",
+			100*float64(len(kept))/float64(len(objs)), 100*minHeld)
+	}
+	return kept, line
 }
 
 // plan picks n objects with the seed, one change each, plus one object made

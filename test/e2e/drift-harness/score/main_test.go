@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"setdrift.io/setdrift-engine/pkg/diff"
@@ -114,11 +115,21 @@ spec:
   group: acme.example
   names:
     kind: Cart
+  versions:
+  - name: v1
+    served: true
+  - name: v0
+    served: false
 ---
 apiVersion: acme.example/v1
 kind: Cart
 metadata:
   name: shop
+---
+apiVersion: acme.example/v0
+kind: Cart
+metadata:
+  name: old-shop
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -128,6 +139,9 @@ spec:
   group: argoproj.io
   names:
     kind: Application
+  versions:
+  - name: v1alpha1
+    served: true
 ---
 apiVersion: apiregistration.k8s.io/v1
 kind: APIService
@@ -151,6 +165,17 @@ kind: Service
 metadata:
   name: shop
 ---
+apiVersion: extensions/v1beta1
+kind: Ingress
+metadata:
+  name: shop
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: shop
+  namespace: shop
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
@@ -159,6 +184,31 @@ subjects:
 - kind: ServiceAccount
   name: shop
   namespace: shop
+- kind: ServiceAccount
+  name: metrics-reader
+  namespace: monitoring
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: shop-db
+  annotations:
+    helm.sh/hook: pre-install
+    helm.sh/hook-weight: "-5"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: shop-migrate
+  annotations:
+    helm.sh/hook: pre-install
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: shop-test
+  annotations:
+    helm.sh/hook: test
 `
 	write := func(name, s string) string {
 		p := filepath.Join(t.TempDir(), name)
@@ -167,11 +217,12 @@ subjects:
 		}
 		return p
 	}
-	all := filepath.Join(dir, "all.yaml")
-	if err := os.WriteFile(all, []byte(in), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "all.yaml"), []byte(in), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	served := write("served.txt", "Service\nRoleBinding.rbac.authorization.k8s.io\nCustomResourceDefinition.apiextensions.k8s.io\nAPIService.apiregistration.k8s.io\nValidatingWebhookConfiguration.admissionregistration.k8s.io\n")
+	served := write("served.txt", "v1 Service\nv1 ServiceAccount\nv1 Secret\nv1 Pod\nbatch/v1 Job\nnetworking.k8s.io/v1 Ingress\n"+
+		"rbac.authorization.k8s.io/v1 RoleBinding\napiextensions.k8s.io/v1 CustomResourceDefinition\n"+
+		"apiregistration.k8s.io/v1 APIService\nadmissionregistration.k8s.io/v1 ValidatingWebhookConfiguration\n")
 	exists := write("exists.txt", "CustomResourceDefinition/applications.argoproj.io\n")
 	out := filepath.Join(t.TempDir(), "out.yaml")
 	crds := out + ".crds"
@@ -188,18 +239,105 @@ subjects:
 			}
 		}
 	}
-	want := []string{"CustomResourceDefinition/carts.acme.example", "Cart/shop", "ValidatingWebhookConfiguration/shop", "Service/shop", "RoleBinding/shop"}
+	want := []string{"CustomResourceDefinition/carts.acme.example", "Cart/shop", "ValidatingWebhookConfiguration/shop", "Service/shop",
+		"ServiceAccount/shop", "RoleBinding/shop", "Secret/shop-db"}
 	if !slices.Equal(kinds, want) {
 		t.Errorf("prep kept %v, want %v", kinds, want)
 	}
 	b, _ := os.ReadFile(out)
 	c, _ := os.ReadFile(crds)
-	if lines := splitLines(string(b)); !slices.Contains(lines, "  failurePolicy: Ignore") || !slices.Contains(lines, "      namespace: sd-c-x") || slices.Contains(lines, "  namespace: shop") ||
-		slices.Contains(lines, "kind: CustomResourceDefinition") {
-		t.Errorf("prep wrote\n%s", b)
+	lines := splitLines(string(b))
+	for _, l := range []string{"  failurePolicy: Ignore", "      namespace: sd-c-x", "  namespace: monitoring"} {
+		if !slices.Contains(lines, l) {
+			t.Errorf("prep wrote no line %q\n%s", l, b)
+		}
+	}
+	for _, l := range []string{"  namespace: shop", "kind: CustomResourceDefinition", "    helm.sh/hook: pre-install", `    helm.sh/hook-weight: "-5"`} {
+		if slices.Contains(lines, l) {
+			t.Errorf("prep wrote %q\n%s", l, b)
+		}
 	}
 	if !slices.Contains(splitLines(string(c)), "  name: carts.acme.example") {
 		t.Errorf("prep wrote the CRDs\n%s", c)
+	}
+}
+
+func TestLeaveOut(t *testing.T) {
+	served := map[string]bool{"v1 Service": true, "apps/v1 Deployment": true, "apiextensions.k8s.io/v1 CustomResourceDefinition": true}
+	exists := map[string]bool{"CustomResourceDefinition/applications.argoproj.io": true, "ClusterRole/argocd-server": true}
+	obj := func(api, kind, ns, name string) Object {
+		return Object{Ref: Ref{Kind: kind, Namespace: ns, Name: name}, APIVersion: api}
+	}
+	hooked := func(h string) map[string]any {
+		return map[string]any{"metadata": map[string]any{"annotations": map[string]any{hookAnnotation: h}}}
+	}
+	plain := map[string]any{"metadata": map[string]any{}}
+	for _, c := range []struct {
+		o      Object
+		m      map[string]any
+		check  bool
+		reason string
+	}{
+		{obj("v1", "Service", "sd-c-x", "web"), plain, true, ""},
+		{obj("apps/v1", "Deployment", "sd-c-x", "web"), plain, true, ""},
+		{obj("apps/v1beta1", "Deployment", "sd-c-x", "web"), plain, true, "doesn't serve apps/v1beta1"},
+		{obj("apps/v1beta1", "Deployment", "sd-c-x", "web"), plain, false, ""},
+		{obj("apiextensions.k8s.io/v1", "CustomResourceDefinition", "", "applications.argoproj.io"), plain, true, "CRD collision"},
+		{obj("rbac.authorization.k8s.io/v1", "ClusterRole", "", "argocd-server"), plain, false, "already on the cluster"},
+		{obj("v1", "Service", "sd-c-x", "argocd-server"), plain, true, ""},
+		{obj("apiregistration.k8s.io/v1", "APIService", "", "v1beta1.metrics.k8s.io"), plain, false, "APIService"},
+		{obj("v1", "Service", "sd-c-x", "web"), hooked("pre-install"), true, ""},
+		{obj("v1", "Service", "sd-c-x", "web"), hooked("test-success"), true, "Helm test"},
+		{obj("batch/v1", "Job", "sd-c-x", "migrate"), hooked("pre-upgrade"), false, "hook Job"},
+	} {
+		got := leaveOut(c.o, c.m, served, exists, c.check)
+		if (c.reason == "") != (got == "") || !strings.Contains(got, c.reason) {
+			t.Errorf("leaveOut(%s %s) = %q, want %q", c.o.APIVersion, refName(c.o), got, c.reason)
+		}
+	}
+}
+
+func TestCRDVersions(t *testing.T) {
+	m := map[string]any{"kind": "CustomResourceDefinition", "spec": map[string]any{
+		"group": "acme.example", "names": map[string]any{"kind": "Cart"},
+		"versions": []any{map[string]any{"name": "v1", "served": true}, map[string]any{"name": "v0", "served": false}, map[string]any{"name": "v2"}},
+	}}
+	if got, want := crdVersions(m), []string{"acme.example/v1 Cart", "acme.example/v2 Cart"}; !slices.Equal(got, want) {
+		t.Errorf("crdVersions = %v, want %v", got, want)
+	}
+}
+
+func TestSubjectsFollowOnlyTheSetsServiceAccounts(t *testing.T) {
+	m := map[string]any{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding", "metadata": map[string]any{"name": "shop"},
+		"subjects": []any{
+			map[string]any{"kind": "ServiceAccount", "name": "shop", "namespace": "shop"},
+			map[string]any{"kind": "ServiceAccount", "name": "default", "namespace": "kube-system"},
+			map[string]any{"kind": "Group", "name": "shop", "namespace": "shop"},
+		}}
+	if _, why := prepObject(m, "sd-c-x", map[string]bool{"shop": true}); why != "" {
+		t.Fatal(why)
+	}
+	var got []string
+	for _, s := range m["subjects"].([]any) {
+		got = append(got, s.(map[string]any)["namespace"].(string))
+	}
+	if want := []string{"sd-c-x", "kube-system", "shop"}; !slices.Equal(got, want) {
+		t.Errorf("subject namespaces %v, want %v", got, want)
+	}
+}
+
+func TestHoldShare(t *testing.T) {
+	a := Object{Ref: Ref{Kind: "Service", Namespace: "sd-c-x", Name: "a"}}
+	b := Object{Ref: Ref{Kind: "Service", Namespace: "sd-c-x", Name: "b"}}
+	kept, line := holdShare([]Object{a, b}, map[Ref]bool{a.Ref: true}, 0.8)
+	if len(kept) != 1 || kept[0].Ref != a.Ref {
+		t.Errorf("kept %v", kept)
+	}
+	if !strings.HasPrefix(line, "plan: 1 of 2 objects held by before, missing: Service sd-c-x/b") || !strings.Contains(line, "WARNING: before holds 50%") {
+		t.Errorf("line %q", line)
+	}
+	if _, line := holdShare([]Object{a, b}, map[Ref]bool{a.Ref: true, b.Ref: true}, 0.8); line != "plan: 2 of 2 objects held by before" {
+		t.Errorf("line %q", line)
 	}
 }
 

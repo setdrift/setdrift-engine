@@ -44,9 +44,14 @@ sets are applied with kubectl apply (they're already rendered), and `argocd`,
 tracking marker. Before each set, prep leaves out what can't apply on the
 cluster as it stands. That's kinds the cluster doesn't serve and the set's CRDs
 don't define, cluster-scoped objects already there (like the harness's own
-Argo CD CRDs) and APIServices. A set's CRDs are created first, its admission
-webhooks fail open since their servers don't run here, and a `helm` set
-installs without its hooks, which have no place to finish on kind.
+Argo CD CRDs), APIServices, Helm tests, and Helm hook Jobs and Pods, which
+have no place to finish on kind. The rest of a chart's hook objects lose their
+hook annotations and install as plain objects. Each object left out is logged
+with why, in the run's log and `left-out.txt`. A set's CRDs are created
+first, server-side, and its admission webhooks fail open since their servers
+don't run here. `score plan` logs how many of the objects prep wrote the
+before snapshot holds, and which are missing, also in the key's header, with a
+WARNING when it's under 80% (`DH_MIN_HELD` sets another floor).
 `score plan` then picks `DH_CHANGES` changes (25 by default),
 one per object, from its templates, and writes the answer key with them. A
 change that fails, like one on an object whose CRD the set didn't bring, is
