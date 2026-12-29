@@ -197,7 +197,9 @@ func TestUserHashAgreesWithExport(t *testing.T) {
 		t.Fatalf("found %d snapshots, want the corpus", len(files))
 	}
 	type key struct{ apiVersion, kind, namespace, name string }
-	keyOf := func(r *snapshotv1alpha1.Resource) key { return key{r.GetApiVersion(), r.GetKind(), r.GetNamespace(), r.GetName()} }
+	keyOf := func(r *snapshotv1alpha1.Resource) key {
+		return key{r.GetApiVersion(), r.GetKind(), r.GetNamespace(), r.GetName()}
+	}
 	// the AKS capture with its platform objects joins them, since the corpus has none
 	a, in := newTestAgent(t, &fakeDest{outcome: Delivered})
 	writeInput(t, in, aks("4870", "a", "teal"))
@@ -228,6 +230,11 @@ func TestUserHashAgreesWithExport(t *testing.T) {
 			hashed[keyOf(r)] = true
 		}
 		leftOut += len(inSnap) - len(hashed)
+		// the hash itself covers only those objects, the same with everything else taken out
+		only := &snapshotv1alpha1.Snapshot{Resources: exportset.Kept(s)}
+		if userHash(s) != userHash(only) {
+			t.Errorf("%s: the user hash changes with objects export doesnt write", name)
+		}
 		dir := t.TempDir()
 		if err := (kustomize.Emitter{}).Emit(s, dir); err != nil {
 			t.Fatalf("%s: export: %v", name, err)
@@ -384,7 +391,9 @@ func TestRequestAlwaysSends(t *testing.T) {
 // failingStore is a store whose saves fail, as a full volume would
 type failingStore struct{ MemoryStore }
 
-func (f *failingStore) Save(context.Context, *State) error { return errors.New("no space left on device") }
+func (f *failingStore) Save(context.Context, *State) error {
+	return errors.New("no space left on device")
+}
 
 // check that lastContent moves only when the destination takes a snapshot, a failed send or seal leaves it, and an unchanged watch adds no copy behind a waiting one
 func TestFailedSendKeepsLastContent(t *testing.T) {
