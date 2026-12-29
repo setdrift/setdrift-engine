@@ -71,4 +71,6 @@ What stays.
 
 Rarely, an `OTEL_RESOURCE_ATTRIBUTES` the user set ends in attributes the operator doesn't write for a Pod, like ones from the Instrumentation. Export can't tell the operator's part from the user's there, so the value stays as it is, with the env vars it points at.
 
+A probe Istio rewrote on a Pod with no `last-applied-configuration` record gets back the name of the container's one named port with that number. So a probe sent as `port: 8080` to a container that names 8080 `http` comes back as `port: http`. Kubernetes reads both as the same port, but a diff against Git shows the change. To match Git, use the port's name in the probe, or apply the Pod with `kubectl apply` so it keeps the record.
+
 GKE Workload Identity doesn't change the Pod, its credentials come from the GKE metadata server, so export leaves those Pods as they are.
