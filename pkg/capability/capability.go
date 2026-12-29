@@ -245,6 +245,31 @@ type BuiltinClass struct {
 	// a class by its name that sets them the same is still the built-in
 	VolumeBindingMode    string `json:"volumeBindingMode,omitempty"`
 	AllowVolumeExpansion bool   `json:"allowVolumeExpansion,omitempty"`
+	// Zoned is the class a cluster in availability zones comes with instead, from a Kubernetes version on, like AKS's ZRS disks from 1.29, nil when the class is the same everywhere
+	Zoned *ZonedClass `json:"zoned,omitempty"`
+	// Since is the Kubernetes version clusters come with it from, like 1.35 for AKS's managed-csi-premium-v2, empty when every supported version does
+	Since string `json:"since,omitempty"`
+}
+
+// ZonedClass is the class a built-in is on a cluster in availability zones, from a Kubernetes version on
+type ZonedClass struct {
+	// From is the first Kubernetes minor version, like 1.29
+	From string `json:"from"`
+	// Class is the driver and parameters there, the driver the built-in's when empty
+	Class StorageClass `json:"class"`
+}
+
+// Known tells if the built-in's driver and parameters are documented, a built-in without them guards its name only: a class or claim by it is asked about, never guessed
+func (b *BuiltinClass) Known() bool {
+	return b != nil && b.Class.Provisioner != "" && len(b.Class.Parameters) > 0
+}
+
+// ZonedParameters gives back the parameters the built-in has on a cluster in availability zones, nil when its the same everywhere
+func (b *BuiltinClass) ZonedParameters() map[string]string {
+	if b == nil || b.Zoned == nil {
+		return nil
+	}
+	return b.Zoned.Class.Parameters
 }
 
 // DefaultClass is the StorageClass a new cluster of a platform marks default, by its name and tier

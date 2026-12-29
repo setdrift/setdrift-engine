@@ -105,6 +105,12 @@ type Source struct {
 	WorkloadIdentity []string
 	// ComponentVersions are the versions the source's components run at, by name, like v0.21.0 for external-dns, read from the snapshot's workloads, a component without exactly one isnt in it
 	ComponentVersions map[string]string
+	// Zones is how many availability zones the source's nodes ran in, from the export's snapshot, ZonesRead whether its nodes were read, so 0 zones is known
+	// KubernetesVersion is the source cluster's, like v1.33.2, from the export, empty when its unknown
+	// together they say which of a built-in class's forms the source had, like AKS's ZRS disks on a zoned cluster from 1.29
+	Zones             int
+	ZonesRead         bool
+	KubernetesVersion string
 	// PodIdentity are the EKS Pod Identity associations the export's snapshot holds, the role ARN by namespace/ServiceAccount, empty when its role couldn't be read
 	// an association is an EKS API object, not a manifest, so its read here as well as from the identity reports, which hold only roles whose policies were read
 	PodIdentity map[string]string
@@ -410,7 +416,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), lbServices: loadBalancerServices(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), lbServices: loadBalancerServices(objs), zones: src.Zones, zonesRead: src.ZonesRead, kubeVersion: src.KubernetesVersion, profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}}
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
 	t.jwtStores, t.storeUsers = jwtStoresOf(objs), storeUsersOf(objs)
@@ -626,7 +632,11 @@ type translator struct {
 	lbAnswered, lbOK bool
 	// lbServices are the export's load balancer Services, namespace/name, which the load balancer class decision names
 	lbServices []string
-	lbWant     string
+	// zones, zonesRead and kubeVersion are the source's availability zones, whether its nodes were read, and its Kubernetes version, empty when the export doesn't say
+	zones       int
+	zonesRead   bool
+	kubeVersion string
+	lbWant      string
 	// cloudRead tells if the export read the source's cloud, --cloud
 	cloudRead bool
 	// podIdentity is the role an EKS Pod Identity association gives each ServiceAccount, by namespace/name, from what --cloud read
@@ -1110,12 +1120,23 @@ func (t *translator) targetBuiltin(p *Patch, ref string, c map[string]any) bool 
 	}
 	bTier, _ := t.tierOf(b.Class.Provisioner, b.Class.Parameters)
 	tier, src := t.tierOf(prov, params)
-	builtin := fmt.Sprintf("%s's own StorageClass %s (%s, %s), which every %s cluster comes with", t.tgt.Name, p.Name, b.Class.Provisioner, formatParams(b.Class.Parameters), t.tgt.Name)
+	// the built-in's driver and parameters as its documentation says, with its form on a cluster in availability zones, like AKS's ZRS disks from 1.29, which the target profile doesn't say
+	form := formatParams(b.Class.Parameters)
+	if zp := b.ZonedParameters(); zp != nil {
+		form = fmt.Sprintf("%s, or %s on a cluster in availability zones from Kubernetes %s", form, formatParams(zp), b.Zoned.From)
+	}
+	builtin := fmt.Sprintf("%s's own StorageClass %s (%s, %s), which every %s cluster comes with", t.tgt.Name, p.Name, cmp.Or(b.Class.Provisioner, "its driver isn't documented"), form, t.tgt.Name)
+	if b.Since != "" {
+		builtin = fmt.Sprintf("%s's own StorageClass %s (%s, %s), which %s clusters come with from Kubernetes %s", t.tgt.Name, p.Name, b.Class.Provisioner, form, t.tgt.Name, b.Since)
+	}
 	var differs []string
 	switch {
-	// checking if its the built-in's own driver and parameters
+	// checking if the built-in's driver and parameters aren't documented, if so its never known to be that class, so its asked
+	case !b.Known():
+		differs = append(differs, fmt.Sprintf("driver %s with parameters (%s), and the target's class's driver and parameters aren't documented", cmp.Or(prov, "none"), formatParams(params)))
+	// checking if its the built-in's own driver and parameters, in either of its forms
 	case prov == b.Class.Provisioner:
-		if !maps.Equal(params, b.Class.Parameters) {
+		if !maps.Equal(params, b.Class.Parameters) && (b.ZonedParameters() == nil || !maps.Equal(params, b.ZonedParameters())) {
 			differs = append(differs, fmt.Sprintf("parameters (%s)", formatParams(params)))
 		}
 	// checking if its another platform's stock class of the built-in's kind of storage, which the translation would write as the target's class of that kind

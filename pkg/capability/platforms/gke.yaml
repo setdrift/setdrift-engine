@@ -149,15 +149,17 @@ translate:
       setup: enable the Filestore CSI driver and the Filestore API, the driver makes a Filestore instance for each claim, and set the class's network to the cluster's VPC network if it isn't default
   # the class --mode target-defaults writes: standard-rwo, which GKE marks default, balanced persistent disk
   defaultClass: {name: standard-rwo, tier: general-ssd, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}}
-  # the classes every GKE cluster comes with, from its storage docs (2026), claims name them without shipping them
-  # standard is also kind's and minikube's default class, so its only read as GKE's from a GKE source
-  # standard-rwo binds on WaitForFirstConsumer, "In the pre-installed StorageClass (standard-rwo), volumeBindingMode is set to WaitForFirstConsumer", https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gce-pd-csi-driver read 2026-12-29
-  # GKE's docs don't say premium-rwo's or standard's binding mode, or any built-in's allowVolumeExpansion, so those are left unset and a class by their name that sets them is asked about
+  # the classes every GKE cluster comes with, claims name them without shipping them
+  # "GKE automatically installs the following StorageClasses", standard-rwo "using balanced persistent disk" and premium-rwo "using SSD persistent disk",
+  # and "In the pre-installed StorageClass (standard-rwo), volumeBindingMode is set to WaitForFirstConsumer", https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gce-pd-csi-driver read 2026-12-29
+  # balanced is pd-balanced and SSD is pd-ssd, "Balanced Persistent Disk (pd-balanced)", "SSD (Performance) Persistent Disk (pd-ssd)", https://docs.cloud.google.com/compute/docs/disks/persistent-disks read 2026-12-29
+  # GKE's docs don't say premium-rwo's binding mode, or any built-in's allowVolumeExpansion, so those are left unset and a class by their name that sets them is asked about
+  # standard is the in-tree default class of Standard clusters, whose name and disk GKE's docs don't state, so it guards its name only, read only from a GKE source since kind and minikube name their default standard too
   # storage/gke-builtin-class-fields in test/e2e/groundtruth reads them on the fixtures
   builtinClasses:
     - {name: standard-rwo, onCluster: true, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}, volumeBindingMode: WaitForFirstConsumer}
     - {name: premium-rwo, onCluster: true, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd}}}
-    - {name: standard, onCluster: true, sourceOnly: true, class: {provisioner: kubernetes.io/gce-pd, parameters: {type: pd-standard}}}
+    - {name: standard, onCluster: true, sourceOnly: true, class: {provisioner: ""}}
   # the cluster's ranges, from the GKE docs (2026): the pod range is at least a /24, a Service range you set is a /16 to /28
   network:
     pods: {maxPrefix: 24}

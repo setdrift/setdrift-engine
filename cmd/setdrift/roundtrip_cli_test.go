@@ -119,8 +119,18 @@ func answer(t *testing.T, cluster string, choose map[string]string) bool {
 	return true
 }
 
-// personChoices are what the trip answers when translate stops, as a person would: Auto Mode's class for an EKS cluster's load balancers, and leave-out for a class named like one the target comes with, its only choice
-var personChoices = map[string]string{translate.LoadBalancerClassFeature: "auto-mode", "builtin-class/": translate.LeaveOut}
+// personChoices are what the trip answers when translate stops, as a person would: Auto Mode's class for an EKS cluster's load balancers, and one zone for an AKS class
+// whose zone redundancy the sample export doesn't say, it records neither the source's zones nor its version
+// leave-out answers a class named like one the target comes with, and only the asks in knownBuiltinAsks may come up, any other fails the trip
+var personChoices = map[string]string{translate.LoadBalancerClassFeature: "auto-mode", "zone-redundancy/": translate.SingleZone, "builtin-class/": translate.LeaveOut}
+
+// knownBuiltinAsks are the classes named like a target's own that the trip is known to ask about, by feature, with each exact difference one may name
+// premium-rwo comes back to GKE with the WaitForFirstConsumer the away translation wrote, and GKE's docs don't say premium-rwo's binding mode, so its asked, not assumed,
+// storage/gke-builtin-class-fields in test/e2e/groundtruth reads it on the fixture. Through AKS it also comes back as Premium SSD v2, which AKS's table reads as general SSD, not premium
+var knownBuiltinAsks = map[string][]string{"builtin-class/premium-rwo": {
+	"volumeBindingMode=WaitForFirstConsumer",
+	"driver disk.csi.azure.com with parameters (DiskIOPSReadWrite=3000, DiskMBpsReadWrite=125, cachingMode=None, skuName=PremiumV2_LRS), volumeBindingMode=WaitForFirstConsumer",
+}}
 
 // translated takes an export's root and cluster directory and translate's arguments, runs translate, answering what it stops for with personChoices and running it again, and fails the test if it still stops
 func translated(t *testing.T, root, cluster string, args ...string) {
@@ -129,6 +139,19 @@ func translated(t *testing.T, root, cluster string, args ...string) {
 	_, stderr, err := runCmd(t, full...)
 	for i := 0; err != nil && i < 2 && answer(t, cluster, personChoices); i++ {
 		_, stderr, err = runCmd(t, full...)
+	}
+	// checking if translate asked about a class named like one the target comes with, each must be one it's known to ask and name only the difference it's known for, every other stock class is left out without asking
+	ds, rerr := translate.ReadDecisions(translationOf(t, cluster))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	for _, d := range ds {
+		if !strings.HasPrefix(d.Feature, "builtin-class/") {
+			continue
+		}
+		if !slices.ContainsFunc(knownBuiltinAsks[d.Feature], func(why string) bool { return strings.Contains(d.What, "but it sets "+why+", which") }) {
+			t.Errorf("translate %v asked about a stock class: %s, %s", args, d.Feature, d.What)
+		}
 	}
 	if err != nil {
 		t.Fatalf("translate %v: %v\n%s", args, err, stderr)

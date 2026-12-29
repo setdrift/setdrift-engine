@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
@@ -198,11 +199,21 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 	claimed := fmt.Sprintf("%s %s StorageClass %s, which isn't in the export", strings.Join(names, ", "), text.Word(len(names), "names", "name"), cls)
 	// checking if its the target's own and its clusters come with it, if so the claims bind as they are
 	if owner == t.to && b.OnCluster {
+		// checking if the target's clusters come with it only from a Kubernetes version, if so its said, an older cluster doesn't have it
+		if b.Since != "" {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s clusters come with it from Kubernetes %s. On an older one create it before applying, or the claims stay Pending", claimed, t.tgt.Name, b.Since))
+		}
 		return true
 	}
+	// checking if the built-in's driver and parameters are documented, if not the claims are asked about, nothing is guessed
+	if !b.Known() {
+		return false
+	}
 	src := t.m.For(owner)
+	// invoking builtinForm for the form of the class the source had, like AKS's ZRS disks on a zoned cluster, its defined below
+	params, zone, zoned := t.builtinForm(owner, b)
 	// invoking tierOf to recognize the class's kind of storage, and targetTier for the target's class of it, theyre defined in translate.go
-	tier, _ := t.tierOf(b.Class.Provisioner, b.Class.Parameters)
+	tier, _ := t.tierOf(b.Class.Provisioner, params)
 	tt := t.targetTier(tier)
 	if tt == nil {
 		return false
@@ -219,7 +230,21 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 			tt = fb
 		}
 	}
-	known := fmt.Sprintf("%s is %s's %s class (%s, %s)", cls, src.Name, tier, b.Class.Provisioner, formatParams(b.Class.Parameters))
+	known := fmt.Sprintf("%s is %s's %s class (%s, %s)", cls, src.Name, tier, b.Class.Provisioner, formatParams(params))
+	// checking if the source kept its disks in several zones, or may have, if so the target keeps them in several only under source-floor with a redundant class, else its decided, zoneRedundancy is in translate.go
+	keepZones := zoned && t.mode == ModeSourceFloor && tt.Redundant != nil
+	if keepZones {
+		r := *tt
+		r.Class, r.Performance = *tt.Redundant, nil
+		tt = &r
+	}
+	if zoned && !keepZones {
+		zp := &Patch{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClass", Name: cls}
+		t.zoneRedundancy(zp, "StorageClass "+cls, map[string]any{"name": cls, "provisioner": b.Class.Provisioner, "parameters": params, "zone": zone}, zone)
+		for _, w := range zp.Why {
+			t.r.Notes = append(t.r.Notes, "StorageClass "+cls+": "+w)
+		}
+	}
 	// checking if the profile names a class for the tier, if so the claims move to it, the target already has it
 	if pc := t.profileClass(tt.Tier); pc != "" {
 		t.classTo[cls] = pc
@@ -228,15 +253,15 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 	}
 	// invoking ownProvisioner for the target variant's driver, its defined in variant.go
 	prov, _ := t.ownProvisioner(tt.Class.Provisioner)
-	params := map[string]any{}
+	written := map[string]any{}
 	for k, v := range tt.Class.Parameters {
-		params[k] = v
+		written[k] = v
 	}
 	sc := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
 		"metadata":          map[string]any{"name": cls},
 		"provisioner":       prov,
-		"parameters":        params,
+		"parameters":        written,
 		"volumeBindingMode": "WaitForFirstConsumer",
 		"reclaimPolicy":     "Delete",
 	}}
@@ -248,6 +273,43 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("StorageClass %s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", cls))
 	}
 	return true
+}
+
+// builtinForm takes a built-in class's platform and the class, and gives back the parameters the source's class had, the zone redundancy it kept, and whether it kept its disks in several zones or may have
+// a built-in with a zoned form, like AKS's managed-csi, is that form on a source whose nodes ran in availability zones from its Kubernetes version on
+// when the export doesn't say the zones or the version, its zoned form is assumed with the zone redundancy said to be unknown, so its asked about, never dropped as one zone
+func (t *translator) builtinForm(owner platform.Distribution, b *capability.BuiltinClass) (map[string]string, string, bool) {
+	params := b.Class.Parameters
+	zp := b.ZonedParameters()
+	if owner != t.from || zp == nil {
+		return params, "", false
+	}
+	_, srcTier := t.tierOf(b.Class.Provisioner, zp)
+	v, redundant := zoneValue(srcTier, zp)
+	if !redundant {
+		return params, "", false
+	}
+	ver := minorVersion(t.kubeVersion)
+	switch {
+	// checking if the nodes ran in no availability zone, or the version is before the zoned form, if so its the class as it is everywhere
+	case t.zonesRead && t.zones == 0, ver != "" && minorBefore(ver, b.Zoned.From):
+		return params, "", false
+	case t.zonesRead && ver != "":
+		return zp, v, true
+	}
+	return zp, fmt.Sprintf("%s on a cluster in availability zones from Kubernetes %s, %s otherwise, and the export doesn't say the source's zones or version", v, b.Zoned.From, formatParams(params)), true
+}
+
+// minorBefore tells if a major.minor Kubernetes version is before another, like 1.28 before 1.29
+func minorBefore(v, than string) bool {
+	var a, b, c, d int
+	if _, err := fmt.Sscanf(v, "%d.%d", &a, &b); err != nil {
+		return false
+	}
+	if _, err := fmt.Sscanf(than, "%d.%d", &c, &d); err != nil {
+		return false
+	}
+	return a < c || (a == c && b < d)
 }
 
 // defaultClass takes the export's objects and its claims, and on a target whose clusters come with no default StorageClass, like EKS, gives the claims that name no class one

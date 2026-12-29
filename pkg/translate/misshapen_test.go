@@ -121,7 +121,7 @@ func TestMissingBuiltinClassCorpus(t *testing.T) {
 	}
 }
 
-// check that a class the target's clusters come with needs nothing, another platform's built-in class is written as the target's, and GKE's standard is only read from GKE
+// check that a class the target's clusters come with needs nothing, another platform's built-in class is written as the target's, and one whose driver and parameters aren't documented is asked about
 func TestMissingBuiltinClass(t *testing.T) {
 	// managed-csi on AKS is there already
 	r := translateObjs(t, platform.Unknown, platform.AKS, nil, Source{}, claimOf("managed-csi", "1Gi"))
@@ -133,19 +133,24 @@ func TestMissingBuiltinClass(t *testing.T) {
 	if sc := addedClass(r, "premium-rwo"); sc == nil || sc.Object["parameters"].(map[string]any)["type"] != "io2" {
 		t.Errorf("%+v %+v", r.Decisions, r.Added)
 	}
-	// azurefile-csi is a share, EKS writes EFS with its file system ID to fill in
+	// azurefile-csi's parameters aren't documented, so its claims are asked about, nothing is guessed
 	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, claimOf("azurefile-csi", "1Gi"))
-	if sc := addedClass(r, "azurefile-csi"); sc == nil || sc.Object["provisioner"] != "efs.csi.aws.com" {
-		t.Errorf("%+v", r.Added)
+	if decisionFor(r, "claim-class/azurefile-csi") == nil || addedClass(r, "azurefile-csi") != nil {
+		t.Errorf("%+v %+v", r.Decisions, r.Added)
 	}
 	// standard from a source that isnt GKE could be kind's, so its decided
 	r = translateObjs(t, platform.Unknown, platform.EKS, nil, Source{}, claimOf("standard", "1Gi"))
 	if decisionFor(r, "claim-class/standard") == nil {
 		t.Errorf("%+v", r.Decisions)
 	}
-	// from GKE its pd-standard, hdd, and a claim under st1's 125 GiB gets gp3 instead
+	// from GKE too, its driver and type aren't documented
 	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, claimOf("standard", "10Gi"))
-	if sc := addedClass(r, "standard"); sc == nil || sc.Object["parameters"].(map[string]any)["type"] != "gp3" {
+	if decisionFor(r, "claim-class/standard") == nil || addedClass(r, "standard") != nil {
+		t.Errorf("%+v %+v", r.Decisions, r.Added)
+	}
+	// GKE's standard-rwo is documented, so its claims get the target's class with no decision
+	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, claimOf("standard-rwo", "10Gi"))
+	if sc := addedClass(r, "standard-rwo"); sc == nil || len(r.Decisions) != 0 {
 		t.Errorf("%+v %+v", r.Decisions, r.Added)
 	}
 	// a profile naming the tier's class takes the claims, nothing is added

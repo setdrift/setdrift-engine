@@ -56,7 +56,9 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, opts Opt
 	if info != nil {
 		known.Region, known.NetworkPolicy, known.CloudRead = info.Region, info.NetworkPolicy, info.CloudRead
 		known.NetworkPolicyVersions, known.NetworkPolicySettings = info.NetworkPolicyVersions, info.NetworkPolicySettings
+		known.KubernetesVersion = info.KubernetesVersion
 	}
+	known.Zones, known.ZonesRead = shape.AvailabilityZones, shape.Nodes > 0
 	known.Profile, known.Mode = opts.Profile, opts.Mode
 	known.Ranges = Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
 	known.Components, known.ComponentsKnown, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.ComponentsKnown, shape.WorkloadIdentity, shape.ComponentVersions
@@ -163,6 +165,13 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 	}
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())
+	// going through the zones for the availability zones, AKS labels a node in a pool without zones with its fault domain's number, like 0
+	// https://learn.microsoft.com/azure/architecture/aws-professional/eks-to-aks/node-pools read 2026-12-29
+	for z := range n.GetZones() {
+		if strings.Trim(z, "0123456789") != "" {
+			sh.AvailabilityZones++
+		}
+	}
 	// checking if the allocatable totals read as quantities, if so theyre kept as millicores and bytes
 	if q, err := apiresource.ParseQuantity(n.GetCpu()); err == nil {
 		sh.MilliCPU = q.MilliValue()

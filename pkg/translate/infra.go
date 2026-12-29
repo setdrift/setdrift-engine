@@ -23,6 +23,8 @@ type Shape struct {
 	NodeCIDRs []string
 	// Nodes is how many nodes ran, Zones how many zones they ran in
 	Nodes, Zones int
+	// AvailabilityZones is how many of those zones are availability zones, not a fault domain's number like AKS's 0 on a node pool without zones
+	AvailabilityZones int
 	// MilliCPU and MemoryBytes are the nodes' allocatable totals, Kubernetes quantities read into millicores and bytes
 	MilliCPU, MemoryBytes int64
 	// Arm tells if the nodes were arm64

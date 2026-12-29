@@ -107,10 +107,12 @@ The classes each cloud comes with, which a claim can name without the cluster's 
 |---|---|---|
 | EKS | `gp2`, `gp3` | `general-ssd` |
 | AKS | `managed-csi`, `managed-csi-premium`, `default` | `general-ssd` |
+| AKS | `managed-csi-premium-v2` (from Kubernetes 1.35) | `general-ssd` |
 | AKS | `azurefile-csi`, `azurefile-csi-premium` | `shared-file` |
 | GKE | `standard-rwo` | `general-ssd` |
 | GKE | `premium-rwo` | `premium-ssd` |
-| GKE | `standard` | `hdd` |
+
+GKE's docs don't say what disk its `standard` class uses, so a claim of it gets a tier only from the cluster's own class in the snapshot.
 
 Two tiers that differ count, and `diff` names both.
 
