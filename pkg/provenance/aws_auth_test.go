@@ -105,12 +105,12 @@ func TestAWSAuth(t *testing.T) {
 			}
 			continue
 		}
-		// checking if theres one, naming who changed it and saying the export carries EKS's node mappings with the change
+		// checking if theres one, naming who changed it and saying the export leaves out the node role mappings
 		if len(changed) != 1 || !strings.Contains(changed[0].GetMessage(), "changed since by "+tc.changed+",") ||
-			!strings.Contains(changed[0].GetMessage(), "exported whole") || !strings.Contains(changed[0].GetMessage(), "node role mappings EKS added") {
+			!strings.Contains(changed[0].GetMessage(), "exported whole") || !strings.Contains(changed[0].GetMessage(), "without the node role mappings") {
 			t.Errorf("%s: got findings %v, want one PLATFORM_OBJECT_CHANGED naming %s", tc.name, changed, tc.changed)
 		}
-		// checking if the data the export carries is the object's own, every mapping kept
+		// checking if provenance leaves the data as it is, every mapping kept, the node role mappings are left out later by normalize
 		if d, ok := out[0].Object["data"].(map[string]any); !ok || d["mapRoles"] != want.(map[string]any)["mapRoles"] || d["mapUsers"] != want.(map[string]any)["mapUsers"] {
 			t.Errorf("%s: data %v, want %v", tc.name, out[0].Object["data"], want)
 		}

@@ -19,13 +19,18 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
+	"setdrift.io/setdrift-engine/internal/imageref"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/identity"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/profile"
+	"setdrift.io/setdrift-engine/pkg/redact"
+	"setdrift.io/setdrift-engine/pkg/resource"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 	"setdrift.io/setdrift-engine/pkg/translate"
 	"setdrift.io/setdrift-engine/pkg/verify"
@@ -225,7 +230,7 @@ func (o *translateOptions) source(root string, info *kustomize.ExportInfo, prof 
 	// invoking sourceShape to read the source cluster's shape from the export's snapshot, its defined below
 	shape := sourceShape(root, info)
 	known.Ranges = translate.Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
-	known.Components = shape.Components
+	known.Components, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.WorkloadIdentity, shape.ComponentVersions
 	var err error
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
@@ -488,10 +493,55 @@ func rootResources(root string) ([]string, error) {
 		// the paths the kustomization lists
 		Resources []string `json:"resources"`
 	}
+	// invoking redact.ParseError so yaml's message never quotes the file, its defined in pkg/redact/parse.go
 	if err := yaml.Unmarshal(b, &k); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", filepath.Join(root, "kustomization.yaml"), redact.ParseError(err))
 	}
 	return k.Resources, nil
+}
+
+// imageVersions takes a snapshot and gives back the versions its Deployments, DaemonSets and StatefulSets run each component at, by component name
+// the profile keeps only its first workload's version, so a component run at two versions shows here, and the objects are decoded only for the workload kinds, read from each resource's apiVersion and kind
+func imageVersions(s *snapshotv1alpha1.Snapshot) map[string][]string {
+	var objs []*resource.Object
+	for _, r := range s.GetResources() {
+		// the group is the apiVersion's part before its slash, empty for the core group, whose apiVersion has none
+		group, _, ok := strings.Cut(r.GetApiVersion(), "/")
+		if !ok {
+			group = ""
+		}
+		// checking if its a workload, by group and kind, the rest arent decoded
+		if !slices.Contains(profile.WorkloadKinds, group+"/"+r.GetKind()) {
+			continue
+		}
+		var m map[string]any
+		// checking if the manifest decodes, one that doesnt is left out, and its component then shows no version
+		if err := json.Unmarshal([]byte(r.GetManifestJson()), &m); err != nil {
+			continue
+		}
+		objs = append(objs, resource.New(&unstructured.Unstructured{Object: m}))
+	}
+	// invoking profile.ImageVersions to read the versions, its defined in pkg/profile/components.go
+	return profile.ImageVersions(objs)
+}
+
+// oneVersion takes the versions a component's workloads run and the version the profile listed it with, and gives back its version when theres one, empty when its unknown
+// its unknown when no workload in the snapshot runs it, when its workloads run more than one, or when a tag isnt a version, and the profile's own, when it has one, must agree, so a gap gated on a version is said whenever the snapshot cant settle it
+func oneVersion(versions []string, listed string) string {
+	if len(versions) == 0 {
+		return ""
+	}
+	// checking if the profile listed a version, if so its one of the values, empty when its tag isnt a version
+	if listed != "" {
+		if _, ok := imageref.ParseVersion(listed); !ok {
+			listed = ""
+		}
+		versions = append(slices.Clone(versions), listed)
+	}
+	if v := versions[0]; v != "" && !slices.ContainsFunc(versions, func(o string) bool { return o != v }) {
+		return v
+	}
+	return ""
 }
 
 // sourceShape takes the cluster's directory and the export info, and reads the source cluster's shape from the snapshot the export took, its ranges and nodes
@@ -526,10 +576,20 @@ func sourceShape(root string, info *kustomize.ExportInfo) translate.Shape {
 			sh.NodeCIDRs = append(sh.NodeCIDRs, c)
 		}
 	}
-	// going through the profile's components for their names, translate's feature notes read them
+	// invoking imageVersions for the versions the snapshot's workloads run each component at, its defined below
+	versions := imageVersions(s)
+	// going through the profile's components for their names and versions, translate's feature notes read them
 	for _, c := range s.GetInventory().GetProfile().GetComponents() {
 		sh.Components = append(sh.Components, c.GetName())
+		// invoking oneVersion for the single version the component runs at, its defined below
+		if v := oneVersion(versions[c.GetName()], c.GetVersion()); v != "" {
+			if sh.ComponentVersions == nil {
+				sh.ComponentVersions = map[string]string{}
+			}
+			sh.ComponentVersions[c.GetName()] = v
+		}
 	}
+	sh.WorkloadIdentity = s.GetInventory().GetProfile().GetWorkloadIdentity()
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())
 	// checking if the allocatable totals read as quantities, if so theyre kept as millicores and bytes

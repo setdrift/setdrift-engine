@@ -29,6 +29,45 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- $t -}}
 {{- end -}}
 
+{{/* "true" when the buffer and the state file are on the claim: buffer.persistence.enabled when it's set, otherwise on with ingest,
+where a new pod without the enrolled key needs a new enrollment token, and off with s3 or dir, so a cluster without a default StorageClass still schedules the pod */}}
+{{- define "setdrift-agent.persistence" -}}
+{{- $p := dig "persistence" dict (.Values.buffer | default dict) | default dict }}
+{{- $e := dig "enabled" nil $p }}
+{{- if kindIs "bool" $e }}
+{{- if $e }}true{{ end }}
+{{- else if has $e (list "true" "false") }}
+{{- if eq $e "true" }}true{{ end }}
+{{- else if or (kindIs "invalid" $e) (eq (toString $e) "") }}
+{{- if eq .Values.destination.type "ingest" }}true{{ end }}
+{{- else }}
+{{- fail "buffer.persistence.enabled must be true, false or empty" }}
+{{- end }}
+{{- end -}}
+
+{{/* the claim's size: buffer.persistence.size when it's set; otherwise the size of the claim the release already has,
+so an upgrade never resizes it, which a StorageClass without volume expansion refuses; either must be more than buffer.maxSize, checked by the same comparison;
+otherwise the buffer's volume size, buffer.maxSize, a quarter more and 64Mi, in Mi rounded up */}}
+{{- define "setdrift-agent.persistenceSize" -}}
+{{- $maxSize := include "setdrift-agent.bytes" .Values.buffer.maxSize | int64 }}
+{{- $size := dig "persistence" "size" "" (.Values.buffer | default dict) | default "" | toString }}
+{{- $tooSmall := "buffer.persistence.size must be more than buffer.maxSize" }}
+{{- if not $size }}
+{{- $claim := lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "%s-buffer" (include "setdrift-agent.name" .)) | default dict }}
+{{- $size = dig "spec" "resources" "requests" "storage" "" $claim | toString }}
+{{- $tooSmall = printf "the existing claim %s-buffer (%s) is no bigger than buffer.maxSize (%s); set buffer.persistence.size to more than buffer.maxSize, on a StorageClass that allows volume expansion" (include "setdrift-agent.name" .) $size (toString .Values.buffer.maxSize) }}
+{{- end }}
+{{- if $size }}
+{{- if le (include "setdrift-agent.bytes" $size | int64) $maxSize }}
+{{- fail $tooSmall }}
+{{- end }}
+{{- $size }}
+{{- else }}
+{{- $volumeSize := add $maxSize (div $maxSize 4) 67108864 }}
+{{- printf "%dMi" (div (add $volumeSize 1048575) 1048576) }}
+{{- end }}
+{{- end -}}
+
 {{/* the gatekeeper's name, its Deployment, Service and NetworkPolicy take it */}}
 {{- define "setdrift-agent.gatekeeper" -}}
 {{- printf "%s-gatekeeper" (.Release.Name | trunc 52 | trimSuffix "-") -}}

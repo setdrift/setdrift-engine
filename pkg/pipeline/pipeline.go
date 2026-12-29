@@ -97,6 +97,8 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 	if meta.Scope == nil {
 		meta.Scope = res.Scope
 	}
+	// invoking resource.WithReadScope to carry what was read to the stages, so provenance can tell a missing manager from one not read, its defined in pkg/resource/resource.go
+	ctx = resource.WithReadScope(ctx, meta.Scope)
 	// run takes one stage, runs it over the objects and keeps its output and findings for the next stage
 	run := func(stage resource.Stage) error {
 		// invoking the stage's Process, the Stage interface is defined in pkg/resource/resource.go
@@ -120,6 +122,10 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 	}
 	// invoking profile.Build at the same point, while status and assigned values like a Service's clusterIP are still there, its defined in pkg/profile/profile.go
 	meta.Inventory.Profile = profile.Build(objs)
+	// invoking profile.CloudDNSConfigMaps to keep AKS's coredns-custom and GKE's kube-dns for profile.AddDNS below, which needs the platform, its defined in pkg/profile/dns.go
+	dnsConfigMaps := profile.CloudDNSConfigMaps(objs)
+	// invoking profile.LoadBalancerServices to keep the LoadBalancer Services for profile.AddLoadBalancers below, which needs the platform, its defined in pkg/profile/loadbalancers.go
+	lbServices := profile.LoadBalancerServices(objs)
 	// checking if the Secrets the objects name are wanted, if so inventory.SecretReferences finds them, its defined in pkg/inventory/secretrefs.go
 	if p.SecretReferences {
 		meta.Inventory.SecretReferences = inventory.SecretReferences(objs)
@@ -186,6 +192,10 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 	}
 	// invoking profile.SetPlatform to give the profile the cloud and region the classification found, and the account in an EKS ARN, its defined in pkg/profile/nodes.go
 	meta.Inventory.Profile = profile.SetPlatform(meta.Inventory.Profile, cluster)
+	// invoking profile.AddDNS to list AKS's coredns-custom and GKE's kube-dns stub domains by the platform the classification found, its defined in pkg/profile/dns.go
+	meta.Inventory.Profile = profile.AddDNS(meta.Inventory.Profile, cluster, dnsConfigMaps)
+	// invoking profile.AddLoadBalancers to list GKE's L4 load balancing and AKS's Standard Load Balancer by the platform the classification found, its defined in pkg/profile/loadbalancers.go
+	meta.Inventory.Profile = profile.AddLoadBalancers(meta.Inventory.Profile, cluster, lbServices)
 	// checking if the profile found no evidence, like for a directory of app manifests, if so its left out rather than written as a page of gaps
 	if len(meta.Inventory.Profile.GetEvidence()) == 0 {
 		meta.Inventory.Profile = nil

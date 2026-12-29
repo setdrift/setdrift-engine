@@ -147,8 +147,8 @@ func printRead(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCo
 			fmt.Fprintf(w, "Platform: %s, not certain enough for platform-specific output; the export is generic.\n", cls.Summary())
 		}
 	}
-	// going through every source from unmanaged to ci/cd, in the order the summary lists them
-	for src := snapshotv1alpha1.Source_SOURCE_UNMANAGED; src <= snapshotv1alpha1.Source_SOURCE_CI_CD; src++ {
+	// going through every source from unmanaged to Config Sync, in the order the summary lists them
+	for src := snapshotv1alpha1.Source_SOURCE_UNMANAGED; src <= snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC; src++ {
 		// checking if any resources came from this source, if so it gets a line
 		if n := c.bySource[src]; n > 0 {
 			note := ""
@@ -358,13 +358,14 @@ func restoreTodo(s *snapshotv1alpha1.Snapshot, needsValues, regenerated int) []s
 
 // sourceNames are the display names of the sources a resource can come from, in the export summary
 var sourceNames = map[snapshotv1alpha1.Source]string{
-	snapshotv1alpha1.Source_SOURCE_UNMANAGED: "Unmanaged",
-	snapshotv1alpha1.Source_SOURCE_ARGO_CD:   "Argo CD",
-	snapshotv1alpha1.Source_SOURCE_FLUX:      "Flux",
-	snapshotv1alpha1.Source_SOURCE_HELM:      "Helm",
-	snapshotv1alpha1.Source_SOURCE_OPERATOR:  "Operator",
-	snapshotv1alpha1.Source_SOURCE_PLATFORM:  "Platform",
-	snapshotv1alpha1.Source_SOURCE_CI_CD:     "CI/CD",
+	snapshotv1alpha1.Source_SOURCE_UNMANAGED:   "Unmanaged",
+	snapshotv1alpha1.Source_SOURCE_ARGO_CD:     "Argo CD",
+	snapshotv1alpha1.Source_SOURCE_FLUX:        "Flux",
+	snapshotv1alpha1.Source_SOURCE_HELM:        "Helm",
+	snapshotv1alpha1.Source_SOURCE_OPERATOR:    "Operator",
+	snapshotv1alpha1.Source_SOURCE_PLATFORM:    "Platform",
+	snapshotv1alpha1.Source_SOURCE_CI_CD:       "CI/CD",
+	snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC: "Config Sync",
 }
 
 // sourceName takes a source and gives back its display name, like Argo CD for SOURCE_ARGO_CD, a source without one is shown by its id in lower case

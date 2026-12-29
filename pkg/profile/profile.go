@@ -35,6 +35,13 @@ type builder struct {
 	istioTags map[string]string
 	// whether the AKS Istio add-on's istiod runs, and the application routing add-on's
 	addonIstiod, appRoutingIstiod bool
+	// the CSI drivers the export uses, by driver, and the first object using each
+	csiUsed map[string]string
+	// the StorageClasses the add-on manager made, by name, and where each was found
+	addonClasses map[string]string
+	// the drivers' components found before the export is all read, and whether finish has settled which are used
+	csiHeld    []heldComponent
+	csiSettled bool
 }
 
 // newBuilder takes a profile, or nil for a new one, and gives back a builder that adds to it
@@ -53,7 +60,7 @@ func newBuilder(p *snapshotv1alpha1.Profile) *builder {
 	if p.Dns == nil {
 		p.Dns = &snapshotv1alpha1.ProfileDns{}
 	}
-	b := &builder{p: p, seen: map[[2]string]bool{}, claims: map[string]int32{}, istioTags: map[string]string{}}
+	b := &builder{p: p, seen: map[[2]string]bool{}, claims: map[string]int32{}, istioTags: map[string]string{}, csiUsed: map[string]string{}, addonClasses: map[string]string{}}
 	// remembering the evidence the profile already has, so adding to it again doesnt repeat any
 	for _, e := range p.Evidence {
 		b.seen[[2]string{e.Value, e.Source}] = true
@@ -180,6 +187,8 @@ func (b *builder) finish() {
 			sc.Claims += b.claims[""]
 		}
 	}
+	// invoking settleDrivers to list the CSI drivers the export uses, its defined in csi.go
+	b.settleDrivers()
 	b.sort()
 }
 

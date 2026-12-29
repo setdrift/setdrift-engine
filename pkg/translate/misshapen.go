@@ -15,14 +15,16 @@ import (
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
-// claim is one claim of the export, a PersistentVolumeClaim or one of a StatefulSet's claim templates
+// claim is one claim of the export, a PersistentVolumeClaim, one of a StatefulSet's claim templates, or an ephemeral volume's claim template in a Pod spec
 type claim struct {
 	// o is the object holding it, path the JSON pointer of its spec
 	o    *unstructured.Unstructured
 	path string
-	// name is namespace/name, or namespace/statefulset/template for a template
+	// name is namespace/name, namespace/statefulset/template for a template, or namespace/kind/workload/volume for an ephemeral volume, the kind lowercased, like shop/deployment/web/scratch
 	name string
 	spec map[string]any
+	// ephemeral is true for an ephemeral volume's claim template, which lives and goes with its workload, so it's never left out on its own
+	ephemeral bool
 }
 
 // class gives back the StorageClass the claim names, empty when it names none
@@ -39,13 +41,16 @@ func (c claim) shared() bool {
 
 // what names the claim for people, like the claim shop/data or StatefulSet shop/db's claim template data
 func (c claim) what() string {
+	if c.ephemeral {
+		return fmt.Sprintf("%s %s's ephemeral volume %s", c.o.GetKind(), qualified(c.o), c.name[strings.LastIndex(c.name, "/")+1:])
+	}
 	if c.o.GetKind() == "StatefulSet" {
 		return fmt.Sprintf("StatefulSet %s's claim template %s", qualified(c.o), c.name[strings.LastIndex(c.name, "/")+1:])
 	}
 	return "the claim " + c.name
 }
 
-// claimsOf takes the export's objects and gives back their claims, PersistentVolumeClaims and StatefulSets' claim templates, in the objects' order
+// claimsOf takes the export's objects and gives back their claims, PersistentVolumeClaims, StatefulSets' claim templates and Pod specs' ephemeral volumes, in the objects' order
 func claimsOf(objs []*unstructured.Unstructured) []claim {
 	var out []claim
 	for _, o := range objs {
@@ -62,12 +67,32 @@ func claimsOf(objs []*unstructured.Unstructured) []claim {
 				out = append(out, claim{o: o, path: fmt.Sprintf("/spec/volumeClaimTemplates/%d/spec", i), name: qualified(o) + "/" + name, spec: spec})
 			}
 		}
+		// invoking podSpecPath for where the kind keeps its Pod spec, its defined in placement.go
+		base, ok := podSpecPath(o.GetKind())
+		if !ok {
+			continue
+		}
+		vols, _, _ := unstructured.NestedSlice(o.Object, append(append([]string{}, base...), "volumes")...)
+		for i, v := range vols {
+			m, _ := v.(map[string]any)
+			spec, ok, _ := unstructured.NestedMap(m, "ephemeral", "volumeClaimTemplate", "spec")
+			// checking if its an ephemeral volume, if not its no claim
+			if !ok {
+				continue
+			}
+			name, _ := m["name"].(string)
+			out = append(out, claim{o: o, path: fmt.Sprintf("%s/volumes/%d/ephemeral/volumeClaimTemplate/spec", pointer(base), i), name: o.GetNamespace() + "/" + strings.ToLower(o.GetKind()) + "/" + o.GetName() + "/" + name, spec: spec, ephemeral: true})
+		}
 	}
 	return out
 }
 
 // leaveOutClaim leaves a claim out of the translation, a template's StatefulSet with it, since a StatefulSet can't run without its templates
+// an ephemeral volume is never left out, that would take its whole workload out, so the decisions don't offer it
 func (t *translator) leaveOutClaim(c claim, why string) {
+	if c.ephemeral {
+		return
+	}
 	p := &t.r.Patches[t.patchOf(c.o)]
 	p.Delete = true
 	p.Why = append(p.Why, "left out, as decided: "+why)
@@ -107,9 +132,14 @@ func (t *translator) missingClasses(objs []*unstructured.Unstructured, claims []
 				continue
 			}
 		}
-		var names []string
+		var names, ephemeral []string
+		var eph []claim
 		for _, c := range cs {
 			names = append(names, c.what())
+			if c.ephemeral {
+				ephemeral = append(ephemeral, c.what())
+				eph = append(eph, c)
+			}
 		}
 		// invoking builtinClass for a class a platform is known to have by that name, its defined below
 		if t.builtinClass(cls, names) {
@@ -117,14 +147,42 @@ func (t *translator) missingClasses(objs []*unstructured.Unstructured, claims []
 		}
 		what := fmt.Sprintf("%s %s StorageClass %s, which isn't in the export, so SetDrift can't tell what kind of storage it is, and on %s a claim whose class doesn't exist stays Pending. Name its %s class in the target profile's map.storageClasses (keep, if %s has a class by that name), keep the claims as they are with keep-source and create the class on %s yourself, or leave the claims out",
 			strings.Join(names, ", "), text.Word(len(cs), "names", "name"), cls, t.tgt.Name, t.tgt.Name, t.tgt.Name, t.tgt.Name)
-		switch t.decide(Decision{Feature: "claim-class/" + cls, What: what, Options: []string{KeepSource, LeaveOut}, Basis: Fingerprint([]any{cls, names})}) {
+		opts := []string{KeepSource, LeaveOut}
+		// checking if ephemeral volumes name it, if so theyre never left out, that would take their workloads out, and with only those leave-out isn't offered
+		if len(ephemeral) == len(cs) {
+			what = strings.TrimSuffix(what, ", or leave the claims out") + text.Word(len(eph), ". An ephemeral volume isn't left out, since that would leave out its workload", ". Ephemeral volumes aren't left out, since that would leave out their workloads")
+			opts = []string{KeepSource}
+		} else if len(ephemeral) > 0 {
+			what += fmt.Sprintf(". leave-out doesn't leave out %s, since that would leave out %s, and %s naming %s", strings.Join(ephemeral, ", "), text.Word(len(eph), "its workload", "their workloads"), text.Word(len(eph), "it keeps", "they keep"), cls)
+		}
+		switch t.decide(Decision{Feature: "claim-class/" + cls, What: what, Options: opts, Basis: Fingerprint([]any{cls, names})}) {
 		case LeaveOut:
 			for _, c := range cs {
 				t.leaveOutClaim(c, fmt.Sprintf("its StorageClass %s isn't in the export", cls))
 			}
+			// the ephemeral volumes whose workload is still in, one left out with a claim template's StatefulSet needs nothing said
+			var kept []string
+			for _, c := range eph {
+				if !t.r.Patches[t.patchOf(c.o)].Delete {
+					kept = append(kept, c.what())
+				}
+			}
+			if len(kept) > 0 {
+				n := len(kept)
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s StorageClass %s, which isn't in the export, and %s left out with the claims, since that would leave out %s. Create a class by that name on %s before applying, or %s stay Pending",
+					strings.Join(kept, ", "), text.Word(n, "names", "name"), cls, text.Word(n, "isn't", "aren't"), text.Word(n, "its workload", "their workloads"), t.tgt.Name, text.Word(n, "its pods", "their pods")))
+			}
 		case KeepSource:
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s StorageClass %s, kept as decided. Create a class by that name on %s before applying, or the claims stay Pending",
-				strings.Join(names, ", "), text.Word(len(cs), "names", "name"), cls, t.tgt.Name))
+			// checking which wait for the class, the claims, the ephemeral volumes' pods, or both
+			pending := "the claims"
+			switch {
+			case len(eph) == len(cs):
+				pending = text.Word(len(eph), "its pods", "their pods")
+			case len(eph) > 0:
+				pending = "the claims and the ephemeral volumes' pods"
+			}
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s StorageClass %s, kept as decided. Create a class by that name on %s before applying, or %s stay Pending",
+				strings.Join(names, ", "), text.Word(len(cs), "names", "name"), cls, t.tgt.Name, pending))
 		}
 	}
 }
@@ -304,6 +362,18 @@ func (t *translator) sharedClaims(objs []*unstructured.Unstructured, claims []cl
 		if to == "" {
 			what += fmt.Sprintf(". Name %s's shared-file class in the target profile's target.storage to move it there", t.tgt.Name)
 		}
+		// checking if its an ephemeral volume, if so leave-out isn't offered, it would leave out its workload, and as-is keeps it as it is
+		if c.ephemeral {
+			opts = slices.DeleteFunc(opts, func(o string) bool { return o == LeaveOut })
+			if !slices.Contains(opts, AsIs) {
+				opts = append(opts, AsIs)
+			}
+			// checking if as-is is all thats on offer, if so its the default, with shared-file on offer the run still asks
+			if def == "" && len(opts) == 1 {
+				def = AsIs
+			}
+			what += ". An ephemeral volume isn't left out, since that would leave out its workload"
+		}
 		switch t.decide(Decision{Feature: "shared-claim/" + c.name, What: what, Options: opts, Default: def, Basis: Fingerprint(c.spec)}) {
 		case SharedFile:
 			p := &t.r.Patches[t.patchOf(c.o)]
@@ -311,7 +381,12 @@ func (t *translator) sharedClaims(objs []*unstructured.Unstructured, claims []cl
 			p.Why = append(p.Why, fmt.Sprintf("%s moves to the target profile's shared-file class %s, as decided, so pods on several nodes can mount it", c.what(), to))
 		case AsIs:
 			p := &t.r.Patches[t.patchOf(c.o)]
-			p.Why = append(p.Why, fmt.Sprintf("%s keeps StorageClass %s as decided, though its disks attach to one node at a time", c.what(), cls))
+			// checking if it names no class, if so it keeps the default class
+			if cls == "" {
+				p.Why = append(p.Why, fmt.Sprintf("%s keeps the default class as decided, though its disks attach to one node at a time", c.what()))
+			} else {
+				p.Why = append(p.Why, fmt.Sprintf("%s keeps StorageClass %s as decided, though its disks attach to one node at a time", c.what(), cls))
+			}
 		case LeaveOut:
 			t.leaveOutClaim(c, c.what()+" is shared, and "+t.tgt.Name+" would give it a disk")
 		}

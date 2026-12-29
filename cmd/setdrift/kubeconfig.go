@@ -10,10 +10,12 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -88,8 +90,49 @@ func explainKubeconfig(err error, rules *clientcmd.ClientConfigLoadingRules, raw
 			"`aws eks update-kubeconfig --name <cluster>`, `az aks get-credentials`, `gcloud container clusters get-credentials` "+
 			"or `kind create cluster`, then check `kubectl get namespaces` works; or pass --kubeconfig <file>", lookedIn(rules))
 	}
+	// invoking hiddenKubeconfig to word an error that can quote the file, its defined below
+	if hidden := hiddenKubeconfig(err, source); hidden != nil {
+		return hidden
+	}
 	// anything else is a terminal error, wrapped as is
 	return fmt.Errorf("reading the kubeconfig: %w", err)
+}
+
+// loadFailed matches client-go's error for a kubeconfig file that doesnt parse, the groups are the file and the parser's message
+var loadFailed = regexp.MustCompile(`(?s)error loading config file "(.+?)": (.*)`)
+
+// hiddenKubeconfig takes a kubeconfig loading error and the flag or variable that named the file, and gives back one that never quotes the file, or nil when the error cant quote it
+// the parser's message can quote a complex key whole, token and all, and client-go's proxy-url error quotes the URL, password and all
+func hiddenKubeconfig(err error, source string) error {
+	msg := err.Error()
+	// checking if the file doesnt parse, if so the error names the file and the line, redact.ParseError is defined in pkg/redact/parse.go
+	if m := loadFailed.FindStringSubmatch(msg); m != nil {
+		return fmt.Errorf("%s %s: %w", source, m[1], redact.ParseError(errors.New(m[2])))
+	}
+	// checking if a cluster's proxy-url doesnt parse, if so the error says so without the URL
+	if strings.Contains(msg, "invalid 'proxy-url'") {
+		return errors.New("reading the kubeconfig: a cluster's proxy-url isn't a valid URL (left out of this error, as it may hold a password)")
+	}
+	return nil
+}
+
+// requestURLHidden is an error whose text has the request's URL taken out, it still unwraps to the error it came from
+type requestURLHidden struct {
+	text string
+	err  error
+}
+
+func (e *requestURLHidden) Error() string { return e.text }
+func (e *requestURLHidden) Unwrap() error { return e.err }
+
+// hideRequestURL takes the error of a request and gives back one whose text names the API server rather than the URL, which can hold a token in its path or query
+func hideRequestURL(err error) error {
+	var ue *url.Error
+	// checking if the error carries no request URL, if so it stays as it is
+	if !errors.As(err, &ue) || ue.URL == "" {
+		return err
+	}
+	return &requestURLHidden{text: strings.ReplaceAll(err.Error(), strconv.Quote(ue.URL), "the API server"), err: err}
 }
 
 // expandHome takes a path and expands a leading ~ the shell left alone, as in --kubeconfig=~/x
@@ -158,8 +201,9 @@ func checkReachable(ctx context.Context, kc *kubeContext) error {
 	cfg.Timeout = reachTimeout
 	// invoking discover.New for a client to send the request with, its defined in internal/discover/discover.go
 	dc, err := discover.New(cfg)
+	// checking if client-go cant make a client of the config, like for a server URL it cant parse, if so the reason is fixed, as client-go's quotes the URL, token and all
 	if err != nil {
-		return err
+		return fmt.Errorf("context %s: its server URL isn't valid (left out of this error, as it may hold a token or password); check the cluster's server in the kubeconfig", kc.name)
 	}
 	// sending GET /version like ServerVersion does, but with ctx so ctrl-c ends the wait
 	err = dc.RESTClient().Get().AbsPath("/version").Do(ctx).Error()
@@ -184,6 +228,8 @@ func explainUnreachable(err error, contextName, host string) error {
 	check := fmt.Sprintf("check that `kubectl --context %s get namespaces` works", text.ShellQuote(contextName))
 	var netErr net.Error
 	var dnsErr *net.DNSError
+	// invoking hideRequestURL so the request's URL, path and all, never reaches the message, its defined below
+	err = hideRequestURL(err)
 	msg := err.Error()
 	// checking which kind of failure it is, rejected credentials, a refusal, a credential plugin, dns, a timeout, a refused connection or a certificate
 	// invoking capitalize where the check starts a sentence, its defined below

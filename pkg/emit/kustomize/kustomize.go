@@ -29,6 +29,7 @@ package kustomize
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -450,7 +451,7 @@ func (e Emitter) partition(s *snapshotv1alpha1.Snapshot, platDir string, m *capa
 		// checking if theres a platform set and r is a kind only the platform serves, if so it goes to the platform set
 		// invoking resourceGroupKind for r's group and kind, its defined in platformset.go, and ReferenceOnly, its defined above, so reference-only ones stay generic
 		// invoking resourceGroupKind and CloudResourceOperator to check if a cloud-resource operator serves r, if so its held back, reference-only ones stay in redacted/
-		switch op, _ := m.CloudResourceOperator(resourceGroupKind(r).Group); {
+		switch op, _ := m.CloudResourceOperator(resourceGroupKind(r).Group, r.Kind); {
 		case op != nil && !ReferenceOnly(r):
 			held = append(held, r)
 		// a network policy stays generic even when the platform serves its kind, like a CiliumNetworkPolicy on AKS, its the cluster's own rule, and translate and verify decide on it
@@ -482,7 +483,7 @@ func writeHeld(out *outDir, held []*snapshotv1alpha1.Resource, m *capability.Map
 		if _, err := out.writeManifest(rel, r); err != nil {
 			return nil, err
 		}
-		op, _ := m.CloudResourceOperator(resourceGroupKind(r).Group)
+		op, _ := m.CloudResourceOperator(resourceGroupKind(r).Group, r.Kind)
 		files = append(files, heldResource{file: writtenFile{resource: r, path: filepath.ToSlash(rel)}, op: op})
 	}
 	// invoking out.write to write the README that says why theyre held back
@@ -677,10 +678,33 @@ func RanOnce(r *snapshotv1alpha1.Resource) bool {
 	return false
 }
 
-// NotWritten tells if the export leaves r out though the snapshot has it, thats the platform's own objects, finished Jobs and objects being deleted
-// invoking Platform (defined below), RanOnce (defined above) and lifecycle.Deleting (defined in pkg/lifecycle/lifecycle.go) to tell
+// awsAuthNodeRolesDropped is the code normalize.AWSAuthNodeRolesDropped in pkg/normalize/awsauth.go puts on an aws-auth whose node role mappings it left out
+const awsAuthNodeRolesDropped = "AWS_AUTH_NODE_ROLES_DROPPED"
+
+// awsAuthRolesUnread is the code normalize.AWSAuthRolesUnread in pkg/normalize/awsauth.go puts on an aws-auth whose mapRoles it couldnt read, so it kept it as written
+const awsAuthRolesUnread = "AWS_AUTH_ROLES_UNREAD"
+
+// EmptyAWSAuth tells if r is kube-system's aws-auth with nothing left once normalize left out its node role mappings, no data at all
+// applied, it would map nothing and only take the new cluster's aws-auth over, so the export leaves it out and RESTORE.md names the roles
+func EmptyAWSAuth(r *snapshotv1alpha1.Resource) bool {
+	if r.GetApiVersion() != "v1" || r.GetKind() != "ConfigMap" || r.GetNamespace() != "kube-system" || r.GetName() != "aws-auth" || !hasFinding(r, awsAuthNodeRolesDropped) {
+		return false
+	}
+	var m struct {
+		Data       map[string]any `json:"data"`
+		BinaryData map[string]any `json:"binaryData"`
+	}
+	// checking if the manifest reads, if not its written as any other
+	if json.Unmarshal([]byte(r.GetManifestJson()), &m) != nil {
+		return false
+	}
+	return len(m.Data) == 0 && len(m.BinaryData) == 0
+}
+
+// NotWritten tells if the export leaves r out though the snapshot has it, thats the platform's own objects, finished Jobs, objects being deleted and an aws-auth left empty
+// invoking Platform (defined below), RanOnce and EmptyAWSAuth (defined above) and lifecycle.Deleting (defined in pkg/lifecycle/lifecycle.go) to tell
 func NotWritten(r *snapshotv1alpha1.Resource) bool {
-	return Platform(r) || RanOnce(r) || lifecycle.Deleting(r)
+	return Platform(r) || RanOnce(r) || lifecycle.Deleting(r) || EmptyAWSAuth(r)
 }
 
 // Platform tells if the platform manages r (e.g. eks), then a new cluster gets its own copy and the export leaves it out

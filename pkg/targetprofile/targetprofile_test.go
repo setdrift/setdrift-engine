@@ -32,6 +32,8 @@ map:
     acmeprod.azurecr.io: target
   identities:
     shop/orders: role/shop-orders
+  nodePools:
+    userpool: shop-ng
 objects:
   PersistentVolumeClaim/shop/orders-db:
     set: {spec.storageClassName: io2}
@@ -111,6 +113,8 @@ func TestParseRefused(t *testing.T) {
 		{"role without account", `  account: "123456789012"` + "\n", "", "map.identities.shop/orders: role/shop-orders needs target.account for its ARN"},
 		{"identity key", "shop/orders: role/shop-orders", "orders: role/shop-orders", "map.identities.orders: must name a ServiceAccount as namespace/name"},
 		{"identity shape", "shop/orders: role/shop-orders", "shop/orders: shop-orders", "map.identities.shop/orders: must be an IAM role"},
+		{"pool name", "userpool: shop-ng", "user pool: shop-ng", `map.nodePools.user pool: "user pool" isn't a node pool name`},
+		{"pool target", "userpool: shop-ng", "userpool: shop ng", `map.nodePools.userpool: must be a node pool name, not "shop ng"`},
 		{"object key", "PersistentVolumeClaim/shop/orders-db:", "orders-db:", "objects.orders-db: must name one object as Kind/namespace/name"},
 		{"object empty", "    set: {spec.storageClassName: io2}", "    set: {}", "has neither set nor keep"},
 		{"object path", "set: {spec.storageClassName: io2}", "set: {spec..storageClassName: io2}", `"spec..storageClassName" isn't a dotted path`},
@@ -135,6 +139,37 @@ func TestParseRefused(t *testing.T) {
 				t.Errorf("error %q\nwant it to say %q", err, c.want)
 			}
 		})
+	}
+}
+
+// check that the profile of a GKE export with Config Sync loads, the commit Config Sync synced its Services from isnt taken for a secret
+// testdata/gke-config-sync.yaml is the profile target-profile wrote of the 2026-12-25 export, with the names replaced
+// a token that isnt a commit, in upper case or one digit short, or one without Config Sync's annotations beside it, is still refused
+func TestConfigSyncTokenProfile(t *testing.T) {
+	m := capMap(t)
+	b, err := os.ReadFile("testdata/gke-config-sync.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const commit = "4f1c2a9e7b3d5c8a0e6f2b4d9c1a7e3f5b8d0c2a"
+	if _, err := Parse([]byte(strings.ReplaceAll(string(b), "COMMIT", commit)), m); err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	for _, to := range []string{strings.ToUpper(commit), commit[:39], "hunter2-Xk9vQ2mPz7"} {
+		_, err := Parse([]byte(strings.ReplaceAll(string(b), "COMMIT", to)), m)
+		if err == nil || !strings.Contains(err.Error(), "configmanagement.gke.io/token: looks like a secret value") {
+			t.Errorf("token %q: error %v, want it refused as a secret value", to, err)
+		}
+	}
+	// a commit without Config Sync's resource ID beside it is refused too, a GitHub token can be 40 lower-case hex digits
+	var lines []string
+	for _, l := range strings.Split(strings.ReplaceAll(string(b), "COMMIT", commit), "\n") {
+		if !strings.Contains(l, "configsync.gke.io/resource-id") {
+			lines = append(lines, l)
+		}
+	}
+	if _, err := Parse([]byte(strings.Join(lines, "\n")), m); err == nil || !strings.Contains(err.Error(), "configmanagement.gke.io/token: looks like a secret value") {
+		t.Errorf("without the resource ID: error %v, want it refused as a secret value", err)
 	}
 }
 
@@ -174,6 +209,20 @@ func TestLoadAndCopy(t *testing.T) {
 	// a missing file is named in the error
 	if _, err := Load(filepath.Join(dir, "missing.yaml"), m); err == nil || !strings.Contains(err.Error(), "missing.yaml") {
 		t.Errorf("error %v, want it to name the file", err)
+	}
+}
+
+// check that a profile that doesnt parse is refused without its content, since yaml's message can quote a value
+func TestParseErrorHidesValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	// a complex key, and a key holding the words of an unknown key error
+	for _, in := range []string{"? {" + v + ": x}\n: y\n", "objects:\n  'unknown field \"" + v + "': 5\n"} {
+		// invoking Parse, its defined in targetprofile.go
+		_, err := Parse([]byte(in), capMap(t))
+		if err == nil || strings.Contains(err.Error(), v[4:12]) || !strings.Contains(err.Error(), "isn't readable YAML") {
+			t.Errorf("%q: got %v, want the profile refused without its content", in, err)
+		}
 	}
 }
 

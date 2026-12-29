@@ -1,4 +1,4 @@
-// pairs the mesh, monitoring, ingress, load balancing, GitOps, backup, DNS and registry features of two clusters on different clouds, from the feature table, so a feature and its counterpart on the other cloud arent a difference
+// pairs the mesh, monitoring, ingress, load balancing, GitOps, backup, DNS, registry, storage, policy, security and identity features of two clusters on different clouds, from the feature table, so a feature and its counterpart on the other cloud arent a difference
 // a feature with no counterpart on the other side is a difference, counted when a snapshot always shows each of its counterparts, else shown and not counted
 
 package diff
@@ -44,6 +44,9 @@ var featuresSince = [3]int{0, 6, 1}
 // git describe's v0.6.1-12-gabc1234 and make build's -dirty read as pre-releases, which come before the release they name
 var release = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 
+// pastTag matches the pre-release git describe adds to a build commits past its tag, like -12-gabc1234, with make build's -dirty after it
+var pastTag = regexp.MustCompile(`^-([0-9]+)-g[0-9a-f]+(-dirty)?$`)
+
 // pairing is what comparing the two sides' features gives back
 type pairing struct {
 	// the gaps the snapshots confirm, counted, and those they cant, shown and not counted
@@ -88,6 +91,10 @@ func compareFeatures(m *capability.Map, a, b *snapshotv1alpha1.Snapshot, la, lb 
 		}
 		for _, name := range d.has {
 			f := m.Feature(name)
+			// checking if the other side runs the same feature, like IRSA kept on AKS by keep-source, if so its no difference
+			if there[name] {
+				continue
+			}
 			// checking if its another platform's own feature, if so its not what moves, the won't work check speaks for its objects
 			if f.Platform != capability.AnyPlatform && f.Platform != string(d.from) {
 				continue
@@ -108,8 +115,9 @@ func compareFeatures(m *capability.Map, a, b *snapshotv1alpha1.Snapshot, la, lb 
 			}
 			g := FeatureGap{Side: d.label, Feature: f.Name, Title: f.Title, Other: d.other, Platform: string(d.to), Counterparts: names}
 			// invoking For for its entry on the other platform, its defined in pkg/capability/features.go
+			// diff doesnt gate gaps on a version, it passes none so every gap is said, since the other side has no counterpart whose version would settle it
 			if e := f.For(d.to); e != nil {
-				g.Equivalent, g.Instead, g.Lost = e.Equivalent, e.Instead, e.GapsFor(d.kinds)
+				g.Equivalent, g.Instead, g.Lost = e.Equivalent, e.Instead, e.GapsFor(d.kinds, "")
 			}
 			// sorting the gap by whether the snapshots confirm it
 			switch {
@@ -142,8 +150,10 @@ func cloudOf(s *snapshotv1alpha1.Snapshot) platform.Distribution {
 	return ""
 }
 
-// recordsFeatures tells if a snapshot was taken by a version that records the features, any after featuresSince, or a build with no semantic version, like dev
-// a pre-release or git describe version of featuresSince or before records none, semver puts v0.6.1-rc.1 and v0.6.1-12-gabc1234 before v0.6.1
+// recordsFeatures tells if a snapshot was taken by a version that records the features, any after featuresSince, a build past featuresSince's tag, or a build with no semantic version, like dev
+// featuresSince itself, its pre-releases and builds past an earlier tag record none, semver puts v0.6.1-rc.1 before v0.6.1
+// a build past featuresSince's tag, like v0.6.1-57-g1234abc, counts as recording them, since every main build since the release reports one
+// the snapshot keeps only the version, so whether the build holds the commits that record the features cant be checked, and a build of a branch cut before them shows them as missing
 func recordsFeatures(s *snapshotv1alpha1.Snapshot) bool {
 	v := release.FindStringSubmatch(s.GetProducer().GetVersion())
 	// checking if its not a semantic version, if so its a build that records them
@@ -158,10 +168,16 @@ func recordsFeatures(s *snapshotv1alpha1.Snapshot) bool {
 			return n > featuresSince[i]
 		}
 	}
+	// checking if git describe says its a build past featuresSince's tag, if so it records them, git describe never adds build metadata
+	if m := pastTag.FindStringSubmatch(v[4]); m != nil && v[5] == "" {
+		n, _ := strconv.Atoi(m[1])
+		return n > 0
+	}
 	return false
 }
 
 // featureNames gives back the features a snapshot's profile lists, by the table's names in the profile's order, and adds each to leaveOut
+// its components first, then the rows its workload identities show, which the workload identity line keeps
 func featureNames(m *capability.Map, s *snapshotv1alpha1.Snapshot, leaveOut map[string]bool) []string {
 	var out []string
 	// going through the profile's components, keeping those the table has a row for
@@ -170,6 +186,13 @@ func featureNames(m *capability.Map, s *snapshotv1alpha1.Snapshot, leaveOut map[
 		if m.Feature(c.GetName()) != nil && !slices.Contains(out, c.GetName()) {
 			out = append(out, c.GetName())
 			leaveOut[c.GetName()] = true
+		}
+	}
+	// going through the profile's workload identities, keeping the rows they show, invoking IdentityFeature, its defined in pkg/capability/features.go
+	for _, w := range s.GetInventory().GetProfile().GetWorkloadIdentity() {
+		// checking if the table has a row for it and it wasnt kept already
+		if f := m.IdentityFeature(w); f != nil && !slices.Contains(out, f.Name) {
+			out = append(out, f.Name)
 		}
 	}
 	return out

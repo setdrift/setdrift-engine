@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 	"setdrift.io/setdrift-engine/pkg/translate"
@@ -90,6 +91,30 @@ func TestOlderApply(t *testing.T) {
 	// checking if another run is counted, and another translation code is ignored
 	if note := in.olderApply(snap("te2g-aaaa1111", "te2g-bbbb2222", "te2g-bbbb2222", "tg2e-cccc")); !strings.Contains(note, "2 from te2g-bbbb2222") || strings.Contains(note, "tg2e") {
 		t.Errorf("older: %s", note)
+	}
+}
+
+// check that diff counts a cloud resource as held back and a provider's own config, like Crossplane's ProviderConfig, as not
+func TestHeldBackKinds(t *testing.T) {
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := func(apiVersion, kind string) *snapshotv1alpha1.Resource {
+		return &snapshotv1alpha1.Resource{ApiVersion: apiVersion, Kind: kind, Name: "default",
+			ManifestJson: `{"apiVersion":"` + apiVersion + `","kind":"` + kind + `","metadata":{"name":"default"}}`}
+	}
+	// checking each is held back or not as wanted
+	for _, c := range []struct {
+		r    *snapshotv1alpha1.Resource
+		want bool
+	}{
+		{res("aws.upbound.io/v1beta1", "ProviderConfig"), false},
+		{res("s3.aws.upbound.io/v1beta1", "Bucket"), true},
+	} {
+		if got := heldBack(m, c.r); got != c.want {
+			t.Errorf("%s %s held back %v, want %v", c.r.ApiVersion, c.r.Kind, got, c.want)
+		}
 	}
 }
 

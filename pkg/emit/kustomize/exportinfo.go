@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/pkg/netpolicy"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -156,8 +157,9 @@ func ReadExportInfo(root string) (*ExportInfo, error) {
 	}
 	var info ExportInfo
 	// decoding the file, a broken one is a terminal error naming the file
+	// invoking redact.ParseError so yaml's message never quotes the file, its defined in pkg/redact/parse.go
 	if err := yaml.Unmarshal(b, &info); err != nil {
-		return nil, fmt.Errorf("%s: %w", ExportInfoFile, err)
+		return nil, fmt.Errorf("%s: %w", ExportInfoFile, redact.ParseError(err))
 	}
 	return &info, nil
 }

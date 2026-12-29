@@ -8,7 +8,7 @@ it. Set these first:
 
 ```sh
 SRC='<source-context>'   # kubeconfig context of golden
-DST=<target-context>   # kubeconfig context of the new cluster
+DST='<target-context>'   # kubeconfig context of the new cluster
 ```
 
 
@@ -50,14 +50,12 @@ outside the export:
 
 | Release | Namespace | Chart | Objects |
 |---|---|---|---|
-| metrics | apps | unknown | 1 |
-| old | apps | unknown | 1 |
+| `metrics` | `apps` | unknown | 1 |
+| `old` | `apps` | unknown | 1 |
 
 ```sh
-helm --kube-context "$SRC" get values metrics -n apps -o yaml > "${TMPDIR:-/tmp}/setdrift-apps-metrics-values.yaml"   # source cluster, read-only
-helm --kube-context "$DST" install metrics <repo>/<chart> -n apps --create-namespace -f "${TMPDIR:-/tmp}/setdrift-apps-metrics-values.yaml"
-helm --kube-context "$SRC" get values old -n apps -o yaml > "${TMPDIR:-/tmp}/setdrift-apps-old-values.yaml"   # source cluster, read-only
-helm --kube-context "$DST" install old <repo>/<chart> -n apps --create-namespace -f "${TMPDIR:-/tmp}/setdrift-apps-old-values.yaml"
+VALUES=$(mktemp "${TMPDIR:-/tmp}/setdrift-apps-metrics-values.XXXXXX") && helm --kube-context "$SRC" get values metrics -n apps -o yaml > "$VALUES" && helm --kube-context "$DST" install metrics '<repo>/<chart>' -n apps --create-namespace -f "$VALUES"   # get values reads the source cluster, read-only
+VALUES=$(mktemp "${TMPDIR:-/tmp}/setdrift-apps-old-values.XXXXXX") && helm --kube-context "$SRC" get values old -n apps -o yaml > "$VALUES" && helm --kube-context "$DST" install old '<repo>/<chart>' -n apps --create-namespace -f "$VALUES"   # get values reads the source cluster, read-only
 ```
 
 The export has no Helm release record for these (Helm keeps it in a Secret
@@ -73,8 +71,8 @@ helm --kube-context "$SRC" list -n apps --filter '^old$'
 Helm does not record which repository a chart came from, so `<repo>` is
 for you to fill in. What the charts say about themselves:
 
-- metrics: no home page or sources
-- old: no home page or sources
+- `metrics`: no home page or sources
+- `old`: no home page or sources
 
 To have the next export write the full commands, fill in this file,
 save it at the root of the export repository (outside clusters/, which

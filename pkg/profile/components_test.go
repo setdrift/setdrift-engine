@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+
+	"setdrift.io/setdrift-engine/pkg/capability"
 )
 
 // workloadDoc gives back a workload of the kind, namespace and name with one container of the image and args
@@ -31,7 +33,7 @@ func list(s []string) string {
 	return string(b)
 }
 
-// check that each cloud's platform components are listed under their own names, and that the same images run as the user's own keep the upstream name
+// check that each cloud's platform components are listed under their own names, that the same images run as the user's own keep the upstream name, and that a CSI driver nothing uses isnt listed
 func TestBuildPlatformComponents(t *testing.T) {
 	p := Build(objects(t,
 		// GKE's Dataplane V2 and logging agent, from Cilium's and Fluent Bit's images, one per node size
@@ -57,6 +59,13 @@ func TestBuildPlatformComponents(t *testing.T) {
 		workloadDoc("DaemonSet", "kube-system", "retina-agent", "mcr.microsoft.com/containernetworking/retina-agent:v1.0.0"),
 		// EKS's CloudWatch Observability add-on
 		workloadDoc("Deployment", "amazon-cloudwatch", "amazon-cloudwatch-observability-controller-manager", "602401143452.dkr.ecr.us-east-2.amazonaws.com/eks/observability/cloudwatch-agent-operator:3.0.0"),
+		// a volume on Filestore, the only CSI driver of the three running that anything uses
+		`
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: shop-files}
+spec: {csi: {driver: filestore.csi.storage.gke.io, volumeHandle: modeInstance/us-central1-a/shop/files}}
+`,
 	))
 	var got []string
 	// going over the components, each as role, name and where it was found
@@ -79,9 +88,7 @@ func TestBuildPlatformComponents(t *testing.T) {
 		"policy gatekeeper <- apps/Deployment gatekeeper-system/gatekeeper-controller",
 		"secrets gke-secret-manager <- apps/DaemonSet kube-system/csi-secrets-store-gke",
 		"secrets secrets-store-csi-driver <- apps/DaemonSet kube-system/aks-secrets-store-csi-driver",
-		"storage azurefile-csi-driver <- apps/DaemonSet kube-system/csi-azurefile-node",
 		"storage gcp-filestore-csi-driver <- apps/DaemonSet kube-system/filestore-node",
-		"storage gcs-fuse-csi-driver <- apps/DaemonSet kube-system/gcsfusecsi-node",
 	}
 	// checking if each is listed once under its own name
 	if !slices.Equal(got, want) {
@@ -106,6 +113,50 @@ func TestBuildVPCCNINetworkPolicy(t *testing.T) {
 		// checking if the setting is noted as expected, and the agent isnt listed as a component of its own
 		if !slices.Equal(p.Network.CniSettings, c.want) || len(p.Components) != 0 {
 			t.Errorf("%s: settings %v, components %v", c.arg, p.Network.CniSettings, p.Components)
+		}
+	}
+}
+
+// check that ImageVersions gives every workload's version of a component, whichever workload runs which, an empty one for a digest or a tag that isnt a version, and leaves out what isnt a workload, like a Pod or another group's Deployment
+func TestImageVersions(t *testing.T) {
+	const old, current, digest = "registry.k8s.io/external-dns/external-dns:v0.21.0", "registry.k8s.io/external-dns/external-dns:v0.22.0", "registry.k8s.io/external-dns/external-dns@sha256:0123abcd"
+	for _, c := range []struct {
+		name            string
+		public, private string
+		want            []string
+	}{
+		{"0.22 then 0.21", current, old, []string{"v0.22.0", "v0.21.0"}},
+		{"0.21 then 0.22", old, current, []string{"v0.21.0", "v0.22.0"}},
+		{"tagged then digest", current, digest, []string{"v0.22.0", ""}},
+		{"digest then tagged", digest, current, []string{"", "v0.22.0"}},
+		{"latest", "registry.k8s.io/external-dns/external-dns:latest", current, []string{"", "v0.22.0"}},
+		{"one version", current, current, []string{"v0.22.0", "v0.22.0"}},
+	} {
+		objs := objects(t, workloadDoc("Deployment", "external-dns", "dns-public", c.public), workloadDoc("StatefulSet", "external-dns", "dns-private", c.private), "apiVersion: v1\nkind: Pod\nmetadata: {name: dns, namespace: external-dns}\nspec: {containers: [{name: main, image: "+old+"}]}",
+			"apiVersion: shop.example.com/v1\nkind: Deployment\nmetadata: {name: dns, namespace: external-dns}\nspec: {template: {spec: {containers: [{name: main, image: "+old+"}]}}}")
+		if got := ImageVersions(objs); len(got) != 1 || !slices.Equal(got["external-dns"], c.want) {
+			t.Errorf("%s: versions %v, want external-dns %q", c.name, got, c.want)
+		}
+	}
+}
+
+// check that the feature table gates gaps on a version only in rows the profile lists by image, since a gap gated on a version reads the version the profile read from its image
+func TestGatedFeaturesAreComponents(t *testing.T) {
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byImage := map[string]bool{}
+	for _, k := range components {
+		byImage[k.name] = true
+	}
+	for _, f := range m.Features {
+		for d, e := range f.On {
+			for _, g := range e.Lost {
+				if (g.SourceBelow != "" || g.SourceAtLeast != "") && !byImage[f.Name] {
+					t.Errorf("features.yaml: %s: targets %s, a lost entry is gated on a version, but the profile doesn't list %s from an image, so its version is never known", f.Name, d, f.Name)
+				}
+			}
 		}
 	}
 }

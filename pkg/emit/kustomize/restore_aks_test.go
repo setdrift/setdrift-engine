@@ -48,14 +48,14 @@ func TestAKSPlaybook(t *testing.T) {
 	}
 	// checking the AKS playbook has each line
 	for _, want := range []string{
-		"DST_CLUSTER=<target-aks-cluster-name>", "| Network plugin | `azure overlay` |", "| Pod range | `10.244.0.0/16` |",
-		"| Node pool user | `User Linux Standard_D4s_v5, 2 to 6 nodes, zones 1, 2` |",
+		"DST_CLUSTER='<target-aks-cluster-name>'", "| Network plugin | `azure overlay` |", "| Pod range | `10.244.0.0/16` |",
+		"| Node pool `user` | `User Linux Standard_D4s_v5, 2 to 6 nodes, zones 1, 2` |",
 		`az aks update -g "$DST_RG" -n "$DST_CLUSTER" --enable-oidc-issuer --enable-workload-identity`,
-		"--addons azure-keyvault-secrets-provider", "by Azure's name: somethingNew",
+		"--addons azure-keyvault-secrets-provider", "by Azure's name: `somethingNew`",
 		"role definition abc: AuthorizationFailed",
-		`az identity federated-credential create --name prod-orders-"$DST_CLUSTER" --identity-name orders --resource-group acme-identities`,
-		`--issuer "$DST_ISSUER" --subject system:serviceaccount:shop:orders --audiences api://AzureADTokenExchange`,
-		"- Storage Blob Data Reader on `/subscriptions/x/resourceGroups/acme-data`",
+		`az identity federated-credential create --name=prod-orders-"$DST_CLUSTER" --identity-name=orders --resource-group=acme-identities`,
+		`--issuer "$DST_ISSUER" --subject=system:serviceaccount:shop:orders --audiences api://AzureADTokenExchange`,
+		"- `Storage Blob Data Reader` on `/subscriptions/x/resourceGroups/acme-data`",
 	} {
 		// checking if the line is missing from the AKS playbook
 		if !strings.Contains(aks, want) {
@@ -73,7 +73,7 @@ func TestAKSPlaybookWithoutCloud(t *testing.T) {
 	}
 	aks := readFile(t, ClusterDir(dir, "prod"), "platform/azure/aks/RESTORE.md")
 	// checking the AKS playbook has each line
-	for _, want := range []string{"Export with `--cloud`", "az aks show -g <source-resource-group> -n prod", "These service accounts use a managed identity: shop/orders"} {
+	for _, want := range []string{"Export with `--cloud`", "az aks show -g '<source-resource-group>' --name=prod", "These service accounts use a managed identity: `shop/orders`"} {
 		// checking if the line is missing from the AKS playbook
 		if !strings.Contains(aks, want) {
 			t.Errorf("AKS RESTORE.md lacks %q:\n%s", want, aks)

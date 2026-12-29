@@ -68,7 +68,7 @@ func (d *restoreData) secrets(p *playbook) {
 	if len(tokens) > 0 {
 		p.printf("Service account tokens (%s) are created again with new values, and\n"+
 			"tokens copied out of the source cluster stop working in the new one.\n",
-			strings.Join(tokens, ", "))
+			codeList(tokens))
 	}
 }
 
@@ -79,19 +79,19 @@ func createEmptySteps(p *playbook, fill []writtenFile) {
 		"the installation did, empty. Until it exists the controller fails to\n" +
 		"start. The files have no values; apply them, then restart the namespace:\n\n")
 	var lines, nss []string
-	// building an apply command per file, controllersOf is defined below, comment in manifest.go
+	// building an apply command per file, controllersOf is defined below, comment in internal/shellmd
 	for _, w := range fill {
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f %s   # filled in by %s`,
-			text.ShellQuote(w.path), comment(controllersOf(w.resource))))
+			shellWord(w.path), comment(controllersOf(w.resource))))
 		// checking if the namespace isnt listed yet, if so its added
 		if !slices.Contains(nss, w.resource.Namespace) {
 			nss = append(nss, w.resource.Namespace)
 		}
 	}
 	sort.Strings(nss)
-	// building a restart command per namespace, text.ShellQuote is defined in internal/text/text.go
+	// building a restart command per namespace, shellWord is defined in internal/shellmd
 	for _, ns := range nss {
-		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset`, text.ShellQuote(ns)))
+		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset`, argWord(ns)))
 	}
 	p.code(lines...)
 }
@@ -103,7 +103,8 @@ func nothingToDo(p *playbook, nothing []writtenFile) {
 		"writes them again in the new cluster. Restoring the old values would fight it.\n\n")
 	// listing each one with the controller that writes it
 	for _, w := range nothing {
-		p.printf("- %s %s/%s, by %s\n", w.resource.Kind, w.resource.Namespace, w.resource.Name, controllersOf(w.resource))
+		// the name comes from the snapshot, so its a code span, inlineCode is defined in internal/shellmd
+		p.printf("- %s %s, by %s\n", textCell(w.resource.Kind), inlineCode(w.resource.Namespace+"/"+w.resource.Name), codeList(controllerNames(w.resource)))
 	}
 	p.printf("\n")
 }
@@ -164,13 +165,13 @@ func copyFromSource(p *playbook, redacted []writtenFile, moved map[*snapshotv1al
 				}
 			}
 			program := `{apiVersion: "v1", kind: "Secret", metadata: {name: .metadata.name, namespace: .metadata.namespace}, data: {` + strings.Join(keys, ", ") + `}}`
-			lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" -n %s get secret %s -o json | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # merge`,
-				text.ShellQuote(r.Namespace), text.ShellQuote(r.Name), text.ShellQuote(program)))
+			lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s -o json | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # merge`,
+				argWord(r.Namespace), kubeObject("secret", r.Name), shellWord(program)))
 			continue
 		}
 		// all of the object is copied, without the fields the source cluster set, KindDir is defined in kustomize.go
-		lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s %s -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -`,
-			text.ShellQuote(r.Namespace), text.ShellQuote(strings.ToLower(KindDir(r.ApiVersion, r.Kind))), text.ShellQuote(r.Name)))
+		lines = append(lines, fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -`,
+			argWord(r.Namespace), kubeObject(strings.ToLower(KindDir(r.ApiVersion, r.Kind)), r.Name)))
 	}
 	p.code(lines...)
 }
@@ -184,8 +185,8 @@ func fromWorkload(r *snapshotv1alpha1.Resource, ms *movedSecret) string {
 	}
 	program := `{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: ` + jqString(r.Name) + `, namespace: .metadata.namespace}, stringData: {` + strings.Join(keys, ", ") + `}}`
 	from := ms.from
-	return fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s %s -o json | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # from %s`,
-		text.ShellQuote(from.Namespace), text.ShellQuote(strings.ToLower(KindDir(from.ApiVersion, from.Kind))), text.ShellQuote(from.Name), text.ShellQuote(program), comment(from.Kind+" "+from.Name))
+	return fmt.Sprintf(`kubectl --context "$SRC" -n %s get %s -o json | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # from %s`,
+		argWord(from.Namespace), kubeObject(strings.ToLower(KindDir(from.ApiVersion, from.Kind)), from.Name), shellWord(program), comment(from.Kind+" "+from.Name))
 }
 
 // fillInFiles writes way B, the files and lines to fill in, and the applies
@@ -199,9 +200,10 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 		merge := ""
 		// checking if a controller writes the other keys, if so the file is marked merge
 		if len(Generated(r)) > 0 {
-			merge = ", merge: " + controllersOf(r) + " writes the other keys"
+			// the controllers' names come from the snapshot, so each is a code span, codeList is defined below
+			merge = ", merge: " + codeList(controllerNames(r)) + " writes the other keys"
 		}
-		p.printf("- `%s` (%s %s/%s%s)\n", w.path, r.Kind, r.Namespace, r.Name, merge)
+		p.printf("- %s (%s %s%s)\n", inlineCode(w.path), textCell(r.Kind), inlineCode(r.Namespace+"/"+r.Name), merge)
 		// one Labeler for the file, so two secret-looking keys in it dont look the same, its defined in pkg/redact/label.go
 		var labels redact.Labeler
 		// going through the redactions for the secret values
@@ -214,9 +216,9 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 			shown := labels.Path(red.Path)
 			// invoking lineOf and checking if the field's line was found, if not only its path is listed, its defined below
 			if line := lineOf(w.yaml, red.Path); line > 0 {
-				p.printf("  - line %d: `%s`\n", line, shown)
+				p.printf("  - line %d: %s\n", line, inlineCode(shown))
 			} else {
-				p.printf("  - `%s`\n", shown)
+				p.printf("  - %s\n", inlineCode(shown))
 			}
 		}
 	}
@@ -224,7 +226,7 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 	var apply []string
 	// building an apply command per file
 	for _, w := range redacted {
-		apply = append(apply, fmt.Sprintf(`kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f %s`, text.ShellQuote(w.path)))
+		apply = append(apply, fmt.Sprintf(`kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f %s`, shellWord(w.path)))
 	}
 	p.code(apply...)
 }
@@ -259,14 +261,14 @@ func (d *restoreData) awsRemoteSecrets(q *playbook) {
 		for i, k := range r.properties {
 			props[i] = fmt.Sprintf(`%q:"<value>"`, k)
 		}
-		value := text.ShellQuote("{" + strings.Join(props, ",") + "}")
+		value := shellWord("{" + strings.Join(props, ",") + "}")
 		// checking which service holds it, Parameter Store or Secrets Manager
 		if d.secretService == serviceParameterStore {
-			lines = append(lines, fmt.Sprintf(`aws ssm put-parameter --region "$REGION" --type SecureString --name %s --value %s   # replaces %s`,
-				text.ShellQuote(r.key), value, comment(r.secret)))
+			lines = append(lines, fmt.Sprintf(`aws ssm put-parameter --region "$REGION" --type SecureString %s --value %s   # replaces %s`,
+				flagArg("--name", r.key), value, comment(r.secret)))
 		} else {
-			lines = append(lines, fmt.Sprintf(`aws secretsmanager create-secret --region "$REGION" --name %s --secret-string %s   # replaces %s`,
-				text.ShellQuote(r.key), value, comment(r.secret)))
+			lines = append(lines, fmt.Sprintf(`aws secretsmanager create-secret --region "$REGION" %s --secret-string %s   # replaces %s`,
+				flagArg("--name", r.key), value, comment(r.secret)))
 		}
 	}
 	q.code(lines...)
@@ -288,7 +290,7 @@ func restartSteps(p *playbook, redacted []writtenFile) {
 	var restart []string
 	// building a restart command per namespace
 	for _, ns := range nss {
-		restart = append(restart, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset,daemonset`, text.ShellQuote(ns)))
+		restart = append(restart, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset,daemonset`, argWord(ns)))
 	}
 	p.code(restart...)
 }
@@ -374,6 +376,12 @@ func itemName(n *yamlv3.Node) string {
 
 // controllersOf names the field managers that wrote r's generated values, sorted and each once
 func controllersOf(r *snapshotv1alpha1.Resource) string {
+	// invoking controllerNames for the names, its defined below
+	return strings.Join(controllerNames(r), ", ")
+}
+
+// controllerNames gives back the field managers that wrote r's generated values, sorted and each once
+func controllerNames(r *snapshotv1alpha1.Resource) []string {
 	var names []string
 	// going through each generated value, Generated is defined in kustomize.go
 	for _, red := range Generated(r) {
@@ -386,7 +394,27 @@ func controllersOf(r *snapshotv1alpha1.Resource) string {
 		}
 	}
 	sort.Strings(names)
-	return strings.Join(names, ", ")
+	return names
+}
+
+// codeList gives back the names as code spans, comma separated, so a name from the snapshot reads as text, inlineCode is defined in internal/shellmd
+func codeList(names []string) string {
+	spans := make([]string, len(names))
+	// making each name a code span
+	for i, n := range names {
+		spans[i] = inlineCode(n)
+	}
+	return strings.Join(spans, ", ")
+}
+
+// codeCell gives back s as a code span for a markdown table cell, empty when s is
+// cell leaves no backtick or "|" in, and comment no control character, theyre defined in manifest.go
+func codeCell(s string) string {
+	// checking if theres nothing to show, if so theres no span
+	if s == "" {
+		return ""
+	}
+	return "`" + cell(comment(s)) + "`"
 }
 
 // pullSecret tells if r is an image pull Secret, by its type

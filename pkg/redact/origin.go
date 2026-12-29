@@ -121,6 +121,18 @@ func cleanOrigin(v string) (string, bool) {
 // cleanRepo takes a repository URL and gives it back without its userinfo, query and fragment, and false when the result still isnt safe to keep
 // the userinfo goes first, a password can hold a ? or #
 func cleanRepo(repo string) (string, bool) {
+	// invoking strippedRepo to drop the userinfo, query and fragment, its defined below
+	r, ok := strippedRepo(repo)
+	// invoking matchValue and checking if what remains still reads as a credential, its defined in patterns.go
+	if !ok || matchValue(r) != "" {
+		return "", false
+	}
+	return r, true
+}
+
+// strippedRepo takes a repository URL and gives it back without its userinfo, query and fragment, and false when its shape isnt safe to keep
+// its cleanRepo without the last check for a credential, ShownURL hides the path parts that read as one before that check
+func strippedRepo(repo string) (string, bool) {
 	r := strings.TrimSpace(repo)
 	start := 0
 	// checking if theres a scheme, if so the host part starts after it
@@ -136,8 +148,17 @@ func cleanRepo(repo string) (string, bool) {
 	if at := strings.LastIndex(r[start:end], "@"); at >= 0 {
 		r = r[:start] + r[start+at+1:]
 	}
-	// checking if an @ is left, like a password with a slash in it, if so its not kept, before the cut below could hide it
-	if strings.Contains(r, "@") {
+	// checking if an @ is left, like a password with a slash in it, or a fullwidth or small one, if so its not kept, before the cut below could hide it
+	if strings.ContainsAny(r, "@\uFF20\uFE6B") {
+		return "", false
+	}
+	host := r[start:]
+	// checking if theres a slash, query or fragment after the host part, if so the host part ends there
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
+	}
+	// checking if the host part holds an escape, as in user%3Apassword%40github.com or user%253Apassword%2540github.com, if so its not kept, no host has one
+	if strings.Contains(host, "%") {
 		return "", false
 	}
 	// checking if theres a query or fragment, if so its cut off
@@ -149,10 +170,6 @@ func cleanRepo(repo string) (string, bool) {
 		if _, err := url.Parse(r); err != nil {
 			return "", false
 		}
-	}
-	// invoking matchValue and checking if what remains still reads as a credential, its defined in patterns.go
-	if matchValue(r) != "" {
-		return "", false
 	}
 	return r, true
 }

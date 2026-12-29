@@ -3,6 +3,7 @@
 // and APM library injection (the injector and library init containers or the CSI or image volumes of its csi and image_volume modes, their mounts, LD_PRELOAD,
 // the injection env vars, and the library config and single step instrumentation env vars)
 // library injection writes its own record, the internal.apm.datadoghq.com/injection-status and injected-libraries annotations, which no field manager owns
+// the agent sidecar webhook, as on EKS Fargate, is in datadogsidecar.go
 // config injection and standard tags keep no record, so like eksidentity.go the evidence is that the Pod has managedFields, no field manager owns the field, and it holds exactly what the webhook writes
 // the names and values are from DataDog/datadog-agent 7.87.0 (commit 7d66a4fa6be579f7c955dc79080675b0665f6e51), pkg/clusteragent/admission/mutate,
 // config/config.go and config/mutator.go, tagsfromlabels/mutator.go, common/common.go and common/lib_config.go, and autoinstrumentation's mutator_core.go, env_vars.go,
@@ -127,10 +128,12 @@ var ddTagLabels = map[string]string{
 
 // ddRemoved counts what went from one Pod, for its finding
 type ddRemoved struct {
-	inits   []string
-	volumes []string
-	envs    int
-	mounts  int
+	inits, containers, volumes []string
+	envs, mounts, annotations  int
+	// unlisted are volumes the autoscaler annotation lists that the Pod no longer has, the agent sidecar's fargate provider removes config injection's
+	unlisted []string
+	// fargate tells the agent sidecar's fargate provider was used, its socket env vars point at its socket volume, see datadogsidecar.go
+	fargate bool
 }
 
 // datadogInjection takes a bare Pod and removes what the Datadog admission controller added, library injection's init containers, volumes, mounts, env vars and annotations,
@@ -146,7 +149,9 @@ func datadogInjection(o *resource.Object) {
 		return
 	}
 	var r ddRemoved
-	// invoking datadogAPM to remove what library injection added, its defined below, it goes first since its init containers carry the other webhooks' env vars too
+	// invoking datadogSidecar to remove what the agent sidecar webhook added, its defined in datadogsidecar.go, it runs before the rest since the other webhooks inject its containers too, so they go with it
+	datadogSidecar(o, spec, &r)
+	// invoking datadogAPM to remove what library injection added, its defined below, it runs before config injection and standard tags since its init containers carry their env vars too
 	apm := datadogAPM(o, spec, &r)
 	// checking if the Pod has managedFields, config injection and standard tags keep no record, so without them theres no telling what someone sent
 	if len(o.GetManagedFields()) > 0 {
@@ -170,7 +175,7 @@ func datadogInjection(o *resource.Object) {
 		}
 	}
 	// checking if anything was removed, if not the Pod stays as it is
-	if len(r.inits) == 0 && len(r.volumes) == 0 && r.envs == 0 && r.mounts == 0 {
+	if len(r.inits) == 0 && len(r.containers) == 0 && len(r.volumes) == 0 && r.envs == 0 && r.mounts == 0 && r.annotations == 0 {
 		return
 	}
 	o.Object["spec"] = spec
@@ -190,7 +195,7 @@ func datadogInjection(o *resource.Object) {
 		var kept []string
 		for _, name := range strings.Split(v, ",") {
 			// checking if the volume was removed
-			if !containsName(r.volumes, name) {
+			if !containsName(r.volumes, name) && !containsName(r.unlisted, name) {
 				kept = append(kept, name)
 			}
 		}
@@ -208,16 +213,27 @@ func datadogInjection(o *resource.Object) {
 	if len(r.inits) > 0 {
 		parts = append(parts, text.Choose(len(r.inits) == 1, "init container ", "init containers ")+strings.Join(r.inits, ", "))
 	}
+	// checking if the agent sidecar went, if so the finding names it
+	if len(r.containers) > 0 {
+		parts = append(parts, "container "+strings.Join(r.containers, ", "))
+	}
 	// checking if volumes went, if so the finding names them
 	if len(r.volumes) > 0 {
 		parts = append(parts, text.Choose(len(r.volumes) == 1, "volume ", "volumes ")+strings.Join(r.volumes, ", "))
 	}
-	parts = append(parts, daprCount(r.envs, "env var", "env vars")+" and "+daprCount(r.mounts, "mount", "mounts")+" in the Pod's containers")
+	// checking if env vars or mounts went, or nothing else did, if so the finding counts them
+	if r.envs > 0 || r.mounts > 0 || len(parts) == 0 {
+		parts = append(parts, daprCount(r.envs, "env var", "env vars")+" and "+daprCount(r.mounts, "mount", "mounts")+" in the Pod's containers")
+	}
+	// checking if the agent sidecar's record of a skip went
+	if r.annotations > 0 {
+		parts = append(parts, "the agent sidecar's record of a skip")
+	}
 	// invoking AddFinding to note the injection was left out, its defined in pkg/resource/resource.go
 	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, DatadogInjectionRemoved,
 		"left out what the Datadog admission controller added (%s); "+
-			"the Datadog Cluster Agent adds them again when the Pod is created with its %s label set to \"true\", or in a cluster that mutates unlabeled Pods",
-		strings.Join(parts, "; "), ddEnabledLabel)
+			"the Datadog Cluster Agent adds them again when the Pod is created with its %s label set to \"true\", or in a cluster that mutates unlabeled Pods%s",
+		strings.Join(parts, "; "), ddEnabledLabel, text.Choose(len(r.containers) > 0, ", and the agent sidecar when the Pod matches its selector", ""))
 }
 
 // ddLibrary is one entry of the injected-libraries annotation
@@ -729,6 +745,10 @@ func datadogConfig(o *resource.Object, spec map[string]any, field string, c map[
 	name, _ := c["name"].(string)
 	env, mounts := map[string]bool{}, map[string]bool{}
 	var sockets []string
+	// checking if the agent sidecar's fargate provider was used, if so the socket env vars point at its socket volume, whose mounts datadogSidecar removed
+	if r.fargate {
+		sockets = append(sockets, ddFargateSocketDir)
+	}
 	// going through each mount of a socket volume
 	for _, m := range items(c, "volumeMounts") {
 		vol, _ := m["name"].(string)

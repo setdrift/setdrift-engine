@@ -60,11 +60,16 @@ No StorageClasses found.
 |---|---|
 | Workload identity | IRSA |
 
-None of the components SetDrift recognizes were found.
+| Role | Component | Version | Runs as |
+|---|---|---|---|
+| storage | aws-ebs-csi-driver | - | PersistentVolume pvc-0c1d2e3f |
+| storage | aws-efs-csi-driver | - | PersistentVolume shared-efs |
 
 ## Where each value was found
 
 | Found | Where |
 |---|---|
 | service network includes 172.20.0.1 | Service default/kubernetes |
+| storage aws-ebs-csi-driver | PersistentVolume pvc-0c1d2e3f |
+| storage aws-efs-csi-driver | PersistentVolume shared-efs |
 | workload identity IRSA | ServiceAccount shop/default |

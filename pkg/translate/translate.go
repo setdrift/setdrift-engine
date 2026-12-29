@@ -17,6 +17,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/identity"
@@ -83,6 +84,10 @@ type Source struct {
 	Ranges Ranges
 	// Components are the names of the components the source cluster's profile lists, from the export's snapshot, like aks-istio-addon, empty when it has none
 	Components []string
+	// WorkloadIdentity are the workload identities the source cluster's profile lists, from the export's snapshot, like IRSA, empty when it has none
+	WorkloadIdentity []string
+	// ComponentVersions are the versions the source's components run at, by name, like v0.21.0 for external-dns, read from the snapshot's workloads, a component without exactly one isnt in it
+	ComponentVersions map[string]string
 }
 
 // the modes, what a translation does with what the target profile leaves unsaid
@@ -152,6 +157,12 @@ func (d Decision) Subject() string {
 		return "the secret store " + rest
 	case "storage":
 		return "StorageClass " + rest
+	case "storage-floor":
+		return "StorageClass " + rest + "'s IOPS and throughput"
+	case "storage-per-gib":
+		return "StorageClass " + rest + "'s IOPS per GiB"
+	case "storage-built":
+		return "the cloud storage StorageClass " + rest + "'s driver built"
 	case "ingress":
 		return "Ingress " + rest
 	case "object", "cloud-resource":
@@ -265,6 +276,8 @@ type Result struct {
 	Identities []Identity
 	// Lost are what the translation can't bring over and RESTORE.md lists loudly, like a disk's zone redundancy
 	Lost []Lost
+	// Warnings are what comes over as it is but needs a change, which RESTORE.md lists in a section of its own, like a ConfigMap the target keeps one of
+	Warnings []Lost
 	// Added are objects the translation writes into the overlay, the target's equivalents chosen for cloud resources
 	Added []*unstructured.Unstructured
 	// CloudResources are the export's cloud-resource operator objects and what happens to each
@@ -375,11 +388,13 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 		// invoking object to work out one object's patch and decisions, its defined below
 		t.object(o)
 	}
+	// invoking idleDefaults to say once that the load balancer idle timeout default changes, its defined below
+	t.idleDefaults()
 	claims := claimsOf(objs)
 	// invoking missingClasses for the classes claims name that the export doesnt hold, before moveClaims so a map entry for one moves its claims, its defined in misshapen.go
 	t.missingClasses(objs, claims)
 	// invoking moveClaims to point the claims of each source class the profile replaced at the profile's class, its defined in profile.go
-	t.moveClaims(objs)
+	t.moveClaims(claims)
 	// invoking sharedClaims and untracedIdentities for the shared claims the target would give a disk and the identities the export can't see, theyre defined in misshapen.go
 	t.sharedClaims(objs, claims)
 	// invoking defaultClass to give claims that name no class one on a target with no default class, its defined in misshapen.go
@@ -387,6 +402,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	t.untracedIdentities(objs, src.CloudRead)
 	// invoking passThrough to say what comes over as it is but needs something on the target, its defined in passthrough.go
 	t.passThrough(objs)
+	// invoking ownConfigMaps to warn about a kube-system ConfigMap with the name of one the target keeps, like coredns, its defined in configmaps.go
+	t.ownConfigMaps(objs)
 	// invoking cloudSubjects to say which bindings name an identity only the source cloud resolves, its defined in subjects.go
 	t.cloudSubjects(objs)
 	// invoking networkRanges for the target's ranges and the addresses written out in the source's, its defined in ranges.go
@@ -405,7 +422,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// invoking acnsRules to say which Cilium policies kept need AKS's Advanced Container Networking Services, its defined in acns.go
 	t.acnsRules(objs)
 	// invoking features to say what the export's mesh, monitoring, ingress, load balancing, DNS and registry features are on the target, its defined in features.go
-	t.features(objs, src.Components)
+	// the held-back objects count too, a DNS zone or registry is a cloud resource held in cloud-resources/
+	t.features(append(slices.Clone(objs), src.Held...), src.Components, src.WorkloadIdentity, src.ComponentVersions)
 	// invoking imagesToCopy for the images the target can't pull as they are, its defined in images.go
 	r.Images = imagesToCopy(m, objs, to, profileRegistry(r), profileRegistries(r))
 	// invoking unusedNotes to say which of the profile's map entries matched nothing, its defined in mapping.go
@@ -489,7 +507,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	return r, nil
 }
 
-// claimSizes gives back the smallest size each StorageClass's claims ask for, in GiB rounded up, from claims and StatefulSets' claim templates
+// claimSizes gives back the smallest size each StorageClass's claims ask for, in GiB rounded up, from claims, StatefulSets' claim templates and ephemeral volumes
 func claimSizes(objs []*unstructured.Unstructured) map[string]int {
 	out := map[string]int{}
 	note := func(spec map[string]any) {
@@ -504,20 +522,9 @@ func claimSizes(objs []*unstructured.Unstructured) map[string]int {
 			out[cls] = gi
 		}
 	}
-	for _, o := range objs {
-		switch o.GetKind() {
-		case "PersistentVolumeClaim":
-			if spec, ok, _ := unstructured.NestedMap(o.Object, "spec"); ok {
-				note(spec)
-			}
-		case "StatefulSet":
-			tpls, _, _ := unstructured.NestedSlice(o.Object, "spec", "volumeClaimTemplates")
-			for _, tpl := range tpls {
-				if spec, ok := tpl.(map[string]any)["spec"].(map[string]any); ok {
-					note(spec)
-				}
-			}
-		}
+	// invoking claimsOf for every claim of the export, its defined in misshapen.go
+	for _, c := range claimsOf(objs) {
+		note(c.spec)
 	}
 	return out
 }
@@ -561,6 +568,8 @@ type translator struct {
 	selected map[string][]string
 	// defined are the names of the export's objects, by group/Kind, for the cloud key pass
 	defined capability.Defined
+	// idleDefault are the load balancer Services moving between clouds that set no idle timeout, by namespace/name
+	idleDefault []string
 }
 
 // capMap gives back the capability map the translation was made with, the embedded one for a Result made another way, like a test's
@@ -630,7 +639,7 @@ func (t *translator) object(o *unstructured.Unstructured) {
 	ref := strings.TrimPrefix(gvk.Kind+" "+qualified(o), " ")
 
 	// an object of an operator that creates cloud resources, in the generic set of an export from before they were held back
-	if op, _ := t.m.CloudResourceOperator(gvk.Group); op != nil {
+	if op, _ := t.m.CloudResourceOperator(gvk.Group, gvk.Kind); op != nil {
 		// invoking cloudResource to decide what happens to it, its defined below
 		t.cloudResource(o, true)
 		return
@@ -733,10 +742,21 @@ func (t *translator) ownObject(o *unstructured.Unstructured) *capability.OwnObje
 // on the target's own cloud its operator runs there, and the export's RESTORE.md moves it one controller at a time, so theres nothing to decide
 // on another cloud theres no safe default: keep-source leaves it with the source cluster, leave-out drops it, and where SetDrift knows the target's equivalent, equivalent writes it
 // inSet is true for an object in the generic set, of an export from before they were held back, its taken out of the translation unless its the target's own
+// a kind thats never applied to another cluster, like ACK's AdoptedResource, is left out with no decision, the object its operator made has its own
 func (t *translator) cloudResource(o *unstructured.Unstructured, inSet bool) {
 	gvk := o.GroupVersionKind()
-	op, owner := t.m.CloudResourceOperator(gvk.Group)
+	op, owner := t.m.CloudResourceOperator(gvk.Group, gvk.Kind)
 	ref := gvk.Kind + " " + qualified(o)
+	// checking if its a kind thats never applied to another cluster, like ACK's AdoptedResource, if so its left out with nothing to decide and no step in RESTORE.md
+	if op.Stays(gvk.Group, gvk.Kind) {
+		// checking if its in the generic set, if so its taken out of the translation, a held-back one isnt in it
+		if inSet {
+			p := Patch{Group: gvk.Group, Version: gvk.Version, Kind: gvk.Kind, Namespace: o.GetNamespace(), Name: o.GetName(), Delete: true}
+			p.Why = append(p.Why, fmt.Sprintf("left out: %s isn't applied to another cluster. %s.", ref, op.StayNote))
+			t.r.Patches = append(t.r.Patches, p)
+		}
+		return
+	}
 	cr := CloudResource{Ref: ref, Operator: op.Name, Cloud: t.m.CloudName(owner.Distribution), Retain: op.Retain.String()}
 	if owner.Distribution == t.to {
 		t.r.CloudResources = append(t.r.CloudResources, cr)
@@ -921,7 +941,7 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 		if d, w := t.defaultTier(tt); d != nil {
 			why = append(why, w)
 			if iops > 0 || thr > 0 {
-				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which --mode target-defaults doesn't carry: %s's default class gives its own, which may be less. Use --mode match or source-floor to carry them", ref, perfText(iops, thr), t.tgt.Name))
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which --mode target-defaults doesn't carry: %s's default class gives its own, which may be less. Use --mode match or source-floor to carry them", ref, perfText(src, iops, thr), t.tgt.Name))
 			}
 			tt, iops, thr, perGi = d, 0, 0, 0
 		}
@@ -929,10 +949,10 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	// invoking promoteTier and fallbackTier to move to the tier the IOPS or the claims' sizes need, theyre defined below
 	tt, why = t.promoteTier(tt, why, iops)
 	tt, why = t.fallbackTier(p, tt, why)
+	var stop bool
 	// checking if the mode keeps the source's floor, if so the class is raised to the lowest tier that holds its IOPS and throughput, else the user decides, its defined below
 	if t.mode == ModeSourceFloor {
-		var stop bool
-		if tt, why, stop = t.storageFloor(p, ref, c, tt, why, iops, thr); stop {
+		if tt, why, stop = t.storageFloor(p, ref, c, src, tt, why, iops, thr); stop {
 			return
 		}
 	}
@@ -949,12 +969,26 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 		tt = &r
 		why = append(why, fmt.Sprintf("its disks stay in several zones (%s on the source), as --mode source-floor asks", zone))
 	}
+	// invoking perGiB for the choice a class setting its IOPS by claim size needs, its defined below
+	if why, stop = t.perGiB(p, ref, c, src, tt, params, why, perGi); stop {
+		return
+	}
+	// invoking builtStorage for the choice a class whose driver built cloud resources needs, its defined below
+	if why, stop = t.builtStorage(p, ref, c, src, tt, params, why); stop {
+		return
+	}
 	newParams := map[string]any{}
 	for k, v := range tt.Class.Parameters {
 		newParams[k] = v
 	}
-	// invoking carry to set the IOPS and throughput on the target's class, or say why they couldn't, its defined below
-	why = append(why, t.carry(ref, tt, newParams, iops, thr, perGi)...)
+	// invoking unreadPerf to say the performance settings that aren't numbers, and carry to set the IOPS and throughput on the target's class, or say why they couldn't, theyre defined below
+	t.unreadPerf(ref, src, tt, params)
+	why = append(why, t.carry(ref, src, tt, params, newParams, iops, thr)...)
+	// invoking hostCache and zoneSetting to say what the source's node cache and zone settings come to on the target, theyre defined below
+	why = append(why, t.hostCache(ref, src, params)...)
+	if !zoned {
+		why = append(why, t.zoneSetting(ref, src, params)...)
+	}
 	// invoking carryCSIParams to carry the parameters every driver reads and say what else doesnt come over, its defined below
 	t.carryCSIParams(ref, src, params, newParams)
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/provisioner", Value: tt.Class.Provisioner})
@@ -1041,7 +1075,8 @@ func (t *translator) defaultClassMark(p *Patch, ann map[string]any) {
 // zoneRedundancy takes a class whose source keeps its disks in several zones on a target that keeps each in one, and records what happens to its redundancy
 // target-defaults takes the target's one zone without asking, the others have the user choose
 func (t *translator) zoneRedundancy(p *Patch, ref string, c map[string]any, v string) {
-	lost := Lost{What: ref + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, %s's in one", v, t.tgt.Name), ToDo: "Replicate the data across zones, like a database's replicas, or use shared files"}
+	// the values from the export are escaped for RESTORE.md's table, shellmd is defined in internal/shellmd
+	lost := Lost{What: shellmd.TextCell(ref) + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, %s's in one", shellmd.TextCell(v), t.tgt.Name), ToDo: "Replicate the data across zones, like a database's replicas, or use shared files"}
 	if t.mode == ModeTargetDefaults {
 		p.Why = append(p.Why, fmt.Sprintf("its disks are kept in one zone on %s, its default, as --mode target-defaults asks: the source kept them in several (%s)", t.tgt.Name, v))
 		t.r.Lost = append(t.r.Lost, lost)
@@ -1059,22 +1094,22 @@ func (t *translator) zoneRedundancy(p *Patch, ref string, c map[string]any, v st
 
 // storageFloor takes a class's target tier and the source's IOPS and throughput, and raises the tier to the lowest that holds them, for source-floor
 // when no tier holds them the user decides, below-source writes the tier as it is, leave-out takes the class out, stop is true when its left out
-func (t *translator) storageFloor(p *Patch, ref string, c map[string]any, tt *capability.StorageTier, why []string, iops, thr int) (*capability.StorageTier, []string, bool) {
-	up, ok := t.floorTier(tt, iops, thr)
+func (t *translator) storageFloor(p *Patch, ref string, c map[string]any, src, tt *capability.StorageTier, why []string, iops, thr int) (*capability.StorageTier, []string, bool) {
+	up, ok := t.floorTier(src, tt, iops, thr)
 	if ok {
 		if up != tt {
-			why = append(why, fmt.Sprintf("%s is more than the %s class takes, so it becomes the %s class, as --mode source-floor asks", perfText(iops, thr), tt.Tier, up.Tier))
+			why = append(why, fmt.Sprintf("%s is more than the %s class takes, so it becomes the %s class, as --mode source-floor asks", perfText(src, iops, thr), tt.Tier, up.Tier))
 		}
 		return up, why, false
 	}
-	what := fmt.Sprintf("%s sets %s, more than any %s class SetDrift writes takes from a StorageClass. --mode source-floor never writes less than the source had without asking: below-source writes the %s class and leaves the rest to set by hand, leave-out takes the class out", ref, perfText(iops, thr), t.tgt.Name, tt.Tier)
+	what := fmt.Sprintf("%s sets %s, more than any %s class SetDrift writes takes from a StorageClass. --mode source-floor never writes less than the source had without asking: below-source writes the %s class and leaves the rest to set by hand, leave-out takes the class out", ref, perfText(src, iops, thr), t.tgt.Name, tt.Tier)
 	switch t.decide(Decision{Feature: "storage-floor/" + qualifiedName(p), What: what, Options: []string{BelowSource, LeaveOut}, Basis: Fingerprint(c)}) {
 	case LeaveOut:
 		p.Delete = true
 		p.Why = append(p.Why, "left out, as decided: "+what)
 		return tt, why, true
 	case BelowSource:
-		why = append(why, fmt.Sprintf("written below the source's %s, as decided", perfText(iops, thr)))
+		why = append(why, fmt.Sprintf("written below the source's %s, as decided", perfText(src, iops, thr)))
 	}
 	return tt, why, false
 }
@@ -1099,7 +1134,8 @@ func sourceKnows(src *capability.StorageTier, k string) bool {
 	if src == nil {
 		return false
 	}
-	known := append([]string{src.Parameter, src.ZoneParameter}, src.Shape...)
+	known := append([]string{src.Parameter, src.ZoneParameter, src.HostCache}, src.Shape...)
+	known = append(known, slices.Collect(maps.Keys(src.Builds))...)
 	if pf := src.Performance; pf != nil {
 		known = append(known, pf.IOPS, pf.Throughput, pf.IOPSPerGi)
 	}
@@ -1125,69 +1161,274 @@ func perfOf(src *capability.StorageTier, params map[string]string) (iops, thr, p
 	if src == nil || src.Performance == nil {
 		return 0, 0, 0
 	}
-	// num reads the named parameter as a number, without the unit it's written with
 	num := func(name, unit string) int {
-		if name == "" {
-			return 0
-		}
-		v, ok := param(params, name)
-		if !ok {
-			return 0
-		}
-		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(v), unit))
-		if err != nil {
-			return 0
-		}
+		n, _ := perfNum(params, name, unit)
 		return n
 	}
 	pf := src.Performance
 	return num(pf.IOPS, ""), num(pf.Throughput, pf.ThroughputUnit), num(pf.IOPSPerGi, "")
 }
 
-// carry sets the source's IOPS and throughput on the target's class parameters, capped at its limits, and gives back what it says about them
-// a target class without performance settings, or a value set per GiB, cant take them, and thats a note to set them by hand
-func (t *translator) carry(ref string, tt *capability.StorageTier, params map[string]any, iops, thr, perGi int) []string {
-	var why []string
-	if perGi > 0 {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %d IOPS per GiB, which %s's class doesn't read: set its IOPS by hand for the size its claims ask for", ref, perGi, t.tgt.Name))
+// perfNum reads a class's named parameter as a number, without the unit it's written with, ok is false when its set but isn't a number
+func perfNum(params map[string]string, name, unit string) (n int, ok bool) {
+	if name == "" {
+		return 0, true
 	}
+	v, set := param(params, name)
+	if !set {
+		return 0, true
+	}
+	n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(v), unit))
+	return n, err == nil
+}
+
+// writtenKey gives back a class parameter's key as the class writes it, whatever its case, the name itself when its not there
+func writtenKey(params map[string]string, name string) string {
+	for k := range params {
+		if strings.EqualFold(k, name) {
+			return k
+		}
+	}
+	return name
+}
+
+// targetPerf gives back the target class's parameter for IOPS or throughput, or what it sets them by when it has none
+func targetPerf(tt *capability.StorageTier, iops bool) string {
+	if pf := tt.Performance; pf != nil {
+		if iops && pf.IOPS != "" {
+			return pf.IOPS
+		}
+		if !iops && pf.Throughput != "" {
+			return pf.Throughput
+		}
+	}
+	if iops {
+		return "its IOPS"
+	}
+	return "its throughput"
+}
+
+// unreadPerf says each of the source class's IOPS and throughput settings that isn't a whole number, so none is dropped without a word
+// the value isn't printed, whatever it holds
+func (t *translator) unreadPerf(ref string, src, tt *capability.StorageTier, params map[string]string) {
+	// checking if the mode takes the target's defaults, if so none of the source's performance carries and its own note says so
+	if src == nil || src.Performance == nil || t.mode == ModeTargetDefaults {
+		return
+	}
+	pf := src.Performance
+	for _, s := range []struct {
+		name, unit string
+		iops       bool
+	}{{pf.IOPS, "", true}, {pf.Throughput, pf.ThroughputUnit, false}, {pf.IOPSPerGi, "", true}} {
+		// checking if its set and isn't a number, if so its said with the target's parameter to set by hand
+		if _, ok := perfNum(params, s.name, s.unit); !ok {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's %s isn't a whole number SetDrift can read, so it doesn't carry over: set %s on %s's %s class by hand", ref, writtenKey(params, s.name), targetPerf(tt, s.iops), t.tgt.Name, tt.Tier))
+		}
+	}
+}
+
+// perGiB takes a class whose source sets its IOPS by claim size, which no target class reads, and has the user choose, below-source writes the target's class at its own IOPS, leave-out takes the class out
+// stop is true when its left out
+func (t *translator) perGiB(p *Patch, ref string, c map[string]any, src, tt *capability.StorageTier, params map[string]string, why []string, perGi int) ([]string, bool) {
+	if perGi == 0 {
+		return why, false
+	}
+	key := writtenKey(params, src.Performance.IOPSPerGi)
+	set := targetPerf(tt, true)
+	target := fmt.Sprintf("sets one %s for every disk. below-source writes the class at its own %s, and you set %s for the size its claims ask for by hand", set, set, set)
+	// checking if the target's class takes no IOPS, like pd-ssd, which sets them by the disk's size
+	if tt.Performance == nil || tt.Performance.IOPS == "" {
+		target = "takes no IOPS from a StorageClass. below-source writes the class as it is, and you check the IOPS its disks get for the size its claims ask for"
+	}
+	what := fmt.Sprintf("%s sets %s %d, IOPS that grow with each claim's size, and %s's %s class %s; leave-out takes the class out", ref, key, perGi, t.tgt.Name, tt.Tier, target)
+	switch t.decide(Decision{Feature: "storage-per-gib/" + qualifiedName(p), What: what, Options: []string{BelowSource, LeaveOut}, Basis: Fingerprint(c)}) {
+	case LeaveOut:
+		p.Delete = true
+		p.Why = append(p.Why, "left out, as decided: "+what)
+		return why, true
+	case BelowSource:
+		why = append(why, fmt.Sprintf("written as the %s class as it is, not the source's %s %d, as decided", tt.Tier, key, perGi))
+	}
+	return why, false
+}
+
+// builtStorage takes a class whose source driver builds or names cloud resources outside the cluster, like Azure Files' storage account, and has the user choose
+// none of them exist for the target, so equivalent writes the target's class and leaves its own storage to set up, leave-out takes the class out, stop is true when its left out
+func (t *translator) builtStorage(p *Patch, ref string, c map[string]any, src, tt *capability.StorageTier, params map[string]string, why []string) ([]string, bool) {
+	if src == nil || len(src.Builds) == 0 {
+		return why, false
+	}
+	var built []string
+	// going through the parameters that build, sorted, each named with what it built, never its value
+	for _, name := range slices.Sorted(maps.Keys(src.Builds)) {
+		if _, ok := param(params, name); ok {
+			built = append(built, fmt.Sprintf("%s (%s)", writtenKey(params, name), src.Builds[name]))
+		}
+	}
+	if len(built) == 0 {
+		return why, false
+	}
+	setup := "set up its storage yourself"
+	if tt.Setup != "" {
+		setup = tt.Setup
+	}
+	prov, _ := c["provisioner"].(string)
+	what := fmt.Sprintf("%s has %s build or use cloud resources outside the cluster, which don't exist for %s: %s. Before its claims can bind on %s, %s. equivalent writes %s's %s class and leaves that to you; leave-out takes the class out", ref, prov, t.tgt.Name, strings.Join(built, ", "), t.tgt.Name, setup, t.tgt.Name, tt.Tier)
+	switch t.decide(Decision{Feature: "storage-built/" + qualifiedName(p), What: what, Options: []string{Equivalent, LeaveOut}, Basis: Fingerprint(c)}) {
+	case LeaveOut:
+		p.Delete = true
+		p.Why = append(p.Why, "left out, as decided: "+what)
+		return why, true
+	case Equivalent:
+		why = append(why, fmt.Sprintf("written as %s's %s class, as decided, the source's own storage stays behind: %s", t.tgt.Name, tt.Tier, setup))
+	}
+	return why, false
+}
+
+// carry sets the source's IOPS and throughput on the target's class parameters, capped at its limits, and gives back what it says about them, each named by the source's key and the target's
+// a target class without performance settings cant take them, and thats a note to set them by hand
+func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParams map[string]string, params map[string]any, iops, thr int) []string {
 	if iops == 0 && thr == 0 {
 		return nil
 	}
+	spf := src.Performance
+	var keys []string
+	if iops > 0 {
+		keys = append(keys, fmt.Sprintf("%s %d", writtenKey(srcParams, spf.IOPS), iops))
+	}
+	if thr > 0 {
+		keys = append(keys, fmt.Sprintf("%s %d", writtenKey(srcParams, spf.Throughput), thr))
+	}
 	pf := tt.Performance
 	if pf == nil {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class doesn't take from a StorageClass: set them by hand if the workload needs them", ref, perfText(iops, thr), t.tgt.Name, tt.Tier))
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class doesn't take from a StorageClass: set them by hand if the workload needs them", ref, strings.Join(keys, " and "), t.tgt.Name, tt.Tier))
 		return nil
 	}
-	set := func(name, unit string, v, maxV, base int, what string) {
-		// checking if theres nothing to carry, or the value is what both classes give anyway, if so the target's class stays as it is
-		if v == 0 || (base > 0 && v == base) {
+	var why []string
+	// set writes one value, v in the source's unit and tv in the target's, saying both units when they differ
+	set := func(name, unit string, v, tv, maxV, base int, key, from, to string) {
+		if v == 0 {
 			return
+		}
+		key = writtenKey(srcParams, key)
+		shown := fmt.Sprintf("%s %d", key, v)
+		if from != to {
+			shown = fmt.Sprintf("%s %d %s (%d %s)", key, v, from, tv, to)
 		}
 		if name == "" {
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s %d, which %s's %s class sets by its IOPS instead", ref, what, v, t.tgt.Name, tt.Tier))
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class sets by its IOPS instead", ref, shown, t.tgt.Name, tt.Tier))
 			return
 		}
-		if maxV > 0 && v > maxV {
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s %d, above %d, the most %s's %s class takes, so it's capped at %d", ref, what, v, maxV, t.tgt.Name, tt.Tier, maxV))
-			v = maxV
+		// checking if the value is at most what the target's class gives anyway, its baseline and least, if so the target's class stays as it is
+		if base > 0 && tv <= base {
+			why = append(why, fmt.Sprintf("%s is within %s's baseline of %d, so %s stays at it", shown, t.tgt.Name, base, name))
+			return
 		}
-		params[name] = strconv.Itoa(v) + unit
+		if maxV > 0 && tv > maxV {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, above %d, the most %s's %s class takes, so it's capped at %d", ref, shown, maxV, t.tgt.Name, tt.Tier, maxV))
+			params[name] = strconv.Itoa(maxV) + unit
+			limit := strconv.Itoa(maxV)
+			if to != "" {
+				limit += " " + to
+			}
+			why = append(why, fmt.Sprintf("%s becomes %s %s, capped at the class's %s maximum", shown, name, params[name], limit))
+			return
+		}
+		params[name] = strconv.Itoa(tv) + unit
+		if from != to {
+			why = append(why, fmt.Sprintf("%s %d %s becomes %s %s, %s rounded up", key, v, from, name, params[name], to))
+			return
+		}
+		why = append(why, fmt.Sprintf("%s %d becomes %s %s", key, v, name, params[name]))
 	}
-	set(pf.IOPS, "", iops, pf.MaxIOPS, pf.BaseIOPS, "IOPS")
-	set(pf.Throughput, pf.ThroughputUnit, thr, pf.MaxThroughput, pf.BaseThroughput, "throughput")
-	why = append(why, fmt.Sprintf("%s carried over", perfText(iops, thr)))
+	set(pf.IOPS, "", iops, iops, pf.MaxIOPS, pf.BaseIOPS, spf.IOPS, "", "")
+	set(pf.Throughput, pf.ThroughputUnit, thr, convertThroughput(thr, spf, pf), pf.MaxThroughput, pf.BaseThroughput, spf.Throughput, throughputUnit(spf), throughputUnit(pf))
 	return why
 }
 
-// perfText writes IOPS and throughput for people
-func perfText(iops, thr int) string {
+// throughputUnit names the unit a class's throughput is in, MB/s of 10^6 bytes or MiB/s
+func throughputUnit(pf *capability.Performance) string {
+	if pf.ThroughputDecimal {
+		return "MB/s"
+	}
+	return "MiB/s"
+}
+
+// convertThroughput takes a throughput in the source class's unit and gives it in the target's, rounded up so the target never gets less
+func convertThroughput(v int, from, to *capability.Performance) int {
+	bytes := func(pf *capability.Performance) int64 {
+		if pf.ThroughputDecimal {
+			return 1000000
+		}
+		return 1 << 20
+	}
+	fb, tb := bytes(from), bytes(to)
+	if fb == tb {
+		return v
+	}
+	return int((int64(v)*fb + tb - 1) / tb)
+}
+
+// hostCache says what a source class's cache for the disk on its node comes to on the target, a cache turned off is the same anywhere, one turned on is a note with the target's nearest
+func (t *translator) hostCache(ref string, src *capability.StorageTier, params map[string]string) []string {
+	if src == nil || src.HostCache == "" {
+		return nil
+	}
+	v, ok := param(params, src.HostCache)
+	if !ok {
+		return nil
+	}
+	key := writtenKey(params, src.HostCache)
+	// checking if it turns the cache off, if so nothing is lost
+	if slices.ContainsFunc(src.HostCacheOff, func(off string) bool { return strings.EqualFold(off, v) }) {
+		return []string{fmt.Sprintf("%s %s, no cache on the node, isn't written: %s's class keeps none either", key, v, t.tgt.Name)}
+	}
+	nearest := "set its equivalent by hand if the workload needs it"
+	if t.tgt.Translate.DiskCache != "" {
+		nearest = t.tgt.Translate.DiskCache
+	}
+	set := key + " " + v
+	// checking if its a value SetDrift doesn't know, if so its never printed, whatever it holds
+	if !slices.ContainsFunc(src.HostCacheOn, func(on string) bool { return strings.EqualFold(on, v) }) {
+		set = fmt.Sprintf("%s to a value SetDrift doesn't know (%s)", key, strings.Join(slices.Concat(src.HostCacheOff, src.HostCacheOn), ", "))
+	}
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, a cache for its disks on the node, which doesn't carry over to %s: %s", ref, set, t.tgt.Name, nearest))
+	return nil
+}
+
+// zoneSetting says a source class's zone parameter that keeps each disk in one zone, like GKE's replication-type none, and notes a value SetDrift doesn't know
+func (t *translator) zoneSetting(ref string, src *capability.StorageTier, params map[string]string) []string {
+	if src == nil || src.ZoneParameter == "" {
+		return nil
+	}
+	v, ok := param(params, src.ZoneParameter)
+	if !ok {
+		return nil
+	}
+	key := writtenKey(params, src.ZoneParameter)
+	if strings.EqualFold(v, "none") {
+		return []string{fmt.Sprintf("%s none keeps each disk in one zone, as %s's class does", key, t.tgt.Name)}
+	}
+	// a value SetDrift knows that keeps disks in several zones is the zone redundancy decision's, any other is said without printing it
+	if slices.ContainsFunc(src.ZoneValues, func(z string) bool { return strings.EqualFold(z, v) }) {
+		return nil
+	}
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s to a value SetDrift doesn't know (%s), so it doesn't carry over: check how many zones %s's class should keep its disks in", ref, key, strings.Join(src.ZoneValues, " or "), t.tgt.Name))
+	return nil
+}
+
+// perfText writes IOPS and throughput for people, the throughput in the source class's unit, MiB/s or MB/s
+func perfText(src *capability.StorageTier, iops, thr int) string {
 	var parts []string
 	if iops > 0 {
 		parts = append(parts, fmt.Sprintf("%d IOPS", iops))
 	}
 	if thr > 0 {
-		parts = append(parts, fmt.Sprintf("throughput %d", thr))
+		unit := "MiB/s"
+		if src != nil && src.Performance != nil {
+			unit = throughputUnit(src.Performance)
+		}
+		parts = append(parts, fmt.Sprintf("throughput %d %s", thr, unit))
 	}
 	return strings.Join(parts, " and ")
 }
@@ -1245,17 +1486,44 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	// every other platform's load balancer annotation goes, the target reads none of them
 	// what isn't its exposure, which is written for the target below, is said, like a certificate, a health check or a static address
+	// an idle timeout is said on its own, with how the target sets it, a client holding a connection open breaks when it's shorter
+	// any idle timeout key counts as set, even one for a single listener, so the default's note is only for a Service setting none on any
 	var dropped []string
+	// linked are the dropped keys that built a private link to the load balancer, by what they built
+	linked := map[string][]string{}
+	idle := false
 	for _, k := range slices.Sorted(maps.Keys(ann)) {
+		// invoking idleTimeout to read whether the annotation sets a platform's idle timeout, its defined below
+		src, value, unit, others := t.idleTimeout(k, ann[k])
+		idle = idle || src != nil
 		if t.foreign(t.m.ServiceAnnotationOwners(k)) {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
-			if !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return isExposureKey(pl.Translate.LoadBalancer, k) }) {
+			switch {
+			case src != nil:
+				t.idleTimeoutNote(ref, k, value, unit, src)
+				// checking if the key's list holds other attributes too, if so theyre said with the other dropped settings, by name
+				if len(others) > 0 {
+					dropped = append(dropped, fmt.Sprintf("%s's %s", k, strings.Join(others, ", ")))
+				}
+			// invoking privateLinkOf and checking if the key builds another platform's private link, if so its said with how the target builds one, its defined below
+			case t.privateLinkOf(k) != nil:
+				pl := t.privateLinkOf(k)
+				linked[pl.What] = append(linked[pl.What], k)
+			case !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return isExposureKey(pl.Translate.LoadBalancer, k) }):
 				dropped = append(dropped, k)
 			}
 		}
 	}
 	if len(dropped) > 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer settings (%s) were dropped, set %s's equivalents for them (a certificate, health checks, a static address, source ranges) by hand", ref, strings.Join(dropped, ", "), t.tgt.Name))
+	}
+	// going through the private links the Service had built, each said with the target's own way to build one
+	for _, what := range slices.Sorted(maps.Keys(linked)) {
+		t.r.Notes = append(t.r.Notes, t.privateLinkNote(ref, what, linked[what]))
+	}
+	// checking if a load balancer Service moving between clouds sets no idle timeout, if so its default changes, said once for every such Service after the objects
+	if typ == "LoadBalancer" && !idle && t.from != t.to {
+		t.idleDefault = append(t.idleDefault, qualified(o))
 	}
 	// checking if the exposure is still undecided, if so nothing is written for it, the translation stops for the decision
 	if exp == "" {
@@ -1275,6 +1543,78 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		p.Why = append(p.Why, fmt.Sprintf("%s load balancer (%s), written explicitly for %s", exp, source, t.tgt.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s is an %s load balancer on %s; its address will be new, so point DNS and clients at it", ref, exp, t.tgt.Name))
 	}
+}
+
+// privateLinkOf takes a Service annotation and gives back the private link of the platform whose annotations it starts like, nil when its none
+func (t *translator) privateLinkOf(k string) *capability.PrivateLink {
+	for _, pl := range t.m.Platforms {
+		if l := pl.Translate.LoadBalancer.PrivateLink; l != nil && l.Prefix != "" && strings.HasPrefix(k, l.Prefix) {
+			return l
+		}
+	}
+	return nil
+}
+
+// privateLinkNote says the dropped keys that built a private link to a load balancer, like an Azure Private Link service, and how the target builds one
+func (t *translator) privateLinkNote(ref, what string, keys []string) string {
+	n := fmt.Sprintf("%s: its %s (%s) was dropped, nothing on %s builds it from these annotations", ref, what, strings.Join(keys, ", "), t.tgt.Name)
+	// checking if SetDrift knows how the target builds one, if so its said, else its left to set by hand
+	if l := t.tgt.Translate.LoadBalancer.PrivateLink; l != nil && l.Set != "" {
+		return n + ". On " + t.tgt.Name + ", " + l.Set + ". Its consumers then connect to the new one, not the " + what
+	}
+	return n + ". Build " + t.tgt.Name + "'s private equivalent by hand"
+}
+
+// idleTimeout takes a Service annotation and gives back the platform whose load balancer idle timeout it sets, with its value, unit and the other attributes its list holds, nil when it sets none
+func (t *translator) idleTimeout(k, v string) (*capability.Platform, string, string, []string) {
+	for i := range t.m.Platforms {
+		pl := &t.m.Platforms[i]
+		// invoking Read for the timeout the annotation sets on this platform, its defined in pkg/capability/capability.go
+		if value, unit, others, ok := pl.Translate.LoadBalancer.IdleTimeout.Read(k, v); ok {
+			return pl, value, unit, others
+		}
+	}
+	return nil, "", "", nil
+}
+
+// idleTimeoutNote says a dropped idle timeout with its value and how the target sets it, the number isn't converted, the units are said when they differ
+func (t *translator) idleTimeoutNote(ref, k, value, unit string, src *capability.Platform) {
+	it := t.tgt.Translate.LoadBalancer.IdleTimeout
+	set := fmt.Sprintf("%s: %s, in %s", k, value, unit)
+	// checking if the value isn't a whole number, if so only the key is named, whatever it holds is never printed
+	if value == "" {
+		set = fmt.Sprintf("%s, whose value isn't a whole number of %s", k, unit)
+	}
+	// checking if SetDrift doesn't know how the target sets it, if so it's said as dropped all the same
+	if it == nil || len(it.Keys) == 0 {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer idle timeout (%s) was dropped, and SetDrift knows no annotation that sets one on %s", ref, set, t.tgt.Name))
+		return
+	}
+	note := fmt.Sprintf("%s: its load balancer idle timeout (%s) was dropped. Set it on %s with %s", ref, set, t.tgt.Name, it.Set)
+	// checking if the target counts in another unit, if so the number is left for the user to convert
+	if want := it.Keys[0].Unit; want != unit {
+		note += fmt.Sprintf(". %s's is in %s and %s's in %s, so convert the number yourself", src.Name, unit, t.tgt.Name, want)
+	}
+	t.r.Notes = append(t.r.Notes, note)
+}
+
+// idleDefaults says once that the load balancer idle timeout default changes, for the Services moving between clouds that set none
+func (t *translator) idleDefaults() {
+	from, to := t.m.For(t.from), t.tgt.Translate.LoadBalancer.IdleTimeout
+	// checking if there are no such Services or SetDrift doesn't know either platform's default, if so there's nothing to say
+	if len(t.idleDefault) == 0 || from == nil || from.Translate.LoadBalancer.IdleTimeout == nil || to == nil {
+		return
+	}
+	label := "Service "
+	if len(t.idleDefault) > 1 {
+		label = "Services "
+	}
+	was := from.Translate.LoadBalancer.IdleTimeout.SourceDefault
+	if was == "" {
+		was = from.Translate.LoadBalancer.IdleTimeout.Default
+	}
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s%s: the load balancer idle timeout default changes, none is set. On %s %s; on %s %s. If a client holds a connection idle for longer, set it on %s with %s",
+		label, strings.Join(t.idleDefault, ", "), from.Name, was, t.tgt.Name, to.Default, t.tgt.Name, to.Set))
 }
 
 // isExposureKey tells if an annotation is one a platform reads a load balancer's exposure from, its current one or an older one

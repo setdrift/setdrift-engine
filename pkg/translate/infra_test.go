@@ -42,7 +42,7 @@ func TestCreateStep(t *testing.T) {
 		t.Fatal("want a step for AKS")
 	}
 	// checking that each setting is in the command
-	for _, want := range []string{"--kubernetes-version 1.37", "--node-count 4 --node-vm-size <a size with 2 vCPUs and 4 GiB>", "--zones 1 2 3",
+	for _, want := range []string{"--kubernetes-version 1.37", "--node-count 4 --node-vm-size '<a size with 2 vCPUs and 4 GiB>'", "--zones 1 2 3",
 		"--service-cidr 172.20.0.0/16 --dns-service-ip 172.20.0.10", "--network-policy cilium", "--enable-oidc-issuer --enable-workload-identity", "memoryInMB==\\`4096\\`"} {
 		// checking if this setting is missing
 		if !strings.Contains(b.String(), want) {

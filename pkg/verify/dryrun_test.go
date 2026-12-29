@@ -426,6 +426,11 @@ func TestNotCheckedAndNamespaces(t *testing.T) {
 	if err != nil || report.Total != 1 || report.Clean != 1 || len(report.NotChecked) != 0 || !report.Passed() {
 		t.Errorf("-n prod: %v %+v", err, report)
 	}
+	// verifying again with an empty namespace, which is refused rather than checking the wrong resources
+	report, err = DryRunVerifier{Cluster: cluster, Mapper: mapper(), Namespaces: []string{"prod", ""}}.Verify(context.Background(), repo)
+	if err == nil || report != nil || err.Error() != "namespaces has an empty value" {
+		t.Errorf("empty namespace: %v %+v", err, report)
+	}
 }
 
 // check that an export listing remote resources is refused before kustomize would clone them
@@ -606,6 +611,46 @@ func TestMarkOnlyAfterGitOps(t *testing.T) {
 	}
 }
 
+// check that an Argo CD Application whose operation the application controller wrote during the check is explained, and one a person wrote with kubectl isnt
+func TestArgoOperationExplained(t *testing.T) {
+	repo := writeRepo(t, map[string]string{
+		"kustomization.yaml": kustomization("app.yaml"),
+		"app.yaml":           "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata: {name: guestbook, namespace: argocd}\nspec: {project: default}\n",
+	})
+	m := meta.NewDefaultRESTMapper(nil)
+	m.Add(schema.GroupVersionKind{Group: "argoproj.io", Version: "v1alpha1", Kind: "Application"}, meta.RESTScopeNamespace)
+	// building a live Application with an operation the manager wrote, and the dry-run's result after the sync ended and the operation went
+	run := func(manager string) Diff {
+		live := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+			"metadata":  map[string]any{"name": "guestbook", "namespace": "argocd"},
+			"spec":      map[string]any{"project": "default"},
+			"operation": map[string]any{"initiatedBy": map[string]any{"automated": true}, "sync": map[string]any{"prune": true}},
+		}}
+		after := live.DeepCopy()
+		delete(after.Object, "operation")
+		live.SetManagedFields([]metav1.ManagedFieldsEntry{
+			{Manager: "kubectl-client-side-apply", Operation: metav1.ManagedFieldsOperationUpdate, FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:project":{}}}`)},
+			{Manager: manager, Operation: metav1.ManagedFieldsOperationUpdate, FieldsV1: metav1.NewFieldsV1(`{"f:operation":{".":{},"f:initiatedBy":{},"f:sync":{}}}`)},
+		})
+		report, err := DryRunVerifier{Cluster: fakeCluster{live: map[string]*unstructured.Unstructured{"guestbook": live},
+			results: map[string]*unstructured.Unstructured{"guestbook": after}}, Mapper: m}.Verify(context.Background(), repo)
+		// checking if the run failed or found other than one difference
+		if err != nil || len(report.Diffs) != 1 {
+			t.Fatalf("%v %+v", err, report)
+		}
+		return report.Diffs[0]
+	}
+	// checking if the controller's operation is explained, naming the controller
+	if d := run("argocd-application-controller"); !strings.Contains(d.Explanation, "argocd-application-controller") {
+		t.Errorf("controller's operation: explanation %q", d.Explanation)
+	}
+	// checking if an operation a person wrote stays unexplained
+	if d := run("kubectl-edit"); d.Explanation != "" {
+		t.Errorf("person's operation: explanation %q", d.Explanation)
+	}
+}
+
 // check that a bare labels entry isnt named as the owner of a label, owns would take its empty map as owning every key in it
 func TestOwnersSkipEmptyEntry(t *testing.T) {
 	live := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "settings", "labels": map[string]any{"team": "shop"}}}}
@@ -617,6 +662,98 @@ func TestOwnersSkipEmptyEntry(t *testing.T) {
 	got := ownership(live).owners([]string{"f:metadata", "f:labels", "f:team"})
 	if len(got) != 1 || got[0].Manager != "acme-ci" {
 		t.Errorf("owners %v, want only acme-ci", got)
+	}
+}
+
+// check that a kustomization that doesnt parse is refused without any of its content, since yaml's own message can quote a value
+func TestLocalOnlyParseErrorHidesValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	cases := map[string]string{
+		"a scalar":         v + "\n",
+		"a list":           "- " + v + "\n",
+		"a complex key":    "? {" + v + ": x}\n: y\n",
+		"a bad indent":     "resources:\n- a\n  " + v + ": b\n",
+		"a tab":            "resources:\n\t- " + v + "\n",
+		"an unclosed flow": "resources: [" + v + "\n",
+	}
+	for name, k := range cases {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "kustomization.yaml"), []byte(k), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// invoking localOnly, its defined in dryrun.go
+		err := localOnly(root)
+		if err == nil || strings.Contains(err.Error(), v) || strings.Contains(err.Error(), v[4:12]) ||
+			!strings.Contains(err.Error(), filepath.Join(root, "kustomization.yaml")) {
+			t.Errorf("%s: got %v, want the path without the content", name, err)
+		}
+	}
+}
+
+// check that a kustomization kustomize cant build is refused without kustomize's own message, which can echo a generator literal, a patch or a value
+func TestBuildErrorHidesValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	secret := "apiVersion: v1\nkind: Secret\nmetadata: {name: s}\n"
+	cases := map[string]map[string]string{
+		"a literal without =":         {"kustomization.yaml": "secretGenerator:\n- name: s\n  literals: [" + v + "]\n"},
+		"a patch that doesnt parse":   {"kustomization.yaml": "resources: [s.yaml]\npatches:\n- patch: |\n    " + secret[:len(secret)-1] + "\n    stringData: [" + v + "\n"},
+		"a complex key in a resource": {"kustomization.yaml": "resources: [s.yaml]\n", "s.yaml": secret + "stringData:\n  ? {t: " + v + "}\n  : y\n"},
+		"an unknown key":              {"kustomization.yaml": v + ": x\n"},
+	}
+	for name, files := range cases {
+		root := t.TempDir()
+		// writing each file of the export
+		for f, body := range files {
+			if err := os.WriteFile(filepath.Join(root, f), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// invoking buildSealed to build it as verify does, its defined in dryrun.go
+		_, err := buildSealed(root, root)
+		if err == nil || strings.Contains(err.Error(), v[4:12]) ||
+			!strings.Contains(err.Error(), "kustomize can't build it") && !strings.Contains(err.Error(), "content left out") {
+			t.Errorf("%s: got %v, want the directory without kustomize's message", name, err)
+		}
+	}
+}
+
+// check that a kustomization kustomize panics on is refused with a fixed reason, not a crash or the panic's text, which can quote a value
+func TestBuildPanicHidesValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	cases := map[string]map[string]string{
+		"annotations as a list": {
+			"kustomization.yaml": "resources: [c.yaml]\n",
+			"c.yaml":             "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  annotations:\n  - " + v + "\n",
+		},
+	}
+	for name, files := range cases {
+		root := t.TempDir()
+		// writing each file of the export
+		for f, body := range files {
+			if err := os.WriteFile(filepath.Join(root, f), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// invoking Build to build it as verify does, its defined in dryrun.go
+		_, err := Build(root, root)
+		if err == nil || strings.Contains(err.Error(), v[4:12]) || !strings.Contains(err.Error(), root) {
+			t.Errorf("%s: got %v, want the directory without the content", name, err)
+		}
+	}
+}
+
+// check that an export naming an openapi schema is refused, since kustomize panics on a bad one and keeps it for every later build
+func TestLocalOnlyRefusesOpenAPI(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "kustomization.yaml"), []byte("openapi:\n  path: o.yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// invoking localOnly, its defined in dryrun.go
+	if err := localOnly(root); err == nil || !strings.Contains(err.Error(), "openapi") {
+		t.Errorf("got %v, want openapi refused", err)
 	}
 }
 

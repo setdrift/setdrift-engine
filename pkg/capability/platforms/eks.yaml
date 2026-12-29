@@ -68,13 +68,34 @@ markers:
 cloudResources:
   - name: AWS Controllers for Kubernetes (ACK)
     groupSuffixes: [services.k8s.aws]
+    # ACK's own objects in services.k8s.aws, which aren't cloud resources: FieldExport copies a field into a ConfigMap or Secret, and IAMRoleSelector picks the role for a namespace
+    exceptKinds: [FieldExport, IAMRoleSelector]
     retain: {annotation: services.k8s.aws/deletion-policy, value: retain}
     adopt: {annotation: services.k8s.aws/adoption-policy, value: adopt}
     adoptNote: "with the annotation, ACK takes over the existing resource of the same name instead of creating one (some kinds also need services.k8s.aws/adoption-fields naming it)"
+    # AdoptedResource stays held back and is never moved, applied on a cluster with ACK it makes a second object for the same resource
+    # ACK's runtime only made the object it names and then left it, deleting one just drops its finalizer, and the retain and adopt annotations mean nothing on it
+    # runtime v0.53.0 took the kind out (aws-controllers-k8s/runtime#209), pkg/runtime/adoption_reconciler.go before then
+    stayKinds: [AdoptedResource]
+    stayNote: "An AdoptedResource only told ACK to make an object for a resource that already existed. The object ACK made from it, like a Bucket, moves on its own, with its own step here. Deleting the AdoptedResource doesn't touch the resource, and ACK runtime v0.53.0 and later don't have the AdoptedResource kind"
   - name: Crossplane's AWS provider
     groupSuffixes: [aws.upbound.io, aws.m.upbound.io, aws.crossplane.io]
+    # Crossplane's own config in the provider's root groups, its ProviderConfig and the rest, which aren't cloud resources
+    # ProviderConfigUsage stays held back, Crossplane makes one per managed resource, and one exported without its owner would hold up deleting the ProviderConfig
+    exceptKinds: [ProviderConfig, ClusterProviderConfig, StoreConfig, Provider]
     retain: {field: spec.deletionPolicy, value: Orphan}
     adoptNote: "the exported object keeps its crossplane.io/external-name annotation, so Crossplane takes over the existing resource instead of creating one"
+# the kube-system ConfigMaps EKS's own components keep, an export's ConfigMap of the same name replaces EKS's when applied
+# the CoreDNS add-on, managed or self-managed, keeps coredns on standard clusters, https://docs.aws.amazon.com/eks/latest/userguide/managing-coredns.html
+# Auto Mode runs CoreDNS on each node and keeps no coredns ConfigMap, a NodeClass names one of yours, https://docs.aws.amazon.com/eks/latest/userguide/auto-coredns.html
+# an Auto Mode cluster can run the CoreDNS add-on too, and then keeps coredns as standard does, nothing here tells, so it isnt warned about
+ownConfigMaps:
+  - name: coredns
+    variant: standard
+    label: eks.amazonaws.com/component=coredns
+    what: the CoreDNS add-on's Corefile
+    why: applying it replaces the CoreDNS add-on's Corefile, which can break cluster DNS
+    then: put what it adds in the CoreDNS add-on's `corefile` configuration value
 translate:
   # where a translation for EKS goes in an export
   dir: platform/aws/eks
@@ -113,6 +134,8 @@ translate:
       provisioners: [efs.csi.aws.com]
       default: true
       class: {provisioner: efs.csi.aws.com, parameters: {provisioningMode: efs-ap, fileSystemId: "<EFS file system ID>", directoryPerms: "700"}}
+      # the EFS CSI driver makes an access point per claim in a file system that must already exist, https://docs.aws.amazon.com/eks/latest/userguide/efs-csi.html
+      setup: create an Amazon EFS file system with one mount target in each Availability Zone the nodes run in, and a security group that lets the nodes in on NFS port 2049. Then put its ID in the class's fileSystemId
   # the class --mode target-defaults writes: EKS marks no class default (Auto Mode has none, the EBS add-on's gp2 isn't marked since Kubernetes 1.30), so the general-purpose tier, gp3
   defaultClass: {tier: general-ssd}
   # the classes claims of EKS name without shipping, gp2 is the in-tree class standard clusters come with (Auto Mode has none), gp3 the name EKS's docs and most charts give the general-purpose class, which clusters don't come with
@@ -140,6 +163,27 @@ translate:
     internal: {service.beta.kubernetes.io/aws-load-balancer-scheme: internal}
     external: {service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing}
     class: eks.amazonaws.com/nlb
+    # the load balancers' idle timeouts, in seconds, read 2026-12-28
+    # a Classic Load Balancer's defaults to 60 seconds, an NLB's TCP listener's to 350, the ALB's 60 seconds is only an Ingress's
+    # https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/config-idle-timeout.html
+    # https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html#connection-idle-timeout
+    # https://docs.aws.amazon.com/elasticloadbalancing/latest/network/update-idle-timeout.html
+    # an NLB's is the listener attribute tcp.idle_timeout.seconds, set per listener by the Load Balancer Controller and Auto Mode, the legacy cloud provider's Classic Load Balancer reads connection-idle-timeout
+    # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/
+    # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+    idleTimeout:
+      keys:
+        - {annotation: service.beta.kubernetes.io/aws-load-balancer-listener-attributes., prefix: true, attribute: tcp.idle_timeout.seconds, unit: seconds}
+        - {annotation: service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout, unit: seconds}
+      # a translation for EKS always writes an NLB's class, Auto Mode's or the Load Balancer Controller's, so the target's wording names only the NLB, from 60 to 6000 seconds
+      set: "service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-<port>: tcp.idle_timeout.seconds=<seconds>, from 60 to 6000"
+      default: its NLB's TCP listener closes an idle connection after 350 seconds
+      # a Service on EKS may still have a Classic Load Balancer from the legacy cloud provider, an ALB serves only Ingresses
+      sourceDefault: a Classic Load Balancer closes an idle connection after 60 seconds, an NLB's TCP listener after 350 seconds
+    # neither the Load Balancer Controller nor Auto Mode has an annotation for a PrivateLink endpoint service, read 2026-12-28
+    # https://docs.aws.amazon.com/vpc/latest/privatelink/create-endpoint-service.html
+    privateLink:
+      set: there's no annotation for it, so build an AWS PrivateLink VPC endpoint service on the NLB, outside the cluster
   ingress:
     # the AWS Load Balancer Controller's class, Auto Mode clusters name theirs in an IngressClass with controller eks.amazonaws.com/alb
     className: alb
@@ -152,9 +196,13 @@ translate:
   snapshotDriver: ebs.csi.eks.amazonaws.com
   nodes:
     pools: [eks.amazonaws.com/nodegroup, karpenter.sh/nodepool]
-    spot: [{key: eks.amazonaws.com/capacityType, value: SPOT}, {key: karpenter.sh/capacity-type, value: spot}]
+    # ON_DEMAND and on-demand are the on-demand values, CAPACITY_BLOCK and reserved are neither
+    spot: [{key: eks.amazonaws.com/capacityType, value: SPOT, onDemand: ON_DEMAND}, {key: karpenter.sh/capacity-type, value: spot, onDemand: on-demand}]
     # Auto Mode's first, Karpenter's after, both left off nodes without GPUs
     gpuCount: [eks.amazonaws.com/instance-gpu-count, karpenter.k8s.aws/instance-gpu-count]
+    # neither managed node groups nor Auto Mode taint GPU nodes on their own, the taint here is the one AWS's GPU node pool examples set
+    # https://docs.aws.amazon.com/eks/latest/userguide/auto-accelerated.html, spot nodes get a label and no taint, https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html
+    gpuTaints: ["nvidia.com/gpu:NoSchedule"]
     # instance types by shape, a selector on another platform's type becomes the nearest of these, the first name of a row is the one written
     # the shapes are AWS's, from its EC2 instance type specifications (2026), https://docs.aws.amazon.com/ec2/latest/instancetypes/
     instanceTypes:
@@ -212,16 +260,17 @@ translate:
       - {group: eks.amazonaws.com, kind: NodeClass, name: default, variant: auto-mode, check: "Auto Mode makes it when a built-in NodePool (general-purpose or system) is on. With both off, create a NodeClass named default first"}
       - {group: karpenter.k8s.aws, kind: EC2NodeClass, variant: standard, check: "Create it before the NodePool, with the node role (or instanceProfile), subnetSelectorTerms, securityGroupSelectorTerms and amiSelectorTerms for the new cluster, and install Karpenter's AWS provider to run it"}
   # what its block storage's disks are called, for the volumes that stay behind
+  diskCache: EBS volumes have no node cache setting
   diskName: an AWS EBS volume
   # the command that prints a new cluster's OIDC issuer, for the clouds that trust it
-  oidcIssuerCommand: "ISSUER=$(aws eks describe-cluster --name <new cluster> --query cluster.identity.oidc.issuer --output text)"
+  oidcIssuerCommand: "ISSUER=$(aws eks describe-cluster --name '<new cluster>' --query cluster.identity.oidc.issuer --output text)"
   # how RESTORE.md copies images to this platform's registry, crane copies them after the setup lines, creating each repository first where createRepository says how
   images:
     strategy: crane
     setup:
-      - "REGISTRY=<account>.dkr.ecr.<region>.amazonaws.com   # the cluster's account and region; EKS nodes pull from it"
-      - 'aws ecr get-login-password --region <region> | crane auth login "$REGISTRY" -u AWS --password-stdin'
-    createRepository: "aws ecr create-repository --repository-name {repository} --region <region> >/dev/null"
+      - "REGISTRY='<account>.dkr.ecr.<region>.amazonaws.com'   # the cluster's account and region; EKS nodes pull from it"
+      - 'aws ecr get-login-password --region ''<region>'' | crane auth login "$REGISTRY" -u AWS --password-stdin'
+    createRepository: "aws ecr create-repository --repository-name={repository} --region '<region>' >/dev/null"
   # the command RESTORE.md writes to create the target cluster, none where it points to the cloud's docs
   createCommand: none
   networkPolicy:

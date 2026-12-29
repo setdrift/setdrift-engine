@@ -41,7 +41,7 @@ func (d *restoreData) gkeSettings() {
 	if g == nil {
 		q.printf("Networking, add-ons and node pools are GKE settings, not Kubernetes objects.\n" +
 			"Export with `--cloud` to have them listed here, or show them on the source:\n\n")
-		q.code(`gcloud container clusters describe ` + text.ShellQuote(d.s.GetCluster().GetName()) + ` --location <source-location>`)
+		q.code(`gcloud container clusters describe ` + argWord(d.s.GetCluster().GetName()) + ` --location '<source-location>'`)
 		return
 	}
 	n := g.GetNetwork()
@@ -50,6 +50,7 @@ func (d *restoreData) gkeSettings() {
 		"others in the new cluster's network.\n\n")
 	q.printf("| Setting | Source |\n|---|---|\n")
 	// row writes one setting of the table, leaving out a value thats unknown
+	// name is a fixed label, or a node pool's with its name already a code span by codeCell
 	row := func(name, value string) {
 		// checking if the value is known, an unset one is left out
 		if value != "" {
@@ -83,7 +84,8 @@ func (d *restoreData) gkeSettings() {
 		if len(p.GetLocations()) > 0 {
 			extra += ", zones " + strings.Join(p.GetLocations(), ", ")
 		}
-		row("Node pool "+p.GetName(), fmt.Sprintf("%s, %s %s per zone%s", p.GetMachineType(), size, text.Choose(size == "1", "node", "nodes"), extra))
+		// the pool's name comes from the snapshot, so its a code span, codeCell is defined in restore_secrets.go
+		row("Node pool "+codeCell(p.GetName()), fmt.Sprintf("%s, %s %s per zone%s", p.GetMachineType(), size, text.Choose(size == "1", "node", "nodes"), extra))
 	}
 	q.printf("\n")
 	// checking if its Autopilot, if so GKE runs workload identity and the add-ons itself
@@ -131,7 +133,7 @@ func (d *restoreData) gkeAddonsStep(addons []string) {
 	}
 	// checking if some arent in the map, if so theyre named for the user to find
 	if len(unknown) > 0 {
-		q.printf("Also on in the source, by GKE's name: %s.\n\n", strings.Join(unknown, ", "))
+		q.printf("Also on in the source, by GKE's name: %s.\n\n", codeList(unknown))
 	}
 }
 
@@ -160,7 +162,7 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 			p.section("Workload identity")
 			p.printf("These service accounts act as a Google service account with GKE workload\n"+
 				"identity, which needs a GKE cluster in a project its binding names. Elsewhere,\n"+
-				"give them the target's own identity: %s.\n", strings.Join(named, ", "))
+				"give them the target's own identity: %s.\n", codeList(named))
 		}
 		return
 	}
@@ -169,22 +171,25 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 	if g == nil {
 		q.printf("These service accounts act as a Google service account: %s. Export with\n"+
 			"`--cloud` to have who may act as each, and their roles, listed here, or see\n"+
-			"them on the source with `gcloud iam service-accounts get-iam-policy`.\n", strings.Join(named, ", "))
+			"them on the source with `gcloud iam service-accounts get-iam-policy`.\n", codeList(named))
 		return
 	}
-	q.printf("The source's ServiceAccounts act through the workload identity pool `%s`,\n"+
+	q.printf("The source's ServiceAccounts act through the workload identity pool %s,\n"+
 		"which is the project's, not the cluster's. **A new cluster in the same project\n"+
 		"needs no change here**, with workload identity on. In another project, the\n"+
-		"new pool needs the same bindings:\n\n", cell(g.GetWorkloadPool()))
+		"new pool needs the same bindings:\n\n", inlineCode(g.GetWorkloadPool()))
 	q.code(`DST_PROJECT_NUMBER=$(gcloud projects describe "$DST_PROJECT" --format 'value(projectNumber)')`)
 	// going through the Google service accounts, a binding for each ServiceAccount that may act as it
 	for _, ga := range g.GetGoogleServiceAccounts() {
-		q.printf("**%s**, named by %s.\n\n", cell(ga.GetEmail()), strings.Join(ga.GetServiceAccounts(), ", "))
+		// the names come from the snapshot, so each is a code span, codeList is defined in restore_secrets.go
+		q.printf("**%s**, named by %s.\n\n", inlineCode(ga.GetEmail()), codeList(ga.GetServiceAccounts()))
 		var cmds []string
 		// building a binding for each ServiceAccount that may act as it
 		for _, sa := range ga.GetWorkloadIdentityUsers() {
+			// the ServiceAccount comes from the snapshot and goes inside double quotes, inQuotes closes them around it when it needs quoting, its defined in restore.go
+			// the email is a positional, argWord refuses one gcloud could read as an option, its defined in restore_args.go
 			cmds = append(cmds, fmt.Sprintf(`gcloud iam service-accounts add-iam-policy-binding %s --role roles/iam.workloadIdentityUser \`+"\n"+
-				`  --member "serviceAccount:$DST_PROJECT.svc.id.goog[%s]"`, text.ShellQuote(ga.GetEmail()), sa))
+				`  --member "serviceAccount:$DST_PROJECT.svc.id.goog[%s]"`, argWord(ga.GetEmail()), inQuotes(sa)))
 		}
 		// checking if no ServiceAccount of the pool may act as it, if so the step says so rather than leaving a gap
 		if len(cmds) == 0 {
@@ -194,10 +199,10 @@ func (d *restoreData) gkeIdentity(p *playbook) {
 		}
 		// checking if it has roles, if so theyre listed, they apply wherever the account is used
 		if len(ga.GetProjectRoles()) > 0 {
-			q.printf("Its roles on `%s`, unchanged, which apply from any cluster:\n\n", cell(g.GetProjectId()))
-			// listing each role
+			q.printf("Its roles on %s, unchanged, which apply from any cluster:\n\n", inlineCode(g.GetProjectId()))
+			// listing each role as a code span, so a line break or fence in one cant start a block, inlineCode is defined in internal/shellmd
 			for _, r := range ga.GetProjectRoles() {
-				q.printf("- %s\n", r)
+				q.printf("- %s\n", inlineCode(r))
 			}
 			q.printf("\n")
 		}
@@ -213,26 +218,28 @@ func (d *restoreData) gkeDirectGrants(project string, grants []*snapshotv1alpha1
 	if len(grants) == 0 {
 		return
 	}
-	q.printf("Roles `%s` grants ServiceAccounts directly, as principals of the pool. Grant\n"+
+	q.printf("Roles %s grants ServiceAccounts directly, as principals of the pool. Grant\n"+
 		"the same to the new pool's, on the same project so they reach the same\n"+
-		"resources:\n\n", cell(project))
+		"resources:\n\n", inlineCode(project))
 	pool := `principal://iam.googleapis.com/projects/$DST_PROJECT_NUMBER/locations/global/workloadIdentityPools/$DST_PROJECT.svc.id.goog`
 	var cmds, conditional []string
 	// building a command for each grant, or listing it when it has a condition
 	for _, g := range grants {
 		ns, sa, _ := strings.Cut(g.GetServiceAccount(), "/")
-		member := pool + "/subject/ns/" + ns + "/sa/" + sa
+		// the namespace and ServiceAccount come from the snapshot and go inside double quotes, inQuotes closes them around each when it needs quoting, its defined in restore.go
+		member := pool + "/subject/ns/" + inQuotes(ns) + "/sa/" + inQuotes(sa)
 		// checking if its every ServiceAccount of a namespace, which is a principal set
 		if sa == "*" {
-			member = "principalSet" + strings.TrimPrefix(pool, "principal") + "/namespace/" + ns
+			member = "principalSet" + strings.TrimPrefix(pool, "principal") + "/namespace/" + inQuotes(ns)
 		}
-		// checking if the role has a condition, if so its listed to grant by hand, with its condition
+		// checking if the role has a condition, if so its listed to grant by hand, with its condition, each a code span so it reads as text, never a link or HTML, inlineCode is defined in internal/shellmd
 		if strings.Contains(g.GetRole(), " (when ") {
-			conditional = append(conditional, fmt.Sprintf("%s for %s", g.GetRole(), g.GetServiceAccount()))
+			conditional = append(conditional, fmt.Sprintf("%s for %s", inlineCode(g.GetRole()), inlineCode(g.GetServiceAccount())))
 			continue
 		}
-		cmds = append(cmds, fmt.Sprintf(`gcloud projects add-iam-policy-binding %s --role %s \`+"\n"+`  --member "%s"`,
-			text.ShellQuote(project), text.ShellQuote(g.GetRole()), member))
+		// the project is a positional and the role a flag's value, argWord and flagArg refuse one gcloud could read as an option, theyre defined in restore_args.go
+		cmds = append(cmds, fmt.Sprintf(`gcloud projects add-iam-policy-binding %s %s \`+"\n"+`  --member "%s"`,
+			argWord(project), flagArg("--role", g.GetRole()), member))
 	}
 	// checking if any can be granted by a command
 	if len(cmds) > 0 {

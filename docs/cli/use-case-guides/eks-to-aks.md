@@ -63,9 +63,9 @@ Set `choose` for each and run translate again. The file stays with the export, s
 The translation's RESTORE.md starts with the command, written from the EKS cluster's shape.
 
 ```sh
-az aks create --resource-group <resource group> --name <new cluster> --location <location> --tier standard \
+az aks create --resource-group '<resource group>' --name '<new cluster>' --location '<location>' --tier standard \
   --kubernetes-version 1.37 \
-  --node-count 4 --node-vm-size <a size with 2 vCPUs and 4 GiB> \
+  --node-count 4 --node-vm-size '<a size with 2 vCPUs and 4 GiB>' \
   --zones 1 2 3 \
   --network-plugin azure --network-plugin-mode overlay --service-cidr 172.20.0.0/16 --dns-service-ip 172.20.0.10 \
   --network-dataplane cilium --network-policy cilium \

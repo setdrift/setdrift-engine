@@ -29,7 +29,7 @@ A Pod a Deployment or another controller made isn't exported, so its sidecar nev
 
 ## What the profile and diff show
 
-The cluster profile lists the mesh it finds as a component, `istio` from istiod's image, `linkerd` from its controller's, `gke-cloud-service-mesh` from a `ControlPlaneRevision`, and `aks-istio-addon` from istiod in `aks-istio-system` or a namespace labeled with its revision. Istio's kinds alone don't add one.
+The cluster profile lists the mesh it finds as a component, `istio` from istiod's image, `linkerd` from its controller's, `gke-cloud-service-mesh` from a `ControlPlaneRevision`, `aws-app-mesh` from App Mesh's objects or its controller's `amazon/appmesh-controller` image, and `aks-istio-addon` from istiod in `aks-istio-system` or a namespace labeled with its revision. Istio's kinds alone don't add one.
 
 Across clouds, [`diff`](../commands/diff.md#features-across-clouds) pairs each mesh with its counterpart, so Istio on one side and AKS's add-on on the other is a pair and not a difference. A mesh with no counterpart on the other side counts. Here a snapshot of a GKE cluster with Cloud Service Mesh is compared with one of an EKS cluster that runs no mesh.
 

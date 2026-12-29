@@ -50,10 +50,22 @@ func (ControllerOwnerResolver) Process(_ context.Context, objs []*resource.Objec
 				continue
 			}
 		}
+		// invoking crossplaneDependency and checking if Crossplane installed it as another package's dependency, if so its marked for provenance, its defined in generated.go
+		// the Lock is dropped above, so only this stage can tell
+		if crossplaneDependency(o, idx) {
+			o.InstalledBy = CrossplaneDependency
+		}
 		// checking what we know about the owner, the first case that matches wins
 		switch {
 		// no owner, the object is kept
 		case owner == nil:
+			// invoking DefaultActivationPolicy and checking if its Crossplane's default ManagedResourceActivationPolicy, if so its kept with a warning, its defined below
+			// an MRD can't go back to Inactive, so applying it on a cluster installed with fewer activations turns on MRDs for good
+			if DefaultActivationPolicy(o.GroupVersionKind().Group, o.GetKind(), o.GetName()) {
+				// invoking AddFinding to attach the warning, its defined in pkg/resource/resource.go
+				o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "DEFAULT_ACTIVATION_POLICY",
+					"applying the default ManagedResourceActivationPolicy activates every ManagedResourceDefinition its spec.activate matches, which can't be undone, so check spec.activate against the target cluster's provider.defaultActivations Helm value first, or leave it out")
+			}
 			out = append(out, o)
 		// the owner is in the collection, so this child isnt kept, the parent carries the config
 		case present[owner.UID]:
@@ -113,6 +125,15 @@ func (ControllerOwnerResolver) Process(_ context.Context, objs []*resource.Objec
 	}
 	return out, findings, nil
 }
+
+// DefaultActivationPolicy takes an object's API group, kind and name and tells if its Crossplane's default ManagedResourceActivationPolicy, the one its init creates from the chart's provider.defaultActivations
+// RESTORE.md uses it too, so the warning and the restore line always agree
+func DefaultActivationPolicy(group, kind, name string) bool {
+	return group == "apiextensions.crossplane.io" && kind == "ManagedResourceActivationPolicy" && name == "default"
+}
+
+// CrossplaneDependency is the InstalledBy of a package Crossplane installed as another package's dependency
+const CrossplaneDependency = "Crossplane (as another package's dependency)"
 
 // mirrorPodAnnotation marks the API copy of a static Pod, which the kubelet creates from a file on its node, the Node is its controller owner
 const mirrorPodAnnotation = "kubernetes.io/config.mirror"

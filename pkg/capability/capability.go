@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
@@ -38,12 +39,18 @@ type Platform struct {
 	Translate Translate `json:"translate"`
 	// CloudResources are the operators on this cloud that create and manage real cloud resources from objects in the cluster, like ACK
 	CloudResources []CloudResourceOperator `json:"cloudResources,omitempty"`
+	// ConfigMaps are the kube-system ConfigMaps the platform's own components keep, like EKS's coredns
+	ConfigMaps []OwnConfigMap `json:"ownConfigMaps,omitempty"`
+	// ReadConfigMaps are kube-system ConfigMaps of yours the platform's components read, like AKS's coredns-custom
+	ReadConfigMaps []ReadConfigMap `json:"readConfigMaps,omitempty"`
 }
 
 // Variant is one kind of cluster a platform comes in, and what a translation writes differently for it than for the platform's default
 type Variant struct {
 	// Name is how a target profile names it, like auto-mode
 	Name string `json:"name"`
+	// Title is how people read it, like Autopilot, Name when empty
+	Title string `json:"title,omitempty"`
 	// Provisioners replace a provisioner the platform writes with the variant's, like Auto Mode's EBS driver with the standard one, in every class and the snapshot driver
 	Provisioners map[string]string `json:"provisioners,omitempty"`
 	// LoadBalancerClass is the variant's load balancer class in place of the platform's
@@ -85,11 +92,23 @@ type CloudResourceOperator struct {
 	// GroupSuffixes recognize its API groups, the group itself or a suffix after a dot, ExceptSuffixes are groups under them that arent its own
 	GroupSuffixes  []string `json:"groupSuffixes"`
 	ExceptSuffixes []string `json:"exceptSuffixes,omitempty"`
+	// ExceptKinds are kinds that are its own install and config objects or another product's objects rather than cloud resources
+	// a bare kind, like Crossplane's ProviderConfig, matches only in its root groups, the GroupSuffixes themselves, and a group/Kind entry, like storage.azure.com/Cache, matches only that group
+	ExceptKinds []string `json:"exceptKinds,omitempty"`
 	// Retain is the setting that makes deleting an object leave its cloud resource in place
 	Retain Setting `json:"retain"`
 	// Adopt is the setting that makes an object on another cluster take over the existing resource instead of creating one, empty when the operator takes it over by itself, AdoptNote says how
 	Adopt     *Setting `json:"adopt,omitempty"`
 	AdoptNote string   `json:"adoptNote"`
+	// StayKinds are held-back kinds that are never applied to another cluster, like ACK's AdoptedResource, which only points at an object the operator makes, StayNote says why and what moves instead
+	// they match as ExceptKinds do, a bare kind only in the root groups
+	StayKinds []string `json:"stayKinds,omitempty"`
+	StayNote  string   `json:"stayNote,omitempty"`
+}
+
+// Stays tells if an object of a group and kind is one of StayKinds, held back but never applied to another cluster
+func (o *CloudResourceOperator) Stays(group, kind string) bool {
+	return slices.Contains(o.StayKinds, group+"/"+kind) || (slices.Contains(o.GroupSuffixes, group) && slices.Contains(o.StayKinds, kind))
 }
 
 // Setting is an annotation or a spec field set to a value
@@ -116,11 +135,21 @@ func (o *CloudResourceOperator) matches(group string) bool {
 	return group != "" && under(o.GroupSuffixes) && !under(o.ExceptSuffixes)
 }
 
-// CloudResourceOperator gives back the operator an API group belongs to and its platform, nil when its no cloud-resource operator's
-func (m *Map) CloudResourceOperator(group string) (*CloudResourceOperator, *Platform) {
+// manages tells if an object of a group and kind is one of this operator's cloud resources, not one of its own install or config objects
+func (o *CloudResourceOperator) manages(group, kind string) bool {
+	return o.matches(group) && !o.excepts(group, kind)
+}
+
+// excepts tells if a kind in a group is one of ExceptKinds, a bare kind in a root group or a group/Kind entry for exactly that group
+func (o *CloudResourceOperator) excepts(group, kind string) bool {
+	return slices.Contains(o.ExceptKinds, group+"/"+kind) || (slices.Contains(o.GroupSuffixes, group) && slices.Contains(o.ExceptKinds, kind))
+}
+
+// CloudResourceOperator gives back the operator whose cloud resource an object of a group and kind is, and its platform, nil when its no cloud-resource operator's
+func (m *Map) CloudResourceOperator(group, kind string) (*CloudResourceOperator, *Platform) {
 	for i := range m.Platforms {
 		for j := range m.Platforms[i].CloudResources {
-			if m.Platforms[i].CloudResources[j].matches(group) {
+			if m.Platforms[i].CloudResources[j].manages(group, kind) {
 				return &m.Platforms[i].CloudResources[j], &m.Platforms[i]
 			}
 		}
@@ -144,6 +173,8 @@ type Translate struct {
 	// SnapshotDriver is the VolumeSnapshotClass driver of the platform's block storage
 	SnapshotDriver string          `json:"snapshotDriver,omitempty"`
 	Nodes          NodeTranslation `json:"nodes"`
+	// DiskCache says what the platform offers for a disk cache on the node, for a note when a source class sets one
+	DiskCache string `json:"diskCache,omitempty"`
 	// DiskName is what its block storage's disks are called, like an AWS EBS volume, for the volumes that stay behind
 	DiskName string `json:"diskName"`
 	// OIDCIssuerCommand prints a new cluster's OIDC issuer, for the clouds that trust it
@@ -187,6 +218,17 @@ type StorageTier struct {
 	Redundant *StorageClass `json:"redundant,omitempty"`
 	// Shape are the class's own parameters that make it this tier, not a user's tuning, so a translation doesn't list them as not carried, like GKE's pd-type
 	Shape []string `json:"shape,omitempty"`
+	// ZoneValues are the values of ZoneParameter SetDrift knows, like GKE's none and regional-pd, a value outside them is never printed
+	ZoneValues []string `json:"zoneValues,omitempty"`
+	// HostCache is the parameter that sets a cache for the disk on its node, like Azure's cachingMode, HostCacheOff its values that leave it off and HostCacheOn those that turn it on
+	// a value in neither is never printed
+	HostCache    string   `json:"hostCache,omitempty"`
+	HostCacheOff []string `json:"hostCacheOff,omitempty"`
+	HostCacheOn  []string `json:"hostCacheOn,omitempty"`
+	// Builds are the parameters that have the driver build or name cloud resources outside the cluster, like Azure Files' storage account, each with what it is
+	Builds map[string]string `json:"builds,omitempty"`
+	// Setup says what to set up on the platform for the tier's storage, for a decision when its the target and the source's class built its own
+	Setup string `json:"setup,omitempty"`
 }
 
 // BuiltinClass is a StorageClass known by its name on a platform, one its clusters come with or the name its docs give, so a claim naming it can be translated without the class in the export
@@ -216,8 +258,10 @@ type Performance struct {
 	IOPS       string `json:"iops,omitempty"`
 	Throughput string `json:"throughput,omitempty"`
 	IOPSPerGi  string `json:"iopsPerGi,omitempty"`
-	// ThroughputUnit is the suffix the throughput value is written with, like GKE's Mi, empty for a bare number in MB/s
+	// ThroughputUnit is the suffix the throughput value is written with, like GKE's Mi, empty for a bare number
 	ThroughputUnit string `json:"throughputUnit,omitempty"`
+	// ThroughputDecimal means the throughput is in MB/s of 10^6 bytes, like Azure's disks, otherwise its in MiB/s, like EBS's and GKE's
+	ThroughputDecimal bool `json:"throughputDecimal,omitempty"`
 	// MaxIOPS and MaxThroughput are the most a disk of the class takes, a carried value above them is capped and said
 	MaxIOPS       int `json:"maxIOPS,omitempty"`
 	MaxThroughput int `json:"maxThroughput,omitempty"`
@@ -249,6 +293,90 @@ type LoadBalancer struct {
 	External map[string]string `json:"external,omitempty"`
 	// Class is the load balancer class a translation writes, empty when the platform gives a Service its load balancer without one
 	Class string `json:"class,omitempty"`
+	// IdleTimeout is how long the platform's load balancers keep an idle connection and the annotations that set it, nil where SetDrift doesn't know it
+	IdleTimeout *IdleTimeout `json:"idleTimeout,omitempty"`
+	// PrivateLink is how the platform publishes a load balancer to other networks privately, nil where SetDrift doesn't know it
+	PrivateLink *PrivateLink `json:"privateLink,omitempty"`
+}
+
+// PrivateLink says how a platform publishes a load balancer to other networks privately
+type PrivateLink struct {
+	// Prefix starts the annotations that have the platform build it, like AKS's azure-pls-, and What names what they build, for a note when the platform is the source
+	Prefix string `json:"prefix,omitempty"`
+	What   string `json:"what,omitempty"`
+	// Set says how to build it on the platform, for a note when the platform is the target
+	Set string `json:"set"`
+}
+
+// IdleTimeout says how a platform's load balancer idle timeout is set and what it is without a setting
+type IdleTimeout struct {
+	// Keys are the annotations that set it
+	Keys []IdleTimeoutKey `json:"keys"`
+	// Set says how to set it on the platform, for a note when the platform is the target
+	Set string `json:"set"`
+	// Default says what the load balancer a translation writes for the platform does without it, for a note when the platform is the target
+	Default string `json:"default"`
+	// SourceDefault says what the platform's load balancers do without it, for a note when the platform is the source, Default when empty
+	SourceDefault string `json:"sourceDefault,omitempty"`
+}
+
+// IdleTimeoutKey is one annotation that sets a load balancer's idle timeout
+type IdleTimeoutKey struct {
+	// Annotation is the key, or with Prefix the start of keys like the listener attributes' .TCP-80
+	Annotation string `json:"annotation"`
+	Prefix     bool   `json:"prefix,omitempty"`
+	// Attribute is the attribute holding it in a key=value list, like tcp.idle_timeout.seconds, empty when the value is the timeout itself
+	Attribute string `json:"attribute,omitempty"`
+	// Unit is the unit of its value, minutes or seconds
+	Unit string `json:"unit"`
+}
+
+// Read takes a Service annotation and gives back the idle timeout it sets, its unit and the names of the other attributes its list holds, ok false when it sets none
+// the value is given back only when its a whole number, empty otherwise, so a note never prints whatever else the annotation holds
+func (it *IdleTimeout) Read(k, v string) (value, unit string, others []string, ok bool) {
+	if it == nil {
+		return "", "", nil, false
+	}
+	for _, key := range it.Keys {
+		// checking if the annotation isn't this key, if so the next one is tried
+		if k != key.Annotation && !(key.Prefix && strings.HasPrefix(k, key.Annotation)) {
+			continue
+		}
+		if key.Attribute == "" {
+			return wholeNumber(v), key.Unit, nil, true
+		}
+		// checking each attribute in the list, if one is the timeout its value is given back, with the names of the rest
+		unnamed := false
+		for _, kv := range strings.Split(v, ",") {
+			a, val, found := strings.Cut(kv, "=")
+			a = strings.TrimSpace(a)
+			switch {
+			case found && a == key.Attribute:
+				value, ok = wholeNumber(val), true
+			// an entry without a name or an = isn't printed, its text may be anything
+			case !found || a == "":
+				unnamed = unnamed || strings.TrimSpace(kv) != ""
+			default:
+				others = append(others, a)
+			}
+		}
+		if unnamed {
+			others = append(others, "an unnamed entry")
+		}
+		if ok {
+			return value, key.Unit, others, true
+		}
+	}
+	return "", "", nil, false
+}
+
+// wholeNumber takes a value and gives it back trimmed when its a whole number, empty when it isnt one
+func wholeNumber(v string) string {
+	v = strings.TrimSpace(v)
+	if _, err := strconv.Atoi(v); err != nil {
+		return ""
+	}
+	return v
 }
 
 // ExposureKey is one more annotation a platform reads a load balancer's exposure from, with the values that make it internal or external
@@ -300,6 +428,8 @@ type NodeTranslation struct {
 	Spot []SpotLabel `json:"spot,omitempty"`
 	// GPUCount are the labels holding a node's number of GPUs, the first is the one a translation writes
 	GPUCount []string `json:"gpuCount,omitempty"`
+	// GPUTaints are the taints the platform's docs put on GPU nodes, as key=value:Effect like a pool's, so a GPU pool on one cloud pairs with one on another
+	GPUTaints []string `json:"gpuTaints,omitempty"`
 	// GPUCountZero means the platform sets the count on nodes without GPUs too, as 0, where others leave the label off
 	// so a selector for nodes without GPUs is DoesNotExist on one and In 0 on the other
 	GPUCountZero bool `json:"gpuCountZero,omitempty"`
@@ -370,11 +500,15 @@ type InstanceShape struct {
 
 // SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same value, so Pods need a toleration
 // the taint's key is the label's, unless TaintKey names another, like AKS's spot taint, still on its deprecated scalesetpriority key
+// SpotOnly means only spot nodes carry the label, so DoesNotExist on it keeps Pods off spot
+// OnDemand is the label's value for on-demand capacity, so selecting it keeps Pods off spot, empty when it has none
 type SpotLabel struct {
 	Key      string `json:"key"`
 	Value    string `json:"value"`
 	Taint    bool   `json:"taint,omitempty"`
 	TaintKey string `json:"taintKey,omitempty"`
+	SpotOnly bool   `json:"spotOnly,omitempty"`
+	OnDemand string `json:"onDemand,omitempty"`
 }
 
 // TaintedBy gives back the key of the taint on spot nodes
@@ -383,6 +517,26 @@ func (s SpotLabel) TaintedBy() string {
 		return s.TaintKey
 	}
 	return s.Key
+}
+
+// TaintMeaning takes a node taint as key=value:Effect and gives back what it marks on any platform, spot or gpu, empty when no platform names it
+// spot taints come from the spot labels with a taint, GPU taints from each platform's list, so the same capacity tainted differently on two clouds compares equal
+func (m *Map) TaintMeaning(t string) string {
+	// going through the platforms, checking their spot and GPU taints
+	for _, p := range m.Platforms {
+		n := p.Translate.Nodes
+		// checking if its one of the platform's spot taints
+		for _, s := range n.Spot {
+			if s.Taint && t == s.TaintedBy()+"="+s.Value+":NoSchedule" {
+				return "spot"
+			}
+		}
+		// checking if its one of the platform's GPU taints
+		if slices.Contains(n.GPUTaints, t) {
+			return "gpu"
+		}
+	}
+	return ""
 }
 
 // UnknownCode stands for a source on no known platform in a translation's name, like tx2g

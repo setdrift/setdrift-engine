@@ -146,7 +146,7 @@ func TestVariantRegionMove(t *testing.T) {
 // check that the AKS create command takes the profile's region and network mode, and without a profile writes overlay as before
 func TestVariantAKSCreate(t *testing.T) {
 	for prof, want := range map[string][2]string{
-		"": {"--location <location>", "--network-plugin azure --network-plugin-mode overlay"},
+		"": {"--location '<location>'", "--network-plugin azure --network-plugin-mode overlay"},
 		"  variant: kubenet\n  region: westus3\n": {"--location westus3", "--network-plugin kubenet"},
 	} {
 		src := Source{}

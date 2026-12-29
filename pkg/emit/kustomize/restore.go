@@ -9,16 +9,24 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
+	yamlv3 "go.yaml.in/yaml/v3"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/yaml"
 
+	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/helmsource"
 	"setdrift.io/setdrift-engine/pkg/lifecycle"
+	"setdrift.io/setdrift-engine/pkg/ownership"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -84,13 +92,117 @@ func (p *playbook) render() []byte {
 		fmt.Fprintf(&b, "\n## %d. %s\n\n", i+1, s.title)
 		b.Write(s.body.Bytes())
 	}
-	return b.Bytes()
+	// invoking shellmd.Clean to take off any mark of shellWord's that reached the text outside a block, and make a refused value there a placeholder, its defined in internal/shellmd
+	return []byte(shellmd.Clean(b.String()))
 }
 
 // code writes the lines as one shell block
 func (p *playbook) code(lines ...string) {
-	// invoking printf to write the fenced block, its defined above
-	p.printf("```sh\n%s\n```\n\n", strings.Join(lines, "\n"))
+	// invoking block to write the fenced block, its defined below
+	p.block("sh", lines)
+}
+
+// block writes the lines as one fenced block of lang, with the notes on escaped and refused values after it, shellmd.BlockWhy is defined in internal/shellmd
+// each of lines is one command, with its lines joined by line breaks when they depend on each other, so a command is never left out with the ones that need it kept
+func (p *playbook) block(lang string, lines []string) {
+	p.printf("%s", shellmd.BlockWhy(lang, lines, byHandWhy))
+}
+
+// inQuotes gives back s to go inside a double-quoted shell word, as it is when shellWord leaves it unquoted (letters, digits and -_./:=@,+ mean nothing there)
+// otherwise the double quotes close around shellWord's quoted s, so no $, backtick or " in s is read by the shell
+// a value with a hidden character is refused, so block leaves its command out, partWord is defined in internal/shellmd
+func inQuotes(s string) string {
+	// checking if s cant go on one line, if so its refused
+	if !fitsLine(s) {
+		return partWord(s)
+	}
+	w := shellWord(s)
+	// checking if shellWord left it as it is, if so its safe inside the quotes
+	if w == s {
+		return s
+	}
+	return `"` + w + `"`
+}
+
+// kubeObject gives back kind and name as kubectl's arguments for one object, two words, or kind/name as one word when the name starts with -, which kubectl would read as an option
+func kubeObject(kind, name string) string {
+	// checking if the name starts with -, if so its joined to the kind, which kubectl reads the same way
+	// argWord and partWord refuse a name kubectl could read as something else, theyre defined in restore_args.go
+	if strings.HasPrefix(name, "-") {
+		// checking if the kind or the name cant go as they are, if so the kind or name is refused, a kind like --kubeconfig would be an option
+		if argRefused(kind, false) {
+			return argWord(kind)
+		}
+		if !fitsLine(name) {
+			return partWord(name)
+		}
+		return shellWord(kind + "/" + name)
+	}
+	return argWord(kind) + " " + argWord(name)
+}
+
+// shellWords quotes each of ss with shellWord, its defined above
+func shellWords(ss []string) []string {
+	out := make([]string, len(ss))
+	// going through each word
+	for i, s := range ss {
+		out[i] = shellWord(s)
+	}
+	return out
+}
+
+// yamlString gives back s as a YAML string on one line, plain when it reads back as exactly s, as a string, both as a value and as a key, otherwise double-quoted with escapes
+// a value from the snapshot can hold a line break that would start another key, or read as a number, bool, null, timestamp or merge key
+// broken UTF-8 can't be written in YAML, each bad byte becomes U+FFFD, the only case where it doesnt read back as s
+func yamlString(s string) string {
+	// checking if s is plain YAML, plainYAML is defined below
+	if fitsLine(s) && plainYAML(s) {
+		return s
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	// going through s rune by rune, escaping the quote, backslashes, and every rune hidden reports or Go cant print, so no invisible rune reaches the file as it is
+	for _, r := range strings.ToValidUTF8(s, "\uFFFD") {
+		switch {
+		case r == '"':
+			b.WriteString(`\"`)
+		case r == '\\':
+			b.WriteString(`\\`)
+		case hidden(r) || !unicode.IsPrint(r):
+			// strconv.QuoteRune's escapes (\n, \xHH for a control character, \uHHHH, \UHHHHHHHH) are all YAML double-quoted escapes too, with valid UTF-8 it never writes \xHH for a byte
+			q := strings.Trim(strconv.QuoteRune(r), "'")
+			// checking if QuoteRune left it as it is, as it does for a variation selector or a Hangul filler, which it counts as printable, if so its written as a code point escape
+			if !strings.HasPrefix(q, `\`) {
+				q = fmt.Sprintf(`\u%04x`, r)
+				if r > 0xFFFF {
+					q = fmt.Sprintf(`\U%08x`, r)
+				}
+			}
+			b.WriteString(q)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// plainYAML reports if s reads back as exactly the string s written plain, as a value and as a key, by sigs.k8s.io/yaml (setdrift and kubectl, YAML 1.1) and go.yaml.in/yaml/v3 (YAML 1.2)
+func plainYAML(s string) bool {
+	var v, k map[string]any
+	// checking if sigs.k8s.io/yaml reads it as the one value, a string, and as the one key
+	if yaml.UnmarshalStrict([]byte("k: "+s), &v) != nil || len(v) != 1 || v["k"] != any(s) ||
+		yaml.UnmarshalStrict([]byte(s+": v"), &k) != nil || len(k) != 1 || k[s] != any("v") {
+		return false
+	}
+	var doc yamlv3.Node
+	// checking if yaml v3 reads it as a plain string key, with a plain string value, the tags tell an int, a null or a merge key
+	if yamlv3.Unmarshal([]byte(s+": "+s), &doc) != nil || len(doc.Content) != 1 {
+		return false
+	}
+	m := doc.Content[0]
+	return m.Kind == yamlv3.MappingNode && len(m.Content) == 2 &&
+		m.Content[0].Tag == "!!str" && m.Content[0].Value == s && m.Content[1].Tag == "!!str" && m.Content[1].Value == s
 }
 
 // restoreData is what writeRestore gathers before writing, so each step builder reads it from one place
@@ -174,6 +286,10 @@ func (e Emitter) writeRestore(out *outDir, s *snapshotv1alpha1.Snapshot, written
 	} else {
 		d.region = cmp.Or(e.Region, regionPlaceholder)
 	}
+	// checking if the region cant go on a command line, argRefused is defined in internal/shellmd, if so its placeholder takes its place
+	if d.region != regionPlaceholder && argRefused(d.region, false) {
+		d.region = regionPlaceholder
+	}
 	d.source = s.GetInventory().GetAws().GetClusterName()
 	// checking if aws gave no cluster name, if so the snapshot's cluster name stands in
 	if d.source == "" {
@@ -190,9 +306,9 @@ func (e Emitter) writeRestore(out *outDir, s *snapshotv1alpha1.Snapshot, written
 	}
 	p := &playbook{}
 	c := s.GetCluster()
-	// writing the title and the line saying where the playbook came from, comment and cell are defined in manifest.go
-	p.printf("# Restoring %s to another cluster\n\n", comment(c.GetName()))
-	p.printf("Generated by SetDrift %s from a snapshot of `%s`", s.GetProducer().GetVersion(), cell(c.GetName()))
+	// writing the title and the line saying where the playbook came from, textCell and inlineCode are defined in internal/shellmd
+	p.printf("# Restoring %s to another cluster\n\n", textCell(c.GetName()))
+	p.printf("Generated by SetDrift %s from a snapshot of %s", s.GetProducer().GetVersion(), inlineCode(c.GetName()))
 	var about []string
 	// checking if the kubernetes version is known, if so its named after the cluster
 	if v := c.GetKubernetesVersion(); v != "" {
@@ -216,10 +332,10 @@ none of them; the ones marked *source cluster* are the only ones that change
 it. Set these first:
 
 `)
-	// the shell variables every command reads, text.ShellQuote is defined in internal/text/text.go
+	// the shell variables every command reads, shellWord is defined in internal/shellmd
 	vars := []string{
-		fmt.Sprintf("SRC=%s   # kubeconfig context of %s", text.ShellQuote(srcContext), comment(c.GetName())),
-		"DST=<target-context>   # kubeconfig context of the new cluster",
+		fmt.Sprintf("SRC=%s   # kubeconfig context of %s", shellWord(srcContext), comment(c.GetName())),
+		"DST='<target-context>'   # kubeconfig context of the new cluster",
 	}
 	p.code(vars...)
 
@@ -319,12 +435,12 @@ func (d *restoreData) platformPlaybooks(name string, vars []string) {
 		// invoking platformPlaybook to start the aws one, its defined below
 		d.awsp = platformPlaybook(name, "AWS", "the AWS side of the restore that applies to any cluster on AWS: "+
 			"volumes copied from EBS snapshots, secrets in AWS's secret managers, and the AWS resources the manifests name",
-			append(vars, "REGION="+text.ShellQuote(d.region)))
+			append(vars, "REGION="+shellWord(d.region)))
 		// checking if its EKS too, if so theres an EKS playbook as well
 		if d.eks {
 			d.eksp = platformPlaybook(name, "EKS", "the EKS settings that are not Kubernetes objects: add-ons, access entries, "+
 				"and the IAM roles ServiceAccounts use (IRSA and Pod Identity)",
-				append(vars, "DST_CLUSTER=<target-eks-cluster-name>", "REGION="+text.ShellQuote(d.region)))
+				append(vars, "DST_CLUSTER='<target-eks-cluster-name>'", "REGION="+shellWord(d.region)))
 		}
 	}
 
@@ -332,13 +448,13 @@ func (d *restoreData) platformPlaybooks(name string, vars []string) {
 	if d.platDir == aksDir {
 		d.aksp = platformPlaybook(name, "AKS", "the AKS settings that are not Kubernetes objects: the cluster's settings, "+
 			"add-ons, and the managed identities ServiceAccounts use (workload identity)",
-			append(vars, "DST_CLUSTER=<target-aks-cluster-name>", "DST_RG=<target-resource-group>"))
+			append(vars, "DST_CLUSTER='<target-aks-cluster-name>'", "DST_RG='<target-resource-group>'"))
 	}
 	// checking if the source is on GKE, if so the GKE settings get their own playbook
 	if d.platDir == gkeDir {
 		d.gkep = platformPlaybook(name, "GKE", "the GKE settings that are not Kubernetes objects: the cluster's settings, "+
 			"add-ons, and the IAM service accounts that ServiceAccounts act as (workload identity)",
-			append(vars, "DST_CLUSTER=<target-gke-cluster-name>", "DST_LOCATION=<target-region-or-zone>", "DST_PROJECT=<target-project-id>"))
+			append(vars, "DST_CLUSTER='<target-gke-cluster-name>'", "DST_LOCATION='<target-region-or-zone>'", "DST_PROJECT='<target-project-id>'"))
 	}
 }
 
@@ -386,8 +502,8 @@ func missingAPIs(s *snapshotv1alpha1.Snapshot, written []writtenFile, man *manif
 // platformPlaybook starts one of the platform's playbooks, with its title, when to follow it and its shell variables
 func platformPlaybook(cluster, name, what string, vars []string) *playbook {
 	p := &playbook{}
-	// writing the title and intro, comment is defined in manifest.go and SafeName in kustomize.go
-	p.printf("# Restoring %s: %s steps\n\n", comment(cluster), name)
+	// writing the title and intro, comment is defined in internal/shellmd and SafeName in kustomize.go
+	p.printf("# Restoring %s: %s steps\n\n", textCell(cluster), name)
 	p.printf("For a new cluster on %s too, these are %s. RESTORE.md in the cluster's directory\n"+
 		"says when to follow these; on another platform, skip them. Commands run from\n"+
 		"the cluster's directory (clusters/%s), like RESTORE.md's. Set these first:\n\n", name, what, SafeName(cluster))
@@ -457,7 +573,7 @@ func (d *restoreData) prepare(p *playbook) {
 	// checking if the source's kubernetes version is known, if so the step asks for the same minor version or newer
 	if v := d.s.GetCluster().GetKubernetesVersion(); v != "" {
 		p.printf("The source runs Kubernetes %s. Use the same minor version or a newer one;\n"+
-			"`kubectl apply` reports resources whose API a newer version removed.\n", v)
+			"`kubectl apply` reports resources whose API a newer version removed.\n", textCell(v))
 	}
 }
 
@@ -480,8 +596,8 @@ func (d *restoreData) platform(p *playbook) {
 		q.printf("Add-ons and access entries are EKS settings, not Kubernetes objects. Export\n" +
 			"with `--cloud` to have them listed here, or list them on the source:\n\n")
 		q.code(
-			fmt.Sprintf(`aws eks list-addons --region "$REGION" --cluster-name %s`, text.ShellQuote(d.source)),
-			fmt.Sprintf(`aws eks list-access-entries --region "$REGION" --cluster-name %s`, text.ShellQuote(d.source)),
+			fmt.Sprintf(`aws eks list-addons --region "$REGION" %s`, flagArg("--cluster-name", d.source)),
+			fmt.Sprintf(`aws eks list-access-entries --region "$REGION" %s`, flagArg("--cluster-name", d.source)),
 		)
 		return
 	}
@@ -548,20 +664,19 @@ func (d *restoreData) addonSteps(q *playbook, addons []*snapshotv1alpha1.Addon) 
 	q.printf("**Add-ons.** Install the same versions:\n\n")
 	var lines []string
 	configured := false
-	// building one create-addon command per add-on
+	// building one create-addon command per add-on, each value checked by flagArg, its defined in restore_args.go
 	for _, a := range addons {
-		l := fmt.Sprintf(`aws eks create-addon --region "$REGION" --cluster-name "$DST_CLUSTER" --addon-name %s --addon-version %s`,
-			text.ShellQuote(a.Name), text.ShellQuote(a.Version))
+		l := fmt.Sprintf(`aws eks create-addon --region "$REGION" --cluster-name "$DST_CLUSTER" %s %s`,
+			flagArg("--addon-name", a.Name), flagArg("--addon-version", a.Version))
 		// checking if the add-on used an IAM role, if so the command passes the same one
 		if a.ServiceAccountRoleArn != "" {
-			l += " --service-account-role-arn " + text.ShellQuote(a.ServiceAccountRoleArn)
+			l += " " + flagArg("--service-account-role-arn", a.ServiceAccountRoleArn)
 		}
-		// checking if the add-on had configuration values, if so a line before it reads them from the source into CONFIG
+		// checking if the add-on had configuration values, if so a line before it reads them from the source into CONFIG, one command with it so neither is left without the other
 		if a.HasConfiguration {
 			configured = true
-			lines = append(lines, fmt.Sprintf(`CONFIG=$(aws eks describe-addon --region "$REGION" --cluster-name %s --addon-name %s --query addon.configurationValues --output text)   # source cluster, read-only`,
-				text.ShellQuote(d.source), text.ShellQuote(a.Name)))
-			l += ` --configuration-values "$CONFIG"`
+			l = fmt.Sprintf(`CONFIG=$(aws eks describe-addon --region "$REGION" %s %s --query addon.configurationValues --output text)   # source cluster, read-only`,
+				flagArg("--cluster-name", d.source), flagArg("--addon-name", a.Name)) + "\n" + l + ` --configuration-values "$CONFIG"`
 		}
 		lines = append(lines, l)
 	}
@@ -591,13 +706,17 @@ func accessEntrySteps(q *playbook, all []*snapshotv1alpha1.AccessEntry) {
 		q.printf("**Access entries.** Who could reach the source cluster; give the same\n" +
 			"principals access to the new one (the creator of the new cluster may\n" +
 			"already have an entry):\n\n")
-		var lines []string
+		var lines, refused []string
 		// building the create command for each entry, and one associate command per policy
 		for _, a := range entries {
-			l := fmt.Sprintf(`aws eks create-access-entry --region "$REGION" --cluster-name "$DST_CLUSTER" --principal-arn %s`, text.ShellQuote(a.PrincipalArn))
-			// checking if the entry put the principal in kubernetes groups, if so the command does too, text.ShellQuoteAll is defined in internal/text/text.go
+			l := fmt.Sprintf(`aws eks create-access-entry --region "$REGION" --cluster-name "$DST_CLUSTER" %s`, flagArg("--principal-arn", a.PrincipalArn))
+			// checking if the entry put the principal in kubernetes groups, if so the command does too, each checked by argWord, a group like --endpoint-url=... or [... would be read as an option or JSON, its defined in restore_args.go
 			if len(a.KubernetesGroups) > 0 {
-				l += " --kubernetes-groups " + strings.Join(text.ShellQuoteAll(a.KubernetesGroups), " ")
+				groups := make([]string, len(a.KubernetesGroups))
+				for i, g := range a.KubernetesGroups {
+					groups[i] = argWord(g)
+				}
+				l += " --kubernetes-groups " + strings.Join(groups, " ")
 			}
 			lines = append(lines, l)
 			// going through the entry's access policies
@@ -605,14 +724,53 @@ func accessEntrySteps(q *playbook, all []*snapshotv1alpha1.AccessEntry) {
 				scope := "type=cluster"
 				// checking if the policy was scoped to namespaces, if so the scope names them
 				if pol.Scope == "namespace" {
+					// checking if a namespace isnt a namespace name, aws splits the list on commas, so shop,kube-system would also grant kube-system, if so the policy is listed to grant by hand
+					if !namespaceNames(pol.Namespaces) {
+						refused = append(refused, fmt.Sprintf("- %s for %s, namespaces %s", inlineCode(pol.PolicyArn), inlineCode(a.PrincipalArn), inlineCode(strings.Join(pol.Namespaces, ", "))))
+						continue
+					}
 					scope = "type=namespace,namespaces=" + strings.Join(pol.Namespaces, ",")
 				}
-				lines = append(lines, fmt.Sprintf(`aws eks associate-access-policy --region "$REGION" --cluster-name "$DST_CLUSTER" --principal-arn %s --policy-arn %s --access-scope %s`,
-					text.ShellQuote(a.PrincipalArn), text.ShellQuote(pol.PolicyArn), text.ShellQuote(scope)))
+				lines = append(lines, fmt.Sprintf(`aws eks associate-access-policy --region "$REGION" --cluster-name "$DST_CLUSTER" %s %s --access-scope %s`,
+					flagArg("--principal-arn", a.PrincipalArn), flagArg("--policy-arn", pol.PolicyArn), argWord(scope)))
 			}
 		}
 		q.code(lines...)
+		// checking if some policies named a namespace that isnt one, if so theyre listed to check on the source and grant by hand
+		if len(refused) > 0 {
+			q.printf("These access policies name a namespace that isn't a valid namespace name,\n" +
+				"so they get no command. Check them on the source and grant them by hand:\n\n")
+			// listing each refused policy
+			for _, r := range refused {
+				q.printf("%s\n", r)
+			}
+			q.printf("\n")
+		}
 	}
+}
+
+// namespaceNames reports if names has at least one name and each is a valid namespace name, a DNS-1123 label, which never holds a comma
+func namespaceNames(names []string) bool {
+	// going through the names, invoking validation.IsDNS1123Label on each, its defined in k8s.io/apimachinery
+	for _, n := range names {
+		if len(validation.IsDNS1123Label(n)) > 0 {
+			return false
+		}
+	}
+	return len(names) > 0
+}
+
+// defaultActivationPolicy takes the written files and gives back the path of Crossplane's default ManagedResourceActivationPolicy, or "" if it isnt one of them
+func defaultActivationPolicy(written []writtenFile) string {
+	// going over the written resources
+	for _, w := range written {
+		g, _, _ := strings.Cut(w.resource.ApiVersion, "/")
+		// invoking ownership.DefaultActivationPolicy, checking if its the default policy, its defined in pkg/ownership/ownership.go
+		if ownership.DefaultActivationPolicy(g, w.resource.Kind, w.resource.Name) {
+			return w.path
+		}
+	}
+	return ""
 }
 
 // crds writes the step for the definitions to create before anything that uses them, and the apis whose definitions the export doesnt have
@@ -627,11 +785,22 @@ func (d *restoreData) crds(p *playbook) {
 	}
 	// invoking missingAPIs for the custom resources no CRD in the snapshot defines, its defined above
 	missing := missingAPIs(d.s, d.written, &d.manifests)
-	// checking if there are neither CRDs nor missing apis, if so theres no step
-	if len(crds) == 0 && len(missing) == 0 {
+	// invoking defaultActivationPolicy for the path of Crossplane's default ManagedResourceActivationPolicy, if its exported, its defined below
+	mrap := defaultActivationPolicy(d.written)
+	// checking if there are neither CRDs nor missing apis nor the default policy, if so theres no step
+	if len(crds) == 0 && len(missing) == 0 && mrap == "" {
 		return
 	}
 	p.section("CustomResourceDefinitions")
+	// checking if the default policy is exported, if so the step warns before anything is applied, the kustomization listing it is the one above its kind folder
+	if mrap != "" {
+		p.printf("**Check the default ManagedResourceActivationPolicy before applying.** The\n"+
+			"target cluster's Crossplane made its own from the `provider.defaultActivations`\n"+
+			"Helm value, and applying this one replaces it. Every ManagedResourceDefinition\n"+
+			"that `spec.activate` matches turns on, and it can't be turned off again. If the\n"+
+			"two lists differ, edit `spec.activate` in\n`%s`\nor take that file out of `%s`.\n\n",
+			mrap, path.Join(path.Dir(path.Dir(mrap)), "kustomization.yaml"))
+	}
 	// checking if some apis are missing, if so the step lists them to install first
 	if len(missing) > 0 {
 		p.printf("**Install these first.** The export has custom resources of APIs whose\n" +
@@ -641,7 +810,8 @@ func (d *restoreData) crds(p *playbook) {
 		p.printf("| API group | Kinds |\n|---|---|\n")
 		// writing a table row per api group
 		for _, g := range sortedMapKeys(missing) {
-			p.printf("| `%s` | %s |\n", cell(g), cell(strings.Join(missing[g], ", ")))
+			// the kinds come from the snapshot and are outside a code span, so textCell keeps them from rendering as a link or HTML, its defined in internal/shellmd
+			p.printf("| `%s` | %s |\n", cell(g), textCell(strings.Join(missing[g], ", ")))
 		}
 		p.printf("\n")
 	}
@@ -656,7 +826,7 @@ func (d *restoreData) crds(p *playbook) {
 	p.printf("| CRD | Installed by |\n|---|---|\n")
 	// writing a table row per CRD with who installed it, manager is defined in restore_controllers.go
 	for _, w := range crds {
-		p.printf("| `%s` | %s |\n", cell(w.resource.Name), cell(manager(w.resource)))
+		p.printf("| `%s` | %s |\n", cell(w.resource.Name), textCell(manager(w.resource)))
 	}
 	p.printf("\n")
 	var lines []string
@@ -666,10 +836,10 @@ func (d *restoreData) crds(p *playbook) {
 		if helmRelease(w.resource) != "" {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" get crd %s >/dev/null 2>&1 || kubectl --context "$DST" apply --server-side -f %s`,
-			text.ShellQuote(w.resource.Name), text.ShellQuote(w.path)))
+		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" get %s >/dev/null 2>&1 || kubectl --context "$DST" apply --server-side -f %s`,
+			kubeObject("crd", w.resource.Name), argWord(w.path)))
 		// right after the create the CRD may have no status yet and kubectl wait fails instead of waiting, so it tries once more
-		wait := fmt.Sprintf(`kubectl --context "$DST" wait --for condition=established --timeout=120s crd/%s`, text.ShellQuote(w.resource.Name))
+		wait := fmt.Sprintf(`kubectl --context "$DST" wait --for condition=established --timeout=120s crd/%s`, partWord(w.resource.Name))
 		lines = append(lines, wait+" || { sleep 5; "+wait+"; }")
 	}
 	// checking if any CRD is left to create here, if so the commands get a shell block
@@ -699,6 +869,10 @@ func (d *restoreData) apply(p *playbook, volumes bool) {
 		what += ", after the volumes above"
 	}
 	p.printf("%s: CRDs, cluster-scoped objects, then each namespace.\n\n", what)
+	// invoking ownConfigMaps to warn about a ConfigMap with the name of one a platform keeps, like coredns, before the command, its defined in restore_configmaps.go
+	d.ownConfigMaps(p)
+	// invoking awsAuth to warn that an exported aws-auth replaces the new cluster's own and to name the node roles left out, its defined in restore_awsauth.go
+	d.awsAuth(p)
 	p.code(`kubectl --context "$DST" apply --server-side -k .`)
 	// checking if the platform set has objects of its own, if so the step says to apply it on the same platform
 	if d.platformObjects > 0 {
@@ -779,6 +953,9 @@ func (d *restoreData) after(p *playbook) {
 			"Point DNS records (unless external-dns manages them) and clients at the new\n" +
 			"ones:\n\n")
 		p.printf("| Object | Old address | New address |\n|---|---|---|\n")
+		var rows strings.Builder
+		var left []byHand
+		piped := false
 		// writing a row per load balancer with its old address and the command for the new one
 		for _, lb := range lbs {
 			addr := strings.Join(append(slices.Clone(lb.Hostnames), lb.Ips...), ", ")
@@ -787,10 +964,40 @@ func (d *restoreData) after(p *playbook) {
 			if lb.Kind == "Ingress" {
 				res = "ingress"
 			}
-			p.printf("| %s %s/%s | `%s` | `kubectl --context \"$DST\" -n %s get %s %s -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{.status.loadBalancer.ingress[0].ip}'` |\n",
-				cell(lb.Kind), cell(lb.Namespace), cell(lb.Name), cell(addr), cell(text.ShellQuote(lb.Namespace)), res, cell(text.ShellQuote(lb.Name)))
+			// argWord and kubeObject refuse a namespace or name kubectl could read as something else, argWord is defined in internal/shellmd
+			ns, obj := argWord(lb.Namespace), kubeObject(res, lb.Name)
+			// checking if the namespace or name has a |, which would end the cell, and copied raw as \| would be another name, if so the command gets a placeholder
+			if strings.Contains(lb.Namespace, "|") {
+				ns, piped = "'<namespace>'", true
+			}
+			if strings.Contains(lb.Name, "|") {
+				obj, piped = res+" '<name>'", true
+			}
+			cmd := fmt.Sprintf(`kubectl --context "$DST" -n %s get %s -o jsonpath='{.status.loadBalancer.ingress[0].hostname}{.status.loadBalancer.ingress[0].ip}'`, ns, obj)
+			// the command is a code span with a fence longer than any backticks in it, so a backtick in a name stays inside its quotes, codeSpan is defined in internal/shellmd
+			span := codeSpan(cmd)
+			// checking if the command has a refused value, if so its listed below the table to run by hand instead, takeRefused is defined in internal/shellmd
+			if hasRefused(cmd) {
+				left = append(left, takeRefused(cmd))
+				span = "by hand, listed below"
+			}
+			// the name comes from the snapshot, so its a code span, codeCell is defined in restore_secrets.go
+			fmt.Fprintf(&rows, "| %s %s | `%s` | %s |\n",
+				textCell(lb.Kind), codeCell(lb.Namespace+"/"+lb.Name), cell(addr), span)
 		}
-		p.printf("\n")
+		// invoking unmark for the table without shellWord's marks and the words it escaped, its defined in internal/shellmd
+		table, escaped := unmark(rows.String())
+		p.printf("%s\n", table)
+		// invoking escapeNote and checking if a command in the table has an escaped value, if so the note says the command needs the real one
+		p.printf("%s", escapeNote(escaped))
+		// invoking byHandNote for the commands left out, its defined in internal/shellmd
+		p.printf("%s", byHandNote(left, byHandWhy))
+		// checking if a command got a placeholder for a |, if so the note says where the real name is
+		if piped {
+			p.printf("A namespace or name above has a `|`, which a table can't hold in a command,\n" +
+				"so its command has `<namespace>` or `<name>`. Put in the one from the Object\n" +
+				"column before running it.\n\n")
+		}
 	}
 	// checking if anything runs again, if so the step lists it
 	if len(runOnce) > 0 {
@@ -813,7 +1020,7 @@ func (d *restoreData) after(p *playbook) {
 		// writing a row per job, jobSummary is defined below and of in manifest.go
 		for _, r := range ranOnce {
 			result, image, command := jobSummary(r, d.manifests.of(r))
-			p.printf("| %s/%s | %s | `%s` | `%s` |\n", cell(r.Namespace), cell(r.Name), cell(result), image, command)
+			p.printf("| %s | %s | `%s` | `%s` |\n", codeCell(r.Namespace+"/"+r.Name), textCell(result), image, command)
 		}
 		p.printf("\n")
 	}
@@ -849,8 +1056,8 @@ func jobSummary(r *snapshotv1alpha1.Resource, m map[string]any) (result, image, 
 	if command == "" {
 		command = "(the image's own)"
 	}
-	// escaping the pipes, theyd break the markdown table
-	return result, strings.ReplaceAll(strings.Join(images, ", "), "|", `\|`), strings.ReplaceAll(command, "|", `\|`)
+	// invoking cell for the pipes, line breaks and backticks, which would end the table cell or its code span, its defined in internal/shellmd
+	return result, cell(strings.Join(images, ", ")), cell(command)
 }
 
 // verify writes the step that compares the new cluster with the export, with setdrift verify and a look for pods that arent running

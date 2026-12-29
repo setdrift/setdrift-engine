@@ -1,0 +1,425 @@
+// tests that what the collector stops redacting the gatekeeper stops flagging, for a URL whose user is an account name, so a name kept in a snapshot doesnt block it
+// the two detectors share no code, this package imports both to compare them
+
+package redactparity_test
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"strings"
+	"testing"
+
+	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
+	"setdrift.io/setdrift-engine/internal/testnames"
+	"setdrift.io/setdrift-engine/pkg/redact"
+)
+
+// maxOtherGaps is the most realistic names in mixed case or with separators the collector keeps and the gatekeeper flags, 659 are
+// they come from camel-case names the collector reads better than the gatekeeper, like GkeShopWorkerProductionStg, which predates the run-on check
+const maxOtherGaps = 659
+
+// check that for every name in the collector's corpora that it keeps as a URL's user, the gatekeeper finds no credential in the URL either
+// every kept name and every lower-case name with no separator must pass, the run-on check both have, the others no more than maxOtherGaps
+func TestKeptUsersPassGatekeeper(t *testing.T) {
+	strict := map[string]bool{}
+	for _, u := range testnames.Kept {
+		strict[u] = true
+	}
+	users := append(append([]string{}, testnames.Kept...), testnames.Realistic(20000)...)
+	kept, other := 0, 0
+	// going through the users, comparing the two detectors on each URL the collector keeps
+	for _, u := range users {
+		url := "https://" + u + "@git.acme.io/acme/shop.git"
+		// invoking CredentialKind and Detect, theyre defined in pkg/redact and internal/gatekeeper/contract
+		if redact.CredentialKind(url) != "" {
+			continue
+		}
+		kept++
+		rule := contract.Detect(url)
+		if rule == "" {
+			continue
+		}
+		// checking if its a kept name or lower case with no separator, if so the gatekeeper must keep it too
+		if strict[u] || (strings.ToLower(u) == u && !strings.ContainsAny(u, "-_.~")) {
+			t.Errorf("collector keeps %q but the gatekeeper flags it as %s", u, rule)
+			continue
+		}
+		other++
+	}
+	t.Logf("parity: %d of %d users kept by the collector, %d others flagged by the gatekeeper", kept, len(users), other)
+	if other > maxOtherGaps {
+		t.Errorf("the gatekeeper flags %d names the collector keeps, want at most %d", other, maxOtherGaps)
+	}
+}
+
+// slashForms are the slashes after a scheme each way both detectors take them, escaped as JSON text writes them or encoded, as one URL inside another URL's query, a JSON string or HTML writes them
+var slashForms = []string{`\/`, `\\/`, `\\\\\\\/`, `%2F`, `%2f`, `\u002f`, `\\u002f`, `\x2f`, `&#x2F;`, `&#47;`}
+
+// check that a URL whose slashes are escaped or encoded is judged by the gatekeeper as its plain form is, wherever the collector keeps it, so encoding opens no gap
+// and that a password or a token as the user, in each form, is found by both
+func TestEncodedSlashesParity(t *testing.T) {
+	users := append(append([]string{}, testnames.Kept...), testnames.Realistic(2000)...)
+	for _, sl := range slashForms {
+		// going through the users, comparing the gatekeeper on each URL the collector keeps with the same URL's plain form
+		for _, u := range users {
+			url := "https:" + sl + sl + u + "@git.acme.io" + sl + "acme" + sl + "shop.git"
+			// invoking CredentialKind and Detect, theyre defined in pkg/redact and internal/gatekeeper/contract
+			if redact.CredentialKind(url) != "" {
+				continue
+			}
+			if got, plain := contract.Detect(url), contract.Detect("https://"+u+"@git.acme.io/acme/shop.git"); got != plain {
+				t.Errorf("with %s the collector keeps %q, the gatekeeper gives %q, %q for its plain form", sl, u, got, plain)
+			}
+		}
+		for _, in := range []string{
+			"https:" + sl + sl + "u:pw" + "@git.acme.io" + sl + "acme",
+			"https:" + sl + sl + "k3x9q2m7v4p8z5r1t6w0" + "q7m2x9kd4tz8w1pr" + "@git.acme.io" + sl + "acme",
+		} {
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+	}
+}
+
+// check that both detectors find a random Azure DevOps PAT shape, 52 lower-case base32 characters, as a URL's user with its slashes plain or encoded
+// and judge a 52-character lower-case name or hash alike, so the PAT rule flags nothing the collector keeps
+func TestAdoPATParity(t *testing.T) {
+	const base32 = "abcdefghijklmnopqrstuvwxyz234567"
+	r := rand.New(rand.NewPCG(5, 6))
+	// going through random PATs, each in every slash form
+	for range 2000 {
+		b := make([]byte, 52)
+		for j := range b {
+			b[j] = base32[r.IntN(len(base32))]
+		}
+		for _, sl := range append([]string{"/"}, slashForms...) {
+			in := "https:" + sl + sl + string(b) + "@dev.azure.com" + sl + "acme" + sl + "shop"
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+	}
+	// lower-case names run together to 52 characters, and hashes cut to 52, in the base32 alphabet or not
+	var names []string
+	for _, u := range testnames.Realistic(20000) {
+		if u = strings.ToLower(userSeparator.Replace(u)); len(u) >= 26 {
+			names = append(names, (u + u)[:52])
+		}
+	}
+	names = append(names, strings.Repeat("0123abcd", 7)[:52], strings.Repeat("shop2024", 7)[:52], strings.Repeat("abcdefghijklmnopqrstuvwxyz234567", 2)[:52])
+	for _, u := range names {
+		in := "https://" + u + "@git.acme.io/acme/shop.git"
+		if c, g := redact.CredentialKind(in) != "", contract.Detect(in) != ""; g && !c {
+			t.Errorf("%q: the gatekeeper flags it, the collector keeps it", in)
+		}
+	}
+}
+
+// userSeparator drops the separators from a name
+var userSeparator = strings.NewReplacer("-", "", "_", "", ".", "", "~", "")
+
+// check that both detectors keep a URL with encoded slashes whose user would run past its host, and both find a credential beside one
+func TestPastHostParity(t *testing.T) {
+	pat := "k3x9q2m7v4p8z5r1t6w0" + "q7m2x9kd4tz8w1pr"
+	for _, in := range []string{
+		"redirect_uri=https:%2F%2Fapp.acme.io%2Fcb&state=a:b@c",
+		"https:%2F%2Fghcr.io%2Facme%2Fshop:v1.2.3@sha256:0123abcd",
+		"https:%2F%2Fdocker.io%2Flibrary%2Facme-shop:1.4@sha256:" + strings.Repeat("0123abcd", 8),
+		`{"u":"https:\u002f\u002fghcr.io\u002facme\u002fshop:v1@sha256:0123"}`,
+		"https:&#x2F;&#x2F;" + pat + ":8443&#x2F;acme" + "@git.acme.io&#x2F;acme",
+		"https:%2F%2F%2Fghcr.io%2Facme%2Fshop:v1.2.3@sha256:0123abcd",
+		"https:///ghcr.io/acme/shop:v1.2.3@sha256:0123abcd",
+	} {
+		if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+	}
+	for _, in := range []string{
+		"https:%2F%2Fadmin:s3cret" + "@db.acme.internal",
+		"https:%2F%2Fa.io%2Fcb&next=https:%2F%2Fu:s3cretpw" + "@git.acme.io",
+		"https:%2F%2Fdeploy:s3cret%252Fpass" + "@git.acme.io%2Facme",
+		"https:%2F%2Fu%252Fx:s3cretpw" + "@git.acme.io%2Facme",
+		`https:\\u002f\\u002fu\u002fx:s3cretpw` + `@git.acme.io`,
+		"https:%2F%2F" + pat + "@dev.azure.com%2Facme&next=https:%2F%2Fghcr.io%2Facme:v1@x",
+		"redirect_uri=https:%2F%2Fapp.acme.io%2Fcb&state=a:b@c&x=https:%2F%2Fgit.acme.io:8443%2Facme%2Fshop.git@v1.2.3&next=redis:%2F%2Fsvc-acme:s3cret" + "@db.acme.internal",
+		"https://git.acme.io:8443/acme/shop.git@v1.2.3,redis://svc-acme:s3cret" + "@db.acme.internal",
+		"https:%2F%2Fgit.acme.io:8443%2Facme%2Fshop.git@v1.2.3;amqp:&#x2F;&#x2F;deploy:s3cret" + "@db.acme.internal",
+		"https:%2F%2F%2Fadmin:s3cret" + "@db.acme.internal",
+		"https:%2F%2F%2F%2Fadmin:s3cret" + "@db.acme.internal",
+		"https:///admin:s3cret" + "@db.acme.internal",
+		"redis:\\/\\/\\/svc-acme:s3cret" + "@db.acme.internal",
+	} {
+		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+	}
+}
+
+// check that both detectors find a password after an empty user, however short the string, with the scheme's slashes in each form, and both keep the shapes beside it that hold none
+func TestEmptyUserParity(t *testing.T) {
+	for _, sl := range append([]string{"/"}, slashForms...) {
+		for _, in := range []string{
+			"s3:" + sl + sl + ":pw" + "@redis",
+			"redis:" + sl + sl + ":s3cret" + "@cache.acme.internal:6379",
+			"a:" + sl + sl + ":pw" + "@b",
+			"x:" + sl + sl + ":pw" + "@cache.acme.internal",
+			"x:" + sl + sl + "u:pw" + "@cache.acme.internal",
+		} {
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+	}
+	for _, in := range []string{
+		"redis://:" + "@cache",
+		"redis://:" + "@cache.acme.internal:6379",
+		"redis://:6379/0" + "@cache",
+		"cache:6379" + "@acme.internal",
+		"git" + "@github.com:acme/shop",
+		"redis://:${PW}" + "@cache",
+		`C://Users/acme/shop`,
+		`C://Users/acme` + "@shop",
+		`C:\\Users\\acme` + "@shop",
+		"see C://acme/shop or D://acme" + "@shop.io for the files",
+		"x://deploy" + "@cache.acme.internal",
+		"x://:" + "@cache",
+	} {
+		if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+	}
+}
+
+// check that both detectors take a bare variable as a URL's password for a value and find a password with no host after its @, and both keep a complete reference
+func TestBareVariableNoHostParity(t *testing.T) {
+	for _, sl := range append([]string{"/"}, slashForms...) {
+		for _, in := range []string{
+			"z:" + sl + sl + "u:$PW" + "@cache.acme.internal:6379",
+			"redis:" + sl + sl + ":$PW" + "@cache",
+			"a:" + sl + sl + ":pw" + "@",
+			"a:" + sl + sl + ":p" + "@ x",
+			"a:" + sl + sl + ":p" + "@/x",
+		} {
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+		for _, in := range []string{
+			"z:" + sl + sl + "u:${PW}" + "@cache.acme.internal:6379",
+			"z:" + sl + sl + "u:$(PW)" + "@cache.acme.internal:6379",
+			"z:" + sl + sl + "u:${A}$B" + "@cache",
+			"a:" + sl + sl + ":${PW}" + "@",
+		} {
+			if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+	}
+}
+
+// check that both detectors find a password in a URL encoded whole, as encodeURIComponent writes it, in either case and after an empty user, and both keep the shapes beside it that hold none
+func TestPercentEncodedParity(t *testing.T) {
+	for _, in := range []string{
+		"https%3A%2F%2Fadmin%3As3cret" + "%40db.acme.internal",
+		"https%3a%2f%2fadmin%3as3cret" + "%40db.acme.internal",
+		"redis%3A%2F%2F%3As3cret" + "%40cache",
+		"next=postgres%3A%2F%2Fshop%3As3cret%2540x" + "%40db.acme.internal%3A5432%2Fshop&x=1",
+		"https%3A%2F%2Fadmin%3Ap%40ss" + "%40db.acme.internal%2Fshop",
+		"callback=https%3A%2F%2Fa.io%2Fcb&dsn=redis%3A%2F%2F%3As3cret" + "%40cache",
+		"rate=100%&dsn=redis%3A%2F%2F%3As3cret" + "%40cache",
+		"https%3A%2F%2Fadmin%3A100%ZZcret" + "%40db.acme.internal",
+		"https%3A%2F%2Fadmin%3As3c@ret" + "%40db.acme.internal",
+		// an encoded IPv6 or IDN host, userinfo encoded alone, the URL encoded twice, and a plain ' in the user
+		"postgres%3A%2F%2Fshop%3As3cret%40%5B%3A%3A1%5D%3A5432%2Fshop",
+		"postgres%3A%2F%2Fshop%3As3cret%40%C3%A9cole.acme.io%3A5432%2Fshop",
+		"https://admin%3As3cret" + "%40db.acme.io/shop",
+		"amqp://shop%3Ahunter2@cache",
+		"https%253A%252F%252Fadmin%253As3cret" + "%2540db.acme.io",
+		"https%3A%2F%2Fo'brien%3As3cret%40cache",
+		// a URL encoded twice inside a query encoded once, its host ending at the once-level escape after it, an encoded @ in a user with its userinfo alone encoded,
+		// a plain ' in the password and a URL shorter than 16 bytes
+		"next=https%3A%2F%2Fapp.acme.io%2Fcb%3Fdsn%3Dredis%253A%252F%252F%253As3cret" + "%2540cache%26x%3D1",
+		"q%3D%7B%22dsn%22%3A%22redis%253A%252F%252F%253As3cret" + "%2540cache%22%7D",
+		"https://alice%40" + "acme.io%3As3cret" + "@db.acme.io",
+		"postgres://shop%40acme-pg%3As3cret" + "@acme-pg.postgres.database.azure.com:5432/shop",
+		"https%3A%2F%2Fo'brien%3As3'cret" + "%40cache",
+		"https://o'brien%3As3'cret" + "@cache",
+		"x://u%3Apw" + "%40h",
+	} {
+		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+	}
+	for _, in := range []string{
+		"https%3A%2F%2Fghcr.io%2Facme%2Fshop%3Av1" + "%40sha256%3A" + strings.Repeat("0123abcd", 8),
+		"https%3a%2f%2fghcr.io%2facme%2fshop%3av1" + "%40sha256%3a0123abcd",
+		"redirect_uri=https%3A%2F%2Fapp.acme.io%2Fcb&state=a%3Ab" + "%40c",
+		"q=https%3A%2F%2Fapp.acme.io%3Fx%3Ay" + "%40z",
+		"email=deploy" + "%40acme.io&next=https%3A%2F%2Fapp.acme.io%2Fhome",
+		"grant_type=authorization_code&redirect_uri=https%3A%2F%2Fapp.acme.io%2Fcb&code=abc" + "%40def",
+		"a=redis%3A%2F%2Fcache%3A6379&b=deploy" + "%40acme.io",
+		"https%3A%2F%2Fu%3A%24%7BPW%7D" + "%40db.acme.internal",
+		"https%3A%2F%2Fgit.acme.io%3A8443%2Facme%2Fshop.git" + "%40v1.2.3",
+		"redis%3A%2F%2F%3A" + "%40cache",
+		"name=a%3Ab" + "%40c",
+		// fields, encoded JSON, text and YAML around a URL encoded whole, whose user would run over them to the next colon
+		"redirect_uri=https%3A%2F%2Fapp.acme.io&state=a%3Ab%40c",
+		"client_id=shop&redirect_uri=https%3A%2F%2Fapp.acme.io&login_hint=urn%3Auser%3Aops" + "%40acme.io",
+		"state=%7B%22returnTo%22%3A%22https%3A%2F%2Fapp.acme.io%22%2C%22email%22%3A%22ops" + "%40acme.io%22%7D",
+		"state=%7B%22returnTo%22%3A%22https%3A%2F%2Fapp.acme.io%3A8443%22%2C%22email%22%3A%22ops" + "%40acme.io%22%7D",
+		"%7B%22url%22%3A%22https%3A%2F%2Fgrafana.acme.io%22%2C%22owner%22%3A%22ops" + "%40acme.io%22%7D",
+		"text=Alert%20from%20https%3A%2F%2Fgrafana.acme.io%20owner%3A%20ops" + "%40acme.io",
+		"https://grafana.acme.io/explore?left=%7B%22datasource%22%3A%22prom%22%2C%22queries%22%3A%5B%7B%22expr%22%3A%22up%7Binstance%3D%5C%22https%3A%2F%2Fshop.acme.io%5C%22%7D%22%7D%5D%2C%22user%22%3A%22ops" + "%40acme.io%22%7D",
+		"https%3A%2F%2Fprom.acme.io%20at%2012%3A30%20by%20ops" + "%40acme.io",
+		"rd=https%3A%2F%2Fapp.acme.io&email=a%3Aops" + "%40acme.io",
+		"https%3A%2F%2Facme.io%20mailto%3Aops" + "%40acme.io",
+		"url%3A%20https%3A%2F%2Fgrafana.acme.io%0Aadmin%3A%20ops" + "%40acme.io%0A",
+		"docker%3A%2F%2Fghcr.io%20shop%3Av1%40sha256%3A0123abcd",
+		"https%3A%2F%2Fa.acme.io%3Buser%3Aops" + "%40acme.io",
+		"https%3A%2F%2Fa.acme.io%7Ccontact%3Aops" + "%40acme.io",
+		"ldaps%3A%2F%2Fldap.acme.io%2Ccn%3Dadmin%3Ax%40acme",
+		"next=https%3A%2F%2Fapp.acme.io&a=b%3Ac%40d",
+		"msg=https%3A%2F%2Fapp.acme.io+from+ops%3A+ops" + "%40acme.io",
+		// a port before a path with the colon encoded, a query after a plain path, quoted fields, and the same shapes encoded twice
+		"https://git.acme.io%3A8443/acme/shop.git@v1.2.3",
+		"https://app.acme.io/cb?state=a%3Ab%40c",
+		"'https%3A%2F%2Fapp.acme.io','a%3Ab%40c'",
+		"redirect_uri%3Dhttps%253A%252F%252Fapp.acme.io%2526state%253Da%253Ab%2540c",
+		"https%253A%252F%252Fghcr.io%252Facme%252Fshop%253Av1%2540sha256%253A0123abcd",
+		"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db.acme.internal",
+		"redis%3A%2F%2F%3A%40%22cache%22",
+		// a Windows drive's path encoded whole, encoded twice and with its userinfo alone encoded
+		"file%3A%2F%2FC%3A%2Fapp%2Fnode_modules%2F%40acme%2Fui%2Findex.js",
+		"file%253A%252F%252FC%253A%252Fapp%252Fnode_modules%252F%2540acme%252Fui",
+		"file://C%3A%2Fapp%2Fnode_modules%2F@acme/ui/index.js",
+		"path%3Dfile%3A%2F%2FC%3A%2Flogs%2Fshop" + "%402026-12-26.log",
+		"path%253Dfile%253A%252F%252FC%253A%252Flogs%252Fshop" + "%25402026-12-26.log",
+		// a reference in a URL encoded twice inside a query, or after an encoded @ in a user, and a quote around a field
+		"next=https%3A%2F%2Fapp.acme.io%2Fcb%3Fdsn%3Dredis%253A%252F%252Fu%253A%2524%257BPW%257D%2540cache%26x%3D1",
+		"https://alice%40" + "acme.io%3A%24%7BPW%7D" + "@db.acme.io",
+		"https%3A%2F%2Fapp.acme.io%3A'x'%40cache",
+	} {
+		if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+	}
+}
+
+// check that both detectors find a URL with a password after many with a reference, the collector checks every match as the gatekeeper does
+// and that the gatekeeper finds nothing in what the collector gives back, so a value with more than 32 kept references isnt blocked
+func TestAfterManyReferencesParity(t *testing.T) {
+	for _, c := range []struct{ kept, bad, sep string }{
+		{"https://u:${PW}@db.acme.io", "https://u:s3cret" + "@db.acme.io", " "},
+		{"https://u%3A%24%7BPW%7D" + "@db.acme.io", "https://u%3As3cret" + "@db.acme.io", " "},
+		{"https%3A%2F%2Fu%3A%24%7BPW%7D%40db.acme.io", "https%3A%2F%2Fu%3As3cret" + "%40db.acme.io", "&"},
+		{"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db.acme.io", "https%253A%252F%252Fu%253As3cret" + "%2540db.acme.io", "&"},
+	} {
+		for _, n := range []int{31, 32, 33, 100} {
+			in := strings.Repeat(c.kept+c.sep, n) + c.bad
+			// invoking Values, its defined in pkg/redact
+			out, _ := redact.Values(map[string]any{"v": in})
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%s after %d references: collector %q, gatekeeper %q, want both to find it", c.bad, n, redact.CredentialKind(in), contract.Detect(in))
+			}
+			if got := contract.Detect(out.(map[string]any)["v"].(string)); got != "" {
+				t.Errorf("%s after %d references: the gatekeeper flags the redacted value as %s", c.bad, n, got)
+			}
+		}
+	}
+	// a URL as short as a gatekeeper's quick check skips, with its @ encoded
+	for _, in := range []string{"x://u%3Apw" + "%40h", "s3://%3Ap" + "%40c"} {
+		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+	}
+}
+
+// check that both detectors find a URL with a password after one with a reference in a list, whose host runs on to it, and a token as an scp-form user after 40 account names
+// and that the gatekeeper finds nothing in what the collector gives back
+func TestListedAfterReferenceParity(t *testing.T) {
+	scp := ""
+	for i := range 40 {
+		scp += fmt.Sprintf("deploy-bot-production-%02d@github.com:acme/shop.git ", i)
+	}
+	for _, in := range []string{
+		"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db%252Chttps%253A%252F%252Fu%253As3cret" + "%2540db",
+		"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db%252Chttps%253A%252F%252Fu%253As3cret" + "%2540db 100%",
+		"https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3As3cret" + "%40db",
+		"https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3As3cret" + "%40db 100%",
+		"https://x%3A${PW}@db,https://y%3As3cret" + "@db",
+		"https://x%3A${PW}@db,https://y%3As3cret" + "@db 100%",
+		"https://x%3A${PW}@db,https://y%3As3cret" + "@db %ZZ",
+		scp + "0123456789abcdef0123456789abcdef01234567" + "@github.com:acme/shop.git",
+	} {
+		// invoking Values, its defined in pkg/redact
+		out, _ := redact.Values(map[string]any{"v": in})
+		if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+		}
+		if got := contract.Detect(out.(map[string]any)["v"].(string)); got != "" {
+			t.Errorf("%q: the gatekeeper flags the redacted value as %s", in, got)
+		}
+	}
+}
+
+// check that both detectors keep an scp-form address that starts where the last ended, the start of the value counts only at its start
+func TestScpMidValueParity(t *testing.T) {
+	for _, in := range []string{
+		"deploy-bot-production-xx" + "@git.acme.io:k3x9q2m7v4p8z5r1t6w0q7m2x9kd4tz8w1pr" + "@github.com:acme/shop.git",
+		"x deploy-bot-production-xx" + "@git.acme.io:k3x9q2m7v4p8z5r1t6w0q7m2x9kd4tz8w1pr" + "@github.com:acme/shop.git",
+	} {
+		// invoking CredentialKind, its defined in pkg/redact
+		if c, g := redact.CredentialKind(in), contract.Detect(in); c != "" || g != "" {
+			t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, c, g)
+		}
+	}
+}
+
+// check that both detectors keep a Windows file URI with an @ in its path, with the slashes in each form, and both find a one-letter user with a password
+func TestDrivePathParity(t *testing.T) {
+	for _, sl := range append([]string{"/"}, slashForms...) {
+		for _, in := range []string{
+			"file:" + sl + sl + sl + "C:" + sl + "app" + sl + "node_modules" + sl + "@acme" + sl + "ui",
+			"file:" + sl + sl + sl + "c:" + sl + "logs" + sl + "shop" + "@2026-12-26.log",
+			"file:" + sl + sl + sl + "C:" + sl + "Users" + sl + "ops" + sl + "a:b" + "@c.txt",
+			"https:" + sl + sl + sl + "C:" + sl + "x" + "@y",
+			"file:" + sl + sl + "C:" + sl + "app" + sl + "@acme" + sl + "ui",
+		} {
+			if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+		for _, in := range []string{
+			"https:" + sl + sl + "u:s3cret" + "@db.acme.internal",
+			"redis:" + sl + sl + "a:" + sl + "s3cret" + "@db",
+			"https:" + sl + sl + "u:" + sl + "pw" + "@db",
+			"postgres:" + sl + sl + "u:" + sl + "q8Zr+Kx2Lw0Ya9Tb==" + "@db.acme.internal:5432" + sl + "shop",
+		} {
+			if redact.CredentialKind(in) == "" || contract.Detect(in) == "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to find it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+	}
+}
+
+// check that both detectors keep a URL whose password is a reference the collector takes, like $secrets.pg, $env:PGPASSWORD, $__file{/run/pw}, or one cut short, like $((1+2)) or ${PW
+func TestReferencePasswordParity(t *testing.T) {
+	for _, pw := range []string{"$((1+2))", "$secrets.pg", "$env:PGPASSWORD", "$__file{/run/pw}", "${PW", "$(cat", "{{.pw"} {
+		for _, in := range []string{
+			"postgres://app:" + pw + "@db",
+			"amqp://guest:" + pw + "@ ",
+			"s3://k:" + pw + "@/bucket",
+			"redis-cli -u redis://:" + pw + "@redis:6379",
+			"psql \"postgresql://app:" + pw + "@db/shop\"",
+			"  - postgres://app:" + pw + "@$DB_HOST/shop",
+		} {
+			if redact.CredentialKind(in) != "" || contract.Detect(in) != "" {
+				t.Errorf("%q: collector %q, gatekeeper %q, want both to keep it", in, redact.CredentialKind(in), contract.Detect(in))
+			}
+		}
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

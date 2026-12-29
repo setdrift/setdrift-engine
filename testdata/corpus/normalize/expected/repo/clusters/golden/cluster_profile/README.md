@@ -65,9 +65,11 @@ the cluster uses now: the network it is in is that size or larger.
 | Role | Component | Version | Runs as |
 |---|---|---|---|
 | observability | fluent-bit | latest | apps/DaemonSet shop/log-agent |
+| storage | aws-ebs-csi-driver | - | storage.k8s.io/StorageClass gp3 |
 
 ## Where each value was found
 
 | Found | Where |
 |---|---|
 | observability fluent-bit latest | apps/DaemonSet shop/log-agent |
+| storage aws-ebs-csi-driver | storage.k8s.io/StorageClass gp3 |

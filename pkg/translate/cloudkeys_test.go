@@ -79,7 +79,8 @@ metadata:
 	}
 }
 
-// TestCatalogTranslateCoverage checks translate does something deliberate with at least 95% of the catalog's keys
+// TestCatalogTranslateCoverage checks translate does something deliberate with every one of the catalog's keys that sit on Kubernetes objects
+// a key of a kind with no place in a cluster, like a tag on a cloud resource, is never in a manifest, so its left out of the measure and logged
 // each key is put where it sits on an example object, translated from its own platform to another, and must be removed, rewritten, said or decided
 func TestCatalogTranslateCoverage(t *testing.T) {
 	m := load(t)
@@ -95,18 +96,29 @@ func TestCatalogTranslateCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	missed := map[string][]string{}
+	var outside []string
 	n := 0
 	for _, row := range snap.Keys {
+		if m.Locations.OutsideCluster(row.Kind) {
+			outside = append(outside, row.Name)
+			continue
+		}
 		// invoking acted to translate the row's example and look for the key in the result, its defined below
 		if !acted(t, m, row) {
 			missed[row.Kind] = append(missed[row.Kind], row.Name)
 			n++
 		}
 	}
-	got := 1 - float64(n)/float64(len(snap.Keys))
-	t.Logf("catalog of %s: translate acts on %d of %d keys (%.1f%%), not acted on by kind %v", snap.Updated, len(snap.Keys)-n, len(snap.Keys), got*100, missed)
-	if got < 0.95 {
-		t.Errorf("translate coverage %.1f%% is under 95%%", got*100)
+	counted := len(snap.Keys) - len(outside)
+	if counted == 0 {
+		t.Fatal("no catalog keys counted")
+	}
+	got := 1 - float64(n)/float64(counted)
+	t.Logf("catalog of %s: translate acts on %d of %d keys that sit on Kubernetes objects (%.1f%%), not acted on by kind %v", snap.Updated, counted-n, counted, got*100, missed)
+	t.Logf("left out of the measure, %d keys of a kind with no place in a cluster, like a cloud resource tag, never in a manifest %v", len(outside), outside)
+	// checking if any key was passed over, every one must be acted on
+	if n > 0 {
+		t.Errorf("translate acts on %d of %d keys, %d passed over silently: %v", counted-n, counted, n, missed)
 	}
 }
 

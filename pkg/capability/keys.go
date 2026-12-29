@@ -605,7 +605,25 @@ func (m *Map) Sample(r CatalogRow) (*Object, string) {
 	if l.Confirm != "" && gk == l.Defines {
 		setAt(c, l.Confirm, parentFor(m, catalogOwners(r, m.Locations.Generate)[0]))
 	}
+	// a taint, written key=value:Effect, sits in a manifest only as a Pod's toleration of it, so the example tolerates it where the location reads tolerations
+	if tol := toleration(r.Name); tol != nil && slices.Contains(l.Paths, "spec.tolerations[].key") {
+		c = map[string]any{"metadata": map[string]any{"name": "web"}, "spec": map[string]any{"tolerations": []any{tol}}}
+	}
 	return &Object{Ref: gk + " web", Group: g, Kind: k, Content: c}, key
+}
+
+// toleration takes a catalog name and, when its a taint with an effect, like nvidia.com/gpu=present:NoSchedule, gives back the toleration of it, else nil
+func toleration(name string) map[string]any {
+	kv, effect, ok := strings.Cut(name, ":")
+	if !ok || !strings.Contains(kv, "/") || !slices.Contains([]string{"NoSchedule", "PreferNoSchedule", "NoExecute"}, effect) {
+		return nil
+	}
+	k, v, _ := strings.Cut(kv, "=")
+	// checking if the taint has no value, if so the toleration matches the key alone
+	if v == "" {
+		return map[string]any{"key": k, "operator": "Exists", "effect": effect}
+	}
+	return map[string]any{"key": k, "operator": "Equal", "value": v, "effect": effect}
 }
 
 // parentFor gives back a driver, provisioner or provider a platform owns, for its parameters
@@ -663,6 +681,11 @@ func (l *Locations) LocationOf(kind string) *Location {
 	return nil
 }
 
+// OutsideCluster tells if a catalog kind has no place in a cluster, like a tag on a cloud resource
+func (l *Locations) OutsideCluster(kind string) bool {
+	return slices.Contains(l.Generate.OutsideCluster, kind)
+}
+
 // BuildKeys turns catalog rows into each platform's key tables
 // each name is owned by the broadest rule every catalog name under it agrees on, a domain suffix, a domain, a prefix, or the name itself
 // so a new key under a domain one platform owns is that platform's with no change
@@ -676,9 +699,9 @@ func BuildKeys(rows []CatalogRow, locs *Locations) (owned map[platform.Distribut
 	}
 	for _, r := range rows {
 		l := locs.LocationOf(r.Kind)
-		if l == nil || l.Owners == "parent" || slices.Contains(locs.Generate.OutsideCluster, r.Kind) {
+		if l == nil || l.Owners == "parent" || locs.OutsideCluster(r.Kind) {
 			// a parameter is owned through its parent, which has rows of its own
-			if l == nil || slices.Contains(locs.Generate.OutsideCluster, r.Kind) {
+			if l == nil || locs.OutsideCluster(r.Kind) {
 				skipped = append(skipped, r)
 			}
 			continue

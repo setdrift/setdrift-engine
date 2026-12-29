@@ -4,6 +4,7 @@ package kustomize
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -164,22 +165,31 @@ func (d *restoreData) desktopAPIs(p *playbook, kinds map[string][]string, needs 
 	p.printf("| API group | Kinds |\n|---|---|\n")
 	// writing a table row per api group
 	for _, g := range sortedMapKeys(kinds) {
-		p.printf("| `%s` | %s |\n", cell(g), cell(strings.Join(kinds[g], ", ")))
+		spans := make([]string, len(kinds[g]))
+		// the kinds come from the snapshot, so each is a code span, codeCell is defined in restore_secrets.go
+		for i, k := range kinds[g] {
+			spans[i] = codeCell(k)
+		}
+		p.printf("| `%s` | %s |\n", cell(g), strings.Join(spans, ", "))
 	}
 	p.printf("\n**On any other cluster, install %s first.**\n", what)
 	// checking if its for the spin operator, if so cert-manager is there for its webhook
 	if needs[spinOperator.chart] {
 		p.printf("The spin operator's webhook gets its certificate from cert-manager.\n")
 	}
-	v := d.desktopChartVersion(certManager)
+	// invoking desktopVersion for the version Rancher Desktop used, empty when the snapshot shows none or one that isnt a version, its defined below
+	v, bad := desktopVersion(d.desktopChartVersion(certManager))
 	// invoking certManagerCRDsValue for the value that has the chart install its CRDs, its defined below
 	crds := certManagerCRDsValue(v)
 	cmd := fmt.Sprintf(`helm --kube-context "$DST" install cert-manager %s -n cert-manager --create-namespace --set %s`, certManagerChart, crds)
-	// checking if the snapshot shows the version Rancher Desktop used, if so the command installs the same one
-	if v != "" {
+	// checking if the snapshot shows the version Rancher Desktop used, if so the command installs the same one, otherwise the latest
+	switch {
+	case v != "":
 		p.printf("Rancher Desktop used cert-manager %s. Its chart installs the same\nCRDs with `%s`.\n\n", v, crds)
-		cmd += " --version " + text.ShellQuote(v)
-	} else {
+		cmd += " --version " + shellWord(v)
+	case bad:
+		p.printf("The snapshot's cert-manager version isn't a version number, so this\ninstalls the latest. Its chart installs the same CRDs with `%s`.\n\n", crds)
+	default:
 		p.printf("The snapshot doesn't show which cert-manager version Rancher Desktop\nused. Its chart installs the same CRDs with `%s`.\n\n", crds)
 	}
 	p.code(cmd)
@@ -193,6 +203,20 @@ func (d *restoreData) desktopAPIs(p *playbook, kinds map[string][]string, needs 
 		p.printf("These objects are in the %s set only. Once the CRDs are in, apply that\n"+
 			"set when you apply the export.\n\n", PlatformName(string(d.cls.Distribution)))
 	}
+}
+
+// releaseVersion is a release version as charts and labels write it, like v1.22.0, 0.6.1 or 1.2.3-rc.1+k3s1, and nothing else
+// TODO merge with chartVersion in restore_k3s.go once #468 lands, its the same pattern
+var releaseVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?(\+[0-9A-Za-z.]+)?$`)
+
+// desktopVersion gives back v if its a release version, otherwise empty, and bad when v was there but isnt one
+// the version comes from a label, which a crafted or --from-dir snapshot can fill with anything, so only a version reaches the prose, the URL and the commands
+func desktopVersion(v string) (string, bool) {
+	// checking if its empty or a release version, if so it goes back as it is
+	if v == "" || releaseVersion.MatchString(v) {
+		return v, false
+	}
+	return "", true
 }
 
 // certManagerCRDsValue gives back the chart value that has cert-manager's chart install its CRDs, crds.enabled=true since v1.15 and installCRDs=true before
@@ -209,23 +233,27 @@ func certManagerCRDsValue(version string) string {
 
 // spinOperatorInstall writes the spin operator's part of the step, its CRDs, the containerd-shim-spin executor Rancher Desktop creates too, and its chart, as SpinKube installs them
 func (d *restoreData) spinOperatorInstall(p *playbook) {
-	v := d.desktopChartVersion(spinOperator)
+	// invoking desktopVersion for the version Rancher Desktop used, empty when the snapshot shows none or one that isnt a version, its defined below
+	v, bad := desktopVersion(d.desktopChartVersion(spinOperator))
 	// the release files, of the version Rancher Desktop used or the latest
 	files := spinOperatorReleases + "/latest/download/"
 	helm := fmt.Sprintf(`helm --kube-context "$DST" install spin-operator %s -n spin-operator --create-namespace --wait`, spinOperatorChart)
 	// checking if the snapshot shows the version Rancher Desktop used, if so the commands install the same one
 	p.printf("Then install the spin operator's CRDs, the `containerd-shim-spin`\n" +
 		"executor SpinApps use by default, and its chart.")
-	if v != "" {
+	switch {
+	case v != "":
 		p.printf(" Rancher Desktop used\nversion %s.\n\n", v)
 		files = spinOperatorReleases + "/download/v" + strings.TrimPrefix(v, "v") + "/"
-		helm += " --version " + text.ShellQuote(v)
-	} else {
+		helm += " --version " + shellWord(v)
+	case bad:
+		p.printf(" The snapshot's version isn't\na version number, so these install the latest.\n\n")
+	default:
 		p.printf(" The snapshot doesn't show\nwhich version Rancher Desktop used.\n\n")
 	}
 	p.code(
-		`kubectl --context "$DST" apply -f `+files+"spin-operator.crds.yaml",
-		`kubectl --context "$DST" apply -f `+files+"spin-operator.shim-executor.yaml",
+		`kubectl --context "$DST" apply -f `+shellWord(files+"spin-operator.crds.yaml"),
+		`kubectl --context "$DST" apply -f `+shellWord(files+"spin-operator.shim-executor.yaml"),
 		helm)
 	p.printf("SpinApps run only on nodes with the Spin shim, which Rancher Desktop\n"+
 		"ships itself. SpinKube's runtime class manager installs it, see\n"+
@@ -265,7 +293,8 @@ func (d *restoreData) desktopRuntimeUses() (map[string]string, map[string][]stri
 			// checking if it names one of Rancher Desktop's classes
 			if _, ok := classes[name]; ok {
 				r := w.resource
-				uses[name] = append(uses[name], r.Kind+" "+r.Namespace+"/"+r.Name)
+				// the name comes from the snapshot, so its a code span, codeCell is defined in restore_secrets.go
+				uses[name] = append(uses[name], textCell(r.Kind)+" "+codeCell(r.Namespace+"/"+r.Name))
 				break
 			}
 		}
@@ -283,7 +312,7 @@ func desktopRuntimes(p *playbook, classes map[string]string, uses map[string][]s
 	p.printf("| RuntimeClass | Handler | Used by |\n|---|---|---|\n")
 	// writing a table row per class
 	for _, n := range names {
-		p.printf("| `%s` | `%s` | %s |\n", cell(n), cell(classes[n]), cell(strings.Join(sortedCopy(uses[n]), ", ")))
+		p.printf("| `%s` | `%s` | %s |\n", cell(n), cell(classes[n]), strings.Join(sortedCopy(uses[n]), ", "))
 	}
 	p.printf("\n**On any other cluster, install the shims on the nodes, then create the\n" +
 		"classes.** A class's handler must be the shim's runtime name in the nodes'\n" +
@@ -295,7 +324,7 @@ func desktopRuntimes(p *playbook, classes map[string]string, uses map[string][]s
 		if i > 0 {
 			lines = append(lines, "---")
 		}
-		lines = append(lines, "apiVersion: node.k8s.io/v1", "kind: RuntimeClass", "metadata:", "  name: "+n, "handler: "+classes[n])
+		lines = append(lines, "apiVersion: node.k8s.io/v1", "kind: RuntimeClass", "metadata:", "  name: "+yamlString(n), "handler: "+yamlString(classes[n]))
 	}
 	p.code(append(append([]string{`kubectl --context "$DST" apply -f - <<'EOF'`}, lines...), "EOF")...)
 	// checking if the Spin class is among them, if so the step says how SpinKube names its own

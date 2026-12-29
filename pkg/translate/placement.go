@@ -30,6 +30,7 @@ var sourceValuedLabels = map[string]string{
 // placement takes a patch, the object's reference and the object, and rewrites the node labels its Pod template selects on, in its nodeSelector and its nodeAffinity, and the tolerations it carries
 // a node pool label keeps its pool name under the target's key, the target creating pools of the same names
 // a spot label becomes the target's, with the toleration the target's spot taint needs
+// a rule against spot stays off spot, as required node affinity on the target's spot labels
 // any other node label of another platform goes, like a label whose values are the source's own instance types or zones, since no node on the target carries it, and the README says the placement was relaxed
 func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructured) {
 	// invoking podSpecPath to find where the Pod spec is in this kind of object, its defined below
@@ -54,6 +55,13 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 	selChanged := false
 	// going through the labels in sorted order, so the ops and notes come out the same every run
 	for _, k := range slices.Sorted(maps.Keys(sel)) {
+		// checking if it keeps the Pods off spot, a nodeSelector can't say NotIn, so it moves to the required node affinity
+		if t.antiSpot(k, "In", []string{sel[k]}) {
+			pl.offSpot = true
+			selChanged = true
+			pl.p.Why = append(pl.p.Why, fmt.Sprintf("spot label %s=%s stays off spot: on %s that's %s, moved to the required node affinity since a nodeSelector can't say NotIn", k, sel[k], t.tgt.Name, pl.offSpotText()))
+			continue
+		}
 		// invoking label to work out what the target selects instead, its defined below
 		nk, nop, nv, keep := pl.label(k, "In", []string{sel[k]})
 		// checking if the target needs another operator, a nodeSelector only matches a value, so the label goes with a note
@@ -76,33 +84,72 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 		p.Ops = append(p.Ops, Op{Op: "add", Path: path + "/nodeSelector", Value: newSel})
 	}
 	// the nodeAffinity, the same rules for each of its expressions
+	newAff, changed := aff, false
 	// checking if theres a node affinity to rewrite
 	if len(aff) > 0 {
-		// invoking affinity to rewrite it and checking if it changed, its defined below
-		if newAff, changed := pl.affinity(aff); changed {
-			other, _, _ := unstructured.NestedMap(o.Object, at("affinity")...)
-			// checking what is left, a new nodeAffinity is written, or it goes alone when the affinity holds pod affinities too, or the affinity itself goes
-			switch {
-			case len(newAff) > 0:
-				p.Ops = append(p.Ops, Op{Op: "add", Path: path + "/affinity/nodeAffinity", Value: newAff})
-			case len(other) > 1:
-				p.Ops = append(p.Ops, Op{Op: "remove", Path: path + "/affinity/nodeAffinity"})
-			default:
-				p.Ops = append(p.Ops, Op{Op: "remove", Path: path + "/affinity"})
-			}
+		// invoking affinity to rewrite it, its defined below
+		newAff, changed = pl.affinity(aff)
+	}
+	// checking if the selector kept the Pods off spot, if so each required term does now
+	if pl.offSpot {
+		newAff = pl.requireOffSpot(newAff)
+		changed = true
+		pl.affChanged = true
+	}
+	if changed {
+		other, _, _ := unstructured.NestedMap(o.Object, at("affinity")...)
+		// checking what is left, a new nodeAffinity is written, under a new affinity when there was none, or it goes alone when the affinity holds pod affinities too, or the affinity itself goes
+		switch {
+		case len(newAff) > 0 && len(other) == 0:
+			p.Ops = append(p.Ops, Op{Op: "add", Path: path + "/affinity", Value: map[string]any{"nodeAffinity": newAff}})
+		case len(newAff) > 0:
+			p.Ops = append(p.Ops, Op{Op: "add", Path: path + "/affinity/nodeAffinity", Value: newAff})
+		case len(other) > 1:
+			p.Ops = append(p.Ops, Op{Op: "remove", Path: path + "/affinity/nodeAffinity"})
+		default:
+			p.Ops = append(p.Ops, Op{Op: "remove", Path: path + "/affinity"})
 		}
 	}
 	// tolerations keyed by another platform's node labels go, like its spot or pool taints, the target's spot taint is tolerated when it has one
+	// a toleration of another platform's GPU taint becomes one of the target's, unless it tolerates the target's too
 	tn := t.tgt.Translate.Nodes
 	var newTols []any
 	tolsChanged := false
+	// gpuFrom is the GPU taint a dropped toleration was for, as platform name and taint, and gpuKept is set when a kept one already tolerates the target's
+	var gpuFrom []string
+	gpuKept := false
 	// going through the tolerations, keeping the ones that arent another platform's
 	for _, tol := range tols {
 		tm, _ := tol.(map[string]any)
 		key, _ := tm["key"].(string)
+		// checking if the target has a GPU taint and the toleration is for one
+		if len(tn.GPUTaints) > 0 {
+			// checking if it tolerates the target's own GPU taint, if so it stays as it is
+			if slices.ContainsFunc(tn.GPUTaints, func(g string) bool { return tolerates(tm, g) }) {
+				gpuKept = true
+				newTols = append(newTols, tol)
+				continue
+			}
+			// invoking foreignGPUTaint and checking if it tolerates another platform's GPU taint, if so it goes and the target's is tolerated instead, its defined below
+			if name, g := t.foreignGPUTaint(tm); g != "" {
+				gpuFrom = []string{name, g}
+				tolsChanged = true
+				continue
+			}
+		}
 		// invoking NodeLabelOwners and foreign and checking if the key is another platform's, if so the toleration goes, theyre defined in pkg/capability/capability.go and translate.go
-		if key != "" && t.foreign(t.m.NodeLabelOwners(key)) {
+		if owners := t.m.NodeLabelOwners(key); key != "" && t.foreign(owners) {
 			tolsChanged = true
+			p.Why = append(p.Why, fmt.Sprintf("toleration for %s's taint %s removed: no %s node carries it", names(t.m, owners), key, t.tgt.Name))
+			continue
+		}
+		// invoking poolToleration and checking if its keyed by the target's own pool label and the profile renames its pool, if so it tolerates the new pool, its defined below
+		if to, ok := pl.poolToleration(tm); ok {
+			nt := maps.Clone(tm)
+			nt["value"] = to
+			newTols = append(newTols, nt)
+			tolsChanged = true
+			p.Why = append(p.Why, fmt.Sprintf("toleration for %s=%s becomes one for %s=%s, the target profile's map.nodePools", key, tm["value"], key, to))
 			continue
 		}
 		newTols = append(newTols, tol)
@@ -113,6 +160,12 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 		newTols = append(newTols, map[string]any{"key": s.TaintedBy(), "operator": "Equal", "value": s.Value, "effect": "NoSchedule"})
 		tolsChanged = true
 		p.Why = append(p.Why, fmt.Sprintf("toleration for %s's spot taint %s=%s:NoSchedule added, so the Pods can schedule on spot nodes", t.tgt.Name, s.TaintedBy(), s.Value))
+	}
+	// checking if a toleration of another platform's GPU taint went and no kept one tolerates the target's, if so a toleration for the target's first GPU taint is added
+	if gpuFrom != nil && !gpuKept {
+		g := tn.GPUTaints[0]
+		newTols = append(newTols, taintToleration(g))
+		p.Why = append(p.Why, fmt.Sprintf("toleration for %s's GPU taint %s becomes one for %s's GPU taint %s, so the Pods can schedule on GPU nodes", gpuFrom[0], gpuFrom[1], t.tgt.Name, g))
 	}
 	// checking if the selector, the affinity and the tolerations are all as they were, if so the patch gets no placement op
 	if !selChanged && !pl.affChanged && !tolsChanged {
@@ -137,6 +190,8 @@ type placer struct {
 	ref string
 	// set when a label asks for spot capacity, so the target's spot toleration is added
 	spot bool
+	// set when a nodeSelector label keeps the Pods off spot, so the required node affinity does
+	offSpot bool
 	// set when the node affinity changed
 	affChanged bool
 }
@@ -154,13 +209,21 @@ func (pl *placer) label(k, op string, values []string) (string, string, []string
 	// invoking isPoolKey and foreign and checking if its another platform's node pool label and the target has one, if so it becomes the target's, theyre defined below and in translate.go
 	if t.isPoolKey(k) && t.foreign(t.m.NodeLabelOwners(k)) && len(tn.Pools) > 0 {
 		nk := tn.Pools[0]
-		// checking if it names one pool, the reason then names it
-		if len(values) == 1 {
-			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s=%s: create %s pool named %s", shown, nk, values[0], text.A(t.tgt.Name), values[0]))
-		} else {
-			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s with the same values: create %s pools of those names", shown, nk, t.tgt.Name))
+		// invoking poolNames for the target's pool names, the profile's where it maps one, its defined below
+		nv, kept, mapped := pl.poolNames(values)
+		why := fmt.Sprintf("node pool label %s becomes %s", expr(k, op, values), expr(nk, op, nv))
+		// checking if the profile mapped a pool, if so the reason names it
+		if mapped {
+			why += ", the target profile's map.nodePools"
 		}
-		return nk, op, values, true
+		// invoking poolsToCreate for the pools the target needs, only In asks for a pool, its defined below
+		if create := pl.poolsToCreate(op, kept); len(create) == 1 {
+			why += fmt.Sprintf(": create %s pool named %s", text.A(t.tgt.Name), create[0])
+		} else if len(create) > 1 {
+			why += fmt.Sprintf(": create %s pools named %s", t.tgt.Name, strings.Join(create, ","))
+		}
+		pl.p.Why = append(pl.p.Why, why)
+		return nk, op, nv, true
 	}
 	// invoking gpuCountOf and foreign and checking if its another platform's GPU count label and the target has one, if so it becomes the target's, theyre defined below and in translate.go
 	if src := t.gpuCountOf(k); src != nil && t.foreign(t.m.NodeLabelOwners(k)) && len(tn.GPUCount) > 0 {
@@ -240,17 +303,125 @@ func (pl *placer) label(k, op string, values []string) (string, string, []string
 	}
 	// invoking poolless and checking if its the platform's own pool label on a variant without node pools, like GKE Autopilot, if so it goes with a note, its defined in variant.go
 	if t.poolless(k) {
+		// invoking markPools so the profile's entries for these pools arent noted as matching nothing, its defined below
+		pl.markPools(values)
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s removed: %s %s has no node pools to select", shown, t.tgt.Name, t.variant.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s %s manages the nodes, so %s matches no node; ask for the hardware another way, like a compute class", pl.ref, t.tgt.Name, t.variant.Name, shown))
 		return "", "", nil, false
 	}
+	// checking if its the target's own pool label and the profile maps one of its pools, like within one cloud, if so the pools are renamed
+	if t.isPoolKey(k) && !t.foreign(t.m.NodeLabelOwners(k)) {
+		// checking if its Karpenter's NodePool label, if so the pin keeps its pools, the NodePools keep their names, a note says so for the entries it would have used
+		if k == karpenterPoolLabel {
+			if hit := pl.markPools(values); len(hit) > 0 {
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s kept, since its NodePool keeps its name. The target profile's map.nodePools.%s isn't applied to Karpenter NodePool pins, so rename the NodePool and the pin together by hand", pl.ref, shown, strings.Join(hit, ",")))
+			}
+			return k, op, values, true
+		}
+		if nv, _, mapped := pl.poolNames(values); mapped {
+			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node pool label %s becomes %s, the target profile's map.nodePools", expr(k, op, values), expr(k, op, nv)))
+			return k, op, nv, true
+		}
+	}
 	// checking if its any other label of another platform, if so it goes with a note
 	if t.foreign(t.m.NodeLabelOwners(k)) {
+		// checking if its a pool label, if so the profile's entries for its pools arent noted as matching nothing
+		if t.isPoolKey(k) {
+			pl.markPools(values)
+		}
 		pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s removed: no %s node carries it", shown, t.tgt.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: placement relaxed, %s has no %s equivalent; add %s node label to pin it again", pl.ref, shown, t.tgt.Name, text.A(t.tgt.Name)))
 		return "", "", nil, false
 	}
 	return k, op, values, true
+}
+
+// karpenterPoolLabel is Karpenter's label naming a node's NodePool, a pool label on EKS and AKS whose pools are NodePool objects in the export
+const karpenterPoolLabel = "karpenter.sh/nodepool"
+
+// expr takes a label key, an operator and values and gives back how a reason shows them, key=values for In and the operator between them otherwise
+func expr(k, op string, values []string) string {
+	if op == "In" {
+		return k + "=" + strings.Join(values, ",")
+	}
+	return strings.TrimSpace(k + " " + op + " " + strings.Join(values, ","))
+}
+
+// poolNames takes a pool label's values and gives back the target's pool names, each the profile's map.nodePools gives or the same name, the values it doesnt map, and whether any was mapped
+func (pl *placer) poolNames(values []string) ([]string, []string, bool) {
+	t := pl.t
+	if t.profile == nil || len(t.profile.Map.NodePools) == 0 {
+		return values, values, false
+	}
+	out := make([]string, 0, len(values))
+	var kept []string
+	mapped := false
+	for _, v := range values {
+		// checking if the profile names the pool's target, if so its marked used for the note on entries that matched nothing
+		if to, ok := t.profile.Map.NodePools[v]; ok {
+			t.used["nodePools/"+v] = true
+			v = to
+			mapped = true
+		} else {
+			kept = append(kept, v)
+		}
+		// checking if an earlier value already became the same pool, two source pools can map to one
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out, kept, mapped
+}
+
+// poolsToCreate takes a pool label's operator and the values the profile doesnt map, and gives back the pools to create on the target, each once
+// only In asks for a pool, and a value that's a map target is a pool the profile already says the target has
+func (pl *placer) poolsToCreate(op string, kept []string) []string {
+	if op != "In" {
+		return nil
+	}
+	var out []string
+	for _, v := range kept {
+		// checking if its a pool the profile maps to, or one already listed, if so it isnt listed again
+		if slices.Contains(out, v) || (pl.t.profile != nil && slices.Contains(slices.Collect(maps.Values(pl.t.profile.Map.NodePools)), v)) {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// markPools takes a pool label's values that the translation keeps or removes as they are, marks the profile's map.nodePools entries for them used, and gives back those entries
+// the pin matched the entry, so the note on entries that matched nothing would be wrong
+func (pl *placer) markPools(values []string) []string {
+	t := pl.t
+	if t.profile == nil {
+		return nil
+	}
+	var hit []string
+	for _, v := range values {
+		if _, ok := t.profile.Map.NodePools[v]; ok {
+			t.used["nodePools/"+v] = true
+			hit = append(hit, v)
+		}
+	}
+	return hit
+}
+
+// poolToleration takes a toleration and, within one cloud, renames the pool its value names when its keyed by the target's own pool label and the profile maps the pool, giving back the new value and whether it changed
+// across clouds a toleration keyed by another platform's pool label goes, and Karpenter's NodePools keep their names
+func (pl *placer) poolToleration(tm map[string]any) (string, bool) {
+	t := pl.t
+	key, _ := tm["key"].(string)
+	v, _ := tm["value"].(string)
+	if t.profile == nil || v == "" || key == karpenterPoolLabel || !t.isPoolKey(key) || t.foreign(t.m.NodeLabelOwners(key)) {
+		return "", false
+	}
+	to, ok := t.profile.Map.NodePools[v]
+	if !ok {
+		return "", false
+	}
+	t.used["nodePools/"+v] = true
+	return to, to != v
 }
 
 // affinity takes a nodeAffinity and rewrites its expressions by label's rules, giving back the new nodeAffinity and whether it changed
@@ -325,6 +496,14 @@ func (pl *placer) expressions(term map[string]any) (map[string]any, bool, bool) 
 		for _, v := range asSlice(em["values"]) {
 			values = append(values, fmt.Sprint(v))
 		}
+		// checking if it keeps the Pods off spot, if so it becomes the target's spot labels NotIn spot
+		if pl.t.antiSpot(k, op, values) {
+			pl.affChanged = true
+			shown := strings.TrimSpace(k + " " + op + " " + strings.Join(values, ","))
+			pl.p.Why = append(pl.p.Why, fmt.Sprintf("spot label %s stays off spot: on %s that's %s", shown, pl.t.tgt.Name, pl.offSpotText()))
+			newExprs = withExprs(newExprs, pl.offSpotExprs())
+			continue
+		}
 		// invoking label to work out what the target selects instead, its defined above
 		nk, nop, nv, keep := pl.label(k, op, values)
 		// checking if the label goes, if so the expression goes with it
@@ -356,6 +535,117 @@ func (pl *placer) expressions(term map[string]any) (map[string]any, bool, bool) 
 	}
 	had := len(exprs)+len(fields) > 0
 	return nt, had, len(newExprs)+len(fields) > 0
+}
+
+// antiSpot takes a label key, operator and values and tells if they keep Pods off another platform's spot nodes, and the target has spot labels to say so
+// In only on-demand values, like gke-spot=false or capacityType=ON_DEMAND, NotIn only spot values, or DoesNotExist on a label only spot nodes carry
+// other values, like CAPACITY_BLOCK or reserved, are narrower pins and go through label
+func (t *translator) antiSpot(k, op string, values []string) bool {
+	if len(t.tgt.Translate.Nodes.Spot) == 0 || !t.foreign(t.m.NodeLabelOwners(k)) || len(values) == 0 && op != "DoesNotExist" {
+		return false
+	}
+	spot := func(v string) bool { return t.spotOf(k, v) }
+	onDemand := func(v string) bool { return t.onDemandOf(k, v) }
+	switch op {
+	case "In":
+		return !slices.ContainsFunc(values, func(v string) bool { return !onDemand(v) })
+	case "NotIn":
+		// on a label only spot nodes carry, NotIn spot and on-demand values leaves the nodes without it, the on-demand ones
+		if s := t.spotKey(k); s != nil && s.SpotOnly && slices.ContainsFunc(values, spot) {
+			return !slices.ContainsFunc(values, func(v string) bool { return !spot(v) && !onDemand(v) })
+		}
+		return !slices.ContainsFunc(values, func(v string) bool { return !spot(v) })
+	case "DoesNotExist":
+		s := t.spotKey(k)
+		return s != nil && s.SpotOnly
+	}
+	return false
+}
+
+// onDemandOf takes a label key and value and tells if they mark on-demand capacity on any platform
+func (t *translator) onDemandOf(k, v string) bool {
+	return slices.ContainsFunc(t.m.Platforms, func(p capability.Platform) bool {
+		return slices.ContainsFunc(p.Translate.Nodes.Spot, func(s capability.SpotLabel) bool { return s.Key == k && s.OnDemand != "" && s.OnDemand == v })
+	})
+}
+
+// spotKey takes a label key and gives back the spot label of any platform with that key, nil when its none
+func (t *translator) spotKey(k string) *capability.SpotLabel {
+	for _, p := range t.m.Platforms {
+		if i := slices.IndexFunc(p.Translate.Nodes.Spot, func(s capability.SpotLabel) bool { return s.Key == k }); i >= 0 {
+			return &p.Translate.Nodes.Spot[i]
+		}
+	}
+	return nil
+}
+
+// offSpotExprs gives back the expressions keeping Pods off the target's spot nodes, NotIn spot on each of its spot label keys
+// NotIn matches a node without the label too, so every key is safe to ask, and Karpenter's nodes carry only its own
+func (pl *placer) offSpotExprs() []any {
+	var out []any
+	seen := map[string]bool{}
+	for _, s := range pl.t.tgt.Translate.Nodes.Spot {
+		if seen[s.Key] {
+			continue
+		}
+		seen[s.Key] = true
+		out = append(out, map[string]any{"key": s.Key, "operator": "NotIn", "values": []any{s.Value}})
+	}
+	return out
+}
+
+// offSpotText gives back the target's off-spot expressions as text, for the reasons
+func (pl *placer) offSpotText() string {
+	var parts []string
+	for _, e := range pl.offSpotExprs() {
+		em := e.(map[string]any)
+		parts = append(parts, fmt.Sprintf("%s NotIn %s", em["key"], em["values"].([]any)[0]))
+	}
+	return strings.Join(parts, " and ")
+}
+
+// requireOffSpot takes a nodeAffinity and gives it back with the off-spot expressions ANDed into each required term, or in a new term when it has none
+func (pl *placer) requireOffSpot(aff map[string]any) map[string]any {
+	out := maps.Clone(aff)
+	if out == nil {
+		out = map[string]any{}
+	}
+	req, _ := out["requiredDuringSchedulingIgnoredDuringExecution"].(map[string]any)
+	req = maps.Clone(req)
+	if req == nil {
+		req = map[string]any{}
+	}
+	terms, _ := req["nodeSelectorTerms"].([]any)
+	var newTerms []any
+	for _, term := range terms {
+		tm, _ := term.(map[string]any)
+		exprs, _ := tm["matchExpressions"].([]any)
+		fields, _ := tm["matchFields"].([]any)
+		// checking if the term is null or empty, if so it matches no node and is kept as it is, the expressions ANDed in would make it match off-spot nodes
+		if len(exprs) == 0 && len(fields) == 0 {
+			newTerms = append(newTerms, term)
+			continue
+		}
+		nt := maps.Clone(tm)
+		nt["matchExpressions"] = withExprs(slices.Clone(exprs), pl.offSpotExprs())
+		newTerms = append(newTerms, nt)
+	}
+	if len(newTerms) == 0 {
+		newTerms = []any{map[string]any{"matchExpressions": pl.offSpotExprs()}}
+	}
+	req["nodeSelectorTerms"] = newTerms
+	out["requiredDuringSchedulingIgnoredDuringExecution"] = req
+	return out
+}
+
+// withExprs takes expressions and more, and appends each of the more not already there
+func withExprs(exprs, more []any) []any {
+	for _, m := range more {
+		if !slices.ContainsFunc(exprs, func(e any) bool { return fmt.Sprint(e) == fmt.Sprint(m) }) {
+			exprs = append(exprs, m)
+		}
+	}
+	return exprs
 }
 
 // asSlice takes a value and gives it back as a slice, nil when it isnt one
@@ -429,6 +719,60 @@ func (t *translator) spotOf(k, v string) bool {
 	return slices.ContainsFunc(t.m.Platforms, func(p capability.Platform) bool {
 		return slices.ContainsFunc(p.Translate.Nodes.Spot, func(s capability.SpotLabel) bool { return s.Key == k && s.Value == v })
 	})
+}
+
+// foreignGPUTaint takes a toleration and gives back the name of the first platform other than the target with a GPU taint it tolerates, and that taint, empty when its none
+func (t *translator) foreignGPUTaint(tol map[string]any) (string, string) {
+	// going through the other platforms and their GPU taints
+	for _, p := range t.m.Platforms {
+		// checking if its the target, its own GPU taints are kept
+		if p.Distribution == t.to {
+			continue
+		}
+		// checking each GPU taint, the first one tolerated is given back
+		for _, g := range p.Translate.Nodes.GPUTaints {
+			if tolerates(tol, g) {
+				return p.Name, g
+			}
+		}
+	}
+	return "", ""
+}
+
+// splitTaint takes a taint as key=value:Effect, or key:Effect without a value, and gives back its key, value and effect
+func splitTaint(taint string) (string, string, string) {
+	kv, effect, _ := strings.Cut(taint, ":")
+	k, v, _ := strings.Cut(kv, "=")
+	return k, v, effect
+}
+
+// tolerates takes a toleration and a taint as key=value:Effect and tells if the toleration tolerates it, the way the scheduler matches them
+// a toleration without a key tolerates every taint only with Exists, a wildcard like that tolerates any GPU taint, so it stays
+func tolerates(tol map[string]any, taint string) bool {
+	k, v, effect := splitTaint(taint)
+	tk, _ := tol["key"].(string)
+	op, _ := tol["operator"].(string)
+	tv, _ := tol["value"].(string)
+	te, _ := tol["effect"].(string)
+	// checking if the toleration names another effect, an empty one matches every effect
+	if te != "" && te != effect {
+		return false
+	}
+	// checking if its an Exists, which matches the key alone, any key when it has none
+	if op == "Exists" {
+		return tk == "" || tk == k
+	}
+	return tk == k && tv == v
+}
+
+// taintToleration takes a taint as key=value:Effect and gives back the toleration for it, Exists when the taint has no value
+func taintToleration(taint string) map[string]any {
+	k, v, effect := splitTaint(taint)
+	// checking if the taint has no value, if so the toleration matches the key alone
+	if v == "" {
+		return map[string]any{"key": k, "operator": "Exists", "effect": effect}
+	}
+	return map[string]any{"key": k, "operator": "Equal", "value": v, "effect": effect}
 }
 
 // joinPointer takes path parts and joins them into a JSON pointer, escaping each, escape is defined in translate.go

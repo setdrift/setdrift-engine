@@ -2,7 +2,10 @@
 # checks what ExternalDNS and Config Connector leave on their objects and what export, provenance and restore do with them, against the real controllers on a one-node kind cluster, for free
 # ExternalDNS runs from its official chart with the in-memory provider, so it writes records nowhere, and with its crd registry, so its ownership records are objects in the cluster
 # Config Connector runs from its operator bundle in cluster mode with a key made up for the run, for an account that doesnt exist and a token address on the pod's own loopback,
-# so every call it makes to Google Cloud fails inside the pod and nothing leaves the cluster, its webhook and controller still act on each object
+# so every call it makes to Google Cloud fails inside the pod, its webhook and controller still act on each object
+# a NetworkPolicy also blocks egress from cnrm-system to anything outside the cluster, it allows only cluster addresses (DNS, Services, pods) and the API server,
+# kindnet enforces it, and a probe shows it's blocked before Config Connector starts, so Config Connector's pods cant reach Google Cloud even if the token step changed
+# the operator in configconnector-operator-system and ExternalDNS arent under the policy, neither calls a cloud, ExternalDNS's in-memory provider writes nowhere
 # it creates a DNSEndpoint, a Service with ExternalDNS's hostname annotation, and Config Connector DNS and Artifact Registry objects three ways (kubectl create, kubectl apply --server-side
 # and helm install), plus a zone applied with the finalizers Config Connector puts on a resource it has reconciled, like one copied from a GKE cluster, exports the cluster with setdrift
 # and checks each export, then follows the RESTORE.md cloud resources step with the same cluster as source and target, and creates the DNSEndpoint again from its export
@@ -27,9 +30,11 @@ out=${OUT:-$HOME/.cache/setdrift-e2e/kind-dns-operators-$run}
 export KUBECONFIG=$work/kubeconfig
 
 # the pinned ExternalDNS chart and Config Connector operator bundle, each with the digest of the file at its version, neither publishes a sum
-externaldns_chart_version=${EXTERNALDNS_CHART_VERSION:-1.24.0}
+externaldns_chart_pin=1.24.0
+externaldns_chart_version=${EXTERNALDNS_CHART_VERSION:-$externaldns_chart_pin}
 externaldns_chart_sha256=ebd3e13e32fca4aabf9d07090cca8c4bf4f73bcc89e5254e5650388bdac2e34a
-kcc_version=${KCC_VERSION:-1.163.0}
+kcc_pin=1.163.0
+kcc_version=${KCC_VERSION:-$kcc_pin}
 kcc_bundle_sha256=5b8c638286643426c3df8a8e15ed8543acb7c83fd40d7a43e7054da92319b811
 pod_image=public.ecr.aws/docker/library/busybox:1.36
 domain=shop.acme.example
@@ -73,8 +78,20 @@ fi
 say "downloading ExternalDNS chart $externaldns_chart_version and Config Connector $kcc_version"
 helm_in pull external-dns --repo https://kubernetes-sigs.github.io/external-dns/ --version "$externaldns_chart_version" -d "$work" >/dev/null
 curl -fsSL -o "$work/kcc.tgz" "https://storage.googleapis.com/configconnector-operator/$kcc_version/release-bundle.tar.gz"
-if [[ -z ${EXTERNALDNS_CHART_VERSION:-}${KCC_VERSION:-} ]]; then
-  (cd "$work" && shasum -a 256 -c <(printf '%s  %s\n' "$externaldns_chart_sha256" "external-dns-$externaldns_chart_version.tgz" "$kcc_bundle_sha256" kcc.tgz) >/dev/null)
+# each file at its pinned version is checked against its digest, a version set by hand has no digest to check, so only that file is skipped
+sums=()
+if [[ $externaldns_chart_version == "$externaldns_chart_pin" ]]; then
+  sums+=("$externaldns_chart_sha256  external-dns-$externaldns_chart_version.tgz")
+else
+  echo "   not checking the ExternalDNS chart, $externaldns_chart_version isnt the pinned $externaldns_chart_pin"
+fi
+if [[ $kcc_version == "$kcc_pin" ]]; then
+  sums+=("$kcc_bundle_sha256  kcc.tgz")
+else
+  echo "   not checking the Config Connector bundle, $kcc_version isnt the pinned $kcc_pin"
+fi
+if ((${#sums[@]} > 0)); then
+  (cd "$work" && shasum -a 256 -c <(printf '%s\n' "${sums[@]}") >/dev/null)
 fi
 mkdir -p "$work/kcc"
 tar xzf "$work/kcc.tgz" -C "$work/kcc"
@@ -88,6 +105,39 @@ k -n configconnector-operator-system rollout status sts/configconnector-operator
 # the key, made up for the run, for an account that doesnt exist, its token address is the pod's own loopback, so a token is never asked for outside the pod
 # the controller needs credentials to start, it reads them only when it calls Google Cloud
 k create namespace cnrm-system >/dev/null
+say "blocking egress from cnrm-system"
+# Config Connector's pods may reach the API server and anything in the cluster, nothing outside it
+# kindnet enforces NetworkPolicy, and the probe below shows it does before Config Connector starts
+node_ip=$(k get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+k apply -f - >/dev/null <<EOF
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: no-egress, namespace: cnrm-system}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+  - to: [{ipBlock: {cidr: 10.0.0.0/8}}]
+  - to: [{ipBlock: {cidr: $node_ip/32}}]
+    ports: [{port: 6443, protocol: TCP}]
+EOF
+# a probe waits until the policy engine has seen its address, then connects to Google Cloud's DNS API, the one the zones and record sets call,
+# in cnrm-system it must be blocked, and in a namespace with no policy it must connect, which shows the block is the policy's
+probe() {
+  k -n "$1" run egress-probe --image="$pod_image" --restart=Never --command -- \
+    sh -c 'sleep 10; nc -w 5 -z dns.googleapis.com 443 && echo open || echo blocked' >/dev/null
+  k -n "$1" wait --for=jsonpath='{.status.phase}'=Succeeded pod/egress-probe --timeout 2m >/dev/null
+  k -n "$1" logs egress-probe
+  k -n "$1" delete pod egress-probe --wait >/dev/null
+}
+k create namespace egress-control >/dev/null
+if [[ $(probe cnrm-system) == blocked && $(probe egress-control) == open ]]; then
+  ok "egress from cnrm-system is blocked"
+else
+  echo "egress from cnrm-system isnt shown blocked, stopping before Config Connector starts" >&2
+  exit 1
+fi
+k delete namespace egress-control --wait >/dev/null
 openssl genrsa -out "$work/fake.pem" 2048 2>/dev/null
 jq -n --rawfile key "$work/fake.pem" --arg p "$project" \
   '{type: "service_account", project_id: $p, private_key_id: "kind", private_key: $key, client_email: "kcc@\($p).iam.gserviceaccount.com", client_id: "1", token_uri: "http://127.0.0.1:1/token"}' >"$work/key.json"

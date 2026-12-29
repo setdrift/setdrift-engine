@@ -14,6 +14,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
@@ -181,6 +182,11 @@ func (t *translator) unusedNotes(objs []*unstructured.Unstructured) {
 	for _, k := range slices.Sorted(maps.Keys(t.profile.Map.Identities)) {
 		if !t.used["identities/"+k] {
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("the target profile's map.identities.%s matches no ServiceAccount in the export", k))
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(t.profile.Map.NodePools)) {
+		if !t.used["nodePools/"+k] {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("the target profile's map.nodePools.%s matches no node pool a Pod template selects", k))
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(t.profile.Map.Registries)) {
@@ -461,7 +467,7 @@ func (t *translator) moveClass(p *Patch, ref, cls, why string, src *capability.S
 		switch t.decide(Decision{Feature: "zone-redundancy/" + qualifiedName(p), What: what, Options: []string{MultiAZ, SingleZone}, Basis: Fingerprint([]any{p.Name, params, cls})}) {
 		case MultiAZ:
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY BY HAND: %s keeps its disks in several zones (%s), and its claims move to the target profile's class %s. Check %s keeps disks in several zones, or replicate the data yourself", ref, v, cls, cls))
-			t.r.Lost = append(t.r.Lost, Lost{What: ref + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, and the profile's class %s may not be", v, cls), ToDo: "Check the class, or replicate the data across zones"})
+			t.r.Lost = append(t.r.Lost, Lost{What: shellmd.TextCell(ref) + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, and the profile's class %s may not be", shellmd.TextCell(v), shellmd.TextCell(cls)), ToDo: "Check the class, or replicate the data across zones"})
 		case SingleZone:
 			p.Why = append(p.Why, fmt.Sprintf("its claims' disks may be kept in one zone by %s, as decided: the source kept them in several (%s)", cls, v))
 		}

@@ -61,8 +61,12 @@ func cmpName(name, tier string) string {
 }
 
 // holds tells if a tier's class takes the source's IOPS and throughput, a value of zero asks nothing
-func holds(tt *capability.StorageTier, iops, thr int) bool {
+// the throughput is in the source class's unit, converted to the tier's before its maximum is checked, like EBS's MiB/s against Azure's MB/s
+func holds(src, tt *capability.StorageTier, iops, thr int) bool {
 	pf := tt.Performance
+	if thr > 0 && pf != nil && src != nil && src.Performance != nil {
+		thr = convertThroughput(thr, src.Performance, pf)
+	}
 	if iops > 0 && (pf == nil || pf.IOPS == "" || (pf.MaxIOPS > 0 && iops > pf.MaxIOPS)) {
 		return false
 	}
@@ -74,8 +78,8 @@ func holds(tt *capability.StorageTier, iops, thr int) bool {
 
 // floorTier takes the tier a class maps to and the source's IOPS and throughput, and gives back the lowest tier from it up that holds them, for source-floor
 // ok is false when no tier of the target holds them, then the tier is the one given
-func (t *translator) floorTier(tt *capability.StorageTier, iops, thr int) (*capability.StorageTier, bool) {
-	if holds(tt, iops, thr) {
+func (t *translator) floorTier(src, tt *capability.StorageTier, iops, thr int) (*capability.StorageTier, bool) {
+	if holds(src, tt, iops, thr) {
 		return tt, true
 	}
 	at := slices.Index(tierRank, tt.Tier)
@@ -84,7 +88,7 @@ func (t *translator) floorTier(tt *capability.StorageTier, iops, thr int) (*capa
 		return tt, false
 	}
 	for _, name := range tierRank[at+1:] {
-		if up := t.targetTier(name); up != nil && holds(up, iops, thr) {
+		if up := t.targetTier(name); up != nil && holds(src, up, iops, thr) {
 			return up, true
 		}
 	}

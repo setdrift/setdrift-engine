@@ -5,7 +5,6 @@ package kustomize
 import (
 	"maps"
 	"slices"
-	"strings"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
 )
@@ -49,7 +48,7 @@ func (d *restoreData) policyEngines(p *playbook) {
 	p.printf("| Kind | Objects | Enforced by |\n|---|---|---|\n")
 	// listing each known kind with the engines that enforce it
 	for _, k := range slices.Sorted(maps.Keys(known)) {
-		p.printf("| `%s` | %d | %s |\n", cell(k), known[k], cell(rows[k].Engines()))
+		p.printf("| `%s` | %d | %s |\n", cell(k), known[k], textCell(rows[k].Engines()))
 	}
 	// listing each unknown kind, which the user checks by hand
 	for _, k := range slices.Sorted(maps.Keys(unknown)) {
@@ -58,7 +57,7 @@ func (d *restoreData) policyEngines(p *playbook) {
 	p.printf("\n")
 	// checking if some kinds arent known, if so the user is told to check them by hand
 	if len(unknown) > 0 {
-		p.printf("For %s, check by hand that the target runs the engine that enforces it.\n\n", strings.Join(slices.Sorted(maps.Keys(unknown)), ", "))
+		p.printf("For %s, check by hand that the target runs the engine that enforces it.\n\n", codeList(slices.Sorted(maps.Keys(unknown))))
 	}
 }
 

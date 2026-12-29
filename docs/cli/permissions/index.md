@@ -54,7 +54,7 @@ In short:
 
 | Command | Kubernetes | Cloud |
 |---|---|---|
-| `export` | `get`, `list` on what it exports; `list` on Secrets, namespaces and nodes, each optional | with `--cloud`, the AWS actions; none otherwise |
+| `export` | `get`, `list` on what it exports; `list` on Secrets, namespaces and nodes, each optional | with `--cloud`, the AWS, Azure or Google Cloud actions; none otherwise |
 | `diff` | the same as `export` for each live side; none for snapshots and directories | none |
 | `verify` | `get` and `patch` on what the export holds | none |
 | `export --from-dir`, `snapshot json`, `helm-postrender` | none | none |

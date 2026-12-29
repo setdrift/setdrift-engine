@@ -126,10 +126,10 @@ func TestRestorePlaybook(t *testing.T) {
 	for _, want := range []string{
 		"SRC=prod-ctx", "REGION=us-east-2", "2 objects that EKS creates", // platform left out
 		"aws eks list-pod-identity-associations", // no --aws
-		"arn:aws:iam::111122223333:role/web", "update-assume-role-policy --role-name web",
+		"arn:aws:iam::111122223333:role/web", "update-assume-role-policy --role-name=web",
 		"`arn:aws:s3:::my-bucket`", "`sg-0123456789abcdef0`",
 		`patch pv pvc-1 -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'`,
-		"--volume-id vol-0123456789abcdef0", "> restore/volumes/shop/data-db-0.snapshot", "SNAP=$(cat restore/volumes/shop/data-db-0.snapshot)", "Key=eks:eks-cluster-name", "restore/volumes/shop/data-db-0.yaml",
+		"--volume-id=vol-0123456789abcdef0", "> restore/volumes/shop/data-db-0.snapshot", "SNAP=$(cat restore/volumes/shop/data-db-0.snapshot)", "Key=eks:eks-cluster-name", "restore/volumes/shop/data-db-0.yaml",
 		"old.elb.amazonaws.com",
 		"install web web --repo https://charts.example.com -n web", "install api oci://registry.example.com/charts/api -n api",
 		"get storageclass gp2 >/dev/null 2>&1 || kubectl --context \"$DST\" apply -f restore/storageclasses/gp2.yaml",
@@ -193,8 +193,8 @@ func TestGeneratedSecrets(t *testing.T) {
 	root := ClusterDir(dir, "prod")
 	md := mustRead(t, filepath.Join(root, "RESTORE.md"))
 	for _, want := range []string{
-		"- Secret argocd/argocd-redis, by argocd-server",
-		"(Secret argocd/argocd-secret, merge: argocd-server writes the other keys)",
+		"- Secret `argocd/argocd-redis`, by `argocd-server`",
+		"(Secret `argocd/argocd-secret`, merge: `argocd-server` writes the other keys)",
 		`data: {"webhook.github.secret": .data["webhook.github.secret"]}`,
 		"--field-manager=setdrift-restore -f redacted/namespaces/argocd/secret/argocd-secret.yaml.redacted",
 	} {
@@ -260,15 +260,15 @@ func TestAddonConfigNotWritten(t *testing.T) {
 	}
 	// checking each add-on with configuration gets its lookup and its create command
 	for _, name := range []string{"agent", "plain"} {
-		lookup := `CONFIG=$(aws eks describe-addon --region "$REGION" --cluster-name prod --addon-name ` + name + ` --query addon.configurationValues --output text)`
-		create := `--addon-name ` + name + ` --addon-version v1 --configuration-values "$CONFIG"`
+		lookup := `CONFIG=$(aws eks describe-addon --region "$REGION" --cluster-name=prod --addon-name=` + name + ` --query addon.configurationValues --output text)`
+		create := `--addon-name=` + name + ` --addon-version=v1 --configuration-values "$CONFIG"`
 		// checking if the lookup or the create command is missing
 		if !strings.Contains(md, lookup) || !strings.Contains(md, create) {
 			t.Errorf("RESTORE.md lacks the lookup for %s:\n%s", name, md)
 		}
 	}
 	// checking if the add-on without configuration got a lookup
-	if strings.Contains(md, "--addon-name none --query") {
+	if strings.Contains(md, "--addon-name=none --query") {
 		t.Error("a configuration lookup for an add-on with none")
 	}
 }
@@ -323,9 +323,9 @@ func TestHelmRepoFromGitOps(t *testing.T) {
 		"install prom kube-prometheus-stack --repo https://prometheus-community.github.io/helm-charts",
 		"install nginx ingress-nginx --repo https://kubernetes.github.io/ingress-nginx",
 		"install podinfo-manual oci://ghcr.io/stefanprodan/charts/podinfo",
-		"install web <repo>/web",
-		"- prom: https://prometheus-community.github.io/helm-charts, as Argo CD Application argocd/monitoring installs it",
-		"- nginx: https://kubernetes.github.io/ingress-nginx, as Flux HelmRelease edge/ingress installs it",
+		"install web '<repo>/web'",
+		"- `prom`: `https://prometheus-community.github.io/helm-charts`, as Argo CD Application `argocd/monitoring` installs it",
+		"- `nginx`: `https://kubernetes.github.io/ingress-nginx`, as Flux HelmRelease `edge/ingress` installs it",
 		`helm --kube-context "$SRC" list -n shop --filter '^mystery$'`,
 	} {
 		// checking if the line is missing from RESTORE.md
@@ -360,7 +360,7 @@ func TestSecretsFilledByController(t *testing.T) {
 		"**Create these empty.**",
 		`apply --server-side --field-manager=setdrift-restore -f redacted/namespaces/argocd/secret/argocd-secret.yaml.redacted   # filled in by argocd-server`,
 		`kubectl --context "$DST" -n argocd rollout restart deployment,statefulset`,
-		"- Secret argocd/argocd-initial-admin-secret, by argocd-server",
+		"- Secret `argocd/argocd-initial-admin-secret`, by `argocd-server`",
 	} {
 		// checking if the line is missing from RESTORE.md
 		if !strings.Contains(md, want) {
@@ -428,6 +428,36 @@ func TestFillInFilesSecretLookingKey(t *testing.T) {
 	// checking the line was found and the key isnt shown
 	if strings.Contains(got, name) || !strings.Contains(got, "line 3: `data.redacted-") {
 		t.Errorf("fill in:\n%s", got)
+	}
+}
+
+// check RESTORE.md warns about the default ManagedResourceActivationPolicy only when its exported
+func TestDefaultActivationPolicyRestore(t *testing.T) {
+	const line = "**Check the default ManagedResourceActivationPolicy before applying.**"
+	for _, name := range []string{"default", "shop-aws"} {
+		s := &snapshotv1alpha1.Snapshot{
+			Cluster:  &snapshotv1alpha1.Cluster{Name: "prod"},
+			Producer: &snapshotv1alpha1.Producer{Version: "test"},
+			Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "apiextensions.crossplane.io/v1alpha1", Kind: "ManagedResourceActivationPolicy", Name: name,
+				ManifestJson: `{"apiVersion":"apiextensions.crossplane.io/v1alpha1","kind":"ManagedResourceActivationPolicy","metadata":{"name":"` + name + `"},"spec":{"activate":["*"]}}`,
+				Provenance:   &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_UNMANAGED}}},
+		}
+		dir := t.TempDir()
+		if err := (Emitter{SourceContext: "prod-ctx"}).Emit(s, dir); err != nil {
+			t.Fatal(err)
+		}
+		md := readFile(t, ClusterDir(dir, "prod"), "RESTORE.md")
+		if got, want := strings.Contains(md, line), name == "default"; got != want {
+			t.Errorf("%s: RESTORE.md has the warning %v, want %v:\n%s", name, got, want, md)
+		}
+		// checking the warning names the file the export wrote and its kustomization
+		const file = "cluster-scoped/managedresourceactivationpolicy.apiextensions.crossplane.io/default.yaml"
+		if name == "default" {
+			readFile(t, ClusterDir(dir, "prod"), file)
+			if !strings.Contains(md, "`"+file+"`") || !strings.Contains(md, "`cluster-scoped/kustomization.yaml`") {
+				t.Errorf("RESTORE.md doesnt name %s and its kustomization:\n%s", file, md)
+			}
+		}
 	}
 }
 

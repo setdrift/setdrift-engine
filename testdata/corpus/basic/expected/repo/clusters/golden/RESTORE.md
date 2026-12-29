@@ -8,7 +8,7 @@ it. Set these first:
 
 ```sh
 SRC='<source-context>'   # kubeconfig context of golden
-DST=<target-context>   # kubeconfig context of the new cluster
+DST='<target-context>'   # kubeconfig context of the new cluster
 ```
 
 
@@ -35,11 +35,10 @@ outside the export:
 
 | Release | Namespace | Chart | Objects |
 |---|---|---|---|
-| web-config | shop | unknown | 1 |
+| `web-config` | `shop` | unknown | 1 |
 
 ```sh
-helm --kube-context "$SRC" get values web-config -n shop -o yaml > "${TMPDIR:-/tmp}/setdrift-shop-web-config-values.yaml"   # source cluster, read-only
-helm --kube-context "$DST" install web-config <repo>/<chart> -n shop --create-namespace -f "${TMPDIR:-/tmp}/setdrift-shop-web-config-values.yaml"
+VALUES=$(mktemp "${TMPDIR:-/tmp}/setdrift-shop-web-config-values.XXXXXX") && helm --kube-context "$SRC" get values web-config -n shop -o yaml > "$VALUES" && helm --kube-context "$DST" install web-config '<repo>/<chart>' -n shop --create-namespace -f "$VALUES"   # get values reads the source cluster, read-only
 ```
 
 The export has no Helm release record for these (Helm keeps it in a Secret
@@ -54,7 +53,7 @@ helm --kube-context "$SRC" list -n shop --filter '^web-config$'
 Helm does not record which repository a chart came from, so `<repo>` is
 for you to fill in. What the charts say about themselves:
 
-- web-config: no home page or sources
+- `web-config`: no home page or sources
 
 To have the next export write the full commands, fill in this file,
 save it at the root of the export repository (outside clusters/, which
@@ -106,7 +105,7 @@ kubectl --context "$SRC" -n shop get secret db-creds -o json | jq 'del(.metadata
 file. Values under `data:` are base64 (`printf %s 'value' | base64`). Keys
 a controller writes are not in the files.
 
-- `redacted/namespaces/shop/secret/db-creds.yaml.redacted` (Secret shop/db-creds)
+- `redacted/namespaces/shop/secret/db-creds.yaml.redacted` (Secret `shop/db-creds`)
   - line 3: `data.password`
   - line 4: `data.username`
 

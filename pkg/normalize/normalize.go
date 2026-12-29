@@ -36,7 +36,7 @@ var serverMetadata = []string{
 type rule func(o *resource.Object)
 
 // rules maps each kind to its rules, for server-set values beyond the generic metadata
-// the GroupKind vars and the rule functions are defined in defaults.go, except istioSidecar in injection.go, linkerdProxy in linkerd.go, vaultAgent in vault.go, daprSidecar in dapr.go, otelSidecar in otel.go, datadogInjection in datadog.go, karpenterHash in karpenter.go and jobGeneratedSelector which is defined below
+// the GroupKind vars and the rule functions are defined in defaults.go, except istioSidecar in injection.go, linkerdProxy in linkerd.go, vaultAgent in vault.go, daprSidecar in dapr.go, otelSidecar in otel.go, datadogInjection in datadog.go, karpenterHash in karpenter.go, awsAuthNodeRoles in awsauth.go and jobGeneratedSelector which is defined below
 var rules = map[schema.GroupKind][]rule{
 	jobGK:         {jobGeneratedSelector, jobDefaults},
 	cronJobGK:     {cronJobDefaults},
@@ -58,6 +58,8 @@ var rules = map[schema.GroupKind][]rule{
 	apiServiceGK:  {injectedCABundles},
 	crdGK:         {injectedCABundles},
 	argoAppGK:     {argoOperation},
+	// aws-auth's node role mappings, awsAuthNodeRoles is defined in awsauth.go
+	configMapGK: {awsAuthNodeRoles},
 	// Karpenter's hashes on what people define, karpenterHash is defined in karpenter.go
 	nodePoolGK:     {karpenterHash},
 	ec2NodeClassGK: {karpenterHash},
@@ -152,6 +154,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 	schemas := customSchemas(objs)
 	// going through each object to normalize it
 	for _, o := range objs {
+		// invoking fieldManagers to keep who wrote the object and when, before any rule removes a finalizer an entry may own, its defined below
+		o.FieldManagers = fieldManagers(o)
 		// invoking pruneControllerFields to remove the fields only controllers own, its defined in managedfields.go
 		pruneControllerFields(o, controllers)
 		// checking if its a claim and source defaults are kept, if so pvcDefaultsKeeping keeps its storage class, its defined in defaults.go
@@ -195,8 +199,6 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 		if uid := string(o.GetUID()); uid != "" {
 			o.SourceUID = uid
 		}
-		// invoking fieldManagers to keep who wrote the object and when, before managedFields goes, its defined below
-		o.FieldManagers = fieldManagers(o)
 		// invoking SetManagedFields to drop managedFields wherever the collector kept them, its defined in pkg/resource/resource.go
 		o.SetManagedFields(nil)
 		// removing each server metadata field
@@ -296,7 +298,7 @@ func fieldManagers(o *resource.Object) []*snapshotv1alpha1.FieldManager {
 	// going through each managedFields entry
 	for _, m := range o.GetManagedFields() {
 		// checking if, invoking kube.OwnsNothing, the entry owns nothing, if so its no writer, its defined in internal/kube/kube.go
-		if kube.OwnsNothing(m) {
+		if kube.OwnsNothing(m, o) {
 			continue
 		}
 		// keeping the manager's name, operation and subresource

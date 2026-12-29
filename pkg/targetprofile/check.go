@@ -86,7 +86,7 @@ func (ps *problems) checkTarget(t *Target, pl *capability.Platform, cloud *capab
 		ps.add("target.variant", "%s comes as %s, not %q", pl.Name, strings.Join(pl.VariantNames(), ", "), t.Variant)
 	}
 	// checking if the region is named and isnt shaped like one
-	if t.Region != "" && !region.MatchString(t.Region) {
+	if t.Region != "" && !IsRegion(t.Region) {
 		ps.add("target.region", "%q isn't a region name, like us-east-1", t.Region)
 	}
 	// checking if the account is named and isnt shaped like the cloud's
@@ -190,6 +190,17 @@ func (ps *problems) checkMap(mp *Map, t *Target, cloud *capability.Cloud) {
 			ps.add(w, "%s needs target.account for its ARN, or give the role's whole ARN", to)
 		}
 	}
+	for _, from := range slices.Sorted(maps.Keys(mp.NodePools)) {
+		to := mp.NodePools[from]
+		w := "map.nodePools." + from
+		// checking if both names are label values, a pool label's value is its pool's name
+		if errs := validation.IsValidLabelValue(from); from == "" || len(errs) > 0 {
+			ps.add(w, "%q isn't a node pool name", from)
+		}
+		if errs := validation.IsValidLabelValue(to); to == "" || len(errs) > 0 {
+			ps.add(w, "must be a node pool name, not %q", to)
+		}
+	}
 }
 
 // checkObjects takes the object exceptions and records a key that doesnt name one object, or an exception with nothing in it
@@ -228,8 +239,8 @@ func secretValues(b []byte) problems {
 	if err := yaml.Unmarshal(b, &v); err != nil {
 		return nil
 	}
-	// invoking redact.Values to find secret values the way manifests are checked, its defined in pkg/redact/embedded.go
-	_, paths := redact.Values(v)
+	// invoking redact.ProfileValues to find secret values the way manifests are checked, keeping only Config Sync's commit, its defined in pkg/redact/settings.go
+	_, paths := redact.ProfileValues(v)
 	var ps problems
 	for _, path := range paths {
 		ps.add(path, "looks like a secret value, a target profile holds names, never secret values, so it isn't read")
@@ -263,15 +274,16 @@ func cloudID(c *capability.Cloud) string {
 func plainError(err error) string {
 	msg := err.Error()
 	// checking if its a key the profile shouldnt have, if so it names the key
-	if i := strings.Index(msg, `unknown field "`); i >= 0 {
-		key := strings.SplitN(msg[i+len(`unknown field "`):], `"`, 2)[0]
+	// only an error that starts with it counts, a key holding the same words in another error is never shown
+	if rest, ok := strings.CutPrefix(msg, `error unmarshaling JSON: while decoding JSON: json: unknown field "`); ok {
+		key := strings.SplitN(rest, `"`, 2)[0]
 		return fmt.Sprintf("it has an unknown key %q, a profile has apiVersion, kind, metadata, target, map and objects (check the spelling)", key)
 	}
-	// removing each of the library's prefixes
-	for _, p := range []string{"error converting YAML to JSON: ", "error unmarshaling JSON: while decoding JSON: ", "yaml: "} {
-		msg = strings.ReplaceAll(msg, p, "")
+	// invoking redact.ParseLine to say where, never the library's text, which can quote a value, its defined in pkg/redact/parse.go
+	if line := redact.ParseLine(err); line > 0 {
+		return fmt.Sprintf("it isn't readable YAML at line %d (content left out of this error, as it may hold secrets)", line)
 	}
-	return "it isn't readable YAML (" + msg + ")"
+	return "it isn't readable YAML (content left out of this error, as it may hold secrets)"
 }
 
 // checkNetwork takes the target's network part and its platform, and records a choice that isnt one and a range the platform cant have
@@ -296,6 +308,11 @@ func (ps *problems) checkNetwork(n *Network, pl *capability.Platform) {
 			ps.add("target.network.services", "%v, on %s", err, pl.Name)
 		}
 	}
+}
+
+// IsRegion reports if s is shaped like a cloud region, like us-east-1 or eastus2, as the profile's target.region must be
+func IsRegion(s string) bool {
+	return region.MatchString(s)
 }
 
 // Copyright The SetDrift Authors

@@ -292,17 +292,84 @@ func TestFeatureNoteAKSAppRoutingLeftoverLabel(t *testing.T) {
 	}
 }
 
-// check that ExternalDNS, known by the profile's component, names the target's provider and the TXT owner gap
+// check that ExternalDNS, known by the profile's component, names the target's provider, the TXT owner gap and the annotation prefix 0.22 changed
 func TestFeatureNoteExternalDNS(t *testing.T) {
 	ns := `apiVersion: v1
 kind: Namespace
 metadata: {name: shop}`
 	notes := featureNotesFrom(t, platform.GKE, platform.AKS, Source{Components: []string{"external-dns", "kube-dns"}}, ns)
-	if len(notes) != 1 || !strings.Contains(notes[0], "(the source cluster's profile lists external-dns)") || !strings.Contains(notes[0], "--provider=azure-private-dns") || !strings.Contains(notes[0], "--txt-owner-id") {
+	if len(notes) != 1 || !strings.Contains(notes[0], "(the source cluster's profile lists external-dns)") || !strings.Contains(notes[0], "--provider=azure-private-dns") || !strings.Contains(notes[0], "--txt-owner-id") || !strings.Contains(notes[0], "`external-dns.kubernetes.io/` by default and ignores `external-dns.alpha.kubernetes.io/`") || !strings.Contains(notes[0], "--annotation-prefix=external-dns.alpha.kubernetes.io/") {
 		t.Errorf("notes %q", notes)
 	}
 	if notes := featureNotes(t, platform.GKE, platform.AKS, ns); len(notes) != 0 {
 		t.Errorf("without the component: notes %q, want none", notes)
+	}
+}
+
+// check that ExternalDNS's note says 0.22 needs `--policy` and names the old default, on every target
+func TestFeatureNoteExternalDNSPolicy(t *testing.T) {
+	ns := `apiVersion: v1
+kind: Namespace
+metadata: {name: shop}`
+	for _, to := range []platform.Distribution{platform.EKS, platform.AKS, platform.GKE} {
+		from := platform.GKE
+		if to == platform.GKE {
+			from = platform.EKS
+		}
+		notes := featureNotesFrom(t, from, to, Source{Components: []string{"external-dns"}}, ns)
+		if len(notes) != 1 || !strings.Contains(notes[0], "From 0.22 ExternalDNS won't start without `--policy`, which before defaulted to `sync`") || !strings.Contains(notes[0], "`--policy=sync`") || !strings.Contains(notes[0], "`--policy=upsert-only`") {
+			t.Errorf("to %s: notes %q", to, notes)
+		}
+	}
+}
+
+// check that ExternalDNS's --policy gap is said for a source below 0.22 and one whose version is unknown, and left out at or above it, while the annotation prefix gap is said at every version
+func TestFeatureNoteExternalDNSPolicyVersion(t *testing.T) {
+	ns := `apiVersion: v1
+kind: Namespace
+metadata: {name: shop}`
+	policy, prefix := "won't start without `--policy`", "--annotation-prefix=external-dns.alpha.kubernetes.io/"
+	cases := []struct {
+		name     string
+		versions map[string]string
+		said     bool
+	}{
+		{"below", map[string]string{"external-dns": "v0.21.0"}, true},
+		{"release candidate of 0.22", map[string]string{"external-dns": "v0.22.0-rc.1"}, false},
+		{"at", map[string]string{"external-dns": "v0.22.0"}, false},
+		{"above", map[string]string{"external-dns": "v0.23.1"}, false},
+		{"unknown", nil, true},
+		{"not a version", map[string]string{"external-dns": "latest"}, true},
+		{"another component's", map[string]string{"kube-dns": "v0.23.0"}, true},
+	}
+	for _, c := range cases {
+		notes := featureNotesFrom(t, platform.GKE, platform.AKS, Source{Components: []string{"external-dns", "kube-dns"}, ComponentVersions: c.versions}, ns)
+		if len(notes) != 1 || strings.Contains(notes[0], policy) != c.said || !strings.Contains(notes[0], prefix) || !strings.Contains(notes[0], "--txt-owner-id") {
+			t.Errorf("%s: notes %q, want the --policy gap said %v", c.name, notes, c.said)
+		}
+	}
+}
+
+// check that the cloud DNS configuration the profile lists names the target's own, AKS's coredns-custom as stub domains on GKE, an EKS Corefile as coredns-custom entries on AKS and an EKS Auto Mode Corefile as stub domains on GKE
+func TestFeatureNoteCoreDNS(t *testing.T) {
+	ns := `apiVersion: v1
+kind: Namespace
+metadata: {name: shop}`
+	notes := featureNotesFrom(t, platform.AKS, platform.GKE, Source{Components: []string{"coredns", "aks-coredns-custom"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "AKS's CoreDNS custom configuration (the source cluster's profile lists aks-coredns-custom)") || !strings.Contains(notes[0], "`stubDomains`") {
+		t.Errorf("AKS to GKE: notes %q", notes)
+	}
+	notes = featureNotesFrom(t, platform.EKS, platform.AKS, Source{Components: []string{"coredns", "eks-coredns-corefile"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "EKS's CoreDNS Corefile") || !strings.Contains(notes[0], "`.override`") {
+		t.Errorf("EKS to AKS: notes %q", notes)
+	}
+	notes = featureNotesFrom(t, platform.EKS, platform.GKE, Source{Components: []string{"eks-auto-mode-coredns-custom"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "EKS Auto Mode's custom CoreDNS Corefile") || !strings.Contains(notes[0], "`stubDomains`") {
+		t.Errorf("EKS Auto Mode to GKE: notes %q", notes)
+	}
+	notes = featureNotesFrom(t, platform.GKE, platform.EKS, Source{Components: []string{"kube-dns", "gke-kube-dns-stub-domains"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "GKE's kube-dns stub domains") || !strings.Contains(notes[0], "`corefile`") {
+		t.Errorf("GKE to EKS: notes %q", notes)
 	}
 }
 
@@ -330,6 +397,33 @@ spec: {owner: {name: shop}, sourceRepository: docker.io/library/nginx, targetRep
 	notes := featureNotes(t, platform.AKS, platform.EKS, rule)
 	if len(notes) != 1 || !strings.Contains(notes[0], "ACK's ECR repositories") || !strings.Contains(notes[0], "Microsoft Artifact Registry") || !strings.Contains(notes[0], "AmazonEC2ContainerRegistryPullOnly") {
 		t.Errorf("notes %q", notes)
+	}
+}
+
+// check that a registry held back from the generic set, as export holds cloud resources in cloud-resources/, still gets its note
+func TestFeatureNoteHeldRegistry(t *testing.T) {
+	rule := `apiVersion: containerregistry.azure.com/v1api20241101preview
+kind: RegistryCacheRule
+metadata: {name: hub, namespace: shop}
+spec: {owner: {name: shop}, sourceRepository: docker.io/library/nginx, targetRepository: nginx}`
+	notes := featureNotesFrom(t, platform.AKS, platform.EKS, Source{Held: []*unstructured.Unstructured{u(t, rule)}})
+	if len(notes) != 1 || !strings.Contains(notes[0], "(RegistryCacheRule)") || !strings.Contains(notes[0], "ACK's ECR repositories") {
+		t.Errorf("notes %q", notes)
+	}
+}
+
+// check that a workload identity the profile lists names the target's equivalent, and a row its component shows names the component
+func TestFeatureNoteWorkloadIdentity(t *testing.T) {
+	ns := `apiVersion: v1
+kind: Namespace
+metadata: {name: shop}`
+	notes := featureNotesFrom(t, platform.EKS, platform.AKS, Source{WorkloadIdentity: []string{"IRSA"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "IAM roles for service accounts (IRSA) (the source cluster's profile lists workload identity IRSA)") || !strings.Contains(notes[0], "Microsoft Entra Workload ID") {
+		t.Errorf("EKS to AKS: notes %q", notes)
+	}
+	notes = featureNotesFrom(t, platform.AKS, platform.GKE, Source{Components: []string{"azure-workload-identity"}, WorkloadIdentity: []string{"Azure Workload Identity"}}, ns)
+	if len(notes) != 1 || !strings.Contains(notes[0], "(the source cluster's profile lists azure-workload-identity)") || !strings.Contains(notes[0], "Workload Identity Federation for GKE") {
+		t.Errorf("AKS to GKE: notes %q", notes)
 	}
 }
 

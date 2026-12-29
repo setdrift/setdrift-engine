@@ -26,12 +26,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/client-go/dynamic"
-	"sigs.k8s.io/kustomize/api/krusty"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	sdiff "setdrift.io/setdrift-engine/pkg/diff"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/normalize"
@@ -277,6 +277,10 @@ func ebsVariant(prov string, drivers map[string]bool) string {
 // Verify takes repoDir, a cluster's directory like clusters/<cluster> with a kustomization.yaml, or an export holding one cluster, checks the export and gives back the report
 // errors about one resource go in the report, only errors that concern the entire run, like credentials or cancellation, are returned
 func (v DryRunVerifier) Verify(ctx context.Context, repoDir string) (*Report, error) {
+	// checking if a namespace is empty, if so its refused, a caller that skipped the -n checks would otherwise check the wrong resources
+	if slices.Contains(v.Namespaces, "") {
+		return nil, errors.New("namespaces has an empty value")
+	}
 	// invoking ClusterRoot to find the cluster's directory, its defined below
 	root, err := ClusterRoot(repoDir)
 	if err != nil {
@@ -527,13 +531,18 @@ func localOnly(root string) error {
 			return err
 		}
 		var k map[string]any
+		// invoking redact.ParseError so yaml's message, which can quote a value, never reaches the error, its defined in pkg/redact/parse.go
 		if err := yaml.Unmarshal(b, &k); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
+			return fmt.Errorf("%s: %w", path, redact.ParseError(err))
 		}
 		// invoking kube.KustomizeRemoteValue to find the first value in any path field kustomize would fetch remotely, its defined in internal/kube/kube.go
 		// invoking redact.ShownURL so a credential in the ref never reaches the message, its defined in pkg/redact/url.go
 		if ref, ok := kube.KustomizeRemoteValue(k); ok {
 			return fmt.Errorf("%s names %s, which is not a file of the export: verify builds only local files", path, redact.ShownURL(ref))
+		}
+		// checking if it names an openapi schema, which an export never writes, if so its refused, since kustomize panics on a bad one and keeps it for every later build
+		if _, ok := k["openapi"]; ok {
+			return fmt.Errorf("%s names an openapi schema, which an export never does: verify builds only what export writes", path)
 		}
 		return nil
 	})
@@ -565,22 +574,25 @@ func buildSealed(root, dir string) ([]*unstructured.Unstructured, error) {
 		return nil, fmt.Errorf("building %s: %w", dir, err)
 	}
 	// running kustomize with its default options on the copy, plugins and helm stay off
-	resMap, err := krusty.MakeKustomizer(krusty.MakeDefaultOptions()).Run(fSys, filepath.Join(sealedRoot, rel))
+	// invoking kbuild.Run so a panic in kustomize comes back as an error, its defined in pkg/collect/kbuild/kbuild.go
+	resMap, err := kbuild.Run(fSys, filepath.Join(sealedRoot, rel))
 	if err != nil {
-		// putting the real directory back in kustomize's message in place of the copy's path
-		return nil, fmt.Errorf("building %s: %s", dir, strings.ReplaceAll(err.Error(), sealedRoot, root))
+		// invoking kbuild.BuildError to name the kind of failure, never kustomize's own text, which can echo a generator literal, a patch or a value, its defined in pkg/collect/kbuild/kbuild.go
+		return nil, kbuild.BuildError(dir, err, sealedRoot)
 	}
 	var out []*unstructured.Unstructured
 	// turning each built resource into an unstructured object
 	for _, r := range resMap.Resources() {
 		// reading it as JSON, so numbers are int64 and float64 as everywhere else in Kubernetes, kustomize's own map holds Go ints, which the unstructured helpers refuse
+		// the encoder's message can quote a value it cant encode, like a complex map key, so only the object's kind and name are kept
 		b, err := r.MarshalJSON()
 		if err != nil {
-			return nil, fmt.Errorf("building %s: %w", dir, err)
+			return nil, fmt.Errorf("building %s: %s %s doesn't encode as JSON (content left out of this error, as it may hold secrets)", dir, r.GetKind(), r.GetName())
 		}
 		u := &unstructured.Unstructured{}
+		// the decoder's message can quote the whole object, so only the object's kind and name are kept
 		if err := u.UnmarshalJSON(b); err != nil {
-			return nil, fmt.Errorf("building %s: %w", dir, err)
+			return nil, fmt.Errorf("building %s: %s %s doesn't decode as an object (content left out of this error, as it may hold secrets)", dir, r.GetKind(), r.GetName())
 		}
 		out = append(out, u)
 	}
@@ -747,7 +759,58 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	if d.Explanation == "" {
 		d.Explanation = istioRewrote(live)
 	}
+	// checking if nothing explains it yet, if so invoking controllerOnly to tell if only a field a controller keeps for itself differs, its defined below
+	if d.Explanation == "" {
+		d.Explanation = controllerOnly(gvk.GroupKind(), live, result, fields)
+	}
 	return d, nil
+}
+
+// controllerField is a top-level field a controller writes for its own bookkeeping, not what anyone asked for, with the managers that write it
+type controllerField struct {
+	// field is the top-level field
+	field string
+	// managers are the field managers whose write of it is the controller's
+	managers map[string]bool
+	// why says what the field holds, for the explanation
+	why string
+}
+
+// controllerFields are the fields controllerOnly explains, by GroupKind
+// Argo CD's application controller writes an Application's operation when it starts an automated sync and removes it once the sync ends, so it can come or go between the read and the dry-run, the export drops it, see argoOperation in pkg/normalize/normalize.go
+// a person who sets operation to start a sync writes it with their own manager, like kubectl, which stays unexplained, its a request made during the check
+var controllerFields = map[schema.GroupKind]controllerField{
+	{Group: "argoproj.io", Kind: "Application"}: {field: "operation", managers: map[string]bool{"argocd-application-controller": true},
+		why: "the sync it's running and removes it once the sync ends"},
+}
+
+// controllerOnly takes an object's GroupKind, the live object, the dry-run's result and the fields that differ, and explains a difference in nothing but a field its controller keeps for itself, empty when more differs or anyone else wrote the field
+func controllerOnly(gk schema.GroupKind, live, result *unstructured.Unstructured, fields []sdiff.Field) string {
+	cf, ok := controllerFields[gk]
+	// checking if the kind has no such field
+	if !ok {
+		return ""
+	}
+	key := "f:" + cf.field
+	// going through each differing field, checking if its under the controller's field
+	for _, f := range fields {
+		if len(f.Keys) == 0 || f.Keys[0] != key {
+			return ""
+		}
+	}
+	// invoking ownership and owners on both sides, the field can be on only one of them, theyre defined below
+	owners := append(ownership(live).owners([]string{key}), ownership(result).owners([]string{key})...)
+	// checking if nobody owns it, if so its not known to be the controller's
+	if len(owners) == 0 {
+		return ""
+	}
+	// checking if every owner is the controller
+	for _, o := range owners {
+		if !cf.managers[o.Manager] {
+			return ""
+		}
+	}
+	return fmt.Sprintf("only %s differs: %s writes it for %s, so it changed during the check", cf.field, owners[0].Manager, cf.why)
 }
 
 // istioRewrote takes a live object and explains its difference from the export when its a Pod Istio's sidecar injection rewrote, empty otherwise
@@ -806,7 +869,7 @@ func ownership(live *unstructured.Unstructured) fieldOwners {
 	// going through each managedFields entry
 	for _, m := range live.GetManagedFields() {
 		// checking if its verify's own entry, has no fields or, invoking kube.OwnsNothing, owns only a bare metadata map, which owns would take as owning every key in it, its defined in internal/kube/kube.go
-		if m.Manager == FieldManager || m.FieldsV1 == nil || kube.OwnsNothing(m) {
+		if m.Manager == FieldManager || m.FieldsV1 == nil || kube.OwnsNothing(m, live) {
 			continue
 		}
 		var f map[string]any

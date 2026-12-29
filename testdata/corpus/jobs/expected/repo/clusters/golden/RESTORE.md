@@ -8,7 +8,7 @@ it. Set these first:
 
 ```sh
 SRC='<source-context>'   # kubeconfig context of golden
-DST=<target-context>   # kubeconfig context of the new cluster
+DST='<target-context>'   # kubeconfig context of the new cluster
 ```
 
 
@@ -48,7 +48,7 @@ or a seed it has not got), run it by hand from its manifest in the snapshot
 
 | Job | Result | Image | Command |
 |---|---|---|---|
-| batch/migrate-v12 | Complete | `ghcr.io/example/migrate:12` | `(the image's own)` |
+| `batch/migrate-v12` | Complete | `ghcr.io/example/migrate:12` | `(the image's own)` |
 
 
 ## 4. Check the result

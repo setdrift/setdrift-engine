@@ -31,19 +31,22 @@ func TestRestoreCommandsQuoteValues(t *testing.T) {
 	if err != nil {
 		t.Skip("no sh")
 	}
-	dir := t.TempDir()
-	x := mustExternalSecrets(t, "aws-secrets-manager")
-	if err := (Emitter{SourceContext: hostile, ExternalSecrets: x}).Emit(hostileSnapshot(t), dir); err != nil {
-		t.Fatal(err)
-	}
-	root := ClusterDir(dir, hostile)
 	var blocks []string
-	// collecting the shell blocks of RESTORE.md and the aws playbooks
-	for _, f := range []string{"RESTORE.md", "platform/aws/RESTORE.md", "platform/aws/eks/RESTORE.md"} {
-		blocks = append(blocks, shellBlocks(readFile(t, root, f))...)
+	// emitting with hostile, whose line break leaves most commands out to run by hand, and with it on one line, which the commands keep, quoted
+	for _, h := range []string{hostile, strings.ReplaceAll(hostile, "\n", " ")} {
+		dir := t.TempDir()
+		x := mustExternalSecrets(t, "aws-secrets-manager")
+		if err := (Emitter{SourceContext: h, ExternalSecrets: x}).Emit(hostileSnapshotOf(t, h), dir); err != nil {
+			t.Fatal(err)
+		}
+		root := ClusterDir(dir, h)
+		// collecting the shell blocks of RESTORE.md and the aws playbooks
+		for _, f := range []string{"RESTORE.md", "platform/aws/RESTORE.md", "platform/aws/eks/RESTORE.md"} {
+			blocks = append(blocks, shellBlocks(readFile(t, root, f))...)
+		}
 	}
 	// checking if fewer than 10 blocks were written, if so the snapshot no longer reaches the steps
-	if len(blocks) < 10 {
+	if len(blocks) < 30 {
 		t.Fatalf("only %d shell blocks rendered: the fixture no longer reaches the playbook's steps", len(blocks))
 	}
 
@@ -157,6 +160,12 @@ func commandLines(block string) []string {
 // hostileSnapshot builds an EKS snapshot that reaches every step of the playbooks, with hostile values wherever the cluster or aws supplies one
 func hostileSnapshot(t *testing.T) *snapshotv1alpha1.Snapshot {
 	t.Helper()
+	return hostileSnapshotOf(t, hostile)
+}
+
+// hostileSnapshotOf is hostileSnapshot with h in every value
+func hostileSnapshotOf(t *testing.T, h string) *snapshotv1alpha1.Snapshot {
+	t.Helper()
 	// manifest marshals a manifest map to JSON, failing the test if it cant
 	manifest := func(m map[string]any) string {
 		b, err := json.Marshal(m)
@@ -165,7 +174,6 @@ func hostileSnapshot(t *testing.T) *snapshotv1alpha1.Snapshot {
 		}
 		return string(b)
 	}
-	h := hostile
 	// meta builds an object's metadata from its name, namespace and extra fields
 	meta := func(name, ns string, extra map[string]any) map[string]any {
 		m := map[string]any{"name": name}

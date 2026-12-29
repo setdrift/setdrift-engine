@@ -13,7 +13,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"setdrift.io/setdrift-engine/internal/kube"
@@ -22,6 +24,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/normalize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/portability"
+	"setdrift.io/setdrift-engine/pkg/profile"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -73,6 +76,10 @@ type Side struct {
 	Account string `json:"account,omitempty"`
 	// AccountKind words what Account is on its cloud, account (AWS), project (GCP) or subscription (Azure)
 	AccountKind string `json:"accountKind,omitempty"`
+	// ImageAccount and ImageRegion are the AWS account and region the side's ECR image hosts name, read only when the cluster's metadata is missing either
+	// theyre the registry's, not the cluster's, so theyre used only to compare image hosts
+	ImageAccount string `json:"imageAccount,omitempty"`
+	ImageRegion  string `json:"imageRegion,omitempty"`
 	// PlatformObjects counts the platform's own objects (EKS's, kind's), which arent compared since each platform creates its own
 	PlatformObjects int `json:"platformObjects"`
 }
@@ -139,7 +146,7 @@ type Result struct {
 	Nodes []NodeChange `json:"nodes,omitempty"`
 	// NodesUnknown names the sides whose nodes the snapshot lacks, read from a directory or with credentials that cant list nodes
 	NodesUnknown []string `json:"nodesUnknown,omitempty"`
-	// Profile lists how the clusters differ as infrastructure (cloud, region, network, components, ingress and gateway classes, CSI drivers, workload identity), shown and not counted, since each cluster has its own
+	// Profile lists how the clusters differ as infrastructure (cloud, region, network, components, ingress and gateway classes, CSI drivers, workload identity, node pools), shown and not counted, since each cluster has its own
 	Profile []NodeChange `json:"profile,omitempty"`
 	// Limited says what the comparison left out because a side read only some namespaces
 	// only what both read is compared, so no resource shows as in one side only for not having been read in the other
@@ -287,8 +294,17 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 	partial := len(res.Limited) > 0 || readNamespaces(a.GetScope(), nil) != nil || readNamespaces(b.GetScope(), back) != nil
 	fp := compareFeatures(opts.Capability, a, b, res.A.Label, res.B.Label, kinds(as), kinds(bs), partial)
 	res.NoCounterpart, res.CounterpartUnknown = fp.gaps, fp.unknown
+	leaveOut := fp.leaveOut
+	pa, pb := a.GetInventory().GetProfile(), b.GetInventory().GetProfile()
+	// checking if a side is from a release before features were recorded, if so every component that release never listed is left out, its absence there says nothing
+	if !recordsFeatures(a) || !recordsFeatures(b) {
+		// invoking profile.NewComponents for the components the profile lists that release never did, its defined in pkg/profile/since.go
+		leaveOut = profile.NewComponents()
+		// invoking sinceOld for each side's profile as its compared with that release's, its defined below
+		pa, pb = sinceOld(a, pa, leaveOut), sinceOld(b, pb, leaveOut)
+	}
 	// invoking compareProfiles to say how the clusters differ as infrastructure, leaving out the features the pairing says, its defined below
-	res.Profile = compareProfiles(a.GetInventory().GetProfile(), b.GetInventory().GetProfile(), fp.leaveOut)
+	res.Profile = compareProfiles(opts.Capability, pa, pb, leaveOut)
 
 	// invoking substitutions to set aside each side's own values, so fields differing only in them count as env fields, its defined below
 	subA, subB := substitutions(res.A, opts.NamespaceMap, opts.ValueMap, true), substitutions(res.B, opts.NamespaceMap, opts.ValueMap, false)
@@ -308,6 +324,8 @@ func Compare(a, b *snapshotv1alpha1.Snapshot, opts Options) (Result, error) {
 		// the sides are in different regions or accounts, so values bound to each one differ by design
 		apart: res.A.Region != res.B.Region || res.A.Account != res.B.Account,
 	}
+	fs.hostA[0], fs.hostA[1] = res.A.imageHost()
+	fs.hostB[0], fs.hostB[1] = res.B.imageHost()
 	// going through the first side's resources in sorted order, sortedKeys is defined below
 	for _, k := range sortedKeys(as) {
 		ea := as[k]
@@ -399,6 +417,8 @@ type fieldSort struct {
 	ids *identities
 	// apart is set when the sides are in different regions or accounts
 	apart bool
+	// hostA and hostB are each side's own ECR registry, account and region, empty when unknown
+	hostA, hostB [2]string
 }
 
 // sortFields takes a changed resource's differing fields and puts each in c.Fields, a real difference, or c.EnvFields, one only in the clusters' own values
@@ -430,6 +450,10 @@ func (s fieldSort) sortFields(k Key, ea, eb entry, cc *cloudChange, raw []Field,
 			c.EnvFields = append(c.EnvFields, f)
 		case s.apart && regionBound(f.A, f.B):
 			// both values are bound to their own region or account, like each cluster's subnet IDs, so its the clusters' own infrastructure
+			c.EnvFields = append(c.EnvFields, f)
+			bound = append(bound, "region-bound, differs by design: "+f.Path)
+		// invoking ownImage to tell if both are the same image in each side's own ECR registry, its defined below
+		case s.ownImage(f.A, f.B):
 			c.EnvFields = append(c.EnvFields, f)
 			bound = append(bound, "region-bound, differs by design: "+f.Path)
 		default:
@@ -475,7 +499,8 @@ func wontWork(m *capability.Map, s *snapshotv1alpha1.Snapshot, es map[Key]entry,
 }
 
 // side takes a snapshot and describes it, its cluster, when it was taken, platform, region and account
-// the region and account come from the classification first, then the AWS inventory, then the cluster's EKS ARN
+// the region and account come from the classification first, then the AWS inventory, then the cluster's EKS ARN, then the profile
+// when either is still unknown, the account and region its ECR image hosts name are kept apart, for comparing image hosts only
 func side(s *snapshotv1alpha1.Snapshot) Side {
 	c := s.GetCluster()
 	sd := Side{
@@ -529,7 +554,63 @@ func side(s *snapshotv1alpha1.Snapshot) Side {
 	if sd.Region == "" {
 		sd.Region = cloud.GetRegion()
 	}
+	// checking if the account or region is still unknown, like on a snapshot read from files, if so the one account and region its ECR image hosts agree on are kept, ecrHost is defined below
+	if sd.Account == "" || sd.Region == "" {
+		sd.ImageAccount, sd.ImageRegion = ecrHost(s)
+	}
 	return sd
+}
+
+// imageHost gives back the account and region of the side's own ECR registry, its metadata's when both are known, else what its image hosts agree on
+func (sd Side) imageHost() (account, region string) {
+	// checking if the metadata knows both, if so theyre the registry's too
+	if sd.Account != "" && sd.Region != "" {
+		return sd.Account, sd.Region
+	}
+	return sd.ImageAccount, sd.ImageRegion
+}
+
+// ecrRe matches an ECR registry host, <account>.dkr.ecr.<region>.amazonaws.com, its FIPS form and its China form
+var ecrRe = regexp.MustCompile(`\b(\d{12})\.dkr\.ecr(?:-fips)?\.([a-z]{2}(?:-[a-z]+)+-\d)\.amazonaws\.com(?:\.cn)?\b`)
+
+// awsRegistries are the accounts of AWS's own ECR registries, AWS Marketplace's and each region's EKS add-on registry, theyre never a cluster's own
+// Marketplace's is in https://docs.aws.amazon.com/marketplace/latest/userguide/container-product-policies.html
+// the add-on registries are in https://docs.aws.amazon.com/eks/latest/userguide/add-ons-images.html, eusc-de-east-1's left out since its host is under amazonaws.eu, which ecrRe doesnt match
+var awsRegistries = map[string]bool{
+	"709825985650": true, "602401143452": true, "877085696533": true, "800184023465": true, "900889452093": true,
+	"296578399912": true, "491585149902": true, "761377655185": true, "918309763551": true, "961992271922": true,
+	"900612956339": true, "590381155156": true, "455263428931": true, "066635153087": true, "759879836304": true,
+	"558608220178": true, "151742754352": true, "013241004608": true, "533267051163": true, "151610086707": true,
+	"333609536671": true, "121268973566": true, "730335286997": true,
+}
+
+// ecrHost takes a snapshot and gives back the account and region its ECR image hosts name, when every one names the same, or nothing
+// the platform's own resources and AWS's own registries are left out, theyre not the cluster's
+func ecrHost(s *snapshotv1alpha1.Snapshot) (account, region string) {
+	// going through each resource of the snapshot
+	for _, r := range s.GetResources() {
+		// checking if the platform created it, if so its left out
+		if r.GetProvenance().GetSource() == snapshotv1alpha1.Source_SOURCE_PLATFORM {
+			continue
+		}
+		// going through each ECR host in its manifest
+		for _, m := range ecrRe.FindAllStringSubmatch(r.GetManifestJson(), -1) {
+			// checking if its one of AWS's own registries, if so its left out
+			if awsRegistries[m[1]] {
+				continue
+			}
+			// checking if its the first host
+			if account == "" {
+				account, region = m[1], m[2]
+				continue
+			}
+			// checking if it names another account or region, if so nothing is inferred
+			if m[1] != account || m[2] != region {
+				return "", ""
+			}
+		}
+	}
+	return account, region
 }
 
 // index takes a snapshot and keys its resources, leaving out the platform's own, with the Helm release, bound volume and autoscaling each one needs
@@ -774,16 +855,94 @@ func compareNodes(a, b *snapshotv1alpha1.NodeSummary, la, lb string) ([]NodeChan
 	return out, nil
 }
 
-// regionBound tells if two field values are both strings holding region- or account-bound values of the same kinds, like two subnet IDs
+// regionBound tells if two field values are both strings holding region- or account-bound values of the same kinds, like two subnet IDs or two ARNs
+// values holding an image reference must also match once their registry hosts are taken out, so an image's tag or digest still counts
 func regionBound(a, b any) bool {
 	sa, okA := a.(string)
 	sb, okB := b.(string)
-	// invoking portability.SameKinds to compare what each value is bound to, its defined in pkg/portability/portability.go
-	return okA && okB && portability.SameKinds(sa, sb)
+	// invoking portability.SameKinds to compare what each value is bound to, its defined in pkg/portability/portability.go, and imageRest to compare the rest of an image reference, its defined below
+	if !okA || !okB || !portability.SameKinds(sa, sb) {
+		return false
+	}
+	ra, imgA := imageRest(sa)
+	rb, imgB := imageRest(sb)
+	// checking if neither holds an image reference, if so the rest isnt compared, it can name each cluster's own resource, like a Key Vault
+	return !imgA && !imgB || ra == rb
 }
 
-// compareProfiles takes two cluster profiles and the components to leave out, and lists how they differ as infrastructure, nil when either is missing
-func compareProfiles(a, b *snapshotv1alpha1.Profile, leaveOut map[string]bool) []NodeChange {
+// imageKinds are the bound kinds that are an image's registry host, the rest of the reference names the image itself
+var imageKinds = map[string]bool{"ECR image": true, "Artifact Registry image": true}
+
+// imageRest takes a string and gives it back with its image registry hosts taken out, and whether it held one
+func imageRest(s string) (string, bool) {
+	found := false
+	// invoking portability.Find for each bound value, its defined in pkg/portability/portability.go
+	for _, m := range portability.Find(s) {
+		// checking if its an image registry host, if so its taken out
+		if imageKinds[m.Kind] {
+			s, found = strings.ReplaceAll(s, m.Value, ""), true
+		}
+	}
+	return s, found
+}
+
+// ownImage tells if two field values are both strings that match once each side's own ECR registry host is taken out, like one image pulled from each cluster's registry
+func (s fieldSort) ownImage(a, b any) bool {
+	sa, okA := a.(string)
+	sb, okB := b.(string)
+	// checking if both are strings and both sides' registries are known and differ
+	if !okA || !okB || s.hostA[0] == "" || s.hostB[0] == "" || s.hostA == s.hostB {
+		return false
+	}
+	// invoking ownHost to take out each side's own registry host, its defined below
+	ra, rb := ownHost(sa, s.hostA), ownHost(sb, s.hostB)
+	return ra != sa && rb != sb && ra == rb
+}
+
+// ownHost takes a string and a registry's account and region, and gives it back with that registry's ECR hosts taken out
+func ownHost(s string, host [2]string) string {
+	return ecrRe.ReplaceAllStringFunc(s, func(h string) string {
+		// checking if its this registry's host, if so its taken out
+		if m := ecrRe.FindStringSubmatch(h); m[1] == host[0] && m[2] == host[1] {
+			return ""
+		}
+		return h
+	})
+}
+
+// sinceOld takes a side's snapshot, its profile and the components a release before features were recorded never listed, and gives back the profile to compare against a snapshot of that release
+// an old side's cloud components are named as the current profile names them, and neither side's network plugin lists one that release never did, like azure-cni-cilium
+func sinceOld(s *snapshotv1alpha1.Snapshot, p *snapshotv1alpha1.Profile, leaveOut map[string]bool) *snapshotv1alpha1.Profile {
+	// checking if theres no profile, if so theres nothing to compare
+	if p == nil {
+		return nil
+	}
+	// checking if its the old side, if so its components are renamed, else its copied so the snapshot keeps its own
+	if !recordsFeatures(s) {
+		// invoking profile.AsCurrent for the names the current profile gives its components, its defined in pkg/profile/since.go
+		p = profile.AsCurrent(p)
+	} else {
+		p = proto.Clone(p).(*snapshotv1alpha1.Profile)
+	}
+	// checking if theres a network, if so the network plugins that release never listed are left out
+	if p.Network != nil {
+		var cni []string
+		for _, n := range strings.Split(p.Network.Cni, ", ") {
+			if !leaveOut[n] {
+				cni = append(cni, n)
+			}
+		}
+		p.Network.Cni = strings.Join(cni, ", ")
+	}
+	return p
+}
+
+// builtIn is the embedded capability map read once, for a compare with no map passed in
+var builtIn = sync.OnceValues(capability.Load)
+
+// compareProfiles takes the capability map, two cluster profiles and the components to leave out, and lists how they differ as infrastructure, nil when either is missing
+// the map says which node pool taints mark the same capacity on two clouds, nil loads the one built in
+func compareProfiles(m *capability.Map, a, b *snapshotv1alpha1.Profile, leaveOut map[string]bool) []NodeChange {
 	// checking if either side has no profile, if so the profiles arent compared
 	if a == nil || b == nil {
 		return nil
@@ -817,6 +976,20 @@ func compareProfiles(a, b *snapshotv1alpha1.Profile, leaveOut map[string]bool) [
 		add("CSI drivers", sorted(a.GetCsiDrivers()), sorted(b.GetCsiDrivers()))
 		add("workload identity", sorted(a.GetWorkloadIdentity()), sorted(b.GetWorkloadIdentity()))
 	}
+	// checking if theres no capability map, if so the one built in is loaded so library callers compare pools as the CLI does
+	if m == nil {
+		// invoking builtIn to read the embedded map once, its defined above, on an error taints compare as they are
+		if l, err := builtIn(); err == nil {
+			m = l
+		}
+	}
+	var meaning func(string) string
+	// checking if theres a capability map, if so it says what each taint marks
+	if m != nil {
+		meaning = m.TaintMeaning
+	}
+	// invoking comparePools to list how the node pools differ, its defined in pools.go
+	out = append(out, comparePools(a, b, meaning)...)
 	return out
 }
 
@@ -1139,6 +1312,8 @@ func Manager(p *snapshotv1alpha1.Provenance) string {
 		name = "platform"
 	case snapshotv1alpha1.Source_SOURCE_CI_CD:
 		name = "CI/CD"
+	case snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC:
+		name = "Config Sync"
 	default:
 		return "applied by hand"
 	}

@@ -246,5 +246,53 @@ func TestUnmatchedHint(t *testing.T) {
 	}
 }
 
+// check that a Route 53 zone held back in cloud-resources/ gets its feature note in the README, held objects aren't in the generic set
+func TestTranslateHeldFeatureNote(t *testing.T) {
+	root := miniExport(t, false)
+	zone := filepath.Join(root, "cloud-resources", "namespaces", "shop", "hostedzone.route53.services.k8s.aws", "shop.yaml")
+	if err := os.MkdirAll(filepath.Dir(zone), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(zone, []byte("apiVersion: route53.services.k8s.aws/v1alpha1\nkind: HostedZone\nmetadata: {name: shop, namespace: shop}\nspec: {name: shop.example.com.}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := runTranslate(root, "--to", "gke", "--unmatched", "keep-source"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	readme, _ := os.ReadFile(filepath.Join(root, "translations", "te2g", "README.md"))
+	// the README is reflowed, so the note is read with its line breaks taken out
+	flat := strings.Join(strings.Fields(string(readme)), " ")
+	if !strings.Contains(flat, "The export uses ACK's Route 53 controller (HostedZone)") || !strings.Contains(flat, "Config Connector's Cloud DNS zones and records") {
+		t.Errorf("README has no Route 53 note:\n%s", readme)
+	}
+}
+
+// check that a held Config Connector DNS zone translated to EKS gets its Cloud DNS note in the README
+func TestTranslateHeldFeatureNoteGKE(t *testing.T) {
+	root := miniExport(t, false)
+	// making the export a GKE one, with the zone as its only cloud resource
+	if err := os.WriteFile(filepath.Join(root, ".setdrift-export"), []byte("cluster: prod\nplatformDir: platform/gcp/gke\nnetworkPolicy: Calico\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "cloud-resources", "namespaces", "shop", "bucket.s3.services.k8s.aws")); err != nil {
+		t.Fatal(err)
+	}
+	zone := filepath.Join(root, "cloud-resources", "namespaces", "shop", "dnsmanagedzone.dns.cnrm.cloud.google.com", "shop.yaml")
+	if err := os.MkdirAll(filepath.Dir(zone), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(zone, []byte("apiVersion: dns.cnrm.cloud.google.com/v1beta1\nkind: DNSManagedZone\nmetadata: {name: shop, namespace: shop}\nspec: {dnsName: shop.example.com.}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := runTranslate(root, "--to", "eks", "--unmatched", "keep-source"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	readme, _ := os.ReadFile(filepath.Join(root, "translations", "tg2e", "README.md"))
+	flat := strings.Join(strings.Fields(string(readme)), " ")
+	if !strings.Contains(flat, "The export uses Config Connector's Cloud DNS zones (DNSManagedZone)") || !strings.Contains(flat, "ACK's Route 53 hosted zones and record sets") {
+		t.Errorf("README has no Cloud DNS note:\n%s", readme)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

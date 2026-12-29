@@ -5,6 +5,7 @@ package kustomize
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -26,6 +27,14 @@ const (
 	gatewayChannel       = "gateway.networking.k8s.io/channel"
 	// gatewayReleases is where the Gateway API publishes its releases, each with a standard-install.yaml and an experimental-install.yaml
 	gatewayReleases = "https://github.com/kubernetes-sigs/gateway-api/releases"
+)
+
+// the shapes of the versions RESTORE.md prints, from annotations and fields anyone can set, a value of another shape is never printed or put in a command
+var (
+	// gatewayRelease is a Gateway API release tag, v1.4.1 or a release candidate like v1.5.0-rc.1
+	gatewayRelease = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
+	// chartVersion is a k3s chart version, 40.1.4+up40.1.0 or v1.30.2+k3s1, or the upstream chart's after +up
+	chartVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?(\+[0-9A-Za-z.]+)?$`)
 )
 
 // k3sTraefikKinds gives back, by api group, the kinds of written custom resources whose CRD k3s installed with its traefik-crd or gateway-api-crd chart
@@ -110,7 +119,7 @@ func (d *restoreData) k3sTraefik(p *playbook) {
 	p.printf("| API group | Kinds |\n|---|---|\n")
 	// writing a table row per api group
 	for _, g := range sortedMapKeys(kinds) {
-		p.printf("| `%s` | %s |\n", cell(g), cell(strings.Join(kinds[g], ", ")))
+		p.printf("| `%s` | %s |\n", cell(g), textCell(strings.Join(kinds[g], ", ")))
 	}
 	p.printf("\n")
 	// invoking traefikNeeds for what to install, its defined below
@@ -120,14 +129,18 @@ func (d *restoreData) k3sTraefik(p *playbook) {
 	if len(kinds) > 1 || !gateway {
 		k3s, upstream := d.k3sChartVersion("traefik-crd")
 		cmd := fmt.Sprintf(`helm --kube-context "$DST" install traefik traefik --repo %s -n traefik --create-namespace`, traefikRepo)
-		// checking if the snapshot shows the chart version k3s used, if so the command installs the same one
-		if k3s != "" {
-			p.printf("k3s used traefik-crd %s, which is Traefik's own chart %s.\n"+
-				"That chart installs the same Traefik CRDs.\n\n", k3s, upstream)
-			cmd += " --version " + text.ShellQuote(upstream)
-		} else {
+		// checking if the snapshot shows the chart version k3s used, if so the command installs the same one, unless its not a chart version
+		switch {
+		case k3s == "":
 			p.printf("The snapshot doesn't show which chart version k3s used. Traefik's own\n" +
 				"chart installs the same Traefik CRDs.\n\n")
+		case !chartVersion.MatchString(k3s) || !chartVersion.MatchString(upstream):
+			p.printf("The snapshot's traefik-crd chart version isn't a chart version, so this\n" +
+				"installs Traefik's latest chart. It installs the same Traefik CRDs.\n\n")
+		default:
+			p.printf("k3s used traefik-crd %s, which is Traefik's own chart %s.\n"+
+				"That chart installs the same Traefik CRDs.\n\n", k3s, upstream)
+			cmd += " --version " + shellWord(upstream)
 		}
 		p.code(cmd)
 		// invoking k3sTraefikValues for what k3s set in its traefik chart's values, its defined below
@@ -141,18 +154,22 @@ func (d *restoreData) k3sTraefik(p *playbook) {
 	// checking if the Gateway API's kinds are among them, if so the step installs the Gateway API's own CRDs, Traefik's chart doesnt
 	if gateway {
 		// invoking k3sGatewayBundle for the release and channel of the Gateway API CRDs k3s installed, its defined below
-		version, channel := d.k3sGatewayBundle()
+		version, channel, odd := d.k3sGatewayBundle()
 		url := gatewayReleases + "/latest/download/" + channel + "-install.yaml"
-		// checking if the snapshot shows the release, if so the command installs the same one
-		if version != "" {
+		// checking if the snapshot shows the release, if so the command installs the same one, the URL is quoted as the release comes from a CRD's annotation
+		switch {
+		case version != "":
 			p.printf("Traefik's own chart doesn't install the Gateway API CRDs. k3s installed\n"+
 				"the Gateway API's %s CRDs from release %s. Install the same.\n\n", channel, version)
 			url = gatewayReleases + "/download/" + version + "/" + channel + "-install.yaml"
-		} else {
+		case odd:
+			p.printf("Traefik's own chart doesn't install the Gateway API CRDs. The snapshot's\n" +
+				"release annotation isn't a release version, so this installs the latest.\n\n")
+		default:
 			p.printf("Traefik's own chart doesn't install the Gateway API CRDs. The snapshot\n" +
 				"doesn't show which release k3s installed, so this installs the latest.\n\n")
 		}
-		p.code(fmt.Sprintf(`kubectl --context "$DST" apply --server-side -f %s`, url))
+		p.code(fmt.Sprintf(`kubectl --context "$DST" apply --server-side -f %s`, shellWord(url)))
 		p.printf("A cluster with another Gateway API implementation may have them already.\n\n")
 	}
 	// checking if theres a platform set, if so it says these objects are in it
@@ -188,8 +205,8 @@ func (d *restoreData) k3sTraefikValues() []string {
 }
 
 // k3sGatewayBundle gives back the Gateway API release and channel of the Gateway API CRDs k3s's traefik-crd or gateway-api-crd chart installed, from their annotations
-// the version is empty when the snapshot doesnt show it, the channel is standard unless the CRDs say experimental
-func (d *restoreData) k3sGatewayBundle() (version, channel string) {
+// the version is empty when the snapshot doesnt show it, or names one that isnt a release, then odd says so, the channel is standard unless the CRDs say experimental
+func (d *restoreData) k3sGatewayBundle() (version, channel string, odd bool) {
 	channel = "standard"
 	// looking for one of the Gateway API's CRDs from k3s's traefik-crd or gateway-api-crd chart in the snapshot
 	for _, r := range d.s.GetResources() {
@@ -207,12 +224,14 @@ func (d *restoreData) k3sGatewayBundle() (version, channel string) {
 		if str(m, "metadata", "annotations", gatewayChannel) == "experimental" {
 			channel = "experimental"
 		}
-		// checking if its annotations name a release, if so thats the one
-		if v := str(m, "metadata", "annotations", gatewayBundleVersion); v != "" {
+		// checking if its annotations name a release, if so thats the one, unless its not a release tag
+		if v := str(m, "metadata", "annotations", gatewayBundleVersion); gatewayRelease.MatchString(v) {
 			version = v
+		} else if v != "" {
+			odd = true
 		}
 	}
-	return version, channel
+	return version, channel, odd && version == ""
 }
 
 // traefikNeeds gives back what a cluster that isnt k3s needs installed for the kinds from k3sTraefikKinds

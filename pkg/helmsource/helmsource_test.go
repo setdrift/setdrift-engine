@@ -94,5 +94,17 @@ func TestCappedReader(t *testing.T) {
 	}
 }
 
+// check that rendered manifests that dont parse are refused without their content, since a rendered Secret holds values
+func TestAnnotateParseErrorHidesValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	in := "kind: Secret\nstringData:\n  token: [\"" + v + "\n"
+	// invoking Annotate, its defined in helmsource.go
+	err := Annotate(strings.NewReader(in), io.Discard, "https://charts.example.com/acme")
+	if err == nil || strings.Contains(err.Error(), v[4:12]) || !strings.Contains(err.Error(), "yaml doesn't parse at line") {
+		t.Errorf("got %v, want the line without the content", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

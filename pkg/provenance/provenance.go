@@ -71,9 +71,11 @@ func (LabelClassifier) Name() string { return "provenance" }
 
 // Process implements resource.Stage, it sets each object's provenance and drops Helm's release records, with a finding per namespace saying how many
 // the most specific evidence wins, an Argo CD Application that deploys a Helm chart makes its objects Argo CD's
-func (c LabelClassifier) Process(_ context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
+func (c LabelClassifier) Process(ctx context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
 	// invoking newManagerIndex to note which managers exist among the objects, its defined below
 	idx := newManagerIndex(objs)
+	// invoking resource.ReadScope for what the capture read, so a RootSync or RepoSync is only missed where it would have been read, its defined in pkg/resource/resource.go
+	idx.scope = resource.ReadScope(ctx)
 	// invoking newSourceIndex to read where each Argo CD and Flux app comes from, its defined in source.go
 	sources := newSourceIndex(objs)
 	// invoking k3sReleases to find the Helm releases k3s installs from its own charts, its defined in local.go
@@ -98,6 +100,8 @@ func (c LabelClassifier) Process(_ context.Context, objs []*resource.Object) ([]
 		o.Provenance = c.pipeline(o, o.Provenance)
 		// invoking byWriter to tell the manager of an object no tool claims from who wrote it, its defined in writer.go
 		o.Provenance = byWriter(o, o.Provenance)
+		// invoking installedBy to make a package a package manager installed as a dependency the package manager's, its defined in writer.go
+		o.Provenance = installedBy(o, o.Provenance)
 		// invoking changedPlatformWrites to say when the platform's object was changed by someone else, its defined below
 		changedPlatformWrites(o, o.Provenance, c.platformResult())
 		gvk := o.GroupVersionKind()
@@ -134,7 +138,8 @@ func (c LabelClassifier) platformResult() *platform.Classification {
 // Classify gives back o's provenance from its labels, annotations and field managers, as Process does, without the checks against the other objects
 func (c LabelClassifier) Classify(o *resource.Object) *snapshotv1alpha1.Provenance {
 	// invoking fromMarkers, pipeline and byWriter, the same as Process, theyre defined below and in writer.go
-	p := byWriter(o, c.pipeline(o, c.fromMarkers(o, c.platformResult())))
+	// invoking installedBy too, for a package the ownership stage found a package manager installed, its defined in writer.go
+	p := installedBy(o, byWriter(o, c.pipeline(o, c.fromMarkers(o, c.platformResult()))))
 	// invoking changedPlatformWrites to say when the platform's object was changed by someone else, its defined below
 	changedPlatformWrites(o, p, c.platformResult())
 	gvk := o.GroupVersionKind()
@@ -313,6 +318,10 @@ func (c LabelClassifier) fromMarkers(o *resource.Object, cls *platform.Classific
 		maps.Copy(ev, markers(ann, helmReleaseName, helmReleaseNS))
 		return p(snapshotv1alpha1.Source_SOURCE_FLUX, join(labels[fluxHelmNS], labels[fluxHelmName]), ev)
 	}
+	// invoking configSyncEvidence and checking if Config Sync syncs it from Git, if so its RootSync's or RepoSync's, its defined in configsync.go
+	if manager, ev := configSyncEvidence(o); ev != nil {
+		return p(snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC, manager, ev)
+	}
 	// checking if theres an Argo CD tracking id annotation
 	if id := ann[argoTrackingID]; id != "" {
 		// invoking parseTrackingID and matches and checking if the tracking id names this object, if so Argo CD manages it, theyre defined below
@@ -424,6 +433,9 @@ var gkeManagers = map[string]bool{
 	// seen in the kept GKE snapshots (2026-12-21 to 12-23), the egress NAT controller writing ip-masq-agent and its EgressNATPolicies, Dataplane V2's fast start controller,
 	// the GKE Gateway controller writing its gke-l7-* GatewayClasses, and the controller writing a MachineConfig per machine family
 	"egress-nat-controller": true, "fast-start-controller": true, "Google GKE Gateway Controller": true, "machine-config-sot-controller": true,
+	// seen with Config Sync turned on from the fleet (2026-12-25), ConfigSync-applyset applying Config Sync's install, configsync.gke.io/reconciler-manager writing each RootSync's and RepoSync's reconciler,
+	// config-delivery-config-sync writing the ConfigSync object, and gkehub-clh writing the fleet Membership and its RBAC, see configsync.go
+	"ConfigSync-applyset": true, "configsync.gke.io/reconciler-manager": true, "config-delivery-config-sync": true, "gkehub-clh": true,
 }
 
 // gkeNamespaceManagers are field managers that are GKE's only in their namespace, Managed Prometheus's operator is named operator, too common a name to trust anywhere else
@@ -433,6 +445,8 @@ var gkeNamespaceManagers = map[string]map[string]bool{
 	"gmp-public": {"operator": true},
 	// Autopilot's Managed Prometheus namespace (2026-12-21)
 	"gke-gmp-system": {"operator": true},
+	// Config Sync's reconciler manager applies each reconciler's Deployment as reconciler-manager (2026-12-25)
+	"config-management-system": {"reconciler-manager": true},
 }
 
 // gkeManagersIn takes a namespace and gives back GKE's field managers there, gkeManagers with the namespace's own from gkeNamespaceManagers added
@@ -621,6 +635,10 @@ func gkePlatformEvidence(o *resource.Object, cls *platform.Classification) map[s
 	// invoking ciliumCRD and checking if its a CRD of Cilium's, the network of GKE's Dataplane V2, its defined below
 	if ciliumCRD(o) {
 		return map[string]string{"crd": o.GetName()}
+	}
+	// invoking gkeConfigSyncEvidence and checking if GKE's fleet installed it, like Config Sync's RootSync and the RBAC of the fleet's features, its defined in configsync.go
+	if ev := gkeConfigSyncEvidence(o); ev != nil {
+		return ev
 	}
 	// checking if its one of GKE's known objects that carry no marker at all, if so its GKE's by name
 	if gkeUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
@@ -883,7 +901,7 @@ func writes(o *resource.Object) []*metav1.ManagedFieldsEntry {
 		m := &mf[i]
 		// checking if its Kubernetes' own component, a status-only write or, invoking onlyFinalizers, a write of only finalizers, if so its skipped, its defined below
 		// or, invoking kube.OwnsNothing, an entry that owns nothing, its defined in internal/kube/kube.go
-		if coreManagers[m.Manager] || m.Subresource == "status" || onlyFinalizers(m) || kube.OwnsNothing(*m) {
+		if coreManagers[m.Manager] || m.Subresource == "status" || onlyFinalizers(m) || kube.OwnsNothing(*m, o) {
 			continue
 		}
 		out = append(out, m)
@@ -934,7 +952,7 @@ func writers(o *resource.Object) []string {
 	for _, m := range o.GetManagedFields() {
 		// checking if its Kubernetes' own component, a status-only write, already listed or, invoking kube.OwnsNothing, owns nothing, if so its skipped
 		// like a kubectl label entry left owning a bare labels map after the label it set was taken and dropped, its defined in internal/kube/kube.go
-		if coreManagers[m.Manager] || m.Subresource == "status" || slices.Contains(out, m.Manager) || kube.OwnsNothing(m) {
+		if coreManagers[m.Manager] || m.Subresource == "status" || slices.Contains(out, m.Manager) || kube.OwnsNothing(m, o) {
 			continue
 		}
 		out = append(out, m.Manager)
@@ -1023,7 +1041,7 @@ func eksEvidence(o *resource.Object) map[string]string {
 		if others := awsAuthChanges(o); len(others) > 0 {
 			// invoking AddFinding to say what the export carries, its defined in pkg/resource/resource.go
 			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
-				"was created by EKS and its data changed since by %s, so it is exported whole to keep the change, with the node role mappings EKS added; a new EKS cluster adds its own",
+				"was created by EKS and its data changed since by %s, so it is exported whole to keep the change, without the node role mappings; a new EKS cluster adds its own",
 				strings.Join(others, ", "))
 			return nil
 		}
@@ -1165,6 +1183,10 @@ type managerIndex struct {
 	secretNamespaces map[string]bool
 	// kappApps maps each kapp app's id to its namespace/name, from the app records
 	kappApps map[string]string
+	// configSyncs holds namespace/name of each RootSync and RepoSync
+	configSyncs map[string]bool
+	// scope is what the capture read, nil when not known, a RootSync or RepoSync is only checked where its kind was listed in a namespace that was read
+	scope *snapshotv1alpha1.ReadScope
 }
 
 // newManagerIndex takes the collected objects and indexes the Argo CD Applications, Flux objects and Helm releases among them
@@ -1175,6 +1197,7 @@ func newManagerIndex(objs []*resource.Object) *managerIndex {
 		helm:             map[string]bool{},
 		secretNamespaces: map[string]bool{},
 		kappApps:         map[string]string{},
+		configSyncs:      map[string]bool{},
 	}
 	// noting each manager object and each namespace with Secrets
 	for _, o := range objs {
@@ -1189,6 +1212,8 @@ func newManagerIndex(objs []*resource.Object) *managerIndex {
 			idx.flux[gvk.Group+"/"+o.GetNamespace()+"/"+o.GetName()] = true
 		case gvk.Group == "" && gvk.Kind == "Secret":
 			idx.secretNamespaces[o.GetNamespace()] = true
+		case gvk.Group == configSyncGroup && (gvk.Kind == "RootSync" || gvk.Kind == "RepoSync"):
+			idx.configSyncs[o.GetNamespace()+"/"+o.GetName()] = true
 		}
 		// invoking helmReleaseRecord and checking if the object is a release record with a name, if so the release is noted, its defined above
 		if name, ok := helmReleaseRecord(o); ok && name != "" {
@@ -1203,10 +1228,11 @@ func newManagerIndex(objs []*resource.Object) *managerIndex {
 }
 
 // check takes a classified object and fills in its Argo CD app's namespace when it can, and flags it when its manager isnt in the cluster
+// for Config Sync the manager is also dropped, so the object doesnt name a RootSync or RepoSync that isnt there, the finding names it instead
 func (idx *managerIndex) check(o *resource.Object) {
 	p := o.Provenance
 	missing := ""
-	// checking which kind of manager claims the object, only Argo CD, Flux and Helm are checked
+	// checking which kind of manager claims the object, only Argo CD, Flux, Helm and Config Sync are checked
 	switch p.Source {
 	case snapshotv1alpha1.Source_SOURCE_ARGO_CD:
 		// checking if Argo CD's Applications cant be seen or no app is named, if so the object is left as is
@@ -1252,6 +1278,15 @@ func (idx *managerIndex) check(o *resource.Object) {
 			return
 		}
 		missing = "Helm release " + p.Manager
+	case snapshotv1alpha1.Source_SOURCE_CONFIG_SYNC:
+		// checking if the RootSync or RepoSync was collected, or couldnt have been, if so its left as is, configSyncRead is defined in configsync.go
+		if idx.configSyncs[p.Manager] || !configSyncRead(idx.scope, p.Manager) {
+			return
+		}
+		// invoking configSyncKind to tell a RootSync from a RepoSync by its namespace, its defined in configsync.go
+		missing = "Config Sync " + configSyncKind(p.Manager) + " " + p.Manager
+		// dropping the manager, so the object isnt shown as synced by a RootSync or RepoSync that isnt there, the evidence keeps the inventory it named
+		p.Manager = ""
 	default:
 		return
 	}

@@ -75,6 +75,7 @@ spec:
     metadata:
       labels: {app: web}
     spec:
+      nodeSelector: {kubernetes.azure.com/agentpool: userpool}
       containers:
       - name: web
         image: acmeprod.azurecr.io/shop/web:1.4.2

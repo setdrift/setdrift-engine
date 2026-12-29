@@ -276,6 +276,9 @@ enum Source {
   // deployed by a CI/CD pipeline: the setdrift.io/source-* annotations it
   // stamps (snapshots from before v0.2.0 may also name a kubectl field manager)
   SOURCE_CI_CD = 7;
+  // synced from Git by Config Sync, from its labels and annotations; the
+  // manager is the RootSync or RepoSync as namespace/name
+  SOURCE_CONFIG_SYNC = 8;
 }
 
 // record that a value was removed and why, not the value
@@ -399,8 +402,8 @@ message Profile {
   // annotations: IRSA, Azure Workload Identity, GKE Workload Identity
   repeated string workload_identity = 10;
   // the node pools, by the label naming each node's pool (EKS node group,
-  // Karpenter node pool, GKE node pool, AKS agent pool), with the taints
-  // and pod ranges their nodes carry
+  // Karpenter node pool, GKE node pool, AKS agent pool), with the taints,
+  // labels and pod ranges their nodes carry
   repeated ProfileNodePool node_pools = 11;
 }
 
@@ -414,6 +417,21 @@ message ProfileNodePool {
   // the smallest range holding the pool's nodes' spec.podCIDRs, per address
   // family: on GKE a node pool can take its pods from its own secondary range
   repeated string pod_cidrs = 3;
+  // every node in the pool carries a spot capacity label, like EKS's
+  // eks.amazonaws.com/capacityType=SPOT, which on EKS comes with no taint;
+  // unset in a snapshot from before spot labels were read
+  optional bool spot = 4;
+  // whether the pool is spot can change with no change to the pool: it's a
+  // Karpenter NodePool (karpenter.sh/nodepool), which can launch spot and
+  // on-demand nodes, or its nodes were seen of both kinds
+  bool spot_varies = 5;
+  // the labels every node in the pool carries with one value, as key=value,
+  // e.g. workload=gpu; the ones Kubernetes and the platform set
+  // (kubernetes.io, k8s.io, cloud.google.com, *.gke.io, eks.amazonaws.com,
+  // kubernetes.azure.com, karpenter.sh and the like) are left out
+  repeated string labels = 6;
+  // the pool's labels were read, unset in a snapshot from before they were
+  bool labels_read = 7;
 }
 
 // An IngressClass or GatewayClass.
@@ -513,7 +531,7 @@ message ProfileStorageClass {
 message ProfileComponent {
   // cni, kube-proxy, dns, dns-records, ingress, load-balancer, service-mesh,
   // certificates, node-autoscaling, autoscaling, identity, secrets, storage,
-  // gitops, observability, policy, backup
+  // gitops, observability, policy, security, backup, registry
   string role = 1;
   // e.g. cilium, aws-load-balancer-controller
   string name = 2;

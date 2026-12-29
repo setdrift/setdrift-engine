@@ -140,7 +140,7 @@ func TestMapRegistries(t *testing.T) {
 		}
 	}
 	var b strings.Builder
-	imagesStep(load(t), &b, r.Images, platform.EKS, r.Dir, profileRegistry(r))
+	imagesStep(load(t), &b, r.Images, platform.EKS, r.Dir, profileRegistry(r), "")
 	if s := b.String(); !strings.Contains(s, "crane copy acmeold.azurecr.io/shop/old:2 123456789012.dkr.ecr.us-west-2.amazonaws.com/shop/old:2") || !strings.Contains(s, `"$REGISTRY"/shop/web:1.4`) || strings.Contains(s, "<registry>") {
 		t.Errorf("RESTORE.md step:\n%s", s)
 	}

@@ -96,6 +96,132 @@ func TestCloudResourcesHeldBack(t *testing.T) {
 	}
 }
 
+// check that ACK's AdoptedResource is held back with a step that says not to apply it, and no retain, delete or adopt commands, while the Bucket it made keeps its own
+func TestAdoptedResourceNotMoved(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{
+		Cluster: &snapshotv1alpha1.Cluster{Name: "prod"},
+		Resources: []*snapshotv1alpha1.Resource{
+			typed("services.k8s.aws/v1alpha1", "AdoptedResource", "shop", "adopt-old-logs",
+				`,"spec":{"aws":{"nameOrID":"acme-shop-old-logs"},"kubernetes":{"group":"s3.services.k8s.aws","kind":"Bucket","metadata":{"name":"acme-shop-old-logs"}}}`),
+			typed("s3.services.k8s.aws/v1alpha1", "Bucket", "shop", "acme-shop-old-logs", `,"spec":{"name":"acme-shop-old-logs"}`),
+		},
+	}
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	root := ClusterDir(dir, "prod")
+	// checking the AdoptedResource is still held back
+	if _, err := os.Stat(filepath.Join(root, "cloud-resources/namespaces/shop/adoptedresource.services.k8s.aws/adopt-old-logs.yaml")); err != nil {
+		t.Error(err)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "RESTORE.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := string(b)
+	// checking the step says not to apply it, and the Bucket keeps its retain, delete and adopt commands
+	for _, want := range []string{
+		"Don't apply AdoptedResource `shop/adopt-old-logs` (AWS Controllers for Kubernetes (ACK)) here.",
+		"This one made Bucket `shop/acme-shop-old-logs`.",
+		"The AdoptedResource isn't moved. Its step below says why.",
+		"moves on its own",
+		`kubectl --context "$SRC" -n shop annotate bucket.s3.services.k8s.aws/acme-shop-old-logs services.k8s.aws/deletion-policy=retain --overwrite`,
+		`services.k8s.aws/adoption-policy=adopt -o yaml | kubectl --context "$DST" apply --server-side -f -`,
+	} {
+		if !strings.Contains(restore, want) {
+			t.Errorf("RESTORE.md is missing %q:\n%s", want, restore)
+		}
+	}
+	// checking no command touches the AdoptedResource, deleting or annotating it does nothing in AWS
+	for _, line := range strings.Split(restore, "\n") {
+		// checking if its a kubectl command naming the AdoptedResource
+		if strings.Contains(line, "kubectl") && strings.Contains(line, "adoptedresource") {
+			t.Errorf("RESTORE.md has a command for the AdoptedResource: %s", line)
+		}
+	}
+}
+
+// check that an operator's own install and config objects, like Crossplane's ProviderConfig or ACK's FieldExport, and other products' objects in its groups, like AKS's DACS Cache, are exported with the rest, not held back as cloud resources
+func TestCloudResourceOperatorConfigExported(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{
+		Cluster: &snapshotv1alpha1.Cluster{Name: "prod"},
+		Resources: []*snapshotv1alpha1.Resource{
+			typed("aws.upbound.io/v1beta1", "ProviderConfig", "", "default", ""),
+			typed("aws.m.upbound.io/v1beta1", "ClusterProviderConfig", "", "default", ""),
+			typed("aws.m.upbound.io/v1beta1", "ProviderConfig", "shop", "shop", ""),
+			// Crossplane's package manager objects aren't in any provider's group
+			typed("pkg.crossplane.io/v1", "Provider", "", "provider-aws-s3", ""),
+			typed("pkg.crossplane.io/v1beta1", "DeploymentRuntimeConfig", "", "shop-runtime", ""),
+			typed("azure.upbound.io/v1beta1", "Provider", "", "default", ""),
+			typed("aws.crossplane.io/v1beta1", "StoreConfig", "", "vault", ""),
+			typed("services.k8s.aws/v1alpha1", "FieldExport", "shop", "orders-arn", ""),
+			typed("services.k8s.aws/v1alpha1", "IAMRoleSelector", "", "shop", ""),
+			typed("multitenancy.acn.azure.com/v1alpha1", "PodNetwork", "", "shop", ""),
+			typed("acn.azure.com/v1alpha1", "ContainerNetworkLog", "", "shop", ""),
+			typed("containerstorage.azure.com/v1", "StoragePool", "", "shop", ""),
+			// AKS's DACS extension Cache shares ASO's storage.azure.com, but it's an in-cluster cache config
+			typed("storage.azure.com/v1", "Cache", "shop", "blob-cache", ""),
+			// a cloud resource in a provider's root group stays held back
+			typed("azure.upbound.io/v1beta1", "ResourceGroup", "", "acme-shop", ""),
+			// and so do these, ACK's AdoptedResource would make a second object for the resource, and Crossplane makes its usages again
+			typed("services.k8s.aws/v1alpha1", "AdoptedResource", "shop", "orders", ""),
+			typed("gcp.upbound.io/v1beta1", "ProviderConfigUsage", "", "acme-media", ""),
+			// a kind named like Crossplane's config outside the root group is a cloud resource, like Azure Attestation's Provider
+			typed("attestation.azure.upbound.io/v1beta1", "Provider", "", "acme-attest", ""),
+			typed("attestation.azure.m.upbound.io/v1beta1", "Provider", "shop", "acme-attest", ""),
+			// kinds match exactly, a lowercase one isnt Crossplane's
+			typed("azure.upbound.io/v1beta1", "providerconfig", "", "acme-lower", ""),
+			// ASO's storage kinds stay held back beside the DACS Cache
+			typed("storage.azure.com/v1api20230101", "StorageAccount", "shop", "acmeshop", ""),
+			typed("storage.azure.com/v1api20230101", "StorageAccountsBlobService", "shop", "acmeshop", ""),
+			typed("storage.azure.com/v1api20230101", "StorageAccountsBlobServicesContainer", "shop", "orders", ""),
+			// a group/Kind entry matches only that exact group and kind, case and all
+			typed("storage.azure.com/v1", "cache", "shop", "acme-lower", ""),
+			typed("cache.azure.com/v1api20230801", "Cache", "shop", "acme-redis", ""),
+			typed("blob.storage.azure.com/v1", "Cache", "shop", "acme-sub", ""),
+		},
+	}
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	root := ClusterDir(dir, "prod")
+	// checking each install or config object is in the export, and the rest under cloud-resources/
+	for _, f := range []string{
+		"cluster-scoped/providerconfig.aws.upbound.io/default.yaml",
+		"cluster-scoped/clusterproviderconfig.aws.m.upbound.io/default.yaml",
+		"namespaces/shop/providerconfig.aws.m.upbound.io/shop.yaml",
+		"cluster-scoped/provider.pkg.crossplane.io/provider-aws-s3.yaml",
+		"cluster-scoped/deploymentruntimeconfig.pkg.crossplane.io/shop-runtime.yaml",
+		"cluster-scoped/provider.azure.upbound.io/default.yaml",
+		"cluster-scoped/storeconfig.aws.crossplane.io/vault.yaml",
+		"namespaces/shop/fieldexport.services.k8s.aws/orders-arn.yaml",
+		"cluster-scoped/iamroleselector.services.k8s.aws/shop.yaml",
+		"cluster-scoped/podnetwork.multitenancy.acn.azure.com/shop.yaml",
+		"cluster-scoped/containernetworklog.acn.azure.com/shop.yaml",
+		"cluster-scoped/storagepool.containerstorage.azure.com/shop.yaml",
+		"namespaces/shop/cache.storage.azure.com/blob-cache.yaml",
+		"cloud-resources/cluster-scoped/resourcegroup.azure.upbound.io/acme-shop.yaml",
+		"cloud-resources/namespaces/shop/adoptedresource.services.k8s.aws/orders.yaml",
+		"cloud-resources/cluster-scoped/providerconfigusage.gcp.upbound.io/acme-media.yaml",
+		"cloud-resources/cluster-scoped/provider.attestation.azure.upbound.io/acme-attest.yaml",
+		"cloud-resources/namespaces/shop/provider.attestation.azure.m.upbound.io/acme-attest.yaml",
+		"cloud-resources/cluster-scoped/providerconfig.azure.upbound.io/acme-lower.yaml",
+		"cloud-resources/namespaces/shop/storageaccount.storage.azure.com/acmeshop.yaml",
+		"cloud-resources/namespaces/shop/storageaccountsblobservice.storage.azure.com/acmeshop.yaml",
+		"cloud-resources/namespaces/shop/storageaccountsblobservicescontainer.storage.azure.com/orders.yaml",
+		"cloud-resources/namespaces/shop/cache.storage.azure.com/acme-lower.yaml",
+		"cloud-resources/namespaces/shop/cache.cache.azure.com/acme-redis.yaml",
+		"cloud-resources/namespaces/shop/cache.blob.storage.azure.com/acme-sub.yaml",
+	} {
+		// checking if the file is missing, if so it went somewhere else
+		if _, err := os.Stat(filepath.Join(root, f)); err != nil {
+			t.Errorf("expected %s: %v", f, err)
+		}
+	}
+}
+
 // check that the export records the engine enforcing NetworkPolicies on the source, none when kube-system has none, and an empty value when it didnt read kube-system
 func TestExportInfoNetworkPolicy(t *testing.T) {
 	cases := []struct {

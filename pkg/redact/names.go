@@ -3,6 +3,8 @@
 package redact
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"net"
 	"regexp"
 	"slices"
@@ -170,7 +172,11 @@ func secretObjectName(name, value string) bool {
 
 // namedSecret takes a name and the value under it and tells if the name is secret-like and the value could be the secret
 // invoking fillIn, constantStandIn and namedPlace to rule out a stand-in, one that repeats the name and a place the name says it holds, theyre defined below
+// invoking sipHashKey for a SipHash key, a name secretName doesnt take for secret-like, its defined below
 func namedSecret(name, value string) bool {
+	if sipHashKey(name, value) {
+		return true
+	}
 	return secretName(name) && plausibleValue(value) && !secretObjectName(name, value) && !fillIn(name, value) && !constantStandIn(name, value) && !namedPlace(name, value)
 }
 
@@ -443,6 +449,50 @@ func digitCount(s string) int {
 		}
 	}
 	return n
+}
+
+// sipKeyWords are the words that may follow siphash in a name for its key, SIPHASH_KEY, SIPHASH_SEED or SIPHASH_K0, or none, SIPHASH alone
+var sipKeyWords = map[string]bool{"": true, "key": true, "keys": true, "seed": true, "k0": true, "k1": true}
+
+// sipHashKey takes a name and its value and tells if its a SipHash key, SipHash is a keyed hash so a value under SIPHASH or sipHashKey is the key rather than a digest
+// the value must be hex or base64 of 8 bytes or more, so a setting like SIPHASH_ROUNDS=2-4, SIPHASH=13 or an algorithm name like SipHash-2-4 isnt one
+func sipHashKey(name, value string) bool {
+	segs := segments(name)
+	// going through the words, looking for siphash, or sip then hash, followed by a key word or nothing
+	for i, s := range segs {
+		next := i + 1
+		// checking if its sip then hash, if so the word after hash is the next one
+		if s == "sip" && next < len(segs) && segs[next] == "hash" {
+			next++
+		} else if s != "siphash" {
+			continue
+		}
+		rest := ""
+		// checking if theres one more word, a name with more than one after siphash, like siphash_output_length, isnt the key
+		if next < len(segs) {
+			rest = segs[next]
+			if next+1 < len(segs) {
+				return false
+			}
+		}
+		return sipKeyWords[rest] && keyBytes(value) >= 8
+	}
+	return false
+}
+
+// keyBytes gives back how many bytes a key in hex or base64 holds, 0 when its neither
+func keyBytes(v string) int {
+	// checking if its hex
+	if b, err := hex.DecodeString(v); err == nil {
+		return len(b)
+	}
+	// checking if its base64, padded or not, of something that isnt text, a word like siphash24 decodes to text
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+		if b, err := enc.DecodeString(v); err == nil && len(v) >= 16 && !printable(string(b)) {
+			return len(b)
+		}
+	}
+	return 0
 }
 
 // Copyright The SetDrift Authors

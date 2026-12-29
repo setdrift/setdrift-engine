@@ -398,5 +398,87 @@ func TestArgoTrackingIDKept(t *testing.T) {
 	}
 }
 
+// check that a Make webhook URL without its scheme is judged for its lower-case token wherever it can start, after any character but a letter, digit, dot, underscore, dash or slash
+// a longer match before it, like a Slack URL whose path runs into it, holds it, so the token is found inside that match too, in plain and in JSON-escaped text
+// the token is made up, 32 lower-case letters and digits like a Make one, and only whether it survives is shown
+func TestMakeHostAfterAnyBoundary(t *testing.T) {
+	const token = "k7q2m9x4p8z3w6v1r5t0n2c8a4d6f1h3"
+	// going through the text before, the URL before, the character before the Make host and the slash
+	for _, prefix := range []string{"", `"url":"`, "x", "a,", "https://proxy.shop.example/forward"} {
+		for _, first := range []string{"/hooks.slack.com", "hooks.slack.com", "/hook.us1.make.com"} {
+			for _, c := range strings.Split(`= ( % ~ | ^ { } \ , ; & : + ! * $ @`, " ") {
+				for _, slash := range []string{"/", `\/`} {
+					v := prefix + first + slash + "a" + c + "hook.eu1.make.com" + slash + token
+					// checking if the token survived
+					if strings.Contains(redact.FieldValue("data.url", v).(string), token) {
+						t.Errorf("a Make token after %q, %q and %q with %q slashes was kept", prefix, first, c, slash)
+					}
+				}
+			}
+		}
+	}
+}
+
+// check that a Make host written with a character that matches a letter only without case, a Kelvin sign for k or a long s for s, is still taken for one inside a longer match
+// the pattern for a URL without its scheme matches without case, so its token is judged for lower-case letters and digits, the token is made up and only whether it survives is shown
+func TestMakeHostFolded(t *testing.T) {
+	const token = "k7q2m9x4p8z3w6v1r5t0n2c8a4d6f1h3"
+	// going through the text before, the URL before, the character before the host, the hosts and the slash
+	for _, prefix := range []string{"", "/", "x/", `"url":"/`, "a,"} {
+		for _, first := range []string{"hooks.slack.com/a", "hooks.shop.example/a"} {
+			for _, c := range []string{"=", "(", ",", "%", "|"} {
+				for _, host := range []string{"hoo\u212A.eu1.make.com", "hook.eu1.ma\u212Ae.com", "hook.us1.make.celoni\u017F.com", "HOO\u212A.EU1.MAKE.COM"} {
+					for _, slash := range []string{"/", `\/`} {
+						v := prefix + first + c + host + slash + token
+						// checking if the token survived
+						if strings.Contains(redact.FieldValue("data.url", v).(string), token) {
+							t.Errorf("a Make token after %q, %q, %q and a folded host %q with %q slashes was kept", prefix, first, c, host, slash)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// check that a webhook URL's token is found after many webhook URLs that hold none, each is judged, so no count of them uses up the search
+// the tokens are made up and only whether they survive is shown
+func TestWebhookTokenAfterManyURLs(t *testing.T) {
+	const mixed, lower = "qZ7xLm2Rt9Wv4Kp8Ns3Jd6Hf1Gc5Yb0E", "k7q2m9x4p8z3w6v1r5t0n2c8a4d6f1h3"
+	fillers := []string{`https:\/\/hooks.shop.example\/notify`, `https:\/\/webhook.ns.svc\/validate`, "x/hooks.slack.com/notify", "x/hook.eu1.make.com/notify",
+		`hook.eu1.make.com\/notify`, "hook.eu1.make.com./notify", "https://hooks.shop.example/notify", "https://webhook.ns.svc/validate"}
+	// going through the URLs before, how many, what joins them and the URL with the token
+	for _, filler := range fillers {
+		for _, n := range []int{31, 32, 33, 100} {
+			for _, join := range []string{" ", "\n", ","} {
+				for _, c := range []struct{ url, token string }{{"https://hooks.shop.example/", mixed}, {" hook.eu1.make.com/", lower}} {
+					v := strings.Repeat(filler+join, n) + c.url + c.token
+					// checking if the token survived
+					if strings.Contains(redact.FieldValue("data.url", v).(string), c.token) {
+						t.Errorf("a token after %d of %q joined by %q was kept", n, filler, join)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestWebhookTokenInLines checks a webhook token on one line of many is redacted, and what follows its URL in a list, and the other lines, are kept
+func TestWebhookTokenInLines(t *testing.T) {
+	const token = "qZ7xLm2Rt9Wv4Kp8Ns3Jd6Hf1Gc5Yb0E"
+	v := "url: https://hooks.shop.example/notify/" + token + ",KEEP-csv,us-east-1\nregion: us-east-1"
+	got := redact.FieldValue("data.config", v).(string)
+	// checking if the token survived
+	if strings.Contains(got, token) {
+		t.Errorf("the token was kept")
+	}
+	// checking if the list after the URL, the slash before the token or the next line were lost
+	for _, keep := range []string{"https://hooks.shop.example/notify/", ",KEEP-csv,us-east-1\n", "region: us-east-1"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("%q was lost from %q", keep, got)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

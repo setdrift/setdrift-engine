@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"time"
 
@@ -218,6 +219,9 @@ func Unmarshal(b []byte) (*snapshotv1alpha1.Snapshot, error) {
 	return checkSchema(s)
 }
 
+// schemaShape matches what a schema version looks like, like setdrift.snapshot.v1alpha1, the only shape a refused one is shown in
+var schemaShape = regexp.MustCompile(`^setdrift\.snapshot\.v[0-9]{1,2}((alpha|beta)[0-9]{1,2})?$`)
+
 // checkSchema takes a decoded snapshot and gives it back when this version reads its schema, and an error saying why otherwise
 func checkSchema(s *snapshotv1alpha1.Snapshot) (*snapshotv1alpha1.Snapshot, error) {
 	// checking the schema version, ours, none at all, or another one
@@ -227,6 +231,10 @@ func checkSchema(s *snapshotv1alpha1.Snapshot) (*snapshotv1alpha1.Snapshot, erro
 	case "":
 		return nil, errors.New("not a snapshot: no schema version")
 	default:
+		// checking if it reads as a version, if not its left out, as the file could hold anything there
+		if !schemaShape.MatchString(v) {
+			v = "(not a version)"
+		}
 		return nil, fmt.Errorf("snapshot schema %s is not supported by this version of setdrift (supported: %s, %s)", v, SchemaVersion, SchemaVersionV1alpha2)
 	}
 }
@@ -263,9 +271,13 @@ func UnmarshalInspectJSON(b []byte) (*snapshotv1alpha1.Snapshot, error) {
 			return nil, fmt.Errorf("not a snapshot: resources: %w", err)
 		}
 		// going over each resource
-		for _, r := range resources {
+		for i, r := range resources {
 			// checking if it has an inlined manifest, if so its compacted and stored back as the manifestJson string
 			if m, ok := r["manifest"]; ok {
+				// checking if it has the string too, one would replace the other, so its refused
+				if _, ok := r["manifestJson"]; ok {
+					return nil, fmt.Errorf("not a snapshot: resource %d has both manifest and manifestJson", i+1)
+				}
 				compact := &bytes.Buffer{}
 				if err := json.Compact(compact, m); err != nil {
 					return nil, fmt.Errorf("not a snapshot: manifest: %w", err)
@@ -289,8 +301,9 @@ func UnmarshalInspectJSON(b []byte) (*snapshotv1alpha1.Snapshot, error) {
 		return nil, err
 	}
 	s := &snapshotv1alpha1.Snapshot{}
+	// protojson's message quotes the token it stopped at, a field's value or an unknown key, so its left out
 	if err := protojson.Unmarshal(back, s); err != nil {
-		return nil, fmt.Errorf("not a snapshot: %w", err)
+		return nil, errors.New("not a snapshot: its JSON doesn't decode as a snapshot (content left out of this error, as it may hold secrets)")
 	}
 	// invoking checkSchema to refuse another schema version, its defined above
 	return checkSchema(s)

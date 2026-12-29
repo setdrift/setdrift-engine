@@ -40,7 +40,7 @@ func TestA(t *testing.T) {
 	}
 }
 
-// check that ShellQuote leaves safe words alone and quotes empty words, spaces, quotes and shell syntax
+// check that ShellQuote leaves safe words alone and quotes empty words, spaces, quotes, shell syntax and a word starting with =, which zsh expands
 func TestShellQuote(t *testing.T) {
 	for in, want := range map[string]string{
 		"prod":                        "prod",
@@ -49,6 +49,8 @@ func TestShellQuote(t *testing.T) {
 		"two words":                   "'two words'",
 		"it's":                        `'it'\''s'`,
 		"$(rm -rf /)":                 "'$(rm -rf /)'",
+		"=ls":                         "'=ls'",
+		"a=b":                         "a=b",
 	} {
 		if got := ShellQuote(in); got != want {
 			t.Errorf("ShellQuote(%q) = %s, want %s", in, got, want)

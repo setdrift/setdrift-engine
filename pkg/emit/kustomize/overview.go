@@ -156,7 +156,8 @@ func (o *Overview) regionBound(r *snapshotv1alpha1.Resource) {
 	}
 	// invoking portability.Scan for the values, its defined in pkg/portability/portability.go
 	for _, f := range portability.Scan(r.Kind+" "+qualified(r), m) {
-		line := fmt.Sprintf("`%s`: %s, bound to %s", f.Value, f.Kind, f.Bound)
+		// invoking code and prose so a value read from the cluster cant end its code span or start a link, both defined in manifest.go
+		line := fmt.Sprintf("%s: %s, bound to %s", code(f.Value), prose(f.Kind), prose(f.Bound))
 		// checking if its listed already, if not its added
 		if !slices.Contains(o.RegionBound, line) {
 			o.RegionBound = append(o.RegionBound, line)
@@ -225,9 +226,9 @@ func (o Overview) markdown() string {
 			"so this export is the only record of them. Adopt them into Git (export with\n"+
 			"`--unmanaged-only` to write just these):\n\n", text.Plural(n, "resource", "resources"))
 		b.WriteString("| Namespace | Resources |\n|---|---|\n")
-		// invoking Namespaces and Grouped, both defined above, for a row per namespace
+		// invoking Namespaces and Grouped, both defined above, for a row per namespace, and prose so no name ends a cell or starts a link
 		for _, ns := range o.Namespaces() {
-			fmt.Fprintf(&b, "| %s | %s |\n", cmp.Or(ns, "(cluster-scoped)"), Grouped(o.ByHand[ns]))
+			fmt.Fprintf(&b, "| %s | %s |\n", cmp.Or(prose(ns), "(cluster-scoped)"), prose(Grouped(o.ByHand[ns])))
 		}
 		b.WriteString("\n")
 	}
@@ -239,7 +240,12 @@ func (o Overview) markdown() string {
 			"includes them:\n\n", text.Plural(len(o.HeldBack), "resource", "resources"))
 		// adding a line for each held back resource
 		for _, h := range o.HeldBack {
-			fmt.Fprintf(&b, "- %s: `%s`\n", h.Resource, strings.Join(h.Fields, "`, `"))
+			fields := make([]string, len(h.Fields))
+			// putting each path in its own code span
+			for i, f := range h.Fields {
+				fields[i] = code(f)
+			}
+			fmt.Fprintf(&b, "- %s: %s\n", prose(h.Resource), strings.Join(fields, ", "))
 		}
 		b.WriteString("\n")
 	}
@@ -255,7 +261,7 @@ func (o Overview) markdown() string {
 			"chart or app that owns them creates them on each install or sync.\n\n")
 		// adding a line for each namespace
 		for _, h := range o.Hooks {
-			fmt.Fprintf(&b, "- %s\n", h)
+			fmt.Fprintf(&b, "- %s\n", prose(h))
 		}
 		b.WriteString("\n")
 	}
@@ -274,7 +280,7 @@ func (o Overview) markdown() string {
 		b.WriteString("**Cleanup suggestions** (SetDrift doesn't change the cluster):\n\n")
 		// adding a line for each suggestion
 		for _, c := range o.Cleanup {
-			fmt.Fprintf(&b, "- %s\n", c)
+			fmt.Fprintf(&b, "- %s\n", prose(c))
 		}
 		b.WriteString("\n")
 	}

@@ -38,6 +38,7 @@ var notIndexed = map[string]string{
 	"storage":  "no page yet, its outline needs the owner's review",
 	"policy":   "no page yet, its outline needs the owner's review",
 	"security": "no page yet, its outline needs the owner's review",
+	"identity": "no page yet, its outline needs the owner's review",
 }
 
 // shortNames are the shorter names the pages use for a row, as featureWords gives them, where the row's title isn't a prefix of them

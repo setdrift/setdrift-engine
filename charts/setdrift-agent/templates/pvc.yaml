@@ -1,4 +1,4 @@
-{{- if .Values.buffer.persistence.enabled }}
+{{- if include "setdrift-agent.persistence" . }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -8,12 +8,12 @@ metadata:
     {{- include "setdrift-agent.labels" . | nindent 4 }}
 spec:
   accessModes: [ReadWriteOnce]
-  {{- with .Values.buffer.persistence.storageClass }}
+  {{- with dig "persistence" "storageClass" "" (.Values.buffer | default dict) }}
   storageClassName: {{ . | quote }}
   {{- end }}
   resources:
     requests:
-      storage: {{ .Values.buffer.persistence.size }}
+      storage: {{ include "setdrift-agent.persistenceSize" . }}
 {{- end }}
 
 # Copyright The SetDrift Authors

@@ -1,4 +1,4 @@
-// reads the manifests of snapshot resources, decoding each one only once, plus small helpers that make text safe for RESTORE.md
+// reads the manifests of snapshot resources, decoding each one only once, plus small helpers that make text safe for RESTORE.md and README.md
 
 package kustomize
 
@@ -81,23 +81,70 @@ func annotation(m map[string]any, key string) string {
 	return str(m, "metadata", "annotations", key)
 }
 
-// comment makes s safe after "#" on a command line, control characters become spaces
-// a newline would end the comment and start a command
-func comment(s string) string {
-	// mapping every rune of s, control characters to a space
-	return strings.Map(func(r rune) rune {
-		// checking if r is a control character, if so it becomes a space
-		if unicode.IsControl(r) {
-			return ' '
+// code puts s in a markdown code span outside a table, as it was read, on one line
+// the span is fenced by one more backtick than s's longest run, so nothing in s ends it, and markdown links nothing inside it
+func code(s string) string {
+	// invoking oneLine for the line breaks and control characters, its defined in internal/shellmd
+	s = oneLine(s)
+	longest, run := 0, 0
+	// going through s to find its longest run of backticks
+	for _, r := range s {
+		run++
+		// checking if r isnt a backtick, if so the run starts over
+		if r != '`' {
+			run = 0
 		}
-		return r
-	}, s)
+		longest = max(longest, run)
+	}
+	fence := strings.Repeat("`", longest+1)
+	// checking if s starts or ends with a backtick or space, if so its padded, markdown takes one space off each side
+	if s == "" || strings.ContainsAny(s[:1], "` ") || strings.ContainsAny(s[len(s)-1:], "` ") {
+		s = " " + s + " "
+	}
+	return fence + s + fence
 }
 
-// cell makes s safe inside a markdown table cell, with or without backticks
-// no "|" ends the cell, no backtick ends the code span, no line break ends the row
-func cell(s string) string {
-	return strings.NewReplacer("|", `\|`, "`", "'", "\n", " ", "\r", " ").Replace(s)
+// prose makes s safe as plain markdown text, in a table cell or a list item, trimmed and on one line
+// a backslash goes before each character that starts a link, an autolink, html, emphasis or a code span, or ends a cell
+// and before what would start a heading, list or ordered list at the front
+// an underscore inside a word starts nothing, so ops_viewer is left as it is, and a colon only links with // after it, so ops:viewer is too
+func prose(s string) string {
+	var b strings.Builder
+	// invoking oneLine for the line breaks and control characters, its defined in internal/shellmd, trimmed so no leading space makes a code block or nests a list
+	rs := []rune(strings.TrimSpace(oneLine(s)))
+	// counting the digits at the front, a "." or ")" right after them would start an ordered list
+	digits := 0
+	for digits < len(rs) && rs[digits] >= '0' && rs[digits] <= '9' {
+		digits++
+	}
+	// going through s's runes to escape the ones that start markup
+	for i, r := range rs {
+		// checking if r is an underscore between two letters or digits, if so it stays as it is
+		if r == '_' && i > 0 && i < len(rs)-1 && wordRune(rs[i-1]) && wordRune(rs[i+1]) {
+			b.WriteRune(r)
+			continue
+		}
+		// checking if r starts markup, ends a cell, starts an email or URL autolink, or starts a block at the front, if so a backslash goes before it
+		if strings.ContainsRune("\\`*_[]<>|~!&@", r) ||
+			(r == ':' && strings.HasPrefix(string(rs[i+1:]), "//")) ||
+			(r == '.' && wwwBefore(rs, i)) ||
+			(i == 0 && strings.ContainsRune("#+-=", r)) ||
+			(i == digits && digits > 0 && (r == '.' || r == ')')) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// wwwBefore tells if the runes just before rs[i] are a "www" that starts a word, which markdown links with the "." after it
+func wwwBefore(rs []rune, i int) bool {
+	return i >= 3 && strings.EqualFold(string(rs[i-3:i]), "www") && (i == 3 || !wordRune(rs[i-4]))
+}
+
+// wordRune tells if r is a letter or digit
+func wordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 // Copyright The SetDrift Authors

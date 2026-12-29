@@ -258,7 +258,7 @@ func holdsText(v any, s string) bool {
 // check that every credential shape in the corpus is redacted and every ordinary value is kept, and report both rates
 // a failure names the case id, never the value, so the test output never holds a credential shape
 func TestCorpus(t *testing.T) {
-	var secrets, missed, plains, falsePositives, accepted int
+	var secrets, missed, plains, falsePositives, accepted, misses int
 	// going through the cases, each in its own object
 	for _, c := range loadCorpus(t) {
 		obj, leak := manifest(c)
@@ -296,16 +296,23 @@ func TestCorpus(t *testing.T) {
 			} else if c.want == "fp" {
 				t.Errorf("case %s is marked fp but was kept, mark it plain", c.id)
 			}
+		case "miss":
+			misses++
+			// checking if a credential the redactor is known to miss was redacted, if so it should say so
+			if !survived {
+				t.Errorf("case %s is marked miss but was redacted, mark it secret", c.id)
+			}
 		default:
 			t.Fatalf("case %s: unknown want %q", c.id, c.want)
 		}
 	}
+	t.Logf("corpus: %d credential shapes known to be missed", misses)
 	t.Logf("corpus: %d credential shapes, %d missed (%s); %d ordinary values, %d redacted (%s, %d accepted)",
 		secrets, missed, rate(missed, secrets), plains, falsePositives, rate(falsePositives, plains), accepted)
 }
 
 // check that Scan, which snapshot scan uses on files an older version wrote, finds each credential in the corpus as it was before redaction, and no ordinary value
-// and that it finds nothing once the object went through the redactor, so an export this version wrote scans clean
+// and that it finds nothing once the object went through the redactor, so an export this version wrote scans clean, and that it still misses each known miss
 func TestCorpusScan(t *testing.T) {
 	// going through the cases, each in its own object
 	for _, c := range loadCorpus(t) {
@@ -326,6 +333,8 @@ func TestCorpusScan(t *testing.T) {
 			t.Errorf("Scan missed %s", c.id)
 		case c.want == "plain" && len(hits) > 0:
 			t.Errorf("Scan false positive %s", c.id)
+		case c.want == "miss" && len(hits) > 0:
+			t.Errorf("case %s is marked miss but Scan found it, mark it secret", c.id)
 		}
 		// invoking process to redact it, then checking a second scan finds nothing, its defined in embedded_test.go
 		if again := redact.Scan(process(t, string(b)).Object); len(again) > 0 {
@@ -343,7 +352,7 @@ func rate(n, total int) string {
 	return fmt.Sprintf("%.1f%%", 100*float64(n)/float64(total))
 }
 
-// check that the corpus's ordinary values agree with FieldValue, which verify uses on values read from a cluster, and its credentials too
+// check that the corpus's ordinary values agree with FieldValue, which verify uses on values read from a cluster, and its credentials and known misses too
 func TestCorpusFieldValue(t *testing.T) {
 	// going through the env and key cases, the ones FieldValue sees with a name
 	for _, c := range loadCorpus(t) {
@@ -375,6 +384,9 @@ func TestCorpusFieldValue(t *testing.T) {
 		}
 		if c.want == "plain" && redacted {
 			t.Errorf("FieldValue false positive %s", c.id)
+		}
+		if c.want == "miss" && redacted {
+			t.Errorf("case %s is marked miss but FieldValue redacted it, mark it secret", c.id)
 		}
 	}
 }

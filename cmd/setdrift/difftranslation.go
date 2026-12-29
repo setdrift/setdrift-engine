@@ -293,6 +293,8 @@ func (in *translationInput) forDiff() (diff.Translation, error) {
 			notMoved[k] = "holds secret values, which SetDrift never moves: supply them as RESTORE.md's secrets step says"
 		case kustomize.RanOnce(r):
 			notMoved[k] = "ran once, so the export leaves it out"
+		case kustomize.EmptyAWSAuth(r):
+			notMoved[k] = "held only the source cluster's node role mappings, so the export leaves it out"
 		case lifecycle.Deleting(r):
 			notMoved[k] = "being deleted on the source, so the export leaves it out and the target doesn't get it"
 		case heldBack(capMap, r):
@@ -333,7 +335,7 @@ func (in *translationInput) forDiff() (diff.Translation, error) {
 // heldBack takes the capability map and a resource and tells if export held it back in cloud-resources/, as an object of an operator that creates cloud resources
 func heldBack(m *capability.Map, r *snapshotv1alpha1.Resource) bool {
 	// invoking CloudResourceOperator to find an operator for the resource api group, its defined in pkg/capability/capability.go
-	op, _ := m.CloudResourceOperator(kube.Group(r.GetApiVersion()))
+	op, _ := m.CloudResourceOperator(kube.Group(r.GetApiVersion()), r.GetKind())
 	return op != nil && !kustomize.ReferenceOnly(r)
 }
 

@@ -1,0 +1,43 @@
+# a stand-in for a platform team's shared deploy workflow, for annotate-action.yaml to call
+# it adds setdrift-annotate and pipes the acme/shop fixture through it, as many-teams.md describes
+# a called workflow runs with the caller's github context, so the repo annotation should name the caller, which passes its name in caller-repo
+# it applies nothing, the annotated manifests are only checked
+
+name: annotate-shared
+
+on:
+  workflow_call:
+    inputs:
+      caller-repo:
+        description: The calling repository, as owner/name
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./scripts/ci/setdrift-annotate
+      - name: Annotate the fixture
+        run: setdrift-annotate deploy/shop < scripts/ci/setdrift-annotate/testdata/shop.yaml > "$RUNNER_TEMP/annotated.yaml"
+      - name: Check the repo annotation names the caller
+        env:
+          EXPECT_REPO: ${{ github.server_url }}/${{ inputs.caller-repo }}
+          EXPECT_PATH: deploy/shop
+          EXPECT_REF_KEY: ${{ github.ref_type == 'tag' && 'source-tag' || 'source-branch' }}
+          EXPECT_REF: ${{ github.head_ref || github.ref_name }}
+          EXPECT_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECT_DEPLOYED_BY: ${{ github.server_url }}/${{ inputs.caller-repo }}/actions/runs/${{ github.run_id }}
+        run: scripts/ci/setdrift-annotate/testdata/check.sh "$RUNNER_TEMP/annotated.yaml" scripts/ci/setdrift-annotate/testdata/shop.yaml
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

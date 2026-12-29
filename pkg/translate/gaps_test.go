@@ -218,5 +218,229 @@ func TestNodeAffinityRelaxed(t *testing.T) {
 	}
 }
 
+// check that a dropped idle timeout is said on its own, with its value, the target's key and that the units differ, and not as a generic setting
+func TestServiceIdleTimeoutSaid(t *testing.T) {
+	svc := u(t, `
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout: "30"
+spec: {type: LoadBalancer, ports: [{port: 80}]}`)
+	// invoking Translate from AKS to EKS, its defined in translate.go
+	r, err := Translate([]*unstructured.Unstructured{svc}, platform.AKS, platform.EKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := strings.Join(r.Notes, "\n")
+	// checking that the note names the idle timeout, its value, the target's key and the units
+	for _, s := range []string{"idle timeout (service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout: 30, in minutes)", "aws-load-balancer-listener-attributes.TCP-<port>: tcp.idle_timeout.seconds=<seconds>", "convert the number yourself"} {
+		// checking if this part is missing
+		if !strings.Contains(notes, s) {
+			t.Errorf("%q isn't said: %s", s, notes)
+		}
+	}
+	// checking if the Classic Load Balancer's key is named, a translation for EKS always writes an NLB
+	if strings.Contains(notes, "connection-idle-timeout") {
+		t.Errorf("the Classic Load Balancer's key is named: %s", notes)
+	}
+	// checking if its said as a generic setting or as a default that changes too
+	if strings.Contains(notes, "load balancer settings") || strings.Contains(notes, "default changes") {
+		t.Errorf("the idle timeout is said as a generic setting or a default: %s", notes)
+	}
+}
+
+// check that an NLB listener's idle timeout on EKS is read from its listener attributes, the list's other attributes are said as dropped by name, and a list without it isn't one
+func TestServiceListenerIdleTimeoutSaid(t *testing.T) {
+	svc := u(t, `
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-80: tcp.idle_timeout.seconds=600,tcp.other=1
+    service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-81: tcp.other=1
+spec: {type: LoadBalancer, ports: [{port: 80}, {port: 81}]}`)
+	// invoking Translate from EKS to AKS, its defined in translate.go
+	r, err := Translate([]*unstructured.Unstructured{svc}, platform.EKS, platform.AKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := strings.Join(r.Notes, "\n")
+	// checking that the timeout is said with AKS's key and the other list as a generic setting
+	for _, s := range []string{"TCP-80: 600, in seconds", "azure-load-balancer-tcp-idle-timeout: <minutes>", "settings (service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-80's tcp.other, service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-81)"} {
+		// checking if this part is missing
+		if !strings.Contains(notes, s) {
+			t.Errorf("%q isn't said: %s", s, notes)
+		}
+	}
+}
+
+// check that load balancer Services with no idle timeout get one note that the default changes, naming each, and no Service without a load balancer
+func TestServiceIdleTimeoutDefaultSaid(t *testing.T) {
+	svc := func(name string) *unstructured.Unstructured {
+		return u(t, `
+apiVersion: v1
+kind: Service
+metadata: {name: `+name+`, namespace: shop}
+spec: {type: LoadBalancer, ports: [{port: 80}]}`)
+	}
+	plain := u(t, `
+apiVersion: v1
+kind: Service
+metadata: {name: db, namespace: shop}
+spec: {ports: [{port: 5432}]}`)
+	// invoking Translate from AKS to EKS, its defined in translate.go
+	r, err := Translate([]*unstructured.Unstructured{svc("web"), svc("api"), plain}, platform.AKS, platform.EKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	for _, n := range r.Notes {
+		// checking if this is the default's note, if so its kept
+		if strings.Contains(n, "idle timeout default changes") {
+			said = append(said, n)
+		}
+	}
+	// checking if its said other than once
+	if len(said) != 1 {
+		t.Fatalf("the default is said %d times: %v", len(said), r.Notes)
+	}
+	for _, s := range []string{"Services shop/web, shop/api:", "after 4 minutes", "its NLB's TCP listener closes an idle connection after 350 seconds"} {
+		// checking if this part is missing
+		if !strings.Contains(said[0], s) {
+			t.Errorf("%q isn't said: %s", s, said[0])
+		}
+	}
+	// checking if a load balancer a translation for EKS doesn't write is named
+	if strings.Contains(said[0], "Classic") || strings.Contains(said[0], "ALB") {
+		t.Errorf("a load balancer EKS's translation doesn't write is named: %s", said[0])
+	}
+	// checking if a Service without a load balancer is named
+	if strings.Contains(said[0], "shop/db") {
+		t.Errorf("a ClusterIP Service is named: %s", said[0])
+	}
+}
+
+// check that a load balancer Service from EKS with no idle timeout gets the default's note for AKS, with EKS's load balancers as a source has them
+func TestServiceIdleTimeoutDefaultFromEKSSaid(t *testing.T) {
+	svc := u(t, `
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: shop}
+spec: {type: LoadBalancer, ports: [{port: 80}]}`)
+	// invoking Translate from EKS to AKS, its defined in translate.go
+	r, err := Translate([]*unstructured.Unstructured{svc}, platform.EKS, platform.AKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := strings.Join(r.Notes, "\n")
+	for _, s := range []string{"Service shop/web: the load balancer idle timeout default changes", "On EKS a Classic Load Balancer closes an idle connection after 60 seconds, an NLB's TCP listener after 350 seconds", "on AKS its Azure load balancer closes an idle TCP connection after 4 minutes", "azure-load-balancer-tcp-idle-timeout: <minutes>, from 4 to 100"} {
+		// checking if this part is missing
+		if !strings.Contains(notes, s) {
+			t.Errorf("%q isn't said: %s", s, notes)
+		}
+	}
+}
+
+// check that an idle timeout moving to GKE is said as dropped with no equivalent SetDrift knows, and no default's note, GKE's isn't known
+func TestServiceIdleTimeoutToGKESaid(t *testing.T) {
+	set := u(t, `
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout: "30"
+spec: {type: LoadBalancer, ports: [{port: 80}]}`)
+	unset := u(t, `
+apiVersion: v1
+kind: Service
+metadata: {name: api, namespace: shop}
+spec: {type: LoadBalancer, ports: [{port: 80}]}`)
+	// invoking Translate from AKS to GKE, its defined in translate.go
+	r, err := Translate([]*unstructured.Unstructured{set, unset}, platform.AKS, platform.GKE, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := strings.Join(r.Notes, "\n")
+	// checking if the dropped timeout isn't said as having no known equivalent
+	if !strings.Contains(notes, "SetDrift knows no annotation that sets one on GKE") {
+		t.Errorf("the idle timeout isn't said as having no known equivalent: %s", notes)
+	}
+	// checking if a default's note is said, GKE's default isn't known
+	if strings.Contains(notes, "default changes") {
+		t.Errorf("a default's note is said for GKE: %s", notes)
+	}
+}
+
+// check that an idle timeout that isn't a whole number is named by its key and its value is never printed, on each cloud's key
+func TestServiceIdleTimeoutNotNumberHidden(t *testing.T) {
+	for _, c := range []struct {
+		from, to platform.Distribution
+		key      string
+	}{
+		{platform.AKS, platform.EKS, "service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout"},
+		{platform.EKS, platform.AKS, "service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout"},
+	} {
+		svc := u(t, `
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    `+c.key+`: hunter2
+spec: {type: LoadBalancer, ports: [{port: 80}]}`)
+		// invoking Translate, its defined in translate.go
+		r, err := Translate([]*unstructured.Unstructured{svc}, c.from, c.to, load(t), nil, Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		notes := strings.Join(r.Notes, "\n")
+		// checking if the value is printed
+		if strings.Contains(notes, "hunter2") {
+			t.Errorf("%s's value is printed: %s", c.key, notes)
+		}
+		// checking if the key isn't named as an idle timeout that isn't a number
+		if !strings.Contains(notes, c.key+", whose value isn't a whole number") {
+			t.Errorf("%s isn't named: %s", c.key, notes)
+		}
+	}
+}
+
+// check that a listener attribute with spaces around its = is still read, and an entry without a name is never printed
+func TestServiceListenerIdleTimeoutSpaced(t *testing.T) {
+	svc := u(t, `
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-80: " tcp.idle_timeout.seconds = 600 ,hunter2"
+spec: {type: LoadBalancer, ports: [{port: 80}]}`)
+	// invoking Translate from EKS to AKS, its defined in translate.go
+	r, err := Translate([]*unstructured.Unstructured{svc}, platform.EKS, platform.AKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := strings.Join(r.Notes, "\n")
+	for _, s := range []string{"TCP-80: 600, in seconds", "TCP-80's an unnamed entry"} {
+		// checking if this part is missing
+		if !strings.Contains(notes, s) {
+			t.Errorf("%q isn't said: %s", s, notes)
+		}
+	}
+	// checking if the unnamed entry is printed
+	if strings.Contains(notes, "hunter2") {
+		t.Errorf("an unnamed entry is printed: %s", notes)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

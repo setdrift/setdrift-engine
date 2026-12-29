@@ -204,6 +204,121 @@ type OwnObject struct {
 	Then string `json:"then,omitempty"`
 }
 
+// OwnConfigMap is a kube-system ConfigMap a platform's own components keep, one an export's ConfigMap of the same name replaces when applied there
+type OwnConfigMap struct {
+	// Name is the ConfigMap's, in kube-system
+	Name string `json:"name"`
+	// Variant is the variant that keeps it, like standard, empty for every variant
+	Variant string `json:"variant,omitempty"`
+	// Label is key=value, the label the platform puts on its own, to tell it from one someone wrote, empty when the name alone tells
+	Label string `json:"label,omitempty"`
+	// What names it for people, Why says what applying one does there, Then what to do instead
+	What string `json:"what"`
+	Why  string `json:"why"`
+	Then string `json:"then"`
+}
+
+// ReadConfigMap is a kube-system ConfigMap of yours a platform's components read, which takes effect there once applied, or one a variant ignores
+type ReadConfigMap struct {
+	// Name is the ConfigMap's, in kube-system
+	Name string `json:"name"`
+	// Variant is the variant the entry is for, like standard, empty for every variant
+	Variant string `json:"variant,omitempty"`
+	// Keys are the data keys it's read for, a note is given only when one of them is set, empty for any
+	Keys []string `json:"keys,omitempty"`
+	// Ignored says the variant doesn't use it, so even one from the same platform gets a note
+	Ignored bool `json:"ignored,omitempty"`
+	// Effect says what applying it does, like can take effect, takes effect when empty
+	Effect string `json:"effect,omitempty"`
+	// Why says what it does there, Then what to do
+	Why  string `json:"why"`
+	Then string `json:"then"`
+}
+
+// ReadConfigMap gives back the kube-system ConfigMap of that name the platform's variant reads, nil when it reads none
+func (p *Platform) ReadConfigMap(variant, name string) *ReadConfigMap {
+	for i := range p.ReadConfigMaps {
+		c := &p.ReadConfigMaps[i]
+		if c.Name == name && (c.Variant == "" || c.Variant == variant) {
+			return c
+		}
+	}
+	return nil
+}
+
+// Applies tells if a ConfigMap's data sets one of the keys it's read for, always true for an entry without keys
+// a value that's only {}, [], null or empty quotes sets nothing, like the empty kube-dns GKE makes
+func (c *ReadConfigMap) Applies(data map[string]string) bool {
+	if len(c.Keys) == 0 {
+		return true
+	}
+	for _, k := range c.Keys {
+		v := strings.Join(strings.Fields(data[k]), "")
+		if !slices.Contains([]string{"", "{}", "[]", "null", "''", `""`}, v) {
+			return true
+		}
+	}
+	return false
+}
+
+// Owner names the platform for people, with the variant the entry is for by its title, like GKE Autopilot
+func (c *ReadConfigMap) Owner(p *Platform) string {
+	v := c.Variant
+	if pv := p.Variant(v); v != "" && pv != nil && pv.Title != "" {
+		v = pv.Title
+	}
+	return strings.TrimSpace(p.Name + " " + v)
+}
+
+// EffectOr gives back what applying it does, takes effect when the entry doesn't say
+func (c *ReadConfigMap) EffectOr() string {
+	if c.Effect == "" {
+		return "takes effect"
+	}
+	return c.Effect
+}
+
+// Marks tells if a ConfigMap's labels mark it as the platform's own, always true for an entry without a label
+func (c *OwnConfigMap) Marks(labels map[string]string) bool {
+	k, v, _ := strings.Cut(c.Label, "=")
+	return c.Label == "" || labels[k] == v
+}
+
+// OwnConfigMap gives back the kube-system ConfigMap of that name the platform's variant keeps, nil when it keeps none
+func (p *Platform) OwnConfigMap(variant, name string) *OwnConfigMap {
+	for i := range p.ConfigMaps {
+		c := &p.ConfigMaps[i]
+		if c.Name == name && (c.Variant == "" || c.Variant == variant) {
+			return c
+		}
+	}
+	return nil
+}
+
+// ConfigMapOwner is a platform that keeps a kube-system ConfigMap, and its entry
+type ConfigMapOwner struct {
+	Platform  *Platform
+	ConfigMap *OwnConfigMap
+}
+
+// Owner names the platform for people, with the variant that keeps it, like EKS standard
+func (o ConfigMapOwner) Owner() string {
+	return strings.TrimSpace(o.Platform.Name + " " + o.ConfigMap.Variant)
+}
+
+// ConfigMapOwners gives back the platforms that keep a kube-system ConfigMap of that name, in the map's order
+func (m *Map) ConfigMapOwners(name string) []ConfigMapOwner {
+	var out []ConfigMapOwner
+	for i := range m.Platforms {
+		for j := range m.Platforms[i].ConfigMaps {
+			if m.Platforms[i].ConfigMaps[j].Name == name {
+				out = append(out, ConfigMapOwner{&m.Platforms[i], &m.Platforms[i].ConfigMaps[j]})
+			}
+		}
+	}
+	return out
+}
+
 // CloudOf gives back a platform's cloud, nil when it has none or the map doesnt know the platform
 func (m *Map) CloudOf(d platform.Distribution) *Cloud {
 	p := m.For(d)
@@ -411,6 +526,12 @@ func (ck *mapCheck) platform(p *Platform, seen map[string]string) {
 	for _, c := range tr.Nodes.NodeClasses {
 		if c.Group == "" || c.Kind == "" || c.Check == "" || (c.Variant != "" && p.Variant(c.Variant) == nil) {
 			ck.bad(w, "node class %s/%s needs a group, kind, check and a variant the platform has", c.Group, c.Kind)
+		}
+	}
+	// going through the read ConfigMaps, checking each names a variant the platform has
+	for _, c := range p.ReadConfigMaps {
+		if c.Variant != "" && p.Variant(c.Variant) == nil {
+			ck.bad(w, "read ConfigMap %s names variant %q, which the platform doesn't have", c.Name, c.Variant)
 		}
 	}
 	ck.strategy(w, "translate.images", tr.Images.Strategy)

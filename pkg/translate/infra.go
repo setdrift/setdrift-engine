@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"setdrift.io/setdrift-engine/internal/shellmd"
 )
 
 // Shape is what the source cluster was built as, read from its profile and nodes, what the target's create command starts from
@@ -27,6 +29,10 @@ type Shape struct {
 	Arm bool
 	// Components are the names of the components the source cluster's profile lists
 	Components []string
+	// WorkloadIdentity are the workload identities the source cluster's profile lists, like IRSA
+	WorkloadIdentity []string
+	// ComponentVersions are the versions the source's components run at, by name, read from the snapshot's workloads, a component without exactly one isnt in it
+	ComponentVersions map[string]string
 }
 
 // minorVersion takes a Kubernetes version and gives back its major.minor, like 1.37 from v1.37.1-eks-91f89a9
@@ -111,21 +117,18 @@ func createStep(b *strings.Builder, r *Result, ri RestoreInfo) bool {
 // azAKSCreate takes the result and the restore info and writes the az aks create command, from the source cluster's shape
 func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 	s := ri.Shape
-	location := "<location>"
-	// checking if the target profile names the region, if so the command uses it
-	if r.Profile != nil && r.Profile.Target.Region != "" {
-		location = r.Profile.Target.Region
-	}
-	lines := []string{"az aks create --resource-group <resource group> --name <new cluster> --location " + location + " --tier standard"}
+	// invoking profileRegion for the target profile's region, or the placeholder, its defined in profile.go
+	location := "--location " + profileRegion(r, "'<location>'")
+	lines := []string{"az aks create --resource-group '<resource group>' --name '<new cluster>' " + location + " --tier standard"}
 	// checking if the source's version is known, and only digits, if so the same minor version is asked for
 	if v := minorVersion(ri.SourceVersion); minorDigits.MatchString(v) {
 		lines = append(lines, "--kubernetes-version "+v)
 	}
 	count := max(s.Nodes, 1)
-	size := "<a VM size>"
+	size := "'<a VM size>'"
 	// invoking perNode for each node's size, its defined above
 	if vcpus, gib := s.perNode(); vcpus > 0 {
-		size = fmt.Sprintf("<a size with %d vCPUs and %d GiB>", vcpus, gib)
+		size = fmt.Sprintf("'<a size with %d vCPUs and %d GiB>'", vcpus, gib)
 	}
 	lines = append(lines, fmt.Sprintf("--node-count %d --node-vm-size %s", count, size))
 	// checking if the nodes ran in more than one zone, if so the new ones are spread over three
@@ -178,7 +181,8 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 		b.WriteString(", with node auto-provisioning in place of Karpenter's AWS install")
 	}
 	b.WriteString(". Fill in the names and the VM size, and change what you want different. SetDrift creates no resources; the command is yours to run.\n\n")
-	fmt.Fprintf(b, "```sh\n%s\n```\n\n", strings.Join(lines, " \\\n  "))
+	// invoking shellmd.Block for the command, its lines one command, its defined in internal/shellmd
+	b.WriteString(shellmd.Block("sh", []string{strings.Join(lines, " \\\n  ")}))
 	// checking if each node's size is known, if so the command that lists Azure's sizes of it follows
 	if vcpus, gib := s.perNode(); vcpus > 0 {
 		arch := ""
@@ -186,10 +190,10 @@ func azAKSCreate(b *strings.Builder, r *Result, ri RestoreInfo) {
 		if s.Arm {
 			arch = " The nodes were arm64, so choose an Arm size, a name with a p after the number, like Standard_D2ps_v6."
 		}
-		fmt.Fprintf(b, "Each node had about %d vCPUs and %d GiB. These sizes have that:%s\n\n```sh\naz vm list-sizes --location <location> --query \"[?numberOfCores==\\`%d\\` && memoryInMB==\\`%d\\`].name\" -o tsv\n```\n\n", vcpus, gib, arch, vcpus, gib*1024)
+		fmt.Fprintf(b, "Each node had about %d vCPUs and %d GiB. These sizes have that:%s\n\n```sh\naz vm list-sizes %s --query \"[?numberOfCores==\\`%d\\` && memoryInMB==\\`%d\\`].name\" -o tsv\n```\n\n", vcpus, gib, arch, location, vcpus, gib*1024)
 	}
-	b.WriteString("If AKS doesn't offer the version yet, take the newest it does (`az aks get-versions --location <location>`). Then get its context, the `DST` the steps below use.\n\n")
-	b.WriteString("```sh\naz aks get-credentials --resource-group <resource group> --name <new cluster> --context <new cluster>\nDST=<new cluster>\n```\n\n")
+	fmt.Fprintf(b, "If AKS doesn't offer the version yet, take the newest it does (`az aks get-versions %s`). Then get its context, the `DST` the steps below use.\n\n", location)
+	b.WriteString("```sh\naz aks get-credentials --resource-group '<resource group>' --name '<new cluster>' --context '<new cluster>'\nDST='<new cluster>'\n```\n\n")
 }
 
 // needsCilium tells if a policy kind kept and not accepted unenforced is one of Cilium's own, like CiliumNetworkPolicy, that AKS's Cilium enforces

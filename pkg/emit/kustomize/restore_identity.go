@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"strings"
 
-	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/portability"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -112,7 +111,7 @@ func regionBoundStep(p *playbook, refs []boundRef) {
 	p.printf("| Value | Kind | Bound to | Where |\n|---|---|---|---|\n")
 	// writing a table row per value and place
 	for _, r := range refs {
-		p.printf("| `%s` | %s | %s | %s |\n", cell(r.Value), cell(r.Kind), cell(r.Bound), cell(r.where))
+		p.printf("| `%s` | %s | %s | %s |\n", cell(r.Value), textCell(r.Kind), textCell(r.Bound), textCell(r.where))
 	}
 	p.printf("\n")
 }
@@ -145,18 +144,20 @@ func (d *restoreData) awsReferences() (roles []irsaRole, ids []awsIDRef) {
 // irsaSteps writes the commands that make each IRSA role trust the new cluster's oidc provider instead of the source's (oldIssuer)
 func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 	oldHost := strings.TrimPrefix(oldIssuer, "https://")
-	// checking if the source's issuer isnt known, if so the command gets a placeholder
-	if oldHost == "" {
-		oldHost = "<source-oidc-issuer-host>"
+	// checking if the source's issuer isnt known, or cant go on a command line, if so the command gets a placeholder
+	// perl would look for an escaped host as it is and find nothing, changing no trust policy and saying nothing, fitsLine is defined in internal/shellmd
+	odd := oldHost != "" && !fitsLine(oldHost)
+	if oldHost == "" || odd {
+		oldHost = placeholderIssuer
 	}
 	q.printf("**IAM roles for service accounts (IRSA).** These service accounts assume IAM\n" +
 		"roles through the cluster's OIDC provider. The new cluster has a different\n" +
 		"one, so each role's trust policy must trust it. The commands below replace\n" +
 		"the old issuer; to keep the source working too, add a statement instead.\n\n")
 	q.printf("| Service account | Role |\n|---|---|\n")
-	// writing a table row per service account, cell is defined in manifest.go
+	// writing a table row per service account, cell is defined in internal/shellmd
 	for _, r := range roles {
-		q.printf("| %s/%s | `%s` |\n", cell(r.ns), cell(r.sa), cell(r.role))
+		q.printf("| %s | `%s` |\n", textPath(r.ns, r.sa), cell(r.role))
 	}
 	q.printf("\n")
 	// reading the new cluster's issuer and creating its oidc provider when its missing
@@ -173,14 +174,51 @@ func irsaSteps(q *playbook, roles []irsaRole, oldIssuer string) {
 			continue
 		}
 		done[name] = true
-		// text.ShellQuote is defined in internal/text/text.go
-		lines = append(lines,
-			fmt.Sprintf(`aws iam get-role --role-name %s --query Role.AssumeRolePolicyDocument > %s`, text.ShellQuote(name), text.ShellQuote(name+"-trust.json")),
-			// the hosts reach perl through its environment, so no shell expands them
-			fmt.Sprintf(`OLD_OIDC=%s NEW_OIDC="$NEW_OIDC" perl -pi -e 's#\Q$ENV{OLD_OIDC}\E#$ENV{NEW_OIDC}#g' %s`, text.ShellQuote(oldHost), text.ShellQuote(name+"-trust.json")),
-			fmt.Sprintf(`aws iam update-assume-role-policy --role-name %s --policy-document file://%s`, text.ShellQuote(name), text.ShellQuote(name+"-trust.json")))
+		// invoking roleFlag and trustFile for the role's flag and file, they keep a role starting with - from reading as an option, theyre defined below
+		flag, file := roleFlag(name), trustFile(name)
+		// the hosts reach perl through its environment, so no shell expands them
+		// perl stops with an error when NEW_OIDC is empty, as when describe-cluster found no cluster, and when the old issuer isn't in the file, so nothing changes silently
+		check := `die "NEW_OIDC is empty, check DST_CLUSTER and REGION\n" unless length $ENV{NEW_OIDC};`
+		// checking if the issuer got the placeholder, if so perl also stops with an error until its put in
+		if oldHost == placeholderIssuer {
+			check += fmt.Sprintf(` die "Put the source issuer host in OLD_OIDC first\n" if $ENV{OLD_OIDC} eq "%s";`, placeholderIssuer)
+		}
+		perl := fmt.Sprintf(`OLD_OIDC=%s NEW_OIDC="$NEW_OIDC" perl -pi -e 'BEGIN { %s } $n += s#\Q$ENV{OLD_OIDC}\E#$ENV{NEW_OIDC}#g; END { die "The old issuer is not in the trust policy\n" unless $n }' %s`,
+			shellWord(oldHost), check, file)
+		// the policy is only uploaded once it trusts the new issuer, so an unchanged one, or one with an empty issuer, never is, and the line says so
+		update := fmt.Sprintf(`[ -n "$NEW_OIDC" ] && grep -qF -- "$NEW_OIDC" %s && aws iam update-assume-role-policy %s --policy-document file://%s || echo "trust policy not changed:" %s`,
+			file, flag, file, shellWord(name))
+		// the role's lines are one command for block, so a refused role leaves out all three
+		lines = append(lines, strings.Join([]string{
+			fmt.Sprintf(`aws iam get-role %s --query Role.AssumeRolePolicyDocument --output json > %s`, flag, file),
+			perl, update}, "\n"))
 	}
 	q.code(lines...)
+	// checking if the issuer got the placeholder for a line break or another hidden character, if so the step says where to find it
+	if odd {
+		q.printf("The source's OIDC issuer has a line break or another character a command\n" +
+			"line can't show, so `OLD_OIDC` is `<source-oidc-issuer-host>`. Check it on\n" +
+			"the source with `aws eks describe-cluster --query cluster.identity.oidc.issuer`\n" +
+			"and put in its host, without `https://`.\n\n")
+	}
+}
+
+// placeholderIssuer stands in for the source's OIDC issuer host when its unknown or cant go on a command line
+const placeholderIssuer = "<source-oidc-issuer-host>"
+
+// roleFlag gives back --role-name and the role as aws's argument, one word, flagArg refuses a role aws could read as something else, its defined in restore_args.go
+func roleFlag(name string) string {
+	return flagArg("--role-name", name)
+}
+
+// trustFile gives back the quoted file a role's trust policy is saved in, ./ first when the role starts with -, so perl never reads the file as a switch, -e would run the rest as code
+func trustFile(name string) string {
+	f := name + "-trust.json"
+	// checking if the file starts with -, if so ./ names the same file
+	if strings.HasPrefix(f, "-") {
+		f = "./" + f
+	}
+	return shellWord(f)
 }
 
 // podIdentitySteps writes the pod identity associations to create, or without --aws (notRead) the command that lists them on the source
@@ -193,15 +231,16 @@ func (d *restoreData) podIdentitySteps(q *playbook, pods []*snapshotv1alpha1.Pod
 		var lines []string
 		// building a create command per association
 		for _, a := range pods {
-			lines = append(lines, fmt.Sprintf(`aws eks create-pod-identity-association --region "$REGION" --cluster-name "$DST_CLUSTER" --namespace %s --service-account %s --role-arn %s`,
-				text.ShellQuote(a.Namespace), text.ShellQuote(a.ServiceAccount), text.ShellQuote(a.RoleArn)))
+			// each value from the snapshot is checked by flagArg, aws reads a value starting with file:// as a file, its defined in restore_args.go
+			lines = append(lines, fmt.Sprintf(`aws eks create-pod-identity-association --region "$REGION" --cluster-name "$DST_CLUSTER" %s %s %s`,
+				flagArg("--namespace", a.Namespace), flagArg("--service-account", a.ServiceAccount), flagArg("--role-arn", a.RoleArn)))
 		}
 		q.code(lines...)
 	case d.eks && notRead:
 		q.printf("**EKS Pod Identity.** Associations are EKS settings, not Kubernetes objects.\n" +
 			"Export with `--cloud` to have them listed here, or list them on the source\n" +
 			"and create each for the new cluster:\n\n")
-		q.code(fmt.Sprintf(`aws eks list-pod-identity-associations --region "$REGION" --cluster-name %s`, text.ShellQuote(d.source)))
+		q.code(fmt.Sprintf(`aws eks list-pod-identity-associations --region "$REGION" %s`, flagArg("--cluster-name", d.source)))
 	}
 }
 
@@ -216,7 +255,7 @@ func nonEKSRolesNote(p *playbook, roles []irsaRole) {
 	p.printf("| Service account | Role |\n|---|---|\n")
 	// writing a table row per service account
 	for _, r := range roles {
-		p.printf("| %s/%s | `%s` |\n", cell(r.ns), cell(r.sa), cell(r.role))
+		p.printf("| %s | `%s` |\n", textPath(r.ns, r.sa), cell(r.role))
 	}
 	p.printf("\n")
 }
@@ -235,7 +274,7 @@ func (d *restoreData) awsIDsStep(p *playbook, ids []awsIDRef) {
 	q.printf("| ID | Where |\n|---|---|\n")
 	// writing a table row per id and place
 	for _, id := range ids {
-		q.printf("| `%s` | %s |\n", cell(id.id), cell(id.where))
+		q.printf("| `%s` | %s |\n", cell(id.id), textCell(id.where))
 	}
 	q.printf("\n")
 }

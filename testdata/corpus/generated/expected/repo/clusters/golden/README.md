@@ -19,7 +19,7 @@ with `--unmanaged-only` to write just these):
 **Bound to one region or account: 2 values.** They work here and break in
 another region, account or cloud. RESTORE.md lists where each one is:
 
-- `arn:aws:iam::111122223333:role/nodes`: AWS ARN (iam), bound to account 111122223333
+- `arn:aws:iam::111122223333:role/admin`: AWS ARN (iam), bound to account 111122223333
 - `arn:aws:iam::111122223333:role/shop`: AWS ARN (iam), bound to account 111122223333
 
 ## Applying to a new cluster

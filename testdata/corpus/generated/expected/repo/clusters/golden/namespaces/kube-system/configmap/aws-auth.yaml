@@ -1,8 +1,10 @@
 apiVersion: v1
 data:
   mapRoles: |
-    - rolearn: arn:aws:iam::111122223333:role/nodes
-      username: system:node:{{EC2PrivateDNSName}}
+    - rolearn: arn:aws:iam::111122223333:role/admin
+      username: admin
+      groups:
+        - system:masters
 kind: ConfigMap
 metadata:
   name: aws-auth

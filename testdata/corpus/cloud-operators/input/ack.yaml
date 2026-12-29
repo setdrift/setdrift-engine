@@ -1,0 +1,29 @@
+# ACK's s3-controller, a Bucket it manages and an AdoptedResource that made one for an existing bucket
+# both are held back in cloud-resources/, the Bucket moves one controller at a time and the AdoptedResource isn't moved
+apiVersion: s3.services.k8s.aws/v1alpha1
+kind: Bucket
+metadata:
+  name: acme-shop-old-logs
+  namespace: shop
+spec:
+  name: acme-shop-old-logs
+---
+apiVersion: services.k8s.aws/v1alpha1
+kind: AdoptedResource
+metadata:
+  name: adopt-old-logs
+  namespace: shop
+spec:
+  aws:
+    nameOrID: acme-shop-old-logs
+  kubernetes:
+    group: s3.services.k8s.aws
+    kind: Bucket
+    metadata:
+      name: acme-shop-old-logs
+      namespace: shop
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop

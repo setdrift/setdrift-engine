@@ -61,5 +61,28 @@ func TestGPUCountFromAKS(t *testing.T) {
 	}
 }
 
+// check that GKE's GPU count is mapped too, left off nodes without GPUs as on EKS, so EKS's DoesNotExist stays one and AKS's In 0 becomes one
+func TestGPUCountToGKE(t *testing.T) {
+	exprs, _ := gpuExprs(t, platform.EKS, platform.GKE, `              - {key: karpenter.k8s.aws/instance-gpu-count, operator: DoesNotExist}`)
+	if e := exprs[0].(map[string]any); e["key"] != "cloud.google.com/gke-accelerator-count" || e["operator"] != "DoesNotExist" {
+		t.Errorf("no GPUs must be gke-accelerator-count DoesNotExist on GKE: %v", e)
+	}
+	exprs, _ = gpuExprs(t, platform.AKS, platform.GKE, `              - {key: karpenter.azure.com/sku-gpu-count, operator: In, values: ["0"]}`)
+	if e := exprs[0].(map[string]any); e["key"] != "cloud.google.com/gke-accelerator-count" || e["operator"] != "DoesNotExist" {
+		t.Errorf("AKS's In 0 must be DoesNotExist on GKE: %v", e)
+	}
+}
+
+// check that a GKE nodeSelector on the GPU count becomes AKS's with the same count
+func TestGPUCountFromGKE(t *testing.T) {
+	d := deployment(t, "web", `
+      nodeSelector:
+        cloud.google.com/gke-accelerator-count: "2"`)
+	sel, _ := podSpecOf(t, translated(t, []*unstructured.Unstructured{d}, platform.GKE, platform.AKS), "web")["nodeSelector"].(map[string]any)
+	if len(sel) != 1 || sel["karpenter.azure.com/sku-gpu-count"] != "2" {
+		t.Errorf("nodeSelector %v, want karpenter.azure.com/sku-gpu-count: 2", sel)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

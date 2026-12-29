@@ -112,8 +112,16 @@ func istioSidecar(o *resource.Object) {
 			delete(ann, a)
 		}
 	}
+	// invoking istioListedLeft to check if a container the status annotation lists stayed, someone sent it, its defined below
+	// with the status annotation the injector takes the Pod as injected before, removes the listed containers before it renders its template
+	// and merges the probes it rewrites into the sidecar's ISTIO_KUBE_APP_PROBERS, without it a second copy of that env var is appended
+	listedLeft := istioListedLeft(spec, st)
 	// removing the annotations the injector added that no one sent
 	for _, a := range istioAnnotations {
+		// checking if its the status annotation and a listed container stayed, if so it stays
+		if a == IstioStatusAnnotation && listedLeft {
+			continue
+		}
 		// invoking injected to check if no one sent the annotation, its defined below
 		if _, ok := ann[a]; ok && injected(o, "metadata", "annotations", a) {
 			delete(ann, a)
@@ -136,6 +144,23 @@ func istioSidecar(o *resource.Object) {
 	}
 	// invoking AddFinding to note the injection was left out, its defined in pkg/resource/resource.go
 	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, IstioSidecarRemoved, "%s", msg)
+}
+
+// istioListedLeft tells if the pod spec still has a container or init container the status annotation lists
+func istioListedLeft(spec map[string]any, st istioStatus) bool {
+	for _, list := range []struct {
+		field string
+		names []string
+	}{{"initContainers", st.InitContainers}, {"containers", st.Containers}} {
+		for _, c := range items(spec, list.field) {
+			name, _ := c["name"].(string)
+			// checking if the status annotation lists it
+			if containsName(list.names, name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // dropInjected takes a Pod, its spec, a list field and the names a webhook says it added there, removes each item of those names no field manager owns, and gives back the removed items

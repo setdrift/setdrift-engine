@@ -20,11 +20,11 @@ kind: ConfigMap
 metadata: {name: extension-apiserver-authentication, namespace: kube-system, uid: a1000000-0000-0000-0000-000000000004}
 data: {client-ca-file: "-----BEGIN CERTIFICATE-----"}
 ---
-# EKS keeps IAM mappings here: configuration, exported.
+# EKS keeps IAM mappings here: configuration, exported, without the node role mapping.
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: aws-auth, namespace: kube-system, uid: a1000000-0000-0000-0000-000000000005}
-data: {mapRoles: "- rolearn: arn:aws:iam::111122223333:role/nodes\n  username: system:node:{{EC2PrivateDNSName}}\n"}
+data: {mapRoles: "- rolearn: arn:aws:iam::111122223333:role/nodes\n  username: system:node:{{EC2PrivateDNSName}}\n  groups:\n    - system:bootstrappers\n    - system:nodes\n- rolearn: arn:aws:iam::111122223333:role/admin\n  username: admin\n  groups:\n    - system:masters\n"}
 ---
 # Untouched default ServiceAccount: skipped. With an IRSA role: exported.
 apiVersion: v1

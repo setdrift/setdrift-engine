@@ -301,7 +301,7 @@ func FromObjects(objs []*resource.Object) []Signal {
 func writtenByKubeadm(o *resource.Object) bool {
 	return slices.ContainsFunc(o.GetManagedFields(), func(m metav1.ManagedFieldsEntry) bool {
 		// invoking kube.OwnsNothing to leave out an entry that owns nothing, its defined in internal/kube/kube.go
-		return m.Manager == "kubeadm" && m.Subresource != "status" && !kube.OwnsNothing(m)
+		return m.Manager == "kubeadm" && m.Subresource != "status" && !kube.OwnsNothing(m, o)
 	})
 }
 

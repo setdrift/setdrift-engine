@@ -241,7 +241,7 @@ func TestExternalSecretStores(t *testing.T) {
 	}
 	restore := mustRead(t, filepath.Join(root, "platform", "aws", "RESTORE.md"))
 	// checking if the aws playbook lacks the ssm command or has a Secrets Manager one
-	if !strings.Contains(string(restore), "aws ssm put-parameter --region \"$REGION\" --type SecureString --name /prod/billing/db-1") ||
+	if !strings.Contains(string(restore), "aws ssm put-parameter --region \"$REGION\" --type SecureString --name=/prod/billing/db-1") ||
 		strings.Contains(string(restore), "aws secretsmanager create-secret") {
 		t.Errorf("RESTORE.md remote secret commands:\n%s", restore)
 	}
@@ -578,6 +578,21 @@ func TestLongNamesFit(t *testing.T) {
 		if r.GetName() != one && r.GetName() != two {
 			t.Errorf("built %q, want one of the long names", r.GetName())
 		}
+	}
+}
+
+// check that an export info file that doesnt parse is refused without its content, since yaml's message can quote a value
+func TestReadExportInfoParseErrorHidesValues(t *testing.T) {
+	// split so the scanners dont read it as a real token
+	v := "ghp_" + "Zx9Qk2Lm" + "Wv7Rt4Np" + "Ys3Hd8Fb" + "Jc6Ue1Ga"
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ExportInfoFile), []byte("? {"+v+": x}\n: y\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// invoking ReadExportInfo, its defined in exportinfo.go
+	_, err := ReadExportInfo(root)
+	if err == nil || strings.Contains(err.Error(), v[4:12]) || !strings.Contains(err.Error(), "yaml doesn't parse") {
+		t.Errorf("got %v, want the file named without its content", err)
 	}
 }
 

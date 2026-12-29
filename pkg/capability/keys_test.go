@@ -48,15 +48,29 @@ func covered(m *Map, r CatalogRow) bool {
 	return false
 }
 
-// coverage gives back the share of rows covered, and the rows that arent
-func coverage(m *Map, rows []CatalogRow) (float64, []CatalogRow) {
-	var missed []CatalogRow
+// coverage gives back the share of rows covered, the rows that arent, and the rows left out
+// a row of a kind with no place in a cluster, like a cloud resource tag, is left out, theres no object for it to sit on
+func coverage(m *Map, rows []CatalogRow) (float64, []CatalogRow, []CatalogRow) {
+	var missed, outside []CatalogRow
 	for _, r := range rows {
+		if m.Locations.OutsideCluster(r.Kind) {
+			outside = append(outside, r)
+			continue
+		}
 		if !covered(m, r) {
 			missed = append(missed, r)
 		}
 	}
-	return 1 - float64(len(missed))/float64(len(rows)), missed
+	return 1 - float64(len(missed))/float64(len(rows)-len(outside)), missed, outside
+}
+
+// rowNames gives back each row as its kind and name
+func rowNames(rows []CatalogRow) []string {
+	var names []string
+	for _, r := range rows {
+		names = append(names, r.Kind+" "+r.Name)
+	}
+	return names
 }
 
 // TestCatalogCoverage checks the engine recognizes at least 95% of the catalog where each key sits
@@ -66,14 +80,19 @@ func TestCatalogCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := readSnapshot(t)
-	got, missed := coverage(m, s.Keys)
+	got, missed, outside := coverage(m, s.Keys)
 	kinds := map[string]int{}
 	for _, r := range missed {
 		kinds[r.Kind]++
 	}
-	t.Logf("catalog of %s: %d of %d rows covered (%.1f%%), not covered by kind %v", s.Updated, len(s.Keys)-len(missed), len(s.Keys), got*100, kinds)
-	if got < 0.95 {
-		t.Errorf("coverage %.1f%% is under 95%%", got*100)
+	counted := len(s.Keys) - len(outside)
+	t.Logf("catalog of %s: %d of %d rows covered (%.1f%%), not covered by kind %v", s.Updated, counted-len(missed), counted, got*100, kinds)
+	t.Logf("left out, no place in a cluster: %d rows %v", len(outside), rowNames(outside))
+	if counted == 0 {
+		t.Fatal("no catalog rows counted")
+	}
+	if got < 0.99 {
+		t.Errorf("coverage %.1f%% is under 99%%", got*100)
 	}
 }
 
@@ -98,12 +117,12 @@ func TestHeldOutCoverage(t *testing.T) {
 	for d, o := range owned {
 		m.Owned[d] = *o
 	}
-	got, missed := coverage(m, held)
+	got, missed, out := coverage(m, held)
 	var names []string
 	for _, r := range missed {
 		names = append(names, r.Platform+" "+r.Kind+" "+r.Name)
 	}
-	t.Logf("held out %d rows, %.1f%% recognized from the rest, not recognized %v", len(held), got*100, names)
+	t.Logf("held out %d rows, %d counted, %.1f%% recognized from the rest, not recognized %v", len(held), len(held)-len(out), got*100, names)
 	if got < 0.80 {
 		t.Errorf("held-out coverage %.1f%% is under 80%%", got*100)
 	}
@@ -180,6 +199,35 @@ func TestMisfitsNameCatalogKeys(t *testing.T) {
 	}
 	if got := m.Misfits([]Object{o}, platform.GKE); len(got) != 0 {
 		t.Errorf("on GKE itself Misfits = %v, want none", got)
+	}
+}
+
+// TestSampleTolerates checks a catalog taint is sampled as a Pod's toleration of it, where a manifest holds a taint, and a taint without a value as an Exists
+func TestSampleTolerates(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		want map[string]any
+	}{
+		{"nvidia.com/gpu=present:NoSchedule", map[string]any{"key": "nvidia.com/gpu", "operator": "Equal", "value": "present", "effect": "NoSchedule"}},
+		{"node-role.eks-local.amazonaws.com/control-plane:NoSchedule", map[string]any{"key": "node-role.eks-local.amazonaws.com/control-plane", "operator": "Exists", "effect": "NoSchedule"}},
+	} {
+		o, key := m.Sample(CatalogRow{Name: c.name, Platform: "GKE", Kind: "Node taint"})
+		if o == nil {
+			t.Fatalf("%s: no sample", c.name)
+		}
+		tols, _ := o.Content["spec"].(map[string]any)["tolerations"].([]any)
+		// checking if the sample holds just the toleration, and the key is the taint's
+		if len(tols) != 1 || !reflect.DeepEqual(tols[0], c.want) || key != c.want["key"] {
+			t.Errorf("%s: sample %v, key %s, want toleration %v", c.name, o.Content, key, c.want)
+		}
+	}
+	// checking if a taint key without an effect is still sampled where a Pod asks for a node
+	if o, _ := m.Sample(CatalogRow{Name: "karpenter.sh/disrupted", Platform: "Karpenter", Kind: "Node taint"}); o == nil || o.Content["spec"].(map[string]any)["tolerations"] != nil {
+		t.Errorf("karpenter.sh/disrupted sampled as %v", o)
 	}
 }
 

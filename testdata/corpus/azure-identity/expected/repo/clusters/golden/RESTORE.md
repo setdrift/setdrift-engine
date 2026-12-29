@@ -8,7 +8,7 @@ it. Set these first:
 
 ```sh
 SRC='<source-context>'   # kubeconfig context of golden
-DST=<target-context>   # kubeconfig context of the new cluster
+DST='<target-context>'   # kubeconfig context of the new cluster
 ```
 
 
@@ -26,7 +26,7 @@ The source runs Kubernetes v1.35.0. Use the same minor version or a newer one;
 
 These service accounts sign in to Azure as a managed identity with AKS
 workload identity, which needs an AKS cluster with a federated credential for
-it. Elsewhere, give them the target's own identity: shop/orders, shop/reports.
+it. Elsewhere, give them the target's own identity: `shop/orders`, `shop/reports`.
 
 ## 3. Apply the export
 

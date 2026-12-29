@@ -1,4 +1,4 @@
-// says what the export's service mesh, monitoring, ingress, load balancing, GitOps, backup, DNS and registry features are on the target, from the capability map's feature table
+// says what the export's service mesh, monitoring, ingress, load balancing, GitOps, backup, DNS, registry, storage, policy, security and identity features are on the target, from the capability map's feature table
 
 package translate
 
@@ -14,10 +14,10 @@ import (
 	clusterprofile "setdrift.io/setdrift-engine/pkg/profile"
 )
 
-// features takes the export's objects and the source cluster profile's components, and adds a README note for each mesh, monitoring, ingress, load balancing, DNS or registry feature they show, naming the target's equivalent, or what to run where it has none, and what doesn't carry over
-// a feature is shown by its kinds in the export, and one with no kinds of its own, like the AKS Istio add-on, by the profile's component of its name or, for the add-on, by namespaces labeled with its revision
+// features takes the export's objects and the source cluster profile's components, workload identities and component versions, and adds a README note for each mesh, monitoring, ingress, load balancing, DNS or registry feature they show, naming the target's equivalent, or what to run where it has none, and what doesn't carry over
+// a feature is shown by its kinds in the export, and one with no kinds of its own, like the AKS Istio add-on, by the profile's component of its name, the profile's workload identity that shows it or, for the add-on, by namespaces labeled with its revision
 // the objects themselves are translated as before, a feature only another platform serves gets its decision from object, so this only says what the target has in its place
-func (t *translator) features(objs []*unstructured.Unstructured, components []string) {
+func (t *translator) features(objs []*unstructured.Unstructured, components, identities []string, versions map[string]string) {
 	kinds := map[string]bool{}
 	// the export's Gateways by their class, each as namespace/name
 	gateways := map[string][]string{}
@@ -32,6 +32,12 @@ func (t *translator) features(objs []*unstructured.Unstructured, components []st
 	}
 	// invoking shownByName for the features without kinds the export shows and what shows each, its defined below
 	byName := shownByName(objs, components)
+	// going through the profile's workload identities, each shows its row when the row's component doesnt already, invoking IdentityFeature, its defined in pkg/capability/features.go
+	for _, w := range identities {
+		if f := t.m.IdentityFeature(w); f != nil && byName[f.Name] == "" {
+			byName[f.Name] = "the source cluster's profile lists workload identity " + w
+		}
+	}
 	for i := range t.m.Features {
 		f := &t.m.Features[i]
 		// the feature's kinds the export has, by kind, in the table's order
@@ -53,7 +59,7 @@ func (t *translator) features(objs []*unstructured.Unstructured, components []st
 		if shown == "" || e == nil {
 			continue
 		}
-		t.r.Notes = append(t.r.Notes, featureNote(f, e, shown, t.tgt.Name, featureKinds(f, kinds, len(gws) > 0), len(present) > 0 || len(gws) == 0))
+		t.r.Notes = append(t.r.Notes, featureNote(f, e, shown, t.tgt.Name, featureKinds(f, kinds, len(gws) > 0), len(present) > 0 || len(gws) == 0, versions[f.Name]))
 	}
 }
 
@@ -86,9 +92,9 @@ func featureKinds(f *capability.Feature, kinds map[string]bool, gws bool) map[st
 	return out
 }
 
-// featureNote takes a feature, what it is on the target, what in the export shows it, the target's name, the export's kinds and whether its more than the feature's Gateways that show it, and gives back the README note
+// featureNote takes a feature, what it is on the target, what in the export shows it, the target's name, the export's kinds, whether its more than the feature's Gateways that show it and the source's version of it, and gives back the README note
 // a feature shown only by its Gateways gets the target's equivalent for them, one shown by its own kinds too gets both
-func featureNote(f *capability.Feature, e *capability.Equivalent, shown, target string, kinds map[string]bool, own bool) string {
+func featureNote(f *capability.Feature, e *capability.Equivalent, shown, target string, kinds map[string]bool, own bool, version string) string {
 	parts := []string{fmt.Sprintf("The export uses %s (%s)", f.Title, shown)}
 	// checking if the feature is retired, if so thats said first
 	if f.Retired != "" {
@@ -110,8 +116,8 @@ func featureNote(f *capability.Feature, e *capability.Equivalent, shown, target 
 	if len(f.GatewayClasses) > 0 && kinds[capability.GatewayKind] {
 		parts = append(parts, fmt.Sprintf("For its Gateways, on %s the equivalent is %s", target, e.Gateways))
 	}
-	// invoking GapsFor for what doesnt carry over, the gaps about kinds the export doesnt have are left out, its defined in pkg/capability/features.go
-	parts = append(parts, e.GapsFor(kinds)...)
+	// invoking GapsFor for what doesnt carry over, the gaps about kinds the export doesnt have or versions the source doesnt run are left out, its defined in pkg/capability/features.go
+	parts = append(parts, e.GapsFor(kinds, version)...)
 	return strings.Join(parts, ". ") + "."
 }
 

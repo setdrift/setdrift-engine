@@ -123,7 +123,7 @@ under redacted/, outside every kustomization.yaml.`,
 	f := cmd.Flags()
 	f.StringVar(&o.kubeconfig, "kubeconfig", "", "path to kubeconfig (default: KUBECONFIG or ~/.kube/config)")
 	f.StringVar(&o.context, "context", "", "kubeconfig context (default: current context)")
-	f.StringSliceVarP(&o.namespaces, "namespace", "n", nil, "limit to these namespaces; skips cluster-scoped resources (repeatable)")
+	namespaceFlag(f, &o.namespaces, "limit to these namespaces; skips cluster-scoped resources (repeatable)")
 	f.StringVar(&o.fromDir, "from-dir", "", "read manifests from a directory instead of a cluster (not with the cluster and AWS flags, e.g. -n)")
 	f.StringVar(&o.clusterName, "cluster-name", "", "cluster name used in the repo layout (default: derived from the context)")
 	f.StringVarP(&o.output, "output", "o", "setdrift-export", "directory to write the repository to")

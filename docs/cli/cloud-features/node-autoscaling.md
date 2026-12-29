@@ -8,7 +8,7 @@ Karpenter's AWS install launches EC2 instances, so on another cloud its controll
 |---|---|---|
 | EKS | Karpenter, installed yourself, or EKS Auto Mode, which runs it for you | Karpenter's Helm chart, or Auto Mode on the cluster |
 | AKS | Node auto-provisioning, AKS's managed Karpenter | `az aks create` or `az aks update` with `--node-provisioning-mode Auto` |
-| GKE | Node auto-provisioning | `gcloud container clusters update <cluster> --enable-autoprovisioning`, with CPU and memory limits |
+| GKE | Node auto-provisioning | `gcloud container clusters update '<cluster>' --enable-autoprovisioning`, with CPU and memory limits |
 
 ## What export does
 
@@ -32,8 +32,8 @@ With `equivalent`, the README's "Before you apply" says this for the shop's `gen
 
 | Translated for | The README's note |
 |---|---|
-| AKS | Karpenter's AWS install is left out (equivalent), so nothing on AKS launches nodes for pending Pods. Its NodePool was general. AKS's equivalent is node auto-provisioning, AKS's managed Karpenter. RESTORE.md's `az aks create` command turns it on with `--node-provisioning-mode Auto`, or on an existing cluster run `az aks update --resource-group <resource group> --name <cluster> --node-provisioning-mode Auto`. Write each NodePool again for it, with an AKSNodeClass in place of its EC2NodeClass |
-| GKE | Karpenter's AWS install is left out (equivalent), so nothing on GKE launches nodes for pending Pods. Its NodePool was general. GKE's equivalent is node auto-provisioning. Turn it on with `gcloud container clusters update <cluster> --enable-autoprovisioning --max-cpu <vCPUs> --max-memory <GiB>`. Set its limits to at least the NodePools' own, and use compute classes for what their requirements ask for |
+| AKS | Karpenter's AWS install is left out (equivalent), so nothing on AKS launches nodes for pending Pods. Its NodePool was general. AKS's equivalent is node auto-provisioning, AKS's managed Karpenter. RESTORE.md's `az aks create` command turns it on with `--node-provisioning-mode Auto`, or on an existing cluster run `az aks update --resource-group '<resource group>' --name '<cluster>' --node-provisioning-mode Auto`. Write each NodePool again for it, with an AKSNodeClass in place of its EC2NodeClass |
+| GKE | Karpenter's AWS install is left out (equivalent), so nothing on GKE launches nodes for pending Pods. Its NodePool was general. GKE's equivalent is node auto-provisioning. Turn it on with `gcloud container clusters update '<cluster>' --enable-autoprovisioning --max-cpu '<vCPUs>' --max-memory '<GiB>'`. Set its limits to at least the NodePools' own, and use compute classes for what their requirements ask for |
 
 ## What doesn't carry over
 
