@@ -5,11 +5,12 @@
 # by the uids and names the run recorded before its namespaces went, and on a per-run Auto Mode cluster by that cluster's own tag, never by a broad name
 # every kind the sweep can pick is listed here, a listing that fails fails the sweep, so a type it cant read never reads as nothing left
 # on Azure every delete must go through guard_delete in azure-guard.sh, which knows only sd-e2e- namespaces yet, so Azure leftovers stop for the owner
+# the rules a controller adds to a shared security group for the run, an AWS node group's or the AKS cluster's NSG, are found only, the owner deletes them
 #
 # the caller sources the three probe files for their settings, and sets gt, gt_run and gt_work
 
 # gt_sweep_kinds_gcp are the compute lists the sweep reads, each the gcloud compute group of a kind gt sweep-select picks
-gt_sweep_kinds_gcp="forwarding-rules target-http-proxies target-https-proxies url-maps target-pools backend-services network-endpoint-groups health-checks firewall-rules addresses disks snapshots"
+gt_sweep_kinds_gcp="service-attachments forwarding-rules target-http-proxies target-https-proxies url-maps target-pools backend-services network-endpoint-groups health-checks firewall-rules addresses disks snapshots"
 
 # gt_sweep_tags_aws are the AWS tag keys the sweep lists by, each one gt sweep-select reads
 gt_sweep_tags_aws="service.k8s.aws/stack ingress.k8s.aws/stack kubernetes.io/service-name kubernetes.io/created-for/pvc/namespace kubernetes.io/created-for/volumesnapshot/namespace"
@@ -31,6 +32,16 @@ gt_sweep_list() {
         out=$(gt_aws resourcegroupstaggingapi get-resources --tag-filters "Key=eks:eks-cluster-name,Values=$auto") || return 1
         listing=$(jq -c --argjson b "$out" '{ResourceTagMappingList: (.ResourceTagMappingList + $b.ResourceTagMappingList)}' <<<"$listing") || return 1
       fi
+      # the groups that have a rule for a security group tagged for the run, like the nodes' group the controller opened to the load balancer's
+      # gt sweep-select checks each group is the run's again, so this only lists, it picks nothing
+      local sg refs
+      listing=$(jq -c '. + {SecurityGroupRefs: []}' <<<"$listing") || return 1
+      for sg in $(jq -r --arg p "sd-gt-$gt_run-" --arg keys "$gt_sweep_tags_aws" '($keys | split(" ")) as $k
+          | .ResourceTagMappingList[] | select(.ResourceARN | test(":security-group/"))
+          | select(any(.Tags[]; (.Key as $key | $k | index($key)) and (.Value | startswith($p)))) | .ResourceARN | sub(".*/"; "")' <<<"$listing" | sort -u); do
+        refs=$(gt_aws ec2 describe-security-groups --filters "Name=ip-permission.group-id,Values=$sg") || return 1
+        listing=$(jq -c --argjson r "$refs" --arg sg "$sg" '.SecurityGroupRefs += [$r.SecurityGroups[] | {GroupId, ReferencedGroupId: $sg}]' <<<"$listing") || return 1
+      done
       ;;
     gcp)
       listing='[]'
@@ -41,10 +52,11 @@ gt_sweep_list() {
       ;;
     azure)
       node_rg=$(gt_az_node_rg) || return 1
-      local res lbs
+      local res lbs nsgs
       res=$(gt_az resource list -g "$node_rg") || return 1
       lbs=$(gt_az network lb list -g "$node_rg") || return 1
-      listing=$(jq -cn --argjson r "$res" --argjson l "$lbs" '{resources: $r, lbs: $l}') || return 1
+      nsgs=$(gt_az network nsg list -g "$node_rg") || return 1
+      listing=$(jq -cn --argjson r "$res" --argjson l "$lbs" --argjson n "$nsgs" '{resources: $r, lbs: $l, nsgs: $n}') || return 1
       ;;
     *) say "the cloud is aws, azure or gcp, not $cloud"; return 1 ;;
   esac
@@ -74,10 +86,15 @@ gt_sweep_delete() {
         sleep 30
       done
       ;;
+    aws/sg-rule)
+      say "STOP: security group ${id%%|*} still has a rule for ${id#*|} of run $gt_run, a group other Services share, so the owner deletes the rule"
+      return 1
+      ;;
     aws/disk) gt_aws ec2 delete-volume --volume-id "${id##*/}" >/dev/null ;;
     aws/snapshot) gt_aws ec2 delete-snapshot --snapshot-id "${id##*/}" >/dev/null ;;
     gcp/*)
       case $id in
+        */serviceAttachments/*) group=service-attachments ;;
         */forwardingRules/*) group=forwarding-rules ;;
         */targetHttpProxies/*) group=target-http-proxies ;;
         */targetHttpsProxies/*) group=target-https-proxies ;;
@@ -119,6 +136,12 @@ gt_sweep() {
   # gt sweep-select gives the kinds in delete order, a load balancer before what it uses
   while read -r kind id; do
     [[ -n $id ]] || continue
+    # a group another group still has a rule for cant go until the owner deletes that rule, so its not tried
+    if [[ $kind == security-group ]] && grep -q "^sg-rule [^|]*|${id##*/}\$" <<<"$left"; then
+      say "STOP: ${id##*/} waits on a rule the owner deletes first"
+      fails=$((fails + 1))
+      continue
+    fi
     gt_sweep_delete "$cloud" "$kind" "$id" || { say "WARNING: deleting $id failed"; fails=$((fails + 1)); }
   done <<<"$left"
   # a delete takes a minute to show in the listings

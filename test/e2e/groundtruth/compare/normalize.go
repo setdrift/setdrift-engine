@@ -270,6 +270,11 @@ type awsTagging struct {
 			Value string `json:"Value"`
 		} `json:"Tags"`
 	} `json:"ResourceTagMappingList"`
+	// SecurityGroupRefs are the sweep's, a security group and the group of the run one of its rules lets in
+	SecurityGroupRefs []struct {
+		GroupID           string `json:"GroupId"`
+		ReferencedGroupID string `json:"ReferencedGroupId"`
+	} `json:"SecurityGroupRefs"`
 }
 
 // awsLoadBalancer is one load balancer of aws elbv2 or elb describe-load-balancers
@@ -466,8 +471,23 @@ type azureLB struct {
 	} `json:"loadBalancingRules"`
 }
 
-// azureFrontend gives back the name AKS gives a Service's frontend and rules, a and the Service's uid without dashes
-func azureFrontend(svc kubeObject) string { return "a" + strings.ReplaceAll(svc.Metadata.UID, "-", "") }
+// LBName takes a Service's uid and gives back the name the cloud providers give its load balancer, a and the uid without dashes, cut to 32 characters
+// k8s.io/cloud-provider@v0.37.4 cloud.go:89-98, DefaultLoadBalancerName, which cloud-provider-azure@v1.37.7 azure_loadbalancer.go:534-535 and GKE use
+func LBName(uid string) string {
+	n := "a" + strings.ReplaceAll(uid, "-", "")
+	if len(n) > 32 {
+		n = n[:32]
+	}
+	return n
+}
+
+// OwnsPart takes a part's name and a Service's LBName and says whether the part is the Service's
+// AKS names a Service's frontend the LBName, or the LBName, - and the subnet, and its rules and probes the LBName, - and protocol and port,
+// cloud-provider-azure@v1.37.7 azure_loadbalancer.go:5210-5230 and azure_standard.go:286-303,315-318, so a longer uid sharing the start never matches
+func OwnsPart(name, lbName string) bool { return name == lbName || strings.HasPrefix(name, lbName+"-") }
+
+// azureFrontend gives back the name AKS gives a Service's frontend, and the start of its rules' and probes' names
+func azureFrontend(svc kubeObject) string { return LBName(svc.Metadata.UID) }
 
 // azureService takes a Service fact on AKS and fills out with its exposure and idle timeout and Private Link service
 // a frontend with a public IP address is external, one with only a private address in a subnet is internal
@@ -480,7 +500,7 @@ func azureService(f Fact, svc kubeObject, out map[string]string) error {
 	out["controller"] = "cloud-provider-azure"
 	for _, lb := range lbs {
 		for _, c := range lb.Frontend {
-			if !strings.HasPrefix(c.Name, fe) {
+			if !OwnsPart(c.Name, fe) {
 				continue
 			}
 			switch {
@@ -515,7 +535,7 @@ func azureService(f Fact, svc kubeObject, out map[string]string) error {
 func azureIdle(lb azureLB, fe string) (string, error) {
 	var got []int
 	for _, r := range lb.Rules {
-		if strings.HasPrefix(r.Name, fe) && r.IdleTimeoutInMinutes != nil {
+		if OwnsPart(r.Name, fe) && r.IdleTimeoutInMinutes != nil {
 			got = append(got, *r.IdleTimeoutInMinutes)
 		}
 	}
@@ -565,16 +585,16 @@ func gcpService(f Fact, svc kubeObject, out map[string]string) error {
 		return err
 	}
 	stack := svc.Metadata.Namespace + "/" + svc.Metadata.Name
-	uid := strings.ReplaceAll(svc.Metadata.UID, "-", "")
-	if len(uid) > 31 {
-		uid = uid[:31]
+	lbName := ""
+	if svc.Metadata.UID != "" {
+		lbName = LBName(svc.Metadata.UID)
 	}
 	out["controller"] = "gke"
 	for _, r := range rules {
 		var desc map[string]any
 		_ = json.Unmarshal([]byte(r.Description), &desc)
 		named := str(desc["kubernetes.io/service-name"]) == stack || str(desc["networking.gke.io/service-name"]) == stack
-		if !named && (uid == "" || !strings.Contains(r.Name, "a"+uid)) {
+		if !named && (lbName == "" || !strings.Contains(r.Name, lbName)) {
 			continue
 		}
 		var err error

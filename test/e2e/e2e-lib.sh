@@ -130,26 +130,71 @@ e2e_keep_dir() {
 }
 
 # e2e_lock takes a cloud and takes its lock, so two runs on one cloud never race, a lock whose run has ended is taken over
+# taking it is one mkdir, and the pid goes in by a temporary file and a rename, so a reader never sees half a pid
+# a takeover holds the lock's .takeover folder, renames the ended run's folder away and then makes a new one, so two takers never both win
 e2e_lock() {
-  local dir=${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/locks/$1 holder
+  local dir=${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/locks/$1 holder stale
   mkdir -p "$(dirname "$dir")"
-  # checking if another run holds the lock, if so the run stops unless that run has ended
   if ! mkdir "$dir" 2>/dev/null; then
-    holder=$(cat "$dir/pid" 2>/dev/null || true)
+    holder=$(e2e_lock_holder "$dir")
     if [[ -n $holder ]] && kill -0 "$holder" 2>/dev/null; then
       say "another $1 run (pid $holder) holds $dir, stopping before creating anything"
       return 1
     fi
+    # only one taker at a time may take over, the folder is made by one mkdir and holds that takers pid
+    if ! mkdir "$dir.takeover" 2>/dev/null; then
+      say "another run is taking over the $1 lock at $dir, stopping before creating anything, remove $dir.takeover if no run is"
+      return 1
+    fi
+    e2e_lock_pid "$dir.takeover"
+    # reading the holder again under the takeover, since another taker may have finished one first
+    holder=$(e2e_lock_holder "$dir")
+    if [[ -n $holder ]] && kill -0 "$holder" 2>/dev/null; then
+      rm -rf "$dir.takeover"
+      say "another $1 run (pid $holder) took the lock at $dir first, stopping before creating anything"
+      return 1
+    fi
+    stale=$dir.stale.$$
+    if mv "$dir" "$stale" 2>/dev/null; then rm -rf "$stale"; fi
+    if ! mkdir "$dir" 2>/dev/null; then
+      rm -rf "$dir.takeover"
+      say "another $1 run took the lock at $dir first, stopping before creating anything"
+      return 1
+    fi
+    rm -rf "$dir.takeover"
     say "taking over the lock of an ended $1 run"
   fi
-  mkdir -p "$dir"
-  echo $$ >"$dir/pid"
+  e2e_lock_pid "$dir"
   e2e_lock_dir=$dir
 }
 
-# e2e_unlock gives the lock back, called by the cleanup of the script that took it
+# e2e_lock_pid takes a lock folder and writes this run's pid in it, by a temporary file and a rename
+e2e_lock_pid() {
+  local tmp
+  tmp=$(mktemp "$1/pid.XXXXXX")
+  echo $$ >"$tmp"
+  mv -f "$tmp" "$1/pid"
+}
+
+# e2e_lock_holder takes a lock folder and prints the pid that holds it
+# a folder without a pid yet is a run between its mkdir and its rename, so it waits a few seconds before it counts one as ended
+e2e_lock_holder() {
+  local tries=0 holder=""
+  while ((tries < 10)); do
+    holder=$(cat "$1/pid" 2>/dev/null || true)
+    [[ -n $holder ]] && break
+    [[ -d $1 ]] || break
+    sleep 0.5
+    tries=$((tries + 1))
+  done
+  echo "$holder"
+}
+
+# e2e_unlock gives the lock back, called by the cleanup of the script that took it, and only while this run holds it
 e2e_unlock() {
-  [[ -n ${e2e_lock_dir:-} ]] && rm -rf "$e2e_lock_dir"
+  if [[ -n ${e2e_lock_dir:-} ]] && [[ $(cat "$e2e_lock_dir/pid" 2>/dev/null || true) == "$$" ]]; then
+    rm -rf "$e2e_lock_dir"
+  fi
   e2e_lock_dir=""
 }
 

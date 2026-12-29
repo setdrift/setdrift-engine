@@ -14,8 +14,9 @@ gt_lane_start() {
   local log=$1
   shift
   # job control gives each background job its own process group, turned off again at once so nothing else changes
+  # stdin is /dev/null, so a CLI that asks a question fails at once instead of waiting on a lane nobody types in
   set -m
-  "$@" >"$log" 2>&1 &
+  "$@" >"$log" 2>&1 </dev/null &
   gt_lane_pids+=($!)
   set +m
 }

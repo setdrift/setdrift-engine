@@ -3,10 +3,10 @@
 # every call is a describe, list or get, in the fixture's region with the fixture's profile, nothing here writes to AWS
 # a probe fails while what it reads isnt built yet, gt_probe in kube.sh calls it again until its deadline
 #
-# the FIXTURE_AWS_ variables of fixture-lib.sh name the fixture otherwise, its profile setdrift, region us-east-2 and cluster sd-aws-fixture-eks by default
-# an empty FIXTURE_AWS_PROFILE leaves the AWS CLI to its own chain, as fixture-lib.sh does
+# the FIXTURE_AWS_ variables of fixture-lib.sh name the fixture, its region us-east-2 and cluster sd-aws-fixture-eks by default
+# a real run refuses without FIXTURE_AWS_PROFILE, see run.sh, so the CLI never falls back to its default chain
 
-gt_aws_profile=${FIXTURE_AWS_PROFILE-setdrift}
+gt_aws_profile=${FIXTURE_AWS_PROFILE:-}
 gt_aws_region=${FIXTURE_AWS_REGION:-us-east-2}
 gt_aws_cluster=${FIXTURE_AWS_CLUSTER:-sd-aws-fixture-eks}
 

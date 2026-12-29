@@ -22,6 +22,29 @@ var NamespacedKinds = map[string]bool{
 	"PodDisruptionBudget": true, "StatefulSet": true, "DaemonSet": true, "Job": true, "Role": true, "RoleBinding": true,
 }
 
+// unsweptIngressKeys are the Ingress settings that make GKE build or use an SSL certificate, which the sweep doesnt list,
+// since a pre-shared one is the user's and the sweep could never tell the two apart
+var unsweptIngressKeys = []string{"ingress.gcp.kubernetes.io/pre-shared-cert", "networking.gke.io/managed-certificates"}
+
+// checkSweepable takes an object and refuses an Ingress that would make a cloud resource the sweep doesnt list, an SSL certificate
+func checkSweepable(o map[string]any) error {
+	if o["kind"] != "Ingress" {
+		return nil
+	}
+	md, _ := o["metadata"].(map[string]any)
+	spec, _ := o["spec"].(map[string]any)
+	if _, ok := spec["tls"]; ok {
+		return fmt.Errorf("Ingress %v has tls, GKE would make an SSL certificate the sweep doesnt list", md["name"])
+	}
+	ann, _ := md["annotations"].(map[string]any)
+	for _, k := range unsweptIngressKeys {
+		if _, ok := ann[k]; ok {
+			return fmt.Errorf("Ingress %v sets %s, an SSL certificate the sweep doesnt list", md["name"], k)
+		}
+	}
+	return nil
+}
+
 // CheckSourceManifest takes a case's source manifest and refuses any object of a kind not known to be namespaced, or one that names a namespace
 // the runner puts every object in the case's own namespace, a namespace in the manifest would put it somewhere else
 func CheckSourceManifest(stream []byte) error {
@@ -42,6 +65,9 @@ func CheckSourceManifest(stream []byte) error {
 		}
 		if ns, ok := md["namespace"]; ok {
 			return fmt.Errorf("%s %v names namespace %v, the runner gives it the case's", kind, md["name"], ns)
+		}
+		if err := checkSweepable(o); err != nil {
+			return err
 		}
 	}
 	if n == 0 {
@@ -74,6 +100,9 @@ func Renamespace(stream []byte, from, to, run string) ([]byte, error) {
 		}
 		if kind, _ := o["kind"].(string); !NamespacedKinds[kind] {
 			return nil, fmt.Errorf("%s isnt a kind the suite knows is namespaced, so the overlay could change the cluster outside the run", kind)
+		}
+		if err := checkSweepable(o); err != nil {
+			return nil, err
 		}
 		md, _ := o["metadata"].(map[string]any)
 		if md == nil {

@@ -3,7 +3,7 @@
   "service":{"metadata":{"name":"shop","namespace":"sd-gt-abcd1234-lb-aks-internal","uid":"5f6e7d8c-1111-4111-8111-00000000000b"},"spec":{},"status":{"loadBalancer":{"ingress":[{"ip":"10.224.0.9"}]}}},
   "lbs":[
    {"name":"kubernetes","frontendIPConfigurations":[{"name":"aotherservice00000000000000000000","publicIPAddress":{"id":"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/MC_fixture/providers/Microsoft.Network/publicIPAddresses/other"}}],"loadBalancingRules":[]},
-   {"name":"kubernetes-internal","frontendIPConfigurations":[{"name":"a5f6e7d8c11114111811100000000000b","privateIPAddress":"10.224.0.9","publicIPAddress":null}],
-    "loadBalancingRules":[{"name":"a5f6e7d8c11114111811100000000000b-TCP-80","idleTimeoutInMinutes":4,"frontendIPConfiguration":{"id":"x"}}]}],
-  "pls":[{"loadBalancerFrontendIpConfigurations":[{"id":"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/MC_fixture/providers/Microsoft.Network/loadBalancers/kubernetes-internal/frontendIPConfigurations/a5f6e7d8c11114111811100000000000b"}]}]
+   {"name":"kubernetes-internal","frontendIPConfigurations":[{"name":"a5f6e7d8c11114111811100000000000","privateIPAddress":"10.224.0.9","publicIPAddress":null}],
+    "loadBalancingRules":[{"name":"a5f6e7d8c11114111811100000000000-TCP-80","idleTimeoutInMinutes":4,"frontendIPConfiguration":{"id":"x"}}]}],
+  "pls":[{"loadBalancerFrontendIpConfigurations":[{"id":"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/MC_fixture/providers/Microsoft.Network/loadBalancers/kubernetes-internal/frontendIPConfigurations/a5f6e7d8c11114111811100000000000"}]}]
  }}

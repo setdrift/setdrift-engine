@@ -10,7 +10,7 @@
 # --release fails on any skip, any run key without a pass or declared loss, a gate that isnt strict or a failed catalog check, as release step 3a asks
 #
 # the clusters are the standing fixtures, which the suite never creates, scales, stops or deletes
-#   aws    sd-aws-fixture-eks in us-east-2, profile setdrift, its kubeconfig ~/.kube/sd-aws-fixture-eks
+#   aws    sd-aws-fixture-eks in us-east-2, its profile from FIXTURE_AWS_PROFILE, never root, its kubeconfig ~/.kube/sd-aws-fixture-eks
 #   azure  setdrift-fixture in setdrift-fixtures-rg, the test's own namespaces and what AKS builds in its own MC_ group only
 #   gcp    sd-gcp-fixture-gke in us-central1-a, its project from FIXTURE_GCP_PROJECT
 # testclusters.sh up fixture, from PR #507, brings a fixture's nodes up first, a fixture without Ready nodes counts as down and its cases are skipped
@@ -64,6 +64,9 @@ case $cloud in all | aws | azure | gcp) ;; *) say "the cloud is all, aws, azure 
 [[ $gt_run =~ ^[a-z0-9]{4,12}$ ]] || { say "REFUSED: the run id $gt_run isnt 4 to 12 lowercase letters and digits"; exit 2; }
 workers=${GT_LANE_WORKERS:-3}
 [[ $workers =~ ^[1-9]$ ]] || { say "REFUSED: GT_LANE_WORKERS is $workers, it must be 1 to 9"; exit 2; }
+for c in aws azure gcp; do gt_slot_cap "$c" >/dev/null || exit 2; done
+# every CLI runs without a prompt, a lane has no one to answer it
+export CLOUDSDK_CORE_DISABLE_PROMPTS=1 AZURE_CORE_ONLY_SHOW_ERRORS=1 AZURE_CORE_NO_COLOR=1 AZURE_CORE_COLLECT_TELEMETRY=0 AWS_PAGER="" KUBECTL_INTERACTIVE_DELETE=false
 
 gt_work=${GT_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/groundtruth-$gt_run}
 mkdir -p "$gt_work"
@@ -92,6 +95,26 @@ if ((dry)); then
 fi
 
 [[ ${GT_OWNER_OK:-} == 1 ]] || { say "REFUSED: a real run bills the clouds, set GT_OWNER_OK=1 once the owner has said yes to this run"; exit 1; }
+
+# the suite needs PR #507, whose testclusters.sh never stops a fixture while a test holds its lock testcluster-<cloud>-fixture
+# without it a lane could lose its cluster mid-case, so a real run refuses until #507 is in, see the README for the merge order
+grep -qF 'locks/testcluster-$cloud-' "$here/../testclusters.sh" 2>/dev/null ||
+  { say "REFUSED: testclusters.sh doesnt honor the testcluster-<cloud>-fixture lock yet, merge PR #507 first"; exit 1; }
+
+# a per-run Auto Mode cluster is swept by its own tag, so its name must be the run's, never the fixture or another cluster
+auto=${GT_NAME_AWS_AUTO_MODE:-}
+if [[ -n $auto && $auto != sd-gt-$gt_run-* ]]; then
+  say "REFUSED: GT_NAME_AWS_AUTO_MODE is $auto, a per-run cluster is named sd-gt-$gt_run-, so the sweep can tell it is the run's"
+  exit 1
+fi
+
+# AWS runs on the fixture's own named profile, never the default chain, and never as the account's root user
+if [[ $cloud == all || $cloud == aws ]] && [[ -f $(gt_kubeconfig aws fixture) || -n ${GT_KUBECONFIG_AWS_AUTO_MODE:-} ]]; then
+  [[ -n ${FIXTURE_AWS_PROFILE:-} ]] || { say "REFUSED: set FIXTURE_AWS_PROFILE to the fixture's AWS profile"; exit 1; }
+  arn=$(gt_aws sts get-caller-identity | jq -r .Arn) || { say "FAILED: couldnt read the AWS identity of profile $FIXTURE_AWS_PROFILE"; exit 1; }
+  [[ $arn == *:root ]] && { say "REFUSED: profile $FIXTURE_AWS_PROFILE is the account's root user"; exit 1; }
+fi
+gt_slots_reset
 (cd "$root" && make build >/dev/null)
 
 if ((release)); then
@@ -195,7 +218,11 @@ cleanup() {
       gt_findings_check "$c" "$(gt_kubeconfig "$c" fixture)" "$ended" || rc=1
     done
   fi
-  for c in ${gt_locks[@]+"${gt_locks[@]}"}; do rm -rf "$c"; done
+  # each lock goes only while this run still holds it, as e2e_unlock does
+  for c in ${gt_locks[@]+"${gt_locks[@]}"}; do
+    [[ $(cat "$c/pid" 2>/dev/null || true) == "$$" ]] && rm -rf "$c"
+  done
+  rm -rf "$gt_work/tmp"
   exit "$rc"
 }
 
@@ -381,7 +408,7 @@ gt_lane() {
   while read -r item; do
     [[ -n $item ]] || continue
     gt_workers_wait "$workers"
-    gt_case "$item" &
+    gt_case "$item" </dev/null &
     pids+=($!)
   done < <(jq -c --arg c "$c" 'select(.cloud == $c)' "$gt_work/plan.jsonl")
   for p in ${pids[@]+"${pids[@]}"}; do wait "$p" || fail=1; done

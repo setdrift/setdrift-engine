@@ -360,7 +360,7 @@ func report(args []string, stdout io.Writer) error {
 }
 
 // sweepSelect reads a cloud's listing on stdin and prints the run's resources, kind and id, in delete order
-// --record is the run's record file, lines of uid <uid> and name <gcp resource name>, kept before the run's namespaces went
+// --record is the run's record file, lines of uid <uid>, ip <address> and name <kind> <gcp resource name>, kept before the run's namespaces went
 func sweepSelect(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs := flags("sweep-select")
 	in := compare.SweepInput{}
@@ -378,17 +378,8 @@ func sweepSelect(args []string, stdin io.Reader, stdout io.Writer) error {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		for _, line := range strings.Split(string(b), "\n") {
-			kind, v, _ := strings.Cut(strings.TrimSpace(line), " ")
-			switch kind {
-			case "uid":
-				in.UIDs = append(in.UIDs, v)
-			case "name":
-				in.Names = append(in.Names, v)
-			case "":
-			default:
-				return fmt.Errorf("record line %q isnt uid or name", line)
-			}
+		if err := compare.ParseRecord(&in, b); err != nil {
+			return err
 		}
 	}
 	b, err := io.ReadAll(stdin)

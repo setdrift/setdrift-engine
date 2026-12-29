@@ -2,6 +2,7 @@
 // by the uids of the run's own Services, by the names the run's Ingresses recorded, or on a per-run cluster by that cluster's own tag
 // it never matches a broad name, so nothing a fixture made for itself or another run is picked
 // a resource of the run whose kind the sweep cant delete is an error, never a resource left out
+// the rules a cloud adds to a shared security group for the run's Services are found only, see FoundOnly, the owner deletes them
 
 package compare
 
@@ -9,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -32,9 +35,12 @@ type SweepInput struct {
 	NodeRG string
 	// UIDs are the uids of the run's load balancer Services, which Azure and GKE name the Service's resources by
 	UIDs []string
-	// Names are the GCP resource names the run's Ingresses recorded in their annotations, like the url map
-	Names []string
-	// AutoCluster is the name of a per-run EKS Auto Mode cluster of this run, whose load balancers carry eks:eks-cluster-name with it
+	// Names are the GCP resource names the run's Ingresses recorded in their annotations, by kind, see RecordKinds,
+	// each matched only against a resource of its own kind
+	Names map[string][]string
+	// IPs are the addresses of the run's load balancer Services, which the Azure security rules of a Service name as their destination
+	IPs []string
+	// AutoCluster is the name of a per-run EKS Auto Mode cluster of this run, sd-gt-<run>-, whose load balancers carry eks:eks-cluster-name with it
 	AutoCluster string
 	// Fixture is the AWS fixture's name, which AutoCluster may never be
 	Fixture string
@@ -42,9 +48,51 @@ type SweepInput struct {
 
 // deleteOrder is the order the sweep deletes kinds in, a load balancer and its parts before what they use
 var deleteOrder = []string{
-	"forwarding-rule", "target-proxy", "url-map", "listener-rule", "listener", "load-balancer", "target-group", "target-pool",
+	"service-attachment", "forwarding-rule", "target-proxy", "url-map", "listener-rule", "listener", "load-balancer", "target-group", "target-pool",
 	"backend-service", "neg", "health-check", "security-group", "firewall",
-	"private-link-service", "lb-rule", "lb-probe", "lb-frontend", "address", "disk", "snapshot",
+	"private-link-service", "lb-rule", "lb-probe", "lb-frontend", "address", "disk", "snapshot", "sg-rule", "nsg-rule",
+}
+
+// FoundOnly are the kinds the sweep lists but never deletes, rules in a security group the cluster shares with other Services, which the owner deletes
+var FoundOnly = map[string]bool{"sg-rule": true, "nsg-rule": true}
+
+// RecordKinds maps the ingress-gce annotation an Ingress records a name under to the sweep's kind of that name
+// kubernetes/ingress-gce@v1.44.3 pkg/annotations, every name starts k8s, k8s-um- or k8s2-um- for a url map, pkg/utils/namer/namer.go and frontendnamer.go
+// the static-ip annotation isnt recorded, it can name an address the user reserved, which the sweep must never delete
+var RecordKinds = map[string]string{
+	"url-map": "url-map", "target-proxy": "target-proxy", "https-target-proxy": "target-proxy",
+	"forwarding-rule": "forwarding-rule", "https-forwarding-rule": "forwarding-rule",
+}
+
+// ParseRecord takes a record file's lines, uid <uid>, ip <address> and name <kind> <name>, into the sweep's input
+func ParseRecord(in *SweepInput, b []byte) error {
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(line)
+		switch {
+		case len(f) == 0:
+		case f[0] == "uid" && len(f) == 2:
+			in.UIDs = append(in.UIDs, f[1])
+		case f[0] == "ip" && len(f) == 2 && net.ParseIP(f[1]) != nil:
+			in.IPs = append(in.IPs, f[1])
+		case f[0] == "name" && len(f) == 3 && slices.Contains(recordedKinds(), f[1]) && strings.HasPrefix(f[2], "k8s"):
+			if in.Names == nil {
+				in.Names = map[string][]string{}
+			}
+			in.Names[f[1]] = append(in.Names[f[1]], f[2])
+		default:
+			return fmt.Errorf("record line %q isnt uid <uid>, ip <address> or name <kind> <k8s name>", line)
+		}
+	}
+	return nil
+}
+
+// recordedKinds are the kinds a record names, the values of RecordKinds
+func recordedKinds() []string {
+	var out []string
+	for _, k := range RecordKinds {
+		out = append(out, k)
+	}
+	return out
 }
 
 // SweepSelect takes what the sweep picks from and gives back the run's resources in delete order
@@ -112,15 +160,30 @@ func sweepAWS(prefix string, in SweepInput) ([]Leftover, error) {
 	if in.AutoCluster != "" && (in.AutoCluster == in.Fixture || in.Fixture == "") {
 		return nil, fmt.Errorf("the Auto Mode cluster %q is the fixture, or the fixture isnt named, so its tag would pick what the fixture made", in.AutoCluster)
 	}
+	// only a cluster named for the run is all the run's, any other cluster's tag could pick what someone else made
+	if in.AutoCluster != "" && !strings.HasPrefix(in.AutoCluster, prefix) {
+		return nil, fmt.Errorf("the Auto Mode cluster %q isnt named %s..., so it isnt the run's own", in.AutoCluster, prefix)
+	}
 	var out []Leftover
+	groups := map[string]bool{}
 	for _, m := range tags.ResourceTagMappingList {
 		for _, t := range m.Tags {
 			run := awsRunTags[t.Key] && strings.HasPrefix(t.Value, prefix)
 			auto := in.AutoCluster != "" && t.Key == awsAutoTag && t.Value == in.AutoCluster && strings.Contains(m.ResourceARN, ":elasticloadbalancing:")
 			if run || auto {
-				out = append(out, Leftover{ID: m.ResourceARN, Kind: awsKind(m.ResourceARN)})
+				l := Leftover{ID: m.ResourceARN, Kind: awsKind(m.ResourceARN)}
+				out = append(out, l)
+				if l.Kind == "security-group" {
+					groups[m.ResourceARN[strings.LastIndex(m.ResourceARN, "/")+1:]] = true
+				}
 				break
 			}
+		}
+	}
+	// a rule another group, like the nodes', has for a group of the run, which a controller added for the run's Service, found only
+	for _, r := range tags.SecurityGroupRefs {
+		if groups[r.ReferencedGroupID] && !groups[r.GroupID] {
+			out = append(out, Leftover{ID: r.GroupID + "|" + r.ReferencedGroupID, Kind: "sg-rule"})
 		}
 	}
 	return out, nil
@@ -163,24 +226,24 @@ func sweepGCP(prefix string, in SweepInput) ([]Leftover, error) {
 	if err := json.Unmarshal(in.Listing, &rs); err != nil {
 		return nil, fmt.Errorf("gcp listing: %w", err)
 	}
-	var lbNames []string
-	for _, u := range in.UIDs {
-		u = strings.ReplaceAll(u, "-", "")
-		if len(u) < 31 {
-			return nil, fmt.Errorf("uid %q isnt a Service uid", u)
-		}
-		lbNames = append(lbNames, "a"+u[:31])
+	lbNames, err := lbNamesOf(in.UIDs)
+	if err != nil {
+		return nil, err
 	}
 	var out []Leftover
 	for _, r := range rs {
 		kind := gcpKind(r.SelfLink)
-		mine := slices.Contains(in.Names, r.Name)
+		// a recorded name picks only a resource of its own kind, and never an address, which the user may have reserved
+		mine := kind != "address" && slices.Contains(in.Names[kind], r.Name)
 		var desc map[string]any
 		if json.Unmarshal([]byte(r.Description), &desc) == nil {
 			for _, k := range gcpRunKeys {
 				mine = mine || strings.HasPrefix(str(desc[k]), prefix)
 			}
 			mine = mine || (kind == "neg" && strings.HasPrefix(str(desc["namespace"]), prefix))
+			// a PSC service attachment names its ServiceAttachment /namespaces/<ns>/serviceattachments/<name>,
+			// kubernetes/ingress-gce@v1.44.3 pkg/utils/serviceattachment/svcattachmentdesc.go:32-36 and pkg/utils/descutils/utils.go:33-35
+			mine = mine || (kind == "service-attachment" && strings.HasPrefix(str(desc["k8sResource"]), "/namespaces/"+prefix))
 		}
 		for _, n := range lbNames {
 			mine = mine || strings.Contains(r.Name, n)
@@ -198,7 +261,7 @@ func gcpKind(link string) string {
 		{"/forwardingRules/", "forwarding-rule"}, {"/targetHttpProxies/", "target-proxy"}, {"/targetHttpsProxies/", "target-proxy"},
 		{"/urlMaps/", "url-map"}, {"/targetPools/", "target-pool"}, {"/backendServices/", "backend-service"},
 		{"/networkEndpointGroups/", "neg"}, {"/healthChecks/", "health-check"}, {"/firewalls/", "firewall"},
-		{"/addresses/", "address"}, {"/disks/", "disk"}, {"/snapshots/", "snapshot"},
+		{"/addresses/", "address"}, {"/disks/", "disk"}, {"/snapshots/", "snapshot"}, {"/serviceAttachments/", "service-attachment"},
 	} {
 		if strings.Contains(link, kv[0]) {
 			return kv[1]
@@ -240,12 +303,20 @@ func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
 			Rules     []azureLBPart `json:"loadBalancingRules"`
 			Probes    []azureLBPart `json:"probes"`
 		} `json:"lbs"`
+		NSGs []struct {
+			ID    string `json:"id"`
+			Rules []struct {
+				Name     string   `json:"name"`
+				Dest     string   `json:"destinationAddressPrefix"`
+				DestList []string `json:"destinationAddressPrefixes"`
+			} `json:"securityRules"`
+		} `json:"nsgs"`
 	}
 	if err := json.Unmarshal(in.Listing, &listing); err != nil {
 		return nil, fmt.Errorf("azure listing: %w", err)
 	}
-	if listing.Resources == nil || listing.LBs == nil {
-		return nil, errors.New("azure listing needs both resources and lbs, a missing one would read as nothing left")
+	if listing.Resources == nil || listing.LBs == nil || listing.NSGs == nil {
+		return nil, errors.New("azure listing needs resources, lbs and nsgs, a missing one would read as nothing left")
 	}
 	inGroup := func(id string) bool {
 		return strings.Contains(strings.ToLower(id), "/resourcegroups/"+strings.ToLower(in.NodeRG)+"/")
@@ -275,12 +346,9 @@ func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
 		}
 		out = append(out, Leftover{ID: r.ID, Kind: kind})
 	}
-	var fes []string
-	for _, u := range in.UIDs {
-		if u = strings.ReplaceAll(u, "-", ""); len(u) < 32 {
-			return nil, fmt.Errorf("uid %q isnt a Service uid", u)
-		}
-		fes = append(fes, "a"+u)
+	fes, err := lbNamesOf(in.UIDs)
+	if err != nil {
+		return nil, err
 	}
 	for _, lb := range listing.LBs {
 		if !inGroup(lb.ID) {
@@ -293,7 +361,7 @@ func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
 		for _, p := range parts {
 			for _, n := range p.names {
 				for _, fe := range fes {
-					if strings.HasPrefix(n.Name, fe) {
+					if OwnsPart(n.Name, fe) {
 						out = append(out, Leftover{ID: lb.ID + "|" + p.sub + "|" + n.Name, Kind: p.kind})
 						break
 					}
@@ -301,8 +369,49 @@ func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
 			}
 		}
 	}
+	// a Service's security rules arent named by its uid, k8s-azure-lb_allow_IPv4_<hash of protocol, sources and ports>,
+	// shared by every Service with those, kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/securitygroup/securityrule.go:44-71,
+	// so a rule is the run's when its destination names an address of the run's Services, found only, as another Service may share it
+	ips := map[string]bool{}
+	for _, ip := range in.IPs {
+		if net.ParseIP(ip) == nil {
+			return nil, fmt.Errorf("address %q isnt an IP", ip)
+		}
+		ips[ip] = true
+	}
+	for _, g := range listing.NSGs {
+		if !inGroup(g.ID) {
+			return nil, fmt.Errorf("network security group %s isnt in %s", g.ID, in.NodeRG)
+		}
+		for _, r := range g.Rules {
+			if !strings.HasPrefix(r.Name, "k8s-azure-lb_") {
+				continue
+			}
+			for _, d := range append([]string{r.Dest}, r.DestList...) {
+				if ips[d] {
+					out = append(out, Leftover{ID: g.ID + "|rule|" + r.Name, Kind: "nsg-rule"})
+					break
+				}
+			}
+		}
+	}
 	return out, nil
 }
+
+// lbNamesOf takes the run's Service uids and gives back each one's LBName, refusing anything that isnt a uid, which could match a broad name
+func lbNamesOf(uids []string) ([]string, error) {
+	var out []string
+	for _, u := range uids {
+		if !uidPattern.MatchString(u) {
+			return nil, fmt.Errorf("uid %q isnt a Service uid", u)
+		}
+		out = append(out, LBName(u))
+	}
+	return out, nil
+}
+
+// uidPattern is a Kubernetes object uid
+var uidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

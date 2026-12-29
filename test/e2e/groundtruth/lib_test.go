@@ -17,11 +17,34 @@ const fakeKubectl = `#!/bin/bash
 echo "kubectl $*" >>"$FAKE_LOG"
 [[ -n ${KUBECTL_FAIL:-} ]] && { echo "Unable to connect to the server" >&2; exit 1; }
 case "$*" in
-  *"get ns -l"*) echo "sd-gt-abcd1234-lb-x default" ;;
-  *"get services,ingresses"*) echo '{"items":[{"kind":"Service","metadata":{"uid":"5f6e7d8c-1111-4111-8111-00000000000b"},"spec":{"type":"LoadBalancer"}},{"kind":"Ingress","metadata":{"annotations":{"ingress.kubernetes.io/url-map":"k8s2-um-shop"}}}]}' ;;
+  *"get ns -l"*"-o name"*) [[ -n ${NS_LEFT:-} ]] && echo "namespace/sd-gt-abcd1234-lb-x" ;;
+  *"get ns -l"*) if [[ -n ${NS_ONLY_RUN:-} ]]; then echo "sd-gt-abcd1234-lb-x"; else echo "sd-gt-abcd1234-lb-x default"; fi ;;
+  *"--ignore-not-found -o name"*) [[ -n ${NS_LEFT:-} ]] && echo "namespace/sd-gt-abcd1234-lb-x" ;;
+  *"get services,ingresses"*) echo '{"items":[{"kind":"Service","metadata":{"uid":"5f6e7d8c-1111-4111-8111-00000000000b"},"spec":{"type":"LoadBalancer"},"status":{"loadBalancer":{"ingress":[{"ip":"10.224.0.7"}]}}},{"kind":"Ingress","metadata":{"annotations":{"ingress.kubernetes.io/url-map":"k8s2-um-shop","ingress.kubernetes.io/static-ip":"shop-reserved"}}}]}' ;;
   *"get configmap"*) echo "configmap/shop" ;;
 esac
 exit 0
+`
+
+// fakeCurl writes the headers and body CURL_MODE asks for to the files of -D and -o, never reading the token it gets on stdin
+const fakeCurl = `#!/bin/bash
+cat >/dev/null
+while (($#)); do
+  case $1 in -D) h=$2; shift 2 ;; -o) o=$2; shift 2 ;; *) shift ;; esac
+done
+ct="text/csv; charset=utf-8" extra="" body='api_group,kind,namespace,name,api_version,first_seen_at,last_changed_at,last_writer,present
+,Service,sd-gt-abcd1234-lb-x,shop,v1,t,t,w,true
+,Service,default,web,v1,t,t,w,true
+,ConfigMap,sd-gt-abcd1234-lb-x,gone,v1,t,t,w,false'
+case $CURL_MODE in
+  html) ct="text/html" body="<html>sign in</html>" ;;
+  noheader) body="" ;;
+  truncated) extra="X-Export-Truncated: true" ;;
+  clean) body='api_group,kind,namespace,name,api_version,first_seen_at,last_changed_at,last_writer,present
+,Service,default,web,v1,t,t,w,true' ;;
+esac
+printf 'HTTP/2 200\r\nContent-Type: %s\r\n%s\r\n\r\n' "$ct" "$extra" >"$h"
+printf '%s\n' "$body" >"$o"
 `
 
 // fakeGcloud fails every call, like a list the account cant read
@@ -48,7 +71,7 @@ func runLib(t *testing.T, body string, env ...string) (string, int, string) {
 	if err := os.MkdirAll(bin, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	for name, src := range map[string]string{"kubectl": fakeKubectl, "gcloud": fakeGcloud} {
+	for name, src := range map[string]string{"kubectl": fakeKubectl, "gcloud": fakeGcloud, "curl": fakeCurl} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(src), 0o700); err != nil { //#nosec G306 -- a fake the test runs
 			t.Fatal(err)
 		}
@@ -70,7 +93,7 @@ func runLib(t *testing.T, body string, env ...string) (string, int, string) {
 	}
 	log := filepath.Join(dir, "fake.log")
 	src := "set -uo pipefail\nsource " + abs("../e2e-lib.sh") + "\n"
-	for _, f := range []string{"kube.sh", "probe-aws.sh", "probe-azure.sh", "probe-gcp.sh", "sweep.sh"} {
+	for _, f := range []string{"kube.sh", "probe-aws.sh", "probe-azure.sh", "probe-gcp.sh", "sweep.sh", "findings.sh"} {
 		src += "source " + abs("lib/"+f) + "\n"
 	}
 	src += "gt=" + gtBin + " gt_run=abcd1234 gt_work=" + work + "\n" + body + "\n"
@@ -108,12 +131,46 @@ func TestCleanupDeletesOnlyTheRun(t *testing.T) {
 	if !strings.Contains(log, "delete ns sd-gt-abcd1234-lb-x") || strings.Contains(log, "delete ns default") {
 		t.Errorf("deleted the wrong namespaces:\n%s", log)
 	}
-	if !strings.Contains(out, "uid 5f6e7d8c-1111-4111-8111-00000000000b") || !strings.Contains(out, "name k8s2-um-shop") {
-		t.Errorf("the record misses the Service's uid or the Ingress's url map:\n%s", out)
+	if !strings.Contains(out, "uid 5f6e7d8c-1111-4111-8111-00000000000b") || !strings.Contains(out, "ip 10.224.0.7") || !strings.Contains(out, "name url-map k8s2-um-shop") {
+		t.Errorf("the record misses the Service's uid or address or the Ingress's url map:\n%s", out)
+	}
+	if strings.Contains(out, "shop-reserved") {
+		t.Errorf("the record took the Ingress's static ip, which can be the user's own address:\n%s", out)
 	}
 	out, _, _ = runLib(t, `gt_ns_delete kc kube-system && echo DELETED || echo REFUSED-RC`)
 	if !strings.Contains(out, "REFUSED-RC") {
 		t.Errorf("kube-system was deleted:\n%s", out)
+	}
+}
+
+// check that a namespace is gone only when a read that succeeds says so, and the cleanup lists the run's namespaces again at its end
+func TestCleanupChecksGone(t *testing.T) {
+	out, _, _ := runLib(t, `gt_cleanup_cluster kc "$gt_work/record" && echo CLEAN || echo FAILED-RC`, "NS_ONLY_RUN=1")
+	if !strings.Contains(out, "CLEAN") {
+		t.Errorf("a cleanup whose namespaces went didnt pass:\n%s", out)
+	}
+	out, _, _ = runLib(t, `gt_cleanup_cluster kc "$gt_work/record" && echo CLEAN || echo FAILED-RC`, "NS_ONLY_RUN=1", "NS_LEFT=1")
+	if !strings.Contains(out, "FAILED-RC") || !strings.Contains(out, "is still there") || !strings.Contains(out, "still has") {
+		t.Errorf("a namespace still there passed as gone:\n%s", out)
+	}
+}
+
+// check the findings check reads only a CSV export with its header, refuses a cut one, and prints only the run's open findings
+func TestFindingsExport(t *testing.T) {
+	body := `gt_findings_open azure && echo READ || echo FAILED-RC`
+	for mode, want := range map[string]string{"html": "not CSV", "noheader": "has no", "truncated": "was cut"} {
+		out, _, _ := runLib(t, body, "SETDRIFT_TOKEN=x", "CURL_MODE="+mode)
+		if !strings.Contains(out, "FAILED-RC") || !strings.Contains(out, want) {
+			t.Errorf("%s export was read:\n%s", mode, out)
+		}
+	}
+	out, _, _ := runLib(t, body, "SETDRIFT_TOKEN=x", "CURL_MODE=open")
+	if !strings.Contains(out, "Service sd-gt-abcd1234-lb-x/shop") || strings.Contains(out, "default/web") || strings.Contains(out, "gone") || !strings.Contains(out, "READ") {
+		t.Errorf("the run's open findings:\n%s", out)
+	}
+	out, _, _ = runLib(t, `[[ -z $(gt_findings_open azure) ]] && echo CLEAN-RC`, "SETDRIFT_TOKEN=x", "CURL_MODE=clean")
+	if !strings.Contains(out, "CLEAN-RC") {
+		t.Errorf("an export with no finding of the run wasnt clean:\n%s", out)
 	}
 }
 
@@ -131,6 +188,10 @@ func TestSweepRefuses(t *testing.T) {
 	if !strings.Contains(out, "STOPPED-RC") || !strings.Contains(out, "the owner deletes it") {
 		t.Errorf("an Azure leftover didnt stop for the owner:\n%s", out)
 	}
+	out, _, log := runLib(t, `gt_sweep_delete aws sg-rule "sg-node|sg-run" && echo DELETED || echo STOPPED-RC`)
+	if !strings.Contains(out, "STOPPED-RC") || !strings.Contains(out, "the owner deletes the rule") || strings.Contains(log, "revoke") {
+		t.Errorf("a rule in a shared security group didnt stop for the owner:\n%s", out)
+	}
 }
 
 // check that a case building more load balancers on a cloud than its cap fails at once instead of waiting forever
@@ -138,6 +199,16 @@ func TestSlotsCap(t *testing.T) {
 	out, _, _ := runLib(t, `gt_slots_take lb/x gcp gcp && echo TOOK || echo FAILED-RC; gt_slots_take lb/y gcp && echo TOOK-ONE; gt_slots_give lb/y; ls "$gt_work/slots/gcp" | wc -l`, "GT_MAX_LB_GCP=1")
 	if !strings.Contains(out, "FAILED-RC") || !strings.Contains(out, "TOOK-ONE") || !strings.HasSuffix(strings.TrimSpace(out), "0") {
 		t.Errorf("slots:\n%s", out)
+	}
+	out, _, _ = runLib(t, `gt_slots_take lb/x gcp && echo TOOK; gt_slots_take lb/y gcp && echo TOOK-TWO || echo WAITED-RC`, "GT_MAX_LB_GCP=1", "GT_SLOT_WAIT=1")
+	if !strings.Contains(out, "WAITED-RC") || !strings.Contains(out, "waited 1 seconds") {
+		t.Errorf("a slot wait had no deadline:\n%s", out)
+	}
+	for _, bad := range []string{"0", "-1", "ten", "1.5"} {
+		out, _, _ = runLib(t, `gt_slots_take lb/x gcp && echo TOOK || echo REFUSED-RC`, "GT_MAX_LB_GCP="+bad)
+		if !strings.Contains(out, "REFUSED-RC") || !strings.Contains(out, "positive whole number") {
+			t.Errorf("a cap of %s was taken:\n%s", bad, out)
+		}
 	}
 }
 

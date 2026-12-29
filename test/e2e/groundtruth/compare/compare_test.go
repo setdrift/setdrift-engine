@@ -459,7 +459,7 @@ func TestSweepSelect(t *testing.T) {
 	if err != nil || len(got) != 2 || got[0].Kind != "forwarding-rule" || got[1].Kind != "disk" {
 		t.Errorf("gcp picked %+v, %v", got, err)
 	}
-	azure := `{"lbs":[],"resources":[{"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Network/publicIPAddresses/ip1","type":"Microsoft.Network/publicIPAddresses","tags":{"k8s-azure-service":"sd-gt-abcd1234-lb-x/shop"}},
+	azure := `{"lbs":[],"nsgs":[],"resources":[{"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Network/publicIPAddresses/ip1","type":"Microsoft.Network/publicIPAddresses","tags":{"k8s-azure-service":"sd-gt-abcd1234-lb-x/shop"}},
  {"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Network/publicIPAddresses/ip2","type":"Microsoft.Network/publicIPAddresses","tags":{"k8s-azure-service":"sd-gt-abcd1234-lb-x/shop,argocd/server"}},
  {"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Compute/disks/pvc-1","type":"Microsoft.Compute/disks","tags":{"kubernetes.io-created-for-pvc-namespace":"sd-gt-abcd1234-st-y"}}]}`
 	got, err = SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(azure), NodeRG: "MC_fixture"})
@@ -482,47 +482,107 @@ func TestSweepSelect(t *testing.T) {
 // testSweepBlindSpots checks the sweep finds what a tag on the namespace doesnt name, and refuses what it cant delete
 func testSweepBlindSpots(t *testing.T) {
 	const uid = "5f6e7d8c-1111-4111-8111-00000000000b"
-	fe := "a5f6e7d8c11114111811100000000000b"
+	// the LBName of the uid, a and its first 31 hex digits, as k8s.io/cloud-provider DefaultLoadBalancerName cuts it to 32 characters
+	fe := "a5f6e7d8c11114111811100000000000"
+	if LBName(uid) != fe {
+		t.Fatalf("LBName gave %s, want %s", LBName(uid), fe)
+	}
 	rg := "/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Network/"
 	azure := `{"resources":[{"id":"` + rg + `privateLinkServices/pls1","type":"Microsoft.Network/privateLinkServices","tags":{"k8s-azure-owner-service":"sd-gt-abcd1234-lb-x/shop"}}],
- "lbs":[{"id":"` + rg + `loadBalancers/kubernetes-internal","frontendIPConfigurations":[{"name":"` + fe + `"},{"name":"aother"}],"loadBalancingRules":[{"name":"` + fe + `-TCP-80"}],"probes":[{"name":"` + fe + `-TCP-80"}]}]}`
-	got, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(azure), NodeRG: "MC_fixture", UIDs: []string{uid}})
+ "lbs":[{"id":"` + rg + `loadBalancers/kubernetes-internal","frontendIPConfigurations":[{"name":"` + fe + `"},{"name":"aother"},{"name":"` + fe + `9"}],"loadBalancingRules":[{"name":"` + fe + `-TCP-80"},{"name":"` + fe + `-snet-internal-TCP-443"},{"name":"` + fe + `0-TCP-80"}],"probes":[{"name":"` + fe + `-TCP-80"}]}],
+ "nsgs":[{"id":"` + rg + `networkSecurityGroups/aks-agentpool-nsg","securityRules":[
+  {"name":"k8s-azure-lb_allow_IPv4_0123abcd","destinationAddressPrefixes":["10.224.0.7","10.224.0.9"]},
+  {"name":"k8s-azure-lb_allow_IPv4_4567ef01","destinationAddressPrefix":"10.224.0.8"},
+  {"name":"owner-rule","destinationAddressPrefix":"10.224.0.7"}]}]}`
+	got, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(azure), NodeRG: "MC_fixture", UIDs: []string{uid}, IPs: []string{"10.224.0.7"}})
 	var kinds []string
 	for _, l := range got {
 		kinds = append(kinds, l.Kind)
 	}
-	if err != nil || strings.Join(kinds, ",") != "private-link-service,lb-rule,lb-probe,lb-frontend" {
+	if err != nil || strings.Join(kinds, ",") != "private-link-service,lb-rule,lb-rule,lb-probe,lb-frontend,nsg-rule" || !strings.HasSuffix(got[len(got)-1].ID, "|rule|k8s-azure-lb_allow_IPv4_0123abcd") {
 		t.Errorf("azure picked %v, %v, want the Private Link service and the Service's own parts of the shared load balancer", kinds, err)
 	}
 	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(`{"resources":[]}`), NodeRG: "MC_fixture"}); err == nil {
 		t.Error("an azure listing without its load balancers read as nothing left")
 	}
+	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(`{"resources":[],"lbs":[]}`), NodeRG: "MC_fixture"}); err == nil {
+		t.Error("an azure listing without its security groups read as nothing left")
+	}
 	gcp := `[{"name":"k8s2-um-abc","selfLink":"https://compute/projects/p/global/urlMaps/k8s2-um-abc","description":""},
  {"name":"k8s2-tp-abc","selfLink":"https://compute/projects/p/global/targetHttpProxies/k8s2-tp-abc","description":"{\"kubernetes.io/ingress-name\": \"sd-gt-abcd1234-in-x/shop\"}"},
  {"name":"k8s1-neg","selfLink":"https://compute/projects/p/zones/z/networkEndpointGroups/k8s1-neg","description":"{\"cluster-uid\":\"c\",\"namespace\":\"sd-gt-abcd1234-in-x\",\"service-name\":\"shop\",\"port\":\"80\"}"},
+ {"name":"k8s1-sa-1","selfLink":"https://compute/projects/p/regions/r/serviceAttachments/k8s1-sa-1","description":"{\"k8sResource\":\"/namespaces/sd-gt-abcd1234-lb-x/serviceattachments/shop\"}"},
+ {"name":"k8s1-sa-2","selfLink":"https://compute/projects/p/regions/r/serviceAttachments/k8s1-sa-2","description":"{\"k8sResource\":\"/namespaces/default/serviceattachments/shop\"}"},
  {"name":"k8s1-other-neg","selfLink":"https://compute/projects/p/zones/z/networkEndpointGroups/k8s1-other-neg","description":"{\"namespace\":\"default\"}"},
+ {"name":"k8s2-um-other","selfLink":"https://compute/projects/p/global/addresses/k8s2-um-other","description":""},
+ {"name":"k8s2-um-abc","selfLink":"https://compute/projects/p/global/backendServices/k8s2-um-abc","description":""},
  {"name":"k8s-fw-a5f6e7d8c11114111811100000000000","selfLink":"https://compute/projects/p/global/firewalls/k8s-fw-a5f6e7d8c11114111811100000000000","description":""}]`
-	got, err = SweepSelect(SweepInput{Cloud: "gcp", Run: "abcd1234", Listing: []byte(gcp), UIDs: []string{uid}, Names: []string{"k8s2-um-abc"}})
+	got, err = SweepSelect(SweepInput{Cloud: "gcp", Run: "abcd1234", Listing: []byte(gcp), UIDs: []string{uid}, Names: map[string][]string{"url-map": {"k8s2-um-abc"}, "target-proxy": {"k8s2-um-other"}}})
 	kinds = nil
 	for _, l := range got {
 		kinds = append(kinds, l.Kind)
 	}
-	if err != nil || strings.Join(kinds, ",") != "target-proxy,url-map,neg,firewall" {
+	if err != nil || strings.Join(kinds, ",") != "service-attachment,target-proxy,url-map,neg,firewall" {
 		t.Errorf("gcp picked %v, %v", kinds, err)
 	}
 	unknown := `[{"name":"x","selfLink":"https://compute/projects/p/global/sslCertificates/x","description":"{\"kubernetes.io/ingress-name\":\"sd-gt-abcd1234-in-x/shop\"}"}]`
 	if _, err := SweepSelect(SweepInput{Cloud: "gcp", Run: "abcd1234", Listing: []byte(unknown)}); err == nil || !strings.Contains(err.Error(), "cant delete") {
 		t.Errorf("a resource of a kind the sweep cant delete gave %v", err)
 	}
-	aws := `{"ResourceTagMappingList":[{"ResourceARN":"arn:aws:elasticloadbalancing:us-east-2:0:loadbalancer/net/auto/1","Tags":[{"Key":"eks:eks-cluster-name","Value":"sd-gt-auto"}]},
- {"ResourceARN":"arn:aws:ec2:us-east-2:0:security-group/sg-2","Tags":[{"Key":"eks:eks-cluster-name","Value":"sd-gt-auto"}]},
+	aws := `{"ResourceTagMappingList":[{"ResourceARN":"arn:aws:elasticloadbalancing:us-east-2:0:loadbalancer/net/auto/1","Tags":[{"Key":"eks:eks-cluster-name","Value":"sd-gt-abcd1234-auto"}]},
+ {"ResourceARN":"arn:aws:ec2:us-east-2:0:security-group/sg-2","Tags":[{"Key":"eks:eks-cluster-name","Value":"sd-gt-abcd1234-auto"}]},
  {"ResourceARN":"arn:aws:elasticloadbalancing:us-east-2:0:loadbalancer/net/fixture/2","Tags":[{"Key":"eks:eks-cluster-name","Value":"sd-aws-fixture-eks"}]}]}`
-	got, err = SweepSelect(SweepInput{Cloud: "aws", Run: "abcd1234", Listing: []byte(aws), AutoCluster: "sd-gt-auto", Fixture: "sd-aws-fixture-eks"})
+	got, err = SweepSelect(SweepInput{Cloud: "aws", Run: "abcd1234", Listing: []byte(aws), AutoCluster: "sd-gt-abcd1234-auto", Fixture: "sd-aws-fixture-eks"})
 	if err != nil || len(got) != 1 || !strings.HasSuffix(got[0].ID, "net/auto/1") {
 		t.Errorf("aws auto mode picked %+v, %v, want its load balancer and never its shared security group", got, err)
 	}
 	if _, err := SweepSelect(SweepInput{Cloud: "aws", Run: "abcd1234", Listing: []byte(aws), AutoCluster: "sd-aws-fixture-eks", Fixture: "sd-aws-fixture-eks"}); err == nil {
 		t.Error("the fixture was swept as an Auto Mode cluster of the run")
+	}
+	for _, c := range []string{"sd-gt-auto", "sd-gt-abcd9999-auto", "prod-cluster"} {
+		if _, err := SweepSelect(SweepInput{Cloud: "aws", Run: "abcd1234", Listing: []byte(aws), AutoCluster: c, Fixture: "sd-aws-fixture-eks"}); err == nil || !strings.Contains(err.Error(), "isnt the run's own") {
+			t.Errorf("the Auto Mode cluster %s, not named for the run, gave %v", c, err)
+		}
+	}
+	refs := `{"ResourceTagMappingList":[{"ResourceARN":"arn:aws:ec2:us-east-2:0:security-group/sg-run","Tags":[{"Key":"ingress.k8s.aws/stack","Value":"sd-gt-abcd1234-in-x/shop"}]}],
+ "SecurityGroupRefs":[{"GroupId":"sg-node","ReferencedGroupId":"sg-run"},{"GroupId":"sg-node","ReferencedGroupId":"sg-other"}]}`
+	got, err = SweepSelect(SweepInput{Cloud: "aws", Run: "abcd1234", Listing: []byte(refs)})
+	if err != nil || len(got) != 2 || got[0].Kind != "security-group" || got[1].Kind != "sg-rule" || got[1].ID != "sg-node|sg-run" || !FoundOnly[got[1].Kind] {
+		t.Errorf("aws node group rules picked %+v, %v, want the rule for the run's group only, found only", got, err)
+	}
+}
+
+// check LBName cuts a and the uid to 32 characters as k8s.io/cloud-provider@v0.37.4 cloud.go:89-98 does, and OwnsPart takes only that name and its dashed parts
+func TestLBName(t *testing.T) {
+	const uid = "0f9e8d7c-6b5a-4938-a271-605f4e3d2c1b"
+	lb := LBName(uid)
+	if lb != "a0f9e8d7c6b5a4938a271605f4e3d2c1" || len(lb) != 32 {
+		t.Fatalf("LBName gave %s", lb)
+	}
+	// the frontend, a rule on a subnet, an IPv6 rule and its probe, as cloud-provider-azure@v1.37.7 azure_standard.go:286-303 names them
+	for _, n := range []string{lb, lb + "-TCP-443", lb + "-snet-a-TCP-80", lb + "-TCP-80-IPv6"} {
+		if !OwnsPart(n, lb) {
+			t.Errorf("%s isnt owned by %s", n, lb)
+		}
+	}
+	for _, n := range []string{lb[:31], lb + "b-TCP-80", "x" + lb} {
+		if OwnsPart(n, lb) {
+			t.Errorf("%s was owned by %s", n, lb)
+		}
+	}
+}
+
+// check a record reads uids, addresses and kind-scoped names, and refuses static ips and names of other forms
+func TestParseRecord(t *testing.T) {
+	var in SweepInput
+	err := ParseRecord(&in, []byte("uid 5f6e7d8c-1111-4111-8111-00000000000b\nip 10.224.0.7\nname url-map k8s2-um-abc\nname target-proxy k8s2-tp-abc\n\n"))
+	if err != nil || len(in.UIDs) != 1 || len(in.IPs) != 1 || in.Names["url-map"][0] != "k8s2-um-abc" || in.Names["target-proxy"][0] != "k8s2-tp-abc" {
+		t.Errorf("record read %+v, %v", in, err)
+	}
+	for _, bad := range []string{"name k8s2-um-abc", "name address my-reserved-ip", "name url-map shop-map", "ip not-an-ip", "static-ip x", "name static-ip k8s2-x"} {
+		if err := ParseRecord(&SweepInput{}, []byte(bad)); err == nil {
+			t.Errorf("record line %q was taken", bad)
+		}
 	}
 }
 
@@ -719,6 +779,8 @@ func TestCheckSourceManifest(t *testing.T) {
 		"a cluster-scoped kind": "kind: StorageClass\nmetadata:\n  name: shop\n",
 		"a Namespace":           "kind: Namespace\nmetadata:\n  name: shop\n",
 		"nothing":               "# only a comment\n",
+		"an Ingress with tls":   "kind: Ingress\nmetadata:\n  name: shop\nspec:\n  tls:\n  - secretName: shop\n",
+		"a pre-shared cert":     "kind: Ingress\nmetadata:\n  name: shop\n  annotations:\n    ingress.gcp.kubernetes.io/pre-shared-cert: shop\n",
 	} {
 		if err := CheckSourceManifest([]byte(doc)); err == nil {
 			t.Errorf("%s was let through", name)

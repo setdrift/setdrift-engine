@@ -27,28 +27,44 @@ gt_findings_ready() {
 }
 
 # gt_findings_open takes a cloud and prints each open finding of its fixture in the fixture org that is in a namespace of the run
-# it fails when the findings cant be downloaded, so a failed read never passes as clean
+# the platform's export lists the objects still present unless asked for all, with a present column, setdrift modules/findings/web.go exportCSV and objects
+# it fails when the findings cant be downloaded, the answer isnt CSV, its header lacks kind, namespace, name and present, or the export was cut,
+# so a page that isnt the export, or a part of it, never passes as clean
 gt_findings_open() {
-  local cluster csv rc=0
+  local cluster dir rc=0
   cluster=$(gt_org_cluster "$1")
-  csv=$(mktemp)
+  dir=$(mktemp -d)
   printf 'Authorization: Bearer %s\n' "$SETDRIFT_TOKEN" |
-    curl -fsS --max-time 60 -H @- -o "$csv" "${SETDRIFT_API:-https://app.setdrift.io}/api/v1/clusters/$cluster/findings/export.csv" || rc=$?
+    curl -fsS --max-time 60 -H @- -D "$dir/headers" -o "$dir/csv" "${SETDRIFT_API:-https://app.setdrift.io}/api/v1/clusters/$cluster/findings/export.csv" || rc=$?
   if ((rc != 0)); then
-    rm -f "$csv"
+    rm -rf "$dir"
     say "couldnt download the findings of $cluster (curl exit $rc)"
     return 1
   fi
-  python3 -I - "$csv" "sd-gt-$gt_run-" <<'PY'
+  if ! grep -qi '^content-type: *text/csv' "$dir/headers"; then
+    rm -rf "$dir"
+    say "the findings of $cluster came back as $(grep -i '^content-type:' "$dir/headers" 2>/dev/null | tr -d '\r' || echo 'no content type'), not CSV"
+    return 1
+  fi
+  if grep -qi '^x-export-truncated: *true' "$dir/headers"; then
+    rm -rf "$dir"
+    say "the findings export of $cluster was cut, so it cant say the run's are closed"
+    return 1
+  fi
+  python3 -I - "$dir/csv" "sd-gt-$gt_run-" <<'PY'
 import csv, sys
 path, prefix = sys.argv[1], sys.argv[2]
-for row in csv.DictReader(open(path, newline="")):
-    ns = row.get("namespace", "")
-    if ns.startswith(prefix):
-        print("%s %s/%s" % (row.get("kind", ""), ns, row.get("name", "")))
+rows = csv.DictReader(open(path, newline=""))
+need = {"kind", "namespace", "name", "present"}
+if not need.issubset(set(rows.fieldnames or [])):
+    sys.stderr.write("the findings export has no %s column\n" % ", ".join(sorted(need - set(rows.fieldnames or []))))
+    sys.exit(1)
+for row in rows:
+    if row["namespace"].startswith(prefix) and row["present"].strip().lower() != "false":
+        print("%s %s/%s" % (row["kind"], row["namespace"], row["name"]))
 PY
   rc=$?
-  rm -f "$csv"
+  rm -rf "$dir"
   return "$rc"
 }
 
