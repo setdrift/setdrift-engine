@@ -545,6 +545,33 @@ func TestFileSourceSkipsClusterProfile(t *testing.T) {
 	}
 }
 
+// check that a file a Kustomization deep in an export leaves out is still read when the directory is named relative to where setdrift runs, like --from-dir exports/acme
+func TestFileSourceRelativeExport(t *testing.T) {
+	cm := func(name string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: " + name + ", namespace: shop}\n"
+	}
+	dir := writeFiles(t, map[string]string{
+		"exports/acme/clusters/prod/.setdrift-export":           "{}",
+		"exports/acme/clusters/prod/shop/kustomization.yaml":    "resources: [cm.yaml]\n",
+		"exports/acme/clusters/prod/shop/cm.yaml":               cm("listed"),
+		"exports/acme/clusters/prod/shop/external-secrets.yaml": cm("left-out"),
+	})
+	t.Chdir(dir)
+	res, err := collect.FileSource{Dir: filepath.Join("exports", "acme"), Build: kbuild.Build}.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	// collecting the names of the objects read
+	for _, o := range res.Objects {
+		names = append(names, o.GetName())
+	}
+	sort.Strings(names)
+	if strings.Join(names, ",") != "left-out,listed" {
+		t.Errorf("read %v, want left-out and listed", names)
+	}
+}
+
 // check that a symlink in the directory isnt followed, since it could lead to a file outside it
 func TestFileSourceSkipsSymlinks(t *testing.T) {
 	// checking if its Windows, if so the test is skipped
