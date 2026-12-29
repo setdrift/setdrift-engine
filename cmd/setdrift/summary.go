@@ -1,5 +1,6 @@
 // prints what setdrift export says when its done, what was read and written, what the export found, and what RESTORE.md asks
 // export.go calls printSummary once the export is written
+// every name, message and line from the snapshot goes through shellmd.Comment, so no control or bidi character in a cluster's object reaches the terminal, its defined in internal/shellmd
 
 package main
 
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect"
@@ -43,7 +45,7 @@ func platformCreators(s *snapshotv1alpha1.Snapshot) string {
 		// invoking kustomize.Platform and checking if the platform manages this resource, its defined in pkg/emit/kustomize/kustomize.go
 		if kustomize.Platform(r) {
 			// invoking kustomize.PlatformName for the manager's display name and checking if its new, its defined in pkg/emit/kustomize/kustomize.go
-			if n := kustomize.PlatformName(r.GetProvenance().GetManager()); !slices.Contains(by, n) {
+			if n := shellmd.Comment(kustomize.PlatformName(r.GetProvenance().GetManager())); !slices.Contains(by, n) {
 				by = append(by, n)
 			}
 		}
@@ -134,7 +136,7 @@ func printRead(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCo
 		note = fmt.Sprintf(" (%d being deleted, kept in the snapshot)", c.deleting)
 	}
 	// invoking text.Plural to word the count, its defined in internal/text/text.go
-	fmt.Fprintf(w, "Exported %s%s from %s to %s\n", text.Plural(len(s.Resources)-c.deleting, "resource", "resources"), note, s.Cluster.GetName(), out)
+	fmt.Fprintf(w, "Exported %s%s from %s to %s\n", text.Plural(len(s.Resources)-c.deleting, "resource", "resources"), note, shellmd.Comment(s.Cluster.GetName()), out)
 	// checking if the cluster was classified, if so the platform gets a line
 	if c := s.Cluster.GetClassification(); c != nil {
 		// invoking platform.FromProto to turn the stored classification back into one, its defined in pkg/platform/probe.go
@@ -142,9 +144,9 @@ func printRead(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCo
 		// invoking Dir and checking if theres a platform set for it, if so the line names it, Dir and Summary are defined in pkg/platform/platform.go
 		// otherwise checking if anything about the platform is known, if so the line says it wasnt certain enough
 		if dir := cls.Dir(); dir != "" {
-			fmt.Fprintf(w, "Platform: %s. The export is generic (any cluster); %s/ is the set for the same platform.\n", cls.Summary(), dir)
+			fmt.Fprintf(w, "Platform: %s. The export is generic (any cluster); %s/ is the set for the same platform.\n", shellmd.Comment(cls.Summary()), shellmd.Comment(dir))
 		} else if cls.Distribution != platform.Unknown || cls.Infrastructure != platform.UnknownInfra {
-			fmt.Fprintf(w, "Platform: %s, not certain enough for platform-specific output; the export is generic.\n", cls.Summary())
+			fmt.Fprintf(w, "Platform: %s, not certain enough for platform-specific output; the export is generic.\n", shellmd.Comment(cls.Summary()))
 		}
 	}
 	// going through every source from unmanaged to Config Sync, in the order the summary lists them
@@ -184,7 +186,7 @@ func printFound(w io.Writer, ov kustomize.Overview) {
 				break
 			}
 			// invoking kustomize.Grouped to join the resources by kind and truncate to fit the line, truncate is defined above
-			fmt.Fprintf(w, "  %-20s %3d  %s\n", cmp.Or(ns, "(cluster-scoped)"), len(ov.ByHand[ns]), truncate(kustomize.Grouped(ov.ByHand[ns]), 90))
+			fmt.Fprintf(w, "  %-20s %3d  %s\n", cmp.Or(shellmd.Comment(ns), "(cluster-scoped)"), len(ov.ByHand[ns]), truncate(shellmd.Comment(kustomize.Grouped(ov.ByHand[ns])), 90))
 		}
 	}
 	// checking if any resources were held back from the kustomization, if so each is listed with where its secret values are
@@ -192,12 +194,12 @@ func printFound(w io.Writer, ov kustomize.Overview) {
 		fmt.Fprintf(w, "\nHeld back from the kustomization, secret values in the manifest (move them into Secrets):\n")
 		// printing each one with its fields
 		for _, h := range ov.HeldBack {
-			fmt.Fprintf(w, "  %s: %s\n", h.Resource, strings.Join(h.Fields, ", "))
+			fmt.Fprintf(w, "  %s: %s\n", shellmd.Comment(h.Resource), shellmd.Comment(strings.Join(h.Fields, ", ")))
 		}
 	}
 	// checking if node roles were left out of aws-auth, if so theyre named, and the summary says when aws-auth itself was left out
 	if len(ov.NodeRoles) > 0 {
-		fmt.Fprintf(w, "\nNode role mappings left out of ConfigMap kube-system/aws-auth (RESTORE.md says how to map the new cluster's nodes):\n  %s\n", strings.Join(ov.NodeRoles, ", "))
+		fmt.Fprintf(w, "\nNode role mappings left out of ConfigMap kube-system/aws-auth (RESTORE.md says how to map the new cluster's nodes):\n  %s\n", shellmd.Comment(strings.Join(ov.NodeRoles, ", ")))
 		if ov.AWSAuthLeftOut {
 			fmt.Fprintln(w, "  aws-auth held nothing else, so the export leaves it out.")
 		}
@@ -248,7 +250,7 @@ func printNext(w io.Writer, s *snapshotv1alpha1.Snapshot, out string, c exportCo
 				fmt.Fprintf(w, "  ... and %d more in the snapshot\n", len(lines)-maxSuggestions)
 				break
 			}
-			fmt.Fprintf(w, "  - %s\n", l)
+			fmt.Fprintf(w, "  - %s\n", shellmd.Comment(l))
 		}
 	}
 }
@@ -259,7 +261,7 @@ func printAccess(w io.Writer, s *snapshotv1alpha1.Snapshot) {
 	who := "these credentials"
 	// checking if we know who the credentials belong to, if so the message names them
 	if id := sc.GetIdentity(); id != "" {
-		who += " (" + id + ")"
+		who += " (" + shellmd.Comment(id) + ")"
 	}
 	// checking how the read was scoped, the modes are defined in pkg/snapshot/snapshot.go, a full read skips this part
 	switch sc.GetMode() {
@@ -272,16 +274,16 @@ func printAccess(w io.Writer, s *snapshotv1alpha1.Snapshot) {
 				// checking if the message has a hint after "was exported; ", if so that part is used
 				// invoking capitalize to start it as a sentence, its defined in kubeconfig.go
 				if _, after, ok := strings.Cut(f.Message, "was exported; "); ok {
-					hint = " " + capitalize(after) + "."
+					hint = " " + shellmd.Comment(capitalize(after)) + "."
 				}
 			}
 		}
 		fmt.Fprintf(w, "Read namespace %s only: %s may not list namespaces, so SetDrift read the kubeconfig context's namespace.%s\n"+
-			"Pass -n to export other namespaces you can read.\n\n", strings.Join(sc.GetNamespaces(), ", "), who, hint)
+			"Pass -n to export other namespaces you can read.\n\n", shellmd.Comment(strings.Join(sc.GetNamespaces(), ", ")), who, hint)
 	case snapshot.ScopeReadableNamespaces:
 		// invoking truncate to keep the unreadable namespaces to 200 characters, its defined above
 		fmt.Fprintf(w, "Read namespaces %s only: %s can't read across the cluster, only in these, so cluster-scoped resources were not read either.\n"+
-			"Not readable with them (%d): %s\n\n", strings.Join(sc.GetNamespaces(), ", "), who, len(sc.GetUnreadable()), truncate(strings.Join(sc.GetUnreadable(), ", "), 200))
+			"Not readable with them (%d): %s\n\n", shellmd.Comment(strings.Join(sc.GetNamespaces(), ", ")), who, len(sc.GetUnreadable()), truncate(shellmd.Comment(strings.Join(sc.GetUnreadable(), ", ")), 200))
 	}
 	var denied []string
 	// going through the findings to collect what couldnt be listed for lack of permission
@@ -302,7 +304,7 @@ func printAccess(w io.Writer, s *snapshotv1alpha1.Snapshot) {
 				break
 			}
 			// invoking capitalize to start the message as a sentence, its defined in kubeconfig.go
-			fmt.Fprintf(w, "  %s\n", capitalize(d))
+			fmt.Fprintf(w, "  %s\n", shellmd.Comment(capitalize(d)))
 		}
 		fmt.Fprintln(w)
 	}
