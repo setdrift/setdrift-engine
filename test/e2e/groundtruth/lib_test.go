@@ -223,6 +223,21 @@ func TestSweepAzureStartInventory(t *testing.T) {
 	if strings.TrimSpace(out) != want {
 		t.Errorf("the sweep picked something there at the start, or missed the run's:\n%s", out)
 	}
+	// the shared rule there at the start is picked once it holds an address of the run it didnt hold then, so the guard takes it back out,
+	// and not while it holds only its start destinations, an address of the run among them
+	nsgs := func(d string) string {
+		return `[{"id": "` + n + `/Microsoft.Network/networkSecurityGroups/nsg", "securityRules": [{"name": "k8s-azure-lb_allow_IPv4_before", "destinationAddressPrefixes": [` + d + `]}]}]`
+	}
+	line := "nsg-rule " + n + "/Microsoft.Network/networkSecurityGroups/nsg|rule|k8s-azure-lb_allow_IPv4_before"
+	rec := `printf 'ip 10.224.0.20\nip 10.224.0.7\n' >"$gt_work/record-azure"` + "\n"
+	out, _, _ = runLib(t, setup+rec+`gt_az_new '`+nsgs(`"10.224.0.20", "10.224.0.7"`)+`' <<<'`+line+`'`)
+	if strings.TrimSpace(out) != line {
+		t.Errorf("the sweep didnt pick the shared rule there at the start that gained an address of the run:\n%s", out)
+	}
+	out, _, _ = runLib(t, setup+rec+`gt_az_new '`+nsgs(`"10.224.0.20"`)+`' <<<'`+line+`'`)
+	if strings.TrimSpace(out) != "" {
+		t.Errorf("the sweep picked a shared rule there at the start holding only its start destinations:\n%s", out)
+	}
 	// the group as it was passes, a missing, changed or new item stops the run and is named in azure-left.txt
 	out, _, _ = runLib(t, setup+`gt_az_inventory() { cat "$gt_work/azure-start.jsonl"; }; gt_az_verify && echo MATCHED || echo STOPPED-RC`, "GT_AZ_VERIFY_SECONDS=0")
 	if !strings.Contains(out, "MATCHED") {
@@ -250,20 +265,25 @@ func TestAzStartRefusesLeftovers(t *testing.T) {
 	n := "/subscriptions/s/resourcegroups/mc_x/providers"
 	inv := `{"kind":"resource","key":"resource|` + n + `/microsoft.network/publicipaddresses/shop","id":"` + n + `/microsoft.network/publicipaddresses/shop","props":{"tags":{"k8s-azure-service":"shop/front"}}}
 {"kind":"resource","key":"resource|` + n + `/microsoft.network/publicipaddresses/old","id":"` + n + `/microsoft.network/publicipaddresses/old","props":{"tags":{"k8s-azure-service":"shop/front, sd-gt-0000beef-lb-x/shop"}}}
-{"kind":"resource","key":"resource|` + n + `/microsoft.compute/disks/olddisk","id":"` + n + `/microsoft.compute/disks/olddisk","props":{"tags":{"kubernetes.io-created-for-pvc-namespace":"sd-e2e-0101abcd-apps"}}}`
-	stub := "gt_az_inventory() { printf '%s\\n' '" + inv + "'; }\n"
+{"kind":"resource","key":"resource|` + n + `/microsoft.compute/disks/olddisk","id":"` + n + `/microsoft.compute/disks/olddisk","props":{"tags":{"kubernetes.io-created-for-pvc-namespace":"sd-e2e-0101abcd-apps"}}}
+{"kind":"rule","key":"rule|` + n + `/microsoft.network/loadbalancers/kubernetes|a9999888877776666555544443333222-TCP-81","name":"a9999888877776666555544443333222-TCP-81","props":{}}
+{"kind":"frontend-ip","key":"frontend-ip|` + n + `/microsoft.network/loadbalancers/kubernetes|a1111222233334444555566667777888","name":"a1111222233334444555566667777888","props":{}}`
+	// the fixture's live Service has the uid the frontend a1111... is named for, the rule a9999... is of a Service that is gone
+	stub := "gt_az_inventory() { printf '%s\\n' '" + inv + "'; }\n" +
+		`guard_gt_services() { echo '{"items": [{"metadata": {"namespace": "shop", "name": "internal", "uid": "11112222-3333-4444-5555-666677778888"}}]}'; }` + "\n"
 	out, _, _ := runLib(t, stub+`gt_az_start && echo STARTED || echo REFUSED-RC; ls "$gt_work"`)
 	for _, w := range []string{"REFUSED-RC", "publicipaddresses/old sd-gt-0000beef-lb-x/shop", "disks/olddisk sd-e2e-0101abcd-apps", "ground-truth run 0000beef left these",
-		"E2E_FIXTURE_RUN=0101abcd E2E_FIXTURE_RECORD=", "testclusters.sh empty azure fixture", "E2E_FIXTURE_ACCEPT_LEFTOVERS=1"} {
+		"E2E_FIXTURE_RUN=0101abcd E2E_FIXTURE_RECORD=", "testclusters.sh empty azure fixture", "E2E_FIXTURE_ACCEPT_LEFTOVERS=1",
+		"a9999888877776666555544443333222-TCP-81 orphan"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("the start on leftovers missed %q:\n%s", w, out)
 		}
 	}
-	if strings.Contains(out, "azure-start.jsonl") || strings.Contains(out, "publicipaddresses/shop ") {
+	if strings.Contains(out, "azure-start.jsonl") || strings.Contains(out, "publicipaddresses/shop ") || strings.Contains(out, "a1111") {
 		t.Errorf("a refused start wrote its list, or named the fixture's own address:\n%s", out)
 	}
 	out, _, _ = runLib(t, stub+`gt_az_start && echo STARTED || echo REFUSED-RC; grep -c . "$gt_work/azure-start.jsonl"`, "E2E_FIXTURE_ACCEPT_LEFTOVERS=1")
-	if !strings.Contains(out, "STARTED") || !strings.Contains(out, "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1") || !strings.HasSuffix(strings.TrimSpace(out), "3") {
+	if !strings.Contains(out, "STARTED") || !strings.Contains(out, "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1") || !strings.HasSuffix(strings.TrimSpace(out), "5") {
 		t.Errorf("E2E_FIXTURE_ACCEPT_LEFTOVERS=1 didnt keep the leftovers on the start list with a warning:\n%s", out)
 	}
 }

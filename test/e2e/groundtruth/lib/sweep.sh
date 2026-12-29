@@ -37,21 +37,32 @@ gt_az_inventory() {
 # gt_az_start writes the start inventory of the node resource group, $gt_work/azure-start.jsonl, before any lane applies anything
 # what is on it stays as it was, the guard refuses to delete or change it, and the run passes only when the group matches it at the end
 # it refuses to start while the group holds what an earlier run left, see azure_leftovers_check in azure-guard.sh, E2E_FIXTURE_ACCEPT_LEFTOVERS=1 keeps them as found
+# the fixture's live Services tell a leftover load balancer part or security rule from one in use, see azure_orphan_parts
 gt_az_start() {
-  local inv
+  local inv svc
   inv=$(gt_az_inventory) || { say "FAILED: couldnt list the node resource group of $gt_az_cluster before the run"; return 1; }
-  azure_leftovers_check <(printf '%s\n' "$inv") || return 1
+  svc=$(guard_gt_services) || { say "FAILED: couldnt list the Services of $gt_az_cluster to tell a leftover part from a live one"; return 1; }
+  azure_leftovers_check <(printf '%s\n' "$inv") "$svc" || return 1
   printf '%s\n' "$inv" >"$gt_work/azure-start.jsonl"
   say "$(grep -c . "$gt_work/azure-start.jsonl") items in the node resource group of $gt_az_cluster at the start of run $gt_run, none of them is deleted or changed"
 }
 
-# gt_az_new reads the lines gt sweep-select prints for Azure, kind and id, and prints only those not in the start inventory
+# gt_az_new takes the node resource group's security groups as json and reads the lines gt sweep-select prints for Azure, kind and id,
+# and prints only those not in the start inventory, and each shared security rule in it that now holds an address of the run it didnt hold then,
+# which the guard takes back out
 # a line whose key cant be made or read is kept, so the guard refuses it and the run stops naming it
 gt_az_new() {
-  local kind id key found
+  local nsgs='[]' kind id key found start=$gt_work/azure-start.jsonl now gained
+  [[ -z ${1:-} ]] || nsgs=$1
   while read -r kind id; do
     [[ -n $id ]] || continue
-    key=$(guard_gt_key "$kind" "$id") && found=$(azure_inventory_has "$gt_work/azure-start.jsonl" "$key") && [[ $found == true ]] && continue
+    if key=$(guard_gt_key "$kind" "$id") && found=$(azure_inventory_has "$start" "$key") && [[ $found == true ]]; then
+      [[ $kind == nsg-rule ]] || continue
+      now=$(jq -r --arg g "$(lower "${id%%|*}")" --arg n "${id##*|}" '.[] | select((.id | ascii_downcase) == $g) | (.securityRules // [])[] | select(.name == $n)
+        | ([.destinationAddressPrefix // empty] + (.destinationAddressPrefixes // []))[]' <<<"$nsgs") || now=""
+      gained=$(comm -23 <(guard_gt_record ip) <(azure_start_destinations "$start" "$key" | sort -u))
+      [[ -n $gained && -n $now ]] && grep -qxF -f <(printf '%s\n' "$gained") <<<"$now" || continue
+    fi
     echo "$kind $id"
   done
 }
@@ -130,7 +141,7 @@ gt_sweep_list() {
     # only what is new since the start of the run, what was there when it came stays as it was
     out=$("$gt" sweep-select --cloud "$cloud" --run "$gt_run" --node-rg "$node_rg" --record "$gt_work/record-$cloud" \
       --auto-cluster "$auto" --fixture "$gt_aws_cluster" <<<"$listing") || return 1
-    gt_az_new <<<"$out"
+    gt_az_new "$nsgs" <<<"$out"
     return 0
   fi
   "$gt" sweep-select --cloud "$cloud" --run "$gt_run" --node-rg "$node_rg" --record "$gt_work/record-$cloud" \

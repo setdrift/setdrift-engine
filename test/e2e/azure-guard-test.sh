@@ -49,6 +49,9 @@ lfx=$(lower "$fx")
   echo "{\"key\": \"resource|$lfx/microsoft.compute/disks/pvc-changed\", \"props\": {\"tags\": {}}}"
   echo "{\"key\": \"rule|$lfx/microsoft.network/loadbalancers/kubernetes|$lbn-TCP-8080\", \"props\": {}}"
   echo "{\"key\": \"nsg-rule|$(lower "$nsg")|k8s-azure-lb_allow_IPv4_before\", \"props\": {}}"
+  # shared rules AKS made before the run, which the run's Services joined, one holding 10.224.0.9 already then
+  echo "{\"key\": \"nsg-rule|$(lower "$nsg")|k8s-azure-lb_allow_IPv4_joined\", \"props\": {\"destinations\": [\"10.224.0.20\", \"10.224.0.9\"]}}"
+  echo "{\"key\": \"nsg-rule|$(lower "$nsg")|k8s-azure-lb_allow_IPv4_joinedlive\", \"props\": {\"destinations\": [\"10.224.0.20\"]}}"
 } >"$fixture_start"
 tmp=$(mktemp -d)
 # cleanup deletes the delete log, the start inventory and the ground-truth tests' folder however the test ends
@@ -102,20 +105,36 @@ az() {
     *) echo "ERROR: (ResourceGroupNotFound) Resource group could not be found." >&2; return 3 ;;
     esac
     ;;
-  "network nsg")
-    # a security rule's destinations, by its name in -n, every other nsg call only logged
-    if [[ "$3 $4" == "rule show" ]]; then
-      case $(printf '%s\n' "$@" | sed -n '/^-n$/{n;p;}') in
-      k8s-azure-lb_allow_IPv4_only) echo '{"destinationAddressPrefix": "10.224.0.7", "destinationAddressPrefixes": []}' ;;
-      k8s-azure-lb_allow_IPv4_shared) echo '{"destinationAddressPrefixes": ["10.224.0.9", "10.224.0.20"]}' ;;
-      k8s-azure-lb_allow_IPv4_clean) echo '{"destinationAddressPrefix": "10.224.0.20"}' ;;
-      k8s-azure-lb_allow_IPv4_live) echo '{"destinationAddressPrefixes": ["10.224.0.7", "10.224.0.11"]}' ;;
-      k8s-azure-lb_allow_IPv4_before) echo '{"destinationAddressPrefixes": ["10.224.0.7"]}' ;;
+  "rest --method")
+    # a security rule read and changed through ARM, by its name at the end of the url, a GET answers its destinations and etag,
+    # a PUT or DELETE is logged only when its If-Match is the etag the GET gave, the rule raced changes in between, as ARM's precondition fails
+    local url n etag
+    url=$(printf '%s\n' "$@" | sed -n '/^--url$/{n;p;}')
+    n=${url%%\?*}
+    n=${n##*/}
+    etag="W/\"$n-1\""
+    if [[ $3 == get ]]; then
+      case $n in
+      k8s-azure-lb_allow_IPv4_only) d='"destinationAddressPrefix": "10.224.0.7", "destinationAddressPrefixes": []' ;;
+      k8s-azure-lb_allow_IPv4_shared | k8s-azure-lb_allow_IPv4_raced) d='"destinationAddressPrefixes": ["10.224.0.9", "10.224.0.20"]' ;;
+      k8s-azure-lb_allow_IPv4_clean) d='"destinationAddressPrefix": "10.224.0.20"' ;;
+      k8s-azure-lb_allow_IPv4_live) d='"destinationAddressPrefixes": ["10.224.0.7", "10.224.0.11"]' ;;
+      k8s-azure-lb_allow_IPv4_before) d='"destinationAddressPrefixes": ["10.224.0.7"]' ;;
+      k8s-azure-lb_allow_IPv4_joined) d='"destinationAddressPrefixes": ["10.224.0.20", "10.224.0.9", "10.224.0.7"]' ;;
+      k8s-azure-lb_allow_IPv4_joinedlive) d='"destinationAddressPrefixes": ["10.224.0.20", "10.224.0.11"]' ;;
       *) echo "ERROR: (NotFound) The security rule was not found." >&2; return 3 ;;
       esac
+      echo "{\"name\": \"$n\", \"etag\": $(jq -cn --arg e "$etag" '$e'), \"properties\": {\"provisioningState\": \"Succeeded\", \"priority\": 500, \"protocol\": \"Tcp\", $d}}"
       return 0
     fi
+    [[ $n == k8s-azure-lb_allow_IPv4_raced ]] && etag="W/\"$n-2\""
+    [[ $(jq -r '.["If-Match"] // ""' <<<"$(printf '%s\n' "$@" | sed -n '/^--headers$/{n;p;}')") == "$etag" ]] ||
+      { echo "ERROR: (PreconditionFailed) The etag doesnt match the resource." >&2; return 3; }
     echo "$*" >>"$log"
+    ;;
+  "network private-link-service")
+    # the Private Link services of the group, one using a frontend in FAKE_PLS
+    echo "${FAKE_PLS:-[]}"
     ;;
   "resource delete" | "group delete" | "role assignment" | "network lb") echo "$*" >>"$log" ;;
   *) echo "unexpected az $*" >&2; return 1 ;;
@@ -127,7 +146,7 @@ az() {
 kubectl() {
   [[ "$*" == "--context setdrift-fixture "*"get services -A -o json" ]] || { echo "unexpected kubectl $*" >&2; return 1; }
   [[ -n ${KUBECTL_FAIL:-} ]] && { echo "Unable to connect to the server" >&2; return 1; }
-  echo '{"items": [{"metadata": {"namespace": "shop", "name": "front"}, "status": {"loadBalancer": {"ingress": [{"ip": "10.224.0.11"}]}}}]}'
+  echo '{"items": [{"metadata": {"namespace": "shop", "name": "front", "uid": "'"${LIVE_UID:-11112222-3333-4444-5555-666677778888}"'"}, "status": {"loadBalancer": {"ingress": [{"ip": "10.224.0.11"}]}}}]}'
 }
 
 fails=0
@@ -205,6 +224,11 @@ allowed "this run's public IP in the fixture's node resource group" 1 fixture-re
 allowed "this run's claim disk in the fixture's node resource group" 1 fixture-resource "$fx/Microsoft.Compute/disks/pvc-run"
 allowed "this run's load balancer rule" 1 fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes-internal|rule|$lbn-TCP-80"
 allowed "this run's load balancer frontend" 1 fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|frontend-ip|$lbn"
+LIVE_UID=0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0 refused "a load balancer rule of the run whose Service is live again" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|rule|$lbn-TCP-80"
+FAKE_PLS="[{\"loadBalancerFrontendIpConfigurations\": [{\"id\": \"$fx/Microsoft.Network/loadBalancers/kubernetes/frontendIPConfigurations/$lbn\"}]}]" \
+  refused "a load balancer frontend of the run a Private Link service uses" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes|frontend-ip|$lbn"
+refused "a path under this run's public IP" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run/x"
+refused "a path under this run's disk, as a disk" fixture-resource "$fx/Microsoft.Compute/disks/pvc-run/snapshots/x"
 allowed "a fixture resource already gone" 0 fixture-resource "$fx/Microsoft.Compute/disks/gone"
 
 # the fixture's node resource group is left as the run found it: only what is new since the start inventory and tied to the run is deleted
@@ -220,14 +244,32 @@ allowed "a new security rule whose only destination was the run's" 1 fixture-nsg
 allowed "a new security rule shared with another Service, losing only the run's address" 1 fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_shared"
 allowed "a new security rule with none of the run's addresses, changing nothing" 0 fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_clean"
 allowed "a new security rule already gone, changing nothing" 0 fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_gone"
-if grep -q 'nsg rule update .*-n k8s-azure-lb_allow_IPv4_shared --destination-address-prefixes 10.224.0.20 ' "$log" && ! grep -q 'nsg rule delete .*_shared' "$log" &&
-  grep -q 'nsg rule delete .*-n k8s-azure-lb_allow_IPv4_only ' "$log"; then
+if grep -q 'rest --method put .*securityRules/k8s-azure-lb_allow_IPv4_shared?.*"destinationAddressPrefixes":\["10.224.0.20"\]' "$log" && ! grep -q 'method delete .*_shared?' "$log" &&
+  grep -q "rest --method delete --url https://management.azure.com/subscriptions/$account/resourceGroups/$fixture_node_rg/providers/Microsoft.Network/networkSecurityGroups/aks-agentpool-nsg/securityRules/k8s-azure-lb_allow_IPv4_only?" "$log"; then
   say "ok: the shared security rule kept 10.224.0.20 and lost the run's 10.224.0.9, the run's own rule went"
 else
   say "FAILED: the fixture's security rules werent left with only their other destinations"
   fails=$((fails + 1))
 fi
 refused "a new security rule with a run address a live Service holds again" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_live"
+# a shared rule there before the run loses only the run's addresses it didnt hold then, and keeps the live-Service refusal
+allowed "a shared security rule there before the run, losing only the run's address it gained" 1 fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_joined"
+if grep -q 'rest --method put .*securityRules/k8s-azure-lb_allow_IPv4_joined?.*"destinationAddressPrefixes":\["10.224.0.20","10.224.0.9"\]' "$log" && ! grep -q 'method delete .*_joined?' "$log"; then
+  say "ok: the shared rule there before kept 10.224.0.9, which it held at the start, and 10.224.0.20, and lost the run's 10.224.0.7"
+else
+  say "FAILED: the shared rule there before wasnt put back to its start destinations"
+  fails=$((fails + 1))
+fi
+refused "a shared security rule there before the run, gaining an address a live Service holds" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_joinedlive"
+# every change to a security rule names the etag it read, so a rule that changed since is refused, not overwritten
+changes=$(grep 'rest --method \(put\|delete\)' "$log" || true)
+if [[ -n $changes ]] && ! grep -vq -- '--headers {"If-Match":"W/\\"' <<<"$changes"; then
+  say "ok: every security rule change names the etag it read in If-Match"
+else
+  say "FAILED: a security rule change didnt name the etag it read"
+  fails=$((fails + 1))
+fi
+refused "a new security rule that changed since it was read, its etag no longer matching" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_raced"
 KUBECTL_FAIL=1 refused "a new security rule, when the live Services cant be read" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_only"
 fixture_ips="" refused "a new security rule, when the run recorded no address" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_only"
 refused "a new security rule that isnt k8s-azure-lb_, though named for a uid of the run" fixture-nsg-rule "$nsg|$lbn-TCP-80-Internet"
@@ -309,22 +351,31 @@ case "$1 $2 $3" in
       "probes": [{"name": "%s-TCP-80"}]}\n' "$FAKE_FE" "$FAKE_FE" "$FAKE_LIVE_FE" "$FAKE_OTHER_FE" "$FAKE_FE" "$FAKE_LIVE_FE" "$FAKE_OTHER_FE" "$FAKE_FE" "$FAKE_FE"
     ;;
   "network private-link-service list") echo "${FAKE_PLS:-[]}" ;;
-  "network nsg rule")
-    if [[ $4 == show ]]; then
-      case $(flag -n "$@") in
-        k8s-azure-lb_allow_IPv4_shared) echo '{"destinationAddressPrefixes": ["10.224.0.7", "10.224.0.20"]}' ;;
-        k8s-azure-lb_allow_IPv4_only) echo '{"destinationAddressPrefix": "10.224.0.7", "destinationAddressPrefixes": []}' ;;
-        k8s-azure-lb_allow_IPv4_two) echo '{"destinationAddressPrefixes": ["10.224.0.7", "10.224.0.9"]}' ;;
-        k8s-azure-lb_allow_IPv4_live) echo '{"destinationAddressPrefixes": ["10.224.0.11", "10.224.0.20"]}' ;;
-        k8s-azure-lb_allow_IPv4_clean) echo '{"destinationAddressPrefix": "10.224.0.20"}' ;;
-        k8s-azure-lb_allow_IPv4_before) echo '{"destinationAddressPrefixes": ["10.224.0.7", "10.224.0.20"]}' ;;
-        k8s-azure-lb_allow_IPv4_pending) echo '{"destinationAddressPrefixes": ["10.224.0.13", "10.224.0.20"]}' ;;
-        k8s-azure-lb_allow_IPv6_pending) echo '{"destinationAddressPrefixes": ["fd00::13"]}' ;;
+  "rest --method get" | "rest --method put" | "rest --method delete")
+    # a security rule through ARM, by its name at the end of the url, a GET answers its destinations and etag, a PUT or DELETE is logged
+    # only when its If-Match is that etag, the rule raced changing in between, as ARM's precondition fails
+    n=$(flag --url "$@") n=${n%%\?*} n=${n##*/} etag="W/\"$n-1\""
+    if [[ $3 == get ]]; then
+      case $n in
+        k8s-azure-lb_allow_IPv4_shared | k8s-azure-lb_allow_IPv4_raced) d='["10.224.0.7", "10.224.0.20"]' ;;
+        k8s-azure-lb_allow_IPv4_only) d='[]' ;;
+        k8s-azure-lb_allow_IPv4_two) d='["10.224.0.7", "10.224.0.9"]' ;;
+        k8s-azure-lb_allow_IPv4_live) d='["10.224.0.11", "10.224.0.20"]' ;;
+        k8s-azure-lb_allow_IPv4_clean) d='["10.224.0.20"]' ;;
+        k8s-azure-lb_allow_IPv4_before | k8s-azure-lb_allow_IPv4_joined) d='["10.224.0.7", "10.224.0.20"]' ;;
+        k8s-azure-lb_allow_IPv4_beforeonly) d='["10.224.0.7"]' ;;
+        k8s-azure-lb_allow_IPv4_pending) d='["10.224.0.13", "10.224.0.20"]' ;;
+        k8s-azure-lb_allow_IPv6_pending) d='["fd00::13"]' ;;
         *) notfound ;;
       esac
-    else
-      echo "$*" >>"$FAKE_DELETES"
+      p=""
+      [[ $n == k8s-azure-lb_allow_IPv4_only ]] && p='"destinationAddressPrefix": "10.224.0.7", '
+      echo "{\"name\": \"$n\", \"etag\": $(jq -cn --arg e "$etag" '$e'), \"properties\": {\"provisioningState\": \"Succeeded\", $p\"destinationAddressPrefixes\": $d}}"
+      exit 0
     fi
+    [[ $n == k8s-azure-lb_allow_IPv4_raced ]] && etag="W/\"$n-2\""
+    [[ $(jq -r '.["If-Match"] // ""' <<<"$(flag --headers "$@")") == "$etag" ]] || { echo "ERROR: (PreconditionFailed) The etag doesnt match." >&2; exit 3; }
+    echo "$*" >>"$FAKE_DELETES"
     ;;
   "resource delete "* | "network lb "*) echo "$*" >>"$FAKE_DELETES" ;;
   *) echo "unexpected az $*" >&2; exit 1 ;;
@@ -372,7 +423,9 @@ ln=$(lower "$n")
   echo "{\"key\": \"resource|$ln/providers/microsoft.network/publicipaddresses/ip-left\", \"props\": {}}"
   echo "{\"key\": \"resource|$ln/providers/microsoft.compute/disks/disk-changed\", \"props\": {\"tags\": {}}}"
   echo "{\"key\": \"rule|$ln/providers/microsoft.network/loadbalancers/kubernetes-internal|$fe-TCP-8080\", \"props\": {}}"
-  echo "{\"key\": \"nsg-rule|$ln/providers/microsoft.network/networksecuritygroups/aks-agentpool-nsg|k8s-azure-lb_allow_IPv4_before\", \"props\": {}}"
+  echo "{\"key\": \"nsg-rule|$ln/providers/microsoft.network/networksecuritygroups/aks-agentpool-nsg|k8s-azure-lb_allow_IPv4_before\", \"props\": {\"destinations\": [\"10.224.0.20\", \"10.224.0.7\"]}}"
+  echo "{\"key\": \"nsg-rule|$ln/providers/microsoft.network/networksecuritygroups/aks-agentpool-nsg|k8s-azure-lb_allow_IPv4_joined\", \"props\": {\"destinations\": [\"10.224.0.20\"]}}"
+  echo "{\"key\": \"nsg-rule|$ln/providers/microsoft.network/networksecuritygroups/aks-agentpool-nsg|k8s-azure-lb_allow_IPv4_beforeonly\", \"props\": {\"destinations\": []}}"
 } >"$gt_work/azure-start.jsonl"
 [[ $(guard_gt_lbname "$uid") == "$fe" ]] || { say "FAILED: guard_gt_lbname gave $(guard_gt_lbname "$uid"), want $fe"; fails=$((fails + 1)); }
 guard_fn=guard_gt_delete
@@ -447,7 +500,10 @@ refused "a security rule with a run address a pending Service asks for in its ip
 # a pre-existing item that looks like a leftover of the run
 refused "an address there at the start, though tagged for the run's Service" address "$ip/ip-left"
 refused "a rule there at the start, though named for the run's Service" lb-rule "$lb|rule|$fe-TCP-8080"
-refused "a shared security rule there at the start, though it holds the run's address" nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_before"
+allowed "a shared security rule there at the start, holding the run's address it held then too, changing nothing" 0 nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_before"
+allowed "a shared security rule there at the start, losing only the run's address it gained" 1 nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_joined"
+refused "a security rule there at the start whose only destination now is the run's, never deleted" nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_beforeonly"
+refused "a security rule that changed since it was read, its etag no longer matching" nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_raced"
 # a pre-existing item that changed since the start
 refused "a disk there at the start that has changed since, now tagged for the run's claim" disk "$n/providers/Microsoft.Compute/disks/disk-changed"
 # without the start inventory, or with one that cant be read, nothing is new
@@ -479,14 +535,15 @@ if grep -qE 'network lb delete|resource delete .*/loadBalancers/[^ /]* ' "$log";
   say "FAILED: a load balancer was deleted"
   fails=$((fails + 1))
 fi
-if ! grep -q 'nsg rule update .*-n k8s-azure-lb_allow_IPv4_shared --destination-address-prefixes 10.224.0.20 ' "$log" || grep -q 'nsg rule delete .*_shared' "$log"; then
+if ! grep -q 'rest --method put .*securityRules/k8s-azure-lb_allow_IPv4_shared?.*"destinationAddressPrefixes":\["10.224.0.20"\]' "$log" || grep -q 'method delete .*_shared?' "$log" ||
+  ! grep -q 'rest --method put .*securityRules/k8s-azure-lb_allow_IPv4_joined?.* --headers {"If-Match":"W/\\"k8s-azure-lb_allow_IPv4_joined-1\\""}.*"destinationAddressPrefixes":\["10.224.0.20"\]' "$log"; then
   say "FAILED: the shared security rule wasnt left with only its other destination"
   fails=$((fails + 1))
 else
-  say "ok: the shared security rule kept 10.224.0.20 and lost the run's 10.224.0.7"
+  say "ok: the shared security rules kept 10.224.0.20 and lost the run's 10.224.0.7, through If-Match on the etag read"
 fi
 # checking the run's folder logged every delete and every refusal that knew the folder
-if [[ $(grep -c ' DELETED ' "$gt_work/azure-guard.log") != 11 || $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") != 1 || $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") != 52 ]]; then
+if [[ $(grep -c ' DELETED ' "$gt_work/azure-guard.log") != 11 || $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") != 2 || $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") != 53 ]]; then
   say "FAILED: the run's guard log has $(grep -c ' DELETED ' "$gt_work/azure-guard.log") deletes, $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") updates and $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") refusals"
   fails=$((fails + 1))
 else
