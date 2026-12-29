@@ -208,6 +208,10 @@ func TestMovedHint(t *testing.T) {
 	if got := movedHint(obj, live, obj, []string{"shop/web-deployment-secrets"}); got != "" {
 		t.Errorf("listed: hint = %q", got)
 	}
+	// checking an export that lists no Secrets, because nothing moved, gets no hint, exporting again wouldnt record the cluster's own Secret
+	if got := movedHint(obj, live, obj, []string{}); got != "" {
+		t.Errorf("empty list: hint = %q", got)
+	}
 	// checking a difference beyond the moved values gets no hint, exporting again wouldnt explain it
 	other := live.DeepCopy()
 	unstructured.SetNestedField(other.Object, int64(3), "spec", "replicas")

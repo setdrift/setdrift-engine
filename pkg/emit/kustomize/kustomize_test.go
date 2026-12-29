@@ -581,6 +581,33 @@ func TestLongNamesFit(t *testing.T) {
 	}
 }
 
+// check that an export where nothing moved writes an empty list of moved Secrets, read back as empty, and a file from an earlier version without the field reads as nil
+func TestExportInfoMovedSecrets(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}}
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	root := ClusterDir(dir, "prod")
+	// checking if the file says no Secrets moved
+	if b := mustRead(t, filepath.Join(root, ExportInfoFile)); !strings.Contains(string(b), "movedSecrets: []") {
+		t.Errorf("export info:\n%s", b)
+	}
+	// invoking ReadExportInfo, its defined in exportinfo.go, checking if the list reads as empty, not missing
+	info, err := ReadExportInfo(root)
+	if err != nil || info == nil || info.MovedSecrets == nil || len(info.MovedSecrets) != 0 {
+		t.Fatalf("%+v %v", info, err)
+	}
+	// checking if a file from an earlier version, without the field, reads as no list
+	old := t.TempDir()
+	if err := os.WriteFile(filepath.Join(old, ExportInfoFile), []byte("cluster: prod\nsetdriftVersion: v0.6.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := ReadExportInfo(old); err != nil || info == nil || info.MovedSecrets != nil {
+		t.Errorf("earlier version: %+v %v", info, err)
+	}
+}
+
 // check that an export info file that doesnt parse is refused without its content, since yaml's message can quote a value
 func TestReadExportInfoParseErrorHidesValues(t *testing.T) {
 	// split so the scanners dont read it as a real token

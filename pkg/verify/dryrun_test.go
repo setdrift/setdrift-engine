@@ -270,6 +270,10 @@ func TestIstioRewrote(t *testing.T) {
 	if got := istioRewrote(pod(nil), rewritten); got != "" {
 		t.Errorf("plain Pod explained: %s", got)
 	}
+	// checking if generation alone isnt explained, it counts only alongside a probe or scrape annotation
+	if got := istioRewrote(injected, []sdiff.Field{field("f:metadata", "f:generation")}); got != "" {
+		t.Errorf("generation alone explained: %s", got)
+	}
 	// checking if an injected Pod whose image or another annotation differs isnt explained, Istio doesnt rewrite those
 	for _, f := range []sdiff.Field{field("f:spec", "f:containers", "n:api", "f:image"), field("f:metadata", "f:annotations", "f:team")} {
 		if got := istioRewrote(injected, append([]sdiff.Field{rewritten[0]}, f)); got != "" {
@@ -628,14 +632,15 @@ func TestMarkOnlyAfterGitOps(t *testing.T) {
 
 // check that an Argo CD Application whose operation the application controller wrote during the check is explained, and one a person wrote with kubectl isnt
 func TestArgoOperationExplained(t *testing.T) {
-	repo := writeRepo(t, map[string]string{
-		"kustomization.yaml": kustomization("app.yaml"),
-		"app.yaml":           "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata: {name: guestbook, namespace: argocd}\nspec: {project: default}\n",
-	})
+	app := "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata: {name: guestbook, namespace: argocd}\nspec: {project: default}\n"
 	m := meta.NewDefaultRESTMapper(nil)
 	m.Add(schema.GroupVersionKind{Group: "argoproj.io", Version: "v1alpha1", Kind: "Application"}, meta.RESTScopeNamespace)
-	// building a live Application with an operation the manager wrote, and the dry-run's result after the sync ended and the operation went
-	run := func(manager string) Diff {
+	// building a live Application with an operation the manager wrote, and the dry-run's result after the sync ended and the operation went, verifying the export object given
+	runExport := func(exported, manager string) Diff {
+		repo := writeRepo(t, map[string]string{
+			"kustomization.yaml": kustomization("app.yaml"),
+			"app.yaml":           exported,
+		})
 		live := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
 			"metadata":  map[string]any{"name": "guestbook", "namespace": "argocd"},
@@ -656,6 +661,7 @@ func TestArgoOperationExplained(t *testing.T) {
 		}
 		return report.Diffs[0]
 	}
+	run := func(manager string) Diff { return runExport(app, manager) }
 	// checking if the controller's operation is explained, naming the controller
 	if d := run("argocd-application-controller"); !strings.Contains(d.Explanation, "argocd-application-controller") {
 		t.Errorf("controller's operation: explanation %q", d.Explanation)
@@ -663,6 +669,10 @@ func TestArgoOperationExplained(t *testing.T) {
 	// checking if an operation a person wrote stays unexplained
 	if d := run("kubectl-edit"); d.Explanation != "" {
 		t.Errorf("person's operation: explanation %q", d.Explanation)
+	}
+	// checking if an export object that sets operation itself stays unexplained, the export drops it, so it was written by hand
+	if d := runExport(app+"operation: {sync: {prune: true}}\n", "argocd-application-controller"); d.Explanation != "" {
+		t.Errorf("hand-written operation: explanation %q", d.Explanation)
 	}
 }
 

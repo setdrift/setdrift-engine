@@ -206,11 +206,12 @@ func movedOnly(obj, live, result *unstructured.Unstructured, made []string) stri
 	return fmt.Sprintf("the export reads %d secret %s from Secret %s, which it made from %s and wrote to redacted/ to be filled as RESTORE.md says", mv.count, values, secret, them)
 }
 
-// movedHint takes the export object, the live one, the dry-run's result and the Secrets the export made, and gives a hint for a difference only in values read from a Secret by the moved name when the export lists no Secrets it made, empty otherwise
-// an export from an earlier version doesnt list them, so the difference isnt explained, and exporting again with this version records them
+// movedHint takes the export object, the live one, the dry-run's result and the Secrets the export made, and gives a hint for a difference only in values read from a Secret by the moved name when the export has no list of them, empty otherwise
+// an export from an earlier version has no list, nil, so the difference isnt explained, and exporting again with this version records them
+// an export with an empty list made no Secret, so the one read is the cluster's own, and exporting again wouldnt change that
 func movedHint(obj, live, result *unstructured.Unstructured, made []string) string {
-	// checking if the export lists any Secret it made, if so movedOnly judged it already
-	if len(made) > 0 {
+	// checking if the export has a list, even an empty one, if so movedOnly judged it already
+	if made != nil {
 		return ""
 	}
 	_, secret := moved(obj)

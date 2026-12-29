@@ -51,8 +51,8 @@ type ExportInfo struct {
 	// an engine whose ConfigMap the export didnt hold is missing, and reads as unknown
 	NetworkPolicySettings map[string]map[string]string `json:"networkPolicySettings,omitempty"`
 	// MovedSecrets are the Secrets the export made from workloads' redacted values, as namespace/name, so verify tells them from a Secret of the cluster's own with the same name
-	// an export from an earlier version doesnt have it, and verify explains no difference by a moved value
-	MovedSecrets []string `json:"movedSecrets,omitempty"`
+	// its always written, as [] when nothing moved, so verify tells an export that moved nothing from one from an earlier version, which doesnt have it, and explains no difference by a moved value
+	MovedSecrets []string `json:"movedSecrets"`
 	// CloudRead says the export read what the cloud holds about the cluster (export --cloud), false for an export without it or from an earlier version
 	CloudRead bool `json:"cloudRead,omitempty"`
 }
@@ -68,6 +68,8 @@ func exportInfo(s *snapshotv1alpha1.Snapshot) ExportInfo {
 		ProviderID:        s.GetCluster().GetProviderId(),
 		KubernetesVersion: s.GetCluster().GetKubernetesVersion(),
 		SetDriftVersion:   s.GetProducer().GetVersion(),
+		// an empty list rather than nil, so its written as [] and not left as null
+		MovedSecrets: []string{},
 	}
 	// checking if the snapshot recorded when it was taken, if so its kept in utc
 	if t := s.GetCapturedAt(); t != nil {
