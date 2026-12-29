@@ -123,9 +123,18 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $groups = append $groups . }}
 {{- end }}
 {{- else }}
+{{- /* a group an aggregated API serves, an APIService with a Service, is opt-in even when a CRD has it too, since the APIService takes its version
+and every resource there would grant its subresources; rbac.extraApiGroups, added above, opts one in */}}
+{{- $aggregated := list }}
+{{- $apiServices := lookup "apiregistration.k8s.io/v1" "APIService" "" "" | default dict }}
+{{- range (dig "items" list $apiServices) }}
+{{- if (dig "spec" "service" nil .) }}
+{{- $aggregated = append $aggregated (dig "spec" "group" "" .) }}
+{{- end }}
+{{- end }}
 {{- $crds := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "" }}
 {{- range (dig "items" list $crds) }}
-{{- if not (has .spec.group $never) }}
+{{- if not (or (has .spec.group $never) (has .spec.group $aggregated)) }}
 {{- $groups = append $groups .spec.group }}
 {{- end }}
 {{- end }}

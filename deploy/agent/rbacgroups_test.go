@@ -78,6 +78,7 @@ func withLookups(t *testing.T) string {
 	for from, to := range map[string]string{
 		`lookup "v1" "Namespace" "" "kube-system"`:                          `.Values.fakeLookup.kubeSystem`,
 		`lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" ""`: `.Values.fakeLookup.crds`,
+		`lookup "apiregistration.k8s.io/v1" "APIService" "" ""`:             `.Values.fakeLookup.apiServices`,
 	} {
 		if !strings.Contains(s, from) {
 			t.Fatalf("the chart no longer looks up %s", from)
@@ -107,7 +108,8 @@ func TestRBACRenderedGroups(t *testing.T) {
 	}
 }
 
-// check that with a cluster the chart grants every CRD's group, but not aks.clusterconfig.azure.com, and not rbac.renderedGroups, which stand in only without one
+// check that with a cluster the chart grants every CRD's group, but not aks.clusterconfig.azure.com, not a group an aggregated API serves unless it's opted in,
+// and not rbac.renderedGroups, which stand in only without one
 func TestRBACLookupGroups(t *testing.T) {
 	values := writeValues(t, `fakeLookup:
   kubeSystem:
@@ -123,6 +125,27 @@ func TestRBACLookupGroups(t *testing.T) {
           group: aks.clusterconfig.azure.com
       - spec:
           group: clusterconfig.azure.com
+      - spec:
+          group: usage.acme.example.com
+      - spec:
+          group: console.acme.example.com
+  apiServices:
+    items:
+      - spec:
+          group: shop.acme.example.com
+      - spec:
+          group: usage.acme.example.com
+          service:
+            namespace: acme
+            name: usage-api
+      - spec:
+          group: console.acme.example.com
+          service:
+            namespace: acme
+            name: console-api
+rbac:
+  extraApiGroups:
+    - console.acme.example.com
 `)
 	role, out := helmRBAC(t, withLookups(t), values)
 	if role == nil {
@@ -134,9 +157,14 @@ func TestRBACLookupGroups(t *testing.T) {
 			t.Errorf("with a cluster the ClusterRole doesn't grant the CRD group %s: %v", g, groups)
 		}
 	}
-	for _, g := range []string{"aks.clusterconfig.azure.com", "clusterconfig.azure.com", "eks.amazonaws.com"} {
+	// console.acme.example.com is aggregated too, but opted in with rbac.extraApiGroups
+	if !slices.Contains(groups, "console.acme.example.com") {
+		t.Errorf("the ClusterRole doesn't grant the aggregated group opted in: %v", groups)
+	}
+	// usage.acme.example.com has a CRD, but an APIService hands it to a Service, so it's opt-in
+	for _, g := range []string{"aks.clusterconfig.azure.com", "clusterconfig.azure.com", "eks.amazonaws.com", "usage.acme.example.com"} {
 		if slices.Contains(groups, g) {
-			t.Errorf("with a cluster the ClusterRole grants %s, which no CRD there has or which it never grants", g)
+			t.Errorf("with a cluster the ClusterRole grants %s, which no CRD there has, which it never grants, or which an aggregated API serves", g)
 		}
 	}
 }

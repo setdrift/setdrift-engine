@@ -515,7 +515,28 @@ func TestUnreadFindingCheckedAggregated(t *testing.T) {
 	if len(opt) != 1 || len(findingsWith(s, snapshot.UnreadGroups)) != 0 {
 		t.Fatalf("findings %v", s.GetFindings())
 	}
-	mustSay(t, opt[0].GetMessage(), "is an aggregated API, served by the Service acme/metrics-api")
+	mustSay(t, opt[0].GetMessage(), "is an aggregated API, served by the Service acme/metrics-api", "imagestreams/secrets", "no-Secrets boundary")
+}
+
+// check that a group a CRD has and an aggregated API serves is optional, never in the fix's command, since the APIService takes its version
+func TestUnreadFindingCRDAndAggregated(t *testing.T) {
+	a := lookupAgent(t)
+	s := unreadSnapshot()
+	a.unreadFinding(s, unreadState{checked: []UnreadGroup{{Group: "shop.acme.example.com", Kinds: []string{"Cart"}}}, apiServices: true,
+		aggregated: map[string]string{"shop.acme.example.com": "the Service acme/shop-api"}})
+	for _, f := range findingsWith(s, snapshot.UnreadGroups) {
+		if slices.Contains(f.GetNames(), "shop.acme.example.com") {
+			t.Fatalf("the fix names the aggregated group: %v", f)
+		}
+		mustNotSay(t, f.GetMessage(), "shop.acme.example.com")
+	}
+	var names []string
+	for _, f := range findingsWith(s, snapshot.UnreadAggregatedGroup) {
+		names = append(names, f.GetNames()...)
+	}
+	if !slices.Contains(names, "shop.acme.example.com") {
+		t.Fatalf("the aggregated group isn't optional: %v", s.GetFindings())
+	}
 }
 
 // check that when neither the check nor the snapshot read the APIServices, a group that isn't a CRD's or built in is held back as optional, never in the fix's command,

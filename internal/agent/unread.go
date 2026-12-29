@@ -319,7 +319,8 @@ func (a *Agent) unreadFinding(s *snapshotv1alpha1.Snapshot, st unreadState) []Un
 	var fix, optional []UnreadGroup
 	for _, g := range unreadGroups(byGroup) {
 		switch {
-		case aggregated[g.Group] != "" && !crds[g.Group]:
+		// an aggregated API's group is opt-in even when a CRD has it too, since the APIService takes its version and granting the group grants its subresources
+		case aggregated[g.Group] != "":
 			optional = append(optional, g)
 		case !known && !crds[g.Group] && !slices.Contains(builtinGroups, g.Group):
 			// it may be an aggregated API, so it's held back from the fix
@@ -428,7 +429,8 @@ func (a *Agent) aggregatedFinding(s *snapshotv1alpha1.Snapshot, g UnreadGroup, s
 		what = fmt.Sprintf("the agent couldn't read the cluster's APIServices, so it can't tell if %s is an aggregated API, served by another server rather than the API server itself, and doesn't read it", groupLabel(g))
 	}
 	msg := fmt.Sprintf("optional: %s unless you opt in. "+
-		"Aggregated APIs can serve subresources that reach into workloads, like a VM's console, and granting the group grants those too. "+
+		"Aggregated APIs can serve subresources that reach into workloads, like a VM's console, or that return Secret contents, like OpenShift's imagestreams/secrets in image.openshift.io, "+
+		"and granting the group grants those too, so opting in can break the agent's no-Secrets boundary. "+
 		"To opt in, %s The command also grants any groups the UNREAD_GROUPS finding names. %s",
 		what, a.fixText(extra, []string{g.Group}, "this group"), oneAtATime)
 	s.Findings = append(s.Findings, &snapshotv1alpha1.Finding{

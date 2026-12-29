@@ -184,7 +184,7 @@ Each snapshot is protobuf, compressed with zstd (`.pb.zst`). The agent signs the
 
 ## Permissions
 
-The agent reads everything except Secrets, `aks.clusterconfig.azure.com`, `clusterconfig.azure.com`, `tap.linkerd.io` and the aggregated APIs you haven't opted in to, and it can't change anything or reach into pods or nodes. It also skips runtime state like Events and Leases, and a CRD installed after the chart isn't read until the next `helm upgrade`. An aggregated API you opt in to can reach into workloads, so opting in is your call. The table shows what the chart grants its ServiceAccount, from its RBAC templates.
+The agent reads everything except Secrets, `aks.clusterconfig.azure.com`, `clusterconfig.azure.com`, `tap.linkerd.io` and the aggregated APIs you haven't opted in to, and it can't change anything or reach into pods or nodes. It also skips runtime state like Events and Leases, and a CRD installed after the chart isn't read until the next `helm upgrade`. An aggregated API you opt in to can reach into workloads or return Secret contents, so opting in is your call. The table shows what the chart grants its ServiceAccount, from its RBAC templates.
 
 | Kind | API group | Resource | Verbs | Scope | For |
 |---|---|---|---|---|---|
@@ -218,12 +218,12 @@ The command uses `--reset-then-reuse-values`, as every upgrade should. With the 
 
 ### Aggregated APIs are opt-in
 
-An aggregated API is a separate server the API server passes requests to, registered with an APIService, like a made-up `usage.acme.example.com` served by the Service `acme/usage-api`. The agent doesn't read one unless you opt in. Aggregated APIs can serve subresources that reach into workloads, like a VM's console, and granting the group grants those too.
+An aggregated API is a separate server the API server passes requests to, registered with an APIService, like a made-up `usage.acme.example.com` served by the Service `acme/usage-api`. The agent doesn't read one unless you opt in, even when a CRD has the same group, since the APIService takes over that group's version. Aggregated APIs can serve subresources that reach into workloads, like a VM's console, or that return Secret contents, like OpenShift's imagestreams/secrets in image.openshift.io, and granting the group grants those too, so opting in can break the agent's no-Secrets boundary.
 
 Each aggregated group the agent can't read gets its own `UNREAD_AGGREGATED_GROUP` finding, marked optional, apart from `UNREAD_GROUPS`. It says what serves the group, and gives the command or the `rbac.extraApiGroups` line that opts in. The command also grants the groups `UNREAD_GROUPS` names. When the agent can't read the cluster's APIServices to tell whether a group is aggregated, and the group isn't a CRD's or built in, it's held back the same way, so no fix command grants it by surprise. Declining is a choice, not a gap.
 
 ```text
-optional: usage.acme.example.com (Usage) is an aggregated API, served by the Service acme/usage-api rather than the API server itself, so the agent doesn't read it unless you opt in. Aggregated APIs can serve subresources that reach into workloads, like a VM's console, and granting the group grants those too. To opt in, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 -n setdrift --reset-then-reuse-values --set-json 'rbac.extraApiGroups=["usage.acme.example.com"]'. The command also grants any groups the UNREAD_GROUPS finding names. Each command sets the whole list from what the agent reads now, so run one, then take the next from the following snapshot's findings.
+optional: usage.acme.example.com (Usage) is an aggregated API, served by the Service acme/usage-api rather than the API server itself, so the agent doesn't read it unless you opt in. Aggregated APIs can serve subresources that reach into workloads, like a VM's console, or that return Secret contents, like OpenShift's imagestreams/secrets in image.openshift.io, and granting the group grants those too, so opting in can break the agent's no-Secrets boundary. To opt in, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 -n setdrift --reset-then-reuse-values --set-json 'rbac.extraApiGroups=["usage.acme.example.com"]'. The command also grants any groups the UNREAD_GROUPS finding names. Each command sets the whole list from what the agent reads now, so run one, then take the next from the following snapshot's findings.
 ```
 
 ### What the agent must not do
