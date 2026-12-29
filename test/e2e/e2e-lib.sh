@@ -171,8 +171,8 @@ e2e_lock() {
   mkdir -p "$(dirname "$dir")"
   if ! e2e_mkdir_once "$dir"; then
     holder=$(e2e_lock_holder "$dir")
-    if [[ -n $holder ]] && kill -0 "$holder" 2>/dev/null; then
-      say "another $1 run (pid $holder) holds $dir, stopping before creating anything"
+    if e2e_lock_alive "$holder"; then
+      say "another $1 run (pid ${holder/#starting/not yet written}) holds $dir, stopping before creating anything"
       return 1
     fi
     # only one taker at a time may take over, the folder is made by one e2e_mkdir_once and holds that takers pid
@@ -183,9 +183,9 @@ e2e_lock() {
     e2e_lock_pid "$dir.takeover"
     # reading the holder again under the takeover, since another taker may have finished one first
     holder=$(e2e_lock_holder "$dir")
-    if [[ -n $holder ]] && kill -0 "$holder" 2>/dev/null; then
+    if e2e_lock_alive "$holder"; then
       rm -rf "$dir.takeover"
-      say "another $1 run (pid $holder) took the lock at $dir first, stopping before creating anything"
+      say "another $1 run (pid ${holder/#starting/not yet written}) took the lock at $dir first, stopping before creating anything"
       return 1
     fi
     stale=$dir.stale.$$
@@ -195,10 +195,13 @@ e2e_lock() {
       say "another $1 run took the lock at $dir first, stopping before creating anything"
       return 1
     fi
+    # the pid goes in before the takeover folder goes, so no reader ever finds the new lock without either
+    e2e_lock_pid "$dir"
     rm -rf "$dir.takeover"
     say "taking over the lock of an ended $1 run"
+  else
+    e2e_lock_pid "$dir"
   fi
-  e2e_lock_pid "$dir"
   e2e_lock_dir=$dir
 }
 
@@ -210,18 +213,30 @@ e2e_lock_pid() {
   mv -f "$tmp" "$1/pid"
 }
 
-# e2e_lock_holder takes a lock folder and prints the pid that holds it
-# a folder without a pid yet is a run between its mkdir and its rename, so it waits a few seconds before it counts one as ended
+# e2e_lock_grace is how many seconds a lock folder, or its .takeover, with no pid yet counts as held,
+# a run between its mkdir and its pid, read the same way by e2e_lock here and by lock_held in testclusters.sh
+e2e_lock_grace=60
+
+# e2e_lock_holder takes a lock folder and prints the pid that holds it, starting when it has no pid yet and is younger than e2e_lock_grace,
+# or its age cant be read, and nothing when it has no pid and is older, or is gone
 e2e_lock_holder() {
-  local tries=0 holder=""
-  while ((tries < 10)); do
-    holder=$(cat "$1/pid" 2>/dev/null || true)
-    [[ -n $holder ]] && break
-    [[ -d $1 ]] || break
-    sleep 0.5
-    tries=$((tries + 1))
-  done
-  echo "$holder"
+  local holder mt
+  holder=$(cat "$1/pid" 2>/dev/null || true)
+  [[ -n $holder ]] && { echo "$holder"; return 0; }
+  [[ -d $1 ]] || return 0
+  # GNU stat's -c %Y, then BSD stat's -f %m
+  mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || true)
+  # the pid may have gone in meanwhile
+  holder=$(cat "$1/pid" 2>/dev/null || true)
+  [[ -n $holder ]] && { echo "$holder"; return 0; }
+  if [[ ! $mt =~ ^[0-9]+$ ]] || (($(date +%s) - mt < e2e_lock_grace)); then echo starting; fi
+  return 0
+}
+
+# e2e_lock_alive takes what e2e_lock_holder printed, and a pid that doesnt count, and succeeds when that holder is a live run
+e2e_lock_alive() {
+  [[ $1 == starting ]] && return 0
+  [[ -n $1 && $1 != "${2:-}" ]] && kill -0 "$1" 2>/dev/null
 }
 
 # e2e_unlock gives the lock back, called by the cleanup of the script that took it, and only while this run holds it

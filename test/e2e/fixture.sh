@@ -100,6 +100,7 @@ cleanup() {
     fixture_cleanup || { say "WARNING: the cloud side of the test wasn't all removed"; rc=1; }
     # the cloud deletes a Service's load balancer within minutes of the Service, so the sweep waits for that before deleting any itself
     fixture_uids=$(fx_uids "$rec" | tr '\n' ' ')
+    fixture_ips=$(fx_ips "$rec" | tr '\n' ' ')
     fixture_disks=$(fx_disks "$rec" | tr '\n' ' ')
     e2e_wait_until 300 "the cloud resources of run $run gone" fx_cloud_clean "$rec" || fx_cloud_sweep "$rec" || true
     # verifying, both lists again, each failing the run when anything of it is left

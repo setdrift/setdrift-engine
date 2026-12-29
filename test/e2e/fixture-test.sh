@@ -60,6 +60,7 @@ case " $* " in
   *" apply "*" -f - "*) cat >/dev/null ;;
   *" apply "*) ;;
   *" logs "*) cat "$FAKE_DIR/agent.log" ;;
+  *" get services -A -o json "*) cat "$FAKE_DIR/services" 2>/dev/null || echo '{"items": []}' ;;
   *) echo "unexpected kubectl $*" >&2; exit 9 ;;
 esac
 SH
@@ -142,12 +143,13 @@ expect "an address with no Service isnt" sh_eval '! fx_owned_by_run ""'
 # the record of what the run made, read with a kc that answers from fixed lists
 rec2=$tmp/rec2.txt
 : >"$rec2"
-expect "fx_record keeps the run's namespaces, load balancer Services, claimed volumes and cluster-wide objects, none of the fixture's" sh_eval '
+expect "fx_record keeps the run's namespaces, load balancer Services and their addresses, claimed volumes and cluster-wide objects, none of the fixture's" sh_eval '
   kc() {
     case "$*" in
       "get namespaces -o json") echo "{\"items\": [{\"metadata\": {\"name\": \"${p}apps\"}}, {\"metadata\": {\"name\": \"shop\"}}, {\"metadata\": {\"name\": \"argocd\", \"labels\": {\"setdrift.io/e2e-run\": \"0101abcd\"}}}]}" ;;
-      "get services -A -o json") echo "{\"items\": [{\"metadata\": {\"namespace\": \"${p}apps\", \"name\": \"web\", \"uid\": \"u-1\"}, \"spec\": {\"type\": \"LoadBalancer\"}},
-        {\"metadata\": {\"namespace\": \"shop\", \"name\": \"front\", \"uid\": \"u-2\"}, \"spec\": {\"type\": \"LoadBalancer\"}},
+      "get services -A -o json") echo "{\"items\": [{\"metadata\": {\"namespace\": \"${p}apps\", \"name\": \"web\", \"uid\": \"u-1\"}, \"spec\": {\"type\": \"LoadBalancer\"},
+          \"status\": {\"loadBalancer\": {\"ingress\": [{\"ip\": \"10.224.0.50\"}]}}},
+        {\"metadata\": {\"namespace\": \"shop\", \"name\": \"front\", \"uid\": \"u-2\"}, \"spec\": {\"type\": \"LoadBalancer\"}, \"status\": {\"loadBalancer\": {\"ingress\": [{\"ip\": \"10.224.0.9\"}]}}},
         {\"metadata\": {\"namespace\": \"${p}apps\", \"name\": \"db\", \"uid\": \"u-3\"}, \"spec\": {\"type\": \"ClusterIP\"}}]}" ;;
       "get pv -o json") echo "{\"items\": [{\"metadata\": {\"name\": \"pvc-1\"}, \"spec\": {\"claimRef\": {\"namespace\": \"${p}apps\", \"name\": \"data\"}, \"csi\": {\"volumeHandle\": \"vol-1\"}}},
         {\"metadata\": {\"name\": \"pvc-2\"}, \"spec\": {\"claimRef\": {\"namespace\": \"shop\", \"name\": \"data\"}, \"csi\": {\"volumeHandle\": \"vol-2\"}}}]}" ;;
@@ -155,7 +157,23 @@ expect "fx_record keeps the run's namespaces, load balancer Services, claimed vo
     esac
   }
   fx_labeled() { echo "clusterroles.rbac.authorization.k8s.io -/sd-reader"; }
-  fx_record "$1" && [[ $(cat "$1") == "$(printf "%s\n" "ns argocd" "ns ${p}apps" "obj clusterroles.rbac.authorization.k8s.io sd-reader" "pv pvc-1 ${p}apps/data vol-1" "svc ${p}apps/web u-1" | sort)" ]]' _ "$rec2"
+  fx_record "$1" && [[ $(cat "$1") == "$(printf "%s\n" "ns argocd" "ns ${p}apps" "ip 10.224.0.50" "obj clusterroles.rbac.authorization.k8s.io sd-reader" "pv pvc-1 ${p}apps/data vol-1" "svc ${p}apps/web u-1" | sort)" ]]' _ "$rec2"
+
+# a volume of the run is deleted only when it carries the run's label or a provisioner made it for a claim of the run, never by its claim alone
+printf '%s\n' "ns ${p}apps" "pv pvc-dyn ${p}apps/data vol-1" "pv pvc-lab ${p}apps/logs vol-2" "pv pv-hand ${p}apps/cache vol-3" "pv pvc-moved ${p}apps/old vol-4" >"$tmp/rec-pv.txt"
+expect "fx_delete_volumes deletes a provisioned or labeled volume of the run, never one made by hand or bound elsewhere since" sh_eval '
+  kc() {
+    case "$*" in
+      "get pv pvc-dyn --ignore-not-found -o json") echo "{\"metadata\": {\"name\": \"pvc-dyn\", \"annotations\": {\"pv.kubernetes.io/provisioned-by\": \"disk.csi.azure.com\"}}, \"spec\": {\"claimRef\": {\"namespace\": \"${p}apps\"}}}" ;;
+      "get pv pvc-lab --ignore-not-found -o json") echo "{\"metadata\": {\"name\": \"pvc-lab\", \"labels\": {\"setdrift.io/e2e-run\": \"0101abcd\"}}, \"spec\": {}}" ;;
+      "get pv pv-hand --ignore-not-found -o json") echo "{\"metadata\": {\"name\": \"pv-hand\"}, \"spec\": {\"claimRef\": {\"namespace\": \"${p}apps\"}}}" ;;
+      "get pv pvc-moved --ignore-not-found -o json") echo "{\"metadata\": {\"name\": \"pvc-moved\", \"annotations\": {\"pv.kubernetes.io/provisioned-by\": \"disk.csi.azure.com\"}}, \"spec\": {\"claimRef\": {\"namespace\": \"shop\"}}}" ;;
+      "delete pv "*) echo "$*" >>"$FAKE_DIR/pv-deletes" ;;
+      *) echo "unexpected kc $*" >&2; return 9 ;;
+    esac
+  }
+  : >"$FAKE_DIR/pv-deletes"
+  fx_delete_volumes "$1" 2>/dev/null && [[ $(awk "{print \$3}" "$FAKE_DIR/pv-deletes" | sort | tr "\n" " ") == "pvc-dyn pvc-lab " ]]' _ "$tmp/rec-pv.txt"
 
 # the findings of the fixture org
 rec=$tmp/made.txt
@@ -267,6 +285,10 @@ nsgid=$mcg/Microsoft.Network/networkSecurityGroups/aks-agentpool-nsg
 # the run recorded a volume, pvc-run, whose disk AKS made with no claim tags, so its tied to the run by its name
 echo "pv pvc-run ${p}apps/data $mcg/Microsoft.Compute/disks/pvc-run" >>"$rec"
 fixture_disks=$(fx_disks "$rec" | tr '\n' ' ')
+# the run's Service web had the address 10.224.0.50, which AKS puts in a k8s-azure-lb_ security rule
+echo "ip 10.224.0.50" >>"$rec"
+fixture_ips=$(fx_ips "$rec" | tr '\n' ' ')
+e2e_ctx=fake
 # the fake Azure holds the node resource group in $FAKE_DIR/azw, res.json, lb.json and nsg.json, and every delete takes the item out of it
 azw=$FAKE_DIR/azw
 mkdir -p "$azw"
@@ -274,7 +296,7 @@ az() {
   echo "az $*" >>"$FAKE_LOG"
   local id n t
   id=$(printf '%s\n' "$@" | sed -n '/^--ids$/{n;p;}')
-  n=$(printf '%s\n' "$@" | sed -n '/^--name$/{n;p;}')
+  n=$(printf '%s\n' "$@" | sed -n '/^--name$/{n;p;}; /^-n$/{n;p;}')
   case "$1 $2 $3" in
     "resource list "*) cat "$azw/res.json" ;;
     "network lb list") cat "$azw/lb.json" ;;
@@ -289,7 +311,17 @@ az() {
       [[ $3 == rule ]] && t=loadBalancingRules
       [[ $3 == probe ]] && t=probes
       jq --arg k "$t" --arg n "$n" 'map(.[$k] |= map(select(.name != $n)))' "$azw/lb.json" >"$azw/t" && mv "$azw/t" "$azw/lb.json" ;;
-    "network nsg rule") jq --arg n "$n" 'map(.securityRules |= map(select(.name != $n)))' "$azw/nsg.json" >"$azw/t" && mv "$azw/t" "$azw/nsg.json" ;;
+    "network nsg rule")
+      case $4 in
+        show)
+          t=$(jq -c --arg n "$n" '[.[].securityRules[] | select(.name == $n)][0] // empty' "$azw/nsg.json")
+          [[ -n $t ]] || { echo "(NotFound) The security rule was not found" >&2; return 3; }
+          echo "$t" ;;
+        update)
+          t=$(printf '%s\n' "$@" | awk '/^--destination-address-prefixes$/ { on = 1; next } /^--/ { on = 0 } on' | jq -Rsc 'split("\n") | map(select(. != ""))')
+          jq --arg n "$n" --argjson d "$t" 'map(.securityRules |= map(if .name == $n then (del(.destinationAddressPrefix) | .destinationAddressPrefixes = $d) else . end))' "$azw/nsg.json" >"$azw/t" && mv "$azw/t" "$azw/nsg.json" ;;
+        delete) jq --arg n "$n" 'map(.securityRules |= map(select(.name != $n)))' "$azw/nsg.json" >"$azw/t" && mv "$azw/t" "$azw/nsg.json" ;;
+      esac ;;
     *) echo "unexpected az $*" >&2; return 9 ;;
   esac
 }
@@ -315,13 +347,21 @@ JSON
 fx_cloud=azure
 : >"$FAKE_LOG"
 fixture_start=$(fx_start_file "$rec")
-expect "the start inventory has every resource, load balancer part and security rule of the group" \
-  sh_eval 'fx_azure_start "$1" 2>/dev/null && [[ $(grep -c . "$2") == 12 ]]' _ "$rec" "$fixture_start"
-expect "the start inventory names what looks like an earlier run left, and leaves it" \
-  sh_eval 'out=$(fx_azure_start "$1" 2>&1) && grep -q "WARNING: these look like what an earlier run left.*publicipaddresses/left.*publicipaddresses/older" <<<"$out"' _ "$rec"
+# what looks like an earlier run left stops the run before it lists the group, naming the command that cleans each run
+mkdir -p "$tmp/keep/fixture-azure-20261228T000000Z"
+echo "ns sd-e2e-0099ffff-apps" >"$tmp/keep/fixture-azure-20261228T000000Z/made.txt"
+expect "the run refuses to start on what looks like an earlier run left, naming the command that cleans it, and lists nothing" \
+  sh_eval 'out=$(E2E_KEEP_DIR=$3/keep fx_azure_start "$1" 2>&1); rc=$?; ((rc != 0)) && [[ ! -e $2 ]] &&
+    grep -q "REFUSED: .* holds what looks like an earlier run left" <<<"$out" && grep -q "publicipaddresses/left sd-e2e-0101abcd-apps/web" <<<"$out" &&
+    grep -q "E2E_FIXTURE_RUN=0099ffff E2E_FIXTURE_RECORD=$3/keep/fixture-azure-20261228T000000Z/made.txt test/e2e/testclusters.sh empty azure fixture" <<<"$out" &&
+    grep -q "E2E_FIXTURE_RUN=0101abcd E2E_FIXTURE_RECORD=<the made.txt" <<<"$out" && grep -q "E2E_FIXTURE_ACCEPT_LEFTOVERS=1" <<<"$out"' _ "$rec" "$fixture_start" "$tmp"
+expect "E2E_FIXTURE_ACCEPT_LEFTOVERS=1 keeps them as found, with a warning, and lists every resource, load balancer part and security rule" \
+  sh_eval 'out=$(E2E_FIXTURE_ACCEPT_LEFTOVERS=1 fx_azure_start "$1" 2>&1) && [[ $(grep -c . "$2") == 12 ]] &&
+    grep -q "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1, keeping .*publicipaddresses/left.*publicipaddresses/older" <<<"$out"' _ "$rec" "$fixture_start"
 expect "the group matches its start inventory before the run makes anything" fx_azure_matches "$rec"
 # what the run made: its address, frontend, rule, probe and security rule, its disk, an address it shares with shop/front, a new rule
-# named with the uid's full 32 hex, a new address tied to nothing, and a change to the fixture's own rule
+# named with the uid's full 32 hex, a new address tied to nothing, a change to the fixture's own rule, a new security rule its address
+# shares with another Service's, and its address added to the fixture's own shared security rule
 jq --arg m "$mcg" --arg p "$p" '. + [
   {id: "\($m)/Microsoft.Network/publicIPAddresses/run", name: "run", type: "Microsoft.Network/publicIPAddresses", tags: {"k8s-azure-service": "\($p)apps/web"}},
   {id: "\($m)/Microsoft.Network/publicIPAddresses/shared", name: "shared", type: "Microsoft.Network/publicIPAddresses", tags: {"k8s-azure-service": "\($p)apps/api,shop/front"}},
@@ -331,7 +371,9 @@ jq --arg u "$u31" 'map(.frontendIPConfigurations += [{name: $u}]
   | .loadBalancingRules = (.loadBalancingRules | map(if .name == "ashop-TCP-80" then .backendPort = 8080 else . end))
   | .loadBalancingRules += [{name: "\($u)-TCP-80", protocol: "Tcp", frontendPort: 80, backendPort: 80}, {name: "\($u)0-TCP-443", protocol: "Tcp", frontendPort: 443, backendPort: 443}]
   | .probes += [{name: "\($u)-TCP-80", protocol: "Tcp", port: 30081}])' "$azw/lb.json" >"$azw/t" && mv "$azw/t" "$azw/lb.json"
-jq --arg u "$u31" 'map(.securityRules += [{name: "\($u)-TCP-80-Internet", priority: 501, direction: "Inbound", access: "Allow", protocol: "Tcp"}])' "$azw/nsg.json" >"$azw/t" && mv "$azw/t" "$azw/nsg.json"
+jq 'map(.securityRules = (.securityRules | map(.destinationAddressPrefixes += ["10.224.0.50"]))
+  | .securityRules += [{name: "k8s-azure-lb_allow_IPv4_run1", priority: 501, direction: "Inbound", access: "Allow", protocol: "Tcp", destinationAddressPrefixes: ["10.224.0.50"]},
+    {name: "k8s-azure-lb_allow_IPv4_mix", priority: 502, direction: "Inbound", access: "Allow", protocol: "Udp", destinationAddressPrefixes: ["10.224.0.50", "10.224.0.99"]}])' "$azw/nsg.json" >"$azw/t" && mv "$azw/t" "$azw/nsg.json"
 left=$(fx_cloud_left "$rec")
 # the parts are named a and the first 31 of the uid's hex, so a name with all 32 after the a isnt the run's and is left
 expect "the Azure sweep finds only what is new and tied to the run, never what was there before" \
@@ -339,7 +381,8 @@ expect "the Azure sweep finds only what is new and tied to the run, never what w
 $(printf '%s\n' "resource $lmcg/microsoft.compute/disks/pvc-run" "resource $lmcg/microsoft.network/publicipaddresses/run" \
     "resource $lmcg/microsoft.network/publicipaddresses/shared" \
     "lb-part $lmcg/microsoft.network/loadbalancers/kubernetes|frontend-ip|$u31" \
-    "nsg-rule $lmcg/microsoft.network/networksecuritygroups/aks-agentpool-nsg|$u31-TCP-80-Internet" \
+    "nsg-rule $lmcg/microsoft.network/networksecuritygroups/aks-agentpool-nsg|k8s-azure-lb_allow_IPv4_run1" \
+    "nsg-rule $lmcg/microsoft.network/networksecuritygroups/aks-agentpool-nsg|k8s-azure-lb_allow_IPv4_mix" \
     "lb-part $lmcg/microsoft.network/loadbalancers/kubernetes|probe|$u31-TCP-80" \
     "lb-part $lmcg/microsoft.network/loadbalancers/kubernetes|rule|$u31-TCP-80")
 EOF2
@@ -349,15 +392,20 @@ expect "the Azure sweep deletes the run's own and fails on the shared address th
   sh_eval '! fx_cloud_sweep "$1" 2>/dev/null' _ "$rec"
 expect "the Azure sweep deleted the run's own, in the fixture's node resource group" \
   sh_eval 'grep -q "network lb rule delete .*--resource-group '"$fixture_node_rg"' --lb-name kubernetes --name $1-TCP-80" "$FAKE_LOG" &&
-    grep -q "network nsg rule delete .*--nsg-name aks-agentpool-nsg --name $1-TCP-80-Internet" "$FAKE_LOG" &&
+    grep -q "network nsg rule delete .*-g '"$fixture_node_rg"' --nsg-name aks-agentpool-nsg -n k8s-azure-lb_allow_IPv4_run1 " "$FAKE_LOG" &&
+    grep -q "network nsg rule update .*--nsg-name aks-agentpool-nsg -n k8s-azure-lb_allow_IPv4_mix --destination-address-prefixes 10.224.0.99 " "$FAKE_LOG" &&
     grep -q "resource delete .*publicipaddresses/run" "$FAKE_LOG" && grep -q "resource delete .*disks/pvc-run" "$FAKE_LOG"' _ "$u31"
 expect "the Azure sweep deleted nothing that was there before, nothing shared and nothing not tied to the run" \
-  sh_eval '! grep -E "delete " "$FAKE_LOG" | grep -qiE "(shared|shop|left|older|mystery|${1}0|$1-TCP-8080|k8s-azure-lb_allow)"' _ "$u31"
+  sh_eval '! grep -E "delete |update " "$FAKE_LOG" | grep -qiE "(shared|shop|left|older|mystery|${1}0|$1-TCP-8080|k8s-azure-lb_allow_IPv4_0123abcd)"' _ "$u31"
+expect "the shared security rule kept the other Service's address and the fixture's own rule kept the run's, both left as found" \
+  sh_eval 'jq -e "[.[].securityRules[] | {(.name): .destinationAddressPrefixes}] | add | .[\"k8s-azure-lb_allow_IPv4_mix\"] == [\"10.224.0.99\"] and .[\"k8s-azure-lb_allow_IPv4_0123abcd\"] == [\"10.224.0.9\", \"10.224.0.50\"] and (has(\"k8s-azure-lb_allow_IPv4_run1\") | not)" "$1" >/dev/null' _ "$azw/nsg.json"
 expect "what the guard refused is still listed, so the verify fails loudly" \
   test "$(fx_cloud_left "$rec")" = "resource $lmcg/microsoft.network/publicipaddresses/shared"
 left=$(fx_azure_left "$rec")
-expect "the end check names the shared address as the run's, the new rule and address tied to nothing, and the changed rule" \
-  test "$left" = "$(printf '%s\n' "changed rule|$lmcg/microsoft.network/loadbalancers/kubernetes|ashop-TCP-80, from before the run" \
+expect "the end check names the shared address as the run's, the new rules and address tied to nothing, and the changed rules" \
+  test "$left" = "$(printf '%s\n' "changed nsg-rule|$lmcg/microsoft.network/networksecuritygroups/aks-agentpool-nsg|k8s-azure-lb_allow_IPv4_0123abcd, from before the run" \
+    "changed rule|$lmcg/microsoft.network/loadbalancers/kubernetes|ashop-TCP-80, from before the run" \
+    "new nsg-rule|$lmcg/microsoft.network/networksecuritygroups/aks-agentpool-nsg|k8s-azure-lb_allow_IPv4_mix, not tied to the run, left for the owner" \
     "new resource|$lmcg/microsoft.network/publicipaddresses/mystery, not tied to the run, left for the owner" \
     "new resource|$lmcg/microsoft.network/publicipaddresses/shared, the run's, left by the sweep" \
     "new rule|$lmcg/microsoft.network/loadbalancers/kubernetes|${u31}0-TCP-443, not tied to the run, left for the owner")"
@@ -365,7 +413,8 @@ expect "the run fails while the group doesnt match its start" sh_eval '! FX_AZUR
 # the owner clears what wasnt the run's to delete, and the fixture's rule goes back, then something there before goes missing
 jq 'map(select(.name != "shared" and .name != "mystery"))' "$azw/res.json" >"$azw/t" && mv "$azw/t" "$azw/res.json"
 jq --arg u "$u31" 'map(.loadBalancingRules = (.loadBalancingRules | map(select(.name != "\($u)0-TCP-443") | if .name == "ashop-TCP-80" then .backendPort = 80 else . end)))' "$azw/lb.json" >"$azw/t" && mv "$azw/t" "$azw/lb.json"
-expect "the run passes once the group matches its start, the look-alike leftovers still there" \
+jq 'map(.securityRules = (.securityRules | map(select(.name != "k8s-azure-lb_allow_IPv4_mix") | .destinationAddressPrefixes -= ["10.224.0.50"])))' "$azw/nsg.json" >"$azw/t" && mv "$azw/t" "$azw/nsg.json"
+expect "the run passes once the group matches its start, the leftovers it accepted still there" \
   sh_eval 'FX_AZURE_VERIFY_SECONDS=0 fx_azure_verify "$1" 2>/dev/null && jq -e "map(.name) | index(\"left\") and index(\"older\")" "$2" >/dev/null' _ "$rec" "$azw/res.json"
 jq 'map(select(.name != "older"))' "$azw/res.json" >"$azw/t" && mv "$azw/t" "$azw/res.json"
 expect "an item there before the run that is gone fails the run" \

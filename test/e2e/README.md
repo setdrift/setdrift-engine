@@ -69,7 +69,8 @@ makes, and finds that only by its own id, never by a broad name pattern.
    `skipped.txt`).
 3. **Clean up**: the run's Flux and Argo CD objects, then its namespaces,
    then its cluster-wide objects, its CRDs last, then any volume a claim of
-   the run left. Then the test identity in the cloud, then each cloud
+   the run left, when it carries the run's label or a provisioner made it
+   for a claim of the run. Then the test identity in the cloud, then each cloud
    resource the cluster made for the run that is still there after 5
    minutes, found by the tags the cloud put on it for the run's namespaces
    or Services: load balancers, target groups, security groups, volumes and
@@ -90,7 +91,8 @@ makes, and finds that only by its own id, never by a broad name pattern.
 Steps 3 to 5 run from the trap, so a failed, stopped or crashed run still
 cleans up and turns its nodes off. What the run made is recorded in
 `made.txt` in its folder; `E2E_FIXTURE_RUN=<run> E2E_FIXTURE_RECORD=<made.txt>
-testclusters.sh empty <cloud> fixture` cleans up after a run by hand.
+testclusters.sh empty <cloud> fixture` cleans up after a run by hand. It
+starts only on the Studio and holds the fixture's lock while it works.
 
 On Azure the run makes its test identity in `setdrift-e2e-testing-rg`, tagged
 with the run, with its Reader role scoped to the identity itself, so it
@@ -102,15 +104,25 @@ The run leaves the fixture's node resource group (read from the cluster's
 - Before it makes anything, the run lists every resource there, every load
   balancer frontend, rule and probe, and every security rule, in
   `made.azure-start.jsonl` in its folder. Nothing on that list is ever
-  deleted or changed by the run, even when it looks like what an earlier run
-  left; the run names those and leaves them for the owner.
+  deleted or changed by the run.
+- A run won't start while the group holds what looks like an earlier run
+  left: a resource AKS tagged for an `sd-e2e-` namespace. It names each one
+  and the `testclusters.sh empty azure fixture` command that cleans that
+  run. `E2E_FIXTURE_ACCEPT_LEFTOVERS=1` keeps them on the start list
+  instead, with a warning, and the run then leaves them as they are.
 - Cleanup goes through Kubernetes: deleting the run's Services and claims
   lets the cloud controller and the disk driver remove what they made.
 - The sweep is only a backstop. It deletes what is new since the start list
-  and tied to the run: a part named `a` and the first 31 hex of the uid of a
-  Service the run recorded, a public IP, disk or snapshot AKS tagged for the
-  run's namespaces alone, or a disk named for a volume the run recorded.
-  Something new that can't be tied to the run is never deleted.
+  and tied to the run: a load balancer part named `a` and the first 31 hex
+  of the uid of a Service the run recorded, a public IP, disk or snapshot
+  AKS tagged for the run's namespaces alone, or a disk named for a volume
+  the run recorded. Something new that can't be tied to the run is never
+  deleted.
+- A security rule is tied by the addresses the run's Services had, which it
+  records. AKS names a rule `k8s-azure-lb_<access>_<IPv4 or IPv6>_<hash>` and
+  shares it between Services, so the sweep takes only the run's addresses out
+  of a new rule and deletes the rule only when none is left. A rule on the
+  start list that gained an address of the run is left and fails the run.
 - The run passes only when the group matches the start list again. Anything
   missing, changed or new fails the run with its name.
 
@@ -345,7 +357,8 @@ test/e2e/testclusters.sh backstop --dry-run
   Studio runs a backstop every 15 minutes, and `fixture.sh` runs
   `backstop <cloud>` as its last step. It reads each lock again and takes it
   while it downs a cluster, so a test that started since keeps its cluster.
-  A lock with no pid yet counts as held for its first 60 seconds.
+  A lock with no pid yet counts as held for its first 60 seconds, by
+  `e2e_lock` and `backstop` alike.
 - `down` by hand refuses while a test holds the cluster's lock.
 - Fixture runs start only from the Studio. The locks and `.up` stamps are
   files on the host a run starts from, so the Studio's backstop can't see a

@@ -257,6 +257,23 @@ mkdir -p "$XDG_CACHE_HOME/setdrift-e2e/testclusters"
 check "empty on the Azure fixture deletes only what run 0101abcd made, and checks the node resource group" \
   bash -c 'E2E_FIXTURE_RUN=0101abcd FAKE_NODES=1 "$0" empty azure fixture 2>/dev/null && run_gone && kept_all &&
     grep -q "^az resource list --subscription 00000000-0000-0000-0000-000000000000 --resource-group MC_setdrift-fixtures-rg_setdrift-fixture_eastus" "$FAKE_LOG"' "$t"
+check "empty on a fixture gives back the fixture's lock it took" test -z "$(ls -A "$XDG_CACHE_HOME/setdrift-e2e/locks" 2>/dev/null)"
+# empty on a fixture starts only on the Studio and only while no run holds the fixture's lock, before any call
+reset
+check "empty on a fixture refuses off the Studio, before any call" \
+  bash -c 'out=$(FAKE_HOST=laptop E2E_FIXTURE_RUN=0101abcd FAKE_NODES=1 "$0" empty azure fixture 2>&1); rc=$?; ((rc != 0)) &&
+    grep -q "REFUSED: empty azure fixture starts only on the Studio" <<<"$out" && [[ ! -s $FAKE_LOG ]]' "$t"
+reset
+sleep 600 &
+holder=$!
+mkdir -p "$XDG_CACHE_HOME/setdrift-e2e/locks/testcluster-azure-fixture"
+echo "$holder" >"$XDG_CACHE_HOME/setdrift-e2e/locks/testcluster-azure-fixture/pid"
+check "empty on a fixture refuses while a run holds the fixture's lock, before any call" \
+  bash -c 'out=$(E2E_FIXTURE_RUN=0101abcd FAKE_NODES=1 "$0" empty azure fixture 2>&1); rc=$?; ((rc != 0)) &&
+    grep -q "REFUSED: a run holds the fixture.s lock" <<<"$out" && [[ ! -s $FAKE_LOG ]] && [[ -d $XDG_CACHE_HOME/setdrift-e2e/locks/testcluster-azure-fixture ]]' "$t"
+kill "$holder" 2>/dev/null || true
+wait "$holder" 2>/dev/null || true
+rm -rf "$XDG_CACHE_HOME/setdrift-e2e/locks/testcluster-azure-fixture"
 
 # aws, the node group in FAKE_AWS as state and desired size
 reset
