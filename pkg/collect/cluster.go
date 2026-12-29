@@ -209,7 +209,18 @@ const (
 	ListDenied = "LIST_DENIED"
 	// NamespaceScopedAccess is the code of the finding on a capture that read only the kubeconfig context's namespace
 	NamespaceScopedAccess = "NAMESPACE_SCOPED_ACCESS"
+	// SecretsNotListed is the code of the finding on a read the cluster refused core Secrets to, in some namespaces or all
+	// its expected of a view-only role, like EKS's AmazonEKSViewPolicy, so it isnt incomplete, the scope still records Secrets as unread
+	SecretsNotListed = "SECRETS_NOT_LISTED"
 )
+
+// secretsRefused is the message of a SecretsNotListed finding, with where they werent listed after "listed"
+const secretsRefused = "Secrets weren't listed%s (the cluster's role refuses it, as view-only roles like AmazonEKSViewPolicy do)"
+
+// coreSecrets tells if a resource is the core group's Secrets, the one type whose refusal leaves an export complete
+func coreSecrets(gvr schema.GroupVersionResource) bool {
+	return gvr.Group == "" && gvr.Resource == "secrets"
+}
 
 // Collect reads the cluster, it makes ClusterCollector a Collector
 // in order it gets the server version, discovery, what the credentials may read (scope), the lists (at most Concurrency at a time), then the requested Namespace objects, missing owners and the full objects behind the metadata-only stubs that are kept
@@ -512,6 +523,12 @@ func (c *ClusterCollector) merge(ctx context.Context, res *Result, tasks []listT
 	for i, r := range results {
 		gvr := tasks[i].info.gvr
 		// checking if the list failed, an error the API server gave for one type is a warning and the type is recorded as unread
+		// checking if its core Secrets the cluster refused, if so thats what a view-only role does, and the finding says so without an error
+		if r.err != nil && apierrors.IsForbidden(r.err) && coreSecrets(gvr) {
+			res.warn(SecretsNotListed, fmt.Sprintf(secretsRefused, ""))
+			unread = append(unread, &snapshotv1alpha1.Unread{Group: gvr.Group, Kind: tasks[i].info.kind, Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN})
+			continue
+		}
 		if r.err != nil {
 			res.warn("LIST_FAILED", fmt.Sprintf("%s: %v", gvr, r.err))
 			// invoking unreadReason to say why, its defined below
@@ -521,9 +538,16 @@ func (c *ClusterCollector) merge(ctx context.Context, res *Result, tasks []listT
 		tasks[i].info.listed = true
 		listed++
 		listedTypes = append(listedTypes, &snapshotv1alpha1.ListedType{Group: gvr.Group, Kind: tasks[i].info.kind})
+		// checking if its core Secrets some namespaces refused, if so they get a finding of their own, as view-only roles refuse them
+		if len(r.denied) > 0 && coreSecrets(gvr) {
+			res.warn(SecretsNotListed, fmt.Sprintf(secretsRefused, " in "+text.Plural(len(r.denied), "namespace", "namespaces")+": "+truncateList(r.denied, 12)))
+		}
 		// recording each namespace that refused this type
 		for _, ns := range r.denied {
-			deniedIn[ns] = append(deniedIn[ns], gvr.GroupResource().String())
+			// checking if its core Secrets, if so its unread there without a LIST_DENIED finding
+			if !coreSecrets(gvr) {
+				deniedIn[ns] = append(deniedIn[ns], gvr.GroupResource().String())
+			}
 			unread = append(unread, &snapshotv1alpha1.Unread{Namespace: ns, Group: gvr.Group, Kind: tasks[i].info.kind, Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN})
 		}
 		// checking if it was a metadata-only list, if so its stubs are kept aside for hydrate as well
@@ -661,7 +685,12 @@ func (c *ClusterCollector) hydrate(ctx context.Context, res *Result, partials []
 				// invoking kube.IsObjectError to check if the error is about this type only, its defined in internal/kube/kube.go
 				// if so its a warning, the stubs are marked gone and unreadable and their children are fetched next round
 				if kube.IsObjectError(err) {
-					res.warn("HYDRATE_FAILED", fmt.Sprintf("%s: %v", pt.gvr, err))
+					// checking if its core Secrets the cluster refused to get, if so its what a view-only role does, as for a refused list
+					if apierrors.IsForbidden(err) && coreSecrets(pt.gvr) {
+						res.warn(SecretsNotListed, fmt.Sprintf(secretsRefused, " in full"))
+					} else {
+						res.warn("HYDRATE_FAILED", fmt.Sprintf("%s: %v", pt.gvr, err))
+					}
 					// marking each needed stub that is still a stub gone and unreadable, the ones fetched in full before the failure are kept
 					for _, o := range need {
 						// checking if it was fetched in full, if so its kept

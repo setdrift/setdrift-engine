@@ -73,6 +73,7 @@ var kinds = map[string]Kind{
 	"KUSTOMIZE_LEFT_OUT":           {Class: Warning},
 	"SCOPE_UNKNOWN":                {Class: Warning},
 	"NAMESPACE_CLEARED":            {Class: Warning},
+	"SECRETS_NOT_LISTED":           {Class: Warning},
 	"DUPLICATE_RESOURCE":           {Class: Warning},
 	"PLATFORM_CONFLICT":            {Class: Warning},
 	"CONTROLLER_CREATED":           {Class: Warning},

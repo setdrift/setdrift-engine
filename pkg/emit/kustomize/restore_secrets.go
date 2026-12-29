@@ -49,11 +49,17 @@ func (d *restoreData) secrets(p *playbook) {
 			generated = append(generated, w)
 		}
 	}
-	// checking if there are none of the three, if so theres no step
-	if len(redacted)+len(generated)+len(tokens) == 0 {
+	// invoking unlisted for the note on Secrets the cluster refused, its defined below
+	note := d.unlisted()
+	// checking if there are none of the three and no note, if so theres no step
+	if len(redacted)+len(generated)+len(tokens) == 0 && note == "" {
 		return
 	}
 	p.section("Secrets")
+	// checking if the cluster refused Secrets, if so unlistedSteps lists the ones to make again, its defined below
+	if note != "" {
+		d.unlistedSteps(p, note)
+	}
 	// a tool created some of them empty and the controller only fills them in, so they must exist first
 	var fill, nothing []writtenFile
 	// splitting the generated ones into those to create empty and those their controller creates and writes on its own
@@ -86,6 +92,41 @@ func (d *restoreData) secrets(p *playbook) {
 	// checking if a token Secret holds another redacted value, if so its filled in its file and applied, tokenFillSteps is defined below
 	if len(tokenFiles) > 0 {
 		tokenFillSteps(p, tokenFiles)
+	}
+}
+
+// unlisted gives back the message of the snapshot's first SECRETS_NOT_LISTED finding, empty when the cluster didnt refuse Secrets
+func (d *restoreData) unlisted() string {
+	// going through the snapshot's findings for the one the read adds, collect.SecretsNotListed
+	for _, f := range d.s.GetFindings() {
+		if f.GetCode() == "SECRETS_NOT_LISTED" {
+			return f.GetMessage()
+		}
+	}
+	return ""
+}
+
+// unlistedSteps writes the note on the Secrets the cluster refused, then each Secret the workloads name, to make again with its keys, from the inventory's references
+// the references come from a walk of every object, inventory.SecretReferences in pkg/inventory/secretrefs.go, names and keys only, the export read no value
+func (d *restoreData) unlistedSteps(p *playbook, note string) {
+	p.printf("%s.\n", note)
+	refs := d.s.GetInventory().GetSecretReferences()
+	// checking if no object names one, if so theres nothing to list
+	if len(refs) == 0 {
+		p.printf("\nNo exported object names a Secret.\n")
+		return
+	}
+	p.printf("\nCreate these in the new cluster before the workloads that read them start. They're the Secrets\n" +
+		"the exported objects name, with the keys they read:\n\n")
+	p.printf("| Secret | Keys | Named by |\n|---|---|---|\n")
+	// a row for each Secret, every key when a reference takes them all, like envFrom
+	for _, r := range refs {
+		keys := codeList(r.GetKeys())
+		// checking if a reference takes every key, if so the row says so
+		if r.GetAllKeys() {
+			keys = strings.TrimPrefix(keys+", every key", ", ")
+		}
+		p.printf("| %s | %s | %s |\n", codeCell(r.GetNamespace()+"/"+r.GetName()), keys, cell(comment(strings.Join(r.GetReferencedBy(), ", "))))
 	}
 }
 

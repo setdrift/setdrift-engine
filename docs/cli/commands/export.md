@@ -375,6 +375,8 @@ setdrift export --context prod -o ./prod-export --to gke
 
 Exits `0` when SetDrift couldn't read everything. Without it, such an export is still written whole, but it exits `3`. An export is incomplete when a type couldn't be listed, a namespace refused some types, the credentials could read only some namespaces, or an object was left out because no kustomize build can hold it. The terminal and the export's README.md list each one. Use the flag when you know the credentials can't read everything and the export is still what you want.
 
+A refused Secrets list doesn't make an export incomplete, since view-only roles like AmazonEKSViewPolicy refuse it by design. The export exits `0`, README.md and RESTORE.md say Secrets weren't listed, and RESTORE.md lists the Secrets the exported objects name, with their keys, to create again. If the cluster refuses Secrets and any other type, the export is incomplete.
+
 ```sh
 setdrift export --context stage-reader -o ./stage-export --allow-incomplete
 ```
@@ -393,7 +395,7 @@ When SetDrift couldn't read everything, the terminal lists what it lacks under `
 
 | Exit status | Means |
 |---|---|
-| `0` | The export was written, and SetDrift read everything it was asked to |
+| `0` | The export was written, and SetDrift read everything it was asked to, or everything but Secrets the cluster refused |
 | `1` | An error, printed on stderr |
 | `3` | The export was written, but it's incomplete. `--allow-incomplete` makes this `0` |
 

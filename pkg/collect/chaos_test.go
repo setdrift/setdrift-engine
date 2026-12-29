@@ -1,10 +1,11 @@
-// tests the read for the chaos hunt's repros, CH-1, CH-2, CH-3 and CH-7, each one a type or an object the read used to lose without a word
+// tests the read for the chaos hunt's repros, CH-1, CH-2, CH-3 and CH-7, and a view-only role's refused Secrets, each one a type or an object the read used to lose without a word
 
 package collect_test
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,9 +15,12 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	fakediscovery "k8s.io/client-go/discovery/fake"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
 
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/finding"
 	"setdrift.io/setdrift-engine/pkg/pipeline"
 )
 
@@ -183,6 +187,68 @@ func TestClusterScopedNamespaceCleared(t *testing.T) {
 	}
 	if !strings.Contains(msg, "rbac.authorization.k8s.io/ClusterRole shop/partial-reader") {
 		t.Errorf("%s = %q", collect.NamespaceCleared, msg)
+	}
+}
+
+// viewOnly takes the types and objects of a fake cluster and gives it back with every type readable but core Secrets, refused in every namespace, as EKS's AmazonEKSViewPolicy does
+func viewOnly(types []apiType, objs ...*unstructured.Unstructured) (*fakediscovery.FakeDiscovery, *dynamicfake.FakeDynamicClient) {
+	disc, dyn := fakeCluster(types, objs...)
+	grant(dyn, "viewer", "")
+	dyn.PrependReactor("list", "secrets", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", errors.New("view-only"))
+	})
+	return disc, dyn
+}
+
+// check that a view-only role that refuses only Secrets leaves the read complete, with SecretsNotListed and Secrets still unread in the scope
+// the owner's call, a refused Secrets list is expected of such a role, so its necessary and complete still
+func TestSecretsOnlyRefused(t *testing.T) {
+	pod := owned("v1", "Pod", "web", "p1", nil)
+	pod.Object["spec"] = map[string]any{"containers": []any{map[string]any{"name": "web", "image": "shop/web:1",
+		"env":     []any{map[string]any{"name": "DB_PASSWORD", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "db", "key": "password"}}}},
+		"envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "api-keys"}}}}}}
+	disc, dyn := viewOnly([]apiType{namespaceType, configMapType, secretType, podType}, owned("v1", "Namespace", "shop", "n1", nil), owned("v1", "ConfigMap", "settings", "c1", nil), pod)
+	snap, err := pipeline.New(&collect.ClusterCollector{Discovery: disc, Dynamic: dyn}).Run(context.Background(), raceMeta())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := codes(snap)
+	// checking theres no incomplete finding, and the note
+	for code := range c {
+		if finding.Of(code).Class == finding.Incomplete {
+			t.Errorf("%s: %s, want none incomplete", code, c[code])
+		}
+	}
+	if !strings.HasPrefix(c[collect.SecretsNotListed], "Secrets weren't listed (the cluster's role refuses it, as view-only roles like AmazonEKSViewPolicy do)") {
+		t.Errorf("SECRETS_NOT_LISTED = %q", c[collect.SecretsNotListed])
+	}
+	// checking the scope records Secrets as unread
+	found := false
+	for _, u := range snap.GetScope().GetUnread() {
+		found = found || (u.GetGroup() == "" && u.GetKind() == "Secret")
+	}
+	if !found {
+		t.Errorf("unread = %v, want Secrets", snap.GetScope().GetUnread())
+	}
+	// checking the inventory names the Secrets the Pod reads, by name and key, for RESTORE.md
+	var refs []string
+	for _, r := range snap.GetInventory().GetSecretReferences() {
+		refs = append(refs, fmt.Sprintf("%s/%s%v%v", r.GetNamespace(), r.GetName(), r.GetKeys(), r.GetAllKeys()))
+	}
+	if got := strings.Join(refs, " "); got != "shop/api-keys[]true shop/db[password]false" {
+		t.Errorf("secret references %s", got)
+	}
+	// checking another type refused with Secrets is still incomplete
+	disc, dyn = viewOnly([]apiType{namespaceType, configMapType, secretType}, owned("v1", "Namespace", "shop", "n1", nil))
+	dyn.PrependReactor("list", "configmaps", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "", errors.New("no"))
+	})
+	snap, err = pipeline.New(&collect.ClusterCollector{Discovery: disc, Dynamic: dyn}).Run(context.Background(), raceMeta())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := codes(snap); finding.Of("LIST_FAILED").Class != finding.Incomplete || !strings.Contains(c["LIST_FAILED"], "configmaps") {
+		t.Errorf("codes %v, want LIST_FAILED on ConfigMaps", c)
 	}
 }
 

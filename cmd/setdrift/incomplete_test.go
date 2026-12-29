@@ -143,5 +143,53 @@ func TestCompleteExportExitsZero(t *testing.T) {
 	}
 }
 
+// check that a read the cluster refused only Secrets to, as a view-only role does, exits 0 with the note in the summary, README.md and RESTORE.md
+// and RESTORE.md lists the Secrets the workloads name, names and keys only, while Secrets with another refused type still exit 3
+func TestSecretsOnlyRefusedComplete(t *testing.T) {
+	note := "Secrets weren't listed (the cluster's role refuses it, as view-only roles like AmazonEKSViewPolicy do)"
+	s := findingSnapshot(nil)
+	s.Findings = append(s.Findings, &snapshotv1alpha1.Finding{Code: "SECRETS_NOT_LISTED", Message: note})
+	s.Scope = &snapshotv1alpha1.ReadScope{Unread: []*snapshotv1alpha1.Unread{{Kind: "Secret", Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN}}}
+	s.Inventory = &snapshotv1alpha1.Inventory{SecretReferences: []*snapshotv1alpha1.SecretReference{
+		{Namespace: "shop", Name: "db", Keys: []string{"password"}, ReferencedBy: []string{"Deployment shop/web"}},
+		{Namespace: "shop", Name: "api-keys", AllKeys: true, ReferencedBy: []string{"Deployment shop/web"}},
+	}}
+	if err := (&exportOptions{}).incompleteError(s); err != nil {
+		t.Errorf("Secrets alone refused: %v, want exit 0", err)
+	}
+	var out bytes.Buffer
+	printSummary(&out, s, "out", false, false)
+	if !strings.Contains(out.String(), note) || strings.Contains(out.String(), "Incomplete") {
+		t.Errorf("summary:\n%s", out.String())
+	}
+	dir := t.TempDir()
+	if err := (kustomize.Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(dir, "clusters", "prod", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(strings.Fields(string(b)), " ")
+	}
+	if readme := read("README.md"); !strings.Contains(readme, note) || strings.Contains(readme, "## Incomplete export") {
+		t.Errorf("README.md:\n%s", readme)
+	}
+	restore := read("RESTORE.md")
+	for _, want := range []string{note, "| `shop/db` | `password` | Deployment shop/web |", "| `shop/api-keys` | every key | Deployment shop/web |"} {
+		if !strings.Contains(restore, want) {
+			t.Errorf("RESTORE.md lacks %q:\n%s", want, restore)
+		}
+	}
+	// checking Secrets with another refused type are still incomplete
+	s.Findings = append(s.Findings, &snapshotv1alpha1.Finding{Code: "LIST_FAILED", Message: "/v1, Resource=configmaps: configmaps is forbidden"})
+	err := (&exportOptions{}).incompleteError(s)
+	var ee *exitError
+	if !errors.As(err, &ee) || ee.code != incompleteStatus {
+		t.Errorf("Secrets and ConfigMaps refused: %v, want exit 3", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
