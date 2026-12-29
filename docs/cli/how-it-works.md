@@ -48,6 +48,8 @@ A bare Pod, one no controller owns, is exported as it is. What a webhook added t
 
 For EKS, `AWS_REGION`, `AWS_DEFAULT_REGION` and `AWS_STS_REGIONAL_ENDPOINTS` go too when no one sent them, from the containers whose credentials went. Dapr injects a bare Pod only when an account it allows created it, `system:masters`, a workload controller, or one listed in `dapr_sidecar_injector.allowedServiceAccounts`.
 
+A Pod or Pod template with the `azure.workload.identity/use: "true"` label and `azure.workload.identity/inject-proxy-sidecar` set to a value that reads as off, like `"false"`, gets a warning finding, `AZURE_PROXY_SIDECAR_ON`. The webhook checks only that the key is there, so any value turns on the proxy sidecar. Delete the key to keep the proxy off. A translation to AKS says the same in its notes.
+
 What stays.
 
 - **A field a manager owns -** Anything someone sent, even with the webhook's own name or value, like an `AWS_REGION` set in the Pod's manifest.

@@ -6,18 +6,25 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/rest"
 
+	"setdrift.io/setdrift-engine/internal/discover"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/verify"
 )
@@ -50,6 +57,34 @@ func TestFailReason(t *testing.T) {
 		// invoking failReason on each case, its defined in verify.go
 		if got := failReason(&c.report); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// check that a kustomization building nothing is a terminal error, saying why when the export left out aws-auth and kube-system is checked
+func TestCheckTotalAWSAuthLeftOut(t *testing.T) {
+	left := &kustomize.ExportInfo{Cluster: "acme-shop", AWSAuthLeftOut: true}
+	for _, c := range []struct {
+		name       string
+		info       *kustomize.ExportInfo
+		namespaces []string
+		want       string
+	}{
+		{"left out", left, nil, "no resources to verify: the kustomization builds none. ConfigMap kube-system/aws-auth held only the source cluster's node role mappings, so the export leaves it out"},
+		{"kube-system asked for", left, []string{"kube-system"}, "no resources to verify: the export has none in kube-system. ConfigMap kube-system/aws-auth held only"},
+		{"other namespace", left, []string{"shop"}, "no resources to verify: the export has none in shop"},
+		{"written", &kustomize.ExportInfo{Cluster: "acme-shop"}, nil, "no resources to verify: the kustomization builds none"},
+		{"no export info", nil, nil, "no resources to verify: the kustomization builds none"},
+	} {
+		o := &verifyOptions{namespaces: c.namespaces}
+		// invoking checkTotal with a report that checked nothing, its defined in verify.go
+		_, err := o.checkTotal(nil, nil, c.info, &verify.Report{})
+		if err == nil || !strings.HasPrefix(err.Error(), c.want) {
+			t.Errorf("%s: got %v, want %q", c.name, err, c.want)
+		}
+		// checking if aws-auth is named only when it was left out and kube-system is checked
+		if named := err != nil && strings.Contains(err.Error(), "aws-auth"); named != strings.Contains(c.want, "aws-auth") {
+			t.Errorf("%s: %v", c.name, err)
 		}
 	}
 }
@@ -191,6 +226,42 @@ func TestVerifyPrintsOutsideCluster(t *testing.T) {
 	md := string(verifyMarkdown(d))
 	if !strings.Contains(md, "| Needs a step outside the cluster | 1") || !strings.Contains(md, "## Needs a step outside the cluster (1)") || !strings.Contains(md, "### v1 ServiceAccount shop/reports") {
 		t.Errorf("report:\n%s", md)
+	}
+}
+
+// check that the node role ARNs the export recorded reach the verifier, so it can tell their mappings left out of aws-auth from a real difference
+func TestVerifierAWSAuthNodeRoleARNs(t *testing.T) {
+	// serving the version and the core group the legacy way, all the verifier needs from discovery
+	mux := http.NewServeMux()
+	serve := func(path string, body any) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(body)
+		})
+	}
+	serve("/version", map[string]string{"gitVersion": "v1.31.0"})
+	serve("/api", metav1.APIVersions{Versions: []string{"v1"}})
+	serve("/apis", metav1.APIGroupList{})
+	serve("/api/v1", metav1.APIResourceList{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "nodes", Kind: "Node", Verbs: []string{"list"}}}})
+	s := httptest.NewServer(mux)
+	t.Cleanup(s.Close)
+	// invoking discover.New for a client to that server, its defined in internal/discover/discover.go
+	dc, err := discover.New(&rest.Config{Host: s.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{nodesGVR: "NodeList"})
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	arns := []string{"arn:aws:iam::111122223333:role/acme-nodes", "arn:aws:iam::111122223333:role/shop-nodes"}
+	// invoking verifier with an export info that recorded the ARNs, its defined in verify.go
+	v, _, err := (&verifyOptions{}).verifier(cmd, &kubeContext{name: "prod"}, dc, dyn, &kustomize.ExportInfo{AWSAuthNodeRoleARNs: arns})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(v.AWSAuthNodeRoleARNs, arns) {
+		t.Errorf("verifier AWSAuthNodeRoleARNs = %v, want %v", v.AWSAuthNodeRoleARNs, arns)
 	}
 }
 
