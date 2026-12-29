@@ -1,4 +1,5 @@
 // tests the chart refuses a retired gatekeeper beside a newer collector, the pair helm upgrade --reuse-values leaves, since it keeps the old chart's defaults
+// and a gatekeeper beside a collector older than its contract needs, the pair an agent pinned by tag leaves when the chart's gatekeeper moves on
 
 package agent
 
@@ -73,6 +74,34 @@ func TestRetiredGatekeeper(t *testing.T) {
 			}
 			if c.fails && (!strings.Contains(out, "is retired") || !strings.Contains(out, "--reset-then-reuse-values") || !strings.Contains(out, "values file")) {
 				t.Fatalf("the failure doesn't say how to upgrade\n%s", out)
+			}
+		})
+	}
+}
+
+// check the chart fails on gatekeeper v0.2.1 beside a collector older than v0.6.2, whose snapshots it would lock down on, and renders every other pair
+func TestGatekeeperNeedsNewerAgent(t *testing.T) {
+	needs := []string{"--set", "gatekeeper.image.digest=", "--set", "gatekeeper.image.tag=v0.2.1"}
+	for _, c := range []struct {
+		name, appVersion string
+		args             []string
+		fails            bool
+	}{
+		{"an older agent tag you set", "v0.7.0", append([]string{"--set", "image.tag=v0.6.1"}, needs...), true},
+		{"an older chart's own agent", "v0.6.1", needs, true},
+		{"the first agent it fits", "v0.6.2", needs, false},
+		{"a newer agent", "v0.7.0", needs, false},
+		{"a newer prerelease", "v0.7.0-rc.1", needs, false},
+		{"a collector you pin by digest", "v0.6.1", append([]string{"--set", "image.digest=sha256:" + strings.Repeat("b", 64)}, needs...), false},
+		{"an older gatekeeper", "v0.6.1", []string{"--set", "gatekeeper.image.digest=", "--set", "gatekeeper.image.tag=v0.2.0"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out := renderAt(t, c.appVersion, c.args...)
+			if c.fails != (out != "") {
+				t.Fatalf("helm template failed %v, want %v\n%s", out != "", c.fails, out)
+			}
+			if c.fails && (!strings.Contains(out, "needs agent v0.6.2 or newer") || !strings.Contains(out, "image.tag")) {
+				t.Fatalf("the failure doesn't say how to fix it\n%s", out)
 			}
 		})
 	}

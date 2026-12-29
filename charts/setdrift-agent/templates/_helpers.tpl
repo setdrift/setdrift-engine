@@ -239,3 +239,33 @@ a collector you pin by image.tag or image.digest is yours and passes */}}
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{/* refuses a gatekeeper beside a collector older than its contract needs, the pair an agent pinned by image.tag leaves when the chart's default gatekeeper moves on
+a newer contract can refuse what an older collector leaves in, gatekeeper v0.2.1 refuses a Secret's copy in an annotation, like Rancher's and k3s's objectset.rio.cattle.io/applied, which only collectors after v0.6.1 drop
+each such gatekeeper, by digest or else by tag, maps to the first agent version it fits; a collector pinned by image.digest alone has no version to compare and passes */}}
+{{- define "setdrift-agent.gatekeeperNeeds" -}}
+{{- $digests := dict }}
+{{- $tags := dict
+  "v0.2.1" "v0.6.2"
+}}
+{{- $image := dig "image" dict (.Values.gatekeeper | default dict) }}
+{{- $digest := dig "digest" "" $image | toString }}
+{{- $tag := dig "tag" "" $image | toString }}
+{{- $name := $digest }}
+{{- $first := get $digests $digest }}
+{{- if not $first }}
+{{- $name = $tag }}
+{{- $first = get $tags $tag }}
+{{- end }}
+{{- $agentImage := .Values.image | default dict }}
+{{- $agent := dig "tag" "" $agentImage | toString }}
+{{- if and (not $agent) (not (dig "digest" "" $agentImage)) }}
+{{- $agent = .Chart.AppVersion }}
+{{- end }}
+{{- $semver := "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$" }}
+{{- if and $first $agent (regexMatch $semver $agent) }}
+{{- if lt ((semver $agent).Compare (semver $first)) 0 }}
+{{- fail (printf "gatekeeper %s needs agent %s or newer: its contract refuses a Secret's copy in an annotation, like Rancher's objectset.rio.cattle.io/applied, which agent %s leaves in, and it would lock down. Set image.tag to %s or newer, or set gatekeeper.image.digest to the gatekeeper release that fits agent %s" $name $first $agent $first $agent) }}
+{{- end }}
+{{- end }}
+{{- end -}}
