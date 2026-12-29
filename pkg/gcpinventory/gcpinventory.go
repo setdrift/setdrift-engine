@@ -174,6 +174,11 @@ var disabledStyle = map[string]bool{
 	"cloudRunConfig":           true,
 }
 
+// onByDefault are the add-ons GKE turns on unless asked not to, so one the API leaves out is on
+// HttpLoadBalancing, "This add-on is enabled by default", https://cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress read 2026-12-29
+// a disabled field left out is false, so the add-on is on, as the JSON form of the API omits a false field
+var onByDefault = map[string]bool{"httpLoadBalancing": true}
+
 // settings copies the cluster's settings into the inventory, pools sorted by name and add-ons that are turned on
 func settings(inv *snapshotv1alpha1.GcpInventory, gc *gkeCluster) {
 	inv.Location = cmp.Or(gc.Location, inv.Location)
@@ -199,6 +204,12 @@ func settings(inv *snapshotv1alpha1.GcpInventory, gc *gkeCluster) {
 		enabled, _ := a["enabled"].(bool)
 		// checking if the add-on is on, by disabled being false or enabled being true depending on its style
 		if disabledStyle[name] && !disabled || !disabledStyle[name] && enabled {
+			inv.Addons = append(inv.Addons, name)
+		}
+	}
+	// an add-on on by default the API leaves out is on, never read as off
+	for name := range onByDefault {
+		if _, ok := gc.AddonsConfig[name]; !ok {
 			inv.Addons = append(inv.Addons, name)
 		}
 	}

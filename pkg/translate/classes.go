@@ -26,12 +26,13 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	var rd capability.IngressReading
 	// checking if its served by a controller that runs as a cloud add-on, like GKE's Ingress controller, if so it serves it only while the add-on is on
 	// invoking IngressAddon for the add-on's state, its defined in pkg/capability/ingress.go
-	switch t.m.IngressAddon(s, t.from, t.ingressFacts) {
+	switch addon := t.m.IngressAddon(s, t.from, t.ingressFacts); {
 	// with the add-on off nothing on the source serves it
-	case capability.AddonOff:
+	case addon == capability.AddonOff:
 		s = nil
 	// without the cloud inventory the add-on can't be read, so a public reading is a decision, internal until the user chooses, internal is internal either way
-	case capability.AddonUnknown:
+	// within one cloud the Ingress stays as it is, so theres nothing to decide
+	case addon == capability.AddonUnknown && t.foreign([]platform.Distribution{s.Platform}):
 		// invoking ReadIngressExposure for what it is while the add-on is on, its defined in pkg/capability/ingress.go
 		if on := t.m.ReadIngressExposure(s, o.Object, t.ingressFacts); on.Exposure == "external" {
 			what := fmt.Sprintf("%s is external (%s) only while the cluster's %s add-on runs %s's Ingress controller, and an export without --cloud doesn't show the add-on. Internal is taken until you choose. Choose external if the add-on is on and it should stay public on %s", ref, on.By, s.Reader.Addon, t.m.For(t.from).Name, t.tgt.Name)
@@ -43,6 +44,10 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		}
 	}
 	cls := "(none)"
+	// the class it's served by, named by annotation or IngressClass, for the README
+	if s != nil && s.Class != "" {
+		cls = s.Class
+	}
 	switch {
 	// checking if it names no class, no source controller is shown to serve it, and the target serves such an Ingress as public, if so the user decides, never left to the target's default
 	case s == nil && clsName == "" && ann["kubernetes.io/ingress.class"] == "" && t.from != t.tgt.Distribution && t.classlessPublic():
@@ -57,9 +62,6 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	case s == nil || !t.foreign([]platform.Distribution{s.Platform}):
 		return
 	default:
-		if s.Class != "" {
-			cls = s.Class
-		}
 		// invoking ReadIngressExposure to read whether its internal or external by that controller's rules, its defined in pkg/capability/ingress.go
 		rd = t.m.ReadIngressExposure(s, o.Object, t.ingressFacts)
 	}

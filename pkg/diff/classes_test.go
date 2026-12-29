@@ -3,10 +3,12 @@
 package diff
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 
+	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -407,6 +409,23 @@ func TestIngressClassesUnreadCount(t *testing.T) {
 		if counts := !c.EnvOnly() && hasReason(c, "load balancer exposure differs: unknown in eks-prod"); counts == (name == "listed") {
 			t.Errorf("%s: fields %+v, reasons %q", name, c.Fields, c.Reasons)
 		}
+	}
+}
+
+// check that two sides with the same gce Ingress, neither showing GKE's HttpLoadBalancing add-on, never read as the same exposure, the add-on may be on one and off on the other
+// diff pairs exposures only across two clouds, so this reads the pairing directly, as one built for two GKE sides would
+func TestIngressGKEAddonUnreadBothSides(t *testing.T) {
+	m := featureMap(t)
+	a := identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, ""))
+	b := identitySnap("gke-dr", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, ""))
+	p := &cloudPairs{m: m, a: sideOf(m, a, "gke-prod", platform.GKE), b: sideOf(m, b, "gke-dr", platform.GKE)}
+	var ing map[string]any
+	if err := json.Unmarshal([]byte(a.Resources[0].GetManifestJson()), &ing); err != nil {
+		t.Fatal(err)
+	}
+	c := &cloudChange{p: p, k: Key{Group: "networking.k8s.io", Kind: "Ingress", Namespace: "shop", Name: "web"}, ma: ing, mb: ing, lb: true}
+	if f, why := c.exposure(); f == nil || !strings.Contains(why, "unknown in gke-prod") {
+		t.Errorf("field %+v, %q", f, why)
 	}
 }
 
