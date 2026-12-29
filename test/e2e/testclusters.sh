@@ -574,6 +574,14 @@ empty() {
   say "$name is empty: no test namespace, load balancer, claim, volume or loose disk left"
 }
 
+# empty_fixture_done gives back the fixture's lock as empty_fixture exits, however it ends, with its status
+empty_fixture_done() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  e2e_unlock
+  exit "$rc"
+}
+
 # empty_fixture deletes what the run in E2E_FIXTURE_RUN made in the fixture and in the cloud, then checks nothing of it is left
 # it never deletes by a namespace list as empty does on the std clusters, since the fixture runs the agent, acme/shop and on Azure CI runners
 # the record of what the run made is $E2E_FIXTURE_RECORD, which fixture.sh keeps in the run's folder, or a new one
@@ -583,7 +591,7 @@ empty_fixture() {
   fx_check_run || exit 2
   e2e_studio_only "empty $cloud fixture" || exit 1
   e2e_lock "testcluster-$cloud-fixture" || { say "REFUSED: a run holds the fixture's lock, empty $cloud fixture waits for it to end"; exit 1; }
-  trap e2e_unlock EXIT
+  trap empty_fixture_done EXIT
   name=$(cluster_of "$mode")
   check_login || exit 1
   running "$name" || { say "$name isn't running, up it first"; exit 1; }
@@ -830,6 +838,7 @@ case $cmd in
     ;;
   *) usage ;;
 esac
+e2e_done=1
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
