@@ -73,11 +73,14 @@ type Overview struct {
 	AWSAuthLeftOut bool
 	// AWSAuthUnread tells if kube-system's aws-auth has the AWS_AUTH_ROLES_UNREAD finding, its mapRoles couldnt be read, so it was kept as written and may still map the source's node roles
 	AWSAuthUnread bool
-	// Incomplete are the findings that mean the export lacks what the source holds, each as "<message> (<CODE>)", see finding.Incomplete
-	// export prints them and exits 3 for them unless --allow-incomplete is given
+	// Incomplete are the findings that mean the export lacks what the source holds, each as "<message> (<CODE>)", for README.md, see finding.Incomplete
+	// a message ending with an error a cluster gave is written as finding.Safe gives it, without the error's text
+	// export exits 3 for them unless --allow-incomplete is given
 	Incomplete []string
-	// Warnings are the findings shown as warnings, each as "<message> (<CODE>)", with the resource first for one on a resource, see finding.Warning
+	// Warnings are the findings shown as warnings, each as "<message> (<CODE>)", with the resource first for one on a resource, for README.md, see finding.Warning
 	Warnings []string
+	// IncompleteShown and WarningsShown are the same findings for the terminal, with the error text kept but each credential in it replaced, see shownText
+	IncompleteShown, WarningsShown []string
 }
 
 // Held is a resource written to redacted/ for a secret value in its manifest
@@ -174,19 +177,37 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 
 // listed takes a finding and the resource its on, empty for one about the read itself, and keeps it in Incomplete or Warnings by its class
 // invoking finding.Of for the class, its defined in pkg/finding/finding.go, a code without one is a warning
+// the README line has finding.Safe's wording for a message ending with an error a cluster gave, the terminal one invoking shownText for the message, its defined below
 func (o *Overview) listed(f *snapshotv1alpha1.Finding, on string) {
-	line := f.GetMessage() + " (" + f.GetCode() + ")"
-	// checking if its about a resource, if so the resource goes first
-	if on != "" {
-		line = on + ": " + line
+	line := func(msg string) string {
+		l := msg + " (" + f.GetCode() + ")"
+		// checking if its about a resource, if so the resource goes first
+		if on != "" {
+			l = on + ": " + l
+		}
+		return l
 	}
+	readme, shown := line(finding.Safe(f.GetCode(), f.GetMessage())), line(shownText(f.GetMessage()))
 	// checking the finding's class, the others are shown by a section of their own or stay in the snapshot
 	switch finding.Of(f.GetCode()).Class {
 	case finding.Incomplete:
-		o.Incomplete = append(o.Incomplete, line)
+		o.Incomplete, o.IncompleteShown = append(o.Incomplete, readme), append(o.IncompleteShown, shown)
 	case finding.Warning:
-		o.Warnings = append(o.Warnings, line)
+		o.Warnings, o.WarningsShown = append(o.Warnings, readme), append(o.WarningsShown, shown)
 	}
+}
+
+// shownText takes a finding's message and gives it back for the terminal, each word that reads as a credential replaced by redact.Placeholder, the summary cuts each line to two terminal lines
+// an error a cluster or a webhook gave can quote what it was sent, which never went through the redactor, invoking redact.HasCredential on each word, its defined in pkg/redact/embedded.go
+func shownText(msg string) string {
+	words := strings.Fields(msg)
+	// going through each word, without the punctuation around it
+	for i, w := range words {
+		if redact.HasCredential(strings.Trim(w, `"',;:()[]{}`)) {
+			words[i] = redact.Placeholder
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // incompleteMarkdown builds README.md's section on what the export lacks, empty when it lacks nothing

@@ -18,16 +18,17 @@ import (
 // builders are the functions that take a finding code, by name, and the place of the code among their arguments
 var builders = map[string]int{"NewFinding": 1, "AddFinding": 1, "warn": 0}
 
-// sourceCodes reads every non-test Go file under the module and gives back each finding code it writes, with where
-// a code given as a parameter of the function around it is followed to every call of that function, one level at a time
+// file is a parsed Go file with the folder of its package
+type file struct {
+	pkg string
+	f   *ast.File
+}
+
+// sourceCodes reads every non-test Go file under the module and gives back each finding code it writes, with where, invoking scan, its defined below
 func sourceCodes(t *testing.T) map[string]string {
 	t.Helper()
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
-	type file struct {
-		pkg string
-		f   *ast.File
-	}
 	var files []file
 	// walking the module for its non-test Go files, generated protobuf and test data aside
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -54,10 +55,25 @@ func sourceCodes(t *testing.T) map[string]string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	codes, unresolved := scan(fset, files)
+	// checking if some code couldnt be read, a variable that isnt a parameter, if so the test cant vouch for it
+	if len(unresolved) > 0 {
+		t.Errorf("a finding code that isn't a constant, a string or a parameter, so this test can't read it; name it with a constant:\n%s", strings.Join(unresolved, "\n"))
+	}
+	return codes
+}
+
+// scan takes parsed files and gives back each finding code they write, with where, and where a code couldnt be read
+// codes are read from calls of resource.NewFinding, AddFinding and Result.warn, from Finding literals and from assignments to a Code field
+// a code given as a parameter of the function around it is followed to every call of that function, one level at a time
+func scan(fset *token.FileSet, files []file) (map[string]string, []string) {
 	// the string constants of each package by name, and of all packages by package name and name for pkg.Name
 	consts := map[string]map[string]string{}
 	byPkgName := map[string]string{}
+	// pkgNames are the names of the module's packages
+	pkgNames := map[string]bool{}
 	for _, fl := range files {
+		pkgNames[fl.f.Name.Name] = true
 		if consts[fl.pkg] == nil {
 			consts[fl.pkg] = map[string]string{}
 		}
@@ -150,8 +166,15 @@ func sourceCodes(t *testing.T) map[string]string {
 						where = fset.Position(x.Pos()).String()
 						resolve(fl.pkg, fn, x.Args[i], where)
 					case *ast.CompositeLit:
-						sel, ok := x.Type.(*ast.SelectorExpr)
-						if !ok || sel.Sel.Name != "Finding" {
+						// checking if its a Finding, as snapshotv1alpha1.Finding or as Finding inside its own package
+						name := ""
+						switch ty := x.Type.(type) {
+						case *ast.SelectorExpr:
+							name = ty.Sel.Name
+						case *ast.Ident:
+							name = ty.Name
+						}
+						if name != "Finding" {
 							return true
 						}
 						for _, el := range x.Elts {
@@ -159,6 +182,21 @@ func sourceCodes(t *testing.T) map[string]string {
 							if k, _ := kv.Key.(*ast.Ident); ok && k != nil && k.Name == "Code" {
 								resolve(fl.pkg, fn, kv.Value, fset.Position(kv.Pos()).String())
 							}
+						}
+					case *ast.AssignStmt:
+						// checking each assignment to a Code field, like f.Code = "X"
+						for i, l := range x.Lhs {
+							sel, ok := l.(*ast.SelectorExpr)
+							if !ok || sel.Sel.Name != "Code" || i >= len(x.Rhs) {
+								continue
+							}
+							// checking if its a constant of a package outside the module, like http.StatusNotFound for a metav1.Status, if so its not a finding's
+							if r, ok := x.Rhs[i].(*ast.SelectorExpr); ok {
+								if p, ok := r.X.(*ast.Ident); ok && !pkgNames[p.Name] {
+									continue
+								}
+							}
+							resolve(fl.pkg, fn, x.Rhs[i], fset.Position(x.Pos()).String())
 						}
 					}
 					return true
@@ -169,12 +207,44 @@ func sourceCodes(t *testing.T) map[string]string {
 			break
 		}
 	}
-	// checking if some code couldnt be read, a variable that isnt a parameter, if so the test cant vouch for it
 	slices.Sort(unresolved)
-	if unresolved = slices.Compact(unresolved); len(unresolved) > 0 {
-		t.Errorf("a finding code that isn't a constant, a string or a parameter, so this test can't read it; name it with a constant:\n%s", strings.Join(unresolved, "\n"))
+	return codes, slices.Compact(unresolved)
+}
+
+// TestScanFindsEveryWay checks scan reads a code however its set, so a code set some other way cant slip past TestEveryCodeHasAClass
+func TestScanFindsEveryWay(t *testing.T) {
+	src := `package mutant
+
+const named = "BY_CONSTANT"
+
+func build(code string) { _ = resource.NewFinding(0, code, "") }
+
+func all() {
+	_ = resource.NewFinding(0, "BY_CALL", "")
+	_ = &snapshotv1alpha1.Finding{Code: named}
+	_ = Finding{Code: "IN_ITS_PACKAGE"}
+	f := &snapshotv1alpha1.Finding{}
+	f.Code = "BY_ASSIGNMENT"
+	st := metav1.Status{}
+	st.Code = http.StatusNotFound
+	build("THROUGH_A_PARAMETER")
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "mutant.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return codes
+	codes, unresolved := scan(fset, []file{{pkg: "mutant", f: f}})
+	// checking every way is found, and nothing is left unread
+	for _, want := range []string{"BY_CONSTANT", "BY_CALL", "IN_ITS_PACKAGE", "BY_ASSIGNMENT", "THROUGH_A_PARAMETER"} {
+		if _, ok := codes[want]; !ok {
+			t.Errorf("scan missed %s, found %v", want, codes)
+		}
+	}
+	if len(unresolved) > 0 {
+		t.Errorf("unresolved %v", unresolved)
+	}
 }
 
 // TestEveryCodeHasAClass fails on a finding code the code writes that has no class here, and on a class for a code nothing writes
@@ -209,6 +279,29 @@ func TestQuietAndElsewhereSayWhy(t *testing.T) {
 		case Incomplete, Warning:
 		default:
 			t.Errorf("%s has no class", code)
+		}
+	}
+}
+
+// TestSafe checks a message ending with a cluster's error is written without it, by its reason class, and any other as it is
+func TestSafe(t *testing.T) {
+	for msg, want := range map[string]string{
+		`apps/v1, Resource=deployments: deployments.apps is forbidden: User "x" cannot list`: "apps/v1, Resource=deployments couldn't be listed (forbidden)",
+		"acme.io/v1, Resource=widgets: conversion webhook for acme.io/v1 failed: a secret":   "acme.io/v1, Resource=widgets couldn't be listed (webhook failed)",
+		"acme.io/v1, Resource=widgets: context deadline exceeded":                            "acme.io/v1, Resource=widgets couldn't be listed (timeout)",
+		"acme.io/v1, Resource=widgets: the server has asked for the client to retry":         "acme.io/v1, Resource=widgets couldn't be listed (other)",
+	} {
+		if got := Safe("LIST_FAILED", msg); got != want {
+			t.Errorf("Safe(%q) = %q, want %q", msg, got, want)
+		}
+	}
+	if got := Safe("NAMESPACE_CLEARED", "a: b"); got != "a: b" {
+		t.Errorf("Safe on a message without an error = %q", got)
+	}
+	// checking every code with Error wording names at most one subject
+	for code, k := range kinds {
+		if strings.Count(k.Error, "%") > 1 || (strings.Contains(k.Error, "%") && !strings.Contains(k.Error, "%s")) {
+			t.Errorf("%s: Error %q", code, k.Error)
 		}
 	}
 }

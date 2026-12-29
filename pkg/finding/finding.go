@@ -3,7 +3,11 @@
 // a Warning is printed and listed, an Elsewhere one has a section of its own, and a Quiet one stays in the snapshot for a stated reason
 package finding
 
-import "slices"
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
 
 // Class is what an export does with a finding
 type Class int
@@ -39,28 +43,31 @@ func (c Class) String() string {
 type Kind struct {
 	Class Class
 	Why   string
+	// Error is set for a code whose message ends with an error the API server, a webhook or the network gave, which can quote what it was sent
+	// its what README.md writes in place of the message, with %s for the part of the message before its first ": ", like the type, see Safe
+	Error string
 }
 
 // kinds is every finding code SetDrift writes, by class, finding_test.go fails on a code missing here
 // a code missing here at run time is a Warning, see Of
 var kinds = map[string]Kind{
 	// what the read left out, so the export lacks what the source holds
-	"DISCOVERY_PARTIAL":           {Class: Incomplete},
-	"DISCOVERY_BAD_GROUP_VERSION": {Class: Incomplete},
+	"DISCOVERY_PARTIAL":           {Class: Incomplete, Error: "discovery couldn't read some API groups, so their types weren't read"},
+	"DISCOVERY_BAD_GROUP_VERSION": {Class: Incomplete, Error: "discovery gave an API group version it couldn't read, so its types weren't read"},
 	"DISCOVERY_BAD_KIND":          {Class: Incomplete},
-	"LIST_FAILED":                 {Class: Incomplete},
+	"LIST_FAILED":                 {Class: Incomplete, Error: "%s couldn't be listed"},
 	"LIST_DENIED":                 {Class: Incomplete},
-	"HYDRATE_FAILED":              {Class: Incomplete},
-	"NAMESPACE_GET_FAILED":        {Class: Incomplete},
+	"HYDRATE_FAILED":              {Class: Incomplete, Error: "%s couldn't be read in full"},
+	"NAMESPACE_GET_FAILED":        {Class: Incomplete, Error: "%s couldn't be read"},
 	"NAMESPACE_SCOPED_ACCESS":     {Class: Incomplete},
 	"NAMESPACE_READABLE_ONLY":     {Class: Incomplete},
 	"UNBUILDABLE_KEY_SKIPPED":     {Class: Incomplete},
 
 	// shown as warnings
-	"SERVER_VERSION_UNKNOWN":       {Class: Warning},
+	"SERVER_VERSION_UNKNOWN":       {Class: Warning, Error: "the API server's version couldn't be read"},
 	"NAMESPACE_NOT_FOUND":          {Class: Warning},
-	"OWNER_GET_FAILED":             {Class: Warning},
-	"LIST_STORAGE_VERSION":         {Class: Warning},
+	"OWNER_GET_FAILED":             {Class: Warning, Error: "%s, an owner of an object, couldn't be read"},
+	"LIST_STORAGE_VERSION":         {Class: Warning, Error: "%s was read at the version its CustomResourceDefinition stores, as its preferred version failed"},
 	"NOT_MANIFEST_SKIPPED":         {Class: Warning},
 	"UNNAMED_SKIPPED":              {Class: Warning},
 	"KUSTOMIZE_LEFT_OUT":           {Class: Warning},
@@ -130,6 +137,39 @@ func Of(code string) Kind {
 		return k
 	}
 	return Kind{Class: Warning}
+}
+
+// Safe takes a finding's code and message and gives back what README.md writes for it, the message itself unless its code ends it with an error
+// for one that does, its the code's Error with the part before the first ": " in it, and the reason class, so no error text a cluster gave, which can quote an object, reaches Git
+func Safe(code, msg string) string {
+	k := Of(code)
+	// checking if the message ends with an error, if not its written as it is
+	if k.Error == "" {
+		return msg
+	}
+	line := k.Error
+	// checking if the wording names what failed, if so its the part of the message before the error
+	if strings.Contains(line, "%s") {
+		subject, _, _ := strings.Cut(msg, ": ")
+		line = fmt.Sprintf(line, subject)
+	}
+	// invoking Reason for the class of the error, its defined below
+	return line + " (" + Reason(msg) + ")"
+}
+
+// Reason takes an error's text and gives back its class, forbidden, webhook failed, timeout or other, the words README.md writes in place of the text
+func Reason(msg string) string {
+	m := strings.ToLower(msg)
+	// checking the error's words, a webhook first, as its error can carry a refusal or a timeout of its own
+	switch {
+	case strings.Contains(m, "webhook"):
+		return "webhook failed"
+	case strings.Contains(m, "forbidden"), strings.Contains(m, "unauthorized"):
+		return "forbidden"
+	case strings.Contains(m, "timeout"), strings.Contains(m, "timed out"), strings.Contains(m, "deadline exceeded"):
+		return "timeout"
+	}
+	return "other"
 }
 
 // Codes takes a class and gives back every code of it, sorted, for the tests that check each is shown

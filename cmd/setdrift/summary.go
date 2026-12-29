@@ -209,7 +209,7 @@ func printIncomplete(w io.Writer, ov kustomize.Overview) {
 		return
 	}
 	// invoking printList to print them, its defined above
-	printList(w, fmt.Sprintf("Incomplete: SetDrift couldn't read everything (%s), so applying this export leaves out what it lacks:", text.Plural(len(ov.Incomplete), "finding", "findings")), ov.Incomplete)
+	printList(w, fmt.Sprintf("Incomplete: SetDrift couldn't read everything (%s), so applying this export leaves out what it lacks:", text.Plural(len(ov.Incomplete), "finding", "findings")), ov.IncompleteShown)
 }
 
 // printFound takes the overview and prints what the export found, what was applied by hand, what was held back for secret values in the manifest, the node roles left out of aws-auth, and an aws-auth kept as written for a mapRoles it couldnt read
@@ -250,7 +250,7 @@ func printFound(w io.Writer, ov kustomize.Overview) {
 	}
 	// checking if there are warnings, if so invoking printList to print them, its defined above
 	if len(ov.Warnings) > 0 {
-		printList(w, "Warnings:", ov.Warnings)
+		printList(w, "Warnings:", ov.WarningsShown)
 	}
 }
 

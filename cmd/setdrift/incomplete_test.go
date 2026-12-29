@@ -53,7 +53,10 @@ func TestIncompleteAndWarningsShown(t *testing.T) {
 				if !strings.Contains(out.String(), want) {
 					t.Errorf("%s (%v): the summary lacks %q:\n%s", code, class, want, out.String())
 				}
-				if !strings.Contains(strings.ToLower(flat), strings.ToLower(want)) {
+			}
+			// README.md has the message, or for one ending with a cluster's error, finding.Safe's wording without it
+			for _, msg := range []string{"read " + strings.ToLower(code), "on " + strings.ToLower(code)} {
+				if want := finding.Safe(code, msg); !strings.Contains(strings.ToLower(flat), strings.ToLower(want)) {
 					t.Errorf("%s (%v): README.md lacks %q:\n%s", code, class, want, readme)
 				}
 			}
@@ -71,6 +74,42 @@ func TestIncompleteAndWarningsShown(t *testing.T) {
 				t.Errorf("%s (%v): incompleteError = %v", code, class, err)
 			}
 		}
+	}
+}
+
+// check that a conversion webhook's error, which can quote the object it was sent, never reaches README.md, and reaches the terminal with its credentials replaced
+func TestErrorTextKeptOutOfReadme(t *testing.T) {
+	// a fake token, put together so no scanner reads it as a real one
+	token := "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+	s := findingSnapshot(nil)
+	s.Findings = append(s.Findings,
+		&snapshotv1alpha1.Finding{Code: "LIST_FAILED", Message: `acme.io/v1, Resource=widgets: conversion webhook for acme.io/v1, Kind=Widget failed: spec.apiToken "` + token + `" is invalid`},
+		&snapshotv1alpha1.Finding{Code: "LIST_STORAGE_VERSION", Message: "widgets.acme.io: read at v1alpha1, the version its CustomResourceDefinition stores, which needs no conversion, and the export writes it at v1alpha1, as reading it at its preferred version v1 failed: conversion webhook said token=" + token})
+	var out bytes.Buffer
+	printSummary(&out, s, "out", false, false)
+	dir := t.TempDir()
+	if err := (kustomize.Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	readme, err := os.ReadFile(filepath.Join(dir, "clusters", "prod", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat := strings.Join(strings.Fields(string(readme)), " ")
+	// checking README.md has the type and the reason class, and none of the error's text
+	for _, want := range []string{"acme.io/v1, Resource=widgets couldn't be listed (webhook failed) (LIST_FAILED)", "widgets.acme.io was read at the version its CustomResourceDefinition stores"} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("README.md lacks %q:\n%s", want, readme)
+		}
+	}
+	for _, leak := range []string{token, "apiToken", "is invalid"} {
+		if strings.Contains(string(readme), leak) {
+			t.Errorf("README.md has %q from the error:\n%s", leak, readme)
+		}
+	}
+	// checking the terminal shows the error, without the token
+	if strings.Contains(out.String(), token) || !strings.Contains(out.String(), "conversion webhook") {
+		t.Errorf("summary:\n%s", out.String())
 	}
 }
 
