@@ -322,8 +322,8 @@ func (a *Agent) unreadFinding(s *snapshotv1alpha1.Snapshot, st unreadState) []Un
 		// an aggregated API's group is opt-in even when a CRD has it too, since the APIService takes its version and granting the group grants its subresources
 		case aggregated[g.Group] != "":
 			optional = append(optional, g)
-		case !known && !crds[g.Group] && !slices.Contains(builtinGroups, g.Group):
-			// it may be an aggregated API, so it's held back from the fix
+		case !known && !slices.Contains(builtinGroups, g.Group):
+			// it may be an aggregated API, a CRD's group too, which the chart's lookup leaves out when one serves it, so it's held back from the fix
 			aggregated[g.Group] = unknownService
 			optional = append(optional, g)
 		default:
@@ -338,10 +338,10 @@ func (a *Agent) unreadFinding(s *snapshotv1alpha1.Snapshot, st unreadState) []Un
 		}
 	}
 	if len(fix) > 0 {
-		a.unreadGroupsFinding(s, fix, a.extraGroups(granted, crds, pending))
+		a.unreadGroupsFinding(s, fix, a.extraGroups(granted, crds, aggregated, known, pending))
 	}
 	for _, g := range optional {
-		a.aggregatedFinding(s, g, aggregated[g.Group], a.extraGroups(granted, crds, append(slices.Clone(pending), g.Group)))
+		a.aggregatedFinding(s, g, aggregated[g.Group], a.extraGroups(granted, crds, aggregated, known, append(slices.Clone(pending), g.Group)))
 	}
 	return unreadGroups(byGroup)
 }
@@ -377,15 +377,17 @@ func listedKinds(s *snapshotv1alpha1.Snapshot) map[schema.GroupKind]bool {
 }
 
 // extraGroups gives back what rbac.extraApiGroups must hold to grant add: add, and every group the rules grant now that isn't built in,
-// since a list set on the command line replaces the one there; with CRD groups looked up at install, a CRD's group comes back by itself and is left out
+// since a list set on the command line replaces the one there; with CRD groups looked up at install, a CRD's group comes back by itself and is left out,
+// unless an aggregated API serves it, or may when the APIServices weren't read, since the lookup leaves those out
 // nil when add is empty, so the command needs no list
-func (a *Agent) extraGroups(granted []string, crds map[string]bool, add []string) []string {
+func (a *Agent) extraGroups(granted []string, crds map[string]bool, aggregated map[string]string, known bool, add []string) []string {
 	if len(add) == 0 {
 		return nil
 	}
 	out := slices.Clone(add)
 	for _, g := range granted {
-		if lookup := a.RBACMode == RBACLookup || a.RBACMode == ""; lookup && crds[g] {
+		// a CRD group the lookup grants again is left out, but not one an aggregated API serves, or may, which the lookup leaves out and only this list opts in
+		if lookup := a.RBACMode == RBACLookup || a.RBACMode == ""; lookup && crds[g] && known && aggregated[g] == "" {
 			continue
 		}
 		if !slices.Contains(out, g) && !slices.Contains(neverRead, g) && !slices.Contains(builtinGroups, g) && len(validation.IsDNS1123Subdomain(g)) == 0 {

@@ -518,6 +518,34 @@ func TestUnreadFindingCheckedAggregated(t *testing.T) {
 	mustSay(t, opt[0].GetMessage(), "is an aggregated API, served by the Service acme/metrics-api", "imagestreams/secrets", "no-Secrets boundary")
 }
 
+// check that in lookup mode a fix's command keeps a granted CRD group an aggregated API serves, or may, since the lookup leaves it out and only the list opts it in,
+// and leaves out a plain CRD group the lookup grants again
+func TestUnreadFindingKeepsOptIn(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		st    unreadState
+		keeps bool
+	}{
+		{"aggregated", unreadState{apiServices: true, aggregated: map[string]string{"cilium.io": "the Service kube-system/cilium-api"}}, true},
+		{"plain CRD", unreadState{apiServices: true}, false},
+		{"APIServices unread", unreadState{}, true},
+	} {
+		a := lookupAgent(t)
+		// the CRDs only, so the snapshot holds no APIService
+		s := &snapshotv1alpha1.Snapshot{Resources: unreadSnapshot().GetResources()[:2]}
+		c.st.checked = []UnreadGroup{{Group: "batch", Kinds: []string{"Job"}}}
+		c.st.granted = []string{"cilium.io"}
+		a.unreadFinding(s, c.st)
+		fix := findingsWith(s, snapshot.UnreadGroups)
+		if len(fix) != 1 {
+			t.Fatalf("%s: findings %v", c.name, s.GetFindings())
+		}
+		if kept := strings.Contains(fix[0].GetMessage(), `"cilium.io"`); kept != c.keeps {
+			t.Errorf("%s: the command keeps cilium.io %v, want %v:\n%s", c.name, kept, c.keeps, fix[0].GetMessage())
+		}
+	}
+}
+
 // check that a group a CRD has and an aggregated API serves is optional, never in the fix's command, since the APIService takes its version
 func TestUnreadFindingCRDAndAggregated(t *testing.T) {
 	a := lookupAgent(t)
@@ -539,8 +567,8 @@ func TestUnreadFindingCRDAndAggregated(t *testing.T) {
 	}
 }
 
-// check that when neither the check nor the snapshot read the APIServices, a group that isn't a CRD's or built in is held back as optional, never in the fix's command,
-// and a CRD's group or a built-in one is still fixed
+// check that when neither the check nor the snapshot read the APIServices, a group that isn't built in, a CRD's too, is held back as optional, never in the fix's command,
+// since the chart's lookup leaves out a CRD group an aggregated API serves, and a built-in one is still fixed
 func TestUnreadFindingUnknownAggregated(t *testing.T) {
 	a := lookupAgent(t)
 	s := &snapshotv1alpha1.Snapshot{Resources: unreadSnapshot().GetResources()[:1]}
@@ -550,15 +578,16 @@ func TestUnreadFindingUnknownAggregated(t *testing.T) {
 		{Group: "batch", Kinds: []string{"Job"}},
 	}})
 	fix := findingsWith(s, snapshot.UnreadGroups)
-	if len(fix) != 1 || !slices.Equal(fix[0].GetNames(), []string{"batch", "shop.acme.example.com"}) {
+	if len(fix) != 1 || !slices.Equal(fix[0].GetNames(), []string{"batch"}) {
 		t.Fatalf("fix findings %v", s.GetFindings())
 	}
-	mustNotSay(t, fix[0].GetMessage(), "metrics.acme.example.com")
+	mustNotSay(t, fix[0].GetMessage(), "metrics.acme.example.com", "shop.acme.example.com")
 	opt := findingsWith(s, snapshot.UnreadAggregatedGroup)
-	if len(opt) != 1 || !slices.Equal(opt[0].GetNames(), []string{"metrics.acme.example.com"}) {
+	if len(opt) != 2 || !slices.Equal(opt[0].GetNames(), []string{"metrics.acme.example.com"}) || !slices.Equal(opt[1].GetNames(), []string{"shop.acme.example.com"}) {
 		t.Fatalf("optional findings %v", s.GetFindings())
 	}
 	mustSay(t, opt[0].GetMessage(), "couldn't read the cluster's APIServices, so it can't tell if metrics.acme.example.com (Usage) is an aggregated API")
+	mustSay(t, opt[1].GetMessage(), "couldn't read the cluster's APIServices, so it can't tell if shop.acme.example.com (Cart) is an aggregated API")
 	// a snapshot that listed the APIServices tells, so the group is fixed
 	s = &snapshotv1alpha1.Snapshot{Scope: &snapshotv1alpha1.ReadScope{Listed: []*snapshotv1alpha1.ListedType{{Group: "apiregistration.k8s.io", Kind: "APIService"}}}}
 	a.unreadFinding(s, unreadState{checked: []UnreadGroup{{Group: "metrics.acme.example.com", Kinds: []string{"Usage"}}}})
