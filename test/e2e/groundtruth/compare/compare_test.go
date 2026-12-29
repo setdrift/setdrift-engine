@@ -338,7 +338,7 @@ func TestJudge(t *testing.T) {
 	}
 	// a declared loss passes only when the target shows exactly the loss and the README says it
 	loss := &Case{ID: "lb/aks-private-link", Probe: "private-link", Meaning: MeaningDeclaredLoss, Compare: []string{"exposure", "private_link"},
-		Loss: &Loss{Field: "private_link", Readme: "Private Link service"}, Expect: Expect{Source: map[string]string{"private_link": "true"}},
+		Loss: &Loss{Field: "private_link", Readme: "Private Link service", Target: "false"}, Expect: Expect{Source: map[string]string{"private_link": "true"}},
 		Translate: &Translate{Targets: []string{"gke"}}}
 	src := azure
 	src.Probe = "private-link"
@@ -365,6 +365,11 @@ func TestJudge(t *testing.T) {
 	if res := Judge(loss, lr, src, src, "Private Link service"); res.Status != StatusFail || !strings.Contains(res.Detail, "declared but the target kept") {
 		t.Errorf("a declared loss the target doesnt show: %s %s", res.Status, res.Detail)
 	}
+	other := *loss
+	other.Loss = &Loss{Field: "private_link", Readme: "Private Link service", Target: "maybe"}
+	if res := Judge(&other, lr, src, tgtInternal, "Private Link service"); res.Status != StatusFail || !strings.Contains(res.Detail, "where the declared loss says maybe") {
+		t.Errorf("a loss to another value than declared: %s %s", res.Status, res.Detail)
+	}
 	// expected and decision options
 	fin := &Case{ID: "lb/finalizer-foreign", Probe: "finalizer", Meaning: MeaningExpected, Expect: Expect{Source: map[string]string{"stuck": "true"}, Target: map[string]string{"stuck": "false"}},
 		Translate: &Translate{Targets: []string{"gke"}}}
@@ -389,7 +394,8 @@ func TestJudge(t *testing.T) {
 
 // check that results.tsv reads back, that a skipped case covers nothing and that the release check fails on a skip or a missing case
 func TestReport(t *testing.T) {
-	cs := []*Case{{ID: "lb/a", Covers: []string{"LB1"}}, {ID: "lb/b", Covers: []string{"LB2"}}, {ID: "lb/c", Covers: []string{"LB3"}}}
+	two := &Translate{Targets: []string{"gke", "aks"}}
+	cs := []*Case{{ID: "lb/a", Covers: []string{"LB1"}, Translate: two}, {ID: "lb/b", Covers: []string{"LB2"}, Translate: &Translate{Targets: []string{"gke"}}}, {ID: "lb/c", Covers: []string{"LB3"}}}
 	rs := []Result{
 		{Case: "lb/a", Run: "lb/a@gke", Status: StatusPass, Source: map[string]string{"exposure": "internal"}, Evidence: []string{"x\ty"}},
 		{Case: "lb/a", Run: "lb/a@aks", Status: StatusDeclaredLoss},
@@ -407,11 +413,18 @@ func TestReport(t *testing.T) {
 		t.Errorf("covered %s, want LB1 alone, a skip covers nothing", got)
 	}
 	err = ReleaseCheck(cs, rs)
-	if err == nil || !strings.Contains(err.Error(), "lb/b lb/b@gke skipped") || !strings.Contains(err.Error(), "lb/c has no result") {
+	if err == nil || !strings.Contains(err.Error(), "lb/b lb/b@gke skipped") || !strings.Contains(err.Error(), "lb/c - has no result") {
 		t.Errorf("release check %v", err)
 	}
 	if err := ReleaseCheck(cs[:1], rs[:2]); err != nil {
 		t.Errorf("a clean run failed the release check, %v", err)
+	}
+	// a case with one run key missing covers nothing and fails the release check
+	if got := Covered(cs[:1], rs[:1]); len(got) != 0 {
+		t.Errorf("a case missing its aks run covered %v", got)
+	}
+	if err := ReleaseCheck(cs[:1], rs[:1]); err == nil || !strings.Contains(err.Error(), "lb/a lb/a@aks has no result") {
+		t.Errorf("a missing run key passed the release check, %v", err)
 	}
 	if s := Summarize(rs); s.String() != "1 passed, 1 declared losses, 0 failed, 1 skipped" {
 		t.Error(s)
@@ -427,7 +440,7 @@ func TestSweepSelect(t *testing.T) {
  {"ResourceARN":"arn:aws:elasticloadbalancing:us-east-2:0:loadbalancer/net/k8s-b/3","Tags":[{"Key":"service.k8s.aws/stack","Value":"sd-gt-abcd12345-lb-x/shop"}]},
  {"ResourceARN":"arn:aws:elasticloadbalancing:us-east-2:0:loadbalancer/net/k8s-c/4","Tags":[{"Key":"service.k8s.aws/stack","Value":"kube-system/ingress"},{"Key":"elbv2.k8s.aws/cluster","Value":"sd-aws-fixture-eks"}]},
  {"ResourceARN":"arn:aws:ec2:us-east-2:0:security-group/sg-1","Tags":[{"Key":"elbv2.k8s.aws/cluster","Value":"sd-aws-fixture-eks"}]}]}`
-	got, err := SweepSelect("aws", "abcd1234", []byte(aws), "")
+	got, err := SweepSelect(SweepInput{Cloud: "aws", Run: "abcd1234", Listing: []byte(aws)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,26 +455,74 @@ func TestSweepSelect(t *testing.T) {
  {"kind":"compute#forwardingRule","selfLink":"https://compute/projects/p/regions/r/forwardingRules/a2","description":"{\"kubernetes.io/service-name\":\"default/web\"}"},
  {"kind":"compute#disk","selfLink":"https://compute/projects/p/zones/z/disks/pvc-1","description":"{\"kubernetes.io/created-for/pvc/namespace\":\"sd-gt-abcd1234-st-y\"}"},
  {"kind":"compute#healthCheck","selfLink":"https://compute/projects/p/global/healthChecks/k8s-1","description":"not json"}]`
-	got, err = SweepSelect("gcp", "abcd1234", []byte(gcp), "")
+	got, err = SweepSelect(SweepInput{Cloud: "gcp", Run: "abcd1234", Listing: []byte(gcp)})
 	if err != nil || len(got) != 2 || got[0].Kind != "forwarding-rule" || got[1].Kind != "disk" {
 		t.Errorf("gcp picked %+v, %v", got, err)
 	}
-	azure := `[{"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Network/publicIPAddresses/ip1","type":"Microsoft.Network/publicIPAddresses","tags":{"k8s-azure-service":"sd-gt-abcd1234-lb-x/shop"}},
+	azure := `{"lbs":[],"resources":[{"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Network/publicIPAddresses/ip1","type":"Microsoft.Network/publicIPAddresses","tags":{"k8s-azure-service":"sd-gt-abcd1234-lb-x/shop"}},
  {"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Network/publicIPAddresses/ip2","type":"Microsoft.Network/publicIPAddresses","tags":{"k8s-azure-service":"sd-gt-abcd1234-lb-x/shop,argocd/server"}},
- {"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Compute/disks/pvc-1","type":"Microsoft.Compute/disks","tags":{"kubernetes.io-created-for-pvc-namespace":"sd-gt-abcd1234-st-y"}}]`
-	got, err = SweepSelect("azure", "abcd1234", []byte(azure), "MC_fixture")
+ {"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Compute/disks/pvc-1","type":"Microsoft.Compute/disks","tags":{"kubernetes.io-created-for-pvc-namespace":"sd-gt-abcd1234-st-y"}}]}`
+	got, err = SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(azure), NodeRG: "MC_fixture"})
 	if err != nil || len(got) != 2 || !strings.HasSuffix(got[0].ID, "/ip1") || got[1].Kind != "disk" {
 		t.Errorf("azure picked %+v, %v, an address another Service shares must stay", got, err)
 	}
 	outside := strings.Replace(azure, "resourceGroups/MC_fixture/providers/Microsoft.Compute", "resourceGroups/setdrift-fixtures-rg/providers/Microsoft.Compute", 1)
-	if _, err := SweepSelect("azure", "abcd1234", []byte(outside), "MC_fixture"); err == nil || !strings.Contains(err.Error(), "isnt in") {
+	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(outside), NodeRG: "MC_fixture"}); err == nil || !strings.Contains(err.Error(), "isnt in") {
 		t.Errorf("a tagged resource outside the node group gave %v", err)
 	}
-	if _, err := SweepSelect("azure", "abcd1234", []byte(azure), "setdrift-fixtures-rg"); err == nil {
+	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(azure), NodeRG: "setdrift-fixtures-rg"}); err == nil {
 		t.Error("a group that isnt MC_ was taken")
 	}
-	if _, err := SweepSelect("aws", "", []byte(aws), ""); err == nil {
+	if _, err := SweepSelect(SweepInput{Cloud: "aws", Listing: []byte(aws)}); err == nil {
 		t.Error("an empty run id was taken, it would match every run")
+	}
+	testSweepBlindSpots(t)
+}
+
+// testSweepBlindSpots checks the sweep finds what a tag on the namespace doesnt name, and refuses what it cant delete
+func testSweepBlindSpots(t *testing.T) {
+	const uid = "5f6e7d8c-1111-4111-8111-00000000000b"
+	fe := "a5f6e7d8c11114111811100000000000b"
+	rg := "/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Network/"
+	azure := `{"resources":[{"id":"` + rg + `privateLinkServices/pls1","type":"Microsoft.Network/privateLinkServices","tags":{"k8s-azure-owner-service":"sd-gt-abcd1234-lb-x/shop"}}],
+ "lbs":[{"id":"` + rg + `loadBalancers/kubernetes-internal","frontendIPConfigurations":[{"name":"` + fe + `"},{"name":"aother"}],"loadBalancingRules":[{"name":"` + fe + `-TCP-80"}],"probes":[{"name":"` + fe + `-TCP-80"}]}]}`
+	got, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(azure), NodeRG: "MC_fixture", UIDs: []string{uid}})
+	var kinds []string
+	for _, l := range got {
+		kinds = append(kinds, l.Kind)
+	}
+	if err != nil || strings.Join(kinds, ",") != "private-link-service,lb-rule,lb-probe,lb-frontend" {
+		t.Errorf("azure picked %v, %v, want the Private Link service and the Service's own parts of the shared load balancer", kinds, err)
+	}
+	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(`{"resources":[]}`), NodeRG: "MC_fixture"}); err == nil {
+		t.Error("an azure listing without its load balancers read as nothing left")
+	}
+	gcp := `[{"name":"k8s2-um-abc","selfLink":"https://compute/projects/p/global/urlMaps/k8s2-um-abc","description":""},
+ {"name":"k8s2-tp-abc","selfLink":"https://compute/projects/p/global/targetHttpProxies/k8s2-tp-abc","description":"{\"kubernetes.io/ingress-name\": \"sd-gt-abcd1234-in-x/shop\"}"},
+ {"name":"k8s1-neg","selfLink":"https://compute/projects/p/zones/z/networkEndpointGroups/k8s1-neg","description":"{\"cluster-uid\":\"c\",\"namespace\":\"sd-gt-abcd1234-in-x\",\"service-name\":\"shop\",\"port\":\"80\"}"},
+ {"name":"k8s1-other-neg","selfLink":"https://compute/projects/p/zones/z/networkEndpointGroups/k8s1-other-neg","description":"{\"namespace\":\"default\"}"},
+ {"name":"k8s-fw-a5f6e7d8c11114111811100000000000","selfLink":"https://compute/projects/p/global/firewalls/k8s-fw-a5f6e7d8c11114111811100000000000","description":""}]`
+	got, err = SweepSelect(SweepInput{Cloud: "gcp", Run: "abcd1234", Listing: []byte(gcp), UIDs: []string{uid}, Names: []string{"k8s2-um-abc"}})
+	kinds = nil
+	for _, l := range got {
+		kinds = append(kinds, l.Kind)
+	}
+	if err != nil || strings.Join(kinds, ",") != "target-proxy,url-map,neg,firewall" {
+		t.Errorf("gcp picked %v, %v", kinds, err)
+	}
+	unknown := `[{"name":"x","selfLink":"https://compute/projects/p/global/sslCertificates/x","description":"{\"kubernetes.io/ingress-name\":\"sd-gt-abcd1234-in-x/shop\"}"}]`
+	if _, err := SweepSelect(SweepInput{Cloud: "gcp", Run: "abcd1234", Listing: []byte(unknown)}); err == nil || !strings.Contains(err.Error(), "cant delete") {
+		t.Errorf("a resource of a kind the sweep cant delete gave %v", err)
+	}
+	aws := `{"ResourceTagMappingList":[{"ResourceARN":"arn:aws:elasticloadbalancing:us-east-2:0:loadbalancer/net/auto/1","Tags":[{"Key":"eks:eks-cluster-name","Value":"sd-gt-auto"}]},
+ {"ResourceARN":"arn:aws:ec2:us-east-2:0:security-group/sg-2","Tags":[{"Key":"eks:eks-cluster-name","Value":"sd-gt-auto"}]},
+ {"ResourceARN":"arn:aws:elasticloadbalancing:us-east-2:0:loadbalancer/net/fixture/2","Tags":[{"Key":"eks:eks-cluster-name","Value":"sd-aws-fixture-eks"}]}]}`
+	got, err = SweepSelect(SweepInput{Cloud: "aws", Run: "abcd1234", Listing: []byte(aws), AutoCluster: "sd-gt-auto", Fixture: "sd-aws-fixture-eks"})
+	if err != nil || len(got) != 1 || !strings.HasSuffix(got[0].ID, "net/auto/1") {
+		t.Errorf("aws auto mode picked %+v, %v, want its load balancer and never its shared security group", got, err)
+	}
+	if _, err := SweepSelect(SweepInput{Cloud: "aws", Run: "abcd1234", Listing: []byte(aws), AutoCluster: "sd-aws-fixture-eks", Fixture: "sd-aws-fixture-eks"}); err == nil {
+		t.Error("the fixture was swept as an Auto Mode cluster of the run")
 	}
 }
 
@@ -635,6 +696,33 @@ func TestRenamespace(t *testing.T) {
 	}
 	if _, err := Renamespace([]byte(in), "sd-gt-abcd1234-lb-x", "default", "abcd1234"); err == nil {
 		t.Error("a namespace outside the run was taken")
+	}
+	// a cluster-scoped object, or one with no namespace, is refused, it would outlive the run's namespaces
+	for name, doc := range map[string]string{
+		"a cluster-scoped kind": "kind: IngressClass\nmetadata:\n  name: shop\n",
+		"no namespace":          "kind: Service\nmetadata:\n  name: shop\n",
+		"an unknown kind":       "kind: ClusterRole\nmetadata:\n  name: shop\n  namespace: sd-gt-abcd1234-lb-x\n",
+	} {
+		if _, err := Renamespace([]byte(doc), "sd-gt-abcd1234-lb-x", "sd-gt-abcd1234-lb-x-1", "abcd1234"); err == nil {
+			t.Errorf("%s was let through", name)
+		}
+	}
+}
+
+// check that a source manifest holds only namespaced kinds and names no namespace
+func TestCheckSourceManifest(t *testing.T) {
+	if err := CheckSourceManifest([]byte("apiVersion: v1\nkind: Service\nmetadata:\n  name: shop\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: shop\n")); err != nil {
+		t.Errorf("a Service and a ConfigMap: %v", err)
+	}
+	for name, doc := range map[string]string{
+		"a namespace":           "kind: Service\nmetadata:\n  name: shop\n  namespace: default\n",
+		"a cluster-scoped kind": "kind: StorageClass\nmetadata:\n  name: shop\n",
+		"a Namespace":           "kind: Namespace\nmetadata:\n  name: shop\n",
+		"nothing":               "# only a comment\n",
+	} {
+		if err := CheckSourceManifest([]byte(doc)); err == nil {
+			t.Errorf("%s was let through", name)
+		}
 	}
 }
 

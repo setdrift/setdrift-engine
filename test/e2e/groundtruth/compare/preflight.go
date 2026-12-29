@@ -121,23 +121,34 @@ func Plan(cases []*Case, run string, caps Capabilities, release bool) ([]PlanIte
 	return out, nil
 }
 
-// costs are list prices in us-east-2, eastus and us-central1, read 2026-12-29, what each part of a run adds
+// costs are list prices in us-east-2, eastus and us-central1, read 2026-12-29, each by the hour
 // the fixtures' control planes and setdrift-fixture's system node bill whether or not a test runs, so they arent counted
 var costs = struct {
 	// nodes is the fixture node group's hour, 3 m6a.large on AWS, 3 e2-standard-2 on GCP, none on Azure where the nodes stand
 	nodes map[string]float64
-	// lb is one Service or Ingress load balancer kept 15 minutes, with its public address
+	// lb is one Service or Ingress load balancer's hour, with its public address
 	lb map[string]float64
-	// perRun is a per-run cluster for an hour, its nodes and fee
+	// perRun is a per-run cluster's hour, its nodes and fee
 	perRun map[string]float64
 }{
 	nodes:  map[string]float64{"aws": 0.26, "gcp": 0.20, "azure": 0},
-	lb:     map[string]float64{"aws": 0.0075, "gcp": 0.0067, "azure": 0.0067},
+	lb:     map[string]float64{"aws": 0.03, "gcp": 0.027, "azure": 0.027},
 	perRun: map[string]float64{"auto-mode": 0.30, "autopilot": 0.25, "aks-automatic": 0.35, "aks-standard": 0.35},
 }
 
+// minutes are how long each part of a case keeps what it built, from the deadlines' typical, not worst, case
+// a case's load balancers stand from its apply until its own cleanup, which deletes them before the next case starts
+var minutes = struct {
+	// up is a load balancer's provisioning and probe, export and translate the source's part after it
+	up, export float64
+	// teardown is the case's namespaces going and the cloud deleting what it built
+	teardown float64
+	// sweep is the run's sweep and the findings check after the last case, the nodes bill through it
+	sweep float64
+}{up: 6, export: 2, teardown: 5, sweep: 45}
+
 // Estimate takes the plan and gives back the run's estimated cost in US dollars by cloud
-// every load balancer a case builds on each side counts, and each per-run cluster once
+// each load balancer counts for the minutes it stands, the lanes run side by side, so the fixtures' nodes and the per-run clusters bill for the longest lane and the sweep
 func Estimate(plan []PlanItem) map[string]float64 {
 	out := map[string]float64{}
 	clouds := map[string]bool{}
@@ -147,27 +158,49 @@ func Estimate(plan []PlanItem) map[string]float64 {
 			continue
 		}
 		clouds[it.Cloud] = true
-		out[it.Cloud] += costs.lb[it.Cloud]
 		if it.Cluster != "fixture" {
 			perRun[it.Cloud+"/"+it.Cluster] = true
 		}
-		for _, r := range it.Runs {
+		// the source stands for its own provisioning, the export, every target run and the teardown
+		caseMin := minutes.up + minutes.export + float64(len(it.Runs))*minutes.up + minutes.teardown
+		out[it.Cloud] += costs.lb[it.Cloud] * caseMin / 60
+		for i, r := range it.Runs {
 			tc := TargetCloud(r.Target)
 			clouds[tc] = true
-			out[tc] += costs.lb[tc]
+			// a target stands from its own apply, through the runs after it, to the teardown
+			out[tc] += costs.lb[tc] * (float64(len(it.Runs)-i)*minutes.up + minutes.teardown) / 60
 			if cl := TargetCluster(r.Target); cl != "fixture" {
 				perRun[tc+"/"+cl] = true
 			}
 		}
 	}
+	hours := RunHours(plan)
 	for c := range clouds {
-		out[c] += costs.nodes[c]
+		out[c] += costs.nodes[c] * hours
 	}
 	for k := range perRun {
 		cloud, cl, _ := strings.Cut(k, "/")
-		out[cloud] += costs.perRun[cl]
+		out[cloud] += costs.perRun[cl] * hours
 	}
 	return out
+}
+
+// LaneWorkers is how many cases a lane runs at once, run.sh's GT_LANE_WORKERS default
+const LaneWorkers = 3
+
+// RunHours takes the plan and gives back how long the run should take, its longest lane, one per source cloud, LaneWorkers cases at once, and the sweep after it
+func RunHours(plan []PlanItem) float64 {
+	lane := map[string]float64{}
+	for _, it := range plan {
+		if it.Skipped == "" {
+			lane[it.Cloud] += minutes.up + minutes.export + float64(len(it.Runs))*minutes.up + minutes.teardown
+		}
+	}
+	longest := 0.0
+	for _, m := range lane {
+		longest = max(longest, m)
+	}
+	return (longest/LaneWorkers + minutes.sweep) / 60
 }
 
 // CheckCredit takes the GCP estimate and the trial's remaining credit, and refuses a run that could run the credit out

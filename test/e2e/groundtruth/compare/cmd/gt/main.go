@@ -167,7 +167,7 @@ func plan(args []string, stdout, stderr io.Writer) error {
 			total += v
 		}
 	}
-	fmt.Fprintf(stderr, "estimate total $%.2f\n", total)
+	fmt.Fprintf(stderr, "estimate total $%.2f over about %.1f hours\n", total, compare.RunHours(items))
 	if perr != nil {
 		return perr
 	}
@@ -360,19 +360,43 @@ func report(args []string, stdout io.Writer) error {
 }
 
 // sweepSelect reads a cloud's listing on stdin and prints the run's resources, kind and id, in delete order
+// --record is the run's record file, lines of uid <uid> and name <gcp resource name>, kept before the run's namespaces went
 func sweepSelect(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs := flags("sweep-select")
-	cloud := fs.String("cloud", "", "")
-	runID := fs.String("run", "", "")
-	nodeRG := fs.String("node-rg", "", "")
+	in := compare.SweepInput{}
+	fs.StringVar(&in.Cloud, "cloud", "", "")
+	fs.StringVar(&in.Run, "run", "", "")
+	fs.StringVar(&in.NodeRG, "node-rg", "", "")
+	fs.StringVar(&in.AutoCluster, "auto-cluster", "", "")
+	fs.StringVar(&in.Fixture, "fixture", "", "")
+	record := fs.String("record", "", "")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *record != "" {
+		b, err := os.ReadFile(*record)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			kind, v, _ := strings.Cut(strings.TrimSpace(line), " ")
+			switch kind {
+			case "uid":
+				in.UIDs = append(in.UIDs, v)
+			case "name":
+				in.Names = append(in.Names, v)
+			case "":
+			default:
+				return fmt.Errorf("record line %q isnt uid or name", line)
+			}
+		}
 	}
 	b, err := io.ReadAll(stdin)
 	if err != nil {
 		return err
 	}
-	ls, err := compare.SweepSelect(*cloud, *runID, b, *nodeRG)
+	in.Listing = b
+	ls, err := compare.SweepSelect(in)
 	if err != nil {
 		return err
 	}

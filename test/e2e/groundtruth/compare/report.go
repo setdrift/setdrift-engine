@@ -87,26 +87,25 @@ func (s Summary) String() string {
 	return fmt.Sprintf("%d passed, %d declared losses, %d failed, %d skipped", s.Pass, s.DeclaredLoss, s.Fail, s.Skipped)
 }
 
-// Covered takes the cases and a run's results and gives back what the run proved, a case covers its families only when every result of it passed or was a declared loss
-// a skipped case covers nothing, so a capability that was off never counts as proven
-func Covered(cases []*Case, rs []Result) []string {
-	byCase := map[string][]Result{}
-	for _, r := range rs {
-		byCase[r.Case] = append(byCase[r.Case], r)
+// RunKeys takes a case and gives back the key of every result it must have, one per expanded run, or the source alone for a source-only case
+func RunKeys(c *Case) []string {
+	rs := Expand(c, "keys")
+	if len(rs) == 0 {
+		return []string{""}
 	}
+	out := make([]string, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, r.Key())
+	}
+	return out
+}
+
+// Covered takes the selected cases and a run's results and gives back the ids the run covered
+// a case covers its ids only when every one of its run keys has a result and every result passed or was a declared loss, a skip or a missing run covers nothing
+func Covered(cases []*Case, rs []Result) []string {
 	var out []string
 	for _, c := range cases {
-		got := byCase[c.ID]
-		if len(got) == 0 {
-			continue
-		}
-		ok := true
-		for _, r := range got {
-			if r.Status != StatusPass && r.Status != StatusDeclaredLoss {
-				ok = false
-			}
-		}
-		if ok {
+		if len(missing(c, rs)) == 0 {
 			out = append(out, c.Covers...)
 		}
 	}
@@ -114,21 +113,33 @@ func Covered(cases []*Case, rs []Result) []string {
 	return slices.Compact(out)
 }
 
-// ReleaseCheck takes the selected cases and a run's results and says why the run cant gate a release, nil when it can
-// every selected case must have run, and every result passed or been a declared loss, a skip fails here as at preflight
-func ReleaseCheck(cases []*Case, rs []Result) error {
-	seen := map[string]bool{}
+// missing takes a case and the results and says what keeps the case from covering, a run key with no result or a result that didnt pass
+func missing(c *Case, rs []Result) []string {
+	got := map[string]bool{}
 	var bad []string
 	for _, r := range rs {
-		seen[r.Case] = true
+		if r.Case != c.ID {
+			continue
+		}
+		got[r.Run] = true
 		if r.Status != StatusPass && r.Status != StatusDeclaredLoss {
 			bad = append(bad, fmt.Sprintf("%s %s %s: %s", r.Case, orDash(r.Run), r.Status, r.Detail))
 		}
 	}
-	for _, c := range cases {
-		if !seen[c.ID] {
-			bad = append(bad, c.ID+" has no result")
+	for _, k := range RunKeys(c) {
+		if !got[k] {
+			bad = append(bad, fmt.Sprintf("%s %s has no result", c.ID, orDash(k)))
 		}
+	}
+	return bad
+}
+
+// ReleaseCheck takes the selected cases and a run's results and says why the run cant gate a release, nil when it can
+// every run key of every selected case must have a result, and every result passed or been a declared loss, a skip fails here as at preflight
+func ReleaseCheck(cases []*Case, rs []Result) error {
+	var bad []string
+	for _, c := range cases {
+		bad = append(bad, missing(c, rs)...)
 	}
 	if len(bad) > 0 {
 		return fmt.Errorf("the run cant gate a release:\n  %s", strings.Join(bad, "\n  "))

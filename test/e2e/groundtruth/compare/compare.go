@@ -100,6 +100,10 @@ func judgeLoss(c *Case, res Result, s, t map[string]string, readme string) Resul
 	if s[f] == t[f] {
 		return fail(res, fmt.Sprintf("the loss of %s is declared but the target kept %s=%s", f, f, t[f]))
 	}
+	// checking the target built what the case says it builds instead, a different value is a different difference
+	if t[f] != c.Loss.Target {
+		return fail(res, fmt.Sprintf("the target built %s=%s where the declared loss says %s", f, t[f], c.Loss.Target))
+	}
 	var others []string
 	for _, k := range c.CompareFields() {
 		if k != f {

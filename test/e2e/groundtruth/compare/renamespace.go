@@ -13,9 +13,46 @@ import (
 // RunLabel is the label every object of a run carries, the cleanup deletes by it
 const RunLabel = "setdrift.io/e2e-run"
 
+// NamespacedKinds are the kinds a case may apply, each namespaced, so deleting the run's namespaces deletes everything a run made
+// a kind not listed is refused, a cluster-scoped object would outlive the run and could change what the fixture runs
+var NamespacedKinds = map[string]bool{
+	"Service": true, "Ingress": true, "ConfigMap": true, "Deployment": true, "Pod": true, "ServiceAccount": true,
+	"BackendConfig": true, "FrontendConfig": true, "ServiceAttachment": true, "ServiceNetworkEndpointGroup": true,
+	"TargetGroupBinding": true, "PersistentVolumeClaim": true, "NetworkPolicy": true, "HorizontalPodAutoscaler": true,
+	"PodDisruptionBudget": true, "StatefulSet": true, "DaemonSet": true, "Job": true, "Role": true, "RoleBinding": true,
+}
+
+// CheckSourceManifest takes a case's source manifest and refuses any object of a kind not known to be namespaced, or one that names a namespace
+// the runner puts every object in the case's own namespace, a namespace in the manifest would put it somewhere else
+func CheckSourceManifest(stream []byte) error {
+	n := 0
+	for _, doc := range splitDocs(stream) {
+		var o map[string]any
+		if err := yaml.Unmarshal(doc, &o); err != nil {
+			return err
+		}
+		if len(o) == 0 {
+			continue
+		}
+		n++
+		kind, _ := o["kind"].(string)
+		md, _ := o["metadata"].(map[string]any)
+		if !NamespacedKinds[kind] {
+			return fmt.Errorf("%s %v isnt a kind the suite knows is namespaced, so it could outlive the run", kind, md["name"])
+		}
+		if ns, ok := md["namespace"]; ok {
+			return fmt.Errorf("%s %v names namespace %v, the runner gives it the case's", kind, md["name"], ns)
+		}
+	}
+	if n == 0 {
+		return fmt.Errorf("holds no object")
+	}
+	return nil
+}
+
 // Renamespace takes a multi-document YAML stream, the source namespace, the run's namespace for it and the run's id
 // it moves every object of the source namespace into the run's, drops Namespace objects, which the runner makes itself with the run's label, and labels every object with the run
-// an object of another namespace is refused, since an overlay of a case should only hold the case's namespace
+// an object of another namespace, with no namespace, or of a kind not known to be namespaced is refused, since an overlay of a case should only hold the case's namespace
 func Renamespace(stream []byte, from, to, run string) ([]byte, error) {
 	if err := CheckRunID(run); err != nil {
 		return nil, err
@@ -35,6 +72,9 @@ func Renamespace(stream []byte, from, to, run string) ([]byte, error) {
 		if o["kind"] == "Namespace" {
 			continue
 		}
+		if kind, _ := o["kind"].(string); !NamespacedKinds[kind] {
+			return nil, fmt.Errorf("%s isnt a kind the suite knows is namespaced, so the overlay could change the cluster outside the run", kind)
+		}
 		md, _ := o["metadata"].(map[string]any)
 		if md == nil {
 			md = map[string]any{}
@@ -44,7 +84,8 @@ func Renamespace(stream []byte, from, to, run string) ([]byte, error) {
 		case from:
 			md["namespace"] = to
 		case "":
-			// a cluster-scoped object is left where it is, only its label marks it the run's
+			// an object with no namespace is cluster-scoped, or namespaced and left to the default, either way it isnt the run's to apply
+			return nil, fmt.Errorf("%s %v has no namespace, a translated overlay of a case may only hold objects of the case's namespace", o["kind"], md["name"])
 		default:
 			return nil, fmt.Errorf("%s %v is in namespace %s, not the case's %s", o["kind"], md["name"], ns, from)
 		}

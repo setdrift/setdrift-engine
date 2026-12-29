@@ -95,7 +95,27 @@ var Rows = []Row{
 	{Probe: "finalizer", Cloud: "*", Field: "stuck", Raw: "present after delete", Meaning: "true", Evidence: []string{evFinalizers}, Generic: true},
 	{Probe: "cluster-platform", Cloud: "aws", Field: "variant", Raw: "computeConfig.enabled", Meaning: "auto-mode", Evidence: []string{evEKSCompute}},
 	{Probe: "cluster-platform", Cloud: "gcp", Field: "variant", Raw: "autopilot.enabled", Meaning: "autopilot", Evidence: []string{evGKEAutopilot}},
-	{Probe: "components", Cloud: "*", Field: "lbc", Raw: "public.ecr.aws/eks/aws-load-balancer-controller", Meaning: "present", Evidence: []string{evLBCImage}},
+	{Probe: "components", Cloud: "*", Field: "lbc", Raw: "aws-load-balancer-controller", Meaning: "present", Evidence: []string{evLBCImage}},
+}
+
+// mean takes the table a value is read under, the cloud, the field and the API's value, and gives back the value's meaning from Rows
+// every mapping a normalizer makes goes through it, so the gate's check that each row is proved is a check of the mappings in use
+func mean(table, cloud, field, raw string) (string, error) {
+	for _, r := range Rows {
+		if r.Probe == table && (r.Cloud == cloud || r.Cloud == "*") && r.Field == field && r.Raw == raw {
+			return r.Meaning, nil
+		}
+	}
+	return "", fmt.Errorf("%s %s %s %q, which no row maps", table, cloud, field, raw)
+}
+
+// must takes the table, cloud, field and value of a mapping the code itself names and gives back its meaning, a missing row is a bug of this file
+func must(table, cloud, field, raw string) string {
+	m, err := mean(table, cloud, field, raw)
+	if err != nil {
+		panic(err)
+	}
+	return m
 }
 
 // Normalize takes a fact and gives back its plain fields, failing when the API answers dont hold what the probe needs
@@ -227,7 +247,7 @@ func classifyAddresses(ips []string) (string, error) {
 			return "", fmt.Errorf("address %q isnt an IP", s)
 		}
 		if a.IsPrivate() {
-			seen["private"] = true
+			seen[must("lb-exposure", "*", "address", "RFC 1918")] = true
 		} else {
 			seen["public"] = true
 		}
@@ -280,7 +300,7 @@ func awsService(f Fact, svc kubeObject, out map[string]string) error {
 		}
 		switch {
 		case keys["service.k8s.aws/stack"] == stack && keys["elbv2.k8s.aws/cluster"] != "":
-			arn, controller = m.ResourceARN, "aws-load-balancer-controller"
+			arn, controller = m.ResourceARN, must("lb-exposure", "aws", "controller", "elbv2.k8s.aws/cluster")
 		case keys["kubernetes.io/service-name"] == stack:
 			// the legacy cloud provider's tag, the fixture's LBC webhook leaves it nothing to build, so no row maps it yet
 			return fmt.Errorf("load balancer %s was built by the legacy cloud provider, which no row maps yet", m.ResourceARN)
@@ -299,13 +319,8 @@ func awsService(f Fact, svc kubeObject, out map[string]string) error {
 		return err
 	}
 	out["controller"] = controller
-	switch lb.Scheme {
-	case "internet-facing":
-		out["exposure"] = "external"
-	case "internal":
-		out["exposure"] = "internal"
-	default:
-		return fmt.Errorf("load balancer %s has scheme %q, which no row maps", arn, lb.Scheme)
+	if out["exposure"], err = mean("lb-exposure", "aws", "exposure", lb.Scheme); err != nil {
+		return fmt.Errorf("load balancer %s: %w", lb.LoadBalancerName, err)
 	}
 	if f.Probe == "idle-timeout" {
 		s, err := awsIdle(f, lb)
@@ -470,9 +485,9 @@ func azureService(f Fact, svc kubeObject, out map[string]string) error {
 			}
 			switch {
 			case len(c.PublicIPAddress) > 0 && string(c.PublicIPAddress) != "null":
-				out["exposure"] = "external"
+				out["exposure"] = must("lb-exposure", "azure", "exposure", "publicIPAddress")
 			case c.PrivateIPAddress != "":
-				out["exposure"] = "internal"
+				out["exposure"] = must("lb-exposure", "azure", "exposure", "privateIPAddress")
 			default:
 				return fmt.Errorf("frontend %s has neither a public nor a private address", c.Name)
 			}
@@ -562,13 +577,9 @@ func gcpService(f Fact, svc kubeObject, out map[string]string) error {
 		if !named && (uid == "" || !strings.Contains(r.Name, "a"+uid)) {
 			continue
 		}
-		switch r.LoadBalancingScheme {
-		case "EXTERNAL":
-			out["exposure"] = "external"
-		case "INTERNAL":
-			out["exposure"] = "internal"
-		default:
-			return fmt.Errorf("forwarding rule %s has scheme %q, which no row maps", r.Name, r.LoadBalancingScheme)
+		var err error
+		if out["exposure"], err = mean("lb-exposure", "gcp", "exposure", r.LoadBalancingScheme); err != nil {
+			return fmt.Errorf("forwarding rule %s: %w", r.Name, err)
 		}
 		if f.Probe == "idle-timeout" {
 			out["idle_timeout_seconds"] = "none"
@@ -638,13 +649,8 @@ func normalizeIngress(f Fact) (map[string]string, error) {
 			return nil, err
 		}
 		out["controller"] = "aws-load-balancer-controller"
-		switch lb.Scheme {
-		case "internet-facing":
-			out["exposure"] = "external"
-		case "internal":
-			out["exposure"] = "internal"
-		default:
-			return nil, fmt.Errorf("ALB %s has scheme %q, which no row maps", arn, lb.Scheme)
+		if out["exposure"], err = mean("ingress-exposure", "aws", "exposure", lb.Scheme); err != nil {
+			return nil, fmt.Errorf("ALB %s: %w", lb.LoadBalancerName, err)
 		}
 	case "gcp":
 		var rules []gcpForwardingRule
@@ -664,14 +670,11 @@ func normalizeIngress(f Fact) (map[string]string, error) {
 			if r.Name != name {
 				continue
 			}
-			switch r.LoadBalancingScheme {
-			case "EXTERNAL":
-				out["exposure"] = "external"
-			case "INTERNAL_MANAGED":
-				out["exposure"] = "internal"
-			default:
-				return nil, fmt.Errorf("forwarding rule %s has scheme %q, which no row maps", r.Name, r.LoadBalancingScheme)
+			m, err := mean("ingress-exposure", "gcp", "exposure", r.LoadBalancingScheme)
+			if err != nil {
+				return nil, fmt.Errorf("forwarding rule %s: %w", r.Name, err)
 			}
+			out["exposure"] = m
 		}
 		if out["exposure"] == "" {
 			return nil, fmt.Errorf("forwarding rule %s isnt in the list", name)
@@ -686,6 +689,9 @@ func normalizeIngress(f Fact) (map[string]string, error) {
 	out["address"] = addr
 	if out["exposure"] == "internal" && addr == "public" {
 		return nil, errors.New("the Ingress reads internal but its address is public")
+	}
+	if out["exposure"] == "external" && addr == "private" {
+		return nil, errors.New("the Ingress reads external but its address is private")
 	}
 	return out, nil
 }
@@ -732,7 +738,7 @@ func normalizeKindServed(f Fact) (map[string]string, error) {
 		return map[string]string{"served": "true"}, nil
 	}
 	if strings.Contains(output, "no matches for kind") || strings.Contains(output, "ensure CRDs are installed first") {
-		return map[string]string{"served": "false"}, nil
+		return map[string]string{"served": must("kind-served", "*", "served", "no matches for kind")}, nil
 	}
 	// an admission webhook that refused the object means the API server served its kind and passed it on
 	if strings.Contains(output, "admission webhook") && strings.Contains(output, "denied the request") {
@@ -747,7 +753,10 @@ func normalizeFinalizer(f Fact) (map[string]string, error) {
 	if err := decode(f, "present_after_delete", &present); err != nil {
 		return nil, err
 	}
-	return map[string]string{"stuck": strconv.FormatBool(present)}, nil
+	if present {
+		return map[string]string{"stuck": must("finalizer", "*", "stuck", "present after delete")}, nil
+	}
+	return map[string]string{"stuck": "false"}, nil
 }
 
 // normalizePlatform takes a fact about the cluster from its cloud's API and gives back its platform and variant
@@ -766,7 +775,7 @@ func normalizePlatform(f Fact) (map[string]string, error) {
 		}
 		v := "standard"
 		if c.Cluster.ComputeConfig != nil && c.Cluster.ComputeConfig.Enabled {
-			v = "auto-mode"
+			v = must("cluster-platform", "aws", "variant", "computeConfig.enabled")
 		}
 		return map[string]string{"platform": "eks", "variant": v}, nil
 	case "azure":
@@ -796,7 +805,7 @@ func normalizePlatform(f Fact) (map[string]string, error) {
 		}
 		v := "standard"
 		if c.Autopilot.Enabled {
-			v = "autopilot"
+			v = must("cluster-platform", "gcp", "variant", "autopilot.enabled")
 		}
 		return map[string]string{"platform": "gke", "variant": v}, nil
 	}
@@ -823,14 +832,24 @@ func normalizeComponents(f Fact) (map[string]string, error) {
 	}
 	for _, d := range list.Items {
 		for _, c := range d.Spec.Template.Spec.Containers {
-			repo, tag, _ := strings.Cut(c.Image, ":")
-			if strings.HasSuffix(repo, "/eks/aws-load-balancer-controller") || strings.HasSuffix(repo, "/aws-load-balancer-controller") {
-				tag, _, _ = strings.Cut(tag, "@")
-				return map[string]string{"lbc": "present", "lbc_version": tag}, nil
+			repo, tag := splitImage(c.Image)
+			if repo == "aws-load-balancer-controller" || strings.HasSuffix(repo, "/aws-load-balancer-controller") {
+				return map[string]string{"lbc": must("components", "*", "lbc", "aws-load-balancer-controller"), "lbc_version": tag}, nil
 			}
 		}
 	}
 	return map[string]string{"lbc": "absent", "lbc_version": "none"}, nil
+}
+
+// splitImage takes an image reference and gives back its repository and tag, a registry's port isnt a tag and a digest is left off
+// like registry.example:5000/eks/aws-load-balancer-controller:v3.8.0@sha256:... to the repository and v3.8.0
+func splitImage(image string) (repo, tag string) {
+	ref, _, _ := strings.Cut(image, "@")
+	slash := strings.LastIndex(ref, "/")
+	if colon := strings.LastIndex(ref, ":"); colon > slash {
+		return ref[:colon], ref[colon+1:]
+	}
+	return ref, "none"
 }
 
 // Copyright The SetDrift Authors

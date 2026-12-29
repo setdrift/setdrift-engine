@@ -115,16 +115,18 @@ e2e-down: ## Tear the e2e cluster down now
 	test/e2e/cluster.sh down
 
 # the cloud, phase and case of a ground-truth run, like make e2e-groundtruth CLOUD=aws PHASE=1 CASE='lb/eks-*'
-CLOUD ?= all
-PHASE ?=
-CASE  ?=
+# RELEASE=1 makes it release step 3a's run, strict, with the catalog checks, and failing on any skip, it needs GT_RELEASE too
+CLOUD   ?= all
+PHASE   ?=
+CASE    ?=
+RELEASE ?=
 
 groundtruth-gate: ## Check every family has a ground-truth case or a dated waiver, and the oracle reads nothing of setdrift's tables (no cloud)
 	go test -count=1 ./test/e2e/groundtruth/...
 	test/e2e/groundtruth/run.sh --dry-run --cloud $(CLOUD) $(if $(PHASE),--phase $(PHASE)) $(if $(CASE),--case '$(CASE)')
 
 e2e-groundtruth: ## Prove the exposure rules against what the clouds build, on the standing fixtures (bills, needs GT_OWNER_OK=1)
-	test/e2e/groundtruth/run.sh --cloud $(CLOUD) $(if $(PHASE),--phase $(PHASE)) $(if $(CASE),--case '$(CASE)')
+	test/e2e/groundtruth/run.sh --cloud $(CLOUD) $(if $(PHASE),--phase $(PHASE)) $(if $(CASE),--case '$(CASE)') $(if $(RELEASE),--release)
 
 e2e-groundtruth-catalog: ## Check setdrift's instance types, permission actions and CLI flags against the clouds' catalogs (read-only, needs GT_OWNER_OK=1)
 	test/e2e/groundtruth/catalog/catalog.sh --cloud $(CLOUD)

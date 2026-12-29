@@ -16,7 +16,7 @@ translate:
   args: ["--mode", match]
 meaning: declared-loss
 compare: [exposure, private_link]
-loss: {field: private_link, readme: "Private Link service"}
+loss: {field: private_link, readme: "Private Link service", target: "false"}
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

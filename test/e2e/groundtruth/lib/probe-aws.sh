@@ -3,14 +3,21 @@
 # every call is a describe, list or get, in the fixture's region with the fixture's profile, nothing here writes to AWS
 # a probe fails while what it reads isnt built yet, gt_probe in kube.sh calls it again until its deadline
 #
-# GT_AWS_PROFILE and GT_AWS_REGION default to the fixture's, setdrift and us-east-2, GT_AWS_CLUSTER to sd-aws-fixture-eks
+# the FIXTURE_AWS_ variables of fixture-lib.sh name the fixture otherwise, its profile setdrift, region us-east-2 and cluster sd-aws-fixture-eks by default
+# an empty FIXTURE_AWS_PROFILE leaves the AWS CLI to its own chain, as fixture-lib.sh does
 
-gt_aws_profile=${GT_AWS_PROFILE:-setdrift}
-gt_aws_region=${GT_AWS_REGION:-us-east-2}
-gt_aws_cluster=${GT_AWS_CLUSTER:-sd-aws-fixture-eks}
+gt_aws_profile=${FIXTURE_AWS_PROFILE-setdrift}
+gt_aws_region=${FIXTURE_AWS_REGION:-us-east-2}
+gt_aws_cluster=${FIXTURE_AWS_CLUSTER:-sd-aws-fixture-eks}
 
-# gt_aws takes aws arguments and runs them with the fixture's profile and region
-gt_aws() { aws --profile "$gt_aws_profile" --region "$gt_aws_region" --output json "$@"; }
+# gt_aws takes aws arguments and runs them with the fixture's profile, when theres one, and region
+gt_aws() {
+  if [[ -n $gt_aws_profile ]]; then
+    aws --profile "$gt_aws_profile" --region "$gt_aws_region" --output json "$@"
+  else
+    aws --region "$gt_aws_region" --output json "$@"
+  fi
+}
 
 # gt_aws_tagged takes a tag key and value and prints the tagging API's answer for load balancers and target groups with it
 gt_aws_tagged() {
@@ -110,7 +117,7 @@ probe_cluster_platform() {
 # lbc is the AWS Load Balancer Controller's Deployment, internal-elb-subnets a subnet of the cluster's VPC tagged for internal load balancers
 gt_aws_caps() {
   local kubeconfig=$1 caps=() vpc n
-  if kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get deploy -A -o json | jq -e '[.items[].spec.template.spec.containers[].image | select(test("aws-load-balancer-controller:"))] | length > 0' >/dev/null; then
+  if kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get deploy -A -o json | jq -e '[.items[].spec.template.spec.containers[].image | select(split("@")[0] | test("(^|/)aws-load-balancer-controller(:[^/]*)?$"))] | length > 0' >/dev/null; then
     caps+=(lbc)
   fi
   vpc=$(gt_aws eks describe-cluster --name "$gt_aws_cluster" | jq -r '.cluster.resourcesVpcConfig.vpcId // ""')

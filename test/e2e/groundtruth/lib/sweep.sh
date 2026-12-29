@@ -1,56 +1,104 @@
 #!/usr/bin/env bash
 # holds the cloud sweep of a ground-truth run, sourced by run.sh after the run's namespaces are deleted
 # a cluster deletes what it built for a Service or Ingress once the object goes, this waits for that, deletes what is left, then lists again
-# it finds a resource only by the tags the cloud wrote for a namespace of the run, sd-gt-<run>-, picked by gt sweep-select, never by a broad name
-# the deletes are fixture-cloud.sh's, from PR #507, and refuse to run without it
+# gt sweep-select picks the run's resources, by the tags and descriptions the clouds wrote for a namespace of the run, sd-gt-<run>-,
+# by the uids and names the run recorded before its namespaces went, and on a per-run Auto Mode cluster by that cluster's own tag, never by a broad name
+# every kind the sweep can pick is listed here, a listing that fails fails the sweep, so a type it cant read never reads as nothing left
 # on Azure every delete must go through guard_delete in azure-guard.sh, which knows only sd-e2e- namespaces yet, so Azure leftovers stop for the owner
 #
-# the caller sources kube.sh and the three probe files' settings first, and sets gt, gt_run and gt_work
+# the caller sources the three probe files for their settings, and sets gt, gt_run and gt_work
+
+# gt_sweep_kinds_gcp are the compute lists the sweep reads, each the gcloud compute group of a kind gt sweep-select picks
+gt_sweep_kinds_gcp="forwarding-rules target-http-proxies target-https-proxies url-maps target-pools backend-services network-endpoint-groups health-checks firewall-rules addresses disks snapshots"
+
+# gt_sweep_tags_aws are the AWS tag keys the sweep lists by, each one gt sweep-select reads
+gt_sweep_tags_aws="service.k8s.aws/stack ingress.k8s.aws/stack kubernetes.io/service-name kubernetes.io/created-for/pvc/namespace kubernetes.io/created-for/volumesnapshot/namespace"
 
 # gt_sweep_list takes a cloud and prints the run's cloud resources still there, kind and id on each line, nothing when its clean
 # it fails when the cloud cant be read, so a failed read never passes as clean
 gt_sweep_list() {
-  local cloud=$1 listing kind out node_rg=""
+  local cloud=$1 listing kind out node_rg="" auto=""
   case $cloud in
     aws)
       listing='{"ResourceTagMappingList":[]}'
-      for kind in service.k8s.aws/stack ingress.k8s.aws/stack kubernetes.io/service-name kubernetes.io/created-for/pvc/namespace kubernetes.io/created-for/volumesnapshot/namespace; do
+      for kind in $gt_sweep_tags_aws; do
         out=$(gt_aws resourcegroupstaggingapi get-resources --tag-filters "Key=$kind") || return 1
-        listing=$(jq -c --argjson b "$out" '{ResourceTagMappingList: (.ResourceTagMappingList + $b.ResourceTagMappingList)}' <<<"$listing")
+        listing=$(jq -c --argjson b "$out" '{ResourceTagMappingList: (.ResourceTagMappingList + $b.ResourceTagMappingList)}' <<<"$listing") || return 1
       done
+      # a per-run Auto Mode cluster tags what it makes with eks:eks-cluster-name only, all of it the run's
+      auto=${GT_NAME_AWS_AUTO_MODE:-}
+      if [[ -n $auto ]]; then
+        out=$(gt_aws resourcegroupstaggingapi get-resources --tag-filters "Key=eks:eks-cluster-name,Values=$auto") || return 1
+        listing=$(jq -c --argjson b "$out" '{ResourceTagMappingList: (.ResourceTagMappingList + $b.ResourceTagMappingList)}' <<<"$listing") || return 1
+      fi
       ;;
     gcp)
       listing='[]'
-      for kind in forwarding-rules target-pools backend-services health-checks firewall-rules addresses disks snapshots; do
+      for kind in $gt_sweep_kinds_gcp; do
         out=$(gt_gcloud compute "$kind" list) || return 1
-        listing=$(jq -c --argjson b "$out" --arg k "$kind" '. + [$b[] | {kind: $k, selfLink, description: (.description // "")}]' <<<"$listing")
+        listing=$(jq -c --argjson b "$out" '. + [$b[] | {name, selfLink, description: (.description // "")}]' <<<"$listing") || return 1
       done
       ;;
     azure)
       node_rg=$(gt_az_node_rg) || return 1
-      listing=$(gt_az resource list -g "$node_rg") || return 1
+      local res lbs
+      res=$(gt_az resource list -g "$node_rg") || return 1
+      lbs=$(gt_az network lb list -g "$node_rg") || return 1
+      listing=$(jq -cn --argjson r "$res" --argjson l "$lbs" '{resources: $r, lbs: $l}') || return 1
       ;;
     *) say "the cloud is aws, azure or gcp, not $cloud"; return 1 ;;
   esac
-  "$gt" sweep-select --cloud "$cloud" --run "$gt_run" --node-rg "$node_rg" <<<"$listing"
+  "$gt" sweep-select --cloud "$cloud" --run "$gt_run" --node-rg "$node_rg" --record "$gt_work/record-$cloud" \
+    --auto-cluster "$auto" --fixture "$gt_aws_cluster" <<<"$listing"
 }
 
-# gt_sweep_delete takes a cloud, a kind and an id, and deletes it through fixture-cloud.sh, refusing when PR #507 isnt there
+# gt_sweep_delete takes a cloud, a kind and an id, and deletes it, refusing a kind it doesnt know
 gt_sweep_delete() {
-  local cloud=$1 kind=$2 id=$3
-  case $cloud in
-    aws)
-      declare -F fx_aws_delete >/dev/null || { say "REFUSED: deleting $id needs fixture-cloud.sh from PR #507"; return 1; }
-      fx_profile=$gt_aws_profile fx_region=$gt_aws_region fx_aws_delete "$id" >/dev/null
+  local cloud=$1 kind=$2 id=$3 group end
+  say "deleting $kind $id"
+  case $cloud/$kind in
+    aws/listener-rule) gt_aws elbv2 delete-rule --rule-arn "$id" >/dev/null ;;
+    aws/listener) gt_aws elbv2 delete-listener --listener-arn "$id" >/dev/null ;;
+    aws/load-balancer)
+      case $id in
+        *:loadbalancer/app/* | *:loadbalancer/net/*) gt_aws elbv2 delete-load-balancer --load-balancer-arn "$id" >/dev/null ;;
+        *) gt_aws elb delete-load-balancer --load-balancer-name "${id##*/}" >/dev/null ;;
+      esac
       ;;
-    gcp)
-      declare -F fx_gcp_delete >/dev/null || { say "REFUSED: deleting $id needs fixture-cloud.sh from PR #507"; return 1; }
-      fx_project=$gt_gcp_project fx_gcp_delete "$id"
+    aws/target-group) gt_aws elbv2 delete-target-group --target-group-arn "$id" >/dev/null ;;
+    aws/security-group)
+      # a load balancer's network interfaces outlive it by minutes, so the group is tried again until they go
+      end=$(($(date +%s) + 600))
+      until gt_aws ec2 delete-security-group --group-id "${id##*/}" >/dev/null 2>&1; do
+        (($(date +%s) < end)) || { say "the security group ${id##*/} is still in use after 10 minutes"; return 1; }
+        sleep 30
+      done
       ;;
-    azure)
+    aws/disk) gt_aws ec2 delete-volume --volume-id "${id##*/}" >/dev/null ;;
+    aws/snapshot) gt_aws ec2 delete-snapshot --snapshot-id "${id##*/}" >/dev/null ;;
+    gcp/*)
+      case $id in
+        */forwardingRules/*) group=forwarding-rules ;;
+        */targetHttpProxies/*) group=target-http-proxies ;;
+        */targetHttpsProxies/*) group=target-https-proxies ;;
+        */urlMaps/*) group=url-maps ;;
+        */targetPools/*) group=target-pools ;;
+        */backendServices/*) group=backend-services ;;
+        */networkEndpointGroups/*) group=network-endpoint-groups ;;
+        */healthChecks/*) group=health-checks ;;
+        */firewalls/*) group=firewall-rules ;;
+        */addresses/*) group=addresses ;;
+        */disks/*) group=disks ;;
+        */snapshots/*) group=snapshots ;;
+        *) say "REFUSED: $id isnt a kind the sweep deletes"; return 1 ;;
+      esac
+      retry gcloud 300 -- gcloud compute "$group" delete "$id" --project "$gt_gcp_project" --quiet >/dev/null
+      ;;
+    azure/*)
       say "STOP: $kind $id is left in the fixture's node resource group, azure-guard.sh doesnt know sd-gt- namespaces yet, so the owner deletes it"
       return 1
       ;;
+    *) say "REFUSED: $kind on $cloud isnt a kind the sweep deletes"; return 1 ;;
   esac
 }
 
@@ -61,7 +109,7 @@ gt_sweep() {
   start=$(date +%s)
   say "waiting up to $deadline seconds for $cloud to delete what it built for run $gt_run"
   while :; do
-    left=$(gt_sweep_list "$cloud") || { say "couldnt list the run's resources on $cloud"; return 1; }
+    left=$(gt_sweep_list "$cloud") || { say "FAILED: couldnt list the run's resources on $cloud, so the sweep cant say its clean"; return 1; }
     [[ -z $left ]] && { say "nothing of run $gt_run is left on $cloud"; return 0; }
     (($(date +%s) - start >= deadline)) && break
     sleep 30
@@ -75,7 +123,7 @@ gt_sweep() {
   done <<<"$left"
   # a delete takes a minute to show in the listings
   sleep 60
-  left=$(gt_sweep_list "$cloud") || return 1
+  left=$(gt_sweep_list "$cloud") || { say "FAILED: couldnt list the run's resources on $cloud after the deletes"; return 1; }
   if [[ -n $left ]]; then
     printf '%s\n' "$left" >"$gt_work/sweep-$cloud-left.txt"
     say "STOP: run $gt_run left resources on $cloud, listed in $gt_work/sweep-$cloud-left.txt, for the owner"

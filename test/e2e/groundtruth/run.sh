@@ -7,7 +7,7 @@
 #
 # --dry-run prints the plan, the skips and the estimate with every capability assumed on, it calls no cloud and no cluster
 # a real run bills, so it needs GT_OWNER_OK=1, the owner's go-ahead for this run, and refuses without it before any call
-# --release fails on any skip, any case without a pass or declared loss, and a gate that isnt strict, as release step 3a asks
+# --release fails on any skip, any run key without a pass or declared loss, a gate that isnt strict or a failed catalog check, as release step 3a asks
 #
 # the clusters are the standing fixtures, which the suite never creates, scales, stops or deletes
 #   aws    sd-aws-fixture-eks in us-east-2, profile setdrift, its kubeconfig ~/.kube/sd-aws-fixture-eks
@@ -17,8 +17,10 @@
 # a per-run cluster, like EKS Auto Mode or GKE Autopilot, is used only when GT_KUBECONFIG_<CLOUD>_<CLUSTER> and GT_NAME_<CLOUD>_<CLUSTER> name it,
 # like GT_KUBECONFIG_AWS_AUTO_MODE, made and deleted by the caller, otherwise its cases are skipped
 #
-# everything a run makes sits in namespaces sd-gt-<run>-, labeled setdrift.io/e2e-run=<run>, and is deleted when it ends, in the trap
-# the cloud resources the clusters built for it are then swept by their tags, see lib/sweep.sh
+# everything a run makes sits in namespaces sd-gt-<run>-, labeled setdrift.io/e2e-run=<run>, each case's deleted when the case ends
+# each source cloud is a lane, GT_LANE_WORKERS cases at once, 3 by default, and each cloud holds GT_MAX_LB_<CLOUD> load balancers of the run at once, 10 by default
+# the trap stops every lane first, deletes what is left, sweeps the clouds by their tags, see lib/sweep.sh,
+# and confirms the fixture org's findings of the run closed, see lib/findings.sh, a run that touches setdrift-fixture without that check is refused
 # the results are in ~/.cache/setdrift-e2e/groundtruth-<run>, results.tsv first
 # it runs on the bash 3.2 macOS ships, so no associative arrays or mapfile
 set -euo pipefail
@@ -39,11 +41,10 @@ source "$gt_lib/probe-azure.sh"
 source "$gt_lib/probe-gcp.sh"
 # shellcheck source=lib/sweep.sh
 source "$gt_lib/sweep.sh"
-# fixture-cloud.sh holds the deletes the sweep uses, it comes with PR #507
-if [[ -f $here/../fixture-cloud.sh ]]; then
-  # shellcheck source=/dev/null
-  source "$here/../fixture-cloud.sh"
-fi
+# shellcheck source=lib/lanes.sh
+source "$gt_lib/lanes.sh"
+# shellcheck source=lib/findings.sh
+source "$gt_lib/findings.sh"
 
 cloud=all phase="" glob="" gt_run="" dry=0 release=0 credit=""
 while (($#)); do
@@ -61,6 +62,8 @@ done
 case $cloud in all | aws | azure | gcp) ;; *) say "the cloud is all, aws, azure or gcp, not $cloud"; exit 2 ;; esac
 [[ -n $gt_run ]] || gt_run=$(date -u +%m%d%H%M)$(od -An -N1 -tx1 /dev/urandom | tr -d ' \n')
 [[ $gt_run =~ ^[a-z0-9]{4,12}$ ]] || { say "REFUSED: the run id $gt_run isnt 4 to 12 lowercase letters and digits"; exit 2; }
+workers=${GT_LANE_WORKERS:-3}
+[[ $workers =~ ^[1-9]$ ]] || { say "REFUSED: GT_LANE_WORKERS is $workers, it must be 1 to 9"; exit 2; }
 
 gt_work=${GT_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/groundtruth-$gt_run}
 mkdir -p "$gt_work"
@@ -91,8 +94,13 @@ fi
 [[ ${GT_OWNER_OK:-} == 1 ]] || { say "REFUSED: a real run bills the clouds, set GT_OWNER_OK=1 once the owner has said yes to this run"; exit 1; }
 (cd "$root" && make build >/dev/null)
 
+if ((release)); then
+  say "checking setdrift's catalog claims, a release runs them too"
+  GT_WORK=$gt_work/catalog "$here/catalog/catalog.sh" --cloud "$cloud" || { say "FAILED: the catalog checks, a release cant go on"; exit 1; }
+fi
+
 # gt_upper takes a name and prints it as an environment variable's part, auto-mode as AUTO_MODE
-gt_upper() { tr 'a-z-' 'A-Z_' <<<"$1"; }
+gt_upper() { tr '[:lower:]-' '[:upper:]_' <<<"$1"; }
 
 # gt_kubeconfig takes a cloud and a cluster and prints its kubeconfig file, empty when the run has none for it
 gt_kubeconfig() {
@@ -123,6 +131,7 @@ gt_cluster_up() {
 
 say "reading which clusters are up and what they have, read-only"
 gt_caps='{}'
+# used holds cloud|kubeconfig for every cluster that is up, the cleanup deletes the run's namespaces on each
 used=()
 for c in aws azure gcp; do
   for cl in fixture auto-mode autopilot aks-automatic aks-standard; do
@@ -134,29 +143,11 @@ for c in aws azure gcp; do
       gcp) have=$(gt_gcp_caps) || have='[]' ;;
     esac
     gt_caps=$(jq -c --arg c "$c" --arg cl "$cl" --argjson h "$have" '.[$c][$cl] = $h' <<<"$gt_caps")
-    used+=("$kc")
+    used+=("$c|$kc")
   done
 done
 printf '%s\n' "$gt_caps" >"$gt_work/caps.json"
 say "capabilities $gt_caps"
-
-# cleanup deletes the run's namespaces on every cluster it used, then sweeps the clouds, and gives the locks back
-# it runs on every exit, and a cloud resource left stops the run for the owner
-cleanup() {
-  local rc=$? kc c
-  rc=$(e2e_rc "$rc")
-  trap - EXIT
-  trap '' INT TERM
-  say "cleaning up run $gt_run"
-  for kc in ${used[@]+"${used[@]}"}; do
-    gt_cleanup_cluster "$kc" || { say "WARNING: a namespace of run $gt_run on $kc didnt go"; rc=1; }
-  done
-  for c in $clouds; do
-    gt_sweep "$c" || rc=1
-  done
-  for c in ${gt_locks[@]+"${gt_locks[@]}"}; do rm -rf "$c"; done
-  exit "$rc"
-}
 
 credit_args=()
 [[ -n $credit ]] && credit_args=(--gcp-credit "$credit")
@@ -164,19 +155,60 @@ release_args=()
 ((release)) && release_args=(--release)
 "$gt" plan "${plan_args[@]}" --caps "$gt_work/caps.json" ${release_args[@]+"${release_args[@]}"} ${credit_args[@]+"${credit_args[@]}"} >"$gt_work/plan.jsonl"
 
-# the clouds the run touches, its sources' and its targets', each locked so two runs never race on one, and each swept at the end
-clouds=$(jq -r '.cloud, (.runs // [] | .[].target)' "$gt_work/plan.jsonl" | while read -r t; do
+# the clouds whose fixture the run applies on, its sources' and its targets', each locked so two runs never race on one, swept and checked at the end
+clouds=$(jq -r 'select(.skipped == null or .skipped == "") | .cloud, (.runs // [] | .[].target)' "$gt_work/plan.jsonl" | while read -r t; do
   case $t in aws | eks*) echo aws ;; azure | aks*) echo azure ;; gcp | gke*) echo gcp ;; esac
 done | sort -u | tr '\n' ' ')
-gt_locks=()
+
+# checking the fixture org findings check can run for each fixture the run touches, setdrift-fixture always needs it, a release needs it everywhere
 for c in $clouds; do
-  e2e_lock "groundtruth-$c"
-  gt_locks+=("$e2e_lock_dir")
+  if ! gt_findings_ready "$c"; then
+    if [[ $c == azure ]]; then
+      say "REFUSED: the run applies on setdrift-fixture, whose fixture org findings must be confirmed cleared after it, set SETDRIFT_TOKEN and GT_ORG_CLUSTER_AZURE"
+      exit 1
+    fi
+    if ((release)); then
+      say "REFUSED: a release run confirms the fixture org findings on every fixture, set SETDRIFT_TOKEN and GT_ORG_CLUSTER_$(gt_upper "$c")"
+      exit 1
+    fi
+  fi
 done
-e2e_stay_awake
+
+# cleanup stops every lane first, deletes the run's namespaces left on every cluster, sweeps the clouds, confirms the fixture org's findings closed,
+# and gives the locks back, it runs on every exit, and anything left stops the run for the owner
+cleanup() {
+  local rc=$? u kc c ended
+  rc=$(e2e_rc "$rc")
+  e2e_cleanup_begins
+  gt_lanes_stop || { say "FAILED: a lane of run $gt_run wouldnt stop"; rc=1; }
+  for u in ${used[@]+"${used[@]}"}; do
+    c=${u%%|*} kc=${u#*|}
+    gt_cleanup_cluster "$kc" "$gt_work/record-$c" || { say "FAILED: the run's namespaces on $kc didnt all go"; rc=1; }
+  done
+  # nothing was applied when the run stopped before its lanes, so theres nothing to sweep and no finding to wait for
+  if ((applied)); then
+    for c in $clouds; do
+      gt_sweep "$c" || rc=1
+    done
+    ended=$(date +%s)
+    for c in $clouds; do
+      gt_findings_check "$c" "$(gt_kubeconfig "$c" fixture)" "$ended" || rc=1
+    done
+  fi
+  for c in ${gt_locks[@]+"${gt_locks[@]}"}; do rm -rf "$c"; done
+  exit "$rc"
+}
+
+gt_locks=()
+applied=0
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+for c in $clouds; do
+  e2e_lock "testcluster-$c-fixture"
+  gt_locks+=("$e2e_lock_dir")
+done
+e2e_stay_awake
 
 # gt_profile takes a target and the folder to write in, and prints the target profile it needs, empty when --to is enough
 # a variant, or a target on the source's own platform, needs one, translate says so
@@ -229,9 +261,47 @@ gt_translate() {
   find "$out"/export/clusters -mindepth 3 -maxdepth 3 -path '*/translations/*' -type d | head -1
 }
 
-# gt_case takes one plan item as JSON and runs the case, its results appended to the lane's results file
+# gt_case takes one plan item as JSON and runs the case, its results in the case's own results file
+# it takes a load balancer slot on each cloud it builds on first, and deletes its namespaces and gives the slots back when it ends, however it ends
 gt_case() {
-  local item=$1 results=$2 id cloud cluster ns manifest object probe tprobe after dl tdl args efile kc dir key why run
+  local item=$1 id dir key why slots=()
+  id=$(jq -r .case <<<"$item")
+  dir=$gt_work/cases/$(tr '/' '-' <<<"$id")
+  mkdir -p "$dir"
+  : >"$dir/namespaces"
+  # recording each skipped run, which covers nothing
+  while IFS=$'\t' read -r key why; do
+    [[ -n $key ]] && "$gt" skip --case "$id" --key "$key" --why "$why" --out "$dir/results.jsonl"
+  done < <(jq -r '(.skippedRuns // {}) | to_entries[] | [.key, .value] | @tsv' <<<"$item")
+  why=$(jq -r '.skipped // ""' <<<"$item")
+  if [[ -n $why ]]; then
+    "$gt" skip --case "$id" --key "" --why "$why" --out "$dir/results.jsonl"
+    return 0
+  fi
+  slots=("$(jq -r .cloud <<<"$item")")
+  while read -r key; do [[ -n $key ]] && slots+=("$(gt_target_cloud "$key")"); done < <(jq -r '(.runs // [])[].target' <<<"$item")
+  gt_slots_take "$id" "${slots[@]}" || return 1
+  local rc=0
+  gt_case_body "$item" "$dir" || rc=$?
+  gt_case_end "$id" "$dir" || rc=1
+  return "$rc"
+}
+
+# gt_case_end takes the case's id and folder, records what the sweep needs of each of the case's namespaces, deletes them and gives the case's slots back
+gt_case_end() {
+  local id=$1 dir=$2 c kc ns fails=0
+  while read -r c kc ns; do
+    [[ -n $ns ]] || continue
+    gt_record "$kc" "$ns" "$gt_work/record-$c" || fails=1
+    gt_ns_delete "$kc" "$ns" || { say "FAILED: namespace $ns of $id didnt go, the cleanup tries again"; fails=1; }
+  done <"$dir/namespaces"
+  gt_slots_give "$id"
+  ((fails == 0))
+}
+
+# gt_case_body takes a plan item and the case's folder, applies the source, probes, exports, translates each run, applies, probes and judges
+gt_case_body() {
+  local item=$1 dir=$2 id cloud cluster ns manifest object probe tprobe after dl tdl args efile kc key run results
   id=$(jq -r .case <<<"$item")
   cloud=$(jq -r .cloud <<<"$item")
   cluster=$(jq -r .cluster <<<"$item")
@@ -245,24 +315,15 @@ gt_case() {
   tdl=$(jq -r .targetDeadlineSeconds <<<"$item")
   args=$(jq -c '.args // []' <<<"$item")
   efile=$(jq -r '.exportFile // ""' <<<"$item")
-  # recording each skipped run, which covers nothing
-  while IFS=$'\t' read -r key why; do
-    [[ -n $key ]] && "$gt" skip --case "$id" --key "$key" --why "$why" --out "$results"
-  done < <(jq -r '(.skippedRuns // {}) | to_entries[] | [.key, .value] | @tsv' <<<"$item")
-  why=$(jq -r '.skipped // ""' <<<"$item")
-  if [[ -n $why ]]; then
-    "$gt" skip --case "$id" --key "" --why "$why" --out "$results"
-    return 0
-  fi
+  results=$dir/results.jsonl
   say "case $id on $cloud $cluster, in $ns"
   kc=$(gt_kubeconfig "$cloud" "$cluster")
-  dir=$gt_work/cases/$(tr '/' '-' <<<"$id")
-  mkdir -p "$dir"
   # the cluster-platform probe of a per-run cluster reads that cluster by its name
   local nvar
   nvar=GT_NAME_$(gt_upper "$cloud")_$(gt_upper "$cluster")
   export GT_AWS_PROBE_CLUSTER="" GT_GCP_PROBE_CLUSTER="" GT_AZURE_PROBE_CLUSTER=""
   [[ $cluster == fixture ]] || export "GT_$(gt_upper "$cloud")_PROBE_CLUSTER=${!nvar:-}"
+  echo "$cloud $kc $ns" >>"$dir/namespaces"
   if ! gt_apply "$kc" "$ns" "$manifest" >>"$dir/apply.log" 2>&1; then
     gt_error_fact "$dir/source.json" "$id" source "" "$cloud" "$probe" "applying the source manifest failed, see $dir/apply.log"
   elif [[ $after != true ]]; then
@@ -297,6 +358,7 @@ gt_case() {
     export GT_AWS_PROBE_CLUSTER="" GT_GCP_PROBE_CLUSTER="" GT_AZURE_PROBE_CLUSTER=""
     nvar=GT_NAME_$(gt_upper "$tcloud")_$(gt_upper "$tcluster")
     [[ $tcluster == fixture ]] || export "GT_$(gt_upper "$tcloud")_PROBE_CLUSTER=${!nvar:-}"
+    echo "$tcloud $tkc $tns" >>"$dir/namespaces"
     if ! tdir=$(gt_translate "$dir" "$run" "$args"); then
       gt_error_fact "$tfact" "$id" target "$key" "$tcloud" "$tprobe" "$tdir"
     elif ! gt_apply_overlay "$tkc" "$tdir" "$ns" "$tns" >>"$dir/apply.log" 2>&1; then
@@ -311,21 +373,31 @@ gt_case() {
   done < <(jq -c '.runs[]' <<<"$item")
 }
 
-# a lane runs one cloud's cases in order, the three lanes run side by side since their namespaces never meet
-pids=()
-for c in $clouds; do
-  (
-    while read -r item; do
-      [[ -n $item ]] && gt_case "$item" "$gt_work/results-$c.jsonl"
-    done < <(jq -c --arg c "$c" 'select(.cloud == $c)' "$gt_work/plan.jsonl")
-  ) >"$gt_work/lane-$c.log" 2>&1 &
-  pids+=($!)
+# gt_lane takes a cloud and runs its cases, up to GT_LANE_WORKERS at once, and fails when one of them did
+gt_lane() {
+  local c=$1 item p fail=0 pids=()
+  # the lane's workers stay in the lane's process group, so stopping the lane stops them
+  set +m
+  while read -r item; do
+    [[ -n $item ]] || continue
+    gt_workers_wait "$workers"
+    gt_case "$item" &
+    pids+=($!)
+  done < <(jq -c --arg c "$c" 'select(.cloud == $c)' "$gt_work/plan.jsonl")
+  for p in ${pids[@]+"${pids[@]}"}; do wait "$p" || fail=1; done
+  ((fail == 0))
+}
+
+# each source cloud is a lane, in a process group of its own, so the cleanup can stop it and everything it started
+# a cloud whose cases are all skipped has a lane too, which records the skips
+applied=1
+for c in $(jq -r .cloud "$gt_work/plan.jsonl" | sort -u); do
+  gt_lane_start "$gt_work/lane-$c.log" gt_lane "$c"
 done
 lane_fail=0
-for p in "${pids[@]}"; do wait "$p" || lane_fail=1; done
-((lane_fail == 0)) || say "WARNING: a lane failed, see $gt_work/lane-*.log"
+gt_lanes_wait || { lane_fail=1; say "WARNING: a lane failed, see $gt_work/lane-*.log"; }
 
-cat "$gt_work"/results-*.jsonl >"$gt_work/results.jsonl" 2>/dev/null || : >"$gt_work/results.jsonl"
+find "$gt_work/cases" -name results.jsonl -exec cat {} + >"$gt_work/results.jsonl" 2>/dev/null || : >"$gt_work/results.jsonl"
 report_args=(--cases "$cases" --results "$gt_work/results.jsonl" --tsv "$gt_work/results.tsv" --cloud "$cloud" --phase "$phase" --case "$glob")
 "$gt" report "${report_args[@]}" ${release_args[@]+"${release_args[@]}"}
 say "results in $gt_work/results.tsv"

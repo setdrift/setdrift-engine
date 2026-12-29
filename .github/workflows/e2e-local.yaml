@@ -42,6 +42,8 @@ jobs:
         run: go install sigs.k8s.io/kind@v0.33.0 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Shellcheck
         run: cd test/e2e && shellcheck -x -S warning ./*.sh
+      - name: Shellcheck ground-truth suite
+        run: cd test/e2e/groundtruth && shellcheck -x -P SCRIPTDIR -S warning ./*.sh lib/*.sh catalog/*.sh
       - name: Shellcheck article harness
         run: cd test/article2 && shellcheck -x -S warning ./*.sh
       - name: Article guard test

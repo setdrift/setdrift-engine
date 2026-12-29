@@ -95,6 +95,8 @@ type Loss struct {
 	Field string `json:"field"`
 	// Readme is words the translation's README must hold about it
 	Readme string `json:"readme"`
+	// Target is the value the target cloud builds for the field instead, like false for a Private Link service it cant make
+	Target string `json:"target"`
 }
 
 // ExportCheck is a check that the export says what the source cloud says
@@ -333,8 +335,8 @@ func (c *Case) checkMeaning() error {
 			return errors.New("is same but declares a loss")
 		}
 	case MeaningDeclaredLoss:
-		if c.Loss == nil || c.Loss.Field == "" || c.Loss.Readme == "" {
-			return errors.New("is declared-loss but has no loss field and readme words")
+		if c.Loss == nil || c.Loss.Field == "" || c.Loss.Readme == "" || c.Loss.Target == "" {
+			return errors.New("is declared-loss but has no loss field, readme words and target value")
 		}
 		if !slices.Contains(Probes[c.Probe].Fields, c.Loss.Field) {
 			return fmt.Errorf("loss field %s isnt one probe %s reads", c.Loss.Field, c.Probe)
@@ -389,8 +391,12 @@ func (s *Source) check(dir string) error {
 	if s.Manifest == "" || filepath.IsAbs(s.Manifest) || strings.Contains(s.Manifest, "..") {
 		return fmt.Errorf("manifest %q must be a file in the case's directory", s.Manifest)
 	}
-	if _, err := os.Stat(filepath.Join(dir, s.Manifest)); err != nil {
+	b, err := os.ReadFile(filepath.Join(dir, s.Manifest)) //#nosec G304 -- a file of the case's own directory
+	if err != nil {
 		return fmt.Errorf("manifest: %w", err)
+	}
+	if err := CheckSourceManifest(b); err != nil {
+		return fmt.Errorf("manifest %s: %w", s.Manifest, err)
 	}
 	if !objectPattern.MatchString(s.Object) {
 		return fmt.Errorf("object %q isnt kind/name", s.Object)

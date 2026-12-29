@@ -46,7 +46,8 @@ gt_versions() {
   local kubeconfig=$1 kv lbc
   kv=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s version -o json 2>/dev/null | jq -r '.serverVersion.gitVersion // "unknown"') || kv=unknown
   lbc=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get deploy -A -o json 2>/dev/null |
-    jq -r '[.items[].spec.template.spec.containers[].image | select(test("aws-load-balancer-controller:"))][0] // "" | split(":")[1] // "none"') || lbc=none
+    jq -r '[.items[].spec.template.spec.containers[].image | select(test("aws-load-balancer-controller(:|@|$)"))][0] // ""
+      | split("@")[0] | . as $r | (rindex(":") // -1) as $c | (rindex("/") // -1) as $s | if $c > $s then $r[$c + 1:] else "none" end') || lbc=none
   jq -cn --arg kv "$kv" --arg lbc "${lbc:-none}" '{kubernetes: $kv, "aws-load-balancer-controller": $lbc}'
 }
 
@@ -123,20 +124,100 @@ probe_components() {
   jq -c '{deployments: {items: [.items[] | {spec: {template: {spec: {containers: [.spec.template.spec.containers[] | {image}]}}}}]}}' <<<"$deps"
 }
 
-# gt_cleanup_cluster takes a kubeconfig and deletes the run's namespaces on that cluster, never another
-# the namespaces go by the run's label, each checked against the run's prefix first
+# gt_ns_delete takes a kubeconfig and a namespace of the run and deletes it, waiting until its gone, refusing any other namespace
+gt_ns_delete() {
+  local kubeconfig=$1 ns=$2 out err
+  err=$(mktemp "$gt_work/err.XXXXXX")
+  [[ $ns == sd-gt-$gt_run-* ]] || { say "REFUSED: $ns isnt a namespace of run $gt_run"; return 1; }
+  # clearing finalizers the cases put on their own ConfigMaps, which would hold the namespace terminating, a failed read fails the delete
+  out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get configmap -o name 2>"$err") || {
+    say "FAILED: couldnt read the ConfigMaps of $ns: $(head -1 "$err")"
+    return 1
+  }
+  local o
+  for o in $out; do
+    kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" patch "$o" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null || {
+      say "FAILED: couldnt clear the finalizers of $o in $ns"
+      return 1
+    }
+  done
+  kubectl --kubeconfig "$kubeconfig" --request-timeout=60s delete ns "$ns" --ignore-not-found --wait=false >/dev/null || return 1
+  kubectl --kubeconfig "$kubeconfig" --request-timeout=60s wait --for=delete "ns/$ns" --timeout="$("$gt" deadline --delete load-balancer)s" >/dev/null 2>&1 ||
+    ! kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ns "$ns" >/dev/null 2>&1
+}
+
+# gt_record takes a kubeconfig, a namespace of the run and the record file, and adds what the sweep needs once the namespace is gone
+# the uid of each load balancer Service, which Azure and GKE name its parts by, and the names GKE wrote on each Ingress, like its url map
+# it fails when the namespace cant be read, so a failed read never leaves the sweep blind
+gt_record() {
+  local kubeconfig=$1 ns=$2 record=$3 out err
+  err=$(mktemp "$gt_work/err.XXXXXX")
+  out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get services,ingresses -o json 2>"$err") || {
+    say "FAILED: couldnt read the Services and Ingresses of $ns to record them: $(head -1 "$err")"
+    return 1
+  }
+  jq -r '.items[] | if .kind == "Service" then select(.spec.type == "LoadBalancer") | "uid \(.metadata.uid)"
+    else (.metadata.annotations // {}) | to_entries[]
+      | select(.key | test("^ingress\\.kubernetes\\.io/(url-map|target-proxy|https-target-proxy|forwarding-rule|https-forwarding-rule|static-ip)$")) | "name \(.value)" end' <<<"$out" >>"$record"
+}
+
+# gt_cleanup_cluster takes a kubeconfig and deletes the run's namespaces left on that cluster, never another
+# the namespaces go by the run's label, each checked against the run's prefix first, and a list that cant be read fails, never counts as clean
 gt_cleanup_cluster() {
-  local kubeconfig=$1 ns fails=0
-  for ns in $(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ns -l "$gt_label=$gt_run" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
+  local kubeconfig=$1 record=$2 ns list fails=0 err
+  err=$(mktemp "$gt_work/err.XXXXXX")
+  list=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ns -l "$gt_label=$gt_run" -o jsonpath='{.items[*].metadata.name}' 2>"$err") || {
+    say "FAILED: couldnt list the namespaces of run $gt_run on $kubeconfig: $(head -1 "$err")"
+    return 1
+  }
+  for ns in $list; do
     [[ $ns == sd-gt-$gt_run-* ]] || { say "REFUSED: $ns carries the run's label but isnt its namespace"; fails=$((fails + 1)); continue; }
-    # clearing finalizers the cases put on their own objects, which would hold the namespace terminating
-    kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get configmap -o name 2>/dev/null | while read -r o; do
-      kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" patch "$o" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
-    done
-    kubectl --kubeconfig "$kubeconfig" --request-timeout=300s delete ns "$ns" --wait=true >/dev/null || fails=$((fails + 1))
+    gt_record "$kubeconfig" "$ns" "$record" || fails=$((fails + 1))
+    gt_ns_delete "$kubeconfig" "$ns" || { say "FAILED: namespace $ns didnt go"; fails=$((fails + 1)); }
   done
   ((fails == 0))
 }
+
+# gt_slots_take takes the case's key and the clouds of each load balancer it builds, one word each, and waits until each cloud has room
+# a cloud has room for GT_MAX_LB_<CLOUD> load balancers of the run at once, 10 by default, the design's GCP cap, and the slots are taken all at once under a lock
+gt_slots_take() {
+  local key=$1 c n cap free ok w
+  shift
+  mkdir -p "$gt_work/slots"
+  while :; do
+    if mkdir "$gt_work/slots/.lock" 2>/dev/null; then
+      ok=1
+      for c in aws azure gcp; do
+        n=0
+        for w in "$@"; do [[ $w == "$c" ]] && n=$((n + 1)); done
+        ((n == 0)) && continue
+        cap=$(gt_slot_cap "$c")
+        ((n > cap)) && { rmdir "$gt_work/slots/.lock"; say "FAILED: $key builds $n load balancers on $c, over its cap of $cap"; return 1; }
+        mkdir -p "$gt_work/slots/$c"
+        free=$((cap - $(find "$gt_work/slots/$c" -type f | wc -l)))
+        ((n <= free)) || ok=0
+      done
+      if ((ok)); then
+        n=0
+        for w in "$@"; do n=$((n + 1)); : >"$gt_work/slots/$w/${key//[^a-z0-9]/-}.$n"; done
+        rmdir "$gt_work/slots/.lock"
+        return 0
+      fi
+      rmdir "$gt_work/slots/.lock"
+    fi
+    sleep 5
+  done
+}
+
+# gt_slot_cap takes a cloud and prints how many load balancers of the run it may hold at once
+gt_slot_cap() {
+  local var
+  var=GT_MAX_LB_$(tr '[:lower:]' '[:upper:]' <<<"$1")
+  echo "${!var:-10}"
+}
+
+# gt_slots_give takes the case's key and gives its slots back
+gt_slots_give() { find "$gt_work/slots" -type f -name "${1//[^a-z0-9]/-}.*" -delete 2>/dev/null || true; }
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
