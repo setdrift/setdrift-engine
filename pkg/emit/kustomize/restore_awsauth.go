@@ -65,19 +65,28 @@ func (d *restoreData) awsAuth(p *playbook) {
 	if len(roles) == 0 {
 		return
 	}
-	named := make([]string, len(roles))
-	for i, n := range roles {
-		named[i] = n
-		// checking if its a role name, if not its the note for a mapping without one, written as it is
-		if !strings.Contains(n, " ") {
-			named[i] = "`" + n + "`"
-		}
-	}
+	// invoking nodeRoleWords for the names as markdown, its defined below
+	named := nodeRoleWords(roles)
 	p.printf("**Node roles left out.** The export left out the source cluster's node role mappings in aws-auth, for %s, so the source's nodes can't join the new cluster. "+
 		"A new EKS cluster maps its own managed node groups and Fargate profiles. "+
 		"For a self-managed node group or Karpenter's nodes, give the new cluster's node role an access entry of type `EC2_LINUX` or `EC2_WINDOWS`, "+
 		"or a `mapRoles` item with username `system:node:{{EC2PrivateDNSName}}` and groups `system:bootstrappers` and `system:nodes`, "+
 		"and `eks:kube-proxy-windows` for Windows nodes.\n\n", andList(named))
+}
+
+// nodeRoleWords takes the node roles normalize left out of aws-auth and gives back each for markdown prose, a role's name as inline code and normalize's words for a mapping without one as they are
+// a role's name comes from the cluster, so inlineCode keeps anything in it from reading as markdown or HTML
+func nodeRoleWords(roles []string) []string {
+	named := make([]string, len(roles))
+	// going through the roles
+	for i, n := range roles {
+		named[i] = n
+		// checking if its a role's name, not normalize's words for a mapping without one, if so its code
+		if n != awsAuthNoRoleARN && n != awsAuthNotRoleARN {
+			named[i] = inlineCode(n)
+		}
+	}
+	return named
 }
 
 // andList joins items for a sentence, "a, b and c"
