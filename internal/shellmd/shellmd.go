@@ -2,6 +2,7 @@
 // a value a CLI could read as an option, a file or a web address is refused, so its command is left out of the block and listed to run by hand
 // aws reads a value starting with file:// or fileb:// as a file, or http:// and https:// as a page to fetch, az reads @path as a file, also after an = as in key=@path, a value starting with - is an option, [ or { parse as JSON or a list
 
+// Package shellmd quotes and checks the snapshot values a RESTORE.md puts in commands and prose
 package shellmd
 
 import (
