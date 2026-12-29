@@ -36,14 +36,15 @@ variants:
     manifest: group.yaml
     patch: {Ingress/api: {metadata: {annotations: {alb.ingress.kubernetes.io/scheme: internal}}}}
     expect: {source: {exposure: none, event: "conflicting scheme"}}
-    decisions: {ingress-class/alb: [internal, external]}
+    decisions: {ingress-group/sd-gt-shop: [internal, external]}
     meaning: as-decided
   # the export leaves out IngressClassParams (export -n), so internet-facing can't be trusted
+  # with no scheme annotation at all the unseen params still decide, so it's asked too
   - id: params-not-exported
     export-args: [-n, sd-gt-<run>-<case>]
     patch: {IngressClassParams/sd-gt-internal: {spec: {scheme: internet-facing}}}
     expect: {source: {exposure: external}}
-    decisions: {ingress-class/alb-internal: [internal, external]}
+    decisions: {ingress-group/shop/web: [internal, external]}
     meaning: as-decided
 
 # Copyright The SetDrift Authors

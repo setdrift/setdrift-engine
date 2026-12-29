@@ -24,6 +24,13 @@ translate:
   decisions: {}
 meaning: same
 variants:
+  # ingressClassName gce with no annotation and no IngressClass is served by nothing on GKE, so the source probe finds no forwarding rule and translate leaves it as it is
+  - id: gke-ingressclassname-gce
+    patch: {Ingress/web: {spec: {ingressClassName: gce}}}
+    expect: {source: {exposure: none}}
+    evidence:
+      - kubernetes/ingress-gce@v1.44.3 pkg/utils/utils.go:339-344
+    meaning: same
   # on EKS a class-less Ingress with no default IngressClass is served by nothing, the LBC's manageIngressesWithoutIngressClass is off by default, so it stays as it is
   - id: eks-classless-unserved
     source: {cloud: aws, needs: [lbc]}

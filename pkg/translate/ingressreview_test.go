@@ -1,0 +1,148 @@
+// tests the Ingress controller rules a review of the first pass found too loose, each expectation from the controller's source at a pinned tag
+
+package translate
+
+import (
+	"strings"
+	"testing"
+
+	"setdrift.io/setdrift-engine/pkg/platform"
+)
+
+// moved tells if a translation gave an Ingress another class, by ingressClassName or the class annotation
+func moved(r *Result, name string) bool {
+	p := patchFor(r, "Ingress", name)
+	if p == nil {
+		return false
+	}
+	for _, op := range p.Ops {
+		if op.Op == "add" && (op.Path == "/spec/ingressClassName" || op.Path == "/metadata/annotations/kubernetes.io~1ingress.class") {
+			return true
+		}
+	}
+	return false
+}
+
+// check that ingress-gce serves no Ingress by its ingressClassName, so one naming gce or gce-internal there with no annotation isn't GKE's and isn't moved as public
+// https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/utils/utils.go#L339-L344, class "" is GCE only with a nil ingressClassName, and the annotation alone names a class
+func TestGKEIngressClassNameNotServed(t *testing.T) {
+	for _, cls := range []string{"gce", "gce-internal"} {
+		r := translateIngress(t, platform.GKE, platform.EKS, nil, `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop}, spec: {ingressClassName: `+cls+`, rules: [{host: shop.acme.com}]}}`)
+		if moved(r, "web") || written(t, r, "web") != "" {
+			t.Errorf("ingressClassName %s from GKE: moved %+v", cls, patchFor(r, "Ingress", "web"))
+		}
+	}
+}
+
+// check that IngressClassParams the export doesn't hold are asked about even when no Ingress sets a scheme, their spec.scheme comes before everything
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer.go#L138-L151
+func TestLBCUnseenParamsNoScheme(t *testing.T) {
+	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop}, spec: {ingressClassName: alb-internal, rules: [{host: shop.acme.com}]}}`
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, lbcClass, ing)
+	if got := written(t, r, "web"); got != "" {
+		t.Errorf("wrote %q, want nothing until decided", got)
+	}
+	if d := asked(r, "ingress-group/shop/web"); len(d) != 1 || !strings.Contains(d[0].What, "IngressClassParams internal") {
+		t.Errorf("decisions %+v", r.Decisions)
+	}
+}
+
+// check that each IngressGroup on a class is its own decision, naming its own reasons, not one decision for the class
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L268-L291, each group builds its own load balancer
+func TestLBCDecisionPerGroup(t *testing.T) {
+	member := func(name, group string) string {
+		return `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: ` + name + `, namespace: shop, annotations: {alb.ingress.kubernetes.io/group.name: ` + group + `, alb.ingress.kubernetes.io/scheme: internet-facing}}, spec: {ingressClassName: alb-internal, rules: [{host: ` + name + `.acme.com}]}}`
+	}
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, lbcClass, member("web", "front"), member("api", "back"))
+	for _, g := range []string{"front", "back"} {
+		if d := asked(r, "ingress-group/"+g); len(d) != 1 || !strings.Contains(d[0].What, "IngressGroup "+g) {
+			t.Errorf("group %s: decisions %+v", g, r.Decisions)
+		}
+	}
+	if d := asked(r, "ingress-class/"); len(d) != 0 {
+		t.Errorf("a class decision for LBC groups: %+v", d)
+	}
+}
+
+// check that AGIC serves its annotation only as azure/application-gateway, and an IngressClass only with its controller and its configured name, azure-application-gateway by default
+// https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/k8scontext/context.go#L953-L975
+// https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/environment/environment.go#L121-L125
+func TestAGICClassMatching(t *testing.T) {
+	other := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: appgw-other}, spec: {controller: azure/application-gateway}}`
+	byName := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {appgw.ingress.kubernetes.io/use-private-ip: "true"}}, spec: {ingressClassName: appgw-other, rules: [{host: shop.acme.com}]}}`
+	r := translateIngress(t, platform.AKS, platform.EKS, nil, other, byName)
+	if moved(r, "web") {
+		t.Errorf("an IngressClass of AGIC's controller under another name: moved %+v", patchFor(r, "Ingress", "web"))
+	}
+	byAnn := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {kubernetes.io/ingress.class: azure-application-gateway, appgw.ingress.kubernetes.io/use-private-ip: "true"}}, spec: {rules: [{host: shop.acme.com}]}}`
+	r = translateIngress(t, platform.AKS, platform.EKS, nil, byAnn)
+	if moved(r, "web") {
+		t.Errorf("the annotation azure-application-gateway: moved %+v", patchFor(r, "Ingress", "web"))
+	}
+	own := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: azure-application-gateway}, spec: {controller: azure/application-gateway}}`
+	r = translateIngress(t, platform.AKS, platform.EKS, nil, own, strings.Replace(byName, "appgw-other", "azure-application-gateway", 1))
+	if got := written(t, r, "web"); got != "internal" {
+		t.Errorf("its own IngressClass: wrote %q, want internal", got)
+	}
+}
+
+// check that an empty class annotation keeps an Ingress from the LBC, which matches the annotation before ingressClassName
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L234-L245
+func TestLBCEmptyClassAnnotation(t *testing.T) {
+	cls := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: alb}, spec: {controller: ingress.k8s.aws/alb}}`
+	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {kubernetes.io/ingress.class: "", alb.ingress.kubernetes.io/scheme: internet-facing}}, spec: {ingressClassName: alb, rules: [{host: shop.acme.com}]}}`
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, cls, ing)
+	if moved(r, "web") {
+		t.Errorf("an empty class annotation: moved %+v", patchFor(r, "Ingress", "web"))
+	}
+}
+
+// check that gce-regional-external is GKE's, and asked about, since ingress-gce serves it only with its regional external flag on
+// https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/ingress.go#L62-L66
+// https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/utils/utils.go#L349-L350
+func TestGKERegionalExternal(t *testing.T) {
+	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {kubernetes.io/ingress.class: gce-regional-external}}, spec: {rules: [{host: shop.acme.com}]}}`
+	r := translateIngress(t, platform.GKE, platform.EKS, nil, ing)
+	if d := asked(r, "ingress-class/gce-regional-external"); len(d) != 1 || written(t, r, "web") != "" {
+		t.Errorf("decisions %+v, wrote %q", r.Decisions, written(t, r, "web"))
+	}
+	r = translateIngress(t, platform.GKE, platform.EKS, []Decision{{Feature: "ingress-class/gce-regional-external", Choose: External}}, ing)
+	if got := written(t, r, "web"); got != "external" {
+		t.Errorf("decided external: wrote %q", got)
+	}
+}
+
+// check that a class-less Ingress with several IngressClasses marked default is asked about, the LBC refuses it then
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/class_loader.go#L55-L72
+func TestSeveralDefaultClasses(t *testing.T) {
+	def := func(name string) string {
+		return `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: ` + name + `, annotations: {ingressclass.kubernetes.io/is-default-class: "true"}}, spec: {controller: ingress.k8s.aws/alb}}`
+	}
+	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop}, spec: {rules: [{host: shop.acme.com}]}}`
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, def("alb"), def("alb-b"), ing)
+	if got := written(t, r, "web"); got != "" {
+		t.Errorf("wrote %q, want nothing until decided", got)
+	}
+	if d := asked(r, "ingress-"); len(d) != 1 || !strings.Contains(d[0].What, "Several IngressClasses are marked default") {
+		t.Errorf("decisions %+v", r.Decisions)
+	}
+}
+
+// check that an LBC Ingress and an Auto Mode Ingress with the same group name aren't one group, each controller groups its own
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L259, only Ingresses of its own controller are its
+func TestLBCAutoModeGroupsApart(t *testing.T) {
+	lbc := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: alb}, spec: {controller: ingress.k8s.aws/alb}}`
+	auto := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: auto}, spec: {controller: eks.amazonaws.com/alb}}`
+	web := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {alb.ingress.kubernetes.io/group.name: shop, alb.ingress.kubernetes.io/scheme: internet-facing}}, spec: {ingressClassName: alb, rules: [{host: web.acme.com}]}}`
+	api := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: api, namespace: shop, annotations: {alb.ingress.kubernetes.io/group.name: shop}}, spec: {ingressClassName: auto, rules: [{host: api.acme.com}]}}`
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, lbc, auto, web, api)
+	if got := written(t, r, "web"); got != "external" {
+		t.Errorf("web: wrote %q, want external", got)
+	}
+	if got := written(t, r, "api"); got != "internal" {
+		t.Errorf("api, Auto Mode's: wrote %q, want internal", got)
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

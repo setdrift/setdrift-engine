@@ -214,9 +214,29 @@ func TestIngressExposureDiffers(t *testing.T) {
 	// the AWS controller's Ingress without a scheme is internal, GKE's gce class is public
 	r := mustCompare(t, identitySnap("eks-prod", "eks", ingress("", "alb")), identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, "")), Options{Capability: m})
 	c := changeOf(t, r, "Ingress", "web")
-	want := "load balancer exposure differs: internal in eks-prod (no scheme set, the AWS Load Balancer Controller's default), external in gke-prod (class gce)"
+	want := "load balancer exposure differs: internal in eks-prod (no scheme set, the AWS Load Balancer Controller's default (its --default-load-balancer-scheme flag isn't in an export, taken as internal)), external in gke-prod (class gce)"
 	if c.EnvOnly() || r.Same() || len(c.Fields) != 1 || c.Fields[0].Path != "(load balancer) exposure" || !slices.Contains(c.Reasons, want) {
 		t.Errorf("fields %+v, reasons %q, want %q", c.Fields, c.Reasons, want)
+	}
+}
+
+// check that diff reads an EKS Ingress's scheme from its IngressClassParams when the snapshot holds them, so an internet-facing annotation the params override doesn't hide an internal Ingress becoming public
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer.go#L138-L151
+func TestIngressParamsSchemeDiffers(t *testing.T) {
+	m := featureMap(t)
+	cls := res("networking.k8s.io/v1", "IngressClass", "", "alb", `{"apiVersion":"networking.k8s.io/v1","kind":"IngressClass","metadata":{"name":"alb"},"spec":{"controller":"ingress.k8s.aws/alb","parameters":{"apiGroup":"elbv2.k8s.aws","kind":"IngressClassParams","name":"internal"}}}`, unmanaged, "")
+	params := res("elbv2.k8s.aws/v1beta1", "IngressClassParams", "", "internal", `{"apiVersion":"elbv2.k8s.aws/v1beta1","kind":"IngressClassParams","metadata":{"name":"internal"},"spec":{"scheme":"internal"}}`, unmanaged, "")
+	eks := identitySnap("eks-prod", "eks", cls, params, ingress(`{"alb.ingress.kubernetes.io/scheme":"internet-facing"}`, "alb"))
+	gke := identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, ""))
+	c := changeOf(t, mustCompare(t, eks, gke, Options{Capability: m}), "Ingress", "web")
+	if c.EnvOnly() || !hasReason(c, "load balancer exposure differs: internal in eks-prod (IngressClassParams internal scheme: internal)") {
+		t.Errorf("fields %+v, reasons %q", c.Fields, c.Reasons)
+	}
+	// the IngressClass names params the snapshot doesn't hold, so the exposure can't be read
+	eks = identitySnap("eks-prod", "eks", cls, ingress(`{"alb.ingress.kubernetes.io/scheme":"internet-facing"}`, "alb"))
+	c = changeOf(t, mustCompare(t, eks, gke, Options{Capability: m}), "Ingress", "web")
+	if c.EnvOnly() || !hasReason(c, "load balancer exposure differs: unknown in eks-prod") {
+		t.Errorf("params not in the snapshot: fields %+v, reasons %q", c.Fields, c.Reasons)
 	}
 }
 

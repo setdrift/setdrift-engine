@@ -57,6 +57,9 @@ type cloudSide struct {
 	storageDefault, storageBy string
 	// ingressDefaults are the IngressClasses the cluster marks default
 	ingressDefaults []string
+	// ingress are the side's IngressClasses, their params and its Ingresses, which an Ingress's exposure is read with
+	// a snapshot holding no IngressClass didn't read them, so a class is taken to load no params
+	ingress *capability.IngressFacts
 }
 
 // cloudPairs pairs what the two sides name each their own cloud's way, nil when the sides arent on two clouds the capability map knows
@@ -110,6 +113,8 @@ func sideOf(m *capability.Map, s *snapshotv1alpha1.Snapshot, label string, d pla
 	case pl != nil:
 		cs.storageBy = pl.Name + " marks no class default"
 	}
+	// invoking ingressFacts for what the side's Ingress controllers read, its defined below
+	cs.ingress = ingressFacts(s)
 	// going through the snapshot's IngressClasses, keeping those marked default
 	for _, r := range s.GetResources() {
 		if r.GetKind() == "IngressClass" && strings.HasPrefix(r.GetApiVersion(), "networking.k8s.io/") {
@@ -124,6 +129,32 @@ func sideOf(m *capability.Map, s *snapshotv1alpha1.Snapshot, label string, d pla
 		}
 	}
 	return cs
+}
+
+// ingressFacts gives back what a snapshot's Ingress controllers read, its IngressClasses, IngressClassParams, NginxIngressControllers and Ingresses
+func ingressFacts(s *snapshotv1alpha1.Snapshot) *capability.IngressFacts {
+	var objs []map[string]any
+	for _, r := range s.GetResources() {
+		switch r.GetKind() {
+		case "IngressClass", "IngressClassParams", "NginxIngressController", "Ingress":
+			var o map[string]any
+			if json.Unmarshal([]byte(r.GetManifestJson()), &o) == nil {
+				objs = append(objs, o)
+			}
+		}
+	}
+	f := capability.NewIngressFacts(objs)
+	f.NoClasses = len(f.Classes) == 0
+	return f
+}
+
+// mapOf gives back string annotations as a manifest holds them
+func mapOf(ann map[string]string) map[string]any {
+	out := make(map[string]any, len(ann))
+	for k, v := range ann {
+		out[k] = v
+	}
+	return out
 }
 
 // storageClasses gives back a snapshot's StorageClasses by name, each its provisioner and parameters, the platform's own too
@@ -436,10 +467,13 @@ func (c *cloudChange) exposure() (*Field, string) {
 	read := func(s cloudSide, m any, implied string) (string, string) {
 		ann := annotations(m)
 		if c.k.Kind == "Ingress" {
-			if cls := ingressClass(m); cls != "" || implied == "" {
-				return c.p.m.IngressExposure(cls, ann)
+			ing, _ := m.(map[string]any)
+			// invoking IngressExposure with the side's IngressClasses and their params, its defined in pkg/capability/readers.go
+			if ingressClass(m) != "" || implied == "" || c.p.m.IngressServedBy(ing, s.dist, s.ingress) != nil {
+				return c.p.m.IngressExposure(ing, s.dist, s.ingress)
 			}
-			x, w := c.p.m.IngressExposure(implied, ann)
+			// an Ingress naming no class that no controller the side shows serves is read as the class it was paired as
+			x, w := c.p.m.IngressExposure(map[string]any{"metadata": map[string]any{"annotations": mapOf(ann)}, "spec": map[string]any{"ingressClassName": implied}}, s.dist, s.ingress)
 			return x, "none named, taken as " + w
 		}
 		cls, _ := mapKey(m, "spec", "loadBalancerClass")

@@ -32,14 +32,15 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		cls = "(none)"
 	}
 	// invoking ReadIngressExposure to read whether its internal or external by that controller's rules, its defined in pkg/capability/ingress.go
-	exp, source, why := t.m.ReadIngressExposure(s, o.Object, t.ingressFacts)
+	rd := t.m.ReadIngressExposure(s, o.Object, t.ingressFacts)
+	exp, source := rd.Exposure, rd.By
 	// checking if it can't be read for certain, if so the user decides for its class, never by a guess
 	if exp == "" {
 		// invoking classExposure for the class's decision, its defined below
-		if exp = t.classExposure(s, why); exp == "" {
+		if exp = t.askExposure(rd); exp == "" {
 			return
 		}
-		source = "your decision for class " + cls
+		source = "your decision for " + strings.TrimPrefix(strings.TrimPrefix(rd.Key, capability.IngressGroupFeature), capability.IngressClassFeature)
 	}
 	tgt := t.tgt.Translate.Ingress
 	// checking if the mode takes the target's defaults, if so its controller's default exposure is written, targetExposure is in modes.go
@@ -117,27 +118,37 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 }
 
-// classExposure takes the controller serving an Ingress whose exposure can't be read and why, and gives back the exposure the user chose for its class, empty while its undecided
-// the setting it stands for, like a controller-wide private IP, is the class's, so the class is asked about once
-func (t *translator) classExposure(s *capability.IngressServed, why string) string {
-	key := s.Class
-	if key == "" {
-		key = s.Controller
-	}
-	if x, ok := t.classAsked[key]; ok {
+// askExposure takes the reading of an Ingress whose exposure can't be read for certain, and gives back the exposure the user chose, empty while its undecided
+// its asked once per key, an AWS Load Balancer Controller IngressGroup, whose members share one load balancer, or a class, whose controller-wide setting the export can't show
+// every reason is said, and what it went by, the group's members, classes and params or the class and its controller, is the basis, so a change to any asks again
+func (t *translator) askExposure(rd capability.IngressReading) string {
+	if x, ok := t.classAsked[rd.Key]; ok {
 		return x
 	}
-	basis := Fingerprint(key)
-	if s.ClassObject != nil {
-		basis = Fingerprint(s.ClassObject)
+	why := strings.Join(rd.Why, ". ")
+	var what string
+	group, isGroup := strings.CutPrefix(rd.Key, capability.IngressGroupFeature)
+	// an IngressGroup's name has no slash, an Ingress of its own implicit group is named by its namespace/name
+	subject := "IngressGroup " + group
+	if strings.Contains(group, "/") {
+		subject = "Ingress " + group
 	}
-	by := ""
-	if s.By != "class "+key {
-		by = " (" + s.By + ")"
+	switch {
+	case rd.Shown && isGroup:
+		what = fmt.Sprintf("%s. So there's nothing to carry over yet. Fix its schemes, or choose internal or external for %s on %s. An internal Ingress must never become public by a guess", why, subject, t.tgt.Name)
+	case isGroup:
+		what = fmt.Sprintf("The exposure of %s (%s) can't be read for certain. %s. Choose internal or external for it on %s. An internal Ingress must never become public by a guess", subject, rd.By, why, t.tgt.Name)
+	default:
+		cls := strings.TrimPrefix(rd.Key, capability.IngressClassFeature)
+		by := ""
+		if rd.By != "class "+cls && rd.By != "" {
+			by = " (" + rd.By + ")"
+		}
+		what = fmt.Sprintf("Ingresses of class %s%s have an exposure the export can't show. %s. Choose internal or external for them on %s. An internal Ingress must never become public by a guess", cls, by, why, t.tgt.Name)
 	}
-	what := fmt.Sprintf("Ingresses of class %s%s have an exposure the export can't show. %s. Choose internal or external for them on %s. An internal Ingress must never become public by a guess", key, by, why, t.tgt.Name)
-	x := t.decide(Decision{Feature: "ingress-class/" + key, What: what, Options: []string{Internal, External}, Basis: basis})
-	t.classAsked[key] = x
+	ingressFeature := rd.Key
+	x := t.decide(Decision{Feature: ingressFeature, What: what, Options: []string{Internal, External}, Basis: Fingerprint(rd.Basis)})
+	t.classAsked[rd.Key] = x
 	return x
 }
 

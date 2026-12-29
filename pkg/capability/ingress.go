@@ -26,13 +26,25 @@ const (
 	ReadsClass = "class"
 )
 
+// the prefixes of the decisions an Ingress whose exposure can't be read is asked by
+const (
+	// IngressClassFeature is the decision for a class whose controller-wide setting the export can't show, like AGIC's USE_PRIVATE_IP
+	IngressClassFeature = "ingress-class/"
+	// IngressGroupFeature is the decision for an AWS Load Balancer Controller IngressGroup, whose members share one load balancer
+	IngressGroupFeature = "ingress-group/"
+)
+
 // IngressReader is one Ingress controller of a platform and how it decides an Ingress's exposure
 type IngressReader struct {
 	// Controller is the spec.controller of the IngressClasses it serves, a prefix when Prefix is set, empty for a controller that reads only the class annotation, like GKE's
 	Controller string `json:"controller,omitempty"`
 	Prefix     bool   `json:"prefix,omitempty"`
-	// Classes are the class names it serves when the export holds no IngressClass of that name, the kubernetes.io/ingress.class value it matches and the IngressClass its install creates
+	// Annotations are the kubernetes.io/ingress.class values it serves
+	Annotations []string `json:"annotations,omitempty"`
+	// Classes are the IngressClasses its install creates, which it serves by ingressClassName when the export doesn't hold them
 	Classes []string `json:"classes,omitempty"`
+	// OnlyClasses says an IngressClass of its controller is served only under one of Classes' names, as AGIC serves only its configured class name
+	OnlyClasses bool `json:"onlyClasses,omitempty"`
 	// Reads is its rule, one of the Reads constants
 	Reads string `json:"reads"`
 	// Params are the API groups of the IngressClassParams it reads, for reads lbc
@@ -40,6 +52,8 @@ type IngressReader struct {
 	// InternalClasses and ExternalClasses say the exposure by the class name, for reads class
 	InternalClasses []string `json:"internalClasses,omitempty"`
 	ExternalClasses []string `json:"externalClasses,omitempty"`
+	// Flagged are classes it serves only when a controller flag the export can't show is on, by class, the flag named
+	Flagged map[string]string `json:"flagged,omitempty"`
 	// Classless is the exposure it gives an Ingress that names no class at all, empty when it doesn't serve one
 	Classless string `json:"classless,omitempty"`
 }
@@ -65,8 +79,9 @@ type IngressFacts struct {
 	Nginx map[string]map[string]any
 	// Ingresses are every Ingress, for the members of an IngressGroup
 	Ingresses []map[string]any
-	// NoExport says theres no export to read, as for diff, which compares Ingresses alone, so a class's IngressClass is taken to load no params rather than asked about
-	NoExport bool
+	// NoClasses says the objects read hold no IngressClass at all, as a snapshot that didn't read cluster-scoped kinds, so a class's IngressClass is taken to load no params rather than asked about
+	// diff reads with it, translate never does
+	NoClasses bool
 }
 
 // NewIngressFacts takes an export's objects and gives back the facts its Ingresses' controllers read
@@ -109,92 +124,135 @@ type IngressServed struct {
 	ClassObject map[string]any
 	// ByAnnotation says the kubernetes.io/ingress.class annotation named the class, which every controller reads before spec.ingressClassName
 	ByAnnotation bool
+	// Unsure says why which controller serves it can't be told, like several IngressClasses marked default
+	Unsure string
 	// By says how the class resolved, for the README
 	By string
 }
 
 // IngressServedBy takes an Ingress, its source platform, empty when unknown, and the export's facts, and gives back the controller that serves it there, nil when no platform's controller does, like one of a self-managed nginx
-// the kubernetes.io/ingress.class annotation comes first, as the AWS Load Balancer Controller and ingress-gce read it
+// the kubernetes.io/ingress.class annotation comes first, as the AWS Load Balancer Controller, AGIC and ingress-gce read it
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L232-L266
+// https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/k8scontext/context.go#L953-L975
 // https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/utils/utils.go#L331-L354
-// then spec.ingressClassName through the IngressClass object, whatever its name, then the cluster's default IngressClass, then the source's controller for an Ingress naming no class
-// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/class_loader.go#L74-L114
+// then spec.ingressClassName through the IngressClass object, whatever its name, then for one naming no class the source's own controller and the cluster's default IngressClass
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/class_loader.go#L55-L114
 func (m *Map) IngressServedBy(ing map[string]any, src platform.Distribution, f *IngressFacts) *IngressServed {
 	if f == nil {
 		f = &IngressFacts{}
 	}
 	ann := mapAt(ing, "metadata", "annotations")
-	if v, ok := ann["kubernetes.io/ingress.class"].(string); ok && v != "" {
+	v, hasAnn := ann["kubernetes.io/ingress.class"].(string)
+	if hasAnn && v != "" {
 		// a class named by annotation is matched by its value, no controller loads an IngressClass for it
-		if s := m.byName(v); s != nil {
+		if s := m.byAnnotation(v, f); s != nil {
 			s.ByAnnotation, s.By = true, "class "+v
 			return s
 		}
 		return nil
 	}
+	// an empty annotation is still the LBC's to judge, it matches no class, so the LBC never serves it
+	// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L234-L245
+	skip := func(r *IngressReader) bool { return hasAnn && r.Reads == ReadsLBC }
 	cls, named := str(ing, "spec", "ingressClassName")
-	if !named || cls == "" {
-		// a class-less Ingress takes the cluster's default IngressClass where the export holds one
-		for _, name := range slices.Sorted(maps.Keys(f.Classes)) {
-			if a, _ := str(f.Classes[name], "metadata", "annotations", "ingressclass.kubernetes.io/is-default-class"); a == "true" {
-				if s := m.byClass(name, f.Classes[name]); s != nil {
-					s.By = "no class, so the default IngressClass " + name + " (" + s.Controller + ")"
-					return s
+	if !named {
+		// ingress-gce serves an Ingress with no class annotation, or an empty one, and a nil ingressClassName
+		// https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/utils/utils.go#L339-L344
+		if p := m.For(src); p != nil && src != "" {
+			for i := range p.Translate.Ingress.Controllers {
+				if r := &p.Translate.Ingress.Controllers[i]; r.Classless != "" {
+					return &IngressServed{Platform: src, Reader: r, By: "no class, which " + p.Name + "'s own controller serves"}
 				}
 			}
 		}
-		// and the source's own controller, like ingress-gce, serves one that names none
-		if p := m.For(src); p != nil && src != "" {
-			for i := range p.Translate.Ingress.Controllers {
-				r := &p.Translate.Ingress.Controllers[i]
-				if r.Classless != "" {
-					return &IngressServed{Platform: src, Reader: r, By: "no class, which " + p.Name + "'s own controller serves"}
+		// else the cluster's default IngressClass, and with several marked default the LBC serves none and refuses the Ingress
+		// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/class_loader.go#L55-L72
+		var defs []string
+		for _, name := range slices.Sorted(maps.Keys(f.Classes)) {
+			if a, _ := str(f.Classes[name], "metadata", "annotations", "ingressclass.kubernetes.io/is-default-class"); a == "true" {
+				defs = append(defs, name)
+			}
+		}
+		for _, name := range defs {
+			if s := m.byClass(name, f.Classes[name], skip); s != nil {
+				if len(defs) > 1 {
+					s.Unsure = "Several IngressClasses are marked default (" + strings.Join(defs, ", ") + "), so the AWS Load Balancer Controller refuses an Ingress naming no class, and which controller takes it can't be told"
+					s.By = "no class, with several default IngressClasses"
+					return s
 				}
+				s.By = "no class, so the default IngressClass " + name + " (" + s.Controller + ")"
+				return s
 			}
 		}
 		return nil
 	}
 	// the IngressClass object decides, by its controller, so a class of any name is its controller's
 	if o, ok := f.Classes[cls]; ok {
-		s := m.byClass(cls, o)
+		s := m.byClass(cls, o, skip)
 		if s != nil {
 			s.By = "class " + cls + " of controller " + s.Controller
 		}
 		return s
 	}
-	// with no IngressClass in the export, only a class name a platform's controller serves by itself is known
-	if s := m.byName(cls); s != nil {
+	// with no IngressClass in the export, only the class an IngressClass-reading controller's install creates is known
+	// a controller that reads only the annotation, like ingress-gce, serves no Ingress by its ingressClassName
+	if s := m.byName(cls, skip); s != nil {
 		s.By = "class " + cls
 		return s
 	}
 	return nil
 }
 
-// byClass takes an IngressClass and gives back the controller its spec.controller names, nil when its no platform's
-func (m *Map) byClass(cls string, o map[string]any) *IngressServed {
+// byClass takes an IngressClass and gives back the controller its spec.controller names, nil when no platform's controller serves it
+// a controller that serves only its own class names, like AGIC, doesn't serve an IngressClass of its controller under another name
+func (m *Map) byClass(cls string, o map[string]any, skip func(*IngressReader) bool) *IngressServed {
 	ctl, _ := str(o, "spec", "controller")
+	matched := false
 	for i := range m.Platforms {
 		p := &m.Platforms[i]
 		for j := range p.Translate.Ingress.Controllers {
-			if r := &p.Translate.Ingress.Controllers[j]; r.serves(ctl) {
-				return &IngressServed{Platform: p.Distribution, Reader: r, Class: cls, Controller: ctl, ClassObject: o}
+			r := &p.Translate.Ingress.Controllers[j]
+			if !r.serves(ctl) {
+				continue
 			}
+			matched = true
+			if skip(r) || (r.OnlyClasses && !slices.Contains(r.Classes, cls)) {
+				continue
+			}
+			return &IngressServed{Platform: p.Distribution, Reader: r, Class: cls, Controller: ctl, ClassObject: o}
 		}
 	}
 	// a controller a platform's markers own but no reader covers is that platform's, with no rule to read it by
-	if owners := m.IngressControllerOwners(ctl); len(owners) > 0 {
+	if owners := m.IngressControllerOwners(ctl); len(owners) > 0 && !matched {
 		return &IngressServed{Platform: owners[0], Class: cls, Controller: ctl, ClassObject: o}
 	}
 	return nil
 }
 
-// byName takes a class name and gives back the controller that serves it with no IngressClass, nil when no platform's does
-func (m *Map) byName(cls string) *IngressServed {
+// byName takes an ingressClassName the export holds no IngressClass for and gives back the controller whose install creates that class, nil when none does
+func (m *Map) byName(cls string, skip func(*IngressReader) bool) *IngressServed {
 	for i := range m.Platforms {
 		p := &m.Platforms[i]
 		for j := range p.Translate.Ingress.Controllers {
-			if r := &p.Translate.Ingress.Controllers[j]; slices.Contains(r.Classes, cls) {
+			if r := &p.Translate.Ingress.Controllers[j]; r.Controller != "" && slices.Contains(r.Classes, cls) && !skip(r) {
 				return &IngressServed{Platform: p.Distribution, Reader: r, Class: cls, Controller: r.Controller}
+			}
+		}
+	}
+	return nil
+}
+
+// byAnnotation takes a kubernetes.io/ingress.class value and gives back the controller that serves it, nil when none does
+// application routing's NGINX also serves its NginxIngressController's class name by the annotation, it runs with --ingress-class set to it
+// https://github.com/Azure/aks-app-routing-operator/blob/v0.2.27/pkg/manifests/nginx.go#L446-L449
+func (m *Map) byAnnotation(v string, f *IngressFacts) *IngressServed {
+	for i := range m.Platforms {
+		p := &m.Platforms[i]
+		for j := range p.Translate.Ingress.Controllers {
+			r := &p.Translate.Ingress.Controllers[j]
+			_, nic := f.Nginx[v]
+			if slices.Contains(r.Annotations, v) || (r.Reads == ReadsAppRouting && nic) {
+				return &IngressServed{Platform: p.Distribution, Reader: r, Class: v, Controller: r.Controller}
 			}
 		}
 	}
@@ -216,34 +274,67 @@ func (m *Map) IngressControllerPlatforms(ctl string) []platform.Distribution {
 	return out
 }
 
-// ReadIngressExposure takes the controller serving an Ingress, the Ingress and the export's facts, and gives back its exposure, what it went by, and, when it can't be read for certain, empty and why
-// internal is read whenever the rules allow nothing more public, external only when they say so for certain
-func (m *Map) ReadIngressExposure(s *IngressServed, ing map[string]any, f *IngressFacts) (exposure, source, why string) {
+// IngressReading is an Ingress's exposure on its source as its controller builds it
+type IngressReading struct {
+	// Exposure is internal or external, empty when it can't be read for certain
+	Exposure string
+	// By says what it went by
+	By string
+	// Why says why it can't be read, for the decision, one reason per cause
+	Why []string
+	// Shown says the export shows the cause, like conflicting schemes, so the source builds no load balancer at all, rather than a setting it can't show
+	Shown bool
+	// Key is the decision it's asked by, ingress-group/<group> for an IngressGroup, else ingress-class/<class>
+	Key string
+	// Basis are the objects it went by, for the decision's fingerprint
+	Basis []any
+}
+
+// ReadIngressExposure takes the controller serving an Ingress, the Ingress and the export's facts, and reads its exposure
+// internal is read whenever the rules allow nothing more public, external only when they say so for certain, else its empty with why
+func (m *Map) ReadIngressExposure(s *IngressServed, ing map[string]any, f *IngressFacts) IngressReading {
 	if f == nil {
 		f = &IngressFacts{}
 	}
-	if s.Reader == nil {
-		return "", s.By, fmt.Sprintf("Its controller %s is %s's, and SetDrift has no rule for how it decides exposure", s.Controller, m.name(s.Platform))
+	key := s.Class
+	if key == "" {
+		key = "(no class)"
+	}
+	r := IngressReading{By: s.By, Key: IngressClassFeature + key, Basis: []any{key, s.ClassObject}}
+	ask := func(why string) IngressReading {
+		r.Why = append(r.Why, why)
+		return r
+	}
+	switch {
+	case s.Unsure != "":
+		return ask(s.Unsure)
+	case s.Reader == nil:
+		return ask(fmt.Sprintf("Its controller %s is %s's, and SetDrift has no rule for how it decides exposure", s.Controller, m.name(s.Platform)))
 	}
 	switch s.Reader.Reads {
 	case ReadsLBC:
 		return m.lbcExposure(s, ing, f)
 	case ReadsAGIC:
-		return agicExposure(s, ing)
+		return agicExposure(r, ing)
 	case ReadsAppRouting:
-		return appRoutingExposure(s, f)
+		return appRoutingExposure(r, s, f)
 	case ReadsClass:
+		if flag, ok := s.Reader.Flagged[s.Class]; ok {
+			return ask(fmt.Sprintf("Its controller serves class %s only when its %s flag is on, which the export doesn't show", s.Class, flag))
+		}
 		switch {
 		case s.Class == "" && s.Reader.Classless != "":
-			return s.Reader.Classless, s.By, ""
+			r.Exposure = s.Reader.Classless
 		case slices.Contains(s.Reader.InternalClasses, s.Class):
-			return "internal", s.By, ""
+			r.Exposure = "internal"
 		case slices.Contains(s.Reader.ExternalClasses, s.Class):
-			return "external", s.By, ""
+			r.Exposure = "external"
+		default:
+			return ask("Its class " + s.Class + " is one whose exposure SetDrift doesn't know")
 		}
-		return "", s.By, "Its class " + s.Class + " is one whose exposure SetDrift doesn't know"
+		return r
 	}
-	return "", s.By, "Its controller's rule " + s.Reader.Reads + " isn't one SetDrift reads"
+	return ask("Its controller's rule " + s.Reader.Reads + " isn't one SetDrift reads")
 }
 
 // lbcScheme is one IngressGroup member's explicit scheme, known says the export shows where it comes from
@@ -252,20 +343,27 @@ type lbcScheme struct {
 	known      bool
 }
 
-// lbcExposure reads an Ingress's scheme as the AWS Load Balancer Controller builds it
-// a member's IngressClassParams.spec.scheme comes before its scheme annotation, and the explicit schemes of every member of its IngressGroup must agree, else no load balancer is built
-// with none explicit its the controller's --default-load-balancer-scheme, internal unless set otherwise, the safe reading
+// lbcExposure reads an Ingress's scheme as the AWS Load Balancer Controller builds it, for its whole IngressGroup
+// a member's IngressClassParams.spec.scheme comes before its scheme annotation, and the explicit schemes of every member must agree, else no load balancer is built
+// params the export doesn't show may set the scheme over anything an Ingress says, so a member with such params makes the group a decision
+// with no scheme set its the controller's --default-load-balancer-scheme, which no export shows, taken as its own default, internal
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer.go#L138-L167
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L268-L291
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/config/controller_config.go#L193-L194
-func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts) (string, string, string) {
-	group, own := m.lbcGroup(s, ing, f)
+func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts) IngressReading {
+	group, _ := m.lbcGroup(s, ing, f)
+	where := "Ingress " + objectRef(ing)
+	key := IngressGroupFeature + objectRef(ing)
+	if group != "" {
+		where, key = "IngressGroup "+group, IngressGroupFeature+group
+	}
 	members := []map[string]any{ing}
 	if group != "" {
 		members = nil
 		for _, o := range f.Ingresses {
 			ms := m.IngressServedBy(o, "", f)
-			if ms == nil || ms.Reader == nil || ms.Reader.Reads != ReadsLBC {
+			// only the same controller's Ingresses share a group, the LBC's and Auto Mode's are apart
+			if ms == nil || ms.Reader == nil || ms.Reader.Reads != ReadsLBC || ms.Reader.Controller != s.Reader.Controller {
 				continue
 			}
 			if g, _ := m.lbcGroup(ms, o, f); g == group {
@@ -276,26 +374,28 @@ func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts)
 		if !slices.ContainsFunc(members, func(o map[string]any) bool { return sameObject(o, ing) }) {
 			members = append(members, ing)
 		}
+		slices.SortFunc(members, func(a, b map[string]any) int { return strings.Compare(objectRef(a), objectRef(b)) })
 	}
+	r := IngressReading{Key: key}
 	var explicit []lbcScheme
-	unknown := ""
+	var unknown []string
 	for _, o := range members {
 		ms := s
 		if !sameObject(o, ing) {
 			ms = m.IngressServedBy(o, "", f)
 		}
+		params, _, _ := m.lbcParams(ms, f)
+		r.Basis = append(r.Basis, o, ms.ClassObject, params)
 		sc := m.lbcMemberScheme(ms, o, f, group != "")
-		// a member whose params the export can't show counts its annotation, but its reading isn't certain
 		if !sc.known {
-			_, _, unknown = m.lbcParams(ms, f)
+			_, _, why := m.lbcParams(ms, f)
+			if !slices.Contains(unknown, why) {
+				unknown = append(unknown, why)
+			}
 		}
 		if sc.scheme != "" {
 			explicit = append(explicit, sc)
 		}
-	}
-	where := own
-	if group != "" {
-		where = "IngressGroup " + group
 	}
 	schemes := map[string]bool{}
 	var by []string
@@ -305,26 +405,29 @@ func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts)
 	}
 	slices.Sort(by)
 	by = slices.Compact(by)
+	r.By = strings.Join(by, ", ")
 	switch {
 	case len(schemes) > 1:
-		return "", strings.Join(by, ", "), fmt.Sprintf("The schemes in %s conflict (%s), so the AWS Load Balancer Controller builds no load balancer for it", where, strings.Join(by, ", "))
-	case len(schemes) == 1:
-		v := explicit[0].scheme
-		switch {
-		case v == "internal":
-			return "internal", strings.Join(by, ", "), ""
-		case v != "internet-facing":
-			return "", strings.Join(by, ", "), fmt.Sprintf("Its scheme %q isn't one the AWS Load Balancer Controller takes, so it builds no load balancer for it", v)
-		case unknown != "":
-			return "", strings.Join(by, ", ") + ", and " + unknown, fmt.Sprintf("%s reads internet-facing, but %s, so whether it's public can't be read for certain", where, unknown)
+		r.Why, r.Shown = []string{fmt.Sprintf("The schemes in %s conflict (%s), so the AWS Load Balancer Controller builds no load balancer for it on the source", where, r.By)}, true
+		return r
+	case len(schemes) == 1 && explicit[0].scheme != "internal" && explicit[0].scheme != "internet-facing":
+		r.Why, r.Shown = []string{fmt.Sprintf("%s has the scheme %q, which the AWS Load Balancer Controller refuses, so it builds no load balancer for it on the source", where, explicit[0].scheme)}, true
+		return r
+	case len(unknown) > 0:
+		// each member whose params the export doesn't show is its own reason
+		for _, u := range unknown {
+			r.Why = append(r.Why, fmt.Sprintf("In %s, %s", where, u))
 		}
-		return "external", strings.Join(by, ", "), ""
+		if r.By == "" {
+			r.By = "no scheme the export shows"
+		}
+		return r
+	case len(schemes) == 1:
+		r.Exposure = map[string]string{"internal": "internal", "internet-facing": "external"}[explicit[0].scheme]
+		return r
 	}
-	// nothing the export shows sets a scheme, so its the controller's default, internal, or one the unseen params set, and internal is the safe reading
-	if unknown != "" {
-		return "internal", "no scheme set, the AWS Load Balancer Controller's default, and " + unknown + ", so the safe reading", ""
-	}
-	return "internal", "no scheme set, the AWS Load Balancer Controller's default", ""
+	r.Exposure, r.By = "internal", "no scheme set, the AWS Load Balancer Controller's default (its --default-load-balancer-scheme flag isn't in an export, taken as internal)"
+	return r
 }
 
 // lbcMemberScheme reads one IngressGroup member's explicit scheme, its IngressClassParams' first
@@ -335,12 +438,14 @@ func (m *Map) lbcMemberScheme(s *IngressServed, ing map[string]any, f *IngressFa
 		ref = objectRef(ing) + " "
 	}
 	params, known, why := m.lbcParams(s, f)
-	// params the export can't show may set the scheme over the annotation, so only an annotation reading internal, the safe side, still counts
+	// params the export doesn't show may set the scheme over the annotation, so the annotation counts but isn't certain
 	if !known {
-		if v, ok := str(ing, "metadata", "annotations", "alb.ingress.kubernetes.io/scheme"); ok {
-			return lbcScheme{scheme: v, by: ref + "alb.ingress.kubernetes.io/scheme: " + v, known: v == "internal"}
+		v, _ := str(ing, "metadata", "annotations", "alb.ingress.kubernetes.io/scheme")
+		by := why
+		if v != "" {
+			by = ref + "alb.ingress.kubernetes.io/scheme: " + v
 		}
-		return lbcScheme{by: why}
+		return lbcScheme{scheme: v, by: by}
 	}
 	if params != nil {
 		if v, ok := str(params, "spec", "scheme"); ok && v != "" {
@@ -360,7 +465,7 @@ func (m *Map) lbcParams(s *IngressServed, f *IngressFacts) (map[string]any, bool
 	if s == nil || s.ByAnnotation {
 		return nil, true, ""
 	}
-	if s.ClassObject == nil && f.NoExport {
+	if s.ClassObject == nil && f.NoClasses {
 		return nil, true, ""
 	}
 	if s.ClassObject == nil {
@@ -378,7 +483,7 @@ func (m *Map) lbcParams(s *IngressServed, f *IngressFacts) (map[string]any, bool
 	}
 	p, ok := f.Params[group+"/"+name]
 	if !ok {
-		return nil, false, "the IngressClassParams " + name + " of class " + s.Class + " isn't in the export"
+		return nil, false, "the IngressClassParams " + name + " of class " + s.Class + " isn't in the export, and its scheme comes before any Ingress's"
 	}
 	return p, true, ""
 }
@@ -402,17 +507,18 @@ func (m *Map) lbcGroup(s *IngressServed, ing map[string]any, f *IngressFacts) (s
 // https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/annotations/ingress_annotations.go#L327-L339
 // https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/appgw/ingress_rules.go#L74-L76
 // https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/environment/environment.go#L212
-func agicExposure(s *IngressServed, ing map[string]any) (string, string, string) {
+func agicExposure(r IngressReading, ing map[string]any) IngressReading {
 	const k = "appgw.ingress.kubernetes.io/use-private-ip"
 	v, set := str(ing, "metadata", "annotations", k)
 	if b, err := strconv.ParseBool(v); set && err == nil && b {
-		return "internal", k + ": " + v, ""
+		r.Exposure, r.By = "internal", k+": "+v
+		return r
 	}
-	by := s.By
 	if set {
-		by = k + ": " + v
+		r.By = k + ": " + v
 	}
-	return "", by, "The Application Gateway Ingress Controller makes it private when its controller-wide USE_PRIVATE_IP (the Helm value appgw.usePrivateIP) is true, and the export doesn't show that setting"
+	r.Why = append(r.Why, "The Application Gateway Ingress Controller makes it private when its controller-wide USE_PRIVATE_IP (the Helm value appgw.usePrivateIP) is true, and the export doesn't show that setting")
+	return r
 }
 
 // appRoutingExposure reads an Ingress's exposure from the NginxIngressController that serves its class, as AKS application routing builds it
@@ -422,17 +528,21 @@ func agicExposure(s *IngressServed, ing map[string]any) (string, string, string)
 // https://github.com/Azure/aks-app-routing-operator/blob/v0.2.27/pkg/controller/nginxingress/nginx_ingress_controller.go#L526-L566
 // https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/azure_loadbalancer.go#L4327-L4333
 // https://learn.microsoft.com/azure/aks/app-routing-nginx-configuration#control-the-default-nginx-ingress-controller-configuration read 2026-12-29
-func appRoutingExposure(s *IngressServed, f *IngressFacts) (string, string, string) {
+func appRoutingExposure(r IngressReading, s *IngressServed, f *IngressFacts) IngressReading {
 	const k = "service.beta.kubernetes.io/azure-load-balancer-internal"
 	nic, ok := f.Nginx[s.Class]
 	if !ok {
-		return "", s.By, "The NginxIngressController serving class " + s.Class + " isn't in the export, and its loadBalancerAnnotations, or the cluster's default controller type (--app-routing-default-nginx-controller), decide whether it's internal"
+		r.Why = append(r.Why, "The NginxIngressController serving class "+s.Class+" isn't in the export, and its loadBalancerAnnotations, or the cluster's default controller type (--app-routing-default-nginx-controller), decide whether it's internal")
+		return r
 	}
+	r.Basis = append(r.Basis, nic)
 	name, _ := str(nic, "metadata", "name")
 	if v, _ := str(nic, "spec", "loadBalancerAnnotations", k); v == "true" {
-		return "internal", "NginxIngressController " + name + " " + k + ": true", ""
+		r.Exposure, r.By = "internal", "NginxIngressController "+name+" "+k+": true"
+		return r
 	}
-	return "external", "NginxIngressController " + name + ", whose load balancer isn't internal", ""
+	r.Exposure, r.By = "external", "NginxIngressController "+name+", whose load balancer isn't internal"
+	return r
 }
 
 // sameObject tells if two objects have the same namespace and name

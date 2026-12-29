@@ -588,7 +588,7 @@ type translator struct {
 	defined capability.Defined
 	// ingressFacts are the export's IngressClasses, IngressClassParams and NginxIngressControllers, what an Ingress's controller reads besides the Ingress
 	ingressFacts *capability.IngressFacts
-	// classAsked is the exposure chosen for each Ingress class whose exposure the export can't show, by class, empty while undecided
+	// classAsked is the exposure chosen for each Ingress decision, an IngressGroup or a class whose exposure the export cant show, by its feature, empty while undecided
 	classAsked map[string]string
 	// idleDefault are the load balancer Services moving between clouds that set no idle timeout, by namespace/name
 	idleDefault []string

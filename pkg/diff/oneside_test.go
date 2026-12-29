@@ -179,7 +179,7 @@ func TestOneSidedIngress(t *testing.T) {
 	})
 	r := mustCompare(t, eks, fixture(t, "gke-dr"), Options{Capability: m})
 	c := changeOf(t, r, "Ingress", "web")
-	want := "load balancer exposure differs: internal in eks-prod (no scheme set, the AWS Load Balancer Controller's default), external in gke-dr (none named, taken as class gce)"
+	want := "load balancer exposure differs: internal in eks-prod (no scheme set, the AWS Load Balancer Controller's default (its --default-load-balancer-scheme flag isn't in an export, taken as internal)), external in gke-dr (no class, which GKE's own controller serves)"
 	if c.EnvOnly() || len(c.Fields) != 1 || c.Fields[0].Path != "(load balancer) exposure" || !slices.Contains(c.Reasons, want) {
 		t.Errorf("exposure: fields %+v, reasons %q, want %q", c.Fields, c.Reasons, want)
 	}

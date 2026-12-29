@@ -145,6 +145,13 @@ func TestAGICPrivateIP(t *testing.T) {
 	if d := asked(r, "ingress-class/"); len(d) != 1 || d[0].Feature != "ingress-class/azure/application-gateway" {
 		t.Errorf("want one decision for the class, got %+v", d)
 	}
+	// answered, each takes the choice, and one ParseBool reads true stays internal whatever is chosen
+	r = translateIngress(t, platform.AKS, platform.EKS, []Decision{{Feature: "ingress-class/azure/application-gateway", Choose: External}}, ing("a", "false"), ing("c", "-"), ing("d", "1"))
+	for n, want := range map[string]string{"a": "external", "c": "external", "d": "internal"} {
+		if got := written(t, r, n); got != want {
+			t.Errorf("%s decided external: wrote %q, want %s", n, got, want)
+		}
+	}
 }
 
 // the AWS Load Balancer Controller's IngressClass with IngressClassParams, under a custom name
@@ -173,7 +180,7 @@ func TestLBCParamsScheme(t *testing.T) {
 	if got := written(t, r, "web"); got != "" {
 		t.Errorf("params not in the export: wrote %q, want nothing until decided", got)
 	}
-	if len(asked(r, "ingress-class/alb-internal")) != 1 {
+	if len(asked(r, "ingress-group/shop/web")) != 1 {
 		t.Errorf("params not in the export: decisions %+v", r.Decisions)
 	}
 }
@@ -202,8 +209,15 @@ func TestLBCIngressGroup(t *testing.T) {
 			t.Errorf("%s in a group with conflicting schemes: wrote %q, want nothing until decided", n, got)
 		}
 	}
-	if len(asked(r, "ingress-class/alb")) != 1 {
+	if d := asked(r, "ingress-group/shop"); len(d) != 1 || !strings.Contains(d[0].What, "builds no load balancer") {
 		t.Errorf("conflicting schemes: decisions %+v", r.Decisions)
+	}
+	// answered, every member of the group takes the choice
+	r = translateIngress(t, platform.EKS, platform.GKE, []Decision{{Feature: "ingress-group/shop", Choose: Internal}}, cls, member("web", "internet-facing"), member("api", "internal"))
+	for _, n := range []string{"web", "api"} {
+		if got := written(t, r, n); got != "internal" {
+			t.Errorf("%s decided internal: wrote %q", n, got)
+		}
 	}
 }
 

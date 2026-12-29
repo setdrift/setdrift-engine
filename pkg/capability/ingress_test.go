@@ -18,8 +18,15 @@ func TestIngressControllersRead(t *testing.T) {
 	rules := []string{ReadsLBC, ReadsAGIC, ReadsAppRouting, ReadsClass}
 	for _, p := range m.Platforms {
 		for _, ctl := range p.Markers.IngressControllers {
-			cls := map[string]any{"apiVersion": "networking.k8s.io/v1", "kind": "IngressClass", "metadata": map[string]any{"name": "shop"}, "spec": map[string]any{"controller": ctl}}
-			ing := map[string]any{"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "metadata": map[string]any{"name": "web", "namespace": "shop"}, "spec": map[string]any{"ingressClassName": "shop"}}
+			// a controller that serves only its own class names, like AGIC, is tried under its first
+			name := "shop"
+			for _, r := range p.Translate.Ingress.Controllers {
+				if r.Controller == ctl && r.OnlyClasses {
+					name = r.Classes[0]
+				}
+			}
+			cls := map[string]any{"apiVersion": "networking.k8s.io/v1", "kind": "IngressClass", "metadata": map[string]any{"name": name}, "spec": map[string]any{"controller": ctl}}
+			ing := map[string]any{"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "metadata": map[string]any{"name": "web", "namespace": "shop"}, "spec": map[string]any{"ingressClassName": name}}
 			s := m.IngressServedBy(ing, "", NewIngressFacts([]map[string]any{cls, ing}))
 			if s == nil || s.Reader == nil || s.Platform != p.Distribution {
 				t.Errorf("%s's controller %s has no reader: %+v", p.Name, ctl, s)

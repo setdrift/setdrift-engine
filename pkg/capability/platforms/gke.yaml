@@ -37,6 +37,7 @@ markers:
   ingressClassAnnotations:
     - gce
     - gce-internal
+    - gce-regional-external
   gatewayControllerPrefixes:
     - networking.gke.io/
   storageProvisioners:
@@ -203,13 +204,16 @@ translate:
     internalClass: gce-internal
     externalClass: gce
     default: external
-    # ingress-gce reads only the class annotation, and serves an Ingress naming no class at all as an external load balancer
+    # ingress-gce reads only the class annotation, never ingressClassName, and serves an Ingress naming no class at all as an external load balancer
+    # gce-regional-external is served only with its regional external flag on, which no export shows
     # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/utils/utils.go#L331-L354
+    # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/ingress.go#L62-L66
     controllers:
       - reads: class
-        classes: [gce, gce-internal]
+        annotations: [gce, gce-internal, gce-regional-external]
         internalClasses: [gce-internal]
-        externalClasses: [gce]
+        externalClasses: [gce, gce-regional-external]
+        flagged: {gce-regional-external: --enable-ingress-regional-external}
         classless: external
   snapshotDriver: pd.csi.storage.gke.io
   nodes:

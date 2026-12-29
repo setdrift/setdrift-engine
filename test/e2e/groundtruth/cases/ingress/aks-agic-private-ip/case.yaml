@@ -30,6 +30,15 @@ translate:
   decisions: {}
 meaning: same
 variants:
+  # an IngressClass of controller azure/application-gateway named other than azure-application-gateway isn't AGIC's, AGIC builds no listener for it
+  - id: other-class-name
+    patch: {Ingress/web-true: {metadata: {annotations: {kubernetes.io/ingress.class: null}}, spec: {ingressClassName: appgw-other}}}
+    extra: [{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: appgw-other}, spec: {controller: azure/application-gateway}}]
+    only: [web-true]
+    expect: {source: {exposure: none}}
+    evidence:
+      - Azure/application-gateway-kubernetes-ingress@1.9.18 pkg/k8scontext/context.go:953-975
+    meaning: same
   # web-false under a controller installed with appgw.usePrivateIP=true is private on the source, the export can't show that, so the class is asked about
   - id: controller-wide-private
     cluster-args: [--appgw-use-private-ip, "true"]

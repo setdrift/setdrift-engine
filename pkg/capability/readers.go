@@ -386,28 +386,19 @@ func (m *Map) ServiceController(ann map[string]string, d platform.Distribution) 
 	return ""
 }
 
-// IngressExposure takes an Ingress's class and annotations, with no export to read its IngressClass from, and reads its exposure on the platform whose controller serves that class, and says what it went by
+// IngressExposure takes an Ingress, its platform, empty when unknown, and the facts of the objects read with it, and reads its exposure on the platform whose controller serves it, and says what it went by
 // an exposure that can't be read for certain is empty, invoking IngressServedBy and ReadIngressExposure, theyre defined in ingress.go
-func (m *Map) IngressExposure(cls string, ann map[string]string) (exposure, source string) {
-	a := map[string]any{}
-	for k, v := range ann {
-		a[k] = v
-	}
-	ing := map[string]any{"metadata": map[string]any{"annotations": a}, "spec": map[string]any{}}
-	if cls != "" {
-		ing["spec"].(map[string]any)["ingressClassName"] = cls
-	}
-	f := &IngressFacts{NoExport: true}
-	s := m.IngressServedBy(ing, "", f)
+func (m *Map) IngressExposure(ing map[string]any, src platform.Distribution, f *IngressFacts) (exposure, source string) {
+	s := m.IngressServedBy(ing, src, f)
 	// with no platform's controller to go by, internal is the safe reading
 	if s == nil {
 		return "internal", "no platform to go by, so the safe reading"
 	}
-	x, by, why := m.ReadIngressExposure(s, ing, f)
-	if x == "" {
-		return "", by + ". " + why
+	r := m.ReadIngressExposure(s, ing, f)
+	if r.Exposure == "" {
+		return "", r.By + ". " + strings.Join(r.Why, ". ")
 	}
-	return x, by
+	return r.Exposure, r.By
 }
 
 // Copyright The SetDrift Authors
