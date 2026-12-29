@@ -133,6 +133,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $groups | uniq | sortAlpha | toJson }}
 {{- end -}}
 
+{{/* how the ClusterRole gets its custom resource groups: lookup when the chart looks every CRD's group up at install, rendered when it was rendered without a cluster
+and takes rbac.renderedGroups, off with rbac.customResourceGroups=false; the agent's command for a group it can't read follows it */}}
+{{- define "setdrift-agent.rbacGroups" -}}
+{{- if not (dig "customResourceGroups" true (.Values.rbac | default dict)) }}off
+{{- else if include "setdrift-agent.rendered" . }}rendered
+{{- else }}lookup
+{{- end }}
+{{- end -}}
+
 {{/* the egress rule for DNS: the DNS pods, a NodeLocal DNSCache's pods, and on port 53 the DNS addresses in networkPolicy.dns.cidrs
 or, empty, the kube-dns Service's address, else the .10 of the kubernetes Service's range (EKS Auto Mode has no kube-dns Service, its CoreDNS answers there on each node);
 rendered without a cluster, the private ranges stand in, so DNS works on every cloud and still can't reach a public address */}}

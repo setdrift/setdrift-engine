@@ -85,6 +85,11 @@ type SelfCheck struct {
 	Discovery discover.Interface
 	// what the capture leaves out by its settings, which the agent not reading is no gap
 	Limits collect.Limits
+
+	// guards the access reviews' answers kept between checks, by type, and the rules and ClusterRole they hold for
+	mu       sync.Mutex
+	cache    map[listable]bool
+	cacheKey string
 }
 
 // selfCheckConcurrency is how many reviews are asked at once, the agent shares the API server with everything else

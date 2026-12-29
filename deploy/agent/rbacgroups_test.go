@@ -160,5 +160,38 @@ func TestRBACRefusesWildcards(t *testing.T) {
 	}
 }
 
+// check that the chart tells the agent how its ClusterRole got its custom resource groups, so the agent's command for a group it can't read grants it
+func TestRBACGroupsEnv(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Skip("helm isn't installed")
+	}
+	lookups := writeValues(t, "fakeLookup:\n  kubeSystem:\n    metadata:\n      name: kube-system\n  crds:\n    items: []\n")
+	for _, c := range []struct {
+		chart, values string
+		sets          []string
+		want          string
+	}{
+		{"../../charts/setdrift-agent", "", []string{"rbac.renderedGroupsOnly=true"}, "rendered"},
+		{"../../charts/setdrift-agent", "", []string{"rbac.customResourceGroups=false"}, "off"},
+		{withLookups(t), lookups, nil, "lookup"},
+	} {
+		args := []string{"template", "setdrift-agent", c.chart, "--namespace", "setdrift", "--set", "destination.type=s3", "--set", "s3.bucket=acme-snapshots",
+			"--show-only", "templates/deployment.yaml"}
+		if c.values != "" {
+			args = append(args, "-f", c.values)
+		}
+		for _, s := range c.sets {
+			args = append(args, "--set", s)
+		}
+		out, err := exec.Command("helm", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("helm template: %v\n%s", err, out)
+		}
+		if want := "- name: RBAC_GROUPS\n              value: \"" + c.want + "\""; !strings.Contains(string(out), want) {
+			t.Errorf("with %v the agent isn't told %s:\n%s", c.sets, c.want, out)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

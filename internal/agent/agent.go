@@ -81,6 +81,8 @@ type Agent struct {
 	ChangeCapture *Detector
 	// SelfCheck checks the agent's own permissions on start and before every capture, nil skips it
 	SelfCheck *SelfCheck
+	// RBACMode is how the chart chose the custom resource groups it grants, RBACLookup, RBACRendered or RBACOff, the RBAC_GROUPS it sets; empty is an older chart's
+	RBACMode string
 	// Refresh is called before every snapshot, to read and watch types added since, nil skips it
 	Refresh func(ctx context.Context)
 	// how long the cluster must be quiet after a change before a snapshot

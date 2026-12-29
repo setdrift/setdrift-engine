@@ -9,13 +9,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"setdrift.io/setdrift-engine/internal/discover"
 	"setdrift.io/setdrift-engine/internal/text"
@@ -62,8 +66,10 @@ func (c *SelfCheck) expectedUnread(group, resource, kind string) bool {
 }
 
 // Unread gives back every API group the cluster serves with a type the agent should list and can't, sorted by group, nil without discovery
-// it reads discovery, as the capture does, then asks one SelfSubjectRulesReview, and a SelfSubjectAccessReview in every namespace for each type the rules don't allow,
-// since a webhook authorizer like EKS access policies answers what RBAC's rules can't list
+// it reads discovery, as the capture does, then asks one SelfSubjectRulesReview, and a SelfSubjectAccessReview in every namespace for each type
+// the rules don't allow, since a webhook authorizer like EKS access policies answers what RBAC's rules can't list
+// a rules review in a namespace counts that namespace's RoleBindings too, so when one there names the agent, or that can't be told,
+// the types the rules allow are asked about in every namespace as well; the answers are kept until the rules or the agent's ClusterRole change
 // it also gives back the groups other than the built-in ones its rules grant, for the fix command
 func (c *SelfCheck) Unread(ctx context.Context) ([]UnreadGroup, []string, error) {
 	if c.Discovery == nil {
@@ -95,7 +101,6 @@ func (c *SelfCheck) Unread(ctx context.Context) ([]UnreadGroup, []string, error)
 	if ns == "" {
 		ns = metav1.NamespaceDefault
 	}
-	// a ClusterRoleBinding's rules show in a rules review in any namespace
 	r, err := c.Authorization.SelfSubjectRulesReviews().Create(ctx, &authorizationv1.SelfSubjectRulesReview{
 		Spec: authorizationv1.SelfSubjectRulesReviewSpec{Namespace: ns},
 	}, metav1.CreateOptions{})
@@ -103,43 +108,92 @@ func (c *SelfCheck) Unread(ctx context.Context) ([]UnreadGroup, []string, error)
 		return nil, nil, fmt.Errorf("checking which API groups it can read: %w", err)
 	}
 	rules := r.Status.ResourceRules
-	var maybe []listable
+	// invoking namespaceGrants to tell if a RoleBinding in ns could be behind some of the rules, its defined below
+	local := c.namespaceGrants(ctx, ns)
+	key, cached := c.answers(ctx, rules)
+	var ask []listable
+	byGroup := map[string][]string{}
 	for _, w := range want {
 		p := permission{w.group, w.resource, "", []string{"list"}}
-		if !slices.ContainsFunc(rules, func(rule authorizationv1.ResourceRule) bool {
+		// a rule limited to names doesn't let the capture list the type
+		byRules := slices.ContainsFunc(rules, func(rule authorizationv1.ResourceRule) bool {
 			return len(rule.ResourceNames) == 0 && ruleAllows(rule, p, "list")
-		}) {
-			maybe = append(maybe, w)
+		})
+		if byRules && !local {
+			continue
 		}
+		if allowed, ok := cached[w]; ok {
+			if !allowed {
+				byGroup[w.group] = append(byGroup[w.group], w.kind)
+			}
+			continue
+		}
+		ask = append(ask, w)
 	}
-	// asking about each type the rules don't allow in every namespace, as the capture lists them
+	// asking about each type left in every namespace, as the capture lists them
 	type result struct {
 		allowed bool
 		err     error
 	}
-	results := make([]result, len(maybe))
-	parallel(len(maybe), func(i int) {
+	results := make([]result, len(ask))
+	parallel(len(ask), func(i int) {
 		a, err := c.Authorization.SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
 			Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Verb: "list", Group: maybe[i].group, Resource: maybe[i].resource,
+				Verb: "list", Group: ask[i].group, Resource: ask[i].resource,
 			}},
 		}, metav1.CreateOptions{})
 		if err != nil {
-			results[i] = result{err: fmt.Errorf("checking if it can list %s: %w", schema.GroupResource{Group: maybe[i].group, Resource: maybe[i].resource}, err)}
+			results[i] = result{err: fmt.Errorf("checking if it can list %s: %w", schema.GroupResource{Group: ask[i].group, Resource: ask[i].resource}, err)}
 			return
 		}
 		results[i] = result{allowed: a.Status.Allowed}
 	})
-	byGroup := map[string][]string{}
 	for i, res := range results {
 		if res.err != nil {
 			return nil, nil, res.err
 		}
 		if !res.allowed {
-			byGroup[maybe[i].group] = append(byGroup[maybe[i].group], maybe[i].kind)
+			byGroup[ask[i].group] = append(byGroup[ask[i].group], ask[i].kind)
 		}
 	}
+	// keeping the answers for the next check, unless the rules changed in the meantime
+	c.mu.Lock()
+	if c.cacheKey == key {
+		for i, res := range results {
+			c.cache[ask[i]] = res.allowed
+		}
+	}
+	c.mu.Unlock()
 	return unreadGroups(byGroup), grantedGroups(rules), nil
+}
+
+// namespaceGrants tells if a RoleBinding in ns names the agent, so a rules review there could show a grant that holds in ns only, true when that can't be told
+func (c *SelfCheck) namespaceGrants(ctx context.Context, ns string) bool {
+	if c.RBAC == nil || c.ServiceAccount == "" || c.Namespace == "" {
+		return true
+	}
+	rbs, err := c.RBAC.RoleBindings(ns).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return true
+	}
+	return slices.ContainsFunc(rbs.Items, func(rb rbacv1.RoleBinding) bool { return slices.ContainsFunc(rb.Subjects, c.names) })
+}
+
+// answers gives back the key the access reviews' answers are kept under, and a copy of the answers by type, kept while the rules review and the agent's ClusterRole are the same
+// the ClusterRole is named after the ServiceAccount, as the chart names both after the release, and its resourceVersion changes with each helm upgrade
+func (c *SelfCheck) answers(ctx context.Context, rules []authorizationv1.ResourceRule) (string, map[listable]bool) {
+	key, _ := json.Marshal(rules)
+	if c.RBAC != nil && c.ServiceAccount != "" {
+		if role, err := c.RBAC.ClusterRoles().Get(ctx, c.ServiceAccount, metav1.GetOptions{}); err == nil {
+			key = append(key, role.ResourceVersion...)
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cache == nil || c.cacheKey != string(key) {
+		c.cache, c.cacheKey = map[listable]bool{}, string(key)
+	}
+	return c.cacheKey, maps.Clone(c.cache)
 }
 
 // unreadGroups takes kinds by group and gives back the groups sorted, each with its kinds sorted once
@@ -174,36 +228,67 @@ func grantedGroups(rules []authorizationv1.ResourceRule) []string {
 	return out
 }
 
-// maxUnreadNamed is the most groups the finding's message names, the rest are counted, so it stays well inside a finding's size
-const maxUnreadNamed = 30
+// maxFindingText is the longest a finding's message gets, well inside the most the gatekeeper's contract takes in a string, contract.MaxString (8 KiB),
+// since a longer one locks the gatekeeper down; lists past their share are cut short with a count
+const maxFindingText = 4 << 10
+
+// the shares of maxFindingText: the groups named, each group's kinds, and the command
+const (
+	maxNamedText   = 1200
+	maxKindsText   = 200
+	maxCommandText = 1600
+)
 
 // semver is a release's version, the chart's version is the same without the v; a dev build like v0.5.0-3-gabc names no chart
 var semver = regexp.MustCompile(`^v?([0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?)$`)
 
+// the chart's rbac modes, the RBAC_GROUPS it sets: CRD groups looked up at install, the rendered list without a cluster, or no custom resources
+const (
+	RBACLookup   = "lookup"
+	RBACRendered = "rendered"
+	RBACOff      = "off"
+)
+
 // unreadFinding takes the snapshot and the groups the last check found, and adds the findings naming every group the agent can't read
-// with them it counts the types the capture was refused everywhere (the LIST_FAILED ones), so a type the check missed is still named
+// with them it counts the types the capture was refused everywhere (the LIST_FAILED ones), so a type the check missed is still named,
+// and leaves out the types the capture listed, so a check's kept answer that's out of date names nothing
 // a group an aggregated API serves is opt-in, so it gets its own UNREAD_AGGREGATED_GROUP finding, optional, and the rest one UNREAD_GROUPS finding to fix
 func (a *Agent) unreadFinding(s *snapshotv1alpha1.Snapshot, checked []UnreadGroup, granted []string) {
+	listed := map[schema.GroupKind]bool{}
+	for _, l := range s.GetScope().GetListed() {
+		listed[schema.GroupKind{Group: l.GetGroup(), Kind: l.GetKind()}] = true
+	}
 	byGroup := map[string][]string{}
+	add := func(group, kind string) {
+		if listed[schema.GroupKind{Group: group, Kind: kind}] {
+			return
+		}
+		byGroup[group] = append(byGroup[group], kind)
+	}
 	for _, g := range checked {
-		byGroup[g.Group] = append(byGroup[g.Group], g.Kinds...)
+		for _, k := range g.Kinds {
+			add(g.Group, k)
+		}
 	}
 	for _, u := range s.GetScope().GetUnread() {
 		if u.GetReason() != snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN || u.GetNamespace() != "" || u.GetKind() == snapshot.UnreadAllKinds {
 			continue
 		}
 		// a group whose discovery was refused has no kind, and is named alone
-		if _, ok := byGroup[u.GetGroup()]; !ok {
-			byGroup[u.GetGroup()] = nil
+		if u.GetKind() == "" {
+			if _, ok := byGroup[u.GetGroup()]; !ok {
+				byGroup[u.GetGroup()] = nil
+			}
+			continue
 		}
-		if u.GetKind() != "" {
-			byGroup[u.GetGroup()] = append(byGroup[u.GetGroup()], u.GetKind())
-		}
+		add(u.GetGroup(), u.GetKind())
 	}
-	// Secrets and the groups never read are expected, even when a capture records them
-	delete(byGroup, "")
-	for _, g := range append(slices.Clone(neverRead), computedGroups...) {
-		delete(byGroup, g)
+	for g := range byGroup {
+		// a group the chart never grants, one computed live, or a name no API group can have, which couldn't go in a command;
+		// that's the core group too, "", whose types the ClusterRole names one by one and rbac.extraApiGroups can't add to, so Secrets and the rest are left to LIST_FAILED
+		if slices.Contains(neverRead, g) || slices.Contains(computedGroups, g) || len(validation.IsDNS1123Subdomain(g)) > 0 {
+			delete(byGroup, g)
+		}
 	}
 	crds, aggregated := crdGroups(s), aggregatedGroups(s)
 	var fix, optional []UnreadGroup
@@ -214,45 +299,60 @@ func (a *Agent) unreadFinding(s *snapshotv1alpha1.Snapshot, checked []UnreadGrou
 			fix = append(fix, g)
 		}
 	}
+	// the groups the fix needs in rbac.extraApiGroups, every one but the CRD groups a helm upgrade looks up again
+	var pending []string
+	for _, g := range fix {
+		if (a.RBACMode != RBACLookup && a.RBACMode != "") || !crds[g.Group] {
+			pending = append(pending, g.Group)
+		}
+	}
 	if len(fix) > 0 {
-		a.unreadGroupsFinding(s, fix, granted, crds)
+		a.unreadGroupsFinding(s, fix, a.extraGroups(granted, crds, pending))
 	}
 	for _, g := range optional {
-		a.aggregatedFinding(s, g, aggregated[g.Group], granted, crds)
+		a.aggregatedFinding(s, g, aggregated[g.Group], a.extraGroups(granted, crds, append(slices.Clone(pending), g.Group)))
 	}
 }
 
-// unreadGroupsFinding adds the UNREAD_GROUPS finding, a warning naming the groups that aren't aggregated APIs and the command that grants them
-// a group that has a CRD in the snapshot gets the plain helm upgrade, which grants every CRD's group; any other group needs rbac.extraApiGroups
-func (a *Agent) unreadGroupsFinding(s *snapshotv1alpha1.Snapshot, groups []UnreadGroup, granted []string, crds map[string]bool) {
-	var names, kinds, extra, all []string
-	for i, g := range groups {
-		all = append(all, g.Group)
-		if !crds[g.Group] {
-			extra = append(extra, g.Group)
+// extraGroups gives back what rbac.extraApiGroups must hold to grant add: add, and every group the rules grant now that isn't built in,
+// since a list set on the command line replaces the one there; with CRD groups looked up at install, a CRD's group comes back by itself and is left out
+// nil when add is empty, so the command needs no list
+func (a *Agent) extraGroups(granted []string, crds map[string]bool, add []string) []string {
+	if len(add) == 0 {
+		return nil
+	}
+	out := slices.Clone(add)
+	for _, g := range granted {
+		if lookup := a.RBACMode == RBACLookup || a.RBACMode == ""; lookup && crds[g] {
+			continue
 		}
-		kinds = append(kinds, g.Kinds...)
-		if i < maxUnreadNamed {
-			n := g.Group
-			if len(g.Kinds) > 0 {
-				n += " (" + strings.Join(g.Kinds, ", ") + ")"
-			}
-			names = append(names, n)
+		if !slices.Contains(out, g) && !slices.Contains(neverRead, g) && !slices.Contains(builtinGroups, g) && len(validation.IsDNS1123Subdomain(g)) == 0 {
+			out = append(out, g)
 		}
 	}
-	if len(groups) > maxUnreadNamed {
-		names = append(names, fmt.Sprintf("and %d more", len(groups)-maxUnreadNamed))
+	slices.Sort(out)
+	return out
+}
+
+// unreadGroupsFinding adds the UNREAD_GROUPS finding, a warning naming the groups that aren't aggregated APIs and the command that grants them
+// names holds every group, uncut, and extra what the command's rbac.extraApiGroups must hold, empty when a helm upgrade alone grants them
+func (a *Agent) unreadGroupsFinding(s *snapshotv1alpha1.Snapshot, groups []UnreadGroup, extra []string) {
+	var named, kinds, all []string
+	for _, g := range groups {
+		all = append(all, g.Group)
+		kinds = append(kinds, g.Kinds...)
+		named = append(named, groupLabel(g))
 	}
 	slices.Sort(kinds)
 	n := len(groups)
-	msg := fmt.Sprintf("the agent can't read %d API %s, so %s objects aren't in this snapshot: %s. To read %s, run %s. %s",
-		n, text.Word(n, "group", "groups"), text.Word(n, "its", "their"), strings.Join(names, ", "), text.Word(n, "it", "them"),
-		a.upgradeCommand(extra, granted, crds), valuesLine(all))
+	msg := fmt.Sprintf("the agent can't read %d API %s, so %s objects aren't in this snapshot: %s. To read %s, %s",
+		n, text.Word(n, "group", "groups"), text.Word(n, "its", "their"), capJoin(named, maxNamedText, "more"), text.Word(n, "it", "them"),
+		a.fixText(extra, all, "this finding's names"))
 	s.Findings = append(s.Findings, &snapshotv1alpha1.Finding{
 		Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING,
 		Code:     snapshot.UnreadGroups,
-		Message:  msg,
-		Count:    int32(len(groups)), // #nosec G115 -- bounded by the cluster's groups
+		Message:  capText(msg),
+		Count:    int32(min(n, math.MaxInt32)), // #nosec G115 -- capped
 		Kinds:    slices.Compact(kinds),
 		Names:    all,
 	})
@@ -260,56 +360,106 @@ func (a *Agent) unreadGroupsFinding(s *snapshotv1alpha1.Snapshot, groups []Unrea
 
 // aggregatedFinding adds an UNREAD_AGGREGATED_GROUP finding for one group an aggregated API serves, a note, since reading it is opt-in:
 // an aggregated API is another server behind the API server, and it can serve subresources like a VM's console, which granting its group would reach
-func (a *Agent) aggregatedFinding(s *snapshotv1alpha1.Snapshot, g UnreadGroup, service string, granted []string, crds map[string]bool) {
-	what := g.Group
-	if len(g.Kinds) > 0 {
-		what += " (" + strings.Join(g.Kinds, ", ") + ")"
-	}
+// its command grants the groups UNREAD_GROUPS names too, so whichever is run last leaves nothing out
+func (a *Agent) aggregatedFinding(s *snapshotv1alpha1.Snapshot, g UnreadGroup, service string, extra []string) {
 	msg := fmt.Sprintf("optional: %s is an aggregated API, served by %s rather than the API server itself, so the agent doesn't read it unless you opt in. "+
 		"Aggregated APIs can serve subresources that reach into workloads, like a VM's console, and granting the group grants those too. "+
-		"To opt in, run %s. %s",
-		what, service, a.upgradeCommand([]string{g.Group}, granted, crds), valuesLine([]string{g.Group}))
+		"To opt in, %s The command also grants any group the UNREAD_GROUPS finding names, so run it in place of that one; to opt in to more than one aggregated API, put every group in one list.",
+		groupLabel(g), service, a.fixText(extra, []string{g.Group}, "this group"))
 	s.Findings = append(s.Findings, &snapshotv1alpha1.Finding{
 		Severity: snapshotv1alpha1.Severity_SEVERITY_INFO,
 		Code:     snapshot.UnreadAggregatedGroup,
-		Message:  msg,
+		Message:  capText(msg),
 		Count:    1,
 		Kinds:    g.Kinds,
 		Names:    []string{g.Group},
 	})
 }
 
-// valuesLine is the rbac.extraApiGroups line for a chart rendered without a cluster, as under Argo CD
-func valuesLine(groups []string) string {
-	return fmt.Sprintf("With Argo CD or helm template, add %s to your values beside the groups listed there now: rbac.extraApiGroups: [%s]",
-		text.Word(len(groups), "it", "them"), strings.Join(groups, ", "))
+// groupLabel names a group with its kinds, cut short past their share
+func groupLabel(g UnreadGroup) string {
+	if len(g.Kinds) == 0 {
+		return g.Group
+	}
+	return g.Group + " (" + capJoin(g.Kinds, maxKindsText, "more kinds") + ")"
 }
 
-// upgradeCommand gives back the helm upgrade that grants the groups in extra, which aren't CRD groups, and every CRD's group
-// helm upgrade looks every CRD's group up again, so CRD groups need nothing more; any other group goes in rbac.extraApiGroups,
-// with the groups other than CRD ones the ClusterRole grants now, since a list set with --reuse-values replaces the one there
-func (a *Agent) upgradeCommand(extra, granted []string, crds map[string]bool) string {
-	release, ns := "<release>", "<namespace>"
-	if a.SelfCheck != nil && a.SelfCheck.ServiceAccount != "" && a.SelfCheck.Namespace != "" {
-		// the chart names the agent's ServiceAccount after the release
-		release, ns = a.SelfCheck.ServiceAccount, a.SelfCheck.Namespace
+// fixText says how to grant: the helm upgrade with extra as rbac.extraApiGroups, and for a chart rendered without a cluster the values line adding groups
+// a command too long to show becomes the values file to edit, which keeps the groups there; which names where the groups are listed in full
+func (a *Agent) fixText(extra, groups []string, which string) string {
+	values := fmt.Sprintf("add %s to rbac.extraApiGroups in your values, beside the groups listed there now: rbac.extraApiGroups: [%s].",
+		text.Word(len(groups), "it", "them"), strings.Join(groups, ", "))
+	if len(values) > maxCommandText {
+		values = fmt.Sprintf("add the %d groups in %s to rbac.extraApiGroups in your values, beside the groups listed there now.", len(groups), which)
 	}
-	chart := "<chart>"
+	if a.RBACMode == RBACRendered {
+		return "since the chart was rendered without a cluster, as under Argo CD, " + values
+	}
+	keys := ""
+	if a.Collector {
+		keys = " keys.json holds the cluster's ServiceAccount signing keys, from kubectl get --raw /openid/v1/jwks."
+	}
+	cmd := a.upgradeCommand(extra)
+	if len(cmd) > maxCommandText {
+		return fmt.Sprintf("%s Then run %s -f VALUES, with your values file. The list is too long to set on the command line here.%s", values, a.upgradeCommand(nil), keys)
+	}
+	if a.RBACMode == RBACOff || a.RBACMode == "" {
+		return fmt.Sprintf("run %s.%s With Argo CD or helm template, %s", cmd, keys, values)
+	}
+	return fmt.Sprintf("run %s.%s", cmd, keys)
+}
+
+// upgradeCommand gives back the helm upgrade that sets rbac.extraApiGroups to extra, or sets nothing when extra is empty, for a helm upgrade that looks CRD groups up again
+// --reset-then-reuse-values keeps your values and takes this chart's defaults, as the docs ask of every upgrade; split topology passes the ServiceAccount keys, as every upgrade must
+// the release, namespace and chart are capitals to replace when the agent can't tell them
+func (a *Agent) upgradeCommand(extra []string) string {
+	release, ns := "RELEASE", "NAMESPACE"
+	if sc := a.SelfCheck; sc != nil && sc.ServiceAccount != "" && sc.Namespace != "" &&
+		len(validation.IsDNS1123Subdomain(sc.ServiceAccount)) == 0 && len(validation.IsDNS1123Label(sc.Namespace)) == 0 {
+		// the chart names the agent's ServiceAccount after the release
+		release, ns = sc.ServiceAccount, sc.Namespace
+	}
+	chart := "CHART"
 	if m := semver.FindStringSubmatch(a.Version); m != nil {
 		chart = "oci://ghcr.io/setdrift/charts/setdrift-agent --version " + m[1]
 	}
-	cmd := fmt.Sprintf("helm upgrade %s %s -n %s --reuse-values", release, chart, ns)
-	if len(extra) == 0 {
-		return cmd
+	cmd := fmt.Sprintf("helm upgrade %s %s -n %s --reset-then-reuse-values", release, chart, ns)
+	if len(extra) > 0 {
+		// every group passed validation as a DNS subdomain, so its JSON has no quote to end the shell's
+		list, _ := json.Marshal(extra)
+		cmd += " --set-json 'rbac.extraApiGroups=" + string(list) + "'"
 	}
-	keep := slices.Clone(extra)
-	for _, g := range granted {
-		if !crds[g] && !slices.Contains(keep, g) && !slices.Contains(neverRead, g) {
-			keep = append(keep, g)
+	if a.Collector {
+		cmd += " --set-file gatekeeper.serviceAccountKeys=keys.json"
+	}
+	return cmd
+}
+
+// capJoin joins items with commas until the next would pass budget, then counts the rest as "and n more"
+func capJoin(items []string, budget int, more string) string {
+	var b strings.Builder
+	for i, it := range items {
+		if i > 0 && b.Len()+len(it)+2 > budget {
+			return b.String() + fmt.Sprintf(", and %d %s", len(items)-i, more)
 		}
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		// one item longer than the budget is cut, a group name is at most 253 bytes and a kind 63, so only an odd one is
+		if len(it) > budget {
+			it = it[:budget] + "..."
+		}
+		b.WriteString(it)
 	}
-	slices.Sort(keep)
-	return cmd + fmt.Sprintf(" --set-json 'rbac.extraApiGroups=[\"%s\"]'", strings.Join(keep, `","`))
+	return b.String()
+}
+
+// capText keeps a message inside maxFindingText, the shares above keep a real one well inside it, this only guards the sum
+func capText(msg string) string {
+	if len(msg) <= maxFindingText {
+		return msg
+	}
+	return strings.ToValidUTF8(msg[:maxFindingText-3], "") + "..."
 }
 
 // aggregatedGroups gives back each group an APIService in the snapshot hands to a service, an aggregated API, with the service as namespace/name
@@ -329,7 +479,12 @@ func aggregatedGroups(s *snapshotv1alpha1.Snapshot) map[string]string {
 				} `json:"service"`
 			} `json:"spec"`
 		}
-		if json.Unmarshal([]byte(r.GetManifestJson()), &svc) == nil && svc.Spec.Service != nil && svc.Spec.Group != "" {
+		if json.Unmarshal([]byte(r.GetManifestJson()), &svc) != nil || svc.Spec.Service == nil || svc.Spec.Group == "" {
+			continue
+		}
+		out[svc.Spec.Group] = "a Service"
+		// naming the Service only when its namespace and name are ones Kubernetes allows
+		if len(validation.IsDNS1123Label(svc.Spec.Service.Namespace)) == 0 && len(validation.IsDNS1123Label(svc.Spec.Service.Name)) == 0 {
 			out[svc.Spec.Group] = "the Service " + svc.Spec.Service.Namespace + "/" + svc.Spec.Service.Name
 		}
 	}

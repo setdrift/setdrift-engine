@@ -210,6 +210,8 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 		Version:        version.Version,
 		Log:            log,
 		// the chart sets SERVICE_ACCOUNT from the pod's spec, so the check knows which RoleBindings name the agent
+		// the chart sets RBAC_GROUPS to how its ClusterRole got its custom resource groups, so a group the agent can't read gets a command that grants it
+		RBACMode: os.Getenv("RBAC_GROUPS"),
 		SelfCheck: &agent.SelfCheck{Authorization: authz, RBAC: rbac, Namespaces: coreClient.Namespaces(),
 			Namespace: o.namespace, ServiceAccount: os.Getenv("SERVICE_ACCOUNT"), Discovery: dc, Limits: lim},
 		Refresh: func(ctx context.Context) {
