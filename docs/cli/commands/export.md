@@ -375,7 +375,7 @@ setdrift export --context prod -o ./prod-export --to gke
 
 Exits `0` when SetDrift couldn't read everything. Without it, such an export is still written whole, but it exits `3`. An export is incomplete when a type couldn't be listed, a namespace refused some types, the credentials could read only some namespaces, or an object was left out because no kustomize build can hold it. The terminal and the export's README.md list each one. Use the flag when you know the credentials can't read everything and the export is still what you want.
 
-A refused Secrets list doesn't make an export incomplete, since view-only roles like AmazonEKSViewPolicy refuse it by design. The export exits `0`, README.md and RESTORE.md say Secrets weren't listed, and RESTORE.md lists the Secrets the exported objects name, with their keys, to create again. If the cluster refuses Secrets and any other type, the export is incomplete.
+A refused Secrets list doesn't make an export incomplete, since view-only roles like AmazonEKSViewPolicy refuse it by design. The export exits `0`, and README.md and RESTORE.md say Secrets weren't listed. RESTORE.md lists the Secrets to create again, with their keys. It lists only the Secrets the exported objects name, and only in the namespaces whose Secrets weren't read. A Secret a controller writes, like a cert-manager Certificate's, is marked "filled in by" that controller, so you don't create it by hand. The source cluster may hold other Secrets that nothing in the export names, like Argo CD's repository credentials, so check it for those too. If the cluster refuses Secrets and any other type, the export is incomplete.
 
 ```sh
 setdrift export --context stage-reader -o ./stage-export --allow-incomplete
