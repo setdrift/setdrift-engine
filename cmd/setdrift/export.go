@@ -594,7 +594,7 @@ func capture(ctx context.Context, src *source, cs captureSettings, at time.Time)
 	p.Lifecycle = lifecycle.Filter{}
 	p.Platform = src.plat
 	p.Provenance = provenance.LabelClassifier{ArgoInstanceLabel: cs.argoInstanceLabel, Platform: src.plat}
-	p.Normalizer = normalize.Normalizer{ArgoInstanceLabel: cs.argoInstanceLabel, KeepSourceDefaults: cs.keepSourceDefaults}
+	p.Normalizer = normalize.Normalizer{ArgoInstanceLabel: cs.argoInstanceLabel, KeepSourceDefaults: cs.keepSourceDefaults, Platform: src.plat}
 	// invoking Run to read and process everything into the snapshot, its defined in pkg/pipeline/pipeline.go
 	snap, err := p.Run(ctx, snapshot.Meta{
 		ID:         id,
