@@ -34,7 +34,7 @@ type SecretRedactor struct{}
 func (SecretRedactor) Name() string { return "redact" }
 
 // Process takes the collected objects and drops the secret values in each one, in place, as the resource.Stage interface asks
-// Secrets get their data and stringData replaced, every other kind goes through redactEmbedded
+// Secrets get their data and stringData replaced and their annotations searched, every other kind goes through redactEmbedded
 func (SecretRedactor) Process(_ context.Context, objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding, error) {
 	// going through every object, the secret values are gone from each before the next stage sees it
 	for _, o := range objs {
@@ -86,6 +86,14 @@ func redactObject(o *resource.Object) {
 		redactEmbedded(o)
 		return
 	}
+	// invoking redactAnnotations once the data is done, on every return below, so a credential in another annotation is dropped as on any kind, its defined in embedded.go
+	// its last, so filledByController counts only the data's redactions
+	defer redactAnnotations(o.Object["metadata"], func(path, _ string) {
+		o.Redactions = append(o.Redactions, &snapshotv1alpha1.Redaction{
+			Path:   path,
+			Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE,
+		})
+	})
 	secretType, _ := o.Object["type"].(string)
 	// checking if its a service account token, if so all of its data is dropped
 	if secretType == serviceAccountTokenType {
