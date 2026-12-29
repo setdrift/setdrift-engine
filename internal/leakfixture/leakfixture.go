@@ -5,14 +5,19 @@ package leakfixture
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math/rand/v2"
 	"regexp"
 	"strings"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // Case is one object that held a secret value, the gap hunt row it comes from and the values that must not survive
@@ -174,7 +179,95 @@ func Cases() []Case {
 	add("layers", "a value under four layers", map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
 		"metadata": meta("layers", map[string]any{"acme.io/state": GzipBase64(GzipBase64(mustJSON(map[string]any{"db": map[string]any{"password": l1}})))}),
 		"data":     map[string]any{"mode": "debug"}}, l1)
+
+	// the third review, a copy of a Secret in forms the first fix didnt read: no apiVersion or no kind, YAML, other encodings and wrappers
+	// each is in a ConfigMap annotation under a name that says nothing, or in a ConfigMap key named for no file type, and the copy holds its value under a key that says nothing either
+	copyOf := func(tag string, shape func(v string) map[string]any) (string, string) {
+		v := f.value(tag)
+		return mustJSON(shape(v)), v
+	}
+	secretWith := func(v string) map[string]any {
+		return map[string]any{"apiVersion": "v1", "kind": "Secret", "metadata": meta("db", nil), "stringData": map[string]any{"mode": v}}
+	}
+	annotated := func(name, value string) map[string]any {
+		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta(name, map[string]any{"acme.io/state": value}),
+			"data": map[string]any{"mode": "debug"}}
+	}
+	c1, r1 := copyOf("R1", func(v string) map[string]any {
+		return map[string]any{"metadata": meta("db", nil), "type": "Opaque", "data": map[string]any{"mode": base64.StdEncoding.EncodeToString([]byte(v))}}
+	})
+	add("REV-M1", "a Secret copy with no kind", annotated("nokind", GzipBase64(c1)), r1)
+	c2, r2 := copyOf("R2", func(v string) map[string]any {
+		return map[string]any{"kind": "Secret", "metadata": meta("db", nil), "stringData": map[string]any{"mode": v}}
+	})
+	add("REV-M1", "a Secret copy with no apiVersion", annotated("noversion", GzipBase64(c2)), r2)
+	r3, r4, r5 := f.value("R3"), f.value("R4"), f.value("R5")
+	yamlCopy := func(v string) string {
+		return "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\nstringData:\n  mode: " + v + "\n"
+	}
+	add("REV-M2", "a plain YAML Secret copy", annotated("yaml", yamlCopy(r3)), r3)
+	add("REV-M2", "a YAML Secret copy, gzipped", annotated("yamlgz", GzipBase64(yamlCopy(r4))), r4)
+	add("REV-M2", "a YAML Secret copy in a JSON string", annotated("yamljson", mustJSON([]any{yamlCopy(r5)})), r5)
+	c6, r6 := copyOf("R6", secretWith)
+	add("REV-L", "a Secret copy in spaced base64", annotated("spaced", spaced(GzipBase64(c6))), r6)
+	c7, r7 := copyOf("R7", secretWith)
+	add("REV-L", "a Secret copy in zlib", annotated("zlib", base64.StdEncoding.EncodeToString(Zlib(c7))), r7)
+	c8, r8 := copyOf("R8", secretWith)
+	add("REV-L", "a Secret copy in zstd", annotated("zstd", base64.StdEncoding.EncodeToString(Zstd(c8))), r8)
+	c9, r9 := copyOf("R9", secretWith)
+	add("REV-L", "a Secret copy in raw deflate", annotated("deflate", base64.StdEncoding.EncodeToString(Deflate(c9))), r9)
+	c10, r10 := copyOf("RA", secretWith)
+	add("REV-L", "a list of Secret copies", annotated("list", mustJSON([]any{GzipBase64(c10)})), r10)
+	c11, r11 := copyOf("RB", func(v string) map[string]any {
+		return map[string]any{"apiVersion": "v1", "kind": "List", "items": []any{secretWith(v)}}
+	})
+	add("REV-L", "a List holding a Secret", annotated("kindlist", GzipBase64(c11)), r11)
+	c12, r12 := copyOf("RC", secretWith)
+	add("REV-L", "a Secret copy in JSON text twice", annotated("twice", mustJSON(mustJSON(c12))), r12)
+	c13, r13 := copyOf("RD", secretWith)
+	add("REV-L", "a Secret copy in hex", annotated("hex", hex.EncodeToString([]byte(c13))), r13)
+	c14, r14 := copyOf("RE", secretWith)
+	r15 := f.value("RF")
+	add("REV-L", "a Secret manifest in ConfigMap keys named for no file type", map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": meta("bundle", nil), "data": map[string]any{"applied": c14, "bundle": yamlCopy(r15)}}, r14, r15)
 	return out
+}
+
+// spaced gives back s with a space or a tab every 16 characters, base64 a person or tool spaced out
+func spaced(s string) string {
+	var b strings.Builder
+	for i, c := range s {
+		if i > 0 && i%16 == 0 {
+			b.WriteString([]string{" ", "\t"}[i/16%2])
+		}
+		b.WriteRune(c)
+	}
+	return b.String()
+}
+
+// Zlib gives back s compressed with zlib
+func Zlib(s string) []byte {
+	var b bytes.Buffer
+	w := zlib.NewWriter(&b)
+	_, _ = w.Write([]byte(s))
+	_ = w.Close()
+	return b.Bytes()
+}
+
+// Deflate gives back s compressed with raw deflate, no header
+func Deflate(s string) []byte {
+	var b bytes.Buffer
+	w, _ := flate.NewWriter(&b, flate.DefaultCompression)
+	_, _ = w.Write([]byte(s))
+	_ = w.Close()
+	return b.Bytes()
+}
+
+// Zstd gives back s compressed with zstd
+func Zstd(s string) []byte {
+	w, _ := zstd.NewWriter(nil)
+	defer w.Close()
+	return w.EncodeAll([]byte(s), nil)
 }
 
 // YAML gives back a case's object as a manifest file, JSON being YAML
@@ -205,6 +298,26 @@ func holds(text, v string, depth int) bool {
 	if depth == 0 {
 		return false
 	}
+	// checking if its JSON, if so each string in it is looked at on its own, invoking jsonStrings, its defined below
+	if t := strings.TrimSpace(text); len(t) > 1 && (t[0] == '{' || t[0] == '[') {
+		var doc any
+		if json.Unmarshal([]byte(t), &doc) == nil {
+			for _, e := range jsonStrings(doc) {
+				if holds(e, v, depth) {
+					return true
+				}
+			}
+		}
+	}
+	// checking if its hex or spaced base64 whole, if so its decoded and looked at again, invoking unspaced, its defined below
+	if w := unspaced(text); w != text || hexText.MatchString(w) {
+		if b, err := hex.DecodeString(w); err == nil && holds(inflated(b), v, depth-1) {
+			return true
+		}
+		if w != text && holds(w, v, depth) {
+			return true
+		}
+	}
 	// going through each run that could be base64, decoding it and looking again
 	for _, run := range encodedRun.FindAllString(text, -1) {
 		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
@@ -215,21 +328,86 @@ func holds(text, v string, depth int) bool {
 			if err != nil {
 				continue
 			}
-			// checking if its gzipped, if so its inflated
-			if len(b) > 2 && b[0] == 0x1f && b[1] == 0x8b {
-				if r, err := gzip.NewReader(bytes.NewReader(b)); err == nil {
-					if g, err := io.ReadAll(io.LimitReader(r, 8<<20)); err == nil || len(g) > 0 {
-						b = g
-					}
-				}
-			}
-			if holds(string(b), v, depth-1) {
+			// invoking inflated to inflate it when its compressed, its defined below
+			if holds(inflated(b), v, depth-1) {
 				return true
 			}
 			break
 		}
 	}
 	return false
+}
+
+// jsonStrings gives back every string in decoded JSON, keys too
+func jsonStrings(v any) []string {
+	var out []string
+	switch n := v.(type) {
+	case string:
+		out = append(out, n)
+	case map[string]any:
+		for k, e := range n {
+			out = append(out, k)
+			out = append(out, jsonStrings(e)...)
+		}
+	case []any:
+		for _, e := range n {
+			out = append(out, jsonStrings(e)...)
+		}
+	}
+	return out
+}
+
+// hexText matches text thats all hex, an even number of digits
+var hexText = regexp.MustCompile(`^(?:[0-9a-fA-F]{2}){8,}$`)
+
+// unspaced gives back text without its spaces, tabs and line breaks when its a spaced-out run, otherwise text as it is
+func unspaced(text string) string {
+	w := strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			return -1
+		}
+		return r
+	}, text)
+	if w != text && encodedRun.FindString(w) == w {
+		return w
+	}
+	return text
+}
+
+// inflated gives back b inflated when its gzip, zlib, zstd or raw deflate, otherwise as it is, up to 8 MiB
+func inflated(b []byte) string {
+	var r io.Reader
+	switch {
+	case len(b) > 2 && b[0] == 0x1f && b[1] == 0x8b:
+		g, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return string(b)
+		}
+		r = g
+	case len(b) > 4 && b[0] == 0x28 && b[1] == 0xb5 && b[2] == 0x2f && b[3] == 0xfd:
+		z, err := zstd.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return string(b)
+		}
+		defer z.Close()
+		r = z
+	case len(b) > 2 && b[0]&0x0f == 8 && (uint16(b[0])<<8|uint16(b[1]))%31 == 0:
+		z, err := zlib.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return string(b)
+		}
+		r = z
+	default:
+		r = flate.NewReader(bytes.NewReader(b))
+		if g, err := io.ReadAll(io.LimitReader(r, 8<<20)); err == nil && len(g) > 0 {
+			return string(g)
+		}
+		return string(b)
+	}
+	if g, err := io.ReadAll(io.LimitReader(r, 8<<20)); err == nil || len(g) > 0 {
+		return string(g)
+	}
+	return string(b)
 }
 
 // String names a case for a test's output, never a value

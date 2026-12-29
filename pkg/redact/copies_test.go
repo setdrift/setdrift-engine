@@ -12,11 +12,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"setdrift.io/setdrift-engine/internal/leakfixture"
 	"setdrift.io/setdrift-engine/pkg/redact"
+	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -290,6 +293,135 @@ func TestSmallerGapRows(t *testing.T) {
 		if strings.Contains(r.GetPath(), value) {
 			t.Error("a redaction path holds the key")
 		}
+	}
+}
+
+// fanOut gives back a JSON list of n copies of base64 of gzip of a JSON list of m copies of base64 of gzip of size bytes of text
+// each layer is small, but decoded every string in it costs its own size again, n*m*size bytes in all, the third review's annotation
+func fanOut(n, m, size int) string {
+	inner := gzipBase64(strings.Repeat("a", size))
+	mid := make([]string, m)
+	for i := range mid {
+		mid[i] = inner
+	}
+	b, _ := json.Marshal(mid)
+	outer := make([]string, n)
+	for i := range outer {
+		outer[i] = gzipBase64(string(b))
+	}
+	b, _ = json.Marshal(outer)
+	return string(b)
+}
+
+// spent runs f and gives back how long it took and how many bytes it allocated
+func spent(f func()) (time.Duration, uint64) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	before := ms.TotalAlloc
+	start := time.Now()
+	f()
+	took := time.Since(start)
+	runtime.ReadMemStats(&ms)
+	return took, ms.TotalAlloc - before
+}
+
+// check that an annotation that decodes to far more than its size, by fanning out under its layers, is judged in bounded time and memory, and never kept unjudged
+// it would decode 1.6 GB without the object's shared budget, it took three minutes and 10 GB before
+func TestDecodeFanOutBounded(t *testing.T) {
+	bomb := fanOut(8, 200, 1<<20)
+	if len(bomb) > 64<<10 {
+		t.Fatalf("the annotation is %d bytes", len(bomb))
+	}
+	in := manifestJSON(t, map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": map[string]any{
+			"shop.example.com/state": bomb, "shop.example.com/owner": "team-web"}}})
+	var o *resource.Object
+	took, alloc := spent(func() { o = process(t, in) })
+	if took > 5*time.Second || alloc > 256<<20 {
+		t.Errorf("took %s and allocated %d MiB", took, alloc>>20)
+	}
+	// checking that the annotation was dropped or replaced, not kept with what wasnt decoded
+	if v, ok := o.GetAnnotations()["shop.example.com/state"]; ok && v != redact.Placeholder {
+		t.Error("the annotation was kept unjudged")
+	}
+	if o.GetAnnotations()["shop.example.com/owner"] != "team-web" {
+		t.Error("a plain annotation beside it was changed")
+	}
+	// the same value shown by diff, and judged by Scan, is bounded too, invoking FieldValue and Scan, theyre defined in embedded.go
+	took, alloc = spent(func() {
+		if out := redact.FieldValue("metadata.annotations.shop.example.com/state", bomb); out != redact.Placeholder {
+			t.Error("FieldValue kept it unjudged")
+		}
+	})
+	if took > 5*time.Second || alloc > 256<<20 {
+		t.Errorf("FieldValue took %s and allocated %d MiB", took, alloc>>20)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(in), &obj); err != nil {
+		t.Fatal(err)
+	}
+	took, _ = spent(func() {
+		if len(redact.Scan(obj)) == 0 {
+			t.Error("Scan found nothing")
+		}
+	})
+	if took > 5*time.Second {
+		t.Errorf("Scan took %s", took)
+	}
+}
+
+// check that YAML in an annotation that isnt a Secret's and holds no secret-like name is kept as it is, a person's notes, a copy of another kind or references to Secrets
+func TestPlainYAMLAnnotationsKept(t *testing.T) {
+	ann := map[string]any{
+		"shop.example.com/notes":    "replicas: 3\nregion: us-east-1\n",
+		"shop.example.com/template": "kind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 3\n",
+		"shop.example.com/data":     "data:\n  mode: debug\n  region: us-east-1\n",
+		"shop.example.com/copy":     "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\ndata:\n  mode: debug\n",
+		"shop.example.com/ref":      "kind: SecretStore\nmetadata:\n  name: vault\n",
+		"shop.example.com/from":     `[{"kind":"Secret","name":"values"},{"kind":"ConfigMap","name":"settings"}]`,
+		"shop.example.com/fromYAML": "- kind: Secret\n  name: values\n- kind: ConfigMap\n  name: settings\n",
+	}
+	o := process(t, manifestJSON(t, map[string]any{"apiVersion": "v1", "kind": "Service",
+		"metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": ann}}))
+	if len(o.Redactions) > 0 {
+		t.Fatalf("redacted %v", paths(o))
+	}
+	for k, v := range ann {
+		if o.GetAnnotations()[k] != v {
+			t.Errorf("%s was changed", k)
+		}
+	}
+}
+
+// check that an annotation that is only a link with a token in its path is dropped and recorded, and keeps the object in the applied set
+// a link to a shared document opens it, so it never leaves the cluster, but its no setting the object needs
+func TestLinkAnnotationDropped(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 11))
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	b := make([]byte, 32)
+	for i := range b {
+		b[i] = alphabet[r.IntN(len(alphabet))]
+	}
+	link := "https://files.shop.example/share/Zq9" + string(b) + "/download"
+	o := process(t, manifestJSON(t, map[string]any{"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": map[string]any{"link.shop.example.com/runbook": link}},
+		"spec":     map[string]any{"replicas": 2}}))
+	if _, ok := o.GetAnnotations()["link.shop.example.com/runbook"]; ok {
+		t.Fatal("the link was kept")
+	}
+	if len(o.Redactions) != 1 || o.Redactions[0].GetReason() != snapshotv1alpha1.RedactionReason_REDACTION_REASON_LAST_APPLIED_CONFIGURATION ||
+		o.Redactions[0].GetPath() != "metadata.annotations.link.shop.example.com/runbook" {
+		t.Errorf("recorded %v", o.Redactions)
+	}
+	if len(o.Findings) > 0 {
+		t.Errorf("added %d findings", len(o.Findings))
+	}
+	// a link inside longer text is still redacted where it is, as a value in a setting
+	v := "runbook: " + link + "\nowner: team-web"
+	o = process(t, manifestJSON(t, map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": map[string]any{"shop.example.com/notes": v}}}))
+	if got := o.GetAnnotations()["shop.example.com/notes"]; strings.Contains(got, string(b)) || !strings.Contains(got, "owner: team-web") {
+		t.Error("the link in longer text wasnt redacted where it is")
 	}
 }
 

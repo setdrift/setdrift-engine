@@ -129,5 +129,35 @@ func TestGatekeeperStopsEncodedCopies(t *testing.T) {
 	}
 }
 
+// check that the gatekeeper stops each of the third review's Secret copies in an annotation as a collector that missed it would send it
+// raw deflate has no header to tell it by, so only the collector reads it, it drops what it cant tell isnt a copy
+func TestGatekeeperStopsReviewCopies(t *testing.T) {
+	now := time.Now()
+	n := 0
+	for _, c := range leakfixture.Cases() {
+		meta, _ := c.Object["metadata"].(map[string]any)
+		ann, _ := meta["annotations"].(map[string]any)
+		if !strings.HasPrefix(c.Row, "REV-") || ann["acme.io/state"] == nil || strings.Contains(c.Name, "raw deflate") {
+			continue
+		}
+		n++
+		t.Run(c.Name, func(t *testing.T) {
+			b, err := json.Marshal(c.Object)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &snapshotv1alpha1.Snapshot{Id: gapID, Cluster: &snapshotv1alpha1.Cluster{Name: "acme"},
+				Producer: &snapshotv1alpha1.Producer{Name: "setdrift-agent", Version: "v0.6.0-test"}, CapturedAt: timestamppb.New(now),
+				Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: meta["name"].(string), ManifestJson: string(b)}}}
+			if _, v := contract.Check(gapBody(t, s), now); v == nil || v.Rule != "not-redacted" {
+				t.Fatalf("got %v, want not-redacted", v)
+			}
+		})
+	}
+	if n < 10 {
+		t.Fatalf("only %d cases", n)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

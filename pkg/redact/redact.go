@@ -57,6 +57,12 @@ func Object(o *resource.Object) {
 
 // redactObject is Object without the check, for an object not redacted yet
 func redactObject(o *resource.Object) {
+	// invoking redactObjectIn with a full budget for the object's annotations, its defined below and newBudget in copies.go
+	redactObjectIn(o, newBudget())
+}
+
+// redactObjectIn is redactObject with what the object's annotations may still decode, a copy found inside an annotation shares its object's budget
+func redactObjectIn(o *resource.Object, b *budget) {
 	isSecret := o.GroupVersionKind().Group == "" && o.GetKind() == "Secret"
 
 	// checking if the object has annotations at all
@@ -78,7 +84,7 @@ func redactObject(o *resource.Object) {
 	}
 
 	// invoking dropCopies to drop every other annotation holding a copy of an object, like kapp's or wrangler's, plain or encoded, its defined in copies.go
-	dropCopies(o, isSecret)
+	dropCopies(o, isSecret, b)
 
 	// invoking cleanOrigins to drop credentials from the repo URLs in Kustomize's build metadata, its defined in origin.go
 	cleanOrigins(o)
@@ -86,17 +92,17 @@ func redactObject(o *resource.Object) {
 	// checking if its anything but a Secret, if so its fields are searched for secret values instead
 	if !isSecret {
 		// invoking redactEmbedded to replace secret values found in its fields, its defined in embedded.go
-		redactEmbedded(o)
+		redactEmbedded(o, b)
 		return
 	}
 	// invoking redactAnnotations once the data is done, on every return below, so a credential in another annotation is dropped as on any kind, its defined in embedded.go
 	// its last, so filledByController counts only the data's redactions
-	defer redactAnnotations(o.Object["metadata"], func(path, _ string) {
+	defer redactAnnotations(o.Object["metadata"], b, func(path, _ string) {
 		o.Redactions = append(o.Redactions, &snapshotv1alpha1.Redaction{
 			Path:   path,
 			Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE,
 		})
-	})
+	}, dropLink(o))
 	secretType, _ := o.Object["type"].(string)
 	// checking if its a service account token, if so all of its data is dropped
 	if secretType == serviceAccountTokenType {

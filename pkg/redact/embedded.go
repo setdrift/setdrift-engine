@@ -54,9 +54,10 @@ type embeddedFinding struct{ path, why string }
 
 // redactEmbedded takes an object thats not a Secret and drops the secret values found in its fields, replacing each with Placeholder
 // it then adds a SECRET_IN_MANIFEST warning naming where, and how to move the value into a Secret
-func redactEmbedded(o *resource.Object) {
+// b is what its annotations may still decode
+func redactEmbedded(o *resource.Object, b *budget) {
 	// invoking embeddedSecrets to replace the secret values and record each, its defined below
-	found, forms := embeddedSecrets(o)
+	found, forms := embeddedSecrets(o, b)
 	// checking if no value was dropped, if so the object gets no finding
 	if len(found) == 0 {
 		return
@@ -121,7 +122,8 @@ func redactEmbedded(o *resource.Object) {
 // embeddedSecrets takes an object thats not a Secret, replaces the secret values in its fields and records each as a SECRET_VALUE redaction
 // it gives back each value it replaced, its path and why, and nothing for an object thats dropped anyway or in a group in skipGroups
 // and which of $(VAR) and $$ the values it marked as unable to move used
-func embeddedSecrets(o *resource.Object) ([]embeddedFinding, expandForms) {
+// b is what its annotations may still decode
+func embeddedSecrets(o *resource.Object, b *budget) ([]embeddedFinding, expandForms) {
 	group := o.GroupVersionKind().Group
 	// checking if the object will be dropped anyway, or is in a group meant to hold references or ciphertext, if so its left alone
 	if o.Partial || skipGroups[group] {
@@ -164,7 +166,7 @@ func embeddedSecrets(o *resource.Object) ([]embeddedFinding, expandForms) {
 		case "metadata":
 			// names and labels are not secret, annotations rarely are, so only unmistakable values count there
 			// invoking redactAnnotations to drop those, its defined below
-			redactAnnotations(v, redact)
+			redactAnnotations(v, b, redact, dropLink(o))
 			continue
 		}
 		// checking if its a ConfigMap's binaryData, if so each value is decoded and judged as text
@@ -222,7 +224,10 @@ func inlineStore(obj map[string]any, group, kind string, redact func(path, why s
 
 // redactAnnotations takes an object's metadata and replaces each annotation thats unmistakably a credential, calling redact with its path and why
 // a Secret's go through it too, after its data, so a credential in another annotation isnt left in an export
-func redactAnnotations(meta any, redact func(path, why string)) {
+// b is what they may still decode, an annotation the budget ran out on is replaced whole
+// an annotation that is only a link with a token in its path, like a shared document's or a dashboard's, is dropped and drop called with its path instead
+// the token opens what it links to, so it never leaves the cluster, but the link is no setting the object needs, so the object is still applied
+func redactAnnotations(meta any, b *budget, redact func(path, why string), drop func(path string)) {
 	// invoking annotations to read each that's a string, even when another isnt, its defined below
 	ann, raw := annotations(meta)
 	// going through the annotations in sorted order
@@ -233,16 +238,40 @@ func redactAnnotations(meta any, redact func(path, why string)) {
 		}
 		// invoking matchValue and checking if this annotation is unmistakably a credential, if so its value is dropped, its defined in patterns.go
 		if why := matchValue(ann[k]); why != "" {
+			// invoking linkOnly and checking if its only a link, if so its dropped, its defined below
+			if why == urlPathWhy && linkOnly(ann[k]) {
+				delete(raw, k)
+				drop("metadata.annotations." + k)
+				continue
+			}
 			// invoking scrub to replace only the secret lines of a longer annotation, its defined in scrub.go
 			raw[k] = scrub(ann[k])
 			redact("metadata.annotations."+k, why)
 			continue
 		}
 		// invoking decodedSecret and checking if it holds a secret once decoded, as JSON, base64, gzip or more than one of those, its defined in copies.go
-		if out, why, ok := decodedSecret(ann[k], maxLayers); ok {
+		if out, why, ok := decodedSecret(ann[k], maxLayers, b); ok {
 			raw[k] = out
 			redact("metadata.annotations."+k, why)
 		}
+	}
+}
+
+// urlPathWhy is why a token in a URL's path is redacted, the name of its pattern in patterns.go
+const urlPathWhy = "a token in a URL's path"
+
+// linkOnly tells if an annotation's value is one URL and nothing else, a link a person or tool put there
+func linkOnly(v string) bool {
+	return (strings.HasPrefix(v, "https://") || strings.HasPrefix(v, "http://")) && !strings.ContainsAny(v, " \t\r\n")
+}
+
+// dropLink gives back the drop redactAnnotations calls for an object, it records the dropped link as an annotation removed like last-applied, which doesnt keep the object out of the applied set
+func dropLink(o *resource.Object) func(path string) {
+	return func(path string) {
+		o.Redactions = append(o.Redactions, &snapshotv1alpha1.Redaction{
+			Path:   path,
+			Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_LAST_APPLIED_CONFIGURATION,
+		})
 	}
 }
 
@@ -283,11 +312,17 @@ func Scan(obj map[string]any) []Hit {
 	}
 	o := resource.New(u)
 	var hits []Hit
-	// invoking embeddedSecrets on the copy, its defined above
-	found, _ := embeddedSecrets(o)
+	// invoking embeddedSecrets on the copy with a full budget, its defined above and newBudget in copies.go
+	found, _ := embeddedSecrets(o, newBudget())
 	for _, f := range found {
 		// invoking PathIn so a key that looks like a secret, or holds one between its dots, isnt shown, its defined in label.go
 		hits = append(hits, Hit{Path: labels.PathIn(obj, f.path), Why: f.why})
+	}
+	// going through the links with a token that were dropped, each is a value the redactor takes out
+	for _, r := range o.Redactions {
+		if r.GetReason() == snapshotv1alpha1.RedactionReason_REDACTION_REASON_LAST_APPLIED_CONFIGURATION {
+			hits = append(hits, Hit{Path: labels.PathIn(obj, r.GetPath()), Why: urlPathWhy})
+		}
 	}
 	// checking the rest of metadata, the redactor reads only its annotations, so a value anywhere else in it, labels or a field of its own, is found too
 	// a name or label shaped like an ID isnt a credential to judge, so its the same judging as values outside an object
@@ -404,7 +439,7 @@ func FieldValue(path string, v any) any {
 			return scrub(s)
 		}
 		// invoking decodedSecret and checking if it holds a secret once decoded, like a copy of an object in an annotation, its defined in copies.go
-		if out, _, ok := decodedSecret(s, maxLayers); ok {
+		if out, _, ok := decodedSecret(s, maxLayers, newBudget()); ok {
 			return out
 		}
 		return s
@@ -516,6 +551,11 @@ func walk(v any, path string, refs map[string]bool, redact func(path, why string
 			// invoking scrub to replace only where the secret is, its defined in scrub.go
 			return scrub(n)
 		}
+		// invoking secretCopyText and checking if the string is a Secret's manifest, like a ConfigMap key holding one under any name, if so its replaced whole, its defined in copies.go
+		if secretCopyText(n) {
+			redact(path, secretCopyWhy)
+			return Placeholder
+		}
 	}
 	return v
 }
@@ -586,6 +626,12 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 			if why, whole := namedWhy(k, "key", s); why != "" {
 				n[k] = replaced(s, whole)
 				redact(p, why)
+				continue
+			}
+			// invoking secretCopyText and checking if its a Secret's manifest, judged by what it holds and not by the key's name, if so its replaced whole, its defined in copies.go
+			if secretCopyText(s) {
+				n[k] = Placeholder
+				redact(p, secretCopyWhy)
 			}
 		}
 	}
