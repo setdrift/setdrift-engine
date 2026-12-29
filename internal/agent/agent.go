@@ -1,4 +1,5 @@
 // Package agent runs inside a cluster, captures it on change and on a timer, signs each snapshot and sends it to one destination through a bounded buffer
+// a snapshot after a change is sent only when one of the manifests export writes changed, so the platform's own churn, like AKS reinstalling its add-ons, sends nothing
 // it reads every object but Secrets, which it has no permission on, and the pipeline removes secret-like values right after collect, as the CLI does
 // it checks its own permissions on start and before every capture, and stops when it finds more than reads
 package agent
@@ -7,14 +8,19 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"hash/fnv"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/emit/exportset"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -53,6 +59,9 @@ type HealthReply = agentprotocol.HealthReply
 // ingest allows one request per cluster every few minutes, this keeps a broken or hostile answer from making the agent read the cluster in a loop
 const minRequestGap = time.Minute
 
+// closeCall is how soon after a sent watch or start snapshot a timer snapshot is skipped, the cluster was just read and sent
+const closeCall = 2 * time.Minute
+
 // requestEvery is how often a collector asks the gatekeeper whether ingest wants a snapshot, a call that stays inside the cluster, a variable for tests
 var requestEvery = 15 * time.Second
 
@@ -76,7 +85,7 @@ type Agent struct {
 	Refresh func(ctx context.Context)
 	// how long the cluster must be quiet after a change before a snapshot
 	Settle time.Duration
-	// how often a full snapshot is taken whatever changed
+	// how often a full snapshot is taken whatever changed, at a fixed offset inside the interval per cluster, see timerOffset
 	Interval time.Duration
 	// how often health is reported
 	HealthInterval time.Duration
@@ -92,8 +101,15 @@ type Agent struct {
 	mu sync.Mutex
 	// the state as loaded, updated with each snapshot
 	state *State
-	// the hash of the last snapshot's objects, so an unchanged cluster sends nothing until the timer
+	// the user hash of the last snapshot the destination took, so an unchanged cluster sends nothing until the timer
+	// it moves only when the drain hands a snapshot over or the destination refuses one for good, a failed seal or a send to retry leaves it as it was
 	lastContent string
+	// the snapshots buffered and not yet handed over, oldest first, with their user hash and trigger
+	pending []pendingSnapshot
+	// when the last watch or start snapshot the destination took was captured, a timer snapshot right after it is skipped
+	lastCloseCall time.Time
+	// when the timer last took a snapshot, a second one within closeCall is skipped
+	lastTimer time.Time
 	// the cluster fingerprint once read, it never changes for a cluster's life
 	fingerprint string
 	// health counters
@@ -107,6 +123,11 @@ type Agent struct {
 	// when the next send may be tried, after a failure
 	nextTry time.Time
 	backoff time.Duration
+}
+
+// pendingSnapshot is a buffered snapshot's user hash and trigger, kept until the drain hands it over
+type pendingSnapshot struct {
+	id, content, trigger string
 }
 
 // the bounds of the wait after a failed send, which doubles from one to the other, each wait jittered to between half and all of it
@@ -142,8 +163,6 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}
 	st := &settle{quiet: a.Settle, maxWait: 5 * a.Settle}
-	full := time.NewTicker(a.Interval)
-	defer full.Stop()
 	send := time.NewTicker(minBackoff)
 	defer send.Stop()
 	healthEvery := a.HealthInterval
@@ -166,6 +185,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.start(ctx); err != nil {
 		return err
 	}
+	// invoking nextFull for the wait until the first timer snapshot, after start so the fingerprint is usually read already, its defined below
+	slots := &timerSlots{}
+	full := time.NewTimer(a.nextFull(ctx, slots))
+	defer full.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -186,9 +209,9 @@ func (a *Agent) Run(ctx context.Context) error {
 				return err
 			}
 		case <-full.C:
-			a.refresh(ctx)
-			st.reset()
-			if err := a.capture(ctx, triggerTimer); err != nil {
+			full.Reset(a.nextFull(ctx, slots))
+			// invoking timer to take the timer snapshot unless one was just sent, its defined below
+			if err := a.timer(ctx, st); err != nil {
 				return err
 			}
 		case <-asked:
@@ -219,13 +242,116 @@ func (a *Agent) start(ctx context.Context) error {
 			return err
 		}
 	}
-	a.Snapshot(ctx, true)
+	a.snapshot(ctx, triggerStart)
 	a.Drain(ctx)
 	// checking if the health report brought back a snapshot request, if so taking it
 	if a.reportHealth(ctx) {
 		return a.requested(ctx)
 	}
 	return nil
+}
+
+// timerSlots is where Run's timer snapshots fall, the cluster's offset and the slot the timer was last set for
+type timerSlots struct {
+	offset time.Duration
+	// set once the offset comes from the fingerprint, until then the start time's place stands in
+	known bool
+	// the slot the timer was last set for, the one that fired when nextFull is called from Run's timer case
+	next time.Time
+}
+
+// nextFull takes the timer's slots and gives back how long until the next timer snapshot, and moves the slots to it
+// until the fingerprint is read the offset is the start time's, and each call reads it again, so the first timer snapshot after its read moves to the cluster's offset
+// the next slot is strictly after the one that fired, the timer waits on the monotonic clock and a.Now is the wall clock, so a slewed clock can fire it a little before its slot
+func (a *Agent) nextFull(ctx context.Context, ts *timerSlots) time.Duration {
+	// checking if the offset doesnt come from the fingerprint yet, if so its worked out again, invoking timerOffset, its defined below
+	if !ts.known {
+		offset, known := a.timerOffset(ctx)
+		// checking if its the first call or the fingerprint is known now, a later call without it keeps the start time's offset
+		if ts.next.IsZero() || known {
+			ts.offset, ts.known = offset, known
+		}
+	}
+	now := a.Now()
+	from := now
+	// checking if the slot that fired is still ahead by the wall clock, if so the next one is counted from it
+	if ts.next.After(from) {
+		from = ts.next
+	}
+	ts.next = nextTimer(from, a.Interval, ts.offset)
+	return max(ts.next.Sub(now), 0)
+}
+
+// timerOffset gives back where in each interval this cluster's timer snapshots fall, a hash of the kube-system namespace's UID, the cluster's fingerprint
+// a fleet installed at once spreads across the interval, and each cluster keeps its place across restarts and upgrades, the way Prometheus spreads scrapes
+// when the fingerprint cant be read the agent's start time stands in, and the fingerprint is read again before the first snapshot that needs it
+func (a *Agent) timerOffset(ctx context.Context) (time.Duration, bool) {
+	a.mu.Lock()
+	fp := a.fingerprint
+	a.mu.Unlock()
+	// checking if the fingerprint was not read yet, if so its read now
+	if fp == "" {
+		if got, err := a.Capturer.Fingerprint(ctx); err == nil && got != "" {
+			fp = got
+			a.mu.Lock()
+			a.fingerprint = got
+			a.mu.Unlock()
+		}
+	}
+	// invoking clusterOffset for the place the identity or the start time gives, its defined below
+	return clusterOffset(fp, a.Now(), a.Interval), fp != ""
+}
+
+// clusterOffset takes the cluster's identity, the start time and the interval and gives back the timer's offset inside the interval
+// without an identity the start time's own place in the interval is used, so the first timer snapshot comes one interval after the start
+func clusterOffset(identity string, start time.Time, interval time.Duration) time.Duration {
+	if interval <= 0 {
+		return 0
+	}
+	// checking if theres no identity, if so the start time's place in the interval stands in, counted as nextTimer counts, from Go's zero time
+	if identity == "" {
+		return start.Sub(start.Truncate(interval))
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(identity))
+	return time.Duration(h.Sum64() % uint64(interval))
+}
+
+// nextTimer takes the time now, the interval and the cluster's offset and gives back the next timer snapshot's time, the first one after now at the offset
+// with an hour and an offset of 17m23s thats 13:17:23, 14:17:23 and so on, the same every hour whenever the agent started
+func nextTimer(now time.Time, interval, offset time.Duration) time.Time {
+	if interval <= 0 {
+		return now
+	}
+	// the start of the interval now is in, as Truncate counts intervals from Go's zero time, January 1 of year 1 UTC, and the offset inside it
+	// an hour divides the time since then evenly, so with an hour its the top of the hour
+	at := now.Truncate(interval).Add(offset)
+	// checking if that time is now or already past, if so its the next interval's
+	if !at.After(now) {
+		at = at.Add(interval)
+	}
+	return at
+}
+
+// timer takes the timer snapshot, always sent, unless a watch or start snapshot captured in the last closeCall was handed over already, or a timer snapshot was taken in it
+func (a *Agent) timer(ctx context.Context, st *settle) error {
+	now := a.Now()
+	a.mu.Lock()
+	recent := !a.lastCloseCall.IsZero() && now.Sub(a.lastCloseCall) < closeCall
+	// a timer snapshot just taken is checked too, the wall clock can move under the timer, and the offset moves once the fingerprint is read
+	recent = recent || (!a.lastTimer.IsZero() && now.Sub(a.lastTimer) < closeCall && now.Sub(a.lastTimer) > -closeCall)
+	if !recent {
+		a.lastTimer = now
+	}
+	a.mu.Unlock()
+	// checking if a snapshot was just sent, if so this one would say the same, the next interval runs as always
+	if recent {
+		a.Log.Info("timer snapshot skipped, one was sent less than 2 minutes ago")
+		return nil
+	}
+	a.refresh(ctx)
+	st.reset()
+	return a.capture(ctx, triggerTimer)
 }
 
 // askGatekeeper asks the gatekeeper whether ingest wants a snapshot and takes one if so
@@ -269,9 +395,11 @@ func (a *Agent) healthTick(ctx context.Context) error {
 }
 
 // what started a snapshot, as its log line says
+// only a watch's snapshot is skipped when the user hash didnt change, the others are always sent
 const (
 	triggerWatch   = "watch"
 	triggerTimer   = "timer"
+	triggerStart   = "start"
 	triggerRequest = "request"
 )
 
@@ -328,7 +456,7 @@ func (a *Agent) Snapshot(ctx context.Context, full bool) {
 	a.snapshot(ctx, trigger)
 }
 
-// snapshot is Snapshot for a trigger, only a watch's snapshot is skipped when no object changed
+// snapshot is Snapshot for a trigger, only a watch's snapshot is skipped when no object export writes changed
 func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	full := trigger != triggerWatch
 	if r, ok := a.Dest.(Readier); ok && !r.Ready() {
@@ -343,10 +471,12 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	}
 	// blanking what the customer reported as secrets before anything is hashed or sealed, reported.go
 	a.blankReported(ctx, s)
-	content := contentHash(s)
+	// invoking userHash to hash only the manifests export writes, its defined below
+	content := userHash(s)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !full && content == a.lastContent {
+	// checking if its a watch's snapshot and the user hash is the one last sent or waiting to be, if so theres nothing to send
+	if !full && content == a.latestContentLocked() {
 		a.Log.Info("no change to send", "trigger", "watch")
 		return
 	}
@@ -386,7 +516,7 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 		a.failLocked("buffer", err)
 		return
 	}
-	a.lastContent = content
+	a.pending = append(a.pending, pendingSnapshot{id: s.GetId(), content: content, trigger: trigger})
 	a.lastSnapshot = now
 	a.Log.Info("snapshot", "id", s.GetId(), a.sequenceKey(), next.Sequence, "objects", len(s.GetResources()), "bytes", len(z), "trigger", trigger)
 	// naming each type the capture couldnt read, like a CRD added after the chart's RBAC was rendered, which a helm upgrade fixes
@@ -395,6 +525,54 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 			a.Log.Warn("not read", "code", f.GetCode(), "detail", f.GetMessage())
 		}
 	}
+}
+
+// latestContentLocked gives back the user hash of the newest snapshot still buffered, or the last one handed over, for a caller holding the lock
+// a watch snapshot the same as one waiting in the buffer would only add a copy behind it
+func (a *Agent) latestContentLocked() string {
+	// going through the pending snapshots newest first for one still in the buffer, the buffer may have dropped some as too old or too big
+	for i := len(a.pending) - 1; i >= 0; i-- {
+		if a.Buffer.Has(a.pending[i].id) {
+			return a.pending[i].content
+		}
+	}
+	return a.lastContent
+}
+
+// handedOverLocked takes a snapshot the destination took and when it was captured, and moves lastContent to its user hash, for a caller holding the lock
+// pending snapshots older than it are gone from the buffer, so theyre forgotten too
+func (a *Agent) handedOverLocked(id string, capturedAt time.Time) {
+	// going through the pending snapshots for this one
+	for i, p := range a.pending {
+		if p.id != id {
+			continue
+		}
+		a.lastContent = p.content
+		// checking if it was a watch or start snapshot, if so a timer snapshot right after it is skipped
+		if p.trigger == triggerWatch || p.trigger == triggerStart {
+			a.lastCloseCall = capturedAt
+		}
+		a.pending = a.pending[i+1:]
+		return
+	}
+}
+
+// droppedLocked takes a snapshot the destination refused for good and moves lastContent to its user hash, as a hand-over would, for a caller holding the lock
+// sending the same content again would be refused again, so only a change to the user's objects, a timer or a request tries again
+func (a *Agent) droppedLocked(id string) {
+	// going through the pending snapshots for this one
+	for i, p := range a.pending {
+		if p.id == id {
+			a.lastContent = p.content
+			a.pending = slices.Delete(a.pending, i, i+1)
+			return
+		}
+	}
+}
+
+// forgetLocked takes a snapshot that left the buffer without being taken, and stops tracking it, lastContent stays as it was, for a caller holding the lock
+func (a *Agent) forgetLocked(id string) {
+	a.pending = slices.DeleteFunc(a.pending, func(p pendingSnapshot) bool { return p.id == id })
 }
 
 // sequenceKey is the log key for a snapshot's sequence, collector_sequence for a collector, whose sequence isn't the one ingest sees
@@ -421,6 +599,9 @@ func (a *Agent) Drain(ctx context.Context) {
 			// an unreadable entry would block every later one, so its set aside, counted and logged, and the next one is tried
 			if ok {
 				a.Buffer.SetAside(e.ID, err)
+				a.mu.Lock()
+				a.forgetLocked(e.ID)
+				a.mu.Unlock()
 				continue
 			}
 			return
@@ -436,6 +617,8 @@ func (a *Agent) Drain(ctx context.Context) {
 		switch outcome {
 		case Delivered:
 			a.Buffer.Done(e.ID)
+			// handing the snapshot over is what moves lastContent, handedOverLocked is defined above
+			a.handedOverLocked(e.ID, e.CapturedAt)
 			a.lastSend = a.Now().UTC()
 			a.backoff = 0
 			a.nextTry = time.Time{}
@@ -448,6 +631,8 @@ func (a *Agent) Drain(ctx context.Context) {
 			a.mu.Unlock()
 		case Drop:
 			a.Buffer.Done(e.ID)
+			// invoking droppedLocked so the refused content is the baseline and platform churn doesnt send it again, its defined above
+			a.droppedLocked(e.ID)
 			a.rejected++
 			a.failLocked("send", err)
 			a.Log.Error("dropped", "id", e.ID, a.sequenceKey(), e.Sequence, "reason", "the destination refused it for good")
@@ -519,13 +704,73 @@ func errorText(err error) string {
 	return text
 }
 
-// contentHash takes a snapshot and gives back a hash of its objects, the same while no object changed
-func contentHash(s *snapshotv1alpha1.Snapshot) string {
+// userHash takes a snapshot and gives back a hash of the manifests export writes from it, the objects it keeps as it writes them, in sorted order
+// the files export works out from the snapshot's inventory, like the restore steps' reference copies under restore/, arent in it, the next timer snapshot records a change to them
+// the platform's own objects, finished Jobs and objects being deleted are left out, and Helm release records never reach the snapshot's objects
+// a finished one-off Job counts by its name and uid alone, see oneOffJobs
+// the manifests are normalized already, so resourceVersion, managedFields and status dont change it
+func userHash(s *snapshotv1alpha1.Snapshot) string {
 	h := sha256.New()
-	for _, r := range s.GetResources() {
-		_, _ = h.Write([]byte(r.GetApiVersion() + "\x00" + r.GetKind() + "\x00" + r.GetNamespace() + "\x00" + r.GetName() + "\x00" + r.GetManifestJson() + "\x00"))
+	// invoking FluxReleases and Manifest so each object is hashed as export writes it, theyre defined in pkg/emit/exportset/exportset.go
+	flux := exportset.FluxReleases(s.GetResources())
+	// going over each object export keeps, invoking Kept for them sorted, its defined in pkg/emit/exportset/exportset.go
+	for _, r := range exportset.Kept(s) {
+		m, err := exportset.Manifest(r, flux)
+		// checking if the manifest couldnt be rewritten, if so its stored form stands in, export would fail on it anyway
+		if err != nil {
+			m = []byte(r.GetManifestJson())
+		}
+		_, _ = h.Write([]byte(r.GetApiVersion() + "\x00" + r.GetKind() + "\x00" + r.GetNamespace() + "\x00" + r.GetName() + "\x00"))
+		_, _ = h.Write(m)
+		_, _ = h.Write([]byte{0})
+	}
+	// invoking oneOffJobs so a Job that finished before the capture still counts, export leaves it out but its a change the user made, its defined below
+	for _, id := range oneOffJobs(s) {
+		_, _ = h.Write([]byte("job\x00" + id + "\x00"))
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// cronJobScheduled is the annotation the CronJob controller puts on each Job it makes, from Kubernetes 1.28
+const cronJobScheduled = "batch.kubernetes.io/cronjob-scheduled-timestamp"
+
+// oneOffJobs takes a snapshot and gives back "<namespace>/<name>/<uid>" of each finished Job export leaves out as ran once, sorted
+// a one-off Job, like a migration, often finishes inside the settle time, so by the capture its only a record, and without this its run would wait for the timer
+// the uid tells a Job run again under the same name from the last one, the platform's Jobs and a CronJob's Jobs, which come and go on its schedule, are left out
+func oneOffJobs(s *snapshotv1alpha1.Snapshot) []string {
+	var out []string
+	// going through the objects for finished Jobs
+	for _, r := range s.GetResources() {
+		// invoking RanOnce and Platform, theyre defined in pkg/emit/exportset/exportset.go, and cronJobRun, its defined below
+		if r.GetApiVersion() != "batch/v1" || r.GetKind() != "Job" || !exportset.RanOnce(r) || exportset.Platform(r) || cronJobRun(r) {
+			continue
+		}
+		out = append(out, r.GetNamespace()+"/"+r.GetName()+"/"+r.GetSourceUid())
+	}
+	slices.Sort(out)
+	return out
+}
+
+// cronJobRun tells if a CronJob made the Job r, by the annotation the CronJob controller sets, or the owner the capture names when the CronJob wasnt collected
+// a Job whose CronJob was collected never reaches the snapshot, its the CronJob's child
+func cronJobRun(r *snapshotv1alpha1.Resource) bool {
+	// checking if the capture kept it with a CronJob owner it didnt collect, the snapshot has no owner references
+	if slices.ContainsFunc(r.GetFindings(), func(f *snapshotv1alpha1.Finding) bool {
+		return f.GetCode() == "OWNER_NOT_EXPORTED" && strings.HasPrefix(f.GetMessage(), "controller owner CronJob ")
+	}) {
+		return true
+	}
+	var m struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+	}
+	// checking if the manifest reads, if not its taken as a one-off Job
+	if json.Unmarshal([]byte(r.GetManifestJson()), &m) != nil {
+		return false
+	}
+	_, ok := m.Metadata.Annotations[cronJobScheduled]
+	return ok
 }
 
 // stamp formats a time for health, empty for never

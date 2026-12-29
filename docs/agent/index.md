@@ -4,7 +4,7 @@ The SetDrift agent runs in your cluster and keeps a signed snapshot of it at one
 
 ## What it does
 
-- **Captures the cluster** with the same pipeline as [`export`](../cli/commands/export.md), when it starts, once the cluster has been quiet for 60 seconds after a change, every 15 minutes whether or not anything changed, and when someone presses **Trigger snapshot** in SetDrift. A change is a new or deleted object, or a change to its spec, labels, annotations or owners. Status updates don't count, and a capture after a change is sent only when an object changed.
+- **Captures the cluster** with the same pipeline as [`export`](../cli/commands/export.md), when it starts, once the cluster has been quiet for 60 seconds after a change, every hour whether or not anything changed, and when someone presses **Trigger snapshot** in SetDrift. A change is a new or deleted object, or a change to its spec, labels, annotations or owners. Status updates don't count, and a capture after a change is sent only when one of the manifests export writes changed, or a one-off Job ran. A change only to the platform's own objects, like AKS reinstalling its add-ons, sends nothing. Each cluster takes its hourly snapshot at its own minute, so a fleet doesn't snapshot all at once, and it skips that snapshot when one was sent at start or after a change, or taken by the hourly timer, in the 2 minutes before. A snapshot from **Trigger snapshot** doesn't count.
 - **Signs each snapshot** with a key it makes in the cluster, and sends it to the one destination you set.
 - **Keeps snapshots in a buffer** while the destination can't take them, up to 200 MiB or 24 hours. Past either, the oldest are dropped first and the gap is reported.
 
@@ -186,7 +186,7 @@ What the chart grants the agent's ServiceAccount, from its RBAC templates.
 
 | Kind | API group | Resource | Verbs | Scope | For |
 |---|---|---|---|---|---|
-| ClusterRole | (core) | `configmaps`, `endpoints`, `limitranges`, `namespaces`, `nodes`, `persistentvolumeclaims`, `persistentvolumes`, `pods`, `podtemplates`, `replicationcontrollers`, `resourcequotas`, `serviceaccounts`, `services` | `get`, `list`, `watch` | the whole cluster | Capturing the cluster as `export` does, and watching for changes, metadata only |
+| ClusterRole | (core) | `configmaps`, `endpoints`, `limitranges`, `namespaces`, `nodes`, `persistentvolumeclaims`, `persistentvolumes`, `pods`, `podtemplates`, `replicationcontrollers`, `resourcequotas`, `serviceaccounts`, `services` | `get`, `list`, `watch` | the whole cluster | Capturing the cluster as `export` does, and watching for changes, metadata only. Endpoints, EndpointSlices, HorizontalPodAutoscalers and ResourceQuotas are watched whole, and the agent keeps only a hash of what each holds |
 | ClusterRole | the built-in groups (`apps`, `batch`, `networking.k8s.io`, `rbac.authorization.k8s.io`, `storage.k8s.io` and the rest), each CRD's group, and `rbac.extraApiGroups` | every resource | `get`, `list`, `watch` | the whole cluster | The same |
 
 The ClusterRole names each group and core resource rather than using `*`, which would also reach subresources like `pods/exec`, `pods/log` and `nodes/proxy`. It takes the CRD groups in the cluster when the chart is installed or upgraded, so after you install new CRDs, run `helm upgrade` so the agent can read them. Until then, each snapshot names the types it couldn't read as `LIST_FAILED` findings, and the agent logs each one as `not read`. It grants none on Secrets, and the chart makes no Role. The agent can't create, change or delete anything. The enrollment token reaches the pod as a mounted volume, so the agent needs no access to its Secret. To apply this RBAC from a file yourself, see [Guardrails](guardrails.md#apply-the-rbac-yourself).
@@ -234,7 +234,7 @@ Set with `--set` or a values file. A duration is like `60s`, `15m` or `24h`.
 | `gatekeeper.clusterIP` | none | A fixed address for the gatekeeper's Service, from the cluster's Service range, for clusters whose pods run without service links. The collector never uses DNS |
 | `gatekeeper.resources` | requests `20m` CPU and `64Mi`, limit `512Mi` | CPU and memory for the gatekeeper |
 | `capture.settle` | `60s` | How long the cluster must be quiet after a change before a snapshot |
-| `capture.interval` | `15m` | Time between full snapshots, taken whether or not anything changed |
+| `capture.interval` | `1h` | Time between full snapshots, taken whether or not anything changed, each at the same point in the interval for a cluster |
 | `ingest.url` | none | The base URL of SetDrift ingest, from your beta invitation, required with `ingest` |
 | `ingest.caBundle` | none | A PEM CA bundle to trust for ingest's certificate, for a self-signed ingest; none uses the system roots |
 | `enrollment.tokenSecret` | `setdrift-agent-enrollment` | The Secret holding the one-time enrollment token, created before install |

@@ -62,6 +62,28 @@ func TestProcess(t *testing.T) {
 	}
 }
 
+// check that an export of a Calico cluster leaves out Calico's IPAM records, counted under Calico, and keeps the IPPools a person configures
+func TestCalicoIPAMDropped(t *testing.T) {
+	mk := func(kind, name string) *resource.Object {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "crd.projectcalico.org/v1", "kind": kind}}
+		u.SetName(name)
+		return resource.New(u)
+	}
+	pool := mk("IPPool", "default-ipv4-ippool")
+	out, findings, err := ControllerOwnerResolver{}.Process(context.Background(), []*resource.Object{
+		mk("IPAMBlock", "10-244-1-0-26"), mk("BlockAffinity", "aks-nodepool1-0-10-244-1-0-26"), mk("IPAMHandle", "k8s-pod-network.0f3c"), pool,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0] != pool {
+		t.Fatalf("kept %d objects, want only the IPPool", len(out))
+	}
+	if len(findings) != 1 || findings[0].GetCode() != "GENERATED_SKIPPED" || findings[0].GetCount() != 3 || !strings.Contains(findings[0].GetMessage(), "Calico") {
+		t.Fatalf("findings %v, want the 3 IPAM records counted under Calico", findings)
+	}
+}
+
 // check that a default ServiceAccount counts as generated only until someone adds pull secrets to it
 func TestUntouchedDefaultServiceAccount(t *testing.T) {
 	sa := obj("ServiceAccount", "default", "s", nil)
@@ -120,6 +142,11 @@ func TestKubernetesGenerated(t *testing.T) {
 		{mk("cilium.io/v2alpha1", "CiliumEndpointSlice", "", "ces-7bsnrybbw-72qrx", true), true},
 		{mk("cilium.io/v2", "CiliumIdentity", "", "12345", true), true},
 		{mk("cilium.io/v2", "CiliumNetworkPolicy", "shop", "web", true), false},
+		{mk("crd.projectcalico.org/v1", "IPAMBlock", "", "10-244-1-0-26", true), true},
+		{mk("crd.projectcalico.org/v1", "BlockAffinity", "", "node-1-10-244-1-0-26", true), true},
+		{mk("crd.projectcalico.org/v1", "IPAMHandle", "", "k8s-pod-network.0f3c", true), true},
+		{mk("crd.projectcalico.org/v1", "NetworkPolicy", "shop", "web", true), false},
+		{mk("crd.projectcalico.org/v1", "IPPool", "", "default-ipv4-ippool", true), false},
 	} {
 		if got := generatedBy(tc.o, index{}) != ""; got != tc.want {
 			t.Errorf("%s: generated %v, want %v", tc.o.Ref(), got, tc.want)

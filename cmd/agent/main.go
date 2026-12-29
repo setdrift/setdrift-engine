@@ -72,7 +72,7 @@ func main() {
 	fs.StringVar(&o.clusterName, "cluster-name", "", "Name recorded in each snapshot for this cluster")
 	fs.StringVar(&o.destination, "destination", "", "Where snapshots go: s3, ingest (the SetDrift beta) or dir, or gate when the agent runs as a collector beside a gatekeeper; required")
 	fs.DurationVar(&o.settle, "settle", 60*time.Second, "Quiet time after a change before a snapshot is taken")
-	fs.DurationVar(&o.interval, "interval", 15*time.Minute, "Time between full snapshots, taken whether or not anything changed")
+	fs.DurationVar(&o.interval, "interval", time.Hour, "Time between full snapshots, taken whether or not anything changed, each at the same point in the interval for a cluster")
 	fs.DurationVar(&o.healthInterval, "health-interval", time.Minute, "Time between health reports to ingest, and certificate renewal checks")
 	fs.StringVar(&o.bufferDir, "buffer-dir", "/var/lib/setdrift-agent/buffer", "Directory that holds snapshots until the destination takes them")
 	fs.StringVar(&o.bufferMaxSize, "buffer-max-size", "200Mi", "Most the buffer holds, oldest snapshots dropped first past it")
@@ -190,7 +190,7 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	w := &agent.Watcher{Discovery: dc, Metadata: md, Changes: make(chan struct{}, 1), Log: log, Limits: lim}
+	w := &agent.Watcher{Discovery: dc, Metadata: md, Dynamic: dyn, Changes: make(chan struct{}, 1), Log: log, Limits: lim}
 	// checking if change capture is on, if so the watch finds hand edits to GitOps-owned objects
 	if o.changeCapture {
 		w.Detector = &agent.Detector{MaxObjects: o.changeCaptureMax, Log: log}
