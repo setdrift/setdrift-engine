@@ -40,7 +40,7 @@ func (in *Ingest) Reported(ctx context.Context) []agentprotocol.ReportedValue {
 	case err != nil:
 		// keeping the last list, ingest blanks the same fields on receipt
 		if in.Log != nil {
-			in.Log.Warn("reported values not read, using the last list", "values", len(in.reported.values), "error", err)
+			in.Log.Warn("reported values not read, using the last list", "values", len(in.reported.values), "error", in.errorText(err))
 		}
 		return in.reported.values
 	case code == http.StatusOK:
@@ -54,6 +54,19 @@ func (in *Ingest) Reported(ctx context.Context) []agentprotocol.ReportedValue {
 	}
 	in.reported.asked = now
 	return in.reported.values
+}
+
+// errorText gives an error's text for a log line, what a server sent cut out of it, and left out whole when HasCredential knows it as a credential
+// without a credential check the text is left out too, with a sentence that says so
+func (in *Ingest) errorText(err error) string {
+	text := CutQuoted(err.Error())
+	if in.HasCredential == nil {
+		return "(an error, left out because no credential check is set)"
+	}
+	if in.HasCredential(text) {
+		return "(an error that looked like it held a credential, left out)"
+	}
+	return text
 }
 
 // Copyright The SetDrift Authors

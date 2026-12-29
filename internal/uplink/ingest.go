@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -560,8 +561,17 @@ func (in *Ingest) newClient(mutual bool) *http.Client {
 		Transport: &http.Transport{TLSClientConfig: cfg, Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: true,
 			DialContext:         (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
 			TLSHandshakeTimeout: dialTimeout, ResponseHeaderTimeout: responseHeaderTimeout,
-			IdleConnTimeout: idleConnTimeout, MaxIdleConnsPerHost: 2},
+			IdleConnTimeout: idleConnTimeout, MaxIdleConnsPerHost: 2, OnProxyConnectResponse: proxyAnswer},
 	}
+}
+
+// proxyAnswer gives a fixed error for a proxy's CONNECT answer that isnt 200
+// net/http would give back the proxy's reason phrase as the whole error, and a proxy can put anything there
+func proxyAnswer(_ context.Context, _ *url.URL, _ *http.Request, res *http.Response) error {
+	if res.StatusCode == http.StatusOK {
+		return nil
+	}
+	return fmt.Errorf("the proxy answered CONNECT with %d", res.StatusCode)
 }
 
 // post sends body as JSON and decodes a 200 answer into out, giving back the status, the answer's message and any Retry-After
@@ -642,11 +652,12 @@ func (in *Ingest) message(r io.Reader) string {
 		}
 		return r
 	}, ans.Error)
+	// checking the whole field before its cut, so a credential across the cut is never kept in part
+	if in.HasCredential == nil || in.HasCredential(ans.Error) || in.HasCredential(msg) {
+		return "(an error message that looked like it held a credential, left out)"
+	}
 	if len(msg) > 200 {
 		msg = msg[:200]
-	}
-	if in.HasCredential == nil || in.HasCredential(msg) {
-		return "(an error message that looked like it held a credential, left out)"
 	}
 	return msg
 }

@@ -515,7 +515,7 @@ func (g *Gate) Tick(ctx context.Context) {
 	g.busy.Unlock()
 	reply, err := g.Uplink.ReportHealth(ctx, g.Health())
 	if err != nil {
-		g.Log.Warn("health report failed", "error", err.Error())
+		g.Log.Warn("health report failed", "error", errorText(err))
 		return
 	}
 	if reply.SnapshotNow {
@@ -567,17 +567,23 @@ func (g *Gate) fail(what string, err error) {
 }
 
 // failLocked is fail for a caller holding the lock
-// the text can come from ingest, so one with a credential shape is never kept, sent or logged
 func (g *Gate) failLocked(what string, err error) {
 	text := "failed"
 	if err != nil {
-		text = err.Error()
-	}
-	if contract.Detect(text) != "" {
-		text = "(an error that looked like it held a credential, left out)"
+		text = errorText(err)
 	}
 	g.lastErr = what + ": " + text
 	g.Log.Error(what, "error", text)
+}
+
+// errorText gives an error's text for a log line or health
+// the text can come from ingest, like a header line it sent, so what it sent is cut out first, whatever its shape, then one with a credential shape is never kept, sent or logged
+func errorText(err error) string {
+	text := uplink.CutQuoted(err.Error())
+	if contract.Detect(text) != "" {
+		return "(an error that looked like it held a credential, left out)"
+	}
+	return text
 }
 
 // answer writes a status and one of the fixed phrases

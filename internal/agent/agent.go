@@ -233,7 +233,7 @@ func (a *Agent) start(ctx context.Context) error {
 func (a *Agent) askGatekeeper(ctx context.Context) error {
 	want, err := a.Dest.(SnapshotRequester).SnapshotRequested(ctx)
 	if err != nil {
-		a.Log.Warn("couldn't ask the gatekeeper for snapshot requests", "error", err.Error())
+		a.Log.Warn("couldn't ask the gatekeeper for snapshot requests", "error", errorText(err))
 	}
 	if want {
 		return a.requested(ctx)
@@ -441,7 +441,7 @@ func (a *Agent) Drain(ctx context.Context) {
 			a.nextTry = time.Time{}
 			if err != nil {
 				// delivered with a note, like quarantined for review
-				a.Log.Warn("sent", "id", e.ID, a.sequenceKey(), e.Sequence, "note", err.Error())
+				a.Log.Warn("sent", "id", e.ID, a.sequenceKey(), e.Sequence, "note", errorText(err))
 			} else {
 				a.Log.Info("sent", "id", e.ID, a.sequenceKey(), e.Sequence, "to", a.Dest.Name())
 			}
@@ -486,7 +486,7 @@ func (a *Agent) reportHealth(ctx context.Context) bool {
 	}
 	reply, err := r.ReportHealth(ctx, a.Health())
 	if err != nil {
-		a.Log.Warn("health report failed", "error", err.Error())
+		a.Log.Warn("health report failed", "error", errorText(err))
 		return false
 	}
 	return reply.SnapshotNow
@@ -504,13 +504,19 @@ func (a *Agent) failLocked(what string, err error) {
 	if err == nil {
 		err = errors.New("failed")
 	}
-	// the text can come from outside, like a destination's answer, so one that holds a credential shape is never kept, sent or logged
-	text := err.Error()
-	if redact.HasCredential(text) {
-		text = "(an error that looked like it held a credential, left out)"
-	}
+	text := errorText(err)
 	a.lastErr = what + ": " + text
 	a.Log.Error(what, "error", text)
+}
+
+// errorText gives an error's text for a log line or health
+// the text can come from outside, like a destination's answer or a header line it sent, so what a server sent is cut out first, then one that holds a credential shape is never kept, sent or logged
+func errorText(err error) string {
+	text := uplink.CutQuoted(err.Error())
+	if redact.HasCredential(text) {
+		return "(an error that looked like it held a credential, left out)"
+	}
+	return text
 }
 
 // contentHash takes a snapshot and gives back a hash of its objects, the same while no object changed
