@@ -685,6 +685,8 @@ func TestURLPasswordAfterManyReferences(t *testing.T) {
 		{"https://u%3A%24%7BPW%7D@db.acme.io", "https://u%3As3cret" + "@db.acme.io", " "},
 		{"https%3A%2F%2Fu%3A%24%7BPW%7D%40db.acme.io", "https%3A%2F%2Fu%3As3cret" + "%40db.acme.io", "&"},
 		{"https%253A%252F%252Fu%253A%2524%257BPW%257D%2540db.acme.io", "https%253A%252F%252Fu%253As3cret" + "%2540db.acme.io", "&"},
+		{"https://u:${PW}@db.acme.io", "https%3A//u:s3cret" + "@db.acme.io", " "},
+		{"https%3A//u:${PW}@db.acme.io", "https://u:s3cret" + "%40db.acme.io", " "},
 	} {
 		for _, n := range []int{31, 32, 33, 100} {
 			in := strings.Repeat(c.kept+c.sep, n) + c.bad
@@ -738,6 +740,80 @@ func TestScpTokenUserAfterManyNames(t *testing.T) {
 	}
 }
 
+// partURLs are URLs encoded in part, the @ alone, the scheme's colon alone, or some of the colons, slashes and @ but not all, with the password each leaks
+var partURLs = []struct{ in, leak string }{
+	{"https://admin:s3cret" + "%40db.acme.io/shop", "s3cret"},
+	{"redis://:s3cret" + "%40cache", "s3cret"},
+	{"https://admin:p%40ss" + "%40db.acme.io", "p%40ss"},
+	{"postgresql%3A//shop:s3cret" + "@db.acme.io:5432/shop", "s3cret"},
+	{"https%3A//admin:s3cret" + "@db.acme.io", "s3cret"},
+	{"postgresql%3a//shop:s3cret" + "@cache", "s3cret"},
+	{"https%3A%2F%2Fadmin:s3cret" + "@db.acme.io%2Fshop", "s3cret"},
+	{"https%3A%2F%2Fadmin%3As3cret" + "@db.acme.io", "s3cret"},
+	{"https%3A//admin%3As3cret" + "%40db.acme.io/shop", "s3cret"},
+	{"https:%2F%2Fadmin%3As3cret" + "%40db.acme.io", "s3cret"},
+	{"https%3A/%2Fadmin:s3cret" + "%40db.acme.io", "s3cret"},
+	{"next=https%3A//admin:s3cret" + "@db.acme.io&x=1", "s3cret"},
+	// an @ encoded in a URL shorter than 16 bytes, an encoded @ in the user and a plain ' in the password
+	{"ftp://u:pw" + "%40h", ":pw%40"},
+	{"s3://%3Apw" + "%40db", "%3Apw%40"},
+	{"https%3A//ops%40" + "acme.io:pw" + "@db.acme.io", ":pw@"},
+	{"https://ops%40" + "acme.io%3Apw%40" + "db.acme.io", "%3Apw%40"},
+	{"https%3A//o'brien:s3'cret" + "%40cache", "s3'cret"},
+}
+
+// partKept are URLs encoded in part that hold no password, a port before a path, an image, a query, an email in a path, a reference and a Windows drive's path
+var partKept = []string{
+	"https://app.acme.io:8443%2Facme%2Fshop%40v1",
+	"https%3A//ghcr.io/acme/shop:v1@sha256:0123abcd",
+	"https%3A//app.acme.io/cb?state=a:b@c",
+	"https://app.acme.io/users/ops%40" + "acme.io",
+	"mailto%3Aops%40" + "acme.io",
+	"https%3A//u:${DB_PASSWORD}@db.acme.io",
+	"https://u:%24%7BDB_PASSWORD%7D%40db.acme.io",
+	"file%3A//C:%2Fapp%2Fnode_modules%2F@acme/ui",
+	"file://C:%2Fapp%2Fnode_modules%2F%40acme%2Fui",
+	"https%3A//git.acme.io:8443/acme/shop.git@v1.2.3",
+	"text=see%20https%3A//app.acme.io%20from%20ops:x%40" + "acme.io",
+	"https%3A//app.acme.io&from=ops:x%40" + "acme.io",
+}
+
+// check that a URL encoded in part has its password found and redacted, and one with none is kept
+func TestURLUserinfoPartlyEncoded(t *testing.T) {
+	for _, c := range partURLs {
+		// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+		if why := matchValue(c.in); why == "" {
+			t.Errorf("matchValue(%q) found nothing", c.in)
+		}
+		if out := scrub("name: shop\n" + c.in); strings.Contains(out, c.leak) || !strings.Contains(out, Placeholder) {
+			t.Errorf("credential survived: %q", out)
+		}
+	}
+	for _, in := range partKept {
+		if why := matchValue(in); why != "" {
+			t.Errorf("matchValue(%q) = %q, want nothing", in, why)
+		}
+	}
+}
+
+// check that a URL encoded in part with a password after a plain one with a reference in a list is found and redacted, the first's host running on over the separator to it
+func TestPartURLListedAfterReference(t *testing.T) {
+	for _, sep := range []string{",", ";", "|", "%2C"} {
+		for _, port := range []string{"", ":5432"} {
+			for _, tail := range []string{"", " 100%", " %ZZ"} {
+				in := "https://u:${PW}@db" + port + sep + "https://x%3As3cret" + "@db" + port + tail
+				// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+				if why := matchValue(in); why == "" {
+					t.Errorf("matchValue(%q) found nothing", in)
+				}
+				if out := scrub("name: shop\n" + in); strings.Contains(out, "s3cret") {
+					t.Errorf("credential survived: %q", out)
+				}
+			}
+		}
+	}
+}
+
 // check that an scp-form address that starts where the last ended is no address, the start of the value counts only at its start, as the gatekeeper has it
 func TestScpTokenUserMidValueKept(t *testing.T) {
 	for _, in := range []string{
@@ -787,6 +863,187 @@ func TestURLDrivePathKept(t *testing.T) {
 	for _, in := range []string{"https://u:s3cret@db", "https://C:s3cret@db", "file:///C:s3cret@db", "redis://a:/s3cret@db", "https://u:%2Fpw@db", "postgres://u:/q8Zr+Kx2Lw0Ya9Tb==@db.acme.internal:5432/shop"} {
 		if judge(in) == "" {
 			t.Errorf("judge(%q) found nothing", in)
+		}
+	}
+}
+
+// check that a plain URL's password holding a ' between letters or digits is found and redacted, and a quote around a URL isnt read as part of its password
+func TestURLPasswordApostrophe(t *testing.T) {
+	for _, in := range []string{
+		"postgres://app:q'Z7mK2vL9" + "@db.acme.io/shop",
+		"postgres://app:q'Z7mK'2vL9" + "@db.acme.io/shop",
+		"url = 'postgres://app:q'Z7mK2vL9" + "@db.acme.io/shop'",
+		`url = "postgres://app:q'Z7mK2vL9` + `@db.acme.io/shop"`,
+	} {
+		// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+		if why := matchValue(in); why == "" {
+			t.Errorf("matchValue(%q) found nothing", in)
+		}
+		if out := scrub("name: shop\n" + in); strings.Contains(out, "Z7mK") {
+			t.Errorf("credential survived: %q", out)
+		}
+	}
+	// a URL in quotes keeps its closing quote, the password ends before it
+	for _, c := range []struct{ in, want string }{
+		{"'https://u:" + "Zq8vN2kLp4@db.acme.io'", "Zq8vN2kLp4"},
+		{`"https://u:` + `Zq8vN2kLp4@db.acme.io"`, "Zq8vN2kLp4"},
+		{"a='https://u:" + "${PW}@db.acme.io',b='x@y'", ""},
+	} {
+		why, start, end := matchSpan(currentSet, c.in)
+		if got := c.in[start:end]; (why == "") != (c.want == "") || got != c.want {
+			t.Errorf("matchSpan(%q) = %q %q, want %q", c.in, why, got, c.want)
+		}
+	}
+}
+
+// capLists are lists of URLs judged after maxPassedOver passed over, each with a password at its end, the earlier matches run on over the start of the next URL
+// in their host, like https:/ or the https%3A of an encoded one, or in their password, a port and path then the next URL up to the last @
+func capLists(n int, pw string) []string {
+	return []string{
+		strings.Repeat("https://u:${PW}@db.acme.io,", n) + "https://u:" + pw + "@db.acme.io",
+		strings.Repeat("https://git.acme.io:8443/acme/shop.git@v1.2.3,", n) + "redis://u:" + pw + "@cache.acme.io",
+		strings.Repeat("https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2C", n) + "https%3A%2F%2Fu%3A" + pw + "%40db",
+		strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + "redis://u:" + pw + "@cache.acme.io",
+	}
+}
+
+// check that a URL with a password after a list of URLs passed over is found and redacted on each side of maxPassedOver and far past it
+func TestURLPasswordAfterCap(t *testing.T) {
+	const pw = "Zq8vN2kLp4Xr7Tw1"
+	for _, n := range []int{31, 32, 33, 34, 100} {
+		for _, in := range capLists(n, pw) {
+			// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+			if why := matchValue(in); why == "" {
+				t.Errorf("%d: matchValue(%.60q) found nothing", n, in)
+			}
+			if out := scrub("name: shop\n" + in); strings.Contains(out, pw) {
+				t.Errorf("%d: credential survived in %.60q", n, in)
+			}
+		}
+	}
+}
+
+// check that a URL whose own password holds a colon then a slash is found and redacted after a list of URLs passed over and after one too long to pass over
+func TestURLPasswordSchemeAfterCap(t *testing.T) {
+	// passwords holding a colon then one slash and then two, each starts what reads as a URL inside the secret
+	const pw, pw2 = "Zq8v:/N2kLp4X", "Zq8v://N2kLp4X"
+	// schemes a match starts inside of, one with a digit or a + first, a match starts at its first letter, and ones longer than the gatekeeper's urlPassword takes, it starts 21 before the colon
+	schemes := []string{"redis", "1redis", "+redis", strings.Repeat("x", 25) + "redis", "a" + strings.Repeat("1", 25) + "redis"}
+	for _, scheme := range schemes {
+		for _, n := range []int{31, 32, 33, 40} {
+			for _, in := range []string{
+				strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + scheme + "://u:" + pw + "@cache.acme.io",
+				strings.Repeat("https://git.acme.io:8443/acme/shop.git,", n) + scheme + "://u:" + pw2 + "@cache.acme.io",
+				"https://git.acme.io:8443/" + strings.Repeat("a", 4100) + "," + scheme + "://u:" + pw + "@cache.acme.io",
+				"https://git.acme.io:8443/" + strings.Repeat("a", 4100) + "," + scheme + "://u:" + pw2 + "@cache.acme.io",
+			} {
+				// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+				if why := matchValue(in); why == "" {
+					t.Errorf("%d: matchValue(%.60q) found nothing", n, in)
+				}
+				if out := scrub("name: shop\n" + in); strings.Contains(out, "N2kLp4X") {
+					t.Errorf("%d: credential survived in %.60q", n, in)
+				}
+			}
+		}
+	}
+}
+
+// hostEnds are what can follow the host of a URL encoded whole or encoded twice, a comma, a stray %, a semicolon, a paren, a quote, a space or the end of the string
+// a stray % keeps the value from decoding, so the URL is found by pattern alone, as a plain host holding one is
+var hostEnds = []string{",%Zfoo", ",", "%Z", "%", "%2", "%2G", ";", ")", "'", `"`, " ", "\t", ""}
+
+// check that a URL encoded whole or encoded twice has its password found and redacted whatever follows its host, and one with a reference is still kept
+func TestURLPasswordHostEnds(t *testing.T) {
+	for _, form := range []struct{ start, at, ref string }{
+		{"x%3A%2F%2Fu%3A", "%40cache", "%24%7BPW%7D"},
+		{"x%253A%252F%252Fu%253A", "%2540cache", "%2524%257BPW%257D"},
+	} {
+		for _, end := range hostEnds {
+			in := form.start + "Hunter2Hunter2" + form.at + end
+			// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+			if why := matchValue(in); why == "" {
+				t.Errorf("matchValue(%q) found nothing", in)
+			}
+			if out := scrub("name: shop\n" + in); strings.Contains(out, "Hunter2Hunter2") {
+				t.Errorf("credential survived: %q", out)
+			}
+			if kept := form.start + form.ref + form.at + end; matchValue(kept) != "" {
+				t.Errorf("matchValue(%q) = %q, want nothing", kept, matchValue(kept))
+			}
+		}
+	}
+}
+
+// strayEndInputs are URLs right after a URL whose host ends at a stray %, the next URL's scheme starting right after it, and URLs whose password starts with an @
+// each holds Hunter2Hunter2 as a password, every one of which must be found and redacted
+var strayEndInputs = []string{
+	strayRef + "%Fs3%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	strayRef + "%2s3%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	strayRef + "%Fg1%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	strayRef + "%z%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	"https%3A%2F%2Fu%3A%24%7BPW%7D%40dbhttps%F%3A%2F%2Fu%3AHunter2Hunter2%40cache",
+	"redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache%a%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+	"redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache%Fs3%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+	"redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache%25Fs3%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+	"https%3A%2F%2F%3A%24%7BPW%7D%40db%https-%3A%2F%2Fu%3A%24%7BPW%7D%40db://u:@Hunter2Hunter2@",
+	"https://,:@%25Zdbhttps%3A%2F%2Fu%3A%24%7BPW%7Dcache%40db%httpsu:Hunter2Hunter2@db,",
+	"https://u:@Hunter2Hunter2@db/shop",
+	"https%3A%2F%2Fu%3AHunter2Hunter2%40db%Fs3%3A%2F%2Fu%3AHunter2Hunter2%40bucket",
+	"redis%253A%252F%252Fu%253AHunter2Hunter2%2540cache%25Fs3%253A%252F%252Fu%253AHunter2Hunter2%2540cache",
+}
+
+// strayRef is a URL encoded whole with a reference as its password
+const strayRef = "https%3A%2F%2Fu%3A%24%7BPW%7D%40db"
+
+// check that a password in a URL right after one whose host ends at a stray % is found and redacted, as the end can take what starts the next URL's scheme
+func TestURLPasswordAfterStrayHostEnd(t *testing.T) {
+	for _, in := range strayEndInputs {
+		// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+		if why := matchValue(in); why == "" {
+			t.Errorf("matchValue(%q) found nothing", in)
+		}
+		if out := scrub("name: shop\n" + in); strings.Contains(out, "Hunter2Hunter2") {
+			t.Errorf("credential survived: %q", out)
+		}
+	}
+}
+
+// atPasswordInputs are URLs whose password is @s alone or starts with one, each must be found
+var atPasswordInputs = []string{
+	"https://u:@@db",
+	"https://u:@@Zq8vN2kLp4X",
+	"https://u:@@Zq8vN2kLp4X@db",
+	"redis://:@@cache",
+	"https://u:@Hunter2Hunter2@db",
+	"x%3a%2f%2fu%3a%24%28VAR%29%40db.acme.io,%Zfoos3://git:@@Zq8vN2kLN2kLp4X%4X%40db%3F",
+}
+
+// atRefInputs are URLs with an empty password and an @ in the path, like a git ref, the collector takes the @ and path as the password, so each is redacted
+var atRefInputs = []string{
+	"git+https://ops:@github.com/acme/shop.git@v1.2.3",
+	"https://user:@host/path@v1",
+	"https://acme.io:@acme/shop@1.2.3",
+	"https://u:@db.acme.io/x?mail=ops@example.com",
+}
+
+// check that a URL whose password is @s alone or starts with one, or is empty with an @ in the path, is found and redacted
+func TestURLPasswordAtStart(t *testing.T) {
+	for _, in := range atPasswordInputs {
+		// invoking matchValue and scrub, theyre defined in patterns.go and scrub.go
+		if why := matchValue(in); why == "" {
+			t.Errorf("matchValue(%q) found nothing", in)
+		}
+		if out := scrub("name: shop\n" + in); strings.Contains(out, "Zq8vN2kLp4X@") || strings.Contains(out, "Hunter2") {
+			t.Errorf("credential survived: %q", out)
+		}
+	}
+	for _, in := range atRefInputs {
+		if why := matchValue(in); why == "" {
+			t.Errorf("matchValue(%q) found nothing", in)
+		}
+		if out := scrub("name: shop\n" + in); strings.Contains(out, in) {
+			t.Errorf("URL kept whole: %q", out)
 		}
 	}
 }
