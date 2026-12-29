@@ -150,6 +150,13 @@ func TestDefaultsSection(t *testing.T) {
 			t.Errorf("lacks %q:\n%s", want, b.String())
 		}
 	}
+	// AKS marks the class named default, the same disks as managed-csi, the class a translation writes
+	r = translateObjs(t, platform.EKS, platform.AKS, nil, Source{})
+	b.Reset()
+	defaultsSection(&b, r)
+	if !strings.Contains(b.String(), "| Default StorageClass | `default`, general-ssd, the same disks as `managed-csi` |") {
+		t.Errorf("aks:\n%s", b.String())
+	}
 	prof := &targetprofile.Profile{Target: targetprofile.Target{Platform: "gke", Variant: "autopilot"}}
 	r = translateObjs(t, platform.EKS, platform.GKE, nil, Source{Profile: prof})
 	b.Reset()

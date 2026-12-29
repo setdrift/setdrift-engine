@@ -145,8 +145,9 @@ translate:
         vnetName: the virtual network the storage account lets in
         subnetName: the subnet the storage account lets in
       setup: "set up an Azure storage account for the shares, file.csi.azure.com makes one when the class names none"
-  # the class --mode target-defaults writes: managed-csi, which AKS marks default, Standard SSD
-  defaultClass: {name: managed-csi, tier: general-ssd, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
+  # the class --mode target-defaults writes: managed-csi, Standard SSD, the same disks as the class AKS marks default, named default
+  # seen on AKS Standard and Automatic clusters (2026-12-28), default is the one marked storageclass.kubernetes.io/is-default-class
+  defaultClass: {name: managed-csi, marked: default, tier: general-ssd, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
   # the classes every AKS cluster comes with, from its storage docs (2026), claims name them without shipping them
   builtinClasses:
     - {name: managed-csi, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}

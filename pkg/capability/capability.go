@@ -247,6 +247,8 @@ type BuiltinClass struct {
 type DefaultClass struct {
 	// Name is the class's name on a new cluster, like standard-rwo, empty when the platform marks none default
 	Name string `json:"name,omitempty"`
+	// Marked is the name of the class a new cluster really marks default, when its another with the same disks, like AKS's default beside managed-csi, empty when its Name
+	Marked string `json:"marked,omitempty"`
 	// Tier is the storage tier it is, and Class how it's written, the tier's class when nil
 	Tier  string        `json:"tier"`
 	Class *StorageClass `json:"class,omitempty"`
