@@ -124,23 +124,23 @@ func answer(t *testing.T, cluster string, choose map[string]string) bool {
 // leave-out answers a class named like one the target comes with, and only the asks in knownBuiltinAsks may come up, any other fails the trip
 var personChoices = map[string]string{translate.LoadBalancerClassFeature: "auto-mode", "zone-redundancy/": translate.SingleZone, "builtin-class/": translate.LeaveOut}
 
-// knownBuiltinAsks are the classes named like a target's own that the trip is known to ask about, by feature, with each exact difference one may name
+// knownBuiltinAsks are the classes named like a target's own that each trip is known to ask about, by trip and leg, then feature, with the exact difference it names, any other trip asking fails
 // premium-rwo comes back to GKE with the WaitForFirstConsumer the away translation wrote, and GKE's docs don't say premium-rwo's binding mode, so its asked, not assumed,
-// storage/gke-builtin-class-fields in test/e2e/groundtruth reads it on the fixture. Through AKS it also comes back as Premium SSD v2, which AKS's table reads as general SSD, not premium
-var knownBuiltinAsks = map[string][]string{"builtin-class/premium-rwo": {
-	"volumeBindingMode=WaitForFirstConsumer",
-	"driver disk.csi.azure.com with parameters (DiskIOPSReadWrite=3000, DiskMBpsReadWrite=125, cachingMode=None, skuName=PremiumV2_LRS), volumeBindingMode=WaitForFirstConsumer",
-}}
+// storage/gke-builtin-class-fields in test/e2e/groundtruth reads it on the fixture. Through AKS it comes back as Premium SSD v2 instead, which AKS's table reads as general SSD, not premium
+var knownBuiltinAsks = map[string]map[string]string{
+	"shop-gcp-small-to-eks back": {"builtin-class/premium-rwo": "volumeBindingMode=WaitForFirstConsumer"},
+	"shop-gcp-small-to-aks back": {"builtin-class/premium-rwo": "driver disk.csi.azure.com with parameters (DiskIOPSReadWrite=3000, DiskMBpsReadWrite=125, cachingMode=None, skuName=PremiumV2_LRS), volumeBindingMode=WaitForFirstConsumer"},
+}
 
-// translated takes an export's root and cluster directory and translate's arguments, runs translate, answering what it stops for with personChoices and running it again, and fails the test if it still stops
-func translated(t *testing.T, root, cluster string, args ...string) {
+// translated takes the trip and leg, an export's root and cluster directory and translate's arguments, runs translate, answering what it stops for with personChoices and running it again, and fails the test if it still stops
+func translated(t *testing.T, trip, root, cluster string, args ...string) {
 	t.Helper()
 	full := append([]string{"translate", root}, args...)
 	_, stderr, err := runCmd(t, full...)
 	for i := 0; err != nil && i < 2 && answer(t, cluster, personChoices); i++ {
 		_, stderr, err = runCmd(t, full...)
 	}
-	// checking if translate asked about a class named like one the target comes with, each must be one it's known to ask and name only the difference it's known for, every other stock class is left out without asking
+	// checking if translate asked about a class named like one the target comes with, each must be one this trip is known to ask and name only the difference it's known for, every other stock class is left out without asking
 	ds, rerr := translate.ReadDecisions(translationOf(t, cluster))
 	if rerr != nil {
 		t.Fatal(rerr)
@@ -149,8 +149,8 @@ func translated(t *testing.T, root, cluster string, args ...string) {
 		if !strings.HasPrefix(d.Feature, "builtin-class/") {
 			continue
 		}
-		if !slices.ContainsFunc(knownBuiltinAsks[d.Feature], func(why string) bool { return strings.Contains(d.What, "but it sets "+why+", which") }) {
-			t.Errorf("translate %v asked about a stock class: %s, %s", args, d.Feature, d.What)
+		if why, ok := knownBuiltinAsks[trip][d.Feature]; !ok || !strings.Contains(d.What, "but it sets "+why+", which") {
+			t.Errorf("%s: translate %v asked about a stock class: %s, %s", trip, args, d.Feature, d.What)
 		}
 	}
 	if err != nil {
@@ -304,7 +304,7 @@ func cliRoundTrip(t *testing.T, set, away string) []string {
 	}
 	start := builtObjects(t, homeCluster, homeCluster)
 	// translating it away with every default and what a person answers, and building what the other cloud's cluster would hold
-	translated(t, home, homeCluster, "--to", away)
+	translated(t, set+"-to-"+away+" away", home, homeCluster, "--to", away)
 	there := builtObjects(t, homeCluster, translationOf(t, homeCluster))
 	out := unsaid(t, start, there, translationOf(t, homeCluster), platform.Distribution(away), m)
 	awayRoot := t.TempDir()
@@ -315,7 +315,7 @@ func cliRoundTrip(t *testing.T, set, away string) []string {
 	awayCluster := filepath.Join(awayRoot, "clusters", "local")
 	awayStart := builtObjects(t, awayCluster, awayCluster)
 	// translating it back with the source's target profile
-	translated(t, awayRoot, awayCluster, "--target-profile", profile)
+	translated(t, set+"-to-"+away+" back", awayRoot, awayCluster, "--target-profile", profile)
 	back := builtObjects(t, awayCluster, translationOf(t, awayCluster))
 	out = append(out, unsaid(t, awayStart, back, translationOf(t, awayCluster), platform.Distribution(prof.Target.Platform), m)...)
 	out = append(out, stated(prof, start, back)...)
