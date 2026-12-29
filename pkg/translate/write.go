@@ -500,6 +500,8 @@ func defaultsSection(b *strings.Builder, r *Result) {
 	switch dc := tr.DefaultClass; {
 	case r.Variant != nil && r.Variant.NoDefaultClass:
 		rows = append(rows, row{"Default StorageClass", "none, " + pl.Name + " clusters mark no class default"})
+	case dc != nil && dc.Marked != "":
+		rows = append(rows, row{"Default StorageClass", fmt.Sprintf("`%s`, %s, the same disks as `%s`", dc.Marked, dc.Tier, dc.Name)})
 	case dc != nil && dc.Name != "":
 		rows = append(rows, row{"Default StorageClass", fmt.Sprintf("`%s`, %s", dc.Name, dc.Tier)})
 	}

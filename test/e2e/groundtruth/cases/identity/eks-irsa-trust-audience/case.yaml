@@ -1,0 +1,29 @@
+# an IRSA ServiceAccount with its own token audience, moved to GKE and AKS with keep-source, then federated by RESTORE.md's trust steps
+# review of #512, finding 3 (medium)
+id: identity/eks-irsa-trust-audience
+covers: [ID3]
+source:
+  cloud: aws
+  needs: [irsa, test-role-api-irsa, oidc-provider-client-id-acme-sts]
+  manifest: source.yaml
+probe: pod-token
+reads:
+  source:
+    - the mutated Pod's projected token audience, and aws sts get-caller-identity in the Pod
+  target:
+    - the translated Pod's token audience, and aws sts get-caller-identity in it once RESTORE.md's OIDC provider and trust statement are made for the target's issuer
+expect:
+  source: {audience: acme-sts, api: test-role-api-irsa}
+  evidence:
+    - aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/cache/cache.go:233
+    - https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html read 2026-12-29
+    - https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html read 2026-12-29
+translate:
+  targets: [gke, aks]
+  args: [--mode, match]
+  decisions: {identity/shop/api: [keep-source]}
+# the target's Pod assumes the same role, STS takes its token only when the provider lists acme-sts and the trust's aud condition names it
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

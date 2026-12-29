@@ -340,9 +340,19 @@ func TestDefaultSkipAKSTypes(t *testing.T) {
 		{Group: "multitenancy.acn.azure.com", Resource: "nodeinfo"},
 		{Group: "aks.clusterconfig.azure.com", Resource: "extensionconfigs"},
 		{Group: "aks.clusterconfig.azure.com", Resource: "configsyncstatuses"},
+		// every type of the groups never read, whatever its name, Arc's ExtensionConfigs and AKS's FluxConfigs and linkerd-viz's tap
+		{Group: "clusterconfig.azure.com", Resource: "extensionconfigs"},
+		{Group: "clusterconfig.azure.com", Resource: "fluxconfigs"},
+		{Group: "tap.linkerd.io", Resource: "pods"},
 	} {
 		if !collect.DefaultSkip(gr) {
 			t.Errorf("%s is listed, want it skipped", gr)
+		}
+	}
+	// a group never read is skipped by kind too, as a directory of files is read
+	for _, g := range []string{"clusterconfig.azure.com", "tap.linkerd.io"} {
+		if !collect.NeverReadGroup(g) || !collect.DefaultSkipKind(schema.GroupKind{Group: g, Kind: "FluxConfig"}) {
+			t.Errorf("%s is read, want every type of it skipped", g)
 		}
 	}
 	// OverlayExtensionConfigs and ProvisioningRequests are configuration a team writes, so theyre read

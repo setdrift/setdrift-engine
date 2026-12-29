@@ -247,6 +247,8 @@ type BuiltinClass struct {
 type DefaultClass struct {
 	// Name is the class's name on a new cluster, like standard-rwo, empty when the platform marks none default
 	Name string `json:"name,omitempty"`
+	// Marked is the name of the class a new cluster really marks default, when its another with the same disks, like AKS's default beside managed-csi, empty when its Name
+	Marked string `json:"marked,omitempty"`
 	// Tier is the storage tier it is, and Class how it's written, the tier's class when nil
 	Tier  string        `json:"tier"`
 	Class *StorageClass `json:"class,omitempty"`
@@ -441,11 +443,11 @@ type Ingress struct {
 	ClassAnnotation bool   `json:"classAnnotation,omitempty"`
 	InternalClass   string `json:"internalClass,omitempty"`
 	ExternalClass   string `json:"externalClass,omitempty"`
-	// ExposureAnnotation holds the exposure with InternalValues or ExternalValues, Default is the exposure without it
-	ExposureAnnotation string   `json:"exposureAnnotation,omitempty"`
-	InternalValues     []string `json:"internalValues,omitempty"`
-	ExternalValues     []string `json:"externalValues,omitempty"`
-	Default            string   `json:"default"`
+	// ExposureAnnotation is the annotation a translation rewrites for the exposure rather than drops, Default is the exposure the platform's controller gives an Ingress that sets none, which --mode target-defaults writes
+	ExposureAnnotation string `json:"exposureAnnotation,omitempty"`
+	Default            string `json:"default"`
+	// Controllers are the platform's Ingress controllers and how each decides exposure on a source, read by IngressServedBy and ReadIngressExposure in ingress.go
+	Controllers []IngressReader `json:"controllers,omitempty"`
 	// InternalUnsupported means the platform's controller offers no internal Ingress, so an internal one is a decision
 	InternalUnsupported bool `json:"internalUnsupported,omitempty"`
 	// Internal and External are the annotations a translation writes for each
@@ -548,15 +550,17 @@ type InstanceShape struct {
 
 // SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same value, so Pods need a toleration
 // the taint's key is the label's, unless TaintKey names another, like AKS's spot taint, still on its deprecated scalesetpriority key
-// SpotOnly means only spot nodes carry the label, so DoesNotExist on it keeps Pods off spot
+// SpotOnly means only spot nodes carry the label, but for the OnDemandOn ones, so DoesNotExist on it keeps Pods off spot
 // OnDemand is the label's value for on-demand capacity, so selecting it keeps Pods off spot, empty when it has none
+// OnDemandOn names the on-demand nodes that carry a SpotOnly label anyway, with its OnDemand value, so DoesNotExist on it kept Pods off them too, like AKS node auto-provisioning's
 type SpotLabel struct {
-	Key      string `json:"key"`
-	Value    string `json:"value"`
-	Taint    bool   `json:"taint,omitempty"`
-	TaintKey string `json:"taintKey,omitempty"`
-	SpotOnly bool   `json:"spotOnly,omitempty"`
-	OnDemand string `json:"onDemand,omitempty"`
+	Key        string `json:"key"`
+	Value      string `json:"value"`
+	Taint      bool   `json:"taint,omitempty"`
+	TaintKey   string `json:"taintKey,omitempty"`
+	SpotOnly   bool   `json:"spotOnly,omitempty"`
+	OnDemand   string `json:"onDemand,omitempty"`
+	OnDemandOn string `json:"onDemandOn,omitempty"`
 }
 
 // TaintedBy gives back the key of the taint on spot nodes
@@ -866,7 +870,7 @@ func (m *Map) reasons(o Object, target platform.Distribution, defined Defined) [
 		}
 	case o.Group == "networking.k8s.io" && o.Kind == "IngressClass":
 		ctl, _ := str(c, "spec", "controller")
-		foreign("ingress controller", ctl, m.owners(ctl, func(k Markers) []string { return k.IngressControllers }, false), "no controller serves this class")
+		foreign("ingress controller", ctl, m.IngressControllerPlatforms(ctl), "no controller serves this class")
 	case o.Group == "networking.k8s.io" && o.Kind == "Ingress":
 		ann := annotations(c)
 		if cls := ann["kubernetes.io/ingress.class"]; cls != "" {

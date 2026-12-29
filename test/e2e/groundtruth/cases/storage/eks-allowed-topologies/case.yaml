@@ -1,0 +1,34 @@
+# a gp3 class pinned to one zone by the EBS driver's zone key, moved to GKE and AKS
+# upstream-audit.md, Storage, allowedTopologies copied unchanged (high)
+id: storage/eks-allowed-topologies
+covers: [ST1, ST5]
+source:
+  cloud: aws
+  needs: [ebs-csi]
+  manifest: source.yaml
+probe: storage-claim-binding
+reads:
+  source:
+    - the claim's phase, kubectl get pvc shop-data
+    - the PV's nodeAffinity zone, and the EBS volume's AvailabilityZone (aws ec2 describe-volumes on the PV's volumeHandle)
+  target:
+    - the claim's phase, and on Pending its events (no node matches the class's allowedTopologies)
+    - the disk's zone, gcloud compute disks describe or az disk show on the PV's volumeHandle
+expect:
+  source: {claim: Bound, zone: "<the fixture's first zone>"}
+  evidence:
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/driver.go:52-68 (topology.kubernetes.io/zone and the deprecated topology.ebs.csi.aws.com/zone)
+    - kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@v1.26.15 pkg/constants/constants.go:27 (topology.gke.io/zone)
+    - kubernetes-sigs/azuredisk-csi-driver@v1.36.4 deploy/example/topology/README.md:7 (topology.disk.csi.azure.com/zone, zones like eastus2-1)
+translate:
+  targets: [gke, aks]
+  args: [--mode, match]
+  decisions: {storage-zones/fast: [leave-out]}
+# the pin can't mean the same on another cloud, so leave-out takes it off and the claim binds in the zone its Pod runs in, said in RESTORE.md's lost table
+meaning: declared-loss
+loss: {field: allowedTopologies, readme: "fast's allowed zones"}
+# the copied pin, which the test also applies once by hand, must leave the claim Pending on the target, the bug this case catches
+control: {apply: source.yaml unchanged, expect: {claim: Pending}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

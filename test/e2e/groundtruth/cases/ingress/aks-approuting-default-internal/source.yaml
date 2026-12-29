@@ -1,0 +1,17 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  namespace: shop
+spec:
+  ingressClassName: webapprouting.kubernetes.azure.com
+  rules:
+    - host: shop.acme.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: web, port: {number: 80}}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

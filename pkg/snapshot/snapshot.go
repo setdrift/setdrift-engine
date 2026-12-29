@@ -44,6 +44,13 @@ const (
 	ScopeReadableNamespaces = "readable-namespaces"
 )
 
+// UnreadGroups is the code of the agent's finding naming the API groups the cluster serves that it can't read, and the command that grants them
+const UnreadGroups = "UNREAD_GROUPS"
+
+// UnreadAggregatedGroup is the code of the agent's optional finding about one API group an aggregated API serves, which it reads only once you opt in
+// its names hold the group, and its message the command that opts in; declining it is a choice, not a gap
+const UnreadAggregatedGroup = "UNREAD_AGGREGATED_GROUP"
+
 // UnreadAllKinds is the kind of a ReadScope's Unread entry for every type in its namespace, one the capture's settings excluded
 const UnreadAllKinds = "*"
 

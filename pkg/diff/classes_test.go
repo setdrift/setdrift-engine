@@ -3,10 +3,13 @@
 package diff
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 
+	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -156,8 +159,9 @@ func TestCloudPairsNotPaired(t *testing.T) {
 // check that an Ingress whose classes are served by counterpart controllers pairs, either way round, with each cloud's own annotations set apart
 func TestIngressClassPaired(t *testing.T) {
 	m := featureMap(t)
-	eks := identitySnap("eks-prod", "eks", ingress(`{"alb.ingress.kubernetes.io/scheme":"internet-facing","alb.ingress.kubernetes.io/target-type":"ip"}`, "alb"))
-	gke := identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, ""))
+	// read across the whole cluster, so it holds no IngressClass for certain and alb loads no params
+	eks := wholeCluster(identitySnap("eks-prod", "eks", ingress(`{"alb.ingress.kubernetes.io/scheme":"internet-facing","alb.ingress.kubernetes.io/target-type":"ip"}`, "alb")))
+	gke := gkeRead(identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, "")))
 	r := mustCompare(t, eks, gke, Options{Capability: m})
 	c := changeOf(t, r, "Ingress", "web")
 	for _, want := range []string{IngressClassPaired + ", counterparts: alb (the AWS Load Balancer Controller) in eks-prod, gce (GKE Ingress) in gke-prod",
@@ -174,8 +178,13 @@ func TestIngressClassPaired(t *testing.T) {
 	// AKS's application routing names the AWS controller back as its counterpart
 	aks := identitySnap("aks-prod", "aks", ingress("", "webapprouting.kubernetes.azure.com"))
 	c = changeOf(t, mustCompare(t, aks, eks, Options{Capability: m}), "Ingress", "web")
-	if !c.EnvOnly() || !hasReason(c, IngressClassPaired+", counterparts: webapprouting.kubernetes.azure.com (AKS's application routing add-on) in aks-prod") {
+	if !hasReason(c, IngressClassPaired+", counterparts: webapprouting.kubernetes.azure.com (AKS's application routing add-on) in aks-prod") {
 		t.Errorf("aks: fields %+v, reasons %q", c.Fields, c.Reasons)
+	}
+	// its exposure is its NginxIngressController's, which an Ingress alone doesn't show, so its unknown, never taken as public
+	// https://learn.microsoft.com/azure/aks/app-routing-nginx-configuration#control-the-default-nginx-ingress-controller-configuration read 2026-12-29
+	if c.EnvOnly() || !hasReason(c, "load balancer exposure differs: unknown in aks-prod") {
+		t.Errorf("aks exposure: fields %+v, reasons %q", c.Fields, c.Reasons)
 	}
 }
 
@@ -190,7 +199,7 @@ func TestIngressClassNotPaired(t *testing.T) {
 	e = agc.On["gke"]
 	e.Features = nil
 	agc.On["gke"] = e
-	r := mustCompare(t, identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, "")), identitySnap("aks-prod", "aks", ingress("", "azure-alb-external")), Options{Capability: m})
+	r := mustCompare(t, gkeRead(identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, ""))), identitySnap("aks-prod", "aks", ingress("", "azure-alb-external")), Options{Capability: m})
 	c := changeOf(t, r, "Ingress", "web")
 	want := "ingress classes aren't counterparts: gce (GKE Ingress) in gke-prod, azure-alb-external (Application Gateway for Containers) in aks-prod"
 	if c.EnvOnly() || r.Same() || !slices.Contains(c.Reasons, want) {
@@ -207,11 +216,31 @@ func TestIngressClassNotPaired(t *testing.T) {
 func TestIngressExposureDiffers(t *testing.T) {
 	m := featureMap(t)
 	// the AWS controller's Ingress without a scheme is internal, GKE's gce class is public
-	r := mustCompare(t, identitySnap("eks-prod", "eks", ingress("", "alb")), identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, "")), Options{Capability: m})
+	r := mustCompare(t, wholeCluster(identitySnap("eks-prod", "eks", ingress("", "alb"))), gkeRead(identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, ""))), Options{Capability: m})
 	c := changeOf(t, r, "Ingress", "web")
-	want := "load balancer exposure differs: internal in eks-prod (the default of EKS's class alb), external in gke-prod (class gce)"
+	want := "load balancer exposure differs: internal in eks-prod (no scheme set, the AWS Load Balancer Controller's default (its --default-load-balancer-scheme flag isn't in an export, taken as internal)), external in gke-prod (class gce)"
 	if c.EnvOnly() || r.Same() || len(c.Fields) != 1 || c.Fields[0].Path != "(load balancer) exposure" || !slices.Contains(c.Reasons, want) {
 		t.Errorf("fields %+v, reasons %q, want %q", c.Fields, c.Reasons, want)
+	}
+}
+
+// check that diff reads an EKS Ingress's scheme from its IngressClassParams when the snapshot holds them, so an internet-facing annotation the params override doesn't hide an internal Ingress becoming public
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer.go#L138-L151
+func TestIngressParamsSchemeDiffers(t *testing.T) {
+	m := featureMap(t)
+	cls := res("networking.k8s.io/v1", "IngressClass", "", "alb", `{"apiVersion":"networking.k8s.io/v1","kind":"IngressClass","metadata":{"name":"alb"},"spec":{"controller":"ingress.k8s.aws/alb","parameters":{"apiGroup":"elbv2.k8s.aws","kind":"IngressClassParams","name":"internal"}}}`, unmanaged, "")
+	params := res("elbv2.k8s.aws/v1beta1", "IngressClassParams", "", "internal", `{"apiVersion":"elbv2.k8s.aws/v1beta1","kind":"IngressClassParams","metadata":{"name":"internal"},"spec":{"scheme":"internal"}}`, unmanaged, "")
+	eks := identitySnap("eks-prod", "eks", cls, params, ingress(`{"alb.ingress.kubernetes.io/scheme":"internet-facing"}`, "alb"))
+	gke := gkeRead(identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, "")))
+	c := changeOf(t, mustCompare(t, eks, gke, Options{Capability: m}), "Ingress", "web")
+	if c.EnvOnly() || !hasReason(c, "load balancer exposure differs: internal in eks-prod (IngressClassParams internal scheme: internal)") {
+		t.Errorf("fields %+v, reasons %q", c.Fields, c.Reasons)
+	}
+	// the IngressClass names params the snapshot doesn't hold, so the exposure can't be read
+	eks = identitySnap("eks-prod", "eks", cls, ingress(`{"alb.ingress.kubernetes.io/scheme":"internet-facing"}`, "alb"))
+	c = changeOf(t, mustCompare(t, eks, gke, Options{Capability: m}), "Ingress", "web")
+	if c.EnvOnly() || !hasReason(c, "load balancer exposure differs: unknown in eks-prod") {
+		t.Errorf("params not in the snapshot: fields %+v, reasons %q", c.Fields, c.Reasons)
 	}
 }
 
@@ -293,6 +322,110 @@ func TestLoadBalancerExposureDiffers(t *testing.T) {
 	gke = identitySnap("gke-prod", "gke", service(`{"networking.gke.io/load-balancer-type":"Internal"}`, ""))
 	if r := mustCompare(t, eks, gke, Options{Capability: m}); !r.Same() {
 		t.Errorf("both internal: %+v", r.Changed)
+	}
+}
+
+// gkeRead gives back a GKE snapshot that read its cluster from the cloud, with the HttpLoadBalancing add-on on, as it is by default, so its Ingress controller runs
+func gkeRead(s *snapshotv1alpha1.Snapshot) *snapshotv1alpha1.Snapshot {
+	if s.Inventory == nil {
+		s.Inventory = &snapshotv1alpha1.Inventory{}
+	}
+	s.Inventory.Gcp = &snapshotv1alpha1.GcpInventory{KubernetesVersion: "1.33.5-gke.1000", Addons: []string{"httpLoadBalancing"}}
+	return s
+}
+
+// wholeCluster gives back a snapshot marked as read across the whole cluster, cluster-scoped kinds included
+func wholeCluster(s *snapshotv1alpha1.Snapshot) *snapshotv1alpha1.Snapshot {
+	s.Scope = &snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeCluster}
+	return s
+}
+
+// check that an EKS side that may not have read IngressClasses, like one read with -n, doesn't take class alb as loading no params, so an internet-facing annotation the chart's IngressClassParams may override counts
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer.go#L138-L167, the params' scheme comes before the annotation
+func TestIngressUnreadClassCounts(t *testing.T) {
+	m := featureMap(t)
+	for name, eks := range map[string]*snapshotv1alpha1.Snapshot{
+		"no scope recorded": identitySnap("eks-prod", "eks", ingress(`{"alb.ingress.kubernetes.io/scheme":"internet-facing"}`, "alb")),
+		"read with -n":      identitySnap("eks-prod", "eks", ingress(`{"alb.ingress.kubernetes.io/scheme":"internet-facing"}`, "alb")),
+	} {
+		if name == "read with -n" {
+			eks.Scope = &snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeNamespaces, Namespaces: []string{"shop"}}
+		}
+		r := mustCompare(t, eks, gkeRead(identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, ""))), Options{Capability: m})
+		if c := changeOf(t, r, "Ingress", "web"); r.Same() || c.EnvOnly() || !hasReason(c, "load balancer exposure differs: unknown in eks-prod") {
+			t.Errorf("%s: fields %+v, reasons %q", name, c.Fields, c.Reasons)
+		}
+	}
+}
+
+// check that a GKE Ingress of class gce is external only while the HttpLoadBalancing add-on runs ingress-gce, so with it off or unread on the GKE side it counts against a public EKS Ingress
+// https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/utils/utils.go#L333-L354, class gce is served only where ingress-gce runs
+// https://cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress read 2026-12-29, GKE runs it as the HttpLoadBalancing add-on
+func TestIngressGKEAddon(t *testing.T) {
+	m := featureMap(t)
+	eks := wholeCluster(identitySnap("eks-prod", "eks", ingress(`{"alb.ingress.kubernetes.io/scheme":"internet-facing"}`, "alb")))
+	gke := func(inv *snapshotv1alpha1.GcpInventory) *snapshotv1alpha1.Snapshot {
+		s := identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, ""))
+		s.Inventory.Gcp = inv
+		return s
+	}
+	for name, tc := range map[string]struct {
+		inv  *snapshotv1alpha1.GcpInventory
+		want string
+	}{
+		"add-on on":    {&snapshotv1alpha1.GcpInventory{KubernetesVersion: "1.33.5-gke.1000", Addons: []string{"httpLoadBalancing"}}, ""},
+		"add-on off":   {&snapshotv1alpha1.GcpInventory{KubernetesVersion: "1.33.5-gke.1000"}, "internal in gke-prod (served by nothing"},
+		"no inventory": {nil, "unknown in gke-prod"},
+	} {
+		c := changeOf(t, mustCompare(t, eks, gke(tc.inv), Options{Capability: m}), "Ingress", "web")
+		if tc.want == "" {
+			if !c.EnvOnly() {
+				t.Errorf("%s: fields %+v, reasons %q", name, c.Fields, c.Reasons)
+			}
+			continue
+		}
+		if c.EnvOnly() || !hasReason(c, "load balancer exposure differs: external in eks-prod (alb.ingress.kubernetes.io/scheme: internet-facing), "+tc.want) {
+			t.Errorf("%s: fields %+v, reasons %q", name, c.Fields, c.Reasons)
+		}
+	}
+}
+
+// check that a whole-cluster side whose IngressClasses were refused, excluded, skipped or left unlisted doesn't take class alb as loading no params, so the public annotation counts
+func TestIngressClassesUnreadCount(t *testing.T) {
+	m := featureMap(t)
+	ingressClass := &snapshotv1alpha1.ListedType{Group: "networking.k8s.io", Kind: "IngressClass"}
+	for name, sc := range map[string]*snapshotv1alpha1.ReadScope{
+		"unread forbidden": {Unread: []*snapshotv1alpha1.Unread{{Group: "networking.k8s.io", Kind: "IngressClass", Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN}}},
+		"unread excluded":  {Unread: []*snapshotv1alpha1.Unread{{Group: "networking.k8s.io", Kind: "IngressClass", Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_EXCLUDED}}},
+		"skipped":          {Skipped: []*snapshotv1alpha1.SkippedType{{Group: "networking.k8s.io", Kind: "IngressClass"}}},
+		"not listed":       {Listed: []*snapshotv1alpha1.ListedType{{Group: "networking.k8s.io", Kind: "Ingress"}}},
+		"listed":           {Listed: []*snapshotv1alpha1.ListedType{{Group: "networking.k8s.io", Kind: "Ingress"}, ingressClass}},
+	} {
+		sc.Mode = snapshot.ScopeCluster
+		eks := identitySnap("eks-prod", "eks", ingress(`{"alb.ingress.kubernetes.io/scheme":"internet-facing"}`, "alb"))
+		eks.Scope = sc
+		r := mustCompare(t, eks, gkeRead(identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, ""))), Options{Capability: m})
+		c := changeOf(t, r, "Ingress", "web")
+		if counts := !c.EnvOnly() && hasReason(c, "load balancer exposure differs: unknown in eks-prod"); counts == (name == "listed") {
+			t.Errorf("%s: fields %+v, reasons %q", name, c.Fields, c.Reasons)
+		}
+	}
+}
+
+// check that two sides with the same gce Ingress, neither showing GKE's HttpLoadBalancing add-on, never read as the same exposure, the add-on may be on one and off on the other
+// diff pairs exposures only across two clouds, so this reads the pairing directly, as one built for two GKE sides would
+func TestIngressGKEAddonUnreadBothSides(t *testing.T) {
+	m := featureMap(t)
+	a := identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, ""))
+	b := identitySnap("gke-dr", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, ""))
+	p := &cloudPairs{m: m, a: sideOf(m, a, "gke-prod", platform.GKE), b: sideOf(m, b, "gke-dr", platform.GKE)}
+	var ing map[string]any
+	if err := json.Unmarshal([]byte(a.Resources[0].GetManifestJson()), &ing); err != nil {
+		t.Fatal(err)
+	}
+	c := &cloudChange{p: p, k: Key{Group: "networking.k8s.io", Kind: "Ingress", Namespace: "shop", Name: "web"}, ma: ing, mb: ing, lb: true}
+	if f, why := c.exposure(); f == nil || !strings.Contains(why, "unknown in gke-prod") {
+		t.Errorf("field %+v, %q", f, why)
 	}
 }
 

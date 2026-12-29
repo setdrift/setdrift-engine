@@ -81,6 +81,8 @@ type Agent struct {
 	ChangeCapture *Detector
 	// SelfCheck checks the agent's own permissions on start and before every capture, nil skips it
 	SelfCheck *SelfCheck
+	// RBACMode is how the chart chose the custom resource groups it grants, RBACLookup, RBACRendered or RBACOff, the RBAC_GROUPS it sets; empty is an older chart's
+	RBACMode string
 	// Refresh is called before every snapshot, to read and watch types added since, nil skips it
 	Refresh func(ctx context.Context)
 	// how long the cluster must be quiet after a change before a snapshot
@@ -120,6 +122,8 @@ type Agent struct {
 	lastRequest time.Time
 	// the last self-check's outcome, nil before the first
 	permissions *Permissions
+	// what the last self-check found for the findings besides the groups: the groups its rules grant, and the aggregated APIs
+	unread unreadState
 	// when the next send may be tried, after a failure
 	nextTry time.Time
 	backoff time.Duration
@@ -471,6 +475,20 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	}
 	// blanking what the customer reported as secrets before anything is hashed or sealed, reported.go
 	a.blankReported(ctx, s)
+	// naming in one finding every API group the agent can't read, with the command that grants them, its defined in unread.go
+	a.mu.Lock()
+	st := a.unread
+	st.checked = unreadOf(a.permissions)
+	a.mu.Unlock()
+	named := healthUnread(a.unreadFinding(s, st))
+	// the health report names what the findings do, the capture's listed types left out
+	a.mu.Lock()
+	if a.permissions != nil && !slices.EqualFunc(a.permissions.Unread, named, sameUnread) {
+		p := *a.permissions
+		p.Unread = named
+		a.permissions = &p
+	}
+	a.mu.Unlock()
 	// invoking userHash to hash only the manifests export writes, its defined below
 	content := userHash(s)
 	a.mu.Lock()
@@ -521,8 +539,11 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	a.Log.Info("snapshot", "id", s.GetId(), a.sequenceKey(), next.Sequence, "objects", len(s.GetResources()), "bytes", len(z), "trigger", trigger)
 	// naming each type the capture couldnt read, like a CRD added after the chart's RBAC was rendered, which a helm upgrade fixes
 	for _, f := range s.GetFindings() {
-		if f.GetCode() == "LIST_FAILED" || f.GetCode() == collect.ListDenied {
+		if f.GetCode() == "LIST_FAILED" || f.GetCode() == collect.ListDenied || f.GetCode() == snapshot.UnreadGroups {
 			a.Log.Warn("not read", "code", f.GetCode(), "detail", f.GetMessage())
+		}
+		if f.GetCode() == snapshot.UnreadAggregatedGroup {
+			a.Log.Info("not read, opt-in", "code", f.GetCode(), "group", f.GetNames(), "detail", f.GetMessage())
 		}
 	}
 }

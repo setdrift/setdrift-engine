@@ -93,6 +93,12 @@ type Source struct {
 	WorkloadIdentity []string
 	// ComponentVersions are the versions the source's components run at, by name, like v0.21.0 for external-dns, read from the snapshot's workloads, a component without exactly one isnt in it
 	ComponentVersions map[string]string
+	// Addons are the cloud add-ons the source's cloud inventory lists as on, AddonsRead tells if the export read them, false without export --cloud
+	Addons     []string
+	AddonsRead bool
+	// PodIdentity are the EKS Pod Identity associations the export's snapshot holds, the role ARN by namespace/ServiceAccount, empty when its role couldn't be read
+	// an association is an EKS API object, not a manifest, so its read here as well as from the identity reports, which hold only roles whose policies were read
+	PodIdentity map[string]string
 }
 
 // the modes, what a translation does with what the target profile leaves unsaid
@@ -150,7 +156,7 @@ type Decision struct {
 func (d Decision) Subject() string {
 	kind, rest, _ := strings.Cut(d.Feature, "/")
 	switch kind {
-	case "identity", "identity-trace":
+	case "identity", "identity-trace", "identity-store":
 		return "ServiceAccount " + rest
 	case "claim-class":
 		return "the claims of StorageClass " + rest
@@ -158,8 +164,12 @@ func (d Decision) Subject() string {
 		return "the shared claim " + rest
 	case "zone-redundancy":
 		return "StorageClass " + rest + "'s zones"
+	case "storage-zones":
+		return "StorageClass " + rest + "'s allowed zones"
 	case "secret-store":
 		return "the secret store " + rest
+	case "secret-files":
+		return "SecretProviderClass " + rest + "'s split files"
 	case "storage":
 		return "StorageClass " + rest
 	case "storage-floor":
@@ -170,6 +180,20 @@ func (d Decision) Subject() string {
 		return "the cloud storage StorageClass " + rest + "'s driver built"
 	case "ingress":
 		return "Ingress " + rest
+	case "ingress-exposure":
+		return "Ingress " + rest + "'s exposure"
+	case "ingress-class":
+		return "the Ingresses of class " + rest
+	case "ingress-group":
+		// an IngressGroup's name has no slash, an implicit group is its Ingress's namespace/name, and Auto Mode's is keyed after its controller, which has one
+		switch strings.Count(rest, "/") {
+		case 0:
+			return "IngressGroup " + rest
+		case 1:
+			return "Ingress " + rest
+		}
+		i := strings.LastIndex(rest, "/")
+		return "IngressGroup " + rest[i+1:] + " of " + rest[:i]
 	case "object", "cloud-resource":
 		k, name, _ := strings.Cut(rest, "/")
 		return k + " " + name
@@ -383,18 +407,38 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}}
+	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
+	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
+	t.jwtStores, t.storeUsers = jwtStoresOf(objs), storeUsersOf(objs)
+	// adding the associations the snapshot holds whose roles the reports don't name, a role whose policies weren't read, or one --cloud couldn't describe
+	for sa, role := range src.PodIdentity {
+		if _, ok := t.podIdentity[sa]; !ok {
+			t.podIdentity[sa] = role
+		}
+		t.cloudRead = true
+	}
 	// invoking nodeProvisioner for the decision on Karpenter's AWS install, its defined in provisioner.go
 	// the objects it leaves out have nothing else to translate, so the passes below dont see them
 	if out := t.nodeProvisioner(objs); len(out) > 0 {
 		objs = slices.DeleteFunc(slices.Clone(objs), func(o *unstructured.Unstructured) bool { return slices.Contains(out, o) })
 	}
+	raw := make([]map[string]any, 0, len(objs))
+	for _, o := range objs {
+		raw = append(raw, o.Object)
+	}
+	// invoking NewIngressFacts for what the export's Ingress controllers read, its defined in pkg/capability/ingress.go
+	t.ingressFacts, t.classAsked = capability.NewIngressFacts(raw), map[string]string{}
+	// the cloud add-ons the export read, an add-on's controller serves nothing while its add-on is off
+	t.ingressFacts.Addons, t.ingressFacts.AddonsRead = src.Addons, src.AddonsRead
 	for _, o := range objs {
 		// invoking object to work out one object's patch and decisions, its defined below
 		t.object(o)
 	}
 	// invoking idleDefaults to say once that the load balancer idle timeout default changes, its defined below
 	t.idleDefaults()
+	// invoking variantClassNote to say when the class written serves only the variant assumed, its defined in lbclass.go
+	t.variantClassNote()
 	claims := claimsOf(objs)
 	// invoking missingClasses for the classes claims name that the export doesnt hold, before moveClaims so a map entry for one moves its claims, its defined in misshapen.go
 	t.missingClasses(objs, claims)
@@ -482,7 +526,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 		r.Identities = append(r.Identities, id)
 	}
 	sort.Slice(r.Identities, func(i, j int) bool {
-		return r.Identities[i].Namespace+"/"+r.Identities[i].ServiceAccount < r.Identities[j].Namespace+"/"+r.Identities[j].ServiceAccount
+		a, b := r.Identities[i], r.Identities[j]
+		return a.Namespace+"/"+a.ServiceAccount+" "+a.ID < b.Namespace+"/"+b.ServiceAccount+" "+b.ID
 	})
 	// checking each choice is one its feature offers, a choice that doesnt fit must not pass as decided
 	var bad []string
@@ -548,8 +593,12 @@ type translator struct {
 	chosen   map[string]Decision
 	r        *Result
 	region   string
-	// kept are the cloud identities kept, by namespace/serviceaccount
+	// kept are the cloud identities kept, by namespace/serviceaccount, a second one for the same ServiceAccount under a key of its own
 	kept map[string]Identity
+	// jwtStores are the External Secrets stores and generators that may authenticate as a ServiceAccount, by its namespace/name, jwtStoresOf gives them
+	jwtStores map[string][]*unstructured.Unstructured
+	// storeUsers are the External Secrets objects the export shows using each store or generator, by its kind/name, storeUsersOf gives them
+	storeUsers map[string][]storeUser
 	// claimMin is the smallest size, in GiB rounded up, a claim of each StorageClass asks for, by class name
 	claimMin map[string]int
 	// profile is the target profile, nil when there's none
@@ -578,8 +627,24 @@ type translator struct {
 	selected map[string][]string
 	// defined are the names of the export's objects, by group/Kind, for the cloud key pass
 	defined capability.Defined
+	// ingressFacts are the export's IngressClasses, IngressClassParams and NginxIngressControllers, what an Ingress's controller reads besides the Ingress
+	ingressFacts *capability.IngressFacts
+	// classAsked is the exposure chosen for each Ingress decision, an IngressGroup or a class whose exposure the export cant show, by its feature, empty while undecided
+	classAsked map[string]string
 	// idleDefault are the load balancer Services moving between clouds that set no idle timeout, by namespace/name
 	idleDefault []string
+	// classWritten are the Services given the target's load balancer class, by namespace/name, for variantClassNote
+	classWritten []string
+	// cloudRead tells if the export read the source's cloud, --cloud
+	cloudRead bool
+	// podIdentity is the role an EKS Pod Identity association gives each ServiceAccount, by namespace/name, from what --cloud read
+	podIdentity map[string]string
+	// awsRoles are the AWS roles of identity reports that dont say whether an annotation or an association gave them, an older export's, by namespace/name
+	awsRoles map[string][]string
+	// direct are the roles Google Cloud grants each ServiceAccount's principal directly, by namespace/name or namespace/* for all of a namespace, from what --cloud read
+	direct map[string][]string
+	// saidEnv are the injected env vars whose caveat a note said already
+	saidEnv map[string]bool
 }
 
 // capMap gives back the capability map the translation was made with, the embedded one for a Result made another way, like a test's
@@ -1008,6 +1073,8 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	// invoking carryCSIParams to carry the parameters every driver reads and say what else doesnt come over, its defined below
 	t.carryCSIParams(ref, src, params, newParams)
+	// invoking allowedZones for the decision on a pin to the source's zones, its defined in zones.go
+	t.allowedZones(p, ref, c)
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/provisioner", Value: tt.Class.Provisioner})
 	p.Ops = append(p.Ops, Op{Op: "add", Path: "/parameters", Value: newParams})
 	// invoking defaultClassMark to keep or remove the default class mark, its defined below
@@ -1494,9 +1561,11 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	case want != "" && cls == "":
 		p.Ops = append(p.Ops, Op{Op: "add", Path: "/spec/loadBalancerClass", Value: want})
 		p.Why = append(p.Why, fmt.Sprintf("load balancer class %s added: %s's load balancer controller serves it", want, t.tgt.Name))
+		t.classWritten = append(t.classWritten, qualified(o))
 	case want != "" && t.foreign(t.m.LoadBalancerClassOwners(cls)):
 		p.Ops = append(p.Ops, Op{Op: "replace", Path: "/spec/loadBalancerClass", Value: want})
 		p.Why = append(p.Why, fmt.Sprintf("load balancer class %s becomes %s, %s's", cls, want, t.tgt.Name))
+		t.classWritten = append(t.classWritten, qualified(o))
 	case cls != "" && t.foreign(t.m.LoadBalancerClassOwners(cls)):
 		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/spec/loadBalancerClass"})
 		p.Why = append(p.Why, fmt.Sprintf("load balancer class %s removed: %s gives a Service its load balancer without one", cls, t.tgt.Name))
@@ -1729,17 +1798,268 @@ func (t *translator) identity(p *Patch, ref string, o *unstructured.Unstructured
 	if t.mappedIdentity(p, ref, o) {
 		return
 	}
+	// invoking podIdentity for a role an EKS Pod Identity association gives it, which wins over an IRSA annotation, its defined below
+	role, assoc := t.podIdentityOf(ref, o)
 	for _, k := range slices.Sorted(maps.Keys(o.GetAnnotations())) {
 		owners := t.m.ServiceAccountAnnotationOwners(k)
 		if !t.foreign(owners) {
 			continue
 		}
+		// checking if its an IRSA annotation an association's role decided over, if so only a store reading the annotation itself is asked about, invoking storeRole, its defined below
+		if assoc && slices.Contains(owners, platform.EKS) {
+			t.storeRole(p, ref, o, k, role)
+			continue
+		}
 		src, dst := clouds(t.m, owners), clouds(t.m, []platform.Distribution{t.to})
 		what := fmt.Sprintf("%s uses the %s identity %s (%s), and its Pods call %s services with it. keep-source federates the %s cluster to that identity, so the same calls work unchanged. Moving to %s services and %s identity is a change to the app, outside SetDrift", ref, src, o.GetAnnotations()[k], k, src, t.tgt.Name, dst, text.A(dst))
+		// checking if its IRSA on an export that didnt read AWS, where an association it can't see would win, if so its said
+		if slices.Contains(owners, platform.EKS) && t.from == platform.EKS && !t.cloudRead && t.podIdentityAgentMayRun() {
+			what += ". The export didn't read AWS, so an EKS Pod Identity association for it can't be seen, and one would take precedence over the annotation: export again with --cloud to check"
+		}
 		if t.decide(Decision{Feature: "identity/" + qualified(o), What: what, Options: []string{KeepSource, LeaveOut}, Default: KeepSource, Basis: Fingerprint(o.Object)}) == KeepSource {
 			t.keepIdentity(ref, o, k)
 		}
 	}
+}
+
+// podIdentityOf takes a ServiceAccount and, when --cloud read an EKS Pod Identity association for it on a move off AWS, records the decision for the association's role, and tells if it did
+// the association's role is the one its Pods' containers run as, the webhook gives it precedence over an IRSA annotation naming another, aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/handler/handler.go:450-475
+// the annotation's role is still the one what reads the annotation itself runs as, a Secrets Store CSI mount of an AWS class without usePodIdentity, aws/secrets-store-csi-driver-provider-aws@4.0.0 server/server.go:167-176 and 252-280,
+// which secretProviderClass moves to the target's provider, and an External Secrets store or generator naming the ServiceAccount, which storeRole asks about
+// an association lives in the EKS API and names no annotation, so without this the ServiceAccount would go without the role silently
+// it gives back the association's role, empty when --cloud couldn't read it
+func (t *translator) podIdentityOf(ref string, o *unstructured.Unstructured) (string, bool) {
+	ann := o.GetAnnotations()
+	irsa := ""
+	if c := t.m.Cloud(capability.AWS); c != nil {
+		irsa = c.Identity.Annotation
+	}
+	role, ok := t.podIdentity[qualified(o)]
+	// checking if a report of an older export names a role the annotation doesnt, if so its an association's, the only other way an AWS report is made (pkg/identity/report.go's fromAWS)
+	for _, r := range t.awsRoles[qualified(o)] {
+		if !ok && r != ann[irsa] {
+			role, ok = r, true
+		}
+	}
+	if !ok || !t.foreign([]platform.Distribution{platform.EKS}) {
+		return "", false
+	}
+	// checking if --cloud saw the association but couldn't read its role, if so theres no role to keep, and the annotation's isn't the one its Pods ran as
+	if role == "" {
+		what := fmt.Sprintf("%s has an EKS Pod Identity association, which --cloud saw but couldn't describe, so its role isn't known. Its Pods ran as that role, which takes precedence over any %s annotation, so on %s it would have none. Export again with --cloud and eks:DescribePodIdentityAssociation allowed, or give it its %s identity in the target profile's map.identities, or choose none if it uses no AWS API",
+			ref, irsa, t.tgt.Name, t.tgt.Name)
+		if t.decide(Decision{Feature: "identity-trace/" + qualified(o), What: what, Options: []string{NoIdentity}, Basis: Fingerprint(o.Object)}) == NoIdentity {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s uses no AWS identity, as decided", ref))
+		}
+		return "", true
+	}
+	what := fmt.Sprintf("%s gets the AWS role %s from an EKS Pod Identity association, which --cloud read, and its Pods call AWS services with it", ref, role)
+	// checking if an IRSA annotation names another role, if so its said which one the Pods ran as
+	if v := ann[irsa]; v != "" && v != role {
+		what += fmt.Sprintf(". Its Pods' containers run as the association's role, which takes precedence over its %s annotation (%s). What reads the annotation itself ran as %s, a Secrets Store CSI mount of an AWS class without usePodIdentity, which translate moves to %s's provider, and an External Secrets store or generator naming this ServiceAccount, asked about in identity-store/%s when the export has one", irsa, v, v, t.tgt.Name, qualified(o))
+	}
+	dst := clouds(t.m, []platform.Distribution{t.to})
+	what += fmt.Sprintf(". keep-source federates the %s cluster to that role, so the same calls work unchanged. Moving to %s services and %s identity is a change to the app, outside SetDrift", t.tgt.Name, dst, text.A(dst))
+	if t.decide(Decision{Feature: "identity/" + qualified(o), What: what, Options: []string{KeepSource, LeaveOut}, Default: KeepSource, Basis: Fingerprint([]any{o.Object, role})}) == KeepSource {
+		t.kept[o.GetNamespace()+"/"+o.GetName()] = Identity{Namespace: o.GetNamespace(), ServiceAccount: o.GetName(), Cloud: capability.AWS, ID: role, annotations: ann, audience: audienceOf(t.m.Cloud(capability.AWS).Identity, ann)}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s keeps its AWS role %s from its EKS Pod Identity association: in AWS, have the role trust the %s cluster's OIDC issuer for it, as RESTORE.md shows", ref, role, t.tgt.Name))
+	}
+	return role, true
+}
+
+// storeRole takes a ServiceAccount with an EKS Pod Identity association, its IRSA annotation k and the association's role, and asks about the annotation's role when an External Secrets store or generator authenticates as the ServiceAccount
+// External Secrets reads the role from the annotation alone, never an association, external-secrets/external-secrets@v3.0.0 providers/v1/aws/auth/auth.go:56 and 269-296, and saRefs pins the others,
+// so keeping only the association's role would break them, and it's a decision with no default
+func (t *translator) storeRole(p *Patch, ref string, o *unstructured.Unstructured, k, role string) {
+	v := o.GetAnnotations()[k]
+	var stores, known []string
+	cluster := false
+	all := t.jwtStores["*/"+o.GetName()]
+	for i, st := range append(slices.Clone(t.jwtStores[qualified(o)]), all...) {
+		// checking if the store's secret-store decision is equivalent, if so it moves to the target's secret manager and doesn't authenticate as this ServiceAccount there
+		if t.storeMoves(st) {
+			continue
+		}
+		stores = append(stores, st.GetKind()+" "+qualified(st))
+		// checking if it authenticates in the namespace of whatever uses it, if so the users the export shows that would use this ServiceAccount are only told, those in its namespace and cluster-scoped ones
+		if i >= len(t.jwtStores[qualified(o)]) {
+			cluster = true
+			for _, u := range t.storeUsers[st.GetKind()+"/"+st.GetName()] {
+				if u.namespace == "" || u.namespace == o.GetNamespace() {
+					known = append(known, u.ref)
+				}
+			}
+		}
+	}
+	stores = slices.Compact(slices.Sorted(slices.Values(stores)))
+	if v == "" || v == role || len(stores) == 0 {
+		return
+	}
+	names := esObjects(stores)
+	what := fmt.Sprintf("%s has the IRSA role %s (%s) as well as its EKS Pod Identity association's role. The External Secrets %s may authenticate as it, and External Secrets reads the role from the annotation alone, so what authenticated as it ran as %s",
+		ref, v, k, names, v)
+	if cluster {
+		slices.Sort(known)
+		known = slices.Compact(known)
+		users := "nothing"
+		if len(known) > 0 {
+			users = strings.Join(known, ", ")
+		}
+		what += fmt.Sprintf(". A cluster-wide one that names no namespace for its ServiceAccount authenticates as the ServiceAccount of that name in the namespace of whatever uses it. Of what uses one in %s, the export shows %s, and anything else there that uses one authenticates as this ServiceAccount too", o.GetNamespace(), users)
+	}
+	what += fmt.Sprintf(". keep-source keeps that role for them too, federating the %s cluster to it; leave-out takes the annotation off, and they fail until they authenticate another way", t.tgt.Name)
+	switch t.decide(Decision{Feature: "identity-store/" + qualified(o), What: what, Options: []string{KeepSource, LeaveOut}, Basis: Fingerprint([]any{o.Object, stores})}) {
+	case KeepSource:
+		// kept beside the association's role under a key of its own, so RESTORE.md trusts both and the Pods are still given the association's
+		t.kept[qualified(o)+" external-secrets"] = Identity{Namespace: o.GetNamespace(), ServiceAccount: o.GetName(), Cloud: capability.AWS, ID: v, stores: stores, annotations: o.GetAnnotations(), audience: audienceOf(t.m.Cloud(capability.AWS).Identity, o.GetAnnotations())}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s keeps its AWS role %s for the External Secrets %s: in AWS, have the role trust the %s cluster's OIDC issuer for it, as RESTORE.md shows", ref, v, names, t.tgt.Name))
+	case LeaveOut:
+		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
+		p.Why = append(p.Why, "its IRSA role "+v+" is left out, as decided, and the External Secrets "+names+" that authenticate as it fail until they authenticate another way")
+	}
+}
+
+// esObjects names External Secrets stores and generators for people, like stores SecretStore shop/orders, ClusterSecretStore shared, from their kind and name
+func esObjects(objs []string) string {
+	noun := "stores"
+	if slices.ContainsFunc(objs, func(s string) bool {
+		return !strings.HasPrefix(s, "SecretStore ") && !strings.HasPrefix(s, "ClusterSecretStore ")
+	}) {
+		noun = "stores and generators"
+	}
+	if len(objs) == 1 {
+		noun = map[bool]string{true: "store", false: "generator"}[strings.HasPrefix(objs[0], "SecretStore ") || strings.HasPrefix(objs[0], "ClusterSecretStore ")]
+	}
+	return noun + " " + strings.Join(objs, ", ")
+}
+
+// storeMoves tells if an External Secrets store's secret-store decision is equivalent, chosen for the store as it is now, so it moves to the target's secret manager
+// only a store has that decision, a generator of the same name never reads it
+func (t *translator) storeMoves(o *unstructured.Unstructured) bool {
+	if o.GroupVersionKind().Group != "external-secrets.io" || (o.GetKind() != "SecretStore" && o.GetKind() != "ClusterSecretStore") {
+		return false
+	}
+	d, ok := t.chosen["secret-store/"+qualified(o)]
+	if !ok || d.Choose != Equivalent {
+		return false
+	}
+	basis := Fingerprint(o.Object)
+	if t.mode != ModeMatch {
+		basis = Fingerprint([]string{basis, t.mode})
+	}
+	return d.Basis == "" || d.Basis == basis
+}
+
+// esGroup tells if an object is External Secrets', a store, generator or anything else in its API groups, of any version
+func esGroup(o *unstructured.Unstructured) bool {
+	g := o.GroupVersionKind().Group
+	return g == "external-secrets.io" || g == "generators.external-secrets.io"
+}
+
+// saRefs takes an object's spec and gives back every serviceAccountRef with a name in it, at any depth, so a provider or generator SetDrift doesn't know is covered too
+// External Secrets' providers that read a ServiceAccount's eks.amazonaws.com/role-arn all name it in a serviceAccountRef, pinned at external-secrets/external-secrets@v3.0.0:
+// AWS providers/v1/aws/auth/auth.go:85, :198 and :269-296, Vault's AWS IAM auth providers/v1/vault/iamauth/iamauth.go:54 and 164-200 with providers/v1/vault/provider.go:116-124 for its generator,
+// and Akeyless providers/v1/akeyless/aws_cloud_id.go:82-105
+func saRefs(v any) []map[string]any {
+	var out []map[string]any
+	switch v := v.(type) {
+	case map[string]any:
+		if ref, ok := v["serviceAccountRef"].(map[string]any); ok {
+			if name, _ := ref["name"].(string); name != "" {
+				out = append(out, ref)
+			}
+		}
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			out = append(out, saRefs(v[k])...)
+		}
+	case []any:
+		for _, it := range v {
+			out = append(out, saRefs(it)...)
+		}
+	}
+	return out
+}
+
+// wildcard tells if an External Secrets object authenticates as a ServiceAccount it names in the namespace of whatever uses it, a ClusterSecretStore ref naming no namespace, or any other cluster-scoped kind, like a ClusterGenerator
+// a namespaced store or generator uses its own namespace, and a ClusterSecretStore the ref's namespace when it names one, external-secrets/external-secrets@v3.0.0 providers/v1/aws/auth/auth.go:278-281
+func wildcard(o *unstructured.Unstructured, ref map[string]any) bool {
+	if o.GetNamespace() != "" {
+		return false
+	}
+	ns, _ := ref["namespace"].(string)
+	return o.GetKind() != "ClusterSecretStore" || ns == ""
+}
+
+// jwtStoresOf takes the objects and gives back the External Secrets objects that may authenticate as a ServiceAccount, by the namespace/name of each ServiceAccount they name
+// every object in External Secrets' API groups counts, and every serviceAccountRef in its spec, so a provider or generator SetDrift doesn't know never drops the question
+// one that authenticates in the namespace of whatever uses it is keyed */name, matching the ServiceAccount in every namespace, so a user the export doesn't show never drops it either
+func jwtStoresOf(objs []*unstructured.Unstructured) map[string][]*unstructured.Unstructured {
+	out := map[string][]*unstructured.Unstructured{}
+	for _, o := range objs {
+		if !esGroup(o) {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, ref := range saRefs(o.Object["spec"]) {
+			ns := o.GetNamespace()
+			if wildcard(o, ref) {
+				ns = "*"
+			} else if ns == "" {
+				ns, _ = ref["namespace"].(string)
+			}
+			key := ns + "/" + ref["name"].(string)
+			if !seen[key] {
+				seen[key] = true
+				out[key] = append(out[key], o)
+			}
+		}
+	}
+	return out
+}
+
+// storeUser is an External Secrets object the export shows using a store or generator, and its namespace, empty for a cluster-scoped one like a ClusterExternalSecret, which may make users in any
+type storeUser struct{ ref, namespace string }
+
+// storeUsersOf takes the objects and gives back, by the kind/name of the store or generator they name, the External Secrets objects the export shows using one, for the decision's text only
+// a use is any secretStoreRef, storeRef or generatorRef in the spec, or an item of secretStoreRefs, that names a kind and name, a ref by label selector isn't counted
+func storeUsersOf(objs []*unstructured.Unstructured) map[string][]storeUser {
+	out := map[string][]storeUser{}
+	var walk func(o *unstructured.Unstructured, v any, ref bool)
+	walk = func(o *unstructured.Unstructured, v any, ref bool) {
+		switch v := v.(type) {
+		case map[string]any:
+			if ref {
+				kind, _ := v["kind"].(string)
+				if name, _ := v["name"].(string); kind != "" && name != "" {
+					out[kind+"/"+name] = append(out[kind+"/"+name], storeUser{o.GetKind() + " " + qualified(o), o.GetNamespace()})
+				}
+			}
+			for _, k := range slices.Sorted(maps.Keys(v)) {
+				walk(o, v[k], k == "secretStoreRef" || k == "secretStoreRefs" || k == "storeRef" || k == "generatorRef")
+			}
+		case []any:
+			for _, it := range v {
+				walk(o, it, ref)
+			}
+		}
+	}
+	for _, o := range objs {
+		if !esGroup(o) {
+			continue
+		}
+		spec := o.Object["spec"]
+		walk(o, spec, false)
+	}
+	return out
+}
+
+// podIdentityAgentMayRun tells if the source may have run the EKS Pod Identity Agent, which every association needs, true unless the source's components are known and neither the agent nor EKS Auto Mode, which runs the agent on its own nodes, is among them
+// https://docs.aws.amazon.com/eks/latest/userguide/pod-id-agent-setup.html read 2026-12-29
+// https://docs.aws.amazon.com/eks/latest/userguide/automode.html read 2026-12-29
+func (t *translator) podIdentityAgentMayRun() bool {
+	return !t.comps.Known || slices.ContainsFunc(t.comps.Names, func(n string) bool {
+		return n == "eks-pod-identity-agent" || n == "eks-auto-mode" || strings.HasPrefix(n, "eks-auto-mode-")
+	})
 }
 
 // keepIdentity keeps a ServiceAccount's identity of another cloud, the one its annotation k names, so its Pods get what that cloud's webhook would give them

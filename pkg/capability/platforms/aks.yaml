@@ -145,8 +145,9 @@ translate:
         vnetName: the virtual network the storage account lets in
         subnetName: the subnet the storage account lets in
       setup: "set up an Azure storage account for the shares, file.csi.azure.com makes one when the class names none"
-  # the class --mode target-defaults writes: managed-csi, which AKS marks default, Standard SSD
-  defaultClass: {name: managed-csi, tier: general-ssd, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
+  # the class --mode target-defaults writes: managed-csi, Standard SSD, the same disks as the class AKS marks default, named default
+  # seen on AKS Standard and Automatic clusters (2026-12-28), default is the one marked storageclass.kubernetes.io/is-default-class
+  defaultClass: {name: managed-csi, marked: default, tier: general-ssd, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
   # the classes every AKS cluster comes with, from its storage docs (2026), claims name them without shipping them
   builtinClasses:
     - {name: managed-csi, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
@@ -207,18 +208,47 @@ translate:
     # Application Gateway for Containers, App Routing's managed NGINX is out of Azure support from November 2026
     className: azure-alb-external
     exposureAnnotation: appgw.ingress.kubernetes.io/use-private-ip
-    internalValues: ["true"]
-    externalValues: ["false"]
     default: external
     internalUnsupported: true
     external: {}
+    # how each AKS Ingress controller decides exposure on a source, by its IngressClass's spec.controller, the rules are in pkg/capability/ingress.go
+    controllers:
+      # the Application Gateway Ingress Controller, its class annotation, and the one IngressClass name it serves, its controller and name both must match
+      # https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/k8scontext/context.go#L953-L975
+      # https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/environment/environment.go#L121-L125
+      - controller: azure/application-gateway
+        reads: agic
+        annotations: [azure/application-gateway]
+        classes: [azure-application-gateway]
+        onlyClasses: true
+      # application routing's default NginxIngressController, then each other one, whose controller is approuting.kubernetes.azure.com/<its name>
+      # https://github.com/Azure/aks-app-routing-operator/blob/v0.2.27/pkg/controller/nginxingress/default.go#L131-L148
+      # https://github.com/Azure/aks-app-routing-operator/blob/v0.2.27/pkg/controller/nginxingress/nginx_ingress_controller.go#L531
+      - controller: webapprouting.kubernetes.azure.com/nginx
+        reads: app-routing
+        annotations: [webapprouting.kubernetes.azure.com]
+        classes: [webapprouting.kubernetes.azure.com]
+      - controller: approuting.kubernetes.azure.com/
+        prefix: true
+        reads: app-routing
+      # Application Gateway for Containers' ALB Controller, azure-alb-external makes a public frontend and azure-alb-internal a private one, reached only by private endpoints
+      # an Ingress names either with the kubernetes.io/ingress.class annotation, https://learn.microsoft.com/azure/application-gateway/for-containers/private-ingress#frontend-types read 2026-12-29
+      - controller: alb.networking.azure.io/
+        prefix: true
+        reads: class
+        annotations: [azure-alb-external, azure-alb-internal]
+        classes: [azure-alb-external, azure-alb-internal]
+        internalClasses: [azure-alb-internal]
+        externalClasses: [azure-alb-external]
   snapshotDriver: disk.csi.azure.com
   nodes:
     pools: [kubernetes.azure.com/agentpool, agentpool, karpenter.sh/nodepool]
     # priority is the label AKS recommends, scalesetpriority is deprecated but still read, and AKS still keys its spot taint on it
     # on-demand nodes are regular priority, and on-demand to Karpenter
-    # priority is on every node, scalesetpriority only on spot ones, regular isnt written, https://learn.microsoft.com/azure/aks/use-labels#unavailable-labels
-    spot: [{key: kubernetes.azure.com/priority, value: spot, taint: true, taintKey: kubernetes.azure.com/scalesetpriority, onDemand: regular}, {key: kubernetes.azure.com/scalesetpriority, value: spot, spotOnly: true, onDemand: regular}, {key: karpenter.sh/capacity-type, value: spot, onDemand: on-demand}]
+    # priority is on every node, scalesetpriority on Spot node pools' nodes only, regular isnt written there, https://learn.microsoft.com/azure/aks/use-labels#unavailable-labels
+    # node auto-provisioning writes scalesetpriority on every node it makes, regular on on-demand ones, so DoesNotExist on it kept Pods off those nodes too
+    # https://github.com/Azure/karpenter-provider-azure/blob/v1.15.2/pkg/providers/labels/labels.go#L124-L125, seen on AKS Automatic's node auto-provisioning nodes (2026-12-28)
+    spot: [{key: kubernetes.azure.com/priority, value: spot, taint: true, taintKey: kubernetes.azure.com/scalesetpriority, onDemand: regular}, {key: kubernetes.azure.com/scalesetpriority, value: spot, spotOnly: true, onDemand: regular, onDemandOn: "the on-demand nodes AKS node auto-provisioning makes"}, {key: karpenter.sh/capacity-type, value: spot, onDemand: on-demand}]
     # node autoprovisioning sets it on every node it creates, 0 without GPUs
     gpuCount: [karpenter.azure.com/sku-gpu-count]
     gpuCountZero: true

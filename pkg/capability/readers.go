@@ -386,39 +386,28 @@ func (m *Map) ServiceController(ann map[string]string, d platform.Distribution) 
 	return ""
 }
 
-// IngressExposure takes an Ingress's class and annotations and reads its exposure on the platform its class belongs to, and says what it went by
-func (m *Map) IngressExposure(cls string, ann map[string]string) (exposure, source string) {
-	// going through every platform, by its exposure annotation and then its classes
-	for _, pl := range m.Platforms {
-		ing := pl.Translate.Ingress
-		// checking if the Ingress has this platform's exposure annotation
-		if v, ok := ann[ing.ExposureAnnotation]; ok && ing.ExposureAnnotation != "" {
-			// checking if its value means internal or external
-			switch {
-			case slices.Contains(ing.InternalValues, v):
-				return "internal", ing.ExposureAnnotation + ": " + v
-			case slices.Contains(ing.ExternalValues, v):
-				return "external", ing.ExposureAnnotation + ": " + v
-			}
-		}
-		// checking if the class is this platform's internal class
-		if ing.InternalClass != "" && cls == ing.InternalClass {
-			return "internal", "class " + cls
-		}
-		// checking if the class is this platform's external class
-		if ing.ExternalClass != "" && cls == ing.ExternalClass {
-			return "external", "class " + cls
-		}
+// IngressExposure takes an Ingress, its platform, empty when unknown, and the facts of the objects read with it, and reads its exposure on the platform whose controller serves it, and says what it went by
+// an exposure that can't be read for certain is empty, invoking IngressServedBy and ReadIngressExposure, theyre defined in ingress.go
+func (m *Map) IngressExposure(ing map[string]any, src platform.Distribution, f *IngressFacts) (exposure, source string) {
+	s := m.IngressServedBy(ing, src, f)
+	// with no platform's controller to go by, internal is the safe reading
+	if s == nil {
+		return "internal", "no platform to go by, so the safe reading"
 	}
-	// then going by the default of the platforms that own the class
-	for _, d := range m.IngressClassOwners(cls) {
-		// checking if this platform has a default exposure
-		if p := m.For(d); p != nil && p.Translate.Ingress.Default != "" {
-			return p.Translate.Ingress.Default, "the default of " + p.Name + "'s class " + cls
-		}
+	// invoking IngressAddon for the add-on its controller runs as, its defined in ingress.go
+	addon := m.IngressAddon(s, src, f)
+	if addon == AddonOff {
+		return "internal", "served by nothing, the cluster's " + s.Reader.Addon + " add-on is off"
 	}
-	// with no platform to go by, internal is the safe reading
-	return "internal", "no platform to go by, so the safe reading"
+	r := m.ReadIngressExposure(s, ing, f)
+	if r.Exposure == "" {
+		return "", r.By + ". " + strings.Join(r.Why, ". ")
+	}
+	// a public reading holds only while the add-on runs its controller, which a side without the cloud inventory doesn't show
+	if addon == AddonUnknown && r.Exposure == "external" {
+		return "", r.By + ", but only while the cluster's " + s.Reader.Addon + " add-on is on, which a snapshot without the cloud inventory doesn't show"
+	}
+	return r.Exposure, r.By
 }
 
 // Copyright The SetDrift Authors

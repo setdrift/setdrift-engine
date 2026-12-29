@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
@@ -21,7 +22,10 @@ var decisionKinds = []struct {
 }{
 	{"ingress/shop/web", [][]string{{Equivalent, LeaveOut}}},
 	{"ingress-exposure/shop/web", [][]string{{Internal, External}}},
+	{"ingress-class/webapprouting.kubernetes.azure.com", [][]string{{Internal, External}}},
+	{"ingress-group/shop", [][]string{{Internal, External}}},
 	{"zone-redundancy/fast", [][]string{{MultiAZ, SingleZone}}},
+	{"storage-zones/fast", [][]string{{LeaveOut}}},
 	{"claim-class/fast", [][]string{{KeepSource, LeaveOut}, {KeepSource}}},
 	{"shared-claim/shop/data", [][]string{{LeaveOut}, {SharedFile, LeaveOut}, {AsIs, LeaveOut}, {SharedFile, AsIs, LeaveOut}, {AsIs}, {SharedFile, AsIs}}},
 	{"identity-trace/shop/web", [][]string{{NoIdentity}}},
@@ -37,7 +41,9 @@ var decisionKinds = []struct {
 	{"storage-per-gib/fast", [][]string{{BelowSource, LeaveOut}}},
 	{"storage-built/fast", [][]string{{Equivalent, LeaveOut}}},
 	{"identity/shop/web", [][]string{{KeepSource, LeaveOut}}},
+	{"identity-store/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"secret-store/shop/vault", [][]string{{KeepSource, Equivalent}}},
+	{"secret-files/shop/orders", [][]string{{AsIs, LeaveOut}}},
 }
 
 // check that every option of every decision kind, written to translate-decisions.yaml and chosen there, reads back as chosen, so no decision is one the user can't answer
@@ -116,6 +122,19 @@ func TestDecisionKindsListed(t *testing.T) {
 				prefix = NodeProvisionerFeature
 			case "NetworkPolicyFeature", "PolicyKindFeature":
 				prefix = NetworkPolicyFeature
+			case "ingressFeature":
+				// askExposure's, an IngressGroup's or a class's, both listed
+				for _, pre := range []string{capability.IngressGroupFeature, capability.IngressClassFeature} {
+					if !slices.ContainsFunc(decisionKinds, func(k struct {
+						feature string
+						options [][]string
+					}) bool {
+						return strings.HasPrefix(k.feature, pre)
+					}) {
+						t.Errorf("%s asks a decision %s that decisionKinds doesn't list", f, pre)
+					}
+				}
+				continue
 			case "feature":
 				// targetExposure's, its callers name exposure/ and ingress-exposure/, both listed
 				continue

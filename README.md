@@ -109,11 +109,13 @@ To set up a call, write to me through the [contact form](https://setdrift.io/com
   flagged. Field by field, with who manages each resource on each side and
   the Helm chart versions.
 
-> **Status: early (v0.x).** Export, verify and translate are tested end to
-> end on EKS (Auto Mode), AKS and GKE, with Argo CD, Flux, External Secrets
-> Operator and Helm releases, including a full delete-and-restore into a
-> second cluster on EKS ([test/e2e](test/e2e)), and on kind. The output is
-> generic, for any conformant cluster.
+> **Status: early (v0.x).** Export and verify are tested end to end on
+> each release on EKS (Auto Mode), AKS and GKE, with Argo CD, Flux, External
+> Secrets Operator and Helm releases, including a full delete-and-restore
+> into a second cluster on EKS ([test/e2e](test/e2e)), and on kind.
+> Translate is tested on real clusters from time to time, not on every
+> release. Those runs check that a translation applies, not yet how each
+> cloud then behaves. The output is generic, for any conformant cluster.
 
 ## Install
 

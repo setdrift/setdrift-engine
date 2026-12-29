@@ -376,6 +376,18 @@ func TestPrintLostAccess(t *testing.T) {
 	}
 }
 
+// check that the text output names the API groups an agent couldn't read, with the fix, and a control character in them prints as a space
+func TestPrintUnreadGroups(t *testing.T) {
+	r := diff.Result{A: diff.Side{Label: "then"}, B: diff.Side{Label: "now"}, Identical: 1,
+		UnreadGroups: []string{"now: the agent can't read 1 API group: shop.acme.example.com. To read it, run helm upgrade setdrift-agent <chart> -n setdrift --reuse-values\x1b[2J"}}
+	var out bytes.Buffer
+	printDiff(&out, r, 5, false)
+	want := "Not readable by the agent, so not compared:\n  now: the agent can't read 1 API group: shop.acme.example.com. To read it, run helm upgrade setdrift-agent <chart> -n setdrift --reuse-values [2J\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, out.String())
+	}
+}
+
 // check that the text output lists the ingress classes, CSI drivers and workload identity under the cluster profile, after the counts, as not counted
 func TestPrintProfileClasses(t *testing.T) {
 	r := diff.Result{A: diff.Side{Label: "eks-prod"}, B: diff.Side{Label: "aks-prod"}, Identical: 1,
@@ -543,7 +555,13 @@ func TestPrintIdentityPaired(t *testing.T) {
 func writeCloudSnapshot(t *testing.T, name, dist string, objs ...[2]string) string {
 	t.Helper()
 	s := &snapshotv1alpha1.Snapshot{SchemaVersion: snapshot.SchemaVersion,
-		Cluster: &snapshotv1alpha1.Cluster{Name: name, Classification: &snapshotv1alpha1.Platform{Distribution: dist, Confidence: "high"}}}
+		Cluster: &snapshotv1alpha1.Cluster{Name: name, Classification: &snapshotv1alpha1.Platform{Distribution: dist, Confidence: "high"}},
+		// read across the whole cluster, so a side with no IngressClass holds none for certain
+		Scope: &snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeCluster}}
+	// a GKE side read its cluster from the cloud, with the HttpLoadBalancing add-on on, so its Ingress controller runs
+	if dist == "gke" {
+		s.Inventory = &snapshotv1alpha1.Inventory{Gcp: &snapshotv1alpha1.GcpInventory{KubernetesVersion: "1.33.5-gke.1000", Addons: []string{"httpLoadBalancing"}}}
+	}
 	for _, o := range objs {
 		api := map[string]string{"Ingress": "networking.k8s.io/v1"}[o[0]]
 		if api == "" {

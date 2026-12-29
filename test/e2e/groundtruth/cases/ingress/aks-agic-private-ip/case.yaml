@@ -1,0 +1,51 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: ingress/aks-agic-private-ip
+covers: [IN1, IN2, IN5]
+finding: upstream-audit.md, Ingress and Gateway, AGIC use-private-ip matched only as "true" and USE_PRIVATE_IP unread (critical)
+source:
+  cloud: azure
+  # the AGIC add-on needs an Application Gateway with both a public and a private frontend IP, that's money, so a per-run AKS cluster in setdrift-e2e-testing-rg after owner approval
+  needs: [per-run-aks, agic]
+  manifest: source.yaml
+probe: ingress-exposure
+reads:
+  source:
+    # the listener AGIC wrote for each Ingress and the frontend IP configuration it uses
+    - az network application-gateway show -g <rg> -n <appgw> --query "httpListeners[].{name:name,frontend:frontendIPConfiguration.id}"
+    - az network application-gateway frontend-ip list -g <rg> --gateway-name <appgw> --query "[].{id:id,private:privateIPAddress,public:publicIPAddress.id}"
+    - kubectl -n kube-system get configmap ingress-appgw-cm -o jsonpath='{.data.USE_PRIVATE_IP}'
+  target:
+    - 'eks: aws elbv2 describe-load-balancers, Scheme of each Ingress''s ALB'
+expect:
+  # web-true, web-one and web-t are on a private listener whatever USE_PRIVATE_IP is
+  source: {exposure: {web-true: internal, web-one: internal, web-t: internal}, controller: azure/application-gateway}
+  evidence:
+    - Azure/application-gateway-kubernetes-ingress@1.9.18 pkg/annotations/ingress_annotations.go:250-253,327-339
+    - Azure/application-gateway-kubernetes-ingress@1.9.18 pkg/appgw/ingress_rules.go:74-76
+    - Azure/application-gateway-kubernetes-ingress@1.9.18 pkg/environment/environment.go:57,212
+    - https://pkg.go.dev/strconv#ParseBool read 2026-12-29
+translate:
+  targets: [eks]
+  args: [--mode, match]
+  decisions: {}
+meaning: same
+variants:
+  # an IngressClass of controller azure/application-gateway named other than azure-application-gateway isn't AGIC's, AGIC builds no listener for it
+  - id: other-class-name
+    patch: {Ingress/web-true: {metadata: {annotations: {kubernetes.io/ingress.class: null}}, spec: {ingressClassName: appgw-other}}}
+    extra: [{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: appgw-other}, spec: {controller: azure/application-gateway}}]
+    only: [web-true]
+    expect: {source: {exposure: none}}
+    evidence:
+      - Azure/application-gateway-kubernetes-ingress@1.9.18 pkg/k8scontext/context.go:953-975
+    meaning: same
+  # web-false under a controller installed with appgw.usePrivateIP=true is private on the source, the export can't show that, so the class is asked about
+  - id: controller-wide-private
+    cluster-args: [--appgw-use-private-ip, "true"]
+    only: [web-false]
+    expect: {source: {exposure: internal}}
+    decisions: {ingress-class/azure/application-gateway: [internal]}
+    meaning: as-decided
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

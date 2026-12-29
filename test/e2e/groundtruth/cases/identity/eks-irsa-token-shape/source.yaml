@@ -1,0 +1,26 @@
+# identity/eks-irsa-token-shape's source objects, applied in the case's own namespace
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orders
+  annotations:
+    eks.amazonaws.com/role-arn: "<test-role-orders-custom-audience>"
+    eks.amazonaws.com/audience: acme-sts
+    eks.amazonaws.com/token-expiration: "3600"
+    eks.amazonaws.com/sts-regional-endpoints: "false"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: orders}
+spec:
+  selector: {matchLabels: {app: orders}}
+  template:
+    metadata: {labels: {app: orders}, annotations: {eks.amazonaws.com/skip-containers: sidecar}}
+    spec:
+      serviceAccountName: orders
+      containers:
+        - {name: app, image: public.ecr.aws/aws-cli/aws-cli:2.27.0, command: [sleep, infinity]}
+        - {name: sidecar, image: public.ecr.aws/aws-cli/aws-cli:2.27.0, command: [sleep, infinity]}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
