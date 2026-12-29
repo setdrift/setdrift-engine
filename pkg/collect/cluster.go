@@ -151,9 +151,6 @@ type ClusterCollector struct {
 	Limits Limits
 	// Redact drops an object's secret values as its list page arrives, after Limits, nil leaves them all to the redact stage
 	Redact func(*resource.Object)
-	// SkipUnbuildable leaves out each object whose label or annotation keys would fail a kustomize build, with an UnbuildableKeys finding, see SkipUnbuildable in files.go
-	// export sets it, as it writes a kustomization, a capture for anything else keeps them
-	SkipUnbuildable bool
 
 	// readable is set on the collector scope gives back when it reads the namespaces the credentials can read, rather than the ones asked for
 	// no type is listed across them then, scope found the credentials may not read across the cluster
@@ -277,12 +274,6 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 	// invoking hydrate to fetch in full the stubs the export keeps, its defined below
 	if err := sc.hydrate(ctx, res, partials); err != nil {
 		return nil, err
-	}
-	// checking if objects kustomize cant build are left out, if so invoking SkipUnbuildable to leave them out with a finding each, its defined in files.go
-	if c.SkipUnbuildable {
-		var skipped []*snapshotv1alpha1.Finding
-		res.Objects, skipped = SkipUnbuildable(res.Objects)
-		res.Findings = append(res.Findings, skipped...)
 	}
 	return res, nil
 }

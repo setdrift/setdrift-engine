@@ -773,28 +773,9 @@ func unbuildableKeys(o *unstructured.Unstructured) []string {
 	return out
 }
 
-// SkipUnbuildable takes the objects a cluster gave and leaves out each one whose label or annotation keys would fail the kustomize build, with a finding naming it and the keys
-// invoking unbuildableKeys to find them, its defined above
-func SkipUnbuildable(objs []*resource.Object) ([]*resource.Object, []*snapshotv1alpha1.Finding) {
-	out := objs[:0:0]
-	var findings []*snapshotv1alpha1.Finding
-	// going through each object, keeping the ones that build
-	for _, o := range objs {
-		bad := unbuildableKeys(o.Unstructured)
-		// checking if it builds, if so its kept
-		if len(bad) == 0 {
-			out = append(out, o)
-			continue
-		}
-		// invoking resource.NewFinding to say why its left out and what to do, its defined in pkg/resource/resource.go
-		f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, UnbuildableKeys,
-			"%s left out: kustomize reads a key of it as a number or true or false, so no build can include it; rename the key in the cluster, or apply the object with kubectl apply -f (%s)",
-			o.Ref(), strings.Join(bad, "; "))
-		f.Namespace, f.Kinds, f.Names = o.GetNamespace(), []string{o.GetKind()}, []string{o.GetName()}
-		findings = append(findings, f)
-	}
-	return out, findings
-}
+// BadKeys takes an object a cluster holds and gives back its label and annotation keys kustomize would read as a number or true or false, as "metadata.labels: \"9\", \"true\"", nil when every key builds
+// the export leaves such an object out of its kustomizations with an UnbuildableKeys finding, invoking unbuildableKeys, its defined above
+func BadKeys(o *unstructured.Unstructured) []string { return unbuildableKeys(o) }
 
 // keysSurviveKustomize takes labels or annotations, by which of the two they are, and tells if kustomize keeps every key a string when it sets them
 // kustomize writes a key like "9" back without its quotes, reads it as a number, then fails the whole build with json: unsupported type

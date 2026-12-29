@@ -20,41 +20,20 @@ import (
 	"setdrift.io/setdrift-engine/pkg/pipeline"
 )
 
-// check that a ConfigMap whose label and annotation keys kustomize reads as a number or true is left out of a live read with a finding naming the keys, CH-1
-// the API server takes "9", "true" and "0x10" as keys, kustomize writes them back unquoted and fails the whole build, so one object made every later command fail
-func TestUnbuildableKeysSkipped(t *testing.T) {
+// check BadKeys names the label and annotation keys kustomize reads as a number or true, quoted, and none that build, CH-1
+// the API server takes "9", "true" and "0x10" as keys, kustomize writes them back unquoted and fails the whole build
+func TestBadKeys(t *testing.T) {
 	weird := owned("v1", "ConfigMap", "weird", "c1", nil)
 	weird.SetLabels(map[string]string{"9": "x", "true": "y", "app": "shop"})
 	weird.SetAnnotations(map[string]string{"0x10": "v", "note": "ok"})
+	got := strings.Join(collect.BadKeys(weird), "; ")
+	if want := `metadata.labels: "9", "true"; metadata.annotations: "0x10"`; got != want {
+		t.Errorf("BadKeys = %q, want %q", got, want)
+	}
 	plain := owned("v1", "ConfigMap", "plain", "c2", nil)
 	plain.SetLabels(map[string]string{"app": "shop", "app.kubernetes.io/version": "1.0"})
-	disc, dyn := fakeCluster([]apiType{namespaceType, configMapType}, owned("v1", "Namespace", "shop", "n1", nil), weird, plain)
-	grant(dyn, "admin", "")
-	snap, err := pipeline.New(&collect.ClusterCollector{Discovery: disc, Dynamic: dyn, SkipUnbuildable: true}).Run(context.Background(), raceMeta())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// checking the weird ConfigMap is left out and the plain one kept
-	if got := strings.Join(names(snap), " "); got != "ConfigMap/plain Namespace/shop" {
-		t.Errorf("exported %s, want the plain ConfigMap only", got)
-	}
-	// checking the finding names the object and the keys, never the values
-	msg := codes(snap)[collect.UnbuildableKeys]
-	for _, want := range []string{"ConfigMap shop/weird", `metadata.labels: "9", "true"`, `metadata.annotations: "0x10"`, "kubectl apply -f"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("finding %q lacks %q", msg, want)
-		}
-	}
-	if strings.Contains(msg, `"x"`) || strings.Contains(msg, "note") {
-		t.Errorf("finding names a value or a key that builds: %q", msg)
-	}
-	// checking a read for anything but export keeps the object, its the cluster's truth
-	snap, err = pipeline.New(&collect.ClusterCollector{Discovery: disc, Dynamic: dyn}).Run(context.Background(), raceMeta())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Join(names(snap), " "); !strings.Contains(got, "ConfigMap/weird") {
-		t.Errorf("without SkipUnbuildable: %s", got)
+	if got := collect.BadKeys(plain); len(got) != 0 {
+		t.Errorf("plain keys: %v", got)
 	}
 }
 

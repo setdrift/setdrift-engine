@@ -254,6 +254,12 @@ func (o *exportOptions) run(cmd *cobra.Command) error {
 		return err
 	}
 
+	// checking if a cluster was read, if so invoking SkipUnbuildable to leave out what a kustomization would list that wouldnt build, as --from-dir refuses it, its defined in pkg/emit/kustomize/unbuildable.go
+	if _, ok := src.collector.(*collect.ClusterCollector); ok {
+		if err := emitter.SkipUnbuildable(snap); err != nil {
+			return err
+		}
+	}
 	// checking if a cluster was read, if so the export records its context and region
 	if kc != nil {
 		emitter.SourceContext = kc.name
@@ -544,10 +550,6 @@ func (o *exportOptions) open(cmd *cobra.Command) (*source, error) {
 	src, err = openCluster(cmd.Context(), t, cmd.ErrOrStderr())
 	if err != nil {
 		return nil, err
-	}
-	// checking if its the cluster reader, if so it leaves out the objects whose keys would fail the export's kustomize build, as --from-dir refuses them
-	if c, ok := src.collector.(*collect.ClusterCollector); ok {
-		c.SkipUnbuildable = true
 	}
 	return src, nil
 }
