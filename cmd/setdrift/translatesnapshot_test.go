@@ -7,8 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
-	"time"
 
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
@@ -20,10 +20,6 @@ import (
 // check that FromSnapshot on the snapshot setdrift export took writes the overlay setdrift translate writes from that export, file for file and byte for byte
 func TestFromSnapshotMatchesTranslate(t *testing.T) {
 	roundtrip := filepath.Join("..", "..", "pkg", "translate", "testdata", "roundtrip")
-	// pinning the stamp's translatedAt, so the two runs agree when they straddle a second
-	at := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
-	translate.Now = func() time.Time { return at }
-	t.Cleanup(func() { translate.Now = time.Now })
 	for _, c := range []struct {
 		name string
 		// the manifests, one file each, copied into a directory for export --from-dir
@@ -116,7 +112,10 @@ func TestFromSnapshotMatchesTranslate(t *testing.T) {
 	}
 }
 
-// treeFiles takes a directory and gives back each file under it by its slash path relative to it, with its contents
+// translatedAt is the stamp's line saying when it was written, to the second
+var translatedAt = regexp.MustCompile(`(?m)^translatedAt: .*$`)
+
+// treeFiles takes a directory, with the stamp's translatedAt blanked, gives back each file under it by its slash path relative to it, with its contents
 func treeFiles(t *testing.T, dir string) map[string][]byte {
 	t.Helper()
 	out := map[string][]byte{}
@@ -129,6 +128,10 @@ func treeFiles(t *testing.T, dir string) map[string][]byte {
 			return err
 		}
 		rel, err := filepath.Rel(dir, p)
+		// checking if its the stamp, if so its translatedAt line is blanked, the two runs can straddle a second, every other byte is compared
+		if d.Name() == translate.StampFile {
+			b = translatedAt.ReplaceAll(b, []byte("translatedAt:"))
+		}
 		out[filepath.ToSlash(rel)] = b
 		return err
 	})
