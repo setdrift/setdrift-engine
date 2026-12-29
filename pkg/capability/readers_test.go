@@ -8,6 +8,9 @@ import (
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
+// lbcType is EKS's type annotation, the one that hands a Service to the AWS Load Balancer Controller
+const lbcType = "service.beta.kubernetes.io/aws-load-balancer-type"
+
 // check that a Service the AWS Load Balancer Controller takes by its type reads internal unless its scheme says internet-facing, and that the legacy AWS key matches only as written
 func TestServiceExposureAWS(t *testing.T) {
 	m, err := Load()
@@ -21,10 +24,10 @@ func TestServiceExposureAWS(t *testing.T) {
 		ann  map[string]string
 		want string
 	}{
-		{"type external", "", map[string]string{platform.LBCTypeAnnotation: "external"}, "internal"},
-		{"type nlb-ip", "", map[string]string{platform.LBCTypeAnnotation: "nlb-ip"}, "internal"},
-		{"type external internet-facing", "", map[string]string{platform.LBCTypeAnnotation: "external", "service.beta.kubernetes.io/aws-load-balancer-scheme": "internet-facing"}, "external"},
-		{"type nlb", "", map[string]string{platform.LBCTypeAnnotation: "nlb"}, "external"},
+		{"type external", "", map[string]string{lbcType: "external"}, "internal"},
+		{"type nlb-ip", "", map[string]string{lbcType: "nlb-ip"}, "internal"},
+		{"type external internet-facing", "", map[string]string{lbcType: "external", "service.beta.kubernetes.io/aws-load-balancer-scheme": "internet-facing"}, "external"},
+		{"type nlb", "", map[string]string{lbcType: "nlb"}, "external"},
 		{"legacy false", "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-internal": "false"}, "external"},
 		{"legacy False", "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-internal": "False"}, ""},
 		{"legacy True", "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-internal": "True"}, ""},
@@ -35,6 +38,62 @@ func TestServiceExposureAWS(t *testing.T) {
 				t.Errorf("got %q by %s, want %q", got, by, c.want)
 			}
 		})
+	}
+}
+
+// check that a Service the rules don't positively know as public never reads public, a key of the cloud's load balancer family SetDrift doesn't know, a class it doesn't know, or another cloud's key saying external
+// and that a known setting, like a health check, leaves the cloud's default alone
+func TestServiceExposureFailSafe(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		from platform.Distribution
+		cls  string
+		ann  map[string]string
+		want string
+	}{
+		{"EKS unknown family key", platform.EKS, "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses": "10.0.0.5"}, ""},
+		{"EKS nlb with unknown family key", platform.EKS, "", map[string]string{lbcType: "nlb", "service.beta.kubernetes.io/aws-load-balancer-subnets": "subnet-a"}, ""},
+		{"EKS unknown type", platform.EKS, "", map[string]string{lbcType: "External"}, ""},
+		{"EKS health check", platform.EKS, "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-healthcheck-path": "/healthz"}, "external"},
+		{"EKS cross-zone", platform.EKS, "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled": "true"}, "external"},
+		{"EKS type external, GKE external", platform.EKS, "", map[string]string{lbcType: "external", "networking.gke.io/load-balancer-type": "External"}, "internal"},
+		{"EKS unknown class", platform.EKS, "example.com/metal-lb", nil, ""},
+		{"AKS internal subnet alone", platform.AKS, "", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal-subnet": "apps"}, ""},
+		{"AKS idle timeout", platform.AKS, "", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout": "10"}, "external"},
+		{"GKE internal subnet alone", platform.GKE, "", map[string]string{"networking.gke.io/internal-load-balancer-subnet": "apps"}, ""},
+		{"GKE l4-rbs", platform.GKE, "", map[string]string{"cloud.google.com/l4-rbs": "enabled"}, "external"},
+		{"no platform, unknown class", platform.Unknown, "example.com/metal-lb", nil, "internal"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got, by := m.ServiceExposure(c.cls, c.ann, c.from); got != c.want {
+				t.Errorf("got %q by %s, want %q", got, by, c.want)
+			}
+		})
+	}
+}
+
+// check that every load balancer class a feature row serves has an exposure in its platform's rules, so no class the profile or diff knows falls to a guess
+func TestEveryClassHasExposure(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range m.Features {
+		for _, c := range f.LoadBalancerClasses {
+			p := m.For(platform.Distribution(f.Platform))
+			if p == nil {
+				t.Errorf("%s's class %s has no platform", f.Name, c)
+				continue
+			}
+			if _, ok := p.Translate.LoadBalancer.ClassDefaults[c]; !ok {
+				t.Errorf("%s's class %s has no exposure in %s's classDefaults", f.Name, c, p.Name)
+			}
+		}
 	}
 }
 

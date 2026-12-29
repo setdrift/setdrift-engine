@@ -160,6 +160,38 @@ translate:
       - {annotation: service.beta.kubernetes.io/aws-load-balancer-internal, internalValues: ["true", 0.0.0.0/0], externalValues: ["false"], exact: true}
     # with no annotation the Load Balancer Controller and Auto Mode classes default to internal, the legacy cloud provider to internet-facing
     classDefaults: {service.k8s.aws/nlb: internal, eks.amazonaws.com/nlb: internal}
+    # a Service naming no class goes to the Load Balancer Controller by its type, external or nlb-ip, and the controller makes it internal with no scheme, nlb is the legacy cloud provider's NLB, internet-facing like its Classic one
+    # the legacy cloud provider leaves external and nlb-ip to the controller, nlb-ip is from before 2.2, both match as written
+    # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/
+    types:
+      annotation: service.beta.kubernetes.io/aws-load-balancer-type
+      values:
+        - {value: external, controller: aws-load-balancer-controller, default: internal}
+        - {value: nlb-ip, controller: aws-load-balancer-controller, default: internal}
+        - {value: nlb, default: external}
+    # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
+    # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/
+    family: [service.beta.kubernetes.io/aws-load-balancer-]
+    settings:
+      - service.beta.kubernetes.io/aws-load-balancer-nlb-target-type
+      - service.beta.kubernetes.io/aws-load-balancer-name
+      - service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled
+      - service.beta.kubernetes.io/aws-load-balancer-healthcheck-
+      - service.beta.kubernetes.io/aws-load-balancer-backend-protocol
+      - service.beta.kubernetes.io/aws-load-balancer-ssl-cert
+      - service.beta.kubernetes.io/aws-load-balancer-ssl-ports
+      - service.beta.kubernetes.io/aws-load-balancer-ssl-negotiation-policy
+      - service.beta.kubernetes.io/aws-load-balancer-alpn-policy
+      - service.beta.kubernetes.io/aws-load-balancer-connection-draining-
+      - service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout
+      - service.beta.kubernetes.io/aws-load-balancer-access-log-
+      - service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags
+      - service.beta.kubernetes.io/aws-load-balancer-proxy-protocol
+      - service.beta.kubernetes.io/aws-load-balancer-attributes
+      - service.beta.kubernetes.io/aws-load-balancer-target-group-attributes
+      - service.beta.kubernetes.io/aws-load-balancer-listener-attributes.
+      - service.beta.kubernetes.io/aws-load-balancer-target-node-labels
+      - service.beta.kubernetes.io/aws-load-balancer-manage-backend-security-group-rules
     default: external
     internal: {service.beta.kubernetes.io/aws-load-balancer-scheme: internal}
     external: {service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing}

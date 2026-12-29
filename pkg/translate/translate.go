@@ -1519,7 +1519,8 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 			case t.privateLinkOf(k) != nil:
 				pl := t.privateLinkOf(k)
 				linked[pl.What] = append(linked[pl.What], k)
-			case !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return isExposureKey(pl.Translate.LoadBalancer, k) }):
+			// invoking IsExposureKey, its defined in pkg/capability/readers.go
+			case !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.IsExposureKey(k) }):
 				dropped = append(dropped, k)
 			}
 		}
@@ -1625,11 +1626,6 @@ func (t *translator) idleDefaults() {
 	}
 	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s%s: the load balancer idle timeout default changes, none is set. On %s %s; on %s %s. If a client holds a connection idle for longer, set it on %s with %s",
 		label, strings.Join(t.idleDefault, ", "), from.Name, was, t.tgt.Name, to.Default, t.tgt.Name, to.Set))
-}
-
-// isExposureKey tells if an annotation is one a platform reads a load balancer's exposure from, its current one or an older one
-func isExposureKey(lb capability.LoadBalancer, k string) bool {
-	return lb.Annotation == k || slices.ContainsFunc(lb.Older, func(o capability.ExposureKey) bool { return o.Annotation == k })
 }
 
 // hasAddedAnnotations tells if a patch already creates the annotations map

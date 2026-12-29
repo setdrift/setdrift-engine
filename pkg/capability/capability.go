@@ -286,7 +286,13 @@ type LoadBalancer struct {
 	Older []ExposureKey `json:"older,omitempty"`
 	// ClassDefaults is the exposure a load balancer class gives without the annotation, internal or external
 	ClassDefaults map[string]string `json:"classDefaults,omitempty"`
-	// Default is the exposure with neither, internal or external
+	// Types is the annotation that picks which provisioner builds a Service naming no class, like EKS's aws-load-balancer-type, nil where the platform has none
+	Types *ProvisionerTypes `json:"types,omitempty"`
+	// Family are the prefixes of the platform's load balancer annotations, and Settings the keys among them known to leave the exposure alone, a prefix when it ends in - or .
+	// a Service carrying a family key that's none of these, the exposure keys or Types never gets Default, its exposure is a decision
+	Family   []string `json:"family,omitempty"`
+	Settings []string `json:"settings,omitempty"`
+	// Default is the exposure with no class and no family annotation but Settings, internal or external
 	Default string `json:"default"`
 	// Internal and External are the annotations a translation writes for each
 	Internal map[string]string `json:"internal,omitempty"`
@@ -386,6 +392,21 @@ type ExposureKey struct {
 	ExternalValues []string `json:"externalValues,omitempty"`
 	// Exact means the platform reads the values as written, so a value that matches one only without regard to case is a decision
 	Exact bool `json:"exact,omitempty"`
+}
+
+// ProvisionerTypes is the annotation whose values hand a Service naming no class to a provisioner, with each value the platform knows
+type ProvisionerTypes struct {
+	Annotation string            `json:"annotation"`
+	Values     []ProvisionerType `json:"values"`
+}
+
+// ProvisionerType is one value of a ProvisionerTypes annotation, matched as written
+type ProvisionerType struct {
+	Value string `json:"value"`
+	// Controller is the feature table's row for the controller the value hands the Service to, empty when its the platform's own cloud provider
+	Controller string `json:"controller,omitempty"`
+	// Default is the exposure the provisioner gives with no exposure annotation, internal or external
+	Default string `json:"default"`
 }
 
 // Ingress says how an Ingress's controller and exposure read and are written on a platform

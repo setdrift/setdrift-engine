@@ -10,16 +10,22 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/version"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/verify"
 )
 
 // gkeBackendServiceDefault is the first GKE version that gives a Service naming no class a backend service-based load balancer
 var gkeBackendServiceDefault = version.MustParseGeneric("1.37")
+
+// gkeRules is the embedded capability map, read once, for GKE's load balancer rules
+var gkeRules = sync.OnceValues(capability.Load)
 
 // gkeLegacyExternalClass keeps a target pool-based load balancer on GKE 1.37 and later
 const gkeLegacyExternalClass = "networking.gke.io/l4-regional-external-legacy"
@@ -74,10 +80,13 @@ func takesDefaultGKELoadBalancer(o *unstructured.Unstructured) bool {
 		return false
 	}
 	a := o.GetAnnotations()
-	// checking if its internal, by the annotation or the older one GKE still reads, or already asks for a backend service-based load balancer
-	if strings.EqualFold(a["networking.gke.io/load-balancer-type"], "Internal") || strings.EqualFold(a["cloud.google.com/load-balancer-type"], "Internal") {
-		return false
+	// checking if its internal by GKE's load balancer rules, the annotation or the older one GKE still reads, invoking ServiceExposure, its defined in pkg/capability/readers.go
+	if m, err := gkeRules(); err == nil {
+		if x, _ := m.ServiceExposure("", a, platform.GKE); x == "internal" {
+			return false
+		}
 	}
+	// checking if it already asks for a backend service-based load balancer
 	return !strings.EqualFold(a["cloud.google.com/l4-rbs"], "enabled")
 }
 

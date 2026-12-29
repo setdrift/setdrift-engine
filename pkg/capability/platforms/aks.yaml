@@ -167,6 +167,15 @@ translate:
     annotation: service.beta.kubernetes.io/azure-load-balancer-internal
     internalValues: ["true"]
     externalValues: ["false"]
+    # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
+    # https://cloud-provider-azure.sigs.k8s.io/topics/loadbalancer/#loadbalancer-annotations
+    family: [service.beta.kubernetes.io/azure-load-balancer-]
+    settings:
+      - service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout
+      - service.beta.kubernetes.io/azure-load-balancer-disable-tcp-reset
+      - service.beta.kubernetes.io/azure-load-balancer-health-probe-
+      - service.beta.kubernetes.io/azure-load-balancer-mode
+      - service.beta.kubernetes.io/azure-load-balancer-resource-group
     default: external
     internal: {service.beta.kubernetes.io/azure-load-balancer-internal: "true"}
     external: {}

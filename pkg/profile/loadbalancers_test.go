@@ -244,14 +244,14 @@ metadata: {name: default}
 	}
 }
 
-// check that the profile's GKE classes are those of the feature table's row, and each load balancing name is a row, so diff pairs what the profile lists
+// check that each load balancing name is a row of the feature table, which the profile reads its classes from, so diff pairs what the profile lists
 func TestLoadBalancersMatchTable(t *testing.T) {
 	m, err := capability.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f := m.Feature(gkeL4.name); f == nil || !slices.Equal(f.LoadBalancerClasses, gkeL4Classes) {
-		t.Errorf("%s's classes in the table aren't the profile's %v", gkeL4.name, gkeL4Classes)
+	if f := m.Feature(gkeL4.name); f == nil || len(f.LoadBalancerClasses) == 0 {
+		t.Errorf("%s has no classes in the table", gkeL4.name)
 	}
 	if f := m.Feature(aksStandardLB.name); f == nil || !f.DefaultLoadBalancer {
 		t.Errorf("%s isn't the table's row for a Service naming no class on AKS", aksStandardLB.name)
@@ -259,8 +259,11 @@ func TestLoadBalancersMatchTable(t *testing.T) {
 	if f := m.Feature(eksCloudLB.name); f == nil || !f.DefaultLoadBalancer || f.Platform != "eks" {
 		t.Errorf("%s isn't the table's row for a Service naming no class on EKS", eksCloudLB.name)
 	}
-	if f := m.Feature(eksAutoModeLB.name); f == nil || !slices.Equal(f.LoadBalancerClasses, []string{eksAutoModeClass}) {
-		t.Errorf("%s's classes in the table aren't %s", eksAutoModeLB.name, eksAutoModeClass)
+	if f := m.Feature(eksAutoModeLB.name); f == nil || !slices.Equal(f.LoadBalancerClasses, []string{"eks.amazonaws.com/nlb"}) {
+		t.Errorf("%s's classes in the table aren't eks.amazonaws.com/nlb", eksAutoModeLB.name)
+	}
+	if f := m.Feature(lbcName); f == nil {
+		t.Errorf("%s isn't a row of the table", lbcName)
 	}
 }
 

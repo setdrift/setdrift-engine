@@ -170,7 +170,14 @@ translate:
     # the older key GKE still reads for an internal passthrough load balancer
     older:
       - {annotation: cloud.google.com/load-balancer-type, internalValues: [Internal], externalValues: [External]}
+    # l4-regional-internal-legacy is the cloud controller manager's older internal class, named in cloud-provider-gcp's code
+    # https://github.com/kubernetes/cloud-provider-gcp/blob/32874fd0d904/providers/gce/gce_annotations.go#L51-L57
     classDefaults: {networking.gke.io/l4-regional-internal: internal, networking.gke.io/l4-regional-external: external, networking.gke.io/l4-regional-internal-legacy: internal, networking.gke.io/l4-regional-external-legacy: external}
+    # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
+    # cloud.google.com/l4-rbs asks for a backend service-based external load balancer
+    # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters
+    family: [networking.gke.io/load-balancer-, networking.gke.io/internal-load-balancer-, cloud.google.com/load-balancer-, cloud.google.com/l4-rbs]
+    settings: [cloud.google.com/l4-rbs]
     default: external
     internal: {networking.gke.io/load-balancer-type: Internal}
     external: {}
