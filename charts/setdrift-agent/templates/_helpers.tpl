@@ -92,8 +92,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
   "certificates.k8s.io" "discovery.k8s.io" "flowcontrol.apiserver.k8s.io"
   "internal.apiserver.k8s.io" "networking.k8s.io" "node.k8s.io" "policy" "rbac.authorization.k8s.io" "resource.k8s.io"
   "scheduling.k8s.io" "storage.k8s.io" "storagemigration.k8s.io" -}}
-{{- /* aks.clusterconfig.azure.com holds the protected parameters of AKS extensions, written from Azure, so its never granted */}}
-{{- $never := list "aks.clusterconfig.azure.com" }}
+{{- /* never granted: aks.clusterconfig.azure.com and clusterconfig.azure.com hold the protected settings and Git credentials Azure sends AKS and Arc clusters
+(https://learn.microsoft.com/en-us/azure/azure-arc/kubernetes/conceptual-data-exchange), and tap.linkerd.io streams live traffic, which isnt configuration */}}
+{{- $never := list "aks.clusterconfig.azure.com" "clusterconfig.azure.com" "tap.linkerd.io" }}
 {{- /* read with defaults, so an upgrade with --reuse-values from a chart without rbac still renders */}}
 {{- $rbac := .Values.rbac | default dict }}
 {{- range (dig "extraApiGroups" list $rbac) }}
@@ -101,7 +102,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- fail "rbac.extraApiGroups can't hold \"\" or \"*\", either would reach pod and node subresources like nodes/proxy" }}
 {{- end }}
 {{- if has . $never }}
-{{- fail (printf "rbac.extraApiGroups can't hold %s, its objects hold secrets the agent never reads" .) }}
+{{- fail (printf "rbac.extraApiGroups can't hold %s, the agent never reads it: its objects hold secrets or live traffic" .) }}
 {{- end }}
 {{- $groups = append $groups . }}
 {{- end }}
@@ -113,21 +114,44 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- fail `rendered without a cluster (Argo CD, helm template, a client dry run), so the chart can't look up your CRDs and the agent would read only the common groups in rbac.renderedGroups. List your CRDs' groups in rbac.extraApiGroups, from kubectl get crd -o jsonpath='{.items[*].spec.group}', or set rbac.renderedGroupsOnly=true to read only rbac.renderedGroups, or rbac.customResourceGroups=false to read no custom resources` }}
 {{- end }}
 {{- range (dig "renderedGroups" list $rbac) }}
+{{- if or (eq . "") (eq . "*") }}
+{{- fail "rbac.renderedGroups can't hold \"\" or \"*\", either would reach pod and node subresources like nodes/proxy" }}
+{{- end }}
 {{- if has . $never }}
-{{- fail (printf "rbac.renderedGroups can't hold %s, its objects hold secrets the agent never reads" .) }}
+{{- fail (printf "rbac.renderedGroups can't hold %s, the agent never reads it: its objects hold secrets or live traffic" .) }}
 {{- end }}
 {{- $groups = append $groups . }}
 {{- end }}
 {{- else }}
+{{- /* a group an aggregated API serves, an APIService with a Service, is opt-in even when a CRD has it too, since the APIService takes its version
+and every resource there would grant its subresources; rbac.extraApiGroups, added above, opts one in */}}
+{{- $aggregated := list }}
+{{- $apiServices := lookup "apiregistration.k8s.io/v1" "APIService" "" "" | default dict }}
+{{- range (dig "items" list $apiServices) }}
+{{- if (dig "spec" "service" nil .) }}
+{{- $aggregated = append $aggregated (dig "spec" "group" "" .) }}
+{{- end }}
+{{- end }}
 {{- $crds := lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "" }}
 {{- range (dig "items" list $crds) }}
-{{- if not (has .spec.group $never) }}
+{{- if not (or (has .spec.group $never) (has .spec.group $aggregated)) }}
 {{- $groups = append $groups .spec.group }}
 {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
 {{- $groups | uniq | sortAlpha | toJson }}
+{{- end -}}
+
+{{/* how the ClusterRole gets its custom resource groups: lookup when the chart looks every CRD's group up at install, rendered when it was rendered without a cluster
+and takes rbac.renderedGroups, off with rbac.customResourceGroups=false, manual with rbac.create=false, when you apply the ClusterRole yourself;
+the agent's command for a group it can't read follows it */}}
+{{- define "setdrift-agent.rbacGroups" -}}
+{{- if not (dig "create" true (.Values.rbac | default dict)) }}manual
+{{- else if not (dig "customResourceGroups" true (.Values.rbac | default dict)) }}off
+{{- else if include "setdrift-agent.rendered" . }}rendered
+{{- else }}lookup
+{{- end }}
 {{- end -}}
 
 {{/* the egress rule for DNS: the DNS pods, a NodeLocal DNSCache's pods, and on port 53 the DNS addresses in networkPolicy.dns.cidrs

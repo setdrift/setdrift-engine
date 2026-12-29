@@ -61,6 +61,7 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, opts Opt
 	known.Ranges = Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
 	known.Components, known.ComponentsKnown, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.ComponentsKnown, shape.WorkloadIdentity, shape.ComponentVersions
 	known.Addons, known.AddonsRead = shape.Addons, shape.AddonsRead
+	known.PodIdentity = shape.PodIdentity
 	var err error
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
@@ -157,6 +158,13 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 	// checking if the export read the GKE cluster from its cloud, the cluster's version says the read went through, if so its add-ons are known
 	if g := s.GetInventory().GetGcp(); g.GetKubernetesVersion() != "" {
 		sh.Addons, sh.AddonsRead = g.GetAddons(), true
+	}
+	// going through the EKS Pod Identity associations --cloud read, each one's role, empty when it couldn't be described
+	for _, a := range s.GetInventory().GetAws().GetPodIdentityAssociations() {
+		if sh.PodIdentity == nil {
+			sh.PodIdentity = map[string]string{}
+		}
+		sh.PodIdentity[a.GetNamespace()+"/"+a.GetServiceAccount()] = a.GetRoleArn()
 	}
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())

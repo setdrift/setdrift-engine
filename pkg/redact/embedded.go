@@ -148,6 +148,8 @@ func embeddedSecrets(o *resource.Object) ([]embeddedFinding, expandForms) {
 			Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE,
 		})
 	}
+	// invoking blankPlainSecretFields to replace the fields the object's API defines to hold a secret, whatever the value looks like, its defined in fields.go
+	blankPlainSecretFields(o, redact)
 	// going through the top-level fields in a fixed order
 	for _, key := range slices.Sorted(maps.Keys(o.Object)) {
 		v := o.Object[key]

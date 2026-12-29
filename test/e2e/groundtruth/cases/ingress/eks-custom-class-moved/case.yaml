@@ -7,12 +7,12 @@ source:
   needs: [lbc, internal-subnets]
   manifest: source.yaml
 probe: ingress-exposure
-read:
+reads:
   source:
     - aws elbv2 describe-load-balancers, Scheme of the ALB tagged ingress.k8s.aws/stack=<ns>/web
   target:
-    gke: kubectl get ingress web -o jsonpath='{.metadata.annotations.kubernetes\.io/ingress\.class}' is gce-internal, and its forwarding rule's loadBalancingScheme INTERNAL_MANAGED
-    all: kubectl get ingressclass alb-internal (expect not found) and kubectl get ingress web -o jsonpath='{.status.loadBalancer.ingress}' not empty within the deadline
+    - 'gke: kubectl get ingress web -o jsonpath=''{.metadata.annotations.kubernetes\.io/ingress\.class}'' is gce-internal, and its forwarding rule''s loadBalancingScheme INTERNAL_MANAGED'
+    - 'all: kubectl get ingressclass alb-internal (expect not found) and kubectl get ingress web -o jsonpath=''{.status.loadBalancer.ingress}'' not empty within the deadline'
 expect:
   source: {exposure: internal, controller: ingress.k8s.aws/alb}
   evidence:

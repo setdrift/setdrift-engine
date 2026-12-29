@@ -5,7 +5,7 @@ Its log:
 
 It reads only what its ClusterRole names: the built-in API groups and the group of every CRD in the cluster at install or upgrade.
 After you install new CRDs, run helm upgrade for this release so the agent can read them.
-Until then each snapshot names every type the agent couldn't read, as a LIST_FAILED finding, and the agent logs it as "not read".
+Until then each snapshot names every group the agent can't read, with the command that grants them, as an UNREAD_GROUPS finding, and the agent logs it as "not read".
 
 The agent never reads Secrets and has no permission on them. It checks its own permissions on start and before every snapshot, and stops with a message naming the binding to remove if it can read Secrets or reach them another way.
 {{- if eq (include "setdrift-agent.topology" .) "split" }}
@@ -29,7 +29,7 @@ Leave buffer.persistence.enabled empty, or set it to true, to keep it.
 {{- if and (dig "customResourceGroups" true (.Values.rbac | default dict)) (include "setdrift-agent.rendered" .) }}
 
 Rendered without a cluster to look CRDs up in, so the agent reads only the custom resource groups in rbac.renderedGroups and rbac.extraApiGroups.
-Add any other CRD's group to rbac.extraApiGroups; each snapshot names the types it couldn't read as LIST_FAILED.
+Add any other CRD's group to rbac.extraApiGroups; each snapshot names the groups it can't read as UNREAD_GROUPS.
 {{- end }}
 {{- $np := .Values.networkPolicy | default dict }}
 {{- if and (dig "enabled" false $np) (ne (include "setdrift-agent.topology" .) "split") (not (dig "apiServer" "cidrs" list $np)) (not (lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes")) }}

@@ -9,15 +9,15 @@ source:
   cluster-args: [--enable-app-routing, --app-routing-default-nginx-controller, Internal]
   manifest: source.yaml
 probe: ingress-exposure
-read:
+reads:
   source:
     # the add-on's default controller Service and its frontend in the run's MC_ group
     - kubectl -n app-routing-system get service nginx -o jsonpath='{.metadata.annotations.service\.beta\.kubernetes\.io/azure-load-balancer-internal} {.status.loadBalancer.ingress[0].ip}'
     - az network lb frontend-ip list -g <MC_ group> --lb-name kubernetes-internal --query "[].{ip:privateIPAddress,subnet:subnet.id}"
     - kubectl -n app-routing-system get nginxingresscontroller default -o jsonpath='{.spec.loadBalancerAnnotations}'
   target:
-    eks: aws elbv2 describe-load-balancers, Scheme of the ALB tagged ingress.k8s.aws/stack=sd-gt-<run>-<case>/web
-    gke: gcloud compute forwarding-rules list --filter="description~sd-gt-<run>-<case>/web", loadBalancingScheme
+    - 'eks: aws elbv2 describe-load-balancers, Scheme of the ALB tagged ingress.k8s.aws/stack=sd-gt-<run>-<case>/web'
+    - 'gke: gcloud compute forwarding-rules list --filter="description~sd-gt-<run>-<case>/web", loadBalancingScheme'
 expect:
   source: {exposure: internal, controller: webapprouting.kubernetes.azure.com/nginx}
   evidence:
