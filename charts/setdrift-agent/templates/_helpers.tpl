@@ -207,3 +207,17 @@ rendered without a cluster, the private ranges stand in, so DNS works on every c
 {{- include "setdrift-agent.name" . }}
 {{- end }}
 {{- end -}}
+
+{{/* refuses a retired gatekeeper digest beside the chart's own collector: helm upgrade --reuse-values keeps the old chart's defaults,
+so the gatekeeper stays on its old digest while image.tag "" moves the collector to this appVersion, and the old contract locks down on the new snapshot schema
+each retired digest maps to the last agent version its contract knows; an image.tag you set is yours and passes */}}
+{{- define "setdrift-agent.gatekeeperRetired" -}}
+{{- $retired := dict
+  "sha256:8dee4cffed82ae7e51441646a07e54c3d13af59e241fb6b9e02835ba01f96f16" "v0.6.1"
+}}
+{{- $digest := dig "image" "digest" "" (.Values.gatekeeper | default dict) | toString }}
+{{- $last := get $retired $digest }}
+{{- if and $last (not .Values.image.tag) (gt ((semver .Chart.AppVersion).Compare (semver $last)) 0) }}
+{{- fail (printf "gatekeeper.image.digest %s is a retired gatekeeper that locks down on agent %s snapshots. This happens after helm upgrade --reuse-values, which keeps the old chart's defaults. Upgrade with --reset-then-reuse-values or with your values file instead" $digest .Chart.AppVersion) }}
+{{- end }}
+{{- end -}}

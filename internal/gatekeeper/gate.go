@@ -78,6 +78,8 @@ type Lockdown struct {
 	At         time.Time `json:"at"`
 	// Acknowledged is set once the customer named the ID, the gatekeeper forwards again and refuses that one snapshot for good
 	Acknowledged bool `json:"acknowledged"`
+	// Contract is the ContractVersion of the gatekeeper that locked down, missing in records from gatekeeper-v0.1.1
+	Contract int `json:"contract,omitempty"`
 }
 
 // Gate holds what one gatekeeper run needs, cmd/gatekeeper fills it from its flags
@@ -164,6 +166,14 @@ func (g *Gate) loadLock() error {
 	if err := json.Unmarshal(b, l); err != nil || l.ID == "" {
 		l = &Lockdown{ID: "unreadable", Rule: "lockdown-record", Where: "the lockdown record could not be read", At: g.Now().UTC()}
 	}
+	if skewed(l) {
+		g.Log.Warn("lockdown cleared, an older contract didn't know a field this one does, and nothing was forwarded", "lockdown", l.ID, "rule", l.Rule,
+			"contract", l.Contract, "running", contract.ContractVersion)
+		if err := os.Remove(filepath.Join(g.Dir, lockFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			g.Log.Warn("cleared lockdown record not removed, the next start clears it again", "error", err.Error())
+		}
+		return nil
+	}
 	g.lock = l
 	if !l.Acknowledged && g.Acknowledge != "" && g.Acknowledge == l.ID {
 		l.Acknowledged = true
@@ -174,6 +184,13 @@ func (g *Gate) loadLock() error {
 		g.Log.Error("locked down, nothing is forwarded", "lockdown", l.ID, "rule", l.Rule, "where", l.Where)
 	}
 	return nil
+}
+
+// skewed says a saved lockdown is schema skew from an upgrade: an extra-field from an older contract, which a field the collector added since trips
+// the running contract checks the next snapshot again, so a field it doesn't know either locks it down anew
+// every other rule, a lockdown from this contract or a newer one, and anything unreadable stay locked
+func skewed(l *Lockdown) bool {
+	return l.Rule == "extra-field" && l.Contract >= 0 && l.Contract < contract.ContractVersion
 }
 
 // saveLock writes the lockdown record, the caller holds the lock or runs before the server starts
@@ -400,7 +417,7 @@ func (g *Gate) pin(fp string) *contract.Violation {
 func (g *Gate) deviation(body []byte, snapshotID string, v *contract.Violation) (int, string, string) {
 	sum := sha256.Sum256(body)
 	id := sha256.Sum256(append(sum[:], v.Rule...))
-	l := &Lockdown{ID: hex.EncodeToString(id[:4]), Rule: v.Rule, Where: v.Where, At: g.Now().UTC()}
+	l := &Lockdown{ID: hex.EncodeToString(id[:4]), Rule: v.Rule, Where: v.Where, At: g.Now().UTC(), Contract: contract.ContractVersion}
 	if contract.IsUUID(snapshotID) {
 		l.SnapshotID = snapshotID
 	}

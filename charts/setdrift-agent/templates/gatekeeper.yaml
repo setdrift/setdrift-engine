@@ -4,6 +4,7 @@
 {{- if and (not (dig "tag" "" $image)) (not (dig "digest" "" $image)) }}
 {{- fail "topology split needs gatekeeper.image.digest (or gatekeeper.image.tag): the gatekeeper is released apart from the agent" }}
 {{- end }}
+{{- include "setdrift-agent.gatekeeperRetired" . }}
 {{- /* the cluster's public signing keys, the gatekeeper tells the collector's token by them; Helm can't read /openid/v1/jwks itself, so they come as a value */}}
 {{- $keys := dig "serviceAccountKeys" "" $gk }}
 {{- if not $keys }}

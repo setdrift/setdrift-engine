@@ -100,7 +100,9 @@ helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
   --set-file gatekeeper.serviceAccountKeys=service-account-keys.json
 ```
 
-When a snapshot breaks the contract, the gatekeeper stops forwarding and its pod goes not ready. A Warning event on the pod names the rule, the object and the lockdown's ID. The gatekeeper keeps the lockdown on its volume, so a restart doesn't clear it. Look at the object first. When you're sure the snapshot is safe to drop, acknowledge the lockdown by its ID, and the gatekeeper forwards again and refuses that one snapshot for good.
+`--reuse-values` keeps every value of the chart version you're on, its defaults too. To move to a new chart version, upgrade with `--reset-then-reuse-values` or your values file, never `--reuse-values`. That keeps the old gatekeeper beside the new collector, and the old contract locks down on the new snapshots, so the chart refuses it. If the gatekeeper is still locked down once both pods are new, one `gatekeeper.acknowledge` clears it.
+
+When a snapshot breaks the contract, the gatekeeper stops forwarding and its pod goes not ready. A Warning event on the pod names the rule, the object and the lockdown's ID. The gatekeeper keeps the lockdown on its volume, so a restart doesn't clear it. The exception is an `extra-field` lockdown an older gatekeeper left. That's a field the older contract didn't know, so a newer gatekeeper clears it and checks the next snapshot against its own contract. Look at the object first. When you're sure the snapshot is safe to drop, acknowledge the lockdown by its ID, and the gatekeeper forwards again and refuses that one snapshot for good.
 
 ```sh
 kubectl -n setdrift describe pod -l app.kubernetes.io/name=setdrift-gatekeeper
