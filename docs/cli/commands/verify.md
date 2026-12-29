@@ -94,6 +94,12 @@ To pass without one on purpose, `--accept-unenforced-network-policies` accepts e
 
 For a translation that recorded the source's pod and Service ranges, `verify` says whether this cluster's are inside them: the Service range from the `kubernetes` Service's address in `default`, the pod range from each node's `podCIDRs`. Where they changed, change the addresses the translation's README lists. This never fails a run.
 
+### Load balancers
+
+GKE 1.37 changed the load balancer a LoadBalancer Service with no `loadBalancerClass` gets. Before 1.37 it's a target pool-based passthrough Network Load Balancer, and from 1.37 it's a backend service-based one. When an export from GKE below 1.37, by its recorded version, is checked against another GKE cluster at 1.37 or later, `verify` lists these Services, like `Service shop/web`. Their load balancer type changes. Like any Service created on another cluster, each gets a new external IP unless `spec.loadBalancerIP` names a static address you reserved in this cluster's region. To keep a target pool, set `spec.loadBalancerClass` to `networking.gke.io/l4-regional-external-legacy` when the Service is created, since the class can't be changed later. A translation doesn't write it for you.
+
+Internal Services, with `networking.gke.io/load-balancer-type: Internal` or an internal class, aren't listed. Nor are Services that already set a class, set `cloud.google.com/l4-rbs: enabled`, or list IPv6 in `spec.ipFamilies`, since target pools don't serve IPv6. GKE picks the load balancer when a Service is created. A Service that already exists keeps its load balancer through an upgrade, so on the export's own cluster nothing is said. One deleted and re-created after the upgrade gets the new type and a new IP. GKE marks the new type with `networking.gke.io/rbs-defaulted: "true"`. This never fails a run. See [GKE's LoadBalancer Service parameters](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters).
+
 ## Examples
 
 The export against the cluster it came from.
