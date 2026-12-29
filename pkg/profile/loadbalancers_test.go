@@ -26,8 +26,8 @@ func TestAddLoadBalancersWarns(t *testing.T) {
 	var b strings.Builder
 	rules, warnings = func() (*capability.Map, error) { return nil, errors.New("bad map") }, &b
 	AddLoadBalancers(nil, nil, nil)
-	if !strings.Contains(b.String(), "bad map") {
-		t.Errorf("no warning: %q", b.String())
+	if !strings.Contains(b.String(), "bad map") || strings.Contains(b.String(), ":") {
+		t.Errorf("want a warning naming the error with no colons, got %q", b.String())
 	}
 }
 

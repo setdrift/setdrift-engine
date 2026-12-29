@@ -77,6 +77,8 @@ func TestGKEOwnExposure(t *testing.T) {
 		{"Azure internal alone", map[string]any{"service.beta.kubernetes.io/azure-load-balancer-internal": "true"}, true},
 		{"GKE Internal with older External", map[string]any{"networking.gke.io/load-balancer-type": "Internal", "cloud.google.com/load-balancer-type": "External"}, false},
 		{"GKE internal lowercase", map[string]any{"networking.gke.io/load-balancer-type": "internal"}, false},
+		{"GKE INTERNAL, which GKE reads as External", map[string]any{"networking.gke.io/load-balancer-type": "INTERNAL"}, true},
+		{"GKE unknown value before older Internal", map[string]any{"networking.gke.io/load-balancer-type": "Regional", "cloud.google.com/load-balancer-type": "Internal"}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

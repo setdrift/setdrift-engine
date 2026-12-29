@@ -287,5 +287,22 @@ func TestOneSidedAKSService(t *testing.T) {
 	}
 }
 
+// check that a load balancer whose exposure can't be read on either side isn't an exposure difference, unknown against unknown says nothing changed
+func TestUnknownExposureBothSides(t *testing.T) {
+	m := featureMap(t)
+	a := fixture(t, "aks-dr")
+	edit(t, a, "Service", "api", func(m map[string]any) map[string]any {
+		m["metadata"].(map[string]any)["annotations"].(map[string]any)["service.beta.kubernetes.io/azure-load-balancer-internal"] = "yes"
+		return m
+	})
+	g := fixture(t, "gke-dr")
+	g.Resources = append(g.Resources, res("v1", "Service", "shop", "api",
+		`{"apiVersion":"v1","kind":"Service","metadata":{"name":"api","namespace":"shop","annotations":{"networking.gke.io/load-balancer-type":"Regional"}},"spec":{"ports":[{"port":8080}],"selector":{"app":"api"},"type":"LoadBalancer"}}`, unmanaged, ""))
+	c := changeOf(t, mustCompare(t, a, g, Options{Capability: m}), "Service", "api")
+	if slices.ContainsFunc(c.Fields, func(f Field) bool { return f.Path == "(load balancer) exposure" }) || slices.ContainsFunc(c.Reasons, func(r string) bool { return strings.HasPrefix(r, "load balancer exposure differs") }) {
+		t.Errorf("fields %+v, reasons %q, want no exposure difference", c.Fields, c.Reasons)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

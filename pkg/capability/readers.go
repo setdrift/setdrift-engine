@@ -58,6 +58,66 @@ func (m *Map) ServiceExposure(cls string, ann map[string]string, from platform.D
 	return x, by
 }
 
+// keyHit is an exposure key a Service carries, with the platform it belongs to, its value and what the value reads
+type keyHit struct {
+	pl   *Platform
+	key  ExposureKey
+	v, x string
+}
+
+// hits takes a platform's exposure keys and a Service's annotations and gives back the keys it carries, in the platform's order
+func hits(pl *Platform, keys []ExposureKey, ann map[string]string) []keyHit {
+	var out []keyHit
+	for _, k := range keys {
+		if v, ok := ann[k.Annotation]; ok {
+			out = append(out, keyHit{pl: pl, key: k, v: v, x: k.read(v)})
+		}
+	}
+	return out
+}
+
+// went writes what the keys carried say, for what a reading went by
+func went(hs []keyHit) string {
+	by := make([]string, len(hs))
+	for i, h := range hs {
+		by[i] = h.key.Annotation + ": " + h.v
+	}
+	return strings.Join(by, ", ")
+}
+
+// keyNames writes the keys carried for a reason, joined by and
+func keyNames(hs []keyHit) string {
+	ks := make([]string, len(hs))
+	for i, h := range hs {
+		ks[i] = h.key.Annotation
+	}
+	return strings.Join(ks, " and ")
+}
+
+// agree takes the keys carried and gives back the one reading they share, or why there's none, a value no key knows, one that differs only in case on a key read as written, or keys that disagree
+func agree(hs []keyHit) (string, string) {
+	for _, h := range hs {
+		if h.x != "" {
+			continue
+		}
+		// checking if the value differs from one the key knows only in case, on a key the cloud reads as written, if so the reason says so
+		if h.key.Exact {
+			for _, known := range append(slices.Clone(h.key.InternalValues), h.key.ExternalValues...) {
+				if strings.EqualFold(known, h.v) {
+					return "", fmt.Sprintf("Its annotation %s is %q, which differs from %q only in case. %s reads the value only as written, so SetDrift won't guess its exposure", h.key.Annotation, h.v, known, h.pl.Name)
+				}
+			}
+		}
+		return "", "Its annotation " + h.key.Annotation + " is " + value(h.v) + ", a value SetDrift doesn't know"
+	}
+	for _, h := range hs {
+		if h.x != hs[0].x {
+			return "", "Its annotations " + keyNames(hs) + " disagree, one says internal and another external"
+		}
+	}
+	return hs[0].x, ""
+}
+
 // SourceExposure reads a load balancer Service's exposure, internal or external, from its class and annotations on the platform that owns them, else by the rules of platform from, and says what it went by
 // the exposure is empty, a decision, when an exposure annotation has a value it doesn't know, two of them disagree, or nothing positively says public: an internal load balancer must never be guessed public
 // why is then the reason, a sentence for people, empty when theres an exposure
@@ -69,84 +129,85 @@ func (m *Map) SourceExposure(cls string, ann map[string]string, from platform.Di
 		// invoking classExposure, its defined below
 		return m.classExposure(cls, ann, src)
 	}
-	var found, by, keys []string
+	// invoking noClassExposure for the reading without a class, its defined below
+	x, by, why := m.noClassExposure(ann, src)
+	if x == "" || src == nil {
+		return x, by, why
+	}
+	// going through the source's class mutators, checking if one may run, the profile lists it or the components aren't known, if so it may give the Service its class, and that class's reading must agree
+	// the Load Balancer Controller's class reads the scheme and its legacy key, Auto Mode's the scheme only, so a Service the legacy provider makes public may come out internal
+	for _, mu := range src.Translate.LoadBalancer.Mutators {
+		if comps.Known && !slices.Contains(comps.Names, mu.Component) {
+			continue
+		}
+		if cx, _, _ := m.classExposure(mu.Class, ann, src); cx == x {
+			continue
+		}
+		if comps.Known {
+			return "", "the source runs " + mu.Component + ", which gives a Service naming no class " + mu.Class + ", which reads it otherwise",
+				"The source runs " + mu.What + ", which gives a Service with no class the class " + mu.Class + ". That class reads its annotations differently, internal unless a scheme says otherwise"
+		}
+		return "", "the source may run " + mu.Component + ", which gives a Service naming no class " + mu.Class + ", which reads it otherwise",
+			"The export didn't read the whole cluster, so SetDrift can't tell if " + mu.What + " runs there. If it does, it gives a Service with no class the class " + mu.Class + ", which is internal unless a scheme says otherwise"
+	}
+	return x, by, why
+}
+
+// noClassExposure reads the exposure of a Service naming no class on source src, nil when theres no platform to go by, by the keys every cloud reads and the source's default, and gives back the exposure, what it went by and, for a decision, why
+func (m *Map) noClassExposure(ann map[string]string, src *Platform) (exposure, source, why string) {
+	var hs []keyHit
 	for i := range m.Platforms {
 		pl := &m.Platforms[i]
 		// going through the platform's exposure annotations, its current one first, then the older ones it still reads
-		for _, k := range pl.Translate.LoadBalancer.ExposureKeys() {
-			v, ok := ann[k.Annotation]
-			if !ok {
-				continue
-			}
-			x := k.read(v)
+		for _, h := range hits(pl, pl.Translate.LoadBalancer.ExposureKeys(), ann) {
 			// checking if another cloud's key reads external on a known source, if so its skipped, that cloud's controller never builds the source's load balancer, so it can't say its public
-			if x == "external" && src != nil && pl.Distribution != src.Distribution {
+			if h.x == "external" && src != nil && pl.Distribution != src.Distribution {
 				continue
 			}
-			by, found, keys = append(by, k.Annotation+": "+v), append(found, x), append(keys, k.Annotation)
+			hs = append(hs, h)
 		}
 	}
-	// checking if any exposure annotation was found, if so they must all read the same, invoking keysAgree, its defined below
-	if len(found) > 0 {
-		went := strings.Join(by, ", ")
-		if _, why := keysAgree(keys, found, ann); why != "" {
-			return "", went, why
+	// checking if any exposure annotation was found, if so they must all read the same, invoking agree, its defined above
+	if len(hs) > 0 {
+		x, why := agree(hs)
+		if why != "" {
+			return "", went(hs), why
 		}
 		// checking if theres no platform to go by, if so an external reading is a decision, with no source cloud no key is positively its own
-		if found[0] == "external" && src == nil {
-			return "", went + ", with no source platform to say its key is the one that counts", unknownSource(strings.Join(keys, " and "))
+		if x == "external" && src == nil {
+			return "", went(hs) + ", with no source platform to say its key is the one that counts", unknownSource(keyNames(hs))
 		}
-		return found[0], went, ""
+		return x, went(hs), ""
 	}
 	// with no platform to go by, internal is the safe reading: a public load balancer is a choice to make, not to fall into
 	if src == nil {
 		return "internal", "no platform to go by, so the safe reading", ""
 	}
 	lb := &src.Translate.LoadBalancer
-	def, went := lb.Default, src.Name+"'s default"
+	def, by := lb.Default, src.Name+"'s default"
 	// checking if a Service naming no class picks its provisioner by type, if so its that provisioner's default, and a type the rules don't know is a decision
 	if t, v, ok := lb.TypeOf(ann); ok {
 		if t == nil {
 			return "", lb.Types.Annotation + ": " + v + ", a type SetDrift doesn't know", "Its annotation " + lb.Types.Annotation + " is " + value(v) + ", a load balancer type SetDrift doesn't know"
 		}
-		def, went = t.Default, "the default of "+src.Name+"'s "+lb.Types.Annotation+": "+v
+		def, by = t.Default, "the default of "+src.Name+"'s "+lb.Types.Annotation+": "+v
 	}
 	if def == "internal" {
-		return def, went, ""
+		return def, by, ""
 	}
 	// checking if the Service carries a key of the source's load balancer family the rules don't know, if so its a decision and never a public default
-	// a setting known to leave the exposure alone, like a health check or cross-zone balancing, doesn't count, so only a spelling SetDrift has never seen stops the default
+	// a setting known to leave the exposure alone, like a health check or cross-zone balancing, doesn't count, so only a spelling SetDrift has never seen, or one held out on purpose, stops the default
 	if k := lb.UnknownKey(ann); k != "" {
+		// invoking held for what a key left out on purpose does, its defined below
+		if what := lb.held(k); what != "" {
+			return "", k + ": " + ann[k] + ", which SetDrift holds out of the settings", "It carries " + k + ", which " + what + ", so SetDrift won't guess its exposure"
+		}
 		return "", k + ": " + ann[k] + ", a load balancer annotation SetDrift doesn't know", "It carries " + k + ", a load balancer annotation SetDrift doesn't know"
 	}
 	if def == "" {
 		return "internal", "no default on " + src.Name + ", so the safe reading", ""
 	}
-	// checking if a class mutator may run, the profile lists it or the components aren't known, if so its webhook may give the Service a class whose default is internal, so the public default is a decision
-	if mu := lb.Mutator; mu != nil && (!comps.Known || slices.Contains(comps.Names, mu.Component)) && lb.ClassDefaults[mu.Class] != def {
-		if comps.Known {
-			return "", "the source runs " + mu.Component + ", whose webhook gives a Service naming no class " + mu.Class + ", internal unless a scheme says otherwise",
-				"The source runs the " + mu.What + ", whose webhook gives a Service with no class the class " + mu.Class + ". That class is internal unless a scheme says otherwise"
-		}
-		return "", "the source may run " + mu.Component + ", whose webhook gives a Service naming no class " + mu.Class + ", internal unless a scheme says otherwise",
-			"The export didn't read the whole cluster, so SetDrift can't tell if the " + mu.What + " runs there. If it does, its webhook gives a Service with no class the class " + mu.Class + ", which is internal unless a scheme says otherwise"
-	}
-	return def, went, ""
-}
-
-// keysAgree takes the exposure keys found, what each reads and the annotations, and gives back the one reading they share, or why there's none, the first value no key knows, else that they disagree
-func keysAgree(keys, found []string, ann map[string]string) (string, string) {
-	for i, x := range found {
-		if x == "" {
-			return "", "Its annotation " + keys[i] + " is " + value(ann[keys[i]]) + ", a value SetDrift doesn't know"
-		}
-	}
-	for _, x := range found {
-		if x != found[0] {
-			return "", "Its annotations " + strings.Join(keys, " and ") + " disagree, one says internal and another external"
-		}
-	}
-	return found[0], ""
+	return def, by, ""
 }
 
 // value writes an annotation's value for a reason, quoted, or empty when its empty
@@ -163,7 +224,7 @@ func unknownSource(what string) string {
 }
 
 // classExposure reads the exposure of a Service naming class cls on source src, nil when theres no platform to go by, by that class's controller alone, and gives back the exposure, what it went by and, for a decision, why
-// a class whose platform's controllers read its exposure keys, like EKS's, reads those keys and no other cloud's, falling back to the class's default, any other known class takes its default and ignores annotations, and a class SetDrift doesn't know is a decision
+// a class with keys in ClassKeys, like EKS's, reads those keys and no others, falling back to the class's default, any other known class takes its default and ignores annotations, and a class SetDrift doesn't know is a decision
 // an external reading counts only when the class is the source's own, another cloud's controller never builds the source's load balancer, and with no source no class is positively its own, an internal reading counts from any cloud, its the safe side
 func (m *Map) classExposure(cls string, ann map[string]string, src *Platform) (string, string, string) {
 	for i := range m.Platforms {
@@ -173,51 +234,53 @@ func (m *Map) classExposure(cls string, ann map[string]string, src *Platform) (s
 		if !ok {
 			continue
 		}
-		x, went, what := d, "the default of "+pl.Name+"'s class "+cls, "the class "+cls
-		// checking if the class's controller reads the platform's exposure keys, if so a key set decides, they must all read the same, invoking keysAgree, its defined above
-		if lb.ClassesReadKeys {
-			var found, by, keys []string
-			for _, k := range lb.ExposureKeys() {
-				if v, ok := ann[k.Annotation]; ok {
-					found, by, keys = append(found, k.read(v)), append(by, k.Annotation+": "+v), append(keys, k.Annotation)
-				}
-			}
-			if len(found) > 0 {
-				r, why := keysAgree(keys, found, ann)
+		x, by, what := d, "the default of "+pl.Name+"'s class "+cls, "the class "+cls
+		// checking if the class's controller reads exposure keys, if so the keys it reads that are set decide, they must all read the same, invoking agree, its defined above
+		if read := lb.ClassKeys[cls]; len(read) > 0 {
+			keys := slices.DeleteFunc(lb.ExposureKeys(), func(k ExposureKey) bool { return !slices.Contains(read, k.Annotation) })
+			if hs := hits(pl, keys, ann); len(hs) > 0 {
+				r, why := agree(hs)
 				if why != "" {
-					return "", strings.Join(by, ", "), why
+					return "", went(hs), why
 				}
-				x, went, what = r, strings.Join(by, ", "), strings.Join(keys, " and ")+" on the class "+cls
+				x, by, what = r, went(hs), keyNames(hs)+" on the class "+cls
 			}
 		}
 		switch {
 		case x == "external" && src == nil:
-			return "", went + ", which only " + pl.Name + "'s controller builds", unknownSource(what)
+			return "", by + ", which only " + pl.Name + "'s controller builds", unknownSource(what)
 		case x == "external" && pl.Distribution != src.Distribution:
-			return "", went + ", which only " + pl.Name + "'s controller builds", "Its load balancer class " + cls + " is " + pl.Name + "'s, and only " + pl.Name + "'s controller builds it public, not " + src.Name + "'s"
+			return "", by + ", which only " + pl.Name + "'s controller builds", "Its load balancer class " + cls + " is " + pl.Name + "'s, and only " + pl.Name + "'s controller builds it public, not " + src.Name + "'s"
 		}
-		return x, went, ""
+		return x, by, ""
 	}
 	return "", "load balancer class " + cls + ", which SetDrift doesn't know", "Its load balancer class " + cls + " is one SetDrift doesn't know, so its controller's default can't be read"
 }
 
-// OwnExposure reads the exposure the platform itself builds from its own exposure keys alone, by their own matching, internal when any reads internal, else external when one reads external, empty when none is set or none reads
+// OwnExposure reads the exposure the platform itself builds for a Service naming no class, as GKE's controller does, from the first of its exposure keys the Service carries, the current one before the older
+// a value the key reads as internal is internal, any other is external, and with no key set its the platform's default
 // verify asks what the platform builds, so another cloud's keys, which its controller never reads, count for nothing
+// https://github.com/kubernetes/ingress-gce/blob/17c783d49d20/pkg/l4/annotations/gce_annotations.go#L102-L126
 func (lb *LoadBalancer) OwnExposure(ann map[string]string) string {
-	out := ""
 	for _, k := range lb.ExposureKeys() {
-		v, ok := ann[k.Annotation]
-		if !ok {
-			continue
-		}
-		switch k.read(v) {
-		case "internal":
-			return "internal"
-		case "external":
-			out = "external"
+		if v, ok := ann[k.Annotation]; ok {
+			if k.read(v) == "internal" {
+				return "internal"
+			}
+			return "external"
 		}
 	}
-	return out
+	return lb.Default
+}
+
+// held takes a family key and gives back what it does when its one left out of the settings on purpose, empty when its not
+func (lb *LoadBalancer) held(k string) string {
+	for _, h := range lb.Held {
+		if h.Key == k || ((strings.HasSuffix(h.Key, "-") || strings.HasSuffix(h.Key, ".")) && strings.HasPrefix(k, h.Key)) {
+			return h.What
+		}
+	}
+	return ""
 }
 
 // ExposureKeys gives back the annotations the platform reads a load balancer's exposure from, its current one first, then the older ones

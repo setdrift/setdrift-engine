@@ -288,12 +288,14 @@ type LoadBalancer struct {
 	Older []ExposureKey `json:"older,omitempty"`
 	// ClassDefaults is the exposure a load balancer class gives without the annotation, internal or external
 	ClassDefaults map[string]string `json:"classDefaults,omitempty"`
-	// ClassesReadKeys says the controllers of the platform's classes read its exposure keys, like the Load Balancer Controller's scheme, where false a class decides alone and its annotations count for nothing, as on GKE
-	ClassesReadKeys bool `json:"classesReadKeys,omitempty"`
+	// ClassKeys are the exposure annotations each class's controller reads, by class, like the Load Balancer Controller's scheme and legacy internal key, a class not in it decides alone and its annotations count for nothing, as on GKE
+	ClassKeys map[string][]string `json:"classKeys,omitempty"`
 	// Types is the annotation that picks which provisioner builds a Service naming no class, like EKS's aws-load-balancer-type, nil where the platform has none
 	Types *ProvisionerTypes `json:"types,omitempty"`
-	// Mutator is a component whose webhook gives a LoadBalancer Service naming no class its own class when the Service is created, like the AWS Load Balancer Controller's, nil where the platform has none
-	Mutator *ClassMutator `json:"mutator,omitempty"`
+	// Mutators are the components that give a LoadBalancer Service naming no class their own class when the Service is created, like the AWS Load Balancer Controller's webhook or Auto Mode's default class
+	Mutators []ClassMutator `json:"mutators,omitempty"`
+	// Held are family keys left out of Settings on purpose, each with what it does, so a Service carrying one is a decision that says so
+	Held []HeldKey `json:"held,omitempty"`
 	// Family are the prefixes of the platform's load balancer annotations, and Settings the keys among them known to leave the exposure alone, a prefix when it ends in - or .
 	// a Service carrying a family key that's none of these, the exposure keys or Types never gets Default, its exposure is a decision
 	Family   []string `json:"family,omitempty"`
@@ -406,7 +408,13 @@ type ProvisionerTypes struct {
 	Values     []ProvisionerType `json:"values"`
 }
 
-// ClassMutator is a component whose webhook sets a load balancer class on a Service naming none
+// HeldKey is a load balancer annotation left out of the settings on purpose, a prefix when it ends in - or ., with what it does, for the decision's reason
+type HeldKey struct {
+	Key  string `json:"key"`
+	What string `json:"what"`
+}
+
+// ClassMutator is a component that sets a load balancer class on a Service naming none
 type ClassMutator struct {
 	// Component is the profile's name for it, like aws-load-balancer-controller, and Class the class its webhook sets, whose exposure is in ClassDefaults
 	Component string `json:"component"`

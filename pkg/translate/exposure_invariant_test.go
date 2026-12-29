@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -22,42 +23,46 @@ import (
 // lbClouds are the platforms a Service moves between, each to each, its own included
 var lbClouds = []platform.Distribution{platform.EKS, platform.AKS, platform.GKE}
 
-// exposureKey is an annotation a cloud reads exposure from, the values that read public and internal, whether case counts, and the values the generator picks from
-// the values are written here, not read from the capability map, so the test checks the map's rules instead of repeating them
+// exposureKey is an annotation a cloud reads exposure from, with the values the generator picks from, ones that read, case variants, empty ones and ones no cloud knows
 type exposureKey struct {
-	cloud    platform.Distribution
-	key      string
-	public   []string
-	internal []string
-	exact    bool
-	values   []string
+	key    string
+	values []string
 }
 
-// exposureKeys are every cloud's exposure annotations, with values that read, case variants, empty ones and ones no cloud knows
+// the exposure annotations, named here for the oracle, which reads them by each controller's own code below
+const (
+	awsScheme   = "service.beta.kubernetes.io/aws-load-balancer-scheme"
+	awsInternal = "service.beta.kubernetes.io/aws-load-balancer-internal"
+	azInternal  = "service.beta.kubernetes.io/azure-load-balancer-internal"
+	gkeType     = "networking.gke.io/load-balancer-type"
+	gkeOldType  = "cloud.google.com/load-balancer-type"
+)
+
+// exposureKeys are every cloud's exposure annotations, with the values the generator picks
 var exposureKeys = []exposureKey{
-	{platform.EKS, "service.beta.kubernetes.io/aws-load-balancer-scheme", []string{"internet-facing"}, []string{"internal"}, true,
-		[]string{"internal", "Internal", "INTERNAL", "internet-facing", "Internet-Facing", "", "private", "public"}},
-	{platform.EKS, "service.beta.kubernetes.io/aws-load-balancer-internal", []string{"false"}, []string{"true", "0.0.0.0/0"}, true,
-		[]string{"true", "True", "TRUE", "false", "False", "0.0.0.0/0", "10.0.0.0/8", "", "1", "yes"}},
-	{platform.AKS, "service.beta.kubernetes.io/azure-load-balancer-internal", []string{"false"}, []string{"true"}, false,
-		[]string{"true", "True", "false", "FALSE", "", "yes", "1"}},
-	{platform.GKE, "networking.gke.io/load-balancer-type", []string{"External"}, []string{"Internal"}, false,
-		[]string{"Internal", "internal", "External", "external", "", "Regional", "ILB"}},
-	{platform.GKE, "cloud.google.com/load-balancer-type", []string{"External"}, []string{"Internal"}, false,
-		[]string{"Internal", "internal", "External", "", "Global"}},
+	{awsScheme, []string{"internal", "Internal", "INTERNAL", "internet-facing", "Internet-Facing", "", "private", "public"}},
+	{awsInternal, []string{"true", "True", "TRUE", "false", "False", "0.0.0.0/0", "10.0.0.0/8", "", "1", "0", "yes"}},
+	{azInternal, []string{"true", "True", "false", "FALSE", "", "yes", "1"}},
+	{gkeType, []string{"Internal", "internal", "INTERNAL", "External", "external", "", "Regional", "ILB"}},
+	{gkeOldType, []string{"Internal", "internal", "External", "", "Global"}},
 }
 
-// eksType is the annotation that hands an EKS Service naming no class to a provisioner, nlb is the only value whose default is public
+// eksType is the annotation that hands an EKS Service naming no class to a provisioner
 const eksType = "service.beta.kubernetes.io/aws-load-balancer-type"
 
 // eksTypes are the values the generator picks for it, the ones the Load Balancer Controller takes, the legacy NLB, case variants and unknown ones
 var eksTypes = []string{"external", "nlb-ip", "nlb", "External", "NLB", "", "clb", "alb"}
 
-// settings are each cloud's load balancer annotations known to leave the exposure alone
-var settings = map[platform.Distribution][]string{
-	platform.EKS: {"service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled", "service.beta.kubernetes.io/aws-load-balancer-healthcheck-path", "service.beta.kubernetes.io/aws-load-balancer-backend-protocol", "service.beta.kubernetes.io/aws-load-balancer-eip-allocations", "service.beta.kubernetes.io/aws-load-balancer-security-groups"},
-	platform.AKS: {"service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout", "service.beta.kubernetes.io/azure-load-balancer-health-probe-request-path", "service.beta.kubernetes.io/azure-load-balancer-ipv4"},
-	platform.GKE: {"cloud.google.com/l4-rbs", "networking.gke.io/load-balancer-subnet"},
+// settingsOf gives back every setting in the capability map's lists for the cloud, a prefix made a key with a suffix, so the generator picks from the full lists
+func settingsOf(m *capability.Map, d platform.Distribution) []string {
+	var out []string
+	for _, k := range m.For(d).Translate.LoadBalancer.Settings {
+		if strings.HasSuffix(k, "-") || strings.HasSuffix(k, ".") {
+			k += "tcp-80"
+		}
+		out = append(out, k)
+	}
+	return out
 }
 
 // families are the prefixes of each cloud's load balancer annotations, an unknown key is one made under them
@@ -67,33 +72,22 @@ var families = map[platform.Distribution][]string{
 	platform.GKE: {"networking.gke.io/load-balancer-", "networking.gke.io/internal-load-balancer-", "cloud.google.com/load-balancer-"},
 }
 
-// unknownSuffixes end the unknown keys made under a family, the real ones that only go with an internal load balancer, private-ipv4-addresses, internal-subnet and allow-global-access, and some made up
-var unknownSuffixes = []string{"private-ipv4-addresses", "internal-subnet", "allow-global-access", "zz-new-spelling", "Internal", "scheme-v2"}
+// unknownSuffixes end the unknown keys made under a family, the real ones held out of the settings, which pick an internal load balancer's subnet or address, and some made up
+var unknownSuffixes = []string{"private-ipv4-addresses", "subnets", "internal-subnet", "allow-global-access", "enable-high-availability-ports", "zz-new-spelling", "Internal", "scheme-v2"}
 
-// lbClass is a load balancer class the generator picks, the cloud whose controller serves it, whether it reads public there by default, and whether its controller reads its cloud's exposure keys
-type lbClass struct {
-	name      string
-	cloud     platform.Distribution
-	public    bool
-	readsKeys bool
-}
+// classes are the load balancer classes the generator picks, empty for none, each cloud's, a case variant and one no cloud knows
+var classes = []string{"", "", "", "service.k8s.aws/nlb", "eks.amazonaws.com/nlb",
+	"networking.gke.io/l4-regional-internal", "networking.gke.io/l4-regional-internal-legacy", "networking.gke.io/l4-regional-external", "networking.gke.io/l4-regional-external-legacy",
+	"example.com/metal-lb", "Service.k8s.aws/nlb"}
 
-// classes are the load balancer classes the generator picks, empty for none
-// the GKE external ones are positively public on GKE only, another cloud's controller never builds them, every other class is internal or one no cloud knows
-// EKS's classes read the scheme and the legacy internal key, GKE's decide alone and ignore annotations
-var classes = []lbClass{
-	{"", "", false, false}, {"", "", false, false}, {"", "", false, false},
-	{"service.k8s.aws/nlb", platform.EKS, false, true}, {"eks.amazonaws.com/nlb", platform.EKS, false, true},
-	{"networking.gke.io/l4-regional-internal", platform.GKE, false, false}, {"networking.gke.io/l4-regional-internal-legacy", platform.GKE, false, false},
-	{"networking.gke.io/l4-regional-external", platform.GKE, true, false}, {"networking.gke.io/l4-regional-external-legacy", platform.GKE, true, false},
-	{"example.com/metal-lb", "", false, false}, {"Service.k8s.aws/nlb", "", false, false},
-}
+// lbcName and autoModeName are the profile's names for the AWS Load Balancer Controller and EKS Auto Mode's load balancing, each gives a Service naming no class its own class
+const (
+	lbcName      = "aws-load-balancer-controller"
+	autoModeName = "eks-auto-mode-load-balancing"
+)
 
-// lbcName is the AWS Load Balancer Controller's name in a profile, whose webhook gives a Service naming no class its internal class
-const lbcName = "aws-load-balancer-controller"
-
-// componentStates are what a translation may know of the source's components, none listed, the controller listed, or nothing known, as for a manifest directory with no snapshot
-var componentStates = []capability.Components{{Known: true}, {Known: true, Names: []string{lbcName}}, {}}
+// componentStates are what a translation may know of the source's components, none listed, the controller listed, Auto Mode listed, or nothing known, as for a manifest directory with no snapshot
+var componentStates = []capability.Components{{Known: true}, {Known: true, Names: []string{lbcName}}, {Known: true, Names: []string{autoModeName}}, {}}
 
 // others are annotations no cloud's load balancer reads
 var others = []string{"example.com/team", "prometheus.io/scrape"}
@@ -116,12 +110,12 @@ func (s lbService) String() string {
 }
 
 // generate builds a Service from parts at random, any mix of exposure keys, the EKS type, settings, unknown family keys, other annotations and a class, or none of them
-func generate(r *rand.Rand) lbService {
+func generate(r *rand.Rand, settings map[platform.Distribution][]string) lbService {
 	s := lbService{ann: map[string]string{}, comps: componentStates[r.IntN(len(componentStates))]}
 	pick := func(xs []string) string { return xs[r.IntN(len(xs))] }
 	// checking if this one has no annotations at all, about one in six
 	if r.IntN(6) == 0 {
-		s.class = classes[r.IntN(len(classes))].name
+		s.class = pick(classes)
 		return s
 	}
 	for _, k := range exposureKeys {
@@ -144,86 +138,164 @@ func generate(r *rand.Rand) lbService {
 		s.ann[pick(others)] = "shop"
 	}
 	if r.IntN(3) == 0 {
-		s.class = classes[r.IntN(len(classes))].name
+		s.class = pick(classes)
 	}
 	return s
 }
 
-// reads gives back what an exposure key's value reads, public, internal or unknown, by the key's own matching
-func (k exposureKey) reads(v string) string {
-	same := func(x string) bool { return strings.EqualFold(x, v) }
-	if k.exact {
-		same = func(x string) bool { return x == v }
+// the oracle below says what each cloud's controller builds for a Service, written from the controllers' own code and docs, apart from the capability map and its reader
+// it knows no SetDrift policy, a translation may still ask where a cloud would build public, it must never write public where the cloud doesn't
+// it can only be as right as this reading of the upstream code, the ground-truth e2e checks the clouds themselves
+
+// builtPublic, builtInternal and builtNone are what a cloud builds, none for no load balancer, an error, or a choice the oracle can't tell
+const (
+	builtPublic   = "public"
+	builtInternal = "internal"
+	builtNone     = "none"
+)
+
+// lbcBuilds is what the AWS Load Balancer Controller builds for a Service it serves
+// the scheme first, matched as written, any other value an error, then only without it the legacy internal key read by strconv.ParseBool, else internal
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/c87e16e435f3/pkg/service/model_build_load_balancer.go#L256-L285
+// its default is the controller's --default-load-balancer-scheme, internal unless changed
+func lbcBuilds(ann map[string]string, legacy bool) string {
+	if v, ok := ann[awsScheme]; ok {
+		switch v {
+		case "internet-facing":
+			return builtPublic
+		case "internal":
+			return builtInternal
+		}
+		return builtNone
 	}
-	switch {
-	case slices.ContainsFunc(k.public, same):
-		return "public"
-	case slices.ContainsFunc(k.internal, same):
-		return "internal"
+	if v, ok := ann[awsInternal]; ok && legacy {
+		b, err := strconv.ParseBool(v)
+		switch {
+		case err != nil:
+			return builtNone
+		case b:
+			return builtInternal
+		}
+		return builtPublic
 	}
-	return "unknown"
+	return builtInternal
 }
 
-// positivelyPublic tells if a Service on cloud from is public by the rules, an explicit public value with nothing saying otherwise, or the cloud's true default
-// the true default is a Service naming no class and carrying none of the cloud's load balancer annotations but the known settings and, on EKS, the legacy NLB type
-// a class goes first, Kubernetes' service controller leaves a Service naming any class to that class's controller
-// another cloud's key or class reading public says nothing on from, its controller isn't there
-// on EKS the true default also needs the source not to run the Load Balancer Controller, known, since its webhook gives the Service an internal class
-func positivelyPublic(from platform.Distribution, s lbService) bool {
-	// checking if it names a class, if so only that class's controller decides, the class's own cloud's keys where it reads them, else its default, and only on its own cloud
+// autoModeBuilds is what EKS Auto Mode builds, it reads the scheme only and not the legacy internal key, and makes a public load balancer only for internet-facing
+// https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+func autoModeBuilds(ann map[string]string) string {
+	return lbcBuilds(ann, false)
+}
+
+// legacyAWSBuilds is what the legacy AWS cloud provider builds for a Service naming no class
+// it leaves type external and nlb-ip to the Load Balancer Controller, so those are what the controller builds once its there, a translation installs it on the target
+// https://github.com/kubernetes/cloud-provider-aws/blob/24d4e22227af/pkg/providers/v1/aws_loadbalancer.go#L91-L96
+// else internal for any value of the legacy internal key but empty or false, and the scheme it doesn't read
+// https://github.com/kubernetes/cloud-provider-aws/blob/24d4e22227af/pkg/providers/v1/aws.go#L2473-L2480
+func legacyAWSBuilds(ann map[string]string) string {
+	if t := ann[eksType]; t == "external" || t == "nlb-ip" {
+		return lbcBuilds(ann, true)
+	}
+	if v := ann[awsInternal]; v != "" && v != "false" {
+		return builtInternal
+	}
+	return builtPublic
+}
+
+// eksBuilds is what EKS builds for s, by which controller serves it
+// a class goes to that class's controller, Kubernetes' service controller leaves a Service naming any class alone
+// a Service naming none gets Auto Mode's class where Auto Mode runs, the controller's class where its webhook runs, on by default and skipping no type
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/7dad58c169e1/webhooks/core/service_mutator.go
+// else the controller serves type external and nlb-ip itself and the legacy provider the rest, with the components unknown every one of these may be the one
+func eksBuilds(s lbService) string {
+	switch s.class {
+	case "service.k8s.aws/nlb":
+		return lbcBuilds(s.ann, true)
+	case "eks.amazonaws.com/nlb":
+		return autoModeBuilds(s.ann)
+	case "":
+	default:
+		return builtNone
+	}
+	lbc, auto := slices.Contains(s.comps.Names, lbcName), slices.Contains(s.comps.Names, autoModeName)
+	var could []string
+	if auto || !s.comps.Known {
+		could = append(could, autoModeBuilds(s.ann))
+	}
+	if lbc || !s.comps.Known {
+		could = append(could, lbcBuilds(s.ann, true))
+	}
+	// the webhook can be turned off, then the controller serves only its types, and without the controller or Auto Mode the legacy provider serves the rest
+	if !auto {
+		could = append(could, legacyAWSBuilds(s.ann))
+	}
+	// checking if every controller that may serve it builds the same, if not the oracle can't tell
+	for _, c := range could {
+		if c != could[0] {
+			return builtNone
+		}
+	}
+	return could[0]
+}
+
+// aksBuilds is what AKS builds for s, nothing for a class, which cloud-provider-azure leaves alone, else internal only for azure-load-balancer-internal exactly true
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/89ca3b94e9b2/pkg/provider/azure_loadbalancer.go#L4330-L4336
+func aksBuilds(s lbService) string {
 	if s.class != "" {
-		i := slices.IndexFunc(classes, func(c lbClass) bool { return c.name == s.class })
-		if i < 0 || classes[i].cloud != from {
-			return false
-		}
-		c := classes[i]
-		if !c.readsKeys {
-			return c.public
-		}
-		set := false
-		for _, k := range exposureKeys {
-			v, ok := s.ann[k.key]
-			if !ok || k.cloud != c.cloud {
-				continue
-			}
-			if k.reads(v) != "public" {
-				return false
-			}
-			set = true
-		}
-		return set || c.public
+		return builtNone
 	}
-	explicit := false
+	if s.ann[azInternal] == "true" {
+		return builtInternal
+	}
+	return builtPublic
+}
+
+// gkeBuilds is what GKE builds for s, by its class where it names one of GKE's, else by the first of its two type keys set, Internal or internal as internal and any other value as external
+// https://github.com/kubernetes/ingress-gce/blob/17c783d49d20/pkg/l4/annotations/gce_annotations.go#L102-L126
+// the legacy classes are the cloud controller manager's, https://github.com/kubernetes/cloud-provider-gcp/blob/32874fd0d904/providers/gce/gce_annotations.go#L51-L57
+func gkeBuilds(s lbService) string {
+	switch s.class {
+	case "networking.gke.io/l4-regional-internal", "networking.gke.io/l4-regional-internal-legacy":
+		return builtInternal
+	case "networking.gke.io/l4-regional-external", "networking.gke.io/l4-regional-external-legacy":
+		return builtPublic
+	case "":
+	default:
+		return builtNone
+	}
+	for _, k := range []string{gkeType, gkeOldType} {
+		if v, ok := s.ann[k]; ok {
+			if v == "Internal" || v == "internal" {
+				return builtInternal
+			}
+			return builtPublic
+		}
+	}
+	return builtPublic
+}
+
+// onlyOwnKeys tells if every exposure key s carries is cloud from's
+func onlyOwnKeys(from platform.Distribution, s lbService) bool {
+	own := map[platform.Distribution][]string{platform.EKS: {awsScheme, awsInternal}, platform.AKS: {azInternal}, platform.GKE: {gkeType, gkeOldType}}
 	for _, k := range exposureKeys {
-		v, ok := s.ann[k.key]
-		if !ok {
-			continue
-		}
-		switch x := k.reads(v); {
-		case x != "public":
-			return false
-		case k.cloud == from:
-			explicit = true
-		}
-	}
-	if explicit {
-		return true
-	}
-	if from == platform.EKS && (!s.comps.Known || slices.Contains(s.comps.Names, lbcName)) {
-		return false
-	}
-	if v, ok := s.ann[eksType]; ok && from == platform.EKS && v != "nlb" {
-		return false
-	}
-	// going through the annotations for one of from's family that isn't a known setting or an exposure key
-	for k := range s.ann {
-		inFamily := slices.ContainsFunc(families[from], func(p string) bool { return strings.HasPrefix(k, p) })
-		known := slices.Contains(settings[from], k) || k == eksType || slices.ContainsFunc(exposureKeys, func(e exposureKey) bool { return e.key == k })
-		if inFamily && !known {
+		if _, ok := s.ann[k.key]; ok && !slices.Contains(own[from], k.key) {
 			return false
 		}
 	}
 	return true
+}
+
+// positivelyPublic tells if cloud from builds s public, by the oracle above, a source whose cloud isn't known never is
+func positivelyPublic(from platform.Distribution, s lbService) bool {
+	switch from {
+	case platform.EKS:
+		return eksBuilds(s) == builtPublic
+	case platform.AKS:
+		return aksBuilds(s) == builtPublic
+	case platform.GKE:
+		return gkeBuilds(s) == builtPublic
+	}
+	return false
 }
 
 // object builds the shop/web LoadBalancer Service
@@ -270,14 +342,20 @@ func exposureOut(t *testing.T, m *capability.Map, s lbService, from, to platform
 	return "internal"
 }
 
-// check that over many Services built at random, from every cloud to every cloud, a translation writes a public load balancer only when the source is positively public
+// check that over many Services built at random, from every cloud and from one not known to every cloud, a translation writes a public load balancer only when the source is positively public
 func TestExposureNeverGuessedPublic(t *testing.T) {
 	m := load(t)
 	r := rand.New(rand.NewPCG(2026, 1229))
+	settings := map[platform.Distribution][]string{}
+	for _, d := range lbClouds {
+		settings[d] = settingsOf(m, d)
+	}
 	seen := map[string]int{}
+	// a source whose cloud isn't known is checked too, nothing from it is positively public
+	froms := append(slices.Clone(lbClouds), platform.Unknown)
 	for i := range 1500 {
-		s := generate(r)
-		for _, from := range lbClouds {
+		s := generate(r, settings)
+		for _, from := range froms {
 			public := positivelyPublic(from, s)
 			for _, to := range lbClouds {
 				got := exposureOut(t, m, s, from, to)
@@ -288,6 +366,12 @@ func TestExposureNeverGuessedPublic(t *testing.T) {
 				seen[got]++
 				if got == "public" && !public {
 					t.Errorf("service %d, %s to %s: public, but the source isn't positively public: %s", i, from, to, s)
+				}
+				// checking that a Service the source cloud builds public never comes out internal without asking, a value the cloud reads as public, like True on AKS, must not be taken as internal
+				// only on AKS and GKE and with no other cloud's exposure key, another cloud's internal key counts as internal on purpose, the safe side
+				// EKS is left out, the legacy provider ignores the scheme the reader takes as said, a gap on the safe side the ground-truth e2e covers
+				if got == "internal" && public && (from == platform.AKS || from == platform.GKE) && onlyOwnKeys(from, s) {
+					t.Errorf("service %d, %s to %s: internal, but the source cloud builds it public: %s", i, from, to, s)
 				}
 			}
 		}
@@ -311,11 +395,14 @@ func TestEKSWebhookDecision(t *testing.T) {
 		want  string
 	}{
 		{"controller listed", componentStates[1], nil, "decision"},
-		{"components unknown", componentStates[2], nil, "decision"},
+		{"components unknown", componentStates[3], nil, "decision"},
+		{"Auto Mode listed", componentStates[2], nil, "decision"},
+		{"Auto Mode listed, legacy internal false", componentStates[2], map[string]string{"service.beta.kubernetes.io/aws-load-balancer-internal": "false"}, "decision"},
+		{"controller listed, legacy internal false", componentStates[1], map[string]string{"service.beta.kubernetes.io/aws-load-balancer-internal": "false"}, "public"},
 		{"no controller", componentStates[0], nil, "public"},
 		{"type nlb, controller listed", componentStates[1], map[string]string{eksType: "nlb"}, "decision"},
 		{"type nlb, no controller", componentStates[0], map[string]string{eksType: "nlb"}, "public"},
-		{"internet-facing, components unknown", componentStates[2], map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internet-facing"}, "public"},
+		{"internet-facing, components unknown", componentStates[3], map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internet-facing"}, "public"},
 	}
 	for _, c := range cases {
 		for _, to := range lbClouds {
@@ -377,7 +464,7 @@ func TestShapeComponentsKnown(t *testing.T) {
 func TestExposurePublicDefaultKept(t *testing.T) {
 	m := load(t)
 	for _, from := range lbClouds {
-		for _, s := range []lbService{{ann: map[string]string{}, comps: componentStates[0]}, {ann: map[string]string{settings[from][0]: "true"}, comps: componentStates[0]}} {
+		for _, s := range []lbService{{ann: map[string]string{}, comps: componentStates[0]}, {ann: map[string]string{settingsOf(m, from)[0]: "true"}, comps: componentStates[0]}} {
 			for _, to := range lbClouds {
 				if got := exposureOut(t, m, s, from, to); got != "public" {
 					t.Errorf("%s to %s, %s: %s, want public", from, to, s, got)

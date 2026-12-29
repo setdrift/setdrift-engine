@@ -95,10 +95,10 @@ func ReadDecisions(dir string) ([]Decision, error) {
 			return nil, fmt.Errorf("%s: an entry has no feature. Fix it, or delete the file to start over", filepath.Join(dir, DecisionsFile))
 		}
 	}
-	// going through the entries to check each choice
+	// going through the entries to check each choice, against the entry's own options where it has them, and always against the choices translate knows
 	for _, d := range ds {
-		// checking if the choice isnt one translate knows, a typo must not pass as undecided
-		if d.Choose != "" && !slices.Contains(choices, d.Choose) {
+		// checking if the choice isnt one the decision offers or translate knows, a typo must not pass as undecided
+		if d.Choose != "" && (!slices.Contains(choices, d.Choose) || (len(d.Options) > 0 && !slices.Contains(d.Options, d.Choose))) {
 			opts := d.Options
 			// checking if the entry lost its options, if so every choice is named
 			if len(opts) == 0 {

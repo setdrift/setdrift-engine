@@ -162,8 +162,14 @@ translate:
       - {annotation: service.beta.kubernetes.io/aws-load-balancer-internal, internalValues: ["true", 0.0.0.0/0], externalValues: ["false"], exact: true}
     # with no annotation the Load Balancer Controller and Auto Mode classes default to internal, the legacy cloud provider to internet-facing
     classDefaults: {service.k8s.aws/nlb: internal, eks.amazonaws.com/nlb: internal}
-    # the controllers of these classes, the Load Balancer Controller and Auto Mode's, read the scheme and the legacy internal key, unlike GKE's, whose class decides alone
-    classesReadKeys: true
+    # the exposure keys each class's controller reads
+    # the Load Balancer Controller reads the scheme, matched as written, and only without it the legacy internal key, its default is internal
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/c87e16e435f3/pkg/service/model_build_load_balancer.go#L256-L285
+    # Auto Mode reads the scheme only, it doesn't support the legacy internal key, and its sample sets internet-facing for a public load balancer
+    # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+    classKeys:
+      service.k8s.aws/nlb: [service.beta.kubernetes.io/aws-load-balancer-scheme, service.beta.kubernetes.io/aws-load-balancer-internal]
+      eks.amazonaws.com/nlb: [service.beta.kubernetes.io/aws-load-balancer-scheme]
     # a Service naming no class goes to the Load Balancer Controller by its type, external or nlb-ip, and the controller makes it internal with no scheme, nlb is the legacy cloud provider's NLB, internet-facing like its Classic one
     # the legacy cloud provider leaves external and nlb-ip to the controller, nlb-ip is from before 2.2, both match as written
     # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/
@@ -176,7 +182,10 @@ translate:
     # the Load Balancer Controller's mutating webhook, on by default since v2.5 (enableServiceMutatorWebhook), sets service.k8s.aws/nlb on every LoadBalancer Service created naming no class
     # it skips no type annotation, so type nlb gets the class too, and the controller makes it internal with no scheme
     # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/7dad58c169e1/webhooks/core/service_mutator.go
-    mutator: {component: aws-load-balancer-controller, what: AWS Load Balancer Controller, class: service.k8s.aws/nlb}
+    # Auto Mode sets eks.amazonaws.com/nlb as the cluster's default class, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+    mutators:
+      - {component: aws-load-balancer-controller, what: the AWS Load Balancer Controller, class: service.k8s.aws/nlb}
+      - {component: eks-auto-mode-load-balancing, what: EKS Auto Mode, class: eks.amazonaws.com/nlb}
     # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
     # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/
     family: [service.beta.kubernetes.io/aws-load-balancer-]
@@ -218,7 +227,10 @@ translate:
       - service.beta.kubernetes.io/aws-load-balancer-inbound-sg-rules-on-private-link-traffic
       - service.beta.kubernetes.io/aws-load-balancer-quic-
       - service.beta.kubernetes.io/aws-load-balancer-eip-allocations
-      # private-ipv4-addresses and subnets stay out, they pick where an internal load balancer lives or which subnets a public one goes in, so a Service carrying one is a decision
+    # private-ipv4-addresses and subnets stay out, they pick where an internal load balancer lives or which subnets a public one goes in, so a Service carrying one is a decision
+    held:
+      - {key: service.beta.kubernetes.io/aws-load-balancer-subnets, what: "picks the subnets the load balancer goes in, public or private ones"}
+      - {key: service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses, what: "picks the private addresses of an internal load balancer"}
     default: external
     internal: {service.beta.kubernetes.io/aws-load-balancer-scheme: internal}
     external: {service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing}

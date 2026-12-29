@@ -48,6 +48,9 @@ const (
 	SingleZone = "single-zone"
 	// NoIdentity says a ServiceAccount uses no cloud identity
 	NoIdentity = "none"
+	// Internal and External are a load balancer's or Ingress's exposure, chosen when the source's can't be read or target-defaults would make it public
+	Internal = "internal"
+	External = "external"
 )
 
 // NetworkPolicyFeature is the decision for the export's NetworkPolicies, when the source enforced them
@@ -57,8 +60,8 @@ const NetworkPolicyFeature = "network-policy-enforcement"
 // PolicyKindFeature is the decision name for one policy kind, NetworkPolicyFeature followed by /kind.group
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
-// choices are every choice a decision can take
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, MultiAZ, SingleZone, NoIdentity, BelowSource}
+// choices are every choice a decision can take, a decision's own options are some of them
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, MultiAZ, SingleZone, NoIdentity, BelowSource, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
@@ -1470,7 +1473,7 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	// checking if the exposure couldn't be read, if so the user decides, with no default, told why
 	if exp == "" {
 		what := fmt.Sprintf("%s's load balancer exposure can't be read. %s. Choose internal or external for %s. An internal load balancer must never become public by a guess", ref, why, t.tgt.Name)
-		exp = t.decide(Decision{Feature: "exposure/" + qualified(o), What: what, Options: []string{"internal", "external"}, Basis: Fingerprint(o.Object)})
+		exp = t.decide(Decision{Feature: "exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Basis: Fingerprint(o.Object)})
 		source = "your decision"
 	}
 	want := t.tgt.Translate.LoadBalancer.Class

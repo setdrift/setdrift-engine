@@ -130,6 +130,9 @@ func TestClassGoesFirst(t *testing.T) {
 		{"Auto Mode class, scheme internet-facing", platform.EKS, "eks.amazonaws.com/nlb", map[string]string{scheme: "internet-facing"}, "external"},
 		{"EKS class, legacy internal true", platform.EKS, "service.k8s.aws/nlb", map[string]string{legacy: "true"}, "internal"},
 		{"EKS class, GKE External", platform.EKS, "service.k8s.aws/nlb", map[string]string{gkeType: "External"}, "internal"},
+		{"EKS class, legacy internal false", platform.EKS, "service.k8s.aws/nlb", map[string]string{legacy: "false"}, "external"},
+		{"Auto Mode class, legacy internal false", platform.EKS, "eks.amazonaws.com/nlb", map[string]string{legacy: "false"}, "internal"},
+		{"Auto Mode class, legacy internal false, scheme internet-facing", platform.EKS, "eks.amazonaws.com/nlb", map[string]string{legacy: "false", scheme: "internet-facing"}, "external"},
 		{"EKS class, scheme and legacy disagree", platform.EKS, "service.k8s.aws/nlb", map[string]string{scheme: "internet-facing", legacy: "true"}, ""},
 		{"EKS class from AKS, scheme internet-facing", platform.AKS, "service.k8s.aws/nlb", map[string]string{scheme: "internet-facing"}, ""},
 		{"unknown class, scheme internet-facing", platform.EKS, "example.com/metal-lb", map[string]string{scheme: "internet-facing"}, ""},
@@ -204,14 +207,22 @@ func TestExposureWhy(t *testing.T) {
 		comps Components
 		want  string
 	}{
-		{"unknown value", platform.EKS, "", map[string]string{scheme: "Internet-Facing"}, Components{Known: true}, `Its annotation ` + scheme + ` is "Internet-Facing", a value SetDrift doesn't know`},
+		{"unknown value", platform.EKS, "", map[string]string{scheme: "public"}, Components{Known: true}, `Its annotation ` + scheme + ` is "public", a value SetDrift doesn't know`},
+		{"wrong case on an exact key", platform.EKS, "", map[string]string{scheme: "Internet-Facing"}, Components{Known: true}, `Its annotation ` + scheme + ` is "Internet-Facing", which differs from "internet-facing" only in case. EKS reads the value only as written`},
+		{"wrong case on Azure", platform.AKS, "", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": "True"}, Components{Known: true}, `differs from "true" only in case. AKS reads the value only as written`},
+		{"wrong case on GKE", platform.GKE, "", map[string]string{"networking.gke.io/load-balancer-type": "INTERNAL"}, Components{Known: true}, `differs from "Internal" only in case. GKE reads the value only as written`},
+		{"held subnets", platform.EKS, "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-subnets": "a"}, Components{Known: true}, "It carries service.beta.kubernetes.io/aws-load-balancer-subnets, which picks the subnets the load balancer goes in, public or private ones, so SetDrift won't guess its exposure"},
+		{"held private addresses", platform.EKS, "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses": "10.0.0.5"}, Components{Known: true}, "which picks the private addresses of an internal load balancer"},
+		{"held Azure subnet", platform.AKS, "", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal-subnet": "apps"}, Components{Known: true}, "which picks the subnet of an internal load balancer"},
+		{"held GKE internal key", platform.GKE, "", map[string]string{"networking.gke.io/internal-load-balancer-allow-global-access": "true"}, Components{Known: true}, "which sets up an internal load balancer, like its subnet or global access"},
+		{"Auto Mode listed", platform.EKS, "", nil, Components{Known: true, Names: []string{"eks-auto-mode-load-balancing"}}, "The source runs EKS Auto Mode, which gives a Service with no class the class eks.amazonaws.com/nlb"},
 		{"empty value", platform.AKS, "", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": ""}, Components{Known: true}, "is empty, a value SetDrift doesn't know"},
 		{"keys disagree", platform.EKS, "", map[string]string{scheme: "internet-facing", legacy: "true"}, Components{Known: true}, "Its annotations " + scheme + " and " + legacy + " disagree"},
 		{"keys disagree on a class", platform.EKS, "service.k8s.aws/nlb", map[string]string{scheme: "internal", legacy: "false"}, Components{Known: true}, "disagree"},
 		{"unknown class", platform.EKS, "example.com/metal-lb", nil, Components{Known: true}, "Its load balancer class example.com/metal-lb is one SetDrift doesn't know"},
 		{"another cloud's class", platform.EKS, "networking.gke.io/l4-regional-external", nil, Components{Known: true}, "is GKE's, and only GKE's controller builds it public"},
 		{"unknown type", platform.EKS, "", map[string]string{lbcType: "alb"}, Components{Known: true}, "a load balancer type SetDrift doesn't know"},
-		{"unknown family key", platform.EKS, "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-subnets": "a"}, Components{Known: true}, "It carries service.beta.kubernetes.io/aws-load-balancer-subnets, a load balancer annotation SetDrift doesn't know"},
+		{"unknown family key", platform.EKS, "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-zz-new": "a"}, Components{Known: true}, "It carries service.beta.kubernetes.io/aws-load-balancer-zz-new, a load balancer annotation SetDrift doesn't know"},
 		{"webhook, components unknown", platform.EKS, "", nil, Components{}, "The export didn't read the whole cluster, so SetDrift can't tell if the AWS Load Balancer Controller runs there"},
 		{"webhook, controller listed", platform.EKS, "", nil, Components{Known: true, Names: []string{"aws-load-balancer-controller"}}, "The source runs the AWS Load Balancer Controller"},
 		{"unknown source key", platform.Unknown, "", map[string]string{"networking.gke.io/load-balancer-type": "External"}, Components{}, "The export doesn't say which cloud it came from"},
@@ -330,7 +341,7 @@ func TestServiceExposureClassMutator(t *testing.T) {
 	}
 }
 
-// check that the platform's own exposure keys alone decide OwnExposure, internal winning over external, another cloud's keys counting for nothing
+// check that OwnExposure reads as GKE's controller does, the first key set, the current before the older, only Internal or internal as internal and any other value as external, another cloud's keys counting for nothing
 func TestOwnExposure(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -342,13 +353,18 @@ func TestOwnExposure(t *testing.T) {
 		ann  map[string]string
 		want string
 	}{
-		{"none", nil, ""},
-		{"AWS scheme internal", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internal"}, ""},
-		{"Azure internal", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": "true"}, ""},
+		{"none", nil, "external"},
+		{"AWS scheme internal", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internal"}, "external"},
+		{"Azure internal", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": "true"}, "external"},
 		{"Internal and older External", map[string]string{"networking.gke.io/load-balancer-type": "Internal", "cloud.google.com/load-balancer-type": "External"}, "internal"},
-		{"older Internal", map[string]string{"cloud.google.com/load-balancer-type": "internal"}, "internal"},
+		{"External and older Internal", map[string]string{"networking.gke.io/load-balancer-type": "External", "cloud.google.com/load-balancer-type": "Internal"}, "external"},
+		{"unknown value and older Internal", map[string]string{"networking.gke.io/load-balancer-type": "Regional", "cloud.google.com/load-balancer-type": "Internal"}, "external"},
+		{"older Internal", map[string]string{"cloud.google.com/load-balancer-type": "Internal"}, "internal"},
+		{"older internal", map[string]string{"cloud.google.com/load-balancer-type": "internal"}, "internal"},
+		{"INTERNAL", map[string]string{"networking.gke.io/load-balancer-type": "INTERNAL"}, "external"},
 		{"External", map[string]string{"networking.gke.io/load-balancer-type": "External"}, "external"},
-		{"unknown value", map[string]string{"networking.gke.io/load-balancer-type": "Regional"}, ""},
+		{"unknown value", map[string]string{"networking.gke.io/load-balancer-type": "Regional"}, "external"},
+		{"empty", map[string]string{"networking.gke.io/load-balancer-type": ""}, "external"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

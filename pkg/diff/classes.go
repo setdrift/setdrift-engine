@@ -448,7 +448,8 @@ func (c *cloudChange) exposure() (*Field, string) {
 	}
 	xa, wa := read(c.p.a, c.ma, c.implied[0])
 	xb, wb := read(c.p.b, c.mb, c.implied[1])
-	if xa == xb && xa != "" {
+	// checking if both sides read the same, unknown on both included, if so its no difference, neither side says a load balancer became public
+	if xa == xb {
 		return nil, ""
 	}
 	// unread says an exposure that cant be read
