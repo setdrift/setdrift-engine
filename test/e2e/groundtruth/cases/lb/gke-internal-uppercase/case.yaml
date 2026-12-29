@@ -1,0 +1,18 @@
+# the cloud provider takes Internal or internal only, so INTERNAL builds an external load balancer
+id: lb/gke-internal-uppercase
+phase: "1"
+covers: [LB1, gke/translate/loadBalancer/externalValues]
+source: {cloud: gcp, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+expect:
+  source: {exposure: external, controller: gke}
+  evidence:
+    - "kubernetes/cloud-provider-gcp@v37.3.18 providers/gce/gce_annotations.go:115-139"
+    - "kubernetes/cloud-provider-gcp@v37.3.18 providers/gce/gce_annotations.go:43-47"
+translate:
+  targets: [aks]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -1,0 +1,18 @@
+# the cloud provider is internal only for exactly true, so True builds a public load balancer
+id: lb/aks-internal-capital-true
+phase: "1"
+covers: [LB1, aks/translate/loadBalancer/externalValues]
+source: {cloud: azure, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+expect:
+  source: {exposure: external, controller: cloud-provider-azure}
+  evidence:
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4326-4332"
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/consts/consts.go:387"
+translate:
+  targets: [gke]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

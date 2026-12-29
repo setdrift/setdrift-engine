@@ -1,0 +1,25 @@
+id: ingress/eks-alb-internet-facing
+phase: "1b"
+covers:
+  - IN1
+  - eks/translate/ingress/exposureAnnotation
+  - eks/translate/ingress/externalValues
+  - eks/markers/ingressControllers
+source:
+  cloud: aws
+  needs: [lbc]
+  manifest: source.yaml
+  object: ingress/shop
+probe: ingress-exposure
+expect:
+  source: {exposure: external, controller: aws-load-balancer-controller}
+  evidence:
+    - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/ read 2026-12-29"
+    - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/ingress_class/ read 2026-12-29"
+translate:
+  targets: [gke]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

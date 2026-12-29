@@ -1,0 +1,26 @@
+# 600 seconds is inside the NLB's 60 to 6000, so the target must carry it exactly
+id: lb/aks-idle-ten-minutes
+phase: "1"
+covers:
+  - LB9
+  - aks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout
+  - eks/translate/loadBalancer/idleTimeout/set
+  - eks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/aws-load-balancer-listener-attributes.
+source: {cloud: azure, manifest: source.yaml, object: service/shop}
+probe: idle-timeout
+expect:
+  source: {exposure: external, idle_timeout_seconds: "600"}
+  evidence:
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:3548-3561"
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/consts/consts.go:322-324"
+    - "https://docs.aws.amazon.com/elasticloadbalancing/latest/network/update-idle-timeout.html read 2026-12-29"
+translate:
+  targets: [eks/standard]
+  targetNeeds:
+    eks/standard: [lbc]
+  args: ["--mode", match]
+meaning: same
+compare: [exposure, idle_timeout_seconds]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

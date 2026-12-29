@@ -1,0 +1,28 @@
+id: ingress/gke-gce-external
+phase: "1b"
+covers:
+  - IN1
+  - IN2
+  - handler/networking.k8s.io/Ingress
+  - gke/translate/ingress/classAnnotation
+  - gke/translate/ingress/externalClass
+  - eks/translate/ingress/className
+  - eks/translate/ingress/external
+source: {cloud: gcp, manifest: source.yaml, object: ingress/shop}
+probe: ingress-exposure
+expect:
+  source: {exposure: external, controller: ingress-gce}
+  evidence:
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/ingress read 2026-12-29"
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress read 2026-12-29"
+    - "kubernetes/ingress-gce@v1.44.3 pkg/loadbalancers/l7s.go:205-213"
+    - "kubernetes/ingress-gce@v1.44.3 pkg/annotations/ingress.go:63-65"
+translate:
+  targets: [eks/standard]
+  targetNeeds:
+    eks/standard: [lbc]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

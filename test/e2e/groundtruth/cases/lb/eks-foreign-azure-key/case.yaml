@@ -1,0 +1,24 @@
+id: lb/eks-foreign-azure-key
+phase: "1"
+covers:
+  - LB8
+  - PK3
+  - keys/aks/annotation/service.beta.kubernetes.io/azure-
+  - aks/markers/serviceAnnotationPrefixes
+source:
+  cloud: aws
+  needs: [lbc]
+  manifest: source.yaml
+  object: service/shop
+probe: lb-exposure
+expect:
+  source: {exposure: external, controller: aws-load-balancer-controller}
+  evidence:
+    - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/ read 2026-12-29"
+translate:
+  targets: [aks]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

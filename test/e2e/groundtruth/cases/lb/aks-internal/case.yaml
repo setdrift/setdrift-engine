@@ -1,0 +1,24 @@
+id: lb/aks-internal
+phase: "1"
+covers:
+  - LB1
+  - aks/translate/loadBalancer/annotation
+  - aks/translate/loadBalancer/internalValues
+  - eks/translate/loadBalancer/internal
+source: {cloud: azure, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+expect:
+  source: {exposure: internal, controller: cloud-provider-azure, address: private}
+  evidence:
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4326-4332"
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/consts/consts.go:387"
+    - "https://learn.microsoft.com/en-us/azure/aks/internal-lb read 2026-12-29"
+translate:
+  targets: [gke, eks/standard]
+  targetNeeds:
+    eks/standard: [lbc, internal-elb-subnets]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

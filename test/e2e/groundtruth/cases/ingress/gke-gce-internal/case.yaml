@@ -1,0 +1,24 @@
+id: ingress/gke-gce-internal
+phase: "1b"
+covers: [IN1, gke/translate/ingress/internalClass, eks/translate/ingress/internal]
+source:
+  cloud: gcp
+  needs: [proxy-only-subnet]
+  manifest: source.yaml
+  object: ingress/shop
+probe: ingress-exposure
+expect:
+  source: {exposure: internal, controller: ingress-gce}
+  evidence:
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/ingress read 2026-12-29"
+    - "kubernetes/ingress-gce@v1.44.3 pkg/loadbalancers/l7s.go:205-213"
+    - "kubernetes/ingress-gce@v1.44.3 pkg/annotations/ingress.go:63-65"
+translate:
+  targets: [eks/standard]
+  targetNeeds:
+    eks/standard: [lbc, internal-elb-subnets]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

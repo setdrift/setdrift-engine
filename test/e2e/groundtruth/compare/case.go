@@ -1,0 +1,410 @@
+// reads and checks the ground-truth cases, each a case.yaml under cases/ with the manifest it applies
+
+// Package compare is the ground-truth suite's oracle side, it loads cases, expands their runs, normalizes what the clouds built and compares the two sides
+// it never imports anything else of setdrift-engine, oracle_guard_test.go in the directory above holds it to that
+package compare
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"sigs.k8s.io/yaml"
+)
+
+// Case is one case.yaml, a manifest applied on a source cluster, what the cloud should build for it, and what a translation should build on each target
+type Case struct {
+	// ID names the case, its category and name, like lb/aks-internal, and is its directory under cases/
+	ID string `json:"id"`
+	// Phase is the build phase the case belongs to, like 1 or 1b
+	Phase string `json:"phase"`
+	// Covers are the inventory ids and families the case proves, checked by the completeness gate
+	Covers []string `json:"covers"`
+	// Members are the families a group in Covers stands for, a case covering a group runs each of them
+	Members []string `json:"members,omitempty"`
+	// Source is where the manifest is applied first
+	Source Source `json:"source"`
+	// Probe is the registered probe that reads what the cloud built, the same one runs on the target
+	Probe string `json:"probe"`
+	// TargetProbe is another probe for the target, when what the target shows is read another way, like the IngressClass a translated Ingress names
+	TargetProbe string `json:"targetProbe,omitempty"`
+	// Expect is the hand-written answer with the evidence it rests on
+	Expect Expect `json:"expect"`
+	// Translate says which targets the export is translated for, and how
+	Translate *Translate `json:"translate,omitempty"`
+	// Meaning is how the target's fact is judged, same, declared-loss, expected or source-only
+	Meaning string `json:"meaning"`
+	// Compare are the fact fields meaning same compares, exposure when empty
+	Compare []string `json:"compare,omitempty"`
+	// Loss is the one difference a declared-loss case expects, and the words translate's README must say about it
+	Loss *Loss `json:"loss,omitempty"`
+	// Export is a check of the export's own files against the source fact, for the cases about reading the source
+	Export *ExportCheck `json:"export,omitempty"`
+	// Dir is the case's directory, set by the loader
+	Dir string `json:"-"`
+}
+
+// Source is the cluster a case applies its manifest on first
+type Source struct {
+	// Cloud is aws, azure or gcp
+	Cloud string `json:"cloud"`
+	// Cluster is which cluster of the cloud, fixture (the default) or a per-run one, auto-mode, autopilot, aks-automatic or aks-standard
+	Cluster string `json:"cluster,omitempty"`
+	// Needs are the capabilities the cluster must have on, a case is skipped with the reason when one is off
+	Needs []string `json:"needs,omitempty"`
+	// Manifest is the file applied, relative to the case's directory
+	Manifest string `json:"manifest"`
+	// Object is what the probe reads, kind/name in the case's namespace, like service/shop
+	Object string `json:"object"`
+}
+
+// Expect is the hand-written answer, never one setdrift wrote
+type Expect struct {
+	// Source is the fact the source cloud must show, by field
+	Source map[string]string `json:"source,omitempty"`
+	// Target is the fact each target must show, for meaning expected
+	Target map[string]string `json:"target,omitempty"`
+	// Options is the fact each target must show for each choice of a decision
+	Options map[string]map[string]string `json:"options,omitempty"`
+	// Evidence is where the answer comes from, a docs URL with its read date or a controller's repo@tag path:line
+	Evidence []string `json:"evidence"`
+}
+
+// Translate says how the source's export is translated
+type Translate struct {
+	// Targets are the platforms translated for, eks, aks or gke, with a variant after a slash, like eks/auto-mode
+	Targets []string `json:"targets"`
+	// TargetNeeds are capabilities a target cluster must have on, by target, the run for that target is skipped when one is off
+	TargetNeeds map[string][]string `json:"targetNeeds,omitempty"`
+	// Args are more flags for setdrift translate, like --mode match
+	Args []string `json:"args,omitempty"`
+	// Decisions are the decisions the case answers, each option a run of its own, {ns} in a feature is the case's namespace
+	Decisions map[string][]string `json:"decisions,omitempty"`
+}
+
+// Loss is the one difference a declared-loss case expects on the target
+type Loss struct {
+	// Field is the fact field that differs
+	Field string `json:"field"`
+	// Readme is words the translation's README must hold about it
+	Readme string `json:"readme"`
+}
+
+// ExportCheck is a check that the export says what the source cloud says
+type ExportCheck struct {
+	// File is the export's file, relative to the cluster's directory in the export, a glob
+	File string `json:"file"`
+	// Contains are fact fields whose source values the file must hold, without regard to case
+	Contains []string `json:"contains"`
+}
+
+// the meanings a case can take
+const (
+	MeaningSame         = "same"
+	MeaningDeclaredLoss = "declared-loss"
+	MeaningExpected     = "expected"
+	MeaningSourceOnly   = "source-only"
+)
+
+// the clusters a case can run on, fixture is the standing one, the rest are made and deleted per run
+var clusters = []string{"fixture", "auto-mode", "autopilot", "aks-automatic", "aks-standard"}
+
+// the targets a translation can be for
+var targets = []string{"eks", "eks/standard", "eks/auto-mode", "aks", "gke", "gke/autopilot"}
+
+// the phases cases are built in, from design.md
+var phases = []string{"1", "1b", "2", "3", "4", "5", "6", "7", "8"}
+
+var (
+	idPattern      = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*/[a-z0-9]+(-[a-z0-9]+)*$`)
+	urlEvidence    = regexp.MustCompile(`^https://\S+ read (\d{4}-\d{2}-\d{2})$`)
+	sourceEvidence = regexp.MustCompile(`^[\w.-]+/[\w.-]+@v?[\w.-]+ \S+:\d+(-\d+)?(,\d+(-\d+)?)*$`)
+	featurePattern = regexp.MustCompile(`^[a-z-]+/`)
+	needPattern    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	objectPattern  = regexp.MustCompile(`^[a-z.]+/[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+	errNoEvidence  = errors.New("has no evidence, a case without evidence doesnt load")
+)
+
+// CheckEvidence takes one evidence line and says why it isnt pinned, nil when it is
+// a docs URL needs the date it was read, a source line needs repo@tag and path:line, so a reader can find exactly what was read
+func CheckEvidence(e string, now time.Time) error {
+	if m := urlEvidence.FindStringSubmatch(e); m != nil {
+		d, err := time.Parse("2006-01-02", m[1])
+		if err != nil {
+			return fmt.Errorf("evidence %q has a read date that isnt a date", e)
+		}
+		// checking if the read date is after today, if so it was never read
+		if d.After(now) {
+			return fmt.Errorf("evidence %q was read in the future", e)
+		}
+		return nil
+	}
+	if sourceEvidence.MatchString(e) {
+		return nil
+	}
+	return fmt.Errorf("evidence %q is neither a docs URL with \"read YYYY-MM-DD\" nor owner/repo@tag path:line", e)
+}
+
+// EvidenceDate takes an evidence line and gives back its read date, zero for a source line, which is pinned by its tag
+func EvidenceDate(e string) time.Time {
+	if m := urlEvidence.FindStringSubmatch(e); m != nil {
+		d, _ := time.Parse("2006-01-02", m[1])
+		return d
+	}
+	return time.Time{}
+}
+
+// LoadCases takes the cases directory and reads every case.yaml under it, failing on the first that doesnt check
+func LoadCases(dir string, now time.Time) ([]*Case, error) {
+	var out []*Case
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || d.Name() != "case.yaml" {
+			return nil
+		}
+		c, err := LoadCase(p, now)
+		if err != nil {
+			return err
+		}
+		// checking that the case sits in the directory its id names, so ids stay unique
+		rel, _ := filepath.Rel(dir, filepath.Dir(p))
+		if filepath.ToSlash(rel) != c.ID {
+			return fmt.Errorf("%s: id %s isnt its directory %s", p, c.ID, filepath.ToSlash(rel))
+		}
+		out = append(out, c)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// LoadCase takes a case.yaml path and reads and checks it
+func LoadCase(p string, now time.Time) (*Case, error) {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	var c Case
+	if err := yaml.UnmarshalStrict(b, &c); err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	c.Dir = filepath.Dir(p)
+	if err := c.check(now); err != nil {
+		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	return &c, nil
+}
+
+// check takes today and says what is wrong with the case, every rule of design.md that a file can show
+func (c *Case) check(now time.Time) error {
+	if !idPattern.MatchString(c.ID) {
+		return fmt.Errorf("id %q isnt category/name in lowercase", c.ID)
+	}
+	if !slices.Contains(phases, c.Phase) {
+		return fmt.Errorf("phase %q isnt one of %v", c.Phase, phases)
+	}
+	if len(c.Covers) == 0 {
+		return errors.New("covers nothing")
+	}
+	for _, cv := range c.Covers {
+		// checking if a cover is a group, if so the case must list the members it runs
+		if strings.Contains(cv, "*") && len(c.Members) == 0 {
+			return fmt.Errorf("covers group %s but lists no members it runs", cv)
+		}
+	}
+	if err := c.Source.check(c.Dir); err != nil {
+		return err
+	}
+	p, ok := Probes[c.Probe]
+	if !ok {
+		return fmt.Errorf("probe %q isnt registered", c.Probe)
+	}
+	if len(c.Expect.Evidence) == 0 {
+		return errNoEvidence
+	}
+	for _, e := range c.Expect.Evidence {
+		if err := CheckEvidence(e, now); err != nil {
+			return err
+		}
+	}
+	if len(c.Expect.Source) == 0 {
+		return errors.New("expects nothing of the source, the source probe is what makes it ground truth")
+	}
+	if err := fieldsOf(c.Probe, p, c.Expect.Source); err != nil {
+		return err
+	}
+	tp := c.TargetProbeName()
+	tpr, ok := Probes[tp]
+	if !ok {
+		return fmt.Errorf("target probe %q isnt registered", tp)
+	}
+	for _, m := range append([]map[string]string{c.Expect.Target}, optionFacts(c)...) {
+		if err := fieldsOf(tp, tpr, m); err != nil {
+			return err
+		}
+	}
+	if c.TargetProbe != "" && c.Meaning == MeaningSame {
+		return errors.New("compares the same fields of two different probes, use meaning expected with a target probe")
+	}
+	return c.checkMeaning()
+}
+
+// fieldsOf says whether every field of an expected fact is one the probe reads
+func fieldsOf(name string, p Probe, m map[string]string) error {
+	for f := range m {
+		if !slices.Contains(p.Fields, f) {
+			return fmt.Errorf("field %s isnt one probe %s reads, it reads %v", f, name, p.Fields)
+		}
+	}
+	return nil
+}
+
+// optionFacts gives back the expected fact of each decision option
+func optionFacts(c *Case) []map[string]string {
+	var out []map[string]string
+	for _, m := range c.Expect.Options {
+		out = append(out, m)
+	}
+	return out
+}
+
+// TargetProbeName gives back the probe run on each target, the case's probe unless it names another
+func (c *Case) TargetProbeName() string {
+	if c.TargetProbe != "" {
+		return c.TargetProbe
+	}
+	return c.Probe
+}
+
+// checkMeaning says what is wrong with the case's meaning and what it needs for it
+func (c *Case) checkMeaning() error {
+	if c.Meaning == MeaningSourceOnly {
+		if c.Translate != nil {
+			return errors.New("is source-only but translates")
+		}
+		return c.checkExport()
+	}
+	if c.Translate == nil || len(c.Translate.Targets) == 0 {
+		return fmt.Errorf("meaning %q needs translate targets", c.Meaning)
+	}
+	for _, t := range c.Translate.Targets {
+		if !slices.Contains(targets, t) {
+			return fmt.Errorf("target %q isnt one of %v", t, targets)
+		}
+	}
+	for t, needs := range c.Translate.TargetNeeds {
+		if !slices.Contains(c.Translate.Targets, t) {
+			return fmt.Errorf("targetNeeds names %s, which isnt a target", t)
+		}
+		for _, n := range needs {
+			if !needPattern.MatchString(n) {
+				return fmt.Errorf("target need %q isnt a capability name", n)
+			}
+		}
+	}
+	for f, opts := range c.Translate.Decisions {
+		if !featurePattern.MatchString(f) || len(opts) == 0 {
+			return fmt.Errorf("decision %q needs a prefix/ feature and options", f)
+		}
+		for _, o := range opts {
+			if _, ok := c.Expect.Options[o]; !ok {
+				return fmt.Errorf("decision %s option %s has no expected target fact under expect.options", f, o)
+			}
+		}
+	}
+	if len(c.Translate.Decisions) > 1 {
+		return errors.New("answers more than one decision, options of one decision are compared against expect.options, split the case")
+	}
+	switch c.Meaning {
+	case MeaningSame:
+		if c.Loss != nil {
+			return errors.New("is same but declares a loss")
+		}
+	case MeaningDeclaredLoss:
+		if c.Loss == nil || c.Loss.Field == "" || c.Loss.Readme == "" {
+			return errors.New("is declared-loss but has no loss field and readme words")
+		}
+		if !slices.Contains(Probes[c.Probe].Fields, c.Loss.Field) {
+			return fmt.Errorf("loss field %s isnt one probe %s reads", c.Loss.Field, c.Probe)
+		}
+	case MeaningExpected:
+		if len(c.Expect.Target) == 0 && len(c.Translate.Decisions) == 0 {
+			return errors.New("is expected but has no expect.target")
+		}
+	default:
+		return fmt.Errorf("meaning %q isnt same, declared-loss, expected or source-only", c.Meaning)
+	}
+	for _, f := range c.Compare {
+		if !slices.Contains(Probes[c.Probe].Fields, f) {
+			return fmt.Errorf("compare field %s isnt one probe %s reads", f, c.Probe)
+		}
+	}
+	return c.checkExport()
+}
+
+// checkExport says what is wrong with the case's export check
+func (c *Case) checkExport() error {
+	if c.Export == nil {
+		return nil
+	}
+	if c.Export.File == "" || len(c.Export.Contains) == 0 {
+		return errors.New("export check needs a file and fields it contains")
+	}
+	for _, f := range c.Export.Contains {
+		if !slices.Contains(Probes[c.Probe].Fields, f) {
+			return fmt.Errorf("export check field %s isnt one probe %s reads", f, c.Probe)
+		}
+	}
+	return nil
+}
+
+// check takes the case's directory and says what is wrong with its source
+func (s *Source) check(dir string) error {
+	if !slices.Contains([]string{"aws", "azure", "gcp"}, s.Cloud) {
+		return fmt.Errorf("source cloud %q isnt aws, azure or gcp", s.Cloud)
+	}
+	if s.Cluster == "" {
+		s.Cluster = "fixture"
+	}
+	if !slices.Contains(clusters, s.Cluster) {
+		return fmt.Errorf("source cluster %q isnt one of %v", s.Cluster, clusters)
+	}
+	for _, n := range s.Needs {
+		if !needPattern.MatchString(n) {
+			return fmt.Errorf("need %q isnt a capability name", n)
+		}
+	}
+	if s.Manifest == "" || filepath.IsAbs(s.Manifest) || strings.Contains(s.Manifest, "..") {
+		return fmt.Errorf("manifest %q must be a file in the case's directory", s.Manifest)
+	}
+	if _, err := os.Stat(filepath.Join(dir, s.Manifest)); err != nil {
+		return fmt.Errorf("manifest: %w", err)
+	}
+	if !objectPattern.MatchString(s.Object) {
+		return fmt.Errorf("object %q isnt kind/name", s.Object)
+	}
+	return nil
+}
+
+// CompareFields gives back the fields meaning same compares
+func (c *Case) CompareFields() []string {
+	if len(c.Compare) > 0 {
+		return c.Compare
+	}
+	return []string{"exposure"}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

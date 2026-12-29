@@ -1,0 +1,16 @@
+id: pr/aks-fixture-platform
+phase: "1"
+covers: [PR1]
+source: {cloud: azure, manifest: source.yaml, object: service/shop}
+probe: cluster-platform
+expect:
+  source: {platform: aks}
+  evidence:
+    - "https://learn.microsoft.com/en-us/azure/aks/azure-cni-overlay read 2026-12-29"
+meaning: source-only
+export:
+  file: cluster_profile/README.md
+  contains: [platform]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

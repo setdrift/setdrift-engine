@@ -1,0 +1,24 @@
+id: lb/eks-scheme-internal
+phase: "1"
+covers:
+  - LB1
+  - eks/translate/loadBalancer/internalValues
+  - aks/translate/loadBalancer/internal
+  - gke/translate/loadBalancer/internal
+source:
+  cloud: aws
+  needs: [lbc, internal-elb-subnets]
+  manifest: source.yaml
+  object: service/shop
+probe: lb-exposure
+expect:
+  source: {exposure: internal, controller: aws-load-balancer-controller}
+  evidence:
+    - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/ read 2026-12-29"
+translate:
+  targets: [aks, gke]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

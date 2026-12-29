@@ -1,0 +1,22 @@
+# the class translate writes on EKS exists there, installed by the LBC, and names the LBC's controller
+id: ingress/gke-class-on-eks
+phase: "1b"
+covers: [IN4, handler/networking.k8s.io/IngressClass]
+source: {cloud: gcp, manifest: source.yaml, object: ingress/shop}
+probe: ingress-exposure
+targetProbe: ingress-class
+expect:
+  source: {exposure: external}
+  target: {class_exists: "true", controller: ingress.k8s.aws/alb}
+  evidence:
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/ingress read 2026-12-29"
+    - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/ingress_class/ read 2026-12-29"
+translate:
+  targets: [eks/standard]
+  targetNeeds:
+    eks/standard: [lbc]
+  args: ["--mode", match]
+meaning: expected
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

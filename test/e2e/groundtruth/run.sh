@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+# runs the ground-truth suite, which proves each exposure rule against what the real cloud builds, never against setdrift's own tables
+# for each case it applies the source manifest on the source cluster, reads what the cloud built, exports and translates it,
+# applies each translation on its target, reads what that cloud built, and has gt judge the two facts against the case
+#
+#   run.sh [--cloud all|aws|azure|gcp] [--phase 1|1b|...] [--case <glob>] [--run <id>] [--dry-run] [--release] [--gcp-credit <dollars>]
+#
+# --dry-run prints the plan, the skips and the estimate with every capability assumed on, it calls no cloud and no cluster
+# a real run bills, so it needs GT_OWNER_OK=1, the owner's go-ahead for this run, and refuses without it before any call
+# --release fails on any skip, any case without a pass or declared loss, and a gate that isnt strict, as release step 3a asks
+#
+# the clusters are the standing fixtures, which the suite never creates, scales, stops or deletes
+#   aws    sd-aws-fixture-eks in us-east-2, profile setdrift, its kubeconfig ~/.kube/sd-aws-fixture-eks
+#   azure  setdrift-fixture in setdrift-fixtures-rg, the test's own namespaces and what AKS builds in its own MC_ group only
+#   gcp    sd-gcp-fixture-gke in us-central1-a, its project from FIXTURE_GCP_PROJECT
+# testclusters.sh up fixture, from PR #507, brings a fixture's nodes up first, a fixture without Ready nodes counts as down and its cases are skipped
+# a per-run cluster, like EKS Auto Mode or GKE Autopilot, is used only when GT_KUBECONFIG_<CLOUD>_<CLUSTER> and GT_NAME_<CLOUD>_<CLUSTER> name it,
+# like GT_KUBECONFIG_AWS_AUTO_MODE, made and deleted by the caller, otherwise its cases are skipped
+#
+# everything a run makes sits in namespaces sd-gt-<run>-, labeled setdrift.io/e2e-run=<run>, and is deleted when it ends, in the trap
+# the cloud resources the clusters built for it are then swept by their tags, see lib/sweep.sh
+# the results are in ~/.cache/setdrift-e2e/groundtruth-<run>, results.tsv first
+# it runs on the bash 3.2 macOS ships, so no associative arrays or mapfile
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+# shellcheck source=../e2e-lib.sh
+source "$here/../e2e-lib.sh"
+gt_lib=$here/lib
+# shellcheck source=lib/kube.sh
+source "$gt_lib/kube.sh"
+# the probe files set each cloud's names, their probe_ functions are sourced again per call in kube.sh's gt_probe
+# shellcheck source=lib/probe-aws.sh
+source "$gt_lib/probe-aws.sh"
+# shellcheck source=lib/probe-azure.sh
+source "$gt_lib/probe-azure.sh"
+# shellcheck source=lib/probe-gcp.sh
+source "$gt_lib/probe-gcp.sh"
+# shellcheck source=lib/sweep.sh
+source "$gt_lib/sweep.sh"
+# fixture-cloud.sh holds the deletes the sweep uses, it comes with PR #507
+if [[ -f $here/../fixture-cloud.sh ]]; then
+  # shellcheck source=/dev/null
+  source "$here/../fixture-cloud.sh"
+fi
+
+cloud=all phase="" glob="" gt_run="" dry=0 release=0 credit=""
+while (($#)); do
+  case $1 in
+    --cloud) cloud=$2; shift 2 ;;
+    --phase) phase=$2; shift 2 ;;
+    --case) glob=$2; shift 2 ;;
+    --run) gt_run=$2; shift 2 ;;
+    --dry-run) dry=1; shift ;;
+    --release) release=1; shift ;;
+    --gcp-credit) credit=$2; shift 2 ;;
+    *) say "unknown argument $1, see the top of $0"; exit 2 ;;
+  esac
+done
+case $cloud in all | aws | azure | gcp) ;; *) say "the cloud is all, aws, azure or gcp, not $cloud"; exit 2 ;; esac
+[[ -n $gt_run ]] || gt_run=$(date -u +%m%d%H%M)$(od -An -N1 -tx1 /dev/urandom | tr -d ' \n')
+[[ $gt_run =~ ^[a-z0-9]{4,12}$ ]] || { say "REFUSED: the run id $gt_run isnt 4 to 12 lowercase letters and digits"; exit 2; }
+
+gt_work=${GT_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/groundtruth-$gt_run}
+mkdir -p "$gt_work"
+cases=$here/cases
+gt=$gt_work/gt
+setdrift=$root/bin/setdrift
+say "run $gt_run, its folder $gt_work"
+
+say "building gt"
+(cd "$root" && go build -o "$gt" ./test/e2e/groundtruth/compare/cmd/gt)
+"$gt" validate --cases "$cases"
+
+say "checking the oracle reads nothing of setdrift's tables, and every family has a case or a dated waiver"
+gate_env=()
+((release)) && gate_env=(GT_STRICT=1 "GT_RELEASE=${GT_RELEASE:?a release run sets GT_RELEASE to the version it tags}")
+(cd "$root" && env ${gate_env[@]+"${gate_env[@]}"} go test -count=1 ./test/e2e/groundtruth/ -run 'TestCompleteness|TestOracle|TestGuard') >"$gt_work/gate.log" 2>&1 ||
+  { tail -30 "$gt_work/gate.log" >&2; say "FAILED: the gate, see $gt_work/gate.log"; exit 1; }
+
+plan_args=(--cases "$cases" --run "$gt_run" --cloud "$cloud" --phase "$phase" --case "$glob")
+if ((dry)); then
+  say "dry run, every capability assumed on, no cloud or cluster is called"
+  "$gt" plan "${plan_args[@]}" --assume-all >"$gt_work/plan.jsonl"
+  jq -r '"\(.cloud) \(.cluster) \(.case) \(.probe) runs=\((.runs // []) | map(.target + (if .choice then "+" + .choice else "" end)) | join(","))"' "$gt_work/plan.jsonl"
+  say "the plan is in $gt_work/plan.jsonl"
+  exit 0
+fi
+
+[[ ${GT_OWNER_OK:-} == 1 ]] || { say "REFUSED: a real run bills the clouds, set GT_OWNER_OK=1 once the owner has said yes to this run"; exit 1; }
+(cd "$root" && make build >/dev/null)
+
+# gt_upper takes a name and prints it as an environment variable's part, auto-mode as AUTO_MODE
+gt_upper() { tr 'a-z-' 'A-Z_' <<<"$1"; }
+
+# gt_kubeconfig takes a cloud and a cluster and prints its kubeconfig file, empty when the run has none for it
+gt_kubeconfig() {
+  local var
+  var=GT_KUBECONFIG_$(gt_upper "$1")_$(gt_upper "$2")
+  if [[ -n ${!var:-} ]]; then
+    echo "${!var}"
+  elif [[ $2 == fixture ]]; then
+    case $1 in
+      aws) echo "$HOME/.kube/$gt_aws_cluster" ;;
+      azure) echo "$HOME/.kube/$gt_az_cluster" ;;
+      gcp) echo "$HOME/.kube/$gt_gcp_cluster" ;;
+    esac
+  fi
+}
+
+# gt_target_cloud and gt_target_cluster take a translate target, like eks/auto-mode, and print its cloud and the cluster its run applies on
+# they follow compare.TargetCloud and compare.TargetCluster, EKS's default variant is Auto Mode
+gt_target_cloud() { case $1 in eks*) echo aws ;; aks*) echo azure ;; gke*) echo gcp ;; esac; }
+gt_target_cluster() { case $1 in eks | eks/auto-mode) echo auto-mode ;; gke/autopilot) echo autopilot ;; *) echo fixture ;; esac; }
+
+# gt_cluster_up takes a kubeconfig and succeeds when the cluster answers and has a Ready node
+gt_cluster_up() {
+  [[ -f $1 ]] || return 1
+  kubectl --kubeconfig "$1" --request-timeout=30s get nodes -o json 2>/dev/null |
+    jq -e '[.items[] | select(any(.status.conditions[]; .type == "Ready" and .status == "True"))] | length > 0' >/dev/null
+}
+
+say "reading which clusters are up and what they have, read-only"
+gt_caps='{}'
+used=()
+for c in aws azure gcp; do
+  for cl in fixture auto-mode autopilot aks-automatic aks-standard; do
+    kc=$(gt_kubeconfig "$c" "$cl")
+    if [[ -z $kc ]] || ! gt_cluster_up "$kc"; then continue; fi
+    case $c in
+      aws) have=$(gt_aws_caps "$kc") || have='[]' ;;
+      azure) have=$(gt_azure_caps) || have='[]' ;;
+      gcp) have=$(gt_gcp_caps) || have='[]' ;;
+    esac
+    gt_caps=$(jq -c --arg c "$c" --arg cl "$cl" --argjson h "$have" '.[$c][$cl] = $h' <<<"$gt_caps")
+    used+=("$kc")
+  done
+done
+printf '%s\n' "$gt_caps" >"$gt_work/caps.json"
+say "capabilities $gt_caps"
+
+# cleanup deletes the run's namespaces on every cluster it used, then sweeps the clouds, and gives the locks back
+# it runs on every exit, and a cloud resource left stops the run for the owner
+cleanup() {
+  local rc=$? kc c
+  rc=$(e2e_rc "$rc")
+  trap - EXIT
+  trap '' INT TERM
+  say "cleaning up run $gt_run"
+  for kc in ${used[@]+"${used[@]}"}; do
+    gt_cleanup_cluster "$kc" || { say "WARNING: a namespace of run $gt_run on $kc didnt go"; rc=1; }
+  done
+  for c in $clouds; do
+    gt_sweep "$c" || rc=1
+  done
+  for c in ${gt_locks[@]+"${gt_locks[@]}"}; do rm -rf "$c"; done
+  exit "$rc"
+}
+
+credit_args=()
+[[ -n $credit ]] && credit_args=(--gcp-credit "$credit")
+release_args=()
+((release)) && release_args=(--release)
+"$gt" plan "${plan_args[@]}" --caps "$gt_work/caps.json" ${release_args[@]+"${release_args[@]}"} ${credit_args[@]+"${credit_args[@]}"} >"$gt_work/plan.jsonl"
+
+# the clouds the run touches, its sources' and its targets', each locked so two runs never race on one, and each swept at the end
+clouds=$(jq -r '.cloud, (.runs // [] | .[].target)' "$gt_work/plan.jsonl" | while read -r t; do
+  case $t in aws | eks*) echo aws ;; azure | aks*) echo azure ;; gcp | gke*) echo gcp ;; esac
+done | sort -u | tr '\n' ' ')
+gt_locks=()
+for c in $clouds; do
+  e2e_lock "groundtruth-$c"
+  gt_locks+=("$e2e_lock_dir")
+done
+e2e_stay_awake
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# gt_profile takes a target and the folder to write in, and prints the target profile it needs, empty when --to is enough
+# a variant, or a target on the source's own platform, needs one, translate says so
+gt_profile() {
+  local t=$1 dir=$2 platform variant region
+  case $t in
+    eks/standard | eks/auto-mode) platform=eks variant=${t#eks/} region=$gt_aws_region ;;
+    gke/autopilot) platform=gke variant=autopilot region=${gt_gcp_zone%-*} ;;
+    *) return 0 ;;
+  esac
+  printf 'apiVersion: setdrift.io/v1alpha1\nkind: TargetProfile\ntarget:\n  platform: %s\n  variant: %s\n  region: %s\n' "$platform" "$variant" "$region" >"$dir/target-profile.yaml"
+  echo "$dir/target-profile.yaml"
+}
+
+# gt_error_fact takes the fact file, case, side, run key, cloud, probe and the error, and writes a fact that judges as a failure
+gt_error_fact() {
+  jq -cn --arg case "$2" --arg side "$3" --arg run "$4" --arg cloud "$5" --arg probe "$6" --arg e "$7" \
+    '{case: $case, side: $side, run: $run, cloud: $cloud, probe: $probe, raw: {}, error: $e}' >"$1"
+}
+
+# gt_translate takes the case's folder, the run as JSON and the case's translate arguments as JSON, and translates a copy of the export for it
+# it answers the run's decision with gt choose, and prints the translation's folder, failing with why when translate cant finish
+gt_translate() {
+  local dir=$1 run=$2 args=$3 key target feature choice out profile tdir left
+  key=$(jq -r '.case + "@" + .target + (if .choice then "+" + .choice else "" end)' <<<"$run")
+  target=$(jq -r .target <<<"$run")
+  feature=$(jq -r '.feature // ""' <<<"$run")
+  choice=$(jq -r '.choice // ""' <<<"$run")
+  out=$dir/runs/$(tr '/@+' '---' <<<"$key")
+  rm -rf "$out"
+  mkdir -p "$out"
+  cp -R "$dir/export" "$out/export"
+  local flags=()
+  profile=$(gt_profile "$target" "$out")
+  if [[ -n $profile ]]; then flags=(--target-profile "$profile"); else flags=(--to "${target%%/*}"); fi
+  while read -r a; do [[ -n $a ]] && flags+=("$a"); done < <(jq -r '.[]' <<<"$args")
+  if ! "$setdrift" translate "$out/export" "${flags[@]}" >"$out/translate.log" 2>&1; then
+    tdir=$(find "$out"/export/clusters -mindepth 3 -maxdepth 3 -path '*/translations/*' -type d | head -1)
+    [[ -f $tdir/translate-decisions.yaml ]] || { echo "translate failed, $(tail -1 "$out/translate.log")"; return 1; }
+    if [[ -n $feature ]]; then
+      "$gt" choose --file "$tdir/translate-decisions.yaml" --feature "$feature" --option "$choice" || { echo "translate didnt ask $feature with $choice"; return 1; }
+    fi
+    left=$("$gt" pending --file "$tdir/translate-decisions.yaml" | tr '\n' ' ')
+    [[ -z $left ]] || { echo "translate asked ${left% }, which the case doesnt answer"; return 1; }
+    "$setdrift" translate "$out/export" "${flags[@]}" >>"$out/translate.log" 2>&1 || { echo "translate failed with the decision made, $(tail -1 "$out/translate.log")"; return 1; }
+  elif [[ -n $feature ]]; then
+    echo "translate finished without asking $feature"
+    return 1
+  fi
+  find "$out"/export/clusters -mindepth 3 -maxdepth 3 -path '*/translations/*' -type d | head -1
+}
+
+# gt_case takes one plan item as JSON and runs the case, its results appended to the lane's results file
+gt_case() {
+  local item=$1 results=$2 id cloud cluster ns manifest object probe tprobe after dl tdl args efile kc dir key why run
+  id=$(jq -r .case <<<"$item")
+  cloud=$(jq -r .cloud <<<"$item")
+  cluster=$(jq -r .cluster <<<"$item")
+  ns=$(jq -r .namespace <<<"$item")
+  manifest=$here/$(jq -r .manifest <<<"$item")
+  object=$(jq -r .object <<<"$item")
+  probe=$(jq -r .probe <<<"$item")
+  tprobe=$(jq -r .targetProbe <<<"$item")
+  after=$(jq -r '.afterExport // false' <<<"$item")
+  dl=$(jq -r .deadlineSeconds <<<"$item")
+  tdl=$(jq -r .targetDeadlineSeconds <<<"$item")
+  args=$(jq -c '.args // []' <<<"$item")
+  efile=$(jq -r '.exportFile // ""' <<<"$item")
+  # recording each skipped run, which covers nothing
+  while IFS=$'\t' read -r key why; do
+    [[ -n $key ]] && "$gt" skip --case "$id" --key "$key" --why "$why" --out "$results"
+  done < <(jq -r '(.skippedRuns // {}) | to_entries[] | [.key, .value] | @tsv' <<<"$item")
+  why=$(jq -r '.skipped // ""' <<<"$item")
+  if [[ -n $why ]]; then
+    "$gt" skip --case "$id" --key "" --why "$why" --out "$results"
+    return 0
+  fi
+  say "case $id on $cloud $cluster, in $ns"
+  kc=$(gt_kubeconfig "$cloud" "$cluster")
+  dir=$gt_work/cases/$(tr '/' '-' <<<"$id")
+  mkdir -p "$dir"
+  # the cluster-platform probe of a per-run cluster reads that cluster by its name
+  local nvar
+  nvar=GT_NAME_$(gt_upper "$cloud")_$(gt_upper "$cluster")
+  export GT_AWS_PROBE_CLUSTER="" GT_GCP_PROBE_CLUSTER="" GT_AZURE_PROBE_CLUSTER=""
+  [[ $cluster == fixture ]] || export "GT_$(gt_upper "$cloud")_PROBE_CLUSTER=${!nvar:-}"
+  if ! gt_apply "$kc" "$ns" "$manifest" >>"$dir/apply.log" 2>&1; then
+    gt_error_fact "$dir/source.json" "$id" source "" "$cloud" "$probe" "applying the source manifest failed, see $dir/apply.log"
+  elif [[ $after != true ]]; then
+    gt_probe "$cloud" "$probe" "$kc" "$ns" "$object" "$dl" "$dir/source.json" "$id" source "" "$manifest" || true
+  fi
+  rm -rf "$dir/export"
+  if ! "$setdrift" export --kubeconfig "$kc" -n "$ns" -o "$dir/export" >"$dir/export.log" 2>&1; then
+    gt_error_fact "$dir/source.json" "$id" source "" "$cloud" "$probe" "setdrift export failed, see $dir/export.log"
+  elif [[ $after == true ]]; then
+    gt_probe "$cloud" "$probe" "$kc" "$ns" "$object" "$dl" "$dir/source.json" "$id" source "" "$manifest" || true
+  fi
+  if [[ $(jq '(.runs // []) | length' <<<"$item") == 0 ]]; then
+    local exp=$dir/export.txt
+    : >"$exp"
+    if [[ -n $efile ]]; then
+      # shellcheck disable=SC2086 # the export file is a glob
+      cat "$dir"/export/clusters/*/$efile >"$exp" 2>/dev/null || true
+    fi
+    "$gt" judge --cases "$cases" --run "$gt_run" --case "$id" --source "$dir/source.json" --export "$exp" --out "$results" >&2
+    return 0
+  fi
+  while read -r run; do
+    [[ -n $run ]] || continue
+    local target tcloud tcluster tkc tns tdir tfact
+    key=$(jq -r '.case + "@" + .target + (if .choice then "+" + .choice else "" end)' <<<"$run")
+    target=$(jq -r .target <<<"$run")
+    tcloud=$(gt_target_cloud "$target")
+    tcluster=$(gt_target_cluster "$target")
+    tkc=$(gt_kubeconfig "$tcloud" "$tcluster")
+    tns=$(jq -r .namespace <<<"$run")
+    tfact=$dir/target-$(tr '/@+' '---' <<<"$key").json
+    export GT_AWS_PROBE_CLUSTER="" GT_GCP_PROBE_CLUSTER="" GT_AZURE_PROBE_CLUSTER=""
+    nvar=GT_NAME_$(gt_upper "$tcloud")_$(gt_upper "$tcluster")
+    [[ $tcluster == fixture ]] || export "GT_$(gt_upper "$tcloud")_PROBE_CLUSTER=${!nvar:-}"
+    if ! tdir=$(gt_translate "$dir" "$run" "$args"); then
+      gt_error_fact "$tfact" "$id" target "$key" "$tcloud" "$tprobe" "$tdir"
+    elif ! gt_apply_overlay "$tkc" "$tdir" "$ns" "$tns" >>"$dir/apply.log" 2>&1; then
+      gt_error_fact "$tfact" "$id" target "$key" "$tcloud" "$tprobe" "applying the translation failed, see $dir/apply.log"
+    else
+      gt_probe "$tcloud" "$tprobe" "$tkc" "$tns" "$object" "$tdl" "$tfact" "$id" target "$key" "$manifest" || true
+    fi
+    local readme=""
+    [[ -f $tdir/README.md ]] && readme=$tdir/README.md
+    "$gt" judge --cases "$cases" --run "$gt_run" --case "$id" --source "$dir/source.json" --target "$tfact" --key "$key" \
+      --readme "$readme" --out "$results" >&2
+  done < <(jq -c '.runs[]' <<<"$item")
+}
+
+# a lane runs one cloud's cases in order, the three lanes run side by side since their namespaces never meet
+pids=()
+for c in $clouds; do
+  (
+    while read -r item; do
+      [[ -n $item ]] && gt_case "$item" "$gt_work/results-$c.jsonl"
+    done < <(jq -c --arg c "$c" 'select(.cloud == $c)' "$gt_work/plan.jsonl")
+  ) >"$gt_work/lane-$c.log" 2>&1 &
+  pids+=($!)
+done
+lane_fail=0
+for p in "${pids[@]}"; do wait "$p" || lane_fail=1; done
+((lane_fail == 0)) || say "WARNING: a lane failed, see $gt_work/lane-*.log"
+
+cat "$gt_work"/results-*.jsonl >"$gt_work/results.jsonl" 2>/dev/null || : >"$gt_work/results.jsonl"
+report_args=(--cases "$cases" --results "$gt_work/results.jsonl" --tsv "$gt_work/results.tsv" --cloud "$cloud" --phase "$phase" --case "$glob")
+"$gt" report "${report_args[@]}" ${release_args[@]+"${release_args[@]}"}
+say "results in $gt_work/results.tsv"
+((lane_fail == 0)) || exit 1
+e2e_done=1
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

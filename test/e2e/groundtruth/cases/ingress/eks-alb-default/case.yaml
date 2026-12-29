@@ -1,0 +1,22 @@
+id: ingress/eks-alb-default
+phase: "1b"
+covers: [IN2, eks/translate/ingress/default, eks/translate/ingress/internalValues]
+source:
+  cloud: aws
+  needs: [lbc, internal-elb-subnets]
+  manifest: source.yaml
+  object: ingress/shop
+probe: ingress-exposure
+expect:
+  source: {exposure: internal, controller: aws-load-balancer-controller}
+  evidence:
+    - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/ read 2026-12-29"
+translate:
+  targets: [gke]
+  targetNeeds:
+    gke: [proxy-only-subnet]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

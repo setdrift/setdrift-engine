@@ -1,0 +1,24 @@
+# the LBC's scheme key on a GKE Ingress, GKE ignores it, so a translation to EKS must not make the ALB internal
+id: ingress/gke-foreign-alb-key
+phase: "1b"
+covers:
+  - IN5
+  - PK3
+  - keys/eks/annotation/alb.ingress.kubernetes.io/
+  - eks/markers/ingressAnnotationPrefixes
+source: {cloud: gcp, manifest: source.yaml, object: ingress/shop}
+probe: ingress-exposure
+expect:
+  source: {exposure: external, controller: ingress-gce}
+  evidence:
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/ingress read 2026-12-29"
+    - "kubernetes/ingress-gce@v1.44.3 pkg/annotations/ingress.go:63-65"
+translate:
+  targets: [eks/standard]
+  targetNeeds:
+    eks/standard: [lbc]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -1,0 +1,23 @@
+id: lb/gke-internal
+phase: "1"
+covers:
+  - LB1
+  - gke/translate/loadBalancer/annotation
+  - gke/translate/loadBalancer/internalValues
+source: {cloud: gcp, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+expect:
+  source: {exposure: internal, controller: gke, address: private}
+  evidence:
+    - "kubernetes/cloud-provider-gcp@v37.3.18 providers/gce/gce_annotations.go:115-139"
+    - "kubernetes/cloud-provider-gcp@v37.3.18 providers/gce/gce_annotations.go:43-47"
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters read 2026-12-29"
+translate:
+  targets: [aks, eks/standard]
+  targetNeeds:
+    eks/standard: [lbc, internal-elb-subnets]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

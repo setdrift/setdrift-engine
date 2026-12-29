@@ -1,0 +1,18 @@
+# the LBC's finalizer on a ConfigMap off EKS holds it, so translate must take it off
+id: lb/finalizer-foreign
+phase: "1"
+covers: [PK2, eks/markers/finalizerPrefixes]
+source: {cloud: azure, manifest: source.yaml, object: configmap/shop}
+probe: finalizer
+expect:
+  source: {stuck: "true"}
+  target: {stuck: "false"}
+  evidence:
+    - "https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/ read 2026-12-29"
+translate:
+  targets: [gke]
+  args: ["--mode", match]
+meaning: expected
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

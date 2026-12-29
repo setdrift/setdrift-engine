@@ -1,0 +1,23 @@
+# an exposure value translate doesnt know stops for a decision, each option must build what it says
+id: lb/aks-unknown-value-decision
+phase: "1"
+covers: [LB12, decision/exposure]
+source: {cloud: azure, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+expect:
+  source: {exposure: external, controller: cloud-provider-azure}
+  options:
+    internal: {exposure: internal}
+    external: {exposure: external}
+  evidence:
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4326-4332"
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/consts/consts.go:387"
+translate:
+  targets: [gke]
+  args: ["--mode", match]
+  decisions:
+    "exposure/{ns}/shop": [internal, external]
+meaning: expected
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

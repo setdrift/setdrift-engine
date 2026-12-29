@@ -1,0 +1,591 @@
+// the completeness gate, fails when a rule family translate has has no case, no dated waiver and no line in pending.yaml
+// it lists the families from pkg/translate's source and pkg/capability's yaml, reading pkg/capability only to know what needs a case, never what the answer is
+// its the one file oracle_guard_test.go lets import pkg/capability
+
+package groundtruth_test
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/test/e2e/groundtruth/compare"
+	"sigs.k8s.io/yaml"
+)
+
+// writePending writes pending.yaml once, when phase 0 lands, from what has no case or waiver, and refuses when the file exists
+// after that adding to it needs the owner, so a new family fails the gate until it has a case or a waiver
+var writePending = flag.Bool("groundtruth.write-pending", false, "write pending.yaml once, from every family and id with no case or waiver")
+
+// TestCompleteness is the gate, every family and inventory id has a case, a dated waiver or a pending line, and every normalization row is checked
+// GT_STRICT=1 with GT_RELEASE=vX.Y.Z is the release mode, where pending.yaml must be empty or each entry approved for that release
+func TestCompleteness(t *testing.T) {
+	in := gateInput(t)
+	if *writePending {
+		writePendingFile(t, in)
+		return
+	}
+	for _, r := range compare.Gate(in) {
+		t.Error(r)
+	}
+}
+
+// gateInput reads everything the gate needs
+func gateInput(t *testing.T) compare.GateInput {
+	t.Helper()
+	now := time.Now()
+	cases, err := compare.LoadCases("cases", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := compare.ReadInventory("inventory.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := compare.ReadWaivers("waivers.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat, err := compare.ReadCatalogChecks(filepath.Join("catalog", "checks.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pend []compare.PendingEntry
+	if _, err := os.Stat("pending.yaml"); err == nil {
+		if pend, err = compare.ReadPending("pending.yaml"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return compare.GateInput{
+		Families: families(t), IDs: ids, Cases: cases, Catalog: cat, Waivers: ws, Pending: pend, Now: now,
+		Strict: os.Getenv("GT_STRICT") == "1", Release: os.Getenv("GT_RELEASE"),
+	}
+}
+
+// writePendingFile writes pending.yaml with every family and id the gate finds no case or waiver for, each with its phase
+func writePendingFile(t *testing.T, in compare.GateInput) {
+	t.Helper()
+	if _, err := os.Stat("pending.yaml"); err == nil {
+		t.Fatal("pending.yaml exists, its a closed list, adding to it needs the owner")
+	}
+	idPhase := map[string]string{}
+	var inv struct {
+		IDs []struct {
+			ID    string `json:"id"`
+			Phase string `json:"phase"`
+		} `json:"ids"`
+	}
+	b, err := os.ReadFile("inventory.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(b, &inv); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range inv.IDs {
+		idPhase[x.ID] = x.Phase
+	}
+	var lines []string
+	for _, r := range compare.Gate(in) {
+		n, ok := strings.CutSuffix(r, " has no case and no dated waiver")
+		if !ok {
+			t.Errorf("fix before writing pending.yaml: %s", r)
+			continue
+		}
+		p := idPhase[n]
+		if p == "" {
+			p = familyPhase(n)
+		}
+		// a phase range like 1 to 4 takes its last phase, when the last of it is built
+		if _, last, ok := strings.Cut(p, " to "); ok {
+			p = last
+		}
+		if strings.Contains(p, ",") {
+			p = strings.TrimSpace(p[strings.LastIndex(p, ",")+1:])
+		}
+		lines = append(lines, fmt.Sprintf("  - {name: %s, phase: %q}", jsonString(n), p))
+	}
+	if t.Failed() {
+		return
+	}
+	head := "# the families and inventory ids not built yet, with the phase that builds them\n" +
+		"# a closed list, written once when phase 0 landed on " + time.Now().Format("2006-01-02") + ", a family leaves it only for a case or a waiver\n" +
+		"# adding to it needs the owner, a family that shows up later fails the gate until it has a case or a waiver\n" +
+		"# at a release the gate runs strict, each entry must be gone or carry approved: <release> from the owner\n"
+	body := head + "pending:\n" + strings.Join(lines, "\n") + "\n\n# Copyright The SetDrift Authors\n# SPDX-License-Identifier: Apache-2.0\n"
+	if err := os.WriteFile("pending.yaml", []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("wrote pending.yaml with %d entries", len(lines))
+}
+
+// jsonString quotes a name for a YAML flow map, since families hold slashes, spaces and colons
+func jsonString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// familyPhase takes a family and gives back the phase of design.md that builds its case, by what the family is about
+func familyPhase(f string) string {
+	has := func(subs ...string) bool {
+		for _, s := range subs {
+			if strings.Contains(f, s) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case strings.HasPrefix(f, "keys/"):
+		parts := strings.SplitN(f, "/", 4)
+		loc, entry := parts[2], parts[3]
+		switch {
+		case has("ingress") || loc == "ingress-class" || strings.HasPrefix(loc, "gateway") || loc == "tls-option":
+			return "4"
+		case loc == "provisioner" || loc == "storage-class" || loc == "storage-parameter" || loc == "snapshot-parameter" || loc == "volume-attribute":
+			return "2"
+		case strings.HasPrefix(loc, "secret-provider"):
+			return "7"
+		case loc == "label" || loc == "node-key" || loc == "pod-label" || loc == "device-attribute" || loc == "extended-resource" || loc == "provisioning-strategy":
+			return "6"
+		case (loc == "annotation" && strings.HasPrefix(entry, "service.")) || loc == "load-balancer-class" || loc == "finalizer" || loc == "api-group":
+			return "1"
+		}
+		return "8"
+	case f == "handler//Service" || has("/loadBalancer/", "loadBalancerClasses", "serviceAnnotationPrefixes", "finalizerPrefixes", "apiGroupSuffixes", "decision/exposure", "decision/object", "eks/variants/"):
+		return "1"
+	case has("/variants/"):
+		return "6"
+	case has("/storage", "builtinClasses", "defaultClass", "snapshotDriver", "diskCache", "storageProvisioners", "decision/claim-class", "decision/shared-claim", "decision/zone-redundancy", "StorageClass", "VolumeSnapshotClass"):
+		return "2"
+	case has("/identity", "serviceAccountAnnotations", "podLabels", "podAnnotations", "decision/identity", "ServiceAccount", "oidcIssuerCommand", "permissions/"):
+		return "3"
+	case has("/ingress", "ingressControllers", "ingressAnnotationPrefixes", "ingressClassAnnotations", "gatewayControllerPrefixes", "Ingress", "decision/ingress"):
+		return "4"
+	case has("networkPolicy", "policies/", "decision/network-policy-enforcement"):
+		return "5"
+	case has("/nodes/", "nodeLabelPrefixes", "decision/node-provisioner", "karpenter"):
+		return "6"
+	case has("secretManager", "secretStoreProviders", "secretProviderClassProviders", "external-secrets", "secrets-store", "decision/secret-store"):
+		return "7"
+	}
+	return "8"
+}
+
+// TestWriteCatalogClaims writes the catalog claims for phase 0's catalog checks, every instance type and permission action setdrift's tables hold, and the CLI flags
+// it runs only when GT_CATALOG_CLAIMS names the file, catalog/catalog.sh sets it
+func TestWriteCatalogClaims(t *testing.T) {
+	out := os.Getenv("GT_CATALOG_CLAIMS")
+	if out == "" {
+		t.Skip("GT_CATALOG_CLAIMS isnt set, catalog/catalog.sh sets it")
+	}
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c compare.Claims
+	for _, p := range m.Platforms {
+		cloud := p.Cloud
+		for _, s := range p.Translate.Nodes.InstanceTypes {
+			for _, n := range s.Names {
+				c.Instances = append(c.Instances, compare.InstanceClaim{Cloud: cloud, Name: n, VCPU: s.VCPU, MemoryGi: s.MemoryGi, Arch: s.Arch})
+			}
+		}
+	}
+	for _, p := range m.Permissions {
+		for _, cloud := range []string{"aws", "azure", "gcp"} {
+			for _, a := range p.Actions(cloud) {
+				c.Actions = append(c.Actions, compare.ActionClaim{Cloud: cloud, ID: p.ID, Action: a})
+			}
+		}
+	}
+	var flags struct {
+		Flags []compare.FlagClaim `json:"flags"`
+	}
+	b, err := os.ReadFile(filepath.Join("catalog", "cli-flags.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.UnmarshalStrict(b, &flags); err != nil {
+		t.Fatal(err)
+	}
+	c.Flags = flags.Flags
+	j, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, j, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// notFamilies are struct fields reflection finds that are settings, not rules, each with why
+var notFamilies = map[string]string{
+	"distribution": "names the platform, every family path starts with it",
+	"id":           "names the cloud, every cloud family path starts with it",
+	"name":         "a title for people, or the key of the item it names",
+	"title":        "a title for people",
+	"aliases":      "what --to accepts, checked by translate's own tests",
+	"cloud":        "the cloud's id, a reference to clouds/, not a rule",
+	"code":         "the letter in a translation's directory name",
+	"dir":          "where a translation is written in an export",
+	"diskName":     "how README.md names the platform's disks",
+	"what":         "words for people",
+	"effect":       "words for people",
+	"check":        "words for people",
+	"then":         "words for people",
+	"setup":        "words for RESTORE.md",
+	"catalog":      "the cloud keys catalog's kind names, read by its generator",
+}
+
+// families gives back every rule family, sorted, each a path like aks/translate/loadBalancer/annotation
+func families(t *testing.T) []string {
+	t.Helper()
+	m, err := capability.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := map[string]bool{}
+	add := func(s string) { set[s] = true }
+	translateFamilies(t, add)
+	for _, p := range m.Platforms {
+		walk(string(p.Distribution), reflect.ValueOf(p), add)
+	}
+	for _, c := range m.Clouds {
+		walk("clouds/"+c.ID, reflect.ValueOf(c), add)
+	}
+	for _, f := range m.Features {
+		add("features/" + f.Name)
+	}
+	for _, k := range m.Policies.Kinds {
+		add("policies/" + k.Kind + "." + k.Group)
+	}
+	for _, p := range m.Permissions {
+		add("permissions/" + p.ID)
+	}
+	for d, o := range m.Owned {
+		keyFamilies(string(d), o, m.Locations, add)
+	}
+	out := make([]string, 0, len(set))
+	for f := range set {
+		out = append(out, f)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// translateFamilies reads pkg/translate's source with go/ast and adds a family for each handler and each decision prefix
+// a new handler or decision is a new family without touching production code
+func translateFamilies(t *testing.T, add func(string)) {
+	t.Helper()
+	fset := token.NewFileSet()
+	dir := filepath.Join("..", "..", "..", "pkg", "translate")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consts := map[string]string{}
+	funcs := map[string]*ast.FuncDecl{}
+	var files []*ast.File
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, f)
+	}
+	// collecting the package's string constants and functions, so a feature built from one resolves to its prefix
+	for _, f := range files {
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.GenDecl:
+				for _, s := range d.Specs {
+					if vs, ok := s.(*ast.ValueSpec); ok {
+						for i, n := range vs.Names {
+							if i < len(vs.Values) {
+								if v, ok := literal(vs.Values[i], consts); ok {
+									consts[n.Name] = v
+								}
+							}
+						}
+					}
+				}
+			case *ast.FuncDecl:
+				funcs[d.Name.Name] = d
+			}
+		}
+	}
+	found := 0
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			// the handlers map, its keys are the kinds translate rewrites
+			if vs, ok := n.(*ast.ValueSpec); ok && len(vs.Names) == 1 && vs.Names[0].Name == "handlers" && len(vs.Values) == 1 {
+				if cl, ok := vs.Values[0].(*ast.CompositeLit); ok {
+					for _, e := range cl.Elts {
+						kv := e.(*ast.KeyValueExpr)
+						k, ok := literal(kv.Key, consts)
+						if !ok {
+							t.Errorf("a handlers key the gate cant read: %s", fset.Position(kv.Pos()))
+						}
+						add("handler/" + k)
+						found++
+					}
+				}
+			}
+			return true
+		})
+	}
+	// every Decision literal in a function, its Feature's prefix is the family
+	for _, fd := range funcs {
+		if fd.Body == nil {
+			continue
+		}
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			cl, ok := n.(*ast.CompositeLit)
+			if !ok || !isDecision(cl.Type) {
+				return true
+			}
+			for _, e := range cl.Elts {
+				kv, ok := e.(*ast.KeyValueExpr)
+				if !ok || kv.Key.(*ast.Ident).Name != "Feature" {
+					continue
+				}
+				ps := featurePrefixes(fd, kv.Value, consts, funcs, files)
+				if len(ps) == 0 {
+					t.Errorf("a decision feature the gate cant read: %s", fset.Position(kv.Pos()))
+				}
+				for _, p := range ps {
+					add("decision/" + p)
+				}
+			}
+			return true
+		})
+	}
+	if found == 0 {
+		t.Error("no handlers found in pkg/translate, the gate is reading the wrong place")
+	}
+}
+
+// isDecision says whether a composite literal's type is translate's Decision
+func isDecision(e ast.Expr) bool {
+	if s, ok := e.(*ast.SelectorExpr); ok {
+		return s.Sel.Name == "Decision"
+	}
+	id, ok := e.(*ast.Ident)
+	return ok && id.Name == "Decision"
+}
+
+// featurePrefixes takes the function a Decision sits in and its Feature expression and gives back the families it can be
+// a feature passed in as a parameter is read at every call of the function, so each caller's prefix counts
+func featurePrefixes(fd *ast.FuncDecl, e ast.Expr, consts map[string]string, funcs map[string]*ast.FuncDecl, files []*ast.File) []string {
+	if p, ok := prefix(e, consts, funcs); ok {
+		return []string{p}
+	}
+	id, ok := e.(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	at := -1
+	i := 0
+	for _, f := range fd.Type.Params.List {
+		for _, n := range f.Names {
+			if n.Name == id.Name {
+				at = i
+			}
+			i++
+		}
+	}
+	if at < 0 {
+		return nil
+	}
+	var out []string
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			c, ok := n.(*ast.CallExpr)
+			if !ok || len(c.Args) <= at {
+				return true
+			}
+			name := ""
+			switch fn := c.Fun.(type) {
+			case *ast.Ident:
+				name = fn.Name
+			case *ast.SelectorExpr:
+				name = fn.Sel.Name
+			}
+			if name != fd.Name.Name {
+				return true
+			}
+			if p, ok := prefix(c.Args[at], consts, funcs); ok {
+				out = append(out, p)
+			} else {
+				out = append(out, "")
+			}
+			return true
+		})
+	}
+	for _, p := range out {
+		if p == "" {
+			return nil
+		}
+	}
+	return out
+}
+
+// literal takes an expression and gives back the string it always is, a literal, a constant or a sum of them
+func literal(e ast.Expr, consts map[string]string) (string, bool) {
+	switch e := e.(type) {
+	case *ast.BasicLit:
+		if e.Kind == token.STRING {
+			s, err := strconv.Unquote(e.Value)
+			return s, err == nil
+		}
+	case *ast.Ident:
+		v, ok := consts[e.Name]
+		return v, ok
+	case *ast.BinaryExpr:
+		if e.Op == token.ADD {
+			l, ok1 := literal(e.X, consts)
+			r, ok2 := literal(e.Y, consts)
+			return l + r, ok1 && ok2
+		}
+	}
+	return "", false
+}
+
+// prefix takes a Feature expression and gives back its family, the part before the first slash
+// a sum's leftmost string, a constant, or the leftmost string a function of the package returns
+func prefix(e ast.Expr, consts map[string]string, funcs map[string]*ast.FuncDecl) (string, bool) {
+	cut := func(s string) string {
+		p, _, _ := strings.Cut(s, "/")
+		return p
+	}
+	switch v := e.(type) {
+	case *ast.BasicLit, *ast.Ident:
+		s, ok := literal(v, consts)
+		return cut(s), ok && s != ""
+	case *ast.BinaryExpr:
+		return prefix(v.X, consts, funcs)
+	case *ast.CallExpr:
+		if id, ok := v.Fun.(*ast.Ident); ok && funcs[id.Name] != nil {
+			var got string
+			ast.Inspect(funcs[id.Name].Body, func(n ast.Node) bool {
+				if r, ok := n.(*ast.ReturnStmt); ok && len(r.Results) == 1 && got == "" {
+					got, _ = prefix(r.Results[0], consts, funcs)
+				}
+				return got == ""
+			})
+			return got, got != ""
+		}
+	}
+	return "", false
+}
+
+// walk takes a family path and a value and adds a family for each rule the value sets
+// a list of named items is a family per item, by name, a struct is walked into, anything else set is one family
+func walk(path string, v reflect.Value, add func(string)) {
+	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return
+		}
+		v = v.Elem()
+	}
+	switch v.Kind() {
+	case reflect.Struct:
+		ty := v.Type()
+		for i := 0; i < ty.NumField(); i++ {
+			sf := ty.Field(i)
+			if !sf.IsExported() {
+				continue
+			}
+			name, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
+			if name == "-" {
+				continue
+			}
+			fv := v.Field(i)
+			if fv.IsZero() {
+				continue
+			}
+			// checking if the field is embedded with no name of its own, if so its fields belong to this path
+			if name == "" && sf.Anonymous {
+				walk(path, fv, add)
+				continue
+			}
+			if name == "" {
+				name = sf.Name
+			}
+			if _, skip := notFamilies[name]; skip {
+				continue
+			}
+			walk(path+"/"+name, fv, add)
+		}
+	case reflect.Slice:
+		if v.Len() == 0 {
+			return
+		}
+		e := v.Type().Elem()
+		for e.Kind() == reflect.Pointer {
+			e = e.Elem()
+		}
+		if e.Kind() != reflect.Struct {
+			add(path)
+			return
+		}
+		for i := 0; i < v.Len(); i++ {
+			add(path + "/" + itemKey(v.Index(i), i))
+		}
+	default:
+		add(path)
+	}
+}
+
+// itemKey gives back the name an item of a list goes by, its name, tier, key or kind, its index when it has none
+func itemKey(v reflect.Value, i int) string {
+	for v.Kind() == reflect.Pointer {
+		v = v.Elem()
+	}
+	for _, f := range []string{"Name", "Tier", "Key", "Annotation", "Kind", "Group", "Family", "Class"} {
+		if fv := v.FieldByName(f); fv.IsValid() && fv.Kind() == reflect.String && fv.String() != "" {
+			return fv.String()
+		}
+	}
+	return strconv.Itoa(i)
+}
+
+// keyFamilies adds a family for each key, value and group a platform owns, at each location that reads that table
+// one inertness case per entry and location covers it
+func keyFamilies(d string, o capability.Owned, locs capability.Locations, add func(string)) {
+	tables := map[string]capability.Table{"keys": o.Keys, "values": o.Values, "groups": o.Groups}
+	for _, l := range locs.Locations {
+		owners := l.Owners
+		if owners == "parent" {
+			owners = "keys"
+		}
+		t, ok := tables[owners]
+		if !ok {
+			continue
+		}
+		for _, list := range [][]string{t.Exact, t.Prefixes, t.Suffixes} {
+			for _, e := range list {
+				add("keys/" + d + "/" + l.Name + "/" + e)
+			}
+		}
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

@@ -1,0 +1,29 @@
+# type nlb is the cloud provider's, but the LBC's webhook checks no annotation, so the Service gets the LBC's class and its scheme
+id: lb/eks-type-nlb-webhook
+phase: "1"
+covers:
+  - LB4
+  - LB5
+  - eks/translate/loadBalancer/older/service.beta.kubernetes.io/aws-load-balancer-internal
+source:
+  cloud: aws
+  needs: [lbc, internal-elb-subnets]
+  manifest: source.yaml
+  object: service/shop
+probe: lb-exposure
+expect:
+  source:
+    exposure: internal
+    controller: aws-load-balancer-controller
+    class: service.k8s.aws/nlb
+  evidence:
+    - "kubernetes-sigs/aws-load-balancer-controller@v3.8.0 webhooks/core/service_mutator.go:42-51"
+    - "kubernetes-sigs/aws-load-balancer-controller@v3.8.0 helm/aws-load-balancer-controller/values.yaml:497-498"
+    - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/ read 2026-12-29"
+translate:
+  targets: [aks, gke]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

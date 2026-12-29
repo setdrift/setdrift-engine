@@ -1,0 +1,20 @@
+id: lb/gke-class-regional-internal
+phase: "1"
+covers:
+  - LB3
+  - gke/translate/loadBalancer/classDefaults
+  - gke/markers/loadBalancerClasses
+source: {cloud: gcp, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+expect:
+  source: {exposure: internal, class: networking.gke.io/l4-regional-internal}
+  evidence:
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters read 2026-12-29"
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/how-to/internal-load-balancing read 2026-12-29"
+translate:
+  targets: [aks]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -1,0 +1,16 @@
+id: lb/gke-foreign-azure-port-key
+phase: "1"
+covers: [PK3, keys/aks/annotation/service.beta.kubernetes.io/port_]
+source: {cloud: gcp, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+expect:
+  source: {exposure: external, controller: gke}
+  evidence:
+    - "kubernetes/cloud-provider-gcp@v37.3.18 providers/gce/gce_annotations.go:115-139"
+translate:
+  targets: [aks]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

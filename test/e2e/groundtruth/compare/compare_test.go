@@ -1,0 +1,648 @@
+// tests the harness parts that run without a cloud, case loading, expansion, decisions, normalizing, judging, the report, the sweep, preflight and the gate
+
+package compare
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// today is the date the tests judge evidence on
+var today = time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+
+// goodCase is a case.yaml that loads, the tests change one thing at a time
+const goodCase = `id: lb/aks-internal
+phase: "1"
+covers: [LB1]
+source: {cloud: azure, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+expect:
+  source: {exposure: internal}
+  evidence:
+    - kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4326-4332
+translate:
+  targets: [gke, eks/standard]
+meaning: same
+`
+
+// writeCase takes a case.yaml and writes it with its manifest in a cases directory, giving back the directory
+func writeCase(t *testing.T, id, body string) string {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, filepath.FromSlash(id))
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "case.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "source.yaml"), []byte("kind: Service\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// check that a good case loads and a case breaking each rule doesnt, with a message that says which rule
+func TestLoadCaseRules(t *testing.T) {
+	cs, err := LoadCases(writeCase(t, "lb/aks-internal", goodCase), today)
+	if err != nil || len(cs) != 1 {
+		t.Fatalf("the good case didnt load: %v", err)
+	}
+	if cs[0].Source.Cluster != "fixture" {
+		t.Errorf("the cluster defaults to %q, not fixture", cs[0].Source.Cluster)
+	}
+	for _, tc := range []struct{ name, from, to, want string }{
+		{"no evidence", "  evidence:\n    - kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4326-4332\n", "  evidence: []\n", "has no evidence"},
+		{"evidence without a read date", "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4326-4332", "https://learn.microsoft.com/en-us/azure/aks/internal-lb", "neither a docs URL"},
+		{"evidence read in the future", "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4326-4332", "https://learn.microsoft.com/en-us/azure/aks/internal-lb read 2027-03-01", "in the future"},
+		{"source line without a tag", "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg", "kubernetes-sigs/cloud-provider-azure pkg", "neither a docs URL"},
+		{"unknown probe", "probe: lb-exposure", "probe: lb-scheme", "isnt registered"},
+		{"a field the probe doesnt read", "source: {exposure: internal}", "source: {scheme: internal}", "isnt one probe"},
+		{"nothing expected of the source", "  source: {exposure: internal}\n", "", "expects nothing of the source"},
+		{"unknown target", "targets: [gke, eks/standard]", "targets: [gke, openshift]", "isnt one of"},
+		{"declared loss without its loss", "meaning: same", "meaning: declared-loss", "no loss field"},
+		{"unknown meaning", "meaning: same", "meaning: close", "isnt same"},
+		{"a group without members", "covers: [LB1]", "covers: [\"keys/*/annotation/*\"]", "lists no members"},
+		{"a decision option with no expectation", "meaning: same", "  decisions: {\"exposure/{ns}/shop\": [internal]}\nmeaning: expected", "no expected target fact"},
+		{"a manifest outside the case", "manifest: source.yaml", "manifest: ../other.yaml", "must be a file"},
+		{"an unknown field", "meaning: same", "meaning: same\nmeanings: same", "unknown field"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(goodCase, tc.from, tc.to, 1)
+			if body == goodCase {
+				t.Fatalf("the test didnt change the case, %q isnt in it", tc.from)
+			}
+			_, err := LoadCases(writeCase(t, "lb/aks-internal", body), today)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %v, want one saying %q", err, tc.want)
+			}
+		})
+	}
+	// a case whose id isnt its directory is refused, so two cases never share an id
+	if _, err := LoadCases(writeCase(t, "lb/other", goodCase), today); err == nil || !strings.Contains(err.Error(), "isnt its directory") {
+		t.Errorf("error %v, want the id and directory mismatch", err)
+	}
+}
+
+// check that the repository's own cases all load
+func TestRepositoryCasesLoad(t *testing.T) {
+	cs, err := LoadCases(filepath.Join("..", "cases"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) == 0 {
+		t.Fatal("no cases")
+	}
+}
+
+// check that a case expands into a run per target and per decision option, with the namespace filled in the feature
+func TestExpand(t *testing.T) {
+	c := &Case{ID: "lb/aks-unknown", Translate: &Translate{Targets: []string{"gke", "eks/standard"}, TargetNeeds: map[string][]string{"eks/standard": {"lbc"}},
+		Decisions: map[string][]string{"exposure/{ns}/shop": {"internal", "external"}}}}
+	rs := Expand(c, "abcd1234")
+	if len(rs) != 4 {
+		t.Fatalf("%d runs, want 4: %+v", len(rs), rs)
+	}
+	if rs[0].Key() != "lb/aks-unknown@gke+internal" || rs[3].Key() != "lb/aks-unknown@eks/standard+external" {
+		t.Errorf("keys %s and %s", rs[0].Key(), rs[3].Key())
+	}
+	if rs[0].Feature != "exposure/sd-gt-abcd1234-lb-aks-unknown/shop" {
+		t.Errorf("feature %s, want the namespace filled in", rs[0].Feature)
+	}
+	if len(rs[2].Needs) != 1 || rs[2].Needs[0] != "lbc" {
+		t.Errorf("the eks/standard run needs %v, want lbc", rs[2].Needs)
+	}
+	if got := Expand(&Case{ID: "pr/x"}, "abcd1234"); got != nil {
+		t.Errorf("a source-only case expands to %v", got)
+	}
+}
+
+// check that namespaces stay within Kubernetes' 63 characters and two long ids never share one
+func TestNamespace(t *testing.T) {
+	a := Namespace("abcd1234", "lb/a-very-long-case-name-that-goes-on-and-on-and-on-one")
+	b := Namespace("abcd1234", "lb/a-very-long-case-name-that-goes-on-and-on-and-on-two")
+	if len(a) > 63 || len(b) > 63 || a == b || !strings.HasPrefix(a, Prefix("abcd1234")) {
+		t.Errorf("namespaces %s and %s", a, b)
+	}
+	if Namespace("abcd1234", "lb/aks-internal") != "sd-gt-abcd1234-lb-aks-internal" {
+		t.Error(Namespace("abcd1234", "lb/aks-internal"))
+	}
+	for _, bad := range []string{"", "abc", "ABCD1234", "abcd-1234", "abcdefghijklm"} {
+		if CheckRunID(bad) == nil {
+			t.Errorf("run id %q was taken", bad)
+		}
+	}
+}
+
+// check that cases select by cloud, touching the source or a target, by phase and by glob
+func TestSelectCases(t *testing.T) {
+	cs := []*Case{
+		{ID: "lb/aks-internal", Phase: "1", Source: Source{Cloud: "azure"}, Translate: &Translate{Targets: []string{"gke"}}},
+		{ID: "lb/eks-classless", Phase: "1", Source: Source{Cloud: "aws"}, Translate: &Translate{Targets: []string{"aks"}}},
+		{ID: "ingress/gke-gce", Phase: "1b", Source: Source{Cloud: "gcp"}, Translate: &Translate{Targets: []string{"eks/standard"}}},
+	}
+	ids := func(cloud, phase, glob string) string {
+		got, err := SelectCases(cs, cloud, phase, glob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, c := range got {
+			out = append(out, c.ID)
+		}
+		return strings.Join(out, ",")
+	}
+	if got := ids("gcp", "", ""); got != "lb/aks-internal,ingress/gke-gce" {
+		t.Errorf("gcp selects %s", got)
+	}
+	if got := ids("all", "1b", ""); got != "ingress/gke-gce" {
+		t.Errorf("phase 1b selects %s", got)
+	}
+	if got := ids("all", "", "aks-*"); got != "lb/aks-internal" {
+		t.Errorf("aks-* selects %s", got)
+	}
+	if got := ids("all", "", "lb/*"); got != "lb/aks-internal,lb/eks-classless" {
+		t.Errorf("lb/* selects %s", got)
+	}
+}
+
+// decisions is a translate-decisions.yaml as translate writes it
+const decisions = `- feature: exposure/sd-gt-abcd1234-lb-aks-unknown/shop
+  what: the Service's exposure value enabled isnt one translate knows
+  options:
+    - internal
+    - external
+  choose: ""
+- feature: network/ranges
+  what: the network ranges
+  options: [keep, assign]
+  default: keep
+  choose: ""
+`
+
+// check that pending lists only the decisions with no choice and no default, and choose writes a choice the entry offers
+func TestDecisions(t *testing.T) {
+	p, err := Pending([]byte(decisions))
+	if err != nil || len(p) != 1 || p[0] != "exposure/sd-gt-abcd1234-lb-aks-unknown/shop" {
+		t.Fatalf("pending %v, %v", p, err)
+	}
+	out, err := Choose([]byte(decisions), "exposure/sd-gt-abcd1234-lb-aks-unknown/shop", "internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := Pending(out); len(p) != 0 {
+		t.Errorf("still pending after choosing, %v", p)
+	}
+	if !strings.Contains(string(out), "choose: internal") || !strings.Contains(string(out), "what: the network ranges") {
+		t.Errorf("choose didnt keep the file as it was but the choice:\n%s", out)
+	}
+	if _, err := Choose([]byte(decisions), "exposure/sd-gt-abcd1234-lb-aks-unknown/shop", "public"); err == nil || !strings.Contains(err.Error(), "offers") {
+		t.Errorf("an option the entry doesnt offer was taken, %v", err)
+	}
+	if _, err := Choose([]byte(decisions), "exposure/other/shop", "internal"); err == nil || !strings.Contains(err.Error(), "didnt ask") {
+		t.Errorf("a decision translate didnt ask was taken, %v", err)
+	}
+}
+
+// readTestFact reads a fact from testdata
+func readTestFact(t *testing.T, name string) Fact {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f Fact
+	if err := json.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// check each normalizer row on a probe's answer, the API's value becomes the plain word
+func TestNormalize(t *testing.T) {
+	for _, tc := range []struct {
+		file, probe string
+		want        map[string]string
+	}{
+		{"aws-lb-internal.json", "", map[string]string{"exposure": "internal", "controller": "aws-load-balancer-controller", "address": "private", "class": "service.k8s.aws/nlb"}},
+		{"aws-lb-internal.json", "idle-timeout", map[string]string{"exposure": "internal", "idle_timeout_seconds": "350"}},
+		{"azure-lb-internal.json", "", map[string]string{"exposure": "internal", "controller": "cloud-provider-azure", "address": "private", "class": "none"}},
+		{"azure-lb-internal.json", "idle-timeout", map[string]string{"exposure": "internal", "idle_timeout_seconds": "240"}},
+		{"azure-lb-internal.json", "private-link", map[string]string{"exposure": "internal", "private_link": "true"}},
+		{"gcp-lb-external.json", "", map[string]string{"exposure": "external", "controller": "gke", "address": "public"}},
+		{"gcp-lb-external.json", "idle-timeout", map[string]string{"exposure": "external", "idle_timeout_seconds": "none"}},
+		{"gcp-ingress-internal.json", "", map[string]string{"exposure": "internal", "controller": "ingress-gce", "address": "private"}},
+	} {
+		f := readTestFact(t, tc.file)
+		if tc.probe != "" {
+			f.Probe = tc.probe
+		}
+		got, err := Normalize(f)
+		if err != nil {
+			t.Errorf("%s %s: %v", tc.file, f.Probe, err)
+			continue
+		}
+		for k, v := range tc.want {
+			if got[k] != v {
+				t.Errorf("%s %s: %s=%s, want %s", tc.file, f.Probe, k, got[k], v)
+			}
+		}
+	}
+}
+
+// check that a fact the normalizer cant trust fails instead of passing, a scheme no row maps, an internal load balancer with a public address, the legacy cloud provider
+func TestNormalizeRefuses(t *testing.T) {
+	f := readTestFact(t, "aws-lb-internal.json")
+	f.Raw["elbv2"] = json.RawMessage(strings.Replace(string(f.Raw["elbv2"]), `"internal"`, `"internet-only"`, 1))
+	if _, err := Normalize(f); err == nil || !strings.Contains(err.Error(), "no row maps") {
+		t.Errorf("an unknown scheme gave %v", err)
+	}
+	f = readTestFact(t, "aws-lb-internal.json")
+	f.Raw["address_ips"] = json.RawMessage(`["198.51.100.92"]`)
+	if _, err := Normalize(f); err == nil || !strings.Contains(err.Error(), "public") {
+		t.Errorf("an internal load balancer with a public address gave %v", err)
+	}
+	f = readTestFact(t, "aws-lb-internal.json")
+	f.Raw["tagging"] = json.RawMessage(`{"ResourceTagMappingList":[{"ResourceARN":"arn:aws:elasticloadbalancing:us-east-2:000000000000:loadbalancer/abc","Tags":[{"Key":"kubernetes.io/service-name","Value":"sd-gt-abcd1234-lb-eks-scheme-internal/shop"}]}]}`)
+	if _, err := Normalize(f); err == nil || !strings.Contains(err.Error(), "legacy cloud provider") {
+		t.Errorf("a load balancer of the legacy cloud provider gave %v", err)
+	}
+	f = readTestFact(t, "gcp-lb-external.json")
+	f.Error = "deadline of 600 seconds passed"
+	if _, err := Normalize(f); err == nil {
+		t.Error("a fact with an error normalized")
+	}
+	if _, err := classifyAddresses([]string{"10.0.0.1", "203.0.113.9"}); err == nil {
+		t.Error("a mix of private and public addresses classified")
+	}
+}
+
+// check the kind-served reading, no match means not served, a webhook's refusal means served, anything else is an error
+func TestNormalizeKindServed(t *testing.T) {
+	fact := func(exit int, out string) Fact {
+		e, _ := json.Marshal(exit)
+		o, _ := json.Marshal(out)
+		return Fact{Probe: "kind-served", Cloud: "azure", Raw: map[string]json.RawMessage{"dry_run_exit": e, "dry_run_output": o}}
+	}
+	for _, tc := range []struct {
+		exit int
+		out  string
+		want string
+	}{
+		{0, "backendconfig.cloud.google.com/shop created (server dry run)", "true"},
+		{1, `error: resource mapping not found for name: "shop": no matches for kind "BackendConfig" in version "cloud.google.com/v1"` + "\nensure CRDs are installed first", "false"},
+		{1, `Error from server: admission webhook "vtargetgroupbinding.elbv2.k8s.aws" denied the request: unable to get target group`, "true"},
+		{1, "Unable to connect to the server: dial tcp: i/o timeout", ""},
+	} {
+		got, err := Normalize(fact(tc.exit, tc.out))
+		if tc.want == "" {
+			if err == nil {
+				t.Errorf("%q read as %v, want an error", tc.out, got)
+			}
+			continue
+		}
+		if err != nil || got["served"] != tc.want {
+			t.Errorf("%q read as %v %v, want served=%s", tc.out, got, err, tc.want)
+		}
+	}
+}
+
+// fact takes a probe, a cloud and normalized-looking answers for a finalizer probe, the simplest fact to judge with
+func finalizerFact(cloud string, stuck bool) Fact {
+	b, _ := json.Marshal(stuck)
+	return Fact{Probe: "finalizer", Cloud: cloud, Raw: map[string]json.RawMessage{"present_after_delete": b}}
+}
+
+// check each judging path, a source the cloud disagrees with, same, a silent difference, expected, a declared loss and a decision option
+func TestJudge(t *testing.T) {
+	azure := readTestFact(t, "azure-lb-internal.json")
+	gcp := readTestFact(t, "gcp-lb-external.json")
+	c := &Case{ID: "lb/aks-internal", Probe: "lb-exposure", Meaning: MeaningSame, Expect: Expect{Source: map[string]string{"exposure": "internal"}, Evidence: []string{"e"}},
+		Translate: &Translate{Targets: []string{"gke"}}}
+	r := Expand(c, "abcd1234")[0]
+	if res := Judge(c, r, azure, azure, ""); res.Status != StatusPass {
+		t.Errorf("same with the same target: %s %s", res.Status, res.Detail)
+	}
+	if res := Judge(c, r, azure, gcp, ""); res.Status != StatusFail || !strings.Contains(res.Detail, "silent difference") {
+		t.Errorf("a silent difference: %s %s", res.Status, res.Detail)
+	}
+	wrong := *c
+	wrong.Expect.Source = map[string]string{"exposure": "external"}
+	if res := Judge(&wrong, r, azure, azure, ""); res.Status != StatusFail || !strings.Contains(res.Detail, "our model of the cloud is wrong") {
+		t.Errorf("a source the cloud disagrees with: %s %s", res.Status, res.Detail)
+	}
+	// a declared loss passes only when the target shows exactly the loss and the README says it
+	loss := &Case{ID: "lb/aks-private-link", Probe: "private-link", Meaning: MeaningDeclaredLoss, Compare: []string{"exposure", "private_link"},
+		Loss: &Loss{Field: "private_link", Readme: "Private Link service"}, Expect: Expect{Source: map[string]string{"private_link": "true"}},
+		Translate: &Translate{Targets: []string{"gke"}}}
+	src := azure
+	src.Probe = "private-link"
+	tgt := gcp
+	tgt.Probe = "private-link"
+	tgt.Raw["service_attachments"] = json.RawMessage(`{"items":[]}`)
+	lr := Expand(loss, "abcd1234")[0]
+	if res := Judge(loss, lr, src, tgt, "The Azure Private Link service isnt built"); res.Status != StatusFail || !strings.Contains(res.Detail, "beyond the declared loss") {
+		t.Errorf("a loss plus an exposure change: %s %s", res.Status, res.Detail)
+	}
+	tgtInternal := tgt
+	tgtInternal.Raw = map[string]json.RawMessage{}
+	for k, v := range tgt.Raw {
+		tgtInternal.Raw[k] = v
+	}
+	tgtInternal.Raw["forwarding_rules"] = json.RawMessage(strings.Replace(string(tgt.Raw["forwarding_rules"]), `"EXTERNAL"`, `"INTERNAL"`, 1))
+	tgtInternal.Raw["service"] = json.RawMessage(strings.Replace(string(tgt.Raw["service"]), "203.0.113.7", "10.128.0.9", 1))
+	if res := Judge(loss, lr, src, tgtInternal, "The Azure Private Link service isnt built"); res.Status != StatusDeclaredLoss {
+		t.Errorf("exactly the declared loss: %s %s", res.Status, res.Detail)
+	}
+	if res := Judge(loss, lr, src, tgtInternal, "nothing about it"); res.Status != StatusFail || !strings.Contains(res.Detail, "README doesnt say") {
+		t.Errorf("a loss the README doesnt say: %s %s", res.Status, res.Detail)
+	}
+	if res := Judge(loss, lr, src, src, "Private Link service"); res.Status != StatusFail || !strings.Contains(res.Detail, "declared but the target kept") {
+		t.Errorf("a declared loss the target doesnt show: %s %s", res.Status, res.Detail)
+	}
+	// expected and decision options
+	fin := &Case{ID: "lb/finalizer-foreign", Probe: "finalizer", Meaning: MeaningExpected, Expect: Expect{Source: map[string]string{"stuck": "true"}, Target: map[string]string{"stuck": "false"}},
+		Translate: &Translate{Targets: []string{"gke"}}}
+	fr := Expand(fin, "abcd1234")[0]
+	if res := Judge(fin, fr, finalizerFact("azure", true), finalizerFact("gcp", false), ""); res.Status != StatusPass {
+		t.Errorf("expected: %s %s", res.Status, res.Detail)
+	}
+	if res := Judge(fin, fr, finalizerFact("azure", true), finalizerFact("gcp", true), ""); res.Status != StatusFail {
+		t.Errorf("expected and not built: %s %s", res.Status, res.Detail)
+	}
+	dec := &Case{ID: "lb/aks-unknown", Probe: "lb-exposure", Meaning: MeaningExpected, Expect: Expect{Source: map[string]string{"exposure": "internal"},
+		Options: map[string]map[string]string{"internal": {"exposure": "internal"}, "external": {"exposure": "external"}}},
+		Translate: &Translate{Targets: []string{"gke"}, Decisions: map[string][]string{"exposure/{ns}/shop": {"internal", "external"}}}}
+	runs := Expand(dec, "abcd1234")
+	if res := Judge(dec, runs[0], azure, gcp, ""); res.Status != StatusFail || !strings.Contains(res.Detail, "choosing internal") {
+		t.Errorf("an option that built the other: %s %s", res.Status, res.Detail)
+	}
+	if res := Judge(dec, runs[1], azure, gcp, ""); res.Status != StatusPass {
+		t.Errorf("an option that built what it says: %s %s", res.Status, res.Detail)
+	}
+}
+
+// check that results.tsv reads back, that a skipped case covers nothing and that the release check fails on a skip or a missing case
+func TestReport(t *testing.T) {
+	cs := []*Case{{ID: "lb/a", Covers: []string{"LB1"}}, {ID: "lb/b", Covers: []string{"LB2"}}, {ID: "lb/c", Covers: []string{"LB3"}}}
+	rs := []Result{
+		{Case: "lb/a", Run: "lb/a@gke", Status: StatusPass, Source: map[string]string{"exposure": "internal"}, Evidence: []string{"x\ty"}},
+		{Case: "lb/a", Run: "lb/a@aks", Status: StatusDeclaredLoss},
+		{Case: "lb/b", Run: "lb/b@gke", Status: StatusSkipped, Detail: "needs internal-elb-subnets"},
+	}
+	var buf bytes.Buffer
+	if err := WriteTSV(&buf, rs); err != nil {
+		t.Fatal(err)
+	}
+	back, err := ReadTSV(&buf)
+	if err != nil || len(back) != 3 || back[2].Detail != "needs internal-elb-subnets" {
+		t.Fatalf("read back %+v, %v", back, err)
+	}
+	if got := strings.Join(Covered(cs, rs), ","); got != "LB1" {
+		t.Errorf("covered %s, want LB1 alone, a skip covers nothing", got)
+	}
+	err = ReleaseCheck(cs, rs)
+	if err == nil || !strings.Contains(err.Error(), "lb/b lb/b@gke skipped") || !strings.Contains(err.Error(), "lb/c has no result") {
+		t.Errorf("release check %v", err)
+	}
+	if err := ReleaseCheck(cs[:1], rs[:2]); err != nil {
+		t.Errorf("a clean run failed the release check, %v", err)
+	}
+	if s := Summarize(rs); s.String() != "1 passed, 1 declared losses, 0 failed, 1 skipped" {
+		t.Error(s)
+	}
+}
+
+// check that the sweep picks only the run's resources, never another run's or the fixture's, refuses a run id that could match everything, and keeps Azure to its node group
+func TestSweepSelect(t *testing.T) {
+	aws := `{"ResourceTagMappingList":[
+ {"ResourceARN":"arn:aws:elasticloadbalancing:us-east-2:0:targetgroup/k8s-a/1","Tags":[{"Key":"service.k8s.aws/stack","Value":"sd-gt-abcd1234-lb-x/shop"}]},
+ {"ResourceARN":"arn:aws:elasticloadbalancing:us-east-2:0:loadbalancer/net/k8s-a/2","Tags":[{"Key":"service.k8s.aws/stack","Value":"sd-gt-abcd1234-lb-x/shop"},{"Key":"elbv2.k8s.aws/cluster","Value":"sd-aws-fixture-eks"}]},
+ {"ResourceARN":"arn:aws:ec2:us-east-2:0:volume/vol-1","Tags":[{"Key":"kubernetes.io/created-for/pvc/namespace","Value":"sd-gt-abcd1234-st-y"}]},
+ {"ResourceARN":"arn:aws:elasticloadbalancing:us-east-2:0:loadbalancer/net/k8s-b/3","Tags":[{"Key":"service.k8s.aws/stack","Value":"sd-gt-abcd12345-lb-x/shop"}]},
+ {"ResourceARN":"arn:aws:elasticloadbalancing:us-east-2:0:loadbalancer/net/k8s-c/4","Tags":[{"Key":"service.k8s.aws/stack","Value":"kube-system/ingress"},{"Key":"elbv2.k8s.aws/cluster","Value":"sd-aws-fixture-eks"}]},
+ {"ResourceARN":"arn:aws:ec2:us-east-2:0:security-group/sg-1","Tags":[{"Key":"elbv2.k8s.aws/cluster","Value":"sd-aws-fixture-eks"}]}]}`
+	got, err := SweepSelect("aws", "abcd1234", []byte(aws), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, l := range got {
+		ids = append(ids, l.Kind+" "+l.ID[strings.LastIndex(l.ID, ":")+1:])
+	}
+	if strings.Join(ids, ",") != "load-balancer loadbalancer/net/k8s-a/2,target-group targetgroup/k8s-a/1,disk volume/vol-1" {
+		t.Errorf("aws picked %v", ids)
+	}
+	gcp := `[{"kind":"compute#forwardingRule","selfLink":"https://compute/projects/p/regions/r/forwardingRules/a1","description":"{\"kubernetes.io/service-name\":\"sd-gt-abcd1234-lb-x/shop\"}"},
+ {"kind":"compute#forwardingRule","selfLink":"https://compute/projects/p/regions/r/forwardingRules/a2","description":"{\"kubernetes.io/service-name\":\"default/web\"}"},
+ {"kind":"compute#disk","selfLink":"https://compute/projects/p/zones/z/disks/pvc-1","description":"{\"kubernetes.io/created-for/pvc/namespace\":\"sd-gt-abcd1234-st-y\"}"},
+ {"kind":"compute#healthCheck","selfLink":"https://compute/projects/p/global/healthChecks/k8s-1","description":"not json"}]`
+	got, err = SweepSelect("gcp", "abcd1234", []byte(gcp), "")
+	if err != nil || len(got) != 2 || got[0].Kind != "forwarding-rule" || got[1].Kind != "disk" {
+		t.Errorf("gcp picked %+v, %v", got, err)
+	}
+	azure := `[{"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Network/publicIPAddresses/ip1","type":"Microsoft.Network/publicIPAddresses","tags":{"k8s-azure-service":"sd-gt-abcd1234-lb-x/shop"}},
+ {"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Network/publicIPAddresses/ip2","type":"Microsoft.Network/publicIPAddresses","tags":{"k8s-azure-service":"sd-gt-abcd1234-lb-x/shop,argocd/server"}},
+ {"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Compute/disks/pvc-1","type":"Microsoft.Compute/disks","tags":{"kubernetes.io-created-for-pvc-namespace":"sd-gt-abcd1234-st-y"}}]`
+	got, err = SweepSelect("azure", "abcd1234", []byte(azure), "MC_fixture")
+	if err != nil || len(got) != 2 || !strings.HasSuffix(got[0].ID, "/ip1") || got[1].Kind != "disk" {
+		t.Errorf("azure picked %+v, %v, an address another Service shares must stay", got, err)
+	}
+	outside := strings.Replace(azure, "resourceGroups/MC_fixture/providers/Microsoft.Compute", "resourceGroups/setdrift-fixtures-rg/providers/Microsoft.Compute", 1)
+	if _, err := SweepSelect("azure", "abcd1234", []byte(outside), "MC_fixture"); err == nil || !strings.Contains(err.Error(), "isnt in") {
+		t.Errorf("a tagged resource outside the node group gave %v", err)
+	}
+	if _, err := SweepSelect("azure", "abcd1234", []byte(azure), "setdrift-fixtures-rg"); err == nil {
+		t.Error("a group that isnt MC_ was taken")
+	}
+	if _, err := SweepSelect("aws", "", []byte(aws), ""); err == nil {
+		t.Error("an empty run id was taken, it would match every run")
+	}
+}
+
+// check that preflight skips a case whose capability is off with the reason, fails at a release instead, and estimates the cost
+func TestPlan(t *testing.T) {
+	cs := []*Case{
+		{ID: "lb/eks-internal", Probe: "lb-exposure", Dir: "cases/lb/eks-internal", Source: Source{Cloud: "aws", Cluster: "fixture", Needs: []string{"lbc", "internal-elb-subnets"}, Manifest: "source.yaml"},
+			Translate: &Translate{Targets: []string{"aks"}}},
+		{ID: "lb/aks-bare", Probe: "lb-exposure", Dir: "cases/lb/aks-bare", Source: Source{Cloud: "azure", Cluster: "fixture", Manifest: "source.yaml"},
+			Translate: &Translate{Targets: []string{"gke", "eks/standard"}, TargetNeeds: map[string][]string{"eks/standard": {"lbc"}}}},
+	}
+	caps := Capabilities{"aws": {"fixture": {"lbc"}}, "azure": {"fixture": nil}, "gcp": {"fixture": nil}}
+	plan, err := Plan(cs, "abcd1234", caps, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan[0].Skipped != "needs internal-elb-subnets" {
+		t.Errorf("skipped %q", plan[0].Skipped)
+	}
+	if len(plan[1].Runs) != 2 || plan[1].Deadline != 600 {
+		t.Errorf("runs %+v deadline %d", plan[1].Runs, plan[1].Deadline)
+	}
+	caps["aws"]["fixture"] = nil
+	plan, _ = Plan(cs, "abcd1234", caps, false)
+	if plan[1].SkippedRuns["lb/aks-bare@eks/standard"] != "needs lbc" {
+		t.Errorf("skipped runs %v", plan[1].SkippedRuns)
+	}
+	if _, err := Plan(cs, "abcd1234", caps, true); err == nil || !strings.Contains(err.Error(), "at a release nothing is skipped") {
+		t.Errorf("a release plan with skips gave %v", err)
+	}
+	delete(caps, "gcp")
+	plan, _ = Plan(cs, "abcd1234", caps, false)
+	if !strings.Contains(plan[1].SkippedRuns["lb/aks-bare@gke"], "gcp fixture cluster up") {
+		t.Errorf("a cloud thats not up gave %v", plan[1].SkippedRuns)
+	}
+	est := Estimate(plan)
+	if est["azure"] <= 0 || est["aws"] != 0 {
+		t.Errorf("estimate %v", est)
+	}
+	if CheckCredit(1.0, 1.5) == nil || CheckCredit(1.0, 2.5) != nil {
+		t.Error("the credit check doesnt keep twice the estimate")
+	}
+}
+
+// check that the gate fails on a new family, a cover of a family thats gone, an old waiver, a group not run whole, a pending entry already covered, and strict mode
+func TestGate(t *testing.T) {
+	cs := []*Case{{ID: "lb/a", Covers: []string{"LB1", "aks/translate/loadBalancer/annotation"}}}
+	base := GateInput{
+		Families: []string{"aks/translate/loadBalancer/annotation", "aks/translate/storage/hdd"},
+		IDs:      []string{"LB1", "ST1"},
+		Cases:    cs,
+		Pending:  []PendingEntry{{Name: "aks/translate/storage/hdd", Phase: "2"}, {Name: "ST1", Phase: "2"}},
+		Now:      today,
+	}
+	reasons := func(in GateInput) string {
+		var out []string
+		for _, r := range Gate(in) {
+			if !strings.HasPrefix(r, "row ") {
+				out = append(out, r)
+			}
+		}
+		return strings.Join(out, "\n")
+	}
+	if r := reasons(base); r != "" {
+		t.Fatalf("the base passes the gate, but:\n%s", r)
+	}
+	in := base
+	in.Families = append(cloneStrings(base.Families), "aks/translate/storage/ultra")
+	if r := reasons(in); !strings.Contains(r, "aks/translate/storage/ultra has no case and no dated waiver") {
+		t.Errorf("a new family:\n%s", r)
+	}
+	in = base
+	in.Cases = []*Case{{ID: "lb/a", Covers: []string{"LB1", "aks/translate/loadBalancer/annotation", "aks/translate/loadBalancer/gone"}}}
+	if r := reasons(in); !strings.Contains(r, "covers aks/translate/loadBalancer/gone, which no longer exists") {
+		t.Errorf("a cover of a gone family:\n%s", r)
+	}
+	in = base
+	in.Pending = []PendingEntry{{Name: "ST1", Phase: "2"}}
+	in.Waivers = []Waiver{{Covers: []string{"aks/translate/storage/hdd"}, Evidence: []string{"https://learn.microsoft.com/en-us/azure/virtual-machines/disks-types read 2026-08-01"}}}
+	if r := reasons(in); !strings.Contains(r, "more than 90 days ago") {
+		t.Errorf("an old waiver:\n%s", r)
+	}
+	in.Waivers[0].Evidence = []string{"https://learn.microsoft.com/en-us/azure/virtual-machines/disks-types read 2026-12-01"}
+	if r := reasons(in); r != "" {
+		t.Errorf("a fresh waiver:\n%s", r)
+	}
+	in.Waivers[0].Evidence = nil
+	if r := reasons(in); !strings.Contains(r, "no pinned evidence") {
+		t.Errorf("a waiver with no evidence:\n%s", r)
+	}
+	in = base
+	in.Families = append(cloneStrings(base.Families), "aks/translate/loadBalancer/default")
+	in.Cases = []*Case{{ID: "lb/a", Covers: []string{"LB1", "aks/translate/loadBalancer/*"}, Members: []string{"aks/translate/loadBalancer/annotation"}}}
+	if r := reasons(in); !strings.Contains(r, "covers group aks/translate/loadBalancer/* but runs") {
+		t.Errorf("a group not run whole:\n%s", r)
+	}
+	in.Cases[0].Members = []string{"aks/translate/loadBalancer/default", "aks/translate/loadBalancer/annotation"}
+	if r := reasons(in); r != "" {
+		t.Errorf("a group run whole:\n%s", r)
+	}
+	in = base
+	in.Pending = append(clonePending(base.Pending), PendingEntry{Name: "LB1", Phase: "1"})
+	if r := reasons(in); !strings.Contains(r, "pending.yaml lists LB1, which case lb/a covers") {
+		t.Errorf("a pending entry already covered:\n%s", r)
+	}
+	in = base
+	in.Strict, in.Release = true, "v0.7.0"
+	if r := reasons(in); !strings.Contains(r, "strict: ST1 is pending") {
+		t.Errorf("strict with pending entries:\n%s", r)
+	}
+	in.Pending = []PendingEntry{{Name: "aks/translate/storage/hdd", Phase: "2", Approved: "v0.7.0"}, {Name: "ST1", Phase: "2", Approved: "v0.7.0"}}
+	if r := reasons(in); r != "" {
+		t.Errorf("strict with every entry approved:\n%s", r)
+	}
+}
+
+// check that every normalization row is checked by the repository's cases, and that a row no case checks fails
+func TestGateRows(t *testing.T) {
+	cs, err := LoadCases(filepath.Join("..", "cases"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range gateRows(cs) {
+		t.Error(r)
+	}
+	if r := gateRows(nil); len(r) != len(Rows) {
+		t.Errorf("with no cases %d rows fail, want all %d", len(r), len(Rows))
+	}
+}
+
+// check that the catalog comparison passes a matching shape and fails a wrong one, an action missing and a flag missing
+func TestCatalogCompare(t *testing.T) {
+	c := Claims{
+		Instances: []InstanceClaim{{Cloud: "aws", Name: "m6a.large", VCPU: 2, MemoryGi: 8, Arch: "amd64"}, {Cloud: "gcp", Name: "e2-standard-2", VCPU: 2, MemoryGi: 8}, {Cloud: "azure", Name: "Standard_D2as_v7", VCPU: 4, MemoryGi: 8}},
+		Actions:   []ActionClaim{{Cloud: "aws", ID: "object-read", Action: "s3:GetObject"}, {Cloud: "gcp", ID: "object-read", Action: "storage.objects.got"}},
+		Flags:     []FlagClaim{{Command: "az aks create", Flag: "--node-provisioning-mode"}},
+	}
+	a := Answers{
+		Instances: map[string]json.RawMessage{
+			"aws/m6a.large":          json.RawMessage(`{"InstanceTypes":[{"VCpuInfo":{"DefaultVCpus":2},"MemoryInfo":{"SizeInMiB":8192},"ProcessorInfo":{"SupportedArchitectures":["x86_64"]}}]}`),
+			"gcp/e2-standard-2":      json.RawMessage(`{"guestCpus":2,"memoryMb":8192}`),
+			"azure/Standard_D2as_v7": json.RawMessage(`[{"capabilities":[{"name":"vCPUs","value":"2"},{"name":"MemoryGB","value":"8"}]}]`),
+		},
+		Actions: map[string][]string{"aws": {"S3:GetObject"}, "gcp": {"storage.objects.get"}},
+		Help:    map[string]string{"az aks create": "--network-plugin\n--node-provisioning-mode"},
+	}
+	var fails []string
+	for _, r := range CatalogCompare(c, a) {
+		if r.Status == StatusFail {
+			fails = append(fails, r.Run)
+		}
+	}
+	if strings.Join(fails, ",") != "azure/Standard_D2as_v7,gcp/object-read/storage.objects.got" {
+		t.Errorf("failed %v", fails)
+	}
+}
+
+// check that an overlay moves into the run's namespace with the run's label, Namespace objects go, and another namespace is refused
+func TestRenamespace(t *testing.T) {
+	in := "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: sd-gt-abcd1234-lb-x\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: shop\n  namespace: sd-gt-abcd1234-lb-x\n  annotations:\n    setdrift.io/translation: ta2g-1\n"
+	out, err := Renamespace([]byte(in), "sd-gt-abcd1234-lb-x", "sd-gt-abcd1234-lb-x-internal", "abcd1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(out)
+	if strings.Contains(s, "kind: Namespace") || !strings.Contains(s, "namespace: sd-gt-abcd1234-lb-x-internal") || !strings.Contains(s, "setdrift.io/e2e-run: abcd1234") || !strings.Contains(s, "ta2g-1") {
+		t.Errorf("renamespaced:\n%s", s)
+	}
+	if _, err := Renamespace([]byte("kind: ConfigMap\nmetadata:\n  name: x\n  namespace: kube-system\n"), "sd-gt-abcd1234-lb-x", "sd-gt-abcd1234-lb-x-1", "abcd1234"); err == nil {
+		t.Error("an object of kube-system was moved")
+	}
+	if _, err := Renamespace([]byte(in), "sd-gt-abcd1234-lb-x", "default", "abcd1234"); err == nil {
+		t.Error("a namespace outside the run was taken")
+	}
+}
+
+// cloneStrings copies a string slice so a test case doesnt change the base
+func cloneStrings(s []string) []string { return append([]string(nil), s...) }
+
+// clonePending copies a pending slice so a test case doesnt change the base
+func clonePending(s []PendingEntry) []PendingEntry { return append([]PendingEntry(nil), s...) }
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
