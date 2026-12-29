@@ -33,7 +33,7 @@ var locators = map[string]func(m []string) (start, end int, ok bool){
 // valuePatterns match values that are credentials whatever theyre called
 var valuePatterns = []valuePattern{
 	{"a private key", regexp.MustCompile(`-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:`), nil},
-	{"an AWS access key", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), nil},
+	{"an AWS access key", alnumBound(`(?:AKIA|ASIA)[0-9A-Z]{16}`, true), nil},
 	{"a JSON web token", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), nil},
 	// a URL or DSN password thats a variable, like ${DB_PASSWORD}, is a reference and left alone
 	// a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
@@ -69,10 +69,10 @@ var valuePatterns = []valuePattern{
 	{"a credential in a URL query", regexp.MustCompile(`(?i)[?&](?:access_token|private_token|job_token|oauth_token|refresh_token|x-amz-security-token|token|api_key|apikey|password|client_secret|secret|auth)=([^&\s#"']{8,})`), last(notReference)},
 	// the signature of an S3 or Google Cloud Storage presigned URL, or a CloudFront signed URL, which grants access to whoever holds the URL
 	{"a signed URL signature", regexp.MustCompile(`(?i)[?&](?:x-amz-signature|x-goog-signature|signature)=([^&\s#"']{16,})`), last(notReference)},
-	{"a GitHub token", regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,}\b`), nil},
+	{"a GitHub token", alnumBound(`gh[pousr]_[A-Za-z0-9]{36,}`, true), nil},
 	{"a GitHub fine-grained token", regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{50,}`), nil},
 	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|ptt|soat|ft|imt|oas|cbt)-[A-Za-z0-9_-]{20,}`), nil},
-	{"a Slack token", regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}|\bxapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+`), nil},
+	{"a Slack token", alnumBound(`xox[abeoprs]-[A-Za-z0-9-]{10,}|xapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+`, false), nil},
 	// a slash before each part can be escaped, as JSON text writes it, like https:\/\/hooks.slack.com\/services\/T…\/B…\/<token>, and the host can be in any case and end in a dot
 	{"a Slack webhook URL", regexp.MustCompile(`https:\\?/\\?/(?i:hooks\.slack\.com)\.?\\?/(?:services|workflows|triggers)\\?/T[A-Z0-9]+\\?/[A-Za-z0-9]+\\?/[A-Za-z0-9]{20,}`), nil},
 	// the same without its scheme, like curl -X POST hooks.slack.com/services/T…/B…/<token>, with nothing like a letter or dot before it, so its not part of a longer host
@@ -88,32 +88,32 @@ var valuePatterns = []valuePattern{
 	{"a webhook URL token", regexp.MustCompile(`(?i)(?:^|[^a-z0-9._/-]|(?:^|[^:/\\])\\?/)(` + makeHosts + `|hooks\.slack\.com)\.?(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
 	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`), nil},
 	{"a Google OAuth client secret", regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`), nil},
-	{"a Stripe key", regexp.MustCompile(`\b[rs]k_(?:live|test)_[0-9A-Za-z]{24,}`), nil},
-	{"an npm token", regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}\b`), nil},
+	{"a Stripe key", alnumBound(`[rs]k_(?:live|test)_[0-9A-Za-z]{24,}`, false), nil},
+	{"an npm token", alnumBound(`npm_[A-Za-z0-9]{36}`, true), nil},
 	{"a PyPI token", regexp.MustCompile(`\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}`), nil},
 	{"a Docker Hub token", regexp.MustCompile(`\bdckr_pat_[A-Za-z0-9_-]{27,}`), nil},
 	{"a SendGrid API key", regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`), nil},
 	{"an Anthropic API key", regexp.MustCompile(`\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{32,}`), nil},
 	{"an OpenAI API key", regexp.MustCompile(`\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,}|\bsk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}`), nil},
-	{"a Hugging Face token", regexp.MustCompile(`\bhf_[A-Za-z]{34,}`), nil},
+	{"a Hugging Face token", alnumBound(`hf_[A-Za-z]{34,}`, false), nil},
 	{"a HashiCorp Vault token", regexp.MustCompile(`\bhv[sbr]\.[A-Za-z0-9_-]{24,}`), nil},
 	{"a Terraform Cloud token", regexp.MustCompile(`\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,}`), nil},
-	{"a DigitalOcean token", regexp.MustCompile(`\bdo[por]_v1_[a-f0-9]{64}`), nil},
-	{"a Shopify token", regexp.MustCompile(`\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}`), nil},
+	{"a DigitalOcean token", alnumBound(`do[por]_v1_[a-f0-9]{64}`, false), nil},
+	{"a Shopify token", alnumBound(`shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}`, false), nil},
 	{"a Doppler token", regexp.MustCompile(`\bdp\.(?:pt|st|sa|ct|scim|audit)\.[A-Za-z0-9]{40,}`), nil},
 	{"a Grafana token", regexp.MustCompile(`\bglc_[A-Za-z0-9+/]{32,}={0,2}|\bglsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}`), nil},
-	{"a Linear API key", regexp.MustCompile(`\blin_api_[A-Za-z0-9]{40}`), nil},
+	{"a Linear API key", alnumBound(`lin_api_[A-Za-z0-9]{40}`, false), nil},
 	{"an Atlassian API token", regexp.MustCompile(`\bATATT3[A-Za-z0-9_=-]{180,}`), nil},
-	{"a Postman API key", regexp.MustCompile(`\bPMAK-[a-f0-9]{24}-[a-f0-9]{34}`), nil},
-	{"a New Relic key", regexp.MustCompile(`\bNRAK-[A-Z0-9]{27}`), nil},
+	{"a Postman API key", alnumBound(`PMAK-[a-f0-9]{24}-[a-f0-9]{34}`, false), nil},
+	{"a New Relic key", alnumBound(`NRAK-[A-Z0-9]{27}`, false), nil},
 	{"a Sentry token", regexp.MustCompile(`\bsntr[ysu]_[A-Za-z0-9_=+/-]{40,}`), nil},
 	{"a Telegram bot token", regexp.MustCompile(`\b\d{8,10}:AA[A-Za-z0-9_-]{32,33}\b`), nil},
 	{"a Square token", regexp.MustCompile(`\b(?:EAAA|sq0atp-|sq0csp-)[A-Za-z0-9_-]{22,60}`), nil},
-	{"a Mailchimp API key", regexp.MustCompile(`\b[0-9a-f]{32}-us\d{1,2}\b`), nil},
-	{"a Mailgun API key", regexp.MustCompile(`\bkey-[0-9a-f]{32}\b`), nil},
-	{"a Twilio API key", regexp.MustCompile(`\bSK[0-9a-fA-F]{32}\b`), nil},
-	{"a Databricks token", regexp.MustCompile(`\bdapi[a-f0-9]{32}(?:-\d)?\b`), nil},
-	{"an Alibaba Cloud access key", regexp.MustCompile(`\bLTAI[A-Za-z0-9]{20}\b`), nil},
+	{"a Mailchimp API key", alnumBound(`[0-9a-f]{32}-us\d{1,2}`, true), nil},
+	{"a Mailgun API key", alnumBound(`key-[0-9a-f]{32}`, true), nil},
+	{"a Twilio API key", alnumBound(`SK[0-9a-fA-F]{32}`, true), nil},
+	{"a Databricks token", alnumBound(`dapi[a-f0-9]{32}(?:-\d)?`, true), nil},
+	{"an Alibaba Cloud access key", alnumBound(`LTAI[A-Za-z0-9]{20}`, true), nil},
 	// an org API token the SetDrift platform issues, matching its own scan, a 44th token character means its some other value
 	{"a SetDrift API token", regexp.MustCompile(`\b(sdt_[A-Za-z0-9_-]{43})(?:$|[^A-Za-z0-9_-])`), nil},
 	{"an age secret key", regexp.MustCompile(`AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}`), nil},
@@ -127,6 +127,19 @@ var valuePatterns = []valuePattern{
 	// its first group is the whole name the word ends, like initial-cluster-token, so a name known to hold no secret can be ruled out
 	// a declaration before it, local, let, var or const, is its own group, so a lookup like parts[2] can be read as code
 	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
+}
+
+// alnumBound takes the pattern of a token whose own characters cant hold an _, and gives back one that finds it with no letter or digit just before it, or after it too when trail is true
+// thats \b but with an _ as a boundary, so a token joined to other text by one, like prod_ before an AWS access key, is still found, as label.go judges a name by its parts
+// the token is the pattern's group, so the character on either side, matched as the boundary, isnt part of the span replaced
+// a token whose characters can hold an _, like a Google API key, keeps \b, as the _ before it could be part of a longer run of the same characters
+func alnumBound(token string, trail bool) *regexp.Regexp {
+	end := ""
+	// checking if the token cant be followed by a letter or digit, as a \b after it said
+	if trail {
+		end = `(?:[^0-9A-Za-z]|$)`
+	}
+	return regexp.MustCompile(`(?:^|[^0-9A-Za-z])(` + token + `)` + end)
 }
 
 // patternSet is a list of value patterns and how to find the credential inside a match, the current one or the narrow one, the webhook patterns as they were before they judged more shapes
