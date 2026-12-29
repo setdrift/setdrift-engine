@@ -58,6 +58,8 @@ type IngressReader struct {
 	Flagged map[string]string `json:"flagged,omitempty"`
 	// Classless is the exposure it gives an Ingress that names no class at all, empty when it doesn't serve one
 	Classless string `json:"classless,omitempty"`
+	// Addon is the cloud add-on the controller runs as, as the cloud inventory names it, with it off the controller serves nothing, empty for one that isn't an add-on
+	Addon string `json:"addon,omitempty"`
 }
 
 // serves tells if the reader is the controller an IngressClass names

@@ -18,12 +18,33 @@ expect:
   source: {exposure: external, controller: ingress-gce}
   evidence:
     - kubernetes/ingress-gce@v1.44.3 pkg/utils/utils.go:331-354
+# export --cloud reads the HttpLoadBalancing add-on, which decides whether ingress-gce runs at all
+export-args: [--cloud]
 translate:
   targets: [eks, aks]
   args: [--mode, match]
   decisions: {}
 meaning: same
 variants:
+  # GKE-4, with the HttpLoadBalancing add-on off nothing serves the Ingress, so the probe finds no forwarding rule and translate leaves it as it is
+  # https://cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress read 2026-12-29
+  - id: gke-addon-off
+    cluster-args: [--update-addons, HttpLoadBalancing=DISABLED]
+    read:
+      source:
+        - gcloud container clusters describe <cluster> --format="value(addonsConfig.httpLoadBalancing.disabled)", True
+        - gcloud compute forwarding-rules list --filter="description~<ns>/web", none
+    expect: {source: {exposure: none}}
+    evidence:
+      - kubernetes/ingress-gce@v1.44.3 pkg/utils/utils.go:333-354
+    decisions: {}
+    meaning: same
+  # GKE-4, an export without --cloud can't show the add-on, so translate asks rather than call it external
+  - id: gke-no-inventory
+    export-args: []
+    expect: {source: {exposure: external}}
+    decisions: {ingress-exposure/<ns>/web: [internal, external]}
+    meaning: as-decided
   # ingressClassName gce with no annotation and no IngressClass is served by nothing on GKE, so the source probe finds no forwarding rule and translate leaves it as it is
   - id: gke-ingressclassname-gce
     patch: {Ingress/web: {spec: {ingressClassName: gce}}}

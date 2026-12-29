@@ -63,11 +63,20 @@ func asked(r *Result, prefix string) []Decision {
 // translateIngress translates the documents from one platform to another
 func translateIngress(t *testing.T, from, to platform.Distribution, earlier []Decision, docs ...string) *Result {
 	t.Helper()
+	return translateIngressFrom(t, from, to, earlier, Source{}, docs...)
+}
+
+// gkeIngressOn is a source whose cloud inventory lists GKE's HttpLoadBalancing add-on as on, as export --cloud reads it
+var gkeIngressOn = Source{Addons: []string{"httpLoadBalancing"}, AddonsRead: true}
+
+// translateIngressFrom is translateIngress with what the export knows about its source
+func translateIngressFrom(t *testing.T, from, to platform.Distribution, earlier []Decision, src Source, docs ...string) *Result {
+	t.Helper()
 	var objs []*unstructured.Unstructured
 	for _, d := range docs {
 		objs = append(objs, u(t, d))
 	}
-	r, err := Translate(objs, from, to, load(t), earlier, Source{})
+	r, err := Translate(objs, from, to, load(t), earlier, src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +269,7 @@ func TestCustomClassMoved(t *testing.T) {
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/class_loader.go#L76-L86 takes the default IngressClass
 func TestClasslessIngress(t *testing.T) {
 	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop}, spec: {rules: [{host: shop.acme.com}]}}`
-	r := translateIngress(t, platform.GKE, platform.EKS, nil, ing)
+	r := translateIngressFrom(t, platform.GKE, platform.EKS, nil, gkeIngressOn, ing)
 	if got := written(t, r, "web"); got != "external" {
 		t.Errorf("class-less from GKE: wrote %q, want external", got)
 	}

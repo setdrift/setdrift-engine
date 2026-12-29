@@ -3,10 +3,12 @@
 package translate
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // moved tells if a translation gave an Ingress another class, by ingressClassName or the class annotation
@@ -285,6 +287,46 @@ func TestIngressDecisionSubjects(t *testing.T) {
 	} {
 		if got := (Decision{Feature: feature}).Subject(); got != want {
 			t.Errorf("%s: %q, want %q", feature, got, want)
+		}
+	}
+}
+
+// check that a class-less GKE Ingress is external only while the HttpLoadBalancing add-on runs ingress-gce, served by nothing with it off, and asked about when the export didn't read the cloud
+// https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/utils/utils.go#L333-L354, ingress-gce serves a class-less Ingress, only where it runs
+// https://cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress read 2026-12-29, GKE runs it as the HttpLoadBalancing add-on, which can be turned off
+func TestGKEClasslessNeedsAddon(t *testing.T) {
+	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop}, spec: {rules: [{host: shop.acme.com}]}}`
+	off := Source{Addons: []string{"horizontalPodAutoscaling"}, AddonsRead: true}
+	r := translateIngressFrom(t, platform.GKE, platform.EKS, nil, off, ing)
+	if moved(r, "web") || len(asked(r, "ingress-")) != 0 {
+		t.Errorf("add-on off: moved %+v, decisions %+v", patchFor(r, "Ingress", "web"), r.Decisions)
+	}
+	r = translateIngressFrom(t, platform.GKE, platform.EKS, nil, gkeIngressOn, ing)
+	if got := written(t, r, "web"); got != "external" {
+		t.Errorf("add-on on: wrote %q, want external", got)
+	}
+	r = translateIngress(t, platform.GKE, platform.EKS, nil, ing)
+	if moved(r, "web") {
+		t.Errorf("no inventory: moved before a decision %+v", patchFor(r, "Ingress", "web"))
+	}
+	if d := asked(r, "ingress-exposure/shop/web"); len(d) != 1 || !strings.Contains(d[0].What, "httpLoadBalancing add-on") {
+		t.Errorf("no inventory: decisions %+v", r.Decisions)
+	}
+	r = translateIngress(t, platform.GKE, platform.EKS, []Decision{{Feature: "ingress-exposure/shop/web", Choose: Internal}}, ing)
+	if got := written(t, r, "web"); got != "internal" {
+		t.Errorf("no inventory, decided internal: wrote %q", got)
+	}
+}
+
+// check that the shape reads the GKE add-ons only from a cloud inventory whose cluster read went through
+func TestShapeGKEAddons(t *testing.T) {
+	read := &snapshotv1alpha1.Snapshot{Inventory: &snapshotv1alpha1.Inventory{Gcp: &snapshotv1alpha1.GcpInventory{KubernetesVersion: "1.33.5-gke.1000", Addons: []string{"httpLoadBalancing"}}}}
+	if sh := ShapeOf(read); !sh.AddonsRead || !slices.Contains(sh.Addons, "httpLoadBalancing") {
+		t.Errorf("read: %+v", sh)
+	}
+	for name, s := range map[string]*snapshotv1alpha1.Snapshot{"no inventory": {}, "no cluster read": {Inventory: &snapshotv1alpha1.Inventory{Gcp: &snapshotv1alpha1.GcpInventory{ProjectId: "shop"}}}} {
+		if ShapeOf(s).AddonsRead {
+			t.Errorf("%s: add-ons read", name)
 		}
 	}
 }

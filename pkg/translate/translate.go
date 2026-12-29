@@ -93,6 +93,9 @@ type Source struct {
 	WorkloadIdentity []string
 	// ComponentVersions are the versions the source's components run at, by name, like v0.21.0 for external-dns, read from the snapshot's workloads, a component without exactly one isnt in it
 	ComponentVersions map[string]string
+	// Addons are the cloud add-ons the source's cloud inventory lists as on, AddonsRead tells if the export read them, false without export --cloud
+	Addons     []string
+	AddonsRead bool
 }
 
 // the modes, what a translation does with what the target profile leaves unsaid
@@ -397,7 +400,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, addons: src.Addons, addonsRead: src.AddonsRead, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}}
 	// invoking nodeProvisioner for the decision on Karpenter's AWS install, its defined in provisioner.go
 	// the objects it leaves out have nothing else to translate, so the passes below dont see them
 	if out := t.nodeProvisioner(objs); len(out) > 0 {
@@ -578,6 +581,9 @@ type translator struct {
 	profile *targetprofile.Profile
 	// comps are what the translation knows of the source's components, for a Service a class mutator's webhook may change
 	comps capability.Components
+	// addons are the source's cloud add-ons that are on, addonsRead tells if the export read them
+	addons     []string
+	addonsRead bool
 	// classTo is the profile's class each left-out source StorageClass's claims move to, by the source class's name
 	classTo map[string]string
 	// variant is the target's variant, the profile's or the platform's default

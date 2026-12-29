@@ -24,6 +24,22 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	// invoking IngressServedBy for the controller that serves it on the source, its defined in pkg/capability/ingress.go
 	s := t.m.IngressServedBy(o.Object, t.from, t.ingressFacts)
 	var rd capability.IngressReading
+	// checking if a cloud add-on's controller would serve it by naming no class, if so it does only while the add-on is on
+	if s != nil && s.Class == "" && s.Reader != nil && s.Reader.Addon != "" && s.Platform == t.from {
+		switch {
+		// with the add-on off nothing on the source serves it
+		case t.addonsRead && !slices.Contains(t.addons, s.Reader.Addon):
+			s = nil
+		// without the cloud inventory the add-on can't be read, so the user decides, never a public default
+		case !t.addonsRead:
+			what := fmt.Sprintf("%s names no class, so %s's Ingress controller serves it as external only while the cluster's %s add-on is on, which an export without --cloud doesn't show. Choose internal or external for it on %s. An internal Ingress must never become public by a guess", ref, t.m.For(t.from).Name, s.Reader.Addon, t.tgt.Name)
+			exp := t.decide(Decision{Feature: "ingress-exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Basis: Fingerprint(o.Object)})
+			if exp == "" {
+				return
+			}
+			rd = capability.IngressReading{Exposure: exp, By: "your decision for " + qualified(o)}
+		}
+	}
 	cls := "(none)"
 	switch {
 	// checking if it names no class, no source controller is shown to serve it, and the target serves such an Ingress as public, if so the user decides, never left to the target's default
@@ -35,6 +51,7 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		}
 		rd = capability.IngressReading{Exposure: exp, By: "your decision for " + qualified(o)}
 	// checking if another platform's controller serves it, a self-managed one like nginx or traefik comes over as it is
+	case rd.Exposure != "":
 	case s == nil || !t.foreign([]platform.Distribution{s.Platform}):
 		return
 	default:

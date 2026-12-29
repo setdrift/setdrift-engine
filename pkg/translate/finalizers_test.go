@@ -129,7 +129,7 @@ func TestGKESiblingKeysAlike(t *testing.T) {
 		if owners := m.IngressAnnotationOwners(a); len(owners) != 1 || owners[0] != platform.GKE {
 			t.Errorf("%s belongs to %v, want GKE", a, owners)
 		}
-		r, err := Translate([]*unstructured.Unstructured{u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: web, namespace: shop, annotations: {"+a+": shop-ip}}\nspec: {rules: [{host: shop.acme.com}]}")}, platform.GKE, platform.EKS, m, nil, Source{})
+		r, err := Translate([]*unstructured.Unstructured{u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: web, namespace: shop, annotations: {"+a+": shop-ip}}\nspec: {rules: [{host: shop.acme.com}]}")}, platform.GKE, platform.EKS, m, nil, gkeIngressOn)
 		if err != nil {
 			t.Fatal(err)
 		}

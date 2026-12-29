@@ -60,6 +60,7 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, opts Opt
 	known.Profile, known.Mode = opts.Profile, opts.Mode
 	known.Ranges = Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
 	known.Components, known.ComponentsKnown, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.ComponentsKnown, shape.WorkloadIdentity, shape.ComponentVersions
+	known.Addons, known.AddonsRead = shape.Addons, shape.AddonsRead
 	var err error
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
@@ -153,6 +154,10 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 	// invoking componentsKnown for whether the profile's components are all of what ran, its defined below
 	sh.ComponentsKnown = componentsKnown(s)
 	sh.WorkloadIdentity = s.GetInventory().GetProfile().GetWorkloadIdentity()
+	// checking if the export read the GKE cluster from its cloud, the cluster's version says the read went through, if so its add-ons are known
+	if g := s.GetInventory().GetGcp(); g.GetKubernetesVersion() != "" {
+		sh.Addons, sh.AddonsRead = g.GetAddons(), true
+	}
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())
 	// checking if the allocatable totals read as quantities, if so theyre kept as millicores and bytes

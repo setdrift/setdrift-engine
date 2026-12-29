@@ -215,6 +215,9 @@ translate:
         externalClasses: [gce, gce-regional-external]
         flagged: {gce-regional-external: --enable-ingress-regional-external}
         classless: external
+        # GKE runs ingress-gce only while the cluster's HttpLoadBalancing add-on is on, which users can turn off, the --cloud inventory reads it
+        # https://cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress read 2026-12-29
+        addon: httpLoadBalancing
   snapshotDriver: pd.csi.storage.gke.io
   nodes:
     pools: [cloud.google.com/gke-nodepool]
