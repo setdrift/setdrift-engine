@@ -56,11 +56,14 @@ func (in *Ingest) Reported(ctx context.Context) []agentprotocol.ReportedValue {
 	return in.reported.values
 }
 
-// errorText gives an error's text for a log line, an error from the transport can quote a header line ingest or a proxy sent
-// so one HasCredential knows as a credential, or any without a credential check, is left out whole
+// errorText gives an error's text for a log line, what a server sent cut out of it, and left out whole when HasCredential knows it as a credential
+// without a credential check the text is left out too, with a sentence that says so
 func (in *Ingest) errorText(err error) string {
-	text := err.Error()
-	if in.HasCredential == nil || in.HasCredential(text) {
+	text := CutQuoted(err.Error())
+	if in.HasCredential == nil {
+		return "(an error, left out because no credential check is set)"
+	}
+	if in.HasCredential(text) {
 		return "(an error that looked like it held a credential, left out)"
 	}
 	return text

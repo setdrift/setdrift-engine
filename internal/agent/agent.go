@@ -510,9 +510,9 @@ func (a *Agent) failLocked(what string, err error) {
 }
 
 // errorText gives an error's text for a log line or health
-// the text can come from outside, like a destination's answer or a header line it sent, so one that holds a credential shape is never kept, sent or logged
+// the text can come from outside, like a destination's answer or a header line it sent, so what a server sent is cut out first, then one that holds a credential shape is never kept, sent or logged
 func errorText(err error) string {
-	text := err.Error()
+	text := uplink.CutQuoted(err.Error())
 	if redact.HasCredential(text) {
 		return "(an error that looked like it held a credential, left out)"
 	}

@@ -5,12 +5,14 @@ package gatekeeper
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/pkg/agentconformance"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 )
@@ -55,21 +57,39 @@ func (u *headerUplink) ReportHealth(ctx context.Context, _ agentprotocol.Health)
 	return agentprotocol.HealthReply{}, err
 }
 
-// check that a health report whose answer quotes a credential in a malformed header line never logs it
+// fakeBearer is shaped like a bearer token, which the contract's detector doesn't know, put together here so no file holds it whole
+var fakeBearer = "Bearer " + "acme" + strings.Repeat("Z", 32)
+
+// check that a health report whose answer quotes a token in a malformed header line never logs it, one the detector knows or not
 func TestHealthHeaderCredentialNotLogged(t *testing.T) {
+	for _, token := range []string{fakeKey, fakeBearer} {
+		if token == fakeBearer && contract.Detect(token) != "" {
+			t.Fatal("the detector knows the bearer token, the test proves less than it says")
+		}
+		fake := agentconformance.New(t, "acme-token", time.Hour)
+		r := start(t, fake, t.TempDir(), "")
+		u := &headerUplink{Uplink: r.gate.Uplink, url: malformedHeader(t, "key "+token)}
+		if _, err := u.ReportHealth(context.Background(), agentprotocol.Health{}); err == nil || !strings.Contains(err.Error(), token) {
+			t.Fatalf("the client's error doesn't quote the header line, the test proves nothing: %v", err)
+		}
+		r.gate.Uplink = u
+		r.gate.Tick(context.Background())
+		if strings.Contains(r.log.String(), token) || strings.Contains(r.log.String(), "acme"+"ZZZZ") {
+			t.Fatalf("the token was logged:\n%s", r.log)
+		}
+		if !strings.Contains(r.log.String(), "health report failed") || !strings.Contains(r.log.String(), "malformed MIME header: missing colon: (what the server sent, left out)") {
+			t.Fatalf("want the warning with the header line cut:\n%s", r.log)
+		}
+	}
+}
+
+// check that a send whose error quotes a bearer token keeps none of it for health or the log
+func TestFailCutsHeaderLine(t *testing.T) {
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	r := start(t, fake, t.TempDir(), "")
-	u := &headerUplink{Uplink: r.gate.Uplink, url: malformedHeader(t, "key "+fakeKey)}
-	if _, err := u.ReportHealth(context.Background(), agentprotocol.Health{}); err == nil || !strings.Contains(err.Error(), fakeKey) {
-		t.Fatalf("the client's error doesn't quote the header line, the test proves nothing: %v", err)
-	}
-	r.gate.Uplink = u
-	r.gate.Tick(context.Background())
-	if strings.Contains(r.log.String(), fakeKey) {
-		t.Fatalf("the credential was logged:\n%s", r.log)
-	}
-	if !strings.Contains(r.log.String(), "health report failed") || !strings.Contains(r.log.String(), "looked like it held a credential") {
-		t.Fatalf("want the warning with the plain message:\n%s", r.log)
+	r.gate.fail("send", errors.New(`Post "https://ingest.acme.test/v1/snapshots": net/http: HTTP/1.x transport connection broken: malformed MIME header line: "`+fakeBearer+`"`))
+	if h := r.gate.Health().LastError; strings.Contains(h, "acme"+"ZZZZ") || strings.Contains(r.log.String(), "acme"+"ZZZZ") {
+		t.Fatalf("the token was kept: %q\n%s", h, r.log)
 	}
 }
 

@@ -577,9 +577,9 @@ func (g *Gate) failLocked(what string, err error) {
 }
 
 // errorText gives an error's text for a log line or health
-// the text can come from ingest, like a header line it sent, so one with a credential shape is never kept, sent or logged
+// the text can come from ingest, like a header line it sent, so what it sent is cut out first, whatever its shape, then one with a credential shape is never kept, sent or logged
 func errorText(err error) string {
-	text := err.Error()
+	text := uplink.CutQuoted(err.Error())
 	if contract.Detect(text) != "" {
 		return "(an error that looked like it held a credential, left out)"
 	}

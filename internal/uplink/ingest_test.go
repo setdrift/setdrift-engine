@@ -236,7 +236,8 @@ func answering(t *testing.T, body string) *Ingest {
 		_, _ = io.WriteString(w, body)
 	}))
 	t.Cleanup(srv.Close)
-	return &Ingest{URL: srv.URL, cert: &tls.Certificate{}, mutual: srv.Client(), plain: srv.Client(), Now: time.Now}
+	return &Ingest{URL: srv.URL, cert: &tls.Certificate{}, mutual: srv.Client(), plain: srv.Client(), Now: time.Now,
+		HasCredential: func(s string) bool { return strings.Contains(s, "acme-secret") }}
 }
 
 // check that a renewal or recovery answered 200 with a body that isn't JSON is an error that says so and quotes none of the body
