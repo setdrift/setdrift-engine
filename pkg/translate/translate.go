@@ -93,6 +93,9 @@ type Source struct {
 	WorkloadIdentity []string
 	// ComponentVersions are the versions the source's components run at, by name, like v0.21.0 for external-dns, read from the snapshot's workloads, a component without exactly one isnt in it
 	ComponentVersions map[string]string
+	// Addons are the cloud add-ons the source's cloud inventory lists as on, AddonsRead tells if the export read them, false without export --cloud
+	Addons     []string
+	AddonsRead bool
 	// PodIdentity are the EKS Pod Identity associations the export's snapshot holds, the role ARN by namespace/ServiceAccount, empty when its role couldn't be read
 	// an association is an EKS API object, not a manifest, so its read here as well as from the identity reports, which hold only roles whose policies were read
 	PodIdentity map[string]string
@@ -177,6 +180,20 @@ func (d Decision) Subject() string {
 		return "the cloud storage StorageClass " + rest + "'s driver built"
 	case "ingress":
 		return "Ingress " + rest
+	case "ingress-exposure":
+		return "Ingress " + rest + "'s exposure"
+	case "ingress-class":
+		return "the Ingresses of class " + rest
+	case "ingress-group":
+		// an IngressGroup's name has no slash, an implicit group is its Ingress's namespace/name, and Auto Mode's is keyed after its controller, which has one
+		switch strings.Count(rest, "/") {
+		case 0:
+			return "IngressGroup " + rest
+		case 1:
+			return "Ingress " + rest
+		}
+		i := strings.LastIndex(rest, "/")
+		return "IngressGroup " + rest[i+1:] + " of " + rest[:i]
 	case "object", "cloud-resource":
 		k, name, _ := strings.Cut(rest, "/")
 		return k + " " + name
@@ -406,6 +423,14 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	if out := t.nodeProvisioner(objs); len(out) > 0 {
 		objs = slices.DeleteFunc(slices.Clone(objs), func(o *unstructured.Unstructured) bool { return slices.Contains(out, o) })
 	}
+	raw := make([]map[string]any, 0, len(objs))
+	for _, o := range objs {
+		raw = append(raw, o.Object)
+	}
+	// invoking NewIngressFacts for what the export's Ingress controllers read, its defined in pkg/capability/ingress.go
+	t.ingressFacts, t.classAsked = capability.NewIngressFacts(raw), map[string]string{}
+	// the cloud add-ons the export read, an add-on's controller serves nothing while its add-on is off
+	t.ingressFacts.Addons, t.ingressFacts.AddonsRead = src.Addons, src.AddonsRead
 	for _, o := range objs {
 		// invoking object to work out one object's patch and decisions, its defined below
 		t.object(o)
@@ -602,6 +627,10 @@ type translator struct {
 	selected map[string][]string
 	// defined are the names of the export's objects, by group/Kind, for the cloud key pass
 	defined capability.Defined
+	// ingressFacts are the export's IngressClasses, IngressClassParams and NginxIngressControllers, what an Ingress's controller reads besides the Ingress
+	ingressFacts *capability.IngressFacts
+	// classAsked is the exposure chosen for each Ingress decision, an IngressGroup or a class whose exposure the export cant show, by its feature, empty while undecided
+	classAsked map[string]string
 	// idleDefault are the load balancer Services moving between clouds that set no idle timeout, by namespace/name
 	idleDefault []string
 	// classWritten are the Services given the target's load balancer class, by namespace/name, for variantClassNote

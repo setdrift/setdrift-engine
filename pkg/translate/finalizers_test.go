@@ -129,14 +129,14 @@ func TestGKESiblingKeysAlike(t *testing.T) {
 		if owners := m.IngressAnnotationOwners(a); len(owners) != 1 || owners[0] != platform.GKE {
 			t.Errorf("%s belongs to %v, want GKE", a, owners)
 		}
-		r, err := Translate([]*unstructured.Unstructured{u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: web, namespace: shop, annotations: {"+a+": shop-ip}}\nspec: {rules: [{host: shop.acme.com}]}")}, platform.GKE, platform.EKS, m, nil, Source{})
+		r, err := Translate([]*unstructured.Unstructured{u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: web, namespace: shop, annotations: {"+a+": shop-ip}}\nspec: {rules: [{host: shop.acme.com}]}")}, platform.GKE, platform.EKS, m, nil, gkeIngressOn)
 		if err != nil {
 			t.Fatal(err)
 		}
 		p := patchFor(r, "Ingress", "web")
-		// checking if the annotation is removed with a reason
-		if path := "/metadata/annotations/" + strings.ReplaceAll(a, "/", "~1"); p == nil || opAt(p, path) == nil || opAt(p, path).Op != "remove" || !strings.Contains(strings.Join(p.Why, "\n"), "annotation "+a+" removed") {
-			t.Errorf("%s: %+v", a, p)
+		// checking if the annotation is removed and said dropped, the class-less Ingress is GKE's and moves to EKS's controller
+		if path := "/metadata/annotations/" + strings.ReplaceAll(a, "/", "~1"); p == nil || opAt(p, path) == nil || opAt(p, path).Op != "remove" || !strings.Contains(strings.Join(r.Notes, "\n"), a) {
+			t.Errorf("%s: %+v, notes %q", a, p, r.Notes)
 		}
 	}
 }

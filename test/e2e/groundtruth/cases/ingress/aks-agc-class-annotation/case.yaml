@@ -1,0 +1,29 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: ingress/aks-agc-class-annotation
+covers: [IN1, IN2]
+finding: gap-hunt-1-aks.md AKS-40, an Application Gateway for Containers Ingress named by the class annotation wasn't translated (medium)
+source:
+  cloud: azure
+  # private frontends need ALB Controller 1.13 or later installed with Helm, the add-on doesn't support them, and an association made on or after April 23, 2026
+  needs: [agc-helm-1.13]
+  manifest: source.yaml
+probe: ingress-exposure
+reads:
+  source:
+    # each frontend the ALB Controller made, a private one has publicNetworkAccess disabled and no public IP address
+    - az rest --method GET --url ".../providers/Microsoft.ServiceNetworking/trafficControllers/<agc>/frontends?api-version=2026-03-01", properties.publicNetworkAccess of each Ingress's frontend
+  target:
+    - 'gke: gcloud compute forwarding-rules list, loadBalancingScheme of each Ingress''s rule'
+    - 'eks: aws elbv2 describe-load-balancers, Scheme of each Ingress''s ALB'
+expect:
+  source: {exposure: {web-external: external, web-internal: internal}, controller: alb.networking.azure.io/alb-controller}
+  evidence:
+    - https://learn.microsoft.com/azure/application-gateway/for-containers/private-ingress#frontend-types read 2026-12-29
+translate:
+  targets: [gke, eks]
+  args: [--mode, match]
+  decisions: {}
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

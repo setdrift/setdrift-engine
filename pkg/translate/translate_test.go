@@ -501,7 +501,9 @@ metadata:
 spec:
   ingressClassName: alb
   rules: [{host: shop.acme.com}]`)
-	r, err := Translate([]*unstructured.Unstructured{ing}, platform.EKS, platform.GKE, load(t), nil, Source{})
+	// the LBC chart's IngressClass, with no params, which a whole-cluster export holds
+	cls := u(t, `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: alb}, spec: {controller: ingress.k8s.aws/alb}}`)
+	r, err := Translate([]*unstructured.Unstructured{cls, ing}, platform.EKS, platform.GKE, load(t), nil, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,7 +525,7 @@ spec:
 		t.Errorf("the dropped certificate isn't listed: %v", r.Notes)
 	}
 	// on AKS, whose Ingress controller is public only, an internal Ingress waits for a decision
-	r, _ = Translate([]*unstructured.Unstructured{ing}, platform.EKS, platform.AKS, load(t), nil, Source{})
+	r, _ = Translate([]*unstructured.Unstructured{cls, ing}, platform.EKS, platform.AKS, load(t), nil, Source{})
 	// checking if the one decision is for the Ingress
 	if len(r.Undecided()) != 1 || !strings.HasPrefix(r.Undecided()[0].Feature, "ingress/") {
 		t.Errorf("decisions %+v", r.Decisions)
@@ -636,7 +638,9 @@ func TestReadDecisionsParseErrorHidesValues(t *testing.T) {
 // check that an internal Ingress for AKS is a decision whose reason names AKS's private Ingress options, not that AKS has none
 func TestInternalIngressToAKSMessage(t *testing.T) {
 	ing := u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: shop, namespace: shop, annotations: {alb.ingress.kubernetes.io/scheme: internal}}\nspec: {ingressClassName: alb, rules: [{host: shop.acme.com}]}")
-	r, err := Translate([]*unstructured.Unstructured{ing}, platform.EKS, platform.AKS, load(t), nil, Source{})
+	// the IngressClass alb loads no IngressClassParams, so the scheme annotation is certain
+	cls := u(t, "apiVersion: networking.k8s.io/v1\nkind: IngressClass\nmetadata: {name: alb}\nspec: {controller: ingress.k8s.aws/alb}")
+	r, err := Translate([]*unstructured.Unstructured{cls, ing}, platform.EKS, platform.AKS, load(t), nil, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}
