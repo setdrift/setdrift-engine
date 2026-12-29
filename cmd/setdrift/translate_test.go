@@ -294,5 +294,19 @@ func TestTranslateHeldFeatureNoteGKE(t *testing.T) {
 	}
 }
 
+// check that a note carrying an ESC sequence from the cluster prints without the control character
+func TestPrintTranslatedNoteControl(t *testing.T) {
+	var buf bytes.Buffer
+	r := &translate.Result{Notes: []string{"shop/web: fill in \x1b[31mred\x1b[0m\nnext"}}
+	printTranslated(&buf, "acme", "out", "eks", "aks", r)
+	out := buf.String()
+	if strings.ContainsRune(out, '\x1b') {
+		t.Errorf("output has an ESC character:\n%q", out)
+	}
+	if !strings.Contains(out, "  - shop/web: fill in \uFFFD[31mred\uFFFD[0m next\n") {
+		t.Errorf("note isn't printed on one line with its ESC replaced:\n%q", out)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/imageref"
+	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/capability"
@@ -350,9 +351,9 @@ func writeOverlay(cmd *cobra.Command, root string, r *translate.Result, info *ku
 func printTranslated(w io.Writer, root, outDir, source, target string, r *translate.Result) {
 	fmt.Fprintf(w, "Translated %s from %s for %s: %s, %s.\n", root, source, target, text.Plural(len(r.Patches), "object changed", "objects changed"), text.Plural(len(r.Decisions), "decision", "decisions"))
 	fmt.Fprintf(w, "Overlay: %s (README.md says what changed)\n", outDir)
-	// printing each note the translation left
+	// printing each note the translation left, through shellmd.OneLine so no control character from the cluster reaches the terminal, its defined in internal/shellmd/shellmd.go
 	for _, n := range r.Notes {
-		fmt.Fprintf(w, "  - %s\n", n)
+		fmt.Fprintf(w, "  - %s\n", shellmd.OneLine(n))
 	}
 	// checking if the NetworkPolicies were accepted unenforced, if so its said loudly, every run
 	if r.NetworkPolicyEngine != "" && translate.NetworkPolicyChoice(r.Decisions) == translate.AcceptUnenforced {
