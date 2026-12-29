@@ -547,7 +547,12 @@ func (pl *placer) expressions(term map[string]any) (map[string]any, bool, bool) 
 		if pl.t.antiSpot(k, op, values) {
 			pl.affChanged = true
 			shown := strings.TrimSpace(k + " " + op + " " + strings.Join(values, ","))
-			pl.p.Why = append(pl.p.Why, fmt.Sprintf("spot label %s stays off spot: on %s that's %s", shown, pl.t.tgt.Name, pl.offSpotText()))
+			why := fmt.Sprintf("spot label %s stays off spot: on %s that's %s", shown, pl.t.tgt.Name, pl.offSpotText())
+			// invoking alsoOnDemand for the on-demand nodes the rule kept the Pods off too on the source, its defined below
+			if also := pl.t.alsoOnDemand(k, op, values); also != "" {
+				why += fmt.Sprintf(". On %s it also kept them off %s, which carry %s=%s. On %s it keeps them off spot only", pl.t.m.For(pl.t.from).Name, also, k, pl.t.spotKey(k).OnDemand, pl.t.tgt.Name)
+			}
+			pl.p.Why = append(pl.p.Why, why)
 			newExprs = withExprs(newExprs, pl.offSpotExprs())
 			continue
 		}
@@ -607,6 +612,19 @@ func (t *translator) antiSpot(k, op string, values []string) bool {
 		return s != nil && s.SpotOnly
 	}
 	return false
+}
+
+// alsoOnDemand takes an anti-spot expression and gives back the on-demand nodes it kept Pods off too, those carrying a SpotOnly label anyway, empty when its none
+// DoesNotExist leaves them out, and so does NotIn the label's on-demand value
+func (t *translator) alsoOnDemand(k, op string, values []string) string {
+	s := t.spotKey(k)
+	if s == nil || !s.SpotOnly || s.OnDemandOn == "" || t.m.For(t.from) == nil {
+		return ""
+	}
+	if op == "DoesNotExist" || op == "NotIn" && slices.Contains(values, s.OnDemand) {
+		return s.OnDemandOn
+	}
+	return ""
 }
 
 // onDemandOf takes a label key and value and tells if they mark on-demand capacity on any platform

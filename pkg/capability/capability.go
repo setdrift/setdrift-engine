@@ -548,15 +548,17 @@ type InstanceShape struct {
 
 // SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same value, so Pods need a toleration
 // the taint's key is the label's, unless TaintKey names another, like AKS's spot taint, still on its deprecated scalesetpriority key
-// SpotOnly means only spot nodes carry the label, so DoesNotExist on it keeps Pods off spot
+// SpotOnly means only spot nodes carry the label, but for the OnDemandOn ones, so DoesNotExist on it keeps Pods off spot
 // OnDemand is the label's value for on-demand capacity, so selecting it keeps Pods off spot, empty when it has none
+// OnDemandOn names the on-demand nodes that carry a SpotOnly label anyway, with its OnDemand value, so DoesNotExist on it kept Pods off them too, like AKS node auto-provisioning's
 type SpotLabel struct {
-	Key      string `json:"key"`
-	Value    string `json:"value"`
-	Taint    bool   `json:"taint,omitempty"`
-	TaintKey string `json:"taintKey,omitempty"`
-	SpotOnly bool   `json:"spotOnly,omitempty"`
-	OnDemand string `json:"onDemand,omitempty"`
+	Key        string `json:"key"`
+	Value      string `json:"value"`
+	Taint      bool   `json:"taint,omitempty"`
+	TaintKey   string `json:"taintKey,omitempty"`
+	SpotOnly   bool   `json:"spotOnly,omitempty"`
+	OnDemand   string `json:"onDemand,omitempty"`
+	OnDemandOn string `json:"onDemandOn,omitempty"`
 }
 
 // TaintedBy gives back the key of the taint on spot nodes

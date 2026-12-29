@@ -217,8 +217,10 @@ translate:
     pools: [kubernetes.azure.com/agentpool, agentpool, karpenter.sh/nodepool]
     # priority is the label AKS recommends, scalesetpriority is deprecated but still read, and AKS still keys its spot taint on it
     # on-demand nodes are regular priority, and on-demand to Karpenter
-    # priority is on every node, scalesetpriority only on spot ones, regular isnt written, https://learn.microsoft.com/azure/aks/use-labels#unavailable-labels
-    spot: [{key: kubernetes.azure.com/priority, value: spot, taint: true, taintKey: kubernetes.azure.com/scalesetpriority, onDemand: regular}, {key: kubernetes.azure.com/scalesetpriority, value: spot, spotOnly: true, onDemand: regular}, {key: karpenter.sh/capacity-type, value: spot, onDemand: on-demand}]
+    # priority is on every node, scalesetpriority on Spot node pools' nodes only, regular isnt written there, https://learn.microsoft.com/azure/aks/use-labels#unavailable-labels
+    # node auto-provisioning writes scalesetpriority on every node it makes, regular on on-demand ones, so DoesNotExist on it kept Pods off those nodes too
+    # https://github.com/Azure/karpenter-provider-azure/blob/v1.15.2/pkg/providers/labels/labels.go#L124-L125, seen on AKS Automatic's node auto-provisioning nodes (2026-12-28)
+    spot: [{key: kubernetes.azure.com/priority, value: spot, taint: true, taintKey: kubernetes.azure.com/scalesetpriority, onDemand: regular}, {key: kubernetes.azure.com/scalesetpriority, value: spot, spotOnly: true, onDemand: regular, onDemandOn: "the on-demand nodes AKS node auto-provisioning makes"}, {key: karpenter.sh/capacity-type, value: spot, onDemand: on-demand}]
     # node autoprovisioning sets it on every node it creates, 0 without GPUs
     gpuCount: [karpenter.azure.com/sku-gpu-count]
     gpuCountZero: true
