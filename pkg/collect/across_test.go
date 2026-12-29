@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -163,9 +164,9 @@ func TestNamespacesListedAcross(t *testing.T) {
 		// the count left unknown, as with a selector
 		{name: "count unknown", namespaces: []string{"shop", "stage"}, pageSize: 2, granted: []string{"", "shop", "stage"},
 			want: "in-shop in-stage", lists: "all shop stage"},
-		// the list across refused, each namespace allowed
+		// the list across refused, each namespace allowed, so the access review says no and no list across is made
 		{name: "across refused", namespaces: []string{"shop", "stage"}, pageSize: 500, count: true, granted: []string{"shop", "stage"},
-			want: "in-shop in-stage", lists: "all shop stage"},
+			want: "in-shop in-stage", lists: "shop stage"},
 		// the list expired after the first page, its the type's failure as an expired list per namespace is
 		{name: "expired later", namespaces: []string{"shop", "stage"}, pageSize: 2, count: true, granted: []string{"", "shop", "stage"},
 			later: apierrors.NewResourceExpired("continue expired"), lists: "all all",
@@ -253,41 +254,31 @@ func TestNamespacesListedAcross(t *testing.T) {
 }
 
 // check that a later page's failure records the type unread for the reason the server gave, a refusal only as an error since the first page was allowed
-// and that the message names the namespaces asked for, or the readable ones when none were asked for
+// and that the message names the namespaces asked for
 func TestAcrossLaterPageReasons(t *testing.T) {
 	// running each case in its own subtest
 	for _, tc := range []struct {
 		name string
 		// what later pages fail with
 		later error
-		// the namespaces asked for, none means the credentials' readable ones
-		namespaces []string
 		// the reason the ConfigMaps are unread for, and the start of the LIST_FAILED message after the type
 		reason snapshotv1alpha1.UnreadReason
 		msg    string
 	}{
-		{name: "refused", later: apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "", errors.New("no")), namespaces: []string{"shop", "stage"},
+		{name: "refused", later: apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "", errors.New("no")),
 			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_ERROR, msg: "listing across the requested namespaces failed after the first page: configmaps is forbidden"},
-		{name: "server error", later: apierrors.NewInternalError(errors.New("etcd")), namespaces: []string{"shop", "stage"},
+		{name: "server error", later: apierrors.NewInternalError(errors.New("etcd")),
 			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_ERROR, msg: "listing across the requested namespaces failed after the first page: Internal error occurred"},
-		{name: "unavailable", later: apierrors.NewServiceUnavailable("down"), namespaces: []string{"shop", "stage"},
+		{name: "unavailable", later: apierrors.NewServiceUnavailable("down"),
 			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_API_UNAVAILABLE, msg: "listing across the requested namespaces failed after the first page: down"},
-		{name: "not found", later: apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, ""), namespaces: []string{"shop", "stage"},
+		{name: "not found", later: apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, ""),
 			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_NOT_FOUND, msg: "listing across the requested namespaces failed after the first page: configmaps"},
-		{name: "readable namespaces", later: apierrors.NewInternalError(errors.New("etcd")),
-			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_ERROR, msg: "listing across the readable namespaces failed after the first page: Internal error occurred"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, dyn, paged := acrossCluster(true, podType)
 			paged.later = tc.later
-			// checking if namespaces are asked for, if so the credentials may read across the cluster, if not only shop and stage, with ConfigMaps listable across anyway
-			if len(tc.namespaces) > 0 {
-				grant(dyn, "reader", "", "shop", "stage")
-			} else {
-				grant(dyn, "reader", "shop", "stage")
-				paged.allowAcross = true
-			}
-			c.Namespaces, c.PageSize = tc.namespaces, 2
+			grant(dyn, "reader", "", "shop", "stage")
+			c.Namespaces, c.PageSize = []string{"shop", "stage"}, 2
 			res, err := c.Collect(context.Background())
 			if err != nil {
 				t.Fatal(err)
@@ -321,6 +312,115 @@ func TestAcrossLaterPageReasons(t *testing.T) {
 				t.Errorf("unread reason %v, want %v", reason, tc.reason)
 			}
 		})
+	}
+}
+
+// acrossLists gives the namespace of each list of resource the fake cluster served, all for one across namespaces
+func acrossLists(dyn *dynamicfake.FakeDynamicClient, resource string) []string {
+	var out []string
+	// going through every request the fake cluster got
+	for _, a := range dyn.Actions() {
+		// checking if its a list of the type
+		if a.GetVerb() == "list" && a.GetResource().Resource == resource {
+			out = append(out, cmp.Or(a.GetNamespace(), "all"))
+		}
+	}
+	return out
+}
+
+// acrossReviews counts the access reviews that asked about listing resource across every namespace
+func acrossReviews(dyn *dynamicfake.FakeDynamicClient, resource string) int {
+	n := 0
+	// going through every request the fake cluster got
+	for _, a := range dyn.Actions() {
+		create, ok := a.(clienttesting.CreateAction)
+		// checking if its an access review
+		if !ok || a.GetResource().Resource != "selfsubjectaccessreviews" {
+			continue
+		}
+		u := create.GetObject().(*unstructured.Unstructured)
+		attrs, _, _ := unstructured.NestedStringMap(u.Object, "spec", "resourceAttributes")
+		// checking if it asks about listing the type across every namespace
+		if attrs["verb"] == "list" && attrs["resource"] == resource && attrs["namespace"] == "" {
+			n++
+		}
+	}
+	return n
+}
+
+// check that Secrets are always listed per namespace, even when a list across would be allowed and cheaper
+// a list across would bring the Secrets in the namespaces not asked for into the process, values and all
+func TestSecretsNeverListedAcross(t *testing.T) {
+	c, dyn, _ := acrossCluster(true, secretType)
+	grant(dyn, "reader", "", "shop", "stage")
+	c.Namespaces, c.PageSize = []string{"shop", "stage"}, 500
+	if _, err := c.Collect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// checking if the Secrets were listed in each namespace asked for, and never across
+	if l := strings.Join(acrossLists(dyn, "secrets"), " "); l != "shop stage" {
+		t.Errorf("Secret lists in %q, want shop stage", l)
+	}
+	// checking if the Secrets werent even asked about, they never go across whatever the answer
+	if n := acrossReviews(dyn, "secrets"); n != 0 {
+		t.Errorf("%d access reviews for Secrets across namespaces, want none", n)
+	}
+	// checking if the ConfigMaps still went across, so its only the Secrets left out
+	if l := strings.Join(acrossLists(dyn, "configmaps"), " "); l != "all" {
+		t.Errorf("ConfigMap lists in %q, want one across namespaces", l)
+	}
+}
+
+// check that the namespaces the credentials can read are never listed across, scope found they may not read across the cluster
+// so namespace-scoped credentials make no list thats sure to be refused, which would fill the audit log
+func TestReadableNamespacesNotListedAcross(t *testing.T) {
+	c, dyn, paged := acrossCluster(true, podType)
+	grant(dyn, "reader", "shop", "stage")
+	// serving ConfigMaps across namespaces even so, so only the collector can keep it from listing across
+	paged.allowAcross = true
+	res, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking if its the readable namespaces being read
+	if got := res.Scope.GetNamespaces(); strings.Join(got, " ") != "shop stage" {
+		t.Fatalf("read namespaces %v, want shop stage", got)
+	}
+	// checking if each type was listed per namespace only
+	for _, resource := range []string{"configmaps", "pods"} {
+		// checking this types lists
+		if l := strings.Join(acrossLists(dyn, resource), " "); l != "shop stage" {
+			t.Errorf("%s lists in %q, want shop stage", resource, l)
+		}
+	}
+}
+
+// check that when the access review says a type cant be listed across namespaces, no list across is made, so nothing is refused
+// and that each type is asked about once, however many lists it takes
+func TestAcrossAskedFirst(t *testing.T) {
+	c, dyn, paged := acrossCluster(true, podType)
+	grant(dyn, "reader", "shop", "stage")
+	// serving ConfigMaps across namespaces even so, so only the access review can keep the collector from listing across
+	paged.allowAcross = true
+	c.Namespaces = []string{"shop", "stage"}
+	res, err := c.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// checking if each type was listed per namespace only, after one access review
+	for _, resource := range []string{"configmaps", "pods"} {
+		if l := strings.Join(acrossLists(dyn, resource), " "); l != "shop stage" {
+			t.Errorf("%s lists in %q, want shop stage", resource, l)
+		}
+		if n := acrossReviews(dyn, resource); n != 1 {
+			t.Errorf("%d access reviews for %s across namespaces, want one", n, resource)
+		}
+	}
+	// checking if nothing was refused
+	for _, f := range res.Findings {
+		if f.Code == collect.ListDenied {
+			t.Errorf("finding %s: %s", f.Code, f.Message)
+		}
 	}
 }
 
