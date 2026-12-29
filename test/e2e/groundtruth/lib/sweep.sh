@@ -6,6 +6,8 @@
 # every kind the sweep can pick is listed here, a listing that fails fails the sweep, so a type it cant read never reads as nothing left
 # on Azure every delete goes through guard_gt_delete in azure-guard.sh, which reads each target again and refuses anything not the run's,
 # and a refusal stops the run for the owner, naming the resource
+# on Azure the run lists the node resource group before it applies anything, gt_az_start, the sweep picks only what is new since,
+# and the run passes only when the group matches that list again, so it leaves the fixture as it found it
 # the rules an AWS controller adds to a node group's shared security group for the run are found only, the owner deletes them,
 # on Azure the guard takes only the run's addresses out of a shared k8s-azure-lb_ rule
 #
@@ -21,6 +23,61 @@ gt_sweep_kinds_gcp="service-attachments forwarding-rules target-http-proxies tar
 
 # gt_sweep_tags_aws are the AWS tag keys the sweep lists by, each one gt sweep-select reads
 gt_sweep_tags_aws="service.k8s.aws/stack ingress.k8s.aws/stack kubernetes.io/service-name kubernetes.io/created-for/pvc/namespace kubernetes.io/created-for/volumesnapshot/namespace"
+
+# gt_az_inventory prints the inventory of the fixture's node resource group, see azure_inventory in azure-guard.sh, failing when any of it cant be read
+gt_az_inventory() {
+  local node_rg res lbs nsgs
+  node_rg=$(gt_az_node_rg) || return 1
+  res=$(gt_az resource list -g "$node_rg") || return 1
+  lbs=$(gt_az network lb list -g "$node_rg") || return 1
+  nsgs=$(gt_az network nsg list -g "$node_rg") || return 1
+  azure_inventory "$res" "$lbs" "$nsgs"
+}
+
+# gt_az_start writes the start inventory of the node resource group, $gt_work/azure-start.jsonl, before any lane applies anything
+# what is on it stays as it was, the guard refuses to delete or change it, and the run passes only when the group matches it at the end
+gt_az_start() {
+  local inv
+  inv=$(gt_az_inventory) || { say "FAILED: couldnt list the node resource group of $gt_az_cluster before the run"; return 1; }
+  printf '%s\n' "$inv" >"$gt_work/azure-start.jsonl"
+  say "$(grep -c . "$gt_work/azure-start.jsonl") items in the node resource group of $gt_az_cluster at the start of run $gt_run, none of them is deleted or changed"
+}
+
+# gt_az_new reads the lines gt sweep-select prints for Azure, kind and id, and prints only those not in the start inventory
+# a line whose key cant be made or read is kept, so the guard refuses it and the run stops naming it
+gt_az_new() {
+  local kind id key found
+  while read -r kind id; do
+    [[ -n $id ]] || continue
+    key=$(guard_gt_key "$kind" "$id") && found=$(azure_inventory_has "$gt_work/azure-start.jsonl" "$key") && [[ $found == true ]] && continue
+    echo "$kind $id"
+  done
+}
+
+# gt_az_left prints each difference of the node resource group from the start inventory, missing, changed or new, see azure_inventory_diff
+gt_az_left() {
+  local inv
+  [[ -f $gt_work/azure-start.jsonl ]] || { say "run $gt_run has no start inventory, $gt_work/azure-start.jsonl"; return 1; }
+  inv=$(gt_az_inventory) || return 1
+  azure_inventory_diff "$gt_work/azure-start.jsonl" "$inv"
+}
+
+# gt_az_verify waits for the node resource group to match the start inventory, and stops the run for the owner naming each difference when it doesnt
+# something new that isnt the run's is never deleted, it fails the run here so the owner sees it
+gt_az_verify() {
+  local left end
+  end=$(($(date +%s) + ${GT_AZ_VERIFY_SECONDS:-300}))
+  while :; do
+    left=$(gt_az_left) || { say "FAILED: couldnt list the node resource group of $gt_az_cluster to check it matches the start of run $gt_run"; return 1; }
+    [[ -z $left ]] && { say "the node resource group of $gt_az_cluster matches the start of run $gt_run"; return 0; }
+    (($(date +%s) >= end)) && break
+    sleep 30
+  done
+  printf '%s\n' "$left" >"$gt_work/azure-left.txt"
+  say "STOP: the node resource group of $gt_az_cluster doesnt match the start of run $gt_run, each difference is in $gt_work/azure-left.txt, for the owner:"
+  sed 's/^/    /' <<<"$left" >&2
+  return 1
+}
 
 # gt_sweep_list takes a cloud and prints the run's cloud resources still there, kind and id on each line, nothing when its clean
 # it fails when the cloud cant be read, so a failed read never passes as clean
@@ -67,6 +124,13 @@ gt_sweep_list() {
       ;;
     *) say "the cloud is aws, azure or gcp, not $cloud"; return 1 ;;
   esac
+  if [[ $cloud == azure ]]; then
+    # only what is new since the start of the run, what was there when it came stays as it was
+    out=$("$gt" sweep-select --cloud "$cloud" --run "$gt_run" --node-rg "$node_rg" --record "$gt_work/record-$cloud" \
+      --auto-cluster "$auto" --fixture "$gt_aws_cluster" <<<"$listing") || return 1
+    gt_az_new <<<"$out"
+    return 0
+  fi
   "$gt" sweep-select --cloud "$cloud" --run "$gt_run" --node-rg "$node_rg" --record "$gt_work/record-$cloud" \
     --auto-cluster "$auto" --fixture "$gt_aws_cluster" <<<"$listing"
 }
@@ -128,7 +192,16 @@ gt_sweep_delete() {
 }
 
 # gt_sweep takes a cloud and sweeps the run's resources on it, it fails when anything is left, which stops the run for the owner
+# on Azure the node resource group must then match the run's start inventory, nothing missing, changed or new
 gt_sweep() {
+  local rc=0
+  gt_sweep_cloud "$1" || rc=1
+  if [[ $1 == azure ]] && guard_gt_locked 2>/dev/null; then gt_az_verify || rc=1; fi
+  return "$rc"
+}
+
+# gt_sweep_cloud takes a cloud and deletes what the run left on it, see gt_sweep
+gt_sweep_cloud() {
   local cloud=$1 left deadline start kind id fails=0
   deadline=$("$gt" deadline --delete load-balancer) || return 1
   # the sweep runs only while this run holds the fixture's lock, so nothing else changes the fixture's node resource group meanwhile

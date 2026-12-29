@@ -68,7 +68,13 @@ for c in aws azure gcp; do gt_slot_cap "$c" >/dev/null || exit 2; done
 # every CLI runs without a prompt, a lane has no one to answer it
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1 AZURE_CORE_ONLY_SHOW_ERRORS=1 AZURE_CORE_NO_COLOR=1 AZURE_CORE_COLLECT_TELEMETRY=0 AWS_PAGER="" KUBECTL_INTERACTIVE_DELETE=false
 
-gt_work=${GT_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/groundtruth-$gt_run}
+# a dry run works in a temporary folder it removes on exit, unless GT_WORK names one to keep
+if ((dry)) && [[ -z ${GT_WORK:-} ]]; then
+  gt_work=$(mktemp -d "${TMPDIR:-/tmp}/groundtruth-$gt_run.XXXXXX")
+  trap 'rm -rf "$gt_work"' EXIT
+else
+  gt_work=${GT_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/groundtruth-$gt_run}
+fi
 mkdir -p "$gt_work"
 cases=$here/cases
 gt=$gt_work/gt
@@ -90,16 +96,14 @@ if ((dry)); then
   say "dry run, every capability assumed on, no cloud or cluster is called"
   "$gt" plan "${plan_args[@]}" --assume-all >"$gt_work/plan.jsonl"
   jq -r '"\(.cloud) \(.cluster) \(.case) \(.probe) runs=\((.runs // []) | map(.target + (if .choice then "+" + .choice else "" end)) | join(","))"' "$gt_work/plan.jsonl"
-  say "the plan is in $gt_work/plan.jsonl"
+  if [[ -n ${GT_WORK:-} ]]; then say "the plan is in $gt_work/plan.jsonl"; else say "the plan is above, its folder is removed, set GT_WORK to keep it"; fi
   exit 0
 fi
 
 [[ ${GT_OWNER_OK:-} == 1 ]] || { say "REFUSED: a real run bills the clouds, set GT_OWNER_OK=1 once the owner has said yes to this run"; exit 1; }
 
-# the suite needs PR #507, whose testclusters.sh never stops a fixture while a test holds its lock testcluster-<cloud>-fixture
-# without it a lane could lose its cluster mid-case, so a real run refuses until #507 is in, see the README for the merge order
-grep -qF 'locks/testcluster-$cloud-' "$here/../testclusters.sh" 2>/dev/null ||
-  { say "REFUSED: testclusters.sh doesnt honor the testcluster-<cloud>-fixture lock yet, merge PR #507 first"; exit 1; }
+# a lane keeps its fixture since testclusters.sh never downs a cluster while a test holds its lock testcluster-<cloud>-fixture,
+# it reads the lock again and takes it around down, testclusters-test.sh checks both and CI runs it
 
 # a per-run Auto Mode cluster is swept by its own tag, so its name must be the run's, never the fixture or another cluster
 auto=${GT_NAME_AWS_AUTO_MODE:-}
@@ -236,6 +240,8 @@ for c in $clouds; do
   gt_locks+=("$e2e_lock_dir")
 done
 e2e_stay_awake
+# listing setdrift-fixture's node resource group before any lane applies anything, so the run leaves it as it found it
+if [[ " $clouds " == *" azure "* ]]; then gt_az_start || exit 1; fi
 
 # gt_profile takes a target and the folder to write in, and prints the target profile it needs, empty when --to is enough
 # a variant, or a target on the source's own platform, needs one, translate says so

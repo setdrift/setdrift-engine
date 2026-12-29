@@ -206,6 +206,44 @@ func TestSweepRefuses(t *testing.T) {
 	}
 }
 
+// check the Azure sweep leaves setdrift-fixture's node resource group as the run found it: it picks only what is new since the start
+// inventory, and the run stops for the owner when anything there at the start is missing or changed, or something new is left
+func TestSweepAzureStartInventory(t *testing.T) {
+	n := "/subscriptions/s/resourcegroups/mc_x/providers"
+	start := `{"key":"resource|` + n + `/microsoft.network/publicipaddresses/ip-left","props":{"tags":{}}}
+{"key":"rule|` + n + `/microsoft.network/loadbalancers/kubernetes|a5f6e7d8c11114111811100000000000-TCP-8080","props":{"port":8080}}
+{"key":"nsg-rule|` + n + `/microsoft.network/networksecuritygroups/nsg|k8s-azure-lb_allow_IPv4_before","props":{"destinations":["10.224.0.20"]}}`
+	setup := "printf '%s\\n' '" + start + "' >\"$gt_work/azure-start.jsonl\"\n"
+	// a pre-existing address and rule that look like the run's, and a pre-existing shared security rule, are never picked, the run's new address is
+	out, _, _ := runLib(t, setup+`printf '%s\n' "address `+n+`/Microsoft.Network/publicIPAddresses/ip-left" "address `+n+`/Microsoft.Network/publicIPAddresses/ip-run" \
+  "lb-rule `+n+`/Microsoft.Network/loadBalancers/kubernetes|rule|a5f6e7d8c11114111811100000000000-TCP-8080" \
+  "lb-rule `+n+`/Microsoft.Network/loadBalancers/kubernetes|rule|a5f6e7d8c11114111811100000000000-TCP-80" \
+  "nsg-rule `+n+`/Microsoft.Network/networkSecurityGroups/nsg|rule|k8s-azure-lb_allow_IPv4_before" | gt_az_new`)
+	want := "address " + n + "/Microsoft.Network/publicIPAddresses/ip-run\nlb-rule " + n + "/Microsoft.Network/loadBalancers/kubernetes|rule|a5f6e7d8c11114111811100000000000-TCP-80"
+	if strings.TrimSpace(out) != want {
+		t.Errorf("the sweep picked something there at the start, or missed the run's:\n%s", out)
+	}
+	// the group as it was passes, a missing, changed or new item stops the run and is named in azure-left.txt
+	out, _, _ = runLib(t, setup+`gt_az_inventory() { cat "$gt_work/azure-start.jsonl"; }; gt_az_verify && echo MATCHED || echo STOPPED-RC`, "GT_AZ_VERIFY_SECONDS=0")
+	if !strings.Contains(out, "MATCHED") {
+		t.Errorf("a group as the run found it didnt pass:\n%s", out)
+	}
+	now := `{"key":"rule|` + n + `/microsoft.network/loadbalancers/kubernetes|a5f6e7d8c11114111811100000000000-TCP-8080","props":{"port":8081}}
+{"key":"nsg-rule|` + n + `/microsoft.network/networksecuritygroups/nsg|k8s-azure-lb_allow_IPv4_before","props":{"destinations":["10.224.0.20"]}}
+{"key":"resource|` + n + `/microsoft.network/publicipaddresses/mystery","props":{"tags":{}}}`
+	out, _, _ = runLib(t, setup+"gt_az_inventory() { printf '%s\\n' '"+now+"'; }; gt_az_verify && echo MATCHED || echo STOPPED-RC; cat \"$gt_work/azure-left.txt\"", "GT_AZ_VERIFY_SECONDS=0")
+	for _, w := range []string{"STOPPED-RC", "missing resource|" + n + "/microsoft.network/publicipaddresses/ip-left", "changed rule|" + n, "new resource|" + n + "/microsoft.network/publicipaddresses/mystery"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("the end check missed %q:\n%s", w, out)
+		}
+	}
+	// without the start inventory nothing passes
+	out, _, _ = runLib(t, `gt_az_inventory() { echo; }; gt_az_verify && echo MATCHED || echo STOPPED-RC`, "GT_AZ_VERIFY_SECONDS=0")
+	if !strings.Contains(out, "STOPPED-RC") || !strings.Contains(out, "no start inventory") {
+		t.Errorf("a run with no start inventory passed:\n%s", out)
+	}
+}
+
 // check that a case building more load balancers on a cloud than its cap fails at once instead of waiting forever
 func TestSlotsCap(t *testing.T) {
 	out, _, _ := runLib(t, `gt_slots_take lb/x gcp gcp && echo TOOK || echo FAILED-RC; gt_slots_take lb/y gcp && echo TOOK-ONE; gt_slots_give lb/y; ls "$gt_work/slots/gcp" | wc -l`, "GT_MAX_LB_GCP=1")

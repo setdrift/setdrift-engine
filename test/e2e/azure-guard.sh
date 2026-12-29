@@ -341,6 +341,7 @@ guard_delete() {
 #   a rule, probe or frontend of a load balancer is named a<uid31> or a<uid31>-... for a uid this run recorded, and no live Service has that uid,
 #     the load balancer itself is never deleted, other Services use it
 #   a k8s-azure-lb_ security rule loses only this run's addresses, and goes only when no other destination is left
+#   and the target isnt in the run's start inventory, $gt_work/azure-start.jsonl, so what was there when the run came is never deleted or changed
 # a Private Link service with a connection, or a frontend a Private Link service still uses, is refused for the owner
 # it returns 0 when the target is gone or was deleted, and 1 with a reason when refused, and logs each delete and refusal in the run's folder
 #
@@ -407,9 +408,31 @@ guard_gt_in_group() {
   fi
 }
 
+# guard_gt_kube_ok checks the kubeconfig's current context is the fixture's, named for it, and that its server is the fixture's API server,
+# the fqdn or privateFqdn az aks show gives, so the Services read are setdrift-fixture's and never another cluster's
+guard_gt_kube_ok() {
+  local ctx server host fqdns
+  ctx=$(kubectl --kubeconfig "$gt_az_kubeconfig" config current-context 2>/dev/null) || ctx=""
+  if [[ $ctx != "$gt_az_cluster" ]]; then
+    guard_gt_refuse "the current context of $gt_az_kubeconfig is ${ctx:-none}, not $gt_az_cluster"
+    return 1
+  fi
+  server=$(kubectl --kubeconfig "$gt_az_kubeconfig" config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null) || server=""
+  host=${server#https://}
+  host=${host%%/*}
+  host=$(lower "${host%%:*}")
+  fqdns=$(az aks show --subscription "$gt_az_sub" -g "$gt_az_rg" -n "$gt_az_cluster" --query '[fqdn, privateFqdn]' -o tsv 2>/dev/null | tr '\t' '\n' | tr '[:upper:]' '[:lower:]') || fqdns=""
+  if [[ -z $host ]] || ! grep -qxF "$host" <<<"$fqdns"; then
+    guard_gt_refuse "the server of context $ctx is ${host:-none}, not the API server of $gt_az_cluster"
+    return 1
+  fi
+}
+
 # guard_gt_services prints the fixture's Services as JSON, every namespace, so a live Service is never missed
+# it reads them only through the fixture's own context, checked by guard_gt_kube_ok first
 guard_gt_services() {
-  kubectl --kubeconfig "$gt_az_kubeconfig" --request-timeout=60s get services -A -o json 2>/dev/null || {
+  guard_gt_kube_ok || return 1
+  kubectl --kubeconfig "$gt_az_kubeconfig" --context "$gt_az_cluster" --request-timeout=60s get services -A -o json 2>/dev/null || {
     guard_gt_refuse "could not list the Services on $gt_az_cluster to check none still uses what the run left"
     return 1
   }
@@ -568,7 +591,7 @@ guard_gt_lb_part() {
 # cloud-provider-azure names the rule by a hash of protocol, sources and ports, so it can serve other Services too,
 # kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/securitygroup/securityrule.go:44-71
 guard_gt_nsg_rule() {
-  local target=$1 sub=$2 rg=$3 nsg name nsgname err out run_ips svc dests ip left=() drop=() live
+  local target=$1 sub=$2 rg=$3 nsg name nsgname err out run_ips svc dests ip keep_ips=() drop_ips=() live
   nsg=${target%%|*} name=${target##*|}
   if [[ $target != "$nsg|rule|$name" || $name != k8s-azure-lb_* || $name == *[!A-Za-z0-9_.-]* ]]; then
     guard_gt_refuse "$target isnt a k8s-azure-lb_ security rule"
@@ -601,33 +624,62 @@ guard_gt_nsg_rule() {
   rm -f "$err"
   dests=$(jq -r '[.destinationAddressPrefix // empty] + (.destinationAddressPrefixes // []) | .[] | select(. != "")' <<<"$out" | sort -u)
   for ip in $dests; do
-    if grep -qxF "$ip" <<<"$run_ips"; then drop+=("$ip"); else left+=("$ip"); fi
+    if grep -qxF "$ip" <<<"$run_ips"; then drop_ips+=("$ip"); else keep_ips+=("$ip"); fi
   done
-  if ((${#drop[@]} == 0)); then
+  if ((${#drop_ips[@]} == 0)); then
     guard_gt_log GONE "nsg-rule $target, none of run $gt_run's addresses is left in it"
     say "already clean: $target"
     return 0
   fi
   # an address a live Service holds again, as Azure can hand a freed address to another Service, stays in the rule
   svc=$(guard_gt_services) || return 1
-  live=$(jq -r '.items[] | ((.status.loadBalancer.ingress // [])[] | .ip // empty), (.spec.loadBalancerIP // empty)' <<<"$svc")
-  for ip in "${drop[@]}"; do
+  # with the addresses a pending Service asks for, in spec.loadBalancerIP or the azure-load-balancer-ipv4 and -ipv6 annotations, comma separated
+  live=$(jq -r '.items[] | ((.status.loadBalancer.ingress // [])[] | .ip // empty), (.spec.loadBalancerIP // empty),
+      ((.metadata.annotations // {}) | (.["service.beta.kubernetes.io/azure-load-balancer-ipv4"] // ""), (.["service.beta.kubernetes.io/azure-load-balancer-ipv6"] // "")
+        | split(",")[] | gsub("^\\s+|\\s+$"; "") | select(. != ""))' <<<"$svc")
+  for ip in "${drop_ips[@]}"; do
     if grep -qxF "$ip" <<<"$live"; then
       guard_gt_refuse "$ip in $name of $nsgname is an address of a live Service again, the owner checks it"
       return 1
     fi
   done
-  if ((${#left[@]} == 0)); then
-    say "deleting security rule $name of $nsgname, its only destinations were run $gt_run's ${drop[*]}"
+  if ((${#keep_ips[@]} == 0)); then
+    say "deleting security rule $name of $nsgname, its only destinations were run $gt_run's ${drop_ips[*]}"
     az network nsg rule delete --subscription "$sub" -g "$rg" --nsg-name "$nsgname" -n "$name" --output none ||
       { guard_gt_refuse "deleting $name of $nsgname failed"; return 1; }
     guard_gt_log DELETED "nsg-rule $target"
     return 0
   fi
-  say "taking run $gt_run's ${drop[*]} out of security rule $name of $nsgname, keeping ${left[*]}"
-  az network nsg rule update --subscription "$sub" -g "$rg" --nsg-name "$nsgname" -n "$name" --destination-address-prefixes "${left[@]}" --output none ||
+  say "taking run $gt_run's ${drop_ips[*]} out of security rule $name of $nsgname, keeping ${keep_ips[*]}"
+  az network nsg rule update --subscription "$sub" -g "$rg" --nsg-name "$nsgname" -n "$name" --destination-address-prefixes "${keep_ips[@]}" --output none ||
     { guard_gt_refuse "updating $name of $nsgname failed"; return 1; }
-  guard_gt_log UPDATED "nsg-rule $target, removed ${drop[*]}, kept ${left[*]}"
+  guard_gt_log UPDATED "nsg-rule $target, removed ${drop_ips[*]}, kept ${keep_ips[*]}"
+}
+
+# guard_gt_key takes a kind and an id as gt sweep-select prints them, and prints the item's key in the start inventory, see azure_inventory
+guard_gt_key() {
+  local kind=$1 target=$2
+  case $kind in
+    address | private-link-service | disk | snapshot) echo "resource|$target" ;;
+    # <load balancer id>|<rule, probe or frontend-ip>|<name>
+    lb-rule | lb-probe | lb-frontend) echo "$(cut -d'|' -f2 <<<"$target")|${target%%|*}|${target##*|}" ;;
+    # <security group id>|rule|<name>
+    nsg-rule) echo "nsg-rule|${target%%|*}|${target##*|}" ;;
+    *) return 1 ;;
+  esac
+}
+
+# guard_gt_new takes a kind and an id, and succeeds only when the run's start inventory, $gt_work/azure-start.jsonl, is there and doesnt hold it
+guard_gt_new() {
+  local key found start=$gt_work/azure-start.jsonl
+  key=$(guard_gt_key "$1" "$2") || { guard_gt_refuse "$1 $2 isnt a kind the ground-truth sweep deletes on Azure"; return 1; }
+  [[ -f $start ]] || { guard_gt_refuse "run $gt_run has no start inventory of the node resource group, $start, so nothing in it can be told new"; return 1; }
+  found=$(azure_inventory_has "$start" "$key") || found=""
+  case $found in
+    false) return 0 ;;
+    true) guard_gt_refuse "$1 $2 was in the node resource group when run $gt_run started, so it stays as it was"; return 1 ;;
+    *) guard_gt_refuse "couldnt read the start inventory $start"; return 1 ;;
+  esac
 }
 
 # guard_gt_delete takes a kind and an id as gt sweep-select prints them, and deletes the target only when the rules above guard_gt_log allow it
@@ -641,6 +693,8 @@ guard_gt_delete() {
   guard_gt_locked || return 1
   fixture=$(guard_gt_fixture) || return 1
   sub=${fixture% *} rg=${fixture#* }
+  # what was in the node resource group when the run started stays as it was, never deleted or changed, see azure_inventory
+  guard_gt_new "$kind" "$target" || return 1
   case $kind in
     address | private-link-service | disk | snapshot) guard_gt_resource "$kind" "$target" "$sub" "$rg" ;;
     lb-rule | lb-probe | lb-frontend) guard_gt_lb_part "$kind" "$target" "$sub" "$rg" ;;

@@ -4,7 +4,7 @@ This suite proves each load balancer and Ingress exposure rule against what the 
 
 ## Merge order
 
-PR #507 merges first, then this suite. A real run needs #507's `testclusters.sh`, which never stops a fixture while a test holds its lock `testcluster-<cloud>-fixture`. Without it a lane could lose its cluster in the middle of a case, so `run.sh` refuses a real run until `testclusters.sh` checks that lock. A dry run and `make groundtruth-gate` work before #507.
+This branch carries PR #507, whose `testclusters.sh` never stops a fixture while a test holds its lock `testcluster-<cloud>-fixture`: it reads the lock again and takes it around a down, so a lane never loses its cluster in the middle of a case. `testclusters-test.sh` checks that, and CI runs it.
 
 ## How a case runs
 
@@ -22,7 +22,7 @@ A source manifest may hold only kinds the suite knows are namespaced, and names 
 
 | Command | What it does | Cost |
 |---|---|---|
-| `make groundtruth-gate` | The unit tests, the completeness gate and a dry-run plan with its estimate | None, no cloud calls |
+| `make groundtruth-gate` | The unit tests, the completeness gate and a dry-run plan with its estimate, in a folder it removes after (`GT_WORK` keeps one) | None, no cloud calls |
 | `make e2e-groundtruth-catalog` | Instance types, permission actions and CLI flags against the clouds' catalogs | None, read-only, needs `GT_OWNER_OK=1` |
 | `make e2e-groundtruth CLOUD=aws PHASE=1` | The cases on the standing fixtures | Bills, needs `GT_OWNER_OK=1` |
 
@@ -61,15 +61,18 @@ Disks of a claim or StatefulSet are found by the namespace each cloud tags or de
 
 ## Azure deletes
 
-On `setdrift-fixture` the sweep deletes only through `guard_gt_delete` in `azure-guard.sh`. It reads each target again just before it acts, and refuses anything it can't show is the run's.
+On `setdrift-fixture` the run leaves the node resource group as it found it. Before any lane applies anything, `gt_az_start` lists every resource there, every load balancer frontend, rule and probe, and every security rule, in `azure-start.jsonl` in the run's folder. The sweep picks only what is new since that list, and the run passes only when the group matches it again after the sweep. Anything missing, changed or new, like something new the sweep can't tie to the run, stops the run for the owner, listed in `azure-left.txt`.
+
+The sweep deletes only through `guard_gt_delete` in `azure-guard.sh`. It reads each target again just before it acts, and refuses anything it can't show is the run's.
 
 1. **Exact node resource group.** The guard reads the node resource group from `setdrift-fixture` itself with `az aks show`, for every delete. It refuses an answer that isn't that cluster, a group that isn't `MC_`, and any id outside that one group. Ids are compared whole and without case, so a group whose name only starts the same is refused.
 2. **Ownership at delete time.** For an address, Private Link service, disk or snapshot it reads the tags again just before the delete. Every Service its `k8s-azure-service` or `k8s-azure-owner-service` tag names, and every claim namespace, must be in an `sd-gt-<run>-` namespace of this run. A resource with none of those tags is refused, and so is one whose type isn't the kind the sweep picked.
 3. **Load balancer parts.** It deletes only rules, probes and frontends named `a<uid31>` or `a<uid31>-...` for a uid the run recorded, and only when no live Service on the cluster has that name. It never deletes a load balancer itself. The name is `a` and the uid without dashes, cut to 32 characters, from `DefaultLoadBalancerName` in `k8s.io/cloud-provider@v0.37.4 cloud.go:89-98`, which `cloud-provider-azure@v1.37.7` returns from `GetLoadBalancerName` (`azure_loadbalancer.go:534-536`). Frontends add `-<subnet>` (`azure_loadbalancer.go:5210-5229`), rules add `-<subnet>-<protocol>-<port>` (`azure_standard.go:286-303`), dual stack adds `-IPv6` (`azure_utils.go:499-504`), and a probe takes its rule's name (`azure_loadbalancer_healthprobe.go:199`).
-4. **NSG rules.** It removes the run's recorded addresses from a `k8s-azure-lb_` rule and keeps every other destination. It deletes the rule only when no other destination is left. An address a live Service holds again stays, and is refused for the owner.
-5. **Refusals.** A Private Link service with a private endpoint connection, and a frontend a Private Link service still uses, are refused for the owner.
-6. **Tests.** `azure-guard-test.sh` has a test for each refusal and each allowed delete, with a fake `az` and `kubectl` on `PATH`, so no test reaches a cloud.
-7. **Lock and log.** `run.sh` holds `testcluster-azure-fixture` from before its lanes until after the findings check. The sweep and every delete check this run still holds it. Every delete, update and refusal is logged in the run's folder, in `azure-guard.log`.
+4. **NSG rules.** It removes the run's recorded addresses from a `k8s-azure-lb_` rule and keeps every other destination. It deletes the rule only when no other destination is left. An address a live Service holds again, or a pending one asks for in `spec.loadBalancerIP` or its `azure-load-balancer-ipv4` or `-ipv6` annotation, stays, and is refused for the owner. It reads the Services only through the kubeconfig's current context, which must be named `setdrift-fixture` and point at the API server `az aks show` names for it.
+5. **The start list.** It refuses anything on the run's start list, `azure-start.jsonl`, however much it looks like the run's, and refuses everything when that list is missing or can't be read. So a rule shared with the fixture's own Services at the start is never changed, the cloud controller takes the run's addresses out of it.
+6. **Refusals.** A Private Link service with a private endpoint connection, and a frontend a Private Link service still uses, are refused for the owner.
+7. **Tests.** `azure-guard-test.sh` has a test for each refusal and each allowed delete, with a fake `az` and `kubectl` on `PATH`, so no test reaches a cloud.
+8. **Lock and log.** `run.sh` holds `testcluster-azure-fixture` from before its lanes until after the findings check. The sweep and every delete check this run still holds it. Every delete, update and refusal is logged in the run's folder, in `azure-guard.log`.
 
 ## Fixture org findings
 

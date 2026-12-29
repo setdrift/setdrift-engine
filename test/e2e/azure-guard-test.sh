@@ -235,11 +235,16 @@ cat >"$tmp/bin/az" <<'FAKE'
 flag() { local f=$1; shift; while (($#)); do [[ $1 == "$f" ]] && { echo "$2"; return; }; shift; done; }
 notfound() { echo "ERROR: (ResourceNotFound) The Resource was not found." >&2; exit 3; }
 case "$1 $2 $3" in
-  "aks show "*) printf '{"id": "%s", "nodeResourceGroup": "%s"}\n' "${FAKE_AKS_ID-$FAKE_CLUSTER_ID}" "${FAKE_NODE_RG-$FAKE_NODE}" ;;
+  "aks show "*)
+    # the API server names, fqdn and privateFqdn, in tsv, or the cluster's id and node resource group
+    if [[ $* == *fqdn* ]]; then printf '%s\t%s\n' "${FAKE_FQDN-setdrift-fixture-dns-1a2b3c4d.hcp.eastus.azmk8s.io}" None
+    else printf '{"id": "%s", "nodeResourceGroup": "%s"}\n' "${FAKE_AKS_ID-$FAKE_CLUSTER_ID}" "${FAKE_NODE_RG-$FAKE_NODE}"; fi ;;
   "resource show "*)
     id=$(flag --ids "$@")
     ip=$FAKE_N/providers/Microsoft.Network/publicIPAddresses pls=$FAKE_N/providers/Microsoft.Network/privateLinkServices
     case $id in
+      "$ip/ip-left") echo '{"type": "Microsoft.Network/publicIPAddresses", "tags": {"k8s-azure-service": "sd-gt-abcd1234-lb-x/shop"}}' ;;
+      "$FAKE_N/providers/Microsoft.Compute/disks/disk-changed") echo '{"type": "Microsoft.Compute/disks", "tags": {"kubernetes.io-created-for-pvc-namespace": "sd-gt-abcd1234-st-x"}}' ;;
       "$ip/ip-run") echo '{"type": "Microsoft.Network/publicIPAddresses", "tags": {"k8s-azure-service": "sd-gt-abcd1234-lb-x/shop"}}' ;;
       "$ip/ip-two") echo '{"type": "Microsoft.Network/publicIPAddresses", "tags": {"k8s-azure-service": "sd-gt-abcd1234-lb-x/shop, sd-gt-abcd1234-lb-y/web"}}' ;;
       "$ip/ip-shared") echo '{"type": "Microsoft.Network/publicIPAddresses", "tags": {"k8s-azure-service": "sd-gt-abcd1234-lb-x/shop,default/web"}}' ;;
@@ -270,6 +275,9 @@ case "$1 $2 $3" in
         k8s-azure-lb_allow_IPv4_two) echo '{"destinationAddressPrefixes": ["10.224.0.7", "10.224.0.9"]}' ;;
         k8s-azure-lb_allow_IPv4_live) echo '{"destinationAddressPrefixes": ["10.224.0.11", "10.224.0.20"]}' ;;
         k8s-azure-lb_allow_IPv4_clean) echo '{"destinationAddressPrefix": "10.224.0.20"}' ;;
+        k8s-azure-lb_allow_IPv4_before) echo '{"destinationAddressPrefixes": ["10.224.0.7", "10.224.0.20"]}' ;;
+        k8s-azure-lb_allow_IPv4_pending) echo '{"destinationAddressPrefixes": ["10.224.0.13", "10.224.0.20"]}' ;;
+        k8s-azure-lb_allow_IPv6_pending) echo '{"destinationAddressPrefixes": ["fd00::13"]}' ;;
         *) notfound ;;
       esac
     else
@@ -280,12 +288,21 @@ case "$1 $2 $3" in
   *) echo "unexpected az $*" >&2; exit 1 ;;
 esac
 FAKE
-# kubectl lists the fixture's live Services, one of them with a uid the run also recorded, and fails when KUBECTL_FAIL is set
+# kubectl's current context is FAKE_CONTEXT, setdrift-fixture by default, its server FAKE_SERVER, the fixture's by default,
+# and it lists the fixture's live Services through that context only, one with a uid the run also recorded, another pending with an
+# address in its azure-load-balancer-ipv4 annotation, and fails when KUBECTL_FAIL is set
 cat >"$tmp/bin/kubectl" <<'FAKE'
 #!/usr/bin/env bash
+case "$*" in
+  *"config current-context"*) echo "${FAKE_CONTEXT-setdrift-fixture}"; exit 0 ;;
+  *"config view --minify"*) echo "${FAKE_SERVER-https://setdrift-fixture-dns-1a2b3c4d.hcp.eastus.azmk8s.io:443}"; exit 0 ;;
+esac
 [[ -n ${KUBECTL_FAIL:-} ]] && { echo "Unable to connect to the server" >&2; exit 1; }
-[[ "$*" == *"get services -A -o json"* ]] || { echo "unexpected kubectl $*" >&2; exit 1; }
-printf '{"items": [{"metadata": {"namespace": "default", "name": "web", "uid": "%s"}, "status": {"loadBalancer": {"ingress": [{"ip": "10.224.0.11"}]}}}]}\n' "$FAKE_LIVE_UID"
+[[ "$*" == *"--context setdrift-fixture "*"get services -A -o json"* ]] || { echo "unexpected kubectl $*" >&2; exit 1; }
+printf '{"items": [{"metadata": {"namespace": "default", "name": "web", "uid": "%s"}, "status": {"loadBalancer": {"ingress": [{"ip": "10.224.0.11"}]}}},
+  {"metadata": {"namespace": "default", "name": "pending", "uid": "7b7e7d8c-4444-4444-8444-00000000000e",
+    "annotations": {"service.beta.kubernetes.io/azure-load-balancer-ipv4": "10.224.0.13", "service.beta.kubernetes.io/azure-load-balancer-ipv6": "fd00::13"}},
+    "status": {"loadBalancer": {}}}]}\n' "$FAKE_LIVE_UID"
 FAKE
 chmod +x "$tmp/bin/az" "$tmp/bin/kubectl"
 PATH=$tmp/bin:$PATH
@@ -304,7 +321,17 @@ fe=a5f6e7d8c11114111811100000000000 live_fe=a6a6e7d8c22224222822200000000000 oth
 export FAKE_N=$n FAKE_NODE=$node FAKE_CLUSTER_ID=/subscriptions/$account/resourcegroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture
 export FAKE_FE=$fe FAKE_LIVE_FE=$live_fe FAKE_OTHER_FE=$other_fe FAKE_LIVE_UID=$live_uid FAKE_DELETES=$log
 # the run recorded its Service, the live one's uid, as a run can only record a uid it made, and the run's addresses
-printf 'uid %s\nuid %s\nip 10.224.0.7\nip 10.224.0.9\nip 10.224.0.11\n' "$uid" "$live_uid" >"$gt_work/record-azure"
+printf 'uid %s\nuid %s\nip 10.224.0.7\nip 10.224.0.9\nip 10.224.0.11\nip 10.224.0.13\nip fd00::13\n' "$uid" "$live_uid" >"$gt_work/record-azure"
+# the start inventory of the node resource group, what was there when the run started: items that look like the run's, an address
+# and a disk tagged for its namespaces, a rule named for its Service, and a shared security rule holding one of its addresses, which
+# the guard must leave as it found them, however they look or changed since
+ln=$(lower "$n")
+{
+  echo "{\"key\": \"resource|$ln/providers/microsoft.network/publicipaddresses/ip-left\", \"props\": {}}"
+  echo "{\"key\": \"resource|$ln/providers/microsoft.compute/disks/disk-changed\", \"props\": {\"tags\": {}}}"
+  echo "{\"key\": \"rule|$ln/providers/microsoft.network/loadbalancers/kubernetes-internal|$fe-TCP-8080\", \"props\": {}}"
+  echo "{\"key\": \"nsg-rule|$ln/providers/microsoft.network/networksecuritygroups/aks-agentpool-nsg|k8s-azure-lb_allow_IPv4_before\", \"props\": {}}"
+} >"$gt_work/azure-start.jsonl"
 [[ $(guard_gt_lbname "$uid") == "$fe" ]] || { say "FAILED: guard_gt_lbname gave $(guard_gt_lbname "$uid"), want $fe"; fails=$((fails + 1)); }
 guard_fn=guard_gt_delete
 
@@ -359,6 +386,31 @@ refused "a security rule, when the run recorded no address" nsg-rule "$nsg|rule|
 refused "a part, when the run recorded no uid" lb-rule "$lb|rule|$fe-TCP-80"
 mv "$gt_work/record-azure.kept" "$gt_work/record-azure"
 
+# the kubeconfig the guard reads the live Services with must be the fixture's
+FAKE_CONTEXT=kind-setdrift refused "a part, when the kubeconfig's context isnt the fixture's" lb-rule "$lb|rule|$fe-TCP-80"
+FAKE_CONTEXT="" refused "a part, when the kubeconfig has no current context" lb-rule "$lb|rule|$fe-TCP-80"
+FAKE_SERVER=https://platform-dns-9z8y.hcp.eastus.azmk8s.io:443 refused "a part, when the context named for the fixture points at another server" lb-rule "$lb|rule|$fe-TCP-80"
+FAKE_SERVER=https://setdrift-fixture-dns-1a2b3c4d.hcp.eastus.azmk8s.io.evil.example:443 refused "a part, when the server only starts like the fixture's" nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_only"
+FAKE_FQDN="" refused "a security rule, when az names no API server for the fixture" nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_only"
+# a pending Service asks for its address in an annotation, so a rule holding it is that Service's too
+refused "a security rule with a run address a pending Service asks for in its ipv4 annotation" nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_pending"
+refused "a security rule with a run address a pending Service asks for in its ipv6 annotation" nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv6_pending"
+
+# the start inventory: what was there when the run started is never deleted or changed, only what is new and the run's
+# a pre-existing item that looks like a leftover of the run
+refused "an address there at the start, though tagged for the run's Service" address "$ip/ip-left"
+refused "a rule there at the start, though named for the run's Service" lb-rule "$lb|rule|$fe-TCP-8080"
+refused "a shared security rule there at the start, though it holds the run's address" nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_before"
+# a pre-existing item that changed since the start
+refused "a disk there at the start that has changed since, now tagged for the run's claim" disk "$n/providers/Microsoft.Compute/disks/disk-changed"
+# without the start inventory, or with one that cant be read, nothing is new
+mv "$gt_work/azure-start.jsonl" "$gt_work/azure-start.kept"
+refused "the run's address, with no start inventory" address "$ip/ip-run"
+echo "not json" >"$gt_work/azure-start.jsonl"
+refused "the run's rule, with a start inventory that cant be read" lb-rule "$lb|rule|$fe-TCP-80"
+mv "$gt_work/azure-start.kept" "$gt_work/azure-start.jsonl"
+
+# a new item tied to the run
 allowed "the run's address" 1 address "$ip/ip-run"
 allowed "an address of two Services, both the run's" 1 address "$ip/ip-two"
 allowed "the run's Private Link service, with no connection" 1 private-link-service "$n/providers/Microsoft.Network/privateLinkServices/pls-run"
@@ -387,7 +439,7 @@ else
   say "ok: the shared security rule kept 10.224.0.20 and lost the run's 10.224.0.7"
 fi
 # checking the run's folder logged every delete and every refusal that knew the folder
-if [[ $(grep -c ' DELETED ' "$gt_work/azure-guard.log") != 11 || $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") != 1 || $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") != 36 ]]; then
+if [[ $(grep -c ' DELETED ' "$gt_work/azure-guard.log") != 11 || $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") != 1 || $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") != 49 ]]; then
   say "FAILED: the run's guard log has $(grep -c ' DELETED ' "$gt_work/azure-guard.log") deletes, $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") updates and $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") refusals"
   fails=$((fails + 1))
 else
