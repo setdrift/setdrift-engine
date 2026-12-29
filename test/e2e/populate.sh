@@ -3,6 +3,11 @@
 # that is Argo CD, Flux and External Secrets Operator with real apps, a Helm release, and objects written by client-side apply, server-side apply and imperative kubectl
 # it adds a CRD with a custom resource, finished and running Jobs, bare Pods, and an object stuck in deletion
 # its safe to run again
+#
+# on a fixture run, E2E_FIXTURE_RUN set by fixture.sh, the cluster stays and runs other things, so populate works only in what is the run's own
+# the fixtures' namespaces are sd-e2e-<run>-<name>, every object applied carries the label setdrift.io/e2e-run=<run>, and nothing is applied
+# over an object that exists without it (fx_apply in fixture-lib.sh)
+# a tool the fixture runs itself, like the Argo CD and External Secrets Operator of the Azure fixture, is left alone, with the fixtures that need it
 set -euo pipefail
 
 # reading the context and region, the EKS cluster of cluster.sh by default
@@ -14,6 +19,8 @@ platform=${E2E_PLATFORM:-eks}
 # sourcing e2e-lib.sh for retry, kc, the gates and diag_dump
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# shellcheck source=fixture-lib.sh
+source "$here/fixture-lib.sh"
 e2e_ctx=$context
 # the folder of the run, given by aks.sh and gke.sh, or one of its own for EKS, where diagnostics go when populate fails
 if [[ -n ${E2E_RUN_DIR:-} ]]; then e2e_keep=$E2E_RUN_DIR; else e2e_keep_dir "$platform-populate"; fi
@@ -31,6 +38,29 @@ on_exit() {
 }
 trap on_exit EXIT
 
+# tool takes a name, a namespace and its CRDs, and succeeds when the run may install it, always off a fixture run
+# on a fixture run a tool the fixture already runs is skipped, and named in skipped.txt of the run's folder
+tool() {
+  local what=$1
+  shift
+  [[ -n ${E2E_FIXTURE_RUN:-} ]] || return 0
+  fx_free "$@" && return 0
+  say "NOTE: the fixture runs its own $what, so this run neither installs it nor applies the fixtures that need it"
+  echo "$what" >>"$e2e_keep/skipped.txt"
+  return 1
+}
+# apply_fixture takes a fixture file and the flags of kubectl apply, and applies it as fx_apply does, as before off a fixture run
+apply_fixture() { fx_apply "$@" >/dev/null; }
+# fixture_stdin takes a manifest on stdin and applies it as apply_fixture does
+fixture_stdin() {
+  local f rc=0
+  f=$(mktemp)
+  cat >"$f"
+  apply_fixture "$f" || rc=$?
+  rm -f "$f"
+  return "$rc"
+}
+
 # invoking touch_cluster so the reaper counts the run as use, its defined above
 touch_cluster
 # invoking e2e_fetch_inputs for the manifests and chart below, cached and checked, so nothing installs from the internet now, its defined in e2e-lib.sh
@@ -40,16 +70,29 @@ gate_api "$context"
 
 # installing the GitOps tools from the checked files, applied server-side and retried, so an API blip means another try
 e2e_chaos_point crds
-k create namespace argocd --dry-run=client -o yaml | k apply -f - >/dev/null
+argo=""
+flux=""
+eso=""
+crds=()
+tool "Argo CD" argocd applications.argoproj.io applicationsets.argoproj.io appprojects.argoproj.io && argo=1
+tool Flux flux-system gitrepositories.source.toolkit.fluxcd.io kustomizations.kustomize.toolkit.fluxcd.io && flux=1
+tool "External Secrets Operator" external-secrets externalsecrets.external-secrets.io clustersecretstores.external-secrets.io && eso=1
+if [[ -n $argo ]]; then
+k create namespace argocd --dry-run=client -o yaml | fixture_stdin
 # on kind, Argo CD's public.ecr.aws images keep the copy kind.sh loaded into the nodes, as a pull policy of Always pulls again and public.ecr.aws answers GitHub's runners with 429
 argocd=$e2e_inputs/argocd-$e2e_argocd_version.yaml
 if [[ $platform == kind ]]; then
   argocd=$(mktemp)
   sed '/image: public\.ecr\.aws\//{n;s/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/;}' "$e2e_inputs/argocd-$e2e_argocd_version.yaml" >"$argocd"
 fi
-k apply -n argocd --server-side --force-conflicts -f "$argocd" >/dev/null
+apply_fixture "$argocd" -n argocd --server-side --force-conflicts -- -n argocd
 [[ $platform != kind ]] || rm -f "$argocd"
-k apply --server-side --force-conflicts -f "$e2e_inputs/flux-$e2e_flux_version.yaml" >/dev/null
+crds+=(applications.argoproj.io)
+fi
+if [[ -n $flux ]]; then
+  apply_fixture "$e2e_inputs/flux-$e2e_flux_version.yaml" --server-side --force-conflicts
+  crds+=(gitrepositories.source.toolkit.fluxcd.io kustomizations.kustomize.toolkit.fluxcd.io)
+fi
 # building setdrift if its missing and installing the setdrift-chart-repo plugin if helm doesnt have it
 export PATH="$here/../../bin:$PATH"
 [[ -x $here/../../bin/setdrift ]] || make -C "$here/../.." build >/dev/null
@@ -70,10 +113,17 @@ eso_install() {
   esac
   helm --kube-context "$context" upgrade --install external-secrets "$e2e_inputs/external-secrets-$e2e_eso_chart_version.tgz" \
     --post-renderer setdrift-chart-repo --post-renderer-args --chart-repo=https://charts.external-secrets.io \
-    -n external-secrets --create-namespace --timeout 5m >/dev/null
+    -n external-secrets --create-namespace --timeout 5m >/dev/null || return 1
+  # on a fixture run every object of the release is labeled as the run's, its CRDs and webhooks too, so the cleanup finds them
+  [[ -z ${E2E_FIXTURE_RUN:-} ]] || helm --kube-context "$context" get manifest external-secrets -n external-secrets | fx_label_live
 }
-retry helm 900 -- eso_install
-e2e_wait_until 600 "External Secrets Operator available" e2e_all_available "$context" external-secrets
+if [[ -n $eso ]]; then
+  # on a fixture run the namespace is made first with the run's label
+  [[ -z ${E2E_FIXTURE_RUN:-} ]] || k create namespace external-secrets --dry-run=client -o yaml | fixture_stdin
+  retry helm 900 -- eso_install
+  e2e_wait_until 600 "External Secrets Operator available" e2e_all_available "$context" external-secrets
+  crds+=(clustersecretstores.external-secrets.io)
+fi
 
 # crds_established takes CRD names and succeeds when every one is established
 crds_established() {
@@ -83,31 +133,30 @@ crds_established() {
   done
 }
 # waiting until the CRDs of the tools are established and every webhook serves, so the fixtures that use them apply
-e2e_wait_until 120 "the CRDs of Argo CD, Flux and ESO established" crds_established \
-  applications.argoproj.io gitrepositories.source.toolkit.fluxcd.io kustomizations.kustomize.toolkit.fluxcd.io clustersecretstores.external-secrets.io
+[[ ${#crds[@]} -eq 0 ]] || e2e_wait_until 120 "the CRDs of the GitOps tools and ESO established" crds_established "${crds[@]}"
 gate_api "$context"
 
 # applying the fixtures, the StorageClass and the external secrets store only on EKS
 e2e_chaos_point fixtures
-if [[ $platform == eks ]]; then k apply -f "$here/fixtures/05-storage-eks.yaml"; fi
-k apply -f "$here/fixtures/10-cluster.yaml"
+if [[ $platform == eks ]]; then apply_fixture "$here/fixtures/05-storage-eks.yaml"; fi
+apply_fixture "$here/fixtures/10-cluster.yaml"
 # waiting for the CRDs from 10-cluster.yaml before the objects that use them
 e2e_wait_until 60 "the fixture CRDs established" crds_established widgets.example.com buckets.s3.services.k8s.aws
-k apply -f "$here/fixtures/20-apps.yaml"
+apply_fixture "$here/fixtures/20-apps.yaml"
 # checking if the platform has its own objects, kind has none
-if [[ -f $here/fixtures/20-apps-$platform.yaml ]]; then k apply -f "$here/fixtures/20-apps-$platform.yaml"; fi
-k apply -f "$here/fixtures/25-cloud-resources.yaml"
-k apply --server-side -f "$here/fixtures/30-ssa.yaml"
-k apply -f "$here/fixtures/40-argocd.yaml"
-k apply -f "$here/fixtures/50-flux.yaml"
-if [[ $platform == eks ]]; then sed "s/REGION/$region/" "$here/fixtures/60-external-secrets.yaml" | k apply -f -; fi
+if [[ -f $here/fixtures/20-apps-$platform.yaml ]]; then apply_fixture "$here/fixtures/20-apps-$platform.yaml"; fi
+apply_fixture "$here/fixtures/25-cloud-resources.yaml"
+apply_fixture "$here/fixtures/30-ssa.yaml" --server-side
+[[ -z $argo ]] || apply_fixture "$here/fixtures/40-argocd.yaml"
+[[ -z $flux ]] || apply_fixture "$here/fixtures/50-flux.yaml"
+if [[ $platform == eks && -n $eso ]]; then sed "s/REGION/$region/" "$here/fixtures/60-external-secrets.yaml" | fixture_stdin; fi
 # checking if Cilium serves its own policy kind, if so its fixture is applied
 if kubectl --context "$context" --request-timeout=20s get crd ciliumnetworkpolicies.cilium.io >/dev/null 2>&1; then
-  k apply -f "$here/fixtures/70-cilium.yaml"
+  apply_fixture "$here/fixtures/70-cilium.yaml"
 fi
 
 # imperative objects, with no last-applied annotation and one field manager per command
-ns=sd-imperative
+ns=$(e2e_ns sd-imperative)
 # made takes an object and the kubectl command that makes it, and runs the command only when the object is missing
 # a create the server made before an API blip cut its answer comes back as already exists, which counts as made
 made() {
@@ -134,24 +183,27 @@ k -n $ns set env deployment/hello MODE=prod >/dev/null
 # checking if hello hasnt been restarted, if so it is, once
 restarted $ns hello || k -n $ns rollout restart deployment/hello >/dev/null
 # editing a client-side-applied object afterwards
-k -n sd-apps scale deployment web --replicas=3 >/dev/null
-restarted sd-apps web || k -n sd-apps rollout restart deployment/web >/dev/null
+apps=$(e2e_ns sd-apps)
+k -n "$apps" scale deployment web --replicas=3 >/dev/null
+restarted "$apps" web || k -n "$apps" rollout restart deployment/web >/dev/null
 
 # deleting the stuck ConfigMap without waiting, so it stays in deletion behind its finalizer
-k -n sd-apps delete configmap stuck --wait=false --ignore-not-found
+k -n "$apps" delete configmap stuck --wait=false --ignore-not-found
 
 # sd_chart installs the sd-chart Helm release from a local chart with no repository, removing a release an earlier try left failed first
 sd_chart() {
   local state chart
-  state=$(helm --kube-context "$context" status sd-chart -n sd-helm -o json 2>/dev/null | jq -r '.info.status' || true)
+  local hns
+  hns=$(e2e_ns sd-helm)
+  state=$(helm --kube-context "$context" status sd-chart -n "$hns" -o json 2>/dev/null | jq -r '.info.status' || true)
   case $state in
     deployed) return 0 ;;
-    failed | pending-*) helm --kube-context "$context" uninstall sd-chart -n sd-helm --wait --timeout 5m >/dev/null || return 1 ;;
+    failed | pending-*) helm --kube-context "$context" uninstall sd-chart -n "$hns" --wait --timeout 5m >/dev/null || return 1 ;;
   esac
   chart=$(mktemp -d)
   helm create "$chart/chart" >/dev/null
   sed -i.bak 's#repository: nginx#repository: public.ecr.aws/nginx/nginx#; s#tag: ""#tag: "1.27"#' "$chart/chart/values.yaml"
-  helm --kube-context "$context" upgrade --install sd-chart "$chart/chart" -n sd-helm --create-namespace --timeout 5m >/dev/null || { rm -rf "$chart"; return 1; }
+  helm --kube-context "$context" upgrade --install sd-chart "$chart/chart" -n "$hns" --create-namespace --timeout 5m >/dev/null || { rm -rf "$chart"; return 1; }
   rm -rf "$chart"
 }
 retry helm 600 -- sd_chart
@@ -161,7 +213,7 @@ podinfo_ready() {
   [[ $(kubectl --context "$context" --request-timeout=20s -n flux-system get kustomization/podinfo -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}') == True ]]
 }
 # waiting until Flux has applied podinfo, so the export holds what Flux will make on the target
-e2e_wait_until 600 "Flux applying podinfo" podinfo_ready
+[[ -z $flux ]] || e2e_wait_until 600 "Flux applying podinfo" podinfo_ready
 
 # invoking touch_cluster again, so the end of the run counts as use
 touch_cluster

@@ -198,6 +198,21 @@ echo $$ >"$locks/race/pid"
 expect "a live holder keeps its lock" not env XDG_CACHE_HOME="$scratch/cache" bash "$scratch/taker.sh"
 expect "e2e_unlock leaves a lock this run doesnt hold" bash -c "say() { :; }; source '$here/e2e-lib.sh'; e2e_lock_dir='$locks/race'; echo 1 >'$locks/race/pid'; e2e_unlock; test -d '$locks/race'"
 
+# e2e_mkdir_once lets exactly one of many racers make a folder, which the mkdir of uutils coreutils doesnt, and fails on one already there
+mk_ok=1
+for _ in 1 2 3 4 5; do
+  rm -rf "$scratch/once" "$scratch"/made.*
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    (e2e_mkdir_once "$scratch/once" && : >"$scratch/made.$i") &
+  done
+  wait
+  [[ $(find "$scratch" -maxdepth 1 -name 'made.*' | wc -l | tr -d ' ') == 1 ]] || mk_ok=0
+done
+expect "one of 16 racers makes a folder with e2e_mkdir_once" test "$mk_ok" = 1
+expect "e2e_mkdir_once fails on a folder already there" not e2e_mkdir_once "$scratch/once"
+# every test and set of a lock in the library goes through e2e_mkdir_once, never a bare mkdir
+expect "the library takes no lock with a bare mkdir" not grep -nE '(^|[^_])mkdir "\$(dir|1)' "$here/e2e-lib.sh"
+
 if ((fails > 0)); then
   say "$fails failed"
   exit 1
