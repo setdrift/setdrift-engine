@@ -1,7 +1,7 @@
 // Command score is the drift harness's scorer and, for the seed mode, its planner.
 //
 //	score score --key answer-key.yaml --diff diff.json [--findings findings.json]
-//	score prep --dir SET_DIR --namespace NS --out FILE [--argocd APP | --flux NAME]
+//	score prep --dir SET_DIR --namespace NS --out FILE [--argocd APP | --flux NAME] [--served FILE] [--exists FILE] [--crds FILE]
 //	score plan --seed N --objects objects.json --before before.pb --changes M --key KEY --script SCRIPT
 
 // score compares setdrift diff --format json of the before and after
@@ -14,6 +14,8 @@
 // object moved into NS, and prints the objects as JSON for plan. --argocd
 // stamps Argo CD's tracking annotation for an app of that name, --flux the
 // labels of a Flux Kustomization, as those tools would when they apply.
+// --served and --exists leave out objects that can't apply here, --crds
+// writes the set's CRDs apart, and the set's webhooks are made to fail open.
 //
 // plan picks M changes at random from the objects with the seed, one change
 // per object from the templates below, among the objects the before snapshot
@@ -371,11 +373,22 @@ func runPrep(args []string, w io.Writer) error {
 	out := fs.String("out", "", "the file to write")
 	argoApp := fs.String("argocd", "", "stamp Argo CD's tracking annotation for this app")
 	fluxName := fs.String("flux", "", "stamp the labels of this Flux Kustomization")
+	servedPath := fs.String("served", "", "a file of the kinds the cluster serves, Kind.group a line, to leave out objects of any other kind")
+	existsPath := fs.String("exists", "", "a file of the cluster-scoped objects already on the cluster, Kind/name a line, to leave out")
+	crdsOut := fs.String("crds", "", "the file to write the set's CRDs to, apart from its other objects, so they're created first")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	served, err := readLines(*servedPath)
+	if err != nil {
+		return err
+	}
+	exists, err := readLines(*existsPath)
+	if err != nil {
+		return err
+	}
 	var files []string
-	err := filepath.WalkDir(*dir, func(p string, d os.DirEntry, err error) error {
+	err = filepath.WalkDir(*dir, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -388,8 +401,7 @@ func runPrep(args []string, w io.Writer) error {
 		return err
 	}
 	slices.Sort(files)
-	var buf bytes.Buffer
-	var objs []Object
+	var docs []map[string]any
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -400,24 +412,120 @@ func runPrep(args []string, w io.Writer) error {
 			if err := yaml.Unmarshal(doc, &m); err != nil || m == nil || m["kind"] == nil {
 				continue
 			}
-			o, ok := prepObject(m, *ns)
-			if !ok {
-				continue
-			}
-			stamp(m, o, *argoApp, *fluxName)
-			y, err := yaml.Marshal(m)
-			if err != nil {
-				return err
-			}
-			buf.WriteString("---\n")
-			buf.Write(y)
-			objs = append(objs, o)
+			docs = append(docs, m)
 		}
+	}
+	// the kinds the set's own CRDs define are served once those CRDs are created
+	for _, m := range docs {
+		if k := crdKind(m); k != "" {
+			served[k] = true
+		}
+	}
+	var buf, crds bytes.Buffer
+	var objs []Object
+	for _, m := range docs {
+		o, ok := prepObject(m, *ns)
+		if !ok || !keep(o, served, exists, *servedPath != "") {
+			continue
+		}
+		soften(m, *ns)
+		stamp(m, o, *argoApp, *fluxName)
+		y, err := yaml.Marshal(m)
+		if err != nil {
+			return err
+		}
+		to := &buf
+		if *crdsOut != "" && o.Kind == "CustomResourceDefinition" {
+			to = &crds
+		}
+		to.WriteString("---\n")
+		to.Write(y)
+		objs = append(objs, o)
 	}
 	if err := os.WriteFile(*out, buf.Bytes(), 0o644); err != nil {
 		return err
 	}
+	if *crdsOut != "" {
+		if err := os.WriteFile(*crdsOut, crds.Bytes(), 0o644); err != nil {
+			return err
+		}
+	}
 	return json.NewEncoder(w).Encode(objs)
+}
+
+// readLines reads a file of one value a line into a set, no file gives an empty set
+func readLines(path string) (map[string]bool, error) {
+	set := map[string]bool{}
+	if path == "" {
+		return set, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			set[l] = true
+		}
+	}
+	return set, nil
+}
+
+// kindKey names a kind as Kind.group, a core kind by itself, the way the harness lists what the cluster serves
+func kindKey(group, kind string) string {
+	if group == "" {
+		return kind
+	}
+	return kind + "." + group
+}
+
+// crdKind gives the Kind.group a CRD defines, or "" for any other object
+func crdKind(m map[string]any) string {
+	if m["kind"] != "CustomResourceDefinition" {
+		return ""
+	}
+	spec, _ := m["spec"].(map[string]any)
+	names, _ := spec["names"].(map[string]any)
+	group, _ := spec["group"].(string)
+	kind, _ := names["kind"].(string)
+	if kind == "" {
+		return ""
+	}
+	return kindKey(group, kind)
+}
+
+// keep tells if prep writes o: a kind the cluster doesn't serve would fail, and fail a whole helm release with it,
+// and a cluster-scoped object already there, like the CRDs of the harness's own Argo CD, would take it over or fail the release
+// an APIService is left out, since its service doesn't run here and an unavailable APIService breaks discovery for every client
+func keep(o Object, served, exists map[string]bool, checkServed bool) bool {
+	if o.Kind == "APIService" {
+		return false
+	}
+	if checkServed && !served[kindKey(o.Group, o.Kind)] {
+		return false
+	}
+	return o.Namespace != "" || !exists[o.Kind+"/"+o.Name]
+}
+
+// soften points a set's admission webhooks at the set's namespace and makes them fail open,
+// since the webhook's server doesn't run here, and a webhook that fails closed refuses every later write it matches, the harness's own changes too
+func soften(m map[string]any, ns string) {
+	if m["kind"] != "ValidatingWebhookConfiguration" && m["kind"] != "MutatingWebhookConfiguration" {
+		return
+	}
+	hooks, _ := m["webhooks"].([]any)
+	for _, h := range hooks {
+		hm, ok := h.(map[string]any)
+		if !ok {
+			continue
+		}
+		hm["failurePolicy"] = "Ignore"
+		hm["timeoutSeconds"] = 2
+		cc, _ := hm["clientConfig"].(map[string]any)
+		if svc, ok := cc["service"].(map[string]any); ok {
+			svc["namespace"] = ns
+		}
+	}
 }
 
 func splitDocs(b []byte) [][]byte {
@@ -450,6 +558,15 @@ func prepObject(m map[string]any, ns string) (Object, bool) {
 	if !clusterScoped[kind] {
 		meta["namespace"] = ns
 		o.Namespace = ns
+	}
+	// a binding's ServiceAccounts moved into ns with the set, so its subjects follow them
+	if kind == "RoleBinding" || kind == "ClusterRoleBinding" {
+		subjects, _ := m["subjects"].([]any)
+		for _, sub := range subjects {
+			if sm, ok := sub.(map[string]any); ok && sm["kind"] == "ServiceAccount" {
+				sm["namespace"] = ns
+			}
+		}
 	}
 	switch kind {
 	case "ConfigMap", "Secret":

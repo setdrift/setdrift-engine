@@ -34,11 +34,26 @@ dh_seed_apply() {
       argocd) stamp=(--argocd "$ns") ;;
       flux) stamp=(--flux "$ns") ;;
     esac
-    dh_tool prep --dir "$dir" --namespace "$ns" --out "$file" "${stamp[@]+"${stamp[@]}"}" >>"$e2e_keep/objects.json"
+    # what the cluster serves and holds now, after the sets before this one, so prep leaves out what cant apply
+    dh_served >"$work/served.txt"
+    dh_existing >"$work/exists.txt"
+    dh_tool prep --dir "$dir" --namespace "$ns" --out "$file" --crds "$file.crds" \
+      --served "$work/served.txt" --exists "$work/exists.txt" "${stamp[@]+"${stamp[@]}"}" >>"$e2e_keep/objects.json"
     kc create namespace "$ns" --dry-run=client -o yaml | kc apply -f - >/dev/null
     say "applying set $set with ${delivery:-kubectl-apply} into $ns"
     dh_deliver "${delivery:-kubectl-apply}" "$ns" "$file" || say "WARNING: set $set didnt apply whole, its objects that did are still scored"
   done <"$e2e_keep/sets.txt"
+}
+
+# dh_served prints the kinds the cluster serves, Kind.group a line, a core kind by itself
+dh_served() {
+  dh_kubectl api-resources --no-headers | awk '{v = $(NF-2); g = (v ~ /\//) ? substr(v, 1, index(v, "/") - 1) : ""; print (g == "" ? $NF : $NF "." g)}' | sort -u
+}
+
+# dh_existing prints the cluster-scoped objects of the kinds prep leaves where they are, Kind/name a line
+dh_existing() {
+  dh_kubectl get namespaces,clusterroles,clusterrolebindings,customresourcedefinitions,storageclasses,priorityclasses,persistentvolumes,ingressclasses,validatingwebhookconfigurations,mutatingwebhookconfigurations,runtimeclasses,validatingadmissionpolicies,validatingadmissionpolicybindings \
+    -o jsonpath='{range .items[*]}{.kind}/{.metadata.name}{"\n"}{end}'
 }
 
 # dh_kubectl is kubectl on the harness cluster without kc's retries, since a corpus object whose CRD is missing would retry for minutes
@@ -46,22 +61,41 @@ dh_kubectl() { kubectl --context "$context" --request-timeout=60s "$@"; }
 
 # dh_deliver takes a delivery tag, a namespace and the set's file, and applies the file the way the tag says
 # a set's file is already rendered, so kustomize and kubectl-apply both apply it with kubectl apply
+# the set's CRDs, in file.crds, come first, a helm chart's in its crds folder, so the custom objects that need them map
 dh_deliver() {
   local delivery=$1 ns=$2 file=$3 chart
+  if [[ $delivery != helm && -s $file.crds ]]; then
+    dh_deliver_crds "$delivery" "$file.crds" || return 1
+  fi
   case $delivery in
     helm)
       chart=$work/chart-$ns
       rm -rf "$chart" && mkdir -p "$chart/templates"
       printf 'apiVersion: v2\nname: %s\nversion: 0.1.0\n' "$ns" >"$chart/Chart.yaml"
+      if [[ -s $file.crds ]]; then mkdir -p "$chart/crds" && cp "$file.crds" "$chart/crds/crds.yaml"; fi
       # a manifest with template braces would be read as a template, so they are escaped
       sed 's/{{/{{"{{"}}/g' "$file" >"$chart/templates/all.yaml"
-      helm --kube-context "$context" upgrade --install "$ns" "$chart" -n "$ns" --timeout 5m >/dev/null
+      # without its hooks, since a hook Job that cant finish on kind would hold the release for the timeout and fail it whole
+      # the hook objects are left out of the before snapshot, so plan gives them no change
+      helm --kube-context "$context" upgrade --install "$ns" "$chart" -n "$ns" --no-hooks --timeout 5m >/dev/null
       ;;
     argocd) dh_kubectl apply --server-side --force-conflicts --field-manager=argocd-controller -f "$file" >/dev/null ;;
     flux) dh_kubectl apply --server-side --force-conflicts --field-manager=kustomize-controller -f "$file" >/dev/null ;;
     terraform) dh_kubectl apply --server-side --force-conflicts --field-manager=Terraform -f "$file" >/dev/null ;;
     *) dh_kubectl apply -f "$file" >/dev/null ;;
   esac
+}
+
+# dh_deliver_crds applies a set's CRDs with the set's writer and waits for them to be served
+dh_deliver_crds() {
+  local delivery=$1 crds=$2 manager=()
+  case $delivery in
+    argocd) manager=(--server-side --force-conflicts --field-manager=argocd-controller) ;;
+    flux) manager=(--server-side --force-conflicts --field-manager=kustomize-controller) ;;
+    terraform) manager=(--server-side --force-conflicts --field-manager=Terraform) ;;
+  esac
+  dh_kubectl apply "${manager[@]+"${manager[@]}"}" -f "$crds" >/dev/null || return 1
+  dh_kubectl wait --for condition=Established --timeout 60s -f "$crds" >/dev/null
 }
 
 # dh_seed_plan takes the seed and writes the changes and the answer key of the run from the objects applied

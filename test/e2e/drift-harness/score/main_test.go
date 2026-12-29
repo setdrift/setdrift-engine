@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -95,6 +96,110 @@ func TestPrepMovesIntoNamespace(t *testing.T) {
 	b, _ := os.ReadFile(out)
 	if !slices.Contains(splitLines(string(b)), "  namespace: sd-c-x") || slices.Contains(splitLines(string(b)), "kind: Namespace") {
 		t.Errorf("prep wrote\n%s", b)
+	}
+}
+
+func TestPrepLeavesOutWhatCantApply(t *testing.T) {
+	dir := t.TempDir()
+	in := `apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: shop
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: carts.acme.example
+spec:
+  group: acme.example
+  names:
+    kind: Cart
+---
+apiVersion: acme.example/v1
+kind: Cart
+metadata:
+  name: shop
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: applications.argoproj.io
+spec:
+  group: argoproj.io
+  names:
+    kind: Application
+---
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1beta1.metrics.k8s.io
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: shop
+webhooks:
+- name: vshop.acme.example
+  failurePolicy: Fail
+  clientConfig:
+    service:
+      name: shop-webhook
+      namespace: shop
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: shop
+subjects:
+- kind: ServiceAccount
+  name: shop
+  namespace: shop
+`
+	write := func(name, s string) string {
+		p := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	all := filepath.Join(dir, "all.yaml")
+	if err := os.WriteFile(all, []byte(in), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	served := write("served.txt", "Service\nRoleBinding.rbac.authorization.k8s.io\nCustomResourceDefinition.apiextensions.k8s.io\nAPIService.apiregistration.k8s.io\nValidatingWebhookConfiguration.admissionregistration.k8s.io\n")
+	exists := write("exists.txt", "CustomResourceDefinition/applications.argoproj.io\n")
+	out := filepath.Join(t.TempDir(), "out.yaml")
+	crds := out + ".crds"
+	var sb stringsBuilder
+	if err := runPrep([]string{"--dir", dir, "--namespace", "sd-c-x", "--out", out, "--crds", crds, "--served", served, "--exists", exists}, &sb); err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, l := range splitLines(string(sb.b)) {
+		var objs []Object
+		if json.Unmarshal([]byte(l), &objs) == nil {
+			for _, o := range objs {
+				kinds = append(kinds, o.Kind+"/"+o.Name)
+			}
+		}
+	}
+	want := []string{"CustomResourceDefinition/carts.acme.example", "Cart/shop", "ValidatingWebhookConfiguration/shop", "Service/shop", "RoleBinding/shop"}
+	if !slices.Equal(kinds, want) {
+		t.Errorf("prep kept %v, want %v", kinds, want)
+	}
+	b, _ := os.ReadFile(out)
+	c, _ := os.ReadFile(crds)
+	if lines := splitLines(string(b)); !slices.Contains(lines, "  failurePolicy: Ignore") || !slices.Contains(lines, "      namespace: sd-c-x") || slices.Contains(lines, "  namespace: shop") ||
+		slices.Contains(lines, "kind: CustomResourceDefinition") {
+		t.Errorf("prep wrote\n%s", b)
+	}
+	if !slices.Contains(splitLines(string(c)), "  name: carts.acme.example") {
+		t.Errorf("prep wrote the CRDs\n%s", c)
 	}
 }
 

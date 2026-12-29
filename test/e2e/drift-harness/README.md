@@ -41,7 +41,13 @@ Each set goes into its own namespace, `sd-c-<set>`, the way its `delivery` tag
 says. A `helm` set is installed as a release, `kubectl-apply` and `kustomize`
 sets are applied with kubectl apply (they're already rendered), and `argocd`,
 `flux` and `terraform` sets are applied with that tool's field manager and
-tracking marker. `score plan` then picks `DH_CHANGES` changes (25 by default),
+tracking marker. Before each set, prep leaves out what can't apply on the
+cluster as it stands. That's kinds the cluster doesn't serve and the set's CRDs
+don't define, cluster-scoped objects already there (like the harness's own
+Argo CD CRDs) and APIServices. A set's CRDs are created first, its admission
+webhooks fail open since their servers don't run here, and a `helm` set
+installs without its hooks, which have no place to finish on kind.
+`score plan` then picks `DH_CHANGES` changes (25 by default),
 one per object, from its templates, and writes the answer key with them. A
 change that fails, like one on an object whose CRD the set didn't bring, is
 left out of the score. The same seed and corpus make the same run, and the
