@@ -457,6 +457,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	}
 	// invoking applyObjects for the profile's exceptions for single objects, last so they win over the layers below, its defined in mapping.go
 	t.applyObjects(objs)
+	// invoking proxyNotes to say which Pods get Azure Workload Identity's proxy though they ask for none, after labelPod and applyObjects so it judges the label the output has, its defined in identity.go
+	t.proxyNotes(objs)
 	// invoking selectedLabels for the labels a selector anywhere in the export selects on, held-back objects too, so cloudKeys never removes one, its defined in cloudkeys.go
 	t.selected = selectedLabels(append(slices.Clone(objs), src.Held...))
 	// invoking definedNames for the export's object names, a claim naming a class in the export is judged on the class, its defined in cloudkeys.go
@@ -589,13 +591,20 @@ func (r *Result) capMap() *capability.Map {
 // patchOf gives back the index of the object's patch, starting one when it has none yet
 func (t *translator) patchOf(o *unstructured.Unstructured) int {
 	gvk := o.GroupVersionKind()
-	for i, p := range t.r.Patches {
-		if p.Group == gvk.Group && p.Kind == gvk.Kind && p.Namespace == o.GetNamespace() && p.Name == o.GetName() {
-			return i
-		}
+	// invoking findPatch for the object's patch when it has one, its defined below
+	if i := t.findPatch(o); i >= 0 {
+		return i
 	}
 	t.r.Patches = append(t.r.Patches, Patch{Group: gvk.Group, Version: gvk.Version, Kind: gvk.Kind, Namespace: o.GetNamespace(), Name: o.GetName()})
 	return len(t.r.Patches) - 1
+}
+
+// findPatch gives back the index of the object's patch, -1 when it has none yet, without adding one
+func (t *translator) findPatch(o *unstructured.Unstructured) int {
+	gvk := o.GroupVersionKind()
+	return slices.IndexFunc(t.r.Patches, func(p Patch) bool {
+		return p.Group == gvk.Group && p.Kind == gvk.Kind && p.Namespace == o.GetNamespace() && p.Name == o.GetName()
+	})
 }
 
 // decide records a decision and gives back what to act on, the earlier choice when there was one, else the default

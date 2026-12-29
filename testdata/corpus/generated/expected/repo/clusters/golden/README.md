@@ -16,6 +16,11 @@ with `--unmanaged-only` to write just these):
 | kube-system | ConfigMap aws-auth |
 | shop | Endpoints legacy-db; PersistentVolumeClaim data-db-x, logs-db-0; Service legacy-db, web; ServiceAccount default; StatefulSet db |
 
+**Node roles left out: `nodes`.** The export took the source cluster's node role
+mappings out of ConfigMap kube-system/aws-auth, so the source's nodes can't join
+the new cluster. RESTORE.md's apply step says how to map the new cluster's
+nodes.
+
 **Bound to one region or account: 2 values.** They work here and break in
 another region, account or cloud. RESTORE.md lists where each one is:
 
