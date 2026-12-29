@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"setdrift.io/setdrift-engine/internal/kube"
+	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -126,6 +127,9 @@ type Normalizer struct {
 	// KeepSourceDefaults keeps values the source cluster's own defaults set that another cluster may not share, like the storage class a claim got from the default class
 	// the claim then asks for the same class by name everywhere, and a target without it needs one of that name
 	KeepSourceDefaults bool
+	// Platform is the stage that classified the source, which runs before this one, on AKS its Result turns on the checks only AKS's webhooks need
+	// with nil or an unsure result they stay off
+	Platform *platform.Stage
 }
 
 // Name gives back the stage's name for resource.Stage
@@ -152,6 +156,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 	namespaces := otelNamespaces(objs)
 	// invoking customSchemas to read the schemas of the CustomResourceDefinitions in the capture, before any rule changes them, its defined in crddefaults.go
 	schemas := customSchemas(objs)
+	// invoking Is to check if the source is AKS, its defined in pkg/platform/platform.go
+	aks := n.Platform != nil && n.Platform.Result.Is(platform.AKS)
 	// going through each object to normalize it
 	for _, o := range objs {
 		// invoking fieldManagers to keep who wrote the object and when, before any rule removes a finalizer an entry may own, its defined below
@@ -191,8 +197,8 @@ func (n Normalizer) Process(_ context.Context, objs []*resource.Object) ([]*reso
 					"replicas left out: a HorizontalPodAutoscaler scales this workload")
 			}
 		}
-		// invoking azureProxyOn to warn when the Pod asks for no proxy in a way the webhook takes as yes, its defined in azureidentity.go
-		azureProxyOn(o)
+		// invoking azureProxyOn to warn when the Pod asks for no proxy in a way the webhook takes as yes, or on AKS when the webhook refuses it on the node's network, its defined in azureidentity.go
+		azureProxyOn(o, aks)
 		// invoking podSpecDefaults to drop the defaults in the pod spec or pod template, its defined in defaults.go
 		podSpecDefaults(o)
 		// removing status

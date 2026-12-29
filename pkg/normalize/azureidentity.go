@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -24,6 +25,9 @@ const AzureIdentityRemoved = "AZURE_IDENTITY_REMOVED"
 
 // AzureProxyOn is the code of the finding on a Pod or Pod template whose inject-proxy-sidecar annotation reads as off, which the webhook takes as on
 const AzureProxyOn = "AZURE_PROXY_SIDECAR_ON"
+
+// AzureProxyRejected is the code of the finding on an AKS Pod or Pod template the webhook refuses to create, on the node's network and asking for the proxy
+const AzureProxyRejected = "AZURE_PROXY_SIDECAR_REJECTED"
 
 // the label a Pod carries for the webhook to mutate it, the annotations on its ServiceAccount, and the Pod annotation asking for the proxy
 const (
@@ -162,12 +166,23 @@ func azureIdentity(o *resource.Object, accounts map[[2]string][2]string) {
 			"its webhook adds them again when the Pod is created with the %s label set to \"true\"", text.Plural(envs, "env var", "env vars"), text.Plural(vols, "volume", "volumes"), extra, azureUseLabel)
 }
 
+// replicationControllerGK is the GroupKind of a ReplicationController, which only azureProxyOn's rejected check reads
+var replicationControllerGK = schema.GroupKind{Kind: "ReplicationController"}
+
 // azureProxyOn takes a Pod or a workload and adds a finding when its Pod's inject-proxy-sidecar annotation reads as off, like "false"
 // the webhook checks only that the key is there, shouldInjectProxySidecar in its pkg/webhook/webhook.go, so any value turns the proxy on
 // it sees only Pods with the use label set to "true", its objectSelector in deploy/azure-wi-webhook.yaml, so a Pod without it gets no finding
 // a value that reads as on is what the user asked for and gets no finding
-func azureProxyOn(o *resource.Object) {
-	path, ok := podSpecPath[o.GroupVersionKind().GroupKind()]
+// on AKS a Pod with hostNetwork true and the key, any value, gets AzureProxyRejected instead, Handle in webhook.go refuses to add the proxy there, the same check as proxyReason in pkg/verify/dryrun.go
+// the source's Pods were made before the webhook or are refused already, either way an export applied again is refused
+func azureProxyOn(o *resource.Object, aks bool) {
+	gk := o.GroupVersionKind().GroupKind()
+	path, ok := podSpecPath[gk]
+	rc := gk == replicationControllerGK
+	// checking if its a ReplicationController, podSpecPath leaves it out so its defaults stay, only the rejected check reads its template
+	if rc {
+		path, ok = []string{"spec", "template", "spec"}, true
+	}
 	// checking if the kind has no Pod spec
 	if !ok {
 		return
@@ -176,8 +191,21 @@ func azureProxyOn(o *resource.Object) {
 	meta := append(slices.Clone(path[:len(path)-1]), "metadata")
 	v, found, _ := unstructured.NestedString(o.Object, append(slices.Clone(meta), "annotations", azureProxyAnn)...)
 	use, _, _ := unstructured.NestedString(o.Object, append(slices.Clone(meta), "labels", azureUseLabel)...)
-	// checking if the webhook sees the Pod and the key is there with a value that reads as off
-	if use != "true" || !found || !proxyOff(v) {
+	hostNet, _, _ := unstructured.NestedBool(o.Object, append(slices.Clone(path), "hostNetwork")...)
+	// checking if the webhook sees the Pod and the key is there
+	if use != "true" || !found {
+		return
+	}
+	// checking if the source is AKS and the Pod is on the node's network, if so the webhook refuses it, which matters more than an unwanted proxy
+	if aks && hostNet {
+		// invoking AddFinding to say the Pod cant be created as it is, its defined in pkg/resource/resource.go
+		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, AzureProxyRejected,
+			"the Pod has hostNetwork set to true and the annotation %s, so Azure Workload Identity's webhook refuses to create it. "+
+				"The webhook can't add its proxy sidecar to a Pod on the node's network, and any value of the key asks for one. Delete the key, or set hostNetwork to false.", azureProxyAnn)
+		return
+	}
+	// checking if its a ReplicationController or the value reads as on, the proxy-on warning has never covered ReplicationControllers
+	if rc || !proxyOff(v) {
 		return
 	}
 	// invoking AddFinding to say the proxy is on, its defined in pkg/resource/resource.go

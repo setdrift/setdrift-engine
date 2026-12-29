@@ -3,12 +3,14 @@
 package normalize
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -250,6 +252,76 @@ func TestAzureProxyOnPod(t *testing.T) {
 	// checking if the warning is there, after the removal's finding
 	if c := codes(o); c != AzureIdentityRemoved+","+AzureProxyOn {
 		t.Errorf("codes %s", c)
+	}
+}
+
+// runOn takes one object as JSON and the source's distribution, runs Process with the platform classified as it, and gives back the object
+func runOn(t *testing.T, d platform.Distribution, doc string) *resource.Object {
+	t.Helper()
+	o := parse(t, doc)
+	plat := &platform.Stage{Result: &platform.Classification{Distribution: d, Confidence: platform.HighConfidence}}
+	// invoking Process on the object, its defined in normalize.go
+	if _, _, err := (Normalizer{Platform: plat}).Process(context.Background(), []*resource.Object{o}); err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+// onNodeNetwork takes a Pod template's JSON and gives back the same with hostNetwork set to true
+func onNodeNetwork(doc string) string {
+	return strings.Replace(doc, `"spec":{"containers":`, `"spec":{"hostNetwork":true,"containers":`, 1)
+}
+
+// check that on AKS a Pod template on the node's network asking for the proxy gets the rejected finding, with any value of the key, and no proxy-on warning
+func TestAzureProxyRejected(t *testing.T) {
+	for _, v := range []string{`"true"`, `"false"`, `""`} {
+		o := runOn(t, platform.AKS, onNodeNetwork(shopDeployment(v, true)))
+		// checking if the only finding is the rejected one
+		if c := codes(o); c != AzureProxyRejected {
+			t.Errorf("%s: codes %s", v, c)
+			continue
+		}
+		// checking if the finding says the webhook refuses it and what to change
+		if m := o.Findings[0].Message; !strings.Contains(m, "webhook refuses to create it.") || !strings.Contains(m, "Delete the key, or set hostNetwork to false.") {
+			t.Errorf("%s: message %q", v, m)
+		}
+	}
+}
+
+// check that the rejected finding needs AKS, the use label, the key and hostNetwork, any one missing and theres none
+func TestAzureProxyRejectedNot(t *testing.T) {
+	for name, tc := range map[string]struct {
+		d   platform.Distribution
+		doc string
+	}{
+		"eks":         {platform.EKS, onNodeNetwork(shopDeployment(`"true"`, true))},
+		"no label":    {platform.AKS, onNodeNetwork(shopDeployment(`"true"`, false))},
+		"no key":      {platform.AKS, onNodeNetwork(shopDeployment("", true))},
+		"pod network": {platform.AKS, shopDeployment(`"true"`, true)},
+	} {
+		// checking if the object has no rejected finding
+		if c := codes(runOn(t, tc.d, tc.doc)); strings.Contains(c, AzureProxyRejected) {
+			t.Errorf("%s: codes %s", name, c)
+		}
+	}
+}
+
+// check that on AKS a bare Pod, a CronJob's job template and a ReplicationController's template on the node's network get the rejected finding too
+func TestAzureProxyRejectedKinds(t *testing.T) {
+	for name, doc := range map[string]string{
+		"pod": `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"web","namespace":"shop","labels":{"azure.workload.identity/use":"true"},"annotations":{"azure.workload.identity/inject-proxy-sidecar":"true"}},
+		  "spec":{"containers":[{"name":"web","image":"ghcr.io/acme/shop-web:1.0"}]}}`,
+		"cronjob": `{"apiVersion":"batch/v1","kind":"CronJob","metadata":{"name":"report","namespace":"shop"},
+		  "spec":{"schedule":"0 * * * *","jobTemplate":{"spec":{"template":{"metadata":{"labels":{"azure.workload.identity/use":"true"},"annotations":{"azure.workload.identity/inject-proxy-sidecar":"true"}},
+		    "spec":{"containers":[{"name":"report","image":"ghcr.io/acme/shop-report:1.0"}],"restartPolicy":"Never"}}}}}}`,
+		"replicationcontroller": `{"apiVersion":"v1","kind":"ReplicationController","metadata":{"name":"web","namespace":"shop"},
+		  "spec":{"replicas":1,"selector":{"app":"web"},"template":{"metadata":{"labels":{"app":"web","azure.workload.identity/use":"true"},"annotations":{"azure.workload.identity/inject-proxy-sidecar":"true"}},
+		    "spec":{"containers":[{"name":"web","image":"ghcr.io/acme/shop-web:1.0"}]}}}}`,
+	} {
+		// checking if the object has the rejected finding
+		if c := codes(runOn(t, platform.AKS, onNodeNetwork(doc))); c != AzureProxyRejected {
+			t.Errorf("%s: codes %s", name, c)
+		}
 	}
 }
 

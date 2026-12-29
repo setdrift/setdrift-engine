@@ -66,7 +66,7 @@ func New(c collect.Collector) *Pipeline {
 		Lifecycle:  lifecycle.Filter{},
 		Platform:   plat,
 		Provenance: provenance.LabelClassifier{Platform: plat},
-		Normalizer: normalize.Normalizer{},
+		Normalizer: normalize.Normalizer{Platform: plat},
 	}
 }
 
