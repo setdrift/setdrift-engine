@@ -9,6 +9,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -143,6 +144,22 @@ func TestCompareUnavailableAPI(t *testing.T) {
 	// checking if the Widget is left out, not shown as in one side only, and counted in the note rather than as lost access
 	if len(r.LostAccess) != 0 || !r.Same() || len(r.Limited) != 1 || r.Limited[0] != "left out where a side could not list them: Widget (1)" {
 		t.Errorf("lost access %v, only in A %v, notes %v", r.LostAccess, r.OnlyA, r.Limited)
+	}
+}
+
+// check that an agent side's findings on the API groups it couldn't read are named with its label, the optional one too, so a gap in its RBAC isn't read as nothing there
+func TestCompareUnreadGroups(t *testing.T) {
+	a := takenAt(shopSnap(), 1)
+	b := takenAt(shopSnap(), 2)
+	b.Findings = []*snapshotv1alpha1.Finding{
+		{Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING, Code: snapshot.UnreadGroups, Message: "the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart)"},
+		{Severity: snapshotv1alpha1.Severity_SEVERITY_INFO, Code: snapshot.UnreadAggregatedGroup, Message: "optional: subresources.kubevirt.io is an aggregated API"},
+		{Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING, Code: "LIST_FAILED", Message: "shop.acme.example.com/v1, Resource=carts: forbidden"},
+	}
+	r := mustCompare(t, a, b, Options{LabelA: "then", LabelB: "now"})
+	want := []string{"now: the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart)", "now: optional: subresources.kubevirt.io is an aggregated API"}
+	if strings.Join(r.UnreadGroups, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("unread groups %q, want %q", r.UnreadGroups, want)
 	}
 }
 

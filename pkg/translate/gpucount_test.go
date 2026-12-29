@@ -52,6 +52,47 @@ func TestGPUCountToAKS(t *testing.T) {
 	}
 }
 
+// check that a no-GPU DoesNotExist for AKS also asks for nodes without the label, since AKS's node pools outside node auto-provisioning leave it off
+// with only In 0 the Pods would stay Pending on a cluster without node auto-provisioning
+func TestGPUCountToAKSWithoutNAP(t *testing.T) {
+	d := deployment(t, "web", `
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - {key: karpenter.k8s.aws/instance-gpu-count, operator: DoesNotExist}
+              - {key: kubernetes.io/arch, operator: In, values: [amd64]}
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 10
+            preference:
+              matchExpressions:
+              - {key: karpenter.k8s.aws/instance-gpu-count, operator: DoesNotExist}`)
+	spec := podSpecOf(t, translated(t, []*unstructured.Unstructured{d}, platform.EKS, platform.AKS), "web")
+	na := spec["affinity"].(map[string]any)["nodeAffinity"].(map[string]any)
+	terms := na["requiredDuringSchedulingIgnoredDuringExecution"].(map[string]any)["nodeSelectorTerms"].([]any)
+	if len(terms) != 2 {
+		t.Fatalf("want the term twice, In 0 and DoesNotExist: %v", terms)
+	}
+	for i, op := range []string{"In", "DoesNotExist"} {
+		exprs := terms[i].(map[string]any)["matchExpressions"].([]any)
+		gpu := exprs[0].(map[string]any)
+		if gpu["key"] != "karpenter.azure.com/sku-gpu-count" || gpu["operator"] != op {
+			t.Errorf("term %d: %v, want sku-gpu-count %s", i, gpu, op)
+		}
+		if len(exprs) != 2 || exprs[1].(map[string]any)["key"] != "kubernetes.io/arch" {
+			t.Errorf("term %d must keep the term's other expressions: %v", i, exprs)
+		}
+	}
+	prefs := na["preferredDuringSchedulingIgnoredDuringExecution"].([]any)
+	if len(prefs) != 2 {
+		t.Fatalf("want the preference twice: %v", prefs)
+	}
+	if e := prefs[1].(map[string]any)["preference"].(map[string]any)["matchExpressions"].([]any)[0].(map[string]any); e["operator"] != "DoesNotExist" {
+		t.Errorf("second preference %v, want DoesNotExist", e)
+	}
+}
+
 // check that the way back, AKS's In 0 becomes EKS's DoesNotExist, on Auto Mode's label, the one an EKS translation writes
 func TestGPUCountFromAKS(t *testing.T) {
 	exprs, _ := gpuExprs(t, platform.AKS, platform.EKS, `              - {key: karpenter.azure.com/sku-gpu-count, operator: In, values: ["0"]}`)

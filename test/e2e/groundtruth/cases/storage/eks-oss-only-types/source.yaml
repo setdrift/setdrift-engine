@@ -1,0 +1,27 @@
+# storage/eks-oss-only-types's source objects, the classes cluster-wide and named for the case, the claims in its own namespace
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: shop-gp3a}
+provisioner: ebs.csi.eks.amazonaws.com
+volumeBindingMode: WaitForFirstConsumer
+parameters: {type: gp3a}
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: shop-multi-az}
+provisioner: ebs.csi.eks.amazonaws.com
+volumeBindingMode: WaitForFirstConsumer
+parameters: {type: gp3, configurationType: multi-az-1}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: shop-gp3a}
+spec: {storageClassName: shop-gp3a, accessModes: [ReadWriteOnce], resources: {requests: {storage: 4Gi}}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: shop-multi-az}
+spec: {storageClassName: shop-multi-az, accessModes: [ReadWriteOnce], resources: {requests: {storage: 4Gi}}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

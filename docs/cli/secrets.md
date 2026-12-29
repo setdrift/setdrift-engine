@@ -14,7 +14,9 @@ SetDrift replaces the value of every key in every Secret as soon as it reads it,
 | A value in any other object, in a known credential format | Replaced (see the list below) |
 | A value in any other object, under a secret-like name | Replaced when the name holds a word like password, passwd, pwd, secret, token, apikey, credential, privatekey or passphrase, or a pair like api key, access key, private key or secret key |
 | A field of protected settings in any other object, like `protectedParameters` or `protectedSettings` | Every value under the field is replaced, whatever its name. The key names are kept |
-| AKS ExtensionConfigs and ConfigSyncStatuses | Not read at all. ExtensionConfigs hold AKS extensions' protected settings |
+| A GKE BackendConfig's IAP client secret and Cloud CDN signing keys (`spec.iap.oauthclientCredentials.clientSecret`, `spec.cdn.signedUrlKeys[].keyValue`) | Replaced, whatever the value looks like, since the API holds them in plain text. The rest of the BackendConfig is kept |
+| `aks.clusterconfig.azure.com` and `clusterconfig.azure.com` | Not read at all. Their ExtensionConfigs and FluxConfigs hold the protected settings and Git credentials Azure sends the cluster |
+| `tap.linkerd.io` | Not read at all. It streams live requests, which aren't configuration |
 
 The [agent](../agent/index.md) never reads Secrets, and redacts what it does read the same way before a snapshot leaves the cluster. SetDrift ingest checks each upload again with rules of its own. A value under a secret-like name is replaced before the snapshot is stored, and a value in a known credential format holds back the whole snapshot, which isn't stored.
 

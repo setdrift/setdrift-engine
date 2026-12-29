@@ -152,6 +152,8 @@ func embeddedSecrets(o *resource.Object, b *budget) ([]embeddedFinding, expandFo
 	}
 	// invoking inlineStore to replace the values a SecretStore's fake provider holds inline, its defined below
 	inlineStore(o.Object, group, kind, redact)
+	// invoking blankPlainSecretFields to replace the fields the object's API defines to hold a secret, whatever the value looks like, its defined in fields.go
+	blankPlainSecretFields(o, redact)
 	// going through the top-level fields in a fixed order
 	for _, key := range slices.Sorted(maps.Keys(o.Object)) {
 		v := o.Object[key]

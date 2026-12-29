@@ -5,8 +5,11 @@ package kustomize
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -190,11 +193,17 @@ func (d *restoreData) classParam(v *snapshotv1alpha1.Volume, keys ...string) str
 		if r.Kind != "StorageClass" || !strings.HasPrefix(r.ApiVersion, "storage.k8s.io/") || r.Name != v.StorageClass {
 			continue
 		}
-		// checking each key in order, str and of are defined in manifest.go
+		// the drivers lowercase every parameter key before reading it, so a key is matched in any case
+		// kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:156, gcp-compute-persistent-disk-csi-driver@v1.26.15 pkg/parameters/parameters.go:68, azuredisk-csi-driver@v1.36.4 pkg/azureutils/azure_disk_utils.go:619
+		params, _, _ := unstructured.NestedStringMap(d.manifests.of(r), "parameters")
+		// checking each key in order
 		for _, k := range keys {
-			// checking if the class sets it, if so thats the answer
-			if s := str(d.manifests.of(r), "parameters", k); s != "" {
-				return s
+			// going through the class's keys for this one, in a sorted order so two spellings of it give the same answer every run
+			for _, pk := range slices.Sorted(maps.Keys(params)) {
+				// checking if the class sets it, if so thats the answer
+				if strings.EqualFold(pk, k) && params[pk] != "" {
+					return params[pk]
+				}
 			}
 		}
 	}

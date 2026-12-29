@@ -1,0 +1,26 @@
+# an EBS class asking for encryption with its key written Encrypted, exported without --aws, and RESTORE.md's copy of its volume
+# upstream-audit.md, Storage, class parameters read by exact key (medium)
+id: storage/eks-encrypted-key-case
+covers: [ST10, ST14]
+source:
+  cloud: aws
+  needs: [ebs-csi]
+  manifest: source.yaml
+probe: storage-claim-binding
+reads:
+  source:
+    - the EBS volume's Encrypted flag, aws ec2 describe-volumes on the PV's volumeHandle
+  target:
+    - RESTORE.md's copy-snapshot and create-volume lines for shop-data carry --encrypted, and after running them, the copy's Encrypted flag
+expect:
+  source: {encrypted: true}
+  evidence:
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:156 (keys are lowercased), 190-191 and 1512-1514 (encrypted only on exactly "true")
+translate:
+  targets: [eks]
+  args: [--mode, match]
+  decisions: {}
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -98,6 +98,44 @@ var builtinFields = set("apiVersion", "kind", "metadata", "spec", "status",
 // deniedFields are top-level keys no object may hold
 var deniedFields = set("stringData")
 
+// redactedPlaceholder is what the collector's redactor puts in place of a secret value, pkg/redact's Placeholder
+const redactedPlaceholder = "SETDRIFT_REDACTED"
+
+// plainSecretFields are the fields, by apiVersion's group and kind, an API defines to hold a secret in plain text, which the collector always replaces
+// a list's items are marked "[]"; GKE's BackendConfig takes its IAP client secret and Cloud CDN signing keys inline (kubernetes/ingress-gce pkg/apis/backendconfig/v1/types.go, tag v1.44.3)
+var plainSecretFields = map[string][][]string{
+	"cloud.google.com/BackendConfig": {
+		{"spec", "iap", "oauthclientCredentials", "clientSecret"},
+		{"spec", "cdn", "signedUrlKeys", "[]", "keyValue"},
+	},
+}
+
+// unredactedField gives back the path of a field plainSecretFields names that holds anything but the placeholder, empty when none does
+func unredactedField(v any, path []string, at string) string {
+	if len(path) == 0 {
+		// empty or the placeholder holds nothing, and a value that isn't a string can't be the placeholder either
+		if s, ok := v.(string); v == nil || (ok && (s == "" || s == redactedPlaceholder)) {
+			return ""
+		}
+		return at
+	}
+	if path[0] == "[]" {
+		items, _ := v.([]any)
+		for i, it := range items {
+			if p := unredactedField(it, path[1:], fmt.Sprintf("%s[%d]", at, i)); p != "" {
+				return p
+			}
+		}
+		return ""
+	}
+	m, _ := v.(map[string]any)
+	child, ok := m[path[0]]
+	if !ok {
+		return ""
+	}
+	return unredactedField(child, path[1:], strings.TrimPrefix(at+"."+path[0], "."))
+}
+
 // fieldName is the shape of a top-level key in a custom resource, whose names the gatekeeper cant list
 var fieldName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,62}$`)
 
@@ -312,6 +350,12 @@ func (c *checker) checkObject(r *snapshotv1alpha1.Resource) *Violation {
 			}
 		}
 	}
+	group, _, _ := strings.Cut(r.GetApiVersion(), "/")
+	for _, f := range plainSecretFields[group+"/"+r.GetKind()] {
+		if p := unredactedField(top, f, ""); p != "" {
+			return &Violation{"not-redacted", p}
+		}
+	}
 	builtin := builtinGroup(r.GetApiVersion())
 	for k := range top {
 		if deniedFields[k] || (builtin && !builtinFields[k]) || !fieldName.MatchString(k) {
@@ -413,6 +457,7 @@ func Describe() map[string]any {
 		"removedAnnotations": removedAnnotations,
 		"builtinFields":      keys(builtinFields),
 		"deniedFields":       keys(deniedFields),
+		"plainSecretFields":  plainSecretFields,
 		"customFieldShape":   fieldName.String(),
 		"credentialRules":    rules,
 	}

@@ -247,6 +247,8 @@ type BuiltinClass struct {
 type DefaultClass struct {
 	// Name is the class's name on a new cluster, like standard-rwo, empty when the platform marks none default
 	Name string `json:"name,omitempty"`
+	// Marked is the name of the class a new cluster really marks default, when its another with the same disks, like AKS's default beside managed-csi, empty when its Name
+	Marked string `json:"marked,omitempty"`
 	// Tier is the storage tier it is, and Class how it's written, the tier's class when nil
 	Tier  string        `json:"tier"`
 	Class *StorageClass `json:"class,omitempty"`
@@ -548,15 +550,17 @@ type InstanceShape struct {
 
 // SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same value, so Pods need a toleration
 // the taint's key is the label's, unless TaintKey names another, like AKS's spot taint, still on its deprecated scalesetpriority key
-// SpotOnly means only spot nodes carry the label, so DoesNotExist on it keeps Pods off spot
+// SpotOnly means only spot nodes carry the label, but for the OnDemandOn ones, so DoesNotExist on it keeps Pods off spot
 // OnDemand is the label's value for on-demand capacity, so selecting it keeps Pods off spot, empty when it has none
+// OnDemandOn names the on-demand nodes that carry a SpotOnly label anyway, with its OnDemand value, so DoesNotExist on it kept Pods off them too, like AKS node auto-provisioning's
 type SpotLabel struct {
-	Key      string `json:"key"`
-	Value    string `json:"value"`
-	Taint    bool   `json:"taint,omitempty"`
-	TaintKey string `json:"taintKey,omitempty"`
-	SpotOnly bool   `json:"spotOnly,omitempty"`
-	OnDemand string `json:"onDemand,omitempty"`
+	Key        string `json:"key"`
+	Value      string `json:"value"`
+	Taint      bool   `json:"taint,omitempty"`
+	TaintKey   string `json:"taintKey,omitempty"`
+	SpotOnly   bool   `json:"spotOnly,omitempty"`
+	OnDemand   string `json:"onDemand,omitempty"`
+	OnDemandOn string `json:"onDemandOn,omitempty"`
 }
 
 // TaintedBy gives back the key of the taint on spot nodes

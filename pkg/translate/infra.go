@@ -35,6 +35,8 @@ type Shape struct {
 	WorkloadIdentity []string
 	// ComponentVersions are the versions the source's components run at, by name, read from the snapshot's workloads, a component without exactly one isnt in it
 	ComponentVersions map[string]string
+	// PodIdentity are the EKS Pod Identity associations the snapshot's --cloud read, the role ARN by namespace/ServiceAccount, empty when its role couldn't be read
+	PodIdentity map[string]string
 }
 
 // minorVersion takes a Kubernetes version and gives back its major.minor, like 1.37 from v1.37.1-eks-91f89a9

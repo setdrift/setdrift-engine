@@ -376,6 +376,18 @@ func TestPrintLostAccess(t *testing.T) {
 	}
 }
 
+// check that the text output names the API groups an agent couldn't read, with the fix, and a control character in them prints as a space
+func TestPrintUnreadGroups(t *testing.T) {
+	r := diff.Result{A: diff.Side{Label: "then"}, B: diff.Side{Label: "now"}, Identical: 1,
+		UnreadGroups: []string{"now: the agent can't read 1 API group: shop.acme.example.com. To read it, run helm upgrade setdrift-agent <chart> -n setdrift --reuse-values\x1b[2J"}}
+	var out bytes.Buffer
+	printDiff(&out, r, 5, false)
+	want := "Not readable by the agent, so not compared:\n  now: the agent can't read 1 API group: shop.acme.example.com. To read it, run helm upgrade setdrift-agent <chart> -n setdrift --reuse-values [2J\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, out.String())
+	}
+}
+
 // check that the text output lists the ingress classes, CSI drivers and workload identity under the cluster profile, after the counts, as not counted
 func TestPrintProfileClasses(t *testing.T) {
 	r := diff.Result{A: diff.Side{Label: "eks-prod"}, B: diff.Side{Label: "aks-prod"}, Identical: 1,

@@ -15,6 +15,8 @@ registry:
 secretManager:
   format: gcp-secrets
   provider: gcp
+  # extractJSONKey writes one top-level key of a JSON secret, GoogleCloudPlatform/secrets-store-csi-driver-provider-gcp@v1.23.0 util/key_extractor.go:26-37
+  jsonKeys: true
   nameCharacters: A-Za-z0-9_-
 buckets: config-connector
 

@@ -1,0 +1,29 @@
+# GKE's general SSD class as translate writes it, type dynamic, on the oldest supported GKE Standard and Autopilot versions
+# upstream-audit.md, Storage, gke.yaml writes type dynamic (medium). Only a live cluster settles it: the managed driver's dynamic volumes switch isn't in any manifest
+id: storage/gke-dynamic-type
+covers: [ST12]
+source:
+  cloud: aws
+  needs: [ebs-csi]
+  manifest: source.yaml
+probe: storage-claim-binding
+reads:
+  source:
+    - the EBS volume's VolumeType, gp3
+  target:
+    - the claim's phase and, on Pending, its events (the driver says "must enable dynamic volumes" when the switch is off)
+    - the disk's type, hyperdisk-balanced on a machine that supports it and pd-balanced on E2, gcloud compute disks describe
+    - the cluster's version, gcloud container clusters describe, recorded with the fact
+expect:
+  source: {type: gp3, kind: general-ssd}
+  evidence:
+    - kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@v1.26.15 pkg/parameters/parameters.go:75-79 and 205-223 (type dynamic and its keys are refused unless the driver has dynamic volumes on)
+translate:
+  targets: [gke, gke/autopilot]
+  args: [--mode, match]
+  decisions: {}
+# the claim binds on a general SSD, or the case fails and gke.yaml's class changes
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

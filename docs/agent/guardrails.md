@@ -49,7 +49,7 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
   --set s3.region=us-east-1
 ```
 
-The file is the chart's own ClusterRole, rendered without a cluster, so its custom resource groups are the common ones in `rbac.renderedGroups`. Add your CRDs' groups to its second rule. A group it doesn't list shows in each snapshot as a `LIST_FAILED` finding. Compare the file between releases before you apply a new one, since a change in it is a change in what the agent can read.
+The file is the chart's own ClusterRole, rendered without a cluster, so its custom resource groups are the common ones in `rbac.renderedGroups`. Add your CRDs' groups to its second rule. A group it doesn't list shows in each snapshot's `UNREAD_GROUPS` finding (see [Groups it can't read](index.md#groups-it-cant-read)). Compare the file between releases before you apply a new one, since a change in it is a change in what the agent can read.
 
 ## Admission policy
 
