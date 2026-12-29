@@ -62,7 +62,7 @@ A `target` value marked `required: true` stops the translation when a `map` or `
 | `target-defaults` | The target's default class, with none of the source's IOPS or throughput | One zone, the target's default, listed in what doesn't carry over | The target's default, except an internal load balancer is never made public without a decision | `accept-unenforced` by default |
 | `source-floor` | The same tier or higher, never below the source's IOPS or throughput, otherwise a decision | Redundant on the target where it can be, like GKE's regional persistent disk, otherwise a decision | The same exposure, otherwise a decision | `require`, with no default |
 
-The target's default class is `standard-rwo` on GKE, the class a new cluster marks default. On AKS it's `managed-csi`, which has the same Standard SSD disks as `default`, the class a new AKS cluster marks default. EKS marks none, so `target-defaults` writes gp3, its general-purpose class.
+On GKE the class `target-defaults` writes is `standard-rwo`, the class a new cluster marks default. On AKS it's `managed-csi`, which has the same Standard SSD disks as `default`, the class AKS marks default. EKS marks none, so `target-defaults` writes gp3, its general-purpose class.
 
 Every mode, `target-defaults` too, still asks about a StorageClass whose driver built cloud resources outside the cluster, like an Azure Files storage account (`storage-built`). The target needs its own storage set up, and no default can do that.
 

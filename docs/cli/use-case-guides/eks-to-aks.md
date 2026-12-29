@@ -19,7 +19,7 @@ acme's shop runs in production on EKS (Auto Mode) in us-east-2, managed partly b
 | 4 nodes of 2 vCPUs and 4 GiB, Services in 172.20.0.0/16 | The new cluster has to be built to match | An `az aks create` command written from that shape |
 | ACM certificate, KMS key and SQS queue ARNs, subnet IDs | They exist only in that AWS account and region | Listed, with where each one is, to change before applying |
 
-We ran the rows through hotfixes on real EKS and AKS clusters. The translation applied cleanly, and `verify` and `diff` found nothing left over. Those runs didn't check what the cloud did with the result. We haven't yet checked that a disk came up at the source's IOPS, that the load balancer is internal, that the kept AWS role works from AKS, or that the policies block traffic, so check those on your own clusters before you cut over. The image commands and the `az aks create` command are written from the export and tested offline, not yet run in a live migration.
+We ran the rows through hotfixes on real EKS and AKS clusters. The translation applied cleanly, and `verify` and `diff` passed. Those runs didn't check what the cloud did with the result. We haven't yet checked that a disk came up at the source's IOPS, that the load balancer is internal, that the kept AWS role works from AKS, or that the policies block traffic, so check those on your own clusters before you cut over. The image commands and the `az aks create` command are written from the export and tested offline, not yet run in a live migration.
 
 ## Before you start
 
