@@ -58,6 +58,8 @@ type verifyDocument struct {
 	PolicyKinds []*networkPolicyCheck `json:"policyKinds,omitempty"`
 	// Ranges is the source's network ranges against this cluster's, absent when the translation recorded none
 	Ranges *rangesCheck `json:"ranges,omitempty"`
+	// LoadBalancers is the Services whose load balancer changes in a GKE to GKE move across 1.37, absent otherwise
+	LoadBalancers *loadBalancerCheck `json:"loadBalancers,omitempty"`
 }
 
 // causes are the groups the differences print in, by Diff.Kind, in this order, with the heading each group gets
@@ -452,6 +454,10 @@ func verifyMarkdown(d verifyDocument) []byte {
 	// invoking summaryRows and policyRows for the summary table, sectionsOutside for the resources counted as would not change, and causeSections for the differences, theyre defined below
 	summaryRows(&b, d)
 	policyRows(&b, d)
+	// checking if some Services get another load balancer here, if so the table says so and names them
+	if c := d.LoadBalancers; c != nil {
+		fmt.Fprintf(&b, "| Load balancers | %s (%s) |\n", mdCell(c.Message), mdCell(strings.Join(c.Services, ", ")))
+	}
 	// checking if a likely cause was found, if so it goes right under the table
 	if d.LikelyCause != "" {
 		fmt.Fprintf(&b, "\n**Likely cause:** %s\n", d.LikelyCause)

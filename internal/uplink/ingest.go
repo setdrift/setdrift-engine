@@ -585,6 +585,10 @@ func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, o
 		if err != nil && body.err != nil {
 			return res.StatusCode, "", 0, &readError{body.err}
 		}
+		// checking if the deadline or a cancel ended the body, the server can end it cleanly before the client sees the cancel, so the decoder's error isnt the reason
+		if err != nil && ctx.Err() != nil {
+			return res.StatusCode, "", 0, &readError{ctx.Err()}
+		}
 		return res.StatusCode, "", 0, err
 	}
 	return res.StatusCode, in.message(res.Body), retryAfter(res, in.clock()), nil

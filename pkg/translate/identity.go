@@ -143,7 +143,7 @@ func (t *translator) injectFederation(p *Patch, o *unstructured.Unstructured, id
 	return true
 }
 
-// azureProxyAnn is the Pod annotation asking Azure Workload Identity's webhook for its proxy sidecar
+// azureProxyAnn is the Pod annotation asking Azure Workload Identity's webhook for its proxy sidecar, pkg/normalize and pkg/verify keep the same key
 const azureProxyAnn = "azure.workload.identity/inject-proxy-sidecar"
 
 // proxyOff tells if an inject-proxy-sidecar value reads as off, false as ParseBool reads it, or no, off, disabled or empty, whatever the case
@@ -157,6 +157,7 @@ func proxyOff(v string) bool {
 // the webhook checks only that the key is there, shouldInjectProxySidecar in azure-workload-identity's pkg/webhook/webhook.go, so any value turns the proxy on
 // it sees only Pods with the use label set to "true", its objectSelector in deploy/azure-wi-webhook.yaml, so the output's label is judged, the source's or the one labelPod adds
 // a value that reads as on is what the user asked for and gets no note, and on another cloud no webhook reads the key
+// a Pod with hostNetwork true and the key, any value, gets a note that the webhook rejects it, webhook.go's Handle refuses to add the proxy there
 func (t *translator) proxyNotes(objs []*unstructured.Unstructured) {
 	cl := t.m.Cloud(t.tgt.Cloud)
 	// checking if the target runs on Azure, if not nothing reads the key
@@ -171,12 +172,19 @@ func (t *translator) proxyNotes(objs []*unstructured.Unstructured) {
 			continue
 		}
 		v, found, _ := unstructured.NestedString(o.Object, append(metaPath(base), azureProxyAnn)...)
-		// checking if the key is there with a value that reads as off
-		if !found || !proxyOff(v) {
+		hostNet, _, _ := unstructured.NestedBool(o.Object, append(slices.Clone(base), "hostNetwork")...)
+		// checking if the key is there, and on the node's network or with a value that reads as off
+		if !found || (!hostNet && !proxyOff(v)) {
 			continue
 		}
 		// checking if the output's Pod has the use label set to "true", if not the webhook never sees it
 		if !t.outputLabel(o, base, cl.Identity.PodLabel) {
+			continue
+		}
+		// checking if the Pod is on the node's network, if so the webhook rejects it, which matters more than an unwanted proxy
+		if hostNet {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s: the Pod has hostNetwork set to true and the annotation %s, so Azure Workload Identity's webhook refuses to create it. The webhook can't add its proxy sidecar to a Pod on the node's network, and any value of the key asks for one. Delete the key, or set hostNetwork to false.",
+				o.GetKind(), qualified(o), azureProxyAnn))
 			continue
 		}
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s: the Pod annotation %s is %q. Azure Workload Identity's webhook checks only that the key is there, so any value turns on the proxy sidecar. Delete the key to keep the proxy off.",

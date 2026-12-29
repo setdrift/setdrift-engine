@@ -184,5 +184,38 @@ func TestReportHealthCutOff(t *testing.T) {
 	}
 }
 
+// cleanEndBody gives part of a JSON body, then waits for the deadline and ends cleanly, as a transport that read the terminating chunk before it saw the cancel does
+type cleanEndBody struct {
+	ctx  context.Context
+	part *strings.Reader
+}
+
+func (b *cleanEndBody) Read(p []byte) (int, error) {
+	if b.part.Len() > 0 {
+		return b.part.Read(p)
+	}
+	<-b.ctx.Done()
+	return 0, io.EOF
+}
+func (b *cleanEndBody) Close() error { return nil }
+
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestReportHealthDeadlineCleanEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	c := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Request: r,
+			Body: &cleanEndBody{ctx: ctx, part: strings.NewReader(`{"snapshot_now":"acme-token`)}}, nil
+	})}
+	in := &Ingest{URL: "https://ingest.acme.test", cert: &tls.Certificate{}, mutual: c}
+	_, err := in.ReportHealth(ctx, agentprotocol.Health{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("want DeadlineExceeded, got %v", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -457,7 +457,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	}
 	// invoking applyObjects for the profile's exceptions for single objects, last so they win over the layers below, its defined in mapping.go
 	t.applyObjects(objs)
-	// invoking proxyNotes to say which Pods get Azure Workload Identity's proxy though they ask for none, after labelPod and applyObjects so it judges the label the output has, its defined in identity.go
+	// invoking proxyNotes to say which Pods get Azure Workload Identity's proxy though they ask for none, or get rejected for it on the node's network, after labelPod and applyObjects so it judges the label the output has, its defined in identity.go
 	t.proxyNotes(objs)
 	// invoking selectedLabels for the labels a selector anywhere in the export selects on, held-back objects too, so cloudKeys never removes one, its defined in cloudkeys.go
 	t.selected = selectedLabels(append(slices.Clone(objs), src.Held...))

@@ -50,6 +50,8 @@ For EKS, `AWS_REGION`, `AWS_DEFAULT_REGION` and `AWS_STS_REGIONAL_ENDPOINTS` go 
 
 A Pod or Pod template with the `azure.workload.identity/use: "true"` label and `azure.workload.identity/inject-proxy-sidecar` set to a value that reads as off, like `"false"`, gets a warning finding, `AZURE_PROXY_SIDECAR_ON`. The webhook checks only that the key is there, so any value turns on the proxy sidecar. Delete the key to keep the proxy off. A translation to AKS says the same in its notes.
 
+The webhook refuses to create a Pod that has the key, with any value, and `hostNetwork: true`, since it can't add the proxy to a Pod on the node's network. A translation to AKS says so in its notes, and verify on AKS lists the workload as one that won't work here.
+
 What stays.
 
 - **A field a manager owns -** Anything someone sent, even with the webhook's own name or value, like an `AWS_REGION` set in the Pod's manifest.
