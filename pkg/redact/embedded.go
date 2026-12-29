@@ -161,22 +161,8 @@ func embeddedSecrets(o *resource.Object) ([]embeddedFinding, expandForms) {
 			continue
 		case "metadata":
 			// names and labels are not secret, annotations rarely are, so only unmistakable values count there
-			// invoking annotations to read each that's a string, even when another isnt, its defined below
-			ann, raw := annotations(v)
-			keys := slices.Sorted(maps.Keys(ann))
-			// going through the annotations in sorted order
-			for _, k := range keys {
-				// checking if its Argo CD's tracking id in its usual form, if so its a name, not a secret
-				if k == argoTrackingID && trackingIDShape.MatchString(ann[k]) {
-					continue
-				}
-				// invoking matchValue and checking if this annotation is unmistakably a credential, if so its value is dropped, its defined in patterns.go
-				if why := matchValue(ann[k]); why != "" {
-					// invoking scrub to replace only the secret lines of a longer annotation, its defined in scrub.go
-					raw[k] = scrub(ann[k])
-					redact("metadata.annotations."+k, why)
-				}
-			}
+			// invoking redactAnnotations to drop those, its defined below
+			redactAnnotations(v, redact)
 			continue
 		}
 		// checking if its a ConfigMap's binaryData, if so each value is decoded and judged as text
@@ -199,6 +185,26 @@ func embeddedSecrets(o *resource.Object) ([]embeddedFinding, expandForms) {
 		forms = markExpands(held, group, kind, o.Redactions[start:])
 	}
 	return found, forms
+}
+
+// redactAnnotations takes an object's metadata and replaces each annotation thats unmistakably a credential, calling redact with its path and why
+// a Secret's go through it too, after its data, so a credential in another annotation isnt left in an export
+func redactAnnotations(meta any, redact func(path, why string)) {
+	// invoking annotations to read each that's a string, even when another isnt, its defined below
+	ann, raw := annotations(meta)
+	// going through the annotations in sorted order
+	for _, k := range slices.Sorted(maps.Keys(ann)) {
+		// checking if its Argo CD's tracking id in its usual form, if so its a name, not a secret
+		if k == argoTrackingID && trackingIDShape.MatchString(ann[k]) {
+			continue
+		}
+		// invoking matchValue and checking if this annotation is unmistakably a credential, if so its value is dropped, its defined in patterns.go
+		if why := matchValue(ann[k]); why != "" {
+			// invoking scrub to replace only the secret lines of a longer annotation, its defined in scrub.go
+			raw[k] = scrub(ann[k])
+			redact("metadata.annotations."+k, why)
+		}
+	}
 }
 
 // annotations takes an object's metadata and gives back its annotations that are strings, and the map they are in, so one replaced is set there
