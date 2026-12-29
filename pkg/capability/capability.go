@@ -65,8 +65,6 @@ type Variant struct {
 	EnforcesNetworkPolicies bool `json:"enforcesNetworkPolicies,omitempty"`
 	// IngressClass is the IngressClass and its params the variant's clusters don't come with and its Ingresses need, like Auto Mode's, nil when its controller brings its own
 	IngressClass *IngressClassWrite `json:"ingressClass,omitempty"`
-	// Unsupported are the keys of the platform's other controller that this variant's own ignores, like Auto Mode's for WAF Classic, so a translation within the cloud that would lose them asks
-	Unsupported []AccessKey `json:"unsupported,omitempty"`
 }
 
 // IngressClassWrite is an IngressClass a translation writes for the platform's class, with the params object it names
@@ -750,6 +748,10 @@ func Load() (*Map, error) {
 	}); err != nil {
 		return nil, err
 	}
+	// invoking deriveReaders for the Ingress readers like another, its defined below
+	if err := m.deriveReaders(); err != nil {
+		return nil, err
+	}
 	// invoking readPolicies for the policy table, its defined in policies.go
 	p, err := readPolicies()
 	if err != nil {
@@ -773,6 +775,24 @@ func Load() (*Map, error) {
 	}
 	// invoking check for every required setting and strategy, its defined in clouds.go
 	return m, m.check()
+}
+
+// deriveReaders fills in each Ingress reader like another of its platform from that one's lists
+func (m *Map) deriveReaders() error {
+	for i := range m.Platforms {
+		cs := m.Platforms[i].Translate.Ingress.Controllers
+		for j := range cs {
+			if cs[j].Like == "" {
+				continue
+			}
+			k := slices.IndexFunc(cs, func(r IngressReader) bool { return r.Controller == cs[j].Like })
+			if k < 0 || cs[k].Like != "" {
+				return fmt.Errorf("%s: Ingress reader %s is like %s, which isn't a reader of its own", m.Platforms[i].Distribution, cs[j].Controller, cs[j].Like)
+			}
+			cs[j].derive(&cs[k])
+		}
+	}
+	return nil
 }
 
 // read reads each embedded file in dir and hands it to take

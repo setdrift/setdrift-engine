@@ -19,17 +19,6 @@ variants:
     # the params set ip targets, Auto Mode's default, and no scheme, so each Ingress's own scheme annotation decides
     # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html read 2026-12-29
     ingressClass: {controller: eks.amazonaws.com/alb, paramsAPIVersion: eks.amazonaws.com/v1, paramsKind: IngressClassParams, params: {targetType: ip}}
-    # what the AWS Load Balancer Controller reads that Auto Mode's own doesn't, from its migration reference, so moving an Ingress within EKS to Auto Mode asks
-    # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html read 2026-12-29
-    unsupported:
-      - {key: alb.ingress.kubernetes.io/waf-acl-id, open: [none], what: "puts the ALB behind an AWS WAF Classic web ACL, which Auto Mode doesn't support"}
-      - {key: alb.ingress.kubernetes.io/web-acl-id, open: [none], what: "puts the ALB behind an AWS WAF Classic web ACL, which Auto Mode doesn't support"}
-      - {key: alb.ingress.kubernetes.io/create-acm-cert, open: ["false"], what: "requests an ACM certificate, which Auto Mode doesn't, so its HTTPS listener has none"}
-      - {params: wafv2AclArn, open: [none], what: "puts the ALB behind an AWS WAF web ACL, a field Auto Mode's params don't have"}
-      - {params: wafv2AclName, open: [none], what: "puts the ALB behind an AWS WAF web ACL, a field Auto Mode's params don't have"}
-      - {params: sslRedirectPort, what: "redirects plain HTTP to HTTPS, a field Auto Mode's params don't have"}
-      - {params: PrefixListsIDs, what: "lets in only the addresses of these managed prefix lists, a spelling Auto Mode's params don't read"}
-      - {params: certificateArn, what: "names the HTTPS certificates, a field Auto Mode's params call certificateARNs"}
   - name: standard
     provisioners: {ebs.csi.eks.amazonaws.com: ebs.csi.aws.com}
     loadBalancerClass: service.k8s.aws/nlb
@@ -366,7 +355,15 @@ translate:
           - {params: PrefixListsIDs, what: "lets in only the addresses of these managed prefix lists"}
           - {key: alb.ingress.kubernetes.io/security-group-prefix-lists, what: "lets in only the addresses of these managed prefix lists"}
           - {key: alb.ingress.kubernetes.io/security-groups, what: "replaces the ALB's security group with these, so their rules decide who can connect"}
-          - {key: alb.ingress.kubernetes.io/auth-type, open: [none], what: "makes every client sign in first"}
+          # a rule forwarding to one Service reads the auth keys off that Service too, the Service's winning, and they apply to the Ingress's own rules alone
+          # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/enhanced_backend_builder.go#L302-L313
+          # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/algorithm/maps.go#L23-L35, the first map's value is kept
+          - {key: alb.ingress.kubernetes.io/auth-type, open: [none], service: true, rule: true, what: "makes every client sign in first"}
+          # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/enhanced_backend_builder.go#L320-L330
+          - {key: alb.ingress.kubernetes.io/jwt-validation, rule: true, what: "lets in only requests with a JWT its issuer signed"}
+          # a frontend NLB in front of the ALB has its own scheme and security groups, https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/annotations/constants.go#L64-L67
+          - {key: alb.ingress.kubernetes.io/enable-frontend-nlb, open: ["false"], what: "puts a network load balancer in front of the ALB, with its own scheme and security groups"}
+          - {key: alb.ingress.kubernetes.io/frontend-nlb-security-groups, what: "replaces the frontend NLB's security groups with these, so their rules decide who can connect"}
           # none on any of them puts no web ACL on the ALB, https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer_addons.go#L17-L21
           - {params: wafv2AclArn, open: [none], what: "puts the ALB behind an AWS WAF web ACL"}
           - {params: wafv2AclName, open: [none], what: "puts the ALB behind an AWS WAF web ACL"}
@@ -375,10 +372,53 @@ translate:
           - {key: alb.ingress.kubernetes.io/waf-acl-id, open: [none], what: "puts the ALB behind an AWS WAF Classic web ACL"}
           - {key: alb.ingress.kubernetes.io/web-acl-id, open: [none], what: "puts the ALB behind an AWS WAF Classic web ACL"}
           - {key: alb.ingress.kubernetes.io/mutual-authentication, what: "lets in only clients with a certificate its trust store signed"}
-          - {key: alb.ingress.kubernetes.io/conditions., prefix: true, what: "routes only requests matching its conditions, which can be the client's source IP"}
-        # when a rule forwards to one Service, that Service's alb.ingress.kubernetes.io/ annotations count too, and win
-        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/enhanced_backend_builder.go#L302-L313
-        backendServices: alb.ingress.kubernetes.io/
+          - {key: alb.ingress.kubernetes.io/conditions., prefix: true, rule: true, what: "routes only requests matching its conditions, which can be the client's source IP"}
+        # every annotation it reads begins so, one it doesn't list here or above may narrow who connects, so its asked about
+        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/annotations/constants.go#L13-L85
+        family: alb.ingress.kubernetes.io/
+        exposureKeys: [alb.ingress.kubernetes.io/scheme, alb.ingress.kubernetes.io/group.name]
+        # the ones that only configure the load balancer, its targets and health checks, a key ending in . is a prefix
+        settings:
+          - alb.ingress.kubernetes.io/load-balancer-name
+          - alb.ingress.kubernetes.io/group.order
+          - alb.ingress.kubernetes.io/tags
+          - alb.ingress.kubernetes.io/ip-address-type
+          - alb.ingress.kubernetes.io/subnets
+          - alb.ingress.kubernetes.io/customer-owned-ipv4-pool
+          - alb.ingress.kubernetes.io/load-balancer-attributes
+          - alb.ingress.kubernetes.io/shield-advanced-protection
+          - alb.ingress.kubernetes.io/ssl-policy
+          - alb.ingress.kubernetes.io/target-type
+          - alb.ingress.kubernetes.io/backend-protocol
+          - alb.ingress.kubernetes.io/backend-protocol-version
+          - alb.ingress.kubernetes.io/target-group-attributes
+          - alb.ingress.kubernetes.io/healthcheck-port
+          - alb.ingress.kubernetes.io/healthcheck-protocol
+          - alb.ingress.kubernetes.io/healthcheck-path
+          - alb.ingress.kubernetes.io/healthcheck-interval-seconds
+          - alb.ingress.kubernetes.io/healthcheck-timeout-seconds
+          - alb.ingress.kubernetes.io/healthy-threshold-count
+          - alb.ingress.kubernetes.io/unhealthy-threshold-count
+          - alb.ingress.kubernetes.io/success-codes
+          - alb.ingress.kubernetes.io/auth-idp-cognito
+          - alb.ingress.kubernetes.io/auth-idp-oidc
+          - alb.ingress.kubernetes.io/auth-on-unauthenticated-request
+          - alb.ingress.kubernetes.io/auth-scope
+          - alb.ingress.kubernetes.io/auth-session-cookie
+          - alb.ingress.kubernetes.io/auth-session-timeout
+          - alb.ingress.kubernetes.io/target-node-labels
+          - alb.ingress.kubernetes.io/manage-backend-security-group-rules
+          - alb.ingress.kubernetes.io/listener-attributes.
+          - alb.ingress.kubernetes.io/multi-cluster-target-group
+          - alb.ingress.kubernetes.io/minimum-load-balancer-capacity
+          - alb.ingress.kubernetes.io/ipam-ipv4-pool-id
+          - alb.ingress.kubernetes.io/frontend-nlb-
+          - alb.ingress.kubernetes.io/use-regex-path-match
+          - alb.ingress.kubernetes.io/target-control-port
+          - alb.ingress.kubernetes.io/acm-pca-arn
+          - alb.ingress.kubernetes.io/dry-run-plan
+          - alb.ingress.kubernetes.io/actions.
+          - alb.ingress.kubernetes.io/transforms.
         # listen-ports naming HTTPS alone, or a certificate with no listen-ports, opens HTTPS:443 alone, ssl-redirect redirects plain HTTP
         # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_listener.go#L231-L266
         # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_builder.go#L519-L540
@@ -392,8 +432,9 @@ translate:
           - {params: certificateArn, aloneHTTPS: alb.ingress.kubernetes.io/listen-ports}
           - {key: alb.ingress.kubernetes.io/certificate-arn, aloneHTTPS: alb.ingress.kubernetes.io/listen-ports}
           - {key: alb.ingress.kubernetes.io/create-acm-cert, bool: "true", aloneHTTPS: alb.ingress.kubernetes.io/listen-ports}
-          - {params: sslRedirectPort, redirect: true}
-          - {key: alb.ingress.kubernetes.io/ssl-redirect, present: true, redirect: true}
+          # the redirect is the IngressGroup's, any member's turns it on for all
+          - {params: sslRedirectPort, redirect: true, group: true}
+          - {key: alb.ingress.kubernetes.io/ssl-redirect, present: true, redirect: true, group: true}
         # every other IngressClassParams field, read for exposure or only configuring the load balancer, any field not named is asked about
         # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/apis/elbv2/v1beta1/ingressclassparams_types.go#L118-L200
         paramsRead: [scheme, group]
@@ -404,17 +445,14 @@ translate:
         reads: lbc
         params: [eks.amazonaws.com]
         paramsGroupOnly: true
-        # the same keys, Auto Mode reads them on each Ingress, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html read 2026-12-29
-        access: *lbcAccess
-        backendServices: alb.ingress.kubernetes.io/
-        # its params name the certificates certificateARNs and have no sslRedirectPort, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#_ingressclassparams_reference read 2026-12-29
-        https:
-          - {key: alb.ingress.kubernetes.io/listen-ports, listenPorts: true}
-          - {params: certificateARNs, aloneHTTPS: alb.ingress.kubernetes.io/listen-ports}
-          - {key: alb.ingress.kubernetes.io/certificate-arn, aloneHTTPS: alb.ingress.kubernetes.io/listen-ports}
-          - {key: alb.ingress.kubernetes.io/ssl-redirect, present: true, redirect: true}
-        paramsRead: [scheme, group]
-        paramsSettings: [loadBalancerName, namespaceSelector, sslPolicy, subnets, ipAddressType, tags, targetType, loadBalancerAttributes, listeners, minimumLoadBalancerCapacity, ipamConfiguration]
+        # it reads what the AWS Load Balancer Controller reads, on each Ingress and its params, less what AWS's comparison table says it doesn't, and with the params it renames
+        # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html read 2026-12-29, the IngressClassParams and Ingress annotations tables
+        # the docs don't say whether it reads the auth keys off a backend Service, so they're read as the Load Balancer Controller does, which asks more, never less
+        like: ingress.k8s.aws/alb
+        ignores:
+          annotations: [alb.ingress.kubernetes.io/group.name, alb.ingress.kubernetes.io/waf-acl-id, alb.ingress.kubernetes.io/web-acl-id, alb.ingress.kubernetes.io/create-acm-cert, alb.ingress.kubernetes.io/dry-run-plan, alb.ingress.kubernetes.io/acm-pca-arn]
+          params: [sslRedirectPort, wafv2AclArn, wafv2AclName]
+        renames: {certificateArn: certificateARNs, PrefixListsIDs: prefixListsIDs}
   snapshotDriver: ebs.csi.eks.amazonaws.com
   nodes:
     pools: [eks.amazonaws.com/nodegroup, karpenter.sh/nodepool]

@@ -39,7 +39,7 @@ variants:
     patch: {IngressClassParams/shop-waf: {spec: {wafv2AclArn: none}}}
     needs: [lbc, public-subnets]
     expect: {source: {exposure: external, waf: false}, target: {gke: {exposure: external}}}
-    decisions: {ingress-exposure/<ns>/web: [external]}
+    # an EKS source has no add-on to ask about, and a WAF of none asks nothing
     meaning: same
 
 # Copyright The SetDrift Authors

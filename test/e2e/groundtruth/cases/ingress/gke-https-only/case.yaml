@@ -23,7 +23,8 @@ expect:
 translate:
   targets: [eks, aks]
   args: [--mode, match]
-  decisions: {https-only/Ingress/<ns>/web: [leave-out]}
+  # the add-on is on in the fixture, and https-only is asked only for AKS, EKS writes the Ingress HTTPS only
+  decisions: {ingress-exposure/<ns>/web: [external], https-only/Ingress/<ns>/web: [leave-out]}
 meaning: same
 variants:
   # ingress-gce reads the value with strconv.ParseBool and a value that doesn't parse leaves HTTP on, so plain HTTP is served and nothing changes

@@ -37,12 +37,17 @@ func (t *translator) defaultDeny(objs []*unstructured.Unstructured) {
 					continue
 				}
 				ref := o.GetKind() + " " + qualified(o)
+				// invoking podPlacement for whether its Pods run only on the nodes the platform enforces it on, shown off them, or can't be told, its defined below
 				def, enforced := Equivalent, "so its traffic was denied there"
-				// invoking pinnedTo for whether its Pods run only on the nodes the platform enforces it on, its defined below
-				if !pinnedTo(spec, dd.Nodes) {
-					def, enforced = AcceptUnenforced, fmt.Sprintf("Its Pods aren't pinned to %s nodes, so %s didn't enforce it and their traffic was open there. accept-unenforced, the default, keeps them open as they were", formatParams(dd.Nodes), pl.Name)
-				} else if len(dd.Nodes) > 0 {
-					enforced = fmt.Sprintf("Its Pods are pinned to %s nodes, so %s denied their traffic if they ran in such a node pool. equivalent, the default, denies it on the target too", formatParams(dd.Nodes), pl.Name)
+				switch t.podPlacement(spec, dd.Nodes) {
+				case placedOff:
+					def, enforced = AcceptUnenforced, fmt.Sprintf("Its Pods are pinned off %s nodes, so %s didn't enforce it and their traffic was open there. accept-unenforced, the default, keeps them open as they were", formatParams(dd.Nodes), pl.Name)
+				case placedOn:
+					if len(dd.Nodes) > 0 {
+						enforced = fmt.Sprintf("Its Pods are pinned to %s nodes, so %s denied their traffic if they ran in such a node pool. equivalent, the default, denies it on the target too", formatParams(dd.Nodes), pl.Name)
+					}
+				default:
+					enforced = fmt.Sprintf("SetDrift can't tell whether its Pods ran on %s nodes, by a selector, affinity or RuntimeClass it can't resolve or none at all, so it may have denied their traffic. equivalent, the default, denies it on the target, the safe reading; choose accept-unenforced if they ran elsewhere", formatParams(dd.Nodes))
 				}
 				what := fmt.Sprintf("%s carries %s: %s. On %s, %s. %s. Nothing on %s reads it. equivalent writes a NetworkPolicy denying the same Pods' ingress and egress, which blocks all their traffic until you add the policies they need, and the target must enforce NetworkPolicies; accept-unenforced writes none, so their traffic flows freely", ref, dd.Label, v, pl.Name, dd.What, enforced, t.tgt.Name)
 				if t.decide(Decision{Feature: "default-deny/" + o.GetKind() + "/" + qualified(o), What: what, Options: []string{Equivalent, AcceptUnenforced}, Default: def, Basis: Fingerprint(o.Object)}) != Equivalent {
@@ -67,31 +72,70 @@ func (t *translator) defaultDeny(objs []*unstructured.Unstructured) {
 	}
 }
 
-// pinnedTo takes a Pod spec and node labels, and tells if its Pods run only on nodes with all of them, by nodeSelector, or by every required node affinity term, empty labels pin every Pod
-func pinnedTo(spec map[string]any, nodes map[string]string) bool {
+// where a Pod spec places its Pods against some node labels
+const (
+	placedOn = iota + 1
+	placedOff
+	placedUnsure
+)
+
+// podPlacement takes a Pod spec and node labels, and tells if its Pods run only on nodes with all of them, shown off them by a label of a key they name, or neither, empty labels placing every Pod on
+// the node selector counts with the scheduling.nodeSelector of the RuntimeClass it names, when the export holds that, and the required node affinity's terms, which are ORed, each must place it
+// https://kubernetes.io/docs/concepts/containers/runtime-class/#scheduling read 2026-12-29
+func (t *translator) podPlacement(spec map[string]any, nodes map[string]string) int {
 	sel, _, _ := unstructured.NestedStringMap(spec, "nodeSelector")
-	terms, _, _ := unstructured.NestedSlice(spec, "affinity", "nodeAffinity", "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms")
-	for k, v := range nodes {
-		if sel[k] == v {
-			continue
-		}
-		// terms are ORed, so each must hold the label, In with that value alone
-		if len(terms) == 0 || slices.ContainsFunc(terms, func(term any) bool { return !termPins(term, k, v) }) {
-			return false
+	if sel == nil {
+		sel = map[string]string{}
+	}
+	if rc, _, _ := unstructured.NestedString(spec, "runtimeClassName"); rc != "" {
+		if obj := t.runtimeClasses[rc]; obj != nil {
+			more, _, _ := unstructured.NestedStringMap(obj, "scheduling", "nodeSelector")
+			for k, v := range more {
+				sel[k] = v
+			}
 		}
 	}
-	return true
+	terms, _, _ := unstructured.NestedSlice(spec, "affinity", "nodeAffinity", "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms")
+	on := true
+	for k, v := range nodes {
+		if got, ok := sel[k]; ok {
+			if got != v {
+				return placedOff
+			}
+			continue
+		}
+		switch {
+		case len(terms) > 0 && !slices.ContainsFunc(terms, func(term any) bool { return termPlaces(term, k, v) != placedOff }):
+			return placedOff
+		case len(terms) > 0 && !slices.ContainsFunc(terms, func(term any) bool { return termPlaces(term, k, v) != placedOn }):
+		default:
+			on = false
+		}
+	}
+	if on {
+		return placedOn
+	}
+	return placedUnsure
 }
 
-// termPins tells if a node selector term requires a label to be the value, In with it alone
-func termPins(term any, k, v string) bool {
+// termPlaces tells if a node selector term requires a label to be the value, In with it alone, rules it out, In without it or NotIn with it, or neither
+func termPlaces(term any, k, v string) int {
 	m, _ := term.(map[string]any)
 	exprs, _, _ := unstructured.NestedSlice(m, "matchExpressions")
-	return slices.ContainsFunc(exprs, func(e any) bool {
+	for _, e := range exprs {
 		em, _ := e.(map[string]any)
+		if em["key"] != k {
+			continue
+		}
 		vals, _, _ := unstructured.NestedStringSlice(em, "values")
-		return em["key"] == k && em["operator"] == "In" && slices.Equal(vals, []string{v})
-	})
+		switch op := em["operator"]; {
+		case op == "In" && slices.Equal(vals, []string{v}):
+			return placedOn
+		case op == "In" && !slices.Contains(vals, v), op == "NotIn" && slices.Contains(vals, v):
+			return placedOff
+		}
+	}
+	return placedUnsure
 }
 
 // Copyright The SetDrift Authors

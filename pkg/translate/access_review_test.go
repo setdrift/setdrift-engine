@@ -148,13 +148,15 @@ spec:
     metadata: {labels: {app: web, kubernetes.azure.com/enable-default-deny: "true"}}
     spec: {containers: [{name: web, image: nginx}]%s}`
 
-// check that default-deny defaults to equivalent only for Pods pinned to Windows, the only nodes AKS enforces it on, and accept-unenforced otherwise, review item 4
+// check that default-deny defaults to accept-unenforced only for Pods shown off Windows, the only nodes AKS enforces it on, and equivalent otherwise, review item 4 and the second review's item 6
 func TestDefaultDenyWindowsOnly(t *testing.T) {
 	for _, c := range []struct{ name, spec, want string }{
-		{"linux", "", AcceptUnenforced},
+		{"unpinned, unsure", "", Equivalent},
+		{"pinned to linux", ", nodeSelector: {kubernetes.io/os: linux}", AcceptUnenforced},
 		{"node selector", ", nodeSelector: {kubernetes.io/os: windows}", Equivalent},
 		{"affinity", ", affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/os, operator: In, values: [windows]}]}]}}}", Equivalent},
-		{"affinity with a linux term", ", affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/os, operator: In, values: [windows]}]}, {matchExpressions: [{key: kubernetes.io/os, operator: In, values: [linux]}]}]}}}", AcceptUnenforced},
+		{"affinity off windows", ", affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/os, operator: NotIn, values: [windows]}]}]}}}", AcceptUnenforced},
+		{"affinity with a linux term, unsure", ", affinity: {nodeAffinity: {requiredDuringSchedulingIgnoredDuringExecution: {nodeSelectorTerms: [{matchExpressions: [{key: kubernetes.io/os, operator: In, values: [windows]}]}, {matchExpressions: [{key: kubernetes.io/os, operator: In, values: [linux]}]}]}}}", Equivalent},
 	} {
 		dep := u(t, strings.Replace(denyDeployment, "%s", c.spec, 1))
 		r, err := Translate([]*unstructured.Unstructured{dep}, platform.AKS, platform.EKS, load(t), nil, Source{})

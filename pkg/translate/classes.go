@@ -199,7 +199,8 @@ func handledIngressKey(s *capability.IngressServed, k string, https bool) bool {
 		return false
 	}
 	r := s.Reader
-	if capability.IsAccessKey(r.Access, k) || (https && slices.ContainsFunc(r.HTTPS, func(h capability.HTTPSKey) bool { return h.Key == k && h.AloneHTTPS == "" })) || k == r.HealthCheckPath {
+	// an annotation of its family no list reads was asked about as an access control, Unread is in pkg/capability/ingress.go
+	if r.Unread(k) || capability.IsAccessKey(r.Access, k) || (https && slices.ContainsFunc(r.HTTPS, func(h capability.HTTPSKey) bool { return h.Key == k && h.AloneHTTPS == "" })) || k == r.HealthCheckPath {
 		return true
 	}
 	return r.BackendProtocol != nil && r.BackendProtocol.Annotation == k
@@ -271,6 +272,12 @@ func (t *translator) exposureKey(k string) bool {
 // its Ingresses move to the target's class, and what it said about them, their exposure and who they let in, is read off it first
 func (t *translator) ingressParams(p *Patch, o *unstructured.Unstructured) bool {
 	gvk := o.GroupVersionKind()
+	// a FrontendConfig of another platform's controller is read field by field off the Ingresses naming it, so it goes the same way, frontendConfigKind is in access.go
+	if t.frontendConfigKind(gvk.Group, gvk.Kind) && t.foreign(t.m.GroupOwners(gvk.Group)) {
+		p.Delete = true
+		p.Why = append(p.Why, fmt.Sprintf("left out: %s's controller isn't on %s, the Ingresses naming it had its redirect read off it, its other settings noted", gvk.Group, t.tgt.Name))
+		return true
+	}
 	if gvk.Kind != "IngressClassParams" || !t.foreign(t.m.GroupOwners(gvk.Group)) {
 		return false
 	}

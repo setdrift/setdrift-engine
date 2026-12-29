@@ -431,13 +431,15 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	t.ingressFacts, t.classAsked = capability.NewIngressFacts(raw), map[string]string{}
 	// the cloud add-ons the export read, an add-on's controller serves nothing while its add-on is off
 	t.ingressFacts.Addons, t.ingressFacts.AddonsRead = src.Addons, src.AddonsRead
-	t.services, t.backendConfigs, t.frontendConfigs = map[string]*unstructured.Unstructured{}, map[string]map[string]any{}, map[string]map[string]any{}
+	t.services, t.backendConfigs, t.frontendConfigs, t.runtimeClasses = map[string]*unstructured.Unstructured{}, map[string]map[string]any{}, map[string]map[string]any{}, map[string]map[string]any{}
 	for _, o := range objs {
 		switch gvk := o.GroupVersionKind(); {
 		case gvk.Group == "" && gvk.Kind == "Service":
 			t.services[qualified(o)] = o
 		case gvk.Group == "cloud.google.com" && gvk.Kind == "BackendConfig":
 			t.backendConfigs[qualified(o)] = o.Object
+		case gvk.Group == "node.k8s.io" && gvk.Kind == "RuntimeClass":
+			t.runtimeClasses[o.GetName()] = o.Object
 		// a FrontendConfig an Ingress controller reads, by any platform's, like GKE's
 		case t.frontendConfigKind(gvk.Group, gvk.Kind):
 			t.frontendConfigs[qualified(o)] = o.Object
@@ -657,6 +659,8 @@ type translator struct {
 	backendConfigs map[string]map[string]any
 	// frontendConfigs are the export's FrontendConfigs' content, by namespace/name, for whether an Ingress redirects plain HTTP
 	frontendConfigs map[string]map[string]any
+	// runtimeClasses are the export's RuntimeClasses, by name, for the nodes a Pod naming one runs on
+	runtimeClasses map[string]map[string]any
 	// ingressMoved says an Ingress was moved to the target's class, so a variant needing its IngressClass written gets it
 	ingressMoved bool
 	// httpsSvc are the backend Services that speak HTTPS where only some of an Ingress's backends do, given the target's backend protocol after the objects

@@ -252,42 +252,52 @@ func allTLS(o *unstructured.Unstructured, ports string) bool {
 // ingressAccess takes an Ingress's patch, ref, object, the controller serving it on the source and its exposure, and carries over who it lets in
 // it gives back the exposure to write, the annotations the target's controller needs for it and whether its left out
 // its source ranges go in the target's range key, anything else, or ranges on a target with none, is a decision
+// the members of its IngressGroup share its load balancer, so what each sets for the whole load balancer counts too, its own rules' sign-in and conditions only for its own
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_builder.go#L425-L470, a listener's CIDRs and prefix lists, the first member's, conflicting ones build nothing
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer_addons.go#L36-L80, the web ACL of any member
 func (t *translator) ingressAccess(p *Patch, ref string, o *unstructured.Unstructured, s *capability.IngressServed, exp string) (string, map[string]string, bool) {
 	if s == nil || s.Reader == nil {
 		return exp, nil, false
 	}
-	r := s.Reader
-	// invoking withBackendServices for the annotations the controller reads off the backend Services too, its defined below
-	ann := t.withBackendServices(o, r.BackendServices)
-	hits := capability.ReadAccess(r.Access, ann)
-	// invoking paramsAccess and backendConfigAccess for what the controller reads off its params and the backends' BackendConfigs, theyre defined below
-	hits = append(t.paramsAccess(s), hits...)
-	hits = append(hits, t.backendConfigAccess(o, r.Access)...)
-	var ranges []string
-	var blocked []capability.AccessHit
-	paramsRanges := false
-	for _, h := range hits {
-		switch {
-		// the params' ranges win over the annotation's, the AWS Load Balancer Controller reads the annotation only when the params hold none
-		// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_listener.go#L268-L276
-		case h.IsRanges && strings.HasPrefix(h.Key, "params."):
-			ranges, paramsRanges = h.Ranges, true
-		case h.IsRanges && !paramsRanges:
-			ranges = append(ranges, h.Ranges...)
-		case h.IsRanges:
-		default:
+	// invoking memberAccess for what the Ingress itself sets, its defined below
+	own := t.memberAccess(o, s, false)
+	blocked := own.blocked
+	var sets [][]string
+	if len(own.ranges) > 0 {
+		sets = append(sets, own.ranges)
+	}
+	// invoking IngressGroupMembers for the rest of its group, its defined in pkg/capability/ingress.go
+	for _, mo := range t.m.IngressGroupMembers(s, o.Object, t.ingressFacts) {
+		mu := &unstructured.Unstructured{Object: mo}
+		ms := t.m.IngressServedBy(mo, t.from, t.ingressFacts)
+		if ms == nil || ms.Reader == nil {
+			continue
+		}
+		ma := t.memberAccess(mu, ms, true)
+		for _, h := range ma.blocked {
+			h.Key = "IngressGroup member " + qualified(mu) + "'s " + h.Key
 			blocked = append(blocked, h)
 		}
+		if len(ma.ranges) > 0 {
+			sets = append(sets, ma.ranges)
+		}
 	}
-	// a range that isn't a CIDR fails the source's controller or cloud, so its copied nowhere, and asked about
-	ranges, invalid := capability.SplitValid(ranges)
-	if len(invalid) > 0 {
-		blocked = append(blocked, invalidRanges(invalid))
+	var ranges []string
+	for i, rs := range sets {
+		rs = slices.Compact(slices.Sorted(slices.Values(rs)))
+		if i == 0 {
+			ranges = rs
+			continue
+		}
+		if !slices.Equal(ranges, rs) {
+			blocked = append(blocked, capability.AccessHit{Key: "source ranges", What: fmt.Sprintf("differ across its IngressGroup (%s and %s), so the controller built no load balancer for them. None are carried over", strings.Join(ranges, ", "), strings.Join(rs, ", "))})
+			ranges = nil
+			break
+		}
 	}
 	add := map[string]string{}
 	if len(ranges) > 0 {
 		if k := t.tgt.Translate.Ingress.SourceRanges; k != "" {
-			ranges = slices.Compact(slices.Sorted(slices.Values(ranges)))
 			add[k] = strings.Join(ranges, ",")
 		} else {
 			blocked = append(blocked, capability.AccessHit{Key: "source ranges", What: strings.Join(ranges, ", ")})
@@ -300,23 +310,112 @@ func (t *translator) ingressAccess(p *Patch, ref string, o *unstructured.Unstruc
 	return exp, add, gone
 }
 
-// withBackendServices takes an Ingress and the prefix of the annotations its controller reads off its backend Services, and gives back its annotations with theirs merged in, a Service's winning
-func (t *translator) withBackendServices(o *unstructured.Unstructured, prefix string) map[string]string {
-	ann := maps.Clone(o.GetAnnotations())
-	if ann == nil {
-		ann = map[string]string{}
+// memberRead is who one Ingress lets in, its valid source ranges and its other access controls
+type memberRead struct {
+	ranges  []string
+	blocked []capability.AccessHit
+}
+
+// memberAccess takes an Ingress and the controller serving it, and reads who it lets in, from its annotations, its rules' backend Services, its IngressClassParams and its backends' BackendConfigs
+// for another member of an IngressGroup only what applies to the whole load balancer is read, its rules' own sign-in and conditions aren't
+// an annotation of the controller's family that no list reads is asked about, it may narrow who connects
+func (t *translator) memberAccess(o *unstructured.Unstructured, s *capability.IngressServed, groupOnly bool) memberRead {
+	r := s.Reader
+	ann := o.GetAnnotations()
+	var keys, svcKeys []capability.AccessKey
+	for _, k := range r.Access {
+		switch {
+		case groupOnly && k.Rule:
+		case k.Service && !groupOnly:
+			svcKeys = append(svcKeys, k)
+		default:
+			keys = append(keys, k)
+		}
 	}
-	if prefix == "" {
-		return ann
+	hits := capability.ReadAccess(keys, ann)
+	// invoking serviceAuth, paramsAccess and backendConfigAccess for the rules' Services, the params and the BackendConfigs, theyre defined below
+	hits = append(hits, t.serviceAuth(o, svcKeys)...)
+	hits = append(t.paramsAccess(s), hits...)
+	if !groupOnly {
+		hits = append(hits, t.backendConfigAccess(o, r.Access)...)
 	}
-	for _, svc := range t.backendServices(o) {
-		for k, v := range svc.GetAnnotations() {
-			if strings.HasPrefix(k, prefix) {
-				ann[k] = v
+	for _, k := range sortedAnnotations(ann) {
+		if r.Unread(k) {
+			hits = append(hits, capability.AccessHit{Key: k, What: "is an annotation of " + r.Controller + " SetDrift doesn't know, so it may narrow who can connect"})
+		}
+	}
+	var out memberRead
+	var ranges []string
+	paramsRanges := false
+	for _, h := range hits {
+		switch {
+		// the params' ranges win over the annotation's, the AWS Load Balancer Controller reads the annotation only when the params hold none
+		// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_listener.go#L268-L276
+		case h.IsRanges && strings.HasPrefix(h.Key, "params."):
+			ranges, paramsRanges = h.Ranges, true
+		case h.IsRanges && !paramsRanges:
+			ranges = append(ranges, h.Ranges...)
+		case h.IsRanges:
+		default:
+			out.blocked = append(out.blocked, h)
+		}
+	}
+	// a range that isn't a CIDR fails the source's controller or cloud, so its copied nowhere, and asked about
+	var invalid []string
+	out.ranges, invalid = capability.SplitValid(ranges)
+	if len(invalid) > 0 {
+		out.blocked = append(out.blocked, invalidRanges(invalid))
+	}
+	return out
+}
+
+// sortedAnnotations gives back an annotation map's keys, sorted
+func sortedAnnotations(ann map[string]string) []string {
+	return slices.Sorted(maps.Keys(ann))
+}
+
+// serviceAuth takes an Ingress and the access keys its controller reads off a backend Service too, and reads them for each of its rules
+// a rule forwarding to one Service the export holds reads them off that Service over the Ingress, the Service's winning, any other rule off the Ingress alone, and every rule's restriction counts
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/enhanced_backend_builder.go#L302-L313
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/algorithm/maps.go#L23-L35
+func (t *translator) serviceAuth(o *unstructured.Unstructured, keys []capability.AccessKey) []capability.AccessHit {
+	if len(keys) == 0 {
+		return nil
+	}
+	ann := o.GetAnnotations()
+	bs := ingressBackends(o)
+	if len(bs) == 0 {
+		return capability.ReadAccess(keys, ann)
+	}
+	var out []capability.AccessHit
+	for _, b := range bs {
+		merged := map[string]string{}
+		for k, v := range ann {
+			if capability.IsAccessKey(keys, k) {
+				merged[k] = v
+			}
+		}
+		svc := t.services[o.GetNamespace()+"/"+b.service]
+		// a backend naming use-annotation is an action of the Ingress's, which may forward to several Services, so only the Ingress's own keys count
+		if svc != nil && b.portName != "use-annotation" {
+			for k, v := range svc.GetAnnotations() {
+				if capability.IsAccessKey(keys, k) {
+					merged[k] = v
+				}
+			}
+		}
+		for _, h := range capability.ReadAccess(keys, merged) {
+			if svc != nil && svc.GetAnnotations()[h.Key] == merged[h.Key] && b.portName != "use-annotation" {
+				if _, ok := svc.GetAnnotations()[h.Key]; ok {
+					h.Key = "Service " + b.service + "'s " + h.Key
+				}
+			}
+			if !slices.ContainsFunc(out, func(x capability.AccessHit) bool { return x.Key == h.Key }) {
+				out = append(out, h)
 			}
 		}
 	}
-	return ann
+	return out
 }
 
 // backendServices gives back the Services an Ingress's rules and default backend name, those the export holds, in order
@@ -401,6 +500,10 @@ func (t *translator) paramsOf(s *capability.IngressServed) (string, map[string]a
 // paramsAccess takes the controller serving an Ingress, and reads its IngressClassParams field by field, giving back their access controls, a field SetDrift doesn't model counting as one
 // ReadParams is in pkg/capability/access.go
 func (t *translator) paramsAccess(s *capability.IngressServed) []capability.AccessHit {
+	// invoking IngressParams for whether the export shows the params, its defined in pkg/capability/ingress.go
+	if _, known, why := t.m.IngressParams(s, t.ingressFacts); !known {
+		return []capability.AccessHit{{Key: "IngressClassParams", What: "aren't read: " + why + ", and they may narrow who can connect too"}}
+	}
 	name, spec := t.paramsOf(s)
 	if spec == nil {
 		return nil
@@ -423,20 +526,29 @@ func (t *translator) backendConfigAccess(o *unstructured.Unstructured, keys []ca
 		if v == "" {
 			v = ann["beta.cloud.google.com/backend-config"]
 		}
+		if v == "" {
+			continue
+		}
 		var cfg struct {
 			Default string            `json:"default"`
 			Ports   map[string]string `json:"ports"`
 		}
+		// one that doesn't parse, or names a BackendConfig the export doesn't hold, may turn either on, so its asked about
 		if json.Unmarshal([]byte(v), &cfg) != nil {
+			out = append(out, capability.AccessHit{Key: "Service " + svc.GetName() + "'s backend-config", What: "doesn't parse as a BackendConfig reference, and the BackendConfig it meant may narrow who can connect"})
 			continue
 		}
 		names := append([]string{cfg.Default}, slices.Sorted(maps.Values(cfg.Ports))...)
 		for _, n := range names {
 			bc := t.backendConfigs[svc.GetNamespace()+"/"+n]
-			if n == "" || bc == nil || seen[n] {
+			if n == "" || seen[n] {
 				continue
 			}
 			seen[n] = true
+			if bc == nil {
+				out = append(out, capability.AccessHit{Key: "BackendConfig " + n, What: "isn't in the export, and it may narrow who can connect"})
+				continue
+			}
 			for _, k := range keys {
 				if k.BackendConfig == "" {
 					continue
@@ -470,9 +582,16 @@ func (t *translator) ingressHTTPS(p *Patch, ref string, o *unstructured.Unstruct
 	}
 	_, params := t.paramsOf(s)
 	rd := capability.ReadHTTPS(s.Reader.HTTPS, o.GetAnnotations(), params)
-	// invoking frontendHTTPS for what the FrontendConfig it names says, its defined below
+	// invoking frontendHTTPS for what the FrontendConfig it names says, and groupHTTPS for its IngressGroup's redirect, theyre defined below
 	if rd.Key == "" {
 		rd = t.frontendHTTPS(ref, o, s.Reader.FrontendConfig)
+	}
+	if rd.Key == "" {
+		rd = t.groupHTTPS(o, s)
+	}
+	// params the export doesn't show may name a certificate or redirect, so the reading is unknown
+	if _, known, why := t.m.IngressParams(s, t.ingressFacts); rd.Key == "" && !known {
+		rd = capability.HTTPSReading{Key: why + ", and its certificates or redirect may make it HTTPS only", Unknown: true}
 	}
 	if rd.Key == "" {
 		return nil, false
@@ -511,6 +630,33 @@ func (t *translator) ingressHTTPS(p *Patch, ref string, o *unstructured.Unstruct
 	return write, false
 }
 
+// groupHTTPS takes an Ingress and the controller serving it, and tells if another member of its IngressGroup turns on a redirect the whole group shares, or has params the export doesn't show
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_builder.go#L519-L540
+func (t *translator) groupHTTPS(o *unstructured.Unstructured, s *capability.IngressServed) capability.HTTPSReading {
+	for _, mo := range t.m.IngressGroupMembers(s, o.Object, t.ingressFacts) {
+		mu := &unstructured.Unstructured{Object: mo}
+		ms := t.m.IngressServedBy(mo, t.from, t.ingressFacts)
+		if ms == nil || ms.Reader == nil {
+			continue
+		}
+		var keys []capability.HTTPSKey
+		for _, h := range ms.Reader.HTTPS {
+			if h.Group {
+				keys = append(keys, h)
+			}
+		}
+		_, params := t.paramsOf(ms)
+		if rd := capability.ReadHTTPS(keys, mu.GetAnnotations(), params); rd.Key != "" {
+			rd.Key = "IngressGroup member " + qualified(mu) + "'s " + rd.Key
+			return rd
+		}
+		if _, known, why := t.m.IngressParams(ms, t.ingressFacts); !known {
+			return capability.HTTPSReading{Key: "IngressGroup member " + qualified(mu) + ": " + why + ", and its redirect is the group's", Unknown: true}
+		}
+	}
+	return capability.HTTPSReading{}
+}
+
 // frontendHTTPS takes an Ingress's ref and object and the FrontendConfig its controller reads, and tells if the one it names redirects plain HTTP
 // one the export doesn't hold, or with a field SetDrift doesn't model, may, so the reading is unknown, its other settings go in a note
 func (t *translator) frontendHTTPS(ref string, o *unstructured.Unstructured, fc *capability.FrontendConfig) capability.HTTPSReading {
@@ -539,7 +685,12 @@ func (t *translator) frontendHTTPS(ref string, o *unstructured.Unstructured, fc 
 		}
 	}
 	if on, _, _ := unstructured.NestedBool(spec, path...); on {
-		return capability.HTTPSReading{Key: where + " " + fc.Redirect, Redirect: true}
+		// a field SetDrift doesn't model is still asked about, the redirect is carried over by default
+		rd := capability.HTTPSReading{Key: where + " " + fc.Redirect, Redirect: true}
+		if len(unknown) > 0 {
+			rd.Key, rd.Unknown = fmt.Sprintf("its %s redirects, and sets %s, which SetDrift doesn't model", where, strings.Join(unknown, ", ")), true
+		}
+		return rd
 	}
 	if len(unknown) > 0 {
 		return capability.HTTPSReading{Key: fmt.Sprintf("its %s sets %s, which SetDrift doesn't model", where, strings.Join(unknown, ", ")), Unknown: true}
@@ -672,25 +823,38 @@ func (t *translator) ingressClassObjects(objs []*unstructured.Unstructured) {
 		"metadata": map[string]any{"name": name},
 		"spec":     cls,
 	}})
-	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s %s clusters come with no IngressClass, so the translation adds IngressClass %s (controller %s) and its %s, and the Ingresses moved to it are served. Leave them out if the cluster already has a class %s", t.tgt.Name, variantTitle(t.variant), name, w.Controller, w.ParamsKind, name))
+	note := fmt.Sprintf("%s %s clusters come with no IngressClass, so the translation adds IngressClass %s (controller %s) and its %s, and the Ingresses moved to it are served. Leave them out if the cluster already has a class %s", t.tgt.Name, variantTitle(t.variant), name, w.Controller, w.ParamsKind, name)
+	// with no target profile naming a variant, the platform's default was assumed, which the note says, with how to name another
+	if t.profile == nil || t.profile.Target.Variant == "" {
+		var others []string
+		if tgt := t.m.For(t.to); tgt != nil {
+			for _, v := range tgt.Variants {
+				if v.Name != t.variant.Name {
+					others = append(others, "target.variant: "+v.Name)
+				}
+			}
+		}
+		note += fmt.Sprintf(". No target profile names a variant, so %s %s was assumed, %s's default. For another kind of cluster, translate with a target profile naming its variant (%s)", t.tgt.Name, variantTitle(t.variant), t.tgt.Name, strings.Join(others, ", "))
+	}
+	t.r.Notes = append(t.r.Notes, note)
 }
 
-// variantUnsupported takes an Ingress's patch, ref, object and the controller serving it, and in a translation within one cloud to a variant whose own controller doesn't read some of that controller's keys, like Auto Mode's, asks when it sets them
-// on the target the Ingress keeps its class, which only the source's controller serves, and the variant's controller would lose those keys, so leave-out is the default
+// variantUnsupported takes an Ingress's patch, ref, object and the controller serving it, and in a translation within one cloud to a variant whose own controller reads less than that one, like Auto Mode's, asks when it sets what would be lost
+// what's lost is worked out from the two readers, what the source's reads and the variant's, like it, ignores or renames, so no list of its own is kept
+// on the target the Ingress keeps its class, which only the source's controller serves, so leave-out is the default
 func (t *translator) variantUnsupported(p *Patch, ref string, o *unstructured.Unstructured, s *capability.IngressServed) {
 	v := t.variant
-	if s == nil || s.Reader == nil || v == nil || len(v.Unsupported) == 0 || v.IngressClass == nil || s.Reader.Controller == v.IngressClass.Controller {
+	if s == nil || s.Reader == nil || v == nil || v.IngressClass == nil || s.Reader.Controller == v.IngressClass.Controller {
 		return
 	}
-	hits := capability.ReadAccess(v.Unsupported, t.withBackendServices(o, s.Reader.BackendServices))
-	if name, spec := t.paramsOf(s); spec != nil {
-		for _, u := range v.Unsupported {
-			if u.Params == "" || !capability.ReadParamsSet(spec, u.Params, u.Open) {
-				continue
-			}
-			hits = append(hits, capability.AccessHit{Key: "params." + u.Params, What: fmt.Sprintf("(IngressClassParams %s) %s", name, u.What)})
-		}
+	i := slices.IndexFunc(t.tgt.Translate.Ingress.Controllers, func(r capability.IngressReader) bool { return r.Controller == v.IngressClass.Controller })
+	if i < 0 || t.tgt.Translate.Ingress.Controllers[i].Like != s.Reader.Controller {
+		return
 	}
+	own := &t.tgt.Translate.Ingress.Controllers[i]
+	_, params := t.paramsOf(s)
+	// invoking Lost for what the source's controller reads and the variant's doesn't, its defined in pkg/capability/ingress.go
+	hits := own.Lost(s.Reader, o.GetAnnotations(), params)
 	if len(hits) == 0 {
 		return
 	}

@@ -28,6 +28,10 @@ type AccessKey struct {
 	Open []string `json:"open,omitempty"`
 	// What says what it does, for the decision
 	What string `json:"what"`
+	// Service says a rule forwarding to one Service reads it off that Service too, the Service's winning, like the AWS Load Balancer Controller's auth keys
+	Service bool `json:"service,omitempty"`
+	// Rule says it applies to the Ingress's own rules alone, never to the rest of its IngressGroup, like a sign-in or a condition
+	Rule bool `json:"rule,omitempty"`
 }
 
 // matches tells if the key is this annotation
@@ -111,6 +115,8 @@ type HTTPSKey struct {
 	AloneHTTPS string `json:"aloneHTTPS,omitempty"`
 	// Redirect says it redirects plain HTTP to HTTPS rather than refusing it
 	Redirect bool `json:"redirect,omitempty"`
+	// Group says any member of an IngressGroup turns it on for every member, like the AWS Load Balancer Controller's ssl-redirect
+	Group bool `json:"group,omitempty"`
 }
 
 // where gives back where the key is read, its annotation or params.<field>
