@@ -110,17 +110,39 @@ func tokenFillSteps(p *playbook, files []writtenFile) {
 // createEmptySteps writes the commands that create, empty, the Secrets a tool creates and only a controller fills in, then restart their namespaces
 // a Secret also in redacted holds a value a person wrote, like an annotation, so the step says its supplied after
 func createEmptySteps(p *playbook, fill, redacted []writtenFile) {
+	// held tells if a Secret also holds a value a person wrote, so its in redacted too
+	held := func(w writtenFile) bool {
+		return slices.ContainsFunc(redacted, func(x writtenFile) bool { return x.resource == w.resource })
+	}
+	some := slices.ContainsFunc(fill, held)
 	p.printf("**Create these empty.** Only their controller wrote their values, and it\n" +
 		"writes them again in the new cluster, but it does not create the Secret:\n" +
-		"the installation did, empty. Until it exists the controller fails to\n" +
-		"start. The files have no values; apply them, then restart the namespace:\n\n")
+		"the installation did, empty. Until it exists the controller fails to\n")
+	// checking if one also holds a value a person wrote, if so the step says its left out here and supplied below
+	if some {
+		p.printf("start. Apply them, then restart the namespace. A value a person wrote, like\n" +
+			"an annotation, is left out here and supplied below, never the placeholder:\n\n")
+	} else {
+		p.printf("start. The files have no values; apply them, then restart the namespace:\n\n")
+	}
 	var lines, nss []string
 	// building an apply command per file, controllersOf is defined below, comment in internal/shellmd
 	for _, w := range fill {
-		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f %s   # filled in by %s`,
-			shellWord(w.path), comment(controllersOf(w.resource))))
-		// checking if the namespace isnt listed yet, if so its added
-		if !slices.Contains(nss, w.resource.Namespace) {
+		// checking if it also holds a value a person wrote, if so its created from the file without those fields, by kubectl and jq, so the placeholder is never applied
+		if held(w) {
+			paths := heldPaths(w.resource)
+			// checking if no field to leave out was found, if so its not created here, the ways below create it with its values
+			if len(paths) == 0 {
+				continue
+			}
+			lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" create --dry-run=client -o json -f %s | jq %s | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # filled in by %s`,
+				shellWord(w.path), shellWord("del("+strings.Join(paths, ", ")+")"), comment(controllersOf(w.resource))))
+		} else {
+			lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f %s   # filled in by %s`,
+				shellWord(w.path), comment(controllersOf(w.resource))))
+		}
+		// checking if the namespace isnt listed yet, and isnt restarted after the values are supplied below, if so its added
+		if !slices.Contains(nss, w.resource.Namespace) && !slices.ContainsFunc(redacted, func(x writtenFile) bool { return x.resource.Namespace == w.resource.Namespace }) {
 			nss = append(nss, w.resource.Namespace)
 		}
 	}
@@ -130,13 +152,29 @@ func createEmptySteps(p *playbook, fill, redacted []writtenFile) {
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" -n %s rollout restart deployment,statefulset`, argWord(ns)))
 	}
 	p.code(lines...)
-	// checking if one also holds a value a person wrote, if so its supplied with the others below
-	if slices.ContainsFunc(fill, func(w writtenFile) bool {
-		return slices.ContainsFunc(redacted, func(x writtenFile) bool { return x.resource == w.resource })
-	}) {
-		p.printf("Some of these also hold a value a person wrote, listed below. Supply it\n" +
-			"after creating them.\n\n")
+	// checking if a namespace is restarted only below, if so the step says so
+	if some {
+		p.printf("A namespace with a value to supply is restarted once, after it's supplied.\n\n")
 	}
+}
+
+// heldPaths gives back the jq paths of r's values someone must supply, its annotations, data and stringData keys, for the create-empty apply to leave out
+func heldPaths(r *snapshotv1alpha1.Resource) []string {
+	var out []string
+	// going through r's redactions for the values to supply
+	for _, red := range r.GetRedactions() {
+		// invoking needsValue and checking if the redaction left no value to fill in, if so its skipped, its defined in kustomize.go
+		if !needsValue(red) {
+			continue
+		}
+		// checking which field the value is in, an annotation or a data key, jqString is defined below
+		if k, ok := strings.CutPrefix(red.GetPath(), "metadata.annotations."); ok {
+			out = append(out, ".metadata.annotations["+jqString(k)+"]")
+		} else if field, k, ok := strings.Cut(red.GetPath(), "."); ok && (field == "data" || field == "stringData") {
+			out = append(out, "."+field+"["+jqString(k)+"]")
+		}
+	}
+	return out
 }
 
 // nothingToDo lists the Secrets whose controller writes them again, so restoring them would only fight it

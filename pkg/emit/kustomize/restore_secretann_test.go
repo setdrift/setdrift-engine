@@ -55,8 +55,9 @@ func TestFilledSecretWithRedactedAnnotation(t *testing.T) {
 	md := restoreMD(t, r)
 	for _, want := range []string{
 		"**Create these empty.**",
-		`-f redacted/namespaces/argocd/secret/argocd-secret.yaml.redacted   # filled in by argocd-server`,
-		`kubectl --context "$DST" -n argocd rollout restart deployment,statefulset` + "\n",
+		`kubectl --context "$DST" create --dry-run=client -o json -f redacted/namespaces/argocd/secret/argocd-secret.yaml.redacted | ` +
+			`jq 'del(.metadata.annotations["shop.example/note"])' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -   # filled in by argocd-server`,
+		`kubectl --context "$DST" -n argocd rollout restart deployment,statefulset,daemonset`,
 		"metadata.annotations.shop.example/note",
 		`labels: (.metadata.labels // {})`,
 	} {
@@ -64,6 +65,18 @@ func TestFilledSecretWithRedactedAnnotation(t *testing.T) {
 		if !strings.Contains(md, want) {
 			t.Errorf("RESTORE.md lacks %q", want)
 		}
+	}
+	// checking if the create-empty step applies the file as it is, with the placeholder in it
+	if strings.Contains(md, "argocd-secret.yaml.redacted   # filled in") {
+		t.Error("the create-empty step applies the file with its placeholder")
+	}
+	// checking if the step still says the files have no values
+	if strings.Contains(md, "The files have no values") {
+		t.Error("the create-empty step says the files have no values")
+	}
+	// checking if the namespace is restarted twice
+	if n := strings.Count(md, `-n argocd rollout restart`); n != 1 {
+		t.Errorf("argocd restarted %d times, want 1", n)
 	}
 }
 
