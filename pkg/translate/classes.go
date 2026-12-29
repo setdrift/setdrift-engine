@@ -15,22 +15,32 @@ import (
 )
 
 // ingress takes an Ingress's patch, its ref for messages and the object, and carries it over to the target's controller, keeping its exposure, internal stays internal, written explicitly
+// its class resolves through its IngressClass's controller, not its name, so an Ingress of any class another platform's controller serves moves, and one naming no class too when the source's own controller serves it
+// its exposure is the one that controller gives it on the source, a setting the export can't show is a decision for the class, never a public default
 // another platform's class and annotations go, those that configured its load balancer (certificates, health checks, WAF) are listed for the README
 func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured) {
 	ann := o.GetAnnotations()
 	clsName, _, _ := unstructured.NestedString(o.Object, "spec", "ingressClassName")
-	clsAnn := ann["kubernetes.io/ingress.class"]
-	cls := clsName
-	// checking if theres no ingressClassName, if so the older class annotation names the class
-	if cls == "" {
-		cls = clsAnn
-	}
-	// checking if the class belongs to another platform's controller, a self-managed one like nginx or traefik comes over as it is
-	if cls == "" || !t.foreign(t.m.IngressClassOwners(cls)) {
+	// invoking IngressServedBy for the controller that serves it on the source, its defined in pkg/capability/ingress.go
+	s := t.m.IngressServedBy(o.Object, t.from, t.ingressFacts)
+	// checking if another platform's controller serves it, a self-managed one like nginx or traefik comes over as it is
+	if s == nil || !t.foreign([]platform.Distribution{s.Platform}) {
 		return
 	}
-	// invoking ingressExposure to read whether the source Ingress is internal or external, its defined below
-	exp, source := t.ingressExposure(cls, ann)
+	cls := s.Class
+	if cls == "" {
+		cls = "(none)"
+	}
+	// invoking ReadIngressExposure to read whether its internal or external by that controller's rules, its defined in pkg/capability/ingress.go
+	exp, source, why := t.m.ReadIngressExposure(s, o.Object, t.ingressFacts)
+	// checking if it can't be read for certain, if so the user decides for its class, never by a guess
+	if exp == "" {
+		// invoking classExposure for the class's decision, its defined below
+		if exp = t.classExposure(s, why); exp == "" {
+			return
+		}
+		source = "your decision for class " + cls
+	}
 	tgt := t.tgt.Translate.Ingress
 	// checking if the mode takes the target's defaults, if so its controller's default exposure is written, targetExposure is in modes.go
 	if t.mode == ModeTargetDefaults {
@@ -107,6 +117,30 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 }
 
+// classExposure takes the controller serving an Ingress whose exposure can't be read and why, and gives back the exposure the user chose for its class, empty while its undecided
+// the setting it stands for, like a controller-wide private IP, is the class's, so the class is asked about once
+func (t *translator) classExposure(s *capability.IngressServed, why string) string {
+	key := s.Class
+	if key == "" {
+		key = s.Controller
+	}
+	if x, ok := t.classAsked[key]; ok {
+		return x
+	}
+	basis := Fingerprint(key)
+	if s.ClassObject != nil {
+		basis = Fingerprint(s.ClassObject)
+	}
+	by := ""
+	if s.By != "class "+key {
+		by = " (" + s.By + ")"
+	}
+	what := fmt.Sprintf("Ingresses of class %s%s have an exposure the export can't show. %s. Choose internal or external for them on %s. An internal Ingress must never become public by a guess", key, by, why, t.tgt.Name)
+	x := t.decide(Decision{Feature: "ingress-class/" + key, What: what, Options: []string{Internal, External}, Basis: basis})
+	t.classAsked[key] = x
+	return x
+}
+
 // exposureKey takes an annotation key and tells if its a platform's Ingress exposure annotation, which is rewritten rather than dropped
 func (t *translator) exposureKey(k string) bool {
 	// checking each platform's exposure annotation
@@ -119,17 +153,12 @@ func (t *translator) exposureKey(k string) bool {
 	return false
 }
 
-// ingressExposure takes an Ingress's class and annotations and reads its exposure on the platform its class belongs to, and says what it went by, invoking IngressExposure, its defined in pkg/capability/readers.go
-func (t *translator) ingressExposure(cls string, ann map[string]string) (exposure, source string) {
-	return t.m.IngressExposure(cls, ann)
-}
-
 // ingressClass takes an IngressClass's patch, its ref and the object, and leaves out another platform's IngressClass
 // the target's controller installs its own, and the Ingresses are moved to it
 func (t *translator) ingressClass(p *Patch, ref string, o *unstructured.Unstructured) {
 	ctl, _, _ := unstructured.NestedString(o.Object, "spec", "controller")
-	// checking if another platform owns its controller, if not it stays
-	if !t.foreign(t.m.IngressControllerOwners(ctl)) {
+	// checking if another platform owns its controller, by its readers or its markers, if not it stays, IngressControllerPlatforms is in pkg/capability/ingress.go
+	if !t.foreign(t.m.IngressControllerPlatforms(ctl)) {
 		return
 	}
 	p.Delete = true

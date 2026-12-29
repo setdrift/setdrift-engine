@@ -208,11 +208,31 @@ translate:
     # Application Gateway for Containers, App Routing's managed NGINX is out of Azure support from November 2026
     className: azure-alb-external
     exposureAnnotation: appgw.ingress.kubernetes.io/use-private-ip
-    internalValues: ["true"]
-    externalValues: ["false"]
     default: external
     internalUnsupported: true
     external: {}
+    # how each AKS Ingress controller decides exposure on a source, by its IngressClass's spec.controller, the rules are in pkg/capability/ingress.go
+    controllers:
+      # the Application Gateway Ingress Controller, its class annotation and the IngressClass its Helm chart creates
+      # https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/environment/environment.go#L121-L125
+      - controller: azure/application-gateway
+        reads: agic
+        classes: [azure/application-gateway, azure-application-gateway]
+      # application routing's default NginxIngressController, then each other one, whose controller is approuting.kubernetes.azure.com/<its name>
+      # https://github.com/Azure/aks-app-routing-operator/blob/v0.2.27/pkg/controller/nginxingress/default.go#L131-L148
+      # https://github.com/Azure/aks-app-routing-operator/blob/v0.2.27/pkg/controller/nginxingress/nginx_ingress_controller.go#L531
+      - controller: webapprouting.kubernetes.azure.com/nginx
+        reads: app-routing
+        classes: [webapprouting.kubernetes.azure.com]
+      - controller: approuting.kubernetes.azure.com/
+        prefix: true
+        reads: app-routing
+      # Application Gateway for Containers' ALB Controller, whose Ingress frontends are public
+      - controller: alb.networking.azure.io/
+        prefix: true
+        reads: class
+        classes: [azure-alb-external]
+        externalClasses: [azure-alb-external]
   snapshotDriver: disk.csi.azure.com
   nodes:
     pools: [kubernetes.azure.com/agentpool, agentpool, karpenter.sh/nodepool]

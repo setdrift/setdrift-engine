@@ -443,11 +443,11 @@ type Ingress struct {
 	ClassAnnotation bool   `json:"classAnnotation,omitempty"`
 	InternalClass   string `json:"internalClass,omitempty"`
 	ExternalClass   string `json:"externalClass,omitempty"`
-	// ExposureAnnotation holds the exposure with InternalValues or ExternalValues, Default is the exposure without it
-	ExposureAnnotation string   `json:"exposureAnnotation,omitempty"`
-	InternalValues     []string `json:"internalValues,omitempty"`
-	ExternalValues     []string `json:"externalValues,omitempty"`
-	Default            string   `json:"default"`
+	// ExposureAnnotation is the annotation a translation rewrites for the exposure rather than drops, Default is the exposure the platform's controller gives an Ingress that sets none, which --mode target-defaults writes
+	ExposureAnnotation string `json:"exposureAnnotation,omitempty"`
+	Default            string `json:"default"`
+	// Controllers are the platform's Ingress controllers and how each decides exposure on a source, read by IngressServedBy and ReadIngressExposure in ingress.go
+	Controllers []IngressReader `json:"controllers,omitempty"`
 	// InternalUnsupported means the platform's controller offers no internal Ingress, so an internal one is a decision
 	InternalUnsupported bool `json:"internalUnsupported,omitempty"`
 	// Internal and External are the annotations a translation writes for each
@@ -870,7 +870,7 @@ func (m *Map) reasons(o Object, target platform.Distribution, defined Defined) [
 		}
 	case o.Group == "networking.k8s.io" && o.Kind == "IngressClass":
 		ctl, _ := str(c, "spec", "controller")
-		foreign("ingress controller", ctl, m.owners(ctl, func(k Markers) []string { return k.IngressControllers }, false), "no controller serves this class")
+		foreign("ingress controller", ctl, m.IngressControllerPlatforms(ctl), "no controller serves this class")
 	case o.Group == "networking.k8s.io" && o.Kind == "Ingress":
 		ann := annotations(c)
 		if cls := ann["kubernetes.io/ingress.class"]; cls != "" {

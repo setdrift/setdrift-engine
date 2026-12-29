@@ -174,8 +174,13 @@ func TestIngressClassPaired(t *testing.T) {
 	// AKS's application routing names the AWS controller back as its counterpart
 	aks := identitySnap("aks-prod", "aks", ingress("", "webapprouting.kubernetes.azure.com"))
 	c = changeOf(t, mustCompare(t, aks, eks, Options{Capability: m}), "Ingress", "web")
-	if !c.EnvOnly() || !hasReason(c, IngressClassPaired+", counterparts: webapprouting.kubernetes.azure.com (AKS's application routing add-on) in aks-prod") {
+	if !hasReason(c, IngressClassPaired+", counterparts: webapprouting.kubernetes.azure.com (AKS's application routing add-on) in aks-prod") {
 		t.Errorf("aks: fields %+v, reasons %q", c.Fields, c.Reasons)
+	}
+	// its exposure is its NginxIngressController's, which an Ingress alone doesn't show, so its unknown, never taken as public
+	// https://learn.microsoft.com/azure/aks/app-routing-nginx-configuration#control-the-default-nginx-ingress-controller-configuration read 2026-12-29
+	if c.EnvOnly() || !hasReason(c, "load balancer exposure differs: unknown in aks-prod") {
+		t.Errorf("aks exposure: fields %+v, reasons %q", c.Fields, c.Reasons)
 	}
 }
 
@@ -209,7 +214,7 @@ func TestIngressExposureDiffers(t *testing.T) {
 	// the AWS controller's Ingress without a scheme is internal, GKE's gce class is public
 	r := mustCompare(t, identitySnap("eks-prod", "eks", ingress("", "alb")), identitySnap("gke-prod", "gke", ingress(`{"kubernetes.io/ingress.class":"gce"}`, "")), Options{Capability: m})
 	c := changeOf(t, r, "Ingress", "web")
-	want := "load balancer exposure differs: internal in eks-prod (the default of EKS's class alb), external in gke-prod (class gce)"
+	want := "load balancer exposure differs: internal in eks-prod (no scheme set, the AWS Load Balancer Controller's default), external in gke-prod (class gce)"
 	if c.EnvOnly() || r.Same() || len(c.Fields) != 1 || c.Fields[0].Path != "(load balancer) exposure" || !slices.Contains(c.Reasons, want) {
 		t.Errorf("fields %+v, reasons %q, want %q", c.Fields, c.Reasons, want)
 	}

@@ -389,6 +389,12 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	if out := t.nodeProvisioner(objs); len(out) > 0 {
 		objs = slices.DeleteFunc(slices.Clone(objs), func(o *unstructured.Unstructured) bool { return slices.Contains(out, o) })
 	}
+	raw := make([]map[string]any, 0, len(objs))
+	for _, o := range objs {
+		raw = append(raw, o.Object)
+	}
+	// invoking NewIngressFacts for what the export's Ingress controllers read, its defined in pkg/capability/ingress.go
+	t.ingressFacts, t.classAsked = capability.NewIngressFacts(raw), map[string]string{}
 	for _, o := range objs {
 		// invoking object to work out one object's patch and decisions, its defined below
 		t.object(o)
@@ -580,6 +586,10 @@ type translator struct {
 	selected map[string][]string
 	// defined are the names of the export's objects, by group/Kind, for the cloud key pass
 	defined capability.Defined
+	// ingressFacts are the export's IngressClasses, IngressClassParams and NginxIngressControllers, what an Ingress's controller reads besides the Ingress
+	ingressFacts *capability.IngressFacts
+	// classAsked is the exposure chosen for each Ingress class whose exposure the export can't show, by class, empty while undecided
+	classAsked map[string]string
 	// idleDefault are the load balancer Services moving between clouds that set no idle timeout, by namespace/name
 	idleDefault []string
 	// classWritten are the Services given the target's load balancer class, by namespace/name, for variantClassNote

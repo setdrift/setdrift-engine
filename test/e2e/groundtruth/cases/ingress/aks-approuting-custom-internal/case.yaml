@@ -1,0 +1,38 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: ingress/aks-approuting-custom-internal
+covers: [IN1, IN4, IN5]
+finding: upstream-audit.md, Ingress and Gateway, custom App Routing classes like nginx-internal aren't recognized (critical)
+source:
+  cloud: azure
+  # setdrift-fixture with the application routing add-on, the NginxIngressController is cluster-scoped, so it's the test's own object, deleted when the test ends
+  needs: [app-routing]
+  manifest: source.yaml
+probe: ingress-exposure
+read:
+  source:
+    - kubectl get ingressclass nginx-internal -o jsonpath='{.spec.controller}'
+    - kubectl -n app-routing-system get service -l app.kubernetes.io/component=controller -o json, the nginx-internal controller's Service annotations and status.loadBalancer.ingress[0].ip
+    - az network lb frontend-ip list -g <fixture MC_ group> --lb-name kubernetes-internal, the frontend with that IP has a privateIPAddress and a subnet
+  target:
+    eks: aws elbv2 describe-load-balancers, Scheme of the ALB tagged ingress.k8s.aws/stack=<ns>/web, and kubectl get ingressclass nginx-internal (expect not found, it was left out)
+    gke: gcloud compute forwarding-rules list, loadBalancingScheme INTERNAL_MANAGED for the Ingress
+expect:
+  source: {exposure: internal, controller: approuting.kubernetes.azure.com/nginx-internal}
+  evidence:
+    - https://learn.microsoft.com/azure/aks/create-nginx-ingress-private-controller read 2026-12-29
+    - Azure/aks-app-routing-operator@v0.2.27 pkg/controller/nginxingress/nginx_ingress_controller.go:531
+    - kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4327-4333
+translate:
+  targets: [eks, gke]
+  args: [--mode, match]
+  decisions: {}
+meaning: same
+variants:
+  # "True" isn't "true" to Azure's cloud provider, so the source probe must find a public frontend, and translate must say external
+  - id: capital-true
+    patch: {NginxIngressController/nginx-internal: {spec: {loadBalancerAnnotations: {service.beta.kubernetes.io/azure-load-balancer-internal: "True"}}}}
+    expect: {source: {exposure: external}}
+    meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

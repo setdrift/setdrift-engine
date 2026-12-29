@@ -152,7 +152,7 @@ An annotation of the other cloud still counts. An AWS annotation on a GKE Servic
 
 ### Exposure
 
-Setting apart a class or an annotation never hides an internal load balancer becoming public. When `diff` sets apart either on a Service or an Ingress, it reads each side's exposure, internal or external, from the exposure annotation, else the class's default, else the cloud's. When they differ, or either side's can't be read, the load balancer counts.
+Setting apart a class or an annotation never hides an internal load balancer becoming public. When `diff` sets apart either on a Service or an Ingress, it reads each side's exposure, internal or external, from the exposure annotation, else the class's default, else the cloud's. An Ingress's is read by its controller's own rules. When those depend on something an Ingress doesn't show, like application routing's NginxIngressController or AGIC's controller-wide private IP, it can't be read. When they differ, or either side's can't be read, the load balancer counts.
 
 ```
   shop/web Service  (applied by hand)

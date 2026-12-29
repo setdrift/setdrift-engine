@@ -21,6 +21,7 @@ var decisionKinds = []struct {
 }{
 	{"ingress/shop/web", [][]string{{Equivalent, LeaveOut}}},
 	{"ingress-exposure/shop/web", [][]string{{Internal, External}}},
+	{"ingress-class/webapprouting.kubernetes.azure.com", [][]string{{Internal, External}}},
 	{"zone-redundancy/fast", [][]string{{MultiAZ, SingleZone}}},
 	{"claim-class/fast", [][]string{{KeepSource, LeaveOut}, {KeepSource}}},
 	{"shared-claim/shop/data", [][]string{{LeaveOut}, {SharedFile, LeaveOut}, {AsIs, LeaveOut}, {SharedFile, AsIs, LeaveOut}, {AsIs}, {SharedFile, AsIs}}},

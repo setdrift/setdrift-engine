@@ -386,39 +386,28 @@ func (m *Map) ServiceController(ann map[string]string, d platform.Distribution) 
 	return ""
 }
 
-// IngressExposure takes an Ingress's class and annotations and reads its exposure on the platform its class belongs to, and says what it went by
+// IngressExposure takes an Ingress's class and annotations, with no export to read its IngressClass from, and reads its exposure on the platform whose controller serves that class, and says what it went by
+// an exposure that can't be read for certain is empty, invoking IngressServedBy and ReadIngressExposure, theyre defined in ingress.go
 func (m *Map) IngressExposure(cls string, ann map[string]string) (exposure, source string) {
-	// going through every platform, by its exposure annotation and then its classes
-	for _, pl := range m.Platforms {
-		ing := pl.Translate.Ingress
-		// checking if the Ingress has this platform's exposure annotation
-		if v, ok := ann[ing.ExposureAnnotation]; ok && ing.ExposureAnnotation != "" {
-			// checking if its value means internal or external
-			switch {
-			case slices.Contains(ing.InternalValues, v):
-				return "internal", ing.ExposureAnnotation + ": " + v
-			case slices.Contains(ing.ExternalValues, v):
-				return "external", ing.ExposureAnnotation + ": " + v
-			}
-		}
-		// checking if the class is this platform's internal class
-		if ing.InternalClass != "" && cls == ing.InternalClass {
-			return "internal", "class " + cls
-		}
-		// checking if the class is this platform's external class
-		if ing.ExternalClass != "" && cls == ing.ExternalClass {
-			return "external", "class " + cls
-		}
+	a := map[string]any{}
+	for k, v := range ann {
+		a[k] = v
 	}
-	// then going by the default of the platforms that own the class
-	for _, d := range m.IngressClassOwners(cls) {
-		// checking if this platform has a default exposure
-		if p := m.For(d); p != nil && p.Translate.Ingress.Default != "" {
-			return p.Translate.Ingress.Default, "the default of " + p.Name + "'s class " + cls
-		}
+	ing := map[string]any{"metadata": map[string]any{"annotations": a}, "spec": map[string]any{}}
+	if cls != "" {
+		ing["spec"].(map[string]any)["ingressClassName"] = cls
 	}
-	// with no platform to go by, internal is the safe reading
-	return "internal", "no platform to go by, so the safe reading"
+	f := &IngressFacts{NoExport: true}
+	s := m.IngressServedBy(ing, "", f)
+	// with no platform's controller to go by, internal is the safe reading
+	if s == nil {
+		return "internal", "no platform to go by, so the safe reading"
+	}
+	x, by, why := m.ReadIngressExposure(s, ing, f)
+	if x == "" {
+		return "", by + ". " + why
+	}
+	return x, by
 }
 
 // Copyright The SetDrift Authors

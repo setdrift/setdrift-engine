@@ -1,0 +1,37 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: ingress/gke-classless-external
+covers: [IN1, IN2]
+finding: upstream-audit.md, Ingress and Gateway, class-less Ingresses on GKE are served external and aren't moved (high)
+source:
+  cloud: gcp
+  needs: []
+  manifest: source.yaml
+probe: ingress-exposure
+read:
+  source:
+    - gcloud compute forwarding-rules list --filter="description~<ns>/web", loadBalancingScheme EXTERNAL or EXTERNAL_MANAGED, and an IPAddress
+    - kubectl -n <ns> get ingress web -o jsonpath='{.metadata.annotations.ingress\.kubernetes\.io/forwarding-rule}'
+  target:
+    eks: aws elbv2 describe-load-balancers, Scheme internet-facing for the ALB tagged ingress.k8s.aws/stack=<ns>/web
+    aks: az network alb frontend list on Application Gateway for Containers, a public frontend (needs AGC, later phase)
+expect:
+  source: {exposure: external, controller: ingress-gce}
+  evidence:
+    - kubernetes/ingress-gce@v1.44.3 pkg/utils/utils.go:331-354
+translate:
+  targets: [eks, aks]
+  args: [--mode, match]
+  decisions: {}
+meaning: same
+variants:
+  # on EKS a class-less Ingress with no default IngressClass is served by nothing, the LBC's manageIngressesWithoutIngressClass is off by default, so it stays as it is
+  - id: eks-classless-unserved
+    source: {cloud: aws, needs: [lbc]}
+    expect: {source: {exposure: none}}
+    evidence:
+      - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/group_loader.go:261-265
+    translate: {targets: [gke]}
+    meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -134,9 +134,9 @@ func TestGKESiblingKeysAlike(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := patchFor(r, "Ingress", "web")
-		// checking if the annotation is removed with a reason
-		if path := "/metadata/annotations/" + strings.ReplaceAll(a, "/", "~1"); p == nil || opAt(p, path) == nil || opAt(p, path).Op != "remove" || !strings.Contains(strings.Join(p.Why, "\n"), "annotation "+a+" removed") {
-			t.Errorf("%s: %+v", a, p)
+		// checking if the annotation is removed and said dropped, the class-less Ingress is GKE's and moves to EKS's controller
+		if path := "/metadata/annotations/" + strings.ReplaceAll(a, "/", "~1"); p == nil || opAt(p, path) == nil || opAt(p, path).Op != "remove" || !strings.Contains(strings.Join(r.Notes, "\n"), a) {
+			t.Errorf("%s: %+v, notes %q", a, p, r.Notes)
 		}
 	}
 }

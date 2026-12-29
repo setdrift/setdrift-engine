@@ -203,6 +203,14 @@ translate:
     internalClass: gce-internal
     externalClass: gce
     default: external
+    # ingress-gce reads only the class annotation, and serves an Ingress naming no class at all as an external load balancer
+    # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/utils/utils.go#L331-L354
+    controllers:
+      - reads: class
+        classes: [gce, gce-internal]
+        internalClasses: [gce-internal]
+        externalClasses: [gce]
+        classless: external
   snapshotDriver: pd.csi.storage.gke.io
   nodes:
     pools: [cloud.google.com/gke-nodepool]

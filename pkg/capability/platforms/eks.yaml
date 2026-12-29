@@ -264,11 +264,21 @@ translate:
     # the AWS Load Balancer Controller's class, Auto Mode clusters name theirs in an IngressClass with controller eks.amazonaws.com/alb
     className: alb
     exposureAnnotation: alb.ingress.kubernetes.io/scheme
-    internalValues: [internal]
-    externalValues: [internet-facing]
     default: internal
     internal: {alb.ingress.kubernetes.io/scheme: internal}
     external: {alb.ingress.kubernetes.io/scheme: internet-facing}
+    # how each EKS Ingress controller decides exposure on a source, by its IngressClass's spec.controller, the rules are in pkg/capability/ingress.go
+    controllers:
+      # the AWS Load Balancer Controller, alb is its class annotation's value and the IngressClass its Helm chart creates
+      # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/class_loader.go#L95-L114
+      - controller: ingress.k8s.aws/alb
+        reads: lbc
+        classes: [alb]
+        params: [elbv2.k8s.aws]
+      # EKS Auto Mode's, which reads its own IngressClassParams, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html read 2026-12-29
+      - controller: eks.amazonaws.com/alb
+        reads: lbc
+        params: [eks.amazonaws.com]
   snapshotDriver: ebs.csi.eks.amazonaws.com
   nodes:
     pools: [eks.amazonaws.com/nodegroup, karpenter.sh/nodepool]
