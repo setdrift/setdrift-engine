@@ -16,6 +16,10 @@ func TestDetectGluedByUnderscore(t *testing.T) {
 		"slack-token":  "xox" + "b-" + strings.Repeat("1234567890-", 3) + "abcdef",
 		"stripe-key":   "sk" + "_live_" + strings.Repeat("a1B2", 6),
 	}
+	// a fine-grained token can hold an _, so its checked after one only, an _ after it is its own
+	if got := detect("prod_" + "github" + "_pat_" + strings.Repeat("a1B2c3D4", 10)); got != "github-token" {
+		t.Errorf("a fine-grained GitHub token after an _: got %q", got)
+	}
 	for rule, s := range cases {
 		for _, v := range []string{"prod_" + s, s + "_prod", "prod_" + s + "_prod"} {
 			if got := detect(v); got != rule {

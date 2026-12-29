@@ -33,8 +33,9 @@ var locators = map[string]func(m []string) (start, end int, ok bool){
 // valuePatterns match values that are credentials whatever theyre called
 var valuePatterns = []valuePattern{
 	{"a private key", regexp.MustCompile(`-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:`), nil},
-	{"an AWS access key", alnumBound(`(?:AKIA|ASIA)[0-9A-Z]{16}`, true), nil},
-	{"a JSON web token", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), nil},
+	// a key is upper case and digits, so a lower-case letter on either side is a boundary too, like prodAKIA…, as the gatekeeper has it, which would block a snapshot holding one it doesnt replace
+	{"an AWS access key", regexp.MustCompile(`(?:^|[^0-9A-Z])((?:AKIA|ASIA)[0-9A-Z]{16})(?:[^0-9A-Z]|$)`), nil},
+	{"a JSON web token", alnumBound(`eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`, false), nil},
 	// a URL or DSN password thats a variable, like ${DB_PASSWORD}, is a reference and left alone
 	// a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
 	// a port before a path or query, like https://git.acme.io:8443/acme/shop.git@v1.2.3, isnt a password (urlPassword)
@@ -72,8 +73,8 @@ var valuePatterns = []valuePattern{
 	// the signature of an S3 or Google Cloud Storage presigned URL, or a CloudFront signed URL, which grants access to whoever holds the URL
 	{"a signed URL signature", regexp.MustCompile(`(?i)[?&](?:x-amz-signature|x-goog-signature|signature)=([^&\s#"']{16,})`), last(notReference)},
 	{"a GitHub token", alnumBound(`gh[pousr]_[A-Za-z0-9]{36,}`, true), nil},
-	{"a GitHub fine-grained token", regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{50,}`), nil},
-	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|ptt|soat|ft|imt|oas|cbt)-[A-Za-z0-9_-]{20,}`), nil},
+	{"a GitHub fine-grained token", alnumBound(`github_pat_[A-Za-z0-9_]{50,}`, false), nil},
+	{"a GitLab token", alnumBound(`gl(?:pat|dt|rt|ptt|soat|ft|imt|oas|cbt)-[A-Za-z0-9_-]{20,}`, false), nil},
 	{"a Slack token", alnumBound(`xox[abeoprs]-[A-Za-z0-9-]{10,}|xapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+`, false), nil},
 	// a slash before each part can be escaped, as JSON text writes it, like https:\/\/hooks.slack.com\/services\/T…\/B…\/<token>, and the host can be in any case and end in a dot
 	{"a Slack webhook URL", regexp.MustCompile(`https:\\?/\\?/(?i:hooks\.slack\.com)\.?\\?/(?:services|workflows|triggers)\\?/T[A-Z0-9]+\\?/[A-Za-z0-9]+\\?/[A-Za-z0-9]{20,}`), nil},
@@ -88,37 +89,41 @@ var valuePatterns = []valuePattern{
 	// it needs a path after the host, and nothing like a letter, dot or slash before it, so its not the end of a longer host
 	// a slash can be before it when its a proxy's path holding the URL, like forward/ or forward\/, not the scheme's, that URL is the one above
 	{"a webhook URL token", regexp.MustCompile(`(?i)(?:^|[^a-z0-9._/-]|(?:^|[^:/\\])\\?/)(` + makeHosts + `|hooks\.slack\.com)\.?(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
-	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`), nil},
-	{"a Google OAuth client secret", regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{28}`), nil},
+	{"a Google API key", alnumBound(`AIza[0-9A-Za-z_-]{35}`, false), nil},
+	{"a Google OAuth client secret", alnumBound(`GOCSPX-[A-Za-z0-9_-]{28}`, false), nil},
 	{"a Stripe key", alnumBound(`[rs]k_(?:live|test)_[0-9A-Za-z]{24,}`, false), nil},
 	{"an npm token", alnumBound(`npm_[A-Za-z0-9]{36}`, true), nil},
-	{"a PyPI token", regexp.MustCompile(`\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}`), nil},
-	{"a Docker Hub token", regexp.MustCompile(`\bdckr_pat_[A-Za-z0-9_-]{27,}`), nil},
-	{"a SendGrid API key", regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`), nil},
-	{"an Anthropic API key", regexp.MustCompile(`\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{32,}`), nil},
-	{"an OpenAI API key", regexp.MustCompile(`\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,}|\bsk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}`), nil},
+	{"a PyPI token", alnumBound(`pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}`, false), nil},
+	{"a Docker Hub token", alnumBound(`dckr_pat_[A-Za-z0-9_-]{27,}`, false), nil},
+	{"a SendGrid API key", alnumBound(`SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`, false), nil},
+	{"an Anthropic API key", alnumBound(`sk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{32,}`, false), nil},
+	{"an OpenAI API key", alnumBound(`sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,}|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}`, false), nil},
 	{"a Hugging Face token", alnumBound(`hf_[A-Za-z]{34,}`, false), nil},
-	{"a HashiCorp Vault token", regexp.MustCompile(`\bhv[sbr]\.[A-Za-z0-9_-]{24,}`), nil},
+	{"a HashiCorp Vault token", alnumBound(`hv[sbr]\.[A-Za-z0-9_-]{24,}`, false), nil},
+	// it starts with 14 random characters, not a fixed prefix, so it keeps \b, after an _ they could be the end of a longer word
 	{"a Terraform Cloud token", regexp.MustCompile(`\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_=-]{60,}`), nil},
 	{"a DigitalOcean token", alnumBound(`do[por]_v1_[a-f0-9]{64}`, false), nil},
 	{"a Shopify token", alnumBound(`shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}`, false), nil},
-	{"a Doppler token", regexp.MustCompile(`\bdp\.(?:pt|st|sa|ct|scim|audit)\.[A-Za-z0-9]{40,}`), nil},
-	{"a Grafana token", regexp.MustCompile(`\bglc_[A-Za-z0-9+/]{32,}={0,2}|\bglsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}`), nil},
+	{"a Doppler token", alnumBound(`dp\.(?:pt|st|sa|ct|scim|audit)\.[A-Za-z0-9]{40,}`, false), nil},
+	{"a Grafana token", alnumBound(`glc_[A-Za-z0-9+/]{32,}={0,2}|glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}`, false), nil},
 	{"a Linear API key", alnumBound(`lin_api_[A-Za-z0-9]{40}`, false), nil},
-	{"an Atlassian API token", regexp.MustCompile(`\bATATT3[A-Za-z0-9_=-]{180,}`), nil},
+	{"an Atlassian API token", alnumBound(`ATATT3[A-Za-z0-9_=-]{180,}`, false), nil},
 	{"a Postman API key", alnumBound(`PMAK-[a-f0-9]{24}-[a-f0-9]{34}`, false), nil},
 	{"a New Relic key", alnumBound(`NRAK-[A-Z0-9]{27}`, false), nil},
-	{"a Sentry token", regexp.MustCompile(`\bsntr[ysu]_[A-Za-z0-9_=+/-]{40,}`), nil},
+	{"a Sentry token", alnumBound(`sntr[ysu]_[A-Za-z0-9_=+/-]{40,}`, false), nil},
+	// it starts with digits, not a fixed prefix, so it keeps \b, after an _ they could be the end of a longer ID
 	{"a Telegram bot token", regexp.MustCompile(`\b\d{8,10}:AA[A-Za-z0-9_-]{32,33}\b`), nil},
-	{"a Square token", regexp.MustCompile(`\b(?:EAAA|sq0atp-|sq0csp-)[A-Za-z0-9_-]{22,60}`), nil},
+	{"a Square token", alnumBound(`(?:EAAA|sq0atp-|sq0csp-)[A-Za-z0-9_-]{22,60}`, false), nil},
 	{"a Mailchimp API key", alnumBound(`[0-9a-f]{32}-us\d{1,2}`, true), nil},
 	{"a Mailgun API key", alnumBound(`key-[0-9a-f]{32}`, true), nil},
 	{"a Twilio API key", alnumBound(`SK[0-9a-fA-F]{32}`, true), nil},
 	{"a Databricks token", alnumBound(`dapi[a-f0-9]{32}(?:-\d)?`, true), nil},
 	{"an Alibaba Cloud access key", alnumBound(`LTAI[A-Za-z0-9]{20}`, true), nil},
 	// an org API token the SetDrift platform issues, matching its own scan, a 44th token character means its some other value
+	// it keeps \b, as the gatekeeper and the platform's scan do, so one after an _, like shop_ then a token, isnt one
 	{"a SetDrift API token", regexp.MustCompile(`\b(sdt_[A-Za-z0-9_-]{43})(?:$|[^A-Za-z0-9_-])`), nil},
 	{"an age secret key", regexp.MustCompile(`AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}`), nil},
+	// it starts with 6 random characters, not a fixed prefix, so it keeps \b, after an _ they could be the end of a longer word
 	{"a Kubernetes bootstrap token", regexp.MustCompile(`\b[a-z0-9]{6}\.([a-z0-9]{16})\b`), last(mixedToken)},
 	{"a password in a config file", regexp.MustCompile(`(?im)^[ \t]*(?:requirepass|masterauth|bindpw|rootpw)[ \t]+["']?([^\s"']{4,})`), last(plausibleAssigned)},
 	{"a password in a .netrc file", regexp.MustCompile(`(?i)\blogin\s+\S+\s+password\s+(\S{4,})`), last(plausibleAssigned)},
@@ -131,10 +136,11 @@ var valuePatterns = []valuePattern{
 	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
 }
 
-// alnumBound takes the pattern of a token whose own characters cant hold an _, and gives back one that finds it with no letter or digit just before it, or after it too when trail is true
+// alnumBound takes the pattern of a token that starts with a fixed prefix, and gives back one that finds it with no letter or digit just before it, or after it too when trail is true
 // thats \b but with an _ as a boundary, so a token joined to other text by one, like prod_ before an AWS access key, is still found, as label.go judges a name by its parts
 // the token is the pattern's group, so the character on either side, matched as the boundary, isnt part of the span replaced
-// a token whose characters can hold an _, like a Google API key, keeps \b, as the _ before it could be part of a longer run of the same characters
+// a token whose characters can hold an _, like a Google API key, is still found after one, its prefix is where it starts, but trail is false for it, an _ after it could be its own
+// a token without a fixed prefix, like a Telegram bot token's digits, keeps \b, the _ before it could be part of a longer run of the same characters
 func alnumBound(token string, trail bool) *regexp.Regexp {
 	end := ""
 	// checking if the token cant be followed by a letter or digit, as a \b after it said
