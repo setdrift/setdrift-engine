@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -33,6 +35,8 @@ const (
 const (
 	// ruleInflate is a string that would inflate past what its manifest has left
 	ruleInflate = "inflate-limit"
+	// ruleIncomplete is a compressed string cut short, only its first part could be inflated and checked
+	ruleIncomplete = "inflate-incomplete"
 	// ruleSlow is a check that ran past MaxCheckTime
 	ruleSlow = "check-too-slow"
 )
@@ -46,6 +50,8 @@ type checker struct {
 	inflate int
 	// over is set once a string would have inflated past what was left
 	over bool
+	// cut is set once a compressed string ended before its stream did
+	cut bool
 	// deadline is when the check must end, zero for a check of one string
 	deadline time.Time
 	// ticks counts the strings checked, the clock is read every 64
@@ -57,7 +63,18 @@ func newChecker() *checker { return &checker{inflate: MaxInflate} }
 
 // fresh gives the checker a full budget again, for the next manifest
 func (c *checker) fresh() {
-	c.inflate, c.over = MaxInflate, false
+	c.inflate, c.over, c.cut = MaxInflate, false, false
+}
+
+// stopped gives back the rule for what stopped the check of a string, the budget ran out or a stream was cut short, empty when neither did
+func (c *checker) stopped() string {
+	switch {
+	case c.over:
+		return ruleInflate
+	case c.cut:
+		return ruleIncomplete
+	}
+	return ""
 }
 
 // late tells if the check ran past its deadline, it reads the clock every 64 calls
@@ -67,9 +84,11 @@ func (c *checker) late() bool {
 }
 
 // unpack takes bytes and, when theyre compressed, gzip, zlib or zstd, gives them back inflated, taking what it inflates from the checker's budget
-// a stream that would inflate past what is left gives false and sets over
+// a stream that would inflate past what is left gives false and sets over, one cut short gives false and sets cut, as only its first part could be checked
+// a zlib header is two bytes random ones can have, so a cut zlib stream counts only when what came out reads as text, as the collector judges it
 func (c *checker) unpack(b []byte) ([]byte, bool) {
 	var r io.Reader
+	weak := false
 	// checking how it starts
 	switch {
 	case len(b) >= 2 && b[0] == 0x1f && b[1] == 0x8b:
@@ -90,7 +109,7 @@ func (c *checker) unpack(b []byte) ([]byte, bool) {
 		if err != nil {
 			return nil, false
 		}
-		r = z
+		r, weak = z, true
 	default:
 		return nil, false
 	}
@@ -100,8 +119,15 @@ func (c *checker) unpack(b []byte) ([]byte, bool) {
 		c.over = true
 		return nil, false
 	}
-	// a stream cut short still gives its first part
+	// checking if nothing inflated, if so its not compressed
 	if err != nil && len(out) == 0 {
+		return nil, false
+	}
+	// checking if the stream was cut short, if so its first part isnt passed on as all of it, invoking readable, its defined below
+	if err != nil {
+		if !weak || readable(out) {
+			c.cut = true
+		}
 		return nil, false
 	}
 	c.inflate -= len(out)
@@ -138,7 +164,7 @@ func (c *checker) secretCopy(s string, layers int) bool {
 	if out, ok := c.unpack(raw); ok {
 		raw = out
 	}
-	if c.over {
+	if c.stopped() != "" {
 		return false
 	}
 	return c.secretCopy(string(raw), layers-1)
@@ -276,6 +302,19 @@ func yamlDocSecret(doc string) bool {
 		item.values = item.values || m[3] == "data" || m[3] == "stringData"
 	}
 	return done() || (top.secret && (!top.named || top.values))
+}
+
+// readable tells if b is text, valid UTF-8 with no control character but a tab or line break, as the collector's printable does
+func readable(b []byte) bool {
+	if !utf8.Valid(b) {
+		return false
+	}
+	for _, r := range string(b) {
+		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
+			return false
+		}
+	}
+	return true
 }
 
 // hexRun matches text thats all hex digits, an even number of them

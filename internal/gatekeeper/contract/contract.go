@@ -256,8 +256,8 @@ func (c *checker) found(s, path string) *Violation {
 	switch rule := c.detect(s); rule {
 	case "":
 		return nil
-	case ruleInflate:
-		return &Violation{ruleInflate, path}
+	case ruleInflate, ruleIncomplete:
+		return &Violation{rule, path}
 	default:
 		return &Violation{"credential:" + rule, path}
 	}
@@ -306,9 +306,9 @@ func (c *checker) checkObject(r *snapshotv1alpha1.Resource) *Violation {
 			if c.secretCopy(s, maxPeel) {
 				return &Violation{"not-redacted", "metadata.annotations." + shownKey(k)}
 			}
-			// checking if the budget ran out, if so what wasnt inflated could be a copy
-			if c.over {
-				return &Violation{ruleInflate, "metadata.annotations." + shownKey(k)}
+			// checking if the budget ran out or a stream was cut short, if so what wasnt inflated could be a copy
+			if rule := c.stopped(); rule != "" {
+				return &Violation{rule, "metadata.annotations." + shownKey(k)}
 			}
 		}
 	}

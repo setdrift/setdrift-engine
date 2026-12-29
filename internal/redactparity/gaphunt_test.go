@@ -159,5 +159,33 @@ func TestGatekeeperStopsReviewCopies(t *testing.T) {
 	}
 }
 
+// check that the gatekeeper passes what the agent's pipeline makes of a gzipped value cut short or too long to inflate in full, the collector replaces both before the gatekeeper would lock down on them
+func TestCutStreamPipelinePassesGatekeeper(t *testing.T) {
+	full := leakfixture.GzipBase64(strings.Repeat("region: us-east-1\n", 4096))
+	raw, _ := base64.StdEncoding.DecodeString(full)
+	cut := base64.StdEncoding.EncodeToString(raw[:len(raw)-12])
+	long := leakfixture.GzipBase64(strings.Repeat("line of the shop's settings, region us-east-1\n", 1<<15))
+	obj := map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "cut", "namespace": "shop", "annotations": map[string]any{"acme.io/state": cut}},
+		"data":     map[string]any{"settings": cut, "long": long, "notes": "owner: team-web\nblob: " + cut + "\n"}}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "cut.yaml"), append(b, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	s, err := pipeline.New(collect.FileSource{Dir: dir}).Run(context.Background(), snapshot.Meta{ID: gapID, CapturedAt: now,
+		Cluster: &snapshotv1alpha1.Cluster{Name: "acme"}, Producer: &snapshotv1alpha1.Producer{Name: "setdrift-agent", Version: "v0.6.0-test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, v := contract.Check(gapBody(t, s), now); v != nil {
+		t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

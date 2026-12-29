@@ -306,7 +306,7 @@ func Detect(s string) string { return detect(s) }
 
 // detect takes one string and gives back the rule code of the first credential shape in it, empty when theres none
 // it looks at the string as it is and at what base64 inside it holds, compressed or not, up to maxPeel layers, like wrangler's base64 of gzip of an object
-// it has MaxInflate to inflate, and gives back inflate-limit when thats not enough, as what wasnt inflated could hold anything
+// it has MaxInflate to inflate, and gives back inflate-limit when thats not enough, or inflate-incomplete for a stream cut short, as what wasnt inflated could hold anything
 func detect(s string) string {
 	// invoking newChecker for a checker of its own, its defined in budget.go
 	return newChecker().detect(s)
@@ -315,9 +315,9 @@ func detect(s string) string {
 // detect is detect with what the checker has left to inflate, a manifest's strings share it
 func (c *checker) detect(s string) string {
 	rule := c.detectIn(s, maxPeel)
-	// checking if the inflate budget ran out, if so the string wasnt all looked at
-	if c.over {
-		return ruleInflate
+	// checking if the inflate budget ran out or a stream was cut short, if so the string wasnt all looked at
+	if rule := c.stopped(); rule != "" {
+		return rule
 	}
 	return rule
 }
@@ -348,8 +348,8 @@ func (c *checker) detectIn(s string, layers int) string {
 		if text, ok := c.unpack(raw); ok {
 			raw = text
 		}
-		// checking if the budget ran out, if so theres no use looking further
-		if c.over {
+		// checking if the budget ran out or a stream was cut short, if so theres no use looking further
+		if c.stopped() != "" {
 			return ""
 		}
 		if rule := c.detectIn(string(raw), layers-1); rule != "" {

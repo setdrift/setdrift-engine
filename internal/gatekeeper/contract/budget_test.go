@@ -5,6 +5,7 @@ package contract
 import (
 	"bytes"
 	"compress/gzip"
+	"compress/zlib"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -96,6 +97,36 @@ func TestInflateBudgetPerManifest(t *testing.T) {
 	c.fresh()
 	if got := c.checkObject(configMap(t, map[string]any{"a": v}, nil)); got != nil {
 		t.Fatalf("third with a fresh budget: %v", got)
+	}
+}
+
+// check that a compressed stream cut short stops the snapshot as inflate-incomplete, in data, in an annotation and under more base64, the gatekeeper meeting it directly as a broken collector would send it
+// and that a cut zlib stream whose first part isnt text, random bytes that only look like a zlib header, doesnt
+func TestCutStreamStops(t *testing.T) {
+	full := gzipped(strings.Repeat("region: us-east-1\n", 4096))
+	raw, _ := base64.StdEncoding.DecodeString(full)
+	cut := base64.StdEncoding.EncodeToString(raw[:len(raw)-12])
+	for name, r := range map[string]*snapshotv1alpha1.Resource{
+		"in data":           configMap(t, map[string]any{"settings": cut}, nil),
+		"in an annotation":  configMap(t, map[string]any{"mode": "debug"}, map[string]any{"shop.example.com/state": cut}),
+		"under more base64": configMap(t, map[string]any{"settings": base64.StdEncoding.EncodeToString([]byte(cut))}, nil),
+	} {
+		if got := newChecker().checkObject(r); got == nil || got.Rule != ruleIncomplete {
+			t.Errorf("%s: got %v, want %s", name, got, ruleIncomplete)
+		}
+	}
+	// the whole stream passes
+	if got := newChecker().checkObject(configMap(t, map[string]any{"settings": full}, nil)); got != nil {
+		t.Errorf("the whole stream: %v", got)
+	}
+	// zlib's header then bytes that inflate to something other than text, cut short
+	var zb bytes.Buffer
+	w, _ := zlib.NewWriterLevel(&zb, zlib.NoCompression)
+	_, _ = w.Write(bytes.Repeat([]byte{0x00, 0x01, 0x02, 0xff}, 64))
+	_ = w.Close()
+	z := base64.StdEncoding.EncodeToString(zb.Bytes()[:zb.Len()-8])
+	if got := newChecker().checkObject(configMap(t, map[string]any{"blob": z}, nil)); got != nil {
+		t.Errorf("a cut zlib stream of bytes that arent text: %v", got)
 	}
 }
 
