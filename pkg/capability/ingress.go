@@ -422,6 +422,23 @@ func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts)
 		slices.SortFunc(members, func(a, b map[string]any) int { return strings.Compare(objectRef(a), objectRef(b)) })
 	}
 	r := IngressReading{Key: key, Subject: where}
+	// params that set a group name the controller rejects, an empty one too, build nothing for the Ingress, the CRD itself takes any name
+	// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L271-L278
+	if p, known, _ := m.lbcParams(s, f); known && p != nil && mapAt(p, "spec", "group") != nil {
+		if g, _ := str(p, "spec", "group", "name"); !validGroupName(g) {
+			name, _ := str(p, "metadata", "name")
+			r.By, r.Basis = "IngressClassParams "+name+" group.name: "+strconv.Quote(g), []any{ing, s.ClassObject, p}
+			bad := fmt.Sprintf("In %s, the IngressClassParams %s set the invalid group.name %q", where, name, g)
+			// Auto Mode's docs don't say how it takes a group name, so it isn't taken as refused, nor as a group
+			// https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#ingress-reference read 2026-12-29
+			if s.Reader.ParamsGroupOnly {
+				r.Why = []string{bad + ", which the AWS Load Balancer Controller rejects, and EKS Auto Mode's docs don't say whether it does too"}
+				return r
+			}
+			r.Why, r.Shown = []string{bad + ", which the AWS Load Balancer Controller rejects, so it builds no load balancer for it on the source"}, true
+			return r
+		}
+	}
 	// a group.name the controller rejects as an invalid IngressGroup, an empty one too, so it builds nothing for the Ingress, Auto Mode doesn't read the annotation
 	// params that set a group come first, and the annotation is then never read, so with params the export doesn't show it isn't certain
 	// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L271-L284
@@ -562,10 +579,12 @@ func (m *Map) lbcParams(s *IngressServed, f *IngressFacts) (map[string]any, bool
 
 // lbcGroup gives back an Ingress's explicit IngressGroup, empty for its own implicit one, with its namespace/name
 func (m *Map) lbcGroup(s *IngressServed, ing map[string]any, f *IngressFacts) (string, string) {
-	if p, known, _ := m.lbcParams(s, f); known && p != nil {
-		if g, ok := str(p, "spec", "group", "name"); ok && g != "" {
+	if p, known, _ := m.lbcParams(s, f); known && p != nil && mapAt(p, "spec", "group") != nil {
+		// params that set a group come before the annotation, an invalid name among them builds nothing, which lbcExposure reads
+		if g, _ := str(p, "spec", "group", "name"); validGroupName(g) {
 			return g, "Ingress " + objectRef(ing)
 		}
+		return "", "Ingress " + objectRef(ing)
 	}
 	// EKS Auto Mode doesn't read the group.name annotation, its groups come from IngressClassParams only
 	// https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#_ingress_annotations read 2026-12-29

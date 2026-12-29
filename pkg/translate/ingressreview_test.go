@@ -384,5 +384,56 @@ func TestGKEClassNeedsAddon(t *testing.T) {
 	}
 }
 
+// check that within GKE an Ingress of ingress-gce stays as it is without the cloud inventory, the add-on decision is only for a move to another cloud
+func TestGKEToGKEAddonUnread(t *testing.T) {
+	prof := profile(t, "target:\n  platform: gke\n  region: us-central1\n")
+	for _, ann := range []string{"", "{kubernetes.io/ingress.class: gce}"} {
+		meta := "{name: web, namespace: shop}"
+		if ann != "" {
+			meta = "{name: web, namespace: shop, annotations: " + ann + "}"
+		}
+		ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: ` + meta + `, spec: {rules: [{host: shop.acme.com}]}}`
+		r := translateIngressFrom(t, platform.GKE, platform.GKE, nil, Source{Profile: prof}, ing)
+		if p := patchFor(r, "Ingress", "web"); p != nil || decisionFor(r, "ingress-exposure/shop/web") != nil {
+			t.Errorf("%q: changed %+v, decisions %+v", ann, p, r.Decisions)
+		}
+	}
+}
+
+// check that the README names the class an annotation gave, not none
+func TestIngressWhyNamesAnnotationClass(t *testing.T) {
+	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop, annotations: {kubernetes.io/ingress.class: gce}}, spec: {rules: [{host: shop.acme.com}]}}`
+	for name, src := range map[string]Source{"add-on on": gkeIngressOn, "no inventory": {}} {
+		p := patchFor(translateIngressFrom(t, platform.GKE, platform.EKS, nil, src, ing), "Ingress", "web")
+		if p == nil || !strings.Contains(strings.Join(p.Why, " "), "from class gce to") {
+			t.Errorf("%s: %+v", name, p)
+		}
+	}
+}
+
+// check that IngressClassParams setting a group name the LBC rejects build no load balancer, the CRD takes any name, and Auto Mode, whose rules for names aren't documented, is asked about
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L271-L278, validateGroupName runs on the params' group
+// https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#ingress-reference read 2026-12-29, Auto Mode's group.name, no rule for its value
+func TestLBCParamsGroupInvalid(t *testing.T) {
+	cls := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: alb-shop}, spec: {controller: ingress.k8s.aws/alb, parameters: {apiGroup: elbv2.k8s.aws, kind: IngressClassParams, name: shop}}}`
+	ing := `{apiVersion: networking.k8s.io/v1, kind: Ingress, metadata: {name: web, namespace: shop}, spec: {ingressClassName: alb-shop, rules: [{host: shop.acme.com}]}}`
+	for _, g := range []string{"Shop_A", ""} {
+		params := `{apiVersion: elbv2.k8s.aws/v1beta1, kind: IngressClassParams, metadata: {name: shop}, spec: {scheme: internet-facing, group: {name: "` + g + `"}}}`
+		r := translateIngress(t, platform.EKS, platform.GKE, nil, cls, params, ing)
+		if got := written(t, r, "web"); got != "" {
+			t.Errorf("%q: wrote %q, want nothing", g, got)
+		}
+		if d := asked(r, "ingress-group/shop/web"); len(d) != 1 || !strings.Contains(d[0].What, "invalid group.name") || !strings.Contains(d[0].What, "nothing to carry over") {
+			t.Errorf("%q: decisions %+v", g, r.Decisions)
+		}
+	}
+	auto := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: auto}, spec: {controller: eks.amazonaws.com/alb, parameters: {apiGroup: eks.amazonaws.com, kind: IngressClassParams, name: auto}}}`
+	params := `{apiVersion: eks.amazonaws.com/v1, kind: IngressClassParams, metadata: {name: auto}, spec: {scheme: internet-facing, group: {name: Shop_A}}}`
+	r := translateIngress(t, platform.EKS, platform.GKE, nil, auto, params, strings.Replace(ing, "alb-shop", "auto", 1))
+	if d := asked(r, "ingress-group/shop/web"); written(t, r, "web") != "" || len(d) != 1 || !strings.Contains(d[0].What, "Auto Mode's docs don't say") || strings.Contains(d[0].What, "nothing to carry over") {
+		t.Errorf("Auto Mode: decisions %+v", r.Decisions)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

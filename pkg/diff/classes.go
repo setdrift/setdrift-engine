@@ -514,7 +514,8 @@ func (c *cloudChange) exposure() (*Field, string) {
 	xb, wb := read(c.p.b, c.mb, c.implied[1])
 	// checking if both sides read the same, if so its no difference, unknown on both only when both carry the same class and the same exposure keys and values
 	// two unknowns from different keys, like AWS's legacy internal key True against Azure's internal key True, may build different load balancers
-	if xa == xb && (xa != "" || c.sameExposureKeys()) {
+	// an Ingress whose controller runs as an add-on unread on either side may be served on one and not the other, so its never the same
+	if xa == xb && (xa != "" || c.sameExposureKeys() && !c.addonUnknown()) {
 		return nil, ""
 	}
 	// unread says an exposure that cant be read
@@ -526,6 +527,24 @@ func (c *cloudChange) exposure() (*Field, string) {
 	}
 	return &Field{Path: "(load balancer) exposure", A: unread(xa), B: unread(xb)},
 		fmt.Sprintf("load balancer exposure differs: %s in %s (%s), %s in %s (%s)", unread(xa), c.p.a.label, wa, unread(xb), c.p.b.label, wb)
+}
+
+// addonUnknown tells if an Ingress's controller runs as a cloud add-on whose state either side's snapshot doesn't show
+func (c *cloudChange) addonUnknown() bool {
+	if c.k.Kind != "Ingress" {
+		return false
+	}
+	for _, side := range []struct {
+		s cloudSide
+		m any
+	}{{c.p.a, c.ma}, {c.p.b, c.mb}} {
+		ing, _ := side.m.(map[string]any)
+		// invoking IngressAddon for the add-on's state, its defined in pkg/capability/ingress.go
+		if c.p.m.IngressAddon(c.p.m.IngressServedBy(ing, side.s.dist, side.s.ingress), side.s.dist, side.s.ingress) == capability.AddonUnknown {
+			return true
+		}
+	}
+	return false
 }
 
 // sameExposureKeys tells if both sides name the same load balancer class and carry the same annotations any platform reads exposure from, with the same values
