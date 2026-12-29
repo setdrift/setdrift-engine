@@ -336,6 +336,11 @@ metadata:
 	if err == nil || !strings.Contains(err.Error(), "isn't an option here") {
 		t.Errorf("got %v", err)
 	}
+	// giving it a choice with an ESC sequence, which the error mustnt carry to the terminal
+	_, err = Translate([]*unstructured.Unstructured{sa}, platform.EKS, platform.GKE, load(t), []Decision{{Feature: "identity/shop/orders", Choose: "\x1b[2Jequivalent\u202e"}}, Source{})
+	if err == nil || strings.ContainsAny(err.Error(), "\x1b\u202e") || !strings.Contains(err.Error(), " [2Jequivalent  isn't an option here") {
+		t.Errorf("got %q", err)
+	}
 	// giving a decision for a ServiceAccount the export doesnt have
 	r, err := Translate([]*unstructured.Unstructured{sa}, platform.EKS, platform.GKE, load(t), []Decision{{Feature: "identity/shop/gone", Choose: LeaveOut}}, Source{})
 	// checking if the decision is reported stale, and only it

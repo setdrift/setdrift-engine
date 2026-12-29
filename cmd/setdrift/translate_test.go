@@ -294,5 +294,50 @@ func TestTranslateHeldFeatureNoteGKE(t *testing.T) {
 	}
 }
 
+// check that a note carrying an ESC sequence or a bidi override from the cluster prints without them
+func TestPrintTranslatedNoteControl(t *testing.T) {
+	var buf bytes.Buffer
+	r := &translate.Result{Notes: []string{"shop/web: fill in \x1b[31mred\x1b[0m\u202enext"}}
+	printTranslated(&buf, "acme", "out", "eks", "aks", r)
+	out := buf.String()
+	if strings.ContainsAny(out, "\x1b\u202e") {
+		t.Errorf("output has a control or bidi character:\n%q", out)
+	}
+	if !strings.Contains(out, "  - shop/web: fill in  [31mred [0m next\n") {
+		t.Errorf("note isn't printed with its hidden characters as spaces:\n%q", out)
+	}
+}
+
+// check that a dropped decision carrying an ESC sequence prints without it
+func TestPrintStaleControl(t *testing.T) {
+	var buf bytes.Buffer
+	printStale(&buf, []string{"identity/ServiceAccount/shop/\x1b]0;owned\x07orders", "class/acme"})
+	out := buf.String()
+	if strings.ContainsAny(out, "\x1b\x07") {
+		t.Errorf("output has a control character:\n%q", out)
+	}
+	if !strings.Contains(out, "identity/ServiceAccount/shop/ ]0;owned orders, class/acme\n") {
+		t.Errorf("stale decisions aren't printed with control characters as spaces:\n%q", out)
+	}
+}
+
+// check that a decision whose feature carries an ESC sequence or bidi override is asked without them
+func TestAskDecisionsFeatureControl(t *testing.T) {
+	var buf bytes.Buffer
+	d := translate.Decision{Feature: "identity/ServiceAccount/shop/\x1b[2Jorders\u202e", What: "shop's \x1b[31morders\x1b[0m", Options: []string{translate.LeaveOut, translate.KeepSource}}
+	again := d
+	again.Feature, again.Previous = "class/\x1b[2Jacme", translate.KeepSource
+	if err := askDecisions(&buf, t.TempDir(), "aks", []translate.Decision{d, again}, []translate.Decision{d, again}); err == nil {
+		t.Fatal("askDecisions gave back no error")
+	}
+	out := buf.String()
+	if strings.ContainsAny(out, "\x1b\u202e") {
+		t.Errorf("output has a control or bidi character:\n%q", out)
+	}
+	if !strings.Contains(out, "  identity/ServiceAccount/shop/ [2Jorders \n      shop's  [31morders [0m\n") || !strings.Contains(out, "  class/ [2Jacme\n") {
+		t.Errorf("decisions aren't asked with control characters as spaces:\n%q", out)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

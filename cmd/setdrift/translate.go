@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/imageref"
+	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/capability"
@@ -301,7 +302,7 @@ func askDecisions(w io.Writer, outDir, target string, decisions, und []translate
 	if len(fresh) > 0 {
 		fmt.Fprintf(w, "%s no equivalent on %s and %s your decision:\n", text.Plural(len(fresh), "feature has", "features have"), target, text.Word(len(fresh), "needs", "need"))
 		for _, d := range fresh {
-			fmt.Fprintf(w, "  %s\n      %s\n", d.Feature, d.What)
+			fmt.Fprintf(w, "  %s\n      %s\n", shellmd.Comment(d.Feature), shellmd.Comment(d.What))
 		}
 	}
 	// checking if there are choices to make again, if so theyre listed under their own heading
@@ -312,7 +313,7 @@ func askDecisions(w io.Writer, outDir, target string, decisions, und []translate
 		}
 		fmt.Fprintf(w, "%s on the source since you chose, and %s choosing again:\n", text.Plural(len(again), "decision changed", "decisions changed"), text.Word(len(again), "needs", "need"))
 		for _, d := range again {
-			fmt.Fprintf(w, "  %s\n      Earlier you chose %s. It has changed on the source since then, so translate needs you to choose again. Your earlier choice is kept in the file as previous.\n      %s\n", d.Feature, d.Describe(d.Previous), d.What)
+			fmt.Fprintf(w, "  %s\n      Earlier you chose %s. It has changed on the source since then, so translate needs you to choose again. Your earlier choice is kept in the file as previous.\n      %s\n", shellmd.Comment(d.Feature), shellmd.Comment(d.Describe(d.Previous)), shellmd.Comment(d.What))
 		}
 	}
 	// saying where the file is and how to finish, then stopping with a terminal error
@@ -329,7 +330,7 @@ func writeOverlay(cmd *cobra.Command, root string, r *translate.Result, info *ku
 	}
 	// checking if earlier decisions name what the export no longer has, if so theyre dropped and said
 	if len(r.Stale) > 0 {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Dropped %s from %s, for what the export no longer has: %s\n", text.Plural(len(r.Stale), "decision", "decisions"), translate.DecisionsFile, strings.Join(r.Stale, ", "))
+		printStale(cmd.ErrOrStderr(), r.Stale)
 	}
 	// what RESTORE.md says about the source, the directory's name until the export says better
 	ri := translate.RestoreInfo{Cluster: filepath.Base(root)}
@@ -346,13 +347,22 @@ func writeOverlay(cmd *cobra.Command, root string, r *translate.Result, info *ku
 	return translate.Write(root, r, res, version.Version, ri)
 }
 
+// printStale takes the dropped decisions and says them on one line, shellmd.Comment keeps control and bidi characters off the terminal, it's defined in internal/shellmd
+func printStale(w io.Writer, stale []string) {
+	names := make([]string, len(stale))
+	for i, f := range stale {
+		names[i] = shellmd.Comment(f)
+	}
+	fmt.Fprintf(w, "Dropped %s from %s, for what the export no longer has: %s\n", text.Plural(len(stale), "decision", "decisions"), translate.DecisionsFile, strings.Join(names, ", "))
+}
+
 // printTranslated takes what was translated and says what changed, each note, a loud warning for each policy kind accepted unenforced, and how to apply the overlay
 func printTranslated(w io.Writer, root, outDir, source, target string, r *translate.Result) {
 	fmt.Fprintf(w, "Translated %s from %s for %s: %s, %s.\n", root, source, target, text.Plural(len(r.Patches), "object changed", "objects changed"), text.Plural(len(r.Decisions), "decision", "decisions"))
 	fmt.Fprintf(w, "Overlay: %s (README.md says what changed)\n", outDir)
-	// printing each note the translation left
+	// printing each note, shellmd.Comment keeps cluster control and bidi characters off the terminal, it's defined in internal/shellmd
 	for _, n := range r.Notes {
-		fmt.Fprintf(w, "  - %s\n", n)
+		fmt.Fprintf(w, "  - %s\n", shellmd.Comment(n))
 	}
 	// checking if the NetworkPolicies were accepted unenforced, if so its said loudly, every run
 	if r.NetworkPolicyEngine != "" && translate.NetworkPolicyChoice(r.Decisions) == translate.AcceptUnenforced {
