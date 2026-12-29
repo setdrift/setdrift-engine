@@ -270,9 +270,11 @@ func TestUnknownSourceHeader(t *testing.T) {
 // that a class the source marked default stays it, that a profile's default class serves them, and that AKS gets neither
 func TestDefaultClass(t *testing.T) {
 	const noClass = "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\nspec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}"
-	noDefault := Source{Profile: &targetprofile.Profile{Target: targetprofile.Target{Platform: "eks", NoDefaultClass: true}}}
+	// the source ran outside availability zones, so its default class kept its disks in one zone, defaultzones_test.go checks the zoned ones
+	flat := Source{ZonesRead: true}
+	noDefault := Source{ZonesRead: true, Profile: &targetprofile.Profile{Target: targetprofile.Target{Platform: "eks", NoDefaultClass: true}}}
 	// checking if without a profile its decided, with no default, and nothing is added until it is
-	r := translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, noClass)
+	r := translateObjs(t, platform.AKS, platform.EKS, nil, flat, noClass)
 	d := decisionFor(r, DefaultClassFeature)
 	if d == nil || !slices.Equal(d.Options, []string{AddDefault, AsIs}) || d.Default != "" || len(r.Undecided()) != 1 || len(r.Added) != 0 ||
 		!strings.Contains(d.What, "other teams'") || !strings.Contains(d.What, "target.noDefaultClass") {
@@ -280,13 +282,13 @@ func TestDefaultClass(t *testing.T) {
 	}
 	// checking if as-is adds nothing and says so
 	d.Choose = AsIs
-	if r = translateObjs(t, platform.AKS, platform.EKS, []Decision{*d}, Source{}, noClass); len(r.Added) != 0 || !strings.Contains(notes(r), "left to the cluster's own default class") {
+	if r = translateObjs(t, platform.AKS, platform.EKS, []Decision{*d}, flat, noClass); len(r.Added) != 0 || !strings.Contains(notes(r), "left to the cluster's own default class") {
 		t.Errorf("as-is: added %+v notes:\n%s", r.Added, notes(r))
 	}
 	// checking if add-default, or a profile saying the cluster has no default class, adds the general-ssd class marked default, with Auto Mode's driver
 	d.Choose = AddDefault
 	for name, r := range map[string]*Result{
-		"add-default":    translateObjs(t, platform.AKS, platform.EKS, []Decision{*d}, Source{}, noClass),
+		"add-default":    translateObjs(t, platform.AKS, platform.EKS, []Decision{*d}, flat, noClass),
 		"noDefaultClass": translateObjs(t, platform.AKS, platform.EKS, nil, noDefault, noClass),
 	} {
 		if len(r.Added) != 1 || r.Added[0].GetName() != "general-ssd" || r.Added[0].GetAnnotations()["storageclass.kubernetes.io/is-default-class"] != "true" || len(r.Undecided()) != 0 {
@@ -300,18 +302,18 @@ func TestDefaultClass(t *testing.T) {
 		t.Errorf("noDefaultClass: decisions %+v notes:\n%s", r.Decisions, notes(r))
 	}
 	// checking if a profile marking a class default answers, with nothing added
-	withDefault := Source{Profile: &targetprofile.Profile{Target: targetprofile.Target{Platform: "eks", Storage: map[string]targetprofile.StorageTier{"premium-ssd": {Class: "io2", Default: true}}}}}
+	withDefault := Source{ZonesRead: true, Profile: &targetprofile.Profile{Target: targetprofile.Target{Platform: "eks", Storage: map[string]targetprofile.StorageTier{"premium-ssd": {Class: "io2", Default: true}}}}}
 	if r = translateObjs(t, platform.AKS, platform.EKS, nil, withDefault, noClass); len(r.Added) != 0 || decisionFor(r, DefaultClassFeature) != nil || !strings.Contains(notes(r), "default class io2 serves them") {
 		t.Errorf("profile default: added %+v decisions %+v notes:\n%s", r.Added, r.Decisions, notes(r))
 	}
 	// checking if a class the source marked default stays the default, and nothing is added or asked
 	const defClass = "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast, annotations: {storageclass.kubernetes.io/is-default-class: \"true\"}}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS}"
-	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, noClass, defClass)
+	r = translateObjs(t, platform.AKS, platform.EKS, nil, flat, noClass, defClass)
 	if len(r.Added) != 0 || decisionFor(r, DefaultClassFeature) != nil || !strings.Contains(fmt.Sprint(r.Patches), "stays the default class") {
 		t.Errorf("added %+v patches %+v", r.Added, r.Patches)
 	}
 	// checking if AKS, whose clusters have a default class, gets nothing added or asked
-	if r = translateObjs(t, platform.EKS, platform.AKS, nil, Source{}, noClass); len(r.Added) != 0 || decisionFor(r, DefaultClassFeature) != nil {
+	if r = translateObjs(t, platform.EKS, platform.AKS, nil, flat, noClass); len(r.Added) != 0 || decisionFor(r, DefaultClassFeature) != nil {
 		t.Errorf("aks added %+v", r.Added)
 	}
 	// checking if a class marked "false" isnt the default, as Kubernetes reads it: EKS gets one general-ssd default, and the class keeps its mark
@@ -320,7 +322,7 @@ func TestDefaultClass(t *testing.T) {
 	if len(r.Added) != 1 || r.Added[0].GetName() != "general-ssd" || strings.Contains(fmt.Sprint(r.Patches), "stays the default class") {
 		t.Errorf("false on eks: added %+v patches %+v", r.Added, r.Patches)
 	}
-	r = translateObjs(t, platform.AKS, platform.GKE, nil, Source{}, notDefault)
+	r = translateObjs(t, platform.AKS, platform.GKE, nil, flat, notDefault)
 	if strings.Contains(fmt.Sprint(r.Patches), "no longer marked the default class") || strings.Contains(fmt.Sprint(r.Patches), "is-default-class") {
 		t.Errorf("false on gke: patches %+v", r.Patches)
 	}

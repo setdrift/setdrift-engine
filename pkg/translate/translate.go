@@ -448,6 +448,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	t.moveClaims(claims)
 	// invoking sharedClaims and untracedIdentities for the shared claims the target would give a disk and the identities the export can't see, theyre defined in misshapen.go
 	t.sharedClaims(objs, claims)
+	// invoking defaultZones for the zone redundancy of the source's default class, which claims that name no class had, before defaultClass so a class it names on them is theirs, its defined in misshapen.go
+	t.defaultZones(objs, claims)
 	// invoking defaultClass to give claims that name no class one on a target with no default class, its defined in misshapen.go
 	t.defaultClass(objs, claims)
 	t.untracedIdentities(objs, src.CloudRead)
