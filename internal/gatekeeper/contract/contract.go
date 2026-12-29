@@ -22,7 +22,7 @@ import (
 )
 
 // ContractVersion names this contract, it changes whenever a rule or a limit does
-const ContractVersion = 11
+const ContractVersion = 12
 
 // the limits, fixed
 const (
@@ -132,12 +132,16 @@ func Check(body []byte, now time.Time) (*snapshotv1alpha1.Snapshot, *Violation) 
 	if v := checkEnvelope(s, now); v != nil {
 		return nil, v
 	}
+	// one checker for the snapshot, its strings outside the manifests share one inflate budget and each manifest gets its own, invoking newChecker, its defined in budget.go
+	c := newChecker()
+	c.deadline = time.Now().Add(checkTime)
 	// going over every field of the message tree: no unknown field, no long string, no credential shape
-	if v := walkMessage(s.ProtoReflect(), "snapshot"); v != nil {
+	if v := c.walkMessage(s.ProtoReflect(), "snapshot"); v != nil {
 		return nil, v
 	}
 	for i, r := range s.GetResources() {
-		if v := checkObject(r); v != nil {
+		c.fresh()
+		if v := c.checkObject(r); v != nil {
 			v.Where = fmt.Sprintf("resources[%d] %s: %s", i, ref(r), v.Where)
 			return nil, v
 		}
@@ -189,7 +193,7 @@ func checkEnvelope(s *snapshotv1alpha1.Snapshot, now time.Time) *Violation {
 
 // walkMessage goes over one message and every message under it
 // an unknown field is one this contract's schema doesnt have, so nobody checked what it holds
-func walkMessage(m protoreflect.Message, path string) *Violation {
+func (c *checker) walkMessage(m protoreflect.Message, path string) *Violation {
 	if len(m.GetUnknown()) > 0 {
 		return &Violation{"extra-field", path + ": a field the snapshot schema doesn't have"}
 	}
@@ -199,19 +203,19 @@ func walkMessage(m protoreflect.Message, path string) *Violation {
 		switch {
 		case fd.IsMap():
 			v.Map().Range(func(k protoreflect.MapKey, mv protoreflect.Value) bool {
-				if found = walkString(k.String(), p); found != nil {
+				if found = c.walkString(k.String(), p); found != nil {
 					return false
 				}
-				found = walkValue(fd.MapValue(), mv, p)
+				found = c.walkValue(fd.MapValue(), mv, p)
 				return found == nil
 			})
 		case fd.IsList():
 			l := v.List()
 			for i := 0; i < l.Len() && found == nil; i++ {
-				found = walkValue(fd, l.Get(i), fmt.Sprintf("%s[%d]", p, i))
+				found = c.walkValue(fd, l.Get(i), fmt.Sprintf("%s[%d]", p, i))
 			}
 		default:
-			found = walkValue(fd, v, p)
+			found = c.walkValue(fd, v, p)
 		}
 		return found == nil
 	})
@@ -219,15 +223,15 @@ func walkMessage(m protoreflect.Message, path string) *Violation {
 }
 
 // walkValue checks one value, a message is walked and a string is checked, a manifest is left to checkObject
-func walkValue(fd protoreflect.FieldDescriptor, v protoreflect.Value, path string) *Violation {
+func (c *checker) walkValue(fd protoreflect.FieldDescriptor, v protoreflect.Value, path string) *Violation {
 	switch fd.Kind() {
 	case protoreflect.MessageKind, protoreflect.GroupKind:
-		return walkMessage(v.Message(), path)
+		return c.walkMessage(v.Message(), path)
 	case protoreflect.StringKind:
 		if fd.Name() == "manifest_json" {
 			return nil
 		}
-		return walkString(v.String(), path)
+		return c.walkString(v.String(), path)
 	case protoreflect.BytesKind:
 		return &Violation{"extra-field", path + ": a bytes field"}
 	}
@@ -235,18 +239,32 @@ func walkValue(fd protoreflect.FieldDescriptor, v protoreflect.Value, path strin
 }
 
 // walkString checks one string outside a manifest
-func walkString(s, path string) *Violation {
+func (c *checker) walkString(s, path string) *Violation {
 	if len(s) > MaxString {
 		return &Violation{"string-too-long", path}
 	}
-	if rule := detect(s); rule != "" {
+	// invoking found to check it, its defined below
+	return c.found(s, path)
+}
+
+// found checks one string with what the checker has left, and gives back the violation it is, a credential shape, too much to inflate or a check thats taken too long
+func (c *checker) found(s, path string) *Violation {
+	// invoking late and checking if the check ran past its deadline, its defined in budget.go
+	if c.late() {
+		return &Violation{ruleSlow, "the snapshot took longer than " + MaxCheckTime.String() + " to check"}
+	}
+	switch rule := c.detect(s); rule {
+	case "":
+		return nil
+	case ruleInflate:
+		return &Violation{ruleInflate, path}
+	default:
 		return &Violation{"credential:" + rule, path}
 	}
-	return nil
 }
 
 // checkObject checks one resource's manifest, Where comes back as the field's path inside the object
-func checkObject(r *snapshotv1alpha1.Resource) *Violation {
+func (c *checker) checkObject(r *snapshotv1alpha1.Resource) *Violation {
 	if r.GetKind() == "Secret" && r.GetApiVersion() == "v1" {
 		return &Violation{"denied-kind", "the collector never reads a Secret"}
 	}
@@ -279,10 +297,18 @@ func checkObject(r *snapshotv1alpha1.Resource) *Violation {
 				return &Violation{"not-redacted", "metadata.annotations." + k}
 			}
 		}
-		// checking each annotation for a copy of a Secret under any name, invoking secretCopy, its defined in detect.go
-		for k, v := range ann {
-			if s, ok := v.(string); ok && secretCopy(s) {
+		// checking each annotation for a copy of a Secret under any name, invoking secretCopy, its defined in budget.go
+		for _, k := range slices.Sorted(maps.Keys(ann)) {
+			s, ok := ann[k].(string)
+			if !ok {
+				continue
+			}
+			if c.secretCopy(s, maxPeel) {
 				return &Violation{"not-redacted", "metadata.annotations." + shownKey(k)}
+			}
+			// checking if the budget ran out, if so what wasnt inflated could be a copy
+			if c.over {
+				return &Violation{ruleInflate, "metadata.annotations." + shownKey(k)}
 			}
 		}
 	}
@@ -292,11 +318,11 @@ func checkObject(r *snapshotv1alpha1.Resource) *Violation {
 			return &Violation{"extra-field", shownKey(k)}
 		}
 	}
-	return walkJSON(top, "", 0)
+	return c.walkJSON(top, "", 0)
 }
 
 // walkJSON goes over every key and string of a decoded manifest
-func walkJSON(v any, path string, depth int) *Violation {
+func (c *checker) walkJSON(v any, path string, depth int) *Violation {
 	if depth > MaxDepth {
 		return &Violation{"bad-manifest", path + ": nested too deep"}
 	}
@@ -304,23 +330,21 @@ func walkJSON(v any, path string, depth int) *Violation {
 	case map[string]any:
 		for k, child := range n {
 			p := strings.TrimPrefix(path+"."+clip(k), ".")
-			if rule := detect(k); rule != "" {
-				return &Violation{"credential:" + rule, path + ": a key"}
+			if found := c.found(k, path+": a key"); found != nil {
+				return found
 			}
-			if found := walkJSON(child, p, depth+1); found != nil {
+			if found := c.walkJSON(child, p, depth+1); found != nil {
 				return found
 			}
 		}
 	case []any:
 		for i, child := range n {
-			if found := walkJSON(child, fmt.Sprintf("%s[%d]", path, i), depth+1); found != nil {
+			if found := c.walkJSON(child, fmt.Sprintf("%s[%d]", path, i), depth+1); found != nil {
 				return found
 			}
 		}
 	case string:
-		if rule := detect(n); rule != "" {
-			return &Violation{"credential:" + rule, path}
-		}
+		return c.found(n, path)
 	}
 	return nil
 }
@@ -382,7 +406,8 @@ func Describe() map[string]any {
 		"producer":        producerName,
 		"limits": map[string]any{"compressedBytes": MaxCompressed, "decompressedBytes": MaxDecompressed, "objects": MaxObjects,
 			"manifestBytes": MaxManifest, "stringBytes": MaxString, "manifestDepth": MaxDepth, "captureSkew": MaxSkew.String(),
-			"urlMatchesPassedOver": maxPassedOver, "urlMatchPassedOverBytes": maxPassedLen},
+			"urlMatchesPassedOver": maxPassedOver, "urlMatchPassedOverBytes": maxPassedLen,
+			"inflateBytesPerManifest": MaxInflate, "encodedLayers": maxPeel, "checkTime": MaxCheckTime.String()},
 		"deniedKinds":        []string{"v1 Secret"},
 		"metadataFields":     keys(metadataFields),
 		"removedAnnotations": removedAnnotations,
