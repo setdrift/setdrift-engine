@@ -574,12 +574,14 @@ func (sd Side) imageHost() (account, region string) {
 var ecrRe = regexp.MustCompile(`\b(\d{12})\.dkr\.ecr(?:-fips)?\.([a-z]{2}(?:-[a-z]+)+-\d)\.amazonaws\.com(?:\.cn)?\b`)
 
 // awsRegistries are the accounts of AWS's own ECR registries, AWS Marketplace's and each region's EKS add-on registry, theyre never a cluster's own
-// https://docs.aws.amazon.com/eks/latest/userguide/add-ons-images.html
+// Marketplace's is in https://docs.aws.amazon.com/marketplace/latest/userguide/container-product-policies.html
+// the add-on registries are in https://docs.aws.amazon.com/eks/latest/userguide/add-ons-images.html, eusc-de-east-1's left out since its host is under amazonaws.eu, which ecrRe doesnt match
 var awsRegistries = map[string]bool{
 	"709825985650": true, "602401143452": true, "877085696533": true, "800184023465": true, "900889452093": true,
 	"296578399912": true, "491585149902": true, "761377655185": true, "918309763551": true, "961992271922": true,
 	"900612956339": true, "590381155156": true, "455263428931": true, "066635153087": true, "759879836304": true,
-	"558608220178": true, "151742754352": true, "013241004608": true,
+	"558608220178": true, "151742754352": true, "013241004608": true, "533267051163": true, "151610086707": true,
+	"333609536671": true, "121268973566": true, "730335286997": true,
 }
 
 // ecrHost takes a snapshot and gives back the account and region its ECR image hosts name, when every one names the same, or nothing

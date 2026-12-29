@@ -103,8 +103,9 @@ different image tag or digest, app:v1.4.3, always counts. The region
 comes from the cluster's nodes on any platform, the account from EKS. A
 snapshot without them, like one from export --from-dir, reads the account
 and region its ECR image hosts name, if every host names the same ones
-(AWS's own registries left out). The header marks them "from image hosts".
-They set aside only ECR hosts in image references, not other values.
+(AWS's own registries left out). The header shows them as the side's
+images' registry. They set aside only each side's own ECR host, wherever it
+appears. The rest of the value still counts.
 
 Volumes compare as bound, so a claim that names no storage class shows
 each cluster's default class. Replicas a HorizontalPodAutoscaler sets are
@@ -855,9 +856,9 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 				about = append(about, v)
 			}
 		}
-		// checking if the image hosts named an account, if so the region and account they name are shown, said to be the hosts'
-		if s.ImageAccount != "" {
-			about = append(about, s.ImageRegion+", account "+s.ImageAccount+" (from image hosts)")
+		// invoking imagesFrom to word the registry the side's images come from, when its hosts were read, its defined below
+		if v := imagesFrom(s); v != "" {
+			about = append(about, v)
 		}
 		// checking if this is a snapshot file whose label doesnt already say when it was taken, like one of another cluster, if so thats added
 		if s.CapturedAt != "" && !strings.Contains(s.Label, s.CapturedAt) {
@@ -1136,6 +1137,22 @@ func kubeVersion(v string) string {
 		return ""
 	}
 	return "Kubernetes " + strings.TrimPrefix(v, "v")
+}
+
+// imagesFrom takes a side and words the ECR registry its image hosts name, leaving out what its metadata already shows, or nothing when they werent read
+func imagesFrom(s diff.Side) string {
+	switch {
+	// checking if the hosts werent read
+	case s.ImageAccount == "":
+		return ""
+	// checking if the metadata shows the same region, if so only the account is new
+	case s.Region == s.ImageRegion:
+		return "images from account " + s.ImageAccount
+	// checking if the metadata shows the same account, if so only the region is new
+	case s.Account == s.ImageAccount:
+		return "images from " + s.ImageRegion
+	}
+	return "images from " + s.ImageAccount + ".dkr.ecr." + s.ImageRegion
 }
 
 // account words a cloud account by its kind, like "account 1234" or "project acme-prod", or gives back "" when its unknown

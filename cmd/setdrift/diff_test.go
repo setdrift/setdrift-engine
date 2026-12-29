@@ -1097,5 +1097,24 @@ func TestDiffOldSnapshotOwnCiliumIstio(t *testing.T) {
 	}
 }
 
+// check that the registry a side's image hosts name is worded apart from its metadata, leaving out what the metadata shows
+func TestImagesFrom(t *testing.T) {
+	for _, tc := range []struct {
+		side diff.Side
+		want string
+	}{
+		{diff.Side{ImageAccount: "111111111111", ImageRegion: "us-east-1"}, "images from 111111111111.dkr.ecr.us-east-1"},
+		{diff.Side{Region: "us-east-1", ImageAccount: "111111111111", ImageRegion: "us-east-1"}, "images from account 111111111111"},
+		{diff.Side{Region: "eu-west-1", ImageAccount: "111111111111", ImageRegion: "us-east-1"}, "images from 111111111111.dkr.ecr.us-east-1"},
+		{diff.Side{Account: "222222222222", ImageAccount: "222222222222", ImageRegion: "us-east-1"}, "images from us-east-1"},
+		{diff.Side{Region: "us-east-1", Account: "111111111111"}, ""},
+	} {
+		// checking if the side's registry is worded as expected
+		if got := imagesFrom(tc.side); got != tc.want {
+			t.Errorf("%+v: got %q, want %q", tc.side, got, tc.want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
