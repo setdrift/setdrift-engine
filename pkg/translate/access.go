@@ -166,7 +166,7 @@ func (t *translator) rangesOnly(p *Patch, ref string, o *unstructured.Unstructur
 		p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations", Value: map[string]any{}})
 	}
 	p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations/" + escape(ro.Annotation), Value: ro.Value})
-	p.Why = append(p.Why, fmt.Sprintf("annotation %s: %q added, so only the source ranges reach it, as decided", ro.Annotation, ro.Value))
+	p.Why = append(p.Why, fmt.Sprintf("annotation %s: %q added, so only the source ranges reach it%s", ro.Annotation, ro.Value, t.decidedHow("source-ranges/"+qualified(o))))
 }
 
 // TargetAccessFeature starts the decision on the target's own access and exposure keys carried by an object from a source of no known cloud, then its kind and name
@@ -440,22 +440,22 @@ func (t *translator) sourceName() string {
 }
 
 // askAccess asks what to do with a load balancer or Ingress whose access controls the target has no key for, giving back the exposure to write and whether its left out
-// internal is the default, it keeps everything off the internet the source kept off it; external is offered only for one the source made public, never for an internal one
+// an internal one defaults to internal, and is never offered external; a public one has no default, internal would cut off clients the source let in, and external would let in everyone
 func (t *translator) askAccess(feature string, p *Patch, ref, kind, exp string, blocked []capability.AccessHit, basis any) (string, bool) {
 	var said []string
 	for _, h := range blocked {
 		said = append(said, h.Key+" "+h.What)
 	}
-	opts := []string{Internal, External}
+	opts, def := []string{Internal, External}, Internal
 	what := fmt.Sprintf("%s's %s lets in only some clients on %s: %s. %s has no key for that. internal keeps it off the internet, so only the target's own network reaches it; external makes it public, so restrict who reaches it yourself first; leave-out leaves it out", ref, kind, t.sourceName(), strings.Join(said, "; "), t.tgt.Name)
 	// checking if its internal on the source, if so it can't become public, internal keeps it inside the network
 	if exp == Internal {
 		opts = []string{Internal, LeaveOut}
 		what = fmt.Sprintf("%s's internal %s lets in only some clients on %s: %s. %s has no key for that. internal keeps it internal, so every host in the target's network reaches it, restrict that yourself; leave-out leaves it out", ref, kind, t.sourceName(), strings.Join(said, "; "), t.tgt.Name)
 	} else {
-		opts = append(opts, LeaveOut)
+		opts, def = append(opts, LeaveOut), ""
 	}
-	switch t.decide(Decision{Feature: feature, What: what, Options: opts, Default: Internal, Basis: Fingerprint(basis)}) {
+	switch t.decide(Decision{Feature: feature, What: what, Options: opts, Default: def, Basis: Fingerprint(basis)}) {
 	case LeaveOut:
 		p.Delete = true
 		p.Why = append(p.Why, "left out, as decided: "+what)
@@ -469,7 +469,8 @@ func (t *translator) askAccess(feature string, p *Patch, ref, kind, exp string, 
 		}
 		return Internal, false
 	}
-	return "", false
+	// with no choice yet the translation waits, its read on as internal so every other ask about it is raised in the same run
+	return Internal, false
 }
 
 // serviceTLS takes a load balancer Service's patch, ref, object and annotations, and when another platform's load balancer terminated TLS on its every port and the target's can't, asks, giving back whether its left out
@@ -489,9 +490,11 @@ func (t *translator) serviceTLS(p *Patch, ref string, o *unstructured.Unstructur
 			continue
 		}
 		what := fmt.Sprintf("%s's load balancer served only TLS on %s, with %s, so it refused plain connections. %s's load balancer can't terminate TLS, it passes connections to the Pods as they come. allow-plain serves it so, make the Pods serve TLS themselves first; leave-out leaves it out", ref, pl.Name, tls.Certificate, t.tgt.Name)
-		if t.decide(Decision{Feature: "https-only/" + "Service/" + qualified(o), What: what, Options: []string{LeaveOut, AllowPlain}, Default: LeaveOut, Basis: Fingerprint(o.Object)}) == LeaveOut {
+		// no default, leaving it out breaks what it served and allow-plain is less secure than the source, so neither keeps what the source built
+		feature := "https-only/" + "Service/" + qualified(o)
+		if t.decide(Decision{Feature: feature, What: what, Options: []string{LeaveOut, AllowPlain}, Basis: Fingerprint(o.Object)}) == LeaveOut {
 			p.Delete = true
-			p.Why = append(p.Why, "left out, as decided: "+what)
+			p.Why = append(p.Why, "left out"+t.decidedHow(feature)+": "+what)
 			return true
 		}
 		return false
@@ -938,9 +941,10 @@ func (t *translator) ingressHTTPS(p *Patch, ref string, o *unstructured.Unstruct
 		if rd.Unknown {
 			what = fmt.Sprintf("%s may refuse plain HTTP on %s: %s. SetDrift knows no key that makes %s's Ingress refuse or redirect it. allow-plain serves it over plain HTTP too, so add a redirect yourself first; leave-out leaves it out", ref, t.sourceName(), rd.Key, t.tgt.Name)
 		}
-		if t.decide(Decision{Feature: feature, What: what, Options: []string{LeaveOut, AllowPlain}, Default: LeaveOut, Basis: Fingerprint(o.Object)}) == LeaveOut {
+		// no default, leaving it out breaks what it served and allow-plain is less secure than the source, so neither keeps what the source built
+		if t.decide(Decision{Feature: feature, What: what, Options: []string{LeaveOut, AllowPlain}, Basis: Fingerprint(o.Object)}) == LeaveOut {
 			p.Delete = true
-			p.Why = append(p.Why, "left out, as decided: "+what)
+			p.Why = append(p.Why, "left out"+t.decidedHow(feature)+": "+what)
 			return nil, true
 		}
 		return nil, false
@@ -1196,9 +1200,10 @@ func (t *translator) variantUnsupported(p *Patch, ref string, o *unstructured.Un
 		said = append(said, h.Key+" "+h.What)
 	}
 	what := fmt.Sprintf("%s is served by %s on the source and sets what %s %s clusters' own controller (%s) doesn't read: %s. It keeps class %s, which only %s serves, so install that on the target or the settings are lost when you move it to %s's class. accept-unenforced keeps it as it is; leave-out leaves it out", ref, s.Reader.Controller, t.tgt.Name, variantTitle(v), v.IngressClass.Controller, strings.Join(said, "; "), s.Class, s.Reader.Controller, variantTitle(v))
-	if t.decide(Decision{Feature: "ingress-access/" + qualified(o), What: what, Options: []string{LeaveOut, AcceptUnenforced}, Default: LeaveOut, Basis: Fingerprint(o.Object)}) == LeaveOut {
+	feature := "ingress-access/" + qualified(o)
+	if t.decide(Decision{Feature: feature, What: what, Options: []string{LeaveOut, AcceptUnenforced}, Default: LeaveOut, Basis: Fingerprint(o.Object)}) == LeaveOut {
 		p.Delete = true
-		p.Why = append(p.Why, "left out, as decided: "+what)
+		p.Why = append(p.Why, "left out"+t.decidedHow(feature)+": "+what)
 	}
 }
 

@@ -317,7 +317,7 @@ func TestIngressDecisionSubjects(t *testing.T) {
 	}
 }
 
-// check that a class-less GKE Ingress is external only while the HttpLoadBalancing add-on runs ingress-gce, served by nothing with it off, and asked about when the export didn't read the cloud
+// check that a class-less GKE Ingress is external only while the HttpLoadBalancing add-on runs ingress-gce, served by nothing with it off, and asked about, internal by default, when the export didn't read the cloud
 // https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/utils/utils.go#L333-L354, ingress-gce serves a class-less Ingress, only where it runs
 // https://cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress read 2026-12-29, GKE runs it as the HttpLoadBalancing add-on, which can be turned off
 func TestGKEClasslessNeedsAddon(t *testing.T) {
@@ -331,12 +331,12 @@ func TestGKEClasslessNeedsAddon(t *testing.T) {
 	if got := written(t, r, "web"); got != "external" {
 		t.Errorf("add-on on: wrote %q, want external", got)
 	}
-	// without the inventory the add-on can't be read, so the secure choice, internal, is taken by default and listed to override
+	// without the inventory the add-on can't be read, so it isn't proven public, and it's written internal by default, listed to override
 	r = translateIngress(t, platform.GKE, platform.EKS, nil, ing)
 	if got := written(t, r, "web"); got != "internal" {
 		t.Errorf("no inventory: wrote %q, want internal by default", got)
 	}
-	if d := decisionFor(r, "ingress-exposure/shop/web"); d == nil || d.Default != Internal || !strings.Contains(d.What, "httpLoadBalancing add-on") {
+	if d := decisionFor(r, "ingress-exposure/shop/web"); d == nil || d.Default != Internal || !strings.Contains(d.What, "httpLoadBalancing add-on") || !strings.Contains(d.What, "written internal on EKS by default") {
 		t.Errorf("no inventory: decisions %+v", r.Decisions)
 	}
 	r = translateIngress(t, platform.GKE, platform.EKS, []Decision{{Feature: "ingress-exposure/shop/web", Choose: External}}, ing)

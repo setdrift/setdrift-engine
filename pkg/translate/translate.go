@@ -80,7 +80,7 @@ const DefaultClassFeature = "default-class"
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
 // choices are every choice a decision can take, a decision's own options are some of them
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, MultiAZ, SingleZone, NoIdentity, BelowSource, WithNodes, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain, Encrypted, AccountDefault, AsWritten, DropKeys, WriteRanges}
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, MultiAZ, SingleZone, NoIdentity, BelowSource, WithNodes, Internal, External, AcceptPublic, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain, Encrypted, AccountDefault, AsWritten, DropKeys, WriteRanges}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
@@ -124,6 +124,8 @@ type Source struct {
 	// Addons are the cloud add-ons the source's cloud inventory lists as on, AddonsRead tells if the export read them, false without export --cloud
 	Addons     []string
 	AddonsRead bool
+	// LBCScheme is the AWS Load Balancer Controller's default scheme, read from the snapshot's workloads, empty when it holds none
+	LBCScheme string
 	// PodIdentity are the EKS Pod Identity associations the export's snapshot holds, the role ARN by namespace/ServiceAccount, empty when its role couldn't be read
 	// an association is an EKS API object, not a manifest, so its read here as well as from the identity reports, which hold only roles whose policies were read
 	PodIdentity map[string]string
@@ -131,6 +133,8 @@ type Source struct {
 	Nodes *Nodes
 	// IngressesKnown tells if the export holds every Ingress the source ran, so an IngressGroup member it doesn't hold didn't exist, false when it can't be told
 	IngressesKnown bool
+	// backstopOff skips the last check of each Service's, Ingress's and cloud class Gateway's exposure as written, only for the tests that prove each layer before it alone
+	backstopOff bool
 }
 
 // Nodes are a source's node counts, Platforms by OS and architecture, like windows/amd64, Marked by a mark label and the node's OS, as "label os", for the labels inventory.MarkLabels lists
@@ -223,6 +227,9 @@ func (d Decision) Subject() string {
 		return "the cloud storage StorageClass " + rest + "'s driver built"
 	case "ingress":
 		return "Ingress " + rest
+	case "exposure-override":
+		k, name, _ := strings.Cut(rest, "/")
+		return k + " " + name + "'s exposure"
 	case "ingress-exposure":
 		return "Ingress " + rest + "'s exposure"
 	case "ingress-class":
@@ -268,6 +275,10 @@ func (d Decision) Describe(choice string) string {
 		// checking if its a missing class, if so the claims keep naming it for a class made on the target
 		if strings.HasPrefix(d.Feature, "claim-class/") {
 			words = "to keep " + s + " as they are, for a class you create on the target"
+		}
+		// checking if its an exposure override, if so the target's internal setting is written
+		if strings.HasPrefix(d.Feature, ExposureOverrideFeature) {
+			words = "to keep " + s + " no more public than the source"
 		}
 	case Equivalent:
 		words = "to use the target's equivalent of " + s
@@ -463,7 +474,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, lbServices: loadBalancerServices(objs), zones: src.Zones, zonesRead: src.ZonesRead, kubeVersion: src.KubernetesVersion, srcClasses: src.StorageClasses, claimGi: claimGiOf(objs), vacs: vacsOf(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, nonZonal: nonZonal}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, lbServices: loadBalancerServices(objs), zones: src.Zones, zonesRead: src.ZonesRead, kubeVersion: src.KubernetesVersion, srcClasses: src.StorageClasses, claimGi: claimGiOf(objs), vacs: vacsOf(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, nonZonal: nonZonal, backstopOff: src.backstopOff, meant: map[string]string{}, chose: map[string]string{}, pending: map[string]bool{}}
 	t.claimMin, t.claimMax = claimSizes(objs)
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
@@ -486,9 +497,20 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	}
 	// invoking NewIngressFacts for what the export's Ingress controllers read, its defined in pkg/capability/ingress.go
 	t.ingressFacts, t.classAsked = capability.NewIngressFacts(raw), map[string]string{}
+	// the Load Balancer Controller's default scheme, from the snapshot, else its Deployment among the objects
+	// moving off EKS with none to read, where the controller may run, what rests on it is asked about
+	scheme := src.LBCScheme
+	if scheme == "" {
+		scheme = t.ingressFacts.LBCScheme
+	}
+	if scheme == "" && from == platform.EKS && to != from && (!src.ComponentsKnown || slices.Contains(src.Components, "aws-load-balancer-controller")) {
+		scheme = capability.SchemeUnread
+	}
+	t.ingressFacts.LBCScheme, t.comps.LBCScheme = scheme, scheme
 	// the cloud add-ons the export read, an add-on's controller serves nothing while its add-on is off
 	t.ingressFacts.Addons, t.ingressFacts.AddonsRead = src.Addons, src.AddonsRead
 	t.services, t.backendConfigs, t.frontendConfigs, t.runtimeClasses = map[string]*unstructured.Unstructured{}, map[string]map[string]any{}, map[string]map[string]any{}, map[string]map[string]any{}
+	t.gatewayClasses = map[string]string{}
 	for _, o := range objs {
 		switch gvk := o.GroupVersionKind(); {
 		case gvk.Group == "" && gvk.Kind == "Service":
@@ -497,6 +519,9 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 			t.backendConfigs[qualified(o)] = o.Object
 		case gvk.Group == "node.k8s.io" && gvk.Kind == "RuntimeClass":
 			t.runtimeClasses[o.GetName()] = o.Object
+		case gvk.Group == "gateway.networking.k8s.io" && gvk.Kind == "GatewayClass":
+			ctl, _, _ := unstructured.NestedString(o.Object, "spec", "controllerName")
+			t.gatewayClasses[o.GetName()] = ctl
 		// a FrontendConfig an Ingress controller reads, by any platform's, like GKE's
 		case t.frontendConfigKind(gvk.Group, gvk.Kind):
 			t.frontendConfigs[qualified(o)] = o.Object
@@ -608,8 +633,15 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 		keyNotes = append(keyNotes, t.cloudKeys(&r.Patches[t.patchOf(o)], strings.TrimPrefix(o.GetKind()+" "+qualified(o), " "), o)...)
 	}
 	r.Notes = append(r.Notes, keyNotes...)
+	// invoking exposureOverrides last, once every patch is written, to read each Service, Ingress and Gateway as the target gets it, its defined in exposureoverride.go
+	t.exposureOverrides(objs)
 	if len(t.stops) > 0 {
-		return nil, fmt.Errorf("the target profile can't be applied as written:\n  - %s", strings.Join(t.stops, "\n  - "))
+		// the profile is named only where there's one, a stop can come from the export or a value SetDrift wrote too
+		what := "the target profile"
+		if src.Profile == nil {
+			what = "the translation"
+		}
+		return nil, fmt.Errorf("%s can't be applied as written:\n  - %s", what, strings.Join(t.stops, "\n  - "))
 	}
 	r.Patches = slices.DeleteFunc(r.Patches, func(p Patch) bool { return len(p.Ops) == 0 && !p.Delete })
 	for _, id := range t.kept {
@@ -810,6 +842,12 @@ type translator struct {
 	defined capability.Defined
 	// ingressFacts are the export's IngressClasses, IngressClassParams and NginxIngressControllers, what an Ingress's controller reads besides the Ingress
 	ingressFacts *capability.IngressFacts
+	// meant is the exposure each Service and Ingress has on the source, read or chosen, by Kind/namespace/name, which the written object must not exceed
+	meant map[string]string
+	// chose is the exposure a decision or the mode gave each Service and Ingress on the source, by Kind/namespace/name, which counts as its proof where the source's own controllers prove nothing
+	chose map[string]string
+	// pending are the Services and Ingresses whose exposure is undecided on the source because a decision or stop they raised holds the translation, by Kind/namespace/name, the only ones the written object isn't checked against yet
+	pending map[string]bool
 	// classAsked is the exposure chosen for each Ingress decision, an IngressGroup or a class whose exposure the export cant show, by its feature, empty while undecided
 	classAsked map[string]string
 	// idleDefault are the load balancer Services moving between clouds that set no idle timeout, by namespace/name
@@ -834,8 +872,12 @@ type translator struct {
 	nodes *Nodes
 	// ingressesKnown tells if the export holds every Ingress the source ran
 	ingressesKnown bool
+	// backstopOff is the Source's, for the tests that prove each layer before the written exposure's check alone
+	backstopOff bool
 	// runtimeClasses are the export's RuntimeClasses, by name, for the nodes a Pod naming one runs on
 	runtimeClasses map[string]map[string]any
+	// gatewayClasses are the export's GatewayClasses' controllerNames, by name, for how a Gateway's controller picks the annotations it copies
+	gatewayClasses map[string]string
 	// ingressMoved says an Ingress was moved to the target's class, so a variant needing its IngressClass written gets it
 	ingressMoved bool
 	// httpsSvc are the backend Services that speak HTTPS where only some of an Ingress's backends do, given the target's backend protocol after the objects
@@ -924,6 +966,24 @@ func (t *translator) decide(d Decision) string {
 	return d.choice()
 }
 
+// decidedHow says how a decision's answer came, for a Why, ", as decided" when a person chose it in translate-decisions.yaml, else that its default applied and where to change it
+func (t *translator) decidedHow(feature string) string {
+	for i := len(t.r.Decisions) - 1; i >= 0; i-- {
+		if d := t.r.Decisions[i]; d.Feature == feature {
+			if d.Choose != "" {
+				return ", as decided"
+			}
+			break
+		}
+	}
+	return " by default (change it in " + DecisionsFile + ")"
+}
+
+// waits counts what holds the translation so far, its undecided decisions and its stops
+func (t *translator) waits() int {
+	return len(t.r.Undecided()) + len(t.stops)
+}
+
 // foreign tells if a value is owned only by platforms other than the target
 func (t *translator) foreign(owners []platform.Distribution) bool {
 	return len(owners) > 0 && !slices.Contains(owners, t.to)
@@ -1000,7 +1060,12 @@ func (t *translator) object(o *unstructured.Unstructured) {
 	o, t.unknown = t.unknownSourceKeys(&p, ref, o)
 	// invoking the kind's handler, if translate has one for it, theyre registered in handlers below
 	if h := handlers[gvk.Group+"/"+gvk.Kind]; h != nil {
+		waits := t.waits()
 		h(t, &p, ref, o)
+		// checking if the handler left the exposure undecided and raised a decision or stop of its own, if so that holds the translation, and only then is the written object's check left until its answered
+		if x, ok := t.meant[gvk.Kind+"/"+qualified(o)]; ok && x == "" && t.waits() > waits {
+			t.pending[gvk.Kind+"/"+qualified(o)] = true
+		}
 	}
 	// invoking placement to rewrite the node pool and spot labels a Pod template asks for, its defined in placement.go
 	t.placement(&p, ref, o)
@@ -3066,6 +3131,8 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		return
 	}
 	ann := o.GetAnnotations()
+	// asked counts the decisions so far, so those this Service raises can be told apart
+	asked := len(t.r.Decisions)
 	// failing closed, on a known source only its own cloud's keys did anything, so every other cloud's load balancer key goes before anything else reads the Service, the target's own included, and each is said as ignored
 	// the target then gets only the keys translate writes below from what the source's own controller did, and a translation within one cloud keeps them, theyre the source's own
 	// own is the annotations the source's controller read, exposure still reads them all, a reading already ignores other clouds' keys but for the cloud whose class the Service names
@@ -3092,9 +3159,24 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		exp, source, why = Internal, "your decision on "+t.tgt.Name+"'s own keys, from an export that doesn't say its cloud", ""
 	}
 	// checking if the exposure couldn't be read, if so the user decides, with no default, told why
+	// checking if the source platform isn't known and no cloud's exposure key says anything, if so internal is only the safe reading, the target's default may be public, so its asked with internal as the default
+	// a target-access decision that kept it internal already answered it
+	if exp == Internal && forced != Internal && t.m.For(t.from) == nil && !slices.ContainsFunc(slices.Collect(maps.Keys(ann)), func(k string) bool {
+		return slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.IsExposureKey(k) })
+	}) {
+		exp, why = "", "The export doesn't say which cloud it came from, and no exposure key on it says internal or external"
+	}
+	// decided says the decision below gives the exposure, so target-defaults doesn't ask of it again
+	decided := exp == ""
 	if exp == "" {
 		what := fmt.Sprintf("%s's load balancer exposure can't be read. %s. Choose internal or external for %s. An internal load balancer must never become public by a guess", ref, why, t.tgt.Name)
-		exp = t.decide(Decision{Feature: "exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Basis: Fingerprint(o.Object)})
+		// with no source platform nothing proves it public, so its written internal by default, else the translation holds for the answer
+		def := ""
+		if t.m.For(t.from) == nil {
+			def = Internal
+			what = fmt.Sprintf("%s's load balancer exposure can't be read. %s. With no source platform nothing proves it public, so it's written internal on %s by default. Choose external only if it should be reachable from the internet", ref, why, t.tgt.Name)
+		}
+		exp = t.decide(Decision{Feature: "exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Default: def, Basis: Fingerprint(o.Object)})
 		source = "your decision"
 	}
 	want := t.tgt.Translate.LoadBalancer.Class
@@ -3108,7 +3190,8 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		}
 	}
 	// checking if the mode takes the target's defaults, if so the target's default exposure is written, for its class where it has one, targetExposure is in modes.go
-	if exp != "" && t.mode == ModeTargetDefaults && forced != Internal {
+	// an exposure the decision above gave is the answer, so target-defaults asks nothing more of it under the same feature
+	if exp != "" && !decided && t.mode == ModeTargetDefaults && forced != Internal {
 		lb := t.tgt.Translate.LoadBalancer
 		def := lb.Default
 		if d, ok := lb.ClassDefaults[want]; ok && want != "" {
@@ -3116,6 +3199,8 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		}
 		exp, source = t.targetExposure("exposure/"+qualified(o), ref, exp, def, o.Object)
 	}
+	// the exposure is undecided until its written below
+	t.meant["Service/"+qualified(o)] = ""
 	// invoking serviceTLS and serviceAccess for whether it refused plain connections and who it let in, theyre defined in access.go
 	if t.serviceTLS(p, ref, o, own) {
 		return
@@ -3233,14 +3318,18 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	case typ == "LoadBalancer":
 		t.idleDefault = append(t.idleDefault, qualified(o))
 	}
+	// the exposure on the source, empty while its undecided, which the written object is checked against
+	t.meant["Service/"+qualified(o)] = exp
+	// invoking personChose for an exposure a person answered, never a default or the mode, its defined in exposureoverride.go
+	if t.personChose(asked) && exp != "" {
+		t.chose["Service/"+qualified(o)] = exp
+	}
 	// checking if the exposure is still undecided, if so its exposure isn't written, the translation stops for the decision
 	if exp == "" {
 		return
 	}
-	wantAnn := t.tgt.Translate.LoadBalancer.External
-	if exp == "internal" {
-		wantAnn = t.tgt.Translate.LoadBalancer.Internal
-	}
+	// invoking exposureAnnotations for what writes the exposure, its defined below
+	wantAnn := t.exposureAnnotations(exp, classAfter(p, cls))
 	// the target's own exposure keys the Service carries and the translation doesn't write go, so none of them can build another exposure than the one written
 	// like GKE's networking.gke.io/load-balancer-type: Internal on a Service the user chose external for, where external writes no key
 	for _, k := range t.tgt.Translate.LoadBalancer.ExposureKeys() {
@@ -3267,6 +3356,30 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 }
 
+// exposureAnnotations gives back the annotations that write exposure exp on the target, for a Service with class cls once patched
+// an internal one naming no class gets the internal value of each key the target's own cloud provider reads that the exposure doesn't write, so every controller that may serve it builds it internal
+// within EKS, the legacy provider reads only aws-load-balancer-internal, so a Service written with the scheme alone would come out public there
+func (t *translator) exposureAnnotations(exp, cls string) map[string]string {
+	lb := t.tgt.Translate.LoadBalancer
+	if exp != Internal {
+		return lb.External
+	}
+	out := maps.Clone(lb.Internal)
+	if out == nil {
+		out = map[string]string{}
+	}
+	if cls != "" {
+		return out
+	}
+	for _, k := range lb.ExposureKeys() {
+		if _, written := out[k.Annotation]; written || !slices.Contains(lb.ProviderKeys, k.Annotation) || len(k.InternalValues) == 0 {
+			continue
+		}
+		out[k.Annotation] = k.InternalValues[0]
+	}
+	return out
+}
+
 // matchClass takes a Service's patch, its class on the source, the exposure written and its annotations, and makes the class the target keeps build that exposure
 // a class whose controller doesn't read the annotations written decides alone, like GKE's l4-regional-external, which ingress-gce reads before networking.gke.io/load-balancer-type
 // so a class building the other exposure becomes the target's class for this one, its counterpart, or goes when the target has none
@@ -3281,6 +3394,10 @@ func (t *translator) matchClass(p *Patch, cls, exp string, written map[string]st
 	// checking if the class's controller reads one of the annotations written, if so they decide and the class agrees
 	if slices.ContainsFunc(lb.ClassKeys[kept], func(k string) bool { _, w := written[k]; return w }) {
 		return
+	}
+	// a class of the target profile's that would build an internal Service public is refused, never asked about, and the note names it
+	if c, ok := t.profileLBClass(); ok && c == kept && exp == Internal {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the target profile's target.loadBalancerClass %s was refused for it, %s builds that class %s whatever the annotations say, and it's internal. Nothing was asked", p.Kind+" "+strings.TrimPrefix(p.Namespace+"/"+p.Name, "/"), kept, t.tgt.Name, builds))
 	}
 	if other := lb.ClassCounterparts[kept]; other != "" && lb.ClassDefaults[other] == exp {
 		setClass(p, other)
@@ -3480,10 +3597,15 @@ func hasAddedAnnotations(p *Patch) bool {
 	return slices.ContainsFunc(p.Ops, func(o Op) bool { return o.Op == "add" && o.Path == "/metadata/annotations" })
 }
 
-// exposure reads a Service's exposure on the platform that owns its class or annotations, else on the source platform, and says what it went by and, for a decision, why, invoking SourceExposure, its defined in pkg/capability/readers.go
+// exposure reads a Service's exposure on the source by only the keys the source's own controllers read, as ExposureProof does, and says what it went by and, for a decision, why, invoking SourceExposure, its defined in pkg/capability/readers.go
 // the source's components count, a Service naming no class from a source running a class mutator, or one whose components aren't known, may have taken an internal class there
+// another cloud's exposure key is one the source ignored, so it says neither internal nor public, ForeignExposureKeys names them
 func (t *translator) exposure(cls string, ann map[string]string) (exposure, source, why string) {
-	return t.m.SourceExposure(cls, ann, t.from, t.comps)
+	own := maps.Clone(ann)
+	for _, k := range t.m.ForeignExposureKeys(cls, ann, t.from) {
+		delete(own, k)
+	}
+	return t.m.SourceExposure(cls, own, t.from, t.comps)
 }
 
 // identity records the decision for a ServiceAccount carrying another platform's cloud identity
