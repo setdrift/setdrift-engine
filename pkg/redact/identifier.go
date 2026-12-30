@@ -19,8 +19,6 @@ var (
 	shaName = regexp.MustCompile(`sha(1|224|256|384|512)-([0-9a-f]+)`)
 	// assignedBefore matches a name and = or : at the end of what comes before a UUID, like client_id= or "token": ", its group is the name
 	assignedBefore = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_.\-]*)["']?[ \t]*[=:][ \t]*["']?$`)
-	// joinedBefore matches a word and the - _ . / or spaces that join it to a UUID, like pvc-, token. or password then a space, its group is the word
-	joinedBefore = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)(?:[_./-]|[ \t]+)$`)
 	// idName matches a name that says its value is an id, ending in id, uid, uuid or guid, like client_id or subscriptionId, or naming a subscription, a tenant or an account
 	idName = regexp.MustCompile(`(?i:(?:^|[^a-z])(?:id|uid|uuid|guid|ids|subscriptions?|tenant|account)$)|[a-z0-9](?:Id|ID|Ids|IDs|Uid|UID)$`)
 )
@@ -70,10 +68,101 @@ func uuidKept(before string) bool {
 	if g := assignedBefore.FindStringSubmatch(before); g != nil {
 		return idName.MatchString(g[1]) && !secretName(g[1])
 	}
-	if g := joinedBefore.FindStringSubmatch(before); g != nil {
-		return !secretName(g[1])
+	// checking each word before it, a secret-like one anywhere, like token (<uuid>), token--<uuid> or secrets/prod/<uuid>, means its a credential
+	for _, w := range strings.FieldsFunc(before, func(r rune) bool { return !(r == '_' || r < 0x80 && alnum(byte(r))) }) {
+		if secretName(w) {
+			return false
+		}
 	}
 	return true
+}
+
+// errorUUIDs takes error text and gives it back with each UUID that isnt in a place that names a resource as Placeholder, failing closed
+// the places are an ARM ID's path, /subscriptions/<uuid> and every segment after it, an AWS ARN, an Azure subscription or tenant after those words, a volume or snapshot content Kubernetes names pvc-<uuid> or snapcontent-<uuid>, and a field whose name says its value is a request's,
+// a correlation's, a client's, a tenant's, a subscription's or an object's id, like requestId: <uuid> or Correlation ID: <uuid>
+// a UUID anywhere else is hidden, after the token is, in parentheses, in secrets/prod/<uuid>, and so is one in an id field after a secret-like word on its line or the line before
+func errorUUIDs(s string) string {
+	if !strings.Contains(s, "-") {
+		return s
+	}
+	locs := uuidIn.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range locs {
+		// invoking errorUUIDKept, its defined below
+		if errorUUIDKept(s, m[0], m[1]) {
+			continue
+		}
+		b.WriteString(s[last:m[0]])
+		b.WriteString(Placeholder)
+		last = m[1]
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// idFieldName matches the name before a UUID in error text, one or two words then : or =, quoted or not, like requestId: or "Correlation ID": , its group is the name
+var idFieldName = regexp.MustCompile(`([A-Za-z][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z][A-Za-z0-9_.\-]*)?)["']?[ \t]*[=:][ \t]*["']?$`)
+
+// idFields are the names, in lower case with only letters, whose value is a resource's or a request's id, a UUID after one is kept
+var idFields = []string{"requestid", "correlationid", "clientid", "tenantid", "subscriptionid", "objectid", "principalid", "appid", "applicationid", "activityid", "operationid", "trackingid", "traceid"}
+
+// errorUUIDKept tells if the UUID from i to j of error text s is in a place that names a resource, and no secret-like word comes before it on its line or the line before
+func errorUUIDKept(s string, i, j int) bool {
+	if !unglued(s, i, j) {
+		return false
+	}
+	// the word the UUID is in, from the space before it
+	ws := strings.LastIndexAny(s[:i], " \t\n\r\"'(") + 1
+	word := strings.ToLower(s[ws:i])
+	if strings.HasPrefix(word, "/subscriptions/") || strings.HasPrefix(word, "subscriptions/") || strings.HasPrefix(word, "arn:aws") {
+		return true
+	}
+	// checking if SetDrift's own words name it, a subscription <uuid> or a tenant <uuid>, the Azure subscription or Entra tenant ID
+	if before := strings.ToLower(strings.TrimRight(s[:i], " ")); ws == i && (strings.HasSuffix(before, " subscription") || strings.HasSuffix(before, " tenant")) && len(s[:i])-len(strings.TrimRight(s[:i], " ")) == 1 {
+		return true
+	}
+	// checking if its a name Kubernetes makes from an object's UID, a claim's volume pvc-<uuid> or a snapshot's content snapcontent-<uuid>, alone or under a domain or a namespace
+	for _, p := range []string{"pvc-", "snapcontent-"} {
+		if rest, ok := strings.CutSuffix(word, p); ok && (rest == "" || strings.HasSuffix(rest, "/")) {
+			return true
+		}
+	}
+	// the line before and this line, up to the UUID, a secret-like word in them means the field could be a secret, like secretId or a requestId after token:
+	start := strings.LastIndexAny(s[:i], "\n\r")
+	if start >= 0 {
+		start = strings.LastIndexAny(s[:start], "\n\r") + 1
+	} else {
+		start = 0
+	}
+	// invoking secretName on each word, its defined in names.go
+	for _, w := range strings.FieldsFunc(s[start:i], func(r rune) bool { return !(r == '_' || r == '-' || r < 0x80 && alnum(byte(r))) }) {
+		if secretName(w) {
+			return false
+		}
+	}
+	// checking if a field that names an id comes right before it
+	lineStart := strings.LastIndexAny(s[:i], "\n\r") + 1
+	if g := idFieldName.FindStringSubmatch(s[lineStart:i]); g != nil {
+		name := strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' {
+				return r
+			}
+			return -1
+		}, strings.ToLower(g[1]))
+		for _, f := range idFields {
+			if strings.HasSuffix(name, f) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // unglued tells if the range from i to j of s has no letter or digit right before or after it, so an id glued into a longer run, like xvol-<id> or <uuid>ab, is no id

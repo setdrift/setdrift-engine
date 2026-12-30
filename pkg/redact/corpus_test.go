@@ -6,18 +6,25 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/ed25519"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"hash/fnv"
+	"math/big"
 	"math/rand/v2"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
@@ -109,11 +116,23 @@ func loadCorpus(t *testing.T) []corpusCase {
 	return out
 }
 
+// corpusCert is a real certificate in PEM, which parses as one, from a fixed key so its the same each run
+var corpusCert = sync.OnceValue(func() string {
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "shop"}, NotBefore: time.Unix(0, 0).UTC(), NotAfter: time.Unix(1<<32, 0).UTC()}
+	der, err := x509.CreateCertificate(nil, tmpl, tmpl, key.Public(), key)
+	if err != nil {
+		panic(err)
+	}
+	return strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+})
+
 // fill takes a corpus value and its case id and gives back the value with line breaks, random parts and base64 parts filled in
 func fill(v, id string) string {
 	h := fnv.New64a()
 	h.Write([]byte(id))
 	rng := rand.New(rand.NewPCG(h.Sum64(), 1))
+	v = strings.ReplaceAll(v, "«cert»", corpusCert())
 	v = strings.ReplaceAll(v, "«nl»", "\n")
 	v = strings.ReplaceAll(v, "«pk»", "PRIVATE"+" KEY")
 	v = strings.ReplaceAll(v, "«uuid»", "«H8»-«H4»-4«H3»-a«H3»-«H12»")

@@ -16,13 +16,18 @@ func TestIdentifierProbes(t *testing.T) {
 	keep := []string{
 		"instance i-0123456789abcdef0 eni-0123456789abcdef0 sg-0a1b2c3d subnet-0123456789abcdef0",
 		"/subscriptions/" + uid + "/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-" + uid,
-		"sha256-" + sha, "disk-" + uid, "snapshot-" + uid, "data-" + uid,
-		"subscription " + uid, "arn:aws:iam::123456789012:role/shop",
+		"sha256-" + sha, "arn:aws:iam::123456789012:role/shop", "subscription " + uid,
 	}
 	for _, k := range keep {
 		got := Scrub(fmt.Errorf("reading %s: %w", k, errors.New("boom")))
 		if !strings.Contains(got, k) {
 			t.Errorf("KEEP lost %q: %q", k, got)
+		}
+	}
+	// a UUID outside an ARM ID, an ARN or an id field names nothing error text can vouch for, so its hidden (errorUUIDs in identifier.go)
+	for _, k := range []string{"disk-" + uid, "snapshot-" + uid, "data-" + uid} {
+		if got := Scrub(fmt.Errorf("reading %s: %w", k, errors.New("boom"))); strings.Contains(got, uid) {
+			t.Errorf("KEPT %q: %q", k, got)
 		}
 	}
 	hide := map[string]string{

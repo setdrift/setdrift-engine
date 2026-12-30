@@ -414,14 +414,20 @@ func outside(err error) (string, bool) {
 // Scrub takes any error and gives back its text with each error in it an API server, a webhook or the network gave in ErrorText's form, SetDrift's own wording around them kept
 // the words kept go through keptWords, its defined in keptwords.go
 // its what the terminal and the logs print, invoking errclass.Replace, its defined in internal/errclass/errclass.go, an error whose text isnt found in the whole is given in ErrorText's form alone
+// a UUID in the text is kept only where errorUUIDs allows one, its defined in identifier.go
 func Scrub(err error) string {
+	return errorUUIDs(scrubKeys(err))
+}
+
+// scrubKeys is Scrub before errorUUIDs, the words judged as every key judge judges them, so the judges can be held to agree
+func scrubKeys(err error) string {
 	return errclass.ReplaceKept(err, outside, keptWords)
 }
 
 // ScrubHiding is Scrub with hide run on the words kept before they're made safe, like a KeyHider's Hide, so a key in them comes out as its stand-in rather than cut by the shapes keptWords takes out
 // what describe gives, an API server's answer or a network error, isnt run through hide, so the caller hides the whole after too
 func ScrubHiding(err error, hide func(string) string) string {
-	return errclass.ReplaceKept(err, outside, func(s string) string { return keptWords(hide(s)) })
+	return errorUUIDs(errclass.ReplaceKept(err, outside, func(s string) string { return keptWords(hide(s)) }))
 }
 
 // Copyright The SetDrift Authors

@@ -89,7 +89,8 @@ var parityJudges = map[string]func(k string) (shown string, flagged bool){
 	},
 	"Scrub": func(k string) (string, bool) {
 		// the key is a word on its own, with a space either side, so Scrub judges the same word the others do
-		s := Scrub(fmt.Errorf("reading %s for shop: %w", k, errors.New("boom")))
+		// scrubKeys is Scrub before its UUID pass, which keeps a UUID only where error text names a resource (errorUUIDs in identifier.go)
+		s := scrubKeys(fmt.Errorf("reading %s for shop: %w", k, errors.New("boom")))
 		return s, !strings.Contains(s, k)
 	},
 }

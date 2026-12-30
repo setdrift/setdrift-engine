@@ -153,7 +153,7 @@ func secretWhole(s string) bool {
 		s = escapedMark.ReplaceAllStringFunc(s, unescapeMark)
 	}
 	// invoking idShape to check if its a part shaped like a key or an ID, a long run of letters with digits, hex or a UUID, and lettersToken for a random one with no digit, theyre defined below
-	return s != Placeholder && (idShape(s) || lettersToken(s) || judge(s) != "")
+	return s != Placeholder && (idShape(s) || lettersToken(s) || judgeAs(s, false) != "")
 }
 
 // escapedMark matches a slash, a plus or an equals sign escaped at any depth, one or more backslashes then /, u002f, u002b or u003d

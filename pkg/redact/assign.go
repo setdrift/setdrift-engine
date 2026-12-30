@@ -80,7 +80,10 @@ func secretFlag(s string) bool {
 // judge takes a string with no name to go on and tells why its a secret, or empty when it isnt one
 // its a credential by pattern, an assignment to a secret-like name, either of those once decoded, or a random-looking token
 // a pointer to a cloud secret manager, like a Secrets Manager ARN, names a secret rather than holding one
-func judge(s string) string {
+func judge(s string) string { return judgeAs(s, true) }
+
+// judgeAs is judge of a value, or of a name or key when value is false, whose config-file pass runs only on one of more than one line or that starts as JSON does, and never hides it for not parsing
+func judgeAs(s string, value bool) string {
 	// checking if its a pointer, if so its not a secret, pointer is defined in names.go
 	if pointer.MatchString(s) {
 		return ""
@@ -94,8 +97,8 @@ func judge(s string) string {
 		return why
 	}
 	// checking if it holds a config file, if so each line and key in it is judged as a top-level value is, invoking holdsPayload and payloadSecrets, theyre defined in payload.go
-	if holdsPayload(s) {
-		_, why := payloadSecrets(s)
+	if value && holdsPayload(s) || !value && keyPayload(s) {
+		_, why := payloadSecretsAs(s, value)
 		return why
 	}
 	return ""

@@ -1861,5 +1861,18 @@ func printable(s string) bool {
 	return true
 }
 
+// atLen gives back the length of the @ a string starts with, plain, %40 or %2540 in any case, or 0 when it starts with none
+func atLen(s string) int {
+	switch {
+	case strings.HasPrefix(s, "@"):
+		return 1
+	case len(s) >= 3 && s[0] == '%' && s[1:3] == "40":
+		return 3
+	case len(s) >= 5 && strings.EqualFold(s[:5], "%2540"):
+		return 5
+	}
+	return 0
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

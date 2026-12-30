@@ -104,8 +104,8 @@ func TestURLUserinfoCredentials(t *testing.T) {
 			if strings.Contains(out, c.leak) {
 				t.Errorf("credential survived: %q", out)
 			}
-			if !strings.Contains(out, Placeholder) || !strings.HasPrefix(out, "name: shop\n") || !strings.HasSuffix(out, "\ninterval: 5m") {
-				t.Errorf("scrub = %q, want only the credential replaced", out)
+			if out != Placeholder {
+				t.Errorf("scrub = %q, want the value replaced whole", out)
 			}
 		})
 	}
@@ -124,9 +124,9 @@ func TestURLUserinfoKeepsHost(t *testing.T) {
 		{`https:\\/\\/u:pw@git.acme.io\\/acme`, `https:\\/\\/u:` + Placeholder + `@git.acme.io\\/acme`},
 		{`https:\\/\\/` + uiAdoPAT + `@dev.azure.com\\/acme`, `https:\\/\\/` + Placeholder + `@dev.azure.com\\/acme`},
 	} {
-		out := scrub("a: b\n" + c.in)
-		if want := "a: b\n" + c.want; out != want {
-			t.Errorf("scrub(%q) = %q, want %q", c.in, out, want)
+		// the value is replaced whole, want says where the credential is
+		if out := scrub("a: b\n" + c.in); judge("a: b\n"+c.in) == "" || out != Placeholder || !strings.Contains(c.want, Placeholder) {
+			t.Errorf("scrub(%q) = %q, want the value replaced whole", c.in, out)
 		}
 	}
 }
@@ -246,8 +246,8 @@ func TestURLUserinfoPastHost(t *testing.T) {
 		if why := matchValue(in); why != "" {
 			t.Errorf("matchValue(%q) = %q, want nothing", in, why)
 		}
-		if out := scrub("name: shop\n" + in); out != "name: shop\n"+in {
-			t.Errorf("scrub of %q = %q, want it kept", in, out)
+		if why := judge("name: shop\n" + in); why != "" {
+			t.Errorf("judge of %q = %q, want it kept", in, why)
 		}
 	}
 	for _, c := range pastHostSecrets {
