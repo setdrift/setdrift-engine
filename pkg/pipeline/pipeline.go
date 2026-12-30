@@ -97,6 +97,10 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 		return nil, fmt.Errorf("collect: %w", err)
 	}
 
+	// invoking resource.WithServerTime to carry the API server's time, when the collector read it, its defined in pkg/resource/resource.go
+	if !res.ServerTime.IsZero() {
+		ctx = resource.WithServerTime(ctx, res.ServerTime)
+	}
 	objs := res.Objects
 	// cloning before appending, so the caller's Findings backing array is not written into
 	meta.Findings = append(slices.Clone(meta.Findings), res.Findings...)

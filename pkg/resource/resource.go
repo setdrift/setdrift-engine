@@ -282,6 +282,21 @@ func CaptureTime(ctx context.Context) (time.Time, bool) {
 	return t, ok && !t.IsZero()
 }
 
+// serverTimeKey is the context key the API server's time is stored under
+type serverTimeKey struct{}
+
+// WithServerTime takes a context and the API server's time during the capture, from its responses' Date header, and gives back a context carrying it
+// a stage comparing the server's own timestamps, like managedFields write times, compares them with it rather than with this machine's clock, which can be off
+func WithServerTime(ctx context.Context, t time.Time) context.Context {
+	return context.WithValue(ctx, serverTimeKey{}, t)
+}
+
+// ServerTime takes a context and gives back the time WithServerTime set, and false when none was set or it is zero
+func ServerTime(ctx context.Context) (time.Time, bool) {
+	t, ok := ctx.Value(serverTimeKey{}).(time.Time)
+	return t, ok && !t.IsZero()
+}
+
 // readScopeKey is the context key the read scope is stored under, its own type so no other package's key can collide with it
 type readScopeKey struct{}
 

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -268,6 +269,10 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 		res.warnError("SERVER_VERSION_UNKNOWN", "", err)
 	} else {
 		res.KubernetesVersion = v.GitVersion
+	}
+	// checking if discovery tells the API server's time, as internal/discover's client does from the Date header, if so its kept for the stages that judge ages
+	if st, ok := c.Discovery.(interface{ ServerTime() (time.Time, bool) }); ok {
+		res.ServerTime, _ = st.ServerTime()
 	}
 	// invoking discover to find every listable type, its defined below
 	discovered, kinds, unavailable, err := c.discover(ctx, res)
