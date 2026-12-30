@@ -50,7 +50,8 @@ func decodedText(s string) (text, how string, ok bool) {
 // decodedTextWith is decodedText inflating with unzip, which takes the encoding's name, the word and its bytes and gives back what gunzip does, so a Reading inflates each word once
 func decodedTextWith(s string, unzip func(how, word string, b []byte) ([]byte, string, bool)) (text, how string, ok bool) {
 	// checking if its too short to be worth decoding, or not a single word of the characters encodings use
-	if len(s) < minDecoded || !tokenShape.MatchString(s) {
+	// invoking encodedShape, the cheap check first, its defined below
+	if len(s) < minDecoded || !encodedShape(s) {
 		return "", "", false
 	}
 	// trying each encoding in turn, the first that decodes to text wins
@@ -75,6 +76,21 @@ func decodedTextWith(s string, unzip func(how, word string, b []byte) ([]byte, s
 		}
 	}
 	return "", "", false
+}
+
+// encodedShape tells in one pass over the bytes if s could be hex, base32, base64 or base64url: their alphabets then any padding,
+// a value with a dot, a colon, a tilde, any other byte, or an equals sign before its end decodes in none of them, so its never decoded
+func encodedShape(s string) bool {
+	end := len(strings.TrimRight(s, "="))
+	if end == 0 {
+		return false
+	}
+	for i := 0; i < end; i++ {
+		if c := s[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // decoder is one encoding decodedText tries, its name for the finding and how to undo it
@@ -228,6 +244,16 @@ func hasUpper(s string) bool { return strings.IndexFunc(s, unicode.IsUpper) >= 0
 // it decodes each encoded word in a longer value, a URL-encoded value, and JSON text one level deep
 // it judges by one set of patterns, or both when ps is nil
 func decodePassesIn(ps *patternSet, s string) string {
+	// invoking decodeWordPassesIn for the passes before the JSON one, its defined below
+	if why := decodeWordPassesIn(ps, s); why != "" {
+		return why
+	}
+	// invoking jsonWhy to judge JSON text by its keys, its defined below
+	return jsonWhy(s)
+}
+
+// decodeWordPassesIn is decodePassesIn without its JSON pass, for a value the config file judge reads as JSON, with its names at every depth (judgeJSON in payload.go)
+func decodeWordPassesIn(ps *patternSet, s string) string {
 	// going through the words that could be encoded, when the value is more than that one word, invoking encodedWords, its defined below
 	for _, w := range encodedWords(s) {
 		// checking if its the whole value, decodedText saw that already
@@ -250,8 +276,7 @@ func decodePassesIn(ps *patternSet, s string) string {
 			}
 		}
 	}
-	// invoking jsonWhy to judge JSON text by its keys, its defined below
-	return jsonWhy(s)
+	return ""
 }
 
 // jsonWhy takes a value and, when its JSON text, tells why its a secret by the names in it, like {"dbPass":"x"}, or empty when it isnt one
@@ -275,12 +300,18 @@ func jsonWhy(s string) string {
 	// invoking jsonNamed to look for a secret-like name with a value, its defined below
 	// the name is shown only when its a plain name that doesnt look like a secret, as any other could be one, invoking secretLabel, its defined in label.go
 	if name := jsonNamed(v); name != "" {
-		if !plainJSONName.MatchString(name) || secretLabel(name) {
-			return "a secret-like key in JSON text"
-		}
-		return "secret-like key " + name + " in JSON text"
+		// invoking jsonKeyWhy, its defined below
+		return jsonKeyWhy(name)
 	}
 	return ""
+}
+
+// jsonKeyWhy is why a value under a secret-like key in JSON text is a secret, the name shown only when its a plain name that doesnt look like a secret, as any other could be one, invoking secretLabel, its defined in label.go
+func jsonKeyWhy(name string) string {
+	if !plainJSONName.MatchString(name) || secretLabel(name) {
+		return "a secret-like key in JSON text"
+	}
+	return "secret-like key " + name + " in JSON text"
 }
 
 // plainJSONName matches a key in JSON text thats safe to show, letters, digits and a few separators, short enough to be a name

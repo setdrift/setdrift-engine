@@ -36,6 +36,12 @@ A newer version can catch what an older one missed. To find the credentials left
 
 If you find a credential SetDrift should have caught, report it as a security issue (see [SECURITY.md](https://github.com/setdrift/setdrift-engine/security/policy)).
 
+### Keys that look like secrets
+
+Some keys look like credentials themselves, like an annotation named with a long random token. SetDrift shows each such key as a stand-in, like `redacted-key-482913`, in everything it prints and in every README, RESTORE.md, report and finding it writes. The manifests keep the key as the cluster has it, so they still apply, and so do the files SetDrift reads back, like `translate-decisions.yaml` and `.setdrift-export`, which hide the key only in their text for people.
+
+A stand-in is made from the cluster's name and its kube-system Namespace's ID. So one key has the same stand-in in a cluster's export, its translations and `setdrift verify`, and a different one in another cluster's. `setdrift diff` makes its stand-ins from both snapshots and when each was taken, so two diffs of different snapshots show one key with different stand-ins. When an export's `.setdrift-export` can't be read, the stand-ins are made from the cluster's directory name instead.
+
 ## What an export writes for Secrets
 
 - Secrets, and any other resource holding what looks like a secret value (a password in an env var or a config file), are written under `redacted/` for reference only, with the values replaced by `SETDRIFT_REDACTED`. Applying them would overwrite the real values, so no `kustomization.yaml` lists them, and the `.yaml.redacted` extension keeps `kubectl apply -R`, Argo CD and Flux from picking them up. The export's README names the resources other than Secrets held back this way, and where their values are: move those values into Secrets, and the next export includes them.

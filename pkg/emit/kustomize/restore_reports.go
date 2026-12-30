@@ -51,7 +51,8 @@ func (d *restoreData) identityReports(out *outDir) error {
 			if err != nil {
 				return err
 			}
-			if err := out.write(filepath.Join(dir, r.File()), append(b, '\n')); err != nil {
+			// invoking out.writeObject to write it as it is, translate reads it back and it holds no object's keys, its defined in kustomize.go
+			if err := out.writeObject(filepath.Join(dir, r.File()), append(b, '\n')); err != nil {
 				return err
 			}
 		}

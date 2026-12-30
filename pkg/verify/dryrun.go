@@ -173,6 +173,8 @@ func (c DynamicCluster) DryRunApply(ctx context.Context, gvr schema.GroupVersion
 type DryRunVerifier struct {
 	// Cluster is the cluster the export is checked against
 	Cluster Cluster
+	// Hide is given the keys of each live object read, so the text verify writes shows the ones that look like secrets as their stand-ins too, nil is given none
+	Hide *redact.KeyHider
 	// Mapper maps each kind in the export to the API resource the cluster serves it as
 	Mapper meta.RESTMapper
 	// Concurrency is how many resources are checked at once, zero means 8
@@ -783,6 +785,8 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		return nil, fmt.Errorf("%s: %w", ref, redact.Described(err))
 	}
 	*seen = live
+	// the live object's keys are hidden in what verify writes, as the export's are
+	v.Hide.AddObject(live.Object)
 	// invoking lostFields and checking if the export lost the live object's entire spec or data, which the apply wouldnt notice, its defined below
 	if lost := lostFields(obj, live); len(lost) > 0 {
 		d, _ := diff(KindLost, "", lost...)

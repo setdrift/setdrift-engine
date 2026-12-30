@@ -892,6 +892,10 @@ func longLineHits(out *scanOut, line []byte) []string {
 			found = append(found, read.ScanValues(w)...)
 		}
 		for _, h := range found {
+			// a window starts and ends mid-value, so it never parses as JSON, the keys and values in it are what tell
+			if h.Why == redact.UnparsedWhy {
+				continue
+			}
 			if !seen[h.Why] {
 				seen[h.Why] = true
 				whys = append(whys, h.Why)

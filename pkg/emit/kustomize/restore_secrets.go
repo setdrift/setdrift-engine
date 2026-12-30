@@ -445,6 +445,11 @@ func fillInFiles(p *playbook, redacted []writtenFile, letter string) {
 	p.printf("**%s. Fill in the files** from wherever the values are kept, then apply each\n"+
 		"file. Values under `data:` are base64 (`printf %%s 'value' | base64`). Keys\n"+
 		"a controller writes are not in the files.\n\n", letter)
+	// checking if an object other than a Secret holds a value to supply, if so the step says its hidden whole, invoking countNonSecrets, its defined below
+	if countNonSecrets(redacted) > 0 {
+		p.printf("A value outside a Secret, like a config file in a ConfigMap, is hidden whole\n" +
+			"when anything in it is secret. Supply the whole value under the key listed.\n\n")
+	}
 	// listing each file with the lines to fill in
 	for _, w := range redacted {
 		r := w.resource

@@ -26,7 +26,10 @@ import (
 
 // truncate takes a string and shortens it to n runes ending in an ellipsis, so long lists fit on a terminal line
 // it counts runes and not bytes, so a multi-byte character is never cut in half
+// it hides the keys that look like secrets first, as a cut key no longer matches the hider at the writer (hideCut)
 func truncate(s string, n int) string {
+	// invoking hideCut to hide the keys of every KeyHider handed over, its defined in hidekeys.go
+	s = hideCut(s)
 	// checking if the string is longer than n runes, if so it gets cut to n-1 and the ellipsis
 	if r := []rune(s); len(r) > n {
 		return string(r[:n-1]) + "…"

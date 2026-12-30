@@ -12,6 +12,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 	"setdrift.io/setdrift-engine/pkg/verify"
@@ -45,6 +46,8 @@ type Export struct {
 	Shape Shape
 	// Warnings say when an option had nothing to act on, setdrift translate prints them on stderr
 	Warnings []string
+	// Hide hides every key that looks like a secret in the export's manifests, and the translation's equivalents, with the export's salt, in what's written about them
+	Hide *redact.KeyHider
 }
 
 // FromExport takes the cluster's directory in an export, the platform to translate for and the options, and works out the translation as setdrift translate does
@@ -85,7 +88,8 @@ func fromExport(root string, to platform.Distribution, opts Options, snap *snaps
 	if err != nil {
 		return nil, nil, err
 	}
-	in := &Export{Root: root, Info: info, From: SourcePlatform(m, info)}
+	// invoking kustomize.ExportHider for the keys of every manifest in the export, with its salt, its defined in pkg/emit/kustomize/hidekeys.go
+	in := &Export{Root: root, Info: info, From: SourcePlatform(m, info), Hide: kustomize.ExportHider(root)}
 	// invoking verify.Build to build the generic set the same way verify does, its defined in pkg/verify/dryrun.go
 	objs, err := verify.Build(root, root)
 	if err != nil {
@@ -113,6 +117,11 @@ func fromExport(root string, to platform.Distribution, opts Options, snap *snaps
 	if err != nil {
 		return nil, in, err
 	}
+	// the equivalents the translation adds are written too, so their keys are hidden in what's said about them
+	for _, a := range r.Added {
+		in.Hide.AddObject(a.Object)
+	}
+	r.Hide = in.Hide
 	return r, in, nil
 }
 

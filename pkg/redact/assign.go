@@ -97,7 +97,10 @@ func secretFlag(s string) bool {
 // judge takes a string with no name to go on and tells why its a secret, or empty when it isnt one
 // its a credential by pattern, an assignment to a secret-like name, either of those once decoded, or a random-looking token
 // a pointer to a cloud secret manager, like a Secrets Manager ARN, names a secret rather than holding one
-func judge(s string) string {
+func judge(s string) string { return judgeAs(s, true) }
+
+// judgeAs is judge of a value, or of a name or key when value is false, whose config-file pass runs only on one of more than one line or that starts as JSON does, and never hides it for not parsing
+func judgeAs(s string, value bool) string {
 	// checking if its a pointer, if so its not a secret, pointer is defined in names.go
 	if pointer.MatchString(s) {
 		return ""
@@ -106,8 +109,29 @@ func judge(s string) string {
 	if why := matchValue(s); why != "" {
 		return why
 	}
-	// invoking judgeRest for the checks after the patterns, its defined below
-	return judgeRest(s)
+	// invoking shortToken for a short random token as the whole value, its defined in entropy.go
+	if value && shortToken(s) {
+		return "a random-looking value"
+	}
+	// invoking holdsPayload to check if it holds a config file, its defined in payload.go
+	payload := value && holdsPayload(s) || !value && keyPayload(s)
+	// invoking judgeRestOf for the checks after the patterns, its defined below
+	if why := judgeRestOf(s, payload); why != "" {
+		return why
+	}
+	// checking if it holds a config file, if so each line and key in it is judged as a top-level value is, invoking payloadSecrets, its defined in payload.go
+	if payload {
+		if value {
+			return payloadSecretsAfterRest(s)
+		}
+		_, why := payloadSecretsAs(s, value)
+		return why
+	}
+	// invoking candidateWhy for each candidate in a value with no config file in it, like a token in a line of prose, its defined in candidate.go
+	if value {
+		return candidateWhy(s)
+	}
+	return ""
 }
 
 // judgeIn is judge by one set of patterns, the current or the narrow one, in every check that uses the patterns, like on decoded text
@@ -202,6 +226,28 @@ func judgeRestIn(ps *patternSet, s string) string {
 	}
 	// invoking randomLookingIn to check if its a long random token, its defined in entropy.go
 	if randomLookingIn(ps, s) {
+		return "a random-looking value"
+	}
+	return ""
+}
+
+// judgeRestOf is judgeRest, without the JSON pass when payload says the config file judge reads the value, which judges JSON's names at every depth
+func judgeRestOf(s string, payload bool) string {
+	if !payload {
+		return judgeRest(s)
+	}
+	// invoking assignedSecret, decodedText and decodeWordPassesIn, as judgeDecodedIn does, theyre defined above and in decode.go
+	if assignedSecret(s) {
+		return "a secret-like setting"
+	}
+	if text, how, ok := decodedText(s); ok {
+		if why := decodedWhyIn(nil, text, how); why != "" {
+			return why
+		}
+	} else if why := decodeWordPassesIn(nil, s); why != "" {
+		return why
+	}
+	if randomLooking(s) {
 		return "a random-looking value"
 	}
 	return ""

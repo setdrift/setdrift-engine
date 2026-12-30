@@ -14,9 +14,11 @@ import (
 	"strings"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -36,17 +38,54 @@ func writeProfile(out *outDir, s *snapshotv1alpha1.Snapshot) error {
 	if p == nil {
 		return nil
 	}
-	// invoking profileJSON to encode it, its defined below
-	j, err := profileJSON(p)
+	// invoking hideProfile and profileJSON to encode it with the keys in its text hidden, theyre defined below
+	j, err := profileJSON(hideProfile(out.hide, p))
 	if err != nil {
 		return err
 	}
-	// invoking out.write to write profile.json, its defined in kustomize.go
-	if err := out.write(filepath.Join(ProfileDir, "profile.json"), j); err != nil {
+	// invoking out.writeObject to write profile.json as encoded, its ids stay as read, its defined in kustomize.go
+	if err := out.writeObject(filepath.Join(ProfileDir, "profile.json"), j); err != nil {
 		return err
 	}
 	// invoking profileReadme to write it out for people, its defined below
 	return out.write(filepath.Join(ProfileDir, "README.md"), []byte(text.Reflow(profileReadme(s), text.ReadmeWidth)))
+}
+
+// hideProfile takes a KeyHider and a profile and gives back a copy with every key that looks like a secret hidden in the fields that can hold an object's keys
+// those are the node pools' labels and taints, the storage classes' parameters and the evidence's values, its ids, names, ranges, workloads and sources are kept as read, nil hides none
+func hideProfile(h *redact.KeyHider, p *snapshotv1alpha1.Profile) *snapshotv1alpha1.Profile {
+	if h == nil {
+		return p
+	}
+	c := proto.Clone(p).(*snapshotv1alpha1.Profile)
+	hideAll := func(ss []string) {
+		for i := range ss {
+			ss[i] = h.Hide(ss[i])
+		}
+	}
+	// going through the node pools, their labels and taints are key=value
+	for _, np := range c.GetNodePools() {
+		hideAll(np.Labels)
+		hideAll(np.Taints)
+	}
+	// going through the storage classes, a parameter's name is a key
+	for _, sc := range c.GetStorageClasses() {
+		if len(sc.Parameters) == 0 {
+			continue
+		}
+		ps := make(map[string]string, len(sc.Parameters))
+		for k, v := range sc.Parameters {
+			ps[h.Hide(k)] = h.Hide(v)
+		}
+		sc.Parameters = ps
+	}
+	// going through the evidence, its value is text that can quote a key, its source names where it was read, kept as read like a component's workload
+	for _, e := range c.GetEvidence() {
+		e.Value = h.Hide(e.Value)
+	}
+	hideAll(c.WorkloadIdentity)
+	hideAll(c.GetNetwork().GetCniSettings())
+	return c
 }
 
 // profileJSON encodes a profile as indented JSON with the schema's field names, the same bytes for the same profile

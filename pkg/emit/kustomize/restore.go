@@ -381,14 +381,14 @@ it. Set these first:
 		var pointer playbook
 		d.platformSteps(&pointer)
 		p.steps = slices.Insert(p.steps, platformAt, pointer.steps...)
-		// invoking out.write to write the aws playbook in the cloud's directory, platform/aws, its defined in kustomize.go, done is defined below
-		if err := out.write(filepath.Join(filepath.Dir(d.platDir), restoreFile), d.awsp.done()); err != nil {
+		// invoking out.writePlaybook to write the aws playbook in the cloud's directory, platform/aws, its defined in kustomize.go, done is defined below
+		if err := out.writePlaybook(filepath.Join(filepath.Dir(d.platDir), restoreFile), d.awsp.done()); err != nil {
 			return err
 		}
 		// checking if theres an EKS playbook too, if so it goes in the EKS directory
 		if d.eksp != nil {
-			// invoking out.write to write the EKS playbook, its defined in kustomize.go
-			if err := out.write(filepath.Join(d.platDir, restoreFile), d.eksp.done()); err != nil {
+			// invoking out.writePlaybook to write the EKS playbook, its defined in kustomize.go
+			if err := out.writePlaybook(filepath.Join(d.platDir, restoreFile), d.eksp.done()); err != nil {
 				return err
 			}
 		}
@@ -408,13 +408,13 @@ it. Set these first:
 		var pointer playbook
 		d.platformPointer(&pointer, q.name, q.p)
 		p.steps = slices.Insert(p.steps, platformAt, pointer.steps...)
-		// invoking out.write to write the platform's playbook in its directory, its defined in kustomize.go
-		if err := out.write(filepath.Join(d.platDir, restoreFile), q.p.done()); err != nil {
+		// invoking out.writePlaybook to write the platform's playbook in its directory, its defined in kustomize.go
+		if err := out.writePlaybook(filepath.Join(d.platDir, restoreFile), q.p.done()); err != nil {
 			return err
 		}
 	}
 	// invoking render to number the steps and writing RESTORE.md, its defined above
-	return out.write(restoreFile, p.render())
+	return out.writePlaybook(restoreFile, p.render())
 }
 
 // platformPlaybooks takes the cluster's name and the shell variables every command reads, and starts the playbooks of the source's platform with their own settings

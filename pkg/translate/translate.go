@@ -337,7 +337,10 @@ type Op struct {
 // Result is a translation, its patches, its decisions and what the README should say
 type Result struct {
 	// m is the capability map the translation was made with
-	m        *capability.Map
+	m *capability.Map
+	// Hide hides every key that looks like a secret in each text written about the translation, its files for people, its output and its errors, nil hides none
+	// the overlay's patches and objects keep the keys, the target needs them, FromExport sets it with the export's salt
+	Hide     *redact.KeyHider `json:"-"`
 	From, To platform.Distribution
 	// Mode is the mode the translation was made in, recorded in translation.yaml
 	Mode string

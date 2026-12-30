@@ -53,7 +53,7 @@ spec: {name: orders, versioning: {status: `+versioning+`}}`)
 	// writing the decisions file and reading it back
 	dir := t.TempDir()
 	// invoking WriteDecisions to write the file, its defined in write.go
-	if err := WriteDecisions(dir, r.Decisions); err != nil {
+	if err := WriteDecisions(dir, r.Decisions, nil); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, DecisionsFile))

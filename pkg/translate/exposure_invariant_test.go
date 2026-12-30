@@ -373,7 +373,7 @@ func exposureIn(t *testing.T, m *capability.Map, s lbService, from, to platform.
 				// writing the decisions with this one chosen and reading them back, as a person answering in the file
 				ds := slices.Clone(r.Decisions)
 				ds[i].Choose = o
-				if err := WriteDecisions(dir, ds); err != nil {
+				if err := WriteDecisions(dir, ds, nil); err != nil {
 					t.Fatal(err)
 				}
 				back, err := ReadDecisions(dir)
@@ -670,7 +670,7 @@ func answered(t *testing.T, m *capability.Map, s lbService, from, to platform.Di
 		}
 		ds[i].Choose = choose
 		dir := t.TempDir()
-		if err := WriteDecisions(dir, ds); err != nil {
+		if err := WriteDecisions(dir, ds, nil); err != nil {
 			t.Fatal(err)
 		}
 		back, err := ReadDecisions(dir)
