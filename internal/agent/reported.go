@@ -12,8 +12,8 @@ import (
 
 // ReportedSource is a destination that knows the values to blank, ingest does and a bucket doesnt
 type ReportedSource interface {
-	// Reported gives back the values to blank, the last known list when ingest cant be asked
-	Reported(ctx context.Context) []agentprotocol.ReportedValue
+	// Reported gives back the values to blank and the cluster's mark key, the last known list when ingest cant be asked
+	Reported(ctx context.Context) agentprotocol.ReportedValues
 }
 
 // blankReported blanks the destination's reported values in s, when it has any
@@ -22,12 +22,12 @@ func (a *Agent) blankReported(ctx context.Context, s *snapshotv1alpha1.Snapshot)
 	if !ok {
 		return
 	}
-	values := src.Reported(ctx)
-	if len(values) == 0 {
+	list := src.Reported(ctx)
+	if len(list.Values) == 0 {
 		return
 	}
-	// invoking redact.BlankReportedWidened so a stand-in or index step blanks every secret-looking sibling, the way the platform's rewrite blanks, its defined in pkg/redact/widen.go
-	n, err := redact.BlankReportedWidened(s, values)
+	// invoking redact.BlankFound so a value is found again by its mark wherever it moved, and a container it cant be found in is blanked whole, the way the platform blanks, its defined in pkg/redact/found.go
+	n, err := redact.BlankFound(s, list.Values, list.MarkKey)
 	// logging counts only, never a field's value
 	if err != nil {
 		a.Log.Warn("a reported value could not be blanked", "error", errorText(err))

@@ -283,8 +283,8 @@ func TestReportedNotJSON(t *testing.T) {
 		in := answering(t, tc.body)
 		in.Log = slog.New(slog.NewTextHandler(&log, nil))
 		last := []agentprotocol.ReportedValue{{}}
-		in.reported.values = last
-		if got := in.Reported(context.Background()); len(got) != 1 {
+		in.reported.list.Values = last
+		if got := in.Reported(context.Background()); len(got.Values) != 1 {
 			t.Errorf("%s: the last list wasn't kept: %v", tc.name, got)
 		}
 		if quotesBody(errors.New(log.String())) {

@@ -18,5 +18,13 @@ func TestShown(t *testing.T) {
 	}
 }
 
+// check that each name is shown the way shown gives it
+func TestShownAll(t *testing.T) {
+	got := shownAll([]string{"glpat" + "-" + "acmeshopfakefake0123", "shop.acme.io"})
+	if len(got) != 2 || got[0] != redact.Placeholder || got[1] != "shop.acme.io" {
+		t.Errorf("shownAll = %v", got)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
