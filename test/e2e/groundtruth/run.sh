@@ -75,6 +75,9 @@ done
 # every CLI runs without a prompt, a lane has no one to answer it
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1 AZURE_CORE_ONLY_SHOW_ERRORS=1 AZURE_CORE_NO_COLOR=1 AZURE_CORE_COLLECT_TELEMETRY=0 AWS_PAGER="" KUBECTL_INTERACTIVE_DELETE=false
 
+# every file the run writes, its logs and facts holding what kubectl and the clouds said, is readable by the user alone
+umask 077
+
 # a dry run works in a temporary folder it removes on exit, unless GT_WORK names one to keep
 if ((dry)) && [[ -z ${GT_WORK:-} ]]; then
   gt_work=$(mktemp -d "${TMPDIR:-/tmp}/groundtruth-$gt_run.XXXXXX")

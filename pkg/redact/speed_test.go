@@ -101,6 +101,7 @@ func TestSpeedBudget(t *testing.T) {
 // judging what follows every equals sign took 11 seconds on 30 KB of a.=, a fixed budget flakes on a slow machine, so the test compares two lengths
 // a path 8 times longer takes about 8 times as long in linear time and 64 times in quadratic time, so a ratio over 24 fails, between the two
 func TestHookPathDense(t *testing.T) {
+	redact.Heavy(t)
 	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
 	// judge times judging a path of n units, the fastest of runs, the fastest is the least disturbed by the machine
 	judge := func(host, unit string, n, runs int) time.Duration {

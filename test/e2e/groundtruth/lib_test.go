@@ -13,15 +13,16 @@ import (
 )
 
 // fakeKubectl answers a namespace list with a namespace of the run and one outside it, fails every call when KUBECTL_FAIL is set,
-// and logs each call, so a test can see what was deleted
+// and logs each call, so a test can see what was deleted, a failure says KUBECTL_SAY too, as kubectl can echo an object's values
 const fakeKubectl = `#!/bin/bash
 echo "kubectl $*" >>"$FAKE_LOG"
-[[ -n ${KUBECTL_FAIL:-} ]] && { echo "Unable to connect to the server" >&2; exit 1; }
+[[ -n ${KUBECTL_FAIL:-} ]] && { echo "Unable to connect to the server ${KUBECTL_SAY:-}" >&2; exit 1; }
 case "$*" in
+  *"delete ns"*) [[ -n ${DELETE_FAIL:-} ]] && { echo "Error from server ${KUBECTL_SAY:-}" >&2; exit 1; } ;;
   *"get ns -l"*"-o name"*) [[ -n ${NS_LEFT:-} ]] && echo "namespace/sd-gt-abcd1234-lb-x" ;;
   *"get ns -l"*) if [[ -n ${NS_ONLY_RUN:-} ]]; then echo "sd-gt-abcd1234-lb-x"; else echo "sd-gt-abcd1234-lb-x default"; fi ;;
   *"--ignore-not-found -o name"*) [[ -n ${NS_LEFT:-} ]] && echo "namespace/sd-gt-abcd1234-lb-x" ;;
-  *"get services,ingresses"*) [[ -n ${RECORD_FAIL:-} ]] && { echo "Unable to connect to the server" >&2; exit 1; }; echo '{"items":[{"kind":"Service","metadata":{"uid":"5f6e7d8c-1111-4111-8111-00000000000b"},"spec":{"type":"LoadBalancer"},"status":{"loadBalancer":{"ingress":[{"ip":"10.224.0.7"}]}}},{"kind":"Ingress","metadata":{"annotations":{"ingress.kubernetes.io/url-map":"k8s2-um-shop","ingress.kubernetes.io/static-ip":"shop-reserved"}}}]}' ;;
+  *"get services,ingresses"*) [[ -n ${RECORD_FAIL:-} ]] && { echo "Unable to connect to the server ${KUBECTL_SAY:-}" >&2; exit 1; }; echo '{"items":[{"kind":"Service","metadata":{"uid":"5f6e7d8c-1111-4111-8111-00000000000b"},"spec":{"type":"LoadBalancer"},"status":{"loadBalancer":{"ingress":[{"ip":"10.224.0.7"}]}}},{"kind":"Ingress","metadata":{"annotations":{"ingress.kubernetes.io/url-map":"k8s2-um-shop","ingress.kubernetes.io/static-ip":"shop-reserved"}}}]}' ;;
   *"get configmap"*) echo "configmap/shop" ;;
 esac
 exit 0
@@ -149,6 +150,31 @@ func TestCleanupFailsOnAFailedRead(t *testing.T) {
 	out, _, _ := runLib(t, `gt_cleanup_cluster kc "$gt_work/record" && echo CLEAN || echo FAILED-RC`, "KUBECTL_FAIL=1")
 	if !strings.Contains(out, "FAILED-RC") || !strings.Contains(out, "couldnt list the namespaces") {
 		t.Errorf("a failed read passed as clean:\n%s", out)
+	}
+}
+
+// fakeSecret stands for a value kubectl can echo from an object, no output of the suite may carry it
+const fakeSecret = "FAKEVALUE-sd-gt-7f3a"
+
+// check what kubectl says on a failed cleanup read, record or delete stays in a raw file only the user can read, which the output names, never prints
+func TestCleanupKeepsKubectlTextInRawFiles(t *testing.T) {
+	for name, env := range map[string][]string{
+		"a failed list":   {"KUBECTL_FAIL=1"},
+		"a failed record": {"RECORD_FAIL=1", "NS_ONLY_RUN=1"},
+		"a failed delete": {"DELETE_FAIL=1", "NS_ONLY_RUN=1"},
+	} {
+		out, _, _ := runLib(t, `gt_cleanup_cluster kc "$gt_work/record" && echo CLEAN || echo FAILED-RC
+for f in "$gt_work"/raw/*; do [[ -f $f ]] && grep -q `+fakeSecret+` "$f" && echo "KEPT $(stat -f %Lp "$f" 2>/dev/null || stat -c %a "$f")"; done`, append(env, "KUBECTL_SAY=password="+fakeSecret)...)
+		printed, _, _ := strings.Cut(out, "KEPT")
+		if !strings.Contains(out, "FAILED-RC") || !strings.Contains(out, "output is in ") {
+			t.Errorf("%s didnt fail naming the raw file:\n%s", name, out)
+		}
+		if strings.Contains(printed, fakeSecret) {
+			t.Errorf("%s printed what kubectl said:\n%s", name, out)
+		}
+		if !strings.Contains(out, "KEPT 600") {
+			t.Errorf("%s kept kubectl's output in no file only the user can read:\n%s", name, out)
+		}
 	}
 }
 

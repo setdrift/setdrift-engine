@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
-	"sigs.k8s.io/yaml"
 )
 
 // AnyPlatform is a feature's platform when it runs the same on every platform, like Istio's own objects
@@ -228,7 +227,7 @@ func readFeatures() ([]Feature, error) {
 	}
 	var t featureTable
 	// parsing strictly so a misspelled key fails instead of being ignored
-	if err := yaml.UnmarshalStrict(b, &t); err != nil {
+	if err := strict("features.yaml", b, &t); err != nil {
 		return nil, fmt.Errorf("features.yaml: %w", err)
 	}
 	return t.Features, nil
