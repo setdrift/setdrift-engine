@@ -65,42 +65,72 @@ func keptPlain(s string) string {
 		if bare == "" || bare == Placeholder || digest.MatchString(bare) {
 			return w
 		}
-		if longRun.MatchString(bare) || randomLooking(bare) {
-			// the punctuation around the word is kept, so a token never glues to what follows
-			i := strings.Index(w, bare)
+		// the punctuation around the word is kept, so a token never glues to what follows
+		i := strings.Index(w, bare)
+		if longRun.MatchString(bare) {
 			return w[:i] + Placeholder + w[i+len(bare):]
 		}
-		// invoking keyParts for a key whose domain or name looks like a secret, as KeyHider judges it, its defined below
-		if k := keyParts(bare); k != bare {
-			i := strings.Index(w, bare)
+		// invoking keyParts for a key with a domain, judged as KeyHider judges it rather than as a token, its defined below
+		if k, ok := keyParts(bare); ok {
 			return w[:i] + k + w[i+len(bare):]
+		}
+		// invoking slashedToken for a token that holds slashes, which randomLooking would judge a path a slash at a time, its defined below
+		if randomLooking(bare) || slashedToken(bare) {
+			return w[:i] + Placeholder + w[i+len(bare):]
 		}
 		return w
 	})
 }
 
+// stdBase64Word matches a word of standard base64, letters, digits, + and / with = after, like an AWS secret access key, which can start with a slash as a path does
+var stdBase64Word = regexp.MustCompile(`^[A-Za-z0-9+/]+=*$`)
+
+// slashedToken tells if a word with slashes in it is one random token, judged whole as KeyHider judges a key, rather than a path judged a slash at a time,
+// so /Tp2p8LQHstCptgQe6/OU/OgledaVxheB7Ab/hII is hidden while /var/lib/kubelet, whose parts are words, is kept, invoking random, its defined in entropy.go
+func slashedToken(w string) bool {
+	return strings.Contains(w, "/") && stdBase64Word.MatchString(w) && random(strings.TrimRight(w, "="))
+}
+
 // keyDomain is the shape of a key's domain, a DNS name with a dot in it
 var keyDomain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
-// keyParts takes a word and, when its a Kubernetes key with a domain, like acme.com/<uuid>, gives it back with its domain or name as Placeholder where it looks like a secret, as KeyHider judges them (secretKey)
+// keyWord is the rest of a key after its domain, the letters, digits and marks a key's name, a path of names or a secret in base64 holds
+var keyWord = regexp.MustCompile(`^[A-Za-z0-9._/+=-]+$`)
+
+// keyParts takes a word and, when its a key with a domain, like acme.com/<name> or acme.com/<path>, gives it back with its domain or the rest as Placeholder where it holds a range that looks like a secret,
+// judged as KeyHider judges a key (keySpans in label.go), and true, or the word and false when its no such key
 // its the second line behind KeyHider, a command hides the keys it read in its error, this catches such a key in an error no KeyHider saw
-// a word with no domain is left, so an object's name, like pvc-<uuid>, or a namespace and name, like shop/pvc-<uuid>, is kept, as is a path of more parts,
-// and so is a volume's id under a domain, like disk.csi.azure.com/pvc-<uuid>, see secretKeyPart in keyhider.go
-func keyParts(w string) string {
-	domain, name, ok := strings.Cut(w, "/")
-	if !ok || strings.Contains(name, "/") || !keyDomain.MatchString(domain) || strings.Contains(w, Placeholder) {
-		return w
+// a word with no domain is left to the other checks, so an object's name, like pvc-<uuid>, or a namespace and name, like shop/pvc-<uuid>, is kept,
+// and so is a volume's id under a domain, like disk.csi.azure.com/pvc-<uuid>, and a key whose domain and name only look random read as one, like vpc.amazonaws.com/PrivateIPv4Address
+// the rest after the domain is hidden whole, so no piece of a secret that holds slashes is shown
+func keyParts(w string) (string, bool) {
+	// invoking domainCut for the slash after the domain, its defined in label.go
+	cut := domainCut(w)
+	if cut < 0 || !keyWord.MatchString(w[cut+1:]) || strings.Contains(w, Placeholder) {
+		return w, false
 	}
-	changed := false
-	for _, p := range []*string{&domain, &name} {
-		if secretKeyPart(*p) {
-			*p, changed = Placeholder, true
-		}
+	domain, name := w[:cut], w[cut+1:]
+	// checking if the key looks like a secret, as KeyHider judges it, if not its kept
+	if !secretKey(w) {
+		return w, true
 	}
-	if !changed {
-		return w
+	hideDomain, hideName := false, false
+	// invoking keySpans for the ranges that look like a secret, its defined in label.go, the side of the slash each is on is hidden
+	for _, r := range keySpans(w) {
+		hideDomain = hideDomain || r[0] < cut
+		hideName = hideName || r[1] > cut
 	}
-	return domain + "/" + name
+	// checking if no range is found, the key was too long to judge, so its hidden whole
+	if !hideDomain && !hideName {
+		return Placeholder, true
+	}
+	if hideDomain {
+		domain = Placeholder
+	}
+	if hideName {
+		name = Placeholder
+	}
+	return domain + "/" + name, true
 }
 
 // cutQueries takes words and gives them back with each query after a path or a host with no scheme left out, like /blob?sv=2020&sig=x, the punctuation after it kept

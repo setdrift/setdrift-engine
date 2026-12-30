@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"io"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,19 +96,10 @@ func (h *KeyHider) AddKey(k string) {
 	h.dirty = h.dirty || secret
 }
 
-// secretKey tells if a Kubernetes key looks like a secret, its domain or its name, each judged as a name of its own (secretKeyPart below)
-func secretKey(k string) bool {
-	return slices.ContainsFunc(strings.Split(k, "/"), secretKeyPart)
-}
-
-// volumeID matches an id a cluster or a cloud makes for a volume, a claim or a snapshot, under any domain, which names an object rather than
-// holding a secret: a claim's volume pvc-<uuid>, which every CSI driver names its disks after, a snapshot's content snapcontent-<uuid>,
-// and an AWS volume, snapshot, EFS file system or access point, vol-, snap-, fs- or fsap- then 8 or 17 hex digits
-var volumeID = regexp.MustCompile(`^(?:(?:pvc|snapcontent)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:vol|snap|fs|fsap)-(?:[0-9a-f]{8}|[0-9a-f]{17}))$`)
-
-// secretKeyPart tells if a key's domain or name looks like a secret, as secretLabel in label.go judges a name, but for a volume's id,
-// which is kept, like the name of kubernetes.io/pvc-<uuid> or ebs.csi.aws.com/vol-<id>, while any other secret-looking part is hidden
-func secretKeyPart(p string) bool { return !volumeID.MatchString(p) && secretLabel(p) }
+// secretKey tells if a Kubernetes key looks like a secret, whole or in any run of its parts, as Labeler.Key judges it (secretLabel in label.go)
+// a key can hold slashes in its secret, like an AWS secret access key, so its never split on them and judged a piece at a time
+// a volume's id in it, like the name of kubernetes.io/pvc-<uuid> or ebs.csi.aws.com/vol-<id>, is kept, see partGroups in label.go
+func secretKey(k string) bool { return secretLabel(k) }
 
 // StandIn gives back a key's stand-in and true, or the key and false when it wasnt added or doesnt look like a secret
 func (h *KeyHider) StandIn(k string) (string, bool) {
@@ -213,15 +203,44 @@ func keyForms(k string) []string {
 	if b, err := json.Marshal(k); err == nil {
 		forms = append(forms, string(b[1:len(b)-1]))
 	}
-	if parts := strings.Split(k, "/"); len(parts) > 1 {
-		for _, p := range parts {
-			if secretKeyPart(p) {
-				forms = append(forms, p)
-			}
-		}
-	}
+	// invoking keyPieces for the pieces of the key a text can show apart, its defined below
+	forms = append(forms, keyPieces(k)...)
 	slices.Sort(forms)
 	return slices.Compact(forms)
+}
+
+// keyPieces gives back each piece of a key, cut at its slashes, that a text can show apart from the rest and that holds a range of the key that looks like a secret
+// thats the piece before or after each slash, like the domain or the name of acme.com/<key>, and the slashes' pieces around the run alone, like a secret access key of acme.com/a/<key>
+func keyPieces(k string) []string {
+	// checking if it has a slash, if not the key whole is its only piece
+	if !strings.Contains(k, "/") {
+		return nil
+	}
+	var cuts []int
+	for i := range len(k) {
+		if k[i] == '/' {
+			cuts = append(cuts, i)
+		}
+	}
+	var pieces []string
+	// invoking keySpans for the ranges of the key that look like a secret, its defined in label.go, the key was judged and paid for already by secretKey
+	for _, run := range keySpans(k) {
+		start, end := 0, len(k)
+		for _, c := range cuts {
+			if c < run[0] {
+				start = c + 1
+				// the piece after this slash, to the end, holds the run
+				pieces = append(pieces, k[c+1:])
+			}
+			if c >= run[1] {
+				// the piece before this slash, from the start, holds the run
+				pieces = append(pieces, k[:c])
+				end = min(end, c)
+			}
+		}
+		pieces = append(pieces, k[start:end])
+	}
+	return pieces
 }
 
 // Hide gives back a text with every secret-looking key added, in any of its forms, as its stand-in

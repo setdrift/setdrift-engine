@@ -119,8 +119,8 @@ func (b *labelBudget) secretLabel(s string) bool {
 	if _, ok := plainLabels.Load(s); ok {
 		return false
 	}
-	// invoking secretWhole and secretRuns to judge the name whole and by its parts, theyre defined below, the budget paid for both
-	if secretWhole(s) || len(secretRuns(s)) > 0 {
+	// invoking keySpans to judge the name whole and by its parts, its defined below, the budget paid for both
+	if len(keySpans(s)) > 0 {
 		return true
 	}
 	// keeping it, up to maxPlainLabels, only names that arent secrets are kept
@@ -248,12 +248,54 @@ func (b *labelBudget) secretSpans(path string) [][2]int {
 	if len(path) > maxLabelJudged || !b.spend(path) {
 		return [][2]int{{0, len(path)}}
 	}
-	return secretRuns(path)
+	return keySpans(path)
+}
+
+// keySpans takes a name, a key or a path and gives back the byte ranges that look like a secret, its the one judge every name, key and path is split and judged by,
+// so KeyHider, Labeler, Scan and Scrub agree on what to hide
+// thats each run of its parts with no shorter run in it that does (secretRuns), and the name whole, or, for a key with a domain, like acme.com/<name>, the domain and the name each whole, when no run in it does
+// a key isnt judged a slash at a time, as a secret can hold slashes, like an AWS secret access key or base64
+func keySpans(s string) [][2]int {
+	runs := secretRuns(s)
+	out := runs
+	// invoking keyHalves for the name whole or its domain and name, its defined below
+	for _, h := range keyHalves(s) {
+		// checking if a run in it looks like a secret already, if so its that run thats hidden, as a path shows the rest
+		if slices.ContainsFunc(runs, func(r [2]int) bool { return r[0] >= h[0] && r[1] <= h[1] }) {
+			continue
+		}
+		if secretWhole(s[h[0]:h[1]]) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// keyHalves gives back the ranges of a name judged whole, the domain and the name of a key with a domain, like acme.com/<name>, or the name whole
+// a domain holds dots, which no base64, hex or AWS key does, so a secret is never cut in two by it, while a domain and a name read as one, like com/PrivateIPv4Address, can look random when neither does
+func keyHalves(s string) [][2]int {
+	// invoking domainCut for the slash after the domain, its defined below
+	if c := domainCut(s); c >= 0 {
+		return [][2]int{{0, c}, {c + 1, len(s)}}
+	}
+	return [][2]int{{0, len(s)}}
+}
+
+// domainCut gives back where the slash after a key's domain is, like the / of acme.com/name, or -1 when it has no domain, keyDomain in keptwords.go is a domain's shape
+func domainCut(s string) int {
+	i := strings.IndexByte(s, '/')
+	if i <= 0 || !keyDomain.MatchString(s[:i]) {
+		return -1
+	}
+	return i
 }
 
 // secretRuns is secretSpans without the checks of length and budget, for a path secretLabel has paid for already
+// a run never holds a part of a volume's id, like the UUID of pvc-<uuid>, nor reaches across the slash after a key's domain, see partGroups
 func secretRuns(path string) [][2]int {
 	locs := pathPart.FindAllStringIndex(path, -1)
+	// invoking partGroups to find which parts a run can join, its defined below
+	group := partGroups(path, locs)
 	// secret[i][j] tells if the run from part i to part i+j looks like a secret
 	secret := make([][]bool, len(locs))
 	var out [][2]int
@@ -268,6 +310,10 @@ func secretRuns(path string) [][2]int {
 				secret[i][n] = true
 				continue
 			}
+			// checking if the run holds a part of a volume's id or reaches across a domain's slash, if so its not judged, the runs either side are
+			if group[i] < 0 || slices.ContainsFunc(group[i+1:i+n+1], func(g int) bool { return g != group[i] }) {
+				continue
+			}
 			// invoking secretWhole to judge the run whole, its defined above
 			if secretWhole(path[locs[i][0]:locs[i+n][1]]) {
 				secret[i][n] = true
@@ -276,6 +322,47 @@ func secretRuns(path string) [][2]int {
 		}
 	}
 	return out
+}
+
+// volumeID matches an id a cluster or a cloud makes for a volume, a claim or a snapshot, which names an object rather than holding a secret:
+// a claim's volume pvc-<uuid>, which every CSI driver names its disks after, a snapshot's content snapcontent-<uuid>,
+// and an AWS volume, snapshot, EFS file system or access point, vol-, snap-, fs- or fsap- then 8 or 17 hex digits
+var volumeID = regexp.MustCompile(`^(?:(?:pvc|snapcontent)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:vol|snap|fs|fsap)-(?:[0-9a-f]{8}|[0-9a-f]{17}))$`)
+
+// idWord matches a word a volume's id could be, a run of letters, digits, - and _, so an id glued to more of a word, like xvol-<id> or vol-<id>x, is no id
+var idWord = regexp.MustCompile(`[A-Za-z0-9_-]+`)
+
+// partGroups takes a name and its parts, as pathPart finds them, and gives back the group of each part, only parts of one group are judged as a run
+// a part inside a word thats a volume's id is -1, in no group, the parts of a key's domain are 0 and of its name 1, any other name is one group
+// its the one place a name, a key or a path is told apart from an id, so KeyHider, Labeler, Scan and Scrub keep the same ids, like kubernetes.io/pvc-<uuid> or ebs.csi.aws.com/vol-<id>
+func partGroups(s string, locs [][]int) []int {
+	group := make([]int, len(locs))
+	// invoking domainCut for the slash after a domain, its defined above
+	if c := domainCut(s); c >= 0 {
+		for j := range locs {
+			if locs[j][0] > c {
+				group[j] = 1
+			}
+		}
+	}
+	// checking if it could hold an id at all, which keeps the common name fast
+	if !strings.ContainsRune(s, '-') {
+		return group
+	}
+	j := 0
+	// going through the words, marking the parts inside each that is an id
+	for _, w := range idWord.FindAllStringIndex(s, -1) {
+		if !volumeID.MatchString(s[w[0]:w[1]]) {
+			continue
+		}
+		for j < len(locs) && locs[j][0] < w[0] {
+			j++
+		}
+		for ; j < len(locs) && locs[j][1] <= w[1]; j++ {
+			group[j] = -1
+		}
+	}
+	return group
 }
 
 // Key takes one whole key or name, like a map key that holds dots and slashes, and gives it back as it can be shown
