@@ -14,6 +14,7 @@
 
 import fnmatch
 import ipaddress
+import bisect
 import json
 import os
 import re
@@ -721,9 +722,10 @@ SAMPLE = re.compile(r"^\d+ \S+ \S+ \S+ \d+(\.\d+)?[a-zA-Z]* \d+(\.\d+)?[a-zA-Z]*
 
 def samples(path):
     """takes the sampler's file of kubectl top lines and gives back each sample's total CPU and memory and each container series' values;
-    only the last line may be cut short, with no newline after it, as a sampler stopped mid-write leaves it, and is skipped;
-    any other line that isn't a sample stops the run, it measured less"""
-    by_time = {}
+    the total at a time holds each series at its last sample from its first to its last, see held_totals, so a namespace whose sample
+    failed at one time still counts there; only the last line may be cut short, with no newline after it, as a sampler stopped mid-write
+    leaves it, and is skipped; any other line that isn't a sample stops the run, it measured less"""
+    at = {}
     series = {}
     try:
         with open(path) as f:
@@ -740,13 +742,34 @@ def samples(path):
         # time, namespace, pod, container, cpu, memory
         t, ns, pod, cont, cpu, mem = line.split()
         c, m = cpu_m(cpu), mem_mib(mem)
-        tot = by_time.setdefault(t, [0.0, 0.0])
-        tot[0] += c
-        tot[1] += m
+        at.setdefault((ns, pod, cont), {})[int(t)] = (c, m)
         s = series.setdefault((ns, pod, cont), ([], []))
         s[0].append(c)
         s[1].append(m)
+    times = sorted({t for d in at.values() for t in d})
+    cpus = held_totals([{t: v[0] for t, v in d.items()} for d in at.values()], [], times)
+    mems = held_totals([{t: v[1] for t, v in d.items()} for d in at.values()], [], times)
+    by_time = {t: [cpus[t], mems[t]] for t in times}
     return by_time, series
+
+
+def held_totals(levels, windows, times):
+    """takes each series' levels as {time: value}, each series' rate windows as (start, end, rate), and the sample times, and gives back
+    the total at each sample time: every series' level as of its last reading at or before it, from the series' first reading to its last,
+    and the rate of every window that covers it, start < time <= end; readings of one series at staggered times, as cAdvisor refreshes each
+    container's every 10 to 15 seconds, or a read that failed for one node, still add every series that was running then"""
+    tot = {t: 0.0 for t in times}
+    for lv in levels:
+        pts = sorted(lv.items())
+        if not pts:
+            continue
+        ks = [k for k, _ in pts]
+        for t in times[bisect.bisect_left(times, ks[0]):bisect.bisect_right(times, ks[-1])]:
+            tot[t] += pts[bisect.bisect_right(ks, t) - 1][1]
+    for start, end, r in windows:
+        for t in times[bisect.bisect_right(times, start):bisect.bisect_right(times, end)]:
+            tot[t] += r
+    return tot
 
 
 # a cAdvisor sample line footprint.sh wrote: the time, cAdvisor's own time in ms or -, the metric, namespace, pod, container, cgroup id and value
@@ -758,7 +781,8 @@ PERCENTILES = (50, 90, 95, 99)
 
 def cadvisor_samples(path):
     """takes cadvisor-samples.txt and gives back each container instance's readings by (namespace, pod, container, cgroup id):
-    its memory working set at each sample time, the kernel's memory peak, and its CPU seconds at each of cAdvisor's own times;
+    its memory working set at each sample time, container_memory_max_usage_bytes, which counts page cache and is kept only to show,
+    and its CPU seconds at each of cAdvisor's own times;
     only the last line may be cut short, with no newline after it, and is skipped; any other line that isn't a reading stops the run"""
     series = {}
     try:
@@ -808,8 +832,9 @@ def stats(values):
 
 def peaks_of(fp, invs, pod_records, cloud):
     """takes the footprint folder, the inventories and the pod watch's records, and gives back the peaks section: each SetDrift container's CPU and
-    memory from the kubelet's cAdvisor over the run, by namespace and container name, at p50, p90, p95, p99 and max, the kernel's memory peak,
-    its limit and the peak's percent of it, and the containers that ran with no reading"""
+    memory working set (container_memory_working_set_bytes) from the kubelet's cAdvisor over the run, by namespace and container name, at p50, p90,
+    p95, p99 and max, the working set's peak, its limit and the peak's percent of it, and the containers that ran with no reading;
+    container_memory_max_usage_bytes counts page cache the kernel takes back before an OOMKill, so it's shown but never checked"""
     series = cadvisor_samples(os.path.join(fp, "cadvisor-samples.txt"))
     failed = text_lines(os.path.join(fp, "cadvisor-failed.txt"))
     times = sorted({t for d in series.values() for t in d["ws"]} | {tt for d in series.values() for (tt, _) in d["cpu"].values()})
@@ -844,36 +869,35 @@ def peaks_of(fp, invs, pod_records, cloud):
             kinds.setdefault(k, "job" if p.get("job") else "seen by the watch")
     by = {}
     for (ns, pod, cont, _), d in series.items():
-        g = by.setdefault((ns, cont), {"pods": set(), "ws": [], "kernel": 0.0, "cpu": []})
+        g = by.setdefault((ns, cont), {"pods": set(), "ws": [], "max_usage": 0.0, "cpu": []})
         g["pods"].add(pod)
         g["ws"] += [v / 1048576.0 for v in d["ws"].values()]
-        g["kernel"] = max(g["kernel"], d["max"] / 1048576.0)
+        g["max_usage"] = max(g["max_usage"], d["max"] / 1048576.0)
         g["cpu"] += [r for _, _, r in cpu_windows(d["cpu"])]
     conts = {}
     for (ns, cont), g in sorted(by.items()):
         lim = limits.get((ns, cont), {"cpu_m": 0.0, "memory_mib": 0.0})
         mem = stats(g["ws"])
         cpu = stats(g["cpu"])
-        # the kernel's peak when cAdvisor gives one, it sees between reads; the working set's max when not, as on a kernel without memory.peak
-        peak_mem = max(g["kernel"], mem["max"] if mem else 0.0)
+        # the working set's most at any read, what the kernel weighs for an OOMKill and the limit holds; max_usage counts page cache, so isn't the peak
+        peak_mem = mem["max"] if mem else 0.0
         e = {"kind": kinds.get((ns, cont), "unknown"), "pods": len(g["pods"]), "samples": len(g["ws"]), "cpu_m": cpu, "memory_mib": mem,
-             "memory_peak_mib": round(peak_mem, 1), "memory_peak_source": "kernel peak" if g["kernel"] > 0 else "working set max",
+             "memory_peak_mib": round(peak_mem, 1), "memory_peak_source": "container_memory_working_set_bytes",
+             "memory_max_usage_mib": round(g["max_usage"], 1) if g["max_usage"] > 0 else None,
              "limits": {"cpu_m": lim["cpu_m"], "memory_mib": lim["memory_mib"]},
              "cpu_pct_of_limit": round(100 * cpu["max"] / lim["cpu_m"]) if cpu and lim["cpu_m"] else None,
              "memory_pct_of_limit": round(100 * peak_mem / lim["memory_mib"]) if peak_mem and lim["memory_mib"] else None}
         conts["%s/%s" % (ns, cont)] = e
     # every container any inventory or the watch saw, with no reading: a long-running one wasn't measured, a short one may have ended between reads
     unsampled = sorted("%s/%s (%s)" % (ns, c, kinds.get((ns, c), "unknown")) for (ns, c) in kinds if "%s/%s" % (ns, c) not in conts)
-    # the total at each sample time: every container's working set then, and every CPU window that time ends
-    mem_at, cpu_at = {}, {}
-    for d in series.values():
-        for t, v in d["ws"].items():
-            mem_at[t] = mem_at.get(t, 0.0) + v / 1048576.0
-        for _, end, r in cpu_windows(d["cpu"]):
-            cpu_at[end] = cpu_at.get(end, 0.0) + r
+    # the total at each sample time: every container's working set as of its last reading, and every CPU window that covers the time,
+    # since cAdvisor refreshes each container's readings on its own 10 to 15 second clock, so few windows end at any one read
+    mem_at = held_totals([{t: v / 1048576.0 for t, v in d["ws"].items()} for d in series.values()], [], times)
+    cpu_at = held_totals([], [w for d in series.values() for w in cpu_windows(d["cpu"])], times)
     return {"measured": bool(conts), "source": "kubelet cAdvisor, read through the API server's node proxy", "cloud": cloud,
             "interval_seconds": int(os.environ.get("FOOTPRINT_CADVISOR_INTERVAL", "5")), "reads": len(times), "read_failures": len(failed),
             "cpu_note": "CPU is the rate between two cAdvisor readings, the kubelet refreshes them every 10 to 15 seconds",
+            "memory_note": "memory is the working set, container_memory_working_set_bytes, which leaves out page cache the kernel can take back",
             "containers": conts, "unsampled": unsampled,
             "total_memory_mib": stats(list(mem_at.values())), "total_cpu_m": stats(list(cpu_at.values()))}
 
@@ -1615,10 +1639,11 @@ def check(fp_path, budget_path, root, report, diff_out):
     lines.append("")
     if peaks.get("containers"):
         lines += ["### Peaks per container on %s, from the kubelet's cAdvisor" % (cloud or "the cluster"), "",
-                  "Read every %ss, %d reads, %d failed. CPU is the rate between two readings. Memory's peak is the kernel's where it gives one." % (
+                  "Read every %ss, %d reads, %d failed. CPU is the rate between two readings. Memory is the working set, "
+                  "container_memory_working_set_bytes, which leaves out page cache, and its peak is the most any read saw." % (
                       peaks.get("interval_seconds"), peaks.get("reads", 0), peaks.get("read_failures", 0)), "",
                   "| Container | Kind | CPU p50 / p90 / p95 / p99 / max (m) | CPU limit (m) | CPU % of limit | Memory p50 / p90 / p95 / p99 / max (MiB) "
-                  "| Memory peak (MiB) | Memory limit (MiB) | Memory % of limit |",
+                  "| Memory peak, working set (MiB) | Memory limit (MiB) | Memory % of limit |",
                   "|---|---|---|---|---|---|---|---|---|"]
         def five(st):
             return " / ".join(fmt(st[k]) for k in ("p50", "p90", "p95", "p99", "max")) if st else "-"
@@ -1626,7 +1651,7 @@ def check(fp_path, budget_path, root, report, diff_out):
             lines.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
                 key, e["kind"], five(e.get("cpu_m")), fmt(e["limits"]["cpu_m"]) if e["limits"]["cpu_m"] else "none",
                 "%d%%" % e["cpu_pct_of_limit"] if e.get("cpu_pct_of_limit") is not None else "-", five(e.get("memory_mib")),
-                "%s (%s)" % (fmt(e["memory_peak_mib"]), e["memory_peak_source"]), fmt(e["limits"]["memory_mib"]) if e["limits"]["memory_mib"] else "none",
+                fmt(e["memory_peak_mib"]), fmt(e["limits"]["memory_mib"]) if e["limits"]["memory_mib"] else "none",
                 "%d%%" % e["memory_pct_of_limit"] if e.get("memory_pct_of_limit") is not None else "-"))
         lines.append("")
     for o in over:
@@ -1791,15 +1816,53 @@ def ns_leftovers(objects, label, scope_arg, out):
     print(len(found))
 
 
+def started_at(pid):
+    """takes a pid and gives back when that process started, as ps gives it, or None when no such process runs"""
+    import subprocess
+    try:
+        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() or None
+
+
+def owner_alive(pid, start):
+    """takes a pid and when it started and succeeds while that process, not another given its pid later, still runs"""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return started_at(pid) == start
+
+
 def supervise(args):
     """leads a session and process group of its own and runs args, footprint.sh sample, in it; however the sampler ends, its own exit,
     a crash, a KILL, or a TERM, INT or HUP sent here, everything left in the group, its watches and their calls, is stopped with it:
-    TERM, up to 3 seconds, then KILL, which ends this process too; the handler only notes the signal, the stopping is done here"""
+    TERM, up to 3 seconds, then KILL, which ends this process too; the handler only notes the signal, the stopping is done here
+    --pidfile <file> writes this process's pid there before the sampler starts, so the pid is on disk however the begin that started it ends;
+    --owner <pid> <file> stops it all once the run with that pid ends, as a run killed before its cleanup leaves it, and says so in <file>"""
     import signal
     import subprocess
+    pidfile, owner, owner_note = None, None, None
+    while args and args[0] in ("--pidfile", "--owner"):
+        if args[0] == "--pidfile" and len(args) > 1:
+            pidfile, args = args[1], args[2:]
+        elif args[0] == "--owner" and len(args) > 2 and args[1].isdigit() and int(args[1]) > 1:
+            owner, owner_note, args = int(args[1]), args[2], args[3:]
+        else:
+            sys.stderr.write("usage: footprint.py supervise [--pidfile <file>] [--owner <pid> <file>] <command> ...\n")
+            return 2
     os.setsid()
     pg = os.getpgid(0)
-    child = subprocess.Popen(args)
+    if pidfile:
+        tmp = "%s.%d" % (pidfile, os.getpid())
+        with open(tmp, "w") as f:
+            f.write("%d\n" % os.getpid())
+        os.rename(tmp, pidfile)
+    # the owner's start time, so a pid the system gives another process once the run is gone doesn't keep the sampler going
+    start = started_at(owner) if owner else None
     asked = []
 
     def note(*_):
@@ -1812,7 +1875,18 @@ def supervise(args):
 
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, note)
+    child = subprocess.Popen(args)
+    checked = 0.0
     while child.poll() is None and not (asked and time.time() - asked[0] >= 3):
+        if owner and not asked and time.time() - checked >= 2:
+            checked = time.time()
+            if not start or not owner_alive(owner, start):
+                try:
+                    with open(owner_note, "a") as f:
+                        f.write("the sampler, stopped at %d when the run that began it, pid %d, had ended without stopping it\n" % (time.time(), owner))
+                except OSError:
+                    pass
+                note()
         time.sleep(0.2)
     # the sampler is gone, or was asked to go 3 seconds ago: the rest of the group goes now, its TERM first so a watch can end cleanly
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):

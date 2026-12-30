@@ -41,7 +41,7 @@ Every e2e run that installs SetDrift measures this footprint on its cluster and 
 
 Every e2e run checks each container's CPU and memory requests and limits against what it uses. A container's request should cover its median use, so the scheduler places it where it fits. Its peak should stay at or below 80% of its memory limit, so a busy snapshot doesn't end in an OOMKill. Each run warns when a container misses either one. These become failures once load tests at each platform's limits set the requests and limits, since a small cluster alone can't size them.
 
-Each run reads every SetDrift container's CPU and memory from the kubelet every 5 seconds, init containers and Job pods included, and once more before teardown. It records each container's median, 90th, 95th and 99th percentile and peak use, the kernel's memory peak, its restarts and why it last stopped, and how often the kernel throttled its CPU. A change that moves a number past its budget fails its runs until the budget, or the requests and limits, change with it.
+Each run reads every SetDrift container's CPU and memory from the kubelet every 5 seconds, init containers and Job pods included, and once more before teardown. It records each container's median, 90th, 95th and 99th percentile and peak use, memory as its working set, which leaves out page cache the kernel can take back, plus its restarts and why it last stopped, and how often the kernel throttled its CPU. A change that moves a number past its budget fails its runs until the budget, or the requests and limits, change with it.
 
 The numbers above come from a small cluster. These measurements come next.
 

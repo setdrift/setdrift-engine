@@ -198,8 +198,9 @@ phase create az aks create --subscription "$account" --resource-group "$rg" --na
 retry az 300 -- az aks get-credentials --subscription "$account" --resource-group "$rg" --name "$name" --file "$KUBECONFIG" --context "$context" --output none
 phase ready gate_cluster_ready "$context" "$nodes"
 # measuring SetDrift's footprint from here to the end of the run, see footprint.sh
-footprint_begin
+# set first, so a begin stopped partway still gets its end, which passes with no footprint and stops any sampler it started
 footprint_ready=1
+footprint_begin
 
 # running export with --cloud, which reads with the az login
 # it finds the cluster from the nodes only when their group is AKS's MC_<group>_<cluster>_<location>, and this run names its own, so the cluster, group and location are given here

@@ -133,11 +133,12 @@ check "its trace holds the API server's answer, a Table whose row has no object"
 check "and never the canary's value" sh -c "! grep -q '$canary' '$work/trace.log' '$work/canary.txt'"
 check "while kubectl get secrets -v=9, which asks for each row's metadata, carries it" grep -q "$canary" "$work/trace-kubectl.log"
 k delete ns canary --wait=false >/dev/null
-rm -f "$work/trace-kubectl.log"
+# the traces hold whole answers, so they go as soon as they're checked, see FOOTPRINT_TRACE in footprint.sh
+rm -f "$work/trace-kubectl.log" "$work/trace.log"
 canary=""
 
 say "footprint: begin, before anything of SetDrift is installed"
-"$here/footprint.sh" begin --context "$context" --cluster "$name" --namespaces "$ns" --keep "$e2e_keep" --cloud kind
+"$here/footprint.sh" begin --context "$context" --cluster "$name" --namespaces "$ns" --keep "$e2e_keep" --cloud kind --owner "$$"
 
 say "installing the stand-in ingest"
 k create ns $ns >/dev/null

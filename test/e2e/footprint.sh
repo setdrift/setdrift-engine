@@ -2,14 +2,19 @@
 # measures SetDrift's footprint on a cluster through an e2e run: what it runs, asks for and uses, its images, RBAC and other objects,
 # where it sends data and that it makes no cloud resources, then checks it all against footprint-budget.yaml
 #
-#   footprint.sh begin --context <context> --namespaces <ns,ns> --keep <run folder> --cloud <eks|aks|gke|kind> [--cluster <name>]   first inventory, then sampling
+#   footprint.sh begin --context <context> --namespaces <ns,ns> --keep <run folder> --cloud <eks|aks|gke|kind> [--cluster <name>] [--owner <pid>]
+#                                                    first inventory, then sampling; with --owner, as a run script that isn't make passes its own pid,
+#                                                    the sampler stops once that process ends, so a run killed before its cleanup leaves none polling
 #   footprint.sh mark <label> --keep <run folder>    takes another inventory, like after-install
 #   footprint.sh end --keep <run folder>             stops sampling, takes the last inventory, writes footprint.json and checks the budget
 #   footprint.sh check --keep <run folder>           checks an existing footprint.json against the budget again
 #   footprint.sh installs --cloud <eks|aks|gke|kind>  prints yes when the session means to install SetDrift, so it's measured, no when not,
 #                                                    see e2e_installs_setdrift; the EKS make targets begin and end only on yes
 #   footprint.sh secrets --context <context> --namespaces <ns,ns>   prints each Secret's namespace, name and type as the footprint reads them, from Tables alone;
-#                                                    FOOTPRINT_TRACE=<file> adds the proxy's -v=9 log and curl's trace of each answer to that file
+#                                                    FOOTPRINT_TRACE=<file> adds the proxy's -v=9 log and curl's trace of each answer to that file;
+#                                                    the trace holds every answer whole and the proxy's headers, so it must never be uploaded, kept as an
+#                                                    artifact or committed: it's refused inside the e2e cache or a run folder, which failed runs upload,
+#                                                    is made readable by this user alone, and is never passed to the sampler
 #   footprint.sh leftovers --stage namespace --keep <run folder> --namespaces <ns,ns>   after helm uninstall, before anything else in them is deleted,
 #                                                    finds every object still in those namespaces but the test's own
 #   footprint.sh leftovers [--stage cluster] --keep <run folder> --namespaces <ns,ns>   once the namespaces are deleted too, finds them, and anything
@@ -27,7 +32,7 @@
 # the namespaces are the release namespaces, setdrift and setdrift-agent in the e2e runs; cluster-scoped objects count when SetDrift's labels,
 # a Helm release in one of those namespaces, a setdrift name or a binding to a SetDrift ServiceAccount mark them
 # usage comes from the kubelet's cAdvisor, read-only through the API server's node proxy, every FOOTPRINT_CADVISOR_INTERVAL seconds (5) and once more
-# just before the teardown: every container in the namespaces, init and Job containers too, at p50, p90, p95, p99 and max, the kernel's memory peak,
+# just before the teardown: every container in the namespaces, init and Job containers too, at p50, p90, p95, p99 and max, memory as the working set (container_memory_working_set_bytes),
 # and its percent of the container's limit, a warning over 80%; a run with SetDrift running and no reading, or a long-running container with none, fails;
 # the metrics API's windowed average (metrics-server) every FOOTPRINT_INTERVAL seconds (30) is kept only as a fallback
 # a Secret is only ever listed as a Table with includeObject=None, through kubectl proxy on a private socket and curl, so no value or annotation
@@ -97,7 +102,7 @@ fp_exit() {
 }
 
 fp_usage() {
-  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
@@ -642,7 +647,7 @@ fp_watch() {
 
 # fp_cadvisor_lines takes a sample's time and a namespace pattern and reads the kubelet's cAdvisor text on stdin, printing
 # <time> <cAdvisor ms or -> <metric> <namespace> <pod> <container> <cgroup id> <value> for each SetDrift container's CPU seconds, memory working set
-# and the kernel's memory peak (container_memory_max_usage_bytes, from memory.peak on cgroup v2 where the kernel has it), and nothing else
+# and container_memory_max_usage_bytes, which counts page cache and is only shown, never checked, and nothing else
 # shellcheck disable=SC2016 # awk's own $ stays in single quotes
 fp_cadvisor_awk='
 function lv(s, k,   p, r) { p = index(s, "," k "=\""); if (!p) return ""; r = substr(s, p + length(k) + 3); return substr(r, 1, index(r, "\"") - 1) }
@@ -837,7 +842,7 @@ if [[ $cmd == mark ]]; then
   label=${1:?mark takes a label, like after-install}
   shift
 fi
-fp_context="" fp_namespaces="" fp_keep="" fp_cloud="" fp_cluster="" fp_scope="" fp_stage=cluster
+fp_context="" fp_namespaces="" fp_keep="" fp_cloud="" fp_cluster="" fp_scope="" fp_stage=cluster fp_owner=""
 while (($#)); do
   case $1 in
     --context) fp_context=$2 ;;
@@ -846,10 +851,25 @@ while (($#)); do
     --cloud) fp_cloud=$2 ;;
     --cluster) fp_cluster=$2 ;;
     --stage) fp_stage=$2 ;;
+    --owner) fp_owner=$2 ;;
     *) fp_usage ;;
   esac
   shift 2
 done
+[[ -z $fp_owner ]] || { [[ $fp_owner =~ ^[0-9]+$ ]] && ((fp_owner > 1)); } || fp_usage
+# a trace inside the e2e cache or the run folder would go out with a failed run's artifacts, see the header, so it's refused before anything is read
+if [[ -n ${FOOTPRINT_TRACE:-} ]]; then
+  fp_trace_dir=$(cd "$(dirname "$FOOTPRINT_TRACE")" 2>/dev/null && pwd -P) || { say "footprint: FOOTPRINT_TRACE's folder $(dirname "$FOOTPRINT_TRACE") doesn't exist"; fp_exit 2; }
+  for fp_up in "$fp_cache" "$fp_keep"; do
+    [[ -n $fp_up && -d $fp_up ]] || continue
+    fp_up=$(cd "$fp_up" && pwd -P)
+    case $fp_trace_dir/ in
+      "$fp_up"/*) say "footprint: FOOTPRINT_TRACE $FOOTPRINT_TRACE is inside $fp_up, which a failed run's artifacts upload; put the trace outside it"; fp_exit 2 ;;
+    esac
+  done
+  (umask 077 && : >>"$FOOTPRINT_TRACE")
+  chmod 600 "$FOOTPRINT_TRACE"
+fi
 fp_cluster=${fp_cluster:-$fp_context}
 # the run folder begin made with --keep auto, remembered per cluster for the commands after it
 fp_pointer=$fp_cache/footprint-current-${fp_cluster:-none}
@@ -961,10 +981,24 @@ case $cmd in
     # the sampler runs under footprint.py supervise, which leads a session and process group of its own, so end stops everything under it
     # by that group, even a call whose parent already went and left it to init, which a walk of the process tree no longer finds; and
     # however the sampler itself ends, a KILL too, or a TERM sent to the pid recorded here, the supervisor stops the rest of the group with it
-    nohup python3 -I -B "$fp_here/footprint.py" supervise "$0" sample --keep "$fp_keep" >/dev/null 2>&1 &
-    echo $! >"$fp_dir/sampler.pid"
+    # the supervisor writes sampler.pid itself before the sampler starts, so a begin stopped right after starting it still leaves the pid for end;
+    # with --owner it stops once the run that began it ends; it never gets FOOTPRINT_TRACE, see the header
+    rm -f "$fp_dir/sampler.pid"
+    env -u FOOTPRINT_TRACE nohup python3 -I -B "$fp_here/footprint.py" supervise --pidfile "$fp_dir/sampler.pid" \
+      ${fp_owner:+--owner "$fp_owner" "$fp_dir/sampler-stopped.txt"} "$0" sample --keep "$fp_keep" >/dev/null 2>&1 &
+    sampler=$!
+    for _ in $(seq 50); do
+      [[ ! -s $fp_dir/sampler.pid ]] || break
+      sleep 0.1
+    done
+    if [[ $(cat "$fp_dir/sampler.pid" 2>/dev/null || true) != "$sampler" ]]; then
+      echo "the sampler, whose supervisor didn't write its pid" >>"$fp_dir/failed.txt"
+      # the pid begin knows, so this begin's cleanup stops whatever of the group did start
+      echo "$sampler" >"$fp_dir/sampler.pid"
+      touch "$fp_dir/stop"
+      fp_exit 1
+    fi
     # started once the supervisor leads its own process group and runs footprint.sh sample in it, so end can stop the whole group
-    sampler=$(cat "$fp_dir/sampler.pid")
     for _ in $(seq 50); do
       [[ $(ps -o pgid= -p "$sampler" 2>/dev/null | tr -d ' ') != "$sampler" || -z $(pgrep -P "$sampler" 2>/dev/null) ]] || break
       sleep 0.1

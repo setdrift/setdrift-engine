@@ -89,7 +89,7 @@ fi
 case "$*" in
   "get --raw /apis/metrics.k8s.io/v1beta1") [[ -f $FAKE_DIR/metrics ]] && echo '{}' || { echo 'Error from server (NotFound)' >&2; exit 1; } ;;
   "get --raw /readyz") [[ ! -f $FAKE_DIR/down ]] || { echo 'connection refused' >&2; exit 1; } ;;
-  # the usage lines: each running container's CPU seconds grow with the clock, at the rates in cadvisor-usage.txt, <container> <millicores> <working set MiB> <kernel peak MiB>,
+  # the usage lines: each running container's CPU seconds grow with the clock, at the rates in cadvisor-usage.txt, <container> <millicores> <working set MiB> <max_usage MiB>,
   # unless cadvisor-nousage is there; a cadvisor-fail file fails the read
   "get --raw /api/v1/nodes/node-1/proxy/metrics/cadvisor")
     [[ ! -f $FAKE_DIR/cadvisor-fail ]] || exit 1
@@ -318,7 +318,7 @@ TXT
 cat >"$fake/nodes.json" <<'JSON'
 {"items": [{"metadata": {"name": "node-1", "labels": {"kubernetes.io/arch": "amd64"}}}]}
 JSON
-# the long-running containers' use as cAdvisor gives it: <container> <millicores> <working set MiB> <kernel peak MiB>
+# the long-running containers' use as cAdvisor gives it: <container> <millicores> <working set MiB> <max_usage MiB, page cache included>
 printf 'agent 12 40 50\ngatekeeper 3 20 25\nproxy 1 5 6\n' >"$fake/cadvisor-usage.txt"
 echo 11111111-aaaa-bbbb-cccc-000000000001 >"$fake/uid"
 touch "$fake/metrics"
@@ -369,6 +369,33 @@ expect "1e3, 1E3, 1e-3 and 0.2e3m read as numbers" py 'assert f.quantity("1e3") 
 expect "an exponent with a binary suffix and a leading dot" py 'assert f.quantity("1e1Ki") == 10240 and f.quantity(".5Gi") == 2 ** 29 and f.quantity("+2Mi") == 2 ** 21'
 expect "a bare e, an e without a number and a suffix alone read as 0" py 'assert f.quantity("1e") == 0 and f.quantity("e3") == 0 and f.quantity("Mi") == 0 and f.quantity("1.2.3") == 0'
 
+say "totals across containers whose cAdvisor readings refresh out of phase"
+# phase writes cadvisor-samples.txt for steady containers, each <name> <millicores> <working set MiB> <refresh seconds> <offset seconds>,
+# read every 5 seconds for a minute and a half, each reading as of the container's last refresh, like the kubelet's cache; skip names <container>@<time> reads left out
+cat >"$tmp/phase.py" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import footprint as f
+d, spec, skip = sys.argv[2], [c.split(":") for c in sys.argv[3].split()], set(sys.argv[4].split()) if len(sys.argv) > 4 else set()
+os.makedirs(d, exist_ok=True)
+with open(os.path.join(d, "cadvisor-samples.txt"), "w") as out:
+    for t in range(1000, 1095, 5):
+        for name, m, ws, every, off in spec:
+            m, ws, every, off = float(m), float(ws), int(every), int(off)
+            if t < 1000 + off or "%s@%d" % (name, t) in skip:
+                continue
+            ts = 1000 + off + (t - 1000 - off) // every * every
+            out.write("%d %d container_cpu_usage_seconds_total setdrift acme-7d9 %s /kubepods/%s %.3f\n" % (t, ts * 1000, name, name, ts * m / 1000))
+            out.write("%d %d container_memory_working_set_bytes setdrift acme-7d9 %s /kubepods/%s %d\n" % (t, ts * 1000, name, name, ws * 1048576))
+p = f.peaks_of(d, [], [], "kind")
+print("%s %s %s" % (p["total_cpu_m"]["max"], p["total_cpu_m"]["p50"], p["total_memory_mib"]["max"]))
+PY
+phase() { python3 -I -B "$tmp/phase.py" "$here" "$tmp/phase-$1" "$2" "${3:-}"; }
+expect "two steady 100m containers refreshing 5 seconds apart total 200m, not the 100m of the windows ending at one read" test "$(phase two 'a:100:40:10:0 b:100:60:10:5')" = '200.0 200.0 100.0'
+expect "three at 100m, 50m and 25m, refreshing every 10, 12 and 15 seconds at offsets, total 175m" test "$(phase three 'a:100:40:10:0 b:50:30:12:3 c:25:20:15:7')" = '175.0 175.0 90.0'
+expect "a read that left one container out still counts it, at its last reading" test "$(phase gap 'a:100:40:10:0 b:100:60:10:5' 'b@1050 b@1055')" = '200.0 200.0 100.0'
+expect "the metrics API's total holds a namespace whose sample failed at one time" py 'import tempfile, os; d = tempfile.mkdtemp(); p = os.path.join(d, "s.txt"); open(p, "w").write("1 setdrift a c 10m 40Mi\n1 setdrift-agent b c 20m 60Mi\n2 setdrift a c 10m 40Mi\n3 setdrift a c 10m 40Mi\n3 setdrift-agent b c 20m 60Mi\n"); bt, _ = f.samples(p); assert bt == {1: [30.0, 100.0], 2: [30.0, 100.0], 3: [30.0, 100.0]}, bt'
+
 say "a run within budget"
 bud '# limits\npods: 3\nrequests_cpu_m: 1000   # millicores\nrbac_rules: 100\ncloud_resources: 0\nservice_accounts: 10\n'
 run=kind-unit-$(stamp 1)
@@ -395,11 +422,11 @@ expect "the CronJob kept 2 Jobs, within the 5 its default history limits keep" t
 expect "its clean leftovers check counts 0 left" t '.leftovers.checked and .totals.leftovers == 0'
 expect "nothing was unreadable" t '.unreadable == []'
 expect "usage comes from cAdvisor, the working sets' total 65 MiB and the CPU rates' 16m" t '.usage.measured and .usage.source == "cadvisor" and .usage.samples >= 2 and .totals.usage_memory_peak_mib == 65 and .totals.usage_cpu_peak_m == 16'
-expect "each container's kernel peak, p95 and median" t '.totals["container.agent.usage_memory_peak_mib"] == 50 and .totals["container.agent.usage_memory_p50_mib"] == 40 and .totals["container.gatekeeper.usage_cpu_p95_m"] == 3 and .totals["container.agent.usage_cpu_p99_m"] == 12'
-expect "peaks per container: p50 to max, the kernel's peak, the limit and its percent" t '.peaks.measured and .peaks.cloud == "kind" and .peaks.containers["setdrift/gatekeeper"] == {"kind": "long-running", "pods": 1, "samples": .peaks.containers["setdrift/gatekeeper"].samples, "cpu_m": {"p50": 3, "p90": 3, "p95": 3, "p99": 3, "max": 3}, "memory_mib": {"p50": 20, "p90": 20, "p95": 20, "p99": 20, "max": 20}, "memory_peak_mib": 25, "memory_peak_source": "kernel peak", "limits": {"cpu_m": 1000, "memory_mib": 512}, "cpu_pct_of_limit": 0, "memory_pct_of_limit": 5}'
-expect "the sidecar's peak against its own limit, and a container with no CPU limit has no percent" t '.peaks.containers["setdrift/proxy"].memory_pct_of_limit == 38 and .peaks.containers["setdrift/agent"].cpu_pct_of_limit == null'
+expect "each container's working set peak, p95 and median" t '.totals["container.agent.usage_memory_peak_mib"] == 40 and .totals["container.agent.usage_memory_p50_mib"] == 40 and .totals["container.gatekeeper.usage_cpu_p95_m"] == 3 and .totals["container.agent.usage_cpu_p99_m"] == 12'
+expect "peaks per container: p50 to max, the working set's peak, max_usage only shown, the limit and its percent" t '.peaks.measured and .peaks.cloud == "kind" and .peaks.containers["setdrift/gatekeeper"] == {"kind": "long-running", "pods": 1, "samples": .peaks.containers["setdrift/gatekeeper"].samples, "cpu_m": {"p50": 3, "p90": 3, "p95": 3, "p99": 3, "max": 3}, "memory_mib": {"p50": 20, "p90": 20, "p95": 20, "p99": 20, "max": 20}, "memory_peak_mib": 20, "memory_peak_source": "container_memory_working_set_bytes", "memory_max_usage_mib": 25, "limits": {"cpu_m": 1000, "memory_mib": 512}, "cpu_pct_of_limit": 0, "memory_pct_of_limit": 4}'
+expect "the sidecar's peak against its own limit, and a container with no CPU limit has no percent" t '.peaks.containers["setdrift/proxy"].memory_pct_of_limit == 31 and .peaks.containers["setdrift/agent"].cpu_pct_of_limit == null'
 expect "the init container and the finished Job pod's, which ran with no reading, are named, not failed" t '.peaks.unsampled == ["setdrift/init (init)", "setdrift/sync (finished)"] and .unreadable == []'
-expect "and the report has the peaks table" sh -c "grep -q '^| setdrift/gatekeeper | long-running | 3 / 3 / 3 / 3 / 3 | 1000 | 0% | 20 / 20 / 20 / 20 / 20 | 25 (kernel peak) | 512 | 5% |' '$tmp/runs/$run/report.md' && grep -q 'setdrift/init (init) ran with no cAdvisor reading' '$tmp/end.err'"
+expect "and the report has the peaks table" sh -c "grep -q '^| setdrift/gatekeeper | long-running | 3 / 3 / 3 / 3 / 3 | 1000 | 0% | 20 / 20 / 20 / 20 / 20 | 20 | 512 | 4% |' '$tmp/runs/$run/report.md' && grep -q 'setdrift/init (init) ran with no cAdvisor reading' '$tmp/end.err'"
 expect "the final cAdvisor read came after the sampler stopped" sh -c "test \"\$(tail -1 '$tmp/runs/$run/footprint/cadvisor-samples.txt' | cut -d' ' -f1)\" -ge \"\$(stat -c %Y '$tmp/runs/$run/footprint/stop' 2>/dev/null || stat -f %m '$tmp/runs/$run/footprint/stop')\""
 expect "CPU throttling from cAdvisor, the most of any container, only SetDrift's namespaces" t '.totals.cpu_throttled_pct_max == 25 and (.throttling | keys) == ["setdrift/acme-7d9/agent", "setdrift/acme-7d9/gatekeeper"]'
 expect "Secrets are counted, never read, Helm's history apart" t '.totals.secrets == 1 and .totals.helm_release_secrets == 1 and (.objects.secrets | keys) == ["count", "names", "types"]'
@@ -708,12 +735,20 @@ run_once "$run" "$budget" || rc=$?
 mv "$fake/wp.keep" "$fake/watch-pods.json"
 expect "so does one only the pod watch saw" sh -c "test $rc = 1 && grep -q 'OOMKilled: setdrift/acme-hook-q8 hook' '$tmp/end.err'"
 cp "$fake/cadvisor-usage.txt" "$fake/cadvisor-usage.ok"
-printf 'agent 12 400 480\ngatekeeper 3 70 70\nproxy 1 5 6\nsync 2 10 12\n' >"$fake/cadvisor-usage.txt"
+printf 'agent 12 440 450\ngatekeeper 3 70 70\nproxy 1 5 6\nsync 2 10 12\n' >"$fake/cadvisor-usage.txt"
 run=kind-size-$(stamp 16)
 rc=0
 run_once "$run" "$budget" || rc=$?
+expect "a working set over 80% of the limit and a request under the median use warn, until load tests size them" sh -c "test $rc = 0 && grep -q \"WARNING: sizing: setdrift/agent's memory peak of 440 is 86% of its limit of 512, over 80%\" '$tmp/end.err' && grep -q \"WARNING: sizing: gatekeeper's memory request of 64 is under its median use of 70\" '$tmp/end.err'"
+expect "and the report names the working set metric" grep -q 'container_memory_working_set_bytes' "$tmp/runs/$run/report.md"
+# page cache: max_usage at 94% of the limit, the working set at 78%, which the kernel weighs for an OOMKill
+printf 'agent 12 400 480\ngatekeeper 3 70 70\nproxy 1 5 6\nsync 2 10 12\n' >"$fake/cadvisor-usage.txt"
+run=kind-cache-$(stamp 16)
+rc=0
+run_once "$run" "$budget" || rc=$?
 cp "$fake/cadvisor-usage.ok" "$fake/cadvisor-usage.txt"
-expect "a kernel peak over 80% of the limit and a request under the median use warn, until load tests size them" sh -c "test $rc = 0 && grep -q \"WARNING: sizing: setdrift/agent's memory peak of 480 is 94% of its limit of 512, over 80%\" '$tmp/end.err' && grep -q \"WARNING: sizing: gatekeeper's memory request of 64 is under its median use of 70\" '$tmp/end.err'"
+expect "max_usage over 80% from page cache, with the working set under it, doesn't warn" sh -c "test $rc = 0 && ! grep -q \"setdrift/agent's memory peak\" '$tmp/end.err'"
+expect "its peak is the working set's 400, max_usage's 480 only shown" t '.peaks.containers["setdrift/agent"].memory_peak_mib == 400 and .peaks.containers["setdrift/agent"].memory_max_usage_mib == 480 and .peaks.containers["setdrift/agent"].memory_pct_of_limit == 78'
 
 say "a CronJob that keeps more than its history limits"
 jq '.items[0].spec += {"successfulJobsHistoryLimit": 0, "failedJobsHistoryLimit": 0}' "$fake/ns-cronjobs.json" >"$fake/cj" && cp "$fake/ns-cronjobs.json" "$fake/cj.keep" && mv "$fake/cj" "$fake/ns-cronjobs.json"
@@ -1349,6 +1384,50 @@ expect "a begin that fails forgets the earlier session's pointer" sh -c "test $r
 rc=0; end_138 || rc=$?
 expect "and its end fails on its own folder, never passing on the earlier session's data" sh -c "test $rc = 1 && grep -q 'no run.json or begin inventory' '$tmp/end.err' && ! grep -q 'within budget' '$tmp/end.err' && test ! -e '$a2/footprint.json'"
 rm -f "$ptr"
+
+say "a sampler whose run ended without stopping it"
+bud 'pods: 3\n'
+sleep 600 &
+owner=$!
+run=kind-owner-$(stamp 92)
+fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud kind --owner "$owner" 2>/dev/null
+sup=$(cat "$tmp/runs/$run/footprint/sampler.pid")
+expect "the supervisor wrote its own pid, the one begin started" sh -c "kill -0 $sup && ps -ww -p $sup -o command= | grep -q 'supervise --pidfile $tmp/runs/$run/footprint/sampler.pid --owner $owner'"
+expect "and samples while the run's pid lives" sh -c "sleep 3; kill -0 $sup"
+kill "$owner"
+wait "$owner" 2>/dev/null || true
+for _ in $(seq 60); do no_group "$sup" && break; sleep 0.25; done
+expect "the sampler stops with all of its group once the run's pid ends" no_group "$sup"
+expect "and says why, so an end fails on a run that measured less" grep -q "the run that began it, pid $owner, had ended" "$tmp/runs/$run/footprint/sampler-stopped.txt"
+rc=0
+FOOTPRINT_BUDGET=$budget fp end --keep "$tmp/runs/$run" 2>"$tmp/end.err" || rc=$?
+expect "which this one does" sh -c "test $rc = 1 && grep -q 'had ended without stopping it' '$tmp/end.err'"
+rc=0
+fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/kind-owner-$(stamp 93)" --cloud kind --owner 1 2>/dev/null || rc=$?
+expect "an owner pid of 1 or less is refused" test "$rc" = 2
+
+say "the supervisor writes its pid before the sampler starts"
+python3 -I -B "$here/footprint.py" supervise --pidfile "$tmp/sup.pid" sleep 30 &
+sp=$!
+for _ in $(seq 40); do [[ ! -s $tmp/sup.pid ]] || break; sleep 0.1; done
+expect "its pid file holds its own pid, written by it, so no begin stopped after starting it can leave it unnamed" test "$(cat "$tmp/sup.pid" 2>/dev/null)" = "$sp"
+kill -TERM "$sp"
+wait "$sp" 2>/dev/null || true
+for _ in $(seq 40); do no_group "$sp" && break; sleep 0.25; done
+expect "and a TERM to it stops its group" no_group "$sp"
+
+say "a trace where a failed run's artifacts go is refused"
+rc=0
+FOOTPRINT_TRACE=$tmp/runs/trace.log fp secrets --context kind-shop --namespaces setdrift >/dev/null 2>"$tmp/trace.err" || rc=$?
+expect "inside the e2e cache, before anything is read" sh -c "test $rc = 2 && grep -q \"which a failed run's artifacts upload\" '$tmp/trace.err' && test ! -e '$tmp/runs/trace.log'"
+mkdir -p "$tmp/keep-trace/footprint"
+rc=0
+FOOTPRINT_TRACE=$tmp/keep-trace/footprint/trace.log fp mark x --keep "$tmp/keep-trace" >/dev/null 2>"$tmp/trace.err" || rc=$?
+expect "inside the run folder too" sh -c "test $rc = 2 && grep -q 'inside .*/keep-trace, which a failed run' '$tmp/trace.err' && test ! -e '$tmp/keep-trace/footprint/trace.log'"
+mkdir -p "$tmp/own-trace"
+FOOTPRINT_TRACE=$tmp/own-trace/trace.log fp secrets --context kind-shop --namespaces setdrift >/dev/null 2>"$tmp/trace.err" || true
+expect "outside them it's made readable by this user alone" sh -c "! grep -q 'artifacts upload' '$tmp/trace.err' && test \"\$(stat -c %a '$tmp/own-trace/trace.log' 2>/dev/null || stat -f %Lp '$tmp/own-trace/trace.log')\" = 600"
+expect "the header says a trace must never be uploaded" grep -q 'so it must never be uploaded' "$here/footprint.sh"
 
 ((fails == 0)) || { say "$fails failed"; exit 1; }
 say "all passed"

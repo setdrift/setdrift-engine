@@ -209,8 +209,9 @@ retry gcloud 600 -- gcloud container clusters update "$name" --project "$project
 retry gcloud 300 -- gcloud container clusters get-credentials "$name" --project "$project" --zone "$zone" >/dev/null
 phase ready gate_cluster_ready "$context" "$nodes"
 # measuring SetDrift's footprint from here to the end of the run, see footprint.sh
-footprint_begin
+# set first, so a begin stopped partway still gets its end, which passes with no footprint and stops any sampler it started
 footprint_ready=1
+footprint_begin
 
 # running export with --cloud, which reads with the application default credentials of Google and finds the cluster from the context, so it needs no other flags
 export_flags=(--cloud)
