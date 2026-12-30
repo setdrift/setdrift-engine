@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 )
 
@@ -102,7 +103,7 @@ func New(t *testing.T, token string, ttl time.Duration) *Ingest {
 		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, in.caKey.Public(), in.caKey)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(redact.Scrub(err))
 	}
 	in.caCert, _ = x509.ParseCertificate(der)
 	in.CAPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
@@ -112,7 +113,7 @@ func New(t *testing.T, token string, ttl time.Duration) *Ingest {
 		NotAfter: time.Now().Add(24 * time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}}
 	sder, err := x509.CreateCertificate(rand.Reader, stmpl, in.caCert, sk.Public(), in.caKey)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(redact.Scrub(err))
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(in.caCert)

@@ -7,7 +7,6 @@ package gcpinventory
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -17,6 +16,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -408,14 +408,10 @@ func principal(member, pool string) string {
 	return ""
 }
 
-// short gives back a Google error's status and message, or the error as is, so the inventory's errors stay one line
+// short gives back the error as its structure alone, a cloud's error as its HTTP status and the service's code, never the message the service sent, which can quote what was asked for
+// invoking redact.Scrub, its defined in pkg/redact/errtext.go
 func short(err error) string {
-	var e *Error
-	// checking if its a Google error, if so its status and message are enough
-	if errors.As(err, &e) {
-		return e.Status + ", " + e.Message
-	}
-	return err.Error()
+	return redact.Scrub(err)
 }
 
 // Copyright The SetDrift Authors
