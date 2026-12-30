@@ -48,6 +48,8 @@ type Ingest struct {
 	Status int
 	// a status to answer /v1/renew with, 0 renews
 	RenewStatus int
+	// HealthStatus answers health reports with this status instead of taking them
+	HealthStatus int
 	// a status to answer both recovery endpoints with, 0 recovers
 	RecoverStatus int
 	// answers both recovery endpoints 404, as an ingest from before recovery does
@@ -309,6 +311,10 @@ func (in *Ingest) health(w http.ResponseWriter, r *http.Request) {
 	defer in.Mu.Unlock()
 	if peer(r) == nil {
 		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if in.HealthStatus != 0 {
+		in.answer(w, in.HealthStatus)
 		return
 	}
 	in.Health = append(in.Health, h)
