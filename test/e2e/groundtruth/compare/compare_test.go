@@ -1018,9 +1018,6 @@ func cloneStrings(s []string) []string { return append([]string(nil), s...) }
 // clonePending copies a pending slice so a test case doesnt change the base
 func clonePending(s []PendingEntry) []PendingEntry { return append([]PendingEntry(nil), s...) }
 
-// Copyright The SetDrift Authors
-// SPDX-License-Identifier: Apache-2.0
-
 // check GCP's Private Link reading over each way an attachment names what it fronts, and each answer that cant be read
 func TestGCPServiceAttachment(t *testing.T) {
 	const at = "https://www.googleapis.com/compute/v1/projects/shop/regions/us-central1/"
@@ -1132,3 +1129,6 @@ func TestPlanCountsGCPVCPUs(t *testing.T) {
 		}
 	}
 }
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
