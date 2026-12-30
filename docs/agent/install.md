@@ -629,7 +629,7 @@ The defaults fit a cluster of up to about 6,000 objects your organization owns, 
 | The agent, or the collector in the Guarded install | `100m` | `300m` | `96Mi` | `960Mi` |
 | The gatekeeper | `50m` | `150m` | `32Mi` | `576Mi` |
 
-A snapshot runs once an hour. At 10,000 objects one took about 35 seconds in the agent install and 100 seconds in the Guarded install. A CPU limit only makes a snapshot slower. It never makes one fail.
+A snapshot runs once an hour. At 10,000 objects, a snapshot in the agent install took about 35 seconds with the agent at its default CPU limit of 300m. In the Guarded install it took about 100 seconds with the gatekeeper at its default CPU limit of 150m and the collector at its default of 300m. A CPU limit only makes a snapshot slower. It never makes one fail.
 
 ### Count your objects
 
@@ -663,25 +663,67 @@ Give the agent 160Mi of memory limit for every 1,000 objects, rounded up to a mu
 
 Where 160Mi comes from. In the test, the agent's working set grew by about 0.11 MiB for each object (259 MiB at 2,801 objects, 583 MiB at 5,221, 1,075 MiB at 10,061). The limit adds 25% for headroom and 15% for clusters that differ from the test, so 0.11 × 1.44 rounds to 0.16 MiB per object.
 
-CPU only changes how long a snapshot takes, so raise it only if that's too slow for you. In the agent install, a snapshot of 10,000 objects took about 35 seconds at the default 300m. In the Guarded install it took about 100 seconds, mostly in the gatekeeper, which checks every object at its default 150m. So to speed up a Guarded snapshot, raise `gatekeeper.resources.limits.cpu` too. With the gatekeeper at 750m and the agent at 1 CPU, it took about 25 seconds.
+CPU only changes how long a snapshot takes, so raise it only if that's too slow for you. At 10,000 objects in the agent install, a snapshot took about 35 seconds with the agent at its default CPU limit of 300m. In the Guarded install it took about 100 seconds with the gatekeeper at its default CPU limit of 150m, and the gatekeeper spent most of that time checking every object. So in the Guarded install, raising the collector's CPU limit alone won't speed a snapshot up much. Raise the gatekeeper's CPU limit too. With the gatekeeper's CPU limit at 750m and the collector's at 1 CPU, the snapshot took about 25 seconds.
 
-If your cluster has unusually large objects, like big ConfigMaps or CRDs, check the agent's peak first. Under its current limit the Go soft limit holds the peak down, so it reads low. For one snapshot, raise the limit to twice the table value or 2Gi, whichever is bigger, and watch `kubectl top pod -n setdrift --containers` while it runs. Then set the limit to the table value or the peak × 1.44, whichever is bigger, rounded up to a multiple of 32Mi.
+### Check a cluster with large objects
 
-For example, the acme cluster has 15,000 objects, so its table value is 2400Mi. Acme measures one snapshot at 4800Mi and sees a peak of 1,800 MiB. That peak times 1.44 is 2,592, which is more than 2400, so acme sets the limit to `2592Mi`.
+If your cluster has unusually large objects, like large ConfigMaps or CRDs, measure the agent's memory before you pick a limit. Under its current limit the Go soft limit holds the agent's memory down, so a measurement there reads low. These steps use the acme cluster, which has 15,000 objects, so its table value is 2400Mi.
+
+1. Raise the agent's memory limit to twice the table value or 2Gi, whichever is bigger. For acme that's 4800Mi.
+
+   ```sh
+   helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+     --namespace setdrift --reset-then-reuse-values \
+     --set resources.limits.memory=4800Mi
+   ```
+
+   The upgrade restarts the agent, and the agent takes a snapshot as soon as it starts. That's the snapshot you measure, so you don't wait for the hourly one.
+
+2. Watch the agent's memory while that snapshot runs. This prints it every 5 seconds and needs metrics-server in the cluster.
+
+   ```sh
+   while true; do kubectl top pod -n setdrift --containers | awk '$2 == "agent"'; sleep 5; done
+   ```
+
+   Note the highest MEMORY value. Stop it with Ctrl-C once the agent's log shows `sent`. Check the log in a second terminal with `kubectl -n setdrift logs deploy/setdrift-agent | grep sent`. Acme's highest value is `1800Mi`.
+
+3. Set the real limit, the table value or the highest value × 1.44, whichever is bigger, rounded up to a multiple of 32Mi. For acme, 1,800 × 1.44 is 2,592, which is more than 2400, so the limit is 2592Mi.
+
+   ```sh
+   helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+     --namespace setdrift --reset-then-reuse-values \
+     --set resources.limits.memory=2592Mi
+   ```
+
+   The agent restarts again with its new limit.
 
 ### Raise the defaults
 
-This example sets the limit for 12,000 objects. The agent takes the same settings in both installs. In the Guarded install the gatekeeper keeps its own.
+This example is for a cluster of 12,000 objects in the Guarded install, with both CPU limits raised too. The agent takes the same settings in both installs.
 
 <!-- release: set --version to the v0.7.0 chart -->
 ```sh
 helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
   --namespace setdrift --reset-then-reuse-values \
-  --set resources.limits.memory=1920Mi \
-  --set resources.requests.memory=96Mi
+  --set resources.limits.cpu=600m \
+  --set gatekeeper.resources.limits.cpu=750m \
+  --set resources.limits.memory=1920Mi
 ```
 
-To raise the CPU limit too, add `--set resources.limits.cpu=600m`, and in the Guarded install `--set gatekeeper.resources.limits.cpu=750m` as well. If you install by digest, as the Guarded install with your own bucket does, write the chart as `oci://ghcr.io/setdrift/charts/setdrift-agent@$CHART_DIGEST` and drop `--version`. See [`resources`](settings.md#resources) and [`gatekeeper.resources`](settings.md#gatekeeperresources).
+- Required. The first two lines name the chart and the release. `--reset-then-reuse-values` keeps the rest of your settings.
+- Optional. `resources.limits.cpu=600m` raises the agent's CPU limit, or the collector's in the Guarded install, from 300m. Add it only if snapshots take longer than you'd like.
+- Optional, Guarded install only. `gatekeeper.resources.limits.cpu=750m` raises the gatekeeper's CPU limit from 150m. The gatekeeper takes most of a Guarded snapshot's time, so add it with the line above to speed snapshots up. Leave it out in the agent install.
+- Required. `resources.limits.memory=1920Mi` sets the agent's memory limit, from the table for 12,000 objects. It's last, so you can delete either optional line and the command still runs.
+
+If you install by digest, as the Guarded install with your own bucket does, name the chart by its digest and leave out `--version`.
+
+```sh
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent@$CHART_DIGEST \
+  --namespace setdrift --reset-then-reuse-values \
+  --set resources.limits.memory=1920Mi
+```
+
+See [`resources`](settings.md#resources) and [`gatekeeper.resources`](settings.md#gatekeeperresources).
 
 In the Guarded install, the gatekeeper also refuses any snapshot over 64 MiB before compression. Higher limits don't change that. Leave namespaces out with [`exclude.namespaces`](settings.md#excludenamespaces) to get under it.
 
