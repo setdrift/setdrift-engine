@@ -198,8 +198,8 @@ echo $$ >"$locks/race/pid"
 expect "a live holder keeps its lock" not env XDG_CACHE_HOME="$scratch/cache" bash "$scratch/taker.sh"
 expect "e2e_unlock leaves a lock this run doesnt hold" bash -c "say() { :; }; source '$here/e2e-lib.sh'; e2e_lock_dir='$locks/race'; echo 1 >'$locks/race/pid'; e2e_unlock; test -d '$locks/race'"
 # a lock folder with no pid yet is held for e2e_lock_grace, 60 seconds, the grace lock_held in testclusters.sh gives it too, then taken over
-# ago takes seconds and prints that time ago for touch -t, BSD date then GNU date
-ago() { date -v-"$1"S +%Y%m%d%H%M.%S 2>/dev/null || date -d "-$1 sec" +%Y%m%d%H%M.%S; }
+# ago takes seconds and prints that time ago for touch -t, GNU date then BSD date, since GNU and uutils take some BSD flags with another meaning
+ago() { date -d "-$1 sec" +%Y%m%d%H%M.%S 2>/dev/null || date -v-"$1"S +%Y%m%d%H%M.%S; }
 rm -rf "$locks"
 mkdir -p "$locks/race"
 touch -t "$(ago 30)" "$locks/race"
