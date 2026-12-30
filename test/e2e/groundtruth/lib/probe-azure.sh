@@ -252,14 +252,13 @@ gt_az_disk_missing() {
 gt_az_disk_gone() {
   local id=$1 end err rc
   end=$(($(date +%s) + $("$gt" deadline --delete disk)))
-  err=$(gt_tmp)
+  err=$(gt_raw disk-gone) || return 1
   while :; do
     rc=0
     gt_az disk show --ids "$id" >/dev/null 2>"$err" || rc=$?
     if ((rc != 0)); then
       if gt_az_disk_missing "$id" "$err"; then rm -f "$err"; echo NotFound; return 0; fi
-      say "couldnt read whether the disk $id is gone, Azure didnt answer ResourceNotFound for it: $(grep -m1 . "$err")"
-      rm -f "$err"
+      say "couldnt read whether the disk $id is gone, Azure didnt answer ResourceNotFound for it, az's output is in $err"
       return 1
     fi
     (($(date +%s) < end)) || { rm -f "$err"; echo present; return 0; }
@@ -364,7 +363,7 @@ gt_az_provision_end() {
   elif [[ $bound == true || $provisioned == true ]]; then
     after=unread why="${why:+$why, }the claim was Bound or provisioned, but no disk id was found to check, so whether its disk went is unknown"
   fi
-  t=$(gt_tmp)
+  t=$(gt_raw teardown) || return 1
   if ! jq -c --arg a "$after" --arg pv "$pvn" --arg why "$why" --arg dir "$dir" '.raw.teardown = {disk_after_delete: $a, volume: $pv, diagnostics: $dir}
     | if $why != "" and (.error // "") == "" then .error = "the teardown failed, \($why), diagnostics in \($dir)" else . end' "$fact" >"$t" || ! mv "$t" "$fact"; then
     say "couldnt write the teardown into $fact"

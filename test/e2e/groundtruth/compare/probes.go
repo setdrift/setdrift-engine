@@ -3,7 +3,6 @@
 package compare
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -58,13 +57,13 @@ func CheckProbes() error {
 	for _, name := range slices.Sorted(maps.Keys(Probes)) {
 		p := Probes[name]
 		if len(p.Fields) == 0 {
-			return fmt.Errorf("probe %s reads no fields", name)
+			return Faultf("probe %s reads no fields", name)
 		}
 		for _, f := range p.Names() {
 			switch p.Fields[f] {
 			case FromCloud, FromController, FromNode, FromCluster, FromApplied, FromHarness:
 			default:
-				return fmt.Errorf("probe %s's field %s declares no known source, %q, every field says where it comes from", name, f, p.Fields[f])
+				return Faultf("probe %s's field %s declares no known source, every field says where it comes from", name, f)
 			}
 		}
 	}

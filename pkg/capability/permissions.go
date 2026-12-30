@@ -5,8 +5,6 @@ package capability
 import (
 	"fmt"
 	"slices"
-
-	"sigs.k8s.io/yaml"
 )
 
 // Permission is one thing an identity may do, with the action each cloud grants exactly that with, a row of permissions.yaml
@@ -51,7 +49,7 @@ func readPermissions() ([]Permission, error) {
 	}
 	var t permissionTable
 	// parsing strictly so a misspelled key fails instead of being ignored
-	if err := yaml.UnmarshalStrict(b, &t); err != nil {
+	if err := strict("permissions.yaml", b, &t); err != nil {
 		return nil, fmt.Errorf("permissions.yaml: %w", err)
 	}
 	return t.Permissions, nil

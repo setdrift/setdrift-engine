@@ -27,7 +27,7 @@ if [[ $(wc -l <"$FAKE_LOG") -eq ${BREAK_AT:-0} ]]; then
     empty) exit 0 ;;
     garbage) echo '<html>sign in</html>'; exit 0 ;;
     partial) rc=1 ;;
-    *) echo "Unable to connect to the server" >&2; exit 1 ;;
+    *) echo "Unable to connect to the server ${FAKE_SAY:-}" >&2; exit 1 ;;
   esac
 fi
 lb=arn:aws:elasticloadbalancing:us-east-2:111122223333:loadbalancer/net/shop/1
@@ -425,13 +425,55 @@ gt_read_caps && printf '%s\n' "$gt_caps"`
 	}
 }
 
-// check the deadline's fact names what the probe couldnt read
+// check the deadline's fact names the raw file that says what the probe couldnt read, and neither the fact nor the output holds what kubectl said
 func TestProbeFactNamesTheCause(t *testing.T) {
 	out, errOut, _, _ := fakeRun(t, "gcp", `gt_lib=lib gt=true
 gt_probe gcp private-link "$gt_work/kc" ns service/shop 0 "$gt_work/f.json" lb/a source "" m.yaml
-cat "$gt_work/f.json"`, "BREAK_AT=5")
-	if !strings.Contains(out, `"error"`) || !strings.Contains(out, "couldnt read") {
-		t.Errorf("the fact names no cause: %s\n%s", out, errOut)
+cat "$gt_work/f.json"`, "BREAK_AT=5", "FAKE_SAY=password="+fakeSecret)
+	var f struct{ Error string }
+	if err := json.Unmarshal([]byte(out), &f); err != nil {
+		t.Fatalf("the fact isnt JSON: %v\n%s", err, out)
+	}
+	_, raw, found := strings.Cut(f.Error, "the last try's output is in ")
+	raw, _, _ = strings.Cut(raw, ",")
+	if !found || !strings.Contains(raw, "/raw/") {
+		t.Fatalf("the fact names no raw file: %s\n%s", out, errOut)
+	}
+	if strings.Contains(out+errOut, fakeSecret) {
+		t.Errorf("the fact or the output holds what kubectl said: %s\n%s", out, errOut)
+	}
+	checkRaw(t, raw, "couldnt read")
+}
+
+// check a dry-run that didnt run keeps kubectl's output in a raw file it names, never prints it
+func TestKindServedKeepsKubectlText(t *testing.T) {
+	out, errOut, ok, _ := fakeRun(t, "aws", `probe_kind_served "$gt_work/kc" ns service/shop m.yaml`, "BREAK_AT=1", "FAKE_SAY=password="+fakeSecret)
+	_, raw, found := strings.Cut(errOut, "its output is in ")
+	if ok || !found {
+		t.Fatalf("a dry-run that didnt run passed or named no file: %s\n%s", out, errOut)
+	}
+	if strings.Contains(out+errOut, fakeSecret) {
+		t.Errorf("the output holds what kubectl said: %s\n%s", out, errOut)
+	}
+	checkRaw(t, strings.TrimSpace(raw), "")
+}
+
+// checkRaw takes a raw file and words it holds, and checks it holds them and the fake value, readable by the user alone
+func checkRaw(t *testing.T, p, words string) {
+	t.Helper()
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Errorf("%s is %v, not readable by the user alone", p, st.Mode().Perm())
+	}
+	b, err := os.ReadFile(p) //#nosec G304 -- the test's own raw file
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), words) || !strings.Contains(string(b), fakeSecret) {
+		t.Errorf("%s doesnt hold %q and what kubectl said:\n%s", p, words, b)
 	}
 }
 
