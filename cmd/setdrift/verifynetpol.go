@@ -24,6 +24,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/netpolicy"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/translate"
 	"setdrift.io/setdrift-engine/pkg/verify"
 )
@@ -102,7 +103,7 @@ func engineSettings(ctx context.Context, dyn dynamic.Interface, objs []*unstruct
 		case apierrors.IsNotFound(err):
 			why[e] = fmt.Sprintf("the ConfigMap %s/%s isn't there", ns, name)
 		default:
-			why[e] = fmt.Sprintf("reading the ConfigMap %s/%s failed: %v", ns, name, err)
+			why[e] = fmt.Sprintf("reading the ConfigMap %s/%s failed: %s", ns, name, redact.ErrorText(err))
 		}
 	}
 	// invoking netpolicy.Settings for the keys the table reads, its defined in pkg/netpolicy/netpolicy.go
@@ -129,7 +130,7 @@ func targetNetworkPolicy(ctx context.Context, dyn dynamic.Interface, serverVersi
 		case apierrors.IsNotFound(err):
 			continue
 		case err != nil:
-			return netpolicy.Unknown, fmt.Sprintf("listing DaemonSets in %s failed: %v", ns, err), "", ev
+			return netpolicy.Unknown, fmt.Sprintf("listing DaemonSets in %s failed: %s", ns, redact.ErrorText(err)), "", ev
 		}
 		for i := range l.Items {
 			objs = append(objs, &l.Items[i])
@@ -152,7 +153,7 @@ func targetNetworkPolicy(ctx context.Context, dyn dynamic.Interface, serverVersi
 		}
 		return netpolicy.Unknown, fmt.Sprintf("these credentials can't read the ConfigMap kube-system/%s (verify needs get on it to see EKS's network policy setting)", netpolicy.VPCCNIConfigMap), "", ev
 	case !apierrors.IsNotFound(err):
-		return netpolicy.Unknown, fmt.Sprintf("reading the ConfigMap kube-system/%s failed: %v", netpolicy.VPCCNIConfigMap, err), "", ev
+		return netpolicy.Unknown, fmt.Sprintf("reading the ConfigMap kube-system/%s failed: %s", netpolicy.VPCCNIConfigMap, redact.ErrorText(err)), "", ev
 	}
 	e := netpolicy.Detect(objs)
 	// checking if no engine was found and an OVN-Kubernetes namespace was refused, if so OVN-Kubernetes could be the one, so its unknown

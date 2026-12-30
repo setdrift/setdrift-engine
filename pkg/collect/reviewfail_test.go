@@ -106,7 +106,7 @@ func TestListFailedRedacted(t *testing.T) {
 		reason   string
 	}{
 		"webhook": {"widgets", apierrors.NewInternalError(errors.New(`failed calling webhook "shop.acme.io": [{"name":"DB_PASSWORD","value":"made-up-1"}]`)),
-			"shop.acme.io/v1, Resource=widgets: webhook failed (HTTP 500 InternalError)", "webhook failed"},
+			"shop.acme.io/v1, Resource=widgets: webhook failed (HTTP 500 InternalError; webhook shop.acme.io)", "webhook failed"},
 		"timeout after a key": {"widgets", apierrors.NewTimeoutError(`backend said token=made-up-1 then context deadline exceeded`, 1),
 			"shop.acme.io/v1, Resource=widgets: timeout (HTTP 504 Timeout)", "timeout"},
 		"type named webhooks": {"webhooks", apierrors.NewForbidden(schema.GroupResource{Group: "shop.acme.io", Resource: "webhooks"}, "", errors.New("AccountKey=made-up-1")),

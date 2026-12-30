@@ -26,7 +26,7 @@ func TestFailLogsNoErrorText(t *testing.T) {
 		want string
 	}{
 		{fmt.Errorf("listing secrets: %w", apierrors.NewInternalError(errors.New(`failed calling webhook "audit.acme.io": AccountKey=made-up-agent-1`))),
-			"listing secrets: webhook failed (HTTP 500 InternalError)"},
+			"listing secrets: webhook failed (HTTP 500 InternalError; webhook audit.acme.io)"},
 		{&url.Error{Op: "Post", URL: "https://ingest.acme.test/v1?token=made-up-agent-2", Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("made-up-agent-3")}},
 			"Post ingest.acme.test: dial"},
 	} {

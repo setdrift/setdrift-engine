@@ -11,7 +11,10 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"reflect"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -78,56 +81,131 @@ func URL(ue *url.Error, describe func(error) (string, bool)) string {
 // plainWord is the shape of a request's method URL keeps
 var plainWord = regexp.MustCompile(`^[A-Za-z]{1,16}$`)
 
+// Own is an error type of SetDrift's own whose text is its own words and the text of the errors it wraps, so Replace keeps its words and walks into what it wraps
+// a type says so only when its text holds nothing from outside but what it wraps, an error that quotes an answer, a body or a URL in its own text isnt one
+type Own interface {
+	error
+	OwnText()
+}
+
 // Replace takes an error and a describe func and gives back the error's text with each error in its chain that describe knows replaced by what describe gives, the wording around them kept
-// the chain is walked from the outside in, and one describe knows isnt walked into, so its own form stands for all it wraps
-// when the text of one isnt found in the whole, as when it was wrapped with %v, the whole goes, and only what describe gives for each is kept, so its text never shows
+// the chain is walked from the outside in, through Unwrap() error, Unwrap() []error, as errors.Join and fmt.Errorf with two %w give, and Errors() []error, as Kubernetes' aggregate gives
+// one describe knows isnt walked into, so its own form stands for all it wraps
+// only text known to be words, not what was sent, is kept, the standard library's errors.New and fmt.Errorf, a syscall's errno, and SetDrift's own errors that say so with Own
+// an error of any other type that wraps none is its type alone, like error (textproto.ProtocolError), and one that wraps others keeps its words only where the text of what it wraps is found in them
+// when the text of one it wraps isnt found in its text, as when it was wrapped with %v, its words go, and only the forms of what it wraps are kept, so that text never shows
+// and each request URL a url.Error in the chain carries is taken out of the whole wherever it shows, quoted or not, as fmt.Errorf("get %s: %w", u, err) puts it in the words around it
 func Replace(err error, describe func(error) (string, bool)) string {
 	if err == nil {
 		return ""
 	}
-	msg := err.Error()
-	var known [][2]string
-	// invoking walk to find each error describe knows, its defined below
-	walk(err, describe, &known)
-	var forms []string
-	lost := false
-	// going through each one found, replacing its text in the whole
-	for _, k := range known {
-		forms = append(forms, k[1])
-		if k[0] == "" || k[0] == k[1] {
-			continue
+	out := form(err, describe)
+	// going through each request URL in the chain, the longest first, so one that holds another is taken out whole
+	urls := requestURLs(err, nil)
+	slices.SortFunc(urls, func(a, b string) int { return len(b) - len(a) })
+	for _, u := range urls {
+		out = strings.ReplaceAll(out, strconv.Quote(u), shownURL(u))
+		// checking if its a whole URL, with its scheme, if so its taken out unquoted too, a bare path like / could be any words
+		if strings.Contains(u, "://") {
+			out = strings.ReplaceAll(out, u, shownURL(u))
 		}
-		if !strings.Contains(msg, k[0]) {
-			lost = true
-			continue
-		}
-		msg = strings.ReplaceAll(msg, k[0], k[1])
 	}
-	// checking if one's text couldnt be found, if so only the forms are kept
-	if lost {
-		return strings.Join(forms, "; ")
+	return out
+}
+
+// form gives one error's text by Replace's rules
+func form(err error, describe func(error) (string, bool)) string {
+	// checking if describe knows it, if so its not walked into
+	if f, ok := describe(err); ok {
+		return f
+	}
+	kids, list := wrapped(err)
+	var forms []string
+	for _, k := range kids {
+		forms = append(forms, form(k, describe))
+	}
+	// checking if its a list, like Kubernetes' aggregate, if so its the forms of its errors in brackets, as the aggregate writes them
+	if list {
+		return "[" + strings.Join(forms, ", ") + "]"
+	}
+	// checking if it wraps none, if so its text is kept only when its words
+	if len(kids) == 0 {
+		if words(err) {
+			return err.Error()
+		}
+		return "error (" + typeName(err) + ")"
+	}
+	msg := err.Error()
+	// going through each error it wraps, replacing its text in the whole with its form
+	for i, k := range kids {
+		kt := k.Error()
+		if kt == "" || kt == forms[i] {
+			continue
+		}
+		if !strings.Contains(msg, kt) {
+			return strings.Join(forms, "; ")
+		}
+		msg = strings.ReplaceAll(msg, kt, forms[i])
 	}
 	return msg
 }
 
-// walk takes an error and adds to known its text and form when describe knows it, otherwise walks into what it wraps, one error or several
-func walk(err error, describe func(error) (string, bool), known *[][2]string) {
-	if err == nil {
-		return
-	}
-	// checking if describe knows it, if so its not walked into
-	if form, ok := describe(err); ok {
-		*known = append(*known, [2]string{err.Error(), form})
-		return
-	}
+// wrapped gives the errors err wraps, and whether its a list of them by Errors() []error
+func wrapped(err error) ([]error, bool) {
+	var kids []error
+	list := false
 	switch u := err.(type) {
 	case interface{ Unwrap() []error }:
-		for _, e := range u.Unwrap() {
-			walk(e, describe, known)
-		}
+		kids = u.Unwrap()
 	case interface{ Unwrap() error }:
-		walk(u.Unwrap(), describe, known)
+		kids = []error{u.Unwrap()}
+	case interface{ Errors() []error }:
+		kids, list = u.Errors(), true
 	}
+	return slices.DeleteFunc(kids, func(e error) bool { return e == nil }), list
+}
+
+// words tells if an error that wraps none has text known to be words, not what was sent
+func words(err error) bool {
+	if _, ok := err.(Own); ok {
+		return true
+	}
+	if _, ok := err.(syscall.Errno); ok {
+		return true
+	}
+	t := reflect.TypeOf(err)
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.PkgPath() == "errors" || t.PkgPath() == "fmt"
+}
+
+// typeName gives an error's type as package.Type, without the pointer
+func typeName(err error) string {
+	return strings.TrimPrefix(reflect.TypeOf(err).String(), "*")
+}
+
+// requestURLs adds the URL of each url.Error in err's chain to urls
+func requestURLs(err error, urls []string) []string {
+	if err == nil {
+		return urls
+	}
+	if ue, ok := err.(*url.Error); ok && ue.URL != "" {
+		urls = append(urls, ue.URL)
+	}
+	kids, _ := wrapped(err)
+	for _, k := range kids {
+		urls = requestURLs(k, urls)
+	}
+	return urls
+}
+
+// shownURL gives what stands for a request URL in the text, its host when its a plain one, never its path, query or userinfo
+func shownURL(raw string) string {
+	if u, err := url.Parse(raw); err == nil && plainHost.MatchString(u.Host) {
+		return u.Host
+	}
+	return "(a URL, left out)"
 }
 
 // class gives the class of a Go error from the network, a timeout first, as a dial or a TLS handshake can time out too

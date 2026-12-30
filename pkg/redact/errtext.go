@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aws/smithy-go"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -49,6 +50,17 @@ func ErrorText(err error) string {
 	// checking if its an API server's answer, if so statusText gives its structure, its defined below
 	if errors.As(err, &st) {
 		return statusText(st.Status())
+	}
+	// checking if its an AWS SDK error, if so awsText gives its operation, status and code, its defined in cloudtext.go
+	var op *smithy.OperationError
+	var api smithy.APIError
+	if errors.As(err, &op) {
+		text, _ := awsText(op)
+		return text
+	}
+	if errors.As(err, &api) {
+		text, _ := awsText(api)
+		return text
 	}
 	// invoking transportText for a Go error from the network, its defined below
 	return transportText(err)
@@ -141,12 +153,77 @@ func statusText(s metav1.Status) string {
 			parts = append(parts, "fields "+strings.Join(fields, ", "))
 		}
 	}
+	// invoking refusedBy for what refused it, a webhook, a policy or the verb and resource RBAC refused, its defined below
+	if by := refusedBy(s.Message); by != "" {
+		parts = append(parts, by)
+	}
 	// invoking statusClass for the class, its defined below
 	out := statusClass(s)
 	if len(parts) > 0 {
 		out += " (" + strings.Join(parts, "; ") + ")"
 	}
 	return out
+}
+
+// the API server's own fixed sentences that name what refused a request, each name in them is kept only when its a plain one
+var (
+	// an admission webhook that denied it or couldnt be called, admission webhook "policy.acme.io" denied the request, failed calling webhook "policy.acme.io"
+	webhookNamed = regexp.MustCompile(`(?:admission webhook|failed calling webhook) "([^"]{1,253})"`)
+	// an admission policy that denied it, ValidatingAdmissionPolicy 'require-labels' with binding 'require-labels-shop' denied request
+	policyNamed = regexp.MustCompile(`(Validating|Mutating)AdmissionPolicy '([^']{1,253})' with binding '([^']{1,253})' denied request`)
+	// what RBAC refused, cannot list resource "secrets" in API group "" in the namespace "shop", or at the cluster scope
+	rbacRefused = regexp.MustCompile(`cannot ([a-z]{1,32}) resource "([^"]{1,253})" in API group "([^"]{0,253})"( in the namespace "([^"]{1,253})"| at the cluster scope)?`)
+	// a resource RBAC names, with its subresource, like pods/exec
+	plainResource = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,252}(/[a-z0-9][a-z0-9.-]{0,62})?$`)
+)
+
+// refusedBy takes an API server's message and gives back what refused the request, by the API server's own sentences for it, so a person sees which webhook or policy to look at or which permission is missing
+// like webhook policy.acme.io, policy require-labels binding require-labels-shop, or cannot list secrets in namespace shop
+// the message is only searched for those sentences, each name in them kept only when its a plain one and through Message, the rest of the message never is
+func refusedBy(m string) string {
+	// checking if a policy refused it, if so its name and binding
+	if g := policyNamed.FindStringSubmatch(m); g != nil {
+		if name := keep(g[2], plainName); name != "" {
+			out := "policy " + name
+			if b := keep(g[3], plainName); b != "" {
+				out += " binding " + b
+			}
+			return out
+		}
+	}
+	// checking if a webhook refused it or couldnt be called, if so its name
+	if g := webhookNamed.FindStringSubmatch(m); g != nil {
+		if name := keep(g[1], plainKind); name != "" {
+			return "webhook " + name
+		}
+	}
+	// checking if RBAC refused it, if so the verb, the resource with its group and where
+	if g := rbacRefused.FindStringSubmatch(m); g != nil {
+		verb, res := keep(g[1], plainReason), keep(g[2], plainResource)
+		if verb == "" || res == "" {
+			return ""
+		}
+		// checking if theres a group, if so its resource.group, as kubectl writes it
+		if g[3] != "" {
+			grp := keep(g[3], plainKind)
+			if grp == "" {
+				return ""
+			}
+			res += "." + grp
+		}
+		out := "cannot " + verb + " " + res
+		// checking where, a namespace or across the cluster
+		switch {
+		case g[5] != "":
+			if ns := keep(g[5], plainName); ns != "" {
+				out += " in namespace " + ns
+			}
+		case g[4] != "":
+			out += " at the cluster scope"
+		}
+		return out
+	}
+	return ""
 }
 
 // webhookPhrases are the API server's own fixed words that start the message of a webhook's failure, with the class each means
@@ -251,6 +328,10 @@ func outside(err error) (string, bool) {
 	case apierrors.APIStatus:
 		// an API server's answer, its own error and not one wrapping it, as the chain is walked one error at a time
 		return statusText(e.Status()), true
+	}
+	// checking if its an AWS SDK error, if so awsText gives its operation, status and code, its defined in cloudtext.go
+	if text, ok := awsText(err); ok {
+		return text, true
 	}
 	// checking if its a request's error, if so errclass.URL names its method and host and what it wraps, its defined in internal/errclass/errclass.go
 	if ue, ok := err.(*url.Error); ok {

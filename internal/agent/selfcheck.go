@@ -399,6 +399,9 @@ type ExcessPermissionError struct {
 // maxMessage is the most of the message kept, Kubernetes keeps 4096 bytes of a termination message
 const maxMessage = 4000
 
+// OwnText says the error's text is SetDrift's own words, the permissions the review gave back, by name, and how to take each away, so errclass.Replace keeps it
+func (e *ExcessPermissionError) OwnText() {}
+
 // Error says what the agent can do that it never needs, grouped by what grants it, and how to take each away
 func (e *ExcessPermissionError) Error() string {
 	who := "the agent's credentials"
@@ -530,7 +533,7 @@ func (a *Agent) CheckPermissions(ctx context.Context) error {
 		return nil
 	}
 	refusal := &ExcessPermissionError{Namespace: a.SelfCheck.Namespace, ServiceAccount: a.SelfCheck.ServiceAccount, Excess: excess}
-	a.Log.Error("refused", "error", refusal.Error())
+	a.Log.Error("refused", "error", errorText(refusal))
 	// telling ingest before stopping, so the app can show it, a report that fails changes nothing
 	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

@@ -81,7 +81,7 @@ func TestHeaderCredentialNotLogged(t *testing.T) {
 	if strings.Contains(logs.String(), fakeAWSKey) {
 		t.Fatalf("the credential was logged:\n%s", logs.String())
 	}
-	if n := strings.Count(logs.String(), "malformed MIME header: missing colon: (what the server sent, left out)"); n != 2 {
+	if n := strings.Count(logs.String(), "transport connection broken: error (textproto.ProtocolError)"); n != 2 {
 		t.Fatalf("want both warnings with the header line cut, got %d:\n%s", n, logs.String())
 	}
 }
@@ -106,7 +106,7 @@ func TestSentNoteCredentialNotLogged(t *testing.T) {
 	if len(dest.got) == 0 {
 		t.Fatal("nothing was sent")
 	}
-	if strings.Contains(logs.String(), fakeAWSKey) || !strings.Contains(logs.String(), "(what the server sent, left out)") {
+	if strings.Contains(logs.String(), fakeAWSKey) || !strings.Contains(logs.String(), "error (textproto.ProtocolError)") {
 		t.Fatalf("want the note left out:\n%s", logs.String())
 	}
 }

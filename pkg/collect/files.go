@@ -243,6 +243,9 @@ type KustomizeError struct {
 	Helm        bool
 }
 
+// OwnText says the error's text is SetDrift's own words, the directory and the reason the read refuses it, so errclass.Replace keeps it
+func (e *KustomizeError) OwnText() {}
+
 // Error builds the message, with the kubectl kustomize command that renders the directory
 func (e *KustomizeError) Error() string {
 	flag := ""

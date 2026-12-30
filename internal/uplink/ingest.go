@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/errclass"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 )
 
@@ -215,7 +216,7 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 	if err != nil && code == http.StatusOK {
 		var read *readError
 		if errors.As(err, &read) {
-			return in.spend(tokenHash, "its answer couldn't be read: "+err.Error())
+			return in.spend(tokenHash, "its answer couldn't be read: "+errclass.Replace(err, errclass.Network))
 		}
 		return in.spend(tokenHash, "its answer is not the enrollment JSON, something other than ingest may be answering, check --ingest-url")
 	}
@@ -235,7 +236,7 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 		return in.spend(tokenHash, "its answer has no cluster_id")
 	}
 	if _, err := parseCert(&next); err != nil {
-		return in.spend(tokenHash, err.Error())
+		return in.spend(tokenHash, errclass.Replace(err, errclass.Network))
 	}
 	// saving before the certificate goes live, so a failed save is retried at the next check rather than lost on a restart
 	if err := in.saveAndUse(ctx, st, &next); err != nil {

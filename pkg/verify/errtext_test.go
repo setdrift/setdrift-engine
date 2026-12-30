@@ -63,7 +63,7 @@ func TestDryRunErrorsNoText(t *testing.T) {
 		t.Fatalf("the report holds the error's text:\n%s", out)
 	}
 	for _, want := range []string{"these credentials may not get it: forbidden (HTTP 403 Forbidden; configmaps get-refused)", "bad request (HTTP 400 BadRequest)",
-		"forbidden (HTTP 403 Forbidden; configmaps patch-refused)", "webhook failed (HTTP 500 InternalError)"} {
+		"forbidden (HTTP 403 Forbidden; configmaps patch-refused)", "webhook failed (HTTP 500 InternalError; webhook policy.acme.io)"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("the report lacks %q:\n%s", want, out)
 		}

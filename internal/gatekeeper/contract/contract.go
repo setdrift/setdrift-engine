@@ -57,6 +57,9 @@ type Violation struct {
 	Where string
 }
 
+// OwnText says the error's text is SetDrift's own words, its rule and where, both the contract's own words, so errclass.Replace keeps it
+func (v *Violation) OwnText() {}
+
 // Error gives the rule and the place
 func (v *Violation) Error() string { return v.Rule + " at " + v.Where }
 

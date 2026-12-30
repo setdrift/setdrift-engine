@@ -393,10 +393,11 @@ The terminal shows what was applied by hand, by namespace, then where the README
 
 When SetDrift couldn't read everything, the terminal lists what it lacks under `Incomplete`, before anything else it found, and README.md starts with the same list. Warnings, like a resource that appears twice under `--from-dir`, come after what was applied by hand. When the API server, a webhook or the network gave an error, SetDrift never keeps its text, since an error can quote the object it was sent. The terminal and README.md name the type and the kind of error, like forbidden, webhook failed, conversion failed or timeout. The snapshot keeps the same kind of error and the parts of it with a fixed form:
 
-- **From the API server or a webhook -** the HTTP status code, the status reason (like `Forbidden`), the kind, group and name of the object it was about, and the field paths of its causes (like `spec.selector`), never their messages.
+- **From the API server or a webhook -** the HTTP status code, the status reason (like `Forbidden`), the kind, group and name of the object it was about, and the field paths of its causes (like `spec.selector`), never their messages. It also keeps what refused the request: the webhook's name, the admission policy and its binding, or the verb, resource and namespace RBAC refused (like `cannot list secrets in namespace shop`).
+- **From a cloud -** the HTTP status code, the service's error code (like `AuthorizationFailed` or `AccessDenied`) and, for AWS, the service and operation, never the service's message.
 - **From the network -** the kind of failure (like dial, TLS, DNS or timeout) and the host, never the URL's path, query or user info.
 
-For example, a list a webhook refused is stored as `shop.acme.io/v1, Resource=widgets: webhook failed (HTTP 500 InternalError)`. A name that reads as a credential is replaced with `SETDRIFT_REDACTED`.
+For example, a list a webhook refused is stored as `shop.acme.io/v1, Resource=widgets: webhook failed (HTTP 500 InternalError; webhook audit.shop.acme.io)`. An error of a type SetDrift doesn't know is kept as its type alone, like `error (textproto.ProtocolError)`. A name that reads as a credential is replaced with `SETDRIFT_REDACTED`.
 
 | Exit status | Means |
 |---|---|

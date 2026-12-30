@@ -23,7 +23,7 @@ func TestStoppedNoErrorText(t *testing.T) {
 	err := fmt.Errorf("permissions: %w", apierrors.NewInternalError(errors.New(`failed calling webhook "audit.acme.io": token=made-up-stop-1`)))
 	stopped(slog.New(slog.NewJSONHandler(&logs, nil)), file, err)
 	msg, _ := os.ReadFile(file)
-	want := "permissions: webhook failed (HTTP 500 InternalError)"
+	want := "permissions: webhook failed (HTTP 500 InternalError; webhook audit.acme.io)"
 	if strings.Contains(logs.String()+string(msg), "made-up-stop") || string(msg) != want || !strings.Contains(logs.String(), want) {
 		t.Errorf("logged %q, termination message %q, want %q", logs.String(), msg, want)
 	}
