@@ -554,5 +554,19 @@ func Describe() map[string]any {
 	}
 }
 
+// Shape is one credential shape the detector refuses, its rule and its pattern
+type Shape struct {
+	Rule, Pattern string
+}
+
+// Shapes gives back the credential shapes in the order the detector tries them, the one list a test builds the values at each shape's bounds from
+func Shapes() []Shape {
+	out := make([]Shape, 0, len(formats))
+	for _, f := range formats {
+		out = append(out, Shape{f.rule, f.re.String()})
+	}
+	return out
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -359,6 +359,39 @@ func TestImportsNothingOfTheCollector(t *testing.T) {
 	}
 }
 
+// check that the troubleshooting page's list of lockdown rules names every credential rule and nothing else, so a shape added or renamed here cant leave the page behind
+func TestRulesDocumented(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "agent", "troubleshooting.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var line string
+	for l := range strings.Lines(string(b)) {
+		if strings.HasPrefix(l, "| `credential:<kind>` |") {
+			line = l
+		}
+	}
+	if line == "" {
+		t.Fatal("the page has no credential:<kind> row")
+	}
+	listed := map[string]bool{}
+	for i, part := range strings.Split(line, "`") {
+		if i%2 == 1 && part != "credential:<kind>" {
+			listed[part] = true
+		}
+	}
+	rules := Describe()["credentialRules"].([]string)
+	for _, r := range rules {
+		if !listed[r] {
+			t.Errorf("the page doesnt list %s", r)
+		}
+		delete(listed, r)
+	}
+	for r := range listed {
+		t.Errorf("the page lists %s, which isnt a rule", r)
+	}
+}
+
 // check that Describe names every rule, its what a customer compares between versions
 func TestDescribe(t *testing.T) {
 	d := Describe()

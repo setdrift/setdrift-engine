@@ -36,7 +36,8 @@ var valuePatterns = []valuePattern{
 	{"a private key", regexp.MustCompile(`-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:`), nil},
 	// a key is upper case and digits, so a lower-case letter on either side is a boundary too, like prodAKIA…, as the gatekeeper has it, which would block a snapshot holding one it doesnt replace
 	{"an AWS access key", regexp.MustCompile(`(?:^|[^0-9A-Z])((?:AKIA|ASIA)[0-9A-Z]{16})(?:[^0-9A-Z]|$)`), nil},
-	{"a JSON web token", alnumBound(`eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`, false), nil},
+	// its header and payload are as short as the gatekeeper takes them, so a token it refuses is never kept, TestGatekeeperShapesCaught checks every shape at its bounds
+	{"a JSON web token", alnumBound(`eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}`, false), nil},
 	// a URL or DSN password thats a variable, like ${DB_PASSWORD}, is a reference and left alone
 	// a password of any length is one, and it can hold a slash, a plus or an equals sign, like base64, the user can be empty, as in redis://:<password>@redis
 	// a port before a path or query, like https://git.acme.io:8443/acme/shop.git@v1.2.3, isnt a password (urlPassword)
@@ -97,7 +98,8 @@ var valuePatterns = []valuePattern{
 	{"a token in a URL's path", regexp.MustCompile(`(?i)\bhttps?:\\?/\\?/(?:[^\s/@?#]+@)?([a-z0-9.-]+)(?::\d{1,5})?(\\?/[^\s?#"'<>\[\]]*)`), nil},
 	{"a Google API key", alnumBound(`AIza[0-9A-Za-z_-]{35}`, false), nil},
 	{"a Google OAuth client secret", alnumBound(`GOCSPX-[A-Za-z0-9_-]{28}`, false), nil},
-	{"a Stripe key", alnumBound(`[rs]k_(?:live|test)_[0-9A-Za-z]{24,}`, false), nil},
+	// as short as the gatekeeper takes it, as the JSON web token above
+	{"a Stripe key", alnumBound(`[rs]k_(?:live|test)_[0-9A-Za-z]{20,}`, false), nil},
 	{"an npm token", alnumBound(`npm_[A-Za-z0-9]{36}`, true), nil},
 	{"a PyPI token", alnumBound(`pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}`, false), nil},
 	{"a Docker Hub token", alnumBound(`dckr_pat_[A-Za-z0-9_-]{27,}`, false), nil},

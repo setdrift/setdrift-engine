@@ -48,27 +48,13 @@ func TestSkipGroupsParity(t *testing.T) {
 		"a connection string's layout":   "Server=db;Database=shop;User Id=shop;Password=<password>;",
 		"a private key's layout":         "-----BEGIN PRIVATE KEY-----\n<private-key>\n-----END PRIVATE KEY-----",
 	}
-	// places gives back the objects with v in each place the collector leaves alone but for credentials
-	places := func(v string) map[string]map[string]any {
-		crdKey := placed("description", "the store's credentials")
-		props := crdKey["spec"].(map[string]any)["versions"].([]any)[0].(map[string]any)["schema"].(map[string]any)["openAPIV3Schema"].(map[string]any)["properties"].(map[string]any)
-		props[v] = map[string]any{"type": "string"}
-		return map[string]map[string]any{
-			"a CRD's description": placed("description", "use "+v+" here"),
-			"a property's name":   crdKey,
-			"a SealedSecret's template": {"apiVersion": "bitnami.com/v1alpha1", "kind": "SealedSecret", "metadata": map[string]any{"name": "web", "namespace": "shop"},
-				"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]any{"acme.io/notes": v}}}}},
-			"a SecretProviderClass's parameters": {"apiVersion": "secrets-store.csi.x-k8s.io/v1", "kind": "SecretProviderClass", "metadata": map[string]any{"name": "web", "namespace": "shop"},
-				"spec": map[string]any{"provider": "aws", "parameters": map[string]any{"objects": v}}},
-		}
-	}
 	now := time.Now()
 	for _, c := range []struct {
 		values  map[string]string
 		refused bool
 	}{{refused, true}, {kept, false}} {
 		for name, v := range c.values {
-			for place, obj := range places(v) {
+			for place, obj := range skipPlaces(v) {
 				t.Run(name+"/"+place, func(t *testing.T) {
 					// a property's name is a key, an example or a layout as a key isnt a case
 					if place == "a property's name" && (!c.refused || strings.ContainsAny(v, "\n")) {
@@ -92,6 +78,21 @@ func TestSkipGroupsParity(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// skipPlaces gives back the objects with v in each place the collector leaves alone but for credentials
+func skipPlaces(v string) map[string]map[string]any {
+	crdKey := placed("description", "the store's credentials")
+	props := crdKey["spec"].(map[string]any)["versions"].([]any)[0].(map[string]any)["schema"].(map[string]any)["openAPIV3Schema"].(map[string]any)["properties"].(map[string]any)
+	props[v] = map[string]any{"type": "string"}
+	return map[string]map[string]any{
+		"a CRD's description": placed("description", "use "+v+" here"),
+		"a property's name":   crdKey,
+		"a SealedSecret's template": {"apiVersion": "bitnami.com/v1alpha1", "kind": "SealedSecret", "metadata": map[string]any{"name": "web", "namespace": "shop"},
+			"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]any{"acme.io/notes": v}}}}},
+		"a SecretProviderClass's parameters": {"apiVersion": "secrets-store.csi.x-k8s.io/v1", "kind": "SecretProviderClass", "metadata": map[string]any{"name": "web", "namespace": "shop"},
+			"spec": map[string]any{"provider": "aws", "parameters": map[string]any{"objects": v}}},
 	}
 }
 
