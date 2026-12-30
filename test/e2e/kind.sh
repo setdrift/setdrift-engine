@@ -210,7 +210,7 @@ fixture_checks() {
 }
 cp -R "$work/export" "$e2e_keep/export"
 # verify is printed and not counted, a kind cluster has no platform rule pack
-"$setdrift" verify --context "$context" -o "$e2e_keep/verify" "$work/export" >&2 && say "ok: verify passes" || say "NOTE: verify did not pass (report in $e2e_keep/verify)"
+e2e_sd e2e_fresh "$e2e_keep/verify" "$setdrift" verify --context "$context" -o "$e2e_keep/verify" "$work/export" >&2 && say "ok: verify passes" || say "NOTE: verify did not pass (report in $e2e_keep/verify)"
 # checking if this is a fixture run, if so it cleans up as one, after verify read the cluster
 [[ -z ${E2E_FIXTURE_RUN:-} ]] || fixture_checks
 

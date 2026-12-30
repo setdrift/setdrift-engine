@@ -12,8 +12,34 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
+
+// gtTemp is a folder for the test binary of gt, made and removed by TestMain
+var gtTemp string
+
+// TestMain makes the folder gt is built into, runs the tests and removes it
+func TestMain(m *testing.M) {
+	var err error
+	if gtTemp, err = os.MkdirTemp("", "gt-test-"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(gtTemp)
+	os.Exit(code)
+}
+
+// gtBuilt builds gt once for the probes that read a manifest's kinds with it
+var gtBuilt = sync.OnceValues(func() (string, error) {
+	p := filepath.Join(gtTemp, "gt")
+	out, err := exec.Command("go", "build", "-o", p, "./compare/cmd/gt").CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("go build: %v\n%s", err, out)
+	}
+	return p, nil
+})
 
 // fakeCloud stands in for kubectl, the three cloud CLIs and dig, it answers each call as a healthy cloud would
 // and breaks call number BREAK_AT, by failing it, or with BREAK_HOW empty or garbage by answering that with exit 0,
@@ -83,6 +109,13 @@ case $args in
       *) echo "{\"id\":\"/subscriptions/$(printf '%s-%s' 0a1b2c3d-0000-1111-2222 333344445555)/resourceGroups/shop-nodes-rg/providers/Microsoft.Compute/disks/pvc-1\",\"sku\":{\"name\":\"PremiumV2_LRS\"},\"diskIopsReadWrite\":3000,\"diskMBpsReadWrite\":125}" ;;
     esac
     ;;
+  # the discovery the kind-served probe reads, a cluster serving BackendConfig, or with FAKE_SERVED=group none of its group, =kind its group but not it
+  *"get --raw /apis/cloud.google.com/v1"*)
+    if [[ ${FAKE_SERVED:-} == kind ]]; then echo '{"kind":"APIResourceList","resources":[{"name":"frontendconfigs","kind":"FrontendConfig"},{"name":"frontendconfigs/status","kind":"BackendConfig"}]}'
+    else echo '{"kind":"APIResourceList","resources":[{"name":"backendconfigs","kind":"BackendConfig"}]}'; fi ;;
+  *"get --raw /apis"*)
+    if [[ ${FAKE_SERVED:-} == group ]]; then echo '{"kind":"APIGroupList","groups":[{"versions":[{"groupVersion":"apps/v1"}]}]}'
+    else echo '{"kind":"APIGroupList","groups":[{"versions":[{"groupVersion":"apps/v1"}]},{"versions":[{"groupVersion":"cloud.google.com/v1"}]}]}'; fi ;;
   *" version -o json"*) echo '{"serverVersion":{"gitVersion":"v1.33.0"}}' ;;
   *"get deploy -A"*) echo '{"items":[{"spec":{"template":{"spec":{"containers":[{"image":"eks/aws-load-balancer-controller:v3.8.0"}]}}}}]}' ;;
   *"get nodes"*) echo '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}' ;;
@@ -120,7 +153,15 @@ func fakeRun(t *testing.T, cloud, body string, env ...string) (stdout, stderr st
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("no jq")
 	}
+	gt, err := gtBuilt()
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
+	// the manifest the probes are given, the kind-served probe reads its kinds
+	if err := os.WriteFile(filepath.Join(dir, "m.yaml"), []byte("apiVersion: cloud.google.com/v1\nkind: BackendConfig\nmetadata:\n  name: shop\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, n := range []string{"kubectl", "aws", "az", "gcloud", "dig"} {
 		if err := os.WriteFile(filepath.Join(dir, n), []byte(fakeCloud), 0o700); err != nil { //#nosec G306 -- a fake the test runs
 			t.Fatal(err)
@@ -132,7 +173,7 @@ source lib/kube.sh
 source lib/probe-` + cloud + `.sh
 eval "$(sed -n '/^gt_cluster_up() {/,/^}/p;/^gt_read_caps() {/,/^}/p' run.sh)"
 sleep() { :; }
-gt_work=` + dir + `
+gt_work=` + dir + ` gt=` + gt + `
 : >"$gt_work/kc"
 ` + body
 	log := filepath.Join(dir, "calls.log")
@@ -140,7 +181,7 @@ gt_work=` + dir + `
 	cmd.Env = append(os.Environ(), append([]string{"PATH=" + dir + ":" + os.Getenv("PATH"), "FAKE_LOG=" + log, "FIXTURE_GCP_PROJECT=shop", "E2E_RETRY_SECONDS=1"}, env...)...)
 	var out, errOut strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errOut
-	err := cmd.Run()
+	err = cmd.Run()
 	b, _ := os.ReadFile(log) //#nosec G304 -- the test's own log
 	return out.String(), errOut.String(), err == nil, strings.Split(strings.TrimSpace(string(b)), "\n")
 }
@@ -172,7 +213,7 @@ func TestEveryFailedReadFailsItsProbe(t *testing.T) {
 					env = []string{"FAKE_CLASS=sd-gt-r1-shop-gp3", "FAKE_PHASE=Bound"}
 				}
 				body := `gt_run=r1
-` + fn + ` "$gt_work/kc" ` + ns + ` ` + object + ` m.yaml`
+` + fn + ` "$gt_work/kc" ` + ns + ` ` + object + ` "$gt_work/m.yaml"`
 				if fn == "gt_gcp_caps" {
 					body = fn
 				}
@@ -467,7 +508,8 @@ cat "$gt_work/f.json"`, "BREAK_AT=5", "FAKE_SAY=password="+fakeSecret)
 
 // check a dry-run that didnt run keeps kubectl's output in a raw file it names, never prints it
 func TestKindServedKeepsKubectlText(t *testing.T) {
-	out, errOut, ok, _ := fakeRun(t, "aws", `probe_kind_served "$gt_work/kc" ns service/shop m.yaml`, "BREAK_AT=1", "FAKE_SAY=password="+fakeSecret)
+	// the two discovery reads come first, the dry-run third
+	out, errOut, ok, _ := fakeRun(t, "aws", `probe_kind_served "$gt_work/kc" ns backendconfig/shop "$gt_work/m.yaml"`, "BREAK_AT=3", "FAKE_SAY=password="+fakeSecret)
 	_, raw, found := strings.Cut(errOut, "its output is in ")
 	if ok || !found {
 		t.Fatalf("a dry-run that didnt run passed or named no file: %s\n%s", out, errOut)
@@ -476,6 +518,51 @@ func TestKindServedKeepsKubectlText(t *testing.T) {
 		t.Errorf("the output holds what kubectl said: %s\n%s", out, errOut)
 	}
 	checkRaw(t, strings.TrimSpace(raw), "")
+}
+
+// check the kind-served probe reads not served from the cluster's discovery, a group it doesnt serve or a kind its group doesnt list,
+// a subresource naming the kind not counting, and runs no dry-run then, and reads served, with the dry-run, when discovery lists the kind
+func TestKindServedReadsDiscovery(t *testing.T) {
+	for how, want := range map[string]string{"group": `{"discovery":[{"apiVersion":"cloud.google.com/v1","kind":"BackendConfig","served":false}]}`,
+		"kind": `{"discovery":[{"apiVersion":"cloud.google.com/v1","kind":"BackendConfig","served":false}]}`,
+		"":     `{"discovery":[{"apiVersion":"cloud.google.com/v1","kind":"BackendConfig","served":true}],"dry_run_exit":0,"dry_run_output":""}`} {
+		out, errOut, ok, calls := fakeRun(t, "gcp", `probe_kind_served "$gt_work/kc" ns backendconfig/shop "$gt_work/m.yaml"`, "FAKE_SERVED="+how)
+		if !ok || strings.TrimSpace(out) != want {
+			t.Errorf("FAKE_SERVED=%q gave %v %s, want %s\n%s", how, ok, out, want, errOut)
+		}
+		dry := strings.Contains(strings.Join(calls, "\n"), "--dry-run=server")
+		if dry != (how == "") {
+			t.Errorf("FAKE_SERVED=%q ran a dry-run %v, want %v", how, dry, how == "")
+		}
+	}
+}
+
+// check the overlay apply of a kind-served run leaves out the kinds the target doesnt serve, by discovery, and applies nothing for an empty overlay,
+// while a run of another probe applies the overlay as it is
+func TestOverlayLeavesOutUnservedKinds(t *testing.T) {
+	body := `gt_run=abcd1234
+mkdir -p "$gt_work/t"
+printf 'apiVersion: cloud.google.com/v1\nkind: BackendConfig\nmetadata:\n  name: shop\n  namespace: sd-gt-abcd1234-a\n' >"$gt_work/t/o.yaml"
+printf 'resources: [o.yaml]\n' >"$gt_work/t/kustomization.yaml"
+kubectl() { if [[ $1 == kustomize ]]; then cat "$2/o.yaml"; else command kubectl "$@"; fi; }
+gt_apply_overlay "$gt_work/kc" "$gt_work/t" sd-gt-abcd1234-a sd-gt-abcd1234-a-b "$PROBE"`
+	for name, tc := range map[string]struct {
+		probe, served string
+		apply         bool
+	}{
+		"kind-served, not served": {"kind-served", "group", false},
+		"kind-served, served":     {"kind-served", "", true},
+		"another probe":           {"lb-exposure", "group", true},
+	} {
+		_, errOut, ok, calls := fakeRun(t, "gcp", body, "PROBE="+tc.probe, "FAKE_SERVED="+tc.served)
+		applied := strings.Contains(strings.Join(calls, "\n"), "apply --server-side")
+		if !ok || applied != tc.apply {
+			t.Errorf("%s: ok %v, applied %v, want applied %v\n%s\n%s", name, ok, applied, tc.apply, strings.Join(calls, "\n"), errOut)
+		}
+		if !tc.apply && !strings.Contains(errOut, "nothing is applied") {
+			t.Errorf("%s: it didnt say nothing is applied: %s", name, errOut)
+		}
+	}
 }
 
 // checkRaw takes a raw file and words it holds, and checks it holds them and the fake value, readable by the user alone

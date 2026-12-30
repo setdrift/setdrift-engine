@@ -41,7 +41,7 @@ func TestRunPrintsNoOutsideText(t *testing.T) {
 	write("cases/k8s/kind-served/source.yaml", "apiVersion: v1\nkind: Service\nmetadata:\n  name: shop\n")
 	results := filepath.Join(dir, "results.jsonl")
 	errored := write("errored.json", `{"case":"k8s/kind-served","side":"source","cloud":"aws","probe":"kind-served","raw":{},"error":"kubectl said password=`+fakeSecret+`"}`)
-	dryRun := write("dryrun.json", `{"case":"k8s/kind-served","side":"source","cloud":"aws","probe":"kind-served","raw":{"dry_run_exit":1,"dry_run_output":"data.password: `+fakeSecret+`"}}`)
+	dryRun := write("dryrun.json", `{"case":"k8s/kind-served","side":"source","cloud":"aws","probe":"kind-served","raw":{"discovery":[{"apiVersion":"v1","kind":"Service","served":true}],"dry_run_exit":1,"dry_run_output":"data.password: `+fakeSecret+`"}}`)
 	notJSON := write("bad.json", `{"error": "`+fakeSecret)
 	for name, tc := range map[string]struct {
 		args  []string

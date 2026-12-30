@@ -32,6 +32,9 @@ e2e_transient_helm="$e2e_transient_kube|failed to fetch|failed to download|could
 e2e_transient_az='\(429\)|TooManyRequests|Too Many Requests|InternalServerError|ServiceUnavailable|GatewayTimeout|BadGateway|AnotherOperationInProgress|OperationNotAllowed.*in progress|PrincipalNotFound|does not exist in the directory|No subscriptions found|RetryableError|Connection aborted|Connection reset|timed out|Max retries exceeded|RemoteDisconnected'
 e2e_transient_gcloud='concurrent policy changes|operation .* (is )?(currently|already) (running|in progress)|already an operation|FAILED_PRECONDITION|code=429|\[429\]|Error 429|code=503|\[503\]|Error 503|UNAVAILABLE|Internal error|try again|Connection reset|timed out'
 e2e_transient_aws='Throttling|RequestLimitExceeded|TooManyRequests|ServiceUnavailable|InternalError|InternalFailure|Could not connect to the endpoint|Read timeout|Connection was closed'
+# a setdrift call that talks to a cluster, retried only when the cluster's API server didnt answer, setdrift's own can't reach line,
+# cmd/setdrift/kubeconfig.go, or client-go's network and timeout errors, never an error of the call itself
+e2e_transient_reach="can't reach the API server|TLS handshake timeout|connection refused|i/o timeout|connection reset|unexpected EOF|http2: client connection lost|server is currently unable to handle the request|etcdserver: request timed out|Too Many Requests|context deadline exceeded|Client\\.Timeout exceeded|net/http: timeout|connection timed out|the server was unable to return a response"
 # e2e_cut is what e2e_timed says when its limit cut a call, in any class a cut is retried once with a fresh deadline, never more, see retry
 e2e_cut='took over [0-9]+s and was stopped'
 # a download of a pinned input, curl's 5xx, 429 and 408 answers and its network errors by exit code, and helm pull's, never a 404 or a bad digest
@@ -82,7 +85,7 @@ e2e_reads_stdin() {
   return 1
 }
 
-# retry takes a class (kube, helm, az, gcloud, aws or none), a deadline in seconds, -- and a command
+# retry takes a class (kube, reach, helm, az, gcloud, aws, fetch or none), a deadline in seconds, -- and a command
 # it runs the command and, while its error matches the transient errors of the class, waits 5, 10, 20 then 30 seconds and runs it again
 # E2E_RETRY_FIRST_PAUSE sets the first wait, the tests set it to 0
 # an error that matches e2e_fatal or no transient error fails at once, and the error is printed in full either way
@@ -94,6 +97,7 @@ retry() {
   [[ ${1:-} == -- ]] && shift
   case $cls in
     kube) pattern=$e2e_transient_kube ;;
+    reach) pattern=$e2e_transient_reach ;;
     helm) pattern=$e2e_transient_helm ;;
     az) pattern=$e2e_transient_az ;;
     gcloud) pattern=$e2e_transient_gcloud ;;
@@ -152,6 +156,18 @@ retry() {
     sleep "$pause"
     pause=$((pause * 2 > 30 ? 30 : pause * 2))
   done
+}
+
+# e2e_sd takes a setdrift command that reads or checks a cluster, export, verify or a diff with context:, and runs it, again only while
+# the cluster's API server didnt answer, see e2e_transient_reach, for up to E2E_SD_RETRY_SECONDS, 15 minutes by default, any other error fails at once
+e2e_sd() { retry reach "${E2E_SD_RETRY_SECONDS:-900}" -- "$@"; }
+
+# e2e_fresh takes a folder and a command, deletes the folder and runs the command, so a retried export writes into an empty folder as its first try did
+e2e_fresh() {
+  local dir=$1
+  shift
+  rm -rf "$dir"
+  "$@"
 }
 
 # kc takes kubectl arguments and runs them against e2e_ctx, with a 60 second request timeout, retried on the kube class for up to 5 minutes

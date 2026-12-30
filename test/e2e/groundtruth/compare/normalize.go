@@ -90,7 +90,7 @@ var Rows = []Row{
 	{Probe: "ingress-exposure", Cloud: "aws", Field: "exposure", Raw: "internal", Meaning: "internal", Evidence: []string{evLBCIngressDocs}},
 	{Probe: "ingress-exposure", Cloud: "gcp", Field: "exposure", Raw: "EXTERNAL", Meaning: "external", Evidence: []string{evIngressScheme, evGKEIngress}},
 	{Probe: "ingress-exposure", Cloud: "gcp", Field: "exposure", Raw: "INTERNAL_MANAGED", Meaning: "internal", Evidence: []string{evIngressScheme, evGKEIngress}},
-	{Probe: "kind-served", Cloud: "*", Field: "served", Raw: "no matches for kind", Meaning: "false", Evidence: []string{evNoKindMatch}, Generic: true},
+	{Probe: "kind-served", Cloud: "*", Field: "served", Raw: "kind not in discovery", Meaning: "false", Evidence: []string{evNoKindMatch}, Generic: true},
 	{Probe: "finalizer", Cloud: "*", Field: "stuck", Raw: "present after delete", Meaning: "true", Evidence: []string{evFinalizers}, Generic: true},
 	{Probe: "cluster-platform", Cloud: "aws", Field: "variant", Raw: "computeConfig.enabled", Meaning: "auto-mode", Evidence: []string{evEKSCompute}},
 	{Probe: "cluster-platform", Cloud: "gcp", Field: "variant", Raw: "autopilot.enabled", Meaning: "autopilot", Evidence: []string{evGKEAutopilot}},
@@ -766,9 +766,29 @@ func normalizeIngressClass(f Fact) (map[string]string, error) {
 	return map[string]string{"class_exists": "false", "controller": "none"}, nil
 }
 
-// normalizeKindServed takes a fact about a server-side dry-run and says whether the cluster serves the kind
-// only the API server's no-match answer means not served, a webhook's refusal means served, any other failure is an error, never a pass
+// normalizeKindServed takes a fact about the cluster's discovery and a server-side dry-run, and says whether the cluster serves the kind
+// discovery is the API server's own list of what it serves, the list kubectl's no-match error comes from, so a kind it doesnt list isnt served,
+// and the dry-run of a kind it lists must have run, or been refused by a webhook, which means served, any other failure is an error, never a pass
 func normalizeKindServed(f Fact) (map[string]string, error) {
+	var kinds []struct {
+		APIVersion string `json:"apiVersion"`
+		Kind       string `json:"kind"`
+		Served     *bool  `json:"served"`
+	}
+	if err := decode(f, "discovery", &kinds); err != nil {
+		return nil, err
+	}
+	if len(kinds) == 0 {
+		return nil, Faultf("the kind-served probe's discovery names no kind")
+	}
+	for _, k := range kinds {
+		if k.Served == nil {
+			return nil, Faultf("the kind-served probe's discovery of %s %s says neither served nor not", NameOf(k.APIVersion), NameOf(k.Kind))
+		}
+		if !*k.Served {
+			return map[string]string{"served": must("kind-served", "*", "served", "kind not in discovery")}, nil
+		}
+	}
 	var exit int
 	var output string
 	if err := decode(f, "dry_run_exit", &exit); err != nil {
@@ -780,14 +800,11 @@ func normalizeKindServed(f Fact) (map[string]string, error) {
 	if exit == 0 {
 		return map[string]string{"served": "true"}, nil
 	}
-	if strings.Contains(output, "no matches for kind") || strings.Contains(output, "ensure CRDs are installed first") {
-		return map[string]string{"served": must("kind-served", "*", "served", "no matches for kind")}, nil
-	}
 	// an admission webhook that refused the object means the API server served its kind and passed it on
 	if strings.Contains(output, "admission webhook") && strings.Contains(output, "denied the request") {
 		return map[string]string{"served": "true"}, nil
 	}
-	return nil, Faultf("the dry-run failed for another reason than an unserved kind, dry_run_output in the fact file says why")
+	return nil, Faultf("discovery lists the kind but the dry-run failed, dry_run_output in the fact file says why")
 }
 
 // normalizeFinalizer takes a fact about a delete and says whether the object stayed, held by its finalizer

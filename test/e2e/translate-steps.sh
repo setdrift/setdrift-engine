@@ -125,12 +125,12 @@ steps_run() {
   check "the translation applies" test "$applied" = 1
 
   say "verifying"
-  check "verify passes on the target" "$setdrift" verify --context "$context" -o "$out/verify" "$exp"
+  check "verify passes on the target" e2e_sd e2e_fresh "$out/verify" "$setdrift" verify --context "$context" -o "$out/verify" "$exp"
 
   say "diffing through the translation, against the export's snapshot"
   # diffing the target with the snapshot through the translation, printing the in both section and checking it found no real differences
   snap=$(ls "$exp"/snapshots/*.pb | head -1)
-  "$setdrift" diff "$snap" "context:$context" --translation-dir "$tdir" >"$out/diff.txt" 2>&1 || true
+  e2e_sd "$setdrift" diff "$snap" "context:$context" --translation-dir "$tdir" >"$out/diff.txt" 2>&1 || true
   sed -n '/in both/,/^$/p' "$out/diff.txt" >&2
   check "diff finds no real differences" grep -q "No real differences" "$out/diff.txt"
 
