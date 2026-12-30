@@ -38,16 +38,16 @@ gatekeeper:
   # Fixed address for the gatekeeper's Service, from the cluster's Service range; set it where pods run without service links (enableServiceLinks: false), the collector never uses DNS
   clusterIP: ""
   # CPU and memory for the gatekeeper; checking and sealing a 350-object snapshot took 16m CPU
-  # on kind it used 166 MiB at most on 10,000 objects, and 355 MiB at most on the largest snapshots its contract takes, 64 MiB decompressed
-  # a higher CPU limit checks a snapshot sooner; at 500m the largest one took 53 seconds, of the 10 minutes a send may take
-  # it keeps its Go heap to 90% of the memory limit and collects garbage harder near it, so a limit under 384Mi risks an OOMKill on the largest snapshot
+  # on kind it used 112 MiB at most on the 10k mix of test/e2e/sizing, and 381 MiB at most on the largest snapshots its contract takes, 64 MiB decompressed
+  # it must take any snapshot the contract allows, so 480Mi is 26% over the largest, and the Go soft limit, 90% of it, stays above it
+  # at 500m a 10k snapshot reached ingest about 1.5 times as slowly as with no CPU limit, and the slowest of the largest took 52 seconds, of the 10 minutes a send may take
   resources:
     requests:
       cpu: 20m
       memory: 32Mi
     limits:
       cpu: 500m
-      memory: 384Mi
+      memory: 480Mi
 
 # How much of each ConfigMap the agent reads: values, or keys to drop every value as each is decoded, keeping key names
 configMaps: values
@@ -187,13 +187,14 @@ serviceAccount:
 
 # CPU and memory for the agent, and the collector with topology split
 # the limits fit about 10,000 organization-owned objects, an estimate for a high-use, multi-team enterprise cluster; raise them past that, see Sizing in docs/agent/install.md
-# on kind with 10,000 objects it used 650 MiB at most; a higher CPU limit takes a snapshot sooner, more memory fits a bigger one
+# on kind with the 10k mix of test/e2e/sizing it used 538 MiB at most; 768Mi is 43% over that, and the Go soft limit, 90% of it, stays above it
+# a snapshot took about 1.2 times as long at 1 CPU as with no CPU limit, and 2.2 times at 500m; a higher limit takes one sooner, more memory fits a bigger one
 resources:
   requests:
     cpu: 50m
     memory: 128Mi
   limits:
-    cpu: 500m
+    cpu: "1"
     memory: 768Mi
 
 # PriorityClass the agent's pod runs with, and the gatekeeper's with topology split; empty uses the one priorityClass.create makes, or none

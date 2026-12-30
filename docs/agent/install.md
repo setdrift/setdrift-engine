@@ -622,34 +622,38 @@ Use cosign 3 or later. The signatures are in Sigstore's newer bundle format, and
 
 ## Sizing
 
-The default limits fit about 10,000 organization-owned objects in one cluster. That's an estimate for a high-use, multi-team enterprise cluster, from a test with 10,000 made-up objects in 200 namespaces. Your objects may be larger or smaller, so treat the number as a guide.
+The default limits fit about 10,000 organization-owned objects in one cluster. That's an estimate for a high-use, multi-team enterprise cluster, from a test with 10,000 made-up objects in 200 namespaces, with 2,600 Pods besides. Your objects may be larger or smaller, so treat the number as a guide. The test, its method and its results are in [test/e2e/sizing](https://github.com/setdrift/setdrift-engine/tree/main/test/e2e/sizing).
 
 | Container | CPU request | CPU limit | Memory request | Memory limit |
 |---|---|---|---|---|
-| The agent, or the collector in the Guarded install | `50m` | `500m` | `128Mi` | `768Mi` |
-| The gatekeeper | `20m` | `500m` | `32Mi` | `384Mi` |
+| The agent, or the collector in the Guarded install | `50m` | `1` | `128Mi` | `768Mi` |
+| The gatekeeper | `20m` | `500m` | `32Mi` | `480Mi` |
 
 ### Count your objects
 
-This counts the objects your organization owns, much as [`setdrift export`](../cli/commands/) would pick them. It leaves out `kube-system` and the other platform namespaces, objects that a controller made, such as a CronJob's Jobs, and Secrets, which the agent never reads. It needs permission to list objects in every namespace.
+This counts the objects your organization owns, much as [`setdrift export`](../cli/commands/) would pick them, in namespaces and cluster-scoped, like CRDs, ClusterRoles and StorageClasses. It leaves out `kube-system` and the other platform namespaces, the defaults Kubernetes makes, objects that a controller made, such as a Deployment's Pods or a CronJob's Jobs, and Secrets, which the agent never reads. It needs permission to list objects in every namespace and cluster-wide.
 
 ```sh
-kinds=$(kubectl api-resources --verbs=list --namespaced -o name |
-  grep -Ev '^(secrets|pods|replicasets\.apps|events|events\.events\.k8s\.io|endpoints|endpointslices\.discovery\.k8s\.io|controllerrevisions\.apps|leases\.coordination\.k8s\.io)$|metrics\.k8s\.io' | paste -sd, -)
-kubectl get "$kinds" -A --no-headers -o custom-columns='NS:.metadata.namespace,KIND:.kind,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind' |
-  awk '$1 !~ /^(kube-system|kube-public|kube-node-lease|gmp-system|gmp-public|aks-istio-system|gke-managed-.*)$/ && $4 == "<none>" && $3 != "kube-root-ca.crt" && !($2 == "ServiceAccount" && $3 == "default")' |
+skip='^(secrets|pods|replicasets\.apps|controllerrevisions\.apps|events|events\.events\.k8s\.io|endpoints|endpointslices\.discovery\.k8s\.io|leases\.coordination\.k8s\.io|nodes|componentstatuses|csinodes\.storage\.k8s\.io|volumeattachments\.storage\.k8s\.io|csistoragecapacities\.storage\.k8s\.io|certificatesigningrequests\.certificates\.k8s\.io|clustertrustbundles\.certificates\.k8s\.io|ipaddresses\.networking\.k8s\.io|servicecidrs\.networking\.k8s\.io)$|metrics\.k8s\.io'
+cols='NS:.metadata.namespace,KIND:.kind,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind,DEFAULT:.metadata.labels.kubernetes\.io/bootstrapping,AUTO:.metadata.labels.kube-aggregator\.kubernetes\.io/automanaged,APF:.metadata.annotations.apf\.kubernetes\.io/autoupdate-spec'
+for namespaced in true false; do
+  kubectl get "$(kubectl api-resources --verbs=list --namespaced=$namespaced -o name | grep -Ev "$skip" | paste -sd, -)" -A --no-headers -o custom-columns="$cols"
+done | awk '$1 !~ /^(kube-system|kube-public|kube-node-lease|gmp-system|gmp-public|aks-istio-system|gke-managed-.*)$/ && $4 == "<none>" && $5 $6 $7 == "<none><none><none>" &&
+  $3 !~ /^system[:-]/ && $3 != "kube-root-ca.crt" && !($2 == "ServiceAccount" && $3 == "default") && !($2 == "Namespace" && $3 ~ /^(default|kube-.*|gmp-.*|gke-managed-.*)$/)' |
   wc -l
 ```
 
+On the test's cluster it counted 10,036. The 36 over 10,000 are SetDrift's own objects and kind's.
+
 ### Raise the limits
 
-A bigger cluster changes two things. More CPU makes a snapshot finish sooner. More memory lets a bigger snapshot fit. At the default limits, a snapshot of 10,000 objects took under a minute in the test.
+A bigger cluster changes two things. More CPU makes a snapshot finish sooner. More memory lets a bigger snapshot fit. In the test, a snapshot of 10,000 objects reached SetDrift in about 16 seconds at the default limits, against 11 seconds with no CPU limit. A CPU limit that's too low only slows snapshots, and nothing is `OOMKilled` for it.
 
 | You see | Raise |
 |---|---|
 | You count more than 10,000 objects, or the agent's pod is `OOMKilled` | `resources.limits.memory`, in step with your count. For about 20,000 objects, double it |
-| Snapshots take longer than you'd like | `resources.limits.cpu` |
-| The gatekeeper's pod is `OOMKilled`, or its checks are slow | [`gatekeeper.resources`](settings.md#gatekeeperresources) `limits.memory` or `limits.cpu` |
+| Snapshots take longer than you'd like | `resources.limits.cpu`. As a guide, not measured, add about 1 CPU for each 10,000 objects past the first |
+| The gatekeeper's checks are slow | [`gatekeeper.resources`](settings.md#gatekeeperresources) `limits.cpu`. Its memory limit already fits the largest snapshot it takes |
 
 Add the settings to your install command, or upgrade with them.
 
@@ -657,7 +661,7 @@ Add the settings to your install command, or upgrade with them.
 helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
   --namespace setdrift --reset-then-reuse-values \
   --set resources.limits.memory=1536Mi \
-  --set resources.limits.cpu=1
+  --set resources.limits.cpu=2
 ```
 
 In the Guarded install, the gatekeeper also refuses any snapshot over 64 MiB before compression. Higher limits don't change that. Leave namespaces out with [`exclude.namespaces`](settings.md#excludenamespaces) to get under it.
