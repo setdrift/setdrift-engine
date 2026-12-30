@@ -177,7 +177,7 @@ jobs:
   # the tests with the race detector, which also catches data races in the concurrent code, like collect and verify
   # one go test of every package took past 10 minutes on a 4-core runner, the slowest packages sharing its cores, so each shard here runs a group of packages on a runner of its own
   # rest is every package the other shards don't name, so a new package is always tested
-  # each shard has its own -timeout, about twice its time on main, so a slow test fails its shard with a stack instead of the job's time limit
+  # each shard has its own -timeout, at least three times its time on a runner, so a slow test fails its shard with a stack instead of the job's time limit
   race:
     name: race (${{ matrix.shard }})
     strategy:
