@@ -40,8 +40,12 @@ case "$1 $2" in
       *"-n setdrift-test-auto "*)
         [[ -n ${FAKE_AUTO:-} ]] || { echo "(ResourceNotFound) The Resource was not found" >&2; exit 3; }
         printf '%s\tSucceeded\n' "$FAKE_AUTO" ;;
-      *setdrift-test-std*) printf '%s\tSucceeded\n' "$FAKE_STD" ;;
-      *"-n setdrift-fixture "*) printf '%s\tSucceeded\n' "${FAKE_FIXTURE:-Running}" ;;
+      *setdrift-test-std*)
+        [[ $FAKE_STD != missing ]] || { echo "(ResourceNotFound) The Resource was not found" >&2; exit 3; }
+        printf '%s\tSucceeded\n' "$FAKE_STD" ;;
+      *"-n setdrift-fixture "*)
+        [[ ${FAKE_FIXTURE:-} != missing ]] || { echo "(ResourceNotFound) The Resource was not found" >&2; exit 3; }
+        printf '%s\tSucceeded\n' "${FAKE_FIXTURE:-Running}" ;;
       *) echo "(ResourceNotFound) The Resource was not found" >&2; exit 3 ;;
     esac ;;
   # the fixture's node resource group is managed by the fixture, in Azure's other casing, as guard_node_rg_proof reads it, or by FAKE_MANAGED_BY
@@ -54,6 +58,10 @@ case "$1 $2" in
     printf '{"managedBy": "%s"}\n' "${FAKE_MANAGED_BY-/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/setdrift-fixtures-rg/providers/microsoft.containerservice/managedClusters/setdrift-fixture}" ;;
   "aks get-credentials") file=$(sed -n 's/.*--file \([^ ]*\).*/\1/p' <<<"$*"); echo "apiVersion: v1" >"$file" ;;
   "aks stop") ;;
+  # the clusters of setdrift-testclusters-rg, FAKE_AZ_CLUSTERS or std alone, or a failed list
+  "aks list")
+    [[ ${FAKE_AZ_CLUSTERS:-} == fail ]] && { echo "(AuthorizationFailed) no" >&2; exit 1; }
+    printf '%b' "${FAKE_AZ_CLUSTERS:-setdrift-test-std\n}" ;;
   # the unattached disks of a node resource group, in FAKE_DISKS, or a failed list when its fail
   "disk list")
     [[ ${FAKE_DISKS:-} == fail ]] && { echo "(AuthorizationFailed) no" >&2; exit 1; }
@@ -86,8 +94,27 @@ a=${rest[0]:-} b=${rest[1]:-}
 case "$a $b" in
   "sts get-caller-identity") echo arn:aws:iam::000000000000:user/stub ;;
   "eks describe-nodegroup")
+    [[ -z ${FAKE_HANG_AWS:-} ]] || sleep 300
     [[ $FAKE_AWS == missing ]] && { echo "An error occurred (ResourceNotFoundException): No cluster found for name: sd-aws-fixture-eks." >&2; exit 254; }
+    # the node group's Auto Scaling group, FAKE_ASG or one, None for none
+    if [[ $all == *nodegroup.resources* ]]; then printf '%s\n' "${FAKE_ASG-eks-sd-aws-fixture-ng-0a1b}"; exit 0; fi
     printf '%s\n' "$FAKE_AWS" ;;
+  # the group's instances, as many as the node group wants until a scale to 0, then those in FAKE_EC2_AFTER, or none when FAKE_ASG_FOUND=no
+  "autoscaling describe-auto-scaling-groups")
+    [[ ${FAKE_ASG_FOUND:-yes} == yes ]] || exit 0
+    if [[ -e $FAKE_LOG.zero ]]; then ids=$(printf '%b' "${FAKE_EC2_AFTER-i-0000000a\tshutting-down\ni-0000000b\tterminated\n}" | cut -f1 | paste -sd, -)
+    else ids=$(for ((i = 0; i < ${FAKE_EC2_N:-$(cut -f2 <<<"$FAKE_AWS")}; i++)); do echo "i-0000000$i"; done | paste -sd, -); fi
+    [[ $FAKE_EC2_AFTER == fail ]] && ids=i-0000000a
+    printf '%s\t%s\n' "${FAKE_ASG-eks-sd-aws-fixture-ng-0a1b}" "$ids" ;;
+  "ec2 describe-instances")
+    [[ ${FAKE_EC2_AFTER:-} == fail ]] && { echo "An error occurred (UnauthorizedOperation)" >&2; exit 254; }
+    if [[ -e $FAKE_LOG.zero ]]; then printf '%b' "${FAKE_EC2_AFTER-i-0000000a\tshutting-down\ni-0000000b\tterminated\n}"
+    else for id in $(sed -n 's/.*--instance-ids \(.*\) --query.*/\1/p' <<<"$all"); do printf '%s\trunning\n' "$id"; done; fi ;;
+  # the EKS clusters of the region and the fixture's node groups, FAKE_AWS_CLUSTERS and FAKE_AWS_NGS, or a failed list
+  "eks list-clusters")
+    [[ ${FAKE_AWS_CLUSTERS:-} == fail ]] && { echo "An error occurred (AccessDenied)" >&2; exit 254; }
+    printf '%b' "${FAKE_AWS_CLUSTERS:-sd-aws-fixture-eks\n}" ;;
+  "eks list-nodegroups") printf '%b' "${FAKE_AWS_NGS-sd-aws-fixture-ng\n}" ;;
   # FAKE_AWS_READS_STDIN makes the scale read its stdin, as a cli may, so a caller that feeds it its own list loses the rest
   "eks update-nodegroup-config") [[ -z ${FAKE_AWS_READS_STDIN:-} ]] || cat >/dev/null; [[ $all == *desiredSize=0* ]] && touch "$FAKE_LOG.zero"; echo update ;;
   # the node group's instances, FAKE_NODES running until a scale to 0, then the ones in FAKE_EC2_AFTER, shutting down by default, or a failed read
@@ -98,7 +125,7 @@ case "$a $b" in
   "eks update-kubeconfig") file=$(sed -n 's/.*--kubeconfig \([^ ]*\).*/\1/p' <<<"$all"); echo "apiVersion: v1" >"$file" ;;
   "ec2 describe-volumes" | "resourcegroupstaggingapi get-resources") ;;
   # the fixture's VPC with the nodes' security group alone, as it was at the start of the run
-  "eks describe-cluster") echo vpc-0f1e ;;
+  "eks describe-cluster") if [[ $all == *cluster.createdAt* ]]; then printf '%s\n' "${FAKE_AWS_CREATED:-2026-01-01T00:00:00.123000-05:00}"; else echo vpc-0f1e; fi ;;
   "ec2 describe-security-groups") echo '["sg-node"]' ;;
   "ec2 describe-security-group-rules") echo '[{"id": "sgr-1", "group": "sg-node", "ref": null}]' ;;
   *) echo "unexpected aws $*" >&2; exit 9 ;;
@@ -131,6 +158,24 @@ case "$1 $2 $3" in
     fi
     case "$*" in *'value(id)'*) echo 0123abcd ;; *) printf '%s\n' "$FAKE_GKE" ;; esac ;;
   "container clusters resize") [[ $* == *"--num-nodes 0"* ]] && touch "$FAKE_LOG.zero"; true ;;
+  # the pool's instance group, of the project in --project, none, another project's or a failed read by FAKE_MIG
+  "container node-pools describe")
+    p=$(sed -n 's/.*--project \([^ ]*\).*/\1/p' <<<"$*")
+    case ${FAKE_MIG:-} in
+      fail) echo "ERROR: (gcloud.container.node-pools.describe) code=403" >&2; exit 1 ;;
+      none) echo "" ;;
+      other) p=acme-other; echo "https://www.googleapis.com/compute/v1/projects/$p/zones/us-central1-a/instanceGroupManagers/gke-pool-grp" ;;
+      *) echo "https://www.googleapis.com/compute/v1/projects/$p/zones/us-central1-a/instanceGroupManagers/gke-sd-gcp-fixture-pool-grp" ;;
+    esac ;;
+  "container node-pools list") printf '%b' "${FAKE_GKE_POOLS-sd-gcp-fixture-pool\n}" ;;
+  "container clusters list")
+    [[ ${FAKE_GKE_CLUSTERS:-} == fail ]] && { echo "ERROR: (gcloud.container.clusters.list) code=403" >&2; exit 1; }
+    printf '%b' "${FAKE_GKE_CLUSTERS:-sd-gcp-fixture-gke\t2026-01-01T00:00:00Z\n}" ;;
+  # the group's instances, as many as the cluster's count until a resize to 0, then those in FAKE_GCE_AFTER, or a failed read
+  "compute instance-groups managed")
+    [[ ${FAKE_GCE_AFTER:-} == fail ]] && { echo "ERROR: (gcloud.compute.instance-groups.managed.list-instances) code=403" >&2; exit 1; }
+    if [[ -e $FAKE_LOG.zero ]]; then printf '%b' "${FAKE_GCE_AFTER:-}"
+    else n=$(cut -f2 <<<"${FAKE_GKE:-}"); [[ $n =~ ^[0-9]+$ ]] || n=0; for ((i = 0; i < ${FAKE_GCE_N:-$n}; i++)); do printf 'gke-node-%d\tRUNNING\n' "$i"; done; fi ;;
   "container clusters get-credentials") echo "apiVersion: v1" >"$KUBECONFIG" ;;
   "compute disks list") [[ $* == *json* ]] && echo "[]" ;;
   "compute "*) echo "[]" ;;
@@ -397,22 +442,23 @@ reset
 check "down scales the aws node group to 0 and waits for its EC2 instances, shutting-down counting as gone" \
   bash -c 'FAKE_AWS=$(printf "ACTIVE\t3") FAKE_NODES=3 "$0" down aws fixture 2>/dev/null &&
     grep -q "^aws eks update-nodegroup-config --profile setdrift --region us-east-2 --cluster-name sd-aws-fixture-eks --nodegroup-name sd-aws-fixture-ng --scaling-config desiredSize=0 --output text$" "$FAKE_LOG" &&
-    awk "/desiredSize=0/ { s = 1 } s && /ec2 describe-instances .*tag:eks:cluster-name,Values=sd-aws-fixture-eks .*tag:eks:nodegroup-name,Values=sd-aws-fixture-ng/ { w = 1 } END { exit !w }" "$FAKE_LOG" &&
+    awk "/desiredSize=0/ { s = 1 } s && /autoscaling describe-auto-scaling-groups --auto-scaling-group-names eks-sd-aws-fixture-ng-0a1b/ { a = 1 } a && /ec2 describe-instances --instance-ids i-0000000a i-0000000b/ { w = 1 } END { exit !w }" "$FAKE_LOG" &&
     [[ ! -e $XDG_CACHE_HOME/setdrift-e2e/testclusters/aws-fixture.up ]]' "$t"
-for after in 'i-0a\trunning\n' 'i-0a\tstopping\n' 'i-0a\tpending\n' fail; do
+for after in 'i-0000000a\trunning\n' 'i-0000000a\tstopping\n' 'i-0000000a\tpending\n' 'i-0000000a\tstopped\n' 'i-0000000a\t\n' fail; do
   reset
   state=unreadable
   [[ $after == fail ]] || state=$(printf "%b" "$after" | cut -f2 | tr -d "\n")
   check "down on aws fails when an instance is still $state after TESTCLUSTERS_DOWN_WAIT, keeping its stamp" \
     bash -c 'echo 1 >"$XDG_CACHE_HOME/setdrift-e2e/testclusters/aws-fixture.up"
       out=$(TESTCLUSTERS_DOWN_WAIT=1 FAKE_EC2_AFTER=$1 FAKE_AWS=$(printf "ACTIVE\t3") FAKE_NODES=3 "$0" down aws fixture 2>&1); rc=$?
-      ((rc != 0)) && grep -q "FAILED: every EC2 instance of sd-aws-fixture-ng shutting down or gone, not within 1s" <<<"$out" &&
+      ((rc != 0)) && grep -q "FAILED: every instance of sd-aws-fixture-ng shutting down or gone, not within 1s" <<<"$out" &&
       grep -q "isn.t confirmed off" <<<"$out" && [[ -e $XDG_CACHE_HOME/setdrift-e2e/testclusters/aws-fixture.up ]]' "$t" "$after"
 done
 reset
-check "down refuses a TESTCLUSTERS_DOWN_WAIT that isnt seconds, and says it may be billing" \
+check "down and the backstop refuse a TESTCLUSTERS_DOWN_WAIT that isnt seconds, before any call" \
   bash -c 'out=$(TESTCLUSTERS_DOWN_WAIT=30m FAKE_AWS=$(printf "ACTIVE\t3") FAKE_NODES=3 "$0" down aws fixture 2>&1); rc=$?
-    ((rc != 0)) && grep -q "REFUSED: TESTCLUSTERS_DOWN_WAIT is 30m" <<<"$out" && grep -q "isn.t confirmed off" <<<"$out"' "$t"
+    ((rc != 0)) && grep -q "REFUSED: TESTCLUSTERS_DOWN_WAIT is 30m" <<<"$out" && [[ ! -s $FAKE_LOG ]] &&
+    out=$(TESTCLUSTERS_DOWN_WAIT=-1 "$0" backstop --dry-run 2>&1); rc=$?; ((rc != 0)) && grep -q "REFUSED: TESTCLUSTERS_DOWN_WAIT is -1" <<<"$out" && [[ ! -s $FAKE_LOG ]]' "$t"
 check "every aws eks call names the profile and the region, and none uses --debug" \
   bash -c '! grep "^aws eks" "$FAKE_LOG" | grep -v -- "--profile setdrift --region us-east-2" && ! grep -q -- "--debug" "$FAKE_LOG"'
 
@@ -437,10 +483,11 @@ check "empty on the gcp fixture deletes only what run 0101abcd made" \
 reset
 check "down resizes the gcp pool to 0 and waits for its nodes" \
   bash -c 'FAKE_GKE=$(printf "RUNNING\t3") FAKE_NODES=3 "$0" down gcp fixture 2>/dev/null && grep -q "^gcloud container clusters resize .*--num-nodes 0" "$FAKE_LOG" &&
-    scaled_then_waited "clusters resize .*--num-nodes 0" && [[ ! -e $XDG_CACHE_HOME/setdrift-e2e/testclusters/gcp-fixture.up ]]' "$t"
+    awk "/clusters resize .*--num-nodes 0/ { s = 1 } s && /compute instance-groups managed list-instances gke-sd-gcp-fixture-pool-grp --zone us-central1-a --project sd-gcp-fixture-stub/ { w = 1 } END { exit !w }" "$FAKE_LOG" &&
+    [[ ! -e $XDG_CACHE_HOME/setdrift-e2e/testclusters/gcp-fixture.up ]]' "$t"
 check "the resize of the gcp pool, longer by design, gets a deadline of 1800s" grep -qx "1800 gcloud container clusters resize" "$FAKE_LOG.deadlines"
-check "every gcloud container call names the project and the zone" \
-  bash -c '! grep "^gcloud container" "$FAKE_LOG" | grep -v -- "--project sd-gcp-fixture-stub --zone us-central1-a"'
+check "every gcloud container call names the project and the zone, the project's cluster list excepted" \
+  bash -c '! grep "^gcloud container" "$FAKE_LOG" | grep -v "^gcloud container clusters list --project sd-gcp-fixture-stub " | grep -v -- "--project sd-gcp-fixture-stub --zone us-central1-a"'
 
 # the backstop, with aws and gcp up two hours by their stamps, std stopped and the Azure fixture standing
 stamps=$XDG_CACHE_HOME/setdrift-e2e/testclusters
@@ -475,7 +522,7 @@ up_two_hours
 check "backstop dry run with no gcp project fails too" \
   bash -c '! out=$(TESTCLUSTERS_GCP_PROJECT= "$0" backstop --dry-run 2>&1) && grep -q "FAILED: gcp fixture" <<<"$out"' "$t"
 check "backstop fails for each cluster of the inventory status has no line for" \
-  bash -c 'src=$(sed -n "/^backstop() {/,/^}/p" "$0"); eval "$src"; say() { echo "$*"; }; usage() { exit 2; }
+  bash -c 'src=$(sed -n "/^backstop() {/,/^}/p" "$0"); eval "$src"; say() { echo "$*"; }; usage() { exit 2; }; check_down_wait() { :; }; extras() { :; }
     inventory="azure:std azure:auto azure:fixture aws:fixture gcp:fixture"
     status() { printf "azure\tstd\tdown\t\tno\nazure\tfixture\tstanding\t\tno\naws\tfixture\tdown\t\tno\n"; }
     rc=0; out=$(backstop --dry-run) || rc=$?; ((rc != 0)) && grep -q "FAILED: azure auto: not read by status" <<<"$out" &&
@@ -488,7 +535,7 @@ check "a down that reads its stdin never eats the backstop's list, so the cluste
 reset
 up_two_hours
 check "a failed down names its cloud and mode for the alert" \
-  bash -c 'out=$(TESTCLUSTERS_DOWN_WAIT=1 FAKE_EC2_AFTER=$(printf "i-0a\trunning\n") "$0" backstop aws 2>&1); rc=$?; ((rc != 0)) &&
+  bash -c 'out=$(TESTCLUSTERS_DOWN_WAIT=1 FAKE_EC2_AFTER="i-0000000a\trunning\n" "$0" backstop aws 2>&1); rc=$?; ((rc != 0)) &&
     grep -q "FAILED: aws fixture: down isn.t confirmed, it may still be billing" <<<"$out"' "$t"
 reset
 up_two_hours
@@ -517,6 +564,117 @@ check "a cloud whose login fails reads unknown, and the backstop leaves it alone
     ! out=$(PATH=$FAKE_DIR:$PATH "$0" backstop 2>&1) && grep -q "FAILED: aws fixture: its state can.t be read, left alone" <<<"$out" &&
     grep -q "clusters resize .*--num-nodes 0" "$FAKE_LOG"' "$t"
 rm -f "$FAKE_DIR/aws"
+
+# a read that isnt clean is FAILED, never a pass: each attack on one cluster's read fails that cluster, and the others are still read
+# attack takes a description, the cluster that must fail as "cloud mode", the cluster that must still be read as "cloud mode" or -, and env settings
+attack() {
+  local what=$1 bad=$2 good=$3
+  shift 3
+  reset
+  up_two_hours
+  check "attack, $what: FAILED $bad, the run fails${good:+, $good still read}" \
+    bash -c 'out=$(env "${@:3}" "$0" backstop --dry-run 2>&1); rc=$?
+      ((rc != 0)) && grep -q "FAILED: $1" <<<"$out" && grep -qE "checked [0-9]+ of 5 test clusters, [1-9][0-9]* failed" <<<"$out" &&
+      { [[ $2 == - ]] || grep -q "$2: up 120 minutes with no test running, would down it" <<<"$out"; } || { printf "    said: %s\n" "$out" | tail -4; exit 1; }' \
+    "$t" "$bad" "$good" "$@"
+}
+attack "aws desiredSize None" "aws fixture" "gcp fixture" FAKE_AWS="$(printf 'ACTIVE\tNone')"
+attack "aws desiredSize empty" "aws fixture" "gcp fixture" FAKE_AWS="ACTIVE"
+attack "aws desiredSize 3x" "aws fixture" "gcp fixture" FAKE_AWS="$(printf 'ACTIVE\t3x')"
+attack "aws desiredSize huge" "aws fixture" "gcp fixture" FAKE_AWS="$(printf 'ACTIVE\t99999999999999999999')"
+attack "aws desiredSize negative" "aws fixture" "gcp fixture" FAKE_AWS="$(printf 'ACTIVE\t-3')"
+attack "aws state empty" "aws fixture" "gcp fixture" FAKE_AWS="$(printf '\t3')"
+attack "aws state None" "aws fixture" "gcp fixture" FAKE_AWS="$(printf 'None\t3')"
+attack "aws extra field" "aws fixture" "gcp fixture" FAKE_AWS="$(printf 'ACTIVE\t3\t7')"
+attack "gcp count 3x" "gcp fixture" "aws fixture" FAKE_GKE="$(printf 'RUNNING\t3x')"
+attack "gcp count huge" "gcp fixture" "aws fixture" FAKE_GKE="$(printf 'RUNNING\t123456789')"
+attack "gcp state empty" "gcp fixture" "aws fixture" FAKE_GKE="$(printf '\t3')"
+attack "aws node group names no Auto Scaling group" "aws fixture" "gcp fixture" FAKE_ASG=None
+attack "aws Auto Scaling group name empty" "aws fixture" "gcp fixture" FAKE_ASG=""
+attack "aws Auto Scaling group not found" "aws fixture" "gcp fixture" FAKE_ASG_FOUND=no
+attack "aws Auto Scaling group name malformed" "aws fixture" "gcp fixture" FAKE_ASG="bad;name"
+attack "aws describe-instances errors" "aws fixture" "gcp fixture" FAKE_EC2_AFTER=fail
+attack "aws CLI hangs" "aws fixture" "gcp fixture" FAKE_HANG_AWS=1 E2E_CLI_DEADLINE=2 E2E_RETRY_FIRST_PAUSE=0
+attack "gcp pool's instance group read errors" "gcp fixture" "aws fixture" FAKE_MIG=fail
+attack "gcp pool names no instance group" "gcp fixture" "aws fixture" FAKE_MIG=none
+attack "gcp instance group of another project" "gcp fixture" "aws fixture" FAKE_MIG=other
+attack "gcp list-instances errors" "gcp fixture" "aws fixture" FAKE_GCE_AFTER=fail
+attack "aws fixture not found (renamed, wrong region or name)" "aws fixture: not found" "gcp fixture" FAKE_AWS=missing
+attack "gcp fixture not found (renamed, wrong zone)" "gcp fixture: not found" "aws fixture" FAKE_GKE=missing
+attack "Azure fixture not found" "azure fixture: not found" "aws fixture" FAKE_FIXTURE=missing
+attack "aws fixture renamed in tofu, its new name listed" "aws extra: sd-aws-fixture-eks-v2 isn.t in the inventory" "gcp fixture" \
+  FAKE_AWS=missing FAKE_AWS_CLUSTERS="sd-aws-fixture-eks-v2\n"
+attack "aws cluster list errors" "aws extra: couldn.t list" "gcp fixture" FAKE_AWS_CLUSTERS=fail
+attack "aws cluster list empty" "aws extra: the list of us-east-2 left out sd-aws-fixture-eks" "gcp fixture" FAKE_AWS_CLUSTERS=" "
+attack "an old aws cluster not in the inventory" "aws extra: sd-e2e-0101abcd isn.t in the inventory, up" "gcp fixture" \
+  FAKE_AWS_CLUSTERS="sd-aws-fixture-eks\nsd-e2e-0101abcd\n"
+attack "an aws cluster made at a time not known" "aws extra: sd-e2e-0101abcd isn.t in the inventory, made at a time not known" "gcp fixture" \
+  FAKE_AWS_CLUSTERS="sd-aws-fixture-eks\nsd-e2e-0101abcd\n" FAKE_AWS_CREATED=None
+attack "a second node group on the aws fixture" "aws extra: spare of sd-aws-fixture-eks isn.t sd-aws-fixture-ng" "gcp fixture" \
+  FAKE_AWS_NGS="sd-aws-fixture-ng\nspare\n"
+attack "aws node group list empty" "aws extra: couldn.t list the node groups" "gcp fixture" FAKE_AWS_NGS=""
+attack "gcp cluster list errors" "gcp extra: couldn.t list" "aws fixture" FAKE_GKE_CLUSTERS=fail
+attack "gcp cluster list empty" "gcp extra: the list of sd-gcp-fixture-stub left out" "aws fixture" FAKE_GKE_CLUSTERS=" "
+attack "an old gcp cluster not in the inventory" "gcp extra: shop-test isn.t in the inventory" "aws fixture" \
+  FAKE_GKE_CLUSTERS="sd-gcp-fixture-gke\t2026-01-01T00:00:00Z\nshop-test\t2026-01-01T00:00:00Z\n"
+attack "a second pool on the gcp fixture" "gcp extra: spare of sd-gcp-fixture-gke" "aws fixture" FAKE_GKE_POOLS="sd-gcp-fixture-pool\nspare\n"
+attack "Azure cluster list errors" "azure extra: couldn.t list" "aws fixture" FAKE_AZ_CLUSTERS=fail
+attack "Azure cluster list leaves out std" "azure extra: the list of setdrift-testclusters-rg left out setdrift-test-std" "aws fixture" FAKE_AZ_CLUSTERS=" "
+attack "a third cluster in setdrift-testclusters-rg" "azure extra: platform in setdrift-testclusters-rg" "aws fixture" \
+  FAKE_AZ_CLUSTERS="setdrift-test-std\nplatform\n"
+attack "no gcp project" "gcp fixture: its state can.t be read" "aws fixture" TESTCLUSTERS_GCP_PROJECT=
+attack "a malformed aws region" "aws fixture: its state can.t be read" "gcp fixture" FIXTURE_AWS_REGION="us east"
+# the reads that must still pass, a count gcloud leaves out at 0, a missing std or auto, a young cluster a test made
+pass_read() {
+  local what=$1
+  shift
+  reset
+  check "clean, $what: the run passes, 5 of 5" \
+    bash -c 'out=$(env "${@:1}" "$0" backstop --dry-run 2>&1) && grep -q "checked 5 of 5 test clusters, 0 failed" <<<"$out" || { printf "    said: %s\n" "$out" | tail -4; exit 1; }' "$t" "$@"
+}
+pass_read "gcp count left out at 0" FAKE_GKE="RUNNING" FAKE_AWS="$(printf 'ACTIVE\t0')"
+pass_read "std and auto missing" FAKE_STD=missing FAKE_AZ_CLUSTERS=" " FAKE_GKE="$(printf 'RUNNING\t0')" FAKE_AWS="$(printf 'ACTIVE\t0')"
+pass_read "a young aws cluster a test made" FAKE_AWS_CLUSTERS="sd-aws-fixture-eks\nsd-e2e-0101abcd\n" FAKE_AWS_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  FAKE_GKE="$(printf 'RUNNING\t0')" FAKE_AWS="$(printf 'ACTIVE\t0')"
+# a node group or pool that wants 0 but whose instances still bill is up, never down
+reset
+up_two_hours
+check "aws at desiredSize 0 with 2 instances still running reads up" \
+  bash -c 'out=$(FAKE_AWS=$(printf "ACTIVE\t0") FAKE_EC2_N=2 "$0" backstop --dry-run 2>&1); grep -q "aws fixture: up 120 minutes with no test running, would down it" <<<"$out"' "$t"
+check "gcp with its count left out and 2 instances running reads up" \
+  bash -c 'out=$(FAKE_GKE=RUNNING FAKE_GCE_N=2 "$0" backstop --dry-run 2>&1); grep -q "gcp fixture: up 120 minutes with no test running, would down it" <<<"$out"' "$t"
+# after the scale, an Auto Scaling group that can't be found never counts as gone, and one found with no instance does
+reset
+check "down on aws fails when its Auto Scaling group can't be found after the scale" \
+  bash -c 'out=$(TESTCLUSTERS_DOWN_WAIT=1 FAKE_ASG_FOUND=no FAKE_AWS=$(printf "ACTIVE\t3") "$0" down aws fixture 2>&1); rc=$?; ((rc != 0)) && grep -q "isn.t confirmed off" <<<"$out"' "$t"
+reset
+check "down on aws passes when its Auto Scaling group is found with no instance left" \
+  bash -c 'FAKE_EC2_AFTER="" FAKE_AWS=$(printf "ACTIVE\t3") "$0" down aws fixture >/dev/null 2>&1' "$t"
+reset
+check "down on gcp fails while an instance of the pool still runs" \
+  bash -c 'out=$(TESTCLUSTERS_DOWN_WAIT=1 FAKE_GCE_AFTER="gke-node-0\tRUNNING\n" FAKE_GKE=$(printf "RUNNING\t3") "$0" down gcp fixture 2>&1); rc=$?; ((rc != 0)) && grep -q "isn.t confirmed off" <<<"$out"' "$t"
+# one cluster's read that dies (an unbound variable under set -u) is that cluster's unknown, and status still reads the rest
+check "a status_line that dies reads that cluster unknown, and the others still print" \
+  bash -c 'src=$(sed -n "/^status() {/,/^}/p" "$0"); eval "$src"; say() { :; }; use_cloud() { cloud=$1; }; check_login() { :; }; lock_held() { return 1; }
+    cluster_of() { echo shop; }
+    status_line() { set -u; if [[ $cloud == aws ]]; then echo "$nope"; fi; printf "%s\t%s\tdown\t\tno\n" "$cloud" "$1"; }
+    out=$(status --tsv 2>/dev/null) && grep -q "$(printf "aws\tfixture\tunknown\t\tno")" <<<"$out" &&
+    grep -q "$(printf "gcp\tfixture\tdown")" <<<"$out" && [[ $(grep -c . <<<"$out") == 5 ]]' "$t"
+check "a status line that isnt clean reads unknown" \
+  bash -c 'src=$(sed -n "/^status() {/,/^}/p" "$0"); eval "$src"; say() { :; }; use_cloud() { cloud=$1; }; check_login() { :; }; lock_held() { return 1; }
+    cluster_of() { echo shop; }; status_line() { printf "%s\t%s\tbogus\t12x\tmaybe\n" "$cloud" "$1"; }
+    out=$(status --tsv) && [[ $(grep -c "$(printf "\tunknown\t\tno")" <<<"$out") == 5 ]]' "$t"
+check "a status that stops part way fails every cluster it didnt reach" \
+  bash -c 'src=$(sed -n "/^backstop() {/,/^}/p" "$0"); eval "$src"; say() { echo "$*"; }; usage() { exit 2; }; check_down_wait() { :; }; extras() { :; }
+    inventory="azure:std azure:auto azure:fixture aws:fixture gcp:fixture"
+    status() { printf "azure\tstd\tdown\t\tno\n"; exit 1; }
+    rc=0; out=$(backstop --dry-run) || rc=$?; ((rc != 0)) && grep -q "checked 1 of 5 test clusters, 4 failed" <<<"$out"' "$t"
+check "a line for a cluster outside the inventory or with a bad field fails" \
+  bash -c 'src=$(sed -n "/^backstop() {/,/^}/p" "$0"); eval "$src"; say() { echo "$*"; }; usage() { exit 2; }; check_down_wait() { :; }; extras() { :; }
+    inventory="azure:std"
+    status() { printf "azure\tstd\tdown\t\tno\noci\tfixture\tdown\t\tno\nazure\tstd\tweird\t\tno\n"; }
+    rc=0; out=$(backstop --dry-run) || rc=$?; ((rc != 0)) && grep -q "FAILED: oci fixture: status gave a line that isn.t clean" <<<"$out" &&
+    grep -q "FAILED: azure std: status read its power as weird" <<<"$out"' "$t"
 
 # a lock folder with no pid yet is a run between its mkdir and its pid, held while its younger than 60 seconds, and so is a takeover
 reset
@@ -589,7 +747,7 @@ reset
 check "the backstop fails a scale whose nodes dont go, as the script has set -e off there" \
   bash -c 'src=$(sed -n "/^down_scaled() {/,/^}/p;/^still_billing() /p" "$0")
     say() { echo "$*" >&2; }; check_login() { :; }; cluster_of() { echo shop; }; kubeconfig() { :; }; settled() { :; }; nodes_gone() { return 1; }
-    instances_gone() { return 1; }; show() { echo "ACTIVE 3"; }; scale() { :; }; unstamp() { echo unstamped; }; e2e_wait_until() { shift 2; "$@"; }
+    instances_gone() { return 1; }; check_down_wait() { :; }; show() { echo "ACTIVE 3"; }; scale() { :; }; unstamp() { echo unstamped; }; e2e_wait_until() { shift 2; "$@"; }
     eval "$src"; mode=fixture np=ng down_wait=60
     for cloud in aws gcp; do rc=0; out=$(down_scaled 2>&1) || rc=$?; ((rc != 0)) && grep -q "confirmed off" <<<"$out" && ! grep -qE "unstamped|has 0 nodes" <<<"$out" || exit 1; done' "$t"
 check "auto nodes that cant be listed arent gone" \
