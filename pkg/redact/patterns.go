@@ -30,6 +30,116 @@ var locators = map[string]func(m []string) (start, end int, ok bool){
 	"a webhook URL token": hookPath,
 }
 
+// literalOpen is how a quoted literal opens, a quote or a triple quote, after a prefix like Python's b or rb, each quote escaped or not, as in code held in a JSON string
+const literalOpen = `(?:[rbuf]{0,2}(?:\\?["'\x60]){1,3})`
+
+// typeName is the pattern of a type written after a name, like str, &'a str, String?, Optional[str], Vec<u8> or str | None
+const typeName = `["']?&?(?:'[a-z]+[ \t]+)?(?:mut[ \t]+)?[A-Za-z_][\w.]*(?:\[(?:[^\[\]\r\n]|\[[^\[\]\r\n]*\])*\]|<(?:[^<>\r\n]|<[^<>\r\n]*>)*>|\?)*(?:[ \t]*\|[ \t]*[A-Za-z_][\w.]*(?:\[[^\[\]\r\n]*\])?)*["']?`
+
+// typedValuePattern is a quoted value given to a name, with its type between them or not, from where the name ends, its what finds the forms of a literal the config file pattern below doesnt
+// its a pattern of its own, so nothing that one finds is lost to a longer match, and findTyped runs it only after a secret word, so it costs little where theres none
+var typedValuePattern = regexp.MustCompile(`(?i)^(?:(?:["']?[ \t]*\??:[ \t]*` + typeName + `|[ \t]+\*?string)[ \t]*=|\\?["']?[ \t]*(?:[?:+.]?=>?|:))[ \t]*` + literalOpen + `([^\s"'\x60]{4,})`)
+
+// secretWords are the words a secret's name ends with, as the config file pattern below has them
+var secretWords = []string{"password", "passwd", "pwd", "secret", "token", "apikey", "api_key", "api-key", "accesskey", "access_key", "access-key", "privatekey", "private_key", "private-key"}
+
+// maxBinding is how far after a name its type and the value's start are read, so each name costs the same however long its line
+const maxBinding = 512
+
+// finders are, for a pattern run only at certain places, what finds its matches, as FindAllStringSubmatchIndex would give them
+var finders = map[*regexp.Regexp]func(v string, n int, yield func(ix []int) bool){typedValuePattern: findTyped}
+
+// wordEnd takes a value and a place in it and gives back where the secret word starting there ends, in any case, or 0 when none does
+func wordEnd(v string, i int) int {
+	// checking the first letter before comparing each word
+	switch v[i] | 0x20 {
+	case 'p', 's', 't', 'a':
+		for _, w := range secretWords {
+			if i+len(w) <= len(v) && strings.EqualFold(v[i:i+len(w)], w) {
+				return i + len(w)
+			}
+		}
+	}
+	return 0
+}
+
+// isNameByte tells if c can be part of a name
+func isNameByte(c byte) bool {
+	return c == '_' || c == '-' || c >= '0' && c <= '9' || c|0x20 >= 'a' && c|0x20 <= 'z'
+}
+
+// findTyped gives yield the first n matches of typedValuePattern after a secret word, each with its groups an empty declaration, the name and the value, until yield gives back false
+func findTyped(v string, n int, yield func(ix []int) bool) {
+	// end is where the last match ended, none overlaps it
+	end := 0
+	for i := 0; i < len(v) && n != 0; i++ {
+		after := wordEnd(v, i)
+		if after == 0 {
+			continue
+		}
+		window := v[after:min(len(v), after+maxBinding)]
+		m := typedValuePattern.FindStringSubmatchIndex(window)
+		if m == nil {
+			continue
+		}
+		value, stop := after+m[2], after+m[3]
+		// checking if the value runs to the end of what was read, if so it goes on to where it ends
+		if stop == after+len(window) {
+			// going on to the first space or quote, or the value's end
+			if more := strings.IndexAny(v[stop:], " \t\r\n\f\"'`"); more >= 0 {
+				stop += more
+			} else {
+				stop = len(v)
+			}
+		}
+		// the name starts where its run of name characters does
+		name := i
+		for name > end && isNameByte(v[name-1]) {
+			name--
+		}
+		start := max(name-1, 0)
+		// checking if a colon comes before the name, a word after one isnt a name, unless more of the name comes before the secret word
+		if name > 0 && v[name-1] == ':' {
+			if name == i {
+				continue
+			}
+			start, name = name, name+1
+		}
+		end, i = stop, stop-1
+		n--
+		if !yield([]int{start, stop, -1, -1, name, after, value, stop}) {
+			return
+		}
+	}
+}
+
+// quotedAssigned tells if typedValuePattern could find something the config file pattern doesnt, a quote after an =, past any spaces
+// or after a : a literal opened by more than one plain quote, escaped, prefixed or repeated, so a plain YAML or JSON value costs nothing
+func quotedAssigned(s string) bool {
+	// going through each = and :
+	for {
+		i := strings.IndexAny(s, "=:")
+		if i < 0 {
+			return false
+		}
+		assigned := s[i] == '='
+		s = s[i+1:]
+		// checking the literal after it, past its spaces and a prefix
+		v := strings.TrimLeft(s, " \t")
+		q := strings.TrimLeft(v, "rRbBuUfF")
+		prefix := len(v) - len(q)
+		escaped := strings.HasPrefix(q, `\`)
+		q = strings.TrimPrefix(q, `\`)
+		// checking if a quote follows it, if not its no literal
+		if prefix > 2 || q == "" || strings.IndexByte("\"'`", q[0]) < 0 {
+			continue
+		}
+		if assigned || prefix > 0 || escaped || (len(q) > 1 && strings.IndexByte("\"'`", q[1]) >= 0) {
+			return true
+		}
+	}
+}
+
 // valuePatterns match values that are credentials whatever theyre called
 var valuePatterns = []valuePattern{
 	{"a private key", regexp.MustCompile(`-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d+:`), nil},
@@ -130,14 +240,15 @@ var valuePatterns = []valuePattern{
 	{"a password in a config file", regexp.MustCompile(`(?im)^[ \t]*(?:requirepass|masterauth|bindpw|rootpw)[ \t]+["']?([^\s"']{4,})`), last(plausibleAssigned)},
 	{"a password in a .netrc file", regexp.MustCompile(`(?i)\blogin\s+\S+\s+password\s+(\S{4,})`), last(plausibleAssigned)},
 	{"a password in an XML file", regexp.MustCompile(`(?i)<[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret)>\s*([^<\s]{4,})\s*</`), last(plausibleAssigned)},
+	// a quoted password given to a name, like def login(password: str = "x"), const password: string = "x", Go's var password string = "x" or password = b"x"
+	// a type, a prefix or a triple quote hides the value from the pattern below, so only a quoted value is one, its before that pattern so the value is whats replaced, not the type
+	{"a password in a config file", typedValuePattern, assignedValue},
 	// a password assigned in a config file held in a ConfigMap, not one read from a variable ($VAR, ${VAR}, {{ .x }})
 	// a word after a colon isnt a name, the :secret: in an ARN like arn:aws:secretsmanager:...:secret:shop-db is part of a pointer
 	// the assignment can be = or :, or a Makefile's ?=, :=, += or .=, or => as in a Logstash pipeline
 	// its first group is the whole name the word ends, like initial-cluster-token, so a name known to hold no secret can be ruled out
 	// a declaration before it, local, let, var or const, is its own group, so a lookup like parts[2] can be read as code
-	// a function's signature before it on the line, like def login( or function rotate(self, , is its first group, so a parameter's type, like password: SecretStr, can be read as code
-	// the parameters before the name hold no quote, brace or =, so a default holding a dict, like cb={"password": ...}, is never read as a signature
-	{"a password in a config file", regexp.MustCompile(`(?i)(\b(?:def|function|fn|func)\s+[A-Za-z_$][\w$]*\s*(?:\([^()\n{}"'\x60=]*)?)?(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
+	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
 }
 
 // alnumBound takes the pattern of a token that starts with a fixed prefix, and gives back one that finds it with no letter or digit just before it, or after it too when trail is true
@@ -263,12 +374,23 @@ func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared b
 		// going through the first 32 matches, or every match for a URL's pattern, the first that passes the check names the value
 		// invoking eachMatch, its defined below
 		found := false
+		// code is where the first match read as code is, seen how many matches were checked
+		var code []int
+		seen, isCode := 0, codeAt[p.re]
 		eachMatch(p, v, matchLimit(p), func(ix []int) bool {
+			seen++
 			m := groupsInto(buf, v, ix)
 			buf = m
 			last := len(m) - 1
 			// checking if the credential part is the placeholder, or the match doesnt pass the check, if so its not a credential
 			if m[last] == Placeholder || (p.check != nil && !p.check(m)) {
+				return true
+			}
+			// checking if its code by the text around it, if so the search goes on
+			if isCode != nil && isCode(v, ix) {
+				if code == nil {
+					code = ix[2*last : 2*last+2]
+				}
 				return true
 			}
 			// checking if the pattern finds the credential inside its last group, like one part of a URL's path, if so thats the span
@@ -290,6 +412,10 @@ func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared b
 		})
 		if found {
 			return p.what, start, end
+		}
+		// checking if matches read as code used up the limit, if so a credential could be past it, so the first of them is reported
+		if code != nil && seen == matchLimit(p) {
+			return p.what, code[0], code[1]
 		}
 	}
 	return "", 0, 0
@@ -323,6 +449,11 @@ func matchLimit(p valuePattern) int {
 // for an encoded URL's pattern the colon and slash can be encoded too, as encodedScheme finds them, like the second URL of https%3A%2F%2Fu%3A%24%7BPW%7D%40db%2Chttps%3A%2F%2Fu%3A<password>%40db, whose host the first runs on over
 // after maxPassedOver such matches the rest are kept, judged as they are, and so is one longer than maxPassedLen, as the gatekeeper does
 func eachMatch(p valuePattern, v string, n int, yield func(ix []int) bool) {
+	// checking if its a pattern run only at certain places, if so its finder gives the matches
+	if find := finders[p.re]; find != nil {
+		find(v, n, yield)
+		return
+	}
 	skip := slashSkips[p.re]
 	encoded := false
 	// checking if its an encoded URL's pattern, if so none runs past its host, a match is searched again from its user only when its check fails
@@ -931,24 +1062,21 @@ func last(check func(string) bool) func([]string) bool {
 // assignedValue tells if a name and value caught in a config file are a secret, a plausible value thats not the name of a Secret, like key-secret=shop-db
 // a value ending in a colon on the line after the name is the next line's key, the name opens a block like secret: then name: on the line after
 // on the name's own line its a password that ends in a colon, like password: Zq8x<password>:, unless it ends in ): or ]):, the end of a function's signature
-// a name after a colon in a function's signature is a parameter and its type, like def login(password: SecretStr), not a value
 // a name known to hold no secret, like etcd's initial-cluster-token, isnt one either (notSecretNames in names.go)
 // a lookup like parts[2] is code only after a declaration, local token = parts[2], a password like hunter2[1] isnt
 func assignedValue(m []string) bool {
-	sig, decl, name, v := m[1], m[2], m[3], m[4]
-	// checking if its a lookup after a declaration, if so its code, invoking fillIn, its defined in names.go
-	if decl != "" && lookup.MatchString(v) {
-		return false
-	}
+	decl, name, v := m[1], m[2], m[3]
 	// whats between the name and the value is the separator and the space around it, the match ends with the value
 	before := m[0][:len(m[0])-len(v)]
 	sep := before[strings.LastIndex(before, name)+len(name):]
-	// checking if its a parameter in a function's signature typed after a colon, if so the value is its type, the signature opens a ( before the name
-	if sig != "" && strings.Contains(m[0][:len(sig)+1], "(") && !strings.Contains(sep, "=") {
+	// a value in quotes is a literal, never code, however it reads
+	quoted := sep != "" && strings.IndexByte("\"'`", sep[len(sep)-1]) >= 0
+	// checking if its a lookup after a declaration, if so its code, invoking fillIn, its defined in names.go
+	if !quoted && decl != "" && lookup.MatchString(v) {
 		return false
 	}
 	// checking if the value ends a function's signature, like SecretStr): or Optional[str]):, if so its code
-	if strings.HasSuffix(v, "):") {
+	if !quoted && strings.HasSuffix(v, "):") {
 		return false
 	}
 	// checking if the value ends in a colon and a line break comes between the name and it, if so its the next line's key
@@ -956,6 +1084,46 @@ func assignedValue(m []string) bool {
 		return false
 	}
 	return plausibleAssigned(v) && !fillIn(name, v) && !secretObjectName(name, v) && !notSecretNames[strings.Join(segments(name), " ")]
+}
+
+// codeAt are, for a pattern, what tells if a match its check passed is code, by the text around it on its line
+var codeAt = map[*regexp.Regexp]func(v string, ix []int) bool{}
+
+// init gives the config file pattern whose name and value are its second and third groups typedParam
+func init() {
+	// going through the patterns, finding the one assignedValue checks, the last
+	codeAt[valuePatterns[len(valuePatterns)-1].re] = typedParam
+}
+
+// signatureHead matches a line up to a parameter's name, the function's keyword and name right before the ( that holds it
+// only modifiers come before the keyword, so free words, like # def run( or call fn main(, are no signature, and an earlier parameter holds no quote, brace or =
+var signatureHead = regexp.MustCompile(`^[ \t]*(?:(?:export|default|async|public|private|protected|static|pub)[ \t]+)*(?:def|function|fn|func)[ \t]+[A-Za-z_$][\w$]*[ \t]*\((?:[^()\r\n{}"'\x60=]*,)?[ \t]*$`)
+
+// typeSeparator matches whats between a parameter's name and its type
+var typeSeparator = regexp.MustCompile(`^[ \t]*:[ \t]*$`)
+
+// typeTail matches a parameter's type and what ends the parameter, a default only when its empty, like = None, any other is left to be judged as before
+var typeTail = regexp.MustCompile(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\[(?:[\w., |]|\[[\w., |]*\])*\])?(?:[ \t]*\|[ \t]*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)*(?:[ \t]*=[ \t]*(?:None|null|undefined|""|''))?[ \t]*[,)]`)
+
+// maxSignature is how far before a name and after it a signature is read, so each match costs the same however long its line
+const maxSignature = 512
+
+// typedParam tells if a match of a name and value is a parameter and its type in a function's signature on one line, like def login(password: SecretStr), not a value
+func typedParam(v string, ix []int) bool {
+	name, nameEnd, value := ix[4], ix[5], ix[6]
+	from := max(0, name-maxSignature)
+	head := v[from:name]
+	start := strings.LastIndexAny(head, "\r\n")
+	// checking if the line starts further back than is read, if so its not judged a signature
+	if start < 0 && from > 0 {
+		return false
+	}
+	tail := v[value:min(len(v), value+maxSignature)]
+	// checking if the line ends in what is read, if so it stops there
+	if end := strings.IndexAny(tail, "\r\n"); end >= 0 {
+		tail = tail[:end]
+	}
+	return signatureHead.MatchString(head[start+1:]) && typeSeparator.MatchString(v[nameEnd:value]) && typeTail.MatchString(tail)
 }
 
 // quoteRun matches a run of up to six plain ', YAML inside single quotes writes each one twice, so a password holding a run of two has four there and one holding three has six
@@ -1293,12 +1461,13 @@ func fileScheme(s string) string {
 	return s
 }
 
-// patternPrechecks are, for a URL's pattern, a quick check it could match, run in place of its kind's precheck, so a pattern for a rare form costs a value without it nothing
+// patternPrechecks are, for a URL's pattern and typedValuePattern, a quick check it could match, run in place of its kind's precheck, so a pattern for a rare form costs a value without it nothing
 var patternPrechecks = map[*regexp.Regexp]func(string) bool{
 	twicePasswordPattern:    func(lower string) bool { return strings.Contains(lower, "%253a%252f%252f") },
 	userinfoPasswordPattern: func(lower string) bool { return strings.Contains(lower, "%3a") && strings.Contains(lower, "://") },
 	quotedURLPattern:        quotedPrecheck,
 	partPasswordPattern:     partShape,
+	typedValuePattern:       quotedAssigned,
 }
 
 // slashSkips are, for a URL's pattern, how to tell a match that runs past the URL's host, and where its user starts
