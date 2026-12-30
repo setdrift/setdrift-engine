@@ -23,6 +23,10 @@ const standIn = "redacted-key"
 // minLabelJudged is the length below which a name without = : or @ is never judged, no credential pattern or random token is that short
 const minLabelJudged = 16
 
+// maxLabelJudged is the longest name, key or path judged, a longer one is taken as a secret whole and hidden, as judging its runs of parts would take too long
+// a Kubernetes key or name is at most 317 bytes, and a path the redactor writes is rarely over a few hundred
+const maxLabelJudged = 4096
+
 // standInShape matches a stand-in, redacted-key or redacted-key-N
 var standInShape = regexp.MustCompile(`^redacted-key(?:-([2-9]|[1-9][0-9]+))?$`)
 
@@ -41,6 +45,10 @@ func secretLabel(s string) bool {
 	// checking if its short and assigns nothing, if so its never a credential, as secretWhole tells
 	if len(s) < minLabelJudged && !strings.ContainsAny(s, "=:@") {
 		return false
+	}
+	// checking if its too long to judge, if so its hidden whole, and never kept in plainLabels
+	if len(s) > maxLabelJudged {
+		return true
 	}
 	// checking if its a name already judged not a secret, as the same names come up in every object
 	if _, ok := plainLabels.Load(s); ok {
@@ -155,6 +163,10 @@ func secretSpans(path string) [][2]int {
 	// checking if its short and assigns nothing, if so no run of it is a credential, as secretWhole tells
 	if len(path) < minLabelJudged && !strings.ContainsAny(path, "=:@") {
 		return nil
+	}
+	// checking if its too long to judge, if so its hidden whole
+	if len(path) > maxLabelJudged {
+		return [][2]int{{0, len(path)}}
 	}
 	locs := pathPart.FindAllStringIndex(path, -1)
 	// secret[i][j] tells if the run from part i to part i+j looks like a secret
