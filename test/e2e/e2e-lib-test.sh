@@ -54,6 +54,16 @@ ERR='Unable to connect to the server: net/http: TLS handshake timeout'
 expect "kube retries a TLS handshake timeout" test "$(retry kube 30 -- flaky 2 2>/dev/null)" = "done"
 expect "kube tried three times" test "$(tries)" = 3
 
+# a namespace made while the control plane was paused has no default service account yet, the pod is retried until the controller makes it
+ERR='Error from server (Forbidden): error when creating "apps.yaml": pods "web" is forbidden: error looking up service account sd-apps/default: serviceaccount "default" not found'
+expect "kube retries a missing default service account" test "$(retry kube 30 -- flaky 2 2>/dev/null)" = "done"
+expect "kube tried it three times" test "$(tries)" = 3
+
+# a named service account that doesnt exist is a real error, not a lag
+ERR='Error from server (Forbidden): error when creating "apps.yaml": pods "web" is forbidden: error looking up service account sd-apps/shop: serviceaccount "shop" not found'
+retry kube 30 -- flaky 5 >/dev/null 2>&1 && say "FAILED: missing named service account passed" && fails=$((fails + 1))
+expect "kube tried a missing named service account once" test "$(tries)" = 1
+
 # an error that isnt transient for the class fails at once
 ERR='Error from server (NotFound): deployments.apps "hello" not found'
 retry kube 30 -- flaky 5 >/dev/null 2>&1 && say "FAILED: NotFound passed" && fails=$((fails + 1))
