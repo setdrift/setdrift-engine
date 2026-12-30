@@ -1,8 +1,9 @@
 # the most SetDrift may put on or ask of a cluster in an e2e run, read by footprint.sh end
 # one item a line, item: number; an item over its number fails the run, one at 80% or more of it warns
 # every item must be one footprint.py measures, set once, and the core items footprint.py names in CORE_KEYS must all be set;
-# an item with nothing measured fails the run, a core item always, and outside them only a usage item, like usage on a cluster with no metrics API,
-# is named in the report instead; a core usage item with nothing measured only warns on a cloud whose block doesn't set it, as its breach would;
+# an item with nothing measured fails the run, a core item always, and outside them only a usage item on a run that read no usage, as on a cluster
+# with no metrics API and no cAdvisor reading, is named in the report instead; a usage item with nothing measured, a core one or one on a run
+# that read usage, only warns on a cloud whose block doesn't set it, as its breach would;
 # a container.<name>.<item> line must name a container that ran, and fails when it ran and nothing measured the item, unless the item is usage
 # on a cloud whose block doesn't set it
 # a read footprint.sh couldn't make, or that came back empty where no cluster's is, a watch that failed, a sampler that stopped early,

@@ -14,7 +14,8 @@
 #                                                    FOOTPRINT_TRACE=<file> adds the proxy's -v=9 log and curl's trace of each answer to that file;
 #                                                    the trace holds every answer whole and the proxy's headers, so it must never be uploaded, kept as an
 #                                                    artifact or committed: it's refused inside the e2e cache or a run folder, which failed runs upload,
-#                                                    is made readable by this user alone, and is never passed to the sampler
+#                                                    whatever the case of its path, and as a symlink or a file with another hard link, is made readable by this user alone,
+#                                                    and is never passed to the sampler
 #   footprint.sh leftovers --stage namespace --keep <run folder> --namespaces <ns,ns>   after helm uninstall, before anything else in them is deleted,
 #                                                    finds every object still in those namespaces but the test's own
 #   footprint.sh leftovers [--stage cluster] --keep <run folder> --namespaces <ns,ns>   once the namespaces are deleted too, finds them, and anything
@@ -857,19 +858,6 @@ while (($#)); do
   shift 2
 done
 [[ -z $fp_owner ]] || { [[ $fp_owner =~ ^[0-9]+$ ]] && ((fp_owner > 1)); } || fp_usage
-# a trace inside the e2e cache or the run folder would go out with a failed run's artifacts, see the header, so it's refused before anything is read
-if [[ -n ${FOOTPRINT_TRACE:-} ]]; then
-  fp_trace_dir=$(cd "$(dirname "$FOOTPRINT_TRACE")" 2>/dev/null && pwd -P) || { say "footprint: FOOTPRINT_TRACE's folder $(dirname "$FOOTPRINT_TRACE") doesn't exist"; fp_exit 2; }
-  for fp_up in "$fp_cache" "$fp_keep"; do
-    [[ -n $fp_up && -d $fp_up ]] || continue
-    fp_up=$(cd "$fp_up" && pwd -P)
-    case $fp_trace_dir/ in
-      "$fp_up"/*) say "footprint: FOOTPRINT_TRACE $FOOTPRINT_TRACE is inside $fp_up, which a failed run's artifacts upload; put the trace outside it"; fp_exit 2 ;;
-    esac
-  done
-  (umask 077 && : >>"$FOOTPRINT_TRACE")
-  chmod 600 "$FOOTPRINT_TRACE"
-fi
 fp_cluster=${fp_cluster:-$fp_context}
 # the run folder begin made with --keep auto, remembered per cluster for the commands after it
 fp_pointer=$fp_cache/footprint-current-${fp_cluster:-none}
@@ -881,6 +869,33 @@ if [[ -z $fp_keep && -n $fp_cluster && $cmd != begin && -f $fp_pointer ]]; then
   fp_pointed=1
 fi
 budget=${FOOTPRINT_BUDGET:-$fp_here/footprint-budget.yaml}
+# a trace inside the e2e cache or the run folder would go out with a failed run's artifacts, see the header, so it's refused before anything
+# is read from the cluster, once the run folder is known, the pointer's too; the path itself is checked, not only its folder: a symlink or a
+# file with another hard link could be written through to anywhere, and the comparison ignores case, as macOS's disk does, so failing closed
+if [[ -n ${FOOTPRINT_TRACE:-} ]]; then
+  fp_lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+  fp_trace_refuse() { say "footprint: FOOTPRINT_TRACE $FOOTPRINT_TRACE $1"; fp_exit 2; }
+  [[ ! -L $FOOTPRINT_TRACE ]] || fp_trace_refuse "is a symlink, which could write the trace anywhere; give the file itself"
+  fp_trace_name=$(basename "$FOOTPRINT_TRACE")
+  [[ $fp_trace_name != . && $fp_trace_name != .. && ! -d $FOOTPRINT_TRACE ]] || fp_trace_refuse "is a folder; give a file"
+  if [[ -e $FOOTPRINT_TRACE ]]; then
+    [[ -f $FOOTPRINT_TRACE ]] || fp_trace_refuse "isn't a regular file"
+    fp_links=$(stat -c %h "$FOOTPRINT_TRACE" 2>/dev/null || stat -f %l "$FOOTPRINT_TRACE" 2>/dev/null) || fp_links=""
+    [[ $fp_links == 1 ]] || fp_trace_refuse "has another hard link, or its links can't be read, so it could be written to inside a run folder"
+  fi
+  fp_trace_dir=$(cd "$(dirname "$FOOTPRINT_TRACE")" 2>/dev/null && pwd -P) || { say "footprint: FOOTPRINT_TRACE's folder $(dirname "$FOOTPRINT_TRACE") doesn't exist"; fp_exit 2; }
+  fp_trace_real=$(fp_lower "${fp_trace_dir%/}/$fp_trace_name")
+  for fp_up in "$fp_cache" "$fp_keep"; do
+    [[ -n $fp_up && -d $fp_up ]] || continue
+    fp_up_real=$(cd "$fp_up" && pwd -P) || fp_trace_refuse "can't be checked against $fp_up, whose path can't be resolved"
+    fp_up_real=$(fp_lower "${fp_up_real%/}")
+    case $fp_trace_real in
+      "$fp_up_real" | "$fp_up_real"/*) fp_trace_refuse "is inside $fp_up, which a failed run's artifacts upload; put the trace outside it" ;;
+    esac
+  done
+  (umask 077 && : >>"$FOOTPRINT_TRACE")
+  chmod 600 "$FOOTPRINT_TRACE"
+fi
 
 # fp_pointer_refused, for a folder found by the pointer, prints why it can't be this session's measurement, or nothing when it can:
 # the pointer must name a session, the folder must hold that session's settings and its begin's data, and the cluster must be the one it measured

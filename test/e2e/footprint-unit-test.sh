@@ -90,13 +90,13 @@ case "$*" in
   "get --raw /apis/metrics.k8s.io/v1beta1") [[ -f $FAKE_DIR/metrics ]] && echo '{}' || { echo 'Error from server (NotFound)' >&2; exit 1; } ;;
   "get --raw /readyz") [[ ! -f $FAKE_DIR/down ]] || { echo 'connection refused' >&2; exit 1; } ;;
   # the usage lines: each running container's CPU seconds grow with the clock, at the rates in cadvisor-usage.txt, <container> <millicores> <working set MiB> <max_usage MiB>,
-  # unless cadvisor-nousage is there; a cadvisor-fail file fails the read
+  # unless cadvisor-nousage is there; with cadvisor-nocpu, no CPU lines, as a kubelet that gave memory only; a cadvisor-fail file fails the read
   "get --raw /api/v1/nodes/node-1/proxy/metrics/cadvisor")
     [[ ! -f $FAKE_DIR/cadvisor-fail ]] || exit 1
     cat "$FAKE_DIR/cadvisor.txt"
     [[ -f $FAKE_DIR/cadvisor-nousage || ! -f $FAKE_DIR/cadvisor-usage.txt ]] ||
-      awk -v now="$(date +%s)" '{l = "container=\"" $1 "\",id=\"/kubepods/" $1 "\",namespace=\"setdrift\",pod=\"acme-7d9\""
-        printf "container_cpu_usage_seconds_total{%s,cpu=\"total\"} %.3f %d000\n", l, now * $2 / 1000, now
+      awk -v now="$(date +%s)" -v nocpu="$([[ -f $FAKE_DIR/cadvisor-nocpu ]] && echo 1)" '{l = "container=\"" $1 "\",id=\"/kubepods/" $1 "\",namespace=\"setdrift\",pod=\"acme-7d9\""
+        if (!nocpu) printf "container_cpu_usage_seconds_total{%s,cpu=\"total\"} %.3f %d000\n", l, now * $2 / 1000, now
         printf "container_memory_working_set_bytes{%s} %d %d000\n", l, $3 * 1048576, now
         printf "container_memory_max_usage_bytes{%s} %d %d000\n", l, $4 * 1048576, now}' "$FAKE_DIR/cadvisor-usage.txt" ;;
   # with api-res-partial, a group that isn't a cloud operator's can't be read, as with a metrics-server not up; with api-res-fail, none can
@@ -396,6 +396,49 @@ expect "three at 100m, 50m and 25m, refreshing every 10, 12 and 15 seconds at of
 expect "a read that left one container out still counts it, at its last reading" test "$(phase gap 'a:100:40:10:0 b:100:60:10:5' 'b@1050 b@1055')" = '200.0 200.0 100.0'
 expect "the metrics API's total holds a namespace whose sample failed at one time" py 'import tempfile, os; d = tempfile.mkdtemp(); p = os.path.join(d, "s.txt"); open(p, "w").write("1 setdrift a c 10m 40Mi\n1 setdrift-agent b c 20m 60Mi\n2 setdrift a c 10m 40Mi\n3 setdrift a c 10m 40Mi\n3 setdrift-agent b c 20m 60Mi\n"); bt, _ = f.samples(p); assert bt == {1: [30.0, 100.0], 2: [30.0, 100.0], 3: [30.0, 100.0]}, bt'
 
+say "a total is given only at times every running container was measured, never a 0 for what wasn't"
+# cad writes cadvisor-samples.txt from lines <time> <cadvisor time or -> <cpu|ws> <container> <value>, then prints the totals and their whole reads
+cat >"$tmp/cad.py" <<'PY'
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import footprint as f
+d = sys.argv[2]
+os.makedirs(d, exist_ok=True)
+with open(os.path.join(d, "cadvisor-samples.txt"), "w") as out:
+    for line in sys.argv[3].split(";"):
+        t, ts, m, c, v = line.split()
+        metric = "container_cpu_usage_seconds_total" if m == "cpu" else "container_memory_working_set_bytes"
+        v = float(v) if m == "cpu" else float(v) * 1048576
+        out.write("%s %s %s setdrift acme-7d9 %s /kubepods/%s %s\n" % (t, ts, metric, c.split("@")[0], c, v))
+p = f.peaks_of(d, [], [], "kind")
+# whole numbers printed whole, so the comparison doesn't hang on how jq prints 100.0
+whole = lambda v: {k: whole(x) for k, x in v.items()} if isinstance(v, dict) else (int(v) if isinstance(v, float) and v == int(v) else v)
+print(json.dumps({"cpu": whole(p["total_cpu_m"]), "mem": whole(p["total_memory_mib"]), "cpu_reads": p["total_cpu_reads"], "mem_reads": p["total_memory_reads"]}, sort_keys=True))
+PY
+cad() { python3 -I -B "$tmp/cad.py" "$here" "$tmp/cad-$1" "$2"; }
+# a steady 100m container: CPU seconds at 0.1 a second, and 40 MiB
+steady() { local c=$1 from=$2 to=$3 out="" t; for ((t = from; t <= to; t += 5)); do out+="$t ${t}000 cpu $c $(awk -v t="$t" 'BEGIN{printf "%.3f", t / 10}');$t - ws $c 40;"; done; printf '%s' "${out%;}"; }
+expect "memory readings with no CPU window give no CPU total, never a 0 that passes a budget" \
+  test "$(cad memonly '1000 - ws a 40;1005 - ws a 40;1010 - ws a 40;1000 - ws b 60;1010 - ws b 60' | jq -c '[.cpu, .mem.max, .mem.p50, .cpu_reads]')" = '[null,100,100,0]'
+expect "a single read gives memory at that read and no CPU" test "$(cad single '1000 1000000 cpu a 5;1000 - ws a 40' | jq -c '[.cpu, .mem.max, .cpu_reads, .mem_reads]')" = '[null,40,0,1]'
+stale() { local c=$1 from=$2 to=$3 ts=$4 v=$5 out="" t; for ((t = from; t <= to; t += 5)); do out+="$t ${ts}000 cpu $c $v;$t - ws $c 40;"; done; printf '%s' "${out%;}"; }
+expect "trailing reads after a container's last CPU rate are left out, so p50 isn't pulled down to the others alone" \
+  test "$(cad trail "$(steady a 1000 1050);$(steady b 1000 1020);$(stale b 1025 1050 1020 102.000)" | jq -c '[.cpu.p50, .cpu.max, .cpu_reads, .mem.max]')" = '[200,200,4,80]'
+expect "a CPU counter that went back, as after a restart, leaves out the gap, the rest still whole" \
+  test "$(cad reset "$(steady a 1000 1025);1000 1000000 cpu b 100;1005 1005000 cpu b 100.5;1010 1010000 cpu b 101;1015 1015000 cpu b 0.1;1020 1020000 cpu b 0.6;1025 1025000 cpu b 1.1;1000 - ws b 40;1005 - ws b 40;1010 - ws b 40;1015 - ws b 40;1020 - ws b 40;1025 - ws b 40" | jq -c '[.cpu.p50, .cpu.max, .cpu_reads]')" = '[200,200,4]'
+expect "a restarted container's new instance counts once it has a rate, its first read left out" \
+  test "$(cad restart "$(steady a 1000 1040);$(steady b@1 1000 1015);$(steady b@2 1025 1040)" | jq -c '[.cpu.p50, .cpu.max, .cpu_reads]')" = '[200,200,7]'
+expect "a time no container ran at gives no total" py 'assert f.held_totals([((1, 2), {1: 5.0, 2: 5.0}, None)], [1, 2, 3]) == {1: 5.0, 2: 5.0}'
+expect "and a time one running container has no reading for is left out, not added without it" py 'assert f.held_totals([((1, 3), {1: 5.0, 3: 5.0}, None), ((1, 3), None, [(1, 2, 7.0)])], [1, 2, 3]) == {2: 12.0}'
+rc=0
+touch "$fake/cadvisor-nocpu"
+bud 'pods: 3\nusage_cpu_peak_m: 1000\n'
+run=kind-nocpu-$(stamp 17)
+run_once "$run" "$budget" || rc=$?
+rm -f "$fake/cadvisor-nocpu"
+expect "a run whose cAdvisor gave memory and no CPU fails its CPU budget as measuring nothing, never passes at 0" \
+  sh -c "test $rc = 1 && grep -q 'OVER BUDGET: usage_cpu_peak_m has a budget but nothing measured it; usage was read from cadvisor' '$tmp/end.err' && jq -e '(.totals | has(\"usage_cpu_peak_m\") | not) and .totals.usage_memory_peak_mib == 65' '$tmp/runs/$run/footprint.json'"
+
 say "a run within budget"
 bud '# limits\npods: 3\nrequests_cpu_m: 1000   # millicores\nrbac_rules: 100\ncloud_resources: 0\nservice_accounts: 10\n'
 run=kind-unit-$(stamp 1)
@@ -507,8 +550,14 @@ check_with() {
   return "$rc"
 }
 rc=0
+check_with 'del(.totals.usage_cpu_p95_m) | .usage.measured = false' 'pods: 3\nusage_cpu_p95_m: 1\n' || rc=$?
+expect "a usage item may have nothing measured on a run that read no usage, and is named" sh -c "test $rc = 0 && grep -q 'nothing measured this run: .*usage_cpu_p95_m' '$tmp/check.err'"
+rc=0
 check_with 'del(.totals.usage_cpu_p95_m)' 'pods: 3\nusage_cpu_p95_m: 1\n' || rc=$?
-expect "a usage item may have nothing measured, and is named" sh -c "test $rc = 0 && grep -q 'nothing measured this run: .*usage_cpu_p95_m' '$tmp/check.err'"
+expect "but fails on a run that read usage, which measured less" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: usage_cpu_p95_m has a budget but nothing measured it; usage was read' '$tmp/check.err'"
+rc=0
+check_with 'del(.totals.usage_cpu_p95_m) | .cloud = "eks"' 'pods: 3\nusage_cpu_p95_m: 1\n' || rc=$?
+expect "and warns there off kind, where usage isn't calibrated" sh -c "test $rc = 0 && grep -q 'WARNING: usage_cpu_p95_m has a budget but nothing measured it; usage was read.*not yet calibrated on eks' '$tmp/check.err'"
 rc=0
 check_with 'del(.totals.pods)' 'pods: 3\n' || rc=$?
 expect "any other item with a budget and nothing measured fails" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: pods has a budget but nothing measured it' '$tmp/check.err'"
@@ -540,8 +589,11 @@ rc=0
 check_with '.' 'containers_without_cpu_limit: 0\n' || rc=$?
 expect "a container with no CPU limit fails a budget of 0, as the repository's sets" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: containers_without_cpu_limit is 2, over its budget of 0' '$tmp/check.err' && grep -qx 'containers_without_cpu_limit: 0' '$here/footprint-budget.yaml'"
 rc=0
+check_with 'del(.totals["container.agent.usage_memory_peak_mib"]) | .cloud = "eks" | .usage.measured = false' 'container.agent.usage_memory_peak_mib: 100\n' || rc=$?
+expect "off kind, where usage isn't calibrated, an unmeasured usage line on a run that read no usage is only named" sh -c "test $rc = 0 && grep -q 'nothing measured this run: .*container.agent.usage_memory_peak_mib' '$tmp/check.err'"
+rc=0
 check_with 'del(.totals["container.agent.usage_memory_peak_mib"]) | .cloud = "eks"' 'container.agent.usage_memory_peak_mib: 100\n' || rc=$?
-expect "off kind, where usage isn't calibrated, an unmeasured usage line is only named" sh -c "test $rc = 0 && grep -q 'nothing measured this run: .*container.agent.usage_memory_peak_mib' '$tmp/check.err'"
+expect "and on a run that read usage it warns, as its breach would" sh -c "test $rc = 0 && grep -q 'WARNING: container.agent.usage_memory_peak_mib has a budget but nothing measured it; usage was read.*not yet calibrated on eks' '$tmp/check.err'"
 bud 'pods: 3\npods: 4\n'
 expect "an item set twice fails the check" sh -c "FOOTPRINT_BUDGET='$budget' '$here/footprint.sh' check --keep '$tmp/runs/$r1' 2>&1 | grep -q 'pods is set twice'"
 bud 'eks:\n  pods: 3\n  pods: 4\n'
@@ -1406,6 +1458,48 @@ rc=0
 fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/kind-owner-$(stamp 93)" --cloud kind --owner 1 2>/dev/null || rc=$?
 expect "an owner pid of 1 or less is refused" test "$rc" = 2
 
+say "one failed ps doesn't read as the run's pid gone"
+# fake ps runs: each call takes the next answer, fail (no run), timeout, empty, or the real start time, so one bad call is asked again
+cat >"$tmp/ps.py" <<'PY'
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import footprint as f
+answers, real = sys.argv[2].split(","), subprocess.run
+calls = []
+def fake(cmd, **kw):
+    a = answers[len(calls)] if len(calls) < len(answers) else "real"
+    calls.append(a)
+    if a == "fail":
+        raise OSError("fork failed")
+    if a == "timeout":
+        raise subprocess.TimeoutExpired(cmd, 10)
+    if a == "empty":
+        return subprocess.CompletedProcess(cmd, 1, "", "")
+    return real(cmd, **kw)
+subprocess.run = fake
+me = os.getpid()
+start = real(["ps", "-o", "lstart=", "-p", str(me)], capture_output=True, text=True).stdout.strip()
+got = f.started_at(me, pause=0)
+print("%s %d" % ("start" if got == start else "none" if got is None else "other", len(calls)))
+PY
+psx() { python3 -I -B "$tmp/ps.py" "$here" "$1"; }
+expect "a ps that failed once is asked again, and the start time read" test "$(psx fail)" = 'start 2'
+expect "so is one that timed out, and one that answered nothing" sh -c "test \"\$(python3 -I -B '$tmp/ps.py' '$here' timeout)\" = 'start 2' && test \"\$(python3 -I -B '$tmp/ps.py' '$here' empty)\" = 'start 2'"
+expect "a ps that answers on the first call is asked once" test "$(psx real)" = 'start 1'
+expect "two failed calls give no start time, so the owner reads as gone, failing closed" test "$(psx fail,empty)" = 'none 2'
+expect "owner_alive holds a live owner through one failed ps" py 'import os, subprocess, time
+real = subprocess.run; me = os.getpid(); start = real(["ps", "-o", "lstart=", "-p", str(me)], capture_output=True, text=True).stdout.strip(); n = []
+def fake(cmd, **kw):
+    n.append(1)
+    if len(n) == 1:
+        raise OSError("fork failed")
+    return real(cmd, **kw)
+subprocess.run = fake; time.sleep = lambda s: None
+assert f.owner_alive(me, start) and len(n) == 2, n'
+expect "and calls an owner gone when the kernel has no such pid, with no ps at all" py 'import subprocess
+subprocess.run = lambda *a, **k: (_ for _ in ()).throw(AssertionError("ps called"))
+assert f.owner_alive(2 ** 22 + 12345, "x") is False'
+
 say "the supervisor writes its pid before the sampler starts"
 python3 -I -B "$here/footprint.py" supervise --pidfile "$tmp/sup.pid" sleep 30 &
 sp=$!
@@ -1428,6 +1522,42 @@ mkdir -p "$tmp/own-trace"
 FOOTPRINT_TRACE=$tmp/own-trace/trace.log fp secrets --context kind-shop --namespaces setdrift >/dev/null 2>"$tmp/trace.err" || true
 expect "outside them it's made readable by this user alone" sh -c "! grep -q 'artifacts upload' '$tmp/trace.err' && test \"\$(stat -c %a '$tmp/own-trace/trace.log' 2>/dev/null || stat -f %Lp '$tmp/own-trace/trace.log')\" = 600"
 expect "the header says a trace must never be uploaded" grep -q 'so it must never be uploaded' "$here/footprint.sh"
+ln -s "$tmp/runs/linked.log" "$tmp/own-trace/link.log"
+rc=0
+FOOTPRINT_TRACE=$tmp/own-trace/link.log fp secrets --context kind-shop --namespaces setdrift >/dev/null 2>"$tmp/trace.err" || rc=$?
+expect "a symlink to a file in the cache is refused, the link itself, not only its folder" sh -c "test $rc = 2 && grep -q 'is a symlink' '$tmp/trace.err' && test ! -e '$tmp/runs/linked.log'"
+ln -s "$tmp/nowhere.log" "$tmp/own-trace/dangling.log"
+rc=0
+FOOTPRINT_TRACE=$tmp/own-trace/dangling.log fp secrets --context kind-shop --namespaces setdrift >/dev/null 2>"$tmp/trace.err" || rc=$?
+expect "so is one that points nowhere yet" sh -c "test $rc = 2 && grep -q 'is a symlink' '$tmp/trace.err' && test ! -e '$tmp/nowhere.log'"
+: >"$tmp/runs/hard.log"
+ln "$tmp/runs/hard.log" "$tmp/own-trace/hard.log"
+rc=0
+FOOTPRINT_TRACE=$tmp/own-trace/hard.log fp secrets --context kind-shop --namespaces setdrift >/dev/null 2>"$tmp/trace.err" || rc=$?
+expect "and a file with another hard link, which writes to the same file in the cache" sh -c "test $rc = 2 && grep -q 'another hard link' '$tmp/trace.err' && test ! -s '$tmp/runs/hard.log'"
+rc=0
+FOOTPRINT_TRACE=$tmp/runs fp secrets --context kind-shop --namespaces setdrift >/dev/null 2>"$tmp/trace.err" || rc=$?
+expect "and the cache folder itself" sh -c "test $rc = 2 && grep -q 'is a folder' '$tmp/trace.err'"
+# the cache typed in another case: on a disk that ignores case, as macOS's does, the same folder, refused; on one that doesn't, no such folder
+up=$(printf '%s' "$tmp/runs" | sed 's|/runs$|/RUNS|')
+: >"$tmp/case-probe"
+case_check() {
+  local rc=0
+  E2E_KEEP_DIR=$2 FOOTPRINT_TRACE=$1 fp secrets --context kind-shop --namespaces setdrift >/dev/null 2>"$tmp/trace.err" || rc=$?
+  if [[ -e $tmp/CASE-PROBE ]]; then
+    expect "a trace at $1 with the cache typed $2 is refused, the case ignored" sh -c "test $rc = 2 && grep -q \"which a failed run's artifacts upload\" '$tmp/trace.err' && test ! -e '$tmp/runs/trace.log'"
+  else
+    expect "a trace at $1 with the cache typed $2 isn't written, on a disk that keeps case" sh -c "test $rc = 2 && test ! -e '$tmp/runs/trace.log'"
+  fi
+}
+case_check "$up/trace.log" "$tmp/runs"
+case_check "$tmp/runs/trace.log" "$up"
+mkdir -p "$tmp/ptr-keep/footprint"
+printf '%s\n%s\n' "$tmp/ptr-keep" "s-1" >"$tmp/runs/footprint-current-kind-trace"
+rc=0
+FOOTPRINT_TRACE=$tmp/ptr-keep/footprint/trace.log fp mark x --cluster kind-trace >/dev/null 2>"$tmp/trace.err" || rc=$?
+rm -f "$tmp/runs/footprint-current-kind-trace"
+expect "and inside a run folder found by the cluster's pointer, not given by --keep" sh -c "test $rc = 2 && grep -q 'inside .*/ptr-keep, which a failed run' '$tmp/trace.err' && test ! -e '$tmp/ptr-keep/footprint/trace.log'"
 
 ((fails == 0)) || { say "$fails failed"; exit 1; }
 say "all passed"

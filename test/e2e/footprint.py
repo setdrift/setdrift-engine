@@ -747,29 +747,39 @@ def samples(path):
         s[0].append(c)
         s[1].append(m)
     times = sorted({t for d in at.values() for t in d})
-    cpus = held_totals([{t: v[0] for t, v in d.items()} for d in at.values()], [], times)
-    mems = held_totals([{t: v[1] for t, v in d.items()} for d in at.values()], [], times)
-    by_time = {t: [cpus[t], mems[t]] for t in times}
+    cpus = held_totals([((min(d), max(d)), {t: v[0] for t, v in d.items()}, None) for d in at.values()], times)
+    mems = held_totals([((min(d), max(d)), {t: v[1] for t, v in d.items()}, None) for d in at.values()], times)
+    by_time = {t: [cpus[t], mems[t]] for t in times if t in cpus and t in mems}
     return by_time, series
 
 
-def held_totals(levels, windows, times):
-    """takes each series' levels as {time: value}, each series' rate windows as (start, end, rate), and the sample times, and gives back
-    the total at each sample time: every series' level as of its last reading at or before it, from the series' first reading to its last,
-    and the rate of every window that covers it, start < time <= end; readings of one series at staggered times, as cAdvisor refreshes each
-    container's every 10 to 15 seconds, or a read that failed for one node, still add every series that was running then"""
+def held_totals(series, times):
+    """takes each series as ((first, last), levels, windows), first and last the sample times it was read at in any metric, levels
+    {time: value} or windows [(start, end, rate)], and the sample times, and gives back the total at each sample time where it's whole:
+    a series runs from its first read to its last, and is measured at a time by its level as of its last reading at or before it, between
+    its first and last reading, or by the rate of a window that covers it, start < time <= end; a time some running series isn't measured
+    at, as its first read, before any rate, a read after its last rate, or a counter that went back, isn't given, nor a time none ran at,
+    so an unmeasured series never counts as 0; readings of one series at staggered times, as cAdvisor refreshes each container's every
+    10 to 15 seconds, or a read that failed for one node, still add every series that was running then"""
     tot = {t: 0.0 for t in times}
-    for lv in levels:
-        pts = sorted(lv.items())
-        if not pts:
-            continue
-        ks = [k for k, _ in pts]
-        for t in times[bisect.bisect_left(times, ks[0]):bisect.bisect_right(times, ks[-1])]:
-            tot[t] += pts[bisect.bisect_right(ks, t) - 1][1]
-    for start, end, r in windows:
-        for t in times[bisect.bisect_right(times, start):bisect.bisect_right(times, end)]:
-            tot[t] += r
-    return tot
+    ran, gaps = set(), set()
+    for (first, last), levels, windows in series:
+        span = times[bisect.bisect_left(times, first):bisect.bisect_right(times, last)]
+        ran.update(span)
+        covered = set()
+        if levels:
+            pts = sorted(levels.items())
+            ks = [k for k, _ in pts]
+            for t in times[bisect.bisect_left(times, ks[0]):bisect.bisect_right(times, ks[-1])]:
+                tot[t] += pts[bisect.bisect_right(ks, t) - 1][1]
+                covered.add(t)
+        for start, end, r in windows or []:
+            for t in times[bisect.bisect_right(times, start):bisect.bisect_right(times, end)]:
+                if t not in covered:
+                    tot[t] += r
+                    covered.add(t)
+        gaps.update(t for t in span if t not in covered)
+    return {t: v for t, v in tot.items() if t in ran and t not in gaps}
 
 
 # a cAdvisor sample line footprint.sh wrote: the time, cAdvisor's own time in ms or -, the metric, namespace, pod, container, cgroup id and value
@@ -798,7 +808,8 @@ def cadvisor_samples(path):
                 continue
             raise SystemExit("footprint: line %d of %s isn't a cAdvisor reading: %s" % (n, path, line.strip()[:80]))
         t, ts, metric, ns, pod, cont, cid, v = line.split()
-        d = series.setdefault((ns, pod, cont, cid), {"ws": {}, "max": 0.0, "cpu": {}})
+        d = series.setdefault((ns, pod, cont, cid), {"ws": {}, "max": 0.0, "cpu": {}, "seen": (int(t), int(t))})
+        d["seen"] = (min(d["seen"][0], int(t)), max(d["seen"][1], int(t)))
         v = float(v)
         if metric == "container_memory_working_set_bytes":
             d["ws"][int(t)] = v
@@ -837,7 +848,8 @@ def peaks_of(fp, invs, pod_records, cloud):
     container_memory_max_usage_bytes counts page cache the kernel takes back before an OOMKill, so it's shown but never checked"""
     series = cadvisor_samples(os.path.join(fp, "cadvisor-samples.txt"))
     failed = text_lines(os.path.join(fp, "cadvisor-failed.txt"))
-    times = sorted({t for d in series.values() for t in d["ws"]} | {tt for d in series.values() for (tt, _) in d["cpu"].values()})
+    times = sorted({t for d in series.values() for t in d["ws"]} | {tt for d in series.values() for (tt, _) in d["cpu"].values()} |
+                   {t for d in series.values() for t in d["seen"]})
     # each container's limit, the most any pod of it set, from the inventories and the watch, which sees a Job pod no inventory did;
     # and what each was: a long-running container, an init container or a Job pod's
     limits, kinds = {}, {}
@@ -891,15 +903,17 @@ def peaks_of(fp, invs, pod_records, cloud):
     # every container any inventory or the watch saw, with no reading: a long-running one wasn't measured, a short one may have ended between reads
     unsampled = sorted("%s/%s (%s)" % (ns, c, kinds.get((ns, c), "unknown")) for (ns, c) in kinds if "%s/%s" % (ns, c) not in conts)
     # the total at each sample time: every container's working set as of its last reading, and every CPU window that covers the time,
-    # since cAdvisor refreshes each container's readings on its own 10 to 15 second clock, so few windows end at any one read
-    mem_at = held_totals([{t: v / 1048576.0 for t, v in d["ws"].items()} for d in series.values()], [], times)
-    cpu_at = held_totals([], [w for d in series.values() for w in cpu_windows(d["cpu"])], times)
+    # since cAdvisor refreshes each container's readings on its own 10 to 15 second clock, so few windows end at any one read;
+    # only at times every running container was measured, see held_totals, so CPU with no window, or memory with no reading, gives no total
+    mem_at = held_totals([(d["seen"], {t: v / 1048576.0 for t, v in d["ws"].items()}, None) for d in series.values()], times)
+    cpu_at = held_totals([(d["seen"], None, cpu_windows(d["cpu"])) for d in series.values()], times)
     return {"measured": bool(conts), "source": "kubelet cAdvisor, read through the API server's node proxy", "cloud": cloud,
             "interval_seconds": int(os.environ.get("FOOTPRINT_CADVISOR_INTERVAL", "5")), "reads": len(times), "read_failures": len(failed),
             "cpu_note": "CPU is the rate between two cAdvisor readings, the kubelet refreshes them every 10 to 15 seconds",
             "memory_note": "memory is the working set, container_memory_working_set_bytes, which leaves out page cache the kernel can take back",
             "containers": conts, "unsampled": unsampled,
-            "total_memory_mib": stats(list(mem_at.values())), "total_cpu_m": stats(list(cpu_at.values()))}
+            "total_memory_mib": stats(list(mem_at.values())), "total_cpu_m": stats(list(cpu_at.values())),
+            "total_memory_reads": len(mem_at), "total_cpu_reads": len(cpu_at)}
 
 
 def peaks_unread(peaks, invs):
@@ -1492,10 +1506,14 @@ def fmt(v):
     return ("%d" % v) if float(v) == int(v) else ("%.1f" % v)
 
 
-def may_be_missing(item):
-    """tells if a budget item outside CORE_KEYS can have nothing measured in a run: usage, with no metrics API, and a container that run didn't install;
-    a core item with nothing measured always fails, or warns as a usage item does off kind"""
-    return item.startswith("usage_") or item.startswith("container.") or item == "cpu_throttled_pct_max"
+def may_be_missing(item, doc):
+    """tells if a budget item outside CORE_KEYS can have nothing measured in a run: usage only when the run read no usage at all, as on a
+    cluster with no metrics API and no cAdvisor reading, which fails the run when SetDrift ran, see peaks_unread; a run that read usage and
+    has no total for an item, as CPU with no rate between two readings, measured less and fails, so an unmeasured item never passes;
+    and throttling, which only a container with a CPU limit has; a core item with nothing measured always fails, or warns as a usage item does off kind"""
+    if usage_item(item):
+        return not (doc.get("usage") or {}).get("measured")
+    return item.startswith("container.") or item == "cpu_throttled_pct_max"
 
 
 def why_unmeasured(item, doc):
@@ -1505,7 +1523,10 @@ def why_unmeasured(item, doc):
     if item == "images_total_mib":
         return "; the size of %s couldn't be read" % (", ".join(doc.get("images_skipped") or []) or "any image, none ran")
     if usage_item(item):
-        return "; " + ((doc.get("usage") or {}).get("note") or "no sample of it")
+        u = doc.get("usage") or {}
+        if u.get("measured"):
+            return "; usage was read from %s, but no reading gave this item, as CPU with no rate between two readings of a container" % u.get("source", "the cluster")
+        return "; " + (u.get("note") or "no sample of it")
     return ""
 
 
@@ -1536,13 +1557,13 @@ def check(fp_path, budget_path, root, report, diff_out):
             soft = usage_item(item) and cloud != "kind" and item not in own
             if cont is not None and not soft:
                 over.append("%s has a budget and its container ran, but nothing measured it" % item)
-            elif item in CORE_KEYS and soft:
-                # a core usage item off kind, where usage isn't calibrated: a warning, as its breach would be
+            elif soft and (item in CORE_KEYS or not may_be_missing(item, doc)):
+                # a core usage item off kind, or one a run that read usage has no total for, where usage isn't calibrated: a warning, as its breach would be
                 near.append("%s has a budget but nothing measured it%s, not yet calibrated on %s so only a warning" % (item, why_unmeasured(item, doc), cloud or "this cloud"))
             elif item == "images_total_mib" and doc.get("registry_off"):
                 # the registry reads turned off by hand, FOOTPRINT_NO_REGISTRY, as the unit test does: named, never set by a run
                 unmeasured.append(item + " (registry reads off)")
-            elif item in CORE_KEYS or not may_be_missing(item):
+            elif item in CORE_KEYS or not may_be_missing(item, doc):
                 missing.append(item)
             else:
                 unmeasured.append(item)
@@ -1816,18 +1837,26 @@ def ns_leftovers(objects, label, scope_arg, out):
     print(len(found))
 
 
-def started_at(pid):
-    """takes a pid and gives back when that process started, as ps gives it, or None when no such process runs"""
+def started_at(pid, tries=2, pause=0.5):
+    """takes a pid and gives back when that process started, as ps gives it, or None when no such process runs, or ps can't say;
+    a ps that fails or answers nothing is asked once more first, as one fork that failed under load or a ps that timed out says
+    nothing of the process, so one bad call doesn't read as the owner gone; still nothing after that is taken as gone, failing closed"""
     import subprocess
-    try:
-        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return r.stdout.strip() or None
+    for n in range(tries):
+        if n:
+            time.sleep(pause)
+        try:
+            r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if r.stdout.strip():
+            return r.stdout.strip()
+    return None
 
 
 def owner_alive(pid, start):
-    """takes a pid and when it started and succeeds while that process, not another given its pid later, still runs"""
+    """takes a pid and when it started and succeeds while that process, not another given its pid later, still runs;
+    the kernel saying no such pid is final, a ps that can't say is asked again, see started_at, and an answer still unknown is gone"""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
