@@ -1,0 +1,25 @@
+id: lb/aks-health-probe-setting
+phase: "1"
+covers:
+  - LB7
+  - PK3
+  - aks/markers/serviceAnnotationPrefixes
+  - aks/translate/loadBalancer/settings
+source: {cloud: azure, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+reads:
+  source:
+    - "the Service's frontend a<uid> on the kubernetes or kubernetes-internal load balancer, az network lb show (its private or public address)"
+  target:
+    - "the translated Service's load balancer on each target, read the same way, NLB scheme, Azure frontend address or forwarding rule scheme"
+expect:
+  source: {exposure: external, controller: cloud-provider-azure}
+  evidence:
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4326-4332"
+translate:
+  targets: [gke]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

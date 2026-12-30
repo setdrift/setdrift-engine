@@ -4,15 +4,18 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -620,6 +623,30 @@ func TestHealthUnread(t *testing.T) {
 	}
 	if healthUnread(nil) != nil {
 		t.Error("no groups gave back a list")
+	}
+}
+
+func TestUnreadCheckErrorLeftOut(t *testing.T) {
+	a, _ := newTestAgent(t, &fakeDest{outcome: Delivered})
+	var logs bytes.Buffer
+	a.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	f := newFakeAuthz(chartGrants)
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	f.PrependReactor("create", "selfsubjectaccessreviews", func(act k8stesting.Action) (bool, runtime.Object, error) {
+		r := act.(k8stesting.CreateAction).GetObject().(*authorizationv1.SelfSubjectAccessReview)
+		if r.Spec.ResourceAttributes.Group != "shop.acme.example.com" {
+			return false, nil, nil
+		}
+		return true, nil, errors.New("denied for " + token)
+	})
+	a.SelfCheck = f.check()
+	a.SelfCheck.Discovery = fakeServed()
+	_ = a.CheckPermissions(context.Background())
+	if !strings.Contains(logs.String(), "couldn't check which API groups it can read") {
+		t.Fatalf("the failed check was not logged:\n%s", logs.String())
+	}
+	if strings.Contains(logs.String(), token) {
+		t.Fatalf("the log holds the token:\n%s", logs.String())
 	}
 }
 

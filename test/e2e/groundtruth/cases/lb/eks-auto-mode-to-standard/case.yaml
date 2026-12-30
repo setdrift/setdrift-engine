@@ -1,0 +1,27 @@
+id: lb/eks-auto-mode-to-standard
+phase: "1"
+covers: [PR5, LB6]
+source:
+  cloud: aws
+  cluster: auto-mode
+  manifest: source.yaml
+  object: service/shop
+probe: lb-exposure
+reads:
+  source:
+    - "the Service's NLB, aws elbv2 describe-load-balancers (its scheme) and the tags of the controller that made it"
+  target:
+    - "the translated Service's load balancer on each target, read the same way, NLB scheme, Azure frontend address or forwarding rule scheme"
+expect:
+  source: {exposure: external}
+  evidence:
+    - "https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html read 2026-12-29"
+translate:
+  targets: [eks/standard]
+  targetNeeds:
+    eks/standard: [lbc]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -1,0 +1,20 @@
+id: lb/eks-idle-default
+phase: "1"
+covers: [LB9]
+source:
+  cloud: aws
+  needs: [lbc]
+  manifest: source.yaml
+  object: service/shop
+probe: idle-timeout
+reads:
+  source:
+    - "the Service's NLB and its TCP listener's attributes, aws elbv2 describe-listener-attributes (the idle timeout)"
+expect:
+  source: {exposure: external, idle_timeout_seconds: "350"}
+  evidence:
+    - "https://docs.aws.amazon.com/elasticloadbalancing/latest/network/update-idle-timeout.html read 2026-12-29"
+meaning: source-only
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

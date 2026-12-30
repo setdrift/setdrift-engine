@@ -129,6 +129,11 @@ spec:
             # how the ClusterRole got its custom resource groups, so the command the agent gives for a group it can't read grants it
             - name: RBAC_GROUPS
               value: {{ include "setdrift-agent.rbacGroups" . | quote }}
+            # the container's memory limit in bytes, the agent holds its Go heap to 90% of it; with no memory limit this is the node's allocatable memory, so the soft limit is 90% of the node's
+            - name: MEMORY_LIMIT
+              valueFrom:
+                resourceFieldRef:
+                  resource: limits.memory
           # the agent writes why it stopped, like a binding that lets it read Secrets, and kubectl describe pod shows it
           terminationMessagePolicy: FallbackToLogsOnError
           {{- if and (eq $dest "s3") .Values.s3.credentialsSecret }}

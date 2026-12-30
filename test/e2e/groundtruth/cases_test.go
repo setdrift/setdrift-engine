@@ -1,13 +1,17 @@
 // Package groundtruth holds the ground-truth e2e cases, each a source manifest, what to read from the clouds and the meaning expected, written from upstream sources
 // this test only loads them, a case without evidence doesn't load, and it imports nothing of SetDrift's, so no expectation can come from SetDrift's own tables
-package groundtruth
+package groundtruth_test
 
 import (
 	"fmt"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,8 +42,9 @@ type spec struct {
 	Variants []map[string]any `json:"variants"`
 }
 
-// meanings are what a case or variant may mean on the target
-var meanings = []string{"same", "declared-loss"}
+// meanings are what a case or variant may mean on the target, the four compare.Case judges
+// expected is a target fact the case writes out, for a target that builds something else on purpose, and source-only reads the source alone, with no target
+var meanings = []string{"same", "declared-loss", "expected", "source-only"}
 
 // evidence is a controller's repo@tag path:line, or a docs URL with the date it was read
 var evidence = regexp.MustCompile(`^([\w.-]+/[\w.-]+@v?[\w.-]+ \S+:\d+|https://\S+ read \d{4}-\d{2}-\d{2})`)
@@ -68,14 +73,15 @@ func TestCasesLoad(t *testing.T) {
 		if want := strings.TrimPrefix(dir, "cases/"); c.ID != want {
 			t.Errorf("%s: id %q, want %q", f, c.ID, want)
 		}
-		if len(c.Covers) == 0 || c.Probe == "" || len(c.Translate.Targets) == 0 || c.Expect.Source == nil {
-			t.Errorf("%s: covers, probe, translate.targets and expect.source are each needed", f)
+		// a source-only case reads the source alone, so it translates for no target
+		if len(c.Covers) == 0 || c.Probe == "" || (len(c.Translate.Targets) == 0) != (c.Meaning == "source-only") || c.Expect.Source == nil {
+			t.Errorf("%s: covers, probe, translate.targets and expect.source are each needed, and a source-only case has no targets", f)
 		}
 		if !slices.Contains([]string{"aws", "azure", "gcp"}, c.Source.Cloud) {
 			t.Errorf("%s: source.cloud %q", f, c.Source.Cloud)
 		}
-		if len(c.Reads.Source) == 0 || len(c.Reads.Target) == 0 {
-			t.Errorf("%s: reads.source and reads.target say what's read from each cloud", f)
+		if len(c.Reads.Source) == 0 || (len(c.Reads.Target) == 0) != (c.Meaning == "source-only") {
+			t.Errorf("%s: reads.source and reads.target say what's read from each cloud, a source-only case reads no target", f)
 		}
 		if !slices.Contains(meanings, c.Meaning) {
 			t.Errorf("%s: meaning %q", f, c.Meaning)
@@ -198,21 +204,91 @@ func TestCheckVariantsRefuses(t *testing.T) {
 	}
 }
 
-// check that nothing here imports SetDrift's own packages, so no expectation is read from its tables
+// importAllowlist names, by file, each SetDrift package that file may import, every other import of every file is refused
+// each file is a test file at the suite's root that only lists what needs a case, never an answer, oracle_guard_test.go imports none so it has no entry
+var importAllowlist = map[string][]string{
+	// to list the rule families that need a case, never what their answer is
+	"completeness_test.go": {capabilityPackage},
+}
+
+// suitePath is the suite's own import path, the oracle may import its own packages, like compare
+const suitePath = "setdrift.io" + "/setdrift-engine/test/e2e/groundtruth"
+
+// setDriftImports takes the suite's directory and gives back each Go file under it, compare and lib included, that imports a SetDrift package outside the suite
+// an import of importAllowlist is let through only in its file at the root, so a file of that name deeper down, or any non-test file, never is
+func setDriftImports(dir string) ([]string, error) {
+	var out []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, im := range f.Imports {
+			path, err := strconv.Unquote(im.Path.Value)
+			if err != nil {
+				return err
+			}
+			if slices.Contains(importAllowlist[filepath.ToSlash(rel)], path) {
+				continue
+			}
+			// the module's path, split so this line doesn't match itself
+			if strings.HasPrefix(path, "setdrift.io"+"/") && path != suitePath && !strings.HasPrefix(path, suitePath+"/") {
+				out = append(out, fmt.Sprintf("%s imports %s", filepath.ToSlash(rel), path))
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// check that nothing here imports SetDrift's own packages, so no expectation is read from its tables, but the allowlisted test files
 func TestNoSetDriftImports(t *testing.T) {
-	files, err := filepath.Glob("*.go")
+	got, err := setDriftImports(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range files {
-		b, err := os.ReadFile(f) //#nosec G304 -- the package's own source
-		if err != nil {
+	for _, v := range got {
+		t.Error(v)
+	}
+	for f, imports := range importAllowlist {
+		if !strings.HasSuffix(f, "_test.go") || strings.Contains(f, "/") || len(imports) == 0 {
+			t.Errorf("allowlist entry %s must be a test file at the root naming its imports", f)
+		}
+	}
+}
+
+// check that the guard still fails a non-test file that imports a SetDrift package, and an allowlisted name deeper down, and lets the suite's own packages through
+func TestNoSetDriftImportsRefuses(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, imp string) {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 			t.Fatal(err)
 		}
-		// the module's path, split so this line doesn't match itself
-		if strings.Contains(string(b), `"setdrift.io`+`/`) {
-			t.Errorf("%s imports a SetDrift package", f)
+		if err := os.WriteFile(p, []byte("package x\n\nimport _ \""+imp+"\"\n"), 0o600); err != nil {
+			t.Fatal(err)
 		}
+	}
+	engine := "setdrift.io" + "/setdrift-engine/pkg/translate"
+	write("compare/probe.go", engine)
+	write("lib.go", engine)
+	write("compare/completeness_test.go", engine)
+	write("completeness_test.go", engine)
+	write("oracle_guard_test.go", engine)
+	write("compare/cmd/gt/main.go", suitePath+"/compare")
+	got, err := setDriftImports(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"compare/completeness_test.go imports " + engine, "compare/probe.go imports " + engine, "completeness_test.go imports " + engine, "lib.go imports " + engine, "oracle_guard_test.go imports " + engine}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("violations %v, want %v", got, want)
 	}
 }
 

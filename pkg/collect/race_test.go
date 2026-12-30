@@ -153,9 +153,13 @@ func testRaces(t *testing.T, objs []*unstructured.Unstructured, cfg raceConfig) 
 			t.Errorf("forbid %s: export failed: %v", gvr, err)
 			continue
 		}
-		// checking if the dropped objects were reported
-		if !hasFinding(snap, "HYDRATE_FAILED") {
-			t.Errorf("forbid %s: no HYDRATE_FAILED finding", gvr)
+		// checking if the dropped objects were reported, core Secrets a view-only role refuses with SECRETS_NOT_LISTED
+		want := "HYDRATE_FAILED"
+		if gvr.Group == "" && gvr.Resource == "secrets" {
+			want = collect.SecretsNotListed
+		}
+		if !hasFinding(snap, want) {
+			t.Errorf("forbid %s: no %s finding", gvr, want)
 		}
 	}
 }
