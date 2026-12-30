@@ -209,6 +209,18 @@ func TestStringTypesJudgedAsTwin(t *testing.T) {
 	}
 }
 
+// redactedEither tells if v is redacted as written or bare
+func redactedEither(t *testing.T, v string) bool {
+	written, bare := redactedForms(t, v)
+	return written || bare
+}
+
+// chanceKey tells if v's base64, as written or bare, holds a Google API key's shape by chance, AIza and 35 more, which the value as written is judged by
+// before its proof, about once in 10^5 certificates of random keys and signatures
+func chanceKey(v string) bool {
+	return strings.Contains(v, "AIza") || strings.Contains(bareOf(v), "AIza")
+}
+
 // check that real names, in every script a root store holds and in each string type that can write them, are kept, as are random bytes in tagged binary fields
 func TestStringTypesRealKept(t *testing.T) {
 	m := material{t}
@@ -228,7 +240,7 @@ func TestStringTypesRealKept(t *testing.T) {
 				case 0x1c:
 					b = encode32(n, false)
 				}
-				if written, bare := redactedForms(t, at(tlv(tag, b))); written || bare {
+				if v := at(tlv(tag, b)); !chanceKey(v) && redactedEither(t, v) {
 					t.Errorf("%s, a %s of %q: redacted", place, tn, n)
 				}
 			}
@@ -249,12 +261,65 @@ func TestStringTypesRealKept(t *testing.T) {
 				"a subject key id":               withExt(m.oid(2, 5, 29, 14), tlv(0x04, m.random(n))),
 			}
 			for name, v := range binary {
-				if written, bare := redactedForms(t, v); written || bare {
+				if !chanceKey(v) && redactedEither(t, v) {
 					t.Errorf("%s of %d random bytes, try %d: redacted", name, n, i)
 				}
 			}
 		}
 	}
+}
+
+// check that a token written as UTF-16 of either byte order, or cut into single characters by NULs, in a binary field of a certificate is redacted, as written and bare
+func TestZeroCutBinaryRedacted(t *testing.T) {
+	m := material{t}
+	tok := m.token()
+	exts := func(e ...[]byte) []byte { return tlv(0xa3, tlv(0x30, e...)) }
+	cert := func(tbs []byte) string { return pemOf("CERTIFICATE", m.signed(tbs)) }
+	withExt := func(id, v []byte) string { return cert(m.tbsWith(nil, nil, exts(extension(id, v, nil)))) }
+	unknown, san, upn := m.oid(2, 23, 42, 7, 0), m.oid(2, 5, 29, 17), m.oid(1, 3, 6, 1, 4, 1, 311, 20, 2, 3)
+	le, be := encode16(tok, true), encode16(tok, false)
+	places := map[string]func(r []byte) string{
+		"a subject key id":             func(r []byte) string { return withExt(m.oid(2, 5, 29, 14), tlv(0x04, r)) },
+		"an authority key id":          func(r []byte) string { return withExt(m.oid(2, 5, 29, 35), tlv(0x30, tlv(0x80, r))) },
+		"an unknown extension's bytes": func(r []byte) string { return withExt(unknown, tlv(0x04, r)) },
+		"an unknown extension's OCTET": func(r []byte) string { return withExt(unknown, tlv(0x04, tlv(0x04, r))) },
+		"an other name's OCTET":        func(r []byte) string { return withExt(san, tlv(0x30, tlv(0xa0, upn, tlv(0xa0, tlv(0x04, r))))) },
+		"an other name's BIT STRING": func(r []byte) string {
+			return withExt(san, tlv(0x30, tlv(0xa0, upn, tlv(0xa0, tlv(0x03, append([]byte{0}, r...))))))
+		},
+		"an other name's tagged bytes": func(r []byte) string { return withExt(san, tlv(0x30, tlv(0xa0, upn, tlv(0x80, r)))) },
+		"an issuer unique id":          func(r []byte) string { return cert(m.tbsWith(nil, nil, tlv(0x81, append([]byte{0}, r...)))) },
+		"an SCT list's SCT extensions": func(r []byte) string {
+			return withExt(m.oid(1, 3, 6, 1, 4, 1, 11129, 2, 4, 2), tlv(0x04, sctList(m, r)))
+		},
+	}
+	forms := map[string][]byte{"UTF-16LE": le, "UTF-16BE": be, "UTF-16LE with a BOM": append([]byte{0xff, 0xfe}, le...), "cut by NULs": cut(tok, 1, 0)}
+	for place, at := range places {
+		for form, r := range forms {
+			if written, bare := redactedForms(t, at(r)); !written || !bare {
+				t.Errorf("%s, the token as %s: kept, as written %v, bare %v", place, form, !written, !bare)
+			}
+		}
+	}
+	for name, v := range map[string]string{
+		"a BMPString and a byte after it": withExt(unknown, tlv(0x04, append(tlv(0x1e, be), 0x05, 0x00))),
+		"two halves in BMPStrings":        withExt(unknown, tlv(0x04, append(tlv(0x1e, be[:len(be)/2]), tlv(0x1e, be[len(be)/2:])...))),
+	} {
+		if written, bare := redactedForms(t, v); !written || !bare {
+			t.Errorf("an unknown extension, the token in %s: kept, as written %v, bare %v", name, !written, !bare)
+		}
+	}
+}
+
+// sctList writes a signed certificate timestamp list of one SCT whose extensions are ext, as TLS writes one
+func sctList(m material, ext []byte) []byte {
+	sct := append([]byte{0}, m.random(40)...)
+	sct = append(sct, byte(len(ext)>>8), byte(len(ext)))
+	sct = append(sct, ext...)
+	sig := m.random(70)
+	sct = append(sct, 4, 3, 0, byte(len(sig)))
+	sct = append(sct, sig...)
+	return append([]byte{byte((len(sct) + 2) >> 8), byte(len(sct) + 2), byte(len(sct) >> 8), byte(len(sct))}, sct...)
 }
 
 // Copyright The SetDrift Authors

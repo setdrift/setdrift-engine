@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -48,6 +49,16 @@ func (p *proof) refuse(b []byte) {
 		return
 	}
 	p.broken = true
+}
+
+// text holds a string of the tag as holdText does, unless its inside bytes that may be DER only by chance and isnt wholeText, as a key id's or a signature's random bytes
+// that parse as a string arent, which are held as readable runs
+func (p *proof) text(tag int, b []byte) {
+	if p.wrapped > 0 && !wholeText(tag, b) {
+		holdRuns(b, p)
+		return
+	}
+	holdText(tag, b, p)
 }
 
 // hold adds s to the text the judge reads
@@ -330,8 +341,8 @@ func holdStrings(b []byte, p *proof, depth int) {
 		case v.IsCompound:
 			holdStrings(v.Bytes, p, depth+1)
 		case v.Class == asn1.ClassUniversal && textTags[v.Tag]:
-			// invoking holdText, its defined below
-			holdText(v.Tag, v.Bytes, p)
+			// invoking text, its defined below
+			p.text(v.Tag, v.Bytes)
 		case is(v, asn1.TagUTCTime) || is(v, asn1.TagGeneralizedTime):
 			if !timeText(v.Tag, v.Bytes) {
 				p.refuse(v.Bytes)
@@ -344,10 +355,10 @@ func holdStrings(b []byte, p *proof, depth int) {
 			p.hold(string(v.Bytes))
 		case v.Class == asn1.ClassApplication || v.Class == asn1.ClassPrivate:
 			// a value of an application's or a private tag, which no public material this proves writes, is read as text, whatever bytes cut it
-			holdText(asn1.TagIA5String, v.Bytes, p)
+			p.text(asn1.TagIA5String, v.Bytes)
 		case v.Class == asn1.ClassContextSpecific && (v.Tag == 1 || v.Tag == 2 || v.Tag == 6) && generalNames(all, &names):
 			// an alternative name's mail, DNS name or URI, an IA5String under its tag, read as its UTF8String twin is, whatever bytes cut it
-			holdText(asn1.TagIA5String, v.Bytes, p)
+			p.text(asn1.TagIA5String, v.Bytes)
 		case is(v, asn1.TagOctetString) && printableBytes(v.Bytes):
 			p.hold(string(v.Bytes))
 		case is(v, asn1.TagOctetString):
@@ -397,13 +408,115 @@ func holdRuns(b []byte, p *proof) {
 		}
 		start = -1
 	}
-	if cutText(readable, len(b)) {
+	if cutText(b, readable, len(b)) {
 		p.hold(string(b))
 		return
 	}
 	for _, r := range runs {
 		p.hold(string(b[r[0]:r[1]]))
 	}
+	// text whose letters are cut by zero bytes, UTF-16 or UTF-32 of either byte order or cut by NULs, is read with the zeros taken out
+	if z := bytes.Count(b, []byte{0}); z > 0 && cutText(b, readable, len(b)-z) {
+		p.hold(string(bytes.ReplaceAll(b, []byte{0}, nil)))
+		return
+	}
+	for _, t := range zeroCutRuns(b) {
+		p.hold(t)
+	}
+}
+
+// zeroCutRuns gives the runs of readable bytes in b longer than maxKeyText once its zero bytes are taken out, each run with a zero inside it
+func zeroCutRuns(b []byte) []string {
+	if bytes.IndexByte(b, 0) < 0 {
+		return nil
+	}
+	var out []string
+	var cur []byte
+	zero := false
+	flush := func() {
+		if zero && len(cur) > maxKeyText {
+			out = append(out, string(cur))
+		}
+		cur, zero = cur[:0], false
+	}
+	for _, c := range b {
+		switch {
+		case c >= 0x20 && c < 0x7f:
+			cur = append(cur, c)
+		case c == 0:
+			if len(cur) > 0 {
+				zero = true
+			}
+		default:
+			flush()
+		}
+	}
+	flush()
+	return out
+}
+
+// wholeText tells if b, a string of the tag, is text rather than random bytes: graphic or format characters of its type, a BMPString as UTF-16 and a UniversalString as UTF-32
+// of either byte order, any other as UTF-8, or more than maxKeyText of its bytes readable and half or more of them but its zeros,
+// as text cut by other bytes is and a key id's random bytes, about three in eight readable, almost never are
+func wholeText(tag int, b []byte) bool {
+	readable, zeros := 0, 0
+	for _, c := range b {
+		switch {
+		case c >= 0x20 && c < 0x7f:
+			readable++
+		case c == 0:
+			zeros++
+		}
+	}
+	if readable > maxKeyText && 2*readable >= len(b)-zeros {
+		return true
+	}
+	graphic := func(r rune) bool {
+		return r == '\t' || r == '\n' || r == '\r' || r != utf8.RuneError && (unicode.IsGraphic(r) || unicode.Is(unicode.Cf, r))
+	}
+	switch {
+	case tag == asn1.TagBMPString && len(b)%2 == 0:
+		for _, le := range []bool{false, true} {
+			u := make([]uint16, len(b)/2)
+			for i := range u {
+				if le {
+					u[i] = binary.LittleEndian.Uint16(b[2*i:])
+				} else {
+					u[i] = binary.BigEndian.Uint16(b[2*i:])
+				}
+			}
+			if allRunes(utf16.Decode(u), graphic) {
+				return true
+			}
+		}
+		return false
+	case tag == tagUniversalString && len(b)%4 == 0:
+		for _, le := range []bool{false, true} {
+			r := make([]rune, len(b)/4)
+			for i := range r {
+				if le {
+					r[i] = rune(binary.LittleEndian.Uint32(b[4*i:]))
+				} else {
+					r[i] = rune(binary.BigEndian.Uint32(b[4*i:]))
+				}
+			}
+			if allRunes(r, graphic) {
+				return true
+			}
+		}
+		return false
+	}
+	return utf8.Valid(b) && allRunes([]rune(string(b)), graphic)
+}
+
+// allRunes tells if every rune of r is ok
+func allRunes(r []rune, ok func(rune) bool) bool {
+	for _, c := range r {
+		if !ok(c) {
+			return false
+		}
+	}
+	return true
 }
 
 // generalNames tells if all, the values holdStrings walks, is where an alternative name sits, as GeneralNames, an access description's location,
@@ -597,13 +710,29 @@ func noText(b []byte) bool {
 		}
 		run = 0
 	}
-	return !cutText(readable, len(b))
+	return !cutText(b, readable, len(b)) && len(zeroCutRuns(b)) == 0
 }
 
-// cutText tells if bytes of length n, readable of them readable, are text cut by other bytes rather than a key's, a key id's or a signature's random bytes:
-// more than maxKeyText readable, three in four of them or more, which random bytes, about three in eight readable, almost never are
-func cutText(readable, n int) bool {
-	return readable > maxKeyText && 4*readable >= 3*n
+// cutText tells if b, of length n but its zeros when they're taken out, readable of them readable, is text cut by other bytes rather than a key's, a key id's
+// or a signature's random bytes: more than maxKeyText readable, three in four of them or more, and the bytes that cut it, but zeros, of two values at most,
+// as a separator or two between pieces are; random bytes, about three in eight readable and the rest of any of 161 values, almost never are
+func cutText(b []byte, readable, n int) bool {
+	if readable <= maxKeyText || 4*readable < 3*n {
+		return false
+	}
+	var cutters [2]byte
+	seen := 0
+	for _, c := range b {
+		if c == 0 || c >= 0x20 && c < 0x7f || seen > 0 && cutters[0] == c || seen > 1 && cutters[1] == c {
+			continue
+		}
+		if seen == 2 {
+			return false
+		}
+		cutters[seen] = c
+		seen++
+	}
+	return true
 }
 
 // opensshMagic starts an OpenSSH private key, its bytes once its base64 is decoded
@@ -1016,7 +1145,8 @@ var (
 	oidInhibitAnyPolicy  = oidCertExtensions + strconv.Itoa(54)
 )
 
-// holdLongIntegers refuses the proof for an INTEGER in the DER values of b longer than most bytes, as holdLong does, at any depth holdStrings walks
+// holdLongIntegers refuses the proof for an INTEGER in the DER values of b longer than most bytes, as holdLong does, at any depth holdStrings walks,
+// one inside an OCTET STRING in them held as readable runs, as proof.refuse holds one
 func holdLongIntegers(b []byte, most int, p *proof, depth int) {
 	for len(b) > 0 && depth <= maxStringDepth {
 		var v asn1.RawValue
@@ -1031,8 +1161,11 @@ func holdLongIntegers(b []byte, most int, p *proof, depth int) {
 		case is(v, asn1.TagInteger):
 			holdLong(v, most, p)
 		case is(v, asn1.TagOctetString):
+			// what an OCTET STRING in the value holds may be a key id's random bytes that parse by chance, so an INTEGER too long in it is held as readable runs
 			if w, ok := one(v.Bytes); ok && w.IsCompound {
+				p.wrapped++
 				holdLongIntegers(v.Bytes, most, p, depth+1)
+				p.wrapped--
 			}
 		}
 	}
