@@ -93,13 +93,13 @@ gt_az_disk_id() {
 }
 
 # probe_storage_provision takes a kubeconfig, namespace and a claim of the run's translation, has the fixture's Azure Disk CSI driver build its disk,
-# and prints the claim, its class, the consumer Pod, the volume, the labels of the Pod's node and the disk as az disk show gives it
+# and prints the claim, its class, the consumer Pod, the volume, the labels of the Pod's node, the disk as az disk show gives it, and the node VM's data disks
 # it applies the consumer Pod, gt_az_consumer_pod, only for a claim of the run's own namespace whose class is the run's, applied from the translation by gt renamespace,
 # an Azure Disk class of that namespace that waits for a Pod and deletes its disk with the claim, so the disk is built through the translated class and goes with it
 # it fails, and gt_probe calls it again, until the claim is Bound and the Pod Running, then reads the disk read-only, refusing one outside the fixture's node group
 # gt_az_provision_end in run.sh's case then captures the diagnostics, deletes the Pod and the claim and checks the disk went
 probe_storage_provision() {
-  local kubeconfig=$1 ns=$2 object=$3 name claim cls class pod pvn pv node disk id
+  local kubeconfig=$1 ns=$2 object=$3 name claim cls class pod pvn pv node disk id vm
   name=${object#persistentvolumeclaim/}
   [[ -n ${gt_run:-} && $ns == "sd-gt-$gt_run-"?* && $object == persistentvolumeclaim/* && $name =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] ||
     { say "REFUSED: couldnt provision $object in $ns, only a claim of a namespace of run ${gt_run:-<none>} gets a consumer Pod"; return 1; }
@@ -114,16 +114,52 @@ probe_storage_provision() {
     { say "couldnt apply the consumer Pod in $ns"; return 1; }
   pod=$(gt_object_json "$kubeconfig" "$ns" "pod/$gt_az_consumer") || return 1
   [[ $(jq -r '.status.phase // ""' <<<"$claim") == Bound ]] || { say "the claim $name isnt Bound yet"; return 1; }
-  [[ $(jq -r '.status.phase // ""' <<<"$pod") == Running ]] || { say "the consumer Pod isnt Running yet"; return 1; }
+  [[ $(jq -r '.status.phase // ""' <<<"$pod") == Running ]] || { gt_az_attach_wait "$kubeconfig" "$ns"; return 1; }
   pvn=$(jq -r '.spec.volumeName // ""' <<<"$claim")
   [[ -n $pvn ]] || { say "couldnt read the volume of the Bound claim $name"; return 1; }
   pv=$(gt_read "the volume $pvn" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get pv "$pvn" -o json) || return 1
   node=$(gt_read "the node of the consumer Pod" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get node "$(jq -r '.spec.nodeName // ""' <<<"$pod")" -o json) || return 1
   id=$(gt_az_disk_id "$(jq -r '.spec.csi.volumeHandle // ""' <<<"$pv")") || return 1
   disk=$(gt_read "the disk $id" gt_az disk show --ids "$id") || return 1
-  jq -cn --argjson claim "$claim" --argjson class "$class" --argjson pod "$pod" --argjson pv "$pv" --argjson node "$node" --argjson disk "$disk" \
-    '{claim: $claim, class: $class, pod: $pod, pv: $pv, node: {metadata: {labels: ($node.metadata.labels // {})}}, disk: $disk}' ||
-    { say "couldnt read the claim, the Pod, the volume or the disk"; return 1; }
+  vm=$(gt_az_node_vm "$(jq -r '.spec.providerID // ""' <<<"$node")") || return 1
+  # the disk's host caching as Azure attached it, from the VM's own data disks, never the class or the volume's attributes, which echo the translation
+  jq -e --arg id "$id" '[.storageProfile.dataDisks // [] | .[] | select((.managedDisk.id // "" | ascii_downcase) == ($id | ascii_downcase))] | length == 1' >/dev/null <<<"$vm" ||
+    { say "the disk $id isnt attached to the consumer Pod's node yet, by the VM's data disks"; return 1; }
+  jq -cn --argjson claim "$claim" --argjson class "$class" --argjson pod "$pod" --argjson pv "$pv" --argjson node "$node" --argjson disk "$disk" --argjson vm "$vm" \
+    '{claim: $claim, class: $class, pod: $pod, pv: $pv, node: {metadata: {labels: ($node.metadata.labels // {})}}, disk: $disk,
+      vm: {storageProfile: {dataDisks: [$vm.storageProfile.dataDisks[] | {lun, name, caching, managedDisk: {id: .managedDisk.id}}]}}}' ||
+    { say "couldnt read the claim, the Pod, the volume, the disk or the node's VM"; return 1; }
+}
+
+# gt_az_node_vm takes a node's providerID and prints its VM as Azure shows it, a scale set instance or a VM of the fixture's node resource group, refusing any other,
+# read-only, the VM's data disks say how Azure attached each disk, its host caching among them
+gt_az_node_vm() {
+  local pid=${1#azure://} g lid
+  g=$(gt_az_node_rg) || return 1
+  lid=$(tr '[:upper:]' '[:lower:]' <<<"$pid")
+  g=$(tr '[:upper:]' '[:lower:]' <<<"$g")
+  if [[ $lid =~ ^/subscriptions/[0-9a-f-]+/resourcegroups/([^/]+)/providers/microsoft\.compute/virtualmachinescalesets/([a-z0-9_.-]+)/virtualmachines/([0-9]+)$ && ${BASH_REMATCH[1]} == "$g" ]]; then
+    gt_read "the VM of the consumer Pod's node" gt_az vmss show -g "${BASH_REMATCH[1]}" -n "${BASH_REMATCH[2]}" --instance-id "${BASH_REMATCH[3]}"
+  elif [[ $lid =~ ^/subscriptions/[0-9a-f-]+/resourcegroups/([^/]+)/providers/microsoft\.compute/virtualmachines/[a-z0-9_.-]+$ && ${BASH_REMATCH[1]} == "$g" ]]; then
+    gt_read "the VM of the consumer Pod's node" gt_az vm show --ids "$pid"
+  else
+    say "REFUSED: couldnt read the VM ${pid:-<none>} of the consumer Pod's node, it isnt a VM of the fixture's node resource group"
+    return 1
+  fi
+}
+
+# gt_az_attach_wait takes a kubeconfig and the case's namespace, and says why the consumer Pod isnt Running yet, naming a failed attach,
+# which isnt the probe's end: the attach-detach controller tries the attach again with its own backoff, and gt_probe reads again until the volume deadline,
+# so an attach that fails while Premium SSD v2 copies a nonzonal disk to the node's zone, see aks.yaml's attach note, is waited out, never read as the answer
+gt_az_attach_wait() {
+  local ev msg
+  ev=$(kubectl --kubeconfig "$1" --request-timeout=60s -n "$2" get events --field-selector "involvedObject.name=$gt_az_consumer,reason=FailedAttachVolume" -o json 2>/dev/null) &&
+    msg=$(jq -r '[.items // [] | .[] | .message // ""] | last // ""' <<<"$ev" 2>/dev/null) || msg=""
+  if [[ -n $msg ]]; then
+    say "the consumer Pod isnt Running yet, its attach failed and is tried again: $(head -c 300 <<<"$msg")"
+  else
+    say "the consumer Pod isnt Running yet"
+  fi
 }
 
 # gt_az_redact takes text on stdin and prints it with the subscription and directory ids an Azure answer holds taken out,
@@ -182,8 +218,18 @@ gt_az_storage_diagnostics() {
   return 0
 }
 
+# gt_az_disk_missing takes a disk's id and az's error file, and says whether the error is Azure's ResourceNotFound for that disk itself,
+# its name under its own group, so a SubscriptionNotFound, a ResourceGroupNotFound or another disk's not found, from a wrong subscription or group, never reads as gone
+gt_az_disk_missing() {
+  local id=$1 err=$2 rg name
+  [[ $id =~ /[rR][eE][sS][oO][uU][rR][cC][eE][gG][rR][oO][uU][pP][sS]/([^/]+)/[pP][rR][oO][vV][iI][dD][eE][rR][sS]/[mM][iI][cC][rR][oO][sS][oO][fF][tT]\.[cC][oO][mM][pP][uU][tT][eE]/[dD][iI][sS][kK][sS]/([^/]+)$ ]] || return 1
+  rg=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]}
+  grep -qE '\(ResourceNotFound\)|Code: ResourceNotFound' "$err" || return 1
+  grep -qiF "Microsoft.Compute/disks/$name' under resource group '$rg' was not found" "$err"
+}
+
 # gt_az_disk_gone takes a disk's id and waits for Azure to answer it isnt there, up to the disk delete deadline, printing NotFound, or present when it stayed,
-# it fails on an answer that is neither, so a read that failed is never taken for gone
+# it fails on any other answer, a read that failed or a not found that isnt the disk's own, see gt_az_disk_missing, so it never takes one for gone
 gt_az_disk_gone() {
   local id=$1 end err rc
   end=$(($(date +%s) + $("$gt" deadline --delete disk)))
@@ -192,8 +238,8 @@ gt_az_disk_gone() {
     rc=0
     gt_az disk show --ids "$id" >/dev/null 2>"$err" || rc=$?
     if ((rc != 0)); then
-      if grep -Eq 'ResourceNotFound|NotFound|could not be found|was not found' "$err"; then rm -f "$err"; echo NotFound; return 0; fi
-      say "couldnt read whether the disk $id is gone: $(head -1 "$err")"
+      if gt_az_disk_missing "$id" "$err"; then rm -f "$err"; echo NotFound; return 0; fi
+      say "couldnt read whether the disk $id is gone, Azure didnt answer ResourceNotFound for it: $(grep -m1 . "$err")"
       rm -f "$err"
       return 1
     fi
@@ -202,22 +248,93 @@ gt_az_disk_gone() {
   done
 }
 
+# gt_az_kget takes a kubeconfig and kubectl get arguments and prints the answer, nothing when the object isnt there,
+# failing on any other error, so an object that couldnt be read never reads as gone
+gt_az_kget() {
+  local kubeconfig=$1
+  shift
+  kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get "$@" --ignore-not-found
+}
+
+# gt_az_late_volume takes a kubeconfig, the case's namespace, the claim's uid and the number of reads, and waits, after the claim's delete,
+# for the volume a provision still running makes for it, pvc-<uid>, as the CSI provisioner names it, or the claim's ProvisioningSucceeded event,
+# printing the volume's name and handle, or the event's volume and no handle, or nothing when neither came, and failing when either cant be read
+gt_az_late_volume() {
+  local kubeconfig=$1 ns=$2 uid=$3 tries=$4 i pv ev v=""
+  for ((i = 0; i < tries; i++)); do
+    ((i == 0)) || sleep 15
+    pv=$(gt_az_kget "$kubeconfig" pv "pvc-$uid" -o json) || { say "couldnt read whether the volume pvc-$uid came after the claim's delete"; return 1; }
+    if [[ -n $pv ]]; then
+      jq -r '"\(.metadata.name) \(.spec.csi.volumeHandle // "")"' <<<"$pv" || { say "couldnt read the volume pvc-$uid"; return 1; }
+      return 0
+    fi
+    ev=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get events --field-selector "involvedObject.uid=$uid,reason=ProvisioningSucceeded" -o json) &&
+      v=$(jq -r '[.items[] | .message // "" | capture("volume (?<v>pvc-[-a-z0-9]+)").v] | last // ""' <<<"$ev") ||
+      { say "couldnt read the claim's provisioning events after its delete"; return 1; }
+  done
+  [[ -z $v ]] || echo "$v"
+}
+
 # gt_az_provision_end takes a kubeconfig, the case's namespace, the claim, the time the case started, the target's fact file and a folder for diagnostics,
 # and ends what probe_storage_provision started, whether it passed or not: it captures the diagnostics first, then deletes the consumer Pod and the claim,
 # waits for the volume to go, as reclaim Delete has it, and reads the disk again, expecting NotFound, writing that into the fact's teardown for gt judge
-# a teardown that fails says why in the fact, so the case fails, and the namespace's delete and the sweep after it still find what is left
+# a claim with no volume yet may still be provisioning, so after its delete it waits for a late volume or a ProvisioningSucceeded event, see gt_az_late_volume,
+# and a claim that was ever Bound, by the fact or the cluster, or that provisioned, with no disk id found, fails, never reads as no disk
+# every read that fails fails the teardown, never reads as no claim, no volume or no disk
+# a teardown that fails says why in the fact, so the case fails, and the namespace's delete and the node resource group's inventory check after it still find what is left
 gt_az_provision_end() {
-  local kubeconfig=$1 ns=$2 object=$3 since=$4 fact=$5 dir=$6 pvn id="" after=none why="" t
+  local kubeconfig=$1 ns=$2 object=$3 since=$4 fact=$5 dir=$6 pvn="" id="" uid="" picked="" bound=false provisioned=false after=none why="" t c pv late tries
   local k=(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s)
   [[ -n ${gt_run:-} && $ns == "sd-gt-$gt_run-"?* ]] || { say "REFUSED: $ns isnt a namespace of run ${gt_run:-<none>}"; return 1; }
   gt_az_storage_diagnostics "$kubeconfig" "$ns" "$object" "$since" "$dir" || say "couldnt write the diagnostics of $object in $dir"
-  pvn=$("${k[@]}" -n "$ns" get "$object" -o jsonpath='{.spec.volumeName}' 2>/dev/null || true)
-  [[ -z $pvn ]] || id=$("${k[@]}" get pv "$pvn" -o jsonpath='{.spec.csi.volumeHandle}' 2>/dev/null || true)
-  "${k[@]}" -n "$ns" delete "pod/$gt_az_consumer" --ignore-not-found --grace-period=0 --wait --timeout=180s >/dev/null || why="the consumer Pod didnt go"
+  # what the probe read, when it read the claim Bound, its volume and handle
+  # the fields are joined by |, which none of them holds, so an empty one keeps its place
+  if t=$(jq -er '[(.raw.claim.status.phase // ""), (.raw.claim.spec.volumeName // ""), (.raw.pv.spec.csi.volumeHandle // "")] | join("|")' "$fact" 2>/dev/null); then
+    IFS='|' read -r c pvn id <<<"$t" || true
+    [[ $c != Bound ]] || bound=true
+  else
+    why="couldnt read the fact $fact"
+  fi
+  # the Pod goes first, so no Pod is scheduled for the claim after it is read, and a claim no node was picked for never starts provisioning
+  "${k[@]}" -n "$ns" delete "pod/$gt_az_consumer" --ignore-not-found --grace-period=0 --wait --timeout=180s >/dev/null || why="${why:+$why, }the consumer Pod didnt go"
+  if c=$(gt_az_kget "$kubeconfig" -n "$ns" "$object" -o json); then
+    if [[ -n $c ]]; then
+      if t=$(jq -er '[.metadata.uid // "", .status.phase // "", .spec.volumeName // "", (.metadata.annotations // {})["volume.kubernetes.io/selected-node"] // ""] | join("|")' <<<"$c"); then
+        IFS='|' read -r uid t c picked <<<"$t" || true
+        [[ $t != Bound ]] || bound=true
+        [[ -z $c ]] || pvn=$c
+      else
+        why="${why:+$why, }couldnt read the claim $object"
+      fi
+    fi
+  else
+    why="${why:+$why, }couldnt read the claim $object"
+  fi
+  if [[ -n $pvn && -z $id ]]; then
+    if pv=$(gt_az_kget "$kubeconfig" pv "$pvn" -o json); then
+      [[ -z $pv ]] || id=$(jq -r '.spec.csi.volumeHandle // ""' <<<"$pv") || why="${why:+$why, }couldnt read the volume $pvn"
+    else
+      why="${why:+$why, }couldnt read the volume $pvn"
+    fi
+  fi
   "${k[@]}" -n "$ns" delete "$object" --ignore-not-found --wait --timeout=180s >/dev/null || why="${why:+$why, }the claim didnt go"
+  # a claim still provisioning when it was deleted gets its volume, and its disk, only now, watched up to the disk delete deadline once a node was picked for it,
+  # and read once when none was, since a class that waits for a Pod provisions nothing before
+  if [[ -z $id && -n $uid ]]; then
+    tries=1
+    [[ -z $picked ]] || tries=$(($("$gt" deadline --delete disk) / 15 + 1))
+    if late=$(gt_az_late_volume "$kubeconfig" "$ns" "$uid" "$tries"); then
+      if [[ -n $late ]]; then
+        provisioned=true
+        read -r pvn id <<<"$late" || true
+      fi
+    else
+      why="${why:+$why, }couldnt read whether the claim provisioned after its delete"
+    fi
+  fi
   if [[ -n $pvn ]]; then
     "${k[@]}" wait --for=delete "pv/$pvn" --timeout="$("$gt" deadline --delete disk)s" >/dev/null 2>&1 || true
-    t=$("${k[@]}" get pv "$pvn" --ignore-not-found -o name 2>/dev/null) || t="unread"
+    t=$(gt_az_kget "$kubeconfig" pv "$pvn" -o name 2>/dev/null) || t="unread"
     [[ -z $t ]] || why="${why:+$why, }the volume $pvn didnt go"
   fi
   if [[ -n $id ]]; then
@@ -226,6 +343,8 @@ gt_az_provision_end() {
     elif [[ $after != NotFound ]]; then
       why="${why:+$why, }the disk $id was still there after the delete deadline, reclaim Delete didnt take it"
     fi
+  elif [[ $bound == true || $provisioned == true ]]; then
+    after=unread why="${why:+$why, }the claim was Bound or provisioned, but no disk id was found to check, so whether its disk went is unknown"
   fi
   t=$(gt_tmp)
   if ! jq -c --arg a "$after" --arg pv "$pvn" --arg why "$why" --arg dir "$dir" '.raw.teardown = {disk_after_delete: $a, volume: $pv, diagnostics: $dir}

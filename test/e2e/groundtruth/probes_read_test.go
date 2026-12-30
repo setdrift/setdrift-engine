@@ -37,6 +37,25 @@ case $args in
   *"-o jsonpath={.spec.volumeName}"*) echo pvc-1 ;;
   *"-o jsonpath={.spec.nodeName}"*) echo aks-system-0 ;;
   *"-o jsonpath={.spec.csi.volumeHandle}"*) echo "${FAKE_HANDLE:-$disk}" ;;
+  *"persistentvolumeclaim/shop -o json --ignore-not-found"*)
+    # the teardown's read of the claim, Bound with its volume, still Pending with a node picked or none, gone, or a read that fails
+    case ${FAKE_TD_CLAIM:-bound} in
+      bound) echo '{"metadata":{"uid":"u1"},"spec":{"volumeName":"pvc-1"},"status":{"phase":"Bound"}}' ;;
+      pending) echo '{"metadata":{"uid":"u1","annotations":{"volume.kubernetes.io/selected-node":"aks-system-0"}},"spec":{},"status":{"phase":"Pending"}}' ;;
+      unpicked) echo '{"metadata":{"uid":"u1"},"spec":{},"status":{"phase":"Pending"}}' ;;
+      gone) ;;
+      *) echo "Unable to connect to the server" >&2; exit 1 ;;
+    esac
+    ;;
+  *"get pv pvc-u1 -o json --ignore-not-found"*)
+    # the volume a provision still running makes after the claim's delete, there from the second read on
+    if [[ $FAKE_LATE == pv && $(grep -c 'get pv pvc-u1 ' "$FAKE_LOG") -ge 2 ]]; then
+      echo "{\"metadata\":{\"name\":\"pvc-u1\"},\"spec\":{\"csi\":{\"volumeHandle\":\"$disk\"}}}"
+    fi
+    ;;
+  *"reason=ProvisioningSucceeded -o json"*)
+    if [[ $FAKE_LATE == event ]]; then echo '{"items":[{"message":"Successfully provisioned volume pvc-u1"}]}'; else echo '{"items":[]}'; fi ;;
+  *"reason=FailedAttachVolume -o json"*) echo "{\"items\":[{\"message\":\"${FAKE_ATTACH:-}\"}]}" ;;
   *"get persistentvolumeclaim/shop -o json"*) echo "{\"spec\":{\"storageClassName\":\"$FAKE_CLASS\",\"volumeName\":\"pvc-1\",\"resources\":{\"requests\":{\"storage\":\"4Gi\"}}},\"status\":{\"phase\":\"${FAKE_PHASE:-Pending}\"}}" ;;
   *"get storageclass -o json"*) echo '{"items":[{"metadata":{"name":"shop-aws"},"provisioner":"ebs.csi.aws.com","parameters":{"type":"gp3","iops":"4000"}},
     {"metadata":{"name":"shop-azure"},"provisioner":"disk.csi.azure.com","parameters":{"skuName":"PremiumV2_LRS","DiskIOPSReadWrite":"3000"}},
@@ -45,13 +64,19 @@ case $args in
     "parameters":{"skuName":"PremiumV2_LRS"},"reclaimPolicy":"Delete","volumeBindingMode":"WaitForFirstConsumer"}'; fi ;;
   *"create --dry-run=server -o json"*) echo '{"spec":{"storageClassName":"managed-csi"}}' ;;
   *"apply -f -"*) ;;
-  *"get pod/sd-gt-consumer -o json"*) echo '{"spec":{"nodeName":"aks-system-0"},"status":{"phase":"Running"}}' ;;
+  *"get pod/sd-gt-consumer -o json"*) echo "{\"spec\":{\"nodeName\":\"aks-system-0\"},\"status\":{\"phase\":\"${FAKE_POD_PHASE:-Running}\"}}" ;;
   *"get pv pvc-1 -o json"*) echo "{\"spec\":{\"csi\":{\"driver\":\"disk.csi.azure.com\",\"volumeHandle\":\"${FAKE_HANDLE:-$disk}\"},\"persistentVolumeReclaimPolicy\":\"Delete\"}}" ;;
-  *"get node aks-system-0 -o json"*) echo '{"metadata":{"labels":{"topology.kubernetes.io/zone":"0"}}}' ;;
+  *"get node aks-system-0 -o json"*) echo "{\"metadata\":{\"labels\":{\"topology.kubernetes.io/zone\":\"0\"}},\"spec\":{\"providerID\":\"${FAKE_PROVIDER:-azure:///subscriptions/0000-1111/resourceGroups/mc_shop/providers/Microsoft.Compute/virtualMachineScaleSets/aks-system-1-vmss/virtualMachines/0}\"}}" ;;
+  *"vmss show"* | *"vm show --ids"*) echo "{\"storageProfile\":{\"dataDisks\":[{\"lun\":0,\"name\":\"pvc-1\",\"caching\":\"None\",\"managedDisk\":{\"id\":\"${FAKE_ATTACHED:-${FAKE_HANDLE:-$disk}}\"}}]}}" ;;
   *"disk show --ids"*)
     case ${FAKE_DISK:-there} in
       gone) echo "ERROR: (ResourceNotFound) The Resource 'Microsoft.Compute/disks/pvc-1' under resource group 'MC_shop' was not found." >&2; exit 3 ;;
       broken) echo "ERROR: The client does not have authorization" >&2; exit 1 ;;
+      # not founds that arent the disk's own, a wrong subscription, a wrong group, another disk
+      subgone) echo "ERROR: (SubscriptionNotFound) The subscription '0000-1111' could not be found." >&2; echo "Code: SubscriptionNotFound" >&2; exit 3 ;;
+      rggone) echo "ERROR: (ResourceGroupNotFound) Resource group 'MC_shop' could not be found." >&2; echo "Code: ResourceGroupNotFound" >&2; exit 3 ;;
+      otherdisk) echo "ERROR: (ResourceNotFound) The Resource 'Microsoft.Compute/disks/pvc-2' under resource group 'MC_shop' was not found." >&2; exit 3 ;;
+      bare) echo "ERROR: NotFound" >&2; exit 3 ;;
       # a made-up subscription id, put together here so no scanner takes it for a real one, which the diagnostics must redact
       *) echo "{\"id\":\"/subscriptions/$(printf '%s-%s' 0a1b2c3d-0000-1111-2222 333344445555)/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-1\",\"sku\":{\"name\":\"PremiumV2_LRS\"},\"diskIopsReadWrite\":3000,\"diskMBpsReadWrite\":125}" ;;
     esac
@@ -222,26 +247,21 @@ func TestStorageProvisionRefuses(t *testing.T) {
 }
 
 // check the storage-provision teardown keeps the diagnostics, redacted, deletes the Pod and the claim, and writes whether the disk went into the fact,
-// failing the fact when the disk stayed or couldnt be read
+// failing the fact when the disk stayed or couldnt be read, and taking only Azure's ResourceNotFound for the disk's own id as gone,
+// never a wrong subscription's, a wrong group's, another disk's or a bare NotFound
 func TestStorageProvisionEnd(t *testing.T) {
 	for _, tc := range []struct{ disk, after, err string }{
 		{"gone", "NotFound", ""},
 		{"there", "present", "reclaim Delete didnt take it"},
 		{"broken", "unread", "the disk couldnt be read after the teardown"},
+		{"subgone", "unread", "the disk couldnt be read after the teardown"},
+		{"rggone", "unread", "the disk couldnt be read after the teardown"},
+		{"otherdisk", "unread", "the disk couldnt be read after the teardown"},
+		{"bare", "unread", "the disk couldnt be read after the teardown"},
 	} {
 		t.Run(tc.disk, func(t *testing.T) {
 			t.Parallel()
-			body := `gt_run=r1
-gt=$gt_work/gt
-printf '#!/bin/sh\necho 0\n' >"$gt" && chmod +x "$gt"
-echo '{"case":"c","raw":{"claim":{}}}' >"$gt_work/fact.json"
-gt_az_provision_end "$gt_work/kc" sd-gt-r1-shop persistentvolumeclaim/shop 2026-12-30T00:00:00Z "$gt_work/fact.json" "$gt_work/diag"
-rc=$?
-cat "$gt_work/fact.json"
-grep -c '0a1b2c3d' "$gt_work/diag/disk.json"
-ls "$gt_work/diag" | tr '\n' ' '
-exit $rc`
-			out, errOut, ok, calls := fakeRun(t, "azure", body, "FAKE_DISK="+tc.disk)
+			out, errOut, ok, calls := provisionEnd(t, `{"case":"c","raw":{"claim":{}}}`, "FAKE_DISK="+tc.disk)
 			joined := strings.Join(calls, "\n")
 			for _, want := range []string{"delete pod/sd-gt-consumer", "delete persistentvolumeclaim/shop", "wait --for=delete pv/pvc-1", "describe pod,pvc", "get volumeattachment", "logs -l app=csi-azuredisk-controller"} {
 				if !strings.Contains(joined, want) {
@@ -258,6 +278,95 @@ exit $rc`
 			}
 			if ok != (tc.err == "") || (tc.err != "" && !strings.Contains(out, tc.err)) {
 				t.Errorf("ok %v, want the error %q: %s %s", ok, tc.err, out, errOut)
+			}
+		})
+	}
+}
+
+// check the teardown never reads an unknown as no disk: a claim with no volume when it starts is watched after its delete for a late volume or a
+// ProvisioningSucceeded event, a claim that was Bound or provisioned with no disk id found fails, and a claim it couldnt read fails
+func TestStorageProvisionEndUnknown(t *testing.T) {
+	const bound = `{"case":"c","raw":{"claim":{"status":{"phase":"Bound"}}}}`
+	const handle = `{"case":"c","raw":{"claim":{"status":{"phase":"Bound"},"spec":{"volumeName":"pvc-1"}},"pv":{"spec":{"csi":{"volumeHandle":"/subscriptions/0000-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-1"}}}}}`
+	for _, tc := range []struct {
+		name, fact, after, err string
+		env                    []string
+		lateReads              int
+		readsDisk              bool
+	}{
+		{"a volume that comes after the claim's delete", `{"case":"c","raw":{}}`, "NotFound", "", []string{"FAKE_TD_CLAIM=pending", "FAKE_LATE=pv", "FAKE_DISK=gone"}, 2, true},
+		{"a provision with no volume to read", `{"case":"c","raw":{}}`, "unread", "no disk id was found", []string{"FAKE_TD_CLAIM=pending", "FAKE_LATE=event"}, 3, false},
+		{"a claim no node was picked for", `{"case":"c","raw":{}}`, "none", "", []string{"FAKE_TD_CLAIM=unpicked"}, 1, false},
+		{"a Bound claim gone with no disk id", bound, "unread", "no disk id was found", []string{"FAKE_TD_CLAIM=gone"}, 0, false},
+		{"a Bound claim the probe read the handle of", handle, "NotFound", "", []string{"FAKE_TD_CLAIM=gone", "FAKE_DISK=gone"}, 0, true},
+		{"a claim that couldnt be read", `{"case":"c","raw":{}}`, "none", "couldnt read the claim", []string{"FAKE_TD_CLAIM=broken"}, 0, false},
+		{"a fact that couldnt be read", `not json`, "", "", []string{"FAKE_TD_CLAIM=unpicked"}, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, errOut, ok, calls := provisionEnd(t, tc.fact, append(tc.env, "FAKE_DEADLINE=30")...)
+			// the disk reads that count are the teardown's, after the claim's delete, the diagnostics read it before
+			late, disk, deleted := 0, false, false
+			for _, c := range calls {
+				deleted = deleted || strings.Contains(c, "delete persistentvolumeclaim/shop")
+				if strings.Contains(c, "get pv pvc-u1 -o json") {
+					late++
+				}
+				disk = disk || (deleted && strings.Contains(c, "disk show"))
+			}
+			if tc.fact == "not json" {
+				if ok || !strings.Contains(errOut, "couldnt read the fact") && !strings.Contains(errOut, "couldnt write the teardown") {
+					t.Errorf("a fact it couldnt read passed: %v %s %s", ok, out, errOut)
+				}
+				return
+			}
+			if !strings.Contains(out, `"disk_after_delete":"`+tc.after+`"`) || ok != (tc.err == "") || (tc.err != "" && !strings.Contains(out, tc.err)) ||
+				late != tc.lateReads || disk != tc.readsDisk {
+				t.Errorf("ok %v, %d late reads, read the disk %v, want %s %q %d %v: %s %s\n%s", ok, late, disk, tc.after, tc.err, tc.lateReads, tc.readsDisk, out, errOut, strings.Join(calls, "\n"))
+			}
+		})
+	}
+}
+
+// provisionEnd runs gt_az_provision_end on the fake cloud with the fact given, and gives back the fact after it, the diagnostics' subscription count and files
+func provisionEnd(t *testing.T, fact string, env ...string) (stdout, stderr string, ok bool, calls []string) {
+	t.Helper()
+	body := `gt_run=r1
+gt=$gt_work/gt
+printf '#!/bin/sh\necho %s\n' "${FAKE_DEADLINE:-0}" >"$gt" && chmod +x "$gt"
+cat >"$gt_work/fact.json" <<'FACT'
+` + fact + `
+FACT
+gt_az_provision_end "$gt_work/kc" sd-gt-r1-shop persistentvolumeclaim/shop 2026-12-30T00:00:00Z "$gt_work/fact.json" "$gt_work/diag"
+rc=$?
+cat "$gt_work/fact.json"
+grep -c '0a1b2c3d' "$gt_work/diag/disk.json"
+ls "$gt_work/diag" | tr '\n' ' '
+exit $rc`
+	return fakeRun(t, "azure", body, env...)
+}
+
+// check the storage-provision probe waits out a failed attach, as Premium SSD v2's background copy to the node's zone can cause, saying so and reading again,
+// reads the disk's caching only from the VM of the Pod's node in the fixture's node resource group, and waits while that VM hasnt attached the disk
+func TestStorageProvisionAttach(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		env        []string
+		ok         bool
+	}{
+		{"a scale set instance", "", nil, true},
+		{"a VM", "", []string{"FAKE_PROVIDER=azure:///subscriptions/0000-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/virtualMachines/aks-system-0"}, true},
+		{"an attach that failed", "its attach failed and is tried again: AttachVolume.Attach failed", []string{"FAKE_POD_PHASE=Pending", "FAKE_ATTACH=AttachVolume.Attach failed for volume pvc-1"}, false},
+		{"a Pod not Running yet", "the consumer Pod isnt Running yet", []string{"FAKE_POD_PHASE=Pending"}, false},
+		{"a VM of another group", "isnt a VM of the fixture's node resource group", []string{"FAKE_PROVIDER=azure:///subscriptions/0000-1111/resourceGroups/MC_other/providers/Microsoft.Compute/virtualMachines/x"}, false},
+		{"a disk the VM hasnt attached", "isnt attached to the consumer Pod's node yet", []string{"FAKE_ATTACHED=/subscriptions/0000-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-2"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := append([]string{"FAKE_CLASS=sd-gt-r1-shop-gp3", "FAKE_PHASE=Bound"}, tc.env...)
+			out, errOut, ok, calls := fakeRun(t, "azure", "gt_run=r1\nprobe_storage_provision \"$gt_work/kc\" sd-gt-r1-shop persistentvolumeclaim/shop", env...)
+			if ok != tc.ok || !strings.Contains(errOut, tc.want) || (ok && !strings.Contains(out, `"caching":"None"`)) {
+				t.Errorf("ok %v, want %v %q: %s %s\n%s", ok, tc.ok, tc.want, out, errOut, strings.Join(calls, "\n"))
 			}
 		})
 	}
