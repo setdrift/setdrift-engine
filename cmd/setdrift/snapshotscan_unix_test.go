@@ -5,6 +5,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -75,6 +76,37 @@ func TestReadCappedNeverOpensSpecial(t *testing.T) {
 	}
 	if _, _, err := readCapped(f, textCap); err != nil || len(opened) != 1 {
 		t.Errorf("regular file: %v, opened %q", err, opened)
+	}
+}
+
+// check that a regular file swapped for a link to a device after readCapped's look fails to open, the link isnt followed to the device
+func TestReadCappedLinkSwappedIn(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "cm.yaml")
+	if err := os.WriteFile(p, []byte("kind: ConfigMap\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var openErr error
+	old := openScanned
+	t.Cleanup(func() { openScanned = old })
+	// the swap happens after the look and before the open, as a race with another writer would have it
+	openScanned = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		if err := os.Remove(name); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/dev/zero", name); err != nil {
+			t.Fatal(err)
+		}
+		f, err := old(name, flag, perm)
+		openErr = err
+		return f, err
+	}
+	b, why, err := readCapped(p, textCap)
+	if err == nil || len(b) > 0 || why != "" {
+		t.Errorf("got %d bytes, %q, %v, want the open refused", len(b), why, err)
+	}
+	if !errors.Is(openErr, syscall.ELOOP) {
+		t.Errorf("the open gave %v, want ELOOP, the link was followed", openErr)
 	}
 }
 

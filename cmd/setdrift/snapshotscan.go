@@ -689,7 +689,8 @@ var openScanned = os.OpenFile
 
 // readCapped takes a file and a cap and reads it whole, giving back why when its not read, a special file or one over the cap
 // the file a path resolves to is looked at first without opening it, so a device or pipe is never opened
-// then its opened once without blocking and judged again by its open handle, so one swapped in between is refused too, and a pipe is never waited on
+// then its opened once without following a link and without blocking, so a link swapped in between fails to open, and a pipe is never waited on
+// and its judged again by its open handle, so a device or pipe swapped in between is refused too
 func readCapped(p string, max int64) ([]byte, string, error) {
 	// checking if its a regular file before opening it, invoking os.Lstat so a link is judged as a link, scanFile gives the path links resolve to
 	if fi, err := os.Lstat(p); err != nil {
@@ -697,7 +698,7 @@ func readCapped(p string, max int64) ([]byte, string, error) {
 	} else if !fi.Mode().IsRegular() {
 		return nil, specialFile, nil
 	}
-	f, err := openScanned(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := openScanned(p, os.O_RDONLY|syscall.O_NONBLOCK|noFollow, 0)
 	if err != nil {
 		return nil, "", err
 	}
