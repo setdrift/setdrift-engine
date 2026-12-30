@@ -106,6 +106,12 @@ func TestRetryBounded(t *testing.T) {
 				t.Errorf("%s: %s unread as %v, want not tried", name, u.GetKind(), u.GetReason())
 			}
 		}
+		// checking a type the limits held back in every namespace isnt recorded as listed, no namespace listed it
+		for _, l := range res.Scope.GetListed() {
+			if strings.HasPrefix(l.GetKind(), "Widget") {
+				t.Errorf("%s: %s recorded as listed", name, l.GetKind())
+			}
+		}
 	}
 }
 
