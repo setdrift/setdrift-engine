@@ -285,6 +285,12 @@ func accountUsers(ctx context.Context, api API, users map[string][]string, inv *
 	for _, email := range slices.Sorted(maps.Keys(users)) {
 		ga := &snapshotv1alpha1.GoogleServiceAccount{Email: email, ServiceAccounts: users[email]}
 		inv.GoogleServiceAccounts = append(inv.GoogleServiceAccounts, ga)
+		// checking if the account is in another project than the cluster's, if so its recorded and not read, invoking accountProject, its defined below
+		// a ServiceAccount annotation can name any account, and anyone who can write one in a namespace could otherwise have the read record the IAM policy of an account they choose
+		if project := accountProject(email); project != "" && inv.ProjectId != "" && project != inv.ProjectId {
+			fail("IAM policy of "+email, fmt.Errorf("not read: project %s is not the cluster's (%s)", project, inv.ProjectId))
+			continue
+		}
 		var p policy
 		// reading the account's IAM policy, projects/- lets IAM find the account in whichever project its in
 		// a failure is recorded and the next account is read
@@ -301,6 +307,17 @@ func accountUsers(ctx context.Context, api API, users map[string][]string, inv *
 		}
 		sort.Strings(ga.WorkloadIdentityUsers)
 	}
+}
+
+// accountProject takes a Google service account's email and gives back the project it names, <name>@<project>.iam.gserviceaccount.com, empty for an email that names none, like a default compute account
+func accountProject(email string) string {
+	_, domain, _ := strings.Cut(email, "@")
+	project, ok := strings.CutSuffix(domain, ".iam.gserviceaccount.com")
+	// checking if its a user-made account, the only kind whose email names its project
+	if !ok {
+		return ""
+	}
+	return project
 }
 
 // projectRoles reads the project's IAM policy and keeps the roles of the named accounts and of the pool's principals, giving back false when it cant be read

@@ -5,9 +5,13 @@ package gcpinventory
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/oauth2"
 
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -250,6 +254,62 @@ func TestHTTPLoadBalancingDefault(t *testing.T) {
 		settings(inv, &gkeCluster{AddonsConfig: tc.config})
 		if on := slices.Contains(inv.Addons, "httpLoadBalancing"); on != tc.on {
 			t.Errorf("%s: add-ons %v, want httpLoadBalancing on %v", name, inv.Addons, tc.on)
+		}
+	}
+}
+
+// check that an account in another project than the cluster's is recorded and never read, so an annotation can't make the read record any account's IAM policy
+func TestAccountInOtherProject(t *testing.T) {
+	const outside = "billing@my-project.iam.gserviceaccount.com"
+	f := fixture()
+	snap := snapshot()
+	snap.Resources = append(snap.Resources, &snapshotv1alpha1.Resource{ApiVersion: "v1", Kind: "ServiceAccount", Namespace: "shop", Name: "billing",
+		ManifestJson: `{"metadata":{"name":"billing","namespace":"shop","annotations":{"iam.gke.io/gcp-service-account":"` + outside + `"}}}`})
+	if err := Collect(context.Background(), f, cluster, snap); err != nil {
+		t.Fatal(err)
+	}
+	g := snap.Inventory.Gcp
+	if len(g.Errors) != 1 || !strings.Contains(g.Errors[0], "not read: project my-project is not the cluster's (example-project)") {
+		t.Errorf("errors: %v", g.Errors)
+	}
+	for _, a := range f.asked {
+		if strings.Contains(a, outside) {
+			t.Errorf("read %s", a)
+		}
+	}
+	for email, want := range map[string]string{orders: "example-project", "node@example.com": "", "x": ""} {
+		if got := accountProject(email); got != want {
+			t.Errorf("accountProject(%s) = %q, want %q", email, got, want)
+		}
+	}
+}
+
+// roundTrip answers each request in turn from the statuses given, and counts them
+type roundTrip struct {
+	statuses []int
+	n        int
+}
+
+// RoundTrip answers with the next status
+func (r *roundTrip) RoundTrip(*http.Request) (*http.Response, error) {
+	s := r.statuses[r.n]
+	r.n++
+	h := http.Header{"Retry-After": {"0"}}
+	return &http.Response{StatusCode: s, Header: h, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+}
+
+// check that a throttled call is sent again, and a refused one isn't
+func TestRetryThrottled(t *testing.T) {
+	for _, c := range []struct {
+		statuses []int
+		tries    int
+		ok       bool
+	}{{[]int{429, 200}, 2, true}, {[]int{503, 503, 200}, 3, true}, {[]int{403, 200}, 1, false}} {
+		rt := &roundTrip{statuses: c.statuses}
+		api := &httpAPI{ts: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "x"}), client: &http.Client{Transport: rt}}
+		err := api.Get(context.Background(), cluster.URL(), &struct{}{})
+		if rt.n != c.tries || (err == nil) != c.ok {
+			t.Errorf("%v: %d tries, %v", c.statuses, rt.n, err)
 		}
 	}
 }
