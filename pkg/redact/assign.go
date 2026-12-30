@@ -121,6 +121,9 @@ func judgeAs(s string, value bool) string {
 	}
 	// checking if it holds a config file, if so each line and key in it is judged as a top-level value is, invoking payloadSecrets, its defined in payload.go
 	if payload {
+		if value {
+			return payloadSecretsAfterRest(s)
+		}
 		_, why := payloadSecretsAs(s, value)
 		return why
 	}

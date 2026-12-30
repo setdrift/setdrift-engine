@@ -77,12 +77,17 @@ e2e_fetch_inputs
 az_gone() {
   local err
   err=$(az resource show --subscription "$account" --ids "$1" --query id -o tsv 2>&1 >/dev/null) && return 1
-  grep -qiE 'notfound|not found|could not be found' <<<"$err"
+  grep -qE "$e2e_az_gone" <<<"$err"
 }
 
 # cluster_busy succeeds while the cluster is being created, updated or deleted, when Azure refuses a delete of it
 cluster_busy() {
-  [[ $(az aks show --subscription "$account" -g "$rg" -n "$name" --query provisioningState -o tsv 2>/dev/null) =~ ^(Creating|Updating|Upgrading|Scaling|Starting|Stopping|Deleting)$ ]]
+  local state rc=0
+  state=$(e2e_read "$e2e_az_gone" az aks show --subscription "$account" -g "$rg" -n "$name" --query provisioningState -o tsv) || rc=$?
+  ((rc != 3)) || return 1
+  # a cluster that cant be read counts as busy
+  ((rc == 0)) || return 0
+  [[ $state =~ ^(Creating|Updating|Upgrading|Scaling|Starting|Stopping|Deleting)$ ]]
 }
 
 # cluster_idle succeeds when no operation runs on the cluster, or it cant be read
@@ -114,7 +119,7 @@ created=""
 # the order is the role assignment, the identity with its federated credential, then the cluster, whose node resource group AKS deletes after it
 # it runs however the run ends, so a failure or ctrl-c still leaves no cluster billing
 cleanup() {
-  local rc=$? principal ids a left="" id
+  local rc=$? principal ids found unread="" a left="" id
   rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   # checking if a phase failed on a live cluster, if so its diagnostics are written before anything changes
@@ -127,16 +132,22 @@ cleanup() {
   say "deleting what run $run made in $rg"
   # finding the role assignments of the identity on the cluster, the recorded one and any made before a stop cut the recording short
   ids=$assignment
-  principal=$(retry az 120 -- az identity show --subscription "$account" --ids "$identity_id" --query principalId -o tsv 2>/dev/null || true)
-  if [[ -n $principal ]]; then
-    ids="$ids"$'\n'"$(retry az 120 -- az role assignment list --subscription "$account" --scope "$cluster_id" --query "[?principalId=='$principal'].id" -o tsv 2>/dev/null || true)"
+  # a failed read isnt no assignments, the identity then stays so they can still be found by it, and the run fails
+  if ! az_gone "$identity_id"; then
+    if principal=$(retry az 120 -- az identity show --subscription "$account" --ids "$identity_id" --query principalId -o tsv) && [[ -n $principal ]] &&
+      found=$(retry az 120 -- az role assignment list --subscription "$account" --scope "$cluster_id" --query "[?principalId=='$principal'].id" -o tsv); then
+      ids="$ids"$'\n'"$found"
+    else
+      say "WARNING: couldn't list the role assignments of identity $identity, so it stays"
+      unread=1
+    fi
   fi
   # splitting the ids on newlines only, never on spaces
   while IFS= read -r a; do
     [[ -n $a ]] || continue
     deleted role-assignment "$a" || say "WARNING: role assignment $a was not deleted"
   done < <(printf '%s\n' "$ids" | sort -u)
-  deleted resource "$identity_id" || say "WARNING: identity $identity was not deleted"
+  [[ -n $unread ]] || deleted resource "$identity_id" || say "WARNING: identity $identity was not deleted"
   # checking if the cluster was asked for, if so its delete waits out any operation still running on it, up to 15 minutes
   if [[ -n $created ]]; then
     e2e_wait_until 900 "the cluster's running operation ending" cluster_idle ||

@@ -42,6 +42,9 @@ const (
 	unparsedWhy = "a structured value that doesnt parse"
 )
 
+// UnparsedWhy is why a JSON value that doesnt parse is hidden, so a reader of a window of a long line, which never parses as it starts and ends mid-value, can leave it out
+const UnparsedWhy = unparsedWhy
+
 var (
 	// innerAssign matches a line of a config file that sets a key, key = x, key: x, "key": "x", export KEY=x, its groups are what comes before the key, the key, the separator and the value, and what ends the line
 	innerAssign = regexp.MustCompile(`^(\s*(?:export\s+|-\s+)?["']?)([A-Za-z0-9_][A-Za-z0-9_.\-/]*)(["']?\s*[:=]\s*)(.*?)(\s*,?\s*)$`)
@@ -104,6 +107,12 @@ func keyPayload(s string) bool {
 // the value is hidden whole, never spliced, so a secret split over lines, escaped or encoded cant leave a piece behind
 func payloadSecrets(s string) (out, why string) { return payloadSecretsAs(s, true) }
 
+// payloadSecretsAfterRest is payloadSecrets of a value judgeRestOf judged already, so the value as one word isnt judged by innerWhy again, only decoded
+func payloadSecretsAfterRest(s string) string {
+	j := payloadJudge{value: true, rest: s}
+	return j.judge(s, 0, false)
+}
+
 // payloadSecretsAs is payloadSecrets of a value, or of a name or key when value is false, which isnt hidden for not parsing as JSON
 func payloadSecretsAs(s string, value bool) (out, why string) {
 	j := payloadJudge{value: value}
@@ -118,6 +127,8 @@ func payloadSecretsAs(s string, value bool) (out, why string) {
 type payloadJudge struct {
 	decodes int
 	value   bool
+	// rest is the whole value when judgeRestOf judged it already, a word that is all of it is only decoded
+	rest string
 	// unescaped is how many forms with escapes undone the text being judged is inside, such text isnt hidden for not parsing
 	unescaped int
 	// names caches mayNameSecret for a JSON key
@@ -274,8 +285,13 @@ func (j *payloadJudge) judgeValidJSON(t string, depth int) string {
 	jsonItems(t, func(it jsonItem) bool {
 		if !it.key && !it.pair {
 			r.add(it.text)
-			b.add(it.text, 0)
-			b.add("\n", 0)
+			// a number, true, false or null is a filler between the pieces of a token, it holds no letter a piece needs
+			if it.str {
+				b.add(it.text, 0)
+			} else {
+				b.endShorts()
+				b.gap++
+			}
 		}
 		switch {
 		case it.pair:
@@ -562,9 +578,11 @@ func (j *payloadJudge) judgeWords(line string, depth int) string {
 
 // judgeWord judges one word, by itself and, when it decodes to text, the text as a file of its own
 func (j *payloadJudge) judgeWord(w string, depth int) string {
-	// invoking innerWhy, its defined below
-	if r := innerWhy(w); r != "" {
-		return r
+	// invoking innerWhy, its defined below, unless the word is the whole value judgeRestOf judged as innerWhy does
+	if w != j.rest || depth > 0 {
+		if r := innerWhy(w); r != "" {
+			return r
+		}
 	}
 	// checking if it, or a flag's or a key's value after its =, decodes to text, if so the text is judged as a file, invoking decodedWord, its defined below
 	for _, x := range []string{w, w[strings.IndexByte(w, '=')+1:]} {

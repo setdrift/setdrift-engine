@@ -44,6 +44,11 @@ func notWhole(why string) string { return "\x00" + why + "\x00" }
 // decodedText takes a value and gives back the text its base64, base32 or hex of, gzipped or not, and how it was encoded
 // it gives back false when its none of those, or doesnt decode to readable text, and notWhole's text when its gzipped and couldnt be inflated in full
 func decodedText(s string) (text, how string, ok bool) {
+	return decodedTextWith(s, func(_, _ string, b []byte) ([]byte, string, bool) { return gunzip(b) })
+}
+
+// decodedTextWith is decodedText inflating with unzip, which takes the encoding's name, the word and its bytes and gives back what gunzip does, so a Reading inflates each word once
+func decodedTextWith(s string, unzip func(how, word string, b []byte) ([]byte, string, bool)) (text, how string, ok bool) {
 	// checking if its too short to be worth decoding, or not a single word of the characters encodings use
 	if len(s) < minDecoded || !tokenShape.MatchString(s) {
 		return "", "", false
@@ -56,8 +61,8 @@ func decodedText(s string) (text, how string, ok bool) {
 			continue
 		}
 		how := d.name
-		// checking if its gzipped, if so its inflated first, invoking gunzip, its defined below
-		if g, short, ok := gunzip(b); ok {
+		// checking if its gzipped, if so its inflated first, invoking unzip, gunzip below for decodedText
+		if g, short, ok := unzip(how, s, b); ok {
 			// checking if it inflated in full, if not its notWhole's text, never its first part
 			if short != "" {
 				return notWhole(short), "gzipped " + how, true

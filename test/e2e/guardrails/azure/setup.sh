@@ -34,6 +34,17 @@ e2e_bound_clis 900
 say() { printf '==> %s\n' "$*" >&2; }
 # die takes a message, prints it as an error and exits 1
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+# sourcing e2e-lib.sh for e2e_read, its say yields to the one above
+# shellcheck source=../../e2e-lib.sh
+source "$here/../../e2e-lib.sh"
+
+# deny_assigned succeeds when the deny-all policy is assigned, fails when Azure says it isnt, and stops when it cant be read
+deny_assigned() {
+  local rc=0
+  e2e_read 'PolicyAssignmentNotFound' az policy assignment show --name setdrift-deny-all --scope "/subscriptions/$sub" --output none || rc=$?
+  ((rc != 3)) || return 1
+  ((rc == 0)) || die "couldnt read the deny-all policy assignment, so whether new resources are denied isnt known"
+}
 
 # checking the subscription before anything changes, since the kill switch freezes all of it, so it must be the SetDrift subscription
 az account set --subscription "$sub"
@@ -130,7 +141,7 @@ status() {
   az rest --method get --url "$arm/subscriptions/$sub/providers/Microsoft.Consumption/budgets?api-version=2023-05-01" \
     --query 'value[].{budget: name, amount: properties.amount, spentThisMonth: properties.currentSpend.amount, currency: properties.currentSpend.unit}' -o table
   # checking if the deny-all policy is assigned, if so the kill switch has fired
-  if az policy assignment show --name setdrift-deny-all --scope "/subscriptions/$sub" >/dev/null 2>&1; then
+  if deny_assigned; then
     say "the kill switch has fired: new resources are denied (setup.sh remove-kill-switch lifts it)"
   else
     say "the kill switch has not fired"
@@ -174,12 +185,12 @@ test_kill() {
 # remove_kill_switch deletes the deny-all policy assignment, so new resources are allowed again
 remove_kill_switch() {
   # checking if the deny-all policy is assigned at all, if not it says new resources are allowed and returns
-  if ! az policy assignment show --name setdrift-deny-all --scope "/subscriptions/$sub" --output none 2>/dev/null; then
+  if ! deny_assigned; then
     say "the deny-all policy is not assigned; new resources are allowed"
     return
   fi
   az policy assignment delete --name setdrift-deny-all --scope "/subscriptions/$sub" --output none
-  ! az policy assignment show --name setdrift-deny-all --scope "/subscriptions/$sub" --output none 2>/dev/null || die "the deny-all policy is still assigned"
+  ! deny_assigned || die "the deny-all policy is still assigned"
   say "new resources are allowed again"
 }
 

@@ -92,6 +92,11 @@ func (b *pieces) add(s string, src int) {
 			continue
 		}
 		b.endShorts()
+		// a piece of lower-case letters and dashes alone, a word or a dashed name, is neither a part nor a loose part, both need a capital or a digit
+		if !upperOrDigit(p) {
+			b.gap++
+			continue
+		}
 		// invoking partPiece, its defined below
 		if partPiece(p) {
 			b.ps = append(b.ps, tokPiece{p, src, b.gap, false})
@@ -103,6 +108,16 @@ func (b *pieces) add(s string, src int) {
 			b.gap++
 		}
 	}
+}
+
+// upperOrDigit tells if p holds a capital or a digit
+func upperOrDigit(p string) bool {
+	for i := 0; i < len(p); i++ {
+		if c := p[i]; 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 // endShorts ends a run of short pieces, kept when its a spaced-out token's length, counted as fillers otherwise

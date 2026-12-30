@@ -496,6 +496,8 @@ func keyHits(root any, labels *Labeler) []Hit {
 func Values(v any) (any, []string) {
 	var paths []string
 	labels := Labeler{budget: newLabelBudget()}
+	// invoking judge to replace each gzipped word past what one object may inflate, so the walk inflates no more, its defined in reading.go
+	v = NewReading().judge(v, "", nil, func(path string, _ []pathStep) { paths = append(paths, labels.Path(path)) })
 	// invoking walk with a redact that only records the path, without the leading dot, its defined below
 	v = walk(v, "", nil, labels.budget, func(path, _ string) {
 		paths = append(paths, labels.Path(strings.TrimPrefix(path, ".")))
@@ -505,7 +507,13 @@ func Values(v any) (any, []string) {
 
 // ScanValues takes v, a document parsed from JSON or YAML thats not a Kubernetes object, and gives back a hit for each value Values would replace, by path and rule
 // v itself is not changed, the paths are given as Values gives them
+// what it inflates is bounded as one object's reading is, invoking NewReading, its defined in reading.go
 func ScanValues(v any) []Hit {
+	return NewReading().ScanValues(v)
+}
+
+// scanValues is ScanValues on a value a Reading judged already
+func scanValues(v any) []Hit {
 	var hits []Hit
 	labels := Labeler{budget: newLabelBudget()}
 	// invoking walk on a copy with a redact that only records the path and rule, without the leading dot
@@ -880,8 +888,7 @@ func namedWhy(name, kind, s string, b *labelBudget) (why string, whole bool) {
 	}
 	// checking if it holds a config file, if so each line and key in it is judged as a top-level one is, invoking payloadSecrets, its defined in payload.go
 	if payload {
-		_, why := payloadSecrets(s)
-		return why, false
+		return payloadSecretsAfterRest(s), false
 	}
 	// invoking candidateWhy for each candidate in a value with no config file in it, like a token in a line of prose, its defined in candidate.go
 	return candidateWhy(s), false
