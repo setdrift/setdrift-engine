@@ -1733,7 +1733,12 @@ func (t *translator) sizeFloor(p *Patch, ref string, c any, srcTr *capability.Tr
 	if len(bursts) > 0 {
 		what += fmt.Sprintf(". Bursting isn't counted: %s's baseline is compared, not what it bursts to", strings.Join(bursts, "'s and "))
 	}
-	what += fmt.Sprintf(". below-source writes %s and leaves the rest to set by hand, or a larger claim; leave-out takes the class out", class)
+	// checking if the class is one the translation adds for claims that name it, a built-in class the export doesn't hold, if so leave-out leaves out the claims
+	out := "takes the class out"
+	if !slices.ContainsFunc(t.r.Patches, func(q Patch) bool { return q.Kind == p.Kind && q.Name == p.Name && q.Namespace == p.Namespace }) {
+		out = "leaves the claims that name it out, with no class written"
+	}
+	what += fmt.Sprintf(". below-source writes %s and leaves the rest to set by hand, or a larger claim; leave-out %s", class, out)
 	if zonal, ok := t.nonZonal[tt.Tier]; ok {
 		what += fmt.Sprintf(". Name the target's zones in target.zones to write %s, which sets them", zonal)
 	}
@@ -1755,7 +1760,9 @@ func (t *translator) sizeFloor(p *Patch, ref string, c any, srcTr *capability.Tr
 // written and newParams get the values, and why the reason
 func (t *translator) raise(srcTr *capability.Translate, src, tt *capability.StorageTier, params, written map[string]string, newParams map[string]any, claims []claimAt, why []string) []string {
 	pf := tt.Performance
-	if pf == nil || pf.IOPS == "" || pf.Throughput == "" || pf.MaxIOPSPerGi == 0 || pf.MaxThroughputPerIOPS == 0 {
+	// a target whose throughput comes from its IOPS, like io2's 0.256 MiB/s an IOPS, has only its IOPS set, the IOPS its throughput needs
+	byIOPS := pf != nil && pf.Throughput == "" && len(pf.ThroughputByIOPS) > 0
+	if pf == nil || pf.IOPS == "" || pf.MaxIOPSPerGi == 0 || !byIOPS && (pf.Throughput == "" || pf.MaxThroughputPerIOPS == 0) {
 		return why
 	}
 	var iops int
@@ -1797,9 +1804,24 @@ func (t *translator) raise(srcTr *capability.Translate, src, tt *capability.Stor
 		unit = 1_000_000
 	}
 	newI, newT := max(iops, d.iops), int(max(thr, d.thr)+unit-1)/int(unit)
+	switch {
+	// checking if the target's throughput comes from its IOPS, if so the IOPS are the fewest that give the source's throughput, and when none do, sizeFloor asks
+	case byIOPS:
+		need, found := newT, false
+		for _, st := range pf.ThroughputByIOPS {
+			i := max(newI, int(math.Ceil(float64(need)/st.PerIOPS)))
+			if g, ok := pf.ThroughputFor(i, false); ok && i <= st.UpToIOPS && g >= need {
+				newI, found = i, true
+				break
+			}
+		}
+		if !found {
+			return why
+		}
+		newT = 0
 	// the target takes a throughput only up to its ratio to the IOPS set, so the IOPS go up with it
-	if need := int(math.Ceil(float64(newT) / pf.MaxThroughputPerIOPS)); need > newI {
-		newI = need
+	case int(math.Ceil(float64(newT)/pf.MaxThroughputPerIOPS)) > newI:
+		newI = int(math.Ceil(float64(newT) / pf.MaxThroughputPerIOPS))
 	}
 	// the target takes a throughput only down to its ratio to the IOPS set, like Hyperdisk Balanced's IOPS/256, so the throughput goes up with them
 	if r := pf.MinThroughputPerIOPS; r > 0 {
@@ -1818,7 +1840,7 @@ func (t *translator) raise(srcTr *capability.Translate, src, tt *capability.Stor
 		newParams[pf.IOPS], written[pf.IOPS] = strconv.Itoa(newI), strconv.Itoa(newI)
 		set = append(set, fmt.Sprintf("%s %s", pf.IOPS, written[pf.IOPS]))
 	}
-	if int64(newT)*unit > d.thr {
+	if !byIOPS && int64(newT)*unit > d.thr {
 		newParams[pf.Throughput], written[pf.Throughput] = strconv.Itoa(newT)+pf.ThroughputUnit, strconv.Itoa(newT)+pf.ThroughputUnit
 		set = append(set, fmt.Sprintf("%s %s", pf.Throughput, written[pf.Throughput]))
 	}

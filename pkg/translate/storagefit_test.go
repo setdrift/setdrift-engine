@@ -422,7 +422,7 @@ func TestBuiltinPerf(t *testing.T) {
 	if c == nil || c.Object["parameters"].(map[string]any)["DiskMBpsReadWrite"] != "132" || !strings.Contains(notes(r), "StorageClass gp3: the source class's own throughput 125 MiB/s becomes DiskMBpsReadWrite 132") {
 		t.Fatalf("%v %s", c, notes(r))
 	}
-	if r = translateObjs(t, platform.EKS, platform.AKS, nil, Source{}, claimOf("gp3", "100Gi")); !askedWith(r, "storage-floor/gp3", "where the source gives 3000 IOPS") {
+	if r = translateObjs(t, platform.EKS, platform.AKS, nil, Source{}, claimOf("gp3", "100Gi")); !askedWith(r, "storage-floor/gp3", "where the source gives 3000 IOPS", "leave-out leaves the claims that name it out, with no class written") {
 		t.Errorf("Premium SSD %+v", r.Decisions)
 	}
 	r = translateObjs(t, platform.EKS, platform.AKS, []Decision{{Feature: "storage-floor/gp3", Choose: LeaveOut}}, Source{}, claimOf("gp3", "100Gi"))
@@ -444,6 +444,26 @@ func TestRaiseDropsOwnLine(t *testing.T) {
 	p, r := fitCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: hyperdisk-balanced}", platform.GKE, platform.EKS, nil, "10Gi")
 	if p["throughput"] != "155" || strings.Contains(whys(r), "own throughput") || !strings.Contains(whys(r), "iops 3060 and throughput 155") {
 		t.Errorf("%+v %s", p, whys(r))
+	}
+}
+
+// check that a target whose throughput comes from its IOPS, io2's 0.256 MiB/s each, gets the IOPS that hold the source's disks at their claims' sizes, not its 3,000 and an ask:
+// Hyperdisk Extreme's 100 IOPS a GiB, 10,000 at 100 GiB, and pd-ssd's 6,000 + 30 a GiB, 9,000, and it still asks when the IOPS are above io2's 256,000
+// https://docs.aws.amazon.com/ebs/latest/userguide/provisioned-iops.html, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29
+func TestRaiseIOPSOnly(t *testing.T) {
+	for typ, want := range map[string]string{"hyperdisk-extreme": "10000", "pd-ssd": "9000"} {
+		p, r := fitCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: "+typ+"}", platform.GKE, platform.EKS, nil, "100Gi")
+		if p["type"] != "io2" || p["iops"] != want || p["throughput"] != nil || decisionOf(r, "storage-floor/fast") != nil || !strings.Contains(whys(r), "iops "+want+", so it holds") {
+			t.Errorf("%s %+v %+v %s", typ, p, r.Decisions, whys(r))
+		}
+	}
+	// 350,000 IOPS at 5,000 GiB is above io2's most, so it asks
+	if _, r := fitCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: hyperdisk-extreme}", platform.GKE, platform.EKS, nil, "5000Gi"); !askedWith(r, "storage-floor/fast", "where the source gives 350000 IOPS") {
+		t.Errorf("above io2 %+v", r.Decisions)
+	}
+	// 5,000 MiB/s at 2,000 GiB is above the 4,000 any io2 IOPS give, so nothing's raised and it asks
+	if p, r := fitCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: hyperdisk-extreme}", platform.GKE, platform.EKS, nil, "2000Gi"); p["iops"] != "3000" || !askedWith(r, "storage-floor/fast", "where the source gives 200000 IOPS") {
+		t.Errorf("throughput above io2 %+v %+v", p, r.Decisions)
 	}
 }
 
