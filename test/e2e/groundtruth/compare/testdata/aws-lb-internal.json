@@ -1,0 +1,11 @@
+{"case":"lb/eks-scheme-internal","side":"source","cloud":"aws","probe":"lb-exposure",
+ "raw":{
+  "service":{"metadata":{"name":"shop","namespace":"sd-gt-abcd1234-lb-eks-scheme-internal","uid":"1b2c3d4e-0000-4000-8000-00000000000a"},"spec":{"loadBalancerClass":"service.k8s.aws/nlb"},"status":{"loadBalancer":{"ingress":[{"hostname":"k8s-sdgtabcd-shop-0a1b2c3d4e-0123456789abcdef.elb.us-east-2.amazonaws.com"}]}}},
+  "address_ips":["10.0.1.17","10.0.2.40"],
+  "tagging":{"ResourceTagMappingList":[
+   {"ResourceARN":"arn:aws:elasticloadbalancing:us-east-2:000000000000:loadbalancer/net/k8s-sdgtabcd-shop-0a1b2c3d4e/0123456789abcdef","Tags":[{"Key":"service.k8s.aws/stack","Value":"sd-gt-abcd1234-lb-eks-scheme-internal/shop"},{"Key":"elbv2.k8s.aws/cluster","Value":"sd-aws-fixture-eks"},{"Key":"service.k8s.aws/resource","Value":"LoadBalancer"}]},
+   {"ResourceARN":"arn:aws:elasticloadbalancing:us-east-2:000000000000:targetgroup/k8s-sdgtabcd-shop-0a1b2c3d4e/89abcdef01234567","Tags":[{"Key":"service.k8s.aws/stack","Value":"sd-gt-abcd1234-lb-eks-scheme-internal/shop"}]}]},
+  "elbv2":{"LoadBalancers":[{"LoadBalancerArn":"arn:aws:elasticloadbalancing:us-east-2:000000000000:loadbalancer/net/k8s-sdgtabcd-shop-0a1b2c3d4e/0123456789abcdef","DNSName":"k8s-sdgtabcd-shop-0a1b2c3d4e-0123456789abcdef.elb.us-east-2.amazonaws.com","LoadBalancerName":"k8s-sdgtabcd-shop-0a1b2c3d4e","Scheme":"internal","Type":"network"}]},
+  "listener_attributes":{"Attributes":[{"Key":"tcp.idle_timeout.seconds","Value":"350"}]}
+ },
+ "versions":{"kubernetes":"v1.34.2-eks","aws-load-balancer-controller":"v3.8.0"}}

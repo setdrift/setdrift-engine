@@ -1,0 +1,16 @@
+id: lb/aks-idle-default
+phase: "1"
+covers: [LB9]
+source: {cloud: azure, manifest: source.yaml, object: service/shop}
+probe: idle-timeout
+reads:
+  source:
+    - "the Service's frontend and its load balancing rules, az network lb show (the idle timeout in minutes)"
+expect:
+  source: {exposure: external, idle_timeout_seconds: "240"}
+  evidence:
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:3548-3561"
+meaning: source-only
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

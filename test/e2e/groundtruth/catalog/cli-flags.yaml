@@ -1,0 +1,8 @@
+# the cloud CLI flags translate's README and RESTORE.md tell a person to use, checked against each CLI's help at its installed version
+flags:
+  - {command: "az aks create", flag: "--node-provisioning-mode", covers: AS3}
+  - {command: "gcloud container clusters update", flag: "--enable-autoprovisioning", covers: AS3}
+  - {command: "az aks mesh get-revisions", flag: "--location", covers: FT2}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

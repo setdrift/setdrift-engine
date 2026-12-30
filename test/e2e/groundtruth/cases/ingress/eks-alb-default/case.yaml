@@ -1,0 +1,45 @@
+id: ingress/eks-alb-default
+phase: "1b"
+covers:
+  - IN2
+  - decision/https-only
+  - decision/ingress-access
+  - decision/ingress-group
+  - eks/markers/ingressAnnotationPrefixes
+  - eks/markers/ingressClassAnnotations
+  - eks/translate/ingress/controllers/alb.ingress.kubernetes.io/
+  - gke/translate/ingress/classAnnotation
+  - gke/translate/ingress/httpsNeeds
+  - gke/translate/ingress/httpsOnly
+  - gke/translate/ingress/internalClass
+  - keys/eks/annotation/alb.ingress.kubernetes.io/
+  - keys/eks/ingress-class/alb
+source:
+  cloud: aws
+  needs: [lbc, internal-elb-subnets]
+  manifest: source.yaml
+  object: ingress/shop
+probe: ingress-exposure
+reads:
+  source:
+    - "the Ingress's ALB by the controller's ingress.k8s.aws/stack tag, aws elbv2 describe-load-balancers (its scheme and addresses)"
+  target:
+    - "the translated Ingress's load balancer on each target, read the same way, ALB scheme or forwarding rule scheme"
+expect:
+  source: {exposure: internal, controller: aws-load-balancer-controller}
+  evidence:
+    - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/ read 2026-12-29"
+translate:
+  targets: [gke]
+  targetNeeds:
+    gke: [proxy-only-subnet]
+  args: ["--mode", match]
+  # the case answers what translate asks as its source shows it, so no default decides for the case with nobody choosing
+  answers:
+    "ingress-group/{ns}/shop": internal
+    "https-only/Ingress/{ns}/shop": allow-plain
+    "ingress-access/{ns}/shop": internal
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
