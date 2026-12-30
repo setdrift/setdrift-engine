@@ -109,7 +109,7 @@ func profileReadme(s *snapshotv1alpha1.Snapshot) string {
 			b.WriteString("\n| Pool | Taints | Labels | Pod ranges |\n|---|---|---|---|\n")
 			// going through the pools
 			for _, np := range p.GetNodePools() {
-				fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", escapeCell(np.GetName()), cmp.Or(escapeCell(strings.Join(np.GetTaints(), ", ")), "-"), cmp.Or(escapeCell(strings.Join(np.GetLabels(), ", ")), "-"), cmp.Or(strings.Join(np.GetPodCidrs(), ", "), "-"))
+				fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", escapeCell(np.GetName()), cmp.Or(escapeCell(strings.Join(np.GetTaints(), ", ")), "-"), cmp.Or(escapeCell(strings.Join(np.GetLabels(), ", ")), "-"), cmp.Or(escapeCell(strings.Join(np.GetPodCidrs(), ", ")), "-"))
 			}
 		}
 	}

@@ -118,6 +118,22 @@ func TestProfileReadmeNodePools(t *testing.T) {
 	}
 }
 
+// check that a pod range holding a pipe, as a hostile profile could, stays in its own cell of the pool row
+func TestProfileReadmePoolPodRangeEscaped(t *testing.T) {
+	s := &snapshotv1alpha1.Snapshot{
+		Cluster: &snapshotv1alpha1.Cluster{Name: "prod"},
+		Inventory: &snapshotv1alpha1.Inventory{
+			Nodes:   &snapshotv1alpha1.NodeSummary{Count: 1, Pools: map[string]int32{"default-pool": 1}},
+			Profile: &snapshotv1alpha1.Profile{NodePools: []*snapshotv1alpha1.ProfileNodePool{{Name: "default-pool", PodCidrs: []string{"10.4.0.0/23 | x", "10.8.0.0/23"}}}},
+		},
+	}
+	readme := profileReadme(s)
+	// checking if the row is there with its pipe escaped
+	if want := "| default-pool | - | - | 10.4.0.0/23 \\| x, 10.8.0.0/23 |"; !strings.Contains(readme, want) {
+		t.Errorf("README lacks %q:\n%s", want, readme)
+	}
+}
+
 // check that a node's secret-looking labels and taints, by value or by key, dont reach the README through the profile
 func TestProfileReadmePoolSecretLooking(t *testing.T) {
 	token := "ghp_" + "0123456789abcdefghijklmnopqrstuvwxyz"
