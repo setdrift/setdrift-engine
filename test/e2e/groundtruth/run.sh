@@ -426,7 +426,9 @@ gt_case_body() {
   cloud=$(jq -r .cloud <<<"$item")
   cluster=$(jq -r .cluster <<<"$item")
   ns=$(jq -r .namespace <<<"$item")
-  manifest=$here/$(jq -r .manifest <<<"$item")
+  # the plan gives the manifest under the cases folder, which is already a full path, so only a relative one gets run.sh's folder
+  manifest=$(jq -r .manifest <<<"$item")
+  [[ $manifest == /* ]] || manifest=$here/$manifest
   object=$(jq -r .object <<<"$item")
   probe=$(jq -r .probe <<<"$item")
   tprobe=$(jq -r .targetProbe <<<"$item")
