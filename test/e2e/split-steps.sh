@@ -150,9 +150,10 @@ split_upgrade() {
       ;;
     gke) gcloud container clusters upgrade "$name" --project "$project" --zone "$zone" --master --cluster-version "$to" --quiet >/dev/null ;;
     eks)
-      command aws --region "${E2E_REGION:-us-east-2}" eks update-cluster-version --name "$E2E_CLUSTER" --kubernetes-version "$to" >/dev/null
+      # e2e_cli, not the aws of the script that sourced this file, which may give a --region of its own, see e2e-lib.sh
+      e2e_cli aws --region "${E2E_REGION:-us-east-2}" eks update-cluster-version --name "$E2E_CLUSTER" --kubernetes-version "$to" >/dev/null
       sleep 60
-      command aws --region "${E2E_REGION:-us-east-2}" eks wait cluster-active --name "$E2E_CLUSTER"
+      e2e_cli aws --region "${E2E_REGION:-us-east-2}" eks wait cluster-active --name "$E2E_CLUSTER"
       ;;
   esac
 }
