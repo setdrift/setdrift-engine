@@ -9,13 +9,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/yaml"
@@ -146,9 +154,9 @@ func v061Check(t *testing.T, root string) {
 func noV061Value(t *testing.T, what, out string, values []v061Value) {
 	t.Helper()
 	for _, v := range values {
-		for _, s := range v.shown {
+		for i, s := range v.shown {
 			if strings.Contains(out, s) {
-				t.Errorf("%s shows %s's value %s", what, orElse(v.name, "the error text"), s)
+				t.Errorf("%s shows %s's value, form %d", what, orElse(v.name, "the error text"), i)
 			}
 		}
 	}
@@ -267,7 +275,8 @@ func reverse(s string) string {
 
 // v061Cluster is a cluster verify checks the v0.6.1 export against, each object live with other values, and the dry-run of one rejected with an error quoting the token
 type v061Cluster struct {
-	live map[string]*unstructured.Unstructured
+	live    map[string]*unstructured.Unstructured
+	applied *int
 }
 
 // Get gives back the live object by name, or not found
@@ -280,6 +289,9 @@ func (c v061Cluster) Get(_ context.Context, _ schema.GroupVersionResource, _, na
 
 // DryRunApply gives back the object as the export has it, as an apply would leave it, but for the neutral ConfigMap, whose apply is rejected quoting the token
 func (c v061Cluster) DryRunApply(_ context.Context, _ schema.GroupVersionResource, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	if c.applied != nil {
+		*c.applied++
+	}
 	if obj.GetName() == "neutral" {
 		return nil, apierrors.NewInternalError(errors.New("authorizer webhook rejected bearer token " + v061Quoted + " for this request"))
 	}
@@ -288,51 +300,80 @@ func (c v061Cluster) DryRunApply(_ context.Context, _ schema.GroupVersionResourc
 	return out, nil
 }
 
-// check that verify shows none of the values v0.6.1 kept in its export, in the terminal, the report and its JSON, when every one differs from the cluster's
+// check that verify refuses an export v0.6.1 wrote with a value in it, through the command and through DryRunVerifier, so none of its objects is dry-run applied, sent or printed
+// the cluster is a fake API server that records each request, a refused export sends it only discovery's reads
 func TestV061Verify(t *testing.T) {
 	root := v061Root(t)
 	v061Check(t, root)
 	export := filepath.Join(root, "files", "clusters", "shop")
-	// invoking verify.Build for the objects the export applies, its defined in pkg/verify/dryrun.go
-	objs, err := verify.Build(export, export)
-	if err != nil {
+	var mu sync.Mutex
+	var sent []string
+	mux := http.NewServeMux()
+	serve := func(path string, body any) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(body)
+		})
+	}
+	serve("/version", map[string]string{"gitVersion": "v1.31.0"})
+	serve("/api", metav1.APIVersions{Versions: []string{"v1"}})
+	serve("/apis", metav1.APIGroupList{})
+	serve("/api/v1", metav1.APIResourceList{GroupVersion: "v1", APIResources: []metav1.APIResource{
+		{Name: "configmaps", Kind: "ConfigMap", Namespaced: true, Verbs: []string{"get", "list", "patch"}},
+		{Name: "namespaces", Kind: "Namespace", Verbs: []string{"get", "list"}},
+	}})
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		sent = append(sent, r.Method+" "+r.URL.String()+" "+string(body))
+		mu.Unlock()
+		if h, p := mux.Handler(r); p == r.URL.Path {
+			h.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: "Failure", Reason: metav1.StatusReasonNotFound, Code: http.StatusNotFound})
+	}))
+	t.Cleanup(s.Close)
+	kubeconfig := filepath.Join(t.TempDir(), "config")
+	cfg := "apiVersion: v1\nkind: Config\nclusters: [{name: shop, cluster: {server: " + s.URL + "}}]\nusers: [{name: shop, user: {}}]\ncontexts: [{name: shop, context: {cluster: shop, user: shop}}]\ncurrent-context: shop\n"
+	if err := os.WriteFile(kubeconfig, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	live := map[string]*unstructured.Unstructured{}
-	// the live objects hold other values everywhere the export holds one, so each field differs
-	for _, o := range objs {
-		l := o.DeepCopy()
-		l.SetResourceVersion("1")
-		if data, ok := l.Object["data"].(map[string]any); ok {
-			for k := range data {
-				data[k] = "other"
-			}
-		}
-		if len(l.GetAnnotations()) > 0 {
-			l.SetAnnotations(map[string]string{"acme.io/cfg": "other"})
-		}
-		live[o.GetName()] = l
+	t.Setenv("KUBECONFIG", kubeconfig)
+	reportDir := t.TempDir()
+	stdout, stderr, err := runCmd(t, "verify", export, "-o", reportDir)
+	if err == nil || !strings.Contains(redact.Scrub(err), "none of it is sent to the cluster") {
+		t.Fatalf("err = %v, want verify to refuse the export\n%s\n%s", err, stdout, stderr)
 	}
+	mu.Lock()
+	requests := strings.Join(sent, "\n")
+	mu.Unlock()
+	// checking if any request was more than a read, a dry-run apply is a PATCH
+	for _, r := range sent {
+		if !strings.HasPrefix(r, "GET ") || strings.Contains(r, "dryRun") {
+			t.Errorf("verify sent %q, want only reads before it refuses", strings.SplitN(r, " ", 3)[:2])
+		}
+	}
+	written := ""
+	_ = filepath.WalkDir(reportDir, func(p string, d fs.DirEntry, _ error) error {
+		if d != nil && !d.IsDir() {
+			b, _ := os.ReadFile(p)
+			written += string(b)
+		}
+		return nil
+	})
+	noV061Value(t, "verify", stdout+stderr+redact.Scrub(err)+requests+written, v061Values)
+	// invoking DryRunVerifier.Verify directly too, for a caller that skips the command, its defined in pkg/verify/dryrun.go
 	m := meta.NewDefaultRESTMapper(nil)
 	m.Add(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}, meta.RESTScopeNamespace)
 	m.Add(schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}, meta.RESTScopeRoot)
-	report, err := verify.DryRunVerifier{Cluster: v061Cluster{live: live}, Mapper: m}.Verify(context.Background(), export)
-	if err != nil {
-		t.Fatal(err)
+	applied := 0
+	cluster := v061Cluster{live: map[string]*unstructured.Unstructured{}, applied: &applied}
+	if report, err := (verify.DryRunVerifier{Cluster: cluster, Mapper: m}).Verify(context.Background(), export); err == nil || report != nil || applied != 0 {
+		t.Errorf("Verify gave %+v, %v after %d dry-run applies, want the export refused before any", report, err, applied)
 	}
-	// checking if the fields differ, so a value would be printed if it werent hidden
-	if len(report.Diffs) < 2 {
-		t.Fatalf("diffs %+v, want each object changed", report.Diffs)
-	}
-	d := verifyDocument{Cluster: "shop", Report: *report}
-	var b bytes.Buffer
-	// invoking printVerify and verifyMarkdown, theyre defined in verifyreport.go
-	printVerify(&b, d, export, "shop")
-	j, err := json.Marshal(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	noV061Value(t, "verify", b.String()+string(verifyMarkdown(d))+string(j), v061Values)
 }
 
 // check that translate shows none of the values v0.6.1 kept, in what it prints and in every file it writes, its notes, decisions and README
@@ -372,6 +413,45 @@ func TestV061Translate(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		// comparing through the translation, the export's snapshot against what the translation builds, written out as manifests, base values and all
+		pbs, _ := filepath.Glob(filepath.Join(export, "snapshots", "*.pb"))
+		if len(pbs) != 1 {
+			t.Fatalf("%s: snapshots %v", what, pbs)
+		}
+		cluster := filepath.Join(export, "clusters", "shop")
+		// invoking verify.Build for the objects the translation applies, its defined in pkg/verify/dryrun.go
+		built, err := verify.Build(cluster, written[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := t.TempDir()
+		for i, o := range built {
+			b, err := yaml.Marshal(o.Object)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(target, fmt.Sprintf("%02d.yaml", i)), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// checking if the manifests hold a value, so the diff has one to hide
+		var held strings.Builder
+		for _, o := range built {
+			b, _ := yaml.Marshal(o.Object)
+			held.Write(b)
+		}
+		if !slices.ContainsFunc(c.values, func(v v061Value) bool {
+			return slices.ContainsFunc(v.shown, func(s string) bool { return strings.Contains(held.String(), s) })
+		}) {
+			t.Fatalf("%s: the translation's manifests hold no value, so diff has none to hide", what)
+		}
+		for _, format := range []string{"text", "json", "sarif"} {
+			stdout, stderr, err := runCmd(t, "diff", pbs[0], target, "--translation-dir", written[0], "--format", format)
+			if err != nil {
+				t.Fatalf("%s, diff --translation-dir --format %s: %v, stderr %s", what, format, err, stderr)
+			}
+			noV061Value(t, what+", diff --translation-dir --format "+format, stdout+stderr, c.values)
 		}
 	}
 }
@@ -429,6 +509,23 @@ func TestFileBudgetRefuses(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "none of it is shown") || stdout != "" {
 			t.Errorf("%v: err = %v, stdout %q; want a refusal and nothing shown", args, err, stdout)
 		}
+	}
+}
+
+// check that a credential in a file's name is hidden in every path and link error an error's chain holds, not only the first, and the rest of each path still shown
+func TestHidePathsChain(t *testing.T) {
+	token := "ghp_" + "Zq8xR4mT2vB7nK1pW9sL3dF6hJ0cY5aE8uQi"
+	err := fmt.Errorf("first: %w, then: %w",
+		&fs.PathError{Op: "open", Path: filepath.Join("/srv", token, "app.yaml"), Err: fs.ErrNotExist},
+		fmt.Errorf("wrapped: %w", &os.LinkError{Op: "symlink", Old: filepath.Join("/srv", token), New: filepath.Join("/opt", token, "link"), Err: fs.ErrExist}))
+	got := redact.Scrub(hidePaths(err))
+	if strings.Contains(got, token) || strings.Count(got, redact.Placeholder) != 3 || !strings.Contains(got, "app.yaml") || !strings.Contains(got, "link") {
+		t.Errorf("hidePaths gave %q, want each name holding the token hidden and the rest shown", got)
+	}
+	// checking a root path scan can't stat, through the command
+	_, stderr, cerr := runCmd(t, "snapshot", "scan", filepath.Join(t.TempDir(), token, "missing.yaml"))
+	if cerr == nil || strings.Contains(stderr+cerr.Error()+redact.Scrub(cerr), token) {
+		t.Errorf("err = %v, stderr %s; want an error without the token", cerr, stderr)
 	}
 }
 

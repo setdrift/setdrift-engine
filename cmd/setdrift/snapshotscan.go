@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -233,17 +232,24 @@ func shownPath(p string) string {
 	return strings.Join(parts, string(filepath.Separator))
 }
 
-// hidePaths takes an error and hides each name that looks like a credential in a path a file system error in it quotes, in place, as a file's name can hold one
+// hidePaths takes an error and gives it back with each name that looks like a credential hidden in every path its text quotes, as a file's name can hold one
+// every path error and link error in the chain is covered, as the whole text is judged a word at a time, not one error's fields
 func hidePaths(err error) error {
-	var pe *fs.PathError
-	if errors.As(err, &pe) {
-		pe.Path = shownPath(pe.Path)
+	// invoking redact.ScrubHiding for the text printError prints with each path's names hidden before its made safe, and the whole hidden again for what Scrub gives in its own form, its defined in pkg/redact/errtext.go
+	msg := hideNames(redact.ScrubHiding(err, hideNames))
+	// checking if no name was hidden, if so the error stays as it is, with all it unwraps to
+	if msg == redact.Scrub(err) {
+		return err
 	}
-	var le *os.LinkError
-	if errors.As(err, &le) {
-		le.Old, le.New = shownPath(le.Old), shownPath(le.New)
-	}
-	return err
+	return &keyHiddenError{msg: msg}
+}
+
+// word is a run of text without spaces, each judged as a path by shownPath
+var word = regexp.MustCompile(`\S+`)
+
+// hideNames takes text and gives it back with each name in a path that holds a credential replaced by redact.Placeholder, invoking shownPath on each word, its defined above
+func hideNames(s string) string {
+	return word.ReplaceAllStringFunc(s, shownPath)
 }
 
 // walk takes a directory and scans everything under it, a link to a directory is followed unless that directory was walked already, which ends a loop

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
@@ -116,6 +118,34 @@ func Objects(ctx context.Context, objs []*unstructured.Unstructured) error {
 		hideMetadata(u.Object)
 	}
 	return nil
+}
+
+// Refuse takes objects built from an export's files and gives back an error when Objects would hide a value in any of them, the objects left as they are
+// its for a command that sends the objects on, like verify's dry-run apply, hiding a value there would change what the cluster checks, so the export is refused whole
+// an export this version wrote is already redacted, so only an older one, or one edited by hand, is refused
+func Refuse(ctx context.Context, objs []*unstructured.Unstructured) error {
+	copies := make([]*unstructured.Unstructured, len(objs))
+	for i, u := range objs {
+		copies[i] = u.DeepCopy()
+	}
+	// invoking Objects on the copies, its defined above
+	if err := Objects(ctx, copies); err != nil {
+		return err
+	}
+	n := 0
+	for i := range objs {
+		if !reflect.DeepEqual(objs[i].Object, copies[i].Object) {
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	verb := "hold"
+	if n == 1 {
+		verb = "holds"
+	}
+	return fmt.Errorf("%s in the export %s a value that looks like a credential, so none of it is sent to the cluster. Run setdrift snapshot scan on the export to see where, then export again with this version", text.Plural(n, "object", "objects"), verb)
 }
 
 // MetadataOnly takes an object and gives back a ConfigMap holding only its annotations and labels, copies, nil when it has neither
