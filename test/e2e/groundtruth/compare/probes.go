@@ -16,12 +16,16 @@ type Probe struct {
 	CostUSD float64
 	// Provisions says the probe has the cluster build what it reads, so it runs only where its teardown and sweep reach, see the storage-provision probe
 	Provisions bool
+	// Applied are the fields the probe reads back from an object the run applied, on a target the translation's, so a case never judges a target by them,
+	// they'd grade SetDrift by its own output, see checkSelfRead in case.go, every other field is what the cloud or the cluster built or did
+	Applied []string
 }
 
 // Probes are the probes a case can name, by name, each one is a function probe_<name> with dashes as underscores in every lib/probe-<cloud>.sh
 var Probes = map[string]Probe{
 	// the exposure of the load balancer a Service of type LoadBalancer built, the controller that built it and its address
-	"lb-exposure": {Fields: []string{"exposure", "controller", "address", "class"}, Class: "service-lb"},
+	// its class is the Service's own loadBalancerClass, on a target the one the translation wrote
+	"lb-exposure": {Fields: []string{"exposure", "controller", "address", "class"}, Class: "service-lb", Applied: []string{"class"}},
 	// the TCP idle timeout of the load balancer a Service built, in seconds, none where the cloud has no setting
 	"idle-timeout": {Fields: []string{"exposure", "idle_timeout_seconds"}, Class: "service-lb"},
 	// whether a private link was built for a Service, an Azure Private Link service, a GKE ServiceAttachment or an AWS endpoint service
@@ -40,12 +44,16 @@ var Probes = map[string]Probe{
 	"components": {Fields: []string{"lbc", "lbc_version"}, Class: "pod"},
 	// the StorageClass a claim of the case got and its fields as the cluster has them, the classes the cluster marks default,
 	// and the class the API server's DefaultStorageClass admission gives a claim naming none, by a server-side dry-run, nothing is built for a claim no Pod mounts,
-	// so its proof is dry-run: a class's dry-run checks its schema only, never what the driver makes of its parameters
-	"storage-class": {Fields: []string{"claim_class", "claim_phase", "class_exists", "provisioner", "parameters", "disk_type", "binding_mode", "default_classes", "admitted_class", "proof"}, Class: "claim"},
+	// so its proof is dry-run: a class's dry-run checks its schema only, never what the driver makes of its parameters,
+	// how the cluster binds the claim, its binding, read from the claim's events, and on a target the claim and its class are the translation's, so their fields are read back
+	"storage-class": {Fields: []string{"claim_class", "claim_phase", "class_exists", "provisioner", "parameters", "disk_type", "binding_mode", "binding", "default_classes", "admitted_class", "proof"}, Class: "claim",
+		Applied: []string{"claim_class", "class_exists", "provisioner", "parameters", "disk_type", "binding_mode"}},
 	// the disk the fixture's own CSI driver made for a claim of the run's translated class, once the runner's consumer Pod mounts it, read back read-only from Azure,
 	// its SKU, IOPS, MB/s and zones, its host caching from the node VM's data disks, the claim's and the Pod's phase, the volume's driver and reclaim policy, and after the teardown whether the disk is gone,
-	// on setdrift-fixture only, a 4 GiB Premium SSD v2 disk for a few minutes bills well under a cent
-	"storage-provision": {Fields: []string{"claim_class", "claim_phase", "pod_phase", "driver", "disk_type", "iops", "throughput", "caching", "zones", "node_zone", "reclaim_policy", "disk_after_delete", "proof"}, Class: "volume", CostUSD: 0.01, Provisions: true},
+	// on setdrift-fixture only, a 4 GiB Premium SSD v2 disk for a few minutes bills well under a cent,
+	// the claim's class is the translation's, and the provisioner copies the volume's reclaim policy from the translated class, so both are read back
+	"storage-provision": {Fields: []string{"claim_class", "claim_phase", "pod_phase", "driver", "disk_type", "iops", "throughput", "caching", "zones", "node_zone", "reclaim_policy", "disk_after_delete", "proof"}, Class: "volume", CostUSD: 0.01, Provisions: true,
+		Applied: []string{"claim_class", "reclaim_policy"}},
 }
 
 // Deadlines are how long a probe of each class waits for the cloud to build what it reads, from design.md

@@ -55,8 +55,9 @@ case $args in
     ;;
   *"reason=ProvisioningSucceeded -o json"*)
     if [[ $FAKE_LATE == event ]]; then echo '{"items":[{"message":"Successfully provisioned volume pvc-u1"}]}'; else echo '{"items":[]}'; fi ;;
+  *"involvedObject.kind=PersistentVolumeClaim,involvedObject.name=shop -o json"*) echo "{\"items\":[{\"reason\":\"${FAKE_EVENT:-WaitForFirstConsumer}\"}]}" ;;
   *"reason=FailedAttachVolume -o json"*) echo "{\"items\":[{\"message\":\"${FAKE_ATTACH:-}\"}]}" ;;
-  *"get persistentvolumeclaim/shop -o json"*) echo "{\"spec\":{\"storageClassName\":\"$FAKE_CLASS\",\"volumeName\":\"pvc-1\",\"resources\":{\"requests\":{\"storage\":\"4Gi\"}}},\"status\":{\"phase\":\"${FAKE_PHASE:-Pending}\"}}" ;;
+  *"get persistentvolumeclaim/shop -o json"*) echo "{\"spec\":{\"storageClassName\":\"$FAKE_CLASS\",\"volumeName\":\"${FAKE_VOLUME-pvc-1}\",\"resources\":{\"requests\":{\"storage\":\"4Gi\"}}},\"status\":{\"phase\":\"${FAKE_PHASE:-Pending}\"}}" ;;
   *"get storageclass -o json"*) echo '{"items":[{"metadata":{"name":"shop-aws"},"provisioner":"ebs.csi.aws.com","parameters":{"type":"gp3","iops":"4000"}},
     {"metadata":{"name":"shop-azure"},"provisioner":"disk.csi.azure.com","parameters":{"skuName":"PremiumV2_LRS","DiskIOPSReadWrite":"3000"}},
     {"metadata":{"name":"shop-gcp"},"provisioner":"pd.csi.storage.gke.io","parameters":{"type":"hyperdisk-balanced"}}]}' ;;
@@ -96,6 +97,7 @@ case $args in
   *"eks describe-cluster"*) echo '{"cluster":{"resourcesVpcConfig":{"vpcId":"vpc-1"}}}' ;;
   *describe-subnets*) echo '{"Subnets":[{}]}' ;;
   *"--query nodeResourceGroup"*) echo '"MC_shop"' ;;
+  *"account show --query id"*) echo '"0000-1111"' ;;
   *"aks show"*) echo '{"networkProfile":{}}' ;;
   *"network lb list"* | *private-link-service*) echo '[]' ;;
   *"forwarding-rules list"* | *"subnets list"*) echo '[]' ;;
@@ -209,6 +211,27 @@ func readsAnswer(fn, call, how string) bool {
 	return how == "fail" || how == "partial" || !strings.Contains(call, "--dry-run=server") || fn == "probe_storage_class"
 }
 
+// check the storage-class probe reads the claim's events, and reads again while the claim's class is there and the cluster shows no binding for it yet
+func TestStorageClassWaitsForBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name, class, event string
+		ok                 bool
+	}{
+		{"held for a Pod", "shop-aws", "WaitForFirstConsumer", true},
+		{"provisioning", "shop-aws", "ExternalProvisioning", true},
+		{"nothing yet", "shop-aws", "Unrelated", false},
+		{"a class that isnt there", "gp3", "ProvisioningFailed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			out, errOut, ok, _ := fakeRun(t, "aws", "probe_storage_class \"$gt_work/kc\" sd-gt-r1-shop persistentvolumeclaim/shop", "FAKE_CLASS="+tc.class, "FAKE_EVENT="+tc.event, "FAKE_VOLUME=")
+			if ok != tc.ok || (!ok && !strings.Contains(errOut, "isnt seen yet")) || (ok && !strings.Contains(out, `"reason":"`+tc.event+`"`)) {
+				t.Errorf("ok %v, want %v: %s %s", ok, tc.ok, out, errOut)
+			}
+		})
+	}
+}
+
 // check the storage-provision probe applies its consumer Pod only for a claim of the run's own translated Azure Disk class that waits and deletes,
 // and reads only a disk of the fixture's node resource group
 func TestStorageProvisionRefuses(t *testing.T) {
@@ -225,6 +248,7 @@ func TestStorageProvisionRefuses(t *testing.T) {
 		{"a class of another namespace", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", strings.Replace(good, `"sd-gt-r1-shop"}`, `"sd-gt-r1-other"}`, 1), "", "of sd-gt-r1-shop", false},
 		{"a class of another driver", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", strings.Replace(good, "disk.csi.azure.com", "file.csi.azure.com", 1), "", "Azure Disk class", false},
 		{"a disk of another group", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", good, "/subscriptions/0000-1111/resourceGroups/MC_shop2/providers/Microsoft.Compute/disks/pvc-1", "isnt a disk of the fixture's node resource group", true},
+		{"a disk of another subscription", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", good, "/subscriptions/9999-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-1", "isnt in the fixture's subscription", true},
 		{"a disk of the fixture's own group", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", good, "/subscriptions/0000-1111/resourceGroups/setdrift-fixtures-rg/providers/Microsoft.Compute/disks/pvc-1", "isnt a disk of the fixture's node resource group", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -296,11 +320,12 @@ func TestStorageProvisionEndUnknown(t *testing.T) {
 	}{
 		{"a volume that comes after the claim's delete", `{"case":"c","raw":{}}`, "NotFound", "", []string{"FAKE_TD_CLAIM=pending", "FAKE_LATE=pv", "FAKE_DISK=gone"}, 2, true},
 		{"a provision with no volume to read", `{"case":"c","raw":{}}`, "unread", "no disk id was found", []string{"FAKE_TD_CLAIM=pending", "FAKE_LATE=event"}, 3, false},
-		{"a claim no node was picked for", `{"case":"c","raw":{}}`, "none", "", []string{"FAKE_TD_CLAIM=unpicked"}, 1, false},
+		{"a claim no node was picked for", `{"case":"c","raw":{}}`, "none", "", []string{"FAKE_TD_CLAIM=unpicked"}, 3, false},
+		{"a claim no node was picked for that provisions late", `{"case":"c","raw":{}}`, "NotFound", "", []string{"FAKE_TD_CLAIM=unpicked", "FAKE_LATE=pv", "FAKE_DISK=gone"}, 2, true},
 		{"a Bound claim gone with no disk id", bound, "unread", "no disk id was found", []string{"FAKE_TD_CLAIM=gone"}, 0, false},
 		{"a Bound claim the probe read the handle of", handle, "NotFound", "", []string{"FAKE_TD_CLAIM=gone", "FAKE_DISK=gone"}, 0, true},
 		{"a claim that couldnt be read", `{"case":"c","raw":{}}`, "none", "couldnt read the claim", []string{"FAKE_TD_CLAIM=broken"}, 0, false},
-		{"a fact that couldnt be read", `not json`, "", "", []string{"FAKE_TD_CLAIM=unpicked"}, 1, false},
+		{"a fact that couldnt be read", `not json`, "", "", []string{"FAKE_TD_CLAIM=unpicked"}, 3, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -359,6 +384,8 @@ func TestStorageProvisionAttach(t *testing.T) {
 		{"an attach that failed", "its attach failed and is tried again: AttachVolume.Attach failed", []string{"FAKE_POD_PHASE=Pending", "FAKE_ATTACH=AttachVolume.Attach failed for volume pvc-1"}, false},
 		{"a Pod not Running yet", "the consumer Pod isnt Running yet", []string{"FAKE_POD_PHASE=Pending"}, false},
 		{"a VM of another group", "isnt a VM of the fixture's node resource group", []string{"FAKE_PROVIDER=azure:///subscriptions/0000-1111/resourceGroups/MC_other/providers/Microsoft.Compute/virtualMachines/x"}, false},
+		{"a scale set instance of another subscription", "isnt in the fixture's subscription", []string{"FAKE_PROVIDER=azure:///subscriptions/9999-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/virtualMachineScaleSets/aks-system-1-vmss/virtualMachines/0"}, false},
+		{"a VM of another subscription", "isnt in the fixture's subscription", []string{"FAKE_PROVIDER=azure:///subscriptions/9999-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/virtualMachines/aks-system-0"}, false},
 		{"a disk the VM hasnt attached", "isnt attached to the consumer Pod's node yet", []string{"FAKE_ATTACHED=/subscriptions/0000-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-2"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

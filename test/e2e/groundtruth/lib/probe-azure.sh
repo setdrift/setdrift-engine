@@ -83,12 +83,27 @@ gt_az_consumer_pod() {
 # gt_az_disk_id takes a disk's id, the volume handle of a claim's volume, and prints it when its a disk of the fixture's node resource group, refusing any other,
 # the id is compared whole and without case, as guard_gt_delete compares, so a disk of another group, or of a group whose name starts the same, is never read
 gt_az_disk_id() {
-  local id=$1 g lid
+  local id=$1 g sub lid
   g=$(gt_az_node_rg) || return 1
+  sub=$(gt_az_sub_id) || return 1
   lid=$(tr '[:upper:]' '[:lower:]' <<<"$id")
   g=$(tr '[:upper:]' '[:lower:]' <<<"$g")
-  [[ $lid =~ ^/subscriptions/[0-9a-f-]+/resourcegroups/([^/]+)/providers/microsoft\.compute/disks/[a-z0-9_.-]+$ && ${BASH_REMATCH[1]} == "$g" ]] ||
+  [[ $lid =~ ^/subscriptions/([0-9a-f-]+)/resourcegroups/([^/]+)/providers/microsoft\.compute/disks/[a-z0-9_.-]+$ && ${BASH_REMATCH[2]} == "$g" ]] ||
     { say "REFUSED: couldnt read the disk ${id:-<none>}, it isnt a disk of the fixture's node resource group"; return 1; }
+  [[ ${BASH_REMATCH[1]} == "$sub" ]] || { say "REFUSED: couldnt read the disk ${id:-<none>}, it isnt in the fixture's subscription"; return 1; }
+  echo "$id"
+}
+
+# gt_az_sub_id prints the id of the fixture's subscription, in lowercase, read from Azure when the environment names it by name,
+# so a disk or VM id is compared with the subscription every read runs in, and --ids never reads one of another subscription
+gt_az_sub_id() {
+  local id=$gt_az_sub
+  if ! [[ $id =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+    id=$(gt_read "the id of the fixture's subscription" gt_az account show --query id) || return 1
+    id=$(jq -r 'if type == "string" then . else "" end' <<<"$id" 2>/dev/null) || id=""
+  fi
+  id=$(tr '[:upper:]' '[:lower:]' <<<"$id")
+  [[ $id =~ ^[0-9a-f-]+$ ]] || { say "couldnt read the id of the fixture's subscription, Azure gave ${id:-nothing}"; return 1; }
   echo "$id"
 }
 
@@ -134,11 +149,15 @@ probe_storage_provision() {
 # gt_az_node_vm takes a node's providerID and prints its VM as Azure shows it, a scale set instance or a VM of the fixture's node resource group, refusing any other,
 # read-only, the VM's data disks say how Azure attached each disk, its host caching among them
 gt_az_node_vm() {
-  local pid=${1#azure://} g lid
+  local pid=${1#azure://} g sub lid
   g=$(gt_az_node_rg) || return 1
+  sub=$(gt_az_sub_id) || return 1
   lid=$(tr '[:upper:]' '[:lower:]' <<<"$pid")
   g=$(tr '[:upper:]' '[:lower:]' <<<"$g")
-  if [[ $lid =~ ^/subscriptions/[0-9a-f-]+/resourcegroups/([^/]+)/providers/microsoft\.compute/virtualmachinescalesets/([a-z0-9_.-]+)/virtualmachines/([0-9]+)$ && ${BASH_REMATCH[1]} == "$g" ]]; then
+  if [[ $lid =~ ^/subscriptions/([0-9a-f-]+)/resourcegroups/ && ${BASH_REMATCH[1]} != "$sub" ]]; then
+    say "REFUSED: couldnt read the VM ${pid:-<none>} of the consumer Pod's node, it isnt in the fixture's subscription"
+    return 1
+  elif [[ $lid =~ ^/subscriptions/[0-9a-f-]+/resourcegroups/([^/]+)/providers/microsoft\.compute/virtualmachinescalesets/([a-z0-9_.-]+)/virtualmachines/([0-9]+)$ && ${BASH_REMATCH[1]} == "$g" ]]; then
     gt_read "the VM of the consumer Pod's node" gt_az vmss show -g "${BASH_REMATCH[1]}" -n "${BASH_REMATCH[2]}" --instance-id "${BASH_REMATCH[3]}"
   elif [[ $lid =~ ^/subscriptions/[0-9a-f-]+/resourcegroups/([^/]+)/providers/microsoft\.compute/virtualmachines/[a-z0-9_.-]+$ && ${BASH_REMATCH[1]} == "$g" ]]; then
     gt_read "the VM of the consumer Pod's node" gt_az vm show --ids "$pid"
@@ -283,7 +302,7 @@ gt_az_late_volume() {
 # every read that fails fails the teardown, never reads as no claim, no volume or no disk
 # a teardown that fails says why in the fact, so the case fails, and the namespace's delete and the node resource group's inventory check after it still find what is left
 gt_az_provision_end() {
-  local kubeconfig=$1 ns=$2 object=$3 since=$4 fact=$5 dir=$6 pvn="" id="" uid="" picked="" bound=false provisioned=false after=none why="" t c pv late tries
+  local kubeconfig=$1 ns=$2 object=$3 since=$4 fact=$5 dir=$6 pvn="" id="" uid="" bound=false provisioned=false after=none why="" t c pv late tries
   local k=(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s)
   [[ -n ${gt_run:-} && $ns == "sd-gt-$gt_run-"?* ]] || { say "REFUSED: $ns isnt a namespace of run ${gt_run:-<none>}"; return 1; }
   gt_az_storage_diagnostics "$kubeconfig" "$ns" "$object" "$since" "$dir" || say "couldnt write the diagnostics of $object in $dir"
@@ -295,12 +314,12 @@ gt_az_provision_end() {
   else
     why="couldnt read the fact $fact"
   fi
-  # the Pod goes first, so no Pod is scheduled for the claim after it is read, and a claim no node was picked for never starts provisioning
+  # the Pod goes first, so no Pod is scheduled for the claim after it is read
   "${k[@]}" -n "$ns" delete "pod/$gt_az_consumer" --ignore-not-found --grace-period=0 --wait --timeout=180s >/dev/null || why="${why:+$why, }the consumer Pod didnt go"
   if c=$(gt_az_kget "$kubeconfig" -n "$ns" "$object" -o json); then
     if [[ -n $c ]]; then
-      if t=$(jq -er '[.metadata.uid // "", .status.phase // "", .spec.volumeName // "", (.metadata.annotations // {})["volume.kubernetes.io/selected-node"] // ""] | join("|")' <<<"$c"); then
-        IFS='|' read -r uid t c picked <<<"$t" || true
+      if t=$(jq -er '[.metadata.uid // "", .status.phase // "", .spec.volumeName // ""] | join("|")' <<<"$c"); then
+        IFS='|' read -r uid t c <<<"$t" || true
         [[ $t != Bound ]] || bound=true
         [[ -z $c ]] || pvn=$c
       else
@@ -318,11 +337,10 @@ gt_az_provision_end() {
     fi
   fi
   "${k[@]}" -n "$ns" delete "$object" --ignore-not-found --wait --timeout=180s >/dev/null || why="${why:+$why, }the claim didnt go"
-  # a claim still provisioning when it was deleted gets its volume, and its disk, only now, watched up to the disk delete deadline once a node was picked for it,
-  # and read once when none was, since a class that waits for a Pod provisions nothing before
+  # a claim still provisioning when it was deleted gets its volume, and its disk, only now, watched up to the disk delete deadline, whether a node was picked for it or not,
+  # since a class the probe refused may bind at once, with no node picked, and make its disk after the claim's delete all the same
   if [[ -z $id && -n $uid ]]; then
-    tries=1
-    [[ -z $picked ]] || tries=$(($("$gt" deadline --delete disk) / 15 + 1))
+    tries=$(($("$gt" deadline --delete disk) / 15 + 1))
     if late=$(gt_az_late_volume "$kubeconfig" "$ns" "$uid" "$tries"); then
       if [[ -n $late ]]; then
         provisioned=true

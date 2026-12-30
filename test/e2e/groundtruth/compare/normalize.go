@@ -909,8 +909,12 @@ type storageClass struct {
 
 // claim is the part of a PersistentVolumeClaim the storage normalizers read
 type claim struct {
+	Metadata struct {
+		Annotations map[string]string `json:"annotations"`
+	} `json:"metadata"`
 	Spec struct {
 		StorageClassName *string `json:"storageClassName"`
+		VolumeName       string  `json:"volumeName"`
 	} `json:"spec"`
 	Status struct {
 		Phase string `json:"phase"`
@@ -931,15 +935,49 @@ func className(c claim, classes ...storageClass) string {
 	return *c.Spec.StorageClassName
 }
 
+// selectedNodeKey is the annotation the scheduler puts on a claim it held for a Pod, once it picks the Pod's node
+const selectedNodeKey = "volume.kubernetes.io/selected-node"
+
+// binding takes a claim and its events and says how the cluster bound it, as the cluster shows it, never the class's volumeBindingMode:
+// WaitForFirstConsumer for a claim the PV controller holds for a Pod, by its WaitForFirstConsumer or WaitForPodScheduled event, or one bound on the node a Pod was picked for,
+// Immediate for one bound or provisioning with no node picked, none when neither shows
+func binding(c claim, reasons []string) string {
+	picked := c.Metadata.Annotations[selectedNodeKey] != ""
+	switch {
+	case c.Spec.VolumeName != "" || c.Status.Phase == "Bound":
+		if picked {
+			return "WaitForFirstConsumer"
+		}
+		return "Immediate"
+	case slices.Contains(reasons, "WaitForFirstConsumer") || slices.Contains(reasons, "WaitForPodScheduled"):
+		return "WaitForFirstConsumer"
+	case !picked && (slices.Contains(reasons, "Provisioning") || slices.Contains(reasons, "ExternalProvisioning") || slices.Contains(reasons, "ProvisioningSucceeded")):
+		return "Immediate"
+	}
+	return "none"
+}
+
 // normalizeStorageClass takes a fact about a claim and the cluster's classes and gives back the class the claim names and its fields,
-// the classes the cluster marks default, and the class a claim naming none is admitted with
+// the classes the cluster marks default, the class a claim naming none is admitted with, and how the cluster bound the claim, by its events
 func normalizeStorageClass(f Fact) (map[string]string, error) {
 	var c, admitted claim
 	var classes struct {
 		Items []storageClass `json:"items"`
 	}
+	var events struct {
+		Items []struct {
+			Reason string `json:"reason"`
+		} `json:"items"`
+	}
 	if err := decode(f, "claim", &c); err != nil {
 		return nil, err
+	}
+	if err := decode(f, "events", &events); err != nil {
+		return nil, err
+	}
+	var reasons []string
+	for _, e := range events.Items {
+		reasons = append(reasons, e.Reason)
 	}
 	if err := decode(f, "storageclasses", &classes); err != nil {
 		return nil, err
@@ -948,7 +986,7 @@ func normalizeStorageClass(f Fact) (map[string]string, error) {
 		return nil, err
 	}
 	out := map[string]string{"claim_class": className(c, classes.Items...), "claim_phase": c.Status.Phase, "class_exists": "false",
-		"provisioner": "none", "parameters": "none", "disk_type": "none", "binding_mode": "none", "default_classes": "none", "admitted_class": "none",
+		"provisioner": "none", "parameters": "none", "disk_type": "none", "binding_mode": "none", "default_classes": "none", "admitted_class": "none", "binding": binding(c, reasons),
 		// nothing is built for a claim no Pod mounts, so what the class says is checked by kubectl and a server-side dry-run only
 		"proof": ProofDryRun}
 	if out["claim_phase"] == "" {

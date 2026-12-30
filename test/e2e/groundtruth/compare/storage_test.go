@@ -85,13 +85,14 @@ func TestNormalizeStorageClass(t *testing.T) {
 			{"metadata":{"name":"standard","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}},"provisioner":"ebs.csi.aws.com"},
 			{"metadata":{"name":"old","annotations":{"storageclass.beta.kubernetes.io/is-default-class":"true"}},"provisioner":"kubernetes.io/aws-ebs"}]}`),
 		"admitted": json.RawMessage(`{"spec":{"storageClassName":"standard"}}`),
+		"events":   json.RawMessage(`{"items":[{"reason":"WaitForFirstConsumer"}]}`),
 	}}
 	got, err := Normalize(f)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{"claim_class": "gp3", "claim_phase": "Pending", "class_exists": "true", "provisioner": "ebs.csi.aws.com",
-		"parameters": `{"iops":"3000","type":"gp3"}`, "disk_type": "gp3", "binding_mode": "WaitForFirstConsumer", "default_classes": "old,standard", "admitted_class": "standard"}
+		"parameters": `{"iops":"3000","type":"gp3"}`, "disk_type": "gp3", "binding_mode": "WaitForFirstConsumer", "default_classes": "old,standard", "admitted_class": "standard", "binding": "WaitForFirstConsumer"}
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("%s=%q, want %q", k, got[k], v)
@@ -106,6 +107,36 @@ func TestNormalizeStorageClass(t *testing.T) {
 	f.Raw["claim"] = json.RawMessage(`{"spec":{}}`)
 	if _, err = Normalize(f); err == nil {
 		t.Error("a claim with no phase normalized")
+	}
+	f.Raw["claim"] = json.RawMessage(`{"spec":{},"status":{"phase":"Pending"}}`)
+	delete(f.Raw, "events")
+	if _, err = Normalize(f); err == nil {
+		t.Error("a fact with no events normalized")
+	}
+}
+
+// check the binding is read from what the cluster did with the claim, its events, its volume and the node the scheduler picked, never the class's volumeBindingMode
+func TestStorageClassBinding(t *testing.T) {
+	for _, c := range []struct {
+		name, claim, events, want string
+	}{
+		{"held for a Pod", `{"status":{"phase":"Pending"}}`, `[{"reason":"WaitForFirstConsumer"}]`, "WaitForFirstConsumer"},
+		{"held for a Pod not scheduled", `{"status":{"phase":"Pending"}}`, `[{"reason":"WaitForPodScheduled"}]`, "WaitForFirstConsumer"},
+		{"provisioning with no node picked", `{"status":{"phase":"Pending"}}`, `[{"reason":"ExternalProvisioning"}]`, "Immediate"},
+		{"provisioned with no node picked", `{"status":{"phase":"Pending"}}`, `[{"reason":"ProvisioningSucceeded"}]`, "Immediate"},
+		{"provisioning on the node picked", `{"metadata":{"annotations":{"volume.kubernetes.io/selected-node":"n1"}},"status":{"phase":"Pending"}}`, `[{"reason":"Provisioning"}]`, "none"},
+		{"bound with no node picked", `{"spec":{"volumeName":"pvc-1"},"status":{"phase":"Bound"}}`, `[]`, "Immediate"},
+		{"bound on the node picked", `{"metadata":{"annotations":{"volume.kubernetes.io/selected-node":"n1"}},"spec":{"volumeName":"pvc-1"},"status":{"phase":"Bound"}}`, `[]`, "WaitForFirstConsumer"},
+		// a class that isnt there goes to provisioning, which fails, so a claim and class translate wrote apart never read as waiting
+		{"a class that isnt there", `{"spec":{"storageClassName":"gp3"},"status":{"phase":"Pending"}}`, `[{"reason":"ProvisioningFailed"}]`, "none"},
+		{"no events yet", `{"status":{"phase":"Pending"}}`, `[]`, "none"},
+	} {
+		f := Fact{Probe: "storage-class", Cloud: "aws", Raw: map[string]json.RawMessage{"claim": json.RawMessage(c.claim), "storageclasses": json.RawMessage(`{"items":[]}`),
+			"admitted": json.RawMessage(`{"spec":{}}`), "events": json.RawMessage(`{"items":` + c.events + `}`)}}
+		got, err := Normalize(f)
+		if err != nil || got["binding"] != c.want {
+			t.Errorf("%s: binding %q, want %q, %v", c.name, got["binding"], c.want, err)
+		}
 	}
 }
 

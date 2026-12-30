@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -277,6 +278,9 @@ func (c *Case) check(now time.Time) error {
 		return err
 	}
 	if err := c.checkCopied(); err != nil {
+		return err
+	}
+	if err := c.checkSelfRead(); err != nil {
 		return err
 	}
 	// a case with no phase is written in the cases' format but not scheduled, its probe or kinds may be ones the runner doesnt have yet
@@ -572,6 +576,55 @@ func (c *Case) checkCopied() error {
 		if o.Spec.LoadBalancerClass != "" {
 			return fmt.Errorf("expect.source class %s proves nothing, the manifest sets class %s itself, take it out", want, o.Spec.LoadBalancerClass)
 		}
+	}
+	return nil
+}
+
+// checkSelfRead refuses a judged target field its probe reads back from an object the run applied, the translation's claim, class or Service,
+// since judging it grades SetDrift by its own output, the target is judged only by what the cloud or the cluster built or did
+// a field is judged when expect.target or expect.options names it, or when meaning same or declared-loss compares it, the case's own or an also run's,
+// one the probe reads back is still in the fact, recorded, not judged, results.tsv prints it
+func (c *Case) checkSelfRead() error {
+	tp := c.TargetProbeName()
+	applied := Probes[tp].Applied
+	if len(applied) == 0 {
+		return nil
+	}
+	judged := map[string]string{}
+	for f := range c.Expect.Target {
+		judged[f] = "expect.target"
+	}
+	for o, m := range c.Expect.Options {
+		for f := range m {
+			judged[f] = "expect.options." + o
+		}
+	}
+	meanings := []string{c.Meaning}
+	for _, a := range c.Also {
+		if m, ok := a["meaning"].(string); ok {
+			meanings = append(meanings, m)
+		}
+	}
+	for _, m := range meanings {
+		if m != MeaningSame && m != MeaningDeclaredLoss {
+			continue
+		}
+		for _, f := range c.CompareFields() {
+			judged[f] = "meaning " + m + "'s compare"
+		}
+		if m == MeaningDeclaredLoss && c.Loss != nil {
+			judged[c.Loss.Field] = "loss.field"
+		}
+	}
+	var bad []string
+	for _, f := range slices.Sorted(maps.Keys(judged)) {
+		if slices.Contains(applied, f) {
+			bad = append(bad, judged[f]+" "+f)
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("judges the target by %s, which probe %s reads back from the objects the run applied from the translation, so it grades SetDrift by its own output, "+
+			"judge what the cloud or the cluster built instead, or leave them out, recorded, not judged", strings.Join(bad, ", "), tp)
 	}
 	return nil
 }

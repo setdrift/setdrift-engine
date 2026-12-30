@@ -2,7 +2,7 @@
 # the source is read with kubectl get and a server-side dry-run only, checked by dry-run, not built live, so it runs inside a release run that has the EKS fixture up anyway
 # the EKS fixture has no class named gp3, class_exists false, so the claim stays Pending, no EBS volume is made, and the class on AKS comes from translate alone
 # the target is provisioned: the runner's consumer Pod mounts the translated claim on setdrift-fixture, the fixture's own Azure Disk CSI driver builds the disk
-# through the translated class, the probe reads it with az disk show, and the teardown checks reclaim Delete took it, so the class's parameter names reach the driver
+# through the translated class, the probe reads it with az disk show, and the teardown checks the disk went with the claim, so the class's parameter names reach the driver
 id: storage/eks-gp3-to-aks
 phase: "2"
 covers:
@@ -17,14 +17,16 @@ reads:
     - "the claim and the cluster's StorageClasses, kubectl get pvc and kubectl get storageclass (the class it names), checked by dry-run, not built live"
     - "a claim naming no class as a server-side dry-run gives it back, kubectl create --dry-run=server, nothing is stored"
   target:
-    - "the translated claim, mounted by the runner's pause Pod, kubectl get pvc, pod, pv and node (its phase, the volume's driver and reclaim policy, the node's zone)"
+    - "the translated claim, mounted by the runner's pause Pod, kubectl get pvc, pod, pv and node (its phase, the driver that provisioned the volume, the node's zone)"
     - "the disk the fixture's CSI driver made, az disk show --ids on the volume's handle in the fixture's MC_ group, read-only (its SKU, IOPS, MB/s and zones)"
     - "the VM of the Pod's node, az vmss show --instance-id or az vm show on its providerID in the fixture's MC_ group, read-only (the host caching Azure attached the disk with)"
     - "after the Pod and the claim are deleted, the volume gone and az disk show answering NotFound"
 expect:
   source: {claim_class: gp3, claim_phase: Pending, class_exists: "false", proof: "checked by dry-run, not built live"}
   # zones and node_zone are recorded, not judged: the fixture's node pool has no zones, and East US takes a nonzonal Premium SSD v2 disk on a nonzonal VM
-  target: {claim_class: gp3, claim_phase: Bound, pod_phase: Running, driver: disk.csi.azure.com, disk_type: PremiumV2_LRS, iops: "3000", throughput: "125", caching: None, reclaim_policy: Delete, disk_after_delete: NotFound, proof: provisioned}
+  # claim_class and reclaim_policy are recorded, not judged: the claim's class is the one translate kept, and the probe refuses a class that doesnt delete its disk,
+  # so disk_after_delete, Azure's own answer after the teardown, is what judges the reclaim
+  target: {claim_phase: Bound, pod_phase: Running, driver: disk.csi.azure.com, disk_type: PremiumV2_LRS, iops: "3000", throughput: "125", caching: None, disk_after_delete: NotFound, proof: provisioned}
   evidence:
     - "https://docs.aws.amazon.com/eks/latest/userguide/create-storage-class.html read 2026-12-30 (type defaults to gp3)"
     - "https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html read 2026-12-30 (gp3 has a baseline of 3,000 IOPS and 125 MiB/s at any size)"

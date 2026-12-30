@@ -187,19 +187,31 @@ probe_components() {
     { say "couldnt read the cluster's Deployments, the answer lists none"; return 1; }
 }
 
-# probe_storage_class takes a kubeconfig, namespace and a claim, and prints the claim, the cluster's StorageClasses, and a claim naming no class
+# probe_storage_class takes a kubeconfig, namespace and a claim, and prints the claim, the cluster's StorageClasses, the claim's events, and a claim naming no class
 # as a server-side dry-run gives it back, with the class the DefaultStorageClass admission named, nothing of the dry-run is stored
 # the claim is one nothing mounts, so its class never makes a disk, and a server-side dry-run of a class checks its schema only, never its parameters,
 # so its fact says dry-run, not built live, the storage-provision probe on setdrift-fixture is the one that has the driver build a disk
+# the claim's events are how the cluster binds it, the PV controller's WaitForFirstConsumer for a claim it holds for a Pod, a provisioning event for one it doesnt,
+# so a claim of a class that exists, with neither yet, isnt read, and gt_probe reads it again
 probe_storage_class() {
-  local kubeconfig=$1 ns=$2 object=$3 claim classes admitted
+  local kubeconfig=$1 ns=$2 object=$3 claim classes admitted events
   claim=$(gt_object_json "$kubeconfig" "$ns" "$object") || return 1
   classes=$(gt_read "the cluster's StorageClasses" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get storageclass -o json) || return 1
+  events=$(gt_read "the events of $object" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get events \
+    --field-selector "involvedObject.kind=PersistentVolumeClaim,involvedObject.name=${object#persistentvolumeclaim/}" -o json) || return 1
+  jq -e '.items | type == "array"' >/dev/null 2>&1 <<<"$events" || { say "couldnt read the events of $object, the answer lists none"; return 1; }
+  if jq -e --argjson classes "$classes" '(.spec.storageClassName // "") as $c | $c != "" and ((.spec.volumeName // "") == "")
+    and ([$classes.items[]? | select(.metadata.name == $c)] | length > 0)' >/dev/null 2>&1 <<<"$claim" &&
+    ! jq -e '[.items[] | .reason // "" | select(test("^(WaitForFirstConsumer|WaitForPodScheduled|Provisioning|ExternalProvisioning|ProvisioningSucceeded)$"))] | length > 0' >/dev/null 2>&1 <<<"$events"; then
+    say "how the cluster binds $object isnt seen yet, it has no binding or provisioning event"
+    return 1
+  fi
   admitted=$(gt_read "the class a claim naming none is given, by a server-side dry-run" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" \
     create --dry-run=server -o json -f - <<<'{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "sd-gt-default-class"},
       "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Gi"}}}}') || return 1
-  jq -cn --argjson claim "$claim" --argjson classes "$classes" --argjson admitted "$admitted" '{claim: $claim, storageclasses: $classes, admitted: $admitted}' ||
-    { say "couldnt read the claim, the classes or the dry-run's answer"; return 1; }
+  jq -cn --argjson claim "$claim" --argjson classes "$classes" --argjson admitted "$admitted" --argjson events "$events" \
+    '{claim: $claim, storageclasses: $classes, admitted: $admitted, events: {items: [$events.items[] | {reason, type, count}]}}' ||
+    { say "couldnt read the claim, the classes, the events or the dry-run's answer"; return 1; }
 }
 
 # gt_classes_delete takes a kubeconfig and a namespace of the run, or none for the whole run, and deletes the StorageClasses the run applied for it,

@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1091,6 +1092,60 @@ func TestExpectedClassComesFromTheCluster(t *testing.T) {
 		}
 		if err := k.checkCopied(); (err == nil) != c.ok {
 			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
+// check a case never judges a target field its probe reads back from what the run applied, by expect.target, expect.options, a same or declared-loss compare,
+// a loss or an also run, while one the cloud or the cluster gives is judged
+func TestTargetFieldsComeFromTheCloud(t *testing.T) {
+	for name, p := range Probes {
+		for _, f := range p.Fields {
+			read := !slices.Contains(p.Applied, f)
+			for _, c := range []struct {
+				how string
+				k   Case
+			}{
+				{"expect.target", Case{Probe: name, Meaning: MeaningExpected, Expect: Expect{Target: Values{f: "x"}}}},
+				{"expect.options", Case{Probe: name, Meaning: MeaningExpected, Expect: Expect{Options: map[string]map[string]string{"a": {f: "x"}}}}},
+				{"a same compare", Case{Probe: name, Meaning: MeaningSame, Compare: []string{f}}},
+				{"a declared loss", Case{Probe: name, Meaning: MeaningDeclaredLoss, Loss: &Loss{Field: f}}},
+				{"an also run", Case{Probe: name, Meaning: MeaningExpected, Compare: []string{f}, Also: []map[string]any{{"meaning": MeaningSame}}}},
+				{"a target probe", Case{Probe: "kind-served", TargetProbe: name, Meaning: MeaningExpected, Expect: Expect{Target: Values{f: "x"}}}},
+			} {
+				if err := c.k.checkSelfRead(); (err == nil) != read {
+					t.Errorf("%s %s by %s: %v", name, f, c.how, err)
+				}
+			}
+		}
+	}
+	// an expected case's compare isnt judged, only its expect.target
+	if err := (&Case{Probe: "storage-class", Meaning: MeaningExpected, Compare: []string{"disk_type"}}).checkSelfRead(); err != nil {
+		t.Errorf("an expected case's compare was judged: %v", err)
+	}
+}
+
+// check the guard fails the storage cases as they were before round 16, each judging fields read back from the translation's claim and class
+func TestOldStorageCasesFail(t *testing.T) {
+	for id, old := range map[string]Values{
+		"storage/aks-default-class-to-eks": {"claim_class": "general-ssd", "claim_phase": "Pending", "class_exists": "true", "provisioner": "ebs.csi.aws.com", "disk_type": "gp3", "binding_mode": "WaitForFirstConsumer"},
+		"storage/aks-premium-v2-claim":     {"claim_class": "managed-csi-premium-v2", "claim_phase": "Pending", "class_exists": "true", "provisioner": "ebs.csi.aws.com", "disk_type": "gp3", "binding_mode": "WaitForFirstConsumer"},
+		"storage/eks-gp3-to-aks":           {"claim_class": "gp3", "claim_phase": "Bound", "driver": "disk.csi.azure.com", "disk_type": "PremiumV2_LRS", "reclaim_policy": "Delete"},
+	} {
+		k, err := LoadCase(filepath.Join("..", "cases", id, "case.yaml"), time.Now())
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		k.Expect.Target = old
+		err = k.checkSelfRead()
+		if err == nil {
+			t.Errorf("%s with its old target loaded", id)
+			continue
+		}
+		for f := range old {
+			if bad := slices.Contains(Probes[k.TargetProbeName()].Applied, f); bad != strings.Contains(err.Error(), " "+f) {
+				t.Errorf("%s: %s judged %v: %v", id, f, bad, err)
+			}
 		}
 	}
 }
