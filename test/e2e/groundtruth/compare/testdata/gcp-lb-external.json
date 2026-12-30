@@ -1,0 +1,7 @@
+{"case":"lb/gke-bare","side":"source","cloud":"gcp","probe":"lb-exposure",
+ "raw":{
+  "service":{"metadata":{"name":"shop","namespace":"sd-gt-abcd1234-lb-gke-bare","uid":"9a8b7c6d-2222-4222-8222-00000000000c"},"spec":{},"status":{"loadBalancer":{"ingress":[{"ip":"203.0.113.7"}]}}},
+  "forwarding_rules":[
+   {"name":"a0000000000000000000000000000000","description":"{\"kubernetes.io/service-name\":\"other/web\"}","loadBalancingScheme":"INTERNAL","IPAddress":"10.128.0.5"},
+   {"name":"a9a8b7c6d22224222822200000000000","description":"{\"kubernetes.io/service-name\":\"sd-gt-abcd1234-lb-gke-bare/shop\"}","loadBalancingScheme":"EXTERNAL","IPAddress":"203.0.113.7"}]
+ }}

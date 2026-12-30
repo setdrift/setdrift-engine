@@ -1,0 +1,32 @@
+id: lb/eks-nlb-class-conflict
+phase: "1"
+covers:
+  - LB3
+  - LB6
+  - eks/translate/loadBalancer/classDefaults
+  - eks/markers/loadBalancerClasses
+source:
+  cloud: aws
+  needs: [lbc]
+  manifest: source.yaml
+  object: service/shop
+probe: lb-exposure
+reads:
+  source:
+    - "the Service's NLB, aws elbv2 describe-load-balancers (its scheme) and the tags of the controller that made it"
+  target:
+    - "the translated Service's load balancer on each target, read the same way, NLB scheme, Azure frontend address or forwarding rule scheme"
+expect:
+  source:
+    exposure: external
+    controller: aws-load-balancer-controller
+  evidence:
+    - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/ read 2026-12-29"
+    - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/ read 2026-12-29"
+translate:
+  targets: [aks, gke]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

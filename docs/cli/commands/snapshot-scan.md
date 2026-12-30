@@ -99,7 +99,7 @@ a secret-like setting
   setdrift-export/clusters/prod/namespaces/shop/configmap/app.yaml  ConfigMap shop/app  data.app.env
 
 secret-like name PGPASSWORD
-  setdrift-export/snapshots/2026-11-16T090000Z-prod.json  Deployment shop/api  spec.template.spec.containers[api].env[PGPASSWORD].value
+  setdrift-export/snapshots/2026-11-16T090000Z-prod-000-7c1a.json  Deployment shop/api  spec.template.spec.containers[api].env[PGPASSWORD].value
 4 files scanned, 2 values look like credentials. Each is in the files in clear: rotate it, then export again
 ```
 

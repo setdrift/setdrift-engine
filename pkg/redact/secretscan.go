@@ -111,7 +111,8 @@ func nestedSecretHits(v any, root bool, labels *Labeler) []Hit {
 	each = func(n any, path string, top bool) {
 		// checking if its a Secret, if so its hits are given under its path and whats in it isnt walked further
 		if !top && coreSecret(n) {
-			var own Labeler
+			// its own numbering, judging from the same budget
+			own := Labeler{budget: labels.judging()}
 			for _, h := range secretHits(n.(map[string]any), &own) {
 				p := h.Path
 				if path != "" {

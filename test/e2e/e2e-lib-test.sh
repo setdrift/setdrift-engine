@@ -159,6 +159,230 @@ expect "the library declares no local the scripts use as a global" \
 # mask hides subscription ids, account ids and addresses
 expect "mask hides ids and addresses" test "$(echo 'sub 00000000-1111-2222-3333-444444444444 acct 123456789012 ip 10.1.2.3' | mask)" = 'sub <id> acct <account> ip <ip>'
 
+# e2e_lock lets one of two racing takers win, on a free lock and on the lock of an ended run, and the loser stops
+locks=$scratch/cache/setdrift-e2e/locks
+cat >"$scratch/taker.sh" <<SCRIPT
+say() { printf '%s\n' "\$*" >&2; }
+source "$here/e2e-lib.sh"
+e2e_lock race || exit 1
+echo won >"$scratch/won.\$\$"
+sleep 2
+SCRIPT
+# race takes how the lock starts, free or ended, runs two takers at once and prints how many won
+race() {
+  rm -rf "$locks" "$scratch"/won.*
+  mkdir -p "$locks"
+  if [[ $1 == ended ]]; then
+    mkdir "$locks/race"
+    bash -c 'echo $$' >"$locks/race/pid"
+  fi
+  XDG_CACHE_HOME=$scratch/cache bash "$scratch/taker.sh" 2>/dev/null &
+  local a=$!
+  XDG_CACHE_HOME=$scratch/cache bash "$scratch/taker.sh" 2>/dev/null &
+  local b=$!
+  wait "$a" || true
+  wait "$b" || true
+  find "$scratch" -maxdepth 1 -name 'won.*' | wc -l | tr -d ' '
+}
+lock_ok=1
+for _ in 1 2 3 4 5; do
+  [[ $(race free) == 1 ]] || lock_ok=0
+  [[ $(race ended) == 1 ]] || lock_ok=0
+done
+expect "one of two racing takers wins a free lock and an ended runs lock" test "$lock_ok" = 1
+expect "a takeover leaves no takeover or stale folder" test -z "$(find "$locks" -maxdepth 1 -name 'race.*')"
+# a holder that is alive keeps its lock, and e2e_unlock leaves a lock another run took
+rm -rf "$locks"
+mkdir -p "$locks/race"
+echo $$ >"$locks/race/pid"
+expect "a live holder keeps its lock" not env XDG_CACHE_HOME="$scratch/cache" bash "$scratch/taker.sh"
+expect "e2e_unlock leaves a lock this run doesnt hold" bash -c "say() { :; }; source '$here/e2e-lib.sh'; e2e_lock_dir='$locks/race'; echo 1 >'$locks/race/pid'; e2e_unlock; test -d '$locks/race'"
+# a lock folder with no pid yet is held for e2e_lock_grace, 60 seconds, the grace lock_held in testclusters.sh gives it too, then taken over
+# ago takes seconds and prints that time ago for touch -t, BSD date then GNU date
+ago() { date -v-"$1"S +%Y%m%d%H%M.%S 2>/dev/null || date -d "-$1 sec" +%Y%m%d%H%M.%S; }
+rm -rf "$locks"
+mkdir -p "$locks/race"
+touch -t "$(ago 30)" "$locks/race"
+expect "a lock folder 30 seconds old with no pid yet is held" not env XDG_CACHE_HOME="$scratch/cache" bash "$scratch/taker.sh"
+expect "the grace of a lock folder with no pid is 60 seconds" test "${e2e_lock_grace:-}" = 60
+touch -t "$(ago 90)" "$locks/race"
+expect "a lock folder 90 seconds old with no pid is taken over" env XDG_CACHE_HOME="$scratch/cache" bash "$scratch/taker.sh"
+# a takeover writes the new lock's pid before it removes its .takeover folder, so a reader always finds one of them with a pid
+rm -rf "$locks" "$scratch/order"
+mkdir -p "$locks/race"
+bash -c 'echo $$' >"$locks/race/pid"
+expect "a takeover writes the pid before it removes .takeover" bash -c "
+  say() { :; }
+  source '$here/e2e-lib.sh'
+  rm() { if [[ \${!#} == *.takeover ]]; then if [[ -s \${!#%.takeover}/pid ]]; then echo pid-first >>'$scratch/order'; else echo pid-late >>'$scratch/order'; fi; fi; command rm \"\$@\"; }
+  XDG_CACHE_HOME='$scratch/cache' e2e_lock race && [[ \$(cat '$scratch/order') == pid-first ]]"
+rm -rf "$locks"
+
+# e2e_mkdir_once lets exactly one of many racers make a folder, which the mkdir of uutils coreutils doesnt, and fails on one already there
+mk_ok=1
+for _ in 1 2 3 4 5; do
+  rm -rf "$scratch/once" "$scratch"/made.*
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    (e2e_mkdir_once "$scratch/once" && : >"$scratch/made.$i") &
+  done
+  wait
+  [[ $(find "$scratch" -maxdepth 1 -name 'made.*' | wc -l | tr -d ' ') == 1 ]] || mk_ok=0
+done
+expect "one of 16 racers makes a folder with e2e_mkdir_once" test "$mk_ok" = 1
+expect "e2e_mkdir_once fails on a folder already there" not e2e_mkdir_once "$scratch/once"
+# every test and set of a lock in the library goes through e2e_mkdir_once, never a bare mkdir
+expect "the library takes no lock with a bare mkdir" not grep -nE '(^|[^_])mkdir "\$(dir|1)' "$here/e2e-lib.sh"
+
+# the class of an EKS cluster's NLB is the one it serves, a standard cluster with the AWS Load Balancer Controller its, Auto Mode's otherwise
+# kubectl stands in for the cluster's CRDs and CSIDrivers, named in FAKE_CRDS, failing when FAKE_CRDS is fail, or on the one in FAKE_CRD_FAIL alone
+kubectl() {
+  [[ ${FAKE_CRDS:-} == fail ]] && return 1
+  [[ -n ${FAKE_CRD_FAIL:-} && " $* " == *" get "*" $FAKE_CRD_FAIL "* ]] && return 1
+  local crd
+  for crd in ${FAKE_CRDS:-}; do [[ " $* " == *" get crd $crd "* || " $* " == *" get csidriver $crd "* ]] && echo "x/$crd"; done
+  return 0
+}
+expect "a cluster with the AWS Load Balancer Controller and no Auto Mode gets its class" \
+  test "$(FAKE_CRDS=targetgroupbindings.elbv2.k8s.aws e2e_eks_nlb_class shop)" = service.k8s.aws/nlb
+expect "an Auto Mode cluster gets Auto Mode's class" test "$(FAKE_CRDS=nodeclasses.eks.amazonaws.com e2e_eks_nlb_class shop)" = eks.amazonaws.com/nlb
+expect "an Auto Mode cluster that also runs the controller keeps Auto Mode's class" \
+  test "$(FAKE_CRDS="nodeclasses.eks.amazonaws.com targetgroupbindings.elbv2.k8s.aws" e2e_eks_nlb_class shop)" = eks.amazonaws.com/nlb
+nlb_fails() { ! FAKE_CRDS=fail e2e_eks_nlb_class shop >/dev/null; }
+expect "a cluster whose CRDs cant be read fails the pick" nlb_fails
+nlb_auto_unread() { ! FAKE_CRDS=targetgroupbindings.elbv2.k8s.aws FAKE_CRD_FAIL=nodeclasses.eks.amazonaws.com e2e_eks_nlb_class shop >/dev/null; }
+expect "a cluster whose Auto Mode CRD cant be read fails the pick, never takes it for a standard one" nlb_auto_unread
+# the EBS provisioner is the one whose CSIDriver the cluster has, never a guess
+expect "a cluster with the EBS CSI driver's CSIDriver gets its provisioner" test "$(FAKE_CRDS=ebs.csi.aws.com e2e_eks_ebs_provisioner shop)" = ebs.csi.aws.com
+expect "a cluster with Auto Mode's CSIDriver gets Auto Mode's provisioner" test "$(FAKE_CRDS=ebs.csi.eks.amazonaws.com e2e_eks_ebs_provisioner shop)" = ebs.csi.eks.amazonaws.com
+ebs_none() { ! FAKE_CRDS=nodeclasses.eks.amazonaws.com e2e_eks_ebs_provisioner shop >/dev/null 2>&1; }
+expect "a cluster with neither CSIDriver fails the pick, even with Auto Mode's NodeClass CRD, it never falls back" ebs_none
+ebs_both() { ! FAKE_CRDS="ebs.csi.aws.com ebs.csi.eks.amazonaws.com" e2e_eks_ebs_provisioner shop >/dev/null 2>&1; }
+expect "a cluster with both CSIDrivers fails the pick" ebs_both
+ebs_csi_unread() { ! FAKE_CRDS=ebs.csi.eks.amazonaws.com FAKE_CRD_FAIL=ebs.csi.aws.com e2e_eks_ebs_provisioner shop >/dev/null 2>&1; }
+expect "a cluster whose EBS CSI driver's CSIDriver cant be read fails the pick" ebs_csi_unread
+ebs_auto_unread() { ! FAKE_CRDS=ebs.csi.aws.com FAKE_CRD_FAIL=ebs.csi.eks.amazonaws.com e2e_eks_ebs_provisioner shop >/dev/null 2>&1; }
+expect "a cluster whose Auto Mode CSIDriver cant be read fails the pick" ebs_auto_unread
+unset -f kubectl
+
+# kubectl stands in for the claims of a namespace, each in FAKE_PVCS as name=phase, failing on the one in FAKE_PVC_FAIL
+kubectl() {
+  local c
+  [[ -n ${FAKE_PVC_FAIL:-} && " $* " == *" get pvc $FAKE_PVC_FAIL "* ]] && return 1
+  for c in ${FAKE_PVCS:-}; do [[ " $* " == *" get pvc ${c%%=*} "* ]] && printf '%s' "${c#*=}"; done
+  return 0
+}
+claims_bound() { FAKE_PVCS="scratch=Bound data-db-0=Bound" e2e_claims_bound shop sd-apps scratch data-db-0; }
+expect "claims all Bound are bound" claims_bound
+claims_pending() { ! FAKE_PVCS="scratch=Bound data-db-0=Pending" e2e_claims_bound shop sd-apps scratch data-db-0; }
+expect "a Pending claim isnt bound" claims_pending
+claims_missing() { ! FAKE_PVCS="scratch=Bound" e2e_claims_bound shop sd-apps scratch data-db-0; }
+expect "a missing claim isnt bound" claims_missing
+claims_unread() { ! FAKE_PVCS="scratch=Bound data-db-0=Bound" FAKE_PVC_FAIL=data-db-0 e2e_claims_bound shop sd-apps scratch data-db-0; }
+expect "a claim that cant be read isnt bound" claims_unread
+unset -f kubectl
+
+# a cloud call that hangs, a program on PATH like aws, which also starts a child that hangs, as a CLI's helper would
+mkdir -p "$scratch/bin"
+printf '#!/usr/bin/env bash\nsleep 300 &\nsleep 300\n' >"$scratch/bin/hungcloud"
+printf '#!/usr/bin/env bash\necho answered\n' >"$scratch/bin/quickcloud"
+# stubborncloud ignores TERM, so only a KILL stops it
+printf '#!/usr/bin/env bash\ntrap "" TERM\nsleep 300 &\nwait\n' >"$scratch/bin/stubborncloud"
+chmod +x "$scratch/bin/hungcloud" "$scratch/bin/quickcloud" "$scratch/bin/stubborncloud"
+# cut takes a command and succeeds when it fails within 10 seconds, the deadline being 2
+cut_within() {
+  local start rc=0
+  start=$(date +%s)
+  PATH="$scratch/bin:$PATH" E2E_CLI_DEADLINE=2 "$@" >/dev/null 2>&1 || rc=$?
+  ((rc != 0 && $(date +%s) - start < 10))
+}
+expect "a hung cloud call is cut by its deadline and fails" cut_within e2e_deadline hungcloud list
+expect "a quick cloud call passes through its deadline with its answer" test "$(PATH="$scratch/bin:$PATH" e2e_deadline quickcloud)" = answered
+deadline_status() { local rc=0; e2e_deadline false || rc=$?; ((rc == 1)); }
+expect "a cloud call's own failure keeps its status" deadline_status
+no_timeout() { ! PATH=/nonexistent "$BASH" -c 'source "$1"; e2e_deadline true' _ "$here/e2e-lib.sh" 2>/dev/null; }
+expect "without timeout or gtimeout a cloud call fails, never runs without a deadline" no_timeout
+# fx_aws, the fixture sweep's aws, runs under the deadline
+fx_aws_cut() {
+  local rc=0 start
+  start=$(date +%s)
+  (
+    source "$here/fixture-cloud.sh"
+    fx_region=us-east-2 fx_profile=""
+    ln -sf "$scratch/bin/hungcloud" "$scratch/bin/aws"
+    PATH="$scratch/bin:$PATH" E2E_CLI_DEADLINE=2 fx_aws ec2 describe-volumes >/dev/null 2>&1
+  ) || rc=$?
+  rm -f "$scratch/bin/aws"
+  ((rc != 0 && $(date +%s) - start < 10))
+}
+expect "a hung aws call of the fixture sweep is cut by its deadline" fx_aws_cut
+# the fixture sweep's gcloud and az lists run under the deadline too
+fx_list_cut() {
+  local cli=$1 rc=0 start
+  shift
+  start=$(date +%s)
+  (
+    source "$here/fixture-lib.sh"
+    source "$here/fixture-cloud.sh"
+    : >"$scratch/rec"
+    fx_project=shop fx_gcp_kinds=forwarding-rules account=shop fixture_node_rg=MC_shop
+    ln -sf "$scratch/bin/hungcloud" "$scratch/bin/$cli"
+    PATH="$scratch/bin:$PATH" E2E_CLI_DEADLINE=2 "$@" >/dev/null 2>&1
+  ) || rc=$?
+  rm -f "$scratch/bin/$cli"
+  ((rc != 0 && $(date +%s) - start < 10))
+}
+expect "a hung gcloud list of the fixture sweep is cut by its deadline" fx_list_cut gcloud fx_gcp_found "$scratch/rec"
+expect "a hung az resource list of the fixture inventory is cut by its deadline" fx_list_cut az fx_azure_inventory
+
+# the watchdog, past its limit, stops a run hung on a cloud call, and its cleanup still sweeps, then downs
+cat >"$scratch/run.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$1"
+say() { printf '%s\n' "$*" >&2; }
+log=$2
+cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  e2e_cleanup_begins
+  echo swept >>"$log"
+  echo down >>"$log"
+  exit "$rc"
+}
+e2e_traps cleanup
+e2e_watchdog "${3:-2}"
+# a hung call whose failure the run goes past, so only the watchdog's signal to the run itself ends it
+out=$(stubborncloud) || true
+echo "not cut: $out" >>"$log"
+e2e_done=1
+SH
+watchdog_cuts() {
+  local start rc=0
+  start=$(date +%s)
+  PATH="$scratch/bin:$PATH" E2E_KILL_GRACE=2 bash "$scratch/run.sh" "$here/e2e-lib.sh" "$scratch/wd.log" 2 2>/dev/null || rc=$?
+  ((rc != 0 && $(date +%s) - start < 20)) && test "$(cat "$scratch/wd.log")" = "$(printf 'swept\ndown')"
+}
+expect "past its limit the watchdog stops a hung run, which fails, and its cleanup sweeps then downs" watchdog_cuts
+cat >"$scratch/ok.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$1"
+say() { printf '%s\n' "$*" >&2; }
+log=$2
+cleanup() { local rc=$?; rc=$(e2e_rc "$rc"); e2e_cleanup_begins; echo "cleaned $rc" >>"$log"; sleep 4 && echo "after $rc" >>"$log"; exit "$rc"; }
+e2e_traps cleanup
+e2e_watchdog 2
+e2e_done=1
+SH
+watchdog_spares_cleanup() {
+  local rc=0
+  # a cleanup's processes ignore TERM, as e2e_cleanup_begins does, so a watchdog left going would KILL its sleep past a grace of 1
+  E2E_KILL_GRACE=1 bash "$scratch/ok.sh" "$here/e2e-lib.sh" "$scratch/ok.log" 2>/dev/null || rc=$?
+  ((rc == 0)) && test "$(cat "$scratch/ok.log")" = "$(printf 'cleaned 0\nafter 0')"
+}
+expect "a run that ends in time passes, and the watchdog never cuts its cleanup" watchdog_spares_cleanup
+unset -f kubectl
+
 if ((fails > 0)); then
   say "$fails failed"
   exit 1

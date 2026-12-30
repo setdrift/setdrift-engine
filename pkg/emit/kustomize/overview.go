@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/finding"
 	"setdrift.io/setdrift-engine/pkg/lifecycle"
 	"setdrift.io/setdrift-engine/pkg/portability"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -72,6 +73,12 @@ type Overview struct {
 	AWSAuthLeftOut bool
 	// AWSAuthUnread tells if kube-system's aws-auth has the AWS_AUTH_ROLES_UNREAD finding, its mapRoles couldnt be read, so it was kept as written and may still map the source's node roles
 	AWSAuthUnread bool
+	// Incomplete are the findings that mean the export lacks what the source holds, each as "<message> (<CODE>)", for README.md, see finding.Incomplete
+	// a message ending with an error a cluster gave is written as finding.Safe gives it, without the error's text
+	// export exits 3 for them unless --allow-incomplete is given
+	Incomplete []string
+	// Warnings are the findings shown as warnings, each as "<message> (<CODE>)", with the resource first for one on a resource, for README.md, see finding.Warning
+	Warnings []string
 }
 
 // Held is a resource written to redacted/ for a secret value in its manifest
@@ -90,6 +97,8 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 	// going through the snapshot's own findings first, the per-namespace ones like TERMINATED_PODS_TO_CLEANUP and JOBS_WITHOUT_TTL name their namespace themselves
 	for _, f := range s.GetFindings() {
 		cleanup[f.GetCode()] = append(cleanup[f.GetCode()], f.GetMessage())
+		// invoking listed to keep it when its incomplete or a warning, its defined below
+		o.listed(f, "")
 	}
 	// going through every resource the snapshot read
 	for _, r := range s.GetResources() {
@@ -103,6 +112,8 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 		for _, f := range ShownFindings(r) {
 			// invoking qualified to name r, its defined below
 			cleanup[f.GetCode()] = append(cleanup[f.GetCode()], fmt.Sprintf("%s %s: %s", r.Kind, qualified(r), f.GetMessage()))
+			// invoking listed to keep it when its incomplete or a warning, naming r, its defined below
+			o.listed(f, r.Kind+" "+qualified(r))
 			// checking if its the node roles left out of aws-auth, if so theyre named, and invoking EmptyAWSAuth to tell if aws-auth was left out too, its defined in kustomize.go
 			if f.GetCode() == awsAuthNodeRolesDropped {
 				o.NodeRoles = append(o.NodeRoles, f.GetNames()...)
@@ -160,6 +171,49 @@ func NewOverview(s *snapshotv1alpha1.Snapshot, unmanagedOnly bool) Overview {
 	// sorting the held back resources by name
 	sort.Slice(o.HeldBack, func(i, j int) bool { return o.HeldBack[i].Resource < o.HeldBack[j].Resource })
 	return o
+}
+
+// listed takes a finding and the resource its on, empty for one about the read itself, and keeps it in Incomplete or Warnings by its class
+// invoking finding.Of for the class, its defined in pkg/finding/finding.go, a code without one is a warning
+// the line, on the terminal and in README.md alike, has finding.Safe's wording, so a message ending with an error a cluster gave has the reason class in place of the error's text
+// invoking shownText on the wording too, its defined below, for a credential a message quotes some other way
+func (o *Overview) listed(f *snapshotv1alpha1.Finding, on string) {
+	l := shownText(finding.Safe(f.GetCode(), f.GetMessage())) + " (" + f.GetCode() + ")"
+	// checking if its about a resource, if so the resource goes first
+	if on != "" {
+		l = on + ": " + l
+	}
+	// checking the finding's class, the others are shown by a section of their own or stay in the snapshot
+	switch finding.Of(f.GetCode()).Class {
+	case finding.Incomplete:
+		o.Incomplete = append(o.Incomplete, l)
+	case finding.Warning:
+		o.Warnings = append(o.Warnings, l)
+	}
+}
+
+// shownText takes a finding's wording and gives it back with each credential replaced by redact.Placeholder, on one line, the summary cuts each line to two terminal lines
+// invoking redact.Message, its defined in pkg/redact/message.go, it fails closed, a line that names a credential-like key, flag or auth scheme loses the rest after it
+func shownText(msg string) string {
+	return strings.Join(strings.Fields(redact.Message(msg)), " ")
+}
+
+// incompleteMarkdown builds README.md's section on what the export lacks, empty when it lacks nothing
+func (o Overview) incompleteMarkdown() string {
+	// checking if the export is complete, if so theres no section
+	if len(o.Incomplete) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	// invoking text.Plural for the count, its defined in internal/text/text.go
+	fmt.Fprintf(&b, "\n## Incomplete export\n\n"+
+		"SetDrift couldn't read everything (%s), so applying this export\n"+
+		"leaves out what it lacks. Fix each one and export again:\n\n", text.Plural(len(o.Incomplete), "finding", "findings"))
+	// adding a line for each, invoking prose so no name in a message starts markup, its defined in manifest.go
+	for _, l := range o.Incomplete {
+		fmt.Fprintf(&b, "- %s\n", prose(l))
+	}
+	return b.String()
 }
 
 // regionBound adds the values in r's manifest bound to one region or account, each once
@@ -229,7 +283,7 @@ func Grouped(entries []string) string {
 // markdown builds the overview's section of README.md, empty when the overview found no item to list
 func (o Overview) markdown() string {
 	// invoking ByHandCount, its defined above, and checking if every list is empty, if so theres no section
-	if o.ByHandCount() == 0 && len(o.HeldBack) == 0 && o.Secrets == 0 && len(o.Cleanup) == 0 && len(o.RegionBound) == 0 && len(o.Hooks) == 0 && len(o.NodeRoles) == 0 && !o.AWSAuthUnread {
+	if o.ByHandCount() == 0 && len(o.HeldBack) == 0 && o.Secrets == 0 && len(o.Cleanup) == 0 && len(o.RegionBound) == 0 && len(o.Hooks) == 0 && len(o.NodeRoles) == 0 && !o.AWSAuthUnread && len(o.Warnings) == 0 {
 		return ""
 	}
 	var b strings.Builder
@@ -307,6 +361,15 @@ func (o Overview) markdown() string {
 		// adding a line for each value
 		for _, v := range o.RegionBound {
 			fmt.Fprintf(&b, "- %s\n", v)
+		}
+		b.WriteString("\n")
+	}
+	// checking if there are warnings, if so each gets a line
+	if len(o.Warnings) > 0 {
+		b.WriteString("**Warnings:**\n\n")
+		// adding a line for each warning, invoking prose so no name in a message starts markup, its defined in manifest.go
+		for _, w := range o.Warnings {
+			fmt.Fprintf(&b, "- %s\n", prose(w))
 		}
 		b.WriteString("\n")
 	}

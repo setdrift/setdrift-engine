@@ -1,6 +1,6 @@
 # Kubernetes permissions
 
-Every Kubernetes API request SetDrift makes, by API group, resource and verb, with the command that makes it, what it feeds and what happens without it. This applies to any cluster; on EKS, AKS and GKE the cloud's own access controls can grant the same permissions (see [AWS](aws.md), [Azure](azure.md) and [Google Cloud](gcp.md)). The in-cluster agent's permissions, which its Helm chart grants, are in [Agent](../../agent/index.md#permissions).
+Every Kubernetes API request SetDrift makes, by API group, resource and verb, with the command that makes it, what it feeds and what happens without it. This applies to any cluster; on EKS, AKS and GKE the cloud's own access controls can grant the same permissions (see [AWS](aws.md), [Azure](azure.md) and [Google Cloud](gcp.md)). The in-cluster agent's permissions, which its Helm chart grants, are in [Agent permissions](../../agent/permissions.md).
 
 SetDrift only reads, except `verify`'s server-side apply with `dryRun=All`, which the API server checks and then discards, so the cluster stays as it was. No command uses `watch`, `create` (other than the self-review requests below, which the API server doesn't store), `update` or `delete`.
 
@@ -14,7 +14,7 @@ SetDrift only reads, except `verify`'s server-side apply with `dryRun=All`, whic
 | (none) | `/api`, `/apis` | `get` | discovery, which resource types the cluster serves, read once as aggregated discovery | the command stops |
 | `authentication.k8s.io` | `selfsubjectreviews` | `create` | who the cluster says you are, named in every refusal (Kubernetes 1.28 and later) | the name comes from the refusal message instead |
 | `authorization.k8s.io` | `selfsubjectaccessreviews` | `create` | telling which namespaces you can read, by asking whether you may list ConfigMaps, Pods or Deployments in each | an unanswered check counts as yes, and a refused list is reported |
-| `authorization.k8s.io` | `selfsubjectrulesreviews` | `create` | saying what you may list in a namespace, when a type is refused there | the refusal is reported without the hint |
+| `authorization.k8s.io` | `selfsubjectrulesreviews` | `create` | saying what you may list in a namespace, when a type is refused there, and in which namespaces to read a type refused across the cluster | the refusal is reported without the hint, and the type is tried in every namespace |
 
 Every signed-in user already has these. The built-in `system:discovery`, `system:public-info-viewer` and `system:basic-user` ClusterRoles allow them, so they need no grant.
 

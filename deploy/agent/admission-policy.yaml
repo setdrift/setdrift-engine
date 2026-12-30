@@ -1,4 +1,4 @@
-# a sample of two admission policies that keep the SetDrift agent to what you approved, docs/agent/guardrails.md explains them
+# a sample of two admission policies that keep the SetDrift agent to what you approved, docs/agent/permissions.md explains them
 # setdrift-agent-images lets a pod in the setdrift namespace run only the agent images you list here, by digest
 # setdrift-agent-rbac refuses any RoleBinding or ClusterRoleBinding that names the agent's ServiceAccount, except the chart's own,
 # and any change to the agent's ClusterRole that reaches Secrets or adds a verb past get, list and watch
