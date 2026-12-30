@@ -155,6 +155,8 @@ func (t *translator) redundantTier(src, tt *capability.StorageTier, iops, thr in
 	}
 	r := *tt
 	r.Class, r.Performance = *tt.Redundant, tt.RedundantPerformance
+	// what a node needs to attach the tier's zonal class isnt what the redundant class needs, so its note isnt carried onto it
+	r.Attach = ""
 	// invoking holdsFloor to check the class written, not the tier's main class the floor was checked on
 	if !holdsFloor(src, &r, iops, thr) {
 		return nil

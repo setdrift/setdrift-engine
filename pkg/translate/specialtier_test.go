@@ -8,7 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
 // ebsClass gives back an EBS StorageClass named fast with the parameters given
@@ -142,6 +145,50 @@ func TestAttachNote(t *testing.T) {
 	// a tier any node attaches says nothing
 	if n := notes(translateObjs(t, platform.AKS, platform.EKS, nil, Source{Mode: ModeMatch}, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: PremiumV2_LRS}")); strings.Contains(n, zonal) {
 		t.Errorf("to EKS: %q", n)
+	}
+}
+
+// check the add-default write in defaultClass says a zonal tier attaches only in a zone, on a target variant with no default class whose general-ssd tier is zonal
+// no shipped map reaches it today, only EKS's variants come with no default class and its tiers attach anywhere, so the test gives AKS's variants none
+func TestAttachNoteAddDefault(t *testing.T) {
+	m := load(t)
+	for i := range m.For(platform.AKS).Variants {
+		m.For(platform.AKS).Variants[i].NoDefaultClass = true
+	}
+	claim := "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\nspec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 20Gi}}}"
+	src := Source{Profile: &targetprofile.Profile{Target: targetprofile.Target{Platform: "aks", NoDefaultClass: true}}}
+	r, err := Translate([]*unstructured.Unstructured{u(t, claim)}, platform.GKE, platform.AKS, m, nil, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := notes(r)
+	if !strings.Contains(n, "marked the default, so they bind") || !strings.Contains(n, "StorageClass general-ssd: in most regions with availability zones") {
+		t.Errorf("the class add-default wrote has no attach note: %q", n)
+	}
+}
+
+// check a zone-redundant class source-floor writes carries no attach note of the tier's zonal class, which its disks dont have
+// no shipped tier has both today, so the test gives GKE's general-ssd tier one
+func TestAttachNoteRedundant(t *testing.T) {
+	const zonal = "ZONAL CLASS ONLY"
+	m := load(t)
+	for i, tt := range m.For(platform.GKE).Translate.Storage {
+		if tt.Tier == "general-ssd" {
+			m.For(platform.GKE).Translate.Storage[i].Attach = zonal
+		}
+	}
+	tr := func(class, mode string) (map[string]any, string) {
+		r, err := Translate([]*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\n"+class)}, platform.AKS, platform.GKE, m, nil, Source{Mode: mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return opAt(patchFor(r, "StorageClass", "fast"), "/parameters").Value.(map[string]any), notes(r)
+	}
+	if p, n := tr("provisioner: disk.csi.azure.com\nparameters: {skuName: Premium_ZRS}", ModeSourceFloor); p["replication-type"] != "regional-pd" || strings.Contains(n, zonal) {
+		t.Errorf("the regional class: %+v %q", p, n)
+	}
+	if _, n := tr("provisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_LRS}", ModeMatch); !strings.Contains(n, zonal) {
+		t.Errorf("the zonal class has no attach note: %q", n)
 	}
 }
 
