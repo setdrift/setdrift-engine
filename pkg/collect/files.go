@@ -264,9 +264,23 @@ const helmReason = ", which renders a Helm chart, and the read never runs helm"
 var helmFields = map[string]bool{"helmCharts": true, "helmGlobals": true, "helmChartInflationGenerator": true}
 
 // kustomization reads the Kustomization at path, and gives back why its refused, or why it builds something other than the files in the tree and so has to be built
-// its refused when it doesnt parse, renders Helm, names anything kustomize would fetch remotely, or lists a resource outside the directory read
+// its refused when its over the manifest file cap, doesnt parse, renders Helm, names anything kustomize would fetch remotely, or lists a resource outside the directory read
 func (f FileSource) kustomization(path string) (reason, build string, err error) {
-	data, err := os.ReadFile(path) //#nosec G304 -- a Kustomization in the directory the user named
+	file, err := os.Open(path) //#nosec G304 -- a Kustomization in the directory the user named
+	if err != nil {
+		return "", "", err
+	}
+	defer file.Close()
+	fi, err := file.Stat()
+	if err != nil {
+		return "", "", err
+	}
+	// checking if its over the manifest file cap, if so its refused before its read into memory
+	if fi.Size() > maxManifestFile {
+		return fmt.Sprintf("it is %d MiB, more than a manifest file can be (%d MiB)", fi.Size()>>20, maxManifestFile>>20), "", nil
+	}
+	// reading it, limited in case it grows while being read
+	data, err := io.ReadAll(io.LimitReader(file, maxManifestFile))
 	if err != nil {
 		return "", "", err
 	}

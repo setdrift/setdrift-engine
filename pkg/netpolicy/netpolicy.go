@@ -504,18 +504,26 @@ func kindnetEnforces(o *unstructured.Unstructured) bool {
 		return false
 	}
 	cs, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
-	// going over the Pod template's containers, looking for a kindnetd image of kind's with a date tag
+	// going over the Pod template's containers, looking for a kindnetd image, kind's is kindest/kindnetd with a date tag
 	for _, c := range cs {
 		cm, _ := c.(map[string]any)
 		img, _ := cm["image"].(string)
-		// checking if its kindnetd, if not its skipped
-		if !strings.Contains(img, "kindnetd:") {
+		// invoking imageref.Split for the path and tag, its defined in internal/imageref/imageref.go, it drops the registry and a digest
+		path, tag := imageref.Split(img)
+		// checking if its a kindnetd image, by the path's last part, if not its skipped
+		if path != "kindnetd" && !strings.HasSuffix(path, "/kindnetd") {
 			continue
 		}
-		tag := img[strings.LastIndex(img, ":")+1:]
 		date, _, _ := strings.Cut(strings.TrimPrefix(tag, "v"), "-")
-		// checking if the tag is a date older than the first that enforces, if so it only routes
-		if len(date) == len(kindnetPolicySince) && strings.Trim(date, "0123456789") == "" && date < kindnetPolicySince {
+		// checking if the tag is a date, like kind's v20240813-c6f155d6, if so it enforces only from the first date that does
+		if len(date) == len(kindnetPolicySince) && strings.Trim(date, "0123456789") == "" {
+			if date < kindnetPolicySince {
+				return false
+			}
+			continue
+		}
+		// checking if its kind's image with no date to read, like a digest-only pin or latest, if so its taken as only routing, the fail-safe reading
+		if path == "kindest/kindnetd" {
 			return false
 		}
 	}
