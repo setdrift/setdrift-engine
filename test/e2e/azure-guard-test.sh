@@ -382,14 +382,26 @@ case "$1 $2 $3" in
       *) notfound ;;
     esac
     ;;
-  "network lb show")
-    [[ $(flag -n "$@") == kubernetes-internal ]] || notfound
-    printf '{"frontendIPConfigurations": [{"name": "%s"}, {"name": "%s-snet"}, {"name": "%s"}, {"name": "%s"}],
-      "loadBalancingRules": [{"name": "%s-TCP-80"}, {"name": "%s-TCP-80"}, {"name": "%s-TCP-80"}, {"name": "%s0-TCP-80"}],
-      "probes": [{"name": "%s-TCP-80"}]}\n' "$FAKE_FE" "$FAKE_FE" "$FAKE_LIVE_FE" "$FAKE_OTHER_FE" "$FAKE_FE" "$FAKE_LIVE_FE" "$FAKE_OTHER_FE" "$FAKE_FE" "$FAKE_FE"
-    ;;
   "network private-link-service list") echo "${FAKE_PLS:-[]}" ;;
   "rest --method get" | "rest --method put" | "rest --method delete")
+    # the load balancer kubernetes-internal through ARM, read and written whole, a PUT logged only when its If-Match is the etag the GET gave,
+    # FAKE_LB_RACED when cloud-provider-azure wrote it in between
+    if [[ $(flag --url "$@") == */loadBalancers/* ]]; then
+      n=$(flag --url "$@") n=${n%%\?*} n=${n##*/}
+      [[ $n == kubernetes-internal ]] || notfound
+      if [[ $3 == get ]]; then
+        printf '{"name": "%s", "etag": "W/\\"lb-1\\"", "properties": {"frontendIPConfigurations": [{"name": "%s"}, {"name": "%s-snet"}, {"name": "%s"}, {"name": "%s"}],
+          "loadBalancingRules": [{"name": "%s-TCP-80"}, {"name": "%s-TCP-80"}, {"name": "%s-TCP-80"}, {"name": "%s0-TCP-80"}],
+          "probes": [{"name": "%s-TCP-80"}]}}\n' "$n" "$FAKE_FE" "$FAKE_FE" "$FAKE_LIVE_FE" "$FAKE_OTHER_FE" "$FAKE_FE" "$FAKE_LIVE_FE" "$FAKE_OTHER_FE" "$FAKE_FE" "$FAKE_FE"
+        exit 0
+      fi
+      [[ $3 == put ]] || { echo "unexpected az $*" >&2; exit 1; }
+      etag='W/"lb-1"'
+      [[ -n ${FAKE_LB_RACED:-} ]] && etag='W/"lb-2"'
+      [[ $(jq -r '.["If-Match"] // ""' <<<"$(flag --headers "$@")") == "$etag" ]] || { echo "ERROR: (PreconditionFailed) The etag doesnt match." >&2; exit 3; }
+      echo "$*" >>"$FAKE_DELETES"
+      exit 0
+    fi
     # a security rule through ARM, by its name at the end of the url, a GET answers its destinations and etag, a PUT or DELETE is logged
     # only when its If-Match is that etag, the rule raced changing in between, as ARM's precondition fails
     n=$(flag --url "$@") n=${n%%\?*} n=${n##*/} etag="W/\"$n-1\""
@@ -415,7 +427,7 @@ case "$1 $2 $3" in
     [[ $(jq -r '.["If-Match"] // ""' <<<"$(flag --headers "$@")") == "$etag" ]] || { echo "ERROR: (PreconditionFailed) The etag doesnt match." >&2; exit 3; }
     echo "$*" >>"$FAKE_DELETES"
     ;;
-  "resource delete "* | "network lb "*) echo "$*" >>"$FAKE_DELETES" ;;
+  "resource delete "*) echo "$*" >>"$FAKE_DELETES" ;;
   *) echo "unexpected az $*" >&2; exit 1 ;;
 esac
 FAKE
@@ -467,6 +479,8 @@ ln=$(lower "$n")
 } >"$gt_work/azure-start.jsonl"
 [[ $(guard_gt_lbname "$uid") == "$fe" ]] || { say "FAILED: guard_gt_lbname gave $(guard_gt_lbname "$uid"), want $fe"; fails=$((fails + 1)); }
 guard_fn=guard_gt_delete
+# the deletes the ground-truth cases log start after this line of the log
+gtfrom=$(($(wc -l <"$log") + 1))
 
 # the lock, first not held, then held by another process, then by this one
 refused "anything, without the fixture's lock" address "$ip/ip-run"
@@ -563,6 +577,19 @@ allowed "the run's probe" 1 lb-probe "$lb|probe|$fe-TCP-80"
 allowed "the run's frontend, no Private Link service using it" 1 lb-frontend "$lb|frontend-ip|$fe"
 allowed "the run's frontend in a subnet" 1 lb-frontend "$lb|frontend-ip|$fe-snet"
 allowed "a rule of the run that's already gone, deleting nothing" 0 lb-rule "$lb|rule|$fe-TCP-81"
+FAKE_LB_RACED=1 refused "the run's rule, when the load balancer changed since it was read, its etag no longer matching" lb-rule "$lb|rule|$fe-TCP-80"
+# a load balancer goes back whole, so only with If-Match on the etag read, with only the run's part taken out, never through az network lb
+lbputs=$(tail -n "+$gtfrom" "$log" | grep 'rest --method put .*/loadBalancers/' || true)
+if [[ $(grep -c . <<<"$lbputs") == 4 ]] && ! grep -vq -- '--headers {"If-Match":"W/\\"lb-1\\""}' <<<"$lbputs" &&
+  grep '/loadBalancers/kubernetes-internal?.*' <<<"$lbputs" | head -1 | sed -n 's/.* --body \(.*\) --output none$/\1/p' |
+    jq -e --arg f "$fe" --arg l "$live_fe" --arg o "$other_fe" '(.properties.loadBalancingRules | map(.name)) == ["\($l)-TCP-80", "\($o)-TCP-80", "\($f)0-TCP-80"]
+      and (.properties.frontendIPConfigurations | length) == 4 and (.properties.probes | length) == 1 and (has("etag") | not)' >/dev/null &&
+  ! grep -q '^network lb' "$log"; then
+  say "ok: every load balancer change names the etag it read in If-Match, and took only the run's part out"
+else
+  say "FAILED: a load balancer change didnt name the etag it read, or took more than the run's part"
+  fails=$((fails + 1))
+fi
 allowed "a security rule whose only destination was the run's" 1 nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_only"
 allowed "a security rule whose destinations were all the run's" 1 nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_two"
 allowed "a security rule shared with another Service, losing only the run's address" 1 nsg-rule "$nsg|rule|k8s-azure-lb_allow_IPv4_shared"
@@ -581,7 +608,7 @@ else
   say "ok: the shared security rules kept 10.224.0.20 and lost the run's 10.224.0.7, through If-Match on the etag read"
 fi
 # checking the run's folder logged every delete and every refusal that knew the folder
-if [[ $(grep -c ' DELETED ' "$gt_work/azure-guard.log") != 11 || $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") != 2 || $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") != 53 ]]; then
+if [[ $(grep -c ' DELETED ' "$gt_work/azure-guard.log") != 11 || $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") != 2 || $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") != 54 ]]; then
   say "FAILED: the run's guard log has $(grep -c ' DELETED ' "$gt_work/azure-guard.log") deletes, $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") updates and $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") refusals"
   fails=$((fails + 1))
 else

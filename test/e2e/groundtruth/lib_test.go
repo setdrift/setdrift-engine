@@ -20,7 +20,7 @@ case "$*" in
   *"get ns -l"*"-o name"*) [[ -n ${NS_LEFT:-} ]] && echo "namespace/sd-gt-abcd1234-lb-x" ;;
   *"get ns -l"*) if [[ -n ${NS_ONLY_RUN:-} ]]; then echo "sd-gt-abcd1234-lb-x"; else echo "sd-gt-abcd1234-lb-x default"; fi ;;
   *"--ignore-not-found -o name"*) [[ -n ${NS_LEFT:-} ]] && echo "namespace/sd-gt-abcd1234-lb-x" ;;
-  *"get services,ingresses"*) echo '{"items":[{"kind":"Service","metadata":{"uid":"5f6e7d8c-1111-4111-8111-00000000000b"},"spec":{"type":"LoadBalancer"},"status":{"loadBalancer":{"ingress":[{"ip":"10.224.0.7"}]}}},{"kind":"Ingress","metadata":{"annotations":{"ingress.kubernetes.io/url-map":"k8s2-um-shop","ingress.kubernetes.io/static-ip":"shop-reserved"}}}]}' ;;
+  *"get services,ingresses"*) [[ -n ${RECORD_FAIL:-} ]] && { echo "Unable to connect to the server" >&2; exit 1; }; echo '{"items":[{"kind":"Service","metadata":{"uid":"5f6e7d8c-1111-4111-8111-00000000000b"},"spec":{"type":"LoadBalancer"},"status":{"loadBalancer":{"ingress":[{"ip":"10.224.0.7"}]}}},{"kind":"Ingress","metadata":{"annotations":{"ingress.kubernetes.io/url-map":"k8s2-um-shop","ingress.kubernetes.io/static-ip":"shop-reserved"}}}]}' ;;
   *"get configmap"*) echo "configmap/shop" ;;
 esac
 exit 0
@@ -146,6 +146,17 @@ func TestCleanupDeletesOnlyTheRun(t *testing.T) {
 	out, _, _ = runLib(t, `gt_ns_delete kc kube-system && echo DELETED || echo REFUSED-RC`)
 	if !strings.Contains(out, "REFUSED-RC") {
 		t.Errorf("kube-system was deleted:\n%s", out)
+	}
+}
+
+// check that a namespace whose Services and Ingresses cant be recorded isnt deleted, the sweep finds the cloud's resources by that record
+func TestCleanupKeepsAnUnrecordedNamespace(t *testing.T) {
+	out, _, log := runLib(t, `gt_cleanup_cluster kc "$gt_work/record" && echo CLEAN || echo FAILED-RC`, "NS_ONLY_RUN=1", "RECORD_FAIL=1")
+	if !strings.Contains(out, "FAILED-RC") || !strings.Contains(out, "couldnt record namespace sd-gt-abcd1234-lb-x, so it isnt deleted") {
+		t.Errorf("a namespace that couldnt be recorded didnt fail the cleanup:\n%s", out)
+	}
+	if strings.Contains(log, "delete ns") {
+		t.Errorf("a namespace that couldnt be recorded was deleted:\n%s", log)
 	}
 }
 

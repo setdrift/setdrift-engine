@@ -766,13 +766,13 @@ guard_gt_resource() {
 # guard_gt_lb_part takes a kind, lb-rule, lb-probe or lb-frontend, the id the sweep gives it, <load balancer id>|<rule, probe or frontend-ip>|<name>,
 # the subscription id and the node resource group, and deletes that one part, never the load balancer
 guard_gt_lb_part() {
-  local kind=$1 target=$2 sub=$3 rg=$4 lb part name want field lbname uid live mine="" svc err out pls fe
+  local kind=$1 target=$2 sub=$3 rg=$4 lb part name want lbname uid live mine="" svc out pls fe
   lb=${target%%|*} part=${target#*|} name=${target##*|}
   part=${part%|*}
   case $kind in
-    lb-rule) want=rule field=loadBalancingRules ;;
-    lb-probe) want=probe field=probes ;;
-    lb-frontend) want=frontend-ip field=frontendIPConfigurations ;;
+    lb-rule) want=rule ;;
+    lb-probe) want=probe ;;
+    lb-frontend) want=frontend-ip ;;
   esac
   if [[ $target != "$lb|$part|$name" || $part != "$want" || -z $name || $name == *[!A-Za-z0-9_.-]* ]]; then
     guard_gt_refuse "$target isnt a load balancer $want the sweep picks"
@@ -801,25 +801,6 @@ guard_gt_lb_part() {
       return 1
     fi
   done
-  err=$(mktemp)
-  # reading the load balancer again, a part that isnt there is gone
-  if ! out=$(az network lb show --subscription "$sub" -g "$rg" -n "$lbname" -o json 2>"$err"); then
-    if guard_gt_gone "$err"; then
-      rm -f "$err"
-      guard_gt_log GONE "$kind $target"
-      say "already gone: $target"
-      return 0
-    fi
-    rm -f "$err"
-    guard_gt_refuse "could not read the load balancer $lbname"
-    return 1
-  fi
-  rm -f "$err"
-  if [[ -z $(jq -r --arg f "$field" --arg n "$name" '(.[$f] // [])[] | select(.name == $n) | .name' <<<"$out") ]]; then
-    guard_gt_log GONE "$kind $target"
-    say "already gone: $target"
-    return 0
-  fi
   # a frontend a Private Link service still uses is the owner's to free, the service would lose its load balancer
   if [[ $kind == lb-frontend ]]; then
     pls=$(az network private-link-service list --subscription "$sub" -g "$rg" -o json 2>/dev/null) || {
@@ -832,9 +813,13 @@ guard_gt_lb_part() {
       return 1
     fi
   fi
-  say "deleting $want $name of $lbname"
-  az network lb "$want" delete --subscription "$sub" -g "$rg" --lb-name "$lbname" -n "$name" --output none ||
-    { guard_gt_refuse "deleting $want $name of $lbname failed"; return 1; }
+  # reading the load balancer again with its etag, taking only the part out, and writing it back with If-Match, see guard_lb_part_strip
+  out=$(guard_lb_part_strip guard_gt_refuse "$sub" "$rg" "$lbname" "$want" "$name") || return 1
+  if [[ $out == gone ]]; then
+    guard_gt_log GONE "$kind $target"
+    say "already gone: $target"
+    return 0
+  fi
   guard_gt_log DELETED "$kind $target"
 }
 

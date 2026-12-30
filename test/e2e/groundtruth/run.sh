@@ -211,20 +211,26 @@ done
 # cleanup stops every lane first, deletes the run's namespaces left on every cluster, sweeps the clouds, confirms the fixture org's findings closed,
 # and gives the locks back, it runs on every exit, and anything left stops the run for the owner
 # it deletes namespaces only once the run held every lock, so a run that stopped at a lock another run holds never deletes that run's namespaces
+# a cloud whose cluster's namespaces didnt all go isnt swept, their Services and claims may still own what the cloud made, as fx_cloud_sweep waits
 cleanup() {
-  local rc=$? u kc c ended
+  local rc=$? u kc c ended unclean=" "
   rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   gt_lanes_stop || { say "FAILED: a lane of run $gt_run wouldnt stop"; rc=1; }
   if ((locked)); then
     for u in ${used[@]+"${used[@]}"}; do
       c=${u%%|*} kc=${u#*|}
-      gt_cleanup_cluster "$kc" "$gt_work/record-$c" || { say "FAILED: the run's namespaces on $kc didnt all go"; rc=1; }
+      gt_cleanup_cluster "$kc" "$gt_work/record-$c" || { say "FAILED: the run's namespaces on $kc didnt all go"; rc=1; unclean+="$c "; }
     done
   fi
   # nothing was applied when the run stopped before its lanes, so theres nothing to sweep and no finding to wait for
   if ((applied)); then
     for c in $clouds; do
+      if [[ $unclean == *" $c "* ]]; then
+        say "SKIPPED: the sweep of $c, namespaces of run $gt_run are still there, the owner sweeps it once they go"
+        rc=1
+        continue
+      fi
       gt_sweep "$c" || rc=1
     done
     ended=$(date +%s)

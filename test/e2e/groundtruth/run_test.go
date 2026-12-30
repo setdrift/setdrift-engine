@@ -90,6 +90,29 @@ echo END`
 	}
 }
 
+// check the cleanup sweeps no cloud whose cluster's namespaces didnt all go, their Services and claims may still own what the cloud made,
+// and sweeps the others
+func TestCleanupSkipsTheSweepWhileNamespacesStay(t *testing.T) {
+	run, err := filepath.Abs("run.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `eval "$(sed -n '/^cleanup() {/,/^}/p' ` + run + `)"
+gt_lanes_stop() { :; }
+e2e_cleanup_begins() { :; }
+gt_cleanup_cluster() { [[ $1 != kc-azure ]]; }
+gt_sweep() { echo "SWEPT $1"; }
+gt_findings_check() { :; }
+gt_kubeconfig() { :; }
+used=("azure|kc-azure" "aws|kc-aws") applied=1 gt_locks=() locked=1 clouds="azure aws"
+(cleanup) 2>&1
+echo "EXIT $?"`
+	out, _, _ := runLib(t, body)
+	if strings.Contains(out, "SWEPT azure") || !strings.Contains(out, "SKIPPED: the sweep of azure") || !strings.Contains(out, "SWEPT aws") || !strings.Contains(out, "EXIT 1") {
+		t.Errorf("want azure, whose namespaces stayed, left unswept and the run failed, and aws swept:\n%s", out)
+	}
+}
+
 // check a run's default id has 4 random hex digits after the minute, so two runs in one minute rarely share one
 func TestRunIDHasTwoRandomBytes(t *testing.T) {
 	out, _, _ := runLib(t, `gt_new_run`)

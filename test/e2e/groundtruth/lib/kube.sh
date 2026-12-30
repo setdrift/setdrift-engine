@@ -192,7 +192,8 @@ gt_cleanup_cluster() {
   }
   for ns in $list; do
     [[ $ns == sd-gt-$gt_run-* ]] || { say "REFUSED: $ns carries the run's label but isnt its namespace"; fails=$((fails + 1)); continue; }
-    gt_record "$kubeconfig" "$ns" "$record" || fails=$((fails + 1))
+    # a namespace is deleted only once what it holds is recorded, the sweep finds the cloud's resources by that record
+    gt_record "$kubeconfig" "$ns" "$record" || { say "FAILED: couldnt record namespace $ns, so it isnt deleted"; fails=$((fails + 1)); continue; }
     gt_ns_delete "$kubeconfig" "$ns" || { say "FAILED: namespace $ns didnt go"; fails=$((fails + 1)); }
   done
   # listing the run's namespaces again, so one the run made while this ran, or one that didnt go, isnt missed
