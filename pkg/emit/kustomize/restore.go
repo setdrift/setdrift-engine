@@ -580,6 +580,8 @@ func (d *restoreData) platform(p *playbook) {
 		return
 	}
 	q.section("Cluster settings outside Kubernetes")
+	// invoking eksAddonEdits to say how to make the changes to add-on objects through the add-on, its defined in restore_platformedits.go
+	d.eksAddonEdits(q)
 	aws := d.s.GetInventory().GetAws()
 	// checking if the export was taken without --aws, if so the step says how to list the settings on the source instead
 	if aws == nil {
@@ -644,6 +646,8 @@ func (d *restoreData) platformCreated(p *playbook) {
 			"export (%s). The new cluster gets its own; the snapshot keeps the\n"+
 			"originals. No action needed.\n\n", text.Plural(n, "object", "objects"), strings.Join(by, " and "), verbs,
 			text.Choose(n == 1, "was", "were"), strings.Join(parts, ", "))
+		// invoking heldEdits to ask about the changes to them the export didnt carry, its defined in restore_platformedits.go
+		d.heldEdits(p)
 	}
 }
 
@@ -863,6 +867,8 @@ func (d *restoreData) apply(p *playbook, volumes bool) {
 	d.ownConfigMaps(p)
 	// invoking awsAuth to warn that an exported aws-auth replaces the new cluster's own and to name the node roles left out, its defined in restore_awsauth.go
 	d.awsAuth(p)
+	// invoking platformEdits to name the platform's objects exported as their change, and the Istio add-on's mesh configuration, its defined in restore_platformedits.go
+	d.platformEdits(p)
 	p.code(`kubectl --context "$DST" apply --server-side -k .`)
 	// checking if the platform set has objects of its own, if so the step says to apply it on the same platform
 	if d.platformObjects > 0 {
