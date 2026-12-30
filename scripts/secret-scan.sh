@@ -14,7 +14,7 @@
 #
 #   secret-scan.sh staged    what is staged, for the pre-commit hook
 #   secret-scan.sh range R   the commits in a git range like origin/main..HEAD, for the pre-push hook
-#   secret-scan.sh all       every commit on every branch in the history, for CI and make scan
+#   secret-scan.sh all       every commit HEAD can reach in the history, for CI and make scan
 #
 # gitleaks comes from GITLEAKS, else the PATH
 # brew install gitleaks installs it on macOS
