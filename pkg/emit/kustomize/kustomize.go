@@ -258,15 +258,17 @@ func (e Emitter) Emit(s *snapshotv1alpha1.Snapshot, dir string) error {
 	if err := os.MkdirAll(parent, 0o755); err != nil { //#nosec G301 -- an export is a Git repository, with no secret values
 		return err
 	}
+	// the temporary directory is named after the cluster's, cut so its own name is never too long for one that can be written
+	prefix := "." + name[:min(len(name), maxFileName)] + ".tmp-"
 	// looking for temporary directories left by an export that was killed before it could clean up
 	// the error is dropped, filepath.Glob only fails on a malformed pattern and this one is fixed
-	stale, _ := filepath.Glob(filepath.Join(parent, "."+name+".tmp-*"))
+	stale, _ := filepath.Glob(filepath.Join(parent, prefix+"*"))
 	// removing each one if possible, one that stays is tried again by the next export
 	for _, d := range stale {
 		_ = os.RemoveAll(d)
 	}
 	// creating the temporary directory the export is written to, next to root
-	tmp, err := os.MkdirTemp(parent, "."+name+".tmp-")
+	tmp, err := os.MkdirTemp(parent, prefix)
 	if err != nil {
 		return err
 	}

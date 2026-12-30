@@ -241,16 +241,39 @@ func noLinkedDir(dir string) error {
 	return nil
 }
 
+// the start and end of the name of the new file writeFile renames into place, short whatever the file's own name, so any name that can be written still can
+const (
+	tempPrefix = ".setdrift-"
+	tempSuffix = ".tmp"
+)
+
+// isTemp tells if a directory's entry is a new file writeFile made, one still there was left by a run that stopped before renaming it
+func isTemp(e os.DirEntry) bool {
+	return e.Type().IsRegular() && strings.HasPrefix(e.Name(), tempPrefix) && strings.HasSuffix(e.Name(), tempSuffix)
+}
+
 // writeFile takes a path in the translation and its contents, and writes it, refusing what's there if it isnt a regular file
 // a shared export could hold a link in the translation, to a file outside it, which writing would overwrite
 // the contents go to a new file in the same directory, renamed into place, so a hardlink planted there, a regular file sharing its data with one outside, is replaced and never written through
+// a file that's replaced keeps its permissions, and one that can't be written is refused
 func writeFile(path string, b []byte) (err error) {
 	// checking if something that isnt a regular file is there, if so its refused rather than written through
-	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
-		return fmt.Errorf("%s isn't a regular file: a translation holds only files translate wrote, so a link here isn't followed", path)
+	old, statErr := os.Lstat(path)
+	if statErr == nil {
+		if !old.Mode().IsRegular() {
+			return fmt.Errorf("%s isn't a regular file: a translation holds only files translate wrote, so a link here isn't followed", path)
+		}
+		// opening it for writing, without changing it, a rename would replace a read-only file
+		f, err := os.OpenFile(path, os.O_WRONLY, 0) //#nosec G304 -- a file of the translation in the export the user named
+		if err != nil {
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
 	}
 	// CreateTemp makes a new file only, readable by its owner alone
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	tmp, err := os.CreateTemp(filepath.Dir(path), tempPrefix+"*"+tempSuffix)
 	if err != nil {
 		return err
 	}
@@ -266,6 +289,12 @@ func writeFile(path string, b []byte) (err error) {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	// checking if it replaces a file, if so the new one takes its permissions
+	if statErr == nil {
+		if err := os.Chmod(tmp.Name(), old.Mode().Perm()); err != nil {
+			return err
+		}
 	}
 	return os.Rename(tmp.Name(), path)
 }
@@ -311,11 +340,22 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	}
 	// checking if the directory exists without a stamp, if so translate didnt write it and leaves it as it is
 	// unless it holds only the decisions file, which a translation that stopped for decisions wrote
+	// new files a stopped run left arent counted
 	if entries, err := os.ReadDir(dir); err == nil {
-		onlyDecisions := len(entries) == 1 && entries[0].Name() == DecisionsFile
+		rest := slices.DeleteFunc(slices.Clone(entries), isTemp)
+		onlyDecisions := len(rest) == 1 && rest[0].Name() == DecisionsFile
+		onlyTemps := len(rest) == 0 && len(entries) > 0
 		// checking for the stamp, a directory without one that holds more than the decisions file isnt ours
-		if _, err := os.Stat(filepath.Join(dir, StampFile)); err != nil && !onlyDecisions {
+		if _, err := os.Stat(filepath.Join(dir, StampFile)); err != nil && !onlyDecisions && !onlyTemps {
 			return fmt.Errorf("%s exists and wasn't written by setdrift translate (it has no %s): move it aside and run translate again", dir, StampFile)
+		}
+		// removing the files a stopped run left, the directory is a translation's
+		for _, e := range entries {
+			if isTemp(e) {
+				if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {

@@ -674,7 +674,8 @@ func explainAccess(err error) error {
 // it writes a new file, mode 0600 from the start, and renames it over path, so an existing file's looser mode never applies to the new contents and a failed write leaves the old file whole
 func writePrivate(path string, data []byte) (err error) {
 	// creating the temporary file next to path, CreateTemp makes it 0600
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	// its name doesnt come from path's, so any name that can be written still can
+	f, err := os.CreateTemp(filepath.Dir(path), ".setdrift-*.tmp")
 	if err != nil {
 		return err
 	}

@@ -623,5 +623,19 @@ func TestReadExportInfoParseErrorHidesValues(t *testing.T) {
 	}
 }
 
+// check that a cluster whose name is as long as its directory's can be is exported, and exported again, the temporary directory's name isnt longer for it
+func TestEmitLongClusterName(t *testing.T) {
+	for _, length := range []int{1, 63, 100, 199, 200, 201, 239, 240, 250, 255} {
+		dir := t.TempDir()
+		s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: strings.Repeat("a", length)}}
+		// writing it, then over it
+		for _, e := range []Emitter{{}, {Force: true}} {
+			if err := e.Emit(s, dir); err != nil {
+				t.Fatalf("%d bytes: %v", length, err)
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
