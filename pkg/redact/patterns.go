@@ -927,7 +927,8 @@ func last(check func(string) bool) func([]string) bool {
 }
 
 // assignedValue tells if a name and value caught in a config file are a secret, a plausible value thats not the name of a Secret, like key-secret=shop-db
-// a value ending in a colon is the next line's key, the name opens a block like secret: then name: on the line after
+// a value ending in a colon on the line after the name is the next line's key, the name opens a block like secret: then name: on the line after
+// on the name's own line its a password that ends in a colon, like password: Zq8x<password>:
 // a name known to hold no secret, like etcd's initial-cluster-token, isnt one either (notSecretNames in names.go)
 // a lookup like parts[2] is code only after a declaration, local token = parts[2], a password like hunter2[1] isnt
 func assignedValue(m []string) bool {
@@ -936,7 +937,15 @@ func assignedValue(m []string) bool {
 	if decl != "" && lookup.MatchString(v) {
 		return false
 	}
-	return plausibleAssigned(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
+	// checking if the value ends in a colon and a line break comes between the name and it, if so its the next line's key
+	// the match ends with the value, so whats between the name and the value is the separator and the space around it
+	if strings.HasSuffix(v, ":") {
+		before := m[0][:len(m[0])-len(v)]
+		if strings.ContainsAny(before[strings.LastIndex(before, name)+len(name):], "\n\r") {
+			return false
+		}
+	}
+	return plausibleAssigned(v) && !fillIn(name, v) && !secretObjectName(name, v) && !notSecretNames[strings.Join(segments(name), " ")]
 }
 
 // quoteRun matches a run of up to six plain ', YAML inside single quotes writes each one twice, so a password holding a run of two has four there and one holding three has six
