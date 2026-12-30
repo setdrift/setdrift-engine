@@ -68,6 +68,7 @@ func TestManyLongKeysBounded(t *testing.T) {
 
 // check that Scan and Object of a 1 MB object of keys under the cap judge at most the budget, so the work is bounded by bytes in all, and keys past it are hidden whole
 func TestManyKeysBudget(t *testing.T) {
+	heavy(t)
 	obj := manyKeys(2048, maxLabelJudged, "password=Hunter2Hunter2x")
 	if work := judged(func() { Scan(obj) }); work > maxLabelWork {
 		t.Errorf("Scan judged %d bytes, the budget is %d", work, maxLabelWork)

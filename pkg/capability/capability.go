@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
-	"sigs.k8s.io/yaml"
 )
 
 //go:embed platforms/*.yaml clouds/*.yaml policies.yaml features.yaml permissions.yaml locations.yaml keys/*.yaml
@@ -736,17 +735,17 @@ type Map struct {
 func Load() (*Map, error) {
 	m := &Map{}
 	// invoking read to read each file of a directory into a value of its own, its defined below
-	if err := read("clouds", func(b []byte) error {
+	if err := read("clouds", func(name string, b []byte) error {
 		var c Cloud
-		err := yaml.UnmarshalStrict(b, &c)
+		err := strict(name, b, &c)
 		m.Clouds = append(m.Clouds, c)
 		return err
 	}); err != nil {
 		return nil, err
 	}
-	if err := read("platforms", func(b []byte) error {
+	if err := read("platforms", func(name string, b []byte) error {
 		var p Platform
-		err := yaml.UnmarshalStrict(b, &p)
+		err := strict(name, b, &p)
 		m.Platforms = append(m.Platforms, p)
 		return err
 	}); err != nil {
@@ -800,19 +799,20 @@ func (m *Map) deriveReaders() error {
 }
 
 // read reads each embedded file in dir and hands it to take
-func read(dir string, take func([]byte) error) error {
+func read(dir string, take func(name string, b []byte) error) error {
 	// invoking files.ReadDir to list the embedded files
 	entries, err := files.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		b, err := files.ReadFile(path.Join(dir, e.Name()))
+		name := path.Join(dir, e.Name())
+		b, err := files.ReadFile(name)
 		if err != nil {
 			return err
 		}
-		// UnmarshalStrict so a misspelled key fails instead of being ignored
-		if err := take(b); err != nil {
+		// read strictly, invoking strict, so a misspelled key fails instead of being ignored, its defined in decode.go
+		if err := take(name, b); err != nil {
 			return fmt.Errorf("capability map %s/%s: %w", dir, e.Name(), err)
 		}
 	}

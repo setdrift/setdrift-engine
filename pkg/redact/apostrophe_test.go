@@ -155,6 +155,7 @@ func TestURLApostropheJoined(t *testing.T) {
 
 // check that values dense with ' and URL starts are judged in linear time, a path 8 times longer takes about 8 times as long, a ratio over 24 fails
 func TestURLApostropheLinear(t *testing.T) {
+	heavy(t)
 	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
 	// judge times judging n units, the fastest of runs
 	judge := func(unit string, n, runs int) time.Duration {
