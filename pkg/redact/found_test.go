@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,7 +39,11 @@ func TestFoundCasesDrift(t *testing.T) {
 		if !tc.Moves() {
 			continue
 		}
-		for kind, val := range foundmatrix.Values() {
+		vals := foundmatrix.Values()
+		for i, sv := range sepValues() {
+			vals["separators "+strconv.Itoa(i)] = sv
+		}
+		for kind, val := range vals {
 			reported, captured := tc.Manifests(val)
 			v, err := tc.Report(reported, nil)
 			if err != nil {
@@ -303,6 +308,27 @@ func shapeCases() []shapeCase {
 		in("in parentheses", "(V)"),
 		in("a short flag joined", "mysql -uadmin -pV"),
 		in("JSON in a string", `{"db":{"password":"V","port":5432}}`),
+		in("after a dot", "pre.V"),
+		in("a sentence's period after it", "the password is V."),
+		in("a pipe after it", "echo V|base64"),
+		in("a comment after it", "password=V#prod"),
+		in("a variable after it", "PW=V$X"),
+		in("a plus after it", "V+suffix"),
+		in("between bangs", "!V!"),
+		in("in escaped quotes", `sh -c "mysql -p\"V\""`),
+		in("a literal backslash-n after it", `printf 'pw=V\n'`),
+		in("a literal backslash-t after it", `pw=V\tnext`),
+		in("a tab after it", "V\tnext"),
+		in("in braces", "{V}"),
+		in("in angle brackets", "<V>"),
+		in("an ampersand after it", "V&next=1"),
+		in("a URL query, the value last", "https://shop/login?user=admin&password=V"),
+		in("a percent-escaped URL", "https%3A%2F%2Fdb%2Fshop%3Fpassword%3DV%26sslmode%3Drequire"),
+		in("an XML attribute", `<db password="V"/>`),
+		in("a properties line", "spring.datasource.password: V"),
+		in("Dockerfile ENV", "FROM alpine\nENV PW V\n"),
+		in("a TOML line", "[db]\npassword = \"V\"\n"),
+		in("a Bearer header", "Authorization: Bearer V"),
 		{"JSON in an annotation", `{"metadata":{"annotations":{"cfg":"{\"password\":\"V\"}"}},"data":{"color":"teal"}}`,
 			`{"metadata":{"annotations":{"cfg":"SETDRIFT_REDACTED"}},"data":{"color":"teal"}}`},
 	}
@@ -443,6 +469,65 @@ func TestFoundMarkedByTokenSigns(t *testing.T) {
 		if got := s.GetResources()[0].GetManifestJson(); !sameJSON(t, got, `{"data":{"ARGS":"SETDRIFT_REDACTED","color":"teal"}}`) {
 			t.Errorf("%q in %s: got %s", c.val, c.in, got)
 		}
+	}
+}
+
+// sepValues are real secret shapes that hold a sign a split cuts at: base64 with = padding, an AWS secret key's /, and a password with : and @
+func sepValues() []string {
+	return []string{"c2VjcmV0dmFsdWUxMjM0NQ==", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "Fake:Acme@pw1"}
+}
+
+// check that a value holding = / : or @ is found by its spans in every token shape, and in the shapes a flag, a variable and a URL give
+func TestFoundMarkedBySpans(t *testing.T) {
+	key := foundKey(t)
+	extra := []string{"--password=V", "AWS_SECRET_ACCESS_KEY=V", "--secret V", "postgres://admin:V@db/shop", "export PW=\"V\"", "-pV"}
+	for _, val := range sepValues() {
+		v, err := foundmatrix.Case{Keys: []string{"f:data", "f:PASSWORD"}}.Report(`{"data":{"PASSWORD":"`+val+`","color":"teal"}}`, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var shapes []string
+		for _, sc := range shapeCases() {
+			shapes = append(shapes, sc.captured)
+		}
+		for _, in := range extra {
+			b, _ := json.Marshal(map[string]any{"data": map[string]any{"ARGS": in, "color": "teal", "user": "admin"}})
+			shapes = append(shapes, string(b))
+		}
+		for _, captured := range shapes {
+			if strings.Contains(captured, "%3D") && strings.ContainsAny(val, "=/:@") {
+				// the percent-escaped URL holds the value as written, not escaped, so a value with signs a URL escapes isnt in it as it would be
+				continue
+			}
+			c := strings.ReplaceAll(captured, "V", val)
+			s := foundmatrix.Snapshot(c)
+			if _, err := redact.BlankFound(s, []agentprotocol.ReportedValue{v}, key); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.GetResources()[0].GetManifestJson(); strings.Contains(got, val) {
+				t.Errorf("%q in %s: left %s", val, captured, got)
+			}
+		}
+	}
+}
+
+// check that a hash match alone never blanks a name, a namespace, a selector or a short label value, the floor still blanks one at the path as written
+func TestFoundHashKeepsIdentity(t *testing.T) {
+	key := foundKey(t)
+	m := `{"metadata":{"name":"postgres","namespace":"postgres","labels":{"app":"postgres"}},"spec":{"serviceName":"postgres","selector":{"matchLabels":{"app":"postgres"}},"template":{"metadata":{"labels":{"app":"postgres"}},"spec":{"containers":[{"name":"db","env":[{"name":"POSTGRES_PASSWORD","value":"postgres"}]}]}}}}`
+	keys := []string{"f:spec", "f:template", "f:spec", "f:containers", "i:0", "f:env", "i:0", "f:value"}
+	v, err := foundmatrix.Case{Keys: keys}.Report(m, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := foundmatrix.Snapshot(m)
+	if _, err := redact.BlankFound(s, []agentprotocol.ReportedValue{v}, key); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Replace(m, `"value":"postgres"`, `"value":"SETDRIFT_REDACTED"`, 1)
+	want = strings.Replace(want, `"serviceName":"postgres"`, `"serviceName":"SETDRIFT_REDACTED"`, 1)
+	if got := s.GetResources()[0].GetManifestJson(); !sameJSON(t, got, want) {
+		t.Errorf("got %s, want %s", got, want)
 	}
 }
 
@@ -678,9 +763,14 @@ func TestFoundFallbacks(t *testing.T) {
 		{"a template label's stand-in removed", `{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","` + idKey + `":"pw1"}}}}}`,
 			`{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}}}}}`,
 			[]string{"f:spec", "f:template", "f:metadata", "f:labels", "f:" + idKey}, `{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}}}}}`, redact.FallbackLabelsKept, "spec.template.metadata.labels"},
-		{"a template label's value moved to another label", `{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","` + idKey + `":"pw1"}}}}}`,
-			`{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","copy":"pw1"}}}}}`,
+		{"a template label's value moved to another label", `{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","` + idKey + `":"fake-acme-pw1"}}}}}`,
+			`{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","copy":"fake-acme-pw1"}}}}}`,
 			[]string{"f:spec", "f:template", "f:metadata", "f:labels", "f:" + idKey}, `{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","copy":"SETDRIFT_REDACTED"}}}}}`,
+			redact.FallbackLabelsKept, "spec.template.metadata.labels"},
+		// a label value found by its hash alone is kept when it's under minToken long, blanking a short common value like true breaks what worked
+		{"a short template label's value moved to another label", `{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","` + idKey + `":"pw1"}}}}}`,
+			`{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","copy":"pw1"}}}}}`,
+			[]string{"f:spec", "f:template", "f:metadata", "f:labels", "f:" + idKey}, `{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","copy":"pw1"}}}}}`,
 			redact.FallbackLabelsKept, "spec.template.metadata.labels"},
 	}
 	for _, tc := range cases {

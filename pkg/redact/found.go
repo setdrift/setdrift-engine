@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"hash"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -82,6 +83,71 @@ func throughLabelMap(root any, steps []string) bool {
 		v = x
 	}
 	return false
+}
+
+// identityAt tells if the string at steps from root is one a hash match alone never blanks, as blanking it breaks the object: its kind or apiVersion, its metadata name or namespace, a string of a selector,
+// or a label's value under minToken long or one a selector of the object matches, a pod template's labels have to stay what its selector matches; a longer label value no selector holds is blanked
+func identityAt(root any, steps []string) bool {
+	switch {
+	case len(steps) == 1 && objectIdentity[steps[0]]:
+		return true
+	case len(steps) == 2 && steps[0] == "f:metadata" && metadataIdentity[steps[1]]:
+		return true
+	}
+	v := root
+	for i, k := range steps {
+		x, ok := child(v, k)
+		if !ok {
+			return false
+		}
+		if labelMap(k, x) {
+			if k != "f:labels" {
+				return true
+			}
+			val, ok := valueAt(x, steps[i+1:])
+			return !ok || len(val) < minToken || selectorHolds(root, val)
+		}
+		v = x
+	}
+	return false
+}
+
+// valueAt gives back the string at steps from v
+func valueAt(v any, steps []string) (string, bool) {
+	for _, k := range steps {
+		x, ok := child(v, k)
+		if !ok {
+			return "", false
+		}
+		v = x
+	}
+	s, ok := v.(string)
+	return s, ok
+}
+
+// selectorHolds tells if a selector or matchLabels map anywhere in root holds the string val
+func selectorHolds(root any, val string) bool {
+	var walk func(v any, in bool) bool
+	walk = func(v any, in bool) bool {
+		switch c := v.(type) {
+		case map[string]any:
+			for k, x := range c {
+				if walk(x, in || (k != "labels" && labelMap("f:"+k, x))) {
+					return true
+				}
+			}
+		case []any:
+			for _, x := range c {
+				if walk(x, in) {
+					return true
+				}
+			}
+		case string:
+			return in && c == val
+		}
+		return false
+	}
+	return walk(root, false)
 }
 
 // WholeObjectPath is the Path of a Fallback that blanked every string of an object but its identity fields and label maps, a mark that couldnt be used
@@ -621,48 +687,120 @@ func newSums(root any, m *marker) *sums {
 	return s
 }
 
-// narrowSep and wideSep are where tokens splits a string, the narrow set = : @ / and whitespace, the wide one also quotes, ; & , ? brackets and backticks
-// both are run and every part kept, so a value that holds a sign of the wide set, like ; or ,, still matches whole as a part of the narrow split
+// narrowSep, wideSep and signSep are where tokens splits a string, the narrow set = : @ / and whitespace, the wide one also quotes, ; & , ? brackets and backticks, the sign one every rune but a letter, a digit, - and _
+// every split is run and every part kept, so a value that holds a sign of the wide set, like ; or ,, still matches whole as a part of the narrow split
 func narrowSep(r rune) bool {
 	return r == '=' || r == ':' || r == '@' || r == '/' || unicode.IsSpace(r)
 }
 
 func wideSep(r rune) bool { return narrowSep(r) || strings.ContainsRune(wideSigns, r) }
 
+// signSep cuts at . | # $ + ! \ % and every other sign, so pre.V, V|base64, V#prod, V$X, V+x, !V!, \"V\" and V\n each give V
+func signSep(r rune) bool {
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_'
+}
+
 const (
 	wideSigns = "'\";&,?[]{}()<>`"
 	// tokenTrim is what a part loses at each end, the quotes and brackets around a value
 	tokenTrim = "'\"[]{}()<>`"
+	// minToken is the shortest token hashed, so a short common word inside a string, like a hostname's shop, never matches a value; a string the value is whole is matched at any length
+	minToken = 8
+	// maxSpan is how many parts in a row a span joins, so a value that holds a sign a split cuts at, like base64's = padding, an AWS key's / or a password's : and @, is found inside a longer string
+	maxSpan = 6
 )
 
-// tokens gives back the parts of s a value can sit in, each once, none when s is one part
-// a part of either split, its quotes and brackets trimmed, so --password='V', ?password=V&sslmode, ;password=V;, V,other, PW=V; and [V] each give V
-// a part joined to a short flag gives what follows the flag too, -pV gives V, and a string that is JSON gives each of its string leaves and their parts, {"password":"V"} gives V
-// a value URL-encoded (V%21), base64-encoded or split across two lines with a backslash is a known limit: its form changed, so no part of the string hashes to it, and the mark falls back to the floor its steps as written give
+// part is one part of a split, its start and end in the string
+type part struct{ start, end int }
+
+// split gives back where the parts of s are, cut at every rune sep says
+func split(s string, sep func(rune) bool) []part {
+	var out []part
+	start := -1
+	for i, r := range s {
+		if sep(r) {
+			if start >= 0 {
+				out = append(out, part{start, i})
+				start = -1
+			}
+			continue
+		}
+		if start < 0 {
+			start = i
+		}
+	}
+	if start >= 0 {
+		out = append(out, part{start, len(s)})
+	}
+	return out
+}
+
+// tokens gives back the parts of s a value can sit in, each once and minToken long or more, none when s is one part
+// a part of each split, its quotes and brackets trimmed, so --password='V', ?password=V&sslmode, ;password=V;, V,other, PW=V;, [V], pre.V, V|base64 and !V! each give V
+// a span of up to maxSpan parts in a row as the string holds them, signs between kept, and again with the = run after it, so V=, V== and a value holding : @ / or . is found too
+// a part or span joined to a short flag gives what follows the flag too, -pV gives V, and a string that is JSON gives each of its string leaves and their parts, {"password":"V"} gives V
+// a string with a percent escape gives its tokens unescaped too, so V%21 in a URL gives V!
+// a value with whitespace in it, inside a longer string, or with more than maxSpan parts, base64-encoded or split across two lines with a backslash is a known limit: its form changed, so no part of the string hashes to it, and the mark falls back to the floor its steps as written give
 func tokens(s string) []string {
 	var out []string
-	add := func(t string) {
-		if t != "" && t != s {
+	keep := func(t string) {
+		if len(t) >= minToken && t != s {
 			out = append(out, t)
 		}
 	}
-	for _, sep := range []func(rune) bool{narrowSep, wideSep} {
-		for _, p := range strings.FieldsFunc(s, sep) {
+	// a part or span joined to a short flag, like -pV, gives what follows the flag too, one sign of flag or two
+	add := func(t string) {
+		keep(t)
+		if len(t) > 2 && t[0] == '-' && t[1] != '-' {
+			keep(t[2:])
+			if len(t) > 3 {
+				keep(t[3:])
+			}
+		}
+	}
+	for _, sep := range []func(rune) bool{narrowSep, wideSep, signSep} {
+		parts := split(s, sep)
+		for i, pt := range parts {
+			p := s[pt.start:pt.end]
 			add(p)
 			t := strings.Trim(p, tokenTrim)
 			add(t)
-			// checking if its a short flag with its value joined, like -pV, if so what follows the flag is a part too, one sign of flag or two
-			if len(t) > 2 && t[0] == '-' && t[1] != '-' {
-				add(t[2:])
-				if len(t) > 3 {
-					add(t[3:])
+			// the spans that start at this part, each as the string holds it and with the = run after it
+			for j := i; j < len(parts) && j < i+maxSpan; j++ {
+				// a span never crosses whitespace, hashing every run of words of every config file costs six times the tokens, so a value with a space in it is found whole or as a JSON leaf
+				if j > i && strings.IndexFunc(s[parts[j-1].end:parts[j].start], unicode.IsSpace) >= 0 {
+					break
+				}
+				end := parts[j].end
+				if j > i {
+					sp := s[pt.start:end]
+					add(sp)
+					add(strings.Trim(sp, tokenTrim))
+				}
+				eq := end
+				for eq < len(s) && s[eq] == '=' {
+					eq++
+				}
+				if eq > end {
+					sp := s[pt.start:eq]
+					add(sp)
+					add(strings.TrimLeft(sp, tokenTrim))
 				}
 			}
 		}
 	}
+	// invoking url.PathUnescape for a string with a percent escape, + kept as it is so base64 stays whole
+	if strings.Contains(s, "%") {
+		if u, err := url.PathUnescape(s); err == nil && u != s {
+			add(u)
+			out = append(out, tokens(u)...)
+		}
+	}
 	// invoking jsonLeaves for the strings of a JSON string, its defined below
 	for _, leaf := range jsonLeaves(s) {
-		add(leaf)
+		if leaf != s {
+			out = append(out, leaf)
+		}
 		for _, t := range tokens(leaf) {
 			add(t)
 		}
@@ -887,7 +1025,12 @@ func locate(root any, v agentprotocol.ReportedValue, m *marker, ss *sums) locate
 			gone(w.steps, w.rest)
 		}
 	}
-	out.fields = append(out.fields, bySum...)
+	// a string found by its hash alone is never an identity field, a label map's or a selector's, blanking one breaks the object, the floor below still blanks one the steps reach as written
+	for _, steps := range bySum {
+		if !identityAt(root, steps) {
+			out.fields = append(out.fields, steps)
+		}
+	}
 	// what the value with no mark blanks is always blanked too, a mark is never less safe than none: its steps as written are the floor, as BlankReported blanks them
 	// so a neighbor of a found value is kept only where the steps as written dont reach it, the secure floor wins over keeping it
 	if mark != nil {
