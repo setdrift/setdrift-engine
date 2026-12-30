@@ -74,7 +74,7 @@ func mounters(objs []*unstructured.Unstructured, ns, class string) []string {
 			vm, _ := v.(map[string]any)
 			drv, _, _ := unstructured.NestedString(vm, "csi", "driver")
 			name, _, _ := unstructured.NestedString(vm, "csi", "volumeAttributes", "secretProviderClass")
-			return drv == "secrets-store.csi.k8s.io" && name == class
+			return secretStoreDriver(drv) && name == class
 		})
 		if !mounts {
 			continue

@@ -502,7 +502,17 @@ func (lb *LoadBalancer) isSetting(k string) bool {
 	if IsAccessKey(lb.Access, k) {
 		return true
 	}
-	return slices.ContainsFunc(lb.Settings, func(s string) bool {
+	return listedKey(lb.Settings, k)
+}
+
+// IsWritten tells if a Service annotation is one the platform's load balancer controller writes itself, by its key or a prefix ending in - or .
+func (lb *LoadBalancer) IsWritten(k string) bool {
+	return listedKey(lb.Written, k)
+}
+
+// listedKey tells if a key is in a list of keys, each matched whole or as a prefix when it ends in - or .
+func listedKey(list []string, k string) bool {
+	return slices.ContainsFunc(list, func(s string) bool {
 		if strings.HasSuffix(s, "-") || strings.HasSuffix(s, ".") {
 			return strings.HasPrefix(k, s)
 		}

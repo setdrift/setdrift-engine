@@ -128,6 +128,10 @@ func floorCases(m *capability.Map) []floorCase {
 							out = append(out, floorCase{from: p.Distribution, what: fmt.Sprintf("%s %s %s=%d", p.Name, sh.what, pf.IOPS, v), prov: sh.prov, params: c, src: src, iops: v, zoned: zoned(z)})
 						}
 						for _, bad := range []any{"", nil, "3000.5", "-3000", "fast"} {
+							// checking if the driver reads quantities, like GKE's, if so 3000.5 is a quantity it rounds up to 3,001, not one it can't read
+							if bad == "3000.5" && pf.Quantity {
+								continue
+							}
 							c := clone(z)
 							c[pf.IOPS] = bad
 							out = append(out, floorCase{from: p.Distribution, what: fmt.Sprintf("%s %s %s=%#v", p.Name, sh.what, pf.IOPS, bad), prov: sh.prov, params: c, src: src, unread: true, zoned: zoned(z)})

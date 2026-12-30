@@ -532,6 +532,14 @@ translate:
       - {group: karpenter.azure.com, kind: AKSNodeClass, name: default, labels: true, check: "Node auto-provisioning makes it with its default NodePools, --node-provisioning-default-pools Auto. With None, create an AKSNodeClass named default first"}
   # Premium SSD v2 and Ultra Disk, the classes a translation writes, take no node cache, cachingMode None
   diskCache: "AKS's Premium SSD v2 and Ultra Disk classes take no node cache, only cachingMode None"
+  # what the code does with the keys whose docs say otherwise, said when a translation drops one, so the target is set to what the source had
+  # the probe defaults are cloud-provider-azure's, kubernetes-sigs/cloud-provider-azure@1af09799b0ac pkg/consts/consts.go:526, 531 and 537, whose comments on the keys give 15, 1 and /healthz
+  keyDefaults:
+    service.beta.kubernetes.io/azure-load-balancer-health-probe-interval: "unset, Azure probes every 5 seconds, and 5 is the least it takes, not the 15 its code comment gives"
+    service.beta.kubernetes.io/azure-load-balancer-health-probe-num-of-probe: "unset, Azure marks a backend down after 2 failed probes, and 2 is the least it takes, not the 1 its code comment gives"
+    service.beta.kubernetes.io/port_{port}_health-probe_request-path: "unset, Azure probes /, not the /healthz its code comment gives"
+    # an unset quota is 0 and the check runs only above 100, kubernetes-sigs/azurefile-csi-driver@7e068efdd938 pkg/azurefile/azurefile.go:178
+    accountquota: "unset, the Azure Files driver puts no quota on the storage account, not the 102400 GB its docs give"
   diskName: an Azure managed disk
   oidcIssuerCommand: "ISSUER=$(az aks show --name '<new cluster>' --resource-group '<resource group>' --query oidcIssuerProfile.issuerUrl -o tsv)   # needs --enable-oidc-issuer on the cluster"
   # acr-import, az acr import pulls each image from the source with a password, after the setup lines

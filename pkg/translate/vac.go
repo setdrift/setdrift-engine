@@ -35,6 +35,8 @@ func (t *translator) volumeAttributesClass(p *Patch, ref string, o *unstructured
 		s.Performance, d.Performance = src.Performance.ForAttributes(), tt.Performance.ForAttributes()
 		asSrc, asTgt = &s, &d
 		iops, thr, _ := perfOf(asSrc, params)
+		// invoking unreadPerf to say a value its driver can't read, or reads as bytes, so none is dropped without a word, its defined in translate.go
+		t.unreadPerf(ref, asSrc, asTgt, params)
 		// the claims naming it, of every StorageClass, whose smallest its values must fit
 		var claims []claimAt
 		for _, cs := range t.claimGi {

@@ -202,6 +202,9 @@ type Translate struct {
 	NetworkPolicy NetworkPolicy `json:"networkPolicy"`
 	// LeaveOut are the platform's own objects, which nothing reads on another, left out of a translation to another
 	LeaveOut []OwnObject `json:"leaveOut,omitempty"`
+	// KeyDefaults says what the code does with a key whose docs say otherwise, like a default or a spelling, said when a translation drops the key, so the target is set to what the source had
+	// a key with a placeholder, like {port}, matches any value there, and a parameter matches in any case, as the drivers read them
+	KeyDefaults map[string]string `json:"keyDefaults,omitempty"`
 	// DefaultDeny are the Pod labels that make the platform deny a Pod's traffic with no NetworkPolicy object, like AKS's enable-default-deny
 	DefaultDeny []PodDefaultDeny `json:"defaultDeny,omitempty"`
 }
@@ -353,6 +356,9 @@ type Performance struct {
 	ThroughputUnit string `json:"throughputUnit,omitempty"`
 	// ThroughputDecimal means the throughput is in MB/s of 10^6 bytes, like Azure's disks, otherwise its in MiB/s, like EBS's and GKE's
 	ThroughputDecimal bool `json:"throughputDecimal,omitempty"`
+	// Quantity means the driver reads its IOPS and throughput as Kubernetes quantities, like GKE's, so 250Mi, 0.25Gi and 262144000 are all 250 MiB/s and 3k is 3,000 IOPS, each rounded up
+	// otherwise theyre whole numbers only, like EBS's and Azure Disk's, whose drivers refuse a unit
+	Quantity bool `json:"quantity,omitempty"`
 	// MaxIOPS and MaxThroughput are the most a disk of the class takes, a carried value above them is capped and said
 	MaxIOPS       int `json:"maxIOPS,omitempty"`
 	MaxThroughput int `json:"maxThroughput,omitempty"`
@@ -387,7 +393,7 @@ type Performance struct {
 	DefaultAboveGi         int     `json:"defaultAboveGi,omitempty"`
 	// ThroughputByIOPS is the throughput a disk gets from its IOPS when the class takes no throughput, in the class's unit, like io2's 0.256 MiB/s an IOPS up to 4,000, each step for IOPS up to its UpToIOPS
 	ThroughputByIOPS []IOPSThroughput `json:"throughputByIOPS,omitempty"`
-	// Attributes are the names a VolumeAttributesClass gives the IOPS and throughput, as bare numbers, when the driver's differ from its StorageClass's, empty when theyre the same
+	// Attributes are the names a VolumeAttributesClass gives the IOPS and throughput, and the throughput's unit, when the driver's differ from its StorageClass's, empty when theyre the same
 	Attributes *Attributes `json:"attributes,omitempty"`
 }
 
@@ -631,15 +637,17 @@ func (pf *Performance) IOPSFor(v int) int {
 type Attributes struct {
 	IOPS       string `json:"iops,omitempty"`
 	Throughput string `json:"throughput,omitempty"`
+	// ThroughputUnit is the suffix the throughput is written with, like GKE's Mi, empty for a bare number
+	ThroughputUnit string `json:"throughputUnit,omitempty"`
 }
 
-// ForAttributes gives back the performance as a VolumeAttributesClass's parameters hold it, its own names when it has them, with no unit on the throughput
+// ForAttributes gives back the performance as a VolumeAttributesClass's parameters hold it, its own names and throughput unit when it has them
 func (p *Performance) ForAttributes() *Performance {
 	if p == nil || p.Attributes == nil {
 		return p
 	}
 	cp := *p
-	cp.IOPS, cp.Throughput, cp.ThroughputUnit, cp.IOPSPerGi = p.Attributes.IOPS, p.Attributes.Throughput, "", ""
+	cp.IOPS, cp.Throughput, cp.ThroughputUnit, cp.IOPSPerGi = p.Attributes.IOPS, p.Attributes.Throughput, p.Attributes.ThroughputUnit, ""
 	return &cp
 }
 
@@ -677,6 +685,9 @@ type LoadBalancer struct {
 	// a Service carrying a family key that's none of these, the exposure keys or Types never gets Default, its exposure is a decision
 	Family   []string `json:"family,omitempty"`
 	Settings []string `json:"settings,omitempty"`
+	// Written are the keys the platform's own load balancer controller writes on a Service once it has built the load balancer, each naming a cloud resource it made, a prefix when it ends in - or .
+	// on another platform nothing reads them and the target's controller builds its own, so a translation removes them without a note
+	Written []string `json:"written,omitempty"`
 	// Default is the exposure with no class and no family annotation but Settings, internal or external
 	Default string `json:"default"`
 	// Internal and External are the annotations a translation writes for each
@@ -1063,6 +1074,23 @@ const TranslationsDir = "translations"
 // TranslationDir is where a translation from one platform to another goes in a cluster's directory, like translations/te2g
 func (m *Map) TranslationDir(from, to platform.Distribution) string {
 	return TranslationsDir + "/" + m.TranslationCode(from, to)
+}
+
+// KeyDefault gives back what the platform's code does with key k where its docs say otherwise, from its keyDefaults, empty when it lists none
+func (pl *Platform) KeyDefault(k string) string {
+	if pl == nil {
+		return ""
+	}
+	for pat, d := range pl.Translate.KeyDefaults {
+		parts := placeholder.Split(pat, -1)
+		for i := range parts {
+			parts[i] = regexp.QuoteMeta(parts[i])
+		}
+		if regexp.MustCompile("(?i)^" + strings.Join(parts, ".+") + "$").MatchString(k) {
+			return d
+		}
+	}
+	return ""
 }
 
 // For gives back the platform's entry, nil when the map has none

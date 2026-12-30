@@ -9,6 +9,8 @@ covers:
   - gke/markers/nodeLabelPrefixes
   - gke/translate/ingress/controllers/0
   - keys/gke/annotation/google.com
+  - gke/markers/ingressClassAnnotations
+  - keys/gke/ingress-class/gce
 source: {cloud: gcp, manifest: source.yaml, object: ingress/shop}
 probe: ingress-exposure
 targetProbe: ingress-class

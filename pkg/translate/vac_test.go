@@ -30,8 +30,8 @@ metadata: {name: data, namespace: shop}
 spec: {storageClassName: fast, volumeAttributesClassName: io2-fast, accessModes: [ReadWriteOnce], resources: {requests: {storage: 100Gi}}}`)}
 }
 
-// check that a gp3 class becomes GKE's driver with its IOPS and throughput under the names GKE's VolumeAttributesClass reads, bare numbers, and the claim keeps its name
-// kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@7c31624 pkg/parameters/parameters.go:305-336
+// check that a gp3 class becomes GKE's driver with its IOPS and throughput under the names GKE's VolumeAttributesClass reads, the throughput in Mi, and the claim keeps its name
+// GKE's driver reads a bare throughput as bytes, kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@7c31624 pkg/parameters/parameters.go:305-336 and pkg/convert/convert.go:21-37
 func TestVACToGKE(t *testing.T) {
 	objs := vacObjects(t)
 	objs[1].Object["parameters"] = map[string]any{"type": "gp3", "iops": "6000", "throughput": "250"}
@@ -43,7 +43,7 @@ func TestVACToGKE(t *testing.T) {
 	if p == nil || p.Delete || opAt(p, "/driverName") == nil || opAt(p, "/driverName").Value != "pd.csi.storage.gke.io" {
 		t.Fatalf("patch %+v", p)
 	}
-	if params := opAt(p, "/parameters").Value.(map[string]any); params["iops"] != "6000" || params["throughput"] != "250" || len(params) != 2 {
+	if params := opAt(p, "/parameters").Value.(map[string]any); params["iops"] != "6000" || params["throughput"] != "250Mi" || len(params) != 2 {
 		t.Errorf("parameters %+v", params)
 	}
 	if !strings.Contains(notes(r), "settings type=gp3 don't carry over") {
@@ -147,6 +147,63 @@ func TestVACDynamicOnGKEAsked(t *testing.T) {
 	}
 	if c := patchFor(r, "PersistentVolumeClaim", "data"); c == nil || opAt(c, "/spec/volumeAttributesClassName") == nil {
 		t.Errorf("claim %+v", c)
+	}
+}
+
+// gkeVAC is a Hyperdisk Balanced class and a VolumeAttributesClass setting the throughput as written, with a claim naming both
+func gkeVAC(t *testing.T, thr string) []*unstructured.Unstructured {
+	return []*unstructured.Unstructured{u(t, `
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: fast}
+provisioner: pd.csi.storage.gke.io
+parameters: {type: hyperdisk-balanced}`), u(t, `
+apiVersion: storage.k8s.io/v1
+kind: VolumeAttributesClass
+metadata: {name: hd-fast}
+driverName: pd.csi.storage.gke.io
+parameters: {type: hyperdisk-balanced, iops: "6000", throughput: "`+thr+`"}`), u(t, `
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: data, namespace: shop}
+spec: {storageClassName: fast, volumeAttributesClassName: hd-fast, accessModes: [ReadWriteOnce], resources: {requests: {storage: 100Gi}}}`)}
+}
+
+// check that GKE's throughput, a Kubernetes quantity its driver rounds up to MiB, carries to EKS in MiB/s whatever unit its written in, and a bare number, which GKE reads as bytes, is said
+// kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@7c31624 pkg/parameters/parameters.go:322 and pkg/convert/convert.go:31-37
+func TestVACQuantitiesFromGKE(t *testing.T) {
+	for _, c := range []struct {
+		thr, want string
+		bare      bool
+	}{{"250Mi", "250", false}, {"0.25Gi", "256", false}, {"262144000", "250", true}, {"256000k", "245", false}} {
+		r, err := Translate(gkeVAC(t, c.thr), platform.GKE, platform.EKS, load(t), nil, Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := patchFor(r, "VolumeAttributesClass", "hd-fast")
+		if p == nil || p.Delete || opAt(p, "/parameters") == nil {
+			t.Fatalf("%s: patch %+v, decisions %+v", c.thr, p, r.Decisions)
+		}
+		if params := opAt(p, "/parameters").Value.(map[string]any); params["iops"] != "6000" || params["throughput"] != c.want {
+			t.Errorf("%s: parameters %+v, want throughput %s", c.thr, params, c.want)
+		}
+		if said := strings.Contains(notes(r), "is a bare number, which its driver reads as bytes"); said != c.bare {
+			t.Errorf("%s: bare number said %v, notes %s", c.thr, said, notes(r))
+		}
+	}
+}
+
+// check that a throughput EBS's driver can't read, written with a unit it refuses, is said with what to set by hand, never dropped without a word
+// kubernetes-sigs/aws-ebs-csi-driver@62cb4855714e pkg/driver/controller_modify_volume.go:204
+func TestVACUnreadThroughputSaid(t *testing.T) {
+	objs := vacObjects(t)
+	objs[1].Object["parameters"] = map[string]any{"type": "gp3", "iops": "6000", "throughput": "250Mi"}
+	r, err := Translate(objs, platform.EKS, platform.GKE, load(t), []Decision{{Feature: "storage-attributes/io2-fast", Choose: AsIs}}, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(notes(r), "io2-fast's throughput isn't a whole number SetDrift can read") {
+		t.Errorf("notes %s", notes(r))
 	}
 }
 

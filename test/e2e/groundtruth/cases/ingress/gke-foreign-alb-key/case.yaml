@@ -4,6 +4,8 @@ phase: "1b"
 covers:
   - IN5
   - PK3
+  - gke/markers/ingressClassAnnotations
+  - keys/gke/ingress-class/gce
 source: {cloud: gcp, manifest: source.yaml, object: ingress/shop}
 probe: ingress-exposure
 reads:

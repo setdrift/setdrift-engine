@@ -587,6 +587,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 		}
 		// invoking labelPod for the label the target cloud's webhook needs when the profile gave the ServiceAccount an identity, its defined in mapping.go
 		t.labelPod(o, base, sa)
+		// invoking secretDrivers to move inline volumes off another platform's managed Secrets Store driver, its defined in secretdrivers.go
+		t.secretDrivers(&r.Patches[t.patchOf(o)], o, base)
 	}
 	// invoking applyObjects for the profile's exceptions for single objects, last so they win over the layers below, its defined in mapping.go
 	t.applyObjects(objs)
@@ -1595,18 +1597,26 @@ func (t *translator) minSize(p *Patch, ref string, c map[string]any, tt *capabil
 // carryCSIParams takes the source class's parameters and the target class's, and copies over the CSI parameters every driver reads, like the filesystem type
 // anything else of the source's that its tier doesnt know is said in a note, not dropped silently
 func (t *translator) carryCSIParams(ref string, src *capability.StorageTier, params map[string]string, newParams map[string]any) {
-	var dropped []string
+	var dropped, defaults []string
 	for _, k := range slices.Sorted(maps.Keys(params)) {
 		switch {
 		case strings.HasPrefix(k, "csi.storage.k8s.io/"):
 			newParams[k] = params[k]
 		case !sourceKnows(src, k):
 			dropped = append(dropped, k+"="+params[k])
+			// invoking keyDefault for what the source's driver did with it, where its docs say otherwise, its defined in cloudkeys.go
+			if d := t.keyDefault([]platform.Distribution{t.from}, k); d != "" {
+				defaults = append(defaults, d)
+			}
 		}
 	}
-	// checking if any setting didnt carry, if so the note names them
+	// checking if any setting didnt carry, if so the note names them, with what the source's code did with any its docs get wrong
 	if len(dropped) > 0 {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's settings %s don't carry over to %s's class: set what the workload needs by hand, like encryption with a key of the target cloud's", ref, strings.Join(dropped, ", "), t.tgt.Name))
+		note := fmt.Sprintf("%s's settings %s don't carry over to %s's class: set what the workload needs by hand, like encryption with a key of the target cloud's", ref, strings.Join(dropped, ", "), t.tgt.Name)
+		if len(defaults) > 0 {
+			note += ". " + strings.Join(defaults, ". ")
+		}
+		t.r.Notes = append(t.r.Notes, note)
 	}
 }
 
@@ -1797,10 +1807,10 @@ func gives(tr *capability.Translate, tier *capability.StorageTier, params map[st
 	out := diskPerf{described: true, iops: di}
 	out.limited = out.iops < pf.BaseIOPS
 	iSet, tSet := false, false
-	if n, _ := perfNum(params, pf.IOPS, ""); n > 0 {
+	if n, _ := perfNum(pf, params, pf.IOPS, ""); n > 0 {
 		out.iops, iSet = n, true
 	}
-	if n, _ := perfNum(params, pf.Throughput, pf.ThroughputUnit); n > 0 {
+	if n, _ := perfNum(pf, params, pf.Throughput, pf.ThroughputUnit); n > 0 {
 		thrN, tSet = n, true
 	}
 	// checking if the disk takes no IOPS and gets them from its throughput, like Hyperdisk Throughput's 4 an MiB/s, if so those are what it gives
@@ -1881,8 +1891,8 @@ func (t *translator) withAttributes(d diskPerf, vac string, gi int, target bool)
 		return d
 	}
 	pf := src.Performance.ForAttributes()
-	iops, _ := perfNum(params, pf.IOPS, "")
-	thr, _ := perfNum(params, pf.Throughput, pf.ThroughputUnit)
+	iops, _ := perfNum(pf, params, pf.IOPS, "")
+	thr, _ := perfNum(pf, params, pf.Throughput, pf.ThroughputUnit)
 	// checking if the source's class takes no throughput, if so its disk gets what its IOPS give, like io2's
 	if v, ok := src.Performance.ThroughputFor(iops, true); ok && pf.Throughput == "" && !target {
 		thr = v
@@ -2245,19 +2255,21 @@ func perfOf(src *capability.StorageTier, params map[string]string) (iops, thr, p
 	if src == nil || src.Performance == nil {
 		return 0, 0, 0
 	}
+	pf := src.Performance
 	// num reads one, zero for a value no driver reads as a number, like -3000, so its never carried
 	num := func(name, unit string) int {
-		if n, ok := perfNum(params, name, unit); ok {
+		if n, ok := perfNum(pf, params, name, unit); ok {
 			return n
 		}
 		return 0
 	}
-	pf := src.Performance
 	return num(pf.IOPS, ""), num(pf.Throughput, pf.ThroughputUnit), num(pf.IOPSPerGi, "")
 }
 
-// perfNum reads a class's named parameter as a number, in the unit it's written with, ok is false when its set but isn't one, empty, negative or a fraction, which no driver reads as a number either
-func perfNum(params map[string]string, name, unit string) (n int, ok bool) {
+// perfNum reads a class's named parameter as a number, in the unit its written with, ok is false when its set but isn't one, empty, negative or a fraction, which no driver reads as a number either
+// a driver that reads quantities, like GKE's, takes any unit and rounds up as it does, a throughput to MiB, so 250Mi, 0.25Gi and 262144000 are all 250, and a bare 250 is bytes, 1
+// any other driver, like EBS's and Azure Disk's, takes a whole number only, and refuses a unit
+func perfNum(pf *capability.Performance, params map[string]string, name, unit string) (n int, ok bool) {
 	if name == "" {
 		return 0, true
 	}
@@ -2266,16 +2278,19 @@ func perfNum(params map[string]string, name, unit string) (n int, ok bool) {
 		return 0, true
 	}
 	v = strings.TrimSpace(v)
-	// checking if the parameter is a quantity, like GKE's 250Mi, if so its read as Kubernetes reads one, 250Mi, 262144000 and 0.25Gi are the same, a bare number is bytes, and its MiB rounded up
-	if unit == "Mi" {
-		q, err := resource.ParseQuantity(v)
-		if err != nil || q.Sign() < 0 {
-			return 0, false
-		}
-		return int((q.Value() + 1<<20 - 1) >> 20), true
+	if pf == nil || !pf.Quantity {
+		n, err := strconv.Atoi(strings.TrimSuffix(v, unit))
+		return n, err == nil && n >= 0
 	}
-	n, err := strconv.Atoi(v)
-	return n, err == nil && n >= 0
+	q, err := resource.ParseQuantity(v)
+	if err != nil || q.Sign() < 0 {
+		return 0, false
+	}
+	b := q.Value()
+	if unit == "Mi" {
+		b = (b + 1<<20 - 1) >> 20
+	}
+	return int(b), true
 }
 
 // writtenKey gives back a class parameter's key as the class writes it, whatever its case, the name itself when its not there
@@ -2312,7 +2327,7 @@ func unreadable(src *capability.StorageTier, params map[string]string) []string 
 	pf := src.Performance
 	var bad []string
 	for _, s := range []struct{ name, unit string }{{pf.IOPS, ""}, {pf.Throughput, pf.ThroughputUnit}, {pf.IOPSPerGi, ""}} {
-		if _, ok := perfNum(params, s.name, s.unit); !ok {
+		if _, ok := perfNum(pf, params, s.name, s.unit); !ok {
 			v, _ := param(params, s.name)
 			bad = append(bad, fmt.Sprintf("%s=%q", writtenKey(params, s.name), v))
 		}
@@ -2333,8 +2348,14 @@ func (t *translator) unreadPerf(ref string, src, tt *capability.StorageTier, par
 		iops       bool
 	}{{pf.IOPS, "", true}, {pf.Throughput, pf.ThroughputUnit, false}, {pf.IOPSPerGi, "", true}} {
 		// checking if its set and isn't a number, if so its said with the target's parameter to set by hand
-		if _, ok := perfNum(params, s.name, s.unit); !ok {
+		n, ok := perfNum(pf, params, s.name, s.unit)
+		if !ok {
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's %s isn't a whole number SetDrift can read, so it doesn't carry over: set %s on %s's %s class by hand", ref, writtenKey(params, s.name), targetPerf(tt, s.iops), t.tgt.Name, tt.Tier))
+			continue
+		}
+		// checking if a driver that reads quantities got a bare throughput, if so it read bytes, which is said, as the source likely meant MiB/s
+		if v, _ := param(params, s.name); pf.Quantity && s.unit != "" && v != "" && strings.Trim(strings.TrimSpace(v), "0123456789") == "" {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's %s is a bare number, which its driver reads as bytes, so it carries as %d%s: if you meant %s%s, set %s on %s's %s class by hand", ref, writtenKey(params, s.name), n, s.unit, strings.TrimSpace(v), s.unit, targetPerf(tt, s.iops), t.tgt.Name, tt.Tier))
 		}
 	}
 }
@@ -3128,6 +3149,8 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	var dropped []string
 	// linked are the dropped keys that built a private link to the load balancer, by what they built
 	linked := map[string][]string{}
+	// written are the dropped keys the source's load balancer controller wrote itself, said only in the reason
+	var written []string
 	var idles []idleHit
 	// sources are the load balancers it may have had, and unread the idle timeout keys of the source's own that none of them applied, unreadIdle when one holds a timeout
 	sources := t.m.IdleControllers(cls, own, t.from, t.comps)
@@ -3155,6 +3178,9 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 				if len(others) > 0 {
 					dropped = append(dropped, fmt.Sprintf("%s's %s", k, strings.Join(others, ", ")))
 				}
+			// checking if the platform's load balancer controller wrote the key itself, naming a cloud resource it built, if so it goes without a note, the target's controller builds its own
+			case slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.IsWritten(k) }):
+				written = append(written, k)
 			// invoking privateLinkOf and checking if the key builds another platform's private link, if so its said with how the target builds one, its defined below
 			case t.privateLinkOf(k) != nil:
 				pl := t.privateLinkOf(k)
@@ -3165,6 +3191,9 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 				dropped = append(dropped, k)
 			}
 		}
+	}
+	if len(written) > 0 {
+		p.Why = append(p.Why, fmt.Sprintf("annotation %s removed: the source's load balancer controller wrote it for a load balancer it built, %s's controller builds its own", strings.Join(written, ", "), t.tgt.Name))
 	}
 	// checking if the source cloud isn't known and an exposure key made it internal, if so its said, every cloud's keys were read and an internal one wins, the safe side
 	if t.m.For(t.from) == nil && exp == "internal" && !strings.HasPrefix(source, "your decision") {
