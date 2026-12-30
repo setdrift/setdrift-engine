@@ -33,6 +33,15 @@ import (
 // maxFile caps the size of a file copied, the read's own cap on a manifest file, so a stray huge file isnt read into memory
 const maxFile = 64 << 20
 
+// maxTreeBytes and maxTreeFiles cap the whole in-memory copy, so a tree of build artifacts beside a Kustomization cant grow a build to gigabytes
+const (
+	maxTreeBytes = 256 << 20
+	maxTreeFiles = 20000
+)
+
+// treeReason is why a directory is refused when its files add up past maxTreeBytes or maxTreeFiles, in plain words
+const treeReason = "its files add up to more than the read copies into memory for a build, 256 MiB or 20,000 files"
+
 // copyRoot is where the in-memory copy of the directory read sits, a fixed path so a windows drive letter never gets in the way
 const copyRoot = "/from-dir"
 
@@ -53,6 +62,7 @@ func (r *recordingFS) ReadFile(path string) ([]byte, error) {
 
 // copyTree takes the directory read and copies its regular files into memory under copyRoot, the same files the read walks
 // dot-directories, symlinks and files over the manifest cap are left out, so a build can only read what the directory read would
+// the copy is refused when its files add up past maxTreeBytes or maxTreeFiles, before the file taking it past is read
 // the copy is refused when anything in it could make kustomize fetch, since kustomize cant be stopped from fetching once it runs, see the package doc
 // kustomize fetches only a path it reads from a Kustomization or a plugin config, so it checks
 //   - every Kustomization file for any value kustomize would fetch, a generator's key=url included
@@ -63,6 +73,9 @@ func copyTree(dir string) (filesys.FileSystem, error) {
 	fSys := filesys.MakeFsInMemory()
 	// the Kustomization files copied, by their path in the copy, to check their plugin entries once the whole tree is there
 	kustomizations := map[string][]byte{}
+	// the bytes and files copied so far, counted against maxTreeBytes and maxTreeFiles
+	var size int64
+	files := 0
 	// walking the directory read to copy it
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -86,6 +99,12 @@ func copyTree(dir string) (filesys.FileSystem, error) {
 			// checking if the file is over the cap, if so its left out rather than read into memory
 			if err != nil || fi.Size() > maxFile {
 				return err
+			}
+			size += fi.Size()
+			files++
+			// checking if the copy is past its budget with this file, if so its refused naming only the directory
+			if size > maxTreeBytes || files > maxTreeFiles {
+				return &collect.KustomizeError{Dir: dir, Reason: treeReason}
 			}
 			b, err := os.ReadFile(path) //#nosec G304,G122 -- a regular file in the directory the user named with --from-dir
 			if err != nil {

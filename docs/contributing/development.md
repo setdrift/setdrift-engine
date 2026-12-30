@@ -8,6 +8,7 @@ make generate          # regenerate Go code after editing proto/
 make lint              # gofmt, go vet, buf lint
 make release-snapshot  # the release archives and Homebrew formula in dist/, unpublished (needs goreleaser)
 make e2e-populate      # an EKS test cluster, created on demand (test/e2e/README.md)
+test/e2e/fixture.sh azure|aws|gcp   # the cloud e2e on the cloud's standing fixture cluster (test/e2e/README.md)
 make scan              # the secret scan, over the whole history
 make hooks             # turn on the secret scan before every commit and push
 ```

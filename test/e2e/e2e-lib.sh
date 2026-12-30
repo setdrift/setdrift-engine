@@ -35,6 +35,21 @@ e2e_transient_aws='Throttling|RequestLimitExceeded|TooManyRequests|ServiceUnavai
 # a download of a pinned input, curl's 5xx, 429 and 408 answers and its network errors by exit code, and helm pull's, never a 404 or a bad digest
 e2e_transient_fetch='returned error: (5[0-9][0-9]|429|408)|curl: \((5|6|7|16|18|28|35|52|55|56|92)\)|failed to fetch|failed to download|could not download|5[0-9][0-9] [A-Z][a-z]+|TLS handshake timeout|connection reset|connection refused|i/o timeout|no such host|unexpected EOF|Client\.Timeout exceeded'
 
+# the namespaces the fixtures make, which a fixture run renames sd-e2e-<run>-<name> so they are its own and easy to tell apart
+e2e_fixture_namespaces="sd-apps sd-ssa sd-imperative sd-flux sd-argo sd-helm sd-identity"
+
+# e2e_ns takes a namespace of the fixtures and prints the name it has in this run
+# on a fixture run, when E2E_FIXTURE_RUN holds the run's id, sd-apps is sd-e2e-<run>-apps, on any other run its sd-apps
+e2e_ns() {
+  local n
+  if [[ -n ${E2E_FIXTURE_RUN:-} ]]; then
+    for n in $e2e_fixture_namespaces; do
+      [[ $1 == "$n" ]] && { echo "sd-e2e-$E2E_FIXTURE_RUN-${1#sd-}"; return 0; }
+    done
+  fi
+  echo "$1"
+}
+
 # e2e_reads_stdin takes a command and succeeds when it reads its input from stdin, like kubectl apply -f -
 e2e_reads_stdin() {
   local prev=""
@@ -129,27 +144,106 @@ e2e_keep_dir() {
   mkdir -p "$e2e_keep"
 }
 
+# e2e_studio_only takes what is starting and succeeds on the Studio, where fixture runs start, and stops it on any other host
+# a run's lock and a test cluster's .up stamp are files on the host it runs on, so the Studio's backstop sees only the Studio's own
+# and would down a cluster a run from another host is using, E2E_NOT_STUDIO=1 starts one elsewhere anyway, with a warning
+e2e_studio_only() {
+  local host
+  host=$(hostname -s 2>/dev/null || hostname)
+  [[ $host == studio ]] && return 0
+  if [[ ${E2E_NOT_STUDIO:-} == 1 ]]; then
+    say "WARNING: $1 on $host, not the Studio, the Studio's backstop can't see its lock and may down its cluster mid-run"
+    return 0
+  fi
+  say "REFUSED: $1 starts only on the Studio, this is $host, set E2E_NOT_STUDIO=1 to start it here anyway"
+  return 1
+}
+
+# e2e_mkdir_once takes a folder and makes it, failing when it is already there, the test and set every lock is built on
+# it is perl's mkdir, the one mkdir(2) call, since the mkdir of uutils coreutils, which Ubuntu 26.04 ships, can let two racers both succeed
+e2e_mkdir_once() { perl -e 'mkdir($ARGV[0]) or exit 1' "$1" 2>/dev/null; }
+
 # e2e_lock takes a cloud and takes its lock, so two runs on one cloud never race, a lock whose run has ended is taken over
+# taking it is one e2e_mkdir_once, and the pid goes in by a temporary file and a rename, so a reader never sees half a pid
+# a takeover holds the lock's .takeover folder, renames the ended run's folder away and then makes a new one, so two takers never both win
 e2e_lock() {
-  local dir=${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/locks/$1 holder
+  local dir=${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/locks/$1 holder stale
   mkdir -p "$(dirname "$dir")"
-  # checking if another run holds the lock, if so the run stops unless that run has ended
-  if ! mkdir "$dir" 2>/dev/null; then
-    holder=$(cat "$dir/pid" 2>/dev/null || true)
-    if [[ -n $holder ]] && kill -0 "$holder" 2>/dev/null; then
-      say "another $1 run (pid $holder) holds $dir, stopping before creating anything"
+  if ! e2e_mkdir_once "$dir"; then
+    holder=$(e2e_lock_holder "$dir")
+    if e2e_lock_alive "$holder"; then
+      say "another $1 run (pid ${holder/#starting/not yet written}) holds $dir, stopping before creating anything"
       return 1
     fi
+    # only one taker at a time may take over, the folder is made by one e2e_mkdir_once and holds that takers pid
+    if ! e2e_mkdir_once "$dir.takeover"; then
+      say "another run is taking over the $1 lock at $dir, stopping before creating anything, remove $dir.takeover if no run is"
+      return 1
+    fi
+    e2e_lock_pid "$dir.takeover"
+    # reading the holder again under the takeover, since another taker may have finished one first
+    holder=$(e2e_lock_holder "$dir")
+    if e2e_lock_alive "$holder"; then
+      rm -rf "$dir.takeover"
+      say "another $1 run (pid ${holder/#starting/not yet written}) took the lock at $dir first, stopping before creating anything"
+      return 1
+    fi
+    stale=$dir.stale.$$
+    if mv "$dir" "$stale" 2>/dev/null; then rm -rf "$stale"; fi
+    if ! e2e_mkdir_once "$dir"; then
+      rm -rf "$dir.takeover"
+      say "another $1 run took the lock at $dir first, stopping before creating anything"
+      return 1
+    fi
+    # the pid goes in before the takeover folder goes, so no reader ever finds the new lock without either
+    e2e_lock_pid "$dir"
+    rm -rf "$dir.takeover"
     say "taking over the lock of an ended $1 run"
+  else
+    e2e_lock_pid "$dir"
   fi
-  mkdir -p "$dir"
-  echo $$ >"$dir/pid"
   e2e_lock_dir=$dir
 }
 
-# e2e_unlock gives the lock back, called by the cleanup of the script that took it
+# e2e_lock_pid takes a lock folder and writes this run's pid in it, by a temporary file and a rename
+e2e_lock_pid() {
+  local tmp
+  tmp=$(mktemp "$1/pid.XXXXXX")
+  echo $$ >"$tmp"
+  mv -f "$tmp" "$1/pid"
+}
+
+# e2e_lock_grace is how many seconds a lock folder, or its .takeover, with no pid yet counts as held,
+# a run between its mkdir and its pid, read the same way by e2e_lock here and by lock_held in testclusters.sh
+e2e_lock_grace=60
+
+# e2e_lock_holder takes a lock folder and prints the pid that holds it, starting when it has no pid yet and is younger than e2e_lock_grace,
+# or its age cant be read, and nothing when it has no pid and is older, or is gone
+e2e_lock_holder() {
+  local holder mt
+  holder=$(cat "$1/pid" 2>/dev/null || true)
+  [[ -n $holder ]] && { echo "$holder"; return 0; }
+  [[ -d $1 ]] || return 0
+  # GNU stat's -c %Y, then BSD stat's -f %m
+  mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || true)
+  # the pid may have gone in meanwhile
+  holder=$(cat "$1/pid" 2>/dev/null || true)
+  [[ -n $holder ]] && { echo "$holder"; return 0; }
+  if [[ ! $mt =~ ^[0-9]+$ ]] || (($(date +%s) - mt < e2e_lock_grace)); then echo starting; fi
+  return 0
+}
+
+# e2e_lock_alive takes what e2e_lock_holder printed, and a pid that doesnt count, and succeeds when that holder is a live run
+e2e_lock_alive() {
+  [[ $1 == starting ]] && return 0
+  [[ -n $1 && $1 != "${2:-}" ]] && kill -0 "$1" 2>/dev/null
+}
+
+# e2e_unlock gives the lock back, called by the cleanup of the script that took it, and only while this run holds it
 e2e_unlock() {
-  [[ -n ${e2e_lock_dir:-} ]] && rm -rf "$e2e_lock_dir"
+  if [[ -n ${e2e_lock_dir:-} ]] && [[ $(cat "$e2e_lock_dir/pid" 2>/dev/null || true) == "$$" ]]; then
+    rm -rf "$e2e_lock_dir"
+  fi
   e2e_lock_dir=""
 }
 
@@ -194,6 +288,27 @@ e2e_cleanup_begins() {
 # e2e_api_host takes a context and prints the host name of its API server
 e2e_api_host() {
   kubectl config view --minify --context "$1" -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null | sed -E 's#^https?://##; s#[:/].*$##'
+}
+
+# e2e_eks_nlb_class takes an EKS context and prints the load balancer class of an NLB the cluster serves, and fails when it cant be read
+# EKS Auto Mode, the per-run cluster of cluster.sh, serves eks.amazonaws.com/nlb, a cluster with a managed node group and the AWS Load Balancer
+# Controller, like the standing fixture sd-aws-fixture-eks, serves service.k8s.aws/nlb, a class nothing serves leaves the Service pending, no NLB built
+# the controller's TargetGroupBinding CRD, with no Auto Mode NodeClass CRD, tells the second
+e2e_eks_nlb_class() {
+  local auto lbc
+  auto=$(kubectl --context "$1" --request-timeout=20s get crd nodeclasses.eks.amazonaws.com --ignore-not-found -o name) || return 1
+  lbc=$(kubectl --context "$1" --request-timeout=20s get crd targetgroupbindings.elbv2.k8s.aws --ignore-not-found -o name) || return 1
+  if [[ -z $auto && -n $lbc ]]; then echo service.k8s.aws/nlb; else echo eks.amazonaws.com/nlb; fi
+}
+
+# e2e_eks_ebs_provisioner takes an EKS context and prints the EBS provisioner the cluster runs, and fails when it cant be read
+# EKS Auto Mode runs ebs.csi.eks.amazonaws.com, a cluster with a managed node group and the EBS CSI driver, like the standing fixture
+# sd-aws-fixture-eks, runs ebs.csi.aws.com, the driver's CSIDriver, with no Auto Mode NodeClass CRD, tells the second
+e2e_eks_ebs_provisioner() {
+  local auto csi
+  auto=$(kubectl --context "$1" --request-timeout=20s get crd nodeclasses.eks.amazonaws.com --ignore-not-found -o name) || return 1
+  csi=$(kubectl --context "$1" --request-timeout=20s get csidriver ebs.csi.aws.com --ignore-not-found -o name) || return 1
+  if [[ -z $auto && -n $csi ]]; then echo ebs.csi.aws.com; else echo ebs.csi.eks.amazonaws.com; fi
 }
 
 # e2e_resolves takes a host name and succeeds when it resolves, through the system resolver kubectl uses
@@ -257,16 +372,17 @@ e2e_dns_probe() {
 }
 
 # e2e_dns_probe_once takes a context and runs a short Pod that resolves the cluster's own API service and github.com, then deletes it
+# the Pod runs in default, or in the namespace E2E_PROBE_NS names, which a fixture run sets to one of its own
 # it shows in-cluster DNS and egress work before anything installs, and it is gone before any export
 e2e_dns_probe_once() {
-  local ctx=$1 state=""
-  kubectl --context "$ctx" -n default delete pod sd-e2e-dns-probe --ignore-not-found --request-timeout=60s >/dev/null 2>&1 || true
+  local ctx=$1 state="" pns=${E2E_PROBE_NS:-default}
+  kubectl --context "$ctx" -n "$pns" delete pod sd-e2e-dns-probe --ignore-not-found --request-timeout=60s >/dev/null 2>&1 || true
   retry kube 180 -- kubectl --context "$ctx" --request-timeout=60s apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: Pod
 metadata:
   name: sd-e2e-dns-probe
-  namespace: default
+  namespace: $pns
 spec:
   restartPolicy: Never
   containers:
@@ -277,21 +393,21 @@ spec:
       requests: {cpu: 10m, memory: 16Mi}
 YAML
   e2e_dns_probe_done() {
-    state=$(kubectl --context "$ctx" -n default get pod sd-e2e-dns-probe --request-timeout=20s -o jsonpath='{.status.phase}')
+    state=$(kubectl --context "$ctx" -n "$pns" get pod sd-e2e-dns-probe --request-timeout=20s -o jsonpath='{.status.phase}')
     [[ $state == Succeeded || $state == Failed ]]
   }
   e2e_wait_until 300 "the DNS probe Pod finishing" e2e_dns_probe_done || true
   # checking if the probe resolved both names, if not its log goes to the run's folder and the gate fails
   if [[ $state != Succeeded ]]; then
     # the log and the describe of the Pod, whose events say why one is still Pending, such as an image pull or no node to run on
-    { kubectl --context "$ctx" -n default logs sd-e2e-dns-probe 2>&1; echo "--- describe"
-      kubectl --context "$ctx" -n default describe pod sd-e2e-dns-probe 2>&1; } >"${e2e_keep:-/tmp}/dns-probe.log" || true
+    { kubectl --context "$ctx" -n "$pns" logs sd-e2e-dns-probe 2>&1; echo "--- describe"
+      kubectl --context "$ctx" -n "$pns" describe pod sd-e2e-dns-probe 2>&1; } >"${e2e_keep:-/tmp}/dns-probe.log" || true
     say "FAILED: in-cluster DNS or egress (pod $state), its log and describe are in ${e2e_keep:-/tmp}/dns-probe.log, its events:"
     sed -n '/^Events:/,$p' "${e2e_keep:-/tmp}/dns-probe.log" >&2
-    kubectl --context "$ctx" -n default delete pod sd-e2e-dns-probe --ignore-not-found --request-timeout=60s >/dev/null 2>&1 || true
+    kubectl --context "$ctx" -n "$pns" delete pod sd-e2e-dns-probe --ignore-not-found --request-timeout=60s >/dev/null 2>&1 || true
     return 1
   fi
-  retry kube 120 -- kubectl --context "$ctx" --request-timeout=60s -n default delete pod sd-e2e-dns-probe --ignore-not-found >/dev/null
+  retry kube 120 -- kubectl --context "$ctx" --request-timeout=60s -n "$pns" delete pod sd-e2e-dns-probe --ignore-not-found >/dev/null
 }
 
 # gate_cluster_ready takes a context and the node count to expect, 0 for modes that start without nodes, and gates a fresh cluster
