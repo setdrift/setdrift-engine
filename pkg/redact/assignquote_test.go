@@ -1,0 +1,92 @@
+// tests that a password assigned in a config file is found whatever characters its value holds, in quotes or not, and that finding it stays linear
+
+package redact_test
+
+import (
+	"math"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"setdrift.io/setdrift-engine/pkg/redact"
+)
+
+// check that a password holding a character code, a list or a comment would start, or a quote, backslash or space, is redacted whole in a ConfigMap's config text
+// and that a call reading a value, closed or cut at its quote, is still read as code
+func TestAssignedValueCharacters(t *testing.T) {
+	const tail = "W2vLr5Tn9Kp3"
+	for _, c := range []string{"(", ")", "[", `"`, "'", `\`, ";", "#", " "} {
+		pw := "Zq8x" + c + tail
+		forms := map[string]string{
+			"double": `password: "` + strings.ReplaceAll(strings.ReplaceAll(pw, `\`, `\\`), `"`, `\"`) + `"`,
+			"single": `password: '` + strings.ReplaceAll(pw, `'`, `''`) + `'`,
+			"json":   `"password": "` + strings.ReplaceAll(strings.ReplaceAll(pw, `\`, `\\`), `"`, `\"`) + `",`,
+		}
+		// a value the format leaves unquoted can hold the character too, all but a space, quote, # or ; that ends it
+		if !strings.ContainsAny(c, ` "'#;`) {
+			forms["yaml"] = "password: " + pw
+			forms["env"] = "PASSWORD=" + pw
+			forms["flag"] = "app --password=" + pw
+		}
+		for form, line := range forms {
+			text := "host: db\n" + line + "\nport: 5432\n"
+			v, paths := redact.Values(map[string]any{"app.conf": text})
+			got := v.(map[string]any)["app.conf"].(string)
+			if len(paths) != 1 || strings.Contains(got, tail) || strings.Contains(got, "Zq8x") || !strings.Contains(got, "port: 5432") {
+				t.Errorf("%q in %s: got %q, paths %v", c, form, got, paths)
+			}
+		}
+	}
+	// calls a script makes to read a value, not values
+	for _, line := range []string{`PASSWORD = os.getenv("SHOP_DB_PASSWORD")`, `password = getenv("DB")`, `password = vault.read_secret()`, `token = sign(payload, key)`, `auth = (USERNAME, PASSWORD)`} {
+		if k := redact.CredentialKind("import os\n" + line + "\n"); k != "" {
+			t.Errorf("%q read as %s", line, k)
+		}
+	}
+}
+
+// check that finding an assigned password stays linear on a long value, a quote or ( that never closes, or many assignments, a 1 MB value judged well under a second
+func TestAssignedValueLinear(t *testing.T) {
+	const small, large, maxRatio, maxLarge = 64 << 10, 1 << 20, 40.0, time.Second
+	shapes := map[string]func(n int) string{
+		"open double quote": func(n int) string { return "password: \"" + strings.Repeat("a", n) },
+		"open single quote": func(n int) string { return "password: '" + strings.Repeat("a", n) },
+		"open paren":        func(n int) string { return "password: Zq8x(" + strings.Repeat("a", n) },
+		"escapes":           func(n int) string { return "password: \"" + strings.Repeat(`\"`, n/2) },
+		"many assignments":  func(n int) string { return strings.Repeat("password: \"$(x\" ", n/16) },
+		"many parens":       func(n int) string { return strings.Repeat("token=a(", n/8) },
+		"many lines":        func(n int) string { return strings.Repeat("password: '(\n", n/13) },
+	}
+	// judge times judging a value, the fastest of runs
+	judge := func(v string, runs int) time.Duration {
+		best := time.Duration(math.MaxInt64)
+		for range runs {
+			runtime.GC()
+			start := time.Now()
+			redact.Values(map[string]any{"app.conf": v})
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	for name, shape := range shapes {
+		base := max(judge(shape(small), 3), time.Microsecond)
+		var took time.Duration
+		var ratio float64
+		// timing the long value up to 3 times, stopping once its fast enough
+		for range 3 {
+			took = judge(shape(large), 1)
+			ratio = float64(took) / float64(base)
+			if took < maxLarge && ratio <= maxRatio {
+				break
+			}
+		}
+		t.Logf("%s: 64 KiB %.1fms, 1 MiB %.1fms, ratio %.1f", name, base.Seconds()*1000, took.Seconds()*1000, ratio)
+		if ratio > maxRatio || took > maxLarge {
+			t.Errorf("%s took %.1fms at 1 MiB, %.1f times as long as at 64 KiB, the limits %v and %.0f", name, took.Seconds()*1000, ratio, maxLarge, maxRatio)
+		}
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

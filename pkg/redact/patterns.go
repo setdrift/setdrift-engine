@@ -132,11 +132,17 @@ var valuePatterns = []valuePattern{
 	{"a password in an XML file", regexp.MustCompile(`(?i)<[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret)>\s*([^<\s]{4,})\s*</`), last(plausibleAssigned)},
 	// a password assigned in a config file held in a ConfigMap, not one read from a variable ($VAR, ${VAR}, {{ .x }})
 	// a word after a colon isnt a name, the :secret: in an ARN like arn:aws:secretsmanager:...:secret:shop-db is part of a pointer
-	// the assignment can be = or :, or a Makefile's ?=, :=, += or .=, or => as in a Logstash pipeline
 	// its first group is the whole name the word ends, like initial-cluster-token, so a name known to hold no secret can be ruled out
 	// a declaration before it, local, let, var or const, is its own group, so a lookup like parts[2] can be read as code
-	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
+	// a quoted value is all its quotes hold, any character they allow, like a ( ; # or space, and \" in double quotes or '' in single ones, its own group, and as a string its never code
+	// an unquoted value, or a quoted one that doesnt close on its line, is the last group, it runs to a space, quote, comma or semicolon, but a ( runs to its ) or the end of the line, so a call like getenv("X") is read whole
+	// one pattern holds all four, so the text is searched once, and the credential is the last group that took part
+	{"a password in a config file", regexp.MustCompile(assignedName + `(?:"((?:[^"\\\n]|\\.){4,})"|'((?:[^'\n]|''){4,})'|\x60([^\x60\n]{4,})\x60|["'\x60]?((?:[^\s"'\x60,;(]|\([^()\n]*\)?){4,}))`), assignedValue},
 }
+
+// assignedName matches what comes before a value assigned in a config file, the name and the assignment, its groups are the declaration and the name
+// the assignment can be = or :, or a Makefile's ?=, :=, += or .=, or => as in a Logstash pipeline
+const assignedName = `(?i)(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*`
 
 // alnumBound takes the pattern of a token that starts with a fixed prefix, and gives back one that finds it with no letter or digit just before it, or after it too when trail is true
 // thats \b but with an _ as a boundary, so a token joined to other text by one, like prod_ before an AWS access key, is still found, as label.go judges a name by its parts
@@ -264,7 +270,8 @@ func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared b
 		eachMatch(p, v, matchLimit(p), func(ix []int) bool {
 			m := groupsInto(buf, v, ix)
 			buf = m
-			last := len(m) - 1
+			// invoking lastGroup for the credential part, its defined below
+			last := lastGroup(ix)
 			// checking if the credential part is the placeholder, or the match doesnt pass the check, if so its not a credential
 			if m[last] == Placeholder || (p.check != nil && !p.check(m)) {
 				return true
@@ -640,6 +647,16 @@ func mayHoldHook(run string) bool {
 	return false
 }
 
+// lastGroup takes a match's places and gives back its last group that took part, the credential, or 0, the whole match, when none did
+// a pattern whose credential takes one of several forms, like a password in a config file quoted or not, has a group for each, and only one takes part
+func lastGroup(ix []int) int {
+	g := len(ix)/2 - 1
+	for g > 0 && ix[2*g] < 0 {
+		g--
+	}
+	return g
+}
+
 // groupsInto takes a value and a match's places and gives back the match and its groups as strings, empty for a group that took no part
 // it puts them in buf when its large enough, so a loop over matches makes the list once
 func groupsInto(buf []string, v string, ix []int) []string {
@@ -930,13 +947,21 @@ func last(check func(string) bool) func([]string) bool {
 // a value ending in a colon is the next line's key, the name opens a block like secret: then name: on the line after
 // a name known to hold no secret, like etcd's initial-cluster-token, isnt one either (notSecretNames in names.go)
 // a lookup like parts[2] is code only after a declaration, local token = parts[2], a password like hunter2[1] isnt
+// a value in quotes is a string, so its never code, the first of its groups that took part is it, an unquoted one is the last
 func assignedValue(m []string) bool {
-	decl, name, v := m[1], m[2], m[3]
-	// checking if its a lookup after a declaration, if so its code, invoking fillIn, its defined in names.go
-	if decl != "" && lookup.MatchString(v) {
+	decl, name := m[1], m[2]
+	v := m[len(m)-1]
+	// checking if its quoted, if so its the group of its quote
+	quoted := false
+	if i := slices.IndexFunc(m[3:len(m)-1], func(g string) bool { return g != "" }); i >= 0 {
+		v, quoted = m[3+i], true
+	}
+	// checking if its unquoted code, a lookup after a declaration or a call
+	if !quoted && (decl != "" && lookup.MatchString(v) || code.MatchString(v)) {
 		return false
 	}
-	return plausibleAssigned(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
+	// invoking plausibleLiteral, fillIn and secretObjectName, theyre defined below and in names.go
+	return plausibleLiteral(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
 }
 
 // quoteRun matches a run of up to six plain ', YAML inside single quotes writes each one twice, so a password holding a run of two has four there and one holding three has six
@@ -1496,7 +1521,12 @@ func notReference(s string) bool {
 // nor is code, a script in a ConfigMap that reads its password with PASSWORD = os.environ.get("X") holds no password
 // nor is a pattern, a Lua script that redacts tokens with token=ya29%.[a-zA-Z0-9._-]* holds the shape of one, not the token (patternText below)
 func plausibleAssigned(s string) bool {
-	return notReference(s) && !strings.HasPrefix(s, "<%") && !code.MatchString(s) && !patternText(s) && plausibleValue(s)
+	return !code.MatchString(s) && plausibleLiteral(s)
+}
+
+// plausibleLiteral is plausibleAssigned for a value known to be a string, not code, like one in quotes
+func plausibleLiteral(s string) bool {
+	return notReference(s) && !strings.HasPrefix(s, "<%") && !patternText(s) && plausibleValue(s)
 }
 
 // charClass matches a character class, its group is what it holds, and classRange one range in it like a-z
@@ -1524,8 +1554,9 @@ func patternText(s string) bool {
 	return false
 }
 
-// code matches a value thats a function call or a lookup in code, like os.environ.get(, getenv(, process.env.X or (USER, PASS), the way a script reads a value rather than holding it
-var code = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\(|\([A-Za-z_][A-Za-z0-9_]*\s*,|(?:os\.environ|process\.env|System\.getenv|ENV\[|env\.)|[A-Za-z_][A-Za-z0-9_]*\[["'])`)
+// code matches a value thats a function call or a lookup in code, like os.environ.get(, getenv("X"), process.env.X or (USER, PASS), the way a script reads a value rather than holding it
+// a call closes, or is cut short where the value is, like the os.environ.get( of os.environ.get("X") cut at its quote, a password like Zq8x(W2vLr5 goes on past its ( and never closes
+var code = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\((?:$|[^()]*\))|\([A-Za-z_][A-Za-z0-9_]*\s*,|(?:os\.environ|process\.env|System\.getenv|ENV\[|env\.)|[A-Za-z_][A-Za-z0-9_]*\[["'])`)
 
 // mixedToken tells if a word after Bearer, or the secret half of a bootstrap token, looks like a token rather than a plain word, it has a digit or a symbol
 func mixedToken(s string) bool {
