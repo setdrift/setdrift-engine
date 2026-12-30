@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -147,13 +146,9 @@ func TestFoundUnmarked(t *testing.T) {
 	}
 }
 
-// check that a mark that cant be used is never matched, whatever made it so, and every drifting step blanks its container with the reason, fail closed: no key, a key of the wrong length, another key than the one that made it, a mark with no check, a hash that isnt one, anchors that dont match the steps, and an empty mark
+// check that a mark that cant be used is never matched, whatever made it so, and is never less safe than no mark: every field the value with no mark blanks is blanked, the value is gone from the object wherever it moved, the object's identity is kept, and one fallback names the object with the reason
 func TestFoundMarkUnusableFailsClosed(t *testing.T) {
-	key := foundKey(t)
-	empty, ok := redact.EmptyMark(key)
-	if !ok {
-		t.Fatal("no empty mark")
-	}
+	key, other := foundKey(t), foundKey(t)
 	for _, tc := range foundmatrix.Cases() {
 		for kind, val := range foundmatrix.Values() {
 			reported, captured := tc.Manifests(val)
@@ -161,49 +156,112 @@ func TestFoundMarkUnusableFailsClosed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			with := func(change func(m *agentprotocol.ReportedMark)) agentprotocol.ReportedValue {
-				v := marked
-				m := *marked.Mark
-				m.Anchors = slices.Clone(m.Anchors)
-				change(&m)
-				v.Mark = &m
-				return v
+			unusables, err := foundmatrix.Unusables(marked, key, other)
+			if err != nil {
+				t.Fatal(err)
 			}
-			for how, c := range map[string]struct {
-				v      agentprotocol.ReportedValue
-				key    []byte
-				reason string
-			}{
-				"no key":           {marked, nil, redact.FallbackMarkUnverifiable},
-				"a short key":      {marked, key[:16], redact.FallbackMarkUnverifiable},
-				"another key":      {marked, foundKey(t), redact.FallbackMarkUnverifiable},
-				"no check":         {with(func(m *agentprotocol.ReportedMark) { m.Check = "" }), key, redact.FallbackMarkUnverifiable},
-				"a hash that isnt": {with(func(m *agentprotocol.ReportedMark) { m.Sum = "not-a-hash" }), key, redact.FallbackMarkMalformed},
-				"anchors too few":  {with(func(m *agentprotocol.ReportedMark) { m.Anchors = []string{""} }), key, redact.FallbackMarkMalformed},
-				"an anchor that isnt": {with(func(m *agentprotocol.ReportedMark) {
-					m.Anchors = make([]string, len(marked.Keys))
-					m.Anchors[len(m.Anchors)-1] = "x"
-				}), key, redact.FallbackMarkMalformed},
-				"an empty mark": {with(func(m *agentprotocol.ReportedMark) { *m = *empty }), key, redact.FallbackMarkEmpty},
-			} {
-				name := tc.Name + ", " + kind + ", " + how
+			// the value with no mark, the floor an unusable mark must never fall below
+			unmarked := marked
+			unmarked.Mark = nil
+			floor := foundmatrix.Snapshot(captured)
+			if _, err := redact.BlankFound(floor, []agentprotocol.ReportedValue{unmarked}, key); err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range unusables {
+				name := tc.Name + ", " + kind + ", " + c.Name
 				s := foundmatrix.Snapshot(captured)
-				f, err := redact.BlankFound(s, []agentprotocol.ReportedValue{c.v}, c.key)
+				f, err := redact.BlankFound(s, []agentprotocol.ReportedValue{c.Value}, c.Key)
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, p := range foundmatrix.Problems(s.GetResources()[0], val) {
-					t.Errorf("%s: %s", name, p)
+				r := s.GetResources()[0]
+				for _, p := range foundmatrix.Problems(r, val) {
+					t.Errorf("%s: %s: %s", name, p, r.GetManifestJson())
 				}
-				if len(f.Fallbacks) == 0 {
-					t.Errorf("%s: no fallback", name)
+				if len(f.Fallbacks) != 1 || f.Fallbacks[0].Reason != c.Reason || f.Fallbacks[0].Path != redact.WholeObjectPath {
+					t.Errorf("%s: fallbacks %+v, want one %s at %s", name, f.Fallbacks, c.Reason, redact.WholeObjectPath)
 				}
-				for _, fb := range f.Fallbacks {
-					if fb.Reason != c.reason {
-						t.Errorf("%s: fallback %s, want %s", name, fb.Reason, c.reason)
+				got := map[string]bool{}
+				for _, red := range r.GetRedactions() {
+					got[red.GetPath()] = true
+				}
+				for _, red := range floor.GetResources()[0].GetRedactions() {
+					if !got[red.GetPath()] {
+						t.Errorf("%s: %s is blanked with no mark, not with a mark that cant be used", name, red.GetPath())
 					}
 				}
+				if before, after := metadataName(t, captured), metadataName(t, r.GetManifestJson()); before != after {
+					t.Errorf("%s: the object's name %q became %q", name, before, after)
+				}
+				// blanking again, as ingest does an agent's upload, changes nothing
+				again := proto.Clone(s).(*snapshotv1alpha1.Snapshot)
+				if f, err := redact.BlankFound(again, []agentprotocol.ReportedValue{c.Value}, c.Key); err != nil || f.Fields != 0 || !proto.Equal(again, s) || len(f.Fallbacks) != 1 {
+					t.Errorf("%s: blanking again changed %d fields, fallbacks %+v", name, f.Fields, f.Fallbacks)
+				}
 			}
+		}
+	}
+}
+
+// metadataName gives back the metadata.name of manifest m, empty for none
+func metadataName(t *testing.T, m string) string {
+	t.Helper()
+	var o struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal([]byte(m), &o); err != nil {
+		t.Fatal(err)
+	}
+	return o.Metadata.Name
+}
+
+// check that a whole object blanked for a mark that cant be used keeps what names it and its label maps, blanks the rest, an annotation and a container the value moved to among them, and names its path
+func TestFoundUnusableKeepsIdentity(t *testing.T) {
+	key := foundKey(t)
+	val := "fake-acme-" + "pw1secret"
+	reported := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web","namespace":"shop","uid":"u-1","resourceVersion":"7","labels":{"app":"web"},"annotations":{"team":"shop"}},"data":{"PASSWORD":"` + val + `","color":"teal"}}`
+	captured := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web","namespace":"shop","uid":"u-1","resourceVersion":"8","labels":{"app":"web"},"annotations":{"team":"shop","note":"` + val + `"}},"binaryData":{"logo":"eA=="}}`
+	v, err := foundmatrix.Case{Keys: []string{"f:data", "f:PASSWORD"}}.Report(reported, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &snapshotv1alpha1.Snapshot{Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "web", ManifestJson: captured}}}
+	f, err := redact.BlankFound(s, []agentprotocol.ReportedValue{v}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"web","namespace":"shop","uid":"u-1","resourceVersion":"8","labels":{"app":"web"},"annotations":{"team":"SETDRIFT_REDACTED","note":"SETDRIFT_REDACTED"}},"binaryData":{"logo":"U0VURFJJRlRfUkVEQUNURUQ="}}`
+	if got := s.GetResources()[0].GetManifestJson(); !sameJSON(t, got, want) {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	if len(f.Fallbacks) != 1 || f.Fallbacks[0].Path != redact.WholeObjectPath || f.Fallbacks[0].Reason != redact.FallbackMarkUnverifiable || f.Fallbacks[0].Fields != 3 {
+		t.Errorf("fallbacks %+v", f.Fallbacks)
+	}
+}
+
+// check that a value its mark cant find is still blanked where its steps, or a stand-in's renumbering, put it in a label map, the map the object's fallback keeps
+func TestFoundUnusableLabels(t *testing.T) {
+	key := foundKey(t)
+	val := "fake-acme-" + "pw1secret"
+	id1, id5 := "1a2b3c4d"+"5e6f7081", "5a2b3c4d"+"5e6f7085"
+	reported := `{"metadata":{"name":"web","labels":{"app":"web","` + id5 + `":"` + val + `"}},"spec":{"selector":{"matchLabels":{"app":"web"}}}}`
+	tc := foundmatrix.Case{Keys: []string{"f:metadata", "f:labels", "f:" + id5}}
+	v, err := tc.Report(reported, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, captured := range []string{reported,
+		`{"metadata":{"name":"web","labels":{"app":"web","` + id1 + `":"teal","` + id5 + `":"` + val + `"}},"spec":{"selector":{"matchLabels":{"app":"web"}}}}`} {
+		s := foundmatrix.Snapshot(captured)
+		f, err := redact.BlankFound(s, []agentprotocol.ReportedValue{v}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := s.GetResources()[0].GetManifestJson()
+		if strings.Contains(got, val) || !strings.Contains(got, `"app":"web"`) || len(f.Fallbacks) != 1 {
+			t.Errorf("%s: %+v", got, f.Fallbacks)
 		}
 	}
 }

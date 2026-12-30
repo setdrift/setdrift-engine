@@ -4,6 +4,7 @@ package foundmatrix
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -59,7 +60,63 @@ func Cases() []Case {
 			`{"data":{"` + idKey1 + `":"teal","color":"teal","` + idKey5 + `":"V"}}`, []string{"f:data", "f:" + idKey5}, []string{"teal"}},
 		{"the value moved to another key", `{"data":{"PASSWORD":"V","color":"teal"}}`,
 			`{"data":{"DB_PASS":"V","color":"teal"}}`, []string{"f:data", "f:PASSWORD"}, []string{"teal"}},
+		{"a key added before a stand-in label key", `{"metadata":{"name":"web","labels":{"app":"web","` + idKey5 + `":"V"}}}`,
+			`{"metadata":{"name":"web","labels":{"app":"web","` + idKey1 + `":"teal","` + idKey5 + `":"V"}}}`, []string{"f:metadata", "f:labels", "f:" + idKey5}, []string{"teal", "web"}},
+		{"the value moved to another container", `{"spec":{"containers":[{"name":"web","env":[{"name":"DB_PASSWORD","value":"V"},{"name":"COLOR","value":"teal"}]},{"name":"side","env":[{"name":"COLOR","value":"teal"}]}]}}`,
+			`{"spec":{"containers":[{"name":"web","env":[{"name":"COLOR","value":"teal"}]},{"name":"side","env":[{"name":"COLOR","value":"teal"},{"name":"DB_PASSWORD","value":"V"}]}]}}`,
+			[]string{"f:spec", "f:containers", "n:web", "f:env", "n:DB_PASSWORD", "f:value"}, []string{"teal", "web", "side", "DB_PASSWORD"}},
+		{"the value moved into an annotation, the data removed", `{"metadata":{"name":"web"},"data":{"PASSWORD":"V","color":"teal"}}`,
+			`{"metadata":{"name":"web","annotations":{"note":"V"}},"binaryData":{"logo":"eA=="}}`, []string{"f:data", "f:PASSWORD"}, []string{"web", "eA=="}},
 	}
+}
+
+// Unusable is a mark that cant be used, why it cant and the key the value is blanked with
+type Unusable struct {
+	Name string
+	// Value is the value reported, its mark changed or not
+	Value agentprotocol.ReportedValue
+	// Key is the key blanking is given
+	Key []byte
+	// Reason is the Fallback reason every fallback must give
+	Reason string
+}
+
+// Unusables gives back every way the mark of v, made under key, can be unusable, other a second 32-byte key: no key, a key of each wrong length, another key, a check that isnt, another key's check, a hash that isnt, anchors that dont match the steps, and an empty mark
+func Unusables(v agentprotocol.ReportedValue, key, other []byte) ([]Unusable, error) {
+	if v.Mark == nil {
+		return nil, fmt.Errorf("the value isnt marked")
+	}
+	with := func(change func(m *agentprotocol.ReportedMark)) agentprotocol.ReportedValue {
+		x := v
+		m := *v.Mark
+		m.Anchors = append([]string(nil), m.Anchors...)
+		change(&m)
+		x.Mark = &m
+		return x
+	}
+	empty, ok := redact.EmptyMark(key)
+	otherEmpty, ok2 := redact.EmptyMark(other)
+	if !ok || !ok2 {
+		return nil, fmt.Errorf("no empty mark")
+	}
+	long := append(append([]byte(nil), key...), 1)
+	return []Unusable{
+		{"no key", v, nil, redact.FallbackMarkUnverifiable},
+		{"a 16-byte key", v, key[:16], redact.FallbackMarkUnverifiable},
+		{"a 31-byte key", v, key[:31], redact.FallbackMarkUnverifiable},
+		{"a 33-byte key", v, long, redact.FallbackMarkUnverifiable},
+		{"another key", v, other, redact.FallbackMarkUnverifiable},
+		{"no check", with(func(m *agentprotocol.ReportedMark) { m.Check = "" }), key, redact.FallbackMarkUnverifiable},
+		{"a check in capitals", with(func(m *agentprotocol.ReportedMark) { m.Check = strings.ToUpper(m.Check) }), key, redact.FallbackMarkUnverifiable},
+		{"another key's check", with(func(m *agentprotocol.ReportedMark) { m.Check = otherEmpty.Check }), key, redact.FallbackMarkUnverifiable},
+		{"a hash that isnt", with(func(m *agentprotocol.ReportedMark) { m.Sum = "not-a-hash" }), key, redact.FallbackMarkMalformed},
+		{"anchors too few", with(func(m *agentprotocol.ReportedMark) { m.Anchors = []string{""} }), key, redact.FallbackMarkMalformed},
+		{"an anchor that isnt", with(func(m *agentprotocol.ReportedMark) {
+			m.Anchors = make([]string, len(v.Keys))
+			m.Anchors[len(m.Anchors)-1] = "x"
+		}), key, redact.FallbackMarkMalformed},
+		{"an empty mark", with(func(m *agentprotocol.ReportedMark) { *m = *empty }), key, redact.FallbackMarkEmpty},
+	}, nil
 }
 
 // Values gives back a fake value of each kind, by kind
@@ -122,7 +179,9 @@ func Problems(r *snapshotv1alpha1.Resource, val string) []string {
 			out = append(out, "the reported value went out unblanked")
 		}
 	}
-	if blanks := strings.Count(got, redact.Placeholder); len(r.GetRedactions()) != blanks {
+	// a field of binaryData holds the placeholder as base64
+	blanks := strings.Count(got, redact.Placeholder) + strings.Count(got, base64.StdEncoding.EncodeToString([]byte(redact.Placeholder)))
+	if len(r.GetRedactions()) != blanks {
 		out = append(out, fmt.Sprintf("%d fields blanked, %d records", blanks, len(r.GetRedactions())))
 	}
 	seen := map[string]bool{}

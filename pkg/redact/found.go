@@ -2,6 +2,7 @@
 // a report carries a mark, keyed hashes of the value and of each drifting step's anchor, like the flag before an arg or an item's name, under a key only the cluster's ingest and agent hold
 // the agent before it sends, and the platform on receipt and when it rewrites what it stored, all blank an object through BlankObjectFound with every value about it at once, so they give the same bytes and the same hash whatever order the values come in
 // a value with no mark follows its steps as written while they reach a string, a drifting step it cant find again blanks the strings of its container instead, each with a record of its own and a Fallback naming the container
+// a value whose mark cant be used is never safer to have marked than not: every field its steps could name is blanked, then every string of the object but its identity fields and label maps, one Fallback for the object
 
 package redact
 
@@ -56,6 +57,15 @@ var identityFields = []string{"name", "key", "id"}
 // labelSteps are the label maps a fallback never blanks, a pod template's labels have to stay what its selector matches
 var labelSteps = map[string]bool{"f:labels": true, "f:matchLabels": true, "f:selector": true}
 
+// WholeObjectPath is the Path of a Fallback that blanked every string of an object but its identity fields and label maps, a mark that couldnt be used
+const WholeObjectPath = "(whole object)"
+
+// objectIdentity are the top-level fields, and metadataIdentity the metadata fields, that name an object, the only strings a whole-object fallback keeps outside label maps
+var (
+	objectIdentity   = map[string]bool{"f:apiVersion": true, "f:kind": true}
+	metadataIdentity = map[string]bool{"f:name": true, "f:namespace": true, "f:uid": true, "f:generateName": true, "f:resourceVersion": true, "f:creationTimestamp": true}
+)
+
 // marker hashes under one cluster's mark key
 type marker struct {
 	h hash.Hash
@@ -88,7 +98,8 @@ func (m *marker) match(domain, s, want string) bool {
 }
 
 // MarkReported takes a manifest and a reported value's steps, as ingest stores them, and gives back the value's mark under key
-// false when there is no key, the steps dont reach a value there or the value is blanked already, a value with no mark is followed as written
+// false when there is no key, the steps dont reach a value there, or the value is blanked already and no step has an anchor, a value with no mark is followed as written
+// a value blanked already gives a mark with its anchors and no hash, the platform marking again from a stored copy it blanked, after the key changed
 func MarkReported(manifestJSON string, keys []string, key []byte) (*agentprotocol.ReportedMark, bool) {
 	m := newMarker(key)
 	if m == nil || !ValidReportedKeys(keys) {
@@ -138,8 +149,9 @@ func MarkReported(manifestJSON string, keys []string, key []byte) (*agentprotoco
 	}
 	// checking if the value is a string, if so its found by its hash wherever it moved, a value blanked already has nothing to find
 	if s, ok := v.(string); ok {
+		// checking if its blanked already, if so the anchors are all there is to find it by
 		if blanked(s) {
-			return nil, false
+			return mark, anchoredAny
 		}
 		mark.Sum = m.sum(markValueDomain, s)
 	}
@@ -162,7 +174,7 @@ var hexSum = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // checkMark gives back why mark cant be used to find a value with keys under m, empty when it can
 // a mark is checked before anything is matched by it, a key it wasnt made under would match nothing, and a value that matches nothing would be taken for one removed
 func checkMark(mark *agentprotocol.ReportedMark, keys []string, m *marker) string {
-	if m == nil || !hexSum.MatchString(mark.Check) || !hmac.Equal([]byte(m.sum(markCheckDomain, "")), []byte(mark.Check)) {
+	if !checkMatches(mark.Check, m) {
 		return FallbackMarkUnverifiable
 	}
 	if (mark.Sum != "" && !hexSum.MatchString(mark.Sum)) || (len(mark.Anchors) != 0 && len(mark.Anchors) != len(keys)) {
@@ -177,6 +189,17 @@ func checkMark(mark *agentprotocol.ReportedMark, keys []string, m *marker) strin
 		return FallbackMarkEmpty
 	}
 	return ""
+}
+
+// checkMatches tells if check is the one m makes, false with no marker
+func checkMatches(check string, m *marker) bool {
+	return m != nil && hexSum.MatchString(check) && hmac.Equal([]byte(m.sum(markCheckDomain, "")), []byte(check))
+}
+
+// MarkChecks tells if a mark's check was made under key, false for a key that isnt MarkKeySize long
+// a mark that fails it is never used, the side that holds the value's source marks it again under key, the platform after a key changed
+func MarkChecks(check string, key []byte) bool {
+	return checkMatches(check, newMarker(key))
 }
 
 // Fallback is a container blanked whole, or left, because a reported value couldnt be found in it
@@ -334,20 +357,39 @@ func blankObject(r *snapshotv1alpha1.Resource, values []agentprotocol.ReportedVa
 	type wholeOf struct {
 		whole
 		value int
+		// also are the other values whose mark couldnt be used, the object's fallback blanks for them too
+		also []int
 	}
 	var wholes []wholeOf
 	seen := map[string]bool{}
+	objectAt := map[string]int{}
 	for j, l := range last {
 		for _, w := range l.whole {
-			k := strings.Join(w.steps, "\x00") + "\x01" + strings.Join(w.rest, "\x00")
+			k := strings.Join(w.steps, "\x00") + "\x01" + strings.Join(w.rest, "\x00") + "\x01" + strconv.FormatBool(w.object)
+			// checking if its the object again, another value whose mark cant be used, if so its fields join the first's
+			if i, ok := objectAt[k]; ok && w.object {
+				wholes[i].fields = append(wholes[i].fields, w.fields...)
+				wholes[i].also = append(wholes[i].also, valid[j])
+				continue
+			}
 			if seen[k] {
 				continue
 			}
+			if w.object {
+				objectAt[k] = len(wholes)
+			}
 			seen[k] = true
-			wholes = append(wholes, wholeOf{w, valid[j]})
+			wholes = append(wholes, wholeOf{whole: w, value: valid[j]})
 		}
 	}
 	slices.SortStableFunc(wholes, func(a, b wholeOf) int {
+		// the whole object first, the containers after find nothing left in it
+		if a.object != b.object {
+			if a.object {
+				return -1
+			}
+			return 1
+		}
 		if c := slices.Compare(a.steps, b.steps); c != 0 {
 			return c
 		}
@@ -356,22 +398,37 @@ func blankObject(r *snapshotv1alpha1.Resource, values []agentprotocol.ReportedVa
 	shown := map[string]int{}
 	for _, w := range wholes {
 		path := RecordPath(orig, w.steps)
+		if w.object {
+			path = WholeObjectPath
+		}
 		fb := Fallback{Kind: r.GetKind(), Namespace: r.GetNamespace(), Name: r.GetName(), Value: w.value, Path: path, Reason: w.reason}
 		// checking if the container is a label map, if so its left, a pod template's labels have to stay what its selector matches
-		if slices.ContainsFunc(w.steps, func(k string) bool { return labelSteps[k] }) {
+		if !w.object && slices.ContainsFunc(w.steps, func(k string) bool { return labelSteps[k] }) {
 			fb.Reason = FallbackLabelsKept
 		} else {
-			var fields [][]string
-			// invoking container and expand for the container's strings, theyre defined below
-			expand(container(root, w.steps), w.steps, w.rest, &fields)
-			slices.SortFunc(fields, func(a, b []string) int { return slices.Compare(a, b) })
-			for _, f := range slices.CompactFunc(fields, slices.Equal) {
-				if blank(f) {
-					fb.Fields++
-					hit[w.value] = true
+			// the fields the steps could name first, by the names they name them by, before the object's strings blank those names
+			var named, fields [][]string
+			// invoking objectStrings, or container and expand, for the strings to blank, theyre defined below
+			if w.object {
+				named = w.fields
+				objectStrings(root, &fields)
+			} else {
+				expand(container(root, w.steps), w.steps, w.rest, &fields)
+			}
+			for _, group := range [][][]string{named, fields} {
+				slices.SortFunc(group, func(a, b []string) int { return slices.Compare(a, b) })
+				for _, f := range slices.CompactFunc(group, slices.Equal) {
+					if blank(f) {
+						fb.Fields++
+						hit[w.value] = true
+						for _, i := range w.also {
+							hit[i] = true
+						}
+					}
 				}
 			}
-			if fb.Fields == 0 {
+			// a container with nothing left to blank isnt named, the object always is, a mark that cant be used is worth a record whatever it blanked
+			if fb.Fields == 0 && !w.object {
 				continue
 			}
 		}
@@ -567,9 +624,12 @@ type at struct {
 }
 
 // whole is a container to blank the strings of, at steps, the reported steps after it rest, and why
+// object is the whole object, every string but its identity fields and label maps, and also the fields named
 type whole struct {
 	steps, rest []string
 	reason      string
+	object      bool
+	fields      [][]string
 }
 
 // located is what locate found for one value, the fields to blank and the containers to blank whole once nothing else blanks
@@ -582,7 +642,7 @@ type located struct {
 func locate(root any, v agentprotocol.ReportedValue, m *marker, ss *sums) located {
 	var out located
 	mark := v.Mark
-	// checking if the value is marked, if so the mark is checked first, one that cant be used blanks every drifting step's container with the reason, fail closed
+	// checking if the value is marked, if so the mark is checked first, one that cant be used blanks every field the steps could name and then the object, fail closed
 	if mark != nil {
 		// invoking checkMark, its defined above
 		if why := checkMark(mark, v.Keys, m); why != "" {
@@ -699,31 +759,90 @@ func locate(root any, v agentprotocol.ReportedValue, m *marker, ss *sums) locate
 	return out
 }
 
-// unusable gives back what locate finds for a value whose mark cant be used: the steps that cant drift followed as written, and each drifting step's container blanked with reason why
-// a step as written that reaches nothing blanks its container too, the hash that would have found the value where it moved cant be used
+// unusable gives back what locate finds for a value whose mark cant be used, fail closed, never less than it finds with no mark
+// every string the steps could name, a step that cant drift as written and a drifting one as every item it could stand for, so a label map, which the object's fallback keeps, still loses the value
+// then the whole object, every string but its identity fields and label maps, with reason why, the hash that would have found the value where it moved cant be used
 func unusable(root any, keys []string, why string) located {
-	var out located
+	w := whole{reason: why, object: true}
 	front := []at{{v: root}}
-	for i, k := range keys {
+	for _, k := range keys {
 		var next []at
 		for _, f := range front {
-			if drifts(k) {
-				out.whole = append(out.whole, whole{steps: f.steps, rest: keys[i+1:], reason: why})
-				continue
+			// invoking candidates for the items the step could name, its defined below
+			for _, c := range candidates(f.v, k) {
+				if x, ok := child(f.v, c); ok {
+					next = append(next, at{v: x, steps: append(slices.Clone(f.steps), c)})
+				}
 			}
-			x, ok := child(f.v, k)
-			if !ok {
-				out.whole = append(out.whole, whole{steps: f.steps, rest: keys[i+1:], reason: why})
-				continue
-			}
-			next = append(next, at{v: x, steps: append(slices.Clone(f.steps), k)})
 		}
 		front = next
 	}
 	for _, f := range front {
-		out.fields = append(out.fields, f.steps)
+		if s, ok := f.v.(string); ok && len(f.steps) > 0 && !blanked(s) {
+			w.fields = append(w.fields, f.steps)
+		}
 	}
-	return out
+	return located{whole: []whole{w}}
+}
+
+// candidates gives back the concrete steps from v that step k could name: k as written, and for a drifting step every item it could stand for, an index every item, a stand-in every secret-looking key or item name
+func candidates(v any, k string) []string {
+	var out []string
+	if _, ok := child(v, k); ok {
+		out = append(out, concrete(v, k))
+	}
+	if !drifts(k) {
+		return out
+	}
+	switch c := v.(type) {
+	case map[string]any:
+		if k[:2] == "f:" {
+			// invoking SiblingLabels for the keys a stand-in can stand for, its defined in label.go
+			for name := range SiblingLabels(sortedKeys(c)) {
+				out = append(out, "f:"+name)
+			}
+		}
+	case []any:
+		switch k[:2] {
+		case "i:":
+			for j := range c {
+				out = append(out, "i:"+strconv.Itoa(j))
+			}
+		case "n:":
+			for name := range SiblingLabels(itemNames(c)) {
+				out = append(out, "n:"+name)
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// objectStrings adds to fields every string of root that isnt blanked already, but its identity fields and label maps
+func objectStrings(root any, fields *[][]string) {
+	m, ok := root.(map[string]any)
+	if !ok {
+		leaves(root, nil, fields)
+		return
+	}
+	for _, k := range sortedKeys(m) {
+		step := "f:" + k
+		if objectIdentity[step] || labelSteps[step] {
+			continue
+		}
+		// checking if its the metadata, if so its name and the fields like it are kept
+		if md, ok := m[k].(map[string]any); ok && k == "metadata" {
+			for _, mk := range sortedKeys(md) {
+				s := "f:" + mk
+				if metadataIdentity[s] || labelSteps[s] {
+					continue
+				}
+				leaves(md[mk], []string{step, s}, fields)
+			}
+			continue
+		}
+		leaves(m[k], []string{step}, fields)
+	}
 }
 
 // failed gives back the first of checks the value reached fails, and if one does
