@@ -5,6 +5,7 @@
 package redactparity_test
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -88,7 +89,7 @@ func TestEscapedAndCompressedForms(t *testing.T) {
 				if txt := snapshotText(s); strings.Contains(txt, c.value) || strings.Contains(txt, string(j[1:len(j)-1])) {
 					t.Error("the collector kept it")
 				}
-				if _, v := contract.Check(gapBody(t, s), now); v != nil {
+				if _, v := contract.Check(context.Background(), gapBody(t, s), now); v != nil {
 					t.Errorf("the gatekeeper locked down on what the collector sent: %v", v)
 				}
 				// an annotation the collector cant read is dropped as a copy it couldnt rule out, a field is replaced as not checked
@@ -123,7 +124,7 @@ func TestEscapedSecretCopy(t *testing.T) {
 			if strings.Contains(snapshotText(s), "acme.io/applied") && strings.Contains(snapshotText(s), value[:40]) {
 				t.Error("the collector kept it")
 			}
-			if _, v := contract.Check(gapBody(t, s), now); v != nil {
+			if _, v := contract.Check(context.Background(), gapBody(t, s), now); v != nil {
 				t.Errorf("the gatekeeper locked down on what the collector sent: %v", v)
 			}
 		})
@@ -141,7 +142,7 @@ func TestEscapedExampleKept(t *testing.T) {
 	if !strings.Contains(s.GetResources()[0].GetManifestJson(), "subject-credentials") || len(s.GetResources()[0].GetRedactions()) > 0 {
 		t.Errorf("the description wasnt kept: %v", s.GetResources()[0].GetRedactions())
 	}
-	if _, v := contract.Check(gapBody(t, s), now); v != nil {
+	if _, v := contract.Check(context.Background(), gapBody(t, s), now); v != nil {
 		t.Errorf("the gatekeeper: %v", v)
 	}
 }

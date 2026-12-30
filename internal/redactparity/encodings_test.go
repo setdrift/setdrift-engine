@@ -77,7 +77,7 @@ func direct(t *testing.T, now time.Time, objs ...map[string]any) *contract.Viola
 		s.Resources = append(s.Resources, &snapshotv1alpha1.Resource{ApiVersion: obj["apiVersion"].(string), Kind: obj["kind"].(string),
 			Namespace: meta["namespace"].(string), Name: meta["name"].(string), ManifestJson: string(m)})
 	}
-	_, v := contract.Check(gapBody(t, s), now)
+	_, v := contract.Check(context.Background(), gapBody(t, s), now)
 	return v
 }
 
@@ -264,7 +264,7 @@ func TestEncodedCredentialsCaught(t *testing.T) {
 					t.Fatalf("the gatekeeper meeting it directly: got %v, want %s", v, want)
 				}
 				s := memSnapshot(t, now, obj)
-				if _, v := contract.Check(gapBody(t, s), now); v != nil {
+				if _, v := contract.Check(context.Background(), gapBody(t, s), now); v != nil {
 					t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
 				}
 				text := snapshotText(s)
@@ -304,7 +304,7 @@ func TestCredentialKeysRenamed(t *testing.T) {
 				t.Fatal("the gatekeeper meeting it directly passed it")
 			}
 			s := memSnapshot(t, now, obj)
-			if _, v := contract.Check(gapBody(t, s), now); v != nil {
+			if _, v := contract.Check(context.Background(), gapBody(t, s), now); v != nil {
 				t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
 			}
 			if strings.Contains(snapshotText(s), strings.TrimSpace(key)) {
@@ -339,7 +339,7 @@ func TestSnapshotInflatePipelinePassesGatekeeper(t *testing.T) {
 		t.Fatalf("the gatekeeper meeting it directly: got %v, want inflate-limit", v)
 	}
 	s := memSnapshot(t, now, objs...)
-	if _, v := contract.Check(gapBody(t, s), now); v != nil {
+	if _, v := contract.Check(context.Background(), gapBody(t, s), now); v != nil {
 		t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
 	}
 	kept, notChecked := 0, 0
@@ -375,7 +375,7 @@ func TestLargeInflateKept(t *testing.T) {
 	}
 	obj := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "logs", "namespace": "shop"}, "binaryData": data}
 	s := memSnapshot(t, now, obj)
-	if _, v := contract.Check(gapBody(t, s), now); v != nil {
+	if _, v := contract.Check(context.Background(), gapBody(t, s), now); v != nil {
 		t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
 	}
 	for k, v := range data {
@@ -436,7 +436,7 @@ func TestOrdinaryLargeConfigMapsKept(t *testing.T) {
 		t.Fatalf("the gatekeeper meeting them directly: %v", v)
 	}
 	s := memSnapshot(t, now, objs...)
-	if _, v := contract.Check(gapBody(t, s), now); v != nil {
+	if _, v := contract.Check(context.Background(), gapBody(t, s), now); v != nil {
 		t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
 	}
 	for _, res := range s.GetResources() {
@@ -457,7 +457,7 @@ func TestFieldInflateLimited(t *testing.T) {
 	}
 	obj := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "logs", "namespace": "shop"}, "binaryData": data}
 	s := memSnapshot(t, now, obj)
-	if _, v := contract.Check(gapBody(t, s), now); v != nil {
+	if _, v := contract.Check(context.Background(), gapBody(t, s), now); v != nil {
 		t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
 	}
 	kept := 0

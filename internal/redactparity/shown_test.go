@@ -4,6 +4,7 @@
 package redactparity_test
 
 import (
+	"context"
 	"encoding/json"
 	"math/rand/v2"
 	"strings"
@@ -49,7 +50,7 @@ func TestEscapedBesideShown(t *testing.T) {
 					t.Error("the collector kept it, topology=single would send it")
 				}
 				// topology=split: the gatekeeper passes what the collector sent
-				if _, v := contract.Check(gapBody(t, s), now); v != nil {
+				if _, v := contract.Check(context.Background(), gapBody(t, s), now); v != nil {
 					t.Errorf("the gatekeeper locked down on what the collector sent: %v", v)
 				}
 			})
@@ -86,7 +87,7 @@ func TestEscapedShownKept(t *testing.T) {
 			if before == nil && !strings.Contains(s.GetResources()[0].GetManifestJson(), jsonText(value)) {
 				t.Errorf("the value wasnt kept: %v", s.GetResources()[0].GetRedactions())
 			}
-			if _, v := contract.Check(gapBody(t, s), now); v != nil {
+			if _, v := contract.Check(context.Background(), gapBody(t, s), now); v != nil {
 				t.Errorf("the gatekeeper locked down on what the collector sent: %v", v)
 			}
 		})

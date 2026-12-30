@@ -36,6 +36,15 @@ const (
 // requestFor is how long ingest's request for a snapshot waits for the collector to ask, one it doesn't collect by then is dropped
 const requestFor = 10 * time.Minute
 
+// how long a snapshot's check may run, and how long the collector is told to wait after a check that didnt finish
+// checkFor is past the collector's wait for an answer (gateSendTimeout in internal/agent, 45 minutes), so a check the collector stopped waiting for still finishes, and the collector's next try finds it passed
+// a check that read all it may, RuleSlow, reads the same again, so the collector waits long, one that ran past its time can finish on a quieter node, so it waits less
+const (
+	checkFor  = time.Hour
+	slowWait  = time.Hour
+	timedWait = 5 * time.Minute
+)
+
 // the phrases the gatekeeper answers the collector with, fixed, so nothing ingest said reaches the collector
 const (
 	sayDelivered = "delivered"
@@ -105,6 +114,13 @@ type Gate struct {
 
 	// held while a snapshot is checked and sent, one at a time
 	busy sync.Mutex
+	// passed is the hash of the last body that passed the check and its snapshot's id, held under busy, so the collector's next try of it, after an answer it didnt wait for, isnt checked again
+	// delivered says ingest has it, so a try after an answer the collector didnt get is answered delivered and never sealed and sent twice
+	passed struct {
+		sum       [sha256.Size]byte
+		id        string
+		delivered bool
+	}
 
 	mu          sync.Mutex
 	state       *uplink.State
@@ -299,14 +315,31 @@ func (g *Gate) submit(w http.ResponseWriter, r *http.Request) {
 		g.later(w)
 		return
 	}
-	s, v := contract.Check(body, g.Now())
+	// checking if this body passed already and is sealed and waiting, if so its sent without checking it again, invoking resend, its defined below
+	sum := sha256.Sum256(body)
+	if g.passed.sum == sum && g.passed.delivered {
+		answer(w, http.StatusOK, sayDelivered)
+		return
+	}
+	if g.passed.sum == sum && g.Buffer.Has(g.passed.id) {
+		g.resend(w, r, g.passed.id)
+		return
+	}
+	// the check runs on when the collector stops waiting, up to checkFor, so a slow check finishes once and the collector's next try is answered from passed
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), checkFor)
+	defer cancel()
+	s, v := contract.Check(ctx, body, g.Now())
 	if v == nil {
 		v = g.pin(s.GetClusterFingerprint())
 	}
-	// checking if the check read all it may, if so the snapshot wasnt judged, its asked for again later and the gatekeeper doesnt lock down
+	// checking if the check read all it may or ran past its time, if so the snapshot wasnt judged, its asked for again later and the gatekeeper doesnt lock down, invoking unjudged, its defined below
 	if v != nil && v.Retry() {
-		g.Log.Warn("a snapshot's check read all it may, it wasnt forwarded and the collector sends it again later", "rule", v.Rule)
-		g.later(w)
+		g.unjudged(w, s.GetId(), v)
+		return
+	}
+	// checking if the prescan found the check would cost more than it may, if so its refused for good, the same snapshot costs the same each time, invoking tooCostly, its defined below
+	if v != nil && v.Refuse() {
+		g.tooCostly(w, v)
 		return
 	}
 	if v != nil {
@@ -315,7 +348,9 @@ func (g *Gate) submit(w http.ResponseWriter, r *http.Request) {
 		answer(w, code, say)
 		return
 	}
-	code, say := g.forward(r.Context(), s.GetId(), func(st *uplink.State) (*uplink.Entry, error) {
+	g.passed.sum, g.passed.id, g.passed.delivered = sum, s.GetId(), false
+	// sealing it even when the collector stopped waiting, so its next try finds it in the buffer, only the sending stops with the collector's request
+	code, say := g.forward(ctx, r.Context(), s.GetId(), func(st *uplink.State) (*uplink.Entry, error) {
 		next := st.Sequence + 1
 		sealed, err := seal.Seal(s, seal.Chain{Fingerprint: s.GetClusterFingerprint(), Sequence: next, Previous: st.Previous,
 			ClusterID: st.ClusterID, OrgID: st.OrgID})
@@ -329,11 +364,59 @@ func (g *Gate) submit(w http.ResponseWriter, r *http.Request) {
 		}
 		return &uplink.Entry{ID: s.GetId(), Sequence: next, CapturedAt: s.GetCapturedAt().AsTime(), Signature: sig, Body: z}, nil
 	})
+	g.passed.delivered = code == http.StatusOK
 	if code == http.StatusServiceUnavailable {
 		g.later(w)
 		return
 	}
 	answer(w, code, say)
+}
+
+// resend answers a body that passed the check already and waits in the buffer, sending what waits without checking it again
+func (g *Gate) resend(w http.ResponseWriter, r *http.Request, id string) {
+	g.Log.Info("a snapshot that passed its check already was offered again, sending it without checking it again", "id", id)
+	code, say := g.forward(r.Context(), r.Context(), id, func(*uplink.State) (*uplink.Entry, error) {
+		return nil, errors.New("a snapshot that passed its check left the buffer before it was sent")
+	})
+	g.passed.delivered = code == http.StatusOK
+	if code == http.StatusServiceUnavailable {
+		g.later(w)
+		return
+	}
+	answer(w, code, say)
+}
+
+// unjudged answers a snapshot whose check didnt finish, read all it may or ran past its time, with try again later, a Retry-After and a last error health reports, so SetDrift shows why no snapshot arrives
+func (g *Gate) unjudged(w http.ResponseWriter, id string, v *contract.Violation) {
+	wait := timedWait
+	if v.Rule == contract.RuleSlow {
+		wait = slowWait
+	}
+	g.mu.Lock()
+	g.lastErr = "snapshot " + shownID(id) + " not checked: " + v.Rule + ", the collector sends it again in " + wait.String()
+	g.mu.Unlock()
+	g.Log.Warn("a snapshot's check didn't finish, it wasn't forwarded and the collector sends it again later", "rule", v.Rule, "snapshot", shownID(id), "retry", wait.String())
+	w.Header().Set("Retry-After", strconv.Itoa(int(max(wait, g.waiting()).Round(time.Second)/time.Second)))
+	answer(w, http.StatusServiceUnavailable, sayLater)
+}
+
+// tooCostly refuses for good a snapshot the prescan found would cost its check more than it may, and says why in a last error health reports, the place stays in the cluster's log
+// its not a lockdown, nothing was found in it, and the collector drops it, so the snapshots after it, without the costly value, go through
+func (g *Gate) tooCostly(w http.ResponseWriter, v *contract.Violation) {
+	g.mu.Lock()
+	g.refused++
+	g.lastErr = "snapshot refused before its check: " + v.Rule + ", " + v.Reason() + ". The gatekeeper's log names the value's object and field"
+	g.mu.Unlock()
+	g.Log.Error("refused a snapshot before its check, it would cost more than a check may, fix or exclude the value", "rule", v.Rule, "where", v.Where)
+	answer(w, http.StatusUnprocessableEntity, sayRefused)
+}
+
+// shownID gives back a snapshot's id for a log line or health, or "unknown" when its not a UUID
+func shownID(id string) string {
+	if !contract.IsUUID(id) {
+		return "unknown"
+	}
+	return id
 }
 
 // request tells the collector whether ingest asked for a snapshot, and clears the request, so it's taken once
@@ -450,7 +533,8 @@ func (g *Gate) deviation(body []byte, snapshotID string, v *contract.Violation) 
 
 // forward seals a checked snapshot, unless its sealed bytes are waiting already, and sends everything thats waiting, oldest first
 // the chain is saved before the sealed bytes are kept, as the single agent does, so a failed save never sends two snapshots with one sequence number
-func (g *Gate) forward(ctx context.Context, id string, seal func(*uplink.State) (*uplink.Entry, error)) (int, string) {
+// ctx is for enrolling and sealing, send for sending, so a snapshot that passed is sealed even when the collector stopped waiting, and only the sending stops with its request
+func (g *Gate) forward(ctx, send context.Context, id string, seal func(*uplink.State) (*uplink.Entry, error)) (int, string) {
 	g.mu.Lock()
 	st := g.state
 	g.mu.Unlock()
@@ -482,7 +566,7 @@ func (g *Gate) forward(ctx context.Context, id string, seal func(*uplink.State) 
 			return http.StatusServiceUnavailable, sayLater
 		}
 	}
-	return g.drain(ctx, id)
+	return g.drain(send, id)
 }
 
 // drain sends the buffered snapshots oldest first and gives the answer for the one the collector just posted

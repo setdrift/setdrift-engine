@@ -375,6 +375,87 @@ func TestCheckReadNotLockdown(t *testing.T) {
 	}
 }
 
+// check that a check that reads all it may answers with a Retry-After and says why in the health the gatekeeper reports, so SetDrift shows why no snapshot arrives
+func TestCheckReadSaysWhy(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	_, big := shot(t, func(s *snapshotv1alpha1.Snapshot) {
+		s.Resources[0].ManifestJson = `{"apiVersion":"v1","data":{"notes":"` + strings.Repeat("the shop's settings, region us-east-1 ", 200) + `"},"kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"}}`
+	})
+	restore := contract.SetCheckRead(1000)
+	code, secs := r.retryAfter(big)
+	restore()
+	if code != http.StatusServiceUnavailable || secs < int(slowWait/time.Second) {
+		t.Fatalf("got %d with Retry-After %d, want 503 with %d", code, secs, int(slowWait/time.Second))
+	}
+	if got := r.gate.Health().LastError; !strings.Contains(got, contract.RuleSlow) || strings.Contains(got, "shop") {
+		t.Fatalf("health %q", got)
+	}
+}
+
+// check that a body that passed its check and is waiting for ingest is sent on the collector's next try without being checked again, and that a try after it was delivered is answered delivered and never sent twice
+func TestPassedNotCheckedAgain(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	// a first snapshot enrolls
+	_, first := shot(t, nil)
+	if code, _ := r.post(first); code != http.StatusOK {
+		t.Fatalf("first: %d", code)
+	}
+	fake.Mu.Lock()
+	fake.Status = http.StatusServiceUnavailable
+	fake.Mu.Unlock()
+	_, b := shot(t, nil)
+	if code, _ := r.post(b); code != http.StatusServiceUnavailable {
+		t.Fatalf("ingest down: %d", code)
+	}
+	fake.Mu.Lock()
+	fake.Status = 0
+	fake.Mu.Unlock()
+	// a check now would read past what it may and answer 503, so a 200 says it wasnt checked again
+	restore := contract.SetCheckRead(1)
+	defer restore()
+	r.ahead(time.Hour)
+	if code, _ := r.post(b); code != http.StatusOK {
+		t.Fatalf("the try after ingest came back: %d\n%s", code, r.log)
+	}
+	if code, _ := r.post(b); code != http.StatusOK || len(r.received()) != 2 {
+		t.Fatalf("the try after it was delivered: %d, ingest has %d", code, len(r.received()))
+	}
+	if !strings.Contains(r.log.String(), "without checking it again") {
+		t.Fatal("the log doesnt say it wasnt checked again")
+	}
+}
+
+// check that a snapshot the prescan finds too costly to check is refused for good, never locks down, says why in health without the place, and the next snapshot goes through
+func TestCostlyRefusedNotLockdown(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	_, costly := shot(t, func(s *snapshotv1alpha1.Snapshot) {
+		s.Resources[0].ManifestJson = `{"apiVersion":"v1","data":{"notes":"` + strings.Repeat("the shop's settings, region us-east-1 ", 200) + `"},"kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"}}`
+	})
+	restore := contract.SetPrescanBudget(1000)
+	res := r.send(costly, "Bearer "+collectorToken(t))
+	restore()
+	if res.StatusCode != http.StatusUnprocessableEntity || res.Header.Get(HeaderLockdown) != "" || res.Header.Get("Retry-After") != "" {
+		t.Fatalf("got %d, lockdown %q, Retry-After %q, want 422 and neither", res.StatusCode, res.Header.Get(HeaderLockdown), res.Header.Get("Retry-After"))
+	}
+	if code, _ := r.status(); code != http.StatusOK {
+		t.Fatalf("the gatekeeper isnt ready after it: %d", code)
+	}
+	h := r.gate.Health()
+	if !strings.Contains(h.LastError, contract.RuleCostly) || !strings.Contains(h.LastError, "MiB of reading") || strings.Contains(h.LastError, "shop") || h.DroppedSnapshots != 1 {
+		t.Fatalf("health %+v", h)
+	}
+	if !strings.Contains(r.log.String(), "ConfigMap shop/web: data.notes") {
+		t.Fatalf("the log doesnt name the place:\n%s", r.log)
+	}
+	_, clean := shot(t, nil)
+	if code, _ := r.post(clean); code != http.StatusOK || len(r.received()) != 1 {
+		t.Fatalf("the next snapshot: %d", code)
+	}
+}
+
 // check that a snapshot naming another cluster than the first one locks down
 func TestFingerprintPinned(t *testing.T) {
 	fake := agentconformance.New(t, "acme-token", time.Hour)

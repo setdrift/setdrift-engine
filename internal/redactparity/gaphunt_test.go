@@ -93,7 +93,7 @@ func TestGapHuntPipelinePassesGatekeeper(t *testing.T) {
 		}
 	}
 	s.Resources = kept
-	if _, v := contract.Check(gapBody(t, s), now); v != nil {
+	if _, v := contract.Check(context.Background(), gapBody(t, s), now); v != nil {
 		t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
 	}
 }
@@ -122,7 +122,7 @@ func TestGatekeeperStopsEncodedCopies(t *testing.T) {
 				Producer:  &snapshotv1alpha1.Producer{Name: "setdrift-agent", Version: "v0.6.0-test"},
 				Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: "web", ManifestJson: manifest}}}
 			s.CapturedAt = timestamppb.New(now)
-			_, v := contract.Check(gapBody(t, s), now)
+			_, v := contract.Check(context.Background(), gapBody(t, s), now)
 			if v == nil || v.Rule != c.rule {
 				t.Fatalf("got %v, want %s", v, c.rule)
 			}
@@ -150,7 +150,7 @@ func TestGatekeeperStopsReviewCopies(t *testing.T) {
 			s := &snapshotv1alpha1.Snapshot{Id: gapID, Cluster: &snapshotv1alpha1.Cluster{Name: "acme"},
 				Producer: &snapshotv1alpha1.Producer{Name: "setdrift-agent", Version: "v0.6.0-test"}, CapturedAt: timestamppb.New(now),
 				Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: meta["name"].(string), ManifestJson: string(b)}}}
-			if _, v := contract.Check(gapBody(t, s), now); v == nil || v.Rule != "not-redacted" {
+			if _, v := contract.Check(context.Background(), gapBody(t, s), now); v == nil || v.Rule != "not-redacted" {
 				t.Fatalf("got %v, want not-redacted", v)
 			}
 		})
@@ -183,7 +183,7 @@ func TestCutStreamPipelinePassesGatekeeper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, v := contract.Check(gapBody(t, s), now); v != nil {
+	if _, v := contract.Check(context.Background(), gapBody(t, s), now); v != nil {
 		t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
 	}
 }
@@ -261,11 +261,11 @@ func TestInflatePipelinePassesGatekeeper(t *testing.T) {
 			m, _ := json.Marshal(obj)
 			direct := &snapshotv1alpha1.Snapshot{Id: gapID, Cluster: &snapshotv1alpha1.Cluster{Name: "acme"},
 				Producer: &snapshotv1alpha1.Producer{Name: "setdrift-agent", Version: "v0.6.0-test"}, CapturedAt: timestamppb.New(now), Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: obj["metadata"].(map[string]any)["name"].(string), ManifestJson: string(m)}}}
-			_, v := contract.Check(gapBody(t, direct), now)
+			_, v := contract.Check(context.Background(), gapBody(t, direct), now)
 			if !strings.HasPrefix(name, "a trust bundle") && !strings.HasPrefix(name, "cut") && (v == nil || v.Rule != "inflate-limit") {
 				t.Fatalf("the gatekeeper meeting it directly: %v", v)
 			}
-			if _, v := contract.Check(pipelineObjects(t, now, obj), now); v != nil {
+			if _, v := contract.Check(context.Background(), pipelineObjects(t, now, obj), now); v != nil {
 				t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
 			}
 		})

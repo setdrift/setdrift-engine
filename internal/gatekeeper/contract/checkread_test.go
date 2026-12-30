@@ -1,9 +1,10 @@
-// tests that what a check reads stays far under MaxCheckRead for the largest snapshot that fits the contract, and, with SETDRIFT_CHECK_CPU set, how much CPU time a check of it and of a typical snapshot takes
+// tests that what a check reads stays far under MaxCheckRead for the largest snapshots that fit the contract, real-looking and crafted, and, with SETDRIFT_CHECK_CPU set, how much CPU time a check of it and of a typical snapshot takes
 // what is read is counted, so the bound is the same on every machine, the CPU time sizes the gatekeeper's CPU request in the chart
 
 package contract
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -104,18 +105,20 @@ func size(s *snapshotv1alpha1.Snapshot) int {
 	return n
 }
 
-// check that one manifest as large as may be, holding what makes a check read the most, passes, and that as many as fit a snapshot read far under MaxCheckRead
-// what one reads is counted and every such manifest reads the same, so this bounds the largest snapshot without checking all of it
+// check that one manifest as large as may be, of the largest real-looking shape and of the costliest crafted one, passes, and that as many as fit a snapshot read far under MaxCheckRead
+// what one reads is counted and every such manifest reads the same, so this bounds the largest snapshot without checking all of it, costliest is defined in prescan_test.go
 func TestCheckReadBound(t *testing.T) {
-	one := clean(func(s *snapshotv1alpha1.Snapshot) { s.Resources = []*snapshotv1alpha1.Resource{widest(t, 0)} })
-	_, v, read := check(body(t, one), now)
-	if v != nil {
-		t.Fatalf("the widest manifest: %v", v)
-	}
-	most := MaxDecompressed / len(one.Resources[0].ManifestJson)
-	t.Logf("one manifest of %d bytes reads %d MiB, %d of them %d MiB, MaxCheckRead is %d MiB", len(one.Resources[0].ManifestJson), read>>20, most, most*read>>20, MaxCheckRead>>20)
-	if most*read > MaxCheckRead/2 {
-		t.Errorf("the largest snapshot would read %d MiB, past half of MaxCheckRead", most*read>>20)
+	for name, make := range map[string]func(*testing.T, int) *snapshotv1alpha1.Resource{"the largest real-looking": widest, "the costliest crafted": costliest} {
+		one := clean(func(s *snapshotv1alpha1.Snapshot) { s.Resources = []*snapshotv1alpha1.Resource{make(t, 0)} })
+		_, v, read := check(context.Background(), body(t, one), now)
+		if v != nil {
+			t.Fatalf("%s manifest: %v", name, v)
+		}
+		most := MaxDecompressed / len(one.Resources[0].ManifestJson)
+		t.Logf("%s: one manifest of %d bytes reads %d MiB, %d of them %d MiB, MaxCheckRead is %d MiB", name, len(one.Resources[0].ManifestJson), read>>20, most, most*read>>20, MaxCheckRead>>20)
+		if most*read > MaxCheckRead/2 {
+			t.Errorf("%s: the largest snapshot would read %d MiB, past half of MaxCheckRead", name, most*read>>20)
+		}
 	}
 }
 
@@ -133,7 +136,7 @@ func TestCheckCPU(t *testing.T) {
 		}
 		runtime.GC()
 		cpu, wall := cpuTime(), time.Now()
-		_, v, read := check(b, now)
+		_, v, read := check(context.Background(), b, now)
 		took := cpuTime() - cpu
 		t.Logf("%s: %d objects, %.1f MB of manifests, %.1f MB compressed, read %d MiB, %.2fs of CPU, %.2fs of wall-clock time, violation %v",
 			name, len(s.Resources), float64(size(s))/1e6, float64(len(b))/1e6, read>>20, took.Seconds(), time.Since(wall).Seconds(), v)

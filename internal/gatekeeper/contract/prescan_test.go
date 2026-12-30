@@ -1,0 +1,142 @@
+// tests that the prescan guesses what a check reads closely enough to let every real-looking snapshot through and turn a crafted one away in a second, naming why and where but never a value
+
+package contract
+
+import (
+	"context"
+	"encoding/base32"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+)
+
+// costliest gives back a ConfigMap as large as a manifest may be with the shape that makes a check read the most for its size, as the round 6 review found it:
+// base32 of base32 of base32 of settings text, wrapped at 64 with \n and a tail of 1 mod 4 so its lines are read alone too, in an annotation, with \/ and %41 so its read twice more
+func costliest(t *testing.T, i int) *snapshotv1alpha1.Resource {
+	t.Helper()
+	enc := base32.StdEncoding.WithPadding(base32.NoPadding)
+	s := prose((MaxManifest - 1024) * 125 / 1000 / 2)
+	for range 3 {
+		s = enc.EncodeToString([]byte(s))
+	}
+	var b strings.Builder
+	for len(s) > 64 {
+		b.WriteString(s[:64])
+		b.WriteString("\n")
+		s = s[64:]
+	}
+	b.WriteString(s)
+	// a tail that makes the joined block 1 mod 4, so the gatekeeper reads its lines alone too
+	for (len(strings.ReplaceAll(b.String(), "\n", "")))%4 != 1 {
+		b.WriteString("A")
+	}
+	b.WriteString(` see https:\/\/acme.io\/shop?q=%41`)
+	r := configMap(t, map[string]any{"color": "teal"}, map[string]any{"acme.io/state": b.String()})
+	name := fmt.Sprintf("web-%02d", i)
+	r.ManifestJson = strings.Replace(r.ManifestJson, `"name":"web"`, `"name":"`+name+`"`, 1)
+	r.Name = name
+	return r
+}
+
+// many gives back a snapshot of as many copies of one manifest as fit the contract
+func many(t *testing.T, make func(*testing.T, int) *snapshotv1alpha1.Resource) *snapshotv1alpha1.Snapshot {
+	t.Helper()
+	return clean(func(s *snapshotv1alpha1.Snapshot) {
+		s.Resources = nil
+		for i := 0; ; i++ {
+			r := make(t, i)
+			if size(s)+len(r.ManifestJson)+1024 > MaxDecompressed {
+				break
+			}
+			s.Resources = append(s.Resources, r)
+		}
+	})
+}
+
+// guessOf gives back what the prescan guesses a snapshot's check reads, all of it, past the budget too
+func guessOf(s *snapshotv1alpha1.Snapshot) float64 {
+	g := &guess{inflate: MaxSnapshotInflate}
+	for _, r := range s.GetResources() {
+		scanStrings(r.GetManifestJson(), func(v string, annotation bool, _ func() string) bool {
+			cost, _ := g.value(v)
+			if annotation {
+				cost += g.copyCost(v, maxPeel)
+			}
+			g.total += cost
+			return true
+		})
+	}
+	return g.total
+}
+
+// check that the prescan's guess of one manifest of each shape is within a quarter of what its check reads, and that the snapshots of as many as fit fall on the right side of the budget
+func TestPrescanGuess(t *testing.T) {
+	for name, c := range map[string]struct {
+		make func(*testing.T, int) *snapshotv1alpha1.Resource
+		pass bool
+	}{
+		"the largest real-looking": {widest, true},
+		"the costliest crafted":    {costliest, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			one := clean(func(s *snapshotv1alpha1.Snapshot) { s.Resources = []*snapshotv1alpha1.Resource{c.make(t, 0)} })
+			_, v, read := check(context.Background(), body(t, one), now)
+			if v != nil {
+				t.Fatalf("one manifest: %v", v)
+			}
+			got := guessOf(one)
+			t.Logf("one manifest reads %.1f MiB, guessed %.1f MiB", float64(read)/(1<<20), got/(1<<20))
+			if got < float64(read)*0.75 || got > float64(read)*1.25 {
+				t.Errorf("the guess %.1f MiB is more than a quarter off the %.1f MiB read", got/(1<<20), float64(read)/(1<<20))
+			}
+			s := many(t, c.make)
+			total := guessOf(s)
+			t.Logf("%d of them guessed %.0f MiB, the budget is %d MiB", len(s.Resources), total/(1<<20), prescanBudget>>20)
+			if (total <= prescanBudget) != c.pass {
+				t.Errorf("guessed %.0f MiB, want it on the other side of %d MiB", total/(1<<20), prescanBudget>>20)
+			}
+		})
+	}
+}
+
+// check that the crafted snapshot is refused in under a second, as check-too-costly, naming the object and field and why, never a value, and that the largest real-looking one passes the prescan
+func TestPrescanRefusesCrafted(t *testing.T) {
+	crafted := many(t, costliest)
+	start := time.Now()
+	_, v, _ := check(context.Background(), body(t, crafted), now)
+	took := time.Since(start)
+	if v == nil || v.Rule != RuleCostly || !v.Refuse() || v.Retry() {
+		t.Fatalf("got %v, want %s", v, RuleCostly)
+	}
+	// the body is decompressed and unmarshaled before the prescan, that and the prescan together
+	if took > 2*time.Second && !raceOn {
+		t.Errorf("refused in %s, want under a second or two", took)
+	}
+	// an annotation's key is shown as checkObject shows it, by shownKey
+	if !strings.Contains(v.Where, "ConfigMap shop/web-") || !strings.Contains(v.Where, "metadata.annotations."+shownKey("acme.io/state")) {
+		t.Errorf("the place: %s", v.Where)
+	}
+	if !strings.Contains(v.Reason(), "looks encoded 3 layers deep") || strings.Contains(v.Reason(), "ConfigMap") {
+		t.Errorf("the reason: %s", v.Reason())
+	}
+	if strings.Contains(v.Where, "MZXW") || strings.Contains(v.Where, "teal") {
+		t.Errorf("a value reached Where: %s", v.Where)
+	}
+	t.Logf("refused in %s: %s", took, v.Where)
+	start = time.Now()
+	_ = prescan(crafted)
+	t.Logf("the prescan alone took %s", time.Since(start))
+	for name, s := range map[string]*snapshotv1alpha1.Snapshot{"the largest real-looking snapshot": largest(t), "a typical 10 MB snapshot": typical(t, 10<<20)} {
+		start := time.Now()
+		if v := prescan(s); v != nil {
+			t.Errorf("%s: %v", name, v)
+		}
+		t.Logf("%s passed the prescan in %s", name, time.Since(start))
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

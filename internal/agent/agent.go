@@ -630,8 +630,12 @@ func (a *Agent) Drain(ctx context.Context) {
 		if !ok {
 			return
 		}
-		// giving each send a deadline, so a destination that never answers cant hold up captures, which share this loop
-		sctx, cancel := context.WithTimeout(ctx, SendTimeout)
+		// giving each send a deadline, so a destination that never answers cant hold up captures, which share this loop, the gatekeeper's is longer as it checks before it answers
+		timeout := SendTimeout
+		if _, ok := a.Dest.(*Gate); ok {
+			timeout = gateSendTimeout
+		}
+		sctx, cancel := context.WithTimeout(ctx, timeout)
 		outcome, err := a.Dest.Send(sctx, e)
 		cancel()
 		a.mu.Lock()

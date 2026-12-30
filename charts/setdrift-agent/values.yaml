@@ -38,8 +38,9 @@ gatekeeper:
   # Fixed address for the gatekeeper's Service, from the cluster's Service range; set it where pods run without service links (enableServiceLinks: false), the collector never uses DNS
   clusterIP: ""
   # CPU and memory for the gatekeeper; it holds one snapshot about four times over while it checks and seals it
-  # checking a typical 10 MB snapshot takes about 3.4s of CPU and the largest the contract allows about 30s, so at 20m a typical one checks in about 3 minutes even on a node with no CPU to spare
-  # the check counts what it reads, it never fails for taking long, raise the request for clusters whose snapshots pass 30 MB
+  # checking a typical 10 MB snapshot takes about 3.4s of CPU, so at 20m it checks in about 3 minutes even on a node with no CPU to spare
+  # the largest real-looking snapshot measured reads 174 MiB in about 30s of CPU, 25 minutes at 20m; one whose check is guessed past 256 MiB is refused before it, and the collector waits 45 minutes for an answer
+  # a slow check only delays the snapshot; raise the request if the gatekeeper's log shows checks that don't finish (check-timed-out)
   resources:
     requests:
       cpu: 20m

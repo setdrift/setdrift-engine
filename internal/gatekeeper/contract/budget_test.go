@@ -7,6 +7,7 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"context"
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
@@ -87,7 +88,7 @@ func TestCheckBudgets(t *testing.T) {
 		s.Resources[1].Name = "web-2"
 		s.Resources[1].ManifestJson = strings.Replace(s.Resources[1].ManifestJson, `"name":"web"`, `"name":"web-2"`, 1)
 	})
-	if _, got := Check(body(t, s), now); got != nil {
+	if _, got := Check(context.Background(), body(t, s), now); got != nil {
 		t.Fatalf("two manifests of 5 MiB each: %v", got)
 	}
 	// seven manifests of 5 MiB each, 35 MiB, past what the snapshot may inflate
@@ -100,7 +101,7 @@ func TestCheckBudgets(t *testing.T) {
 			s.Resources = append(s.Resources, r)
 		}
 	})
-	if _, got := Check(body(t, s), now); got == nil || got.Rule != ruleInflate || !strings.HasPrefix(got.Where, "resources[6]") {
+	if _, got := Check(context.Background(), body(t, s), now); got == nil || got.Rule != ruleInflate || !strings.HasPrefix(got.Where, "resources[6]") {
 		t.Fatalf("seven manifests of 5 MiB each: got %v, want %s at the seventh", got, ruleInflate)
 	}
 }
@@ -268,12 +269,12 @@ func TestCheckReadBudget(t *testing.T) {
 		}
 		s.Resources[0] = configMap(t, data, nil)
 	})
-	if _, v := Check(body(t, s), now); v != nil {
+	if _, v := Check(context.Background(), body(t, s), now); v != nil {
 		t.Fatalf("with the full budget: %v", v)
 	}
 	defer SetCheckRead(5000)()
 	for range 3 {
-		if _, v := Check(body(t, s), now); v == nil || v.Rule != RuleSlow || !v.Retry() {
+		if _, v := Check(context.Background(), body(t, s), now); v == nil || v.Rule != RuleSlow || !v.Retry() {
 			t.Fatalf("got %v, want %s", v, RuleSlow)
 		}
 	}

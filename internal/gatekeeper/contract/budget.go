@@ -12,6 +12,7 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"context"
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/hex"
@@ -40,7 +41,8 @@ const (
 	MaxSnapshotInflate = 32 << 20
 	// MaxCheckRead is the most bytes of text one snapshot's check may read, over every string, every layer and every way a string is read, a backstop the byte budgets keep far out of reach
 	// its counted, not timed, so a busy node never makes a snapshot fail that an idle one passes, and running out is answered with try again later, never a lockdown
-	// the largest snapshot that fits the contract, 57 MB of base64 of base64 of base64 text, reads about 175 MiB, see TestCheckReadBound in checkread_test.go
+	// the largest real-looking snapshot, 57 MB of base64 of base64 of base64 text in data, reads about 174 MiB, and the costliest crafted shape found, base32 three deep wrapped with its lines read alone, in annotations, with \/ and %41, about 744 MiB,
+	// see TestCheckReadBound in checkread_test.go, the prescan refuses a snapshot guessed past 256 MiB before its check, see prescan.go
 	MaxCheckRead = 2 << 30
 )
 
@@ -52,7 +54,14 @@ const (
 	ruleDeep = "encoded-too-deep"
 	// RuleSlow is a check that read past MaxCheckRead, the gatekeeper answers it with try again later
 	RuleSlow = "check-too-slow"
+	// RuleCancelled is a check stopped because its context was done, it ran past its time, the gatekeeper answers it with try again later
+	RuleCancelled = "check-timed-out"
+	// RuleCostly is a snapshot the prescan found would cost a check more than it may read, refused before its check, see prescan.go
+	RuleCostly = "check-too-costly"
 )
+
+// ctxEvery is how many bytes a check reads between looks at its context, a look costs a lock, so its taken once a mebibyte
+const ctxEvery = 1 << 20
 
 // checkRead is MaxCheckRead, a test makes it smaller
 var checkRead = MaxCheckRead
@@ -76,6 +85,10 @@ type checker struct {
 	sealed bool
 	// read is the bytes of text the check may still read, it has no limit for a check of one string
 	read int
+	// ctx ends the check when its done, nil for a check of one string, sinceCtx is what was read since it was last looked at, and cancelled is set once it was done
+	ctx       context.Context
+	sinceCtx  int
+	cancelled bool
 }
 
 // newChecker gives back a checker with a full budget and nothing to stop what it reads
@@ -91,6 +104,8 @@ func (c *checker) fresh() {
 // stopped gives back the rule for what stopped the check of a string, the budget ran out, a layer wasnt readable or the check read all it may, empty when none did
 func (c *checker) stopped() string {
 	switch {
+	case c.cancelled:
+		return RuleCancelled
 	case c.read < 0:
 		return RuleSlow
 	case c.over:
@@ -101,10 +116,18 @@ func (c *checker) stopped() string {
 	return ""
 }
 
-// spend counts n bytes of text read against what the check may read
+// spend counts n bytes of text read against what the check may read, and once every ctxEvery bytes looks at the context, ending the check when its done
 func (c *checker) spend(n int) {
 	if c.read != math.MaxInt {
 		c.read -= n
+	}
+	if c.ctx == nil {
+		return
+	}
+	if c.sinceCtx += n; c.sinceCtx >= ctxEvery {
+		c.sinceCtx = 0
+		// ending the check, each loop of it looks at stopped and goes no further
+		c.cancelled = c.ctx.Err() != nil
 	}
 }
 

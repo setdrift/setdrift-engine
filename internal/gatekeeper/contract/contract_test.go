@@ -72,7 +72,7 @@ func setManifest(m string) func(*snapshotv1alpha1.Snapshot) {
 
 // check that a clean snapshot passes
 func TestCheckClean(t *testing.T) {
-	if _, v := Check(body(t, clean(nil)), now); v != nil {
+	if _, v := Check(context.Background(), body(t, clean(nil)), now); v != nil {
 		t.Fatalf("a clean snapshot broke the contract: %v", v)
 	}
 }
@@ -129,7 +129,7 @@ func TestCheckDeviations(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, v := Check(body(t, clean(c.mut)), now)
+			_, v := Check(context.Background(), body(t, clean(c.mut)), now)
 			if v == nil {
 				t.Fatal("passed the contract")
 			}
@@ -164,7 +164,7 @@ func TestCheckBackendConfigSecrets(t *testing.T) {
 		{"signing key left in", redactedPlaceholder, plain, "spec.cdn.signedUrlKeys[1].keyValue"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, v := Check(body(t, clean(func(s *snapshotv1alpha1.Snapshot) {
+			_, v := Check(context.Background(), body(t, clean(func(s *snapshotv1alpha1.Snapshot) {
 				s.Resources = append(s.Resources, backendConfig(c.secret, c.key))
 			})), now)
 			switch {
@@ -202,7 +202,7 @@ func TestCheckBodies(t *testing.T) {
 		"no fingerprint":   {raw(func(s *snapshotv1alpha1.Snapshot) { s.ClusterFingerprint = "" }), "bad-fingerprint"},
 		"too large packed": {make([]byte, MaxCompressed+1), "body-too-large"},
 	} {
-		if _, v := Check(c.body, now); v == nil || v.Rule != c.rule {
+		if _, v := Check(context.Background(), c.body, now); v == nil || v.Rule != c.rule {
 			t.Errorf("%s: got %v, want %s", name, v, c.rule)
 		}
 	}
@@ -214,7 +214,7 @@ func TestCheckDecompressedLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, v := Check(z, now); v == nil || v.Rule != "body-too-large" {
+	if _, v := Check(context.Background(), z, now); v == nil || v.Rule != "body-too-large" {
 		t.Fatalf("got %v", v)
 	}
 }
@@ -328,7 +328,7 @@ func TestPipelineOutputPasses(t *testing.T) {
 	if len(s.GetResources()) < 10 {
 		t.Fatalf("the pipeline kept %d objects", len(s.GetResources()))
 	}
-	if _, v := Check(body(t, s), now); v != nil {
+	if _, v := Check(context.Background(), body(t, s), now); v != nil {
 		t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
 	}
 }

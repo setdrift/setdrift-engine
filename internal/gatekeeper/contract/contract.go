@@ -5,6 +5,7 @@ package contract
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -61,8 +62,21 @@ type Violation struct {
 // Error gives the rule and the place
 func (v *Violation) Error() string { return v.Rule + " at " + v.Where }
 
-// Retry tells if the violation is the check reading all it may, RuleSlow, which isnt the snapshot breaking the contract, so the gatekeeper asks for it again later and never locks down on it
-func (v *Violation) Retry() bool { return v.Rule == RuleSlow }
+// Retry tells if the violation is the check reading all it may, RuleSlow, or running past its time, RuleCancelled, which isnt the snapshot breaking the contract, so the gatekeeper asks for it again later and never locks down on it
+func (v *Violation) Retry() bool { return v.Rule == RuleSlow || v.Rule == RuleCancelled }
+
+// Refuse tells if the violation is a snapshot whose check would cost more than a check may, RuleCostly, found before it was read, which isnt the snapshot breaking the contract either
+// the same snapshot always costs the same, so asking for it again cant help, the gatekeeper refuses it for good and never locks down on it
+func (v *Violation) Refuse() bool { return v.Rule == RuleCostly }
+
+// Reason gives back why a RuleCostly snapshot was refused, without the place, so it can leave the cluster in health, empty for any other rule
+func (v *Violation) Reason() string {
+	if v.Rule != RuleCostly {
+		return ""
+	}
+	_, why, _ := strings.Cut(v.Where, costlyWhy)
+	return strings.TrimSuffix(why, ")")
+}
 
 // metadataFields are the only keys an object's metadata may hold, the collector's pipeline removes every other one
 var metadataFields = set("name", "namespace", "generateName", "labels", "annotations", "finalizers")
@@ -159,14 +173,15 @@ func set(keys ...string) map[string]bool {
 
 // Check takes a zstd snapshot body as the collector posted it and gives back the snapshot when it keeps the contract, or the first violation
 // it never changes the snapshot and never reports a value
-func Check(body []byte, now time.Time) (*snapshotv1alpha1.Snapshot, *Violation) {
+// it stops once ctx is done, giving back RuleCancelled, which isnt the snapshot breaking the contract
+func Check(ctx context.Context, body []byte, now time.Time) (*snapshotv1alpha1.Snapshot, *Violation) {
 	// invoking check, its defined below
-	s, v, _ := check(body, now)
+	s, v, _ := check(ctx, body, now)
 	return s, v
 }
 
 // check is Check, giving back too how many bytes of text the check read, which a test compares with MaxCheckRead
-func check(body []byte, now time.Time) (*snapshotv1alpha1.Snapshot, *Violation, int) {
+func check(ctx context.Context, body []byte, now time.Time) (*snapshotv1alpha1.Snapshot, *Violation, int) {
 	if len(body) > MaxCompressed {
 		return nil, &Violation{"body-too-large", "the compressed body"}, 0
 	}
@@ -182,8 +197,12 @@ func check(body []byte, now time.Time) (*snapshotv1alpha1.Snapshot, *Violation, 
 		return nil, v, 0
 	}
 	// one checker for the snapshot, its strings outside the manifests share one inflate budget, each manifest gets its own, and the manifests share MaxSnapshotInflate, invoking newChecker, its defined in budget.go
+	// checking first what the check would cost, a snapshot whose values look past what a check may read is refused before its read, invoking prescan, its defined in prescan.go
+	if v := prescan(s); v != nil {
+		return nil, v, 0
+	}
 	c := newChecker()
-	c.read = checkRead
+	c.read, c.ctx = checkRead, ctx
 	// going over every field of the message tree: no unknown field, no long string, no credential shape
 	if v := c.walkMessage(s.ProtoReflect(), "snapshot"); v != nil {
 		return nil, v, checkRead - c.read
@@ -247,18 +266,33 @@ func (c *checker) walkMessage(m protoreflect.Message, path string) *Violation {
 	if len(m.GetUnknown()) > 0 {
 		return &Violation{"extra-field", path + ": a field the snapshot schema doesn't have"}
 	}
-	var found *Violation
-	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+	// going over the fields in the order the schema lists them, and a map's keys in sorted order, so the same snapshot stops on the same violation every time
+	fields := m.Descriptor().Fields()
+	for i := range fields.Len() {
+		fd := fields.Get(i)
+		if !m.Has(fd) {
+			continue
+		}
+		v := m.Get(fd)
 		p := path + "." + string(fd.Name())
+		var found *Violation
 		switch {
 		case fd.IsMap():
-			v.Map().Range(func(k protoreflect.MapKey, mv protoreflect.Value) bool {
-				if found = c.walkString(k.String(), p); found != nil {
-					return false
-				}
-				found = c.walkValue(fd.MapValue(), mv, p)
-				return found == nil
+			mv := v.Map()
+			keys := make([]protoreflect.MapKey, 0, mv.Len())
+			mv.Range(func(k protoreflect.MapKey, _ protoreflect.Value) bool {
+				keys = append(keys, k)
+				return true
 			})
+			slices.SortFunc(keys, func(a, b protoreflect.MapKey) int { return strings.Compare(a.String(), b.String()) })
+			for _, k := range keys {
+				if found = c.walkString(k.String(), p); found != nil {
+					break
+				}
+				if found = c.walkValue(fd.MapValue(), mv.Get(k), p); found != nil {
+					break
+				}
+			}
 		case fd.IsList():
 			l := v.List()
 			for i := 0; i < l.Len() && found == nil; i++ {
@@ -267,9 +301,11 @@ func (c *checker) walkMessage(m protoreflect.Message, path string) *Violation {
 		default:
 			found = c.walkValue(fd, v, p)
 		}
-		return found == nil
-	})
-	return found
+		if found != nil {
+			return found
+		}
+	}
+	return nil
 }
 
 // walkValue checks one value, a message is walked and a string is checked, a manifest is left to checkObject
@@ -304,6 +340,8 @@ func (c *checker) found(s, path string) *Violation {
 		return nil
 	case RuleSlow:
 		return &Violation{RuleSlow, "the snapshot's check read more than " + strconv.Itoa(MaxCheckRead>>20) + " MiB"}
+	case RuleCancelled:
+		return &Violation{RuleCancelled, "the check ran past its time and was stopped"}
 	case ruleInflate, ruleDeep:
 		return &Violation{rule, path}
 	default:
@@ -331,7 +369,8 @@ func (c *checker) checkObject(r *snapshotv1alpha1.Resource) *Violation {
 	if top["apiVersion"] != r.GetApiVersion() || top["kind"] != r.GetKind() || meta["name"] != r.GetName() || ns != r.GetNamespace() {
 		return &Violation{"identity-mismatch", "the manifest names another object than the snapshot lists"}
 	}
-	for k := range meta {
+	// going over the keys in sorted order here and below, so the same manifest stops on the same violation, and gives the same lockdown id, every time
+	for _, k := range slices.Sorted(maps.Keys(meta)) {
 		if k == "managedFields" {
 			return &Violation{"not-redacted", "metadata.managedFields"}
 		}
@@ -367,7 +406,7 @@ func (c *checker) checkObject(r *snapshotv1alpha1.Resource) *Violation {
 		}
 	}
 	builtin := builtinGroup(r.GetApiVersion())
-	for k := range top {
+	for _, k := range slices.Sorted(maps.Keys(top)) {
 		if deniedFields[k] || (builtin && !builtinFields[k]) || !fieldName.MatchString(k) {
 			return &Violation{"extra-field", shownKey(k)}
 		}
@@ -382,7 +421,9 @@ func (c *checker) walkJSON(v any, path string, depth int) *Violation {
 	}
 	switch n := v.(type) {
 	case map[string]any:
-		for k, child := range n {
+		// going over the keys in sorted order, so which of two strings stops the check, like one that runs the inflate budget out and one that reads past MaxCheckRead, is the same every time
+		for _, k := range slices.Sorted(maps.Keys(n)) {
+			child := n[k]
 			p := strings.TrimPrefix(path+"."+clip(k), ".")
 			if found := c.found(k, path+": a key"); found != nil {
 				return found
@@ -461,7 +502,7 @@ func Describe() map[string]any {
 		"limits": map[string]any{"compressedBytes": MaxCompressed, "decompressedBytes": MaxDecompressed, "objects": MaxObjects,
 			"manifestBytes": MaxManifest, "stringBytes": MaxString, "manifestDepth": MaxDepth, "captureSkew": MaxSkew.String(),
 			"urlMatchesPassedOver": maxPassedOver, "urlMatchPassedOverBytes": maxPassedLen,
-			"inflateBytesPerManifest": MaxInflate, "inflateBytesPerSnapshot": MaxSnapshotInflate, "encodedLayers": maxPeel, "encodedRunLength": minRun, "checkReadBytes": MaxCheckRead},
+			"inflateBytesPerManifest": MaxInflate, "inflateBytesPerSnapshot": MaxSnapshotInflate, "encodedLayers": maxPeel, "encodedRunLength": minRun, "checkReadBytes": MaxCheckRead, "checkGuessBytes": prescanBudget},
 		"deniedKinds":        []string{"v1 Secret"},
 		"metadataFields":     keys(metadataFields),
 		"removedAnnotations": removedAnnotations,

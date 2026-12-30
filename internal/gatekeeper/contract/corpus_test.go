@@ -47,7 +47,7 @@ func TestFixtureClustersPass(t *testing.T) {
 				t.Fatal("the pipeline kept no object")
 			}
 			t.Logf("%d objects", len(s.GetResources()))
-			if _, v := Check(body(t, s), now); v != nil {
+			if _, v := Check(context.Background(), body(t, s), now); v != nil {
 				t.Errorf("%d objects, broke the contract: %v", len(s.GetResources()), v)
 			}
 		})
