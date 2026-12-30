@@ -39,7 +39,8 @@ probe_private_link() {
   local base list link one sa='[]'
   base=$(gt_gcp_service "$1" "$2" "$3") || return 1
   list=$(gt_read "the project's service attachments" gt_gcloud compute service-attachments list) || return 1
-  link=$(jq -r '.[] | .selfLink // error("an attachment has no selfLink")' <<<"$list") || { say "couldnt read the project's service attachments, one names no selfLink"; return 1; }
+  link=$(jq -r 'if type == "array" then .[] else error("not a list") end | .selfLink // error("an attachment has no selfLink")' <<<"$list") ||
+    { say "couldnt read the project's service attachments, the answer isnt a list or one names no selfLink"; return 1; }
   for one in $link; do
     one=$(gt_read "the service attachment $one" gt_gcloud compute service-attachments describe "$one") || return 1
     sa=$(jq -c --argjson o "$one" '. + [$o]' <<<"$sa") || return 1
@@ -70,7 +71,8 @@ probe_cluster_platform() {
 gt_gcp_vcpus() {
   local vms
   vms=$(gt_read "the project's running VMs" gt_gcloud compute instances list) || return 1
-  jq -e '[.[] | select(.status != "TERMINATED") | .machineType | sub(".*/"; "")
+  # an answer that isnt a list is unknown, never no VMs, so it never reads as vCPUs free under the cap
+  jq -e 'if type == "array" then . else error("the VM list isnt a list") end | [.[] | select(.status != "TERMINATED") | .machineType | sub(".*/"; "")
     | if test("(^|-)custom-(micro|small|medium)-[0-9]+(-ext)?$") or test("^e2-(micro|small|medium)$") then 2
       elif test("(^|-)custom-[0-9]+-[0-9]+(-ext)?$") then capture("custom-(?<n>[0-9]+)-").n | tonumber
       elif test("^(f1-micro|g1-small)$") then 1
@@ -83,7 +85,7 @@ gt_gcp_vcpus() {
 gt_gcp_caps() {
   local region=${gt_gcp_zone%-*} subnets n
   subnets=$(gt_read "the region's proxy-only subnets" gt_gcloud compute networks subnets list --filter "purpose=REGIONAL_MANAGED_PROXY AND region:$region") || return 1
-  n=$(jq length <<<"$subnets") || return 1
+  n=$(jq 'if type == "array" then length else error("not a list") end' <<<"$subnets") || { say "couldnt read the region's subnets, the answer isnt a list"; return 1; }
   if ((n > 0)); then echo '["proxy-only-subnet"]'; else echo '[]'; fi
 }
 

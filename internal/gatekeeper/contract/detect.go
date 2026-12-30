@@ -4,11 +4,12 @@
 package contract
 
 import (
-	"encoding/base64"
+	"cmp"
 	"math"
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // marker is what the collector replaces a detected value with, it never counts as a hit
@@ -298,40 +299,165 @@ func drivePath(user, password string) bool {
 // only a number, a word before a slash, like the s3cret of deploy:s3cret/pass@, is a password, the slash can be escaped or encoded as slash lists, like 8443%2Facme
 var portPath = regexp.MustCompile(`^\d{1,5}(?:` + slash + `|[?#])`)
 
-// encoded finds a run long enough to be base64 of something worth decoding
-var encoded = regexp.MustCompile(`[A-Za-z0-9+/]{40,}={0,2}`)
-
 // Detect is detect for the gatekeeper's own texts, like an error from ingest it is about to log
 func Detect(s string) string { return detect(s) }
 
 // detect takes one string and gives back the rule code of the first credential shape in it, empty when theres none
-// it looks at the string as it is and at one layer of base64 inside it
+// it looks at the string as it is and at what each encoded piece of it holds, base64, base32 or hex, compressed or not, up to maxPeel layers, like wrangler's base64 of gzip of an object
+// it has MaxInflate to inflate, and gives back inflate-limit when thats not enough, as what wasnt inflated could hold anything, and encoded-too-deep for a value still encoded past maxPeel layers
 func detect(s string) string {
-	// nothing shorter holds any of the shapes but a URL with a password, like s3://:pw@redis, which has an @, or x://u%3Apw%40h, which has it encoded
-	if len(s) < 16 && !strings.Contains(s, "@") && !strings.Contains(s, "%40") {
-		return ""
+	// invoking newChecker for a checker of its own, its defined in budget.go
+	return newChecker().detect(s)
+}
+
+// detect is detect with what the checker has left to inflate, a manifest's strings share it, invoking detectText, its defined below
+func (c *checker) detect(s string) string {
+	return c.detectText(s, maxPeel)
+}
+
+// detectText reads a string with layers left, as it is and every other way it writes the same text, at the top and under each encoding the same
+// the string is read as it is, then with its escapes taken out, as often as they were put in, JSON's, YAML's and HTML's, so base64 wrapped with \n or holding \/ is read joined, and a key written as \u escapes is read as a key, invoking unescapedAll, its defined in budget.go
+// then that with its percent escapes taken out is read for the credential shapes and its encoded pieces, as base64 percent-encoded for a URL, but not for the URLs in it, which detectPercent reads encoded
+func (c *checker) detectText(s string, layers int) string {
+	rule := c.detectIn(s, layers)
+	// checking if its text, bytes that arent UTF-8, like base64 of base32 decoded as base64, write nothing with escapes, a top-level string always is, invoking textual, its defined below
+	if !textual(s) {
+		return cmp.Or(c.stopped(), rule)
 	}
-	if rule := detectPlain(s); rule != "" {
+	u, ok := unescapedAll(s)
+	if ok && rule == "" && c.stopped() == "" {
+		rule = c.detectIn(u, layers)
+	}
+	if p, ok := unescaped(u, true); ok && rule == "" && c.stopped() == "" {
+		if c.spend(len(p)); c.read >= 0 {
+			// invoking detectShapes, its defined below
+			if rule = detectShapes(p); rule == "" {
+				rule = c.detectPieces(p, layers)
+			}
+		}
+	}
+	// checking if a budget ran out, if so the string wasnt all looked at
+	if rule := c.stopped(); rule != "" {
 		return rule
 	}
-	// going over each base64-looking run, decoding it and looking once more, like a key in a ConfigMap's binaryData
-	for _, run := range encoded.FindAllString(s, 16) {
-		raw, err := base64.StdEncoding.DecodeString(run)
-		if err != nil {
-			raw, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(run, "="))
-		}
-		if err != nil {
-			continue
-		}
-		if rule := detectPlain(string(raw)); rule != "" {
-			return rule
+	return rule
+}
+
+// textual tells if s is UTF-8, the only bytes escapes write text in, the collector's lookString judges the same
+func textual(s string) bool { return utf8.ValidString(s) }
+
+// detectShapes is detectPlain for the credential shapes alone, a key or a token, not the URLs, the example credentials are no shape, invoking withoutExamples, its defined below
+func detectShapes(s string) string {
+	s = withoutExamples(s)
+	for _, f := range formats {
+		if f.re.MatchString(s) {
+			return f.rule
 		}
 	}
 	return ""
 }
 
-// detectPlain is detect without the decoding
+// detectIn is detect with the layers left to look under
+func (c *checker) detectIn(s string, layers int) string {
+	// nothing shorter holds any of the shapes but a URL with a password, like s3://:pw@redis, which has an @, or x://u%3Apw%40h, which has it encoded
+	if len(s) < 16 && !strings.Contains(s, "@") && !strings.Contains(s, "%40") {
+		return ""
+	}
+	// counting what is read, invoking spend, its defined in budget.go
+	if c.spend(len(s)); c.read < 0 {
+		return ""
+	}
+	if rule := detectPlain(s); rule != "" {
+		return rule
+	}
+	return c.detectPieces(s, layers)
+}
+
+// detectPieces is detectIn for the encoded pieces of s alone
+func (c *checker) detectPieces(s string, layers int) string {
+	// going over each encoded piece, decoding it and looking once more, at the bytes it decodes to and at what they inflate to, like a key in a ConfigMap's binaryData
+	// invoking pieces and decodings, theyre defined in budget.go
+	for _, p := range pieces(s) {
+		for _, raw := range decodings(p.text) {
+			// checking if theres no layer left, if so a piece still encoded stops the check, invoking deep, its defined in budget.go
+			if layers <= 0 {
+				if rule := c.deep(raw); rule != "" {
+					return rule
+				}
+			} else {
+				// read as text every way it writes the same, invoking detectText, its defined above
+				if rule := c.detectText(string(raw), layers-1); rule != "" {
+					return rule
+				}
+				// checking if its compressed, if so whats inflated is looked at too, invoking unpack, its defined in budget.go
+				// invoking detectInflated, its defined below
+				if out, ok := c.unpack(raw); ok {
+					if rule := c.detectInflated(out, layers-1); rule != "" {
+						return rule
+					}
+				}
+			}
+			// checking if the budget ran out, if so theres no use looking further
+			if c.stopped() != "" {
+				return ""
+			}
+		}
+	}
+	return ""
+}
+
+// detectInflated looks at what a stream inflated to with layers left, and when thats not text, at what it inflates to in turn, so gzip inside gzip is read as deep as base64 is
+// with no layer left, bytes that arent text and still inflate stop the check, invoking deep, its defined in budget.go, the collector's lookInflated is the same
+// it reads on only through gzip, zstd and streams that end cleanly, so the bytes inside a tarball, which seldom read as deflate for long, cost little
+func (c *checker) detectInflated(out []byte, layers int) string {
+	if rule := c.detectText(string(out), layers); rule != "" || readable(out) || c.stopped() != "" {
+		return rule
+	}
+	if layers <= 0 {
+		return c.deep(out)
+	}
+	// a weak stream thats cut short or holds a bad code, as random bytes do almost always, has what came out looked at as text and is read no further
+	next := c.stream(out)
+	if len(next.out) == 0 {
+		return ""
+	}
+	if !next.strong && !next.whole {
+		return c.detectText(string(next.out), layers-1)
+	}
+	return c.detectInflated(next.out, layers-1)
+}
+
+// examples are the credentials vendors publish in their docs as examples, AWS's two documented access key pairs, which are in many CRDs' descriptions and READMEs and grant nothing
+// each is matched exactly, never by pattern, a key of the same shape that isnt one of them is still a credential, the collector's list is the same, see pkg/redact/examples.go
+var examples = []string{"AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "AKIAI44QH8DHBEXAMPLE", "je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"}
+
+// withoutExamples gives back s with each example credential's letters and digits written as x, the same length, so no shape matches the example, and what is around it, like a password after it in a URL, is matched as before
+// its used for the shapes alone, the encoded pieces are read from the string as it is, so an example inside base64 never breaks a run
+func withoutExamples(s string) string {
+	if !strings.Contains(s, "EXAMPLE") {
+		return s
+	}
+	for _, e := range examples {
+		if strings.Contains(s, e) {
+			s = strings.ReplaceAll(s, e, xOut(e))
+		}
+	}
+	return s
+}
+
+// xOut writes each letter and digit of s as x, keeping its other characters, like the slashes of a secret key
+func xOut(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '/' || r == '+' {
+			return r
+		}
+		return 'x'
+	}, s)
+}
+
+// detectPlain is detect without the decoding, the example credentials are no shape, invoking withoutExamples, its defined above
 func detectPlain(s string) string {
+	s = withoutExamples(s)
 	for _, f := range formats {
 		if f.re.MatchString(s) {
 			return f.rule

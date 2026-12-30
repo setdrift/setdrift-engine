@@ -83,22 +83,9 @@ func unreadText(s string, why map[string]bool) {
 	unreadMatches(s, why)
 }
 
-// pastWords is what unreadEncoded says of a value with more encoded words than are decoded
-var pastWords = "more than " + strconv.Itoa(maxEncodedWords) + " encoded words in one value"
-
-// unreadEncoded adds the limits of decoding, the words past maxEncodedWords, the inflating, and the one layer of encoding thats undone
+// unreadEncoded adds the limits of decoding, the inflating and the one layer of encoding thats undone
 func unreadEncoded(s string, why map[string]bool) {
-	words := encodedWordsUpTo(s, -1)
-	for i, w := range slices.Concat([]string{s}, words) {
-		// checking if its past the words the detector decodes, the whole value is the first here and isnt counted
-		// once its said, the words left arent decoded, as theyre all past it too
-		if i > maxEncodedWords {
-			if _, _, ok := decodedText(w); ok {
-				why[pastWords] = true
-				break
-			}
-			continue
-		}
+	for _, w := range slices.Concat([]string{s}, encodedWords(s)) {
 		if !tokenShape.MatchString(w) {
 			continue
 		}
@@ -132,7 +119,7 @@ func unreadEncoded(s string, why map[string]bool) {
 
 // encodedInside tells if text the detector decoded holds more that decodes, which it doesnt read
 func encodedInside(text string) bool {
-	for _, w := range slices.Concat([]string{strings.TrimSpace(text)}, encodedWordsUpTo(text, -1)) {
+	for _, w := range slices.Concat([]string{strings.TrimSpace(text)}, encodedWords(text)) {
 		if _, _, ok := decodedText(w); ok {
 			return true
 		}

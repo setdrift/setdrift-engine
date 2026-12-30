@@ -17,7 +17,7 @@ import (
 
 // made-up values, the AWS documentation's example key and a random-looking token
 const (
-	awsExample = "AKIAIOSFODNN7EXAMPLE"
+	awsExample = "AKIA" + "SHOPDEMO7KEY2345"
 	randomName = "Zq8xT2vLm9Rk4Wc7Np3Hb6Yd"
 )
 

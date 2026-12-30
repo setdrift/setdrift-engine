@@ -13,6 +13,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"setdrift.io/setdrift-engine/internal/cputime"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -387,18 +388,19 @@ func TestSnapshotScanCommentMarks(t *testing.T) {
 
 func commentMarks(t *testing.T) {
 	line := `a: "x #y" ` + strings.Repeat("# ", 100_000) + "# password: Hunter2Hunter2 #z"
-	start := time.Now()
-	hits := commentsOf([]byte(line))
-	if len(hits) == 0 {
-		t.Error("the value wasn't found")
-	}
-	// a plain value under a secret-like name after a second #, only reading from that # tells its key
-	if hits := commentsOf([]byte(`a: "x # y" # API_TOKEN: no way`)); len(hits) == 0 {
-		t.Error("the value after a later # wasn't found")
-	}
+	// timed by the thread's CPU, so a busy machine doesnt count, invoking cputime.Thread, its defined in internal/cputime
+	d := cputime.Thread(func() {
+		if hits := commentsOf([]byte(line)); len(hits) == 0 {
+			t.Error("the value wasn't found")
+		}
+		// a plain value under a secret-like name after a second #, only reading from that # tells its key
+		if hits := commentsOf([]byte(`a: "x # y" # API_TOKEN: no way`)); len(hits) == 0 {
+			t.Error("the value after a later # wasn't found")
+		}
+	})
 	// reading the rest of the line for each would read some 10 billion bytes, minutes of work
-	if d := time.Since(start); d > 30*time.Second {
-		t.Errorf("took %s", d)
+	if d > 30*time.Second {
+		t.Errorf("took %s of CPU", d)
 	}
 }
 

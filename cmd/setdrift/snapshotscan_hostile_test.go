@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/cputime"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -177,15 +178,17 @@ func TestSnapshotScanHostileRefused(t *testing.T) {
 		} {
 			dir := t.TempDir()
 			writeFiles(t, dir, map[string]string{name: body})
-			start := time.Now()
-			stdout, stderr, err := runCmd(t, "snapshot", "scan", "--strict", dir)
+			var stdout, stderr string
+			var err error
+			// timed by the thread's CPU, so a busy machine doesnt count, invoking cputime.Thread, its defined in internal/cputime
+			took := cputime.Thread(func() { stdout, stderr, err = runCmd(t, "snapshot", "scan", "--strict", dir) })
 			switch {
 			case err == nil || strings.Contains(stderr, "no value looks like"):
 				t.Errorf("%s: called clean, stderr = %.300s", name, stderr)
 			case strings.Contains(stdout+stderr+err.Error(), "Hunter2"):
 				t.Errorf("%s: a value was printed", name)
-			case time.Since(start) > time.Minute:
-				t.Errorf("%s: took %s", name, time.Since(start))
+			case took > time.Minute:
+				t.Errorf("%s: took %s of CPU", name, took)
 			}
 		}
 	})

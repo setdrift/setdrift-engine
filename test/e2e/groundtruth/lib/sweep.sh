@@ -92,6 +92,14 @@ gt_az_verify() {
   return 1
 }
 
+# gt_sweep_add_tags takes the tagging listing so far and a get-resources answer, and prints the two together,
+# failing on an answer with no ResourceTagMappingList list, so an answer that cant be read never adds up to nothing left
+gt_sweep_add_tags() {
+  jq -c --argjson b "$2" '{ResourceTagMappingList: (.ResourceTagMappingList + ($b.ResourceTagMappingList
+    | if type == "array" then . else error("get-resources answered no ResourceTagMappingList") end))}' <<<"$1" ||
+    { say "couldnt read the tagging answer, it lists no ResourceTagMappingList"; return 1; }
+}
+
 # gt_sweep_list takes a cloud and prints the run's cloud resources still there, kind and id on each line, nothing when its clean
 # it fails when the cloud cant be read, so a failed read never passes as clean
 gt_sweep_list() {
@@ -101,13 +109,13 @@ gt_sweep_list() {
       listing='{"ResourceTagMappingList":[]}'
       for kind in $gt_sweep_tags_aws; do
         out=$(gt_aws resourcegroupstaggingapi get-resources --tag-filters "Key=$kind") || return 1
-        listing=$(jq -c --argjson b "$out" '{ResourceTagMappingList: (.ResourceTagMappingList + $b.ResourceTagMappingList)}' <<<"$listing") || return 1
+        listing=$(gt_sweep_add_tags "$listing" "$out") || return 1
       done
       # a per-run Auto Mode cluster tags what it makes with eks:eks-cluster-name only, all of it the run's
       auto=${GT_NAME_AWS_AUTO_MODE:-}
       if [[ -n $auto ]]; then
         out=$(gt_aws resourcegroupstaggingapi get-resources --tag-filters "Key=eks:eks-cluster-name,Values=$auto") || return 1
-        listing=$(jq -c --argjson b "$out" '{ResourceTagMappingList: (.ResourceTagMappingList + $b.ResourceTagMappingList)}' <<<"$listing") || return 1
+        listing=$(gt_sweep_add_tags "$listing" "$out") || return 1
       fi
       # the groups that have a rule for a security group tagged for the run, like the nodes' group the controller opened to the load balancer's
       # gt sweep-select checks each group is the run's again, so this only lists, it picks nothing
@@ -124,7 +132,9 @@ gt_sweep_list() {
       listing='[]'
       for kind in $gt_sweep_kinds_gcp; do
         out=$(gt_gcloud compute "$kind" list) || return 1
-        listing=$(jq -c --argjson b "$out" '. + [$b[] | {name, selfLink, description: (.description // "")}]' <<<"$listing") || return 1
+        # a list is an array, anything else, an object or null, is an answer that lists nothing it can be trusted for
+        listing=$(jq -c --argjson b "$out" '. + [($b | if type == "array" then .[] else error("gcloud compute list answered \(type), not a list") end) | {name, selfLink, description: (.description // "")}]' <<<"$listing") ||
+          { say "couldnt read the project's $kind, the answer isnt a list"; return 1; }
       done
       ;;
     azure)

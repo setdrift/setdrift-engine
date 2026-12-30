@@ -55,7 +55,6 @@ The rules also stop at limits of their own. A file that reaches one is scanned a
 | Gzipped data in a value that inflates past 1 MiB, or to something that isn't text | `a value that inflates past 1 MiB` or `a compressed value that isn't text once inflated` |
 | zstd, bzip2, xz or zip data in a value, or compressed data in a ConfigMap's `binaryData` | `a compressed value, which isn't inflated` or `a compressed value in binaryData, which isn't inflated` |
 | A value encoded twice, like base64 of base64. One layer is decoded | `a value encoded more than once` or `a value URL-encoded more than once` |
-| More than 256 encoded words in one value | `more than 256 encoded words in one value` |
 | More than 32 URLs, or 32 matches of one rule, in one value | `more than 32 URLs in one value` or `more than 32 matches of one pattern in a value` |
 | A key of more than 32 parts, like `a.b.c` and on | `a key of more than 32 parts` |
 | A line over 64 KiB, read in overlapping pieces | `a line over 64 KiB, read in pieces` |

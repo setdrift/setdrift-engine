@@ -1,0 +1,30 @@
+# a load balancer Service moved to EKS with no target profile naming the kind of cluster, so translate asks which load balancer class it gets
+# EKS Auto Mode serves only eks.amazonaws.com/nlb and the Load Balancer Controller only service.k8s.aws/nlb, so a class never guessed is asked, and standard builds on the fixture
+id: lb/gke-class-asked
+phase: "1"
+covers: [LB2, decision/load-balancer-class]
+source: {cloud: gcp, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+reads:
+  source:
+    - "the Service's forwarding rule, gcloud compute forwarding-rules list (its load balancing scheme, EXTERNAL or INTERNAL)"
+  target:
+    - "the translated Service's NLB on the EKS fixture, aws elbv2 describe-load-balancers (its scheme), built by the Load Balancer Controller for the class standard writes"
+expect:
+  source: {exposure: external, controller: gke}
+  evidence:
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer read 2026-12-29"
+    - "https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html read 2026-12-30 (Auto Mode serves eks.amazonaws.com/nlb)"
+    - "kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/config/service_config.go:5-8 (the controller serves service.k8s.aws/nlb)"
+translate:
+  targets: [eks]
+  targetNeeds:
+    eks: [lbc]
+  args: ["--mode", match]
+  # the fixture is a standard cluster with the Load Balancer Controller, so standard is the answer it can build
+  answers:
+    load-balancer-class: standard
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

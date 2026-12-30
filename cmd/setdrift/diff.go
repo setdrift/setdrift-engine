@@ -108,6 +108,13 @@ and region its ECR image hosts name, if every host names the same ones
 images' registry. They set aside only each side's own ECR host, wherever it
 appears. The rest of the value still counts.
 
+A tag can name different images in two registries. When both sides are
+snapshots of live clusters that recorded the digests their Pods run (export
+--full-list reads Pods in full, with status.containerStatuses[].imageID),
+those digests are compared too, and a container running another digest
+counts. Otherwise only the reference each spec names, tag or digest, is
+compared. The output says which, and why.
+
 Volumes compare as bound, so a claim that names no storage class shows
 each cluster's default class. Replicas a HorizontalPodAutoscaler sets are
 left out. The nodes' shape (count, instance types, zones, capacity) is
@@ -461,7 +468,7 @@ func (o *diffOptions) resolve(arg string) (side, error) {
 		case !exists:
 			// invoking loadConfig to check the name is a context that loads, its defined in kubeconfig.go
 			if _, err := loadConfig(o.kubeconfig, arg); err != nil {
-				return side{}, fmt.Errorf("%s is neither a file or directory here nor a kubeconfig context: %w", arg, err)
+				return side{}, fmt.Errorf("%s is neither a file, a directory nor a kubeconfig context: %w", arg, err)
 			}
 			return side{arg: arg, context: arg}, nil
 		}
@@ -918,6 +925,12 @@ func printSides(w io.Writer, r diff.Result, nodes bool) {
 		fmt.Fprintf(w, ", %d differ only in each cluster's own values (%s)", envOnly, what)
 	}
 	fmt.Fprintf(w, "\nOnly in %s: %d   Only in %s: %d\n", la, len(r.OnlyA), lb, len(r.OnlyB))
+	// saying how images were compared, by the digests the Pods run or only by the reference each spec names, and why
+	if r.Images.By == diff.ImagesByDigest {
+		fmt.Fprintf(w, "Images: compared by running digest as well as reference, as %s\n", r.Images.Why)
+	} else if r.Images.By != "" {
+		fmt.Fprintf(w, "Images: compared by the reference each spec names (tag or digest) only, as %s\n", r.Images.Why)
+	}
 	// checking if either side has platform objects, if so the output says they werent compared
 	if r.A.PlatformObjects+r.B.PlatformObjects > 0 {
 		fmt.Fprintf(w, "Not compared: each platform's own objects (%d in %s, %d in %s)\n", r.A.PlatformObjects, la, r.B.PlatformObjects, lb)

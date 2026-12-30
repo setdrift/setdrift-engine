@@ -106,8 +106,9 @@ func TestEphemeralSharedOnDisk(t *testing.T) {
 	if p := patchFor(r, "Deployment", "web"); p == nil || opAt(p, scratchPath) == nil || opAt(p, scratchPath).Value != "efs-sc" {
 		t.Errorf("%+v", patchFor(r, "Deployment", "web"))
 	}
-	// checking a shared one with no class and no shared-file class to offer still has an option, as-is
-	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, webWith(scratch("", "ReadWriteMany")))
+	// checking a shared one with no class and no shared-file class to offer still has an option, as-is, with a profile that answers the default class
+	noDefault := Source{Profile: &targetprofile.Profile{Target: targetprofile.Target{Platform: "eks", NoDefaultClass: true}}}
+	r = translateObjs(t, platform.GKE, platform.EKS, nil, noDefault, webWith(scratch("", "ReadWriteMany")))
 	if d = decisionFor(r, "shared-claim/shop/deployment/web/scratch"); d == nil || !slices.Equal(d.Options, []string{AsIs}) || d.Default != AsIs || len(r.Undecided()) != 0 {
 		t.Fatalf("%+v", r.Decisions)
 	}
@@ -129,7 +130,8 @@ func TestEphemeralKeysByKind(t *testing.T) {
 
 // check that an ephemeral volume naming no class gets EKS's default class, as a claim does
 func TestEphemeralDefaultClass(t *testing.T) {
-	r := translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, webWith(scratch("", "ReadWriteOnce")))
+	noDefault := Source{Profile: &targetprofile.Profile{Target: targetprofile.Target{Platform: "eks", NoDefaultClass: true}}}
+	r := translateObjs(t, platform.AKS, platform.EKS, nil, noDefault, webWith(scratch("", "ReadWriteOnce")))
 	if len(r.Added) != 1 || r.Added[0].GetName() != "general-ssd" || !strings.Contains(notes(r), "Deployment shop/web's ephemeral volume scratch names no StorageClass") {
 		t.Errorf("added %+v notes:\n%s", r.Added, notes(r))
 	}

@@ -34,8 +34,6 @@ identity=sd-e2e-orders-$run
 node_rg=setdrift-e2e-node-$run
 cloud=azure
 distribution=aks
-work=$(mktemp -d)
-export KUBECONFIG=$work/kubeconfig
 # sourcing cloud-run.sh for say, check, field and cloud_run, with e2e-lib.sh for retry, the gates and teardown, and azure-guard.sh for e2e_group and guard_delete
 # shellcheck source=cloud-run.sh
 source "$here/cloud-run.sh"
@@ -48,6 +46,9 @@ tags=(setdrift-e2e-run="$run" created-at="$(date -u +%Y-%m-%dT%H:%M:%SZ)" ttl-ho
 
 # invoking preflight.sh, which checks tools, the build, the login, providers, the VM size policy, quota and leftovers for free, its defined in test/e2e/preflight.sh
 [[ -n ${E2E_SKIP_PREFLIGHT:-} ]] || "$here/preflight.sh" aks
+# what the run and its cleanup call, checked even when the preflight is skipped, then a deadline on every cloud call, an hour at most, which a create fits in
+e2e_tools_ready az jq kubectl helm || exit 1
+e2e_bound_clis 3600
 e2e_lock aks
 e2e_stay_awake
 e2e_keep_dir aks
@@ -168,6 +169,8 @@ cleanup() {
 }
 # running cleanup on exit, ctrl-c or termination
 e2e_traps cleanup
+work=$(mktemp -d)
+export KUBECONFIG=$work/kubeconfig
 
 policy=()
 # checking if a network policy engine was asked for, if so its turned on, cilium needs the cilium dataplane of Azure

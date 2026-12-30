@@ -27,8 +27,6 @@ func TestUnreadEdges(t *testing.T) {
 	heavy(t)
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	secret := "password: Hunter2Hunter2\n"
-	// words are runs that could be encoded and decode to nothing readable, then one that decodes
-	words := func(n int) string { return strings.Repeat("qqqqqqqqqqqqqqqqqqqq ", n) + b64(secret) }
 	jsonOf := func(n int) string {
 		head, tail := `{"pad":"`, `","password":"x"}`
 		return head + strings.Repeat("a", n-len(head)-len(tail)) + tail
@@ -41,7 +39,6 @@ func TestUnreadEdges(t *testing.T) {
 		at, past any
 		says     string
 	}{
-		"words":       {words(maxEncodedWords - 1), words(maxEncodedWords), "encoded words"},
 		"inflate":     {unreadGzip(strings.Repeat("a", maxGunzip)), unreadGzip(strings.Repeat("a", maxGunzip+1)), "inflates past"},
 		"not text":    {unreadGzip("acme shop acme shop"), unreadGzip(strings.Repeat("\x00\x01", 40)), "isn't text once inflated"},
 		"JSON":        {jsonOf(maxJSON), jsonOf(maxJSON + 1), "JSON text over"},

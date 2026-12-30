@@ -34,12 +34,9 @@ func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) 
 // limitRows are each limit, a value past it that hides a made-up credential there, one inside it, and what scan says of the first
 func limitRows() map[string]struct{ past, within, says string } {
 	secret := "password: Hunter2Hunter2\n"
-	// words are runs that could be encoded, but decode to nothing readable
-	words := func(n int) string { return strings.Repeat("qqqqqqqqqqqqqqqqqqqq ", n) }
 	return map[string]struct{ past, within, says string }{
 		"gzip":            {gz64(strings.Repeat("acme\n", 1<<18) + secret), gz64("acme shop\n"), "inflates past 1 MiB"},
 		"JSON":            {`{"pad":"` + strings.Repeat("a", 4<<20) + `","password":"Hunter2Hunter2"}`, `{"pad":"a","note":"b"}`, "JSON text over 4 MiB"},
-		"encoded words":   {words(300) + b64(secret), words(100), "more than 256 encoded words"},
 		"base64 twice":    {b64(b64(secret)), b64("acme shop, nothing here"), "encoded more than once"},
 		"base64 inside":   {b64("acme shop config\nblob: " + b64(secret)), b64("acme shop\nnote: hello\n"), "encoded more than once"},
 		"URL twice":       {url.QueryEscape(url.QueryEscape("a=1&password=Hunter2Hunter2")), url.QueryEscape("a=1&b=c d"), "URL-encoded more than once"},
