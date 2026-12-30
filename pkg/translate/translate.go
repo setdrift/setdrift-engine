@@ -1640,14 +1640,25 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	// linked are the dropped keys that built a private link to the load balancer, by what they built
 	linked := map[string][]string{}
 	var idles []idleHit
+	// sources are the load balancers it may have had, and unread the idle timeout keys of the source's own that none of them applied, unreadIdle when one holds a timeout
+	sources := t.m.IdleControllers(cls, ann, t.from, t.comps)
+	var unread []string
+	unreadIdle := false
 	for _, k := range slices.Sorted(maps.Keys(ann)) {
 		// invoking idleTimeout to read whether the annotation sets a platform's idle timeout, its defined below
 		src, value, unit, others := t.idleTimeout(k, ann[k])
 		owners := t.m.ServiceAnnotationOwners(k)
-		// checking if the key is an idle timeout the source ignored, another cloud's, the target's own included, if so it goes, the source's load balancer kept its own default
-		if src != nil && !t.sourceReads([]platform.Distribution{src.Distribution}) {
+		// checking if the key is an idle timeout key the source ignored, another cloud's, the target's own included, if so it goes, the source's load balancer kept its own default
+		if kp := t.idleKeyOwner(k); kp != nil && !t.sourceReads([]platform.Distribution{kp.Distribution}) {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
 			ignored = append(ignored, k)
+			continue
+		}
+		// checking if the key is the source's own but its load balancer didn't apply it, like a Classic one's key on an NLB or a listener the Service doesn't have
+		if t.from != t.to && t.m.For(t.from) != nil && !t.idleApplied(o, ann, sources, k, src != nil) {
+			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
+			unread = append(unread, k)
+			unreadIdle = unreadIdle || src != nil
 			continue
 		}
 		if src != nil {
@@ -1689,8 +1700,15 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		if keys := slices.DeleteFunc(slices.Sorted(maps.Keys(ann)), func(k string) bool {
 			return !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.IsExposureKey(k) })
 		}); len(keys) > 0 {
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the export doesn't say which cloud it came from, so SetDrift read every cloud's exposure keys (%s) and kept it internal, the safe reading. If the source cloud ignored them, choose its exposure with a profile for that cloud", ref, strings.Join(keys, ", ")))
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the export doesn't say which cloud it came from, so SetDrift read every cloud's exposure keys (%s) and kept it internal, the safe reading. If the source cloud ignored them and it was public there, make the translated Service public by hand", ref, strings.Join(keys, ", ")))
 		}
+	}
+	if len(unread) > 0 {
+		var names []string
+		for _, s := range sources {
+			names = append(names, s.Name)
+		}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its %s on %s didn't apply %s, so SetDrift didn't carry it to %s", ref, strings.Join(slices.Compact(names), " or "), t.sourceName(), strings.Join(unread, ", "), t.tgt.Name))
 	}
 	if len(dropped) > 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer settings (%s) were dropped, set %s's equivalents for them (a certificate, health checks, a static address, source ranges) by hand", ref, strings.Join(dropped, ", "), t.tgt.Name))
@@ -1700,11 +1718,11 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		t.r.Notes = append(t.r.Notes, t.privateLinkNote(ref, what, linked[what]))
 	}
 	// checking if the Service set an idle timeout of its source's own and moves between clouds, if so its carried, invoking carryIdle, its defined below
-	if len(idles) > 0 && t.from != t.to {
-		t.carryIdle(p, ref, o, ann, idles)
+	if (len(idles) > 0 || unreadIdle) && t.from != t.to {
+		t.carryIdle(p, ref, o, ann, idles, sources)
 	}
 	// checking if a load balancer Service moving between clouds sets no idle timeout, if so its default changes, said once for every such Service after the objects
-	if typ == "LoadBalancer" && len(idles) == 0 && t.from != t.to {
+	if typ == "LoadBalancer" && len(idles) == 0 && !unreadIdle && t.from != t.to {
 		t.idleDefault = append(t.idleDefault, qualified(o))
 	}
 	// checking if the exposure is still undecided, if so nothing is written for it, the translation stops for the decision
@@ -1839,149 +1857,6 @@ func (t *translator) idleTimeout(k, v string) (*capability.Platform, string, str
 // sourceReads tells if the source's own controller reads keys owned by these platforms, always when the source cloud isn't known, then every cloud's keys count
 func (t *translator) sourceReads(owners []platform.Distribution) bool {
 	return t.m.For(t.from) == nil || slices.Contains(owners, t.from)
-}
-
-// idleHit is an idle timeout annotation the source read, with its value, empty when it isn't a whole number, its unit and the platform it belongs to
-type idleHit struct {
-	key, value, unit string
-	from             *capability.Platform
-}
-
-// seconds gives back an idle timeout in seconds, ok false when its value isn't a whole number
-func (h idleHit) seconds() (int, bool) {
-	n, err := strconv.Atoi(h.value)
-	if err != nil {
-		return 0, false
-	}
-	if h.unit == "minutes" {
-		return n * 60, true
-	}
-	return n, true
-}
-
-// carryIdle takes a Service's patch, ref, object, annotations and the idle timeouts its source read, and writes the longest on the target in its unit and range
-// the longest is kept so no client the source kept connected loses its connection, a value that doesn't convert exactly is rounded up for the same reason
-// a value outside the target's range is moved to its nearest end, and every change is said, as is a target with no setting for it
-// AKS takes whole minutes, https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/azure_loadbalancer.go#L3548-L3561
-// an NLB takes seconds on each TCP listener, https://docs.aws.amazon.com/elasticloadbalancing/latest/network/update-idle-timeout.html read 2026-12-30
-func (t *translator) carryIdle(p *Patch, ref string, o *unstructured.Unstructured, ann map[string]string, hs []idleHit) {
-	it := t.tgt.Translate.LoadBalancer.IdleTimeout
-	// checking if SetDrift knows no setting for it on the target, if so each is said as dropped, a declared loss
-	if it == nil || len(it.Keys) == 0 {
-		for _, h := range hs {
-			t.idleTimeoutNote(ref, h.key, h.value, h.unit, h.from)
-		}
-		return
-	}
-	// going through the timeouts set for the longest, one that isn't a whole number is said and left, its value is never printed
-	longest, said := 0, make([]string, 0, len(hs))
-	var from *capability.Platform
-	for _, h := range hs {
-		sec, ok := h.seconds()
-		if !ok {
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer idle timeout (%s, whose value isn't a whole number of %s) was dropped. Set it on %s with %s", ref, h.key, h.unit, t.tgt.Name, it.Set))
-			continue
-		}
-		said = append(said, fmt.Sprintf("%s: %s %s", h.key, h.value, h.unit))
-		if sec > longest || from == nil {
-			longest, from = sec, h.from
-		}
-	}
-	if from == nil {
-		return
-	}
-	key := it.Keys[0]
-	v, rounded := longest, false
-	if key.Unit == "minutes" {
-		v, rounded = (longest+59)/60, longest%60 != 0
-	}
-	shown := func(n int) string {
-		if key.Unit == "minutes" {
-			return fmt.Sprintf("%d minutes", n)
-		}
-		return fmt.Sprintf("%d seconds", n)
-	}
-	var notes []string
-	if len(said) > 1 {
-		notes = append(notes, fmt.Sprintf("its listeners set different idle timeouts (%s), %s takes one for the load balancer, so the longest is written", strings.Join(said, ", "), t.tgt.Name))
-	}
-	if rounded {
-		notes = append(notes, fmt.Sprintf("%d seconds isn't a whole number of minutes, so it was rounded up to %s, a connection may stay idle up to a minute longer", longest, shown(v)))
-	}
-	switch {
-	case key.Min > 0 && v < key.Min:
-		notes = append(notes, fmt.Sprintf("%s is below %s's %s, so it was raised to %s, idle connections stay open longer than on %s", shown(v), t.tgt.Name, shown(key.Min), shown(key.Min), from.Name))
-		v = key.Min
-	case key.Max > 0 && v > key.Max:
-		notes = append(notes, fmt.Sprintf("%s is above %s's %s, so it was lowered to %s, a client that stays idle longer loses its connection", shown(v), t.tgt.Name, shown(key.Max), shown(key.Max)))
-		v = key.Max
-	}
-	written := map[string]string{}
-	if key.Prefix {
-		// a key per listener, like the NLB's .TCP-<port>, written for each TCP port, only a TCP listener has the setting
-		for _, port := range tcpPorts(o) {
-			k := key.Annotation + "TCP-" + port
-			written[k] = withAttribute(ann[k], key.Attribute, strconv.Itoa(v))
-		}
-		if len(written) == 0 {
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer idle timeout (%s) was dropped, it has no TCP port and %s sets one only on a TCP listener", ref, strings.Join(said, ", "), t.tgt.Name))
-			return
-		}
-	} else {
-		written[key.Annotation] = withAttribute(ann[key.Annotation], key.Attribute, strconv.Itoa(v))
-	}
-	for _, k := range slices.Sorted(maps.Keys(written)) {
-		if len(ann) == 0 && !hasAddedAnnotations(p) {
-			p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations", Value: map[string]any{}})
-		}
-		p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations/" + escape(k), Value: written[k]})
-	}
-	p.Why = append(p.Why, fmt.Sprintf("load balancer idle timeout %s, from %s, written for %s", shown(v), strings.Join(said, ", "), t.tgt.Name))
-	if len(notes) > 0 {
-		for i, n := range notes {
-			notes[i] = strings.ToUpper(n[:1]) + n[1:]
-		}
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer idle timeout is %s on %s. %s. To set another, use %s", ref, shown(v), t.tgt.Name, strings.Join(notes, ". "), it.Set))
-	}
-}
-
-// tcpPorts gives back a Service's TCP port numbers, in its order, a port naming no protocol is TCP
-func tcpPorts(o *unstructured.Unstructured) []string {
-	list, _, _ := unstructured.NestedSlice(o.Object, "spec", "ports")
-	var out []string
-	for _, it := range list {
-		m, _ := it.(map[string]any)
-		if proto, _ := m["protocol"].(string); proto != "" && proto != "TCP" {
-			continue
-		}
-		var port string
-		switch n := m["port"].(type) {
-		case int64:
-			port = strconv.FormatInt(n, 10)
-		case float64:
-			port = strconv.FormatInt(int64(n), 10)
-		case int:
-			port = strconv.Itoa(n)
-		}
-		if port != "" && !slices.Contains(out, port) {
-			out = append(out, port)
-		}
-	}
-	return out
-}
-
-// withAttribute takes an annotation's value, an attribute and its value, and gives back the value with the attribute set, the others kept in their order, the value alone when theres no attribute
-func withAttribute(was, attr, v string) string {
-	if attr == "" {
-		return v
-	}
-	out := []string{attr + "=" + v}
-	for _, kv := range strings.Split(was, ",") {
-		if a, _, _ := strings.Cut(kv, "="); strings.TrimSpace(kv) != "" && strings.TrimSpace(a) != attr {
-			out = append(out, strings.TrimSpace(kv))
-		}
-	}
-	return strings.Join(out, ",")
 }
 
 // idleTimeoutNote says a dropped idle timeout with its value on a target with no setting for it, a declared loss

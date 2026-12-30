@@ -3,6 +3,7 @@ id: lb/eks-idle-to-aks
 phase: "1"
 covers:
   - LB9
+  - eks/translate/loadBalancer/idleTimeout/controllers/NLB
 source:
   cloud: aws
   needs: [lbc]

@@ -148,9 +148,9 @@ func TestIdleTimeoutCarried(t *testing.T) {
 		{"AKS 10 min to EKS", platform.AKS, platform.EKS, azIdle, "10", nlbIdle, nlbPrefix + "600", nil, true},
 		{"AKS 4 min to EKS", platform.AKS, platform.EKS, azIdle, "4", nlbIdle, nlbPrefix + "240", nil, true},
 		{"AKS 100 min to EKS, its highest", platform.AKS, platform.EKS, azIdle, "100", nlbIdle, nlbPrefix + "6000", nil, true},
-		{"AKS 1 min to EKS, its lowest", platform.AKS, platform.EKS, azIdle, "1", nlbIdle, nlbPrefix + "60", nil, true},
+		{"AKS 1 min to EKS, below what AKS takes", platform.AKS, platform.EKS, azIdle, "1", nlbIdle, nlbPrefix + "240", []string{"counted its default, 240 seconds"}, false},
 		{"AKS 101 min to EKS, above its range", platform.AKS, platform.EKS, azIdle, "101", nlbIdle, nlbPrefix + "6000", []string{"lowered to 6000 seconds"}, false},
-		{"AKS 0 min to EKS, below its range", platform.AKS, platform.EKS, azIdle, "0", nlbIdle, nlbPrefix + "60", []string{"raised to 60 seconds"}, false},
+		{"AKS 0 min to EKS, below what AKS takes", platform.AKS, platform.EKS, azIdle, "0", nlbIdle, nlbPrefix + "240", []string{"counted its default, 240 seconds"}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -234,6 +234,75 @@ func TestIdleTimeoutTCPPortsOnly(t *testing.T) {
 	}
 	if _, ok, _ := annotationOp(p, "service.beta.kubernetes.io/aws-load-balancer-listener-attributes.UDP-53"); ok {
 		t.Error("UDP-53 written")
+	}
+}
+
+// check that the idle timeout carried is the longest each listener had, by what the Service's own load balancer applies, and that no note says otherwise
+func TestIdleTimeoutByListener(t *testing.T) {
+	const (
+		azIdle = "service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout"
+		attrs  = "service.beta.kubernetes.io/aws-load-balancer-listener-attributes."
+		clb    = "service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout"
+		nlb    = "service.beta.kubernetes.io/aws-load-balancer-type: external, service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing"
+		two    = "[{port: 80}, {port: 443}]"
+		one    = "[{port: 80}]"
+	)
+	cases := []struct {
+		name       string
+		from, to   platform.Distribution
+		ann, ports string
+		key, want  string
+		notes      []string
+		never      []string
+	}{
+		{"one listener set, one at the NLB's default", platform.EKS, platform.AKS, nlb + ", " + attrs + "TCP-80: tcp.idle_timeout.seconds=60", two, azIdle, "6", []string{"port 80", "port 443 350 seconds"}, []string{"stay open longer"}},
+		{"an NLB ignores the Classic key", platform.EKS, platform.AKS, nlb + ", " + clb + `: "60"`, one, azIdle, "6", []string{"didn't apply " + clb}, nil},
+		{"the legacy provider's NLB ignores both keys", platform.EKS, platform.AKS, "service.beta.kubernetes.io/aws-load-balancer-type: nlb, " + attrs + "TCP-80: tcp.idle_timeout.seconds=4000", one, azIdle, "6", []string{"didn't apply " + attrs + "TCP-80"}, nil},
+		{"a port the Service doesn't have", platform.EKS, platform.AKS, nlb + ", " + attrs + "TCP-8080: tcp.idle_timeout.seconds=4000", one, azIdle, "6", []string{"didn't apply " + attrs + "TCP-8080"}, []string{"67 minutes"}},
+		{"a TLS listener keeps 350 seconds", platform.EKS, platform.AKS, nlb + ", service.beta.kubernetes.io/aws-load-balancer-ssl-cert: arn, service.beta.kubernetes.io/aws-load-balancer-ssl-ports: \"443\", " + attrs + "TCP-80: tcp.idle_timeout.seconds=60, " + attrs + "TLS-443: tcp.idle_timeout.seconds=4000", two, azIdle, "6", []string{"didn't apply " + attrs + "TLS-443"}, []string{"67 minutes"}},
+		{"a value AWS refuses on an NLB", platform.EKS, platform.AKS, nlb + ", " + attrs + "TCP-80: tcp.idle_timeout.seconds=30", one, azIdle, "6", []string{"below the 60 seconds it takes"}, []string{"stay open longer"}},
+		{"a value AKS refuses", platform.AKS, platform.EKS, azIdle + `: "1"`, one, attrs + "TCP-80", "tcp.idle_timeout.seconds=240", []string{"below the 4 minutes it takes"}, []string{"1 minutes"}},
+		{"AKS ignores an EKS list, none of it is merged", platform.AKS, platform.EKS, azIdle + `: "10", ` + attrs + "TCP-80: foo=bar", one, attrs + "TCP-80", "tcp.idle_timeout.seconds=600", []string{"ignored"}, []string{"foo"}},
+		{"one minute is singular", platform.EKS, platform.AKS, nlb + ", " + attrs + "TCP-80: tcp.idle_timeout.seconds=60", one, azIdle, "4", []string{"1 minute is below"}, []string{"1 minutes"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// invoking Translate, its defined in translate.go
+			r, err := Translate([]*unstructured.Unstructured{webLB(t, c.ann, c.ports)}, c.from, c.to, load(t), nil, Source{ComponentsKnown: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := patchFor(r, "Service", "web")
+			if c.key != "" {
+				if v, ok, _ := annotationOp(p, c.key); !ok || v != c.want {
+					t.Errorf("%s: %v, want %s", c.key, v, c.want)
+				}
+			}
+			said := strings.Join(r.Notes, "\n")
+			for _, s := range c.notes {
+				if !strings.Contains(said, s) {
+					t.Errorf("%q isn't said: %s", s, said)
+				}
+			}
+			for _, s := range c.never {
+				if strings.Contains(said+strings.Join(p.Why, "\n"), s) {
+					t.Errorf("%q is said: %s", s, said)
+				}
+			}
+		})
+	}
+}
+
+// check that with no source cloud known the note asks for nothing a translation can't do, no decision is raised in match mode to choose by
+func TestUnknownSourceNoteCanBeFollowed(t *testing.T) {
+	svc := webLB(t, `service.beta.kubernetes.io/aws-load-balancer-scheme: internal`, "[{port: 80}]")
+	// invoking Translate from no known cloud to AKS, its defined in translate.go
+	r, err := Translate([]*unstructured.Unstructured{svc}, platform.Unknown, platform.AKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notes := strings.Join(r.Notes, "\n"); strings.Contains(notes, "with a profile") {
+		t.Errorf("the note asks for a choice nothing raises: %s", notes)
 	}
 }
 

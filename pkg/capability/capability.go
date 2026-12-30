@@ -387,6 +387,21 @@ type IdleTimeout struct {
 	Default string `json:"default"`
 	// SourceDefault says what the platform's load balancers do without it, for a note when the platform is the source, Default when empty
 	SourceDefault string `json:"sourceDefault,omitempty"`
+	// Controllers are the load balancers the platform builds for a Service, by the controller building each, with the key it reads and what it keeps without it
+	Controllers []IdleController `json:"controllers,omitempty"`
+}
+
+// IdleController is the idle timeout of one of a platform's load balancers, picked by a Service's class or, naming none, by its type annotation
+type IdleController struct {
+	// Name names the load balancer for people, like NLB
+	Name    string   `json:"name"`
+	Classes []string `json:"classes,omitempty"`
+	// Types are the values of the type annotation it serves a Service naming no class for, "" for none or one no other entry names
+	Types []string `json:"types,omitempty"`
+	// Annotation is the one of Keys it reads, empty when it reads none
+	Annotation string `json:"annotation,omitempty"`
+	// Seconds is what it keeps without a value it takes
+	Seconds int `json:"seconds"`
 }
 
 // IdleTimeoutKey is one annotation that sets a load balancer's idle timeout
@@ -440,6 +455,19 @@ func (it *IdleTimeout) Read(k, v string) (value, unit string, others []string, o
 		}
 	}
 	return "", "", nil, false
+}
+
+// KeyOf gives back the key an annotation is, by its name or prefix, whatever its value holds, ok false when it's none
+func (it *IdleTimeout) KeyOf(k string) (IdleTimeoutKey, bool) {
+	if it == nil {
+		return IdleTimeoutKey{}, false
+	}
+	for _, key := range it.Keys {
+		if k == key.Annotation || (key.Prefix && strings.HasPrefix(k, key.Annotation)) {
+			return key, true
+		}
+	}
+	return IdleTimeoutKey{}, false
 }
 
 // wholeNumber takes a value and gives it back trimmed when its a whole number, empty when it isnt one

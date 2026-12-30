@@ -3,6 +3,7 @@ id: lb/aks-idle-ten-minutes
 phase: "1"
 covers:
   - LB9
+  - aks/translate/loadBalancer/idleTimeout/controllers/load balancer
   - aks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout
   - eks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/aws-load-balancer-listener-attributes.
 source: {cloud: azure, manifest: source.yaml, object: service/shop}

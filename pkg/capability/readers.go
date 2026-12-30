@@ -163,6 +163,59 @@ func (m *Map) SourceExposure(cls string, ann map[string]string, from platform.Di
 	return x, by, why
 }
 
+// IdleSource is a load balancer a Service may have had on a platform, for its idle timeout
+type IdleSource struct {
+	Platform *Platform
+	IdleController
+}
+
+// IdleControllers takes a Service's class and annotations on platform from, and gives back the load balancers it may have had there, by the same class, type and class mutator reading as its exposure
+// more than one means the export can't tell which built it, none that SetDrift doesn't know the controller
+// with no source platform only a class or type that positively names one counts
+func (m *Map) IdleControllers(cls string, ann map[string]string, from platform.Distribution, comps Components) []IdleSource {
+	src := m.For(from)
+	var out []IdleSource
+	for i := range m.Platforms {
+		pl := &m.Platforms[i]
+		lb := &pl.Translate.LoadBalancer
+		if (src != nil && pl.Distribution != src.Distribution) || lb.IdleTimeout == nil {
+			continue
+		}
+		typ := ""
+		if lb.Types != nil {
+			typ = ann[lb.Types.Annotation]
+		}
+		// checking if no controller names the type, if so the platform's own provider takes it as it takes none, as EKS's builds a Classic Load Balancer
+		if !slices.ContainsFunc(lb.IdleTimeout.Controllers, func(c IdleController) bool { return slices.Contains(c.Types, typ) }) {
+			typ = ""
+		}
+		// classes are the ones a mutator's webhook may have given a Service naming none
+		var classes []string
+		if src != nil && cls == "" {
+			for _, mu := range lb.Mutators {
+				if !comps.Known || slices.Contains(comps.Names, mu.Component) {
+					classes = append(classes, mu.Class)
+				}
+			}
+		}
+		for _, c := range lb.IdleTimeout.Controllers {
+			var serves bool
+			switch {
+			case cls != "":
+				serves = slices.Contains(c.Classes, cls)
+			case src == nil:
+				serves = typ != "" && slices.Contains(c.Types, typ)
+			default:
+				serves = slices.Contains(c.Types, typ) || slices.ContainsFunc(classes, func(cl string) bool { return slices.Contains(c.Classes, cl) })
+			}
+			if serves {
+				out = append(out, IdleSource{Platform: pl, IdleController: c})
+			}
+		}
+	}
+	return out
+}
+
 // noClassExposure reads the exposure of a Service naming no class on source src, nil when theres no platform to go by, by the source's own keys and its default, and gives back the exposure, what it went by and, for a decision, why
 // on a known source only its own controller's keys count, another cloud's key, internal or external, is one the source ignored, so it built the load balancer without it
 // making it private on the target would break the clients that reached it, so the source's behavior is kept, ForeignExposureKeys names the keys left out

@@ -45,6 +45,7 @@ reads:
   - aks/markers/serviceAnnotationPrefixes
   - aks/translate/loadBalancer/settings
   lb/aks-idle-ten-minutes:
+  - aks/translate/loadBalancer/idleTimeout/controllers/load balancer
   - aks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout
   - eks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/aws-load-balancer-listener-attributes.
   lb/aks-internal:
@@ -60,6 +61,8 @@ reads:
   - aks/translate/loadBalancer/privateLink/prefix
   lb/aks-unknown-value-decision:
   - decision/exposure
+  lb/eks-classic-idle-key-on-nlb:
+  - eks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout
   lb/eks-classless-default:
   - aks/variants/azure-cni-overlay
   - eks/translate/loadBalancer/idleTimeout/sourceDefault
@@ -74,6 +77,8 @@ reads:
   - keys/gke/annotation/gke.io
   lb/eks-idle-rounds-up:
   - aks/translate/loadBalancer/idleTimeout/set
+  lb/eks-idle-to-aks:
+  - eks/translate/loadBalancer/idleTimeout/controllers/NLB
   lb/eks-nlb-class-conflict:
   - eks/markers/loadBalancerClasses
   - eks/translate/loadBalancer/classDefaults
