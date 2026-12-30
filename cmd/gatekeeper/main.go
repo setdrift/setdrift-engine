@@ -21,6 +21,7 @@ import (
 
 	"github.com/spf13/pflag"
 
+	"setdrift.io/setdrift-engine/internal/errclass"
 	"setdrift.io/setdrift-engine/internal/gatekeeper"
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/internal/uplink"
@@ -91,7 +92,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, o, log); err != nil {
-		log.Error("stopped", "error", err.Error())
+		log.Error("stopped", "error", errclass.Replace(err, errclass.Network))
 		os.Exit(1)
 	}
 }

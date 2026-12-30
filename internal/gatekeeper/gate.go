@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/errclass"
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
@@ -609,7 +610,8 @@ func (g *Gate) failLocked(what string, err error) {
 // errorText gives an error's text for a log line or health
 // the text can come from ingest, like a header line it sent, so what it sent is cut out first, whatever its shape, then one with a credential shape is never kept, sent or logged
 func errorText(err error) string {
-	text := uplink.CutQuoted(err.Error())
+	// invoking errclass.Replace first, so a Go error from the network is its class and host alone, its defined in internal/errclass/errclass.go, the gatekeeper imports no Kubernetes client
+	text := uplink.CutQuoted(errclass.Replace(err, errclass.Network))
 	if contract.Detect(text) != "" {
 		return "(an error that looked like it held a credential, left out)"
 	}

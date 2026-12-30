@@ -504,7 +504,7 @@ func (a *Agent) CheckPermissions(ctx context.Context) error {
 		// invoking Unread for the groups the agent can't read, its defined in unread.go; a check that fails keeps the last answer, the capture still records what it was refused
 		unread, g, err := a.SelfCheck.Unread(ctx)
 		if err != nil {
-			a.Log.Warn("couldn't check which API groups it can read", "error", err.Error())
+			a.Log.Warn("couldn't check which API groups it can read", "error", errorText(err))
 			unread = before
 		} else {
 			st.granted = g

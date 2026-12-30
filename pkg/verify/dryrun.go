@@ -765,7 +765,7 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 		if crd, ok := missingCRDs[gvk.GroupKind()]; ok {
 			return diff(KindNotServed, "", "type not served by the cluster: its CustomResourceDefinition "+crd+" is in crds/ but not in the cluster yet")
 		}
-		return diff(KindNotServed, "", "type not served by the cluster: "+err.Error())
+		return diff(KindNotServed, "", "type not served by the cluster: "+gvk.String())
 	}
 	// invoking Get to read the live object, its defined above
 	live, err := v.Cluster.Get(ctx, mapping.Resource, obj.GetNamespace(), obj.GetName())
@@ -774,13 +774,13 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	// any other error ends the run
 	switch {
 	case apierrors.IsForbidden(err):
-		return notChecked(RefusedGet, "these credentials may not get it: "+err.Error())
+		return notChecked(RefusedGet, "these credentials may not get it: "+redact.ErrorText(err))
 	case apierrors.IsNotFound(err):
 		return diff(KindNotInCluster, "", "not in the cluster: applying would create it")
 	case err != nil && kube.IsObjectError(err):
-		return diff(KindRejected, "", err.Error())
+		return diff(KindRejected, "", redact.ErrorText(err))
 	case err != nil:
-		return nil, fmt.Errorf("%s: %w", ref, err)
+		return nil, fmt.Errorf("%s: %w", ref, redact.Described(err))
 	}
 	*seen = live
 	// invoking lostFields and checking if the export lost the live object's entire spec or data, which the apply wouldnt notice, its defined below
@@ -797,11 +797,11 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	// any other error ends the run
 	switch {
 	case apierrors.IsForbidden(err):
-		return notChecked(RefusedPatch, "these credentials may not patch it, which the dry-run needs (it doesn't change the cluster): "+err.Error())
+		return notChecked(RefusedPatch, "these credentials may not patch it, which the dry-run needs (it doesn't change the cluster): "+redact.ErrorText(err))
 	case err != nil && kube.IsObjectError(err):
-		return diff(KindRejected, explainApplyError(gvk, err), err.Error())
+		return diff(KindRejected, explainApplyError(gvk, err), redact.ErrorText(err))
 	case err != nil:
-		return nil, fmt.Errorf("%s: %w", ref, err)
+		return nil, fmt.Errorf("%s: %w", ref, redact.Described(err))
 	}
 	// invoking applyComparable on both sides and sdiff.Fields to list the fields that differ, theyre defined below and in pkg/diff/diff.go
 	fields := sdiff.Fields(applyComparable(live.Object), applyComparable(result.Object))

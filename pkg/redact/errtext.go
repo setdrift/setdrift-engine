@@ -6,21 +6,17 @@
 package redact
 
 import (
-	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
-	"io"
-	"net"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"setdrift.io/setdrift-engine/internal/errclass"
 )
 
 // ErrorClasses are the words ErrorText starts with, the class of the failure, finding.Reason reads them back
@@ -237,65 +233,40 @@ func statusClass(s metav1.Status) string {
 }
 
 // transportText gives a Go error from the network as its class, and the host when theres one, never a URL's path, query or userinfo, nor a body
+// invoking errclass.Transport for both, its defined in internal/errclass/errclass.go, the host then goes through Message as every name kept does
 func transportText(err error) string {
-	class := transportClass(err)
-	// invoking host for the host, its defined below
-	if h := host(err); h != "" {
+	class, h := errclass.Transport(err)
+	// checking if theres a host, and its a plain one
+	if h = keep(h, plainHost); h != "" {
 		return class + " (host " + h + ")"
 	}
 	return class
 }
 
-// transportClass gives the class of a Go error from the network, a timeout first, as a dial or a TLS handshake can time out too
-func transportClass(err error) string {
-	var dns *net.DNSError
-	var ne net.Error
-	var op *net.OpError
-	var unknownCA x509.UnknownAuthorityError
-	var badHost x509.HostnameError
-	var invalid x509.CertificateInvalidError
-	var verify *tls.CertificateVerificationError
-	var header tls.RecordHeaderError
-	switch {
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
-		return "timeout"
-	case errors.As(err, &dns):
-		return "dns"
-	case errors.As(err, &unknownCA), errors.As(err, &badHost), errors.As(err, &invalid), errors.As(err, &verify), errors.As(err, &header):
-		return "tls"
-	case errors.Is(err, syscall.ECONNREFUSED):
-		return "refused"
-	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
-		return "connection reset"
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return "connection closed"
-	case errors.As(err, &op) && op.Op == "dial":
-		return "dial"
+// outside tells if err is one ErrorText puts in its own form, an API server's answer, a Go error from the network, or one of SetDrift's own that wraps one
+func outside(err error) (string, bool) {
+	switch e := err.(type) {
+	case ErrorDescriber, *describedError:
+		return ErrorText(err), true
+	case apierrors.APIStatus:
+		// an API server's answer, its own error and not one wrapping it, as the chain is walked one error at a time
+		return statusText(e.Status()), true
 	}
-	return "other"
+	// checking if its a request's error, if so errclass.URL names its method and host and what it wraps, its defined in internal/errclass/errclass.go
+	if ue, ok := err.(*url.Error); ok {
+		return errclass.URL(ue, outside), true
+	}
+	// invoking errclass.IsTransport, its defined in internal/errclass/errclass.go
+	if errclass.IsTransport(err) {
+		return transportText(err), true
+	}
+	return "", false
 }
 
-// host gives the host a Go error from the network names, a URL's host and port alone, a dial's address or the name a lookup failed for
-func host(err error) string {
-	var ue *url.Error
-	var dns *net.DNSError
-	var op *net.OpError
-	h := ""
-	// checking which error names the host, the URL first, as its the name the request was sent to
-	switch {
-	case errors.As(err, &ue):
-		// a URL that doesnt parse names no host, its text isnt kept
-		if u, perr := url.Parse(ue.URL); perr == nil {
-			h = u.Host
-		}
-	case errors.As(err, &dns):
-		h = dns.Name
-	case errors.As(err, &op) && op.Addr != nil:
-		h = op.Addr.String()
-	}
-	return keep(h, plainHost)
+// Scrub takes any error and gives back its text with each error in it an API server, a webhook or the network gave in ErrorText's form, SetDrift's own wording around them kept
+// its what the terminal and the logs print, invoking errclass.Replace, its defined in internal/errclass/errclass.go, an error whose text isnt found in the whole is given in ErrorText's form alone
+func Scrub(err error) string {
+	return errclass.Replace(err, outside)
 }
 
 // Copyright The SetDrift Authors

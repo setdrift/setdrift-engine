@@ -201,8 +201,8 @@ func TestDryRunVerifierAbortsOnCredentials(t *testing.T) {
 	if err == nil {
 		t.Fatal("no error on an expired credential")
 	}
-	// the first one stops the run, one error and not fifty
-	if n := strings.Count(err.Error(), "expired"); n != 1 {
+	// the first one stops the run, one error and not fifty, in its class and status, never the API server's text
+	if n := strings.Count(err.Error(), "unauthorized (HTTP 401 Unauthorized)"); n != 1 || strings.Contains(err.Error(), "expired") {
 		t.Errorf("%d errors reported:\n%v", n, err)
 	}
 }
