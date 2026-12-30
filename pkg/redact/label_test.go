@@ -251,9 +251,6 @@ func TestLabelIDShapes(t *testing.T) {
 	}
 }
 
-// Copyright The SetDrift Authors
-// SPDX-License-Identifier: Apache-2.0
-
 // check that a key of a megabyte of dotted parts is hidden whole and judged quickly, a key or path that long is never judged by its runs of parts, the cap is 10 seconds
 func TestLongKeyLinear(t *testing.T) {
 	const maxTook = 10 * time.Second
@@ -282,3 +279,6 @@ func TestLongKeyLinear(t *testing.T) {
 		t.Errorf("a %d byte key took %.2fs, the cap is %s", len(key), took.Seconds(), maxTook)
 	}
 }
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0
