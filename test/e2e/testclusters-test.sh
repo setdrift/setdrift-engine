@@ -68,8 +68,17 @@ case "$a $b" in
   "eks update-nodegroup-config") [[ $all == *desiredSize=0* ]] && touch "$FAKE_LOG.zero"; echo update ;;
   "eks update-kubeconfig") file=$(sed -n 's/.*--kubeconfig \([^ ]*\).*/\1/p' <<<"$all"); echo "apiVersion: v1" >"$file" ;;
   "ec2 describe-volumes" | "resourcegroupstaggingapi get-resources") ;;
+  # the fixture's VPC with the nodes' security group alone, as it was at the start of the run
+  "eks describe-cluster") echo vpc-0f1e ;;
+  "ec2 describe-security-groups") echo '["sg-node"]' ;;
+  "ec2 describe-security-group-rules") echo '[{"id": "sgr-1", "group": "sg-node", "ref": null}]' ;;
   *) echo "unexpected aws $*" >&2; exit 9 ;;
 esac
+SH
+# the fake helm finds no release
+cat >"$tmp/bin/helm" <<'SH'
+#!/usr/bin/env bash
+echo "helm $*" >>"$FAKE_LOG"
 SH
 # the fake gcloud gives the cluster the status and node count in FAKE_GKE, or none when its missing, and has no compute resource
 cat >"$tmp/bin/gcloud" <<'SH'
@@ -292,6 +301,11 @@ reset
 check "an empty FIXTURE_AWS_PROFILE leaves the AWS CLI to its own chain, for a headless run" \
   bash -c 'FIXTURE_AWS_PROFILE= FAKE_AWS=$(printf "ACTIVE\t3") FAKE_NODES=3 "$0" up aws fixture 2>/dev/null && grep -q "^aws eks" "$FAKE_LOG" && ! grep -q -- "--profile" "$FAKE_LOG"' "$t"
 reset
+check "empty on the aws fixture without the run's start list of security groups cleans the cluster, checks nothing in the cloud and fails" \
+  bash -c 'out=$(E2E_FIXTURE_RUN=0101abcd FAKE_AWS=$(printf "ACTIVE\t3") FAKE_NODES=3 "$0" empty aws fixture 2>&1); rc=$?; ((rc != 0)) && run_gone && kept_all &&
+    grep -q "FAILED: there.s no start list of the security groups of run 0101abcd" <<<"$out" && ! grep -q "^aws .*resourcegroupstaggingapi" "$FAKE_LOG"' "$t"
+reset
+echo '{"groups": ["sg-node"], "rules": [{"id": "sgr-1", "group": "sg-node", "ref": null}]}' >"$XDG_CACHE_HOME/setdrift-e2e/testclusters/run-0101abcd.aws-start.json"
 check "empty on the aws fixture deletes only what run 0101abcd made" \
   bash -c 'E2E_FIXTURE_RUN=0101abcd FAKE_AWS=$(printf "ACTIVE\t3") FAKE_NODES=3 "$0" empty aws fixture 2>/dev/null && run_gone && kept_all' "$t"
 reset

@@ -367,6 +367,61 @@ guard_nsg_strip() {
   echo "updated ${drop_ips[*]}|${keep_ips[*]}"
 }
 
+# guard_lb_part_strip takes a refusal function, the subscription id, the node resource group, a load balancer's name, a part, rule, probe or frontend-ip,
+# and the part's name, and takes that one part out of the load balancer, the one way the fixture sweep and the ground-truth sweep change a load balancer
+# az network lb <part> delete reads the load balancer and writes it back whole without If-Match, so it could undo a change cloud-provider-azure made
+# in between to the kubernetes load balancer every Service shares, so the load balancer is read with its etag through az rest, the part taken out,
+# nothing else of it changed, and it is written back with one PUT with If-Match on that etag, which ARM refuses with 412 when it changed since,
+# the way cloud-provider-azure writes it, with the etag it read
+# it prints gone or deleted, and returns 1 when it refuses, the caller checks the part is the run's and the load balancer is in the node resource group
+guard_lb_part_strip() {
+  local refuser=$1 sub=$2 rg=$3 lbname=$4 part=$5 pname=$6 field url err out etag body
+  case $part in
+    rule) field=loadBalancingRules ;;
+    probe) field=probes ;;
+    frontend-ip) field=frontendIPConfigurations ;;
+    *) "$refuser" "$part is not a rule, frontend-ip or probe"; return 1 ;;
+  esac
+  if [[ -z $lbname || $lbname == *[!A-Za-z0-9_.-]* || -z $pname || $pname == *[!A-Za-z0-9_.-]* || $sub == *[!A-Za-z0-9-]* || $rg == *[!A-Za-z0-9_.\(\)-]* ]]; then
+    "$refuser" "$part ${pname:-<none>} of ${lbname:-<none>} isnt a load balancer part the sweep changes"
+    return 1
+  fi
+  url="https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Network/loadBalancers/$lbname?api-version=2024-05-01"
+  err=$(mktemp)
+  # reading the load balancer and its etag again just before the change
+  if ! out=$(az rest --method get --url "$url" 2>"$err"); then
+    if grep -qiE 'notfound|not found|could not be found' "$err"; then
+      rm -f "$err"
+      echo gone
+      return 0
+    fi
+    rm -f "$err"
+    "$refuser" "could not read the load balancer $lbname"
+    return 1
+  fi
+  rm -f "$err"
+  etag=$(jq -r '.etag // ""' <<<"$out" 2>/dev/null)
+  [[ -n $etag ]] || { "$refuser" "the load balancer $lbname came back without an etag, so a change couldnt be made safely"; return 1; }
+  if [[ $(jq --arg f "$field" --arg n "$pname" '[(.properties[$f] // [])[] | select(.name == $n)] | length' <<<"$out") == 0 ]]; then
+    echo gone
+    return 0
+  fi
+  body=$(jq -c --arg f "$field" --arg n "$pname" 'del(.etag) | .properties[$f] |= map(select(.name != $n))' <<<"$out")
+  # checking the body differs from what was read only by that one part, so nothing else of the load balancer is ever changed
+  if ! jq -en --argjson a "$out" --argjson b "$body" --arg f "$field" --arg n "$pname" '
+      ($a | del(.etag) | del(.properties[$f])) == ($b | del(.properties[$f]))
+      and ($b.properties[$f] | length) == ($a.properties[$f] | length) - 1
+      and ($b.properties[$f] | map(.name) | index($n)) == null
+      and ($b.properties[$f]) == ($a.properties[$f] | map(select(.name != $n)))' >/dev/null; then
+    "$refuser" "taking $part $pname out of $lbname would change more of it than that part"
+    return 1
+  fi
+  say "deleting load balancer $part $pname of $lbname"
+  az rest --method put --url "$url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --body "$body" --output none ||
+    { "$refuser" "taking $part $pname out of $lbname failed, or the load balancer changed since it was read"; return 1; }
+  echo deleted
+}
+
 # guard_fixture_child takes an id and a lower case prefix, like the node resource group's loadBalancers/, and succeeds when the id is one
 # resource right under it, its name and nothing after, so a part or a path below one never passes as the resource
 guard_fixture_child() {
@@ -457,7 +512,7 @@ guard_delete() {
     ;;
   fixture-lb-part)
     # the target is the load balancer's id, the part, rule, frontend-ip or probe, and its name, joined by |
-    local lb part pname uid ok="" lbs
+    local lb part pname uid ok="" lbs out
     IFS='|' read -r lb part pname <<<"$target"
     # the id must be a load balancer right under the node resource group's provider, never a path below one, as for a security group
     lbs=$(lower "/subscriptions/$account/resourceGroups/${fixture_node_rg:-}/providers/Microsoft.Network/loadBalancers/")
@@ -494,8 +549,8 @@ guard_delete() {
         return 1
       fi
     fi
-    say "deleting load balancer $part $pname"
-    az network lb "$part" delete --subscription "$account" --resource-group "$fixture_node_rg" --lb-name "${lb##*/}" --name "$pname" --output none
+    out=$(guard_lb_part_strip refuse "$account" "$fixture_node_rg" "${lb##*/}" "$part" "$pname") || return 1
+    [[ $out != gone ]] || say "already gone: $part $pname of ${lb##*/}"
     ;;
   fixture-nsg-rule)
     # the target is the security group's id and the rule's name, joined by |, a k8s-azure-lb_ rule that holds an address of a Service of this run

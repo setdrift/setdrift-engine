@@ -144,7 +144,11 @@ apply_fixture "$here/fixtures/10-cluster.yaml"
 e2e_wait_until 60 "the fixture CRDs established" crds_established widgets.example.com buckets.s3.services.k8s.aws
 apply_fixture "$here/fixtures/20-apps.yaml"
 # checking if the platform has its own objects, kind has none
-if [[ -f $here/fixtures/20-apps-$platform.yaml ]]; then apply_fixture "$here/fixtures/20-apps-$platform.yaml"; fi
+# on EKS the NLB's class is the one the cluster serves, see e2e_eks_nlb_class in e2e-lib.sh, so the cloud builds it and a fixture run's sweep has a load balancer to find
+if [[ $platform == eks ]]; then
+  nlb_class=$(e2e_eks_nlb_class "$context")
+  sed "s|loadBalancerClass: eks.amazonaws.com/nlb|loadBalancerClass: $nlb_class|" "$here/fixtures/20-apps-eks.yaml" | fixture_stdin
+elif [[ -f $here/fixtures/20-apps-$platform.yaml ]]; then apply_fixture "$here/fixtures/20-apps-$platform.yaml"; fi
 apply_fixture "$here/fixtures/25-cloud-resources.yaml"
 apply_fixture "$here/fixtures/30-ssa.yaml" --server-side
 [[ -z $argo ]] || apply_fixture "$here/fixtures/40-argocd.yaml"

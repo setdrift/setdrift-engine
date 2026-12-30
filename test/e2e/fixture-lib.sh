@@ -182,10 +182,12 @@ fx_free() {
 fx_label_live() { kc label -f - "$fx_label=$E2E_FIXTURE_RUN" --overwrite >/dev/null; }
 
 # fx_types takes namespaced or cluster and prints every resource type of that scope the cluster lets the caller list and delete
+# it fails when the cluster cant list them all, so a type it missed never passes as having nothing of the run
 fx_types() {
-  local scoped=true
+  local scoped=true out
   [[ $1 == cluster ]] && scoped=false
-  kc api-resources --verbs=list,delete --namespaced="$scoped" -o name | grep -vE '^events(\.events\.k8s\.io)?$' | sort -u
+  out=$(kc api-resources --verbs=list,delete --namespaced="$scoped" -o name) || { say "couldn't list the $1 resource types of $e2e_ctx"; return 1; }
+  grep -vE '^events(\.events\.k8s\.io)?$' <<<"$out" | sort -u
 }
 
 # fx_namespaces prints this run's namespaces, those named with its prefix and those carrying its label, like an argocd it installed
@@ -199,10 +201,11 @@ fx_namespaces() {
 # fx_labeled takes a scope, namespaced or cluster, and prints every object of that scope carrying this run's label, as type namespace/name
 # a type that cant be read fails it, so an object of the run is never missed by a failed read
 fx_labeled() {
-  local t out err ns=()
+  local t out err types ns=()
   [[ $1 == namespaced ]] && ns=(-A)
+  types=$(fx_types "$1") || return 1
   err=$(mktemp)
-  for t in $(fx_types "$1"); do
+  for t in $types; do
     # stderr apart, since a deprecation warning there would break the json
     out=$(kubectl --context "$e2e_ctx" --request-timeout=60s get "$t" ${ns[@]+"${ns[@]}"} -l "$fx_label=$E2E_FIXTURE_RUN" -o json 2>"$err") || {
       # a type served by an API thats gone, like a removed aggregated API, has nothing of the run
@@ -216,21 +219,27 @@ fx_labeled() {
   rm -f "$err"
 }
 
-# fx_pv_mine is the jq test both fx_record and fx_delete_volumes make of a volume, with $l the run's label, $run the run, $p its prefix
-# and $ns its namespaces one per line, a volume is the run's when it carries the run's label, or a provisioner made it,
-# its pv.kubernetes.io/provisioned-by annotation, for a claim in one of the run's namespaces
-# so a volume someone made by hand, like a static one with the Retain policy, and bound to a claim of the run is never recorded nor deleted
+# fx_pv_mine is the jq test both fx_record and fx_delete_volumes make of a volume, with $l the run's label, $run the run, $p its prefix,
+# $ns its namespaces one per line and $start the time the run started, a volume is the run's when it carries the run's label,
+# or a provisioner made it, its pv.kubernetes.io/provisioned-by annotation, for a claim in one of the run's namespaces,
+# named pvc-<the claim's uid> as the CSI provisioners name the volume they make for a claim, and made at or after the run's start
+# so a volume someone made by hand, like a static one with the Retain policy, or one from before the run, Available and bound since
+# to a claim of the run, is never recorded nor deleted, and without a start time no provisioned volume is the run's
 fx_pv_mine='def mine: (.spec.claimRef.namespace // "") as $c
   | ((.metadata.labels // {})[$l] // "") == $run
     or (((.metadata.annotations // {})["pv.kubernetes.io/provisioned-by"] // "") != ""
-      and $c != "" and (($c | startswith($p)) or any($ns | split("\n")[]; . == $c)));'
+      and $c != "" and (($c | startswith($p)) or any($ns | split("\n")[]; . == $c))
+      and (.spec.claimRef.uid // "") != "" and .metadata.name == "pvc-" + .spec.claimRef.uid
+      and $start != "" and (.metadata.creationTimestamp // "") >= $start);'
 
 # fx_record takes a file and adds to it what the run made that a cloud sweep or the findings check needs after the cluster forgets it
 # each line is ns <name>, svc <namespace>/<name> <uid>, ip <address> of such a Service, pv <name> <namespace>/<claim> <volume handle>
-# of a volume that is the run's, obj <type> <name> for a cluster-wide object, or helm <namespace> <release>, which fx_helm_uninstall adds
+# of a volume that is the run's, obj <type> <name> for a cluster-wide object, or helm <namespace> <release>, which fx_helm_uninstall adds,
+# and start <time>, which fx_record_start adds before the run makes anything
 # its called before the cleanup deletes anything, and again during it, so what a run made late is in it too
 fx_record() {
   local file=$1 nss svcs pvs n
+  rm -f "$file.new"
   nss=$(fx_namespaces) || return 1
   {
     for n in $nss; do echo "ns $n"; done
@@ -239,17 +248,24 @@ fx_record() {
       | "svc \(.metadata.namespace)/\(.metadata.name) \(.metadata.uid)", ((.status.loadBalancer.ingress // [])[] | .ip // empty | "ip \(.)")' <<<"$svcs"
     pvs=$(kc get pv -o json) || return 1
     # only a volume that is the run's, see fx_pv_mine, since the cloud sweep deletes the disk of each one recorded
-    jq -r --arg l "$fx_label" --arg run "$E2E_FIXTURE_RUN" --arg p "$(fx_prefix)" --arg ns "$nss" "$fx_pv_mine"'
+    jq -r --arg l "$fx_label" --arg run "$E2E_FIXTURE_RUN" --arg p "$(fx_prefix)" --arg ns "$nss" --arg start "$(fx_run_start "$file")" "$fx_pv_mine"'
       ($ns | split("\n")) as $mine | .items[] | select(.spec.claimRef.namespace as $n | $n != null and any($mine[]; . == $n)) | select(mine)
       | "pv \(.metadata.name) \(.spec.claimRef.namespace)/\(.spec.claimRef.name) \(.spec.csi.volumeHandle // .spec.azureDisk.diskURI // .spec.awsElasticBlockStore.volumeID // .spec.gcePersistentDisk.pdName // "-")"' <<<"$pvs"
-    fx_labeled cluster | awk '{split($2, a, "/"); print "obj", $1, a[2]}'
+    n=$(fx_labeled cluster) || return 1
+    awk 'NF {split($2, a, "/"); print "obj", $1, a[2]}' <<<"$n"
   } >>"$file.new" || { rm -f "$file.new"; return 1; }
   cat "$file.new" >>"$file"
   rm -f "$file.new"
   sort -u "$file" -o "$file"
 }
 
-# fx_recorded takes the record file and a kind, ns, svc, ip, pv, obj or helm, and prints the rest of each of its lines
+# fx_record_start takes the record file and adds the time the run starts, UTC to the second as the cluster writes creationTimestamp
+fx_record_start() { echo "start $(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$1"; }
+
+# fx_run_start takes the record file and prints the time the run started, nothing when the record has none
+fx_run_start() { fx_recorded "$1" start | sort | head -1; }
+
+# fx_recorded takes the record file and a kind, ns, svc, ip, pv, obj, helm or start, and prints the rest of each of its lines
 fx_recorded() { [[ -f $1 ]] && awk -v k="$2" '$1 == k { $1 = ""; sub(/^ /, ""); print }' "$1"; return 0; }
 
 # fx_uids takes the record file and prints the uid of each of the run's load balancer Services without its dashes
@@ -266,10 +282,15 @@ fx_disks() { fx_recorded "$1" pv | awk '{print tolower($1); n = split($3, a, "/"
 # fx_clean_cluster takes the record file and deletes everything this run made in the cluster, never anything else
 # Flux and Argo CD objects go first, while their controllers still run their finalizers, then the run's namespaces,
 # then its cluster-wide objects with its CRDs last, then any volume a claim of the run left
+# it returns 1 when the run's namespaces dont all go in time, and 2 when it deletes nothing, or no namespace, because what the run made
+# couldnt be recorded first, its helm releases included, which fails the run, since nothing is deleted without a record
 fx_clean_cluster() {
-  local rec=$1 objs t n ns pass gone=1
-  fx_check_run || return 1
-  fx_record "$rec" || say "WARNING: couldn't record everything the run made before cleaning up"
+  local rec=$1 objs t n ns pass gone=1 hrc=0
+  fx_check_run || return 2
+  if ! e2e_wait_until "${FX_RECORD_SECONDS:-120}" "a record of what run $E2E_FIXTURE_RUN made" fx_record "$rec"; then
+    say "FAILED: couldn't record what run $E2E_FIXTURE_RUN made, so nothing of it is deleted, the end check lists what stays"
+    return 2
+  fi
   # clearing the finalizer the fixtures put on sd-apps/stuck on purpose, which would hold its namespace terminating
   kc -n "$(e2e_ns sd-apps)" patch configmap stuck --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
   # the run's Flux and Argo CD objects, which prune what they made while their controllers run
@@ -281,7 +302,12 @@ fx_clean_cluster() {
   done <<<"$objs"
   [[ -z $objs ]] || e2e_wait_until 180 "the run's Flux and Argo CD objects gone" fx_none_left_of "$objs" || say "some Flux or Argo CD objects of the run are still there, their finalizers go below"
   # the run's helm releases, whose objects a failed install left without the run's label, see fx_helm_uninstall
-  fx_helm_uninstall "$rec" || say "WARNING: couldn't uninstall every helm release of the run, the end check lists what stays"
+  fx_helm_uninstall "$rec" || hrc=$?
+  if ((hrc == 2)); then
+    say "FAILED: couldn't list the helm releases of run $E2E_FIXTURE_RUN, so its namespaces aren't deleted, a release's record would go with them"
+    return 2
+  fi
+  ((hrc == 0)) || say "WARNING: couldn't uninstall every helm release of the run, the end check lists what stays"
   for ns in $(fx_namespaces); do
     say "deleting namespace $ns"
     kc delete namespace "$ns" --ignore-not-found --wait=false >/dev/null || true
@@ -316,11 +342,12 @@ fx_delete_volumes() {
   fx_recorded "$rec" pv | while read -r n _; do
     out=$(kc get pv "$n" --ignore-not-found -o json) || { say "WARNING: couldn't read volume $n, left for the end check"; continue; }
     [[ -n $out ]] || continue
-    if jq -e --arg l "$fx_label" --arg run "$E2E_FIXTURE_RUN" --arg p "$(fx_prefix)" --arg ns "$(fx_recorded "$rec" ns)" "$fx_pv_mine mine" <<<"$out" >/dev/null; then
+    if jq -e --arg l "$fx_label" --arg run "$E2E_FIXTURE_RUN" --arg p "$(fx_prefix)" --arg ns "$(fx_recorded "$rec" ns)" --arg start "$(fx_run_start "$rec")" \
+      "$fx_pv_mine mine" <<<"$out" >/dev/null; then
       say "deleting volume $n"
       kc delete pv "$n" --ignore-not-found --wait=false >/dev/null || true
     else
-      say "WARNING: volume $n was bound to a claim of the run but has neither its label nor a provisioner's annotation, so it stays for the owner"
+      say "WARNING: volume $n was bound to a claim of the run but isnt one the run's provisioner made, see fx_pv_mine, so it stays for the owner"
     fi
   done
 }
@@ -331,21 +358,23 @@ fx_helm_file() { echo "${1%.txt}.helm-$2-$3.yaml"; }
 # fx_helm_uninstall takes the record file and uninstalls every helm release in the run's namespaces, failed and pending ones too
 # a chart install that fails partway leaves its cluster-wide objects, its CRDs and webhooks, without the run's label, which only the populate
 # step adds once the install passes, so the release's manifest is kept beside the record first and fx_helm_left checks each of its objects is gone
+# it returns 2 when the releases of a namespace couldnt be listed, after retries, and 1 when a release couldnt be read or uninstalled
 fx_helm_uninstall() {
-  local rec=$1 ns r f out fails=0
-  for ns in $(fx_namespaces); do
-    out=$(helm --kube-context "$e2e_ctx" list -n "$ns" -a -q) || { say "couldn't list the helm releases in $ns"; fails=1; continue; }
+  local rec=$1 ns r f out nss fails=0
+  nss=$(fx_namespaces) || return 2
+  for ns in $nss; do
+    out=$(retry helm "${E2E_RETRY_SECONDS:-300}" -- helm --kube-context "$e2e_ctx" list -n "$ns" -a -q) || { say "couldn't list the helm releases in $ns"; fails=2; continue; }
     for r in $out; do
       f=$(fx_helm_file "$rec" "$ns" "$r")
       # a manifest an earlier pass kept is kept, a release that is partly gone may print less
-      [[ -s $f ]] || helm --kube-context "$e2e_ctx" get manifest "$r" -n "$ns" >"$f" || { say "couldn't read the manifest of helm release $ns/$r"; fails=1; }
+      [[ -s $f ]] || helm --kube-context "$e2e_ctx" get manifest "$r" -n "$ns" >"$f" || { say "couldn't read the manifest of helm release $ns/$r"; ((fails == 2)) || fails=1; }
       echo "helm $ns $r" >>"$rec"
       say "uninstalling helm release $ns/$r"
-      helm --kube-context "$e2e_ctx" uninstall "$r" -n "$ns" --wait --timeout 5m >/dev/null || { say "couldn't uninstall helm release $ns/$r"; fails=1; }
+      helm --kube-context "$e2e_ctx" uninstall "$r" -n "$ns" --wait --timeout 5m >/dev/null || { say "couldn't uninstall helm release $ns/$r"; ((fails == 2)) || fails=1; }
     done
   done
   sort -u "$rec" -o "$rec"
-  ((fails == 0))
+  return "$fails"
 }
 
 # fx_helm_left takes the record file and prints each object of a helm release of the run still in the cluster, as helm <namespace>/<release> <type>/<name>
@@ -379,9 +408,10 @@ fx_no_namespaces() {
 
 # fx_unfinalize_namespace takes a namespace of the run and clears the finalizers of every object left in it
 fx_unfinalize_namespace() {
-  local ns=$1 t o
+  local ns=$1 t o types
   [[ $ns == "$(fx_prefix)"* || -n $(kc get namespace "$ns" -l "$fx_label=$E2E_FIXTURE_RUN" -o name --ignore-not-found) ]] || return 0
-  for t in $(fx_types namespaced); do
+  types=$(fx_types namespaced) || return 1
+  for t in $types; do
     for o in $(kubectl --context "$e2e_ctx" --request-timeout=60s -n "$ns" get "$t" -o name 2>/dev/null); do
       say "clearing the finalizers of $ns/$o"
       kc -n "$ns" patch "$o" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
