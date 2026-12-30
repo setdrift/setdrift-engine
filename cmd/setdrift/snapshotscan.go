@@ -33,6 +33,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
+	"setdrift.io/setdrift-engine/pkg/snapshot/seal"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -261,6 +262,9 @@ func scanFile(p string) ([]scanHit, string, error) {
 	target, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		return nil, "", err
+	}
+	if fi, err := os.Stat(target); err == nil && fi.Size() > seal.MaxDecompressed {
+		return nil, "over 512 MiB", nil
 	}
 	name := strings.TrimSuffix(strings.ToLower(filepath.Base(target)), ".redacted")
 	ext := filepath.Ext(name)

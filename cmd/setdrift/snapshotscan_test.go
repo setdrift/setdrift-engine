@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"setdrift.io/setdrift-engine/pkg/snapshot"
+	"setdrift.io/setdrift-engine/pkg/snapshot/seal"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -910,6 +911,30 @@ func TestSnapshotScanSecretNames(t *testing.T) {
 		}
 	}
 	noFake(t, "names", stdout, stderr)
+}
+
+func TestSnapshotScanTooBig(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "dump.json")
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(seal.MaxDecompressed + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "list.yaml"), []byte("- a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := runCmd(t, "snapshot", "scan", dir); err != nil || !strings.Contains(stderr, "dump.json (over 512 MiB)") {
+		t.Errorf("a directory: err = %v, stderr = %q", err, stderr)
+	}
+	if _, _, err := runCmd(t, "snapshot", "scan", big); err == nil || !strings.Contains(err.Error(), "dump.json: is over 512 MiB, so it wasn't scanned") {
+		t.Errorf("named: err = %v", err)
+	}
 }
 
 // Copyright The SetDrift Authors
