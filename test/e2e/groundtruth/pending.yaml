@@ -2,6 +2,8 @@
 # a closed list, written once when phase 0 landed on 2026-12-29, a family leaves it only for a case or a waiver
 # adding to it needs the owner, a family that shows up later fails the gate until it has a case or a waiver
 # at a release the gate runs strict, each entry must be gone or carry approved: <release> from the owner
+# the families main added before the merge into this branch were added with the owner's OK of 2026-12-29
+# lb/aks-idle-default and lb/eks-idle-default are source-only, so the two idle timeout defaults they read are pending until a case translates them
 pending:
   - {name: "IN3", phase: "4"}
   - {name: "IN6", phase: "4"}
@@ -113,6 +115,7 @@ pending:
   - {name: "aks/translate/loadBalancer/family", phase: "1"}
   - {name: "aks/translate/loadBalancer/held/service.beta.kubernetes.io/azure-load-balancer-enable-high-availability-ports", phase: "1"}
   - {name: "aks/translate/loadBalancer/held/service.beta.kubernetes.io/azure-load-balancer-internal-subnet", phase: "1"}
+  - {name: "aks/translate/loadBalancer/idleTimeout/default", phase: "1"}
   - {name: "aks/translate/loadBalancer/rangesOnly/annotation", phase: "1"}
   - {name: "aks/translate/loadBalancer/rangesOnly/value", phase: "1"}
   - {name: "aks/translate/loadBalancer/settings", phase: "1"}
@@ -278,6 +281,7 @@ pending:
   - {name: "eks/translate/loadBalancer/held/service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses", phase: "1"}
   - {name: "eks/translate/loadBalancer/held/service.beta.kubernetes.io/aws-load-balancer-subnets", phase: "1"}
   - {name: "eks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout", phase: "1"}
+  - {name: "eks/translate/loadBalancer/idleTimeout/sourceDefault", phase: "1"}
   - {name: "eks/translate/loadBalancer/mutators/eks.amazonaws.com/nlb", phase: "1"}
   - {name: "eks/translate/loadBalancer/mutators/service.k8s.aws/nlb", phase: "1"}
   - {name: "eks/translate/loadBalancer/settings", phase: "1"}

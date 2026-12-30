@@ -9,8 +9,10 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/importer"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -303,51 +305,27 @@ func translateFamilies(t *testing.T, add func(string)) {
 	if len(ingressKeys) == 0 {
 		t.Error("no IngressReading Key found in pkg/capability, the gate is reading the wrong place")
 	}
-	found := 0
-	for _, f := range files {
-		ast.Inspect(f, func(n ast.Node) bool {
-			// the handlers map, its keys are the kinds translate rewrites
-			if vs, ok := n.(*ast.ValueSpec); ok && len(vs.Names) == 1 && vs.Names[0].Name == "handlers" && len(vs.Values) == 1 {
-				if cl, ok := vs.Values[0].(*ast.CompositeLit); ok {
-					for _, e := range cl.Elts {
-						kv := e.(*ast.KeyValueExpr)
-						k, ok := literal(kv.Key, consts)
-						if !ok {
-							t.Errorf("a handlers key the gate cant read: %s", fset.Position(kv.Pos()))
-						}
-						add("handler/" + k)
-						found++
-					}
-				}
-			}
-			return true
-		})
+	keys, unreadHandlers := handlerKeys(fset, files, consts)
+	for _, u := range unreadHandlers {
+		t.Errorf("a handlers key the gate cant read: %s", u)
 	}
-	// every Decision literal in a function, its Feature's prefix is the family
-	for _, fd := range funcs {
-		if fd.Body == nil {
-			continue
+	for _, k := range keys {
+		add("handler/" + k)
+	}
+	found := len(keys)
+	// every value a Decision's Feature is given, its prefix is the family, see fieldWrites for the shapes it finds
+	writes, unreadFeatures := fieldWrites(fset, files, "Decision", "Feature")
+	for _, u := range unreadFeatures {
+		t.Errorf("a decision feature the gate cant read: %s", u)
+	}
+	for _, w := range writes {
+		ps := featurePrefixes(w.fd, w.value, consts, funcs, files, ingressKeys)
+		if len(ps) == 0 {
+			t.Errorf("a decision feature the gate cant read: %s", fset.Position(w.at.Pos()))
 		}
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
-			cl, ok := n.(*ast.CompositeLit)
-			if !ok || !isDecision(cl.Type) {
-				return true
-			}
-			for _, e := range cl.Elts {
-				kv, ok := e.(*ast.KeyValueExpr)
-				if !ok || kv.Key.(*ast.Ident).Name != "Feature" {
-					continue
-				}
-				ps := featurePrefixes(fd, kv.Value, consts, funcs, files, ingressKeys)
-				if len(ps) == 0 {
-					t.Errorf("a decision feature the gate cant read: %s", fset.Position(kv.Pos()))
-				}
-				for _, p := range ps {
-					add("decision/" + p)
-				}
-			}
-			return true
-		})
+		for _, p := range ps {
+			add("decision/" + p)
+		}
 	}
 	if found == 0 {
 		t.Error("no handlers found in pkg/translate, the gate is reading the wrong place")
@@ -400,96 +378,20 @@ func collect(files []*ast.File, consts map[string]string, funcs map[string]*ast.
 }
 
 // ingressKeyPrefixes takes pkg/capability's files and gives back the family of every Key an IngressReading is given, sorted, and where one cant be read
-// it looks at each IngressReading literal, and at each .Key assignment of a function that names IngressReading or calls one that gives it back
+// see fieldWrites for the shapes it finds, a local is read from every value its function sets it to, see keyPrefixes
 func ingressKeyPrefixes(fset *token.FileSet, files []*ast.File) (prefixes, unread []string) {
 	consts := map[string]string{}
 	funcs := map[string]*ast.FuncDecl{}
 	collect(files, consts, funcs)
-	isReading := func(e ast.Expr) bool {
-		id, ok := e.(*ast.Ident)
-		return ok && id.Name == "IngressReading"
-	}
-	mentions := func(n ast.Node, match func(string) bool) bool {
-		got := false
-		ast.Inspect(n, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok && match(id.Name) {
-				got = true
-			}
-			return !got
-		})
-		return got
-	}
-	givesReading := func(name string) bool {
-		fd := funcs[name]
-		return fd != nil && fd.Type.Results != nil && mentions(fd.Type.Results, func(s string) bool { return s == "IngressReading" })
-	}
 	set := map[string]bool{}
-	for _, f := range files {
-		for _, d := range f.Decls {
-			var fd *ast.FuncDecl
-			if x, ok := d.(*ast.FuncDecl); ok {
-				fd = x
-			}
-			handles := mentions(d, func(s string) bool { return s == "IngressReading" || givesReading(s) })
-			add := func(at ast.Node, e ast.Expr) {
-				ps := keyPrefixes(fd, e, consts, funcs)
-				if len(ps) == 0 {
-					unread = append(unread, fset.Position(at.Pos()).String())
-				}
-				for _, p := range ps {
-					set[p] = true
-				}
-			}
-			literalKey := func(cl *ast.CompositeLit) {
-				for _, e := range cl.Elts {
-					kv, ok := e.(*ast.KeyValueExpr)
-					if !ok {
-						// a literal by position names no field, so the gate cant tell which is the Key
-						unread = append(unread, fset.Position(cl.Pos()).String())
-						return
-					}
-					if id, ok := kv.Key.(*ast.Ident); ok && id.Name == "Key" {
-						add(kv, kv.Value)
-					}
-				}
-			}
-			ast.Inspect(d, func(n ast.Node) bool {
-				switch n := n.(type) {
-				case *ast.CompositeLit:
-					if isReading(n.Type) {
-						literalKey(n)
-					}
-					// a list or map of them leaves the type out of each element
-					var elt ast.Expr
-					switch t := n.Type.(type) {
-					case *ast.ArrayType:
-						elt = t.Elt
-					case *ast.MapType:
-						elt = t.Value
-					}
-					if elt != nil && isReading(elt) {
-						for _, e := range n.Elts {
-							if kv, ok := e.(*ast.KeyValueExpr); ok {
-								e = kv.Value
-							}
-							if cl, ok := e.(*ast.CompositeLit); ok && cl.Type == nil {
-								literalKey(cl)
-							}
-						}
-					}
-				case *ast.AssignStmt:
-					for i, l := range n.Lhs {
-						if sel, ok := l.(*ast.SelectorExpr); ok && sel.Sel.Name == "Key" && handles {
-							if n.Tok == token.ASSIGN && len(n.Lhs) == len(n.Rhs) {
-								add(n, n.Rhs[i])
-							} else {
-								unread = append(unread, fset.Position(n.Pos()).String())
-							}
-						}
-					}
-				}
-				return true
-			})
+	writes, unread := fieldWrites(fset, files, "IngressReading", "Key")
+	for _, w := range writes {
+		ps := keyPrefixes(w.fd, w.value, consts, funcs)
+		if len(ps) == 0 {
+			unread = append(unread, fset.Position(w.at.Pos()).String())
+		}
+		for _, p := range ps {
+			set[p] = true
 		}
 	}
 	for p := range set {
@@ -497,6 +399,183 @@ func ingressKeyPrefixes(fset *token.FileSet, files []*ast.File) (prefixes, unrea
 	}
 	sort.Strings(prefixes)
 	return prefixes, unread
+}
+
+// handlerKeys takes pkg/translate's files and gives back the key of every handler, the kinds translate rewrites, and where one cant be read
+// a handler is a key of the handlers map's literal or one set later with handlers[key] = ..., anywhere in the package
+func handlerKeys(fset *token.FileSet, files []*ast.File, consts map[string]string) (keys, unread []string) {
+	key := func(e ast.Expr) {
+		if k, ok := literal(e, consts); ok {
+			keys = append(keys, k)
+		} else {
+			unread = append(unread, fset.Position(e.Pos()).String())
+		}
+	}
+	isHandlers := func(e ast.Expr) bool {
+		id, ok := e.(*ast.Ident)
+		return ok && id.Name == "handlers"
+	}
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.ValueSpec:
+				for i, name := range n.Names {
+					if name.Name != "handlers" || i >= len(n.Values) {
+						continue
+					}
+					cl, ok := n.Values[i].(*ast.CompositeLit)
+					if !ok {
+						unread = append(unread, fset.Position(n.Pos()).String())
+						continue
+					}
+					for _, e := range cl.Elts {
+						if kv, ok := e.(*ast.KeyValueExpr); ok {
+							key(kv.Key)
+						}
+					}
+				}
+			case *ast.AssignStmt:
+				for _, l := range n.Lhs {
+					if ix, ok := l.(*ast.IndexExpr); ok && isHandlers(ix.X) {
+						key(ix.Index)
+					} else if isHandlers(l) && n.Tok == token.ASSIGN {
+						// the whole map set again, whose keys arent read here
+						unread = append(unread, fset.Position(n.Pos()).String())
+					}
+				}
+			}
+			return true
+		})
+	}
+	return keys, unread
+}
+
+// check that a handler is found as a key of the map's literal and as one set later, and that one the gate cant read is reported
+func TestHandlerKeys(t *testing.T) {
+	src := `package x
+
+const svc = "/Service"
+
+var handlers = map[string]func(){svc: nil, "networking.k8s.io/Ingress": nil}
+
+func init() { handlers["apps/Deployment"] = nil }
+
+func later(k string) { handlers[k] = nil }
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "x.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consts := map[string]string{}
+	collect([]*ast.File{f}, consts, map[string]*ast.FuncDecl{})
+	keys, unread := handlerKeys(fset, []*ast.File{f}, consts)
+	sort.Strings(keys)
+	if !slices.Equal(keys, []string{"/Service", "apps/Deployment", "networking.k8s.io/Ingress"}) || len(unread) != 1 {
+		t.Errorf("got %v and unread %v", keys, unread)
+	}
+}
+
+// write is one value a field is given, in the function it sits in, nil at package level
+type write struct {
+	at    ast.Node
+	fd    *ast.FuncDecl
+	value ast.Expr
+}
+
+// fieldWrites takes a package's files, a struct type of the package and one of its fields, and gives back every value the field is given and where one cant be read
+// it type-checks the files, so it finds the field whatever holds the struct: a literal of it, of a pointer to it, elided in a slice, map or holder,
+// and an assignment to the field through any holder, index, pointer, method or embedding, in a function or at package level
+// it never skips what it cant tell: a field set on a value whose type cant be checked is read as the struct's, and it reports a literal by position,
+// a field set by more than one value or with +=, a conversion to the struct, and a type it cant find
+func fieldWrites(fset *token.FileSet, files []*ast.File, typeName, field string) (writes []write, unread []string) {
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	// an import the checker cant load leaves only its own values untyped, the struct is the package's own type
+	conf := types.Config{Importer: importer.Default(), Error: func(error) {}}
+	pkg, _ := conf.Check(files[0].Name.Name, fset, files, info)
+	var named *types.TypeName
+	var fv *types.Var
+	if pkg != nil {
+		named, _ = pkg.Scope().Lookup(typeName).(*types.TypeName)
+	}
+	if named != nil {
+		if st, ok := named.Type().Underlying().(*types.Struct); ok {
+			for i := 0; i < st.NumFields(); i++ {
+				if st.Field(i).Name() == field {
+					fv = st.Field(i)
+				}
+			}
+		}
+	}
+	if fv == nil {
+		return nil, []string{fmt.Sprintf("no %s type with a %s field in the files", typeName, field)}
+	}
+	isType := func(t types.Type) bool {
+		for t != nil {
+			p, ok := t.(*types.Pointer)
+			if !ok {
+				break
+			}
+			t = p.Elem()
+		}
+		n, ok := t.(*types.Named)
+		return ok && n.Obj() == named
+	}
+	untyped := func(e ast.Expr) bool {
+		t := info.TypeOf(e)
+		return t == nil || t == types.Typ[types.Invalid]
+	}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			var fd *ast.FuncDecl
+			if x, ok := d.(*ast.FuncDecl); ok {
+				fd = x
+			}
+			ast.Inspect(d, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.CompositeLit:
+					// the checker types an elided element too, {Key: ...} in a []*IngressReading or a map of them
+					if !isType(info.TypeOf(n)) {
+						return true
+					}
+					for _, e := range n.Elts {
+						kv, ok := e.(*ast.KeyValueExpr)
+						if !ok {
+							// a literal by position names no field, so which value is the field cant be told
+							unread = append(unread, fset.Position(n.Pos()).String())
+							return true
+						}
+						if id, ok := kv.Key.(*ast.Ident); ok && id.Name == field {
+							writes = append(writes, write{kv, fd, kv.Value})
+						}
+					}
+				case *ast.AssignStmt:
+					for i, l := range n.Lhs {
+						sel, ok := l.(*ast.SelectorExpr)
+						if !ok || sel.Sel.Name != field {
+							continue
+						}
+						// the field it sets, through any holder, or a holder whose type cant be checked, which could be the struct
+						if s := info.Selections[sel]; !(s != nil && s.Obj() == fv) && !(s == nil && untyped(sel.X)) {
+							continue
+						}
+						if n.Tok == token.ASSIGN && len(n.Lhs) == len(n.Rhs) {
+							writes = append(writes, write{n, fd, n.Rhs[i]})
+						} else {
+							unread = append(unread, fset.Position(n.Pos()).String())
+						}
+					}
+				case *ast.CallExpr:
+					// a conversion from another struct carries a field value that cant be seen
+					if tv, ok := info.Types[n.Fun]; ok && tv.IsType() && isType(tv.Type) {
+						unread = append(unread, fset.Position(n.Pos()).String())
+					}
+				}
+				return true
+			})
+		}
+	}
+	return writes, unread
 }
 
 // keyPrefixes takes a function and the expression a Key is set to and gives back the families it can be, none when one cant be read
@@ -564,7 +643,8 @@ func keyPrefixes(fd *ast.FuncDecl, e ast.Expr, consts map[string]string, funcs m
 
 // check that a third IngressReading Key prefix becomes a family, however its set, and that one the gate cant read is reported
 func TestIngressKeyPrefixes(t *testing.T) {
-	const head = "package x\n\nconst class = \"ingress-class/\"\n\n"
+	const head = "package x\n\nconst class = \"ingress-class/\"\n\ntype IngressReading struct {\n\tExposure string\n\tKey      string\n}\n\n" +
+		"type Hit struct{ Key string }\n\ntype holder struct{ R []*IngressReading }\n\ntype wraps struct{ IngressReading }\n\ntype other struct{ Exposure, Key string }\n\n"
 	for name, c := range map[string]struct {
 		src    string
 		want   []string
@@ -578,6 +658,22 @@ func TestIngressKeyPrefixes(t *testing.T) {
 		"parameter":   {`func f(k string) IngressReading { return IngressReading{Key: k} }`, nil, 1},
 		"by position": {`var one = IngressReading{"internal", "ingress-host/shop"}`, nil, 1},
 		"another Key": {`func f(h Hit) { h.Key = "params." }`, nil, 0},
+		// shapes that leave IngressReading out of the expression, or out of the function
+		"pointer slice":   {`var all = []*IngressReading{{Key: "ingress-host/shop"}}`, []string{"ingress-host"}, 0},
+		"holder index":    {`func f(h *holder) { h.R[0].Key = "ingress-host/shop" }`, []string{"ingress-host"}, 0},
+		"holder literal":  {`var h = holder{R: []*IngressReading{{Key: "ingress-host/shop"}}}`, []string{"ingress-host"}, 0},
+		"map value":       {`var m = map[string]IngressReading{"shop": {Key: "ingress-host/shop"}}`, []string{"ingress-host"}, 0},
+		"map of pointers": {`var m = map[string]*IngressReading{"shop": {Key: "ingress-host/shop"}}`, []string{"ingress-host"}, 0},
+		"return pointer":  {`func f() *IngressReading { return &IngressReading{Key: "ingress-host/shop"} }`, []string{"ingress-host"}, 0},
+		"append":          {`func f(rs []IngressReading) []IngressReading { return append(rs, IngressReading{Key: "ingress-host/shop"}) }`, []string{"ingress-host"}, 0},
+		"method":          {`func (r *IngressReading) set() { r.Key = "ingress-host/shop" }`, []string{"ingress-host"}, 0},
+		"embedded":        {`func f(w *wraps) { w.Key = "ingress-host/shop" }`, []string{"ingress-host"}, 0},
+		"through a map":   {`func f(m map[string]*IngressReading) { m["shop"].Key = "ingress-host/shop" }`, []string{"ingress-host"}, 0},
+		"closure":         {`var f = func(r *IngressReading) { r.Key = class + "shop" }`, []string{"ingress-class"}, 0},
+		"two values":      {`func f(r *IngressReading, g func() (string, error)) { var err error; r.Key, err = g(); _ = err }`, nil, 1},
+		"untyped holder":  {`func f() { unknown().Key = "ingress-host/shop" }`, []string{"ingress-host"}, 0},
+		"conversion":      {`func f(o other) IngressReading { return IngressReading(o) }`, nil, 1},
+		"another struct":  {`var o = other{Key: "ingress-host/shop"}`, nil, 0},
 	} {
 		fset := token.NewFileSet()
 		f, err := parser.ParseFile(fset, "x.go", head+c.src, 0)
@@ -591,13 +687,45 @@ func TestIngressKeyPrefixes(t *testing.T) {
 	}
 }
 
-// isDecision says whether a composite literal's type is translate's Decision
-func isDecision(e ast.Expr) bool {
-	if s, ok := e.(*ast.SelectorExpr); ok {
-		return s.Sel.Name == "Decision"
+// check that every value a Decision's Feature is given is found whatever holds it, as translate's decisions are, including two methods of one name,
+// which a lookup of functions by name would see only one of
+func TestDecisionFeatureWrites(t *testing.T) {
+	src := `package x
+
+type Decision struct{ Feature, Choose string }
+
+type a struct{}
+type b struct{ ds []*Decision }
+
+var all = []Decision{{Feature: "exposure/shop"}}
+
+func (a) decide() Decision { return Decision{Feature: "identity/shop"} }
+func (b) decide() *Decision { return &Decision{Feature: "claim-class/shop"} }
+func (h *b) set() { h.ds[0].Feature = "ingress/shop" }
+func m() map[string]*Decision { return map[string]*Decision{"x": {Feature: "secret-store/shop"}} }
+func g(ds []Decision) []Decision { return append(ds, Decision{Feature: "default-deny/shop"}) }
+func p() Decision { return Decision{"by-position", ""} }
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "x.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	id, ok := e.(*ast.Ident)
-	return ok && id.Name == "Decision"
+	writes, unread := fieldWrites(fset, []*ast.File{f}, "Decision", "Feature")
+	var got []string
+	for _, w := range writes {
+		if l, ok := w.value.(*ast.BasicLit); ok {
+			got = append(got, strings.Trim(l.Value, `"`))
+		}
+	}
+	sort.Strings(got)
+	want := []string{"claim-class/shop", "default-deny/shop", "exposure/shop", "identity/shop", "ingress/shop", "secret-store/shop"}
+	if !slices.Equal(got, want) || len(unread) != 1 {
+		t.Errorf("got %v and unread %v, want %v and the literal by position", got, unread, want)
+	}
+	if _, unread := fieldWrites(fset, []*ast.File{f}, "Verdict", "Feature"); len(unread) != 1 {
+		t.Errorf("a type thats not there gave %v, want it reported", unread)
+	}
 }
 
 // featurePrefixes takes the function a Decision sits in and its Feature expression and gives back the families it can be
@@ -605,6 +733,10 @@ func isDecision(e ast.Expr) bool {
 func featurePrefixes(fd *ast.FuncDecl, e ast.Expr, consts map[string]string, funcs map[string]*ast.FuncDecl, files []*ast.File, ingressKeys []string) []string {
 	if p, ok := prefix(e, consts, funcs); ok {
 		return []string{p}
+	}
+	// a value at package level has no function to read a local or a parameter in
+	if fd == nil {
+		return nil
 	}
 	// the Key of a capability.IngressReading is whatever pkg/capability sets it to, so every prefix it writes is a family
 	if sel, ok := e.(*ast.SelectorExpr); ok && sel.Sel.Name == "Key" && paramType(fd, sel.X) == "capability.IngressReading" {

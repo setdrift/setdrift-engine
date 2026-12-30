@@ -109,10 +109,12 @@ func Gate(in GateInput) []string {
 				}
 			}
 			for _, g := range got {
-				// a source-only case translates nothing, so it proves only inventory ids and its own cloud's families
-				if c.Meaning == MeaningSourceOnly && !ids[g] && familyCloud(g) != c.Source.Cloud {
-					out = append(out, fmt.Sprintf("case %s is source-only on %s but covers %s, which isnt a family of that cloud", c.ID, c.Source.Cloud, g))
-					continue
+				// a cover counts only for a family the case's own run reads or writes, see exercises
+				if !ids[g] {
+					if why := exercises(c, g); why != "" {
+						out = append(out, fmt.Sprintf("case %s covers %s, %s", c.ID, g, why))
+						continue
+					}
 				}
 				covered[g] = "case " + c.ID
 			}
@@ -171,6 +173,54 @@ func Gate(in GateInput) []string {
 	}
 	out = append(out, gateRows(in.Cases)...)
 	return out
+}
+
+// exercises takes a case and a family and gives back why the case's own run cant read or write the family, empty when it can
+// it is derived from the case alone, its source's cloud and the targets it translates for, the variants and also runs of a case arent run, so they add nothing
+//   - a run reads its source and, when it translates, writes each target, so a family of one platform or cloud counts only when that
+//     platform is the source's or a target's, a translation reads the source platform's translate table and writes the target's
+//   - a translate family, a handler or a decision is used only by setdrift translate, so it never counts for a case that translates nothing
+//   - a platform's markers and keys name what is that platform's on any manifest, so any translating case reads them all,
+//     a source-only case only its own platform's, since it reads its source alone
+func exercises(c *Case, f string) string {
+	src := cloudPlatforms[c.Source.Cloud]
+	var targets []string
+	if c.Meaning != MeaningSourceOnly && c.Translate != nil {
+		for _, t := range c.Translate.Targets {
+			p, _ := TargetPlatform(t)
+			targets = append(targets, p)
+		}
+	}
+	translates := len(targets) > 0
+	p := familyPlatform(f)
+	parts := strings.Split(f, "/")
+	translateOnly := parts[0] == "handler" || parts[0] == "decision" || (p != "" && len(parts) > 1 && parts[0] == p && parts[1] == "translate")
+	if translateOnly && !translates {
+		return "which only setdrift translate uses, and the case translates nothing"
+	}
+	if p == "" {
+		return ""
+	}
+	marker := parts[0] == "keys" || (len(parts) > 1 && parts[0] == p && parts[1] == "markers")
+	if marker && translates {
+		return ""
+	}
+	if p == src || slices.Contains(targets, p) {
+		return ""
+	}
+	if !translates {
+		return fmt.Sprintf("a family of %s, but the case is source-only on %s", p, orNone(c.Source.Cloud))
+	}
+	return fmt.Sprintf("a family of %s, which is neither the source %s nor a target %v", p, orNone(src), targets)
+}
+
+// cloudPlatforms is the platform of each cloud
+var cloudPlatforms = map[string]string{"aws": "eks", "azure": "aks", "gcp": "gke"}
+
+// familyPlatform takes a family and gives back the platform its path names, empty for a family of no one platform,
+// like eks/..., keys/eks/... or clouds/aws/..., the last the platform of that cloud
+func familyPlatform(f string) string {
+	return cloudPlatforms[familyCloud(f)]
 }
 
 // platformClouds is the cloud each platform runs on

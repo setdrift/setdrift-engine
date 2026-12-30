@@ -716,7 +716,8 @@ func TestPlan(t *testing.T) {
 
 // check that the gate fails on a new family, a cover of a family thats gone, an old waiver, a group not run whole, a pending entry already covered, and strict mode
 func TestGate(t *testing.T) {
-	cs := []*Case{{ID: "lb/a", Covers: []string{"LB1", "aks/translate/loadBalancer/annotation"}}}
+	tr := &Translate{Targets: []string{"gke"}}
+	cs := []*Case{{ID: "lb/a", Covers: []string{"LB1", "aks/translate/loadBalancer/annotation"}, Source: Source{Cloud: "azure"}, Translate: tr}}
 	base := GateInput{
 		Families: []string{"aks/translate/loadBalancer/annotation", "aks/translate/storage/hdd"},
 		IDs:      []string{"LB1", "ST1"},
@@ -743,12 +744,12 @@ func TestGate(t *testing.T) {
 	}
 	// an unscheduled case proves nothing, so what only it covers has no case
 	in = base
-	in.Cases = []*Case{{ID: "lb/a", Covers: []string{"LB1", "aks/translate/loadBalancer/annotation"}, Unscheduled: "no phase"}}
+	in.Cases = []*Case{{ID: "lb/a", Covers: []string{"LB1", "aks/translate/loadBalancer/annotation"}, Source: Source{Cloud: "azure"}, Translate: tr, Unscheduled: "no phase"}}
 	if r := reasons(in); !strings.Contains(r, "LB1 has no case") {
 		t.Errorf("an unscheduled case counted as cover:\n%s", r)
 	}
 	in = base
-	in.Cases = []*Case{{ID: "lb/a", Covers: []string{"LB1", "aks/translate/loadBalancer/annotation", "aks/translate/loadBalancer/gone"}}}
+	in.Cases = []*Case{{ID: "lb/a", Covers: []string{"LB1", "aks/translate/loadBalancer/annotation", "aks/translate/loadBalancer/gone"}, Source: Source{Cloud: "azure"}, Translate: tr}}
 	if r := reasons(in); !strings.Contains(r, "covers aks/translate/loadBalancer/gone, which no longer exists") {
 		t.Errorf("a cover of a gone family:\n%s", r)
 	}
@@ -768,7 +769,7 @@ func TestGate(t *testing.T) {
 	}
 	in = base
 	in.Families = append(cloneStrings(base.Families), "aks/translate/loadBalancer/default")
-	in.Cases = []*Case{{ID: "lb/a", Covers: []string{"LB1", "aks/translate/loadBalancer/*"}, Members: []string{"aks/translate/loadBalancer/annotation"}}}
+	in.Cases = []*Case{{ID: "lb/a", Covers: []string{"LB1", "aks/translate/loadBalancer/*"}, Members: []string{"aks/translate/loadBalancer/annotation"}, Source: Source{Cloud: "azure"}, Translate: tr}}
 	if r := reasons(in); !strings.Contains(r, "covers group aks/translate/loadBalancer/* but runs") {
 		t.Errorf("a group not run whole:\n%s", r)
 	}
@@ -792,32 +793,68 @@ func TestGate(t *testing.T) {
 	}
 }
 
-// check that a source-only case covers ids and its own cloud's families, and fails the gate on any other
-func TestGateSourceOnlyCovers(t *testing.T) {
-	for f, ok := range map[string]bool{
-		"eks/translate/loadBalancer/internal": true,
-		"keys/eks/annotation/acme.com/shop":   true,
-		"clouds/aws/instanceTypes":            true,
-		"gke/translate/loadBalancer/internal": false,
-		"keys/aks/annotation/acme.com/shop":   false,
-		"clouds/gcp/instanceTypes":            false,
-		"decision/exposure":                   false,
-		"handler/Service":                     false,
+// check that a cover counts only for a family the case's own run reads or writes, derived from its source and its targets, as a family
+// and as a group of it, a source-only case translating nothing and a case translating for other platforms both fail
+func TestGateCoverTiedToRun(t *testing.T) {
+	// a source-only case with targets, which the loader refuses, still translates nothing, so the gate doesnt lean on the loader
+	srcOnly := func() *Case {
+		return &Case{Source: Source{Cloud: "aws"}, Meaning: MeaningSourceOnly, Translate: &Translate{Targets: []string{"gke"}}}
+	}
+	toGKE := func() *Case {
+		return &Case{Source: Source{Cloud: "gcp"}, Meaning: MeaningSame, Translate: &Translate{Targets: []string{"gke/autopilot"}}}
+	}
+	toAKS := func() *Case {
+		return &Case{Source: Source{Cloud: "aws"}, Meaning: MeaningSame, Translate: &Translate{Targets: []string{"aks"}}}
+	}
+	for _, c := range []struct {
+		name string
+		c    func() *Case
+		f    string
+		ok   bool
+	}{
+		// a source-only case reads its own platform's markers, keys, variants and cloud, and translates nothing
+		{"source-only, own keys", srcOnly, "keys/eks/annotation/acme.com/shop", true},
+		{"source-only, own markers", srcOnly, "eks/markers/serviceAnnotationPrefixes", true},
+		{"source-only, own variant", srcOnly, "eks/variants/auto-mode", true},
+		{"source-only, own cloud", srcOnly, "clouds/aws/instanceTypes", true},
+		{"source-only, own translate table", srcOnly, "eks/translate/defaultClass/tier", false},
+		{"source-only, own source default", srcOnly, "eks/translate/loadBalancer/idleTimeout/sourceDefault", false},
+		{"source-only, another platform's translate", srcOnly, "gke/translate/loadBalancer/internal", false},
+		{"source-only, another platform's keys", srcOnly, "keys/aks/annotation/acme.com/shop", false},
+		{"source-only, another cloud", srcOnly, "clouds/gcp/instanceTypes", false},
+		{"source-only, a decision", srcOnly, "decision/exposure", false},
+		{"source-only, a handler", srcOnly, "handler/Service", false},
+		// a case from GKE to GKE reads and writes only GKE's tables
+		{"gke to gke, gke translate", toGKE, "gke/translate/loadBalancer/internal", true},
+		{"gke to gke, eks translate", toGKE, "eks/translate/ingress/internal", false},
+		{"gke to gke, eks variant", toGKE, "eks/variants/auto-mode", false},
+		{"gke to gke, aws cloud", toGKE, "clouds/aws/identity/annotation", false},
+		{"gke to gke, a decision", toGKE, "decision/exposure", true},
+		{"gke to gke, a handler", toGKE, "handler/Service", true},
+		{"gke to gke, foreign keys it strips", toGKE, "keys/eks/annotation/acme.com/shop", true},
+		{"gke to gke, foreign markers", toGKE, "aks/markers/finalizerPrefixes", true},
+		// a case from EKS to AKS reads EKS's table and writes AKS's, never GKE's
+		{"eks to aks, source translate table", toAKS, "eks/translate/loadBalancer/idleTimeout/sourceDefault", true},
+		{"eks to aks, target translate table", toAKS, "aks/translate/loadBalancer/idleTimeout/set", true},
+		{"eks to aks, target cloud", toAKS, "clouds/azure/identity/annotation", true},
+		{"eks to aks, gke translate table", toAKS, "gke/translate/loadBalancer/internal", false},
+		{"eks to aks, gke variant", toAKS, "gke/variants/autopilot", false},
 	} {
-		for _, cv := range []string{f, path.Dir(f) + "/*"} {
-			c := &Case{ID: "lb/a", Covers: []string{cv, "LB1"}, Members: []string{f}, Source: Source{Cloud: "aws"}, Meaning: MeaningSourceOnly}
+		for _, cv := range []string{c.f, path.Dir(c.f) + "/*"} {
+			k := c.c()
+			k.ID, k.Covers, k.Members = "lb/a", []string{cv, "LB1"}, []string{c.f}
 			var got []string
-			for _, r := range Gate(GateInput{Families: []string{f}, IDs: []string{"LB1"}, Cases: []*Case{c}, Now: today}) {
+			for _, r := range Gate(GateInput{Families: []string{c.f}, IDs: []string{"LB1"}, Cases: []*Case{k}, Now: today}) {
 				if !strings.HasPrefix(r, "row ") {
 					got = append(got, r)
 				}
 			}
 			r := strings.Join(got, "\n")
-			if ok && r != "" {
-				t.Errorf("%s: want no reason, got:\n%s", cv, r)
+			if c.ok && r != "" {
+				t.Errorf("%s, %s: want no reason, got:\n%s", c.name, cv, r)
 			}
-			if !ok && (!strings.Contains(r, "is source-only on aws but covers "+f) || !strings.Contains(r, f+" has no case")) {
-				t.Errorf("%s: another cloud's cover counted:\n%s", cv, r)
+			if !c.ok && (!strings.Contains(r, "case lb/a covers "+c.f+", ") || !strings.Contains(r, c.f+" has no case")) {
+				t.Errorf("%s, %s: a cover the run cant exercise counted:\n%s", c.name, cv, r)
 			}
 		}
 	}

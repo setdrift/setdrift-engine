@@ -1,6 +1,6 @@
 id: lb/aks-idle-default
 phase: "1"
-covers: [LB9, aks/translate/loadBalancer/idleTimeout/default]
+covers: [LB9]
 source: {cloud: azure, manifest: source.yaml, object: service/shop}
 probe: idle-timeout
 reads:
