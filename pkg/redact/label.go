@@ -23,6 +23,71 @@ const standIn = "redacted-key"
 // minLabelJudged is the length below which a name without = : or @ is never judged, no credential pattern or random token is that short
 const minLabelJudged = 16
 
+// maxLabelJudged is the longest name, key or path judged, a longer one is taken as a secret whole and hidden, as judging its runs of parts would take too long
+// a Kubernetes key or name is at most 317 bytes, and a path the redactor writes is rarely over a few hundred
+const maxLabelJudged = 512
+
+// maxLabelWork is how many bytes one object's names, keys and paths can have judged in all, by Scan, Object and the other calls that judge many, labelBudget keeps the count
+// judging a name takes time for each byte of each run of its parts, so a cap on each name alone doesnt bound an object of many long names
+// once its spent every name left that would be judged is hidden whole, as one too long to judge is
+const maxLabelWork = 4 << 20
+
+// labelBudget is what is left of maxLabelWork for one object, the zero value has none left, newLabelBudget gives a full one
+type labelBudget struct {
+	left int
+}
+
+// newLabelBudget gives back a full budget, maxLabelWork bytes of judging
+func newLabelBudget() *labelBudget { return &labelBudget{left: maxLabelWork} }
+
+// spend takes a name and tells if theres budget left to judge it, taking its cost when there is, labelWork tells the cost
+// a name is charged whether or not its judged already, so which names are hidden doesnt depend on what was judged before
+func (b *labelBudget) spend(s string) bool {
+	cost := labelWork(s)
+	// checking if its more than is left, if so nothing is taken and its hidden
+	if cost > b.left {
+		b.left = 0
+		return false
+	}
+	b.left -= cost
+	return true
+}
+
+// labelWork takes a name and gives back how many bytes judging it takes at most, the name whole and each run of up to maxSpanParts of its parts, as secretSpans judges them
+// it reads the parts as pathPart does, runs of letters and digits, without a regexp or a list
+func labelWork(s string) int {
+	work := len(s)
+	var starts [maxSpanParts]int
+	n := 0
+	// going through the bytes, each part ending adds the runs that end with it
+	for i := 0; i < len(s); {
+		// checking if a part starts here, if not its skipped
+		if !alnum(s[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(s) && alnum(s[i]) {
+			i++
+		}
+		starts[n%maxSpanParts] = start
+		n++
+		// adding each run from one of the last maxSpanParts parts to this one
+		for j := range min(n, maxSpanParts) {
+			work += i - starts[j]
+		}
+	}
+	return work
+}
+
+// alnum tells if a byte is an ASCII letter or digit, a byte pathPart takes
+func alnum(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+}
+
+// judgedBytes counts the bytes secretWhole judges, for the tests that bound the work
+var judgedBytes atomic.Int64
+
 // standInShape matches a stand-in, redacted-key or redacted-key-N
 var standInShape = regexp.MustCompile(`^redacted-key(?:-([2-9]|[1-9][0-9]+))?$`)
 
@@ -37,17 +102,25 @@ func standInFor(n int) string {
 
 // secretLabel tells if a name or key looks like a secret itself, whole or in any run of its parts, by the same checks judge makes on a value
 // a credential joined to other text, like shop then a space and a token, is found by its part
-func secretLabel(s string) bool {
+// it judges one name with a budget of its own, use a labelBudget's secretLabel when one object has many
+func secretLabel(s string) bool { return newLabelBudget().secretLabel(s) }
+
+// secretLabel is the package's secretLabel, taking the cost of judging from the budget, a name past the budget is hidden whole
+func (b *labelBudget) secretLabel(s string) bool {
 	// checking if its short and assigns nothing, if so its never a credential, as secretWhole tells
 	if len(s) < minLabelJudged && !strings.ContainsAny(s, "=:@") {
 		return false
+	}
+	// checking if its too long to judge, or past the budget, if so its hidden whole, and never kept in plainLabels
+	if len(s) > maxLabelJudged || !b.spend(s) {
+		return true
 	}
 	// checking if its a name already judged not a secret, as the same names come up in every object
 	if _, ok := plainLabels.Load(s); ok {
 		return false
 	}
-	// invoking secretWhole and secretSpans to judge the name whole and by its parts, theyre defined below
-	if secretWhole(s) || len(secretSpans(s)) > 0 {
+	// invoking secretWhole and secretRuns to judge the name whole and by its parts, theyre defined below, the budget paid for both
+	if secretWhole(s) || len(secretRuns(s)) > 0 {
 		return true
 	}
 	// keeping it, up to maxPlainLabels, only names that arent secrets are kept
@@ -74,6 +147,7 @@ func secretWhole(s string) bool {
 	if len(s) < minLabelJudged && !strings.ContainsAny(s, "=:@") {
 		return false
 	}
+	judgedBytes.Add(int64(len(s)))
 	// invoking idShape to check if its a part shaped like a key or an ID, a long run of letters with digits, hex or a UUID, its defined below
 	return s != Placeholder && (idShape(s) || judge(s) != "")
 }
@@ -104,24 +178,37 @@ func idShape(s string) bool {
 
 // Label takes one list item name or map key and gives it back as it can be shown, the stand-in when it looks like a secret
 // use a Labeler, or SiblingLabels, when more than one such name can be shown together, so two of them dont look the same
-func Label(s string) string {
+func Label(s string) string { return newLabelBudget().label(s) }
+
+// label is Label judging with the budget
+func (b *labelBudget) label(s string) string {
 	// invoking secretLabel to check if the name looks like a secret, its defined above
-	if secretLabel(s) {
+	if b.secretLabel(s) {
 		return standIn
 	}
 	return s
 }
 
 // Labeler numbers the secret-looking names shown for one object, the first seen is redacted-key, the next redacted-key-2, the same name the same stand-in
-// the zero value is ready to use
+// the zero value is ready to use, with a labelBudget of its own for the names it judges
 type Labeler struct {
 	seen map[string]int
+	// budget is what is left for judging names, shared with the rest of the object's judging when Scan or Object made it
+	budget *labelBudget
+}
+
+// judging gives back the Labeler's budget, a full one the first time when it was made without one
+func (l *Labeler) judging() *labelBudget {
+	if l.budget == nil {
+		l.budget = newLabelBudget()
+	}
+	return l.budget
 }
 
 // Label takes a name and gives it back as it can be shown, numbering a secret-looking one in the order theyre first seen
 func (l *Labeler) Label(s string) string {
 	// invoking secretLabel to check if the name looks like a secret, its defined above
-	if !secretLabel(s) {
+	if !l.judging().secretLabel(s) {
 		return s
 	}
 	// invoking hide to number it, its defined below
@@ -151,11 +238,21 @@ func (l *Labeler) hide(s string) string {
 // secretSpans takes a path or a key and gives back the byte ranges to hide, each a run of its parts that looks like a secret with no shorter run in it that does
 // a key can hold dots and slashes, like a URL with a password in it, so each run of parts is judged whole as well as each part alone
 // no run of parts left showing looks like a secret, as any that did would hold one of the runs given back
-func secretSpans(path string) [][2]int {
+// its cost is taken from the budget, a path past it, or too long to judge, is hidden whole
+func (b *labelBudget) secretSpans(path string) [][2]int {
 	// checking if its short and assigns nothing, if so no run of it is a credential, as secretWhole tells
 	if len(path) < minLabelJudged && !strings.ContainsAny(path, "=:@") {
 		return nil
 	}
+	// checking if its too long to judge, or past the budget, if so its hidden whole
+	if len(path) > maxLabelJudged || !b.spend(path) {
+		return [][2]int{{0, len(path)}}
+	}
+	return secretRuns(path)
+}
+
+// secretRuns is secretSpans without the checks of length and budget, for a path secretLabel has paid for already
+func secretRuns(path string) [][2]int {
 	locs := pathPart.FindAllStringIndex(path, -1)
 	// secret[i][j] tells if the run from part i to part i+j looks like a secret
 	secret := make([][]bool, len(locs))
@@ -185,7 +282,7 @@ func secretSpans(path string) [][2]int {
 // its the stand-in when the key, or any run of its parts, looks like a secret, so no part of a credential in a key is shown
 func (l *Labeler) Key(s string) string {
 	// invoking secretLabel to judge the key whole and by its parts, its defined above
-	if secretLabel(s) {
+	if l.judging().secretLabel(s) {
 		return l.hide(s)
 	}
 	return s
@@ -195,7 +292,7 @@ func (l *Labeler) Key(s string) string {
 // each run of parts that looks like a secret is replaced with its stand-in, the rest is kept as it is, a key with dots or slashes in it is judged whole too
 // use PathIn when the object the path is in is at hand, so each key is judged and hidden whole
 func (l *Labeler) Path(path string) string {
-	spans := secretSpans(path)
+	spans := l.judging().secretSpans(path)
 	// checking if theres nothing to hide
 	if len(spans) == 0 {
 		return path
@@ -333,12 +430,17 @@ func SafePath(path string) string {
 // theyre numbered in sorted order, so the same keys give the same stand-ins wherever theyre read, a diff, a report or the agent blanking it
 // a name that doesnt look like a secret isnt in the result
 func SiblingLabels(names []string) map[string]string {
+	return siblingLabels(names, newLabelBudget())
+}
+
+// siblingLabels is SiblingLabels judging with a budget it was given
+func siblingLabels(names []string, b *labelBudget) map[string]string {
 	var out map[string]string
 	n := 0
 	// going through the names sorted, and each once
 	for _, s := range sortedUnique(names) {
 		// invoking secretLabel to check if the name looks like a secret, its defined above
-		if !secretLabel(s) {
+		if !b.secretLabel(s) {
 			continue
 		}
 		// checking if the map is there
@@ -355,13 +457,14 @@ func SiblingLabels(names []string) map[string]string {
 // side B's are numbered among side B's alone, as SiblingLabels does, so a row reads as the report steps ReportedKeys gives against side B
 // the ones only side A has are numbered after them, so no two rows of one map look the same
 func PairLabels(a, b []string) map[string]string {
-	// invoking SiblingLabels to number side B's names, its defined below
-	out := SiblingLabels(b)
+	// invoking siblingLabels to number side B's names, its defined above, one budget for both sides
+	budget := newLabelBudget()
+	out := siblingLabels(b, budget)
 	n := len(out)
 	// going through the names only side A has, sorted
 	for _, s := range sortedUnique(a) {
 		// checking if it doesnt look like a secret or side B has it, if so its done
-		if !secretLabel(s) || slices.Contains(b, s) {
+		if !budget.secretLabel(s) || slices.Contains(b, s) {
 			continue
 		}
 		// checking if the map is there

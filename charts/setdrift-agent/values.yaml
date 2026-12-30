@@ -37,13 +37,15 @@ gatekeeper:
   serviceAccountKeys: ""
   # Fixed address for the gatekeeper's Service, from the cluster's Service range; set it where pods run without service links (enableServiceLinks: false), the collector never uses DNS
   clusterIP: ""
-  # CPU and memory for the gatekeeper; it holds one snapshot about four times over while it checks and seals it, and checking and sealing a 350-object snapshot took 16m CPU
+  # CPU and memory for the gatekeeper; checking and sealing a 350-object snapshot took 16m CPU
+  # on kind it used 9 to 13 MiB between snapshots, and 274 MiB at most while it checked the largest snapshot its contract takes, 64 MiB decompressed, so the limit leaves that about 40% more
+  # it keeps its Go heap to 90% of the limit and collects garbage harder near it, so a limit under 300Mi risks an OOMKill on the largest snapshot
   resources:
     requests:
       cpu: 20m
-      memory: 64Mi
+      memory: 32Mi
     limits:
-      memory: 512Mi
+      memory: 384Mi
 
 # How much of each ConfigMap the agent reads: values, or keys to drop every value as each is decoded, keeping key names
 configMaps: values
