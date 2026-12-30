@@ -397,7 +397,7 @@ When SetDrift couldn't read everything, the terminal lists what it lacks under `
 - **From a cloud -** the HTTP status code, the service's error code (like `AuthorizationFailed` or `AccessDenied`) and, for AWS, the service and operation, never the service's message.
 - **From the network -** the kind of failure (like dial, TLS, DNS or timeout) and the host, never the URL's path, query or user info.
 
-For example, a list a webhook refused is stored as `shop.acme.io/v1, Resource=widgets: webhook failed (HTTP 500 InternalError; webhook audit.shop.acme.io)`. An error of a type SetDrift doesn't know is kept as its type alone, like `error (textproto.ProtocolError)`. A name that reads as a credential is replaced with `SETDRIFT_REDACTED`.
+For example, a list a webhook refused is stored as `shop.acme.io/v1, Resource=widgets: webhook failed (HTTP 500 InternalError; webhook audit.shop.acme.io)`. An error of a type SetDrift doesn't know is kept as its type alone, like `error (textproto.ProtocolError)`. Any other words an error keeps go through the redactor too, and a URL in them is cut to its scheme and host, like `https://api.shop.acme.io`. A name that reads as a credential is replaced with `SETDRIFT_REDACTED`.
 
 | Exit status | Means |
 |---|---|

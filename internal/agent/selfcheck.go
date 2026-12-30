@@ -23,6 +23,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/discover"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // ExcessPermission is one permission the agent holds and never needs
@@ -205,7 +206,7 @@ func (c *SelfCheck) confirm(ctx context.Context, ns string, h hit) (*ExcessPermi
 		}
 	}
 	return &ExcessPermission{Verb: h.verbs[0], Group: h.group, Resource: resourceName(h.permission), Namespace: ns,
-		GrantedBy: "a rule limited to the names " + strings.Join(h.names, ", ")}, nil
+		GrantedBy: "a rule limited to the names " + strings.Join(rbacNames(h.names), ", ")}, nil
 }
 
 // allVerbs gives back each excess permission once per verb
@@ -376,13 +377,29 @@ func key(e ExcessPermission) string { return e.Verb + " " + e.Group + "/" + e.Re
 // grantedBy takes an access review's reason and gives back what grants the permission, without RBAC's prefix or the subject, which is the agent
 func grantedBy(reason string) string {
 	g := strings.TrimSpace(strings.TrimPrefix(reason, "RBAC: allowed by "))
-	// checking if its an RBAC binding, if so the " to <subject>" after its role goes
-	if bindingRef.MatchString(g) {
-		if i := strings.LastIndex(g, " to "); i > 0 {
-			g = g[:i]
-		}
+	m := grantRef.FindStringSubmatch(g)
+	// checking if its an RBAC binding, if so its kind, its name and its role are kept, each name by redact.RBACName, and its subject goes
+	// any other reason is an authorizer's free text, so its left out, and remedy says something other than a binding grants it
+	if m == nil {
+		return ""
 	}
-	return g
+	out := m[1] + ` "` + redact.RBACName(m[2]) + `"`
+	if m[3] != "" {
+		out += " of " + m[3] + ` "` + redact.RBACName(m[4]) + `"`
+	}
+	return out
+}
+
+// grantRef is RBAC's reason for an allow, the binding, its name and the role it binds, like ClusterRoleBinding "acme-admin" of ClusterRole "cluster-admin"
+var grantRef = regexp.MustCompile(`^(ClusterRoleBinding|RoleBinding) "([^"]+)"(?: of (ClusterRole|Role) "([^"]+)")?`)
+
+// rbacNames gives each name through redact.RBACName
+func rbacNames(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = redact.RBACName(n)
+	}
+	return out
 }
 
 // bindingRef finds the binding in what grantedBy gave back, like ClusterRoleBinding "acme-admin" of ClusterRole "cluster-admin"
@@ -424,8 +441,9 @@ func (e *ExcessPermissionError) Error() string {
 			order = append(order, g)
 		}
 		where := "in every namespace"
+		// invoking redact.RBACName on each name the review gave, a role's author picked them, its defined in pkg/redact/errtext.go
 		if x.Namespace != "" {
-			where = "in namespace " + x.Namespace
+			where = "in namespace " + redact.RBACName(x.Namespace)
 		}
 		i := slices.IndexFunc(by[g], func(s *scope) bool { return s.where == where })
 		if i < 0 {
@@ -433,12 +451,12 @@ func (e *ExcessPermissionError) Error() string {
 			i = len(by[g]) - 1
 		}
 		sc := by[g][i]
-		res := strings.TrimPrefix(x.Group+"/"+x.Resource, "/")
+		res := strings.TrimPrefix(redact.RBACName(x.Group)+"/"+redact.RBACName(x.Resource), "/")
 		if _, ok := sc.verbs[res]; !ok {
 			sc.resources = append(sc.resources, res)
 		}
-		if !slices.Contains(sc.verbs[res], x.Verb) {
-			sc.verbs[res] = append(sc.verbs[res], x.Verb)
+		if verb := redact.RBACName(x.Verb); !slices.Contains(sc.verbs[res], verb) {
+			sc.verbs[res] = append(sc.verbs[res], verb)
 		}
 	}
 	for _, g := range order {

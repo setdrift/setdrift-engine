@@ -40,7 +40,7 @@ func TestErrorTextStatus(t *testing.T) {
 				"webhook failed (HTTP 500 InternalError; webhook audit.acme.io)"},
 			"denied": {status(400, metav1.StatusReasonBadRequest, `admission webhook "policy.acme.io" denied the request: `+leak, nil),
 				"webhook denied (HTTP 400 BadRequest; webhook policy.acme.io)"},
-			"policy": {status(422, metav1.StatusReasonInvalid, `ValidatingAdmissionPolicy 'require-labels' with binding 'require-labels-shop' denied request: `+leak, nil),
+			"policy": {status(422, metav1.StatusReasonInvalid, `deployments.apps "web" is forbidden: ValidatingAdmissionPolicy 'require-labels' with binding 'require-labels-shop' denied request: `+leak, nil),
 				"invalid (HTTP 422 Invalid; policy require-labels binding require-labels-shop)"},
 			"rbac": {apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "db", errors.New(`User "system:serviceaccount:shop:web" cannot get resource "secrets" in API group "" in the namespace "shop": `+leak)),
 				"forbidden (HTTP 403 Forbidden; secrets db; cannot get secrets in namespace shop)"},
@@ -67,6 +67,42 @@ func TestErrorTextStatus(t *testing.T) {
 			if got != c.want {
 				t.Errorf("%s with %q: ErrorText = %q, want %q", name, leak, got, c.want)
 			}
+		}
+	}
+}
+
+// check refusedBy reads only the API server's own sentence at the start of the message, so a webhook's or policy's free-text reason cant pass for a policy, a webhook or an RBAC refusal
+// and each name it reads is dropped when it has a credential's shape, a long hex run or a word like password, each value made up
+func TestRefusedBy(t *testing.T) {
+	hex := "3f9a0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b"
+	for name, c := range map[string]struct{ msg, want string }{
+		"injected policy":     {`admission webhook "policy.acme.io" denied the request: deployments.apps "web" is forbidden: ValidatingAdmissionPolicy 'made-up-p1' with binding 'b' denied request`, "webhook policy.acme.io"},
+		"injected rbac":       {`admission webhook "policy.acme.io" denied the request: x "y" is forbidden: User "u" cannot list resource "made-up-r1" in API group "" in the namespace "made-up-n1"`, "webhook policy.acme.io"},
+		"policy not first":    {`denied: deployments.apps "web" is forbidden: ValidatingAdmissionPolicy 'made-up-p2' with binding 'b' denied request`, ""},
+		"rbac not first":      {`custom check: User "u" cannot get resource "made-up-r2" in API group "" in the namespace "shop"`, ""},
+		"webhook not first":   {`the reason: admission webhook "made-up-w1" denied the request`, ""},
+		"failed not first":    {`the reason: failed calling webhook "made-up-w3": x`, ""},
+		"rbac after words":    {`denied by policy: x "y" is forbidden: User "u" cannot get resource "made-up-r3" in API group "" in the namespace "shop"`, ""},
+		"webhook credential":  {`admission webhook "AKIA` + `Z7Q3MADEUP000001" denied the request`, ""},
+		"ns token in a word":  {`x "y" is forbidden: User "u" cannot get resource "secrets" in API group "" in the namespace "bigtoken-shop"`, "cannot get secrets in namespace bigtoken-shop"},
+		"failed webhook":      {`Internal error occurred: failed calling webhook "audit.acme.io": token=made-up-w2`, "webhook audit.acme.io"},
+		"forbidden webhook":   {`pods "web" is forbidden: admission webhook "policy.acme.io" denied the request: no`, "webhook policy.acme.io"},
+		"webhook hex":         {`admission webhook "` + hex + `" denied the request`, ""},
+		"policy hex":          {`deployments.apps "web" is forbidden: ValidatingAdmissionPolicy '` + hex + `' with binding 'b' denied request`, ""},
+		"policy shape":        {`deployments.apps "web" is forbidden: ValidatingAdmissionPolicy 'a=made-up-p3' with binding 'b' denied request`, ""},
+		"binding password":    {`deployments.apps "web" is forbidden: MutatingAdmissionPolicy 'labels' with binding 'hunter2-password-fake' denied request`, "policy labels"},
+		"binding shape":       {`deployments.apps "web" is forbidden: ValidatingAdmissionPolicy 'labels' with binding 'b=made-up-p4' denied request`, "policy labels"},
+		"rbac resource":       {`x "y" is forbidden: User "u" cannot get resource "` + hex + `" in API group "" in the namespace "shop"`, ""},
+		"rbac resource shape": {`x "y" is forbidden: User "u" cannot get resource "Made=up" in API group "" in the namespace "shop"`, ""},
+		"rbac verb":           {`x "y" is forbidden: User "u" cannot ` + strings.Repeat("a", 32) + ` resource "secrets" in API group "" in the namespace "shop"`, ""},
+		"rbac group":          {`x "y" is forbidden: User "u" cannot get resource "widgets" in API group "a=made-up-g1" in the namespace "shop"`, ""},
+		"rbac group token":    {`x "y" is forbidden: User "u" cannot get resource "widgets" in API group "token.acme.io" in the namespace "shop"`, ""},
+		"rbac ns secret":      {`x "y" is forbidden: User "u" cannot get resource "secrets" in API group "" in the namespace "my-secret-ns"`, "cannot get secrets"},
+		"rbac ns shape":       {`x "y" is forbidden: User "u" cannot get resource "secrets" in API group "" in the namespace "a=made-up-n2"`, "cannot get secrets"},
+		"rbac cluster":        {`widgets.shop.acme.io is forbidden: User "u" cannot list resource "widgets" in API group "shop.acme.io" at the cluster scope`, "cannot list widgets.shop.acme.io at the cluster scope"},
+	} {
+		if got := refusedBy(c.msg); got != c.want {
+			t.Errorf("%s: refusedBy = %q, want %q", name, got, c.want)
 		}
 	}
 }

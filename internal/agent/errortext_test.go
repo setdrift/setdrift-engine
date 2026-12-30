@@ -86,9 +86,10 @@ func TestHeaderCredentialNotLogged(t *testing.T) {
 	}
 }
 
-// check that a credential in an error with no server quote is still left out by the detector
+// check that a credential in an error with no server quote is still left out, by redact.Message on the words Scrub keeps, or the detector after
 func TestErrorTextDetector(t *testing.T) {
-	if got := errorText(errors.New("ingest answered: key " + fakeAWSKey + " is not allowed")); strings.Contains(got, fakeAWSKey) || !strings.Contains(got, "looked like it held a credential") {
+	if got := errorText(errors.New("ingest answered: key " + fakeAWSKey + " is not allowed")); strings.Contains(got, fakeAWSKey) ||
+		!(strings.Contains(got, "SETDRIFT_REDACTED") || strings.Contains(got, "looked like it held a credential")) {
 		t.Fatalf("errorText kept the credential: %q", got)
 	}
 }

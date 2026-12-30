@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -58,9 +59,11 @@ func TestReplace(t *testing.T) {
 		"list":         {list{errors.New("first"), sent("token=made-up-7")}, "[first, error (errclass.sent)]"},
 		"both halves":  {fmt.Errorf("a: %w, b: %w", sent("token=made-up-8"), dial), "a: error (errclass.sent), b: dial (host 10.0.0.1:443)"},
 		"join halves":  {errors.Join(sent("token=made-up-9"), fmt.Errorf("b: %w", sent("token=made-up-10"))), "error (errclass.sent)\nb: error (errclass.sent)"},
-		"outer url":    {fmt.Errorf("get %s: %w", "https://u:made-up-11"+"@"+"ingest.acme.test/v1?token=made-up-12", &url.Error{Op: "Get", URL: "https://u:made-up-11" + "@" + "ingest.acme.test/v1?token=made-up-12", Err: dial}), "get ingest.acme.test: Get ingest.acme.test: dial"},
+		"outer url":    {fmt.Errorf("get %s: %w", "https://u:made-up-11"+"@"+"ingest.acme.test/v1?token=made-up-12", &url.Error{Op: "Get", URL: "https://u:made-up-11" + "@" + "ingest.acme.test/v1?token=made-up-12", Err: dial}), "get https://ingest.acme.test: Get ingest.acme.test: dial"},
 		"outer quoted": {fmt.Errorf("get %q: %w", "/v1?token=made-up-13", &url.Error{Op: "Get", URL: "/v1?token=made-up-13", Err: dial}), "get (a URL, left out): Get: dial"},
 		"own":          {own{}, "our own words in a type"},
+		"errno":        {fmt.Errorf("reading: %w", syscall.ENOENT), "reading: no such file or directory"},
+		"odd op":       {&url.Error{Op: "Get?token=made-up-15", URL: "https://ingest.acme.test/", Err: dial}, "request ingest.acme.test: dial"},
 	} {
 		got := Replace(c.err, Network)
 		if got != c.want {
@@ -73,6 +76,10 @@ func TestReplace(t *testing.T) {
 	// checking URL alone, before Replace takes the URL out of the whole, names the host and never the rest
 	if got := URL(&url.Error{Op: "Get", URL: "https://ingest.acme.test/v1?token=made-up-14", Err: dial}, Network); got != "Get ingest.acme.test: dial" {
 		t.Errorf("URL = %q", got)
+	}
+	// checking a URL whose host isnt a plain one is left out whole
+	if got := Replace(errors.New("get https://exa_mple.test/x?q=made-up-16: boom"), Network); got != "get (a URL, left out): boom" {
+		t.Errorf("odd host: %q", got)
 	}
 	if Replace(nil, Network) != "" {
 		t.Error("Replace(nil) isnt empty")

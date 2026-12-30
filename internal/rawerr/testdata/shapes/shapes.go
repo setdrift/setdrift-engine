@@ -22,6 +22,30 @@ type apiErr struct{ msg string }
 // Error is the error's own text, which rawerr skips
 func (e *apiErr) Error() string { return "api: " + e.msg + fmt.Sprint(e) }
 
+// holder is a struct holding an error, printing it prints the error's text
+type holder struct{ err error }
+
+// coded is an interface that isnt an error, errors.As can fill one with an error all the same
+type coded interface{ Code() string }
+
+// lg is a logger of its own whose Error method isnt an error's, its body is checked
+type lg struct{}
+
+func (lg) Error(msg string, err error) {
+	fmt.Println(msg, err) // want 38 a method named Error that isnt an error's
+}
+
+// show is a generic func that prints what its given
+func show[T any](v T) { fmt.Println(v) }
+
+// two gives back an error with another value
+func two(err error) (error, int) { return err, 1 }
+
+// asAny gives back an error as any
+func asAny(err error) any {
+	return err // want 29 returned into an any result
+}
+
 // scrub stands in for redact.Scrub, an error given as an error isnt printed
 func scrub(err error) string { _ = err; return "scrubbed" }
 
@@ -52,6 +76,31 @@ func shapes(err error, e *apiErr, l *slog.Logger, lr logr.Logger, cmd *cobra.Com
 	_ = fmt.Errorf("reading: %v", err)                // want 23 put in a new error's text with %v
 	_ = fmt.Errorf("%d: %s", 1, e)                    // want 24 put in a new error's text with %s
 	v = e                                             // want 25 assigned to an any already declared
+	f := err.Error                                    // want 26 the Error method taken as a value
+	_ = error.Error(err)                              // want 27 the Error method as an expression
+	show(err)                                         // want 28 given to a generic func for a type parameter
+	ch := make(chan any, 1)
+	ch <- err                       // want 30 sent on a chan any
+	fmt.Println(holder{err})        // want 31 a struct holding it
+	fmt.Println([]error{err})       // want 32 a slice holding it
+	fmt.Println(map[string]error{}) // want 33 a map holding it
+	fmt.Println(&holder{err})       // want 34 a pointer to a struct holding it
+	var m coded
+	_ = errors.As(err, &m)
+	fmt.Println(m)               // want 35 a variable errors.As filled
+	lf := klog.ErrorS            // want 36 a logging function taken as a value
+	v, _ = two(err)              // want 37 a tuple assigned into an any
+	_ = map[any]string{err: "x"} // want 39 a map key
+	_ = struct{ V any }{err}     // want 40 a positional field
+	print(err)                   // want 41 print
+	println(e)                   // want 42 println
+	format := "x: %w"
+	_ = fmt.Errorf(format, err)         // want 43 a format that isnt a constant
+	_ = fmt.Errorf("%[1]w", err)        // want 44 a format that picks arguments by index
+	_ = fmt.Errorf("%*d %v", 3, 4, err) // want 45 a width from an argument, then %v
+	panic(&holder{err})                 // want 46 panic given a value holding it
+	show[error](err)                    // want 47 a generic func given its type argument
+	_, _ = f, lf
 
 	// what rawerr leaves, an error kept an error or given to a function that takes one
 	_ = fmt.Errorf("reading: %w", err)
@@ -61,6 +110,11 @@ func shapes(err error, e *apiErr, l *slog.Logger, lr logr.Logger, cmd *cobra.Com
 	_ = errors.Join(err, e)
 	var keep error = e
 	_ = keep
+	_ = fmt.Errorf("%*d %w", 3, 4, err)
+	_ = fmt.Errorf("100%% %w", err)
+	fmt.Println(nil)
+	_ = io.MultiReader(strings.NewReader("x"))
+	_ = []error{err}
 }
 
 // Copyright The SetDrift Authors

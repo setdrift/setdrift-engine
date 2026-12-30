@@ -165,47 +165,87 @@ func statusText(s metav1.Status) string {
 	return out
 }
 
-// the API server's own fixed sentences that name what refused a request, each name in them is kept only when its a plain one
+// the API server's own sentences that name what refused a request, each matched only at the start of the message, where the API server puts it, so a webhook's or a policy's free-text reason after it cant pass for one
+// each name in them is kept only when its a plain one with no credential's shape, by name
 var (
-	// an admission webhook that denied it or couldnt be called, admission webhook "policy.acme.io" denied the request, failed calling webhook "policy.acme.io"
-	webhookNamed = regexp.MustCompile(`(?:admission webhook|failed calling webhook) "([^"]{1,253})"`)
-	// an admission policy that denied it, ValidatingAdmissionPolicy 'require-labels' with binding 'require-labels-shop' denied request
-	policyNamed = regexp.MustCompile(`(Validating|Mutating)AdmissionPolicy '([^']{1,253})' with binding '([^']{1,253})' denied request`)
-	// what RBAC refused, cannot list resource "secrets" in API group "" in the namespace "shop", or at the cluster scope
-	rbacRefused = regexp.MustCompile(`cannot ([a-z]{1,32}) resource "([^"]{1,253})" in API group "([^"]{0,253})"( in the namespace "([^"]{1,253})"| at the cluster scope)?`)
+	// a webhook the API server couldnt call, Internal error occurred: failed calling webhook "policy.acme.io": ...
+	webhookFailed = regexp.MustCompile(`^(?:Internal error occurred: )?failed calling webhook "([^"]{1,253})":`)
+	// a webhook that denied it, admission webhook "policy.acme.io" denied the request: ..., after the forbidden prefix when theres one
+	webhookDenied = regexp.MustCompile(`^(?:[^\s"]{1,253} (?:"[^"]{0,253}" )?is forbidden: )?admission webhook "([^"]{1,253})" denied the request`)
+	// an admission policy that denied it, deployments.apps "web" is forbidden: ValidatingAdmissionPolicy 'require-labels' with binding 'require-labels-shop' denied request: ...
+	policyDenied = regexp.MustCompile(`^[^\s"]{1,253} (?:"[^"]{0,253}" )?is forbidden: (?:Validating|Mutating)AdmissionPolicy '([^']{1,253})' with binding '([^']{1,253})' denied request`)
+	// what RBAC refused, secrets "db" is forbidden: User "..." cannot list resource "secrets" in API group "" in the namespace "shop", or at the cluster scope
+	rbacRefused = regexp.MustCompile(`^[^\s"]{1,253} (?:"[^"]{0,253}" )?is forbidden: User "[^"]{0,1000}" cannot ([a-z]{1,32}) resource "([^"]{1,253})" in API group "([^"]{0,253})"( in the namespace "([^"]{1,253})"| at the cluster scope)?`)
 	// a resource RBAC names, with its subresource, like pods/exec
 	plainResource = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,252}(/[a-z0-9][a-z0-9.-]{0,62})?$`)
 )
 
-// refusedBy takes an API server's message and gives back what refused the request, by the API server's own sentences for it, so a person sees which webhook or policy to look at or which permission is missing
+// the shapes of a credential in a name from outside, beyond what Message finds
+var (
+	// a long run of hex or of letters and digits, like a 40 character token
+	longRun = regexp.MustCompile(`[0-9a-fA-F]{32,}|[A-Za-z0-9]{32,}`)
+	// a part of a name, between dashes, dots, underscores, colons or slashes, that says what it holds is a credential, like the password in hunter2-password-fake, a resource like secrets is no such part
+	nameSecretWord = regexp.MustCompile(`(?i)(?:^|[-._:/])(?:passw(?:or)?d|pwd|secret|token|api[-_]?key|apikey|credentials?|private[-_]?key)(?:$|[-._:/])`)
+)
+
+// Name takes a name from outside, like an RBAC resource a role's author picked or an admission policy's, and its shape, and gives it back when it has the shape and no credential's shape, empty otherwise
+// its keep, then a long run of hex or of letters and digits, or a part like password or token, drops it, as Message keeps a value with no key in front
+func Name(s string, shape *regexp.Regexp) string {
+	k := keep(s, shape)
+	if k == "" || k != s || longRun.MatchString(s) || nameSecretWord.MatchString(s) {
+		return ""
+	}
+	return k
+}
+
+// rbacShape is the shape of a name in an RBAC rule or binding, a verb, a group, a resource with its subresource, a namespace or a binding's name, or the wildcard
+var rbacShape = regexp.MustCompile(`^(?:\*|[A-Za-z0-9][A-Za-z0-9._:/-]{0,252})$`)
+
+// RBACName takes a name an RBAC review gave back, which a role's author picked, and gives it back when its a plain one with no credential's shape, by Name, or says it was left out
+func RBACName(s string) string {
+	if s == "" {
+		return s
+	}
+	if n := Name(s, rbacShape); n != "" {
+		return n
+	}
+	return "(a name, left out)"
+}
+
+// refusedBy takes an API server's message and gives back what refused the request, by the API server's own sentences for it at the start of the message, so a person sees which webhook or policy to look at or which permission is missing
 // like webhook policy.acme.io, policy require-labels binding require-labels-shop, or cannot list secrets in namespace shop
-// the message is only searched for those sentences, each name in them kept only when its a plain one and through Message, the rest of the message never is
+// a webhook first, as its reason can quote any sentence after it, and each name through Name, the rest of the message is never kept
 func refusedBy(m string) string {
-	// checking if a policy refused it, if so its name and binding
-	if g := policyNamed.FindStringSubmatch(m); g != nil {
-		if name := keep(g[2], plainName); name != "" {
-			out := "policy " + name
-			if b := keep(g[3], plainName); b != "" {
-				out += " binding " + b
+	// checking if a webhook couldnt be called or denied it, if so its name
+	for _, re := range []*regexp.Regexp{webhookFailed, webhookDenied} {
+		if g := re.FindStringSubmatch(m); g != nil {
+			if name := Name(g[1], plainKind); name != "" {
+				return "webhook " + name
 			}
-			return out
+			return ""
 		}
 	}
-	// checking if a webhook refused it or couldnt be called, if so its name
-	if g := webhookNamed.FindStringSubmatch(m); g != nil {
-		if name := keep(g[1], plainKind); name != "" {
-			return "webhook " + name
+	// checking if a policy denied it, if so its name and binding
+	if g := policyDenied.FindStringSubmatch(m); g != nil {
+		name := Name(g[1], plainName)
+		if name == "" {
+			return ""
 		}
+		out := "policy " + name
+		if b := Name(g[2], plainName); b != "" {
+			out += " binding " + b
+		}
+		return out
 	}
 	// checking if RBAC refused it, if so the verb, the resource with its group and where
 	if g := rbacRefused.FindStringSubmatch(m); g != nil {
-		verb, res := keep(g[1], plainReason), keep(g[2], plainResource)
+		verb, res := Name(g[1], plainReason), Name(g[2], plainResource)
 		if verb == "" || res == "" {
 			return ""
 		}
 		// checking if theres a group, if so its resource.group, as kubectl writes it
 		if g[3] != "" {
-			grp := keep(g[3], plainKind)
+			grp := Name(g[3], plainKind)
 			if grp == "" {
 				return ""
 			}
@@ -215,7 +255,7 @@ func refusedBy(m string) string {
 		// checking where, a namespace or across the cluster
 		switch {
 		case g[5] != "":
-			if ns := keep(g[5], plainName); ns != "" {
+			if ns := Name(g[5], plainName); ns != "" {
 				out += " in namespace " + ns
 			}
 		case g[4] != "":
@@ -335,7 +375,7 @@ func outside(err error) (string, bool) {
 	}
 	// checking if its a request's error, if so errclass.URL names its method and host and what it wraps, its defined in internal/errclass/errclass.go
 	if ue, ok := err.(*url.Error); ok {
-		return errclass.URL(ue, outside), true
+		return errclass.URLKept(ue, outside, Message), true
 	}
 	// invoking errclass.IsTransport, its defined in internal/errclass/errclass.go
 	if errclass.IsTransport(err) {
@@ -347,7 +387,7 @@ func outside(err error) (string, bool) {
 // Scrub takes any error and gives back its text with each error in it an API server, a webhook or the network gave in ErrorText's form, SetDrift's own wording around them kept
 // its what the terminal and the logs print, invoking errclass.Replace, its defined in internal/errclass/errclass.go, an error whose text isnt found in the whole is given in ErrorText's form alone
 func Scrub(err error) string {
-	return errclass.Replace(err, outside)
+	return errclass.ReplaceKept(err, outside, Message)
 }
 
 // Copyright The SetDrift Authors

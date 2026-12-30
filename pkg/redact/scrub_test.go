@@ -37,6 +37,7 @@ func TestScrubShapes(t *testing.T) {
 		"aws":          {fmt.Errorf("uploading: %w", aws), "uploading: AWS S3 PutObject returned HTTP 403 AccessDenied"},
 		"aws no reply": {&smithy.OperationError{ServiceID: "S3", OperationName: "PutObject", Err: &leakyType{"token=made-up-s6"}}, "AWS S3 PutObject: error (redact.leakyType)"},
 		"url":          {fmt.Errorf("sending: %w", &url.Error{Op: "Post", URL: "https://ingest.acme.test/v1?token=made-up-s9", Err: &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 443}, Err: errors.New("made-up-s10")}}), "sending: Post ingest.acme.test: dial"},
+		"aws odd op":   {&smithy.OperationError{ServiceID: "S3 token=made-up-s11", OperationName: "PutObject", Err: &smithy.GenericAPIError{Code: "AccessDenied"}}, "AWS returned AccessDenied"},
 		"aws odd code": {&smithy.GenericAPIError{Code: "token=made-up-s7", Message: "token=made-up-s8"}, "AWS returned an error"},
 	} {
 		got := Scrub(c.err)
@@ -51,6 +52,43 @@ func TestScrubShapes(t *testing.T) {
 		}
 		if strings.Contains(got, "made-up") {
 			t.Errorf("%s: a made-up value kept: %q", name, got)
+		}
+	}
+}
+
+// bodyWrap is an error of a type Scrub doesnt know that wraps another, its words the body it was sent
+type bodyWrap struct {
+	body string
+	err  error
+}
+
+func (e *bodyWrap) Error() string { return e.body + ": " + e.err.Error() }
+func (e *bodyWrap) Unwrap() error { return e.err }
+
+// check no words Scrub keeps carry a secret or a URL's path, query or userinfo, whatever built them, the standard library's errors, an unknown wrapper or an aggregate, each value made up
+// and a URL in the words is cut to its scheme and host by parsing it, so one net/http masked, user:***@, or escaped, a%20b, in the error is cut too
+func TestScrubKeptWords(t *testing.T) {
+	refused := &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 443}, Err: errors.New("connect: connection refused")}
+	masked := "http://fakeuser:***" + "@" + "127.0.0.1:8080/x?token=made-up-m7"
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"url with %v":     {fmt.Errorf("get: %v", &url.Error{Op: "Get", URL: "https://h.acme.test/a?token=made-up-m1", Err: refused}), `get: Get "https://h.acme.test": dial tcp`},
+		"url in words":    {fmt.Errorf("get %s: boom", "https://h.acme.test/x?token=made-up-m2"), "get https://h.acme.test: boom"},
+		"body":            {errors.New(`server said {"token":"made-up-m3"}`), "server said"},
+		"url inner words": {&url.Error{Op: "Get", URL: "https://h.acme.test/", Err: errors.New("proxy said token=made-up-m11")}, "Get h.acme.test: proxy said"},
+		"unknown wrap":    {&bodyWrap{body: "token=made-up-m4", err: refused}, "dial (host 10.0.0.1:443)"},
+		"aggregate":       {utilerrors.NewAggregate([]error{&bodyWrap{body: "token=made-up-m5", err: refused}, errors.New("ok")}), ", ok]"},
+		"client-go body":  {fmt.Errorf("%d while accessing %v: %s", 401, "https://api.acme.test/api/v1/secrets?token=made-up-m9", `{"password":"made-up-m10"}`), "401 while accessing https://api.acme.test:"},
+		"masked password": {fmt.Errorf("post %s: %w", "http://fakeuser:made-up-m6"+"@"+"127.0.0.1:8080/x?token=made-up-m7", &url.Error{Op: "Get", URL: masked, Err: errors.New("EOF")}),
+			"post http://127.0.0.1:8080: Get 127.0.0.1:8080: EOF"},
+		"escaped": {fmt.Errorf("call %s: %w", "https://h.acme.test/a b?token=made-up-m8", &url.Error{Op: "Get", URL: "https://h.acme.test/a%20b?token=made-up-m8", Err: refused}),
+			"call https://h.acme.test"},
+	} {
+		got := Scrub(c.err)
+		if strings.Contains(got, "made-up") || strings.Contains(got, "fakeuser") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: Scrub = %q, want %q in it and no made-up value", name, got, c.want)
 		}
 	}
 }
