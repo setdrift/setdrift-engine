@@ -31,25 +31,6 @@ func TestIngestReusesClients(t *testing.T) {
 	}
 }
 
-// check that an answer's raw text never reaches a log, only a JSON error field without control characters or a credential, and nothing at all without a credential check
-func TestIngestMessage(t *testing.T) {
-	aws := "AK" + "IA" + strings.Repeat("Q", 16)
-	left := "(an error message that looked like it held a credential, left out)"
-	in := &Ingest{HasCredential: func(s string) bool { return strings.Contains(s, aws) }}
-	for body, want := range map[string]string{
-		`raw text quoting {"token":"x"}`:             "(no error message)",
-		`{"error":"bad\u0007 field"}`:                "bad field",
-		`{"error":"key ` + aws + ` is not allowed"}`: left,
-	} {
-		if got := in.message(strings.NewReader(body)); got != want {
-			t.Errorf("message(%q) = %q, want %q", body, got, want)
-		}
-	}
-	if got := (&Ingest{}).message(strings.NewReader(`{"error":"bad field"}`)); got != left {
-		t.Errorf("without a credential check the answer was kept: %q", got)
-	}
-}
-
 // check that a 403 to a send asks for a renewal at the next Prepare
 func TestIngestForbiddenRenews(t *testing.T) {
 	ctx := context.Background()

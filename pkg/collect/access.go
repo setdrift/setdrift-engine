@@ -299,9 +299,9 @@ func readableNamespaces(ctx context.Context, dyn dynamic.Interface) (readable, u
 		})
 	}
 	_ = g.Wait() // the goroutines return no errors, a cancelled ctx is checked next
-	// checking if the context was cancelled or its deadline passed meanwhile, if so the answers cant be trusted
+	// checking if the context was cancelled or its deadline passed meanwhile, if so a no cant be trusted, while every yes is kept
 	// invoking deadline.Err, which also sees a deadline passed before its timer fired, its defined in internal/deadline/deadline.go
-	if err := deadline.Err(ctx); err != nil {
+	if err := deadline.Err(ctx); err != nil && slices.Contains(ok, false) {
 		return nil, nil, err
 	}
 	// sorting each namespace into readable or unreadable, in name order

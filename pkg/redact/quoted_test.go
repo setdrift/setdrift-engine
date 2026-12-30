@@ -4,10 +4,11 @@ package redact
 
 import (
 	"math"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/cputime"
 )
 
 // quotedCases are URLs only quotedURLPattern finds, each password split at its @ so secret scanners dont flag this file, the gatekeeper's and the parity tests have the same
@@ -104,10 +105,9 @@ func TestQuotedURLLinear(t *testing.T) {
 		v := "a://" + strings.Repeat(unit, n)
 		best := time.Duration(math.MaxInt64)
 		for range runs {
-			runtime.GC()
-			start := time.Now()
-			CredentialKind(v)
-			best = min(best, time.Since(start))
+			best = min(best, cputime.Of(func() {
+				CredentialKind(v)
+			}))
 		}
 		return best
 	}

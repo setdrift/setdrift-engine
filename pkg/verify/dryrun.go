@@ -768,6 +768,7 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	}
 	// invoking Get to read the live object, its defined above
 	live, err := v.Cluster.Get(ctx, mapping.Resource, obj.GetNamespace(), obj.GetName())
+	err = kube.Stopped(ctx, err)
 	// checking why the live object couldnt be read, if it couldnt
 	// a refused get or a missing object or one error about this object is a diff, invoking kube.IsObjectError to tell those apart, its defined in internal/kube/kube.go
 	// any other error ends the run
@@ -791,6 +792,7 @@ func (v DryRunVerifier) check(ctx context.Context, obj *unstructured.Unstructure
 	}
 	// invoking DryRunApply to dry-run the export's object, with clearingValues clearing the live value of each env var it reads with valueFrom, theyre defined above and in moved.go
 	result, err := v.Cluster.DryRunApply(ctx, mapping.Resource, clearingValues(obj))
+	err = kube.Stopped(ctx, err)
 	// checking why the dry-run failed, if it did
 	// a refused patch or a rejection of this object is a diff, with explainApplyError naming a known cause, its defined below
 	// any other error ends the run
@@ -1146,6 +1148,7 @@ func (v DryRunVerifier) missingCRDs(ctx context.Context, objs []*unstructured.Un
 		}
 		// invoking Get to look the CRD up in the cluster, its defined above
 		_, err := v.Cluster.Get(ctx, mapping.Resource, "", o.GetName())
+		err = kube.Stopped(ctx, err)
 		// checking if the cluster doesnt have it, if so the group and kind it defines are missing
 		// an error that isnt about this CRD ends the run, kube.IsObjectError is defined in internal/kube/kube.go
 		switch {

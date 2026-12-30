@@ -15,6 +15,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/structured-merge-diff/v7/fieldpath"
+
+	"setdrift.io/setdrift-engine/internal/deadline"
 )
 
 // Group takes an apiVersion and gives back its API group, "apps" for apps/v1 and "" for the core group's v1
@@ -116,6 +118,19 @@ func namedLists(o Lists) map[string]bool {
 		}
 	}
 	return named
+}
+
+// Stopped takes a request's context and error and gives back the cancel or the deadline in place of the error once the context ended
+// a server's answer that arrived meanwhile then stops the run, rather than being recorded as one request's failure by IsObjectError
+// invoking deadline.Err, which also sees a deadline passed before its timer fired, its defined in internal/deadline/deadline.go
+func Stopped(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if cause := deadline.Err(ctx); cause != nil {
+		return cause
+	}
+	return err
 }
 
 // IsObjectError tells if err is the API server's answer about one request (Forbidden, NotFound, Invalid, a conflict and so on), which a caller can record and go on from

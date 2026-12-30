@@ -48,7 +48,7 @@ type Ingest struct {
 	RotateAfter time.Duration
 	// tells how many snapshots are buffered, rotation waits for none, so ingest never gets one signed by a retired key
 	Buffered func() int
-	// tells if a text holds a credential, an answer of ingest's that does is left out of logs and health
+	// tells if a text holds a credential, an error's text that does is left out of logs
 	// the collector gives its redactor's check and the gatekeeper its own detector's, so neither links the other's, nil leaves every answer out
 	HasCredential func(string) bool
 	Version       string
@@ -211,7 +211,7 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 	req := agentprotocol.EnrollRequest{Token: token, PublicKey: publicKey(st.Key), Fingerprint: fp, AgentVersion: in.Version}
 	var resp agentprotocol.Enrolled
 	// the answer's text is never kept, ingest or a proxy in front of it could quote the token back
-	code, _, wait, err := in.post(ctx, in.client(false), agentprotocol.PathEnroll, req, &resp)
+	code, wait, err := in.post(ctx, in.client(false), agentprotocol.PathEnroll, req, &resp)
 	// a 200 whose body cant be read still burned the token, the reason is the transport's or the deadline's when reading failed, never the decoder's
 	if err != nil && code == http.StatusOK {
 		var read *readError
@@ -235,6 +235,10 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 	if resp.ClusterID == "" {
 		return in.spend(tokenHash, "its answer has no cluster_id")
 	}
+	// the ids are logged, so ones that aren't plain ids, or hold the token, are never taken
+	if !plainID(resp.ClusterID) || resp.OrgID != "" && !plainID(resp.OrgID) || strings.Contains(resp.ClusterID+" "+resp.OrgID, token) {
+		return in.spend(tokenHash, "its answer's cluster_id or org_id isn't an id")
+	}
 	if _, err := parseCert(&next); err != nil {
 		return in.spend(tokenHash, err.Error())
 	}
@@ -244,6 +248,11 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 	}
 	in.Log.Info("enrolled", "cluster_id", st.ClusterID, "org_id", st.OrgID)
 	return nil
+}
+
+// plainID tells if s is at most 64 letters, digits, dots, dashes and underscores, as an id is
+func plainID(s string) bool {
+	return s != "" && len(s) <= 64 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == ""
 }
 
 // spend records the token as spent, so its never sent again, and gives back the error saying a new one is needed
@@ -278,7 +287,7 @@ func (in *Ingest) saveAndUse(ctx context.Context, st, next *State) error {
 // renew asks for a new certificate for key, the current key or a new one during rotation, over mutual TLS with the current certificate
 func (in *Ingest) renew(ctx context.Context, st *State, key ed25519.PrivateKey) error {
 	var resp agentprotocol.Renewed
-	code, _, wait, err := in.post(ctx, in.client(true), agentprotocol.PathRenew, agentprotocol.RenewRequest{PublicKey: publicKey(key)}, &resp)
+	code, wait, err := in.post(ctx, in.client(true), agentprotocol.PathRenew, agentprotocol.RenewRequest{PublicKey: publicKey(key)}, &resp)
 	if err != nil {
 		return notJSON("renewal", code, fmt.Errorf("renewal: %w", err))
 	}
@@ -327,7 +336,7 @@ func (in *Ingest) recover(ctx context.Context, st *State) error {
 // recoverWith asks ingest for a nonce, signs it with key and gives the answer's certificate the same checks as enrollment's
 func (in *Ingest) recoverWith(ctx context.Context, st *State, key ed25519.PrivateKey) error {
 	var ch agentprotocol.RecoverChallenge
-	code, _, wait, err := in.post(ctx, in.client(false), agentprotocol.PathRecoverChallenge, agentprotocol.RecoverChallengeRequest{ClusterID: st.ClusterID}, &ch)
+	code, wait, err := in.post(ctx, in.client(false), agentprotocol.PathRecoverChallenge, agentprotocol.RecoverChallengeRequest{ClusterID: st.ClusterID}, &ch)
 	if err := in.recoverAnswer(code, wait, err); err != nil {
 		return err
 	}
@@ -337,7 +346,7 @@ func (in *Ingest) recoverWith(ctx context.Context, st *State, key ed25519.Privat
 	req := agentprotocol.RecoverRequest{ClusterID: st.ClusterID, PublicKey: publicKey(key), Nonce: ch.Nonce,
 		Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(key, agentprotocol.RecoverMessage(st.ClusterID, ch.Nonce)))}
 	var resp agentprotocol.Enrolled
-	code, _, wait, err = in.post(ctx, in.client(false), agentprotocol.PathRecover, req, &resp)
+	code, wait, err = in.post(ctx, in.client(false), agentprotocol.PathRecover, req, &resp)
 	if err := in.recoverAnswer(code, wait, err); err != nil {
 		return err
 	}
@@ -412,7 +421,8 @@ func parseCert(st *State) (*tls.Certificate, error) {
 	}
 	leaf, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("ingest's certificate: %w", err)
+		// x509's error quotes parts of the certificate
+		return nil, errors.New("ingest's certificate can't be parsed")
 	}
 	pub, ok := leaf.PublicKey.(ed25519.PublicKey)
 	if !ok || !pub.Equal(st.Key.Public()) {
@@ -468,7 +478,7 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 		return Retry, ended(err, ctx)
 	}
 	defer func() { _ = res.Body.Close() }()
-	msg := in.message(res.Body)
+	drain(res.Body)
 	// a redirect is never followed, so a proxy's login page cant count as delivered and nothing leaves TLS
 	if res.StatusCode >= 300 && res.StatusCode < 400 {
 		return Retry, fmt.Errorf("ingest answered with a redirect (%d), which the agent never follows, check --ingest-url", res.StatusCode)
@@ -477,18 +487,18 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 	case http.StatusCreated, http.StatusOK:
 		return Delivered, nil
 	case http.StatusAccepted:
-		return Delivered, fmt.Errorf("ingest accepted it for review (quarantined): %s", msg)
+		return Delivered, errors.New("ingest accepted it for review (quarantined)")
 	case http.StatusConflict:
-		return Retry, fmt.Errorf("ingest reads an older snapshot schema than this agent writes, snapshots stay buffered until ingest is upgraded: %s", msg)
+		return Retry, errors.New("ingest reads an older snapshot schema than this agent writes, snapshots stay buffered until ingest is upgraded")
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
-		return Drop, fmt.Errorf("ingest refused it (%d): %s", res.StatusCode, msg)
+		return Drop, fmt.Errorf("ingest refused it (%d): %s", res.StatusCode, http.StatusText(res.StatusCode))
 	case http.StatusForbidden:
 		in.mu.Lock()
 		in.renewNow = true
 		in.mu.Unlock()
-		return Retry, fmt.Errorf("ingest refused this agent's identity (403): %s", msg)
+		return Retry, errors.New("ingest refused this agent's identity (403)")
 	}
-	err = fmt.Errorf("ingest answered %d: %s", res.StatusCode, msg)
+	err = fmt.Errorf("ingest answered %d: %s", res.StatusCode, http.StatusText(res.StatusCode))
 	// a 429 or 503 may say how long to wait, the agent waits at least that long
 	return Retry, WithRetryAfter(err, res, in.clock())
 }
@@ -496,17 +506,15 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 // ReportHealth posts the agent's health and gives back what ingest asked for in its answer
 // a 204, or a 200 with an empty or blank body, asks for nothing
 // ingest's 200 always has a JSON body, so one that isnt JSON came from something else, likely a proxy, and is an error that never quotes the body
-// an error reading the body, a dropped connection or the request's deadline, comes back as post gives it, a readError that names no byte of the body
+// an error reading the body, a dropped connection or the request's deadline, comes back as post gives it, a readError in SetDrift's words
 func (in *Ingest) ReportHealth(ctx context.Context, h agentprotocol.Health) (agentprotocol.HealthReply, error) {
 	var reply agentprotocol.HealthReply
 	if !in.Ready() {
 		return reply, nil
 	}
-	code, msg, _, err := in.post(ctx, in.client(true), agentprotocol.PathHealth, h, &reply)
-	// checking if its a 200 whose body didnt decode, the decoder gives io.EOF for an empty or blank one
+	code, _, err := in.post(ctx, in.client(true), agentprotocol.PathHealth, h, &reply)
+	// checking if its a 200 whose body didnt decode, post gives io.EOF for an empty or blank one and errNotJSON for any other
 	if err != nil && code == http.StatusOK {
-		var syntax *json.SyntaxError
-		var typ *json.UnmarshalTypeError
 		var read *readError
 		switch {
 		// checking if the body couldnt be read, if so its that error, a cut-off connection gives io.ErrUnexpectedEOF like a JSON body cut short does
@@ -514,8 +522,7 @@ func (in *Ingest) ReportHealth(ctx context.Context, h agentprotocol.Health) (age
 			return agentprotocol.HealthReply{}, err
 		case errors.Is(err, io.EOF):
 			return agentprotocol.HealthReply{}, nil
-		// the decoder's own errors quote a character or a number of the body, so they're never passed on
-		case errors.As(err, &syntax), errors.As(err, &typ), errors.Is(err, io.ErrUnexpectedEOF):
+		case errors.Is(err, errNotJSON):
 			return agentprotocol.HealthReply{}, errors.New("ingest answered the health report 200 with a body that isn't JSON, something other than ingest may be answering, check --ingest-url")
 		}
 	}
@@ -523,7 +530,7 @@ func (in *Ingest) ReportHealth(ctx context.Context, h agentprotocol.Health) (age
 		return agentprotocol.HealthReply{}, err
 	}
 	if code != http.StatusNoContent && code != http.StatusOK {
-		return agentprotocol.HealthReply{}, fmt.Errorf("ingest answered %d: %s", code, msg)
+		return agentprotocol.HealthReply{}, fmt.Errorf("ingest answered %d: %s", code, http.StatusText(code))
 	}
 	return reply, nil
 }
@@ -545,6 +552,7 @@ func (in *Ingest) client(mutual bool) *http.Client {
 
 // newClient builds one of ingest's clients, it follows no redirect and has no overall timeout, each request has its context's
 func (in *Ingest) newClient(mutual bool) *http.Client {
+	scrubLog()
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: in.RootCAs}
 	if mutual {
 		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
@@ -572,50 +580,58 @@ func proxyAnswer(_ context.Context, _ *url.URL, _ *http.Request, res *http.Respo
 	if res.StatusCode == http.StatusOK {
 		return nil
 	}
-	return fmt.Errorf("the proxy answered CONNECT with %d", res.StatusCode)
+	return proxyStatus(res.StatusCode)
 }
 
-// post sends body as JSON and decodes a 200 answer into out, giving back the status, the answer's message and any Retry-After
-func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, out any) (int, string, time.Duration, error) {
+// errNotJSON is a 200 body that didnt decode, in place of the decoder's error, which quotes a character or a number of the body
+var errNotJSON = errors.New("the answer isn't the expected JSON")
+
+// post sends body as JSON and decodes a 200 answer into out, giving back the status and any Retry-After
+func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, out any) (int, time.Duration, error) {
 	b, err := json.Marshal(body)
 	if err != nil {
-		return 0, "", 0, err
+		return 0, 0, err
 	}
 	rctx, cancel := context.WithTimeout(ctx, postTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(rctx, http.MethodPost, in.URL+path, bytes.NewReader(b))
 	if err != nil {
-		return 0, "", 0, err
+		return 0, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.Do(req)
 	if err != nil {
-		return 0, "", 0, ended(err, ctx, rctx)
+		return 0, 0, ended(err, ctx, rctx)
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode == http.StatusOK && out != nil {
 		body := &recordReader{r: res.Body}
 		err := json.NewDecoder(io.LimitReader(body, 1<<20)).Decode(out)
 		if err == nil {
-			return res.StatusCode, "", 0, nil
+			return res.StatusCode, 0, nil
 		}
 		// checking if the caller's or the request's context ended, if so thats the reason whatever error surfaced first, the transport's or the decoder's
 		// invoking deadline.Err, which also sees a parent canceled before its child and a deadline passed before its timer, its defined in internal/deadline/deadline.go
 		if cause := deadline.Err(ctx, rctx); cause != nil {
-			return res.StatusCode, "", 0, &readError{cause}
+			return res.StatusCode, 0, &readError{cause}
 		}
 		// checking if reading the body failed, if so thats the error, not what the decoder made of the bytes it got
 		if body.err != nil {
-			return res.StatusCode, "", 0, &readError{body.err}
+			return res.StatusCode, 0, &readError{ServerError(body.err)}
 		}
-		return res.StatusCode, "", 0, err
+		// an empty or blank body is the one failure a caller tells apart
+		if errors.Is(err, io.EOF) {
+			return res.StatusCode, 0, io.EOF
+		}
+		return res.StatusCode, 0, errNotJSON
 	}
-	return res.StatusCode, in.message(res.Body), retryAfter(res, in.clock()), nil
+	drain(res.Body)
+	return res.StatusCode, retryAfter(res, in.clock()), nil
 }
 
-// ended takes a request's error and its contexts and gives back the error, with the deadline or cancel in front when a context ended, so errors.Is finds it whatever the transport made of it
-// the transport's text names no byte of an answer, so its kept
+// ended takes a request's error and its contexts and gives it back through ServerError, with the deadline or cancel in front when a context ended, so errors.Is finds it whatever the transport made of it
 func ended(err error, ctxs ...context.Context) error {
+	err = ServerError(err)
 	cause := deadline.Err(ctxs...)
 	if cause == nil || errors.Is(err, cause) {
 		return err
@@ -637,7 +653,7 @@ func (b *recordReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// readError is an answer's body that couldnt be read, a dropped connection or the request's deadline, its text is the transport's and names no byte of the body
+// readError is an answer's body that couldnt be read, a dropped connection or the request's deadline, its text is the deadline's or ServerError's
 type readError struct{ err error }
 
 func (e *readError) Error() string { return e.err.Error() }
@@ -653,28 +669,9 @@ func notJSON(call string, code int, err error) error {
 	return fmt.Errorf("ingest answered the %s 200 with a body that isn't the expected JSON, something other than ingest may be answering, check --ingest-url", call)
 }
 
-// message reads the start of an answer for a log line, never its raw text
-// only a JSON answer's error field is kept, in printable characters, at most 200 of them, and one HasCredential knows as a credential is left out whole
-func (in *Ingest) message(r io.Reader) string {
-	b, _ := io.ReadAll(io.LimitReader(r, 4096))
-	var ans agentprotocol.ErrorBody
-	if json.Unmarshal(b, &ans) != nil || ans.Error == "" {
-		return "(no error message)"
-	}
-	msg := strings.Map(func(r rune) rune {
-		if r < 0x20 || r > 0x7e {
-			return -1
-		}
-		return r
-	}, ans.Error)
-	// checking the whole field before its cut, so a credential across the cut is never kept in part
-	if in.HasCredential == nil || in.HasCredential(ans.Error) || in.HasCredential(msg) {
-		return "(an error message that looked like it held a credential, left out)"
-	}
-	if len(msg) > 200 {
-		msg = msg[:200]
-	}
-	return msg
+// drain reads off the start of an answer no one looks at, so the connection can be used again
+func drain(r io.Reader) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(r, 4096))
 }
 
 // publicKey gives back the base64 of a key's raw 32-byte public key, the form enroll and renew take

@@ -10,13 +10,14 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,6 +28,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/deadline"
 	"setdrift.io/setdrift-engine/internal/discover"
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -117,25 +119,6 @@ func hiddenKubeconfig(err error, source string) error {
 	return nil
 }
 
-// requestURLHidden is an error whose text has the request's URL taken out, it still unwraps to the error it came from
-type requestURLHidden struct {
-	text string
-	err  error
-}
-
-func (e *requestURLHidden) Error() string { return e.text }
-func (e *requestURLHidden) Unwrap() error { return e.err }
-
-// hideRequestURL takes the error of a request and gives back one whose text names the API server rather than the URL, which can hold a token in its path or query
-func hideRequestURL(err error) error {
-	var ue *url.Error
-	// checking if the error carries no request URL, if so it stays as it is
-	if !errors.As(err, &ue) || ue.URL == "" {
-		return err
-	}
-	return &requestURLHidden{text: strings.ReplaceAll(err.Error(), strconv.Quote(ue.URL), "the API server"), err: err}
-}
-
 // expandHome takes a path and expands a leading ~ the shell left alone, as in --kubeconfig=~/x
 func expandHome(path string) string {
 	// checking if the path doesnt start with ~ or ~/, if so it stays as it is
@@ -215,22 +198,29 @@ func checkReachable(ctx context.Context, kc *kubeContext) error {
 	if err == nil {
 		return nil
 	}
+	// invoking unreachable to say why the request failed, its defined below
+	return unreachable(ctx, rctx, err, kc.name, kc.config.Host)
+}
+
+// unreachable takes the first request's error and the contexts it ran under, the caller's and the request's, and gives back the caller's end or why the cluster wasnt reached
+func unreachable(ctx, rctx context.Context, err error, contextName, host string) error {
 	// checking if the caller's context ended, like by ctrl-c, if so thats the error rather than an unreachable cluster
 	// invoking deadline.Err, which also sees a deadline passed before its timer fired, its defined in internal/deadline/deadline.go
 	if ctxErr := deadline.Err(ctx); ctxErr != nil {
 		return ctxErr
 	}
 	// checking if the short timeout passed and the cluster sent no answer of its own, if so its the timeout, even when the connection ended some other way at that moment
+	// a cancel that landed since the check above is not the timeout
 	var status apierrors.APIStatus
-	if !errors.As(err, &status) && deadline.Err(rctx) != nil {
+	if !errors.As(err, &status) && errors.Is(deadline.Err(rctx), context.DeadlineExceeded) {
 		err = context.DeadlineExceeded
 	}
 	// invoking explainUnreachable to say why the request failed, its defined below
-	return explainUnreachable(err, kc.name, kc.config.Host)
+	return explainUnreachable(err, contextName, host)
 }
 
 // explainUnreachable takes the error of the first request to the cluster and says why it failed and what to check
-// some causes are told apart by the error's text, client-go wraps a credential plugin's, a refused connection's and a certificate's failures without a type to check
+// no byte the server sent is printed: an answer is told by its status code, and any other failure by the class uplink.ErrorClass names
 func explainUnreachable(err error, contextName, host string) error {
 	// invoking redact.ShownURL so a user or password in the kubeconfig's server URL never reaches the message, its defined in pkg/redact/url.go
 	host = redact.ShownURL(host)
@@ -238,10 +228,14 @@ func explainUnreachable(err error, contextName, host string) error {
 	check := fmt.Sprintf("check that `kubectl --context %s get namespaces` works", text.ShellQuote(contextName))
 	var netErr net.Error
 	var dnsErr *net.DNSError
-	// invoking hideRequestURL so the request's URL, path and all, never reaches the message, its defined below
-	err = hideRequestURL(err)
-	msg := err.Error()
-	// checking which kind of failure it is, rejected credentials, a refusal, a credential plugin, dns, a timeout, a refused connection or a certificate
+	var status apierrors.APIStatus
+	// taking the request's own error out of url.Error, whose URL can hold a token, or be one a redirect named
+	cause := err
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		cause = ue.Err
+	}
+	// checking which kind of failure it is, rejected credentials, a refusal, another answer, a credential plugin, dns, a timeout, a refused connection or a certificate
 	// invoking capitalize where the check starts a sentence, its defined below
 	switch {
 	case apierrors.IsUnauthorized(err):
@@ -249,28 +243,34 @@ func explainUnreachable(err error, contextName, host string) error {
 			"Refresh them (for example `aws sso login`, `az login`, `gcloud auth login`, or get the kubeconfig again), and %s", contextName, check)
 	case apierrors.IsForbidden(err):
 		return fmt.Errorf("the cluster refused context %s (403 Forbidden): your identity is not allowed to read it; %s", contextName, check)
-	case strings.Contains(msg, "getting credentials"):
+	case errors.As(err, &status):
+		code := int(status.Status().Code)
+		return fmt.Errorf("can't reach the API server of context %s at %s: it answered %d %s; %s", contextName, host, code, http.StatusText(code), check)
+	// client-go puts this in front of a credential plugin's failure, an answer's error never starts with it
+	case strings.HasPrefix(cause.Error(), "getting credentials: "):
 		// checking if the credential plugin isnt installed, if so the error names it and where to get it
-		if m := missingExec.FindStringSubmatch(msg); m != nil {
+		if m := missingExec.FindStringSubmatch(cause.Error()); m != nil {
 			return fmt.Errorf("context %s gets its credentials by running `%s`, which is not installed or not on your PATH. "+
 				"Install it (for EKS the AWS CLI, for AKS kubelogin, for GKE gke-gcloud-auth-plugin), then %s", contextName, m[1], check)
 		}
-		return fmt.Errorf("context %s gets its credentials from a command that failed: %w", contextName, err)
+		return fmt.Errorf("context %s gets its credentials from a command that failed: %w", contextName, cause)
 	case errors.As(err, &dnsErr):
-		return fmt.Errorf("can't reach the API server of context %s: %s does not resolve (%v). If the cluster is private, connect to its network (VPN) first; %s",
-			contextName, host, dnsErr.Name, check)
+		return fmt.Errorf("can't reach the API server of context %s: %s does not resolve. If the cluster is private, connect to its network (VPN) first; %s",
+			contextName, host, check)
 	case errors.As(err, &netErr) && netErr.Timeout(), errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("can't reach the API server of context %s at %s: no answer in %s. Is the cluster running, and reachable from here "+
 			"(VPN, private endpoint, firewall)? %s", contextName, host, reachTimeout, capitalize(check))
-	case strings.Contains(msg, "connection refused"):
+	case errors.Is(err, syscall.ECONNREFUSED):
 		return fmt.Errorf("can't reach the API server of context %s at %s: connection refused. Is the cluster running? %s",
 			contextName, host, capitalize(check))
-	case strings.Contains(msg, "x509:") || strings.Contains(msg, "certificate"):
-		return fmt.Errorf("can't trust the API server of context %s at %s: %v. The kubeconfig's certificate authority may be out of date: get the kubeconfig again",
-			contextName, host, err)
 	}
-	// anything else is a terminal error, wrapped with the check to try
-	return fmt.Errorf("can't reach the API server of context %s at %s: %w; %s", contextName, host, err, check)
+	// invoking uplink.ErrorClass for the failure in SetDrift's words, its defined in internal/uplink/scrub.go
+	if class := uplink.ErrorClass(cause); strings.HasPrefix(class, "x509:") {
+		return fmt.Errorf("can't trust the API server of context %s at %s: %s. The kubeconfig's certificate authority may be out of date: get the kubeconfig again",
+			contextName, host, class)
+	}
+	// anything else is a terminal error, with the check to try
+	return fmt.Errorf("can't reach the API server of context %s at %s: %w; %s", contextName, host, uplink.ServerError(cause), check)
 }
 
 // capitalize gives back s with its first letter upper-cased, so a message can start a sentence

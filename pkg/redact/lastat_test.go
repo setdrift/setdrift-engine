@@ -4,10 +4,11 @@ package redact
 
 import (
 	"math"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/cputime"
 )
 
 // lastAtStops are what can follow an encoded @ inside a password, each one ends a host
@@ -256,10 +257,9 @@ func TestLeftUserinfoLinear(t *testing.T) {
 		l := strings.Repeat(unit, n)
 		best := time.Duration(math.MaxInt64)
 		for range runs {
-			runtime.GC()
-			start := time.Now()
-			leftUserinfo(l)
-			best = min(best, time.Since(start))
+			best = min(best, cputime.Of(func() {
+				leftUserinfo(l)
+			}))
 		}
 		return best
 	}

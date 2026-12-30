@@ -166,7 +166,7 @@ func (g *Gate) Send(ctx context.Context, e Entry) (Outcome, error) {
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	res, err := g.httpClient().Do(req)
 	if err != nil {
-		return Retry, err
+		return Retry, uplink.ServerError(err)
 	}
 	defer func() { _ = res.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
@@ -203,7 +203,7 @@ func (g *Gate) SnapshotRequested(ctx context.Context) (bool, error) {
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	res, err := g.httpClient().Do(req)
 	if err != nil {
-		return false, err
+		return false, uplink.ServerError(err)
 	}
 	defer func() { _ = res.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
