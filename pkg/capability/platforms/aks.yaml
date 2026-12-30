@@ -49,6 +49,8 @@ markers:
     - azurekv
   secretProviderClassProviders:
     - azure
+  # the External Secrets generator that reads Azure, with ACRAuth, external-secrets/external-secrets@v3.0.0 apis/generators/v1alpha1/types_acr.go:30 and 59-70
+  secretGenerators: [ACRAccessToken]
   apiGroupSuffixes:
     - karpenter.sh
     - karpenter.azure.com
@@ -88,7 +90,8 @@ readConfigMaps:
 translate:
   dir: platform/azure/aks
   storage:
-    # the limits are Azure's, from its disk types docs (2026), Premium SSD v2 is gp3's model (3000 IOPS and 125 MB/s free, up to 80,000 and 2,000, 0.25 MB/s per IOPS at most), Ultra Disk goes to 400,000
+    # the limits are Azure's, from its disk types docs (2026), Premium SSD v2 is gp3's model (3000 IOPS and 125 MB/s free, up to 80,000 and 2,000), Ultra Disk goes to 400,000
+    # Premium SSD v2 takes 500 IOPS a GiB above 6 GiB, so 3,000 up to it, and 0.25 MB/s a set IOPS, https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssd-v2 read 2026-12-29
     # Azure's disk throughput is in MB/s of 10^6 bytes, EBS's and GKE's in MiB/s, so a carried throughput is converted, throughputDecimal
     - tier: hdd
       provisioners: [disk.csi.azure.com, kubernetes.io/azure-disk]
@@ -102,11 +105,17 @@ translate:
       # Premium SSD (v1) sets its performance by size, so it reads as general SSD, gp3 on EKS
       values: [StandardSSD_LRS, StandardSSD_ZRS, PremiumV2_LRS, Premium_LRS, Premium_ZRS]
       default: true
+      # a class without skuName gets Standard SSD, kubernetes-sigs/azuredisk-csi-driver@v1.36.4 pkg/azureutils/azure_disk_utils.go:58 and 549-555, the in-tree provisioner's classes migrate to it
+      driverDefault: StandardSSD_LRS
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: "3000", DiskMBpsReadWrite: "125"}}
-      # Premium SSD v2 takes 3,000 IOPS at any size, and 500 more per GiB above 6 GiB, and in most regions with zones attaches only to nodes in a zone, https://learn.microsoft.com/azure/virtual-machines/disks-types read 2026-12-30
-      performance: &v2 {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, perIOPS: [{rate: 0.25, max: 2000}], maxIOPSPerGi: 500}
+      # in most regions with zones Premium SSD v2 attaches only to VMs in a zone, so without zones in the target profile it's Premium SSD, whose performance is its size's
+      # https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#premium-ssd-v2-limitations read 2026-12-29
+      nonZonal: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}
+      # Premium SSD v2's rates, 500 IOPS a GiB and 0.25 MB/s a set IOPS, apply only "After 6 GiB", a disk of 6 GiB or less takes only its 3,000 IOPS and 125 MB/s baseline, rateAboveGi
+      # https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssd-v2-performance read 2026-12-29
+      performance: &v2 {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25, rateAboveGi: 6, perIOPS: [{rate: 0.25, max: 2000}]}
       # where a region takes nonzonal disks on nonzonal VMs, the first attach starts a background copy that aligns the disk with the VM's zone, up to 24 hours, and an attach during it might fail,
-      # https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#additional-limitations-for-nonzonal-disks-in-regions-with-availability-zones read 2026-12-30
+      # https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#additional-limitations-for-nonzonal-disks-in-regions-with-availability-zones
       attach: &v2Attach "in most regions with availability zones, Premium SSD v2 disks attach only to nodes in a zone, so a node pool made without zones there can't attach them, and their claims hang at attach. Where a region takes them on nodes without zones, Azure copies each disk to the node's zone in the background for up to 24 hours, and moving the claim's Pod to another node during that copy can fail its attach until the copy ends"
       # the P and E tiers of https://learn.microsoft.com/azure/virtual-machines/disks-types read 2026-12-30, a class with no skuName is Standard SSD
       bySize:
@@ -130,6 +139,7 @@ translate:
       # no AKS class reads as premium, another platform's provisioned-IOPS disks are written as Premium SSD v2, or Ultra Disk above its maximum
       values: []
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: "3000", DiskMBpsReadWrite: "125"}}
+      nonZonal: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}
       performance: *v2
       attach: *v2Attach
       promoteAbove: 80000
@@ -141,15 +151,21 @@ translate:
       parameter: skuName
       values: [UltraSSD_LRS]
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: UltraSSD_LRS, cachingMode: None}}
+      # Ultra Disk too attaches only to VMs in a zone in a region with zones that support it, so without zones in the target profile it's Premium SSD, as above
+      # https://learn.microsoft.com/azure/virtual-machines/disks-types#ultra-disks read 2026-12-29
+      nonZonal: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}
       shape: [cachingMode]
       hostCache: cachingMode
       hostCacheOff: [None]
       hostCacheOn: [ReadOnly, ReadWrite]
-      # Ultra Disk takes 0.25 MB/s per IOPS at most, 1,000 IOPS per GiB at most and 4 GiB at least, same page
-      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 400000, maxThroughput: 10000, perIOPS: [{rate: 0.25, max: 10000}], maxIOPSPerGi: 1000}
+      # Ultra Disk takes 4 GiB to 64 TiB, 100 IOPS at least and 1,000 a GiB at most, 400,000 in all, and 0.25 MB/s a provisioned IOPS, 10,000 at most, so a claim under 4 GiB gets Premium SSD v2
+      # https://learn.microsoft.com/azure/virtual-machines/disks-types#ultra-disks read 2026-12-29
+      # a class that sets neither gets the driver's defaults, 500 IOPS and 100 MB/s, https://learn.microsoft.com/azure/aks/create-volume-azure-disk#storage-class-parameters-for-dynamic-pvs-with-azure-disks read 2026-12-29
+      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 400000, maxThroughput: 10000, baseIOPS: 500, baseThroughput: 100, maxIOPSPerGi: 1000, minIOPS: 100, maxThroughputPerIOPS: 0.25, perIOPS: [{rate: 0.25, max: 10000}]}
       minSizeGi: 4
+      fallback: premium-ssd
       # Ultra Disk needs a node pool made with --enable-ultra-ssd, in availability zones, on VM series that take it, and that pool pays a reservation charge per vCPU while no Ultra Disk is attached,
-      # https://learn.microsoft.com/azure/aks/use-ultra-disks and https://learn.microsoft.com/azure/virtual-machines/disks-types read 2026-12-30
+      # https://learn.microsoft.com/azure/aks/use-ultra-disks and https://learn.microsoft.com/azure/virtual-machines/disks-types
       needs: "Ultra Disk attaches only to nodes of a node pool made with --enable-ultra-ssd, in availability zones, on VM series that take it, and a node pool can't turn it on once made, so its claims hang at attach on other nodes"
       cost: "Ultra Disk bills by its size, IOPS and throughput, and a node pool with Ultra Disk on pays a reservation charge per vCPU for each node with none attached"
     - tier: shared-file
@@ -171,7 +187,7 @@ translate:
       setup: "set up an Azure storage account for the shares, file.csi.azure.com makes one when the class names none"
   # the class --mode target-defaults writes: managed-csi, Standard SSD, the same disks as the class AKS marks default, named default
   # seen on AKS Standard and Automatic clusters (2026-12-28), default is the one marked storageclass.kubernetes.io/is-default-class
-  # Standard SSD up to 4 TiB gets 500 IOPS and 100 MB/s, https://learn.microsoft.com/azure/virtual-machines/disks-types read 2026-12-30
+  # Standard SSD up to 4 TiB gets 500 IOPS and 100 MB/s, https://learn.microsoft.com/azure/virtual-machines/disks-types
   defaultClass: {name: managed-csi, marked: default, tier: general-ssd, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}, performance: {baseIOPS: 500, baseThroughput: 100, throughputDecimal: true}}
   # the classes every AKS cluster comes with, claims name them without shipping them
   # managed-csi "Uses Azure Standard SSD locally redundant storage (LRS)", managed-csi-premium "Uses Azure Premium locally redundant storage (LRS)", and "The default class will be the same as managed-csi",
@@ -200,6 +216,49 @@ translate:
     serviceFlag: --service-cidr
     podDefault: 10.244.0.0/16
     serviceDefault: 10.0.0.0/16
+  # what each load balancer and Ingress annotation above and below does to who can connect, every one of them listed once, a key with none counts as widening
+  # a neutral key is one no value of can let in more clients than the target's default does without it
+  # the exposure key, Private Link, which publishes the load balancer to other networks, and HA ports, which open every port of an internal load balancer, widen
+  # the public IP keys give it a public address, or more of them, and a shared security rule lets one rule's sources reach every Service sharing it, so they widen
+  # tags only label the public IP, so no tag widens, an IP tag sets how its traffic is routed, RoutingPreference, any other one widens
+  # https://cloud-provider-azure.sigs.k8s.io/topics/loadbalancer/#loadbalancer-annotations read 2026-12-30
+  # https://learn.microsoft.com/azure/virtual-network/ip-services/routing-preference-overview
+  accessEffects:
+    narrows:
+      - service.beta.kubernetes.io/azure-allowed-ip-ranges
+      - service.beta.kubernetes.io/azure-allowed-service-tags
+      - service.beta.kubernetes.io/azure-deny-all-except-load-balancer-source-ranges
+      - appgw.ingress.kubernetes.io/waf-policy-for-path
+    widens:
+      - service.beta.kubernetes.io/azure-load-balancer-internal
+      - service.beta.kubernetes.io/azure-load-balancer-enable-high-availability-ports
+      - service.beta.kubernetes.io/azure-pls-
+      - service.beta.kubernetes.io/azure-shared-securityrule
+      - service.beta.kubernetes.io/azure-pip-name
+      - service.beta.kubernetes.io/azure-pip-name-ipv6
+      - service.beta.kubernetes.io/azure-pip-prefix-id
+      - service.beta.kubernetes.io/azure-pip-prefix-id-ipv6
+      - service.beta.kubernetes.io/azure-additional-public-ips
+      - appgw.ingress.kubernetes.io/use-private-ip
+    neutral:
+      - service.beta.kubernetes.io/azure-load-balancer-configurations
+      - service.beta.kubernetes.io/azure-load-balancer-disable-tcp-reset
+      - service.beta.kubernetes.io/azure-load-balancer-health-probe-
+      - service.beta.kubernetes.io/azure-load-balancer-internal-subnet
+      - service.beta.kubernetes.io/azure-load-balancer-ipv4
+      - service.beta.kubernetes.io/azure-load-balancer-ipv6
+      - service.beta.kubernetes.io/azure-load-balancer-mode
+      - service.beta.kubernetes.io/azure-load-balancer-resource-group
+      - service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout
+      - service.beta.kubernetes.io/azure-dns-label-name
+      - service.beta.kubernetes.io/azure-pip-tags
+      - service.beta.kubernetes.io/azure-disable-load-balancer-floating-ip
+      - appgw.ingress.kubernetes.io/backend-protocol
+      - appgw.ingress.kubernetes.io/health-probe-path
+      - appgw.ingress.kubernetes.io/ssl-redirect
+    maps:
+      - keys: [service.beta.kubernetes.io/azure-pip-ip-tags]
+        neutral: [RoutingPreference]
   loadBalancer:
     annotation: service.beta.kubernetes.io/azure-load-balancer-internal
     internalValues: ["true"]
@@ -209,8 +268,22 @@ translate:
     exact: true
     # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
     # https://cloud-provider-azure.sigs.k8s.io/topics/loadbalancer/#loadbalancer-annotations
-    family: [service.beta.kubernetes.io/azure-load-balancer-]
+    # every other service.beta.kubernetes.io/azure- key is cloud-provider-azure's too, read 2026-12-30: the public IP, DNS label, shared security rule and floating IP keys
+    # https://cloud-provider-azure.sigs.k8s.io/topics/loadbalancer/#loadbalancer-annotations
+    family: [service.beta.kubernetes.io/azure-load-balancer-, service.beta.kubernetes.io/azure-]
     settings:
+      - service.beta.kubernetes.io/azure-dns-label-name
+      - service.beta.kubernetes.io/azure-shared-securityrule
+      - service.beta.kubernetes.io/azure-pip-name
+      - service.beta.kubernetes.io/azure-pip-name-ipv6
+      - service.beta.kubernetes.io/azure-pip-prefix-id
+      - service.beta.kubernetes.io/azure-pip-prefix-id-ipv6
+      - service.beta.kubernetes.io/azure-pip-tags
+      - service.beta.kubernetes.io/azure-pip-ip-tags
+      - service.beta.kubernetes.io/azure-additional-public-ips
+      - service.beta.kubernetes.io/azure-disable-load-balancer-floating-ip
+      - service.beta.kubernetes.io/azure-deny-all-except-load-balancer-source-ranges
+      - service.beta.kubernetes.io/azure-pls-
       - service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout
       - service.beta.kubernetes.io/azure-load-balancer-disable-tcp-reset
       - service.beta.kubernetes.io/azure-load-balancer-health-probe-
@@ -248,7 +321,11 @@ translate:
     # https://cloud-provider-azure.sigs.k8s.io/topics/loadbalancer/#loadbalancer-annotations
     idleTimeout:
       keys:
-        - {annotation: service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout, unit: minutes}
+        - {annotation: service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout, unit: minutes, min: 4, max: 100}
+      # a value outside 4 to 100 fails the load balancer's rules, so it never applies
+      # https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/azure_loadbalancer.go#L3548-L3562
+      controllers:
+        - {name: load balancer, types: [""], annotation: service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout, seconds: 240}
       set: "service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout: <minutes>, from 4 to 100"
       default: its Azure load balancer closes an idle TCP connection after 4 minutes
     # an Azure Private Link service in front of the internal load balancer, built by the azure-pls- annotations, read 2026-12-28
@@ -274,6 +351,10 @@ translate:
         annotations: [azure/application-gateway]
         classes: [azure-application-gateway]
         onlyClasses: true
+        # every annotation it reads begins so, one it doesn't list here or below may narrow who connects, so its asked about, like override-frontend-port or rule-priority
+        # https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/annotations/ingress_annotations.go
+        family: [appgw.ingress.kubernetes.io/]
+        exposureKeys: [appgw.ingress.kubernetes.io/use-private-ip]
         # who it lets in, a WAF policy on its paths, https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/annotations/ingress_annotations.go#L91-L94
         # https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/appgw/requestroutingrules.go#L347
         access:
@@ -295,9 +376,13 @@ translate:
         reads: app-routing
         annotations: [webapprouting.kubernetes.azure.com]
         classes: [webapprouting.kubernetes.azure.com]
+        # its NGINX reads the ingress-nginx annotations, whitelist-source-range and auth-url among them, SetDrift lists none, so each is asked about
+        # https://learn.microsoft.com/azure/aks/app-routing-nginx-configuration
+        family: [nginx.ingress.kubernetes.io/]
       - controller: approuting.kubernetes.azure.com/
         prefix: true
         reads: app-routing
+        family: [nginx.ingress.kubernetes.io/]
       # Application Gateway for Containers' ALB Controller, azure-alb-external makes a public frontend and azure-alb-internal a private one, reached only by private endpoints
       # an Ingress names either with the kubernetes.io/ingress.class annotation, https://learn.microsoft.com/azure/application-gateway/for-containers/private-ingress#frontend-types read 2026-12-29
       - controller: alb.networking.azure.io/
@@ -307,6 +392,54 @@ translate:
         classes: [azure-alb-external, azure-alb-internal]
         internalClasses: [azure-alb-internal]
         externalClasses: [azure-alb-external]
+        # its Ingress annotations, which pick the frontend and the ALB, SetDrift lists none, so each is asked about
+        # https://learn.microsoft.com/azure/application-gateway/for-containers/how-to-multiple-site-hosting-ingress-api
+        family: [alb.networking.azure.io/]
+  # Premium SSD (v1) gives by its size, the smallest size holding the claim, its base provisioned IOPS and MB/s, without bursting or performance plus
+  # https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssds read 2026-12-29
+  storageBySize:
+    # Premium SSD up to 512 GiB and Standard SSD up to 1 TiB burst above them for 30 minutes, which isn't counted, https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssd-size read 2026-12-29
+    Premium_LRS: &premium
+      throughputDecimal: true
+      bursts: true
+      sizes:
+        - {upToGi: 4, iops: 120, throughput: 25}
+        - {upToGi: 8, iops: 120, throughput: 25}
+        - {upToGi: 16, iops: 120, throughput: 25}
+        - {upToGi: 32, iops: 120, throughput: 25}
+        - {upToGi: 64, iops: 240, throughput: 50}
+        - {upToGi: 128, iops: 500, throughput: 100}
+        - {upToGi: 256, iops: 1100, throughput: 125}
+        - {upToGi: 512, iops: 2300, throughput: 150}
+        - {upToGi: 1024, iops: 5000, throughput: 200}
+        - {upToGi: 2048, iops: 7500, throughput: 250}
+        - {upToGi: 4096, iops: 7500, throughput: 250}
+        - {upToGi: 8192, iops: 16000, throughput: 500}
+        - {upToGi: 16384, iops: 18000, throughput: 750}
+        - {upToGi: 32767, iops: 20000, throughput: 900}
+    # ZRS disks have the same scale targets as LRS ones, https://learn.microsoft.com/azure/virtual-machines/disks-redundancy#compare-zrs-and-lrs-disks read 2026-12-29
+    Premium_ZRS: *premium
+    # Standard SSD gives up to 500 IOPS and 100 MB/s through E50, then more by size, https://learn.microsoft.com/azure/virtual-machines/disks-types#standard-ssds read 2026-12-29
+    # Azure gives Standard SSD's and Standard HDD's figures as "up to", the most a disk gets, not what it's sure of, so on the target they're read as not known, upTo, and on the source as what the workload may have had
+    StandardSSD_LRS: &standardssd
+      throughputDecimal: true
+      upTo: true
+      bursts: true
+      sizes:
+        - {upToGi: 4096, iops: 500, throughput: 100}
+        - {upToGi: 8192, iops: 2000, throughput: 400}
+        - {upToGi: 16384, iops: 4000, throughput: 600}
+        - {upToGi: 32767, iops: 6000, throughput: 750}
+    StandardSSD_ZRS: *standardssd
+    # Standard HDD gives up to 500 IOPS and 60 MB/s through S50, then more by size, https://learn.microsoft.com/azure/virtual-machines/disks-types#standard-hdds read 2026-12-29
+    Standard_LRS:
+      throughputDecimal: true
+      upTo: true
+      sizes:
+        - {upToGi: 4096, iops: 500, throughput: 60}
+        - {upToGi: 8192, iops: 1300, throughput: 300}
+        - {upToGi: 16384, iops: 2000, throughput: 500}
+        - {upToGi: 32767, iops: 2000, throughput: 500}
   snapshotDriver: disk.csi.azure.com
   # the Pod label Azure CNI reads to put default-deny ingress and egress ACLs on a Windows Pod's NIC, with no NetworkPolicy object, read with strconv.ParseBool
   # only CNS's SwiftV2 middleware reads it, attached only on nodes labeled for SwiftV2, and only its Windows build applies it, so Linux Pods stay open
@@ -336,6 +469,8 @@ translate:
     # node autoprovisioning sets it on every node it creates, 0 without GPUs
     gpuCount: [karpenter.azure.com/sku-gpu-count]
     gpuCountZero: true
+    # AKS writes the accelerator on its node pools' GPU nodes, nvidia, and no value on the others, https://learn.microsoft.com/azure/aks/use-labels#unavailable-labels read 2026-12-29
+    gpuPoolLabels: [kubernetes.azure.com/accelerator]
     # AKS doesnt taint GPU nodes itself, the taint here is the one its GPU node pool docs set, https://learn.microsoft.com/azure/aks/use-nvidia-gpu
     # its spot taint is set by AKS on every Spot node pool, https://learn.microsoft.com/azure/aks/spot-node-pool
     # sku=gpu:NoSchedule is AKS's documented convention, not a taint AKS sets itself
@@ -392,9 +527,19 @@ translate:
     # the node class a NodePool's nodeClassRef names, so a NodePool of another cloud's Karpenter points at node auto-provisioning's own
     # from its node pool docs, https://learn.microsoft.com/azure/aks/node-auto-provisioning-node-pools, whose default NodePool names the AKSNodeClass default
     nodeClasses:
-      - {group: karpenter.azure.com, kind: AKSNodeClass, name: default, check: "Node auto-provisioning makes it with its default NodePools, --node-provisioning-default-pools Auto. With None, create an AKSNodeClass named default first"}
+      # node auto-provisioning labels its nodes under its own group, like karpenter.azure.com/sku-cpu, Azure/karpenter-provider-azure@v1.15.2 pkg/apis/v1beta1/labels.go:129-150
+      # a node pool's nodes carry none of them, the cluster autoscaler's node pool template has the well-known labels and AKS's, kubernetes/autoscaler@cluster-autoscaler-1.37.0 cluster-autoscaler/cloudprovider/azure/azure_template.go:405-417
+      - {group: karpenter.azure.com, kind: AKSNodeClass, name: default, labels: true, check: "Node auto-provisioning makes it with its default NodePools, --node-provisioning-default-pools Auto. With None, create an AKSNodeClass named default first"}
   # Premium SSD v2 and Ultra Disk, the classes a translation writes, take no node cache, cachingMode None
   diskCache: "AKS's Premium SSD v2 and Ultra Disk classes take no node cache, only cachingMode None"
+  # what the code does with the keys whose docs say otherwise, said when a translation drops one, so the target is set to what the source had
+  # the probe defaults are cloud-provider-azure's, kubernetes-sigs/cloud-provider-azure@1af09799b0ac pkg/consts/consts.go:526, 531 and 537, whose comments on the keys give 15, 1 and /healthz
+  keyDefaults:
+    service.beta.kubernetes.io/azure-load-balancer-health-probe-interval: "unset, Azure probes every 5 seconds, and 5 is the least it takes, not the 15 its code comment gives"
+    service.beta.kubernetes.io/azure-load-balancer-health-probe-num-of-probe: "unset, Azure marks a backend down after 2 failed probes, and 2 is the least it takes, not the 1 its code comment gives"
+    service.beta.kubernetes.io/port_{port}_health-probe_request-path: "unset, Azure probes /, not the /healthz its code comment gives"
+    # an unset quota is 0 and the check runs only above 100, kubernetes-sigs/azurefile-csi-driver@7e068efdd938 pkg/azurefile/azurefile.go:178
+    accountquota: "unset, the Azure Files driver puts no quota on the storage account, not the 102400 GB its docs give"
   diskName: an Azure managed disk
   oidcIssuerCommand: "ISSUER=$(az aks show --name '<new cluster>' --resource-group '<resource group>' --query oidcIssuerProfile.issuerUrl -o tsv)   # needs --enable-oidc-issuer on the cluster"
   # acr-import, az acr import pulls each image from the source with a password, after the setup lines

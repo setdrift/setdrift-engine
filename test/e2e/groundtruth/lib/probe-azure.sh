@@ -5,7 +5,7 @@
 # a probe fails while what it reads isnt built yet, gt_probe in kube.sh calls it again until its deadline
 #
 # the fixture is setdrift-fixture in setdrift-fixtures-rg, its subscription named by FIXTURE_AZURE_SUBSCRIPTION as fixture-lib.sh reads it
-# the FIXTURE_AZURE_ variables name another, and the subscription is only ever a name or id from the environment, never written here
+# FIXTURE_AZURE_CLUSTER and FIXTURE_AZURE_RESOURCE_GROUP take no other value, and the subscription is only ever a name or id from the environment, never written here
 
 gt_az_sub=${FIXTURE_AZURE_SUBSCRIPTION:-setdrift-mfs-sub}
 gt_az_cluster=${FIXTURE_AZURE_CLUSTER:-setdrift-fixture}
@@ -14,13 +14,28 @@ gt_az_rg=${FIXTURE_AZURE_RESOURCE_GROUP:-setdrift-fixtures-rg}
 # gt_az takes az arguments and runs them in the fixture's subscription
 gt_az() { e2e_deadline az "$@" --subscription "$gt_az_sub" -o json; }
 
-# gt_az_node_rg prints the fixture's node resource group, the MC_ group AKS builds its load balancers in, refusing any other
+# azure-guard.sh sits two folders up, beside the other e2e scripts, and holds guard_node_rg_proof, the one proof of a node resource group
+# shellcheck source-path=SCRIPTDIR source=../../azure-guard.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../azure-guard.sh"
+
+# gt_az_refuse takes a reason and prints it as a refusal
+gt_az_refuse() { say "REFUSED: $*"; }
+
+# gt_az_node_proof prints, one to a line, the fixture's node resource group, the cluster's resource id and the group's managedBy,
+# refusing any group but the one AKS manages for setdrift-fixture, see guard_node_rg_proof
+gt_az_node_proof() {
+  local p
+  [[ $gt_az_cluster == setdrift-fixture && $gt_az_rg == setdrift-fixtures-rg ]] ||
+    { gt_az_refuse "$gt_az_cluster in $gt_az_rg is not the fixture, setdrift-fixture in setdrift-fixtures-rg"; return 1; }
+  p=$(guard_node_rg_proof "$gt_az_sub" "$gt_az_rg" "$gt_az_cluster" gt_az_refuse) || return 1
+  sed -n '2,4p' <<<"$p"
+}
+
+# gt_az_node_rg prints the fixture's node resource group, the group AKS builds its load balancers in, refusing any other, see gt_az_node_proof
 gt_az_node_rg() {
-  local g
-  g=$(gt_read "the node resource group of $gt_az_cluster" gt_az aks show -g "$gt_az_rg" -n "$gt_az_cluster" --query nodeResourceGroup) || return 1
-  g=$(jq -r . <<<"$g") || return 1
-  [[ $g == MC_* ]] || { say "REFUSED: the fixture's node resource group $g isnt an MC_ group"; return 1; }
-  echo "$g"
+  local p
+  p=$(gt_az_node_proof) || return 1
+  echo "${p%%$'\n'*}"
 }
 
 # gt_az_service takes a kubeconfig, namespace and a Service, waits for its address, and prints the Service and the node group's load balancers

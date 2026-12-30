@@ -9,6 +9,11 @@ waivers:
     why: an EKS endpoint service is a VPC resource made outside the cluster, in front of an NLB
     evidence:
       - https://docs.aws.amazon.com/vpc/latest/privatelink/create-endpoint-service.html read 2026-12-29
+  - covers: ["eks/translate/loadBalancer/idleTimeout/controllers/Classic Load Balancer"]
+    why: the EKS fixtures run the Load Balancer Controller, whose webhook gives every new Service naming no class its NLB, so no Classic Load Balancer is built there
+    evidence:
+      - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 webhooks/core/service_mutator.go:42-51
+      - https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/config-idle-timeout.html read 2026-12-30
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

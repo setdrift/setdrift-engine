@@ -27,7 +27,7 @@ e2e_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 e2e_fatal='QuotaExceeded|exceeds? (the )?quota|quota exceeded|RequestDisallowedByPolicy|disallowed by policy|ZONE_RESOURCE_POOL_EXHAUSTED|SkuNotAvailable|AllocationFailed|OverconstrainedAllocationRequest|AuthorizationFailed|InvalidAuthenticationToken|ExpiredToken|InvalidClientTokenId|AccessDenied|PERMISSION_DENIED|AADSTS|refresh token has expired|You must be logged in|Please run .az login|admission webhook .* denied the request'
 
 # the transient errors of each class, a call is retried only when its error matches its class
-e2e_transient_kube='TLS handshake timeout|connection refused|i/o timeout|no such host|connection reset|unexpected EOF|http2: client connection lost|server is currently unable to handle the request|etcdserver: (request timed out|leader changed)|Too Many Requests|failed calling webhook|no endpoints available for service|context deadline exceeded|Client\.Timeout exceeded|request canceled|the object has been modified|Internal error occurred|ServiceUnavailable|net/http: timeout|connection timed out|the server was unable to return a response|ensure CRDs are installed first|no matches for kind|the server could not find the requested resource|unable to recognize'
+e2e_transient_kube='TLS handshake timeout|connection refused|i/o timeout|no such host|connection reset|unexpected EOF|http2: client connection lost|server is currently unable to handle the request|etcdserver: (request timed out|leader changed)|Too Many Requests|failed calling webhook|no endpoints available for service|context deadline exceeded|Client\.Timeout exceeded|request canceled|the object has been modified|Internal error occurred|ServiceUnavailable|net/http: timeout|connection timed out|the server was unable to return a response|ensure CRDs are installed first|no matches for kind|the server could not find the requested resource|unable to recognize|error looking up service account [^ ]+: serviceaccount "default" not found'
 e2e_transient_helm="$e2e_transient_kube|failed to fetch|failed to download|could not download|another operation \(install/upgrade/rollback\) is in progress"
 e2e_transient_az='\(429\)|TooManyRequests|Too Many Requests|InternalServerError|ServiceUnavailable|GatewayTimeout|BadGateway|AnotherOperationInProgress|OperationNotAllowed.*in progress|PrincipalNotFound|does not exist in the directory|No subscriptions found|RetryableError|Connection aborted|Connection reset|timed out|Max retries exceeded|RemoteDisconnected'
 e2e_transient_gcloud='concurrent policy changes|operation .* (is )?(currently|already) (running|in progress)|already an operation|FAILED_PRECONDITION|code=429|\[429\]|Error 429|code=503|\[503\]|Error 503|UNAVAILABLE|Internal error|try again|Connection reset|timed out'
@@ -36,6 +36,23 @@ e2e_transient_aws='Throttling|RequestLimitExceeded|TooManyRequests|ServiceUnavai
 e2e_cut='took over [0-9]+s and was stopped'
 # a download of a pinned input, curl's 5xx, 429 and 408 answers and its network errors by exit code, and helm pull's, never a 404 or a bad digest
 e2e_transient_fetch='returned error: (5[0-9][0-9]|429|408)|curl: \((5|6|7|16|18|28|35|52|55|56|92)\)|failed to fetch|failed to download|could not download|5[0-9][0-9] [A-Z][a-z]+|TLS handshake timeout|connection reset|connection refused|i/o timeout|no such host|unexpected EOF|Client\.Timeout exceeded'
+
+# the errors that say a thing doesnt exist, each cloud's own code, never a bare "not found",
+# which a missing command, profile or subscription says too
+# read by the scripts that source this file
+# shellcheck disable=SC2034
+e2e_cfn_gone='Stack with id [^ ]+ does not exist'
+# shellcheck disable=SC2034
+e2e_az_gone='\((ResourceNotFound|ResourceGroupNotFound|ParentResourceNotFound|NotFound)\)|"code": ?"(ResourceNotFound|NotFound)"|Code: (ResourceNotFound|ResourceGroupNotFound|ParentResourceNotFound)'
+
+# e2e_gcp_gone_of takes a project, a zone or region and the rest of a resource's path, like clusters/shop, and prints the pattern of the error
+# that says that resource doesnt exist, GKE's "Not found: projects/..." or Compute's "The resource 'projects/...' was not found"
+# it names the resource's own project, location and name, so a not found of another zone, region or project, or any other error, is a failed read
+e2e_gcp_gone_of() {
+  local path
+  path=$(printf 'projects/%s/(zones|regions|locations)/%s/%s' "$1" "$2" "$3" | sed 's/\./\\./g')
+  printf "(Not found: |The resource ')%s([.' ]|\$)" "$path"
+}
 
 # the namespaces the fixtures make, which a fixture run renames sd-e2e-<run>-<name> so they are its own and easy to tell apart
 e2e_fixture_namespaces="sd-apps sd-ssa sd-imperative sd-flux sd-argo sd-helm sd-identity"
@@ -373,6 +390,52 @@ e2e_claims_bound() {
     phase=$(kubectl --context "$ctx" --request-timeout=20s -n "$ns" get pvc "$c" -o jsonpath='{.status.phase}') || return 1
     [[ $phase == Bound ]] || return 1
   done
+}
+
+# e2e_read takes a pattern of the errors that say the thing doesnt exist, empty for a list, and a command that reads a cloud
+# it prints what the read prints and returns 0, returns 3 when the cloud says the thing doesnt exist, and 1 when it cant be read,
+# so a failed read never passes as gone or as an empty list, any other error is tried again within e2e_deadline's limit,
+# except one no retry fixes, see e2e_fatal, and the last error is printed in full
+e2e_read() {
+  local gone=$1 end left pause=${E2E_RETRY_FIRST_PAUSE:-5} err out
+  shift
+  end=$(( $(date +%s) + ${E2E_CLI_DEADLINE:-120} ))
+  err=$(mktemp)
+  while :; do
+    left=$((end - $(date +%s)))
+    if out=$(E2E_CLI_DEADLINE=$((left > 0 ? left : 1)) e2e_deadline "$@" 2>"$err"); then
+      cat "$err" >&2
+      rm -f "$err"
+      [[ -z $out ]] || printf '%s\n' "$out"
+      return 0
+    fi
+    if [[ -n $gone ]] && grep -qE "$gone" "$err"; then
+      rm -f "$err"
+      return 3
+    fi
+    if grep -qiE "$e2e_fatal" "$err" || (( $(date +%s) + pause >= end )); then break; fi
+    sleep "$pause"
+    pause=$((pause * 2 > 30 ? 30 : pause * 2))
+  done
+  cat "$err" >&2
+  rm -f "$err"
+  return 1
+}
+
+# e2e_none_left takes a pattern, empty for every line, and a command that lists what a cleanup may have left, and succeeds only when the list
+# was read and no line of it matches, it prints the lines that match and returns 1, and returns 2 when the list cant be read,
+# so a failed read, like kubectl losing the API server, never passes as nothing left
+e2e_none_left() {
+  local pattern=$1 out rc=0
+  shift
+  out=$("$@") || { say "couldn't read what is left: $(printf '%s ' "$@" | cut -c1-100)"; return 2; }
+  if [[ -n $pattern ]]; then
+    out=$(grep -E "$pattern" <<<"$out") || rc=$?
+    ((rc <= 1)) || return 2
+  fi
+  [[ -n $out ]] || return 0
+  printf '%s\n' "$out"
+  return 1
 }
 
 # e2e_deadline takes a command and runs it with a wall-clock limit of E2E_CLI_DEADLINE seconds, 120 by default, so a hung cloud call
@@ -786,7 +849,7 @@ e2e_snapshot() {
 
 # e2e_claims_and_lbs takes a context and prints the PersistentVolumes and LoadBalancer Services still in the cluster, which hold cloud disks and load balancers
 e2e_claims_and_lbs() {
-  kubectl --context "$1" --request-timeout=20s get pv -o name
+  kubectl --context "$1" --request-timeout=20s get pv -o name || return 1
   kubectl --context "$1" --request-timeout=20s get services -A -o json | jq -r '.items[] | select(.spec.type == "LoadBalancer") | "service/\(.metadata.namespace)/\(.metadata.name)"'
 }
 
@@ -799,9 +862,18 @@ e2e_drained() {
 
 # e2e_drain takes a context and deletes the fixtures' namespaces and every LoadBalancer Service, then waits up to 5 minutes for their disks and load balancers to go
 # the cluster's own controllers delete those cloud resources while it still runs, which a cluster delete doesnt always do (GKE keeps claim disks)
+# its best effort and never fails, but when the API server doesnt answer it warns and sets e2e_drain_skipped, so the caller's cloud sweep is required
 e2e_drain() {
   local ctx=$1 ns svc
-  kubectl --context "$ctx" get --raw /readyz --request-timeout=10s >/dev/null 2>&1 || { say "the cluster doesnt answer, nothing to drain"; return 0; }
+  e2e_drain_skipped=""
+  # checking if the cluster answers, if not nothing is drained, which is said loudly, and the cloud sweep after the delete must find what it left
+  if ! kubectl --context "$ctx" get --raw /readyz --request-timeout=10s >/dev/null 2>&1; then
+    # read by the caller, whose cloud sweep it makes required
+    # shellcheck disable=SC2034
+    e2e_drain_skipped=1
+    say "WARNING: the API server of $ctx doesnt answer, so nothing was drained: the fixtures' namespaces, their claims' disks and the LoadBalancer Services' load balancers are left to the cloud sweep"
+    return 0
+  fi
   say "draining $ctx: the fixtures' namespaces, claims and load balancers"
   # clearing the finalizer the fixtures put on sd-apps/stuck on purpose, which would hold its namespace terminating
   kubectl --context "$ctx" --request-timeout=30s -n sd-apps patch configmap stuck --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true

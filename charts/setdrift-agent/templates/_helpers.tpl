@@ -272,7 +272,7 @@ a gatekeeper pinned by digest is told by $digests, which maps each released dige
 a collector pinned by image.digest alone has no version to compare and passes */}}
 {{- define "setdrift-agent.gatekeeperNeeds" -}}
 {{- $needs := list (list "0.2.1" "0.7.0") }}
-{{- $digests := dict }}
+{{- $digests := dict "sha256:8dee4cffed82ae7e51441646a07e54c3d13af59e241fb6b9e02835ba01f96f16" "0.1.1" "sha256:dfeb89985713c2708d936ba59012a1eab5124b2feb69b3a0550be197ffa58196" "0.2.1" }}
 {{- $semver := "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$" }}
 {{- $image := dig "image" dict (.Values.gatekeeper | default dict) }}
 {{- $digest := dig "digest" "" $image | toString }}

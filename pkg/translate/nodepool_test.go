@@ -3,6 +3,8 @@
 package translate
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -158,14 +160,54 @@ spec:
 	}
 }
 
-// check that a Pod's nodeSelector on Karpenter's vCPU label becomes AKS's, the same count
+// check that a Pod's nodeSelector on Karpenter's vCPU label becomes AKS's, the same count, ORed with AKS's 4 vCPU types for its node pools, whose nodes don't carry the label
 func TestShapeLabelSelectorToAKS(t *testing.T) {
 	d := deployment(t, "web", `
       nodeSelector:
         karpenter.k8s.aws/instance-cpu: "4"`)
-	sel := podSpecOf(t, translated(t, []*unstructured.Unstructured{d}, platform.EKS, platform.AKS), "web")["nodeSelector"].(map[string]any)
-	if len(sel) != 1 || sel["karpenter.azure.com/sku-cpu"] != "4" {
-		t.Errorf("nodeSelector %v, want karpenter.azure.com/sku-cpu=4", sel)
+	spec := podSpecOf(t, translated(t, []*unstructured.Unstructured{d}, platform.EKS, platform.AKS), "web")
+	if sel, _ := spec["nodeSelector"].(map[string]any); len(sel) != 0 {
+		t.Errorf("nodeSelector %v, want none", sel)
+	}
+	got := requiredTerms(spec)
+	want := [][]string{{"karpenter.azure.com/sku-cpu In 4"}, {"node.kubernetes.io/instance-type In Standard_D4s_v5 Standard_D4ds_v5 Standard_D4as_v5 Standard_D4s_v4 Standard_D4s_v3 Standard_DS3_v2 Standard_F4s_v2 Standard_E4s_v5 Standard_E4ds_v5 Standard_E4as_v5 Standard_E4s_v3 Standard_B4ms Standard_D4ps_v5 Standard_D4pds_v5 Standard_D4ps_v6 Standard_D4pls_v5 Standard_E4ps_v5"}}
+	if !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("required terms %v, want %v", got, want)
+	}
+}
+
+// check that Karpenter's capacity-type label, which AKS's node auto-provisioning reads too, gets a term on AKS's spot node pools beside it, with the toleration their taint needs
+// only node auto-provisioning's nodes carry karpenter.sh labels, Azure/karpenter-provider-azure@v1.15.2 pkg/providers/instancetype/instancetypes.go:479-512
+func TestCapacityTypeTwinOnAKS(t *testing.T) {
+	d := deployment(t, "web", `
+      nodeSelector:
+        karpenter.sh/capacity-type: spot`)
+	spec := podSpecOf(t, translated(t, []*unstructured.Unstructured{d}, platform.EKS, platform.AKS), "web")
+	got := requiredTerms(spec)
+	want := [][]string{{"karpenter.sh/capacity-type In spot"}, {"kubernetes.azure.com/priority In spot"}}
+	if !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("required terms %v, want %v", got, want)
+	}
+	if tols := fmt.Sprint(spec["tolerations"]); !strings.Contains(tols, "kubernetes.azure.com/scalesetpriority") {
+		t.Errorf("tolerations %s, want the spot taint's", tols)
+	}
+}
+
+// check that a GPU count on AKS, which only node auto-provisioning writes, gets no node pool term, and says so
+func TestGPUCountNoTwinOnAKS(t *testing.T) {
+	d := deployment(t, "train", `
+      nodeSelector:
+        karpenter.k8s.aws/instance-gpu-count: "1"`)
+	objs := []*unstructured.Unstructured{d}
+	r, err := Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := requiredTerms(podSpecOf(t, translated(t, objs, platform.EKS, platform.AKS), "train")); len(got) > 1 {
+		t.Errorf("required terms %v, want no node pool term", got)
+	}
+	if !strings.Contains(fmt.Sprint(r.Patches), "only matches nodes AKS's node autoprovisioner makes") {
+		t.Errorf("no reason for the missing node pool term: %v", r.Patches)
 	}
 }
 
@@ -184,6 +226,48 @@ func TestNodeProvisionerPoolRequirements(t *testing.T) {
 	}
 	if strings.Contains(notes(r), "Written again") {
 		t.Errorf("GKE notes %s", notes(r))
+	}
+}
+
+// check that a NotIn on Karpenter's vCPU label, which AKS's node pools' nodes don't carry, keeps them out too, by the AKS types of the other shapes, terms being ORed
+func TestShapeNotInKeepsPoolsOut(t *testing.T) {
+	d := deployment(t, "web", `
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - {key: karpenter.k8s.aws/instance-cpu, operator: NotIn, values: ["4"]}`)
+	got := requiredTerms(podSpecOf(t, translated(t, []*unstructured.Unstructured{d}, platform.EKS, platform.AKS), "web"))
+	if len(got) != 1 || len(got[0]) != 2 || got[0][0] != "karpenter.azure.com/sku-cpu NotIn 4" || !strings.HasPrefix(got[0][1], "node.kubernetes.io/instance-type In ") || strings.Contains(got[0][1], "Standard_D4s_v5") {
+		t.Errorf("required terms %v, want sku-cpu NotIn 4 and the other shapes' types", got)
+	}
+}
+
+// check that an exclusion no AKS node pool label can say, a vCPU label that doesn't exist, is a decision, and until it's made node pool nodes are kept out by Karpenter's NodePool label
+func TestExclusionWithoutPoolLabelAsked(t *testing.T) {
+	d := deployment(t, "web", `
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - {key: karpenter.k8s.aws/instance-cpu, operator: DoesNotExist}`)
+	objs := []*unstructured.Unstructured{d}
+	r, err := Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(r.Decisions, func(d Decision) bool { return strings.HasPrefix(d.Feature, "node-exclusion/Deployment/") })
+	if i < 0 || r.Decisions[i].Default != "" || !slices.Equal(r.Decisions[i].Options, []string{AsIs, LeaveOut}) {
+		t.Fatalf("decisions %+v", r.Decisions)
+	}
+	if got := fmt.Sprint(r.Patches); !strings.Contains(got, "key:karpenter.sh/nodepool operator:Exists") {
+		t.Errorf("undecided, patches %s, want node pool nodes kept out", got)
+	}
+	r, _ = Translate(objs, platform.EKS, platform.AKS, load(t), []Decision{{Feature: r.Decisions[i].Feature, Choose: AsIs}}, Source{})
+	if strings.Contains(fmt.Sprint(r.Patches), "karpenter.sh/nodepool") {
+		t.Errorf("as-is still kept node pool nodes out: %v", r.Patches)
 	}
 }
 

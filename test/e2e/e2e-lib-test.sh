@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tests e2e-lib.sh without a cluster or a cloud, with stand-in commands that fail on cue
-# it checks retry by class, its fast fail on errors no retry fixes, its deadline, the retried download of a pinned input, stdin kept for every try, the trap order and masking
+# it checks a cloud read that fails is never read as gone, in e2e_read, e2e_none_left, cluster.sh, aks.sh, gke.sh, agent.sh, matrix-steps.sh and split-steps.sh,
+# retry by class, its fast fail on errors no retry fixes, its deadline, the retried download of a pinned input, stdin kept for every try, the trap order and masking
 #
 #   e2e-lib-test.sh   prints ok or FAILED for each case, and exits 1 when any failed
 set -euo pipefail
@@ -39,6 +40,12 @@ flaky() {
   if ((try <= n)); then echo "$ERR" >&2; return 1; fi
   echo 'done'
 }
+# sh_not takes a command and succeeds when it fails for a reason of its own, never for a function or command it couldnt find
+sh_not() {
+  local out
+  out=$("$@" 2>&1) && return 1
+  ! grep -q "command not found" <<<"$out"
+}
 # tries prints how many times flaky ran, and starts the count again
 tries() { cat "$scratch/tries"; rm -f "$scratch/tries"; }
 
@@ -46,6 +53,16 @@ tries() { cat "$scratch/tries"; rm -f "$scratch/tries"; }
 ERR='Unable to connect to the server: net/http: TLS handshake timeout'
 expect "kube retries a TLS handshake timeout" test "$(retry kube 30 -- flaky 2 2>/dev/null)" = "done"
 expect "kube tried three times" test "$(tries)" = 3
+
+# a namespace made while the control plane was paused has no default service account yet, the pod is retried until the controller makes it
+ERR='Error from server (Forbidden): error when creating "apps.yaml": pods "web" is forbidden: error looking up service account sd-apps/default: serviceaccount "default" not found'
+expect "kube retries a missing default service account" test "$(retry kube 30 -- flaky 2 2>/dev/null)" = "done"
+expect "kube tried it three times" test "$(tries)" = 3
+
+# a named service account that doesnt exist is a real error, not a lag
+ERR='Error from server (Forbidden): error when creating "apps.yaml": pods "web" is forbidden: error looking up service account sd-apps/shop: serviceaccount "shop" not found'
+retry kube 30 -- flaky 5 >/dev/null 2>&1 && say "FAILED: missing named service account passed" && fails=$((fails + 1))
+expect "kube tried a missing named service account once" test "$(tries)" = 1
 
 # an error that isnt transient for the class fails at once
 ERR='Error from server (NotFound): deployments.apps "hello" not found'
@@ -83,8 +100,8 @@ expect "and the input wasnt empty" test -s "$scratch/input.2"
 tries >/dev/null
 expect "e2e_reads_stdin finds -f -" e2e_reads_stdin kubectl apply -f -
 expect "e2e_reads_stdin finds --filename=-" e2e_reads_stdin kubectl apply --filename=-
-# not takes a command and succeeds when it fails
-not() { ! "$@"; }
+# not takes a command and succeeds when it fails, as sh_not
+not() { sh_not "$@"; }
 expect "e2e_reads_stdin skips a file" not e2e_reads_stdin kubectl apply -f x.yaml
 
 # a pinned input whose download meets a GitHub 503 is fetched again until it lands, and a 404 fails at once with nothing left behind
@@ -790,6 +807,186 @@ for b in "$BASH" /bin/bash; do
   expect "the cleanup still gets the run's status, on $b" term_race "$b" 3
 done
 unset -f kubectl
+
+
+# a cloud read tells a thing that doesnt exist from a read that failed, which is tried again and never passes as gone
+export E2E_CLI_DEADLINE=30
+ERR='An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id shop does not exist'
+rc=0
+e2e_read "$e2e_cfn_gone" flaky 5 >/dev/null 2>&1 || rc=$?
+expect "a thing that doesnt exist is told apart" test "$rc" = 3
+expect "and read once" test "$(tries)" = 1
+ERR='An error occurred (InternalFailure): try later'
+expect "a failed read is tried again until it works" test "$(e2e_read "$e2e_cfn_gone" flaky 2 2>/dev/null)" = "done"
+expect "three reads" test "$(tries)" = 3
+rc=0
+E2E_CLI_DEADLINE=1 E2E_RETRY_FIRST_PAUSE=1 e2e_read "$e2e_cfn_gone" flaky 99 >/dev/null 2>&1 || rc=$?
+expect "a read that keeps failing fails, it isnt gone" test "$rc" = 1
+tries >/dev/null
+unset E2E_CLI_DEADLINE
+
+# cluster.sh with a fake aws on PATH, where FAKE_STACK is what the cluster's stack read answers, the reaper stack is there
+mkdir -p "$scratch/bin"
+cat >"$scratch/bin/aws" <<'SH'
+#!/usr/bin/env bash
+echo "aws $*" >>"$FAKE_AWS_LOG"
+case "$*" in
+  *"describe-stacks --stack-name setdrift-reaper "*) echo arn:aws:shop ;;
+  # the restore cluster's stack is gone
+  *"describe-stacks --stack-name shop-restore "*) echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id shop-restore does not exist" >&2; exit 254 ;;
+  *describe-stacks*)
+    case $FAKE_STACK in
+      missing) echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id shop does not exist" >&2; exit 254 ;;
+      fail) echo "An error occurred (InternalFailure): try later" >&2; exit 254 ;;
+      *) echo "$FAKE_STACK" ;;
+    esac ;;
+  *"sts get-caller-identity"*) echo arn:aws:iam::000000000000:user/shop ;;
+  *describe-volumes*) echo "${FAKE_VOLS:-}" ;;
+  *delete-volume*) [[ ${FAKE_DELVOL:-} != fail ]] || { echo "An error occurred (VolumeInUse): vol-1 is in use" >&2; exit 254; } ;;
+esac
+SH
+chmod +x "$scratch/bin/aws"
+# cluster takes FAKE_STACK and a command of cluster.sh, and runs it with the fake aws, its output in scratch/cluster.out
+cluster() {
+  : >"$scratch/aws.log"
+  PATH=$scratch/bin:$PATH FAKE_AWS_LOG=$scratch/aws.log FAKE_STACK=$1 XDG_CACHE_HOME=$scratch/cache E2E_CLUSTER=shop E2E_CLI_DEADLINE=2 E2E_RETRY_FIRST_PAUSE=1 \
+    bash "$here/cluster.sh" "$2" >"$scratch/cluster.out" 2>&1
+}
+expect "cluster status says a missing stack is NONE" cluster missing status
+expect "as NONE" grep -q '^stack shop: NONE' "$scratch/cluster.out"
+cluster fail status || true
+expect "cluster status never says NONE for a stack it couldnt read" grep -q "^stack shop: unknown" "$scratch/cluster.out"
+expect "cluster down passes when the stack doesnt exist" cluster missing down
+down_unread() { ! cluster fail down && grep -q "may be left and billing" "$scratch/cluster.out"; }
+expect "cluster down fails when the stack cant be read, and says what may be left" down_unread
+up_unread() { ! cluster fail up && grep -q "couldn't read the stack shop" "$scratch/cluster.out" && ! grep -qE "put-parameter|deploy" "$scratch/aws.log"; }
+expect "cluster up creates nothing when the stack cant be read" up_unread
+down_failed_restore() { ! cluster DELETE_FAILED down && grep -q "Values=shop-restore" "$scratch/aws.log"; }
+expect "cluster down fails on a stack left DELETE_FAILED, and still deletes the restore cluster's volumes" down_failed_restore
+down_volume_kept() { ! FAKE_VOLS=vol-1 FAKE_DELVOL=fail cluster missing down; }
+expect "cluster down fails when a claim volume isnt deleted" down_volume_kept
+down_volume_deleted() { FAKE_VOLS=vol-1 cluster missing down && grep -q "delete-volume --volume-id vol-1" "$scratch/aws.log"; }
+expect "cluster down deletes a claim volume and passes" down_volume_deleted
+
+# the reads of aks.sh and gke.sh that decide a wait or a delete, taken from the scripts themselves
+# take takes a script and a function name and defines that function, the sed program in a variable since bash 3.2 expands its braces inside "$(...)"
+take() {
+  local prog src
+  if grep -q "^$2() {.*}\$" "$here/$1"; then prog="/^$2() {.*}\$/p"; else prog="/^$2() {/,/^}/p"; fi
+  src=$(sed -n "$prog" "$here/$1")
+  eval "$src"
+  # checking if the function came out of the script, if not every case on it would pass or fail for the wrong reason, so the test stops
+  declare -F "$2" >/dev/null || { say "FAILED: take found no function $2 in $1"; exit 1; }
+}
+take aks.sh az_gone
+take aks.sh cluster_busy
+take gke.sh cluster_gone
+take gke.sh cluster_quiet
+take gke.sh cluster_ops
+# read by the functions taken above
+# shellcheck disable=SC2034
+account=shop rg=shop-rg name=shop-404 project=shop zone=us-central1-a
+az() { echo "$ERR" >&2; return 1; }
+gcloud() { echo "$ERR" >&2; return 1; }
+export E2E_CLI_DEADLINE=1
+ERR='ERROR: (ResourceNotFound) The Resource was not found.'
+expect "a resource Azure says doesnt exist is gone" az_gone shop-id
+ERR="ERROR: (SubscriptionNotFound) The subscription 'shop' could not be found."
+expect "a subscription az cant find isnt a resource gone" sh_not az_gone shop-id
+expect "a cluster that cant be read counts as busy" cluster_busy
+az() { echo Succeeded; }
+expect "a cluster that settled isnt busy" sh_not cluster_busy
+az() { echo "$ERR" >&2; return 1; }
+ERR="ERROR: (gcloud.container.clusters.describe) There was a problem refreshing your auth tokens, the config of shop-404 was not loaded"
+expect "a cluster whose name holds 404 isnt gone on another error" sh_not cluster_gone
+expect "operations that cant be listed arent quiet" sh_not cluster_quiet
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/shop/zones/us-central1-a/clusters/shop-404."
+expect "a cluster GKE says isnt in its project and zone is gone" cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/shop/locations/us-central1-a/clusters/shop-404. Could not find [shop-404] in [us-central1-a]."
+expect "and GKE's locations form of it too" cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/shop/zones/us-east1-b/clusters/shop-404."
+expect "a cluster not found in another zone isnt gone" sh_not cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/acme/zones/us-central1-a/clusters/shop-404."
+expect "a cluster not found in another project isnt gone" sh_not cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/shop/zones/us-central1-a/clusters/shop-4040."
+expect "another cluster not found isnt this one gone" sh_not cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) NOT_FOUND: Requested entity was not found."
+expect "a not found that doesnt name the cluster isnt gone" sh_not cluster_gone
+gcloud() { :; }
+expect "no running operation is quiet" cluster_quiet
+gcloud() { echo operation-1; }
+expect "a running operation isnt quiet" sh_not cluster_quiet
+unset -f az gcloud take
+unset E2E_CLI_DEADLINE
+
+# e2e_none_left, and the cleanup checks of agent.sh, matrix-steps.sh and split-steps.sh that use it, with a kubectl that fails on cue
+# FAKE_GET is what a kubectl get prints, or fail for a lost API server, every other kubectl call passes
+kubectl() {
+  case " $* " in
+    *" get "*) [[ $FAKE_GET != fail ]] || { echo "Unable to connect to the server: dial tcp: i/o timeout" >&2; return 1; }; [[ -z $FAKE_GET ]] || printf '%s\n' "$FAKE_GET" ;;
+  esac
+}
+helm() { :; }
+listed() { FAKE_GET=$1 e2e_none_left "$2" kubectl get namespaces -o name >/dev/null 2>&1; }
+expect "nothing listed is nothing left" listed "" ""
+expect "a list that cant be read isnt nothing left" sh_not listed fail ""
+expect "a list with a line is something left" sh_not listed namespace/sd-apps ""
+expect "a line the pattern matches is something left" sh_not listed $'namespace/default\nnamespace/sd-apps' '^namespace/sd-'
+expect "lines the pattern doesnt match are nothing left" listed namespace/default '^namespace/sd-'
+# agent_down, its namespaces checked with a read that must work
+agent_gone() (
+  # shellcheck source=agent.sh
+  source "$here/agent.sh"
+  context=shop work=$scratch
+  check() { shift; "$@"; }
+  FAKE_GET=$1 agent_down >/dev/null 2>&1
+)
+expect "agent down passes when its namespaces are gone" agent_gone ""
+expect "agent down fails when its namespaces cant be read" sh_not agent_gone fail
+expect "agent down fails when a namespace is left" sh_not agent_gone namespace/setdrift-agent
+# agent_cleanup, its Artifact Registry repository gone only when a list that works leaves it out, FAKE_REPOS what the list prints or fail
+repo_gone() (
+  # shellcheck source=agent.sh
+  source "$here/agent.sh"
+  agent_repo=setdrift-e2e-agent-1 project=shop zone=us-central1-a
+  agent_pf_stop() { :; }
+  gcloud() {
+    [[ "$1 $2 $3" == "artifacts repositories list" ]] || return 0
+    [[ $FAKE_REPOS != fail ]] || { echo "ERROR: (gcloud.artifacts.repositories.list) UNAVAILABLE: try later" >&2; return 1; }
+    [[ -z $FAKE_REPOS ]] || printf '%s\n' "$FAKE_REPOS"
+  }
+  E2E_CLI_DEADLINE=1 FAKE_REPOS=$1 agent_cleanup >/dev/null 2>&1
+)
+expect "the agent's repository is gone when the list leaves it out" repo_gone projects/shop/locations/us-central1/repositories/setdrift-e2e-agent-10
+expect "the agent's repository isnt gone when the list names it" sh_not repo_gone projects/shop/locations/us-central1/repositories/setdrift-e2e-agent-1
+expect "the agent's repository isnt gone when the list fails" sh_not repo_gone fail
+# matrix_reset, its wait for the namespaces to go, on a clock that moves 5 minutes a read
+reset_done() (
+  # shellcheck source=matrix-steps.sh
+  source "$here/matrix-steps.sh"
+  MATRIX_DIR=$scratch e2e_root=$scratch
+  : >"$scratch/baseline-aks.txt"
+  ctx_of() { echo shop; }
+  sleep() { :; }
+  date() { local t; t=$(cat "$scratch/clock" 2>/dev/null || echo 0); echo $((t + 300)) >"$scratch/clock"; echo "$t"; }
+  rm -f "$scratch/clock"
+  FAKE_GET=$1 matrix_reset aks >/dev/null 2>&1
+)
+expect "matrix reset passes when the namespaces are gone" reset_done namespace/default
+expect "matrix reset fails when the namespaces cant be read" sh_not reset_done fail
+expect "matrix reset fails when a namespace is left" sh_not reset_done namespace/sd-apps
+# split_remove, its wait for the volumes of its claim to go
+split_gone() (
+  # shellcheck source=split-steps.sh
+  source "$here/split-steps.sh"
+  context=shop
+  sleep() { :; }
+  FAKE_GET=$1 split_remove >/dev/null 2>&1
+)
+expect "split remove passes when its volumes are gone" split_gone ""
+expect "split remove fails when the volumes cant be read" sh_not split_gone fail
+expect "split remove fails when a volume is left" sh_not split_gone pvc-1
+unset -f kubectl helm
 
 if ((fails > 0)); then
   say "$fails failed"

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -36,6 +37,9 @@ const (
 	Equivalent = "equivalent"
 	// LeaveOut leaves the object or setting out of the translation, and RESTORE.md lists it
 	LeaveOut = "leave-out"
+	// Encrypted writes a class asking for encryption at rest, the secure default, AccountDefault leaves it to the target account's default encryption
+	Encrypted      = "encrypted"
+	AccountDefault = "account-default"
 	// Require has setdrift verify fail on a target that doesnt enforce the export's NetworkPolicies
 	Require = "require"
 	// AcceptUnenforced lets verify pass on a target that doesnt enforce them, for an emergency, said loudly every run
@@ -76,7 +80,7 @@ const DefaultClassFeature = "default-class"
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
 // choices are every choice a decision can take, a decision's own options are some of them
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, MultiAZ, SingleZone, NoIdentity, BelowSource, WithNodes, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain}
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, MultiAZ, SingleZone, NoIdentity, BelowSource, WithNodes, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain, Encrypted, AccountDefault, AsWritten, DropKeys, WriteRanges}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
@@ -213,6 +217,8 @@ func (d Decision) Subject() string {
 		return "StorageClass " + rest + "'s disk type"
 	case "storage-per-gib":
 		return "StorageClass " + rest + "'s IOPS per GiB"
+	case "storage-min-size":
+		return "StorageClass " + rest + "'s smallest claims"
 	case "storage-built":
 		return "the cloud storage StorageClass " + rest + "'s driver built"
 	case "ingress":
@@ -448,11 +454,13 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	variant := variantOf(tgt, src.Profile)
 	r.Variant = variant
 	tgt = withVariant(withProfile(tgt, src.Profile), variant)
+	// invoking withZones for the classes written on a target whose zones the profile doesnt name, its defined in variant.go
+	tgt, nonZonal := withZones(tgt, src.Profile)
 	chosen := map[string]Decision{}
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, lbServices: loadBalancerServices(objs), zones: src.Zones, zonesRead: src.ZonesRead, kubeVersion: src.KubernetesVersion, srcClasses: src.StorageClasses, profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, lbServices: loadBalancerServices(objs), zones: src.Zones, zonesRead: src.ZonesRead, kubeVersion: src.KubernetesVersion, srcClasses: src.StorageClasses, claimGi: claimGiOf(objs), vacs: vacsOf(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, nonZonal: nonZonal}
 	t.claimMin, t.claimMax = claimSizes(objs)
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
@@ -491,10 +499,22 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 			t.frontendConfigs[qualified(o)] = o.Object
 		}
 	}
-	for _, o := range objs {
-		// invoking object to work out one object's patch and decisions, its defined below
-		t.object(o)
+	// the VolumeAttributesClasses come first, so whether one is left out is known when a StorageClass whose claims name it is compared, whatever order the export lists them in
+	for _, first := range []bool{true, false} {
+		for _, o := range objs {
+			if isVAC(o) == first {
+				// invoking object to work out one object's patch and decisions, its defined below
+				t.object(o)
+			}
+		}
 	}
+	// invoking providerClass and storeIdentities, now that every ServiceAccount's identity is decided, for a secret store whose ServiceAccount has another cloud's identity than it reads, theyre defined in secretidentity.go
+	for _, o := range t.spcs {
+		t.providerClass(o, objs)
+	}
+	t.storeIdentities(objs)
+	// invoking vacClaims to take a left-out VolumeAttributesClass's name off its claims, its defined in vac.go
+	t.vacClaims(objs)
 	// invoking idleDefaults to say once that the load balancer idle timeout default changes, its defined below
 	t.idleDefaults()
 	// invoking httpsBackends, ingressClassObjects and defaultDeny for what the Ingresses' backends, the target variant's IngressClass and default-deny Pods need, theyre defined in access.go and defaultdeny.go
@@ -567,6 +587,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 		}
 		// invoking labelPod for the label the target cloud's webhook needs when the profile gave the ServiceAccount an identity, its defined in mapping.go
 		t.labelPod(o, base, sa)
+		// invoking secretDrivers to move inline volumes off another platform's managed Secrets Store driver, its defined in secretdrivers.go
+		t.secretDrivers(&r.Patches[t.patchOf(o)], o, base)
 	}
 	// invoking applyObjects for the profile's exceptions for single objects, last so they win over the layers below, its defined in mapping.go
 	t.applyObjects(objs)
@@ -626,22 +648,28 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 }
 
 // claimSizes gives back the smallest and the largest size each StorageClass's claims ask for, in GiB rounded up, from claims, StatefulSets' claim templates and ephemeral volumes
-// the claims that name no class are under "", for the class written for the source's default
+// a claim with no storageClassName counts for each class the source marks default, as claimClasses gives them, and under "" too, for the class written for the source's default
 func claimSizes(objs []*unstructured.Unstructured) (least, most map[string]int) {
 	least, most = map[string]int{}, map[string]int{}
+	classes := claimClasses(objs)
 	note := func(spec map[string]any) {
-		cls, _ := spec["storageClassName"].(string)
 		size, _, _ := unstructured.NestedString(spec, "resources", "requests", "storage")
 		q, err := resource.ParseQuantity(size)
 		if err != nil {
 			return
 		}
 		gi := int((q.Value() + (1 << 30) - 1) >> 30)
-		if cur, ok := least[cls]; !ok || gi < cur {
-			least[cls] = gi
+		keys := classes(spec)
+		if cls, _ := spec["storageClassName"].(string); cls == "" {
+			keys = append(keys, "")
 		}
-		if cur, ok := most[cls]; !ok || gi > cur {
-			most[cls] = gi
+		for _, cls := range keys {
+			if cur, ok := least[cls]; !ok || gi < cur {
+				least[cls] = gi
+			}
+			if cur, ok := most[cls]; !ok || gi > cur {
+				most[cls] = gi
+			}
 		}
 	}
 	// invoking claimsOf for every claim of the export, its defined in misshapen.go
@@ -649,6 +677,81 @@ func claimSizes(objs []*unstructured.Unstructured) (least, most map[string]int) 
 		note(c.spec)
 	}
 	return least, most
+}
+
+// vacsOf gives back the export's VolumeAttributesClasses, by name, only Kubernetes' own in storage.k8s.io, a kind of that name in another group isn't one
+func vacsOf(objs []*unstructured.Unstructured) map[string]*unstructured.Unstructured {
+	out := map[string]*unstructured.Unstructured{}
+	for _, o := range objs {
+		if isVAC(o) {
+			out[o.GetName()] = o
+		}
+	}
+	return out
+}
+
+// isVAC tells if an object is a VolumeAttributesClass, Kubernetes' own in storage.k8s.io
+func isVAC(o *unstructured.Unstructured) bool {
+	return o.GetKind() == "VolumeAttributesClass" && o.GroupVersionKind().Group == "storage.k8s.io"
+}
+
+// ownPrefix begins the reason carry gives for the source class's own baseline, which raise takes out when it replaces the value
+const ownPrefix = "the source class's own"
+
+// vacSet is what a VolumeAttributesClass written for the target sets, iops and thr true for each it sets
+type vacSet struct{ iops, thr bool }
+
+// claimAt is one size a claim of a class asks for, in GiB rounded up, 0 when SetDrift can't read it, with the VolumeAttributesClass it names, empty for none
+type claimAt struct {
+	gi  int
+	vac string
+}
+
+// claimGiOf takes the objects and gives back the sizes, in GiB rounded up, and VolumeAttributesClasses, the claims of each StorageClass ask for, by class name, each once and sorted
+// the claims are the PersistentVolumeClaims and the claim templates claimsOf reads, a StatefulSet's among them, a size SetDrift can't read is 0, which asks when the class goes by size
+func claimGiOf(objs []*unstructured.Unstructured) map[string][]claimAt {
+	out := map[string][]claimAt{}
+	classes := claimClasses(objs)
+	for _, c := range claimsOf(objs) {
+		vac, _ := c.spec["volumeAttributesClassName"].(string)
+		size, _, _ := unstructured.NestedString(c.spec, "resources", "requests", "storage")
+		gi := 0
+		if q, err := resource.ParseQuantity(size); err == nil {
+			// rounding up, the disk holding the claim is never smaller than it
+			gi = int((q.Value() + (1 << 30) - 1) >> 30)
+		}
+		at := claimAt{gi: gi, vac: vac}
+		for _, cls := range classes(c.spec) {
+			if !slices.Contains(out[cls], at) {
+				out[cls] = append(out[cls], at)
+				slices.SortFunc(out[cls], func(a, b claimAt) int { return cmp.Or(cmp.Compare(a.gi, b.gi), strings.Compare(a.vac, b.vac)) })
+			}
+		}
+	}
+	return out
+}
+
+// claimClasses takes the objects and gives back what tells the StorageClasses a claim's spec provisions with, the one it names,
+// or with no storageClassName the source's default classes, those the export marks default, all of them when it marks several, as either may take it,
+// marked by storageclass.kubernetes.io/is-default-class or the beta storageclass.beta.kubernetes.io/is-default-class, which Kubernetes still honors
+// a storageClassName of "" asks for no class, a volume bound by hand, so it's none
+func claimClasses(objs []*unstructured.Unstructured) func(spec map[string]any) []string {
+	var defaults []string
+	for _, o := range objs {
+		if o.GetKind() == "StorageClass" && o.GroupVersionKind().Group == "storage.k8s.io" && (o.GetAnnotations()[defaultClassAnnotation] == "true" || o.GetAnnotations()[betaDefaultClassAnnotation] == "true") {
+			defaults = append(defaults, o.GetName())
+		}
+	}
+	return func(spec map[string]any) []string {
+		v, named := spec["storageClassName"]
+		if !named || v == nil {
+			return defaults
+		}
+		if cls, _ := v.(string); cls != "" {
+			return []string{cls}
+		}
+		return nil
+	}
 }
 
 // patchKey orders patches by kind, namespace and name
@@ -670,6 +773,12 @@ type translator struct {
 	storeUsers map[string][]storeUser
 	// claimMin and claimMax are the smallest and largest size, in GiB rounded up, a claim of each StorageClass asks for, by class name, "" for the claims that name none
 	claimMin, claimMax map[string]int
+	// claimGi are the sizes, in GiB rounded up, and VolumeAttributesClasses the claims of each StorageClass ask for, by class name, sorted, claimGiOf gives them
+	claimGi map[string][]claimAt
+	// vacs are the export's VolumeAttributesClasses, by name
+	vacs map[string]*unstructured.Unstructured
+	// vacSets are what each VolumeAttributesClass written for the target sets, its IOPS and its throughput, by name, volumeAttributesClass records them
+	vacSets map[string]vacSet
 	// profile is the target profile, nil when there's none
 	profile *targetprofile.Profile
 	// comps are what the translation knows of the source's components, for a Service a class mutator's webhook may change
@@ -728,6 +837,8 @@ type translator struct {
 	ingressMoved bool
 	// httpsSvc are the backend Services that speak HTTPS where only some of an Ingress's backends do, given the target's backend protocol after the objects
 	httpsSvc []*unstructured.Unstructured
+	// unknown is what the target-access decision did to the object being translated, from an export that doesn't say its cloud, read by its handler
+	unknown unknownKeys
 	// cloudRead tells if the export read the source's cloud, --cloud
 	cloudRead bool
 	// podIdentity is the role an EKS Pod Identity association gives each ServiceAccount, by namespace/name, from what --cloud read
@@ -738,6 +849,14 @@ type translator struct {
 	direct map[string][]string
 	// saidEnv are the injected env vars whose caveat a note said already
 	saidEnv map[string]bool
+	// nonZonal are the target's tiers written with the class any VM takes, the profile naming no zones, with the zonal-only type each has otherwise, like PremiumV2_LRS
+	nonZonal map[string]string
+	// vacOut are the VolumeAttributesClasses left out, by name, whose claims vacClaims takes the name off
+	vacOut []string
+	// spcs are the SecretProviderClasses, decided once every ServiceAccount's identity is, by providerClass in secretidentity.go
+	spcs []*unstructured.Unstructured
+	// stores are the External Secrets stores and the cloud each reads on the target, for storeIdentities in secretidentity.go
+	stores []storeUse
 }
 
 // capMap gives back the capability map the translation was made with, the embedded one for a Result made another way, like a test's
@@ -826,13 +945,16 @@ func (t *translator) object(o *unstructured.Unstructured) {
 	}
 	// an object whose kind belongs to another platform, like an EC2NodeClass, has nothing to run it here
 	if owners := t.m.GroupOwners(gvk.Group); t.foreign(owners) {
-		what := fmt.Sprintf("%s (%s) is %s object: no %s controller serves or acts on it", ref, gvk.Group, text.A(names(t.m, owners)), t.tgt.Name)
+		what := fmt.Sprintf("%s (%s) is %s object: no %s controller serves or acts on it. keep-source keeps it in the translation as written, for its CRD and controller installed on %s; leave-out leaves it out", ref, gvk.Group, text.A(names(t.m, owners)), t.tgt.Name, t.tgt.Name)
 		switch t.decide(Decision{Feature: "object/" + gvk.Kind + "/" + qualified(o), What: what, Options: []string{KeepSource, LeaveOut}, Basis: Fingerprint(o.Object)}) {
-		case KeepSource, LeaveOut:
+		// keep-source keeps the object, what reads it, like a Deployment's envFrom of the ConfigMap its controller makes, still works where that controller runs
+		case KeepSource:
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s (%s) is kept as written, as decided (keep-source). It applies only once its CRD is installed on %s, and does nothing until its controller runs there", ref, gvk.Group, t.tgt.Name))
+		case LeaveOut:
 			p.Delete = true
 			p.Why = append(p.Why, "left out of the translation, as decided: "+what)
+			t.r.Patches = append(t.r.Patches, p)
 		}
-		t.r.Patches = append(t.r.Patches, p)
 		return
 	}
 
@@ -870,6 +992,9 @@ func (t *translator) object(o *unstructured.Unstructured) {
 		}
 	}
 
+	// invoking unknownSourceKeys for the target's own keys on a Service, Ingress or Gateway from an export that doesn't say its cloud, before any handler, so no path of one skips it, its defined in access.go
+	// the handler reads the object as the decision leaves it
+	o, t.unknown = t.unknownSourceKeys(&p, ref, o)
 	// invoking the kind's handler, if translate has one for it, theyre registered in handlers below
 	if h := handlers[gvk.Group+"/"+gvk.Kind]; h != nil {
 		h(t, &p, ref, o)
@@ -897,7 +1022,8 @@ var handlers = map[string]handler{
 	"networking.k8s.io/Ingress":                      (*translator).ingress,
 	"networking.k8s.io/IngressClass":                 (*translator).ingressClass,
 	"snapshot.storage.k8s.io/VolumeSnapshotClass":    (*translator).snapshotClass,
-	"secrets-store.csi.x-k8s.io/SecretProviderClass": (*translator).secretProviderClass,
+	"storage.k8s.io/VolumeAttributesClass":           (*translator).volumeAttributesClass,
+	"secrets-store.csi.x-k8s.io/SecretProviderClass": func(t *translator, _ *Patch, _ string, o *unstructured.Unstructured) { t.spcs = append(t.spcs, o) },
 	karpenterGroup + "/NodePool":                     (*translator).nodePool,
 }
 
@@ -1134,6 +1260,10 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	tt, why = t.promoteTier(tt, why, iops)
 	tt, why = t.fallbackTier(p, tt, why)
 	var stop bool
+	// invoking minSize for the choice a claim under the target class's smallest size needs, when it has no fallback, its defined below
+	if why, stop = t.minSize(p, ref, c, tt, why); stop {
+		return
+	}
 	// checking if the mode keeps the source's floor, if so the class is raised to the lowest tier that holds its IOPS and throughput, else the user decides, its defined below
 	if t.mode == ModeSourceFloor {
 		if tt, why, stop = t.storageFloor(p, ref, c, src, tt, params, why, iops, thr); stop {
@@ -1151,6 +1281,10 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	if r := t.redundantTier(src, tt, iops, thr); zoned && r != nil {
 		keepZones, tt = true, r
 		why = append(why, fmt.Sprintf("its disks stay in several zones (%s on the source), as --mode source-floor asks", zone))
+	}
+	// checking if the tier's own class attaches only to VMs in a zone and the profile names none, if so the class any VM takes is written, withZones in variant.go chose it
+	if zonal, ok := t.nonZonal[tt.Tier]; ok {
+		why = append(why, fmt.Sprintf("it's %s, not %s: %s attaches only to VMs in a zone in most regions, and the target profile names no zones. Name the target's zones in target.zones to write %s, with the IOPS and throughput it can set", tt.Class.Parameters[tt.Parameter], zonal, zonal, zonal))
 	}
 	// invoking specialTier for the choice a tier whose disks need nodes most clusters don't have needs, like Hyperdisk Extreme's, its defined below, before perGiB and builtStorage so they read the tier written
 	if tt, why, stop = t.specialTier(p, ref, c, tt, why); stop {
@@ -1170,16 +1304,29 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	// invoking unreadPerf to say the performance settings that aren't numbers, and carry to set the IOPS and throughput on the target's class, or say why they couldn't, theyre defined below
 	t.unreadPerf(ref, src, tt, params)
-	why = append(why, t.carry(ref, src, tt, params, newParams, iops, thr)...)
-	// invoking carryBase for the source's baseline where it sets none and the target's is less, fit for a disk the cloud takes, and sizeNote for performance that went by size, theyre defined below
-	why = append(why, t.carryBase(src, tt, newParams, iops, thr)...)
-	// invoking costNote, for what's written above the target's free baseline, and derivedNote, for a throughput that followed the source's IOPS, theyre defined below
+	// the source class's own baseline carries where it sets none, unless the mode takes the target's defaults or its disk's performance goes by its size, whose table sizeFloor reads
+	srcTr := &t.tgt.Translate
+	if sp := t.m.For(t.from); sp != nil {
+		srcTr = &sp.Translate
+	}
+	own := t.mode != ModeTargetDefaults && ownBaseline(src, gives(srcTr, src, params, 0, false))
+	carried, cut := t.carry(ref, src, tt, params, newParams, iops, thr, t.classClaims(t.claimGi[qualifiedName(p)]), false, own)
+	why = append(why, carried...)
+	// invoking sizeFloor for the choice a class that gives less than the source at its claims' sizes needs, like gp3's 3,000 IOPS on a small Premium SSD, or whose carried values its smallest claim can't take, its defined below
+	if why, stop = t.sizeFloor(p, ref, c, false, srcTr, src, tt, params, newParams, why, cut); stop {
+		return
+	}
+	// invoking costNote, for what's written above the target's free baseline, perNodeNote, for a baseline the node's disks share, derivedNote, for a throughput that followed the source's IOPS, and attachNote, for what a node needs, theyre defined below
 	t.costNote(ref, tt, newParams)
-	t.fit(ref, src, tt, newParams, iops, thr)
+	t.perNodeNote(ref, tt)
 	t.derivedNote(ref, src, tt, newParams, iops, thr)
-	t.sizeFit(ref, p.Name, tt, newParams)
 	t.attachNote(ref, tt)
+	// invoking sizeNote, under source-floor, for a source disk that went by its size, whose larger claims may need more, its defined below
 	t.sizeNote(ref, src, params)
+	// checking if a claim is under the smallest disk of a tier written above its fallback, as source-floor raises a class to hold its floor, if so its said, the cloud refuses it
+	if least, ok := t.claimMin[qualifiedName(p)]; ok && tt.MinSizeGi > 0 && least < tt.MinSizeGi && tt.Fallback != "" {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: a claim of it asks for %d GiB, and %s's %s disks are %d GiB at least, so %s refuses it and the claim stays Pending. Raise its claims to %d GiB or more", ref, least, t.tgt.Name, tt.Tier, tt.MinSizeGi, t.tgt.Name, tt.MinSizeGi))
+	}
 	// invoking hostCache and zoneSetting to say what the source's node cache and zone settings come to on the target, theyre defined below
 	why = append(why, t.hostCache(ref, src, params)...)
 	if !zoned {
@@ -1187,6 +1334,8 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	// invoking carryCSIParams to carry the parameters every driver reads and say what else doesnt come over, its defined below
 	t.carryCSIParams(ref, src, params, newParams)
+	// invoking encryption for the decision on the class's encryption at rest, its defined below
+	why = append(why, t.encryption(p, ref, c, tt, newParams)...)
 	// invoking allowedZones for the decision on a pin to the source's zones, its defined in zones.go
 	t.allowedZones(p, ref, c)
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/provisioner", Value: tt.Class.Provisioner})
@@ -1206,6 +1355,21 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	if strings.Contains(fmt.Sprint(tt.Class.Parameters), "<") {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", ref))
 	}
+}
+
+// encryption takes a class written with the target tier's encryption at rest asked for, and records the decision on it, encrypted by default, the secure choice
+// account-default takes the parameter off, for the target account's own EBS default encryption to decide, and gives back the reason
+func (t *translator) encryption(p *Patch, ref string, c map[string]any, tt *capability.StorageTier, newParams map[string]any) []string {
+	k := tt.Encryption
+	if k == "" || newParams[k] == nil {
+		return nil
+	}
+	what := fmt.Sprintf("%s is written for %s with %s: \"true\", so its volumes are encrypted at rest with the account's default key. encrypted keeps it, the secure default; account-default takes it off, and the volumes are encrypted only when the %s account turns on encryption by default", ref, t.tgt.Name, k, t.m.CloudName(t.to))
+	if t.decide(Decision{Feature: "storage-encryption/" + qualifiedName(p), What: what, Options: []string{Encrypted, AccountDefault}, Default: Encrypted, Basis: Fingerprint(c)}) == AccountDefault {
+		delete(newParams, k)
+		return []string{fmt.Sprintf("%s isn't set, as decided (account-default): the volumes are encrypted only when the account encrypts by default", k)}
+	}
+	return []string{fmt.Sprintf("%s: \"true\" encrypts its volumes at rest, the default in translate-decisions.yaml", k)}
 }
 
 // targetBuiltin takes a class and tells if its named like a class the target's clusters come with, answering for it when it is
@@ -1248,7 +1412,7 @@ func (t *translator) targetBuiltin(p *Patch, ref string, c map[string]any) bool 
 			differs = append(differs, fmt.Sprintf("parameters (%s)", formatParams(params)))
 		}
 	// checking if its another platform's stock class of the built-in's kind of storage, which the translation would write as the target's class of that kind
-	case t.foreign(t.m.ProvisionerOwners(prov)) && src != nil && capability.SameParams(params, src.Class.Parameters) && tier != "" && tier == bTier:
+	case t.foreign(t.m.ProvisionerOwners(prov)) && src != nil && stockParams(params, src) && tier != "" && tier == bTier:
 	case t.foreign(t.m.ProvisionerOwners(prov)) && tier != "" && tier == bTier:
 		differs = append(differs, fmt.Sprintf("parameters (%s)", formatParams(params)))
 	default:
@@ -1272,6 +1436,19 @@ func (t *translator) targetBuiltin(p *Patch, ref string, c map[string]any) bool 
 		p.Why = append(p.Why, fmt.Sprintf("left out, as decided: it has the name of %s, and its claims bind to that class", builtin))
 	}
 	return true
+}
+
+// stockParams tells if a class's parameters are the stock class SetDrift writes for its tier, with or without the tier's encryption at rest, like EKS's io2 with or without encrypted: "true", which a decision can take off
+func stockParams(params map[string]string, st *capability.StorageTier) bool {
+	if capability.SameParams(params, st.Class.Parameters) {
+		return true
+	}
+	if st.Encryption == "" {
+		return false
+	}
+	bare := maps.Clone(st.Class.Parameters)
+	delete(bare, st.Encryption)
+	return capability.SameParams(params, bare)
 }
 
 // classFieldsDiffer takes a StorageClass and the built-in class it's named like, and gives back each of its fields, besides its kind, name, driver and parameters, that differs from the built-in's, like reclaimPolicy=Retain
@@ -1369,36 +1546,77 @@ func (t *translator) promoteTier(tt *capability.StorageTier, why []string, iops 
 
 // fallbackTier takes the class's patch and the target tier, and gives back its fallback when a claim of the class asks for less than the target class gives, like gp3 for claims under st1's 125 GiB
 // why gets the reason when it does, else both come back as they were
+// a fallback that starts above the claim too falls back in turn, like Hyperdisk Extreme's to Hyperdisk Balanced, each tier at most once
 func (t *translator) fallbackTier(p *Patch, tt *capability.StorageTier, why []string) (*capability.StorageTier, []string) {
-	// checking if the target tier has a smallest size and a fallback
-	if tt.MinSizeGi > 0 && tt.Fallback != "" {
-		// checking if a claim of the class asks for less
-		if smallest, ok := t.claimMin[qualifiedName(p)]; ok && smallest < tt.MinSizeGi {
-			// checking if the profile has the fallback tier
-			if fb := t.targetTier(tt.Fallback); fb != nil {
-				why = append(why, fmt.Sprintf("a claim of this class asks for %d GiB, under the %d GiB the %s class starts at, so it becomes the %s class", smallest, tt.MinSizeGi, tt.Tier, fb.Tier))
-				tt = fb
-			}
+	smallest, ok := t.claimMin[qualifiedName(p)]
+	if !ok {
+		return tt, why
+	}
+	// invoking fallbackFor, its defined below
+	fb, said := t.fallbackFor(tt, smallest)
+	return fb, append(why, said...)
+}
+
+// fallbackFor takes a target tier and the smallest claim of a class, and gives back the tier its claims fit, following each fallback while the claim is under the tier's smallest size, with the reasons
+func (t *translator) fallbackFor(tt *capability.StorageTier, smallest int) (*capability.StorageTier, []string) {
+	var why []string
+	seen := map[string]bool{}
+	// checking if the target tier has a smallest size above the claim and a fallback the profile has, not taken already
+	for tt.MinSizeGi > 0 && smallest < tt.MinSizeGi && tt.Fallback != "" && !seen[tt.Fallback] {
+		fb := t.targetTier(tt.Fallback)
+		if fb == nil {
+			break
 		}
+		seen[tt.Tier] = true
+		why = append(why, fmt.Sprintf("a claim of this class asks for %d GiB, under the %d GiB the %s class starts at, so it becomes the %s class", smallest, tt.MinSizeGi, tt.Tier, fb.Tier))
+		tt = fb
 	}
 	return tt, why
+}
+
+// minSize takes a class whose target tier starts above its smallest claim and has no fallback, like Hyperdisk Balanced's 4 GiB, and has the user choose, with no default,
+// as the cloud refuses the smaller claims, so they'd stay Pending: as-is writes the class, and you make those claims larger, leave-out takes the class out, stop is true when its left out
+func (t *translator) minSize(p *Patch, ref string, c map[string]any, tt *capability.StorageTier, why []string) ([]string, bool) {
+	smallest, ok := t.claimMin[qualifiedName(p)]
+	if !ok || tt.MinSizeGi == 0 || smallest >= tt.MinSizeGi {
+		return why, false
+	}
+	class := fmt.Sprint(tt.Class.Parameters[tt.Parameter])
+	what := fmt.Sprintf("%s has a claim of %d GiB, and %s's %s class, %s, starts at %d GiB, so %s refuses the claims under it and they stay Pending. as-is writes the class, and you make those claims %d GiB or larger; leave-out takes the class out", ref, smallest, t.tgt.Name, tt.Tier, class, tt.MinSizeGi, t.tgt.Name, tt.MinSizeGi)
+	switch t.decide(Decision{Feature: "storage-min-size/" + qualifiedName(p), What: what, Options: []string{AsIs, LeaveOut}, Basis: Fingerprint([]any{c, smallest})}) {
+	case LeaveOut:
+		p.Delete = true
+		p.Why = append(p.Why, "left out, as decided: "+what)
+		return why, true
+	case AsIs:
+		why = append(why, fmt.Sprintf("written as %s, as decided, its claims under %d GiB to be made larger by hand", class, tt.MinSizeGi))
+	}
+	return why, false
 }
 
 // carryCSIParams takes the source class's parameters and the target class's, and copies over the CSI parameters every driver reads, like the filesystem type
 // anything else of the source's that its tier doesnt know is said in a note, not dropped silently
 func (t *translator) carryCSIParams(ref string, src *capability.StorageTier, params map[string]string, newParams map[string]any) {
-	var dropped []string
+	var dropped, defaults []string
 	for _, k := range slices.Sorted(maps.Keys(params)) {
 		switch {
 		case strings.HasPrefix(k, "csi.storage.k8s.io/"):
 			newParams[k] = params[k]
 		case !sourceKnows(src, k):
 			dropped = append(dropped, k+"="+params[k])
+			// invoking keyDefault for what the source's driver did with it, where its docs say otherwise, its defined in cloudkeys.go
+			if d := t.keyDefault([]platform.Distribution{t.from}, k); d != "" {
+				defaults = append(defaults, d)
+			}
 		}
 	}
-	// checking if any setting didnt carry, if so the note names them
+	// checking if any setting didnt carry, if so the note names them, with what the source's code did with any its docs get wrong
 	if len(dropped) > 0 {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's settings %s don't carry over to %s's class: set what the workload needs by hand, like encryption with a key of the target cloud's", ref, strings.Join(dropped, ", "), t.tgt.Name))
+		note := fmt.Sprintf("%s's settings %s don't carry over to %s's class: set what the workload needs by hand, like encryption with a key of the target cloud's", ref, strings.Join(dropped, ", "), t.tgt.Name)
+		if len(defaults) > 0 {
+			note += ". " + strings.Join(defaults, ". ")
+		}
+		t.r.Notes = append(t.r.Notes, note)
 	}
 }
 
@@ -1413,6 +1631,12 @@ func (t *translator) defaultClassMark(p *Patch, ann map[string]any) {
 		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(defaultClassAnnotation)})
 		p.Why = append(p.Why, fmt.Sprintf("no longer marked the default class: %s keeps its own default, and two defaults would make claims that name no class land on either", t.tgt.Name))
 	}
+}
+
+// ownBaseline takes a source class's tier and what its disks give, and tells if its own baseline is what they had where it sets none, so carry writes it
+// a disk whose performance goes by its size is read at each claim by sizeFloor, and one whose type is picked when it's made, like GKE's dynamic, has no baseline of its own
+func ownBaseline(src *capability.StorageTier, s diskPerf) bool {
+	return !s.sized && !src.TypeUnknown
 }
 
 // zoneRedundancy takes a class whose source keeps its disks in several zones on a target that keeps each in one, and records what happens to its redundancy
@@ -1526,6 +1750,464 @@ func (t *translator) storageFloor(p *Patch, ref string, c map[string]any, src, t
 	return tt, why, false
 }
 
+// diskPerf is what a class gives a disk of one size, its IOPS and its throughput in bytes a second, each ok false when the map doesn't say
+// sized is true when its type's performance goes by its size, and described when the map says anything of its performance, a share's tier says nothing
+// limited is true when, at its size, a disk of a class that sets its performance gets less than the class sets or its baseline, like Hyperdisk Balanced's 2,000 IOPS at 4 GiB, so it's compared
+// bursts is its type when its table counts only its baseline, not what it bursts to, like gp2, empty when it doesn't burst
+type diskPerf struct {
+	iops          int
+	thr           int64
+	iopsOK, thrOK bool
+	sized         bool
+	described     bool
+	limited       bool
+	bursts        string
+}
+
+// gives is what a class gives a disk of gi GiB, from the platform's size table for its type when its performance goes by its size, else what it sets, else its tier's baseline
+// a class that doesn't set its tier's parameter is read as the driver's default type, and when the map doesn't name one its type isn't known, so neither is what it gives
+// target is true for the target's class, whose size table's "up to" figures aren't what a disk is sure of, so they aren't known, and whose writes don't count above its reads
+func gives(tr *capability.Translate, tier *capability.StorageTier, params map[string]string, gi int, target bool) diskPerf {
+	if tier == nil {
+		return diskPerf{}
+	}
+	v, set := param(params, tier.Parameter)
+	if !set && tier.DriverDefault != "" {
+		v, set = tier.DriverDefault, true
+	}
+	// checking if the source's disk type is picked when it's made, like GKE's dynamic, if so the snapshot doesn't say what it had
+	if tier.TypeUnknown && !target {
+		return diskPerf{described: true}
+	}
+	if set {
+		if bs, found := tr.BySize(v); found {
+			out := diskPerf{sized: true, described: true}
+			if bs.Bursts {
+				out.bursts = v
+			}
+			// checking if the table says only what a disk gives at most, if so the target's disk isn't sure of any of it
+			if d, in := bs.At(gi); in && gi > 0 && !(target && bs.UpTo) {
+				iops, thr, iok, tok := d.Gives(gi, !target)
+				out.iops, out.thr, out.iopsOK, out.thrOK = iops, throughputBytes(thr, bs.ThroughputDecimal), iok, tok
+			}
+			return out
+		}
+	}
+	// checking if the tier goes by a parameter the class doesn't set, and the map names no driver default, if so its type isn't known, nor what it gives
+	if tier.Parameter != "" && !set {
+		return diskPerf{described: true}
+	}
+	pf := tier.Performance
+	// checking if the map says nothing of its performance, if so a disk's, its tier going by a parameter, isn't known, and a share's isn't compared
+	if pf == nil {
+		return diskPerf{described: tier.Parameter != ""}
+	}
+	// what a disk gets of each the class doesn't set, its baseline, or above DefaultAboveGi its default by size, like Hyperdisk Balanced's 6 IOPS and 1.5 MiB/s a GiB, which goes by its size like a table's
+	di, thrN, byGi := pf.DefaultAt(gi)
+	out := diskPerf{described: true, iops: di}
+	out.limited = out.iops < pf.BaseIOPS
+	iSet, tSet := false, false
+	if n, _ := perfNum(pf, params, pf.IOPS, ""); n > 0 {
+		out.iops, iSet = n, true
+	}
+	if n, _ := perfNum(pf, params, pf.Throughput, pf.ThroughputUnit); n > 0 {
+		thrN, tSet = n, true
+	}
+	// checking if the disk takes no IOPS and gets them from its throughput, like Hyperdisk Throughput's 4 an MiB/s, if so those are what it gives
+	if !iSet && pf.IOPS == "" && len(pf.PerThroughput) > 0 && thrN > 0 {
+		out.iops = pf.IOPSAt(thrN)
+	}
+	out.sized = byGi && (!iSet || pf.Throughput != "" && !tSet)
+	// invoking sizeLimits to hold them to what a disk of the size takes, like io2's 1,000 IOPS a GiB, which its driver caps without a word, its defined below
+	var cut bool
+	out.iops, thrN, cut = sizeLimits(pf, gi, out.iops, thrN, !target)
+	out.limited = out.limited || cut
+	out.thr, out.iopsOK, out.thrOK = throughputBytes(thrN, pf.ThroughputDecimal), out.iops > 0, thrN > 0
+	return out
+}
+
+// sizeLimits takes a class's performance, a disk's size in GiB, 0 when it isn't known, and the IOPS and throughput it sets, and gives back what the disk gets,
+// the IOPS held to MaxIOPSAt the size, the throughput to the baseline at or below RateAboveGi and to MaxThroughputPerIOPS, or, for a class that takes no throughput, what its IOPS give, like io2's 0.256 MiB/s an IOPS
+// cut is true when the size or the IOPS hold either below what's set, source is true for the source's disk, whose throughput from its IOPS is rounded up
+func sizeLimits(pf *capability.Performance, gi, iops, thr int, source bool) (int, int, bool) {
+	cut := false
+	if m := pf.MaxIOPSAt(gi); m > 0 && iops > m {
+		iops, cut = m, true
+	}
+	if gi > 0 && gi <= pf.RateAboveGi && thr > pf.BaseThroughput {
+		thr, cut = pf.BaseThroughput, true
+	}
+	if r := pf.MaxThroughputPerIOPS; r > 0 && iops > 0 && thr > max(pf.BaseThroughput, int(r*float64(iops))) {
+		thr, cut = max(pf.BaseThroughput, int(r*float64(iops))), true
+	}
+	// checking if the class takes no throughput and its disks get it from their IOPS, if so that's their throughput
+	if pf.Throughput == "" {
+		if v, ok := pf.ThroughputFor(iops, source); ok {
+			thr = v
+		}
+	}
+	return iops, thr, cut
+}
+
+// throughputBytes takes a throughput in MB/s, or MiB/s when not decimal, and gives it in bytes a second
+func throughputBytes(v int, decimal bool) int64 {
+	if decimal {
+		return int64(v) * 1_000_000
+	}
+	return int64(v) << 20
+}
+
+// perfShown says a disk's IOPS and throughput, the ones the map knows
+func perfShown(d diskPerf) string {
+	var parts []string
+	if d.iopsOK {
+		parts = append(parts, fmt.Sprintf("%d IOPS", d.iops))
+	}
+	if d.thrOK {
+		parts = append(parts, fmt.Sprintf("%d MB/s", d.thr/1_000_000))
+	}
+	if len(parts) == 0 {
+		return "performance SetDrift doesn't know"
+	}
+	return strings.Join(parts, " and ")
+}
+
+// withAttributes takes what a claim's StorageClass gives and the VolumeAttributesClass it names, and gives back what the claim gets, the class's IOPS and throughput winning where it sets them
+// on the target the class's values count only where its tier takes them, capped at its limits, else the claim gets its StorageClass's
+// gi is the claim's size, in GiB, 0 when it isn't known, which holds the class's values to what a disk of the size takes, and gives the throughput a class that takes none gets from its IOPS
+func (t *translator) withAttributes(d diskPerf, vac string, gi int, target bool) diskPerf {
+	o := t.vacs[vac]
+	if o == nil {
+		return d
+	}
+	drv, _, _ := unstructured.NestedString(o.Object, "driverName")
+	params, _, _ := unstructured.NestedStringMap(o.Object, "parameters")
+	_, src := t.tierOf(drv, params)
+	if src == nil || src.Performance == nil {
+		// checking if it sets anything, if so the source's claim gets what SetDrift doesn't know
+		if !target && len(params) > 0 {
+			return diskPerf{sized: d.sized, described: true}
+		}
+		return d
+	}
+	pf := src.Performance.ForAttributes()
+	iops, _ := perfNum(pf, params, pf.IOPS, "")
+	thr, _ := perfNum(pf, params, pf.Throughput, pf.ThroughputUnit)
+	// checking if the source's class takes no throughput, if so its disk gets what its IOPS give, like io2's
+	if v, ok := src.Performance.ThroughputFor(iops, true); ok && pf.Throughput == "" && !target {
+		thr = v
+	}
+	thrB := throughputBytes(thr, src.Performance.ThroughputDecimal)
+	if target {
+		tt := t.targetTier(src.Tier)
+		if tt == nil || tt.Performance == nil || slices.Contains(t.vacOut, vac) {
+			return d
+		}
+		tp := tt.Performance
+		if m := tp.MaxIOPSAt(gi); m > 0 && iops > m {
+			iops = m
+		}
+		if m := throughputBytes(tp.MaxThroughput, tp.ThroughputDecimal); m > 0 && thrB > m {
+			thrB = m
+		}
+		if tp.Throughput == "" {
+			thr = 0
+			// checking if the target's disk gets its throughput from its IOPS, if so the attributes' IOPS give it
+			if v, ok := tp.ThroughputFor(iops, false); ok {
+				thr, thrB = v, throughputBytes(v, tp.ThroughputDecimal)
+			}
+		}
+	}
+	if iops > 0 {
+		d.iops, d.iopsOK = iops, true
+	}
+	if thr > 0 {
+		d.thr, d.thrOK = thrB, true
+	}
+	d.described = true
+	return d
+}
+
+// sizeFloor takes a class's target tier and the parameters written for it, and asks when, at the size of a claim of the class, it gives less IOPS or throughput than the source's class gives at that size,
+// like gp3's 3,000 IOPS becoming a 100 GiB Premium SSD's 500, the sizes from the claims and StatefulSet claim templates naming the class, the per-size performance from the platforms' storageBySize,
+// and a claim's VolumeAttributesClass winning over its class where it sets them
+// whatever SetDrift doesn't know asks too, with no default: a class whose type goes by its size with no claim of a known size, a type with no table, a size above the table, a side that gives no numbers
+// only two classes that both set their performance, neither going by size, aren't compared, unless the target's gives less at the claim's size than it sets, carry fits them and asks where it can't, and source-floor raises them
+// cut is what carry couldn't write of the source's values, at the class's smallest claim, each asked about as less
+// it's the below-source decision source-floor asks: below-source writes the class as it is and leaves the rest to set by hand, leave-out takes the class out, stop is true when it's left out
+func (t *translator) sizeFloor(p *Patch, ref string, c any, added bool, srcTr *capability.Translate, src, tt *capability.StorageTier, params map[string]string, newParams map[string]any, why, cut []string) ([]string, bool) {
+	feature := "storage-floor/" + qualifiedName(p)
+	// checking if source-floor asked it already, storageFloor found no tier holding them
+	if slices.ContainsFunc(t.r.Decisions, func(d Decision) bool { return d.Feature == feature }) {
+		return why, false
+	}
+	// checking if the target profile writes the class itself, in its objects, if so what it sets is what the target gets
+	if t.profile != nil {
+		if _, ok := t.profile.Objects["StorageClass/"+p.Name]; ok {
+			return why, false
+		}
+	}
+	written := map[string]string{}
+	for k, v := range newParams {
+		written[k] = fmt.Sprint(v)
+	}
+	written[tt.Parameter] = fmt.Sprint(tt.Class.Parameters[tt.Parameter])
+	claims := t.claimGi[qualifiedName(p)]
+	if len(claims) == 0 {
+		claims = []claimAt{{}}
+	}
+	// invoking raise to set the target class's IOPS and throughput to what the source's disks give at its claims' sizes, where the target takes them, its defined below
+	// target-defaults writes the target's default class as it is, so nothing's raised
+	if t.mode != ModeTargetDefaults {
+		why = t.raise(srcTr, src, tt, params, written, newParams, claims, why)
+	}
+	less, unknown := slices.Clone(cut), []string(nil)
+	var bursts []string
+	// bySize is true when a value isn't known for a disk whose performance goes by its size, or a claim whose size SetDrift can't read, which a claim's size answers
+	bySize := false
+	// checking if either side says nothing of its performance, a file share's, like Azure Files', EFS's or Filestore's, if so SetDrift can't say the target's share holds the source's, and it's asked
+	share := !gives(srcTr, src, params, 0, false).described || !gives(&t.tgt.Translate, tt, written, 0, true).described
+	if share {
+		unknown = append(unknown, fmt.Sprintf("its file shares', which the capability map doesn't describe for %s's %s class or the source's", t.tgt.Name, tt.Tier))
+		claims = nil
+	}
+	for _, ca := range claims {
+		s := t.withAttributes(gives(srcTr, src, params, ca.gi, false), ca.vac, ca.gi, false)
+		d := t.withAttributes(gives(&t.tgt.Translate, tt, written, ca.gi, true), ca.vac, ca.gi, true)
+		for _, b := range []string{s.bursts, d.bursts} {
+			if b != "" && !slices.Contains(bursts, b) {
+				bursts = append(bursts, b)
+			}
+		}
+		at := "with no size SetDrift can read"
+		if ca.gi > 0 {
+			at = fmt.Sprintf("at %d GiB", ca.gi)
+		}
+		if ca.vac != "" {
+			at += " with VolumeAttributesClass " + ca.vac
+		}
+		some := func(d diskPerf) bool { return d.iopsOK || d.thrOK }
+		// checking if neither goes by size, if so two classes that both set theirs are carry's, fitted and asked there, unless the target's gives less at this size than it sets,
+		// or the source's IOPS or throughput isn't known, which asks and never passes
+		if !s.sized && !d.sized && !d.limited && ca.vac == "" && s.iopsOK && s.thrOK && some(d) {
+			continue
+		}
+		short, gap := false, !some(s) || !some(d)
+		for _, m := range []struct {
+			sOK, dOK bool
+			sv, dv   int64
+		}{{s.iopsOK, d.iopsOK, int64(s.iops), int64(d.iops)}, {s.thrOK, d.thrOK, s.thr, d.thr}} {
+			switch {
+			// a source whose value the map doesn't know, its class not setting it and its baseline not given, or its table not saying, isn't known, so it asks
+			case !m.sOK:
+				gap = true
+			case !m.dOK:
+				gap = true
+			case m.dv < m.sv:
+				short = true
+			}
+		}
+		if short {
+			less = append(less, fmt.Sprintf("%s it gives %s where the source gives %s", at, perfShown(d), perfShown(s)))
+		}
+		if gap && !short {
+			bySize = bySize || s.sized || d.sized || ca.gi == 0
+			unknown = append(unknown, fmt.Sprintf("%s it gives %s where the source gives %s", at, perfShown(d), perfShown(s)))
+		}
+	}
+	if len(less) == 0 && len(unknown) == 0 {
+		return why, false
+	}
+	// checking if the mode takes the target's defaults, if so nothing is asked, and what the source's disks had that the target's default class may not give is a Lost row, RESTORE.md's in bold
+	if t.mode == ModeTargetDefaults {
+		t.r.Lost = append(t.r.Lost, Lost{
+			What: shellmd.TextCell(ref) + "'s disk performance",
+			Why:  shellmd.TextCell(fmt.Sprintf("%s's default class, %s, may give less than the source's: %s", t.tgt.Name, tt.Class.Parameters[tt.Parameter], strings.Join(append(less, unknown...), "; "))),
+			ToDo: "Set the target class's IOPS and throughput to what the source's disks had, or translate with --mode match or source-floor, which carry them",
+		})
+		return why, false
+	}
+	class := fmt.Sprint(tt.Class.Parameters[tt.Parameter])
+	what := fmt.Sprintf("%s is written as %s on %s", ref, class, t.tgt.Name)
+	if len(less) > 0 {
+		what += ", which gives less than the source's class, " + strings.Join(less, "; ")
+	}
+	if len(unknown) > 0 {
+		also := ""
+		if len(less) > 0 {
+			also = " also"
+		}
+		what += fmt.Sprintf(". SetDrift%s can't say it holds the source's performance, %s", also, strings.Join(unknown, "; "))
+		switch {
+		case bySize:
+			what += ". A disk whose performance goes by its size needs a claim of a size SetDrift can read, within its type's table"
+		// a source whose type is picked when a disk is made, or whose baseline the map doesn't give, is checked in its cloud
+		case !share:
+			what += ". Check what the source's disks give in its cloud"
+		}
+	}
+	// checking if either side's type bursts above its baseline, if so the decision says only the baselines are compared
+	if len(bursts) > 0 {
+		what += fmt.Sprintf(". Bursting isn't counted: %s's baseline is compared, not what it bursts to", strings.Join(bursts, "'s and "))
+	}
+	// checking if the class is one the translation adds for claims that name it, a built-in class the export doesn't hold, if so leave-out leaves out the claims, an exported one's leave-out deletes it
+	out := "takes the class out"
+	if added {
+		out = "leaves the claims that name it out, with no class written"
+	}
+	what += fmt.Sprintf(". below-source writes %s and leaves the rest to set by hand, or a larger claim; leave-out %s", class, out)
+	if zonal, ok := t.nonZonal[tt.Tier]; ok {
+		what += fmt.Sprintf(". Name the target's zones in target.zones to write %s, which sets them", zonal)
+	}
+	switch t.decide(Decision{Feature: feature, What: what, Options: []string{BelowSource, LeaveOut}, Basis: Fingerprint([]any{c, class, fmt.Sprint(claims)})}) {
+	case LeaveOut:
+		p.Delete = true
+		p.Why = append(p.Why, "left out, as decided: "+what)
+		return why, true
+	case BelowSource:
+		why = append(why, "written below the source's performance, as decided")
+	}
+	return why, false
+}
+
+// raise takes a class moved from a disk type whose performance goes by its size to one whose IOPS and throughput are set, like pd-ssd to gp3, and sets them to the most the source gives at its claims' sizes,
+// so the class holds them and isn't asked about, only when the values fit every claim of it, within the target's MaxIOPSPerGi at the smallest and its MaxThroughputPerIOPS, else sizeFloor asks
+// a claim naming a VolumeAttributesClass is left to the class, which wins where it sets them, though it's counted for the smallest unless classClaims leaves it out,
+// and a claim of a size SetDrift can't read, or a size the source's table doesn't say, raises nothing
+// written and newParams get the values, and why the reason
+func (t *translator) raise(srcTr *capability.Translate, src, tt *capability.StorageTier, params, written map[string]string, newParams map[string]any, claims []claimAt, why []string) []string {
+	pf := tt.Performance
+	// a target whose throughput comes from its IOPS, like io2's 0.256 MiB/s an IOPS, has only its IOPS set, the IOPS its throughput needs
+	byIOPS := pf != nil && pf.Throughput == "" && len(pf.ThroughputByIOPS) > 0
+	if pf == nil || pf.IOPS == "" || pf.MaxIOPSPerGi == 0 || !byIOPS && (pf.Throughput == "" || pf.MaxThroughputPerIOPS == 0) {
+		return why
+	}
+	var iops int
+	var thr int64
+	smallest, at := 0, 0
+	// the claims whose disks take the class's values, for its smallest, classClaims is defined below
+	for _, ca := range t.classClaims(claims) {
+		// checking if its size isn't known, if so SetDrift can't say the raised class provisions it, and nothing is raised
+		if ca.gi == 0 {
+			return why
+		}
+		if smallest == 0 || ca.gi < smallest {
+			smallest = ca.gi
+		}
+	}
+	for _, ca := range claims {
+		if ca.vac != "" {
+			continue
+		}
+		s := gives(srcTr, src, params, ca.gi, false)
+		// checking if the source's disk doesn't go by its size, or what it gives at this size isn't known, if so nothing is raised
+		if !s.sized || !s.iopsOK || !s.thrOK || ca.gi == 0 {
+			return why
+		}
+		if s.iops > iops || s.thr > thr {
+			at = ca.gi
+		}
+		iops, thr = max(iops, s.iops), max(thr, s.thr)
+	}
+	if smallest == 0 {
+		return why
+	}
+	d := gives(&t.tgt.Translate, tt, written, smallest, true)
+	if !d.iopsOK || !d.thrOK || iops <= d.iops && thr <= d.thr {
+		return why
+	}
+	unit := int64(1 << 20)
+	if pf.ThroughputDecimal {
+		unit = 1_000_000
+	}
+	newI, newT := max(iops, d.iops), int(max(thr, d.thr)+unit-1)/int(unit)
+	switch {
+	// checking if the target's throughput comes from its IOPS, if so the IOPS are the fewest that give the source's throughput, and when none do, sizeFloor asks
+	case byIOPS:
+		need, found := newT, false
+		for _, st := range pf.ThroughputByIOPS {
+			i := max(newI, int(math.Ceil(float64(need)/st.PerIOPS)))
+			if g, ok := pf.ThroughputFor(i, false); ok && i <= st.UpToIOPS && g >= need {
+				newI, found = i, true
+				break
+			}
+		}
+		if !found {
+			return why
+		}
+		newT = 0
+	// the target takes a throughput only up to its ratio to the IOPS set, so the IOPS go up with it
+	case int(math.Ceil(float64(newT)/pf.MaxThroughputPerIOPS)) > newI:
+		newI = int(math.Ceil(float64(newT) / pf.MaxThroughputPerIOPS))
+	}
+	// the target takes a throughput only down to its ratio to the IOPS set, like Hyperdisk Balanced's IOPS/256, so the throughput goes up with them
+	if r := pf.MinThroughputPerIOPS; r > 0 {
+		newT = max(newT, int(math.Ceil(r*float64(newI))))
+	}
+	// checking if the values are above what the target's class takes, or a claim's disk of the smallest size takes, if so sizeFloor asks
+	if lim := pf.MaxIOPSAt(smallest); lim > 0 && newI > lim || pf.MaxThroughput > 0 && newT > pf.MaxThroughput {
+		return why
+	}
+	// checking if the smallest claim is at or below the size the target's rates start above, like Premium SSD v2's 6 GiB, if so it takes only the baseline, and sizeFloor asks
+	if smallest <= pf.RateAboveGi && (newI > pf.BaseIOPS || newT > pf.BaseThroughput) {
+		return why
+	}
+	var set []string
+	if newI > d.iops {
+		newParams[pf.IOPS], written[pf.IOPS] = strconv.Itoa(newI), strconv.Itoa(newI)
+		set = append(set, fmt.Sprintf("%s %s", pf.IOPS, written[pf.IOPS]))
+	}
+	if !byIOPS && int64(newT)*unit > d.thr {
+		newParams[pf.Throughput], written[pf.Throughput] = strconv.Itoa(newT)+pf.ThroughputUnit, strconv.Itoa(newT)+pf.ThroughputUnit
+		set = append(set, fmt.Sprintf("%s %s", pf.Throughput, written[pf.Throughput]))
+	}
+	// the source's own baseline carry wrote is said no more, the raised values replace it
+	why = slices.DeleteFunc(why, func(w string) bool { return strings.HasPrefix(w, ownPrefix) })
+	typ, ok := param(params, src.Parameter)
+	if !ok {
+		typ = src.DriverDefault
+	}
+	said := fmt.Sprintf("%s, so it holds the %d IOPS and %d MB/s the source's %s disk gives at %d GiB, its claims' most, and fits its smallest, %d GiB", strings.Join(set, " and "), iops, thr/1_000_000, typ, at, smallest)
+	// invoking leastGi for the smallest disk that takes them, a claim made later below it is refused, its defined below
+	if least := leastGi(pf, newI, newT); least > 1 {
+		said += fmt.Sprintf(". A smaller claim made later on %s may be refused: a disk below %d GiB doesn't take them", t.tgt.Name, least)
+	}
+	return append(why, said)
+}
+
+// leastGi gives back the smallest disk, in GiB, that takes the IOPS and throughput on a class of the performance, by its MaxIOPSPerGi and RateAboveGi, 1 when any size takes them
+func leastGi(pf *capability.Performance, iops, thr int) int {
+	least := 1
+	// a disk whose baseline too is held to its rate a GiB, like Hyperdisk Balanced's, needs the size for any IOPS
+	if (iops > pf.BaseIOPS || pf.BaseIOPSByGi) && pf.MaxIOPSPerGi > 0 {
+		least = (iops + pf.MaxIOPSPerGi - 1) / pf.MaxIOPSPerGi
+	}
+	if pf.RateAboveGi > 0 && (iops > pf.BaseIOPS || thr > pf.BaseThroughput) {
+		least = max(least, pf.RateAboveGi+1)
+	}
+	return least
+}
+
+// classClaims gives back the claims of a class whose disks take its IOPS and throughput, those naming no VolumeAttributesClass and those whose attributes class doesn't set both on the target,
+// a kept one setting both winning over the class for its claims, so only they're left out
+func (t *translator) classClaims(claims []claimAt) []claimAt {
+	var out []claimAt
+	for _, ca := range claims {
+		// invoking vacSetsBoth, its defined below
+		if ca.vac == "" || !t.vacSetsBoth(ca.vac) {
+			out = append(out, ca)
+		}
+	}
+	return out
+}
+
+// vacSetsBoth tells if a VolumeAttributesClass is kept on the target and sets both IOPS and throughput there, so a claim naming it gets its values and not its StorageClass's,
+// read from what volumeAttributesClass wrote for it, one left out writes nothing, and a value within the target's baseline isn't written, so the claim's StorageClass sets it
+func (t *translator) vacSetsBoth(vac string) bool {
+	w, ok := t.vacSets[vac]
+	return ok && w.iops && w.thr
+}
+
 // zoneValue gives back the source class's parameter value when it keeps disks in several zones, read from its tier parameter or its zone parameter
 func zoneValue(src *capability.StorageTier, params map[string]string) (string, bool) {
 	if src == nil {
@@ -1573,19 +2255,21 @@ func perfOf(src *capability.StorageTier, params map[string]string) (iops, thr, p
 	if src == nil || src.Performance == nil {
 		return 0, 0, 0
 	}
+	pf := src.Performance
 	// num reads one, zero for a value no driver reads as a number, like -3000, so its never carried
 	num := func(name, unit string) int {
-		if n, ok := perfNum(params, name, unit); ok {
+		if n, ok := perfNum(pf, params, name, unit); ok {
 			return n
 		}
 		return 0
 	}
-	pf := src.Performance
 	return num(pf.IOPS, ""), num(pf.Throughput, pf.ThroughputUnit), num(pf.IOPSPerGi, "")
 }
 
-// perfNum reads a class's named parameter as a number, in the unit it's written with, ok is false when its set but isn't one, empty, negative or a fraction, which no driver reads as a number either
-func perfNum(params map[string]string, name, unit string) (n int, ok bool) {
+// perfNum reads a class's named parameter as a number, in the unit its written with, ok is false when its set but isn't one, empty, negative or a fraction, which no driver reads as a number either
+// a driver that reads quantities, like GKE's, takes any unit and rounds up as it does, a throughput to MiB, so 250Mi, 0.25Gi and 262144000 are all 250, and a bare 250 is bytes, 1
+// any other driver, like EBS's and Azure Disk's, takes a whole number only, and refuses a unit
+func perfNum(pf *capability.Performance, params map[string]string, name, unit string) (n int, ok bool) {
 	if name == "" {
 		return 0, true
 	}
@@ -1594,16 +2278,19 @@ func perfNum(params map[string]string, name, unit string) (n int, ok bool) {
 		return 0, true
 	}
 	v = strings.TrimSpace(v)
-	// checking if the parameter is a quantity, like GKE's 250Mi, if so its read as Kubernetes reads one, 250Mi, 262144000 and 0.25Gi are the same, a bare number is bytes, and its MiB rounded up
-	if unit == "Mi" {
-		q, err := resource.ParseQuantity(v)
-		if err != nil || q.Sign() < 0 {
-			return 0, false
-		}
-		return int((q.Value() + 1<<20 - 1) >> 20), true
+	if pf == nil || !pf.Quantity {
+		n, err := strconv.Atoi(strings.TrimSuffix(v, unit))
+		return n, err == nil && n >= 0
 	}
-	n, err := strconv.Atoi(v)
-	return n, err == nil && n >= 0
+	q, err := resource.ParseQuantity(v)
+	if err != nil || q.Sign() < 0 {
+		return 0, false
+	}
+	b := q.Value()
+	if unit == "Mi" {
+		b = (b + 1<<20 - 1) >> 20
+	}
+	return int(b), true
 }
 
 // writtenKey gives back a class parameter's key as the class writes it, whatever its case, the name itself when its not there
@@ -1640,7 +2327,7 @@ func unreadable(src *capability.StorageTier, params map[string]string) []string 
 	pf := src.Performance
 	var bad []string
 	for _, s := range []struct{ name, unit string }{{pf.IOPS, ""}, {pf.Throughput, pf.ThroughputUnit}, {pf.IOPSPerGi, ""}} {
-		if _, ok := perfNum(params, s.name, s.unit); !ok {
+		if _, ok := perfNum(pf, params, s.name, s.unit); !ok {
 			v, _ := param(params, s.name)
 			bad = append(bad, fmt.Sprintf("%s=%q", writtenKey(params, s.name), v))
 		}
@@ -1661,8 +2348,14 @@ func (t *translator) unreadPerf(ref string, src, tt *capability.StorageTier, par
 		iops       bool
 	}{{pf.IOPS, "", true}, {pf.Throughput, pf.ThroughputUnit, false}, {pf.IOPSPerGi, "", true}} {
 		// checking if its set and isn't a number, if so its said with the target's parameter to set by hand
-		if _, ok := perfNum(params, s.name, s.unit); !ok {
+		n, ok := perfNum(pf, params, s.name, s.unit)
+		if !ok {
 			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's %s isn't a whole number SetDrift can read, so it doesn't carry over: set %s on %s's %s class by hand", ref, writtenKey(params, s.name), targetPerf(tt, s.iops), t.tgt.Name, tt.Tier))
+			continue
+		}
+		// checking if a driver that reads quantities got a bare throughput, if so it read bytes, which is said, as the source likely meant MiB/s
+		if v, _ := param(params, s.name); pf.Quantity && s.unit != "" && v != "" && strings.Trim(strings.TrimSpace(v), "0123456789") == "" {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's %s is a bare number, which its driver reads as bytes, so it carries as %d%s: if you meant %s%s, set %s on %s's %s class by hand", ref, writtenKey(params, s.name), n, s.unit, strings.TrimSpace(v), s.unit, targetPerf(tt, s.iops), t.tgt.Name, tt.Tier))
 		}
 	}
 }
@@ -1727,49 +2420,81 @@ func (t *translator) builtStorage(p *Patch, ref string, c map[string]any, src, t
 
 // carry sets the source's IOPS and throughput on the target's class parameters, capped at its limits, and gives back what it says about them, each named by the source's key and the target's
 // a target class without performance settings cant take them, and thats a note to set them by hand
-func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParams map[string]string, params map[string]any, iops, thr int) []string {
-	if iops == 0 && thr == 0 {
-		return nil
-	}
+// claims are the class's, whose smallest the values must fit, fit makes them ones it takes, and cut is what it couldn't keep of the source's, for sizeFloor to ask
+// vac is true for a VolumeAttributesClass, whose IOPS, when it sets none, are its claims' StorageClass's, so it's fitted only when it sets them
+// own is true when the source class's own baseline carries where it sets neither value, like gp3's 125 MiB/s, 131 MB/s, above Premium SSD v2's 125, so the target never gives less than the source did by default
+func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParams map[string]string, params map[string]any, iops, thr int, claims []claimAt, vac, own bool) (why, cut []string) {
 	spf := src.Performance
+	if spf == nil || iops == 0 && thr == 0 && (!own || spf.BaseIOPS == 0 && spf.BaseThroughput == 0) {
+		return nil, nil
+	}
+	iopsKey := writtenKey(srcParams, spf.IOPS)
+	thrKey := writtenKey(srcParams, spf.Throughput)
 	var keys []string
 	if iops > 0 {
-		keys = append(keys, fmt.Sprintf("%s %d", writtenKey(srcParams, spf.IOPS), iops))
+		keys = append(keys, fmt.Sprintf("%s %d", iopsKey, iops))
 	}
 	if thr > 0 {
-		keys = append(keys, fmt.Sprintf("%s %d", writtenKey(srcParams, spf.Throughput), thr))
+		keys = append(keys, fmt.Sprintf("%s %d", thrKey, thr))
 	}
 	pf := tt.Performance
 	if pf == nil {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class doesn't take from a StorageClass: set them by hand if the workload needs them", ref, strings.Join(keys, " and "), t.tgt.Name, tt.Tier))
-		return nil
+		// checking if the source's class sets any, if so they're said, its own baseline is compared by sizeFloor
+		if len(keys) > 0 {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class doesn't take from a StorageClass: set them by hand if the workload needs them", ref, strings.Join(keys, " and "), t.tgt.Name, tt.Tier))
+		}
+		return nil, nil
 	}
-	var why []string
+	// checking if the source's class sets neither value, if so its disks get its own baseline, which carries like a value it set, said as its own, like gp3's 3,000 IOPS and 125 MiB/s
+	ownI, ownT := false, false
+	if own && iops == 0 && spf.IOPS != "" && spf.BaseIOPS > 0 {
+		iops, ownI, iopsKey = spf.BaseIOPS, true, ownPrefix+" IOPS"
+	}
+	if own && thr == 0 && spf.Throughput != "" && spf.BaseThroughput > 0 {
+		thr, ownT, thrKey = spf.BaseThroughput, true, ownPrefix+" throughput"
+	}
+	// checking if the source's class takes no throughput and its disks get it from their IOPS, like io2's 0.256 MiB/s an IOPS, if so that throughput carries too
+	if v, ok := spf.ThroughputFor(iops, true); ok && thr == 0 && spf.Throughput == "" {
+		thr, thrKey = v, fmt.Sprintf("the throughput %s %d gives,", iopsKey, iops)
+	}
+	// checking if the source's class takes no IOPS and its disks get them from their throughput, like Hyperdisk Throughput's 4 an MiB/s, if so those IOPS carry too
+	if n := spf.IOPSAt(thr); n > 0 && iops == 0 && spf.IOPS == "" {
+		iops, iopsKey = n, fmt.Sprintf("the IOPS %s %d gives,", thrKey, thr)
+	}
+	// capped is what set couldn't write of the source's values, above the class's most, asked like fit's cuts
+	var capped []string
 	// set writes one value, v in the source's unit and tv in the target's, saying both units when they differ
-	set := func(name, unit string, v, tv, maxV, base int, key, from, to string) {
+	// quiet is true for the source's own baseline, said only when it's written
+	set := func(name, unit string, v, tv, maxV, base int, key, from, to string, quiet bool) {
 		if v == 0 {
 			return
 		}
-		key = writtenKey(srcParams, key)
 		shown := fmt.Sprintf("%s %d", key, v)
 		if from != to {
 			shown = fmt.Sprintf("%s %d %s (%d %s)", key, v, from, tv, to)
 		}
 		// checking if the value is at most what the target's class gives anyway, its baseline and least, if so the target's class stays as it is, a class that takes none, like a regional persistent disk, gives it too
 		if base > 0 && tv <= base {
+			if quiet {
+				return
+			}
 			why = append(why, fmt.Sprintf("%s is within %s's baseline of %d, so %s stays at it", shown, t.tgt.Name, base, cmp.Or(name, "the disk")))
 			return
 		}
 		if name == "" {
-			how := "sets by its IOPS instead"
-			if pf.IOPS == "" {
-				how = "doesn't take from a StorageClass: set it by hand if the workload needs it"
+			// checking if the target's disks get their throughput from their IOPS, like io2's, if so what they get is compared after fit
+			if len(pf.ThroughputByIOPS) == 0 && !quiet {
+				how := "sets by its IOPS instead"
+				if pf.IOPS == "" {
+					how = "doesn't take from a StorageClass: set it by hand if the workload needs it"
+				}
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class %s", ref, shown, t.tgt.Name, tt.Tier, how))
 			}
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class %s", ref, shown, t.tgt.Name, tt.Tier, how))
 			return
 		}
+		// checking if it's above the most the target's class takes, if so it's capped, and asked as less than the source's, like fit's cuts
 		if maxV > 0 && tv > maxV {
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, above %d, the most %s's %s class takes, so it's capped at %d", ref, shown, maxV, t.tgt.Name, tt.Tier, maxV))
+			capped = append(capped, fmt.Sprintf("%s is above %d, the most %s's %s class takes, so %s %d is written", shown, maxV, t.tgt.Name, tt.Tier, name, maxV))
 			params[name] = strconv.Itoa(maxV) + unit
 			limit := strconv.Itoa(maxV)
 			if to != "" {
@@ -1785,13 +2510,165 @@ func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParam
 		}
 		why = append(why, fmt.Sprintf("%s %d becomes %s %s", key, v, name, params[name]))
 	}
-	set(pf.IOPS, "", iops, iops, pf.MaxIOPS, pf.BaseIOPS, spf.IOPS, "", "")
-	set(pf.Throughput, pf.ThroughputUnit, thr, convertThroughput(thr, spf, pf), pf.MaxThroughput, pf.BaseThroughput, spf.Throughput, throughputUnit(spf), throughputUnit(pf))
-	// checking if a value was written that the disk may not take, if so its said
-	if pf.Dropped != "" && (params[pf.IOPS] != nil || params[pf.Throughput] != nil) {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s", ref, pf.Dropped))
+	set(pf.IOPS, "", iops, iops, pf.MaxIOPS, pf.BaseIOPS, iopsKey, "", "", ownI)
+	set(pf.Throughput, pf.ThroughputUnit, thr, convertThroughput(thr, spf, pf), pf.MaxThroughput, pf.BaseThroughput, thrKey, throughputUnit(spf), throughputUnit(pf), ownT)
+	// checking if a value was written that the disk may not take, if so its said, once carry and fit are done
+	defer func() {
+		if pf.Dropped != "" && (params[pf.IOPS] != nil || params[pf.Throughput] != nil) {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s", ref, pf.Dropped))
+		}
+	}()
+	// checking if it's a VolumeAttributesClass whose IOPS are its StorageClass's, if so SetDrift doesn't know them, and it's left as it is,
+	// asked when its throughput needs more than the class's baseline IOPS give, at the target's ratio
+	if vac && params[pf.IOPS] == nil {
+		n, _ := strconv.Atoi(strings.TrimSuffix(fmt.Sprint(params[pf.Throughput]), pf.ThroughputUnit))
+		cut = capped
+		if r := pf.MaxThroughputPerIOPS; r > 0 && float64(n) > r*float64(pf.BaseIOPS) {
+			cut = append(cut, fmt.Sprintf("its %s %d needs more than %d IOPS, at most %g %s an IOPS, and it sets none, so its claims' StorageClass sets them, which SetDrift can't say gives enough", pf.Throughput, n, pf.BaseIOPS, r, throughputUnit(pf)))
+		}
+		return why, cut
 	}
-	return why
+	// invoking fit to make the values ones the class's smallest claim takes, with the IOPS its throughput needs, its defined below
+	fitWhy, fitCut := fit(pf, params, claims)
+	why, cut = append(why, fitWhy...), append(capped, fitCut...)
+	// checking if the target's disks get their throughput from their IOPS, like io2's, if so what the IOPS written give is compared with the source's throughput, and asked when it's less
+	if pf.Throughput == "" && thr > 0 {
+		gotI, _ := strconv.Atoi(fmt.Sprint(params[pf.IOPS]))
+		want := convertThroughput(thr, spf, pf)
+		// checking if the mode keeps the source's floor, if so the IOPS are raised to those that give its throughput, where every claim takes them, and that costs more
+		if got, ok := pf.ThroughputFor(gotI, false); ok && got < want && t.mode == ModeSourceFloor {
+			smallest := 0
+			for _, ca := range claims {
+				if ca.gi > 0 && (smallest == 0 || ca.gi < smallest) {
+					smallest = ca.gi
+				}
+			}
+			if n := pf.IOPSFor(want); n > gotI && (pf.MaxIOPSAt(smallest) == 0 || n <= pf.MaxIOPSAt(smallest)) {
+				if g, ok := pf.ThroughputFor(n, false); ok && g >= want {
+					params[pf.IOPS], gotI = strconv.Itoa(n), n
+					t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s is %d, the IOPS that give the source's throughput %d %s on %s's %s class, as --mode source-floor asks. IOPS above the baseline cost more", ref, pf.IOPS, n, want, throughputUnit(pf), t.tgt.Name, tt.Tier))
+				}
+			}
+		}
+		if got, ok := pf.ThroughputFor(gotI, false); ok && got < want {
+			cut = append(cut, fmt.Sprintf("its %d IOPS give %d %s on %s's %s class where the source's gives %d %s", gotI, got, throughputUnit(pf), t.tgt.Name, tt.Tier, want, throughputUnit(pf)))
+		} else if ok {
+			why = append(why, fmt.Sprintf("%s's %s class gives %d %s at %s %d, holding the source's %d %s", t.tgt.Name, tt.Tier, got, throughputUnit(pf), pf.IOPS, gotI, want, throughputUnit(pf)))
+		}
+	}
+	return why, cut
+}
+
+// fit takes the IOPS and throughput carry wrote on a class, and makes them ones every claim of it provisions with, within the class's MaxIOPSAt its smallest claim and RateAboveGi,
+// its IOPS raised to take its throughput at MaxThroughputPerIOPS, like Premium SSD v2's 0.25 MB/s an IOPS, and its throughput raised to MinThroughputPerIOPS, like Hyperdisk Balanced's IOPS/256, which refuse a disk set outside them
+// a class that takes no throughput, like io2, has its IOPS fitted alone, as its driver caps them by size without a word
+// it gives back the reasons, and cut, what the values lost or a claim of a size SetDrift can't read may not take, for sizeFloor to ask, a class with no limit by size or ratio is left as it is
+func fit(pf *capability.Performance, params map[string]any, claims []claimAt) (why, cut []string) {
+	if pf.IOPS == "" || pf.MaxIOPSPerGi == 0 && pf.MaxThroughputPerIOPS == 0 && pf.MinThroughputPerIOPS == 0 && pf.RateAboveGi == 0 && pf.MinIOPS == 0 && pf.MinIOPSPerGi == 0 {
+		return nil, nil
+	}
+	hasT := pf.Throughput != ""
+	num := func(name, unit string) int {
+		if name == "" {
+			return 0
+		}
+		n, _ := strconv.Atoi(strings.TrimSuffix(fmt.Sprint(params[name]), unit))
+		return n
+	}
+	setI, setT := num(pf.IOPS, ""), num(pf.Throughput, pf.ThroughputUnit)
+	wantI, wantT := max(setI, pf.BaseIOPS), max(setT, pf.BaseThroughput)
+	// checking if neither is above the baseline, if so every disk takes them
+	if wantI <= pf.BaseIOPS && wantT <= pf.BaseThroughput && !pf.BaseIOPSByGi {
+		return nil, nil
+	}
+	smallest, largest, unread := 0, 0, false
+	for _, ca := range claims {
+		switch {
+		case ca.gi == 0:
+			unread = true
+		case smallest == 0 || ca.gi < smallest:
+			smallest = ca.gi
+		}
+		largest = max(largest, ca.gi)
+	}
+	// the IOPS are capped at what a disk of the smallest claim takes, MaxIOPS when no claim's size is known, and the throughput at the baseline at or below RateAboveGi
+	limI, limT := wantI, wantT
+	if m := pf.MaxIOPSAt(smallest); m > 0 {
+		limI = m
+	}
+	if pf.MaxThroughput > 0 {
+		limT = pf.MaxThroughput
+	}
+	if smallest > 0 && smallest <= pf.RateAboveGi {
+		limT = min(limT, pf.BaseThroughput)
+	}
+	gotI := min(wantI, limI)
+	gotT := wantT
+	if hasT {
+		// checking if the throughput needs more IOPS than the class has, at its ratio, if so they're raised, within the limit
+		if r := pf.MaxThroughputPerIOPS; r > 0 {
+			if need := int(math.Ceil(float64(wantT) / r)); need > gotI {
+				gotI = min(need, limI)
+			}
+		}
+		gotT = min(wantT, limT)
+		if r := pf.MaxThroughputPerIOPS; r > 0 {
+			gotT = min(gotT, int(r*float64(gotI)))
+		}
+		// checking if the IOPS need more throughput than is set, at the class's least ratio, if so it's raised, within the limit
+		if r := pf.MinThroughputPerIOPS; r > 0 {
+			if need := int(math.Ceil(r * float64(gotI))); need > gotT {
+				gotT = min(need, limT)
+				why = append(why, fmt.Sprintf("%s becomes %d%s, as %s %d need at least %g %s an IOPS", pf.Throughput, gotT, pf.ThroughputUnit, pf.IOPS, gotI, r, throughputUnit(pf)))
+			}
+		}
+	}
+	unit := throughputUnit(pf)
+	// written is true when the class sets IOPS, as the source's carried, or fit raises them
+	written := setI > 0 || gotI > pf.BaseIOPS
+	var lowWhy string
+	// checking if the IOPS written are below the least a disk of the largest claim takes, like Hyperdisk Extreme's 2 a GiB, if so they're raised to it, when the smallest still takes them
+	if low := pf.MinIOPSAt(largest); written && low > gotI {
+		if low <= limI {
+			lowWhy = fmt.Sprintf("%s becomes %d, the least a disk of %d GiB, its largest claim, takes", pf.IOPS, low, largest)
+			gotI = low
+		} else {
+			cut = append(cut, fmt.Sprintf("no one %s fits every claim: a disk of %d GiB takes at most %d IOPS, and one of %d GiB at least %d", pf.IOPS, smallest, limI, largest, low))
+		}
+	}
+	// checking if the IOPS changed, if so they're written, unless the class sets none and a small disk gets fewer than its baseline anyway, like Hyperdisk Balanced at 4 GiB
+	if (gotI != wantI || setI > 0 && gotI != setI) && (setI > 0 || gotI > pf.BaseIOPS) {
+		params[pf.IOPS] = strconv.Itoa(gotI)
+		switch {
+		case lowWhy != "":
+			why = append(why, lowWhy)
+		case gotI > wantI:
+			why = append(why, fmt.Sprintf("%s becomes %d, so the class takes its %d %s, at most %g %s an IOPS", pf.IOPS, gotI, wantT, unit, pf.MaxThroughputPerIOPS, unit))
+		}
+	}
+	// checking if a claim's size isn't known and the IOPS written have a least a GiB, if so SetDrift can't say a larger claim takes them
+	if unread && written && pf.MinIOPSPerGi > 0 {
+		cut = append(cut, fmt.Sprintf("with a claim of a size SetDrift can't read, which may be larger than the %d GiB %d IOPS cover, at least %g a GiB", int(float64(gotI)/pf.MinIOPSPerGi), gotI, pf.MinIOPSPerGi))
+	}
+	if hasT && gotT != wantT {
+		params[pf.Throughput] = strconv.Itoa(gotT) + pf.ThroughputUnit
+	}
+	if gotI < wantI || gotT < wantT {
+		at := "for any claim"
+		if smallest > 0 {
+			at = fmt.Sprintf("at %d GiB, its smallest claim,", smallest)
+		}
+		if hasT {
+			cut = append(cut, fmt.Sprintf("%s it takes %d IOPS and %d %s where the source's class sets %d IOPS and %d %s, so %s %d and %s %d are written", at, gotI, gotT, unit, wantI, wantT, unit, pf.IOPS, gotI, pf.Throughput, gotT))
+		} else {
+			cut = append(cut, fmt.Sprintf("%s it takes %d IOPS where the source's class sets %d IOPS, so %s %d is written", at, gotI, wantI, pf.IOPS, gotI))
+		}
+	}
+	// checking if a claim's size isn't known and the values need a disk of some size, if so SetDrift can't say it takes them
+	if unread && leastGi(pf, gotI, gotT) > 1 {
+		cut = append(cut, fmt.Sprintf("with a claim of a size SetDrift can't read, which may be smaller than the %d GiB a disk needs to take %d IOPS and %d %s", leastGi(pf, gotI, gotT), gotI, gotT, unit))
+	}
+	return why, cut
 }
 
 // throughputUnit names the unit a class's throughput is in, MB/s of 10^6 bytes or MiB/s
@@ -1954,9 +2831,7 @@ func (t *translator) fit(ref string, src, tt *capability.StorageTier, params map
 	if pf == nil {
 		return
 	}
-	if pf.PerNode != "" && t.mode == ModeSourceFloor {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s's %s class %s", ref, t.tgt.Name, tt.Tier, pf.PerNode))
-	}
+	t.perNodeNote(ref, tt)
 	if pf.IOPS == "" {
 		return
 	}
@@ -1980,10 +2855,18 @@ func (t *translator) fit(ref string, src, tt *capability.StorageTier, params map
 		params[pf.IOPS], at = strconv.Itoa(n), n
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s is %d, the least %s takes for throughput %d %s, so the disk isn't refused. IOPS above the baseline cost more", ref, pf.IOPS, n, t.tgt.Name, rate, unit))
 	}
-	if k := pf.MaxIOPSPerThroughput; k > 0 && pf.Throughput != "" && at > k*rate {
-		n := (at + k - 1) / k
+	// checking if the IOPS need more throughput than is written, at the class's least ratio, like Hyperdisk Balanced's IOPS/256, if so it's raised
+	if r := pf.MinThroughputPerIOPS; r > 0 && pf.Throughput != "" && int(math.Ceil(r*float64(at))) > rate {
+		n := int(math.Ceil(r * float64(at)))
 		params[pf.Throughput] = strconv.Itoa(n) + pf.ThroughputUnit
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s is %d %s, the least %s takes for %d IOPS, so the disk isn't refused. Throughput above the baseline costs more", ref, pf.Throughput, n, unit, t.tgt.Name, at))
+	}
+}
+
+// perNodeNote says, under source-floor, when a written class's baseline is the node's, shared by every disk of the type it attaches, like pd-ssd's
+func (t *translator) perNodeNote(ref string, tt *capability.StorageTier) {
+	if pf := tt.Performance; pf != nil && pf.PerNode != "" && t.mode == ModeSourceFloor {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s's %s class %s", ref, t.tgt.Name, tt.Tier, pf.PerNode))
 	}
 }
 
@@ -2099,7 +2982,7 @@ func tierLimits(tt *capability.StorageTier) string {
 	if pf := tt.Performance; pf != nil {
 		switch {
 		case pf.MinIOPSPerGi > 0 && pf.MaxIOPSPerGi > 0:
-			ls = append(ls, fmt.Sprintf("they take %d to %d IOPS per GiB", pf.MinIOPSPerGi, pf.MaxIOPSPerGi))
+			ls = append(ls, fmt.Sprintf("they take %g to %d IOPS per GiB", pf.MinIOPSPerGi, pf.MaxIOPSPerGi))
 		case pf.MaxIOPSPerGi > 0:
 			ls = append(ls, fmt.Sprintf("they take %d IOPS per GiB at most", pf.MaxIOPSPerGi))
 		}
@@ -2129,13 +3012,13 @@ func (t *translator) sizeFit(ref, cls string, tt *capability.StorageTier, params
 		at, _ = strconv.Atoi(fmt.Sprint(v))
 	}
 	// checking if the largest claim needs more IOPS than written, like Hyperdisk Extreme's 2 per GiB, if so theyre raised
-	if n := pf.MinIOPSPerGi * most; n > at && (pf.MaxIOPS == 0 || n <= pf.MaxIOPS) {
+	if n := int(math.Ceil(pf.MinIOPSPerGi * float64(most))); n > at && (pf.MaxIOPS == 0 || n <= pf.MaxIOPS) {
 		params[pf.IOPS], at = strconv.Itoa(n), n
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s is %d, the least %s takes for its %d GiB claim, %d IOPS per GiB, so the disk isn't refused. IOPS above the baseline cost more", ref, pf.IOPS, n, t.tgt.Name, most, pf.MinIOPSPerGi))
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s is %d, the least %s takes for its %d GiB claim, %g IOPS per GiB, so the disk isn't refused. IOPS above the baseline cost more", ref, pf.IOPS, n, t.tgt.Name, most, pf.MinIOPSPerGi))
 	}
 	// checking if the smallest claim is too small for the IOPS, like gp3's 500 per GiB, if so its said
 	// a class that sets no IOPS gets what its disk's size gives, so only IOPS written are checked, like Hyperdisk Balanced's 2,000 on a 4 GiB disk
-	if top := pf.MaxIOPSAt(least); set && top > 0 && at > top {
+	if top := pf.MaxIOPSAt(least); set && pf.MaxIOPSPerGi > 0 && top > 0 && at > top {
 		need := (at + pf.MaxIOPSPerGi - 1) / pf.MaxIOPSPerGi
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: a claim of it asks for %d GiB, and %s takes %d IOPS per GiB at most, so %d IOPS need %d GiB, and %s refuses the claim, which stays Pending. Raise its claims to %d GiB or more", ref, least, t.tgt.Name, pf.MaxIOPSPerGi, at, need, t.tgt.Name, need))
 	}
@@ -2180,8 +3063,31 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		return
 	}
 	ann := o.GetAnnotations()
+	// failing closed, on a known source only its own cloud's keys did anything, so every other cloud's load balancer key goes before anything else reads the Service, the target's own included, and each is said as ignored
+	// the target then gets only the keys translate writes below from what the source's own controller did, and a translation within one cloud keeps them, theyre the source's own
+	// own is the annotations the source's controller read, exposure still reads them all, a reading already ignores other clouds' keys but for the cloud whose class the Service names
+	// invoking SourceIgnoredKeys, its defined in pkg/capability/lbkeys.go
+	ignored := t.m.SourceIgnoredKeys(ann, t.from)
+	own := maps.Clone(ann)
+	for _, k := range ignored {
+		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
+		delete(own, k)
+	}
+	if len(ignored) > 0 {
+		what, them := "another cloud's load balancer annotation", "it"
+		if len(ignored) > 1 {
+			what, them = "other clouds' load balancer annotations", "them"
+		}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s (%s), which %s's own load balancer controllers ignored, so %s did nothing there and SetDrift didn't carry %s to %s", ref, what, strings.Join(ignored, ", "), t.sourceName(), them, them, t.tgt.Name))
+	}
+	// what the target-access decision did, the object already reads as it left it, unknownSourceKeys is in access.go
+	forced, tgtKeys := t.unknown.choice, t.unknown.gone
 	// invoking exposure to read whether the source load balancer is internal or external, its defined below
 	exp, source, why := t.exposure(cls, ann)
+	// checking if the decision keeps it internal, if so that's its exposure, never public, whatever the keys say
+	if forced == Internal {
+		exp, source, why = Internal, "your decision on "+t.tgt.Name+"'s own keys, from an export that doesn't say its cloud", ""
+	}
 	// checking if the exposure couldn't be read, if so the user decides, with no default, told why
 	if exp == "" {
 		what := fmt.Sprintf("%s's load balancer exposure can't be read. %s. Choose internal or external for %s. An internal load balancer must never become public by a guess", ref, why, t.tgt.Name)
@@ -2199,7 +3105,7 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		}
 	}
 	// checking if the mode takes the target's defaults, if so the target's default exposure is written, for its class where it has one, targetExposure is in modes.go
-	if exp != "" && t.mode == ModeTargetDefaults {
+	if exp != "" && t.mode == ModeTargetDefaults && forced != Internal {
 		lb := t.tgt.Translate.LoadBalancer
 		def := lb.Default
 		if d, ok := lb.ClassDefaults[want]; ok && want != "" {
@@ -2208,11 +3114,11 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		exp, source = t.targetExposure("exposure/"+qualified(o), ref, exp, def, o.Object)
 	}
 	// invoking serviceTLS and serviceAccess for whether it refused plain connections and who it let in, theyre defined in access.go
-	if t.serviceTLS(p, ref, o, ann) {
+	if t.serviceTLS(p, ref, o, own) {
 		return
 	}
 	was := exp
-	exp, gone := t.serviceAccess(p, ref, o, ann, exp)
+	exp, gone := t.serviceAccess(p, ref, o, own, exp, tgtKeys)
 	if gone {
 		return
 	}
@@ -2238,25 +3144,43 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	// every other platform's load balancer annotation goes, the target reads none of them
 	// what isn't its exposure, which is written for the target below, is said, like a certificate, a health check or a static address
-	// an idle timeout is said on its own, with how the target sets it, a client holding a connection open breaks when it's shorter
+	// an idle timeout of the source's own is carried, converted to the target's unit, and said only when it can't be carried as it was
 	// any idle timeout key counts as set, even one for a single listener, so the default's note is only for a Service setting none on any
 	var dropped []string
 	// linked are the dropped keys that built a private link to the load balancer, by what they built
 	linked := map[string][]string{}
-	idle := false
-	for _, k := range slices.Sorted(maps.Keys(ann)) {
+	// written are the dropped keys the source's load balancer controller wrote itself, said only in the reason
+	var written []string
+	var idles []idleHit
+	// sources are the load balancers it may have had, and unread the idle timeout keys of the source's own that none of them applied, unreadIdle when one holds a timeout
+	sources := t.m.IdleControllers(cls, own, t.from, t.comps)
+	var unread []string
+	unreadIdle := false
+	for _, k := range slices.Sorted(maps.Keys(own)) {
 		// invoking idleTimeout to read whether the annotation sets a platform's idle timeout, its defined below
-		src, value, unit, others := t.idleTimeout(k, ann[k])
-		idle = idle || src != nil
-		if t.foreign(t.m.ServiceAnnotationOwners(k)) {
+		src, value, unit, others := t.idleTimeout(k, own[k])
+		owners := t.m.LoadBalancerKeyOwners(k)
+		// checking if the key is the source's own but its load balancer didn't apply it, like a Classic one's key on an NLB or a listener the Service doesn't have
+		if t.from != t.to && t.m.For(t.from) != nil && !t.idleApplied(o, own, sources, k, src != nil) {
+			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
+			unread = append(unread, k)
+			unreadIdle = unreadIdle || src != nil
+			continue
+		}
+		if src != nil {
+			idles = append(idles, idleHit{key: k, value: value, unit: unit, from: src})
+		}
+		if t.foreign(owners) {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
 			switch {
 			case src != nil:
-				t.idleTimeoutNote(ref, k, value, unit, src)
 				// checking if the key's list holds other attributes too, if so theyre said with the other dropped settings, by name
 				if len(others) > 0 {
 					dropped = append(dropped, fmt.Sprintf("%s's %s", k, strings.Join(others, ", ")))
 				}
+			// checking if the platform's load balancer controller wrote the key itself, naming a cloud resource it built, if so it goes without a note, the target's controller builds its own
+			case slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.IsWritten(k) }):
+				written = append(written, k)
 			// invoking privateLinkOf and checking if the key builds another platform's private link, if so its said with how the target builds one, its defined below
 			case t.privateLinkOf(k) != nil:
 				pl := t.privateLinkOf(k)
@@ -2268,6 +3192,24 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 			}
 		}
 	}
+	if len(written) > 0 {
+		p.Why = append(p.Why, fmt.Sprintf("annotation %s removed: the source's load balancer controller wrote it for a load balancer it built, %s's controller builds its own", strings.Join(written, ", "), t.tgt.Name))
+	}
+	// checking if the source cloud isn't known and an exposure key made it internal, if so its said, every cloud's keys were read and an internal one wins, the safe side
+	if t.m.For(t.from) == nil && exp == "internal" && !strings.HasPrefix(source, "your decision") {
+		if keys := slices.DeleteFunc(slices.Sorted(maps.Keys(ann)), func(k string) bool {
+			return !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.IsExposureKey(k) })
+		}); len(keys) > 0 {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the export doesn't say which cloud it came from, so SetDrift read every cloud's exposure keys (%s) and kept it internal, the safe reading. If the source cloud ignored them and it was public there, make the translated Service public by hand", ref, strings.Join(keys, ", ")))
+		}
+	}
+	if len(unread) > 0 {
+		var names []string
+		for _, s := range sources {
+			names = append(names, s.Name)
+		}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its %s on %s didn't apply %s, so SetDrift didn't carry it to %s", ref, strings.Join(slices.Compact(names), " or "), t.sourceName(), strings.Join(unread, ", "), t.tgt.Name))
+	}
 	if len(dropped) > 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer settings (%s) were dropped, set %s's equivalents for them (a certificate, health checks, a static address, source ranges) by hand", ref, strings.Join(dropped, ", "), t.tgt.Name))
 	}
@@ -2275,11 +3217,20 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	for _, what := range slices.Sorted(maps.Keys(linked)) {
 		t.r.Notes = append(t.r.Notes, t.privateLinkNote(ref, what, linked[what]))
 	}
-	// checking if a load balancer Service moving between clouds sets no idle timeout, if so its default changes, said once for every such Service after the objects
-	if typ == "LoadBalancer" && !idle && t.from != t.to {
+	// the idle timeout is carried whatever the exposure, it says nothing of who can connect
+	switch {
+	case t.from == t.to:
+	// checking if the Service set an idle timeout of its source's own, if so its carried, invoking carryIdle, its defined in idle.go
+	case len(idles) > 0 || unreadIdle:
+		t.carryIdle(p, ref, o, own, idles, sources)
+	// checking if its load balancer on the source kept a default longer than the target's, if so that default is carried, a shorter one would cut connections the source kept, invoking idleLonger, its defined in idle.go
+	case typ == "LoadBalancer" && t.idleLonger(ref, o, own, sources):
+		t.carryIdle(p, ref, o, own, nil, sources)
+	// a load balancer Service setting none whose default isn't longer on the source, its default changes, said once for every such Service after the objects
+	case typ == "LoadBalancer":
 		t.idleDefault = append(t.idleDefault, qualified(o))
 	}
-	// checking if the exposure is still undecided, if so nothing is written for it, the translation stops for the decision
+	// checking if the exposure is still undecided, if so its exposure isn't written, the translation stops for the decision
 	if exp == "" {
 		return
 	}
@@ -2492,25 +3443,14 @@ func (t *translator) idleTimeout(k, v string) (*capability.Platform, string, str
 	return nil, "", "", nil
 }
 
-// idleTimeoutNote says a dropped idle timeout with its value and how the target sets it, the number isn't converted, the units are said when they differ
+// idleTimeoutNote says a dropped idle timeout with its value on a target with no setting for it, a declared loss
 func (t *translator) idleTimeoutNote(ref, k, value, unit string, src *capability.Platform) {
-	it := t.tgt.Translate.LoadBalancer.IdleTimeout
 	set := fmt.Sprintf("%s: %s, in %s", k, value, unit)
 	// checking if the value isn't a whole number, if so only the key is named, whatever it holds is never printed
 	if value == "" {
 		set = fmt.Sprintf("%s, whose value isn't a whole number of %s", k, unit)
 	}
-	// checking if SetDrift doesn't know how the target sets it, if so it's said as dropped all the same
-	if it == nil || len(it.Keys) == 0 {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer idle timeout (%s) was dropped, and SetDrift knows no annotation that sets one on %s", ref, set, t.tgt.Name))
-		return
-	}
-	note := fmt.Sprintf("%s: its load balancer idle timeout (%s) was dropped. Set it on %s with %s", ref, set, t.tgt.Name, it.Set)
-	// checking if the target counts in another unit, if so the number is left for the user to convert
-	if want := it.Keys[0].Unit; want != unit {
-		note += fmt.Sprintf(". %s's is in %s and %s's in %s, so convert the number yourself", src.Name, unit, t.tgt.Name, want)
-	}
-	t.r.Notes = append(t.r.Notes, note)
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer idle timeout (%s) was dropped, and SetDrift knows no annotation that sets one on %s", ref, set, t.tgt.Name))
 }
 
 // idleDefaults says once that the load balancer idle timeout default changes, for the Services moving between clouds that set none
@@ -2828,12 +3768,21 @@ func (t *translator) secretStore(ref string, o *unstructured.Unstructured) {
 	prov, _, _ := unstructured.NestedMap(o.Object, "spec", "provider")
 	for _, k := range slices.Sorted(maps.Keys(prov)) {
 		owners := t.m.SecretStoreProviderOwners(k)
+		// a store of the target's own secret manager reads the target cloud
+		if len(owners) > 0 && !t.foreign(owners) {
+			t.stores = append(t.stores, storeUse{o: o, cloud: t.tgt.Cloud})
+		}
 		if !t.foreign(owners) {
 			continue
 		}
 		src, dst := clouds(t.m, owners), clouds(t.m, []platform.Distribution{t.to})
 		what := fmt.Sprintf("%s reads secrets from %s's secret manager (provider %s). keep-source keeps reading it, federating the %s cluster to it. equivalent means moving the secrets to %s's secret manager yourself (SetDrift never copies secret values) and pointing the store there", ref, src, k, t.tgt.Name, dst)
-		t.decide(Decision{Feature: "secret-store/" + qualified(o), What: what, Options: []string{KeepSource, Equivalent}, Default: KeepSource, Basis: Fingerprint(o.Object)})
+		// keep-source reads the source's cloud, equivalent the target's
+		cloud := t.cloudOf(owners)
+		if t.decide(Decision{Feature: "secret-store/" + qualified(o), What: what, Options: []string{KeepSource, Equivalent}, Default: KeepSource, Basis: Fingerprint(o.Object)}) == Equivalent {
+			cloud = t.tgt.Cloud
+		}
+		t.stores = append(t.stores, storeUse{o: o, cloud: cloud})
 	}
 }
 

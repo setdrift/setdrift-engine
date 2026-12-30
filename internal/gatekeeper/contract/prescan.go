@@ -26,7 +26,7 @@ import (
 //   - the largest real-looking snapshot, as many ConfigMaps of the 1 MiB of data Kubernetes allows as fit the contract, 64, of base64 of base64 of base64 text: reads 174 MiB, 30.4 s of CPU (34.9 s on a busy machine, 12-30)
 //   - the costliest crafted one, as large of base32 of base32 of base32, wrapped at 64 with lines read alone, in annotations past the 256 KiB Kubernetes allows, with \/ and %41: reads 744 to 766 MiB, 140 s of CPU, its tests never check it in full, see memguard_test.go
 //
-// so a check reads about 5.5 MiB of text a second on one core, whatever the shape, and the gatekeeper's CPU request of 20m gives it a fiftieth of a core when the node is busy
+// so a check reads about 5.5 MiB of text a second on one core, whatever the shape, and a CPU request of 20m gives it a fiftieth of a core when the node is busy, under the gatekeeper's 50m
 const (
 	// prescanBudget is the most a snapshot's check may be guessed to read, 256 MiB, about 47 s of CPU on one core and 39 minutes at 20m on a busy node, under the collector's wait for the gatekeeper, gateSendTimeout in internal/agent
 	// the largest real-looking snapshot, guessed at about 180 MiB, passes, the crafted one, guessed at about 750 MiB, is refused

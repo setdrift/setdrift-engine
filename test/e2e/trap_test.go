@@ -380,6 +380,7 @@ var dynamicSites = []dynamicSite{
 	{"restore.sh", `$line`, "a RESTORE.md line eval runs in the script's shell, whose kubectl and helm are e2e_bound_clis's"},
 	{"kind-restore-steps.sh", `$line`, "a RESTORE.md line eval runs in the script's shell, whose kubectl and helm are e2e_bound_clis's"},
 	{"kind-dns-operators.sh", `$block`, "a RESTORE.md block, its bash -c run whole under e2e_timed"},
+	{"sizing.sh", `$countcmd`, "the docs' count command from install.md, its bash -c run whole under e2e_timed"},
 	{"drift-harness/drift-harness.sh", `$DH_FINDINGS_CMD `, "the owner's findings hook, a local program, never a cloud CLI"},
 }
 

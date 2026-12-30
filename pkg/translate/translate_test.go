@@ -281,6 +281,35 @@ spec: {name: acme-orders}`)
 	}
 }
 
+// check that keep-source keeps another platform's object in the translation as written, and leave-out takes it out
+// the App Configuration provider's own ConfigMap is what a Deployment reads, so dropping the provider on keep-source broke it
+func TestForeignObjectKeepSource(t *testing.T) {
+	o := u(t, `
+apiVersion: azconfig.io/v1
+kind: AzureAppConfigurationProvider
+metadata: {name: settings, namespace: shop}
+spec: {endpoint: "https://acme.azconfig.io", target: {configMapName: settings}}`)
+	r, err := Translate([]*unstructured.Unstructured{o}, platform.AKS, platform.EKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Decisions) != 1 || !strings.HasPrefix(r.Decisions[0].Feature, "object/AzureAppConfigurationProvider/") {
+		t.Fatalf("decisions %+v", r.Decisions)
+	}
+	f := r.Decisions[0].Feature
+	r, _ = Translate([]*unstructured.Unstructured{o}, platform.AKS, platform.EKS, load(t), []Decision{{Feature: f, Choose: KeepSource}}, Source{})
+	if p := patchFor(r, "AzureAppConfigurationProvider", "settings"); p != nil && p.Delete {
+		t.Errorf("keep-source dropped it: %+v", p)
+	}
+	if !strings.Contains(strings.Join(r.Notes, "\n"), "kept as written, as decided (keep-source)") {
+		t.Errorf("notes %v", r.Notes)
+	}
+	r, _ = Translate([]*unstructured.Unstructured{o}, platform.AKS, platform.EKS, load(t), []Decision{{Feature: f, Choose: LeaveOut}}, Source{})
+	if p := patchFor(r, "AzureAppConfigurationProvider", "settings"); p == nil || !p.Delete {
+		t.Errorf("leave-out kept it: %+v", p)
+	}
+}
+
 // check that an operator's own config, like Crossplane's ProviderConfig, is decided on as another platform's object, not as a cloud resource RESTORE.md moves
 func TestOperatorConfigNotCloudResource(t *testing.T) {
 	pc := u(t, `

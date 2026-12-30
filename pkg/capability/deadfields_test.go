@@ -207,8 +207,8 @@ func TestNoDeadYAMLFields(t *testing.T) {
 	}
 }
 
-// check that MaxIOPSAt holds the baseline at any size, like Premium SSD v2's 3,000, or only from BaseFromGi, like Hyperdisk Balanced's 2,000 and 2,500 at 4 and 5 GiB
-func TestMaxIOPSAt(t *testing.T) {
+// check that MaxIOPSAt holds the baseline at any size, like Premium SSD v2's 3,000, or held to MaxIOPSPerGi below it where BaseIOPSByGi says, like Hyperdisk Balanced's 2,000 and 2,500 at 4 and 5 GiB
+func TestMaxIOPSAtBaseline(t *testing.T) {
 	m, err := Load()
 	if err != nil {
 		t.Fatal(err)

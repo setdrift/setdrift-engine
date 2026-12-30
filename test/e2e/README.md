@@ -26,6 +26,7 @@ use.
 | [e2e-lib.sh](e2e-lib.sh) | What every script shares: retries by call class, the readiness gates, phases, diagnostics on failure, the teardown steps and the pinned inputs. See [How a run works](#how-a-run-works) |
 | [e2e-lib-test.sh](e2e-lib-test.sh) | Tests the library without a cluster or a cloud |
 | [preflight.sh](preflight.sh) | The free checks before any run spends anything, `preflight.sh aks\|gke\|eks\|all` |
+| [sizing.sh](sizing.sh) | The chart's limits on a one-node kind cluster, `sizing.sh`: the 10k mix of [sizing/mix.py](sizing/mix.py), the collector and gatekeeper (or `SIZING_TOPOLOGY=single`, the agent alone) under each `SIZING_CONFIGS` limit, 3 fresh snapshots each, with time to send, peak memory and CPU throttling. The method and the last results are in [sizing/README.md](sizing/README.md). No cloud is called, and the cluster is deleted however the run ends |
 | [selfcheck.sh](selfcheck.sh) | The agent's permission self-check on a one-node kind cluster: the chart's RBAC passes, and a Role granting one Secret by name or a binding to update Deployments is refused |
 | [helm-postrender.sh](helm-postrender.sh) | The Helm post-renderer on a one-node kind cluster, `HELM3=<helm 3 binary> helm-postrender.sh`: Helm 3 runs `postrender.sh`, Helm 4 the plugin from its folder and from its archive, and every object of a small chart must carry `setdrift.io/chart-repo`. Each Helm gets its own plugin folder, and the cluster is deleted however the run ends |
 | [inject-webhooks.sh](inject-webhooks.sh) | The cloud identity webhooks on a one-node kind cluster, `inject-webhooks.sh`: the real amazon-eks-pod-identity-webhook (IRSA, EKS Pod Identity and its workload identity socket) and the azure-workload-identity webhook mutate bare Pods made by `kubectl create`, `kubectl apply --server-side` and `helm install`, and each Pod's export must have none of what they added, keep what the user set, and carry its info finding. It writes which field manager owns each field to `managers.txt` in the run's folder. `AZWI_VERSION` picks the Azure chart (default 1.5.1, what AKS runs). No cloud is called, and the cluster is deleted however the run ends |
@@ -133,7 +134,7 @@ a read.
 
 | Setting | Default | What it is |
 |---|---|---|
-| `FIXTURE_AZURE_CLUSTER`, `FIXTURE_AZURE_RESOURCE_GROUP` | `setdrift-fixture`, `setdrift-fixtures-rg` | The Azure fixture |
+| `FIXTURE_AZURE_CLUSTER`, `FIXTURE_AZURE_RESOURCE_GROUP` | `setdrift-fixture`, `setdrift-fixtures-rg` | The Azure fixture, any other value is refused |
 | `FIXTURE_AZURE_SUBSCRIPTION` | `setdrift-mfs-sub` | The subscription, by name or id, read with `AZURE_CONFIG_DIR` (`~/.azure-mfs`) |
 | `FIXTURE_AWS_CLUSTER`, `FIXTURE_AWS_NODEGROUP`, `FIXTURE_AWS_REGION` | `sd-aws-fixture-eks`, `sd-aws-fixture-ng`, `us-east-2` | The AWS fixture |
 | `FIXTURE_AWS_PROFILE` | `setdrift` | Empty uses the AWS CLI's own chain, like a headless run's environment keys |

@@ -1,0 +1,10 @@
+# nodes/eks-capacity-type-to-aks's source objects, applied in the case's own namespace
+apiVersion: v1
+kind: Pod
+metadata: {name: shop}
+spec:
+  nodeSelector: {karpenter.sh/capacity-type: spot}
+  containers: [{name: app, image: nginx, resources: {requests: {cpu: 100m, memory: 64Mi}}}]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

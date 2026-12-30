@@ -58,7 +58,7 @@ func TestBuiltinClassAsks(t *testing.T) {
 	}{
 		"its own IOPS":             {platform.EKS, "premium-rwo", "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: io2, iops: \"16000\"}", "iops=16000"},
 		"another kind of storage":  {platform.EKS, "premium-rwo", "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3}", "type=gp3"},
-		"a parameter of its own":   {platform.EKS, "premium-rwo", "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: io2, iops: \"3000\", encrypted: \"true\"}", "encrypted=true"},
+		"a parameter of its own":   {platform.EKS, "premium-rwo", "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: io2, iops: \"3000\", kmsKeyId: acme-key}", "kmsKeyId=acme-key"},
 		"Retain":                   {platform.EKS, "standard-rwo", "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3}\nreclaimPolicy: Retain\nvolumeBindingMode: WaitForFirstConsumer\nallowVolumeExpansion: true", "reclaimPolicy=Retain"},
 		"mount options":            {platform.EKS, "standard-rwo", "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3}\nmountOptions: [noatime]", "mountOptions"},
 		"marked default":           {platform.EKS, "premium-rwo", "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: io2, iops: \"3000\"}\nmetadata: {name: premium-rwo, annotations: {storageclass.kubernetes.io/is-default-class: \"true\"}}", "is-default-class=true"},
