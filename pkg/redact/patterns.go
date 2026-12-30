@@ -135,7 +135,9 @@ var valuePatterns = []valuePattern{
 	// the assignment can be = or :, or a Makefile's ?=, :=, += or .=, or => as in a Logstash pipeline
 	// its first group is the whole name the word ends, like initial-cluster-token, so a name known to hold no secret can be ruled out
 	// a declaration before it, local, let, var or const, is its own group, so a lookup like parts[2] can be read as code
-	{"a password in a config file", regexp.MustCompile(`(?i)(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
+	// a function's signature before it on the line, like def login( or function rotate(self, , is its first group, so a parameter's type, like password: SecretStr, can be read as code
+	// the parameters before the name hold no quote, brace or =, so a default holding a dict, like cb={"password": ...}, is never read as a signature
+	{"a password in a config file", regexp.MustCompile(`(?i)(\b(?:def|function|fn|func)\s+[A-Za-z_$][\w$]*\s*(?:\([^()\n{}"'\x60=]*)?)?(?:^|[^:])((?:local|let|var|const)\s+)?([A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))["']?\s*(?:[?:+.]?=>?|:)\s*["'\x60]?([^\s"'\x60,;]{4,})`), assignedValue},
 }
 
 // alnumBound takes the pattern of a token that starts with a fixed prefix, and gives back one that finds it with no letter or digit just before it, or after it too when trail is true
@@ -928,22 +930,30 @@ func last(check func(string) bool) func([]string) bool {
 
 // assignedValue tells if a name and value caught in a config file are a secret, a plausible value thats not the name of a Secret, like key-secret=shop-db
 // a value ending in a colon on the line after the name is the next line's key, the name opens a block like secret: then name: on the line after
-// on the name's own line its a password that ends in a colon, like password: Zq8x<password>:
+// on the name's own line its a password that ends in a colon, like password: Zq8x<password>:, unless it ends in ): or ]):, the end of a function's signature
+// a name after a colon in a function's signature is a parameter and its type, like def login(password: SecretStr), not a value
 // a name known to hold no secret, like etcd's initial-cluster-token, isnt one either (notSecretNames in names.go)
 // a lookup like parts[2] is code only after a declaration, local token = parts[2], a password like hunter2[1] isnt
 func assignedValue(m []string) bool {
-	decl, name, v := m[1], m[2], m[3]
+	sig, decl, name, v := m[1], m[2], m[3], m[4]
 	// checking if its a lookup after a declaration, if so its code, invoking fillIn, its defined in names.go
 	if decl != "" && lookup.MatchString(v) {
 		return false
 	}
+	// whats between the name and the value is the separator and the space around it, the match ends with the value
+	before := m[0][:len(m[0])-len(v)]
+	sep := before[strings.LastIndex(before, name)+len(name):]
+	// checking if its a parameter in a function's signature typed after a colon, if so the value is its type, the signature opens a ( before the name
+	if sig != "" && strings.Contains(m[0][:len(sig)+1], "(") && !strings.Contains(sep, "=") {
+		return false
+	}
+	// checking if the value ends a function's signature, like SecretStr): or Optional[str]):, if so its code
+	if strings.HasSuffix(v, "):") {
+		return false
+	}
 	// checking if the value ends in a colon and a line break comes between the name and it, if so its the next line's key
-	// the match ends with the value, so whats between the name and the value is the separator and the space around it
-	if strings.HasSuffix(v, ":") {
-		before := m[0][:len(m[0])-len(v)]
-		if strings.ContainsAny(before[strings.LastIndex(before, name)+len(name):], "\n\r") {
-			return false
-		}
+	if strings.HasSuffix(v, ":") && strings.ContainsAny(sep, "\n\r") {
+		return false
 	}
 	return plausibleAssigned(v) && !fillIn(name, v) && !secretObjectName(name, v) && !notSecretNames[strings.Join(segments(name), " ")]
 }
