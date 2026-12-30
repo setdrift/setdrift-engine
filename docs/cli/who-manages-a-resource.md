@@ -67,6 +67,18 @@ When the agent watches for changes, a write by one of the cluster's own controll
 
 AKS's add-on manager writes with kubectl's field managers, so SetDrift recognizes its resources by the labels it puts on them (`addonmanager.kubernetes.io/mode`, `kubernetes.azure.com/managedby`), the platform row in the table above.
 
+## When you change the platform's own resources
+
+Some of the platform's resources are yours to change, and the change lasts. Examples are a label on the `default` namespace, an env var on EKS's `aws-node`, an EnsureExists add-on on AKS or GKE, or `gp2`'s default annotation. SetDrift tells who wrote each field from the resource's field managers. Once someone other than the platform and the cluster's own components writes a platform resource, the change is yours.
+
+- The export carries only the fields you changed, not the resource. `kubectl apply --server-side` sets them on the new cluster's own copy and leaves the rest as its platform made it. `RESTORE.md` lists each resource and the fields.
+- On Kubernetes' own namespaces (`default`, `kube-system`, `kube-public`, `kube-node-lease`), only the labels and annotations you set are exported.
+- On EKS, `RESTORE.md` says to set an add-on's changed fields in its configuration values instead, since a change by hand makes the add-on's next update conflict. It names the fields, never their values.
+- AKS's add-on manager writes with kubectl's field managers. A `kubectl apply` to an EnsureExists add-on merges into the same entry, so SetDrift counts a write more than a second after the resource was created as yours, since the add-on manager never writes one again. That resource is exported whole.
+- A resource the add-on manager reconciles (`addonmanager.kubernetes.io/mode: Reconcile`) stays the platform's. It puts any change back.
+
+A change is kept only once it has lasted an hour, the longest documented interval at which a platform puts its resources back. A newer one stays the platform's, and `RESTORE.md` asks whether to keep it (`PLATFORM_EDIT_RECENT`). To keep it, export again once the hour has passed. The agent's next snapshot after the hour keeps it on its own. If the platform puts the change back first, its field manager owns the fields again, and nothing is reported. When the platform and someone else have both written the resource within the hour, the change after the platform's write, something keeps re-applying what the platform reverts. That's reported as a conflict (`PLATFORM_EDIT_CONFLICT`), and the change isn't kept.
+
 ## Where it shows
 
 | Where | What you see |
