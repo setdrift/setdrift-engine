@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
+	"setdrift.io/setdrift-engine/pkg/cloudread"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/inventory"
 	"setdrift.io/setdrift-engine/pkg/pipeline"
@@ -35,6 +37,17 @@ type Capturer struct {
 	Version string
 	// SecretReferences adds the Secrets the objects name to each snapshot's inventory, set when the agent reads no Secret data
 	SecretReferences bool
+
+	mu sync.Mutex
+	// the nodes' provider IDs as the last capture listed them, the cloud read finds the cluster's cloud and account from them
+	providerIDs []string
+}
+
+// ProviderIDs gives back the nodes' provider IDs from the last capture, none before the first or when nodes cant be listed
+func (c *Capturer) ProviderIDs() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.providerIDs
 }
 
 // Capture takes the capture time and reads everything into a snapshot with a new UUIDv7
@@ -63,6 +76,10 @@ func (c *Capturer) Capture(ctx context.Context, at time.Time) (*snapshotv1alpha1
 			}
 			s.Inventory.Nodes = inventory.SummarizeNodes(nodes)
 			s.Inventory.Profile = profile.AddNodes(s.Inventory.Profile, nodes)
+			// invoking cloudread.ProviderIDs to keep the nodes' provider IDs for the cloud read, its defined in pkg/cloudread/discover.go
+			c.mu.Lock()
+			c.providerIDs = cloudread.ProviderIDs(nodes)
+			c.mu.Unlock()
 		}
 	}
 	return s, nil

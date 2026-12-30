@@ -96,11 +96,11 @@ func TestRecordAWSActionNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	re := regexp.MustCompile(`func \(a aws(EKS|IAM|EC2)\) (\w+)\([^\n]*\n[^\n]*\n\s*return rec\(a\.r, "(\w+):(\w+)"`)
+	re := regexp.MustCompile(`func \(a aws(EKS|IAM|EC2)\) (\w+)\([^\n]*\n\s*return do\(a\.w, "(\w+):(\w+)", in, func\(\) \(\*\w+\.(\w+)Output, error\) \{\s*return a\.c\.(\w+)\(`)
 	var actions []string
 	for _, m := range re.FindAllStringSubmatch(string(b), -1) {
 		service := map[string]string{"EKS": "eks", "IAM": "iam", "EC2": "ec2"}[m[1]]
-		if m[3] != service || m[4] != m[2] {
+		if m[3] != service || m[4] != m[2] || m[5] != m[2] || m[6] != m[2] {
 			t.Errorf("aws%s.%s records %s:%s", m[1], m[2], m[3], m[4])
 		}
 		actions = append(actions, m[3]+":"+m[4])

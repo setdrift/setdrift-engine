@@ -275,6 +275,21 @@ func iamRoles(ctx context.Context, c IAM, roles map[string]bool, inv *snapshotv1
 	}
 }
 
+// ReadRoles takes the IAM client, the account and role ARNs, and reads each role in that account, its trust and every statement of its policies
+// the agent's cloud read reads its own role this way before anything else, to check it holds no more than it should
+// it gives back the roles read and each failure as one line, a role outside the account is never read
+func ReadRoles(ctx context.Context, c IAM, account string, arns []string) ([]*snapshotv1alpha1.IamRole, []string) {
+	inv := &snapshotv1alpha1.AwsInventory{AccountId: account}
+	roles := map[string]bool{}
+	// going through the ARNs into the set iamRoles reads
+	for _, a := range arns {
+		roles[a] = true
+	}
+	// invoking iamRoles, its defined above
+	iamRoles(ctx, c, roles, inv, func(what string, err error) { inv.Errors = append(inv.Errors, fmt.Sprintf("%s: %s", what, short(err))) })
+	return inv.IamRoles, inv.Errors
+}
+
 // parseTrust takes a role's trust policy, URL-encoded JSON as IAM gives it back, and reads the OIDC providers it trusts, and whether it trusts Pod Identity
 func parseTrust(doc string) (oidcProviders []string, podIdentity bool, err error) {
 	// decoding the URL-encoding IAM wraps the JSON in
