@@ -522,7 +522,7 @@ fx_findings_clean() {
 # it reads the agent's own log, a read, in FIXTURE_AGENT_NAMESPACE, setdrift by default, by the label of the agent's chart
 fx_snapshot_after() {
   local since logs
-  since=$(date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ)
+  since=$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ)
   logs=$(kubectl --context "$e2e_ctx" --request-timeout=60s -n "${FIXTURE_AGENT_NAMESPACE:-setdrift}" logs -l app.kubernetes.io/name=setdrift-agent \
     --since-time="$since" --tail=-1 2>/dev/null) || return 1
   # a snapshot line, then a sent line after it, so the snapshot taken after the cleanup has reached the platform

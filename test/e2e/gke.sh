@@ -157,7 +157,7 @@ cleanup() {
     fi
     # the internal load balancer parts the drain should have removed, made during the run, named here if any are left
     local lb
-    if ! lb=$(e2e_read '' gcloud compute forwarding-rules list --project "$project" --filter="creationTimestamp>=$(date -u -r "$started" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$started" +%Y-%m-%dT%H:%M:%SZ)" --format='value(name)'); then
+    if ! lb=$(e2e_read '' gcloud compute forwarding-rules list --project "$project" --filter="creationTimestamp>=$(date -u -d "@$started" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$started" +%Y-%m-%dT%H:%M:%SZ)" --format='value(name)'); then
       left="$left"$'\n'"forwarding rules made during the run, they couldn't be listed"
     elif [[ -n $lb ]]; then
       left="$left"$'\n'"forwarding rules $lb"
@@ -216,7 +216,7 @@ phase create gcloud container clusters create "$name" --project "$project" --zon
 disk_label=$(retry gcloud 300 -- gcloud container clusters describe "$name" --project "$project" --zone "$zone" --format='value(id)' |
   python3 -I -c 'import base64,sys; print(base64.b32encode(bytes.fromhex(sys.stdin.read().strip())).decode().lower().rstrip("="))')
 # a maintenance exclusion stops upgrades for a day, since a zonal control plane goes away while it upgrades, create has no flag for it
-exclusion_end=$(date -u -v+1d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ)
+exclusion_end=$(date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v+1d +%Y-%m-%dT%H:%M:%SZ)
 retry gcloud 600 -- gcloud container clusters update "$name" --project "$project" --zone "$zone" \
   --add-maintenance-exclusion-name e2e-run --add-maintenance-exclusion-start "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   --add-maintenance-exclusion-end "$exclusion_end" --add-maintenance-exclusion-scope no_upgrades --quiet >/dev/null

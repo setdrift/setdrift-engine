@@ -220,7 +220,7 @@ pin() {
 # hold sets the planned maintenance windows of both upgrade kinds to a weekday 3 days from now, outside the run
 hold() {
   local day kind
-  day=$(date -u -v+3d +%A 2>/dev/null || date -u -d '+3 days' +%A)
+  day=$(date -u -d '+3 days' +%A 2>/dev/null || date -u -v+3d +%A)
   for kind in aksManagedAutoUpgradeSchedule aksManagedNodeOSUpgradeSchedule; do
     x az aks maintenanceconfiguration add --subscription "$account" --resource-group "$rg" --cluster-name "$name" --name "$kind" \
       --schedule-type Weekly --day-of-week "$day" --interval-weeks 1 --start-time 00:00 --duration 4 --output none

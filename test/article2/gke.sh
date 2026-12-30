@@ -93,7 +93,7 @@ pin() {
 hold() {
   local start end
   start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  end=$(date -u -v+1d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ)
+  end=$(date -u -d '+1 day' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v+1d +%Y-%m-%dT%H:%M:%SZ)
   x gcloud container clusters update "$name" --project "$project" --region "$region" \
     --add-maintenance-exclusion-name article2-run --add-maintenance-exclusion-start "$start" \
     --add-maintenance-exclusion-end "$end" --add-maintenance-exclusion-scope no_upgrades

@@ -205,8 +205,8 @@ echo $$ >"$locks/race/pid"
 expect "a live holder keeps its lock" not env XDG_CACHE_HOME="$scratch/cache" bash "$scratch/taker.sh"
 expect "e2e_unlock leaves a lock this run doesnt hold" bash -c "say() { :; }; source '$here/e2e-lib.sh'; e2e_lock_dir='$locks/race'; echo 1 >'$locks/race/pid'; e2e_unlock; test -d '$locks/race'"
 # a lock folder with no pid yet is held for e2e_lock_grace, 60 seconds, the grace lock_held in testclusters.sh gives it too, then taken over
-# ago takes seconds and prints that time ago for touch -t, BSD date then GNU date
-ago() { date -v-"$1"S +%Y%m%d%H%M.%S 2>/dev/null || date -d "-$1 sec" +%Y%m%d%H%M.%S; }
+# ago takes seconds and prints that time ago for touch -t, GNU date then BSD date, since GNU and uutils take some BSD flags with another meaning
+ago() { date -d "-$1 sec" +%Y%m%d%H%M.%S 2>/dev/null || date -v-"$1"S +%Y%m%d%H%M.%S; }
 rm -rf "$locks"
 mkdir -p "$locks/race"
 touch -t "$(ago 30)" "$locks/race"
@@ -237,8 +237,16 @@ for _ in 1 2 3 4 5; do
 done
 expect "one of 16 racers makes a folder with e2e_mkdir_once" test "$mk_ok" = 1
 expect "e2e_mkdir_once fails on a folder already there" not e2e_mkdir_once "$scratch/once"
-# every test and set of a lock in the library goes through e2e_mkdir_once, never a bare mkdir
-expect "the library takes no lock with a bare mkdir" not grep -nE '(^|[^_])mkdir "\$(dir|1)' "$here/e2e-lib.sh"
+# every test and set of a lock in the e2e scripts goes through e2e_mkdir_once, never a bare mkdir, which is the only use of a mkdir without -p,
+# so any mkdir without -p in a script that isn't a test fails this, the comments aside
+bare_mkdirs() {
+  find "$here" -name '*.sh' ! -name '*-test.sh' -exec grep -nHE '(^|[^_[:alnum:]-])mkdir( |$)' {} + |
+    grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' | grep -vE '(^|[^_[:alnum:]-])mkdir +-p( |$)' || true
+}
+expect "no e2e script takes a lock with a bare mkdir" test -z "$(bare_mkdirs)"
+# the check sees a bare mkdir, so it would catch one
+bare_seen() { printf 'gt_locked() {\n  mkdir "$lock" || return 2\n}\n' >"$scratch/bare-lock.sh"; [[ $(here=$scratch bare_mkdirs) == *bare-lock.sh* ]]; }
+expect "the bare mkdir check finds a lock taken with mkdir" bare_seen
 
 # the class of an EKS cluster's NLB is the one it serves, a standard cluster with the AWS Load Balancer Controller its, Auto Mode's otherwise
 # kubectl stands in for the cluster's CRDs and CSIDrivers, named in FAKE_CRDS, failing when FAKE_CRDS is fail, or on the one in FAKE_CRD_FAIL alone
