@@ -2,6 +2,8 @@
 //
 //	splittest ingest   a stand-in SetDrift ingest: it enrolls a gatekeeper, checks each snapshot's signature and keeps what it was sent, for the script to ask about
 //	splittest post     a collector gone wrong: it posts one crafted snapshot straight to the gatekeeper, the way a taken-over collector would, with the token in TOKEN_FILE when there is one
+//	splittest load     posts one of the largest snapshots the contract takes, of the shape named, and prints its size, for test/e2e/split-load.sh
+//	splittest generate writes the large-enterprise reference snapshot to a file and prints what it holds, and manifests prints its objects for kubectl
 //	splittest probe    dials addresses from inside the collector's NetworkPolicy and says which connect
 //
 // it runs only in the test's kind cluster
@@ -49,6 +51,16 @@ func main() {
 		ingest()
 	case "post":
 		post(os.Args[2])
+	case "load":
+		load(os.Args[2])
+	case "generate":
+		generate(os.Args[2])
+	case "manifests":
+		k, ok := scaleOf(os.Args[2])
+		if !ok {
+			os.Exit(2)
+		}
+		manifests(k)
 	case "probe":
 		probe(os.Args[2:])
 	default:
@@ -265,12 +277,20 @@ func post(mode string) {
 		// PLANTED is the fake credential, given by the script so no file holds it
 		s.Resources[0].ManifestJson = `{"apiVersion":"v1","data":{"notes":"` + os.Getenv("PLANTED") + `"},"kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"}}`
 	}
+	send(s, time.Minute)
+}
+
+// send seals s as the collector does, posts it to GATE_ADDRESS and prints the answer, giving it as long as timeout
+func send(s *snapshotv1alpha1.Snapshot, timeout time.Duration) {
 	raw, err := snapshot.Seal(s, snapshot.Chain{Fingerprint: os.Getenv("CLUSTER_FINGERPRINT"), Sequence: 1})
 	if err != nil {
 		panic(redact.Scrub(err))
 	}
 	z, _ := snapshot.Compress(raw)
-	c := &http.Client{Timeout: time.Minute}
+	fmt.Println("SIZE", len(raw), len(z), len(s.GetResources()))
+	c := &http.Client{Timeout: timeout}
+	start := time.Now()
+	defer func() { fmt.Printf("TOOK %.1f\n", time.Since(start).Seconds()) }()
 	req, err := http.NewRequest(http.MethodPost, "http://"+os.Getenv("GATE_ADDRESS")+"/v1/snapshots", bytes.NewReader(z))
 	if err != nil {
 		panic(redact.Scrub(err))
