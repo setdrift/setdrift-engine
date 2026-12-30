@@ -109,14 +109,27 @@ func TestNormalizeStorageClass(t *testing.T) {
 	}
 }
 
-// check the storage-provision normalizer reads the disk the driver made as Azure shows it, the volume's caching and reclaim policy, and the teardown
+// check the storage-provision normalizer reads the disk the driver made as Azure shows it, its host caching from the node VM's data disk of that id,
+// never the volume's cachingMode, which echoes the translated class, the volume's reclaim policy, and the teardown
 func TestNormalizeStorageProvision(t *testing.T) {
+	const id = "/subscriptions/0000-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-1"
+	vm := func(disks ...string) json.RawMessage {
+		return json.RawMessage(`{"storageProfile":{"dataDisks":[` + strings.Join(disks, ",") + `]}}`)
+	}
+	attached := func(id, caching string) string {
+		return `{"lun":0,"caching":"` + caching + `","managedDisk":{"id":"` + id + `"}}`
+	}
 	raw := func(disk, teardown string) map[string]json.RawMessage {
+		if strings.HasPrefix(disk, "{") {
+			disk = `{"id":"` + strings.ToLower(id) + `",` + disk[1:]
+		}
 		return map[string]json.RawMessage{
-			"claim":    json.RawMessage(`{"spec":{"storageClassName":"sd-gt-r-x-aks-gp3"},"status":{"phase":"Bound"}}`),
-			"class":    json.RawMessage(`{"metadata":{"name":"sd-gt-r-x-aks-gp3","annotations":{"setdrift.io/e2e-class":"gp3"}}}`),
-			"pod":      json.RawMessage(`{"status":{"phase":"Running"}}`),
-			"pv":       json.RawMessage(`{"spec":{"csi":{"driver":"disk.csi.azure.com","volumeAttributes":{"cachingmode":"None","skuname":"PremiumV2_LRS"}},"persistentVolumeReclaimPolicy":"Delete"}}`),
+			"vm":    vm(attached("/subscriptions/0000-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-other", "ReadWrite"), attached(id, "None")),
+			"claim": json.RawMessage(`{"spec":{"storageClassName":"sd-gt-r-x-aks-gp3"},"status":{"phase":"Bound"}}`),
+			"class": json.RawMessage(`{"metadata":{"name":"sd-gt-r-x-aks-gp3","annotations":{"setdrift.io/e2e-class":"gp3"}}}`),
+			"pod":   json.RawMessage(`{"status":{"phase":"Running"}}`),
+			// the volume's cachingMode says ReadOnly, what the class asked, so a caching read from it fails the want below
+			"pv":       json.RawMessage(`{"spec":{"csi":{"driver":"disk.csi.azure.com","volumeAttributes":{"cachingmode":"ReadOnly","skuname":"PremiumV2_LRS"}},"persistentVolumeReclaimPolicy":"Delete"}}`),
 			"node":     json.RawMessage(`{"metadata":{"labels":{"topology.kubernetes.io/zone":"0"}}}`),
 			"disk":     json.RawMessage(disk),
 			"teardown": json.RawMessage(teardown),
@@ -136,11 +149,19 @@ func TestNormalizeStorageProvision(t *testing.T) {
 	if got, err = Normalize(Fact{Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `{}`)}); err != nil || got["zones"] != "none" || got["iops"] != "none" || got["disk_after_delete"] != "none" {
 		t.Errorf("a nonzonal disk with no performance and no teardown answer gave %v %v", got, err)
 	}
+	notAttached, twice := raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `{}`), raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `{}`)
+	notAttached["vm"] = vm(attached("/subscriptions/0000-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-other", "None"))
+	twice["vm"] = vm(attached(id, "None"), attached(id, "None"))
+	noVM := raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `{}`)
+	delete(noVM, "vm")
 	for name, f := range map[string]Fact{
-		"a disk with no SKU":      {Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"diskIopsReadWrite":3000}`, `{}`)},
-		"IOPS that arent numbers": {Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"},"diskIopsReadWrite":"lots"}`, `{}`)},
-		"no teardown":             {Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `null`)},
-		"another cloud":           {Probe: "storage-provision", Cloud: "aws", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `{}`)},
+		"a disk the node's VM hasnt attached": {Probe: "storage-provision", Cloud: "azure", Raw: notAttached},
+		"a disk attached twice":               {Probe: "storage-provision", Cloud: "azure", Raw: twice},
+		"no VM read":                          {Probe: "storage-provision", Cloud: "azure", Raw: noVM},
+		"a disk with no SKU":                  {Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"diskIopsReadWrite":3000}`, `{}`)},
+		"IOPS that arent numbers":             {Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"},"diskIopsReadWrite":"lots"}`, `{}`)},
+		"no teardown":                         {Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `null`)},
+		"another cloud":                       {Probe: "storage-provision", Cloud: "aws", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `{}`)},
 	} {
 		if _, err := Normalize(f); err == nil {
 			t.Errorf("%s normalized", name)

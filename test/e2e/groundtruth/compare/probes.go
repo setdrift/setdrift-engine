@@ -43,7 +43,7 @@ var Probes = map[string]Probe{
 	// so its proof is dry-run: a class's dry-run checks its schema only, never what the driver makes of its parameters
 	"storage-class": {Fields: []string{"claim_class", "claim_phase", "class_exists", "provisioner", "parameters", "disk_type", "binding_mode", "default_classes", "admitted_class", "proof"}, Class: "claim"},
 	// the disk the fixture's own CSI driver made for a claim of the run's translated class, once the runner's consumer Pod mounts it, read back read-only from Azure,
-	// its SKU, IOPS, MB/s and zones, the claim's and the Pod's phase, the volume's driver, caching and reclaim policy, and after the teardown whether the disk is gone,
+	// its SKU, IOPS, MB/s and zones, its host caching from the node VM's data disks, the claim's and the Pod's phase, the volume's driver and reclaim policy, and after the teardown whether the disk is gone,
 	// on setdrift-fixture only, a 4 GiB Premium SSD v2 disk for a few minutes bills well under a cent
 	"storage-provision": {Fields: []string{"claim_class", "claim_phase", "pod_phase", "driver", "disk_type", "iops", "throughput", "caching", "zones", "node_zone", "reclaim_policy", "disk_after_delete", "proof"}, Class: "volume", CostUSD: 0.01, Provisions: true},
 }

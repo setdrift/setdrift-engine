@@ -105,7 +105,9 @@ translate:
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: "3000", DiskMBpsReadWrite: "125"}}
       # Premium SSD v2 takes 3,000 IOPS at any size, and 500 more per GiB above 6 GiB, and in most regions with zones attaches only to nodes in a zone, https://learn.microsoft.com/azure/virtual-machines/disks-types read 2026-12-30
       performance: &v2 {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, perIOPS: [{rate: 0.25, max: 2000}], maxIOPSPerGi: 500}
-      attach: &v2Attach "in most regions with availability zones, Premium SSD v2 disks attach only to nodes in a zone, so a node pool made without zones there can't attach them, and their claims hang at attach"
+      # where a region takes nonzonal disks on nonzonal VMs, the first attach starts a background copy that aligns the disk with the VM's zone, up to 24 hours, and an attach during it might fail,
+      # https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#additional-limitations-for-nonzonal-disks-in-regions-with-availability-zones read 2026-12-30
+      attach: &v2Attach "in most regions with availability zones, Premium SSD v2 disks attach only to nodes in a zone, so a node pool made without zones there can't attach them, and their claims hang at attach. Where a region takes them on nodes without zones, Azure copies each disk to the node's zone in the background for up to 24 hours, and moving the claim's Pod to another node during that copy can fail its attach until the copy ends"
       # the P and E tiers of https://learn.microsoft.com/azure/virtual-machines/disks-types read 2026-12-30, a class with no skuName is Standard SSD
       bySize:
         StandardSSD_LRS: &e "Standard SSD goes by disk size, up to 500 IOPS and 100 MB/s to 4 TiB, up to 2,000 and 400 MB/s from 8 TiB, 6,000 and 750 MB/s at 32 TiB"

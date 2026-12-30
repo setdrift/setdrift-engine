@@ -1015,7 +1015,8 @@ const (
 )
 
 // normalizeStorageProvision takes a fact about a claim the runner's consumer Pod mounted and the disk the CSI driver made for it,
-// and gives back the claim's class and phase, the Pod's phase, the volume's driver, caching and reclaim policy, the disk's SKU, IOPS, MB/s and zones as Azure shows them,
+// and gives back the claim's class and phase, the Pod's phase, the volume's driver and reclaim policy, the disk's SKU, IOPS, MB/s and zones as Azure shows them,
+// the host caching it was attached with, from the node VM's data disks,
 // the zone of the Pod's node, and whether the disk was gone after the teardown, none for a value that isnt there
 func normalizeStorageProvision(f Fact) (map[string]string, error) {
 	if f.Cloud != "azure" {
@@ -1031,8 +1032,7 @@ func normalizeStorageProvision(f Fact) (map[string]string, error) {
 	var pv struct {
 		Spec struct {
 			CSI struct {
-				Driver           string            `json:"driver"`
-				VolumeAttributes map[string]string `json:"volumeAttributes"`
+				Driver string `json:"driver"`
 			} `json:"csi"`
 			ReclaimPolicy string `json:"persistentVolumeReclaimPolicy"`
 		} `json:"spec"`
@@ -1043,6 +1043,7 @@ func normalizeStorageProvision(f Fact) (map[string]string, error) {
 		} `json:"metadata"`
 	}
 	var disk struct {
+		ID  string `json:"id"`
 		Sku struct {
 			Name string `json:"name"`
 		} `json:"sku"`
@@ -1050,10 +1051,21 @@ func normalizeStorageProvision(f Fact) (map[string]string, error) {
 		MBps  json.RawMessage `json:"diskMBpsReadWrite"`
 		Zones []string        `json:"zones"`
 	}
+	// the VM of the Pod's node, a scale set instance or a VM, whose data disks say how Azure attached each one
+	var vm struct {
+		StorageProfile struct {
+			DataDisks []struct {
+				Caching     string `json:"caching"`
+				ManagedDisk struct {
+					ID string `json:"id"`
+				} `json:"managedDisk"`
+			} `json:"dataDisks"`
+		} `json:"storageProfile"`
+	}
 	var td struct {
 		DiskAfterDelete string `json:"disk_after_delete"`
 	}
-	for k, v := range map[string]any{"claim": &c, "class": &sc, "pod": &pod, "pv": &pv, "node": &node, "disk": &disk, "teardown": &td} {
+	for k, v := range map[string]any{"claim": &c, "class": &sc, "pod": &pod, "pv": &pv, "node": &node, "disk": &disk, "vm": &vm, "teardown": &td} {
 		if err := decode(f, k, v); err != nil {
 			return nil, err
 		}
@@ -1065,11 +1077,16 @@ func normalizeStorageProvision(f Fact) (map[string]string, error) {
 		"driver": noneIfEmpty(pv.Spec.CSI.Driver), "disk_type": disk.Sku.Name, "caching": "none", "zones": "none",
 		"node_zone": noneIfEmpty(node.Metadata.Labels["topology.kubernetes.io/zone"]), "reclaim_policy": noneIfEmpty(pv.Spec.ReclaimPolicy),
 		"disk_after_delete": noneIfEmpty(td.DiskAfterDelete), "proof": ProofProvisioned}
-	// the driver keeps the class's parameters on the volume, matched without regard to case as it reads them
-	for k, v := range pv.Spec.CSI.VolumeAttributes {
-		if strings.EqualFold(k, "cachingMode") {
-			out["caching"] = v
+	// the host caching Azure attached the disk with, from the node VM's data disk of the disk's own id, never the volume's attributes,
+	// which hold the class's cachingMode as the translation wrote it, so reading them would grade SetDrift by its own output
+	attached := 0
+	for _, d := range vm.StorageProfile.DataDisks {
+		if disk.ID != "" && strings.EqualFold(d.ManagedDisk.ID, disk.ID) {
+			out["caching"], attached = noneIfEmpty(d.Caching), attached+1
 		}
+	}
+	if attached != 1 {
+		return nil, fmt.Errorf("the disk %q is attached %d times to the Pod's node, by its VM's data disks, not once", disk.ID, attached)
 	}
 	if len(disk.Zones) > 0 {
 		z := slices.Clone(disk.Zones)
