@@ -118,7 +118,7 @@ func TestCreateFile(t *testing.T) {
 	}
 }
 
-// check that NotLinkedDir refuses a link where a directory goes and passes a directory or nothing
+// check that NotLinkedDir refuses anything but a directory where one goes and passes a directory or nothing
 func TestNotLinkedDir(t *testing.T) {
 	skipWindows(t)
 	dir := t.TempDir()
@@ -134,6 +134,17 @@ func TestNotLinkedDir(t *testing.T) {
 	}
 	if err := NotLinkedDir(filepath.Join(dir, "none")); err != nil {
 		t.Error(err)
+	}
+}
+
+// check that NotLinkedDir refuses what is neither a link nor a directory, like a Windows junction, a regular file stands in for one
+func TestNotLinkedDirRefusesNonDirectories(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "verify")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := NotLinkedDir(file); err == nil {
+		t.Error("a file was passed as a directory")
 	}
 }
 

@@ -23,11 +23,11 @@ func IsTemp(e os.DirEntry) bool {
 	return e.Type().IsRegular() && strings.HasPrefix(e.Name(), TempPrefix) && strings.HasSuffix(e.Name(), TempSuffix)
 }
 
-// NotLinkedDir takes a directory and refuses it as a link, one that doesnt exist yet is fine, its made as a directory
+// NotLinkedDir takes a directory and refuses anything there that isnt a plain directory, like a link or a Windows junction, one that doesnt exist yet is fine, its made as a directory
 // a shared export could hold one as a link to a directory outside it, which writing would write into
 func NotLinkedDir(dir string) error {
-	// checking if its a link, if so its refused
-	if fi, err := os.Lstat(dir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+	// checking if something other than a directory is there, if so its refused, a junction reads as neither a link nor a directory
+	if fi, err := os.Lstat(dir); err == nil && fi.Mode().Type() != fs.ModeDir {
 		return fmt.Errorf("%s isn't a directory: setdrift writes only into directories, so a link here isn't followed", dir)
 	}
 	return nil
