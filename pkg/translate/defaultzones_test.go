@@ -115,7 +115,9 @@ func templateClass(objs []*unstructured.Unstructured) string {
 // check that under source-floor a claim naming default and a claim template naming no class get one StorageClass default, not two, and the overlay builds with the template naming it
 // and that an unmarked default the export holds, which the base patches, isn't written again: the overlay builds and the template's zone redundancy is asked
 func TestDefaultZonesSourceFloorBuilds(t *testing.T) {
-	r := translateObjs(t, platform.AKS, platform.GKE, nil, zoned(ModeSourceFloor), claimOf("default", "10Gi"), shopDB)
+	// a regional pd-balanced disk is sure only of its rates a GiB, its baseline is the node's, so it gives a 10 GiB claim less than Standard SSD's 500 IOPS, and below-source answers it
+	floor := []Decision{{Feature: "storage-floor/default", Choose: BelowSource}}
+	r := translateObjs(t, platform.AKS, platform.GKE, floor, zoned(ModeSourceFloor), claimOf("default", "10Gi"), shopDB)
 	n := 0
 	for _, o := range r.Added {
 		if o.GetKind() == "StorageClass" && o.GetName() == "default" {
@@ -125,7 +127,7 @@ func TestDefaultZonesSourceFloorBuilds(t *testing.T) {
 	if n != 1 {
 		t.Errorf("added StorageClass default %d times: %+v", n, r.Added)
 	}
-	out := overlayBuilds(t, platform.AKS, platform.GKE, nil, zoned(ModeSourceFloor), claimOf("default", "10Gi"), shopDB)
+	out := overlayBuilds(t, platform.AKS, platform.GKE, floor, zoned(ModeSourceFloor), claimOf("default", "10Gi"), shopDB)
 	if got := templateClass(out); got != "default" {
 		t.Errorf("the template names %q, want default", got)
 	}
@@ -134,7 +136,8 @@ func TestDefaultZonesSourceFloorBuilds(t *testing.T) {
 	if addedClass(r, "default") != nil || decisionFor(r, "zone-redundancy/default") == nil {
 		t.Errorf("export's own default: %+v %+v", r.Added, r.Decisions)
 	}
-	overlayBuilds(t, platform.AKS, platform.GKE, []Decision{{Feature: "zone-redundancy/default", Choose: SingleZone}}, zoned(ModeSourceFloor), held, shopDB)
+	// no claim names the held class, and it isn't marked default, so no size of it can be read, and below-source answers its floor
+	overlayBuilds(t, platform.AKS, platform.GKE, append([]Decision{{Feature: "zone-redundancy/default", Choose: SingleZone}}, floor...), zoned(ModeSourceFloor), held, shopDB)
 }
 
 // check that source-floor never writes over a class the target profile names default, or marks a default, honors them as a claim naming the class does, and asks the zone redundancy of a class SetDrift can't see into
@@ -186,7 +189,7 @@ func TestDefaultZonesShared(t *testing.T) {
 	if p == nil || !strings.Contains(opsText(p), "/spec/volumeClaimTemplates/0/spec/storageClassName=default") {
 		t.Fatalf("the template doesn't name default: %+v", p)
 	}
-	if why := strings.Join(p.Why, " "); strings.Contains(why, "several zones") || !strings.Contains(why, "which the translation adds as EKS's ebs.csi.eks.amazonaws.com, type=gp3") {
+	if why := strings.Join(p.Why, " "); strings.Contains(why, "several zones") || !strings.Contains(why, "which the translation adds as EKS's ebs.csi.eks.amazonaws.com, encrypted=true, type=gp3") {
 		t.Errorf("single zone said as several: %q", why)
 	}
 	r = translateObjs(t, platform.AKS, platform.GKE, nil, zoned(ModeSourceFloor), shopDB)

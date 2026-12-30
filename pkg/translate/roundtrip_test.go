@@ -79,13 +79,19 @@ func homeProfile(t *testing.T, objs []*unstructured.Unstructured, d platform.Dis
 // translatedWith is translated with a target profile, nil for none
 func translatedWith(t *testing.T, objs []*unstructured.Unstructured, from, to platform.Distribution, prof *targetprofile.Profile) []*unstructured.Unstructured {
 	t.Helper()
+	return translatedChoosing(t, objs, from, to, prof, nil)
+}
+
+// translatedChoosing is translatedWith with decisions made, for those with no default
+func translatedChoosing(t *testing.T, objs []*unstructured.Unstructured, from, to platform.Distribution, prof *targetprofile.Profile, ds []Decision) []*unstructured.Unstructured {
+	t.Helper()
 	root := writeSet(t, objs)
 	// invoking Translate with the source region, its defined in translate.go
 	// with no profile a target whose kinds of cluster serve different load balancer classes, EKS, asks which with no default, so the test answers it as a person with an Auto Mode cluster would
 	// other targets don't ask, and an unused answer changes nothing
-	var earlier []Decision
+	earlier := ds
 	if prof == nil {
-		earlier = []Decision{{Feature: LoadBalancerClassFeature, Choose: "auto-mode"}}
+		earlier = append([]Decision{{Feature: LoadBalancerClassFeature, Choose: "auto-mode"}}, ds...)
 	}
 	// the source was read with --cloud, so GKE's HttpLoadBalancing add-on is known on, as it is by default
 	r, err := Translate(objs, from, to, load(t), earlier, Source{Region: "us-east-2", Profile: prof, Addons: []string{"httpLoadBalancing"}, AddonsRead: true})

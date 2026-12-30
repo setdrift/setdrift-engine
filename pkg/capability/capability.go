@@ -18,7 +18,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
-//go:embed platforms/*.yaml clouds/*.yaml policies.yaml features.yaml permissions.yaml locations.yaml keys/*.yaml
+//go:embed platforms/*.yaml clouds/*.yaml policies.yaml features.yaml permissions.yaml locations.yaml keys/*.yaml secretsources.yaml
 var files embed.FS
 
 // Platform is one platform's markers, read from its YAML file
@@ -181,6 +181,8 @@ type Translate struct {
 	BuiltinClasses []BuiltinClass `json:"builtinClasses,omitempty"`
 	LoadBalancer   LoadBalancer   `json:"loadBalancer"`
 	Ingress        Ingress        `json:"ingress"`
+	// StorageBySize is what a disk type whose performance is its size's gives at each size, by the tier parameter's value, like Premium_LRS, so a class moved to or from one is compared at its claims' sizes
+	StorageBySize map[string]SizePerformance `json:"storageBySize,omitempty"`
 	// AccessEffects says what each of its load balancer and Ingress annotations does to who can connect, read in effects.go
 	AccessEffects AccessEffects `json:"accessEffects"`
 	// SnapshotDriver is the VolumeSnapshotClass driver of the platform's block storage
@@ -230,6 +232,8 @@ type StorageTier struct {
 	Values       []string `json:"values,omitempty"`
 	// Default means a class of one of these provisioners without the parameter is this tier, as the driver's default
 	Default bool `json:"default,omitempty"`
+	// DriverDefault is the Parameter's value the driver takes when a class doesn't set it, like disk.csi.azure.com's StandardSSD_LRS, read for what such a class gives, empty when the tier's provisioners differ
+	DriverDefault string `json:"driverDefault,omitempty"`
 	// Class is what a StorageClass of this tier is written as on this platform
 	Class StorageClass `json:"class"`
 	// Performance names the class's IOPS and throughput parameters and their limits, so a source class's values carry over, nil when the platform's class sets none
@@ -253,10 +257,18 @@ type StorageTier struct {
 	ZoneParameter string `json:"zoneParameter,omitempty"`
 	// Redundant is the class this tier is written as when its disks must stay in several zones, like GKE's regional persistent disk, nil when the platform keeps a disk in one zone
 	Redundant *StorageClass `json:"redundant,omitempty"`
+	// NonZonal is the class written instead when the target profile names no zones, for a class whose disks attach only to VMs in a zone, nil when any VM takes them
+	// its performance is the disk size's, so none carries
+	NonZonal *StorageClass `json:"nonZonal,omitempty"`
+	// TypeUnknown means the disk type a class of this entry provisions is picked when it's made, like GKE's dynamic by the node's machine, so what a source disk of it had isn't known, and a move from it asks
+	TypeUnknown bool `json:"typeUnknown,omitempty"`
+	// MayComeOutAs is a disk type the class may provision that takes no IOPS or throughput, like pd-balanced for GKE's dynamic class on a machine without Hyperdisk, empty when it always takes them
+	// a VolumeAttributesClass setting them on such a disk is refused, so its claim stays Pending
+	MayComeOutAs string `json:"mayComeOutAs,omitempty"`
 	// RedundantPerformance is what Redundant's disks get, its baseline, and the parameters it takes, nil when it takes none and its baseline isn't documented
 	// source-floor writes Redundant only when it holds the source's IOPS and throughput, or the baseline its disks got, else the zones are asked about
 	RedundantPerformance *Performance `json:"redundantPerformance,omitempty"`
-	// BySize says, by the value of Parameter, a disk type whose performance goes by its size, which source-floor can't carry, "" for a class without it
+	// BySize says, by the value of Parameter, a disk type whose performance goes by its size, which the default class path of source-floor can't carry, "" for a class without it
 	BySize map[string]string `json:"bySize,omitempty"`
 	// ZoneByHand is how to keep the tier's disks in several zones by hand, with its caveats, when translate can't write it, like AKS's ZRS disks, which only regions with zones have
 	ZoneByHand string `json:"zoneByHand,omitempty"`
@@ -271,6 +283,8 @@ type StorageTier struct {
 	HostCacheOn  []string `json:"hostCacheOn,omitempty"`
 	// Builds are the parameters that have the driver build or name cloud resources outside the cluster, like Azure Files' storage account, each with what it is
 	Builds map[string]string `json:"builds,omitempty"`
+	// Encryption is the parameter of the tier's class that asks for encryption at rest, set in the class, which a decision can take off, empty when the tier has none
+	Encryption string `json:"encryption,omitempty"`
 	// Setup says what to set up on the platform for the tier's storage, for a decision when its the target and the source's class built its own
 	Setup string `json:"setup,omitempty"`
 }
@@ -349,18 +363,223 @@ type Performance struct {
 	PerIOPS []Rate `json:"perIOPS,omitempty"`
 	// PerThroughput is the IOPS the throughput gives, the most of each rate's, for a class that takes no IOPS, like Hyperdisk Throughput's 4 per MiB/s up to 9,600
 	PerThroughput []Rate `json:"perThroughput,omitempty"`
-	// MinIOPSPerGi and MaxIOPSPerGi are the fewest and most IOPS a disk takes for each GiB of its size, like Hyperdisk Extreme's 2 and gp3's 500, zero for no limit
-	// the most is never under BaseIOPS, a disk of any size takes its baseline, so a claim too small for the IOPS written is said
-	MinIOPSPerGi int `json:"minIOPSPerGi,omitempty"`
-	MaxIOPSPerGi int `json:"maxIOPSPerGi,omitempty"`
-	// BaseFromGi is the size the baseline holds from, a smaller disk takes MaxIOPSPerGi for each GiB only, like Hyperdisk Balanced's 4 and 5 GiB disks at 2,000 and 2,500, zero for a baseline at any size
-	BaseFromGi int `json:"baseFromGi,omitempty"`
-	// MaxIOPSPerThroughput is the most IOPS a disk takes for each MiB/s of its throughput, like Hyperdisk Balanced's 256
-	MaxIOPSPerThroughput int `json:"maxIOPSPerThroughput,omitempty"`
 	// PerNode says when the baseline is shared by every disk of the type on a node, said when the class is written
 	PerNode string `json:"perNode,omitempty"`
 	// Dropped says when a disk of the class takes neither value and gets the baseline, so only the baseline is sure
 	Dropped string `json:"dropped,omitempty"`
+	// MaxIOPSPerGi is the most IOPS a disk takes for each GiB of its size, its BaseIOPS taken at any size, and MaxThroughputPerIOPS the most throughput it takes for each IOPS set,
+	// in the class's unit, like gp3's and Premium SSD v2's 500 and 0.25, so a class raised to hold a source disk's performance is one every claim of it provisions with, zero when SetDrift doesn't raise the class
+	MaxIOPSPerGi         int     `json:"maxIOPSPerGi,omitempty"`
+	MaxThroughputPerIOPS float64 `json:"maxThroughputPerIOPS,omitempty"`
+	// RateAboveGi is the size, in GiB, at or below which neither rate applies, a disk that small taking only its BaseIOPS and BaseThroughput, like Premium SSD v2's 6, zero when the rates apply at any size
+	RateAboveGi int `json:"rateAboveGi,omitempty"`
+	// BaseIOPSByGi means a disk too small for its BaseIOPS at MaxIOPSPerGi gets only MaxIOPSPerGi a GiB, like Hyperdisk Balanced's 2,000 IOPS at 4 GiB, otherwise its BaseIOPS hold at any size, like gp3's
+	BaseIOPSByGi bool `json:"baseIOPSByGi,omitempty"`
+	// MinThroughputPerIOPS is the least throughput a disk takes for each IOPS set, in the class's unit, like Hyperdisk Balanced's 1/256 MiB/s, a throughput set below it is refused, zero when there's none
+	MinThroughputPerIOPS float64 `json:"minThroughputPerIOPS,omitempty"`
+	// MinIOPS and MinIOPSPerGi are the least IOPS a disk takes, in all and for each GiB of its size, like Hyperdisk Extreme's 128 and 2 a GiB, an IOPS set below them refused
+	MinIOPS      int     `json:"minIOPS,omitempty"`
+	MinIOPSPerGi float64 `json:"minIOPSPerGi,omitempty"`
+	// DefaultIOPSPerGi and DefaultThroughputPerGi are what a disk above DefaultAboveGi GiB gets for each GiB when its class sets none, on top of BaseIOPS and BaseThroughput,
+	// like Hyperdisk Balanced's 6 IOPS and 1.5 MiB/s, capped at MaxIOPS and MaxThroughput, zero when a disk gets only its baseline
+	DefaultIOPSPerGi       float64 `json:"defaultIOPSPerGi,omitempty"`
+	DefaultThroughputPerGi float64 `json:"defaultThroughputPerGi,omitempty"`
+	DefaultAboveGi         int     `json:"defaultAboveGi,omitempty"`
+	// ThroughputByIOPS is the throughput a disk gets from its IOPS when the class takes no throughput, in the class's unit, like io2's 0.256 MiB/s an IOPS up to 4,000, each step for IOPS up to its UpToIOPS
+	ThroughputByIOPS []IOPSThroughput `json:"throughputByIOPS,omitempty"`
+	// Attributes are the names a VolumeAttributesClass gives the IOPS and throughput, as bare numbers, when the driver's differ from its StorageClass's, empty when theyre the same
+	Attributes *Attributes `json:"attributes,omitempty"`
+}
+
+// IOPSThroughput is one step of the throughput a disk gets from its IOPS, PerIOPS for each IOPS up to UpToIOPS, capped at Max
+type IOPSThroughput struct {
+	UpToIOPS int     `json:"upToIOPS"`
+	PerIOPS  float64 `json:"perIOPS"`
+	Max      int     `json:"max"`
+}
+
+// ThroughputFor is the throughput a disk gets from iops IOPS, in the class's unit, ok false when its throughput doesn't come from its IOPS or iops is above every step
+// source rounds up, so what the source's disk gave is never read as less, and the target's rounds down, so what it gives is never read as more
+func (p *Performance) ThroughputFor(iops int, source bool) (thr int, ok bool) {
+	if p == nil || iops <= 0 {
+		return 0, false
+	}
+	for _, s := range p.ThroughputByIOPS {
+		if iops <= s.UpToIOPS {
+			v := math.Floor(s.PerIOPS * float64(iops))
+			if source {
+				v = math.Ceil(s.PerIOPS * float64(iops))
+			}
+			return min(int(v), s.Max), true
+		}
+	}
+	return 0, false
+}
+
+// MaxIOPSAt is the most IOPS a disk of gi GiB takes, by MaxIOPS, MaxIOPSPerGi, BaseIOPSByGi and RateAboveGi, zero when nothing limits it, gi 0 when its size isn't known
+func (p *Performance) MaxIOPSAt(gi int) int {
+	if p == nil {
+		return 0
+	}
+	lim := p.MaxIOPS
+	lower := func(v int) {
+		if lim == 0 || v < lim {
+			lim = v
+		}
+	}
+	if gi > 0 && p.MaxIOPSPerGi > 0 {
+		per := p.MaxIOPSPerGi * gi
+		if !p.BaseIOPSByGi {
+			per = max(per, p.BaseIOPS)
+		}
+		lower(per)
+	}
+	if gi > 0 && gi <= p.RateAboveGi {
+		lower(p.BaseIOPS)
+	}
+	return lim
+}
+
+// MinIOPSAt is the least IOPS a disk of gi GiB takes set, by MinIOPS, MinIOPSPerGi, and BaseIOPSAt where BaseIOPSByGi says set IOPS start at the baseline, like Hyperdisk Balanced's 3,000 from 6 GiB
+func (p *Performance) MinIOPSAt(gi int) int {
+	if p == nil {
+		return 0
+	}
+	low := p.MinIOPS
+	if gi > 0 {
+		low = max(low, int(math.Ceil(p.MinIOPSPerGi*float64(gi))))
+		if p.BaseIOPSByGi {
+			low = max(low, p.BaseIOPSAt(gi))
+		}
+	}
+	return low
+}
+
+// DefaultAt is the IOPS and throughput a disk of gi GiB gets when its class sets neither, its baseline, and above DefaultAboveGi its default rates a GiB on top, ok false when they don't go by its size there
+func (p *Performance) DefaultAt(gi int) (iops, thr int, ok bool) {
+	if p == nil {
+		return 0, 0, false
+	}
+	iops, thr = p.BaseIOPSAt(gi), p.BaseThroughput
+	if gi <= p.DefaultAboveGi || p.DefaultIOPSPerGi == 0 && p.DefaultThroughputPerGi == 0 {
+		return iops, thr, false
+	}
+	iops += int(math.Floor(p.DefaultIOPSPerGi * float64(gi)))
+	thr += int(math.Floor(p.DefaultThroughputPerGi * float64(gi)))
+	if p.MaxIOPS > 0 {
+		iops = min(iops, p.MaxIOPS)
+	}
+	if p.MaxThroughput > 0 {
+		thr = min(thr, p.MaxThroughput)
+	}
+	return iops, thr, true
+}
+
+// BaseIOPSAt is the IOPS a disk of gi GiB gets without them set, its BaseIOPS, or less where BaseIOPSByGi holds a small disk to MaxIOPSPerGi
+func (p *Performance) BaseIOPSAt(gi int) int {
+	if p == nil {
+		return 0
+	}
+	if p.BaseIOPSByGi && gi > 0 && p.MaxIOPSPerGi > 0 {
+		return min(p.BaseIOPS, p.MaxIOPSPerGi*gi)
+	}
+	return p.BaseIOPS
+}
+
+// SizePerformance is what a disk type gives by its size, each size the smallest disk Azure, or another cloud, provisions for a claim up to it
+// a disk type listed with no sizes goes by its size too, and SetDrift doesn't know what it gives, so a class moved to or from it is asked about
+type SizePerformance struct {
+	// ThroughputDecimal means the throughput is in MB/s of 10^6 bytes, like Azure's disks, otherwise its in MiB/s
+	ThroughputDecimal bool `json:"throughputDecimal,omitempty"`
+	// UpTo means the figures are the most a disk gives, not what it's guaranteed, like Azure's Standard SSD and HDD, so on the target SetDrift can't say it holds anything
+	UpTo bool `json:"upTo,omitempty"`
+	// Bursts means a disk bursts above the figures for a while, like gp2's and st1's credits, which SetDrift doesn't count, its baseline compared on both sides, and a decision says so
+	Bursts bool `json:"bursts,omitempty"`
+	// Sizes are in order of size, a disk above the largest is one SetDrift doesn't know
+	Sizes []DiskSize `json:"sizes"`
+}
+
+// DiskSize is one size of a disk type, what a disk up to UpToGi gives, IOPS and Throughput plus the per-GiB rates for each GiB, capped at the maximums
+// a value with neither a number nor a rate is one the cloud doesn't say, like gp2's throughput between 170 and 334 GiB, which only bursts to 250 MiB/s
+type DiskSize struct {
+	UpToGi          int     `json:"upToGi"`
+	IOPS            int     `json:"iops,omitempty"`
+	Throughput      int     `json:"throughput,omitempty"`
+	IOPSPerGi       float64 `json:"iopsPerGi,omitempty"`
+	ThroughputPerGi float64 `json:"throughputPerGi,omitempty"`
+	MaxIOPS         int     `json:"maxIOPS,omitempty"`
+	MaxThroughput   int     `json:"maxThroughput,omitempty"`
+	// WriteIOPSPerGi and MaxWriteIOPS are the rate and most for writes, when the cloud gives writes more than reads, like pd-standard's,
+	// read on the source, where the workload may have used them, the target is read at the reads' lower rate
+	WriteIOPSPerGi float64 `json:"writeIOPSPerGi,omitempty"`
+	MaxWriteIOPS   int     `json:"maxWriteIOPS,omitempty"`
+	// MaxReadThroughput is the most throughput for reads, when the cloud gives reads more than writes, like pd-standard's 1,200 MiB/s to its writes' 400,
+	// read on the source, where the workload may have used it, the target is read at MaxThroughput, the writes' lower most
+	MaxReadThroughput int `json:"maxReadThroughput,omitempty"`
+	// SharedIOPS and SharedThroughput are a baseline the instance's disks of the type share, added to the rates, like pd-balanced's 3,000 IOPS and 140 MiB/s,
+	// read on the source as what one disk may have had, up to them, the target is read at its rates alone, what a disk is sure of beside others
+	SharedIOPS       int `json:"sharedIOPS,omitempty"`
+	SharedThroughput int `json:"sharedThroughput,omitempty"`
+	// ThroughputUpTo means the throughput is the most a disk gives, not what it's sure of, like gp2's 128 MiB/s up to 170 GiB, read on the source and not known on the target, as a table's UpTo
+	ThroughputUpTo bool `json:"throughputUpTo,omitempty"`
+}
+
+// Gives is what a disk of gi GiB of this size gives, its IOPS and throughput, each ok false when the cloud doesn't say
+// source is true when it's the source's disk, whose writes count where they're higher than its reads, and its shared baseline, its reads' higher throughput and its "up to" throughput count too
+func (d DiskSize) Gives(gi int, source bool) (iops, thr int, iopsOK, thrOK bool) {
+	at := func(base int, rate float64, most int) (int, bool) {
+		if base == 0 && rate == 0 {
+			return 0, false
+		}
+		// rounding up on the source, so what it gave is never read as less, and down on the target, so what it gives is never read as more
+		per := math.Floor(rate * float64(gi))
+		if source {
+			per = math.Ceil(rate * float64(gi))
+		}
+		v := base + int(per)
+		if most > 0 && v > most {
+			v = most
+		}
+		return v, true
+	}
+	base, thrBase, thrMost := d.IOPS, d.Throughput, d.MaxThroughput
+	// checking if it's the source's disk, if so the shared baseline and the reads' higher throughput count, as what the workload may have had
+	if source {
+		base, thrBase = base+d.SharedIOPS, thrBase+d.SharedThroughput
+		if d.MaxReadThroughput > 0 {
+			thrMost = d.MaxReadThroughput
+		}
+	}
+	iops, iopsOK = at(base, d.IOPSPerGi, d.MaxIOPS)
+	if w, ok := at(base, d.WriteIOPSPerGi, d.MaxWriteIOPS); source && ok && w > iops {
+		iops, iopsOK = w, true
+	}
+	thr, thrOK = at(thrBase, d.ThroughputPerGi, thrMost)
+	// checking if the throughput is only the most the target's disk gives, if so it isn't known
+	if !source && d.ThroughputUpTo {
+		thr, thrOK = 0, false
+	}
+	return iops, thr, iopsOK, thrOK
+}
+
+// At gives back what a disk of gi GiB gives, the first size holding it, ok false when it's above the largest
+func (s SizePerformance) At(gi int) (DiskSize, bool) {
+	for _, d := range s.Sizes {
+		if gi <= d.UpToGi {
+			return d, true
+		}
+	}
+	return DiskSize{}, false
+}
+
+// BySize gives back the size table of a tier parameter's value, matched without regard to case, ok false when its performance isn't its size's
+func (t *Translate) BySize(value string) (SizePerformance, bool) {
+	for k, v := range t.StorageBySize {
+		if strings.EqualFold(k, value) {
+			return v, true
+		}
+	}
+	return SizePerformance{}, false
 }
 
 // Rate is throughput for each IOPS, in the class's unit, up to Max, none when zero
@@ -395,21 +614,6 @@ func (pf *Performance) IOPSAt(v int) int {
 	return best
 }
 
-// MaxIOPSAt gives back the most IOPS a disk of size gi GiB takes, its baseline at least, up to MaxIOPS, zero when the size sets no limit
-func (pf *Performance) MaxIOPSAt(gi int) int {
-	if pf.MaxIOPSPerGi == 0 || gi <= 0 {
-		return 0
-	}
-	n := pf.MaxIOPSPerGi * gi
-	if gi >= pf.BaseFromGi {
-		n = max(n, pf.BaseIOPS)
-	}
-	if pf.MaxIOPS > 0 {
-		n = min(n, pf.MaxIOPS)
-	}
-	return n
-}
-
 // IOPSFor gives back the least IOPS that give throughput v by PerIOPS, zero when none do
 func (pf *Performance) IOPSFor(v int) int {
 	least := 0
@@ -421,6 +625,22 @@ func (pf *Performance) IOPSFor(v int) int {
 		}
 	}
 	return least
+}
+
+// Attributes are a driver's VolumeAttributesClass parameter names for IOPS and throughput
+type Attributes struct {
+	IOPS       string `json:"iops,omitempty"`
+	Throughput string `json:"throughput,omitempty"`
+}
+
+// ForAttributes gives back the performance as a VolumeAttributesClass's parameters hold it, its own names when it has them, with no unit on the throughput
+func (p *Performance) ForAttributes() *Performance {
+	if p == nil || p.Attributes == nil {
+		return p
+	}
+	cp := *p
+	cp.IOPS, cp.Throughput, cp.ThroughputUnit, cp.IOPSPerGi = p.Attributes.IOPS, p.Attributes.Throughput, "", ""
+	return &cp
 }
 
 // StorageClass is a provisioner with its parameters
@@ -703,6 +923,8 @@ type NodeTranslation struct {
 	// GPUCountZero means the platform sets the count on nodes without GPUs too, as 0, where others leave the label off
 	// so a selector for nodes without GPUs is DoesNotExist on one and In 0 on the other
 	GPUCountZero bool `json:"gpuCountZero,omitempty"`
+	// GPUPoolLabels are labels the platform writes on its node pools' GPU nodes and leaves off the others, so a node pool term for nodes without GPUs asks they don't exist
+	GPUPoolLabels []string `json:"gpuPoolLabels,omitempty"`
 	// InstanceTypeLabels are the platform's own labels naming a node's instance type, read beside node.kubernetes.io/instance-type, which a translation writes
 	InstanceTypeLabels []string `json:"instanceTypeLabels,omitempty"`
 	// InstanceTypes are the platform's common instance types by shape, so a selector on another platform's type becomes the nearest of these
@@ -723,6 +945,8 @@ type NodeClass struct {
 	Variant string `json:"variant,omitempty"`
 	// Check is what the README tells the user to create or check before the NodePool is applied
 	Check string `json:"check"`
+	// Labels means its provisioner writes node labels under the class's own group, which only the nodes it makes carry, not a node pool's
+	Labels bool `json:"labels,omitempty"`
 }
 
 // ShapeLabel is a node label holding one part of an instance type's shape, like Karpenter's karpenter.k8s.aws/instance-cpu
@@ -868,7 +1092,9 @@ type Markers struct {
 	NodeLabelPrefixes            []string `json:"nodeLabelPrefixes,omitempty"`
 	SecretStoreProviders         []string `json:"secretStoreProviders,omitempty"`
 	SecretProviderClassProviders []string `json:"secretProviderClassProviders,omitempty"`
-	APIGroupSuffixes             []string `json:"apiGroupSuffixes,omitempty"`
+	// SecretGenerators are the External Secrets generator kinds that read the platform's cloud, like ECRAuthorizationToken, so one naming no ServiceAccount is known to run as the controller's identity there
+	SecretGenerators []string `json:"secretGenerators,omitempty"`
+	APIGroupSuffixes []string `json:"apiGroupSuffixes,omitempty"`
 }
 
 // Map is every platform's markers and every cloud's settings
@@ -885,6 +1111,24 @@ type Map struct {
 	Locations Locations
 	// Owned are the keys, values and groups each platform owns, from keys/*.yaml, generated from the cloud keys catalog
 	Owned map[platform.Distribution]Owned
+	// SecretSources are the External Secrets generators and providers that don't run with a cloud identity, from secretsources.yaml
+	SecretSources SecretSources
+}
+
+// SecretSources are the External Secrets generator kinds and store providers that don't run with a cloud identity of their own, any other naming no credential runs as the controller's
+type SecretSources struct {
+	LocalGenerators []string `json:"localGenerators"`
+	LocalProviders  []string `json:"localProviders"`
+}
+
+// LocalSecretGenerator tells if an External Secrets generator kind runs with no cloud identity, like Password, false for any other, one a later release adds among them
+func (m *Map) LocalSecretGenerator(kind string) bool {
+	return slices.Contains(m.SecretSources.LocalGenerators, kind)
+}
+
+// LocalSecretProvider tells if an External Secrets store's provider, its key under spec.provider, runs with no cloud identity, like fake
+func (m *Map) LocalSecretProvider(name string) bool {
+	return slices.Contains(m.SecretSources.LocalProviders, name)
 }
 
 // Load reads the platforms and clouds embedded in the binary, and checks them
@@ -925,6 +1169,14 @@ func Load() (*Map, error) {
 	// invoking readPermissions for the identity table, its defined in permissions.go
 	if m.Permissions, err = readPermissions(); err != nil {
 		return nil, err
+	}
+	// the External Secrets generators and providers that don't run with a cloud identity
+	b, err := files.ReadFile("secretsources.yaml")
+	if err != nil {
+		return nil, err
+	}
+	if err := strict("secretsources.yaml", b, &m.SecretSources); err != nil {
+		return nil, fmt.Errorf("secretsources.yaml: %w", err)
 	}
 	// invoking readKeys for where cloud keys sit and who owns them, its defined in keys.go
 	if err := m.readKeys(); err != nil {
@@ -1323,6 +1575,11 @@ func (m *Map) ServiceAccountAnnotationOwners(a string) []platform.Distribution {
 // SecretStoreProviderOwners gives back the platforms an External Secrets provider belongs to
 func (m *Map) SecretStoreProviderOwners(p string) []platform.Distribution {
 	return m.owners(p, func(k Markers) []string { return k.SecretStoreProviders }, false)
+}
+
+// SecretGeneratorOwners gives back the platforms an External Secrets generator kind reads the cloud of, none for one that isn't cloud-bound, like Password
+func (m *Map) SecretGeneratorOwners(kind string) []platform.Distribution {
+	return m.owners(kind, func(k Markers) []string { return k.SecretGenerators }, false)
 }
 
 // FinalizerOwners gives back the platforms a finalizer belongs to, by prefix

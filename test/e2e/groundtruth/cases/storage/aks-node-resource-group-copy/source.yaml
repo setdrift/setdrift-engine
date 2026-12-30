@@ -1,0 +1,22 @@
+# storage/aks-node-resource-group-copy's source objects, applied in the case's own namespace
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: shop-data}
+spec: {storageClassName: managed-csi, accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: shop-files}
+spec: {storageClassName: azurefile-csi, accessModes: [ReadWriteMany], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: shop}
+spec:
+  containers: [{name: app, image: nginx, volumeMounts: [{name: data, mountPath: /data}, {name: files, mountPath: /files}]}]
+  volumes:
+    - {name: data, persistentVolumeClaim: {claimName: shop-data}}
+    - {name: files, persistentVolumeClaim: {claimName: shop-files}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

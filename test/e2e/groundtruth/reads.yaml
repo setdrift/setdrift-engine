@@ -185,6 +185,7 @@ reads:
   - aks/translate/storage/general-ssd
   storage/eks-gp3-to-aks:
   - aks/translate/storage/general-ssd
+  - decision/storage-floor
   - eks/translate/builtinClasses/gp3
   - eks/translate/storage/general-ssd
 

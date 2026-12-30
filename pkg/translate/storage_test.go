@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
 // storageCase takes a class's YAML, two platforms and claim sizes, translates the class with claims of those sizes, and gives back its new parameters, provisioner and the result
@@ -20,8 +21,8 @@ func storageCase(t *testing.T, class string, from, to platform.Distribution, cla
 	for i, size := range claims {
 		objs = append(objs, u(t, "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: c"+string(rune('a'+i))+", namespace: shop}\nspec: {storageClassName: fast, resources: {requests: {storage: "+size+"}}}"))
 	}
-	// invoking Translate, its defined in translate.go
-	r, err := Translate(objs, from, to, load(t), nil, Source{})
+	// invoking Translate, its defined in translate.go, for a target in zones, nonZonalCase checks one that isnt
+	r, err := Translate(objs, from, to, load(t), nil, Source{Profile: zonal(to)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,6 +32,107 @@ func storageCase(t *testing.T, class string, from, to platform.Distribution, cla
 		t.Fatalf("no patch: %+v", r)
 	}
 	return opAt(p, "/parameters").Value.(map[string]any), opAt(p, "/provisioner").Value.(string), r
+}
+
+// zonal gives back a target profile naming the target's zones, so a class whose disks attach only to VMs in a zone is written
+func zonal(to platform.Distribution) *targetprofile.Profile {
+	return &targetprofile.Profile{Target: targetprofile.Target{Platform: string(to), Zones: []string{"1", "2", "3"}}}
+}
+
+// check that gp3 and io2 become Premium SSD on AKS when the target profile names no zones, Premium SSD v2 attaching only to VMs in a zone in most regions
+// https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#premium-ssd-v2-limitations read 2026-12-29
+func TestNonZonalPremiumSSD(t *testing.T) {
+	for _, class := range []string{"provisioner: ebs.csi.aws.com\nparameters: {type: gp3, iops: \"6000\"}", "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"20000\"}"} {
+		objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\n"+class)}
+		r, err := Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := patchFor(r, "StorageClass", "fast")
+		params := opAt(p, "/parameters").Value.(map[string]any)
+		if params["skuName"] != "Premium_LRS" || params["DiskIOPSReadWrite"] != nil || !strings.Contains(whys(r), "Name the target's zones in target.zones to write PremiumV2_LRS") {
+			t.Errorf("%s: %+v\n%s", class, params, whys(r))
+		}
+		// the IOPS Premium SSD can't take are a below-source decision with no default, never dropped silently
+		if d := decisionOf(r, "storage-floor/fast"); d == nil || d.Default != "" || !slices.Equal(d.Options, []string{BelowSource, LeaveOut}) {
+			t.Errorf("%s: decision %+v", class, d)
+		}
+		r, _ = Translate(objs, platform.EKS, platform.AKS, load(t), []Decision{{Feature: "storage-floor/fast", Choose: LeaveOut}}, Source{})
+		if p := patchFor(r, "StorageClass", "fast"); p == nil || !p.Delete {
+			t.Errorf("%s: leave-out kept the class %+v", class, p)
+		}
+	}
+}
+
+// check that gp3 at its 3,000 IOPS baseline, written as Premium SSD without zones, is compared at its claims' sizes with Premium SSD's per-size performance:
+// a 100 GiB claim gets 500 IOPS, below the source, and asks, a 1 TiB claim gets 5,000 and 200 MB/s and doesn't, and a class with no claim of a known size asks
+// https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssds read 2026-12-29
+func TestPremiumSSDBySize(t *testing.T) {
+	class := u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: ebs.csi.aws.com\nparameters: {type: gp3}")
+	claim := func(size string) *unstructured.Unstructured {
+		return u(t, "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\nspec: {storageClassName: fast, accessModes: [ReadWriteOnce], resources: {requests: {storage: "+size+"}}}")
+	}
+	sts := u(t, `
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db, namespace: shop}
+spec:
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec: {containers: [{name: db, image: acme/db}]}
+  volumeClaimTemplates:
+  - metadata: {name: data}
+    spec: {storageClassName: fast, accessModes: [ReadWriteOnce], resources: {requests: {storage: 100Gi}}}`)
+	for _, c := range []struct {
+		name string
+		objs []*unstructured.Unstructured
+		ask  string
+	}{
+		{"100Gi claim", []*unstructured.Unstructured{class, claim("100Gi")}, "at 100 GiB it gives 500 IOPS and 100 MB/s where the source gives 3000 IOPS and 131 MB/s"},
+		{"StatefulSet template", []*unstructured.Unstructured{class, sts}, "500 IOPS"},
+		{"1Ti claim", []*unstructured.Unstructured{class, claim("1Ti")}, ""},
+		{"no claims", []*unstructured.Unstructured{class}, "with no size SetDrift can read it gives performance SetDrift doesn't know"},
+	} {
+		r, err := Translate(c.objs, platform.EKS, platform.AKS, load(t), nil, Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := decisionOf(r, "storage-floor/fast")
+		switch {
+		case c.ask == "" && d != nil:
+			t.Errorf("%s: asked %+v", c.name, d)
+		case c.ask != "" && (d == nil || d.Default != "" || !strings.Contains(d.What, c.ask)):
+			t.Errorf("%s: decision %+v", c.name, d)
+		}
+		// source-floor refuses the same
+		if c.ask != "" {
+			if r, _ := Translate(c.objs, platform.EKS, platform.AKS, load(t), nil, Source{Mode: ModeSourceFloor}); decisionOf(r, "storage-floor/fast") == nil {
+				t.Errorf("%s: source-floor didn't ask", c.name)
+			}
+		}
+	}
+}
+
+// check that io2 above Premium SSD v2's maximum, promoted to Ultra Disk, which attaches only to VMs in a zone too, is Premium SSD without zones and asks the same
+func TestNonZonalUltraDisk(t *testing.T) {
+	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"100000\"}")}
+	r, err := Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := patchFor(r, "StorageClass", "fast")
+	if params := opAt(p, "/parameters").Value.(map[string]any); params["skuName"] != "Premium_LRS" {
+		t.Errorf("params %+v", params)
+	}
+	if d := decisionOf(r, "storage-floor/fast"); d == nil || d.Default != "" {
+		t.Errorf("decision %+v", d)
+	}
+	// source-floor refuses it too
+	r, _ = Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{Mode: ModeSourceFloor})
+	if d := decisionOf(r, "storage-floor/fast"); d == nil || d.Default != "" {
+		t.Errorf("source-floor decision %+v", d)
+	}
 }
 
 // notes takes a result and joins its notes, for the checks
@@ -67,9 +169,9 @@ func TestStorageProvisionedIOPS(t *testing.T) {
 		t.Errorf("io2 100000 %+v", p)
 	}
 	p, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: UltraSSD_LRS, cachingMode: None, DiskIOPSReadWrite: \"300000\"}", platform.AKS, platform.EKS)
-	// checking if Ultra at 300000 IOPS becomes io2 capped at 256000, with a note and a reason saying the cap
-	if p["type"] != "io2" || p["iops"] != "256000" || !strings.Contains(notes(r), "capped at 256000") || !strings.Contains(whys(r), "DiskIOPSReadWrite 300000 becomes iops 256000, capped at the class's 256000 maximum") {
-		t.Errorf("Ultra 300000 %+v\n%s", p, notes(r))
+	// checking if Ultra at 300000 IOPS becomes io2 capped at 256000, asked as less than the source's with no default, and a reason saying the cap
+	if d := decisionOf(r, "storage-floor/fast"); p["type"] != "io2" || p["iops"] != "256000" || d == nil || d.Default != "" || !strings.Contains(d.What, "DiskIOPSReadWrite 300000 is above 256000, the most EKS's extreme class takes") || !strings.Contains(whys(r), "DiskIOPSReadWrite 300000 becomes iops 256000, capped at the class's 256000 maximum") {
+		t.Errorf("Ultra 300000 %+v\n%+v", p, r.Decisions)
 	}
 	// io2 without carried IOPS still sets them, io2 needs them
 	p, _, _ = storageCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd}", platform.GKE, platform.EKS)
@@ -106,14 +208,16 @@ func TestStorageAKSToEKSTiers(t *testing.T) {
 
 // check that a zone-redundant disk says, loudly, that EBS keeps each disk in one zone, in the notes and RESTORE.md
 func TestStorageZoneRedundancyLost(t *testing.T) {
-	_, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_ZRS}", platform.AKS, platform.EKS)
+	// a claim of 100 GiB, Standard SSD's 500 IOPS and 100 MB/s, which gp3 holds
+	_, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_ZRS}", platform.AKS, platform.EKS, "100Gi")
 	// checking if the translation stops for the choice, with no note or lost item yet
 	d := decisionFor(r, "zone-redundancy/fast")
 	if d == nil || !slices.Equal(d.Options, []string{MultiAZ, SingleZone}) || d.Default != "" || len(r.Undecided()) != 1 || len(r.Lost) != 0 {
 		t.Fatalf("%+v\n%s", r.Decisions, notes(r))
 	}
 	// checking if multi-az gives the class gp3 with the loud note and one lost item
-	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_ZRS}")}
+	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_ZRS}"),
+		u(t, "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: ca, namespace: shop}\nspec: {storageClassName: fast, resources: {requests: {storage: 100Gi}}}")}
 	d.Choose = MultiAZ
 	r, err := Translate(objs, platform.AKS, platform.EKS, load(t), []Decision{*d}, Source{})
 	if err != nil {
@@ -180,9 +284,9 @@ func TestStoragePerformanceGKE(t *testing.T) {
 		t.Errorf("to EKS %+v", p)
 	}
 	p, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: UltraSSD_LRS, cachingMode: None, DiskIOPSReadWrite: \"380000\"}", platform.AKS, platform.GKE)
-	// checking if Ultra at 380000 IOPS becomes Hyperdisk Extreme capped at 350000, with a note
-	if p["type"] != "hyperdisk-extreme" || p["provisioned-iops-on-create"] != "350000" || !strings.Contains(notes(r), "capped at 350000") {
-		t.Errorf("to GKE extreme %+v\n%s", p, notes(r))
+	// checking if Ultra at 380000 IOPS becomes Hyperdisk Extreme capped at 350000, asked as less than the source's
+	if d := decisionOf(r, "storage-floor/fast"); p["type"] != "hyperdisk-extreme" || p["provisioned-iops-on-create"] != "350000" || d == nil || !strings.Contains(d.What, "is above 350000") {
+		t.Errorf("to GKE extreme %+v\n%+v", p, r.Decisions)
 	}
 }
 
@@ -358,6 +462,24 @@ func TestStorageThroughputCapped(t *testing.T) {
 	p, _, r := storageCase(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3, throughput: \"2000\"}", platform.EKS, platform.AKS)
 	if p["DiskMBpsReadWrite"] != "2000" || !strings.Contains(whys(r), "throughput 2000 MiB/s (2098 MB/s) becomes DiskMBpsReadWrite 2000, capped at the class's 2000 MB/s maximum") || strings.Contains(whys(r), "rounded up") {
 		t.Errorf("%+v\n%s", p, whys(r))
+	}
+}
+
+// check that a class written for EKS asks for encryption at rest by default, Azure disks always being encrypted, and account-default takes it off
+// kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:190-191 encrypts only on encrypted "true"
+func TestEKSClassesEncrypted(t *testing.T) {
+	p, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS}", platform.AKS, platform.EKS)
+	d := decisionFor(r, "storage-encryption/fast")
+	if p["encrypted"] != "true" || d == nil || d.Default != Encrypted || !slices.Equal(d.Options, []string{Encrypted, AccountDefault}) {
+		t.Fatalf("%+v %+v", p, d)
+	}
+	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS}")}
+	r, err := Translate(objs, platform.AKS, platform.EKS, load(t), []Decision{{Feature: "storage-encryption/fast", Choose: AccountDefault}}, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if params := opAt(patchFor(r, "StorageClass", "fast"), "/parameters").Value.(map[string]any); params["encrypted"] != nil {
+		t.Errorf("account-default kept it: %+v", params)
 	}
 }
 

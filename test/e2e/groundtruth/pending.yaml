@@ -230,7 +230,6 @@ pending:
   - {name: "decision/source-ranges", phase: "8"}
   - {name: "decision/storage", phase: "2"}
   - {name: "decision/storage-built", phase: "2"}
-  - {name: "decision/storage-floor", phase: "2"}
   - {name: "decision/storage-per-gib", phase: "2"}
   - {name: "decision/storage-zones", phase: "2"}
   - {name: "eks/cloudResources/AWS Controllers for Kubernetes (ACK)", phase: "8"}
@@ -1599,6 +1598,60 @@ pending:
 # pd-balanced, GKE's default class's disk, takes its IOPS and throughput from the VM it attaches to, a disk that isnt attached shows none
   - {name: "gke/translate/defaultClass/performance/baseIOPS", phase: "2"}
   - {name: "gke/translate/defaultClass/performance/baseThroughput", phase: "2"}
+  # families added with the owner's OK of 2026-12-30 (#523, #570)
+  - {name: "aks/markers/secretGenerators", phase: "7"}
+  - {name: "aks/translate/nodes/gpuPoolLabels", phase: "6"}
+  - {name: "aks/translate/storageBySize", phase: "2"}
+  - {name: "decision/node-exclusion", phase: "6"}
+  - {name: "decision/secret-identity", phase: "7"}
+  - {name: "decision/storage-attributes", phase: "2"}
+  - {name: "decision/storage-encryption", phase: "2"}
+  - {name: "decision/storage-min-size", phase: "2"}
+  - {name: "eks/markers/secretGenerators", phase: "7"}
+  - {name: "eks/translate/storageBySize", phase: "2"}
+  - {name: "gke/markers/secretGenerators", phase: "7"}
+  - {name: "gke/translate/storageBySize", phase: "2"}
+  - {name: "handler/storage.k8s.io/VolumeAttributesClass", phase: "2"}
+  - {name: "keys/aks/volume-attributes-parameter/agentpool", phase: "2"}
+  - {name: "keys/aks/volume-attributes-parameter/alb.networking.azure.io/", phase: "2"}
+  - {name: "keys/aks/volume-attributes-parameter/appgw.ingress.kubernetes.io/", phase: "4"}
+  - {name: "keys/aks/volume-attributes-parameter/azconfig.io/", phase: "2"}
+  - {name: "keys/aks/volume-attributes-parameter/azure-container-networking.io/", phase: "2"}
+  - {name: "keys/aks/volume-attributes-parameter/azure.com", phase: "2"}
+  - {name: "keys/aks/volume-attributes-parameter/azure.workload.identity/", phase: "2"}
+  - {name: "keys/aks/volume-attributes-parameter/health.aks.io/", phase: "2"}
+  - {name: "keys/aks/volume-attributes-parameter/karpenter.sh/", phase: "2"}
+  - {name: "keys/aks/volume-attributes-parameter/localdisk.csi.acstor.io/", phase: "2"}
+  - {name: "keys/aks/volume-attributes-parameter/service.beta.kubernetes.io/azure-", phase: "2"}
+  - {name: "keys/aks/volume-attributes-parameter/service.beta.kubernetes.io/port_", phase: "2"}
+  - {name: "keys/eks/volume-attributes-parameter/CapacityProvisioned", phase: "2"}
+  - {name: "keys/eks/volume-attributes-parameter/alb.ingress.kubernetes.io/", phase: "4"}
+  - {name: "keys/eks/volume-attributes-parameter/amazon-cloudwatch-agent-operator-config/", phase: "2"}
+  - {name: "keys/eks/volume-attributes-parameter/amazon-cloudwatch-agent-target-allocator-config/", phase: "2"}
+  - {name: "keys/eks/volume-attributes-parameter/amazon.com", phase: "2"}
+  - {name: "keys/eks/volume-attributes-parameter/amazonaws.com", phase: "2"}
+  - {name: "keys/eks/volume-attributes-parameter/aws-privateca-issuer/", phase: "2"}
+  - {name: "keys/eks/volume-attributes-parameter/aws.com", phase: "2"}
+  - {name: "keys/eks/volume-attributes-parameter/k8s.aws", phase: "2"}
+  - {name: "keys/eks/volume-attributes-parameter/karpenter.sh/", phase: "2"}
+  - {name: "keys/eks/volume-attributes-parameter/service.beta.kubernetes.io/aws-", phase: "2"}
+  - {name: "keys/eks/volume-attributes-parameter/service.ki8s.aws/", phase: "2"}
+  - {name: "keys/gke/volume-attributes-parameter/gce.dra.net/", phase: "2"}
+  - {name: "keys/gke/volume-attributes-parameter/gke-gcsfuse/", phase: "2"}
+  - {name: "keys/gke/volume-attributes-parameter/gke.io", phase: "2"}
+  - {name: "keys/gke/volume-attributes-parameter/google.com", phase: "2"}
+  - {name: "keys/gke/volume-attributes-parameter/ingress.gcp.kubernetes.io/", phase: "4"}
+  - {name: "keys/gke/volume-attributes-parameter/ingress.kubernetes.io/forwarding-rule", phase: "4"}
+  - {name: "keys/gke/volume-attributes-parameter/ingress.kubernetes.io/https-", phase: "4"}
+  - {name: "keys/gke/volume-attributes-parameter/ingress.kubernetes.io/redirect-url-map", phase: "4"}
+  - {name: "keys/gke/volume-attributes-parameter/ingress.kubernetes.io/ssl-cert", phase: "4"}
+  - {name: "keys/gke/volume-attributes-parameter/ingress.kubernetes.io/static-ip", phase: "4"}
+  - {name: "keys/gke/volume-attributes-parameter/ingress.kubernetes.io/target-proxy", phase: "4"}
+  - {name: "keys/gke/volume-attributes-parameter/ingress.kubernetes.io/url-map", phase: "4"}
+  - {name: "keys/gke/volume-attributes-parameter/kubernetes.io/ingress.allow-http", phase: "4"}
+  - {name: "keys/gke/volume-attributes-parameter/kubernetes.io/ingress.global-static-ip-name", phase: "4"}
+  - {name: "keys/gke/volume-attributes-parameter/kubernetes.io/ingress.regional-static-ip-name", phase: "4"}
+  - {name: "keys/gke/volume-attributes-parameter/service.alpha.kubernetes.io/app-protocols", phase: "2"}
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

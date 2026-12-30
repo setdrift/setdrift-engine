@@ -79,6 +79,9 @@ type Target struct {
 	Registry string `json:"registry,omitempty"`
 	// Network says what the target's pod and Service ranges are, nil to decide in translate-decisions.yaml
 	Network *Network `json:"network,omitempty"`
+	// Zones are the availability zones the target's nodes run in, like 1, 2 and 3 on AKS, empty when they aren't in zones or that isn't known
+	// a disk type that attaches only to VMs in a zone, like Azure's Premium SSD v2, is written only when it names some
+	Zones []string `json:"zones,omitempty"`
 }
 
 // NoLoadBalancerClass is the target's load balancer class when its Services get none, served by the controller that takes a Service without one
