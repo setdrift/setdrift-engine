@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -766,6 +767,37 @@ func TestGate(t *testing.T) {
 	}
 }
 
+// check that a source-only case covers ids and its own cloud's families, and fails the gate on any other
+func TestGateSourceOnlyCovers(t *testing.T) {
+	for f, ok := range map[string]bool{
+		"eks/translate/loadBalancer/internal": true,
+		"keys/eks/annotation/acme.com/shop":   true,
+		"clouds/aws/instanceTypes":            true,
+		"gke/translate/loadBalancer/internal": false,
+		"keys/aks/annotation/acme.com/shop":   false,
+		"clouds/gcp/instanceTypes":            false,
+		"decision/exposure":                   false,
+		"handler/Service":                     false,
+	} {
+		for _, cv := range []string{f, path.Dir(f) + "/*"} {
+			c := &Case{ID: "lb/a", Covers: []string{cv, "LB1"}, Members: []string{f}, Source: Source{Cloud: "aws"}, Meaning: MeaningSourceOnly}
+			var got []string
+			for _, r := range Gate(GateInput{Families: []string{f}, IDs: []string{"LB1"}, Cases: []*Case{c}, Now: today}) {
+				if !strings.HasPrefix(r, "row ") {
+					got = append(got, r)
+				}
+			}
+			r := strings.Join(got, "\n")
+			if ok && r != "" {
+				t.Errorf("%s: want no reason, got:\n%s", cv, r)
+			}
+			if !ok && (!strings.Contains(r, "is source-only on aws but covers "+f) || !strings.Contains(r, f+" has no case")) {
+				t.Errorf("%s: another cloud's cover counted:\n%s", cv, r)
+			}
+		}
+	}
+}
+
 // check that every normalization row is checked by the repository's cases, and that a row no case checks fails
 func TestGateRows(t *testing.T) {
 	cs, err := LoadCases(filepath.Join("..", "cases"), time.Now())
@@ -777,6 +809,13 @@ func TestGateRows(t *testing.T) {
 	}
 	if r := gateRows(nil); len(r) != len(Rows) {
 		t.Errorf("with no cases %d rows fail, want all %d", len(r), len(Rows))
+	}
+	// an unscheduled case is never run, so it checks no row
+	for _, c := range cs {
+		c.Unscheduled = "no phase"
+	}
+	if r := gateRows(cs); len(r) != len(Rows) {
+		t.Errorf("with every case unscheduled %d rows fail, want all %d", len(r), len(Rows))
 	}
 }
 

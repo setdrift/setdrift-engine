@@ -64,8 +64,10 @@ func Gate(in GateInput) []string {
 	for _, f := range in.Families {
 		known[f] = true
 	}
+	ids := map[string]bool{}
 	for _, id := range in.IDs {
 		known[id] = true
+		ids[id] = true
 	}
 	covered := map[string]string{}
 	// expand takes a cover and gives back what it names, a group by glob, failing when it names nothing that exists
@@ -107,6 +109,11 @@ func Gate(in GateInput) []string {
 				}
 			}
 			for _, g := range got {
+				// a source-only case translates nothing, so it proves only inventory ids and its own cloud's families
+				if c.Meaning == MeaningSourceOnly && !ids[g] && familyCloud(g) != c.Source.Cloud {
+					out = append(out, fmt.Sprintf("case %s is source-only on %s but covers %s, which isnt a family of that cloud", c.ID, c.Source.Cloud, g))
+					continue
+				}
 				covered[g] = "case " + c.ID
 			}
 		}
@@ -166,6 +173,22 @@ func Gate(in GateInput) []string {
 	return out
 }
 
+// platformClouds is the cloud each platform runs on
+var platformClouds = map[string]string{"eks": "aws", "aks": "azure", "gke": "gcp"}
+
+// familyCloud takes a family and gives back the cloud its path names, empty for a family of no one cloud
+// like eks/..., keys/eks/... or clouds/aws/...
+func familyCloud(f string) string {
+	p := append(strings.Split(f, "/"), "")
+	switch p[0] {
+	case "clouds":
+		return p[1]
+	case "keys":
+		return platformClouds[p[1]]
+	}
+	return platformClouds[p[0]]
+}
+
 // gateRows gives back a reason for each normalization row no case checks, so every mapping a target comparison uses is proven on a source first
 func gateRows(cases []*Case) []string {
 	var out []string
@@ -192,6 +215,10 @@ func rowChecked(r Row, cases []*Case) bool {
 		return ok && (r.Any || v == r.Meaning)
 	}
 	for _, c := range cases {
+		// an unscheduled case checks nothing, since no run reads it
+		if c.Unscheduled != "" {
+			continue
+		}
 		if r.Cloud != "*" && c.Source.Cloud != r.Cloud {
 			continue
 		}

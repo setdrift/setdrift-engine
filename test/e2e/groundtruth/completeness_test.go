@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -291,44 +292,16 @@ func families(t *testing.T) []string {
 func translateFamilies(t *testing.T, add func(string)) {
 	t.Helper()
 	fset := token.NewFileSet()
-	dir := filepath.Join("..", "..", "..", "pkg", "translate")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
 	consts := map[string]string{}
 	funcs := map[string]*ast.FuncDecl{}
-	var files []*ast.File
-	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
-			continue
-		}
-		f, err := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		files = append(files, f)
+	files := parseSource(t, fset, filepath.Join("..", "..", "..", "pkg", "translate"))
+	collect(files, consts, funcs)
+	ingressKeys, unread := ingressKeyPrefixes(fset, parseSource(t, fset, filepath.Join("..", "..", "..", "pkg", "capability")))
+	for _, u := range unread {
+		t.Errorf("an IngressReading Key the gate cant read: %s", u)
 	}
-	// collecting the package's string constants and functions, so a feature built from one resolves to its prefix
-	for _, f := range files {
-		for _, d := range f.Decls {
-			switch d := d.(type) {
-			case *ast.GenDecl:
-				for _, s := range d.Specs {
-					if vs, ok := s.(*ast.ValueSpec); ok {
-						for i, n := range vs.Names {
-							if i < len(vs.Values) {
-								if v, ok := literal(vs.Values[i], consts); ok {
-									consts[n.Name] = v
-								}
-							}
-						}
-					}
-				}
-			case *ast.FuncDecl:
-				funcs[d.Name.Name] = d
-			}
-		}
+	if len(ingressKeys) == 0 {
+		t.Error("no IngressReading Key found in pkg/capability, the gate is reading the wrong place")
 	}
 	found := 0
 	for _, f := range files {
@@ -365,7 +338,7 @@ func translateFamilies(t *testing.T, add func(string)) {
 				if !ok || kv.Key.(*ast.Ident).Name != "Feature" {
 					continue
 				}
-				ps := featurePrefixes(fd, kv.Value, consts, funcs, files)
+				ps := featurePrefixes(fd, kv.Value, consts, funcs, files, ingressKeys)
 				if len(ps) == 0 {
 					t.Errorf("a decision feature the gate cant read: %s", fset.Position(kv.Pos()))
 				}
@@ -381,6 +354,243 @@ func translateFamilies(t *testing.T, add func(string)) {
 	}
 }
 
+// parseSource reads the non-test Go files of a directory
+func parseSource(t *testing.T, fset *token.FileSet, dir string) []*ast.File {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []*ast.File
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, f)
+	}
+	return files
+}
+
+// collect fills in a package's string constants and functions, so a feature built from one resolves to its prefix
+func collect(files []*ast.File, consts map[string]string, funcs map[string]*ast.FuncDecl) {
+	for _, f := range files {
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.GenDecl:
+				for _, s := range d.Specs {
+					if vs, ok := s.(*ast.ValueSpec); ok {
+						for i, n := range vs.Names {
+							if i < len(vs.Values) {
+								if v, ok := literal(vs.Values[i], consts); ok {
+									consts[n.Name] = v
+								}
+							}
+						}
+					}
+				}
+			case *ast.FuncDecl:
+				funcs[d.Name.Name] = d
+			}
+		}
+	}
+}
+
+// ingressKeyPrefixes takes pkg/capability's files and gives back the family of every Key an IngressReading is given, sorted, and where one cant be read
+// it looks at each IngressReading literal, and at each .Key assignment of a function that names IngressReading or calls one that gives it back
+func ingressKeyPrefixes(fset *token.FileSet, files []*ast.File) (prefixes, unread []string) {
+	consts := map[string]string{}
+	funcs := map[string]*ast.FuncDecl{}
+	collect(files, consts, funcs)
+	isReading := func(e ast.Expr) bool {
+		id, ok := e.(*ast.Ident)
+		return ok && id.Name == "IngressReading"
+	}
+	mentions := func(n ast.Node, match func(string) bool) bool {
+		got := false
+		ast.Inspect(n, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && match(id.Name) {
+				got = true
+			}
+			return !got
+		})
+		return got
+	}
+	givesReading := func(name string) bool {
+		fd := funcs[name]
+		return fd != nil && fd.Type.Results != nil && mentions(fd.Type.Results, func(s string) bool { return s == "IngressReading" })
+	}
+	set := map[string]bool{}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			var fd *ast.FuncDecl
+			if x, ok := d.(*ast.FuncDecl); ok {
+				fd = x
+			}
+			handles := mentions(d, func(s string) bool { return s == "IngressReading" || givesReading(s) })
+			add := func(at ast.Node, e ast.Expr) {
+				ps := keyPrefixes(fd, e, consts, funcs)
+				if len(ps) == 0 {
+					unread = append(unread, fset.Position(at.Pos()).String())
+				}
+				for _, p := range ps {
+					set[p] = true
+				}
+			}
+			literalKey := func(cl *ast.CompositeLit) {
+				for _, e := range cl.Elts {
+					kv, ok := e.(*ast.KeyValueExpr)
+					if !ok {
+						// a literal by position names no field, so the gate cant tell which is the Key
+						unread = append(unread, fset.Position(cl.Pos()).String())
+						return
+					}
+					if id, ok := kv.Key.(*ast.Ident); ok && id.Name == "Key" {
+						add(kv, kv.Value)
+					}
+				}
+			}
+			ast.Inspect(d, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.CompositeLit:
+					if isReading(n.Type) {
+						literalKey(n)
+					}
+					// a list or map of them leaves the type out of each element
+					var elt ast.Expr
+					switch t := n.Type.(type) {
+					case *ast.ArrayType:
+						elt = t.Elt
+					case *ast.MapType:
+						elt = t.Value
+					}
+					if elt != nil && isReading(elt) {
+						for _, e := range n.Elts {
+							if kv, ok := e.(*ast.KeyValueExpr); ok {
+								e = kv.Value
+							}
+							if cl, ok := e.(*ast.CompositeLit); ok && cl.Type == nil {
+								literalKey(cl)
+							}
+						}
+					}
+				case *ast.AssignStmt:
+					for i, l := range n.Lhs {
+						if sel, ok := l.(*ast.SelectorExpr); ok && sel.Sel.Name == "Key" && handles {
+							if n.Tok == token.ASSIGN && len(n.Lhs) == len(n.Rhs) {
+								add(n, n.Rhs[i])
+							} else {
+								unread = append(unread, fset.Position(n.Pos()).String())
+							}
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	for p := range set {
+		prefixes = append(prefixes, p)
+	}
+	sort.Strings(prefixes)
+	return prefixes, unread
+}
+
+// keyPrefixes takes a function and the expression a Key is set to and gives back the families it can be, none when one cant be read
+// a local is read from every value the function sets it to
+func keyPrefixes(fd *ast.FuncDecl, e ast.Expr, consts map[string]string, funcs map[string]*ast.FuncDecl) []string {
+	if sum, ok := e.(*ast.BinaryExpr); ok {
+		return keyPrefixes(fd, sum.X, consts, funcs)
+	}
+	id, ok := e.(*ast.Ident)
+	if !ok || fd == nil || consts[id.Name] != "" {
+		if p, ok := prefix(e, consts, funcs); ok && p != "" {
+			return []string{p}
+		}
+		return nil
+	}
+	var values []ast.Expr
+	readable := true
+	// a parameter's value comes from the caller, which isnt read here
+	ast.Inspect(fd.Type, func(n ast.Node) bool {
+		if f, ok := n.(*ast.Field); ok {
+			for _, name := range f.Names {
+				readable = readable && name.Name != id.Name
+			}
+		}
+		return true
+	})
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for i, l := range n.Lhs {
+				if x, ok := l.(*ast.Ident); ok && x.Name == id.Name && n.Tok != token.ADD_ASSIGN {
+					if len(n.Lhs) == len(n.Rhs) {
+						values = append(values, n.Rhs[i])
+					} else {
+						readable = false
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for i, x := range n.Names {
+				if x.Name == id.Name {
+					if len(n.Names) == len(n.Values) {
+						values = append(values, n.Values[i])
+					} else {
+						readable = false
+					}
+				}
+			}
+		}
+		return true
+	})
+	var out []string
+	for _, v := range values {
+		p, ok := prefix(v, consts, funcs)
+		if !ok || p == "" {
+			return nil
+		}
+		out = append(out, p)
+	}
+	if !readable {
+		return nil
+	}
+	return out
+}
+
+// check that a third IngressReading Key prefix becomes a family, however its set, and that one the gate cant read is reported
+func TestIngressKeyPrefixes(t *testing.T) {
+	const head = "package x\n\nconst class = \"ingress-class/\"\n\n"
+	for name, c := range map[string]struct {
+		src    string
+		want   []string
+		unread int
+	}{
+		"literal":     {`func f(k string) IngressReading { return IngressReading{Key: class + k} }`, []string{"ingress-class"}, 0},
+		"third":       {`func f(k string) IngressReading { return IngressReading{Key: "ingress-host/" + k} }`, []string{"ingress-host"}, 0},
+		"local":       {`func f(k string) IngressReading { key := class + k; if k == "" { key = "ingress-host/" }; return IngressReading{Key: key} }`, []string{"ingress-class", "ingress-host"}, 0},
+		"assigned":    {`func f(r IngressReading) IngressReading { r.Key = "ingress-host/shop"; return r }`, []string{"ingress-host"}, 0},
+		"elided":      {`var all = []IngressReading{{Key: "ingress-host/shop"}}`, []string{"ingress-host"}, 0},
+		"parameter":   {`func f(k string) IngressReading { return IngressReading{Key: k} }`, nil, 1},
+		"by position": {`var one = IngressReading{"internal", "ingress-host/shop"}`, nil, 1},
+		"another Key": {`func f(h Hit) { h.Key = "params." }`, nil, 0},
+	} {
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "x.go", head+c.src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, unread := ingressKeyPrefixes(fset, []*ast.File{f})
+		if !slices.Equal(got, c.want) || len(unread) != c.unread {
+			t.Errorf("%s: got %v and unread %v, want %v and %d", name, got, unread, c.want, c.unread)
+		}
+	}
+}
+
 // isDecision says whether a composite literal's type is translate's Decision
 func isDecision(e ast.Expr) bool {
 	if s, ok := e.(*ast.SelectorExpr); ok {
@@ -392,14 +602,13 @@ func isDecision(e ast.Expr) bool {
 
 // featurePrefixes takes the function a Decision sits in and its Feature expression and gives back the families it can be
 // a feature passed in as a parameter is read at every call of the function, so each caller's prefix counts
-func featurePrefixes(fd *ast.FuncDecl, e ast.Expr, consts map[string]string, funcs map[string]*ast.FuncDecl, files []*ast.File) []string {
+func featurePrefixes(fd *ast.FuncDecl, e ast.Expr, consts map[string]string, funcs map[string]*ast.FuncDecl, files []*ast.File, ingressKeys []string) []string {
 	if p, ok := prefix(e, consts, funcs); ok {
 		return []string{p}
 	}
-	// the Key of a capability.IngressReading is one of the two features pkg/capability names it with, a group's or a class's
+	// the Key of a capability.IngressReading is whatever pkg/capability sets it to, so every prefix it writes is a family
 	if sel, ok := e.(*ast.SelectorExpr); ok && sel.Sel.Name == "Key" && paramType(fd, sel.X) == "capability.IngressReading" {
-		cut := func(s string) string { p, _, _ := strings.Cut(s, "/"); return p }
-		return []string{cut(capability.IngressGroupFeature), cut(capability.IngressClassFeature)}
+		return ingressKeys
 	}
 	id, ok := e.(*ast.Ident)
 	if !ok {
@@ -407,7 +616,7 @@ func featurePrefixes(fd *ast.FuncDecl, e ast.Expr, consts map[string]string, fun
 	}
 	// a local the function sets once, like feature := "https-only/" + ..., is read from what its set to
 	if v := localValue(fd, id.Name); v != nil {
-		return featurePrefixes(fd, v, consts, funcs, files)
+		return featurePrefixes(fd, v, consts, funcs, files, ingressKeys)
 	}
 	at := -1
 	i := 0

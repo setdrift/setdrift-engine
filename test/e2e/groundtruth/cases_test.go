@@ -1,6 +1,6 @@
 // Package groundtruth holds the ground-truth e2e cases, each a source manifest, what to read from the clouds and the meaning expected, written from upstream sources
 // this test only loads them, a case without evidence doesn't load, and it imports nothing of SetDrift's, so no expectation can come from SetDrift's own tables
-package groundtruth
+package groundtruth_test
 
 import (
 	"fmt"
@@ -204,17 +204,18 @@ func TestCheckVariantsRefuses(t *testing.T) {
 	}
 }
 
-// importAllowlist are the only files that may import a SetDrift package, each a test file at the suite's root that only lists what needs a case, never an answer
-var importAllowlist = map[string]string{
-	"completeness_test.go": "imports the capability package to list the rule families that need a case, never what their answer is",
-	"oracle_guard_test.go": "names the module's path to check every import of the suite against it, and imports nothing of it",
+// importAllowlist names, by file, each SetDrift package that file may import, every other import of every file is refused
+// each file is a test file at the suite's root that only lists what needs a case, never an answer, oracle_guard_test.go imports none so it has no entry
+var importAllowlist = map[string][]string{
+	// to list the rule families that need a case, never what their answer is
+	"completeness_test.go": {capabilityPackage},
 }
 
 // suitePath is the suite's own import path, the oracle may import its own packages, like compare
 const suitePath = "setdrift.io" + "/setdrift-engine/test/e2e/groundtruth"
 
 // setDriftImports takes the suite's directory and gives back each Go file under it, compare and lib included, that imports a SetDrift package outside the suite
-// a file of importAllowlist is let through only at the root, so a file of that name deeper down, or any non-test file, never is
+// an import of importAllowlist is let through only in its file at the root, so a file of that name deeper down, or any non-test file, never is
 func setDriftImports(dir string) ([]string, error) {
 	var out []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -222,15 +223,18 @@ func setDriftImports(dir string) ([]string, error) {
 			return err
 		}
 		rel, _ := filepath.Rel(dir, p)
-		if _, ok := importAllowlist[filepath.ToSlash(rel)]; ok {
-			return nil
-		}
 		f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.ImportsOnly)
 		if err != nil {
 			return err
 		}
 		for _, im := range f.Imports {
-			path, _ := strconv.Unquote(im.Path.Value)
+			path, err := strconv.Unquote(im.Path.Value)
+			if err != nil {
+				return err
+			}
+			if slices.Contains(importAllowlist[filepath.ToSlash(rel)], path) {
+				continue
+			}
 			// the module's path, split so this line doesn't match itself
 			if strings.HasPrefix(path, "setdrift.io"+"/") && path != suitePath && !strings.HasPrefix(path, suitePath+"/") {
 				out = append(out, fmt.Sprintf("%s imports %s", filepath.ToSlash(rel), path))
@@ -250,9 +254,9 @@ func TestNoSetDriftImports(t *testing.T) {
 	for _, v := range got {
 		t.Error(v)
 	}
-	for f, why := range importAllowlist {
-		if !strings.HasSuffix(f, "_test.go") || strings.Contains(f, "/") || why == "" {
-			t.Errorf("allowlist entry %s must be a test file at the root with its reason", f)
+	for f, imports := range importAllowlist {
+		if !strings.HasSuffix(f, "_test.go") || strings.Contains(f, "/") || len(imports) == 0 {
+			t.Errorf("allowlist entry %s must be a test file at the root naming its imports", f)
 		}
 	}
 }
@@ -274,13 +278,15 @@ func TestNoSetDriftImportsRefuses(t *testing.T) {
 	write("lib.go", engine)
 	write("compare/completeness_test.go", engine)
 	write("completeness_test.go", engine)
+	write("oracle_guard_test.go", engine)
 	write("compare/cmd/gt/main.go", suitePath+"/compare")
 	got, err := setDriftImports(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"compare/completeness_test.go imports " + engine, "compare/probe.go imports " + engine, "lib.go imports " + engine}
+	want := []string{"compare/completeness_test.go imports " + engine, "compare/probe.go imports " + engine, "completeness_test.go imports " + engine, "lib.go imports " + engine, "oracle_guard_test.go imports " + engine}
 	slices.Sort(got)
+	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("violations %v, want %v", got, want)
 	}
