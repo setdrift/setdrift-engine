@@ -16,15 +16,15 @@ A snapshot the [agent](../../agent/index.md) took, a `.pb.zst`, has each object'
 
 | Argument | Example |
 |---|---|
-| A snapshot `export` saved | `setdrift snapshot json setdrift-export/snapshots/2026-11-16T090000Z-prod.pb` |
-| A snapshot saved elsewhere with `--snapshot` | `setdrift snapshot json ~/snapshots/2026-11-16T090000Z-prod.pb` |
+| A snapshot `export` saved | `setdrift snapshot json setdrift-export/snapshots/2026-11-16T090000Z-prod-000-7c1a.pb` |
+| A snapshot saved elsewhere with `--snapshot` | `setdrift snapshot json ~/snapshots/2026-11-16T090000Z-prod-000-7c1a.pb` |
 
 ## Examples
 
 A snapshot as JSON.
 
 ```sh
-setdrift snapshot json setdrift-export/snapshots/2026-11-16T090000Z-prod.pb
+setdrift snapshot json setdrift-export/snapshots/2026-11-16T090000Z-prod-000-7c1a.pb
 ```
 
 ```

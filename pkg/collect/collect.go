@@ -5,6 +5,7 @@ package collect
 import (
 	"context"
 
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -28,7 +29,24 @@ type Result struct {
 }
 
 // warn adds a warning finding with the code and message, a warning and not a terminal error so the collection carries on
+// invoking redact.Message on the message, its defined in pkg/redact/message.go, so no credential text from outside quotes enters the snapshot, a message with an error goes through warnError instead, its defined below
 func (r *Result) warn(code, msg string) {
+	r.Findings = append(r.Findings, &snapshotv1alpha1.Finding{
+		Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING,
+		Code:     code,
+		Message:  redact.Message(msg),
+	})
+}
+
+// warnError adds a warning finding whose message ends with an error an API server, a webhook or the network gave, as redact.ErrorText gives it, its class and structure and never its text
+// the wording before it, like the type that failed, goes through redact.Message on its own, so a name ending in key or token never takes the class after it
+// invoking redact.ErrorText and redact.Message, theyre defined in pkg/redact/errtext.go and pkg/redact/message.go
+func (r *Result) warnError(code, prefix string, err error) {
+	msg := redact.ErrorText(err)
+	// checking if theres wording before the error
+	if prefix != "" {
+		msg = redact.Message(prefix) + ": " + msg
+	}
 	r.Findings = append(r.Findings, &snapshotv1alpha1.Finding{
 		Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING,
 		Code:     code,

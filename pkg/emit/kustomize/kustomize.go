@@ -150,6 +150,8 @@ type Emitter struct {
 	SourceContext string
 	// Region is the aws region for RESTORE.md when the snapshot doesnt show it (no --aws, and a context that isnt the cluster arn)
 	Region string
+	// SnapshotFile is the name of the snapshot export writes to the export's snapshots/, recorded in ExportInfoFile so translate and diff read that one, empty when it goes elsewhere or theres none
+	SnapshotFile string
 }
 
 // Unmanaged tells if no gitops tool or helm manages r, counting a low-confidence or missing manager as none
@@ -438,7 +440,7 @@ func (e Emitter) write(s *snapshotv1alpha1.Snapshot, out *outDir, name string) e
 		return err
 	}
 	// invoking writeExportInfo to record the source cluster for setdrift verify, its defined in exportinfo.go
-	if err := writeExportInfo(out, s); err != nil {
+	if err := writeExportInfo(out, s, e.SnapshotFile); err != nil {
 		return err
 	}
 	// invoking writeProfile to write cluster_profile/, the cluster described as infrastructure, its defined in profile.go
@@ -550,10 +552,14 @@ func (e Emitter) readme(s *snapshotv1alpha1.Snapshot, name string, hasCRDs bool,
 	if held {
 		readme += cloudResourcesDir + "/ is not included either: its objects manage real cloud resources, and\nRESTORE.md says how to move each one.\n"
 	}
-	// invoking NewOverview and markdown for what the export found, both defined in overview.go, it goes before how to apply it
+	// invoking NewOverview for what the export found, its defined in overview.go
+	ov := NewOverview(s, e.UnmanagedOnly)
+	// invoking incompleteMarkdown for what the export lacks, first, so its the first thing read, its defined in overview.go
+	readme += ov.incompleteMarkdown()
+	// invoking markdown for the rest, its defined in overview.go, it goes before how to apply it
 	// checking if the overview has anything to say, if not only a blank line goes in
-	if ov := NewOverview(s, e.UnmanagedOnly).markdown(); ov != "" {
-		readme += ov
+	if md := ov.markdown(); md != "" {
+		readme += md
 	} else {
 		readme += "\n"
 	}

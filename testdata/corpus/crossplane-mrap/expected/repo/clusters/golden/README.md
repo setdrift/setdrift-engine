@@ -14,6 +14,11 @@ so this export is the only record of them. Adopt them into Git (export with
 |---|---|
 | (cluster-scoped) | ManagedResourceActivationPolicy default |
 
+**Warnings:**
+
+- 1 object has no metadata.namespace and is of a kind with no CustomResourceDefinition in the directory (ManagedResourceActivationPolicy), so it's exported as cluster-scoped (SCOPE_UNKNOWN)
+- ManagedResourceActivationPolicy default: applying the default ManagedResourceActivationPolicy activates every ManagedResourceDefinition its spec.activate matches, which can't be undone, so check spec.activate against the target cluster's provider.defaultActivations Helm value first, or leave it out (DEFAULT_ACTIVATION_POLICY)
+
 ## Applying to a new cluster
 
 RESTORE.md is the full checklist: secrets to fill in, volumes to copy,

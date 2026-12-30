@@ -4,7 +4,7 @@ What `setdrift export` writes. For a walkthrough of one export and what to take 
 
 ```
 .gitignore                  keeps snapshots/ out of Git
-snapshots/<time>-<cluster>.pb, .json   what each export read (not in Git)
+snapshots/<time>-<cluster>-<suffix>.pb, .json   what each export read (not in Git)
 verify/<time>-<cluster>-report.md, .json   each setdrift verify run
 clusters/<cluster>/
   README.md                 what the export found, and how to apply it

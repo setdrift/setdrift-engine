@@ -15,6 +15,10 @@ with `--unmanaged-only` to write just these):
 | (cluster-scoped) | ClusterRole Admin, admin, ops:viewer, ops_viewer; CustomResourceDefinition widgets.example.com |
 | shop | ConfigMap settings; Widget blue |
 
+**Warnings:**
+
+- ConfigMap shop/settings appears more than once in the input; kept the first copy (DUPLICATE_RESOURCE)
+
 ## Applying to a new cluster
 
 RESTORE.md is the full checklist: secrets to fill in, volumes to copy,

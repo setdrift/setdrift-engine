@@ -700,7 +700,7 @@ func (r *Result) capMap() *capability.Map {
 	if r.m == nil {
 		m, err := capability.Load()
 		if err != nil {
-			panic(err)
+			panic(redact.Scrub(err))
 		}
 		r.m = m
 	}

@@ -165,7 +165,7 @@ func IdentityKept(ds []Decision) func(*unstructured.Unstructured) string {
 
 // plainYAMLError takes an error from the yaml library and rewords it, since the library speaks of JSON as it converts YAML to JSON first
 func plainYAMLError(err error) string {
-	msg := err.Error()
+	msg := redact.Scrub(err)
 	// checking if its a key the file shouldnt have, if so it names the key and the ones it may have
 	// only an error that starts with it counts, a key holding the same words in another error is never shown
 	if rest, ok := strings.CutPrefix(msg, `error unmarshaling JSON: while decoding JSON: json: unknown field "`); ok {

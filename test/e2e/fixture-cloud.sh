@@ -18,7 +18,7 @@
 
 # fx_aws takes aws arguments and runs them with the fixture's profile, when theres one, and region
 fx_aws() {
-  if [[ -n ${fx_profile:-} ]]; then aws --profile "$fx_profile" --region "$fx_region" "$@"; else aws --region "$fx_region" "$@"; fi
+  if [[ -n ${fx_profile:-} ]]; then e2e_deadline aws --profile "$fx_profile" --region "$fx_region" "$@"; else e2e_deadline aws --region "$fx_region" "$@"; fi
 }
 
 # fx_aws_tagged takes a tag key and a value and prints the ARN of each resource tagged with it, a load balancer, target group, security group, volume or snapshot
@@ -168,7 +168,7 @@ fx_gcp_found() {
   uids=$(fx_uids "$rec" | cut -c1-31 | sed 's/^/a/')
   disks=$(fx_recorded "$rec" pv | awk '{n = split($3, a, "/"); print a[n]}')
   for kind in $fx_gcp_kinds; do
-    out=$(gcloud compute "$kind" list --project "$fx_project" --format=json) || return 1
+    out=$(e2e_deadline gcloud compute "$kind" list --project "$fx_project" --format=json) || return 1
     jq -r --arg p "$(fx_prefix)" --arg uids "$uids" --arg disks "$disks" --arg kind "$kind" '
       ($uids | split("\n") | map(select(. != ""))) as $u | ($disks | split("\n") | map(select(. != ""))) as $d |
       .[] | . as $r | ((.description // "") | (try fromjson catch {})) as $desc |
@@ -199,7 +199,7 @@ fx_gcp_delete() {
     *) say "not a kind the sweep deletes: $uri"; return 1 ;;
   esac
   say "deleting $kind ${uri##*/}"
-  retry gcloud 300 -- gcloud compute "$kind" delete "$uri" --project "$fx_project" --quiet >/dev/null
+  retry gcloud 300 -- e2e_deadline gcloud compute "$kind" delete "$uri" --project "$fx_project" --quiet >/dev/null
 }
 
 # fx_azure_inventory prints the inventory of the fixture's node resource group, see azure_inventory in azure-guard.sh
@@ -207,9 +207,9 @@ fx_gcp_delete() {
 fx_azure_inventory() {
   local res lbs nsgs
   [[ -n ${fixture_node_rg:-} ]] || { say "the fixture's node resource group isn't known"; return 1; }
-  res=$(az resource list --subscription "$account" --resource-group "$fixture_node_rg" -o json) || return 1
-  lbs=$(az network lb list --subscription "$account" --resource-group "$fixture_node_rg" -o json) || return 1
-  nsgs=$(az network nsg list --subscription "$account" --resource-group "$fixture_node_rg" -o json) || return 1
+  res=$(e2e_deadline az resource list --subscription "$account" --resource-group "$fixture_node_rg" -o json) || return 1
+  lbs=$(e2e_deadline az network lb list --subscription "$account" --resource-group "$fixture_node_rg" -o json) || return 1
+  nsgs=$(e2e_deadline az network nsg list --subscription "$account" --resource-group "$fixture_node_rg" -o json) || return 1
   azure_inventory "$res" "$lbs" "$nsgs"
 }
 

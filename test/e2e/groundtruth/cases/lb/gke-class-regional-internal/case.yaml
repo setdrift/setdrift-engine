@@ -1,0 +1,27 @@
+id: lb/gke-class-regional-internal
+phase: "1"
+covers:
+  - LB3
+  - gke/translate/loadBalancer/classDefaults
+  - gke/markers/loadBalancerClasses
+  - gke/markers/gatewayControllerPrefixes
+  - keys/gke/load-balancer-class/gke.io
+source: {cloud: gcp, manifest: source.yaml, object: service/shop}
+probe: lb-exposure
+reads:
+  source:
+    - "the Service's forwarding rule, gcloud compute forwarding-rules list (its load balancing scheme, EXTERNAL or INTERNAL)"
+  target:
+    - "the translated Service's load balancer on each target, read the same way, NLB scheme, Azure frontend address or forwarding rule scheme"
+expect:
+  source: {exposure: internal}
+  evidence:
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters read 2026-12-29"
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/how-to/internal-load-balancing read 2026-12-29"
+translate:
+  targets: [aks]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

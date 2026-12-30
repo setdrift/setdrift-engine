@@ -27,6 +27,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/netpolicy"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 	"setdrift.io/setdrift-engine/pkg/translate"
 	"setdrift.io/setdrift-engine/pkg/verify"
@@ -466,7 +467,7 @@ func (o *verifyOptions) checkPolicies(cmd *cobra.Command, doc *verifyDocument, d
 	// invoking checkRanges for the source's ranges against this cluster's, when a translation recorded them, its defined in verifyranges.go
 	// checking if the recorded ranges read, if not the check says why
 	if sr, err := readRanges(target); err != nil {
-		doc.Ranges = &rangesCheck{Unread: []string{"the ranges the translation recorded (" + err.Error() + ")"}}
+		doc.Ranges = &rangesCheck{Unread: []string{"the ranges the translation recorded (" + redact.Scrub(err) + ")"}}
 	} else {
 		doc.Ranges = checkRanges(cmd.Context(), dyn, sr)
 	}

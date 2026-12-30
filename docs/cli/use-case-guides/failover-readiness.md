@@ -120,7 +120,7 @@ For alerts in the repository's Security tab, add `--format sarif` and upload the
 `diff` compares a snapshot with a live cluster too, so compare west with east's last snapshot. An export saves one in its `snapshots/` directory.
 
 ```sh
-setdrift diff ./east-export/snapshots/2026-12-24T090000Z-east.pb west
+setdrift diff ./east-export/snapshots/2026-12-24T090000Z-east-000-5d2e.pb west
 ```
 
 The [agent](../../agent/index.md) can keep east's snapshots in an S3 bucket. Copy the latest `.pb.zst` with its `.sig`, and `diff` checks each object's hash and the signature before comparing. Keep the bucket outside us-east-2, so east's snapshots outlive an outage there.
