@@ -110,5 +110,65 @@ func TestReadCappedLinkSwappedIn(t *testing.T) {
 	}
 }
 
+// check that a pipe, directory or device swapped in after readCapped's look is refused by its open handle, at once
+// none is a link, so the open succeeds, the second look refuses it, and opening without blocking keeps the pipe from being waited on
+func TestReadCappedSpecialSwappedIn(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// swap puts something else at name, and gives back the path to open
+		swap func(name string) (string, error)
+	}{
+		{"pipe", func(name string) (string, error) { return name, syscall.Mkfifo(name, 0o600) }},
+		{"directory", func(name string) (string, error) { return name, os.Mkdir(name, 0o700) }},
+		// making a device takes root, so the open is pointed at one instead, readCapped sees the same handle
+		{"device", func(string) (string, error) { return "/dev/zero", nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "cm.yaml")
+			if err := os.WriteFile(p, []byte("kind: ConfigMap\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			old := openScanned
+			t.Cleanup(func() { openScanned = old })
+			openScanned = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+				if err := os.Remove(name); err != nil {
+					t.Error(err)
+					return nil, err
+				}
+				target, err := tc.swap(name)
+				if err != nil {
+					t.Error(err)
+					return nil, err
+				}
+				return old(target, flag, perm)
+			}
+			type result struct {
+				b   []byte
+				why string
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				// invoking readCapped, its defined in snapshotscan.go
+				b, why, err := readCapped(p, textCap)
+				done <- result{b, why, err}
+			}()
+			select {
+			case r := <-done:
+				if r.err != nil || r.why != specialFile || r.b != nil {
+					t.Errorf("got %d bytes, %q, %v, want %q", len(r.b), r.why, r.err, specialFile)
+				}
+			case <-time.After(10 * time.Second):
+				// a writer lets the blocked open return, so the goroutine ends
+				if w, err := os.OpenFile(p, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+					w.Close()
+					<-done
+				}
+				t.Fatal("readCapped blocked on what was swapped in")
+			}
+		})
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

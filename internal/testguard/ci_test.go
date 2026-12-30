@@ -25,16 +25,16 @@ const (
 	heavyList = `{{range .TestImports}}{{if eq . "` + self + `"}}{{$.ImportPath}}{{"\n"}}{{end}}{{end}}{{range .XTestImports}}{{if eq . "` + self + `"}}{{$.ImportPath}}{{"\n"}}{{end}}{{end}}`
 )
 
-// the parts of ci.yaml the check reads
+// heavyRun is the whole script of the heavy step, pinned as written, so no hand list, flag, variable or extra command changes what it runs
+const heavyRun = "packages=$(go list -f '" + heavyList + "' ./... | sort -u)\n" +
+	"echo \"$packages\"\n" +
+	"go test -shuffle=on -timeout 20m $packages\n"
+
+// the parts of ci.yaml the check reads, jobs and steps as plain maps so a key the check doesn't expect is seen
 type workflow struct {
-	Jobs map[string]struct {
-		If    string `json:"if"`
-		Needs any    `json:"needs"`
-		Steps []struct {
-			Name string `json:"name"`
-			Run  string `json:"run"`
-		} `json:"steps"`
-	} `json:"jobs"`
+	Env      map[string]any            `json:"env"`
+	Defaults any                       `json:"defaults"`
+	Jobs     map[string]map[string]any `json:"jobs"`
 }
 
 // check that CI's heavy job runs, without race, every package whose tests import testguard, and that no other file switches on race
@@ -44,19 +44,8 @@ func TestHeavyJobRunsEverySkip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// invoking heavyStep to read the job's test step, its defined below
-	run := heavyStep(t, filepath.Join(root, ".github", "workflows", "ci.yaml"))
-	if !strings.Contains(run, "go list -f '"+heavyList+"' ./...") {
-		t.Errorf("the heavy step doesn't pick its packages with go list -f '%s' ./..., got\n%s", heavyList, run)
-	}
-	if !strings.Contains(run, "go test ") {
-		t.Errorf("the heavy step runs no go test, got\n%s", run)
-	}
-	for _, flag := range []string{"-race", "-short", "-run", "-skip"} {
-		if strings.Contains(run, flag) {
-			t.Errorf("the heavy step runs with %s, so a test skipped under race might not run, got\n%s", flag, run)
-		}
-	}
+	// invoking checkHeavyJob to check the job runs the pinned script and nothing changes it, its defined below
+	checkHeavyJob(t, filepath.Join(root, ".github", "workflows", "ci.yaml"))
 	// invoking marked to find the packages by their source, its defined below
 	want := marked(t, root)
 	if len(want) == 0 {
@@ -68,8 +57,9 @@ func TestHeavyJobRunsEverySkip(t *testing.T) {
 	}
 }
 
-// heavyStep takes ci.yaml's path and gives back the heavy job's "Heavy tests without race" run, failing t if the job can be skipped or isnt required
-func heavyStep(t *testing.T, path string) string {
+// checkHeavyJob takes ci.yaml's path and fails t unless the heavy job always runs, is required, and runs heavyRun as written
+// every key of the job and its step is listed, so an env, a shell, defaults, an if or continue-on-error can't change or drop what it runs
+func checkHeavyJob(t *testing.T, path string) {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -79,28 +69,60 @@ func heavyStep(t *testing.T, path string) string {
 	if err := yaml.Unmarshal(b, &w); err != nil {
 		t.Fatal(err)
 	}
+	// checking if the workflow sets a Go variable, like GOFLAGS, or defaults, every job takes both
+	for k := range w.Env {
+		if strings.HasPrefix(k, "GO") {
+			t.Errorf("ci.yaml sets %s for every job, so the heavy tests might not run", k)
+		}
+	}
+	if w.Defaults != nil {
+		t.Errorf("ci.yaml sets defaults for every job, got %v", w.Defaults)
+	}
 	job, ok := w.Jobs["heavy"]
 	if !ok {
 		t.Fatal("ci.yaml has no heavy job")
 	}
-	// checking if it runs whatever the other jobs did, as a paths filter or a needs would skip it
-	if job.If != "${{ !cancelled() }}" || job.Needs != nil {
-		t.Errorf("the heavy job can be skipped, if %q needs %q", job.If, job.Needs)
-	}
-	if needs, _ := w.Jobs["ci-result"].Needs.([]any); !slices.Contains(needs, any("heavy")) {
-		t.Error("ci-result doesn't need the heavy job, so a failed heavy test wouldn't fail CI")
-	}
-	for _, s := range job.Steps {
-		if s.Name == "Heavy tests without race" {
-			return s.Run
+	for k := range job {
+		if !slices.Contains([]string{"if", "runs-on", "timeout-minutes", "steps"}, k) {
+			t.Errorf("the heavy job sets %s, which can skip it or change what it runs", k)
 		}
 	}
-	t.Fatal(`the heavy job has no step "Heavy tests without race"`)
-	return ""
+	// checking if it runs whatever the other jobs did, as a paths filter would skip it
+	if job["if"] != "${{ !cancelled() }}" {
+		t.Errorf("the heavy job can be skipped, if %q", job["if"])
+	}
+	if needs, _ := w.Jobs["ci-result"]["needs"].([]any); !slices.Contains(needs, any("heavy")) {
+		t.Error("ci-result doesn't need the heavy job, so a failed heavy test wouldn't fail CI")
+	}
+	steps, _ := job["steps"].([]any)
+	found := false
+	for _, v := range steps {
+		s, _ := v.(map[string]any)
+		if s["name"] != "Heavy tests without race" {
+			// another script could set GOFLAGS for the steps after it
+			if s["run"] != nil {
+				t.Errorf("the heavy job runs another script, got\n%s", s["run"])
+			}
+			continue
+		}
+		found = true
+		for k := range s {
+			if k != "name" && k != "run" {
+				t.Errorf("the heavy step sets %s, which can skip it or change what it runs", k)
+			}
+		}
+		if s["run"] != heavyRun {
+			t.Errorf("the heavy step's script changed, want\n%sgot\n%s", heavyRun, s["run"])
+		}
+	}
+	if !found {
+		t.Fatal(`the heavy job has no step "Heavy tests without race"`)
+	}
 }
 
 // marked takes the module's root and gives back, sorted, every package with a test file importing testguard
 // failing t for any file outside testguard with a race build constraint, a test only in one mode would be another way to skip under race
+// and for any non-test file outside testguard importing it, a helper wrapping Heavy would skip tests in packages the heavy job doesn't pick
 func marked(t *testing.T, root string) []string {
 	t.Helper()
 	var pkgs []string
@@ -109,8 +131,8 @@ func marked(t *testing.T, root string) []string {
 			return err
 		}
 		if d.IsDir() {
-			// checking if its a directory go doesn't build, if so its skipped
-			if n := d.Name(); p != root && (strings.HasPrefix(n, ".") || strings.HasPrefix(n, "_") || n == "testdata" || n == "vendor" || n == "node_modules") {
+			// checking if its a directory with no package to import, if so its skipped
+			if n := d.Name(); p != root && (strings.HasPrefix(n, ".") || n == "node_modules") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -118,12 +140,20 @@ func marked(t *testing.T, root string) []string {
 		if !strings.HasSuffix(p, ".go") {
 			return nil
 		}
-		f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.ImportsOnly|parser.ParseComments)
-		if err != nil {
-			return err
-		}
 		rel, _ := filepath.Rel(root, filepath.Dir(p))
 		pkg := module + "/" + filepath.ToSlash(rel)
+		// ./... leaves these directories out, so their tests never run, but a package in one can still be imported
+		unlisted := slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), func(n string) bool {
+			return strings.HasPrefix(n, "_") || n == "testdata" || n == "vendor"
+		})
+		f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.ImportsOnly|parser.ParseComments)
+		if err != nil {
+			// a test's input can be Go that doesn't parse, nothing can import that
+			if unlisted {
+				return nil
+			}
+			return err
+		}
 		// checking if a build constraint names race, if so its refused outside testguard
 		for _, g := range f.Comments {
 			if g.Pos() > f.Package {
@@ -142,11 +172,17 @@ func marked(t *testing.T, root string) []string {
 				}
 			}
 		}
-		if !strings.HasSuffix(p, "_test.go") {
-			return nil
-		}
 		for _, imp := range f.Imports {
-			if path, _ := strconv.Unquote(imp.Path.Value); path == self && !slices.Contains(pkgs, pkg) {
+			if path, _ := strconv.Unquote(imp.Path.Value); path != self {
+				continue
+			}
+			if !strings.HasSuffix(p, "_test.go") {
+				if pkg != self {
+					t.Errorf("%s imports testguard outside a test, only _test.go files may", p)
+				}
+				continue
+			}
+			if !unlisted && !slices.Contains(pkgs, pkg) {
 				pkgs = append(pkgs, pkg)
 			}
 		}
