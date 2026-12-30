@@ -45,7 +45,9 @@ gatekeeper:
       cpu: 20m
       memory: 32Mi
     limits:
-      memory: 384Mi
+      # sized by a kind load test on a large-enterprise snapshot (12k objects, 37 MiB): worst check 22-26 s at 1 CPU, peak 372 MiB today, 508 MiB at a 128 MiB contract
+      cpu: "1"
+      memory: 768Mi
 
 # How much of each ConfigMap the agent reads: values, or keys to drop every value as each is decoded, keeping key names
 configMaps: values
@@ -189,7 +191,9 @@ resources:
     cpu: 50m
     memory: 128Mi
   limits:
-    memory: 512Mi
+    # sized by the same load test: send took 11 s at 1 CPU, peak 522 MiB on large-enterprise and 920 MiB at twice that
+    cpu: "1"
+    memory: 1536Mi
 
 # PriorityClass the agent's pod runs with, and the gatekeeper's with topology split; empty uses the one priorityClass.create makes, or none
 # with none they run at the cluster's default, usually 0, so on a full node the scheduler can evict them for any pod and they wait to come back
