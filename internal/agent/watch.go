@@ -71,6 +71,10 @@ type Watcher struct {
 	// selectors holds whether each "<namespace>/<name>" Service has a selector, see watchSelectors in specwatch.go
 	selectors map[string]bool
 	watched   map[schema.GroupVersionResource]bool
+	// registrations holds each handler's, WaitSynced waits until every handler, not only every cache, has had the first list
+	registrations []cache.ResourceEventHandlerRegistration
+	// handled, when set, is called after each event a handler took, so a test knows the event was looked at before it checks Changes
+	handled func()
 }
 
 // Start discovers the types and starts watching them, call it again to pick up types added since, like a new CRD
@@ -154,8 +158,29 @@ func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string, namesp
 		counts = changedMetadata
 	}
 	// invoking handler for the events that count, its defined below
-	_, _ = inf.AddEventHandler(w.handler(gr.Group, kind, counts))
+	w.register(inf, w.handler(gr.Group, kind, counts))
 }
+
+// register takes an informer and a handler and adds it, keeping its registration for WaitSynced, the caller holds the lock
+func (w *Watcher) register(inf cache.SharedIndexInformer, h cache.ResourceEventHandler) {
+	if w.handled != nil {
+		h = observed{h: h, done: w.handled}
+	}
+	// a stopped informer refuses a handler, and Start never adds one to an informer it stopped
+	if reg, err := inf.AddEventHandler(h); err == nil {
+		w.registrations = append(w.registrations, reg)
+	}
+}
+
+// observed is a handler that calls done after each event its handler took
+type observed struct {
+	h    cache.ResourceEventHandler
+	done func()
+}
+
+func (o observed) OnAdd(obj any, initial bool) { o.h.OnAdd(obj, initial); o.done() }
+func (o observed) OnUpdate(old, cur any)       { o.h.OnUpdate(old, cur); o.done() }
+func (o observed) OnDelete(obj any)            { o.h.OnDelete(obj); o.done() }
 
 // handler takes a type's group and kind and how its updates count, and gives back its informer's event handler
 // an add after the initial list, an update that counts and every delete signal, a delete the informer missed comes as a DeletedFinalStateUnknown and signals too
@@ -200,21 +225,18 @@ func (w *Watcher) factory(gr schema.GroupResource, namespaced bool) metadatainfo
 	return f
 }
 
-// WaitSynced waits for every informer's first list, so the changes after it are real ones
+// WaitSynced waits until every handler has had its informer's first list, so the changes after it are real ones
+// a cache can hold the first list before its handler had it, and the Endpoints' handler reads what the Services' handler noted
 func (w *Watcher) WaitSynced(ctx context.Context) {
 	w.mu.Lock()
-	fs := slices.Collect(maps.Values(w.factories))
-	specs := slices.Collect(maps.Values(w.specFactories))
+	synced := make([]cache.InformerSynced, 0, len(w.registrations))
+	for _, r := range w.registrations {
+		synced = append(synced, r.HasSynced)
+	}
 	w.mu.Unlock()
 	sctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	// waiting on each factory
-	for _, f := range fs {
-		f.WaitForCacheSync(sctx.Done())
-	}
-	for _, f := range specs {
-		f.WaitForCacheSync(sctx.Done())
-	}
+	cache.WaitForCacheSync(sctx.Done(), synced...)
 }
 
 // stripCache takes an object on its way into an informer's cache and drops the last-applied annotation and managed fields

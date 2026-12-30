@@ -26,6 +26,38 @@ func partial(kind, ns, name string, ann map[string]string) *metav1.PartialObject
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Annotations: ann, ResourceVersion: "1"}}
 }
 
+// watching sets w to note each event its handlers take and gives back two checks of Changes that wait on that rather than on a timer
+// initial tells if the first list signalled, WaitSynced has every handler take it first, and next waits for the event of the write just made and tells if it signalled
+// an informer hands its events over in order and a test writes one object at a time, so each write's event is the next one
+func watching(t *testing.T, w *Watcher) (initial, next func() bool) {
+	seen := make(chan struct{}, 256)
+	w.handled = func() { seen <- struct{}{} }
+	signalled := func() bool {
+		select {
+		case <-w.Changes:
+			return true
+		default:
+			return false
+		}
+	}
+	initial = func() bool {
+		for len(seen) > 0 {
+			<-seen
+		}
+		return signalled()
+	}
+	next = func() bool {
+		t.Helper()
+		select {
+		case <-seen:
+		case <-time.After(time.Minute):
+			t.Fatal("the watch never handled the write's event")
+		}
+		return signalled()
+	}
+	return initial, next
+}
+
 // check that an object applied with client-side kubectl apply leaves no last-applied annotation in the cache, and a change to it signals
 func TestWatchCache(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -44,6 +76,7 @@ func TestWatchCache(t *testing.T) {
 		APIResources: []metav1.APIResource{{Name: "configmaps", Kind: "ConfigMap", Namespaced: true, Verbs: []string{"get", "list", "watch"}}},
 	}}}}
 	w := &Watcher{Discovery: disc, Metadata: md, Changes: make(chan struct{}, 1)}
+	initial, next := watching(t, w)
 	if err := w.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -63,10 +96,8 @@ func TestWatchCache(t *testing.T) {
 		}
 	}
 	// the initial list isnt a change
-	select {
-	case <-w.Changes:
+	if initial() {
 		t.Fatal("the initial list counted as a change")
-	case <-time.After(300 * time.Millisecond):
 	}
 	// a ConfigMap changing is one
 	db2 := shopDB.DeepCopy()
@@ -74,9 +105,7 @@ func TestWatchCache(t *testing.T) {
 	if _, err := md.Resource(gvr).Namespace("shop").(metadatafake.MetadataClient).UpdateFake(db2, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-w.Changes:
-	case <-time.After(5 * time.Second):
+	if !next() {
 		t.Fatal("a change to a ConfigMap did not count")
 	}
 }
@@ -169,6 +198,7 @@ func TestWatchSpecTypes(t *testing.T) {
 		{GroupVersion: "discovery.k8s.io/v1", APIResources: []metav1.APIResource{{Name: "endpointslices", Kind: "EndpointSlice", Namespaced: true, Verbs: verbs}}},
 	}}}
 	w := &Watcher{Discovery: disc, Metadata: metadatafake.NewSimpleMetadataClient(scheme), Dynamic: dyn, Changes: make(chan struct{}, 1)}
+	initial, next := watching(t, w)
 	if err := w.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -179,12 +209,7 @@ func TestWatchSpecTypes(t *testing.T) {
 		if _, err := dyn.Resource(gvrs[key]).Namespace("shop").Update(ctx, u, metav1.UpdateOptions{}); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		select {
-		case <-w.Changes:
-			return true
-		case <-time.After(500 * time.Millisecond):
-			return false
-		}
+		return next()
 	}
 	set := func(u *unstructured.Unstructured, value any, fields ...string) *unstructured.Unstructured {
 		u = u.DeepCopy()
@@ -193,10 +218,8 @@ func TestWatchSpecTypes(t *testing.T) {
 		}
 		return u
 	}
-	select {
-	case <-w.Changes:
+	if initial() {
 		t.Fatal("the initial list counted as a change")
-	case <-time.After(300 * time.Millisecond):
 	}
 	hpa2 := set(hpa, int64(5), "status", "currentReplicas")
 	steps := []struct {
@@ -225,15 +248,8 @@ func TestWatchSpecTypes(t *testing.T) {
 		if err := dyn.Resource(gvrs[del.key]).Namespace("shop").Delete(ctx, del.name, metav1.DeleteOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		select {
-		case <-w.Changes:
-			if !del.want {
-				t.Errorf("deleting %s %s signalled", del.key, del.name)
-			}
-		case <-time.After(500 * time.Millisecond):
-			if del.want {
-				t.Errorf("deleting %s %s didn't signal", del.key, del.name)
-			}
+		if got := next(); got != del.want {
+			t.Errorf("deleting %s %s signalled %v, want %v", del.key, del.name, got, del.want)
 		}
 	}
 	// the cache holds metadata and the hash, no spec or status

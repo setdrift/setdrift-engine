@@ -34,6 +34,8 @@ type pagedDynamic struct {
 	count bool
 	// later is what pages after the first fail with, when set
 	later error
+	// onLater, when set, is called before a later page fails
+	onLater func()
 	// ignoreLimit gives every item in the first page, as a server that ignores the page size does
 	ignoreLimit bool
 	// allowAcross serves ConfigMap lists across namespaces even when access refuses them, as a role on that type alone would
@@ -91,6 +93,9 @@ func (n pagedNamespace) List(ctx context.Context, opts metav1.ListOptions) (*uns
 	from, _ := strconv.Atoi(opts.Continue)
 	// checking if this is a later page and later pages fail, if so it fails
 	if from > 0 && d.later != nil {
+		if d.onLater != nil {
+			d.onLater()
+		}
 		return nil, d.later
 	}
 	to := len(d.cms)

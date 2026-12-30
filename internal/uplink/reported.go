@@ -35,7 +35,7 @@ func (in *Ingest) Reported(ctx context.Context) []agentprotocol.ReportedValue {
 		return in.reported.values
 	}
 	var ans agentprotocol.ReportedValues
-	code, _, _, err := in.post(ctx, in.client(true), agentprotocol.PathReportedValues, struct{}{}, &ans)
+	code, _, err := in.post(ctx, in.client(true), agentprotocol.PathReportedValues, struct{}{}, &ans)
 	err = notJSON("reported values request", code, err)
 	switch {
 	case err != nil:

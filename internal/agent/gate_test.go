@@ -75,16 +75,24 @@ func TestGateCheckPolicyLateEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the listener closes once the first dial connected, and the next try waits for that, not for a timer
+	blocked := make(chan time.Time)
 	go func() {
 		c, err := l.Accept()
 		if err == nil {
 			_ = c.Close()
 		}
 		_ = l.Close()
+		close(blocked)
 	}()
-	g := &Gate{Address: listen(t), Forbidden: []string{l.Addr().String()}, DialTimeout: 500 * time.Millisecond, Tries: 5, TryEvery: 50 * time.Millisecond}
-	if err := g.CheckPolicy(context.Background()); err != nil {
-		t.Fatalf("%v", err)
+	// TryEvery is an hour, so a check that waits on a timer instead of the hook runs out of its context
+	waits := 0
+	g := &Gate{Address: listen(t), Forbidden: []string{l.Addr().String()}, DialTimeout: 500 * time.Millisecond, Tries: 2, TryEvery: time.Hour,
+		after: func(time.Duration) <-chan time.Time { waits++; return blocked }}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := g.CheckPolicy(ctx); err != nil || waits != 1 {
+		t.Fatalf("%v after %d waits, want the policy seen after one", err, waits)
 	}
 }
 

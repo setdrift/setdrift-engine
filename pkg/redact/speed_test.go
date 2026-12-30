@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +15,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/internal/cputime"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
@@ -108,11 +108,10 @@ func TestHookPathDense(t *testing.T) {
 		best := time.Duration(math.MaxInt64)
 		// going through the runs
 		for range runs {
-			runtime.GC()
-			start := time.Now()
-			redact.CredentialKind(v)
-			redact.FieldValue("data.url", v)
-			best = min(best, time.Since(start))
+			best = min(best, cputime.Of(func() {
+				redact.CredentialKind(v)
+				redact.FieldValue("data.url", v)
+			}))
 		}
 		return best
 	}

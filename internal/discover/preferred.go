@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"setdrift.io/setdrift-engine/internal/deadline"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
@@ -119,12 +120,14 @@ func groupResources(ctx context.Context, d Interface) ([]metav1.APIGroup, map[st
 		})
 	}
 	wg.Wait()
-	// checking if the context was canceled, if so thats a terminal error rather than a partial result
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
-	}
 	// checking if any group version failed, if so what was read goes back with a PartialError
 	if len(failed) > 0 {
+		// checking if the context was canceled or its deadline passed, if so thats a terminal error rather than a partial result
+		// a result thats complete is kept, however late
+		// invoking deadline.Err, which also sees a deadline passed before its timer fired, its defined in internal/deadline/deadline.go
+		if err := deadline.Err(ctx); err != nil {
+			return nil, nil, err
+		}
 		return gl.Groups, lists, &PartialError{Failed: failed}
 	}
 	return gl.Groups, lists, nil

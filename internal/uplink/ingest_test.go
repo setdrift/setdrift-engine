@@ -33,25 +33,6 @@ func TestIngestReusesClients(t *testing.T) {
 	}
 }
 
-// check that an answer's raw text never reaches a log, only a JSON error field without control characters or a credential, and nothing at all without a credential check
-func TestIngestMessage(t *testing.T) {
-	aws := "AK" + "IA" + strings.Repeat("Q", 16)
-	left := "(an error message that looked like it held a credential, left out)"
-	in := &Ingest{HasCredential: func(s string) bool { return strings.Contains(s, aws) }}
-	for body, want := range map[string]string{
-		`raw text quoting {"token":"x"}`:             "(no error message)",
-		`{"error":"bad\u0007 field"}`:                "bad field",
-		`{"error":"key ` + aws + ` is not allowed"}`: left,
-	} {
-		if got := in.message(strings.NewReader(body)); got != want {
-			t.Errorf("message(%q) = %q, want %q", body, got, want)
-		}
-	}
-	if got := (&Ingest{}).message(strings.NewReader(`{"error":"bad field"}`)); got != left {
-		t.Errorf("without a credential check the answer was kept: %q", got)
-	}
-}
-
 // check that a 403 to a send asks for a renewal at the next Prepare
 func TestIngestForbiddenRenews(t *testing.T) {
 	ctx := context.Background()
@@ -216,6 +197,39 @@ func TestReportHealthDeadlineCleanEnd(t *testing.T) {
 	_, err := in.ReportHealth(ctx, agentprotocol.Health{})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("want DeadlineExceeded, got %v", err)
+	}
+}
+
+// passed is a context whose deadline has passed while its timer hasnt fired, so its Err and Done say nothing yet
+type passed struct{ context.Context }
+
+func (passed) Deadline() (time.Time, bool) { return time.Now().Add(-time.Millisecond), true }
+
+// check that a body ending cleanly once the deadline passed, before the timer canceled anything, is the deadline for a health report and for enrollment, not a body that isn't JSON
+func TestDeadlinePassedBeforeTimer(t *testing.T) {
+	ctx := passed{context.Background()}
+	answer := func(part string) *http.Client {
+		return &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Request: r, Body: io.NopCloser(strings.NewReader(part))}, nil
+		})}
+	}
+	in := &Ingest{URL: "https://ingest.acme.test", cert: &tls.Certificate{}, mutual: answer(`{"snapshot_now":"acme-token`)}
+	if _, err := in.ReportHealth(ctx, agentprotocol.Health{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("health: want DeadlineExceeded, got %v", err)
+	}
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("acme-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in = &Ingest{URL: "https://ingest.acme.test", TokenFile: tokenFile, plain: answer(`{"certificate":"acme-token`),
+		Fingerprint: func(context.Context) (string, error) { return "kube-system-uid", nil }}
+	err = in.enroll(ctx, &State{Key: key})
+	if !errors.Is(err, ErrSpentToken) || !strings.Contains(err.Error(), "couldn't be read: timeout") || strings.Contains(err.Error(), "acme-token") {
+		t.Errorf("enrollment: want a spent token for the deadline that quotes nothing, got %v", err)
 	}
 }
 

@@ -76,9 +76,7 @@ var allowed = map[string]allow{
 	"cmd/setdrift/flagrules.go cannotUseWith: an error given to panic": {2, "pflag's error for a missing flag, a code mistake, panics in tests"},
 	// reads client-go's text to take the file's name and the parser's message apart, gives back the name and the message in redact.ParseError's form, never the text
 	"cmd/setdrift/kubeconfig.go hiddenKubeconfig: Error() of an error": {1, "takes client-go's text apart, gives back its parts redacted"},
-	// takes the request's URL out of the text, the error it gives unwraps to the one it came from, and Scrub, which prints it, finds its text changed so keeps only the form of what it wraps
-	"cmd/setdrift/kubeconfig.go hideRequestURL: Error() of an error": {1, "takes the URL out, Scrub keeps only the forms of what it wraps"},
-	// the text is only searched for client-go's fixed words, credentials, refused and certificate, each error given back wraps the error with %w for Scrub
+	// the text is only searched for client-go's fixed words for a credential plugin, any other failure is given back in uplink.ErrorClass's words
 	"cmd/setdrift/kubeconfig.go explainUnreachable: Error() of an error": {1, "only searched for fixed words, never given back"},
 	// reads the line number the YAML parser's text starts with, only the number is given back
 	"cmd/setdrift/snapshotscan.go parseLine: Error() of an error": {1, "reads the line number alone"},
@@ -93,6 +91,7 @@ var allowed = map[string]allow{
 	"internal/errclass/errclass.go typeName: an error given to reflect.TypeOf as any":                     {1, "the type's name alone"},
 	"internal/errclass/errclass.go requestURLs: the field URL of net/url.Error":                           {2, "taken out of the words"},
 	"internal/errclass/errclass.go class: the field Op of net.OpError":                                    {1, "compared with dial"},
+	"internal/uplink/scrub.go ErrorClass: the field Op of net.OpError":                                    {1, "compared with remote error, TestServerError"},
 	"internal/errclass/errclass.go host: the field URL of net/url.Error":                                  {1, "parsed for its host alone"},
 	"internal/errclass/errclass.go host: the field Name of net.DNSError":                                  {1, "the host looked up, kept by design"},
 	"pkg/redact/cloudtext.go awsText: the field ServiceID of github.com/aws/smithy-go.OperationError":     {1, "the SDK's own name for the service"},
@@ -111,10 +110,6 @@ var allowed = map[string]allow{
 	"pkg/collect/kbuild/offline.go offlineError.Is: Error() of an error":                                                                                      {1, "compared with kustomize's fixed words, TestOfflineErrorIsHTTP"},
 	"pkg/collect/kbuild/offline.go noGitFound: Error() of an error":                                                                                           {1, "searched for fixed words, TestOfflineNoGit"},
 	"pkg/verify/dryrun.go explainApplyError: Error() of an error":                                                                                             {1, "searched for fixed words, the answer is fixed, TestExplainApplyErrorTakesNoText"},
-
-	// the URL hideRequestURL takes out, and the host a lookup failed for
-	"cmd/setdrift/kubeconfig.go hideRequestURL: the field URL of net/url.Error":     {2, "taken out of the words, TestScrubReviewForms"},
-	"cmd/setdrift/kubeconfig.go explainUnreachable: the field Name of net.DNSError": {1, "the host looked up, kept by design"},
 }
 
 // scope is what TestNoRawErrorText checks, every package of the module, wherever the code that sends an error sits

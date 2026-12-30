@@ -731,6 +731,8 @@ func (c *ClusterCollector) hydrate(ctx context.Context, res *Result, partials []
 				// invoking hydrateByList to list every object of the type in full instead, its defined below
 				err = c.hydrateByList(ctx, pt, need, gone)
 			}
+			// invoking kube.Stopped so a cancel or deadline that came meanwhile is the error, its defined in internal/kube/kube.go
+			err = kube.Stopped(ctx, err)
 			// checking if the fetch failed
 			if err != nil {
 				// invoking kube.IsObjectError to check if the error is about this type only, its defined in internal/kube/kube.go
@@ -807,6 +809,7 @@ func (c *ClusterCollector) hydrateByGet(ctx context.Context, pt *partialType, ne
 	// fetching each stub
 	for _, o := range need {
 		u, err := c.Dynamic.Resource(pt.gvr).Namespace(o.GetNamespace()).Get(ctx, o.GetName(), metav1.GetOptions{})
+		err = kube.Stopped(ctx, err)
 		// checking what the GET gave back
 		switch {
 		// checking if its not found, if so its gone, deleted since the list
@@ -1286,6 +1289,8 @@ func (c *ClusterCollector) listAll(ctx context.Context, tasks []listTask) ([]lis
 		g.Go(func() error {
 			// invoking listOne to list the type, its defined below
 			results[i] = c.listOne(gctx, tasks[i])
+			// the caller's ctx, not gctx, which another type's failure cancels
+			results[i].err = kube.Stopped(ctx, results[i].err)
 			// checking if it failed with an error not about this type, invoking kube.IsObjectError, its defined in internal/kube/kube.go
 			// if so the run stops
 			if err := results[i].err; err != nil && !kube.IsObjectError(err) {
@@ -1329,6 +1334,7 @@ func (c *ClusterCollector) getNamespaces(ctx context.Context, res *Result, kinds
 	// getting each requested namespace, invoking namespaces for them without repeats, its defined above
 	for _, ns := range c.namespaces() {
 		u, err := c.Dynamic.Resource(info.gvr).Get(ctx, ns, metav1.GetOptions{})
+		err = kube.Stopped(ctx, err)
 		// checking what the GET gave back
 		// a missing namespace or an error about this one, invoking kube.IsObjectError, its defined in internal/kube/kube.go, is a warning, anything else is a terminal error
 		switch {
@@ -1425,6 +1431,7 @@ func (c *ClusterCollector) resolveOwners(ctx context.Context, res *Result, kinds
 			}
 			gets++
 			u, err := c.Dynamic.Resource(m.info.gvr).Namespace(m.ns).Get(ctx, m.ref.Name, metav1.GetOptions{})
+			err = kube.Stopped(ctx, err)
 			status := resource.OwnerUnknown
 			// checking what the GET gave back
 			// not found or a different uid means the owner was deleted, an error about this one, invoking kube.IsObjectError, its defined in internal/kube/kube.go, leaves it unknown with a warning

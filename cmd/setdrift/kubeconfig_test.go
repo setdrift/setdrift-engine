@@ -4,12 +4,15 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -68,9 +71,9 @@ func TestUnreachableErrors(t *testing.T) {
 	}{
 		{apierrors.NewUnauthorized("no"), "rejected the credentials of context prod (401"},
 		{apierrors.NewForbidden(gr, "", errors.New("no")), "403 Forbidden"},
-		{errors.New(`dial tcp 127.0.0.1:1: connect: connection refused`), "connection refused. Is the cluster running?"},
-		{errors.New(`Get "https://x/version": getting credentials: exec: executable aws not found`), "running `aws`, which is not installed"},
-		{errors.New("x509: certificate signed by unknown authority"), "certificate authority may be out of date"},
+		{&url.Error{Op: "Get", URL: "https://x/version", Err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}}, "connection refused. Is the cluster running?"},
+		{&url.Error{Op: "Get", URL: "https://x/version", Err: errors.New("getting credentials: exec: executable aws not found")}, "running `aws`, which is not installed"},
+		{x509.UnknownAuthorityError{}, "certificate authority may be out of date"},
 	} {
 		// invoking explainUnreachable on each error, its defined in kubeconfig.go
 		if got := explainUnreachable(c.err, "prod", "https://x").Error(); !strings.Contains(got, c.want) {
@@ -82,7 +85,7 @@ func TestUnreachableErrors(t *testing.T) {
 // check that a user and password in the kubeconfig's server URL never show in the message
 func TestUnreachableHidesServerCredentials(t *testing.T) {
 	// invoking explainUnreachable, its defined in kubeconfig.go
-	got := explainUnreachable(errors.New("dial tcp 127.0.0.1:1: connect: connection refused"), "prod", "https://admin:tok3n-value@k8s.example.com:6443").Error()
+	got := explainUnreachable(&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, "prod", "https://admin:tok3n-value@k8s.example.com:6443").Error()
 	if !strings.Contains(got, "at https://k8s.example.com:6443:") || strings.Contains(got, "tok3n-value") {
 		t.Errorf("got %q, want the server without its credentials", got)
 	}

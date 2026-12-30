@@ -4,10 +4,11 @@ package redact
 
 import (
 	"math"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/cputime"
 )
 
 // the fake password and user, each address split at its @ so secret scanners dont flag this file
@@ -161,10 +162,9 @@ func TestURLApostropheLinear(t *testing.T) {
 		v := strings.Repeat(unit, n)
 		best := time.Duration(math.MaxInt64)
 		for range runs {
-			runtime.GC()
-			start := time.Now()
-			CredentialKind(v)
-			best = min(best, time.Since(start))
+			best = min(best, cputime.Of(func() {
+				CredentialKind(v)
+			}))
 		}
 		return best
 	}

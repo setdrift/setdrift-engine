@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/cputime"
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/internal/testnames"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -668,11 +668,10 @@ func TestStrayHostEndLinear(t *testing.T) {
 		v := strings.Repeat(unit, n/len(unit))
 		best := time.Duration(math.MaxInt64)
 		for range runs {
-			runtime.GC()
-			start := time.Now()
-			redact.CredentialKind(v)
-			contract.Detect(v)
-			best = min(best, time.Since(start))
+			best = min(best, cputime.Of(func() {
+				redact.CredentialKind(v)
+				contract.Detect(v)
+			}))
 		}
 		return best
 	}
