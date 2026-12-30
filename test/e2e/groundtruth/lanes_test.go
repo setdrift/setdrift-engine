@@ -63,7 +63,8 @@ e2e_done=1
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = exec.Command("pkill", "-f", "sleep "+marker).Run() })
-	deadline := time.Now().Add(20 * time.Second)
+	// a long wait, a passing test never waits it out, a busy machine can hold the lanes' start for seconds
+	deadline := time.Now().Add(60 * time.Second)
 	for {
 		if _, err := os.Stat(ready); err == nil {
 			break

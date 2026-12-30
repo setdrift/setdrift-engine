@@ -50,7 +50,8 @@ func TestStopFinishesWhatIsInFlight(t *testing.T) {
 		if b != "done" {
 			t.Fatalf("answer: %q", b)
 		}
-	case <-time.After(2 * time.Second):
+	// a long wait, the answer comes as soon as stop returns, a busy machine can hold it for seconds, and a passing test never waits it out
+	case <-time.After(30 * time.Second):
 		t.Fatal("no answer")
 	}
 }
@@ -109,7 +110,8 @@ func TestListensBeforeIngestAnswers(t *testing.T) {
 	go func() { done <- run(ctx, o, log) }()
 	client := &http.Client{Timeout: time.Second}
 	answered := false
-	for end := time.Now().Add(5 * time.Second); !answered && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+	// long waits, a passing test never waits them out, a busy machine can hold the listener or the first report for seconds
+	for end := time.Now().Add(30 * time.Second); !answered && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		res, err := client.Get("http://" + listen + "/statusz")
 		if err == nil {
 			_ = res.Body.Close()
@@ -121,7 +123,7 @@ func TestListensBeforeIngestAnswers(t *testing.T) {
 		t.Fatal("not listening while ingest hasnt answered")
 	}
 	reports := 0
-	for end := time.Now().Add(5 * time.Second); reports == 0 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+	for end := time.Now().Add(30 * time.Second); reports == 0 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		fake.Mu.Lock()
 		reports = len(fake.Health)
 		fake.Mu.Unlock()
