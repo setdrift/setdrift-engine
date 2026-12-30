@@ -344,13 +344,16 @@ func (d *restoreData) redactedSteps(p *playbook, redacted []writtenFile) {
 		"of these ways. In a Secret marked *merge*, a controller writes the other\n"+
 		"keys: only the keys listed are restored, and the controller's are left to\n"+
 		"it.\n\n", "SETDRIFT_REDACTED")
-	// invoking copyFromSource and fillInFiles for ways A and B, theyre defined below
-	copyFromSource(p, redacted, d.moved)
-	fillInFiles(p, redacted)
-	// checking if secrets went to an external store, if so externalSecretsSteps writes way C, its defined below
+	// the ways are lettered in order, the secret manager first, then filling in the files, and copying from the source last, as it moves the values through the shell
+	letter := 'A'
+	next := func() string { l := string(letter); letter++; return l }
+	// checking if secrets went to an external store, if so externalSecretsSteps writes that way first, its defined below
 	if len(d.remotes) > 0 {
-		d.externalSecretsSteps(p)
+		d.externalSecretsSteps(p, next())
 	}
+	// invoking fillInFiles and copyFromSource for the other ways, theyre defined below
+	fillInFiles(p, redacted, next())
+	copyFromSource(p, redacted, d.moved, next())
 	// invoking restartSteps so workloads read the restored values, its defined below
 	restartSteps(p, redacted)
 	// invoking pullSecretNote about the registry, wherever the cluster runs, since ECR tokens expire, its defined below
@@ -363,11 +366,14 @@ func (d *restoreData) redactedSteps(p *playbook, redacted []writtenFile) {
 	}
 }
 
-// copyFromSource writes way A, copying the values from the source cluster straight to the new one, never to disk
+// copyFromSource writes the way under letter, copying the values from the source cluster straight to the new one, never to disk
+// its for a migration only, as it needs the source cluster alive and moves every value through the shell that runs it
 // a Secret the export made from a workload's values isnt in the source cluster, so its built from the workload there, still never written to disk
-func copyFromSource(p *playbook, redacted []writtenFile, moved map[*snapshotv1alpha1.Resource]*movedSecret) {
-	p.printf("**A. Copy them from the source cluster**, while it still exists. The values\n" +
-		"go straight from one cluster to the other and are never written to disk:\n\n")
+func copyFromSource(p *playbook, redacted []writtenFile, moved map[*snapshotv1alpha1.Resource]*movedSecret, letter string) {
+	p.printf("**%s. Copy them from the source cluster** (migration only, moves values\n"+
+		"through your shell). It needs the source cluster still running. You run\n"+
+		"these commands, and each value goes from the source cluster through your\n"+
+		"shell to the new one, never to disk:\n\n", letter)
 	var lines []string
 	// building a copy command per file
 	for _, w := range redacted {
@@ -434,11 +440,11 @@ func fromWorkload(r *snapshotv1alpha1.Resource, ms *movedSecret) string {
 		argWord(from.Namespace), kubeObject(strings.ToLower(KindDir(from.ApiVersion, from.Kind)), from.Name), shellWord(program), comment(from.Kind+" "+from.Name))
 }
 
-// fillInFiles writes way B, the files and lines to fill in, and the applies
-func fillInFiles(p *playbook, redacted []writtenFile) {
-	p.printf("**B. Fill in the files** from wherever the values are kept, then apply each\n" +
-		"file. Values under `data:` are base64 (`printf %%s 'value' | base64`). Keys\n" +
-		"a controller writes are not in the files.\n\n")
+// fillInFiles writes the way under letter, the files and lines to fill in, and the applies
+func fillInFiles(p *playbook, redacted []writtenFile, letter string) {
+	p.printf("**%s. Fill in the files** from wherever the values are kept, then apply each\n"+
+		"file. Values under `data:` are base64 (`printf %%s 'value' | base64`). Keys\n"+
+		"a controller writes are not in the files.\n\n", letter)
 	// listing each file with the lines to fill in
 	for _, w := range redacted {
 		r := w.resource
@@ -461,14 +467,14 @@ func fillInFiles(p *playbook, redacted []writtenFile) {
 	p.code(apply...)
 }
 
-// externalSecretsSteps writes way C, External Secrets Operator, and for a new cluster on aws the remote secrets to create there
-func (d *restoreData) externalSecretsSteps(p *playbook) {
-	p.printf("**C. External Secrets Operator.** external-secrets/ has an ExternalSecret\n" +
-		"for each Secret (see its README); those marked *merge* add their keys to\n" +
-		"the Secret the controller creates (`creationPolicy: Merge`). Put the values\n" +
-		"in your secret manager (the remote secrets the README lists, with their\n" +
-		"keys; SetDrift never copies them for you), install the operator and its\n" +
-		"store, then apply the directory:\n\n")
+// externalSecretsSteps writes the way under letter, External Secrets Operator, and for a new cluster on aws the remote secrets to create there
+func (d *restoreData) externalSecretsSteps(p *playbook, letter string) {
+	p.printf("**%s. External Secrets Operator.** external-secrets/ has an ExternalSecret\n"+
+		"for each Secret (see its README); those marked *merge* add their keys to\n"+
+		"the Secret the controller creates (`creationPolicy: Merge`). Put the values\n"+
+		"in your secret manager (the remote secrets the README lists, with their\n"+
+		"keys; SetDrift never copies them for you), install the operator and its\n"+
+		"store, then apply the directory:\n\n", letter)
 	p.code(`kubectl --context "$DST" apply -k external-secrets/`)
 	// checking if theres an aws playbook and the store is an aws service, if so awsRemoteSecrets writes the commands that create the remote secrets, its defined below
 	if q := d.awsp; q != nil && (d.secretService == serviceSecretsManager || d.secretService == serviceParameterStore) {

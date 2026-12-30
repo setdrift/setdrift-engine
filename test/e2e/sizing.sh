@@ -25,12 +25,11 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every kubectl and helm call gets a deadline, see e2e_bound_clis
+e2e_bound_clis 120
 root=$(cd "$here/../.." && pwd)
 run=$(date -u +%m%d%H%M%S)
 name=sd-size-$run
-work=$(mktemp -d)
-logs=${SIZING_LOGS:-$work}
-export KUBECONFIG=$work/kubeconfig
 ns=setdrift
 ins=setdrift-ingest
 release=acme
@@ -55,15 +54,19 @@ cleanup() {
   local rc=$?
   [ -z "${watchdog:-}" ] || { pkill -P "$watchdog" && kill "$watchdog"; } 2>/dev/null || true
   rc=$(e2e_rc "$rc")
+  e2e_cleanup_begins
   if [ "${E2E_KEEP:-}" = 1 ]; then
-    say "kept: KUBECONFIG=$KUBECONFIG, kind delete cluster --name $name removes it"
+    say "kept: KUBECONFIG=${KUBECONFIG:-}, kind delete cluster --name $name removes it"
   else
     kind delete cluster --name "$name" >/dev/null 2>&1 || true
-    [ "$logs" = "$work" ] || rm -rf "$work"
+    [ "${logs:-}" = "${work:-}" ] || rm -rf "$work"
   fi
   exit "$rc"
 }
-trap cleanup EXIT
+e2e_traps cleanup
+work=$(mktemp -d)
+logs=${SIZING_LOGS:-$work}
+export KUBECONFIG=$work/kubeconfig
 (sleep "${SIZING_SECONDS:-7200}" && kill -TERM $$) </dev/null >/dev/null 2>&1 &
 watchdog=$!
 disown "$watchdog"
@@ -167,7 +170,8 @@ head -n 1 "$work/mix.json" | k create -f - >/dev/null
 k wait --for=condition=Established crd -l app.kubernetes.io/part-of=shop --timeout=120s >/dev/null
 tail -n 1 "$work/mix.json" | k create -f - >/dev/null
 want=$((22 * namespaces))
-until_ok 900 sh -c "[ \$(kubectl get pods -A --no-headers 2>/dev/null | grep -c Pending) -ge $want ]"
+pending() { [ "$(k get pods -A --no-headers 2>/dev/null | grep -c Pending)" -ge "$want" ]; }
+until_ok 900 pending
 say "$(k get pods -A --no-headers | grep -c Pending) Pods Pending, as meant"
 
 k create ns $ns >/dev/null
@@ -216,7 +220,8 @@ fi
 # the docs' count command, as a reader would run it, with SetDrift's own objects and kind's in the cluster too
 install --set resources.limits.memory=1Gi
 k -n $ns scale "deploy/$release" --replicas=0 >/dev/null
-count=$(sed -n '/^skip=/,/wc -l$/p' "$root/docs/agent/install.md" | bash | tr -d ' ')
+countcmd=$(sed -n '/^skip=/,/wc -l$/p' "$root/docs/agent/install.md")
+count=$(E2E_CLI_DEADLINE=600 e2e_timed bash -c "$countcmd" | tr -d ' ')
 say "the docs' count command gives $count"
 sample_cpu
 for limits in $configs; do

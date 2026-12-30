@@ -1,0 +1,37 @@
+# a claim naming managed-csi-premium-v2, the class AKS gives every cluster from Kubernetes 1.35, moved to EKS
+# the source reads the class off the fixture, so aks.yaml's built-in is checked against a real cluster, and the target is judged only by what the EKS cluster did
+# with the translated claim, checked by dry-run, not built live: a class's dry-run checks its schema only, never the EBS driver's reading of its parameters
+id: storage/aks-premium-v2-claim
+phase: "2"
+covers:
+  - aks/translate/builtinClasses/managed-csi-premium-v2
+  - aks/translate/storage/general-ssd
+  - keys/aks/storage-class/managed-csi-premium-v2
+source: {cloud: azure, manifest: source.yaml, object: persistentvolumeclaim/shop-data}
+probe: storage-class
+reads:
+  source:
+    - "the claim and the cluster's StorageClasses, kubectl get pvc and kubectl get storageclass (the class it names, its provisioner, skuName and binding mode)"
+    - "a claim naming no class as a server-side dry-run gives it back, kubectl create --dry-run=server (the class the DefaultStorageClass admission names), nothing is stored"
+  target:
+    - "the translated claim and class, kubectl get pvc and kubectl get storageclass (its provisioner, type and binding mode), the claim admitted by a server-side dry-run before the apply, checked by dry-run, not built live"
+    - "on both, the claim's events, kubectl get events (the PV controller's WaitForFirstConsumer for a claim it holds for a Pod)"
+expect:
+  source: {claim_class: managed-csi-premium-v2, claim_phase: Pending, class_exists: "true", provisioner: disk.csi.azure.com, disk_type: PremiumV2_LRS, binding_mode: WaitForFirstConsumer, binding: WaitForFirstConsumer, proof: "checked by dry-run, not built live"}
+  # binding is what the cluster did, the PV controller's WaitForFirstConsumer event about the claim by its uid, only when the claim's class is there and waits,
+  # and counted only through the class the run applied from the translation, so a claim and class translate wrote apart, or a claim on the cluster's own class, fail it
+  # recorded, not judged: claim_class, class_exists, provisioner, parameters, disk_type and binding_mode are read back from the claim and class the run applied from the translation,
+  # and the disk's type and the volume's driver cant be read, nothing is provisioned on EKS, the storage-provision probe runs on setdrift-fixture only
+  # claim_phase Pending is what any claim not yet bound shows, and proof is the harness's own label, so neither is judged
+  target: {binding: WaitForFirstConsumer}
+  evidence:
+    - "https://learn.microsoft.com/en-us/azure/aks/create-volume-azure-disk read 2026-12-30 (managed-csi-premium-v2 provisions a Premium SSD v2 disk, LRS, from Kubernetes 1.35, and the classes bind on WaitForFirstConsumer)"
+    - "https://docs.aws.amazon.com/eks/latest/userguide/create-storage-class.html read 2026-12-30 (type defaults to gp3)"
+    - "kubernetes/kubernetes@v1.34.0 pkg/controller/volume/persistentvolume/pv_controller.go:366 (a claim of a class that waits, with no Pod, gets the WaitForFirstConsumer event, line 307, and one whose class isnt there goes to provisioning and fails instead)"
+translate:
+  targets: [eks/standard]
+  args: [--mode, match]
+meaning: expected
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

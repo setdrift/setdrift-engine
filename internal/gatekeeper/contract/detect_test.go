@@ -83,5 +83,25 @@ func TestDetectClean(t *testing.T) {
 	}
 }
 
+// check that the vendors' example credentials are no shape, matched exactly, and that a URL around one or a key of their shape still is
+func TestExamplesNotCredentials(t *testing.T) {
+	for _, e := range examples {
+		for _, s := range []string{e, "aws_access_key_id = " + e, `"` + e + `"`, "see " + e + "\nand " + e} {
+			if got := detect(s); got != "" {
+				t.Errorf("%q: got %s", s, got)
+			}
+		}
+	}
+	for _, s := range []string{
+		"aws_access_key_id = " + strings.Replace(examples[0], "EXAMPLE", "EXAMPLF", 1),
+		examples[0] + " " + fakeKey,
+		"https://" + examples[0] + ":Z7pq" + "R2xv9LmN4kTw" + "@db.acme.io/shop",
+	} {
+		if detect(s) == "" {
+			t.Errorf("%q: found nothing", s)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -1,0 +1,34 @@
+# a class named like GKE's own standard-rwo, with the binding mode GKE documents for it, translated to GKE: it's left out, the built-in serves its claim, and nothing writes over GKE's class
+# gke.yaml records only standard-rwo's volumeBindingMode, the one field GKE's docs state; this case reads every built-in's fields on the fixture, so the rest can be recorded from a real cluster
+id: storage/gke-builtin-class-fields
+covers: [ST7]
+source:
+  cloud: aws
+  needs: [ebs-csi]
+  manifest: source.yaml
+probe: storage-claim-binding
+reads:
+  source:
+    - the claim's phase, kubectl get pvc shop-data
+  target:
+    - every built-in class's provisioner, parameters, reclaimPolicy, volumeBindingMode, allowVolumeExpansion, mountOptions and is-default-class annotation, kubectl get storageclass standard-rwo premium-rwo standard -o json, before and after the translation applies, on Standard and Autopilot
+    - the claim's phase and its PV's storageClassName
+    - the cluster's version, gcloud container clusters describe, recorded with the fact
+expect:
+  source: {claim: Bound}
+  target:
+    standard-rwo: {volumeBindingMode: WaitForFirstConsumer}
+    unchanged: every built-in class reads the same after the translation applies as before
+    recorded: premium-rwo's and standard's volumeBindingMode and every built-in's allowVolumeExpansion, which the docs don't state, as read
+  evidence:
+    - https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gce-pd-csi-driver read 2026-12-29 (GKE installs standard-rwo, balanced persistent disk, and premium-rwo, SSD persistent disk, and standard-rwo's volumeBindingMode is WaitForFirstConsumer)
+    - https://docs.cloud.google.com/kubernetes-engine/docs/concepts/persistent-volumes read 2026-12-29 (standard-rwo uses volume binding mode WaitForFirstConsumer)
+translate:
+  targets: [gke, gke/autopilot]
+  args: [--mode, match]
+  decisions: {}
+# the class is EKS's stock gp3, GKE's general SSD kind as standard-rwo is, with only standard-rwo's documented binding mode set, so it's left out with a note and its claim binds on GKE's class; a builtin-class decision here fails the case
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

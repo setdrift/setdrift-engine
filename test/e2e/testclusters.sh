@@ -49,6 +49,9 @@ source "$here/fixture-lib.sh"
 source "$here/fixture-cloud.sh"
 # shellcheck source=azure-guard.sh
 source "$here/azure-guard.sh"
+# every az, aws and gcloud call has a deadline, 120 seconds unless the call sets a longer one, like a stop or a resize, so a hung call
+# never holds a down with the nodes billing, see e2e_bound_clis
+e2e_bound_clis 120
 
 export AZURE_CONFIG_DIR=${AZURE_CONFIG_DIR:-$HOME/.azure-mfs}
 sub=setdrift-mfs-sub
@@ -194,7 +197,7 @@ read_state() {
 # show takes a cluster and prints two words, missing missing when it doesnt exist
 # on azure its power state and provisioning state, on aws and gcp its state and how many nodes its node group or pool has
 show() {
-  local out err a b
+  local out err a b gone
   err=$(mktemp)
   if out=$(read_state "$1" 2>"$err"); then
     rm -f "$err"
@@ -209,7 +212,10 @@ show() {
     return 0
   fi
   # checking if the cluster isnt there, if so its missing, any other failure stops the script
-  if grep -qiE 'ResourceNotFound|was not found|could not be found|No cluster found|No node group found|NOT_FOUND' "$err"; then
+  # on gcp only GKE's not found of the fixture in its own project and zone, never one of another zone or project
+  gone="$e2e_az_gone|\(ResourceNotFoundException\)|No cluster found|No node group found"
+  [[ $cloud != gcp ]] || gone=$(e2e_gcp_gone_of "$project" "$gcp_zone" "clusters/$1")
+  if grep -qE "$gone" "$err"; then
     rm -f "$err"
     echo "missing missing"
     return 0
@@ -302,11 +308,11 @@ up_since() {
     return 0
   fi
   id=$(az_aks show -n "$name" --query id -o tsv 2>/dev/null) || return 0
-  when=$(az monitor activity-log list --subscription "$sub" --resource-id "$id" --offset 14d \
+  when=$(E2E_CLI_DEADLINE=300 az monitor activity-log list --subscription "$sub" --resource-id "$id" --offset 14d \
     --query "[?operationName.value=='Microsoft.ContainerService/managedClusters/start/action' && status.value=='Succeeded'].eventTimestamp | sort(@) | [-1]" -o tsv 2>/dev/null) || return 0
   [[ -n $when ]] || return 0
-  # the log gives UTC with fractions of a second, which BSD date reads once theyre cut
-  date -j -u -f '%Y-%m-%dT%H:%M:%S' "${when%%.*}" +%s 2>/dev/null || date -u -d "$when" +%s 2>/dev/null || true
+  # the log gives UTC with fractions of a second, which GNU date reads and BSD date reads once theyre cut, GNU first since GNU and uutils take some BSD flags with another meaning
+  date -u -d "$when" +%s 2>/dev/null || date -j -u -f '%Y-%m-%dT%H:%M:%S' "${when%%.*}" +%s 2>/dev/null || true
 }
 
 # auto_cap prints the vCPU cap of the auto NodePool, nothing when it doesnt exist, and ? when the cluster cant be read
@@ -383,7 +389,7 @@ nodes_gone() {
 scale() {
   case $cloud in
     aws) retry aws 300 -- aws_eks update-nodegroup-config --cluster-name "$1" --nodegroup-name "$np" --scaling-config "desiredSize=$2" --output text >/dev/null ;;
-    gcp) retry gcloud 1800 -- gke resize "$1" --node-pool "$np" --num-nodes "$2" --quiet >/dev/null ;;
+    gcp) E2E_CLI_DEADLINE=1800 retry gcloud 1800 -- gke resize "$1" --node-pool "$np" --num-nodes "$2" --quiet >/dev/null ;;
   esac
 }
 
@@ -408,23 +414,27 @@ up_scaled() {
   say "$name is up, $(kc get nodes --no-headers | wc -l | tr -d ' ') nodes Ready, KUBECONFIG=$(kubefile "$mode")"
 }
 
+# still_billing takes a cluster and says it couldnt be turned off or confirmed off
+still_billing() { say "FAILED: $1 isn't confirmed off, its nodes may still be billing"; }
+
 # down_scaled takes the mode in $mode and turns its aws or gcp cluster off, scaling its nodes to 0 and waiting for them to go
 down_scaled() {
   local name s
   name=$(cluster_of "$mode")
   check_login || exit 1
-  s=$(show "$name")
+  s=$(show "$name") || { still_billing "$name"; return 1; }
   [[ $s == "missing missing" ]] && { say "$name doesn't exist on $cloud"; return 0; }
-  e2e_wait_until 1800 "$name settled" settled "$name"
-  s=$(show "$name")
+  # each step returns on a failure itself, since the backstop calls down with set -e off
+  e2e_wait_until 1800 "$name settled" settled "$name" || { still_billing "$name"; return 1; }
+  s=$(show "$name") || { still_billing "$name"; return 1; }
   if ((${s#* } == 0)); then
     say "$np of $name is already at 0 nodes"
   else
     say "scaling $np of $name to 0 nodes"
-    scale "$name" 0
+    scale "$name" 0 || { still_billing "$name"; return 1; }
   fi
-  kubeconfig "$mode" >/dev/null
-  e2e_wait_until 900 "every node of $name gone" nodes_gone
+  kubeconfig "$mode" >/dev/null || { still_billing "$name"; return 1; }
+  e2e_wait_until 900 "every node of $name gone" nodes_gone || { still_billing "$name"; return 1; }
   unstamp "$mode"
   say "$name has 0 nodes, its control plane stays on"
 }
@@ -445,7 +455,7 @@ up() {
     # checking if its stopped, if so its started, AKS asks for 15 to 30 minutes between a stop and a start
     if [[ ${s%% *} == Stopped ]]; then
       say "starting $name, which takes about 5 to 10 minutes"
-      retry az 2400 -- az_aks start -n "$name" --output none
+      E2E_CLI_DEADLINE=2400 retry az 2400 -- az_aks start -n "$name" --output none
     else
       say "$name is already ${s%% *}"
     fi
@@ -518,23 +528,29 @@ ns_gone() {
 
 # loose_disks takes a cluster and prints the disks of its claims that no node has, which a volume deleted in the cluster but not in the cloud would leave, reads only
 # on azure the unattached disks of its node group, on aws available EBS volumes tagged for the cluster, on gcp unused disks GKE labeled with its id
+# it fails when a read fails, so a failed list never passes as no loose disks
 loose_disks() {
-  local label
+  local label node
   case $cloud in
     azure)
-      az disk list --subscription "$sub" --resource-group "$(az_aks show -n "$1" --query nodeResourceGroup -o tsv)" \
-        --query "[?diskState=='Unattached'].name" -o tsv 2>/dev/null || true ;;
+      # the node resource group the cluster names, proven to be the one AKS manages for it, see guard_node_rg_proof
+      node=$(guard_node_rg_proof "$sub" "$(group_of "$mode")" "$1" refuse) || { say "FAILED: couldn't prove the node resource group of $1, so its loose disks can't be checked"; return 1; }
+      az disk list --subscription "$sub" --resource-group "$(sed -n 2p <<<"$node")" \
+        --query "[?diskState=='Unattached'].name" -o tsv ||
+        { say "FAILED: couldn't list the disks of $1's node resource group, so its loose disks can't be checked"; return 1; } ;;
     aws)
       aws ec2 describe-volumes --profile "$aws_profile" --region "$aws_region" \
         --filters Name=status,Values=available "Name=tag-key,Values=kubernetes.io/cluster/$1" \
-        --query 'Volumes[].VolumeId' --output text 2>/dev/null || true ;;
+        --query 'Volumes[].VolumeId' --output text ||
+        { say "FAILED: couldn't list the volumes of $1, so its loose disks can't be checked"; return 1; } ;;
     gcp)
       # GKE puts the cluster's id, in base32, on the disks of its claims as cluster-id-gke-io, as gke.sh reads it
-      label=$(gke describe "$1" --format='value(id)' 2>/dev/null |
-        python3 -I -c 'import base64,sys; print(base64.b32encode(bytes.fromhex(sys.stdin.read().strip())).decode().lower().rstrip("="))' 2>/dev/null) || return 0
-      [[ -n $label ]] || return 0
+      label=$(gke describe "$1" --format='value(id)' |
+        python3 -I -c 'import base64,sys; print(base64.b32encode(bytes.fromhex(sys.stdin.read().strip())).decode().lower().rstrip("="))') && [[ -n $label ]] ||
+        { say "FAILED: couldn't read the id of $1, so its loose disks can't be checked"; return 1; }
       gcloud compute disks list --project "$project" --filter="zone:$gcp_zone AND labels.cluster-id-gke-io=$label AND -users:*" \
-        --format='value(name)' 2>/dev/null || true ;;
+        --format='value(name)' ||
+        { say "FAILED: couldn't list the disks of $1, so its loose disks can't be checked"; return 1; } ;;
   esac
 }
 
@@ -566,7 +582,7 @@ empty() {
     printf '%s\n' "$left" | sed 's/^/    /' >&2
     exit 1
   fi
-  disks=$(loose_disks "$name")
+  disks=$(loose_disks "$name") || exit 1
   if [[ -n ${disks//[[:space:]]/} ]]; then
     say "LEFT by $name, unattached disks still billing: $(echo "$disks" | tr '\n\t' '  ')"
     exit 1
@@ -591,7 +607,7 @@ empty_fixture() {
   fx_check_run || exit 2
   e2e_studio_only "empty $cloud fixture" || exit 1
   e2e_lock "testcluster-$cloud-fixture" || { say "REFUSED: a run holds the fixture's lock, empty $cloud fixture waits for it to end"; exit 1; }
-  trap empty_fixture_done EXIT
+  e2e_traps empty_fixture_done
   name=$(cluster_of "$mode")
   check_login || exit 1
   running "$name" || { say "$name isn't running, up it first"; exit 1; }
@@ -608,7 +624,9 @@ empty_fixture() {
     # guard_delete wants a cluster name, the fixture's, which it never deletes
     # shellcheck disable=SC2034
     name=$fixture_name
-    fixture_node_rg=$(az_aks show -n "$fixture_name" --query nodeResourceGroup -o tsv) || exit 1
+    # the node resource group the fixture names, proven to be the one AKS manages for it, see guard_node_rg_proof
+    fixture_node_rg=$(guard_node_rg_proof "$sub" "$fixture_rg" "$fixture_name" refuse) || exit 1
+    fixture_node_rg=$(sed -n 2p <<<"$fixture_node_rg")
     fixture_uids=$(fx_uids "$rec" | tr '\n' ' ')
     fixture_ips=$(fx_ips "$rec" | tr '\n' ' ')
     # the list of the node resource group fixture.sh made at the start of the run, without it nothing there is deleted
@@ -619,7 +637,8 @@ empty_fixture() {
   # 2 is a cleanup that deleted nothing, or no namespace, without a record of what the run made
   ((crc != 2)) || { say "FAILED: run $E2E_FIXTURE_RUN couldn't be recorded, so its namespaces stay, see above"; exit 1; }
   ((crc == 0)) || say "WARNING: some namespaces of run $E2E_FIXTURE_RUN are still going"
-  fx_record "$rec" 2>/dev/null || true
+  local unrecorded=0
+  e2e_wait_until 120 "a record of what run $E2E_FIXTURE_RUN made" fx_record "$rec" || unrecorded=1
   if [[ $cloud == azure ]]; then
     fixture_uids=$(fx_uids "$rec" | tr '\n' ' ')
     fixture_ips=$(fx_ips "$rec" | tr '\n' ' ')
@@ -653,11 +672,16 @@ empty_fixture() {
   fi
   # on Azure the fixture's node resource group must match what the run found at its start, nothing gone, changed or left over
   if [[ $cloud == azure ]]; then fx_azure_verify "$rec" || exit 1; fi
+  ((unrecorded == 0)) || { say "FAILED: couldn't record again what run $E2E_FIXTURE_RUN made, so a cloud resource made since the first record may be left and billing"; exit 1; }
   say "$name is empty of run $E2E_FIXTURE_RUN: none of its namespaces, objects, volumes or cloud resources left"
 }
 
 # auto_nodes_gone succeeds when no node of the auto NodePool is left
-auto_nodes_gone() { [[ -z $(kc get nodes -l "karpenter.sh/nodepool=$pool" -o name 2>/dev/null) ]]; }
+auto_nodes_gone() {
+  local out
+  out=$(kc get nodes -l "karpenter.sh/nodepool=$pool" -o name 2>/dev/null) || return 1
+  [[ -z $out ]]
+}
 
 # down takes a mode and turns its cluster off
 # std stops, control plane and nodes, auto caps its NodePool at 0 and waits for its nodes to go, since AKS cant stop it
@@ -667,27 +691,27 @@ down() {
   [[ $mode == fixture ]] && { say "$fixture_name always runs, down leaves it on"; return 0; }
   name=$(cluster_of "$mode")
   check_subscription || exit 1
-  s=$(show "$name")
+  s=$(show "$name") || { still_billing "$name"; return 1; }
   [[ $s == "missing missing" ]] && { say "$name doesn't exist"; return 0; }
   if [[ $mode == std ]]; then
-    e2e_wait_until 1800 "$name settled" settled "$name"
-    s=$(show "$name")
+    e2e_wait_until 1800 "$name settled" settled "$name" || { still_billing "$name"; return 1; }
+    s=$(show "$name") || { still_billing "$name"; return 1; }
     if [[ ${s%% *} == Stopped ]]; then
       say "$name is already stopped"
     else
       say "stopping $name"
-      retry az 2400 -- az_aks stop -n "$name" --output none
+      E2E_CLI_DEADLINE=2400 retry az 2400 -- az_aks stop -n "$name" --output none || { still_billing "$name"; return 1; }
     fi
     unstamp "$mode"
     say "$name is stopped, its egress IP, load balancer and disks stay"
     return 0
   fi
-  kubeconfig "$mode" >/dev/null
+  kubeconfig "$mode" >/dev/null || { still_billing "$name"; return 1; }
   say "capping NodePool $pool on $name at 0, so its nodes go"
-  auto_pool "" 0 | retry kube 300 -- kc apply -f - >/dev/null
+  auto_pool "" 0 | retry kube 300 -- kc apply -f - >/dev/null || { still_billing "$name"; return 1; }
   # deleting its node claims drains and removes the nodes now, instead of waiting for NAP to find them empty
   retry kube 120 -- kc delete nodeclaims -l "karpenter.sh/nodepool=$pool" --wait=false >/dev/null || true
-  e2e_wait_until 900 "the nodes of $pool on $name gone" auto_nodes_gone
+  e2e_wait_until 900 "the nodes of $pool on $name gone" auto_nodes_gone || { still_billing "$name"; return 1; }
   say "$name has none of its own nodes left; its control plane and AKS's system nodes stay on, AKS Automatic can't be stopped"
 }
 
@@ -784,7 +808,7 @@ backstop() {
     [[ -z $only || $c == "$only" ]] || continue
     case $power in
       up) ;;
-      unknown) say "$c $m: its state can't be read, left alone"; continue ;;
+      unknown) say "FAILED: $c $m: its state can't be read, left alone, it may be on and billing"; fails=$((fails + 1)); continue ;;
       *) continue ;;
     esac
     if [[ -z $age ]]; then
@@ -837,7 +861,7 @@ case $cmd in
       say "REFUSED: a test holds the lock $locks/testcluster-$cloud-$mode, down $cloud $mode would take its cluster mid-run"
       exit 1
     fi
-    "$cmd"
+    case $cmd in up) up ;; empty) empty ;; down) down ;; esac
     ;;
   status) status "${2:-}" ;;
   backstop)

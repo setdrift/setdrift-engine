@@ -63,10 +63,8 @@ func TestWatchCache(t *testing.T) {
 		}
 	}
 	// the initial list isnt a change
-	select {
-	case <-w.Changes:
+	if signalled(w, false) {
 		t.Fatal("the initial list counted as a change")
-	case <-time.After(300 * time.Millisecond):
 	}
 	// a ConfigMap changing is one
 	db2 := shopDB.DeepCopy()
@@ -74,9 +72,7 @@ func TestWatchCache(t *testing.T) {
 	if _, err := md.Resource(gvr).Namespace("shop").(metadatafake.MetadataClient).UpdateFake(db2, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-w.Changes:
-	case <-time.After(5 * time.Second):
+	if !signalled(w, true) {
 		t.Fatal("a change to a ConfigMap did not count")
 	}
 }
@@ -173,18 +169,14 @@ func TestWatchSpecTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.WaitSynced(ctx)
-	// update takes a step's name, the type and the changed object, writes it and tells if it signalled
-	update := func(name, key string, u *unstructured.Unstructured) bool {
+	// update takes a step's name, the type, the changed object and whether it should signal, writes it and tells if it signalled
+	// a signal it should give is waited for as long as signalWait, one it shouldnt for noSignalWait, see there
+	update := func(name, key string, u *unstructured.Unstructured, want bool) bool {
 		t.Helper()
 		if _, err := dyn.Resource(gvrs[key]).Namespace("shop").Update(ctx, u, metav1.UpdateOptions{}); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		select {
-		case <-w.Changes:
-			return true
-		case <-time.After(500 * time.Millisecond):
-			return false
-		}
+		return signalled(w, want)
 	}
 	set := func(u *unstructured.Unstructured, value any, fields ...string) *unstructured.Unstructured {
 		u = u.DeepCopy()
@@ -193,10 +185,8 @@ func TestWatchSpecTypes(t *testing.T) {
 		}
 		return u
 	}
-	select {
-	case <-w.Changes:
+	if signalled(w, false) {
 		t.Fatal("the initial list counted as a change")
-	case <-time.After(300 * time.Millisecond):
 	}
 	hpa2 := set(hpa, int64(5), "status", "currentReplicas")
 	steps := []struct {
@@ -213,7 +203,7 @@ func TestWatchSpecTypes(t *testing.T) {
 		{"the endpoints controller's Endpoints", "endpoints", set(webEndpoints, []any{map[string]any{"addresses": []any{map[string]any{"ip": "10.244.2.9"}}}}, "subsets"), false},
 	}
 	for _, st := range steps {
-		if got := update(st.name, st.key, st.u); got != st.want {
+		if got := update(st.name, st.key, st.u, st.want); got != st.want {
 			t.Errorf("%s: signalled %v, want %v", st.name, got, st.want)
 		}
 	}
@@ -225,15 +215,8 @@ func TestWatchSpecTypes(t *testing.T) {
 		if err := dyn.Resource(gvrs[del.key]).Namespace("shop").Delete(ctx, del.name, metav1.DeleteOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		select {
-		case <-w.Changes:
-			if !del.want {
-				t.Errorf("deleting %s %s signalled", del.key, del.name)
-			}
-		case <-time.After(500 * time.Millisecond):
-			if del.want {
-				t.Errorf("deleting %s %s didn't signal", del.key, del.name)
-			}
+		if got := signalled(w, del.want); got != del.want {
+			t.Errorf("deleting %s %s: signalled %v, want %v", del.key, del.name, got, del.want)
 		}
 	}
 	// the cache holds metadata and the hash, no spec or status
@@ -284,6 +267,24 @@ func TestChanged(t *testing.T) {
 		if got := changed(c.old, c.cur); got != c.want {
 			t.Errorf("%s: changed %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// signalWait is how long a test waits for a signal the watch should give, long, as a busy machine can hold an informer's event for seconds, and a passing test never waits it out
+// noSignalWait is how long it waits to be sure no signal comes, short, a busy machine can only make a wrong signal come late and be missed, never fail a right one
+const signalWait, noSignalWait = 30 * time.Second, 500 * time.Millisecond
+
+// signalled waits for the watch's signal, signalWait when one should come and noSignalWait when none should, and tells if it came
+func signalled(w *Watcher, want bool) bool {
+	wait := noSignalWait
+	if want {
+		wait = signalWait
+	}
+	select {
+	case <-w.Changes:
+		return true
+	case <-time.After(wait):
+		return false
 	}
 }
 

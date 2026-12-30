@@ -28,16 +28,16 @@ fx_aks() {
 
 # fixture_login reads the subscription and checks its setdrift-mfs-sub, checks the e2e group, and reads the fixture's location and node resource group
 fixture_login() {
-  local got location
+  local got location proof
   got=$(retry az 120 -- az account show --subscription "$fx_sub" --query '[id, name]' -o tsv)
   account=$(sed -n 1p <<<"$got")
   [[ $(sed -n 2p <<<"$got") == setdrift-mfs-sub ]] || { say "the subscription is not setdrift-mfs-sub, the SetDrift subscription"; return 1; }
   [[ $(retry az 120 -- az group show --subscription "$account" --name "$e2e_group" --query 'tags."setdrift-e2e-rg"' -o tsv 2>/dev/null) == true ]] ||
     { say "resource group $e2e_group is missing or not tagged setdrift-e2e-rg=true, see test/e2e/guardrails/README.md"; return 1; }
   location=$(retry az 120 -- fx_aks show --query location -o tsv)
-  # the node resource group is read from the cluster, never guessed from a pattern
-  fixture_node_rg=$(retry az 120 -- fx_aks show --query nodeResourceGroup -o tsv)
-  [[ -n $fixture_node_rg ]] || { say "couldn't read the node resource group of $fx_cluster"; return 1; }
+  # the node resource group is read from the cluster and proven to be the one AKS manages for it, never guessed from a pattern
+  proof=$(retry az 120 -- guard_node_rg_proof "$account" "$fx_rg" "$fx_cluster" refuse) || { say "couldn't prove the node resource group of $fx_cluster"; return 1; }
+  fixture_node_rg=$(sed -n 2p <<<"$proof")
   identity_id=/subscriptions/$account/resourceGroups/$e2e_group/providers/Microsoft.ManagedIdentity/userAssignedIdentities/$identity
   # export_flags is read by cloud_run in cloud-run.sh
   # shellcheck disable=SC2034
@@ -105,19 +105,22 @@ cloud_checks() {
 az_gone() {
   local err
   err=$(az resource show --subscription "$account" --ids "$1" --query id -o tsv 2>&1 >/dev/null) && return 1
-  grep -qiE 'notfound|not found|could not be found' <<<"$err"
+  grep -qE "$e2e_az_gone" <<<"$err"
 }
 
 # fixture_cleanup deletes the run's identity and its role assignments through the guard, and checks theyre gone
 fixture_cleanup() {
-  local principal a
+  local principal found a
   [[ -n $account && -n $identity_id ]] || return 0
-  principal=$(retry az 120 -- az identity show --subscription "$account" --ids "$identity_id" --query principalId -o tsv 2>/dev/null || true)
-  if [[ -n $principal ]]; then
+  # a failed read isnt no assignments, the identity then stays so they can still be found by it, and the run fails
+  if ! az_gone "$identity_id"; then
+    principal=$(retry az 120 -- az identity show --subscription "$account" --ids "$identity_id" --query principalId -o tsv) && [[ -n $principal ]] &&
+      found=$(retry az 120 -- az role assignment list --subscription "$account" --scope "$identity_id" --query "[?principalId=='$principal'].id" -o tsv) ||
+      { say "FAILED: couldn't list the role assignments of identity $identity, so it stays, the reaper deletes it once its 3-hour time to live is up"; return 1; }
     while IFS= read -r a; do
       [[ -n $a ]] || continue
       guard_delete role-assignment "$a" || say "WARNING: role assignment $a was not deleted"
-    done < <(retry az 120 -- az role assignment list --subscription "$account" --scope "$identity_id" --query "[?principalId=='$principal'].id" -o tsv 2>/dev/null || true)
+    done <<<"$found"
   fi
   guard_delete resource "$identity_id" || say "WARNING: identity $identity was not deleted"
   e2e_wait_until 180 "$identity gone" az_gone "$identity_id" || { say "FAILED: $identity_id is still there, the reaper deletes it once its 3-hour time to live is up"; return 1; }

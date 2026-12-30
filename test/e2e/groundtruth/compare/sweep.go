@@ -9,8 +9,6 @@ package compare
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net"
 	"regexp"
 	"slices"
@@ -32,8 +30,9 @@ type SweepInput struct {
 	Cloud, Run string
 	// Listing is what the cloud's CLI printed, see SweepSelect
 	Listing []byte
-	// NodeRG is the Azure fixture's node resource group
-	NodeRG string
+	// NodeRG is the Azure fixture's node resource group, ClusterID the fixture's resource id as az aks show gives it,
+	// and NodeRGManagedBy the group's managedBy as az group show gives it, which must be that cluster
+	NodeRG, ClusterID, NodeRGManagedBy string
 	// UIDs are the uids of the run's load balancer Services, which Azure and GKE name the Service's resources by
 	UIDs []string
 	// Names are the GCP resource names the run's Ingresses recorded in their annotations, by kind, see RecordKinds,
@@ -68,7 +67,7 @@ var RecordKinds = map[string]string{
 
 // ParseRecord takes a record file's lines, uid <uid>, ip <address> and name <kind> <name>, into the sweep's input
 func ParseRecord(in *SweepInput, b []byte) error {
-	for _, line := range strings.Split(string(b), "\n") {
+	for i, line := range strings.Split(string(b), "\n") {
 		f := strings.Fields(line)
 		switch {
 		case len(f) == 0:
@@ -82,7 +81,7 @@ func ParseRecord(in *SweepInput, b []byte) error {
 			}
 			in.Names[f[1]] = append(in.Names[f[1]], f[2])
 		default:
-			return fmt.Errorf("record line %q isnt uid <uid>, ip <address> or name <kind> <k8s name>", line)
+			return Faultf("record line %d isnt uid <uid>, ip <address> or name <kind> <k8s name>", i+1)
 		}
 	}
 	return nil
@@ -115,7 +114,7 @@ func SweepSelect(in SweepInput) ([]Leftover, error) {
 	case "azure":
 		out, err = sweepAzure(p, in)
 	default:
-		return nil, fmt.Errorf("cloud %q", in.Cloud)
+		return nil, Faultf("cloud %s isnt aws, azure or gcp", NameOf(in.Cloud))
 	}
 	if err != nil {
 		return nil, err
@@ -126,7 +125,7 @@ func SweepSelect(in SweepInput) ([]Leftover, error) {
 	}
 	for _, l := range out {
 		if _, ok := rank[l.Kind]; !ok {
-			return nil, fmt.Errorf("%s is the run's but of a kind the sweep cant delete, it stops for the owner", l.ID)
+			return nil, Faultf("%s is the run's but of a kind the sweep cant delete, it stops for the owner", NameOf(l.ID))
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -157,14 +156,14 @@ const awsAutoTag = "eks:eks-cluster-name"
 func sweepAWS(prefix string, in SweepInput) ([]Leftover, error) {
 	var tags awsTagging
 	if err := json.Unmarshal(in.Listing, &tags); err != nil {
-		return nil, fmt.Errorf("aws listing: %w", err)
+		return nil, Within(err, "decoding the aws listing")
 	}
 	if in.AutoCluster != "" && (in.AutoCluster == in.Fixture || in.Fixture == "") {
-		return nil, fmt.Errorf("the Auto Mode cluster %q is the fixture, or the fixture isnt named, so its tag would pick what the fixture made", in.AutoCluster)
+		return nil, Faultf("the Auto Mode cluster %s is the fixture, or the fixture isnt named, so its tag would pick what the fixture made", NameOf(in.AutoCluster))
 	}
 	// only a cluster named for the run is all the run's, any other cluster's tag could pick what someone else made
 	if in.AutoCluster != "" && !strings.HasPrefix(in.AutoCluster, prefix) {
-		return nil, fmt.Errorf("the Auto Mode cluster %q isnt named %s..., so it isnt the run's own", in.AutoCluster, prefix)
+		return nil, Faultf("the Auto Mode cluster %s isnt named %s..., so it isnt the run's own", NameOf(in.AutoCluster), prefix)
 	}
 	var out []Leftover
 	groups := map[string]bool{}
@@ -226,7 +225,7 @@ func sweepGCP(prefix string, in SweepInput) ([]Leftover, error) {
 		Description string `json:"description"`
 	}
 	if err := json.Unmarshal(in.Listing, &rs); err != nil {
-		return nil, fmt.Errorf("gcp listing: %w", err)
+		return nil, Within(err, "decoding the gcp listing")
 	}
 	lbNames, err := lbNamesOf(in.UIDs)
 	if err != nil {
@@ -290,12 +289,31 @@ func azureKind(t string) string {
 	return "other"
 }
 
-// inAzureGroup takes a resource id and a resource group and says whether the id is a resource of that group,
-// /subscriptions/<id>/resourceGroups/<group>/<more>, compared without case from the start of the id, so a group of that name further along never passes
-func inAzureGroup(id, group string) bool {
+// inAzureGroup takes a resource id, a subscription id and a resource group and says whether the id is a resource of that group in that subscription,
+// /subscriptions/<sub>/resourceGroups/<group>/<more>, compared without case from the start of the id, so a group of that name further along,
+// or in another subscription, never passes
+func inAzureGroup(id, sub, group string) bool {
 	p := strings.SplitN(strings.ToLower(id), "/", 6)
-	return group != "" && !strings.Contains(id, "..") && len(p) == 6 && p[0] == "" && p[1] == "subscriptions" && p[2] != "" &&
-		p[3] == "resourcegroups" && p[4] == strings.ToLower(group) && p[5] != ""
+	return sub != "" && group != "" && !strings.Contains(id, "..") && len(p) == 6 && p[0] == "" && p[1] == "subscriptions" &&
+		p[2] == strings.ToLower(sub) && p[3] == "resourcegroups" && p[4] == strings.ToLower(group) && p[5] != ""
+}
+
+// azureNodeRGOwned says whether the node resource group is the one AKS manages for the fixture, whatever its name, and gives the fixture's subscription:
+// its managedBy is the cluster's id, compared without case, and it isnt the cluster's own group or the group the e2e keeps
+func azureNodeRGOwned(in SweepInput) (string, error) {
+	// /subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.ContainerService/managedClusters/<name>
+	p := strings.Split(strings.ToLower(in.ClusterID), "/")
+	if len(p) != 9 || p[0] != "" || p[1] != "subscriptions" || p[2] == "" || p[3] != "resourcegroups" || p[4] == "" ||
+		p[5] != "providers" || p[6] != "microsoft.containerservice" || p[7] != "managedclusters" || p[8] == "" {
+		return "", Faultf("cluster id %s isnt an AKS cluster's", NameOf(in.ClusterID))
+	}
+	if in.NodeRG == "" || strings.ContainsAny(in.NodeRG, "/ ") || strings.EqualFold(in.NodeRG, p[4]) || strings.EqualFold(in.NodeRG, "setdrift-e2e-testing-rg") {
+		return "", Faultf("node resource group %s isnt a group of its own", NameOf(in.NodeRG))
+	}
+	if !strings.EqualFold(in.NodeRGManagedBy, in.ClusterID) {
+		return "", Faultf("node resource group %s is managed by %s, not the fixture %s", NameOf(in.NodeRG), NameOf(in.NodeRGManagedBy), NameOf(p[8]))
+	}
+	return p[2], nil
 }
 
 // azureLBPart is a named part of an Azure load balancer, a rule, probe or frontend
@@ -308,8 +326,9 @@ type azureLBPart struct {
 // load balancers named for a Service of the run, a<uid>, never the load balancers themselves, which other Services use
 // it refuses a resource outside the node resource group, which the azure guard would refuse to delete anyway
 func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
-	if in.NodeRG == "" || !strings.HasPrefix(strings.ToUpper(in.NodeRG), "MC_") {
-		return nil, fmt.Errorf("node resource group %q isnt an MC_ group", in.NodeRG)
+	sub, err := azureNodeRGOwned(in)
+	if err != nil {
+		return nil, err
 	}
 	var listing struct {
 		Resources []struct {
@@ -333,12 +352,12 @@ func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
 		} `json:"nsgs"`
 	}
 	if err := json.Unmarshal(in.Listing, &listing); err != nil {
-		return nil, fmt.Errorf("azure listing: %w", err)
+		return nil, Within(err, "decoding the azure listing")
 	}
 	if listing.Resources == nil || listing.LBs == nil || listing.NSGs == nil {
-		return nil, errors.New("azure listing needs resources, lbs and nsgs, a missing one would read as nothing left")
+		return nil, Faultf("azure listing needs resources, lbs and nsgs, a missing one would read as nothing left")
 	}
-	inGroup := func(id string) bool { return inAzureGroup(id, in.NodeRG) }
+	inGroup := func(id string) bool { return inAzureGroup(id, sub, in.NodeRG) }
 	var out []Leftover
 	for _, r := range listing.Resources {
 		mine := strings.HasPrefix(r.Tags["kubernetes.io-created-for-pvc-namespace"], prefix) || strings.HasPrefix(r.Tags["kubernetes.io-created-for-volumesnapshot-namespace"], prefix)
@@ -356,7 +375,7 @@ func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
 			continue
 		}
 		if !inGroup(r.ID) {
-			return nil, fmt.Errorf("resource %s is tagged for the run but isnt in %s", r.ID, in.NodeRG)
+			return nil, Faultf("resource %s is tagged for the run but isnt in %s", NameOf(r.ID), NameOf(in.NodeRG))
 		}
 		out = append(out, Leftover{ID: r.ID, Kind: azureKind(r.Type)})
 	}
@@ -366,7 +385,7 @@ func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
 	}
 	for _, lb := range listing.LBs {
 		if !inGroup(lb.ID) {
-			return nil, fmt.Errorf("load balancer %s isnt in %s", lb.ID, in.NodeRG)
+			return nil, Faultf("load balancer %s isnt in %s", NameOf(lb.ID), NameOf(in.NodeRG))
 		}
 		parts := []struct {
 			kind, sub string
@@ -389,13 +408,13 @@ func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
 	ips := map[string]bool{}
 	for _, ip := range in.IPs {
 		if net.ParseIP(ip) == nil {
-			return nil, fmt.Errorf("address %q isnt an IP", ip)
+			return nil, Faultf("an address of the record isnt an IP")
 		}
 		ips[ip] = true
 	}
 	for _, g := range listing.NSGs {
 		if !inGroup(g.ID) {
-			return nil, fmt.Errorf("network security group %s isnt in %s", g.ID, in.NodeRG)
+			return nil, Faultf("network security group %s isnt in %s", NameOf(g.ID), NameOf(in.NodeRG))
 		}
 		for _, r := range g.Rules {
 			if !strings.HasPrefix(r.Name, "k8s-azure-lb_") {
@@ -417,7 +436,7 @@ func lbNamesOf(uids []string) ([]string, error) {
 	var out []string
 	for _, u := range uids {
 		if !uidPattern.MatchString(u) {
-			return nil, fmt.Errorf("uid %q isnt a Service uid", u)
+			return nil, Faultf("a uid of the record isnt a Service uid")
 		}
 		out = append(out, LBName(u))
 	}

@@ -5,7 +5,6 @@ package compare
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -106,14 +105,14 @@ func mean(table, cloud, field, raw string) (string, error) {
 			return r.Meaning, nil
 		}
 	}
-	return "", fmt.Errorf("%s %s %s %q, which no row maps", table, cloud, field, raw)
+	return "", Faultf("%s %s %s has a value no row maps, the fact file holds it", table, cloud, field)
 }
 
 // must takes the table, cloud, field and value of a mapping the code itself names and gives back its meaning, a missing row is a bug of this file
 func must(table, cloud, field, raw string) string {
 	m, err := mean(table, cloud, field, raw)
 	if err != nil {
-		panic(err)
+		panic(fmt.Sprintf("no row maps %s %s %s %q", table, cloud, field, raw))
 	}
 	return m
 }
@@ -121,7 +120,7 @@ func must(table, cloud, field, raw string) string {
 // Normalize takes a fact and gives back its plain fields, failing when the API answers dont hold what the probe needs
 func Normalize(f Fact) (map[string]string, error) {
 	if f.Error != "" {
-		return nil, fmt.Errorf("the probe read no fact: %s", f.Error)
+		return nil, Faultf("the %s probe read no fact, the fact file says why", NameOf(f.Probe))
 	}
 	switch f.Probe {
 	case "lb-exposure", "idle-timeout", "private-link":
@@ -138,8 +137,12 @@ func Normalize(f Fact) (map[string]string, error) {
 		return normalizePlatform(f)
 	case "components":
 		return normalizeComponents(f)
+	case "storage-class":
+		return normalizeStorageClass(f)
+	case "storage-provision":
+		return normalizeStorageProvision(f)
 	}
-	return nil, fmt.Errorf("probe %q has no normalizer", f.Probe)
+	return nil, Faultf("probe %s has no normalizer", NameOf(f.Probe))
 }
 
 // kubeObject is the part of a Kubernetes object the normalizers read
@@ -169,10 +172,10 @@ type kubeObject struct {
 func decode(f Fact, name string, v any) error {
 	b, ok := f.Raw[name]
 	if !ok || len(b) == 0 || string(b) == "null" {
-		return fmt.Errorf("the %s probe on %s gave no %s", f.Probe, f.Cloud, name)
+		return Faultf("the %s probe on %s gave no %s", NameOf(f.Probe), NameOf(f.Cloud), name)
 	}
 	if err := json.Unmarshal(b, v); err != nil {
-		return fmt.Errorf("%s: %w", name, err)
+		return Within(err, "decoding %s", name)
 	}
 	return nil
 }
@@ -196,7 +199,7 @@ func normalizeService(f Fact) (map[string]string, error) {
 	case "gcp":
 		err = gcpService(f, svc, out)
 	default:
-		err = fmt.Errorf("cloud %q", f.Cloud)
+		err = Faultf("cloud %s isnt aws, azure or gcp", NameOf(f.Cloud))
 	}
 	if err != nil {
 		return nil, err
@@ -208,10 +211,10 @@ func normalizeService(f Fact) (map[string]string, error) {
 	out["address"] = addr
 	// checking that the address agrees with the exposure, an internal load balancer with a public address is a fact that cant be trusted
 	if out["exposure"] == "internal" && addr == "public" {
-		return nil, fmt.Errorf("the load balancer reads internal but its address is public")
+		return nil, Faultf("the load balancer reads internal but its address is public")
 	}
 	if out["exposure"] == "external" && addr == "private" {
-		return nil, fmt.Errorf("the load balancer reads external but its address is private")
+		return nil, Faultf("the load balancer reads external but its address is private")
 	}
 	return out, nil
 }
@@ -244,7 +247,7 @@ func classifyAddresses(ips []string) (string, error) {
 	for _, s := range ips {
 		a, err := netip.ParseAddr(strings.TrimSpace(s))
 		if err != nil {
-			return "", fmt.Errorf("address %q isnt an IP", s)
+			return "", Faultf("an address the Service reads isnt an IP")
 		}
 		if a.IsPrivate() {
 			seen[must("lb-exposure", "*", "address", "RFC 1918")] = true
@@ -253,7 +256,7 @@ func classifyAddresses(ips []string) (string, error) {
 		}
 	}
 	if len(seen) > 1 {
-		return "", fmt.Errorf("the addresses %v are both private and public", ips)
+		return "", Faultf("the addresses are both private and public")
 	}
 	for k := range seen {
 		return k, nil
@@ -308,7 +311,7 @@ func awsService(f Fact, svc kubeObject, out map[string]string) error {
 			arn, controller = m.ResourceARN, must("lb-exposure", "aws", "controller", "elbv2.k8s.aws/cluster")
 		case keys["kubernetes.io/service-name"] == stack:
 			// the legacy cloud provider's tag, the fixture's LBC webhook leaves it nothing to build, so no row maps it yet
-			return fmt.Errorf("load balancer %s was built by the legacy cloud provider, which no row maps yet", m.ResourceARN)
+			return Faultf("load balancer %s was built by the legacy cloud provider, which no row maps yet", NameOf(m.ResourceARN))
 		}
 	}
 	var lb awsLoadBalancer
@@ -317,7 +320,7 @@ func awsService(f Fact, svc kubeObject, out map[string]string) error {
 		// a load balancer tagged another way, like EKS Auto Mode's, is found by the DNS name in the Service's status
 		lb, err = awsByHostname(f, svc)
 		if err != nil {
-			return fmt.Errorf("no load balancer is tagged for Service %s, and %w", stack, err)
+			return Within(err, "no load balancer is tagged for Service %s", NameOf(stack))
 		}
 		controller = "untagged"
 	} else if lb, err = awsFind(f, arn); err != nil {
@@ -325,7 +328,7 @@ func awsService(f Fact, svc kubeObject, out map[string]string) error {
 	}
 	out["controller"] = controller
 	if out["exposure"], err = mean("lb-exposure", "aws", "exposure", lb.Scheme); err != nil {
-		return fmt.Errorf("load balancer %s: %w", lb.LoadBalancerName, err)
+		return Within(err, "load balancer %s", NameOf(lb.LoadBalancerName))
 	}
 	if f.Probe == "idle-timeout" {
 		s, err := awsIdle(f, lb)
@@ -353,7 +356,7 @@ func awsByHostname(f Fact, svc kubeObject) (awsLoadBalancer, error) {
 		}
 	}
 	if host == "" {
-		return awsLoadBalancer{}, errors.New("the Service has no hostname yet")
+		return awsLoadBalancer{}, Faultf("the Service has no hostname yet")
 	}
 	var v2 struct {
 		LoadBalancers []awsLoadBalancer `json:"LoadBalancers"`
@@ -368,7 +371,7 @@ func awsByHostname(f Fact, svc kubeObject) (awsLoadBalancer, error) {
 			return lb, nil
 		}
 	}
-	return awsLoadBalancer{}, fmt.Errorf("no load balancer has the DNS name %s", host)
+	return awsLoadBalancer{}, Faultf("no load balancer has the DNS name %s", NameOf(host))
 }
 
 // awsEndpointService takes a fact and a load balancer and says whether a VPC endpoint service fronts it
@@ -383,7 +386,7 @@ func awsEndpointService(f Fact, lb awsLoadBalancer) (string, error) {
 	}
 	// an answer with no list at all isnt an empty one
 	if v.ServiceConfigurations == nil {
-		return "", errors.New("the endpoint_services answer has no ServiceConfigurations")
+		return "", Faultf("the endpoint_services answer has no ServiceConfigurations")
 	}
 	for _, c := range v.ServiceConfigurations {
 		if slices.Contains(c.NetworkLoadBalancerArns, lb.LoadBalancerArn) {
@@ -422,7 +425,7 @@ func awsFind(f Fact, arn string) (awsLoadBalancer, error) {
 			}
 		}
 	}
-	return awsLoadBalancer{}, fmt.Errorf("load balancer %s isnt in the describe answers", arn)
+	return awsLoadBalancer{}, Faultf("load balancer %s isnt in the describe answers", NameOf(arn))
 }
 
 // awsIdle takes a fact and its load balancer and gives back the idle timeout in seconds
@@ -455,7 +458,7 @@ func awsIdle(f Fact, lb awsLoadBalancer) (string, error) {
 			return kv.Value, nil
 		}
 	}
-	return "", errors.New("the listener has no tcp.idle_timeout.seconds")
+	return "", Faultf("the listener has no tcp.idle_timeout.seconds")
 }
 
 // azureLB is one load balancer of az network lb list, the parts the normalizer reads
@@ -513,7 +516,7 @@ func azureService(f Fact, svc kubeObject, out map[string]string) error {
 			case c.PrivateIPAddress != "":
 				out["exposure"] = must("lb-exposure", "azure", "exposure", "privateIPAddress")
 			default:
-				return fmt.Errorf("frontend %s has neither a public nor a private address", c.Name)
+				return Faultf("frontend %s has neither a public nor a private address", NameOf(c.Name))
 			}
 			if f.Probe == "idle-timeout" {
 				s, err := azureIdle(lb, fe)
@@ -532,7 +535,7 @@ func azureService(f Fact, svc kubeObject, out map[string]string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("no frontend %s for Service %s/%s in the node resource group", fe, svc.Metadata.Namespace, svc.Metadata.Name)
+	return Faultf("no frontend %s for Service %s/%s in the node resource group", NameOf(fe), NameOf(svc.Metadata.Namespace), NameOf(svc.Metadata.Name))
 }
 
 // azureIdle takes a load balancer and a frontend name and gives back its rules' idle timeout in seconds, all rules of a Service must agree
@@ -544,11 +547,11 @@ func azureIdle(lb azureLB, fe string) (string, error) {
 		}
 	}
 	if len(got) == 0 {
-		return "", fmt.Errorf("no load balancing rule %s* has an idle timeout", fe)
+		return "", Faultf("no load balancing rule %s* has an idle timeout", NameOf(fe))
 	}
 	slices.Sort(got)
 	if got[0] != got[len(got)-1] {
-		return "", fmt.Errorf("the rules of %s disagree on the idle timeout, %v", fe, got)
+		return "", Faultf("the rules of %s disagree on the idle timeout, %v", NameOf(fe), got)
 	}
 	return strconv.Itoa(got[0] * 60), nil
 }
@@ -607,7 +610,7 @@ func gcpService(f Fact, svc kubeObject, out map[string]string) error {
 		}
 		var err error
 		if out["exposure"], err = mean("lb-exposure", "gcp", "exposure", r.LoadBalancingScheme); err != nil {
-			return fmt.Errorf("forwarding rule %s: %w", r.Name, err)
+			return Within(err, "forwarding rule %s", NameOf(r.Name))
 		}
 		if f.Probe == "idle-timeout" {
 			out["idle_timeout_seconds"] = "none"
@@ -622,7 +625,7 @@ func gcpService(f Fact, svc kubeObject, out map[string]string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("no forwarding rule is for Service %s", stack)
+	return Faultf("no forwarding rule is for Service %s", NameOf(stack))
 }
 
 // gcpServiceAttachment takes a fact and a Service's forwarding rules and says whether one of GCP's service attachments targets one of them
@@ -645,11 +648,11 @@ func gcpServiceAttachment(f Fact, rules []gcpForwardingRule) (string, error) {
 	found := "false"
 	for _, a := range list {
 		if path(a.TargetService) == "" {
-			return "", fmt.Errorf("couldnt tell what the service attachment %q targets, its targetService is %q", a.SelfLink, a.TargetService)
+			return "", Faultf("couldnt tell what the service attachment %s targets, its targetService is %s", NameOf(a.SelfLink), NameOf(a.TargetService))
 		}
 		for _, r := range rules {
 			if path(r.SelfLink) == "" {
-				return "", fmt.Errorf("couldnt tell whether an attachment targets forwarding rule %s, it has no selfLink", r.Name)
+				return "", Faultf("couldnt tell whether an attachment targets forwarding rule %s, it has no selfLink", NameOf(r.Name))
 			}
 			if path(r.SelfLink) == path(a.TargetService) {
 				found = "true"
@@ -682,7 +685,7 @@ func normalizeIngress(f Fact) (map[string]string, error) {
 			}
 		}
 		if arn == "" {
-			return nil, fmt.Errorf("no ALB is tagged for Ingress %s", stack)
+			return nil, Faultf("no ALB is tagged for Ingress %s", NameOf(stack))
 		}
 		lb, err := awsFind(f, arn)
 		if err != nil {
@@ -690,7 +693,7 @@ func normalizeIngress(f Fact) (map[string]string, error) {
 		}
 		out["controller"] = "aws-load-balancer-controller"
 		if out["exposure"], err = mean("ingress-exposure", "aws", "exposure", lb.Scheme); err != nil {
-			return nil, fmt.Errorf("ALB %s: %w", lb.LoadBalancerName, err)
+			return nil, Within(err, "ALB %s", NameOf(lb.LoadBalancerName))
 		}
 	case "gcp":
 		var rules []gcpForwardingRule
@@ -703,7 +706,7 @@ func normalizeIngress(f Fact) (map[string]string, error) {
 			name = ing.Metadata.Annotations["ingress.kubernetes.io/https-forwarding-rule"]
 		}
 		if name == "" {
-			return nil, errors.New("the Ingress names no forwarding rule yet")
+			return nil, Faultf("the Ingress names no forwarding rule yet")
 		}
 		out["controller"] = "ingress-gce"
 		for _, r := range rules {
@@ -712,15 +715,15 @@ func normalizeIngress(f Fact) (map[string]string, error) {
 			}
 			m, err := mean("ingress-exposure", "gcp", "exposure", r.LoadBalancingScheme)
 			if err != nil {
-				return nil, fmt.Errorf("forwarding rule %s: %w", r.Name, err)
+				return nil, Within(err, "forwarding rule %s", NameOf(r.Name))
 			}
 			out["exposure"] = m
 		}
 		if out["exposure"] == "" {
-			return nil, fmt.Errorf("forwarding rule %s isnt in the list", name)
+			return nil, Faultf("forwarding rule %s isnt in the list", NameOf(name))
 		}
 	default:
-		return nil, fmt.Errorf("the ingress-exposure probe has no reading on %s yet, it needs Application Gateway for Containers", f.Cloud)
+		return nil, Faultf("the ingress-exposure probe has no reading on %s yet, it needs Application Gateway for Containers", NameOf(f.Cloud))
 	}
 	addr, err := addressOf(f, ing)
 	if err != nil {
@@ -728,10 +731,10 @@ func normalizeIngress(f Fact) (map[string]string, error) {
 	}
 	out["address"] = addr
 	if out["exposure"] == "internal" && addr == "public" {
-		return nil, errors.New("the Ingress reads internal but its address is public")
+		return nil, Faultf("the Ingress reads internal but its address is public")
 	}
 	if out["exposure"] == "external" && addr == "private" {
-		return nil, errors.New("the Ingress reads external but its address is private")
+		return nil, Faultf("the Ingress reads external but its address is private")
 	}
 	return out, nil
 }
@@ -784,7 +787,7 @@ func normalizeKindServed(f Fact) (map[string]string, error) {
 	if strings.Contains(output, "admission webhook") && strings.Contains(output, "denied the request") {
 		return map[string]string{"served": "true"}, nil
 	}
-	return nil, fmt.Errorf("the dry-run failed for another reason than an unserved kind: %s", output)
+	return nil, Faultf("the dry-run failed for another reason than an unserved kind, dry_run_output in the fact file says why")
 }
 
 // normalizeFinalizer takes a fact about a delete and says whether the object stayed, held by its finalizer
@@ -849,7 +852,7 @@ func normalizePlatform(f Fact) (map[string]string, error) {
 		}
 		return map[string]string{"platform": "gke", "variant": v}, nil
 	}
-	return nil, fmt.Errorf("cloud %q", f.Cloud)
+	return nil, Faultf("cloud %s isnt aws, azure or gcp", NameOf(f.Cloud))
 }
 
 // normalizeComponents takes a fact listing the cluster's Deployments and says whether the AWS Load Balancer Controller runs and at which image tag
@@ -890,6 +893,308 @@ func splitImage(image string) (repo, tag string) {
 		return ref[:colon], ref[colon+1:]
 	}
 	return ref, "none"
+}
+
+// storageClass is the part of a StorageClass the storage normalizers read
+type storageClass struct {
+	Metadata struct {
+		Name        string            `json:"name"`
+		Annotations map[string]string `json:"annotations"`
+	} `json:"metadata"`
+	Provisioner       string            `json:"provisioner"`
+	Parameters        map[string]string `json:"parameters"`
+	VolumeBindingMode string            `json:"volumeBindingMode"`
+}
+
+// claim is the part of a PersistentVolumeClaim the storage normalizers read
+type claim struct {
+	Metadata struct {
+		UID         string            `json:"uid"`
+		Annotations map[string]string `json:"annotations"`
+	} `json:"metadata"`
+	Spec struct {
+		StorageClassName *string `json:"storageClassName"`
+		VolumeName       string  `json:"volumeName"`
+	} `json:"spec"`
+	Status struct {
+		Phase string `json:"phase"`
+	} `json:"status"`
+}
+
+// className takes a claim and the classes read with it, and gives back the class it names, a class the run applied as RunClass by its own name,
+// so a source and a target fact name a class alike, none when it names none
+func className(c claim, classes ...storageClass) string {
+	if c.Spec.StorageClassName == nil || *c.Spec.StorageClassName == "" {
+		return "none"
+	}
+	for _, sc := range classes {
+		if n := sc.Metadata.Annotations[ClassNameKey]; sc.Metadata.Name == *c.Spec.StorageClassName && n != "" {
+			return n
+		}
+	}
+	return *c.Spec.StorageClassName
+}
+
+// runClass says whether the claim names a class the run applied from the translation, marked with ClassNameKey by gt renamespace
+func runClass(c claim, classes []storageClass) bool {
+	if c.Spec.StorageClassName == nil {
+		return false
+	}
+	for _, sc := range classes {
+		if sc.Metadata.Name == *c.Spec.StorageClassName && sc.Metadata.Annotations[ClassNameKey] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// selectedNodeKey is the annotation the scheduler puts on a claim it held for a Pod, once it picks the Pod's node
+const selectedNodeKey = "volume.kubernetes.io/selected-node"
+
+// binding takes a claim and its events and says how the cluster bound it, as the cluster shows it, never the class's volumeBindingMode:
+// WaitForFirstConsumer for a claim the PV controller holds for a Pod, by its WaitForFirstConsumer or WaitForPodScheduled event, or one bound on the node a Pod was picked for,
+// Immediate for one bound or provisioning with no node picked, none when neither shows
+func binding(c claim, reasons []string) string {
+	picked := c.Metadata.Annotations[selectedNodeKey] != ""
+	switch {
+	case c.Spec.VolumeName != "" || c.Status.Phase == "Bound":
+		if picked {
+			return "WaitForFirstConsumer"
+		}
+		return "Immediate"
+	case slices.Contains(reasons, "WaitForFirstConsumer") || slices.Contains(reasons, "WaitForPodScheduled"):
+		return "WaitForFirstConsumer"
+	case !picked && (slices.Contains(reasons, "Provisioning") || slices.Contains(reasons, "ExternalProvisioning") || slices.Contains(reasons, "ProvisioningSucceeded")):
+		return "Immediate"
+	}
+	return "none"
+}
+
+// OtherClass is the binding of a target claim held on a class the run didnt apply from the translation, like one the cluster had,
+// so a claim the translation pointed at another class never reads as the translated class's binding
+const OtherClass = "on a class not applied from the translation"
+
+// normalizeStorageClass takes a fact about a claim and the cluster's classes and gives back the class the claim names and its fields,
+// the classes the cluster marks default, the class a claim naming none is admitted with, and how the cluster bound the claim, by the events about the claim itself, by its uid,
+// on a target counted only through a class the run applied from the translation, OtherClass for any other
+func normalizeStorageClass(f Fact) (map[string]string, error) {
+	var c, admitted claim
+	var classes struct {
+		Items []storageClass `json:"items"`
+	}
+	var events struct {
+		Items []struct {
+			Reason string `json:"reason"`
+			UID    string `json:"uid"`
+		} `json:"items"`
+	}
+	if err := decode(f, "claim", &c); err != nil {
+		return nil, err
+	}
+	if err := decode(f, "events", &events); err != nil {
+		return nil, err
+	}
+	// only an event about this claim, by its uid, says how the cluster bound it, one about another object, or a claim of the name before, never does
+	var reasons []string
+	for _, e := range events.Items {
+		if c.Metadata.UID != "" && e.UID == c.Metadata.UID {
+			reasons = append(reasons, e.Reason)
+		}
+	}
+	if err := decode(f, "storageclasses", &classes); err != nil {
+		return nil, err
+	}
+	if err := decode(f, "admitted", &admitted); err != nil {
+		return nil, err
+	}
+	out := map[string]string{"claim_class": className(c, classes.Items...), "claim_phase": c.Status.Phase, "class_exists": "false",
+		"provisioner": "none", "parameters": "none", "disk_type": "none", "binding_mode": "none", "default_classes": "none", "admitted_class": "none", "binding": binding(c, reasons),
+		// nothing is built for a claim no Pod mounts, so what the class says is checked by kubectl and a server-side dry-run only
+		"proof": ProofDryRun}
+	if out["claim_phase"] == "" {
+		return nil, Faultf("the claim has no phase")
+	}
+	var defaults []string
+	for _, sc := range classes.Items {
+		for _, k := range defaultClassKeys {
+			if sc.Metadata.Annotations[k] == "true" {
+				defaults = append(defaults, sc.Metadata.Name)
+				break
+			}
+		}
+		if c.Spec.StorageClassName == nil || sc.Metadata.Name != *c.Spec.StorageClassName {
+			continue
+		}
+		p, err := json.Marshal(sc.Parameters)
+		if err != nil {
+			return nil, err
+		}
+		out["class_exists"], out["provisioner"], out["parameters"], out["binding_mode"] = "true", sc.Provisioner, string(p), sc.VolumeBindingMode
+		if sc.Parameters == nil {
+			out["parameters"] = "{}"
+		}
+		// the disk type each disk driver reads, skuName on Azure Disk and type on EBS and the PD driver, matched without regard to case as the drivers do
+		for k, v := range sc.Parameters {
+			if lk := strings.ToLower(k); lk == "skuname" || lk == "type" {
+				out["disk_type"] = v
+			}
+		}
+	}
+	if len(defaults) > 0 {
+		slices.Sort(defaults)
+		out["default_classes"] = strings.Join(defaults, ",")
+	}
+	// on a target the binding counts only through the class the run applied from the translation, the one gt renamespace marked with its own name,
+	// so a claim held on the cluster's own class, like a gp2 that waits for a Pod too, never passes for the translated class
+	if f.Side == "target" && out["binding"] != "none" && !runClass(c, classes.Items) {
+		out["binding"] = OtherClass
+	}
+	if admitted.Spec.StorageClassName != nil && *admitted.Spec.StorageClassName != "" {
+		out["admitted_class"] = *admitted.Spec.StorageClassName
+	}
+	return out, nil
+}
+
+// number takes a JSON value, a number or a string of one, and gives it back as a string, none when its null or missing
+func number(b json.RawMessage) (string, error) {
+	if len(b) == 0 || string(b) == "null" {
+		return "none", nil
+	}
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		b = json.RawMessage(s)
+	}
+	var n json.Number
+	if err := json.Unmarshal(b, &n); err != nil {
+		return "", Faultf("a value isnt a number")
+	}
+	return n.String(), nil
+}
+
+// the proof a storage fact says it rests on, printed in results.tsv with the fact
+const (
+	// ProofDryRun is a fact read with kubectl get and a server-side dry-run, nothing built
+	ProofDryRun = "checked by dry-run, not built live"
+	// ProofProvisioned is a fact read from a disk the cluster's own CSI driver built
+	ProofProvisioned = "provisioned"
+)
+
+// provisionedByKey is the annotation the CSI external-provisioner puts on a volume it made, naming its driver
+const provisionedByKey = "pv.kubernetes.io/provisioned-by"
+
+// normalizeStorageProvision takes a fact about a claim the runner's consumer Pod mounted and the disk the CSI driver made for it,
+// and gives back the claim's class and phase, the Pod's phase, the volume's driver and reclaim policy, the disk's SKU, IOPS, MB/s and zones as Azure shows them,
+// the host caching it was attached with, from the node VM's data disks,
+// the zone of the Pod's node, and whether the disk was gone after the teardown, none for a value that isnt there
+func normalizeStorageProvision(f Fact) (map[string]string, error) {
+	if f.Cloud != "azure" {
+		return nil, Faultf("the storage-provision probe reads Azure disks only, not %s", NameOf(f.Cloud))
+	}
+	var c claim
+	var sc storageClass
+	var pod struct {
+		Status struct {
+			Phase string `json:"phase"`
+		} `json:"status"`
+	}
+	var pv struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+		Spec struct {
+			CSI struct {
+				Driver       string `json:"driver"`
+				VolumeHandle string `json:"volumeHandle"`
+			} `json:"csi"`
+			ClaimRef struct {
+				UID string `json:"uid"`
+			} `json:"claimRef"`
+			ReclaimPolicy string `json:"persistentVolumeReclaimPolicy"`
+		} `json:"spec"`
+	}
+	var node struct {
+		Metadata struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"metadata"`
+	}
+	var disk struct {
+		ID  string `json:"id"`
+		Sku struct {
+			Name string `json:"name"`
+		} `json:"sku"`
+		IOPS  json.RawMessage `json:"diskIopsReadWrite"`
+		MBps  json.RawMessage `json:"diskMBpsReadWrite"`
+		Zones []string        `json:"zones"`
+	}
+	// the VM of the Pod's node, a scale set instance or a VM, whose data disks say how Azure attached each one
+	var vm struct {
+		StorageProfile struct {
+			DataDisks []struct {
+				Caching     string `json:"caching"`
+				ManagedDisk struct {
+					ID string `json:"id"`
+				} `json:"managedDisk"`
+			} `json:"dataDisks"`
+		} `json:"storageProfile"`
+	}
+	var td struct {
+		DiskAfterDelete string `json:"disk_after_delete"`
+	}
+	for k, v := range map[string]any{"claim": &c, "class": &sc, "pod": &pod, "pv": &pv, "node": &node, "disk": &disk, "vm": &vm, "teardown": &td} {
+		if err := decode(f, k, v); err != nil {
+			return nil, err
+		}
+	}
+	if disk.Sku.Name == "" {
+		return nil, Faultf("the disk has no SKU")
+	}
+	// the driver is judged as the CSI provisioner wrote it on the volume it made for this claim, so the volume must be the claim's, by its claimRef uid,
+	// provisioned by that driver, by the provisioner's own annotation, and its handle the disk Azure answered for, never a volume of another claim or one made by hand
+	if c.Metadata.UID == "" || pv.Spec.ClaimRef.UID != c.Metadata.UID {
+		return nil, Faultf("the volume is bound to claim uid %s, not the claim's %s", NameOf(pv.Spec.ClaimRef.UID), NameOf(c.Metadata.UID))
+	}
+	if by := pv.Metadata.Annotations[provisionedByKey]; by == "" || by != pv.Spec.CSI.Driver {
+		return nil, Faultf("the volume's driver %s isnt the one its provisioner wrote, %s is %s", NameOf(pv.Spec.CSI.Driver), provisionedByKey, NameOf(by))
+	}
+	if disk.ID == "" || !strings.EqualFold(disk.ID, pv.Spec.CSI.VolumeHandle) {
+		return nil, Faultf("the disk Azure answered for, %s, isnt the volume's handle %s", NameOf(disk.ID), NameOf(pv.Spec.CSI.VolumeHandle))
+	}
+	out := map[string]string{"claim_class": className(c, sc), "claim_phase": noneIfEmpty(c.Status.Phase), "pod_phase": noneIfEmpty(pod.Status.Phase),
+		"driver": noneIfEmpty(pv.Spec.CSI.Driver), "disk_type": disk.Sku.Name, "caching": "none", "zones": "none",
+		"node_zone": noneIfEmpty(node.Metadata.Labels["topology.kubernetes.io/zone"]), "reclaim_policy": noneIfEmpty(pv.Spec.ReclaimPolicy),
+		"disk_after_delete": noneIfEmpty(td.DiskAfterDelete), "proof": ProofProvisioned}
+	// the host caching Azure attached the disk with, from the node VM's data disk of the disk's own id, never the volume's attributes,
+	// which hold the class's cachingMode as the translation wrote it, so reading them would grade SetDrift by its own output
+	attached := 0
+	for _, d := range vm.StorageProfile.DataDisks {
+		if disk.ID != "" && strings.EqualFold(d.ManagedDisk.ID, disk.ID) {
+			out["caching"], attached = noneIfEmpty(d.Caching), attached+1
+		}
+	}
+	if attached != 1 {
+		return nil, Faultf("the disk %s is attached %d times to the Pod's node, by its VM's data disks, not once", NameOf(disk.ID), attached)
+	}
+	if len(disk.Zones) > 0 {
+		z := slices.Clone(disk.Zones)
+		slices.Sort(z)
+		out["zones"] = strings.Join(z, ",")
+	}
+	var err error
+	if out["iops"], err = number(disk.IOPS); err != nil {
+		return nil, Within(err, "iops")
+	}
+	if out["throughput"], err = number(disk.MBps); err != nil {
+		return nil, Within(err, "throughput")
+	}
+	return out, nil
+}
+
+// noneIfEmpty gives back a value read from the cluster or the cloud, none when theres none
+func noneIfEmpty(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
 }
 
 // Copyright The SetDrift Authors

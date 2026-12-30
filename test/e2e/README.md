@@ -134,7 +134,7 @@ a read.
 
 | Setting | Default | What it is |
 |---|---|---|
-| `FIXTURE_AZURE_CLUSTER`, `FIXTURE_AZURE_RESOURCE_GROUP` | `setdrift-fixture`, `setdrift-fixtures-rg` | The Azure fixture |
+| `FIXTURE_AZURE_CLUSTER`, `FIXTURE_AZURE_RESOURCE_GROUP` | `setdrift-fixture`, `setdrift-fixtures-rg` | The Azure fixture, any other value is refused |
 | `FIXTURE_AZURE_SUBSCRIPTION` | `setdrift-mfs-sub` | The subscription, by name or id, read with `AZURE_CONFIG_DIR` (`~/.azure-mfs`) |
 | `FIXTURE_AWS_CLUSTER`, `FIXTURE_AWS_NODEGROUP`, `FIXTURE_AWS_REGION` | `sd-aws-fixture-eks`, `sd-aws-fixture-ng`, `us-east-2` | The AWS fixture |
 | `FIXTURE_AWS_PROFILE` | `setdrift` | Empty uses the AWS CLI's own chain, like a headless run's environment keys |

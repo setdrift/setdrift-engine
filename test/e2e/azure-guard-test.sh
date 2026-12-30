@@ -26,6 +26,7 @@ ra=providers/Microsoft.Authorization/roleAssignments
 fixture_name=setdrift-fixture
 fixture_rg=setdrift-fixtures-rg
 fixture_node_rg=MC_setdrift-fixtures-rg_setdrift-fixture_eastus
+fxnode=$fixture_node_rg
 fixture_uids="0f1e2d3c4b5a69788796a5b4c3d2e1f0"
 # AKS names the parts of a Service's load balancer a and the first 31 of its uid's hex
 lbn=a${fixture_uids:0:31}
@@ -37,6 +38,9 @@ fixture_ips="10.224.0.7 10.224.0.9 10.224.0.11"
 e2e_ctx=setdrift-fixture
 nsg=$fx/Microsoft.Network/networkSecurityGroups/aks-agentpool-nsg
 fxc=/subscriptions/$account/resourceGroups/$fixture_rg/providers/Microsoft.ContainerService/managedClusters/$fixture_name
+# the fixture's id as az aks show gives it, and its node group's managedBy, the same id in Azure's other casing, so the guard compares without case
+fxid=/subscriptions/$account/resourcegroups/$fixture_rg/providers/Microsoft.ContainerService/managedClusters/$fixture_name
+fxby=/subscriptions/$account/resourceGroups/$fixture_rg/providers/microsoft.containerservice/managedClusters/$fixture_name
 fxp=sd-e2e-$run-
 log=$(mktemp)
 # the start inventory of the fixture's node resource group, what was there before the run, in lower case ids as fx_azure_inventory writes them
@@ -58,7 +62,7 @@ tmp=$(mktemp -d)
 cleanup() {
   local rc=$?
   rc=$(e2e_rc "$rc")
-  rm -f "$log" "$fixture_start"
+  rm -f "$log" "$log.deadlines" "$fixture_start"
   rm -rf "$tmp"
   exit "$rc"
 }
@@ -98,9 +102,19 @@ az() {
     *) echo "ERROR: (ResourceNotFound) The Resource was not found." >&2; return 3 ;;
     esac
     ;;
+  "aks show")
+    # the fixture's id and node resource group, FX_AKS_ID and FX_NODE_RG to answer others, FX_AKS_FAIL to fail the read
+    [[ $* == *"--resource-group $fixture_rg --name $fixture_name --query {id: id, nodeResourceGroup: nodeResourceGroup} -o json"* ]] || { echo "unexpected az $*" >&2; return 1; }
+    [[ -n ${FX_AKS_FAIL:-} ]] && { echo "ERROR: (AuthorizationFailed) The client cant read the cluster." >&2; return 3; }
+    printf '{"id": "%s", "nodeResourceGroup": "%s"}\n' "${FX_AKS_ID-$fxid}" "${FX_NODE_RG-$fxnode}"
+    ;;
   "group show")
-    # the managedBy of each node resource group the table knows, by name
+    # the managedBy of each node resource group the table knows, by name, the fixture's as json, by default the fixture in Azure's other casing
     case $6 in
+    "$fxnode" | setdrift-fixture-nodes-rg)
+      [[ $* == *"--query {managedBy: managedBy} -o json"* ]] || { echo "unexpected az $*" >&2; return 1; }
+      [[ -n ${FX_GROUP_FAIL:-} ]] && { echo "ERROR: (AuthorizationFailed) The client cant read the group." >&2; return 3; }
+      jq -cn --arg m "${FX_MANAGED_BY-$fxby}" '{managedBy: (if $m == "" then null else $m end)}' ;;
     "setdrift-e2e-node-$run") echo "${NODE_MANAGED_BY-$mc/$name}" ;;
     *) echo "ERROR: (ResourceGroupNotFound) Resource group could not be found." >&2; return 3 ;;
     esac
@@ -152,7 +166,7 @@ az() {
     # the Private Link services of the group, one using a frontend in FAKE_PLS
     echo "${FAKE_PLS:-[]}"
     ;;
-  "resource delete" | "group delete" | "role assignment") echo "$*" >>"$log" ;;
+  "resource delete" | "group delete" | "role assignment") echo "$*" >>"$log"; echo "${E2E_CLI_DEADLINE:-none} $1 $2" >>"$log.deadlines" ;;
   *) echo "unexpected az $*" >&2; return 1 ;;
   esac
 }
@@ -168,13 +182,16 @@ kubectl() {
 fails=0
 # guard_fn is the guard the cases call, guard_delete first, then guard_gt_delete
 guard_fn=guard_delete
-# refused takes a description and a guard call, and checks the guard refused it and deleted nothing
+# refused takes a description and a guard call, and checks the guard refused it, saying REFUSED, and deleted nothing, so a guard that fails any other way never passes
 refused() {
-  local what=$1 before
+  local what=$1 before err
   shift
   before=$(wc -l <"$log")
-  if ("$guard_fn" "$@") 2>/dev/null; then
+  if err=$( ("$guard_fn" "$@") 2>&1 >/dev/null); then
     say "FAILED: $what was allowed"
+    fails=$((fails + 1))
+  elif ! grep -q "REFUSED: " <<<"$err"; then
+    say "FAILED: $what failed without the guard refusing it: $(head -1 <<<"$err")"
     fails=$((fails + 1))
   elif [[ $(wc -l <"$log") != "$before" ]]; then
     say "FAILED: $what was refused but still deleted"
@@ -236,6 +253,30 @@ refused "a load balancer rule whose name only starts with the run's" fixture-lb-
 refused "a load balancer part given as a path under the load balancer" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes/frontendIPConfigurations/x|rule|$lbn-TCP-80"
 refused "a load balancer part given as a path climbing back to one" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/x/y/Microsoft.Network/loadBalancers/kubernetes|rule|$lbn-TCP-80"
 fixture_node_rg="" refused "anything in the node resource group when it isnt known" fixture-resource "$fx/Microsoft.Compute/disks/pvc-run"
+# the node resource group, proven again from the fixture before each delete there, by what manages it and never by its name
+fxplatform=/subscriptions/$account/resourceGroups/setdrift-platform-rg/providers/Microsoft.ContainerService/managedClusters/platform
+fxcustom=/subscriptions/$account/resourceGroups/setdrift-fixture-nodes-rg/providers
+FX_AKS_ID=$fxplatform refused "anything in the node group, when az aks show names another cluster" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+FX_NODE_RG=$fixture_rg fixture_node_rg=$fixture_rg refused "anything, when the fixture's node group is its own group" \
+  fixture-resource "/subscriptions/$account/resourceGroups/$fixture_rg/providers/Microsoft.Network/publicIPAddresses/ip-run"
+FX_NODE_RG=setdrift-fixture-nodes-rg fixture_node_rg=setdrift-fixture-nodes-rg FX_MANAGED_BY=$fxplatform \
+  refused "a resource in a node group of the fixture's name, managed by another cluster" fixture-resource "$fxcustom/Microsoft.Network/publicIPAddresses/ip-run"
+FX_NODE_RG=setdrift-fixture-nodes-rg fixture_node_rg=setdrift-fixture-nodes-rg FX_MANAGED_BY="" \
+  refused "a resource in a node group of the fixture's name, managed by nothing" fixture-resource "$fxcustom/Microsoft.Network/publicIPAddresses/ip-run"
+FX_MANAGED_BY=$fxby/agentPools/nodes refused "anything, when the node group's managedBy only starts with the fixture's id" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+FX_MANAGED_BY=$fxby/ refused "anything, when the node group's managedBy is the fixture's id with a trailing slash" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+FX_GROUP_FAIL=1 refused "anything, when what manages the node group cant be read" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+FX_AKS_FAIL=1 refused "anything, when the fixture cant be read" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+FX_NODE_RG=$e2e_group fixture_node_rg=$e2e_group refused "anything, when the fixture's node group is the e2e group, though it says the fixture manages it" \
+  fixture-resource "$g/providers/Microsoft.Network/publicIPAddresses/ip-run"
+FX_NODE_RG="" refused "anything, when the fixture names no node group" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+fixture_node_rg=setdrift-fixture-nodes-rg refused "a node group the fixture doesnt name, though the fixture's own one is proven" fixture-resource "$fxcustom/Microsoft.Network/publicIPAddresses/ip-run"
+FX_AKS_ID=/subscriptions/$other/resourcegroups/$fixture_rg/providers/Microsoft.ContainerService/managedClusters/$fixture_name FX_MANAGED_BY=/subscriptions/$other/resourcegroups/$fixture_rg/providers/Microsoft.ContainerService/managedClusters/$fixture_name \
+  refused "anything, when az aks show answers with the fixture of another subscription" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+FX_MANAGED_BY=$fxplatform refused "this run's load balancer rule, when the node group is managed by another cluster" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes-internal|rule|$lbn-TCP-80"
+FX_MANAGED_BY=$fxplatform refused "this run's security rule, when the node group is managed by another cluster" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_only"
+FX_NODE_RG=setdrift-fixture-nodes-rg fixture_node_rg=setdrift-fixture-nodes-rg \
+  allowed "this run's load balancer frontend in a node group named by OpenTofu that AKS manages for the fixture" 1 fixture-lb-part "$fxcustom/Microsoft.Network/loadBalancers/kubernetes|frontend-ip|$lbn"
 allowed "this run's public IP in the fixture's node resource group" 1 fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
 allowed "this run's claim disk in the fixture's node resource group" 1 fixture-resource "$fx/Microsoft.Compute/disks/pvc-run"
 allowed "this run's load balancer rule" 1 fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes-internal|rule|$lbn-TCP-80"
@@ -347,6 +388,13 @@ allowed "this run's cluster" 1 resource "$mc/$name"
 allowed "this run's node group, managed by its cluster" 1 node-group "setdrift-e2e-node-$run"
 allowed "a resource of this run that's already gone, deleting nothing" 0 resource "$mc/setdrift-e2e-aks-gone"
 
+# a resource or group delete, which can take minutes, gets a deadline of 30 minutes, so a hung one never holds the cleanup
+if grep -qx "1800 resource delete" "$log.deadlines" && grep -qx "1800 group delete" "$log.deadlines" && ! grep -qE "^none (resource|group) delete" "$log.deadlines"; then
+  say "ok: every resource and group delete has a deadline of 1800s"
+else
+  say "FAILED: a resource or group delete has no deadline of 1800s"; fails=$((fails + 1))
+fi
+
 # the ground-truth sweep's guard, guard_gt_delete, on the fixture setdrift-fixture, every az and kubectl a script on PATH that answers from the tables below
 unset -f az kubectl
 mkdir -p "$tmp/bin" "$tmp/work" "$tmp/cache"
@@ -361,6 +409,12 @@ case "$1 $2 $3" in
     # the API server names, fqdn and privateFqdn, in tsv, or the cluster's id and node resource group
     if [[ $* == *fqdn* ]]; then printf '%s\t%s\n' "${FAKE_FQDN-setdrift-fixture-dns-1a2b3c4d.hcp.eastus.azmk8s.io}" None
     else printf '{"id": "%s", "nodeResourceGroup": "%s"}\n' "${FAKE_AKS_ID-$FAKE_CLUSTER_ID}" "${FAKE_NODE_RG-$FAKE_NODE}"; fi ;;
+  "group show --subscription")
+    # what manages a node resource group, FAKE_MANAGED_BY, by default the fixture in other case, as Azure gives it, or a failed read with FAKE_GROUP_FAIL
+    [[ -n ${FAKE_GROUP_FAIL:-} ]] && { echo "ERROR: (AuthorizationFailed) The client cant read the group." >&2; exit 3; }
+    [[ $* == *"--query {managedBy: managedBy} -o json"* ]] || { echo "unexpected az $*" >&2; exit 1; }
+    m=${FAKE_MANAGED_BY-$FAKE_MANAGER}
+    if [[ -n $m ]]; then printf '{"managedBy": "%s"}\n' "$m"; else echo '{"managedBy": null}'; fi ;;
   "resource show "*)
     id=$(flag --ids "$@")
     ip=$FAKE_N/providers/Microsoft.Network/publicIPAddresses pls=$FAKE_N/providers/Microsoft.Network/privateLinkServices
@@ -462,6 +516,11 @@ uid=5f6e7d8c-1111-4111-8111-00000000000b live_uid=6a6e7d8c-2222-4222-8222-000000
 # the names AKS gives the Services' frontends, a and the first 31 hex digits of the uid
 fe=a5f6e7d8c11114111811100000000000 live_fe=a6a6e7d8c22224222822200000000000 other_fe=a7a6e7d8c33334333833300000000000
 export FAKE_N=$n FAKE_NODE=$node FAKE_CLUSTER_ID=/subscriptions/$account/resourcegroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture
+# the managedBy of the node group, the fixture's id with Azure's other casing, so the guard has to compare it without case
+export FAKE_MANAGER=/subscriptions/$account/resourceGroups/setdrift-fixtures-rg/providers/microsoft.containerservice/managedClusters/setdrift-fixture
+# a node group the fixture's OpenTofu named itself, and another cluster that could manage a group of that name
+custom=/subscriptions/$account/resourceGroups/setdrift-fixture-nodes-rg
+platform=/subscriptions/$account/resourceGroups/setdrift-platform-rg/providers/Microsoft.ContainerService/managedClusters/platform
 export FAKE_FE=$fe FAKE_LIVE_FE=$live_fe FAKE_OTHER_FE=$other_fe FAKE_LIVE_UID=$live_uid FAKE_DELETES=$log
 # the run recorded its Service, the live one's uid, as a run can only record a uid it made, and the run's addresses
 printf 'uid %s\nuid %s\nip 10.224.0.7\nip 10.224.0.9\nip 10.224.0.11\nip 10.224.0.13\nip fd00::13\n' "$uid" "$live_uid" >"$gt_work/record-azure"
@@ -492,7 +551,11 @@ echo $$ >"$(guard_gt_lock)/pid"
 # the node resource group, read from the fixture
 FAKE_AKS_ID=/subscriptions/$account/resourceGroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/platform refused "anything, when az aks show names another cluster" address "$ip/ip-run"
 FAKE_NODE_RG=setdrift-fixtures-rg refused "anything, when the fixture's node group is its own group" address "$ip/ip-run"
-FAKE_NODE_RG=setdrift-platform-rg refused "anything, when the fixture's node group isnt an MC_ group" address "$ip/ip-run"
+FAKE_NODE_RG=setdrift-fixture-nodes-rg FAKE_MANAGED_BY=$platform refused "a resource in a node group of the fixture's name, managed by another cluster" address "$custom/providers/Microsoft.Network/publicIPAddresses/ip-run"
+FAKE_NODE_RG=setdrift-fixture-nodes-rg FAKE_MANAGED_BY="" refused "a resource in a node group of the fixture's name, managed by nothing" address "$custom/providers/Microsoft.Network/publicIPAddresses/ip-run"
+FAKE_MANAGED_BY=$FAKE_CLUSTER_ID/agentPools/nodes refused "anything, when the node group's managedBy only starts with the fixture's id" address "$ip/ip-run"
+FAKE_GROUP_FAIL=1 refused "anything, when what manages the node group cant be read" address "$ip/ip-run"
+FAKE_NODE_RG=$e2e_group refused "anything, when the fixture's node group is the e2e group, though it says the fixture manages it" address "$ip/ip-run"
 FAKE_NODE_RG="" refused "anything, when the fixture names no node group" address "$ip/ip-run"
 refused "a resource in a group whose name starts like the node group" address "/subscriptions/$account/resourceGroups/${node}2/providers/Microsoft.Network/publicIPAddresses/ip-run"
 refused "a resource in the fixture's own group" address "/subscriptions/$account/resourceGroups/setdrift-fixtures-rg/providers/Microsoft.Network/publicIPAddresses/ip-run"
@@ -568,6 +631,7 @@ mv "$gt_work/azure-start.kept" "$gt_work/azure-start.jsonl"
 # a new item tied to the run
 allowed "the run's address" 1 address "$ip/ip-run"
 allowed "an address of two Services, both the run's" 1 address "$ip/ip-two"
+FAKE_NODE_RG=setdrift-fixture-nodes-rg FAKE_N=$custom allowed "the run's address in a node group named by OpenTofu that AKS manages for the fixture" 1 address "$custom/providers/Microsoft.Network/publicIPAddresses/ip-run"
 allowed "the run's Private Link service, with no connection" 1 private-link-service "$n/providers/Microsoft.Network/privateLinkServices/pls-run"
 allowed "the run's disk" 1 disk "$n/providers/Microsoft.Compute/disks/disk-run"
 allowed "the run's snapshot" 1 snapshot "$n/providers/Microsoft.Compute/snapshots/snap-run"
@@ -608,15 +672,47 @@ else
   say "ok: the shared security rules kept 10.224.0.20 and lost the run's 10.224.0.7, through If-Match on the etag read"
 fi
 # checking the run's folder logged every delete and every refusal that knew the folder
-if [[ $(grep -c ' DELETED ' "$gt_work/azure-guard.log") != 11 || $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") != 2 || $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") != 54 ]]; then
+if [[ $(grep -c ' DELETED ' "$gt_work/azure-guard.log") != 12 || $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") != 2 || $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") != 58 ]]; then
   say "FAILED: the run's guard log has $(grep -c ' DELETED ' "$gt_work/azure-guard.log") deletes, $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") updates and $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") refusals"
   fails=$((fails + 1))
 else
   say "ok: the run's guard log holds every delete, update and refusal"
 fi
 
+# the inventory compares every tag of a resource but the aks-managed- keys AKS stamps itself, as it did on the fixture's node NSG
+# inv takes a tags object and prints the inventory of one NSG with those tags
+inv() { azure_inventory "[{\"id\": \"$fx/Microsoft.Network/networkSecurityGroups/aks-agentpool-nsg\", \"name\": \"aks-agentpool-nsg\", \"type\": \"Microsoft.Network/networkSecurityGroups\", \"tags\": $1}]" '[]' '[]'; }
+inv_start=$(mktemp)
+inv '{"k8s-azure-service": "shop/front"}' >"$inv_start"
+# same takes a tags object and succeeds when the inventory with those tags matches the start, failing when the diff cant be made
+same() { local d; d=$(azure_inventory_diff "$inv_start" "$(inv "$1")") || return 2; [[ -z $d ]]; }
+# differs is the opposite of same, and fails too when the diff cant be made
+differs() { local d; d=$(azure_inventory_diff "$inv_start" "$(inv "$1")") || return 2; [[ $d == "changed resource|"* ]]; }
+tag_case() {
+  if "$2" "$3"; then say "ok: $1"; else say "FAILED: $1"; fails=$((fails + 1)); fi
+}
+tag_case "the start inventory matches itself" same '{"k8s-azure-service": "shop/front"}'
+tag_case "the tags AKS stamps on the fixture's NSG arent a change" same \
+  '{"k8s-azure-service": "shop/front", "aks-managed-cluster-name": "setdrift-fixture", "aks-managed-cluster-rg": "setdrift-fixtures-rg"}'
+tag_case "a Service's k8s-azure- tag that changed is a change" differs '{"k8s-azure-service": "sd-e2e-0101abcd-apps/web"}'
+tag_case "a k8s-azure- tag that went is a change" differs '{}'
+tag_case "a new tag that isnt AKS's own is a change, even one that looks like it" differs '{"k8s-azure-service": "shop/front", "aks-managedx": "1"}'
+tag_case "a kubernetes.io- tag added is a change" differs '{"k8s-azure-service": "shop/front", "kubernetes.io-created-for-pvc-namespace": "sd-e2e-0101abcd-apps"}'
+rm -f "$inv_start"
+
 say "deletes the stand-in az logged, none of them made:"
 sed 's/^/    az /' "$log" >&2
+# a subscription az cant find isnt a resource gone, so the delete guard refuses, saying so, and a resource Azure says isnt there is gone
+if (
+  az() { echo "ERROR: (SubscriptionNotFound) The subscription could not be found." >&2; return 1; }
+  err=$(guard_owned "$mi/shop" 2>&1 >/dev/null) && exit 1
+  grep -q "could not read the tags of" <<<"$err"
+); then say "ok: a failed read isnt a resource gone"; else say "FAILED: a failed read isnt a resource gone"; fails=$((fails + 1)); fi
+if (
+  az() { echo "ERROR: (ResourceNotFound) The Resource was not found." >&2; return 3; }
+  [[ $(guard_owned "$mi/shop" 2>/dev/null) == gone ]]
+); then say "ok: a resource Azure says isnt there is gone"; else say "FAILED: a resource Azure says isnt there is gone"; fails=$((fails + 1)); fi
+
 [[ $fails == 0 ]] || { say "$fails cases failed"; exit 1; }
 say "all cases passed"
 e2e_done=1

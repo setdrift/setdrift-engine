@@ -55,6 +55,33 @@ func withVariant(tgt *capability.Platform, v *capability.Variant) *capability.Pl
 	return &cp
 }
 
+// withZones takes the target's entry and the profile, and gives back the entry with each tier whose disks attach only to VMs in a zone written as its nonZonal class, when the profile names no zones, and those tiers
+// without zones the target's nodes may not be in any, and such a disk wouldn't attach, so the class that attaches to any VM is the safe default, the profile's zones override it
+// the map's own entry is never changed, a copy is
+func withZones(tgt *capability.Platform, prof *targetprofile.Profile) (*capability.Platform, map[string]string) {
+	if prof != nil && len(prof.Target.Zones) > 0 {
+		return tgt, nil
+	}
+	swapped := map[string]string{}
+	cp := *tgt
+	tr := &cp.Translate
+	tr.Storage = slices.Clone(tr.Storage)
+	for i := range tr.Storage {
+		st := &tr.Storage[i]
+		if st.NonZonal == nil {
+			continue
+		}
+		swapped[st.Tier] = fmt.Sprint(st.Class.Parameters[st.Parameter])
+		st.Class, st.Performance, st.NonZonal = *st.NonZonal, nil, nil
+		// what the zonal disk needs of the nodes and how it bills aren't the class written's
+		st.Needs, st.Cost, st.Attach = "", "", ""
+	}
+	if len(swapped) == 0 {
+		return tgt, nil
+	}
+	return &cp, swapped
+}
+
 // ownProvisioner takes a provisioner the target platform owns and gives back the one its variant writes for it, like Auto Mode's EBS driver for the standard one, and whether it differs
 // any variant's provisioner reads as the platform's default first, then as the target variant's
 func (t *translator) ownProvisioner(prov string) (string, bool) {
@@ -110,11 +137,29 @@ func (t *translator) sameSnapshotClass(p *Patch, drv string) {
 
 // sameLoadBalancerClass takes a Service's patch and its load balancer class, in a translation within one cloud, and moves a class of the platform's to the target variant's
 // a class of a controller of the user's own, like a MetalLB one, stays
+// the target profile's loadBalancerClass, when it names one, is the class instead, none taking the platform's class off
 func (t *translator) sameLoadBalancerClass(p *Patch, cls string) {
 	want := t.tgt.Translate.LoadBalancer.Class
 	own := []string{t.m.For(t.to).Translate.LoadBalancer.Class}
 	for _, v := range t.m.For(t.to).Variants {
 		own = append(own, v.LoadBalancerClass)
+	}
+	// invoking profileLBClass for the profile's class, its defined in translate.go
+	if pc, ok := t.profileLBClass(); ok {
+		switch {
+		// checking if its a class of the user's own controller, or already the profile's, if so it stays
+		case cls == pc || (cls != "" && !slices.Contains(own, cls)):
+		case pc == "":
+			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/spec/loadBalancerClass"})
+			p.Why = append(p.Why, fmt.Sprintf("load balancer class %s removed: the target profile's loadBalancerClass is none", cls))
+		case cls == "":
+			p.Ops = append(p.Ops, Op{Op: "add", Path: "/spec/loadBalancerClass", Value: pc})
+			p.Why = append(p.Why, fmt.Sprintf("load balancer class %s added: the target profile's loadBalancerClass", pc))
+		default:
+			p.Ops = append(p.Ops, Op{Op: "replace", Path: "/spec/loadBalancerClass", Value: pc})
+			p.Why = append(p.Why, fmt.Sprintf("load balancer class %s becomes %s, the target profile's loadBalancerClass", cls, pc))
+		}
+		return
 	}
 	// checking if its one of the platform's classes and not the target variant's
 	if cls == "" || want == "" || cls == want || !slices.Contains(own, cls) {
@@ -178,6 +223,14 @@ func (t *translator) where() string {
 		ws = append(ws, "account "+tg.Account)
 	}
 	return strings.Join(ws, ", ")
+}
+
+// variantTitle gives back how people read a variant, its title, its name without one
+func variantTitle(v *capability.Variant) string {
+	if v.Title != "" {
+		return v.Title
+	}
+	return v.Name
 }
 
 // Copyright The SetDrift Authors

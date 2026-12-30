@@ -1,6 +1,6 @@
 id: lb/eks-type-external-default
 phase: "1"
-covers: [LB4]
+covers: [LB4, aks/variants/azure-cni, aks/variants/kubenet, gke/variants/autopilot]
 source:
   cloud: aws
   needs: [lbc, internal-elb-subnets]
@@ -21,6 +21,9 @@ expect:
 translate:
   targets: [aks, gke]
   args: ["--mode", match]
+  # an export of one namespace doesn't show the controller, so translate asks the exposure, answered as the source built it
+  answers:
+    "exposure/{ns}/shop": internal
 meaning: same
 
 # Copyright The SetDrift Authors

@@ -1,0 +1,31 @@
+# an EKS Pod pinned to Karpenter's spot capacity, moved to an AKS whose spot nodes come from a node pool, not node auto-provisioning
+# gap hunt 1, AKS-19 and AKS-20 (high), owner decision 6 of 12-29
+id: nodes/eks-capacity-type-to-aks
+covers: [ND2, ND7]
+source:
+  cloud: aws
+  needs: [karpenter-spot-nodepool]
+  manifest: source.yaml
+probe: pod-node-labels
+reads:
+  source:
+    - the Pod's node's karpenter.sh/capacity-type label, and aws ec2 describe-instances on it for its InstanceLifecycle
+  target:
+    - on an AKS with a spot node pool and node auto-provisioning off, the Pod's node's kubernetes.azure.com/scalesetpriority label
+    - on an AKS with node auto-provisioning on, the same Pod's node's karpenter.sh/capacity-type label
+expect:
+  source: {capacityType: spot, lifecycle: spot}
+  evidence:
+    - kubernetes/api@v0.35.0 core/v1/types.go:3739 (nodeSelectorTerms are ORed)
+    - kubernetes-sigs/karpenter@v1.16.0 pkg/controllers/provisioning/scheduling/preferences.go:74-85 (Karpenter takes the terms in order)
+    - kubernetes-sigs/karpenter@v1.16.0 pkg/apis/v1/labels.go:46-50
+    - Azure/karpenter-provider-azure@v1.15.2 pkg/providers/instancetype/instancetypes.go:479-512 (only its nodes carry karpenter.sh labels)
+translate:
+  targets: [aks]
+  args: [--mode, match]
+  decisions: {}
+# the provisioner's term and the node pool's term are both written, so either AKS schedules it
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

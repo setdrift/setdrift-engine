@@ -2,7 +2,11 @@
 
 package agent
 
-import "setdrift.io/setdrift-engine/internal/uplink"
+import (
+	"time"
+
+	"setdrift.io/setdrift-engine/internal/uplink"
+)
 
 type (
 	// Entry is one signed snapshot waiting to be sent
@@ -32,6 +36,13 @@ const (
 
 // SendTimeout is the most one send may take
 const SendTimeout = uplink.SendTimeout
+
+// gateSendTimeout is the most one send to the gatekeeper may take, longer than SendTimeout, as the gatekeeper checks the snapshot before it answers, and the hop is inside the cluster
+// the gatekeeper's prescan refuses a snapshot whose check it guesses would read past 256 MiB (prescanBudget in internal/gatekeeper/contract), about 47 s of CPU on one core,
+// which is 39 minutes at 20m of CPU when the node is busy, under the gatekeeper's request of 50m, so 45 minutes lets the costliest check it lets through answer in time
+// the largest real-looking snapshot measured, 174 MiB read in 30 s of CPU, takes 25 minutes that way, and a typical 10 MB one 3 minutes
+// a check the collector stopped waiting for still finishes, and the gatekeeper answers the next try from it, so a longer wait is never needed for a snapshot to go through
+const gateSendTimeout = 45 * time.Minute
 
 // ContentType is the snapshot body's media type on the wire
 const ContentType = uplink.ContentType

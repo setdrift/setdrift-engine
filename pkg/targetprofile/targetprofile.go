@@ -69,13 +69,23 @@ type Target struct {
 	Account string `json:"account,omitempty"`
 	// Storage is the class for each of the capability map's storage tiers, like general-ssd
 	Storage map[string]StorageTier `json:"storage,omitempty"`
+	// NoDefaultClass says the target cluster has no default StorageClass, so a translation may write one for claims that name no class
+	NoDefaultClass bool `json:"noDefaultClass,omitempty"`
+	// LoadBalancerClass is the class the target's load balancer Services get, NoLoadBalancerClass for none, empty for its variant's
+	LoadBalancerClass string `json:"loadBalancerClass,omitempty"`
 	// Ingress names the target's ingress classes
 	Ingress *Ingress `json:"ingress,omitempty"`
 	// Registry is the host, and path if any, of the target's image registry
 	Registry string `json:"registry,omitempty"`
 	// Network says what the target's pod and Service ranges are, nil to decide in translate-decisions.yaml
 	Network *Network `json:"network,omitempty"`
+	// Zones are the availability zones the target's nodes run in, like 1, 2 and 3 on AKS, empty when they aren't in zones or that isn't known
+	// a disk type that attaches only to VMs in a zone, like Azure's Premium SSD v2, is written only when it names some
+	Zones []string `json:"zones,omitempty"`
 }
+
+// NoLoadBalancerClass is the target's load balancer class when its Services get none, served by the controller that takes a Service without one
+const NoLoadBalancerClass = "none"
 
 // the choices for the target's ranges
 const (

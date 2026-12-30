@@ -23,10 +23,12 @@ gt_read() {
 # so two runs started in one minute share an id, and so each other's namespaces, once in 65536 times, not once in 256
 gt_new_run() { echo "$(date -u +%m%d%H%M)$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"; }
 
-# gt_tmp prints a new temporary file in the run folder's tmp, which run.sh's cleanup removes whole, so no early return leaves one behind
-gt_tmp() {
-  mkdir -p "$gt_work/tmp"
-  mktemp "$gt_work/tmp/err.XXXXXX"
+# gt_raw takes a name and prints a new file in the run folder's raw, readable by the user alone, for what kubectl or a cloud's CLI said
+# that output can hold an object's values, so nothing prints it, only its path, and the file is kept after the run for debugging
+gt_raw() {
+  (umask 077 && mkdir -p "$gt_work/raw") || return 1
+  chmod 700 "$gt_work/raw" || return 1
+  mktemp "$gt_work/raw/${1//[^a-z0-9-]/-}.XXXXXX"
 }
 
 # gt_kc takes a kubeconfig file and kubectl arguments and runs kubectl on that cluster, with retries on the transient errors e2e-lib.sh knows
@@ -49,8 +51,30 @@ gt_ns_make() {
 gt_apply() {
   local kubeconfig=$1 ns=$2 file=$3
   gt_ns_make "$kubeconfig" "$ns" || return 1
+  gt_claims_wait "$kubeconfig" "$ns" "$file" || return 1
   gt_kc "$kubeconfig" -n "$ns" apply -f "$file" >/dev/null || return 1
   gt_kc "$kubeconfig" -n "$ns" label -f "$file" "$gt_label=$gt_run" --overwrite >/dev/null
+}
+
+# gt_claims_wait takes a kubeconfig, a namespace and a manifest, and refuses it when a claim of it would get a class that makes its disk at once
+# a server-side dry-run gives each claim the class the cluster would, the default one for a claim naming none, and each such class of the cluster
+# must wait for a consumer, which no case's manifest has, so a claim makes a disk only for the storage-provision probe's own Pod, a class of the run, sd-gt-<run>-, gt renamespace checked already,
+# and a class the cluster hasnt leaves the claim Pending
+gt_claims_wait() {
+  local kubeconfig=$1 ns=$2 file=$3 out classes names n mode
+  grep -q 'PersistentVolumeClaim' "$file" || return 0
+  out=$(gt_read "the classes the manifest's claims would get, by a server-side dry-run" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" \
+    apply --dry-run=server -o json -f "$file") || return 1
+  names=$(jq -r '(if .kind == "List" then .items[] else . end) | select(.kind == "PersistentVolumeClaim") | .spec.storageClassName // ""' <<<"$out") ||
+    { say "couldnt read the claims of the dry-run's answer"; return 1; }
+  classes=$(gt_read "the cluster's StorageClasses" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get storageclass -o json) || return 1
+  for n in $names; do
+    [[ $n == sd-gt-$gt_run-* ]] && continue
+    mode=$(jq -r --arg n "$n" '[.items[] | select(.metadata.name == $n)][0] | if . == null then "absent" else .volumeBindingMode // "Immediate" end' <<<"$classes") ||
+      { say "couldnt read the class $n"; return 1; }
+    [[ $mode == WaitForFirstConsumer || $mode == absent ]] ||
+      { say "REFUSED: a claim of $file would get the class $n, which binds $mode, so it would make a disk, a case's claims only ever get a class that waits for a Pod"; return 1; }
+  done
 }
 
 # gt_apply_overlay takes a kubeconfig, a translation directory, the source namespace and the run's namespace on the target
@@ -60,6 +84,7 @@ gt_apply_overlay() {
   rendered=$gt_work/$(basename "$to").overlay.yaml
   kubectl kustomize "$dir" | "$gt" renamespace --from "$from" --to "$to" --run "$gt_run" >"$rendered" || return 1
   gt_ns_make "$kubeconfig" "$to" || return 1
+  gt_claims_wait "$kubeconfig" "$to" "$rendered" || return 1
   gt_kc "$kubeconfig" apply --server-side -f "$rendered" >/dev/null
 }
 
@@ -78,11 +103,13 @@ gt_versions() {
 # gt_probe takes the cloud, probe, kubeconfig, namespace, object, deadline in seconds, out file, case, side, run key and the case's manifest
 # it calls probe_<probe>, from lib/probe-<cloud>.sh or this file, every 15 seconds until it prints a fact or the deadline passes
 # a deadline that passes writes a fact with the error and the namespace's events in the run folder, never a blind retry
+# what the probe and kubectl said goes to raw/probes.log, and the last try's to a raw file the fact names, never into the fact's words
 gt_probe() {
   local cloud=$1 probe=$2 kubeconfig=$3 ns=$4 object=$5 deadline=$6 out=$7 id=$8 side=$9 key=${10} manifest=${11}
-  local fn=probe_${probe//-/_} start raw versions='{}' err cause
+  local fn=probe_${probe//-/_} start raw versions='{}' err log
   start=$(date +%s)
-  err=$(gt_tmp)
+  err=$(gt_raw "probe-$probe") || return 1
+  log=$gt_work/raw/probes.log
   while :; do
     # invoking the cloud's probe, it prints the raw answers as one JSON object when what it reads is ready, and fails while it isnt
     # the cloud's probes come in a subshell, so the three clouds' probe_ functions of one name never meet
@@ -93,20 +120,20 @@ gt_probe() {
       # shellcheck source=/dev/null
       source "$gt_lib/probe-$cloud.sh" && "$fn" "$kubeconfig" "$ns" "$object" "$manifest"
     ) && { jq -es 'length == 1 and (.[0] | type == "object" and length > 0)' >/dev/null 2>&1 <<<"$raw" || { say "the $probe probe printed no answer" 2>>"$err"; false; }; }; then
-      cat "$err" >>"$gt_work/probes.log"
-      jq -cn --arg case "$id" --arg side "$side" --arg run "$key" --arg cloud "$cloud" --arg probe "$probe" --argjson raw "$raw" --argjson v "$versions" \
-        '{case: $case, side: $side, run: $run, cloud: $cloud, probe: $probe, raw: $raw, versions: $v}' >"$out"
+      (umask 077 && cat "$err" >>"$log")
+      rm -f "$err"
+      (umask 077 && jq -cn --arg case "$id" --arg side "$side" --arg run "$key" --arg cloud "$cloud" --arg probe "$probe" --argjson raw "$raw" --argjson v "$versions" \
+        '{case: $case, side: $side, run: $run, cloud: $cloud, probe: $probe, raw: $raw, versions: $v}' >"$out")
       return 0
     fi
-    cat "$err" >>"$gt_work/probes.log"
+    (umask 077 && cat "$err" >>"$log")
     if (($(date +%s) - start >= deadline)); then
-      say "the $probe probe of $id ($side) passed its deadline of $deadline seconds"
-      kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get events -o wide >"$out.events" 2>&1 || true
-      # the last try's own words say what it couldnt read or what wasnt there yet
-      cause=$(tail -n 3 "$err" | tr '\n' ' ')
-      jq -cn --arg case "$id" --arg side "$side" --arg run "$key" --arg cloud "$cloud" --arg probe "$probe" --argjson v "${versions:-null}" \
-        --arg e "deadline of $deadline seconds passed, ${cause:-the probe said nothing}, events in $out.events" \
-        '{case: $case, side: $side, run: $run, cloud: $cloud, probe: $probe, raw: {}, versions: $v, error: $e}' >"$out"
+      # the last try's own words say what it couldnt read or what wasnt there yet, kept in its raw file, which the fact and the terminal only name
+      say "the $probe probe of $id ($side) passed its deadline of $deadline seconds, its last try's output is in $err"
+      (umask 077 && kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get events -o wide >"$out.events" 2>&1) || true
+      (umask 077 && jq -cn --arg case "$id" --arg side "$side" --arg run "$key" --arg cloud "$cloud" --arg probe "$probe" --argjson v "${versions:-null}" \
+        --arg e "deadline of $deadline seconds passed, the last try's output is in $err, events in $out.events" \
+        '{case: $case, side: $side, run: $run, cloud: $cloud, probe: $probe, raw: {}, versions: $v, error: $e}' >"$out")
       return 1
     fi
     sleep 15
@@ -121,12 +148,16 @@ gt_lb_ready() { jq -e '(.status.loadBalancer.ingress // []) | length > 0' >/dev/
 
 # probe_kind_served takes a kubeconfig, namespace, object and the case's manifest and dry-runs the manifest server-side
 # the manifest is the source's, so on a target it shows whether the target's API serves the kind at all
+# a dry-run that didnt run keeps kubectl's output in a raw file and names it, since that output can hold the object's values
 probe_kind_served() {
-  local kubeconfig=$1 ns=$2 manifest=$4 out rc=0
+  local kubeconfig=$1 ns=$2 manifest=$4 out rc=0 keep
   out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" apply --dry-run=server -f "$manifest" 2>&1) || rc=$?
   # a failure is an answer only when it says the kind isnt served or a webhook refused the object, any other is a dry-run that didnt run
-  ((rc == 0)) || [[ $out == *"no matches for kind"* || $out == *"ensure CRDs are installed first"* || ($out == *"admission webhook"* && $out == *"denied the request"*) ]] ||
-    { say "couldnt dry-run the manifest on the cluster: $out"; return 1; }
+  ((rc == 0)) || [[ $out == *"no matches for kind"* || $out == *"ensure CRDs are installed first"* || ($out == *"admission webhook"* && $out == *"denied the request"*) ]] || {
+    keep=$(gt_raw dry-run) && printf '%s\n' "$out" >"$keep"
+    say "couldnt dry-run the manifest on the cluster, kubectl exited $rc, its output is in ${keep:-no file}"
+    return 1
+  }
   jq -cn --argjson rc "$rc" --arg out "$out" '{dry_run_exit: $rc, dry_run_output: $out}'
 }
 
@@ -164,29 +195,84 @@ probe_components() {
     { say "couldnt read the cluster's Deployments, the answer lists none"; return 1; }
 }
 
+# probe_storage_class takes a kubeconfig, namespace and a claim, and prints the claim, the cluster's StorageClasses, the claim's events, and a claim naming no class
+# as a server-side dry-run gives it back, with the class the DefaultStorageClass admission named, nothing of the dry-run is stored
+# the claim is one nothing mounts, so its class never makes a disk, and a server-side dry-run of a class checks its schema only, never its parameters,
+# so its fact says dry-run, not built live, the storage-provision probe on setdrift-fixture is the one that has the driver build a disk
+# the claim's events are how the cluster binds it, the PV controller's WaitForFirstConsumer for a claim it holds for a Pod, a provisioning event for one it doesnt,
+# so a claim of a class that exists, with neither yet, isnt read, and gt_probe reads it again
+probe_storage_class() {
+  local kubeconfig=$1 ns=$2 object=$3 claim uid classes admitted events
+  claim=$(gt_object_json "$kubeconfig" "$ns" "$object") || return 1
+  uid=$(jq -r '.metadata.uid // ""' <<<"$claim") || uid=""
+  [[ $uid =~ ^[A-Za-z0-9-]+$ ]] || { say "couldnt read the uid of $object"; return 1; }
+  classes=$(gt_read "the cluster's StorageClasses" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get storageclass -o json) || return 1
+  # the events about this claim only, by its uid, so an event about another object, or a claim of the same name before, never says how this one binds
+  events=$(gt_read "the events of $object" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get events \
+    --field-selector "involvedObject.kind=PersistentVolumeClaim,involvedObject.name=${object#persistentvolumeclaim/},involvedObject.uid=$uid" -o json) || return 1
+  jq -e '.items | type == "array"' >/dev/null 2>&1 <<<"$events" || { say "couldnt read the events of $object, the answer lists none"; return 1; }
+  if jq -e --argjson classes "$classes" '(.spec.storageClassName // "") as $c | $c != "" and ((.spec.volumeName // "") == "")
+    and ([$classes.items[]? | select(.metadata.name == $c)] | length > 0)' >/dev/null 2>&1 <<<"$claim" &&
+    ! jq -e --arg uid "$uid" '[.items[] | select((.involvedObject.uid // "") == $uid) | .reason // "" | select(test("^(WaitForFirstConsumer|WaitForPodScheduled|Provisioning|ExternalProvisioning|ProvisioningSucceeded)$"))] | length > 0' >/dev/null 2>&1 <<<"$events"; then
+    say "how the cluster binds $object isnt seen yet, it has no binding or provisioning event"
+    return 1
+  fi
+  admitted=$(gt_read "the class a claim naming none is given, by a server-side dry-run" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" \
+    create --dry-run=server -o json -f - <<<'{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "sd-gt-default-class"},
+      "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Gi"}}}}') || return 1
+  jq -cn --argjson claim "$claim" --argjson classes "$classes" --argjson admitted "$admitted" --argjson events "$events" \
+    '{claim: $claim, storageclasses: $classes, admitted: $admitted, events: {items: [$events.items[] | {reason, type, count, uid: (.involvedObject.uid // "")}]}}' ||
+    { say "couldnt read the claim, the classes, the events or the dry-run's answer"; return 1; }
+}
+
+# gt_classes_delete takes a kubeconfig and a namespace of the run, or none for the whole run, and deletes the StorageClasses the run applied for it,
+# found by the run's label and the case's namespace label, each one named for a namespace of the run, sd-gt-<run>-, refusing any other,
+# a class is cluster-scoped, so the namespace's delete never takes it, and the claims of the case are gone first, a class holds no disk of its own
+gt_classes_delete() {
+  local kubeconfig=$1 ns=${2:-} sel out n err
+  sel="$gt_label=$gt_run"
+  if [[ -n $ns ]]; then
+    [[ $ns == sd-gt-$gt_run-* ]] || { say "REFUSED: $ns isnt a namespace of run $gt_run"; return 1; }
+    sel+=",setdrift.io/e2e-namespace=$ns"
+  fi
+  err=$(gt_raw "classes-$gt_run") || return 1
+  out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get storageclass -l "$sel" -o name 2>"$err") || {
+    say "FAILED: couldnt list the StorageClasses of run $gt_run, kubectl's output is in $err"
+    return 1
+  }
+  rm -f "$err"
+  for n in $out; do
+    [[ $n == storageclass.storage.k8s.io/sd-gt-$gt_run-* ]] || { say "REFUSED: $n carries the run's label but isnt named for its namespace"; return 1; }
+    kubectl --kubeconfig "$kubeconfig" --request-timeout=60s delete "$n" --ignore-not-found >/dev/null || { say "FAILED: couldnt delete $n"; return 1; }
+  done
+}
+
 # gt_ns_delete takes a kubeconfig and a namespace of the run and deletes it, waiting until its gone, refusing any other namespace
+# what kubectl says goes to a raw file a failure names, kept, and removed when the delete went well
 gt_ns_delete() {
-  local kubeconfig=$1 ns=$2 out err
-  err=$(gt_tmp)
+  local kubeconfig=$1 ns=$2 out err secs
   [[ $ns == sd-gt-$gt_run-* ]] || { say "REFUSED: $ns isnt a namespace of run $gt_run"; return 1; }
+  err=$(gt_raw "delete-$ns") || return 1
   # clearing finalizers the cases put on their own ConfigMaps, which would hold the namespace terminating, a failed read fails the delete
-  out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get configmap -o name 2>"$err") || {
-    say "FAILED: couldnt read the ConfigMaps of $ns: $(head -1 "$err")"
+  out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get configmap -o name 2>>"$err") || {
+    say "FAILED: couldnt read the ConfigMaps of $ns, kubectl's output is in $err"
     return 1
   }
   local o
   for o in $out; do
-    kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" patch "$o" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null || {
-      say "FAILED: couldnt clear the finalizers of $o in $ns"
+    kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" patch "$o" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>>"$err" || {
+      say "FAILED: couldnt clear the finalizers of $o in $ns, kubectl's output is in $err"
       return 1
     }
   done
-  kubectl --kubeconfig "$kubeconfig" --request-timeout=60s delete ns "$ns" --ignore-not-found --wait=false >/dev/null || return 1
-  kubectl --kubeconfig "$kubeconfig" --request-timeout=60s wait --for=delete "ns/$ns" --timeout="$("$gt" deadline --delete load-balancer)s" >/dev/null 2>&1 || true
+  kubectl --kubeconfig "$kubeconfig" --request-timeout=60s delete ns "$ns" --ignore-not-found --wait=false >/dev/null 2>>"$err" ||
+    { say "FAILED: couldnt delete $ns, kubectl's output is in $err"; return 1; }
+  secs=$("$gt" deadline --delete load-balancer) || return 1
+  # the call's deadline is past the wait's own, so a slow delete is never cut and read as still there
+  E2E_CLI_DEADLINE=$((secs + 60)) kubectl --kubeconfig "$kubeconfig" --request-timeout=60s wait --for=delete "ns/$ns" --timeout="${secs}s" >/dev/null 2>&1 || true
   # checking its gone with a read that must succeed, an error, like a lost connection, is never read as gone
-  out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ns "$ns" --ignore-not-found -o name 2>"$err") || {
-    say "FAILED: couldnt read whether $ns is gone: $(head -1 "$err")"
-    rm -f "$err"
+  out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ns "$ns" --ignore-not-found -o name 2>>"$err") || {
+    say "FAILED: couldnt read whether $ns is gone, kubectl's output is in $err"
     return 1
   }
   rm -f "$err"
@@ -199,11 +285,12 @@ gt_ns_delete() {
 # it fails when the namespace cant be read, so a failed read never leaves the sweep blind
 gt_record() {
   local kubeconfig=$1 ns=$2 record=$3 out err
-  err=$(gt_tmp)
+  err=$(gt_raw "record-$ns") || return 1
   out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get services,ingresses -o json 2>"$err") || {
-    say "FAILED: couldnt read the Services and Ingresses of $ns to record them: $(head -1 "$err")"
+    say "FAILED: couldnt read the Services and Ingresses of $ns to record them, kubectl's output is in $err"
     return 1
   }
+  rm -f "$err"
   jq -r '.items[] | if .kind == "Service" then select(.spec.type == "LoadBalancer")
       | "uid \(.metadata.uid)", ((.status.loadBalancer.ingress // [])[] | select(.ip) | "ip \(.ip)")
     else (.metadata.annotations // {}) | to_entries[]
@@ -215,9 +302,9 @@ gt_record() {
 # the namespaces go by the run's label, each checked against the run's prefix first, and a list that cant be read fails, never counts as clean
 gt_cleanup_cluster() {
   local kubeconfig=$1 record=$2 ns list fails=0 err
-  err=$(gt_tmp)
-  list=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ns -l "$gt_label=$gt_run" -o jsonpath='{.items[*].metadata.name}' 2>"$err") || {
-    say "FAILED: couldnt list the namespaces of run $gt_run on $kubeconfig: $(head -1 "$err")"
+  err=$(gt_raw cleanup) || return 1
+  list=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ns -l "$gt_label=$gt_run" -o jsonpath='{.items[*].metadata.name}' 2>>"$err") || {
+    say "FAILED: couldnt list the namespaces of run $gt_run on $kubeconfig, kubectl's output is in $err"
     return 1
   }
   for ns in $list; do
@@ -226,10 +313,10 @@ gt_cleanup_cluster() {
     gt_record "$kubeconfig" "$ns" "$record" || { say "FAILED: couldnt record namespace $ns, so it isnt deleted"; fails=$((fails + 1)); continue; }
     gt_ns_delete "$kubeconfig" "$ns" || { say "FAILED: namespace $ns didnt go"; fails=$((fails + 1)); }
   done
+  gt_classes_delete "$kubeconfig" || fails=$((fails + 1))
   # listing the run's namespaces again, so one the run made while this ran, or one that didnt go, isnt missed
-  list=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ns -l "$gt_label=$gt_run" -o name 2>"$err") || {
-    say "FAILED: couldnt list the namespaces of run $gt_run on $kubeconfig again: $(head -1 "$err")"
-    rm -f "$err"
+  list=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ns -l "$gt_label=$gt_run" -o name 2>>"$err") || {
+    say "FAILED: couldnt list the namespaces of run $gt_run on $kubeconfig again, kubectl's output is in $err"
     return 1
   }
   rm -f "$err"
@@ -238,14 +325,31 @@ gt_cleanup_cluster() {
 }
 
 # gt_locked takes a lock folder and a command, and runs the command only while it holds the lock, giving back 2 when another holds it
-# the command runs in a subshell, so however it ends, a failed read or an arithmetic error included, the lock is given back
+# the lock is taken with e2e_mkdir_once, since the mkdir of uutils coreutils, which Ubuntu 26.04 ships, can let two racers both take it
+# it is held in a subshell whose EXIT trap gives it back, so however that ends, a failed read, an arithmetic error, an exit, a ctrl-c, a TERM or a HUP, it is given back
+# a ctrl-c, TERM or HUP that comes while the lock is taken is kept until the trap is set, and the take itself ignores them,
+# so a take is never cut between the mkdir and the trap, which would leave the lock made and held by no one
+# the command runs in a subshell of its own, so a trap it sets never replaces the one that gives the lock back
 gt_locked() {
-  local lock=$1 rc=0
+  local lock=$1
   shift
-  mkdir "$lock" 2>/dev/null || return 2
-  ("$@") || rc=$?
-  rmdir "$lock" 2>/dev/null || { say "FAILED: couldnt give the lock $lock back"; return 1; }
-  return "$rc"
+  (
+    sig=0
+    trap 'sig=130' INT
+    trap 'sig=143' TERM
+    trap 'sig=129' HUP
+    (trap '' INT TERM HUP && e2e_mkdir_once "$lock") || exit "$((sig ? sig : 2))"
+    # the trap reads a global of the subshell, since bash drops the function's locals before an EXIT trap runs
+    gt_lock_held=$lock
+    trap 'rmdir "$gt_lock_held" 2>/dev/null || { say "FAILED: couldnt give the lock $gt_lock_held back"; exit 1; }' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    ((sig == 0)) || exit "$sig"
+    rc=0
+    ("$@") || rc=$?
+    exit "$rc"
+  )
 }
 
 # gt_count takes a folder and prints how many files it holds, one a slot or a vCPU, failing when the folder isnt there

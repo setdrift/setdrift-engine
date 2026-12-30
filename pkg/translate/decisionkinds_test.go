@@ -3,6 +3,7 @@
 package translate
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
@@ -30,15 +32,22 @@ var decisionKinds = []struct {
 	{"shared-claim/shop/data", [][]string{{LeaveOut}, {SharedFile, LeaveOut}, {AsIs, LeaveOut}, {SharedFile, AsIs, LeaveOut}, {AsIs}, {SharedFile, AsIs}}},
 	{"identity-trace/shop/web", [][]string{{NoIdentity}}},
 	{"exposure/shop/web", [][]string{{Internal, External}}},
+	{ExposureOverrideFeature + "Service/shop/web", [][]string{{KeepSource, AcceptPublic}}},
 	{RangesFeature, [][]string{{targetprofile.KeepRanges, targetprofile.AssignRanges}}},
 	{NodeProvisionerFeature, [][]string{{Equivalent, LeaveOut}}},
+	{DefaultClassFeature, [][]string{{AddDefault, AsIs}}},
+	{LoadBalancerClassFeature, [][]string{lbOptions(platform.EKS)}},
 	{"object/Widget/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"cloud-resource/Bucket/shop/web", [][]string{{KeepSource, LeaveOut}, {KeepSource, Equivalent, LeaveOut}}},
 	{NetworkPolicyFeature, [][]string{{Require, AcceptUnenforced}}},
 	{PolicyKindFeature("ciliumnetworkpolicy.cilium.io"), [][]string{{Require, AcceptUnenforced, LeaveOut}}},
 	{"storage/fast", [][]string{{LeaveOut}}},
-	{"storage-floor/fast", [][]string{{BelowSource, LeaveOut}}},
+	{"storage-encryption/fast", [][]string{{Encrypted, AccountDefault}}},
+	{"builtin-class/fast", [][]string{{LeaveOut}}},
+	{"storage-floor/fast", [][]string{{BelowSource, LeaveOut}, {BelowSource}}},
 	{"storage-per-gib/fast", [][]string{{BelowSource, LeaveOut}}},
+	{"storage-min-size/fast", [][]string{{AsIs, LeaveOut}, {AsIs}}},
+	{"storage-tier/fast", [][]string{{WithNodes, BelowSource, LeaveOut}, {WithNodes, LeaveOut}}},
 	{"storage-built/fast", [][]string{{Equivalent, LeaveOut}}},
 	{"identity/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"identity-store/shop/web", [][]string{{KeepSource, LeaveOut}}},
@@ -46,10 +55,42 @@ var decisionKinds = []struct {
 	{"service-access/shop/web", [][]string{{Internal, External, LeaveOut}, {Internal, LeaveOut}}},
 	{"ingress-access/shop/web", [][]string{{Internal, External, LeaveOut}, {Internal, LeaveOut}, {LeaveOut, AcceptUnenforced}}},
 	{"source-ranges/shop/web", [][]string{{RangesOnly, WithNetwork}}},
+	{"target-access/Service/shop/web", [][]string{{Internal, AsWritten, DropKeys}}},
+	{"target-access/Ingress/shop/web", [][]string{{Internal, AsWritten, DropKeys}}},
+	{"target-ranges/Ingress/shop/web", [][]string{{WriteRanges, LeaveOut}}},
 	{"https-only/Service/shop/web", [][]string{{LeaveOut, AllowPlain}}},
 	{"https-only/Ingress/shop/web", [][]string{{LeaveOut, AllowPlain}, {Equivalent, AllowPlain}}},
 	{"default-deny/Deployment/shop/web", [][]string{{Equivalent, AcceptUnenforced}}},
 	{"secret-files/shop/orders", [][]string{{AsIs, LeaveOut}}},
+	{"storage-attributes/fast", [][]string{{AsIs, LeaveOut}}},
+	{"node-exclusion/Deployment/shop/web", [][]string{{AsIs, LeaveOut}}},
+	{"secret-identity/SecretProviderClass/shop/orders", [][]string{{Equivalent, LeaveOut}, {KeepSource, Equivalent, LeaveOut}, {AsIs, LeaveOut}}},
+}
+
+// lbOptions takes a platform and gives back the load balancer class decision's options for it, the names of its kinds of cluster that serve a class, read from the capability map, and none
+func lbOptions(d platform.Distribution) []string {
+	m, err := capability.Load()
+	if err != nil {
+		panic(err)
+	}
+	var out []string
+	for _, v := range m.For(d).Variants {
+		if cmp.Or(v.LoadBalancerClass, m.For(d).Translate.LoadBalancer.Class) != "" {
+			out = append(out, v.Name)
+		}
+	}
+	return append(out, NoLoadBalancerClass)
+}
+
+// check that a load balancer class choice that isn't one of the entry's kinds of cluster is refused, though other decisions take it
+func TestLoadBalancerClassChoiceNotOffered(t *testing.T) {
+	dir := t.TempDir()
+	if err := WriteDecisions(dir, []Decision{{Feature: LoadBalancerClassFeature, What: "shop/web", Options: lbOptions(platform.EKS), Choose: KeepSource}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadDecisions(dir); err == nil || !strings.Contains(err.Error(), "choose must be auto-mode, standard, none") {
+		t.Errorf("got %v, want EKS's kinds of cluster named", err)
+	}
 }
 
 // check that every option of every decision kind, written to translate-decisions.yaml and chosen there, reads back as chosen, so no decision is one the user can't answer
@@ -124,8 +165,18 @@ func TestDecisionKindsListed(t *testing.T) {
 			switch name {
 			case "RangesFeature":
 				prefix = RangesFeature
+			case "ExposureOverrideFeature":
+				prefix = ExposureOverrideFeature
 			case "NodeProvisionerFeature":
 				prefix = NodeProvisionerFeature
+			case "DefaultClassFeature":
+				prefix = DefaultClassFeature
+			case "LoadBalancerClassFeature":
+				prefix = LoadBalancerClassFeature
+			case "TargetAccessFeature":
+				prefix = TargetAccessFeature
+			case "TargetRangesFeature":
+				prefix = TargetRangesFeature
 			case "NetworkPolicyFeature", "PolicyKindFeature":
 				prefix = NetworkPolicyFeature
 			case "ingressFeature":

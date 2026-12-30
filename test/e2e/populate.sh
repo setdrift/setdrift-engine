@@ -19,6 +19,8 @@ platform=${E2E_PLATFORM:-eks}
 # sourcing e2e-lib.sh for retry, kc, the gates and diag_dump
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
 # shellcheck source=fixture-lib.sh
 source "$here/fixture-lib.sh"
 e2e_ctx=$context
@@ -36,7 +38,7 @@ on_exit() {
   ((rc == 0)) || diag_dump populate
   exit "$rc"
 }
-trap on_exit EXIT
+e2e_traps on_exit
 
 # tool takes a name, a namespace and its CRDs, and succeeds when the run may install it, always off a fixture run
 # on a fixture run a tool the fixture already runs is skipped, and named in skipped.txt of the run's folder

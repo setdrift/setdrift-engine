@@ -1,0 +1,27 @@
+# an AKS App Configuration provider object, kept as written by keep-source on EKS, where its controller still makes the ConfigMap the Deployment reads
+# gap hunt 1, AKS-26 (high) and GKE-36 (low), owner decision 11 of 12-29
+id: objects/aks-appconfig-keep-source
+covers: [PK1]
+source:
+  cloud: azure
+  needs: [appconfig-provider-2.6.10, workload-identity, test-appconfig-shop]
+  manifest: source.yaml
+probe: pod-env-keys
+reads:
+  source:
+    - the ConfigMap shop-config's key names and its controller ownerReference, and the Pod's phase (never the values)
+  target:
+    - the same on EKS with the provider's chart installed, after keep-source
+expect:
+  source: {phase: Running, ownerKind: AzureAppConfigurationProvider}
+  evidence:
+    - Azure/AppConfiguration-KubernetesProvider@v2.6.10 internal/controller/appconfigurationprovider_controller.go:402 (its ConfigMap is owned by the object)
+    - Azure/AppConfiguration-KubernetesProvider@v2.6.10 internal/controller/appconfigurationprovider_controller.go:457
+translate:
+  targets: [eks]
+  args: [--mode, match]
+  decisions: {object/AzureAppConfigurationProvider/shop/config: [keep-source]}
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

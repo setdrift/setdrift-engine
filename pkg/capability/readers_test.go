@@ -178,6 +178,7 @@ func TestUnknownSourceExternal(t *testing.T) {
 }
 
 // check that the AWS scheme matches only as written, the Load Balancer Controller errors on any other spelling, so a case variant is a decision
+// a live Service naming no class was built by the legacy provider, which doesn't read the scheme, so internal alone is public there
 func TestAWSSchemeExact(t *testing.T) {
 	m, err := Load()
 	if err != nil {
@@ -185,6 +186,10 @@ func TestAWSSchemeExact(t *testing.T) {
 	}
 	for v, want := range map[string]string{"internet-facing": "external", "internal": "internal", "Internet-Facing": "", "Internal": "", "INTERNAL": ""} {
 		for _, cls := range []string{"", "service.k8s.aws/nlb"} {
+			want := want
+			if cls == "" && v == "internal" {
+				want = "external"
+			}
 			if got, by := m.ServiceExposure(cls, map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": v}, platform.EKS); got != want {
 				t.Errorf("scheme %q, class %q: got %q by %s, want %q", v, cls, got, by, want)
 			}
@@ -215,7 +220,7 @@ func TestExposureWhy(t *testing.T) {
 		{"held private addresses", platform.EKS, "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses": "10.0.0.5"}, Components{Known: true}, "which picks the private addresses of an internal load balancer"},
 		{"held Azure subnet", platform.AKS, "", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal-subnet": "apps"}, Components{Known: true}, "which picks the subnet of an internal load balancer"},
 		{"held GKE internal key", platform.GKE, "", map[string]string{"networking.gke.io/internal-load-balancer-allow-global-access": "true"}, Components{Known: true}, "which sets up an internal load balancer, like its subnet or global access"},
-		{"Auto Mode listed", platform.EKS, "", nil, Components{Known: true, Names: []string{"eks-auto-mode-load-balancing"}}, "The source runs EKS Auto Mode, which gives a Service with no class the class eks.amazonaws.com/nlb"},
+		{"Auto Mode listed", platform.EKS, "", nil, Components{Known: true, Names: []string{"eks-auto-mode-load-balancing"}}, "The source runs EKS Auto Mode, and its docs don't say how it sets a Service's class. With eks.amazonaws.com/nlb it reads differently"},
 		{"empty value", platform.AKS, "", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": ""}, Components{Known: true}, "is empty, a value SetDrift doesn't know"},
 		{"keys disagree", platform.EKS, "", map[string]string{scheme: "internet-facing", legacy: "true"}, Components{Known: true}, "Its annotations " + scheme + " and " + legacy + " disagree"},
 		{"keys disagree on a class", platform.EKS, "service.k8s.aws/nlb", map[string]string{scheme: "internal", legacy: "false"}, Components{Known: true}, "disagree"},
@@ -224,7 +229,6 @@ func TestExposureWhy(t *testing.T) {
 		{"unknown type", platform.EKS, "", map[string]string{lbcType: "alb"}, Components{Known: true}, "a load balancer type SetDrift doesn't know"},
 		{"unknown family key", platform.EKS, "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-zz-new": "a"}, Components{Known: true}, "It carries service.beta.kubernetes.io/aws-load-balancer-zz-new, a load balancer annotation SetDrift doesn't know"},
 		{"webhook, components unknown", platform.EKS, "", nil, Components{}, "The export didn't read the whole cluster, so SetDrift can't tell if the AWS Load Balancer Controller runs there"},
-		{"webhook, controller listed", platform.EKS, "", nil, Components{Known: true, Names: []string{"aws-load-balancer-controller"}}, "The source runs the AWS Load Balancer Controller"},
 		{"unknown source key", platform.Unknown, "", map[string]string{"networking.gke.io/load-balancer-type": "External"}, Components{}, "The export doesn't say which cloud it came from"},
 		{"unknown source class", platform.Unknown, "networking.gke.io/l4-regional-external", nil, Components{}, "The export doesn't say which cloud it came from"},
 	}
@@ -330,7 +334,7 @@ func TestInternalKeysNeverSettings(t *testing.T) {
 	}
 }
 
-// check that a Service taking EKS's public default is a decision when the AWS Load Balancer Controller's webhook may give it the controller's internal class, the profile lists the controller or the components aren't known
+// check that a Service taking EKS's public default is a decision when the components aren't known, and public in a snapshot with the AWS Load Balancer Controller, whose webhook gives a class only on create
 // with the components known and no controller, the in-tree default stands, a scheme still decides, and other clouds have no such webhook
 func TestServiceExposureClassMutator(t *testing.T) {
 	m, err := Load()
@@ -346,10 +350,10 @@ func TestServiceExposureClassMutator(t *testing.T) {
 		comps Components
 		want  string
 	}{
-		{"EKS no annotations, controller listed", platform.EKS, nil, lbc, ""},
+		{"EKS no annotations, controller listed", platform.EKS, nil, lbc, "external"},
 		{"EKS no annotations, components unknown", platform.EKS, nil, unknown, ""},
 		{"EKS no annotations, no controller", platform.EKS, nil, none, "external"},
-		{"EKS type nlb, controller listed", platform.EKS, map[string]string{lbcType: "nlb"}, lbc, ""},
+		{"EKS type nlb, controller listed", platform.EKS, map[string]string{lbcType: "nlb"}, lbc, "external"},
 		{"EKS type nlb, components unknown", platform.EKS, map[string]string{lbcType: "nlb"}, unknown, ""},
 		{"EKS type nlb, no controller", platform.EKS, map[string]string{lbcType: "nlb"}, none, "external"},
 		{"EKS health check, components unknown", platform.EKS, map[string]string{"service.beta.kubernetes.io/aws-load-balancer-healthcheck-path": "/healthz"}, unknown, ""},
@@ -437,6 +441,141 @@ func TestTypeControllerNotRunning(t *testing.T) {
 	// a live Service is read as it runs, whatever ran
 	if x, _ := m.ServiceExposure("", ann, platform.EKS); x != "external" {
 		t.Errorf("live: got %q, want external", x)
+	}
+}
+
+// check that a written Service naming no class reads internal on EKS only when every controller that may serve it builds it internal, the legacy provider reading only aws-load-balancer-internal
+func TestWrittenExposureEKS(t *testing.T) {
+	t.Parallel()
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const scheme, legacy = "service.beta.kubernetes.io/aws-load-balancer-scheme", "service.beta.kubernetes.io/aws-load-balancer-internal"
+	cases := []struct {
+		name string
+		cls  string
+		ann  map[string]string
+		want string
+	}{
+		{"the scheme alone, public on the legacy provider", "", map[string]string{scheme: "internal"}, ""},
+		{"both keys", "", map[string]string{scheme: "internal", legacy: "true"}, "internal"},
+		{"public everywhere", "", map[string]string{scheme: "internet-facing"}, "external"},
+		{"type nlb with the legacy key false", "", map[string]string{lbcType: "nlb", scheme: "internal", legacy: "false"}, ""},
+		{"type external, the controller's", "", map[string]string{lbcType: "external"}, "internal"},
+		{"type external with the scheme public", "", map[string]string{lbcType: "external", scheme: "internet-facing"}, "external"},
+		{"Auto Mode's class", "eks.amazonaws.com/nlb", map[string]string{scheme: "internal"}, "internal"},
+		{"a class SetDrift doesn't know", "acme.com/public-lb", nil, ""},
+	}
+	for _, c := range cases {
+		if got, by := m.WrittenExposure(c.cls, c.ann, platform.EKS); got != c.want {
+			t.Errorf("%s: %q (%s), want %q", c.name, got, by, c.want)
+		}
+	}
+	// a public default with a family key SetDrift doesn't know is never taken, the key may change what the provider builds
+	if got, by := m.WrittenExposure("", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-zz-new-spelling": "x"}, platform.AKS); got != "" {
+		t.Errorf("an unknown AKS key: %q (%s), want it unread", got, by)
+	}
+	if got := m.GatewayExposure("gke-l7-rilb", platform.GKE); got != "internal" {
+		t.Errorf("gke-l7-rilb: %q", got)
+	}
+	if got := m.GatewayExposure("gke-l7-rilb", platform.EKS); got != "" {
+		t.Errorf("gke-l7-rilb on EKS: %q", got)
+	}
+}
+
+// check that a Service naming no class is read by what the source's own cloud provider builds when no class mutator may run there
+// the legacy AWS provider reads only aws-load-balancer-internal, and no provider reads another cloud's key, with the components unknown the secure reading stands
+func TestSourceExposureProvider(t *testing.T) {
+	t.Parallel()
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const scheme, legacy, gkeType, azInternal = "service.beta.kubernetes.io/aws-load-balancer-scheme", "service.beta.kubernetes.io/aws-load-balancer-internal", "networking.gke.io/load-balancer-type", "service.beta.kubernetes.io/azure-load-balancer-internal"
+	none, lbc, auto, unknown := Components{Known: true}, Components{Known: true, Names: []string{"aws-load-balancer-controller"}}, Components{Known: true, Names: []string{"eks-auto-mode-load-balancing"}}, Components{}
+	cases := []struct {
+		name  string
+		from  platform.Distribution
+		ann   map[string]string
+		comps Components
+		want  string
+	}{
+		{"EKS scheme internal, no controller", platform.EKS, map[string]string{scheme: "internal"}, none, "external"},
+		{"EKS scheme internal and legacy true, no controller", platform.EKS, map[string]string{scheme: "internal", legacy: "true"}, none, "internal"},
+		{"EKS legacy true, no controller", platform.EKS, map[string]string{legacy: "true"}, none, "internal"},
+		{"EKS scheme internal, controller listed", platform.EKS, map[string]string{scheme: "internal"}, lbc, "external"},
+		{"EKS scheme internal, Auto Mode listed", platform.EKS, map[string]string{scheme: "internal"}, auto, ""},
+		{"EKS scheme internal, components unknown", platform.EKS, map[string]string{scheme: "internal"}, unknown, "internal"},
+		{"EKS type external, scheme internal, no controller", platform.EKS, map[string]string{lbcType: "external", scheme: "internal"}, none, "internal"},
+		{"EKS GKE Internal, no controller", platform.EKS, map[string]string{gkeType: "Internal"}, none, "external"},
+		{"AKS GKE Internal", platform.AKS, map[string]string{gkeType: "Internal"}, unknown, "external"},
+		{"AKS its own internal", platform.AKS, map[string]string{azInternal: "true", gkeType: "Internal"}, unknown, "internal"},
+		{"GKE Azure internal", platform.GKE, map[string]string{azInternal: "true"}, none, "external"},
+		{"GKE AWS scheme internal", platform.GKE, map[string]string{scheme: "internal"}, unknown, "external"},
+		{"GKE its own Internal", platform.GKE, map[string]string{gkeType: "Internal"}, none, "internal"},
+	}
+	for _, c := range cases {
+		if got, by, _ := m.SourceExposure("", c.ann, c.from, c.comps); got != c.want {
+			t.Errorf("%s: %q (%s), want %q", c.name, got, by, c.want)
+		}
+	}
+}
+
+// check that two classes' parameters are the same either way round with their names in any case, AKS's skuname for skuName, Azure's storageaccounttype too, and not with another value, another name or one more
+func TestSameParams(t *testing.T) {
+	want := map[string]string{"skuName": "StandardSSD_LRS"}
+	for name, c := range map[string]struct {
+		got  map[string]string
+		same bool
+	}{
+		"as written":     {map[string]string{"skuName": "StandardSSD_LRS"}, true},
+		"lowercase":      {map[string]string{"skuname": "StandardSSD_LRS"}, true},
+		"another value":  {map[string]string{"skuname": "StandardSSD_ZRS"}, false},
+		"one more":       {map[string]string{"skuname": "StandardSSD_LRS", "networkAccessPolicy": "DenyAll"}, false},
+		"another name":   {map[string]string{"kind": "StandardSSD_LRS"}, false},
+		"none":           {nil, false},
+		"its other name": {map[string]string{"storageaccounttype": "StandardSSD_LRS"}, true},
+	} {
+		// either way round
+		if got, back := SameParams(c.got, want), SameParams(want, c.got); got != c.same || back != c.same {
+			t.Errorf("%s: %v, %v the other way", name, got, back)
+		}
+	}
+}
+
+// check that a parameter written twice in different cases with different values, skuName and skuname, can't be read, and the tier isn't taken to be the default
+func TestParamConflict(t *testing.T) {
+	params := map[string]string{"skuName": "Premium_ZRS", "skuname": "StandardSSD_LRS"}
+	for range 20 {
+		if v, ok := Param(params, "skuName"); ok || v != "" {
+			t.Fatalf("read %q", v)
+		}
+	}
+	if v, ok := Param(map[string]string{"skuName": "Premium_ZRS", "skuname": "Premium_ZRS"}, "skuName"); !ok || v != "Premium_ZRS" {
+		t.Errorf("the same value twice: %q %v", v, ok)
+	}
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tier, st := m.TierOf("disk.csi.azure.com", params); tier != "" || st != nil {
+		t.Errorf("read as %s", tier)
+	}
+	// the zone parameter, and Azure's skuName under its other name, either way round
+	for _, p := range []map[string]string{
+		{"type": "pd-balanced", "replication-type": "regional-pd", "Replication-Type": "none"},
+		{"skuName": "Premium_ZRS", "storageaccounttype": "Premium_LRS"},
+	} {
+		if tier, _ := m.TierOf("pd.csi.storage.gke.io", p); tier != "" {
+			t.Errorf("%v read as %s", p, tier)
+		}
+		if tier, _ := m.TierOf("disk.csi.azure.com", p); tier != "" {
+			t.Errorf("%v read as %s", p, tier)
+		}
+	}
+	if v, ok := Param(map[string]string{"skuName": "Premium_ZRS"}, "storageaccounttype"); !ok || v != "Premium_ZRS" {
+		t.Errorf("skuName read as storageaccounttype: %q %v", v, ok)
 	}
 }
 

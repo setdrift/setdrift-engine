@@ -5,6 +5,9 @@ covers:
   - LB6
   - eks/translate/loadBalancer/classDefaults
   - eks/markers/loadBalancerClasses
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/variants/autopilot
 source:
   cloud: aws
   needs: [lbc]

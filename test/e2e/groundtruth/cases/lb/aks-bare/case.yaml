@@ -7,7 +7,9 @@ covers:
   - aks/translate/loadBalancer/idleTimeout/default
   - eks/translate/loadBalancer/classKeys
   - eks/translate/loadBalancer/idleTimeout/default
+  - eks/translate/loadBalancer/idleTimeout/set
   - gke/variants/standard
+  - gke/variants/autopilot
 source: {cloud: azure, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:

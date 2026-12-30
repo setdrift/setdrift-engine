@@ -7,8 +7,11 @@ covers:
   - PR2
   - handler//Service
   - aks/variants/azure-cni-overlay
-  - eks/translate/loadBalancer/idleTimeout/sourceDefault
+  - eks/translate/loadBalancer/mutators/service.k8s.aws/nlb
   - keys/eks/load-balancer-class/k8s.aws
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/variants/autopilot
 source:
   cloud: aws
   needs: [lbc, internal-elb-subnets]
@@ -34,6 +37,9 @@ expect:
 translate:
   targets: [aks, gke]
   args: ["--mode", match]
+  # an export of one namespace doesn't show the controller, so translate asks the exposure, answered as the source built it
+  answers:
+    "exposure/{ns}/shop": internal
 meaning: same
 
 # Copyright The SetDrift Authors

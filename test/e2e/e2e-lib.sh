@@ -27,13 +27,32 @@ e2e_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 e2e_fatal='QuotaExceeded|exceeds? (the )?quota|quota exceeded|RequestDisallowedByPolicy|disallowed by policy|ZONE_RESOURCE_POOL_EXHAUSTED|SkuNotAvailable|AllocationFailed|OverconstrainedAllocationRequest|AuthorizationFailed|InvalidAuthenticationToken|ExpiredToken|InvalidClientTokenId|AccessDenied|PERMISSION_DENIED|AADSTS|refresh token has expired|You must be logged in|Please run .az login|admission webhook .* denied the request'
 
 # the transient errors of each class, a call is retried only when its error matches its class
-e2e_transient_kube='TLS handshake timeout|connection refused|i/o timeout|no such host|connection reset|unexpected EOF|http2: client connection lost|server is currently unable to handle the request|etcdserver: (request timed out|leader changed)|Too Many Requests|failed calling webhook|no endpoints available for service|context deadline exceeded|Client\.Timeout exceeded|request canceled|the object has been modified|Internal error occurred|ServiceUnavailable|net/http: timeout|connection timed out|the server was unable to return a response|ensure CRDs are installed first|no matches for kind|the server could not find the requested resource|unable to recognize'
+e2e_transient_kube='TLS handshake timeout|connection refused|i/o timeout|no such host|connection reset|unexpected EOF|http2: client connection lost|server is currently unable to handle the request|etcdserver: (request timed out|leader changed)|Too Many Requests|failed calling webhook|no endpoints available for service|context deadline exceeded|Client\.Timeout exceeded|request canceled|the object has been modified|Internal error occurred|ServiceUnavailable|net/http: timeout|connection timed out|the server was unable to return a response|ensure CRDs are installed first|no matches for kind|the server could not find the requested resource|unable to recognize|error looking up service account [^ ]+: serviceaccount "default" not found'
 e2e_transient_helm="$e2e_transient_kube|failed to fetch|failed to download|could not download|another operation \(install/upgrade/rollback\) is in progress"
 e2e_transient_az='\(429\)|TooManyRequests|Too Many Requests|InternalServerError|ServiceUnavailable|GatewayTimeout|BadGateway|AnotherOperationInProgress|OperationNotAllowed.*in progress|PrincipalNotFound|does not exist in the directory|No subscriptions found|RetryableError|Connection aborted|Connection reset|timed out|Max retries exceeded|RemoteDisconnected'
 e2e_transient_gcloud='concurrent policy changes|operation .* (is )?(currently|already) (running|in progress)|already an operation|FAILED_PRECONDITION|code=429|\[429\]|Error 429|code=503|\[503\]|Error 503|UNAVAILABLE|Internal error|try again|Connection reset|timed out'
 e2e_transient_aws='Throttling|RequestLimitExceeded|TooManyRequests|ServiceUnavailable|InternalError|InternalFailure|Could not connect to the endpoint|Read timeout|Connection was closed'
+# e2e_cut is what e2e_timed says when its limit cut a call, in any class a cut is retried once with a fresh deadline, never more, see retry
+e2e_cut='took over [0-9]+s and was stopped'
 # a download of a pinned input, curl's 5xx, 429 and 408 answers and its network errors by exit code, and helm pull's, never a 404 or a bad digest
 e2e_transient_fetch='returned error: (5[0-9][0-9]|429|408)|curl: \((5|6|7|16|18|28|35|52|55|56|92)\)|failed to fetch|failed to download|could not download|5[0-9][0-9] [A-Z][a-z]+|TLS handshake timeout|connection reset|connection refused|i/o timeout|no such host|unexpected EOF|Client\.Timeout exceeded'
+
+# the errors that say a thing doesnt exist, each cloud's own code, never a bare "not found",
+# which a missing command, profile or subscription says too
+# read by the scripts that source this file
+# shellcheck disable=SC2034
+e2e_cfn_gone='Stack with id [^ ]+ does not exist'
+# shellcheck disable=SC2034
+e2e_az_gone='\((ResourceNotFound|ResourceGroupNotFound|ParentResourceNotFound|NotFound)\)|"code": ?"(ResourceNotFound|NotFound)"|Code: (ResourceNotFound|ResourceGroupNotFound|ParentResourceNotFound)'
+
+# e2e_gcp_gone_of takes a project, a zone or region and the rest of a resource's path, like clusters/shop, and prints the pattern of the error
+# that says that resource doesnt exist, GKE's "Not found: projects/..." or Compute's "The resource 'projects/...' was not found"
+# it names the resource's own project, location and name, so a not found of another zone, region or project, or any other error, is a failed read
+e2e_gcp_gone_of() {
+  local path
+  path=$(printf 'projects/%s/(zones|regions|locations)/%s/%s' "$1" "$2" "$3" | sed 's/\./\\./g')
+  printf "(Not found: |The resource ')%s([.' ]|\$)" "$path"
+}
 
 # the namespaces the fixtures make, which a fixture run renames sd-e2e-<run>-<name> so they are its own and easy to tell apart
 e2e_fixture_namespaces="sd-apps sd-ssa sd-imperative sd-flux sd-argo sd-helm sd-identity"
@@ -70,7 +89,7 @@ e2e_reads_stdin() {
 # stdin is kept in a file first, so a retried kubectl apply -f - gets its input again
 # only short calls go through it, never an outer wait like helm --wait or kubectl wait, which would retry for their whole timeout
 retry() {
-  local cls=$1 limit=$2 pattern end attempt=0 pause=${E2E_RETRY_FIRST_PAUSE:-5} rc err input=""
+  local cls=$1 limit=$2 pattern end attempt=0 pause=${E2E_RETRY_FIRST_PAUSE:-5} rc err input="" cuts=0
   shift 2
   [[ ${1:-} == -- ]] && shift
   case $cls in
@@ -103,6 +122,24 @@ retry() {
       cat "$err" >&2
       rm -f "$err" ${input:+"$input"}
       return 0
+    fi
+    # checking if a ctrl-c stopped it, if so it is never tried again, the run is going to its cleanup
+    if ((rc == 130 || rc == 131)); then
+      cat "$err" >&2
+      rm -f "$err" ${input:+"$input"}
+      return "$rc"
+    fi
+    # checking if the deadline cut it, if so it gets one more try whatever the class and the time left, and a second cut fails
+    if grep -qE "$e2e_cut" "$err"; then
+      cuts=$((cuts + 1))
+      cat "$err" >&2
+      if ((cuts > 1)); then
+        say "cut by its deadline again, not retried: $(printf '%s ' "$@" | cut -c1-80)"
+        rm -f "$err" ${input:+"$input"}
+        return "$rc"
+      fi
+      say "cut by its deadline, trying once more: $(printf '%s ' "$@" | cut -c1-80)"
+      continue
     fi
     # checking if the error is one no retry fixes, or isnt transient for the class, or the deadline would pass, if so it fails now
     if grep -qiE "$e2e_fatal" "$err" || ! grep -qE "$pattern" "$err" || (( $(date +%s) + pause > end )); then
@@ -247,9 +284,23 @@ e2e_unlock() {
   e2e_lock_dir=""
 }
 
+# e2e_spare_file holds the process ids of the helpers a cleanup still needs, one a line, which the watchdog spares, see e2e_spare
+e2e_spare_file=${TMPDIR:-/tmp}/sd-e2e-spare.$$
+
+# e2e_spare takes the process id of a helper the cleanup still needs, like caffeinate, and keeps it from the watchdog's stop of the run,
+# the watchdog reads the file when it fires, so a helper started after it is spared too, and the cleanup removes the file
+e2e_spare() {
+  echo "$1" >>"$e2e_spare_file"
+}
+
 # e2e_stay_awake keeps the Mac awake while the run lives, since traps dont run while it sleeps and a cluster bills on
+# its process id is e2e_awake_pid, which the watchdog spares, so the Mac stays awake through the cleanup
 e2e_stay_awake() {
-  command -v caffeinate >/dev/null && { caffeinate -dims -w $$ & } 2>/dev/null
+  if command -v caffeinate >/dev/null; then
+    caffeinate -dims -w $$ 2>/dev/null &
+    e2e_awake_pid=$!
+    e2e_spare "$e2e_awake_pid"
+  fi
   return 0
 }
 
@@ -257,8 +308,12 @@ e2e_stay_awake() {
 # the cleanup reads e2e_signal, so ctrl-c skips the 15-minute minimum and goes straight to deleting
 e2e_traps() {
   e2e_signal=""
+  # the EXIT trap ignores INT and TERM first, so a signal in the cleanup's first lines cant end the run with no cleanup,
+  # and hands the cleanup the status the run exited with, which local rc=$? reads
+  # e2e_shielded tells e2e_timed, here and in the scripts the cleanup runs, that ctrl-c is ignored, and a spare file no watchdog reads goes here
   # shellcheck disable=SC2064
-  trap "$1" EXIT
+  # the if keeps set -e from ending the trap on a failed status, and in either branch the cleanup starts with that status as its $?
+  trap "e2e_exit_rc=\$?; trap '' INT TERM; export e2e_shielded=1; [[ -n \${e2e_watchdog_pid:-} ]] || rm -f \"\$e2e_spare_file\"; if (exit \$e2e_exit_rc); then $1; else $1; fi" EXIT
   trap 'e2e_signal=INT; exit 130' INT
   trap 'e2e_signal=TERM; exit 143' TERM
 }
@@ -282,7 +337,11 @@ e2e_cleanup_begins() {
   set +e
   trap - EXIT
   trap '' INT TERM
+  export e2e_shielded=1
   if [[ -n ${e2e_watchdog_pid:-} ]]; then kill -TERM "$e2e_watchdog_pid" 2>/dev/null; e2e_watchdog_pid=""; fi
+  rm -f "$e2e_spare_file"
+  # the watchdog no longer bounds the run, so every cloud call of the cleanup gets a deadline of its own, see e2e_bound_clis
+  e2e_bound_clis "${e2e_cli_limit:-3600}"
   say "cleaning up, ctrl-c is ignored until it ends so nothing is left billing"
 }
 
@@ -307,14 +366,18 @@ e2e_eks_nlb_class() {
 # sd-aws-fixture-eks, runs ebs.csi.aws.com, it never guesses, so it fails when a CSIDriver cant be read, when the cluster has neither,
 # and when it has both, since then which one serves the run's nodes cant be told
 e2e_eks_ebs_provisioner() {
-  local d out found=()
+  local d out all found=()
   for d in ebs.csi.aws.com ebs.csi.eks.amazonaws.com; do
     out=$(kubectl --context "$1" --request-timeout=20s get csidriver "$d" --ignore-not-found -o name) || { say "couldn't read the CSIDriver $d of $1"; return 1; }
     [[ -z $out ]] || found+=("$d")
   done
   case ${#found[@]} in
     1) echo "${found[0]}" ;;
-    0) say "$1 has no EBS CSIDriver, neither ebs.csi.aws.com nor ebs.csi.eks.amazonaws.com, so no claim of the run would be bound"; return 1 ;;
+    0)
+      all=$(kubectl --context "$1" --request-timeout=20s get csidriver -o name 2>/dev/null | sed 's|.*/||' | tr '\n' ' ') || all=""
+      say "$1 has no EBS CSIDriver, neither ebs.csi.aws.com nor ebs.csi.eks.amazonaws.com, the CSIDrivers it has are: ${all:-none}"
+      say "a per-run EKS Auto Mode cluster may not show ebs.csi.eks.amazonaws.com as a CSIDriver object, if so the provisioner can't be read from it, so no claim of the run would be bound"
+      return 1 ;;
     *) say "$1 has both EBS CSIDrivers, so which one serves the run's nodes can't be told"; return 1 ;;
   esac
 }
@@ -329,49 +392,217 @@ e2e_claims_bound() {
   done
 }
 
+# e2e_read takes a pattern of the errors that say the thing doesnt exist, empty for a list, and a command that reads a cloud
+# it prints what the read prints and returns 0, returns 3 when the cloud says the thing doesnt exist, and 1 when it cant be read,
+# so a failed read never passes as gone or as an empty list, any other error is tried again within e2e_deadline's limit,
+# except one no retry fixes, see e2e_fatal, and the last error is printed in full
+e2e_read() {
+  local gone=$1 end left pause=${E2E_RETRY_FIRST_PAUSE:-5} err out
+  shift
+  end=$(( $(date +%s) + ${E2E_CLI_DEADLINE:-120} ))
+  err=$(mktemp)
+  while :; do
+    left=$((end - $(date +%s)))
+    if out=$(E2E_CLI_DEADLINE=$((left > 0 ? left : 1)) e2e_deadline "$@" 2>"$err"); then
+      cat "$err" >&2
+      rm -f "$err"
+      [[ -z $out ]] || printf '%s\n' "$out"
+      return 0
+    fi
+    if [[ -n $gone ]] && grep -qE "$gone" "$err"; then
+      rm -f "$err"
+      return 3
+    fi
+    if grep -qiE "$e2e_fatal" "$err" || (( $(date +%s) + pause >= end )); then break; fi
+    sleep "$pause"
+    pause=$((pause * 2 > 30 ? 30 : pause * 2))
+  done
+  cat "$err" >&2
+  rm -f "$err"
+  return 1
+}
+
+# e2e_none_left takes a pattern, empty for every line, and a command that lists what a cleanup may have left, and succeeds only when the list
+# was read and no line of it matches, it prints the lines that match and returns 1, and returns 2 when the list cant be read,
+# so a failed read, like kubectl losing the API server, never passes as nothing left
+e2e_none_left() {
+  local pattern=$1 out rc=0
+  shift
+  out=$("$@") || { say "couldn't read what is left: $(printf '%s ' "$@" | cut -c1-100)"; return 2; }
+  if [[ -n $pattern ]]; then
+    out=$(grep -E "$pattern" <<<"$out") || rc=$?
+    ((rc <= 1)) || return 2
+  fi
+  [[ -n $out ]] || return 0
+  printf '%s\n' "$out"
+  return 1
+}
+
 # e2e_deadline takes a command and runs it with a wall-clock limit of E2E_CLI_DEADLINE seconds, 120 by default, so a hung cloud call
 # can't hold the run, the command fails when the limit cuts it, and it fails before running it when neither timeout nor gtimeout is there
 # timeout runs a program in a process of its own, so a shell function, which only a test's stand-in for a cloud CLI is, runs as it is
 e2e_deadline() {
-  local t rc=0 limit=${E2E_CLI_DEADLINE:-120}
   if [[ $(type -t "$1") == function ]]; then "$@"; return; fi
-  t=$(command -v timeout || command -v gtimeout) || { say "neither timeout nor gtimeout is installed, so $1 can't be given a deadline"; return 1; }
-  "$t" -k 10 "$limit" "$@" || rc=$?
-  # 124 is timeout's status when it stopped the command, 137 when it had to kill it
-  if ((rc == 124 || rc == 137)); then say "FAILED: $1 took over ${limit}s and was stopped: $(printf '%s ' "$@" | cut -c1-100)"; fi
+  e2e_timed "$@"
+}
+
+# e2e_tree_runner is perl that takes a limit in seconds and a program, runs the program and, at the limit or on a TERM, stops every process
+# under it, with TERM, then with KILL 5 seconds later, so a helper the program started never holds the pipe a caller reads
+# it keeps the deadline itself, since timeout, told of a ctrl-c, drops its deadline (BSD) or kills its child 10 seconds on (GNU, -k)
+# it outlives a ctrl-c, which the program still gets from the terminal, so a program that ignores it is still cut at the limit, and then it
+# exits 130, as after a ctrl-c, which retry never retries, else it exits as the program did, or 124 at the limit
+# it keeps the program in the run's process group, never one of its own, which ctrl-c wouldn't reach and where a read of the terminal stops
+# it, so it finds what to stop by walking the tree every second, and after a ctrl-c it stops what the walk saw, like a background helper
+# of a wrapper, which ignores ctrl-c and would hold the pipe once the wrapper ends, a helper that leaves the tree within a second is missed
+# shellcheck disable=SC2089 # perl, passed as one argument
+e2e_tree_runner='
+  use Time::HiRes qw(time alarm);
+  my $limit = shift;
+  # a limit of 0 would disarm the alarm and a negative one kill perl, either way the program would run with no deadline
+  if ($limit !~ /^[0-9]*\.?[0-9]+$/ || $limit < 0.01) { warn "the deadline must be a number of seconds over 0, not $limit\n"; exit 125 }
+  my ($int, @seen) = (0);
+  sub under { map { (under($_), $_) } split " ", `pgrep -P $_[0]` }
+  sub stop {
+    my %all = map { $_ => 1 } under($$), @_;
+    my @all = grep { kill 0, $_ } keys %all;
+    kill "TERM", @all;
+    for (1 .. 50) { waitpid -1, 1; last unless grep { kill 0, $_ } @all; select undef, undef, undef, 0.1 }
+    kill "KILL", grep { kill 0, $_ } @all;
+  }
+  my $pid = fork // exit 125;
+  if (!$pid) { exec { $ARGV[0] } @ARGV or do { warn "cant run $ARGV[0]: $!\n"; exit 127 } }
+  $SIG{INT} = $SIG{QUIT} = sub { $int = $_[0] eq "INT" ? 130 : 131 };
+  $SIG{TERM} = sub { stop(@seen); exit($int || 143) };
+  my $end = time + $limit;
+  # the time left is read again after each walk, which can run past the limit under load, and a wait under 10 ms counts as none left,
+  # since a negative alarm kills perl, which would leave the program running, and one that rounds to 0 disarms the alarm
+  sub arm {
+    my $left = $end - time;
+    if ($left < 0.01) { stop(@seen); exit($int || 124) }
+    alarm($left < 1 ? $left : 1);
+  }
+  $SIG{ALRM} = sub { if (time >= $end) { stop(@seen); exit($int || 124) } @seen = under($$); arm() };
+  arm();
+  waitpid $pid, 0;
+  my $rc = $? & 127 ? 128 + ($? & 127) : $? >> 8;
+  alarm 0;
+  stop(@seen) if $int;
+  exit($int && $rc ? $int : $rc);
+'
+
+# e2e_seconds takes what a limit is for and the limit, and succeeds when it is a whole number of seconds over 0, else it says so and fails,
+# since a limit of 0 means none to timeout and to perl's alarm, and a sleep of 0 or less ends at once
+e2e_seconds() {
+  [[ $2 =~ ^[0-9]+$ ]] && ((10#$2 > 0)) && return 0
+  say "FAILED: $1 must be a whole number of seconds over 0, not '$2'"
+  return 1
+}
+
+# e2e_timed takes a program and its arguments and runs the program with a deadline, E2E_CLI_DEADLINE seconds, else the limit e2e_bound_clis set, else 120
+# it runs the program found on PATH, never a shell function of its name, so a wrapper of e2e_bound_clis can call it
+# with neither timeout nor gtimeout it runs the program with no deadline and warns, since a delete that never runs leaves what it should remove,
+# a run checks for them before it makes anything, see e2e_tools_ready
+e2e_timed() {
+  local t rc=0 limit=${E2E_CLI_DEADLINE:-${e2e_cli_limit:-120}} start
+  e2e_seconds "the deadline of $1" "$limit" || return 125
+  t=$(command -v timeout || command -v gtimeout) || { say "WARNING: neither timeout nor gtimeout is installed, so $1 runs with no deadline"; command "$@"; return; }
+  start=$(date +%s)
+  # outside a cleanup e2e_tree_runner keeps the deadline in the run's process group, so ctrl-c reaches the program, never in a cleanup,
+  # where it runs under timeout in a group of its own, which a second ctrl-c never reaches and timeout stops as a whole
+  if [[ -n ${e2e_shielded:-} ]]; then
+    "$t" -k 10 "$limit" "$@" || rc=$?
+  else
+    perl -e "$e2e_tree_runner" -- "$limit" "$@" || rc=$?
+  fi
+  # 124 is the status of a cut, 137 of a kill after it, and 130 of a cut after a ctrl-c, but a program can exit 124 or be killed
+  # by the OOM killer, so it counts as a cut only once the limit passed
+  if ((rc == 124 || rc == 137 || rc == 130)) && (($(date +%s) - start >= limit)); then
+    if ((rc == 130)); then
+      say "FAILED: $1 was stopped at its ${limit}s deadline after a ctrl-c: $(printf '%s ' "$@" | cut -c1-100)"
+    else
+      say "FAILED: $1 took over ${limit}s and was stopped: $(printf '%s ' "$@" | cut -c1-100)"
+    fi
+  fi
   return "$rc"
 }
 
+# e2e_tools_ready takes the programs a run and its cleanup call, and fails naming each one that isn't installed, so a run checks it before it makes anything
+# it always needs timeout or gtimeout, perl and pgrep, which give every cloud call its deadline, see e2e_timed, since a cleanup missing a tool
+# leaves what it should delete
+e2e_tools_ready() {
+  local t lack=()
+  command -v timeout >/dev/null || command -v gtimeout >/dev/null || lack+=("timeout or gtimeout, from coreutils")
+  for t in perl pgrep "$@"; do type -P "$t" >/dev/null || lack+=("$t"); done
+  ((${#lack[@]} == 0)) && return 0
+  say "the run needs what isn't installed, so nothing was made: ${lack[*]}"
+  return 1
+}
+
+# e2e_bound_clis takes a limit in seconds and gives every az, aws, gcloud and eksctl call of the script from here on a deadline of it, see e2e_timed,
+# and every kubectl and helm call one of at least E2E_KUBE_DEADLINE, 600 by default, which their own waits, like helm's --timeout 5m, fit in,
+# as shell functions of their names, so no call is left out, a call longer by design sets E2E_CLI_DEADLINE for itself
+# it never replaces a function of that name, like a test's stand-in or the region wrapper of cluster.sh
+e2e_bound_clis() {
+  local c
+  e2e_cli_limit=${1:-120}
+  e2e_kube_limit=${E2E_KUBE_DEADLINE:-600}
+  ((e2e_kube_limit >= e2e_cli_limit)) || e2e_kube_limit=$e2e_cli_limit
+  for c in az aws gcloud eksctl; do
+    [[ $(type -t "$c") == function ]] && continue
+    eval "$c() { e2e_timed $c \"\$@\"; }"
+  done
+  for c in kubectl helm; do
+    [[ $(type -t "$c") == function ]] && continue
+    eval "$c() { E2E_CLI_DEADLINE=\${E2E_CLI_DEADLINE:-\$e2e_kube_limit} e2e_timed $c \"\$@\"; }"
+  done
+}
+
+# e2e_bash takes the arguments of bash and runs it with the functions of e2e_bound_clis, for a generated script like RESTORE.md's steps,
+# which would otherwise run its kubectl and helm with no deadline
+e2e_bash() (
+  for c in az aws gcloud eksctl kubectl helm e2e_timed say; do
+    [[ $(type -t "$c") != function ]] || export -f "${c?}"
+  done
+  # shellcheck disable=SC2090 # perl, passed as one argument
+  export e2e_cli_limit e2e_kube_limit e2e_tree_runner
+  bash "$@"
+)
+
 # e2e_watchdog takes a number of seconds and, past it, ends the run the way a ctrl-c would, so its cleanup trap still runs the sweep and the down
 # it stops what the run is waiting on first, every process under the script, since bash runs a trap only once the command it waits on ends
-# e2e_cleanup_begins stops the watchdog, so it never cuts a cleanup
+# e2e_cleanup_begins stops the watchdog, so it never cuts a cleanup, and the watchdog stops its own sleep with it, so nothing of it is left
+# it spares itself and each helper of e2e_spare, like caffeinate, so the Mac stays awake through the cleanup
 e2e_watchdog() {
   local main=$$
+  e2e_seconds "the run's limit" "$1" || return 1
   (
-    trap 'exit 0' TERM
+    s=""
+    trap 'kill "$s" 2>/dev/null; exit 0' TERM
     sleep "$1" &
-    wait $!
+    s=$!
+    wait "$s"
     say "FAILED: the run passed its limit of $1s, stopping it, its cleanup still runs"
+    # the run first, so it goes to its cleanup the moment what it waits on ends, never to its next step
     kill -TERM "$main" 2>/dev/null
     # the watchdog's own process id, which bash 3.2, which macOS ships, has no BASHPID for
-    e2e_kill_tree "$main" "$(exec sh -c 'echo "$PPID"')"
+    e2e_kill_tree "$main" "$(exec sh -c 'echo "$PPID"') $(tr '\n' ' ' <"$e2e_spare_file" 2>/dev/null)"
   ) &
   e2e_watchdog_pid=$!
 }
 
-# e2e_tree takes a process id and the id of a process to spare, and prints the ids of every process under the first, deepest first,
-# but the spared one and its own
+# e2e_tree takes a process id and the ids of the processes to spare, separated by spaces, and prints the ids of every process under the first,
+# deepest first, but the spared ones and their own
 e2e_tree() {
   local c
   for c in $(pgrep -P "$1"); do
-    [[ $c == "$2" ]] && continue
+    [[ " $2 " == *" $c "* ]] && continue
     e2e_tree "$c" "$2"
     echo "$c"
   done
   return 0
 }
 
-# e2e_kill_tree takes a process id and the id of a process to spare, and stops every process under the first, see e2e_tree,
+# e2e_kill_tree takes a process id and the ids of the processes to spare, and stops every process under the first, see e2e_tree,
 # with TERM, then E2E_KILL_GRACE seconds later, 10 by default, with KILL for any still going, like a shell script that defers TERM
 e2e_kill_tree() {
   local pids p
@@ -559,29 +790,28 @@ phase() {
 # nodes, pods everywhere, the describe of every Pod not Ready, events, Helm releases by name, webhooks and their endpoints, node use, the API probes
 # a script can define diag_cloud to add the cloud's view of its cluster, its output goes to cloud.txt
 diag_dump() {
-  local dir=${e2e_keep:-/tmp}/diag/${1:-unnamed} ctx=${e2e_ctx:-} k
+  local dir=${e2e_keep:-/tmp}/diag/${1:-unnamed} ctx=${e2e_ctx:-}
   [[ -n $ctx ]] || return 0
   mkdir -p "$dir"
   say "writing diagnostics of ${1:-run} into $dir"
-  k="kubectl --context $ctx --request-timeout=20s"
   {
-    $k get nodes -o wide
-    $k describe nodes
+    kubectl --context "$ctx" --request-timeout=20s get nodes -o wide
+    kubectl --context "$ctx" --request-timeout=20s describe nodes
   } >"$dir/nodes.txt" 2>&1 || true
-  $k get pods -A -o wide >"$dir/pods.txt" 2>&1 || true
+  kubectl --context "$ctx" --request-timeout=20s get pods -A -o wide >"$dir/pods.txt" 2>&1 || true
   # describing each Pod not Running and Ready, which says why it isnt, its env shows references to Secrets, never their values
-  $k get pods -A --no-headers 2>/dev/null | awk '{split($3, r, "/"); if (r[1] != r[2] || ($4 != "Running" && $4 != "Completed")) print $1, $2}' |
-    while read -r ns pod; do $k -n "$ns" describe pod "$pod"; done >"$dir/pods-not-ready.txt" 2>&1 || true
-  $k get events -A --sort-by=.lastTimestamp >"$dir/events.txt" 2>&1 || true
+  kubectl --context "$ctx" --request-timeout=20s get pods -A --no-headers 2>/dev/null | awk '{split($3, r, "/"); if (r[1] != r[2] || ($4 != "Running" && $4 != "Completed")) print $1, $2}' |
+    while read -r ns pod; do kubectl --context "$ctx" --request-timeout=20s -n "$ns" describe pod "$pod"; done >"$dir/pods-not-ready.txt" 2>&1 || true
+  kubectl --context "$ctx" --request-timeout=20s get events -A --sort-by=.lastTimestamp >"$dir/events.txt" 2>&1 || true
   helm --kube-context "$ctx" list -A -a >"$dir/helm-releases.txt" 2>&1 || true
   {
-    $k get validatingwebhookconfigurations,mutatingwebhookconfigurations
+    kubectl --context "$ctx" --request-timeout=20s get validatingwebhookconfigurations,mutatingwebhookconfigurations
     echo "webhooks down:"
     e2e_webhooks_down "$ctx"
-    $k get endpointslices -A
+    kubectl --context "$ctx" --request-timeout=20s get endpointslices -A
   } >"$dir/webhooks.txt" 2>&1 || true
-  $k top nodes >"$dir/top-nodes.txt" 2>&1 || true
-  $k get deployments,statefulsets,daemonsets -A -o wide >"$dir/workloads.txt" 2>&1 || true
+  kubectl --context "$ctx" --request-timeout=20s top nodes >"$dir/top-nodes.txt" 2>&1 || true
+  kubectl --context "$ctx" --request-timeout=20s get deployments,statefulsets,daemonsets -A -o wide >"$dir/workloads.txt" 2>&1 || true
   cp "${e2e_keep:-/tmp}/api-probes.txt" "$dir/" 2>/dev/null || true
   declare -F diag_cloud >/dev/null && { diag_cloud >"$dir/cloud.txt" 2>&1 || true; }
   say "diagnostics: $(grep -c . "$dir/pods-not-ready.txt" 2>/dev/null || echo 0) lines on Pods not Ready, events in $dir/events.txt"
@@ -609,8 +839,9 @@ e2e_snapshot() {
   # checking if the cluster answers, if not there is nothing to keep and the teardown goes on
   kubectl --context "$ctx" get --raw /readyz --request-timeout=10s >/dev/null 2>&1 || { say "the cluster doesnt answer, no teardown snapshot"; return 0; }
   say "teardown snapshot into $dir"
-  bin=$e2e_lib_dir/../../bin/setdrift
-  [[ -x $bin ]] && { "$bin" export --context "$ctx" -o "$dir/export" >"$dir/export.log" 2>&1 || true; }
+  bin=${E2E_SETDRIFT_BIN:-$e2e_lib_dir/../../bin/setdrift}
+  # with a deadline, E2E_SNAPSHOT_DEADLINE seconds, 900 by default, since it runs in the cleanup, which a hung export would hold
+  [[ -x $bin ]] && { E2E_CLI_DEADLINE=${E2E_SNAPSHOT_DEADLINE:-900} e2e_timed "$bin" export --context "$ctx" -o "$dir/export" >"$dir/export.log" 2>&1 || true; }
   kubectl --context "$ctx" --request-timeout=30s get nodes -o wide >"$dir/nodes.txt" 2>&1 || true
   kubectl --context "$ctx" --request-timeout=30s get pods -A -o wide >"$dir/pods.txt" 2>&1 || true
   kubectl --context "$ctx" --request-timeout=30s get events -A --sort-by=.lastTimestamp >"$dir/events.txt" 2>&1 || true
@@ -618,7 +849,7 @@ e2e_snapshot() {
 
 # e2e_claims_and_lbs takes a context and prints the PersistentVolumes and LoadBalancer Services still in the cluster, which hold cloud disks and load balancers
 e2e_claims_and_lbs() {
-  kubectl --context "$1" --request-timeout=20s get pv -o name
+  kubectl --context "$1" --request-timeout=20s get pv -o name || return 1
   kubectl --context "$1" --request-timeout=20s get services -A -o json | jq -r '.items[] | select(.spec.type == "LoadBalancer") | "service/\(.metadata.namespace)/\(.metadata.name)"'
 }
 
@@ -631,9 +862,18 @@ e2e_drained() {
 
 # e2e_drain takes a context and deletes the fixtures' namespaces and every LoadBalancer Service, then waits up to 5 minutes for their disks and load balancers to go
 # the cluster's own controllers delete those cloud resources while it still runs, which a cluster delete doesnt always do (GKE keeps claim disks)
+# its best effort and never fails, but when the API server doesnt answer it warns and sets e2e_drain_skipped, so the caller's cloud sweep is required
 e2e_drain() {
   local ctx=$1 ns svc
-  kubectl --context "$ctx" get --raw /readyz --request-timeout=10s >/dev/null 2>&1 || { say "the cluster doesnt answer, nothing to drain"; return 0; }
+  e2e_drain_skipped=""
+  # checking if the cluster answers, if not nothing is drained, which is said loudly, and the cloud sweep after the delete must find what it left
+  if ! kubectl --context "$ctx" get --raw /readyz --request-timeout=10s >/dev/null 2>&1; then
+    # read by the caller, whose cloud sweep it makes required
+    # shellcheck disable=SC2034
+    e2e_drain_skipped=1
+    say "WARNING: the API server of $ctx doesnt answer, so nothing was drained: the fixtures' namespaces, their claims' disks and the LoadBalancer Services' load balancers are left to the cloud sweep"
+    return 0
+  fi
   say "draining $ctx: the fixtures' namespaces, claims and load balancers"
   # clearing the finalizer the fixtures put on sd-apps/stuck on purpose, which would hold its namespace terminating
   kubectl --context "$ctx" --request-timeout=30s -n sd-apps patch configmap stuck --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
@@ -693,6 +933,8 @@ e2e_chaos_point() {
   say "chaos at $1: pausing the control plane for 20s"
   docker pause "$E2E_CHAOS_CONTAINER" >/dev/null
   { sleep 20; docker unpause "$E2E_CHAOS_CONTAINER" >/dev/null 2>&1; } &
+  # the watchdog spares it, so a stop of the run never leaves the control plane paused
+  e2e_spare "$!"
 }
 
 # mask takes lines on stdin and prints them with subscription, tenant and account ids and IP addresses masked, line by line, for anything shown outside the run's folder

@@ -92,22 +92,30 @@ gt_az_verify() {
   return 1
 }
 
+# gt_sweep_add_tags takes the tagging listing so far and a get-resources answer, and prints the two together,
+# failing on an answer with no ResourceTagMappingList list, so an answer that cant be read never adds up to nothing left
+gt_sweep_add_tags() {
+  jq -c --argjson b "$2" '{ResourceTagMappingList: (.ResourceTagMappingList + ($b.ResourceTagMappingList
+    | if type == "array" then . else error("get-resources answered no ResourceTagMappingList") end))}' <<<"$1" ||
+    { say "couldnt read the tagging answer, it lists no ResourceTagMappingList"; return 1; }
+}
+
 # gt_sweep_list takes a cloud and prints the run's cloud resources still there, kind and id on each line, nothing when its clean
 # it fails when the cloud cant be read, so a failed read never passes as clean
 gt_sweep_list() {
-  local cloud=$1 listing kind out node_rg="" auto=""
+  local cloud=$1 listing kind out node_rg="" cluster_id="" managed_by="" auto=""
   case $cloud in
     aws)
       listing='{"ResourceTagMappingList":[]}'
       for kind in $gt_sweep_tags_aws; do
         out=$(gt_aws resourcegroupstaggingapi get-resources --tag-filters "Key=$kind") || return 1
-        listing=$(jq -c --argjson b "$out" '{ResourceTagMappingList: (.ResourceTagMappingList + $b.ResourceTagMappingList)}' <<<"$listing") || return 1
+        listing=$(gt_sweep_add_tags "$listing" "$out") || return 1
       done
       # a per-run Auto Mode cluster tags what it makes with eks:eks-cluster-name only, all of it the run's
       auto=${GT_NAME_AWS_AUTO_MODE:-}
       if [[ -n $auto ]]; then
         out=$(gt_aws resourcegroupstaggingapi get-resources --tag-filters "Key=eks:eks-cluster-name,Values=$auto") || return 1
-        listing=$(jq -c --argjson b "$out" '{ResourceTagMappingList: (.ResourceTagMappingList + $b.ResourceTagMappingList)}' <<<"$listing") || return 1
+        listing=$(gt_sweep_add_tags "$listing" "$out") || return 1
       fi
       # the groups that have a rule for a security group tagged for the run, like the nodes' group the controller opened to the load balancer's
       # gt sweep-select checks each group is the run's again, so this only lists, it picks nothing
@@ -124,12 +132,16 @@ gt_sweep_list() {
       listing='[]'
       for kind in $gt_sweep_kinds_gcp; do
         out=$(gt_gcloud compute "$kind" list) || return 1
-        listing=$(jq -c --argjson b "$out" '. + [$b[] | {name, selfLink, description: (.description // "")}]' <<<"$listing") || return 1
+        # a list is an array, anything else, an object or null, is an answer that lists nothing it can be trusted for
+        listing=$(jq -c --argjson b "$out" '. + [($b | if type == "array" then .[] else error("gcloud compute list answered \(type), not a list") end) | {name, selfLink, description: (.description // "")}]' <<<"$listing") ||
+          { say "couldnt read the project's $kind, the answer isnt a list"; return 1; }
       done
       ;;
     azure)
-      node_rg=$(gt_az_node_rg) || return 1
-      local res lbs nsgs
+      local proof res lbs nsgs
+      # the group, the cluster's id and what manages the group, which gt sweep-select checks a second time, on this same read
+      proof=$(gt_az_node_proof) || return 1
+      node_rg=$(sed -n 1p <<<"$proof") cluster_id=$(sed -n 2p <<<"$proof") managed_by=$(sed -n 3p <<<"$proof")
       res=$(gt_az resource list -g "$node_rg") || return 1
       lbs=$(gt_az network lb list -g "$node_rg") || return 1
       nsgs=$(gt_az network nsg list -g "$node_rg") || return 1
@@ -139,12 +151,12 @@ gt_sweep_list() {
   esac
   if [[ $cloud == azure ]]; then
     # only what is new since the start of the run, what was there when it came stays as it was
-    out=$("$gt" sweep-select --cloud "$cloud" --run "$gt_run" --node-rg "$node_rg" --record "$gt_work/record-$cloud" \
+    out=$("$gt" sweep-select --cloud "$cloud" --run "$gt_run" --node-rg "$node_rg" --cluster-id "$cluster_id" --node-rg-managed-by "$managed_by" --record "$gt_work/record-$cloud" \
       --auto-cluster "$auto" --fixture "$gt_aws_cluster" <<<"$listing") || return 1
     gt_az_new "$nsgs" <<<"$out"
     return 0
   fi
-  "$gt" sweep-select --cloud "$cloud" --run "$gt_run" --node-rg "$node_rg" --record "$gt_work/record-$cloud" \
+  "$gt" sweep-select --cloud "$cloud" --run "$gt_run" --node-rg "$node_rg" --cluster-id "$cluster_id" --node-rg-managed-by "$managed_by" --record "$gt_work/record-$cloud" \
     --auto-cluster "$auto" --fixture "$gt_aws_cluster" <<<"$listing"
 }
 

@@ -17,9 +17,12 @@ Without a profile, translate writes for a typical cluster of the target platform
 | Key | Value |
 |---|---|
 | `platform` | `eks`, `aks` or `gke`. It's the target when `--to` is left out |
-| `variant` | The kind of cluster. EKS `auto-mode` (the default) or `standard`, AKS `azure-cni-overlay` (the default), `azure-cni` or `kubenet`, GKE `standard` (the default) or `autopilot`. Without it, a translation for EKS writes Auto Mode's load balancer class, `eks.amazonaws.com/nlb`, and the README says so. Nothing on an EKS standard cluster serves that class, so name `standard` for one |
+| `variant` | The kind of cluster. EKS `auto-mode` (the default) or `standard`, AKS `azure-cni-overlay` (the default), `azure-cni` or `kubenet`, GKE `standard` (the default) or `autopilot`. For EKS it also sets the load balancer class a translation writes, Auto Mode's `eks.amazonaws.com/nlb` or the AWS Load Balancer Controller's `service.k8s.aws/nlb`. Each kind of cluster serves only its own, and a Service with the other's class stays Pending. Without `variant` or `loadBalancerClass`, a translation for EKS asks |
+| `loadBalancerClass` | The load balancer class a translation writes on LoadBalancer Services. It's one the platform serves, or `none` for Services with no class, which the cluster's controller takes by their annotations, like the AWS Load Balancer Controller with `aws-load-balancer-type: external`, or the cloud's own controller. It wins within one cloud too. It can't be another kind of cluster's class than `variant` names, like Auto Mode's on a `standard` EKS cluster. `setdrift target-profile` writes the class all of an export's Services share when the platform serves it, or `none`, and leaves it out for a class of your own controller, like MetalLB's |
 | `region`, `account` | Where the target runs. The account is an AWS account, a Google Cloud project or an Azure subscription. A move to another region or account lists each value bound to the source's, like a certificate's ARN |
+| `zones` | The zones the target's nodes run in, like `["1", "2", "3"]` on AKS. A disk that attaches only to VMs in a zone, like AKS Premium SSD v2, is written only when the profile names them. Without them, gp3 becomes Premium SSD, whose performance goes by its size, and a class it gives less than at its claims' sizes asks `storage-floor` |
 | `storage.<tier>` | The class the target uses for a tier, `hdd`, `general-ssd`, `premium-ssd`, `extreme` or `shared-file`, with `class`, and optionally `default: true` for claims that name no class and `required: true` |
+| `noDefaultClass` | `true` when the target cluster has no default StorageClass, as EKS clusters come. A translation for EKS then adds a `general-ssd` class marked default for claims that name no class. Without it, and without a class marked `default: true` in `storage`, translate asks, since a default the overlay adds would serve every other claim in the cluster that names no class. It can't be `true` beside a class marked `default: true` |
 | `ingress` | `className`, or `internalClass` and `externalClass` by exposure, and optionally `required: true` |
 | `network` | The target's pod and Service ranges. `ranges: keep` creates the target with the source's, where the target can have them, and `ranges: assign` lets it choose its own. `pods` and `services` set a range of their own, checked against the target's limits. Without `network`, translate decides it in `translate-decisions.yaml`, `keep` by default (`assign` under `target-defaults`) |
 | `registry` | The target's registry host, and path if any, like `123456789012.dkr.ecr.us-east-1.amazonaws.com`. It must be the target cloud's registry |
@@ -52,6 +55,8 @@ The most specific answer wins, and nothing is guessed.
 
 A `target` value marked `required: true` stops the translation when a `map` or `objects` entry disagrees with it, naming both, instead of letting the more specific one win.
 
+No answer makes a Service, Ingress or Gateway more public than the source without asking. After every patch, translate reads each one as the target builds it, by every controller there that may serve it. When the source proves one internal, no profile setting makes it public. The target's internal setting is written, or it's left out where that can't be read as internal. Nothing is asked, and a note names the setting refused. Only `accept-public` for that one object in `translate-decisions.yaml` keeps it public. When the source doesn't prove it either way and an `objects` set or an ingress class may make it public, it's the `exposure-override` decision. An `ingress.internalClass` is used only where the target's own controllers read it as internal, like `azure-alb-internal` on AKS, which moves internal Ingresses there instead of leaving them out. An exposure value the target can't read, like a misspelled scheme, stops the translation. [Inputs that stop for a decision](commands/translate.md#inputs-that-stop-for-a-decision) has both.
+
 ## Modes
 
 `--mode` says what translate does with what the profile leaves unsaid.
@@ -59,8 +64,8 @@ A `target` value marked `required: true` stops the translation when a `map` or `
 | Mode | Storage tier | Zone redundancy | Load balancer exposure | NetworkPolicies |
 |---|---|---|---|---|
 | `match`, the default | The same tier, promoted when the source's IOPS are above it | A decision when the target keeps disks in one zone | The same exposure | `require` by default |
-| `target-defaults` | The target's default class, with none of the source's IOPS or throughput | One zone, the target's default, listed in what doesn't carry over | The target's default, except an internal load balancer is never made public without a decision | `accept-unenforced` by default |
-| `source-floor` | The same tier or higher, never below the source's IOPS or throughput, otherwise a decision | Redundant on the target where it can be, like GKE's regional persistent disk, otherwise a decision | The same exposure, otherwise a decision | `require`, with no default |
+| `target-defaults` | The target's default class, with none of the source's IOPS or throughput | One zone, the target's default, listed in what doesn't carry over | The target's default, except an internal load balancer is never made public, with nothing asked. Each public one made internal is named in the README | `accept-unenforced` by default |
+| `source-floor` | The same tier or higher, never below the source's IOPS or throughput, or the baseline its disks got where it sets none, otherwise a decision | Redundant on the target where it can be at the source's floor, like GKE's regional persistent disk, otherwise a decision | The same exposure, otherwise a decision | `require`, with no default |
 
 On GKE the class `target-defaults` writes is `standard-rwo`, the class a new cluster marks default. On AKS it's `managed-csi`, which has the same Standard SSD disks as `default`, the class AKS marks default. EKS marks none, so `target-defaults` writes gp3, its general-purpose class.
 
@@ -70,7 +75,7 @@ In every mode, an EKS export taken without `--cloud` asks about each ServiceAcco
 
 This used to be asked under `source-floor` only. It's asked in every mode now because a missed association loses the role whatever the mode, so `match` and `target-defaults` would otherwise give the Pods no AWS identity without saying so.
 
-A class, map entry or decision in the target profile comes before the mode. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another.
+A class, map entry or decision in the target profile comes before the mode. SetDrift can't see into a class the profile names, so when zone-redundant disks move to one, or keep a class by the same name with a `keep` map entry, `match` and `source-floor` ask `zone-redundancy/<class>`, and `target-defaults` lists in RESTORE.md that the class may keep each disk in one zone. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another.
 
 ## An example
 

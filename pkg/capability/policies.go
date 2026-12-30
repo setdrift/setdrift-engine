@@ -11,7 +11,6 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/netpolicy"
 	"setdrift.io/setdrift-engine/pkg/redact"
-	"sigs.k8s.io/yaml"
 )
 
 // PolicyKind is one kind of network policy and the engines that enforce it, a row of policies.yaml
@@ -337,7 +336,7 @@ func readPolicies() (Policies, error) {
 		return p, err
 	}
 	// parsing strictly so a misspelled key fails instead of being ignored
-	if err := yaml.UnmarshalStrict(b, &p); err != nil {
+	if err := strict("policies.yaml", b, &p); err != nil {
 		return p, fmt.Errorf("policies.yaml: %w", err)
 	}
 	return p, nil
