@@ -12,6 +12,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
@@ -30,12 +31,12 @@ func (t *translator) cloudKeys(p *Patch, ref string, o *unstructured.Unstructure
 	gvk := o.GroupVersionKind()
 	obj := capability.Object{Ref: ref, Group: gvk.Group, Kind: gvk.Kind, Content: o.Object}
 	gone := map[string][]string{}
-	var said, selected, leftover []string
+	var said, selected, leftover, defaults []string
 	// invoking Findings for every cloud key on the object, its defined in pkg/capability/keys.go
 	for _, f := range t.m.Findings(obj, t.defined) {
 		l := f.Location
 		// checking if the key is another platform's only and nothing has acted on it yet, if not its left alone
-		if !t.foreign(f.Owners) || slices.Contains(handledElsewhere, l.Name) || t.touched(p, f) {
+		if !t.foreign(f.Owners) || slices.Contains(handledElsewhere, l.Name) || t.touched(p, ref, f) {
 			continue
 		}
 		// checking if its a class the target profile's map keeps, if so the target has a class by the name and the claims keep it, in every mode, so its not said as one to set by hand
@@ -58,6 +59,10 @@ func (t *translator) cloudKeys(p *Patch, ref string, o *unstructured.Unstructure
 		if slices.Contains(removable, l.Name) && f.Pointer != "" {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: f.Pointer})
 			gone[l.What] = append(gone[l.What], f.Key)
+			// invoking keyDefault for what the source's code did with it, where its docs say otherwise, its defined below
+			if d := t.keyDefault(f.Owners, f.Key); d != "" {
+				defaults = append(defaults, d)
+			}
 			t.r.KeysRemoved++
 			continue
 		}
@@ -66,6 +71,7 @@ func (t *translator) cloudKeys(p *Patch, ref string, o *unstructured.Unstructure
 	for _, what := range slices.Sorted(maps.Keys(gone)) {
 		p.Why = append(p.Why, fmt.Sprintf("%s %s removed: another platform's, no %s component reads it", what, strings.Join(gone[what], ", "), t.tgt.Name))
 	}
+	p.Why = append(p.Why, defaults...)
 	if len(said) > 0 {
 		notes = append(notes, fmt.Sprintf("%s: %s, kept as written, no %s component reads it, set its equivalent by hand", ref, strings.Join(said, ", "), t.tgt.Name))
 	}
@@ -78,9 +84,20 @@ func (t *translator) cloudKeys(p *Patch, ref string, o *unstructured.Unstructure
 	return notes
 }
 
-// touched tells if the patch already acts on a key, an op at its path or a reason naming it
-// or at the value that confirmed its owner, like a class translate moved to the target's provisioner, whose name is then no other platform's
-func (t *translator) touched(p *Patch, f capability.Finding) bool {
+// keyDefault takes a key's owners and the key and gives back what the first owner's code does with it where its docs say otherwise, as a sentence naming the key, empty when none lists it
+func (t *translator) keyDefault(owners []platform.Distribution, k string) string {
+	for _, d := range owners {
+		if def := t.m.For(d).KeyDefault(k); def != "" {
+			return fmt.Sprintf("%s on %s: %s, set the target to what the source had", k, names(t.m, []platform.Distribution{d}), def)
+		}
+	}
+	return ""
+}
+
+// touched tells if the patch already acts on a key, an op at its path or the value that confirmed its owner, like a class translate moved to the target's provisioner, whose name is then no other platform's
+// a key with a path is acted on only by an op there, never by a reason that names the same text, so a finalizer's reason never hides a label of the same name
+// a key inside a list, like a finalizer, has no path of its own, so a reason on this object naming it at its place counts, its location's word then the whole key
+func (t *translator) touched(p *Patch, ref string, f capability.Finding) bool {
 	at := func(ptr string) bool {
 		return ptr != "" && slices.ContainsFunc(p.Ops, func(op Op) bool { return op.Path == ptr || strings.HasPrefix(ptr, op.Path+"/") })
 	}
@@ -90,8 +107,33 @@ func (t *translator) touched(p *Patch, f capability.Finding) bool {
 	if p.Delete {
 		return true
 	}
-	return slices.ContainsFunc(p.Why, func(w string) bool { return strings.Contains(w, f.Key) }) ||
-		slices.ContainsFunc(t.r.Notes, func(n string) bool { return strings.Contains(n, f.Key) })
+	if f.Pointer != "" {
+		return false
+	}
+	named := func(s string) bool { return namesAt(s, f.Location.What, f.Key) }
+	return slices.ContainsFunc(p.Why, named) ||
+		slices.ContainsFunc(t.r.Notes, func(n string) bool { return strings.HasPrefix(n, ref+": ") && named(n) })
+}
+
+// namesAt tells if a reason names a key at its place, the location's word then the key, each whole, like "finalizer a.io/b" but not "finalizer a.io/b-c"
+func namesAt(s, what, key string) bool {
+	word := what + " " + key
+	for i := 0; ; {
+		j := strings.Index(s[i:], word)
+		if j < 0 {
+			return false
+		}
+		start, end := i+j, i+j+len(word)
+		if (start == 0 || !keyChar(s[start-1])) && (end == len(s) || !keyChar(s[end])) {
+			return true
+		}
+		i = start + 1
+	}
+}
+
+// keyChar tells if a byte can sit inside a key, so a match running into one is part of a longer key
+func keyChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("._/-~{}", c) >= 0
 }
 
 // definedNames takes the export's objects and gives back their names by group/Kind

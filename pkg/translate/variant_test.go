@@ -76,6 +76,8 @@ func TestVariantEKSStandardToAutoMode(t *testing.T) {
 func TestVariantAcrossClouds(t *testing.T) {
 	objs := []*unstructured.Unstructured{
 		u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: managed}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_LRS}"),
+		// a claim of a size SetDrift can read, so the class's size-based performance is compared, not asked about
+		u(t, "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\nspec: {storageClassName: managed, resources: {requests: {storage: 10Gi}}}"),
 		u(t, "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}\nspec: {type: LoadBalancer, ports: [{port: 80}]}"),
 	}
 	r, err := Translate(objs, platform.AKS, platform.EKS, load(t), nil, Source{})

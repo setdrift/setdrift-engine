@@ -119,10 +119,10 @@ func answer(t *testing.T, cluster string, choose map[string]string) bool {
 	return true
 }
 
-// personChoices are what the trip answers when translate stops, as a person would: Auto Mode's class for an EKS cluster's load balancers, and one zone for an AKS class
-// whose zone redundancy the sample export doesn't say, it records neither the source's zones nor its version
+// personChoices are what the trip answers when translate stops, as a person would: Auto Mode's class for an EKS cluster's load balancers, one zone for an AKS class
+// whose zone redundancy the sample export doesn't say, it records neither the source's zones nor its version, and below-source for a class the target's disk gives less than
 // leave-out answers a class named like one the target comes with, and only the asks in knownBuiltinAsks may come up, any other fails the trip
-var personChoices = map[string]string{translate.LoadBalancerClassFeature: "auto-mode", "zone-redundancy/": translate.SingleZone, "builtin-class/": translate.LeaveOut}
+var personChoices = map[string]string{translate.LoadBalancerClassFeature: "auto-mode", "zone-redundancy/": translate.SingleZone, "builtin-class/": translate.LeaveOut, "storage-floor/": translate.BelowSource}
 
 // exposureFeatures are the decisions that say a load balancer's, Ingress's or Gateway's exposure, every one a trip raises must be in knownExposureAsks
 var exposureFeatures = []string{"exposure/", translate.ExposureOverrideFeature, "ingress-exposure/", translate.TargetAccessFeature, "object/"}
@@ -137,10 +137,11 @@ var knownExposureAsks = map[string]map[string]string{
 
 // knownBuiltinAsks are the classes named like a target's own that each trip is known to ask about, by trip and leg, then feature, with the exact difference it names, any other trip asking fails
 // premium-rwo comes back to GKE with the WaitForFirstConsumer the away translation wrote, and GKE's docs don't say premium-rwo's binding mode, so its asked, not assumed,
-// storage/gke-builtin-class-fields in test/e2e/groundtruth reads it on the fixture. Through AKS it comes back as Premium SSD v2 instead, which AKS's table reads as general SSD, not premium
+// storage/gke-builtin-class-fields in test/e2e/groundtruth reads it on the fixture. Through EKS it comes back as io2 at the 6,300 IOPS pd-ssd's shared baseline gives a 10 GiB disk,
+// and through AKS, where --to aks names no zones, as Premium SSD, neither of which is GKE's premium-rwo
 var knownBuiltinAsks = map[string]map[string]string{
-	"shop-gcp-small-to-eks back": {"builtin-class/premium-rwo": "volumeBindingMode=WaitForFirstConsumer"},
-	"shop-gcp-small-to-aks back": {"builtin-class/premium-rwo": "driver disk.csi.azure.com with parameters (DiskIOPSReadWrite=3000, DiskMBpsReadWrite=125, cachingMode=None, skuName=PremiumV2_LRS), volumeBindingMode=WaitForFirstConsumer"},
+	"shop-gcp-small-to-eks back": {"builtin-class/premium-rwo": "parameters (encrypted=true, iops=6300, type=io2), volumeBindingMode=WaitForFirstConsumer"},
+	"shop-gcp-small-to-aks back": {"builtin-class/premium-rwo": "driver disk.csi.azure.com with parameters (skuName=Premium_LRS), volumeBindingMode=WaitForFirstConsumer"},
 }
 
 // translated takes the trip and leg, an export's root and cluster directory and translate's arguments, runs translate, answering what it stops for with personChoices and running it again, and fails the test if it still stops

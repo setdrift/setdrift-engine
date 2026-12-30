@@ -6,6 +6,7 @@ phase: "2"
 covers:
   - aks/translate/builtinClasses/managed-csi-premium-v2
   - aks/translate/storage/general-ssd
+  - keys/aks/storage-class/managed-csi-premium-v2
 source: {cloud: azure, manifest: source.yaml, object: persistentvolumeclaim/shop-data}
 probe: storage-class
 reads:

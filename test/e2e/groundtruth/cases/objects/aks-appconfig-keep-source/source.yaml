@@ -1,0 +1,21 @@
+# objects/aks-appconfig-keep-source's source objects, applied in the case's own namespace
+apiVersion: azconfig.io/v1
+kind: AzureAppConfigurationProvider
+metadata: {name: config}
+spec:
+  endpoint: https://shop.azconfig.io
+  target: {configMapName: shop-config}
+  auth: {workloadIdentity: {serviceAccountName: shop}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: shop}
+spec:
+  selector: {matchLabels: {app: shop}}
+  template:
+    metadata: {labels: {app: shop}}
+    spec:
+      containers: [{name: app, image: nginx, envFrom: [{configMapRef: {name: shop-config}}]}]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

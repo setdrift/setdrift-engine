@@ -35,7 +35,7 @@ func TestModeChecked(t *testing.T) {
 func modeClass(t *testing.T, class string, from, to platform.Distribution, mode string) (map[string]any, *Result) {
 	t.Helper()
 	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\n"+class)}
-	r, err := Translate(objs, from, to, load(t), nil, Source{Mode: mode})
+	r, err := Translate(objs, from, to, load(t), nil, Source{Mode: mode, Profile: zonal(to)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,8 +78,9 @@ func TestSourceFloorStorage(t *testing.T) {
 	if d == nil || !slices.Equal(d.Options, []string{BelowSource, LeaveOut}) || d.Default != "" {
 		t.Fatalf("%+v", r.Decisions)
 	}
-	if _, r := modeClass(t, ultra, platform.AKS, platform.GKE, ModeMatch); decisionFor(r, "storage-floor/fast") != nil {
-		t.Errorf("match asked: %+v", r.Decisions)
+	// match caps it at Hyperdisk Extreme's 350,000, less than the source's, so it asks too, with no default
+	if _, r := modeClass(t, ultra, platform.AKS, platform.GKE, ModeMatch); decisionFor(r, "storage-floor/fast") == nil || decisionFor(r, "storage-floor/fast").Default != "" {
+		t.Errorf("match didn't ask: %+v", r.Decisions)
 	}
 }
 
@@ -103,7 +104,7 @@ func TestModeZoneRedundancy(t *testing.T) {
 	if _, r := modeClass(t, zrs, platform.AKS, platform.EKS, ModeSourceFloor); decisionFor(r, "zone-redundancy/fast") == nil {
 		t.Errorf("to EKS: no decision")
 	}
-	if _, r := modeClass(t, zrs, platform.AKS, platform.EKS, ModeTargetDefaults); decisionFor(r, "zone-redundancy/fast") != nil || len(r.Lost) != 1 {
+	if _, r := modeClass(t, zrs, platform.AKS, platform.EKS, ModeTargetDefaults); decisionFor(r, "zone-redundancy/fast") != nil || !slices.ContainsFunc(r.Lost, func(l Lost) bool { return l.What == "StorageClass fast's zone redundancy" }) {
 		t.Errorf("target-defaults %+v %+v", r.Decisions, r.Lost)
 	}
 }

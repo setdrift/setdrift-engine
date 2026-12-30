@@ -21,14 +21,23 @@ reads:
   - decision/ingress-exposure
   - eks/translate/ingress/always
   - eks/translate/ingress/external
+  - gke/markers/ingressClassAnnotations
   - gke/markers/nodeLabelPrefixes
   - gke/translate/ingress/controllers/0
   - keys/gke/annotation/google.com
+  - keys/gke/ingress-class/gce
+  ingress/gke-foreign-alb-key:
+  - gke/markers/ingressClassAnnotations
+  - keys/gke/ingress-class/gce
   ingress/gke-gce-external:
   - eks/translate/ingress/className
+  - gke/markers/ingressClassAnnotations
   - handler/networking.k8s.io/Ingress
+  - keys/gke/ingress-class/gce
   ingress/gke-gce-internal:
   - eks/translate/ingress/internal
+  - gke/markers/ingressClassAnnotations
+  - keys/gke/ingress-class/gce-internal
   lb/aks-bare:
   - aks/translate/loadBalancer/default
   - aks/translate/loadBalancer/idleTimeout/default
@@ -183,8 +192,10 @@ reads:
   storage/aks-premium-v2-claim:
   - aks/translate/builtinClasses/managed-csi-premium-v2
   - aks/translate/storage/general-ssd
+  - keys/aks/storage-class/managed-csi-premium-v2
   storage/eks-gp3-to-aks:
   - aks/translate/storage/general-ssd
+  - decision/storage-floor
   - eks/translate/builtinClasses/gp3
   - eks/translate/storage/general-ssd
 

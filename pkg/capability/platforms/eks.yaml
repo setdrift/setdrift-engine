@@ -62,6 +62,8 @@ markers:
     - aws
   secretProviderClassProviders:
     - aws
+  # the External Secrets generators that read AWS, both with AWSAuth, external-secrets/external-secrets@v3.0.0 apis/generators/v1alpha1/types_ecr.go:32 and types_sts.go:52
+  secretGenerators: [ECRAuthorizationToken, STSSessionToken]
   apiGroupSuffixes:
     - karpenter.sh
     - karpenter.k8s.aws
@@ -107,11 +109,15 @@ translate:
   storage:
     # tiers, matched on the source by provisioner and a parameter, written on the target as its class
     # the limits are AWS's, from its EBS docs (2026), gp3 and io2 take IOPS and throughput, st1 starts at 125 GiB
+    # each class SetDrift writes asks for encryption at rest, the secure default, and translate-decisions.yaml can leave it to the account's default instead
+    # the drivers encrypt only on encrypted exactly "true", kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:190-191 and 1512-1514, otherwise only when the account turns on EBS encryption by default
+    # Auto Mode's driver reads the same parameter, https://docs.aws.amazon.com/eks/latest/userguide/create-storage-class.html read 2026-12-29
     - tier: hdd
       provisioners: [ebs.csi.aws.com, ebs.csi.eks.amazonaws.com, kubernetes.io/aws-ebs]
       parameter: type
       values: [st1, sc1, standard]
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: st1}}
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: st1}}
+      encryption: encrypted
       minSizeGi: 125
       fallback: general-ssd
       # https://docs.aws.amazon.com/ebs/latest/userguide/hdd-vols.html
@@ -127,11 +133,15 @@ translate:
       parameter: type
       values: [gp3, gp2]
       default: true
+      # a class without type gets gp3, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:801-805
+      driverDefault: gp3
       zoneParameter: configurationType
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
-      performance: &gp3 {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, perIOPS: [{rate: 0.25, max: 2000}], maxIOPSPerGi: 500}
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: gp3}}
+      encryption: encrypted
+      # gp3 takes 500 IOPS a GiB and 0.25 MiB/s a provisioned IOPS, https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html#gp3-performance read 2026-12-29
+      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25, perIOPS: [{rate: 0.25, max: 2000}]}
       bySize: &gp2 {gp2: "gp2 goes by disk size, 3 IOPS per GiB from 100 up to 16,000, and 128 MiB/s up to 170 GiB, 250 MiB/s from 334 GiB"}
     - tier: general-ssd
       provisioners: [ebs.csi.aws.com]
@@ -140,18 +150,25 @@ translate:
       zoneParameter: configurationType
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
-      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 1000, baseThroughput: 125, perIOPS: [{rate: 0.25, max: 2000}], maxIOPSPerGi: 500}
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: gp3}}
+      encryption: encrypted
+      # gp3a's least IOPS is 1000, not gp3's 3000, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:89, 3307-3309, and AWS gives "a minimum of 1,000 provisioned IOPS and 125 MiB/s provisioned throughput"
+      # https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html#gp3a-ebs-volume-type read 2026-12-29
+      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 1000, baseThroughput: 125, maxIOPSPerGi: 500, perIOPS: [{rate: 0.25, max: 2000}]}
     - tier: general-ssd
       provisioners: [ebs.csi.eks.amazonaws.com, kubernetes.io/aws-ebs]
       parameter: type
       values: [gp3, gp2]
       default: true
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
-      performance: *gp3
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: gp3}}
+      encryption: encrypted
+      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25, perIOPS: [{rate: 0.25, max: 2000}]}
       bySize: *gp2
-    # io2 and io2a give 0.256 MiB/s per IOPS up to 4,000 MiB/s, io1 0.25 up to 500 MiB/s, and 16 KiB per IOPS above 32,000, to 1,000 MiB/s, https://docs.aws.amazon.com/ebs/latest/userguide/provisioned-iops.html
-    # io2 needs its IOPS set, 3000 like the other clouds' baseline unless the source's carry over
+    # io2 and io2a take 1,000 IOPS a GiB, 256,000 at most, from 4 GiB, and their throughput is 0.256 MiB/s a provisioned IOPS, 4,000 at most, which the class doesn't set
+    # https://docs.aws.amazon.com/ebs/latest/userguide/provisioned-iops.html read 2026-12-29, sizes https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volume-types.html read 2026-12-29
+    # io2 takes 100 IOPS at least, as io2a, same page, and the driver's io2MinTotalIOPS, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:83
+    # the driver caps IOPS above 1,000 a GiB without a word, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:85 and 3204-3229, so a class is fitted to its smallest claim, and a claim under 4 GiB gets gp3
+    # io2 above 64,000 IOPS attaches to Nitro instances only, and up to 64,000 to any, which reaches 32,000 at most off Nitro; every current EKS instance type and all of Auto Mode are Nitro, so no ask
     - tier: premium-ssd
       provisioners: [ebs.csi.aws.com]
       parameter: type
@@ -159,11 +176,14 @@ translate:
       zoneParameter: configurationType
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
+      # io2 needs its IOPS set, 3000 like the other clouds' baseline unless the source's carry over
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: io2, iops: "3000"}}
+      encryption: encrypted
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000, maxIOPSPerGi: 1000, minIOPS: 100, throughputByIOPS: [{upToIOPS: 256000, perIOPS: 0.256, max: 4000}], maxThroughput: 4000, perIOPS: [{rate: 0.256, max: 4000}]}
       minSizeGi: 4
-      # io2 takes 4 GiB to 64 TiB and 1,000 IOPS per GiB at most, io1 50, the same page; io2 above 64,000 IOPS attaches to Nitro instances only, and up to 64,000 to any, which reaches 32,000 at most off Nitro
-      # every current EKS instance type and all of Auto Mode are Nitro, so no ask
-      performance: &io2 {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000, maxThroughput: 4000, perIOPS: [{rate: 0.256, max: 4000}], maxIOPSPerGi: 1000}
+      fallback: general-ssd
+    # io1 takes 100 to 64,000 IOPS, 50 a GiB at most, and up to 32,000 IOPS gives 0.25 MiB/s an IOPS, 256 KiB I/O, 500 at most, above them 16 KiB an IOPS, 1,000 at most
+    # https://docs.aws.amazon.com/ebs/latest/userguide/provisioned-iops.html#EBSVolumeTypes_piops read 2026-12-29, the driver's io1MaxIOPSPerGB, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:82
     - tier: premium-ssd
       provisioners: [ebs.csi.aws.com]
       parameter: type
@@ -171,28 +191,33 @@ translate:
       zoneParameter: configurationType
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
-      performance: &io1 {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 64000, maxThroughput: 1000, perIOPS: [{rate: 0.25, max: 500}, {rate: 0.015625, max: 1000}], maxIOPSPerGi: 50}
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: io2, iops: "3000"}}
+      encryption: encrypted
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 64000, maxIOPSPerGi: 50, minIOPS: 100, throughputByIOPS: [{upToIOPS: 32000, perIOPS: 0.25, max: 500}, {upToIOPS: 64000, perIOPS: 0.015625, max: 1000}], maxThroughput: 1000, perIOPS: [{rate: 0.25, max: 500}, {rate: 0.015625, max: 1000}]}
     - tier: premium-ssd
       provisioners: [ebs.csi.eks.amazonaws.com]
       parameter: type
       values: [io2]
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
-      performance: *io2
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: io2, iops: "3000"}}
+      encryption: encrypted
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000, maxIOPSPerGi: 1000, minIOPS: 100, throughputByIOPS: [{upToIOPS: 256000, perIOPS: 0.256, max: 4000}], maxThroughput: 4000, perIOPS: [{rate: 0.256, max: 4000}]}
     - tier: premium-ssd
       provisioners: [ebs.csi.eks.amazonaws.com]
       parameter: type
       values: [io1]
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
-      performance: *io1
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: io2, iops: "3000"}}
+      encryption: encrypted
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 64000, maxIOPSPerGi: 50, minIOPS: 100, throughputByIOPS: [{upToIOPS: 32000, perIOPS: 0.25, max: 500}, {upToIOPS: 64000, perIOPS: 0.015625, max: 1000}], maxThroughput: 1000, perIOPS: [{rate: 0.25, max: 500}, {rate: 0.015625, max: 1000}]}
     - tier: extreme
       provisioners: [ebs.csi.aws.com, ebs.csi.eks.amazonaws.com]
       parameter: type
-      # no EKS class reads as extreme, io2 Block Express is written for another platform's extreme disks
+      # no EKS class reads as extreme, io2 Block Express is written for another platform's extreme disks, with io2's limits above
       values: []
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: io2, iops: "3000"}}
+      encryption: encrypted
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000, maxIOPSPerGi: 1000, minIOPS: 100, throughputByIOPS: [{upToIOPS: 256000, perIOPS: 0.256, max: 4000}], maxThroughput: 4000, perIOPS: [{rate: 0.256, max: 4000}]}
       minSizeGi: 4
-      performance: *io2
+      fallback: general-ssd
     - tier: shared-file
       provisioners: [efs.csi.aws.com]
       default: true
@@ -615,6 +640,31 @@ translate:
           params: [sslRedirectPort, wafv2AclArn, wafv2AclName]
         # a renamed field below another is named by its path, subnets.tags and listeners' listenerAttributes, which Auto Mode doesn't read under their old names
         renames: {certificateArn: certificateARNs, PrefixListsIDs: prefixListsIDs, subnets.tags: subnets.matchTags, listeners.listenerAttributes: listeners.attributes}
+  # the EBS types whose performance goes by their size, compared at the claims' sizes, in MiB/s
+  storageBySize:
+    # gp2 gives 3 IOPS a GiB, 100 at least and 16,000 at most, and 250 MiB/s from 334 GiB, between 170 and 334 GiB it only bursts to 250, so its throughput there isn't known
+    # up to 170 GiB AWS gives "a maximum throughput of 128 MiB/s", not what it's sure of, so it's read as the most a disk gives, throughputUpTo, counted on the source and not known on the target
+    # https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html#gp2-performance read 2026-12-29, up to 16 TiB
+    # gp2 under 1 TiB, st1 and sc1 burst above these baselines on credits, which aren't counted, https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html#gp2-performance
+    # and https://docs.aws.amazon.com/ebs/latest/userguide/hdd-vols.html read 2026-12-29
+    gp2:
+      bursts: true
+      sizes:
+        - {upToGi: 33, iops: 100, throughput: 128, throughputUpTo: true}
+        - {upToGi: 170, iopsPerGi: 3, throughput: 128, throughputUpTo: true}
+        - {upToGi: 333, iopsPerGi: 3}
+        - {upToGi: 5333, iopsPerGi: 3, throughput: 250}
+        - {upToGi: 16384, iops: 16000, throughput: 250}
+    # st1 gives a baseline of 40 MiB/s a TiB, 500 at most, and sc1 12 MiB/s a TiB, 192 at most, from 125 GiB to 16 TiB, https://docs.aws.amazon.com/ebs/latest/userguide/hdd-vols.html read 2026-12-29
+    # their IOPS are 500 and 250 at most, of 1 MiB each, https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volume-types.html#vol-type-hdd read 2026-12-29
+    st1:
+      bursts: true
+      sizes:
+        - {upToGi: 16384, iops: 500, throughputPerGi: 0.0390625, maxThroughput: 500}
+    sc1:
+      bursts: true
+      sizes:
+        - {upToGi: 16384, iops: 250, throughputPerGi: 0.01171875, maxThroughput: 192}
   snapshotDriver: ebs.csi.eks.amazonaws.com
   nodes:
     pools: [eks.amazonaws.com/nodegroup, karpenter.sh/nodepool]
@@ -680,9 +730,19 @@ translate:
     # Karpenter's from its NodeClass docs, https://karpenter.sh/docs/concepts/nodeclasses/, it makes none, and an EC2NodeClass needs a role or instance profile, subnet, security group and AMI selector terms
     nodeClasses:
       - {group: eks.amazonaws.com, kind: NodeClass, name: default, variant: auto-mode, check: "Auto Mode makes it when a built-in NodePool (general-purpose or system) is on. With both off, create a NodeClass named default first"}
-      - {group: karpenter.k8s.aws, kind: EC2NodeClass, variant: standard, check: "Create it before the NodePool, with the node role (or instanceProfile), subnetSelectorTerms, securityGroupSelectorTerms and amiSelectorTerms for the new cluster, and install Karpenter's AWS provider to run it"}
+      # Karpenter's AWS provider labels its nodes under its own group, like karpenter.k8s.aws/instance-cpu, aws/karpenter-provider-aws@v1.16.0 pkg/apis/v1/labels.go:147-155, a managed node group's nodes carry none of them
+      - {group: karpenter.k8s.aws, kind: EC2NodeClass, variant: standard, labels: true, check: "Create it before the NodePool, with the node role (or instanceProfile), subnetSelectorTerms, securityGroupSelectorTerms and amiSelectorTerms for the new cluster, and install Karpenter's AWS provider to run it"}
   # what its block storage's disks are called, for the volumes that stay behind
   diskCache: EBS volumes have no node cache setting
+  # what the code does with the keys whose docs say otherwise, said when a translation drops one, so the target is set to what the source had
+  keyDefaults:
+    # the frontend NLB's thresholds take the controller's shared defaults, kubernetes-sigs/aws-load-balancer-controller@970f67cb772f pkg/ingress/model_builder.go:198-199 and model_build_frontend_nlb.go:780-790
+    alb.ingress.kubernetes.io/frontend-nlb-healthcheck-healthy-threshold-count: "unset, the AWS Load Balancer Controller uses 2, not the 3 its docs list"
+    alb.ingress.kubernetes.io/frontend-nlb-healthcheck-unhealthy-threshold-count: "unset, the AWS Load Balancer Controller uses 2, not the 3 its docs list"
+    # unset, the range is DefaultGidMin to DefaultGidMin + AccessPointPerFsLimit, kubernetes-sigs/aws-efs-csi-driver@a2ab680355dc pkg/driver/controller.go:47-49 and 968-969
+    gidRangeEnd: "unset, the EFS driver ends its access point IDs at 60000, from 50000, not the 7000000 its docs give"
+    # copied as written into the access point, never required, same file :52 and :327
+    directoryPerms: "the EFS driver doesn't require it, though its docs mark it required, and copies it unchecked into the access point's root directory"
   diskName: an AWS EBS volume
   # the command that prints a new cluster's OIDC issuer, for the clouds that trust it
   oidcIssuerCommand: "ISSUER=$(aws eks describe-cluster --name '<new cluster>' --query cluster.identity.oidc.issuer --output text)"

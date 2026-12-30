@@ -1,4 +1,5 @@
 # a claim naming gp3 on EKS, moved to AKS, where translate writes a Premium SSD v2 class with 3,000 IOPS, 125 MB/s and no host caching
+# gp3's own 125 MiB/s is 132 MB/s, more than a 4 GiB Premium SSD v2 takes, 125 at 6 GiB or less, so storage-floor is asked and below-source writes the 125 it takes
 # the source is read with kubectl get and a server-side dry-run only, checked by dry-run, not built live, so it runs inside a release run that has the EKS fixture up anyway
 # the EKS fixture has no class named gp3, class_exists false, so the claim stays Pending, no EBS volume is made, and the class on AKS comes from translate alone
 # the target is provisioned: the runner's consumer Pod mounts the translated claim on setdrift-fixture, the fixture's own Azure Disk CSI driver builds the disk
@@ -9,6 +10,7 @@ covers:
   - eks/translate/builtinClasses/gp3
   - eks/translate/storage/general-ssd
   - aks/translate/storage/general-ssd
+  - decision/storage-floor
 source: {cloud: aws, manifest: source.yaml, object: persistentvolumeclaim/shop-data}
 probe: storage-class
 targetProbe: storage-provision
@@ -29,6 +31,9 @@ expect:
   # driver is the one the CSI provisioner wrote on the volume it made for this claim, by the volume's claimRef uid and provisioned-by annotation,
   # and the disk Azure answers for is the volume's handle, so a volume of another claim or one made by hand never passes
   target: {claim_phase: Bound, pod_phase: Running, driver: disk.csi.azure.com, disk_type: PremiumV2_LRS, iops: "3000", throughput: "125", caching: None, disk_after_delete: NotFound}
+  # below-source writes what a 4 GiB Premium SSD v2 takes, its 3,000 IOPS and 125 MB/s
+  options:
+    below-source: {disk_type: PremiumV2_LRS, iops: "3000", throughput: "125"}
   evidence:
     - "https://docs.aws.amazon.com/eks/latest/userguide/create-storage-class.html read 2026-12-30 (type defaults to gp3)"
     - "https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html read 2026-12-30 (gp3 has a baseline of 3,000 IOPS and 125 MiB/s at any size)"
@@ -36,7 +41,8 @@ expect:
     - "https://learn.microsoft.com/en-us/azure/virtual-machines/disks-types read 2026-12-30 (Premium SSD v2 gives 3,000 IOPS and 125 MB/s at any size)"
 translate:
   targets: [aks]
-  args: [--mode, match]
+  args: [--mode, match, --target-profile, target-profile.yaml]
+  decisions: {storage-floor/gp3: [below-source]}
 meaning: expected
 
 # Copyright The SetDrift Authors
