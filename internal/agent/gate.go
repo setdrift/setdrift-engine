@@ -44,6 +44,8 @@ type Gate struct {
 	Tries       int
 	// the wait between tries, zero means 2 seconds
 	TryEvery time.Duration
+	// after waits between tries, nil is time.After, a test sets it to wait for what it controls instead of a timer
+	after func(time.Duration) <-chan time.Time
 
 	once   sync.Once
 	client *http.Client
@@ -101,6 +103,10 @@ func (g *Gate) CheckPolicy(ctx context.Context) error {
 	if every <= 0 {
 		every = 2 * time.Second
 	}
+	after := g.after
+	if after == nil {
+		after = time.After
+	}
 	if !dials(ctx, g.Address, timeout) {
 		return fmt.Errorf("the gatekeeper at %s can't be reached, nothing is sent until it can", g.Address)
 	}
@@ -112,7 +118,7 @@ func (g *Gate) CheckPolicy(ctx context.Context) error {
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
-				case <-time.After(every):
+				case <-after(every):
 				}
 			}
 			open = dials(ctx, addr, timeout)

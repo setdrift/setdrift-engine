@@ -26,6 +26,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"setdrift.io/setdrift-engine/internal/agent"
+	"setdrift.io/setdrift-engine/internal/deadline"
 	"setdrift.io/setdrift-engine/internal/discover"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/collect"
@@ -349,7 +350,8 @@ func waitForPolicy(ctx context.Context, g *agent.Gate, log *slog.Logger) error {
 			log.Info("the collector's NetworkPolicy is enforced", "gatekeeper", g.Address, "blocked", strings.Join(g.Forbidden, ","))
 			return nil
 		}
-		if errors.Is(err, agent.ErrPolicyNotEnforced) || ctx.Err() != nil {
+		// invoking deadline.Err, which also sees a deadline passed before its timer fired, its defined in internal/deadline/deadline.go
+		if errors.Is(err, agent.ErrPolicyNotEnforced) || deadline.Err(ctx) != nil {
 			return err
 		}
 		log.Warn("waiting for the gatekeeper before reading anything", "error", err.Error())

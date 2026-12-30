@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/deadline"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 )
 
@@ -464,7 +465,7 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 	req.Header.Set(agentprotocol.HeaderSignature, e.Signature.Signature)
 	res, err := in.client(true).Do(req)
 	if err != nil {
-		return Retry, err
+		return Retry, ended(err, ctx)
 	}
 	defer func() { _ = res.Body.Close() }()
 	msg := in.message(res.Body)
@@ -580,32 +581,46 @@ func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, o
 	if err != nil {
 		return 0, "", 0, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, postTimeout)
+	rctx, cancel := context.WithTimeout(ctx, postTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, in.URL+path, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(rctx, http.MethodPost, in.URL+path, bytes.NewReader(b))
 	if err != nil {
 		return 0, "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.Do(req)
 	if err != nil {
-		return 0, "", 0, err
+		return 0, "", 0, ended(err, ctx, rctx)
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode == http.StatusOK && out != nil {
 		body := &recordReader{r: res.Body}
 		err := json.NewDecoder(io.LimitReader(body, 1<<20)).Decode(out)
-		// checking if reading the body failed, if so thats the error, not what the decoder made of the bytes it got
-		if err != nil && body.err != nil {
-			return res.StatusCode, "", 0, &readError{body.err}
+		if err == nil {
+			return res.StatusCode, "", 0, nil
 		}
-		// checking if the deadline or a cancel ended the body, the server can end it cleanly before the client sees the cancel, so the decoder's error isnt the reason
-		if err != nil && ctx.Err() != nil {
-			return res.StatusCode, "", 0, &readError{ctx.Err()}
+		// checking if the caller's or the request's context ended, if so thats the reason whatever error surfaced first, the transport's or the decoder's
+		// invoking deadline.Err, which also sees a parent canceled before its child and a deadline passed before its timer, its defined in internal/deadline/deadline.go
+		if cause := deadline.Err(ctx, rctx); cause != nil {
+			return res.StatusCode, "", 0, &readError{cause}
+		}
+		// checking if reading the body failed, if so thats the error, not what the decoder made of the bytes it got
+		if body.err != nil {
+			return res.StatusCode, "", 0, &readError{body.err}
 		}
 		return res.StatusCode, "", 0, err
 	}
 	return res.StatusCode, in.message(res.Body), retryAfter(res, in.clock()), nil
+}
+
+// ended takes a request's error and its contexts and gives back the error, with the deadline or cancel in front when a context ended, so errors.Is finds it whatever the transport made of it
+// the transport's text names no byte of an answer, so its kept
+func ended(err error, ctxs ...context.Context) error {
+	cause := deadline.Err(ctxs...)
+	if cause == nil || errors.Is(err, cause) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", cause, err)
 }
 
 // recordReader reads r and keeps its first error other than io.EOF, the transport's, never the decoder's

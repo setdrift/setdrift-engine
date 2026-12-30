@@ -55,7 +55,7 @@ func (w *Watcher) watchSpec(gvr schema.GroupVersionResource, namespaced bool) {
 	// invoking specDigest so the cache keeps metadata and a hash only, its defined below
 	_ = inf.SetTransform(specDigest(gvr.GroupResource()))
 	// invoking specHandler for the events that count, its defined below
-	_, _ = inf.AddEventHandler(w.specHandler(gvr.GroupResource()))
+	w.register(inf, w.specHandler(gvr.GroupResource()))
 	// checking if its Endpoints, if so the Services are watched for whether each has a selector, invoking watchSelectors, its defined below
 	if gvr.GroupResource() == (schema.GroupResource{Resource: "endpoints"}) {
 		w.watchSelectors(f)
@@ -90,7 +90,7 @@ func (w *Watcher) watchSelectors(f dynamicinformer.DynamicSharedInformerFactory)
 			w.selMu.Unlock()
 		}
 	}
-	_, _ = inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
+	w.register(inf, cache.ResourceEventHandlerFuncs{
 		AddFunc:    set,
 		UpdateFunc: func(_, cur any) { set(cur) },
 		DeleteFunc: func(obj any) {

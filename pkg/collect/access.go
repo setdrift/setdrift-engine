@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
+	"setdrift.io/setdrift-engine/internal/deadline"
 	"setdrift.io/setdrift-engine/internal/text"
 )
 
@@ -298,8 +299,9 @@ func readableNamespaces(ctx context.Context, dyn dynamic.Interface) (readable, u
 		})
 	}
 	_ = g.Wait() // the goroutines return no errors, a cancelled ctx is checked next
-	// checking if the context was cancelled meanwhile, if so the answers cant be trusted
-	if err := ctx.Err(); err != nil {
+	// checking if the context was cancelled or its deadline passed meanwhile, if so the answers cant be trusted
+	// invoking deadline.Err, which also sees a deadline passed before its timer fired, its defined in internal/deadline/deadline.go
+	if err := deadline.Err(ctx); err != nil {
 		return nil, nil, err
 	}
 	// sorting each namespace into readable or unreadable, in name order

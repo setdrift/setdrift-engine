@@ -217,6 +217,39 @@ func TestReportHealthDeadlineCleanEnd(t *testing.T) {
 	}
 }
 
+// passed is a context whose deadline has passed while its timer hasnt fired, so its Err and Done say nothing yet
+type passed struct{ context.Context }
+
+func (passed) Deadline() (time.Time, bool) { return time.Now().Add(-time.Millisecond), true }
+
+// check that a body ending cleanly once the deadline passed, before the timer canceled anything, is the deadline for a health report and for enrollment, not a body that isn't JSON
+func TestDeadlinePassedBeforeTimer(t *testing.T) {
+	ctx := passed{context.Background()}
+	answer := func(part string) *http.Client {
+		return &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Request: r, Body: io.NopCloser(strings.NewReader(part))}, nil
+		})}
+	}
+	in := &Ingest{URL: "https://ingest.acme.test", cert: &tls.Certificate{}, mutual: answer(`{"snapshot_now":"acme-token`)}
+	if _, err := in.ReportHealth(ctx, agentprotocol.Health{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("health: want DeadlineExceeded, got %v", err)
+	}
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("acme-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in = &Ingest{URL: "https://ingest.acme.test", TokenFile: tokenFile, plain: answer(`{"certificate":"acme-token`),
+		Fingerprint: func(context.Context) (string, error) { return "kube-system-uid", nil }}
+	err = in.enroll(ctx, &State{Key: key})
+	if !errors.Is(err, ErrSpentToken) || !strings.Contains(err.Error(), "deadline exceeded") || strings.Contains(err.Error(), "acme-token") {
+		t.Errorf("enrollment: want a spent token for the deadline that quotes nothing, got %v", err)
+	}
+}
+
 // notJSONBodies are 200 answers that aren't ingest's JSON, each plants acme-token where a decoder error could quote it
 var notJSONBodies = []struct{ name, body string }{
 	{"a proxy's page", "<html>login acme-token</html>"},

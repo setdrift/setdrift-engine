@@ -24,6 +24,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
+	"setdrift.io/setdrift-engine/internal/deadline"
 	"setdrift.io/setdrift-engine/internal/discover"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/internal/version"
@@ -205,15 +206,24 @@ func checkReachable(ctx context.Context, kc *kubeContext) error {
 	if err != nil {
 		return fmt.Errorf("context %s: its server URL isn't valid (left out of this error, as it may hold a token or password); check the cluster's server in the kubeconfig", kc.name)
 	}
+	// the request's own context carries the short timeout too, so the check below can tell it passed whatever error surfaced first
+	rctx, cancel := context.WithTimeout(ctx, reachTimeout)
+	defer cancel()
 	// sending GET /version like ServerVersion does, but with ctx so ctrl-c ends the wait
-	err = dc.RESTClient().Get().AbsPath("/version").Do(ctx).Error()
+	err = dc.RESTClient().Get().AbsPath("/version").Do(rctx).Error()
 	// checking if the cluster answered, if so its reachable
 	if err == nil {
 		return nil
 	}
-	// checking if the context was canceled, like by ctrl-c, if so thats the error rather than an unreachable cluster
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	// checking if the caller's context ended, like by ctrl-c, if so thats the error rather than an unreachable cluster
+	// invoking deadline.Err, which also sees a deadline passed before its timer fired, its defined in internal/deadline/deadline.go
+	if ctxErr := deadline.Err(ctx); ctxErr != nil {
 		return ctxErr
+	}
+	// checking if the short timeout passed and the cluster sent no answer of its own, if so its the timeout, even when the connection ended some other way at that moment
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) && deadline.Err(rctx) != nil {
+		err = context.DeadlineExceeded
 	}
 	// invoking explainUnreachable to say why the request failed, its defined below
 	return explainUnreachable(err, kc.name, kc.config.Host)

@@ -75,14 +75,18 @@ func TestGateCheckPolicyLateEnforcement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the listener closes once the first dial connected, and the next try waits for that, not for a timer
+	blocked := make(chan time.Time)
 	go func() {
 		c, err := l.Accept()
 		if err == nil {
 			_ = c.Close()
 		}
 		_ = l.Close()
+		close(blocked)
 	}()
-	g := &Gate{Address: listen(t), Forbidden: []string{l.Addr().String()}, DialTimeout: 500 * time.Millisecond, Tries: 5, TryEvery: 50 * time.Millisecond}
+	g := &Gate{Address: listen(t), Forbidden: []string{l.Addr().String()}, DialTimeout: 500 * time.Millisecond, Tries: 2,
+		after: func(time.Duration) <-chan time.Time { return blocked }}
 	if err := g.CheckPolicy(context.Background()); err != nil {
 		t.Fatalf("%v", err)
 	}
