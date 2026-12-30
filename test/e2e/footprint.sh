@@ -6,6 +6,8 @@
 #   footprint.sh mark <label> --keep <run folder>    takes another inventory, like after-install
 #   footprint.sh end --keep <run folder>             stops sampling, takes the last inventory, writes footprint.json and checks the budget
 #   footprint.sh check --keep <run folder>           checks an existing footprint.json against the budget again
+#   footprint.sh installs --cloud <eks|aks|gke|kind>  prints yes when the session means to install SetDrift, so it's measured, no when not,
+#                                                    see e2e_installs_setdrift; the EKS make targets begin and end only on yes
 #   footprint.sh secrets --context <context> --namespaces <ns,ns>   prints each Secret's namespace, name and type as the footprint reads them, from Tables alone;
 #                                                    FOOTPRINT_TRACE=<file> adds the proxy's -v=9 log and curl's trace of each answer to that file
 #   footprint.sh leftovers --stage namespace --keep <run folder> --namespaces <ns,ns>   after helm uninstall, before anything else in them is deleted,
@@ -16,7 +18,9 @@
 # begin with --keep auto makes a run folder named <cloud>-footprint-<time> and remembers it by cluster, so a later mark or end needs only --cluster, as the EKS make targets do
 # end writes footprint.json and footprint-diff.json, the diff with the last footprint.json kept for the same cloud, kind of run and cluster, into the run folder,
 # and adds a short table to report.md there; it exits 1 when an item is over its budget, a SetDrift container was OOMKilled or the budget file is wrong,
-# and warns at 80%; a measurement that fails or a check that crashes is only a warning, never a failure, so it can't fail a run or hold up its teardown
+# and warns at 80%; a measurement that fails or a check that crashes exits non-zero too, with the reason, since a check passes only on what it measured,
+# and the callers tear down whatever it returns
+# end or check with no footprint begun passes, unless the session means to install SetDrift (--cloud and e2e_installs_setdrift), then it fails
 #
 # the namespaces are the release namespaces, setdrift and setdrift-agent in the e2e runs; cluster-scoped objects count when SetDrift's labels,
 # a Helm release in one of those namespaces, a setdrift name or a binding to a SetDrift ServiceAccount mark them
@@ -41,11 +45,11 @@ source "$fp_here/e2e-lib.sh"
 fp_cache=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}
 # the raw folder being filled, removed however the script ends, since it holds ConfigMap data and pod specs
 fp_raw=""
-# set when end or check fails on purpose, a breach or a budget file it can't use
+# set when end or check fails on purpose, with its reason already said: a breach, a budget file it can't use or a measurement it couldn't make
 fp_breach=""
 # fp_cleanup removes it and keeps the script's status, a crash on an unset variable still exits non-zero
-# except for end and check, where anything but a breach is a measurement error, a warning that never fails the run
-# begin, a mark or a leftovers check that stops with an error measured nothing, so it's recorded in failed.txt, which fails the check
+# begin, a mark or a leftovers check that stops with an error measured nothing, so it's recorded in failed.txt, which fails the check;
+# an end or check that stops with an error checked nothing, so it fails too
 fp_cleanup() {
   local rc=$?
   rc=$(e2e_rc "$rc")
@@ -59,8 +63,7 @@ fp_cleanup() {
     esac
   fi
   if [[ ${cmd:-} == end || ${cmd:-} == check ]] && ((rc != 0)) && [[ -z $fp_breach ]]; then
-    say "footprint: WARNING: the measurement stopped with an error (status $rc), the footprint wasn't checked, the run goes on"
-    rc=0
+    say "footprint: FAILED: the measurement stopped with an error (status $rc), so the footprint wasn't checked"
   fi
   exit "$rc"
 }
@@ -72,7 +75,7 @@ fp_exit() {
 }
 
 fp_usage() {
-  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
@@ -233,6 +236,13 @@ fp_secrets() {
 # fp_unreadable takes a raw folder and what couldn't be read there, and records it in unreadable.txt, which fails the check
 fp_unreadable() { echo "$2" >>"$1/unreadable.txt"; }
 
+# fp_grep takes grep arguments and runs them, succeeding when nothing matches too; only grep's own error, a status of 2, fails
+fp_grep() {
+  local rc=0
+  grep "$@" || rc=$?
+  ((rc <= 1))
+}
+
 # fp_list takes a file and kubectl get arguments and writes the list they print, or an empty list when the kind isn't served, like admission
 # policies on an old cluster; a list that fails any other way is written nowhere and marked unreadable
 fp_list() {
@@ -280,12 +290,17 @@ fp_leftovers() {
   done
   # Secrets as Tables only, see fp_table: every one's namespace, name and type, then again for each SetDrift label, so a label marks it;
   # a namespace whose Secrets can't be read is recorded, and footprint.py counts it as a leftover; with no namespace list, none can be
-  [[ -f $raw/all-namespaces.json ]] || fp_unreadable "$raw" "Secret, no namespace list"
+  local nss=""
+  if [[ ! -f $raw/all-namespaces.json ]]; then
+    fp_unreadable "$raw" "Secret, no namespace list"
+  elif ! nss=$(jq -r '.items[].metadata.name' "$raw/all-namespaces.json"); then
+    fp_unreadable "$raw" "Secret, a namespace list that can't be read"
+  fi
   if fp_proxy_up; then
     # then every kind the cluster serves, from discovery, as metadata alone, in every namespace at once; Secrets only as Tables, below,
     # and Events, a record of what happened, not a thing an uninstall leaves; a list that can't be read is recorded
     fp_sweep "$raw"
-    for ns in $(jq -r '.items[].metadata.name' "$raw/all-namespaces.json"); do
+    for ns in $nss; do
       fp_secrets "$ns" >>"$raw/secrets.txt" || fp_unreadable "$raw" "Secret $ns"
       for sel in 'app.kubernetes.io/name in (setdrift-agent,setdrift-gatekeeper,setdrift-cloud-reader)' 'app.kubernetes.io/part-of=setdrift'; do
         fp_secrets "$ns" "$sel" >>"$raw/secrets-labeled.txt" || fp_unreadable "$raw" "Secret $ns"
@@ -409,7 +424,7 @@ fp_ns_leftovers() {
       : >"$raw/objects.txt"
       for ns in ${scope//,/ }; do fp_ns_objects "$ns" "$raw/paths.txt" >>"$raw/objects.txt"; done
       fp_left 1 >/dev/null || echo "UNREADABLE every-list-not-read-in-${FOOTPRINT_READ_SECONDS:-300}s ${scope}" >>"$raw/objects.txt"
-      n=$(python3 -I -B "$fp_here/footprint.py" ns-leftovers "$raw/objects.txt" "$label" "$scope" -)
+      n=$(python3 -I -B "$fp_here/footprint.py" ns-leftovers "$raw/objects.txt" "$label" "$scope" -) || { fp_proxy_down; return 1; }
       [[ $n != 0 ]] && (($(date +%s) + 5 < deadline)) || break
       sleep 5
     done
@@ -451,12 +466,13 @@ fp_collect() {
       fp_unreadable "$raw" "the cloud operators' kinds"
     fi
   fi
-  cloudkinds=$(grep -E '\.(services\.k8s\.aws|cnrm\.cloud\.google\.com|azure\.com)$' "$raw/api-resources.txt" | paste -sd, - || true)
+  cloudkinds=$(fp_grep -E '\.(services\.k8s\.aws|cnrm\.cloud\.google\.com|azure\.com)$' "$raw/api-resources.txt" | paste -sd, -)
   rm -f "$raw/api-resources.txt" "$raw/api-resources.err"
   # the namespaces there now, from the list above, so one not made yet is skipped; with no list, each is read
   [[ ! -f $raw/namespaces.json ]] || present=$(jq -r '.items[].metadata.name' "$raw/namespaces.json")
   : >"$raw/secrets.txt"
-  fp_proxy_up || true
+  # a proxy that doesn't start leaves fp_sock empty, and each namespace's Secrets are then marked unreadable below
+  fp_proxy_up || fp_sock=""
   for kind in $kinds cloudoperators; do : >"$raw/ns-$kind.parts"; done
   for ns in ${fp_namespaces//,/ }; do
     [[ ! -f $raw/namespaces.json ]] || grep -qxF "$ns" <<<"$present" || continue
@@ -489,12 +505,14 @@ fp_collect() {
   done
   # CPU throttling from the kubelet's cAdvisor counters on each node running a SetDrift pod, only the two CFS counters of SetDrift's namespaces kept;
   # a node whose counters can't be read is marked, a container with no CPU limit has no counters, so none found is no failure
-  local node nsre
+  local node nodes nsre
   nsre=$(tr ',' '|' <<<"$fp_namespaces")
   : >"$raw/cadvisor.txt"
-  for node in $(jq -r '[.items[].spec.nodeName // empty] | unique | .[]' "$raw/ns-pods.json"); do
+  nodes=$(jq -r '[.items[].spec.nodeName // empty] | unique | .[]' "$raw/ns-pods.json")
+  for node in $nodes; do
     if fp_k get --raw "/api/v1/nodes/$node/proxy/metrics/cadvisor" >"$raw/node.txt" 2>/dev/null; then
-      grep -E '^container_cpu_cfs_(throttled_)?periods_total\{' "$raw/node.txt" | grep -E "namespace=\"($nsre)\"" >>"$raw/cadvisor.txt" || true
+      fp_grep -E '^container_cpu_cfs_(throttled_)?periods_total\{' "$raw/node.txt" | fp_grep -E "namespace=\"($nsre)\"" >>"$raw/cadvisor.txt" ||
+        fp_unreadable "$raw" "the cAdvisor counters of node $node"
     else
       fp_unreadable "$raw" "the cAdvisor counters of node $node"
     fi
@@ -538,7 +556,14 @@ fp_end_inventory() {
     fp_proxy_dirs_gone
     return 0
   fi
-  wait "$pid" 2>/dev/null || { say "footprint: the end inventory failed, measuring from the earlier inventories"; rm -rf "$fp_dir/raw-end"; }
+  # one that stopped with an error, not on its deadline, measured nothing it was asked to, so it's recorded in failed.txt and fails the check
+  local rc=0
+  wait "$pid" 2>/dev/null || rc=$?
+  if ((rc != 0)); then
+    say "footprint: the end inventory stopped with an error (status $rc), measuring from the earlier inventories"
+    echo "the end inventory, which stopped with an error (status $rc)" >>"$fp_dir/failed.txt"
+    rm -rf "$fp_dir/raw-end" "$fp_dir/inventory-end.json"
+  fi
 }
 
 # the record kept of each Job and each pod the watches see, so a Job that starts and is deleted between inventories, like a Helm hook, still counts
@@ -559,19 +584,27 @@ fp_pod_filter='select(.metadata.uid) | {uid: .metadata.uid, name: (.metadata.nam
 # fp_watch takes a kind, a namespace, a file and a jq filter, and writes a record of each change the API server sends until the stop file
 # each watch ends after 5 minutes and starts again, so a dropped connection is picked up
 # a watch, and the sampler, stop too once the footprint folder is gone, so a run folder removed by hand leaves nothing running
-# a watch that fails, not one that ends on its timeout or is stopped, is recorded in watch-errors.txt with kubectl's first line, which fails the check
+# a watch that fails, not one that ends on its timeout or is stopped, is recorded in watch-errors.txt with kubectl's first line, which fails the check,
+# and so is one whose records jq couldn't read, or whose status went unrecorded
 fp_watch() {
-  local kind=$1 ns=$2 out=$3 filter=$4 err rc
+  local kind=$1 ns=$2 out=$3 filter=$4 err rc jrc
   err=$fp_dir/watch-$kind-$ns.err
   while [[ -d $fp_dir && ! -f $fp_dir/stop ]]; do
-    { fp_timeout 320 kubectl --context "$fp_context" --request-timeout=300s -n "$ns" get "$kind" --watch -o json 2>"$err"; echo $? >"$err.rc"; } |
-      jq -c --unbuffered "$filter" >>"$out" 2>/dev/null || true
-    rc=$(cat "$err.rc" 2>/dev/null || echo 0)
+    # each side keeps its own status, whatever set -e would do
+    { fp_timeout 320 kubectl --context "$fp_context" --request-timeout=300s -n "$ns" get "$kind" --watch -o json 2>"$err" && echo 0 >"$err.rc" || echo $? >"$err.rc"; } |
+      { jq -c --unbuffered "$filter" >>"$out" 2>"$err.jq" && echo 0 >"$err.jqrc" || echo $? >"$err.jqrc"; }
+    rc=$(cat "$err.rc" 2>/dev/null || echo unrecorded)
+    jrc=$(cat "$err.jqrc" 2>/dev/null || echo unrecorded)
     # 143 and 137 are a TERM or KILL from fp_timeout or the sampler's stop
-    if [[ -d $fp_dir && $rc != 0 && $rc != 143 && $rc != 137 && ! -f $fp_dir/stop ]]; then
-      echo "the $kind watch in $ns failed: $(head -1 "$err" 2>/dev/null | cut -c1-160)" >>"$fp_dir/watch-errors.txt"
+    if [[ -d $fp_dir && ! -f $fp_dir/stop ]]; then
+      if [[ $rc != 0 && $rc != 143 && $rc != 137 ]]; then
+        echo "the $kind watch in $ns failed: $(head -1 "$err" 2>/dev/null | cut -c1-160) (status $rc)" >>"$fp_dir/watch-errors.txt"
+      fi
+      if [[ $jrc != 0 && $jrc != 143 && $jrc != 137 ]]; then
+        echo "the $kind watch's records in $ns, which jq couldn't read (status $jrc): $(head -1 "$err.jq" 2>/dev/null | cut -c1-160)" >>"$fp_dir/watch-errors.txt"
+      fi
     fi
-    rm -f "$err" "$err.rc"
+    rm -f "$err" "$err.rc" "$err.jq" "$err.jqrc"
     sleep 2
   done
 }
@@ -597,9 +630,12 @@ fp_sample() {
       echo "the sampler, stopped at $t when the cluster hadn't answered for $((t - last_ok))s" >>"$fp_dir/sampler-stopped.txt"
       break
     fi
+    # a sample that fails is one point fewer, logged with its time in sampler.log; usage a budget sets with no sample at all fails the check,
+    # and the sampler stops, which fails it too, once the cluster hasn't answered for FOOTPRINT_UNREACHABLE_SECONDS
     for ns in ${fp_namespaces//,/ }; do
       fp_timeout 40 kubectl --context "$fp_context" --request-timeout=30s top pod -n "$ns" --containers --no-headers 2>/dev/null |
-        awk -v t="$t" -v ns="$ns" 'NF == 4 {print t, ns, $1, $2, $3, $4}' >>"$fp_dir/samples.txt" || true
+        awk -v t="$t" -v ns="$ns" 'NF == 4 {print t, ns, $1, $2, $3, $4}' >>"$fp_dir/samples.txt" ||
+        echo "footprint: the usage sample of $ns at $t failed" >>"$fp_dir/sampler.log"
     done
     slept=0
     while ((slept < ${FOOTPRINT_INTERVAL:-30})) && [[ -d $fp_dir && ! -f $fp_dir/stop ]]; do
@@ -612,6 +648,12 @@ fp_sample() {
     echo "the sampler, stopped after FOOTPRINT_MAX_HOURS (${FOOTPRINT_MAX_HOURS:-6})" >>"$fp_dir/sampler-stopped.txt"
   fi
   for w in "${watchers[@]}"; do fp_kill_tree "$w"; done
+}
+
+# fp_load_at takes a run folder and reads the settings begin wrote into its footprint folder
+fp_load_at() {
+  fp_dir=$1/footprint
+  fp_load
 }
 
 # fp_load reads the settings begin wrote into the footprint folder
@@ -631,8 +673,12 @@ fp_sampler_alive() {
   [[ $command == *"footprint.sh sample --keep $(dirname "$1")" ]]
 }
 
+# a sampler that isn't running when end stops it, with no record of why it stopped, died mid-run and measured less, so it's recorded in failed.txt
 fp_stop_sampler() {
   local pid
+  if ! fp_sampler_alive "$fp_dir" && [[ ! -f $fp_dir/stop && ! -s $fp_dir/sampler-stopped.txt ]]; then
+    echo "the sampler, which wasn't running at the end and left no reason" >>"$fp_dir/failed.txt"
+  fi
   touch "$fp_dir/stop"
   fp_sampler_alive "$fp_dir" || return 0
   pid=$(cat "$fp_dir/sampler.pid")
@@ -720,6 +766,7 @@ case $cmd in
     fp_baseline
     nohup "$0" sample --keep "$fp_keep" >/dev/null 2>&1 &
     echo $! >"$fp_dir/sampler.pid"
+    kill -0 "$(cat "$fp_dir/sampler.pid")" 2>/dev/null || { echo "the sampler, which didn't start" >>"$fp_dir/failed.txt"; fp_exit 1; }
     # remembering the folder only now the first inventory is in and the sampler started
     if [[ $(basename "$fp_keep") == "$fp_cloud"-footprint-* ]]; then
       mkdir -p "$fp_cache"
@@ -762,10 +809,30 @@ case $cmd in
       *) fp_usage ;;
     esac
     ;;
+  installs)
+    [[ -n $fp_cloud ]] || fp_usage
+    if e2e_installs_setdrift "$fp_cloud"; then echo yes; else echo no; fi
+    ;;
   end | check)
-    [[ -n $fp_keep ]] || { say "footprint: no footprint begun for $fp_cluster, nothing to measure"; fp_exit 0; }
+    # a footprint folder whose settings can't be read was begun, so it fails like any measurement that can't be made
+    if [[ -n $fp_keep && -d $fp_keep/footprint ]] && ! fp_load_at "$fp_keep"; then
+      fp_breach=1
+      say "footprint: FAILED: the footprint in $fp_keep has no settings that can be read, so nothing was checked"
+      fp_exit 1
+    fi
+    if [[ -z $fp_keep || ! -d $fp_keep/footprint ]]; then
+      where="for ${fp_cluster:-no cluster}"
+      [[ -z $fp_keep ]] || where="in $fp_keep"
+      # what the session meant to do decides, never a read: a session that installs SetDrift and has no footprint lost its measurement
+      if [[ -n $fp_cloud ]] && e2e_installs_setdrift "$fp_cloud"; then
+        fp_breach=1
+        say "footprint: FAILED: this session installs SetDrift, but no footprint was begun $where, so nothing was measured"
+        fp_exit 1
+      fi
+      say "footprint: no footprint begun $where, nothing to measure"
+      fp_exit 0
+    fi
     fp_dir=$fp_keep/footprint
-    fp_load || { say "footprint: no footprint begun in $fp_keep, nothing to measure"; fp_exit 0; }
     if [[ $cmd == end ]]; then
       # everything end does against the cluster and the registries, its inventory and the image size reads, stops at this deadline
       end_deadline=$(($(date +%s) + ${FOOTPRINT_END_SECONDS:-120}))
@@ -777,10 +844,13 @@ case $cmd in
       else
         say "footprint: the API doesn't answer, measuring from the earlier inventories"
       fi
-      FOOTPRINT_DEADLINE=$end_deadline python3 -I -B "$fp_here/footprint.py" aggregate "$fp_dir" "$fp_keep/footprint.json" || {
-        say "footprint: WARNING: the footprint couldn't be put together from the inventories, it wasn't checked, the run goes on"
-        fp_exit 0
-      }
+      rc=0
+      FOOTPRINT_DEADLINE=$end_deadline python3 -I -B "$fp_here/footprint.py" aggregate "$fp_dir" "$fp_keep/footprint.json" || rc=$?
+      if ((rc != 0)); then
+        fp_breach=1
+        say "footprint: FAILED: the footprint couldn't be put together from the inventories (status $rc), so it wasn't checked"
+        fp_exit 1
+      fi
     fi
     rc=0
     python3 -I -B "$fp_here/footprint.py" check "$fp_keep/footprint.json" "$budget" "$(dirname "$fp_keep")" "$fp_keep/report.md" "$fp_keep/footprint-diff.json" || rc=$?
@@ -788,7 +858,7 @@ case $cmd in
       0) say "footprint: within budget, footprint.json in $fp_keep" ;;
       3) fp_breach=1; say "footprint: OVER BUDGET, see $fp_keep/report.md"; fp_exit 1 ;;
       4) fp_breach=1; say "footprint: the budget file $budget can't be used, see above"; fp_exit 1 ;;
-      *) say "footprint: WARNING: the budget check stopped with an error (status $rc), the footprint wasn't checked, the run goes on" ;;
+      *) fp_breach=1; say "footprint: FAILED: the budget check stopped with an error (status $rc), so the footprint wasn't checked"; fp_exit 1 ;;
     esac
     fp_exit 0
     ;;

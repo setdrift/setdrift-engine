@@ -35,6 +35,8 @@ expect() {
 fake=$tmp/fake
 mkdir -p "$fake/bin" "$tmp/runs"
 export FAKE_DIR=$fake FOOTPRINT_NO_REGISTRY=1 FOOTPRINT_INTERVAL=1 E2E_KEEP_DIR=$tmp/runs E2E_RETRY_FIRST_PAUSE=0 FP_UID_PAUSE=0
+# no session here installs SetDrift unless a case says so, see e2e_installs_setdrift
+unset E2E_STEPS E2E_AGENT E2E_FOOTPRINT
 export PATH=$fake/bin:$PATH
 # no __pycache__ beside footprint.py from the imports below
 export PYTHONDONTWRITEBYTECODE=1
@@ -103,6 +105,8 @@ case "$*" in
     [[ ! -f $FAKE_DIR/watch-jobs.json ]] || jq '.items[]' "$FAKE_DIR/watch-jobs.json" ;;
   "get pods --watch -o json")
     [[ ! -f $FAKE_DIR/watch-fail ]] || { echo 'Error from server (Forbidden): pods is forbidden' >&2; exit 1; }
+    # with watch-garbage, the watch prints what isn't JSON, as a proxy's error page would be
+    [[ ! -f $FAKE_DIR/watch-garbage ]] || { echo '<html>502 Bad Gateway</html>'; exit 0; }
     [[ $ns == setdrift && -f $FAKE_DIR/watch-pods.json ]] || exit 0
     jq '.items[]' "$FAKE_DIR/watch-pods.json" ;;
   "get pods -o json") [[ -s $pods ]] && cat "$pods" || echo '{"items":[]}' ;;
@@ -484,21 +488,90 @@ bud 'pods: 3\nmars:\n  pods: 1\n'
 expect "a block for a cloud that isn't one fails the check" sh -c "! FOOTPRINT_BUDGET='$budget' '$here/footprint.sh' check --keep '$tmp/runs/$r1'"
 expect "the budget in the repository reads" python3 -I -B -c "import sys; sys.path.insert(0, '$here'); import footprint as f; f.budget_of('$here/footprint-budget.yaml')"
 
-say "a check that crashes, or a footprint that can't be put together, only warns"
+say "a check that crashes, or a footprint that can't be put together, fails with the reason"
 cp "$tmp/runs/$r1/footprint.json" "$tmp/fp.keep"
 echo '{"totals": ' >"$tmp/runs/$r1/footprint.json"
 rc=0
 FOOTPRINT_BUDGET=$budget fp check --keep "$tmp/runs/$r1" 2>"$tmp/check.err" || rc=$?
 mv "$tmp/fp.keep" "$tmp/runs/$r1/footprint.json"
-expect "a crashed check passes with a warning, never OVER BUDGET" sh -c "test $rc = 0 && grep -q 'WARNING: the budget check stopped with an error' '$tmp/check.err' && ! grep -q 'OVER BUDGET' '$tmp/check.err'"
-run=kind-broken-$(stamp 8)
+expect "a check on a corrupt footprint.json fails, and isn't called OVER BUDGET" sh -c "test $rc = 1 && grep -q 'FAILED: the budget check stopped with an error' '$tmp/check.err' && ! grep -q 'OVER BUDGET' '$tmp/check.err'"
+printf 'pods: [\n' >"$tmp/budget-corrupt.yaml"
+rc=0
+FOOTPRINT_BUDGET=$tmp/budget-corrupt.yaml fp check --keep "$tmp/runs/$r1" 2>"$tmp/check.err" || rc=$?
+expect "a check on a corrupt budget file fails" test "$rc" != 0
+# broken_end takes a run folder name and a command that breaks one of the begin's files, begins, breaks it, ends with the API down so only
+# what begin wrote is read, and gives back end's status
+broken_end() {
+  local keep=$tmp/runs/$1
+  fp begin --context kind-shop --namespaces setdrift --keep "$keep" --cloud kind 2>/dev/null
+  "$2" "$keep/footprint"
+  touch "$fake/down"
+  local rc=0
+  FOOTPRINT_BUDGET=$budget fp end --keep "$keep" 2>"$tmp/end.err" || rc=$?
+  rm -f "$fake/down"
+  return "$rc"
+}
+no_inventory() { rm -f "$1"/inventory-*.json; }
+corrupt_inventory() { echo '{"label": "begin", "pods": ' >"$1/inventory-begin.json"; }
+empty_inventory() { : >"$1/inventory-begin.json"; }
+corrupt_run_json() { echo '{"cloud": ' >"$1/run.json"; }
+corrupt_samples() { printf 'not a sample at all\n\x00\xff\n' >>"$1/samples.txt"; }
+corrupt_jobs() { echo '{"uid": ' >>"$1/jobs.jsonl"; }
+corrupt_pods() { echo '{"uid": ' >>"$1/pods.jsonl"; }
+corrupt_leftovers() { echo '{"label": ' >>"$1/leftovers.jsonl"; }
+corrupt_run_env() { echo 'fp_context=$(' >"$1/run.env"; }
+no_run_env() { rm -f "$1/run.env"; }
+n=70
+for broken in no_inventory corrupt_inventory empty_inventory corrupt_run_json corrupt_samples corrupt_jobs corrupt_pods corrupt_leftovers corrupt_run_env no_run_env; do
+  n=$((n + 1))
+  rc=0
+  broken_end "kind-broken-$(stamp "$n")" "$broken" || rc=$?
+  expect "an end on $broken fails with the reason, not OVER BUDGET ($rc)" sh -c "test $rc != 0 && grep -q 'FAILED' '$tmp/end.err' && ! grep -q 'OVER BUDGET' '$tmp/end.err'"
+done
+cut_short() { printf '{"uid": "x' >>"$1/pods.jsonl"; printf '1 setdrift acme-7d9 agent 1' >>"$1/samples.txt"; }
+cut_last_line() {
+  local keep
+  keep=$tmp/runs/kind-cut-$(stamp 90)
+  fp begin --context kind-shop --namespaces setdrift --keep "$keep" --cloud kind 2>/dev/null
+  fp_stop_now "$keep/footprint"
+  cut_short "$keep/footprint"
+  python3 -I -B "$here/footprint.py" aggregate "$keep/footprint" "$keep/footprint.json"
+}
+# fp_stop_now takes a footprint folder and stops its sampler, so nothing writes after the cut line
+fp_stop_now() {
+  touch "$1/stop"
+  for _ in $(seq 40); do kill -0 "$(cat "$1/sampler.pid")" 2>/dev/null || return 0; sleep 0.25; done
+}
+expect "only a last line cut short, with no newline, is skipped, as a stopped watch or sampler leaves it" cut_last_line
+
+say "a measurement that breaks during the run fails the end"
+bud 'pods: 3\n'
+run=kind-endinv-$(stamp 91)
 fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud kind 2>/dev/null
-rm -f "$tmp/runs/$run"/footprint/inventory-*.json
-touch "$fake/down"
+echo '{"label": "leftovers-1", "at": 1, "scope": "setdrift", "stage": "cluster", "objects": []}' >>"$tmp/runs/$run/footprint/leftovers.jsonl"
+cp "$fake/ns-configmaps.json" "$fake/ns-configmaps.ok"
+echo '{"items": [' >"$fake/ns-configmaps.json"
 rc=0
 FOOTPRINT_BUDGET=$budget fp end --keep "$tmp/runs/$run" 2>"$tmp/end.err" || rc=$?
-rm -f "$fake/down"
-expect "an end with no inventory to aggregate passes with a warning" sh -c "test $rc = 0 && grep -q \"WARNING: the footprint couldn't be put together\" '$tmp/end.err' && ! grep -q 'OVER BUDGET' '$tmp/end.err'"
+mv "$fake/ns-configmaps.ok" "$fake/ns-configmaps.json"
+expect "an end inventory that stops with an error fails the check, and says so" sh -c "test $rc = 1 && grep -q 'the end inventory, which stopped with an error' '$tmp/end.err'"
+run=kind-dead-$(stamp 92)
+fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud kind 2>/dev/null
+kill "$(cat "$tmp/runs/$run/footprint/sampler.pid")"
+sleep 1
+echo '{"label": "leftovers-1", "at": 1, "scope": "setdrift", "stage": "cluster", "objects": []}' >>"$tmp/runs/$run/footprint/leftovers.jsonl"
+rc=0
+FOOTPRINT_BUDGET=$budget fp end --keep "$tmp/runs/$run" 2>"$tmp/end.err" || rc=$?
+expect "a sampler that died mid-run, with no reason left, fails the check" sh -c "test $rc = 1 && grep -q \"the sampler, which wasn't running at the end\" '$tmp/end.err'"
+run=kind-garbage-$(stamp 93)
+touch "$fake/watch-garbage"
+fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud kind 2>/dev/null
+for _ in $(seq 40); do [[ ! -s $tmp/runs/$run/footprint/watch-errors.txt ]] || break; sleep 0.25; done
+rm -f "$fake/watch-garbage"
+echo '{"label": "leftovers-1", "at": 1, "scope": "setdrift", "stage": "cluster", "objects": []}' >>"$tmp/runs/$run/footprint/leftovers.jsonl"
+rc=0
+FOOTPRINT_BUDGET=$budget fp end --keep "$tmp/runs/$run" 2>"$tmp/end.err" || rc=$?
+expect "a watch whose records jq can't read fails the check, and names it" sh -c "test $rc = 1 && grep -q \"the pods watch's records in setdrift, which jq couldn't read\" '$tmp/end.err'"
 
 say "a second run of the same kind diffs with the latest before it, one of another kind doesn't"
 bud 'pods: 3\n'
@@ -1069,6 +1142,55 @@ expect "a mark that stops with an error fails the check, its inventory measured 
 say "auto folders by cluster, and an end with no begin"
 expect "an end with no begin passes and says so" sh -c "'$here/footprint.sh' end --keep '$tmp/runs/none' 2>&1 | grep -q 'no footprint begun'"
 expect "an end by a cluster with no begin passes and says so" sh -c "'$here/footprint.sh' end --cluster setdrift-e2e-none 2>&1 | grep -q 'no footprint begun'"
+expect "and so does one with --cloud, in a session that installs no SetDrift" sh -c "'$here/footprint.sh' end --cluster setdrift-e2e-none --cloud eks 2>&1 | grep -q 'no footprint begun'"
+expect "but an end with no begin fails in a session that installs SetDrift, the split steps" \
+  sh -c "! E2E_STEPS=/x/split-steps.sh '$here/footprint.sh' end --keep '$tmp/runs/none' --cloud aks 2>'$tmp/nb.err' && grep -q 'installs SetDrift, but no footprint was begun' '$tmp/nb.err'"
+expect "or E2E_FOOTPRINT=1, by its cluster as make e2e-down asks" sh -c "! E2E_FOOTPRINT=1 '$here/footprint.sh' end --cluster setdrift-e2e-none --cloud eks 2>/dev/null"
+# installs takes a cloud and env assignments, and prints what footprint.sh installs answers there
+installs() { local c=$1; shift; env "$@" "$here/footprint.sh" installs --cloud "$c"; }
+expect "installs: no for a session with no install" test "$(installs eks)" = no
+expect "yes for the split steps on any cloud" sh -c "test \"\$(E2E_STEPS=/x/split-steps.sh '$here/footprint.sh' installs --cloud eks)\" = yes"
+expect "no for other steps" test "$(installs aks E2E_STEPS=/x/translate.sh)" = no
+expect "yes for the agent step on GKE" test "$(installs gke E2E_AGENT=1)" = yes
+expect "no for E2E_AGENT on AKS, which never runs the agent step" test "$(installs aks E2E_AGENT=1)" = no
+expect "yes for E2E_FOOTPRINT=1, an install by hand" test "$(installs eks E2E_FOOTPRINT=1)" = yes
+
+say "the EKS make targets measure only a session that installs SetDrift"
+bud 'pods: 3\n'
+# the recipes make prints, run with a stand-in cluster.sh that records each call and names a context, and this footprint.sh
+cat >"$fake/cluster.sh" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_DIR/cluster-calls"
+[[ $1 != context ]] || echo setdrift-e2e-mk-admin
+SH
+chmod +x "$fake/cluster.sh"
+# make_target takes a target and env assignments and runs its recipe, giving back its status
+make_target() {
+  local target=$1
+  shift
+  make -s -n -C "$here/../.." "$target" | sed -e "s#test/e2e/cluster.sh#$fake/cluster.sh#g" -e "s#test/e2e/footprint.sh#$here/footprint.sh#g" >"$tmp/recipe.sh"
+  env "$@" sh "$tmp/recipe.sh"
+}
+: >"$fake/cluster-calls"
+rc=0
+make_target e2e-ready 2>"$tmp/mk.err" || rc=$?
+expect "make e2e-ready begins no footprint for a session that installs no SetDrift" sh -c "test $rc = 0 && test ! -f '$tmp/runs/footprint-current-setdrift-e2e-mk' && grep -q 'installs no SetDrift' '$tmp/mk.err'"
+rc=0
+make_target e2e-down 2>"$tmp/mk.err" || rc=$?
+expect "and make e2e-down passes it, and tears the cluster down" sh -c "test $rc = 0 && grep -qx down '$fake/cluster-calls'"
+: >"$fake/cluster-calls"
+rc=0
+make_target e2e-down E2E_FOOTPRINT=1 2>"$tmp/mk.err" || rc=$?
+expect "make e2e-down fails a session that installs SetDrift with no footprint begun, and still tears down" sh -c "test $rc = 1 && grep -qx down '$fake/cluster-calls' && grep -q 'no footprint was begun' '$tmp/mk.err'"
+: >"$fake/cluster-calls"
+make_target e2e-ready E2E_FOOTPRINT=1 2>/dev/null
+mk=$(cat "$tmp/runs/footprint-current-setdrift-e2e-mk" 2>/dev/null || true)
+expect "make e2e-ready begins one for a session that installs SetDrift" test -n "$mk" -a -d "$mk/footprint"
+echo '{"label": "leftovers-1", "at": 1, "scope": "setdrift", "stage": "cluster", "objects": []}' >>"$mk/footprint/leftovers.jsonl"
+rc=0
+FOOTPRINT_BUDGET=$budget make_target e2e-down E2E_FOOTPRINT=1 2>"$tmp/mk.err" || rc=$?
+expect "and make e2e-down ends it, writes footprint.json and tears down" sh -c "test -s '$mk/footprint.json' && grep -qx down '$fake/cluster-calls' && grep -q 'footprint: within budget' '$tmp/mk.err'"
+expect "with end's status ($rc)" test "$rc" = 0
 fp begin --context kind-shop --namespaces setdrift --keep auto --cloud eks --cluster setdrift-e2e-137 2>/dev/null
 auto=$(cat "$tmp/runs/footprint-current-setdrift-e2e-137")
 expect "begin --keep auto makes an eks-footprint folder, remembered by the cluster's name" test -d "$auto/footprint"

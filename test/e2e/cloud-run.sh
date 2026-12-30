@@ -47,10 +47,10 @@ e2e_build() {
 
 # the release namespaces the footprint measures, the agent step's and the Guarded install's
 footprint_namespaces=${E2E_FOOTPRINT_NAMESPACES:-setdrift,setdrift-agent}
-# footprint_begin starts measuring SetDrift's footprint once the cluster is ready, see footprint.sh; a failure to start is only a warning
-# only a run that installs SetDrift, the split steps or the agent step, is measured: the footprint fails a run with nothing of SetDrift to measure
+# footprint_begin starts measuring SetDrift's footprint once the cluster is ready, see footprint.sh; a failure to start warns here, and footprint_end fails on it
+# only a run that installs SetDrift, see e2e_installs_setdrift, is measured: the footprint fails a run with nothing of SetDrift to measure
 footprint_begin() {
-  if [[ ${E2E_STEPS:-} != *split-steps.sh && -z ${E2E_AGENT:-} ]]; then
+  if ! e2e_installs_setdrift "$distribution"; then
     say "footprint: this run installs no SetDrift, so there's no footprint to measure"
     return 0
   fi
@@ -62,10 +62,11 @@ footprint_begin() {
 footprint_mark() { "$e2e_root/test/e2e/footprint.sh" mark "$1" --keep "$e2e_keep" || say "WARNING: footprint inventory $1 failed"; }
 # footprint_leftovers takes a stage and the namespaces a step just uninstalled, and records what's left, see footprint.sh leftovers:
 # namespace right after helm uninstall, before anything else in them is deleted, cluster once they're deleted too
-# footprint_end fails the run on any leftover; a check that can't run is only a warning
+# a leftover, or a check that can't run, is recorded in the footprint folder and footprint_end fails the run on it
 footprint_leftovers() { "$e2e_root/test/e2e/footprint.sh" leftovers --stage "$1" --keep "$e2e_keep" --namespaces "$2" || say "WARNING: the footprint's leftovers check failed"; }
-# footprint_end stops the measurement and checks the budget, called by the cleanup before the cluster goes; it fails on a breach
-footprint_end() { "$e2e_root/test/e2e/footprint.sh" end --keep "$e2e_keep"; }
+# footprint_end stops the measurement and checks the budget, called by the cleanup before the cluster goes; it fails on a breach,
+# on a measurement or check that fails, and on a run that installs SetDrift with no footprint begun
+footprint_end() { "$e2e_root/test/e2e/footprint.sh" end --keep "$e2e_keep" --cloud "$distribution"; }
 
 # first_of takes a glob pattern and prints the first path it matches, or nothing, in place of ls piped to head
 first_of() {

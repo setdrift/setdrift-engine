@@ -156,6 +156,16 @@ expect "phase hides none of the caller's names" test "$(phase identity seen 2>/d
 expect "the library declares no local the scripts use as a global" \
   not grep -nE 'local [^#]*\b(name|context|config|nodes|started|run|work|zone|project|cloud|rg|version|size|location)\b' "$here/e2e-lib.sh"
 
+# the footprint measures only a session that means to install SetDrift, read from what it asked for, as cloud-run.sh and the EKS make targets ask
+inst() { local d=$1; shift; env -u E2E_STEPS -u E2E_AGENT -u E2E_FOOTPRINT "$@" bash -c 'source "$1/e2e-lib.sh"; e2e_installs_setdrift "$2"' _ "$here" "$d"; }
+expect "a session with no install isn't measured" not inst eks
+expect "the split steps are, on every cloud" inst aks E2E_STEPS=/x/split-steps.sh
+expect "other steps aren't" not inst gke E2E_STEPS=/x/translate.sh
+expect "the agent step on GKE is" inst gke E2E_AGENT=1
+expect "E2E_AGENT on AKS isn't, aks.sh never runs the agent step" not inst aks E2E_AGENT=1
+expect "an install by hand with E2E_FOOTPRINT=1 is" inst eks E2E_FOOTPRINT=1
+expect "cloud-run.sh's footprint_begin asks it" grep -q 'e2e_installs_setdrift "$distribution"' "$here/cloud-run.sh"
+
 # mask hides subscription ids, account ids and addresses
 expect "mask hides ids and addresses" test "$(echo 'sub 00000000-1111-2222-3333-444444444444 acct 123456789012 ip 10.1.2.3' | mask)" = 'sub <id> acct <account> ip <ip>'
 

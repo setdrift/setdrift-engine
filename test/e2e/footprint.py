@@ -63,18 +63,23 @@ def text_lines(path):
 
 
 def lines_of(path):
-    """takes a JSON lines file and gives back its records, skipping a line cut short"""
+    """takes a JSON lines file and gives back its records, none for a file that isn't there; only the last line may be cut short,
+    with no newline after it, as a watch stopped mid-write leaves it, and is skipped; any other line that isn't JSON stops the run, it measured less"""
     out = []
     try:
         with open(path) as f:
-            for line in f:
-                if line.strip():
-                    try:
-                        out.append(json.loads(line))
-                    except ValueError:
-                        pass
+            lines = f.readlines()
     except OSError:
-        pass
+        return out
+    for n, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            if n == len(lines) and not line.endswith("\n"):
+                continue
+            raise SystemExit("footprint: line %d of %s isn't JSON: %s" % (n, path, line.strip()[:80]))
     return out
 
 
@@ -689,27 +694,37 @@ def pct(values, p):
     return v[k]
 
 
+# a usage sample line: the time, namespace, pod and container, then kubectl top's CPU, like 15m, and memory, like 60Mi
+SAMPLE = re.compile(r"^\d+ \S+ \S+ \S+ \d+(\.\d+)?[a-zA-Z]* \d+(\.\d+)?[a-zA-Z]*\s*$")
+
+
 def samples(path):
-    """takes the sampler's file of kubectl top lines and gives back each sample's total CPU and memory and each container series' values"""
+    """takes the sampler's file of kubectl top lines and gives back each sample's total CPU and memory and each container series' values;
+    only the last line may be cut short, with no newline after it, as a sampler stopped mid-write leaves it, and is skipped;
+    any other line that isn't a sample stops the run, it measured less"""
     by_time = {}
     series = {}
     try:
         with open(path) as f:
-            for line in f:
-                cols = line.split()
-                # time, namespace, pod, container, cpu, memory
-                if len(cols) != 6:
-                    continue
-                t, ns, pod, cont, cpu, mem = cols
-                c, m = cpu_m(cpu), mem_mib(mem)
-                tot = by_time.setdefault(t, [0.0, 0.0])
-                tot[0] += c
-                tot[1] += m
-                s = series.setdefault((ns, pod, cont), ([], []))
-                s[0].append(c)
-                s[1].append(m)
+            lines = f.readlines()
     except OSError:
-        pass
+        lines = []
+    for n, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        if not SAMPLE.match(line):
+            if n == len(lines) and not line.endswith("\n"):
+                continue
+            raise SystemExit("footprint: line %d of %s isn't a usage sample: %s" % (n, path, line.strip()[:80]))
+        # time, namespace, pod, container, cpu, memory
+        t, ns, pod, cont, cpu, mem = line.split()
+        c, m = cpu_m(cpu), mem_mib(mem)
+        tot = by_time.setdefault(t, [0.0, 0.0])
+        tot[0] += c
+        tot[1] += m
+        s = series.setdefault((ns, pod, cont), ([], []))
+        s[0].append(c)
+        s[1].append(m)
     return by_time, series
 
 
@@ -873,7 +888,9 @@ def inv_names(inv):
 
 def aggregate(fp, out):
     """takes the footprint folder and writes footprint.json"""
-    run = load(os.path.join(fp, "run.json"), {})
+    run = load(os.path.join(fp, "run.json"))
+    if not isinstance(run, dict):
+        raise SystemExit("footprint: %s has no run.json that can be read" % fp)
     invs = []
     for name in sorted(os.listdir(fp)):
         if name.startswith("inventory-") and name.endswith(".json"):

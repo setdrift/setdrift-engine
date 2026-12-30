@@ -639,6 +639,14 @@ e2e_not_fixture() {
   case "$1 $entry" in *fixture*) return 1 ;; esac
 }
 
+# e2e_installs_setdrift takes a distribution and succeeds when the session means to install SetDrift there, the only session the footprint measures:
+# split steps (E2E_STEPS naming split-steps.sh), the agent step (E2E_AGENT, which only gke.sh runs), or E2E_FOOTPRINT=1 for an install by hand
+# it reads what the session asked for, never the cluster, so a read that fails can't skip the measurement
+e2e_installs_setdrift() {
+  [[ ${E2E_STEPS:-} == *split-steps.sh || ${E2E_FOOTPRINT:-} == 1 ]] && return 0
+  [[ -n ${E2E_AGENT:-} && $1 == gke ]]
+}
+
 # e2e_drain takes a context and deletes the fixtures' namespaces and every LoadBalancer Service, then waits up to 5 minutes for their disks and load balancers to go
 # the cluster's own controllers delete those cloud resources while it still runs, which a cluster delete doesnt always do (GKE keeps claim disks)
 e2e_drain() {
