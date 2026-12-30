@@ -58,6 +58,8 @@ type budget struct {
 	strict, preview, ranOut bool
 	// sealed is set once a layer was xz, which isnt read, and counts as refused, what is under it wasnt looked at
 	sealed bool
+	// read keeps what each gzipped word inflated to, for a Reading, so each look at one object inflates a word once, nil for every other budget, see reading.go
+	read *wordReads
 }
 
 // newBudget gives back a full budget, for one object

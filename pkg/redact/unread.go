@@ -5,11 +5,8 @@ package redact
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
-	"io"
-	"maps"
 	"net/url"
 	"regexp"
 	"regexp/syntax"
@@ -28,14 +25,13 @@ func compressed(b []byte) bool {
 
 // Unread takes a value parsed from JSON or YAML, or a line of text, and gives back each way the detector's limits left part of it unread, none when it read all of it
 // the reasons are fixed words that name no part of the value, a Secret's data and stringData arent read into, as each of their values is listed whole
+// what it inflates is bounded as one object's reading is, invoking NewReading, its defined in reading.go
 func Unread(v any) []string {
-	why := map[string]bool{}
-	unread(v, why)
-	return slices.Sorted(maps.Keys(why))
+	return NewReading().Unread(v)
 }
 
 // unread walks v and adds to why each reason
-func unread(v any, why map[string]bool) {
+func (r *Reading) unread(v any, why map[string]bool) {
 	switch n := v.(type) {
 	case map[string]any:
 		secret := coreSecret(n)
@@ -56,19 +52,19 @@ func unread(v any, why map[string]bool) {
 					}
 				}
 			}
-			unread(c, why)
+			r.unread(c, why)
 		}
 	case []any:
 		for _, c := range n {
-			unread(c, why)
+			r.unread(c, why)
 		}
 	case string:
-		unreadText(n, why)
+		r.unreadText(n, why)
 	}
 }
 
 // unreadText adds to why each limit that cut the reading of the string s
-func unreadText(s string, why map[string]bool) {
+func (r *Reading) unreadText(s string, why map[string]bool) {
 	// too short to hold anything past a limit
 	if len(s) < minDecoded {
 		return
@@ -77,14 +73,15 @@ func unreadText(s string, why map[string]bool) {
 	if compressed([]byte(s)) {
 		why["a compressed value, which isn't inflated"] = true
 	}
-	unreadEncoded(s, why)
-	unreadURL(s, why)
+	r.unreadEncoded(s, why)
+	r.unreadURL(s, why)
 	unreadJSON(s, why)
 	unreadMatches(s, why)
 }
 
 // unreadEncoded adds the limits of decoding, the inflating and the one layer of encoding thats undone
-func unreadEncoded(s string, why map[string]bool) {
+// each word is inflated once for the object, from what it has left, invoking r.gunzip, its defined in reading.go
+func (r *Reading) unreadEncoded(s string, why map[string]bool) {
 	for _, w := range slices.Concat([]string{s}, encodedWords(s)) {
 		if !tokenShape.MatchString(w) {
 			continue
@@ -95,32 +92,32 @@ func unreadEncoded(s string, why map[string]bool) {
 				continue
 			}
 			// checking if its gzip, the one format the detector inflates, and up to maxGunzip of it
-			r, err := gzip.NewReader(bytes.NewReader(b))
-			if err != nil {
-				why["a compressed value, which isn't inflated"] = true
-				continue
-			}
-			out, err := io.ReadAll(io.LimitReader(r, maxGunzip+1))
+			in := r.gunzip(d.name, w, b)
 			switch {
-			case len(out) > maxGunzip:
+			case in == nil || !in.header:
+				why["a compressed value, which isn't inflated"] = true
+			// the object had no room left to inflate it, so it wasnt read
+			case in.spent:
+				why[budgetOut] = true
+			case len(in.out) > maxGunzip:
 				why["a value that inflates past "+strconv.Itoa(maxGunzip>>20)+" MiB"] = true
 			// a stream cut short or damaged is read no further than it inflates
-			case err != nil:
+			case in.err != nil:
 				why["a compressed value, which isn't inflated"] = true
-			case !printable(string(out)):
+			case !printable(string(in.out)):
 				why["a compressed value that isn't text once inflated"] = true
 			}
 		}
-		if text, _, ok := decodedText(w); ok && encodedInside(text) {
+		if text, _, ok := r.decodedText(w); ok && r.encodedInside(text) {
 			why["a value encoded more than once"] = true
 		}
 	}
 }
 
 // encodedInside tells if text the detector decoded holds more that decodes, which it doesnt read
-func encodedInside(text string) bool {
+func (r *Reading) encodedInside(text string) bool {
 	for _, w := range slices.Concat([]string{strings.TrimSpace(text)}, encodedWords(text)) {
-		if _, _, ok := decodedText(w); ok {
+		if _, _, ok := r.decodedText(w); ok {
 			return true
 		}
 	}
@@ -128,7 +125,7 @@ func encodedInside(text string) bool {
 }
 
 // unreadURL adds the one layer of URL encoding thats undone
-func unreadURL(s string, why map[string]bool) {
+func (r *Reading) unreadURL(s string, why map[string]bool) {
 	if !percentEscape.MatchString(s) {
 		return
 	}
@@ -141,7 +138,7 @@ func unreadURL(s string, why map[string]bool) {
 			why["a value URL-encoded more than once"] = true
 		}
 	}
-	if encodedInside(text) {
+	if r.encodedInside(text) {
 		why["a value encoded more than once"] = true
 	}
 }

@@ -119,6 +119,23 @@ type scanOut struct {
 	more   int
 	moreIn map[string]bool
 	unread map[string]bool
+	// read is what the text being read may inflate, one Reading for each block of text, as for one object, see reading below
+	read *redact.Reading
+}
+
+// reading gives the text read from here a Reading of its own, as an object gets, and gives back what puts the one before back
+func (o *scanOut) reading() func() {
+	prev := o.read
+	o.read = redact.NewReading()
+	return func() { o.read = prev }
+}
+
+// text gives back the Reading of the text being read, a fresh one for a line read on its own
+func (o *scanOut) text() *redact.Reading {
+	if o.read == nil {
+		return redact.NewReading()
+	}
+	return o.read
 }
 
 // add takes a hit and lists it, or counts it once the list is full
@@ -423,8 +440,10 @@ func scanTarget(out *scanOut, p, target string) (string, []string, error) {
 			bigDocs = append(bigDocs, "the values outside its manifests are over "+mib(textCap)+notParsed)
 			asText("the snapshot, outside its manifests", unparsed)
 		}
-		out.cut(redact.Unread(rest)...)
-		for _, h := range redact.ScanValues(rest) {
+		// one Reading for the values outside the manifests, what Unread and ScanValues inflate is taken from it, its defined in pkg/redact/reading.go
+		read := redact.NewReading()
+		out.cut(read.Unread(rest)...)
+		for _, h := range read.ScanValues(rest) {
 			out.add(scanHit{file: p, object: "the snapshot, outside its manifests", path: h.Path, why: h.Why})
 		}
 		// going through each resource's manifest, parsed counts the bytes parsed, past manifestsCap the rest are read as text
@@ -504,8 +523,9 @@ func scanTarget(out *scanOut, p, target string) (string, []string, error) {
 			}
 			// checking if its a document's anchor names and tags, if so each is scanned as a value
 			if pt.names != nil {
-				out.cut(redact.Unread(pt.names)...)
-				for _, h := range redact.ScanValues(pt.names) {
+				read := redact.NewReading()
+				out.cut(read.Unread(pt.names)...)
+				for _, h := range read.ScanValues(pt.names) {
 					out.add(scanHit{file: p, object: fmt.Sprintf("document %d, an anchor or tag", pt.doc), path: "read as a value", why: h.Why})
 				}
 				return
@@ -516,8 +536,9 @@ func scanTarget(out *scanOut, p, target string) (string, []string, error) {
 				return
 			}
 			// invoking redact.ScanValues, its defined in pkg/redact/embedded.go
-			out.cut(redact.Unread(pt.rest)...)
-			for _, h := range redact.ScanValues(pt.rest) {
+			read := redact.NewReading()
+			out.cut(read.Unread(pt.rest)...)
+			for _, h := range read.ScanValues(pt.rest) {
 				out.add(scanHit{file: p, object: fmt.Sprintf("document %d, outside its objects", pt.doc), path: h.Path, why: h.Why})
 			}
 		}
@@ -796,6 +817,8 @@ func linePairs(t string) (any, bool) {
 // a line of key: value is scanned under its key, a line of JSON with many keys key by key, a value: line under the name: line before it as an env var is, any other line as a plain value
 // a hit gives its line and rule, never the value, and an env var's name only when its a plain name
 func textLines(out *scanOut, file string, b []byte) {
+	// the lines are read as one object is, from one Reading
+	defer out.reading()()
 	prevName := ""
 	// invoking eachLine to read one line at a time, on a carriage return too, as YAML does, its defined below
 	eachLine(b, "\r\n", func(i int, line []byte) {
@@ -817,8 +840,9 @@ func textLine(out *scanOut, line []byte, prevName string, add func(why string)) 
 		return ""
 	}
 	// invoking redact.Unread for what the detector's limits leave of the line, and lineHits, its defined below
-	out.cut(redact.Unread(string(line))...)
-	found, name := lineHits(string(line), prevName)
+	read := out.text()
+	out.cut(read.Unread(string(line))...)
+	found, name := lineHits(read, string(line), prevName)
 	for _, h := range found {
 		add(h.Why)
 	}
@@ -856,15 +880,16 @@ func longLineHits(out *scanOut, line []byte) []string {
 	seen := map[string]bool{}
 	for at := 0; ; at += longLine - lineOverlap {
 		w := string(line[at:min(at+longLine, len(line))])
-		out.cut(redact.Unread(w)...)
-		found, _ := lineHits(w, "")
+		read := out.text()
+		out.cut(read.Unread(w)...)
+		found, _ := lineHits(read, w, "")
 		// a window can start mid-object, so its keys are read as if it opened one
 		if pairs, ok := linePairs("{" + w); ok {
-			found = append(found, redact.ScanValues(pairs)...)
+			found = append(found, read.ScanValues(pairs)...)
 		}
 		// a window of no keys and values was read as one plain value by lineHits already
 		if jsonPair.MatchString(w) {
-			found = append(found, redact.ScanValues(w)...)
+			found = append(found, read.ScanValues(w)...)
 		}
 		for _, h := range found {
 			if !seen[h.Why] {
@@ -878,8 +903,8 @@ func longLineHits(out *scanOut, line []byte) []string {
 	}
 }
 
-// lineHits takes a line and the env var name the line before gave, and gives back the line's hits and the name it gives the next
-func lineHits(line, prevName string) ([]redact.Hit, string) {
+// lineHits takes the Reading the line is read from, a line and the env var name the line before gave, and gives back the line's hits and the name it gives the next
+func lineHits(read *redact.Reading, line, prevName string) ([]redact.Hit, string) {
 	// taking off the indent, a comment's #, a list's dash and a trailing comma, so YAML and JSON lines read alike
 	// a comment is read as any other line, so an env var commented out keeps its name with its value
 	t := strings.TrimSpace(line)
@@ -923,8 +948,8 @@ func lineHits(line, prevName string) ([]redact.Hit, string) {
 			name = s
 		}
 	}
-	// invoking redact.ScanValues, its defined in pkg/redact/embedded.go
-	return redact.ScanValues(v), name
+	// invoking ScanValues, its defined in pkg/redact/reading.go
+	return read.ScanValues(v), name
 }
 
 // lineValue takes the value on a line of key: value and gives back what to scan, a flow mapping or list whose keys are all plain names and whose parse drops no value, as it parses, else the text without its quotes
@@ -1191,6 +1216,8 @@ const commentSpan = 256
 // its the file's own lines, not what the parser keeps, so no comment is missed, one on a --- line, after a ..., or inside a flow collection
 // a # starts a comment at the start of a line, after a space, tab or line break, or anywhere on a line that starts --- or ..., a # inside a quoted value is read too, which can list a value twice but never misses one
 func commentHits(out *scanOut, file string, b []byte) {
+	// the comments are read as one object is, from one Reading
+	defer out.reading()()
 	// prevName carries a name on one line to the value on the next, as the comments are read together
 	prevName := ""
 	eachLine(b, "\n", func(n int, raw []byte) {
@@ -1613,9 +1640,10 @@ func scanObject(out *scanOut, file string, m map[string]any) {
 	if ns != "" {
 		object = kind + " " + ns + "/" + name
 	}
-	out.cut(redact.Unread(m)...)
-	// invoking redact.Scan to find the values, its defined in pkg/redact/embedded.go
-	for _, h := range redact.Scan(m) {
+	// one Reading for the object, what Unread and Scan inflate is taken from it, its defined in pkg/redact/reading.go
+	read := redact.NewReading()
+	out.cut(read.Unread(m)...)
+	for _, h := range read.Scan(m) {
 		out.add(scanHit{file: file, object: object, path: h.Path, why: h.Why})
 	}
 }
