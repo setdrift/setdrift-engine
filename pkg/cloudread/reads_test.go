@@ -132,12 +132,12 @@ func TestPermissionOfPath(t *testing.T) {
 		t.Errorf("Azure paths reach %v, Reads is %v", seen, azureinventory.Reads())
 	}
 	google := map[string]string{
-		"https://container.googleapis.com/v1/projects/acme/locations/us-central1/clusters/shop":                            "container.clusters.get",
+		"https://container.googleapis.com/v1/projects/acme/locations/us-central1/clusters/shop":                                       "container.clusters.get",
 		"https://iam.googleapis.com/v1/projects/-/serviceAccounts/orders@example-project.iam.gserviceaccount.com:getIamPolicy":        "iam.serviceAccounts.getIamPolicy",
-		"https://cloudresourcemanager.googleapis.com/v1/projects/acme:getIamPolicy":                                        "resourcemanager.projects.getIamPolicy",
-		"https://iam.googleapis.com/v1/roles/container.developer":                                                          "iam.roles.get",
-		"https://iam.googleapis.com/v1/projects/acme/roles/sd_gcp_cloudread_role":                                          "iam.roles.get",
-		"https://secretmanager.googleapis.com/v1/projects/acme/secrets/shop/versions/latest:access":                        "",
+		"https://cloudresourcemanager.googleapis.com/v1/projects/acme:getIamPolicy":                                                   "resourcemanager.projects.getIamPolicy",
+		"https://iam.googleapis.com/v1/roles/container.developer":                                                                     "iam.roles.get",
+		"https://iam.googleapis.com/v1/projects/acme/roles/sd_gcp_cloudread_role":                                                     "iam.roles.get",
+		"https://secretmanager.googleapis.com/v1/projects/acme/secrets/shop/versions/latest:access":                                   "",
 		"https://iam.googleapis.com/v1/projects/-/serviceAccounts/orders@example-project.iam.gserviceaccount.com:generateAccessToken": "",
 	}
 	seen = nil
