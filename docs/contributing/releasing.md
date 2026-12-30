@@ -11,7 +11,7 @@ The chart pins the gatekeeper by digest, and that digest is the contract it chec
 3. Add the old digest and tag to the retired lists in the chart's `setdrift-agent.gatekeeperRetired` helper, with the last agent version it fits.
 4. When the new contract refuses something an older collector sends, add the new digest and tag to the lists in the chart's `setdrift-agent.gatekeeperNeeds` helper, with the first agent version it fits.
 
-Gatekeeper v0.2.1 checks contract 13. It refuses a copy of a Secret in an annotation, like the one Rancher and k3s keep in `objectset.rio.cattle.io/applied`. Collectors up to v0.6.1 leave some of those in, so v0.2.1 would lock down beside them. Release it with the agent release after v0.6.1, which drops them, and add its digest beside its tag in `setdrift-agent.gatekeeperNeeds`, where it's listed as needing agent v0.6.2 or newer.
+Gatekeeper v0.2.1 checks contract 14. It refuses a copy of a Secret in an annotation, like the one Rancher and k3s keep in `objectset.rio.cattle.io/applied`. Collectors before v0.7.0 leave some of those in, so v0.2.1 would lock down beside them. Release it with agent v0.7.0, which drops them, and add its digest beside its tag in `setdrift-agent.gatekeeperNeeds`, where it's listed as needing agent v0.7.0 or newer.
 
 CI on the version tag renders the chart's defaults at that version, and the release stops when the default gatekeeper is retired. On other runs the test is skipped with a note saying the next release would fail.
 

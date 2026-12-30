@@ -79,7 +79,7 @@ func TestRetiredGatekeeper(t *testing.T) {
 	}
 }
 
-// check the chart fails on gatekeeper v0.2.1 or newer beside a collector older than v0.6.2, whose snapshots it would lock down on, comparing by semver with or without the v, and renders every other pair
+// check the chart fails on gatekeeper v0.2.1 or newer beside a collector older than v0.7.0, whose snapshots it would lock down on, comparing by semver with or without the v, and renders every other pair
 // a gatekeeper pinned by a digest the chart doesnt list is told by the tag beside it, as the default install pins both, and passes when that tag isnt a version, and a tag that isnt a version alone gets a plain message
 func TestGatekeeperNeedsNewerAgent(t *testing.T) {
 	gk := func(tag string) []string {
@@ -89,24 +89,25 @@ func TestGatekeeperNeedsNewerAgent(t *testing.T) {
 	agent := func(tag string, args []string) []string {
 		return append([]string{"--set", "image.tag=" + tag}, args...)
 	}
-	const tooOld, odd = "needs agent v0.6.2 or newer", "isn't a version"
+	const tooOld, odd = "needs agent v0.7.0 or newer", "isn't a version"
 	for _, c := range []struct {
 		name, appVersion string
 		args             []string
 		want             string
 	}{
-		{"an older agent tag you set", "v0.7.0", agent("v0.6.1", needs), tooOld},
+		{"an older agent tag you set", "v0.7.0", agent("v0.6.2", needs), tooOld},
 		{"an older chart's own agent", "v0.6.1", needs, tooOld},
-		{"an older agent tag without the v", "v0.7.0", agent("0.6.1", needs), tooOld},
+		{"an older agent tag without the v", "v0.7.0", agent("0.6.2", needs), tooOld},
 		{"the gatekeeper tag without the v", "v0.6.1", gk("0.2.1"), tooOld},
 		{"a newer gatekeeper", "v0.6.1", gk("v0.3.0"), tooOld},
 		{"a gatekeeper prerelease", "v0.6.1", gk("v0.2.1-rc.1"), tooOld},
 		{"an older agent's prerelease", "v0.6.1-rc.2", needs, tooOld},
-		{"the first agent it fits", "v0.6.2", needs, ""},
-		{"the first agent's prerelease", "v0.6.2-rc.1", needs, ""},
-		{"the first agent without the v", "v0.7.0", agent("0.6.2", needs), ""},
-		{"a newer agent", "v0.7.0", needs, ""},
-		{"a newer prerelease", "v0.7.0-rc.1", needs, ""},
+		{"the first agent it fits", "v0.7.0", needs, ""},
+		{"the agent before it", "v0.6.2", needs, tooOld},
+		{"the first agent's prerelease", "v0.7.0-rc.1", needs, ""},
+		{"the first agent without the v", "v0.7.1", agent("0.7.0", needs), ""},
+		{"a newer agent", "v0.7.1", needs, ""},
+		{"a newer prerelease", "v0.8.0-rc.1", needs, ""},
 		{"a collector you pin by digest", "v0.6.1", append([]string{"--set", "image.digest=sha256:" + strings.Repeat("b", 64)}, needs...), ""},
 		{"an older gatekeeper", "v0.6.1", gk("v0.2.0"), ""},
 		{"a digest the chart doesnt list told by its tag", "v0.6.1", []string{"--set", "gatekeeper.image.digest=sha256:" + strings.Repeat("c", 64), "--set", "gatekeeper.image.tag=v0.2.1"}, tooOld},

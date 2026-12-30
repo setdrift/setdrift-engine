@@ -265,13 +265,13 @@ a collector you pin by image.tag or image.digest is yours and passes */}}
 {{- end -}}
 
 {{/* refuses a gatekeeper beside a collector older than its contract needs, the pair an agent pinned by image.tag leaves when the chart's default gatekeeper moves on
-a newer contract can refuse what an older collector leaves in, gatekeeper v0.2.1 refuses a Secret's copy in an annotation, like Rancher's and k3s's objectset.rio.cattle.io/applied, which only collectors after v0.6.1 drop
+a newer contract can refuse what an older collector leaves in, gatekeeper v0.2.1 refuses a Secret's copy in an annotation, like Rancher's and k3s's objectset.rio.cattle.io/applied, which only collectors from v0.7.0 on drop
 $needs maps each gatekeeper version that needs a newer collector to the first agent version it fits, and holds for every gatekeeper from it on until the next
-versions compare by semver, with or without the v, and a prerelease counts as its release, so v0.2.1-rc.1 needs what v0.2.1 does and agent v0.6.2-rc.1 fits it
+versions compare by semver, with or without the v, and a prerelease counts as its release, so v0.2.1-rc.1 needs what v0.2.1 does and agent v0.7.0-rc.1 fits it
 a gatekeeper pinned by digest is told by $digests, which maps each released digest to its version; one not listed is told by the tag beside it, as the chart's own default pins both, and passes when that tag isn't a version
 a collector pinned by image.digest alone has no version to compare and passes */}}
 {{- define "setdrift-agent.gatekeeperNeeds" -}}
-{{- $needs := list (list "0.2.1" "0.6.2") }}
+{{- $needs := list (list "0.2.1" "0.7.0") }}
 {{- $digests := dict }}
 {{- $semver := "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$" }}
 {{- $image := dig "image" dict (.Values.gatekeeper | default dict) }}
