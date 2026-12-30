@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
 // storageCase takes a class's YAML, two platforms and claim sizes, translates the class with claims of those sizes, and gives back its new parameters, provisioner and the result
@@ -20,8 +21,8 @@ func storageCase(t *testing.T, class string, from, to platform.Distribution, cla
 	for i, size := range claims {
 		objs = append(objs, u(t, "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: c"+string(rune('a'+i))+", namespace: shop}\nspec: {storageClassName: fast, resources: {requests: {storage: "+size+"}}}"))
 	}
-	// invoking Translate, its defined in translate.go
-	r, err := Translate(objs, from, to, load(t), nil, Source{})
+	// invoking Translate, its defined in translate.go, for a target in zones, nonZonalCase checks one that isnt
+	r, err := Translate(objs, from, to, load(t), nil, Source{Profile: zonal(to)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,6 +32,28 @@ func storageCase(t *testing.T, class string, from, to platform.Distribution, cla
 		t.Fatalf("no patch: %+v", r)
 	}
 	return opAt(p, "/parameters").Value.(map[string]any), opAt(p, "/provisioner").Value.(string), r
+}
+
+// zonal gives back a target profile naming the target's zones, so a class whose disks attach only to VMs in a zone is written
+func zonal(to platform.Distribution) *targetprofile.Profile {
+	return &targetprofile.Profile{Target: targetprofile.Target{Platform: string(to), Zones: []string{"1", "2", "3"}}}
+}
+
+// check that gp3 and io2 become Premium SSD on AKS when the target profile names no zones, Premium SSD v2 attaching only to VMs in a zone in most regions
+// https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#premium-ssd-v2-limitations read 2026-12-29
+func TestNonZonalPremiumSSD(t *testing.T) {
+	for _, class := range []string{"provisioner: ebs.csi.aws.com\nparameters: {type: gp3, iops: \"6000\"}", "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"20000\"}"} {
+		objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\n"+class)}
+		r, err := Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := patchFor(r, "StorageClass", "fast")
+		params := opAt(p, "/parameters").Value.(map[string]any)
+		if params["skuName"] != "Premium_LRS" || params["DiskIOPSReadWrite"] != nil || !strings.Contains(whys(r), "Name the target's zones in target.zones to write PremiumV2_LRS") {
+			t.Errorf("%s: %+v\n%s", class, params, whys(r))
+		}
+	}
 }
 
 // notes takes a result and joins its notes, for the checks
@@ -358,6 +381,24 @@ func TestStorageThroughputCapped(t *testing.T) {
 	p, _, r := storageCase(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3, throughput: \"2000\"}", platform.EKS, platform.AKS)
 	if p["DiskMBpsReadWrite"] != "2000" || !strings.Contains(whys(r), "throughput 2000 MiB/s (2098 MB/s) becomes DiskMBpsReadWrite 2000, capped at the class's 2000 MB/s maximum") || strings.Contains(whys(r), "rounded up") {
 		t.Errorf("%+v\n%s", p, whys(r))
+	}
+}
+
+// check that a class written for EKS asks for encryption at rest by default, Azure disks always being encrypted, and account-default takes it off
+// kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:190-191 encrypts only on encrypted "true"
+func TestEKSClassesEncrypted(t *testing.T) {
+	p, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS}", platform.AKS, platform.EKS)
+	d := decisionFor(r, "storage-encryption/fast")
+	if p["encrypted"] != "true" || d == nil || d.Default != Encrypted || !slices.Equal(d.Options, []string{Encrypted, AccountDefault}) {
+		t.Fatalf("%+v %+v", p, d)
+	}
+	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS}")}
+	r, err := Translate(objs, platform.AKS, platform.EKS, load(t), []Decision{{Feature: "storage-encryption/fast", Choose: AccountDefault}}, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if params := opAt(patchFor(r, "StorageClass", "fast"), "/parameters").Value.(map[string]any); params["encrypted"] != nil {
+		t.Errorf("account-default kept it: %+v", params)
 	}
 }
 

@@ -1,0 +1,29 @@
+# an AKS disk and an Azure Files share the drivers made in the cluster's node resource group, which RESTORE.md copies out, never reuses
+# gap hunt 1, AKS-2 (critical) and AKS-17 (high), owner decision 10 of 12-29
+id: storage/aks-node-resource-group-copy
+covers: [ST8, ST14, ST15]
+source:
+  cloud: azure
+  needs: [azuredisk-csi, azurefile-csi]
+  manifest: source.yaml
+probe: storage-claim-binding
+reads:
+  source:
+    - each PV's volumeHandle, and the resource group in it, which must be the cluster's node resource group
+  target:
+    - RESTORE.md's copy steps for shop-data and shop-files, after running them the copies' resource groups, and after az aks delete of the source the copies still exist
+expect:
+  source: {diskGroup: node-resource-group, shareGroup: node-resource-group}
+  evidence:
+    - kubernetes-sigs/azuredisk-csi-driver@v1.36.4 pkg/azuredisk/controllerserver.go:217-219
+    - kubernetes-sigs/azurefile-csi-driver@v1.35.11 pkg/azurefile/controllerserver.go:511-513
+    - kubernetes-sigs/azurefile-csi-driver@v1.35.11 pkg/azurefile/azurefile.go:71
+    - https://learn.microsoft.com/azure/aks/faq#why-are-two-resource-groups-created-with-aks read 2026-12-29
+translate:
+  targets: [aks]
+  args: [--mode, match, --cloud]
+  decisions: {}
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

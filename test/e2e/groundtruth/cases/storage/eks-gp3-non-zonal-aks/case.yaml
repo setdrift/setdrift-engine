@@ -1,0 +1,28 @@
+# an EBS gp3 claim moved to an AKS target whose profile names no zones, which gets Premium SSD, since Premium SSD v2 attaches only to zonal VMs
+# gap hunt 1, AKS-16 (high), owner decision 8 of 12-29
+id: storage/eks-gp3-non-zonal-aks
+covers: [ST1, ST2]
+source:
+  cloud: aws
+  needs: [ebs-csi]
+  manifest: source.yaml
+probe: storage-claim-binding
+reads:
+  source:
+    - the PV's volumeHandle, and aws ec2 describe-volumes on it for its VolumeType
+  target:
+    - on a non-zonal AKS node pool, the claim's phase and the disk's sku from az disk show
+    - on a zonal pool with target.zones set, the same, which must be PremiumV2_LRS
+expect:
+  source: {phase: Bound, volumeType: gp3}
+  evidence:
+    - https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#premium-ssd-v2-limitations read 2026-12-29
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:156
+translate:
+  targets: [aks]
+  args: [--mode, match]
+  decisions: {}
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

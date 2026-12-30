@@ -70,6 +70,10 @@ func (d *restoreData) volumes(p *playbook, out *outDir) (bool, error) {
 	if len(azure) > 0 {
 		d.azureDiskSteps(p, azure)
 	}
+	// invoking ownedShares for the Azure Files shares in the source cluster's node resource group, and azureFileSteps to copy them out, theyre defined in restore_disks.go
+	if shares := d.ownedShares(vols); len(shares) > 0 {
+		d.azureFileSteps(p, shares)
+	}
 	// checking if there are persistent disks, if so gceDiskSteps writes their snapshot and copy commands
 	if len(gce) > 0 {
 		d.gceDiskSteps(p, gce)

@@ -79,6 +79,25 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 			newSel[nk] = nv[0]
 		}
 	}
+	// the labels only the target's node autoprovisioner writes move to the required node affinity, where poolTwins ORs a node pool term with them, a nodeSelector can't OR
+	var moved []any
+	if t.twinsApply() {
+		for _, k := range slices.Sorted(maps.Keys(newSel)) {
+			v := fmt.Sprint(newSel[k])
+			// invoking provisionerLabel and poolExpr, and checking if a node pool label can say the same, if not it stays in the nodeSelector, theyre defined in pooltwins.go
+			if !t.provisionerLabel(k) {
+				continue
+			}
+			if _, ok := pl.poolExpr(k, "In", []string{v}); !ok {
+				pl.p.Why = append(pl.p.Why, fmt.Sprintf("%s=%s only matches nodes %s's node autoprovisioner makes: no node pool label says the same, so a node pool's nodes don't match it", k, v, t.tgt.Name))
+				continue
+			}
+			moved = append(moved, map[string]any{"key": k, "operator": "In", "values": []any{v}})
+			delete(newSel, k)
+			selChanged = true
+			pl.p.Why = append(pl.p.Why, fmt.Sprintf("node label %s=%s moves to the required node affinity, so a term for %s's node pools can be ORed with it", k, v, t.tgt.Name))
+		}
+	}
 	// checking if any label changed, if so the nodeSelector is written again with every label
 	if selChanged {
 		p.Ops = append(p.Ops, Op{Op: "add", Path: path + "/nodeSelector", Value: newSel})
@@ -95,6 +114,14 @@ func (t *translator) placement(p *Patch, ref string, o *unstructured.Unstructure
 		newAff = pl.requireOffSpot(newAff)
 		changed = true
 		pl.affChanged = true
+	}
+	// invoking poolTwins for a term on the target's node pools beside each on its provisioner's labels, its defined in pooltwins.go
+	if t.twinsApply() {
+		if twinned, ok := pl.poolTwins(newAff, moved); ok {
+			newAff = twinned
+			changed = true
+			pl.affChanged = true
+		}
 	}
 	if changed {
 		other, _, _ := unstructured.NestedMap(o.Object, at("affinity")...)

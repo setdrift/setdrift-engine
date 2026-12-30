@@ -182,11 +182,11 @@ locations:
   - name: provisioner
     what: provisioner
     effect: nothing provisions or attaches its volumes
-    objects: ["storage.k8s.io/StorageClass", "snapshot.storage.k8s.io/VolumeSnapshotClass", "/PersistentVolume"]
-    paths: ["provisioner", "driver", "spec.csi.driver"]
+    objects: ["storage.k8s.io/StorageClass", "snapshot.storage.k8s.io/VolumeSnapshotClass", "/PersistentVolume", "storage.k8s.io/VolumeAttributesClass"]
+    paths: ["provisioner", "driver", "spec.csi.driver", "driverName"]
     take: value
     owners: values
-    catalog: [StorageClass provisioner]
+    catalog: [StorageClass provisioner, CSI driver name]
   - name: storage-parameter
     what: parameter
     effect: nothing reads it
@@ -205,6 +205,16 @@ locations:
     owners: parent
     parent: driver
     catalog: [VolumeSnapshotClass parameter]
+  # a VolumeAttributesClass's parameters are its driver's, kubernetes-csi/external-provisioner@v6.4.1 pkg/controller/controller.go:813-823
+  - name: volume-attributes-parameter
+    what: parameter
+    effect: nothing reads it
+    objects: ["storage.k8s.io/VolumeAttributesClass"]
+    paths: ["parameters"]
+    take: keys
+    owners: parent
+    parent: driverName
+    catalog: [VolumeAttributesClass parameter]
   - name: volume-attribute
     what: volume attribute
     effect: nothing reads it
@@ -230,6 +240,7 @@ locations:
     paths: ["spec.provider"]
     take: value
     owners: values
+    catalog: [SecretProviderClass provider]
   - name: gateway-address-type
     what: address type
     effect: nothing assigns the address

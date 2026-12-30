@@ -121,7 +121,8 @@ translate:
       # dynamic gives Hyperdisk Balanced where the node's machine supports it and pd-balanced where not (E2 machines cant attach Hyperdisk), found in M1
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: dynamic, hyperdisk-type: hyperdisk-balanced, pd-type: pd-balanced, use-allowed-disk-topology: "true"}}
       # a dynamic disk that comes out as pd-balanced drops the IOPS and throughput, the driver keeps them only for Hyperdisk
-      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140}
+      # a VolumeAttributesClass names them iops and throughput, bare numbers, kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@7c31624 pkg/parameters/parameters.go:305-336
+      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, attributes: {iops: iops, throughput: throughput}}
       # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
       redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced, replication-type: regional-pd}}
       shape: [hyperdisk-type, pd-type, use-allowed-disk-topology]
@@ -141,7 +142,7 @@ translate:
       parameter: type
       values: [pd-extreme, hyperdisk-extreme]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: hyperdisk-extreme}}
-      performance: {iops: provisioned-iops-on-create, maxIOPS: 350000}
+      performance: {iops: provisioned-iops-on-create, maxIOPS: 350000, attributes: {iops: iops}}
     - tier: shared-file
       provisioners: [filestore.csi.storage.gke.io]
       default: true

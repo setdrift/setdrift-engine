@@ -35,7 +35,7 @@ func TestModeChecked(t *testing.T) {
 func modeClass(t *testing.T, class string, from, to platform.Distribution, mode string) (map[string]any, *Result) {
 	t.Helper()
 	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\n"+class)}
-	r, err := Translate(objs, from, to, load(t), nil, Source{Mode: mode})
+	r, err := Translate(objs, from, to, load(t), nil, Source{Mode: mode, Profile: zonal(to)})
 	if err != nil {
 		t.Fatal(err)
 	}

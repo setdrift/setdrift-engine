@@ -37,6 +37,7 @@ var decisionKinds = []struct {
 	{NetworkPolicyFeature, [][]string{{Require, AcceptUnenforced}}},
 	{PolicyKindFeature("ciliumnetworkpolicy.cilium.io"), [][]string{{Require, AcceptUnenforced, LeaveOut}}},
 	{"storage/fast", [][]string{{LeaveOut}}},
+	{"storage-encryption/fast", [][]string{{Encrypted, AccountDefault}}},
 	{"storage-floor/fast", [][]string{{BelowSource, LeaveOut}}},
 	{"storage-per-gib/fast", [][]string{{BelowSource, LeaveOut}}},
 	{"storage-built/fast", [][]string{{Equivalent, LeaveOut}}},
@@ -50,6 +51,7 @@ var decisionKinds = []struct {
 	{"https-only/Ingress/shop/web", [][]string{{LeaveOut, AllowPlain}, {Equivalent, AllowPlain}}},
 	{"default-deny/Deployment/shop/web", [][]string{{Equivalent, AcceptUnenforced}}},
 	{"secret-files/shop/orders", [][]string{{AsIs, LeaveOut}}},
+	{"secret-identity/SecretProviderClass/shop/orders", [][]string{{Equivalent, LeaveOut}, {KeepSource, Equivalent, LeaveOut}, {AsIs, LeaveOut}}},
 }
 
 // check that every option of every decision kind, written to translate-decisions.yaml and chosen there, reads back as chosen, so no decision is one the user can't answer

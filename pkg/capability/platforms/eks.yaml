@@ -107,11 +107,15 @@ translate:
   storage:
     # tiers, matched on the source by provisioner and a parameter, written on the target as its class
     # the limits are AWS's, from its EBS docs (2026), gp3 and io2 take IOPS and throughput, st1 starts at 125 GiB
+    # each class SetDrift writes asks for encryption at rest, the secure default, and translate-decisions.yaml can leave it to the account's default instead
+    # the drivers encrypt only on encrypted exactly "true", kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:190-191 and 1512-1514, otherwise only when the account turns on EBS encryption by default
+    # Auto Mode's driver reads the same parameter, https://docs.aws.amazon.com/eks/latest/userguide/create-storage-class.html read 2026-12-29
     - tier: hdd
       provisioners: [ebs.csi.aws.com, ebs.csi.eks.amazonaws.com, kubernetes.io/aws-ebs]
       parameter: type
       values: [st1, sc1, standard]
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: st1}}
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: st1}}
+      encryption: encrypted
       minSizeGi: 125
       fallback: general-ssd
     # the open-source driver reads gp3a and io2a, and configurationType multi-az-1, which keeps a standby copy in a second zone, the only value it takes
@@ -126,7 +130,8 @@ translate:
       zoneParameter: configurationType
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: gp3}}
+      encryption: encrypted
       performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
     - tier: general-ssd
       provisioners: [ebs.csi.aws.com]
@@ -135,7 +140,8 @@ translate:
       zoneParameter: configurationType
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: gp3}}
+      encryption: encrypted
       # gp3a's least IOPS is 1000, not gp3's 3000, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:89, 3307-3309, its baseline throughput isn't in the driver, so none is claimed
       performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 1000}
     - tier: general-ssd
@@ -143,7 +149,8 @@ translate:
       parameter: type
       values: [gp3, gp2]
       default: true
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: gp3}}
+      encryption: encrypted
       performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
     - tier: premium-ssd
       provisioners: [ebs.csi.aws.com]
@@ -153,20 +160,23 @@ translate:
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
       # io2 needs its IOPS set, 3000 like the other clouds' baseline unless the source's carry over
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: io2, iops: "3000"}}
+      encryption: encrypted
       performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000}
     - tier: premium-ssd
       provisioners: [ebs.csi.eks.amazonaws.com]
       parameter: type
       values: [io1, io2]
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: io2, iops: "3000"}}
+      encryption: encrypted
       performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000}
     - tier: extreme
       provisioners: [ebs.csi.aws.com, ebs.csi.eks.amazonaws.com]
       parameter: type
       # no EKS class reads as extreme, io2 Block Express is written for another platform's extreme disks
       values: []
-      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: io2, iops: "3000"}}
+      encryption: encrypted
       performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000}
     - tier: shared-file
       provisioners: [efs.csi.aws.com]
@@ -519,7 +529,8 @@ translate:
     # Karpenter's from its NodeClass docs, https://karpenter.sh/docs/concepts/nodeclasses/, it makes none, and an EC2NodeClass needs a role or instance profile, subnet, security group and AMI selector terms
     nodeClasses:
       - {group: eks.amazonaws.com, kind: NodeClass, name: default, variant: auto-mode, check: "Auto Mode makes it when a built-in NodePool (general-purpose or system) is on. With both off, create a NodeClass named default first"}
-      - {group: karpenter.k8s.aws, kind: EC2NodeClass, variant: standard, check: "Create it before the NodePool, with the node role (or instanceProfile), subnetSelectorTerms, securityGroupSelectorTerms and amiSelectorTerms for the new cluster, and install Karpenter's AWS provider to run it"}
+      # Karpenter's AWS provider labels its nodes under its own group, like karpenter.k8s.aws/instance-cpu, aws/karpenter-provider-aws@v1.16.0 pkg/apis/v1/labels.go:147-155, a managed node group's nodes carry none of them
+      - {group: karpenter.k8s.aws, kind: EC2NodeClass, variant: standard, labels: true, check: "Create it before the NodePool, with the node role (or instanceProfile), subnetSelectorTerms, securityGroupSelectorTerms and amiSelectorTerms for the new cluster, and install Karpenter's AWS provider to run it"}
   # what its block storage's disks are called, for the volumes that stay behind
   diskCache: EBS volumes have no node cache setting
   diskName: an AWS EBS volume

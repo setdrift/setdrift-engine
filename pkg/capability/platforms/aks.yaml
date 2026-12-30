@@ -102,6 +102,9 @@ translate:
       values: [StandardSSD_LRS, StandardSSD_ZRS, PremiumV2_LRS, Premium_LRS, Premium_ZRS]
       default: true
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: "3000", DiskMBpsReadWrite: "125"}}
+      # in most regions with zones Premium SSD v2 attaches only to VMs in a zone, so without zones in the target profile it's Premium SSD, whose performance is its size's
+      # https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#premium-ssd-v2-limitations read 2026-12-29
+      nonZonal: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}
       performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
       zoneRedundant: [StandardSSD_ZRS, Premium_ZRS]
       shape: [cachingMode]
@@ -115,6 +118,9 @@ translate:
       # no AKS class reads as premium, another platform's provisioned-IOPS disks are written as Premium SSD v2, or Ultra Disk above its maximum
       values: []
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: "3000", DiskMBpsReadWrite: "125"}}
+      # in most regions with zones Premium SSD v2 attaches only to VMs in a zone, so without zones in the target profile it's Premium SSD, whose performance is its size's
+      # https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#premium-ssd-v2-limitations read 2026-12-29
+      nonZonal: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}
       performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
       promoteAbove: 80000
       promote: extreme
@@ -356,7 +362,9 @@ translate:
     # the node class a NodePool's nodeClassRef names, so a NodePool of another cloud's Karpenter points at node auto-provisioning's own
     # from its node pool docs, https://learn.microsoft.com/azure/aks/node-auto-provisioning-node-pools, whose default NodePool names the AKSNodeClass default
     nodeClasses:
-      - {group: karpenter.azure.com, kind: AKSNodeClass, name: default, check: "Node auto-provisioning makes it with its default NodePools, --node-provisioning-default-pools Auto. With None, create an AKSNodeClass named default first"}
+      # node auto-provisioning labels its nodes under its own group, like karpenter.azure.com/sku-cpu, Azure/karpenter-provider-azure@v1.15.2 pkg/apis/v1beta1/labels.go:129-150
+      # a node pool's nodes carry none of them, the cluster autoscaler's node pool template has the well-known labels and AKS's, kubernetes/autoscaler@cluster-autoscaler-1.37.0 cluster-autoscaler/cloudprovider/azure/azure_template.go:405-417
+      - {group: karpenter.azure.com, kind: AKSNodeClass, name: default, labels: true, check: "Node auto-provisioning makes it with its default NodePools, --node-provisioning-default-pools Auto. With None, create an AKSNodeClass named default first"}
   # Premium SSD v2 and Ultra Disk, the classes a translation writes, take no node cache, cachingMode None
   diskCache: "AKS's Premium SSD v2 and Ultra Disk classes take no node cache, only cachingMode None"
   diskName: an Azure managed disk

@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -302,10 +303,30 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 			fmt.Sprintf(`echo "$SNAP" > %s`, file)}, "\n"))
 	}
 	q.code(copies...)
-	q.printf("**Azure disks.** Either reuse each disk (same subscription and region, once\n" +
-		"the source no longer uses it, with the new cluster's identity given Contributor\n" +
-		"on its resource group) or create a copy from its snapshot in the new cluster's\n" +
-		"node resource group. These commands make the copies.\n\n")
+	// invoking ownedGroup for the disks in the source cluster's node resource group, which AKS deletes with the cluster, so they're always copied, its defined below
+	var owned []string
+	for _, a := range disks {
+		if d.ownedGroup(a.group) {
+			owned = append(owned, a.v.Namespace+"/"+a.v.Claim)
+		}
+	}
+	switch {
+	case len(owned) == len(disks):
+		q.printf("**Azure disks.** Copy each disk from its snapshot into the new cluster's node\n" +
+			"resource group with these commands. Don't reuse them: they're in the source\n" +
+			"cluster's node resource group, which AKS deletes with the cluster, reclaim\n" +
+			"policy Retain or not.\n\n")
+	default:
+		q.printf("**Azure disks.** Either reuse each disk (same subscription and region, once\n" +
+			"the source no longer uses it, with the new cluster's identity given Contributor\n" +
+			"on its resource group) or create a copy from its snapshot in the new cluster's\n" +
+			"node resource group. These commands make the copies.\n\n")
+		// checking if some are in the node resource group, if so theyre named, those are copied
+		if len(owned) > 0 {
+			q.printf("Copy, don't reuse, the disks of %s: they're in the source cluster's node\n"+
+				"resource group, which AKS deletes with the cluster, reclaim policy Retain or not.\n\n", strings.Join(codeSpans(owned), ", "))
+		}
+	}
 	lines := []string{`DST_DISK_RG=$(az aks show -g "$DST_RG" -n "$DST_CLUSTER" --query nodeResourceGroup -o tsv)`}
 	var vols []*snapshotv1alpha1.Volume
 	// checking if the commands go in RESTORE.md itself, if so the target cluster isnt named and its node resource group is a placeholder
@@ -338,6 +359,100 @@ func (d *restoreData) azureDiskSteps(p *playbook, disks []azureDisk) {
 	q.printf("In another region, also change the zone in each volume file\n" +
 		"(`topology.kubernetes.io/zone`) to one of the new region's.\n\n")
 }
+
+// ownedGroup tells if an Azure resource group is the source AKS cluster's node resource group, which AKS deletes with the cluster, so what's in it never outlives the cluster
+// the disk and file drivers put what they make there when a class names no group, the cloud's resource group, which is the node resource group on AKS,
+// kubernetes-sigs/azuredisk-csi-driver@v1.36.4 pkg/azuredisk/controllerserver.go:217-219, kubernetes-sigs/azurefile-csi-driver@v1.35.11 pkg/azurefile/controllerserver.go:511-513
+// --cloud's inventory names it, without one AKS's default name for it, MC_<group>_<cluster>_<location>, is read, https://learn.microsoft.com/azure/aks/faq#why-are-two-resource-groups-created-with-aks read 2026-12-29
+func (d *restoreData) ownedGroup(g string) bool {
+	if g == "" {
+		return false
+	}
+	if nrg := d.s.GetInventory().GetAzure().GetNodeResourceGroup(); nrg != "" {
+		return strings.EqualFold(g, nrg)
+	}
+	return len(g) > 3 && strings.EqualFold(g[:3], "MC_")
+}
+
+// codeSpans writes each value as a code span, inlineCode is defined in internal/shellmd
+func codeSpans(vs []string) []string {
+	out := make([]string, len(vs))
+	for i, v := range vs {
+		out[i] = inlineCode(v)
+	}
+	return out
+}
+
+// azureFileShare is a volume on an Azure Files share, its handle <group>#<account>#<share>#..., kubernetes-sigs/azurefile-csi-driver@v1.35.11 pkg/azurefile/azurefile.go:71
+type azureFileShare struct {
+	v                     *snapshotv1alpha1.Volume
+	group, account, share string
+}
+
+// ownedShares gives back the Azure Files volumes whose share is in the source cluster's node resource group, which AKS deletes with the cluster
+func (d *restoreData) ownedShares(vols []*snapshotv1alpha1.Volume) []azureFileShare {
+	var out []azureFileShare
+	for _, v := range vols {
+		if v.Driver != "file.csi.azure.com" {
+			continue
+		}
+		parts := strings.Split(v.VolumeHandle, "#")
+		if len(parts) < 3 || !d.ownedGroup(parts[0]) {
+			continue
+		}
+		out = append(out, azureFileShare{v: v, group: parts[0], account: parts[1], share: parts[2]})
+	}
+	return out
+}
+
+// azureFileSteps writes the commands that copy each Azure Files share in the source cluster's node resource group to a storage account outside it, and point its volume file at the copy
+// a share left there is deleted with the source cluster, so it's always copied, never reused in place
+func (d *restoreData) azureFileSteps(p *playbook, shares []azureFileShare) {
+	q := d.diskPlaybook(p, d.aksp, "AKS", "Azure Files shares", "Azure Files shares")
+	q.printf("**Azure Files shares.** These shares are in the source cluster's node\n" +
+		"resource group, which AKS deletes with the cluster, reclaim policy Retain or not.\n" +
+		"Before deleting the source cluster, copy each to a storage account in a\n" +
+		"resource group that outlives it. `azcopy login` signs in with your Microsoft\n" +
+		"Entra account, which needs Storage File Data Privileged Reader on the source\n" +
+		"account and Contributor on the new one.\n\n")
+	lines := []string{
+		"DST_ACCOUNT_RG='<resource group that outlives the cluster>'",
+		"DST_ACCOUNT='<new storage account name>'",
+		`az storage account create --resource-group "$DST_ACCOUNT_RG" --name "$DST_ACCOUNT" --kind FileStorage --sku Premium_LRS   # or the source account's kind and SKU`,
+		"azcopy login",
+	}
+	var vols []*snapshotv1alpha1.Volume
+	var odd []string
+	for _, f := range shares {
+		// checking if the account and share are names Azure allows, which go on the command line as they are, if not the share is listed to copy by hand
+		if !accountName.MatchString(f.account) || !shareName.MatchString(f.share) {
+			odd = append(odd, f.v.Namespace+"/"+f.v.Claim)
+			continue
+		}
+		// the share's lines are one command for block, so a refused value leaves out all of them, argWord is defined in restore_args.go
+		lines = append(lines, strings.Join([]string{
+			"# " + comment(f.v.Namespace+"/"+f.v.Claim),
+			fmt.Sprintf(`az storage share-rm create --resource-group "$DST_ACCOUNT_RG" --storage-account "$DST_ACCOUNT" --name %s --enabled-protocols SMB   # NFS for an NFS share`, argWord(f.share)),
+			fmt.Sprintf(`azcopy copy "https://%s.file.core.windows.net/%s" "https://$DST_ACCOUNT.file.core.windows.net/%s" --recursive`, f.account, f.share, f.share),
+			fmt.Sprintf(`NEW="$DST_ACCOUNT_RG#$DST_ACCOUNT#%s"`, f.share),
+			swapHandle(f.v)}, "\n"))
+		vols = append(vols, f.v)
+	}
+	q.code(lines...)
+	// invoking oddHandles for the volumes whose handle the perl line couldnt show, its defined above
+	oddHandles(q, vols)
+	if len(odd) > 0 {
+		q.printf("The shares of %s have a handle whose account or share isn't a name Azure\n"+
+			"allows, so they have no commands here. Copy each the same way by hand.\n\n", strings.Join(codeSpans(odd), ", "))
+	}
+}
+
+// accountName and shareName are the names Azure allows for a storage account and a file share, which RESTORE.md's commands take as they are
+// https://learn.microsoft.com/rest/api/storageservices/naming-and-referencing-shares--directories--files--and-metadata read 2026-12-29
+var (
+	accountName = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
+	shareName   = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9]|-[a-z0-9]){2,62}$`)
+)
 
 // gceDiskSteps writes the snapshot and new disk commands for the persistent disks, in the GKE playbook when there is one
 func (d *restoreData) gceDiskSteps(p *playbook, disks []gceDisk) {

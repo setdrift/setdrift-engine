@@ -244,6 +244,9 @@ type StorageTier struct {
 	ZoneParameter string `json:"zoneParameter,omitempty"`
 	// Redundant is the class this tier is written as when its disks must stay in several zones, like GKE's regional persistent disk, nil when the platform keeps a disk in one zone
 	Redundant *StorageClass `json:"redundant,omitempty"`
+	// NonZonal is the class written instead when the target profile names no zones, for a class whose disks attach only to VMs in a zone, nil when any VM takes them
+	// its performance is the disk size's, so none carries
+	NonZonal *StorageClass `json:"nonZonal,omitempty"`
 	// Shape are the class's own parameters that make it this tier, not a user's tuning, so a translation doesn't list them as not carried, like GKE's pd-type
 	Shape []string `json:"shape,omitempty"`
 	// ZoneValues are the values of ZoneParameter SetDrift knows, like GKE's none and regional-pd, a value outside them is never printed
@@ -255,6 +258,8 @@ type StorageTier struct {
 	HostCacheOn  []string `json:"hostCacheOn,omitempty"`
 	// Builds are the parameters that have the driver build or name cloud resources outside the cluster, like Azure Files' storage account, each with what it is
 	Builds map[string]string `json:"builds,omitempty"`
+	// Encryption is the parameter of the tier's class that asks for encryption at rest, set in the class, which a decision can take off, empty when the tier has none
+	Encryption string `json:"encryption,omitempty"`
 	// Setup says what to set up on the platform for the tier's storage, for a decision when its the target and the source's class built its own
 	Setup string `json:"setup,omitempty"`
 }
@@ -298,6 +303,24 @@ type Performance struct {
 	// BaseIOPS and BaseThroughput are what a disk of the class gets without them set, a source value equal to them isn't carried, the target's class gives the same
 	BaseIOPS       int `json:"baseIOPS,omitempty"`
 	BaseThroughput int `json:"baseThroughput,omitempty"`
+	// Attributes are the names a VolumeAttributesClass gives the IOPS and throughput, as bare numbers, when the driver's differ from its StorageClass's, empty when theyre the same
+	Attributes *Attributes `json:"attributes,omitempty"`
+}
+
+// Attributes are a driver's VolumeAttributesClass parameter names for IOPS and throughput
+type Attributes struct {
+	IOPS       string `json:"iops,omitempty"`
+	Throughput string `json:"throughput,omitempty"`
+}
+
+// ForAttributes gives back the performance as a VolumeAttributesClass's parameters hold it, its own names when it has them, with no unit on the throughput
+func (p *Performance) ForAttributes() *Performance {
+	if p == nil || p.Attributes == nil {
+		return p
+	}
+	cp := *p
+	cp.IOPS, cp.Throughput, cp.ThroughputUnit, cp.IOPSPerGi = p.Attributes.IOPS, p.Attributes.Throughput, "", ""
+	return &cp
 }
 
 // StorageClass is a provisioner with its parameters
@@ -567,6 +590,8 @@ type NodeClass struct {
 	Variant string `json:"variant,omitempty"`
 	// Check is what the README tells the user to create or check before the NodePool is applied
 	Check string `json:"check"`
+	// Labels means its provisioner writes node labels under the class's own group, which only the nodes it makes carry, not a node pool's
+	Labels bool `json:"labels,omitempty"`
 }
 
 // ShapeLabel is a node label holding one part of an instance type's shape, like Karpenter's karpenter.k8s.aws/instance-cpu

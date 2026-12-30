@@ -34,6 +34,9 @@ const (
 	Equivalent = "equivalent"
 	// LeaveOut leaves the object or setting out of the translation, and RESTORE.md lists it
 	LeaveOut = "leave-out"
+	// Encrypted writes a class asking for encryption at rest, the secure default, AccountDefault leaves it to the target account's default encryption
+	Encrypted      = "encrypted"
+	AccountDefault = "account-default"
 	// Require has setdrift verify fail on a target that doesnt enforce the export's NetworkPolicies
 	Require = "require"
 	// AcceptUnenforced lets verify pass on a target that doesnt enforce them, for an emergency, said loudly every run
@@ -61,7 +64,7 @@ const NetworkPolicyFeature = "network-policy-enforcement"
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
 // choices are every choice a decision can take, a decision's own options are some of them
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, MultiAZ, SingleZone, NoIdentity, BelowSource, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain}
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, MultiAZ, SingleZone, NoIdentity, BelowSource, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain, Encrypted, AccountDefault}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
@@ -412,11 +415,13 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	variant := variantOf(tgt, src.Profile)
 	r.Variant = variant
 	tgt = withVariant(withProfile(tgt, src.Profile), variant)
+	// invoking withZones for the classes written on a target whose zones the profile doesnt name, its defined in variant.go
+	tgt, nonZonal := withZones(tgt, src.Profile)
 	chosen := map[string]Decision{}
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, nonZonal: nonZonal}
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
 	t.jwtStores, t.storeUsers = jwtStoresOf(objs), storeUsersOf(objs)
@@ -458,6 +463,13 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 		// invoking object to work out one object's patch and decisions, its defined below
 		t.object(o)
 	}
+	// invoking providerClass and storeIdentities, now that every ServiceAccount's identity is decided, for a secret store whose ServiceAccount has another cloud's identity than it reads, theyre defined in secretidentity.go
+	for _, o := range t.spcs {
+		t.providerClass(o, objs)
+	}
+	t.storeIdentities()
+	// invoking vacClaims to take a left-out VolumeAttributesClass's name off its claims, its defined in vac.go
+	t.vacClaims(objs)
 	// invoking idleDefaults to say once that the load balancer idle timeout default changes, its defined below
 	t.idleDefaults()
 	// invoking httpsBackends, ingressClassObjects and defaultDeny for what the Ingresses' backends, the target variant's IngressClass and default-deny Pods need, theyre defined in access.go and defaultdeny.go
@@ -688,6 +700,14 @@ type translator struct {
 	direct map[string][]string
 	// saidEnv are the injected env vars whose caveat a note said already
 	saidEnv map[string]bool
+	// nonZonal are the target's tiers written with the class any VM takes, the profile naming no zones, with the zonal-only type each has otherwise, like PremiumV2_LRS
+	nonZonal map[string]string
+	// vacOut are the VolumeAttributesClasses left out, by name, whose claims vacClaims takes the name off
+	vacOut []string
+	// spcs are the SecretProviderClasses, decided once every ServiceAccount's identity is, by providerClass in secretidentity.go
+	spcs []*unstructured.Unstructured
+	// stores are the External Secrets stores and the cloud each reads on the target, for storeIdentities in secretidentity.go
+	stores []storeUse
 }
 
 // capMap gives back the capability map the translation was made with, the embedded one for a Result made another way, like a test's
@@ -776,13 +796,16 @@ func (t *translator) object(o *unstructured.Unstructured) {
 	}
 	// an object whose kind belongs to another platform, like an EC2NodeClass, has nothing to run it here
 	if owners := t.m.GroupOwners(gvk.Group); t.foreign(owners) {
-		what := fmt.Sprintf("%s (%s) is %s object: no %s controller serves or acts on it", ref, gvk.Group, text.A(names(t.m, owners)), t.tgt.Name)
+		what := fmt.Sprintf("%s (%s) is %s object: no %s controller serves or acts on it. keep-source keeps it in the translation as written, for its CRD and controller installed on %s; leave-out leaves it out", ref, gvk.Group, text.A(names(t.m, owners)), t.tgt.Name, t.tgt.Name)
 		switch t.decide(Decision{Feature: "object/" + gvk.Kind + "/" + qualified(o), What: what, Options: []string{KeepSource, LeaveOut}, Basis: Fingerprint(o.Object)}) {
-		case KeepSource, LeaveOut:
+		// keep-source keeps the object, what reads it, like a Deployment's envFrom of the ConfigMap its controller makes, still works where that controller runs
+		case KeepSource:
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s (%s) is kept as written, as decided (keep-source). It applies only once its CRD is installed on %s, and does nothing until its controller runs there", ref, gvk.Group, t.tgt.Name))
+		case LeaveOut:
 			p.Delete = true
 			p.Why = append(p.Why, "left out of the translation, as decided: "+what)
+			t.r.Patches = append(t.r.Patches, p)
 		}
-		t.r.Patches = append(t.r.Patches, p)
 		return
 	}
 
@@ -847,7 +870,8 @@ var handlers = map[string]handler{
 	"networking.k8s.io/Ingress":                      (*translator).ingress,
 	"networking.k8s.io/IngressClass":                 (*translator).ingressClass,
 	"snapshot.storage.k8s.io/VolumeSnapshotClass":    (*translator).snapshotClass,
-	"secrets-store.csi.x-k8s.io/SecretProviderClass": (*translator).secretProviderClass,
+	"storage.k8s.io/VolumeAttributesClass":           (*translator).volumeAttributesClass,
+	"secrets-store.csi.x-k8s.io/SecretProviderClass": func(t *translator, _ *Patch, _ string, o *unstructured.Unstructured) { t.spcs = append(t.spcs, o) },
 	karpenterGroup + "/NodePool":                     (*translator).nodePool,
 }
 
@@ -1099,6 +1123,10 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 		tt = &r
 		why = append(why, fmt.Sprintf("its disks stay in several zones (%s on the source), as --mode source-floor asks", zone))
 	}
+	// checking if the tier's own class attaches only to VMs in a zone and the profile names none, if so the class any VM takes is written, withZones in variant.go chose it
+	if zonal, ok := t.nonZonal[tt.Tier]; ok {
+		why = append(why, fmt.Sprintf("it's %s, not %s: %s attaches only to VMs in a zone in most regions, and the target profile names no zones. Name the target's zones in target.zones to write %s, with the IOPS and throughput it can set", tt.Class.Parameters[tt.Parameter], zonal, zonal, zonal))
+	}
 	// invoking perGiB for the choice a class setting its IOPS by claim size needs, its defined below
 	if why, stop = t.perGiB(p, ref, c, src, tt, params, why, perGi); stop {
 		return
@@ -1121,6 +1149,8 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	// invoking carryCSIParams to carry the parameters every driver reads and say what else doesnt come over, its defined below
 	t.carryCSIParams(ref, src, params, newParams)
+	// invoking encryption for the decision on the class's encryption at rest, its defined below
+	why = append(why, t.encryption(p, ref, c, tt, newParams)...)
 	// invoking allowedZones for the decision on a pin to the source's zones, its defined in zones.go
 	t.allowedZones(p, ref, c)
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/provisioner", Value: tt.Class.Provisioner})
@@ -1140,6 +1170,21 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	if strings.Contains(fmt.Sprint(tt.Class.Parameters), "<") {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", ref))
 	}
+}
+
+// encryption takes a class written with the target tier's encryption at rest asked for, and records the decision on it, encrypted by default, the secure choice
+// account-default takes the parameter off, for the target account's own EBS default encryption to decide, and gives back the reason
+func (t *translator) encryption(p *Patch, ref string, c map[string]any, tt *capability.StorageTier, newParams map[string]any) []string {
+	k := tt.Encryption
+	if k == "" || newParams[k] == nil {
+		return nil
+	}
+	what := fmt.Sprintf("%s is written for %s with %s: \"true\", so its volumes are encrypted at rest with the account's default key. encrypted keeps it, the secure default; account-default takes it off, and the volumes are encrypted only when the %s account turns on encryption by default", ref, t.tgt.Name, k, t.m.CloudName(t.to))
+	if t.decide(Decision{Feature: "storage-encryption/" + qualifiedName(p), What: what, Options: []string{Encrypted, AccountDefault}, Default: Encrypted, Basis: Fingerprint(c)}) == AccountDefault {
+		delete(newParams, k)
+		return []string{fmt.Sprintf("%s isn't set, as decided (account-default): the volumes are encrypted only when the account encrypts by default", k)}
+	}
+	return []string{fmt.Sprintf("%s: \"true\" encrypts its volumes at rest, the default in translate-decisions.yaml", k)}
 }
 
 // promoteTier takes the target tier and the source's IOPS, and gives back the tier it promotes to when the IOPS are above the target tier's, like Ultra Disk above Premium SSD v2's 80,000
@@ -2138,12 +2183,21 @@ func (t *translator) secretStore(ref string, o *unstructured.Unstructured) {
 	prov, _, _ := unstructured.NestedMap(o.Object, "spec", "provider")
 	for _, k := range slices.Sorted(maps.Keys(prov)) {
 		owners := t.m.SecretStoreProviderOwners(k)
+		// a store of the target's own secret manager reads the target cloud
+		if len(owners) > 0 && !t.foreign(owners) {
+			t.stores = append(t.stores, storeUse{o: o, cloud: t.tgt.Cloud})
+		}
 		if !t.foreign(owners) {
 			continue
 		}
 		src, dst := clouds(t.m, owners), clouds(t.m, []platform.Distribution{t.to})
 		what := fmt.Sprintf("%s reads secrets from %s's secret manager (provider %s). keep-source keeps reading it, federating the %s cluster to it. equivalent means moving the secrets to %s's secret manager yourself (SetDrift never copies secret values) and pointing the store there", ref, src, k, t.tgt.Name, dst)
-		t.decide(Decision{Feature: "secret-store/" + qualified(o), What: what, Options: []string{KeepSource, Equivalent}, Default: KeepSource, Basis: Fingerprint(o.Object)})
+		// keep-source reads the source's cloud, equivalent the target's
+		cloud := t.cloudOf(owners)
+		if t.decide(Decision{Feature: "secret-store/" + qualified(o), What: what, Options: []string{KeepSource, Equivalent}, Default: KeepSource, Basis: Fingerprint(o.Object)}) == Equivalent {
+			cloud = t.tgt.Cloud
+		}
+		t.stores = append(t.stores, storeUse{o: o, cloud: cloud})
 	}
 }
 
