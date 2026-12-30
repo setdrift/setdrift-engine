@@ -19,7 +19,7 @@ There are four installs. Two send snapshots to SetDrift, and two keep them in yo
 |---|---|---|---|
 | [SetDrift guarded install](install.md#setdrift-guarded-install) | SetDrift | Two pods. A collector reads the cluster and can't reach the internet. A gatekeeper doesn't read the cluster, checks every snapshot and is the only pod that reaches SetDrift | A SetDrift beta invitation, and a network plugin that enforces NetworkPolicy |
 | [SetDrift agent install](install.md#setdrift-agent-install) | SetDrift | One pod that reads the cluster and sends to SetDrift | A SetDrift beta invitation |
-| [Self-hosted guarded install](install.md#self-hosted-guarded-install) | Your S3 bucket | One pod, pinned by digest, with a ClusterRole you apply from a file and an admission policy that refuses any other image or any wider binding | A bucket and an identity that can write to it, Kubernetes 1.30 or later, and `cosign` |
+| [Self-hosted guarded install](install.md#self-hosted-guarded-install) | Your S3 bucket | One pod, pinned by digest, with a ClusterRole you apply from a file and an admission policy that refuses any other image and any other binding that names the agent | A bucket and an identity that can write to it, Kubernetes 1.30 or later, and `cosign` |
 | [Self-hosted agent install](install.md#self-hosted-agent-install) | Your S3 bucket | One pod | A bucket and an identity that can write to it |
 
 In the chart, the SetDrift guarded install is `topology=split`, and the other three are `topology=single`, the default.
@@ -29,7 +29,7 @@ In the chart, the SetDrift guarded install is `topology=split`, and the other th
 Use a guarded install unless your cluster can't run one. The agent already removes recognized credentials before a snapshot leaves the cluster. A guarded install adds a second check that doesn't depend on the first.
 
 - **With SetDrift**, the gatekeeper is that check. It's a separate pod with its own small image, released apart from the agent and far less often, so the code that decides what may leave the cluster changes rarely and is easy to review. It checks every snapshot against a fixed contract before it goes out. A snapshot that holds a Secret, a value in a credential format or a field the contract doesn't know stops at the gatekeeper, and snapshots stay in the cluster until you look. The collector, which reads your cluster, can't reach the internet at all.
-- **With your own bucket**, the gatekeeper isn't available yet, since it forwards to SetDrift only. The self-hosted guarded install puts the check in your hands instead. You run the exact image you verified, the agent's ClusterRole comes from a file you read, and the API server refuses any other image in the namespace and any binding that gives the agent more.
+- **With your own bucket**, the gatekeeper isn't available yet, since it forwards to SetDrift only. The self-hosted guarded install puts the check in your hands instead. You run the exact image you verified, the agent's ClusterRole comes from a file you read, and the API server refuses any other image in the namespace and any binding that names the agent other than its own.
 
 The agent installs exist for clusters a guarded install can't run on. The SetDrift guarded install needs a network plugin that enforces NetworkPolicy, and the self-hosted one needs Kubernetes 1.30 for its admission policy.
 
@@ -38,7 +38,7 @@ The agent installs exist for clusters a guarded install can't run on. The SetDri
 | Requirement | SetDrift installs | Self-hosted installs |
 |---|---|---|
 | Kubernetes | 1.30 or later | 1.30 or later |
-| Helm | 3.14 or later, or Helm 4, for `--reset-then-reuse-values` on upgrade. 3.8 pulls the chart | The same |
+| Helm | 3.14 or later, or Helm 4. Every upgrade uses `--reset-then-reuse-values`, which came in Helm 3.14 | The same |
 | Who installs | Someone who can create a namespace, a Secret, a ClusterRole and its binding. A cluster admin can | The same, and for the self-hosted guarded install, ValidatingAdmissionPolicies |
 | Images | The nodes pull from `ghcr.io`, or a [mirror](topologies.md#private-registry-and-air-gapped) | The same |
 | Network out | HTTPS to `ingest.setdrift.io` on port 443, from the gatekeeper or the agent | HTTPS to S3 in the bucket's region, and to AWS STS for the pod's identity |

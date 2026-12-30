@@ -2,6 +2,8 @@
 
 How the agent fits around your clusters, where its snapshots go, when it takes them, and how to run it from a private registry or in an air-gapped cluster. [Install](install.md) covers one cluster with the defaults.
 
+> **To revisit:** this page describes v0.7.0, and its commands pin chart 0.6.1 and its digests until v0.7.0 is released. The release moves every pin, found with the grep in docs/contributing/releasing.md (Move the agent docs' pins).
+
 ## One cluster or many
 
 Run one agent per cluster, in a namespace of its own. Two agents in one cluster would fork its snapshot sequence, so the chart runs one replica.
@@ -11,7 +13,7 @@ Run one agent per cluster, in a namespace of its own. Two agents in one cluster 
 | One | Add the cluster in SetDrift and run its install | One bucket, one prefix |
 | Many | Add each cluster in SetDrift. Each one gets its own enrollment token, and its own install command with its name | One bucket, a prefix per cluster, like `clusters/prod` and `clusters/staging`, and a `clusterName` for each |
 
-Each cluster takes its hourly snapshot at its own minute, worked out from its fingerprint, so a fleet installed in the same minute doesn't snapshot all at once. A snapshot names its cluster by fingerprint, the UID of its `kube-system` namespace, so two clusters with the same `clusterName` are still told apart.
+Each cluster takes its hourly snapshot at its own point in the hour, worked out from its fingerprint, so a fleet installed in the same minute doesn't snapshot all at once. A snapshot names its cluster by fingerprint, the UID of its `kube-system` namespace, so two clusters with the same `clusterName` are still told apart.
 
 For a self-hosted fleet, give each cluster's IAM role `s3:PutObject` on its own prefix only, so one cluster can't write over another's snapshots.
 
@@ -93,12 +95,12 @@ The agent snapshots on events, with an hourly snapshot as a floor.
 |---|---|---|
 | Start | When the agent starts | Always |
 | Change | Once the cluster has been quiet for [`capture.settle`](settings.md#capturesettle), 60 seconds, after a change | Only when one of the manifests export writes changed, or a one-off Job ran |
-| Hourly | Every [`capture.interval`](settings.md#captureinterval), an hour, at the cluster's own minute | Always, unless a snapshot was sent in the 2 minutes before |
+| Hourly | Every [`capture.interval`](settings.md#captureinterval), an hour, at the cluster's own point in the hour | Always, unless a start, change or hourly snapshot was taken in the 2 minutes before. A snapshot on request doesn't count |
 | On request | When someone presses **Trigger snapshot** in SetDrift, or SetDrift asks for one | Always, at most one a minute |
 
 A change is a new or deleted object, or a change to its spec, labels, annotations or owners. Status updates don't count. A change only to the platform's own objects, like AKS reinstalling its add-ons, isn't sent, since export leaves those out. The hourly snapshot records those changes, along with a Kubernetes upgrade or a new node pool.
 
-The cluster's minute comes from a hash of its fingerprint, so it's the same every hour, through restarts and upgrades. An agent that started at 12:05 on a cluster whose minute is 17 snapshots at 12:05, then 13:17, 14:17 and so on. Until it can read the fingerprint, it uses its start time's place in the hour, and moves to the cluster's minute once it can.
+The cluster's point in the hour comes from a hash of its fingerprint, to the second, so it's the same every hour, through restarts and upgrades. An agent that starts at 12:05 on a cluster whose point is 17:23 past the hour snapshots at 12:05, then 12:17:23, 13:17:23 and so on. Until it can read the fingerprint, it uses its start time's place in the hour, and moves to the cluster's point once it can.
 
 To snapshot more often, set `capture.interval`, like `15m`. To wait longer after a change, set `capture.settle`.
 
@@ -110,7 +112,7 @@ helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
 
 ## Private registry and air-gapped
 
-The agent's image, and the gatekeeper's, can come from a registry of your own. Copy them by digest, so the copy is the image you verified, and verify the signatures against `ghcr.io` before you copy (see [Verify the images](install.md#verify-the-images)). A digest is the hash of the image's content, so the same digest in your registry is the same image.
+The agent's image, and the gatekeeper's, can come from a registry of your own. You need `crane`, `cosign` 3 or later and Helm 3.14 or later. Copy the images by digest, so the copy is the image you verified, and verify the signatures against `ghcr.io` before you copy (see [Verify the images](install.md#verify-the-images)). A digest is the hash of the image's content, so the same digest in your registry is the same image.
 
 ```sh
 crane copy ghcr.io/setdrift/agent@sha256:06742fb476768c627e17fc79ddbcbf69c38c96b46f8a0d0bd94922113a967b00 registry.acme.example.com/setdrift/agent:v0.6.1
@@ -119,19 +121,22 @@ helm pull oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1
 helm push setdrift-agent-0.6.1.tgz oci://registry.acme.example.com/charts
 ```
 
-Then install from your registry, with the images by digest.
+Then install from your registry, with the images by digest. This is the SetDrift guarded install, so it runs both images. Put the enrollment token in the cluster first, with the token command in the [SetDrift guarded install](install.md#setdrift-guarded-install)'s Values file tab. For a self-hosted install, leave out the `gatekeeper` and `topology` lines and set the S3 values as in [Install](install.md#self-hosted-agent-install).
 
 ```sh
+kubectl get --raw /openid/v1/jwks > service-account-keys.json
 helm install setdrift-agent oci://registry.acme.example.com/charts/setdrift-agent --version 0.6.1 \
-  --namespace setdrift --create-namespace \
+  --namespace setdrift \
   --set image.repository=registry.acme.example.com/setdrift/agent \
   --set image.digest=sha256:06742fb476768c627e17fc79ddbcbf69c38c96b46f8a0d0bd94922113a967b00 \
   --set gatekeeper.image.repository=registry.acme.example.com/setdrift/gatekeeper \
+  --set gatekeeper.image.digest=sha256:8dee4cffed82ae7e51441646a07e54c3d13af59e241fb6b9e02835ba01f96f16 \
   --set clusterName=prod \
-  --set destination.type=s3 \
-  --set s3.bucket=acme-snapshots \
-  --set s3.prefix=clusters/prod \
-  --set s3.region=us-east-1
+  --set destination.type=ingest \
+  --set ingest.url=https://ingest.setdrift.io \
+  --set buffer.persistence.enabled=true \
+  --set topology=split \
+  --set-file gatekeeper.serviceAccountKeys=service-account-keys.json
 ```
 
 The chart has no `imagePullSecrets` value, so the nodes must be able to pull from your registry on their own, as EKS nodes pull from ECR with their node role, AKS from an attached ACR, and GKE from Artifact Registry with the node's service account.

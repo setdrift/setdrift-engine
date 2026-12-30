@@ -2,6 +2,8 @@
 
 An upgrade is one `helm upgrade` with the new chart version. Use `--reset-then-reuse-values` or your values file, never `--reuse-values`, which keeps the old chart's defaults, the old gatekeeper's digest among them. Each block moves to chart 0.6.1, so put the version you're moving to in its place.
 
+> **To revisit:** this page describes v0.7.0, and its commands pin chart 0.6.1 and its digests until v0.7.0 is released. The release moves every pin, found with the grep in docs/contributing/releasing.md (Move the agent docs' pins).
+
 | Install | What else the upgrade needs | Section |
 |---|---|---|
 | SetDrift guarded install | The cluster's ServiceAccount signing keys, every time | [SetDrift guarded install](#setdrift-guarded-install) |

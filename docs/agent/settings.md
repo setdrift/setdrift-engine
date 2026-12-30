@@ -2,6 +2,8 @@
 
 Every value the chart takes, from [charts/setdrift-agent/values.yaml](../../charts/setdrift-agent/values.yaml). Set them with `--set` on `helm install` or `helm upgrade`, or in a values file with `-f`. Each example is a line to add to the commands in [Install](install.md) or [Upgrade](upgrade.md). A duration is like `60s`, `15m` or `24h`, and a size like `200Mi` or `1Gi`.
 
+> **To revisit:** this page describes v0.7.0, and its commands pin chart 0.6.1 and its digests until v0.7.0 is released. The release moves every pin, found with the grep in docs/contributing/releasing.md (Move the agent docs' pins).
+
 The values come in nine groups, the basics, the schedule, what it reads, SetDrift, S3, the buffer, RBAC, the network, and the pod.
 
 ## The basics
@@ -308,10 +310,11 @@ The bucket's region. Required unless the pod's environment sets one.
 
 *URL · default none, AWS*
 
-The endpoint of an S3-compatible store, like MinIO. Its port is the one the NetworkPolicy opens.
+The endpoint of an S3-compatible store, like MinIO. Its port is the one the NetworkPolicy opens, to public addresses only, so a store in the cluster or on a private network needs a rule in [`networkPolicy.extraEgress`](#networkpolicyextraegress) too.
 
 ```sh
---set s3.endpoint=http://minio.minio.svc:9000
+--set s3.endpoint=http://minio.minio.svc:9000 \
+--set-json 'networkPolicy.extraEgress=[{"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"minio"}}}],"ports":[{"port":9000,"protocol":"TCP"}]}]'
 ```
 
 ### `s3.pathStyle`
@@ -448,7 +451,7 @@ Rendered without a cluster and with no `rbac.extraApiGroups`, reads only `rbac.r
 --set rbac.renderedGroupsOnly=true
 ```
 
-> **To revisit:** sync with #524, which adds `rbac.syncRoles` (default on) and `rbac.syncMinute`, replaces `rbac.extraApiGroups` with `rbac.extraApiResources`, and deprecates `rbac.renderedGroups` and `rbac.renderedGroupsOnly` with the role syncer.
+> **To revisit:** sync with #524, which adds `rbac.syncRoles` (default on) and `rbac.syncMinute`, replaces `rbac.extraApiGroups` with `rbac.extraApiResources`, and deprecates `rbac.renderedGroups` and `rbac.renderedGroupsOnly` with the role syncer. A release that still sets `rbac.extraApiGroups` fails to install, with the `extraApiResources` list to use instead. `rbac.customResourceGroups` then means the syncer adds a new CRD at its next run, and the chart looks CRDs up only with `syncRoles=false`. The chart installs its own ValidatingAdmissionPolicy that bounds the syncer, and refuses to install in `kube-system`, `default`, `kube-public` or `kube-node-lease`.
 
 ## The network
 
@@ -520,10 +523,10 @@ The pods that serve DNS. The default matches kube-dns and CoreDNS on EKS, AKS, G
 
 *label selector · default `k8s-app: node-local-dns`*
 
-The pods of a NodeLocal DNSCache in the same namespaces, allowed beside the DNS pods. GKE runs one as `node-local-dns`. Empty leaves it out.
+The pods of a NodeLocal DNSCache in the same namespaces, allowed beside the DNS pods. GKE runs one as `node-local-dns`. Set it to `null` to leave it out.
 
 ```sh
---set-json 'networkPolicy.dns.nodeLocalPodSelector={}'
+--set networkPolicy.dns.nodeLocalPodSelector=null
 ```
 
 ### `networkPolicy.destination.cidrs`

@@ -2,6 +2,8 @@
 
 Each install is one block to copy and run, in a terminal where `kubectl` points at the cluster. [Choose an install](index.md#choose-an-install) compares them. Every block installs the release `setdrift-agent` in the namespace `setdrift`, names the cluster `prod`, and pins chart 0.6.1. Change `prod` to your cluster's name, and see [Settings](settings.md) for anything else.
 
+> **To revisit:** this page describes v0.7.0, and its commands pin chart 0.6.1 and its digests until v0.7.0 is released. The release moves every pin, found with the grep in docs/contributing/releasing.md (Move the agent docs' pins).
+
 | Install | Destination | `topology` | Section |
 |---|---|---|---|
 | SetDrift guarded install | SetDrift | `split` | [SetDrift guarded install](#setdrift-guarded-install) |
@@ -18,7 +20,7 @@ A collector reads the cluster and can reach only the API server and the gatekeep
 | A SetDrift beta invitation | You can sign in at [app.setdrift.io](https://app.setdrift.io) |
 | An enrollment token | In SetDrift, add the cluster at **Clusters**, then **Add cluster**. It's shown once, works once, and expires an hour after you create the cluster |
 | A network plugin that enforces NetworkPolicy | Cilium, Calico, GKE Dataplane V2, or EKS with its network policy controller on. The collector checks it before it reads anything, and stops if it isn't enforced |
-| bash, `kubectl` and Helm 3.8 or later | `helm version` |
+| bash, `kubectl` and Helm 3.14 or later | `helm version` |
 
 On EKS, turn the network policy controller on first.
 
@@ -247,7 +249,7 @@ One pod reads the cluster and sends signed snapshots to SetDrift. It runs on any
 |---|---|
 | A SetDrift beta invitation | You can sign in at [app.setdrift.io](https://app.setdrift.io) |
 | An enrollment token | In SetDrift, add the cluster at **Clusters**, then **Add cluster**. It's shown once, works once, and expires an hour after you create the cluster |
-| bash, `kubectl` and Helm 3.8 or later | `helm version` |
+| bash, `kubectl` and Helm 3.14 or later | `helm version` |
 
 <!-- tabs -->
 #### Helm
@@ -367,14 +369,14 @@ In SetDrift, the cluster's checklist shows **Agent enrolled**, then the first sn
 
 ## Self-hosted guarded install
 
-One pod sends snapshots to your S3 bucket, with three guardrails you control. You verify the image and the chart and install them by digest, so a moved tag can't change what runs. The agent's ClusterRole comes from a file you read and apply. An admission policy refuses any image in the `setdrift` namespace you didn't approve, and any binding that gives the agent more. [Permissions](permissions.md) explains each one.
+One pod sends snapshots to your S3 bucket, with three guardrails you control. You verify the image and the chart and install them by digest, so a moved tag can't change what runs. The agent's ClusterRole comes from a file you read and apply. An admission policy refuses any image in the `setdrift` namespace you didn't approve, and any binding that names the agent other than its own. [Permissions](permissions.md) explains each one.
 
 | You need | How to check |
 |---|---|
 | Kubernetes 1.30 or later, for ValidatingAdmissionPolicy | `kubectl version` |
 | An S3 bucket | `aws s3 ls s3://acme-snapshots` |
 | An IAM role the agent's ServiceAccount, `setdrift/setdrift-agent`, can assume with IRSA, allowed `s3:PutObject` under its prefix | The policy below |
-| `cosign` 3 or later, `curl`, `kubectl` and Helm 3.8 or later | `cosign version` |
+| `cosign` 3 or later, `curl`, `kubectl` and Helm 3.14 or later | `cosign version` |
 
 The role needs only this permission.
 
@@ -487,7 +489,7 @@ kubectl -n setdrift run probe --restart=Never --image=ghcr.io/setdrift/agent:v0.
 Error from server (Forbidden): pods "probe" is forbidden: ValidatingAdmissionPolicy 'setdrift-agent-images' with binding 'setdrift-agent-images' denied request: only approved SetDrift agent images run in the setdrift namespace, by digest; not approved: ghcr.io/setdrift/agent:v0.6.1
 ```
 
-A binding that gives the agent more is refused too.
+A binding that names the agent is refused too.
 
 ```sh
 kubectl create clusterrolebinding acme-admin --clusterrole=cluster-admin --serviceaccount=setdrift:setdrift-agent
@@ -507,7 +509,7 @@ One pod sends signed snapshots to your S3 bucket. This block is for EKS with IRS
 |---|---|
 | An S3 bucket | `aws s3 ls s3://acme-snapshots` |
 | An IAM role the agent's ServiceAccount, `setdrift/setdrift-agent`, can assume with IRSA, allowed `s3:PutObject` under its prefix | The policy in the [Self-hosted guarded install](#self-hosted-guarded-install) |
-| `kubectl` and Helm 3.8 or later | `helm version` |
+| `kubectl` and Helm 3.14 or later | `helm version` |
 
 <!-- tabs -->
 #### Helm
@@ -589,6 +591,12 @@ setdrift diff snapshots/<older-id>.pb.zst snapshots/<newer-id>.pb.zst
 ## Verify the images
 
 Every image and chart SetDrift releases is signed with cosign, keyless, by the GitHub workflow that built it. Find a release's digests, check each signature, then install by digest, as the [Self-hosted guarded install](#self-hosted-guarded-install) does. This works for any install.
+
+| You need | How to check |
+|---|---|
+| `crane`, to find an image's digest and to copy images | `crane version` |
+| `cosign` 3 or later | `cosign version` |
+| Helm 3.14 or later | `helm version` |
 
 ```sh
 helm pull oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1

@@ -2,6 +2,8 @@
 
 Every finding the agent puts in a snapshot, and every error it or the gatekeeper stops on, with what it means and the fix. Start with the pods and their logs.
 
+> **To revisit:** this page describes v0.7.0, and its commands pin chart 0.6.1 and its digests until v0.7.0 is released. The release moves every pin, found with the grep in docs/contributing/releasing.md (Move the agent docs' pins).
+
 ```sh
 kubectl -n setdrift get pods
 kubectl -n setdrift logs deploy/setdrift-agent --tail=50
@@ -27,12 +29,14 @@ The agent logs a JSON line for each step. A line at level `ERROR` names what fai
 
 | Code | Means | Fix |
 |---|---|---|
-| `READ_LIMITED` | The capture's settings left something out. Every agent snapshot has it, since the agent never reads Secrets. It also names `configMaps=keys`, and the namespaces and kinds you excluded | None. It records what the snapshot doesn't hold |
+| `READ_LIMITED` | The capture's settings left something out. Every agent snapshot has it, since the agent never reads Secrets. It also names `configmaps=keys` when [`configMaps`](settings.md#configmaps) is `keys`, and the namespaces and kinds you excluded | None. It records what the snapshot doesn't hold |
 | `UNREAD_GROUPS` | The agent can't read one or more API groups, so their objects aren't in the snapshot. Most often a CRD installed after the chart | Run the command in the finding. [Groups it can't read](permissions.md#groups-it-cant-read) explains it |
 | `UNREAD_AGGREGATED_GROUP` | An aggregated API the agent doesn't read unless you opt in. Marked optional | Opt in with the command in the finding, or decline. [Aggregated APIs are opt-in](permissions.md#aggregated-apis-are-opt-in) |
 | `LIST_FAILED` | Listing one type failed, with the API server's error. A core type the agent can't read shows only here | Read the error. A permission error on a core type means its ClusterRole was changed, so apply the chart's or `rbac.yaml` again |
 | `LIST_DENIED` | The agent may not list a type in one namespace, so it wasn't read there | A webhook authorizer or policy refuses it there. Grant `list` there, or leave it |
 | `DISCOVERY_PARTIAL` | The API server couldn't list every API group, often an aggregated API that's down | Check `kubectl get apiservice` for one that isn't `Available` |
+
+> **To revisit:** sync with #524. With the role syncer, `UNREAD_GROUPS` covers the window before the syncer's next run and names its last success, its fix is no longer a `helm upgrade`, and `UNREAD_AGGREGATED_GROUP` opts in by resource with `rbac.extraApiResources`.
 
 The other findings in a snapshot are about your cluster, not the agent, and are the same as an export's (see [Snapshots](../cli/snapshots.md)).
 
@@ -134,7 +138,7 @@ SetDrift gatekeeper lockdown 4f9c2e1a: a snapshot broke the contract (credential
 | `extra-field` | A field the contract doesn't know. After an upgrade, most often one a newer collector added |
 | `wrong-schema`, `not-a-snapshot`, `bad-id`, `bad-time`, `bad-manifest`, `identity-mismatch` | The snapshot isn't one the collector should send |
 | `bad-fingerprint` | The snapshot is from another cluster than the one the gatekeeper first saw |
-| `body-too-large`, `object-too-large`, `string-too-long`, `too-many-objects` | Past the contract's size limits, 32 MiB compressed, 2 MiB an object, 8 KiB a string outside a manifest, 250,000 objects |
+| `body-too-large`, `object-too-large`, `string-too-long`, `too-many-objects` | Past the contract's size limits, 32 MiB compressed or 64 MiB decompressed, 2 MiB an object, 8 KiB a string outside a manifest, 250,000 objects |
 | `lockdown-record` | The gatekeeper's lockdown record on its volume is damaged, so it stays closed |
 
 Look at the object first. Move a credential into a Secret, or leave the object out with [`exclude.kinds`](settings.md#excludekinds) or [`exclude.namespaces`](settings.md#excludenamespaces). When you're sure the snapshot is safe to drop, acknowledge the lockdown by its ID. The gatekeeper forwards again and refuses that one snapshot for good.
@@ -171,3 +175,5 @@ The chart checks its values before anything changes in the cluster.
 | `the existing claim setdrift-agent-buffer (...) is no bigger than buffer.maxSize` | Set [`buffer.persistence.size`](settings.md#bufferpersistencesize) to more than `buffer.maxSize`, on a StorageClass that allows volume expansion |
 | `rbac.extraApiGroups can't hold ...` | Leave out `""`, `*` and the groups the agent never reads |
 | `image.digest must be sha256: and 64 hex digits` | Give the whole digest, `sha256:` included |
+
+> **To revisit:** sync with #524, which changes the `rendered without a cluster` and `rbac.extraApiGroups can't hold` rows. `rbac.extraApiGroups` is gone and fails the install with the `rbac.extraApiResources` list to use, the role syncer makes the rendered-without-a-cluster failure apply only with `syncRoles=false`, and the chart refuses `kube-system` and `default` as its namespace.

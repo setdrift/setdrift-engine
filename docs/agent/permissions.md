@@ -2,12 +2,14 @@
 
 The agent reads, and never writes. It has no permission on Secrets, and stops if it gets one. This page lists what the chart grants, what the agent checks it can't do, and how to keep its RBAC and images in your own hands.
 
+> **To revisit:** this page describes v0.7.0, and its commands pin chart 0.6.1 and its digests until v0.7.0 is released. The release moves every pin, found with the grep in docs/contributing/releasing.md (Move the agent docs' pins).
+
 | Part | What it does | Where |
 |---|---|---|
 | The ClusterRole | Grants `get`, `list` and `watch` on named groups and core resources, never Secrets | The chart, or [`deploy/agent/rbac.yaml`](../../deploy/agent/rbac.yaml) when you [apply it yourself](#apply-the-rbac-yourself) |
 | The self-check | Stops the agent if it can do more than read | The agent, on start and before every snapshot |
 | The unread groups check | Names every API group the agent can't read, with the command that grants it | Each snapshot's findings |
-| The admission policy | Refuses any image you didn't approve in the namespace, and any binding that gives the agent more | [`deploy/agent/admission-policy.yaml`](../../deploy/agent/admission-policy.yaml), a sample you apply |
+| The admission policy | Refuses any image you didn't approve in the namespace, and any binding that names the agent other than its own | [`deploy/agent/admission-policy.yaml`](../../deploy/agent/admission-policy.yaml), a sample you apply |
 
 ## What it reads
 
@@ -38,7 +40,7 @@ It never grants three groups, and the chart refuses them in `rbac.extraApiGroups
 A named list can miss a group. It can be a CRD installed after the chart, a group the chart couldn't look up because it was rendered without a cluster, or an API that isn't a CRD. So the agent checks when it starts and before every snapshot. It reads the groups the cluster serves, and asks the API server which ones it can't list across the cluster. Each snapshot names them in one `UNREAD_GROUPS` finding, with the command that grants them, and the agent logs it as `not read`.
 
 ```text
-the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart, Order). To read it, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.7.0 -n setdrift --reset-then-reuse-values. Each command sets the whole list from what the agent reads now, so run one, then take the next from the following snapshot's findings.
+the agent can't read 1 API group, so its objects aren't in this snapshot: shop.acme.example.com (Cart, Order). To read it, run helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 -n setdrift --reset-then-reuse-values. Each command sets the whole list from what the agent reads now, so run one, then take the next from the following snapshot's findings.
 ```
 
 Some types the agent doesn't read on purpose, and they aren't counted. These are Secrets, the three groups it never reads, the groups that only compute metrics live (`metrics.k8s.io`, `custom.metrics.k8s.io` and `external.metrics.k8s.io`), runtime state like Events and Leases, and the kinds your settings leave out. A core type it can't read shows only as a `LIST_FAILED` finding, since `rbac.extraApiGroups` can't add one.
@@ -122,7 +124,7 @@ kubectl apply -f admission-policy.yaml
 
 For the SetDrift guarded install, apply [`deploy/gatekeeper/admission-policy.yaml`](../../deploy/gatekeeper/admission-policy.yaml) in place of the image policy. It has the same name, and approves both images, the collector's and the gatekeeper's, each by digest. The `setdrift-agent-rbac` policy still applies as it is. Install with `--set image.digest=<agent digest>`, so the collector runs the digest the policy approves.
 
-A policy can't see what a role grants, so a binding to a group the agent is in, like `system:authenticated`, isn't refused. The agent's own check catches that one. Anyone who can delete the policies can turn them off, so keep that to your cluster admins.
+A policy can't see what a role grants, so a binding to a wider group the agent is in, like `system:authenticated` or `system:serviceaccounts`, isn't refused. The agent's own check catches that one. Anyone who can delete the policies can turn them off, so keep that to your cluster admins.
 
 > **To revisit:** sync with #524, which moves the admission policy into the chart with names from the release, adds a policy that bounds the role syncer, and has the agent raise a finding when the policy is missing or changed.
 
