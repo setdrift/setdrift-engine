@@ -159,6 +159,44 @@ expect "the library declares no local the scripts use as a global" \
 # mask hides subscription ids, account ids and addresses
 expect "mask hides ids and addresses" test "$(echo 'sub 00000000-1111-2222-3333-444444444444 acct 123456789012 ip 10.1.2.3' | mask)" = 'sub <id> acct <account> ip <ip>'
 
+# a delete by pattern runs only on a cluster the kubeconfig has, never a fixture, by its context or the cluster entry it points at
+cat >"$scratch/kubeconfig" <<'YAML'
+apiVersion: v1
+kind: Config
+clusters:
+- {name: setdrift-e2e-1229a, cluster: {server: "https://127.0.0.1:1"}}
+- {name: setdrift-fixture, cluster: {server: "https://127.0.0.1:2"}}
+- {name: acme/sd-aws-fixture-eks, cluster: {server: "https://127.0.0.1:3"}}
+- {name: gke_acme_us-central1-a_sd-gcp-fixture-gke, cluster: {server: "https://127.0.0.1:4"}}
+- {name: gke_acme_us-central1-a_setdrift-e2e-1229b, cluster: {server: "https://127.0.0.1:5"}}
+contexts:
+- {name: setdrift-e2e-1229a, context: {cluster: setdrift-e2e-1229a, user: u}}
+- {name: setdrift-fixture, context: {cluster: setdrift-fixture, user: u}}
+- {name: shop, context: {cluster: acme/sd-aws-fixture-eks, user: u}}
+- {name: gke_acme_us-central1-a_sd-gcp-fixture-gke, context: {cluster: gke_acme_us-central1-a_sd-gcp-fixture-gke, user: u}}
+- {name: gke_acme_us-central1-a_setdrift-e2e-1229b, context: {cluster: gke_acme_us-central1-a_setdrift-e2e-1229b, user: u}}
+- {name: setdrift-e2e-1229c, context: {cluster: setdrift-fixture, user: u}}
+users:
+- {name: u, user: {}}
+YAML
+export KUBECONFIG=$scratch/kubeconfig
+expect "a run's own cluster passes the fixture guard" e2e_not_fixture setdrift-e2e-1229a
+expect "setdrift-fixture doesn't" not e2e_not_fixture setdrift-fixture
+expect "nor a context named otherwise that points at sd-aws-fixture-eks" not e2e_not_fixture shop
+expect "nor sd-gcp-fixture-gke" not e2e_not_fixture gke_acme_us-central1-a_sd-gcp-fixture-gke
+expect "nor a context the kubeconfig doesn't have" not e2e_not_fixture setdrift-e2e-1229z
+# split-steps.sh's guard before its namespace deletes: the run's own cluster by name, context and kubeconfig entry
+# shellcheck source=split-steps.sh
+source "$here/split-steps.sh"
+own() { distribution=$1 name=$2 E2E_CLUSTER=$2 context=$3 split_own_cluster; }
+expect "split's guard passes the run's own AKS cluster" own aks setdrift-e2e-1229a setdrift-e2e-1229a
+expect "and its own GKE one" own gke setdrift-e2e-1229b gke_acme_us-central1-a_setdrift-e2e-1229b
+expect "not a fixture by name" not own aks setdrift-fixture setdrift-fixture
+expect "not an e2e name whose context points at the fixture" not own aks setdrift-e2e-1229c setdrift-e2e-1229c
+expect "not the GKE fixture" not own gke sd-gcp-fixture-gke gke_acme_us-central1-a_sd-gcp-fixture-gke
+expect "not a context that isn't the run's cluster" not own aks setdrift-e2e-1229a shop
+unset KUBECONFIG
+
 if ((fails > 0)); then
   say "$fails failed"
   exit 1

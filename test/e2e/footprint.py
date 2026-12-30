@@ -13,6 +13,7 @@
 # it runs on the python3 macOS ships, with the standard library only
 
 import fnmatch
+import ipaddress
 import json
 import os
 import re
@@ -34,7 +35,8 @@ LISTEN_FLAGS = ("listen", "canary-listen")
 # a flag value that looks like somewhere to send data: a URL, or a host and port
 URLISH = re.compile(r"^(?:[a-z][a-z0-9+.-]*://\S+|[A-Za-z0-9][A-Za-z0-9.-]*:[0-9]{1,5})$")
 READ_VERBS = ("get", "list", "watch")
-# the one write SetDrift may hold, the role syncer's of #524: its <release>-roles ClusterRole may create and update only its own <release>-crds ClusterRole
+# the one write SetDrift may hold, the role syncer's of #524: the <release>-roles ClusterRole of a Helm release in a release namespace
+# may create and update only that release's <release>-crds ClusterRole
 SYNCER_WRITES = ("create", "update")
 CLOUDS = ("kind", "eks", "aks", "gke")
 
@@ -109,17 +111,34 @@ def qname(o):
     return ("%s/%s" % (ns, meta(o).get("name"))) if ns else meta(o).get("name")
 
 
-def setdrift_subject(o, namespaces, sa_names):
-    """tells if a binding grants to a SetDrift ServiceAccount, by name or as every ServiceAccount of a release namespace"""
+# the groups every ServiceAccount is in, SetDrift's too: a binding to one grants SetDrift its role
+BROAD_GROUPS = ("system:serviceaccounts", "system:authenticated")
+# a ServiceAccount named as a User, system:serviceaccount:<namespace>:<name>
+SA_USER = re.compile(r"^system:serviceaccount:([^:]+):([^:]+)$")
+
+
+def setdrift_subject(o, namespaces, sa_names, broad=True):
+    """tells if a binding grants to a SetDrift ServiceAccount: one of a release namespace or named, by kind or as a User,
+    every ServiceAccount of a release namespace, and with broad, a group every ServiceAccount is in"""
+    own_ns = meta(o).get("namespace") or ""
     for s in o.get("subjects") or []:
-        if s.get("kind") == "ServiceAccount" and (s.get("namespace", ""), s.get("name", "")) in sa_names:
-            return True
-        if s.get("kind") == "Group" and s.get("name", "") in ["system:serviceaccounts:" + n for n in namespaces]:
-            return True
+        kind, name = s.get("kind"), s.get("name", "")
+        if kind == "ServiceAccount":
+            # a RoleBinding's ServiceAccount with no namespace is the binding's own
+            ns = s.get("namespace") or own_ns
+            if ns in namespaces or (ns, name) in sa_names:
+                return True
+        elif kind == "Group":
+            if name in ["system:serviceaccounts:" + n for n in namespaces] or (broad and name in BROAD_GROUPS):
+                return True
+        elif kind == "User":
+            m = SA_USER.match(name)
+            if m and (m.group(1) in namespaces or (m.group(1), m.group(2)) in sa_names):
+                return True
     return False
 
 
-def is_setdrift(o, namespaces, sa_names):
+def is_setdrift(o, namespaces, sa_names, broad=True):
     """tells if a cluster-scoped object or one outside the release namespaces is SetDrift's:
     a SetDrift name label, a Helm release in a release namespace, a name starting setdrift, or a binding to a SetDrift ServiceAccount"""
     m = meta(o)
@@ -131,7 +150,13 @@ def is_setdrift(o, namespaces, sa_names):
         return True
     if m.get("name", "").startswith("setdrift"):
         return True
-    return setdrift_subject(o, namespaces, sa_names)
+    return setdrift_subject(o, namespaces, sa_names, broad)
+
+
+def broad_only(o, namespaces, sa_names):
+    """tells if a binding is SetDrift's only through a group every ServiceAccount is in, like the cluster's own system:discovery"""
+    return (meta(o).get("namespace") not in namespaces and is_setdrift(o, namespaces, sa_names)
+            and not is_setdrift(o, namespaces, sa_names, broad=False))
 
 
 def rules_of(o):
@@ -172,6 +197,8 @@ def container(c, status, sidecar=False):
         "restarts": status.get("restartCount", 0),
         # why it last stopped, now or before its last restart, like OOMKilled or Error
         "reasons": sorted({x.get("reason") for x in (term, last) if x.get("reason")}),
+        # when each OOMKill it shows ended, a Unix time, or None when the API gave no time
+        "oom_at": [ts(x.get("finishedAt")) for x in (term, last) if x.get("reason") == "OOMKilled"],
     }
 
 
@@ -196,7 +223,47 @@ def args_egress(c):
     return known, unknown
 
 
-OPEN_CIDRS = ("0.0.0.0/0", "::/0")
+def cidr_open(cidrs):
+    """takes NetworkPolicy ipBlock CIDRs and tells if they reach anywhere: one that can't be read, a /0,
+    or blocks that together cover all of IPv4 or all of IPv6, like the two /1 halves of IPv4"""
+    nets = {4: [], 6: []}
+    for c in cidrs:
+        try:
+            n = ipaddress.ip_network(str(c).strip(), strict=False)
+        except ValueError:
+            return True
+        if n.prefixlen == 0:
+            return True
+        nets[n.version].append(n)
+    for v, full in ((4, ipaddress.ip_network("0.0.0.0/0")), (6, ipaddress.ip_network("::/0"))):
+        if nets[v] and list(ipaddress.collapse_addresses(nets[v])) == [full]:
+            return True
+    return False
+
+
+def selects(sel, labels):
+    """takes a label selector and a pod's labels and tells if it selects the pod; a missing selector or an operator it doesn't know selects nothing,
+    so the pod reads as unlimited"""
+    if not isinstance(sel, dict):
+        return False
+    for k, v in (sel.get("matchLabels") or {}).items():
+        if labels.get(k) != v:
+            return False
+    for e in sel.get("matchExpressions") or []:
+        k, op, vals = e.get("key"), e.get("operator"), e.get("values") or []
+        if op == "In":
+            ok = k in labels and labels[k] in vals
+        elif op == "NotIn":
+            ok = not (k in labels and labels[k] in vals)
+        elif op == "Exists":
+            ok = k in labels
+        elif op == "DoesNotExist":
+            ok = k not in labels
+        else:
+            return False
+        if not ok:
+            return False
+    return True
 
 
 def cadvisor(path):
@@ -232,8 +299,8 @@ def reduce(raw, label, namespaces_arg, out):
         istatuses = {s.get("name"): s for s in st.get("initContainerStatuses") or []}
         spec = p.get("spec") or {}
         pods.append({
-            "namespace": meta(p).get("namespace"), "name": meta(p).get("name"), "phase": st.get("phase"),
-            "node": spec.get("nodeName", ""), "owner": [r.get("kind") for r in meta(p).get("ownerReferences") or []],
+            "namespace": meta(p).get("namespace"), "name": meta(p).get("name"), "uid": meta(p).get("uid", ""), "phase": st.get("phase"),
+            "node": spec.get("nodeName", ""), "labels": meta(p).get("labels") or {}, "owner": [r.get("kind") for r in meta(p).get("ownerReferences") or []],
             "job": next((r.get("name") for r in meta(p).get("ownerReferences") or [] if r.get("kind") == "Job"), ""),
             "containers": [container(c, statuses.get(c.get("name"), {})) for c in spec.get("containers") or []],
             # an init container with restartPolicy Always is a native sidecar, which runs beside the others for the pod's life
@@ -269,27 +336,49 @@ def reduce(raw, label, namespaces_arg, out):
                 picked[key]["boundBy"] = sorted(set(picked[key]["boundBy"]) | {bound_by})
             return
         n, entries = rules_of(o)
+        ann = meta(o).get("annotations") or {}
         picked[key] = {"name": key, "kind": "Role" if meta(o).get("namespace") else "ClusterRole", "rules": n, "entries": entries,
-                       "aggregated": bool(o.get("aggregationRule")), "boundBy": [bound_by] if bound_by else []}
+                       # an aggregated ClusterRole's rules grow with any ClusterRole its selector matches, so SetDrift's grant has no bound
+                       "aggregated": bool(o.get("aggregationRule")),
+                       # the Helm release that made it, when that release is in a release namespace
+                       "helmRelease": ann.get("meta.helm.sh/release-name", "") if ann.get("meta.helm.sh/release-namespace") in namespaces else "",
+                       "boundBy": [bound_by] if bound_by else []}
 
     for o in list(all_cluster_roles.values()) + list(all_roles.values()):
         if meta(o).get("namespace") in namespaces or is_setdrift(o, namespaces, sa_names):
             pick(o)
-    bindings = {"clusterRoleBindings": [], "roleBindings": []}
-    for kind, key in (("clusterrolebindings", "clusterRoleBindings"), ("rolebindings", "roleBindings")):
-        for o in items(raw, kind):
-            if not (meta(o).get("namespace") in namespaces or is_setdrift(o, namespaces, sa_names)):
-                continue
-            ref = o.get("roleRef") or {}
-            bindings[key].append({"name": qname(o), "role": "%s/%s" % (ref.get("kind"), ref.get("name"))})
-            # a binding to a SetDrift ServiceAccount grants whatever role it names, a cluster's own like cluster-admin too, so that role's rules count
-            if setdrift_subject(o, namespaces, sa_names):
-                if ref.get("kind") == "ClusterRole":
-                    target = all_cluster_roles.get(ref.get("name"))
-                else:
-                    target = all_roles.get((meta(o).get("namespace"), ref.get("name")))
-                if target is not None:
-                    pick(target, qname(o))
+    # the bindings SetDrift reaches only through a group every ServiceAccount is in, like the cluster's own system:discovery, that were there
+    # at the first inventory, before SetDrift was installed: the cluster's, not SetDrift's; with no first inventory to tell, every one counts
+    base_path = os.path.join(os.path.dirname(out) or ".", "rbac-baseline.json")
+    all_bindings = [(kind, key, o) for kind, key in (("clusterrolebindings", "clusterRoleBindings"), ("rolebindings", "roleBindings"))
+                    for o in items(raw, kind)]
+    if label == "begin":
+        baseline = sorted(meta(o).get("uid") for _, _, o in all_bindings if meta(o).get("uid") and broad_only(o, namespaces, sa_names))
+        with open(base_path + ".part", "w") as f:
+            json.dump(baseline, f)
+        os.replace(base_path + ".part", base_path)
+    baseline = set(load(base_path, None) or [])
+    bindings = {"clusterRoleBindings": [], "roleBindings": [], "baseline": [], "unresolved": []}
+    for kind, key, o in all_bindings:
+        if not (meta(o).get("namespace") in namespaces or is_setdrift(o, namespaces, sa_names)):
+            continue
+        if meta(o).get("uid") in baseline and broad_only(o, namespaces, sa_names):
+            bindings["baseline"].append(qname(o))
+            continue
+        ref = o.get("roleRef") or {}
+        bindings[key].append({"name": qname(o), "role": "%s/%s" % (ref.get("kind"), ref.get("name"))})
+        # every binding picked grants whatever role it names, a cluster's own like cluster-admin too, so that role's rules count, whatever its subjects
+        if ref.get("kind") == "ClusterRole":
+            target = all_cluster_roles.get(ref.get("name"))
+        elif ref.get("kind") == "Role":
+            target = all_roles.get((meta(o).get("namespace"), ref.get("name")))
+        else:
+            target = None
+        if target is None:
+            # a role that isn't there, or a kind that isn't one, can't be read, so it can't be shown to grant nothing
+            bindings["unresolved"].append("%s -> %s/%s" % (qname(o), ref.get("kind"), ref.get("name")))
+        else:
+            pick(target, qname(o))
     rbac = {"clusterRoles": [r for r in picked.values() if r["kind"] == "ClusterRole"],
             "roles": [r for r in picked.values() if r["kind"] == "Role"]}
     rbac.update(bindings)
@@ -308,12 +397,15 @@ def reduce(raw, label, namespaces_arg, out):
     for o in items(raw, "ns-networkpolicies"):
         egress = []
         for rule in (o.get("spec") or {}).get("egress") or []:
-            to, open_ = [], False
+            to, cidrs, open_ = [], [], False
             for peer in rule.get("to") or []:
                 if "ipBlock" in peer:
-                    cidr = peer["ipBlock"].get("cidr")
-                    to.append(cidr + (" except " + ",".join(peer["ipBlock"].get("except") or []) if peer["ipBlock"].get("except") else ""))
-                    open_ = open_ or cidr in OPEN_CIDRS
+                    block = peer.get("ipBlock") or {}
+                    cidr = str(block.get("cidr") or "")
+                    to.append(cidr + (" except " + ",".join(block.get("except") or []) if block.get("except") else ""))
+                    # an except is left out: blocks are judged by what they name, so an except never makes a block less open
+                    cidrs.append(cidr)
+                    open_ = open_ or cidr_open([cidr])
                 elif peer:
                     to.append("pods " + json.dumps(peer, sort_keys=True))
                 else:
@@ -323,9 +415,26 @@ def reduce(raw, label, namespaces_arg, out):
                 # an egress rule with no peers allows every address
                 to, open_ = ["anywhere"], True
             ports = ["%s/%s" % (p.get("protocol", "TCP"), p.get("port", "any")) for p in rule.get("ports") or []]
-            egress.append({"to": to, "ports": ports or ["any"], "open": open_})
-        netpols.append({"name": qname(o), "types": (o.get("spec") or {}).get("policyTypes") or [], "egress": egress})
+            egress.append({"to": to, "cidrs": cidrs, "ports": ports or ["any"], "open": open_})
+        spec = o.get("spec") or {}
+        netpols.append({"name": qname(o), "namespace": meta(o).get("namespace"), "types": spec.get("policyTypes") or [],
+                        "podSelector": spec.get("podSelector"), "egress": egress})
     inv["networkPolicies"] = netpols
+    # each running SetDrift pod is open unless a NetworkPolicy of its namespace selects it with Egress in its policyTypes,
+    # none of their rules is open, and their address blocks together leave some of IPv4 and of IPv6 out
+    open_pods = []
+    for p in pods:
+        if p["phase"] not in ("Pending", "Running"):
+            continue
+        mine = [n for n in netpols if n["namespace"] == p["namespace"] and "Egress" in n["types"] and selects(n["podSelector"], p["labels"])]
+        name = "%s/%s" % (p["namespace"], p["name"])
+        if not mine:
+            open_pods.append(name + ": no NetworkPolicy limits its egress")
+        elif any(r["open"] for n in mine for r in n["egress"]):
+            open_pods.append(name + ": " + ", ".join(n["name"] for n in mine if any(r["open"] for r in n["egress"])) + " lets it reach anywhere")
+        elif cidr_open([c for n in mine for r in n["egress"] for c in r["cidrs"]]):
+            open_pods.append(name + ": the address blocks of " + ", ".join(n["name"] for n in mine) + " together cover every address")
+    inv["egressOpenPods"] = open_pods
 
     pvs = {}
     for pv in items(raw, "pvs"):
@@ -350,6 +459,12 @@ def reduce(raw, label, namespaces_arg, out):
         pass
     inv["secrets"] = {"count": len(secrets), "names": [s["name"] for s in secrets], "typeOf": [s["type"] for s in secrets],
                       "types": sorted({s["type"] for s in secrets})}
+    # a release namespace whose Secrets couldn't be listed as a Table: unknown, which fails the check
+    try:
+        with open(os.path.join(raw, "secrets-unreadable.txt")) as f:
+            inv["secretsUnreadable"] = sorted({line.strip() for line in f if line.strip()})
+    except OSError:
+        inv["secretsUnreadable"] = []
 
     inv["configMaps"] = [{"name": qname(c),
                           "bytes": sum(len(v) for v in (c.get("data") or {}).values()) + sum(len(v) for v in (c.get("binaryData") or {}).values())}
@@ -397,9 +512,13 @@ def builtin_group(g):
 
 
 def ts(v):
+    """takes an RFC 3339 time as the API writes it and gives back a Unix time, or None for none or one it can't read"""
     if not v:
         return None
-    return datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    try:
+        return datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
 
 
 def job(j):
@@ -605,9 +724,10 @@ def rbac_counts(rbac):
             if v in READ_VERBS:
                 continue
             w = "%s: %s %s%s" % (r["name"], v, entry_name(e), (" names " + ",".join(e.get("names") or [])) if e.get("names") else "")
-            base = r["name"].rsplit("/", 1)[-1]
-            if (r["kind"] == "ClusterRole" and base.endswith("-roles") and e.get("group") == "rbac.authorization.k8s.io"
-                    and e.get("resource") == "clusterroles" and e.get("names") == [base[:-len("-roles")] + "-crds"] and v in SYNCER_WRITES):
+            # only the <release>-roles ClusterRole a Helm release in a release namespace made, writing only that release's <release>-crds
+            rel = r.get("helmRelease") or ""
+            if (rel and r["kind"] == "ClusterRole" and r["name"] == rel + "-roles" and e.get("group") == "rbac.authorization.k8s.io"
+                    and e.get("resource") == "clusterroles" and e.get("names") == [rel + "-crds"] and v in SYNCER_WRITES):
                 allowed.add(w)
             else:
                 writes.add(w)
@@ -619,6 +739,10 @@ def rbac_counts(rbac):
     return {"rules": sum(r["rules"] for r in roles), "resources": builtin, "custom": custom, "wildcards": sorted(wild),
             "read_wildcards": sorted(read_wild), "writes": sorted(writes), "allowed_writes": sorted(allowed),
             "detail": sorted({"%s: %s" % (r["name"], entry_text(e)) for r, e in entries})}
+
+
+def roles_of(inv):
+    return inv["rbac"]["clusterRoles"] + inv["rbac"]["roles"]
 
 
 def inv_totals(inv):
@@ -652,6 +776,8 @@ def inv_totals(inv):
         "rbac_wildcards": len(rc["wildcards"]),
         "rbac_read_wildcards": len(rc["read_wildcards"]),
         "rbac_write_verbs": len(rc["writes"]),
+        "rbac_aggregated": len([r for r in roles_of(inv) if r.get("aggregated")]),
+        "rbac_unresolved": len(inv["rbac"].get("unresolved", [])),
         "service_accounts": len(inv["serviceAccounts"]),
         "crds": len(inv["crds"]),
         "webhooks": len(inv["webhooks"]["validating"]) + len(inv["webhooks"]["mutating"]),
@@ -659,11 +785,14 @@ def inv_totals(inv):
         "admission_policy_bindings": len(inv["admissionPolicyBindings"]),
         "network_policies": len(inv["networkPolicies"]),
         "egress_open_peers": len([r for n in inv["networkPolicies"] for r in n["egress"] if r.get("open")]),
+        # a pod with no inventory of its egress can't be shown limited, so an inventory without it counts every running pod
+        "egress_open_pods": len(inv["egressOpenPods"]) if "egressOpenPods" in inv else len(pods),
         "pvcs": len(inv["pvcs"]),
         "pvc_storage_mib": round(sum(c["size_mib"] for c in inv["pvcs"]), 1),
         # Helm keeps one Secret per release revision, so its history is counted apart from the Secrets SetDrift itself needs
         "secrets": secrets["count"] - len(helm),
         "helm_release_secrets": len(helm),
+        "secrets_unreadable": len(inv.get("secretsUnreadable", [])),
         "configmaps": len(inv["configMaps"]),
         "services": len(inv["services"]),
         "priority_classes": len(inv["priorityClasses"]),
@@ -745,14 +874,21 @@ def aggregate(fp, out):
     durations = [j["end"] - j["start"] for j in runs if j.get("end")]
     cron_runs = [j for j in runs if j.get("cronjob")]
 
-    # each pod's last state the watch saw, for a Job pod's end and any container's OOMKilled between inventories
+    # each pod's last state the watch saw, for a Job pod's end; the OOMKills come from every record, below
+    pod_records = lines_of(os.path.join(fp, "pods.jsonl"))
     pod_states = {}
-    for p in lines_of(os.path.join(fp, "pods.jsonl")):
+    for p in pod_records:
         if p.get("uid"):
             pod_states[p["uid"]] = p
+    # a Job pod whose containers all ended before the run began, like a fixture CronJob's from an earlier day, isn't the run's;
+    # one with any container not shown to have ended before then counts
+    def before_run(conts):
+        ends = [c.get("finished") for c in conts]
+        return bool(ends) and all(e is not None and e < started - 60 for e in ends)
+
     job_pods = []
     for p in pod_states.values():
-        if not p.get("job"):
+        if not p.get("job") or before_run(p.get("containers") or []):
             continue
         conts = p.get("containers") or []
         secs = [c["finished"] - c["started"] for c in conts if c.get("finished") and c.get("started")]
@@ -760,16 +896,29 @@ def aggregate(fp, out):
                          "containers": [{k: c.get(k) for k in ("name", "reason", "exitCode")} for c in conts],
                          "seconds": round(max(secs), 1) if secs else None})
     job_pods.sort(key=lambda p: p["name"] or "")
+    # every OOMKill an inventory or any watch record shows, unless it ended before the run began, like a fixture agent's from an earlier day;
+    # one with no end time can't be shown to be older, so it counts
+    def in_run(at):
+        return at is None or at >= started - 60
+
     ooms = set()
     for inv in invs:
         for p in inv["pods"]:
             for c in p["containers"] + p["initContainers"]:
-                if "OOMKilled" in c.get("reasons", []):
+                at = c.get("oom_at")
+                if at is None:
+                    # an inventory from before the times were kept: its reasons alone
+                    at = [None] if "OOMKilled" in c.get("reasons", []) else []
+                if any(in_run(a) for a in at):
                     ooms.add("%s/%s %s" % (p["namespace"], p["name"], c["name"]))
-    for p in pod_states.values():
+    for p in pod_records:
         for c in p.get("containers") or []:
-            if "OOMKilled" in (c.get("reason"), c.get("lastReason")):
-                ooms.add("%s %s" % (p.get("name"), c.get("name")))
+            for reason, at in ((c.get("reason"), c.get("finished")), (c.get("lastReason"), c.get("lastFinished"))):
+                if reason == "OOMKilled" and in_run(at):
+                    ooms.add("%s %s" % (p.get("name"), c.get("name")))
+    # the name of every container any inventory or watch record saw, which a budget's container.<name> line must name
+    ran = sorted({c["name"] for i in invs for p in i["pods"] for c in p["containers"] + p["initContainers"] if c.get("name")} |
+                 {c.get("name") for p in pod_records for c in p.get("containers") or [] if c.get("name")})
 
     by_time, series = samples(os.path.join(fp, "samples.txt"))
     usage = {"measured": bool(by_time), "samples": len(by_time)}
@@ -822,10 +971,24 @@ def aggregate(fp, out):
         "images": len(imgs),
         "images_total_mib": round(sum(readable) / 1048576, 1),
     })
+    # restarts during the run: each container's count less what it showed in the first inventory that has its pod,
+    # when that inventory is the run's first and so came before it; a pod with no uid can't be shown to be older, so all its restarts count
+    first, most = {}, {}
+    for n, inv in enumerate(invs):
+        for p in inv["pods"]:
+            for c in p["containers"] + p["initContainers"]:
+                key = (p.get("uid") or "%s/%s" % (p["namespace"], p["name"]), c["name"])
+                first.setdefault(key, c["restarts"] if n == 0 and p.get("uid") else 0)
+                most[key] = max(most.get(key, 0), c["restarts"])
+    totals["restarts"] = sum(max(most[k] - first[k], 0) for k in most)
     over_kept = [r for i in invs for r in retained(i) if max(r["jobs"], r["pods"]) > r["keeps"]]
     left = lines_of(os.path.join(fp, "leftovers.jsonl"))
     totals["leftovers"] = sum(len(r.get("objects") or []) for r in left)
     rc = rbac_counts(peak["rbac"])
+    # a wildcard or write any inventory showed, not only the peak's, so each one that counts is named
+    every = [rbac_counts(i["rbac"]) for i in invs]
+    for k in ("wildcards", "writes", "allowed_writes"):
+        rc[k] = sorted({x for c in every for x in c[k]})
     unknown = sorted({u for i in invs for u in i.get("egressUnknown", [])})
     secrets = peak["secrets"]
 
@@ -848,6 +1011,8 @@ def aggregate(fp, out):
         "workloads": {"pods": running(peak), "finished_pods": [p for p in peak["pods"] if p not in running(peak)], "controllers": peak["workloads"],
                       "cronjobs": peak["cronjobs"], "jobs": sorted(runs, key=lambda j: j["start"]), "job_pods": job_pods},
         "oom_killed": sorted(ooms),
+        "containers_ran": ran,
+        "secrets_unreadable": sorted({n for i in invs for n in i.get("secretsUnreadable", [])}),
         "cronjob_history": {"over_limits": over_kept, "most": max([r for i in invs for r in retained(i)], key=lambda r: max(r["jobs"], r["pods"]), default=None)},
         # each leftovers check: when it ran, which namespaces had just been uninstalled, what it found, and the cloud resources the run's sweeps own
         "leftovers": {"checked": bool(left), "checks": left,
@@ -857,13 +1022,17 @@ def aggregate(fp, out):
         "images": imgs,
         "images_skipped": sorted(k for k, v in imgs.items() if not v.get("readable")),
         "rbac": dict(peak["rbac"], resources=rc["resources"], custom_groups=rc["custom"], wildcards=rc["wildcards"],
-                     read_wildcards=rc["read_wildcards"], write_verbs=rc["writes"], allowed_writes=rc["allowed_writes"], rules_detail=rc["detail"]),
+                     read_wildcards=rc["read_wildcards"], write_verbs=rc["writes"], allowed_writes=rc["allowed_writes"], rules_detail=rc["detail"],
+                     aggregated=sorted({r["name"] for i in invs for r in roles_of(i) if r.get("aggregated")}),
+                     unresolved=sorted({u for i in invs for u in i["rbac"].get("unresolved", [])}),
+                     baseline=sorted({b for i in invs for b in i["rbac"].get("baseline", [])})),
         "objects": {k: ({"count": secrets["count"], "names": secrets["names"], "types": secrets["types"]} if k == "secrets" else peak[k])
                     for k in ("serviceAccounts", "crds", "webhooks", "admissionPolicies", "admissionPolicyBindings",
                               "networkPolicies", "pvcs", "secrets", "configMaps", "services", "priorityClasses", "leases")},
         "kube_api": {"measured": False,
                      "reason": "the agent and gatekeeper don't count their own API requests in metrics or logs; see the backlog item for a counting transport"},
         "egress": {"config": sorted({e for i in invs for e in i["egressConfig"]}), "unknown_flags": unknown,
+                   "open_pods": sorted({o for i in invs for o in i.get("egressOpenPods", [])}),
                    "networkPolicy": [r for n in peak["networkPolicies"] for r in n["egress"]]},
         "cloud_resources": {"resources": sorted({r for i in invs for r in i["cloudResources"]}), "disks": sorted({d for i in invs for d in i["cloudDisks"]})},
         "left_after_run": {"label": last["label"], "pods": len(running(last)),
@@ -881,13 +1050,19 @@ TOTAL_KEYS = (
     "pods", "finished_pods", "containers", "init_containers", "sidecars", "workloads", "cronjobs", "job_runs", "install_job_runs",
     "cronjob_runs_per_hour", "job_seconds_max", "job_pod_failures", "oom_killed", "requests_cpu_m", "requests_memory_mib", "limits_cpu_m",
     "limits_memory_mib", "containers_without_memory_limit", "restarts", "images", "images_total_mib", "cluster_roles", "roles", "bindings",
-    "rbac_rules", "rbac_resources", "rbac_custom_groups", "rbac_wildcards", "rbac_read_wildcards", "rbac_write_verbs", "service_accounts",
-    "crds", "webhooks", "admission_policies", "admission_policy_bindings", "network_policies", "egress_open_peers", "pvcs", "pvc_storage_mib",
-    "secrets", "helm_release_secrets", "configmaps", "services", "priority_classes", "egress_endpoints", "egress_unknown_flags",
+    "rbac_rules", "rbac_resources", "rbac_custom_groups", "rbac_wildcards", "rbac_read_wildcards", "rbac_write_verbs", "rbac_aggregated",
+    "rbac_unresolved", "service_accounts", "crds", "webhooks", "admission_policies", "admission_policy_bindings", "network_policies",
+    "egress_open_peers", "egress_open_pods", "pvcs", "pvc_storage_mib",
+    "secrets", "helm_release_secrets", "secrets_unreadable", "configmaps", "services", "priority_classes", "egress_endpoints", "egress_unknown_flags",
     "cloud_resources", "cloud_disks", "cpu_throttled_pct_max", "jobs_retained_max", "leftovers",
     "usage_cpu_peak_m", "usage_cpu_p95_m", "usage_cpu_avg_m", "usage_memory_peak_mib", "usage_memory_p95_mib", "usage_memory_avg_mib",
 )
 CONTAINER_ITEM = re.compile(r"^container\.[a-z0-9]([a-z0-9-]*[a-z0-9])?\.((requests|limits)_(cpu_m|memory_mib)|usage_(cpu_(peak|p95|p50)_m|memory_(peak|p95|p50)_mib))$")
+# the items every budget must set, its base section, so a budget can't pass a run by leaving one out
+CORE_KEYS = ("pods", "containers", "requests_cpu_m", "requests_memory_mib", "limits_memory_mib", "containers_without_memory_limit", "images_total_mib",
+             "cluster_roles", "roles", "bindings", "rbac_rules", "rbac_wildcards", "rbac_write_verbs", "service_accounts", "network_policies",
+             "egress_open_peers", "pvcs", "secrets", "configmaps", "services", "crds", "webhooks", "admission_policies", "cloud_resources",
+             "oom_killed", "leftovers", "usage_memory_peak_mib")
 # the counts a budget can allow objects in by name, with allow <item>: <glob> ...
 ALLOWABLE = ("cluster_roles", "roles", "bindings", "admission_policies", "admission_policy_bindings", "cronjobs", "service_accounts",
              "network_policies", "install_job_runs", "rbac_rules")
@@ -906,6 +1081,7 @@ def budget_of(path):
     item: number lines, allow <item>: <glob> <glob> lines, and kind:, eks:, aks: or gke: opening an indented block of that cloud's item: number lines"""
     limits, clouds, allow = {}, {c: {} for c in CLOUDS}, {}
     section = None
+    seen_sections = set()
     with open(path) as f:
         for n, raw in enumerate(f, 1):
             line = raw.split("#", 1)[0].rstrip()
@@ -917,6 +1093,9 @@ def budget_of(path):
             if m and not indented:
                 if m.group(1) not in CLOUDS:
                     raise BudgetError("%s line %d: %s isn't a cloud, only %s" % (path, n, m.group(1), ", ".join(CLOUDS)))
+                if m.group(1) in seen_sections:
+                    raise BudgetError("%s line %d: a second %s: block" % (path, n, m.group(1)))
+                seen_sections.add(m.group(1))
                 section = m.group(1)
                 continue
             if not indented:
@@ -925,14 +1104,22 @@ def budget_of(path):
             if m and section is None:
                 if m.group(1) not in ALLOWABLE:
                     raise BudgetError("%s line %d: %s can't be allowed by name, only %s" % (path, n, m.group(1), ", ".join(ALLOWABLE)))
-                allow.setdefault(m.group(1), []).extend(m.group(2).split())
+                if m.group(1) in allow:
+                    raise BudgetError("%s line %d: a second allow %s: line" % (path, n, m.group(1)))
+                allow[m.group(1)] = m.group(2).split()
                 continue
             m = re.match(r"^([a-z0-9_.-]+):\s*([0-9]+(?:\.[0-9]+)?)$", line)
             if not m:
                 raise BudgetError("%s line %d isn't 'item: number': %s" % (path, n, line))
             if not known_item(m.group(1)):
                 raise BudgetError("%s line %d: %s isn't an item footprint.py measures" % (path, n, m.group(1)))
-            (clouds[section] if section else limits)[m.group(1)] = float(m.group(2))
+            into = clouds[section] if section else limits
+            if m.group(1) in into:
+                raise BudgetError("%s line %d: %s is set twice%s" % (path, n, m.group(1), " in the %s: block" % section if section else ""))
+            into[m.group(1)] = float(m.group(2))
+    missing = [k for k in CORE_KEYS if k not in limits]
+    if missing:
+        raise BudgetError("%s sets no %s; every budget sets each of %s" % (path, ", ".join(missing), ", ".join(CORE_KEYS)))
     return limits, clouds, allow
 
 
@@ -1014,7 +1201,7 @@ TABLE = [
     ("cluster_roles", "ClusterRoles"), ("bindings", "Bindings"), ("rbac_rules", "RBAC rules"), ("rbac_resources", "Built-in resources named in RBAC"),
     ("rbac_custom_groups", "Custom resource groups named in RBAC"), ("rbac_wildcards", "RBAC wildcards"), ("rbac_write_verbs", "RBAC write verbs"),
     ("service_accounts", "ServiceAccounts"), ("network_policies", "NetworkPolicies"), ("egress_open_peers", "Egress open to anywhere"),
-    ("egress_endpoints", "Egress endpoints"), ("pvc_storage_mib", "Volume storage (MiB)"),
+    ("egress_open_pods", "Pods with egress not limited"), ("egress_endpoints", "Egress endpoints"), ("pvc_storage_mib", "Volume storage (MiB)"),
     ("secrets", "Secrets"), ("helm_release_secrets", "Helm release Secrets"), ("configmaps", "ConfigMaps"), ("crds", "CRDs"), ("webhooks", "Webhooks"),
     ("admission_policies", "Admission policies"), ("cloud_resources", "Cloud resources"), ("cloud_disks", "Cloud disks for claims"),
     ("jobs_retained_max", "Most Jobs or pods a CronJob kept"), ("leftovers", "Left after uninstall"),
@@ -1049,9 +1236,20 @@ def check(fp_path, budget_path, root, report, diff_out):
     limits = dict(base, **own)
     totals, left_out = allowed_totals(doc, allow)
     over, near, unmeasured, missing = [], [], [], []
+    ran = set(doc.get("containers_ran") or [])
     for item, limit in sorted(limits.items()):
+        cont = item.split(".")[1] if item.startswith("container.") else None
+        if cont is not None and cont not in ran:
+            over.append("%s names a container that never ran; the containers that ran are %s" % (item, ", ".join(sorted(ran)) or "none"))
+            continue
         if item not in totals:
-            (unmeasured if may_be_missing(item) else missing).append(item)
+            soft = usage_item(item) and cloud != "kind" and item not in own
+            if cont is not None and not soft:
+                over.append("%s has a budget and its container ran, but nothing measured it" % item)
+            elif may_be_missing(item):
+                unmeasured.append(item)
+            else:
+                missing.append(item)
             continue
         v = totals[item]
         # usage is a breach only where it was calibrated: on kind, or on a cloud whose own block sets it
@@ -1089,9 +1287,20 @@ def check(fp_path, budget_path, root, report, diff_out):
         over.append("CronJob %s kept %d Jobs and %d pods at %s, past the %d its history limits keep" % (r["cronjob"], r["jobs"], r["pods"], r["inventory"], r["keeps"]))
     for chk in (doc.get("leftovers") or {}).get("checks", []):
         if chk.get("objects"):
-            over.append("left on the cluster after uninstalling %s (%s): %s" % (chk["scope"], chk["label"], ", ".join(chk["objects"])))
+            where = "in %s after its uninstall" % chk["scope"] if chk.get("stage") == "namespace" else "on the cluster after uninstalling %s" % chk["scope"]
+            over.append("left %s (%s): %s" % (where, chk["label"], ", ".join(chk["objects"])))
     if totals.get("cloud_resources", 0) > 0:
         over.append("SetDrift made cloud resources: " + ", ".join(doc["cloud_resources"]["resources"]))
+    if totals.get("secrets_unreadable", 0) > 0:
+        over.append("the Secrets of %s couldn't be listed, so they weren't counted" % ", ".join(doc.get("secrets_unreadable") or ["an inventory"]))
+    if totals.get("egress_open_pods", 0) > 0:
+        over.append("a SetDrift pod's egress isn't limited: " + "; ".join(doc["egress"].get("open_pods") or ["an inventory without the egress check"]))
+    if totals.get("rbac_wildcards", 0) > 0:
+        over.append("SetDrift's RBAC holds a wildcard: " + ", ".join(doc["rbac"]["wildcards"]))
+    if totals.get("rbac_aggregated", 0) > 0:
+        over.append("SetDrift is bound to an aggregated ClusterRole, whose rules grow with any ClusterRole its selector matches: " + ", ".join(doc["rbac"].get("aggregated", [])))
+    if totals.get("rbac_unresolved", 0) > 0:
+        over.append("a SetDrift binding names a role that can't be read: " + ", ".join(doc["rbac"].get("unresolved", [])))
     if totals.get("egress_open_peers", 0) > 0:
         over.append("a NetworkPolicy lets SetDrift reach anywhere: " + "; ".join(
             "to %s on %s" % (",".join(r["to"]), ",".join(r["ports"])) for r in doc["egress"]["networkPolicy"] if r.get("open")))
@@ -1163,20 +1372,30 @@ def leftovers(raw, label, scope_arg, run_ns_arg, out):
     and, once every run namespace is gone, anything anywhere with SetDrift's labels or name"""
     scope = [n for n in scope_arg.split(",") if n]
     run_ns = [n for n in run_ns_arg.split(",") if n]
-    present = {meta(n).get("name") for n in items(raw, "namespaces")}
+    present = {meta(n).get("name") for n in items(raw, "all-namespaces")}
     everything_gone = not any(n in present for n in run_ns)
     found = set()
+    # what was on the cluster before the install, by UID, isn't a leftover of it; with no record of that, nothing is left out
+    try:
+        with open(os.path.join(os.path.dirname(out) or ".", "baseline-uids.txt")) as f:
+            before = {line.strip() for line in f if line.strip()}
+    except OSError:
+        before = set()
 
     def ours(o):
         m = meta(o)
+        if m.get("uid") and m["uid"] in before:
+            return False
         ns = m.get("namespace")
         name = m.get("name", "")
+        if o.get("kind") == "Namespace" and name in scope:
+            return True
         if ns in scope and (ns, name) in {(n, "default") for n in scope} | {(n, "kube-root-ca.crt") for n in scope}:
             return False
-        labelled = is_setdrift(o, scope, set())
-        for s_ in o.get("subjects") or []:
-            if s_.get("kind") == "ServiceAccount" and s_.get("namespace") in scope:
-                return True
+        # a binding to a group every ServiceAccount is in isn't SetDrift's leftover, the cluster's own system:discovery is one
+        labelled = is_setdrift(o, scope, set(), broad=False)
+        if setdrift_subject(o, scope, set(), broad=False):
+            return True
         claim = ((o.get("spec") or {}).get("claimRef") or {})
         if claim.get("namespace") in scope:
             return True
@@ -1189,6 +1408,8 @@ def leftovers(raw, label, scope_arg, run_ns_arg, out):
     for name in sorted(os.listdir(raw)):
         if name.startswith("all-") and name.endswith(".json"):
             for o in items(raw, name[:-5]):
+                if name == "all-namespaces.json":
+                    o = dict(o, kind="Namespace")
                 if ours(o):
                     found.add("%s %s" % (o.get("kind") or name[4:-5], qname(o)))
     labelled = set()
@@ -1211,11 +1432,48 @@ def leftovers(raw, label, scope_arg, run_ns_arg, out):
                     found.add("Secret %s/%s" % (ns, name))
     except OSError:
         pass
+    # Secrets that couldn't be listed as a Table: unknown, so a leftover
+    try:
+        with open(os.path.join(raw, "unreadable.txt")) as f:
+            found |= {"unreadable %s" % line.strip() for line in f if line.strip()}
+    except OSError:
+        found.add("unreadable Secrets, no record of the listing")
     with open(out, "a") as f:
-        f.write(json.dumps({"label": label, "at": int(time.time()), "scope": ",".join(scope), "every_run_namespace_gone": everything_gone,
+        f.write(json.dumps({"label": label, "at": int(time.time()), "scope": ",".join(scope), "stage": "cluster", "every_run_namespace_gone": everything_gone,
                             "objects": sorted(found)}, sort_keys=True) + "\n")
     sys.stderr.write("footprint: %s\n" % ("left after uninstalling %s: %s" % (",".join(scope), ", ".join(sorted(found))) if found else
                                           "nothing of SetDrift's left after uninstalling " + ",".join(scope)))
+
+
+# what a test makes in a release namespace itself, the only objects an uninstall may leave there: the namespace's default ServiceAccount
+# and CA ConfigMap, the enrollment Secret the test creates, and Events
+NS_OWN = (("ServiceAccount", "default"), ("ConfigMap", "kube-root-ca.crt"), ("Secret", "setdrift-agent-enrollment"))
+
+
+def ns_leftovers(objects, label, scope_arg, out):
+    """takes the lines footprint.sh listed in the uninstalled namespaces, <kind> <namespace> <name> or UNREADABLE <kind> <namespace>,
+    and prints how many are leftovers; with an out file other than -, adds a record of them to leftovers.jsonl"""
+    scope = [n for n in scope_arg.split(",") if n]
+    found = set()
+    with open(objects) as f:
+        for line in f:
+            cols = line.split()
+            if not cols:
+                continue
+            if cols[0] == "UNREADABLE" or len(cols) < 3:
+                found.add("unreadable " + " ".join(cols[1:]))
+                continue
+            kind, ns, name = cols[0], cols[1], cols[2]
+            if kind == "Event" or (kind, name) in NS_OWN:
+                continue
+            found.add("%s %s/%s" % (kind, ns, name))
+    if out != "-":
+        with open(out, "a") as f:
+            f.write(json.dumps({"label": label, "at": int(time.time()), "scope": ",".join(scope), "stage": "namespace",
+                                "objects": sorted(found)}, sort_keys=True) + "\n")
+        sys.stderr.write("footprint: %s\n" % ("left in %s after the uninstall: %s" % (",".join(scope), ", ".join(sorted(found))) if found else
+                                              "nothing left in %s after the uninstall" % ",".join(scope)))
+    print(len(found))
 
 
 def main(argv):
@@ -1228,6 +1486,9 @@ def main(argv):
         return 0
     if cmd == "leftovers" and len(argv) == 7:
         leftovers(*argv[2:])
+        return 0
+    if cmd == "ns-leftovers" and len(argv) == 6:
+        ns_leftovers(*argv[2:])
         return 0
     if cmd == "check" and len(argv) == 7:
         return check(*argv[2:])

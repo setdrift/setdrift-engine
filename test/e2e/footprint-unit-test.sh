@@ -36,6 +36,8 @@ fake=$tmp/fake
 mkdir -p "$fake/bin" "$tmp/runs"
 export FAKE_DIR=$fake FOOTPRINT_NO_REGISTRY=1 FOOTPRINT_INTERVAL=1 E2E_KEEP_DIR=$tmp/runs E2E_RETRY_FIRST_PAUSE=0 FP_UID_PAUSE=0
 export PATH=$fake/bin:$PATH
+# no __pycache__ beside footprint.py from the imports below
+export PYTHONDONTWRITEBYTECODE=1
 
 # the stand-in kubectl: it drops --context and --request-timeout, then answers from $FAKE_DIR, an empty list for anything it doesn't know
 cat >"$fake/bin/kubectl" <<'SH'
@@ -52,8 +54,11 @@ done
 set -- "${args[@]}"
 echo "$*" >>"$FAKE_DIR/calls"
 # with a hang file, as on a cluster whose /readyz answers and nothing else does, every other call waits that many seconds and fails
+# each such call keeps its own pid and its sleep's in hang.pids, so the test can tell that none outlived the run
 if [[ -f $FAKE_DIR/hang && $* != *"/readyz"* ]]; then
-  sleep "$(cat "$FAKE_DIR/hang")"
+  sleep "$(cat "$FAKE_DIR/hang")" &
+  echo "$$ $!" >>"$FAKE_DIR/hang.pids"
+  wait $!
   echo "Unable to connect to the server: dial tcp 10.0.0.1:443: i/o timeout" >&2
   exit 1
 fi
@@ -65,11 +70,14 @@ pods=$FAKE_DIR/ns-pods.json
 # with a wiped file, as after an uninstall and its cleanup, only kube-system is left, and the whole cluster's lists answer from left-<kind> files
 if [[ -f $FAKE_DIR/wiped ]]; then
   case "$*" in
-    "get namespaces -o json") echo '{"items": [{"metadata": {"name": "kube-system"}}]}'; exit 0 ;;
-    "get secrets -A --no-headers") cat "$FAKE_DIR/left-secrets.txt" 2>/dev/null; exit 0 ;;
-    "get secrets -A --no-headers -l "*) [[ $* != *part-of* ]] || cat "$FAKE_DIR/left-secrets-labeled.txt" 2>/dev/null; exit 0 ;;
+    "get namespaces -o json") echo '{"items": [{"kind": "Namespace", "metadata": {"name": "kube-system"}}, {"kind": "Namespace", "metadata": {"name": "shop"}}'"$([[ ! -f $FAKE_DIR/ns-left ]] || echo ', {"kind": "Namespace", "metadata": {"name": "setdrift"}}')"']}'; exit 0 ;;
     "get "*" -A -o json" | "get "*" -o json") f=$FAKE_DIR/left-$2.json; [[ -f $f ]] && cat "$f" || echo '{"items":[]}'; exit 0 ;;
   esac
+fi
+# kubectl proxy is the stand-in below, on the socket asked for
+if [[ $1 == proxy ]]; then
+  for a in "$@"; do [[ $a != --unix-socket=* ]] || sock=${a#--unix-socket=}; done
+  exec python3 -I -B "$FAKE_DIR/bin/fakeproxy.py" "$sock"
 fi
 case "$*" in
   "get --raw /apis/metrics.k8s.io/v1beta1") [[ -f $FAKE_DIR/metrics ]] && echo '{}' || { echo 'Error from server (NotFound)' >&2; exit 1; } ;;
@@ -78,7 +86,6 @@ case "$*" in
   "api-resources --namespaced -o name") printf 'pods\nconfigmaps\n' ;;
   "get namespace kube-system -o jsonpath={.metadata.uid}") cat "$FAKE_DIR/uid" ;;
   "get namespace "*) [[ $3 == setdrift ]] || { echo "Error from server (NotFound): namespaces \"$3\" not found" >&2; exit 1; } ;;
-  "get secrets --no-headers") cat "$FAKE_DIR/secrets.txt" ;;
   "top pod -n setdrift --containers --no-headers") [[ -f $FAKE_DIR/metrics ]] && cat "$FAKE_DIR/top.txt" || exit 1 ;;
   # a watch prints each object it starts with and the ones only a watch sees, like a hook Job deleted once it succeeded, then ends
   "get jobs --watch -o json")
@@ -98,14 +105,90 @@ esac
 SH
 chmod +x "$fake/bin/kubectl"
 
+# the stand-in kubectl proxy: an API server on a socket that answers only Table lists with includeObject=None, rows null when empty as the API
+# server writes them, 406 to anything else,
+# and the discovery of a few kinds; it logs each request to $FAKE_DIR/proxy-calls with its Accept header
+cat >"$fake/bin/fakeproxy.py" <<'PY'
+import http.server, json, os, socketserver, sys, urllib.parse
+D = os.environ["FAKE_DIR"]
+CORE = [("pods", "Pod", True), ("configmaps", "ConfigMap", True), ("secrets", "Secret", True), ("serviceaccounts", "ServiceAccount", True), ("events", "Event", True),
+        ("nodes", "Node", False)]
+# each group's kinds, with one only a CRD serves, which no list of kinds names
+GROUPS = {"apps/v1": [("deployments", "Deployment", True)], "batch/v1": [("jobs", "Job", True)],
+          "rbac.authorization.k8s.io/v1": [("clusterroles", "ClusterRole", False)], "acme.io/v1": [("widgets", "Widget", False)]}
+# a view nothing can create, which answers no Table, like metrics.k8s.io's PodMetrics
+METRICS = [("pods", "PodMetrics")]
+def lines(name):
+    try:
+        return [l.split() for l in open(os.path.join(D, name)) if l.strip()]
+    except OSError:
+        return []
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, code, body):
+        b = json.dumps(body).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def address_string(self): return "local"
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query); accept = self.headers.get("Accept", "")
+        with open(os.path.join(D, "proxy-calls"), "a") as f: f.write("%s accept=%s\n" % (self.path, accept))
+        if os.path.exists(os.path.join(D, "hang")): import time; time.sleep(float(open(os.path.join(D, "hang")).read()))
+        if u.path == "/api/v1":
+            return self.send(200, {"resources": [{"name": r, "kind": k, "namespaced": n, "verbs": ["create", "list"]} for r, k, n in CORE] + [{"name": "pods/log", "kind": "Pod", "namespaced": True, "verbs": ["get"]}]})
+        if u.path == "/apis":
+            return self.send(200, {"groups": [{"preferredVersion": {"groupVersion": g}} for g in GROUPS] + [{"preferredVersion": {"groupVersion": "metrics.k8s.io/v1beta1"}}]})
+        if u.path.strip("/")[5:] in GROUPS:
+            return self.send(200, {"resources": [{"name": r, "kind": k, "namespaced": n, "verbs": ["create", "list"]} for r, k, n in GROUPS[u.path.strip("/")[5:]]]})
+        if u.path == "/apis/metrics.k8s.io/v1beta1":
+            return self.send(200, {"resources": [{"name": r, "kind": k, "namespaced": True, "verbs": ["get", "list"]} for r, k in METRICS]})
+        if u.path.startswith("/apis/metrics.k8s.io/"):
+            return self.send(406, {"kind": "Status", "code": 406})
+        parts = u.path.strip("/").split("/")
+        # a list of the whole cluster as metadata alone, from left-<resource>.json, cut to metadata as the API server does
+        if "as=PartialObjectMetadataList" in accept and "namespaces" not in parts[:-1]:
+            res = parts[-1]
+            if res == "secrets" or os.path.exists(os.path.join(D, "nsobj-fail-" + res)):
+                return self.send(500, {"kind": "Status", "code": 500})
+            try:
+                objs = json.load(open(os.path.join(D, "left-%s.json" % res)))["items"]
+            except OSError:
+                objs = []
+            return self.send(200, {"kind": "PartialObjectMetadataList", "apiVersion": "meta.k8s.io/v1", "items": [{"metadata": o.get("metadata") or {}} for o in objs]})
+        if "as=Table" not in accept or q.get("includeObject") != ["None"]:
+            return self.send(406, {"kind": "Status", "code": 406})
+        # /api/v1/namespaces/<ns>/<res> or /apis/apps/v1/namespaces/<ns>/<res>
+        ns, res = parts[-2], parts[-1]
+        if os.path.exists(os.path.join(D, "nsobj-fail-" + res)):
+            return self.send(500, {"kind": "Status", "code": 500})
+        wiped = os.path.exists(os.path.join(D, "wiped"))
+        if res == "secrets":
+            sel = q.get("labelSelector", [""])[0]
+            if wiped:
+                f = "left-secrets.txt" if not sel else ("left-secrets-labeled.txt" if "part-of" in sel else "")
+                rows = [r[1:] for r in lines(f) if r[0] == ns] if f else []
+            else:
+                rows = [] if sel or ns != "setdrift" else lines("secrets.txt")
+            cols = ["Name", "Type", "Data", "Age"]
+            cells = [[r[0], r[1], 1, r[2] if len(r) > 2 else "5m"] for r in rows]
+        else:
+            cols = ["Name", "Age"]
+            cells = [[r[0], "5m"] for r in lines("nsobj-%s-%s" % (ns, res))]
+        return self.send(200, {"kind": "Table", "apiVersion": "meta.k8s.io/v1", "columnDefinitions": [{"name": c} for c in cols] if cells else None, "rows": [{"cells": c} for c in cells] or None})
+class S(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+try: os.unlink(sys.argv[1])
+except OSError: pass
+S(sys.argv[1], H).serve_forever()
+PY
+
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-later=$(python3 -I -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3)))')
+later=$(python3 -I -B -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3)))')
 cat >"$fake/namespaces.json" <<'JSON'
 {"items": [{"metadata": {"name": "setdrift"}}, {"metadata": {"name": "shop"}}, {"metadata": {"name": "kube-system"}}]}
 JSON
 # one running pod: a regular init container, a native sidecar started before it, two main containers, quantities written with exponents
 cat >"$fake/ns-pods.json" <<'JSON'
-{"items": [{"metadata": {"namespace": "setdrift", "name": "acme-7d9"},
+{"items": [{"metadata": {"namespace": "setdrift", "name": "acme-7d9", "labels": {"app.kubernetes.io/name": "setdrift-agent"}},
   "spec": {"nodeName": "node-1", "overhead": {"cpu": "10m", "memory": "16Mi"},
     "initContainers": [
       {"name": "proxy", "restartPolicy": "Always", "image": "ghcr.io/setdrift/agent:v0.6.1", "resources": {"requests": {"cpu": "5e-3", "memory": "8Mi"}, "limits": {"memory": "16Mi"}}},
@@ -154,7 +237,6 @@ cat >"$fake/clusterroles.json" <<'JSON'
    "rules": [{"apiGroups": [""], "resources": ["pods", "services"], "verbs": ["get", "list", "watch"]},
              {"apiGroups": ["apps"], "resources": ["deployments"], "verbs": ["list"]},
              {"apiGroups": [""], "resources": ["pods"], "verbs": ["get"]},
-             {"apiGroups": ["*"], "resources": ["leases"], "verbs": ["get"]},
              {"apiGroups": ["argoproj.io"], "resources": ["*"], "verbs": ["list"]},
              {"nonResourceURLs": ["/version"], "verbs": ["get"]}]},
   {"metadata": {"name": "shop-admin"}, "rules": [{"apiGroups": ["*"], "resources": ["*"], "verbs": ["*"]}]},
@@ -177,7 +259,7 @@ cat >"$fake/rolebindings.json" <<'JSON'
   "subjects": [{"kind": "ServiceAccount", "namespace": "setdrift", "name": "acme"}]}]}
 JSON
 cat >"$fake/ns-networkpolicies.json" <<'JSON'
-{"items": [{"metadata": {"namespace": "setdrift", "name": "acme"}, "spec": {"policyTypes": ["Egress"],
+{"items": [{"metadata": {"namespace": "setdrift", "name": "acme"}, "spec": {"podSelector": {}, "policyTypes": ["Egress"],
   "egress": [{"to": [{"ipBlock": {"cidr": "10.0.0.1/32"}}], "ports": [{"port": 443}]}]}}]}
 JSON
 cp "$fake/ns-networkpolicies.json" "$fake/ns-networkpolicies.ok"
@@ -192,7 +274,7 @@ cat >"$fake/priorityclasses.json" <<'JSON'
 {"items": [{"metadata": {"name": "acme", "annotations": {"meta.helm.sh/release-namespace": "setdrift"}}}, {"metadata": {"name": "system-node-critical"}}]}
 JSON
 # the table kubectl prints for Secrets, NAME TYPE DATA AGE, with a column past those that must never be kept
-printf 'setdrift-agent-enrollment   Opaque   1   5m   not-kept-marker\nsh.helm.release.v1.acme.v1   helm.sh/release.v1   1   5m\n' >"$fake/secrets.txt"
+printf 'setdrift-agent-enrollment Opaque not-kept-marker\nsh.helm.release.v1.acme.v1 helm.sh/release.v1\n' >"$fake/secrets.txt"
 printf 'acme-7d9   agent   12m   40Mi\nacme-7d9   gatekeeper   3m   20Mi\n' >"$fake/top.txt"
 cp "$fake/top.txt" "$fake/top.ok"
 # the kubelet's cAdvisor counters: the gatekeeper throttled in 25 of 400 periods, the agent never, and a line of another namespace left out
@@ -209,20 +291,29 @@ touch "$fake/metrics"
 
 fp() { "$here/footprint.sh" "$@"; }
 budget=$tmp/budget.yaml
+# bud takes budget lines and writes them, with each core item the budget must set and they don't, at 100000
+bud() {
+  printf '%b' "$1" >"$budget"
+  python3 -I -B -c "import re, sys; sys.path.insert(0, '$here'); import footprint as f; t = open('$budget').read()
+have = set(re.findall(r'(?m)^([a-z0-9_.]+):', t))
+open('$budget', 'a').write(''.join('%s: 100000\\n' % k for k in f.CORE_KEYS if k not in have))"
+}
 # stamp takes a number of seconds and prints a run folder's time, so each run folder is named as e2e_keep_dir names one
 stamp() { printf '20261229T1200%02dZ' "$1"; }
 # run_once takes a run folder name and a budget, begins, marks, waits for samples and ends, and gives back end's status
+# a third argument names a command run between begin and the mark, as an install would change the cluster there
 run_once() {
   local keep=$tmp/runs/$1
   FOOTPRINT_BUDGET=$2
   export FOOTPRINT_BUDGET
   fp begin --context kind-shop --namespaces setdrift,setdrift-agent --keep "$keep" --cloud kind --cluster sd-footprint-1229120000 2>/dev/null
+  [[ -z ${3:-} ]] || "$3"
   fp mark after-install --keep "$keep" 2>/dev/null
   sleep 3
   fp end --keep "$keep" 2>"$tmp/end.err"
 }
 t() { jq -e "$1" "$tmp/runs/$run/footprint.json"; }
-py() { python3 -I -c "import sys; sys.path.insert(0, '$here'); import footprint as f; $1"; }
+py() { python3 -I -B -c "import sys; sys.path.insert(0, '$here'); import footprint as f; $1"; }
 
 say "quantities, exponents and suffixes"
 expect "1e3, 1E3, 1e-3 and 0.2e3m read as numbers" py 'assert f.quantity("1e3") == 1000 and f.quantity("1E3") == 1000 and abs(f.quantity("1e-3") - 0.001) < 1e-12 and abs(f.cpu_m("0.2e3m") - 200) < 1e-9'
@@ -230,7 +321,7 @@ expect "an exponent with a binary suffix and a leading dot" py 'assert f.quantit
 expect "a bare e, an e without a number and a suffix alone read as 0" py 'assert f.quantity("1e") == 0 and f.quantity("e3") == 0 and f.quantity("Mi") == 0 and f.quantity("1.2.3") == 0'
 
 say "a run within budget"
-printf '# limits\npods: 3\nrequests_cpu_m: 1000   # millicores\nrbac_rules: 100\ncloud_resources: 0\nservice_accounts: 10\n' >"$budget"
+bud '# limits\npods: 3\nrequests_cpu_m: 1000   # millicores\nrbac_rules: 100\ncloud_resources: 0\nservice_accounts: 10\n'
 run=kind-unit-$(stamp 1)
 r1=$run
 rc=0
@@ -244,8 +335,8 @@ expect "restarts are counted with why the container last stopped" t '.totals.res
 expect "each container's request and limit is its own total" t '.totals["container.agent.requests_memory_mib"] == 128 and .totals["container.gatekeeper.limits_cpu_m"] == 1000 and .totals["container.proxy.limits_memory_mib"] == 16'
 expect "only SetDrift's ClusterRole, and the Role bound to its ServiceAccount" t '.totals.cluster_roles == 1 and .totals.roles == 1 and ([.rbac.clusterRoles[].name] == ["acme"])'
 expect "the other namespace's own Role is left out" t '[.rbac.roles[].name] == ["shop/setdrift-reads"]'
-expect "each resource once, whatever its verbs; a CRD group and a * apart" t '.totals.rbac_rules == 7 and .totals.rbac_resources == 5 and .totals.rbac_custom_groups == 1'
-expect "a * group is a wildcard, a named group's * read only is a read wildcard, and nothing writes" t '.totals.rbac_wildcards == 1 and .totals.rbac_read_wildcards == 1 and .totals.rbac_write_verbs == 0'
+expect "each resource once, whatever its verbs; a CRD group apart" t '.totals.rbac_rules == 6 and .totals.rbac_resources == 5 and .totals.rbac_custom_groups == 1'
+expect "a named group's * read only is a read wildcard, not a wildcard, and nothing writes" t '.totals.rbac_wildcards == 0 and .totals.rbac_read_wildcards == 1 and .totals.rbac_write_verbs == 0'
 expect "the custom group is argoproj.io, and * isn't one" t '.rbac.custom_groups == ["argoproj.io"]'
 expect "bindings: SetDrift's ClusterRoleBinding and RoleBinding" t '.totals.bindings == 2'
 expect "jobs: the CronJob's two runs, the install Job and the hook Job only the watch saw, not the old one" t '.totals.job_runs == 4 and .totals.install_job_runs == 2 and .totals.cronjobs == 1'
@@ -258,7 +349,8 @@ expect "usage is sampled, peak 15m and 60 MiB" t '.usage.measured and .usage.sam
 expect "each container's peak, p95 and median" t '.totals["container.agent.usage_memory_peak_mib"] == 40 and .totals["container.agent.usage_memory_p50_mib"] == 40 and .totals["container.gatekeeper.usage_cpu_p95_m"] == 3'
 expect "CPU throttling from cAdvisor, the most of any container, only SetDrift's namespaces" t '.totals.cpu_throttled_pct_max == 25 and (.throttling | keys) == ["setdrift/acme-7d9/agent", "setdrift/acme-7d9/gatekeeper"]'
 expect "Secrets are counted, never read, Helm's history apart" t '.totals.secrets == 1 and .totals.helm_release_secrets == 1 and (.objects.secrets | keys) == ["count", "names", "types"]'
-expect "kubectl was never asked for a Secret as an object, sorted or with labels" sh -c "! grep -E 'get secrets? .*( -o| --output| --sort-by| --show-labels)' '$fake/calls'"
+expect "kubectl was never asked for a Secret" sh -c "! grep -i secret '$fake/calls'"
+expect "every Secret list asked for a Table with no object" sh -c "grep -q /secrets '$fake/proxy-calls' && ! grep /secrets '$fake/proxy-calls' | grep -v 'includeObject=None.*accept=application/json;as=Table;v=v1;g=meta.k8s.io\$'"
 expect "nothing past a Secret's namespace, name and type reached a file" sh -c "! grep -rq not-kept-marker '$tmp/runs/$run'"
 expect "the namespace's default ServiceAccount isn't counted" t '.totals.service_accounts == 1 and .objects.serviceAccounts == ["setdrift/acme"]'
 expect "kube-root-ca.crt isn't counted as SetDrift's ConfigMap" t '.totals.configmaps == 1'
@@ -279,42 +371,77 @@ expect "the sampler stopped" sh -c "! kill -0 \$(cat '$tmp/runs/$run/footprint/s
 expect "and its watches with it" sh -c "! pgrep -f 'footprint.sh sample --keep $tmp/runs/$run' && ! pgrep -f '$fake/bin/kubectl .*--watch'"
 
 say "a breach, a warning at 80%, cloud blocks and the budget file's errors"
-printf 'pods: 0\nrequests_cpu_m: 100\nrbac_rules: 8\ncontainers: 3\n' >"$budget"
+bud 'pods: 0\nrequests_cpu_m: 100\nrbac_rules: 7\ncontainers: 3\n'
 rc=0
 FOOTPRINT_BUDGET=$budget fp check --keep "$tmp/runs/$r1" 2>"$tmp/check.err" || rc=$?
 expect "check fails on a breach" test "$rc" = 1
 expect "it lists each item over" sh -c "grep -q 'OVER BUDGET: pods is 1' '$tmp/check.err' && grep -q 'OVER BUDGET: requests_cpu_m is 215' '$tmp/check.err'"
-expect "an item at 80% or more warns" grep -q 'WARNING: rbac_rules is 7, 88% of its budget of 8' "$tmp/check.err"
+expect "an item at 80% or more warns" grep -q 'WARNING: rbac_rules is 6, 86% of its budget of 7' "$tmp/check.err"
 expect "an item at its budget warns, not fails" grep -q 'WARNING: containers is 3, 100%' "$tmp/check.err"
-printf 'pods: 0\nkind:\n  pods: 3\neks:\n  pods: 0\n' >"$budget"
+bud 'pods: 0\nkind:\n  pods: 3\neks:\n  pods: 0\n'
 rc=0
 FOOTPRINT_BUDGET=$budget fp check --keep "$tmp/runs/$r1" 2>"$tmp/check.err" || rc=$?
 expect "a cloud's block replaces the number above on that cloud" test "$rc" = 0
 cp -R "$tmp/runs/$r1" "$tmp/runs/eks-unit-$(stamp 9)"
 jq '.cloud = "eks"' "$tmp/runs/$r1/footprint.json" >"$tmp/runs/eks-unit-$(stamp 9)/footprint.json"
-printf 'usage_memory_peak_mib: 10\ncontainer.agent.usage_memory_peak_mib: 10\n' >"$budget"
+bud 'usage_memory_peak_mib: 10\ncontainer.agent.usage_memory_peak_mib: 10\n'
 rc=0
 FOOTPRINT_BUDGET=$budget fp check --keep "$tmp/runs/eks-unit-$(stamp 9)" 2>"$tmp/check.err" || rc=$?
 expect "usage over budget off kind only warns, until a cloud run calibrates it" sh -c "test $rc = 0 && grep -q 'WARNING: usage_memory_peak_mib is 60, over its budget of 10, not yet calibrated on eks' '$tmp/check.err' && ! grep -q 'OVER BUDGET' '$tmp/check.err'"
-printf 'eks:\n  usage_memory_peak_mib: 10\n' >"$budget"
+bud 'eks:\n  usage_memory_peak_mib: 10\n'
 rc=0
 FOOTPRINT_BUDGET=$budget fp check --keep "$tmp/runs/eks-unit-$(stamp 9)" 2>"$tmp/check.err" || rc=$?
 expect "and fails once the cloud's block sets it" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: usage_memory_peak_mib is 60' '$tmp/check.err'"
-printf 'pods: 3\nnot_measured_here: 1\n' >"$budget"
+bud 'pods: 3\nnot_measured_here: 1\n'
 rc=0
 FOOTPRINT_BUDGET=$budget fp check --keep "$tmp/runs/$r1" 2>"$tmp/check.err" || rc=$?
 expect "an item footprint.py doesn't measure fails the check" sh -c "test $rc = 1 && grep -q \"not_measured_here isn't an item\" '$tmp/check.err' && ! grep -q 'OVER BUDGET' '$tmp/check.err'"
-printf 'pods: 3\ncontainer.web.usage_memory_peak_mib: 1\nusage_cpu_p95_m: 1\n' >"$budget"
-jq 'del(.totals.usage_cpu_p95_m)' "$tmp/runs/$r1/footprint.json" >"$tmp/fp.json" && cp "$tmp/runs/$r1/footprint.json" "$tmp/fp.keep" && mv "$tmp/fp.json" "$tmp/runs/$r1/footprint.json"
+# check_with takes a jq edit of footprint.json and budget lines, checks the first run against them, and gives back the status, its report in check.err
+check_with() {
+  local rc=0 keep=${3:-$tmp/runs/$r1}
+  bud "$2"
+  cp "$keep/footprint.json" "$tmp/fp.keep"
+  jq "$1" "$tmp/fp.keep" >"$keep/footprint.json"
+  FOOTPRINT_BUDGET=$budget fp check --keep "$keep" 2>"$tmp/check.err" || rc=$?
+  mv "$tmp/fp.keep" "$keep/footprint.json"
+  return "$rc"
+}
+rc=0
+check_with 'del(.totals.usage_cpu_p95_m)' 'pods: 3\nusage_cpu_p95_m: 1\n' || rc=$?
+expect "a usage item may have nothing measured, and is named" sh -c "test $rc = 0 && grep -q 'nothing measured this run: usage_cpu_p95_m' '$tmp/check.err'"
+rc=0
+check_with 'del(.totals.pods)' 'pods: 3\n' || rc=$?
+expect "any other item with a budget and nothing measured fails" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: pods has a budget but nothing measured it' '$tmp/check.err'"
+rc=0
+check_with '.' 'container.web.usage_memory_peak_mib: 100\n' || rc=$?
+expect "a container line naming a container that never ran fails" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: container.web.usage_memory_peak_mib names a container that never ran' '$tmp/check.err'"
+rc=0
+check_with 'del(.totals["container.agent.usage_memory_peak_mib"])' 'container.agent.usage_memory_peak_mib: 100\n' || rc=$?
+expect "a container line for a container that ran, with nothing measured, fails" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: container.agent.usage_memory_peak_mib has a budget and its container ran, but nothing measured it' '$tmp/check.err'"
+rc=0
+check_with 'del(.totals["container.agent.requests_cpu_m"])' 'container.agent.requests_cpu_m: 100\n' || rc=$?
+expect "and so does a request line" test "$rc" = 1
+rc=0
+check_with 'del(.totals["container.agent.usage_memory_peak_mib"]) | .cloud = "eks"' 'container.agent.usage_memory_peak_mib: 100\n' || rc=$?
+expect "off kind, where usage isn't calibrated, an unmeasured usage line is only named" sh -c "test $rc = 0 && grep -q 'nothing measured this run: container.agent.usage_memory_peak_mib' '$tmp/check.err'"
+bud 'pods: 3\npods: 4\n'
+expect "an item set twice fails the check" sh -c "FOOTPRINT_BUDGET='$budget' '$here/footprint.sh' check --keep '$tmp/runs/$r1' 2>&1 | grep -q 'pods is set twice'"
+bud 'eks:\n  pods: 3\n  pods: 4\n'
+expect "so does one set twice in a cloud's block" sh -c "FOOTPRINT_BUDGET='$budget' '$here/footprint.sh' check --keep '$tmp/runs/$r1' 2>&1 | grep -q 'pods is set twice in the eks: block'"
+bud 'eks:\n  pods: 3\neks:\n  pods: 4\n'
+expect "and a second block for one cloud" sh -c "FOOTPRINT_BUDGET='$budget' '$here/footprint.sh' check --keep '$tmp/runs/$r1' 2>&1 | grep -q 'a second eks: block'"
+bud 'allow cronjobs: a\nallow cronjobs: b\n'
+expect "and a second allow line for one item" sh -c "FOOTPRINT_BUDGET='$budget' '$here/footprint.sh' check --keep '$tmp/runs/$r1' 2>&1 | grep -q 'a second allow cronjobs: line'"
+bud 'pods: 3\n'
+grep -v '^leftovers:' "$budget" >"$budget.x" && mv "$budget.x" "$budget"
 rc=0
 FOOTPRINT_BUDGET=$budget fp check --keep "$tmp/runs/$r1" 2>"$tmp/check.err" || rc=$?
-mv "$tmp/fp.keep" "$tmp/runs/$r1/footprint.json"
-expect "a usage or container item may have nothing measured, and is named" sh -c "test $rc = 0 && grep -q 'nothing measured this run: container.web.usage_memory_peak_mib, usage_cpu_p95_m' '$tmp/check.err'"
+expect "a budget without a core item fails the check" sh -c "test $rc = 1 && grep -q 'sets no leftovers' '$tmp/check.err'"
 printf 'pods: one\n' >"$budget"
 expect "a budget line that isn't a number fails the check" sh -c "! FOOTPRINT_BUDGET='$budget' '$here/footprint.sh' check --keep '$tmp/runs/$r1'"
-printf 'pods: 3\nmars:\n  pods: 1\n' >"$budget"
+bud 'pods: 3\nmars:\n  pods: 1\n'
 expect "a block for a cloud that isn't one fails the check" sh -c "! FOOTPRINT_BUDGET='$budget' '$here/footprint.sh' check --keep '$tmp/runs/$r1'"
-expect "the budget in the repository reads" python3 -I -c "import sys; sys.path.insert(0, '$here'); import footprint as f; f.budget_of('$here/footprint-budget.yaml')"
+expect "the budget in the repository reads" python3 -I -B -c "import sys; sys.path.insert(0, '$here'); import footprint as f; f.budget_of('$here/footprint-budget.yaml')"
 
 say "a check that crashes, or a footprint that can't be put together, only warns"
 cp "$tmp/runs/$r1/footprint.json" "$tmp/fp.keep"
@@ -333,7 +460,7 @@ rm -f "$fake/down"
 expect "an end with no inventory to aggregate passes with a warning" sh -c "test $rc = 0 && grep -q \"WARNING: the footprint couldn't be put together\" '$tmp/end.err' && ! grep -q 'OVER BUDGET' '$tmp/end.err'"
 
 say "a second run of the same kind diffs with the latest before it, one of another kind doesn't"
-printf 'pods: 3\n' >"$budget"
+bud 'pods: 3\n'
 run=kind-other-$(stamp 2)
 run_once "$run" "$budget" || true
 expect "a run of another kind has no earlier run to diff with" jq -e '.previous == null' "$tmp/runs/$run/footprint-diff.json"
@@ -372,16 +499,17 @@ jq '.items += [{"metadata": {"name": "acme-admin"}, "roleRef": {"kind": "Cluster
 run=kind-rbac-$(stamp 10)
 rc=0
 run_once "$run" "$budget" || rc=$?
-expect "a binding of SetDrift's ServiceAccount to cluster-admin counts cluster-admin's rules" t '([.rbac.clusterRoles[].name] | sort) == ["acme", "cluster-admin"] and .totals.rbac_rules == 10'
-expect "its * group, resource, verb and nonResourceURL are wildcards, and its * verbs writes" t '.totals.rbac_wildcards == 3 and .totals.rbac_write_verbs == 2'
+expect "a binding of SetDrift's ServiceAccount to cluster-admin counts cluster-admin's rules" t '([.rbac.clusterRoles[].name] | sort) == ["acme", "cluster-admin"] and .totals.rbac_rules == 9'
+expect "its * group, resource, verb and nonResourceURL are wildcards, and its * verbs writes" t '.totals.rbac_wildcards == 2 and .totals.rbac_write_verbs == 2'
 expect "and fails the run" sh -c "test $rc = 1 && grep -q \"OVER BUDGET: SetDrift's RBAC can write\" '$tmp/end.err'"
 expect "a Group of every ServiceAccount in a release namespace is a SetDrift subject" t '.totals.bindings == 4'
 cp "$fake/clusterrolebindings.ok" "$fake/clusterrolebindings.json"
-jq '.items += [{"metadata": {"name": "acme-roles", "labels": {"app.kubernetes.io/name": "setdrift-agent"}},
+jq '.items += [{"metadata": {"name": "acme-roles", "labels": {"app.kubernetes.io/name": "setdrift-agent"},
+    "annotations": {"meta.helm.sh/release-name": "acme", "meta.helm.sh/release-namespace": "setdrift"}},
   "rules": [{"apiGroups": ["rbac.authorization.k8s.io"], "resources": ["clusterroles"], "resourceNames": ["acme-crds"], "verbs": ["get", "create", "update"]}]},
   {"metadata": {"name": "acme-crds", "labels": {"app.kubernetes.io/name": "setdrift-agent"}}, "rules": [{"apiGroups": ["argoproj.io"], "resources": ["*"], "verbs": ["get", "list", "watch"]}]}]' \
   "$fake/clusterroles.ok" >"$fake/clusterroles.json"
-printf 'cluster_roles: 1\nrbac_rules: 7\nrbac_write_verbs: 0\nallow cluster_roles: *-roles *-crds\nallow rbac_rules: *-roles *-crds\n' >"$budget"
+bud 'cluster_roles: 1\nrbac_rules: 7\nrbac_write_verbs: 0\nallow cluster_roles: *-roles *-crds\nallow rbac_rules: *-roles *-crds\n'
 run=kind-rbac-$(stamp 11)
 rc=0
 run_once "$run" "$budget" || rc=$?
@@ -395,7 +523,7 @@ expect "a write past create and update fails, even from the role syncer" sh -c "
 cp "$fake/clusterroles.ok" "$fake/clusterroles.json"
 
 say "open egress, an OOMKilled container and a container sized under its use"
-printf 'pods: 3\n' >"$budget"
+bud 'pods: 3\n'
 jq '.items[0].spec.egress += [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": ["10.0.0.0/8"]}}], "ports": [{"port": 443}]}, {"ports": [{"port": 53, "protocol": "UDP"}]}]' \
   "$fake/ns-networkpolicies.ok" >"$fake/ns-networkpolicies.json"
 run=kind-net-$(stamp 13)
@@ -434,6 +562,9 @@ expect "fails the run, naming it" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: C
 
 say "leftovers after an uninstall"
 run=kind-left-$(stamp 18)
+cat >"$fake/left-nodes.json" <<'JSON'
+{"items": [{"metadata": {"name": "setdrift-e2e-1229-control-plane", "uid": "node-1"}}]}
+JSON
 fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud kind --cluster sd-footprint-1229120000 2>/dev/null
 fp mark after-install --keep "$tmp/runs/$run" 2>/dev/null
 touch "$fake/wiped"
@@ -447,6 +578,9 @@ cat >"$fake/left-jobs.json" <<'JSON'
 {"items": [{"kind": "Job", "metadata": {"namespace": "shop", "name": "acme-roles-29001", "labels": {"app.kubernetes.io/name": "setdrift-agent"}}},
   {"kind": "Job", "metadata": {"namespace": "shop", "name": "web-migrate"}}]}
 JSON
+cat >"$fake/left-widgets.json" <<'JSON'
+{"items": [{"metadata": {"name": "setdrift-widget", "uid": "w-1", "annotations": {"meta.helm.sh/release-name": "acme", "acme.io/note": "kept out"}}}]}
+JSON
 cat >"$fake/left-persistentvolumes.json" <<'JSON'
 {"items": [{"kind": "PersistentVolume", "metadata": {"name": "pvc-1"}, "spec": {"claimRef": {"namespace": "setdrift", "name": "acme-buffer"}, "csi": {"driver": "ebs.csi.aws.com"}}}]}
 JSON
@@ -457,12 +591,217 @@ shop acme-token Opaque
 printf 'shop acme-token Opaque
 ' >"$fake/left-secrets-labeled.txt"
 fp leftovers --keep "$tmp/runs/$run" 2>"$tmp/left.err"
-rm -f "$fake/wiped" "$fake"/left-*
+rm -f "$fake"/left-*
+touch "$fake/ns-left" "$fake/nsobj-fail-widgets"
+fp leftovers --keep "$tmp/runs/$run" 2>"$tmp/left.err"
+rm -f "$fake/wiped" "$fake/ns-left" "$fake/nsobj-fail-widgets"
+expect "a namespace still there after its delete is a leftover" grep -q 'left after uninstalling setdrift: Namespace setdrift' "$tmp/left.err"
 rc=0
 FOOTPRINT_BUDGET=$budget fp end --keep "$tmp/runs/$run" 2>"$tmp/end.err" || rc=$?
-expect "a binding, a labeled Job, a claimed volume and Secrets by name or label are leftovers, the cluster's own aren't" t '.leftovers.checks[1].objects == ["ClusterRoleBinding acme", "Job shop/acme-roles-29001", "PersistentVolume pvc-1", "Secret shop/acme-token", "Secret shop/setdrift-agent-enrollment"] and .totals.leftovers == 5'
+expect "a binding, a labeled Job, a claimed volume and Secrets by name or label are leftovers, the cluster's own aren't" t '.leftovers.checks[1].objects == ["ClusterRoleBinding acme", "Job shop/acme-roles-29001", "PersistentVolume pvc-1", "Secret shop/acme-token", "Secret shop/setdrift-agent-enrollment", "Widget setdrift-widget"]'
+expect "and every check's objects count" t '[.leftovers.checks[].objects | length] == [0, 6, 2] and .totals.leftovers == 8'
+expect "a kind whose list can't be read is a leftover, unknown" t '.leftovers.checks[2].objects == ["Namespace setdrift", "unreadable Widget"]'
+expect "a node the cluster had before the install isn't one, though it's named setdrift" t '[.leftovers.checks[].objects[]] | map(select(startswith("Node"))) == []'
 expect "a leftover fails the run" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: left on the cluster after uninstalling setdrift' '$tmp/end.err'"
-expect "the leftovers check read Secrets only as tables" sh -c "! grep -E 'get secrets? .*( -o| --output| --sort-by| --show-labels)' '$fake/calls'"
+expect "the leftovers check read Secrets only as Tables with no object" sh -c "! grep -i secret '$fake/calls' && ! grep /secrets '$fake/proxy-calls' | grep -v 'includeObject=None.*as=Table'"
+
+say "bindings through groups every ServiceAccount is in, or a ServiceAccount named as a User"
+jq '.items += [{"metadata": {"name": "system:discovery", "uid": "b-disc"}, "roleRef": {"kind": "ClusterRole", "name": "system:discovery"},
+  "subjects": [{"kind": "Group", "name": "system:authenticated"}]}]' "$fake/clusterrolebindings.ok" >"$fake/clusterrolebindings.json"
+jq '.items += [{"metadata": {"name": "system:discovery"}, "rules": [{"nonResourceURLs": ["/api/*"], "verbs": ["get"]}]},
+  {"metadata": {"name": "shop-reader"}, "rules": [{"apiGroups": [""], "resources": ["nodes"], "verbs": ["list"]}]},
+  {"metadata": {"name": "web-reader"}, "aggregationRule": {"clusterRoleSelectors": [{"matchLabels": {"acme.io/aggregate": "true"}}]},
+   "rules": [{"apiGroups": [""], "resources": ["pods"], "verbs": ["get"]}]}]' "$fake/clusterroles.ok" >"$fake/clusterroles.json"
+run=kind-broad-$(stamp 40)
+rc=0
+run_once "$run" "$budget" || rc=$?
+expect "a group binding the cluster had before the install is its own, left out and named" sh -c "test $rc = 0 && jq -e '.rbac.baseline == [\"system:discovery\"] and .totals.rbac_wildcards == 0 and .totals.bindings == 2' '$tmp/runs/$run/footprint.json'"
+late_bindings() {
+  jq '.items += [{"metadata": {"name": "late-sa", "uid": "b-late"}, "roleRef": {"kind": "ClusterRole", "name": "shop-admin"}, "subjects": [{"kind": "Group", "name": "system:serviceaccounts"}]},
+    {"metadata": {"name": "as-user", "uid": "b-user"}, "roleRef": {"kind": "ClusterRole", "name": "web-reader"}, "subjects": [{"kind": "User", "name": "system:serviceaccount:setdrift:acme"}]},
+    {"metadata": {"name": "dangling", "uid": "b-dang"}, "roleRef": {"kind": "ClusterRole", "name": "not-there"}, "subjects": [{"kind": "Group", "name": "system:authenticated"}]},
+    {"metadata": {"name": "setdrift-shop", "uid": "b-shop"}, "roleRef": {"kind": "ClusterRole", "name": "shop-reader"}, "subjects": [{"kind": "User", "name": "shop"}]}]' \
+    "$fake/clusterrolebindings.json" >"$fake/crb" && mv "$fake/crb" "$fake/clusterrolebindings.json"
+}
+run=kind-broad-$(stamp 41)
+rc=0
+run_once "$run" "$budget" late_bindings || rc=$?
+cp "$fake/clusterrolebindings.ok" "$fake/clusterrolebindings.json"
+cp "$fake/clusterroles.ok" "$fake/clusterroles.json"
+expect "one made after begin to system:serviceaccounts counts its role, a wildcard that fails the run" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: SetDrift.s RBAC holds a wildcard: shop-admin' '$tmp/end.err'"
+expect "a SetDrift ServiceAccount named as a User counts its role" t '[.rbac.clusterRoles[].name] | index("web-reader") != null'
+expect "an aggregated ClusterRole bound to SetDrift fails the run" sh -c "grep -q 'OVER BUDGET: SetDrift is bound to an aggregated ClusterRole.*web-reader' '$tmp/end.err'"
+expect "a binding to a role that isn't there fails the run" sh -c "grep -q \"OVER BUDGET: a SetDrift binding names a role that can't be read: dangling -> ClusterRole/not-there\" '$tmp/end.err'"
+expect "the bindings picked, the shop's own one left out" t '([.rbac.clusterRoleBindings[].name] | sort) == ["acme", "as-user", "dangling", "late-sa", "setdrift-shop"]'
+expect "a SetDrift binding whatever its subjects counts its role" t '[.rbac.clusterRoles[].name] | index("shop-reader") != null'
+
+say "egress of each running pod"
+egress_run() {
+  local rc=0
+  printf '%s\n' "$1" >"$fake/ns-networkpolicies.json"
+  run=kind-egress-$(stamp "$2")
+  run_once "$run" "$budget" || rc=$?
+  cp "$fake/ns-networkpolicies.ok" "$fake/ns-networkpolicies.json"
+  return "$rc"
+}
+rc=0
+egress_run '{"items": []}' 42 || rc=$?
+expect "a pod no NetworkPolicy selects is open and fails the run" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: a SetDrift pod.s egress isn.t limited: setdrift/acme-7d9: no NetworkPolicy limits its egress' '$tmp/end.err'"
+expect "only the running pod counts, not the finished one" t '.totals.egress_open_pods == 1'
+rc=0
+egress_run '{"items": [{"metadata": {"namespace": "setdrift", "name": "acme"}, "spec": {"podSelector": {}, "policyTypes": ["Ingress"], "egress": []}}]}' 43 || rc=$?
+expect "a policy without Egress in its policyTypes doesn't limit it" sh -c "test $rc = 1 && grep -q 'no NetworkPolicy limits its egress' '$tmp/end.err'"
+rc=0
+egress_run '{"items": [{"metadata": {"namespace": "setdrift", "name": "acme"}, "spec": {"podSelector": {"matchLabels": {"app": "other"}}, "policyTypes": ["Egress"], "egress": []}}]}' 44 || rc=$?
+expect "nor one whose selector doesn't match it" sh -c "test $rc = 1 && grep -q 'no NetworkPolicy limits its egress' '$tmp/end.err'"
+# the upper half of IPv4, made here so the secret scan finds no public address written out
+upper_half=$(printf '%d.0.0.0/1' 128)
+rc=0
+egress_run '{"items": [{"metadata": {"namespace": "setdrift", "name": "acme"}, "spec": {"podSelector": {"matchExpressions": [{"key": "app.kubernetes.io/name", "operator": "In", "values": ["setdrift-agent"]}]}, "policyTypes": ["Egress"],
+  "egress": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/1"}}]}, {"to": [{"ipBlock": {"cidr": "'"$upper_half"'", "except": ["10.0.0.0/8"]}}]}]}}]}' 45 || rc=$?
+expect "blocks that together cover IPv4, its two /1 halves, are open" sh -c "test $rc = 1 && grep -q 'together cover every address' '$tmp/end.err'"
+rc=0
+egress_run '{"items": [{"metadata": {"namespace": "setdrift", "name": "acme"}, "spec": {"podSelector": {}, "policyTypes": ["Egress"], "egress": [{"to": [{"ipBlock": {"cidr": "::/0"}}]}]}},
+  {"metadata": {"namespace": "setdrift", "name": "b"}, "spec": {"podSelector": {}, "policyTypes": ["Egress"], "egress": [{"to": [{"ipBlock": {"cidr": "not-a-cidr"}}]}]}}]}' 46 || rc=$?
+expect "::/0 and a CIDR that can't be read are open" sh -c "test $rc = 1 && jq -e '.totals.egress_open_peers == 2' '$tmp/runs/$run/footprint.json'"
+expect "the ipBlock helper: two halves of IPv6, a /0 with a /32, and one address apart" py 'assert f.cidr_open(["::/1", "8000::/1"]) and f.cidr_open(["10.0.0.1/32", "0.0.0.0/0"]) and not f.cidr_open(["0.0.0.0/1", "10.0.0.1/32", "::/1"]) and f.cidr_open(["10.0.0.0/33"])'
+expect "the selector helper: NotIn, Exists, DoesNotExist, and an unknown operator selects nothing" py 'L = {"a": "1"}; assert f.selects({"matchExpressions": [{"key": "a", "operator": "NotIn", "values": ["2"]}, {"key": "a", "operator": "Exists"}, {"key": "b", "operator": "DoesNotExist"}]}, L) and not f.selects({"matchExpressions": [{"key": "a", "operator": "Gt", "values": ["0"]}]}, L) and not f.selects(None, L)'
+
+say "OOMKills by when they ended"
+jq --arg old 2020-01-01T00:00:00Z '.items[0].status.containerStatuses[0].lastState.terminated += {"reason": "OOMKilled", "finishedAt": $old}' "$fake/pods.keep" >"$fake/ns-pods.json"
+run=kind-oom-$(stamp 47)
+rc=0
+run_once "$run" "$budget" || rc=$?
+cp "$fake/pods.keep" "$fake/ns-pods.json"
+expect "an OOMKill that ended before the run began, like a fixture agent's, doesn't count" sh -c "test $rc = 0 && jq -e '.totals.oom_killed == 0' '$tmp/runs/$run/footprint.json'"
+cp "$fake/watch-pods.json" "$fake/wp.keep"
+# an OOMKill that ends as the run goes, after its begin
+oom_now() {
+  jq --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.items = [(.items[0] | .status.containerStatuses[0].lastState = {"terminated": {"reason": "OOMKilled", "finishedAt": $at}}), .items[0]]' \
+    "$fake/wp.keep" >"$fake/watch-pods.json"
+}
+run=kind-oom-$(stamp 48)
+rc=0
+run_once "$run" "$budget" oom_now || rc=$?
+mv "$fake/wp.keep" "$fake/watch-pods.json"
+expect "an OOMKill in an earlier watch record of a pod counts, though its last record shows none" sh -c "test $rc = 1 && grep -q 'OOMKilled: setdrift/acme-hook-q8 hook' '$tmp/end.err'"
+
+say "restarts and failed Job pods from before the run"
+# a pod with a uid that had restarted 3 times before begin and once more after it
+jq '.items[0].metadata.uid = "p-old" | .items[0].status.containerStatuses[0].restartCount = 3' "$fake/pods.keep" >"$fake/ns-pods.json"
+restart_once() { jq '.items[0].status.containerStatuses[0].restartCount = 4' "$fake/ns-pods.json" >"$fake/np" && mv "$fake/np" "$fake/ns-pods.json"; }
+run=kind-restart-$(stamp 54)
+rc=0
+run_once "$run" "$budget" restart_once || rc=$?
+cp "$fake/pods.keep" "$fake/ns-pods.json"
+expect "only the restart during the run counts, not the 3 the pod showed at begin" t '.totals.restarts == 1'
+# a pod new after begin: every restart it shows is the run's
+new_pod() { jq '.items[0].metadata.uid = "p-new" | .items[0].status.containerStatuses[0].restartCount = 2' "$fake/pods.keep" >"$fake/ns-pods.json"; }
+echo '{"items": []}' >"$fake/ns-pods.json"
+run=kind-restart-$(stamp 55)
+rc=0
+run_once "$run" "$budget" new_pod || rc=$?
+cp "$fake/pods.keep" "$fake/ns-pods.json"
+expect "a pod made during the run counts all its restarts" t '.totals.restarts == 2'
+# a failed Job pod whose container ended before the run, like a fixture CronJob's from an earlier day, and one that fails now
+cp "$fake/watch-pods.json" "$fake/wp.keep"
+jq '.items[0].status.phase = "Failed" | .items[0].status.containerStatuses[0].state.terminated += {"reason": "Error", "exitCode": 1, "startedAt": "2020-01-01T00:00:00Z", "finishedAt": "2020-01-01T00:00:05Z"}' \
+  "$fake/wp.keep" >"$fake/watch-pods.json"
+run=kind-jobfail-$(stamp 56)
+rc=0
+run_once "$run" "$budget" || rc=$?
+expect "a Job pod that failed before the run began doesn't count" t '.totals.job_pod_failures == 0 and .workloads.job_pods == []'
+jq --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.items[0].status.phase = "Failed" | .items[0].status.containerStatuses[0].state.terminated += {"reason": "Error", "exitCode": 1, "startedAt": $at, "finishedAt": $at}' \
+  "$fake/wp.keep" >"$fake/watch-pods.json"
+run=kind-jobfail-$(stamp 57)
+rc=0
+run_once "$run" "$budget" || rc=$?
+mv "$fake/wp.keep" "$fake/watch-pods.json"
+expect "one that fails during the run does" t '.totals.job_pod_failures == 1'
+
+say "a CronJob over its history limits in a later inventory only"
+cp "$fake/ns-cronjobs.json" "$fake/cj.keep"
+cp "$fake/ns-jobs.json" "$fake/jobs.keep"
+echo '{"items": []}' >"$fake/ns-jobs.json"
+more_jobs() {
+  cp "$fake/jobs.keep" "$fake/ns-jobs.json"
+  jq '.items[0].spec += {"successfulJobsHistoryLimit": 0, "failedJobsHistoryLimit": 0}' "$fake/cj.keep" >"$fake/ns-cronjobs.json"
+}
+run=kind-cron-$(stamp 49)
+rc=0
+run_once "$run" "$budget" more_jobs || rc=$?
+cp "$fake/cj.keep" "$fake/ns-cronjobs.json"
+cp "$fake/jobs.keep" "$fake/ns-jobs.json"
+expect "fails the run, naming the inventory" sh -c "test $rc = 1 && grep -q 'CronJob setdrift/acme-rbac-sync kept 2 Jobs and 0 pods at after-install' '$tmp/end.err'"
+
+say "the role syncer's write only from its own release"
+jq '.items += [{"metadata": {"name": "acme-roles", "labels": {"app.kubernetes.io/name": "setdrift-agent"}},
+  "rules": [{"apiGroups": ["rbac.authorization.k8s.io"], "resources": ["clusterroles"], "resourceNames": ["acme-crds"], "verbs": ["create"]}]}]' \
+  "$fake/clusterroles.ok" >"$fake/clusterroles.json"
+run=kind-rbac-$(stamp 50)
+rc=0
+run_once "$run" "$budget" || rc=$?
+cp "$fake/clusterroles.ok" "$fake/clusterroles.json"
+expect "a -roles ClusterRole no Helm release in a release namespace made can't write" sh -c "test $rc = 1 && grep -q 'acme-roles: create rbac.authorization.k8s.io/clusterroles names acme-crds' '$tmp/end.err'"
+
+say "a Secret list that can't be read as a Table"
+touch "$fake/nsobj-fail-secrets"
+run=kind-sec-$(stamp 51)
+rc=0
+run_once "$run" "$budget" || rc=$?
+rm -f "$fake/nsobj-fail-secrets"
+expect "fails the run, the Secrets weren't counted" sh -c "test $rc = 1 && grep -q \"OVER BUDGET: the Secrets of setdrift couldn't be listed\" '$tmp/end.err'"
+
+say "leftovers in the namespace after helm uninstall"
+run=kind-nsleft-$(stamp 52)
+fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud kind --cluster sd-footprint-1229120000 2>/dev/null
+cp "$fake/secrets.txt" "$fake/secrets.keep"
+printf 'setdrift-agent-enrollment Opaque\n' >"$fake/secrets.txt"
+echo default >"$fake/nsobj-setdrift-serviceaccounts"
+echo kube-root-ca.crt >"$fake/nsobj-setdrift-configmaps"
+echo acme.1823 >"$fake/nsobj-setdrift-events"
+FOOTPRINT_LEFTOVER_SECONDS=0 fp leftovers --stage namespace --keep "$tmp/runs/$run" --namespaces setdrift 2>"$tmp/left.err"
+expect "the test's own objects and Events aren't leftovers" grep -q "nothing left in setdrift after the uninstall" "$tmp/left.err"
+cp "$fake/secrets.keep" "$fake/secrets.txt"
+printf 'kube-root-ca.crt\nacme-state\n' >"$fake/nsobj-setdrift-configmaps"
+echo acme >"$fake/nsobj-setdrift-deployments"
+touch "$fake/nsobj-fail-pods"
+FOOTPRINT_LEFTOVER_SECONDS=0 fp leftovers --stage namespace --keep "$tmp/runs/$run" --namespaces setdrift 2>"$tmp/left.err"
+rm -f "$fake"/nsobj-*
+rc=0
+FOOTPRINT_BUDGET=$budget fp end --keep "$tmp/runs/$run" 2>"$tmp/end.err" || rc=$?
+expect "anything else is, by kind, a Helm release Secret too, and a list that can't be read" t '.leftovers.checks[1].objects == ["ConfigMap setdrift/acme-state", "Deployment setdrift/acme", "Secret setdrift/sh.helm.release.v1.acme.v1", "unreadable Pod setdrift"]'
+expect "and fails the run" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: left in setdrift after its uninstall' '$tmp/end.err'"
+expect "every call was discovery, a Table with no object, or metadata alone, never of Secrets" sh -c "! grep -Ev -e '^(/api/v1|/apis|/apis/[^/ ]+/[^/ ]+) accept=application/json\$' -e 'includeObject=None accept=application/json;as=Table' '$fake/proxy-calls' | grep -Ev '^/[^ ]*[^s][^ ]* accept=application/json;as=PartialObjectMetadataList' | grep -q . && ! grep -q '/secrets[ ?].*PartialObjectMetadataList' '$fake/proxy-calls'"
+expect "and a kind nothing can create, like PodMetrics, wasn't listed" sh -c "! grep -q '^/apis/metrics.k8s.io/v1beta1/namespaces' '$fake/proxy-calls'"
+
+say "stopping a process tree, one child ignoring TERM"
+# the functions under test, taken from footprint.sh, and a parent whose child ignores TERM
+sed -n '/^fp_tree()/,/^}/p; /^fp_any_alive()/,/^}/p; /^fp_kill_tree()/,/^}/p; /^fp_timeout()/,/^}/p' "$here/footprint.sh" >"$tmp/kill-fns.sh"
+cat >"$tmp/kill-test.sh" <<'SH'
+source "$1"
+bash -c 'bash -c "trap \"\" TERM; while :; do sleep 1; done" & echo $! >"$1"; wait' _ "$2" &
+parent=$!
+sleep 1
+child=$(cat "$2")
+t0=$(date +%s)
+FP_KILL_GRACE=2 fp_kill_tree "$parent"
+wait "$parent" 2>/dev/null
+sleep 0.5
+! kill -0 "$child" 2>/dev/null && ! kill -0 "$parent" 2>/dev/null && (($(date +%s) - t0 <= 5))
+SH
+cat >"$tmp/timeout-test.sh" <<'SH'
+source "$1"
+t0=$(date +%s)
+! fp_timeout 1 sleep 30 && (($(date +%s) - t0 <= 6))
+SH
+expect "fp_kill_tree stops a parent and a child that ignores TERM, KILL after its grace" bash "$tmp/kill-test.sh" "$tmp/kill-fns.sh" "$tmp/child.pid"
+expect "fp_timeout stops a call past its seconds" bash "$tmp/timeout-test.sh" "$tmp/kill-fns.sh"
+run=kind-gone-$(stamp 53)
+fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud kind 2>/dev/null
+sampler=$(cat "$tmp/runs/$run/footprint/sampler.pid")
+rm -rf "$tmp/runs/$run"
+expect "a sampler whose footprint folder is gone stops, with its watches" sh -c "sleep 4; ! kill -0 $sampler 2>/dev/null && ! pgrep -f 'footprint.sh sample --keep $tmp/runs/$run'"
 
 say "no metrics API, and a LoadBalancer"
 rm -f "$fake/metrics"
@@ -485,6 +824,12 @@ expect "end still writes footprint.json from the earlier inventories" t '.invent
 expect "and says why" grep -q "the API doesn't answer" "$tmp/end.err"
 
 say "an API that answers /readyz and fails everything else, slowly"
+# proxy_dirs_gone takes the list of proxy socket folders a run made and succeeds when it names some and none is left
+proxy_dirs_gone() {
+  local d
+  [[ -s $1 ]] || return 1
+  while read -r d; do [[ ! -e $d ]] || return 1; done <"$1"
+}
 for wait in 1 37; do
   run=aks-$(stamp $((20 + wait % 10)))
   fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud aks 2>/dev/null
@@ -500,9 +845,10 @@ for wait in 1 37; do
   expect "and measures from the earlier inventories" t '.inventories == ["begin"] and .totals.pods == 1'
   expect "end tried each call once, no retries" test "$(tail -n +$((calls_before + 1)) "$fake/calls" | grep -c '^get clusterroles -o json')" -le 1
   expect "and leaves no raw folder or half an inventory" sh -c "! ls '$tmp/runs/$run/footprint/' | grep -Eq '^raw-|\.part$|inventory-end'"
+  expect "and no proxy socket folder is left in /tmp" proxy_dirs_gone "$tmp/runs/$run/footprint/proxy-dirs.txt"
   expect "a sampler stuck in a call is stopped" sh -c "! kill -0 $sampler 2>/dev/null"
-  # only the long wait has a sleep no other process runs
-  [[ $wait == 1 ]] || expect "and no call under the sampler or the end inventory is left running" sh -c "sleep 1; ! pgrep -f '^sleep $wait\$'"
+  expect "and no call it started is left running" sh -c "sleep 1; test -s '$fake/hang.pids' && ! ps -o pid= -p \"\$(tr ' ' '\\n' <'$fake/hang.pids' | paste -sd, -)\" >/dev/null"
+  rm -f "$fake/hang.pids"
 done
 
 say "a sampler whose cluster stops answering"

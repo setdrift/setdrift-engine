@@ -129,12 +129,14 @@ agent_down() {
   agent_pf_stop
   kubectl --context "$context" -n default delete configmap setdrift-e2e-agent-edit --ignore-not-found >/dev/null 2>&1
   helm --kube-context "$context" -n "$agent_ans" uninstall setdrift-agent --wait >/dev/null 2>&1
+  # anything the uninstall left in the agent's namespace, before the namespace goes, see footprint.sh leftovers
+  ! declare -F footprint_leftovers >/dev/null || footprint_leftovers namespace "$agent_ans"
   helm --kube-context "$context" -n "$agent_fns" uninstall setdrift-facade --wait >/dev/null 2>&1
   kubectl --context "$context" delete namespace "$agent_ans" "$agent_fns" --ignore-not-found --timeout 180s >/dev/null 2>&1
   check "agent: both uninstalled, their namespaces gone" \
     test -z "$(kubectl --context "$context" get namespace "$agent_ans" "$agent_fns" --ignore-not-found -o name 2>/dev/null)"
-  # anything of the agent's still on the cluster, see footprint.sh leftovers
-  ! declare -F footprint_leftovers >/dev/null || footprint_leftovers "$agent_ans"
+  # anything of the agent's still on the cluster, the namespace itself included
+  ! declare -F footprint_leftovers >/dev/null || footprint_leftovers cluster "$agent_ans"
 }
 
 # agent_run takes the settings of the run, installs the stand-in and the agent, checks them and uninstalls both

@@ -25,6 +25,19 @@ split_busybox=mirror.gcr.io/library/busybox:1.37.0
 split_agent=ghcr.io/setdrift/agent@sha256:f0fa00fe8057c220b206423cf829e30d2ecbcc6d609977c51329a29e8c114e3a
 
 sk() { kubectl --context "$context" --request-timeout=60s "$@"; }
+# split_own_cluster succeeds only when the context is this run's own e2e cluster: the cluster is named setdrift-e2e-<run>, never a fixture
+# (setdrift-fixture, sd-aws-fixture-eks, sd-gcp-fixture-gke), and both the context and the kubeconfig cluster it points at name it
+split_own_cluster() {
+  local c entry
+  if [ "$distribution" = eks ]; then c=${E2E_CLUSTER:-}; else c=${name:-}; fi
+  entry=$(kubectl config view -o jsonpath="{.contexts[?(@.name==\"$context\")].context.cluster}" 2>/dev/null || true)
+  [[ $c =~ ^setdrift-e2e-[a-z0-9-]+$ ]] || return 1
+  case $c in *fixture*) return 1 ;; esac
+  e2e_not_fixture "$context" || return 1
+  case $context in "$c" | "$c-admin" | gke_*_"$c") ;; *) return 1 ;; esac
+  case $entry in "$c" | *[/_]"$c") ;; *) return 1 ;; esac
+}
+
 split_until() {
   local left=$1
   shift
@@ -190,10 +203,12 @@ steps_run() {
   sk create ns $split_ins >/dev/null
   split_until 60 sk -n $split_ns get sa default
   split_until 60 sk -n $split_ins get sa default
-  # the token goes from the generator straight into both Secrets, never to a file, a log or the screen
-  head -c 24 /dev/urandom | base64 | sk -n $split_ns create secret generic setdrift-agent-enrollment --from-file=token=/dev/stdin >/dev/null
-  sk -n $split_ns get secret setdrift-agent-enrollment -o json | jq 'del(.metadata.namespace,.metadata.uid,.metadata.resourceVersion,.metadata.creationTimestamp)' |
-    sk -n $split_ins create -f - >/dev/null
+  # the token goes from the generator into both Secrets, held only in this shell, never read back from the cluster, written to a file, a log or the screen
+  local token
+  token=$(head -c 24 /dev/urandom | base64)
+  printf '%s' "$token" | sk -n $split_ns create secret generic setdrift-agent-enrollment --from-file=token=/dev/stdin >/dev/null
+  printf '%s' "$token" | sk -n $split_ins create secret generic setdrift-agent-enrollment --from-file=token=/dev/stdin >/dev/null
+  token=""
   sk -n $split_ins apply -f - >/dev/null <<YAML
 apiVersion: v1
 kind: Pod
@@ -346,11 +361,19 @@ YAML
 
   say "split: removing the install and its claim, so no disk outlives the cluster"
   helm --kube-context "$context" uninstall $split_release -n $split_ns --wait >/dev/null 2>&1 || true
-  sk -n $split_ns delete pvc --all --wait=true >/dev/null 2>&1 || true
-  split_until 300 sh -c "[ -z \"\$(kubectl --context '$context' get pv -o name)\" ]" || say "split: a PersistentVolume is still there"
-  # the namespaces go too, the enrollment Secret and the stand-in with them, so the leftovers check sees only what SetDrift left
-  sk delete namespace $split_ns $split_ins --ignore-not-found --timeout 180s >/dev/null 2>&1 || say "split: a namespace is still there"
-  ! declare -F footprint_leftovers >/dev/null || footprint_leftovers "$split_ns"
+  if split_own_cluster; then
+    # the test's own objects in the release namespace go first, its policy for the stand-in and the crafted pods, so what's left is the uninstall's
+    sk -n $split_ns delete networkpolicy gatekeeper-stand-in-ingest --ignore-not-found >/dev/null 2>&1 || true
+    sk -n $split_ns delete pod -l e2e=crafted --ignore-not-found --wait=true >/dev/null 2>&1 || true
+    ! declare -F footprint_leftovers >/dev/null || footprint_leftovers namespace "$split_ns"
+    sk -n $split_ns delete pvc --all --wait=true >/dev/null 2>&1 || true
+    split_until 300 sh -c "[ -z \"\$(kubectl --context '$context' get pv -o name)\" ]" || say "split: a PersistentVolume is still there"
+    # the namespaces go too, the enrollment Secret and the stand-in with them, then the leftovers check looks at the whole cluster
+    sk delete namespace $split_ns $split_ins --ignore-not-found --timeout 180s >/dev/null 2>&1 || say "split: a namespace is still there"
+    ! declare -F footprint_leftovers >/dev/null || footprint_leftovers cluster "$split_ns"
+  else
+    check "split: $context is this run's own e2e cluster, so its namespaces may be deleted" false
+  fi
   say "split: $checks_ok passed, $fails failed, $(( ($(date +%s) - started) / 60 )) minutes"
   rm -rf "$split_work"
   [ "$fails" = 0 ]

@@ -55,9 +55,10 @@ footprint_begin() {
 }
 # footprint_mark takes a label and takes an inventory, like after-install
 footprint_mark() { "$e2e_root/test/e2e/footprint.sh" mark "$1" --keep "$e2e_keep" || say "WARNING: footprint inventory $1 failed"; }
-# footprint_leftovers takes the namespaces a step just uninstalled and deleted, and records anything of SetDrift's still on the cluster
-# footprint_end fails the run on any; a check that can't run is only a warning
-footprint_leftovers() { "$e2e_root/test/e2e/footprint.sh" leftovers --keep "$e2e_keep" --namespaces "$1" || say "WARNING: the footprint's leftovers check failed"; }
+# footprint_leftovers takes a stage and the namespaces a step just uninstalled, and records what's left, see footprint.sh leftovers:
+# namespace right after helm uninstall, before anything else in them is deleted, cluster once they're deleted too
+# footprint_end fails the run on any leftover; a check that can't run is only a warning
+footprint_leftovers() { "$e2e_root/test/e2e/footprint.sh" leftovers --stage "$1" --keep "$e2e_keep" --namespaces "$2" || say "WARNING: the footprint's leftovers check failed"; }
 # footprint_end stops the measurement and checks the budget, called by the cleanup before the cluster goes; it fails on a breach
 footprint_end() { "$e2e_root/test/e2e/footprint.sh" end --keep "$e2e_keep"; }
 

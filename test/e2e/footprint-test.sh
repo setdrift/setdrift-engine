@@ -113,16 +113,36 @@ for app in web cart checkout; do
   k -n shop create configmap "$app" --from-literal=color=teal >/dev/null
 done
 
+say "a canary Secret, applied client side so its value is in its last-applied annotation too, is listed as the footprint lists Secrets"
+canary=canary-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+k create ns canary >/dev/null
+k -n canary apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Secret
+metadata: {name: acme-canary}
+stringData: {token: $canary}
+YAML
+FOOTPRINT_TRACE=$work/trace.log "$here/footprint.sh" secrets --context "$context" --namespaces canary >"$work/canary.txt"
+k -n canary get secrets -v=9 >/dev/null 2>"$work/trace-kubectl.log"
+check "the footprint lists the canary by name and type" grep -qx 'canary acme-canary Opaque' "$work/canary.txt"
+check "its trace holds the API server's answer, a Table whose row has no object" sh -c "grep -Eq '\"kind\": ?\"Table\"' '$work/trace.log' && grep -q acme-canary '$work/trace.log' && grep -Eq '\"object\": ?null' '$work/trace.log'"
+check "and never the canary's value" sh -c "! grep -q '$canary' '$work/trace.log' '$work/canary.txt'"
+check "while kubectl get secrets -v=9, which asks for each row's metadata, carries it" grep -q "$canary" "$work/trace-kubectl.log"
+k delete ns canary --wait=false >/dev/null
+rm -f "$work/trace-kubectl.log"
+canary=""
+
 say "footprint: begin, before anything of SetDrift is installed"
 "$here/footprint.sh" begin --context "$context" --cluster "$name" --namespaces "$ns" --keep "$e2e_keep" --cloud kind
 
 say "installing the stand-in ingest"
 k create ns $ns >/dev/null
 k create ns $ins >/dev/null
-# the token goes from the generator straight into both Secrets, never to a file, a log or the screen
-head -c 24 /dev/urandom | base64 | k -n $ns create secret generic setdrift-agent-enrollment --from-file=token=/dev/stdin >/dev/null
-k -n $ns get secret setdrift-agent-enrollment -o json | jq 'del(.metadata.namespace,.metadata.uid,.metadata.resourceVersion,.metadata.creationTimestamp)' |
-  k -n $ins create -f - >/dev/null
+# the token goes from the generator into both Secrets, held only in this shell, never read back from the cluster, written to a file, a log or the screen
+token=$(head -c 24 /dev/urandom | base64)
+printf '%s' "$token" | k -n $ns create secret generic setdrift-agent-enrollment --from-file=token=/dev/stdin >/dev/null
+printf '%s' "$token" | k -n $ins create secret generic setdrift-agent-enrollment --from-file=token=/dev/stdin >/dev/null
+token=""
 k -n $ins apply -f - >/dev/null <<YAML
 apiVersion: apps/v1
 kind: Deployment
@@ -175,10 +195,11 @@ while (($(date +%s) < end)); do
 done
 check "a change brought more snapshots" more_snapshots 1
 
-say "uninstalling, then deleting the namespaces, as a user would"
+say "uninstalling, checking what the uninstall left in its namespace, then deleting the namespaces, as a user would"
 helm --kube-context "$context" uninstall $release -n $ns --wait >/dev/null
+"$here/footprint.sh" leftovers --stage namespace --keep "$e2e_keep" --namespaces "$ns"
 k delete namespace $ns $ins --timeout 180s >/dev/null
-"$here/footprint.sh" leftovers --keep "$e2e_keep" --namespaces "$ns"
+"$here/footprint.sh" leftovers --stage cluster --keep "$e2e_keep" --namespaces "$ns"
 
 say "footprint: end"
 footprint_rc=0
@@ -187,7 +208,7 @@ footprint_rc=0
 check "the footprint is within its budget" test "$footprint_rc" = 0
 check "footprint.json names the cloud and both inventories" fj '.cloud == "kind" and (.inventories | index("begin")) and (.inventories | index("after-install"))'
 check "it found the collector and the gatekeeper, two pods" fj '.totals.pods == 2 and .totals.containers >= 2'
-check "it names the kind of run and the cluster" fj '.run_kind == "kind-footprint" and (.cluster | startswith("sd-footprint-")) and (.cluster_uid | length) > 0'
+check "it names the kind of run and the cluster" jq -e --arg name "$name" '.run_kind == "kind-footprint" and .cluster == $name and (.cluster_uid | length) > 0' "$e2e_keep/footprint.json"
 check "it measured from the inventory after install" fj '.measured_at != "begin"'
 check "it summed requests and limits" fj '.totals.requests_cpu_m > 0 and .totals.requests_memory_mib > 0 and .totals.limits_memory_mib > 0'
 check "it sampled usage through metrics-server" fj '.usage.measured and .usage.samples >= 3 and .totals.usage_memory_peak_mib > 0'
@@ -195,7 +216,7 @@ check "it read both images' sizes from the registry" fj '.totals.images == 2 and
 check "it found the agent's ClusterRole, binding and rules" fj '.totals.cluster_roles >= 1 and .totals.bindings >= 1 and .totals.rbac_rules >= 1 and .totals.rbac_resources > 10'
 check "it found the NetworkPolicies, ServiceAccounts besides the default one, and the buffer claim" fj '.totals.network_policies >= 2 and .totals.service_accounts >= 1 and .totals.pvcs >= 1 and (.objects.serviceAccounts | map(endswith("/default")) | any | not)'
 check "SetDrift's RBAC holds no wildcard and no write" fj '.totals.rbac_wildcards == 0 and .totals.rbac_write_verbs == 0'
-check "no NetworkPolicy lets it reach anywhere" fj '.totals.egress_open_peers == 0'
+check "no NetworkPolicy lets it reach anywhere, and every running pod's egress is limited" fj '.totals.egress_open_peers == 0 and .totals.egress_open_pods == 0'
 check "no container was OOMKilled" fj '.totals.oom_killed == 0'
 check "each container's request, limit and use is its own total" fj '.totals["container.agent.requests_memory_mib"] > 0 and .totals["container.gatekeeper.usage_memory_p50_mib"] > 0'
 check "the watches ran, a record of each SetDrift pod" test -s "$e2e_keep/footprint/pods.jsonl"
@@ -206,7 +227,10 @@ check "it says the kube API load isn't measured yet" fj '.kube_api.measured == f
 check "the stand-in ingest isn't counted" fj '[.workloads.pods[] | select(.namespace == "setdrift-ingest")] | length == 0'
 check "report.md has the table" grep -q '^| Pods | 2 |' "$e2e_keep/report.md"
 check "footprint-diff.json was written" jq -e 'has("previous") and has("changes")' "$e2e_keep/footprint-diff.json"
-check "the leftovers check ran after the uninstall and found nothing" fj '.leftovers.checked and .totals.leftovers == 0'
+check "both leftovers checks ran after the uninstall and found nothing" fj '.leftovers.checked and ([.leftovers.checks[].stage] == ["namespace", "cluster"]) and .totals.leftovers == 0'
+check "begin kept the UIDs of what the cluster had before the install, its node among them" sh -c "test \$(wc -l <'$e2e_keep/footprint/baseline-uids.txt') -gt 100 && grep -qx \"\$(kubectl --context kind-$name get node $name-control-plane -o jsonpath='{.metadata.uid}')\" '$e2e_keep/footprint/baseline-uids.txt'"
+check "no proxy socket folder was left in /tmp" sh -c "while read -r d; do test ! -e \"\$d\" || exit 1; done <'$e2e_keep/footprint/proxy-dirs.txt'"
+check "no binding to an aggregated or missing role" fj '.totals.rbac_unresolved == 0 and .totals.rbac_aggregated == 0'
 check "no CronJob kept more than its history limits" fj '(.cronjob_history.over_limits | length) == 0'
 check "the sampler stopped" sh -c "! kill -0 \$(cat '$e2e_keep/footprint/sampler.pid') 2>/dev/null"
 

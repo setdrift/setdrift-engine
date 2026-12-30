@@ -182,11 +182,11 @@ k get --raw /openid/v1/jwks >"$work/keys.json"
 say "installing the stand-in ingest"
 k create ns $ns >/dev/null
 k create ns $ins >/dev/null
-# the token goes from the generator straight into both Secrets, never to a file, a log or the screen
-head -c 24 /dev/urandom | base64 | k -n $ns create secret generic setdrift-agent-enrollment --from-file=token=/dev/stdin >/dev/null
-# the stand-in ingest gets a copy of the same Secret
-k -n $ns get secret setdrift-agent-enrollment -o json | jq 'del(.metadata.namespace,.metadata.uid,.metadata.resourceVersion,.metadata.creationTimestamp)' |
-  k -n $ins create -f - >/dev/null
+# the token goes from the generator into both Secrets, held only in this shell, never read back from the cluster, written to a file, a log or the screen
+token=$(head -c 24 /dev/urandom | base64)
+printf '%s' "$token" | k -n $ns create secret generic setdrift-agent-enrollment --from-file=token=/dev/stdin >/dev/null
+printf '%s' "$token" | k -n $ins create secret generic setdrift-agent-enrollment --from-file=token=/dev/stdin >/dev/null
+token=""
 k -n $ins apply -f - >/dev/null <<YAML
 apiVersion: apps/v1
 kind: Deployment

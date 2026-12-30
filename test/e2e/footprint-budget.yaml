@@ -1,7 +1,9 @@
 # the most SetDrift may put on or ask of a cluster in an e2e run, read by footprint.sh end
 # one item a line, item: number; an item over its number fails the run, one at 80% or more of it warns
-# every item must be one footprint.py measures, and only usage items and container.<name>.<item> lines may have nothing measured in a run,
-# like usage on a cluster with no metrics API; those are named in the report and not checked
+# every item must be one footprint.py measures, set once, and the core items footprint.py names in CORE_KEYS must all be set;
+# an item with nothing measured fails the run, except a usage item, like usage on a cluster with no metrics API, which is named in the report;
+# a container.<name>.<item> line must name a container that ran, and fails when it ran and nothing measured the item, unless the item is usage
+# on a cloud whose block doesn't set it
 # kind:, eks:, aks: and gke: open a block of that cloud's own numbers, indented, which replace the ones above on that cloud
 # usage items fail only on kind, or on a cloud whose block sets them; elsewhere they warn until a cloud run calibrates them
 # allow <item>: <name> ... leaves objects out of that count by name, a * matching any part; a name with a / matches namespace/name
@@ -21,13 +23,16 @@ cronjob_runs_per_hour: 2
 install_job_runs: 0
 job_seconds_max: 300
 job_pod_failures: 0
-# a restart is reported; an OOMKilled SetDrift container fails the run whatever its budget
+# restarts and failed Job pods count only from the run, not what a pod or Job from before it shows;
+# an OOMKilled SetDrift container fails the run whatever its budget
 oom_killed: 0
 # the most Jobs, or pods of them, any SetDrift CronJob had at once: the role syncer (#524) keeps 1 succeeded and 3 failed, and runs 1;
 # one past its own history limits fails the run whatever this says
 jobs_retained_max: 5
-# anything of SetDrift's still on the cluster after an uninstall and its cleanup, which footprint.sh leftovers looks for: Jobs, pods, ConfigMaps,
-# Secrets by name, RBAC, webhooks, admission policies, claims and volumes, CRDs; any one fails the run whatever this says
+# what an uninstall leaves, which footprint.sh leftovers looks for twice: right after helm uninstall, every object in the release namespace but
+# the default ServiceAccount, kube-root-ca.crt, the enrollment Secret and Events; once the namespace is deleted, the namespace itself and anything
+# of SetDrift's anywhere, of every kind the cluster serves, Secrets by name and type alone, except what was there before the install;
+# any one, or a list that can't be read, fails the run whatever this says
 leftovers: 0
 
 # what the running pods ask the scheduler for, with each pod's overhead and native sidecars: kind 70m and 192 MiB requested, 1024 MiB of limits
@@ -60,10 +65,14 @@ images_total_mib: 20
 # RBAC: kind 1 ClusterRole, 1 binding, 2 rules naming 31 distinct built-in resources or groups, every one read only
 # a role that a binding to a SetDrift ServiceAccount names counts, a cluster's own like cluster-admin too
 # the custom resource groups the agent reads grow with the cluster's CRDs, so they're reported, one per group, and not budgeted
-# a * group, verb or nonResourceURL, or a * resource in the core group, a */ subresource or a * with a write, is a wildcard;
-# a named group's * resource, read only, is how the agent reads a group, and is counted in rbac_read_wildcards
+# every binding SetDrift's labels, Helm or name mark, or that names a SetDrift ServiceAccount, by kind or as a User, every ServiceAccount of a
+# release namespace, system:serviceaccounts or system:authenticated, grants its role; a group binding the cluster had before the install is its own
+# a * group, verb or nonResourceURL, or a * resource in the core group, a */ subresource or a * with a write, is a wildcard, and fails the run
+# whatever this says; a named group's * resource, read only, is how the agent reads a group, and is counted in rbac_read_wildcards
 rbac_wildcards: 0
-# a verb besides get, list and watch; the only write allowed is the role syncer's (#524) create and update of its own <release>-crds ClusterRole
+# a verb besides get, list and watch fails the run whatever this says; the only write allowed is the role syncer's (#524) create and update of
+# <release>-crds by the <release>-roles ClusterRole of a Helm release in a release namespace
+# a binding to an aggregated ClusterRole or to a role that isn't there fails the run too
 rbac_write_verbs: 0
 cluster_roles: 2
 roles: 1
@@ -89,7 +98,8 @@ admission_policy_bindings: 0
 
 # where SetDrift sends data: kind 3, the collector's destination and gatekeeper service and the gatekeeper's ingest URL; the cloud reader will add its cloud API endpoint
 egress_endpoints: 4
-# a NetworkPolicy egress rule to anywhere, with no peers, 0.0.0.0/0 or ::/0, fails the run whatever its budget
+# a NetworkPolicy egress rule to anywhere, with no peers, a /0 or a CIDR that can't be read, fails the run whatever its budget, and so does a running
+# SetDrift pod no NetworkPolicy with Egress in its policyTypes selects, or whose policies' address blocks together cover all of IPv4 or IPv6
 egress_open_peers: 0
 
 # SetDrift makes no cloud resources: no load balancer, ingress or cloud operator object

@@ -441,10 +441,21 @@ e2e_drained() {
   [[ -z $left ]]
 }
 
+# e2e_not_fixture takes a context and succeeds only when the kubeconfig has it and neither it nor the cluster entry it points at names a fixture,
+# like setdrift-fixture, sd-aws-fixture-eks or sd-gcp-fixture-gke; anything that deletes namespaces by pattern asks it first, and a context
+# it can't read is refused
+e2e_not_fixture() {
+  local entry
+  entry=$(kubectl config view -o jsonpath="{.contexts[?(@.name==\"$1\")].context.cluster}" 2>/dev/null) || return 1
+  [[ -n $entry ]] || return 1
+  case "$1 $entry" in *fixture*) return 1 ;; esac
+}
+
 # e2e_drain takes a context and deletes the fixtures' namespaces and every LoadBalancer Service, then waits up to 5 minutes for their disks and load balancers to go
 # the cluster's own controllers delete those cloud resources while it still runs, which a cluster delete doesnt always do (GKE keeps claim disks)
 e2e_drain() {
   local ctx=$1 ns svc
+  e2e_not_fixture "$ctx" || { say "$ctx is a fixture or isn't in the kubeconfig, it isn't drained"; return 0; }
   kubectl --context "$ctx" get --raw /readyz --request-timeout=10s >/dev/null 2>&1 || { say "the cluster doesnt answer, nothing to drain"; return 0; }
   say "draining $ctx: the fixtures' namespaces, claims and load balancers"
   # clearing the finalizer the fixtures put on sd-apps/stuck on purpose, which would hold its namespace terminating

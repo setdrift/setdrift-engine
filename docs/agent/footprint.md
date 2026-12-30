@@ -35,7 +35,7 @@ Measured on kind, a one-node cluster running Kubernetes 1.37 with a few Deployme
 
 The Standard install is the collector's row alone, one pod asking for 50m of CPU and 128 MiB of memory, with a 512 MiB limit.
 
-Every e2e run of SetDrift measures this footprint on its cluster and fails when an item grows past its budget in [`test/e2e/footprint-budget.yaml`](https://github.com/setdrift/setdrift-engine/blob/main/test/e2e/footprint-budget.yaml). It also fails when a SetDrift container is OOMKilled, when its RBAC holds a wildcard group or verb or any write, when a NetworkPolicy lets it reach any address, or when anything of SetDrift's is left on the cluster after an uninstall.
+Every e2e run of SetDrift measures this footprint on its cluster and fails when an item grows past its budget in [`test/e2e/footprint-budget.yaml`](https://github.com/setdrift/setdrift-engine/blob/main/test/e2e/footprint-budget.yaml). It also fails when a budget item other than usage has nothing measuring it, or when a SetDrift container is OOMKilled during the run. It fails when SetDrift's RBAC holds any wildcard or any write, counting every role bound to its ServiceAccounts, including through `system:serviceaccounts` and `system:authenticated`. It fails when a running SetDrift pod has no NetworkPolicy limiting its egress, or one that lets it reach any address. And it fails when an uninstall leaves anything in its namespace, or anything of SetDrift's elsewhere on the cluster.
 
 ## Sizing
 
