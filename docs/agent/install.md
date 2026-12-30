@@ -620,6 +620,41 @@ cosign verify ghcr.io/setdrift/gatekeeper@sha256:8dee4cffed82ae7e51441646a07e54c
 
 Use cosign 3 or later. The signatures are in Sigstore's newer bundle format, and cosign 2 reports `no signatures found`. To pin the installs from the SetDrift app, add `--set image.digest=<agent digest>` to the helm command. The gatekeeper is pinned by digest already.
 
+## Sizing
+
+The default limits fit about 10,000 organization-owned objects in one cluster. That's an estimate for a high-use, multi-team enterprise cluster, from a test with 10,000 made-up objects in 200 namespaces. Your objects may be larger or smaller, so treat the number as a guide.
+
+| Container | CPU request | CPU limit | Memory request | Memory limit |
+|---|---|---|---|---|
+| The agent, or the collector in the Guarded install | `50m` | `3` | `128Mi` | `768Mi` |
+| The gatekeeper | `20m` | `1400m` | `32Mi` | `384Mi` |
+
+### Count your objects
+
+This counts the objects your organization owns, much as [`setdrift export`](../cli/commands/) would pick them. It leaves out `kube-system` and the other platform namespaces, objects that a controller made, such as a CronJob's Jobs, and Secrets, which the agent never reads. It needs permission to list objects in every namespace.
+
+```sh
+kinds=$(kubectl api-resources --verbs=list --namespaced -o name |
+  grep -Ev '^(secrets|pods|replicasets\.apps|events|events\.events\.k8s\.io|endpoints|endpointslices\.discovery\.k8s\.io|controllerrevisions\.apps|leases\.coordination\.k8s\.io)$|metrics\.k8s\.io' | paste -sd, -)
+kubectl get "$kinds" -A --no-headers -o custom-columns='NS:.metadata.namespace,KIND:.kind,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind' |
+  awk '$1 !~ /^(kube-system|kube-public|kube-node-lease|gmp-system|gmp-public|aks-istio-system|gke-managed-.*)$/ && $4 == "<none>" && $3 != "kube-root-ca.crt" && !($2 == "ServiceAccount" && $3 == "default")' |
+  wc -l
+```
+
+### Raise the limits
+
+If you count more than 10,000, or a SetDrift pod is `OOMKilled`, raise the agent's memory limit in step with your count. For about 20,000 objects, double it. Add the setting to your install command, or upgrade with it.
+
+```sh
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+  --namespace setdrift --reset-then-reuse-values \
+  --set resources.limits.memory=1536Mi
+```
+
+The CPU limit works the same way, with `resources.limits.cpu`. The gatekeeper has its own settings, [`gatekeeper.resources`](settings.md#gatekeeperresources). Its memory limit already fits the largest snapshot it takes, so raise it only if the gatekeeper's pod is `OOMKilled`.
+
+In the Guarded install, the gatekeeper also refuses any snapshot over 64 MiB before compression, about 17,000 objects like the test's. Higher limits don't change that. Leave namespaces out with [`exclude.namespaces`](settings.md#excludenamespaces) to get under it.
+
 ## Keep it scheduled
 
 Pods run at priority 0 unless they name a PriorityClass, so on a full node a system pod can evict the agent, and snapshots stop until a node has room. Turn on the chart's PriorityClass so the agent, and the gatekeeper, outrank your workloads.
