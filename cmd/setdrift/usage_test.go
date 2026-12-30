@@ -125,5 +125,16 @@ func TestFitList(t *testing.T) {
 	}
 }
 
+// check that help for a command there isn't is the same error as running it, and help for one there is still prints it
+func TestHelpUnknownCommand(t *testing.T) {
+	out, _, err := runCmd(t, "help", "nosuch")
+	if err == nil || err.Error() != `unknown command "nosuch" for "setdrift"` || out != "" {
+		t.Errorf("help nosuch: %v %q", err, out)
+	}
+	if out, _, err := runCmd(t, "help", "export"); err != nil || !strings.Contains(out, "--unmanaged-only") {
+		t.Errorf("help export: %v %q", err, out)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

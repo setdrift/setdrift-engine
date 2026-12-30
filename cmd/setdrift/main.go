@@ -163,6 +163,13 @@ func newRootCmd() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "setdrift %s (%s)\n", version.Version, version.Commit)
 		},
 	})
+	// making help with an unknown command an error, as the command itself is, cobra's own prints the root's usage and exits 0
+	root.InitDefaultHelpCmd()
+	h, _, _ := root.Find([]string{"help"})
+	h.Args = func(c *cobra.Command, args []string) error {
+		_, _, err := c.Root().Find(args)
+		return err
+	}
 	// defining --version so setdrift --version prints the same line as setdrift version
 	// no cobra template is set, for the version, usage or help: running a text/template makes the linker keep every exported method, which about doubles the binary (make size)
 	// the root runs nothing, so cobra shows its help for --version, and the help hook prints the version line instead
