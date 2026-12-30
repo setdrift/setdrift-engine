@@ -43,7 +43,7 @@ The agent installs exist for clusters a guarded install can't run on. The guarde
 | Images | The nodes pull from `ghcr.io`, or a [mirror](topologies.md#private-registry-and-air-gapped) | The same |
 | Network out | HTTPS to `ingest.setdrift.io` on port 443, from the gatekeeper or the agent | HTTPS to S3 in the bucket's region, and to AWS STS for the pod's identity |
 | Network plugin | One that enforces NetworkPolicy for the guarded install from the SetDrift app, like Cilium, Calico, GKE Dataplane V2, or EKS with its network policy controller turned on | Optional. The chart's NetworkPolicy only applies where it's enforced |
-| CPU and memory | The agent requests 100m CPU and 96Mi, with limits of 300m and 960Mi. The gatekeeper requests 50m and 32Mi, with limits of 150m and 576Mi. They fit about 10,000 objects, see [Sizing](install.md#sizing) | The agent's alone |
+| CPU and memory | The agent requests 100m CPU and 96Mi, with limits of 300m and 960Mi. The gatekeeper requests 50m and 32Mi, with limits of 150m and 576Mi. They fit about 6,000 objects and were tested at 10,000. See [Sizing](install.md#sizing) | The agent's alone |
 | Storage | A 314Mi PersistentVolumeClaim on the default StorageClass, for the key and the buffer | None, an `emptyDir` |
 
 > **To revisit:** TODO add the measured footprint (pods, CPU and memory at peak, images, RBAC objects) from docs/agent/footprint.md once #525 merges.

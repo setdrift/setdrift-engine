@@ -63,7 +63,7 @@ about ±20%.
 | | Request | Limit |
 |---|---|---|
 | Memory | The p90 working set over an hour, rounded up to 32Mi | p99 working set × 1.25 headroom × 1.15 variance, rounded up to 32Mi, kept under 1 GiB |
-| CPU | Set with the limit | Small enough to look right beside a cluster's own add-ons, with a 10k snapshot well inside its 10-minute send deadline. A CPU limit only slows a snapshot, it never fails one |
+| CPU | Set with the limit | Small enough to look right beside a cluster's own add-ons, with a 10k snapshot well inside its deadline, the 10-minute send alone or the collector's 45-minute wait for the gatekeeper. A CPU limit only slows a snapshot, it never fails one |
 
 A snapshot runs once an hour and takes under 2 minutes, so most of an hour a
 pod sits at its settled working set, and that's the hour's p90. The chart
@@ -78,15 +78,16 @@ CPU and memory, then the gatekeeper's. The snapshot held 10,061 objects at
 
 ### Time
 
-| Install | Objects | No CPU limit | At 300m and 150m | Share of the 10-minute deadline |
+| Install | Objects | No CPU limit | At 300m and 150m | Share of the deadline |
 |---|---|---|---|---|
-| Split | 10,061 | 19.9, 19.3, 19.3 | 95.7, 92.9, 107.4 | 18% |
-| Split | 5,221 | 16.0, 15.4, 15.4 | 69.5, 70.0, 70.8 | 12% |
-| Split | 2,801 | 16.8, 16.8, 18.0 | 53.6, 50.8, 47.2 | 9% |
+| Split | 10,061 | 19.9, 19.3, 19.3 | 95.7, 92.9, 107.4 | 4% |
+| Split | 5,221 | 16.0, 15.4, 15.4 | 69.5, 70.0, 70.8 | 3% |
+| Split | 2,801 | 16.8, 16.8, 18.0 | 53.6, 50.8, 47.2 | 2% |
 | Single | 10,053 | 6.3, 6.9, 7.3 | 34.7, 35.4, 36.1 | 6% |
 | Single | 5,213 | 4.2, 4.2, 4.5 | 14.2, 14.4, 13.4 | 2% |
 
-At 960Mi instead of 2Gi the times were the same within the run-to-run spread.
+The deadline is the 10-minute send for the single install and the collector's
+45-minute wait for the gatekeeper for the split one. At 960Mi instead of 2Gi the times were the same within the run-to-run spread.
 The split install spends most of its time in the gatekeeper at 150m, which
 checks every object.
 
@@ -155,23 +156,23 @@ With `split-load.sh` at 1Gi and the gatekeeper's CPU at 1400m, 3 runs each:
 
 Once at 500m and 480Mi, nothing was OOMKilled, the peak was 375 MiB, and the
 slowest snapshot took 52 seconds to send. The largest snapshots weren't run at
-150m. Scaled from 500m, the slowest would take about 175 seconds, 29% of the
-10-minute deadline.
+150m. Scaled from 500m, the slowest would take about 175 seconds, 6% of the
+collector's 45-minute wait.
 
 ## What the chart takes from it
 
 | Value | From (main) | To | Why |
 |---|---|---|---|
 | Agent CPU request | `50m` | `100m` | The owner's pick, with the limit |
-| Agent CPU limit | none | `300m` | The owner's pick. A 10k snapshot takes about 35 seconds alone and 100 with the gatekeeper, 6% and 18% of the 10-minute deadline |
+| Agent CPU limit | none | `300m` | The owner's pick. A 10k snapshot takes about 35 seconds alone and 100 with the gatekeeper, 6% of the 10-minute send and 4% of the collector's 45-minute wait |
 | Agent memory request | `128Mi` | `96Mi` | The hour's p90 is the settled working set, 53 to 77 MiB |
-| Agent memory limit | `512Mi` | `960Mi` | Kept under 1 GiB. At 10k the natural p99 is 1,075 MiB, so the rule would give 1568Mi. At 960Mi the Go soft limit (864 MiB) held the 10k peak to 882 MiB, with no OOMKill and no slowdown, as measured. The rule's full headroom covers about 6,000 objects of this mix |
+| Agent memory limit | `512Mi` | `960Mi` | Kept under 1 GiB. At 10k the natural p99 is 1,075 MiB, so the rule would give 1568Mi. At 960Mi the Go soft limit (864 MiB) held the 10k peak to 882 MiB, with no OOMKill and no slowdown, as measured. By the rule, with its headroom, 960Mi covers about 6,000 objects of this mix |
 | Gatekeeper CPU request | `20m` | `50m` | The owner's pick, with the limit |
 | Gatekeeper CPU limit | none | `150m` | The owner's pick. A 10k snapshot's check fits the split times above. The largest contract snapshots weren't measured at 150m, estimated at about 175 seconds |
 | Gatekeeper memory request | `32Mi` | `32Mi` | The settled working set is 10 MiB |
 | Gatekeeper memory limit | `384Mi` | `576Mi` | It must take any snapshot the contract allows. 381 MiB × 1.25 × 1.15 is 548, rounded up to 576Mi. At 10k it peaked at 201 MiB |
 
-Above about 10,000 objects, or with a heavier mix, raise the agent's limit by
+Above about 6,000 objects, or with a heavier mix, raise the agent's limit by
 the rule with `--set resources.limits.memory`. See
 [Sizing](../../../docs/agent/install.md#sizing).
 
@@ -182,4 +183,4 @@ the rule with `--set resources.limits.memory`. See
   deadlines.
 - The mix is made up. Real clusters with larger CRDs, more Pods or larger
   ConfigMaps use more. [Sizing](../../../docs/agent/install.md#sizing) in the
-  install docs shows how to measure your own.
+  install docs shows how to size your own.

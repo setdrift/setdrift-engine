@@ -191,7 +191,7 @@ serviceAccount:
 # memory: limit = p99 working set x 1.25 headroom x 1.15 variance, rounded up to 32Mi, and request = p90 over an hour, the working set between hourly snapshots
 # the Go soft limit is 90% of the memory limit, read from the limit, so it follows any limit set here
 # 960Mi fits about 6,000 objects of the sizing mix by that rule; at 10,000 the natural p99 was 1,075 MiB, and at 960Mi the soft limit held the peak to 882 MiB with no slowdown
-# CPU: a limit only slows a snapshot; at 300m one of 10,000 objects took about 35 seconds alone and 100 with the gatekeeper, of the 10 minutes a send may take
+# CPU: a limit only slows a snapshot; at 300m one of 10,000 objects took about 35 seconds alone, of the 10 minutes a send may take, and 100 with the gatekeeper, of the 45 minutes the collector waits for it
 resources:
   requests:
     cpu: 100m
