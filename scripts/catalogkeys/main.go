@@ -12,6 +12,7 @@ import (
 	"sort"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"sigs.k8s.io/yaml"
 )
 
@@ -36,7 +37,7 @@ func main() {
 		os.Exit(2)
 	}
 	if err := run(os.Args[1]); err != nil {
-		fmt.Fprintln(os.Stderr, "catalogkeys:", err)
+		fmt.Fprintln(os.Stderr, "catalogkeys:", redact.Scrub(err))
 		os.Exit(1)
 	}
 }

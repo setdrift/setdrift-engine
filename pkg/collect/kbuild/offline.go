@@ -12,6 +12,9 @@ import (
 // offlineError is what every request made during a build gets, it names no url, so nothing kustomize wraps it in can show more than kustomize already holds
 type offlineError struct{}
 
+// OwnText says the error's text is SetDrift's own words, a fixed sentence, so errclass.Replace keeps it
+func (offlineError) OwnText() {}
+
 // Error says the request was refused
 func (offlineError) Error() string { return "setdrift reads a directory without network access" }
 

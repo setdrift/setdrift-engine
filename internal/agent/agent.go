@@ -718,7 +718,8 @@ func (a *Agent) failLocked(what string, err error) {
 // errorText gives an error's text for a log line or health
 // the text can come from outside, like a destination's answer or a header line it sent, so what a server sent is cut out first, then one that holds a credential shape is never kept, sent or logged
 func errorText(err error) string {
-	text := uplink.CutQuoted(err.Error())
+	// invoking redact.Scrub first, so an API server's, a webhook's or the network's error is its class and structure alone, its defined in pkg/redact/errtext.go
+	text := uplink.CutQuoted(redact.Scrub(err))
 	if redact.HasCredential(text) {
 		return "(an error that looked like it held a credential, left out)"
 	}

@@ -170,15 +170,15 @@ func TestNamespacesListedAcross(t *testing.T) {
 		// the list expired after the first page, its the type's failure as an expired list per namespace is
 		{name: "expired later", namespaces: []string{"shop", "stage"}, pageSize: 2, count: true, granted: []string{"", "shop", "stage"},
 			later: apierrors.NewResourceExpired("continue expired"), lists: "all all",
-			wantErr: "no resource type could be listed; first error: listing across the requested namespaces failed after the first page: continue expired"},
+			wantErr: "no resource type could be listed; first error: listing across the requested namespaces failed after the first page: expired (HTTP 410 Expired)"},
 		// a later page refused, its the type's failure, not a refusal of every namespace
 		{name: "refused later", namespaces: []string{"shop", "stage"}, pageSize: 2, count: true, granted: []string{"", "shop", "stage"},
 			later: apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "", errors.New("no")), lists: "all all",
-			wantErr: "no resource type could be listed; first error: listing across the requested namespaces failed after the first page: configmaps is forbidden"},
+			wantErr: "no resource type could be listed; first error: listing across the requested namespaces failed after the first page: forbidden (HTTP 403 Forbidden; configmaps)"},
 		// a later page failed on the server
 		{name: "server error later", namespaces: []string{"shop", "stage"}, pageSize: 2, count: true, granted: []string{"", "shop", "stage"},
 			later: apierrors.NewInternalError(errors.New("etcd")), lists: "all all",
-			wantErr: "no resource type could be listed; first error: listing across the requested namespaces failed after the first page: Internal error occurred: etcd"},
+			wantErr: "no resource type could be listed; first error: listing across the requested namespaces failed after the first page: internal error (HTTP 500 InternalError)"},
 		// the server ignored the page size, so the whole cluster's list is dropped and the lists per namespace run
 		{name: "limit ignored", namespaces: []string{"shop", "stage"}, pageSize: 2, count: true, granted: []string{"", "shop", "stage"},
 			ignoreLimit: true, want: "in-shop in-stage", lists: "all shop stage"},
@@ -266,13 +266,13 @@ func TestAcrossLaterPageReasons(t *testing.T) {
 		msg    string
 	}{
 		{name: "refused", later: apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "", errors.New("no")),
-			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_ERROR, msg: "listing across the requested namespaces failed after the first page: configmaps is forbidden"},
+			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_ERROR, msg: "listing across the requested namespaces failed after the first page: forbidden (HTTP 403 Forbidden; configmaps)"},
 		{name: "server error", later: apierrors.NewInternalError(errors.New("etcd")),
-			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_ERROR, msg: "listing across the requested namespaces failed after the first page: Internal error occurred"},
+			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_ERROR, msg: "listing across the requested namespaces failed after the first page: internal error (HTTP 500 InternalError)"},
 		{name: "unavailable", later: apierrors.NewServiceUnavailable("down"),
-			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_API_UNAVAILABLE, msg: "listing across the requested namespaces failed after the first page: down"},
+			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_API_UNAVAILABLE, msg: "listing across the requested namespaces failed after the first page: unavailable (HTTP 503 ServiceUnavailable)"},
 		{name: "not found", later: apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, ""),
-			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_NOT_FOUND, msg: "listing across the requested namespaces failed after the first page: configmaps"},
+			reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_NOT_FOUND, msg: "listing across the requested namespaces failed after the first page: not found (HTTP 404 NotFound; configmaps)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, dyn, paged := acrossCluster(true, podType)

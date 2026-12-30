@@ -540,11 +540,12 @@ az_rest() {
   esac
 }
 # the group before the run: the fixture's own Service shop/front with its address, rules and disk, its outbound frontend and a shared security rule
-# and three that look like what a run left, an address tagged for a Service of this run, a rule named for its uid, and one of an older run
+# and four that look like what a run left, an address tagged for a Service of this run, a rule named for its uid, one of an older run and one of a ground-truth run
 cat >"$azw/res.json" <<JSON
 [{"id": "$mcg/Microsoft.Network/publicIPAddresses/shop", "name": "shop", "type": "Microsoft.Network/publicIPAddresses", "tags": {"k8s-azure-service": "shop/front"}},
  {"id": "$mcg/Microsoft.Network/publicIPAddresses/left", "name": "left", "type": "Microsoft.Network/publicIPAddresses", "tags": {"k8s-azure-service": "${p}apps/web"}},
  {"id": "$mcg/Microsoft.Network/publicIPAddresses/older", "name": "older", "type": "Microsoft.Network/publicIPAddresses", "tags": {"k8s-azure-service": "sd-e2e-0099ffff-apps/web"}},
+ {"id": "$mcg/Microsoft.Network/publicIPAddresses/gtleft", "name": "gtleft", "type": "Microsoft.Network/publicIPAddresses", "tags": {"k8s-azure-service": "sd-gt-abcd1234-lb-x/shop"}},
  {"id": "$mcg/Microsoft.Compute/disks/shop", "name": "shop", "type": "Microsoft.Compute/disks", "tags": {"kubernetes.io-created-for-pvc-namespace": "shop"}},
  {"id": "$lb", "name": "kubernetes", "type": "Microsoft.Network/loadBalancers", "tags": {}},
  {"id": "$nsgid", "name": "aks-agentpool-nsg", "type": "Microsoft.Network/networkSecurityGroups", "tags": {}},
@@ -573,11 +574,12 @@ expect "the run refuses to start on what looks like an earlier run left, naming 
   sh_eval 'out=$(E2E_KEEP_DIR=$3/keep fx_azure_start "$1" 2>&1); rc=$?; ((rc != 0)) && [[ ! -e $2 ]] &&
     grep -q "REFUSED: .* holds what looks like an earlier run left" <<<"$out" && grep -q "publicipaddresses/left sd-e2e-0101abcd-apps/web" <<<"$out" &&
     grep -q "E2E_FIXTURE_RUN=0099ffff E2E_FIXTURE_RECORD=$3/keep/fixture-azure-20261228T000000Z/made.txt test/e2e/testclusters.sh empty azure fixture" <<<"$out" &&
-    grep -q "E2E_FIXTURE_RUN=0101abcd E2E_FIXTURE_RECORD=<the made.txt" <<<"$out" && grep -q "E2E_FIXTURE_ACCEPT_LEFTOVERS=1" <<<"$out"' _ "$rec" "$fixture_start" "$tmp"
+    grep -q "E2E_FIXTURE_RUN=0101abcd E2E_FIXTURE_RECORD=<the made.txt" <<<"$out" && grep -q "E2E_FIXTURE_ACCEPT_LEFTOVERS=1" <<<"$out" &&
+    grep -q "ground-truth run abcd1234 left these, the owner deletes them" <<<"$out"' _ "$rec" "$fixture_start" "$tmp"
 expect "an untagged load balancer part named for a Service that is gone is a leftover, one of a live Service isnt" \
   sh_eval 'out=$(fx_azure_start "$1" 2>&1); grep -q "rule|.*|a9999888877776666555544443333222-TCP-81 orphan" <<<"$out" && ! grep -q a1111 <<<"$out"' _ "$rec"
 expect "E2E_FIXTURE_ACCEPT_LEFTOVERS=1 keeps them as found, with a warning, and lists every resource, load balancer part and security rule" \
-  sh_eval 'out=$(E2E_FIXTURE_ACCEPT_LEFTOVERS=1 fx_azure_start "$1" 2>&1) && [[ $(grep -c . "$2") == 15 ]] &&
+  sh_eval 'out=$(E2E_FIXTURE_ACCEPT_LEFTOVERS=1 fx_azure_start "$1" 2>&1) && [[ $(grep -c . "$2") == 16 ]] &&
     grep -q "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1, keeping .*publicipaddresses/left.*publicipaddresses/older" <<<"$out"' _ "$rec" "$fixture_start"
 expect "the group matches its start inventory before the run makes anything" fx_azure_matches "$rec"
 rm -f "$FAKE_DIR/services"

@@ -11,12 +11,13 @@ import (
 	"sort"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/errclass"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// Placeholder is what every redacted value is replaced with
-const Placeholder = "SETDRIFT_REDACTED"
+// Placeholder is what every redacted value is replaced with, errclass's own, so the error text Scrub keeps knows one
+const Placeholder = errclass.Placeholder
 
 // SecretFilledByController is the code of the finding on a Secret a tool created empty and a controller filled in, filledByController below adds it
 const SecretFilledByController = "SECRET_FILLED_BY_CONTROLLER"
@@ -83,7 +84,7 @@ func redactObject(o *resource.Object) {
 	// checking if its anything but a Secret, if so its fields are searched for secret values instead
 	if !isSecret {
 		// invoking redactEmbedded to replace secret values found in its fields, its defined in embedded.go
-		redactEmbedded(o)
+		redactEmbedded(o, newLabelBudget())
 		return
 	}
 	// invoking redactAnnotations once the data is done, on every return below, so a credential in another annotation is dropped as on any kind, its defined in embedded.go

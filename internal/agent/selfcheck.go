@@ -21,8 +21,10 @@ import (
 	rbacv1client "k8s.io/client-go/kubernetes/typed/rbac/v1"
 
 	"setdrift.io/setdrift-engine/internal/discover"
+	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 	"setdrift.io/setdrift-engine/pkg/collect"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // ExcessPermission is one permission the agent holds and never needs
@@ -205,7 +207,7 @@ func (c *SelfCheck) confirm(ctx context.Context, ns string, h hit) (*ExcessPermi
 		}
 	}
 	return &ExcessPermission{Verb: h.verbs[0], Group: h.group, Resource: resourceName(h.permission), Namespace: ns,
-		GrantedBy: "a rule limited to the names " + strings.Join(h.names, ", ")}, nil
+		GrantedBy: "a rule limited to the names " + strings.Join(rbacNames(h.names), ", ")}, nil
 }
 
 // allVerbs gives back each excess permission once per verb
@@ -376,13 +378,34 @@ func key(e ExcessPermission) string { return e.Verb + " " + e.Group + "/" + e.Re
 // grantedBy takes an access review's reason and gives back what grants the permission, without RBAC's prefix or the subject, which is the agent
 func grantedBy(reason string) string {
 	g := strings.TrimSpace(strings.TrimPrefix(reason, "RBAC: allowed by "))
-	// checking if its an RBAC binding, if so the " to <subject>" after its role goes
-	if bindingRef.MatchString(g) {
-		if i := strings.LastIndex(g, " to "); i > 0 {
-			g = g[:i]
-		}
+	m := grantRef.FindStringSubmatch(g)
+	// checking if its an RBAC binding, if so its kind, its name and its role are kept, each name by redact.RBACName, and its subject goes
+	// any other reason is an authorizer's free text, so its left out, and remedy says something other than a binding grants it
+	if m == nil {
+		return ""
 	}
-	return g
+	// a RoleBinding is written name/namespace, each part its own name, so one left out never takes the other with it
+	name := redact.RBACName(m[2])
+	if n, ns, ok := strings.Cut(m[2], "/"); ok && m[1] == "RoleBinding" {
+		name = redact.RBACName(n) + "/" + redact.RBACName(ns)
+	}
+	out := m[1] + ` "` + name + `"`
+	if m[3] != "" {
+		out += " of " + m[3] + ` "` + redact.RBACName(m[4]) + `"`
+	}
+	return out
+}
+
+// grantRef is RBAC's reason for an allow, the binding, its name and the role it binds, like ClusterRoleBinding "acme-admin" of ClusterRole "cluster-admin"
+var grantRef = regexp.MustCompile(`^(ClusterRoleBinding|RoleBinding) "([^"]+)"(?: of (ClusterRole|Role) "([^"]+)")?`)
+
+// rbacNames gives each name through redact.RBACName
+func rbacNames(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = redact.RBACName(n)
+	}
+	return out
 }
 
 // bindingRef finds the binding in what grantedBy gave back, like ClusterRoleBinding "acme-admin" of ClusterRole "cluster-admin"
@@ -398,6 +421,9 @@ type ExcessPermissionError struct {
 
 // maxMessage is the most of the message kept, Kubernetes keeps 4096 bytes of a termination message
 const maxMessage = 4000
+
+// OwnText says the error's text is SetDrift's own words, the permissions the review gave back, by name, and how to take each away, so errclass.Replace keeps it
+func (e *ExcessPermissionError) OwnText() {}
 
 // Error says what the agent can do that it never needs, grouped by what grants it, and how to take each away
 func (e *ExcessPermissionError) Error() string {
@@ -421,8 +447,9 @@ func (e *ExcessPermissionError) Error() string {
 			order = append(order, g)
 		}
 		where := "in every namespace"
+		// invoking redact.RBACName on each name the review gave, a role's author picked them, its defined in pkg/redact/errtext.go
 		if x.Namespace != "" {
-			where = "in namespace " + x.Namespace
+			where = "in namespace " + redact.RBACName(x.Namespace)
 		}
 		i := slices.IndexFunc(by[g], func(s *scope) bool { return s.where == where })
 		if i < 0 {
@@ -430,18 +457,22 @@ func (e *ExcessPermissionError) Error() string {
 			i = len(by[g]) - 1
 		}
 		sc := by[g][i]
-		res := strings.TrimPrefix(x.Group+"/"+x.Resource, "/")
+		res := strings.TrimPrefix(redact.RBACName(x.Group)+"/"+redact.RBACName(x.Resource), "/")
 		if _, ok := sc.verbs[res]; !ok {
 			sc.resources = append(sc.resources, res)
 		}
-		if !slices.Contains(sc.verbs[res], x.Verb) {
-			sc.verbs[res] = append(sc.verbs[res], x.Verb)
+		if verb := redact.RBACName(x.Verb); !slices.Contains(sc.verbs[res], verb) {
+			sc.verbs[res] = append(sc.verbs[res], verb)
 		}
 	}
+	// where each remedy starts and ends, so cutting the message never cuts a command short, which could name another object
+	var remedies [][2]int
 	for _, g := range order {
 		b.WriteString(" ")
 		// invoking remedy to say how to take the grant away, its defined below
-		b.WriteString(remedy(g, who))
+		start := b.Len()
+		b.WriteString(remedy(g, who, e.Namespace, e.ServiceAccount))
+		remedies = append(remedies, [2]int{start, b.Len()})
 		b.WriteString(" It grants")
 		for i, sc := range by[g] {
 			if i > 0 {
@@ -459,25 +490,75 @@ func (e *ExcessPermissionError) Error() string {
 	b.WriteString(" The agent checks again when it restarts.")
 	msg := b.String()
 	if len(msg) > maxMessage {
-		msg = msg[:maxMessage-3] + "..."
+		cut := maxMessage - 3
+		for _, r := range remedies {
+			if cut > r[0] && cut < r[1] {
+				cut = r[0]
+			}
+		}
+		msg = msg[:cut] + "..."
 	}
 	return msg
 }
 
-// remedy takes what grants a permission and says how to remove it
-func remedy(grantedBy, who string) string {
+// remedy takes what grants a permission, who holds it and the agent's namespace and ServiceAccount, and says how to remove it, always with a command someone can run
+// each command is safe to paste, it names exactly the binding it means, a RoleBinding with its namespace, every word quoted for the shell, else it finds the binding first
+// one whose name was left out, as it looked like a credential, is found by the ServiceAccount it binds, with kubectl's wide listing, which names each binding's ServiceAccounts
+func remedy(grantedBy, who, namespace, serviceAccount string) string {
 	m := bindingRef.FindStringSubmatch(grantedBy)
 	switch {
 	case m == nil && grantedBy == "":
 		return "Something other than an RBAC binding grants it, like the cluster's webhook authorizer; remove " + who + " from it."
 	case m == nil:
 		return "Remove " + who + " from what grants it: " + grantedBy + "."
-	case m[1] == "ClusterRoleBinding":
-		return fmt.Sprintf("Remove %s from %s (kubectl delete clusterrolebinding %s, if nothing else needs it).", who, grantedBy, m[2])
 	}
-	name, ns, _ := strings.Cut(m[2], "/")
-	return fmt.Sprintf("Remove %s from %s (kubectl -n %s delete rolebinding %s, if nothing else needs it).", who, grantedBy, ns, name)
+	kind, name, ns := "clusterrolebinding", m[2], ""
+	if m[1] == "RoleBinding" {
+		kind = "rolebinding"
+		name, ns, _ = strings.Cut(m[2], "/")
+		// checking if the namespace is one Kubernetes can have, if not, or it was left out, no command names it
+		if !namespaceName.MatchString(ns) {
+			ns = ""
+		}
+	}
+	if name == redact.NameLeftOut {
+		name = ""
+	}
+	kubectl := "kubectl"
+	if ns != "" {
+		kubectl += " -n " + text.ShellQuote(ns)
+	}
+	// checking if the binding can be removed by name, its namespace known when it has one, and the words' redactor leaving the command as it is
+	if name != "" && (kind == "clusterrolebinding" || ns != "") {
+		if cmd := kubectl + " delete " + kind + " " + text.ShellQuote(name); unchanged(cmd + ", if") {
+			return fmt.Sprintf("Remove %s from %s (%s, if nothing else needs it).", who, grantedBy, cmd)
+		}
+		name = ""
+	}
+	find := kubectl + " get " + kind + "s -o wide"
+	// checking if a RoleBinding's namespace was left out, if so every namespace is listed, and the delete says which
+	del := " delete " + kind + " <name>"
+	if kind == "rolebinding" && ns == "" {
+		find += " -A"
+		del += " -n <namespace>"
+	}
+	why := "its name is left out here as it looks like a credential"
+	switch {
+	// checking if the name is known, if so its what the listing is searched for
+	case name != "" && unchanged("grep -w -F -- "+text.ShellQuote(name)+", then run kubectl delete "+kind+" "+text.ShellQuote(name)+" -n <namespace>, if"):
+		why, del = "its namespace is left out here", " delete "+kind+" "+text.ShellQuote(name)+" -n <namespace>"
+		find += " | grep -w -F -- " + text.ShellQuote(name)
+	case serviceAccount != "":
+		find += " | grep -w " + text.ShellQuote(namespace+"/"+serviceAccount)
+	}
+	return fmt.Sprintf("Remove %s from %s; %s, so find it with %s, then run %s%s, if nothing else needs it.", who, grantedBy, why, find, kubectl, del)
 }
+
+// unchanged tells if the words' redactor prints s as it is, a command it would change isnt printed
+func unchanged(s string) bool { return redact.Message(s) == s }
+
+// namespaceName is the shape of a namespace's name, a DNS label
+var namespaceName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // CheckPermissions runs the self-check and records its outcome for the health report
 // it gives back an *ExcessPermissionError when the agent holds more than it needs, and the check's own error when it couldn't run
@@ -530,7 +611,7 @@ func (a *Agent) CheckPermissions(ctx context.Context) error {
 		return nil
 	}
 	refusal := &ExcessPermissionError{Namespace: a.SelfCheck.Namespace, ServiceAccount: a.SelfCheck.ServiceAccount, Excess: excess}
-	a.Log.Error("refused", "error", refusal.Error())
+	a.Log.Error("refused", "error", errorText(refusal))
 	// telling ingest before stopping, so the app can show it, a report that fails changes nothing
 	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

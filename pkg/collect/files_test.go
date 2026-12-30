@@ -331,6 +331,20 @@ func TestFileSourceKustomizeRefused(t *testing.T) {
 	}
 }
 
+// check that a Kustomization over the manifest file cap is refused with a KustomizeError naming its directory, before its read into memory
+func TestFileSourceKustomizeTooLarge(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"settings.yaml": configMap, "kustomization.yaml": "namePrefix: shop-\n"})
+	// truncating it past the cap, sparse so it takes no space
+	if err := os.Truncate(filepath.Join(dir, "kustomization.yaml"), 65<<20); err != nil {
+		t.Fatal(err)
+	}
+	_, err := collect.FileSource{Dir: dir, Build: kbuild.Build}.Collect(context.Background())
+	var kerr *collect.KustomizeError
+	if !errors.As(err, &kerr) || kerr.Dir != dir || !strings.Contains(err.Error(), "more than a manifest file can be") {
+		t.Errorf("got %v, want a KustomizeError for its size", err)
+	}
+}
+
 // check that a build kustomize refuses, a missing file or a plugin, stops the read with the kind of failure and the real directory
 func TestFileSourceKustomizeBuildFails(t *testing.T) {
 	// building each Kustomization in its own subtest

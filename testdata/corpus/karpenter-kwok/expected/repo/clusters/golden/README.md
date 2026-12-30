@@ -15,6 +15,10 @@ with `--unmanaged-only` to write just these):
 | (cluster-scoped) | KWOKNodeClass default; Namespace shop; NodePool shop |
 | shop | Deployment web |
 
+**Warnings:**
+
+- 2 objects have no metadata.namespace and are of kinds with no CustomResourceDefinition in the directory (KWOKNodeClass, NodePool), so they're exported as cluster-scoped (SCOPE_UNKNOWN)
+
 ## Applying to a new cluster
 
 RESTORE.md is the full checklist: secrets to fill in, volumes to copy,

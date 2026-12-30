@@ -27,6 +27,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/agent"
 	"setdrift.io/setdrift-engine/internal/discover"
+	"setdrift.io/setdrift-engine/internal/memlimit"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -113,12 +114,14 @@ func main() {
 		return
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	if soft := memlimit.Set(os.Getenv); soft > 0 {
+		log.Info("soft memory limit set from the container's", "bytes", soft)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, o, log); err != nil {
-		log.Error("stopped", "error", err.Error())
-		// the reason goes in the termination message too, so kubectl describe pod shows it beside CrashLoopBackOff; outside a pod theres no file to write
-		_ = os.WriteFile(terminationLog, []byte(err.Error()), 0)
+		// the reason goes in the termination message too, so kubectl describe pod shows it beside CrashLoopBackOff; outside a pod theres no file to write, invoking stopped, its defined below
+		stopped(log, terminationLog, err)
 		os.Exit(1)
 	}
 }
@@ -218,7 +221,7 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 			// forgetting the types read so far, so the watch and the capture both see ones added since, like a new CRD
 			dc.Invalidate()
 			if err := w.Start(ctx); err != nil {
-				log.Warn("watch refresh failed", "error", err.Error())
+				log.Warn("watch refresh failed", "error", redact.Scrub(err))
 			}
 		},
 	}
@@ -243,7 +246,7 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 		srv := &http.Server{Addr: o.metricsAddr, Handler: metricsMux(a), ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Error("metrics", "error", err.Error())
+				log.Error("metrics", "error", redact.Scrub(err))
 			}
 		}()
 		defer func() { _ = srv.Close() }()
@@ -334,11 +337,18 @@ func gate(o options, log *slog.Logger) (*agent.Gate, error) {
 	g.TokenFile = o.gateToken
 	// the same exit as the permissions check: the reason in the log and the termination message, and a non-zero status
 	g.Stop = func(err error) {
-		log.Error("stopped", "error", err.Error())
-		_ = os.WriteFile(terminationLog, []byte(err.Error()), 0)
+		stopped(log, terminationLog, err)
 		os.Exit(1)
 	}
 	return g, nil
+}
+
+// stopped logs why the agent stopped and writes it to the termination message file, each error in it an API server, a webhook or the network gave in its class and structure, never its text
+// invoking redact.Scrub, its defined in pkg/redact/errtext.go
+func stopped(log *slog.Logger, file string, err error) {
+	text := redact.Scrub(err)
+	log.Error("stopped", "error", text)
+	_ = os.WriteFile(file, []byte(text), 0)
 }
 
 // waitForPolicy checks the collector's NetworkPolicy until the check can tell: it gives back an error when the policy isn't enforced, and waits while the gatekeeper can't be reached, which proves nothing either way
@@ -352,7 +362,7 @@ func waitForPolicy(ctx context.Context, g *agent.Gate, log *slog.Logger) error {
 		if errors.Is(err, agent.ErrPolicyNotEnforced) || ctx.Err() != nil {
 			return err
 		}
-		log.Warn("waiting for the gatekeeper before reading anything", "error", err.Error())
+		log.Warn("waiting for the gatekeeper before reading anything", "error", redact.Scrub(err))
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

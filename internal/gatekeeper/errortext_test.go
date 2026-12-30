@@ -77,7 +77,7 @@ func TestHealthHeaderCredentialNotLogged(t *testing.T) {
 		if strings.Contains(r.log.String(), token) || strings.Contains(r.log.String(), "acme"+"ZZZZ") {
 			t.Fatalf("the token was logged:\n%s", r.log)
 		}
-		if !strings.Contains(r.log.String(), "health report failed") || !strings.Contains(r.log.String(), "malformed MIME header: missing colon: (what the server sent, left out)") {
+		if !strings.Contains(r.log.String(), "health report failed") || !strings.Contains(r.log.String(), "transport connection broken: error (textproto.ProtocolError)") {
 			t.Fatalf("want the warning with the header line cut:\n%s", r.log)
 		}
 	}

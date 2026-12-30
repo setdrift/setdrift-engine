@@ -22,6 +22,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/profile"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -494,14 +495,10 @@ func strs(v any) []string {
 	return nil
 }
 
-// short gives back an AWS error's code and message, without the request ids that make every error look different
+// short gives back the error as its structure alone, a cloud's error as its HTTP status and the service's code, never the message the service sent, which can quote what was asked for
+// invoking redact.Scrub, its defined in pkg/redact/errtext.go
 func short(err error) string {
-	var api smithy.APIError
-	// checking if its an AWS API error, if so only its code and message are kept
-	if errors.As(err, &api) {
-		return api.ErrorCode() + ": " + api.ErrorMessage()
-	}
-	return err.Error()
+	return redact.Scrub(err)
 }
 
 // eksNetwork takes the cluster as DescribeCluster gave it and gives back what it says about the network, for the profile

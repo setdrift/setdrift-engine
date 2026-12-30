@@ -29,7 +29,7 @@ func (a *Agent) blankReported(ctx context.Context, s *snapshotv1alpha1.Snapshot)
 	n, err := redact.BlankReported(s, values)
 	// logging counts only, never a field's value
 	if err != nil {
-		a.Log.Warn("a reported value could not be blanked", "error", err)
+		a.Log.Warn("a reported value could not be blanked", "error", errorText(err))
 	}
 	if n > 0 {
 		a.Log.Info("reported values blanked", "fields", n)
