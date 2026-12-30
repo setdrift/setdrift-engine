@@ -360,9 +360,14 @@ func TestIngestSendRetryAfter(t *testing.T) {
 		least, most time.Duration
 	}{
 		{http.StatusTooManyRequests, "900", 900 * time.Second, 990 * time.Second},
-		{http.StatusServiceUnavailable, now.Add(10 * time.Minute).UTC().Format(http.TimeFormat), 10*time.Minute - time.Second, 11 * time.Minute},
+		{http.StatusServiceUnavailable, "in 10 minutes", 10*time.Minute - time.Second, 11 * time.Minute},
 		{http.StatusServiceUnavailable, "", minBackoff / 2, minBackoff},
 	} {
+		// past the last case's wait, which the client holds to whatever the agent's own timer says
+		now = now.Add(time.Hour)
+		if c.header == "in 10 minutes" {
+			c.header = now.Add(10 * time.Minute).UTC().Format(http.TimeFormat)
+		}
 		fake.Mu.Lock()
 		fake.Status, fake.RetryAfter = c.status, c.header
 		fake.Mu.Unlock()
