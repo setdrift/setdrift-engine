@@ -18,6 +18,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
@@ -218,7 +219,8 @@ func TestGzippedWordsBounded(t *testing.T) {
 			v.WriteString(word + " ")
 		}
 		start := time.Now()
-		o := configMapWith(t, map[string]any{"words": v.String()}, nil)
+		var o *resource.Object
+		testguard.Run(t, 512<<20, 10*time.Second, func() { o = configMapWith(t, map[string]any{"words": v.String()}, nil) })
 		if took := time.Since(start); took > 10*time.Second {
 			t.Errorf("%s: took %s", name, took)
 		}

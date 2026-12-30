@@ -120,8 +120,8 @@ func TestCheckReadBound(t *testing.T) {
 		one := clean(func(s *snapshotv1alpha1.Snapshot) { s.Resources = []*snapshotv1alpha1.Resource{make(t, 0)} })
 		b := body(t, one)
 		g := guarded(t, oneCeiling, oneTime)
-		_, v, read := check(g.ctx, b, now)
-		t.Logf("%s: the heap grew %d MiB at most", name, g.stop(t)>>20)
+		_, v, read := check(g.Ctx, b, now)
+		t.Logf("%s: the heap grew %d MiB at most", name, g.Stop(t)>>20)
 		if v != nil {
 			t.Fatalf("%s manifest: %v", name, v)
 		}

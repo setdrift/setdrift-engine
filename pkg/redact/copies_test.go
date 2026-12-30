@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"setdrift.io/setdrift-engine/internal/leakfixture"
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -336,7 +337,10 @@ func TestDecodeFanOutBounded(t *testing.T) {
 		"metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": map[string]any{
 			"shop.example.com/state": bomb, "shop.example.com/owner": "team-web"}}})
 	var o *resource.Object
-	took, alloc := spent(func() { o = process(t, in) })
+	var took time.Duration
+	var alloc uint64
+	// under a hard ceiling, so if the shared budget regresses the test fails in seconds rather than decoding gigabytes
+	testguard.Run(t, 512<<20, 10*time.Second, func() { took, alloc = spent(func() { o = process(t, in) }) })
 	if took > 5*time.Second || alloc > 256<<20 {
 		t.Errorf("took %s and allocated %d MiB", took, alloc>>20)
 	}

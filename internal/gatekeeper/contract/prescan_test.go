@@ -112,8 +112,8 @@ func TestPrescanGuess(t *testing.T) {
 			one := clean(func(s *snapshotv1alpha1.Snapshot) { s.Resources = []*snapshotv1alpha1.Resource{c.make(t, 0)} })
 			b := body(t, one)
 			g := guarded(t, oneCeiling, oneTime)
-			_, v, read := check(g.ctx, b, now)
-			t.Logf("the heap grew %d MiB at most", g.stop(t)>>20)
+			_, v, read := check(g.Ctx, b, now)
+			t.Logf("the heap grew %d MiB at most", g.Stop(t)>>20)
 			if v != nil {
 				t.Fatalf("one manifest: %v", v)
 			}
@@ -158,9 +158,9 @@ func TestPrescanRefusesCrafted(t *testing.T) {
 	b := body(t, crafted)
 	g := guarded(t, craftedCeiling, craftedTime)
 	start := time.Now()
-	_, v, _ := check(g.ctx, b, now)
+	_, v, _ := check(g.Ctx, b, now)
 	took := time.Since(start)
-	t.Logf("the heap grew %d MiB at most, its ceiling is %d MiB", g.stop(t)>>20, craftedCeiling>>20)
+	t.Logf("the heap grew %d MiB at most, its ceiling is %d MiB", g.Stop(t)>>20, craftedCeiling>>20)
 	if v == nil || v.Rule != RuleCostly || !v.Refuse() || v.Retry() {
 		t.Fatalf("got %v, want %s", v, RuleCostly)
 	}
