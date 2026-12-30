@@ -99,6 +99,7 @@ func TestQuotedURLKept(t *testing.T) {
 
 // check that values dense with quotes, colons and @ after one URL start are judged in linear time, a value 8 times longer takes about 8 times as long, a ratio over 24 fails
 func TestQuotedURLLinear(t *testing.T) {
+	heavy(t)
 	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
 	// judge gives back judging a value of n units, timed by the CPU it takes, so a busy machine doesnt stretch it
 	judge := func(unit string, n int) func() {

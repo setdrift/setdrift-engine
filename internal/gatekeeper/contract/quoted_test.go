@@ -98,6 +98,7 @@ func TestDetectURLAfterUserAt(t *testing.T) {
 
 // check that strings dense with quotes, colons and @ after one URL start are judged in linear time, as the collector's test has them
 func TestDetectQuotedURLLinear(t *testing.T) {
+	heavy(t)
 	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
 	// detecting gives back detecting on a string of n units, timed by the CPU it takes, so a busy machine doesnt stretch it
 	detecting := func(unit string, n int) func() {
