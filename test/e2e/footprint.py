@@ -53,6 +53,15 @@ def load(path, default=None):
     return json.loads(text)
 
 
+def text_lines(path):
+    """takes a text file and gives back its lines that aren't empty, none for a file that isn't there"""
+    try:
+        with open(path) as f:
+            return [line.rstrip("\n") for line in f if line.strip()]
+    except OSError:
+        return []
+
+
 def lines_of(path):
     """takes a JSON lines file and gives back its records, skipping a line cut short"""
     out = []
@@ -286,6 +295,31 @@ def cadvisor(path):
     return out
 
 
+# the lists every inventory reads, by the file footprint.sh writes each to; one missing wasn't read
+INVENTORY_LISTS = ("namespaces", "clusterroles", "clusterrolebindings", "crds", "validatingwebhookconfigurations", "mutatingwebhookconfigurations",
+                   "validatingadmissionpolicies", "validatingadmissionpolicybindings", "priorityclasses", "pvs", "nodes", "roles", "rolebindings")
+# the lists no cluster has empty, whatever is installed: its namespaces, the system roles and bindings Kubernetes makes, and a node
+NEVER_EMPTY = ("namespaces", "clusterroles", "clusterrolebindings", "nodes", "roles", "rolebindings")
+
+
+def unreadable_of(raw, lists=INVENTORY_LISTS, never_empty=NEVER_EMPTY):
+    """takes a raw folder and gives back what in it couldn't be read: each read footprint.sh marked in unreadable.txt,
+    each list it should have written and didn't, and each list empty that no cluster has empty, so an answer with nothing in it reads as unread"""
+    out = set()
+    try:
+        with open(os.path.join(raw, "unreadable.txt")) as f:
+            out |= {line.strip() for line in f if line.strip()}
+    except OSError:
+        out.add("everything, no record of the reads")
+    for name in lists:
+        d = load(os.path.join(raw, name + ".json"), None)
+        if not isinstance(d, dict) or not isinstance(d.get("items"), list):
+            out.add("%s, no list read" % name)
+        elif name in never_empty and not d["items"]:
+            out.add("%s, an empty list, which no cluster has" % name)
+    return sorted(out)
+
+
 def reduce(raw, label, namespaces_arg, out):
     """takes the raw kubectl output of one moment and writes its inventory"""
     namespaces = [n for n in namespaces_arg.split(",") if n]
@@ -497,6 +531,7 @@ def reduce(raw, label, namespaces_arg, out):
     nodes = items(raw, "nodes")
     inv["nodeArch"] = sorted({(meta(n).get("labels") or {}).get("kubernetes.io/arch", "amd64") for n in nodes}) or ["amd64"]
     inv["metricsAPI"] = os.path.exists(os.path.join(raw, "metrics-api"))
+    inv["unreadable"] = unreadable_of(raw)
     # written beside and moved into place, so a stopped reduce never leaves half an inventory
     with open(out + ".part", "w") as f:
         json.dump(inv, f, indent=1, sort_keys=True)
@@ -766,6 +801,7 @@ def inv_totals(inv):
         "limits_cpu_m": round(sum(pod_need(p, "limits", "cpu_m") for p in pods), 1),
         "limits_memory_mib": round(sum(pod_need(p, "limits", "memory_mib") for p in pods), 1),
         "containers_without_memory_limit": len([c for c in conts if not c["limits"]["memory_mib"]]),
+        "containers_without_cpu_limit": len([c for c in conts if not c["limits"]["cpu_m"]]),
         "restarts": sum(c["restarts"] for p in inv["pods"] for c in p["containers"] + p["initContainers"]),
         "cluster_roles": len(inv["rbac"]["clusterRoles"]),
         "roles": len(inv["rbac"]["roles"]),
@@ -958,6 +994,7 @@ def aggregate(fp, out):
             imgs[image] = image_size(ref, arch)
         imgs[image]["ref"] = ref
     readable = [v["bytes"] for v in imgs.values() if v.get("readable")]
+    registry_off = bool(os.environ.get("FOOTPRINT_NO_REGISTRY"))
 
     totals.update({
         "job_runs": len(runs),
@@ -969,8 +1006,10 @@ def aggregate(fp, out):
         "job_pod_failures": len([p for p in job_pods if p["phase"] == "Failed" or any((c.get("exitCode") or 0) != 0 for c in p["containers"])]),
         "oom_killed": len(ooms),
         "images": len(imgs),
-        "images_total_mib": round(sum(readable) / 1048576, 1),
     })
+    # the images' total only when every image's size was read, so an image that couldn't be read leaves it unmeasured, never small
+    if imgs and len(readable) == len(imgs):
+        totals["images_total_mib"] = round(sum(readable) / 1048576, 1)
     # restarts during the run: each container's count less what it showed in the first inventory that has its pod,
     # when that inventory is the run's first and so came before it; a pod with no uid can't be shown to be older, so all its restarts count
     first, most = {}, {}
@@ -983,7 +1022,9 @@ def aggregate(fp, out):
     totals["restarts"] = sum(max(most[k] - first[k], 0) for k in most)
     over_kept = [r for i in invs for r in retained(i) if max(r["jobs"], r["pods"]) > r["keeps"]]
     left = lines_of(os.path.join(fp, "leftovers.jsonl"))
-    totals["leftovers"] = sum(len(r.get("objects") or []) for r in left)
+    # only once a leftovers check ran, so a run with none has nothing measured, never 0 left
+    if left:
+        totals["leftovers"] = sum(len(r.get("objects") or []) for r in left)
     rc = rbac_counts(peak["rbac"])
     # a wildcard or write any inventory showed, not only the peak's, so each one that counts is named
     every = [rbac_counts(i["rbac"]) for i in invs]
@@ -1013,6 +1054,11 @@ def aggregate(fp, out):
         "oom_killed": sorted(ooms),
         "containers_ran": ran,
         "secrets_unreadable": sorted({n for i in invs for n in i.get("secretsUnreadable", [])}),
+        # every read that failed or came back empty where no cluster's is, by inventory, every watch that failed and a sampler that stopped early:
+        # what they'd have measured wasn't, so each fails the check
+        "unreadable": sorted({"%s inventory: %s" % (i["label"], u) for i in invs for u in i.get("unreadable", [])} |
+                             {line.strip() for name in ("watch-errors.txt", "sampler-stopped.txt", "failed.txt") for line in text_lines(os.path.join(fp, name))}),
+        "registry_off": registry_off,
         "cronjob_history": {"over_limits": over_kept, "most": max([r for i in invs for r in retained(i)], key=lambda r: max(r["jobs"], r["pods"]), default=None)},
         # each leftovers check: when it ran, which namespaces had just been uninstalled, what it found, and the cloud resources the run's sweeps own
         "leftovers": {"checked": bool(left), "checks": left,
@@ -1049,7 +1095,8 @@ def aggregate(fp, out):
 TOTAL_KEYS = (
     "pods", "finished_pods", "containers", "init_containers", "sidecars", "workloads", "cronjobs", "job_runs", "install_job_runs",
     "cronjob_runs_per_hour", "job_seconds_max", "job_pod_failures", "oom_killed", "requests_cpu_m", "requests_memory_mib", "limits_cpu_m",
-    "limits_memory_mib", "containers_without_memory_limit", "restarts", "images", "images_total_mib", "cluster_roles", "roles", "bindings",
+    "limits_memory_mib", "containers_without_memory_limit", "containers_without_cpu_limit", "restarts", "images", "images_total_mib",
+    "cluster_roles", "roles", "bindings",
     "rbac_rules", "rbac_resources", "rbac_custom_groups", "rbac_wildcards", "rbac_read_wildcards", "rbac_write_verbs", "rbac_aggregated",
     "rbac_unresolved", "service_accounts", "crds", "webhooks", "admission_policies", "admission_policy_bindings", "network_policies",
     "egress_open_peers", "egress_open_pods", "pvcs", "pvc_storage_mib",
@@ -1059,7 +1106,8 @@ TOTAL_KEYS = (
 )
 CONTAINER_ITEM = re.compile(r"^container\.[a-z0-9]([a-z0-9-]*[a-z0-9])?\.((requests|limits)_(cpu_m|memory_mib)|usage_(cpu_(peak|p95|p50)_m|memory_(peak|p95|p50)_mib))$")
 # the items every budget must set, its base section, so a budget can't pass a run by leaving one out
-CORE_KEYS = ("pods", "containers", "requests_cpu_m", "requests_memory_mib", "limits_memory_mib", "containers_without_memory_limit", "images_total_mib",
+CORE_KEYS = ("pods", "containers", "requests_cpu_m", "requests_memory_mib", "limits_memory_mib", "containers_without_memory_limit",
+             "containers_without_cpu_limit", "images_total_mib",
              "cluster_roles", "roles", "bindings", "rbac_rules", "rbac_wildcards", "rbac_write_verbs", "service_accounts", "network_policies",
              "egress_open_peers", "pvcs", "secrets", "configmaps", "services", "crds", "webhooks", "admission_policies", "cloud_resources",
              "oom_killed", "leftovers", "usage_memory_peak_mib")
@@ -1195,6 +1243,7 @@ TABLE = [
     ("cronjob_runs_per_hour", "CronJob runs an hour"), ("install_job_runs", "Other Job runs"), ("job_seconds_max", "Longest Job (s)"),
     ("finished_pods", "Finished pods"), ("restarts", "Restarts"), ("oom_killed", "OOMKilled containers"),
     ("requests_cpu_m", "CPU requested (m)"), ("requests_memory_mib", "Memory requested (MiB)"), ("limits_memory_mib", "Memory limit (MiB)"),
+    ("containers_without_memory_limit", "Containers with no memory limit"), ("containers_without_cpu_limit", "Containers with no CPU limit"),
     ("usage_cpu_peak_m", "CPU used, peak (m)"), ("usage_cpu_p95_m", "CPU used, p95 (m)"), ("usage_cpu_avg_m", "CPU used, average (m)"),
     ("usage_memory_peak_mib", "Memory used, peak (MiB)"), ("usage_memory_p95_mib", "Memory used, p95 (MiB)"), ("usage_memory_avg_mib", "Memory used, average (MiB)"),
     ("cpu_throttled_pct_max", "CPU throttled, most of any container (%)"), ("images_total_mib", "Images, compressed (MiB)"),
@@ -1215,8 +1264,20 @@ def fmt(v):
 
 
 def may_be_missing(item):
-    """tells if a budget item can have nothing measured in a run: usage, with no metrics API, and a container that run didn't install"""
+    """tells if a budget item outside CORE_KEYS can have nothing measured in a run: usage, with no metrics API, and a container that run didn't install;
+    a core item with nothing measured always fails, or warns as a usage item does off kind"""
     return item.startswith("usage_") or item.startswith("container.") or item == "cpu_throttled_pct_max"
+
+
+def why_unmeasured(item, doc):
+    """takes a budget item with nothing measured and the footprint, and gives back why, for the report"""
+    if item == "leftovers":
+        return "; no leftovers check ran, footprint.sh leftovers runs after an uninstall"
+    if item == "images_total_mib":
+        return "; the size of %s couldn't be read" % (", ".join(doc.get("images_skipped") or []) or "any image, none ran")
+    if usage_item(item):
+        return "; " + ((doc.get("usage") or {}).get("note") or "no sample of it")
+    return ""
 
 
 def usage_item(item):
@@ -1246,10 +1307,16 @@ def check(fp_path, budget_path, root, report, diff_out):
             soft = usage_item(item) and cloud != "kind" and item not in own
             if cont is not None and not soft:
                 over.append("%s has a budget and its container ran, but nothing measured it" % item)
-            elif may_be_missing(item):
-                unmeasured.append(item)
-            else:
+            elif item in CORE_KEYS and soft:
+                # a core usage item off kind, where usage isn't calibrated: a warning, as its breach would be
+                near.append("%s has a budget but nothing measured it%s, not yet calibrated on %s so only a warning" % (item, why_unmeasured(item, doc), cloud or "this cloud"))
+            elif item == "images_total_mib" and doc.get("registry_off"):
+                # the registry reads turned off by hand, FOOTPRINT_NO_REGISTRY, as the unit test does: named, never set by a run
+                unmeasured.append(item + " (registry reads off)")
+            elif item in CORE_KEYS or not may_be_missing(item):
                 missing.append(item)
+            else:
+                unmeasured.append(item)
             continue
         v = totals[item]
         # usage is a breach only where it was calibrated: on kind, or on a cloud whose own block sets it
@@ -1264,7 +1331,13 @@ def check(fp_path, budget_path, root, report, diff_out):
         elif limit > 0 and v >= 0.8 * limit and not re.match(r"^container\.[^.]+\.(requests|limits)_", item):
             near.append("%s is %s, %d%% of its budget of %s" % (item, fmt(v), round(100 * v / limit), fmt(limit)))
     for item in missing:
-        over.append("%s has a budget but nothing measured it; only usage and container items may be missing" % item)
+        over.append("%s has a budget but nothing measured it%s" % (item, why_unmeasured(item, doc)))
+    # a run where no SetDrift pod ran in any inventory measured nothing of SetDrift, whatever its zeros say
+    if not totals.get("pods"):
+        over.append("no SetDrift pod was running in any inventory (%s), so nothing of SetDrift was measured" % ", ".join(doc.get("inventories") or []))
+    # a read that failed, a watch that failed or a sampler that stopped early: what it would have measured wasn't
+    if doc.get("unreadable"):
+        over.append("couldn't read, so these weren't measured: " + "; ".join(doc["unreadable"]))
     # sizing: each container's peak at or below 80% of its limit, its request at or above its median use
     sizing = []
     conts = sorted({k.split(".")[1] for k in totals if k.startswith("container.")})
@@ -1366,6 +1439,11 @@ def check(fp_path, budget_path, root, report, diff_out):
     return 3 if over else 0
 
 
+# the lists the cluster stage reads whole, and those of them no cluster has empty: its namespaces and the system bindings Kubernetes makes
+LEFTOVER_LISTS = ("all-namespaces", "all-rolebindings", "all-clusterrolebindings", "all-persistentvolumes")
+LEFTOVER_NEVER_EMPTY = ("all-namespaces", "all-rolebindings", "all-clusterrolebindings")
+
+
 def leftovers(raw, label, scope_arg, run_ns_arg, out):
     """takes the raw lists of the whole cluster after an uninstall and adds a record of what of SetDrift's is still there to leftovers.jsonl:
     anything of SetDrift's in an uninstalled namespace, anywhere a Helm release there made, bound to a ServiceAccount there or claimed from there,
@@ -1432,12 +1510,8 @@ def leftovers(raw, label, scope_arg, run_ns_arg, out):
                     found.add("Secret %s/%s" % (ns, name))
     except OSError:
         pass
-    # Secrets that couldn't be listed as a Table: unknown, so a leftover
-    try:
-        with open(os.path.join(raw, "unreadable.txt")) as f:
-            found |= {"unreadable %s" % line.strip() for line in f if line.strip()}
-    except OSError:
-        found.add("unreadable Secrets, no record of the listing")
+    # whatever couldn't be read, a kind, a namespace's Secrets or discovery, or a list that came back empty where no cluster's is: unknown, so a leftover
+    found |= {"unreadable %s" % u for u in unreadable_of(raw, LEFTOVER_LISTS, LEFTOVER_NEVER_EMPTY)}
     with open(out, "a") as f:
         f.write(json.dumps({"label": label, "at": int(time.time()), "scope": ",".join(scope), "stage": "cluster", "every_run_namespace_gone": everything_gone,
                             "objects": sorted(found)}, sort_keys=True) + "\n")
@@ -1455,6 +1529,9 @@ def ns_leftovers(objects, label, scope_arg, out):
     and prints how many are leftovers; with an out file other than -, adds a record of them to leftovers.jsonl"""
     scope = [n for n in scope_arg.split(",") if n]
     found = set()
+    seen_sa = set()
+    if not scope:
+        found.add("unreadable, no namespace named to check")
     with open(objects) as f:
         for line in f:
             cols = line.split()
@@ -1462,11 +1539,19 @@ def ns_leftovers(objects, label, scope_arg, out):
                 continue
             if cols[0] == "UNREADABLE" or len(cols) < 3:
                 found.add("unreadable " + " ".join(cols[1:]))
+                if len(cols) >= 3 and cols[1] == "ServiceAccount":
+                    seen_sa.add(cols[2])
                 continue
             kind, ns, name = cols[0], cols[1], cols[2]
+            if (kind, name) == ("ServiceAccount", "default"):
+                seen_sa.add(ns)
             if kind == "Event" or (kind, name) in NS_OWN:
                 continue
             found.add("%s %s/%s" % (kind, ns, name))
+    # every namespace has its default ServiceAccount until it's deleted, so a namespace listed without one wasn't read, or was gone already
+    for ns in scope:
+        if ns not in seen_sa:
+            found.add("unreadable %s, no default ServiceAccount listed, so nothing in it was read" % ns)
     if out != "-":
         with open(out, "a") as f:
             f.write(json.dumps({"label": label, "at": int(time.time()), "scope": ",".join(scope), "stage": "namespace",

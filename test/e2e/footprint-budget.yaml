@@ -1,9 +1,12 @@
 # the most SetDrift may put on or ask of a cluster in an e2e run, read by footprint.sh end
 # one item a line, item: number; an item over its number fails the run, one at 80% or more of it warns
 # every item must be one footprint.py measures, set once, and the core items footprint.py names in CORE_KEYS must all be set;
-# an item with nothing measured fails the run, except a usage item, like usage on a cluster with no metrics API, which is named in the report;
+# an item with nothing measured fails the run, a core item always, and outside them only a usage item, like usage on a cluster with no metrics API,
+# is named in the report instead; a core usage item with nothing measured only warns on a cloud whose block doesn't set it, as its breach would;
 # a container.<name>.<item> line must name a container that ran, and fails when it ran and nothing measured the item, unless the item is usage
 # on a cloud whose block doesn't set it
+# a read footprint.sh couldn't make, or that came back empty where no cluster's is, a watch that failed, a sampler that stopped early,
+# or a run with no SetDrift pod in any inventory fails the run whatever this says
 # kind:, eks:, aks: and gke: open a block of that cloud's own numbers, indented, which replace the ones above on that cloud
 # usage items fail only on kind, or on a cloud whose block sets them; elsewhere they warn until a cloud run calibrates them
 # allow <item>: <name> ... leaves objects out of that count by name, a * matching any part; a name with a / matches namespace/name
@@ -39,8 +42,9 @@ leftovers: 0
 requests_cpu_m: 90
 requests_memory_mib: 256
 limits_memory_mib: 1400
-# every container sets a memory limit
+# every container sets a memory limit and a CPU limit
 containers_without_memory_limit: 0
+containers_without_cpu_limit: 0
 
 # what they use, summed over SetDrift's containers at each sample: kind peaked at 12m to 21m and 239 MiB over three runs on a near-empty cluster
 # the agent's memory grows with the objects it reads, so these get the widest margin

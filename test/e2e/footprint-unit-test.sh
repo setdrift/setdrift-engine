@@ -62,6 +62,11 @@ if [[ -f $FAKE_DIR/hang && $* != *"/readyz"* ]]; then
   echo "Unable to connect to the server: dial tcp 10.0.0.1:443: i/o timeout" >&2
   exit 1
 fi
+# with a fail-<word> file, a call naming that word fails as an API error would; with unserved-<kind>, a list of that kind isn't served
+for a in "$@"; do
+  [[ ! -f $FAKE_DIR/fail-$a ]] || { echo "Error from server (InternalError): an error on the server (\"\") has prevented the request from succeeding" >&2; exit 1; }
+  [[ ! -f $FAKE_DIR/unserved-$a ]] || { echo "error: the server doesn't have a resource type \"$a\"" >&2; exit 1; }
+done
 ns=""
 if [[ $1 == -n ]]; then ns=$2; shift 2; fi
 # with an uninstalled file, as after helm uninstall, the release namespace has no pods
@@ -70,7 +75,7 @@ pods=$FAKE_DIR/ns-pods.json
 # with a wiped file, as after an uninstall and its cleanup, only kube-system is left, and the whole cluster's lists answer from left-<kind> files
 if [[ -f $FAKE_DIR/wiped ]]; then
   case "$*" in
-    "get namespaces -o json") echo '{"items": [{"kind": "Namespace", "metadata": {"name": "kube-system"}}, {"kind": "Namespace", "metadata": {"name": "shop"}}'"$([[ ! -f $FAKE_DIR/ns-left ]] || echo ', {"kind": "Namespace", "metadata": {"name": "setdrift"}}')"']}'; exit 0 ;;
+    "get namespaces -o json") [[ ! -f $FAKE_DIR/ns-empty ]] || { echo '{"items": []}'; exit 0; }; echo '{"items": [{"kind": "Namespace", "metadata": {"name": "kube-system"}}, {"kind": "Namespace", "metadata": {"name": "shop"}}'"$([[ ! -f $FAKE_DIR/ns-left ]] || echo ', {"kind": "Namespace", "metadata": {"name": "setdrift"}}')"']}'; exit 0 ;;
     "get "*" -A -o json" | "get "*" -o json") f=$FAKE_DIR/left-$2.json; [[ -f $f ]] && cat "$f" || echo '{"items":[]}'; exit 0 ;;
   esac
 fi
@@ -82,8 +87,12 @@ fi
 case "$*" in
   "get --raw /apis/metrics.k8s.io/v1beta1") [[ -f $FAKE_DIR/metrics ]] && echo '{}' || { echo 'Error from server (NotFound)' >&2; exit 1; } ;;
   "get --raw /readyz") [[ ! -f $FAKE_DIR/down ]] || { echo 'connection refused' >&2; exit 1; } ;;
-  "get --raw /api/v1/nodes/node-1/proxy/metrics/cadvisor") cat "$FAKE_DIR/cadvisor.txt" ;;
-  "api-resources --namespaced -o name") printf 'pods\nconfigmaps\n' ;;
+  "get --raw /api/v1/nodes/node-1/proxy/metrics/cadvisor") [[ ! -f $FAKE_DIR/cadvisor-fail ]] || exit 1; cat "$FAKE_DIR/cadvisor.txt" ;;
+  # with api-res-partial, a group that isn't a cloud operator's can't be read, as with a metrics-server not up; with api-res-fail, none can
+  "api-resources --namespaced -o name")
+    [[ ! -f $FAKE_DIR/api-res-fail ]] || { echo 'Unable to connect to the server: EOF' >&2; exit 1; }
+    printf 'pods\nconfigmaps\n'
+    [[ ! -f $FAKE_DIR/api-res-partial ]] || { echo 'error: unable to retrieve the complete list of server APIs: metrics.k8s.io/v1beta1: the server is currently unable to handle the request' >&2; exit 1; } ;;
   "get namespace kube-system -o jsonpath={.metadata.uid}") cat "$FAKE_DIR/uid" ;;
   "get namespace "*) [[ $3 == setdrift ]] || { echo "Error from server (NotFound): namespaces \"$3\" not found" >&2; exit 1; } ;;
   "top pod -n setdrift --containers --no-headers") [[ -f $FAKE_DIR/metrics ]] && cat "$FAKE_DIR/top.txt" || exit 1 ;;
@@ -93,6 +102,7 @@ case "$*" in
     jq '.items[]' "$FAKE_DIR/ns-jobs.json"
     [[ ! -f $FAKE_DIR/watch-jobs.json ]] || jq '.items[]' "$FAKE_DIR/watch-jobs.json" ;;
   "get pods --watch -o json")
+    [[ ! -f $FAKE_DIR/watch-fail ]] || { echo 'Error from server (Forbidden): pods is forbidden' >&2; exit 1; }
     [[ $ns == setdrift && -f $FAKE_DIR/watch-pods.json ]] || exit 0
     jq '.items[]' "$FAKE_DIR/watch-pods.json" ;;
   "get pods -o json") [[ -s $pods ]] && cat "$pods" || echo '{"items":[]}' ;;
@@ -133,6 +143,12 @@ class H(http.server.BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query); accept = self.headers.get("Accept", "")
         with open(os.path.join(D, "proxy-calls"), "a") as f: f.write("%s accept=%s\n" % (self.path, accept))
         if os.path.exists(os.path.join(D, "hang")): import time; time.sleep(float(open(os.path.join(D, "hang")).read()))
+        # with proxy-slow, every answer takes that many seconds; with apis-fail, the list of groups fails; with group-fail-<group>, that group's kinds
+        if os.path.exists(os.path.join(D, "proxy-slow")): import time; time.sleep(float(open(os.path.join(D, "proxy-slow")).read()))
+        if u.path == "/apis" and os.path.exists(os.path.join(D, "apis-fail")):
+            return self.send(500, {"kind": "Status", "code": 500})
+        if u.path.startswith("/apis/") and os.path.exists(os.path.join(D, "group-fail-" + u.path.split("/")[2])):
+            return self.send(500, {"kind": "Status", "code": 500})
         if u.path == "/api/v1":
             return self.send(200, {"resources": [{"name": r, "kind": k, "namespaced": n, "verbs": ["create", "list"]} for r, k, n in CORE] + [{"name": "pods/log", "kind": "Pod", "namespaced": True, "verbs": ["get"]}]})
         if u.path == "/apis":
@@ -286,6 +302,9 @@ container_cpu_cfs_throttled_periods_total{container="agent",namespace="setdrift"
 container_cpu_cfs_throttled_periods_total{container="web",namespace="shop",pod="web-1"} 400
 container_memory_usage_bytes{container="agent",namespace="setdrift",pod="acme-7d9"} 1
 TXT
+cat >"$fake/nodes.json" <<'JSON'
+{"items": [{"metadata": {"name": "node-1", "labels": {"kubernetes.io/arch": "amd64"}}}]}
+JSON
 echo 11111111-aaaa-bbbb-cccc-000000000001 >"$fake/uid"
 touch "$fake/metrics"
 
@@ -302,6 +321,7 @@ open('$budget', 'a').write(''.join('%s: 100000\\n' % k for k in f.CORE_KEYS if k
 stamp() { printf '20261229T1200%02dZ' "$1"; }
 # run_once takes a run folder name and a budget, begins, marks, waits for samples and ends, and gives back end's status
 # a third argument names a command run between begin and the mark, as an install would change the cluster there
+# the run's leftovers check is the record of a clean one, as the leftovers tests below make, unless NO_LEFTOVERS is set
 run_once() {
   local keep=$tmp/runs/$1
   FOOTPRINT_BUDGET=$2
@@ -309,6 +329,7 @@ run_once() {
   fp begin --context kind-shop --namespaces setdrift,setdrift-agent --keep "$keep" --cloud kind --cluster sd-footprint-1229120000 2>/dev/null
   [[ -z ${3:-} ]] || "$3"
   fp mark after-install --keep "$keep" 2>/dev/null
+  [[ -n ${NO_LEFTOVERS:-} ]] || echo '{"label": "leftovers-1", "at": 1, "scope": "setdrift", "stage": "cluster", "objects": []}' >>"$keep/footprint/leftovers.jsonl"
   sleep 3
   fp end --keep "$keep" 2>"$tmp/end.err"
 }
@@ -343,8 +364,8 @@ expect "jobs: the CronJob's two runs, the install Job and the hook Job only the 
 expect "the hook Job's pod: its end state and how long it ran" t '.workloads.job_pods == [{"name": "setdrift/acme-hook-q8", "job": "acme-hook", "phase": "Succeeded", "containers": [{"name": "hook", "reason": "Completed", "exitCode": 0}], "seconds": 3}] and .totals.job_seconds_max == 3 and .totals.job_pod_failures == 0'
 expect "CronJob runs an hour count over at least an hour" t '.totals.cronjob_runs_per_hour == 2'
 expect "the CronJob kept 2 Jobs, within the 5 its default history limits keep" t '.totals.jobs_retained_max == 2 and (.cronjob_history.over_limits | length) == 0 and .cronjob_history.most.keeps == 5'
-expect "no leftovers check ran" t '.leftovers.checked | not'
-expect "and the report says so" grep -q 'No leftovers check ran' "$tmp/end.err"
+expect "its clean leftovers check counts 0 left" t '.leftovers.checked and .totals.leftovers == 0'
+expect "nothing was unreadable" t '.unreadable == []'
 expect "usage is sampled, peak 15m and 60 MiB" t '.usage.measured and .usage.samples >= 1 and .totals.usage_cpu_peak_m == 15 and .totals.usage_memory_peak_mib == 60 and .totals.usage_memory_p95_mib == 60'
 expect "each container's peak, p95 and median" t '.totals["container.agent.usage_memory_peak_mib"] == 40 and .totals["container.agent.usage_memory_p50_mib"] == 40 and .totals["container.gatekeeper.usage_cpu_p95_m"] == 3'
 expect "CPU throttling from cAdvisor, the most of any container, only SetDrift's namespaces" t '.totals.cpu_throttled_pct_max == 25 and (.throttling | keys) == ["setdrift/acme-7d9/agent", "setdrift/acme-7d9/gatekeeper"]'
@@ -360,7 +381,9 @@ expect "egress: the allowed flags, = or a value after, not the CA file or the li
 expect "a flag that looks like an address and isn't known is recorded" t '.egress.unknown_flags == ["telemetry-endpoint=collector.shop.example:4317"] and .totals.egress_unknown_flags == 1'
 expect "and the report warns of it" grep -q 'WARNING: flags that look like an address.*telemetry-endpoint' "$tmp/end.err"
 expect "a NetworkPolicy to one address isn't open" t '.totals.egress_open_peers == 0'
-expect "registry reads off, each image says why" t '.totals.images == 2 and (.images_skipped | length) == 2'
+expect "registry reads off, each image says why, and the images' total isn't measured" t '.totals.images == 2 and (.images_skipped | length) == 2 and (.totals | has("images_total_mib") | not) and .registry_off'
+expect "and the report names it" grep -q 'nothing measured this run: .*images_total_mib (registry reads off)' "$tmp/end.err"
+expect "containers with no CPU limit are counted, the agent and the sidecar" t '.totals.containers_without_cpu_limit == 2 and .totals.containers_without_memory_limit == 0'
 expect "the agent's image is read by the digest the node pulled" t '.images["ghcr.io/setdrift/agent:v0.6.1"].ref == "ghcr.io/setdrift/agent@sha256:aa"'
 expect "no cloud resources" t '.totals.cloud_resources == 0'
 expect "run.json and footprint.json name the kind of run, the cluster and its UID" t '.run_kind == "kind-unit" and .cluster == "sd-footprint-1229120000" and .cluster_uid == "11111111-aaaa-bbbb-cccc-000000000001"'
@@ -408,7 +431,7 @@ check_with() {
 }
 rc=0
 check_with 'del(.totals.usage_cpu_p95_m)' 'pods: 3\nusage_cpu_p95_m: 1\n' || rc=$?
-expect "a usage item may have nothing measured, and is named" sh -c "test $rc = 0 && grep -q 'nothing measured this run: usage_cpu_p95_m' '$tmp/check.err'"
+expect "a usage item may have nothing measured, and is named" sh -c "test $rc = 0 && grep -q 'nothing measured this run: .*usage_cpu_p95_m' '$tmp/check.err'"
 rc=0
 check_with 'del(.totals.pods)' 'pods: 3\n' || rc=$?
 expect "any other item with a budget and nothing measured fails" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: pods has a budget but nothing measured it' '$tmp/check.err'"
@@ -422,8 +445,26 @@ rc=0
 check_with 'del(.totals["container.agent.requests_cpu_m"])' 'container.agent.requests_cpu_m: 100\n' || rc=$?
 expect "and so does a request line" test "$rc" = 1
 rc=0
+check_with 'del(.totals.usage_memory_peak_mib)' 'pods: 3\n' || rc=$?
+expect "a core usage item with nothing measured fails on kind" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: usage_memory_peak_mib has a budget but nothing measured it' '$tmp/check.err'"
+rc=0
+check_with 'del(.totals.usage_memory_peak_mib) | .cloud = "eks"' 'pods: 3\n' || rc=$?
+expect "and only warns off kind, where usage isn't calibrated" sh -c "test $rc = 0 && grep -q 'WARNING: usage_memory_peak_mib has a budget but nothing measured it.*not yet calibrated on eks' '$tmp/check.err'"
+rc=0
+check_with '.registry_off = false' 'pods: 3\n' || rc=$?
+expect "the images' total with an image whose size wasn't read fails, unless the registry reads are off by hand" sh -c "test $rc = 1 && grep -q \"OVER BUDGET: images_total_mib has a budget but nothing measured it; the size of .* couldn't be read\" '$tmp/check.err'"
+rc=0
+check_with '.totals.pods = 0' 'pods: 3\n' || rc=$?
+expect "a run with no SetDrift pod in any inventory fails, it measured nothing of SetDrift" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: no SetDrift pod was running in any inventory' '$tmp/check.err'"
+rc=0
+check_with '.unreadable = ["after-install inventory: roles"]' 'pods: 3\n' || rc=$?
+expect "anything unreadable fails the check, by name" sh -c "test $rc = 1 && grep -q \"OVER BUDGET: couldn't read, so these weren't measured: after-install inventory: roles\" '$tmp/check.err'"
+rc=0
+check_with '.' 'containers_without_cpu_limit: 0\n' || rc=$?
+expect "a container with no CPU limit fails a budget of 0, as the repository's sets" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: containers_without_cpu_limit is 2, over its budget of 0' '$tmp/check.err' && grep -qx 'containers_without_cpu_limit: 0' '$here/footprint-budget.yaml'"
+rc=0
 check_with 'del(.totals["container.agent.usage_memory_peak_mib"]) | .cloud = "eks"' 'container.agent.usage_memory_peak_mib: 100\n' || rc=$?
-expect "off kind, where usage isn't calibrated, an unmeasured usage line is only named" sh -c "test $rc = 0 && grep -q 'nothing measured this run: container.agent.usage_memory_peak_mib' '$tmp/check.err'"
+expect "off kind, where usage isn't calibrated, an unmeasured usage line is only named" sh -c "test $rc = 0 && grep -q 'nothing measured this run: .*container.agent.usage_memory_peak_mib' '$tmp/check.err'"
 bud 'pods: 3\npods: 4\n'
 expect "an item set twice fails the check" sh -c "FOOTPRINT_BUDGET='$budget' '$here/footprint.sh' check --keep '$tmp/runs/$r1' 2>&1 | grep -q 'pods is set twice'"
 bud 'eks:\n  pods: 3\n  pods: 4\n'
@@ -562,9 +603,22 @@ expect "fails the run, naming it" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: C
 
 say "leftovers after an uninstall"
 run=kind-left-$(stamp 18)
-cat >"$fake/left-nodes.json" <<'JSON'
+leftrun=$run
+# left_base writes what every cluster has after an uninstall: its node and the system bindings Kubernetes makes, the cluster's own
+left_base() {
+  cat >"$fake/left-nodes.json" <<'JSON'
 {"items": [{"metadata": {"name": "setdrift-e2e-1229-control-plane", "uid": "node-1"}}]}
 JSON
+  cat >"$fake/left-rolebindings.json" <<'JSON'
+{"items": [{"kind": "RoleBinding", "metadata": {"namespace": "kube-system", "name": "system:controller:bootstrap-signer", "uid": "rb-1"},
+  "roleRef": {"kind": "Role", "name": "system:controller:bootstrap-signer"}, "subjects": [{"kind": "ServiceAccount", "namespace": "kube-system", "name": "bootstrap-signer"}]}]}
+JSON
+  cat >"$fake/left-clusterrolebindings.json" <<'JSON'
+{"items": [{"kind": "ClusterRoleBinding", "metadata": {"name": "system:basic-user", "uid": "crb-1"}, "roleRef": {"kind": "ClusterRole", "name": "system:basic-user"},
+  "subjects": [{"kind": "Group", "name": "system:authenticated"}]}]}
+JSON
+}
+left_base
 fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud kind --cluster sd-footprint-1229120000 2>/dev/null
 fp mark after-install --keep "$tmp/runs/$run" 2>/dev/null
 touch "$fake/wiped"
@@ -572,6 +626,7 @@ fp leftovers --keep "$tmp/runs/$run" 2>"$tmp/left.err"
 expect "a clean uninstall leaves nothing" grep -q "nothing of SetDrift's left after uninstalling setdrift" "$tmp/left.err"
 cat >"$fake/left-clusterrolebindings.json" <<'JSON'
 {"items": [{"kind": "ClusterRoleBinding", "metadata": {"name": "acme"}, "roleRef": {"kind": "ClusterRole", "name": "acme"}, "subjects": [{"kind": "ServiceAccount", "namespace": "setdrift", "name": "acme"}]},
+  {"kind": "ClusterRoleBinding", "metadata": {"name": "system:basic-user", "uid": "crb-1"}, "roleRef": {"kind": "ClusterRole", "name": "system:basic-user"}, "subjects": [{"kind": "Group", "name": "system:authenticated"}]},
   {"kind": "ClusterRoleBinding", "metadata": {"name": "shop-admin"}, "roleRef": {"kind": "ClusterRole", "name": "shop-admin"}, "subjects": [{"kind": "User", "name": "shop"}]}]}
 JSON
 cat >"$fake/left-jobs.json" <<'JSON'
@@ -592,6 +647,7 @@ printf 'shop acme-token Opaque
 ' >"$fake/left-secrets-labeled.txt"
 fp leftovers --keep "$tmp/runs/$run" 2>"$tmp/left.err"
 rm -f "$fake"/left-*
+left_base
 touch "$fake/ns-left" "$fake/nsobj-fail-widgets"
 fp leftovers --keep "$tmp/runs/$run" 2>"$tmp/left.err"
 rm -f "$fake/wiped" "$fake/ns-left" "$fake/nsobj-fail-widgets"
@@ -744,6 +800,33 @@ run_once "$run" "$budget" || rc=$?
 cp "$fake/clusterroles.ok" "$fake/clusterroles.json"
 expect "a -roles ClusterRole no Helm release in a release namespace made can't write" sh -c "test $rc = 1 && grep -q 'acme-roles: create rbac.authorization.k8s.io/clusterroles names acme-crds' '$tmp/end.err'"
 
+say "a cluster stage read that fails, comes back empty or runs past its deadline"
+# each read of the cluster stage that fails, or comes back empty where no cluster's is, is marked unreadable, a leftover
+# left_check takes what to set up, runs the cluster stage and prints its record's objects
+left_check() {
+  local keep
+  keep=$tmp/runs/kind-leftfail-$(stamp 19)
+  rm -rf "$keep"
+  mkdir -p "$keep/footprint"
+  cp "$tmp/runs/$leftrun/footprint/run.env" "$tmp/runs/$leftrun/footprint/baseline-uids.txt" "$keep/footprint/"
+  touch "$fake/wiped"
+  "$@"
+  fp leftovers --keep "$keep" 2>/dev/null || true
+  rm -f "$fake/wiped" "$fake/apis-fail" "$fake/group-fail-apps" "$fake/fail-namespaces" "$fake/fail-clusterrolebindings" "$fake/ns-empty" "$fake/proxy-slow"
+  tail -1 "$keep/footprint/leftovers.jsonl" | jq -c '.objects'
+}
+left_has() { left_check "${@:2}" | jq -e --arg want "$1" 'index($want) != null'; }
+expect "a list of groups that can't be read marks discovery unreadable" left_has "unreadable discovery" touch "$fake/apis-fail"
+expect "a group whose kinds can't be read is marked by name" left_has "unreadable the kinds of apps/v1" touch "$fake/group-fail-apps"
+out=$(left_check touch "$fake/fail-namespaces")
+expect "a namespace list that can't be read is unreadable, and the Secrets it would name too" jq -en --argjson o "$out" '($o | index("unreadable namespaces")) and ($o | index("unreadable Secret, no namespace list"))'
+expect "a binding list that can't be read is unreadable" left_has "unreadable clusterrolebindings" touch "$fake/fail-clusterrolebindings"
+expect "a namespace list that comes back empty is unreadable, no cluster has none" left_has "unreadable all-namespaces, an empty list, which no cluster has" touch "$fake/ns-empty"
+t0=$(date +%s)
+out=$(FOOTPRINT_READ_SECONDS=3 left_check sh -c "echo 2 >'$fake/proxy-slow'")
+took=$(($(date +%s) - t0))
+expect "the cluster stage stops reading at FOOTPRINT_READ_SECONDS ($took s), marking what it didn't read" sh -c "test $took -le 12 && jq -en --argjson o '$out' '\$o | map(select(startswith(\"unreadable\"))) | length > 0'"
+
 say "a Secret list that can't be read as a Table"
 touch "$fake/nsobj-fail-secrets"
 run=kind-sec-$(stamp 51)
@@ -752,8 +835,49 @@ run_once "$run" "$budget" || rc=$?
 rm -f "$fake/nsobj-fail-secrets"
 expect "fails the run, the Secrets weren't counted" sh -c "test $rc = 1 && grep -q \"OVER BUDGET: the Secrets of setdrift couldn't be listed\" '$tmp/end.err'"
 
+say "an inventory read that fails or comes back empty, a watch that fails, and a run with no leftovers check"
+bud 'pods: 3\n'
+# inv_run takes a fake file to make between begin and the mark, a run name and what the check must name; the run must fail naming it
+fake_file=""
+make_fake_file() { touch "$fake/$fake_file"; }
+inv_fails() {
+  local rc=0
+  fake_file=$1
+  run=kind-inv-$2
+  run_once "$run" "$budget" make_fake_file || rc=$?
+  rm -f "$fake/$fake_file"
+  test "$rc" = 1 && grep -qF "$3" "$tmp/end.err"
+}
+expect "a cluster list that fails is unreadable and fails the run" inv_fails fail-clusterroles "$(stamp 55)" "after-install inventory: clusterroles"
+expect "and so does one kind in a release namespace" inv_fails fail-configmaps "$(stamp 56)" "after-install inventory: configmaps in setdrift"
+expect "and a node's cAdvisor counters" inv_fails cadvisor-fail "$(stamp 57)" "after-install inventory: the cAdvisor counters of node node-1"
+expect "and the list of kinds the cloud operators' are found in" inv_fails api-res-fail "$(stamp 58)" "after-install inventory: the cloud operators' kinds"
+expect "and a watch that fails" inv_fails watch-fail "$(stamp 59)" "the pods watch in setdrift failed: Error from server (Forbidden)"
+mv "$fake/nodes.json" "$fake/nodes.keep"
+echo '{"items": []}' >"$fake/nodes.json"
+expect "an empty list where no cluster has one, its nodes, is unreadable" inv_fails none "$(stamp 60)" "after-install inventory: nodes, an empty list, which no cluster has"
+mv "$fake/nodes.keep" "$fake/nodes.json"
+run=kind-inv-$(stamp 61)
+rc=0
+fake_file=unserved-validatingadmissionpolicies
+run_once "$run" "$budget" make_fake_file || rc=$?
+rm -f "$fake/$fake_file"
+expect "a kind the cluster doesn't serve is an empty list, not unreadable" sh -c "test $rc = 0 && jq -e '.unreadable == [] and .totals.admission_policies == 0' '$tmp/runs/$run/footprint.json'"
+run=kind-inv-$(stamp 62)
+rc=0
+fake_file=api-res-partial
+run_once "$run" "$budget" make_fake_file || rc=$?
+rm -f "$fake/$fake_file"
+expect "a list of kinds cut short only by a group that isn't a cloud operator's still passes" test "$rc" = 0
+run=kind-inv-$(stamp 63)
+rc=0
+NO_LEFTOVERS=1 run_once "$run" "$budget" || rc=$?
+expect "a run with no leftovers check fails, nothing measured them" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: leftovers has a budget but nothing measured it; no leftovers check ran' '$tmp/end.err'"
+expect "and its total isn't 0, it's not there" t '(.totals | has("leftovers") | not) and (.leftovers.checked | not)'
+
 say "leftovers in the namespace after helm uninstall"
 run=kind-nsleft-$(stamp 52)
+nsrun=$run
 fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud kind --cluster sd-footprint-1229120000 2>/dev/null
 cp "$fake/secrets.txt" "$fake/secrets.keep"
 printf 'setdrift-agent-enrollment Opaque\n' >"$fake/secrets.txt"
@@ -774,6 +898,34 @@ expect "anything else is, by kind, a Helm release Secret too, and a list that ca
 expect "and fails the run" sh -c "test $rc = 1 && grep -q 'OVER BUDGET: left in setdrift after its uninstall' '$tmp/end.err'"
 expect "every call was discovery, a Table with no object, or metadata alone, never of Secrets" sh -c "! grep -Ev -e '^(/api/v1|/apis|/apis/[^/ ]+/[^/ ]+) accept=application/json\$' -e 'includeObject=None accept=application/json;as=Table' '$fake/proxy-calls' | grep -Ev '^/[^ ]*[^s][^ ]* accept=application/json;as=PartialObjectMetadataList' | grep -q . && ! grep -q '/secrets[ ?].*PartialObjectMetadataList' '$fake/proxy-calls'"
 expect "and a kind nothing can create, like PodMetrics, wasn't listed" sh -c "! grep -q '^/apis/metrics.k8s.io/v1beta1/namespaces' '$fake/proxy-calls'"
+
+say "a namespace stage read that fails, finds no default ServiceAccount or runs past its deadline"
+# ns_check takes what to set up, runs the namespace stage on a namespace holding only the test's own objects and prints its record's objects
+ns_check() {
+  local keep
+  keep=$tmp/runs/kind-nsfail-$(stamp 54)
+  rm -rf "$keep"
+  mkdir -p "$keep/footprint"
+  cp "$tmp/runs/$nsrun/footprint/run.env" "$keep/footprint/"
+  cp "$fake/secrets.txt" "$fake/secrets.keep"
+  printf 'setdrift-agent-enrollment Opaque\n' >"$fake/secrets.txt"
+  echo default >"$fake/nsobj-setdrift-serviceaccounts"
+  "$@"
+  FOOTPRINT_LEFTOVER_SECONDS=0 fp leftovers --stage namespace --keep "$keep" --namespaces setdrift 2>/dev/null || true
+  mv "$fake/secrets.keep" "$fake/secrets.txt"
+  rm -f "$fake"/nsobj-* "$fake/apis-fail" "$fake/group-fail-apps" "$fake/proxy-slow"
+  tail -1 "$keep/footprint/leftovers.jsonl" | jq -c '.objects'
+}
+ns_has() { ns_check "${@:2}" | jq -e --arg want "$1" 'index($want) != null'; }
+out=$(ns_check true)
+expect "a namespace with only its default ServiceAccount leaves nothing" test "$out" = "[]"
+expect "a list of groups that can't be read marks discovery unreadable" ns_has "unreadable discovery setdrift" touch "$fake/apis-fail"
+expect "a group whose kinds can't be read is marked by name" ns_has "unreadable kinds-of-apps/v1 setdrift" touch "$fake/group-fail-apps"
+expect "a namespace listed with no default ServiceAccount wasn't read" ns_has "unreadable setdrift, no default ServiceAccount listed, so nothing in it was read" rm -f "$fake/nsobj-setdrift-serviceaccounts"
+t0=$(date +%s)
+out=$(FOOTPRINT_READ_SECONDS=3 ns_check sh -c "echo 2 >'$fake/proxy-slow'")
+took=$(($(date +%s) - t0))
+expect "the namespace stage stops reading at FOOTPRINT_READ_SECONDS ($took s), marking what it didn't read" sh -c "test $took -le 12 && jq -en --argjson o '$out' '\$o | map(select(startswith(\"unreadable\"))) | length > 0'"
 
 say "stopping a process tree, one child ignoring TERM"
 # the functions under test, taken from footprint.sh, and a parent whose child ignores TERM
@@ -798,7 +950,7 @@ SH
 expect "fp_kill_tree stops a parent and a child that ignores TERM, KILL after its grace" bash "$tmp/kill-test.sh" "$tmp/kill-fns.sh" "$tmp/child.pid"
 expect "fp_timeout stops a call past its seconds" bash "$tmp/timeout-test.sh" "$tmp/kill-fns.sh"
 # an end inventory stopped on its deadline while its proxy starts, one that never makes its socket, leaves no socket folder in /tmp
-sed -n '/^fp_proxy_up()/,/^}/p; /^fp_proxy_down()/,/^}/p; /^fp_proxy_dirs_gone()/,/^}/p; /^fp_end_inventory()/,/^}/p' "$here/footprint.sh" >"$tmp/proxy-fns.sh"
+sed -n '/^fp_left()/,/^}/p; /^fp_proxy_up()/,/^}/p; /^fp_proxy_down()/,/^}/p; /^fp_proxy_dirs_gone()/,/^}/p; /^fp_end_inventory()/,/^}/p' "$here/footprint.sh" >"$tmp/proxy-fns.sh"
 cat >"$tmp/proxydir-test.sh" <<'SH'
 set -euo pipefail
 source "$1"
@@ -813,6 +965,19 @@ test -s "$fp_dir/proxy-dirs.txt"
 while read -r d; do test ! -e "$d"; done <"$fp_dir/proxy-dirs.txt"
 SH
 expect "an end inventory stopped on its deadline as its proxy starts leaves no socket folder" bash "$tmp/proxydir-test.sh" "$tmp/kill-fns.sh" "$tmp/proxy-fns.sh" "$tmp/proxydir"
+# rm is a stand-in that only records, so nothing is removed while the lines a folder list could hold are tried
+cat >"$tmp/proxyglob-test.sh" <<'SH'
+set -euo pipefail
+source "$1"
+rm() { echo "$*" >>"$fp_dir/rm.log"; }
+fp_dir=$2
+mkdir -p "$fp_dir"
+: >"$fp_dir/rm.log"
+printf '%s\n' /tmp/fp-proxy.x/../.. /tmp/fp-proxy.Ab12/../../etc /tmp/fp-proxy. /tmp/fp-proxy.Ab12/x /private/tmp/fp-proxy.Ab12 /tmp/fp-proxy.Ab12 >"$fp_dir/proxy-dirs.txt"
+fp_proxy_dirs_gone
+test "$(cat "$fp_dir/rm.log")" = "-rf /tmp/fp-proxy.Ab12"
+SH
+expect "a proxy folder line removes only a folder mktemp named, never one with .. or a / after it" bash "$tmp/proxyglob-test.sh" "$tmp/proxy-fns.sh" "$tmp/proxyglob"
 run=kind-gone-$(stamp 53)
 fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud kind 2>/dev/null
 sampler=$(cat "$tmp/runs/$run/footprint/sampler.pid")
@@ -878,6 +1043,7 @@ sleep 6
 expect "it stops itself, and says why" sh -c "! kill -0 $sampler 2>/dev/null && grep -q \"hasn't answered\" '$tmp/runs/$run/footprint/sampler.log'"
 rm -f "$fake/down"
 FOOTPRINT_BUDGET=$budget fp end --keep "$tmp/runs/$run" 2>/dev/null || true
+expect "and the footprint names the measurement it stopped as unreadable" t '.unreadable | map(select(startswith("the sampler, stopped at"))) | length == 1'
 
 say "a reduce that fails"
 cp "$fake/namespaces.json" "$fake/namespaces.ok"
@@ -889,6 +1055,16 @@ expect "begin fails" test "$rc" != 0
 expect "and remembers no folder" test ! -f "$tmp/runs/footprint-current-setdrift-e2e-broken"
 expect "and leaves no raw folder" sh -c "! ls -d '$tmp'/runs/eks-footprint-*/footprint/raw-* 2>/dev/null"
 rm -rf "$tmp"/runs/eks-footprint-*
+run=kind-markfail-$(stamp 64)
+fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud kind 2>/dev/null
+cp "$fake/namespaces.json" "$fake/namespaces.ok"
+echo '{"items": [' >"$fake/namespaces.json"
+fp mark after-install --keep "$tmp/runs/$run" 2>/dev/null || true
+mv "$fake/namespaces.ok" "$fake/namespaces.json"
+echo '{"label": "leftovers-1", "at": 1, "scope": "setdrift", "stage": "cluster", "objects": []}' >>"$tmp/runs/$run/footprint/leftovers.jsonl"
+rc=0
+FOOTPRINT_BUDGET=$budget fp end --keep "$tmp/runs/$run" 2>"$tmp/end.err" || rc=$?
+expect "a mark that stops with an error fails the check, its inventory measured nothing" sh -c "test $rc = 1 && grep -q \"couldn't read, so these weren't measured: .*the after-install inventory, which stopped with an error\" '$tmp/end.err'"
 
 say "auto folders by cluster, and an end with no begin"
 expect "an end with no begin passes and says so" sh -c "'$here/footprint.sh' end --keep '$tmp/runs/none' 2>&1 | grep -q 'no footprint begun'"

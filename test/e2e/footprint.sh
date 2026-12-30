@@ -24,6 +24,10 @@
 # a Secret is only ever listed as a Table with includeObject=None, through kubectl proxy on a private socket and curl, so no value or annotation
 # crosses the wire; every listing of names alone in the leftovers checks is read the same way
 # end's inventory and the registry reads are best effort, one try per call, and stop at FOOTPRINT_END_SECONDS (120), so a sick cluster never holds up its teardown
+# begin's sweep and each leftovers stage stop reading at FOOTPRINT_READ_SECONDS (300), the namespace stage after its FOOTPRINT_LEFTOVER_SECONDS too;
+# each list not read by then is marked unreadable
+# every read that fails, or comes back empty where no cluster is empty, is marked unreadable, and an unreadable kind fails the check:
+# a check passes only on what it measured
 # FOOTPRINT_BUDGET names another budget file, FOOTPRINT_MAX_HOURS stops a sampler nobody ended (6), FOOTPRINT_UNREACHABLE_SECONDS stops one whose cluster
 # hasn't answered that long (600), FOOTPRINT_NO_REGISTRY=1 skips the image size reads
 # it only reads the cluster, and reads registries only for manifests, never layers
@@ -41,11 +45,19 @@ fp_raw=""
 fp_breach=""
 # fp_cleanup removes it and keeps the script's status, a crash on an unset variable still exits non-zero
 # except for end and check, where anything but a breach is a measurement error, a warning that never fails the run
+# begin, a mark or a leftovers check that stops with an error measured nothing, so it's recorded in failed.txt, which fails the check
 fp_cleanup() {
   local rc=$?
   rc=$(e2e_rc "$rc")
   [[ -z $fp_raw ]] || rm -rf "$fp_raw"
   fp_proxy_down
+  if ((rc != 0)) && [[ -d ${fp_dir:-} ]]; then
+    case ${cmd:-} in
+      begin) echo "the begin inventory or the cluster's baseline, which stopped with an error (status $rc)" >>"$fp_dir/failed.txt" ;;
+      mark) echo "the $label inventory, which stopped with an error (status $rc)" >>"$fp_dir/failed.txt" ;;
+      leftovers) echo "the $fp_stage leftovers check of $fp_scope, which stopped with an error (status $rc)" >>"$fp_dir/failed.txt" ;;
+    esac
+  fi
   if [[ ${cmd:-} == end || ${cmd:-} == check ]] && ((rc != 0)) && [[ -z $fp_breach ]]; then
     say "footprint: WARNING: the measurement stopped with an error (status $rc), the footprint wasn't checked, the run goes on"
     rc=0
@@ -64,14 +76,32 @@ fp_usage() {
   exit 2
 }
 
+# fp_read_deadline, when set, is the Unix time a stage's reads stop at; fp_left takes a number of seconds and prints the fewer of them and the
+# seconds left before it, and fails once it has passed
+fp_read_deadline=""
+fp_left() {
+  local left
+  if [[ -z ${fp_read_deadline:-} ]]; then
+    echo "$1"
+    return 0
+  fi
+  left=$((fp_read_deadline - $(date +%s)))
+  ((left > 0)) || return 1
+  echo $((left < $1 ? left : $1))
+}
+
 # fp_k takes kubectl arguments and runs them against the run's context
 # retried on transient API errors for up to a minute, or with FP_QUICK set, as end does, tried once with a 10 second timeout
-# every try, and the retries together, stop at a deadline of their own, since --request-timeout doesn't bound a dial or a credential plugin
+# every try, and the retries together, stop at a deadline of their own, since --request-timeout doesn't bound a dial or a credential plugin,
+# and at fp_read_deadline
 fp_k() {
+  local secs
   if [[ -n ${FP_QUICK:-} ]]; then
-    fp_timeout 15 kubectl --context "$fp_context" --request-timeout=10s "$@"
+    secs=$(fp_left 15) || return 1
+    fp_timeout "$secs" kubectl --context "$fp_context" --request-timeout=10s "$@"
   else
-    fp_timeout 180 fp_retry_kube "$@"
+    secs=$(fp_left 180) || return 1
+    fp_timeout "$secs" fp_retry_kube "$@"
   fi
 }
 fp_retry_kube() { E2E_RETRY_FIRST_PAUSE=${E2E_RETRY_FIRST_PAUSE:-5} retry kube 60 -- fp_timeout 70 kubectl --context "$fp_context" --request-timeout=60s "$@"; }
@@ -135,10 +165,12 @@ fp_sock=""
 fp_proxy_pid=""
 
 # fp_proxy_up starts kubectl proxy on a socket in a folder only this user reads, for the Table reads curl makes; it refuses every method but GET
-# and gives the proxy 30 seconds to start
+# and gives the proxy 30 seconds to start, fewer when fp_read_deadline comes sooner
 fp_proxy_up() {
-  local left=300
+  local left secs
   [[ -z $fp_proxy_pid ]] || return 0
+  secs=$(fp_left 30) || return 1
+  left=$((secs * 10))
   fp_sock=$(mktemp -d /tmp/fp-proxy.XXXXXX)/api.sock
   # the folder is named in the footprint folder too, so a collection stopped on its deadline, which can't clean up, leaves none
   [[ ! -d ${fp_dir:-} ]] || dirname "$fp_sock" >>"$fp_dir/proxy-dirs.txt"
@@ -168,6 +200,7 @@ fp_proxy_down() {
 fp_get() {
   local max=30
   [[ -z ${FP_QUICK:-} ]] || max=10
+  max=$(fp_left "$max") || return 1
   if [[ -n ${FOOTPRINT_TRACE:-} ]]; then
     # the request and response headers, then the body as it came, whole
     curl -sS -v --fail --max-time "$max" --unix-socket "$fp_sock" -H "Accept: $2" "http://localhost$1" 2>>"$FOOTPRINT_TRACE" | tee -a "$FOOTPRINT_TRACE"
@@ -197,22 +230,34 @@ fp_secrets() {
   fp_table "$path" "$1" Secret | awk '{print $2, $3, $4}'
 }
 
-# fp_list takes a file and kubectl get arguments and writes the list they print, or an empty list when the kind isn't served, like admission policies on an old cluster
+# fp_unreadable takes a raw folder and what couldn't be read there, and records it in unreadable.txt, which fails the check
+fp_unreadable() { echo "$2" >>"$1/unreadable.txt"; }
+
+# fp_list takes a file and kubectl get arguments and writes the list they print, or an empty list when the kind isn't served, like admission
+# policies on an old cluster; a list that fails any other way is written nowhere and marked unreadable
 fp_list() {
-  local out=$1
+  local out=$1 err rc=0
   shift
-  fp_k get "$@" -o json >"$out" 2>/dev/null || echo '{"items":[]}' >"$out"
+  err=$(fp_k get "$@" -o json 2>&1 >"$out") || rc=$?
+  ((rc != 0)) || return 0
+  if [[ $err == *"the server doesn't have a resource type"* ]]; then
+    echo '{"items":[]}' >"$out"
+    return 0
+  fi
+  rm -f "$out"
+  fp_unreadable "$(dirname "$out")" "$1"
 }
 
 # fp_list_meta takes a file and kubectl get arguments and writes the list they print cut to what the leftovers check reads:
 # each object's kind, name, namespace, labels, owners and Helm annotations, a binding's subjects and a volume's claim, never data or a spec
+# a list that can't be read is written nowhere and marked unreadable
 fp_list_meta() {
   local out=$1
   shift
   fp_k get "$@" -o json 2>/dev/null | jq '{items: [.items[] | {kind, metadata: (.metadata | {name, namespace, uid, labels, ownerReferences,
       annotations: ((.annotations // {}) | with_entries(select(.key | startswith("meta.helm.sh/"))))}),
     subjects, roleRef, spec: (if .kind == "PersistentVolume" then {claimRef: .spec.claimRef, csi: {driver: .spec.csi.driver}} else null end)}]}' >"$out" ||
-    echo '{"items":[]}' >"$out"
+    { rm -f "$out"; fp_unreadable "$(dirname "$out")" "$1"; }
 }
 
 # fp_leftovers takes a label and the namespaces just uninstalled and deleted, and records what of SetDrift's is still anywhere on the cluster
@@ -223,6 +268,10 @@ fp_leftovers() {
   fp_raw=$raw
   rm -rf "$raw"
   mkdir -p "$raw"
+  fp_read_deadline=$(($(date +%s) + ${FOOTPRINT_READ_SECONDS:-300}))
+  : >"$raw/secrets.txt"
+  : >"$raw/secrets-labeled.txt"
+  : >"$raw/unreadable.txt"
   # the kinds whose fields tie them to SetDrift, read whole but cut, a binding's subjects and a volume's claim
   fp_list_meta "$raw/all-namespaces.json" namespaces
   fp_list_meta "$raw/all-rolebindings.json" rolebindings -A
@@ -230,39 +279,48 @@ fp_leftovers() {
     fp_list_meta "$raw/all-$kind.json" "$kind"
   done
   # Secrets as Tables only, see fp_table: every one's namespace, name and type, then again for each SetDrift label, so a label marks it;
-  # a namespace whose Secrets can't be read is recorded, and footprint.py counts it as a leftover
-  : >"$raw/secrets.txt"
-  : >"$raw/secrets-labeled.txt"
-  : >"$raw/unreadable.txt"
+  # a namespace whose Secrets can't be read is recorded, and footprint.py counts it as a leftover; with no namespace list, none can be
+  [[ -f $raw/all-namespaces.json ]] || fp_unreadable "$raw" "Secret, no namespace list"
   if fp_proxy_up; then
     # then every kind the cluster serves, from discovery, as metadata alone, in every namespace at once; Secrets only as Tables, below,
     # and Events, a record of what happened, not a thing an uninstall leaves; a list that can't be read is recorded
     fp_sweep "$raw"
     for ns in $(jq -r '.items[].metadata.name' "$raw/all-namespaces.json"); do
-      fp_secrets "$ns" >>"$raw/secrets.txt" || echo "Secret $ns" >>"$raw/unreadable.txt"
+      fp_secrets "$ns" >>"$raw/secrets.txt" || fp_unreadable "$raw" "Secret $ns"
       for sel in 'app.kubernetes.io/name in (setdrift-agent,setdrift-gatekeeper,setdrift-cloud-reader)' 'app.kubernetes.io/part-of=setdrift'; do
-        fp_secrets "$ns" "$sel" >>"$raw/secrets-labeled.txt" || echo "Secret $ns" >>"$raw/unreadable.txt"
+        fp_secrets "$ns" "$sel" >>"$raw/secrets-labeled.txt" || fp_unreadable "$raw" "Secret $ns"
       done
     done
     fp_proxy_down
   else
-    echo "Secret *" >>"$raw/unreadable.txt"
-    echo "every kind, no proxy" >>"$raw/unreadable.txt"
+    fp_unreadable "$raw" "Secret *"
+    fp_unreadable "$raw" "every kind, no proxy"
   fi
+  fp_read_past "$raw"
+  fp_read_deadline=""
   python3 -I -B "$fp_here/footprint.py" leftovers "$raw" "$label" "$scope" "$fp_namespaces" "$fp_dir/leftovers.jsonl" || rc=$?
   rm -rf "$raw"
   fp_raw=""
   return "$rc"
 }
 
+# fp_read_past takes a raw folder and, once fp_read_deadline has passed, records there that the reads stopped at it
+fp_read_past() {
+  [[ -z $fp_read_deadline ]] || fp_left 1 >/dev/null || fp_unreadable "$1" "every list not read in the ${FOOTPRINT_READ_SECONDS:-300}s the reads may take"
+}
+
 # fp_discover prints <API path> <resource> <kind> <namespaced> for every kind the cluster serves that can be listed and created,
-# the preferred version of each group, or fails when discovery can't be read; a kind nothing can create, like metrics.k8s.io's PodMetrics,
+# the preferred version of each group, and UNREADABLE <group/version> for a group whose kinds can't be read; it fails when the core kinds
+# or the list of groups can't be read, or either is empty, as no cluster's is; a kind nothing can create, like metrics.k8s.io's PodMetrics,
 # a view of the pods, holds nothing an uninstall could leave
 fp_discover() {
-  local gv sel='.resources[] | select((.name | contains("/") | not) and (.verbs | index("list")) and (.verbs | index("create"))) | "\($p) \(.name) \(.kind) \(.namespaced)"'
-  fp_get /api/v1 application/json | jq -r --arg p /api/v1 "$sel" || return 1
-  for gv in $(fp_get /apis application/json | jq -r '.groups[].preferredVersion.groupVersion'); do
-    fp_get "/apis/$gv" application/json | jq -r --arg p "/apis/$gv" "$sel" || return 1
+  local gv gvs core sel='.resources[] | select((.name | contains("/") | not) and (.verbs | index("list")) and (.verbs | index("create"))) | "\($p) \(.name) \(.kind) \(.namespaced)"'
+  core=$(fp_get /api/v1 application/json | jq -r --arg p /api/v1 "$sel") || return 1
+  gvs=$(fp_get /apis application/json | jq -r '.groups[].preferredVersion.groupVersion') || return 1
+  [[ -n $core && -n $gvs ]] || return 1
+  echo "$core"
+  for gv in $gvs; do
+    fp_get "/apis/$gv" application/json | jq -r --arg p "/apis/$gv" "$sel" || echo "UNREADABLE $gv"
   done
 }
 
@@ -282,13 +340,18 @@ fp_sweep() {
   local path res k n=0
   if fp_discover >"$1/kinds.txt"; then
     while read -r path res k _; do
+      if [[ $path == UNREADABLE ]]; then
+        fp_unreadable "$1" "the kinds of $res"
+        continue
+      fi
       [[ $k != Secret && $k != Event ]] || continue
       n=$((n + 1))
-      fp_list_partial "$path/$res" "$k" "$1/all-sweep-$n.json" || { rm -f "$1/all-sweep-$n.json"; echo "$k" >>"$1/unreadable.txt"; }
+      fp_list_partial "$path/$res" "$k" "$1/all-sweep-$n.json" || { rm -f "$1/all-sweep-$n.json"; fp_unreadable "$1" "$k"; }
     done <"$1/kinds.txt"
   else
-    echo "discovery" >>"$1/unreadable.txt"
+    fp_unreadable "$1" "discovery"
   fi
+  fp_read_past "$1"
 }
 
 # fp_baseline writes baseline-uids.txt, the UID of every object on the cluster before the install, which can't be a leftover of it,
@@ -298,6 +361,7 @@ fp_baseline() {
   rm -rf "$raw"
   mkdir -p "$raw"
   : >"$raw/unreadable.txt"
+  fp_read_deadline=$(($(date +%s) + ${FOOTPRINT_READ_SECONDS:-300}))
   fp_list_meta "$raw/all-namespaces.json" namespaces
   fp_list_meta "$raw/all-rolebindings.json" rolebindings -A
   fp_list_meta "$raw/all-clusterrolebindings.json" clusterrolebindings
@@ -306,6 +370,7 @@ fp_baseline() {
     fp_sweep "$raw"
     fp_proxy_down
   fi
+  fp_read_deadline=""
   cat "$raw"/all-*.json | jq -r '.items[].metadata.uid // empty' | sort -u >"$fp_dir/baseline-uids.txt" || : >"$fp_dir/baseline-uids.txt"
   rm -rf "$raw"
 }
@@ -315,6 +380,10 @@ fp_baseline() {
 fp_ns_objects() {
   local ns=$1 path kind
   while read -r path kind; do
+    if [[ $path == UNREADABLE ]]; then
+      echo "UNREADABLE $kind $ns"
+      continue
+    fi
     fp_table "${path//@NS@/$ns}" "$ns" "$kind" | awk '{print $1, $2, $3}' || echo "UNREADABLE $kind $ns"
   done <"$2"
 }
@@ -329,13 +398,17 @@ fp_ns_leftovers() {
   rm -rf "$raw"
   mkdir -p "$raw"
   deadline=$(($(date +%s) + ${FOOTPRINT_LEFTOVER_SECONDS:-120}))
+  # the reads stop here, past the looks again, so a slow pass can't run on
+  fp_read_deadline=$((deadline + ${FOOTPRINT_READ_SECONDS:-300}))
   : >"$raw/paths.txt"
   if fp_proxy_up; then
-    # every namespaced kind fp_discover finds
-    { fp_discover | awk '$4 == "true" {print $1 "/namespaces/@NS@/" $2, $3}'; } >"$raw/paths.txt" || echo "/UNREADABLE UNREADABLE-discovery" >>"$raw/paths.txt"
+    # every namespaced kind fp_discover finds, and UNREADABLE for a group whose kinds can't be read, or for discovery
+    { fp_discover | awk '$1 == "UNREADABLE" {print "UNREADABLE", "kinds-of-" $2; next} $4 == "true" {print $1 "/namespaces/@NS@/" $2, $3}'; } >"$raw/paths.txt" ||
+      echo "UNREADABLE discovery" >>"$raw/paths.txt"
     while :; do
       : >"$raw/objects.txt"
       for ns in ${scope//,/ }; do fp_ns_objects "$ns" "$raw/paths.txt" >>"$raw/objects.txt"; done
+      fp_left 1 >/dev/null || echo "UNREADABLE every-list-not-read-in-${FOOTPRINT_READ_SECONDS:-300}s ${scope}" >>"$raw/objects.txt"
       n=$(python3 -I -B "$fp_here/footprint.py" ns-leftovers "$raw/objects.txt" "$label" "$scope" -)
       [[ $n != 0 ]] && (($(date +%s) + 5 < deadline)) || break
       sleep 5
@@ -344,40 +417,63 @@ fp_ns_leftovers() {
   else
     echo "UNREADABLE proxy ${scope}" >"$raw/objects.txt"
   fi
+  fp_read_deadline=""
   python3 -I -B "$fp_here/footprint.py" ns-leftovers "$raw/objects.txt" "$label" "$scope" "$fp_dir/leftovers.jsonl" >/dev/null || return 1
   rm -rf "$raw"
   fp_raw=""
 }
 
 # fp_collect takes a label and writes inventory-<label>.json, everything SetDrift has on the cluster now
+# each read that fails is recorded in the raw folder's unreadable.txt, which the inventory carries and the check fails on
 fp_collect() {
-  local label=$1 raw ns kind kinds cloudkinds
+  local label=$1 raw ns kind kinds cloudkinds present="" failed
   raw=$fp_dir/raw-$label
   fp_raw=$raw
   rm -rf "$raw"
   mkdir -p "$raw"
+  : >"$raw/unreadable.txt"
   fp_list "$raw/namespaces.json" namespaces
   for kind in clusterroles clusterrolebindings customresourcedefinitions validatingwebhookconfigurations mutatingwebhookconfigurations \
     validatingadmissionpolicies validatingadmissionpolicybindings priorityclasses persistentvolumes nodes; do
     fp_list "$raw/$kind.json" "$kind"
   done
-  mv "$raw/customresourcedefinitions.json" "$raw/crds.json"
-  mv "$raw/persistentvolumes.json" "$raw/pvs.json"
+  [[ ! -f $raw/customresourcedefinitions.json ]] || mv "$raw/customresourcedefinitions.json" "$raw/crds.json"
+  [[ ! -f $raw/persistentvolumes.json ]] || mv "$raw/persistentvolumes.json" "$raw/pvs.json"
   # Roles and RoleBindings in every namespace, since SetDrift could grant itself reads beyond its own namespace
   fp_list "$raw/roles.json" roles -A
   fp_list "$raw/rolebindings.json" rolebindings -A
   kinds="pods deployments statefulsets daemonsets jobs cronjobs serviceaccounts networkpolicies persistentvolumeclaims configmaps services ingresses leases"
-  # the kinds of the cloud operators (ACK, Config Connector, Azure Service Operator), whose objects in SetDrift's namespaces would be cloud resources
-  cloudkinds=$(fp_k api-resources --namespaced -o name 2>/dev/null | grep -E '\.(services\.k8s\.aws|cnrm\.cloud\.google\.com|azure\.com)$' | paste -sd, - || true)
+  # the kinds of the cloud operators (ACK, Config Connector, Azure Service Operator), whose objects in SetDrift's namespaces would be cloud resources;
+  # a list of kinds cut short only by a group that isn't a cloud operator's, like a metrics-server that isn't up, still names every one of them
+  if ! fp_k api-resources --namespaced -o name >"$raw/api-resources.txt" 2>"$raw/api-resources.err"; then
+    failed=$(sed -n 's/.*unable to retrieve the complete list of server APIs: //p' "$raw/api-resources.err")
+    if [[ -z $failed ]] || grep -qE '(services\.k8s\.aws|cnrm\.cloud\.google\.com|azure\.com)/' <<<"$failed"; then
+      fp_unreadable "$raw" "the cloud operators' kinds"
+    fi
+  fi
+  cloudkinds=$(grep -E '\.(services\.k8s\.aws|cnrm\.cloud\.google\.com|azure\.com)$' "$raw/api-resources.txt" | paste -sd, - || true)
+  rm -f "$raw/api-resources.txt" "$raw/api-resources.err"
+  # the namespaces there now, from the list above, so one not made yet is skipped; with no list, each is read
+  [[ ! -f $raw/namespaces.json ]] || present=$(jq -r '.items[].metadata.name' "$raw/namespaces.json")
   : >"$raw/secrets.txt"
   fp_proxy_up || true
   for kind in $kinds cloudoperators; do : >"$raw/ns-$kind.parts"; done
   for ns in ${fp_namespaces//,/ }; do
-    fp_k get namespace "$ns" >/dev/null 2>&1 || continue
+    [[ ! -f $raw/namespaces.json ]] || grep -qxF "$ns" <<<"$present" || continue
     for kind in $kinds; do
-      fp_k -n "$ns" get "$kind" -o json 2>/dev/null >>"$raw/ns-$kind.parts" || true
+      if fp_k -n "$ns" get "$kind" -o json >"$raw/one.json" 2>/dev/null; then
+        cat "$raw/one.json" >>"$raw/ns-$kind.parts"
+      else
+        fp_unreadable "$raw" "$kind in $ns"
+      fi
     done
-    [[ -z $cloudkinds ]] || fp_k -n "$ns" get "$cloudkinds" -o json 2>/dev/null >>"$raw/ns-cloudoperators.parts" || true
+    if [[ -n $cloudkinds ]]; then
+      if fp_k -n "$ns" get "$cloudkinds" -o json >"$raw/one.json" 2>/dev/null; then
+        cat "$raw/one.json" >>"$raw/ns-cloudoperators.parts"
+      else
+        fp_unreadable "$raw" "the cloud operators' objects in $ns"
+      fi
+    fi
     # Secrets are read only as a Table with no object, see fp_table, so no value or annotation crosses the wire; one that can't be read marks the inventory
     if [[ -n $fp_sock ]]; then
       fp_secrets "$ns" >>"$raw/secrets.txt" || echo "$ns" >>"$raw/secrets-unreadable.txt"
@@ -385,20 +481,26 @@ fp_collect() {
       echo "$ns" >>"$raw/secrets-unreadable.txt"
     fi
   done
+  rm -f "$raw/one.json"
   fp_proxy_down
   for kind in $kinds cloudoperators; do
     jq -s '{items: (map(.items // []) | add // [])}' "$raw/ns-$kind.parts" >"$raw/ns-$kind.json"
     rm -f "$raw/ns-$kind.parts"
   done
-  # CPU throttling from the kubelet's cAdvisor counters on each node running a SetDrift pod, only the two CFS counters of SetDrift's namespaces kept
+  # CPU throttling from the kubelet's cAdvisor counters on each node running a SetDrift pod, only the two CFS counters of SetDrift's namespaces kept;
+  # a node whose counters can't be read is marked, a container with no CPU limit has no counters, so none found is no failure
   local node nsre
   nsre=$(tr ',' '|' <<<"$fp_namespaces")
   : >"$raw/cadvisor.txt"
   for node in $(jq -r '[.items[].spec.nodeName // empty] | unique | .[]' "$raw/ns-pods.json"); do
-    fp_k get --raw "/api/v1/nodes/$node/proxy/metrics/cadvisor" 2>/dev/null | grep -E '^container_cpu_cfs_(throttled_)?periods_total\{' |
-      grep -E "namespace=\"($nsre)\"" >>"$raw/cadvisor.txt" || true
+    if fp_k get --raw "/api/v1/nodes/$node/proxy/metrics/cadvisor" >"$raw/node.txt" 2>/dev/null; then
+      grep -E '^container_cpu_cfs_(throttled_)?periods_total\{' "$raw/node.txt" | grep -E "namespace=\"($nsre)\"" >>"$raw/cadvisor.txt" || true
+    else
+      fp_unreadable "$raw" "the cAdvisor counters of node $node"
+    fi
+    rm -f "$raw/node.txt"
   done
-  # checking if the cluster serves the metrics API, if so usage can be sampled
+  # checking if the cluster serves the metrics API, if so usage can be sampled; usage a budget sets with nothing sampled fails the check
   if fp_k get --raw /apis/metrics.k8s.io/v1beta1 >/dev/null 2>&1; then touch "$raw/metrics-api"; fi
   local rc=0
   python3 -I -B "$fp_here/footprint.py" reduce "$raw" "$label" "$fp_namespaces" "$fp_dir/inventory-$label.json" || rc=$?
@@ -413,7 +515,8 @@ fp_proxy_dirs_gone() {
   local d
   [[ -f $fp_dir/proxy-dirs.txt ]] || return 0
   while read -r d; do
-    if [[ $d == /tmp/fp-proxy.* ]]; then rm -rf "$d"; fi
+    # only a folder mktemp named, so no line with a / or .. after its name reaches rm -rf
+    if [[ $d =~ ^/tmp/fp-proxy\.[A-Za-z0-9]+$ ]]; then rm -rf "$d"; fi
   done <"$fp_dir/proxy-dirs.txt"
 }
 
@@ -456,10 +559,19 @@ fp_pod_filter='select(.metadata.uid) | {uid: .metadata.uid, name: (.metadata.nam
 # fp_watch takes a kind, a namespace, a file and a jq filter, and writes a record of each change the API server sends until the stop file
 # each watch ends after 5 minutes and starts again, so a dropped connection is picked up
 # a watch, and the sampler, stop too once the footprint folder is gone, so a run folder removed by hand leaves nothing running
+# a watch that fails, not one that ends on its timeout or is stopped, is recorded in watch-errors.txt with kubectl's first line, which fails the check
 fp_watch() {
-  local kind=$1 ns=$2 out=$3 filter=$4
+  local kind=$1 ns=$2 out=$3 filter=$4 err rc
+  err=$fp_dir/watch-$kind-$ns.err
   while [[ -d $fp_dir && ! -f $fp_dir/stop ]]; do
-    fp_timeout 320 kubectl --context "$fp_context" --request-timeout=300s -n "$ns" get "$kind" --watch -o json 2>/dev/null | jq -c --unbuffered "$filter" >>"$out" 2>/dev/null || true
+    { fp_timeout 320 kubectl --context "$fp_context" --request-timeout=300s -n "$ns" get "$kind" --watch -o json 2>"$err"; echo $? >"$err.rc"; } |
+      jq -c --unbuffered "$filter" >>"$out" 2>/dev/null || true
+    rc=$(cat "$err.rc" 2>/dev/null || echo 0)
+    # 143 and 137 are a TERM or KILL from fp_timeout or the sampler's stop
+    if [[ -d $fp_dir && $rc != 0 && $rc != 143 && $rc != 137 && ! -f $fp_dir/stop ]]; then
+      echo "the $kind watch in $ns failed: $(head -1 "$err" 2>/dev/null | cut -c1-160)" >>"$fp_dir/watch-errors.txt"
+    fi
+    rm -f "$err" "$err.rc"
     sleep 2
   done
 }
@@ -482,6 +594,7 @@ fp_sample() {
       last_ok=$t
     elif ((t - last_ok >= ${FOOTPRINT_UNREACHABLE_SECONDS:-600})); then
       echo "footprint: the cluster hasn't answered for $((t - last_ok))s, the sampler stops" >>"$fp_dir/sampler.log"
+      echo "the sampler, stopped at $t when the cluster hadn't answered for $((t - last_ok))s" >>"$fp_dir/sampler-stopped.txt"
       break
     fi
     for ns in ${fp_namespaces//,/ }; do
@@ -494,6 +607,10 @@ fp_sample() {
       slept=$((slept + 1))
     done
   done
+  # a sampler that ran out its hours stopped measuring before the run ended, unless end stopped it
+  if [[ -d $fp_dir && ! -f $fp_dir/stop ]] && (($(date +%s) >= deadline)); then
+    echo "the sampler, stopped after FOOTPRINT_MAX_HOURS (${FOOTPRINT_MAX_HOURS:-6})" >>"$fp_dir/sampler-stopped.txt"
+  fi
   for w in "${watchers[@]}"; do fp_kill_tree "$w"; done
 }
 
