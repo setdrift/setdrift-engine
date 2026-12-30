@@ -62,7 +62,7 @@ A `target` value marked `required: true` stops the translation when a `map` or `
 |---|---|---|---|---|
 | `match`, the default | The same tier, promoted when the source's IOPS are above it | A decision when the target keeps disks in one zone | The same exposure | `require` by default |
 | `target-defaults` | The target's default class, with none of the source's IOPS or throughput | One zone, the target's default, listed in what doesn't carry over | The target's default, except an internal load balancer is never made public without a decision | `accept-unenforced` by default |
-| `source-floor` | The same tier or higher, never below the source's IOPS or throughput, otherwise a decision | Redundant on the target where it can be, like GKE's regional persistent disk or AKS's ZRS disks, otherwise a decision | The same exposure, otherwise a decision | `require`, with no default |
+| `source-floor` | The same tier or higher, never below the source's IOPS or throughput, or the baseline its disks got where it sets none, otherwise a decision | Redundant on the target where it can be at the source's floor, like GKE's regional persistent disk, otherwise a decision | The same exposure, otherwise a decision | `require`, with no default |
 
 On GKE the class `target-defaults` writes is `standard-rwo`, the class a new cluster marks default. On AKS it's `managed-csi`, which has the same Standard SSD disks as `default`, the class AKS marks default. EKS marks none, so `target-defaults` writes gp3, its general-purpose class.
 

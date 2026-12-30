@@ -124,6 +124,9 @@ translate:
       performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140}
       # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
       redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced, replication-type: regional-pd}}
+      # a regional balanced persistent disk takes no IOPS or throughput from a StorageClass, its baseline is 3,000 IOPS and 140 MiB/s at any size, "Baseline performance is the same for all disk sizes",
+      # https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29, so source-floor writes it only for a source that asked no more
+      redundantPerformance: {baseIOPS: 3000, baseThroughput: 140}
       shape: [hyperdisk-type, pd-type, use-allowed-disk-topology]
     - tier: premium-ssd
       provisioners: [pd.csi.storage.gke.io, kubernetes.io/gce-pd]
@@ -136,6 +139,8 @@ translate:
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd}}
       # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
       redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd, replication-type: regional-pd}}
+      # a regional SSD persistent disk takes no IOPS or throughput from a StorageClass, its baseline is 6,000 IOPS and 240 MiB/s at any size, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29
+      redundantPerformance: {baseIOPS: 6000, baseThroughput: 240}
     - tier: extreme
       provisioners: [pd.csi.storage.gke.io]
       parameter: type

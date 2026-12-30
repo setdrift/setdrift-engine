@@ -244,6 +244,11 @@ type StorageTier struct {
 	ZoneParameter string `json:"zoneParameter,omitempty"`
 	// Redundant is the class this tier is written as when its disks must stay in several zones, like GKE's regional persistent disk, nil when the platform keeps a disk in one zone
 	Redundant *StorageClass `json:"redundant,omitempty"`
+	// RedundantPerformance is what Redundant's disks get, its baseline, and the parameters it takes, nil when it takes none and its baseline isn't documented
+	// source-floor writes Redundant only when it holds the source's IOPS and throughput, or the baseline its disks got, else the zones are asked about
+	RedundantPerformance *Performance `json:"redundantPerformance,omitempty"`
+	// ZoneByHand is how to keep the tier's disks in several zones by hand, with its caveats, when translate can't write it, like AKS's ZRS disks, which only regions with zones have
+	ZoneByHand string `json:"zoneByHand,omitempty"`
 	// Shape are the class's own parameters that make it this tier, not a user's tuning, so a translation doesn't list them as not carried, like GKE's pd-type
 	Shape []string `json:"shape,omitempty"`
 	// ZoneValues are the values of ZoneParameter SetDrift knows, like GKE's none and regional-pd, a value outside them is never printed

@@ -1124,7 +1124,7 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	var stop bool
 	// checking if the mode keeps the source's floor, if so the class is raised to the lowest tier that holds its IOPS and throughput, else the user decides, its defined below
 	if t.mode == ModeSourceFloor {
-		if tt, why, stop = t.storageFloor(p, ref, c, src, tt, why, iops, thr); stop {
+		if tt, why, stop = t.storageFloor(p, ref, c, src, tt, params, why, iops, thr); stop {
 			return
 		}
 	}
@@ -1132,13 +1132,12 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	if t.useProfileClass(p, ref, tt, src, params, iops, thr) {
 		return
 	}
-	// checking if the source keeps its disks in several zones and the mode keeps the source's floor, if so the target tier's redundant class is written where it has one
+	// checking if the source keeps its disks in several zones and the mode keeps the source's floor, if so the target tier's redundant class is written where it has one that gives the floor too
+	// invoking redundantTier for it, its defined in modes.go
 	zone, zoned := zoneValue(src, params)
-	keepZones := zoned && t.mode == ModeSourceFloor && tt.Redundant != nil
-	if keepZones {
-		r := *tt
-		r.Class, r.Performance = *tt.Redundant, nil
-		tt = &r
+	var keepZones bool
+	if r := t.redundantTier(src, tt, iops, thr); zoned && r != nil {
+		keepZones, tt = true, r
 		why = append(why, fmt.Sprintf("its disks stay in several zones (%s on the source), as --mode source-floor asks", zone))
 	}
 	// invoking perGiB for the choice a class setting its IOPS by claim size needs, its defined below
@@ -1156,6 +1155,8 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	// invoking unreadPerf to say the performance settings that aren't numbers, and carry to set the IOPS and throughput on the target's class, or say why they couldn't, theyre defined below
 	t.unreadPerf(ref, src, tt, params)
 	why = append(why, t.carry(ref, src, tt, params, newParams, iops, thr)...)
+	// invoking carryBase for the source's baseline where it sets none and the target's is less, its defined below
+	why = append(why, t.carryBase(src, tt, newParams, iops, thr)...)
 	// invoking hostCache and zoneSetting to say what the source's node cache and zone settings come to on the target, theyre defined below
 	why = append(why, t.hostCache(ref, src, params)...)
 	if !zoned {
@@ -1177,7 +1178,7 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	p.Why = append(p.Why, why...)
 	// checking if the source keeps its disks in several zones, if so the target can only do it by hand, and the user chooses, its defined below
 	if zoned && !keepZones {
-		t.zoneRedundancy(p, ref, c, zone)
+		t.zoneRedundancy(p, ref, c, zone, tt)
 	}
 	if strings.Contains(fmt.Sprint(tt.Class.Parameters), "<") {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", ref))
@@ -1393,18 +1394,24 @@ func (t *translator) defaultClassMark(p *Patch, ann map[string]any) {
 
 // zoneRedundancy takes a class whose source keeps its disks in several zones on a target that keeps each in one, and records what happens to its redundancy
 // target-defaults takes the target's one zone without asking, the others have the user choose
-func (t *translator) zoneRedundancy(p *Patch, ref string, c map[string]any, v string) {
+// tt is the target's tier for it, whose way to keep disks in several zones by hand, like AKS's ZRS disks, is named, nil when its not known
+func (t *translator) zoneRedundancy(p *Patch, ref string, c map[string]any, v string, tt *capability.StorageTier) {
+	// byHand is the target's way to keep the disks in several zones by hand, with its caveats, or empty
+	var byHand string
+	if tt != nil && tt.ZoneByHand != "" {
+		byHand = ". Or " + tt.ZoneByHand
+	}
 	// the values from the export are escaped for RESTORE.md's table, shellmd is defined in internal/shellmd
-	lost := Lost{What: shellmd.TextCell(ref) + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, %s's in one", shellmd.TextCell(v), t.tgt.Name), ToDo: "Replicate the data across zones, like a database's replicas, or use shared files"}
+	lost := Lost{What: shellmd.TextCell(ref) + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, %s's in one", shellmd.TextCell(v), t.tgt.Name), ToDo: "Replicate the data across zones, like a database's replicas, or use shared files" + byHand}
 	if t.mode == ModeTargetDefaults {
 		p.Why = append(p.Why, fmt.Sprintf("its disks are kept in one zone on %s, its default, as --mode target-defaults asks: the source kept them in several (%s)", t.tgt.Name, v))
 		t.r.Lost = append(t.r.Lost, lost)
 		return
 	}
-	what := fmt.Sprintf("%s keeps its disks in several zones (%s), and %s's class keeps each disk in one zone, so a zone outage takes its volumes down: %s keeps data in several zones only by hand, like a database's replicas or the shared-file class", ref, v, t.tgt.Name, t.tgt.Name)
+	what := fmt.Sprintf("%s keeps its disks in several zones (%s), and %s's class keeps each disk in one zone, so a zone outage takes its volumes down: %s keeps data in several zones only by hand, like a database's replicas or the shared-file class%s", ref, v, t.tgt.Name, t.tgt.Name, byHand)
 	switch t.decide(Decision{Feature: "zone-redundancy/" + qualifiedName(p), What: what, Options: []string{MultiAZ, SingleZone}, Basis: Fingerprint(c)}) {
 	case MultiAZ:
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY BY HAND: %s keeps its disks in several zones (%s), and %s's class keeps each disk in one zone. Replicate the data across zones yourself, like a database's replicas, or use the shared-file class for shared data", ref, v, t.tgt.Name))
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("ZONE REDUNDANCY BY HAND: %s keeps its disks in several zones (%s), and %s's class keeps each disk in one zone. Replicate the data across zones yourself, like a database's replicas, or use the shared-file class for shared data%s", ref, v, t.tgt.Name, byHand))
 		t.r.Lost = append(t.r.Lost, lost)
 	case SingleZone:
 		p.Why = append(p.Why, fmt.Sprintf("its disks are kept in one zone on %s, as decided: the source kept them in several (%s)", t.tgt.Name, v))
@@ -1417,7 +1424,9 @@ func (t *translator) zoneRedundancy(p *Patch, ref string, c map[string]any, v st
 func (t *translator) builtinZones(p *Patch, ref string, c map[string]any, v string, b *capability.BuiltinClass) {
 	zp := b.ZonedParameters()
 	if zp == nil {
-		t.zoneRedundancy(p, ref, c, v)
+		// invoking tierOf for the target tier of the built-in, whose way by hand is named
+		tier, _ := t.tierOf(b.Class.Provisioner, b.Class.Parameters)
+		t.zoneRedundancy(p, ref, c, v, t.targetTier(tier))
 		return
 	}
 	zv, cond := formatParams(zp), fmt.Sprintf("only on a cluster in availability zones from Kubernetes %s, and the target profile doesn't say the target's zones or version", b.Zoned.From)
@@ -1442,22 +1451,46 @@ func (t *translator) builtinZones(p *Patch, ref string, c map[string]any, v stri
 
 // storageFloor takes a class's target tier and the source's IOPS and throughput, and raises the tier to the lowest that holds them, for source-floor
 // when no tier holds them the user decides, below-source writes the tier as it is, leave-out takes the class out, stop is true when its left out
-func (t *translator) storageFloor(p *Patch, ref string, c map[string]any, src, tt *capability.StorageTier, why []string, iops, thr int) (*capability.StorageTier, []string, bool) {
+// a performance setting it can't read as a number, like 600.0 or an empty value, leaves the floor unknown, so its asked too, never taken as no floor
+func (t *translator) storageFloor(p *Patch, ref string, c map[string]any, src, tt *capability.StorageTier, params map[string]string, why []string, iops, thr int) (*capability.StorageTier, []string, bool) {
 	up, ok := t.floorTier(src, tt, iops, thr)
-	if ok {
-		if up != tt {
-			why = append(why, fmt.Sprintf("%s is more than the %s class takes, so it becomes the %s class, as --mode source-floor asks", perfText(src, iops, thr), tt.Tier, up.Tier))
+	// invoking unreadable for the settings that aren't numbers, its defined below
+	if bad := unreadable(src, params); len(bad) > 0 {
+		what := fmt.Sprintf("%s sets %s, which SetDrift can't read as a number, so the source's floor isn't known. --mode source-floor never writes less than the source had without asking: below-source writes the %s class and leaves the rest to set by hand, leave-out takes the class out", ref, strings.Join(bad, " and "), up.Tier)
+		switch t.decide(Decision{Feature: "storage-floor/" + qualifiedName(p), What: what, Options: []string{BelowSource, LeaveOut}, Basis: Fingerprint(c)}) {
+		case LeaveOut:
+			p.Delete = true
+			p.Why = append(p.Why, "left out, as decided: "+what)
+			return up, why, true
+		case BelowSource:
+			why = append(why, fmt.Sprintf("written without the source's %s, which can't be read, as decided", strings.Join(bad, " and ")))
 		}
 		return up, why, false
 	}
-	what := fmt.Sprintf("%s sets %s, more than any %s class SetDrift writes takes from a StorageClass. --mode source-floor never writes less than the source had without asking: below-source writes the %s class and leaves the rest to set by hand, leave-out takes the class out", ref, perfText(src, iops, thr), t.tgt.Name, tt.Tier)
+	// invoking floorText for the floor in words, the source's settings and its baseline where it sets none, its defined below
+	floor, sets := floorText(src, iops, thr), "sets"
+	if fi, ft, bi, bt := floorOf(src, iops, thr); (bi && fi > 0) || (bt && ft > 0) {
+		sets = "has a floor of"
+	}
+	if ok {
+		if up != tt {
+			// checking if what the source sets is more than the class takes, if so its named alone, else its the baseline that is
+			above := floor
+			if !holds(src, tt, iops, thr) {
+				above = perfText(src, iops, thr)
+			}
+			why = append(why, fmt.Sprintf("%s is more than the %s class takes, so it becomes the %s class, as --mode source-floor asks", above, tt.Tier, up.Tier))
+		}
+		return up, why, false
+	}
+	what := fmt.Sprintf("%s %s %s, more than any %s class SetDrift writes takes from a StorageClass. --mode source-floor never writes less than the source had without asking: below-source writes the %s class and leaves the rest to set by hand, leave-out takes the class out", ref, sets, floor, t.tgt.Name, tt.Tier)
 	switch t.decide(Decision{Feature: "storage-floor/" + qualifiedName(p), What: what, Options: []string{BelowSource, LeaveOut}, Basis: Fingerprint(c)}) {
 	case LeaveOut:
 		p.Delete = true
 		p.Why = append(p.Why, "left out, as decided: "+what)
 		return tt, why, true
 	case BelowSource:
-		why = append(why, fmt.Sprintf("written below the source's %s, as decided", perfText(src, iops, thr)))
+		why = append(why, fmt.Sprintf("written below the source's %s, as decided", floor))
 	}
 	return tt, why, false
 }
@@ -1517,7 +1550,7 @@ func perfOf(src *capability.StorageTier, params map[string]string) (iops, thr, p
 	return num(pf.IOPS, ""), num(pf.Throughput, pf.ThroughputUnit), num(pf.IOPSPerGi, "")
 }
 
-// perfNum reads a class's named parameter as a number, without the unit it's written with, ok is false when its set but isn't a number
+// perfNum reads a class's named parameter as a number, in the unit it's written with, ok is false when its set but isn't one, empty, negative or a fraction, which no driver reads as a number either
 func perfNum(params map[string]string, name, unit string) (n int, ok bool) {
 	if name == "" {
 		return 0, true
@@ -1526,8 +1559,17 @@ func perfNum(params map[string]string, name, unit string) (n int, ok bool) {
 	if !set {
 		return 0, true
 	}
-	n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(v), unit))
-	return n, err == nil
+	v = strings.TrimSpace(v)
+	// checking if the parameter is a quantity, like GKE's 250Mi, if so its read as Kubernetes reads one, 250Mi, 262144000 and 0.25Gi are the same, a bare number is bytes, and its MiB rounded up
+	if unit == "Mi" {
+		q, err := resource.ParseQuantity(v)
+		if err != nil || q.Sign() < 0 {
+			return 0, false
+		}
+		return int((q.Value() + 1<<20 - 1) >> 20), true
+	}
+	n, err := strconv.Atoi(v)
+	return n, err == nil && n >= 0
 }
 
 // writtenKey gives back a class parameter's key as the class writes it, whatever its case, the name itself when its not there
@@ -1554,6 +1596,22 @@ func targetPerf(tt *capability.StorageTier, iops bool) string {
 		return "its IOPS"
 	}
 	return "its throughput"
+}
+
+// unreadable gives back each of the source class's performance settings that's set and isn't a number SetDrift reads, as key=value, empty when none
+func unreadable(src *capability.StorageTier, params map[string]string) []string {
+	if src == nil || src.Performance == nil {
+		return nil
+	}
+	pf := src.Performance
+	var bad []string
+	for _, s := range []struct{ name, unit string }{{pf.IOPS, ""}, {pf.Throughput, pf.ThroughputUnit}, {pf.IOPSPerGi, ""}} {
+		if _, ok := perfNum(params, s.name, s.unit); !ok {
+			v, _ := param(params, s.name)
+			bad = append(bad, fmt.Sprintf("%s=%q", writtenKey(params, s.name), v))
+		}
+	}
+	return bad
 }
 
 // unreadPerf says each of the source class's IOPS and throughput settings that isn't a whole number, so none is dropped without a word
@@ -1663,13 +1721,13 @@ func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParam
 		if from != to {
 			shown = fmt.Sprintf("%s %d %s (%d %s)", key, v, from, tv, to)
 		}
-		if name == "" {
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class sets by its IOPS instead", ref, shown, t.tgt.Name, tt.Tier))
+		// checking if the value is at most what the target's class gives anyway, its baseline and least, if so the target's class stays as it is, a class that takes none, like a regional persistent disk, gives it too
+		if base > 0 && tv <= base {
+			why = append(why, fmt.Sprintf("%s is within %s's baseline of %d, so %s stays at it", shown, t.tgt.Name, base, cmp.Or(name, "the disk")))
 			return
 		}
-		// checking if the value is at most what the target's class gives anyway, its baseline and least, if so the target's class stays as it is
-		if base > 0 && tv <= base {
-			why = append(why, fmt.Sprintf("%s is within %s's baseline of %d, so %s stays at it", shown, t.tgt.Name, base, name))
+		if name == "" {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class sets by its IOPS instead", ref, shown, t.tgt.Name, tt.Tier))
 			return
 		}
 		if maxV > 0 && tv > maxV {
@@ -1779,6 +1837,62 @@ func perfText(src *capability.StorageTier, iops, thr int) string {
 		parts = append(parts, fmt.Sprintf("throughput %d %s", thr, unit))
 	}
 	return strings.Join(parts, " and ")
+}
+
+// floorText writes a source class's floor for people, what it sets, and its baseline for what it doesn't, like 3000 IOPS and throughput 140 MiB/s, its baseline with none set
+func floorText(src *capability.StorageTier, iops, thr int) string {
+	fi, ft, bi, bt := floorOf(src, iops, thr)
+	var parts []string
+	if fi > 0 {
+		parts = append(parts, perfText(src, fi, 0))
+	}
+	if ft > 0 {
+		parts = append(parts, perfText(src, 0, ft))
+	}
+	text := strings.Join(parts, " and ")
+	switch {
+	case bi && bt:
+		text += ", its baseline with neither set"
+	case bi && fi > 0:
+		text += ", the IOPS its baseline with none set"
+	case bt && ft > 0:
+		text += ", the throughput its baseline with none set"
+	}
+	return text
+}
+
+// carryBase sets the target class's IOPS and throughput to the source's baseline where the source sets neither and the target's own baseline is less, for source-floor, and gives back what it says
+// a source disk got its baseline without it set, like Hyperdisk Balanced's 140 MiB/s, and a target class whose baseline is less, like gp3's 125, would write it below the source's
+func (t *translator) carryBase(src, tt *capability.StorageTier, params map[string]any, iops, thr int) []string {
+	pf := tt.Performance
+	if t.mode != ModeSourceFloor || pf == nil || src == nil || src.Performance == nil {
+		return nil
+	}
+	sp := src.Performance
+	var why []string
+	// set writes one baseline value, v in the source's unit and tv in the target's, when the target takes it and gives less on its own
+	set := func(name, unit string, v, tv, base, maxV int, what, from, to string) {
+		// checking if the target takes it, gives less on its own, and takes this much, if not theres nothing to set
+		if v == 0 || name == "" || tv <= base || (maxV > 0 && tv > maxV) {
+			return
+		}
+		params[name] = strconv.Itoa(tv) + unit
+		shown := fmt.Sprintf("%d IOPS", v)
+		if what == "throughput" {
+			shown = fmt.Sprintf("throughput %d %s", v, from)
+			if from != to {
+				shown += fmt.Sprintf(" (%d %s)", tv, to)
+			}
+		}
+		why = append(why, fmt.Sprintf("the source's disks got %s without it set, its baseline, so %s is %s, as --mode source-floor asks", shown, name, params[name]))
+	}
+	if iops == 0 {
+		set(pf.IOPS, "", sp.BaseIOPS, sp.BaseIOPS, pf.BaseIOPS, pf.MaxIOPS, "IOPS", "", "")
+	}
+	if thr == 0 {
+		set(pf.Throughput, pf.ThroughputUnit, sp.BaseThroughput, convertThroughput(sp.BaseThroughput, sp, pf), pf.BaseThroughput, pf.MaxThroughput, "throughput", throughputUnit(sp), throughputUnit(pf))
+	}
+	return why
 }
 
 // tierOf takes a source class's provisioner and parameters and gives back its storage tier, with the platform's entry for it, invoking TierOf, its defined in pkg/capability/readers.go

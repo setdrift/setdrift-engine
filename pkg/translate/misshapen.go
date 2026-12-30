@@ -271,7 +271,7 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 	}
 	src := t.m.For(owner)
 	// invoking tierOf to recognize the class's kind of storage, and targetTier for the target's class of it, theyre defined in translate.go
-	tier, _ := t.tierOf(b.Class.Provisioner, params)
+	tier, srcTier := t.tierOf(b.Class.Provisioner, params)
 	tt := t.targetTier(tier)
 	if tt == nil {
 		return false
@@ -295,11 +295,11 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 			cls, src.Name, tier, b.Class.Provisioner, formatParams(params), b.Zoned.From, formatParams(b.Class.Parameters))
 	}
 	// checking if the source kept its disks in several zones, or may have, if so the target keeps them in several only under source-floor with a redundant class, else its decided, zoneRedundancy is in translate.go
-	keepZones := zoned && t.mode == ModeSourceFloor && tt.Redundant != nil
-	if keepZones {
-		r := *tt
-		r.Class, r.Performance = *tt.Redundant, nil
-		tt = &r
+	// invoking redundantTier for the target's class that keeps them in several and gives the source's floor, its defined in modes.go, its IOPS and throughput are the floor, else its baseline
+	var keepZones bool
+	iops, thr, _ := perfOf(srcTier, params)
+	if r := t.redundantTier(srcTier, tt, iops, thr); zoned && r != nil {
+		keepZones, tt = true, r
 	}
 	// invoking profileClass for the class the profile names for the tier, which the claims move to, the target already has it, its defined in profile.go
 	pc := t.profileClass(tt.Tier)
@@ -316,7 +316,7 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 		t.profileZones(zp, "StorageClass "+cls, pc, zone, zc)
 	// checking if the target keeps them in one zone, if so its decided, zoneRedundancy is in translate.go
 	case zoned && !keepZones:
-		t.zoneRedundancy(zp, "StorageClass "+cls, zc, zone)
+		t.zoneRedundancy(zp, "StorageClass "+cls, zc, zone, tt)
 	}
 	for _, w := range zp.Why {
 		t.r.Notes = append(t.r.Notes, "StorageClass "+cls+": "+w)
@@ -500,21 +500,23 @@ func (t *translator) defaultZones(objs []*unstructured.Unstructured, claims []cl
 	}
 	zc := map[string]any{"name": name, "provisioner": prov, "parameters": f.params, "zone": f.zone, "claims": names}
 	zp := &Patch{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClass", Name: name}
-	tierName, _ := t.tierOf(prov, f.params)
+	tierName, srcTier := t.tierOf(prov, f.params)
 	tt := t.targetTier(cmp.Or(tierName, "general-ssd"))
+	iops, thr, _ := perfOf(srcTier, f.params)
 	switch {
 	// checking if its a translation within the platform, if so the claims get its default class, builtinZones is in translate.go
 	case t.to == t.from:
 		_, tb := t.m.BuiltinClass(builtin, t.to)
 		t.builtinZones(zp, ref, zc, f.zone, tb)
 	// checking if source-floor keeps the disks in several zones, the target has a redundant class, if so the claims get a class that keeps them, its defined below
-	case t.mode == ModeSourceFloor && tt != nil && tt.Redundant != nil:
+	// invoking redundantTier for the target's class that keeps them in several and gives the source's floor, its defined in modes.go, the default class's IOPS and throughput are the floor, else its baseline
+	case t.redundantTier(srcTier, tt, iops, thr) != nil:
 		if t.keepDefaultZones(objs, cs, name, served, f, tt) {
 			return
 		}
-		t.zoneRedundancy(zp, ref+", the source's default class", zc, f.zone)
+		t.zoneRedundancy(zp, ref+", the source's default class", zc, f.zone, tt)
 	default:
-		t.zoneRedundancy(zp, ref+", the source's default class", zc, f.zone)
+		t.zoneRedundancy(zp, ref+", the source's default class", zc, f.zone, tt)
 	}
 	for _, w := range zp.Why {
 		t.r.Notes = append(t.r.Notes, served+": "+w)

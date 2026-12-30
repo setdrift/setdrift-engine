@@ -104,8 +104,9 @@ translate:
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: "3000", DiskMBpsReadWrite: "125"}}
       performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
       zoneRedundant: [StandardSSD_ZRS, Premium_ZRS]
-      # zone-redundant storage (ZRS) keeps a disk in three zones, which --mode source-floor writes for a source that kept its disks in several, AKS's own classes use Standard SSD ZRS on a zoned cluster, https://learn.microsoft.com/azure/aks/concepts-storage read 2026-12-29
-      redundant: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_ZRS}}
+      # no redundant class: zone-redundant storage (ZRS) keeps a disk in three zones, but only "in all regions that have availability zone support", https://learn.microsoft.com/azure/virtual-machines/disks-redundancy read 2026-12-29, and translate doesn't know the target's region
+      # Standard SSD ZRS and Premium SSD ZRS also set performance by size only, below Premium SSD v2's 3,000 IOPS and 125 MB/s on small disks, so source-floor asks about the zones, and multi-az names ZRS as the way by hand
+      zoneByHand: "write the class with skuName StandardSSD_ZRS or Premium_ZRS yourself, only where the target's region has availability zones, since ZRS disks aren't offered elsewhere and their claims would stay Pending. ZRS disks set their performance by size, so check a small disk gets the IOPS and throughput the workload needs"
       shape: [cachingMode]
       # the node's cache for the disk, from the Azure Disk CSI driver's parameters (2026), None turns it off, Premium SSD v2 and Ultra Disk take only None
       hostCache: cachingMode
@@ -120,8 +121,8 @@ translate:
       performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
       promoteAbove: 80000
       promote: extreme
-      # Premium SSD v2 has no ZRS, "ZRS for managed disks isn't supported with Premium SSD v2 managed disks or Ultra Disks", https://learn.microsoft.com/azure/virtual-machines/disks-redundancy read 2026-12-29, so a premium source that kept its disks in several zones is written as Premium SSD ZRS, the class AKS's managed-csi-premium uses on a zoned cluster, https://learn.microsoft.com/azure/aks/concepts-storage read 2026-12-29
-      redundant: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_ZRS}}
+      # no redundant class: Premium SSD v2 has no ZRS, "ZRS for managed disks isn't supported with Premium SSD v2 managed disks or Ultra Disks", https://learn.microsoft.com/azure/virtual-machines/disks-redundancy read 2026-12-29, and Premium SSD ZRS sets performance by size only, so source-floor asks about the zones
+      zoneByHand: "write the class with skuName Premium_ZRS yourself, only where the target's region has availability zones, since ZRS disks aren't offered elsewhere and their claims would stay Pending. Premium SSD ZRS sets its performance by size, unlike Premium SSD v2, so check the disk size gives the IOPS and throughput the workload needs"
     - tier: extreme
       provisioners: [disk.csi.azure.com]
       parameter: skuName

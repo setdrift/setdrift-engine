@@ -3,6 +3,9 @@
 package main
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -21,6 +24,43 @@ func TestVersionFlag(t *testing.T) {
 	}
 	if flag != cmd || !strings.HasPrefix(flag, "setdrift "+version.Version+" ") {
 		t.Errorf("--version printed %q, version printed %q", flag, cmd)
+	}
+}
+
+// check that --help still prints the help, not the version, and a subcommand's --version is refused, the version line is the root's only
+func TestVersionFlagRootOnly(t *testing.T) {
+	out, _, err := runCmd(t, "--help")
+	if err != nil || strings.HasPrefix(out, "setdrift "+version.Version) || !strings.Contains(out, "Available Commands:") {
+		t.Errorf("--help: %v %q", err, out)
+	}
+	if _, _, err := runCmd(t, "export", "--version"); err == nil || !strings.Contains(err.Error(), "unknown flag: --version") {
+		t.Errorf("export --version: %v", err)
+	}
+}
+
+// check that no code built into the binary sets a cobra template or runs a text/template
+// running one makes the Go linker keep every exported method, which about doubled the binary (27 to 54 MiB on darwin/amd64), so usage and --version are written in Go
+func TestNoTemplates(t *testing.T) {
+	banned := []string{"SetUsageTemplate(", "SetHelpTemplate(", "SetVersionTemplate(", "AddTemplateFunc(", "UsageTemplate()", "HelpTemplate()", `"text/template"`, `"html/template"`}
+	for _, dir := range []string{".", "../../pkg", "../../internal"} {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, x := range banned {
+				if strings.Contains(string(b), x) {
+					t.Errorf("%s has %s", path, x)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
