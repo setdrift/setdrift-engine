@@ -13,7 +13,7 @@ reads:
   target:
     - "the translated Service's load balancer on each target, read the same way, NLB scheme, Azure frontend address or forwarding rule scheme"
 expect:
-  source: {exposure: external, class: eks.amazonaws.com/nlb}
+  source: {exposure: external}
   evidence:
     - "https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html read 2026-12-29"
 translate:

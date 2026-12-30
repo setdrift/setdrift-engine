@@ -1066,3 +1066,34 @@ func TestGCPServiceAttachment(t *testing.T) {
 		}
 	}
 }
+
+// check a case cant expect a source class its own manifest sets, over each way a manifest writes it, only one the cluster gives
+func TestExpectedClassComesFromTheCluster(t *testing.T) {
+	for _, c := range []struct {
+		name, manifest, class string
+		ok                    bool
+	}{
+		{"set, the same", "kind: Service\nspec:\n  loadBalancerClass: acme.com/shop\n", "acme.com/shop", false},
+		{"set, another", "kind: Service\nspec:\n  loadBalancerClass: acme.com/shop\n", "acme.com/other", false},
+		{"set, none expected", "kind: Service\nspec:\n  loadBalancerClass: acme.com/shop\n", "none", false},
+		{"set in flow style", "{kind: Service, spec: {loadBalancerClass: \"acme.com/shop\"}}\n", "acme.com/shop", false},
+		{"set in a later document", "kind: ConfigMap\n---\nkind: Service\nspec: {loadBalancerClass: acme.com/shop}\n", "acme.com/shop", false},
+		{"not set", "kind: Service\nspec: {type: LoadBalancer}\n", "acme.com/shop", true},
+		{"empty", "kind: Service\nspec: {loadBalancerClass: \"\"}\n", "acme.com/shop", true},
+		{"null", "kind: Service\nspec: {loadBalancerClass: null}\n", "none", true},
+		{"in a comment", "kind: Service\n# loadBalancerClass: acme.com/shop\nspec: {}\n", "acme.com/shop", true},
+		{"set, class not expected", "kind: Service\nspec: {loadBalancerClass: acme.com/shop}\n", "", true},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "source.yaml"), []byte(c.manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		k := &Case{Dir: dir, Source: Source{Manifest: "source.yaml"}, Expect: Expect{Source: Values{}}}
+		if c.class != "" {
+			k.Expect.Source["class"] = c.class
+		}
+		if err := k.checkCopied(); (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}

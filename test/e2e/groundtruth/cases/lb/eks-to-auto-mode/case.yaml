@@ -14,7 +14,7 @@ reads:
   target:
     - "the translated Service's load balancer on each target, read the same way, NLB scheme, Azure frontend address or forwarding rule scheme"
 expect:
-  source: {exposure: external, class: service.k8s.aws/nlb}
+  source: {exposure: external}
   evidence:
     - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/ read 2026-12-29"
     - "https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html read 2026-12-29"

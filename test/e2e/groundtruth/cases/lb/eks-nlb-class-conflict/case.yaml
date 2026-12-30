@@ -20,7 +20,6 @@ expect:
   source:
     exposure: external
     controller: aws-load-balancer-controller
-    class: service.k8s.aws/nlb
   evidence:
     - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/ read 2026-12-29"
     - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/ read 2026-12-29"

@@ -272,6 +272,9 @@ func (c *Case) check(now time.Time) error {
 	if err := c.checkShape(now); err != nil {
 		return err
 	}
+	if err := c.checkCopied(); err != nil {
+		return err
+	}
 	// a case with no phase is written in the cases' format but not scheduled, its probe or kinds may be ones the runner doesnt have yet
 	if c.Phase == "" {
 		c.Unscheduled = "it has no phase, so the runner doesnt run it yet"
@@ -509,6 +512,33 @@ func (s *Source) check(dir string) error {
 	}
 	if !objectPattern.MatchString(s.Object) {
 		return fmt.Errorf("object %q isnt kind/name", s.Object)
+	}
+	return nil
+}
+
+// checkCopied refuses an expected source class the manifest itself sets, the probe would only read it back, so checking it proves nothing
+// a class is expected only where the cluster gives it, like the AWS Load Balancer Controller's webhook, or none where nothing should
+func (c *Case) checkCopied() error {
+	want, ok := c.Expect.Source["class"]
+	if !ok {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(c.Dir, c.Source.Manifest)) //#nosec G304 -- a file of the case's own directory
+	if err != nil {
+		return fmt.Errorf("manifest: %w", err)
+	}
+	for _, doc := range splitDocs(b) {
+		var o struct {
+			Spec struct {
+				LoadBalancerClass string `json:"loadBalancerClass"`
+			} `json:"spec"`
+		}
+		if err := yaml.Unmarshal(doc, &o); err != nil {
+			return fmt.Errorf("manifest %s: %w", c.Source.Manifest, err)
+		}
+		if o.Spec.LoadBalancerClass != "" {
+			return fmt.Errorf("expect.source class %s proves nothing, the manifest sets class %s itself, take it out", want, o.Spec.LoadBalancerClass)
+		}
 	}
 	return nil
 }
