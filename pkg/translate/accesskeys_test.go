@@ -136,6 +136,11 @@ spec: {type: LoadBalancer, loadBalancerClass: service.k8s.aws/nlb, ports: [{port
 		t.Run(c.name, func(t *testing.T) {
 			m := load(t)
 			if c.edit != nil {
+				// an edited map is read for this case alone, so no other test sees the edit
+				var err error
+				if m, err = capability.Load(); err != nil {
+					t.Fatal(err)
+				}
 				c.edit(m)
 			}
 			objs := c.objs()
