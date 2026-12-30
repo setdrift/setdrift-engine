@@ -1,6 +1,5 @@
 // Package exportset tells which of a snapshot's objects export writes, and the manifest it writes for each one
 // export and the agent's change check both use it, so the objects a snapshot is sent for are the ones export would write
-
 package exportset
 
 import (
