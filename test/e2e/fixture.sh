@@ -136,6 +136,7 @@ cleanup() {
   ((rc == 0)) && say "run $run passed and left nothing" || say "run $run FAILED"
   say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep, what it made is in $rec"
   rm -rf "$work"
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 e2e_traps cleanup

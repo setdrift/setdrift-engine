@@ -49,7 +49,7 @@ restore_apply() {
 # a line that fails is counted, and kept with its output in a raw file the terminal names, so one bad command doesnt hide the rest of the playbook
 # a line comes from RESTORE.md, which names the cluster's objects, so the terminal shows only its command and block numbers
 restore_follow() {
-  local root=$1 block line why rc n=0 log
+  local root=$1 block line why rc n=0 log what
   helm create "$work/chart" >/dev/null
   sed -i.bak 's#repository: nginx#repository: public.ecr.aws/nginx/nginx#; s#tag: ""#tag: "1.27"#' "$work/chart/values.yaml"
   restore_failed=0
@@ -72,14 +72,15 @@ restore_follow() {
       [[ -z $line || $line == \#* ]] && continue
       # the fixture's local chart has no repository, so its generated again as populate.sh made it
       line=${line//<repo>\/chart/$work/chart}
-      log=$(e2e_raw "restore-${line%% *}") || { restore_failed=$((restore_failed + 1)); continue; }
+      what=$(e2e_cmd_name "$line")
+      log=$(e2e_raw "restore-${what%%=*}") || { restore_failed=$((restore_failed + 1)); continue; }
       printf '$ %s\n' "$line" >"$log"
-      say "block $n: ${line%% *}, in $log"
+      say "block $n: $what, in $log"
       rc=0
       # TMPDIR is the work folder, so the Helm values the playbook reads from the source are removed with it
       (cd "$root" && TMPDIR=$work && eval "$line") </dev/null >/dev/null 2>>"$log" || rc=$?
       if ((rc != 0)); then
-        say "FAILED: block $n's ${line%% *} exited $rc, the line and its output are in $log"
+        say "FAILED: block $n's $what exited $rc, the line and its output are in $log"
         restore_failed=$((restore_failed + 1))
       fi
     done <<<"$block"

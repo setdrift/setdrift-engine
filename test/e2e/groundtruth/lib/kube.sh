@@ -19,23 +19,26 @@ gt_read() {
   printf '%s\n' "$out"
 }
 
-# gt_cli takes a command, like kubectl or a cloud's CLI, and runs it with its stderr appended to raw/cli.log under a line naming it and its exit code
+# gt_cli takes a command, like kubectl or a cloud's CLI, and runs it with its stderr appended to a raw log under a line naming it and its exit code
+# the log is raw/cli.log, or the raw file gt_cli_log names, which a caller like gt_probe sets so a probe's raw file holds what its CLIs said
 # what a CLI says can hold a cluster's or a cloud's values, so a failure says on stderr only the command's name, its exit code and the log's path
-# a stderr that is already a file, like a probe's raw file or a case's apply.log, gets the CLI's words as they are, a terminal or a pipe never does
+# that holds wherever stderr goes, a terminal, a pipe or a file such as a run's whole log under nohup or CI, the CLI's words reach the log alone
 # its stdout is the caller's, and a call cut by e2e_deadline still says it was stopped
 gt_cli() {
-  local what=${1##*/} tmp rc=0
+  local what=${1##*/} tmp rc=0 log=${gt_cli_log:-$gt_work/raw/cli.log} limit
   [[ $what == e2e_deadline ]] && what=${2##*/}
-  if [[ -f /dev/fd/2 ]]; then "$@"; return; fi
-  tmp=$(gt_raw "$what") || return 1
+  tmp=$(gt_raw "$what") || { say "FAILED: $what, the raw folder for its output couldnt be made"; return 1; }
   "$@" 2>"$tmp" || rc=$?
-  (umask 077 && { echo "--- $what exited $rc"; cat "$tmp"; } >>"$gt_work/raw/cli.log")
-  rm -f "$tmp"
+  (umask 077 && { echo "--- $what exited $rc"; cat "$tmp"; } >>"$log")
   if ((rc == 124 || rc == 137)); then
-    say "FAILED: $what took over ${E2E_CLI_DEADLINE:-120}s and was stopped, its output is in $gt_work/raw/cli.log"
+    # e2e_deadline's own message names the limit it gave the call
+    limit=$(sed -n 's/.*took over \([0-9][0-9]*\)s and was stopped.*/\1/p' "$tmp" | tail -1)
+    if [[ -n $limit ]]; then limit="${limit}s"; else limit="its deadline"; fi
+    say "FAILED: $what took over $limit and was stopped, its output is in $log"
   elif ((rc != 0)); then
-    say "$what exited $rc, its output is in $gt_work/raw/cli.log"
+    say "$what exited $rc, its output is in $log"
   fi
+  rm -f "$tmp"
   return "$rc"
 }
 
@@ -53,7 +56,7 @@ gt_ref() {
 gt_new_run() { echo "$(date -u +%m%d%H%M)$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"; }
 
 # gt_raw takes a name and prints a new file in the run folder's raw, readable by the user alone, for what kubectl or a cloud's CLI said
-# that output can hold an object's values, so nothing prints it, only its path, and the file is kept after the run for debugging
+# that output can hold an object's values, so nothing prints it, only its path, see e2e_raw_tidy in e2e-lib.sh for how long the file stays
 gt_raw() {
   (umask 077 && mkdir -p "$gt_work/raw") || return 1
   chmod 700 "$gt_work/raw" || return 1
@@ -121,8 +124,10 @@ gt_probe() {
     # the cloud's probes come in a subshell, so the three clouds' probe_ functions of one name never meet
     : >"$err"
     # the redirect sits inside, on an assignment bash applies it only after the substitution ran
-    if versions=$(exec 2>>"$err"; gt_versions "$kubeconfig") && raw=$(
+    # gt_cli_log sends what the probe's CLIs say to the probe's raw file too, see gt_cli
+    if versions=$(exec 2>>"$err"; gt_cli_log=$err; gt_versions "$kubeconfig") && raw=$(
       exec 2>>"$err"
+      gt_cli_log=$err
       # shellcheck source=/dev/null
       source "$gt_lib/probe-$cloud.sh" && "$fn" "$kubeconfig" "$ns" "$object" "$manifest"
     ) && { jq -es 'length == 1 and (.[0] | type == "object" and length > 0)' >/dev/null 2>&1 <<<"$raw" || { say "the $probe probe printed no answer" 2>>"$err"; false; }; }; then

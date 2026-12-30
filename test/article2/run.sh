@@ -48,6 +48,9 @@ keep=$root/$config-$stamp
 work=$(mktemp -d)
 # the raw folder of e2e-lib.sh, where what kubectl and the clouds' CLIs said is kept, is raw/ in keep, or in work for a print-only run, which keeps nothing
 if [[ $apply == 1 ]]; then e2e_keep=$keep; else e2e_keep=$work; fi
+# this run made the folder, so its cleanup tidies its raw/, see e2e_raw_tidy in e2e-lib.sh
+# shellcheck disable=SC2034 # read by e2e-lib.sh
+e2e_keep_owner=$$
 setdrift=$repo/bin/setdrift
 tally=$work/tally
 export KUBECONFIG=$work/kubeconfig
@@ -112,6 +115,7 @@ cleanup() {
   [[ $apply == 1 ]] && say "the cluster existed for $(( ($(date +%s) - started) / 60 )) minutes, results in $keep"
   rm -rf "$work"
   e2e_unlock
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 # running cleanup on exit, ctrl-c or termination, which record the signal so the cleanup skips the 15-minute hold

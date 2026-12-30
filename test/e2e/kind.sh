@@ -96,6 +96,7 @@ cleanup() {
   fi
   say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
   rm -rf "$work"
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 e2e_traps cleanup

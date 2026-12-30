@@ -41,7 +41,8 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/setdrift-restore.XXXXXX")
 started=$(date +%s)
 failures=()
 
-say() { printf '\n== %s\n' "$*" >&2; }
+# a cloud id in it loses its account on the way, see e2e_redact_ids in e2e-lib.sh
+say() { printf '\n== %s\n' "$*" | e2e_redact_ids >&2; }
 # sourcing e2e-lib.sh for e2e_wait_until and diag_dump
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
@@ -112,6 +113,7 @@ cleanup() {
     cluster "$target_cluster" down >/dev/null || echo "WARNING: tearing $target_cluster down failed, run: E2E_CLUSTER=$target_cluster make e2e-down" >&2
   fi
   rm -rf "$work"
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 trap cleanup EXIT
@@ -218,26 +220,29 @@ tolerated='already exists|AlreadyExists|ResourceInUseException|EntityAlreadyExis
 # NEW carry to the next line), tolerating "already exists".
 # the command comes from RESTORE.md, which names the cluster's objects, so it and its output go to a raw file the terminal only names
 run_line() {
-  local line=$1 rc=0 log
+  local line=$1 rc=0 log what
   line=${line//<repo>\/chart/$work/chart}
+  what=$(e2e_cmd_name "$line")
   local placeholder='<[a-z-]+>'
   if [[ $line =~ $placeholder ]]; then
     log=$(e2e_raw placeholder) && printf '%s\n' "$line" >"$log"
     fail "placeholder left in a command, the command is in ${log:-no file}"
     return
   fi
-  log=$(e2e_raw "${line%% *}") || { fail "the raw folder for a playbook command couldnt be made"; return; }
+  log=$(e2e_raw "${what%%=*}") || { fail "the raw folder for a playbook command couldnt be made"; return; }
   printf '$ %s\n' "$line" >"$log"
-  eval "$line" 2>"$work/err" </dev/null || rc=$?
+  # what the line prints goes to its raw file too, since it names the cluster's objects
+  (umask 077 && : >"$work/err")
+  eval "$line" >>"$log" 2>"$work/err" </dev/null || rc=$?
   cat "$work/err" >>"$log"
   if ((rc != 0)); then
     if grep -qE "$tolerated" "$work/err"; then
-      echo "   ${line%% *} (already there), in $log" >&2
+      echo "   $what (already there), in $log" >&2
     else
-      fail "${line%% *} exited $rc, the command and its output are in $log"
+      fail "$what exited $rc, the command and its output are in $log"
     fi
   else
-    echo "   ${line%% *} ran, in $log" >&2
+    echo "   $what ran, in $log" >&2
   fi
 }
 
@@ -325,7 +330,7 @@ while IFS= read -r -d '' block; do
   if [[ $block == *'apply --server-side -k '* ]]; then
     # The playbook: if a webhook is not up yet, wait and apply again.
     for attempt in 1 2 3 4 5; do
-      apply_log=$(e2e_raw apply-k)
+      apply_log=$(e2e_raw apply-k) || { fail "apply -k $set, the raw folder for kubectl's output couldnt be made"; break; }
       if kubectl --context "$DST" apply --server-side -k "$set" >"$apply_log" 2>&1; then break; fi
       if ((attempt == 5)); then fail "apply -k $set failed, kubectl's output is in $apply_log"; fi
       echo "   apply attempt $attempt failed, kubectl's output is in $apply_log; again in 30s" >&2

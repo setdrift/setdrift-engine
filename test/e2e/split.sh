@@ -28,7 +28,8 @@ release=acme
 gk=$release-gatekeeper
 img=setdrift-split-e2e
 
-say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
+# a cloud id in it loses its account on the way, see e2e_redact_ids in e2e-lib.sh
+say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" | e2e_redact_ids >&2; }
 checks_ok=0
 checks_failed=0
 # check takes a description and a command that must succeed
@@ -62,6 +63,7 @@ cleanup() {
     kind delete cluster --name "$name" >/dev/null 2>&1 || true
     rm -rf "$work"
   fi
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 trap cleanup EXIT
@@ -140,7 +142,7 @@ install() {
 }
 
 for tool in docker kind kubectl helm jq; do
-  command -v "$tool" >/dev/null || { say "install docker, kind, kubectl, helm and jq"; exit 1; }
+  type -P "$tool" >/dev/null || { say "install docker, kind, kubectl, helm and jq"; exit 1; }
 done
 
 say "run $run: building the agent, gatekeeper and test images for linux/$(docker version -f '{{.Server.Arch}}')"

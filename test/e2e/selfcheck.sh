@@ -19,6 +19,7 @@ cleanup() {
   rc=$(e2e_rc "$rc")
   kind delete cluster --name "$name" >/dev/null 2>&1 || true
   rm -rf "$work"
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 trap cleanup EXIT

@@ -7,12 +7,49 @@
 # it runs on the bash 3.2 macOS ships, so no associative arrays or mapfile
 #
 # a script sets e2e_ctx to its kubeconfig context and e2e_keep to its folder (e2e_keep_dir makes one) before the gates and diagnostics
+# what kubectl, helm and the clouds' CLIs say on stderr goes to the run's raw folder, never the terminal or a log of the run, see e2e_cli and retry
 
 # say takes a message and prints it to stderr with the UTC time, unless the script already has its own
-declare -F say >/dev/null || say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
+# a cloud id in it loses its account on the way, see e2e_redact_ids below
+declare -F say >/dev/null || say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" | e2e_redact_ids >&2; }
 
 # the AWS CLI retries throttling and 5xx itself in adaptive mode, so aws calls need no retry of ours except our own long polls
 export AWS_RETRY_MODE=${AWS_RETRY_MODE:-adaptive} AWS_MAX_ATTEMPTS=${AWS_MAX_ATTEMPTS:-10}
+
+# e2e_fd_id prints the device and inode of what stderr is now, a terminal, a pipe or a file, GNU stat's way or BSD's
+e2e_fd_id() { { stat -L -c '%d:%i' /dev/fd/9 || stat -L -f '%d:%i' /dev/fd/9; } 9>&2 2>/dev/null; }
+# e2e_stderr_id is the stderr the script started with, the terminal, or the file a run's whole log goes to under nohup or CI
+# e2e_cli compares a call's stderr with it to tell a bare CLI call, whose words would land there, from one whose caller sent them elsewhere
+# it is a name, not a kept descriptor, so a process started in the background never holds the run's stderr open
+[[ -n ${e2e_stderr_id:-} ]] || e2e_stderr_id=$(e2e_fd_id) || true
+
+# e2e_cli takes a CLI and its arguments and runs it, with its stderr appended to the raw folder's stderr.log when the caller left stderr
+# as the script started with it, since what kubectl and the clouds' CLIs say can hold a cluster's or a cloud's values
+# a caller that points stderr elsewhere, a raw file, /dev/null or a pipe it reads, gets the CLI's words where it asked
+# the log names each such call and where it ran, and its exit code when it failed, the caller's own message says what a failure means
+e2e_cli() {
+  local cli=$1 log rc=0
+  shift
+  if [[ $(e2e_fd_id) == "${e2e_stderr_id:-}" ]]; then
+    log=$(e2e_raw_log)
+    echo "--- ${cli##*/} at $(e2e_caller)" >>"$log"
+    command "$cli" "$@" 2>>"$log" || rc=$?
+    ((rc == 0)) || echo "--- ${cli##*/} exited $rc" >>"$log"
+    return "$rc"
+  fi
+  command "$cli" "$@"
+}
+
+# the CLIs whose words can name a cluster's or a cloud's values run through e2e_cli, unless the script, or a test's stand-in, defined its own first
+# timeout, env and xargs run the program itself, not these, so a caller of those sends stderr to a raw file of its own
+declare -F kubectl >/dev/null || kubectl() { e2e_cli kubectl "$@"; }
+declare -F helm >/dev/null || helm() { e2e_cli helm "$@"; }
+declare -F az >/dev/null || az() { e2e_cli az "$@"; }
+declare -F aws >/dev/null || aws() { e2e_cli aws "$@"; }
+declare -F gcloud >/dev/null || gcloud() { e2e_cli gcloud "$@"; }
+declare -F gsutil >/dev/null || gsutil() { e2e_cli gsutil "$@"; }
+declare -F eksctl >/dev/null || eksctl() { e2e_cli eksctl "$@"; }
+declare -F kind >/dev/null || kind() { e2e_cli kind "$@"; }
 
 # the versions of what populate.sh installs, downloaded and checked by e2e_fetch_inputs before any cluster bills
 e2e_argocd_version=v3.6.1
@@ -75,7 +112,7 @@ e2e_run_dir() {
 
 # e2e_raw_dir prints the run's raw folder, readable by the user alone, which keeps what kubectl and the clouds' CLIs said
 # that output can hold a cluster's or a cloud's values, so no terminal or printed log shows it, only the path of the file holding it
-# it is raw/ in the run's folder and stays after the run for debugging
+# it is raw/ in the run's folder, e2e_raw_tidy removes it when the run passed and keeps it for the failure report when it didnt
 e2e_raw_dir() {
   local d
   d=$(e2e_run_dir) || return 1
@@ -110,6 +147,18 @@ e2e_raw_list() {
   echo "$n $1, listed in $f"
 }
 
+# e2e_redact_ids copies stdin to stdout with the account taken out of each cloud id, an Azure id's subscription and an ARN's account number,
+# for a message that names a resource by its id, whose name at the end still shows, it writes each line as it reads it
+e2e_redact_ids() {
+  perl -pe 'BEGIN { $| = 1 } s#/subscriptions/[^/\s\x27"]+#/subscriptions/<subscription>#gi; s#\b(arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:)\d{12}:#$1<account>:#g'
+}
+
+# e2e_cmd_name takes a command line and prints its first word, or for an assignment like SNAP=$(...) only its name and =..., never the value
+e2e_cmd_name() {
+  local w=${1%% *}
+  if [[ $w == [A-Za-z_]*=* ]]; then echo "${w%%=*}=..."; else echo "$w"; fi
+}
+
 # e2e_caller prints the script and line that called into this file, like aks.sh:120, for a message naming where a command ran without its arguments
 e2e_caller() {
   local i=1 src
@@ -118,13 +167,45 @@ e2e_caller() {
   echo "${src##*/}:${BASH_LINENO[i - 1]:-0}"
 }
 
+# e2e_raw_tidy takes the status a run exits with and tidies the raw folders the run made, every cleanup calls it last, right before its exit
+# a run that passed removes them, since nothing reads them then, a failed one keeps them, readable by the user alone, and names them for the report
+# only the process that made a folder tidies it, so a step like populate.sh writing into aks.sh's folder never removes what aks.sh still needs
+# raw/ folders of earlier failed runs go once they are E2E_RAW_DAYS old, 7 by default
+e2e_raw_tidy() {
+  local rc=${1:-1} d=${TMPDIR:-/tmp}/setdrift-e2e-$$ root=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e} days=${E2E_RAW_DAYS:-7}
+  [[ $days =~ ^[0-9]+$ ]] || days=7
+  e2e_raw_keep_or_remove "$rc" "$d"
+  if [[ -n ${e2e_keep:-} && ${e2e_keep_owner:-} == "$$" ]]; then
+    e2e_raw_keep_or_remove "$rc" "$e2e_keep/raw"
+  fi
+  # the raw/ folders of earlier runs, this user's alone, a folder a run still writes to is never that old
+  if [[ -d $root && ! -L $root ]]; then
+    find "$root" -mindepth 2 -maxdepth 2 -type d -name raw -user "$(id -u)" -mtime +"$days" -prune -exec rm -rf {} + 2>/dev/null || true
+  fi
+  return 0
+}
+
+# e2e_raw_keep_or_remove takes the run's status and a folder this process made, and removes it when the status is 0, otherwise keeps it
+# readable by the user alone and says where it is
+e2e_raw_keep_or_remove() {
+  [[ -d $2 && ! -L $2 && -O $2 ]] || return 0
+  if [[ $1 == 0 ]]; then
+    rm -rf "$2"
+  else
+    chmod -R go-rwx "$2" 2>/dev/null || true
+    say "the run failed, what kubectl and the clouds' CLIs said is kept in $2, readable by you alone"
+  fi
+}
+
 # retry takes a class (kube, helm, az, gcloud, aws or none), a deadline in seconds, -- and a command
 # it runs the command and, while its error matches the transient errors of the class, waits 5, 10, 20 then 30 seconds and runs it again
 # E2E_RETRY_FIRST_PAUSE sets the first wait, the tests set it to 0
 # an error that matches e2e_fatal or no transient error fails at once
 # the command's stderr goes to a raw file, each try's under a line of its own, and the terminal sees only the command's name, where it ran,
 # its exit code and the file's path, since that stderr can hold a cluster's or a cloud's values, its arguments arent shown for the same reason
-# a first try that works appends its warnings, if any, to the raw folder's stderr.log, any other keeps its own file
+# a call that works appends what its tries said, if anything, to the raw folder's stderr.log, a failed one keeps its own file, which its message names
+# a caller that reads the error, like a create that may find the object already there, sets E2E_RETRY_STDERR=1 for the call
+# and sends stderr to a raw file or a variable it never prints, retry then adds the last try's stderr to it after its own message
 # stdin is kept in a raw file first, so a retried kubectl apply -f - gets its input again
 # only short calls go through it, never an outer wait like helm --wait or kubectl wait, which would retry for their whole timeout
 retry() {
@@ -144,7 +225,8 @@ retry() {
   what=${1##*/}
   where=$(e2e_caller)
   end=$(( $(date +%s) + limit ))
-  err=$(e2e_raw "$what") && try=$(e2e_raw "$what-try") || { say "FAILED: $what at $where, the raw folder for its output couldnt be made"; return 1; }
+  err="" try=""
+  err=$(e2e_raw "$what") && try=$(e2e_raw "$what-try") || { rm -f ${err:+"$err"}; say "FAILED: $what at $where, the raw folder for its output couldnt be made"; return 1; }
   # checking if the command reads stdin, if so its kept in a file for every attempt
   if e2e_reads_stdin "$@"; then
     input=$(e2e_raw "$what-stdin") || { rm -f "$err" "$try"; return 1; }
@@ -161,11 +243,9 @@ retry() {
     { echo "--- $what at $where, try $attempt, exit $rc"; cat "$try"; } >>"$err"
     # checking if the command worked, if so its warnings go to stderr.log and retry is done
     if ((rc == 0)); then
-      if ((attempt == 1)); then
-        if [[ -s $try ]]; then log=$(e2e_raw_log) && cat "$err" >>"$log"; fi
-        rm -f "$err"
-      fi
-      rm -f "$try" ${input:+"$input"}
+      # a first try that said nothing leaves nothing, any other success keeps its tries in stderr.log, with the transient errors before it
+      if ((attempt > 1)) || [[ -s $try ]]; then log=$(e2e_raw_log) && cat "$err" >>"$log"; fi
+      rm -f "$err" "$try" ${input:+"$input"}
       return 0
     fi
     # checking if the error is one no retry fixes, or isnt transient for the class, or the deadline would pass, if so it fails now
@@ -176,11 +256,12 @@ retry() {
     elif (( $(date +%s) + pause > end )); then
       say "$what at $where exited $rc on try $attempt, its deadline of ${limit}s would pass, its output is in $err"
     else
-      say "a transient $cls error (try $attempt) from $what at $where, again in ${pause}s, its output is in $err"
+      say "a transient $cls error (try $attempt) from $what at $where, again in ${pause}s, its output is in $err, or in stderr.log beside it once a try works"
       sleep "$pause"
       pause=$((pause * 2 > 30 ? 30 : pause * 2))
       continue
     fi
+    if [[ ${E2E_RETRY_STDERR:-} == 1 ]]; then cat "$try" >&2; fi
     rm -f "$try" ${input:+"$input"}
     return "$rc"
   done
@@ -221,6 +302,8 @@ e2e_wait_until() {
 # it holds no secret values, but it names the cloud account, so it never goes into Git, and it is readable by the user alone
 e2e_keep_dir() {
   e2e_keep=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}/$1-$(date -u +%Y%m%dT%H%M%SZ)
+  # this process made it, so its e2e_raw_tidy tidies its raw/
+  e2e_keep_owner=$$
   # readable by the user alone, since its diagnostics and raw/ hold what the cluster and the cloud said
   (umask 077 && mkdir -p "$e2e_keep") && chmod 700 "$e2e_keep"
 }
@@ -415,9 +498,10 @@ e2e_claims_bound() {
 # timeout runs a program in a process of its own, so a shell function, which only a test's stand-in for a cloud CLI is, runs as it is
 e2e_deadline() {
   local t rc=0 limit=${E2E_CLI_DEADLINE:-120}
-  if [[ $(type -t "$1") == function ]]; then "$@"; return; fi
+  # a CLI e2e_cli wraps, see above, is the program on PATH, its stderr handled as e2e_cli does
+  if [[ $(type -t "$1") == function && $(declare -f "$1") != *"e2e_cli $1 \"\$@\""* ]]; then "$@"; return; fi
   t=$(command -v timeout || command -v gtimeout) || { say "neither timeout nor gtimeout is installed, so $1 can't be given a deadline"; return 1; }
-  "$t" -k 10 "$limit" "$@" || rc=$?
+  if [[ $(type -t "$1") == function ]]; then e2e_cli "$t" -k 10 "$limit" "$@" || rc=$?; else "$t" -k 10 "$limit" "$@" || rc=$?; fi
   # 124 is timeout's status when it stopped the command, 137 when it had to kill it
   if ((rc == 124 || rc == 137)); then say "FAILED: ${1##*/} took over ${limit}s and was stopped"; fi
   return "$rc"
@@ -473,6 +557,7 @@ e2e_api_steady() {
   local ctx=$1 want=$2 end streak=0 raw probe
   end=$(( $(date +%s) + $3 ))
   raw=$(e2e_raw_dir) && probe=$(e2e_raw readyz) || { say "FAILED: the raw folder for the API probes couldnt be made"; return 1; }
+  (umask 077 && : >>"$raw/api-probes.txt")
   while ((streak < want)); do
     if kubectl --context "$ctx" get --raw /readyz --request-timeout=10s >/dev/null 2>"$probe"; then
       streak=$((streak + 1))
@@ -642,7 +727,9 @@ phase() {
 # diag_dump takes a phase and writes what explains a failure into diag/<phase> of the run's folder, never a Secret or Helm values
 # nodes, pods everywhere, the describe of every Pod not Ready, events, Helm releases by name, webhooks and their endpoints, node use, the API probes
 # a script can define diag_cloud to add the cloud's view of its cluster, its output goes to cloud.txt
-diag_dump() {
+diag_dump() (
+  # in a subshell of its own, so every file it writes is readable by the user alone, as the folders are
+  umask 077
   local dir ctx=${e2e_ctx:-} k
   [[ -n $ctx ]] || return 0
   dir=$(e2e_run_dir)/diag/${1:-unnamed} || return 0
@@ -670,7 +757,7 @@ diag_dump() {
   cp "$(e2e_raw_dir)/api-probes.txt" "$dir/" 2>/dev/null || true
   declare -F diag_cloud >/dev/null && { diag_cloud >"$dir/cloud.txt" 2>&1 || true; }
   say "diagnostics: $(grep -c . "$dir/pods-not-ready.txt" 2>/dev/null || echo 0) lines on Pods not Ready, events in $dir/events.txt"
-}
+)
 
 # e2e_min_uptime keeps a cluster up until 15 minutes after it showed ready (E2E_MIN_UPTIME seconds)
 # a cluster that never showed ready, or a run stopped with ctrl-c, has nothing to wait for
@@ -687,7 +774,9 @@ e2e_min_uptime() {
 
 # e2e_snapshot is the first step of every teardown, keeping what the cluster held before anything is deleted
 # it exports every object with setdrift export, which never keeps a secret value, plus the nodes, pods and events, capped by request timeouts
-e2e_snapshot() {
+e2e_snapshot() (
+  # in a subshell of its own, so every file it writes is readable by the user alone, as the folders are
+  umask 077
   local ctx=${e2e_ctx:-} dir bin
   [[ -n $ctx ]] || return 0
   dir=$(e2e_run_dir)/teardown || return 0
@@ -700,7 +789,7 @@ e2e_snapshot() {
   kubectl --context "$ctx" --request-timeout=30s get nodes -o wide >"$dir/nodes.txt" 2>&1 || true
   kubectl --context "$ctx" --request-timeout=30s get pods -A -o wide >"$dir/pods.txt" 2>&1 || true
   kubectl --context "$ctx" --request-timeout=30s get events -A --sort-by=.lastTimestamp >"$dir/events.txt" 2>&1 || true
-}
+)
 
 # e2e_claims_and_lbs takes a context and prints the PersistentVolumes and LoadBalancer Services still in the cluster, which hold cloud disks and load balancers
 e2e_claims_and_lbs() {

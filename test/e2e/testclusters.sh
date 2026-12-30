@@ -49,6 +49,14 @@ source "$here/fixture-lib.sh"
 source "$here/fixture-cloud.sh"
 # shellcheck source=azure-guard.sh
 source "$here/azure-guard.sh"
+# tidy_on_exit tidies the raw folders this run made as it exits, with its status, see e2e_raw_tidy in e2e-lib.sh, empty_fixture's own trap tidies them too
+tidy_on_exit() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  e2e_raw_tidy "$rc"
+  exit "$rc"
+}
+trap tidy_on_exit EXIT
 
 export AZURE_CONFIG_DIR=${AZURE_CONFIG_DIR:-$HOME/.azure-mfs}
 sub=setdrift-mfs-sub
@@ -311,10 +319,15 @@ up_since() {
 
 # auto_cap prints the vCPU cap of the auto NodePool, nothing when it doesnt exist, and ? when the cluster cant be read
 auto_cap() {
-  local out
-  if out=$(kc get nodepool "$pool" -o jsonpath='{.spec.limits.cpu}' 2>&1); then
+  local out err rc=0
+  # what kubectl says goes to a raw file, kept only when the read failed for another reason than NotFound
+  err=$(e2e_raw nodepool) || { echo "?"; return 0; }
+  out=$(E2E_RETRY_STDERR=1 kc get nodepool "$pool" -o jsonpath='{.spec.limits.cpu}' 2>"$err") || rc=$?
+  if ((rc == 0)); then
+    rm -f "$err"
     echo "$out"
-  elif grep -q NotFound <<<"$out"; then
+  elif grep -q NotFound "$err"; then
+    rm -f "$err"
     echo ""
   else
     echo "?"
@@ -578,6 +591,7 @@ empty_fixture_done() {
   local rc=$?
   rc=$(e2e_rc "$rc")
   e2e_unlock
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 

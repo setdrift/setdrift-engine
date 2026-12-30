@@ -8,7 +8,8 @@
 # it also sets account to the subscription or project the profile should find, work to a scratch directory and e2e_keep to the folder of the run
 
 # say takes a message and prints it to stderr with the UTC time, so each phase shows when it ran
-say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
+# a cloud id in it loses its account on the way, see e2e_redact_ids in e2e-lib.sh
+say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" | e2e_redact_ids >&2; }
 # fails counts the checks that failed, the run fails at the end when its above 0, checks_ok those that passed
 fails=0
 checks_ok=0

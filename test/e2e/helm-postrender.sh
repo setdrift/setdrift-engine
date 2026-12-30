@@ -16,7 +16,7 @@ name=sd-helm-post-$(date -u +%m%d%H%M%S)
 work=$(mktemp -d)
 export KUBECONFIG=$work/kubeconfig
 helm3=${HELM3:-}
-helm4=${HELM4:-$(command -v helm || true)}
+helm4=${HELM4:-$(type -P helm || true)}
 
 # cleanup deletes the cluster and the run's folder however the run ends
 cleanup() {
@@ -24,6 +24,7 @@ cleanup() {
   rc=$(e2e_rc "$rc")
   kind delete cluster --name "$name" >/dev/null 2>&1 || true
   rm -rf "$work"
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 trap cleanup EXIT

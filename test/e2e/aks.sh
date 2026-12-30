@@ -163,6 +163,7 @@ cleanup() {
   say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
   e2e_unlock
   rm -rf "$work"
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 # running cleanup on exit, ctrl-c or termination

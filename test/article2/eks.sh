@@ -21,7 +21,7 @@ export A2_CLUSTER=$name A2_REGION=$region
 export A2_GATEWAY_CLASS=article2-alb
 
 # aws takes the arguments of an aws command and runs it in the region of the run
-aws() { command aws --region "$region" "$@"; }
+aws() { e2e_cli aws --region "$region" "$@"; }
 
 # cloud_check reads the account of the caller, the ARNs below need it, and stops if the credentials dont work
 cloud_check() {

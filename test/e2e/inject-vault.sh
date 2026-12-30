@@ -35,6 +35,7 @@ cleanup() {
   rc=$(e2e_rc "$rc")
   [[ -n ${KEEP:-} ]] || kind delete cluster --name "$name" >/dev/null 2>&1 || true
   rm -rf "$work"
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 trap cleanup EXIT
@@ -57,6 +58,8 @@ source "$here/inject-helm3.sh"
 
 # readable by the user alone, since its logs name the cluster's objects
 (umask 077 && mkdir -p "$out") && chmod 700 "$out"
+# every file the run writes is readable by the user alone too, its output names the cluster's objects
+umask 077
 if [[ -n ${SETDRIFT:-} ]]; then
   setdrift=$SETDRIFT
 else

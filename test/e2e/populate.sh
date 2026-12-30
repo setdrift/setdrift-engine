@@ -34,6 +34,7 @@ on_exit() {
   local rc=$?
   rc=$(e2e_rc "$rc")
   ((rc == 0)) || diag_dump populate
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 trap on_exit EXIT
@@ -182,7 +183,8 @@ made() {
   local obj=$1 out
   shift
   k -n "$ns" get "$obj" >/dev/null 2>&1 && return 0
-  out=$(k -n "$ns" "$@" 2>&1) || grep -q 'already exists' <<<"$out" || {
+  # E2E_RETRY_STDERR gives back kubectl's own words for the check, see retry in e2e-lib.sh, they stay in out and the raw file
+  out=$(E2E_RETRY_STDERR=1 k -n "$ns" "$@" 2>&1) || grep -q 'already exists' <<<"$out" || {
     # kubectl's words can hold the object's values, so they go to a raw file the terminal only names
     local f
     f=$(e2e_raw made) && printf '%s\n' "$out" >"$f"

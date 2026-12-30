@@ -58,6 +58,7 @@ cleanup() {
   fi
   [[ -z $seed ]] || say "replay this run with drift-harness.sh --seed $seed --count $count"
   say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 e2e_traps cleanup

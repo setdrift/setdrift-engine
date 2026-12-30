@@ -269,6 +269,7 @@ cleanup() {
   for c in ${gt_locks[@]+"${gt_locks[@]}"}; do
     [[ $(cat "$c/pid" 2>/dev/null || true) == "$$" ]] && rm -rf "$c"
   done
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 

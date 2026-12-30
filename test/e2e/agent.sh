@@ -32,7 +32,7 @@ agent_images() {
   [[ -n $agent_ingest && -f $agent_ingest/Dockerfile && -f $agent_ingest/deploy/chart/Chart.yaml ]] ||
     { say "set E2E_AGENT_INGEST to the stand-in ingest's directory, with its Dockerfile and deploy/chart"; return 1; }
   [[ -d $e2e_root/cmd/agent && -f $e2e_root/deploy/agent/Dockerfile ]] || { say "this checkout has no agent to test"; return 1; }
-  command -v helm >/dev/null || { say "install helm"; return 1; }
+  type -P helm >/dev/null || { say "install helm"; return 1; }
   # checking if gcloud's docker helper is missing from PATH, if so the bin folder of the SDK is added
   if ! command -v docker-credential-gcloud >/dev/null; then
     PATH=$(gcloud info --format='value(installation.sdk_root)')/bin:$PATH

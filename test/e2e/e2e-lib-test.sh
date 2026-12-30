@@ -138,6 +138,73 @@ tries >/dev/null
 expect "the command's arguments arent printed either" not grep -q AuthorizationFailed "$leak_out"
 unset e2e_keep
 
+# a run whose whole stderr goes to a file, as under nohup, a CI step or an agent's background run, keeps a CLI's words out of that file too
+# the CLI is a program on PATH, called through retry, through gt_cli and bare, and its fake secret lands in the 0700 raw folder alone
+mkdir -p "$scratch/leakbin" "$scratch/logged"
+printf '#!/usr/bin/env bash\necho "Error from server: password=sd-fake-secret-9b2e" >&2\nexit 1\n' >"$scratch/leakbin/kubectl"
+chmod +x "$scratch/leakbin/kubectl"
+logged=$scratch/logged
+PATH="$scratch/leakbin:$PATH" TMPDIR=$scratch "$BASH" -c '
+  say() { printf "==> %s\n" "$*" >&2; }
+  source "$1/e2e-lib.sh"
+  source "$1/groundtruth/lib/kube.sh"
+  gt_work=$2 e2e_keep=$2
+  retry kube 5 -- kubectl get secret shop || true
+  gt_cli kubectl get secret shop || true
+  kubectl get secret shop || true
+  echo done >&2
+' _ "$here" "$logged" >"$scratch/nohup.log" 2>&1 || true
+expect "a retry under a run logged to a file keeps the fake secret out of the log" not grep -q sd-fake-secret "$scratch/nohup.log"
+expect "and the log names the command, where it ran and its raw file" grep -qE "kubectl at shell:[0-9]+ exited 1 on try 1, its output is in $logged/raw/kubectl\." "$scratch/nohup.log"
+expect "a gt_cli call keeps it out of the log too, the log names cli.log" grep -q "kubectl exited 1, its output is in $logged/raw/cli.log" "$scratch/nohup.log"
+expect "a bare kubectl call keeps it out of the log too" grep -q '^done$' "$scratch/nohup.log"
+expect "retry's raw file keeps the secret" grep -q sd-fake-secret-9b2e "$logged"/raw/kubectl.*
+expect "cli.log keeps gt_cli's" grep -q sd-fake-secret-9b2e "$logged/raw/cli.log"
+expect "stderr.log keeps the bare call's, under a line naming it" grep -qE -A1 '^--- kubectl at shell:[0-9]+$' "$logged/raw/stderr.log"
+expect "with the secret" grep -q sd-fake-secret-9b2e "$logged/raw/stderr.log"
+# a caller that points stderr at a file of its own gets the CLI's words there, as it asked
+PATH="$scratch/leakbin:$PATH" TMPDIR=$scratch "$BASH" -c 'source "$1/e2e-lib.sh"; e2e_keep=$2; kubectl get secret shop 2>"$2/own.err" || true' _ "$here" "$logged" 2>/dev/null
+expect "a bare call whose caller sent stderr to its own file writes there" grep -q sd-fake-secret-9b2e "$logged/own.err"
+# E2E_RETRY_STDERR gives a caller that reads the error the last try's words, on the stderr it sent to a variable
+retry_words() {
+  PATH="$scratch/leakbin:$PATH" TMPDIR=$scratch "$BASH" -c 'say() { :; }; source "$1/e2e-lib.sh"; e2e_keep=$2; out=$(E2E_RETRY_STDERR=1 retry kube 5 -- kubectl get secret shop 2>&1); [[ $out == *sd-fake-secret-9b2e* ]]' _ "$here" "$logged"
+}
+expect "E2E_RETRY_STDERR=1 gives the caller the last try's stderr" retry_words
+
+# e2e_raw_tidy removes the raw folders of a run that passed, keeps those of a failed one at 0700 and says where, and prunes old ones
+# tidy_run takes a status and runs a script that writes a raw file before any e2e_keep, then tidies with that status, printing its TMPDIR folder
+tidy_run() {
+  mkdir -p "$scratch/tidy"
+  TMPDIR=$scratch/tidy "$BASH" -c 'say() { printf "%s\n" "$*" >&2; }; source "$1/e2e-lib.sh"; f=$(e2e_raw probe) && echo x >"$f"; dirname "$(dirname "$f")"; e2e_raw_tidy "$2"' _ "$here" "$1" 2>"$scratch/tidy.err"
+}
+d=$(tidy_run 0)
+expect "a run that passed removes its raw folder in TMPDIR" test -n "$d" -a ! -e "$d"
+d=$(tidy_run 1)
+expect "a failed run keeps it" test -d "$d/raw"
+expect "readable by the user alone" test "$(stat -f %Lp "$d" 2>/dev/null || stat -c %a "$d")" = 700
+expect "and says where it is" grep -q "kept in $d," "$scratch/tidy.err"
+# keep_run takes a status and whether the run made its folder, writes a raw file in it and tidies, printing the folder
+keep_run() {
+  E2E_KEEP_DIR=$scratch/keeproot TMPDIR=$scratch/tidy "$BASH" -c 'say() { :; }; source "$1/e2e-lib.sh"
+    if [[ $3 == own ]]; then e2e_keep_dir shop; else e2e_keep=$4; mkdir -p "$e2e_keep"; fi
+    f=$(e2e_raw probe) && echo x >"$f"; echo "$e2e_keep"; e2e_raw_tidy "$2"' _ "$here" "$1" "$2" "$scratch/keeproot/parent"
+}
+d=$(keep_run 0 own)
+expect "a run that passed removes the raw folder of its own keep folder" test -d "$d" -a ! -e "$d/raw"
+d=$(keep_run 1 own)
+expect "a failed run keeps it" test -d "$d/raw"
+d=$(keep_run 0 child)
+expect "a step that writes into a folder another run made leaves its raw folder to that run" test -d "$d/raw"
+mkdir -p "$scratch/keeproot/old-run/raw"
+touch -t 202001010000 "$scratch/keeproot/old-run/raw"
+keep_run 0 own >/dev/null
+expect "a raw folder older than E2E_RAW_DAYS goes" test ! -e "$scratch/keeproot/old-run/raw"
+expect "a newer one stays" test -d "$scratch/keeproot/parent/raw"
+
+# e2e_redact_ids takes the account out of an Azure id and an ARN, and keeps the name at the end
+expect "an Azure id loses its subscription" test "$(e2e_redact_ids <<<'/subscriptions/0000-1111/resourceGroups/shop/providers/Microsoft.Network/publicIPAddresses/shop-ip')" = '/subscriptions/<subscription>/resourceGroups/shop/providers/Microsoft.Network/publicIPAddresses/shop-ip'
+expect "an ARN loses its account" test "$(e2e_redact_ids <<<'arn:aws:ec2:us-east-2:123456789012:volume/vol-0abc')" = 'arn:aws:ec2:us-east-2:<account>:volume/vol-0abc'
+
 # a pinned input whose download meets a GitHub 503 is fetched again until it lands, and a 404 fails at once with nothing left behind
 # curl here is a stand-in that fails its first $FAILS tries with $ERR, then writes the file named after -o
 curl() {

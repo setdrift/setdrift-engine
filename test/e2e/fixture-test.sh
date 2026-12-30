@@ -23,6 +23,7 @@ cleanup() {
   local rc=$?
   rc=$(e2e_rc "$rc")
   rm -rf "$tmp"
+  e2e_raw_tidy "$rc"
   exit "$rc"
 }
 trap cleanup EXIT
@@ -47,7 +48,7 @@ sh_eval() {
 }
 
 # the fake kubectl answers get -f with the objects in $FAKE_DIR/existing, a json list, logs every apply, and labels offline with the real kubectl
-real_kubectl=$(command -v kubectl)
+real_kubectl=$(type -P kubectl)
 export real_kubectl
 cat >"$tmp/bin/kubectl" <<'SH'
 #!/usr/bin/env bash

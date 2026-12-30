@@ -83,7 +83,7 @@ fx_gate() {
   e2e_api_steady "$e2e_ctx" 12 600
   e2e_wait_until 600 "the nodes Ready" e2e_nodes_ready "$e2e_ctx" 1
   e2e_wait_until 600 "every kube-system Deployment available" e2e_all_available "$e2e_ctx" kube-system ||
-    { say "not available in kube-system: $(e2e_unavailable "$e2e_ctx" kube-system 2>/dev/null | tr '\n' ' ')"; return 1; }
+    { say "not available in kube-system: $(e2e_unavailable "$e2e_ctx" kube-system 2>/dev/null | e2e_raw_list "kube-system Deployments not available")"; return 1; }
   kc create namespace "$E2E_PROBE_NS" --dry-run=client -o yaml | fx_render - | kc apply -f - >/dev/null
   e2e_dns_probe "$e2e_ctx"
   # e2e_ready_at is read by e2e-lib.sh's teardown steps

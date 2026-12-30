@@ -120,7 +120,7 @@ fixture_cleanup() {
     done < <(retry az 120 -- az role assignment list --subscription "$account" --scope "$identity_id" --query "[?principalId=='$principal'].id" -o tsv 2>/dev/null || true)
   fi
   guard_delete resource "$identity_id" || say "WARNING: identity $identity was not deleted"
-  e2e_wait_until 180 "$identity gone" az_gone "$identity_id" || { say "FAILED: $identity_id is still there, the reaper deletes it once its 3-hour time to live is up"; return 1; }
+  e2e_wait_until 180 "$identity gone" az_gone "$identity_id" || { say "FAILED: ${identity_id##*/} is still there, the reaper deletes it once its 3-hour time to live is up"; return 1; }
 }
 
 # Copyright The SetDrift Authors

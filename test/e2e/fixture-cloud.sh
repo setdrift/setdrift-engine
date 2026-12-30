@@ -197,7 +197,7 @@ fx_gcp_delete() {
     */addresses/*) kind=addresses ;;
     */disks/*) kind=disks ;;
     */snapshots/*) kind=snapshots ;;
-    *) say "not a kind the sweep deletes: $uri"; return 1 ;;
+    *) say "not a kind the sweep deletes: ${uri##*/}"; return 1 ;;
   esac
   say "deleting $kind ${uri##*/}"
   retry gcloud 300 -- e2e_deadline gcloud compute "$kind" delete "$uri" --project "$fx_project" --quiet >/dev/null
