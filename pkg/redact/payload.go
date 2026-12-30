@@ -7,15 +7,15 @@ package redact
 
 import (
 	"crypto/x509"
-	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -48,16 +48,11 @@ const UnparsedWhy = unparsedWhy
 var (
 	// innerAssign matches a line of a config file that sets a key, key = x, key: x, "key": "x", export KEY=x, its groups are what comes before the key, the key, the separator and the value, and what ends the line
 	innerAssign = regexp.MustCompile(`^(\s*(?:export\s+|-\s+)?["']?)([A-Za-z0-9_][A-Za-z0-9_.\-/]*)(["']?\s*[:=]\s*)(.*?)(\s*,?\s*)$`)
-	// pemBlock matches a whole PEM block, its groups are the types its BEGIN and END lines name
-	pemBlock = regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]+)-----[\s\S]*?-----END ([A-Z0-9 ]+)-----`)
 	// sshKey matches an SSH public key as known_hosts and authorized_keys write one, its type then its base64, the groups are the type and the base64
 	sshKey = regexp.MustCompile(`\b(ssh-rsa|ssh-dss|ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)[ \t]+([A-Za-z0-9+/]+={0,2})`)
 	// sectionLine matches an ini or toml section's header, like [server], which starts a file that isnt JSON
 	sectionLine = regexp.MustCompile(`^\[\[?[^\[\]\n\r]*\]\]?[ \t]*(?:[\r\n]|$)`)
 )
-
-// publicPEM are the PEM blocks that hold nothing secret, a certificate, a request for one, a revocation list and a public key, kept only when the block parses as one (publicBlock)
-var publicPEM = map[string]bool{"CERTIFICATE": true, "TRUSTED CERTIFICATE": true, "CERTIFICATE REQUEST": true, "NEW CERTIFICATE REQUEST": true, "X509 CRL": true, "PUBLIC KEY": true, "RSA PUBLIC KEY": true}
 
 // holdsPayload tells if a value could be a config file, long enough to hide a secret word and of more than one line by any line ending, escaped or not,
 // or of one line with a file's shape, a single word, which could be encoded, JSON or a quoted string, a ; or a { as nginx writes, or a key set with = or : as .env writes
@@ -138,9 +133,9 @@ type payloadJudge struct {
 // judge takes text, how deep in decoding it is, and whether its a normalized form, and tells why its a secret, or empty when it isnt one
 // a normalized form, decoded, unescaped or parsed, is judged by the credential patterns and the assignment check too, the value as written was judged by them before this
 func (j *payloadJudge) judge(s string, depth int, normalized bool) string {
-	// invoking cutPublicPEM and cutPublicSSH to leave out each certificate and public key that parses as one, theyre defined below
+	// invoking cutPublic to leave out each certificate, public key and signature that parses as one, its defined in public.go
 	// and withoutExamples for the vendors' documented example keys, which grant nothing, its defined in examples.go
-	s = cutPublicSSH(cutPublicPEM(s))
+	s = cutPublic(s)
 	s, _ = withoutExamples(s, s)
 	if normalized {
 		// invoking matchValue and assignedSecret, theyre defined in patterns.go and assign.go
@@ -547,9 +542,15 @@ const minPayloadWord = 16
 
 // payloadByte tells if a byte is part of a word judgeWords judges, a letter, a digit, or one of _ + / = . ~ : -, the characters a token, base64, a JWT, a URL or a key=value holds, as tokenShape reads a token
 // every other byte ends a word, a space, a backslash, a quote, a bracket, a ; a , a | a $ and a backtick among them
-func payloadByte(c byte) bool {
-	return c < 0x80 && (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("_+/=.~:-", c) >= 0)
-}
+func payloadByte(c byte) bool { return payloadBytes[c] }
+
+// payloadBytes are the bytes payloadByte takes, a table so the scan over every byte of a value is one lookup a byte
+var payloadBytes = func() (t [256]bool) {
+	for c := range 0x80 {
+		t[c] = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("_+/=.~:-", byte(c)) >= 0
+	}
+	return t
+}()
 
 // judgeWords takes a line and judges each word of minPayloadWord or more, by itself and, when it decodes to text, the text as a file of its own
 func (j *payloadJudge) judgeWords(line string, depth int) string {
@@ -579,11 +580,17 @@ func (j *payloadJudge) judgeWords(line string, depth int) string {
 // judgeWord judges one word, by itself and, when it decodes to text, the text as a file of its own
 func (j *payloadJudge) judgeWord(w string, depth int) string {
 	// invoking innerWhy, its defined below, unless the word is the whole value judgeRestOf judged as innerWhy does
-	if w != j.rest || depth > 0 {
+	judged := w != j.rest || depth > 0
+	if judged {
+		// checking if its a word already judged not a secret, as the same words come up in every config file, invoking plainWord, its defined below
+		if plainWord(w) {
+			return ""
+		}
 		if r := innerWhy(w); r != "" {
 			return r
 		}
 	}
+	decoded := false
 	// checking if it, or a flag's or a key's value after its =, decodes to text, if so the text is judged as a file, invoking decodedWord, its defined below
 	for _, x := range []string{w, w[strings.IndexByte(w, '=')+1:]} {
 		text, wrapped, ok := decodedWord(x)
@@ -594,6 +601,7 @@ func (j *payloadJudge) judgeWord(w string, depth int) string {
 		if !ok {
 			continue
 		}
+		decoded = true
 		// checking if a cap is reached, if so it fails closed
 		if depth >= maxPayloadDepth || j.decodes >= maxPayloadDecodes {
 			return cappedWhy
@@ -604,12 +612,49 @@ func (j *payloadJudge) judgeWord(w string, depth int) string {
 		}
 		break
 	}
+	// keeping a word that innerWhy judged and that decoded to nothing, its judgement then depends on the word alone, not the depth or the caps, invoking keepPlainWord, its defined below
+	if judged && !decoded {
+		keepPlainWord(w)
+	}
 	return ""
+}
+
+// judgedWords holds words judgeWord judged not a secret with nothing decoded, plainWordCount how many, up to maxPlainWords, only words that arent secrets are kept
+var (
+	judgedWords    sync.Map
+	plainWordCount atomic.Int64
+)
+
+const (
+	// maxPlainWords is the most words judgedWords keeps
+	maxPlainWords = 1 << 16
+	// maxPlainWord is the longest word judgedWords keeps, a longer one is rarely seen twice
+	maxPlainWord = 256
+)
+
+// plainWord tells if w is in judgedWords
+func plainWord(w string) bool {
+	_, ok := judgedWords.Load(w)
+	return ok
+}
+
+// keepPlainWord puts w in judgedWords, while theres room and its no longer than maxPlainWord
+func keepPlainWord(w string) {
+	if len(w) > maxPlainWord || plainWordCount.Load() >= maxPlainWords {
+		return
+	}
+	if _, loaded := judgedWords.LoadOrStore(strings.Clone(w), struct{}{}); !loaded {
+		plainWordCount.Add(1)
+	}
 }
 
 // decodedWord takes a word and gives back the text its base64, base64url, base32 or hex of, when that text is mostly printable once its wrapping is taken out, NUL padding or UTF-16
 // wrapped is true when the decoded bytes had such wrapping and are still binary after it, under maxWrappedBinary and of no known binary format, a value that fails closed
 func decodedWord(w string) (text string, wrapped, ok bool) {
+	// invoking encodedShape, the cheap check first, a word that isnt in an encoding's alphabet decodes in none, its defined in decode.go
+	if !encodedShape(w) {
+		return "", false, false
+	}
 	// invoking decodedText for the encodings the other judges read, its defined in decode.go
 	if text, _, ok := decodedText(w); ok {
 		return text, false, true
@@ -1110,22 +1155,6 @@ func backslashes(s string) string {
 	return b.String()
 }
 
-// cutPublicPEM gives back text without each whole PEM block that parses as a certificate, a request, a revocation list or a public key, which hold nothing secret
-// a block that doesnt parse, isnt closed, or names another type stays in, so its lines, and any text on the lines around it, are judged
-func cutPublicPEM(s string) string {
-	if !strings.Contains(s, "-----BEGIN ") {
-		return s
-	}
-	return pemBlock.ReplaceAllStringFunc(s, func(m string) string {
-		g := pemBlock.FindStringSubmatch(m)
-		// invoking publicBlock to parse it, its defined below
-		if g[1] == g[2] && publicPEM[g[1]] && publicBlock(g[1], m) {
-			return "\n"
-		}
-		return m
-	})
-}
-
 // sshFields are how many length-prefixed fields an SSH public key of each type holds, its type among them
 var sshFields = map[string]int{"ssh-rsa": 3, "ssh-dss": 5, "ssh-ed25519": 2, "ecdsa-sha2-nistp256": 3, "ecdsa-sha2-nistp384": 3, "ecdsa-sha2-nistp521": 3,
 	"sk-ssh-ed25519" + openSSH: 3, "sk-ecdsa-sha2-nistp256" + openSSH: 4}
@@ -1151,52 +1180,13 @@ func cutPublicSSH(s string) string {
 		if err != nil {
 			return m
 		}
-		// going through the fields, each a 4-byte length then its bytes, the first the type
-		n := 0
-		for len(b) > 0 {
-			if len(b) < 4 {
-				return m
-			}
-			l := int(b[0])<<24 | int(b[1])<<16 | int(b[2])<<8 | int(b[3])
-			if l > len(b)-4 || n == 0 && string(b[4:4+l]) != g[1] {
-				return m
-			}
-			b, n = b[4+l:], n+1
-		}
-		if n != sshFields[g[1]] {
+		// invoking sshStrings for its fields, each with its length before it, and hidesPrivateKey for a key's DER put in a field, theyre defined in public.go
+		fields := sshStrings(b)
+		if len(fields) != sshFields[g[1]] || string(fields[0]) != g[1] || hidesPrivateKey(b) {
 			return m
 		}
 		return g[1]
 	})
-}
-
-// publicBlock takes a PEM block of a public type and tells if it parses as that type, with nothing else in it
-func publicBlock(kind, block string) bool {
-	block = strings.ReplaceAll(strings.ReplaceAll(block, "\r\n", "\n"), "\r", "\n")
-	p, rest := pem.Decode([]byte(block))
-	if p == nil || p.Type != kind || strings.TrimSpace(string(rest)) != "" || len(p.Headers) > 0 {
-		return false
-	}
-	var err error
-	switch kind {
-	case "CERTIFICATE":
-		_, err = x509.ParseCertificate(p.Bytes)
-	case "TRUSTED CERTIFICATE":
-		// OpenSSL's form, the certificate then its trust settings
-		var raw asn1.RawValue
-		if _, err = asn1.Unmarshal(p.Bytes, &raw); err == nil {
-			_, err = x509.ParseCertificate(raw.FullBytes)
-		}
-	case "CERTIFICATE REQUEST", "NEW CERTIFICATE REQUEST":
-		_, err = x509.ParseCertificateRequest(p.Bytes)
-	case "X509 CRL":
-		_, err = x509.ParseRevocationList(p.Bytes)
-	case "PUBLIC KEY":
-		_, err = x509.ParsePKIXPublicKey(p.Bytes)
-	case "RSA PUBLIC KEY":
-		_, err = x509.ParsePKCS1PublicKey(p.Bytes)
-	}
-	return err == nil
 }
 
 // spacedAssign gives back innerAssign's groups for a line whose value could be more than one word, nil for any other line

@@ -55,6 +55,10 @@ func randomLooking(v string) bool { return randomLookingIn(nil, v) }
 
 // randomLookingIn is randomLooking by one set of patterns, or both when its nil, the patterns judge a flag's decoded value
 func randomLookingIn(ps *patternSet, v string) bool {
+	// invoking mayBeRandom, the cheap check first, its defined below
+	if !mayBeRandom(v) {
+		return false
+	}
 	// checking if its too short, not a single token, or an ordinary shape like a hash, digest, UUID or path, if so it isnt judged
 	if len(v) < minRandomLength || !tokenShape.MatchString(v) || hexOnly.MatchString(v) || integrity.MatchString(v) || uuid.MatchString(v) || detachedJWS.MatchString(v) || strings.HasPrefix(v, "arn:") ||
 		strings.Contains(v, "://") || v == Placeholder {
@@ -68,10 +72,18 @@ func randomLookingIn(ps *patternSet, v string) bool {
 	if _, _, ok := decodedText(v); ok {
 		return false
 	}
-	// checking if its a flag whose value is base64 of a PEM block or of several lines, like --tls-cert-base64=, and the text holds no credential, if so its not a token
+	// invoking publicBase64 to check if its base64 of a certificate, a public key or an SSH key with no lines around it, if so its public, its defined in public.go
+	if publicBase64(v) {
+		return false
+	}
+	// checking if its a flag whose value is base64 of a PEM block, of several lines or of public material, like --tls-cert-base64=, and the text holds no credential, if so its not a token
+	// the config file judge reads what it decodes to, with the public material left out (cutPublic in public.go)
 	// base64 of one line, a password or user:password after --upstream= or --header=, is still judged, invoking decodedWhyIn, its defined in decode.go
 	if m := flagValue.FindStringSubmatch(v); m != nil {
-		if text, how, ok := decodedText(m[2]); ok && decodedWhyIn(ps, text, how) == "" && (strings.Contains(text, "-----BEGIN ") || strings.Count(strings.TrimSpace(text), "\n") >= 2) {
+		if publicBase64(m[2]) {
+			return false
+		}
+		if text, how, ok := decodedText(m[2]); ok && decodedWhyIn(ps, text, how) == "" && (strings.Contains(text, "-----BEGIN ") || strings.Count(strings.TrimSpace(text), "\n") >= 2 || cutPublic(text) != text) {
 			return false
 		}
 	}
@@ -89,6 +101,28 @@ func randomLookingIn(ps *patternSet, v string) bool {
 	// the mix is measured on that run, so a key before an = , like the request of request=req_<ULID>, doesnt lend it a case
 	seg := longestSegment(v, dottedSeparators)
 	return !strings.HasPrefix(v, "/") && mixedCase(seg) && random(seg)
+}
+
+// mayBeRandom tells in one pass over the bytes if v could be random-looking, minRandomLength or longer with a run of minLongSegment between dots, colons, tildes or equals signs that holds a digit
+// the run random judges is part of such a run whichever separators split it, so a value without one is never random-looking and skips the regular expressions
+func mayBeRandom(v string) bool {
+	if len(v) < minRandomLength {
+		return false
+	}
+	run, digit := 0, false
+	for i := 0; i < len(v); i++ {
+		switch c := v[i]; {
+		case c == '.' || c == ':' || c == '~' || c == '=':
+			run, digit = 0, false
+			continue
+		case '0' <= c && c <= '9':
+			digit = true
+		}
+		if run++; run >= minLongSegment && digit {
+			return true
+		}
+	}
+	return false
 }
 
 // shortToken takes a whole value and tells if its a random token of minShortToken to minRandomLength characters, alone, with no word or name in it

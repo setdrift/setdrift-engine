@@ -50,7 +50,8 @@ func decodedText(s string) (text, how string, ok bool) {
 // decodedTextWith is decodedText inflating with unzip, which takes the encoding's name, the word and its bytes and gives back what gunzip does, so a Reading inflates each word once
 func decodedTextWith(s string, unzip func(how, word string, b []byte) ([]byte, string, bool)) (text, how string, ok bool) {
 	// checking if its too short to be worth decoding, or not a single word of the characters encodings use
-	if len(s) < minDecoded || !tokenShape.MatchString(s) {
+	// invoking encodedShape, the cheap check first, its defined below
+	if len(s) < minDecoded || !encodedShape(s) {
 		return "", "", false
 	}
 	// trying each encoding in turn, the first that decodes to text wins
@@ -75,6 +76,21 @@ func decodedTextWith(s string, unzip func(how, word string, b []byte) ([]byte, s
 		}
 	}
 	return "", "", false
+}
+
+// encodedShape tells in one pass over the bytes if s could be hex, base32, base64 or base64url: their alphabets then any padding,
+// a value with a dot, a colon, a tilde, any other byte, or an equals sign before its end decodes in none of them, so its never decoded
+func encodedShape(s string) bool {
+	end := len(strings.TrimRight(s, "="))
+	if end == 0 {
+		return false
+	}
+	for i := 0; i < end; i++ {
+		if c := s[i]; !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 // decoder is one encoding decodedText tries, its name for the finding and how to undo it
