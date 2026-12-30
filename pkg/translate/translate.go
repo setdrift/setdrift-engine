@@ -777,6 +777,19 @@ func (t *translator) decide(d Decision) string {
 	return d.choice()
 }
 
+// decidedHow says how a decision's answer came, for a Why, ", as decided" when a person chose it in translate-decisions.yaml, else that its default applied and where to change it
+func (t *translator) decidedHow(feature string) string {
+	for i := len(t.r.Decisions) - 1; i >= 0; i-- {
+		if d := t.r.Decisions[i]; d.Feature == feature {
+			if d.Choose != "" {
+				return ", as decided"
+			}
+			break
+		}
+	}
+	return " by default (change it in " + DecisionsFile + ")"
+}
+
 // waits counts what holds the translation so far, its undecided decisions and its stops
 func (t *translator) waits() int {
 	return len(t.r.Undecided()) + len(t.stops)

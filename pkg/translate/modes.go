@@ -109,6 +109,10 @@ func (t *translator) targetExposure(feature, ref, exp, def string, o map[string]
 		what := fmt.Sprintf("%s is internal on the source, and %s's default is %s. --mode target-defaults takes the target's defaults, but never makes an internal load balancer public without asking: choose internal or external for %s", ref, t.tgt.Name, def, t.tgt.Name)
 		return t.decide(Decision{Feature: feature, What: what, Options: []string{Internal, External}, Basis: Fingerprint(o)}), "your decision"
 	}
+	// a public load balancer made internal breaks every client outside the network, so each is named in the notes
+	if exp == "external" && def == "internal" {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s is public on the source and internal on %s, its default, as --mode target-defaults asks. Clients outside %s's network can't reach it. If they need to, make it external in the target profile's objects", ref, t.tgt.Name, t.tgt.Name))
+	}
 	return def, t.tgt.Name + "'s default, as --mode target-defaults asks"
 }
 

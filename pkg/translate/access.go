@@ -149,7 +149,7 @@ func (t *translator) rangesOnly(p *Patch, ref string, o *unstructured.Unstructur
 		p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations", Value: map[string]any{}})
 	}
 	p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations/" + escape(ro.Annotation), Value: ro.Value})
-	p.Why = append(p.Why, fmt.Sprintf("annotation %s: %q added, so only the source ranges reach it, as decided", ro.Annotation, ro.Value))
+	p.Why = append(p.Why, fmt.Sprintf("annotation %s: %q added, so only the source ranges reach it%s", ro.Annotation, ro.Value, t.decidedHow("source-ranges/"+qualified(o))))
 }
 
 // readOnSource tells if a platform's keys were read on the source, its own platform's, or every platform's but the target's for an export of a cluster on no known cloud
@@ -219,9 +219,11 @@ func (t *translator) serviceTLS(p *Patch, ref string, o *unstructured.Unstructur
 			continue
 		}
 		what := fmt.Sprintf("%s's load balancer served only TLS on %s, with %s, so it refused plain connections. %s's load balancer can't terminate TLS, it passes connections to the Pods as they come. allow-plain serves it so, make the Pods serve TLS themselves first; leave-out leaves it out", ref, pl.Name, tls.Certificate, t.tgt.Name)
-		if t.decide(Decision{Feature: "https-only/" + "Service/" + qualified(o), What: what, Options: []string{LeaveOut, AllowPlain}, Default: LeaveOut, Basis: Fingerprint(o.Object)}) == LeaveOut {
+		// no default, leaving it out breaks what it served and allow-plain is less secure than the source, so neither keeps what the source built
+		feature := "https-only/" + "Service/" + qualified(o)
+		if t.decide(Decision{Feature: feature, What: what, Options: []string{LeaveOut, AllowPlain}, Basis: Fingerprint(o.Object)}) == LeaveOut {
 			p.Delete = true
-			p.Why = append(p.Why, "left out, as decided: "+what)
+			p.Why = append(p.Why, "left out"+t.decidedHow(feature)+": "+what)
 			return true
 		}
 		return false
@@ -667,9 +669,10 @@ func (t *translator) ingressHTTPS(p *Patch, ref string, o *unstructured.Unstruct
 		if rd.Unknown {
 			what = fmt.Sprintf("%s may refuse plain HTTP on %s: %s. SetDrift knows no key that makes %s's Ingress refuse or redirect it. allow-plain serves it over plain HTTP too, so add a redirect yourself first; leave-out leaves it out", ref, t.sourceName(), rd.Key, t.tgt.Name)
 		}
-		if t.decide(Decision{Feature: feature, What: what, Options: []string{LeaveOut, AllowPlain}, Default: LeaveOut, Basis: Fingerprint(o.Object)}) == LeaveOut {
+		// no default, leaving it out breaks what it served and allow-plain is less secure than the source, so neither keeps what the source built
+		if t.decide(Decision{Feature: feature, What: what, Options: []string{LeaveOut, AllowPlain}, Basis: Fingerprint(o.Object)}) == LeaveOut {
 			p.Delete = true
-			p.Why = append(p.Why, "left out, as decided: "+what)
+			p.Why = append(p.Why, "left out"+t.decidedHow(feature)+": "+what)
 			return nil, true
 		}
 		return nil, false
@@ -925,9 +928,10 @@ func (t *translator) variantUnsupported(p *Patch, ref string, o *unstructured.Un
 		said = append(said, h.Key+" "+h.What)
 	}
 	what := fmt.Sprintf("%s is served by %s on the source and sets what %s %s clusters' own controller (%s) doesn't read: %s. It keeps class %s, which only %s serves, so install that on the target or the settings are lost when you move it to %s's class. accept-unenforced keeps it as it is; leave-out leaves it out", ref, s.Reader.Controller, t.tgt.Name, variantTitle(v), v.IngressClass.Controller, strings.Join(said, "; "), s.Class, s.Reader.Controller, variantTitle(v))
-	if t.decide(Decision{Feature: "ingress-access/" + qualified(o), What: what, Options: []string{LeaveOut, AcceptUnenforced}, Default: LeaveOut, Basis: Fingerprint(o.Object)}) == LeaveOut {
+	feature := "ingress-access/" + qualified(o)
+	if t.decide(Decision{Feature: feature, What: what, Options: []string{LeaveOut, AcceptUnenforced}, Default: LeaveOut, Basis: Fingerprint(o.Object)}) == LeaveOut {
 		p.Delete = true
-		p.Why = append(p.Why, "left out, as decided: "+what)
+		p.Why = append(p.Why, "left out"+t.decidedHow(feature)+": "+what)
 	}
 }
 

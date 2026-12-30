@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,10 +22,13 @@ import (
 // modes are every --mode, match first
 var modes = []string{"", ModeTargetDefaults, ModeSourceFloor}
 
-// variants gives back a value as written and the other ways a person may write the same meaning, upper, lower and title case, a stray space, newline or tab, and empty
+// variants gives back a value as written and the other ways a person may write the same meaning, upper, lower and title case, a stray space, newline or tab, misspelled with two letters swapped or the last left off, and empty
 // a bool's true and false come in their other spellings too, True, TRUE, 1 and yes, which some readers take and others don't
 func variants(v string) []string {
 	out := []string{v, strings.ToUpper(v), strings.ToLower(v), strings.ToUpper(v[:min(1, len(v))]) + v[min(1, len(v)):], " " + v, v + " ", v + "\n", "\t" + v, ""}
+	if len(v) > 2 {
+		out = append(out, v[:1]+v[2:3]+v[1:2]+v[3:], v[:len(v)-1])
+	}
 	switch v {
 	case "true":
 		out = append(out, "1", "yes", "on", "t")
@@ -427,6 +431,88 @@ func TestExposureRuleTableIngresses(t *testing.T) {
 	t.Logf("%d cases", n)
 }
 
+// publicIngress tells if cloud from's controller builds an Ingress public by its exposure key's value alone, by the controllers' own code
+// the Load Balancer Controller's scheme only as internet-facing, https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v2.14.0/pkg/ingress/model_build_load_balancer.go
+// the Application Gateway Ingress Controller's use-private-ip by strconv.ParseBool, false public, https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/annotations/ingress_annotations.go
+// ingress-gce's class gce, or empty as none, https://github.com/kubernetes/ingress-gce/blob/17c783d49d20/pkg/utils/utils.go
+func publicIngress(from platform.Distribution, v string) bool {
+	switch from {
+	case platform.EKS:
+		return v == "internet-facing"
+	case platform.AKS:
+		b, err := strconv.ParseBool(v)
+		return err == nil && !b
+	case platform.GKE:
+		return v == "gce" || v == ""
+	}
+	return false
+}
+
+// check every value and near spelling of each cloud's Ingress exposure key on a source Ingress, misspelled, in another case and empty, from each cloud to each other cloud
+// one its cloud doesn't build public by that value never comes out public on the target unless a person chose it, an unreadable one is asked with no default or stops, every answer of every decision walked
+// a class no controller of the target serves builds nothing there
+func TestExposureRuleTableIngressSpellings(t *testing.T) {
+	t.Parallel()
+	m := load(t)
+	n := 0
+	for _, from := range lbClouds {
+		in := m.For(from).Translate.Ingress
+		type spelling struct{ yaml, v string }
+		var cases []spelling
+		switch {
+		case in.ClassAnnotation:
+			for _, v := range []string{in.InternalClass, in.ExternalClass} {
+				for _, vv := range variants(v) {
+					cases = append(cases, spelling{"{name: shop, namespace: shop, annotations: {kubernetes.io/ingress.class: " + strconv.Quote(vv) + "}}\nspec: {rules: [{host: shop.acme.com}]}", vv})
+				}
+			}
+		case in.ExposureAnnotation != "":
+			cls := in.ClassName
+			if from == platform.AKS {
+				cls = "azure-application-gateway"
+			}
+			for _, v := range []string{in.Internal[in.ExposureAnnotation], in.External[in.ExposureAnnotation], "true", "false"} {
+				if v == "" {
+					continue
+				}
+				for _, vv := range variants(v) {
+					cases = append(cases, spelling{"{name: shop, namespace: shop, annotations: {" + in.ExposureAnnotation + ": " + strconv.Quote(vv) + "}}\nspec: {ingressClassName: " + cls + ", rules: [{host: shop.acme.com}]}", vv})
+				}
+			}
+		}
+		if len(cases) == 0 {
+			t.Errorf("%s: no Ingress exposure key", from)
+		}
+		for _, c := range cases {
+			if publicIngress(from, c.v) {
+				continue
+			}
+			ing := u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: "+c.yaml)
+			objs := []*unstructured.Unstructured{ing}
+			for _, to := range lbClouds {
+				if to == from {
+					continue
+				}
+				n++
+				read := func(r *Result) string {
+					if got := ingressBuilt(t, m, objs, r, to); got != builtUnsure {
+						return got
+					}
+					// a class none of the target's controllers serves builds nothing there
+					if s := m.IngressServedBy(rendered(t, ing, r).Object, to, capability.NewIngressFacts(nil)); s == nil || s.Platform != to {
+						return builtNone
+					}
+					return builtUnsure
+				}
+				if got := walkAll(t, m, objs, from, to, Source{}, nil, false, read); got == builtPublic || got == builtUnsure {
+					t.Errorf("%s to %s, %q: %s with no one choosing it", from, to, c.v, got)
+				}
+			}
+		}
+	}
+	t.Logf("%d cases", n)
+}
+
 // ingressBuilt reads the shop/shop Ingress as a result writes it, by the target's own readers, public, internal, none when it's left out, unsure when the target can't read it
 func ingressBuilt(t *testing.T, m *capability.Map, objs []*unstructured.Unstructured, r *Result, to platform.Distribution) string {
 	t.Helper()
@@ -598,12 +684,18 @@ func TestGatewayForeignClass(t *testing.T) {
 	if c, _, _ := unstructured.NestedString(rendered(t, gw, r).Object, "spec", "gatewayClassName"); c != "gke-l7-rilb-mc" || len(r.Undecided()) > 0 {
 		t.Errorf("EKS to GKE: class %s, %+v", c, r.Undecided())
 	}
-	// a class no platform SetDrift knows, a mesh's, comes over as it is
+	// a class no platform SetDrift knows, a mesh's, comes over as it is, and to EKS, whose webhooks may give the Service it makes an internal class, it's asked
 	mesh := u(t, "apiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata: {name: shop, namespace: shop}\nspec: {gatewayClassName: istio, listeners: [{name: http, port: 80, protocol: HTTP}]}")
 	for _, to := range lbClouds {
 		r, err := Translate([]*unstructured.Unstructured{mesh}, platform.GKE, to, m, nil, Source{Profile: objProfile(t, to, "", nil)})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if to == platform.EKS {
+			if d := r.Undecided(); len(d) != 1 || d[0].Feature != "object/Gateway/shop/shop" {
+				t.Errorf("istio to EKS: %+v", d)
+			}
+			continue
 		}
 		if p := patchFor(r, "Gateway", "shop"); p != nil || len(r.Undecided()) > 0 {
 			t.Errorf("istio to %s: %+v, %+v", to, p, r.Undecided())

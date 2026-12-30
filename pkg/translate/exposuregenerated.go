@@ -159,9 +159,10 @@ func (t *translator) copiedKeys(w *writtenObj) {
 		}
 		was, wasConflict := annotationsIn(w.o.Object, s.paths)
 		now, nowConflict := annotationsIn(w.out, s.paths)
-		// no keys on either side leaves each cloud's default, which only a webhook on the source that makes a new Service internal changes
+		// a Gateway with no keys on either side builds by each cloud's default for a new Service, which a webhook on either cloud may change, like EKS's Load Balancer Controller or Auto Mode giving it an internal class
+		// so its read on both like any other, and within one cloud the same controllers build what they built
 		keys := t.readsKeys(was) || t.readsKeys(now)
-		if t.from == t.to && maps.Equal(was, now) || !keys && (!gw || t.from == t.to || !t.newServiceInternal()) {
+		if t.from == t.to && maps.Equal(was, now) || !keys && (!gw || t.from == t.to) {
 			continue
 		}
 		src, _, _ := t.m.GeneratedExposure(was, t.from, t.comps)
@@ -208,13 +209,6 @@ func (t *translator) copiedKeys(w *writtenObj) {
 		p.Delete = true
 		p.Why = append(p.Why, "left out of the translation, as decided: "+what)
 	}
-}
-
-// newServiceInternal tells if a webhook the source is known to run may make a new Service with no keys internal
-func (t *translator) newServiceInternal() bool {
-	x, _, _ := t.m.GeneratedExposure(nil, t.from, t.comps)
-	plain, _, _ := t.m.GeneratedExposure(nil, t.from, capability.Components{Known: true})
-	return x != plain
 }
 
 // writeKeys replaces every cloud's exposure keys in a site's maps with the target's for the source's exposure, and tells if the target then builds it so

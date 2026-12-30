@@ -170,11 +170,16 @@ spec: {type: LoadBalancer, loadBalancerClass: service.k8s.aws/nlb, ports: [{port
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := decisionOf(r, "https-only/Service/shop/web"); d == nil || d.Default != LeaveOut {
+	// neither answer keeps what the source built, so there's no default
+	if d := decisionOf(r, "https-only/Service/shop/web"); d == nil || d.Default != "" || d.Choose != "" {
 		t.Fatalf("decision %+v", r.Decisions)
 	}
-	if p := patchFor(r, "Service", "web"); p == nil || !p.Delete {
-		t.Errorf("not left out by default: %+v", p)
+	r, err = Translate([]*unstructured.Unstructured{svc}, platform.EKS, platform.GKE, load(t), []Decision{{Feature: "https-only/Service/shop/web", Choose: LeaveOut}}, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := patchFor(r, "Service", "web"); p == nil || !p.Delete || !strings.HasPrefix(p.Why[len(p.Why)-1], "left out, as decided: ") {
+		t.Errorf("not left out as decided: %+v", p)
 	}
 }
 
@@ -268,11 +273,15 @@ spec:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := decisionOf(r, "https-only/Ingress/shop/web"); d == nil || d.Default != LeaveOut {
-		t.Fatalf("not asked on AKS: %+v", r.Decisions)
+	if d := decisionOf(r, "https-only/Ingress/shop/web"); d == nil || d.Default != "" || d.Choose != "" {
+		t.Fatalf("not asked on AKS with no default: %+v", r.Decisions)
+	}
+	r, err = Translate([]*unstructured.Unstructured{ing}, platform.GKE, platform.AKS, load(t), append(pub, Decision{Feature: "https-only/Ingress/shop/web", Choose: LeaveOut}), Source{})
+	if err != nil {
+		t.Fatal(err)
 	}
 	if p := patchFor(r, "Ingress", "web"); p == nil || !p.Delete {
-		t.Errorf("not left out by default: %+v", p)
+		t.Errorf("not left out as decided: %+v", p)
 	}
 	// allow-http true, or a value ingress-gce can't parse, serves plain HTTP, so nothing changes
 	for _, v := range []string{"true", "nope"} {
