@@ -187,6 +187,7 @@ func TestReportHealthCutOff(t *testing.T) {
 }
 
 // cleanEndBody gives part of a JSON body, then waits for the deadline and ends cleanly, as a transport that read the terminating chunk before it saw the cancel does
+// it waits on the request's own context, the one the client checks, a parent's deadline reaches that context a moment after its own, and a busy machine can stretch that moment past the check
 type cleanEndBody struct {
 	ctx  context.Context
 	part *strings.Reader
@@ -210,7 +211,7 @@ func TestReportHealthDeadlineCleanEnd(t *testing.T) {
 	defer cancel()
 	c := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Request: r,
-			Body: &cleanEndBody{ctx: ctx, part: strings.NewReader(`{"snapshot_now":"acme-token`)}}, nil
+			Body: &cleanEndBody{ctx: r.Context(), part: strings.NewReader(`{"snapshot_now":"acme-token`)}}, nil
 	})}
 	in := &Ingest{URL: "https://ingest.acme.test", cert: &tls.Certificate{}, mutual: c}
 	_, err := in.ReportHealth(ctx, agentprotocol.Health{})
@@ -303,7 +304,7 @@ func TestEnrollDeadline(t *testing.T) {
 	}
 	c := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Request: r,
-			Body: &cleanEndBody{ctx: ctx, part: strings.NewReader(`{"certificate":"acme-token`)}}, nil
+			Body: &cleanEndBody{ctx: r.Context(), part: strings.NewReader(`{"certificate":"acme-token`)}}, nil
 	})}
 	in := &Ingest{URL: "https://ingest.acme.test", TokenFile: tokenFile, plain: c,
 		Fingerprint: func(context.Context) (string, error) { return "kube-system-uid", nil }}

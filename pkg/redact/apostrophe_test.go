@@ -3,11 +3,11 @@
 package redact
 
 import (
-	"math"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/cputime"
 )
 
 // the fake password and user, each address split at its @ so secret scanners dont flag this file
@@ -157,31 +157,14 @@ func TestURLApostropheJoined(t *testing.T) {
 func TestURLApostropheLinear(t *testing.T) {
 	heavy(t)
 	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
-	// judge times judging n units, the fastest of runs
-	judge := func(unit string, n, runs int) time.Duration {
+	// judge gives back judging n units, timed by the CPU it takes, so a busy machine doesnt stretch it
+	judge := func(unit string, n int) func() {
 		v := strings.Repeat(unit, n)
-		best := time.Duration(math.MaxInt64)
-		for range runs {
-			runtime.GC()
-			start := time.Now()
-			CredentialKind(v)
-			best = min(best, time.Since(start))
-		}
-		return best
+		return func() { CredentialKind(v) }
 	}
 	// going through the shapes, none reaches a host
 	for _, unit := range []string{"a'b", "a''b'", "a://o'b:q'Z7", "a://o'b:q''Z'", "p://u:a'b'c'd", "a://a'a'a'a:", "x://u:${P}@h,a'b", "a://'b:'''c-'d", "a://u:!'!'!'", "a%3A%2F%2Fu%3Aq%27%27b%27", "a://u%3A%27'%27b", "a://u:q''''''b'.'c", "a://u:'.'..'-'", "a%3A%2F%2Fu%3Aq%2F%27%2E%27b", "a://u%3A%27%2E%27'.%27", "a://u%3Ap%40-'0'", "a://u%3Ap%40x'%40'", "a%3A%2F%2Fu%3Ap%40x%27y%27"} {
-		base := max(judge(unit, small, 5), time.Microsecond)
-		var took time.Duration
-		var ratio float64
-		// timing the long value up to 3 times, stopping once its fast enough
-		for range 3 {
-			took = judge(unit, large, 1)
-			ratio = float64(took) / float64(base)
-			if took > maxLarge || ratio <= maxRatio {
-				break
-			}
-		}
+		ratio, base, took := cputime.Growth(judge(unit, small), judge(unit, large), 5, maxRatio)
 		t.Logf("%q: %d units %.1fms, %d units %.1fms, ratio %.1f", unit, small, base.Seconds()*1000, large, took.Seconds()*1000, ratio)
 		if ratio > maxRatio {
 			t.Errorf("%q took %.1f times as long at %d units as at %d, the limit %.0f", unit, ratio, large, small, maxRatio)

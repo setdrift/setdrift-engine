@@ -5,13 +5,11 @@ package redactparity_test
 
 import (
 	"fmt"
-	"math"
 	"math/rand/v2"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 
+	"setdrift.io/setdrift-engine/internal/cputime"
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/internal/testnames"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -665,27 +663,20 @@ func TestStrayHostEndParity(t *testing.T) {
 func TestStrayHostEndLinear(t *testing.T) {
 	const small, large, maxRatio = 1 << 20, 8 << 20, 24.0
 	twiceRef := "redis%253A%252F%252F%253A%2524%257BPW%257D%2540cache"
-	// judge times both detectors on a value of n bytes of unit, the fastest of runs
-	judge := func(unit string, n, runs int) time.Duration {
+	// judge gives back both detectors judging a value of n bytes of unit, timed by the CPU it takes, so a busy machine doesnt stretch it
+	judge := func(unit string, n int) func() {
 		v := strings.Repeat(unit, n/len(unit))
-		best := time.Duration(math.MaxInt64)
-		for range runs {
-			runtime.GC()
-			start := time.Now()
+		return func() {
 			redact.CredentialKind(v)
 			contract.Detect(v)
-			best = min(best, time.Since(start))
 		}
-		return best
 	}
 	// checking if its a short run or one with the race detector, if so the 8 MB values are skipped, the race detector's timings measure it, not the detectors
 	if testing.Short() || raceOn {
 		t.Skip("8 MB values take seconds, and longer with the race detector")
 	}
 	for _, unit := range []string{"%Z", "%25Z", strayRef + "%Fs", twiceRef + "%25Fs", "x%3A%2F%2Fu%3A%Z%40db%Z"} {
-		base := max(judge(unit, small, 3), time.Microsecond)
-		took := judge(unit, large, 1)
-		ratio := float64(took) / float64(base)
+		ratio, base, took := cputime.Growth(judge(unit, small), judge(unit, large), 3, maxRatio)
 		t.Logf("%q: 1 MB %.1fms, 8 MB %.1fms, ratio %.1f", unit, base.Seconds()*1000, took.Seconds()*1000, ratio)
 		if ratio > maxRatio {
 			t.Errorf("%q took %.1f times as long at 8 MB as at 1 MB, linear is about 8, the limit %.0f", unit, ratio, maxRatio)
