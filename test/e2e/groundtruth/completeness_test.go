@@ -586,8 +586,8 @@ func keyPrefixes(fd *ast.FuncDecl, e ast.Expr, consts map[string]string, funcs m
 	}
 	id, ok := e.(*ast.Ident)
 	if !ok || fd == nil || consts[id.Name] != "" {
-		if p, ok := prefix(e, consts, funcs); ok && p != "" {
-			return []string{p}
+		if ps, ok := prefix(e, consts, funcs); ok {
+			return ps
 		}
 		return nil
 	}
@@ -629,16 +629,66 @@ func keyPrefixes(fd *ast.FuncDecl, e ast.Expr, consts map[string]string, funcs m
 	})
 	var out []string
 	for _, v := range values {
-		p, ok := prefix(v, consts, funcs)
-		if !ok || p == "" {
+		ps, ok := prefix(v, consts, funcs)
+		if !ok {
 			return nil
 		}
-		out = append(out, p)
+		out = append(out, ps...)
 	}
 	if !readable {
 		return nil
 	}
 	return out
+}
+
+// check that a prefix is read in each form a Feature or Key is written, and that one whose family cant be told is refused, never guessed
+func TestPrefixForms(t *testing.T) {
+	src := `package x
+
+const np = "network-policy-enforcement"
+const class = "ingress-class/"
+
+func two(k string) string {
+	if k == "" {
+		return "ingress-host/"
+	}
+	return class + k
+}
+
+func lit() string { return "exposure/" + "x" }
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "x.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consts := map[string]string{}
+	funcs := map[string]*ast.FuncDecl{}
+	collect([]*ast.File{f}, consts, funcs)
+	for in, want := range map[string][]string{
+		`"exposure/shop"`:              {"exposure"},
+		`"exposure"`:                   {"exposure"},
+		`class + k`:                    {"ingress-class"},
+		`(class) + k`:                  {"ingress-class"},
+		`np + "/" + k`:                 {"network-policy-enforcement"},
+		`np + "/" + k + "/x"`:          {"network-policy-enforcement"},
+		`two(k)`:                       {"ingress-host", "ingress-class"},
+		`lit()`:                        {"exposure"},
+		`"ingress-" + k`:               nil,
+		`np + k`:                       nil,
+		`fmt.Sprintf("ingress/%s", k)`: nil,
+		`k`:                            nil,
+		`missing()`:                    nil,
+	} {
+		e, err := parser.ParseExpr(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := prefix(e, consts, funcs)
+		if !slices.Equal(got, want) || ok != (want != nil) {
+			t.Errorf("%s: got %v %v, want %v", in, got, ok, want)
+		}
+	}
 }
 
 // check that a third IngressReading Key prefix becomes a family, however its set, and that one the gate cant read is reported
@@ -731,8 +781,8 @@ func p() Decision { return Decision{"by-position", ""} }
 // featurePrefixes takes the function a Decision sits in and its Feature expression and gives back the families it can be
 // a feature passed in as a parameter is read at every call of the function, so each caller's prefix counts
 func featurePrefixes(fd *ast.FuncDecl, e ast.Expr, consts map[string]string, funcs map[string]*ast.FuncDecl, files []*ast.File, ingressKeys []string) []string {
-	if p, ok := prefix(e, consts, funcs); ok {
-		return []string{p}
+	if ps, ok := prefix(e, consts, funcs); ok {
+		return ps
 	}
 	// a value at package level has no function to read a local or a parameter in
 	if fd == nil {
@@ -780,8 +830,8 @@ func featurePrefixes(fd *ast.FuncDecl, e ast.Expr, consts map[string]string, fun
 			if name != fd.Name.Name {
 				return true
 			}
-			if p, ok := prefix(c.Args[at], consts, funcs); ok {
-				out = append(out, p)
+			if ps, ok := prefix(c.Args[at], consts, funcs); ok {
+				out = append(out, ps...)
 			} else {
 				out = append(out, "")
 			}
@@ -853,6 +903,8 @@ func literal(e ast.Expr, consts map[string]string) (string, bool) {
 	case *ast.Ident:
 		v, ok := consts[e.Name]
 		return v, ok
+	case *ast.ParenExpr:
+		return literal(e.X, consts)
 	case *ast.BinaryExpr:
 		if e.Op == token.ADD {
 			l, ok1 := literal(e.X, consts)
@@ -863,32 +915,82 @@ func literal(e ast.Expr, consts map[string]string) (string, bool) {
 	return "", false
 }
 
-// prefix takes a Feature expression and gives back its family, the part before the first slash
-// a sum's leftmost string, a constant, or the leftmost string a function of the package returns
-func prefix(e ast.Expr, consts map[string]string, funcs map[string]*ast.FuncDecl) (string, bool) {
-	cut := func(s string) string {
-		p, _, _ := strings.Cut(s, "/")
-		return p
-	}
+// prefix takes a Feature or Key expression and gives back every family it can be, the part before the first slash, and false when one cant be read
+// a sum is read by its leftmost operand, which must hold the slash, since "ingress-" + kind names no family on its own,
+// a call of the package's function is read from every value it returns, never only its first
+func prefix(e ast.Expr, consts map[string]string, funcs map[string]*ast.FuncDecl) ([]string, bool) {
 	switch v := e.(type) {
 	case *ast.BasicLit, *ast.Ident:
 		s, ok := literal(v, consts)
-		return cut(s), ok && s != ""
-	case *ast.BinaryExpr:
-		return prefix(v.X, consts, funcs)
-	case *ast.CallExpr:
-		if id, ok := v.Fun.(*ast.Ident); ok && funcs[id.Name] != nil {
-			var got string
-			ast.Inspect(funcs[id.Name].Body, func(n ast.Node) bool {
-				if r, ok := n.(*ast.ReturnStmt); ok && len(r.Results) == 1 && got == "" {
-					got, _ = prefix(r.Results[0], consts, funcs)
-				}
-				return got == ""
-			})
-			return got, got != ""
+		if !ok || s == "" {
+			return nil, false
 		}
+		p, _, _ := strings.Cut(s, "/")
+		return []string{p}, true
+	case *ast.ParenExpr:
+		return prefix(v.X, consts, funcs)
+	case *ast.BinaryExpr:
+		if v.Op != token.ADD {
+			return nil, false
+		}
+		if s, ok := literal(v, consts); ok {
+			p, _, _ := strings.Cut(s, "/")
+			return []string{p}, s != ""
+		}
+		// the operands in order, the literal ones from the left joined until the first that isnt, which must hold the slash
+		var ops []ast.Expr
+		var flat func(ast.Expr)
+		flat = func(e ast.Expr) {
+			if b, ok := e.(*ast.BinaryExpr); ok && b.Op == token.ADD {
+				flat(b.X)
+				flat(b.Y)
+				return
+			}
+			ops = append(ops, e)
+		}
+		flat(v)
+		known := ""
+		for _, o := range ops {
+			l, ok := literal(o, consts)
+			if !ok {
+				break
+			}
+			known += l
+		}
+		if !strings.Contains(known, "/") {
+			return nil, false
+		}
+		p, _, _ := strings.Cut(known, "/")
+		return []string{p}, true
+	case *ast.CallExpr:
+		id, ok := v.Fun.(*ast.Ident)
+		if !ok || funcs[id.Name] == nil || funcs[id.Name].Body == nil {
+			return nil, false
+		}
+		var out []string
+		readable := true
+		ast.Inspect(funcs[id.Name].Body, func(n ast.Node) bool {
+			// a function literal's returns are its own, not this function's
+			if _, ok := n.(*ast.FuncLit); ok {
+				return false
+			}
+			if r, ok := n.(*ast.ReturnStmt); ok {
+				if len(r.Results) != 1 {
+					readable = false
+					return true
+				}
+				ps, ok := prefix(r.Results[0], consts, funcs)
+				readable = readable && ok
+				out = append(out, ps...)
+			}
+			return true
+		})
+		if !readable || len(out) == 0 {
+			return nil, false
+		}
+		return out, true
 	}
-	return "", false
+	return nil, false
 }
 
 // walk takes a family path and a value and adds a family for each rule the value sets

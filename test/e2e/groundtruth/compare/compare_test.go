@@ -839,6 +839,8 @@ func TestGateCoverTiedToRun(t *testing.T) {
 		{"eks to aks, target cloud", toAKS, "clouds/azure/identity/annotation", true},
 		{"eks to aks, gke translate table", toAKS, "gke/translate/loadBalancer/internal", false},
 		{"eks to aks, gke variant", toAKS, "gke/variants/autopilot", false},
+		// a target written with its variant is its platform's
+		{"gke to gke/autopilot, gke variant", toGKE, "gke/variants/autopilot", true},
 	} {
 		for _, cv := range []string{c.f, path.Dir(c.f) + "/*"} {
 			k := c.c()
@@ -856,6 +858,19 @@ func TestGateCoverTiedToRun(t *testing.T) {
 			if !c.ok && (!strings.Contains(r, "case lb/a covers "+c.f+", ") || !strings.Contains(r, c.f+" has no case")) {
 				t.Errorf("%s, %s: a cover the run cant exercise counted:\n%s", c.name, cv, r)
 			}
+		}
+	}
+}
+
+// check that a cover written another way than its family, with a slash more or less, a space, another case or a group of no member, names no family
+// and fails the gate, never counts for the family it looks like
+func TestGateCoverForms(t *testing.T) {
+	f := "keys/eks/annotation/alb.ingress.kubernetes.io/"
+	for _, cv := range []string{"keys/eks/annotation/alb.ingress.kubernetes.io", f + "/", " " + f, "KEYS/eks/annotation/alb.ingress.kubernetes.io/", "keys/eks/annotation/alb.*"} {
+		c := &Case{ID: "lb/a", Covers: []string{cv, "LB1"}, Source: Source{Cloud: "aws"}, Meaning: MeaningSame, Translate: &Translate{Targets: []string{"gke"}}}
+		r := strings.Join(Gate(GateInput{Families: []string{f}, IDs: []string{"LB1"}, Cases: []*Case{c}, Now: today}), "\n")
+		if !strings.Contains(r, f+" has no case") || !(strings.Contains(r, "no longer exists") || strings.Contains(r, "matches no family") || strings.Contains(r, "but runs")) {
+			t.Errorf("%q counted for %s:\n%s", cv, f, r)
 		}
 	}
 }
