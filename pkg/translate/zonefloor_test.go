@@ -5,6 +5,7 @@ package translate
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -291,6 +292,46 @@ func TestFloorNotes(t *testing.T) {
 		r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{Mode: ModeSourceFloor}, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: ultra}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: UltraSSD_LRS, DiskIOPSReadWrite: \"2100\", DiskMBpsReadWrite: \""+thr+"\"}")
 		if (decisionFor(r, "storage-floor/ultra") != nil) != asks {
 			t.Errorf("%s: %+v", thr, r.Decisions)
+		}
+	}
+}
+
+// check the edges of the floor: pd-ssd stays premium on EKS, io2's throughput goes by the IOPS written up to 4,000 MiB/s, within one cloud no class is added, and a built-in's claims are raised or asked about
+// no table has a built-in its mapped tier can't hold today, so EKS's gp3, then io2 too, is made to take and follow no throughput
+func TestFloorEdges(t *testing.T) {
+	floor := Source{Mode: ModeSourceFloor}
+	r := translateObjs(t, platform.GKE, platform.EKS, nil, floor, gkeClass("fast", "type: pd-ssd"))
+	if why := strings.Join(patchFor(r, "StorageClass", "fast").Why, " "); strings.Contains(why, "extreme class") || len(r.Decisions) != 0 {
+		t.Errorf("%s %+v", why, r.Decisions)
+	}
+	for params, asks := range map[string]bool{`DiskMBpsReadWrite: "600"`: false, `DiskIOPSReadWrite: "20000", DiskMBpsReadWrite: "4500"`: true} {
+		r = translateObjs(t, platform.AKS, platform.EKS, nil, floor, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: ultra}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: UltraSSD_LRS, "+params+"}")
+		if (decisionFor(r, "storage-floor/ultra") != nil) != asks {
+			t.Errorf("%s: %+v", params, r.Decisions)
+		}
+	}
+	src := Source{Mode: ModeSourceFloor, StorageClasses: map[string]capability.StorageClass{"fast": {Provisioner: "pd.csi.storage.gke.io", Parameters: map[string]string{"type": "pd-ssd"}, Default: true}}}
+	src.Profile = profile(t, "target:\n  platform: gke\n  region: us-east1\n")
+	if r = translateObjs(t, platform.GKE, platform.GKE, nil, src, strings.Replace(claimOf("x", "10Gi"), "storageClassName: x, ", "", 1)); len(r.Added) != 0 {
+		t.Errorf("%+v", r.Added)
+	}
+	for _, c := range []struct {
+		tiers []string
+		asks  bool
+	}{{[]string{"general-ssd"}, false}, {[]string{"general-ssd", "premium-ssd", "extreme"}, true}} {
+		m := load(t)
+		st := m.For(platform.EKS).Translate.Storage
+		for i := range st {
+			if slices.Contains(c.tiers, st[i].Tier) {
+				p := *st[i].Performance
+				p.Throughput, p.IOPSPerMiBs = "", 0
+				st[i].Performance = &p
+			}
+		}
+		r = translateWith(t, m, platform.GKE, platform.EKS, nil, floor, claimOf("standard-rwo", "10Gi"))
+		added := addedClass(r, "standard-rwo")
+		if (decisionFor(r, "claim-class/standard-rwo") != nil) != c.asks || (added == nil) != c.asks || added != nil && added.Object["parameters"].(map[string]any)["type"] != "io2" {
+			t.Errorf("%v: %+v %+v", c.tiers, r.Decisions, r.Added)
 		}
 	}
 }
