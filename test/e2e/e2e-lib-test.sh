@@ -345,6 +345,21 @@ cluster_aws_cut() {
   ((rc != 0 && $(date +%s) - start < 10))
 }
 expect "a hung aws call of cluster.sh is cut by its deadline" cluster_aws_cut
+# cluster.sh's background deploy runs its aws through e2e_bash, which keeps the region and the deadline of its aws
+cluster_bg_cut() {
+  local rc=0 start
+  start=$(date +%s)
+  (
+    region=us-east-2
+    eval "$(grep '^aws()' "$here/cluster.sh")"
+    ln -sf "$scratch/bin/hungcloud" "$scratch/bin/aws"
+    export region
+    PATH="$scratch/bin:$PATH" E2E_CLI_DEADLINE=2 e2e_bash -c 'set -e; aws cloudformation describe-stacks' >/dev/null 2>&1
+  ) || rc=$?
+  rm -f "$scratch/bin/aws"
+  ((rc != 0 && rc != 127 && $(date +%s) - start < 10))
+}
+expect "a hung aws call of cluster.sh's background deploy is cut by its deadline" cluster_bg_cut
 # a call read into a variable returns at its deadline, though a program it started, which holds the pipe, ignores TERM
 printf '#!/usr/bin/env bash\n(trap "" TERM; exec sleep 40) &\nwait\n' >"$scratch/bin/wrappercloud"
 chmod +x "$scratch/bin/wrappercloud"
@@ -356,6 +371,16 @@ captured_cut() {
 }
 expect "a captured call is cut with all it started" captured_cut wrappercloud
 expect "a captured call of a wrapper that waits on its program is cut with it" captured_cut hungcloud
+# a status of 124 or 137 that comes before the limit, a program's own or the OOM killer's, isn't a cut, so retry never takes it for one
+not_a_cut() {
+  local rc=0
+  e2e_timed sh -c "$1" 2>"$scratch/notcut.err" || rc=$?
+  ((rc == $2)) && ! grep -q "took over" "$scratch/notcut.err"
+}
+expect "a program killed before its limit isn't counted as cut" not_a_cut 'kill -KILL $$' 137
+expect "nor one that exits 124 itself" not_a_cut 'exit 124' 124
+missing_says() { local rc=0; e2e_timed shop-missing-cli 2>"$scratch/missing.err" || rc=$?; ((rc == 127)) && grep -q "shop-missing-cli" "$scratch/missing.err"; }
+expect "a program that isn't installed fails 127 and says so" missing_says
 quick_status() { local rc=0; e2e_timed sh -c 'exit 7' || rc=$?; ((rc == 7)) && test "$(echo shop | e2e_timed cat)" = shop; }
 expect "a bounded call keeps the program's status and its input" quick_status
 # the cleanup's teardown snapshot, a setdrift export, is cut by its deadline, so a hung export never holds the cleanup
@@ -430,6 +455,32 @@ int_reaches_call() {
   [[ -f $scratch/int.cleaned ]] && ((took < 10))
 }
 expect "ctrl-c reaches a bounded call, and the cleanup starts at once" int_reaches_call
+# a call that ignores ctrl-c is still cut at its deadline, which the ctrl-c must not drop, and isn't tried again, so the cleanup starts then
+mkdir -p "$scratch/deaf" "$scratch/wrap"
+printf '#!/usr/bin/env bash\necho x >>"$FAKE_CALLS"\ntrap "" INT\nsleep 30\n' >"$scratch/deaf/aws"
+# a wrapper whose helper ignores ctrl-c, as a background job does, and holds the pipe once the wrapper ends
+printf '#!/usr/bin/env bash\necho x >>"$FAKE_CALLS"\nsleep 30 &\nwait\n' >"$scratch/wrap/aws"
+chmod +x "$scratch/deaf/aws" "$scratch/wrap/aws"
+cat >"$scratch/deaf.sh" <<'SH'
+set -euo pipefail
+source "$1"
+PATH=$2/$FAKE_DIR:$PATH
+E2E_RETRY_FIRST_PAUSE=0
+e2e_bound_clis 6
+cleanup() { local rc=$?; : >"$cleaned"; exit "$rc"; }
+cleaned=$2/deaf.cleaned
+e2e_traps cleanup
+id=$(retry aws 300 -- aws sts get-caller-identity)
+e2e_done=1
+SH
+int_keeps_deadline() {
+  local took
+  rm -f "$scratch/deaf.cleaned" "$scratch/deaf.calls"
+  took=$(FAKE_DIR=$1 FAKE_CALLS=$scratch/deaf.calls int_group "$scratch/deaf.sh")
+  [[ -f $scratch/deaf.cleaned ]] && ((took >= $2 && took < $3)) && test "$(wc -l <"$scratch/deaf.calls" | tr -d ' ')" = 1
+}
+expect "a call that ignores ctrl-c is cut at its deadline after one, and not tried again" int_keeps_deadline deaf 6 10
+expect "a wrapper's helper that ignores ctrl-c is stopped with it" int_keeps_deadline wrap 0 6
 cat >"$scratch/shield.sh" <<'SH'
 set -euo pipefail
 source "$1"
@@ -559,6 +610,15 @@ no_deadline_tool() { ! PATH=/nonexistent "$BASH" -c 'source "$1"; e2e_tools_read
 expect "without timeout or gtimeout the check fails" no_deadline_tool
 names_missing() { ! e2e_tools_ready bash shop-missing-cli 2>"$scratch/tools.err" && grep -q "shop-missing-cli" "$scratch/tools.err" && ! grep -q "bash" "$scratch/tools.err"; }
 expect "the check fails naming each missing program, and only those" names_missing
+# every bounded call runs under perl and walks its tree with pgrep, so the check names them too
+no_perl() {
+  mkdir -p "$scratch/noperl"
+  ln -sf "$(command -v timeout || command -v gtimeout)" "$scratch/noperl/timeout"
+  ln -sf "$(command -v pgrep)" "$scratch/noperl/pgrep"
+  ! PATH="$scratch/noperl" "$BASH" -c 'source "$1"; e2e_tools_ready' _ "$here/e2e-lib.sh" 2>"$scratch/noperl.err" &&
+    grep -q "isn't installed.*perl" "$scratch/noperl.err" && ! grep -q pgrep "$scratch/noperl.err"
+}
+expect "without perl the check fails naming it" no_perl
 
 # the watchdog, past its limit, stops a run hung on a cloud call, and its cleanup still sweeps, then downs
 # caffeinate stands in for the Mac's, living while the run it watches does, so a watchdog that stops it is seen

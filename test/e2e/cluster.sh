@@ -106,20 +106,25 @@ up() {
   say "Creating $cluster (Kubernetes $version) in the background; log: $log"
   # deploying in the background, first deleting a failed stack and waiting until any previous stack is gone
   # the pid is kept so wait_ready can tell if the background deploy is still running
-  nohup bash -c '
-    set -e
-    while true; do
-      s=$(aws --region "$1" cloudformation describe-stacks --stack-name "$2" --query "Stacks[0].StackStatus" --output text 2>/dev/null || echo NONE)
-      case $s in
-        NONE|DELETE_COMPLETE) break ;;
-        ROLLBACK_COMPLETE|DELETE_FAILED) aws --region "$1" cloudformation delete-stack --stack-name "$2" --role-arn "$4" ;;
-      esac
-      echo "waiting for the previous $2 to be deleted ($s)"; sleep 30
-    done
-    aws --region "$1" cloudformation deploy --stack-name "$2" --template-file "$3" \
-      --capabilities CAPABILITY_IAM --role-arn "$4" \
-      --parameter-overrides ClusterName="$2" KubernetesVersion="$5" AdminPrincipalArn="$6"
-  ' _ "$region" "$cluster" "$here/eks-cluster.yaml" "$role" "$version" "$admin" >"$log" 2>&1 &
+  # it runs through e2e_bash, so its aws calls keep the deadline of the aws above, and ignores HUP, as nohup would, so a closed terminal leaves it
+  (
+    trap '' HUP
+    export region
+    e2e_bash -c '
+      set -e
+      while true; do
+        s=$(aws cloudformation describe-stacks --stack-name "$1" --query "Stacks[0].StackStatus" --output text 2>/dev/null || echo NONE)
+        case $s in
+          NONE|DELETE_COMPLETE) break ;;
+          ROLLBACK_COMPLETE|DELETE_FAILED) aws cloudformation delete-stack --stack-name "$1" --role-arn "$3" ;;
+        esac
+        echo "waiting for the previous $1 to be deleted ($s)"; sleep 30
+      done
+      aws cloudformation deploy --stack-name "$1" --template-file "$2" \
+        --capabilities CAPABILITY_IAM --role-arn "$3" \
+        --parameter-overrides ClusterName="$1" KubernetesVersion="$4" AdminPrincipalArn="$5"
+    ' _ "$cluster" "$here/eks-cluster.yaml" "$role" "$version" "$admin"
+  ) >"$log" 2>&1 &
   echo $! >"$pidfile"
   disown
 }

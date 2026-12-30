@@ -53,6 +53,8 @@ try:
     # the CLI names a token's file by the SHA-1 of its session's name or start URL
     with open(os.path.expanduser("~/.aws/sso/cache/%s.json" % hashlib.sha1(key.encode()).hexdigest())) as f:
         token = json.load(f)
+    # a refresh token renews the access token only until the IAM Identity Center session ends, which the cache doesn't hold,
+    # so a run can still meet a sign-in that ends partway, a limit of this check
     if token.get("refreshToken"):
         sys.exit(0)
     ends = datetime.datetime.strptime(token["expiresAt"].replace("UTC", "").replace("Z", "").strip()[:19], "%Y-%m-%dT%H:%M:%S")

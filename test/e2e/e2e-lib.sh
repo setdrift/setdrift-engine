@@ -106,6 +106,12 @@ retry() {
       rm -f "$err" ${input:+"$input"}
       return 0
     fi
+    # checking if a ctrl-c stopped it, if so it is never tried again, the run is going to its cleanup
+    if ((rc == 130 || rc == 131)); then
+      cat "$err" >&2
+      rm -f "$err" ${input:+"$input"}
+      return "$rc"
+    fi
     # checking if the deadline cut it, if so it gets one more try whatever the class and the time left, and a second cut fails
     if grep -qE "$e2e_cut" "$err"; then
       cuts=$((cuts + 1))
@@ -377,22 +383,43 @@ e2e_deadline() {
   e2e_timed "$@"
 }
 
-# e2e_tree_runner is perl that runs a program and, on the TERM of its deadline, stops every process under it, with TERM, then with KILL
-# 5 seconds later, within timeout's 10, so a helper the program started never holds the pipe a caller reads, it exits as the program did
+# e2e_tree_runner is perl that takes a limit in seconds and a program, runs the program and, at the limit or on a TERM, stops every process
+# under it, with TERM, then with KILL 5 seconds later, so a helper the program started never holds the pipe a caller reads
+# it keeps the deadline itself, since timeout, told of a ctrl-c, drops its deadline (BSD) or kills its child 10 seconds on (GNU, -k)
+# it outlives a ctrl-c, which the program still gets from the terminal, so a program that ignores it is still cut at the limit, and then it
+# exits 130, as after a ctrl-c, which retry never retries, else it exits as the program did, or 124 at the limit
+# it keeps the program in the run's process group, never one of its own, which ctrl-c wouldn't reach and where a read of the terminal stops
+# it, so it finds what to stop by walking the tree every second, and after a ctrl-c it stops what the walk saw, like a background helper
+# of a wrapper, which ignores ctrl-c and would hold the pipe once the wrapper ends, a helper that leaves the tree within a second is missed
 # shellcheck disable=SC2089 # perl, passed as one argument
 e2e_tree_runner='
+  use Time::HiRes qw(time alarm);
+  my $limit = shift;
+  my ($int, @seen) = (0);
   sub under { map { (under($_), $_) } split " ", `pgrep -P $_[0]` }
-  my $pid = fork // exit 125;
-  if (!$pid) { exec { $ARGV[0] } @ARGV; exit 127 }
-  $SIG{TERM} = sub {
-    my @all = under($$);
+  sub stop {
+    my %all = map { $_ => 1 } under($$), @_;
+    my @all = grep { kill 0, $_ } keys %all;
     kill "TERM", @all;
     for (1 .. 50) { waitpid -1, 1; last unless grep { kill 0, $_ } @all; select undef, undef, undef, 0.1 }
     kill "KILL", grep { kill 0, $_ } @all;
-    exit 124;
+  }
+  my $pid = fork // exit 125;
+  if (!$pid) { exec { $ARGV[0] } @ARGV or do { warn "cant run $ARGV[0]: $!\n"; exit 127 } }
+  $SIG{INT} = $SIG{QUIT} = sub { $int = $_[0] eq "INT" ? 130 : 131 };
+  $SIG{TERM} = sub { stop(@seen); exit($int || 143) };
+  my $end = time + $limit;
+  $SIG{ALRM} = sub {
+    if (time >= $end) { stop(@seen); exit($int || 124) }
+    @seen = under($$);
+    alarm($end - time < 1 ? $end - time : 1);
   };
+  alarm($limit < 1 ? $limit : 1);
   waitpid $pid, 0;
-  exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+  my $rc = $? & 127 ? 128 + ($? & 127) : $? >> 8;
+  alarm 0;
+  stop(@seen) if $int;
+  exit($int && $rc ? $int : $rc);
 '
 
 # e2e_timed takes a program and its arguments and runs the program with a deadline, E2E_CLI_DEADLINE seconds, else the limit e2e_bound_clis set, else 120
@@ -400,25 +427,35 @@ e2e_tree_runner='
 # with neither timeout nor gtimeout it runs the program with no deadline and warns, since a delete that never runs leaves what it should remove,
 # a run checks for them before it makes anything, see e2e_tools_ready
 e2e_timed() {
-  local t rc=0 limit=${E2E_CLI_DEADLINE:-${e2e_cli_limit:-120}} under
+  local t rc=0 limit=${E2E_CLI_DEADLINE:-${e2e_cli_limit:-120}} start
   t=$(command -v timeout || command -v gtimeout) || { say "WARNING: neither timeout nor gtimeout is installed, so $1 runs with no deadline"; command "$@"; return; }
-  # --foreground keeps the program in the run's process group, so ctrl-c reaches it, but then timeout stops only its own child,
-  # so e2e_tree_runner stands between, and stops all the program started. Never in a cleanup, where timeout would catch the ignored
-  # ctrl-c itself and stop the program, so there it runs in a group of its own, which timeout stops as a whole
-  under=(-k 10 "$limit")
-  [[ -n ${e2e_shielded:-} ]] || under=(--foreground -k 10 "$limit" perl -e "$e2e_tree_runner" --)
-  "$t" "${under[@]}" "$@" || rc=$?
-  # 124 is timeout's status when it stopped the command, 137 when it had to kill it
-  if ((rc == 124 || rc == 137)); then say "FAILED: $1 took over ${limit}s and was stopped: $(printf '%s ' "$@" | cut -c1-100)"; fi
+  start=$(date +%s)
+  # outside a cleanup e2e_tree_runner keeps the deadline in the run's process group, so ctrl-c reaches the program, never in a cleanup,
+  # where it runs under timeout in a group of its own, which a second ctrl-c never reaches and timeout stops as a whole
+  if [[ -n ${e2e_shielded:-} ]]; then
+    "$t" -k 10 "$limit" "$@" || rc=$?
+  else
+    perl -e "$e2e_tree_runner" -- "$limit" "$@" || rc=$?
+  fi
+  # 124 is the status of a cut, 137 of a kill after it, and 130 of a cut after a ctrl-c, but a program can exit 124 or be killed
+  # by the OOM killer, so it counts as a cut only once the limit passed
+  if ((rc == 124 || rc == 137 || rc == 130)) && (($(date +%s) - start >= limit)); then
+    if ((rc == 130)); then
+      say "FAILED: $1 was stopped at its ${limit}s deadline after a ctrl-c: $(printf '%s ' "$@" | cut -c1-100)"
+    else
+      say "FAILED: $1 took over ${limit}s and was stopped: $(printf '%s ' "$@" | cut -c1-100)"
+    fi
+  fi
   return "$rc"
 }
 
 # e2e_tools_ready takes the programs a run and its cleanup call, and fails naming each one that isn't installed, so a run checks it before it makes anything
-# it always needs timeout or gtimeout, which give every cloud call its deadline, see e2e_timed, since a cleanup missing a tool leaves what it should delete
+# it always needs timeout or gtimeout, perl and pgrep, which give every cloud call its deadline, see e2e_timed, since a cleanup missing a tool
+# leaves what it should delete
 e2e_tools_ready() {
   local t lack=()
   command -v timeout >/dev/null || command -v gtimeout >/dev/null || lack+=("timeout or gtimeout, from coreutils")
-  for t in "$@"; do type -P "$t" >/dev/null || lack+=("$t"); done
+  for t in perl pgrep "$@"; do type -P "$t" >/dev/null || lack+=("$t"); done
   ((${#lack[@]} == 0)) && return 0
   say "the run needs what isn't installed, so nothing was made: ${lack[*]}"
   return 1
