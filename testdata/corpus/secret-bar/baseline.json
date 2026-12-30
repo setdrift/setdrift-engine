@@ -1956,7 +1956,9 @@
         "pr571-neutral-ini",
         "pr571-neutral-json-in-json"
       ],
-      "flagged": []
+      "flagged": [
+        "pr524-keep-cert-under-secret-name"
+      ]
     },
     "snapshot": {
       "missed": [

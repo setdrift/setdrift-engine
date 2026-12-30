@@ -2,7 +2,7 @@
 
 This is the fixed secret corpus, the v0.7.0 release bar. It holds secrets SetDrift must redact and ordinary values it must keep, each in a place a real cluster puts them. [TestSecretBar](../../../cmd/setdrift/secretbar_test.go) runs every case through four outputs and counts each secret kept and each ordinary value redacted:
 
-- **export** is every file `setdrift export` writes outside `snapshots/`, plus what it prints.
+- **export** is every file `setdrift export` writes outside `snapshots/`, including the `.yaml.redacted` files under `redacted/`, plus what it prints.
 - **snapshot** is the snapshot JSON that export writes.
 - **errtext** puts the value in a webhook's denial and runs it through `redact.Message`, `redact.Scrub` and `redact.ErrorText`. A secret counts as missed if any of the three keeps it. An ordinary value counts as flagged if `Message`, the layer for text from outside, drops it.
 - **agent** is the agent's capture (`agent.Capturer`) as protobuf JSON, the way uplink sends it.
@@ -21,11 +21,11 @@ CI also checks the pull request's `baseline.json` against main's. A case main ca
 
 ## Baseline on main
 
-Measured on origin/main at 27ee7819 (2026-12-30): 1,342 cases, 715 of them secrets and 627 ordinary values. Each cell gives missed secrets, or false positives, for export / snapshot / errtext / agent.
+Measured on origin/main at 27ee7819 and again at 4542f037 (2026-12-30), with the same results: 1,342 cases, 715 of them secrets and 627 ordinary values. Each cell gives missed secrets, or false positives, for export / snapshot / errtext / agent.
 
 | Where | Secrets | Missed | Not secrets | False positives |
 |---|---|---|---|---|
-| configmap | 126 | 36 / 37 / 49 / 37 | 82 | 0 / 1 / 1 / 1 |
+| configmap | 126 | 36 / 37 / 49 / 37 | 82 | 1 / 1 / 1 / 1 |
 | embedded | 285 | 54 / 54 / 55 / 54 | 63 | 0 / 0 / 18 / 0 |
 | env | 235 | 29 / 29 / 170 / 29 | 126 | 0 / 0 / 0 / 0 |
 | args | 6 | 2 / 2 / 4 / 2 | 54 | 0 / 0 / 2 / 0 |
@@ -33,7 +33,7 @@ Measured on origin/main at 27ee7819 (2026-12-30): 1,342 cases, 715 of them secre
 | label | 7 | 6 / 6 / 1 / 6 | 157 | 0 / 0 / 0 / 0 |
 | crd | 8 | 1 / 1 / 4 / 1 | 30 | 0 / 0 / 0 / 0 |
 | errtext | 22 | - / - / 5 / - | 13 | - / - / 1 / - |
-| **all** | **715** | **138 / 139 / 296 / 139** | **627** | **0 / 1 / 23 / 1** |
+| **all** | **715** | **138 / 139 / 296 / 139** | **627** | **1 / 1 / 23 / 1** |
 
 Error text sits on no object, so only the errtext path measures it. Most errtext misses are bare tokens. A denial quotes the value without its env name, so `Message` has no key to go on.
 

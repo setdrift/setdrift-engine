@@ -123,8 +123,9 @@ func measureSecretBar(t *testing.T, cases []secretbar.Case) *secretbar.Results {
 			if strings.HasSuffix(rel, ".json") {
 				snapshotJSON = b
 			}
-		case strings.HasSuffix(rel, ".yaml") && strings.HasPrefix(filepath.Base(rel), "sb"):
-			files[strings.TrimSuffix(filepath.Base(rel), ".yaml")] = string(b)
+		// an object with a redaction is written under redacted/ as .yaml.redacted, outside the applied set
+		case (strings.HasSuffix(rel, ".yaml") || strings.HasSuffix(rel, ".yaml.redacted")) && strings.HasPrefix(filepath.Base(rel), "sb"):
+			files[strings.TrimSuffix(strings.TrimSuffix(filepath.Base(rel), ".redacted"), ".yaml")] = string(b)
 		default:
 			shared += "\n" + string(b)
 		}
