@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -485,6 +487,23 @@ func TestInlineGCP(t *testing.T) {
 	snap = run(reader(gcpFake("roles/viewer", nil), other))
 	if cr := snap.Inventory.CloudRead; cr.State != snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_WRONG_CLUSTER || len(cr.Calls) != 0 {
 		t.Errorf("other cluster: %v", cr)
+	}
+}
+
+// check that a call that fails for a reason other than time names its error, and never one with a credential's shape
+func TestFailedNamesError(t *testing.T) {
+	rd := &read{}
+	rd.failed("sts:GetCallerIdentity", errors.New("dial tcp: lookup sts.us-east-1.amazonaws.com: no such host"))
+	if rd.state != snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_UNREACHABLE || !strings.Contains(rd.why, "no such host") || strings.Contains(rd.why, "in time") {
+		t.Errorf("got %v, %q", rd.state, rd.why)
+	}
+	rd.failed("sts:GetCallerIdentity", errors.New("signing with AKIAIOSFODNN7EXAMPLE failed"))
+	if strings.Contains(rd.why, "AKIA") || !strings.Contains(rd.why, "isn't shown") {
+		t.Errorf("the reason shows a credential's shape: %q", rd.why)
+	}
+	rd.failed("eks:DescribeCluster", fmt.Errorf("reading: %w", context.DeadlineExceeded))
+	if !strings.Contains(rd.why, "in time") {
+		t.Errorf("a deadline gave %q", rd.why)
 	}
 }
 
