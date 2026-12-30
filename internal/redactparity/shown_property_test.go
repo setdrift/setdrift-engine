@@ -73,6 +73,9 @@ func escapeAll(s, format string) string {
 	return b.String()
 }
 
+// propertySlots bounds how many property cases run at once, so the test's memory stays a few cases' worth on a machine of any core count
+var propertySlots = make(chan struct{}, 8)
+
 // check the property over credential kinds x written forms x shown shapes x orders x places x separators x sizes, 2 x 15 x 5 x 2 x 4 x 2 x 2 = 4,800 cases
 func TestEscapedBesideShownProperty(t *testing.T) {
 	r := rand.New(rand.NewPCG(53, 59))
@@ -99,18 +102,21 @@ func TestEscapedBesideShownProperty(t *testing.T) {
 					for _, place := range places {
 						for sepName, sep := range separators {
 							for sizeName, size := range sizes {
-								v := s + sep + written
-								if !first {
-									v = written + sep + s
-								}
-								if size > 0 {
-									pad := strings.Repeat("region: us-east-1, owner: team-shop\n", size/36)
-									v = pad + v + sep + pad
-								}
 								cases++
 								name := fmt.Sprintf("%s/%s/beside %s/first %v/%s/%s/%s", kind, formName, shownName, first, place, sepName, sizeName)
 								t.Run(name, func(t *testing.T) {
 									t.Parallel()
+									// a few at a time, each case's value is built when it runs, so the 4,800 cases hold a few values at once, not all of them
+									propertySlots <- struct{}{}
+									defer func() { <-propertySlots }()
+									v := s + sep + written
+									if !first {
+										v = written + sep + s
+									}
+									if size > 0 {
+										pad := strings.Repeat("region: us-east-1, owner: team-shop\n", size/36)
+										v = pad + v + sep + pad
+									}
 									holdsProperty(t, now, place, v, cred[1], written)
 								})
 							}

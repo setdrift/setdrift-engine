@@ -265,7 +265,7 @@ func Deflate(s string) []byte {
 
 // Zstd gives back s compressed with zstd
 func Zstd(s string) []byte {
-	w, _ := zstd.NewWriter(nil)
+	w, _ := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
 	defer w.Close()
 	return w.EncodeAll([]byte(s), nil)
 }

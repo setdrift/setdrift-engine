@@ -3,7 +3,6 @@
 package contract
 
 import (
-	"context"
 	"encoding/base32"
 	"encoding/base64"
 	"fmt"
@@ -42,7 +41,7 @@ func costliest(t *testing.T, i int) *snapshotv1alpha1.Resource {
 	return r
 }
 
-// widestCopy is widest with its value in an annotation, which is read once more for a Secret's copy, a layer at a time, Kubernetes caps an object's annotations at 256 KiB, so only a crafted snapshot holds it
+// widestCopy is widest with its value in an annotation, which is read once more for a Secret's copy, a layer at a time, Kubernetes caps an object's annotations at 256 KiB, so only a crafted snapshot holds it, costliest too
 func widestCopy(t *testing.T, i int) *snapshotv1alpha1.Resource {
 	t.Helper()
 	r := configMap(t, map[string]any{"color": "teal"}, map[string]any{"acme.io/state": thrice(prose((MaxManifest - 256) * 27 / 64))})
@@ -52,11 +51,11 @@ func widestCopy(t *testing.T, i int) *snapshotv1alpha1.Resource {
 	return r
 }
 
-// escapedThrice gives back a ConfigMap as large as a manifest may be, its value base64 of base64 of settings text written as \u escapes, so each layer is read again unescaped
+// escapedThrice gives back a ConfigMap with as much data as Kubernetes allows, its value base64 of base64 of settings text written as \u escapes, so each layer is read again unescaped
 func escapedThrice(t *testing.T, i int) *snapshotv1alpha1.Resource {
 	t.Helper()
 	var b strings.Builder
-	for _, c := range prose((MaxManifest - 1024) * 9 / 16 / 6) {
+	for _, c := range prose((realData - 1024) * 9 / 16 / 6) {
 		fmt.Fprintf(&b, `\u%04x`, c)
 	}
 	v := b.String()
@@ -111,7 +110,10 @@ func TestPrescanGuess(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			one := clean(func(s *snapshotv1alpha1.Snapshot) { s.Resources = []*snapshotv1alpha1.Resource{c.make(t, 0)} })
-			_, v, read := check(context.Background(), body(t, one), now)
+			b := body(t, one)
+			g := guarded(t, oneCeiling, oneTime)
+			_, v, read := check(g.ctx, b, now)
+			t.Logf("the heap grew %d MiB at most", g.stop(t)>>20)
 			if v != nil {
 				t.Fatalf("one manifest: %v", v)
 			}
@@ -153,9 +155,12 @@ func TestPrescanCountsMessages(t *testing.T) {
 // check that the crafted snapshot is refused in under a second, as check-too-costly, naming the object and field and why, never a value, and that the largest real-looking one passes the prescan
 func TestPrescanRefusesCrafted(t *testing.T) {
 	crafted := many(t, costliest)
+	b := body(t, crafted)
+	g := guarded(t, craftedCeiling, craftedTime)
 	start := time.Now()
-	_, v, _ := check(context.Background(), body(t, crafted), now)
+	_, v, _ := check(g.ctx, b, now)
 	took := time.Since(start)
+	t.Logf("the heap grew %d MiB at most, its ceiling is %d MiB", g.stop(t)>>20, craftedCeiling>>20)
 	if v == nil || v.Rule != RuleCostly || !v.Refuse() || v.Retry() {
 		t.Fatalf("got %v, want %s", v, RuleCostly)
 	}

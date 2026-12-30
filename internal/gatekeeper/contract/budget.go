@@ -41,7 +41,7 @@ const (
 	MaxSnapshotInflate = 32 << 20
 	// MaxCheckRead is the most bytes of text one snapshot's check may read, over every string, every layer and every way a string is read, a backstop the byte budgets keep far out of reach
 	// its counted, not timed, so a busy node never makes a snapshot fail that an idle one passes, and running out is answered with try again later, never a lockdown
-	// the largest real-looking snapshot, 57 MB of base64 of base64 of base64 text in data, reads about 174 MiB, and the costliest crafted shape found, base32 three deep wrapped with its lines read alone, in annotations, with \/ and %41, about 744 MiB,
+	// the largest real-looking snapshot, 64 ConfigMaps of the 1 MiB of data Kubernetes allows, base64 of base64 of base64 text, reads about 174 MiB, and the costliest crafted shape found, base32 three deep wrapped with its lines read alone, in annotations, with \/ and %41, 744 to 766 MiB,
 	// see TestCheckReadBound in checkread_test.go, the prescan refuses a snapshot guessed past 256 MiB before its check, see prescan.go
 	MaxCheckRead = 2 << 30
 )

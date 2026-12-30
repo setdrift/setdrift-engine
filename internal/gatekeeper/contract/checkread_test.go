@@ -34,17 +34,25 @@ func thrice(s string) string {
 	return s
 }
 
-// widest gives back a ConfigMap as large as a manifest may be, its one value base64 of base64 of base64 of settings text, what makes a check read the most for its size
+// the real-looking cases are sized to what EKS, AKS and GKE let a cluster hold, the crafted ones to what the contract lets through:
+//   - one object: a ConfigMap's data can't pass 1 MiB (https://kubernetes.io/docs/concepts/configuration/configmap/), etcd refuses a write past 1.5 MiB (https://etcd.io/docs/v3.5/dev-guide/limit/),
+//     and an object's annotations together can't pass 256 KiB (TotalAnnotationSizeLimitB in k8s.io/apimachinery), all three clouds run upstream etcd and the API server with these limits
+//   - a whole cluster: etcd holds 8 GB on EKS (https://docs.aws.amazon.com/eks/latest/best-practices/known_limits_and_service_quotas.html) and AKS
+//     (https://learn.microsoft.com/troubleshoot/azure/azure-kubernetes/troubleshoot-apiserver-etcd), 6 GB on GKE, 800 MB of one type (https://cloud.google.com/kubernetes-engine/quotas),
+//     all far past the contract's 64 MiB, so a real snapshot's size is bound by MaxDecompressed and the largest real-looking one is as many 1 MiB ConfigMaps as fit it
+const realData = 1 << 20
+
+// widest gives back a ConfigMap with as much data as Kubernetes allows, its one value base64 of base64 of base64 of settings text, what makes a check read the most for its size
 func widest(t *testing.T, i int) *snapshotv1alpha1.Resource {
 	t.Helper()
-	r := configMap(t, map[string]any{"blob": thrice(prose((MaxManifest - 256) * 27 / 64))}, nil)
+	r := configMap(t, map[string]any{"blob": thrice(prose((realData - 256) * 27 / 64))}, nil)
 	name := fmt.Sprintf("web-%02d", i)
 	r.ManifestJson = strings.Replace(r.ManifestJson, `"name":"web"`, `"name":"`+name+`"`, 1)
 	r.Name = name
 	return r
 }
 
-// largest gives back the largest snapshot of such ConfigMaps that fits the contract, about 57 MB of manifests
+// largest gives back the largest snapshot of such ConfigMaps that fits the contract, about 63 MB of manifests
 func largest(t *testing.T) *snapshotv1alpha1.Snapshot {
 	t.Helper()
 	return clean(func(s *snapshotv1alpha1.Snapshot) {
@@ -105,12 +113,15 @@ func size(s *snapshotv1alpha1.Snapshot) int {
 	return n
 }
 
-// check that one manifest as large as may be, of the largest real-looking shape and of the costliest crafted one, passes, and that as many as fit a snapshot read far under MaxCheckRead
+// check that one manifest as large as a cluster allows, of the largest real-looking shape and of the costliest crafted one, passes, and that as many as fit a snapshot read far under MaxCheckRead
 // what one reads is counted and every such manifest reads the same, so this bounds the largest snapshot without checking all of it, costliest is defined in prescan_test.go
 func TestCheckReadBound(t *testing.T) {
 	for name, make := range map[string]func(*testing.T, int) *snapshotv1alpha1.Resource{"the largest real-looking": widest, "the costliest crafted": costliest} {
 		one := clean(func(s *snapshotv1alpha1.Snapshot) { s.Resources = []*snapshotv1alpha1.Resource{make(t, 0)} })
-		_, v, read := check(context.Background(), body(t, one), now)
+		b := body(t, one)
+		g := guarded(t, oneCeiling, oneTime)
+		_, v, read := check(g.ctx, b, now)
+		t.Logf("%s: the heap grew %d MiB at most", name, g.stop(t)>>20)
 		if v != nil {
 			t.Fatalf("%s manifest: %v", name, v)
 		}

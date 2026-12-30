@@ -89,8 +89,9 @@ func SHA256(b []byte) string {
 func IsCompressed(b []byte) bool { return bytes.HasPrefix(b, zstdMagic) }
 
 // Compress takes protobuf bytes and gives back their zstd encoding, the form the agent sends and stores
+// one encoder, EncodeAll uses one anyway, the default of one per core allocated about 90 MB a call on an 18-core machine for the same bytes, 20 MB with one
 func Compress(b []byte) ([]byte, error) {
-	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBetterCompression))
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBetterCompression), zstd.WithEncoderConcurrency(1))
 	if err != nil {
 		return nil, err
 	}

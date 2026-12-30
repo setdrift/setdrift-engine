@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"runtime"
 	"testing"
 
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -54,6 +55,25 @@ func TestSealSignCompress(t *testing.T) {
 	}
 	if raw, err := Decompress(z); err != nil || !bytes.Equal(raw, body) {
 		t.Fatalf("decompress: %v", err)
+	}
+}
+
+// check that compressing a 1 MiB snapshot allocates one encoder's worth, not one per core, so the collector's memory doesn't grow with its node's cores
+func TestCompressOneEncoder(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(16))
+	b := make([]byte, 1<<20)
+	for i := range b {
+		b[i] = byte(i * 7 % 251)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	if _, err := Compress(b); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 40 {
+		t.Errorf("compressing 1 MiB allocated %d MiB, want one encoder's, about 20 MiB", got)
 	}
 }
 
