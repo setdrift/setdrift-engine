@@ -263,3 +263,122 @@ a collector you pin by image.tag or image.digest is yours and passes */}}
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{/* the cloud the agent reads, aws, azure or gcp, empty when cloud.enabled is off; checks every cloud.* value first, so a value the cloud would refuse fails the render, not the install */}}
+{{- define "setdrift-agent.cloud" -}}
+{{- $c := .Values.cloud | default dict }}
+{{- if dig "enabled" false $c }}
+{{- if eq (include "setdrift-agent.topology" .) "split" }}
+{{- fail "cloud.enabled: cloud reads in the Guarded install come in the next release; set cloud.enabled false, or install with topology single" }}
+{{- end }}
+{{- $p := dig "provider" "" $c }}
+{{- if not (has $p (list "aws" "azure" "gcp")) }}
+{{- fail "cloud.provider must be aws, azure or gcp with cloud.enabled" }}
+{{- end }}
+{{- $name := dig "cluster" "" $c | toString }}
+{{- $loc := dig "location" "" $c | toString }}
+{{- $project := dig "project" "" $c | toString }}
+{{- $rg := dig "resourceGroup" "" $c | toString }}
+{{- $guid := "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$" }}
+{{- if not $name }}
+{{- fail (printf "cloud.cluster is required with cloud.enabled: the cluster's name in %s" (get (dict "aws" "EKS" "azure" "AKS" "gcp" "GKE") $p)) }}
+{{- end }}
+{{- if eq $p "aws" }}
+{{- /* EKS names, regions and role ARNs, as the EKS and IAM APIs take them */}}
+{{- if not (regexMatch "^[0-9A-Za-z][A-Za-z0-9_-]{0,99}$" $name) }}
+{{- fail "cloud.cluster must be an EKS cluster name: up to 100 letters, digits, - and _, starting with a letter or digit" }}
+{{- end }}
+{{- if and $loc (not (regexMatch "^[a-z]{2}(-[a-z]+)+-[0-9]+$" $loc)) }}
+{{- fail "cloud.location must be an AWS region, like us-east-1, or empty for the region in the pod's token" }}
+{{- end }}
+{{- if or $project $rg }}
+{{- fail "cloud.project and cloud.resourceGroup are for AKS and GKE; leave them empty with cloud.provider aws" }}
+{{- end }}
+{{- with dig "aws" "roleArn" "" $c }}
+{{- if not (regexMatch "^arn:aws(-cn|-us-gov|-iso|-iso-b|-iso-e|-iso-f|-eusc)?:iam::[0-9]{12}:role/([A-Za-z0-9+=,.@_-]+/)*[A-Za-z0-9+=,.@_-]{1,64}$" .) }}
+{{- fail "cloud.aws.roleArn must be an IAM role ARN, like arn:aws:iam::111122223333:role/sd-aws-cloudread-role, or empty for EKS Pod Identity" }}
+{{- end }}
+{{- end }}
+{{- if and (eq $.Values.destination.type "s3") $.Values.s3.credentialsSecret }}
+{{- fail "cloud.enabled with cloud.provider aws signs in through EKS Pod Identity or IRSA, and the agent refuses static AWS keys in its environment; clear s3.credentialsSecret so the upload uses the same identity, or set cloud.enabled false" }}
+{{- end }}
+{{- else if eq $p "azure" }}
+{{- /* AKS names, resource groups, locations and subscription ids, as ARM takes them */}}
+{{- if not (regexMatch "^[A-Za-z0-9]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?$" $name) }}
+{{- fail "cloud.cluster must be an AKS cluster name: up to 63 letters, digits, - and _, starting and ending with a letter or digit" }}
+{{- end }}
+{{- if not $rg }}
+{{- fail "cloud.resourceGroup is required with cloud.provider azure: the AKS cluster's resource group, not its MC_ node resource group" }}
+{{- end }}
+{{- if or (gt (len $rg) 90) (not (regexMatch "^[-\\w.()\\p{L}\\p{N}]*[-\\w()\\p{L}\\p{N}]$" $rg)) }}
+{{- fail "cloud.resourceGroup must be an Azure resource group name: up to 90 letters, digits, -, _, ., ( and ), not ending in ." }}
+{{- end }}
+{{- if and $loc (not (regexMatch "^[a-z][a-z0-9]{1,39}$" $loc)) }}
+{{- fail "cloud.location must be an Azure location, like eastus2, or empty" }}
+{{- end }}
+{{- if and $project (not (regexMatch $guid $project)) }}
+{{- fail "cloud.project must be the AKS cluster's subscription id, a GUID, or empty to take it from the nodes" }}
+{{- end }}
+{{- $id := dig "azure" "clientId" "" $c }}
+{{- if not $id }}
+{{- fail "cloud.azure.clientId is required with cloud.provider azure: the client id of the managed identity the agent signs in as through Entra Workload ID" }}
+{{- end }}
+{{- if not (regexMatch $guid $id) }}
+{{- fail "cloud.azure.clientId must be a client id, a GUID" }}
+{{- end }}
+{{- else }}
+{{- /* GKE names, locations and project ids, as the GKE API takes them */}}
+{{- if not (regexMatch "^[a-z]([-a-z0-9]{0,38}[a-z0-9])?$" $name) }}
+{{- fail "cloud.cluster must be a GKE cluster name: up to 40 lowercase letters, digits and -, starting with a letter" }}
+{{- end }}
+{{- if not $loc }}
+{{- fail "cloud.location is required with cloud.provider gcp: the GKE cluster's region or zone, like us-central1 or us-central1-a" }}
+{{- end }}
+{{- if not (regexMatch "^[a-z]+-[a-z]+[0-9]+(-[a-z])?$" $loc) }}
+{{- fail "cloud.location must be a GCP region or zone, like us-central1 or us-central1-a" }}
+{{- end }}
+{{- if and $project (not (regexMatch "^[a-z][a-z0-9-]{4,28}[a-z0-9]$" $project)) }}
+{{- fail "cloud.project must be a GCP project id: 6 to 30 lowercase letters, digits and -, starting with a letter, or empty to take it from the nodes" }}
+{{- end }}
+{{- if $rg }}
+{{- fail "cloud.resourceGroup is for AKS; leave it empty with cloud.provider gcp" }}
+{{- end }}
+{{- end }}
+{{- if and (ne $p "aws") (dig "aws" "roleArn" "" $c) }}
+{{- fail "cloud.aws.roleArn is for EKS; leave it empty unless cloud.provider is aws" }}
+{{- end }}
+{{- if and (ne $p "azure") (dig "azure" "clientId" "" $c) }}
+{{- fail "cloud.azure.clientId is for AKS; leave it empty unless cloud.provider is azure" }}
+{{- end }}
+{{- $t := dig "timeout" "60s" $c | toString }}
+{{- if or (not (regexMatch "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$" $t)) (regexMatch "^[0.]+(ms|s|m|h)$" $t) }}
+{{- fail "cloud.timeout must be a duration more than zero, like 60s or 2m" }}
+{{- end }}
+{{- range (dig "egress" "cidrs" list $c) }}
+{{- if not (regexMatch "^(([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}|[0-9a-fA-F:]+:[0-9a-fA-F:.]*/[0-9]{1,3})$" (toString .)) }}
+{{- fail (printf "cloud.egress.cidrs: %v isn't a CIDR, like 203.0.113.0/24" .) }}
+{{- end }}
+{{- end }}
+{{- /* the agent's ServiceAccount carries the identity, so an annotation set twice must agree */}}
+{{- $sa := .Values.serviceAccount.annotations | default dict }}
+{{- range $k, $v := (include "setdrift-agent.cloudAnnotations" . | fromYaml) }}
+{{- if and (hasKey $sa $k) (ne (toString (get $sa $k)) (toString $v)) }}
+{{- fail (printf "serviceAccount.annotations sets %s to %v and the cloud.* values to %v; set it in one place" $k (get $sa $k) $v) }}
+{{- end }}
+{{- end }}
+{{- $p }}
+{{- end }}
+{{- end -}}
+
+{{/* the ServiceAccount annotations the cloud.* values add: IRSA's role, or Entra Workload ID's client id; Pod Identity and GKE need none */}}
+{{- define "setdrift-agent.cloudAnnotations" -}}
+{{- $c := .Values.cloud | default dict }}
+{{- if dig "enabled" false $c }}
+{{- with dig "aws" "roleArn" "" $c }}
+eks.amazonaws.com/role-arn: {{ . | quote }}
+{{- end }}
+{{- with dig "azure" "clientId" "" $c }}
+azure.workload.identity/client-id: {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}

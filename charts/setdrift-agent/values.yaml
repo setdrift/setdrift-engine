@@ -143,6 +143,35 @@ rbac:
   # Rendered without a cluster and with no extraApiGroups, read only renderedGroups instead of failing; for a cluster whose CRDs are all in that list
   renderedGroupsOnly: false
 
+cloud:
+  # Read the cloud around the cluster on EKS, AKS or GKE into each snapshot (IAM roles behind workload identity, add-ons, disks), read-only, through the agent's
+  # workload identity; off by default, so an upgrade never widens the agent's egress unasked; with topology split it comes in the next release
+  # the agent stops reading if its cloud identity can do more than read, like write, delete or reading secret values, and reports why
+  enabled: false
+  # The cluster's cloud: aws, azure or gcp
+  provider: ""
+  # The cluster's name in its cloud
+  cluster: ""
+  # The cluster's region (EKS, AKS) or region or zone (GKE); required on GKE, empty on EKS takes the region in the pod's token
+  location: ""
+  # The GKE cluster's project id or the AKS cluster's subscription id; empty takes it from the nodes
+  project: ""
+  # The AKS cluster's resource group, required on AKS; not its MC_ node resource group
+  resourceGroup: ""
+  # Most one cloud read takes; what isn't read by then is reported, and the snapshot goes out on time
+  timeout: 60s
+  aws:
+    # The IAM role for IRSA, set on the agent's ServiceAccount; empty uses EKS Pod Identity, whose association names the role, and the NetworkPolicy lets the pod reach
+    # the Pod Identity agent (169.254.170.23 and fd00:ec2::23, port 80); the instance metadata address stays blocked either way
+    roleArn: ""
+  azure:
+    # The client id of the managed identity the agent signs in as through Entra Workload ID, required on AKS; it goes on the agent's ServiceAccount, and its pod
+    # gets the azure.workload.identity/use label
+    clientId: ""
+  egress:
+    # Addresses the cloud's APIs are reached at, as CIDRs, port 443; empty allows any public address, as for the destination
+    cidrs: []
+
 networkPolicy:
   # Allow the agent's pod only DNS, the Kubernetes API server and the destination out, and nothing in but metrics; needs a CNI that enforces NetworkPolicy
   enabled: true
