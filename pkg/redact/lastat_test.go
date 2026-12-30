@@ -3,11 +3,11 @@
 package redact
 
 import (
-	"math"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/growth"
 )
 
 // lastAtStops are what can follow an encoded @ inside a password, each one ends a host
@@ -254,14 +254,10 @@ func TestLeftUserinfoLinear(t *testing.T) {
 	// tell times telling n units, the fastest of runs
 	tell := func(unit string, n, runs int) time.Duration {
 		l := strings.Repeat(unit, n)
-		best := time.Duration(math.MaxInt64)
-		for range runs {
-			runtime.GC()
-			start := time.Now()
+		// invoking growth.PerCall for the CPU time a call takes, not the wall clock, so a loaded machine doesnt fail it, its defined in internal/growth/growth.go
+		return growth.PerCall(func() {
 			leftUserinfo(l)
-			best = min(best, time.Since(start))
-		}
-		return best
+		}, runs)
 	}
 	for _, unit := range []string{Placeholder + "%40 ", Placeholder + "%2540 ", Placeholder + "%40/", Placeholder + "%40 a= ", "a%3A%2F%2F" + Placeholder + "%40", "a://" + Placeholder + "%40"} {
 		base := max(tell(unit, small, 5), time.Microsecond)

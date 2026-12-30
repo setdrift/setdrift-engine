@@ -3,12 +3,11 @@
 package redact_test
 
 import (
-	"math"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/growth"
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
@@ -79,9 +78,10 @@ func TestAssignedValueCode(t *testing.T) {
 	}
 }
 
-// check that finding an assigned password stays linear on a long value, a quote or ( that never closes, or many assignments, a 1 MB value judged well under a second
+// check that finding an assigned password stays linear on a long value, a quote or ( that never closes, or many assignments, a 1 MB value judged well under a second of CPU
+// 16 times longer takes about 16 times as long in linear time and 256 times in quadratic time, so a ratio over 64 fails, between the two
 func TestAssignedValueLinear(t *testing.T) {
-	const small, large, maxRatio, maxLarge = 64 << 10, 1 << 20, 40.0, time.Second
+	const small, large, maxRatio, maxLarge = 64 << 10, 1 << 20, 64.0, time.Second
 	shapes := map[string]func(n int) string{
 		"open double quote": func(n int) string { return "password: \"" + strings.Repeat("a", n) },
 		"open single quote": func(n int) string { return "password: '" + strings.Repeat("a", n) },
@@ -100,14 +100,10 @@ func TestAssignedValueLinear(t *testing.T) {
 	}
 	// judge times judging a value, the fastest of runs
 	judge := func(v string, runs int) time.Duration {
-		best := time.Duration(math.MaxInt64)
-		for range runs {
-			runtime.GC()
-			start := time.Now()
+		// invoking growth.PerCall for the CPU time a call takes, not the wall clock, so a loaded machine doesnt fail it, its defined in internal/growth/growth.go
+		return growth.PerCall(func() {
 			redact.Values(map[string]any{"app.conf": v})
-			best = min(best, time.Since(start))
-		}
-		return best
+		}, runs)
 	}
 	for name, shape := range shapes {
 		base := max(judge(shape(small), 3), time.Microsecond)

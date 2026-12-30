@@ -3,11 +3,11 @@
 package redact
 
 import (
-	"math"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/growth"
 )
 
 // the fake password and user, each address split at its @ so secret scanners dont flag this file
@@ -159,14 +159,10 @@ func TestURLApostropheLinear(t *testing.T) {
 	// judge times judging n units, the fastest of runs
 	judge := func(unit string, n, runs int) time.Duration {
 		v := strings.Repeat(unit, n)
-		best := time.Duration(math.MaxInt64)
-		for range runs {
-			runtime.GC()
-			start := time.Now()
+		// invoking growth.PerCall for the CPU time a call takes, not the wall clock, so a loaded machine doesnt fail it, its defined in internal/growth/growth.go
+		return growth.PerCall(func() {
 			CredentialKind(v)
-			best = min(best, time.Since(start))
-		}
-		return best
+		}, runs)
 	}
 	// going through the shapes, none reaches a host
 	for _, unit := range []string{"a'b", "a''b'", "a://o'b:q'Z7", "a://o'b:q''Z'", "p://u:a'b'c'd", "a://a'a'a'a:", "x://u:${P}@h,a'b", "a://'b:'''c-'d", "a://u:!'!'!'", "a%3A%2F%2Fu%3Aq%27%27b%27", "a://u%3A%27'%27b", "a://u:q''''''b'.'c", "a://u:'.'..'-'", "a%3A%2F%2Fu%3Aq%2F%27%2E%27b", "a://u%3A%27%2E%27'.%27", "a://u%3Ap%40-'0'", "a://u%3Ap%40x'%40'", "a%3A%2F%2Fu%3Ap%40x%27y%27"} {

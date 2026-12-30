@@ -685,7 +685,9 @@ func namedSetting(s string) bool {
 	switch strings.ToLower(s) {
 	case "password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "access_key", "secret_key", "private_key", "client_secret",
 		// an encoding or a hash, like the base64 of Buffer.from(x, "base64")
-		"base64", "base64url", "hex", "utf8", "utf-8", "ascii", "latin1", "binary", "md5", "sha1", "sha256", "sha384", "sha512":
+		"base64", "base64url", "hex", "utf8", "utf-8", "ascii", "latin1", "binary", "md5", "sha1", "sha256", "sha384", "sha512",
+		// a password hasher, like the argon2 of getenv("HASHER", "argon2"), a single word a hasher is named by is never its secret
+		"argon2", "argon2id", "argon2i", "argon2d", "bcrypt", "scrypt", "pbkdf2":
 		return true
 	}
 	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '_' || r == '.' })

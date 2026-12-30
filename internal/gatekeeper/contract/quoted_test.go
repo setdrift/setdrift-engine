@@ -3,11 +3,11 @@
 package contract
 
 import (
-	"math"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/growth"
 )
 
 // quotedCases are the collector's, each password split at its @ so secret scanners dont flag this file
@@ -101,14 +101,10 @@ func TestDetectQuotedURLLinear(t *testing.T) {
 	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
 	detectTime := func(unit string, n, runs int) time.Duration {
 		v := "a://" + strings.Repeat(unit, n)
-		best := time.Duration(math.MaxInt64)
-		for range runs {
-			runtime.GC()
-			start := time.Now()
+		// invoking growth.PerCall for the CPU time a call takes, not the wall clock, so a loaded machine doesnt fail it, its defined in internal/growth/growth.go
+		return growth.PerCall(func() {
 			detect(v)
-			best = min(best, time.Since(start))
-		}
-		return best
+		}, runs)
 	}
 	for _, unit := range []string{"'@", "',',", "\"@:", "'a://", "%27%40", "',%40", "x'\"`:", "u@a://"} {
 		base := max(detectTime(unit, small, 5), time.Microsecond)
