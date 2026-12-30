@@ -58,10 +58,25 @@ case "$1 $2" in
     printf '{"managedBy": "%s"}\n' "${FAKE_MANAGED_BY-/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/setdrift-fixtures-rg/providers/microsoft.containerservice/managedClusters/setdrift-fixture}" ;;
   "aks get-credentials") file=$(sed -n 's/.*--file \([^ ]*\).*/\1/p' <<<"$*"); echo "apiVersion: v1" >"$file" ;;
   "aks stop") ;;
-  # the clusters of setdrift-testclusters-rg, FAKE_AZ_CLUSTERS or std alone, or a failed list
+  # the clusters of setdrift-testclusters-rg, FAKE_AZ_CLUSTERS or std alone, and of the fixture's group, FAKE_AZ_FX_CLUSTERS or the fixture alone, or a failed list
   "aks list")
+    if [[ $* == *"--resource-group setdrift-fixtures-rg "* ]]; then
+      [[ ${FAKE_AZ_FX_CLUSTERS:-} == fail ]] && { echo "(AuthorizationFailed) no" >&2; exit 1; }
+      printf '%b' "${FAKE_AZ_FX_CLUSTERS:-setdrift-fixture\n}"
+      exit 0
+    fi
     [[ ${FAKE_AZ_CLUSTERS:-} == fail ]] && { echo "(AuthorizationFailed) no" >&2; exit 1; }
     printf '%b' "${FAKE_AZ_CLUSTERS:-setdrift-test-std\n}" ;;
+  # the node pools of the fixture, FAKE_AZ_FX_POOLS or its three, and of std, FAKE_AZ_STD_POOLS or its system pool, or a failed list
+  "aks nodepool")
+    [[ $3 == list ]] || { echo "unexpected az $*" >&2; exit 9; }
+    case "$*" in
+      *"--resource-group setdrift-fixtures-rg "*"--cluster-name setdrift-fixture "*)
+        [[ ${FAKE_AZ_FX_POOLS:-} == fail ]] && { echo "(AuthorizationFailed) no" >&2; exit 1; }
+        printf '%b' "${FAKE_AZ_FX_POOLS-infra\nplatformci\nsystem\n}" ;;
+      *"--resource-group setdrift-testclusters-rg "*"--cluster-name setdrift-test-std "*) printf '%b' "${FAKE_AZ_STD_POOLS-system\n}" ;;
+      *) echo "unexpected az $*" >&2; exit 9 ;;
+    esac ;;
   # the unattached disks of a node resource group, in FAKE_DISKS, or a failed list when its fail
   "disk list")
     [[ ${FAKE_DISKS:-} == fail ]] && { echo "(AuthorizationFailed) no" >&2; exit 1; }
@@ -92,7 +107,13 @@ while (($#)); do
 done
 a=${rest[0]:-} b=${rest[1]:-}
 case "$a $b" in
-  "sts get-caller-identity") echo arn:aws:iam::000000000000:user/stub ;;
+  # FAKE_STS_OK is how many sign-in checks pass before the login ends, unset for all of them
+  "sts get-caller-identity")
+    if [[ -n ${FAKE_STS_OK:-} ]]; then
+      k=$(cat "$FAKE_LOG.sts" 2>/dev/null || echo 0); echo $((k + 1)) >"$FAKE_LOG.sts"
+      ((k < FAKE_STS_OK)) || { echo "An error occurred (ExpiredToken)" >&2; exit 255; }
+    fi
+    echo arn:aws:iam::000000000000:user/stub ;;
   "eks describe-nodegroup")
     [[ -z ${FAKE_HANG_AWS:-} ]] || sleep 300
     [[ $FAKE_AWS == missing ]] && { echo "An error occurred (ResourceNotFoundException): No cluster found for name: sd-aws-fixture-eks." >&2; exit 254; }
@@ -114,7 +135,9 @@ case "$a $b" in
   "eks list-clusters")
     [[ ${FAKE_AWS_CLUSTERS:-} == fail ]] && { echo "An error occurred (AccessDenied)" >&2; exit 254; }
     printf '%b' "${FAKE_AWS_CLUSTERS:-sd-aws-fixture-eks\n}" ;;
-  "eks list-nodegroups") printf '%b' "${FAKE_AWS_NGS-sd-aws-fixture-ng\n}" ;;
+  "eks list-nodegroups")
+    [[ ${FAKE_AWS_NGS:-} == fail ]] && { echo "An error occurred (AccessDenied)" >&2; exit 254; }
+    printf '%b' "${FAKE_AWS_NGS-sd-aws-fixture-ng\n}" ;;
   # FAKE_AWS_READS_STDIN makes the scale read its stdin, as a cli may, so a caller that feeds it its own list loses the rest
   "eks update-nodegroup-config") [[ -z ${FAKE_AWS_READS_STDIN:-} ]] || cat >/dev/null; [[ $all == *desiredSize=0* ]] && touch "$FAKE_LOG.zero"; echo update ;;
   # the node group's instances, FAKE_NODES running until a scale to 0, then the ones in FAKE_EC2_AFTER, shutting down by default, or a failed read
@@ -142,7 +165,13 @@ cat >"$tmp/bin/gcloud" <<'SH'
 echo "gcloud $*" >>"$FAKE_LOG"
 echo "${E2E_CLI_DEADLINE:-none} gcloud $1 $2 $3" >>"$FAKE_LOG.deadlines"
 case "$1 $2 $3" in
-  "projects describe "*) echo "$3" ;;
+  # FAKE_PROJ_OK is how many project reads pass before the login ends, unset for all of them
+  "projects describe "*)
+    if [[ -n ${FAKE_PROJ_OK:-} ]]; then
+      k=$(cat "$FAKE_LOG.proj" 2>/dev/null || echo 0); echo $((k + 1)) >"$FAKE_LOG.proj"
+      ((k < FAKE_PROJ_OK)) || { echo "ERROR: (gcloud.projects.describe) Reauthentication required" >&2; exit 1; }
+    fi
+    echo "$3" ;;
   "container clusters describe")
     # FAKE_TAKE_LOCK names a lock folder a test takes while status reads gcp, after it read aws, with the pid in FAKE_LOCK_PID or none
     if [[ -n ${FAKE_TAKE_LOCK:-} && ! -d $FAKE_TAKE_LOCK ]]; then
@@ -170,7 +199,7 @@ case "$1 $2 $3" in
   "container node-pools list") printf '%b' "${FAKE_GKE_POOLS-sd-gcp-fixture-pool\n}" ;;
   "container clusters list")
     [[ ${FAKE_GKE_CLUSTERS:-} == fail ]] && { echo "ERROR: (gcloud.container.clusters.list) code=403" >&2; exit 1; }
-    printf '%b' "${FAKE_GKE_CLUSTERS:-sd-gcp-fixture-gke\t2026-01-01T00:00:00Z\n}" ;;
+    printf '%b' "${FAKE_GKE_CLUSTERS:-sd-gcp-fixture-gke\tus-central1-a\t2026-01-01T00:00:00Z\n}" ;;
   # the group's instances, as many as the cluster's count until a resize to 0, then those in FAKE_GCE_AFTER, or a failed read
   "compute instance-groups managed")
     [[ ${FAKE_GCE_AFTER:-} == fail ]] && { echo "ERROR: (gcloud.compute.instance-groups.managed.list-instances) code=403" >&2; exit 1; }
@@ -261,7 +290,7 @@ fails=0
 # reset empties the log and the fakes' state between checks, the cluster holding the cloud's namespaces, the agent's, acme/shop and the run's
 reset() {
   : >"$FAKE_LOG"
-  rm -f "$FAKE_LOG.zero" "$FAKE_LOG.deadlines"
+  rm -f "$FAKE_LOG.zero" "$FAKE_LOG.deadlines" "$FAKE_LOG.sts" "$FAKE_LOG.proj"
   printf '%s\n' "default -" "kube-system -" "setdrift -" "shop -" "argocd -" "sd-e2e-0101abcd-apps 0101abcd" "sd-e2e-0101abcd-flux -" \
     "flux-system 0101abcd" "sd-e2e-0102beef-apps 0102beef" >"$FAKE_DIR/ns"
   printf '%s\n' "kustomizations.kustomize.toolkit.fluxcd.io flux-system/podinfo 0101abcd" "configmaps shop/front -" \
@@ -515,7 +544,8 @@ reset
 up_two_hours
 check "backstop with no gcp project fails on the gcp fixture, never skips it, and still downs aws" \
   bash -c 'out=$(TESTCLUSTERS_GCP_PROJECT= "$0" backstop 2>&1); rc=$?; ((rc != 0)) &&
-    grep -q "FAILED: gcp fixture: its state can.t be read" <<<"$out" && grep -q "checked 5 of 5 test clusters, 1 failed" <<<"$out" &&
+    grep -q "FAILED: gcp fixture: its state can.t be read" <<<"$out" && grep -q "FAILED: gcp extra: its fixture can.t be named" <<<"$out" &&
+    grep -q "checked 5 of 5 test clusters, 2 failed" <<<"$out" &&
     grep -q "update-nodegroup-config .*desiredSize=0" "$FAKE_LOG" && ! grep -q "^gcloud" "$FAKE_LOG"' "$t"
 reset
 up_two_hours
@@ -615,14 +645,54 @@ attack "a second node group on the aws fixture" "aws extra: spare of sd-aws-fixt
 attack "aws node group list empty" "aws extra: couldn.t list the node groups" "gcp fixture" FAKE_AWS_NGS=""
 attack "gcp cluster list errors" "gcp extra: couldn.t list" "aws fixture" FAKE_GKE_CLUSTERS=fail
 attack "gcp cluster list empty" "gcp extra: the list of sd-gcp-fixture-stub left out" "aws fixture" FAKE_GKE_CLUSTERS=" "
-attack "an old gcp cluster not in the inventory" "gcp extra: shop-test isn.t in the inventory" "aws fixture" \
-  FAKE_GKE_CLUSTERS="sd-gcp-fixture-gke\t2026-01-01T00:00:00Z\nshop-test\t2026-01-01T00:00:00Z\n"
+attack "an old gcp cluster not in the inventory" "gcp extra: shop-test in us-central1-a isn.t in the inventory" "aws fixture" \
+  FAKE_GKE_CLUSTERS="sd-gcp-fixture-gke\tus-central1-a\t2026-01-01T00:00:00Z\nshop-test\tus-central1-a\t2026-01-01T00:00:00Z\n"
 attack "a second pool on the gcp fixture" "gcp extra: spare of sd-gcp-fixture-gke" "aws fixture" FAKE_GKE_POOLS="sd-gcp-fixture-pool\nspare\n"
 attack "Azure cluster list errors" "azure extra: couldn.t list" "aws fixture" FAKE_AZ_CLUSTERS=fail
 attack "Azure cluster list leaves out std" "azure extra: the list of setdrift-testclusters-rg left out setdrift-test-std" "aws fixture" FAKE_AZ_CLUSTERS=" "
 attack "a third cluster in setdrift-testclusters-rg" "azure extra: platform in setdrift-testclusters-rg" "aws fixture" \
   FAKE_AZ_CLUSTERS="setdrift-test-std\nplatform\n"
 attack "no gcp project" "gcp fixture: its state can.t be read" "aws fixture" TESTCLUSTERS_GCP_PROJECT=
+# a cluster is the inventory's by its name and where it lives, so the fixture's name in another zone or region is an extra, whatever its age
+attack "a second gcp fixture by name in another zone" "gcp extra: sd-gcp-fixture-gke in us-east1-b isn.t the fixture" "aws fixture" \
+  FAKE_GKE_CLUSTERS="sd-gcp-fixture-gke\tus-central1-a\t2026-01-01T00:00:00Z\nsd-gcp-fixture-gke\tus-east1-b\t2025-06-01T00:00:00Z\n"
+attack "a new gcp fixture by name in a region" "gcp extra: sd-gcp-fixture-gke in us-central1 isn.t the fixture" "aws fixture" \
+  FAKE_GKE_CLUSTERS="sd-gcp-fixture-gke\tus-central1-a\t2026-01-01T00:00:00Z\nsd-gcp-fixture-gke\tus-central1\t$(date -u +%Y-%m-%dT%H:%M:%SZ)\n"
+attack "the gcp fixture listed only in another zone" "gcp extra: the list of sd-gcp-fixture-stub left out sd-gcp-fixture-gke in us-central1-a" "aws fixture" \
+  FAKE_GKE_CLUSTERS="sd-gcp-fixture-gke\tus-east1-b\t2026-01-01T00:00:00Z\n"
+attack "the gcp fixture listed with no location" "gcp extra: the list of sd-gcp-fixture-stub left out" "aws fixture" \
+  FAKE_GKE_CLUSTERS="sd-gcp-fixture-gke\n"
+attack "a gcp cluster made in the future" "gcp extra: shop-test in us-central1-a isn.t in the inventory, made [0-9]* minutes from now" "aws fixture" \
+  FAKE_GKE_CLUSTERS="sd-gcp-fixture-gke\tus-central1-a\t2026-01-01T00:00:00Z\nshop-test\tus-central1-a\t2099-01-01T00:00:00Z\n"
+attack "an aws cluster made in the future" "aws extra: sd-e2e-0101abcd isn.t in the inventory, made [0-9]* minutes from now" "gcp fixture" \
+  FAKE_AWS_CLUSTERS="sd-aws-fixture-eks\nsd-e2e-0101abcd\n" FAKE_AWS_CREATED=2099-01-01T00:00:00Z
+attack "a 3 day old aws cluster under a long idle time" "aws extra: sd-e2e-0101abcd isn.t in the inventory, up" - \
+  TESTCLUSTERS_IDLE_MINUTES=9999 FAKE_AWS_CLUSTERS="sd-aws-fixture-eks\nsd-e2e-0101abcd\n" \
+  FAKE_AWS_CREATED="$(python3 -I -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+attack "an aws cluster named None" "aws extra: None isn.t in the inventory" "gcp fixture" FAKE_AWS_CLUSTERS="sd-aws-fixture-eks\nNone\n"
+attack "aws node group list errors" "aws extra: couldn.t list the node groups or pools of sd-aws-fixture-eks" "gcp fixture" FAKE_AWS_NGS=fail
+attack "gcp pool list leaves out the fixture's pool" "gcp extra: the list of sd-gcp-fixture-gke's node groups or pools left out sd-gcp-fixture-pool" "aws fixture" \
+  FAKE_GKE_POOLS="spare\n"
+attack "a second cluster in the Azure fixture's group" "azure extra: platform in setdrift-fixtures-rg" "aws fixture" FAKE_AZ_FX_CLUSTERS="setdrift-fixture\nplatform\n"
+attack "Azure fixture group list errors" "azure extra: couldn.t list the clusters of setdrift-fixtures-rg" "aws fixture" FAKE_AZ_FX_CLUSTERS=fail
+attack "Azure fixture group list leaves out the fixture" "azure extra: the list of setdrift-fixtures-rg left out setdrift-fixture" "aws fixture" FAKE_AZ_FX_CLUSTERS=" "
+attack "a user pool added to the Azure fixture" "azure extra: spare of setdrift-fixture isn.t" "aws fixture" FAKE_AZ_FX_POOLS="system\nplatformci\ninfra\nspare\n"
+attack "Azure fixture pool list errors" "azure extra: couldn.t list the node groups or pools of setdrift-fixture" "aws fixture" FAKE_AZ_FX_POOLS=fail
+attack "Azure fixture pool list leaves out a runner pool" "azure extra: the list of setdrift-fixture's node groups or pools left out infra" "aws fixture" \
+  FAKE_AZ_FX_POOLS="system\nplatformci\n"
+attack "a second pool on std" "azure extra: spare of setdrift-test-std" "aws fixture" FAKE_AZ_STD_POOLS="system\nspare\n"
+reset
+check "the backstop's az aks calls are reads, each naming the subscription and its group, the fixture's pools listed in the fixture's" \
+  bash -c '"$0" backstop --dry-run >/dev/null 2>&1; ! grep "^az aks" "$FAKE_LOG" | grep -vE "^az aks (show|list|nodepool list) --subscription setdrift-mfs-sub --resource-group setdrift-(testclusters|fixtures)-rg( |$)" &&
+    grep -q "^az aks nodepool list --subscription setdrift-mfs-sub --resource-group setdrift-fixtures-rg --cluster-name setdrift-fixture " "$FAKE_LOG"' "$t"
+check "az_aks passes nodepool list on the fixture and refuses any other nodepool verb, and another cluster's name" \
+  bash -c 'src=$(sed -n "/^az_aks() {/,/^}/p" "$0"); eval "$src"; source "$(dirname "$0")/azure-guard.sh"; say() { echo "$*"; }
+    group_of() { echo setdrift-fixtures-rg; }; az() { echo "az $*"; }; sub=setdrift-mfs-sub mode=fixture fixture_name=setdrift-fixture fixture_rg=setdrift-fixtures-rg
+    az_aks nodepool list --cluster-name setdrift-fixture >/dev/null && ! az_aks nodepool scale --cluster-name setdrift-fixture -n infra -c 3 2>/dev/null &&
+    ! az_aks nodepool delete --cluster-name setdrift-fixture 2>/dev/null && ! az_aks nodepool list --cluster-name platform >/dev/null 2>&1' "$t"
+# a login that worked for status and ends before extras lists that cloud fails, never a quiet skip
+attack "aws login ends between status and extras" "aws extra: couldn.t sign in" "gcp fixture" FAKE_STS_OK=1 E2E_RETRY_FIRST_PAUSE=0 E2E_CLI_DEADLINE=2
+attack "gcp login ends between status and extras" "gcp extra: couldn.t sign in" "aws fixture" FAKE_PROJ_OK=1 E2E_RETRY_FIRST_PAUSE=0 E2E_CLI_DEADLINE=2
 attack "a malformed aws region" "aws fixture: its state can.t be read" "gcp fixture" FIXTURE_AWS_REGION="us east"
 # the reads that must still pass, a count gcloud leaves out at 0, a missing std or auto, a young cluster a test made
 pass_read() {

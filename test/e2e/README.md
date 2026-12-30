@@ -367,10 +367,18 @@ test/e2e/testclusters.sh backstop --dry-run
   (`std`, `auto` and `fixture` on Azure, `fixture` on AWS and GCP). A missing
   fixture fails, since the fixtures always exist; a missing `std` or `auto`
   doesn't. It also lists, read-only, the clusters of
-  `setdrift-testclusters-rg`, the fixture's EKS region and GKE project, and
-  each fixture's node groups or pools, and fails on any name not in the
-  inventory (a cluster younger than twice the idle time is noted as a
-  test's), or on a list that leaves out a cluster status found. Each failure
+  `setdrift-testclusters-rg` and `setdrift-fixtures-rg`, of the fixture's EKS
+  region and of the GKE project in every location, and the node groups or
+  pools of `std` and each fixture. It fails on any one not in the inventory,
+  on a list that can't be read, and on a list that leaves out one status
+  found. A cluster is the inventory's by its name and where it lives (its
+  group on Azure, the fixture's region on AWS, the fixture's zone on GCP),
+  so a fixture's name in another zone or region fails. A cluster younger
+  than twice the idle time, at most 120 minutes, is noted as a test's; a
+  creation time ahead of the clock fails. A cloud it can't sign in to when
+  it lists fails too, even when `status` read it. Out of scope: EKS
+  clusters in other regions, and `auto`'s node pools (its nodes come from
+  NAP NodePools, which `status` reads). Each failure
   line starts `FAILED: <cloud> <mode>:` or `FAILED: <cloud> extra:`. One
   cluster's down can take up to about 65 minutes (settle, scale, wait), one
   after another; launchd never starts a run while the last one runs. A launchd job on the
