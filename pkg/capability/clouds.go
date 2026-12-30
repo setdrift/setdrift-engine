@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // the ids of the clouds the map knows, as platforms, identity reports and permissions.yaml name them
@@ -31,7 +32,7 @@ var embedded = sync.OnceValues(Load)
 func IdentityAnnotation(cloud string) string {
 	m, err := embedded()
 	if err != nil {
-		panic(err)
+		panic(redact.Scrub(err))
 	}
 	c := m.Cloud(cloud)
 	if c == nil {
@@ -509,7 +510,7 @@ func (ck *mapCheck) cloud(c *Cloud) {
 	for _, h := range c.Registry.Hosts {
 		re, err := regexp.Compile(h)
 		if err != nil {
-			ck.bad(w, "registry host %q: %v", h, err)
+			ck.bad(w, "registry host %q: %s", h, redact.Scrub(err))
 			continue
 		}
 		c.Registry.hostPatterns = append(c.Registry.hostPatterns, re)
@@ -524,7 +525,7 @@ func (ck *mapCheck) cloud(c *Cloud) {
 	if cs := c.SecretManager.NameCharacters; cs != "" {
 		re, err := regexp.Compile("[^" + cs + "]")
 		if err != nil {
-			ck.bad(w, "secretManager.nameCharacters %q: %v", cs, err)
+			ck.bad(w, "secretManager.nameCharacters %q: %s", cs, redact.Scrub(err))
 		}
 		c.SecretManager.notAllowed = re
 	}
@@ -585,7 +586,7 @@ func (ck *mapCheck) shapeLabels(w string, p *Platform) {
 		if l.FamilyOf != "" {
 			re, err := regexp.Compile(l.FamilyOf)
 			if err != nil || re.NumSubexp() < 1 {
-				ck.bad(w, "shape label %s's familyOf %q must compile with a group: %v", l.Key, l.FamilyOf, err)
+				ck.bad(w, "shape label %s's familyOf %q must compile with a group: %s", l.Key, l.FamilyOf, redact.Scrub(err))
 				continue
 			}
 			l.familyPattern = re

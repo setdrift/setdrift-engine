@@ -141,6 +141,8 @@ cleanup() {
   exit "$rc"
 }
 e2e_traps cleanup
+# past E2E_RUN_DEADLINE seconds, 3 hours by default, the run is stopped and its cleanup runs, so a hung step never leaves the nodes billing
+e2e_watchdog "${E2E_RUN_DEADLINE:-10800}"
 
 # up
 up_started=1

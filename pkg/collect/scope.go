@@ -16,6 +16,9 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
+// NamespaceCleared is the code of the finding naming the cluster-scoped objects whose metadata.namespace --from-dir dropped
+const NamespaceCleared = "NAMESPACE_CLEARED"
+
 // defaultNamespace is the namespace kubectl applies a namespaced object to when neither the manifest nor the context names one
 const defaultNamespace = "default"
 
@@ -120,23 +123,30 @@ func crdScopes(objs []*resource.Object) map[schema.GroupKind]bool {
 }
 
 // defaultNamespaces takes the objects read and gives each namespaced one with no namespace the default namespace, as kubectl apply would
-// it gives back an info finding counting those, and a warning counting the objects with no namespace whose kind it cant place, which stay cluster-scoped
+// and takes the namespace off each object of a cluster-scoped kind, as the API server does
+// it gives back a warning naming the objects it took a namespace off, an info finding counting those it placed, and a warning counting the objects with no namespace whose kind it cant place, which stay cluster-scoped
 func defaultNamespaces(objs []*resource.Object) []*snapshotv1alpha1.Finding {
 	// invoking crdScopes for the scopes the directory's own CustomResourceDefinitions declare, its defined above
 	crds := crdScopes(objs)
 	defaulted := 0
 	unknown := map[string]int{}
-	// going over the objects with no namespace
+	var cleared []string
+	// going over the objects
 	for _, o := range objs {
-		// checking if it has one, if so its left as it is
-		if o.GetNamespace() != "" {
-			continue
-		}
 		gk := o.GroupVersionKind().GroupKind()
 		namespaced, known := builtinScope[gk]
 		// checking if its not a built-in kind, if so the directory's CustomResourceDefinitions are asked
 		if !known {
 			namespaced, known = crds[gk]
+		}
+		// checking if it has a namespace, if so its kept, unless the kind is cluster-scoped, which the API server ignores it on, as a Helm chart that sets .Release.Namespace everywhere writes
+		if o.GetNamespace() != "" {
+			if known && !namespaced {
+				// invoking Ref to name it before the namespace goes, its defined in pkg/resource/resource.go
+				cleared = append(cleared, o.Ref())
+				o.SetNamespace("")
+			}
+			continue
 		}
 		// checking which of those it is
 		switch {
@@ -148,6 +158,16 @@ func defaultNamespaces(objs []*resource.Object) []*snapshotv1alpha1.Finding {
 		}
 	}
 	var findings []*snapshotv1alpha1.Finding
+	// checking if any cluster-scoped object had a namespace, if so one warning names them, so a diff with the cluster or a later export matches them by name alone
+	if len(cleared) > 0 {
+		slices.Sort(cleared)
+		// invoking text.Plural and text.Word for the wording, theyre defined in internal/text/text.go
+		f := resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, NamespaceCleared,
+			"%s of a cluster-scoped kind %s metadata.namespace, which the API server ignores, so it was dropped: %s",
+			text.Plural(len(cleared), "object", "objects"), text.Word(len(cleared), "has", "have"), strings.Join(cleared, ", "))
+		f.Count = int32(len(cleared))
+		findings = append(findings, f)
+	}
 	// checking if any object was placed in the default namespace, if so one info finding says how many
 	if defaulted > 0 {
 		// invoking resource.NewFinding to build it, its defined in pkg/resource/resource.go, and text.Plural and text.Word for the wording, theyre defined in internal/text/text.go

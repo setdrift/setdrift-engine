@@ -144,7 +144,7 @@ fx_eks_storage() {
   fx_check_run || return 1
   out=$(KUBECONFIG=/dev/null kubectl label --local -f "$1" -o json "$fx_label=$E2E_FIXTURE_RUN" --overwrite) || return 1
   jq -c --arg n "$(fx_storage_class)" --arg p "$2" '(if .kind == "List" then .items[] else . end) | select(.kind == "StorageClass")
-    | .metadata.name = $n | .provisioner = $p
+    | .metadata.name = $n | .provisioner = $p | .reclaimPolicy = "Delete"
     | .metadata.annotations = ((.metadata.annotations // {}) | del(.["storageclass.kubernetes.io/is-default-class"], .["storageclass.beta.kubernetes.io/is-default-class"]))' <<<"$out"
 }
 

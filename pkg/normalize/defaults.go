@@ -55,6 +55,10 @@ var podSpecPath = map[schema.GroupKind][]string{
 
 // dropIf takes a map, a default value and a path, and removes the field at path if it equals the default
 func dropIf(m map[string]any, def any, path ...string) {
+	// checking if OmittedDefaults is listening, if so it hears of this default, its defined in omitted.go
+	if p := omitProbe.Load(); p != nil {
+		p.saw(m, def, path)
+	}
 	v, found, err := unstructured.NestedFieldNoCopy(m, path...)
 	// checking if the field is missing, unreadable or set to something else, if so it stays, equal is defined below
 	if !found || err != nil || !equal(v, def) {
