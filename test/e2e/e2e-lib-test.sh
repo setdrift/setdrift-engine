@@ -234,12 +234,12 @@ expect "e2e_mkdir_once fails on a folder already there" not e2e_mkdir_once "$scr
 expect "the library takes no lock with a bare mkdir" not grep -nE '(^|[^_])mkdir "\$(dir|1)' "$here/e2e-lib.sh"
 
 # the class of an EKS cluster's NLB is the one it serves, a standard cluster with the AWS Load Balancer Controller its, Auto Mode's otherwise
-# kubectl stands in for the cluster's CRDs, named in FAKE_CRDS, failing when FAKE_CRDS is fail, or on the CRD in FAKE_CRD_FAIL alone
+# kubectl stands in for the cluster's CRDs and CSIDrivers, named in FAKE_CRDS, failing when FAKE_CRDS is fail, or on the one in FAKE_CRD_FAIL alone
 kubectl() {
   [[ ${FAKE_CRDS:-} == fail ]] && return 1
-  [[ -n ${FAKE_CRD_FAIL:-} && " $* " == *" get crd $FAKE_CRD_FAIL "* ]] && return 1
+  [[ -n ${FAKE_CRD_FAIL:-} && " $* " == *" get "*" $FAKE_CRD_FAIL "* ]] && return 1
   local crd
-  for crd in ${FAKE_CRDS:-}; do [[ " $* " == *" get crd $crd "* ]] && echo "customresourcedefinition.apiextensions.k8s.io/$crd"; done
+  for crd in ${FAKE_CRDS:-}; do [[ " $* " == *" get crd $crd "* || " $* " == *" get csidriver $crd "* ]] && echo "x/$crd"; done
   return 0
 }
 expect "a cluster with the AWS Load Balancer Controller and no Auto Mode gets its class" \
@@ -251,6 +251,15 @@ nlb_fails() { ! FAKE_CRDS=fail e2e_eks_nlb_class shop >/dev/null; }
 expect "a cluster whose CRDs cant be read fails the pick" nlb_fails
 nlb_auto_unread() { ! FAKE_CRDS=targetgroupbindings.elbv2.k8s.aws FAKE_CRD_FAIL=nodeclasses.eks.amazonaws.com e2e_eks_nlb_class shop >/dev/null; }
 expect "a cluster whose Auto Mode CRD cant be read fails the pick, never takes it for a standard one" nlb_auto_unread
+# the EBS provisioner is the one the cluster runs, the EBS CSI driver's on a standard cluster, Auto Mode's otherwise
+expect "a cluster with the EBS CSI driver and no Auto Mode gets its provisioner" test "$(FAKE_CRDS=ebs.csi.aws.com e2e_eks_ebs_provisioner shop)" = ebs.csi.aws.com
+expect "an Auto Mode cluster gets Auto Mode's provisioner" test "$(FAKE_CRDS=nodeclasses.eks.amazonaws.com e2e_eks_ebs_provisioner shop)" = ebs.csi.eks.amazonaws.com
+expect "an Auto Mode cluster that also runs the EBS CSI driver keeps Auto Mode's provisioner" \
+  test "$(FAKE_CRDS="nodeclasses.eks.amazonaws.com ebs.csi.aws.com" e2e_eks_ebs_provisioner shop)" = ebs.csi.eks.amazonaws.com
+ebs_auto_unread() { ! FAKE_CRDS=ebs.csi.aws.com FAKE_CRD_FAIL=nodeclasses.eks.amazonaws.com e2e_eks_ebs_provisioner shop >/dev/null; }
+expect "a cluster whose Auto Mode CRD cant be read fails the provisioner pick" ebs_auto_unread
+ebs_csi_unread() { ! FAKE_CRD_FAIL=ebs.csi.aws.com e2e_eks_ebs_provisioner shop >/dev/null; }
+expect "a cluster whose CSIDriver cant be read fails the provisioner pick" ebs_csi_unread
 unset -f kubectl
 
 if ((fails > 0)); then

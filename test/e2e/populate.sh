@@ -138,7 +138,18 @@ gate_api "$context"
 
 # applying the fixtures, the StorageClass and the external secrets store only on EKS
 e2e_chaos_point fixtures
-if [[ $platform == eks ]]; then apply_fixture "$here/fixtures/05-storage-eks.yaml"; fi
+# on EKS with the provisioner the cluster runs, see e2e_eks_ebs_provisioner, and on a fixture run as a class of the run's own, never a default,
+# which the run's claims name, see fx_eks_storage in fixture-lib.sh, so the fixture's default class stays as it was
+if [[ $platform == eks ]]; then
+  ebs=$(e2e_eks_ebs_provisioner "$context")
+  if [[ -n ${E2E_FIXTURE_RUN:-} ]]; then
+    fx_eks_storage "$here/fixtures/05-storage-eks.yaml" "$ebs" | fixture_stdin
+    FX_STORAGE_CLASS=$(fx_storage_class)
+    export FX_STORAGE_CLASS
+  else
+    sed "s|^provisioner: ebs.csi.eks.amazonaws.com|provisioner: $ebs|" "$here/fixtures/05-storage-eks.yaml" | fixture_stdin
+  fi
+fi
 apply_fixture "$here/fixtures/10-cluster.yaml"
 # waiting for the CRDs from 10-cluster.yaml before the objects that use them
 e2e_wait_until 60 "the fixture CRDs established" crds_established widgets.example.com buckets.s3.services.k8s.aws

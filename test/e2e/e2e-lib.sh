@@ -301,6 +301,16 @@ e2e_eks_nlb_class() {
   if [[ -z $auto && -n $lbc ]]; then echo service.k8s.aws/nlb; else echo eks.amazonaws.com/nlb; fi
 }
 
+# e2e_eks_ebs_provisioner takes an EKS context and prints the EBS provisioner the cluster runs, and fails when it cant be read
+# EKS Auto Mode runs ebs.csi.eks.amazonaws.com, a cluster with a managed node group and the EBS CSI driver, like the standing fixture
+# sd-aws-fixture-eks, runs ebs.csi.aws.com, the driver's CSIDriver, with no Auto Mode NodeClass CRD, tells the second
+e2e_eks_ebs_provisioner() {
+  local auto csi
+  auto=$(kubectl --context "$1" --request-timeout=20s get crd nodeclasses.eks.amazonaws.com --ignore-not-found -o name) || return 1
+  csi=$(kubectl --context "$1" --request-timeout=20s get csidriver ebs.csi.aws.com --ignore-not-found -o name) || return 1
+  if [[ -z $auto && -n $csi ]]; then echo ebs.csi.aws.com; else echo ebs.csi.eks.amazonaws.com; fi
+}
+
 # e2e_resolves takes a host name and succeeds when it resolves, through the system resolver kubectl uses
 e2e_resolves() { python3 -I -c 'import socket,sys; socket.getaddrinfo(sys.argv[1], 443)' "$1" >/dev/null 2>&1; }
 

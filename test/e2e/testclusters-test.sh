@@ -135,7 +135,7 @@ if "get nodes" in s:
             print("node-%d Ready <none> 1m v1.37.0" % i)
 elif a[:1] == ["api-resources"]:
     print("\n".join(["configmaps", "kustomizations.kustomize.toolkit.fluxcd.io"] if "--namespaced=true" in a else
-                     ["namespaces", "clusterroles.rbac.authorization.k8s.io", "customresourcedefinitions.apiextensions.k8s.io"]))
+                     ["namespaces", "clusterroles.rbac.authorization.k8s.io", "customresourcedefinitions.apiextensions.k8s.io", "storageclasses.storage.k8s.io"]))
 elif a[:2] == ["get", "namespaces"] and "json" in s:
     items = [{"metadata": {"name": n, "labels": {} if l == "-" else {"setdrift.io/e2e-run": l}}} for n, l in ns if not want or l == want]
     print(json.dumps({"items": items}))
@@ -183,7 +183,8 @@ reset() {
     "flux-system 0101abcd" "sd-e2e-0102beef-apps 0102beef" >"$FAKE_DIR/ns"
   printf '%s\n' "kustomizations.kustomize.toolkit.fluxcd.io flux-system/podinfo 0101abcd" "configmaps shop/front -" \
     "clusterroles.rbac.authorization.k8s.io -/sd-e2e-reader 0101abcd" "clusterroles.rbac.authorization.k8s.io -/shop-reader -" \
-    "customresourcedefinitions.apiextensions.k8s.io -/widgets.example.com 0101abcd" >"$FAKE_DIR/objs"
+    "customresourcedefinitions.apiextensions.k8s.io -/widgets.example.com 0101abcd" \
+    "storageclasses.storage.k8s.io -/sd-e2e-0101abcd-gp3 0101abcd" "storageclasses.storage.k8s.io -/gp2 -" >"$FAKE_DIR/objs"
 }
 reset
 # scaled_then_waited takes the scale call's pattern and succeeds when a get nodes call came after it, so down waited for the nodes
@@ -192,7 +193,7 @@ scaled_then_waited() { awk -v p="$1" '$0 ~ p { s = 1 } s && /get nodes/ { w = 1 
 kept_all() {
   local n
   for n in default kube-system setdrift shop argocd sd-e2e-0102beef-apps; do grep -q "^$n " "$FAKE_DIR/ns" || return 1; done
-  grep -q "configmaps shop/front" "$FAKE_DIR/objs" && grep -q "shop-reader" "$FAKE_DIR/objs"
+  grep -q "configmaps shop/front" "$FAKE_DIR/objs" && grep -q "shop-reader" "$FAKE_DIR/objs" && grep -q "storageclasses.storage.k8s.io -/gp2 -" "$FAKE_DIR/objs"
 }
 # run_gone succeeds when nothing of the run 0101abcd is left
 run_gone() { ! grep -qE '0101abcd|sd-e2e-0101abcd' "$FAKE_DIR/ns" "$FAKE_DIR/objs"; }
