@@ -79,6 +79,12 @@ func roundTrip(t *testing.T, home, away platform.Distribution) map[string][]stri
 		}
 		// invoking diff.Fields to list the differences, without the translation's own mark, its defined in pkg/diff/diff.go
 		for _, f := range diff.Fields(diff.WithoutTranslationMark(jsonOf(o.Object)), diff.WithoutTranslationMark(jsonOf(got.Object))) {
+			// checking if its an idle timeout written on the way back where home set none, if so its expected, the away load balancer's default was longer than home's and is carried, a round trip only ever lengthens it
+			if k, ok := strings.CutPrefix(f.Path, `metadata.annotations["`); ok && f.A == nil {
+				if _, idle := m.For(home).Translate.LoadBalancer.IdleTimeout.KeyOf(strings.TrimSuffix(k, `"]`)); idle {
+					continue
+				}
+			}
 			out[key] = append(out[key], fmt.Sprintf("%s: %v -> %v", f.Path, f.A, f.B))
 		}
 	}

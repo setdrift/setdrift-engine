@@ -116,14 +116,14 @@ translate:
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-standard}}
       # https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-30, a class with no type is pd-standard
       bySize: {pd-standard: &std "pd-standard goes by disk size, 0.75 read IOPS and 0.12 MiB/s per GiB", "": *std}
-    # Hyperdisk Throughput takes a throughput, up to 2,400 MiB/s, read on the source so it isn't dropped, https://docs.cloud.google.com/compute/docs/disks/hyperdisks read 2026-12-30
+    # Hyperdisk Throughput takes a throughput, up to 2,400 MiB/s, read on the source so it isn't dropped, https://docs.cloud.google.com/compute/docs/disks/hyperdisks
     # pd-standard above is the one written, and it and Hyperdisk Throughput set their performance by size with none set
     - tier: hdd
       provisioners: [pd.csi.storage.gke.io]
       parameter: type
       values: [hyperdisk-throughput]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: hyperdisk-throughput}}
-      # it gives 4 IOPS per MiB/s up to 9,600, and takes 2 TiB to 32 TiB, on some machine series only, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-throughput read 2026-12-30
+      # it gives 4 IOPS per MiB/s up to 9,600, and takes 2 TiB to 32 TiB, on some machine series only, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-throughput
       performance: {quantity: true, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxThroughput: 2400, perThroughput: [{rate: 4, max: 9600}]}
       minSizeGi: 2048
       needs: "Hyperdisk Throughput attaches only to some machine series, like N2, N2D, C3 and T2D, not E2 or N1, so its claims hang at attach on other nodes"
@@ -157,7 +157,7 @@ translate:
       # a regional balanced persistent disk takes no IOPS or throughput from a StorageClass, its baseline is 3,000 IOPS and 140 MiB/s at any size, "Baseline performance is the same for all disk sizes",
       # https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29, so source-floor writes it only for a source that asked no more
       redundantPerformance: {baseIOPS: 3000, baseThroughput: 140, perNode: &node "the baseline is the node's, shared by every disk of the type it attaches"}
-      # pd-balanced and pd-ssd add 6 IOPS and 0.28 MiB/s, and 30 and 0.48, per GiB, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-30
+      # pd-balanced and pd-ssd add 6 IOPS and 0.28 MiB/s, and 30 and 0.48, per GiB, https://docs.cloud.google.com/compute/docs/disks/performance
       bySize: {pd-balanced: "pd-balanced goes by disk size beyond its 3,000 IOPS and 140 MiB/s, 6 IOPS and 0.28 MiB/s per GiB"}
       shape: [hyperdisk-type, pd-type, use-allowed-disk-topology]
     # Hyperdisk Balanced High Availability, read on the source only, takes 4 GiB to 64 TiB, MIN(500 x GiB, 100,000) IOPS, 2,000 at 4 GiB and 2,500 at 5 GiB, MAX(140, IOPS/256) to MIN(2,400, IOPS/4) MiB/s,
@@ -209,7 +209,7 @@ translate:
       parameter: type
       values: [hyperdisk-extreme]
       class: &hdx {provisioner: pd.csi.storage.gke.io, parameters: {type: hyperdisk-extreme}}
-      # it takes 64 GiB to 64 TiB, and from 2 to 1,200 IOPS per GiB, on machine types of 60 vCPUs or more only, like N2 from 80 and C3 from 88, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-extreme read 2026-12-30
+      # it takes 64 GiB to 64 TiB, and from 2 to 1,200 IOPS per GiB, on machine types of 60 vCPUs or more only, like N2 from 80 and C3 from 88, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-extreme
       performance: {quantity: true, iops: provisioned-iops-on-create, maxIOPS: 350000, maxThroughput: 5000, maxIOPSPerGi: 1200, minIOPS: 128, minIOPSPerGi: 2, defaultIOPSPerGi: 100, throughputByIOPS: [{upToIOPS: 350000, perIOPS: 0.25, max: 5000}], perIOPS: [{rate: 0.25, max: 5000}], attributes: {iops: iops}}
       minSizeGi: 64
       fallback: general-ssd
@@ -255,6 +255,24 @@ translate:
     serviceFlag: --services-ipv4-cidr
     podDefault: a /14 GKE chooses
     serviceDefault: a /20 GKE manages
+  # what each load balancer and Ingress annotation above and below does to who can connect, every one of them listed once, a key with none counts as widening
+  # the exposure keys and l4-rbs, which picks the controller, widen, and so do the internal load balancer keys, global access among them, which lets every region of the VPC in
+  # https://docs.cloud.google.com/kubernetes-engine/docs/concepts/service-load-balancer-parameters
+  accessEffects:
+    widens:
+      - networking.gke.io/load-balancer-type
+      - cloud.google.com/load-balancer-type
+      - cloud.google.com/l4-rbs
+      - networking.gke.io/internal-load-balancer-
+    neutral:
+      - networking.gke.io/load-balancer-ip-addresses
+      - networking.gke.io/load-balancer-subnet
+      - kubernetes.io/ingress.allow-http
+      - networking.gke.io/v1beta1.FrontendConfig
+      - networking.gke.io/managed-certificates
+      - ingress.gcp.kubernetes.io/pre-shared-cert
+      - kubernetes.io/ingress.global-static-ip-name
+      - kubernetes.io/ingress.regional-static-ip-name
   loadBalancer:
     annotation: networking.gke.io/load-balancer-type
     # GKE reads the first key set, this one before the older, Internal or internal as internal and any other value as external, so only those spellings and External match, as written
@@ -327,6 +345,11 @@ translate:
         externalClasses: [gce, gce-regional-external]
         flagged: {gce-regional-external: --enable-ingress-regional-external}
         classless: external
+        # every annotation ingress-gce reads begins so, one it doesn't list below may narrow who connects, so its asked about
+        # the certificates and static addresses only configure the load balancer
+        # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/ingress.go
+        family: [networking.gke.io/, ingress.gcp.kubernetes.io/, kubernetes.io/ingress.global-static-ip-name, kubernetes.io/ingress.regional-static-ip-name]
+        settings: [networking.gke.io/managed-certificates, ingress.gcp.kubernetes.io/pre-shared-cert, kubernetes.io/ingress.global-static-ip-name, kubernetes.io/ingress.regional-static-ip-name]
         # GKE runs ingress-gce only while the cluster's HttpLoadBalancing add-on is on, which users can turn off, the --cloud inventory reads it
         # https://cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress read 2026-12-29
         addon: httpLoadBalancing

@@ -219,7 +219,7 @@ func TestNodeAffinityRelaxed(t *testing.T) {
 	}
 }
 
-// check that a dropped idle timeout is said on its own, with its value, the target's key and that the units differ, and not as a generic setting
+// check that an idle timeout is carried to the target in its unit, not said, and not said as a generic setting or a default that changes
 func TestServiceIdleTimeoutSaid(t *testing.T) {
 	svc := u(t, `
 apiVersion: v1
@@ -235,25 +235,22 @@ spec: {type: LoadBalancer, ports: [{port: 80}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	notes := strings.Join(r.Notes, "\n")
-	// checking that the note names the idle timeout, its value, the target's key and the units
-	for _, s := range []string{"idle timeout (service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout: 30, in minutes)", "aws-load-balancer-listener-attributes.TCP-<port>: tcp.idle_timeout.seconds=<seconds>", "convert the number yourself"} {
-		// checking if this part is missing
-		if !strings.Contains(notes, s) {
-			t.Errorf("%q isn't said: %s", s, notes)
-		}
+	// checking that 30 minutes is written as 1800 seconds on the NLB's TCP listener
+	if v, ok, _ := annotationOp(patchFor(r, "Service", "web"), "service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-80"); !ok || v != "tcp.idle_timeout.seconds=1800" {
+		t.Errorf("listener attributes %v, want tcp.idle_timeout.seconds=1800", v)
 	}
+	notes := strings.Join(r.Notes, "\n")
 	// checking if the Classic Load Balancer's key is named, a translation for EKS always writes an NLB
 	if strings.Contains(notes, "connection-idle-timeout") {
 		t.Errorf("the Classic Load Balancer's key is named: %s", notes)
 	}
-	// checking if its said as a generic setting or as a default that changes too
-	if strings.Contains(notes, "load balancer settings") || strings.Contains(notes, "default changes") {
-		t.Errorf("the idle timeout is said as a generic setting or a default: %s", notes)
+	// checking if its said as a generic setting, a default that changes, or at all
+	if strings.Contains(notes, "load balancer settings") || strings.Contains(notes, "default changes") || strings.Contains(notes, "idle") {
+		t.Errorf("the idle timeout is said: %s", notes)
 	}
 }
 
-// check that an NLB listener's idle timeout on EKS is read from its listener attributes, the list's other attributes are said as dropped by name, and a list without it isn't one
+// check that an NLB listener's idle timeout on EKS is read from its listener attributes and carried, the list's other attributes are said as dropped by name, and a list without it isn't one
 func TestServiceListenerIdleTimeoutSaid(t *testing.T) {
 	svc := u(t, `
 apiVersion: v1
@@ -270,13 +267,14 @@ spec: {type: LoadBalancer, ports: [{port: 80}, {port: 81}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking that 600 seconds is written as 10 minutes
+	if v, ok, _ := annotationOp(patchFor(r, "Service", "web"), "service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout"); !ok || v != "10" {
+		t.Errorf("azure-load-balancer-tcp-idle-timeout %v, want 10", v)
+	}
 	notes := strings.Join(r.Notes, "\n")
-	// checking that the timeout is said with AKS's key and the other list as a generic setting
-	for _, s := range []string{"TCP-80: 600, in seconds", "azure-load-balancer-tcp-idle-timeout: <minutes>", "settings (service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-80's tcp.other, service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-81)"} {
-		// checking if this part is missing
-		if !strings.Contains(notes, s) {
-			t.Errorf("%q isn't said: %s", s, notes)
-		}
+	// checking that the other list is said as a generic setting
+	if s := "settings (service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-80's tcp.other, service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-81)"; !strings.Contains(notes, s) {
+		t.Errorf("%q isn't said: %s", s, notes)
 	}
 }
 
@@ -326,24 +324,43 @@ spec: {ports: [{port: 5432}]}`)
 	}
 }
 
-// check that a load balancer Service from EKS with no idle timeout gets the default's note for AKS, with EKS's load balancers as a source has them
+// check that a load balancer Service from EKS with no idle timeout gets its NLB's 350 seconds on AKS as 6 minutes, longer than AKS's default, and the note says which load balancers it went by
+// and that one the source built as a Classic Load Balancer alone, with no Load Balancer Controller, keeps the default's note, its 60 seconds is shorter than AKS's 4 minutes
 func TestServiceIdleTimeoutDefaultFromEKSSaid(t *testing.T) {
 	svc := u(t, `
 apiVersion: v1
 kind: Service
 metadata: {name: web, namespace: shop}
 spec: {type: LoadBalancer, ports: [{port: 80}]}`)
-	// invoking Translate from EKS to AKS, its defined in translate.go
-	r, err := Translate([]*unstructured.Unstructured{svc}, platform.EKS, platform.AKS, load(t), nil, Source{})
-	if err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name  string
+		src   Source
+		want  any
+		notes []string
+	}{
+		{"no components known, an NLB or a Classic one", Source{}, "6", []string{"The export doesn't show which load balancer EKS built for it (NLB or Classic Load Balancer), so SetDrift took the longest of what they keep, 350 seconds", "rounded up to 6 minutes"}},
+		{"the Load Balancer Controller's NLB", Source{ComponentsKnown: true, Components: []string{"aws-load-balancer-controller"}}, "6", []string{"took the longest of what they keep, 350 seconds", "rounded up to 6 minutes"}},
+		{"the legacy provider's Classic Load Balancer", Source{ComponentsKnown: true}, nil, []string{"Service shop/web: the load balancer idle timeout default changes", "On EKS a Classic Load Balancer closes an idle connection after 60 seconds, an NLB's TCP listener after 350 seconds", "on AKS its Azure load balancer closes an idle TCP connection after 4 minutes", "azure-load-balancer-tcp-idle-timeout: <minutes>, from 4 to 100"}},
 	}
-	notes := strings.Join(r.Notes, "\n")
-	for _, s := range []string{"Service shop/web: the load balancer idle timeout default changes", "On EKS a Classic Load Balancer closes an idle connection after 60 seconds, an NLB's TCP listener after 350 seconds", "on AKS its Azure load balancer closes an idle TCP connection after 4 minutes", "azure-load-balancer-tcp-idle-timeout: <minutes>, from 4 to 100"} {
-		// checking if this part is missing
-		if !strings.Contains(notes, s) {
-			t.Errorf("%q isn't said: %s", s, notes)
-		}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// invoking Translate from EKS to AKS, its defined in translate.go
+			r, err := Translate([]*unstructured.Unstructured{svc}, platform.EKS, platform.AKS, load(t), nil, c.src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, written, _ := annotationOp(patchFor(r, "Service", "web"), "service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout")
+			if written != (c.want != nil) || (written && v != c.want) {
+				t.Errorf("azure-load-balancer-tcp-idle-timeout %v, want %v", v, c.want)
+			}
+			notes := strings.Join(r.Notes, "\n")
+			for _, s := range c.notes {
+				// checking if this part is missing
+				if !strings.Contains(notes, s) {
+					t.Errorf("%q isn't said: %s", s, notes)
+				}
+			}
+		})
 	}
 }
 
@@ -414,7 +431,7 @@ spec: {type: LoadBalancer, ports: [{port: 80}]}`)
 	}
 }
 
-// check that a listener attribute with spaces around its = is still read, and an entry without a name is never printed
+// check that a listener attribute with spaces around its = is still read and carried, and an entry without a name is never printed
 func TestServiceListenerIdleTimeoutSpaced(t *testing.T) {
 	svc := u(t, `
 apiVersion: v1
@@ -430,8 +447,12 @@ spec: {type: LoadBalancer, ports: [{port: 80}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// checking that 600 seconds is written as 10 minutes
+	if v, ok, _ := annotationOp(patchFor(r, "Service", "web"), "service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout"); !ok || v != "10" {
+		t.Errorf("azure-load-balancer-tcp-idle-timeout %v, want 10", v)
+	}
 	notes := strings.Join(r.Notes, "\n")
-	for _, s := range []string{"TCP-80: 600, in seconds", "TCP-80's an unnamed entry"} {
+	for _, s := range []string{"TCP-80's an unnamed entry"} {
 		// checking if this part is missing
 		if !strings.Contains(notes, s) {
 			t.Errorf("%q isn't said: %s", s, notes)
