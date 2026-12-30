@@ -231,6 +231,12 @@ func TestDetect(t *testing.T) {
 		{"kindnet standalone", []*unstructured.Unstructured{kindnet("ghcr.io/aojea/kindnetd:v1.8.0")}, "kindnet"},
 		{"kindnet before policies", []*unstructured.Unstructured{kindnet("docker.io/kindest/kindnetd:v20240513-cd2ac642")}, None},
 		{"kindnet before policies by digest", []*unstructured.Unstructured{kindnet("docker.io/kindest/kindnetd:v20230511-dc714da8@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")}, None},
+		{"kindnet by digest only", []*unstructured.Unstructured{kindnet("docker.io/kindest/kindnetd@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")}, None},
+		{"kindnet without a date tag", []*unstructured.Unstructured{kindnet("kindest/kindnetd:latest")}, None},
+		{"kindnet after policies by digest", []*unstructured.Unstructured{kindnet("docker.io/kindest/kindnetd:v20240813-c6f155d6@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")}, "kindnet"},
+		{"kindnet on a registry port", []*unstructured.Unstructured{kindnet("localhost:5000/kindest/kindnetd:v20240513-cd2ac642")}, None},
+		{"kindnet mirrored before policies", []*unstructured.Unstructured{kindnet("registry.acme.io/mirror/kindnetd:v20240513-cd2ac642")}, None},
+		{"kindnet standalone by digest only", []*unstructured.Unstructured{kindnet("ghcr.io/aojea/kindnetd@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")}, "kindnet"},
 		{"kindnet policies off", []*unstructured.Unstructured{kindnet("ghcr.io/aojea/kindnetd:v1.8.0", "--network-policy=false")}, None},
 		// an engine's name in an app's namespace isnt the cluster's
 		{"other namespace", []*unstructured.Unstructured{ds("shop", "cilium", "cilium")}, None},
