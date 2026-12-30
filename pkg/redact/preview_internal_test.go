@@ -110,7 +110,8 @@ func TestUnshownShape(t *testing.T) {
 		}
 		return b.String()
 	}
-	example := "AKIAIOSFODNN7EXAMPLE"
+	// example is a key shown as it is, of an AWS access key ID's shape and no one's, AWS's documented example is no shape at all
+	example := "AKIA" + "SHOPDEMO7KEY2345"
 	many := strings.Repeat(example+" ", maxShown+1)
 	// a webhook URL shown with \/ for its slashes, its span holds the escapes, made at run time
 	webhook := `https:\/\/hooks.slack` + `.com\/services\/T0ABCDEF1\/B0ABCDEF2\/` + strings.Repeat("Qx7", 8)

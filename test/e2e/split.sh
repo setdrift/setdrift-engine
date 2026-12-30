@@ -301,7 +301,7 @@ say "4. a forged submit, from a pod that wears the collector's labels and so pas
 before=$(snapshots)
 check "without a token the gatekeeper answers 401" grep -q "^RESULT 401" <<<"$(CRAFTED_AS=stranger crafted post clean)"
 check "with another ServiceAccount's token for the gatekeeper it answers 401" grep -q "^RESULT 401" <<<"$(CRAFTED_AS=other crafted post clean)"
-PLANTED="AKIA""IOSFODNN7""EXAMPLE"
+PLANTED="AKIA""SHOPDEMO7""KEY2345"
 check "a forged snapshot that breaks the contract gets 401 too, and no lockdown id" grep -q "^RESULT 401 *$" <<<"$(CRAFTED_AS=stranger crafted post credential)"
 PLANTED=""
 check "the gatekeeper is still ready, a forged submit locks nothing down" gk_ready
@@ -314,8 +314,8 @@ say "5. the contract, each deviation posted as a collector gone wrong"
 check "a clean crafted snapshot is forwarded" grep -q "^RESULT 200" <<<"$(crafted post clean)"
 lockdown extra-field extra-field
 lockdown oversized object-too-large
-# AWS's documented example key id, put together here so no file holds it
-PLANTED="AKIA""IOSFODNN7""EXAMPLE"
+# an AWS access key id that is no one's, put together here so no file holds it, AWS's documented example isnt a credential
+PLANTED="AKIA""SHOPDEMO7""KEY2345"
 lockdown credential credential:aws-key
 PLANTED=""
 

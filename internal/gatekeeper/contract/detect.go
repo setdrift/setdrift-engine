@@ -398,8 +398,37 @@ func (c *checker) detectInflated(out []byte, layers int) string {
 	return c.detectInflated(next.out, layers-1)
 }
 
-// detectPlain is detect without the decoding
+// examples are the credentials vendors publish in their docs as examples, AWS's two documented access key pairs, which are in many CRDs' descriptions and READMEs and grant nothing
+// each is matched exactly, never by pattern, a key of the same shape that isnt one of them is still a credential, the collector's list is the same, see pkg/redact/examples.go
+var examples = []string{"AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "AKIAI44QH8DHBEXAMPLE", "je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"}
+
+// withoutExamples gives back s with each example credential's letters and digits written as x, the same length, so no shape matches the example, and what is around it, like a password after it in a URL, is matched as before
+// its used for the shapes alone, the encoded pieces are read from the string as it is, so an example inside base64 never breaks a run
+func withoutExamples(s string) string {
+	if !strings.Contains(s, "EXAMPLE") {
+		return s
+	}
+	for _, e := range examples {
+		if strings.Contains(s, e) {
+			s = strings.ReplaceAll(s, e, xOut(e))
+		}
+	}
+	return s
+}
+
+// xOut writes each letter and digit of s as x, keeping its other characters, like the slashes of a secret key
+func xOut(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '/' || r == '+' {
+			return r
+		}
+		return 'x'
+	}, s)
+}
+
+// detectPlain is detect without the decoding, the example credentials are no shape, invoking withoutExamples, its defined above
 func detectPlain(s string) string {
+	s = withoutExamples(s)
 	for _, f := range formats {
 		if f.re.MatchString(s) {
 			return f.rule

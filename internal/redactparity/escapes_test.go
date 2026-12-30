@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	// bzipExample is bzip2 of a line naming AWS's documented example access key, printf 'aws_access_key_id = AKIAIOSFODNN7EXAMPLE\n' | bzip2 -9 | base64, Go has no bzip2 writer
-	bzipExample = "QlpoOTFBWSZTWRRCRNAAAA5fgAAQQAAAgicvyECuKAigIAAip+qNqabUaemo9Jk9CmjQBoAA3YqEYVOzVKQUGlel5rhwzW+wPyg8nkMi7kinChICiEiaAA=="
+	// bzipExample is bzip2 of a line naming an AWS access key ID that is no one's, printf 'aws_access_key_id = AKIA''SHOPDEMO7KEY2345\n' | bzip2 -9 | base64, Go has no bzip2 writer
+	// AWS's documented example isnt a credential, so it cant stand in for one
+	bzipExample = "QlpoOTFBWSZTWYKbdzEAAA5fgAAQQAAegiZqyCCuKAigIAAimkxpDCep6m1GNQoABoAAIJI4jIt2W7qRhbojPl78qCJ79kNQYoqIfi7kinChIQU27mI="
 	// xzSettings is xz of 120 lines of settings with nothing secret in them, printf 'region us-east-1 owner team-shop\n' 120 times | xz -9 | base64
 	xzSettings = "/Td6WFoAAATm1rRGBMBF+B4hARwAAAAAAAAAANgrfD7gD3cAPV0AORlJKkK6pR6Sabe16DZ175wmMWPbR4SGMMdfP1JrqBdIJ4rvjfbOyULsJDH8kywO9sn9Lex5QTy0Q9teAAAAAACSyd8MAQVCwQABYfgeAAAAEjN/yLHEZ/sCAAAAAARZWg=="
 )

@@ -254,7 +254,9 @@ func matchSpanIn(ps *patternSet, v, lower string, present []bool) (why string, s
 }
 
 // matchSpanFrom is matchSpanIn, skipping the patterns both sets share when skipShared is true, for a value already known to hold nothing they find
+// the example credentials are no shape, invoking withoutExamples, its defined in examples.go
 func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared bool) (why string, start, end int) {
+	v, lower = withoutExamples(v, lower)
 	var buf []string
 	// trying each pattern in order, the first match names the value
 	for i, p := range ps.patterns {

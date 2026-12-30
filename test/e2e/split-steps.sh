@@ -300,8 +300,8 @@ YAML
   check "split: the gatekeeper is still ready" split_gk_ready
 
   say "split: 4. a planted credential, posted as the collector"
-  # AWS's documented example key id, put together here so no file holds it
-  PLANTED="AKIA""IOSFODNN7""EXAMPLE"
+  # an AWS access key id that is no one's, put together here so no file holds it, AWS's documented example isnt a credential
+  PLANTED="AKIA""SHOPDEMO7""KEY2345"
   out=$(split_crafted post credential)
   id=$(awk '/^RESULT 423/ {print $3}' <<<"$out")
   PLANTED=""

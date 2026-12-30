@@ -34,8 +34,8 @@ import (
 
 const testFingerprint = "3f8a2b1c-9d4e-4f6a-8b7c-0d1e2f3a4b5c"
 
-// fakeKey is AWS's documented example access key id, put together here so no file holds it whole
-var fakeKey = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+// fakeKey has an AWS access key ID's shape and is no one's, put together here so no file holds it whole, AWS's documented example isnt a credential
+var fakeKey = "AKIA" + "SHOPDEMO7KEY2345"
 
 // rig is one gatekeeper with its fake ingest, its directory and everything it logged
 type rig struct {
