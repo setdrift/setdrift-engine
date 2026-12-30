@@ -110,7 +110,9 @@ func (t clusterTarget) aksCluster(nodes func() []string) (cloudCluster, string) 
 
 // azureReader is the Azure connection for --cloud on AKS, checked before the cluster read so bad credentials fail early
 type azureReader struct {
+	// ARM, counting each read in rec
 	arm     azureinventory.ARM
+	rec     *cloudread.Recorder
 	cluster azureinventory.Cluster
 	// the region, for the platform signal
 	location string
@@ -125,7 +127,12 @@ func (r *azureReader) signal() platform.Signal {
 // readCloud reads the AKS settings and identities held in Azure into the snapshot
 func (r *azureReader) readCloud(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error {
 	// invoking azureinventory.Collect, its defined in pkg/azureinventory/azureinventory.go
-	return azureinventory.Collect(ctx, r.arm, r.cluster, snap)
+	if err := azureinventory.Collect(ctx, r.arm, r.cluster, snap); err != nil {
+		return err
+	}
+	// invoking cloudread.Result for what was read and how each call went, its defined in pkg/cloudread/snapshot.go
+	snap.Inventory.CloudRead = cloudread.Result(r.rec, cloudread.ReaderCLI, cloudread.Azure, "", snap.GetCapturedAt().AsTime(), snap.Inventory)
+	return nil
 }
 
 // connectAzure takes the AKS cluster as far as the flags and nodes show it, the nodes' resource group and the region the evidence shows, and signs in to Azure
@@ -142,12 +149,15 @@ func connectAzure(ctx context.Context, cl cloudCluster, nodeGroup, region string
 // newAzureReader takes ARM, the AKS cluster as far as the flags and nodes show it, the nodes' resource group and the region, finds the rest of the cluster and reads it once
 // bad credentials, a wrong cluster, or one that doesnt keep its nodes in the nodes' group fail here, before the cluster read
 func newAzureReader(ctx context.Context, arm azureinventory.ARM, cl cloudCluster, nodeGroup, region string) (*azureReader, error) {
+	rec := &cloudread.Recorder{}
+	// invoking cloudread.RecordARM so every read from here on is counted, its defined in pkg/cloudread/record.go
+	arm = cloudread.RecordARM(arm, rec)
 	// invoking cloudread.FindAKS for what the flags didnt give, its defined in pkg/cloudread/discover.go
 	cl, err := cloudread.FindAKS(ctx, arm, cl, nodeGroup, region, cloudread.Flags)
 	if err != nil {
 		return nil, err
 	}
-	r := &azureReader{arm: arm, location: cl.Location,
+	r := &azureReader{arm: arm, rec: rec, location: cl.Location,
 		cluster: azureinventory.Cluster{Subscription: cl.Project, ResourceGroup: cl.ResourceGroup, Name: cl.Name, NodeResourceGroup: nodeGroup}}
 	// reading the cluster once, so bad credentials or a wrong name, group or subscription fail right here
 	if err := azureinventory.ReadCluster(ctx, r.arm, r.cluster); err != nil {
@@ -158,7 +168,9 @@ func newAzureReader(ctx context.Context, arm azureinventory.ARM, cl cloudCluster
 
 // gcpReader is the Google Cloud connection for --cloud on GKE, checked before the cluster read so bad credentials fail early
 type gcpReader struct {
+	// the Google API, counting each call in rec
 	api     gcpinventory.API
+	rec     *cloudread.Recorder
 	cluster gcpinventory.Cluster
 }
 
@@ -171,7 +183,12 @@ func (r *gcpReader) signal() platform.Signal {
 // readCloud reads the GKE settings and workload identity IAM held in Google Cloud into the snapshot
 func (r *gcpReader) readCloud(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error {
 	// invoking gcpinventory.Collect, its defined in pkg/gcpinventory/gcpinventory.go
-	return gcpinventory.Collect(ctx, r.api, r.cluster, snap)
+	if err := gcpinventory.Collect(ctx, r.api, r.cluster, snap); err != nil {
+		return err
+	}
+	// invoking cloudread.Result for what was read and how each call went, its defined in pkg/cloudread/snapshot.go
+	snap.Inventory.CloudRead = cloudread.Result(r.rec, cloudread.ReaderCLI, cloudread.GCP, "", snap.GetCapturedAt().AsTime(), snap.Inventory)
+	return nil
 }
 
 // connectGCP takes the GKE cluster, signs in to Google Cloud and reads the cluster once, so bad credentials or a wrong cluster fail before the cluster read
@@ -181,7 +198,9 @@ func connectGCP(ctx context.Context, cl cloudCluster) (*gcpReader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("--cloud: signing in to Google Cloud, run gcloud auth application-default login: %w", err)
 	}
-	r := &gcpReader{api: gcpinventory.NewAPI(ts), cluster: gcpinventory.Cluster{Project: cl.Project, Location: cl.Location, Name: cl.Name}}
+	rec := &cloudread.Recorder{}
+	// invoking cloudread.RecordGoogle so every call is counted, its defined in pkg/cloudread/record.go
+	r := &gcpReader{api: cloudread.RecordGoogle(gcpinventory.NewAPI(ts), rec), rec: rec, cluster: gcpinventory.Cluster{Project: cl.Project, Location: cl.Location, Name: cl.Name}}
 	// reading the cluster once, so bad credentials or a wrong name, location or project fail right here
 	if err := gcpinventory.ReadCluster(ctx, r.api, r.cluster); err != nil {
 		return nil, fmt.Errorf("--cloud: reading GKE cluster %s in %s, project %s: %w", cl.Name, cl.Location, cl.Project, err)
@@ -193,6 +212,8 @@ func connectGCP(ctx context.Context, cl cloudCluster) (*gcpReader, error) {
 type awsReader struct {
 	// the EKS, IAM and EC2 clients awsinventory reads with
 	clients awsinventory.Clients
+	// counts each call the clients make
+	rec *cloudread.Recorder
 	// the EKS cluster's name and region
 	name, region string
 }
@@ -206,7 +227,12 @@ func (r *awsReader) signal() platform.Signal {
 // readCloud reads the EKS settings held in AWS into the snapshot
 func (r *awsReader) readCloud(ctx context.Context, snap *snapshotv1alpha1.Snapshot) error {
 	// invoking awsinventory.Collect, its defined in pkg/awsinventory/awsinventory.go
-	return awsinventory.Collect(ctx, r.clients, r.name, r.region, snap)
+	if err := awsinventory.Collect(ctx, r.clients, r.name, r.region, snap); err != nil {
+		return err
+	}
+	// invoking cloudread.Result for what was read and how each call went, its defined in pkg/cloudread/snapshot.go
+	snap.Inventory.CloudRead = cloudread.Result(r.rec, cloudread.ReaderCLI, cloudread.AWS, "", snap.GetCapturedAt().AsTime(), snap.Inventory)
+	return nil
 }
 
 // connectAWS takes the kubeconfig context, loads AWS credentials and reads the EKS cluster once, so bad credentials or a wrong cluster fail before the cluster read
@@ -227,9 +253,11 @@ func (t clusterTarget) connectAWS(ctx context.Context, kc *kubeContext) (*awsRea
 	if err != nil {
 		return nil, fmt.Errorf("--cloud: %w", err)
 	}
-	// one client each for EKS, IAM and EC2, every call made is a read
+	// one client each for EKS, IAM and EC2, every call made is a read, invoking cloudread.RecordAWS to count each one, its defined in pkg/cloudread/record.go
+	rec := &cloudread.Recorder{}
 	r := &awsReader{
-		clients: awsinventory.Clients{EKS: eks.NewFromConfig(cfg), IAM: iam.NewFromConfig(cfg), EC2: ec2.NewFromConfig(cfg)},
+		clients: cloudread.RecordAWS(awsinventory.Clients{EKS: eks.NewFromConfig(cfg), IAM: iam.NewFromConfig(cfg), EC2: ec2.NewFromConfig(cfg)}, rec),
+		rec:     rec,
 		name:    name,
 		region:  region,
 	}

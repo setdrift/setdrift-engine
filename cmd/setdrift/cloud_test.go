@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/azureinventory"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // ids gives back a nodes func for the provider ids given, for gkeCluster and aksCluster
@@ -221,6 +224,30 @@ func TestOldAndNewCloudFlags(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "so give only one of them") {
 			t.Errorf("%v: got %v, want the error naming both", args, err)
 		}
+	}
+}
+
+// check that export --cloud records each call it made by permission, in the snapshot's cloud_read
+func TestReadCloudRecordsCalls(t *testing.T) {
+	cl := cloudCluster{Project: aksSub, Name: "prod", ResourceGroup: "acme-prod", Location: "eastus"}
+	r, err := newAzureReader(context.Background(), aksARM(), cl, "acme-prod-nodes", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{}, CapturedAt: timestamppb.New(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))}
+	if err := r.readCloud(context.Background(), snap); err != nil {
+		t.Fatal(err)
+	}
+	cr := snap.Inventory.CloudRead
+	if cr.Reader != "setdrift-cli" || cr.Cloud != "azure" || cr.State != snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_OK || !cr.ReadAt.AsTime().Equal(snap.CapturedAt.AsTime()) {
+		t.Errorf("cloud_read %v", cr)
+	}
+	if len(cr.Calls) != 1 || cr.Calls[0].Permission != "Microsoft.ContainerService/managedClusters/read" || cr.Calls[0].Count != 2 ||
+		cr.Calls[0].Outcome != snapshotv1alpha1.CallOutcome_CALL_OUTCOME_READ {
+		t.Errorf("calls %v, want the cluster read twice, once to check it and once to read it", cr.Calls)
+	}
+	if c := cr.Cluster; c.Name != "prod" || c.Account != aksSub {
+		t.Errorf("cluster %v", c)
 	}
 }
 
