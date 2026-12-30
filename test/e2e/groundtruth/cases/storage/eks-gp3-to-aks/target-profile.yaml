@@ -1,0 +1,12 @@
+# the target profile the case translates with, AKS with its zones named, so translate writes Premium SSD v2, not the Premium SSD it writes for a target whose zones it doesn't know
+# the fixture's node pool has no zones, and East US takes a nonzonal Premium SSD v2 disk on a nonzonal VM, so the disk is made there all the same
+apiVersion: setdrift.io/v1alpha1
+kind: TargetProfile
+metadata:
+  name: sd-gt-aks-zones
+target:
+  platform: aks
+  zones: ["1", "2", "3"]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -106,6 +106,7 @@ var kinds = map[string]Kind{
 	"RUN_ONCE_EXPORTED":           {Class: Elsewhere, Why: "RESTORE.md's what runs again once applied"},
 	"BARE_POD":                    {Class: Elsewhere, Why: "RESTORE.md's what runs again once applied"},
 	"SECRET_IN_MANIFEST":          {Class: Elsewhere, Why: "the summary's held back resources and README.md"},
+	"VALUE_NOT_CHECKED":           {Class: Elsewhere, Why: "the summary's held back resources and README.md, as SECRET_IN_MANIFEST"},
 	"SECRET_FILLED_BY_CONTROLLER": {Class: Elsewhere, Why: "RESTORE.md's secrets step"},
 	"AWS_AUTH_NODE_ROLES_DROPPED": {Class: Elsewhere, Why: "the summary's node role mappings and RESTORE.md's apply step"},
 	"AWS_AUTH_ROLES_UNREAD":       {Class: Elsewhere, Why: "the summary's aws-auth line and RESTORE.md's apply step"},

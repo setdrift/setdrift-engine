@@ -13,7 +13,12 @@ import (
 )
 
 // TierOf takes a StorageClass's provisioner and parameters and gives back the storage tier its disks are, with the platform's entry for it, empty when no platform's tier matches
+// a class that sets a parameter twice, under names that are the same without regard to case, with different values, like replication-type and Replication-Type, can't be read, so its empty, and whats asked about isn't a guess
 func (m *Map) TierOf(prov string, params map[string]string) (string, *StorageTier) {
+	// invoking conflicting for a parameter set twice with different values, its defined below
+	if conflicting(params) {
+		return "", nil
+	}
 	// going through every platform's tiers, in the map's order
 	for i := range m.Platforms {
 		for j := range m.Platforms[i].Translate.Storage {
@@ -36,14 +41,63 @@ func (m *Map) TierOf(prov string, params map[string]string) (string, *StorageTie
 	return "", nil
 }
 
-// Param reads a StorageClass parameter without regard to case, Azure's skuName is also written skuname and storageaccounttype
-func Param(params map[string]string, name string) (string, bool) {
+// paramKey gives back a parameter's name as Param compares it, lowercased, with Azure's storageaccounttype read as skuName, its other name
+func paramKey(name string) string {
+	k := strings.ToLower(name)
+	if k == "storageaccounttype" {
+		return "skuname"
+	}
+	return k
+}
+
+// Conflicting tells if a StorageClass's parameters hold names that are the same without regard to case but hold different values, like skuName and skuname, so its kind of storage can't be read
+func Conflicting(params map[string]string) bool {
+	return conflicting(params)
+}
+
+// conflicting tells if parameters set one name twice, the same as Param reads names, with different values
+func conflicting(params map[string]string) bool {
+	seen := map[string]string{}
 	for k, v := range params {
-		if strings.EqualFold(k, name) || (strings.EqualFold(name, "skuName") && strings.EqualFold(k, "storageaccounttype")) {
-			return v, true
+		if w, ok := seen[paramKey(k)]; ok && w != v {
+			return true
+		}
+		seen[paramKey(k)] = v
+	}
+	return false
+}
+
+// Param reads a StorageClass parameter without regard to case, Azure's skuName is also written skuname and storageaccounttype, either way round
+// names that are the same this way but hold different values, like skuName and skuname, can't be read, so its not found, and whats asked about isn't a guess
+func Param(params map[string]string, name string) (string, bool) {
+	var got string
+	found := false
+	for k, v := range params {
+		if paramKey(k) == paramKey(name) {
+			// checking if another name read this way holds another value, if so it can't be read
+			if found && v != got {
+				return "", false
+			}
+			got, found = v, true
 		}
 	}
-	return "", false
+	return got, found
+}
+
+// SameParams tells if two StorageClasses' parameters are the same, the names as Param reads them, without regard to case and with storageaccounttype as skuName, and the values exactly
+func SameParams(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	// going through each side's names, each must name a value of the other side's, so neither holds a name the other doesn't
+	for _, pair := range [][2]map[string]string{{a, b}, {b, a}} {
+		for k, v := range pair[0] {
+			if w, ok := Param(pair[1], k); !ok || w != v {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Components is what a reading knows of the source cluster's components, Known false when it knows nothing, like a manifest directory with no snapshot, else Names are the ones its profile lists
@@ -163,19 +217,75 @@ func (m *Map) SourceExposure(cls string, ann map[string]string, from platform.Di
 	return x, by, why
 }
 
-// noClassExposure reads the exposure of a Service naming no class on source src, nil when theres no platform to go by, by the keys every cloud reads and the source's default, and gives back the exposure, what it went by and, for a decision, why
+// IdleSource is a load balancer a Service may have had on a platform, for its idle timeout
+type IdleSource struct {
+	Platform *Platform
+	IdleController
+}
+
+// IdleControllers takes a Service's class and annotations on platform from, and gives back the load balancers it may have had there, by the same class, type and class mutator reading as its exposure
+// more than one means the export can't tell which built it, none that SetDrift doesn't know the controller
+// with no source platform only a class or type that positively names one counts
+func (m *Map) IdleControllers(cls string, ann map[string]string, from platform.Distribution, comps Components) []IdleSource {
+	src := m.For(from)
+	var out []IdleSource
+	for i := range m.Platforms {
+		pl := &m.Platforms[i]
+		lb := &pl.Translate.LoadBalancer
+		if (src != nil && pl.Distribution != src.Distribution) || lb.IdleTimeout == nil {
+			continue
+		}
+		typ := ""
+		if lb.Types != nil {
+			typ = ann[lb.Types.Annotation]
+		}
+		// checking if no controller names the type, if so the platform's own provider takes it as it takes none, as EKS's builds a Classic Load Balancer
+		if !slices.ContainsFunc(lb.IdleTimeout.Controllers, func(c IdleController) bool { return slices.Contains(c.Types, typ) }) {
+			typ = ""
+		}
+		// classes are the ones a mutator's webhook may have given a Service naming none
+		var classes []string
+		if src != nil && cls == "" {
+			for _, mu := range lb.Mutators {
+				if !comps.Known || slices.Contains(comps.Names, mu.Component) {
+					classes = append(classes, mu.Class)
+				}
+			}
+		}
+		for _, c := range lb.IdleTimeout.Controllers {
+			var serves bool
+			switch {
+			case cls != "":
+				serves = slices.Contains(c.Classes, cls)
+			case src == nil:
+				serves = typ != "" && slices.Contains(c.Types, typ)
+			default:
+				serves = slices.Contains(c.Types, typ) || slices.ContainsFunc(classes, func(cl string) bool { return slices.Contains(c.Classes, cl) })
+			}
+			if serves {
+				out = append(out, IdleSource{Platform: pl, IdleController: c})
+			}
+		}
+	}
+	return out
+}
+
+// noClassExposure reads the exposure of a Service naming no class on source src, nil when theres no platform to go by, by the source's own keys and its default, and gives back the exposure, what it went by and, for a decision, why
+// on a known source only its own controller's keys count, another cloud's key, internal or external, is one the source ignored, so it built the load balancer without it
+// making it private on the target would break the clients that reached it, so the source's behavior is kept, ForeignExposureKeys names the keys left out
+// with no platform to go by every cloud's keys count, an internal one from any cloud is the safe reading
+// https://github.com/kubernetes/cloud-provider-gcp/blob/v37.3.18/providers/gce/gce_annotations.go#L115-L139
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/azure_loadbalancer.go#L4326-L4332
 func (m *Map) noClassExposure(ann map[string]string, src *Platform) (exposure, source, why string) {
 	var hs []keyHit
 	for i := range m.Platforms {
 		pl := &m.Platforms[i]
-		// going through the platform's exposure annotations, its current one first, then the older ones it still reads
-		for _, h := range hits(pl, pl.Translate.LoadBalancer.ExposureKeys(), ann) {
-			// checking if another cloud's key reads external on a known source, if so its skipped, that cloud's controller never builds the source's load balancer, so it can't say its public
-			if h.x == "external" && src != nil && pl.Distribution != src.Distribution {
-				continue
-			}
-			hs = append(hs, h)
+		// checking if the platform is another cloud's on a known source, if so its keys are skipped, the source's controller never reads them
+		if src != nil && pl.Distribution != src.Distribution {
+			continue
 		}
+		// going through the platform's exposure annotations, its current one first, then the older ones it still reads
+		hs = append(hs, hits(pl, pl.Translate.LoadBalancer.ExposureKeys(), ann)...)
 	}
 	// checking if any exposure annotation was found, if so they must all read the same, invoking agree, its defined above
 	if len(hs) > 0 {
@@ -237,7 +347,8 @@ func unknownSource(what string) string {
 
 // classExposure reads the exposure of a Service naming class cls on source src, nil when theres no platform to go by, by that class's controller alone, and gives back the exposure, what it went by and, for a decision, why
 // a class with keys in ClassKeys, like EKS's, reads those keys and no others, falling back to the class's default, any other known class takes its default and ignores annotations, and a class SetDrift doesn't know is a decision
-// an external reading counts only when the class is the source's own, another cloud's controller never builds the source's load balancer, and with no source no class is positively its own, an internal reading counts from any cloud, its the safe side
+// an external reading counts only when the class is the source's own, another cloud's controller never builds the source's load balancer, and with no source no class is positively its own
+// an internal reading of another cloud's class counts, nothing on the source built a load balancer for that class, so theres no public one to keep and the safe side stands
 func (m *Map) classExposure(cls string, ann map[string]string, src *Platform) (string, string, string) {
 	for i := range m.Platforms {
 		pl := &m.Platforms[i]
@@ -267,6 +378,18 @@ func (m *Map) classExposure(cls string, ann map[string]string, src *Platform) (s
 		return x, by, ""
 	}
 	return "", "load balancer class " + cls + ", which SetDrift doesn't know", "Its load balancer class " + cls + " is one SetDrift doesn't know, so its controller's default can't be read"
+}
+
+// ForeignExposureKeys takes a Service's class and annotations on source from, and gives back the exposure keys it carries that the source's controller ignored, another cloud's, sorted, none when the source isn't known
+// a key of the cloud whose class the Service names isn't one, that class's controller reads it, its the ignored keys of SourceIgnoredKeys, defined in lbkeys.go, that are exposure keys
+func (m *Map) ForeignExposureKeys(cls string, ann map[string]string, from platform.Distribution) []string {
+	return slices.DeleteFunc(m.SourceIgnoredKeys(ann, from), func(k string) bool {
+		return !slices.ContainsFunc(m.Platforms, func(pl Platform) bool {
+			lb := &pl.Translate.LoadBalancer
+			_, named := lb.ClassDefaults[cls]
+			return lb.IsExposureKey(k) && (cls == "" || !named)
+		})
+	})
 }
 
 // OwnExposure reads the exposure the platform itself builds for a Service naming no class, as GKE's controller does, from the first of its exposure keys the Service carries, the current one before the older
@@ -379,7 +502,17 @@ func (lb *LoadBalancer) isSetting(k string) bool {
 	if IsAccessKey(lb.Access, k) {
 		return true
 	}
-	return slices.ContainsFunc(lb.Settings, func(s string) bool {
+	return listedKey(lb.Settings, k)
+}
+
+// IsWritten tells if a Service annotation is one the platform's load balancer controller writes itself, by its key or a prefix ending in - or .
+func (lb *LoadBalancer) IsWritten(k string) bool {
+	return listedKey(lb.Written, k)
+}
+
+// listedKey tells if a key is in a list of keys, each matched whole or as a prefix when it ends in - or .
+func listedKey(list []string, k string) bool {
+	return slices.ContainsFunc(list, func(s string) bool {
 		if strings.HasSuffix(s, "-") || strings.HasSuffix(s, ".") {
 			return strings.HasPrefix(k, s)
 		}

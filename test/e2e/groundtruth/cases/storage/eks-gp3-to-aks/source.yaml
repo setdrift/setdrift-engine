@@ -1,0 +1,9 @@
+# storage/eks-gp3-to-aks's source objects, applied in the case's own namespace
+# the claim names gp3, the class EKS's docs name, which the fixture doesnt ship, so it stays Pending and no disk is made on EKS
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: shop-data}
+spec: {storageClassName: gp3, accessModes: [ReadWriteOnce], resources: {requests: {storage: 4Gi}}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

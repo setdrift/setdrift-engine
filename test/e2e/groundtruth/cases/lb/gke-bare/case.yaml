@@ -1,6 +1,6 @@
 id: lb/gke-bare
 phase: "1"
-covers: [LB2, gke/translate/loadBalancer/default]
+covers: [LB2, gke/translate/loadBalancer/default, aks/variants/azure-cni, aks/variants/kubenet]
 source: {cloud: gcp, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:

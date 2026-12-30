@@ -224,7 +224,8 @@ expect "fx_record without a start time takes no provisioned volume as the run's"
   fx_labeled() { :; }
   fx_record "$1" && ! grep -q "^pv " "$1"' _ "$tmp/rec-nostart.txt"
 # the volume from before the run is in no cloud's sweep, its disk stays
-expect "the AWS sweep never takes the disk of a volume from before the run that a claim of the run bound" sh_eval '! fx_recorded "$1" pv | grep -qE "vol-0prior|vol-0cnew|vol-0late"' _ "$rec2"
+expect "the AWS sweep never takes the disk of a volume from before the run that a claim of the run bound" \
+  sh_eval 'out=$(fx_recorded "$1" pv) && grep -q "vol-1" <<<"$out" && ! grep -qE "vol-0prior|vol-0cnew|vol-0late" <<<"$out"' _ "$rec2"
 expect "the Azure sweep never takes the disk of a volume from before the run that a claim of the run bound" sh_eval '[[ $(fx_disks "$1" | tr "\n" " ") == "pvc-1 vol-1 " ]]' _ "$rec2"
 
 # a volume of the run is deleted only when it carries the run's label or a provisioner made it for a claim of the run, never by its claim alone
@@ -333,6 +334,7 @@ mv "$FAKE_DIR/clean.csv" "$FAKE_DIR/findings.csv"
 printf '%s\n' '{"time":"x","level":"INFO","msg":"snapshot","objects":10}' '{"time":"x","level":"INFO","msg":"sent","id":"a"}' >"$FAKE_DIR/agent.log"
 expect "after a snapshot sent since the cleanup and no open finding of the run, the check passes" \
   sh_eval 'E2E_FINDINGS_SECONDS=5 fx_findings_check "$1" 0 2>/dev/null' _ "$rec"
+expect "a snapshot then a sent is enough" fx_snapshot_after 0
 printf '%s\n' '{"time":"x","level":"INFO","msg":"sent","id":"a"}' '{"time":"x","level":"INFO","msg":"snapshot","objects":10}' >"$FAKE_DIR/agent.log"
 expect "a snapshot taken but not yet sent isnt enough" sh_eval '! fx_snapshot_after 0'
 expect "the check is skipped with a note without a token" sh_eval 'SETDRIFT_TOKEN= fx_findings_check "$1" 0 2>&1 | grep -q "SKIPPED: the fixture org findings check needs SETDRIFT_TOKEN"' _ "$rec"
@@ -389,7 +391,7 @@ rm -f "$FAKE_DIR/namespaces"
 fx_cloud_sweep "$rec" 2>/dev/null
 expect "the AWS sweep deletes the run's load balancer and volume, then finds nothing" \
   sh_eval 'grep -q "elbv2 delete-load-balancer --load-balancer-arn '"$uid_arn"'" "$FAKE_LOG" && grep -q "ec2 delete-volume --volume-id vol-0aaa" "$FAKE_LOG" && [[ -z $(fx_cloud_left "$1") ]]' _ "$rec"
-expect "every aws call names the profile and the region" sh_eval '! grep "^aws" "$FAKE_LOG" | grep -v -- "--profile setdrift --region us-east-2"'
+expect "every aws call names the profile and the region" sh_eval 'grep -q "^aws" "$FAKE_LOG" && ! grep "^aws" "$FAKE_LOG" | grep -v -- "--profile setdrift --region us-east-2"'
 # the run's NLB of the AWS Load Balancer Controller: its own frontend group sg-run, tagged for the run's Service, which the nodes' group opened to,
 # the controller's shared backend group sg-backend, new since the start and tagged for no Service, and a rule of the nodes' group for it
 arn_sg=arn:aws:ec2:us-east-2:000000000000:security-group/sg-run
@@ -493,6 +495,10 @@ az() {
       echo "$t" ;;
     "resource delete "*) jq --arg id "$(lower "$id")" 'map(select((.id | ascii_downcase) != $id))' "$azw/res.json" >"$azw/t" && mv "$azw/t" "$azw/res.json" ;;
     "network private-link-service list") echo "${FAKE_PLS:-[]}" ;;
+    # the fixture names its node resource group, and that group's managedBy is the fixture, in Azure's other casing, as guard_node_rg_proof reads them
+    "aks show --subscription") printf '{"id": "/subscriptions/%s/resourcegroups/%s/providers/Microsoft.ContainerService/managedClusters/%s", "nodeResourceGroup": "%s"}\n' \
+      "$account" "$fixture_rg" "$fixture_name" MC_setdrift-fixtures-rg_setdrift-fixture_eastus ;;
+    "group show --subscription") printf '{"managedBy": "/subscriptions/%s/resourceGroups/%s/providers/microsoft.containerservice/managedClusters/%s"}\n' "$account" "$fixture_rg" "$fixture_name" ;;
     rest* ) az_rest "$@" ;;
     *) echo "unexpected az $*" >&2; return 9 ;;
   esac
@@ -657,11 +663,285 @@ expect "without a start inventory the sweep finds nothing it may delete and the 
 
 # fixture.sh refuses a cloud it doesnt know and the per-run EKS before any call, and hands azure --per-run to aks.sh
 : >"$FAKE_LOG"
-expect "fixture.sh refuses another cloud before any call" sh_eval '! "$1" oci 2>/dev/null && [[ ! -s $FAKE_LOG ]]' _ "$here/fixture.sh"
+expect "fixture.sh refuses another cloud before any call" \
+  sh_eval 'out=$("$1" oci 2>&1); rc=$?; ((rc != 0)) && grep -q "the cloud is azure, aws or gcp, not oci" <<<"$out" && [[ ! -s $FAKE_LOG ]]' _ "$here/fixture.sh"
 expect "fixture.sh refuses a fixture run off the Studio before it takes the lock" \
   sh_eval 'out=$(FAKE_HOST=laptop XDG_CACHE_HOME=$2/cache "$1" aws 2>&1); rc=$?; ((rc != 0)) && grep -q "REFUSED: a fixture run on aws starts only on the Studio" <<<"$out" && [[ ! -e $2/cache/setdrift-e2e/locks ]]' _ "$here/fixture.sh" "$tmp"
 expect "fixture.sh aws --per-run points to cluster.sh" sh_eval 'out=$("$1" aws --per-run 2>&1 || true); grep -q "make e2e-populate" <<<"$out"' _ "$here/fixture.sh"
 expect "fixture.sh azure --per-run is aks.sh" grep -q 'azure) exec "$here/aks.sh"' "$here/fixture.sh"
+
+# a cloud read that fails is never read as gone, as nothing left or as a match of the start
+# take takes a script and a function name and defines that function, the sed program in a variable since bash 3.2 expands its braces inside "$(...)"
+take() {
+  local prog src
+  if grep -q "^$2() {.*}\$" "$here/$1"; then prog="/^$2() {.*}\$/p"; else prog="/^$2() {/,/^}/p"; fi
+  src=$(sed -n "$prog" "$here/$1")
+  eval "$src"
+  # checking if the function came out of the script, if not every case on it would pass or fail for the wrong reason, so the test stops
+  declare -F "$2" >/dev/null || { say "FAILED: take found no function $2 in $1"; exit 1; }
+}
+export E2E_CLI_DEADLINE=1
+expect "an inventory that cant be listed doesnt match the start" \
+  sh_eval 'fx_azure_left() { return 1; }; ! fx_azure_matches shop'
+expect "network interfaces that cant be listed arent gone" \
+  sh_eval 'fx_aws() { return 1; }; ! fx_aws_no_enis arn:aws:ec2:us-east-2:1:security-group/sg-1'
+expect "network interfaces listed as none are gone" \
+  sh_eval 'fx_aws() { echo None; }; fx_aws_no_enis arn:aws:ec2:us-east-2:1:security-group/sg-1'
+expect "a network interface listed isnt gone" \
+  sh_eval 'fx_aws() { echo eni-1; }; ! fx_aws_no_enis arn:aws:ec2:us-east-2:1:security-group/sg-1'
+expect "an aws command that isnt found doesnt say a volume is gone" \
+  sh_eval 'fx_aws() { echo "aws: command not found" >&2; return 127; }; fx_aws_exists vol-1'
+take fixture-azure.sh az_gone
+expect "the fixture's identity isnt gone when az cant find the subscription" \
+  sh_eval 'az() { echo "ERROR: (SubscriptionNotFound) The subscription could not be found." >&2; return 1; }; ! az_gone shop-id'
+expect "the fixture's identity Azure says doesnt exist is gone" \
+  sh_eval 'az() { echo "ERROR: (ResourceNotFound) The Resource was not found." >&2; return 1; }; az_gone shop-id'
+take fixture-gcp.sh gsa_gone
+expect "a service account isnt gone when the accounts cant be listed" \
+  sh_eval 'gcloud() { return 1; }; gsa=shop project=shop; ! gsa_gone 2>/dev/null'
+expect "a service account the list leaves out is gone" \
+  sh_eval 'gcloud() { echo shop-other-sa; }; gsa=shop-sa project=shop; gsa_gone 2>/dev/null'
+expect "a service account the list names isnt gone" \
+  sh_eval 'gcloud() { echo shop-sa; }; gsa=shop-sa project=shop; ! gsa_gone 2>/dev/null'
+expect "an object that cant be read isnt gone" sh_eval 'kc() { return 1; }; ! fx_none_left_of "kustomizations sd-e2e-shop/app"'
+expect "an object the cluster doesnt have is gone" sh_eval 'kc() { :; }; fx_none_left_of "kustomizations sd-e2e-shop/app"'
+expect "an object the cluster has isnt gone" sh_eval 'kc() { echo kustomization/app; }; ! fx_none_left_of "kustomizations sd-e2e-shop/app"'
+unset E2E_CLI_DEADLINE
+
+# the AWS SSO sign-in must outlast the run and its cleanup, else its deletes and the down would fail with the nodes billing
+# sso_cache takes the seconds until the token ends and whether it has a refresh token, and writes a fresh HOME with a config and the token
+# of the sso-session shop, which the profile setdrift and, through source_profile, admin use, legacy has a start URL of its own
+sso_cache() {
+  local h=$tmp/home-$RANDOM
+  mkdir -p "$h/.aws/sso/cache"
+  printf '%s\n' '[sso-session shop]' 'sso_start_url = https://shop.example' '[profile setdrift]' 'sso_session = shop' \
+    '[profile admin]' 'role_arn = arn:aws:iam::000000000000:role/shop' 'source_profile = setdrift' \
+    '[profile legacy]' 'sso_start_url = https://acme.example' '[profile other]' 'sso_session = acme' '[profile keys]' 'region = us-east-2' >"$h/.aws/config"
+  sso_token "$h" shop "$1" "$2"
+  echo "$h"
+}
+# sso_token takes a HOME, the sso-session or start URL, the seconds left and 1 for a refresh token, and writes the token as the CLI names it
+sso_token() {
+  python3 -I -c 'import datetime,hashlib,json,sys; t=datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=int(sys.argv[1])); d={"accessToken":"x","expiresAt":t.strftime("%Y-%m-%dT%H:%M:%SZ")}; d.update({"refreshToken":"r"} if sys.argv[2]=="1" else {}); json.dump(d,open(sys.argv[3]+"/"+hashlib.sha1(sys.argv[4].encode()).hexdigest()+".json","w"))' "$3" "$4" "$1/.aws/sso/cache" "$2"
+}
+# lasts takes a HOME, the seconds needed and a profile, setdrift by default
+lasts() { (source "$here/fixture-aws.sh"; unset AWS_CONFIG_FILE AWS_ACCESS_KEY_ID; HOME=$1 AWS_PROFILE=${3-setdrift} fx_aws_login_lasts "$2"); }
+expect "an SSO sign-in ending in 10 minutes fails a 4-hour run before anything is made" sh_eval '! lasts "$(sso_cache 600 0)" 14400'
+expect "an SSO sign-in lasting 8 hours passes a 4-hour run" lasts "$(sso_cache 28800 0)" 14400
+expect "an SSO sign-in with a refresh token renews itself and passes" lasts "$(sso_cache 600 1)" 14400
+expect "a profile that isn't SSO passes" lasts "$(sso_cache 600 0)" 14400 keys
+expect "a login with no config passes" sh_eval 'mkdir -p "$tmp/nosso" && lasts "$tmp/nosso" 14400'
+source_token() { local h; h=$(sso_cache 600 0); ! lasts "$h" 14400 admin; }
+expect "a profile with a source_profile is judged by that one's sign-in" source_token
+other_token() { local h; h=$(sso_cache 600 0); sso_token "$h" acme 28800 1; ! lasts "$h" 14400; }
+expect "another session's token never passes for the profile's" other_token
+legacy_token() { local h; h=$(sso_cache 28800 1); sso_token "$h" https://acme.example 600 0; ! lasts "$h" 14400 legacy; }
+expect "a profile with a start URL of its own is judged by its token" legacy_token
+no_token() { ! lasts "$(sso_cache 28800 1)" 14400 other; }
+expect "an SSO profile with no token fails" no_token
+login_stops() {
+  (
+    source "$here/fixture-aws.sh"
+    retry() { echo 000000000000; }
+    AWS_PROFILE=setdrift HOME=$(sso_cache 600 0) fixture_login 2>"$tmp/login.err"
+  ) && return 1
+  grep -q "sign in again first" "$tmp/login.err"
+}
+expect "fixture_login on AWS stops a run whose sign-in ends before it could" login_stops
+
+# a leftover of a kind or a form the sweep doesn't handle is named and fails the sweep, on each cloud, never passed over in silence,
+# and one id in each of its forms, an ARN or a bare id, is deleted the same way
+unknown_named() {
+  (
+    fx_cloud=$1
+    fx_no_namespaces() { return 0; }
+    leftover=$2
+    fx_cloud_left() { printf '%s\n' "$leftover"; }
+    fx_aws_delete() { return 0; }
+    fx_gcp_delete() { return 0; }
+    guard_delete() { return 0; }
+    e2e_wait_until() { return 0; }
+    fx_cloud_sweep rec 2>"$tmp/unknown.err"
+  ) && return 1
+  grep -qF "STOP: $2 is a kind the sweep doesn't delete" "$tmp/unknown.err"
+}
+expect "an AWS leftover of a kind the sweep doesnt know is named and fails it" unknown_named aws "arn:aws:ec2:us-east-2:000000000000:elastic-ip/eipalloc-0run"
+expect "a GCP leftover of a kind the sweep doesnt know is named and fails it" unknown_named gcp "https://www.googleapis.com/compute/v1/projects/shop/global/urlMaps/k8s-um-run"
+expect "an Azure load balancer part the sweep doesnt know is named and fails it" unknown_named azure "lb-part /subscriptions/x/loadBalancers/kubernetes|backend-pool|run"
+known_passes() {
+  (
+    fx_cloud=aws
+    fx_no_namespaces() { return 0; }
+    fx_cloud_left() { printf '%s\n' vol-0abc sg-0abc snap-0abc eni-0abc; }
+    fx_aws_delete() { echo "$1" >>"$tmp/known.log"; }
+    e2e_wait_until() { return 0; }
+    rm -f "$tmp/known.log"
+    fx_cloud_sweep rec 2>/dev/null
+  ) && test "$(sort "$tmp/known.log" | tr '\n' ' ')" = "sg-0abc snap-0abc vol-0abc "
+}
+expect "bare AWS ids are swept like their ARNs, and an interface is left to its load balancer" known_passes
+bare_forms() {
+  (
+    retry() { shift 3; echo "$*" >>"$tmp/bare.log"; }
+    rm -f "$tmp/bare.log"
+    fx_aws_delete sg-0run && fx_aws_delete snap-0run && fx_aws_delete arn:aws:ec2:us-east-2:000000000000:security-group/sg-0run &&
+      ! fx_aws_delete arn:aws:ec2:us-east-2:000000000000:elastic-ip/eipalloc-0run
+  ) 2>/dev/null && test "$(grep -c "delete-security-group --group-id sg-0run" "$tmp/bare.log")" = 2 && grep -q "delete-snapshot --snapshot-id snap-0run" "$tmp/bare.log"
+}
+expect "fx_aws_delete takes an id as an ARN or bare, and refuses a kind it doesnt know" bare_forms
+
+# fx_earlier_runs names an earlier run's namespaces, never this run's, and touches none of them
+earlier_named() {
+  (
+    kc() { echo '{"items": [{"metadata": {"labels": {"setdrift.io/e2e-run": "0101abcd"}}}, {"metadata": {"labels": {"setdrift.io/e2e-run": "0000dead"}}}, {"metadata": {"labels": {}}}]}'; }
+    E2E_FIXTURE_RUN=0101abcd e2e_ctx=shop fx_earlier_runs 2>"$tmp/earlier.err"
+  ) && grep -q "leaves them as they are: 0000dead$" "$tmp/earlier.err"
+}
+expect "a fixture run names an earlier run's namespaces and leaves them" earlier_named
+expect "a fixture run with no earlier namespaces says nothing" sh_eval 'kc() { echo "{\"items\": []}"; }; E2E_FIXTURE_RUN=0101abcd e2e_ctx=shop fx_earlier_runs 2>&1 | grep -q . && exit 1 || exit 0'
+
+# the cleanup after a failure at every phase of a fixture run, on each cloud, run through fx_cleanup itself with every cloud step a stand-in that logs
+# what it cleans follows how far the run got: nothing of the run before up, the down once the nodes were asked for, everything once the cluster was up
+# each failure is a failed step, a TERM, a ctrl-c, an unset variable and a hung step the watchdog stops, and a second ctrl-c in the cleanup changes nothing
+mkdir -p "$tmp/fxbin"
+printf '#!/usr/bin/env bash\necho "testclusters $*" >>"$FX_LOG"\n[[ ${FX_FAIL:-} == down && $1 == down ]] && exit 1\nexit 0\n' >"$tmp/fxbin/testclusters.sh"
+chmod +x "$tmp/fxbin/testclusters.sh"
+cat >"$tmp/fxrun.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+lib=$1 cloud=$2 phase_at=$3 how=$4
+source "$lib/e2e-lib.sh"
+source "$lib/fixture-lib.sh"
+say() { printf '%s\n' "$*" >&2; }
+log() { echo "$*" >>"$FX_LOG"; }
+here=$FX_BIN run=0101abcd fx_cluster=shop-fixture rec=$FX_REC work=$(mktemp -d) e2e_keep=$FX_KEEP
+export E2E_FIXTURE_RUN=$run XDG_CACHE_HOME=$FX_CACHE
+# the steps of the cleanup, each logging, one failing when FX_FAIL names it
+step() { log "$1"; [[ ${FX_FAIL:-} != "$1" ]]; }
+e2e_snapshot() { log snapshot; }
+diag_dump() { log "diag $1"; }
+fx_clean_cluster() { step clean-cluster; }
+fx_record() { :; }
+fixture_cleanup() { step cloud-cleanup; }
+fx_uids() { :; }
+fx_ips() { :; }
+fx_disks() { :; }
+fx_cloud_clean() { step cloud-clean; }
+fx_cloud_sweep() { log sweep; }
+fx_cluster_clean() { step cluster-clean; }
+fx_cluster_left() { echo "namespace sd-e2e-0101abcd-apps"; }
+fx_cloud_left() { echo "loadbalancer of the run"; }
+fx_azure_verify() { step azure-verify; }
+fx_findings_check() { step findings; }
+e2e_wait_until() { shift 2; "$@"; }
+e2e_lock "testcluster-$cloud-fixture"
+started=$(date +%s)
+upped=""
+up_started=""
+cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  # a second ctrl-c in the cleanup, which it ignores
+  [[ $how != second-int ]] || kill -INT $$
+  fx_cleanup "$rc"
+}
+e2e_traps cleanup
+e2e_watchdog "${FX_DOG:-30}"
+echo "$work" >"$FX_LOG.work"
+# the phases of fixture.sh after the lock, in its order, the failure at the one phase_at names
+fail_here() {
+  case $how in
+    fail | second-int) false ;;
+    term) kill -TERM $$; sleep 5 ;;
+    int) kill -INT $$; sleep 5 ;;
+    unset) echo "$shop_unset_variable" ;;
+    hang) sleep 300 ;;
+  esac
+}
+[[ $phase_at != login ]] || fail_here
+[[ $phase_at != build ]] || fail_here
+up_started=1
+[[ $phase_at != up ]] || fail_here
+[[ $phase_at != inventory ]] || fail_here
+upped=1
+[[ $phase_at != ready ]] || fail_here
+[[ $phase_at != test ]] || fail_here
+e2e_done=1
+SH
+# fx_matrix takes a cloud, a phase, a failure, what the cleanup must log in order, and FX_FAIL, a cleanup step that fails, and succeeds when the run
+# fails, its cleanup logs just that, the lock is given back and the run's scratch folder is gone
+fx_matrix() {
+  local cloud=$1 at=$2 how=$3 want=$4 rc=0 work
+  rm -rf "$tmp/fxcache" "$tmp/fx.log" "$tmp/fx.log.work"
+  mkdir -p "$tmp/fxkeep"
+  FX_LOG=$tmp/fx.log FX_BIN=$tmp/fxbin FX_REC=$tmp/fxrec FX_KEEP=$tmp/fxkeep FX_CACHE=$tmp/fxcache FX_DOG=2 E2E_KILL_GRACE=1 \
+    "$BASH" "$tmp/fxrun.sh" "$here" "$cloud" "$at" "$how" >/dev/null 2>&1 || rc=$?
+  work=$(cat "$tmp/fx.log.work" 2>/dev/null || true)
+  ((rc != 0)) && test "$(grep -v '^diag ' "$tmp/fx.log" | tr '\n' ' ')" = "$want" &&
+    [[ ! -d $tmp/fxcache/setdrift-e2e/locks/testcluster-$cloud-fixture ]] && [[ -n $work && ! -d $work ]]
+}
+full_azure="snapshot clean-cluster cloud-cleanup cloud-clean cluster-clean cloud-clean azure-verify findings testclusters backstop azure "
+for how in fail term int unset hang second-int; do
+  for at in login build; do
+    for c in azure aws gcp; do
+      expect "a $how at $at on $c cleans nothing of the run, gives the lock back and runs the backstop" fx_matrix "$c" "$at" "$how" "testclusters backstop $c "
+    done
+  done
+  for at in up inventory; do
+    expect "a $how at $at on azure, whose fixture stays on, runs only the backstop" fx_matrix azure "$at" "$how" "testclusters backstop azure "
+    for c in aws gcp; do
+      expect "a $how at $at on $c downs the nodes and runs the backstop" fx_matrix "$c" "$at" "$how" "testclusters down $c fixture testclusters backstop $c "
+    done
+  done
+  for at in ready test; do
+    expect "a $how at $at on azure cleans, verifies and checks the findings" fx_matrix azure "$at" "$how" "$full_azure"
+    for c in aws gcp; do
+      expect "a $how at $at on $c cleans, verifies, checks the findings, then downs" fx_matrix "$c" "$at" "$how" \
+        "snapshot clean-cluster cloud-cleanup cloud-clean cluster-clean cloud-clean findings testclusters down $c fixture testclusters backstop $c "
+    done
+  done
+done
+# a cleanup step that fails never stops the ones after it, and fails the run, even when the run itself passed
+for f in clean-cluster cloud-cleanup cluster-clean azure-verify findings; do
+  expect "a failed $f in the cleanup goes on to every later step" sh_eval 'FX_FAIL=$1 fx_matrix azure test fail "$2"' _ "$f" "$full_azure"
+done
+expect "a cloud resource still there after the sweep is a loud leftover, and the cleanup goes on" \
+  sh_eval 'FX_FAIL=cloud-clean fx_matrix aws test fail "snapshot clean-cluster cloud-cleanup cloud-clean sweep cluster-clean cloud-clean findings testclusters down aws fixture testclusters backstop aws "'
+expect "a failed down fails the run, and the backstop still runs" \
+  sh_eval 'FX_FAIL=down fx_matrix gcp test fail "snapshot clean-cluster cloud-cleanup cloud-clean cluster-clean cloud-clean findings testclusters down gcp fixture testclusters backstop gcp "'
+# pass_run_fails_on_step takes a cloud and a cleanup step, and succeeds when a run that passed fails because that step did
+pass_run_fails_on_step() {
+  local rc=0
+  rm -rf "$tmp/fxcache"
+  FX_FAIL=$2 FX_LOG=$tmp/fx.log FX_BIN=$tmp/fxbin FX_REC=$tmp/fxrec FX_KEEP=$tmp/fxkeep FX_CACHE=$tmp/fxcache \
+    "$BASH" "$tmp/fxrun.sh" "$here" "$1" none fail >/dev/null 2>&1 || rc=$?
+  ((rc != 0))
+}
+for f in cloud-cleanup cluster-clean cloud-clean findings down; do
+  expect "a run that passed fails when $f in its cleanup did, on aws" pass_run_fails_on_step aws "$f"
+done
+expect "a run that passed fails when the Azure verify in its cleanup did" pass_run_fails_on_step azure azure-verify
+# fx_gate names earlier runs' namespaces before the run makes anything
+gate_names_earlier() {
+  (
+    e2e_api_host() { echo shop; }
+    e2e_wait_until() { return 0; }
+    e2e_api_steady() { return 0; }
+    e2e_dns_probe() { return 0; }
+    kc() { [[ " $* " != *" -f - "* ]] || cat >/dev/null; }
+    fx_render() { cat; }
+    fx_earlier_runs() { echo earlier >"$tmp/gate.log"; }
+    rm -f "$tmp/gate.log"
+    E2E_PROBE_NS=sd-e2e-0101abcd-probe e2e_ctx=shop fx_gate 2>/dev/null
+  ) && grep -qx earlier "$tmp/gate.log"
+}
+expect "the fixture gate names earlier runs' namespaces" gate_names_earlier
+pass_run_passes() {
+  rm -rf "$tmp/fxcache"
+  FX_LOG=$tmp/fx.log FX_BIN=$tmp/fxbin FX_REC=$tmp/fxrec FX_KEEP=$tmp/fxkeep FX_CACHE=$tmp/fxcache \
+    "$BASH" "$tmp/fxrun.sh" "$here" aws none fail >/dev/null 2>&1
+}
+expect "a run that passed and whose cleanup left nothing passes" pass_run_passes
 
 [[ $fails == 0 ]] || { say "$fails cases failed"; exit 1; }
 say "all cases passed"

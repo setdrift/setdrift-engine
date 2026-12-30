@@ -5,7 +5,6 @@ package compare
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"path"
 	"regexp"
 	"slices"
@@ -85,7 +84,7 @@ var runPattern = regexp.MustCompile(`^[a-z0-9]{4,12}$`)
 // the sweep finds a run's cloud resources by the prefix sd-gt-<run>-, so an id that could be empty or match another run's prefix is refused
 func CheckRunID(run string) error {
 	if !runPattern.MatchString(run) {
-		return fmt.Errorf("run id %q must be 4 to 12 lowercase letters and digits", run)
+		return Faultf("run id %q must be 4 to 12 lowercase letters and digits", run)
 	}
 	return nil
 }
@@ -142,7 +141,7 @@ func SelectCases(cases []*Case, cloud, phase, glob string) ([]*Case, error) {
 		glob = "*"
 	}
 	if _, err := path.Match(glob, ""); err != nil {
-		return nil, fmt.Errorf("case glob %q: %w", glob, err)
+		return nil, Faultf("case glob %q isnt a pattern", glob)
 	}
 	var out []*Case
 	for _, c := range cases {

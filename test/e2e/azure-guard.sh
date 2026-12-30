@@ -18,7 +18,8 @@
 #
 # the caller sets account to the subscription id, run to the id of the run and name to the name of its cluster
 # on a fixture run it also sets fixture_name and fixture_rg to the fixture cluster and its group, fixture_node_rg to the node resource group
-# it read from that cluster's nodeResourceGroup, fixture_uids to the uids, without dashes, of the run's load balancer Services,
+# that cluster names, proven with guard_node_rg_proof, which guard_delete runs again before each delete there,
+# fixture_uids to the uids, without dashes, of the run's load balancer Services,
 # fixture_ips to their addresses, fixture_disks to the names of the run's volumes and fixture_start to the start inventory file,
 # see fx_azure_inventory in fixture-cloud.sh, and e2e_ctx to the fixture's context, which the live Services are read through
 # it also defines say, which cloud-run.sh does
@@ -36,6 +37,64 @@ lower() { printf %s "$1" | tr '[:upper:]' '[:lower:]'; }
 # refuse takes a reason and prints it as a refusal, the caller returns 1 after it
 refuse() { printf '==> REFUSED: %s\n' "$*" >&2; }
 
+# guard_same_id takes two Azure ids and succeeds when they are the same id, compared without case and in full,
+# so an empty one, a trailing slash or a path below the other never passes
+guard_same_id() { [[ -n $1 && -n $2 && "$(lower "$1")" == "$(lower "$2")" ]]; }
+
+# guard_node_rg_proof takes a subscription, a cluster's group and name, and a refuser, refuse or guard_gt_refuse, and prints,
+# one to a line, the cluster's subscription id, its node resource group, the cluster's id and the group's managedBy
+# it is the one proof that a group is the node resource group AKS manages for that cluster, and every Azure path that lists
+# or deletes in a node resource group goes through it: the group is the nodeResourceGroup az aks show gives for the cluster asked for,
+# in the subscription asked for when thats an id, and its managedBy is that cluster's id, see guard_same_id
+# a value that is empty or cant be read refuses, as does a group the e2e keeps or the cluster's own group, whatever the group's name
+guard_node_rg_proof() {
+  local sub=$1 crg=$2 cluster=$3 refuser=$4 out id rg csub want owner name='^[A-Za-z0-9_.()-]+$'
+  out=$(e2e_deadline az aks show --subscription "$sub" --resource-group "$crg" --name "$cluster" --query '{id: id, nodeResourceGroup: nodeResourceGroup}' -o json) &&
+    jq -e 'type == "object"' >/dev/null 2>&1 <<<"$out" || {
+    "$refuser" "couldnt read $cluster in $crg to learn its node resource group"
+    return 1
+  }
+  id=$(jq -r '.id // ""' <<<"$out") rg=$(jq -r '.nodeResourceGroup // ""' <<<"$out")
+  csub=$(sed -n 's|^/subscriptions/\([0-9a-fA-F-]*\)/.*|\1|p' <<<"$id")
+  want="/subscriptions/$csub/resourceGroups/$crg/providers/Microsoft.ContainerService/managedClusters/$cluster"
+  # checking the answer is the cluster asked for, in the subscription asked for when its an id, so a node group of another cluster is never taken
+  if [[ -z $csub ]] || ! guard_same_id "$id" "$want" || { [[ $sub =~ ^[0-9a-fA-F-]{36}$ ]] && ! guard_same_id "$csub" "$sub"; }; then
+    "$refuser" "az aks show answered with ${id:-no id}, not $cluster in $crg of $sub"
+    return 1
+  fi
+  if [[ ! $rg =~ $name ]] || guard_same_id "$rg" "$crg" || guard_same_id "$rg" "$e2e_group"; then
+    "$refuser" "the node resource group of $cluster is ${rg:-<none>}, not a group of its own"
+    return 1
+  fi
+  # checking AKS manages the group for this cluster, so a group of that name another cluster or nothing manages is refused
+  out=$(e2e_deadline az group show --subscription "$csub" -n "$rg" --query '{managedBy: managedBy}' -o json) &&
+    jq -e 'type == "object"' >/dev/null 2>&1 <<<"$out" || {
+    "$refuser" "couldnt read what manages $rg, the node resource group of $cluster"
+    return 1
+  }
+  owner=$(jq -r '.managedBy // ""' <<<"$out")
+  if ! guard_same_id "$owner" "$id"; then
+    "$refuser" "$rg is managed by ${owner:-nothing}, not $cluster"
+    return 1
+  fi
+  printf '%s\n%s\n%s\n%s\n' "$csub" "$rg" "$id" "$owner"
+}
+
+# guard_fixture_node_rg checks fixture_node_rg is the node resource group AKS manages for the fixture in subscription account,
+# proven again from the cluster before each delete there, see guard_node_rg_proof
+guard_fixture_node_rg() {
+  local p
+  if [[ -z ${fixture_node_rg:-} || -z ${fixture_name:-} || -z ${fixture_rg:-} ]]; then
+    refuse "the fixture's node resource group isnt known, so nothing in it can be checked"
+    return 1
+  fi
+  p=$(guard_node_rg_proof "$account" "$fixture_rg" "$fixture_name" refuse) || return 1
+  if ! guard_same_id "$(sed -n 1p <<<"$p")" "$account" || ! guard_same_id "$(sed -n 2p <<<"$p")" "$fixture_node_rg"; then
+    refuse "$fixture_node_rg in $account isnt the node resource group $fixture_name names, $(sed -n 2p <<<"$p") in $(sed -n 1p <<<"$p")"
+    return 1
+  fi
+}
+
 # guard_owned takes a resource id and checks its in the e2e group and tagged with the id of this run
 # it prints present when it is, gone when no such resource exists, and returns 1 with a reason for anything else
 guard_owned() {
@@ -49,7 +108,7 @@ guard_owned() {
   err=$(mktemp)
   # reading the run tag of the resource, a resource that isnt there is gone, any other failure is refused
   if ! tag=$(az resource show --subscription "$account" --ids "$id" --query 'tags."setdrift-e2e-run"' -o tsv 2>"$err"); then
-    if grep -qiE 'notfound|not found|could not be found' "$err"; then
+    if grep -qE "$e2e_az_gone" "$err"; then
       rm -f "$err"
       echo gone
       return 0
@@ -104,16 +163,22 @@ guard_aks_op() {
 #   probe         a health probe, its port, protocol and path
 #   nsg-rule      a rule of a network security group, its priority, direction, access, protocol, ports and prefixes
 # ids are compared in lower case, since Azure gives them in either
+# a resource's tags are compared but for the keys AKS itself stamps, those starting with a prefix of azure_managed_tag_prefixes, which AKS adds
+# to what was there before, like aks-managed-cluster-name on the fixture's node NSG, and which name no Service, every other key is compared,
+# k8s-azure-* and kubernetes.io-* included, since those can name a Service or claim of the run
+azure_managed_tag_prefixes="aks-managed-"
 
 # azure_inventory takes the json of az resource list, az network lb list and az network nsg list of one group, and prints its inventory, sorted
 azure_inventory() {
   local res=$1 lbs=$2 nsgs=$3
-  jq -cn --argjson res "$res" --argjson lbs "$lbs" --argjson nsgs "$nsgs" '
+  jq -cn --argjson res "$res" --argjson lbs "$lbs" --argjson nsgs "$nsgs" --arg managed "$azure_managed_tag_prefixes" '
     def l: if type == "string" then ascii_downcase else . end;
+    ($managed | split(" ") | map(select(. != ""))) as $mp |
+    def own_tags: (. // {}) | with_entries(select(.key as $k | any($mp[]; . as $p | $k | startswith($p)) | not));
     def ref: if . == null then null else (.id // null | l) end;
     def arr($a; $b): ([$a // empty] + ($b // []) | map(tostring) | sort);
     ($res[] | {key: "resource|\(.id | l)", kind: "resource", id: (.id | l), name: .name,
-      props: {type: (.type | l), sku: (.sku // null | if type == "object" then del(.capacity) else . end), tags: (.tags // {})}}),
+      props: {type: (.type | l), sku: (.sku // null | if type == "object" then del(.capacity) else . end), tags: (.tags | own_tags)}}),
     ($lbs[] | (.id | l) as $lb |
       ((.frontendIPConfigurations // [])[] | {key: "frontend-ip|\($lb)|\(.name)", kind: "frontend-ip", id: $lb, name: .name,
         props: {publicIp: (.publicIPAddress | ref), privateIp: (.privateIPAddress // null), subnet: (.subnet | ref)}}),
@@ -191,7 +256,7 @@ guard_fixture_owned() {
   fi
   err=$(mktemp)
   if ! tags=$(az resource show --subscription "$account" --ids "$id" --query tags -o json 2>"$err"); then
-    if grep -qiE 'notfound|not found|could not be found' "$err"; then
+    if grep -qE "$e2e_az_gone" "$err"; then
       rm -f "$err"
       echo gone
       return 0
@@ -318,7 +383,7 @@ guard_nsg_strip() {
   err=$(mktemp)
   # reading the rule and its etag again just before the change
   if ! out=$(az rest --method get --url "$rule_url" 2>"$err"); then
-    if grep -qiE 'notfound|not found|could not be found' "$err"; then
+    if grep -qE "$e2e_az_gone" "$err"; then
       rm -f "$err"
       echo gone
       return 0
@@ -390,7 +455,7 @@ guard_lb_part_strip() {
   err=$(mktemp)
   # reading the load balancer and its etag again just before the change
   if ! out=$(az rest --method get --url "$lb_url" 2>"$err"); then
-    if grep -qiE 'notfound|not found|could not be found' "$err"; then
+    if grep -qE "$e2e_az_gone" "$err"; then
       rm -f "$err"
       echo gone
       return 0
@@ -455,7 +520,7 @@ guard_delete() {
     state=$(guard_owned "$target") || return 1
     [[ $state == gone ]] && { say "already gone: $target"; return 0; }
     say "deleting $target"
-    az resource delete --subscription "$account" --ids "$target" --output none
+    E2E_CLI_DEADLINE=${E2E_CLI_DEADLINE:-1800} az resource delete --subscription "$account" --ids "$target" --output none
     ;;
   role-assignment)
     # an assignment id is the id of its scope followed by /providers/Microsoft.Authorization/roleAssignments/<name>
@@ -484,7 +549,7 @@ guard_delete() {
     err=$(mktemp)
     # reading what manages the group, a group that isnt there is gone, any other failure is refused
     if ! managed=$(az group show --subscription "$account" --name "$target" --query managedBy -o tsv 2>"$err"); then
-      if grep -qiE 'notfound|not found|could not be found' "$err"; then
+      if grep -qE "$e2e_az_gone" "$err"; then
         rm -f "$err"
         say "already gone: $target"
         return 0
@@ -496,21 +561,23 @@ guard_delete() {
     rm -f "$err"
     cluster="/subscriptions/$account/resourceGroups/$e2e_group/providers/Microsoft.ContainerService/managedClusters/$name"
     # checking the group is managed by the cluster of this run, so a group another cluster manages is refused
-    if [[ $(lower "$managed") != $(lower "$cluster") ]]; then
+    if ! guard_same_id "$managed" "$cluster"; then
       refuse "$target is managed by ${managed:-nothing}, not this run's cluster $name"
       return 1
     fi
     say "deleting node resource group $target"
-    az group delete --subscription "$account" --name "$target" --yes --output none
+    E2E_CLI_DEADLINE=${E2E_CLI_DEADLINE:-1800} az group delete --subscription "$account" --name "$target" --yes --output none
     ;;
   fixture-resource)
+    guard_fixture_node_rg || return 1
     guard_fixture_new "resource|$target" || return 1
     state=$(guard_fixture_owned "$target") || return 1
     [[ $state == gone ]] && { say "already gone: $target"; return 0; }
     say "deleting $target"
-    az resource delete --subscription "$account" --ids "$target" --output none
+    E2E_CLI_DEADLINE=${E2E_CLI_DEADLINE:-1800} az resource delete --subscription "$account" --ids "$target" --output none
     ;;
   fixture-lb-part)
+    guard_fixture_node_rg || return 1
     # the target is the load balancer's id, the part, rule, frontend-ip or probe, and its name, joined by |
     local lb part pname uid ok="" lbs out
     IFS='|' read -r lb part pname <<<"$target"
@@ -553,6 +620,7 @@ guard_delete() {
     [[ $out != gone ]] || say "already gone: $part $pname of ${lb##*/}"
     ;;
   fixture-nsg-rule)
+    guard_fixture_node_rg || return 1
     # the target is the security group's id and the rule's name, joined by |, a k8s-azure-lb_ rule that holds an address of a Service of this run
     local nsg rname out
     IFS='|' read -r nsg rname <<<"$target"
@@ -621,30 +689,13 @@ guard_gt_locked() {
 }
 
 # guard_gt_gone takes az's error file and says whether it names a resource that isnt there
-guard_gt_gone() { grep -qiE 'notfound|not found|could not be found' "$1"; }
+guard_gt_gone() { grep -qE "$e2e_az_gone" "$1"; }
 
-# guard_gt_fixture prints the subscription id and the node resource group of the fixture, read from the cluster itself
-# it refuses a cluster that isnt the one named, and a node resource group that isnt an MC_ group or is a group the e2e keeps
+# guard_gt_fixture prints the subscription id and the node resource group of the fixture, read from the cluster itself, see guard_node_rg_proof
 guard_gt_fixture() {
-  local out id rg sub want
-  out=$(az aks show --subscription "$gt_az_sub" -g "$gt_az_rg" -n "$gt_az_cluster" --query '{id: id, nodeResourceGroup: nodeResourceGroup}' -o json 2>/dev/null) || {
-    guard_gt_refuse "could not read $gt_az_cluster in $gt_az_rg to learn its node resource group"
-    return 1
-  }
-  id=$(jq -r '.id // ""' <<<"$out") rg=$(jq -r '.nodeResourceGroup // ""' <<<"$out")
-  sub=$(sed -n 's|^/subscriptions/\([0-9a-fA-F-]*\)/.*|\1|p' <<<"$id")
-  want="/subscriptions/$sub/resourcegroups/$gt_az_rg/providers/microsoft.containerservice/managedclusters/$gt_az_cluster"
-  # checking the answer is the cluster asked for, so a node group of another cluster is never taken
-  if [[ -z $sub || $(lower "$id") != $(lower "$want") ]]; then
-    guard_gt_refuse "az aks show answered with ${id:-no id}, not $gt_az_cluster in $gt_az_rg"
-    return 1
-  fi
-  local mc='^[Mm][Cc]_[A-Za-z0-9_.()-]+$'
-  if [[ ! $rg =~ $mc || $(lower "$rg") == $(lower "$gt_az_rg") || $(lower "$rg") == $(lower "$e2e_group") ]]; then
-    guard_gt_refuse "the node resource group of $gt_az_cluster is ${rg:-<none>}, not an MC_ group of its own"
-    return 1
-  fi
-  echo "$sub $rg"
+  local p
+  p=$(guard_node_rg_proof "$gt_az_sub" "$gt_az_rg" "$gt_az_cluster" guard_gt_refuse) || return 1
+  echo "$(sed -n 1p <<<"$p") $(sed -n 2p <<<"$p")"
 }
 
 # guard_gt_in_group takes an id, the subscription id and the node resource group, and checks the id is a resource of that one group

@@ -440,5 +440,62 @@ func TestTypeControllerNotRunning(t *testing.T) {
 	}
 }
 
+// check that two classes' parameters are the same either way round with their names in any case, AKS's skuname for skuName, Azure's storageaccounttype too, and not with another value, another name or one more
+func TestSameParams(t *testing.T) {
+	want := map[string]string{"skuName": "StandardSSD_LRS"}
+	for name, c := range map[string]struct {
+		got  map[string]string
+		same bool
+	}{
+		"as written":     {map[string]string{"skuName": "StandardSSD_LRS"}, true},
+		"lowercase":      {map[string]string{"skuname": "StandardSSD_LRS"}, true},
+		"another value":  {map[string]string{"skuname": "StandardSSD_ZRS"}, false},
+		"one more":       {map[string]string{"skuname": "StandardSSD_LRS", "networkAccessPolicy": "DenyAll"}, false},
+		"another name":   {map[string]string{"kind": "StandardSSD_LRS"}, false},
+		"none":           {nil, false},
+		"its other name": {map[string]string{"storageaccounttype": "StandardSSD_LRS"}, true},
+	} {
+		// either way round
+		if got, back := SameParams(c.got, want), SameParams(want, c.got); got != c.same || back != c.same {
+			t.Errorf("%s: %v, %v the other way", name, got, back)
+		}
+	}
+}
+
+// check that a parameter written twice in different cases with different values, skuName and skuname, can't be read, and the tier isn't taken to be the default
+func TestParamConflict(t *testing.T) {
+	params := map[string]string{"skuName": "Premium_ZRS", "skuname": "StandardSSD_LRS"}
+	for range 20 {
+		if v, ok := Param(params, "skuName"); ok || v != "" {
+			t.Fatalf("read %q", v)
+		}
+	}
+	if v, ok := Param(map[string]string{"skuName": "Premium_ZRS", "skuname": "Premium_ZRS"}, "skuName"); !ok || v != "Premium_ZRS" {
+		t.Errorf("the same value twice: %q %v", v, ok)
+	}
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tier, st := m.TierOf("disk.csi.azure.com", params); tier != "" || st != nil {
+		t.Errorf("read as %s", tier)
+	}
+	// the zone parameter, and Azure's skuName under its other name, either way round
+	for _, p := range []map[string]string{
+		{"type": "pd-balanced", "replication-type": "regional-pd", "Replication-Type": "none"},
+		{"skuName": "Premium_ZRS", "storageaccounttype": "Premium_LRS"},
+	} {
+		if tier, _ := m.TierOf("pd.csi.storage.gke.io", p); tier != "" {
+			t.Errorf("%v read as %s", p, tier)
+		}
+		if tier, _ := m.TierOf("disk.csi.azure.com", p); tier != "" {
+			t.Errorf("%v read as %s", p, tier)
+		}
+	}
+	if v, ok := Param(map[string]string{"skuName": "Premium_ZRS"}, "storageaccounttype"); !ok || v != "Premium_ZRS" {
+		t.Errorf("skuName read as storageaccounttype: %q %v", v, ok)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -1,9 +1,10 @@
-// writes a target profile from an export, for setdrift target-profile: what the cluster is, so a translation back to it gives it as it was
+// writes a target profile from an export, for setdrift target-profile: what the cluster is, so a translation back to it restores what the profile records
 // its objects part holds what a trip to another platform loses, the platform's own drivers, parameters, annotations and zone pins, read from the export, never remembered by a translation
 
 package translate
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -19,9 +20,12 @@ import (
 // defaultClassAnnotation marks a cluster's default StorageClass, which a translation to another platform takes off
 const defaultClassAnnotation = "storageclass.kubernetes.io/is-default-class"
 
+// betaDefaultClassAnnotation is the beta name of the same mark, which Kubernetes still reads as default, k8s.io/kubernetes pkg/volume/util/storageclass.go IsDefaultAnnotation
+const betaDefaultClassAnnotation = "storageclass.beta.kubernetes.io/is-default-class"
+
 // ProfileFor takes an export's objects, the platform the profile is for, its name and region, and gives back a target profile of the cluster
 // for the export's own platform its objects part holds what each object loses on a trip to another platform
-// for another platform it holds the classes an earlier version of SetDrift recorded for that platform, read once from the export's setdrift.io/source-class records
+// for another platform it holds only the platform, the export's objects say nothing of a cluster on another platform
 func ProfileFor(objs []*unstructured.Unstructured, from, d platform.Distribution, name, region string, m *capability.Map) (*targetprofile.Profile, error) {
 	pl := m.For(d)
 	if pl == nil {
@@ -33,23 +37,54 @@ func ProfileFor(objs []*unstructured.Unstructured, from, d platform.Distribution
 		raw[i] = o.Object
 	}
 	g := generator{m: m, d: d, ingress: capability.NewIngressFacts(raw), from: from}
+	// checking if the profile is for the export's own platform, if so each object is read as it is
+	// a profile for another platform holds nothing from the export's objects: what an earlier translation recorded on them is never read, each translation is source to destination
 	for _, o := range objs {
-		var set map[string]any
-		// checking if the profile is for the export's own platform, if so the object is read as it is, otherwise only the records of that platform are
-		if from == d {
-			set = g.own(o)
-		} else {
-			set = g.recorded(o)
+		if from != d {
+			break
 		}
-		if len(set) > 0 {
+		if set := g.own(o); len(set) > 0 {
 			p.Objects[objectKey(o)] = targetprofile.Object{Set: set}
 		}
 	}
-	// invoking exportVariant for the variant the export's classes show, its defined below
+	// invoking exportVariant for the variant the export's classes show, and exportLoadBalancerClass for the class its load balancers have, theyre defined below
 	if from == d {
 		p.Target.Variant = exportVariant(objs, pl)
+		p.Target.LoadBalancerClass = exportLoadBalancerClass(objs, d, m)
+		// checking if the Services' class is another kind of cluster's than the classes' drivers show, like Auto Mode's beside the EBS CSI add-on's driver, if so the Services say it better and the variant isn't guessed
+		if v := pl.Variant(p.Target.Variant); v != nil && p.Target.LoadBalancerClass != "" && p.Target.LoadBalancerClass != targetprofile.NoLoadBalancerClass &&
+			p.Target.LoadBalancerClass != cmp.Or(v.LoadBalancerClass, pl.Translate.LoadBalancer.Class) {
+			p.Target.Variant = ""
+		}
 	}
 	return p, nil
+}
+
+// exportLoadBalancerClass takes the export's objects and gives back the load balancer class its LoadBalancer Services all have, NoLoadBalancerClass when none has one, empty when they differ or there are none
+// a translation back writes it, so a Service the cluster's controller took by annotation, with no class, doesn't get a class only another kind of cluster serves
+// a class of a controller the platform doesn't serve, like MetalLB's or Tailscale's, isn't recorded, the profile names only the platform's own
+func exportLoadBalancerClass(objs []*unstructured.Unstructured, d platform.Distribution, m *capability.Map) string {
+	seen := map[string]bool{}
+	for _, o := range objs {
+		if o.GetKind() != "Service" || o.GetAPIVersion() != "v1" {
+			continue
+		}
+		typ, _, _ := unstructured.NestedString(o.Object, "spec", "type")
+		cls, _, _ := unstructured.NestedString(o.Object, "spec", "loadBalancerClass")
+		if typ == "LoadBalancer" || cls != "" {
+			seen[cmp.Or(cls, targetprofile.NoLoadBalancerClass)] = true
+		}
+	}
+	if len(seen) != 1 {
+		return ""
+	}
+	for cls := range seen {
+		// invoking LoadBalancerClassOwners for the platforms that serve it, its defined in pkg/capability/capability.go
+		if cls == targetprofile.NoLoadBalancerClass || slices.Contains(m.LoadBalancerClassOwners(cls), d) {
+			return cls
+		}
+	}
+	return ""
 }
 
 // generator holds what writing one profile needs, the capability map and the platform the profile is for
@@ -145,32 +180,6 @@ func (g generator) zonePins(o *unstructured.Unstructured, set map[string]any) {
 	}
 }
 
-// recorded takes a class of the export, and gives back the driver and parameters an earlier version of SetDrift recorded for the platform the profile is for, nothing when it recorded none
-func (g generator) recorded(o *unstructured.Unstructured) map[string]any {
-	field, params := "", ""
-	switch o.GroupVersionKind().GroupKind().String() {
-	case "StorageClass.storage.k8s.io":
-		field, params = "provisioner", "parameters"
-	case "VolumeSnapshotClass.snapshot.storage.k8s.io":
-		field, params = "driver", "parameters"
-	case "SecretProviderClass.secrets-store.csi.x-k8s.io":
-		field, params = "spec.provider", "spec.parameters"
-	default:
-		return nil
-	}
-	// invoking sourceOf to read the record by the field's own name, its defined in source.go
-	rec, ok := sourceOf(annotationsOf(o), field[strings.LastIndex(field, ".")+1:])
-	// checking if theres a record for this platform, if not the class isnt in the profile
-	if !ok || platform.Distribution(rec.Platform) != g.d {
-		return nil
-	}
-	set := map[string]any{field: rec.Value}
-	if len(rec.Parameters) > 0 {
-		set[params] = anyMap(rec.Parameters)
-	}
-	return set
-}
-
 // exportVariant takes the export's objects and its platform, and gives back the variant its StorageClasses show, empty for the platform's first
 // a variant is told by a provisioner only it writes, like EKS standard's ebs.csi.aws.com
 func exportVariant(objs []*unstructured.Unstructured, pl *capability.Platform) string {
@@ -184,6 +193,19 @@ func exportVariant(objs []*unstructured.Unstructured, pl *capability.Platform) s
 		}
 	}
 	return ""
+}
+
+// RecordedClasses takes an export's objects and gives back each one, Kind/namespace/name, that carries an earlier version's setdrift.io/source-class record
+// a profile never reads them, target-profile says they were ignored
+func RecordedClasses(objs []*unstructured.Unstructured) []string {
+	var out []string
+	for _, o := range objs {
+		if _, ok := annotationsOf(o)[capability.SourceClassAnnotation]; ok {
+			out = append(out, objectKey(o))
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // Copyright The SetDrift Authors

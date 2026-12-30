@@ -1,0 +1,9 @@
+# storage/aks-premium-v2-claim's source objects, applied in the case's own namespace
+# no Pod mounts the claim, and the class waits for a consumer, so no disk is ever made
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: shop-data}
+spec: {storageClassName: managed-csi-premium-v2, accessModes: [ReadWriteOnce], resources: {requests: {storage: 4Gi}}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

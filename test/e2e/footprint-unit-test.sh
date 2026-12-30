@@ -1165,6 +1165,11 @@ set -euo pipefail
 source "$1"
 source "$2"
 say() { :; }
+# a kubectl that never makes its socket, as a program, since the proxy runs the program, not a function
+mkdir -p "$3.bin"
+printf '#!/bin/sh\nexec sleep 60\n' >"$3.bin/kubectl"
+chmod +x "$3.bin/kubectl"
+PATH=$3.bin:$PATH
 kubectl() { sleep 60; }
 fp_collect() { fp_proxy_up; }
 fp_dir=$3 fp_context=kind-shop fp_proxy_pid="" fp_sock=""
@@ -1436,6 +1441,28 @@ expect "a begin that fails forgets the earlier session's pointer" sh -c "test $r
 rc=0; end_138 || rc=$?
 expect "and its end fails on its own folder, never passing on the earlier session's data" sh -c "test $rc = 1 && grep -q 'no run.json or begin inventory' '$tmp/end.err' && ! grep -q 'within budget' '$tmp/end.err' && test ! -e '$a2/footprint.json'"
 rm -f "$ptr"
+
+say "run.env is read as text, never run"
+# fp_load and fp_env_ok from footprint.sh, run on files written here
+# envload prints the settings fp_load read, or refused; it fails when the functions can't be found, so no case passes on a missing fp_load
+envload() {
+  bash -c 'eval "$(awk "/^fp_env_ok\\(\\) /,/^}/" "$1")"; eval "$(awk "/^fp_load\\(\\) /,/^}/" "$1")"
+    declare -F fp_load fp_env_ok >/dev/null || exit 9
+    fp_dir=$2; if fp_load; then echo "$fp_context|$fp_namespaces|$fp_session"; else echo refused; fi' _ "$here/footprint.sh" "$1"
+}
+mkdir -p "$tmp/env"
+printf 'fp_context=kind-shop\nfp_namespaces=setdrift,setdrift-agent\nfp_cloud=kind\nfp_cluster=arn:aws:eks:us-east-1:111111111111:cluster/setdrift-e2e-1\nfp_session=20261230T120000Z-1-2\n' >"$tmp/env/run.env"
+expect "begin's settings read back as they were, a comma, colons and a slash in them" test "$(envload "$tmp/env")" = 'kind-shop|setdrift,setdrift-agent|20261230T120000Z-1-2'
+printf 'fp_context=kind-shop\nPATH=/nowhere\n' >"$tmp/env/run.env"
+expect "a line naming another variable refuses the whole file, nothing set from it" test "$(envload "$tmp/env")" = refused
+printf 'fp_context=$(touch %s)\n' "$tmp/env/ran" >"$tmp/env/run.env"
+env_out=$(envload "$tmp/env")
+expect "a value with a command in it reads as no settings, and never runs" sh -c "test '$env_out' = refused && test ! -e '$tmp/env/ran'"
+printf 'fp_context=kind-shop\nfp_namespaces=setdrift\\,setdrift-agent\n' >"$tmp/env/run.env"
+expect "and so does a value bash 3.2's printf %q escaped, which an earlier begin wrote" test "$(envload "$tmp/env")" = refused
+rc=0
+fp begin --context 'kind shop' --namespaces setdrift --keep "$tmp/runs/kind-env-$(stamp 94)" --cloud kind 2>"$tmp/env.err" || rc=$?
+expect "begin refuses a context run.env can't hold as it is, before it reads the cluster" sh -c "test $rc = 2 && grep -q \"has a character\" '$tmp/env.err' && test ! -e '$tmp/runs/kind-env-$(stamp 94)'"
 
 say "a sampler whose run ended without stopping it"
 bud 'pods: 3\n'

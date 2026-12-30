@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tests e2e-lib.sh without a cluster or a cloud, with stand-in commands that fail on cue
-# it checks retry by class, its fast fail on errors no retry fixes, its deadline, the retried download of a pinned input, stdin kept for every try, the trap order and masking
+# it checks a cloud read that fails is never read as gone, in e2e_read, e2e_none_left, cluster.sh, aks.sh, gke.sh, agent.sh, matrix-steps.sh and split-steps.sh,
+# retry by class, its fast fail on errors no retry fixes, its deadline, the retried download of a pinned input, stdin kept for every try, the trap order and masking
 #
 #   e2e-lib-test.sh   prints ok or FAILED for each case, and exits 1 when any failed
 set -euo pipefail
@@ -38,6 +39,12 @@ flaky() {
   [[ $* == *-f\ -* ]] && cat >"$scratch/input.$try"
   if ((try <= n)); then echo "$ERR" >&2; return 1; fi
   echo 'done'
+}
+# sh_not takes a command and succeeds when it fails for a reason of its own, never for a function or command it couldnt find
+sh_not() {
+  local out
+  out=$("$@" 2>&1) && return 1
+  ! grep -q "command not found" <<<"$out"
 }
 # tries prints how many times flaky ran, and starts the count again
 tries() { cat "$scratch/tries"; rm -f "$scratch/tries"; }
@@ -83,8 +90,8 @@ expect "and the input wasnt empty" test -s "$scratch/input.2"
 tries >/dev/null
 expect "e2e_reads_stdin finds -f -" e2e_reads_stdin kubectl apply -f -
 expect "e2e_reads_stdin finds --filename=-" e2e_reads_stdin kubectl apply --filename=-
-# not takes a command and succeeds when it fails
-not() { ! "$@"; }
+# not takes a command and succeeds when it fails, as sh_not
+not() { sh_not "$@"; }
 expect "e2e_reads_stdin skips a file" not e2e_reads_stdin kubectl apply -f x.yaml
 
 # a pinned input whose download meets a GitHub 503 is fetched again until it lands, and a 404 fails at once with nothing left behind
@@ -276,8 +283,8 @@ echo $$ >"$locks/race/pid"
 expect "a live holder keeps its lock" not env XDG_CACHE_HOME="$scratch/cache" bash "$scratch/taker.sh"
 expect "e2e_unlock leaves a lock this run doesnt hold" bash -c "say() { :; }; source '$here/e2e-lib.sh'; e2e_lock_dir='$locks/race'; echo 1 >'$locks/race/pid'; e2e_unlock; test -d '$locks/race'"
 # a lock folder with no pid yet is held for e2e_lock_grace, 60 seconds, the grace lock_held in testclusters.sh gives it too, then taken over
-# ago takes seconds and prints that time ago for touch -t, BSD date then GNU date
-ago() { date -v-"$1"S +%Y%m%d%H%M.%S 2>/dev/null || date -d "-$1 sec" +%Y%m%d%H%M.%S; }
+# ago takes seconds and prints that time ago for touch -t, GNU date then BSD date, since GNU and uutils take some BSD flags with another meaning
+ago() { date -d "-$1 sec" +%Y%m%d%H%M.%S 2>/dev/null || date -v-"$1"S +%Y%m%d%H%M.%S; }
 rm -rf "$locks"
 mkdir -p "$locks/race"
 touch -t "$(ago 30)" "$locks/race"
@@ -308,8 +315,19 @@ for _ in 1 2 3 4 5; do
 done
 expect "one of 16 racers makes a folder with e2e_mkdir_once" test "$mk_ok" = 1
 expect "e2e_mkdir_once fails on a folder already there" not e2e_mkdir_once "$scratch/once"
-# every test and set of a lock in the library goes through e2e_mkdir_once, never a bare mkdir
-expect "the library takes no lock with a bare mkdir" not grep -nE '(^|[^_])mkdir "\$(dir|1)' "$here/e2e-lib.sh"
+# every test and set of a lock in the e2e scripts goes through e2e_mkdir_once, never a bare mkdir, which is the only use of a mkdir without -p,
+# so any mkdir without -p in a script that isn't a test fails this, the comments aside
+bare_mkdirs() {
+  find "$here" -name '*.sh' ! -name '*-test.sh' -exec grep -nHE '(^|[^_[:alnum:]-])mkdir( |$)' {} + |
+    grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' | sed -E 's/(^|[^_[:alnum:]-])mkdir +-p( |$)/\1mkdir_p\2/g' | grep -E '(^|[^_[:alnum:]-])mkdir( |$)' || true
+}
+expect "no e2e script takes a lock with a bare mkdir" test -z "$(bare_mkdirs)"
+# the check sees a bare mkdir, so it would catch one
+bare_seen() { printf 'gt_locked() {\n  mkdir "$lock" || return 2\n}\n' >"$scratch/bare-lock.sh"; [[ $(here=$scratch bare_mkdirs) == *bare-lock.sh* ]]; }
+expect "the bare mkdir check finds a lock taken with mkdir" bare_seen
+# a line that makes a folder with -p as well doesnt hide a bare mkdir after it
+bare_after_p() { printf 'mkdir -p "$work" && mkdir "$lock"\n' >"$scratch/bare-after.sh"; [[ $(here=$scratch bare_mkdirs) == *bare-after.sh* ]]; }
+expect "the bare mkdir check finds a bare mkdir after a mkdir -p" bare_after_p
 
 # the class of an EKS cluster's NLB is the one it serves, a standard cluster with the AWS Load Balancer Controller its, Auto Mode's otherwise
 # kubectl stands in for the cluster's CRDs and CSIDrivers, named in FAKE_CRDS, failing when FAKE_CRDS is fail, or on the one in FAKE_CRD_FAIL alone
@@ -318,6 +336,8 @@ kubectl() {
   [[ -n ${FAKE_CRD_FAIL:-} && " $* " == *" get "*" $FAKE_CRD_FAIL "* ]] && return 1
   local crd
   for crd in ${FAKE_CRDS:-}; do [[ " $* " == *" get crd $crd "* || " $* " == *" get csidriver $crd "* ]] && echo "x/$crd"; done
+  # the list of every CSIDriver, which the pick names when it finds neither EBS one
+  if [[ " $* " == *" get csidriver -o name "* ]]; then for crd in ${FAKE_CSIDRIVERS:-}; do echo "csidriver.storage.k8s.io/$crd"; done; fi
   return 0
 }
 expect "a cluster with the AWS Load Balancer Controller and no Auto Mode gets its class" \
@@ -334,6 +354,13 @@ expect "a cluster with the EBS CSI driver's CSIDriver gets its provisioner" test
 expect "a cluster with Auto Mode's CSIDriver gets Auto Mode's provisioner" test "$(FAKE_CRDS=ebs.csi.eks.amazonaws.com e2e_eks_ebs_provisioner shop)" = ebs.csi.eks.amazonaws.com
 ebs_none() { ! FAKE_CRDS=nodeclasses.eks.amazonaws.com e2e_eks_ebs_provisioner shop >/dev/null 2>&1; }
 expect "a cluster with neither CSIDriver fails the pick, even with Auto Mode's NodeClass CRD, it never falls back" ebs_none
+ebs_none_says() {
+  local out
+  out=$(FAKE_CRDS=nodeclasses.eks.amazonaws.com FAKE_CSIDRIVERS="efs.csi.aws.com secrets-store.csi.k8s.io" e2e_eks_ebs_provisioner shop 2>&1 >/dev/null) || true
+  grep -q "the CSIDrivers it has are: efs.csi.aws.com secrets-store.csi.k8s.io" <<<"$out" &&
+    grep -q "a per-run EKS Auto Mode cluster may not show ebs.csi.eks.amazonaws.com as a CSIDriver object" <<<"$out"
+}
+expect "with neither, the pick names the CSIDrivers it found and says an Auto Mode cluster may not show its own" ebs_none_says
 ebs_both() { ! FAKE_CRDS="ebs.csi.aws.com ebs.csi.eks.amazonaws.com" e2e_eks_ebs_provisioner shop >/dev/null 2>&1; }
 expect "a cluster with both CSIDrivers fails the pick" ebs_both
 ebs_csi_unread() { ! FAKE_CRDS=ebs.csi.eks.amazonaws.com FAKE_CRD_FAIL=ebs.csi.aws.com e2e_eks_ebs_provisioner shop >/dev/null 2>&1; }
@@ -377,8 +404,274 @@ expect "a hung cloud call is cut by its deadline and fails" cut_within e2e_deadl
 expect "a quick cloud call passes through its deadline with its answer" test "$(PATH="$scratch/bin:$PATH" e2e_deadline quickcloud)" = answered
 deadline_status() { local rc=0; e2e_deadline false || rc=$?; ((rc == 1)); }
 expect "a cloud call's own failure keeps its status" deadline_status
-no_timeout() { ! PATH=/nonexistent "$BASH" -c 'source "$1"; e2e_deadline true' _ "$here/e2e-lib.sh" 2>/dev/null; }
-expect "without timeout or gtimeout a cloud call fails, never runs without a deadline" no_timeout
+# with neither timeout nor gtimeout a cloud call still runs, with a warning, since a cleanup's delete that never runs leaves what it should remove
+mkdir -p "$scratch/bare"
+printf '#!/bin/sh\necho answered\n' >"$scratch/bare/shopcloud"
+chmod +x "$scratch/bare/shopcloud"
+no_timeout() {
+  local out
+  out=$(PATH="$scratch/bare" "$BASH" -c 'source "$1"; e2e_deadline shopcloud' _ "$here/e2e-lib.sh" 2>"$scratch/bare.err") &&
+    test "$out" = answered && grep -q "WARNING: neither timeout nor gtimeout is installed, so shopcloud runs with no deadline" "$scratch/bare.err"
+}
+expect "without timeout or gtimeout a cloud call still runs, with a warning" no_timeout
+# e2e_bound_clis gives az, aws, gcloud and eksctl a deadline as functions of their names, so a call with no e2e_deadline of its own is bounded too
+bound_cut() {
+  local cli=$1 rc=0 start
+  start=$(date +%s)
+  (
+    E2E_KUBE_DEADLINE=2 e2e_bound_clis 2
+    ln -sf "$scratch/bin/hungcloud" "$scratch/bin/$cli"
+    PATH="$scratch/bin:$PATH" "$cli" list >/dev/null 2>&1
+  ) || rc=$?
+  rm -f "$scratch/bin/$cli"
+  ((rc != 0 && $(date +%s) - start < 10))
+}
+for c in az aws gcloud eksctl kubectl helm; do expect "a hung $c call with no deadline of its own is cut by the one e2e_bound_clis set" bound_cut "$c"; done
+# cluster.sh, the per-run EKS cluster, keeps its own aws, which runs under a deadline too
+cluster_aws_cut() {
+  local rc=0 start
+  start=$(date +%s)
+  (
+    export region=us-east-2
+    eval "$(grep '^aws()' "$here/cluster.sh")"
+    ln -sf "$scratch/bin/hungcloud" "$scratch/bin/aws"
+    PATH="$scratch/bin:$PATH" E2E_CLI_DEADLINE=2 aws cloudformation describe-stacks >/dev/null 2>&1
+  ) || rc=$?
+  rm -f "$scratch/bin/aws"
+  ((rc != 0 && $(date +%s) - start < 10))
+}
+expect "a hung aws call of cluster.sh is cut by its deadline" cluster_aws_cut
+# cluster.sh's background deploy runs its aws through e2e_bash, which keeps the region and the deadline of its aws
+cluster_bg_cut() {
+  local rc=0 start
+  start=$(date +%s)
+  (
+    region=us-east-2
+    eval "$(grep '^aws()' "$here/cluster.sh")"
+    ln -sf "$scratch/bin/hungcloud" "$scratch/bin/aws"
+    export region
+    PATH="$scratch/bin:$PATH" E2E_CLI_DEADLINE=2 e2e_bash -c 'set -e; aws cloudformation describe-stacks' >/dev/null 2>&1
+  ) || rc=$?
+  rm -f "$scratch/bin/aws"
+  ((rc != 0 && rc != 127 && $(date +%s) - start < 10))
+}
+expect "a hung aws call of cluster.sh's background deploy is cut by its deadline" cluster_bg_cut
+# a call read into a variable returns at its deadline, though a program it started, which holds the pipe, ignores TERM
+printf '#!/usr/bin/env bash\n(trap "" TERM; exec sleep 40) &\nwait\n' >"$scratch/bin/wrappercloud"
+chmod +x "$scratch/bin/wrappercloud"
+captured_cut() {
+  local rc=0 start out
+  start=$(date +%s)
+  out=$(PATH="$scratch/bin:$PATH" E2E_CLI_DEADLINE=2 e2e_timed "$1" list 2>/dev/null) || rc=$?
+  ((rc != 0 && $(date +%s) - start < 15))
+}
+expect "a captured call is cut with all it started" captured_cut wrappercloud
+expect "a captured call of a wrapper that waits on its program is cut with it" captured_cut hungcloud
+# a status of 124 or 137 that comes before the limit, a program's own or the OOM killer's, isn't a cut, so retry never takes it for one
+not_a_cut() {
+  local rc=0
+  e2e_timed sh -c "$1" 2>"$scratch/notcut.err" || rc=$?
+  ((rc == $2)) && ! grep -q "took over" "$scratch/notcut.err"
+}
+expect "a program killed before its limit isn't counted as cut" not_a_cut 'kill -KILL $$' 137
+expect "nor one that exits 124 itself" not_a_cut 'exit 124' 124
+# a walk of the process tree that ends past the deadline, as under load, still cuts the call at it, with 124, and leaves nothing running
+# the stand-in pgrep takes 0.35 seconds a call, so the second walk of a 3 second limit ends past it, and a cut with no time left is at once
+mkdir -p "$scratch/slowwalk"
+printf '#!/usr/bin/env bash\nsleep 0.35\nexec %s "$@"\n' "$(type -P pgrep)" >"$scratch/slowwalk/pgrep"
+chmod +x "$scratch/slowwalk/pgrep"
+slow_walk_cut() {
+  local rc=0 start out took
+  start=$(date +%s)
+  out=$(PATH="$scratch/slowwalk:$PATH" E2E_CLI_DEADLINE=$1 e2e_timed sleep 37 2>&1) || rc=$?
+  took=$(($(date +%s) - start))
+  ((rc == 124 && took >= $1 && took < $1 + 8)) && [[ $out == *"took over $1s"* ]] && ! pgrep -f "^sleep 37$" >/dev/null
+}
+for l in 2 3 4; do expect "a call whose tree walk runs past its ${l}s deadline is still cut at it, with nothing left" slow_walk_cut "$l"; done
+# the bare runner, with limits that land mid-walk, every one cut with 124 and none left running
+slow_walk_runner() {
+  local l rc pids=() bad=0
+  for l in 1.2 1.5 1.7 2.1 2.4 2.6 2.9 3.3; do
+    PATH="$scratch/slowwalk:$PATH" perl -e "$e2e_tree_runner" -- "$l" sleep 38 2>/dev/null &
+    pids+=("$!")
+  done
+  for l in "${pids[@]}"; do rc=0; wait "$l" || rc=$?; ((rc == 124)) || bad=$((bad + 1)); done
+  ((bad == 0)) && ! pgrep -f "^sleep 38$" >/dev/null
+}
+expect "a runner whose walk runs past its deadline cuts at it, at any phase of the walk" slow_walk_runner
+# a limit of 0, below 0 or not a number is refused before the program runs, since 0 disarms the alarm and timeout, and below 0 kills perl
+bad_limit() {
+  local rc=0
+  E2E_CLI_DEADLINE=$1 e2e_timed touch "$scratch/ran" 2>"$scratch/bad.err" || rc=$?
+  ((rc == 125)) && [[ ! -e $scratch/ran ]] && grep -q "must be a whole number of seconds over 0" "$scratch/bad.err"
+}
+for l in 0 -3 1.5 x; do expect "a deadline of '$l' is refused before the call runs" bad_limit "$l"; done
+runner_bad_limit() { local rc=0; perl -e "$e2e_tree_runner" -- "$1" touch "$scratch/ran" 2>/dev/null || rc=$?; ((rc == 125)) && [[ ! -e $scratch/ran ]]; }
+for l in 0 0.001 -1 x; do expect "the runner refuses a limit of '$l'" runner_bad_limit "$l"; done
+watchdog_bad_limit() { local rc=0; (e2e_watchdog "$1") 2>/dev/null || rc=$?; ((rc == 1)); }
+for l in 0 -5; do expect "the watchdog refuses a limit of '$l' and never starts" watchdog_bad_limit "$l"; done
+
+missing_says() { local rc=0; e2e_timed shop-missing-cli 2>"$scratch/missing.err" || rc=$?; ((rc == 127)) && grep -q "shop-missing-cli" "$scratch/missing.err"; }
+expect "a program that isn't installed fails 127 and says so" missing_says
+quick_status() { local rc=0; e2e_timed sh -c 'exit 7' || rc=$?; ((rc == 7)) && test "$(echo shop | e2e_timed cat)" = shop; }
+expect "a bounded call keeps the program's status and its input" quick_status
+# the cleanup's teardown snapshot, a setdrift export, is cut by its deadline, so a hung export never holds the cleanup
+snapshot_cut() {
+  local rc=0 start
+  start=$(date +%s)
+  (
+    kubectl() { return 0; }
+    e2e_ctx=shop e2e_keep=$scratch/keep E2E_SETDRIFT_BIN=$scratch/bin/hungcloud E2E_SNAPSHOT_DEADLINE=2 e2e_snapshot 2>/dev/null
+  ) || rc=$?
+  ((rc == 0 && $(date +%s) - start < 10)) && grep -q "took over 2s" "$scratch/keep/teardown/export.log"
+}
+expect "a hung teardown snapshot is cut by its deadline, and the cleanup goes on" snapshot_cut
+# a call longer by design sets E2E_CLI_DEADLINE for itself and runs past the default
+printf '#!/usr/bin/env bash\nsleep 3\necho done\n' >"$scratch/bin/slowcloud"
+chmod +x "$scratch/bin/slowcloud"
+long_call() {
+  local out
+  out=$(
+    e2e_bound_clis 1
+    ln -sf "$scratch/bin/slowcloud" "$scratch/bin/az"
+    PATH="$scratch/bin:$PATH" E2E_CLI_DEADLINE=8 az aks stop 2>/dev/null
+  )
+  rm -f "$scratch/bin/az"
+  test "$out" = "done"
+}
+expect "a call that sets a longer deadline runs past the default" long_call
+# kubectl and helm get the longer of the cloud limit and E2E_KUBE_DEADLINE, so a helm --wait that fits in it isn't cut
+kube_floor() {
+  local out
+  out=$(
+    E2E_KUBE_DEADLINE=8 e2e_bound_clis 1
+    ln -sf "$scratch/bin/slowcloud" "$scratch/bin/helm"
+    PATH="$scratch/bin:$PATH" helm uninstall shop 2>/dev/null
+  )
+  rm -f "$scratch/bin/helm"
+  test "$out" = "done" && test "$(e2e_bound_clis 900; echo "$e2e_kube_limit")" = 900
+}
+expect "kubectl and helm get the longer of the two limits" kube_floor
+# ctrl-c is a signal to the run's process group, which a bounded call must be in, and a cleanup's call must outlive it
+# int_group takes what SHIELD_BEGINS is and a script, sends INT to the script's group 2 seconds in, and prints how long the script took
+int_group() {
+  python3 -I - "$BASH" "$1" "$here/e2e-lib.sh" "$scratch" <<'PY'
+import os, signal, subprocess, sys, time
+start = time.time()
+p = subprocess.Popen(sys.argv[1:], start_new_session=True,
+                     preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL), stderr=subprocess.DEVNULL)
+time.sleep(2)
+os.killpg(p.pid, signal.SIGINT)
+p.wait()
+print(int(time.time() - start))
+PY
+}
+mkdir -p "$scratch/int"
+printf '#!/usr/bin/env bash\nexec sleep "${FAKE_SLEEP:-25}"\n' >"$scratch/int/kubectl"
+chmod +x "$scratch/int/kubectl"
+cat >"$scratch/int.sh" <<'SH'
+set -euo pipefail
+source "$1"
+PATH=$2/int:$PATH
+e2e_bound_clis 60
+cleanup() { local rc=$?; : >"$cleaned"; exit "$rc"; }
+cleaned=$2/int.cleaned
+e2e_traps cleanup
+kubectl get nodes
+e2e_done=1
+SH
+int_reaches_call() {
+  local took
+  rm -f "$scratch/int.cleaned"
+  took=$(int_group "$scratch/int.sh")
+  [[ -f $scratch/int.cleaned ]] && ((took < 10))
+}
+expect "ctrl-c reaches a bounded call, and the cleanup starts at once" int_reaches_call
+# a call that ignores ctrl-c is still cut at its deadline, which the ctrl-c must not drop, and isn't tried again, so the cleanup starts then
+mkdir -p "$scratch/deaf" "$scratch/wrap"
+printf '#!/usr/bin/env bash\necho x >>"$FAKE_CALLS"\ntrap "" INT\nsleep 30\n' >"$scratch/deaf/aws"
+# a wrapper whose helper ignores ctrl-c, as a background job does, and holds the pipe once the wrapper ends
+printf '#!/usr/bin/env bash\necho x >>"$FAKE_CALLS"\nsleep 30 &\nwait\n' >"$scratch/wrap/aws"
+chmod +x "$scratch/deaf/aws" "$scratch/wrap/aws"
+cat >"$scratch/deaf.sh" <<'SH'
+set -euo pipefail
+source "$1"
+PATH=$2/$FAKE_DIR:$PATH
+E2E_RETRY_FIRST_PAUSE=0
+e2e_bound_clis 6
+cleanup() { local rc=$?; : >"$cleaned"; exit "$rc"; }
+cleaned=$2/deaf.cleaned
+e2e_traps cleanup
+id=$(retry aws 300 -- aws sts get-caller-identity)
+e2e_done=1
+SH
+int_keeps_deadline() {
+  local took
+  rm -f "$scratch/deaf.cleaned" "$scratch/deaf.calls"
+  took=$(FAKE_DIR=$1 FAKE_CALLS=$scratch/deaf.calls int_group "$scratch/deaf.sh")
+  [[ -f $scratch/deaf.cleaned ]] && ((took >= $2 && took < $3)) && test "$(wc -l <"$scratch/deaf.calls" | tr -d ' ')" = 1
+}
+expect "a call that ignores ctrl-c is cut at its deadline after one, and not tried again" int_keeps_deadline deaf 6 10
+expect "a wrapper's helper that ignores ctrl-c is stopped with it" int_keeps_deadline wrap 0 6
+cat >"$scratch/shield.sh" <<'SH'
+set -euo pipefail
+source "$1"
+PATH=$2/int:$PATH
+# longer than the 2 seconds to the ctrl-c and timeout's 10 seconds to a kill, so a call it reached never ends by itself
+export FAKE_SLEEP=15
+e2e_bound_clis 60
+own() { kubectl delete pod shop; }
+child() { "$BASH" -c 'source "$1"; e2e_timed kubectl delete pod cart' _ "$lib"; }
+cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  ${SHIELD_BEGINS:-e2e_cleanup_begins}
+  "$SHIELD_CALL" && : >"$shield_done"
+  exit 0
+}
+lib=$1 shield_done=$2/shield.done
+e2e_traps cleanup
+e2e_done=1
+SH
+cleanup_outlives_int() {
+  rm -f "$scratch/shield.done"
+  SHIELD_BEGINS=$1 SHIELD_CALL=$2 int_group "$scratch/shield.sh" >/dev/null
+  [[ -f $scratch/shield.done ]]
+}
+expect "a second ctrl-c never cuts a cleanup's call" cleanup_outlives_int e2e_cleanup_begins own
+expect "nor one of a script the cleanup runs" cleanup_outlives_int e2e_cleanup_begins child
+expect "nor a call of an EXIT trap that skips e2e_cleanup_begins" cleanup_outlives_int : own
+spare_removed() {
+  local f
+  f=$("$BASH" -c 'source "$1"; c() { exit 0; }; e2e_traps c; e2e_spare 1; echo "$e2e_spare_file"' _ "$here/e2e-lib.sh")
+  [[ -n $f && ! -e $f ]]
+}
+expect "a run's EXIT trap removes its spare file" spare_removed
+# a generated script, like RESTORE.md's steps, keeps the deadlines through e2e_bash
+bash_bounded() {
+  local rc=0 start
+  start=$(date +%s)
+  (
+    E2E_KUBE_DEADLINE=2 e2e_bound_clis 2
+    ln -sf "$scratch/bin/hungcloud" "$scratch/bin/kubectl"
+    PATH="$scratch/bin:$PATH" e2e_bash -ec 'kubectl get nodes' >/dev/null 2>&1
+  ) || rc=$?
+  rm -f "$scratch/bin/kubectl"
+  ((rc != 0 && rc != 127 && $(date +%s) - start < 10))
+}
+expect "a hung call of a generated script is cut through e2e_bash" bash_bounded
+# a bounded script's own function of a CLI's name never counts as the program being installed
+function_is_not_installed() { ! ( shopcli() { :; }; e2e_tools_ready shopcli 2>/dev/null ); }
+expect "the check never takes a shell function for an installed program" function_is_not_installed
+# a stand-in a test defined, or the region wrapper of cluster.sh, is never replaced
+keeps_function() { test "$(az() { echo stand-in; }; e2e_bound_clis 2; az)" = stand-in; }
+expect "e2e_bound_clis never replaces a function of the same name" keeps_function
+# every cleanup bounds its cloud calls, an hour by default, the run's own limit when it set one
+cleanup_bounds() {
+  test "$(unset -f az aws gcloud eksctl; e2e_cli_limit=""; e2e_cleanup_begins 2>/dev/null; type -t gcloud; echo "$e2e_cli_limit")" = "$(printf 'function\n3600')" &&
+    test "$(unset -f az aws gcloud eksctl; e2e_bound_clis 120; e2e_cleanup_begins 2>/dev/null; type -t az; echo "$e2e_cli_limit")" = "$(printf 'function\n120')"
+}
+expect "a cleanup gives every cloud call a deadline, keeping the run's own limit" cleanup_bounds
 # fx_aws, the fixture sweep's aws, runs under the deadline
 fx_aws_cut() {
   local rc=0 start
@@ -412,23 +705,86 @@ fx_list_cut() {
 expect "a hung gcloud list of the fixture sweep is cut by its deadline" fx_list_cut gcloud fx_gcp_found "$scratch/rec"
 expect "a hung az resource list of the fixture inventory is cut by its deadline" fx_list_cut az fx_azure_inventory
 
+# a call the deadline cut is retried once with a fresh deadline, never more, a delete being safe to run again
+# cutter counts its tries in scratch/cuts and says what e2e_deadline says on a cut, succeeding on try FAKE_CUT_OK when set
+cutter() {
+  local n
+  n=$(( $(cat "$scratch/cuts" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" >"$scratch/cuts"
+  [[ $n == "${FAKE_CUT_OK:-}" ]] && return 0
+  echo "FAILED: gcloud took over 2s and was stopped: gcloud compute disks delete" >&2
+  return 124
+}
+cut_twice() { rm -f "$scratch/cuts"; ! retry "$1" "${2:-300}" -- cutter 2>/dev/null && test "$(cat "$scratch/cuts")" = 2; }
+for c in gcloud aws az kube helm fetch none; do expect "a call of the $c class cut twice is tried twice, then fails" cut_twice "$c"; done
+expect "a cut is tried once more even past the retry's own time" cut_twice az 0
+cut_then_ok() { rm -f "$scratch/cuts"; FAKE_CUT_OK=2 retry gcloud 300 -- cutter 2>/dev/null && test "$(cat "$scratch/cuts")" = 2; }
+expect "a call cut once and then answered passes" cut_then_ok
+# the fixture sweep's aws delete, hung, is cut, tried once more and fails, so the leftover stays for the end check to fail loudly
+printf '#!/usr/bin/env bash\necho x >>"$FAKE_CALLS"\nsleep 300\n' >"$scratch/bin/countcloud"
+chmod +x "$scratch/bin/countcloud"
+aws_delete_retried_once() {
+  local rc=0
+  rm -f "$scratch/aws.calls"
+  (
+    source "$here/fixture-cloud.sh"
+    fx_region=us-east-2 fx_profile=""
+    ln -sf "$scratch/bin/countcloud" "$scratch/bin/aws"
+    PATH="$scratch/bin:$PATH" FAKE_CALLS="$scratch/aws.calls" E2E_CLI_DEADLINE=2 fx_aws_delete vol-0run >/dev/null 2>&1
+  ) || rc=$?
+  rm -f "$scratch/bin/aws"
+  ((rc != 0)) && test "$(wc -l <"$scratch/aws.calls" | tr -d ' ')" = 2
+}
+expect "a hung aws delete of the sweep is cut, tried once more, and fails" aws_delete_retried_once
+# a run checks for timeout and every program it and its cleanup call before it makes anything
+expect "with timeout and the programs installed the check passes" e2e_tools_ready bash sleep
+no_deadline_tool() { ! PATH=/nonexistent "$BASH" -c 'source "$1"; e2e_tools_ready' _ "$here/e2e-lib.sh" 2>/dev/null; }
+expect "without timeout or gtimeout the check fails" no_deadline_tool
+names_missing() { ! e2e_tools_ready bash shop-missing-cli 2>"$scratch/tools.err" && grep -q "shop-missing-cli" "$scratch/tools.err" && ! grep -q "bash" "$scratch/tools.err"; }
+expect "the check fails naming each missing program, and only those" names_missing
+# every bounded call runs under perl and walks its tree with pgrep, so the check names them too
+no_perl() {
+  mkdir -p "$scratch/noperl"
+  ln -sf "$(command -v timeout || command -v gtimeout)" "$scratch/noperl/timeout"
+  ln -sf "$(command -v pgrep)" "$scratch/noperl/pgrep"
+  ! PATH="$scratch/noperl" "$BASH" -c 'source "$1"; e2e_tools_ready' _ "$here/e2e-lib.sh" 2>"$scratch/noperl.err" &&
+    grep -q "isn't installed.*perl" "$scratch/noperl.err" && ! grep -q pgrep "$scratch/noperl.err"
+}
+expect "without perl the check fails naming it" no_perl
+
 # the watchdog, past its limit, stops a run hung on a cloud call, and its cleanup still sweeps, then downs
+# caffeinate stands in for the Mac's, living while the run it watches does, so a watchdog that stops it is seen
+printf '#!/usr/bin/env bash\nwhile (($#)); do [[ $1 == -w ]] && w=$2; shift; done\nwhile kill -0 "$w" 2>/dev/null; do sleep 1; done\n' >"$scratch/bin/caffeinate"
+chmod +x "$scratch/bin/caffeinate"
 cat >"$scratch/run.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 source "$1"
 say() { printf '%s\n' "$*" >&2; }
 log=$2
+# kill logs what it signals, the watchdog inherits it, so its order and what it spares are seen
+kill() { echo "$*" >>"$log.kills"; command kill "$@"; }
 cleanup() {
   local rc=$?
   rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   echo swept >>"$log"
+  # the stand-in caffeinate still keeping the Mac awake at the cleanup's end
+  if command kill -0 "$e2e_awake_pid" 2>/dev/null; then echo awake >>"$log"; fi
+  if command kill -0 "$late" 2>/dev/null; then echo late >>"$log"; command kill "$late"; fi
+  [[ -e $e2e_spare_file ]] || echo "spares gone" >>"$log"
   echo down >>"$log"
   exit "$rc"
 }
+e2e_stay_awake
+echo "$$ ${e2e_awake_pid:-}" >"$log.pids"
 e2e_traps cleanup
 e2e_watchdog "${3:-2}"
+echo "$e2e_watchdog_pid" >>"$log.pids"
+# a helper started after the watchdog, like the chaos unpause, is spared too
+sleep 30 &
+late=$!
+e2e_spare "$late"
 # a hung call whose failure the run goes past, so only the watchdog's signal to the run itself ends it
 out=$(stubborncloud) || true
 echo "not cut: $out" >>"$log"
@@ -436,11 +792,24 @@ e2e_done=1
 SH
 watchdog_cuts() {
   local start rc=0
+  rm -f "$scratch/wd.log" "$scratch/wd.log.kills"
   start=$(date +%s)
-  PATH="$scratch/bin:$PATH" E2E_KILL_GRACE=2 bash "$scratch/run.sh" "$here/e2e-lib.sh" "$scratch/wd.log" 2 2>/dev/null || rc=$?
-  ((rc != 0 && $(date +%s) - start < 20)) && test "$(cat "$scratch/wd.log")" = "$(printf 'swept\ndown')"
+  PATH="$scratch/bin:$PATH" E2E_KILL_GRACE=2 "$BASH" "$scratch/run.sh" "$here/e2e-lib.sh" "$scratch/wd.log" 2 2>/dev/null || rc=$?
+  ((rc != 0 && $(date +%s) - start < 20)) && test "$(cat "$scratch/wd.log")" = "$(printf 'swept\nawake\nlate\nspares gone\ndown')"
 }
-expect "past its limit the watchdog stops a hung run, which fails, and its cleanup sweeps then downs" watchdog_cuts
+expect "past its limit the watchdog stops a hung run, which fails, its cleanup sweeps then downs, and the Mac stays awake through it" watchdog_cuts
+# the watchdog signals the run before anything under it, and never signals itself or the stay-awake
+# its last line is the cleanup stopping the watchdog, which is how a watchdog ends
+watchdog_order() {
+  local main awake dog
+  read -r main awake <"$scratch/wd.log.pids"
+  dog=$(sed -n 2p "$scratch/wd.log.pids")
+  test "$(head -1 "$scratch/wd.log.kills")" = "-TERM $main" &&
+    test "$(tail -1 "$scratch/wd.log.kills")" = "-TERM $dog" &&
+    ! grep -qE -- "-(TERM|KILL) ($awake|$dog)$" <<<"$(sed '$d' "$scratch/wd.log.kills")" &&
+    ! grep -qE -- "-(TERM|KILL) $awake$" "$scratch/wd.log.kills"
+}
+expect "the watchdog signals the run first, and spares itself and the stay-awake" watchdog_order
 cat >"$scratch/ok.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -449,17 +818,273 @@ say() { printf '%s\n' "$*" >&2; }
 log=$2
 cleanup() { local rc=$?; rc=$(e2e_rc "$rc"); e2e_cleanup_begins; echo "cleaned $rc" >>"$log"; sleep 4 && echo "after $rc" >>"$log"; exit "$rc"; }
 e2e_traps cleanup
-e2e_watchdog 2
+e2e_watchdog "${3:-2}"
 e2e_done=1
 SH
 watchdog_spares_cleanup() {
   local rc=0
+  rm -f "$scratch/ok.log"
   # a cleanup's processes ignore TERM, as e2e_cleanup_begins does, so a watchdog left going would KILL its sleep past a grace of 1
-  E2E_KILL_GRACE=1 bash "$scratch/ok.sh" "$here/e2e-lib.sh" "$scratch/ok.log" 2>/dev/null || rc=$?
+  E2E_KILL_GRACE=1 "$BASH" "$scratch/ok.sh" "$here/e2e-lib.sh" "$scratch/ok.log" 2>/dev/null || rc=$?
   ((rc == 0)) && test "$(cat "$scratch/ok.log")" = "$(printf 'cleaned 0\nafter 0')"
 }
 expect "a run that ends in time passes, and the watchdog never cuts its cleanup" watchdog_spares_cleanup
+# the watchdog the cleanup stops leaves no sleep of its own behind
+no_orphan_sleep() {
+  E2E_KILL_GRACE=1 "$BASH" "$scratch/ok.sh" "$here/e2e-lib.sh" "$scratch/orphan.log" 4321 2>/dev/null || return 1
+  sleep 1
+  ! pgrep -f "^sleep 4321$" >/dev/null
+}
+expect "the stopped watchdog leaves no sleep behind" no_orphan_sleep
+# e2e_tree spares the ids it is given, one or several
+tree_spares() {
+  local a b one two
+  sleep 30 &
+  a=$!
+  sleep 30 &
+  b=$!
+  one=$(e2e_tree $$ "$a")
+  two=$(e2e_tree $$ "$a $b")
+  command kill "$a" "$b" 2>/dev/null
+  grep -qx "$b" <<<"$one" && ! grep -qx "$a" <<<"$one" && ! grep -qxE "$a|$b" <<<"$two"
+}
+expect "e2e_tree spares the ids it is given" tree_spares
+# a TERM in the first lines of a cleanup, before it ignores signals itself, never skips it, on this bash and on /bin/bash, 3.2 on macOS
+cat >"$scratch/race.sh" <<'SH'
+source "$1"
+say() { :; }
+log=$2
+cleanup() { local rc=$?; rc=$(sleep 2; e2e_rc "$rc"); e2e_cleanup_begins; echo "ran $rc" >>"$log"; exit "$rc"; }
+e2e_traps cleanup
+e2e_done=1
+exit "${3:-0}"
+SH
+term_race() {
+  local bin=$1 want=$2 p rc=0
+  rm -f "$scratch/race.log"
+  "$bin" "$scratch/race.sh" "$here/e2e-lib.sh" "$scratch/race.log" "$want" &
+  p=$!
+  sleep 0.5
+  command kill -TERM "$p"
+  wait "$p" || rc=$?
+  ((rc == want)) && test "$(cat "$scratch/race.log" 2>/dev/null)" = "ran $want"
+}
+for b in "$BASH" /bin/bash; do
+  [[ -x $b ]] || continue
+  expect "a TERM in a cleanup's first lines doesnt skip it, on $b" term_race "$b" 0
+  expect "the cleanup still gets the run's status, on $b" term_race "$b" 3
+done
 unset -f kubectl
+
+
+# a cloud read tells a thing that doesnt exist from a read that failed, which is tried again and never passes as gone
+export E2E_CLI_DEADLINE=30
+ERR='An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id shop does not exist'
+rc=0
+e2e_read "$e2e_cfn_gone" flaky 5 >/dev/null 2>&1 || rc=$?
+expect "a thing that doesnt exist is told apart" test "$rc" = 3
+expect "and read once" test "$(tries)" = 1
+ERR='An error occurred (InternalFailure): try later'
+expect "a failed read is tried again until it works" test "$(e2e_read "$e2e_cfn_gone" flaky 2 2>/dev/null)" = "done"
+expect "three reads" test "$(tries)" = 3
+rc=0
+E2E_CLI_DEADLINE=1 E2E_RETRY_FIRST_PAUSE=1 e2e_read "$e2e_cfn_gone" flaky 99 >/dev/null 2>&1 || rc=$?
+expect "a read that keeps failing fails, it isnt gone" test "$rc" = 1
+tries >/dev/null
+unset E2E_CLI_DEADLINE
+
+# cluster.sh with a fake aws on PATH, where FAKE_STACK is what the cluster's stack read answers, the reaper stack is there
+mkdir -p "$scratch/bin"
+cat >"$scratch/bin/aws" <<'SH'
+#!/usr/bin/env bash
+echo "aws $*" >>"$FAKE_AWS_LOG"
+case "$*" in
+  *"describe-stacks --stack-name setdrift-reaper "*) echo arn:aws:shop ;;
+  # the restore cluster's stack is gone
+  *"describe-stacks --stack-name shop-restore "*) echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id shop-restore does not exist" >&2; exit 254 ;;
+  *describe-stacks*)
+    case $FAKE_STACK in
+      missing) echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id shop does not exist" >&2; exit 254 ;;
+      fail) echo "An error occurred (InternalFailure): try later" >&2; exit 254 ;;
+      *) echo "$FAKE_STACK" ;;
+    esac ;;
+  *"sts get-caller-identity"*) echo arn:aws:iam::000000000000:user/shop ;;
+  *describe-volumes*) echo "${FAKE_VOLS:-}" ;;
+  *delete-volume*) [[ ${FAKE_DELVOL:-} != fail ]] || { echo "An error occurred (VolumeInUse): vol-1 is in use" >&2; exit 254; } ;;
+esac
+SH
+chmod +x "$scratch/bin/aws"
+# cluster takes FAKE_STACK and a command of cluster.sh, and runs it with the fake aws, its output in scratch/cluster.out
+cluster() {
+  : >"$scratch/aws.log"
+  PATH=$scratch/bin:$PATH FAKE_AWS_LOG=$scratch/aws.log FAKE_STACK=$1 XDG_CACHE_HOME=$scratch/cache E2E_CLUSTER=shop E2E_CLI_DEADLINE=2 E2E_RETRY_FIRST_PAUSE=1 \
+    bash "$here/cluster.sh" "$2" >"$scratch/cluster.out" 2>&1
+}
+expect "cluster status says a missing stack is NONE" cluster missing status
+expect "as NONE" grep -q '^stack shop: NONE' "$scratch/cluster.out"
+cluster fail status || true
+expect "cluster status never says NONE for a stack it couldnt read" grep -q "^stack shop: unknown" "$scratch/cluster.out"
+expect "cluster down passes when the stack doesnt exist" cluster missing down
+down_unread() { ! cluster fail down && grep -q "may be left and billing" "$scratch/cluster.out"; }
+expect "cluster down fails when the stack cant be read, and says what may be left" down_unread
+up_unread() { ! cluster fail up && grep -q "couldn't read the stack shop" "$scratch/cluster.out" && ! grep -qE "put-parameter|deploy" "$scratch/aws.log"; }
+expect "cluster up creates nothing when the stack cant be read" up_unread
+down_failed_restore() { ! cluster DELETE_FAILED down && grep -q "Values=shop-restore" "$scratch/aws.log"; }
+expect "cluster down fails on a stack left DELETE_FAILED, and still deletes the restore cluster's volumes" down_failed_restore
+down_volume_kept() { ! FAKE_VOLS=vol-1 FAKE_DELVOL=fail cluster missing down; }
+expect "cluster down fails when a claim volume isnt deleted" down_volume_kept
+down_volume_deleted() { FAKE_VOLS=vol-1 cluster missing down && grep -q "delete-volume --volume-id vol-1" "$scratch/aws.log"; }
+expect "cluster down deletes a claim volume and passes" down_volume_deleted
+
+# the reads of aks.sh and gke.sh that decide a wait or a delete, taken from the scripts themselves
+# take takes a script and a function name and defines that function, the sed program in a variable since bash 3.2 expands its braces inside "$(...)"
+take() {
+  local prog src
+  if grep -q "^$2() {.*}\$" "$here/$1"; then prog="/^$2() {.*}\$/p"; else prog="/^$2() {/,/^}/p"; fi
+  src=$(sed -n "$prog" "$here/$1")
+  eval "$src"
+  # checking if the function came out of the script, if not every case on it would pass or fail for the wrong reason, so the test stops
+  declare -F "$2" >/dev/null || { say "FAILED: take found no function $2 in $1"; exit 1; }
+}
+take aks.sh az_gone
+take aks.sh cluster_busy
+take gke.sh cluster_gone
+take gke.sh cluster_quiet
+take gke.sh cluster_ops
+# read by the functions taken above
+# shellcheck disable=SC2034
+account=shop rg=shop-rg name=shop-404 project=shop zone=us-central1-a
+az() { echo "$ERR" >&2; return 1; }
+gcloud() { echo "$ERR" >&2; return 1; }
+export E2E_CLI_DEADLINE=1
+ERR='ERROR: (ResourceNotFound) The Resource was not found.'
+expect "a resource Azure says doesnt exist is gone" az_gone shop-id
+ERR="ERROR: (SubscriptionNotFound) The subscription 'shop' could not be found."
+expect "a subscription az cant find isnt a resource gone" sh_not az_gone shop-id
+expect "a cluster that cant be read counts as busy" cluster_busy
+az() { echo Succeeded; }
+expect "a cluster that settled isnt busy" sh_not cluster_busy
+az() { echo "$ERR" >&2; return 1; }
+ERR="ERROR: (gcloud.container.clusters.describe) There was a problem refreshing your auth tokens, the config of shop-404 was not loaded"
+expect "a cluster whose name holds 404 isnt gone on another error" sh_not cluster_gone
+expect "operations that cant be listed arent quiet" sh_not cluster_quiet
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/shop/zones/us-central1-a/clusters/shop-404."
+expect "a cluster GKE says isnt in its project and zone is gone" cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/shop/locations/us-central1-a/clusters/shop-404. Could not find [shop-404] in [us-central1-a]."
+expect "and GKE's locations form of it too" cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/shop/zones/us-east1-b/clusters/shop-404."
+expect "a cluster not found in another zone isnt gone" sh_not cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/acme/zones/us-central1-a/clusters/shop-404."
+expect "a cluster not found in another project isnt gone" sh_not cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/shop/zones/us-central1-a/clusters/shop-4040."
+expect "another cluster not found isnt this one gone" sh_not cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) NOT_FOUND: Requested entity was not found."
+expect "a not found that doesnt name the cluster isnt gone" sh_not cluster_gone
+gcloud() { :; }
+expect "no running operation is quiet" cluster_quiet
+gcloud() { echo operation-1; }
+expect "a running operation isnt quiet" sh_not cluster_quiet
+unset -f az gcloud take
+unset E2E_CLI_DEADLINE
+
+# e2e_none_left, and the cleanup checks of agent.sh, matrix-steps.sh and split-steps.sh that use it, with a kubectl that fails on cue
+# FAKE_GET is what a kubectl get prints, or fail for a lost API server, every other kubectl call passes
+# the kubeconfig's cluster for any context is FAKE_CLUSTER, none when unset, so the fixture guard refuses it
+kubectl() {
+  case " $* " in
+    " config view "*) printf '%s' "${FAKE_CLUSTER:-}" ;;
+    *" get "*) [[ $FAKE_GET != fail ]] || { echo "Unable to connect to the server: dial tcp: i/o timeout" >&2; return 1; }; [[ -z $FAKE_GET ]] || printf '%s\n' "$FAKE_GET" ;;
+  esac
+}
+helm() { :; }
+listed() { FAKE_GET=$1 e2e_none_left "$2" kubectl get namespaces -o name >/dev/null 2>&1; }
+expect "nothing listed is nothing left" listed "" ""
+expect "a list that cant be read isnt nothing left" sh_not listed fail ""
+expect "a list with a line is something left" sh_not listed namespace/sd-apps ""
+expect "a line the pattern matches is something left" sh_not listed $'namespace/default\nnamespace/sd-apps' '^namespace/sd-'
+expect "lines the pattern doesnt match are nothing left" listed namespace/default '^namespace/sd-'
+# agent_down, its namespaces checked with a read that must work
+agent_gone() (
+  # shellcheck source=agent.sh
+  source "$here/agent.sh"
+  context=shop work=$scratch
+  check() { shift; "$@"; }
+  FAKE_GET=$1 agent_down >/dev/null 2>&1
+)
+expect "agent down passes when its namespaces are gone" agent_gone ""
+expect "agent down fails when its namespaces cant be read" sh_not agent_gone fail
+expect "agent down fails when a namespace is left" sh_not agent_gone namespace/setdrift-agent
+# agent_cleanup, its Artifact Registry repository gone only when a list that works leaves it out, FAKE_REPOS what the list prints or fail
+repo_gone() (
+  # shellcheck source=agent.sh
+  source "$here/agent.sh"
+  agent_repo=setdrift-e2e-agent-1 project=shop zone=us-central1-a
+  agent_pf_stop() { :; }
+  gcloud() {
+    [[ "$1 $2 $3" == "artifacts repositories list" ]] || return 0
+    [[ $FAKE_REPOS != fail ]] || { echo "ERROR: (gcloud.artifacts.repositories.list) UNAVAILABLE: try later" >&2; return 1; }
+    [[ -z $FAKE_REPOS ]] || printf '%s\n' "$FAKE_REPOS"
+  }
+  E2E_CLI_DEADLINE=1 FAKE_REPOS=$1 agent_cleanup >/dev/null 2>&1
+)
+expect "the agent's repository is gone when the list leaves it out" repo_gone projects/shop/locations/us-central1/repositories/setdrift-e2e-agent-10
+expect "the agent's repository isnt gone when the list names it" sh_not repo_gone projects/shop/locations/us-central1/repositories/setdrift-e2e-agent-1
+expect "the agent's repository isnt gone when the list fails" sh_not repo_gone fail
+# matrix_reset, its wait for the namespaces to go, on a clock that moves 5 minutes a read
+reset_done() (
+  # shellcheck source=matrix-steps.sh
+  source "$here/matrix-steps.sh"
+  MATRIX_DIR=$scratch e2e_root=$scratch
+  : >"$scratch/baseline-aks.txt"
+  ctx_of() { echo shop; }
+  sleep() { :; }
+  date() { local t; t=$(cat "$scratch/clock" 2>/dev/null || echo 0); echo $((t + 300)) >"$scratch/clock"; echo "$t"; }
+  rm -f "$scratch/clock"
+  FAKE_CLUSTER=${2:-setdrift-e2e-1229a} FAKE_GET=$1 matrix_reset aks >/dev/null 2>&1
+)
+expect "matrix reset passes when the namespaces are gone" reset_done namespace/default
+expect "matrix reset refuses a fixture" sh_not reset_done namespace/default setdrift-fixture
+expect "matrix reset fails when the namespaces cant be read" sh_not reset_done fail
+expect "matrix reset fails when a namespace is left" sh_not reset_done namespace/sd-apps
+# split_remove, its wait for the volumes of its claim to go
+split_gone() (
+  # shellcheck source=split-steps.sh
+  source "$here/split-steps.sh"
+  context=shop
+  sleep() { :; }
+  FAKE_GET=$1 split_remove >/dev/null 2>&1
+)
+expect "split remove passes when its volumes are gone" split_gone ""
+expect "split remove fails when the volumes cant be read" sh_not split_gone fail
+expect "split remove fails when a volume is left" sh_not split_gone pvc-1
+# split_remove's order, each step it runs, recorded by kubectl delete calls and the footprint's leftovers checks, whether or not a volume is left
+split_steps() (
+  # shellcheck source=split-steps.sh
+  source "$here/split-steps.sh"
+  context=shop
+  sleep() { :; }
+  kubectl() {
+    case " $* " in
+      *" delete "*) printf 'delete %s\n' "$(printf '%s\n' "$@" | grep -Ev '^(-.*|shop|delete|[0-9]+s)$' | tr '\n' ' ' | sed 's/ $//')" >>"$scratch/split-steps" ;;
+      *" get "*) [[ $FAKE_GET != fail ]] || return 1; [[ -z $FAKE_GET ]] || printf '%s\n' "$FAKE_GET" ;;
+    esac
+  }
+  footprint_leftovers() { echo "leftovers $1 $2" >>"$scratch/split-steps"; }
+  rm -f "$scratch/split-steps"
+  FAKE_GET=$1 split_remove >/dev/null 2>&1 || true
+  cat "$scratch/split-steps"
+)
+split_want="delete setdrift networkpolicy gatekeeper-stand-in-ingest
+delete setdrift pod e2e=crafted
+leftovers namespace setdrift
+delete setdrift pvc
+delete namespace setdrift setdrift-ingest
+leftovers cluster setdrift"
+split_order() { local got; got=$(split_steps "$1"); [[ $got == "$split_want" ]] || { printf 'got:\n%s\n' "$got" >&2; return 1; }; }
+expect "split remove deletes the test's objects, checks the namespace's leftovers, the claim, both namespaces, then the cluster's" split_order ""
+expect "and does every step with a volume left, failing after" split_order pvc-1
+expect "and with the volumes unread" split_order fail
+unset -f kubectl helm
 
 if ((fails > 0)); then
   say "$fails failed"

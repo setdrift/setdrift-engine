@@ -63,9 +63,9 @@ type IngressReader struct {
 	Addon string `json:"addon,omitempty"`
 	// Access are its keys that narrow who can reach the Ingress, read in access.go
 	Access []AccessKey `json:"access,omitempty"`
-	// Family is the prefix of every Ingress annotation it reads, ExposureKeys those it reads for exposure, Settings those that only configure its load balancer, a key ending in . or - a prefix
-	// an annotation of the family it doesn't read by any list is one SetDrift doesn't know, which may narrow who connects, so its asked about
-	Family       string   `json:"family,omitempty"`
+	// Family are the prefixes of every Ingress annotation it reads, every reader has one, ExposureKeys those it reads for exposure, Settings those that only configure its load balancer, a key ending in . or - a prefix
+	// an annotation of the family it doesn't read by any list is one SetDrift doesn't know, which may narrow who connects, so its asked about, an unknown key fails closed
+	Family       []string `json:"family,omitempty"`
 	ExposureKeys []string `json:"exposureKeys,omitempty"`
 	Settings     []string `json:"settings,omitempty"`
 	// Like is the controller whose keys it reads too, less Ignores and with its params fields renamed, as EKS Auto Mode reads the AWS Load Balancer Controller's, filled in by Load
@@ -112,12 +112,20 @@ func (r *IngressReader) ReadsAnnotation(k string) bool {
 	if r.BackendProtocol != nil && r.BackendProtocol.Annotation == k {
 		return true
 	}
+	if r.FrontendConfig != nil && r.FrontendConfig.Annotation == k {
+		return true
+	}
 	return slices.ContainsFunc(r.HTTPS, func(h HTTPSKey) bool { return h.Key == k })
 }
 
 // Unread tells if an Ingress annotation is of the reader's family and read by none of its lists
 func (r *IngressReader) Unread(k string) bool {
-	return r.Family != "" && strings.HasPrefix(k, r.Family) && !r.ReadsAnnotation(k)
+	return r.InFamily(k) && !r.ReadsAnnotation(k)
+}
+
+// InFamily tells if an Ingress annotation begins with one of the reader's family prefixes
+func (r *IngressReader) InFamily(k string) bool {
+	return slices.ContainsFunc(r.Family, func(p string) bool { return strings.HasPrefix(k, p) })
 }
 
 // Lost gives back the annotations and params fields set that the reader it's like reads and it doesn't, an old name of a renamed field too, each with what it did

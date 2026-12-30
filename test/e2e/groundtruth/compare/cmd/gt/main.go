@@ -29,7 +29,7 @@ gt choose       --file translate-decisions.yaml --feature F --option O
 gt judge        --cases DIR --run ID --case ID --source FACT [--target FACT --key RUNKEY --readme FILE] [--export FILE] --out RESULTS.jsonl
 gt skip         --case ID [--key RUNKEY] --why TEXT --out RESULTS.jsonl
 gt report       --cases DIR --results RESULTS.jsonl --tsv FILE [--release]
-gt sweep-select --cloud C --run ID [--node-rg MC_GROUP] < listing.json
+gt sweep-select --cloud C --run ID [--node-rg GROUP --cluster-id ID --node-rg-managed-by ID] < listing.json
 gt deadline     --probe P | --delete KIND
 gt renamespace  --from NS --to NS --run ID < overlay.yaml
 gt catalog      --claims FILE --answers FILE`
@@ -69,7 +69,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "gt:", err)
+		fmt.Fprintln(stderr, "gt:", compare.Why("gt "+args[0], err))
 		return 1
 	}
 	return 0
@@ -87,7 +87,7 @@ func validate(args []string, stdout io.Writer) error {
 	fs := flags("validate")
 	dir := fs.String("cases", "", "")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return compare.Within(err, "reading the flags")
 	}
 	cs, err := compare.LoadCases(*dir, time.Now())
 	if err != nil {
@@ -121,7 +121,7 @@ func plan(args []string, stdout, stderr io.Writer) error {
 	release := fs.Bool("release", false, "")
 	credit := fs.Float64("gcp-credit", -1, "")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return compare.Within(err, "reading the flags")
 	}
 	cs, err := compare.LoadCases(*dir, time.Now())
 	if err != nil {
@@ -134,13 +134,13 @@ func plan(args []string, stdout, stderr io.Writer) error {
 	var caps compare.Capabilities
 	switch {
 	case *assume && *release:
-		return errors.New("a release plan reads the real capabilities, not --assume-all")
+		return compare.Faultf("a release plan reads the real capabilities, not --assume-all")
 	case *assume:
 		caps = assumeAll(sel)
 	default:
 		b, err := os.ReadFile(*capsFile)
 		if err != nil {
-			return err
+			return compare.Within(err, "reading %s", *capsFile)
 		}
 		if caps, err = compare.ReadCapabilities(b); err != nil {
 			return err
@@ -150,7 +150,7 @@ func plan(args []string, stdout, stderr io.Writer) error {
 	enc := json.NewEncoder(stdout)
 	for _, it := range items {
 		if err := enc.Encode(it); err != nil {
-			return err
+			return compare.Within(err, "writing the plan")
 		}
 		if it.Skipped != "" {
 			fmt.Fprintf(stderr, "skipped %s: %s\n", it.Case, it.Skipped)
@@ -176,7 +176,7 @@ func plan(args []string, stdout, stderr io.Writer) error {
 		return compare.CheckCredit(g, *credit)
 	}
 	if _, ok := est["gcp"]; ok && *release {
-		return errors.New("a release run on GCP needs --gcp-credit, the trial's remaining credit")
+		return compare.Faultf("a release run on GCP needs --gcp-credit, the trial's remaining credit")
 	}
 	return nil
 }
@@ -204,11 +204,11 @@ func pending(args []string, stdout io.Writer) error {
 	fs := flags("pending")
 	file := fs.String("file", "", "")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return compare.Within(err, "reading the flags")
 	}
 	b, err := os.ReadFile(*file)
 	if err != nil {
-		return err
+		return compare.Within(err, "reading %s", *file)
 	}
 	ps, err := compare.Pending(b)
 	for _, p := range ps {
@@ -224,17 +224,17 @@ func choose(args []string) error {
 	feature := fs.String("feature", "", "")
 	option := fs.String("option", "", "")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return compare.Within(err, "reading the flags")
 	}
 	b, err := os.ReadFile(*file)
 	if err != nil {
-		return err
+		return compare.Within(err, "reading %s", *file)
 	}
 	out, err := compare.Choose(b, *feature, *option)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(*file, out, 0o600)
+	return compare.Within(os.WriteFile(*file, out, 0o600), "writing %s", *file)
 }
 
 // judge judges one case's source, or one of its runs, and appends the result to the results file
@@ -250,7 +250,7 @@ func judge(args []string, stdout io.Writer) error {
 	export := fs.String("export", "", "")
 	outFile := fs.String("out", "", "")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return compare.Within(err, "reading the flags")
 	}
 	c, err := compare.LoadCase(filepath.Join(*dir, *id, "case.yaml"), time.Now())
 	if err != nil {
@@ -266,7 +266,7 @@ func judge(args []string, stdout io.Writer) error {
 		if *export != "" {
 			b, err := os.ReadFile(*export)
 			if err != nil {
-				return err
+				return compare.Within(err, "reading %s", *export)
 			}
 			exp = string(b)
 		}
@@ -283,13 +283,13 @@ func judge(args []string, stdout io.Writer) error {
 			}
 		}
 		if r == nil {
-			return fmt.Errorf("case %s has no run %s", *id, *key)
+			return compare.Faultf("case %s has no run %s", *id, *key)
 		}
 		rd := ""
 		if *readme != "" {
 			b, err := os.ReadFile(*readme)
 			if err != nil {
-				return err
+				return compare.Within(err, "reading %s", *readme)
 			}
 			rd = string(b)
 		}
@@ -307,7 +307,7 @@ func skip(args []string) error {
 	why := fs.String("why", "", "")
 	outFile := fs.String("out", "", "")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return compare.Within(err, "reading the flags")
 	}
 	return appendResult(*outFile, compare.Result{Case: *id, Run: *key, Status: compare.StatusSkipped, Detail: *why})
 }
@@ -323,7 +323,7 @@ func report(args []string, stdout io.Writer) error {
 	cloud := fs.String("cloud", "all", "")
 	phase := fs.String("phase", "", "")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return compare.Within(err, "reading the flags")
 	}
 	cs, err := compare.LoadCases(*dir, time.Now())
 	if err != nil {
@@ -339,14 +339,14 @@ func report(args []string, stdout io.Writer) error {
 	}
 	f, err := os.Create(*tsv)
 	if err != nil {
-		return err
+		return compare.Within(err, "making %s", *tsv)
 	}
 	if err := compare.WriteTSV(f, rs); err != nil {
 		_ = f.Close()
-		return err
+		return compare.Within(err, "writing %s", *tsv)
 	}
 	if err := f.Close(); err != nil {
-		return err
+		return compare.Within(err, "writing %s", *tsv)
 	}
 	fmt.Fprintln(stdout, compare.Summarize(rs))
 	fmt.Fprintln(stdout, "covered:", strings.Join(compare.Covered(sel, rs), " "))
@@ -354,7 +354,7 @@ func report(args []string, stdout io.Writer) error {
 		return compare.ReleaseCheck(sel, rs)
 	}
 	if compare.Summarize(rs).Fail > 0 {
-		return errors.New("a case failed, see " + *tsv)
+		return compare.Faultf("a case failed, see %s", *tsv)
 	}
 	return nil
 }
@@ -367,16 +367,18 @@ func sweepSelect(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs.StringVar(&in.Cloud, "cloud", "", "")
 	fs.StringVar(&in.Run, "run", "", "")
 	fs.StringVar(&in.NodeRG, "node-rg", "", "")
+	fs.StringVar(&in.ClusterID, "cluster-id", "", "")
+	fs.StringVar(&in.NodeRGManagedBy, "node-rg-managed-by", "", "")
 	fs.StringVar(&in.AutoCluster, "auto-cluster", "", "")
 	fs.StringVar(&in.Fixture, "fixture", "", "")
 	record := fs.String("record", "", "")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return compare.Within(err, "reading the flags")
 	}
 	if *record != "" {
 		b, err := os.ReadFile(*record)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			return compare.Within(err, "reading %s", *record)
 		}
 		if err := compare.ParseRecord(&in, b); err != nil {
 			return err
@@ -384,7 +386,7 @@ func sweepSelect(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	b, err := io.ReadAll(stdin)
 	if err != nil {
-		return err
+		return compare.Within(err, "reading stdin")
 	}
 	in.Listing = b
 	ls, err := compare.SweepSelect(in)
@@ -403,19 +405,19 @@ func deadline(args []string, stdout io.Writer) error {
 	probe := fs.String("probe", "", "")
 	del := fs.String("delete", "", "")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return compare.Within(err, "reading the flags")
 	}
 	if *del != "" {
 		d, ok := compare.DeleteDeadlines[*del]
 		if !ok {
-			return fmt.Errorf("no delete deadline for %s", *del)
+			return compare.Faultf("no delete deadline for %s", *del)
 		}
 		fmt.Fprintln(stdout, int(d.Seconds()))
 		return nil
 	}
 	p, ok := compare.Probes[*probe]
 	if !ok {
-		return fmt.Errorf("probe %q isnt registered", *probe)
+		return compare.Faultf("probe %q isnt registered", *probe)
 	}
 	fmt.Fprintln(stdout, int(compare.Deadlines[p.Class].Seconds()))
 	return nil
@@ -427,7 +429,7 @@ func catalog(args []string, stdout io.Writer) error {
 	claims := fs.String("claims", "", "")
 	answers := fs.String("answers", "", "")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return compare.Within(err, "reading the flags")
 	}
 	var c compare.Claims
 	var a compare.Answers
@@ -439,10 +441,10 @@ func catalog(args []string, stdout io.Writer) error {
 	}
 	rs := compare.CatalogCompare(c, a)
 	if err := compare.WriteTSV(stdout, rs); err != nil {
-		return err
+		return compare.Within(err, "writing the results")
 	}
 	if s := compare.Summarize(rs); s.Fail > 0 {
-		return fmt.Errorf("%d catalog claims failed", s.Fail)
+		return compare.Faultf("%d catalog claims failed", s.Fail)
 	}
 	return nil
 }
@@ -454,18 +456,18 @@ func renamespace(args []string, stdin io.Reader, stdout io.Writer) error {
 	to := fs.String("to", "", "")
 	runID := fs.String("run", "", "")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return compare.Within(err, "reading the flags")
 	}
 	b, err := io.ReadAll(stdin)
 	if err != nil {
-		return err
+		return compare.Within(err, "reading stdin")
 	}
 	out, err := compare.Renamespace(b, *from, *to, *runID)
 	if err != nil {
 		return err
 	}
 	_, err = stdout.Write(out)
-	return err
+	return compare.Within(err, "writing the overlay")
 }
 
 // readFact reads a probe's fact file
@@ -479,10 +481,10 @@ func readFact(p string) (compare.Fact, error) {
 func readJSON(p string, v any) error {
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return err
+		return compare.Within(err, "reading %s", p)
 	}
 	if err := json.Unmarshal(b, v); err != nil {
-		return fmt.Errorf("%s: %w", p, err)
+		return compare.Within(err, "decoding %s", p)
 	}
 	return nil
 }
@@ -490,40 +492,40 @@ func readJSON(p string, v any) error {
 // appendResult appends a result as a JSON line to the results file
 func appendResult(p string, r compare.Result) error {
 	if p == "" {
-		return errors.New("no --out results file")
+		return compare.Faultf("no --out results file")
 	}
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
-		return err
+		return compare.Within(err, "opening %s", p)
 	}
 	if err := json.NewEncoder(f).Encode(r); err != nil {
 		_ = f.Close()
-		return err
+		return compare.Within(err, "writing %s", p)
 	}
-	return f.Close()
+	return compare.Within(f.Close(), "writing %s", p)
 }
 
 // readResults reads the results file, one JSON result a line
 func readResults(p string) ([]compare.Result, error) {
 	f, err := os.Open(p)
 	if err != nil {
-		return nil, err
+		return nil, compare.Within(err, "opening %s", p)
 	}
 	defer func() { _ = f.Close() }()
 	var out []compare.Result
 	s := bufio.NewScanner(f)
 	s.Buffer(make([]byte, 1<<20), 1<<24)
-	for s.Scan() {
+	for n := 1; s.Scan(); n++ {
 		if strings.TrimSpace(s.Text()) == "" {
 			continue
 		}
 		var r compare.Result
 		if err := json.Unmarshal(s.Bytes(), &r); err != nil {
-			return nil, err
+			return nil, compare.Within(err, "decoding line %d of %s", n, p)
 		}
 		out = append(out, r)
 	}
-	return out, s.Err()
+	return out, compare.Within(s.Err(), "reading %s", p)
 }
 
 // Copyright The SetDrift Authors

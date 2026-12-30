@@ -53,6 +53,9 @@ fp_root=$(cd "$fp_here/../.." && pwd)
 # sourcing e2e-lib.sh for say and retry
 # shellcheck source=e2e-lib.sh
 source "$fp_here/e2e-lib.sh"
+# every kubectl call gets a deadline, E2E_KUBE_DEADLINE (600), past its own --request-timeout and fp_timeout, so no call outlives a run;
+# the proxy, which lives for the command, runs the program itself, in the background
+e2e_bound_clis 120
 fp_cache=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}
 # the raw folder being filled, removed however the script ends, since it holds ConfigMap data and pod specs
 fp_raw=""
@@ -214,10 +217,10 @@ fp_proxy_up() {
   # the folder is named in the footprint folder too, so a collection stopped on its deadline, which can't clean up, leaves none
   [[ ! -d ${fp_dir:-} ]] || dirname "$fp_sock" >>"$fp_dir/proxy-dirs.txt"
   if [[ -n ${FOOTPRINT_TRACE:-} ]]; then
-    kubectl --context "$fp_context" proxy --unix-socket="$fp_sock" --reject-methods='^(POST|PUT|PATCH|DELETE|OPTIONS|CONNECT|TRACE)$' -v=9 \
+    command kubectl --context "$fp_context" proxy --unix-socket="$fp_sock" --reject-methods='^(POST|PUT|PATCH|DELETE|OPTIONS|CONNECT|TRACE)$' -v=9 \
       >>"$FOOTPRINT_TRACE" 2>&1 </dev/null &
   else
-    kubectl --context "$fp_context" proxy --unix-socket="$fp_sock" --reject-methods='^(POST|PUT|PATCH|DELETE|OPTIONS|CONNECT|TRACE)$' \
+    command kubectl --context "$fp_context" proxy --unix-socket="$fp_sock" --reject-methods='^(POST|PUT|PATCH|DELETE|OPTIONS|CONNECT|TRACE)$' \
       >/dev/null 2>&1 </dev/null &
   fi
   fp_proxy_pid=$!
@@ -747,13 +750,26 @@ fp_load_at() {
   fp_load
 }
 
-# fp_load reads the settings begin wrote into the footprint folder
-# a file that doesn't parse is refused before it's sourced, since bash 3.2 ends the whole script on a syntax error in a sourced file
+# fp_env_ok takes a value and succeeds when run.env can hold it as it is: letters, digits and . _ : @ / , + = -
+fp_env_ok() { [[ $1 =~ ^[A-Za-z0-9._:@/,+=-]*$ ]]; }
+
+# fp_load reads the settings begin wrote into the footprint folder, read as text, never run: each line one of begin's names, =, and a value
+# of letters, digits and . _ : @ / , + = -, which a context, namespaces, a cloud, a cluster or a session id are; any other line refuses
+# the whole file before a setting is taken, so a folder's file can't run anything in this shell, and a cut or changed one reads as none
 fp_load() {
+  local line key value keys=() values=()
   [[ -f $fp_dir/run.env ]] || return 1
-  bash -n "$fp_dir/run.env" 2>/dev/null || return 1
-  # shellcheck source=/dev/null
-  source "$fp_dir/run.env"
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ -n $line ]] || continue
+    key=${line%%=*} value=${line#*=}
+    [[ $line == *=* ]] || return 1
+    case $key in fp_context | fp_namespaces | fp_cloud | fp_cluster | fp_session) ;; *) return 1 ;; esac
+    fp_env_ok "$value" || return 1
+    keys+=("$key") values+=("$value")
+  done <"$fp_dir/run.env"
+  ((${#keys[@]})) || return 1
+  local i
+  for i in "${!keys[@]}"; do printf -v "${keys[$i]}" '%s' "${values[$i]}"; done
 }
 
 # fp_sampler_alive takes a footprint folder and succeeds when its sampler runs: the pid it recorded is a number above 1
@@ -943,6 +959,9 @@ fp_pointer_check() {
 case $cmd in
   begin)
     [[ -n $fp_context && -n $fp_namespaces && -n $fp_keep && -n $fp_cloud ]] || fp_usage
+    for v in "$fp_context" "$fp_namespaces" "$fp_cloud" "$fp_cluster"; do
+      fp_env_ok "$v" || { say "footprint: $v has a character a context, namespace, cloud or cluster name doesn't, so begin can't record it"; fp_exit 2; }
+    done
     uid=$(fp_uid)
     # checking if a footprint begun with --keep auto still samples, if so it goes on, since make e2e-ready runs before each EKS step
     # only on the same cluster: a cluster made again under the same name has another kube-system UID, and the old measurement is stopped
@@ -981,7 +1000,8 @@ case $cmd in
     rm -f "$fp_dir/stop"
     # the session id ties the folder to the pointer naming it, so an end can't measure a folder another session's pointer left
     fp_session=$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM$RANDOM
-    printf 'fp_context=%q\nfp_namespaces=%q\nfp_cloud=%q\nfp_cluster=%q\nfp_session=%q\n' "$fp_context" "$fp_namespaces" "$fp_cloud" "$fp_cluster" "$fp_session" >"$fp_dir/run.env"
+    # as they are, each checked by fp_env_ok at the start, which fp_load reads as text; printf %q differs across bash versions, 3.2 escapes a comma
+    printf 'fp_context=%s\nfp_namespaces=%s\nfp_cloud=%s\nfp_cluster=%s\nfp_session=%s\n' "$fp_context" "$fp_namespaces" "$fp_cloud" "$fp_cluster" "$fp_session" >"$fp_dir/run.env"
     # remembered as soon as the folder exists, so a begin that fails from here leaves a pointer to its own folder, whose failed.txt fails the end
     if [[ $(basename "$fp_keep") == "$fp_cloud"-footprint-* ]]; then
       mkdir -p "$fp_cache"
