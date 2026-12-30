@@ -58,7 +58,7 @@ func TestActionForwardAuth(t *testing.T) {
 			}
 			continue
 		}
-		if d == nil || d.Default != "" || !strings.Contains(d.What, c.want) {
+		if d == nil || d.Default != Internal || !strings.Contains(d.What, c.want) {
 			t.Errorf("%s: want %q asked: %+v", c.name, c.want, r.Decisions)
 		}
 	}

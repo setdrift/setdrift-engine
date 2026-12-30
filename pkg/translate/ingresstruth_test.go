@@ -286,8 +286,7 @@ func TestClasslessIngress(t *testing.T) {
 	}
 	// with the LBC's IngressClass marked default, the class-less Ingress is the LBC's and moves
 	def := `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: alb, annotations: {ingressclass.kubernetes.io/is-default-class: "true"}}, spec: {controller: ingress.k8s.aws/alb}}`
-	lbc := `{apiVersion: apps/v1, kind: Deployment, metadata: {name: lbc, namespace: kube-system}, spec: {template: {spec: {containers: [{name: c, image: "public.ecr.aws/eks/aws-load-balancer-controller:v2.13.0"}]}}}}`
-	r = translateIngress(t, platform.EKS, platform.GKE, nil, def, ing, lbc)
+	r = translateIngress(t, platform.EKS, platform.GKE, nil, def, ing)
 	if got := written(t, r, "web"); got != "internal" {
 		t.Errorf("class-less from EKS with the default class alb: wrote %q, want internal", got)
 	}

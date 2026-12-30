@@ -137,7 +137,7 @@ func ingressFacts(s *snapshotv1alpha1.Snapshot) *capability.IngressFacts {
 	var objs []map[string]any
 	for _, r := range s.GetResources() {
 		switch r.GetKind() {
-		case "IngressClass", "IngressClassParams", "NginxIngressController", "Ingress", "Deployment":
+		case "IngressClass", "IngressClassParams", "NginxIngressController", "Ingress":
 			var o map[string]any
 			if json.Unmarshal([]byte(r.GetManifestJson()), &o) == nil {
 				objs = append(objs, o)
@@ -508,11 +508,7 @@ func (c *cloudChange) exposure() (*Field, string) {
 		}
 		cls, _ := mapKey(m, "spec", "loadBalancerClass")
 		cs, _ := cls.(string)
-		scheme := ""
-		if s.ingress != nil {
-			scheme = s.ingress.LBCScheme
-		}
-		return c.p.m.ServiceExposure(cs, ann, s.dist, scheme)
+		return c.p.m.ServiceExposure(cs, ann, s.dist)
 	}
 	xa, wa := read(c.p.a, c.ma, c.implied[0])
 	xb, wb := read(c.p.b, c.mb, c.implied[1])

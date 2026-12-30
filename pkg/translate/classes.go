@@ -3,7 +3,6 @@
 package translate
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"regexp"
@@ -22,14 +21,9 @@ import (
 func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured) {
 	ann := o.GetAnnotations()
 	clsName, _, _ := unstructured.NestedString(o.Object, "spec", "ingressClassName")
-	// the exposure on the source is undecided until its read or chosen below, the written Ingress is checked against it
-	key := "Ingress/" + qualified(o)
-	t.meant[key] = ""
 	// invoking IngressServedBy for the controller that serves it on the source, its defined in pkg/capability/ingress.go
 	s := t.m.IngressServedBy(o.Object, t.from, t.ingressFacts)
 	var rd capability.IngressReading
-	// asked counts the decisions so far, so those this Ingress raises can be told apart
-	asked := len(t.r.Decisions)
 	// what the target-access decision did, the object already reads as it left it, unknownSourceKeys is in access.go
 	forced, tgtKeys := t.unknown.choice, t.unknown.gone
 	// checking if its served by a controller that runs as a cloud add-on, like GKE's Ingress controller, if so it serves it only while the add-on is on
@@ -38,23 +32,17 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	// with the add-on off nothing on the source serves it
 	case addon == capability.AddonOff:
 		s = nil
-	// without the cloud inventory the add-on can't be read, so a public reading isn't proven, and its a decision that writes it internal by default, internal is internal either way
-	// public is kept only when the source proves it, ingress-gce serves class gce as external only while the add-on runs it
-	// https://github.com/kubernetes/ingress-gce/blob/17c783d49d20/pkg/utils/common/common.go
+	// without the cloud inventory the add-on can't be read, so a public reading is a decision, internal until the user chooses, internal is internal either way
 	// within one cloud the Ingress stays as it is, so theres nothing to decide
 	case addon == capability.AddonUnknown && t.foreign([]platform.Distribution{s.Platform}):
 		// invoking ReadIngressExposure for what it is while the add-on is on, its defined in pkg/capability/ingress.go
 		if on := t.m.ReadIngressExposure(s, o.Object, t.ingressFacts); on.Exposure == "external" {
-			what := fmt.Sprintf("%s is external (%s) only while the cluster's %s add-on runs %s's Ingress controller, and an export without --cloud doesn't show the add-on, so it isn't proven public. It's written internal on %s by default. Choose external if the add-on is on and it should be reachable from the internet", ref, on.By, s.Reader.Addon, t.sourceName(), t.tgt.Name)
+			what := fmt.Sprintf("%s is external (%s) only while the cluster's %s add-on runs %s's Ingress controller, and an export without --cloud doesn't show the add-on. Internal is taken until you choose. Choose external if the add-on is on and it should stay public on %s", ref, on.By, s.Reader.Addon, t.sourceName(), t.tgt.Name)
 			exp := t.decide(Decision{Feature: "ingress-exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Default: Internal, Basis: Fingerprint(o.Object)})
 			if exp == "" {
 				return
 			}
-			by := "your decision for " + qualified(o)
-			if d := t.r.Decisions[len(t.r.Decisions)-1]; d.Choose == "" {
-				by = "internal by default, its add-on not shown, " + on.By
-			}
-			rd = capability.IngressReading{Exposure: exp, By: by}
+			rd = capability.IngressReading{Exposure: exp, By: "your decision for " + qualified(o)}
 		}
 	}
 	cls := "(none)"
@@ -77,8 +65,6 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	// checking if another platform's controller serves it, a self-managed one like nginx or traefik comes over as it is
 	case rd.Exposure != "":
 	case s == nil || !t.foreign([]platform.Distribution{s.Platform}):
-		// it comes over as it is, so its source exposure is read where its checked
-		delete(t.meant, key)
 		// invoking variantUnsupported for what the target variant's own controller wouldn't read, its defined in access.go
 		t.variantUnsupported(p, ref, o, s)
 		return
@@ -95,9 +81,7 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	// checking if it can't be read for certain, if so the user decides for its class, never by a guess
 	if exp == "" {
 		// invoking askExposure for the group's or the class's decision, its defined below
-		// a group's or class's decision asked for another Ingress holds this one too
 		if exp = t.askExposure(rd); exp == "" {
-			t.pending[key] = true
 			return
 		}
 		subject := rd.Subject
@@ -139,26 +123,8 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	if exp != was {
 		source = "your decision, " + t.tgt.Name + " can't narrow who connects as the source did"
 	}
-	// the target profile's internal class, for an internal Ingress on a target that names its class in the spec, only where the target's own controllers read it as internal, a profile class never makes one public
-	// a target that names its class by annotation has an internal class of its own, the map's, which stands where the profile's isn't read as internal
-	internalCls := ""
-	if own := t.m.For(t.to).Translate.Ingress.InternalClass; exp == "internal" && tgt.InternalClass != "" && tgt.InternalClass != own {
-		// invoking profileInternalClass, its defined below
-		if internalCls = t.profileInternalClass(tgt.InternalClass, tgt.Internal); internalCls == "" {
-			internalCls = own
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the target profile's ingress.internalClass %s wasn't used, %s's own controllers don't read it as internal, and %s is internal", ref, tgt.InternalClass, t.tgt.Name, ref))
-		}
-	} else if exp == "internal" && !tgt.ClassAnnotation {
-		internalCls = tgt.InternalClass
-	}
-	// checking if its internal and the target's controller only offers public Ingresses, with no internal class of the profile's, if so its left out where the source proves it internal and the user decides where it doesn't
-	if exp == "internal" && tgt.InternalUnsupported && internalCls == "" {
-		// invoking sourceProof, the one reading of the source's exposure, its defined in exposureoverride.go
-		if proof, by := t.sourceProof(o, t.ingressFacts); proof == Internal || proof == exposureNone {
-			p.Delete = true
-			p.Why = append(p.Why, fmt.Sprintf("left out: it's internal on the source (%s), and %s's public Ingress class (%s) is all translate writes, so it stays off the internet. %s serves a private Ingress only through a controller you set up first, like Application Gateway for Containers' azure-alb-internal, an internal application routing controller or the Application Gateway Ingress Controller's private IP. Name a private class in the target profile's ingress.internalClass, like azure-alb-internal, to move it there", by, t.tgt.Name, tgt.ClassName, t.tgt.Name))
-			return
-		}
+	// checking if its internal and the target's controller only offers public Ingresses, if so the user decides
+	if exp == "internal" && tgt.InternalUnsupported {
 		what := fmt.Sprintf("%s is an internal Ingress (%s), and translate writes %s's public Ingress class (%s). %s can serve a private Ingress only through a controller you set up first, like Application Gateway for Containers' azure-alb-internal, an internal application routing controller or the Application Gateway Ingress Controller's private IP. equivalent makes it public on %s, so restrict who can reach it yourself; leave-out leaves it for you to put behind a private controller of your own", ref, source, t.tgt.Name, tgt.ClassName, t.tgt.Name, t.tgt.Name)
 		// invoking decide for the user's choice, leave-out takes it out, equivalent makes it public, its defined in translate.go
 		switch t.decide(Decision{Feature: "ingress/" + qualified(o), What: what, Options: []string{Equivalent, LeaveOut}, Basis: Fingerprint(o.Object)}) {
@@ -172,11 +138,6 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		default:
 			return
 		}
-	}
-	t.meant[key] = exp
-	// invoking personChose for an exposure a person answered, never a default or the mode, a class's or group's answer included, its defined in exposureoverride.go
-	if t.personChose(asked) || rd.Key != "" && t.answered(rd.Key) {
-		t.chose[key] = exp
 	}
 	httpsAnn, gone := t.ingressHTTPS(p, ref, o, s)
 	if gone {
@@ -222,21 +183,16 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	// checking if the target names its class by annotation, if so the class annotation is written for the exposure
 	if tgt.ClassAnnotation {
 		want["kubernetes.io/ingress.class"] = tgt.ExternalClass
-		// checking if its internal, if so the internal class is used, the profile's only where its read as internal
+		// checking if its internal, if so the internal class is used
 		if exp == "internal" {
-			want["kubernetes.io/ingress.class"] = cmp.Or(internalCls, tgt.InternalClass)
+			want["kubernetes.io/ingress.class"] = tgt.InternalClass
 		}
 		// otherwise the target class goes in the spec, with the exposure annotations
 	} else {
-		cls := tgt.ClassName
-		if internalCls != "" {
-			cls = internalCls
-			p.Why = append(p.Why, fmt.Sprintf("class %s, the target profile's ingress.internalClass, which %s's own controllers read as internal", cls, t.tgt.Name))
-		}
-		p.Ops = append(p.Ops, Op{Op: "add", Path: "/spec/ingressClassName", Value: cls})
+		p.Ops = append(p.Ops, Op{Op: "add", Path: "/spec/ingressClassName", Value: tgt.ClassName})
 		// checking if the target profile requires its ingress class, if so an object exception can't change it
 		if t.profile != nil && t.profile.Target.Ingress != nil && t.profile.Target.Ingress.Required {
-			t.require(p, "/spec/ingressClassName", "target.ingress requires "+cls)
+			t.require(p, "/spec/ingressClassName", "target.ingress requires "+tgt.ClassName)
 		}
 		want = tgt.External
 		// checking if its internal, if so the internal annotations are used
@@ -566,20 +522,6 @@ func secretName(sm *capability.SecretManager, n string) string {
 		return n
 	}
 	return sm.SecretName(n)
-}
-
-// profileInternalClass takes the target profile's internal Ingress class and the internal annotations written beside it, and gives it back when the target's own controllers read an Ingress of it as internal, empty when they don't
-func (t *translator) profileInternalClass(cls string, internal map[string]string) string {
-	ann := map[string]any{}
-	for k, v := range internal {
-		ann[k] = v
-	}
-	ing := map[string]any{"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "metadata": map[string]any{"annotations": ann}, "spec": map[string]any{"ingressClassName": cls}}
-	// invoking ExposureProof with the target as the cluster, its controllers' own reading of the class, its defined in pkg/capability/exposureproof.go
-	if x, _ := t.m.ExposureProof(ing, t.to, capability.Components{}, capability.NewIngressFacts(nil)); x == Internal {
-		return cls
-	}
-	return ""
 }
 
 // Copyright The SetDrift Authors

@@ -123,7 +123,7 @@ func TestParamsFieldsRead(t *testing.T) {
 			}
 			continue
 		}
-		if d == nil || d.Default != "" || !strings.Contains(d.What, c.ask) {
+		if d == nil || d.Default != Internal || !strings.Contains(d.What, c.ask) {
 			t.Errorf("%s: decision %+v", c.name, r.Decisions)
 		}
 	}
@@ -265,7 +265,7 @@ func TestInvalidRangesAsked(t *testing.T) {
 	if got, _ := op.Value.([]any); op == nil || !slices.Equal(got, []any{"203.0.113.0/24"}) {
 		t.Errorf("ranges %+v", patchFor(r, "Service", "web"))
 	}
-	if d := decisionOf(r, "service-access/shop/web"); d == nil || d.Default != "" || !strings.Contains(d.What, "office") {
+	if d := decisionOf(r, "service-access/shop/web"); d == nil || d.Default != Internal || !strings.Contains(d.What, "office") {
 		t.Errorf("invalid range not asked: %+v", r.Decisions)
 	}
 }

@@ -306,14 +306,10 @@ func TestLoadBalancerSettings(t *testing.T) {
 	}
 }
 
-// check that setting apart an internal load balancer against a public default counts the exposure
-// a live EKS Service naming no class was built by the legacy provider, which reads aws-load-balancer-internal and not the scheme, so the scheme alone is as public as GKE's default
+// check that setting apart an internal scheme against a public default counts the exposure
 func TestLoadBalancerExposureDiffers(t *testing.T) {
 	m := featureMap(t)
-	if r := mustCompare(t, identitySnap("eks-prod", "eks", service(`{"service.beta.kubernetes.io/aws-load-balancer-scheme":"internal"}`, "")), identitySnap("gke-prod", "gke", service("", "")), Options{Capability: m}); hasReason(changeOf(t, r, "Service", "web"), "load balancer exposure differs: ") {
-		t.Errorf("the scheme alone against GKE's default: %+v", r.Changed)
-	}
-	eks := identitySnap("eks-prod", "eks", service(`{"service.beta.kubernetes.io/aws-load-balancer-internal":"true"}`, ""))
+	eks := identitySnap("eks-prod", "eks", service(`{"service.beta.kubernetes.io/aws-load-balancer-scheme":"internal"}`, ""))
 	gke := identitySnap("gke-prod", "gke", service("", ""))
 	for _, pair := range [][2]*snapshotv1alpha1.Snapshot{{eks, gke}, {gke, eks}} {
 		r := mustCompare(t, pair[0], pair[1], Options{Capability: m})

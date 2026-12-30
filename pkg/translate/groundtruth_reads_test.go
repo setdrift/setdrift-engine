@@ -113,9 +113,7 @@ func TestGroundTruthReadsForms(t *testing.T) {
 		{"lb/eks-idle-default", "eks/translate/loadBalancer/idleTimeout/sourceDefault", false},
 		{"pr/eks-auto-mode-platform", "eks/variants/auto-mode", false},
 		// a decision is one the translation asked
-		{"lb/aks-unknown-value-decision", "decision/exposure", true},
-		// target-defaults keeps an internal load balancer internal with nothing asked
-		{"lb/aks-internal-target-defaults", "decision/exposure", false},
+		{"lb/aks-internal-target-defaults", "decision/exposure", true},
 		{"lb/aks-bare", "decision/identity", false},
 		// a family of no table this knows is never read
 		{"lb/aks-bare", "permissions/nope", false},
