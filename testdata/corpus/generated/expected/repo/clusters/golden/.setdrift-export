@@ -8,3 +8,4 @@ kubernetesVersion: v1.35.0
 movedSecrets: []
 networkPolicy: none
 setdriftVersion: test
+snapshotId: golden

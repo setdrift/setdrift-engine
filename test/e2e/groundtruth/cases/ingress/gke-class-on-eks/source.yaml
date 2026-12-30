@@ -1,0 +1,30 @@
+# the manifest case ingress/gke-class-on-eks applies on the source, in its own namespace
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop
+  annotations:
+    cloud.google.com/neg: "{\"ingress\": true}"
+spec:
+  type: ClusterIP
+  selector:
+    app: shop
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shop
+  annotations:
+    kubernetes.io/ingress.class: "gce"
+spec:
+  defaultBackend:
+    service:
+      name: shop
+      port:
+        number: 80
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

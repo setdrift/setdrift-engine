@@ -12,12 +12,13 @@ import (
 	"sort"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/errclass"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// Placeholder is what every redacted value is replaced with
-const Placeholder = "SETDRIFT_REDACTED"
+// Placeholder is what every redacted value is replaced with, errclass's own, so the error text Scrub keeps knows one
+const Placeholder = errclass.Placeholder
 
 // SecretFilledByController is the code of the finding on a Secret a tool created empty and a controller filled in, filledByController below adds it
 const SecretFilledByController = "SECRET_FILLED_BY_CONTROLLER"

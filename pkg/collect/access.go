@@ -126,6 +126,9 @@ type NamespaceError struct {
 	Existing []string
 }
 
+// OwnText says the error's text is SetDrift's own words, the namespaces asked for, the ones there and who the credentials are, so errclass.Replace keeps it
+func (e *NamespaceError) OwnText() {}
+
 // Error builds the message, one sentence for the missing namespaces and one for the unreadable ones, with the rolebinding that fixes it
 func (e *NamespaceError) Error() string {
 	var parts []string
@@ -182,6 +185,9 @@ type ReadNothingError struct {
 	// how many namespaces the cluster has
 	Namespaces int
 }
+
+// OwnText says the error's text is SetDrift's own words, how many namespaces there are and the binding to add, so errclass.Replace keeps it
+func (e *ReadNothingError) OwnText() {}
 
 // Error builds the message, with the clusterrolebinding that fixes it
 func (e *ReadNothingError) Error() string {

@@ -65,8 +65,9 @@ func GzipBase64(s string) string {
 // mustJSON gives back v as JSON text
 func mustJSON(v any) string {
 	b, err := json.Marshal(v)
+	// checking if it didnt marshal, a fixture is maps and strings, so only a bug in this package gets here
 	if err != nil {
-		panic(err)
+		panic("leakfixture: a fixture isn't JSON")
 	}
 	return string(b)
 }

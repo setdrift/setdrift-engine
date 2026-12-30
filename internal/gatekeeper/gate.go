@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/errclass"
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
@@ -192,7 +193,7 @@ func (g *Gate) loadLock() error {
 		// said once in health too, where a person looking at the cluster in SetDrift sees it
 		g.cleared = fmt.Sprintf("gatekeeper lockdown %s cleared at start: an extra-field lockdown from contract %d, this gatekeeper checks snapshots against contract %d", l.ID, l.Contract, contract.ContractVersion)
 		if err := os.Remove(filepath.Join(g.Dir, lockFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			g.Log.Warn("cleared lockdown record not removed, the next start clears it again", "error", err.Error())
+			g.Log.Warn("cleared lockdown record not removed, the next start clears it again", "error", errorText(err))
 		}
 		return nil
 	}
@@ -487,9 +488,9 @@ func (g *Gate) stranger(why error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.strangers++
-	g.lastErr = "submit refused: " + why.Error()
+	g.lastErr = "submit refused: " + errorText(why)
 	if now := g.Now(); now.Sub(g.strangerAt) >= time.Minute {
-		g.Log.Warn("a submit that isn't the collector's was refused, nothing was read or forwarded", "reason", why.Error(), "refused", g.strangers)
+		g.Log.Warn("a submit that isn't the collector's was refused, nothing was read or forwarded", "reason", errorText(why), "refused", g.strangers)
 		g.strangerAt, g.strangers = now, 0
 	}
 }
@@ -500,7 +501,7 @@ func (g *Gate) pin(fp string) *contract.Violation {
 	defer g.mu.Unlock()
 	if g.fingerprint == "" {
 		if err := writeFile(filepath.Join(g.Dir, fingerprintFile), []byte(fp)); err != nil {
-			g.Log.Warn("cluster fingerprint not saved", "error", err.Error())
+			g.Log.Warn("cluster fingerprint not saved", "error", errorText(err))
 		}
 		g.fingerprint = fp
 		return nil
@@ -531,7 +532,7 @@ func (g *Gate) deviation(body []byte, snapshotID string, v *contract.Violation) 
 	g.lock = l
 	g.lastErr = "lockdown " + l.ID + ": " + l.Rule
 	if err := g.saveLock(); err != nil {
-		g.Log.Error("lockdown record not saved, the lockdown holds until this pod restarts", "error", err.Error())
+		g.Log.Error("lockdown record not saved, the lockdown holds until this pod restarts", "error", errorText(err))
 	}
 	g.Log.Error("locked down, nothing is forwarded", "lockdown", l.ID, "rule", l.Rule, "where", l.Where, "snapshot", l.SnapshotID)
 	return http.StatusLocked, sayLocked, l.ID
@@ -742,7 +743,8 @@ func (g *Gate) failLocked(what string, err error) {
 // errorText gives an error's text for a log line or health
 // the text can come from ingest, like a header line it sent, so what it sent is cut out first, whatever its shape, then one with a credential shape is never kept, sent or logged
 func errorText(err error) string {
-	text := uplink.CutQuoted(err.Error())
+	// invoking errclass.Replace first, so a Go error from the network is its class and host alone, its defined in internal/errclass/errclass.go, the gatekeeper imports no Kubernetes client
+	text := uplink.CutQuoted(errclass.Replace(err, errclass.Network))
 	if contract.Detect(text) != "" {
 		return "(an error that looked like it held a credential, left out)"
 	}

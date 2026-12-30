@@ -314,7 +314,7 @@ func TestVolumesDeniedOnce(t *testing.T) {
 		}
 	}
 	// checking if there was other than one call and one error naming all three volumes
-	if calls != 1 || len(volumeErrors) != 1 || volumeErrors[0] != "EBS volumes (3): UnauthorizedOperation: denied" {
+	if calls != 1 || len(volumeErrors) != 1 || volumeErrors[0] != "EBS volumes (3): AWS returned UnauthorizedOperation" {
 		t.Errorf("%d calls, errors %v", calls, volumeErrors)
 	}
 }

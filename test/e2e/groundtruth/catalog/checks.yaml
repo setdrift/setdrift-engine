@@ -1,0 +1,13 @@
+# the catalog checks of phase 0, each a read-only call to a cloud's catalog, no cluster, $0
+# the claims are every row of setdrift's tables, written by TestWriteCatalogClaims, so a group cover here always runs every member
+# the oracle is the cloud's catalog itself, so a check needs no evidence of its own
+checks:
+  - id: catalog/instance-types
+    covers: [ND5, "*/translate/nodes/instanceTypes/*"]
+  - id: catalog/permissions
+    covers: [ID9, "permissions/*"]
+  - id: catalog/cli-flags
+    covers: [AS3, FT2]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
