@@ -159,6 +159,42 @@ cat "$dir"/runs/*/calls "$dir"/runs/*/export/clusters/c/translations/t/translate
 	}
 }
 
+// check a case that reads the cluster's profile exports the whole cluster, so kube-system's components are in it, and every other case only its namespace
+// the export of run.sh takes its scope from gt_export_scope, never the case's namespace alone, which left pr/eks-lbc-component without the controller
+func TestExportScope(t *testing.T) {
+	run, err := filepath.Abs("run.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(run) //#nosec G304 -- the script under test
+	if err != nil {
+		t.Fatal(err)
+	}
+	if regexp.MustCompile(`"\$setdrift" export [^\n]*-n "\$ns"`).Match(src) || !strings.Contains(string(src), `"$setdrift" export --kubeconfig "$kc" $scope -o`) {
+		t.Error("run.sh's source export doesnt take its scope from gt_export_scope")
+	}
+	for _, c := range []struct{ item, want string }{
+		{`{"case":"pr/eks-lbc-component","probe":"components","namespace":"gt-1-a","exportFile":"cluster_profile/profile.json"}`, "WHOLE"},
+		{`{"case":"pr/gke-fixture-platform","probe":"platform","namespace":"gt-1-b","exportFile":"cluster_profile/README.md"}`, "WHOLE"},
+		{`{"case":"lb/x","probe":"components","namespace":"gt-1-c"}`, "WHOLE"},
+		{`{"case":"lb/x","probe":"lb","namespace":"gt-1-d","exportFile":"cluster_profile/profile.json"}`, "WHOLE"},
+		{`{"case":"lb/x","probe":"lb","namespace":"gt-1-e"}`, "-n gt-1-e"},
+		{`{"case":"storage/pr/x","probe":"pvc","namespace":"gt-1-f","exportFile":"x/cluster_profile/a"}`, "-n gt-1-f"},
+		// an item whose namespace isnt one, or that isnt json, fails rather than export the whole cluster
+		{`{"case":"lb/x","probe":"lb","namespace":"a b"}`, "FAILED"},
+		{`{"case":"lb/x","probe":"lb"}`, "FAILED"},
+		{`not json`, "FAILED"},
+	} {
+		body := `eval "$(sed -n '/^gt_export_scope() {/,/^}/p' ` + run + `)"
+declare -F gt_export_scope >/dev/null || { echo NO-FUNCTION; exit 0; }
+if s=$(gt_export_scope '` + c.item + `' 2>/dev/null); then echo "${s:-WHOLE}"; else echo FAILED; fi`
+		out, _, _ := runLib(t, body)
+		if got := strings.TrimSpace(out); got != c.want {
+			t.Errorf("%s: want %q, got %q", c.item, c.want, got)
+		}
+	}
+}
+
 // check a run's default id has 4 random hex digits after the minute, so two runs in one minute rarely share one
 func TestRunIDHasTwoRandomBytes(t *testing.T) {
 	out, _, _ := runLib(t, `gt_new_run`)

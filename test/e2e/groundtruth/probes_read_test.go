@@ -32,7 +32,7 @@ if [[ $(wc -l <"$FAKE_LOG") -eq ${BREAK_AT:-0} ]]; then
 fi
 lb=arn:aws:elasticloadbalancing:us-east-2:111122223333:loadbalancer/net/shop/1
 sa=https://www.googleapis.com/compute/v1/projects/shop/regions/us-central1/serviceAttachments/shop
-disk=/subscriptions/0000-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-1
+disk=/subscriptions/0000-1111/resourceGroups/shop-nodes-rg/providers/Microsoft.Compute/disks/pvc-1
 case $args in
   *"-o jsonpath={.spec.volumeName}"*) echo pvc-1 ;;
   *"-o jsonpath={.spec.nodeName}"*) echo aks-system-0 ;;
@@ -68,19 +68,19 @@ case $args in
   *"apply -f -"*) ;;
   *"get pod/sd-gt-consumer -o json"*) echo "{\"spec\":{\"nodeName\":\"aks-system-0\"},\"status\":{\"phase\":\"${FAKE_POD_PHASE:-Running}\"}}" ;;
   *"get pv pvc-1 -o json"*) echo "{\"spec\":{\"csi\":{\"driver\":\"disk.csi.azure.com\",\"volumeHandle\":\"${FAKE_HANDLE:-$disk}\"},\"persistentVolumeReclaimPolicy\":\"Delete\"}}" ;;
-  *"get node aks-system-0 -o json"*) echo "{\"metadata\":{\"labels\":{\"topology.kubernetes.io/zone\":\"0\"}},\"spec\":{\"providerID\":\"${FAKE_PROVIDER:-azure:///subscriptions/0000-1111/resourceGroups/mc_shop/providers/Microsoft.Compute/virtualMachineScaleSets/aks-system-1-vmss/virtualMachines/0}\"}}" ;;
+  *"get node aks-system-0 -o json"*) echo "{\"metadata\":{\"labels\":{\"topology.kubernetes.io/zone\":\"0\"}},\"spec\":{\"providerID\":\"${FAKE_PROVIDER:-azure:///subscriptions/0000-1111/resourceGroups/shop-nodes-rg/providers/Microsoft.Compute/virtualMachineScaleSets/aks-system-1-vmss/virtualMachines/0}\"}}" ;;
   *"vmss show"* | *"vm show --ids"*) echo "{\"storageProfile\":{\"dataDisks\":[{\"lun\":0,\"name\":\"pvc-1\",\"caching\":\"None\",\"managedDisk\":{\"id\":\"${FAKE_ATTACHED:-${FAKE_HANDLE:-$disk}}\"}}]}}" ;;
   *"disk show --ids"*)
     case ${FAKE_DISK:-there} in
-      gone) echo "ERROR: (ResourceNotFound) The Resource 'Microsoft.Compute/disks/pvc-1' under resource group 'MC_shop' was not found." >&2; exit 3 ;;
+      gone) echo "ERROR: (ResourceNotFound) The Resource 'Microsoft.Compute/disks/pvc-1' under resource group 'shop-nodes-rg' was not found." >&2; exit 3 ;;
       broken) echo "ERROR: The client does not have authorization" >&2; exit 1 ;;
       # not founds that arent the disk's own, a wrong subscription, a wrong group, another disk
       subgone) echo "ERROR: (SubscriptionNotFound) The subscription '0000-1111' could not be found." >&2; echo "Code: SubscriptionNotFound" >&2; exit 3 ;;
-      rggone) echo "ERROR: (ResourceGroupNotFound) Resource group 'MC_shop' could not be found." >&2; echo "Code: ResourceGroupNotFound" >&2; exit 3 ;;
-      otherdisk) echo "ERROR: (ResourceNotFound) The Resource 'Microsoft.Compute/disks/pvc-2' under resource group 'MC_shop' was not found." >&2; exit 3 ;;
+      rggone) echo "ERROR: (ResourceGroupNotFound) Resource group 'shop-nodes-rg' could not be found." >&2; echo "Code: ResourceGroupNotFound" >&2; exit 3 ;;
+      otherdisk) echo "ERROR: (ResourceNotFound) The Resource 'Microsoft.Compute/disks/pvc-2' under resource group 'shop-nodes-rg' was not found." >&2; exit 3 ;;
       bare) echo "ERROR: NotFound" >&2; exit 3 ;;
       # a made-up subscription id, put together here so no scanner takes it for a real one, which the diagnostics must redact
-      *) echo "{\"id\":\"/subscriptions/$(printf '%s-%s' 0a1b2c3d-0000-1111-2222 333344445555)/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-1\",\"sku\":{\"name\":\"PremiumV2_LRS\"},\"diskIopsReadWrite\":3000,\"diskMBpsReadWrite\":125}" ;;
+      *) echo "{\"id\":\"/subscriptions/$(printf '%s-%s' 0a1b2c3d-0000-1111-2222 333344445555)/resourceGroups/shop-nodes-rg/providers/Microsoft.Compute/disks/pvc-1\",\"sku\":{\"name\":\"PremiumV2_LRS\"},\"diskIopsReadWrite\":3000,\"diskMBpsReadWrite\":125}" ;;
     esac
     ;;
   *" version -o json"*) echo '{"serverVersion":{"gitVersion":"v1.33.0"}}' ;;
@@ -97,7 +97,8 @@ case $args in
   *describe-vpc-endpoint-service-configurations*) echo '{"ServiceConfigurations":[]}' ;;
   *"eks describe-cluster"*) echo '{"cluster":{"resourcesVpcConfig":{"vpcId":"vpc-1"}}}' ;;
   *describe-subnets*) echo '{"Subnets":[{}]}' ;;
-  *"--query nodeResourceGroup"*) echo '"MC_shop"' ;;
+  *"--query {id: id, nodeResourceGroup: nodeResourceGroup}"*) echo '{"id":"/subscriptions/0000/resourcegroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture","nodeResourceGroup":"shop-nodes-rg"}' ;;
+  *"group show --subscription 0000 -n shop-nodes-rg --query {managedBy: managedBy} -o json"*) echo "{\"managedBy\":${FAKE_MANAGED_BY-\"/subscriptions/0000/resourceGroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture\"}}" ;;
   *"account show --query id"*) echo '"0000-1111"' ;;
   *"aks show"*) echo '{"networkProfile":{}}' ;;
   *"network lb list"* | *private-link-service*) echo '[]' ;;
@@ -251,8 +252,8 @@ func TestStorageProvisionRefuses(t *testing.T) {
 		{"a class that binds at once", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", strings.Replace(good, "WaitForFirstConsumer", "Immediate", 1), "", "waits for a Pod", false},
 		{"a class of another namespace", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", strings.Replace(good, `"sd-gt-r1-shop"}`, `"sd-gt-r1-other"}`, 1), "", "of sd-gt-r1-shop", false},
 		{"a class of another driver", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", strings.Replace(good, "disk.csi.azure.com", "file.csi.azure.com", 1), "", "Azure Disk class", false},
-		{"a disk of another group", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", good, "/subscriptions/0000-1111/resourceGroups/MC_shop2/providers/Microsoft.Compute/disks/pvc-1", "isnt a disk of the fixture's node resource group", true},
-		{"a disk of another subscription", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", good, "/subscriptions/9999-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-1", "isnt in the fixture's subscription", true},
+		{"a disk of another group", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", good, "/subscriptions/0000-1111/resourceGroups/shop-nodes-rg2/providers/Microsoft.Compute/disks/pvc-1", "isnt a disk of the fixture's node resource group", true},
+		{"a disk of another subscription", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", good, "/subscriptions/9999-1111/resourceGroups/shop-nodes-rg/providers/Microsoft.Compute/disks/pvc-1", "isnt in the fixture's subscription", true},
 		{"a disk of the fixture's own group", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", good, "/subscriptions/0000-1111/resourceGroups/setdrift-fixtures-rg/providers/Microsoft.Compute/disks/pvc-1", "isnt a disk of the fixture's node resource group", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -315,7 +316,7 @@ func TestStorageProvisionEnd(t *testing.T) {
 // ProvisioningSucceeded event, a claim that was Bound or provisioned with no disk id found fails, and a claim it couldnt read fails
 func TestStorageProvisionEndUnknown(t *testing.T) {
 	const bound = `{"case":"c","raw":{"claim":{"status":{"phase":"Bound"}}}}`
-	const handle = `{"case":"c","raw":{"claim":{"status":{"phase":"Bound"},"spec":{"volumeName":"pvc-1"}},"pv":{"spec":{"csi":{"volumeHandle":"/subscriptions/0000-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-1"}}}}}`
+	const handle = `{"case":"c","raw":{"claim":{"status":{"phase":"Bound"},"spec":{"volumeName":"pvc-1"}},"pv":{"spec":{"csi":{"volumeHandle":"/subscriptions/0000-1111/resourceGroups/shop-nodes-rg/providers/Microsoft.Compute/disks/pvc-1"}}}}}`
 	for _, tc := range []struct {
 		name, fact, after, err string
 		env                    []string
@@ -384,13 +385,13 @@ func TestStorageProvisionAttach(t *testing.T) {
 		ok         bool
 	}{
 		{"a scale set instance", "", nil, true},
-		{"a VM", "", []string{"FAKE_PROVIDER=azure:///subscriptions/0000-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/virtualMachines/aks-system-0"}, true},
+		{"a VM", "", []string{"FAKE_PROVIDER=azure:///subscriptions/0000-1111/resourceGroups/shop-nodes-rg/providers/Microsoft.Compute/virtualMachines/aks-system-0"}, true},
 		{"an attach that failed", "its attach failed and is tried again: AttachVolume.Attach failed", []string{"FAKE_POD_PHASE=Pending", "FAKE_ATTACH=AttachVolume.Attach failed for volume pvc-1"}, false},
 		{"a Pod not Running yet", "the consumer Pod isnt Running yet", []string{"FAKE_POD_PHASE=Pending"}, false},
 		{"a VM of another group", "isnt a VM of the fixture's node resource group", []string{"FAKE_PROVIDER=azure:///subscriptions/0000-1111/resourceGroups/MC_other/providers/Microsoft.Compute/virtualMachines/x"}, false},
-		{"a scale set instance of another subscription", "isnt in the fixture's subscription", []string{"FAKE_PROVIDER=azure:///subscriptions/9999-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/virtualMachineScaleSets/aks-system-1-vmss/virtualMachines/0"}, false},
-		{"a VM of another subscription", "isnt in the fixture's subscription", []string{"FAKE_PROVIDER=azure:///subscriptions/9999-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/virtualMachines/aks-system-0"}, false},
-		{"a disk the VM hasnt attached", "isnt attached to the consumer Pod's node yet", []string{"FAKE_ATTACHED=/subscriptions/0000-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-2"}, false},
+		{"a scale set instance of another subscription", "isnt in the fixture's subscription", []string{"FAKE_PROVIDER=azure:///subscriptions/9999-1111/resourceGroups/shop-nodes-rg/providers/Microsoft.Compute/virtualMachineScaleSets/aks-system-1-vmss/virtualMachines/0"}, false},
+		{"a VM of another subscription", "isnt in the fixture's subscription", []string{"FAKE_PROVIDER=azure:///subscriptions/9999-1111/resourceGroups/shop-nodes-rg/providers/Microsoft.Compute/virtualMachines/aks-system-0"}, false},
+		{"a disk the VM hasnt attached", "isnt attached to the consumer Pod's node yet", []string{"FAKE_ATTACHED=/subscriptions/0000-1111/resourceGroups/shop-nodes-rg/providers/Microsoft.Compute/disks/pvc-2"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -421,6 +422,25 @@ gt_read_caps && printf '%s\n' "$gt_caps"`
 					t.Errorf("%s, %s of %q: ok %v %q %s", cloud, how, call, ok, out, errOut)
 				}
 			}
+		}
+	}
+}
+
+// check the Azure node resource group is taken only when AKS manages it for the fixture, by managedBy and not by its name
+func TestNodeGroupOwner(t *testing.T) {
+	out, errOut, ok, _ := fakeRun(t, "azure", `gt_az_node_rg`)
+	if !ok || strings.TrimSpace(out) != "shop-nodes-rg" {
+		t.Fatalf("a custom-named group the fixture manages, in other case, wasnt taken: %v %q %s", ok, out, errOut)
+	}
+	for what, by := range map[string]string{
+		"another cluster": `"/subscriptions/0000/resourceGroups/setdrift-platform-rg/providers/Microsoft.ContainerService/managedClusters/platform"`,
+		"nothing":         `null`,
+		"an empty owner":  `""`,
+		"a fixture child": `"/subscriptions/0000/resourceGroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture/agentPools/nodes"`,
+	} {
+		out, errOut, ok, _ := fakeRun(t, "azure", `gt_az_node_rg`, "FAKE_MANAGED_BY="+by)
+		if ok || out != "" || !strings.Contains(errOut, "REFUSED") {
+			t.Errorf("a group managed by %s was taken: %v %q %s", what, ok, out, errOut)
 		}
 	}
 }

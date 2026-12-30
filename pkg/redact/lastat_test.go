@@ -250,6 +250,7 @@ func TestLeftUserinfoURLEnd(t *testing.T) {
 
 // check that leftUserinfo goes through a line of many placeholders before an encoded @ in linear time, a line 8 times longer takes about 8 times as long, a ratio over 24 fails
 func TestLeftUserinfoLinear(t *testing.T) {
+	heavy(t)
 	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
 	// tell gives back telling n units, timed by the CPU it takes, so a busy machine doesnt stretch it
 	tell := func(unit string, n int) func() {

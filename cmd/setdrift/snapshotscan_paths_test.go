@@ -265,7 +265,7 @@ func TestSnapshotScanGitDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	for _, want := range []string{"1 path skipped, not scanned", filepath.Join(dir, ".git") + " (a Git directory", "1 file scanned, no value looks like a credential. 1 path skipped, not scanned, listed above"} {
+	for _, want := range []string{"1 path skipped, not scanned", filepath.Join(dir, ".git") + " (a Git directory", "1 file scanned, nothing found in what was read. 1 path skipped, not scanned, listed above"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr lacks %q: %q", want, stderr)
 		}

@@ -97,7 +97,11 @@ cloud_checks() {
 }
 
 # gsa_gone succeeds when IAM no longer lists the test account
-gsa_gone() { ! grep -qx "$gsa" <<<"$(gcloud iam service-accounts list --project "$project" --format='value(email)' 2>/dev/null)"; }
+gsa_gone() {
+  local out
+  out=$(e2e_read '' gcloud iam service-accounts list --project "$project" --format='value(email)') || return 1
+  ! grep -qx "$gsa" <<<"$out"
+}
 
 # fixture_cleanup removes the test account's project bindings and the account, and checks its gone
 fixture_cleanup() {

@@ -5,7 +5,7 @@
 # a probe fails while what it reads isnt built yet, gt_probe in kube.sh calls it again until its deadline
 #
 # the fixture is setdrift-fixture in setdrift-fixtures-rg, its subscription named by FIXTURE_AZURE_SUBSCRIPTION as fixture-lib.sh reads it
-# the FIXTURE_AZURE_ variables name another, and the subscription is only ever a name or id from the environment, never written here
+# FIXTURE_AZURE_CLUSTER and FIXTURE_AZURE_RESOURCE_GROUP take no other value, and the subscription is only ever a name or id from the environment, never written here
 
 gt_az_sub=${FIXTURE_AZURE_SUBSCRIPTION:-setdrift-mfs-sub}
 gt_az_cluster=${FIXTURE_AZURE_CLUSTER:-setdrift-fixture}
@@ -14,13 +14,28 @@ gt_az_rg=${FIXTURE_AZURE_RESOURCE_GROUP:-setdrift-fixtures-rg}
 # gt_az takes az arguments and runs them in the fixture's subscription
 gt_az() { e2e_deadline az "$@" --subscription "$gt_az_sub" -o json; }
 
-# gt_az_node_rg prints the fixture's node resource group, the MC_ group AKS builds its load balancers in, refusing any other
+# azure-guard.sh sits two folders up, beside the other e2e scripts, and holds guard_node_rg_proof, the one proof of a node resource group
+# shellcheck source-path=SCRIPTDIR source=../../azure-guard.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../azure-guard.sh"
+
+# gt_az_refuse takes a reason and prints it as a refusal
+gt_az_refuse() { say "REFUSED: $*"; }
+
+# gt_az_node_proof prints, one to a line, the fixture's node resource group, the cluster's resource id and the group's managedBy,
+# refusing any group but the one AKS manages for setdrift-fixture, see guard_node_rg_proof
+gt_az_node_proof() {
+  local p
+  [[ $gt_az_cluster == setdrift-fixture && $gt_az_rg == setdrift-fixtures-rg ]] ||
+    { gt_az_refuse "$gt_az_cluster in $gt_az_rg is not the fixture, setdrift-fixture in setdrift-fixtures-rg"; return 1; }
+  p=$(guard_node_rg_proof "$gt_az_sub" "$gt_az_rg" "$gt_az_cluster" gt_az_refuse) || return 1
+  sed -n '2,4p' <<<"$p"
+}
+
+# gt_az_node_rg prints the fixture's node resource group, the group AKS builds its load balancers in, refusing any other, see gt_az_node_proof
 gt_az_node_rg() {
-  local g
-  g=$(gt_read "the node resource group of $gt_az_cluster" gt_az aks show -g "$gt_az_rg" -n "$gt_az_cluster" --query nodeResourceGroup) || return 1
-  g=$(jq -r . <<<"$g") || return 1
-  [[ $g == MC_* ]] || { say "REFUSED: the fixture's node resource group $g isnt an MC_ group"; return 1; }
-  echo "$g"
+  local p
+  p=$(gt_az_node_proof) || return 1
+  echo "${p%%$'\n'*}"
 }
 
 # gt_az_service takes a kubeconfig, namespace and a Service, waits for its address, and prints the Service and the node group's load balancers
@@ -209,8 +224,8 @@ gt_az_storage_diagnostics() {
   local kubeconfig=$1 ns=$2 object=$3 since=$4 dir=$5 pvn node id p
   mkdir -p "$dir" || return 1
   local k=(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s)
-  pvn=$("${k[@]}" -n "$ns" get "$object" -o jsonpath='{.spec.volumeName}' 2>/dev/null || true)
-  node=$("${k[@]}" -n "$ns" get "pod/$gt_az_consumer" -o jsonpath='{.spec.nodeName}' 2>/dev/null || true)
+  pvn=$(e2e_timed "${k[@]}" -n "$ns" get "$object" -o jsonpath='{.spec.volumeName}' 2>/dev/null || true)
+  node=$(e2e_timed "${k[@]}" -n "$ns" get "pod/$gt_az_consumer" -o jsonpath='{.spec.nodeName}' 2>/dev/null || true)
   gt_az_diag_to "$dir" objects.yaml "${k[@]}" -n "$ns" get pod,pvc -o yaml
   gt_az_diag_to "$dir" describe.txt "${k[@]}" -n "$ns" describe pod,pvc
   gt_az_diag_to "$dir" events.txt "${k[@]}" -n "$ns" get events -o wide --sort-by=.lastTimestamp
@@ -222,7 +237,7 @@ gt_az_storage_diagnostics() {
     gt_az_diag_to "$dir" pv-describe.txt "${k[@]}" describe pv "$pvn"
     gt_az_diag_to "$dir" pv-events.txt "${k[@]}" get events -A -o wide --field-selector "involvedObject.name=$pvn"
     gt_az_diag_to "$dir" volumeattachments.json gt_az_attachments "$kubeconfig" "$pvn"
-    id=$("${k[@]}" get pv "$pvn" -o jsonpath='{.spec.csi.volumeHandle}' 2>/dev/null || true)
+    id=$(e2e_timed "${k[@]}" get pv "$pvn" -o jsonpath='{.spec.csi.volumeHandle}' 2>/dev/null || true)
     if id=$(gt_az_disk_id "$id" 2>>"$dir/disk.json.err"); then gt_az_diag_to "$dir" disk.json gt_az disk show --ids "$id"; fi
   else
     echo "the claim has no volume, so no PV, VolumeAttachment or disk to read" >"$dir/pv.yaml"
@@ -230,7 +245,7 @@ gt_az_storage_diagnostics() {
   # AKS runs the managed driver's controller outside the cluster, so its logs are there only when the cluster runs it itself
   gt_az_diag_to "$dir" csi-controller.log "${k[@]}" -n kube-system logs -l app=csi-azuredisk-controller --all-containers --prefix --since-time="$since" --tail=-1
   if [[ -n $node ]]; then
-    for p in $("${k[@]}" -n kube-system get pods -l app=csi-azuredisk-node --field-selector "spec.nodeName=$node" -o name 2>/dev/null || true); do
+    for p in $(e2e_timed "${k[@]}" -n kube-system get pods -l app=csi-azuredisk-node --field-selector "spec.nodeName=$node" -o name 2>/dev/null || true); do
       gt_az_diag_to "$dir" "csi-node-${p#pod/}.log" "${k[@]}" -n kube-system logs "$p" --all-containers --prefix --since-time="$since"
     done
   fi
@@ -301,7 +316,7 @@ gt_az_late_volume() {
 # every read that fails fails the teardown, never reads as no claim, no volume or no disk
 # a teardown that fails says why in the fact, so the case fails, and the namespace's delete and the node resource group's inventory check after it still find what is left
 gt_az_provision_end() {
-  local kubeconfig=$1 ns=$2 object=$3 since=$4 fact=$5 dir=$6 pvn="" id="" uid="" bound=false provisioned=false after=none why="" t c pv late tries
+  local kubeconfig=$1 ns=$2 object=$3 since=$4 fact=$5 dir=$6 pvn="" id="" uid="" bound=false provisioned=false after=none why="" t c pv late tries secs
   local k=(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s)
   [[ -n ${gt_run:-} && $ns == "sd-gt-$gt_run-"?* ]] || { say "REFUSED: $ns isnt a namespace of run ${gt_run:-<none>}"; return 1; }
   gt_az_storage_diagnostics "$kubeconfig" "$ns" "$object" "$since" "$dir" || say "couldnt write the diagnostics of $object in $dir"
@@ -314,7 +329,7 @@ gt_az_provision_end() {
     why="couldnt read the fact $fact"
   fi
   # the Pod goes first, so no Pod is scheduled for the claim after it is read
-  "${k[@]}" -n "$ns" delete "pod/$gt_az_consumer" --ignore-not-found --grace-period=0 --wait --timeout=180s >/dev/null || why="${why:+$why, }the consumer Pod didnt go"
+  E2E_CLI_DEADLINE=240 e2e_timed "${k[@]}" -n "$ns" delete "pod/$gt_az_consumer" --ignore-not-found --grace-period=0 --wait --timeout=180s >/dev/null || why="${why:+$why, }the consumer Pod didnt go"
   if c=$(gt_az_kget "$kubeconfig" -n "$ns" "$object" -o json); then
     if [[ -n $c ]]; then
       if t=$(jq -er '[.metadata.uid // "", .status.phase // "", .spec.volumeName // ""] | join("|")' <<<"$c"); then
@@ -335,7 +350,7 @@ gt_az_provision_end() {
       why="${why:+$why, }couldnt read the volume $pvn"
     fi
   fi
-  "${k[@]}" -n "$ns" delete "$object" --ignore-not-found --wait --timeout=180s >/dev/null || why="${why:+$why, }the claim didnt go"
+  E2E_CLI_DEADLINE=240 e2e_timed "${k[@]}" -n "$ns" delete "$object" --ignore-not-found --wait --timeout=180s >/dev/null || why="${why:+$why, }the claim didnt go"
   # a claim still provisioning when it was deleted gets its volume, and its disk, only now, watched up to the disk delete deadline, whether a node was picked for it or not,
   # since a class the probe refused may bind at once, with no node picked, and make its disk after the claim's delete all the same
   if [[ -z $id && -n $uid ]]; then
@@ -350,7 +365,8 @@ gt_az_provision_end() {
     fi
   fi
   if [[ -n $pvn ]]; then
-    "${k[@]}" wait --for=delete "pv/$pvn" --timeout="$("$gt" deadline --delete disk)s" >/dev/null 2>&1 || true
+    secs=$("$gt" deadline --delete disk) || return 1
+    E2E_CLI_DEADLINE=$((secs + 60)) e2e_timed "${k[@]}" wait --for=delete "pv/$pvn" --timeout="${secs}s" >/dev/null 2>&1 || true
     t=$(gt_az_kget "$kubeconfig" pv "$pvn" -o name 2>/dev/null) || t="unread"
     [[ -z $t ]] || why="${why:+$why, }the volume $pvn didnt go"
   fi

@@ -255,6 +255,7 @@ func TestLabelIDShapes(t *testing.T) {
 // check that a key of a megabyte of dotted parts is hidden whole and judged quickly, a key or path that long is never judged by its runs of parts, the cap is 10 seconds of CPU
 // the cap is CPU time, so a busy machine doesnt stretch it
 func TestLongKeyLinear(t *testing.T) {
+	redact.Heavy(t)
 	const maxTook = 10 * time.Second
 	key := strings.Repeat("a.", 1<<19)
 	took := cputime.Thread(func() {
