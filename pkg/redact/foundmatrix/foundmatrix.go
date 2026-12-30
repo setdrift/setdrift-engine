@@ -81,7 +81,8 @@ type Unusable struct {
 	Reason string
 }
 
-// Unusables gives back every way the mark of v, made under key, can be unusable, other a second 32-byte key: no key, a key of each wrong length, another key, a check that isnt, another key's check, a hash that isnt, anchors that dont match the steps, and an empty mark
+// Unusables gives back every way the mark of v, made under key, cant be trusted, other a second 32-byte key: no key, a key of each wrong length, another key, a check that isnt, another key's check, a hash that isnt, anchors that dont match the steps, and another key's empty mark
+// an empty mark made under key is no such way, it tells nothing and its value is followed as with no mark
 func Unusables(v agentprotocol.ReportedValue, key, other []byte) ([]Unusable, error) {
 	if v.Mark == nil {
 		return nil, fmt.Errorf("the value isnt marked")
@@ -94,9 +95,8 @@ func Unusables(v agentprotocol.ReportedValue, key, other []byte) ([]Unusable, er
 		x.Mark = &m
 		return x
 	}
-	empty, ok := redact.EmptyMark(key)
-	otherEmpty, ok2 := redact.EmptyMark(other)
-	if !ok || !ok2 {
+	otherEmpty, ok := redact.EmptyMark(other)
+	if !ok {
 		return nil, fmt.Errorf("no empty mark")
 	}
 	long := append(append([]byte(nil), key...), 1)
@@ -115,7 +115,7 @@ func Unusables(v agentprotocol.ReportedValue, key, other []byte) ([]Unusable, er
 			m.Anchors = make([]string, len(v.Keys))
 			m.Anchors[len(m.Anchors)-1] = "x"
 		}), key, redact.FallbackMarkMalformed},
-		{"an empty mark", with(func(m *agentprotocol.ReportedMark) { *m = *empty }), key, redact.FallbackMarkEmpty},
+		{"another key's empty mark", with(func(m *agentprotocol.ReportedMark) { *m = *otherEmpty }), key, redact.FallbackMarkUnverifiable},
 	}, nil
 }
 

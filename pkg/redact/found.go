@@ -2,7 +2,8 @@
 // a report carries a mark, keyed hashes of the value and of each drifting step's anchor, like the flag before an arg or an item's name, under a key only the cluster's ingest and agent hold
 // the agent before it sends, and the platform on receipt and when it rewrites what it stored, all blank an object through BlankObjectFound with every value about it at once, so they give the same bytes and the same hash whatever order the values come in
 // a value with no mark follows its steps as written while they reach a string, a drifting step it cant find again blanks the strings of its container instead, each with a record of its own and a Fallback naming the container
-// a value whose mark cant be used is never safer to have marked than not: every field its steps could name is blanked, then every string of the object but its identity fields and label maps, one Fallback for the object
+// a value whose mark cant be trusted, unverifiable or malformed, is never safer to have marked than not: every field its steps could name is blanked, then every string of the object but its identity fields and label maps, one Fallback for the object
+// a verified empty mark tells nothing about the value, so its value is followed as one with no mark, every Fallback giving the reason mark-empty
 
 package redact
 
@@ -47,7 +48,7 @@ const (
 	FallbackMarkUnverifiable = "mark-unverifiable"
 	// FallbackMarkMalformed is a mark that isnt one MarkReported makes, a hash that isnt hex of its length or anchors that dont match the steps
 	FallbackMarkMalformed = "mark-malformed"
-	// FallbackMarkEmpty is a mark with nothing to find the value by, one the platform made when the copy reported from was gone or didnt hold the field
+	// FallbackMarkEmpty is a mark with nothing to find the value by, one the platform made when the copy reported from was gone or didnt hold the field, its value followed as one with no mark when the mark checks
 	FallbackMarkEmpty = "mark-empty"
 )
 
@@ -365,7 +366,7 @@ func blankObject(r *snapshotv1alpha1.Resource, values []agentprotocol.ReportedVa
 	objectAt := map[string]int{}
 	for j, l := range last {
 		for _, w := range l.whole {
-			k := strings.Join(w.steps, "\x00") + "\x01" + strings.Join(w.rest, "\x00") + "\x01" + strconv.FormatBool(w.object)
+			k := strings.Join(w.steps, "\x00") + "\x01" + strings.Join(w.rest, "\x00") + "\x01" + strconv.FormatBool(w.object) + "\x01" + w.record
 			// checking if its the object again, another value whose mark cant be used, if so its fields join the first's
 			if i, ok := objectAt[k]; ok && w.object {
 				wholes[i].fields = append(wholes[i].fields, w.fields...)
@@ -401,11 +402,17 @@ func blankObject(r *snapshotv1alpha1.Resource, values []agentprotocol.ReportedVa
 		if w.object {
 			path = WholeObjectPath
 		}
+		if w.record != "" {
+			path = w.record
+		}
 		fb := Fallback{Kind: r.GetKind(), Namespace: r.GetNamespace(), Name: r.GetName(), Value: w.value, Path: path, Reason: w.reason}
 		// checking if the container is a label map, if so its left, a pod template's labels have to stay what its selector matches
-		if !w.object && slices.ContainsFunc(w.steps, func(k string) bool { return labelSteps[k] }) {
+		switch {
+		case w.record != "":
+			// named only, its value was blanked where its steps reach
+		case !w.object && slices.ContainsFunc(w.steps, func(k string) bool { return labelSteps[k] }):
 			fb.Reason = FallbackLabelsKept
-		} else {
+		default:
 			// the fields the steps could name first, by the names they name them by, before the object's strings blank those names
 			var named, fields [][]string
 			// invoking objectStrings, or container and expand, for the strings to blank, theyre defined below
@@ -630,6 +637,8 @@ type whole struct {
 	reason      string
 	object      bool
 	fields      [][]string
+	// record is a path to name with nothing to blank, a verified empty mark whose value was found as written
+	record string
 }
 
 // located is what locate found for one value, the fields to blank and the containers to blank whole once nothing else blanks
@@ -645,7 +654,22 @@ func locate(root any, v agentprotocol.ReportedValue, m *marker, ss *sums) locate
 	// checking if the value is marked, if so the mark is checked first, one that cant be used blanks every field the steps could name and then the object, fail closed
 	if mark != nil {
 		// invoking checkMark, its defined above
-		if why := checkMark(mark, v.Keys, m); why != "" {
+		why := checkMark(mark, v.Keys, m)
+		// checking if its an empty mark made under the key, if so it holds nothing to find the value by and its followed as with no mark, the reason kept
+		if why == FallbackMarkEmpty {
+			plain := v
+			plain.Mark = nil
+			out := locate(root, plain, m, ss)
+			for i := range out.whole {
+				out.whole[i].reason = FallbackMarkEmpty
+			}
+			// a value its steps still reach is blanked there, and named once so the empty mark is on record
+			if len(out.whole) == 0 {
+				out.whole = []whole{{reason: FallbackMarkEmpty, record: SafePath(v.Path)}}
+			}
+			return out
+		}
+		if why != "" {
 			return unusable(root, v.Keys, why)
 		}
 	}

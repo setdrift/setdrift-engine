@@ -217,6 +217,63 @@ func metadataName(t *testing.T, m string) string {
 	return o.Metadata.Name
 }
 
+// check that an empty mark made under the key, the source gone, is followed exactly as no mark is, the same bytes and records, every fallback giving mark-empty and one at least, and one under another key cant be trusted and blanks the object
+func TestFoundEmptyMarkLikeNoMark(t *testing.T) {
+	key, other := foundKey(t), foundKey(t)
+	empty, ok := redact.EmptyMark(key)
+	foreign, ok2 := redact.EmptyMark(other)
+	if !ok || !ok2 {
+		t.Fatal("no empty mark")
+	}
+	for _, tc := range foundmatrix.Cases() {
+		for kind, val := range foundmatrix.Values() {
+			reported, captured := tc.Manifests(val)
+			v, err := tc.Report(reported, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := tc.Name + ", " + kind
+			floor := foundmatrix.Snapshot(captured)
+			nf, err := redact.BlankFound(floor, []agentprotocol.ReportedValue{v}, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			withEmpty := v
+			withEmpty.Mark = empty
+			s := foundmatrix.Snapshot(captured)
+			f, err := redact.BlankFound(s, []agentprotocol.ReportedValue{withEmpty}, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !proto.Equal(s, floor) || f.Fields != nf.Fields {
+				t.Errorf("%s: an empty mark differs from no mark:\n  %s\n  %s", name, s.GetResources()[0].GetManifestJson(), floor.GetResources()[0].GetManifestJson())
+			}
+			if len(f.Fallbacks) == 0 || len(f.Fallbacks) < len(nf.Fallbacks) {
+				t.Errorf("%s: fallbacks %+v, no mark %+v", name, f.Fallbacks, nf.Fallbacks)
+			}
+			for _, fb := range f.Fallbacks {
+				if fb.Reason != redact.FallbackMarkEmpty && fb.Reason != redact.FallbackLabelsKept {
+					t.Errorf("%s: fallback %s", name, fb.Reason)
+				}
+			}
+			// another key's empty mark cant be trusted
+			withForeign := v
+			withForeign.Mark = foreign
+			u := foundmatrix.Snapshot(captured)
+			uf, err := redact.BlankFound(u, []agentprotocol.ReportedValue{withForeign}, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range foundmatrix.Problems(u.GetResources()[0], val) {
+				t.Errorf("%s, another key's empty mark: %s", name, p)
+			}
+			if len(uf.Fallbacks) != 1 || uf.Fallbacks[0].Reason != redact.FallbackMarkUnverifiable || uf.Fallbacks[0].Path != redact.WholeObjectPath {
+				t.Errorf("%s, another key's empty mark: %+v", name, uf.Fallbacks)
+			}
+		}
+	}
+}
+
 // check that a whole object blanked for a mark that cant be used keeps what names it and its label maps, blanks the rest, an annotation and a container the value moved to among them, and names its path
 func TestFoundUnusableKeepsIdentity(t *testing.T) {
 	key := foundKey(t)
