@@ -61,6 +61,7 @@ var slashForms = []string{`\/`, `\\/`, `\\\\\\\/`, `%2F`, `%2f`, `\u002f`, `\\u0
 // check that a URL whose slashes are escaped or encoded is judged by the gatekeeper as its plain form is, wherever the collector keeps it, so encoding opens no gap
 // and that a password or a token as the user, in each form, is found by both
 func TestEncodedSlashesParity(t *testing.T) {
+	heavy(t)
 	users := append(append([]string{}, testnames.Kept...), testnames.Realistic(2000)...)
 	for _, sl := range slashForms {
 		// going through the users, comparing the gatekeeper on each URL the collector keeps with the same URL's plain form
@@ -88,6 +89,7 @@ func TestEncodedSlashesParity(t *testing.T) {
 // check that both detectors find a random Azure DevOps PAT shape, 52 lower-case base32 characters, as a URL's user with its slashes plain or encoded
 // and judge a 52-character lower-case name or hash alike, so the PAT rule flags nothing the collector keeps
 func TestAdoPATParity(t *testing.T) {
+	heavy(t)
 	const base32 = "abcdefghijklmnopqrstuvwxyz234567"
 	r := rand.New(rand.NewPCG(5, 6))
 	// going through random PATs, each in every slash form
