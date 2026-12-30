@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -188,6 +189,54 @@ func (r *rig) received() []*snapshotv1alpha1.Snapshot {
 		out = append(out, s)
 	}
 	return out
+}
+
+// check that a snapshot posted without a Content-Length, chunked, is read whole and forwarded, the buffer is sized from the length only when theres one
+func TestChunkedSubmit(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	_, body := shot(t, nil)
+	req, err := http.NewRequest(http.MethodPost, r.server.URL+PathSnapshots, io.MultiReader(bytes.NewReader(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+collectorToken(t))
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if req.ContentLength != 0 || res.StatusCode != http.StatusOK || len(r.received()) != 1 {
+		t.Fatalf("chunked snapshot: %d, length %d\n%s", res.StatusCode, req.ContentLength, r.log)
+	}
+}
+
+// check that a Content-Length of a terabyte with a short body sizes nothing from it, and the body is read whole
+func TestContentLengthHeldToLimit(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, PathSnapshots, strings.NewReader("acme"))
+	req.ContentLength = 1 << 40
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	body, err := readBody(req)
+	runtime.ReadMemStats(&after)
+	if err != nil || string(body) != "acme" {
+		t.Fatalf("got %q, %v", body, err)
+	}
+	if got := after.TotalAlloc - before.TotalAlloc; got > contract.MaxCompressed {
+		t.Fatalf("a 4-byte body allocated %d MiB", got>>20)
+	}
+}
+
+// check that a body of one byte past the compressed limit is read to that byte and locks down as too large, not as a cut-off snapshot
+func TestBodyOnePastLimit(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	if code, _ := r.post(make([]byte, contract.MaxCompressed+1)); code != http.StatusLocked {
+		t.Fatalf("got %d\n%s", code, r.log)
+	}
+	if l := r.gate.Locked(); l == nil || l.Rule != "body-too-large" {
+		t.Fatalf("lockdown %+v", l)
+	}
 }
 
 // check that clean snapshots are forwarded, signed with the gatekeeper's key and chained by the gatekeeper, not the collector

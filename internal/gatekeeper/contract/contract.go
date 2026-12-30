@@ -6,6 +6,7 @@ package contract
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -191,7 +192,7 @@ func decompress(body []byte) ([]byte, *Violation) {
 	}
 	defer dec.Close()
 	// reading one byte past the limit, so a body that hits it exactly is told from one over it
-	raw, err := io.ReadAll(io.LimitReader(dec, MaxDecompressed+1))
+	raw, err := ReadLimited(dec, contentSize(body), MaxDecompressed)
 	if err != nil {
 		return nil, &Violation{"not-a-snapshot", "the body is not zstd"}
 	}
@@ -199,6 +200,42 @@ func decompress(body []byte) ([]byte, *Violation) {
 		return nil, &Violation{"body-too-large", "the decompressed body"}
 	}
 	return raw, nil
+}
+
+// contentSize gives the size the zstd frame says it decompresses to, 0 when it doesnt say or says more than MaxDecompressed
+// its only a hint for sizing a buffer, the frame is still read to its end and held to the limit
+func contentSize(body []byte) int {
+	var h zstd.Header
+	if h.Decode(body) != nil || !h.HasFCS || h.FrameContentSize > MaxDecompressed {
+		return 0
+	}
+	return int(h.FrameContentSize)
+}
+
+// ReadLimited reads r to its end like io.ReadAll of an io.LimitReader of limit+1 bytes, one past the limit so a stream over it is told from one at it
+// the buffer starts sized for the size hint, like a zstd frame's content size, and never grows past limit+1 and bytes.MinRead, whatever the hint or the stream says
+// so a snapshot is read into one buffer, not one doubled over and over, and a stream that outgrows its hint can't double it past the limit
+func ReadLimited(r io.Reader, size, limit int) ([]byte, error) {
+	ceiling := limit + 1 + bytes.MinRead
+	// the bytes.MinRead spare lets the end of a stream of the hinted size be found without growing
+	b := make([]byte, 0, min(max(size, 0), limit+1)+bytes.MinRead)
+	r = io.LimitReader(r, int64(limit)+1)
+	for {
+		if len(b) == cap(b) {
+			// growing by doubling, as append does, held to the ceiling, the limited reader never gives more than limit+1
+			grown := make([]byte, len(b), min(2*cap(b), ceiling))
+			copy(grown, b)
+			b = grown
+		}
+		n, err := r.Read(b[len(b):cap(b)])
+		b = b[:len(b)+n]
+		if errors.Is(err, io.EOF) {
+			return b, nil
+		}
+		if err != nil {
+			return b, err
+		}
+	}
 }
 
 // checkEnvelope checks the snapshot's own fields
