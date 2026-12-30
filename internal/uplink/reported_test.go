@@ -115,15 +115,5 @@ func TestProxyReasonNotKept(t *testing.T) {
 	}
 }
 
-// check that a credential across the 200-byte cut of an answer's error field is left out whole, not kept in part
-func TestMessageChecksBeforeCut(t *testing.T) {
-	token := "acme-secret-" + strings.Repeat("Z", 20)
-	in := &Ingest{HasCredential: func(s string) bool { return strings.Contains(s, token) }}
-	body := `{"error":"` + strings.Repeat("x", 190) + token + `"}`
-	if got := in.message(strings.NewReader(body)); strings.Contains(got, "acme-secret") || !strings.Contains(got, "looked like it held a credential") {
-		t.Fatalf("message kept part of the credential: %d bytes", len(got))
-	}
-}
-
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -19,7 +19,8 @@ const fakeBearer = "acmeshopfakevalue0123456789"
 
 // check that TokenLike knows an auth scheme with a value and a long mixed run, and keeps plain wording
 func TestTokenLike(t *testing.T) {
-	for _, s := range []string{"invalid Bearer " + fakeBearer, "authorization: Basic YWNtZTpzaG9wZmFrZXZhbHVl", "key acmeshopfake0123456789", "api-key=acmeshopfakevaluexyz"} {
+	for _, s := range []string{"invalid Bearer " + fakeBearer, "authorization: Basic YWNtZTpzaG9wZmFrZXZhbHVl", "key acmeshopfake0123456789", "api-key=acmeshopfakevaluexyz",
+		"Bearer acme\u200bshopfakevalue0123456789", "Bearer acme-shop-fake-value", "Bearer acmeshopfakeab", "Basic YWNtZTpzaG9w"} {
 		if !TokenLike(s) {
 			t.Errorf("TokenLike missed a token in a %d-byte text", len(s))
 		}

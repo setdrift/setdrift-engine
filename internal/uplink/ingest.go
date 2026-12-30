@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -235,7 +236,8 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 	if err := in.saveAndUse(ctx, st, &next); err != nil {
 		return err
 	}
-	in.Log.Info("enrolled", "cluster_id", st.ClusterID, "org_id", st.OrgID)
+	// invoking shownID, so only ids shaped as ingest gives them are logged, its defined below
+	in.Log.Info("enrolled", "cluster_id", shownID(st.ClusterID), "org_id", shownID(st.OrgID))
 	return nil
 }
 
@@ -345,7 +347,7 @@ func (in *Ingest) recoverWith(ctx context.Context, st *State, key ed25519.Privat
 	if err := in.saveAndUse(ctx, st, &next); err != nil {
 		return err
 	}
-	in.Log.Info("recovered with the agent's key", "cluster_id", st.ClusterID)
+	in.Log.Info("recovered with the agent's key", "cluster_id", shownID(st.ClusterID))
 	return nil
 }
 
@@ -458,7 +460,7 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 		return Retry, err
 	}
 	defer func() { _ = res.Body.Close() }()
-	msg := in.message(res.Body)
+	msg := message(agentprotocol.PathSnapshots, res.StatusCode, res.Body)
 	// a redirect is never followed, so a proxy's login page cant count as delivered and nothing leaves TLS
 	if res.StatusCode >= 300 && res.StatusCode < 400 {
 		return Retry, fmt.Errorf("ingest answered with a redirect (%d), which the agent never follows, check --ingest-url", res.StatusCode)
@@ -628,7 +630,7 @@ func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, o
 		}
 		return res.StatusCode, "", 0, err
 	}
-	return res.StatusCode, in.message(res.Body), retryAfter(res, in.clock()), nil
+	return res.StatusCode, message(path, res.StatusCode, res.Body), retryAfter(res, in.clock()), nil
 }
 
 // recordReader reads r and keeps its first error other than io.EOF, the transport's, never the decoder's
@@ -661,30 +663,27 @@ func notJSON(call string, code int, err error) error {
 	return fmt.Errorf("ingest answered the %s 200 with a body that isn't the expected JSON, something other than ingest may be answering, check --ingest-url", call)
 }
 
-// message reads the start of an answer for a log line, never its raw text
-// only a JSON answer's error field is kept, in printable characters, at most 200 of them, and one HasCredential knows as a credential is left out whole
-func (in *Ingest) message(r io.Reader) string {
-	b, _ := io.ReadAll(io.LimitReader(r, 4096))
-	var ans agentprotocol.ErrorBody
-	if json.Unmarshal(b, &ans) != nil || ans.Error == "" {
-		return "(no error message)"
+// message gives back the fixed reason for an answer that isnt a success, its status and the call it answered, and never a byte of what ingest or a proxy sent
+// an answer's text can quote anything, a token sent back or a shape no credential check knows, so its read to the end of what may be read and dropped
+func message(call string, code int, r io.Reader) string {
+	_, _ = io.Copy(io.Discard, io.LimitReader(r, 4096))
+	reason := http.StatusText(code)
+	if reason == "" {
+		reason = "an unknown status"
 	}
-	msg := strings.Map(func(r rune) rune {
-		if r < 0x20 || r > 0x7e {
-			return -1
-		}
-		return r
-	}, ans.Error)
-	// checking the whole field before its cut, so a credential across the cut is never kept in part
-	// invoking TokenLike too, so a token of a shape the check doesnt know, like a Bearer token to the gatekeeper's contract.Detect, is left out, its defined in tokenlike.go
-	if in.HasCredential == nil || in.HasCredential(ans.Error) || in.HasCredential(msg) || TokenLike(ans.Error) {
-		return "(an error message that looked like it held a credential, left out)"
-	}
-	if len(msg) > 200 {
-		msg = msg[:200]
-	}
-	return msg
+	return fmt.Sprintf("%s to %s, ingest's own text isn't kept", reason, call)
 }
+
+// shownID gives back an id ingest gave, a cluster's or an org's, for a log line, when its a UUID as ingest's ids are, else a sentence that says it was left out
+func shownID(id string) string {
+	if uuidID.MatchString(id) {
+		return id
+	}
+	return "(not a UUID, left out)"
+}
+
+// uuidID matches a UUID as ingest writes one
+var uuidID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // publicKey gives back the base64 of a key's raw 32-byte public key, the form enroll and renew take
 func publicKey(k ed25519.PrivateKey) string {
