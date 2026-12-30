@@ -9,19 +9,6 @@ waivers:
     why: an EKS endpoint service is a VPC resource made outside the cluster, in front of an NLB
     evidence:
       - https://docs.aws.amazon.com/vpc/latest/privatelink/create-endpoint-service.html read 2026-12-29
-  - covers: [gke/translate/gateway/classes, gke/translate/gateway/internalClass]
-    why: a run applies only the kinds compare.NamespacedKinds lists, and Gateway isn't one, so no case can build a GKE Gateway yet, the classes' exposure is GKE's own table
-    evidence:
-      - https://docs.cloud.google.com/kubernetes-engine/docs/concepts/gateway-api read 2026-12-30
-  - covers: [eks/translate/loadBalancer/providerKeys]
-    why: translate writes a load balancer class on every Service it moves to EKS, so the legacy provider's keys are read only for the Service a Gateway's or another object's controller makes, and a run can't apply a Gateway or an EnvoyProxy yet
-    evidence:
-      - kubernetes/cloud-provider-aws@v1.38.0 pkg/providers/v1/aws.go:2473-2480
-  - covers: [decision/exposure-override]
-    why: it's asked when a target profile's objects set makes a load balancer public, keyed by the object's namespace, and each run translates into a namespace of its own, or when an IngressClass of the export names params it doesn't hold, which is cluster-scoped and a run can't apply
-    evidence:
-      - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/class_loader.go:108-114
-      - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_build_load_balancer.go:138-151
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
