@@ -139,9 +139,9 @@ k_src -n sd-apps exec db-0 -- sh -c "echo $marker > /data/marker && sync"
 k_src -n sd-apps exec scratch-user -- sh -c "echo $marker > /s/marker && sync"
 
 say "export ($(elapsed))"
-setdrift export --context "$SRC" --cluster-name "$source_cluster" --cloud -o "$work/export" \
-  --secret-key-template "$target_cluster/{{.Namespace}}/{{.Name}}" >"$work/export.log" 2>&1 ||
-  { cat "$work/export.log"; exit 1; }
+# its output goes to a raw file, redacted, which the terminal only names, as it names the cluster's objects and what the cloud said
+e2e_quiet export setdrift export --context "$SRC" --cluster-name "$source_cluster" --cloud -o "$work/export" \
+  --secret-key-template "$target_cluster/{{.Namespace}}/{{.Name}}" || exit 1
 root=$work/export/clusters/$source_cluster
 
 # the identity report: the External Secrets role's inline policy, read with --cloud, as a template and in plain words

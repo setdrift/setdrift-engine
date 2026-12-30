@@ -52,7 +52,7 @@ gt=$work/gt
 
 say "writing setdrift's claims"
 (cd "$root/test/e2e/groundtruth" && GT_CATALOG_CLAIMS=$work/claims.json go test -count=1 -run TestWriteCatalogClaims .) >"$work/claims.log" 2>&1 ||
-  { cat "$work/claims.log" >&2; exit 1; }
+  { e2e_redact_stream <"$work/claims.log" >&2; exit 1; }
 claims=$work/claims.json
 # keeping only the claims of the clouds asked for
 if [[ $cloud != all ]]; then

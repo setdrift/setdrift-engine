@@ -16,11 +16,15 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"syscall"
 
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
+
+// binaryNote is what a file holding a NUL byte is replaced with, as such a file isnt text the redactor can judge
+const binaryNote = "--- this file held a NUL byte, so it isnt text the e2e redactor can judge, its contents were removed\n"
 
 // maxHeld is how much it holds before writing out what it has, at a line that starts a new block, so a long stream doesnt grow without end
 const maxHeld = 1 << 20
@@ -29,6 +33,8 @@ const maxHeld = 1 << 20
 var (
 	azureSub   = regexp.MustCompile(`(?i)/subscriptions/[^/\s'"]+`)
 	arnAccount = regexp.MustCompile(`\b(arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:)\d{12}:`)
+	// longWord matches a word long enough to be a credential, between spaces, quotes and the punctuation of JSON, YAML and key=value text
+	longWord = regexp.MustCompile("[^\\s\"'`,;{}\\[\\]()<>=]{16,}")
 )
 
 // main redacts the files it is given with -w, or stdin to stdout
@@ -99,15 +105,34 @@ func (r *redactor) write() {
 	_ = r.out.Flush()
 }
 
-// Redact takes text a CLI said and gives it back with each credential replaced by redact.Placeholder, invoking redact.Message,
-// its defined in pkg/redact/message.go, and the account of each cloud id replaced by a word naming it
+// Redact takes text a CLI said and gives it back with each credential replaced by redact.Placeholder, and the account of each cloud id replaced by a word naming it
+// invoking redact.Message for a value under a credential-like key or flag, its defined in pkg/redact/message.go,
+// then redact.Values for a value that reads as a credential under any key or none, a PEM private key across lines, and each long word on its own, like an AWS secret key, its defined in pkg/redact/embedded.go
+// text of one line is given a line break first, so Values replaces only the credential in it and not the whole line
 func Redact(s string) string {
 	s = redact.Message(s)
+	one := !strings.Contains(s, "\n")
+	if one {
+		s += "\n"
+	}
+	if v, _ := redact.Values(s); v != nil {
+		s, _ = v.(string)
+	}
+	if one {
+		s = strings.TrimSuffix(s, "\n")
+	}
+	// Values judges a value of one word by its shape too, like an AWS secret key's, so each long word of the text is judged as a value of its own
+	s = longWord.ReplaceAllStringFunc(s, func(w string) string {
+		if v, _ := redact.Values(w); v == any(redact.Placeholder) {
+			return redact.Placeholder
+		}
+		return w
+	})
 	s = azureSub.ReplaceAllString(s, "/subscriptions/<subscription>")
 	return arnAccount.ReplaceAllString(s, "${1}<account>:")
 }
 
-// files redacts each file in place and gives back 1 when one couldnt be, a file that isnt a regular file or holds a NUL byte, so isnt text, is left
+// files redacts each file in place and gives back 1 when one couldnt be, a file that isnt a regular file is left, one that holds a NUL byte is replaced by binaryNote
 // a file whose redacted copy couldnt be written is removed, or emptied when it cant be removed, so its words never stay as they were
 func files(paths []string) int {
 	rc := 0
@@ -133,10 +158,11 @@ func inPlace(p string) error {
 	if err != nil {
 		return err
 	}
-	if bytes.IndexByte(b, 0) >= 0 {
-		return nil
+	// checking if it holds a NUL byte, so isnt text that can be judged, if so its words go whole and a note says why, so it fails closed
+	out := binaryNote
+	if bytes.IndexByte(b, 0) < 0 {
+		out = Redact(string(b))
 	}
-	out := Redact(string(b))
 	if out == string(b) {
 		return nil
 	}

@@ -145,7 +145,7 @@ eks() {
   fi
   if [[ -n $expiry ]]; then
     local ends
-    ends=$(date -j -u -f %Y-%m-%dT%H:%M:%S "${expiry%%[+Z.]*}" +%s 2>/dev/null || date -u -d "$expiry" +%s)
+    ends=$(date -u -d "$expiry" +%s 2>/dev/null || date -j -u -f %Y-%m-%dT%H:%M:%S "${expiry%%[+Z.]*}" +%s)
     (( ends - $(date +%s) > 7200 )) || problem "the AWS session ends at $expiry, under 2 hours from now"
   fi
   [[ $(aws cloudformation describe-stacks --region "$region" --stack-name setdrift-reaper --query 'Stacks[0].StackStatus' --output text 2>/dev/null) == *COMPLETE ]] ||

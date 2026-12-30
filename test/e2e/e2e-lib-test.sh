@@ -108,10 +108,10 @@ leak_out=$scratch/leak.out
 kept() {
   local f
   f=$(grep -l 'Error from server: token=SETDRIFT_REDACTED' "$e2e_keep"/raw/* 2>/dev/null | head -1)
-  [[ -n $f ]] && test "$(stat -f %Lp "$f" 2>/dev/null || stat -c %a "$f")" = 600 && ! grep -rq sd-fake-secret-4f1c "$e2e_keep/raw"
+  [[ -n $f ]] && test "$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")" = 600 && ! grep -rq sd-fake-secret-4f1c "$e2e_keep/raw"
 }
 # raw_private takes nothing and succeeds when the raw folder is readable by the user alone
-raw_private() { test "$(stat -f %Lp "$e2e_keep/raw" 2>/dev/null || stat -c %a "$e2e_keep/raw")" = 700; }
+raw_private() { test "$(stat -c %a "$e2e_keep/raw" 2>/dev/null || stat -f %Lp "$e2e_keep/raw")" = 700; }
 rc=0
 retry kube 30 -- leaky 3 >"$leak_out" 2>&1 || rc=$?
 tries >/dev/null
@@ -231,7 +231,15 @@ expect "every raw file is readable by the user alone" test -z "$(find "$scratch/
 nored=$(E2E_REDACTOR=/nonexistent PATH="$scratch/keybin:/usr/bin:/bin" TMPDIR=$scratch/keyrun "$BASH" -c 'source "$1/e2e-lib.sh"; e2e_keep=$2; aws eks list-clusters >/dev/null || true; cat "$2/raw/stderr.log"' _ "$here" "$scratch/keyrun/nored" 2>&1)
 expect "with no redactor a CLI's words are dropped and the run says so" grep -q 'the redactor couldnt be built' <<<"$nored"
 expect "never kept" not grep -qE "sd-fake-secret|$fake_key|AccessDenied" <<<"$nored"
+# an E2E_REDACTOR a run inherits, a stale build or another program, is never trusted, the build of this checkout's sources is used
+printf '#!/bin/sh\ncat\n' >"$scratch/keyrun/fake-redact" && chmod +x "$scratch/keyrun/fake-redact"
+faked=$(E2E_REDACTOR=$scratch/keyrun/fake-redact PATH="$scratch/keybin:$PATH" TMPDIR=$scratch/keyrun "$BASH" -c 'source "$1/e2e-lib.sh"; e2e_keep=$2; echo "using $E2E_REDACTOR"; aws eks list-clusters >/dev/null || true; cat "$2/raw/stderr.log"' _ "$here" "$scratch/keyrun/faked" 2>&1)
+expect "an inherited E2E_REDACTOR isnt used, the run says so" grep -q "E2E_REDACTOR isnt the build of this checkout's sources" <<<"$faked"
+expect "the checkout's own build is used in its place" grep -qE "using $scratch/keyrun/setdrift-e2e-redactor-[0-9]+/redact-[0-9a-f]{64}$" <<<"$faked"
+expect "so the words are redacted" grep -q 'client_secret=SETDRIFT_REDACTED' <<<"$faked"
+expect "and nothing leaks" not grep -qE "sd-fake-secret|$fake_key" <<<"$faked"
 
+# TODO: switch to #550's shell-parser scanner once it lands, in place of the regex below
 # no script calls a CLI past its wrapper, with command, env, exec, xargs or timeout before it or by its path, only e2e-lib.sh's wrappers do
 # bypasses takes folders and prints each such line in their scripts
 bypasses() {
@@ -254,7 +262,7 @@ d=$(tidy_run 0)
 expect "a run that passed removes its raw folder in TMPDIR" test -n "$d" -a ! -e "$d"
 d=$(tidy_run 1)
 expect "a failed run keeps it" test -d "$d/raw"
-expect "readable by the user alone" test "$(stat -f %Lp "$d" 2>/dev/null || stat -c %a "$d")" = 700
+expect "readable by the user alone" test "$(stat -c %a "$d" 2>/dev/null || stat -f %Lp "$d")" = 700
 expect "and says where it is" grep -q "kept in $d," "$scratch/tidy.err"
 # keep_run takes a status and whether the run made its folder, writes a raw file in it and tidies, printing the folder
 keep_run() {
@@ -390,7 +398,7 @@ expect "a live holder keeps its lock" not env XDG_CACHE_HOME="$scratch/cache" ba
 expect "e2e_unlock leaves a lock this run doesnt hold" bash -c "say() { :; }; source '$here/e2e-lib.sh'; e2e_lock_dir='$locks/race'; echo 1 >'$locks/race/pid'; e2e_unlock; test -d '$locks/race'"
 # a lock folder with no pid yet is held for e2e_lock_grace, 60 seconds, the grace lock_held in testclusters.sh gives it too, then taken over
 # ago takes seconds and prints that time ago for touch -t, BSD date then GNU date
-ago() { date -v-"$1"S +%Y%m%d%H%M.%S 2>/dev/null || date -d "-$1 sec" +%Y%m%d%H%M.%S; }
+ago() { date -d "-$1 sec" +%Y%m%d%H%M.%S 2>/dev/null || date -v-"$1"S +%Y%m%d%H%M.%S; }
 rm -rf "$locks"
 mkdir -p "$locks/race"
 touch -t "$(ago 30)" "$locks/race"

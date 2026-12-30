@@ -175,7 +175,7 @@ status() {
   # checking if a last use is recorded and the stack exists, if so its age is shown
   # the age reads the time with the macOS date first and the GNU date after
   if [[ -n $last && $s != NONE ]]; then
-    local age=$(( ($(date -u +%s) - $(date -u -j -f %Y-%m-%dT%H:%M:%S "${last%+00:00}" +%s 2>/dev/null || date -u -d "$last" +%s)) / 60 ))
+    local age=$(( ($(date -u +%s) - $(date -u -d "$last" +%s 2>/dev/null || date -u -j -f %Y-%m-%dT%H:%M:%S "${last%+00:00}" +%s)) / 60 ))
     echo "last used $last ($age min ago); torn down after $idle min idle (checked every 15 min)"
   fi
   echo "reaper: $(stack_status "$reaper_stack")"

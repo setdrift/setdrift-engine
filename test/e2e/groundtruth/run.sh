@@ -102,7 +102,7 @@ say "checking the oracle reads nothing of setdrift's tables, and every family ha
 gate_env=()
 ((release)) && gate_env=(GT_STRICT=1 "GT_RELEASE=${GT_RELEASE:?a release run sets GT_RELEASE to the version it tags}")
 (cd "$root" && env ${gate_env[@]+"${gate_env[@]}"} go test -count=1 ./test/e2e/groundtruth/ -run 'TestCompleteness|TestOracle|TestGuard') >"$gt_work/gate.log" 2>&1 ||
-  { tail -30 "$gt_work/gate.log" >&2; say "FAILED: the gate, see $gt_work/gate.log"; exit 1; }
+  { tail -30 "$gt_work/gate.log" | e2e_redact_stream >&2; say "FAILED: the gate, see $gt_work/gate.log"; exit 1; }
 
 plan_args=(--cases "$cases" --run "$gt_run" --cloud "$cloud" --phase "$phase" --case "$glob")
 if ((dry)); then
@@ -218,7 +218,7 @@ fi
 
 # the clouds whose fixture the run applies on, its sources' and its targets', each locked so two runs never race on one, swept and checked at the end
 clouds=$(jq -r 'select(.skipped == null or .skipped == "") | .cloud, (.runs // [] | .[].target)' "$gt_work/plan.jsonl" | while read -r t; do
-  case $t in aws | eks*) echo aws ;; azure | aks*) echo azure ;; gcp | gke*) echo gcp ;; esac
+  case $t in (aws | eks*) echo aws ;; (azure | aks*) echo azure ;; (gcp | gke*) echo gcp ;; esac
 done | sort -u | tr '\n' ' ')
 
 # checking the fixture org findings check can run for each fixture the run touches, setdrift-fixture always needs it, a release needs it everywhere

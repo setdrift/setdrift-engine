@@ -170,7 +170,7 @@ func TestCleanupKeepsKubectlTextInRawFiles(t *testing.T) {
 		"a failed second list":     {"LIST2_FAIL=1", "NS_ONLY_RUN=1"},
 	} {
 		out, _, _ := runLib(t, `gt_cleanup_cluster kc "$gt_work/record" && echo CLEAN || echo FAILED-RC
-for f in "$gt_work"/raw/*; do [[ -f $f ]] && grep -q `+fakeSaidRedacted+` "$f" && echo "KEPT $(stat -f %Lp "$f" 2>/dev/null || stat -c %a "$f")"; done
+for f in "$gt_work"/raw/*; do [[ -f $f ]] && grep -q `+fakeSaidRedacted+` "$f" && echo "KEPT $(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")"; done
 grep -rq `+fakeSecret+` "$gt_work"/raw && echo LEAKED`, append(env, "KUBECTL_SAY=password="+fakeSecret)...)
 		printed, _, _ := strings.Cut(out, "KEPT")
 		if !strings.Contains(out, "FAILED-RC") || !strings.Contains(out, "output is in ") {

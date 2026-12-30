@@ -314,7 +314,7 @@ up_since() {
     --query "[?operationName.value=='Microsoft.ContainerService/managedClusters/start/action' && status.value=='Succeeded'].eventTimestamp | sort(@) | [-1]" -o tsv 2>/dev/null) || return 0
   [[ -n $when ]] || return 0
   # the log gives UTC with fractions of a second, which BSD date reads once theyre cut
-  date -j -u -f '%Y-%m-%dT%H:%M:%S' "${when%%.*}" +%s 2>/dev/null || date -u -d "$when" +%s 2>/dev/null || true
+  date -u -d "$when" +%s 2>/dev/null || date -j -u -f '%Y-%m-%dT%H:%M:%S' "${when%%.*}" +%s 2>/dev/null || true
 }
 
 # auto_cap prints the vCPU cap of the auto NodePool, nothing when it doesnt exist, and ? when the cluster cant be read

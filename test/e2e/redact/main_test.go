@@ -53,6 +53,35 @@ func TestRedact(t *testing.T) {
 	}
 }
 
+// the parts of a fake PEM private key and a fake AWS secret key with slashes, built in parts so secret scanners dont flag this file
+const (
+	pemBody = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7sdFakeKeyBody"
+	pemKey  = "-----BEGIN " + "PRIVATE KEY-----\n" + pemBody + "\nTmV2ZXIgYSByZWFsIGtleSwgb25seSBhIHRlc3Q0Zm9yU2V0RHJpZnQ=\n-----END " + "PRIVATE KEY-----"
+	slashed = "q8Zr/Lm3" + "Vx9Tb2Np" + "/Ws7Kd4H" + "f6Jg1Yc5" + "Ue0Ri8Ao"
+)
+
+// check that a value that reads as a credential goes whatever key it is under, or with none, a PEM on stderr, under a plain key, inside JSON, and an AWS secret key with slashes
+func TestValues(t *testing.T) {
+	jsonPEM := strings.ReplaceAll(pemKey, "\n", `\n`)
+	for name, c := range map[string]struct{ in, gone, keep string }{
+		"a PEM on stderr":              {"error: could not load the key\n" + pemKey + "\nexit status 1\n", pemBody, "error: could not load the key"},
+		"a PEM under a plain key":      {"cert.pem: |\n  " + strings.ReplaceAll(pemKey, "\n", "\n  ") + "\nname: shop\n", pemBody, "name: shop"},
+		"a PEM inside JSON":            {`{"kind":"ConfigMap","data":{"cert.pem":"` + jsonPEM + `"}}` + "\n", pemBody, `"kind":"ConfigMap"`},
+		"a PEM in JSON of one line":    {`{"cert.pem":"` + jsonPEM + `"}`, pemBody, `{"cert.pem":"`},
+		"an AWS key with slashes":      {"creating the stack failed with " + slashed + " as the key\n", slashed, "creating the stack failed"},
+		"an AWS key in JSON":           {`{"AccessKeyId":"` + fakeKey + `","SecretAccessKey":"` + slashed + `"}` + "\n", slashed, ""},
+		"an AWS key under a plain key": {"value: " + slashed + "\n", slashed, "value: "},
+	} {
+		got := Redact(c.in)
+		if strings.Contains(got, c.gone) || strings.Contains(got, "Fakekey") || strings.Contains(got, fakeKey) {
+			t.Errorf("%s: kept the credential: %q", name, got)
+		}
+		if !strings.Contains(got, c.keep) {
+			t.Errorf("%s: lost %q: %q", name, c.keep, got)
+		}
+	}
+}
+
 // check that the stream is written redacted once its input ends
 func TestStream(t *testing.T) {
 	r := &redactor{}
@@ -94,7 +123,7 @@ func TestSignal(t *testing.T) {
 	}
 }
 
-// check that a file is redacted in place at 0600, a binary file and a clean one are left, and a file in a folder it cant write to is redacted as it is
+// check that a file is redacted in place at 0600, a file with a NUL byte is replaced by the note, a clean one is left, and a file in a folder it cant write to is redacted as it is
 func TestFiles(t *testing.T) {
 	d := t.TempDir()
 	text, bin, clean := filepath.Join(d, "stderr.log"), filepath.Join(d, "dump.bin"), filepath.Join(d, "clean.txt")
@@ -111,8 +140,11 @@ func TestFiles(t *testing.T) {
 	if fi, _ := os.Stat(text); fi.Mode().Perm() != 0o600 {
 		t.Errorf("the redacted file is %v, not 0600", fi.Mode().Perm())
 	}
-	if b, _ := os.ReadFile(bin); string(b) != "\x00"+said {
-		t.Error("a binary file was changed")
+	if b, _ := os.ReadFile(bin); string(b) != binaryNote {
+		t.Errorf("a file with a NUL byte wasnt replaced by the note: %q", b)
+	}
+	if fi, _ := os.Stat(bin); fi.Mode().Perm() != 0o600 {
+		t.Errorf("the file with a NUL byte is %v, not 0600", fi.Mode().Perm())
 	}
 	if fi, _ := os.Stat(clean); fi.Mode().Perm() != 0o644 {
 		t.Error("a file with nothing to redact was rewritten")

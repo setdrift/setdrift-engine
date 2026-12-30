@@ -174,19 +174,36 @@ e2e_redact_ids() {
   perl -pe 'BEGIN { $| = 1 } s#/subscriptions/[^/\s\x27"]+#/subscriptions/<subscription>#gi; s#\b(arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:)\d{12}:#$1<account>:#g'
 }
 
-# e2e_redactor_build prints the path of the redactor, test/e2e/redact built from SetDrift's own pkg/redact, building it when its sources changed
-# it is kept in TMPDIR under a key of the Go version and every source it can be built from, so a run builds it once, a step none,
+# e2e_sha256 prints the SHA-256 of stdin in hex, by sha256sum on Linux or shasum on macOS
+e2e_sha256() {
+  if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d ' ' -f 1
+}
+
+# e2e_redactor_key prints the SHA-256 of every source the redactor is built from, with go.mod, whose go and toolchain lines name the Go it is built with, and go.sum
+e2e_redactor_key() {
+  (cd "$e2e_lib_dir/../.." && find pkg internal test/e2e/redact -name '*.go' ! -name '*_test.go' -type f | LC_ALL=C sort | xargs cat go.mod go.sum) 2>/dev/null | e2e_sha256
+}
+
+# e2e_redactor_ok takes a path and a key and succeeds when the path is a build of the sources of that key, by its name, a file of the user's own,
+# not a link, in a folder of the user's own named for the user, which only e2e_redactor_build makes
+e2e_redactor_ok() {
+  local bin=$1 key=$2 dir=${1%/*}
+  [[ $key =~ ^[0-9a-f]{64}$ && ${bin##*/} == "redact-$key" && ${dir##*/} == "setdrift-e2e-redactor-$(id -u)" ]] &&
+    [[ -O $dir && ! -L $dir && -f $bin && ! -L $bin && -x $bin && -O $bin ]]
+}
+
+# e2e_redactor_build takes the key of the sources and prints the path of the redactor, test/e2e/redact built from SetDrift's own pkg/redact, building it when its sources changed
+# it is kept in TMPDIR under the key, so a run builds it once, a step none,
 # in a folder of the user's own, apart from the e2e cache, whose folders a run makes only once its checks passed
 e2e_redactor_build() {
-  local root dir key bin tmp
+  local key=$1 root dir bin tmp
+  [[ $key =~ ^[0-9a-f]{64}$ ]] || return 1
   root=$(cd "$e2e_lib_dir/../.." && pwd) || return 1
-  command -v go >/dev/null || return 1
   dir=${TMPDIR:-/tmp}
   dir=${dir%/}/setdrift-e2e-redactor-$(id -u)
-  key=$({ go env GOVERSION && cd "$root" && find pkg internal test/e2e/redact -name '*.go' ! -name '*_test.go' -type f | LC_ALL=C sort | xargs cat go.mod go.sum; } 2>/dev/null | cksum | tr -c '0-9\n' -)
-  [[ -n $key ]] || return 1
   bin=$dir/redact-$key
-  [[ -O $dir && ! -L $dir && -x $bin && -O $bin ]] && { echo "$bin"; return 0; }
+  e2e_redactor_ok "$bin" "$key" && { echo "$bin"; return 0; }
+  command -v go >/dev/null || return 1
   (umask 077 && mkdir -p "$dir") || return 1
   # a folder someone else made, or a link, in a shared TMPDIR is never built into or run from
   [[ -O $dir && ! -L $dir ]] || return 1
@@ -201,15 +218,21 @@ e2e_redactor_build() {
   return 1
 }
 
-# E2E_REDACTOR is the redactor's path, built when the first script of a run sources this file and passed to every step it starts
+# E2E_REDACTOR is the redactor's path, the build of this checkout's sources as they are now, found or made when a script sources this file and passed to every step it starts
+# an E2E_REDACTOR it inherits is used only when e2e_redactor_ok finds it the build of the same sources, so a stale build or another program in its place is never run
 # when it cant be built, a CLI's words are dropped, never kept as they are, and the run says so
-if [[ -z ${E2E_REDACTOR:-} || ! -x ${E2E_REDACTOR:-} ]]; then
-  E2E_REDACTOR=$(e2e_redactor_build) || {
+e2e_redactor_key=$(e2e_redactor_key) || e2e_redactor_key=
+if [[ -n ${E2E_REDACTOR:-} ]] && e2e_redactor_ok "$E2E_REDACTOR" "$e2e_redactor_key"; then
+  :
+else
+  [[ -z ${E2E_REDACTOR:-} ]] || say "NOTE: E2E_REDACTOR isnt the build of this checkout's sources, so its left unused"
+  E2E_REDACTOR=$(e2e_redactor_build "$e2e_redactor_key") || {
     E2E_REDACTOR=
     say "WARNING: the redactor couldnt be built, what kubectl and the clouds' CLIs say is dropped, not kept, go build ./test/e2e/redact says why"
   }
-  export E2E_REDACTOR
 fi
+unset e2e_redactor_key
+export E2E_REDACTOR
 
 # e2e_redact_stream copies stdin to stdout through the redactor, with each credential and each cloud account in it taken out, see test/e2e/redact
 # it holds what it reads in memory alone and writes it once its input ends, or on a signal, never an unredacted copy on disk
