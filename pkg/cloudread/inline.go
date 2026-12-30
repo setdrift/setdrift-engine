@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
@@ -66,7 +67,7 @@ type Inline struct {
 
 	// connect each cloud, a test passes fakes, nil uses the real clouds
 	ConnectAWS    func(ctx context.Context, region string) (awsinventory.Clients, STS, error)
-	ConnectAzure  func() (azureinventory.ARM, error)
+	ConnectAzure  func(ctx context.Context) (azureinventory.ARM, error)
 	ConnectGoogle func(ctx context.Context, project string) (gcpinventory.API, string, error)
 
 	mu sync.Mutex
@@ -358,8 +359,16 @@ func (rd *read) aws(ctx context.Context, snap *snapshotv1alpha1.Snapshot) {
 
 // connectAWS signs in through Pod Identity or IRSA and gives back the clients, invoking AWSConfig, its defined in identity.go
 func (r *Inline) connectAWS(ctx context.Context, region string) (awsinventory.Clients, STS, error) {
-	cfg, _, err := AWSConfig(ctx, region, r.Env)
+	cfg, path, err := AWSConfig(ctx, region, r.Env)
 	if err != nil {
+		return awsinventory.Clients{}, nil, err
+	}
+	// signing in now, so a token the cloud refuses is named as the identity's problem, invoking signIn, its defined in identity.go
+	fix := "the Pod Identity association names " + r.Namespace + "/" + r.ServiceAccount + " and the role trusts pods.eks.amazonaws.com"
+	if path == "irsa" {
+		fix = "the role's trust policy names this cluster's OIDC provider and system:serviceaccount:" + r.Namespace + ":" + r.ServiceAccount
+	}
+	if err := signIn(ctx, "AWS", fix, func(ctx context.Context) error { _, err := cfg.Credentials.Retrieve(ctx); return err }); err != nil {
 		return awsinventory.Clients{}, nil, err
 	}
 	return awsinventory.Clients{EKS: eks.NewFromConfig(cfg), IAM: iam.NewFromConfig(cfg), EC2: ec2.NewFromConfig(cfg)}, sts.NewFromConfig(cfg), nil
@@ -409,7 +418,7 @@ func (rd *read) azure(ctx context.Context, snap *snapshotv1alpha1.Snapshot, prov
 	if connect == nil {
 		connect = r.connectAzure
 	}
-	raw, err := connect()
+	raw, err := connect(ctx)
 	if err != nil {
 		rd.failed("signing in to Azure", err)
 		return
@@ -472,9 +481,16 @@ func (rd *read) azure(ctx context.Context, snap *snapshotv1alpha1.Snapshot, prov
 }
 
 // connectAzure signs in through Entra Workload ID, invoking AzureCredential, its defined in identity.go
-func (r *Inline) connectAzure() (azureinventory.ARM, error) {
+func (r *Inline) connectAzure(ctx context.Context) (azureinventory.ARM, error) {
 	cred, err := AzureCredential(r.Env)
 	if err != nil {
+		return nil, err
+	}
+	fix := "the managed identity's federated credential names this cluster's issuer and system:serviceaccount:" + r.Namespace + ":" + r.ServiceAccount
+	if err := signIn(ctx, "Entra ID", fix, func(ctx context.Context) error {
+		_, err := cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{"https://management.azure.com/.default"}})
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	return azureinventory.NewARM(cred), nil
@@ -590,6 +606,10 @@ func (r *Inline) connectGoogle(ctx context.Context, project string) (gcpinventor
 	}
 	ts, who, err := GoogleTokens(ctx, project, "", md)
 	if err != nil {
+		return nil, "", err
+	}
+	fix := "Workload Identity is on for the cluster and its node pool, and the project grants principal://.../subject/ns/" + r.Namespace + "/sa/" + r.ServiceAccount
+	if err := signIn(ctx, "Google Cloud", fix, func(context.Context) error { _, err := ts.Token(); return err }); err != nil {
 		return nil, "", err
 	}
 	return gcpinventory.NewAPI(ts), who, nil
