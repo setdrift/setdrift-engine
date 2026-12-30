@@ -255,13 +255,16 @@ expect "fx_labeled fails when the cluster cant list its resource types" sh_eval 
   ! fx_labeled cluster 2>/dev/null'
 expect "fx_clean_cluster deletes nothing and returns 2 when what the run made cant be recorded" sh_eval '
   kc() { case "$*" in "get namespaces -o json") echo "{\"items\": [{\"metadata\": {\"name\": \"${p}apps\"}}]}" ;; "get services -A -o json") return 1 ;; *) echo "kc $*" >>"$FAKE_DIR/cc-calls" ;; esac; }
+  # one try of each wait, so a cleanup that goes on past the record fails here, never waits
+  e2e_wait_until() { "${@:3}"; }
   : >"$FAKE_DIR/cc-calls"
-  FX_RECORD_SECONDS=0 fx_clean_cluster "$1" 2>/dev/null; rc=$?
+  fx_clean_cluster "$1" 2>/dev/null; rc=$?
   ((rc == 2)) && ! grep -q "delete\|patch" "$FAKE_DIR/cc-calls"' _ "$tmp/rec-cc.txt"
 expect "fx_clean_cluster deletes no namespace and returns 2 when the helm releases of one cant be listed" sh_eval '
   kc() { case "$*" in "get namespaces -o json") echo "{\"items\": [{\"metadata\": {\"name\": \"${p}apps\"}}]}" ;; "get services -A -o json" | "get pv -o json") echo "{\"items\": []}" ;; *) echo "kc $*" >>"$FAKE_DIR/cc-calls" ;; esac; }
   fx_labeled() { :; }
   helm() { [[ " $* " == *" list "* ]] && { echo "Error: Kubernetes cluster unreachable" >&2; return 1; }; return 0; }
+  e2e_wait_until() { "${@:3}"; }
   : >"$FAKE_DIR/cc-calls"
   E2E_RETRY_SECONDS=0 fx_clean_cluster "$1" 2>/dev/null; rc=$?
   ((rc == 2)) && ! grep -q "delete namespace" "$FAKE_DIR/cc-calls"' _ "$tmp/rec-cc.txt"
