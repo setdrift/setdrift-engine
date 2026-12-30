@@ -27,6 +27,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/azureinventory"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/gcpinventory"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -202,7 +203,7 @@ func (r *Inline) live(ctx context.Context, snap *snapshotv1alpha1.Snapshot, prov
 	res, findings := rd.finish(now)
 	if r.Log != nil {
 		r.Log.Info("cloud read", "cloud", r.Provider, "state", strings.TrimPrefix(res.State.String(), "CLOUD_READ_STATE_"), "calls", calls(res),
-			"seconds", time.Since(start).Seconds())
+			"seconds", time.Since(start).Seconds(), "why", rd.why)
 	}
 	return &lastRead{at: now, cache: rd.cache, cluster: rd.cluster, result: res, findings: findings, collected: rd.collected}
 }
@@ -263,13 +264,28 @@ func (rd *read) failed(step string, err error) {
 	switch o := classify(err); {
 	case errors.As(err, &noID):
 		rd.stop(snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_NO_IDENTITY, noID.Reason)
-	case o == Skipped || o == Failed:
+	case o == Skipped:
 		rd.stop(snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_UNREACHABLE, step+": the cloud's API didn't answer in time; check the agent's egress to the cloud's APIs, or set cloud.egress.cidrs")
+	case o == Failed:
+		// invoking errorText for what went wrong, its defined below
+		rd.stop(snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_UNREACHABLE, step+" failed ("+errorText(err)+"); check the agent's egress to the cloud's APIs, or set cloud.egress.cidrs")
 	case o == NotFound:
 		rd.stop(snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_WRONG_CLUSTER, step+": the cloud has no such cluster; check cloud.cluster, cloud.location, cloud.project and cloud.resourceGroup")
 	default:
 		rd.stop(snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_PARTIAL, step+": the cloud refused it, so nothing more was read")
 	}
+}
+
+// errorText gives back an error's text for a finding, cut to 300 bytes, or only that it failed when the text has a credential's shape
+func errorText(err error) string {
+	s := err.Error()
+	if redact.HasCredential(s) {
+		return "its error held a credential's shape, so it isn't shown"
+	}
+	if len(s) > 300 {
+		s = s[:300] + "..."
+	}
+	return s
 }
 
 // aws reads EKS: the caller, the cluster and the agent's own role first, then everything export --cloud reads
