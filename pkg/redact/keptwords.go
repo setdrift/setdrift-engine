@@ -11,8 +11,8 @@ import (
 var (
 	// query is a query after a path or a host with no scheme, like /blob?sv=2020&sig=x, its group is what comes before the ?
 	query = regexp.MustCompile(`([^\s"'<>?]*)\?[^\s"'<>?]*=[^\s"'<>]*`)
-	// signedKey is a URL signature's key and value with no ? before it, like &sig=x or X-Amz-Signature=x
-	signedKey = regexp.MustCompile(`(?i)((?:^|[\s&;,"'(])(?:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|skoid|sktid)=)[^\s&;,"'<>)]*`)
+	// signedKey is a URL signature's key and value, like ?sig=x, &sig=x or X-Amz-Signature=x on its own
+	signedKey = regexp.MustCompile(`(?i)((?:^|[\s?&;,"'(])(?:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|skoid|sktid)=)[^\s&;,"'<>)]*`)
 	// bareUserinfo is userinfo with no scheme before it, a user and a password then an @ and the host, the groups are what comes before it and the host
 	bareUserinfo = regexp.MustCompile(`(^|[\s"'(=<,])[^\s:/@"'<>]+:[^\s/@"'<>]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]{1,5})?)`)
 	// digestHost is a host bareUserinfo found that is an image digest's algorithm, like the sha256 of shop:1.0@sha256:x, which is no userinfo
@@ -33,9 +33,13 @@ var passwordWords = map[string]bool{
 }
 
 // keptWords takes the words Scrub keeps around an error and gives them back with each credential in them replaced, by Message and by the shapes such words have
-func keptWords(s string) string {
+// invoking everyEncoding, so a key or a signature written with escapes is found too, its defined in unescape.go
+func keptWords(s string) string { return everyEncoding(s, keptPlain) }
+
+// keptPlain is keptWords of words as they are written
+func keptPlain(s string) string {
 	// Message first, as it takes the rest of a line after a key, so no shape below can take the key away from it
-	s = Message(s)
+	s = message(s, 2)
 	// invoking cutQueries for a query after a path or a host, its defined below
 	s = cutQueries(s)
 	s = signedKey.ReplaceAllString(s, "${1}"+Placeholder)

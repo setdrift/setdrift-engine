@@ -46,8 +46,15 @@ var base64Word = regexp.MustCompile(`^[A-Za-z0-9+/_-]{16,}={0,2}$`)
 // a line that names a credential-like key, flag or auth scheme keeps what comes before the value and loses the rest, so a value split across words, quoted or encoded never shows
 // a key whose value starts a YAML block, or is on the lines after it, loses the lines indented under it
 // then each word that reads as a credential on its own, by HasCredential, or that decodes from base64 to text that holds one, is replaced
+// all of it is judged again with its escapes undone, by everyEncoding, its defined in unescape.go
 func Message(msg string) string {
-	return message(msg, 2)
+	return everyEncoding(msg, plainMessage)
+}
+
+// plainMessage is Message of text as it is written
+// a URL signature's key takes its value too, by signedKey, its defined in keptwords.go
+func plainMessage(msg string) string {
+	return signedKey.ReplaceAllString(message(msg, 2), "${1}"+Placeholder)
 }
 
 // envName matches an env entry, or any name and value pair, whose name is credential-like, like {"name":"DB_PASSWORD"} or name: DB_PASSWORD, its end is where the rest of the line goes
