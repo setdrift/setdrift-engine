@@ -1,12 +1,17 @@
 id: ingress/eks-alb-default
 phase: "1b"
-covers: [IN2, eks/translate/ingress/default, eks/translate/ingress/internalValues]
+covers: [IN2, eks/translate/ingress/default, eks/translate/ingress/internal]
 source:
   cloud: aws
   needs: [lbc, internal-elb-subnets]
   manifest: source.yaml
   object: ingress/shop
 probe: ingress-exposure
+reads:
+  source:
+    - "the Ingress's ALB by the controller's ingress.k8s.aws/stack tag, aws elbv2 describe-load-balancers (its scheme and addresses)"
+  target:
+    - "the translated Ingress's load balancer on each target, read the same way, ALB scheme or forwarding rule scheme"
 expect:
   source: {exposure: internal, controller: aws-load-balancer-controller}
   evidence:

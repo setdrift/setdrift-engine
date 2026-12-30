@@ -8,6 +8,9 @@ source:
   manifest: source.yaml
   object: service/shop
 probe: cluster-platform
+reads:
+  source:
+    - "the cluster from the EKS API, aws eks describe-cluster (computeConfig says Auto Mode)"
 expect:
   source: {platform: eks, variant: auto-mode}
   evidence:

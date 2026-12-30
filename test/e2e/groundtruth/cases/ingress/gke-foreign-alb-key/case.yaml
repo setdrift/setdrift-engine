@@ -8,6 +8,11 @@ covers:
   - eks/markers/ingressAnnotationPrefixes
 source: {cloud: gcp, manifest: source.yaml, object: ingress/shop}
 probe: ingress-exposure
+reads:
+  source:
+    - "the Ingress's forwarding rule, once GKE names it on the Ingress, gcloud compute forwarding-rules list (its scheme and address)"
+  target:
+    - "the translated Ingress's load balancer on each target, read the same way, ALB scheme or forwarding rule scheme"
 expect:
   source: {exposure: external, controller: ingress-gce}
   evidence:

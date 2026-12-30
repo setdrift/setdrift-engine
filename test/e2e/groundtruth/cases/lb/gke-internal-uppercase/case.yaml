@@ -4,6 +4,11 @@ phase: "1"
 covers: [LB1, gke/translate/loadBalancer/externalValues]
 source: {cloud: gcp, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
+reads:
+  source:
+    - "the Service's forwarding rule, gcloud compute forwarding-rules list (its load balancing scheme, EXTERNAL or INTERNAL)"
+  target:
+    - "the translated Service's load balancer on each target, read the same way, NLB scheme, Azure frontend address or forwarding rule scheme"
 expect:
   source: {exposure: external, controller: gke}
   evidence:

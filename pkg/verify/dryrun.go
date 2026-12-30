@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/kube"
+	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	sdiff "setdrift.io/setdrift-engine/pkg/diff"
@@ -940,8 +941,9 @@ func nodeRolesLeftOut(live, result *unstructured.Unstructured, recorded []string
 	if arns == nil || !slices.Equal(arns, slices.Compact(slices.Sorted(slices.Values(recorded)))) || len(sdiff.Fields(c, unmarked(result))) > 0 {
 		return ""
 	}
+	// the role names come from the cluster, so shellmd.Comment makes a control or bidi character in one a space before it reaches the terminal, its defined in internal/shellmd
 	return fmt.Sprintf("the export leaves out the node role mappings for %s, so their nodes can't join a cluster it's applied to; applying aws-auth here would unmap them, so leave it out of the apply as RESTORE.md says",
-		strings.Join(roles, ", "))
+		shellmd.Comment(strings.Join(roles, ", ")))
 }
 
 // istioRewrote takes a live object and explains its difference from the export when its a Pod Istio's sidecar injection rewrote, empty otherwise

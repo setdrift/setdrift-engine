@@ -150,7 +150,8 @@ func TestProfileStorageZoneRedundancy(t *testing.T) {
 func TestProfileIngressClass(t *testing.T) {
 	prof := profile(t, "target:\n  platform: eks\n  ingress: {className: alb-internal}\n")
 	m := load(t)
-	r, err := Translate(profileObjects(t), platform.AKS, platform.EKS, m, nil, Source{Profile: prof})
+	// the export doesn't hold application routing's NginxIngressController, so its exposure is decided
+	r, err := Translate(profileObjects(t), platform.AKS, platform.EKS, m, []Decision{{Feature: "ingress-class/webapprouting.kubernetes.azure.com", Choose: External}}, Source{Profile: prof})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -66,6 +66,32 @@ func TestCheckGKELoadBalancers(t *testing.T) {
 	}
 }
 
+// check that verify reads only GKE's own exposure keys, since it asks what GKE itself builds, so another cloud's internal key alone still warns and GKE's Internal wins over the older key's External
+func TestGKEOwnExposure(t *testing.T) {
+	cases := []struct {
+		name string
+		ann  map[string]any
+		want bool
+	}{
+		{"AWS scheme internal alone", map[string]any{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internal"}, true},
+		{"Azure internal alone", map[string]any{"service.beta.kubernetes.io/azure-load-balancer-internal": "true"}, true},
+		{"GKE Internal with older External", map[string]any{"networking.gke.io/load-balancer-type": "Internal", "cloud.google.com/load-balancer-type": "External"}, false},
+		{"GKE internal lowercase", map[string]any{"networking.gke.io/load-balancer-type": "internal"}, false},
+		{"GKE INTERNAL, which GKE reads as External", map[string]any{"networking.gke.io/load-balancer-type": "INTERNAL"}, true},
+		{"GKE unknown value before older Internal", map[string]any{"networking.gke.io/load-balancer-type": "Regional", "cloud.google.com/load-balancer-type": "Internal"}, true},
+		{"l4-rbs enabled", map[string]any{"cloud.google.com/l4-rbs": "enabled"}, false},
+		{"l4-rbs Enabled, which GKE doesn't take", map[string]any{"cloud.google.com/l4-rbs": "Enabled"}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// invoking takesDefaultGKELoadBalancer, its defined in verifygkelb.go
+			if got := takesDefaultGKELoadBalancer(lbService("web", "LoadBalancer", "", c.ann)); got != c.want {
+				t.Errorf("got %t, want %t", got, c.want)
+			}
+		})
+	}
+}
+
 // check that verify reads the export's platform and version, flags a move from GKE, and says nothing for one from EKS or on the export's own cluster
 func TestGKELoadBalancersFromExport(t *testing.T) {
 	dir := t.TempDir()

@@ -25,6 +25,14 @@ var poolLabels = []string{
 	"kubernetes.azure.com/agentpool",
 }
 
+// MarkLabels are node labels whose presence marks what runs on a node, which the translation reads with the node's OS
+// AKS's CNS turns on its SwiftV2 middleware, the one that applies kubernetes.azure.com/enable-default-deny, only on a node carrying the first, whatever its value
+// https://github.com/Azure/azure-container-networking/blob/v1.8.21/cns/service/main.go#L1435-L1438
+// https://github.com/Azure/azure-container-networking/blob/v1.8.21/cns/configuration/env.go#L15
+var MarkLabels = []string{
+	"kubernetes.azure.com/podnetwork-multi-tenancy-enabled",
+}
+
 // Nodes lists the cluster's nodes and summarizes them, their count and shape without their names
 // the collector skips nodes as runtime state, but their shape is what tells two clusters' capacity apart
 func Nodes(ctx context.Context, dyn dynamic.Interface) (*snapshotv1alpha1.NodeSummary, error) {
@@ -55,6 +63,8 @@ func SummarizeNodes(nodes []unstructured.Unstructured) *snapshotv1alpha1.NodeSum
 		Platforms:       map[string]int32{},
 		KubeletVersions: map[string]int32{},
 		Pools:           map[string]int32{},
+		Marked:          map[string]int32{},
+		MarkedRead:      true,
 	}
 	// the running cpu and memory totals
 	cpu, memory := resource.Quantity{}, resource.Quantity{}
@@ -83,6 +93,12 @@ func SummarizeNodes(nodes []unstructured.Unstructured) *snapshotv1alpha1.NodeSum
 		count(s.KubeletVersions, info["kubeletVersion"])
 		// invoking PoolOf to name the node's pool, its defined below
 		count(s.Pools, PoolOf(labels))
+		// going through the marks, each one the node carries counted with its OS
+		for _, l := range MarkLabels {
+			if _, ok := labels[l]; ok {
+				count(s.Marked, l+" "+labels["kubernetes.io/os"])
+			}
+		}
 		// reading the node's allocatable cpu, memory and pods, a quantity that doesnt parse is left out of the totals
 		alloc, _, _ := unstructured.NestedStringMap(n.Object, "status", "allocatable")
 		// checking if the cpu parses, if so its added to the total

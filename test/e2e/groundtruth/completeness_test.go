@@ -396,9 +396,18 @@ func featurePrefixes(fd *ast.FuncDecl, e ast.Expr, consts map[string]string, fun
 	if p, ok := prefix(e, consts, funcs); ok {
 		return []string{p}
 	}
+	// the Key of a capability.IngressReading is one of the two features pkg/capability names it with, a group's or a class's
+	if sel, ok := e.(*ast.SelectorExpr); ok && sel.Sel.Name == "Key" && paramType(fd, sel.X) == "capability.IngressReading" {
+		cut := func(s string) string { p, _, _ := strings.Cut(s, "/"); return p }
+		return []string{cut(capability.IngressGroupFeature), cut(capability.IngressClassFeature)}
+	}
 	id, ok := e.(*ast.Ident)
 	if !ok {
 		return nil
+	}
+	// a local the function sets once, like feature := "https-only/" + ..., is read from what its set to
+	if v := localValue(fd, id.Name); v != nil {
+		return featurePrefixes(fd, v, consts, funcs, files)
 	}
 	at := -1
 	i := 0
@@ -444,6 +453,52 @@ func featurePrefixes(fd *ast.FuncDecl, e ast.Expr, consts map[string]string, fun
 		}
 	}
 	return out
+}
+
+// paramType takes a function and an expression and gives back the type of the parameter the expression names, like capability.IngressReading, empty when it names none
+func paramType(fd *ast.FuncDecl, e ast.Expr) string {
+	id, ok := e.(*ast.Ident)
+	if !ok {
+		return ""
+	}
+	for _, f := range fd.Type.Params.List {
+		for _, n := range f.Names {
+			if n.Name != id.Name {
+				continue
+			}
+			if st, ok := f.Type.(*ast.SelectorExpr); ok {
+				if x, ok := st.X.(*ast.Ident); ok {
+					return x.Name + "." + st.Sel.Name
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// localValue takes a function and a name and gives back what the function sets the local of that name to, when it sets it exactly once with :=, nil otherwise
+func localValue(fd *ast.FuncDecl, name string) ast.Expr {
+	var got ast.Expr
+	n := 0
+	ast.Inspect(fd.Body, func(node ast.Node) bool {
+		as, ok := node.(*ast.AssignStmt)
+		if !ok {
+			return true
+		}
+		for i, l := range as.Lhs {
+			if id, ok := l.(*ast.Ident); ok && id.Name == name {
+				n++
+				if as.Tok == token.DEFINE && len(as.Rhs) == len(as.Lhs) {
+					got = as.Rhs[i]
+				}
+			}
+		}
+		return true
+	})
+	if n != 1 {
+		return nil
+	}
+	return got
 }
 
 // literal takes an expression and gives back the string it always is, a literal, a constant or a sum of them

@@ -7,6 +7,9 @@ source:
   manifest: source.yaml
   object: service/shop
 probe: idle-timeout
+reads:
+  source:
+    - "the Service's NLB and its TCP listener's attributes, aws elbv2 describe-listener-attributes (the idle timeout)"
 expect:
   source: {exposure: external, idle_timeout_seconds: "350"}
   evidence:

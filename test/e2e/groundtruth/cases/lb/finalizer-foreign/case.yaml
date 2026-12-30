@@ -4,6 +4,11 @@ phase: "1"
 covers: [PK2, eks/markers/finalizerPrefixes]
 source: {cloud: azure, manifest: source.yaml, object: configmap/shop}
 probe: finalizer
+reads:
+  source:
+    - "whether the object stays 30 seconds after it is deleted, kubectl get"
+  target:
+    - "whether the translated object stays 30 seconds after it is deleted on each target, kubectl get"
 expect:
   source: {stuck: "true"}
   target: {stuck: "false"}

@@ -210,7 +210,9 @@ func registriesMatched(objs []*unstructured.Unstructured, mapped map[string]stri
 		for _, field := range []string{"initContainers", "containers"} {
 			cs, _, _ := unstructured.NestedSlice(o.Object, append(append([]string{}, base...), field)...)
 			for _, c := range cs {
-				ref, _ := c.(map[string]any)["image"].(string)
+				// a null container is skipped, reading a nil map gives no image
+				ctr, _ := c.(map[string]any)
+				ref, _ := ctr["image"].(string)
 				host, repo, _ := parseImage(ref)
 				// invoking registryFor for the key naming the image's registry, its defined in images.go
 				if key, _, ok := registryFor(mapped, host, repo); host != "" && ok {

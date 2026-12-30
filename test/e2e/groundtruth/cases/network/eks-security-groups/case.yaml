@@ -1,0 +1,35 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: network/eks-security-groups
+covers: [LB7]
+finding: gap-hunt-1-aws.md, P1-AWSLB-05, security groups and other access controls dropped as tuning settings (high)
+source:
+  cloud: aws
+  needs: [lbc, public-subnets]
+  manifest: source.yaml
+probe: service-access
+reads:
+  source:
+    - aws ec2 describe-security-groups on the NLB's security groups, only the test's own group, letting in 203.0.113.0/24
+  target:
+    - 'gke: gcloud compute forwarding-rules list, loadBalancingScheme of the Service''s rule'
+    - 'aks: az network lb frontend-ip list, the Service''s frontend has a private address'
+expect:
+  source: {exposure: external, sourceRanges: [203.0.113.0/24]}
+  # neither target has a key for an AWS security group, so the default answer keeps it off the internet
+  target: {gke: {exposure: internal}, aks: {exposure: internal}}
+  evidence:
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/service/model_build_load_balancer.go:119-139
+translate:
+  targets: [gke, aks]
+  args: [--mode, match]
+  decisions: {service-access/<ns>/web: [internal]}
+meaning: declared-loss
+variants:
+  # answered external it's public on the target, with a note to restrict it by hand
+  - id: answered-external
+    decisions: {service-access/<ns>/web: [external]}
+    expect: {target: {gke: {exposure: external}, aks: {exposure: external}}}
+    meaning: declared-loss
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

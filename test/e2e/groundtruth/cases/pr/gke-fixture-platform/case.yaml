@@ -3,6 +3,9 @@ phase: "1"
 covers: [PR1, gke/variants/standard]
 source: {cloud: gcp, manifest: source.yaml, object: service/shop}
 probe: cluster-platform
+reads:
+  source:
+    - "the cluster from the GKE API, gcloud container clusters describe (autopilot says Autopilot)"
 expect:
   source: {platform: gke, variant: standard}
   evidence:

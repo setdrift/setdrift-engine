@@ -3,7 +3,7 @@ phase: "1b"
 covers:
   - IN1
   - eks/translate/ingress/exposureAnnotation
-  - eks/translate/ingress/externalValues
+  - eks/translate/ingress/external
   - eks/markers/ingressControllers
 source:
   cloud: aws
@@ -11,6 +11,11 @@ source:
   manifest: source.yaml
   object: ingress/shop
 probe: ingress-exposure
+reads:
+  source:
+    - "the Ingress's ALB by the controller's ingress.k8s.aws/stack tag, aws elbv2 describe-load-balancers (its scheme and addresses)"
+  target:
+    - "the translated Ingress's load balancer on each target, read the same way, ALB scheme or forwarding rule scheme"
 expect:
   source: {exposure: external, controller: aws-load-balancer-controller}
   evidence:

@@ -127,19 +127,19 @@ func scanPaths(paths []string) *scanRun {
 // a .git directory is listed as not scanned, as its Git's own store, packed and compressed, and the history isnt what scan reads
 func (sc *scanRun) walk(dir string) {
 	// invoking filepath.EvalSymlinks to find the directory the path resolves to
-	real, err := filepath.EvalSymlinks(dir)
+	resolved, err := filepath.EvalSymlinks(dir)
 	if err == nil {
-		real, err = filepath.Abs(real)
+		resolved, err = filepath.Abs(resolved)
 	}
 	if err != nil {
 		sc.errs = append(sc.errs, fmt.Errorf("%s: %w", dir, err))
 		return
 	}
 	// checking if its been walked already, through a link or as another path given, if so its files were scanned there
-	if sc.walked[real] {
+	if sc.walked[resolved] {
 		return
 	}
-	sc.walked[real] = true
+	sc.walked[resolved] = true
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		sc.errs = append(sc.errs, err)

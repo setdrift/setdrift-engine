@@ -46,6 +46,10 @@ func (t *translator) defaultTier(tt *capability.StorageTier) (*capability.Storag
 		d.Performance = nil
 	}
 	why := fmt.Sprintf("written as %s's default class, %s, as --mode target-defaults asks", t.tgt.Name, cmpName(dc.Name, d.Tier))
+	// checking if the cluster marks another class of the same disks default, if so the reason names both
+	if dc.Marked != "" {
+		why = fmt.Sprintf("written as %s, the same disks as %s's default class %s, as --mode target-defaults asks", dc.Name, t.tgt.Name, dc.Marked)
+	}
 	if dc.Name == "" {
 		why = fmt.Sprintf("written as %s's general-purpose class, %s, as --mode target-defaults asks: %s clusters mark no class default", t.tgt.Name, d.Tier, t.tgt.Name)
 	}
@@ -103,7 +107,7 @@ func (t *translator) targetExposure(feature, ref, exp, def string, o map[string]
 	}
 	if exp == "internal" {
 		what := fmt.Sprintf("%s is internal on the source, and %s's default is %s. --mode target-defaults takes the target's defaults, but never makes an internal load balancer public without asking: choose internal or external for %s", ref, t.tgt.Name, def, t.tgt.Name)
-		return t.decide(Decision{Feature: feature, What: what, Options: []string{"internal", "external"}, Basis: Fingerprint(o)}), "your decision"
+		return t.decide(Decision{Feature: feature, What: what, Options: []string{Internal, External}, Basis: Fingerprint(o)}), "your decision"
 	}
 	return def, t.tgt.Name + "'s default, as --mode target-defaults asks"
 }

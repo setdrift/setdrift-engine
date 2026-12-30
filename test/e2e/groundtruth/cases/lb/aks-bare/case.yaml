@@ -6,6 +6,11 @@ covers:
   - eks/translate/loadBalancer/external
 source: {cloud: azure, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
+reads:
+  source:
+    - "the Service's frontend a<uid> on the kubernetes or kubernetes-internal load balancer, az network lb show (its private or public address)"
+  target:
+    - "the translated Service's load balancer on each target, read the same way, NLB scheme, Azure frontend address or forwarding rule scheme"
 expect:
   source: {exposure: external, controller: cloud-provider-azure}
   evidence:

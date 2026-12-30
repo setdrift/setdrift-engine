@@ -63,6 +63,17 @@ type Variant struct {
 	NoDefaultClass bool `json:"noDefaultClass,omitempty"`
 	// EnforcesNetworkPolicies says the variant's clusters enforce NetworkPolicies from the start, like GKE Autopilot's Dataplane V2
 	EnforcesNetworkPolicies bool `json:"enforcesNetworkPolicies,omitempty"`
+	// IngressClass is the IngressClass and its params the variant's clusters don't come with and its Ingresses need, like Auto Mode's, nil when its controller brings its own
+	IngressClass *IngressClassWrite `json:"ingressClass,omitempty"`
+}
+
+// IngressClassWrite is an IngressClass a translation writes for the platform's class, with the params object it names
+type IngressClassWrite struct {
+	Controller string `json:"controller"`
+	// ParamsAPIVersion and ParamsKind are the params object's, Params its spec
+	ParamsAPIVersion string         `json:"paramsAPIVersion,omitempty"`
+	ParamsKind       string         `json:"paramsKind,omitempty"`
+	Params           map[string]any `json:"params,omitempty"`
 }
 
 // VariantNames gives back the names of the platform's variants, in order
@@ -187,6 +198,23 @@ type Translate struct {
 	NetworkPolicy NetworkPolicy `json:"networkPolicy"`
 	// LeaveOut are the platform's own objects, which nothing reads on another, left out of a translation to another
 	LeaveOut []OwnObject `json:"leaveOut,omitempty"`
+	// DefaultDeny are the Pod labels that make the platform deny a Pod's traffic with no NetworkPolicy object, like AKS's enable-default-deny
+	DefaultDeny []PodDefaultDeny `json:"defaultDeny,omitempty"`
+}
+
+// PodDefaultDeny is a Pod label the platform reads to deny the Pod's ingress and egress itself
+type PodDefaultDeny struct {
+	// Label is the key, Bool the value turning it on, read with strconv.ParseBool
+	Label string `json:"label"`
+	Bool  string `json:"bool"`
+	// What says where it applies, for the decision
+	What string `json:"what"`
+	// Nodes are the node labels a Pod must be pinned to, by nodeSelector or required node affinity, for the platform to enforce it, like Windows nodes, empty for every Pod
+	Nodes map[string]string `json:"nodes,omitempty"`
+	// Mark is a node label the nodes must carry too, whatever its value, for the platform to enforce it, like AKS's SwiftV2 node pools', read from the snapshot's node counts by the node's kubernetes.io/os, so it must be one inventory.MarkLabels lists
+	Mark string `json:"mark,omitempty"`
+	// UnsureWith are Pod labels whose presence may take the Pod out of the label's reach, like AKS's SwiftV2 Pods with a network interface of their own, so the decision has no default
+	UnsureWith []string `json:"unsureWith,omitempty"`
 }
 
 // StorageTier is one kind of storage on a platform, how a StorageClass for it is recognized and how one is written
@@ -247,6 +275,8 @@ type BuiltinClass struct {
 type DefaultClass struct {
 	// Name is the class's name on a new cluster, like standard-rwo, empty when the platform marks none default
 	Name string `json:"name,omitempty"`
+	// Marked is the name of the class a new cluster really marks default, when its another with the same disks, like AKS's default beside managed-csi, empty when its Name
+	Marked string `json:"marked,omitempty"`
 	// Tier is the storage tier it is, and Class how it's written, the tier's class when nil
 	Tier  string        `json:"tier"`
 	Class *StorageClass `json:"class,omitempty"`
@@ -282,11 +312,27 @@ type LoadBalancer struct {
 	Annotation     string   `json:"annotation"`
 	InternalValues []string `json:"internalValues,omitempty"`
 	ExternalValues []string `json:"externalValues,omitempty"`
+	// Exact says the annotation's values match only as written, like the Load Balancer Controller's scheme, so any other spelling is a decision
+	Exact bool `json:"exact,omitempty"`
 	// Older are older annotations the platform still reads for the exposure, like the legacy cloud provider's, each with its own values
 	Older []ExposureKey `json:"older,omitempty"`
 	// ClassDefaults is the exposure a load balancer class gives without the annotation, internal or external
 	ClassDefaults map[string]string `json:"classDefaults,omitempty"`
-	// Default is the exposure with neither, internal or external
+	// ClassCounterparts are, for each class that decides alone, the platform's class building the other exposure with the same controller, like GKE's l4-regional-internal for l4-regional-external
+	ClassCounterparts map[string]string `json:"classCounterparts,omitempty"`
+	// ClassKeys are the exposure annotations each class's controller reads, by class, like the Load Balancer Controller's scheme and legacy internal key, a class not in it decides alone and its annotations count for nothing, as on GKE
+	ClassKeys map[string][]string `json:"classKeys,omitempty"`
+	// Types is the annotation that picks which provisioner builds a Service naming no class, like EKS's aws-load-balancer-type, nil where the platform has none
+	Types *ProvisionerTypes `json:"types,omitempty"`
+	// Mutators are the components that give a LoadBalancer Service naming no class their own class when the Service is created, like the AWS Load Balancer Controller's webhook or Auto Mode's default class
+	Mutators []ClassMutator `json:"mutators,omitempty"`
+	// Held are family keys left out of Settings on purpose, each with what it does, so a Service carrying one is a decision that says so
+	Held []HeldKey `json:"held,omitempty"`
+	// Family are the prefixes of the platform's load balancer annotations, and Settings the keys among them known to leave the exposure alone, a prefix when it ends in - or .
+	// a Service carrying a family key that's none of these, the exposure keys or Types never gets Default, its exposure is a decision
+	Family   []string `json:"family,omitempty"`
+	Settings []string `json:"settings,omitempty"`
+	// Default is the exposure with no class and no family annotation but Settings, internal or external
 	Default string `json:"default"`
 	// Internal and External are the annotations a translation writes for each
 	Internal map[string]string `json:"internal,omitempty"`
@@ -297,6 +343,29 @@ type LoadBalancer struct {
 	IdleTimeout *IdleTimeout `json:"idleTimeout,omitempty"`
 	// PrivateLink is how the platform publishes a load balancer to other networks privately, nil where SetDrift doesn't know it
 	PrivateLink *PrivateLink `json:"privateLink,omitempty"`
+	// Access are the platform's keys that narrow who can reach a load balancer, read in access.go, a translation never drops one as a setting
+	Access []AccessKey `json:"access,omitempty"`
+	// RangesOnly is what the platform needs written so its source ranges keep out its own network too, nil where they always do
+	RangesOnly *RangesOnly `json:"rangesOnly,omitempty"`
+	// UnionRanges says the platform lets in the ranges of spec.loadBalancerSourceRanges and of the source-ranges annotation together, as AKS does, where the others read the annotation only with the field empty
+	UnionRanges bool `json:"unionRanges,omitempty"`
+	// TLS is how the platform's load balancer terminates TLS itself, nil where it can't, so a Service whose every port it served as TLS asks on a target without it
+	TLS *ServiceTLS `json:"tls,omitempty"`
+}
+
+// RangesOnly is the annotation a platform reads to let only a Service's source ranges in, where its default lets in its own network as well
+type RangesOnly struct {
+	Annotation string `json:"annotation"`
+	Value      string `json:"value"`
+	// What says what the platform lets in without it, for the decision
+	What string `json:"what"`
+}
+
+// ServiceTLS is the annotations that make a platform's load balancer terminate TLS
+type ServiceTLS struct {
+	// Certificate turns it on, Ports picks the ports, every port when unset or *
+	Certificate string `json:"certificate"`
+	Ports       string `json:"ports,omitempty"`
 }
 
 // PrivateLink says how a platform publishes a load balancer to other networks privately
@@ -384,6 +453,38 @@ type ExposureKey struct {
 	Annotation     string   `json:"annotation"`
 	InternalValues []string `json:"internalValues,omitempty"`
 	ExternalValues []string `json:"externalValues,omitempty"`
+	// Exact means the platform reads the values as written, so a value that matches one only without regard to case is a decision
+	Exact bool `json:"exact,omitempty"`
+}
+
+// ProvisionerTypes is the annotation whose values hand a Service naming no class to a provisioner, with each value the platform knows
+type ProvisionerTypes struct {
+	Annotation string            `json:"annotation"`
+	Values     []ProvisionerType `json:"values"`
+}
+
+// HeldKey is a load balancer annotation left out of the settings on purpose, a prefix when it ends in - or ., with what it does, for the decision's reason
+type HeldKey struct {
+	Key  string `json:"key"`
+	What string `json:"what"`
+}
+
+// ClassMutator is a component that sets a load balancer class on a Service naming none
+type ClassMutator struct {
+	// Component is the profile's name for it, like aws-load-balancer-controller, and Class the class its webhook sets, whose exposure is in ClassDefaults
+	Component string `json:"component"`
+	// What names it for people, like AWS Load Balancer Controller
+	What  string `json:"what"`
+	Class string `json:"class"`
+}
+
+// ProvisionerType is one value of a ProvisionerTypes annotation, matched as written
+type ProvisionerType struct {
+	Value string `json:"value"`
+	// Controller is the feature table's row for the controller the value hands the Service to, empty when its the platform's own cloud provider
+	Controller string `json:"controller,omitempty"`
+	// Default is the exposure the provisioner gives with no exposure annotation, internal or external
+	Default string `json:"default"`
 }
 
 // Ingress says how an Ingress's controller and exposure read and are written on a platform
@@ -393,16 +494,29 @@ type Ingress struct {
 	ClassAnnotation bool   `json:"classAnnotation,omitempty"`
 	InternalClass   string `json:"internalClass,omitempty"`
 	ExternalClass   string `json:"externalClass,omitempty"`
-	// ExposureAnnotation holds the exposure with InternalValues or ExternalValues, Default is the exposure without it
-	ExposureAnnotation string   `json:"exposureAnnotation,omitempty"`
-	InternalValues     []string `json:"internalValues,omitempty"`
-	ExternalValues     []string `json:"externalValues,omitempty"`
-	Default            string   `json:"default"`
+	// ExposureAnnotation is the annotation a translation rewrites for the exposure rather than drops, Default is the exposure the platform's controller gives an Ingress that sets none, which --mode target-defaults writes
+	ExposureAnnotation string `json:"exposureAnnotation,omitempty"`
+	Default            string `json:"default"`
+	// Controllers are the platform's Ingress controllers and how each decides exposure on a source, read by IngressServedBy and ReadIngressExposure in ingress.go
+	Controllers []IngressReader `json:"controllers,omitempty"`
 	// InternalUnsupported means the platform's controller offers no internal Ingress, so an internal one is a decision
 	InternalUnsupported bool `json:"internalUnsupported,omitempty"`
 	// Internal and External are the annotations a translation writes for each
 	Internal map[string]string `json:"internal,omitempty"`
 	External map[string]string `json:"external,omitempty"`
+	// SourceRanges is the annotation a translation writes an Ingress's source ranges in, comma-separated, empty when the platform's controller has none
+	SourceRanges string `json:"sourceRanges,omitempty"`
+	// HTTPSOnly are the annotations a translation writes for an Ingress that refuses plain HTTP, HTTPSRedirect for one that redirects it, nil when the platform's controller has none
+	HTTPSOnly     map[string]string `json:"httpsOnly,omitempty"`
+	HTTPSRedirect map[string]string `json:"httpsRedirect,omitempty"`
+	// HTTPSNeeds says what the target needs for HTTPS-only to come up, like a certificate for the hosts, for a note
+	HTTPSNeeds string `json:"httpsNeeds,omitempty"`
+	// Always are the annotations a translation writes on every Ingress it moves, like the AWS Load Balancer Controller's ip target type for ClusterIP backends
+	Always map[string]string `json:"always,omitempty"`
+	// BackendProtocol is the annotation a translation writes the backends' protocol in, with HTTPS its value for HTTPS, and HealthCheckPath the one for the health check path
+	BackendProtocol string `json:"backendProtocol,omitempty"`
+	HTTPSValue      string `json:"httpsValue,omitempty"`
+	HealthCheckPath string `json:"healthCheckPath,omitempty"`
 }
 
 // IngressClassOwners gives back the platforms an ingress class name belongs to, as the kubernetes.io/ingress.class annotation or ingressClassName names it
@@ -500,15 +614,17 @@ type InstanceShape struct {
 
 // SpotLabel is a label marking spot capacity, Taint means the platform taints spot nodes with the same value, so Pods need a toleration
 // the taint's key is the label's, unless TaintKey names another, like AKS's spot taint, still on its deprecated scalesetpriority key
-// SpotOnly means only spot nodes carry the label, so DoesNotExist on it keeps Pods off spot
+// SpotOnly means only spot nodes carry the label, but for the OnDemandOn ones, so DoesNotExist on it keeps Pods off spot
 // OnDemand is the label's value for on-demand capacity, so selecting it keeps Pods off spot, empty when it has none
+// OnDemandOn names the on-demand nodes that carry a SpotOnly label anyway, with its OnDemand value, so DoesNotExist on it kept Pods off them too, like AKS node auto-provisioning's
 type SpotLabel struct {
-	Key      string `json:"key"`
-	Value    string `json:"value"`
-	Taint    bool   `json:"taint,omitempty"`
-	TaintKey string `json:"taintKey,omitempty"`
-	SpotOnly bool   `json:"spotOnly,omitempty"`
-	OnDemand string `json:"onDemand,omitempty"`
+	Key        string `json:"key"`
+	Value      string `json:"value"`
+	Taint      bool   `json:"taint,omitempty"`
+	TaintKey   string `json:"taintKey,omitempty"`
+	SpotOnly   bool   `json:"spotOnly,omitempty"`
+	OnDemand   string `json:"onDemand,omitempty"`
+	OnDemandOn string `json:"onDemandOn,omitempty"`
 }
 
 // TaintedBy gives back the key of the taint on spot nodes
@@ -636,6 +752,10 @@ func Load() (*Map, error) {
 	}); err != nil {
 		return nil, err
 	}
+	// invoking deriveReaders for the Ingress readers like another, its defined below
+	if err := m.deriveReaders(); err != nil {
+		return nil, err
+	}
 	// invoking readPolicies for the policy table, its defined in policies.go
 	p, err := readPolicies()
 	if err != nil {
@@ -659,6 +779,24 @@ func Load() (*Map, error) {
 	}
 	// invoking check for every required setting and strategy, its defined in clouds.go
 	return m, m.check()
+}
+
+// deriveReaders fills in each Ingress reader like another of its platform from that one's lists
+func (m *Map) deriveReaders() error {
+	for i := range m.Platforms {
+		cs := m.Platforms[i].Translate.Ingress.Controllers
+		for j := range cs {
+			if cs[j].Like == "" {
+				continue
+			}
+			k := slices.IndexFunc(cs, func(r IngressReader) bool { return r.Controller == cs[j].Like })
+			if k < 0 || cs[k].Like != "" {
+				return fmt.Errorf("%s: Ingress reader %s is like %s, which isn't a reader of its own", m.Platforms[i].Distribution, cs[j].Controller, cs[j].Like)
+			}
+			cs[j].derive(&cs[k])
+		}
+	}
+	return nil
 }
 
 // read reads each embedded file in dir and hands it to take
@@ -818,7 +956,7 @@ func (m *Map) reasons(o Object, target platform.Distribution, defined Defined) [
 		}
 	case o.Group == "networking.k8s.io" && o.Kind == "IngressClass":
 		ctl, _ := str(c, "spec", "controller")
-		foreign("ingress controller", ctl, m.owners(ctl, func(k Markers) []string { return k.IngressControllers }, false), "no controller serves this class")
+		foreign("ingress controller", ctl, m.IngressControllerPlatforms(ctl), "no controller serves this class")
 	case o.Group == "networking.k8s.io" && o.Kind == "Ingress":
 		ann := annotations(c)
 		if cls := ann["kubernetes.io/ingress.class"]; cls != "" {

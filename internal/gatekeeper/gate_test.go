@@ -569,5 +569,105 @@ func TestCanary(t *testing.T) {
 	_ = res.Body.Close()
 }
 
+// check which saved lockdowns a gatekeeper drops at start: only an extra-field from an older contract, or from a record without one, like gatekeeper-v0.1.1's
+func TestLoadLockAfterUpgrade(t *testing.T) {
+	older := strconv.Itoa(contract.ContractVersion - 1)
+	same := strconv.Itoa(contract.ContractVersion)
+	newer := strconv.Itoa(contract.ContractVersion + 1)
+	const at = `"at":"2026-12-28T19:00:00Z"`
+	for _, c := range []struct {
+		name, record string
+		cleared      bool
+	}{
+		{"v0.1.1 extra-field", `{"id":"0a1b2c3d","rule":"extra-field","where":"spec.x",` + at + `,"acknowledged":false}`, true},
+		{"older extra-field", `{"id":"0a1b2c3d","rule":"extra-field","where":"spec.x",` + at + `,"contract":` + older + `}`, true},
+		{"older acknowledged extra-field", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"acknowledged":true,"contract":` + older + `}`, false},
+		{"same extra-field", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"contract":` + same + `}`, false},
+		{"newer extra-field", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"contract":` + newer + `}`, false},
+		{"v0.1.1 credential", `{"id":"0a1b2c3d","rule":"credential:aws-key","where":"ConfigMap shop/web",` + at + `}`, false},
+		{"older credential", `{"id":"0a1b2c3d","rule":"credential:aws-key",` + at + `,"contract":` + older + `}`, false},
+		{"older oversized object", `{"id":"0a1b2c3d","rule":"object-too-large",` + at + `,"contract":` + older + `}`, false},
+		{"negative contract", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"contract":-1}`, false},
+		{"contract not a number", `{"id":"0a1b2c3d","rule":"extra-field",` + at + `,"contract":"1"}`, false},
+		{"no id", `{"rule":"extra-field",` + at + `}`, false},
+		{"damaged", `{"id":"0a1b2c3d","rule":"extra-fi`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, lockFile)
+			if err := os.WriteFile(path, []byte(c.record), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var log bytes.Buffer
+			g := &Gate{Dir: dir, Log: slog.New(slog.NewJSONHandler(&log, nil)), Now: time.Now}
+			if err := g.loadLock(); err != nil {
+				t.Fatal(err)
+			}
+			_, statErr := os.Stat(path)
+			if c.cleared {
+				if g.Locked() != nil || !os.IsNotExist(statErr) || !strings.Contains(log.String(), "lockdown cleared") {
+					t.Fatalf("locked %v, record kept %v, log %s", g.Locked(), statErr == nil, log.String())
+				}
+				return
+			}
+			// an acknowledged record is kept, forwarding, so its snapshot is still refused for good
+			acked := strings.Contains(c.record, `"acknowledged":true`)
+			if g.lock == nil || (g.Locked() == nil) != acked || statErr != nil || strings.Contains(log.String(), "lockdown cleared") || g.cleared != "" {
+				t.Fatalf("locked %v, record kept %v, log %s", g.Locked(), statErr == nil, log.String())
+			}
+		})
+	}
+}
+
+// check a lockdown record names the contract that wrote it, so a later gatekeeper can tell schema skew from its own lockdown
+func TestLockdownRecordsContract(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	dir := t.TempDir()
+	r := start(t, fake, dir, "")
+	_, bad := shot(t, planted)
+	if code, _ := r.post(bad); code != http.StatusLocked {
+		t.Fatalf("planted credential: %d", code)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "gate", lockFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, []byte(`"contract":`+strconv.Itoa(contract.ContractVersion))) {
+		t.Fatalf("the record doesn't name the contract: %s", b)
+	}
+}
+
+// check a lockdown cleared at start is said once in health, then health goes back to saying nothing
+func TestClearedLockdownInHealth(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "gate"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := `{"id":"0a1b2c3d","rule":"extra-field","where":"spec.x","at":"2026-12-28T19:00:00Z","acknowledged":false}`
+	if err := os.WriteFile(filepath.Join(dir, "gate", lockFile), []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := start(t, fake, dir, "")
+	if got := r.gate.Health().LastError; !strings.Contains(got, "lockdown 0a1b2c3d cleared") || strings.Contains(got, "spec.x") {
+		t.Fatalf("health before the report %q", got)
+	}
+	// a snapshot forwarded first, which enrolls, doesn't take the note away
+	_, clean := shot(t, nil)
+	if code, _ := r.post(clean); code != http.StatusOK {
+		t.Fatalf("clean snapshot after the clear: %d", code)
+	}
+	r.gate.Tick(context.Background())
+	fake.Mu.Lock()
+	reported, _ := fake.Health[len(fake.Health)-1]["last_error"].(string)
+	fake.Mu.Unlock()
+	if !strings.Contains(reported, "lockdown 0a1b2c3d cleared") {
+		t.Fatalf("ingest was told %q", reported)
+	}
+	if got := r.gate.Health().LastError; got != "" {
+		t.Fatalf("health after the report %q, want it said once", got)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -3,10 +3,13 @@
 package capability
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // TierOf takes a StorageClass's provisioner and parameters and gives back the storage tier its disks are, with the platform's entry for it, empty when no platform's tier matches
@@ -43,83 +46,381 @@ func Param(params map[string]string, name string) (string, bool) {
 	return "", false
 }
 
-// ServiceExposure reads a load balancer Service's exposure, internal or external, from its class and annotations on the platform that owns them, else by the default of platform from, and says what it went by
-// the exposure is empty when an exposure annotation has a value it doesn't know, or two of them disagree: an internal load balancer must never be guessed public
-func (m *Map) ServiceExposure(cls string, ann map[string]string, from platform.Distribution) (exposure, source string) {
-	var found, by []string
-	for _, pl := range m.Platforms {
-		lb := pl.Translate.LoadBalancer
-		keys := append([]ExposureKey{{Annotation: lb.Annotation, InternalValues: lb.InternalValues, ExternalValues: lb.ExternalValues}}, lb.Older...)
-		// going through the platform's exposure annotations, its current one first, then the older ones it still reads
-		for _, k := range keys {
-			v, ok := ann[k.Annotation]
-			if !ok {
-				continue
-			}
-			by = append(by, k.Annotation+": "+v)
-			switch {
-			case slices.ContainsFunc(k.InternalValues, func(x string) bool { return strings.EqualFold(x, v) }):
-				found = append(found, "internal")
-			case slices.ContainsFunc(k.ExternalValues, func(x string) bool { return strings.EqualFold(x, v) }):
-				found = append(found, "external")
-			default:
-				found = append(found, "")
-			}
-		}
-	}
-	// checking if any exposure annotation was found, if so they must all read the same
-	if len(found) > 0 {
-		slices.Sort(found)
-		if found[0] == "" || found[0] != found[len(found)-1] {
-			return "", strings.Join(by, ", ")
-		}
-		return found[0], strings.Join(by, ", ")
-	}
-	for _, pl := range m.Platforms {
-		if d, ok := pl.Translate.LoadBalancer.ClassDefaults[cls]; ok {
-			return d, "the default of " + pl.Name + "'s class " + cls
-		}
-	}
-	if src := m.For(from); src != nil && src.Translate.LoadBalancer.Default != "" {
-		return src.Translate.LoadBalancer.Default, src.Name + "'s default"
-	}
-	// with no platform to go by, internal is the safe reading: a public load balancer is a choice to make, not to fall into
-	return "internal", "no platform to go by, so the safe reading"
+// Components is what a reading knows of the source cluster's components, Known false when it knows nothing, like a manifest directory with no snapshot, else Names are the ones its profile lists
+type Components struct {
+	Known bool
+	Names []string
+	// live says the Service is read as it runs, so its type's controller isn't asked about, the components aren't really known
+	live bool
 }
 
-// IngressExposure takes an Ingress's class and annotations and reads its exposure on the platform its class belongs to, and says what it went by
-func (m *Map) IngressExposure(cls string, ann map[string]string) (exposure, source string) {
-	// going through every platform, by its exposure annotation and then its classes
-	for _, pl := range m.Platforms {
-		ing := pl.Translate.Ingress
-		// checking if the Ingress has this platform's exposure annotation
-		if v, ok := ann[ing.ExposureAnnotation]; ok && ing.ExposureAnnotation != "" {
-			// checking if its value means internal or external
-			switch {
-			case slices.Contains(ing.InternalValues, v):
-				return "internal", ing.ExposureAnnotation + ": " + v
-			case slices.Contains(ing.ExternalValues, v):
-				return "external", ing.ExposureAnnotation + ": " + v
+// ServiceExposure reads a live load balancer Service's exposure, invoking SourceExposure, its defined below, with the components taken as known and none of them a class mutator
+// a live Service already carries the class a mutating webhook gave it, so no webhook is left to change it
+func (m *Map) ServiceExposure(cls string, ann map[string]string, from platform.Distribution) (exposure, source string) {
+	x, by, _ := m.SourceExposure(cls, ann, from, Components{Known: true, live: true})
+	return x, by
+}
+
+// keyHit is an exposure key a Service carries, with the platform it belongs to, its value and what the value reads
+type keyHit struct {
+	pl   *Platform
+	key  ExposureKey
+	v, x string
+}
+
+// hits takes a platform's exposure keys and a Service's annotations and gives back the keys it carries, in the platform's order
+func hits(pl *Platform, keys []ExposureKey, ann map[string]string) []keyHit {
+	var out []keyHit
+	for _, k := range keys {
+		if v, ok := ann[k.Annotation]; ok {
+			out = append(out, keyHit{pl: pl, key: k, v: v, x: k.read(v)})
+		}
+	}
+	return out
+}
+
+// went writes what the keys carried say, for what a reading went by
+func went(hs []keyHit) string {
+	by := make([]string, len(hs))
+	for i, h := range hs {
+		by[i] = h.key.Annotation + ": " + h.v
+	}
+	return strings.Join(by, ", ")
+}
+
+// keyNames writes the keys carried for a reason, joined by and
+func keyNames(hs []keyHit) string {
+	ks := make([]string, len(hs))
+	for i, h := range hs {
+		ks[i] = h.key.Annotation
+	}
+	return strings.Join(ks, " and ")
+}
+
+// agree takes the keys carried and gives back the one reading they share, or why there's none, a value no key knows, one that differs only in case on a key read as written, or keys that disagree
+func agree(hs []keyHit) (string, string) {
+	for _, h := range hs {
+		if h.x != "" {
+			continue
+		}
+		// checking if the value differs from one the key knows only in case, on a key the cloud reads as written, if so the reason says so
+		if h.key.Exact {
+			for _, known := range append(slices.Clone(h.key.InternalValues), h.key.ExternalValues...) {
+				if strings.EqualFold(known, h.v) {
+					return "", fmt.Sprintf("Its annotation %s is %q, which differs from %q only in case. %s reads the value only as written, so SetDrift won't guess its exposure", h.key.Annotation, h.v, known, h.pl.Name)
+				}
 			}
 		}
-		// checking if the class is this platform's internal class
-		if ing.InternalClass != "" && cls == ing.InternalClass {
-			return "internal", "class " + cls
-		}
-		// checking if the class is this platform's external class
-		if ing.ExternalClass != "" && cls == ing.ExternalClass {
-			return "external", "class " + cls
+		return "", "Its annotation " + h.key.Annotation + " is " + value(h.v) + ", a value SetDrift doesn't know"
+	}
+	for _, h := range hs {
+		if h.x != hs[0].x {
+			return "", "Its annotations " + keyNames(hs) + " disagree, one says internal and another external"
 		}
 	}
-	// then going by the default of the platforms that own the class
-	for _, d := range m.IngressClassOwners(cls) {
-		// checking if this platform has a default exposure
-		if p := m.For(d); p != nil && p.Translate.Ingress.Default != "" {
-			return p.Translate.Ingress.Default, "the default of " + p.Name + "'s class " + cls
+	return hs[0].x, ""
+}
+
+// SourceExposure reads a load balancer Service's exposure, internal or external, from its class and annotations on the platform that owns them, else by the rules of platform from, and says what it went by
+// the exposure is empty, a decision, when an exposure annotation has a value it doesn't know, two of them disagree, or nothing positively says public: an internal load balancer must never be guessed public
+// why is then the reason, a sentence for people, empty when theres an exposure
+// comps are the source's components, a Service that would take the public default is a decision when a class mutator, like the AWS Load Balancer Controller's webhook, may give it an internal class on the target
+func (m *Map) SourceExposure(cls string, ann map[string]string, from platform.Distribution, comps Components) (exposure, source, why string) {
+	src := m.For(from)
+	// checking if the Service names a class, if so only that class's controller decides, Kubernetes' service controller leaves a Service naming any class alone, and GKE's gives the class precedence over its annotations
+	if cls != "" {
+		// invoking classExposure, its defined below
+		return m.classExposure(cls, ann, src)
+	}
+	// invoking noClassExposure for the reading without a class, its defined below
+	x, by, why := m.noClassExposure(ann, src)
+	if x == "" || src == nil {
+		return x, by, why
+	}
+	// checking if the type hands the Service to a controller the source is known not to run, with no class mutator running to give it a class, if so nothing built its load balancer there and an external reading is a decision
+	if lb := &src.Translate.LoadBalancer; x == "external" && comps.Known && !comps.live && !slices.ContainsFunc(lb.Mutators, func(mu ClassMutator) bool { return slices.Contains(comps.Names, mu.Component) }) {
+		if t, v, ok := lb.TypeOf(ann); ok && t != nil && t.Controller != "" && !slices.Contains(comps.Names, t.Controller) {
+			return "", lb.Types.Annotation + ": " + v + ", which " + t.Controller + " serves, and the source doesn't run it",
+				"Its annotation " + lb.Types.Annotation + " is " + value(v) + ", which hands it to " + t.Controller + ". The source doesn't run it, so nothing built its load balancer there"
 		}
 	}
-	// with no platform to go by, internal is the safe reading
-	return "internal", "no platform to go by, so the safe reading"
+	// going through the source's class mutators, checking if one may run, the profile lists it or the components aren't known, if so it may give the Service its class, and that class's reading must agree
+	// the Load Balancer Controller's class reads the scheme and its legacy key, Auto Mode's the scheme only, so a Service the legacy provider makes public may come out internal
+	for _, mu := range src.Translate.LoadBalancer.Mutators {
+		if comps.Known && !slices.Contains(comps.Names, mu.Component) {
+			continue
+		}
+		if cx, _, _ := m.classExposure(mu.Class, ann, src); cx == x {
+			continue
+		}
+		if comps.Known {
+			return "", "the source runs " + mu.Component + ", which gives a Service naming no class " + mu.Class + ", which reads it otherwise",
+				"The source runs " + mu.What + ", which gives a Service with no class the class " + mu.Class + ". That class reads its annotations differently, internal unless a scheme says otherwise"
+		}
+		return "", "the source may run " + mu.Component + ", which gives a Service naming no class " + mu.Class + ", which reads it otherwise",
+			"The export didn't read the whole cluster, so SetDrift can't tell if " + mu.What + " runs there. If it does, it gives a Service with no class the class " + mu.Class + ", which is internal unless a scheme says otherwise"
+	}
+	return x, by, why
+}
+
+// noClassExposure reads the exposure of a Service naming no class on source src, nil when theres no platform to go by, by the keys every cloud reads and the source's default, and gives back the exposure, what it went by and, for a decision, why
+func (m *Map) noClassExposure(ann map[string]string, src *Platform) (exposure, source, why string) {
+	var hs []keyHit
+	for i := range m.Platforms {
+		pl := &m.Platforms[i]
+		// going through the platform's exposure annotations, its current one first, then the older ones it still reads
+		for _, h := range hits(pl, pl.Translate.LoadBalancer.ExposureKeys(), ann) {
+			// checking if another cloud's key reads external on a known source, if so its skipped, that cloud's controller never builds the source's load balancer, so it can't say its public
+			if h.x == "external" && src != nil && pl.Distribution != src.Distribution {
+				continue
+			}
+			hs = append(hs, h)
+		}
+	}
+	// checking if any exposure annotation was found, if so they must all read the same, invoking agree, its defined above
+	if len(hs) > 0 {
+		x, why := agree(hs)
+		if why != "" {
+			return "", went(hs), why
+		}
+		// checking if theres no platform to go by, if so an external reading is a decision, with no source cloud no key is positively its own
+		if x == "external" && src == nil {
+			return "", went(hs) + ", with no source platform to say its key is the one that counts", unknownSource(keyNames(hs))
+		}
+		return x, went(hs), ""
+	}
+	// with no platform to go by, internal is the safe reading: a public load balancer is a choice to make, not to fall into
+	if src == nil {
+		return "internal", "no platform to go by, so the safe reading", ""
+	}
+	lb := &src.Translate.LoadBalancer
+	def, by := lb.Default, src.Name+"'s default"
+	// checking if a Service naming no class picks its provisioner by type, if so its that provisioner's default, and a type the rules don't know is a decision
+	if t, v, ok := lb.TypeOf(ann); ok {
+		if t == nil {
+			return "", lb.Types.Annotation + ": " + v + ", a type SetDrift doesn't know", "Its annotation " + lb.Types.Annotation + " is " + value(v) + ", a load balancer type SetDrift doesn't know"
+		}
+		def, by = t.Default, "the default of "+src.Name+"'s "+lb.Types.Annotation+": "+v
+	}
+	if def == "internal" {
+		return def, by, ""
+	}
+	// checking if the Service carries a key of the source's load balancer family the rules don't know, if so its a decision and never a public default
+	// a setting known to leave the exposure alone, like a health check or cross-zone balancing, doesn't count, so only a spelling SetDrift has never seen, or one held out on purpose, stops the default
+	if k := lb.UnknownKey(ann); k != "" {
+		// invoking redact.Label to show a key that looks like a secret as its stand-in, as the diff's field path does, its defined in pkg/redact/label.go
+		shown := redact.Label(k)
+		// invoking held for what a key left out on purpose does, its defined below
+		if what := lb.held(k); what != "" {
+			return "", shown + ": " + ann[k] + ", which SetDrift holds out of the settings", "It carries " + shown + ", which " + what + ", so SetDrift won't guess its exposure"
+		}
+		return "", shown + ": " + ann[k] + ", a load balancer annotation SetDrift doesn't know", "It carries " + shown + ", a load balancer annotation SetDrift doesn't know"
+	}
+	if def == "" {
+		return "internal", "no default on " + src.Name + ", so the safe reading", ""
+	}
+	return def, by, ""
+}
+
+// value writes an annotation's value for a reason, quoted, or empty when its empty
+func value(v string) string {
+	if v == "" {
+		return "empty"
+	}
+	return fmt.Sprintf("%q", v)
+}
+
+// unknownSource says why an external reading of what is a decision when the source's platform isn't known
+func unknownSource(what string) string {
+	return "The export doesn't say which cloud it came from, so SetDrift can't trust " + what + " to make it public"
+}
+
+// classExposure reads the exposure of a Service naming class cls on source src, nil when theres no platform to go by, by that class's controller alone, and gives back the exposure, what it went by and, for a decision, why
+// a class with keys in ClassKeys, like EKS's, reads those keys and no others, falling back to the class's default, any other known class takes its default and ignores annotations, and a class SetDrift doesn't know is a decision
+// an external reading counts only when the class is the source's own, another cloud's controller never builds the source's load balancer, and with no source no class is positively its own, an internal reading counts from any cloud, its the safe side
+func (m *Map) classExposure(cls string, ann map[string]string, src *Platform) (string, string, string) {
+	for i := range m.Platforms {
+		pl := &m.Platforms[i]
+		lb := &pl.Translate.LoadBalancer
+		d, ok := lb.ClassDefaults[cls]
+		if !ok {
+			continue
+		}
+		x, by, what := d, "the default of "+pl.Name+"'s class "+cls, "the class "+cls
+		// checking if the class's controller reads exposure keys, if so the keys it reads that are set decide, they must all read the same, invoking agree, its defined above
+		if read := lb.ClassKeys[cls]; len(read) > 0 {
+			keys := slices.DeleteFunc(lb.ExposureKeys(), func(k ExposureKey) bool { return !slices.Contains(read, k.Annotation) })
+			if hs := hits(pl, keys, ann); len(hs) > 0 {
+				r, why := agree(hs)
+				if why != "" {
+					return "", went(hs), why
+				}
+				x, by, what = r, went(hs), keyNames(hs)+" on the class "+cls
+			}
+		}
+		switch {
+		case x == "external" && src == nil:
+			return "", by + ", which only " + pl.Name + "'s controller builds", unknownSource(what)
+		case x == "external" && pl.Distribution != src.Distribution:
+			return "", by + ", which only " + pl.Name + "'s controller builds", "Its load balancer class " + cls + " is " + pl.Name + "'s, and only " + pl.Name + "'s controller builds it public, not " + src.Name + "'s"
+		}
+		return x, by, ""
+	}
+	return "", "load balancer class " + cls + ", which SetDrift doesn't know", "Its load balancer class " + cls + " is one SetDrift doesn't know, so its controller's default can't be read"
+}
+
+// OwnExposure reads the exposure the platform itself builds for a Service naming no class, as GKE's controller does, from the first of its exposure keys the Service carries, the current one before the older
+// a value the key reads as internal is internal, any other is external, and with no key set its the platform's default
+// verify asks what the platform builds, so another cloud's keys, which its controller never reads, count for nothing
+// https://github.com/kubernetes/ingress-gce/blob/17c783d49d20/pkg/l4/annotations/gce_annotations.go#L102-L126
+func (lb *LoadBalancer) OwnExposure(ann map[string]string) string {
+	for _, k := range lb.ExposureKeys() {
+		if v, ok := ann[k.Annotation]; ok {
+			if k.read(v) == "internal" {
+				return "internal"
+			}
+			return "external"
+		}
+	}
+	return lb.Default
+}
+
+// held takes a family key and gives back what it does when its one left out of the settings on purpose, empty when its not
+func (lb *LoadBalancer) held(k string) string {
+	for _, h := range lb.Held {
+		if h.Key == k || ((strings.HasSuffix(h.Key, "-") || strings.HasSuffix(h.Key, ".")) && strings.HasPrefix(k, h.Key)) {
+			return h.What
+		}
+	}
+	return ""
+}
+
+// ExposureKeys gives back the annotations the platform reads a load balancer's exposure from, its current one first, then the older ones
+func (lb *LoadBalancer) ExposureKeys() []ExposureKey {
+	return append([]ExposureKey{{Annotation: lb.Annotation, InternalValues: lb.InternalValues, ExternalValues: lb.ExternalValues, Exact: lb.Exact}}, lb.Older...)
+}
+
+// IsExposureKey tells if an annotation is one the platform reads a load balancer's exposure from, its current one or an older one
+func (lb *LoadBalancer) IsExposureKey(k string) bool {
+	return slices.ContainsFunc(lb.ExposureKeys(), func(e ExposureKey) bool { return e.Annotation == k })
+}
+
+// read takes an exposure key's value and gives back internal, external, or empty when it isn't one the key knows
+// a key the platform reads exactly matches its values as written, so False on the legacy AWS key is a decision, not external
+func (k ExposureKey) read(v string) string {
+	same := func(x string) bool { return strings.EqualFold(x, v) }
+	if k.Exact {
+		same = func(x string) bool { return x == v }
+	}
+	switch {
+	case slices.ContainsFunc(k.InternalValues, same):
+		return "internal"
+	case slices.ContainsFunc(k.ExternalValues, same):
+		return "external"
+	}
+	return ""
+}
+
+// TypeOf takes a Service's annotations and gives back the provisioner its type annotation picks with the value, nil when the value isn't one the platform knows, and whether the annotation is set
+func (lb *LoadBalancer) TypeOf(ann map[string]string) (*ProvisionerType, string, bool) {
+	if lb.Types == nil {
+		return nil, "", false
+	}
+	v, ok := ann[lb.Types.Annotation]
+	if !ok {
+		return nil, "", false
+	}
+	// going through the values, matched as written
+	for i := range lb.Types.Values {
+		if lb.Types.Values[i].Value == v {
+			return &lb.Types.Values[i], v, true
+		}
+	}
+	return nil, v, true
+}
+
+// UnknownKey takes a Service's annotations and gives back the first, in order, of the platform's load balancer family that isn't an exposure key, its type or a known setting, empty when there's none
+func (lb *LoadBalancer) UnknownKey(ann map[string]string) string {
+	for _, k := range slices.Sorted(maps.Keys(ann)) {
+		// checking if the key is in the family, if not the platform's load balancer doesn't read it, InFamily is defined below
+		if !lb.InFamily(k) {
+			continue
+		}
+		if lb.IsExposureKey(k) || (lb.Types != nil && k == lb.Types.Annotation) || lb.isSetting(k) {
+			continue
+		}
+		return k
+	}
+	return ""
+}
+
+// Unread tells if a family annotation is one SetDrift knows nothing of, not an exposure key, its type, a setting, an access key or held out
+// a translation that drops one can't tell it didn't narrow who could connect, so it asks rather than drop it as a setting
+func (lb *LoadBalancer) Unread(k string) bool {
+	return lb.InFamily(k) && lb.UnknownKey(map[string]string{k: ""}) != "" && lb.held(k) == ""
+}
+
+// InFamily tells if an annotation is one of the platform's load balancer annotations
+func (lb *LoadBalancer) InFamily(k string) bool {
+	return slices.ContainsFunc(lb.Family, func(p string) bool { return strings.HasPrefix(k, p) })
+}
+
+// ReadsExposure tells if any platform may read a load balancer's exposure from annotation k, an exposure key, a type key, a family key not known as a setting, or an Ingress's exposure key
+func (m *Map) ReadsExposure(k string) bool {
+	return slices.ContainsFunc(m.Platforms, func(pl Platform) bool {
+		lb := &pl.Translate.LoadBalancer
+		return lb.IsExposureKey(k) || (lb.Types != nil && lb.Types.Annotation == k) || (lb.InFamily(k) && !lb.isSetting(k)) || (pl.Translate.Ingress.ExposureAnnotation != "" && pl.Translate.Ingress.ExposureAnnotation == k)
+	})
+}
+
+// isSetting tells if a family annotation is one known to leave the exposure alone, by its key or a prefix ending in - or .
+// an access key leaves internal or external alone too, who it lets in is read on its own, in access.go
+func (lb *LoadBalancer) isSetting(k string) bool {
+	if IsAccessKey(lb.Access, k) {
+		return true
+	}
+	return slices.ContainsFunc(lb.Settings, func(s string) bool {
+		if strings.HasSuffix(s, "-") || strings.HasSuffix(s, ".") {
+			return strings.HasPrefix(k, s)
+		}
+		return k == s
+	})
+}
+
+// ServiceController takes a Service naming no class and gives back the feature table's row for the controller its type annotation hands it to on platform d, empty when its none
+func (m *Map) ServiceController(ann map[string]string, d platform.Distribution) string {
+	p := m.For(d)
+	if p == nil {
+		return ""
+	}
+	if t, _, _ := p.Translate.LoadBalancer.TypeOf(ann); t != nil {
+		return t.Controller
+	}
+	return ""
+}
+
+// IngressExposure takes an Ingress, its platform, empty when unknown, and the facts of the objects read with it, and reads its exposure on the platform whose controller serves it, and says what it went by
+// an exposure that can't be read for certain is empty, invoking IngressServedBy and ReadIngressExposure, theyre defined in ingress.go
+func (m *Map) IngressExposure(ing map[string]any, src platform.Distribution, f *IngressFacts) (exposure, source string) {
+	s := m.IngressServedBy(ing, src, f)
+	// with no platform's controller to go by, internal is the safe reading
+	if s == nil {
+		return "internal", "no platform to go by, so the safe reading"
+	}
+	// invoking IngressAddon for the add-on its controller runs as, its defined in ingress.go
+	addon := m.IngressAddon(s, src, f)
+	if addon == AddonOff {
+		return "internal", "served by nothing, the cluster's " + s.Reader.Addon + " add-on is off"
+	}
+	r := m.ReadIngressExposure(s, ing, f)
+	if r.Exposure == "" {
+		return "", r.By + ". " + strings.Join(r.Why, ". ")
+	}
+	// a public reading holds only while the add-on runs its controller, which a side without the cloud inventory doesn't show
+	if addon == AddonUnknown && r.Exposure == "external" {
+		return "", r.By + ", but only while the cluster's " + s.Reader.Addon + " add-on is on, which a snapshot without the cloud inventory doesn't show"
+	}
+	return r.Exposure, r.By
 }
 
 // Copyright The SetDrift Authors

@@ -427,5 +427,29 @@ func TestRolePolicies(t *testing.T) {
 	}
 }
 
+// undescribedEKS lists the association but is denied describing it
+type undescribedEKS struct{ fakeEKS }
+
+// DescribePodIdentityAssociation is denied
+func (undescribedEKS) DescribePodIdentityAssociation(context.Context, *eks.DescribePodIdentityAssociationInput, ...func(*eks.Options)) (*eks.DescribePodIdentityAssociationOutput, error) {
+	return nil, &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not allowed"}
+}
+
+// check that an association whose describe is denied is still recorded, with no role, so its ServiceAccount isn't taken to have no association
+// https://docs.aws.amazon.com/eks/latest/APIReference/API_ListPodIdentityAssociations.html read 2026-12-29: the list's summaries name the namespace and ServiceAccount, only describe names the role
+func TestAssociationUndescribed(t *testing.T) {
+	snap := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: "prod"}}
+	if err := Collect(context.Background(), Clients{EKS: undescribedEKS{}, IAM: fakeIAM{}, EC2: fakeEC2{}}, "prod", "us-east-2", snap); err != nil {
+		t.Fatal(err)
+	}
+	inv := snap.GetInventory().GetAws()
+	if a := inv.GetPodIdentityAssociations(); len(a) != 1 || a[0].GetServiceAccount() != "external-secrets" || a[0].GetRoleArn() != "" {
+		t.Errorf("associations: %v", a)
+	}
+	if !slices.ContainsFunc(inv.Errors, func(e string) bool { return strings.Contains(e, "Pod Identity association a-1") }) {
+		t.Errorf("the failed describe isn't recorded: %v", inv.Errors)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

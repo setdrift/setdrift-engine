@@ -15,11 +15,14 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	rbacv1client "k8s.io/client-go/kubernetes/typed/rbac/v1"
 
+	"setdrift.io/setdrift-engine/internal/discover"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
+	"setdrift.io/setdrift-engine/pkg/collect"
 )
 
 // ExcessPermission is one permission the agent holds and never needs
@@ -79,6 +82,17 @@ type SelfCheck struct {
 	Namespaces corev1client.NamespaceInterface
 	// the agent's namespace and ServiceAccount, empty outside a pod
 	Namespace, ServiceAccount string
+	// reads the groups the cluster serves, to find the ones the agent can't read, nil skips that check
+	Discovery discover.Interface
+	// what the capture leaves out by its settings, which the agent not reading is no gap
+	Limits collect.Limits
+	// lists the APIServices, to tell an aggregated API's group from the rest, nil leaves that to the snapshot
+	Dynamic dynamic.Interface
+
+	// guards the access reviews' answers kept between checks, by type, and the rules and ClusterRole they hold for
+	mu       sync.Mutex
+	cache    map[listable]bool
+	cacheKey string
 }
 
 // selfCheckConcurrency is how many reviews are asked at once, the agent shares the API server with everything else
@@ -484,7 +498,29 @@ func (a *Agent) CheckPermissions(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	first := a.permissions == nil
-	a.permissions = p
+	before, st := unreadOf(a.permissions), a.unread
+	a.mu.Unlock()
+	if len(excess) == 0 {
+		// invoking Unread for the groups the agent can't read, its defined in unread.go; a check that fails keeps the last answer, the capture still records what it was refused
+		unread, g, err := a.SelfCheck.Unread(ctx)
+		if err != nil {
+			a.Log.Warn("couldn't check which API groups it can read", "error", errorText(err))
+			unread = before
+		} else {
+			st.granted = g
+		}
+		// invoking Aggregated for the groups aggregated APIs serve, its defined in unread.go; a list that fails keeps the last answer
+		if agg, ok := a.SelfCheck.Aggregated(ctx); ok {
+			st.aggregated, st.apiServices = agg, true
+		}
+		p.Unread = unread
+		// logging the groups when they change, every capture runs a check
+		if (first || !slices.EqualFunc(unread, before, sameUnread)) && len(unread) > 0 {
+			a.Log.Warn("API groups not read, each snapshot names them and how to grant them", "groups", unreadNames(unread))
+		}
+	}
+	a.mu.Lock()
+	a.permissions, a.unread = p, st
 	a.mu.Unlock()
 	if len(excess) == 0 {
 		// logging the first check only, every capture runs one
@@ -526,6 +562,26 @@ func sortedKeys(set map[string]bool) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// unreadOf gives back the groups a check found the agent can't read, none before the first
+func unreadOf(p *Permissions) []UnreadGroup {
+	if p == nil {
+		return nil
+	}
+	return p.Unread
+}
+
+// sameUnread tells if two unread groups are the same group with the same kinds
+func sameUnread(a, b UnreadGroup) bool { return a.Group == b.Group && slices.Equal(a.Kinds, b.Kinds) }
+
+// unreadNames gives back the groups' names, for the log
+func unreadNames(groups []UnreadGroup) string {
+	names := make([]string, 0, len(groups))
+	for _, g := range groups {
+		names = append(names, g.Group)
+	}
+	return strings.Join(names, ", ")
 }
 
 // Copyright The SetDrift Authors

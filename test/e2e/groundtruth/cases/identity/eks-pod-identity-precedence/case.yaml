@@ -1,0 +1,38 @@
+# one ServiceAccount with both an IRSA annotation and a Pod Identity association, another with only an association, exported with --cloud and moved to AKS
+# upstream-audit.md, Workload identity, EKS Pod Identity beats IRSA (high)
+id: identity/eks-pod-identity-precedence
+covers: [ID1, ID4, ID7, ID8]
+source:
+  cloud: aws
+  needs: [pod-identity-agent, irsa, test-role-web-irsa, test-role-web-pod-identity, test-role-api-pod-identity]
+  manifest: source.yaml
+  # created by the case and deleted with it, the associations live in the EKS API, not in the manifest
+  cloudSetup:
+    - aws eks create-pod-identity-association --cluster-name <fixture> --namespace <case namespace> --service-account web --role-arn <test-role-web-pod-identity>
+    - aws eks create-pod-identity-association --cluster-name <fixture> --namespace <case namespace> --service-account api --role-arn <test-role-api-pod-identity>
+probe: pod-identity
+reads:
+  source:
+    - aws sts get-caller-identity run in each Pod, the assumed role's ARN
+    - the mutated Pod's env, AWS_CONTAINER_CREDENTIALS_FULL_URI for an association or AWS_ROLE_ARN for IRSA
+  target:
+    - aws sts get-caller-identity run in each translated Pod, once the roles trust the AKS cluster's issuer by RESTORE.md's step
+    - the Pod's injected AWS_ROLE_ARN
+expect:
+  source: {web: test-role-web-pod-identity, api: test-role-api-pod-identity}
+  evidence:
+    - aws/amazon-eks-pod-identity-webhook@v0.6.20 pkg/handler/handler.go:450-475 (container credentials take precedence)
+    - https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html read 2026-12-29
+translate:
+  targets: [aks, gke]
+  args: [--mode, match]
+  export: [--cloud]
+  decisions: {identity/shop/web: [keep-source], identity/shop/api: [keep-source]}
+# each Pod calls AWS as the same role on the target as on the source
+meaning: same
+# without --cloud the association can't be seen, so api is an identity-trace decision and web's identity decision says to check
+also:
+  - {export: [], decisions: {identity-trace/shop/api: [none]}, meaning: declared-loss, loss: {field: identity, readme: "uses no AWS identity, as decided"}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

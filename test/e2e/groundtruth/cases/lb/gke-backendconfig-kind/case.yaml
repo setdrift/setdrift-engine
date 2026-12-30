@@ -4,6 +4,11 @@ phase: "1"
 covers: [LB13, PK1, gke/markers/apiGroupSuffixes, decision/object]
 source: {cloud: gcp, manifest: source.yaml, object: backendconfig/shop}
 probe: kind-served
+reads:
+  source:
+    - "the cluster's answer to a server-side dry run of the manifest, kubectl apply --dry-run=server"
+  target:
+    - "whether the target cluster serves the translated kind, a server-side dry run of the translation"
 expect:
   source: {served: "true"}
   options:

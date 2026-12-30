@@ -7,6 +7,9 @@ source:
   manifest: source.yaml
   object: service/shop
 probe: components
+reads:
+  source:
+    - "the cluster's Deployments, kubectl get deployments (the controllers' images and versions)"
 expect:
   source: {lbc: present}
   evidence:

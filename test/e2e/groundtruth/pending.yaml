@@ -93,16 +93,30 @@ pending:
   - {name: "aks/translate/createCommand", phase: "8"}
   - {name: "aks/translate/defaultClass/class/parameters", phase: "2"}
   - {name: "aks/translate/defaultClass/class/provisioner", phase: "2"}
+  - {name: "aks/translate/defaultClass/marked", phase: "2"}
   - {name: "aks/translate/defaultClass/tier", phase: "2"}
+  - {name: "aks/translate/defaultDeny/0", phase: "8"}
   - {name: "aks/translate/diskCache", phase: "2"}
   - {name: "aks/translate/images/strategy", phase: "8"}
   - {name: "aks/translate/ingress/className", phase: "4"}
+  - {name: "aks/translate/ingress/controllers/0", phase: "4"}
+  - {name: "aks/translate/ingress/controllers/1", phase: "4"}
+  - {name: "aks/translate/ingress/controllers/2", phase: "4"}
+  - {name: "aks/translate/ingress/controllers/3", phase: "4"}
   - {name: "aks/translate/ingress/default", phase: "4"}
   - {name: "aks/translate/ingress/exposureAnnotation", phase: "4"}
   - {name: "aks/translate/ingress/external", phase: "4"}
-  - {name: "aks/translate/ingress/externalValues", phase: "4"}
   - {name: "aks/translate/ingress/internalUnsupported", phase: "4"}
-  - {name: "aks/translate/ingress/internalValues", phase: "4"}
+  - {name: "aks/translate/loadBalancer/access/service.beta.kubernetes.io/azure-allowed-ip-ranges", phase: "1"}
+  - {name: "aks/translate/loadBalancer/access/service.beta.kubernetes.io/azure-allowed-service-tags", phase: "1"}
+  - {name: "aks/translate/loadBalancer/exact", phase: "1"}
+  - {name: "aks/translate/loadBalancer/family", phase: "1"}
+  - {name: "aks/translate/loadBalancer/held/service.beta.kubernetes.io/azure-load-balancer-enable-high-availability-ports", phase: "1"}
+  - {name: "aks/translate/loadBalancer/held/service.beta.kubernetes.io/azure-load-balancer-internal-subnet", phase: "1"}
+  - {name: "aks/translate/loadBalancer/rangesOnly/annotation", phase: "1"}
+  - {name: "aks/translate/loadBalancer/rangesOnly/value", phase: "1"}
+  - {name: "aks/translate/loadBalancer/settings", phase: "1"}
+  - {name: "aks/translate/loadBalancer/unionRanges", phase: "1"}
   - {name: "aks/translate/network/podDefault", phase: "8"}
   - {name: "aks/translate/network/podFlag", phase: "8"}
   - {name: "aks/translate/network/pods/maxPrefix", phase: "8"}
@@ -135,13 +149,19 @@ pending:
   - {name: "clouds/aws/buckets", phase: "8"}
   - {name: "clouds/aws/identity/annotation", phase: "3"}
   - {name: "clouds/aws/identity/audience", phase: "3"}
+  - {name: "clouds/aws/identity/audienceAnnotation", phase: "3"}
   - {name: "clouds/aws/identity/env/AWS_DEFAULT_REGION", phase: "3"}
   - {name: "clouds/aws/identity/env/AWS_REGION", phase: "3"}
   - {name: "clouds/aws/identity/env/AWS_ROLE_ARN", phase: "3"}
   - {name: "clouds/aws/identity/env/AWS_STS_REGIONAL_ENDPOINTS", phase: "3"}
   - {name: "clouds/aws/identity/env/AWS_WEB_IDENTITY_TOKEN_FILE", phase: "3"}
+  - {name: "clouds/aws/identity/expiration/annotation", phase: "3"}
+  - {name: "clouds/aws/identity/expiration/default", phase: "3"}
+  - {name: "clouds/aws/identity/expiration/min", phase: "3"}
   - {name: "clouds/aws/identity/federation", phase: "3"}
   - {name: "clouds/aws/identity/optionalAnnotations", phase: "3"}
+  - {name: "clouds/aws/identity/skipContainers/annotation", phase: "3"}
+  - {name: "clouds/aws/identity/skipContainers/separator", phase: "3"}
   - {name: "clouds/aws/identity/tokenDir", phase: "3"}
   - {name: "clouds/aws/identity/tokenFile", phase: "3"}
   - {name: "clouds/aws/identity/trust", phase: "3"}
@@ -150,6 +170,9 @@ pending:
   - {name: "clouds/aws/registry/login/password", phase: "8"}
   - {name: "clouds/aws/registry/login/user", phase: "8"}
   - {name: "clouds/aws/secretManager/format", phase: "7"}
+  - {name: "clouds/aws/secretManager/identity", phase: "3"}
+  - {name: "clouds/aws/secretManager/jsonKeys", phase: "7"}
+  - {name: "clouds/aws/secretManager/parameters", phase: "7"}
   - {name: "clouds/aws/secretManager/provider", phase: "7"}
   - {name: "clouds/azure/buckets", phase: "8"}
   - {name: "clouds/azure/identity/annotation", phase: "3"}
@@ -158,8 +181,15 @@ pending:
   - {name: "clouds/azure/identity/env/AZURE_CLIENT_ID", phase: "3"}
   - {name: "clouds/azure/identity/env/AZURE_FEDERATED_TOKEN_FILE", phase: "3"}
   - {name: "clouds/azure/identity/env/AZURE_TENANT_ID", phase: "3"}
+  - {name: "clouds/azure/identity/expiration/annotation", phase: "3"}
+  - {name: "clouds/azure/identity/expiration/default", phase: "3"}
+  - {name: "clouds/azure/identity/expiration/max", phase: "3"}
+  - {name: "clouds/azure/identity/expiration/min", phase: "3"}
+  - {name: "clouds/azure/identity/expiration/refuses", phase: "3"}
   - {name: "clouds/azure/identity/federation", phase: "3"}
   - {name: "clouds/azure/identity/podLabel", phase: "3"}
+  - {name: "clouds/azure/identity/skipContainers/annotation", phase: "3"}
+  - {name: "clouds/azure/identity/skipContainers/separator", phase: "3"}
   - {name: "clouds/azure/identity/tenantAnnotation", phase: "3"}
   - {name: "clouds/azure/identity/tokenDir", phase: "3"}
   - {name: "clouds/azure/identity/tokenFile", phase: "3"}
@@ -169,6 +199,7 @@ pending:
   - {name: "clouds/azure/registry/login/password", phase: "8"}
   - {name: "clouds/azure/registry/login/user", phase: "8"}
   - {name: "clouds/azure/secretManager/format", phase: "7"}
+  - {name: "clouds/azure/secretManager/identity", phase: "3"}
   - {name: "clouds/azure/secretManager/nameCharacters", phase: "7"}
   - {name: "clouds/azure/secretManager/parameters", phase: "7"}
   - {name: "clouds/azure/secretManager/provider", phase: "7"}
@@ -181,23 +212,34 @@ pending:
   - {name: "clouds/gcp/registry/login/user", phase: "8"}
   - {name: "clouds/gcp/registry/publicRepositories", phase: "8"}
   - {name: "clouds/gcp/secretManager/format", phase: "7"}
+  - {name: "clouds/gcp/secretManager/jsonKeys", phase: "7"}
   - {name: "clouds/gcp/secretManager/nameCharacters", phase: "7"}
   - {name: "clouds/gcp/secretManager/provider", phase: "7"}
   - {name: "decision/claim-class", phase: "2"}
   - {name: "decision/cloud-resource", phase: "8"}
+  - {name: "decision/default-deny", phase: "8"}
+  - {name: "decision/https-only", phase: "8"}
   - {name: "decision/identity", phase: "3"}
+  - {name: "decision/identity-store", phase: "3"}
   - {name: "decision/identity-trace", phase: "3"}
   - {name: "decision/ingress", phase: "4"}
+  - {name: "decision/ingress-access", phase: "4"}
+  - {name: "decision/ingress-class", phase: "4"}
   - {name: "decision/ingress-exposure", phase: "4"}
+  - {name: "decision/ingress-group", phase: "4"}
   - {name: "decision/network", phase: "8"}
   - {name: "decision/network-policy-enforcement", phase: "5"}
   - {name: "decision/node-provisioner", phase: "6"}
+  - {name: "decision/secret-files", phase: "8"}
   - {name: "decision/secret-store", phase: "7"}
+  - {name: "decision/service-access", phase: "8"}
   - {name: "decision/shared-claim", phase: "2"}
+  - {name: "decision/source-ranges", phase: "8"}
   - {name: "decision/storage", phase: "2"}
   - {name: "decision/storage-built", phase: "2"}
   - {name: "decision/storage-floor", phase: "2"}
   - {name: "decision/storage-per-gib", phase: "2"}
+  - {name: "decision/storage-zones", phase: "2"}
   - {name: "decision/zone-redundancy", phase: "2"}
   - {name: "eks/cloudResources/AWS Controllers for Kubernetes (ACK)", phase: "8"}
   - {name: "eks/cloudResources/Crossplane's AWS provider", phase: "8"}
@@ -217,8 +259,34 @@ pending:
   - {name: "eks/translate/diskCache", phase: "2"}
   - {name: "eks/translate/images/createRepository", phase: "8"}
   - {name: "eks/translate/images/strategy", phase: "8"}
+  - {name: "eks/translate/ingress/always", phase: "4"}
+  - {name: "eks/translate/ingress/backendProtocol", phase: "4"}
+  - {name: "eks/translate/ingress/controllers/alb.ingress.kubernetes.io/", phase: "4"}
+  - {name: "eks/translate/ingress/healthCheckPath", phase: "4"}
+  - {name: "eks/translate/ingress/httpsNeeds", phase: "4"}
+  - {name: "eks/translate/ingress/httpsOnly", phase: "4"}
+  - {name: "eks/translate/ingress/httpsRedirect", phase: "4"}
+  - {name: "eks/translate/ingress/httpsValue", phase: "4"}
+  - {name: "eks/translate/ingress/sourceRanges", phase: "4"}
   - {name: "eks/translate/leaveOut/amazon-vpc-cni", phase: "8"}
+  - {name: "eks/translate/loadBalancer/access/service.beta.kubernetes.io/aws-load-balancer-mutual-authentication", phase: "1"}
+  - {name: "eks/translate/loadBalancer/access/service.beta.kubernetes.io/aws-load-balancer-security-group-prefix-lists", phase: "1"}
+  - {name: "eks/translate/loadBalancer/access/service.beta.kubernetes.io/aws-load-balancer-security-groups", phase: "1"}
+  - {name: "eks/translate/loadBalancer/classKeys", phase: "1"}
+  - {name: "eks/translate/loadBalancer/exact", phase: "1"}
+  - {name: "eks/translate/loadBalancer/family", phase: "1"}
+  - {name: "eks/translate/loadBalancer/held/service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses", phase: "1"}
+  - {name: "eks/translate/loadBalancer/held/service.beta.kubernetes.io/aws-load-balancer-subnets", phase: "1"}
   - {name: "eks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout", phase: "1"}
+  - {name: "eks/translate/loadBalancer/mutators/eks.amazonaws.com/nlb", phase: "1"}
+  - {name: "eks/translate/loadBalancer/mutators/service.k8s.aws/nlb", phase: "1"}
+  - {name: "eks/translate/loadBalancer/settings", phase: "1"}
+  - {name: "eks/translate/loadBalancer/tls/certificate", phase: "1"}
+  - {name: "eks/translate/loadBalancer/tls/ports", phase: "1"}
+  - {name: "eks/translate/loadBalancer/types/annotation", phase: "1"}
+  - {name: "eks/translate/loadBalancer/types/values/0", phase: "1"}
+  - {name: "eks/translate/loadBalancer/types/values/1", phase: "1"}
+  - {name: "eks/translate/loadBalancer/types/values/2", phase: "1"}
   - {name: "eks/translate/network/podsFromNodes", phase: "8"}
   - {name: "eks/translate/network/serviceDefault", phase: "8"}
   - {name: "eks/translate/network/serviceFlag", phase: "8"}
@@ -327,7 +395,15 @@ pending:
   - {name: "gke/translate/defaultClass/tier", phase: "2"}
   - {name: "gke/translate/diskCache", phase: "2"}
   - {name: "gke/translate/images/strategy", phase: "8"}
+  - {name: "gke/translate/ingress/controllers/0", phase: "4"}
   - {name: "gke/translate/ingress/default", phase: "4"}
+  - {name: "gke/translate/ingress/httpsNeeds", phase: "4"}
+  - {name: "gke/translate/ingress/httpsOnly", phase: "4"}
+  - {name: "gke/translate/loadBalancer/classCounterparts", phase: "1"}
+  - {name: "gke/translate/loadBalancer/exact", phase: "1"}
+  - {name: "gke/translate/loadBalancer/family", phase: "1"}
+  - {name: "gke/translate/loadBalancer/held/networking.gke.io/internal-load-balancer-", phase: "1"}
+  - {name: "gke/translate/loadBalancer/settings", phase: "1"}
   - {name: "gke/translate/network/podDefault", phase: "8"}
   - {name: "gke/translate/network/podFlag", phase: "8"}
   - {name: "gke/translate/network/pods/maxPrefix", phase: "8"}

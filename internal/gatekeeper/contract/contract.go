@@ -22,7 +22,7 @@ import (
 )
 
 // ContractVersion names this contract, it changes whenever a rule or a limit does
-const ContractVersion = 11
+const ContractVersion = 12
 
 // the limits, fixed
 const (
@@ -97,6 +97,44 @@ var builtinFields = set("apiVersion", "kind", "metadata", "spec", "status",
 
 // deniedFields are top-level keys no object may hold
 var deniedFields = set("stringData")
+
+// redactedPlaceholder is what the collector's redactor puts in place of a secret value, pkg/redact's Placeholder
+const redactedPlaceholder = "SETDRIFT_REDACTED"
+
+// plainSecretFields are the fields, by apiVersion's group and kind, an API defines to hold a secret in plain text, which the collector always replaces
+// a list's items are marked "[]"; GKE's BackendConfig takes its IAP client secret and Cloud CDN signing keys inline (kubernetes/ingress-gce pkg/apis/backendconfig/v1/types.go, tag v1.44.3)
+var plainSecretFields = map[string][][]string{
+	"cloud.google.com/BackendConfig": {
+		{"spec", "iap", "oauthclientCredentials", "clientSecret"},
+		{"spec", "cdn", "signedUrlKeys", "[]", "keyValue"},
+	},
+}
+
+// unredactedField gives back the path of a field plainSecretFields names that holds anything but the placeholder, empty when none does
+func unredactedField(v any, path []string, at string) string {
+	if len(path) == 0 {
+		// empty or the placeholder holds nothing, and a value that isn't a string can't be the placeholder either
+		if s, ok := v.(string); v == nil || (ok && (s == "" || s == redactedPlaceholder)) {
+			return ""
+		}
+		return at
+	}
+	if path[0] == "[]" {
+		items, _ := v.([]any)
+		for i, it := range items {
+			if p := unredactedField(it, path[1:], fmt.Sprintf("%s[%d]", at, i)); p != "" {
+				return p
+			}
+		}
+		return ""
+	}
+	m, _ := v.(map[string]any)
+	child, ok := m[path[0]]
+	if !ok {
+		return ""
+	}
+	return unredactedField(child, path[1:], strings.TrimPrefix(at+"."+path[0], "."))
+}
 
 // fieldName is the shape of a top-level key in a custom resource, whose names the gatekeeper cant list
 var fieldName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,62}$`)
@@ -270,7 +308,7 @@ func checkObject(r *snapshotv1alpha1.Resource) *Violation {
 			return &Violation{"not-redacted", "metadata.managedFields"}
 		}
 		if !metadataFields[k] {
-			return &Violation{"extra-field", "metadata." + clip(k)}
+			return &Violation{"extra-field", "metadata." + shownKey(k)}
 		}
 	}
 	if ann, ok := meta["annotations"].(map[string]any); ok {
@@ -280,10 +318,16 @@ func checkObject(r *snapshotv1alpha1.Resource) *Violation {
 			}
 		}
 	}
+	group, _, _ := strings.Cut(r.GetApiVersion(), "/")
+	for _, f := range plainSecretFields[group+"/"+r.GetKind()] {
+		if p := unredactedField(top, f, ""); p != "" {
+			return &Violation{"not-redacted", p}
+		}
+	}
 	builtin := builtinGroup(r.GetApiVersion())
 	for k := range top {
 		if deniedFields[k] || (builtin && !builtinFields[k]) || !fieldName.MatchString(k) {
-			return &Violation{"extra-field", clip(k)}
+			return &Violation{"extra-field", shownKey(k)}
 		}
 	}
 	return walkJSON(top, "", 0)
@@ -345,6 +389,19 @@ func clip(s string) string {
 	return s
 }
 
+// hiddenKey stands in Where for a key that isnt shown
+const hiddenKey = "(a key not shown)"
+
+// shownKey gives back an extra field's key for Where, or hiddenKey when its not a plain field name or holds a credential
+// Where reaches the gatekeeper's logs, the lock record and an Event, so a key that could be a value, like a credential written as a key, never does
+func shownKey(k string) string {
+	// checking if its a plain field name with nothing detect finds in it, fieldName keeps it short
+	if !fieldName.MatchString(k) || detect(k) != "" {
+		return hiddenKey
+	}
+	return k
+}
+
 // keys gives back a set's keys in order
 func keys(m map[string]bool) []string {
 	return slices.Sorted(maps.Keys(m))
@@ -369,6 +426,7 @@ func Describe() map[string]any {
 		"removedAnnotations": removedAnnotations,
 		"builtinFields":      keys(builtinFields),
 		"deniedFields":       keys(deniedFields),
+		"plainSecretFields":  plainSecretFields,
 		"customFieldShape":   fieldName.String(),
 		"credentialRules":    rules,
 	}

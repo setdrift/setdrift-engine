@@ -94,6 +94,31 @@ func TestVariantAcrossClouds(t *testing.T) {
 	}
 }
 
+// check that with no profile naming a variant, a Service given Auto Mode's class gets a note that only Auto Mode serves it, and a profile naming one gets none
+// on a standard cluster nothing serves eks.amazonaws.com/nlb, so the Service would stay Pending with no error
+func TestVariantClassNote(t *testing.T) {
+	objs := []*unstructured.Unstructured{u(t, "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}\nspec: {type: LoadBalancer, ports: [{port: 80}]}")}
+	r, err := Translate(objs, platform.AKS, platform.EKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := notes(r)
+	for _, want := range []string{"Service shop/web: written with load balancer class eks.amazonaws.com/nlb, which only EKS's Auto Mode clusters serve", "stays Pending", "target.variant: standard writes service.k8s.aws/nlb"} {
+		if !strings.Contains(n, want) {
+			t.Errorf("notes don't say %q:\n%s", want, n)
+		}
+	}
+	for _, v := range []string{"auto-mode", "standard"} {
+		r, err := Translate(objs, platform.AKS, platform.EKS, load(t), nil, Source{Profile: profile(t, "target:\n  platform: eks\n  variant: "+v+"\n")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(notes(r), "stays Pending") {
+			t.Errorf("a profile naming %s must get no class note:\n%s", v, notes(r))
+		}
+	}
+}
+
 // check that GKE Autopilot drops a node pool selector with a note, within GKE and from another cloud, and GKE Standard keeps it
 func TestVariantAutopilotPools(t *testing.T) {
 	dep := func(label string) *unstructured.Unstructured {

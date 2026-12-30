@@ -138,6 +138,10 @@ func SelectCases(cases []*Case, cloud, phase, glob string) ([]*Case, error) {
 	}
 	var out []*Case
 	for _, c := range cases {
+		// an unscheduled case isnt run, see Unscheduled
+		if c.Unscheduled != "" {
+			continue
+		}
 		if phase != "" && c.Phase != phase {
 			continue
 		}

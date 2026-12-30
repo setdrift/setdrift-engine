@@ -78,6 +78,8 @@ type Lockdown struct {
 	At         time.Time `json:"at"`
 	// Acknowledged is set once the customer named the ID, the gatekeeper forwards again and refuses that one snapshot for good
 	Acknowledged bool `json:"acknowledged"`
+	// Contract is the ContractVersion of the gatekeeper that locked down, missing in records from gatekeeper-v0.1.1
+	Contract int `json:"contract,omitempty"`
 }
 
 // Gate holds what one gatekeeper run needs, cmd/gatekeeper fills it from its flags
@@ -110,7 +112,9 @@ type Gate struct {
 	lock        *Lockdown
 	lastSend    time.Time
 	lastErr     string
-	refused     int
+	// cleared says once, in the next health report, that a lockdown an older gatekeeper left was cleared at start
+	cleared string
+	refused int
 	// when ingest last asked for a snapshot the collector hasn't collected yet, zero for none
 	wanted time.Time
 	// ingest is asked nothing before notBefore, set by a send or enrollment that didnt go through, backoff is the last wait before jitter
@@ -164,6 +168,16 @@ func (g *Gate) loadLock() error {
 	if err := json.Unmarshal(b, l); err != nil || l.ID == "" {
 		l = &Lockdown{ID: "unreadable", Rule: "lockdown-record", Where: "the lockdown record could not be read", At: g.Now().UTC()}
 	}
+	if skewed(l) && !l.Acknowledged {
+		g.Log.Warn("lockdown cleared, an extra-field lockdown an older gatekeeper left, nothing was forwarded and this contract checks the next snapshot", "lockdown", l.ID, "rule", l.Rule,
+			"contract", l.Contract, "running", contract.ContractVersion)
+		// said once in health too, where a person looking at the cluster in SetDrift sees it
+		g.cleared = fmt.Sprintf("gatekeeper lockdown %s cleared at start: an extra-field lockdown from contract %d, this gatekeeper checks snapshots against contract %d", l.ID, l.Contract, contract.ContractVersion)
+		if err := os.Remove(filepath.Join(g.Dir, lockFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			g.Log.Warn("cleared lockdown record not removed, the next start clears it again", "error", err.Error())
+		}
+		return nil
+	}
 	g.lock = l
 	if !l.Acknowledged && g.Acknowledge != "" && g.Acknowledge == l.ID {
 		l.Acknowledged = true
@@ -174,6 +188,13 @@ func (g *Gate) loadLock() error {
 		g.Log.Error("locked down, nothing is forwarded", "lockdown", l.ID, "rule", l.Rule, "where", l.Where)
 	}
 	return nil
+}
+
+// skewed says a saved lockdown is an extra-field from an older contract, any field that contract refused, most often one the collector added since
+// the running contract checks the next snapshot again, so a field it refuses too locks it down anew
+// every other rule, a lockdown from this contract or a newer one, and anything unreadable stay locked, and loadLock keeps an acknowledged one, which refuses its snapshot for good
+func skewed(l *Lockdown) bool {
+	return l.Rule == "extra-field" && l.Contract >= 0 && l.Contract < contract.ContractVersion
 }
 
 // saveLock writes the lockdown record, the caller holds the lock or runs before the server starts
@@ -400,7 +421,7 @@ func (g *Gate) pin(fp string) *contract.Violation {
 func (g *Gate) deviation(body []byte, snapshotID string, v *contract.Violation) (int, string, string) {
 	sum := sha256.Sum256(body)
 	id := sha256.Sum256(append(sum[:], v.Rule...))
-	l := &Lockdown{ID: hex.EncodeToString(id[:4]), Rule: v.Rule, Where: v.Where, At: g.Now().UTC()}
+	l := &Lockdown{ID: hex.EncodeToString(id[:4]), Rule: v.Rule, Where: v.Where, At: g.Now().UTC(), Contract: contract.ContractVersion}
 	if contract.IsUUID(snapshotID) {
 		l.SnapshotID = snapshotID
 	}
@@ -513,11 +534,17 @@ func (g *Gate) Tick(ctx context.Context) {
 	g.busy.Lock()
 	g.prepare(ctx)
 	g.busy.Unlock()
-	reply, err := g.Uplink.ReportHealth(ctx, g.Health())
+	h := g.Health()
+	reply, err := g.Uplink.ReportHealth(ctx, h)
 	if err != nil {
 		g.Log.Warn("health report failed", "error", errorText(err))
 		return
 	}
+	g.mu.Lock()
+	if g.cleared != "" && h.LastError == g.cleared {
+		g.cleared = ""
+	}
+	g.mu.Unlock()
 	if reply.SnapshotNow {
 		// the gatekeeper can't read the cluster, so the request waits for the collector to ask for it
 		g.mu.Lock()
@@ -552,6 +579,9 @@ func (g *Gate) Health() agentprotocol.Health {
 		Topology: agentprotocol.TopologySplit, SnapshotOnRequest: true}
 	if !g.lastSend.IsZero() {
 		h.LastSendAt = g.lastSend.Format(time.RFC3339)
+	}
+	if h.LastError == "" {
+		h.LastError = g.cleared
 	}
 	if g.lock != nil && !g.lock.Acknowledged {
 		h.LastError = "gatekeeper lockdown " + g.lock.ID + ": a snapshot broke the contract (" + g.lock.Rule + "), nothing is forwarded until the customer acknowledges it"

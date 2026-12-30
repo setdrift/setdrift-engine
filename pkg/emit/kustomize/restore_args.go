@@ -20,16 +20,12 @@ const (
 // argPrefixes are the starts of a value a cloud CLI, kubectl or helm reads as something other than the value
 var argPrefixes = shellmd.ArgPrefixes
 
-// mdEscaper backslash-escapes the ASCII punctuation markdown reads as a link, an image, HTML or an entity
-var mdEscaper = shellmd.MDEscaper
-
 // the playbook's names for shellmd's checks and quoting, each is described there
 var (
 	fitsLine    = shellmd.FitsLine
 	hidden      = shellmd.Hidden
 	unmark      = shellmd.Unmark
 	shellWord   = shellmd.ShellWord
-	shown       = shellmd.Shown
 	escapeNote  = shellmd.EscapeNote
 	argRefused  = shellmd.ArgRefused
 	listFlagArg = shellmd.ListFlagArg
@@ -43,7 +39,6 @@ var (
 	cell        = shellmd.Cell
 	textCell    = shellmd.TextCell
 	textPath    = shellmd.TextPath
-	autolinked  = shellmd.Autolinked
 	oneLine     = shellmd.OneLine
 	codeSpan    = shellmd.CodeSpan
 	inlineCode  = shellmd.InlineCode

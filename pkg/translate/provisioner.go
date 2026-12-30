@@ -94,7 +94,9 @@ func runsKarpenterAWS(o *unstructured.Unstructured) bool {
 	}
 	containers, _, _ := unstructured.NestedSlice(o.Object, "spec", "template", "spec", "containers")
 	for _, c := range containers {
-		image, _ := c.(map[string]any)["image"].(string)
+		// a null container is skipped, reading a nil map gives no image
+		cm, _ := c.(map[string]any)
+		image, _ := cm["image"].(string)
 		// checking if its the controller's image, with any tag or digest
 		if image == karpenterAWSImage || strings.HasPrefix(image, karpenterAWSImage+":") || strings.HasPrefix(image, karpenterAWSImage+"@") {
 			return true

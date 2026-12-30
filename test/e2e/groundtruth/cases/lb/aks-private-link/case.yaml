@@ -6,6 +6,11 @@ covers:
   - aks/translate/loadBalancer/privateLink/set
 source: {cloud: azure, manifest: source.yaml, object: service/shop}
 probe: private-link
+reads:
+  source:
+    - "the Service's frontend and the node resource group's Private Link services, az network private-link-service list"
+  target:
+    - "the translated Service on each target and the Private Link service, VPC endpoint service or ServiceAttachment in front of it"
 expect:
   source: {exposure: internal, private_link: "true"}
   evidence:

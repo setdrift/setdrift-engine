@@ -282,19 +282,11 @@ func (o Overview) markdown() string {
 	}
 	// checking if node roles were left out of aws-auth, if so theyre named, so the README says what the new cluster needs mapped
 	if len(o.NodeRoles) > 0 {
-		named := make([]string, len(o.NodeRoles))
-		for i, n := range o.NodeRoles {
-			named[i] = n
-			// checking if its a role name, if not its the note for a mapping without one, written as it is
-			if !strings.Contains(n, " ") {
-				named[i] = "`" + n + "`"
-			}
-		}
-		// invoking andList to join them, its defined in restore_awsauth.go
+		// invoking nodeRoleWords and andList to name and join them, theyre defined in restore_awsauth.go
 		fmt.Fprintf(&b, "**Node roles left out: %s.** The export took the source cluster's\n"+
 			"node role mappings out of ConfigMap kube-system/aws-auth, so the source's nodes\n"+
 			"can't join the new cluster. RESTORE.md's apply step says how to map the new\n"+
-			"cluster's nodes.", andList(named))
+			"cluster's nodes.", andList(nodeRoleWords(o.NodeRoles)))
 		// checking if aws-auth was left out, if so the README says why its not in the export
 		if o.AWSAuthLeftOut {
 			b.WriteString(" The ConfigMap held only these mappings, so the export leaves it out.")

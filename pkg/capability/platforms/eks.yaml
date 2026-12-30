@@ -13,7 +13,12 @@ aliases: [aws]
 # neither comes with a default StorageClass, Auto Mode has none and the add-on's gp2 isn't marked default since Kubernetes 1.30
 variants:
   - name: auto-mode
+    title: Auto Mode
     noDefaultClass: true
+    # Auto Mode serves an Ingress only through an IngressClass of controller eks.amazonaws.com/alb that you create, with its IngressClassParams, and comes with neither
+    # the params set ip targets, Auto Mode's default, and no scheme, so each Ingress's own scheme annotation decides
+    # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html read 2026-12-29
+    ingressClass: {controller: eks.amazonaws.com/alb, paramsAPIVersion: eks.amazonaws.com/v1, paramsKind: IngressClassParams, params: {targetType: ip}}
   - name: standard
     provisioners: {ebs.csi.eks.amazonaws.com: ebs.csi.aws.com}
     loadBalancerClass: service.k8s.aws/nlb
@@ -109,18 +114,51 @@ translate:
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: st1}}
       minSizeGi: 125
       fallback: general-ssd
+    # the open-source driver reads gp3a and io2a, and configurationType multi-az-1, which keeps a standby copy in a second zone, the only value it takes
+    # aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:61-68, pkg/driver/controller.go:238-243, docs/parameters.md:28
+    # EKS Auto Mode's ebs.csi.eks.amazonaws.com and the in-tree kubernetes.io/aws-ebs aren't shown to take them, so their own entries below don't list them, and a class of theirs that sets them is read as unknown
+    # a tier's first entry is the one written on the target, the zone fields are read on the source only
     - tier: general-ssd
-      provisioners: [ebs.csi.aws.com, ebs.csi.eks.amazonaws.com, kubernetes.io/aws-ebs]
+      provisioners: [ebs.csi.aws.com]
+      parameter: type
+      values: [gp3, gp2]
+      default: true
+      zoneParameter: configurationType
+      zoneValues: [multi-az-1]
+      zoneRedundant: [multi-az-1]
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
+      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
+    - tier: general-ssd
+      provisioners: [ebs.csi.aws.com]
+      parameter: type
+      values: [gp3a]
+      zoneParameter: configurationType
+      zoneValues: [multi-az-1]
+      zoneRedundant: [multi-az-1]
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
+      # gp3a's least IOPS is 1000, not gp3's 3000, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:89, 3307-3309, its baseline throughput isn't in the driver, so none is claimed
+      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 1000}
+    - tier: general-ssd
+      provisioners: [ebs.csi.eks.amazonaws.com, kubernetes.io/aws-ebs]
       parameter: type
       values: [gp3, gp2]
       default: true
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
       performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
     - tier: premium-ssd
-      provisioners: [ebs.csi.aws.com, ebs.csi.eks.amazonaws.com]
+      provisioners: [ebs.csi.aws.com]
+      parameter: type
+      values: [io1, io2, io2a]
+      zoneParameter: configurationType
+      zoneValues: [multi-az-1]
+      zoneRedundant: [multi-az-1]
+      # io2 needs its IOPS set, 3000 like the other clouds' baseline unless the source's carry over
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000}
+    - tier: premium-ssd
+      provisioners: [ebs.csi.eks.amazonaws.com]
       parameter: type
       values: [io1, io2]
-      # io2 needs its IOPS set, 3000 like the other clouds' baseline unless the source's carry over
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
       performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000}
     - tier: extreme
@@ -154,11 +192,96 @@ translate:
     annotation: service.beta.kubernetes.io/aws-load-balancer-scheme
     internalValues: [internal]
     externalValues: [internet-facing]
-    # the legacy cloud provider's key, which the Load Balancer Controller still reads: any value but false is internal, a source range like 0.0.0.0/0 included
+    # the Load Balancer Controller matches the scheme as written and errors on any other value, so Internet-Facing is a decision
+    exact: true
+    # the legacy cloud provider's key, the legacy provider reads any value but false as internal, a source range like 0.0.0.0/0 included
+    # https://github.com/kubernetes/cloud-provider-aws/blob/v1.32.9/pkg/providers/v1/aws.go#L2234-L2241
+    # the Load Balancer Controller reads it with strconv.ParseBool, so 0.0.0.0/0 is a parse error and no load balancer gets made, and the scheme wins over it
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/annotations/parser.go#L92, Auto Mode doesn't support the key at all, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+    # exact, since the provider reads False as internal where a case-blind reading would say external, so any value not written as listed is a decision
     older:
-      - {annotation: service.beta.kubernetes.io/aws-load-balancer-internal, internalValues: ["true", 0.0.0.0/0], externalValues: ["false"]}
+      - {annotation: service.beta.kubernetes.io/aws-load-balancer-internal, internalValues: ["true", 0.0.0.0/0], externalValues: ["false"], exact: true}
     # with no annotation the Load Balancer Controller and Auto Mode classes default to internal, the legacy cloud provider to internet-facing
     classDefaults: {service.k8s.aws/nlb: internal, eks.amazonaws.com/nlb: internal}
+    # the exposure keys each class's controller reads
+    # the Load Balancer Controller reads the scheme, matched as written, and only without it the legacy internal key, its default is internal
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_build_load_balancer.go#L256-L285
+    # Auto Mode reads the scheme only, it doesn't support the legacy internal key, and its sample sets internet-facing for a public load balancer
+    # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+    classKeys:
+      service.k8s.aws/nlb: [service.beta.kubernetes.io/aws-load-balancer-scheme, service.beta.kubernetes.io/aws-load-balancer-internal]
+      eks.amazonaws.com/nlb: [service.beta.kubernetes.io/aws-load-balancer-scheme]
+    # a Service naming no class goes to the Load Balancer Controller by its type, external or nlb-ip, and the controller makes it internal with no scheme, nlb is the legacy cloud provider's NLB, internet-facing like its Classic one
+    # the legacy cloud provider leaves external and nlb-ip to the controller, nlb-ip is from before 2.2, both match as written
+    # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/
+    types:
+      annotation: service.beta.kubernetes.io/aws-load-balancer-type
+      values:
+        - {value: external, controller: aws-load-balancer-controller, default: internal}
+        - {value: nlb-ip, controller: aws-load-balancer-controller, default: internal}
+        - {value: nlb, default: external}
+    # the Load Balancer Controller's mutating webhook, on by default since v2.5 (enableServiceMutatorWebhook), sets service.k8s.aws/nlb on every LoadBalancer Service created naming no class
+    # it skips no type annotation, so type nlb gets the class too, and the controller makes it internal with no scheme
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/7dad58c169e1/webhooks/core/service_mutator.go
+    # Auto Mode sets eks.amazonaws.com/nlb as the cluster's default class, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
+    mutators:
+      - {component: aws-load-balancer-controller, what: the AWS Load Balancer Controller, class: service.k8s.aws/nlb}
+      - {component: eks-auto-mode-load-balancing, what: EKS Auto Mode, class: eks.amazonaws.com/nlb}
+    # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
+    # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/
+    family: [service.beta.kubernetes.io/aws-load-balancer-]
+    settings:
+      - service.beta.kubernetes.io/aws-load-balancer-nlb-target-type
+      - service.beta.kubernetes.io/aws-load-balancer-name
+      - service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled
+      - service.beta.kubernetes.io/aws-load-balancer-healthcheck-
+      - service.beta.kubernetes.io/aws-load-balancer-backend-protocol
+      - service.beta.kubernetes.io/aws-load-balancer-ssl-cert
+      - service.beta.kubernetes.io/aws-load-balancer-ssl-ports
+      - service.beta.kubernetes.io/aws-load-balancer-ssl-negotiation-policy
+      - service.beta.kubernetes.io/aws-load-balancer-alpn-policy
+      - service.beta.kubernetes.io/aws-load-balancer-connection-draining-
+      - service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout
+      - service.beta.kubernetes.io/aws-load-balancer-access-log-
+      - service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags
+      - service.beta.kubernetes.io/aws-load-balancer-proxy-protocol
+      - service.beta.kubernetes.io/aws-load-balancer-attributes
+      - service.beta.kubernetes.io/aws-load-balancer-target-group-attributes
+      - service.beta.kubernetes.io/aws-load-balancer-listener-attributes.
+      - service.beta.kubernetes.io/aws-load-balancer-target-node-labels
+      - service.beta.kubernetes.io/aws-load-balancer-manage-backend-security-group-rules
+      - service.beta.kubernetes.io/aws-load-balancer-extra-security-groups
+      - service.beta.kubernetes.io/aws-load-balancer-ip-address-type
+      - service.beta.kubernetes.io/aws-load-balancer-dual-stack-routing
+      - service.beta.kubernetes.io/aws-load-balancer-ipv6-addresses
+      - service.beta.kubernetes.io/aws-load-balancer-enable-prefix-for-ipv6-source-nat
+      - service.beta.kubernetes.io/aws-load-balancer-source-nat-ipv6-prefixes
+      - service.beta.kubernetes.io/aws-load-balancer-proxy-protocol-per-target-group
+      - service.beta.kubernetes.io/aws-load-balancer-multi-cluster-target-group
+      - service.beta.kubernetes.io/aws-load-balancer-minimum-load-balancer-capacity
+      - service.beta.kubernetes.io/aws-load-balancer-enable-icmp-for-path-mtu-discovery
+      - service.beta.kubernetes.io/aws-load-balancer-enable-tcp-udp-listener
+      - service.beta.kubernetes.io/aws-load-balancer-disable-nlb-sg
+      - service.beta.kubernetes.io/aws-load-balancer-inbound-sg-rules-on-private-link-traffic
+      - service.beta.kubernetes.io/aws-load-balancer-quic-
+      - service.beta.kubernetes.io/aws-load-balancer-eip-allocations
+    # the keys that narrow who can reach the load balancer, which a translation never drops as a setting, read 2026-12-29
+    # security-groups replaces the managed security group, so the source ranges stop applying and the groups' own rules decide who connects
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_build_load_balancer.go#L119-L139
+    # prefix lists are let in beside the source ranges, https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_build_managed_sg.go#L76-L78
+    # mutual-authentication asks each client for a certificate, https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_build_listener.go#L431-L433
+    # extra-security-groups stays a setting, it only adds the legacy provider's groups beside its own, so leaving it out lets in no one new
+    access:
+      - {key: service.beta.kubernetes.io/aws-load-balancer-security-groups, what: "replaces the load balancer's security group with these, so their rules decide who can connect"}
+      - {key: service.beta.kubernetes.io/aws-load-balancer-security-group-prefix-lists, what: "lets in only the addresses of these managed prefix lists"}
+      - {key: service.beta.kubernetes.io/aws-load-balancer-mutual-authentication, what: "lets in only clients with a certificate its trust store signed"}
+    # the load balancer terminates TLS on every port when ssl-ports is unset or *, the rest of the ports stay TCP otherwise
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_build_listener.go#L132-L146
+    tls: {certificate: service.beta.kubernetes.io/aws-load-balancer-ssl-cert, ports: service.beta.kubernetes.io/aws-load-balancer-ssl-ports}
+    # private-ipv4-addresses and subnets stay out, they pick where an internal load balancer lives or which subnets a public one goes in, so a Service carrying one is a decision
+    held:
+      - {key: service.beta.kubernetes.io/aws-load-balancer-subnets, what: "picks the subnets the load balancer goes in, public or private ones"}
+      - {key: service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses, what: "picks the private addresses of an internal load balancer"}
     default: external
     internal: {service.beta.kubernetes.io/aws-load-balancer-scheme: internal}
     external: {service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing}
@@ -188,11 +311,149 @@ translate:
     # the AWS Load Balancer Controller's class, Auto Mode clusters name theirs in an IngressClass with controller eks.amazonaws.com/alb
     className: alb
     exposureAnnotation: alb.ingress.kubernetes.io/scheme
-    internalValues: [internal]
-    externalValues: [internet-facing]
     default: internal
     internal: {alb.ingress.kubernetes.io/scheme: internal}
     external: {alb.ingress.kubernetes.io/scheme: internet-facing}
+    # the source ranges an Ingress lets in, Auto Mode reads the annotation on each Ingress too, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html read 2026-12-29
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_listener.go#L268-L283
+    sourceRanges: alb.ingress.kubernetes.io/inbound-cidrs
+    # with listen-ports naming HTTPS alone the ALB opens no HTTP listener, and it finds the ACM certificate for the Ingress's hosts itself
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_listener.go#L149-L163
+    # ssl-redirect answers plain HTTP with a redirect to the port it names, https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_builder.go#L519-L540
+    httpsOnly: {alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'}
+    httpsRedirect: {alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]', alb.ingress.kubernetes.io/ssl-redirect: "443"}
+    httpsNeeds: the ALB ignores spec.tls, so import or request an ACM certificate for its hosts first, or set alb.ingress.kubernetes.io/certificate-arn, or it builds no load balancer
+    # the ALB's targets are Pod IPs, so ClusterIP backends work, the Load Balancer Controller's default is instance targets, which need NodePort Services
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_target_group.go#L255-L271
+    always: {alb.ingress.kubernetes.io/target-type: ip}
+    # the protocol and health check path it speaks to the backends, read from the Ingress and its backend Services
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_target_group.go#L320
+    # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_target_group.go#L432
+    backendProtocol: alb.ingress.kubernetes.io/backend-protocol
+    httpsValue: HTTPS
+    healthCheckPath: alb.ingress.kubernetes.io/healthcheck-path
+    # how each EKS Ingress controller decides exposure on a source, by its IngressClass's spec.controller, the rules are in pkg/capability/ingress.go
+    controllers:
+      # the AWS Load Balancer Controller, alb is its class annotation's value and the IngressClass its Helm chart creates
+      # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/class_loader.go#L95-L114
+      # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L232-L245, --ingress-class defaults to alb
+      - controller: ingress.k8s.aws/alb
+        reads: lbc
+        annotations: [alb]
+        classes: [alb]
+        params: [elbv2.k8s.aws]
+        # who it lets in, read 2026-12-29: IngressClassParams inboundCIDRs and prefixListsIDs win over the annotations
+        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_listener.go#L268-L311
+        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer.go#L339-L358
+        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer_addons.go#L64-L114
+        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/auth_config_builder.go#L83
+        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/enhanced_backend_builder.go#L170-L180, conditions can match the source IP
+        access: &lbcAccess
+          - {params: inboundCIDRs, ranges: true, what: "lets in only these CIDRs"}
+          - {key: alb.ingress.kubernetes.io/inbound-cidrs, ranges: true, what: "lets in only these CIDRs"}
+          - {params: prefixListsIDs, what: "lets in only the addresses of these managed prefix lists"}
+          - {params: PrefixListsIDs, what: "lets in only the addresses of these managed prefix lists"}
+          - {key: alb.ingress.kubernetes.io/security-group-prefix-lists, what: "lets in only the addresses of these managed prefix lists"}
+          - {key: alb.ingress.kubernetes.io/security-groups, what: "replaces the ALB's security group with these, so their rules decide who can connect"}
+          # a rule forwarding to one Service reads the auth keys off that Service too, the Service's winning, and they apply to the Ingress's own rules alone
+          # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/enhanced_backend_builder.go#L302-L313
+          # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/algorithm/maps.go#L23-L35, the first map's value is kept
+          - {key: alb.ingress.kubernetes.io/auth-type, open: [none], service: true, rule: true, what: "makes every client sign in first"}
+          # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/enhanced_backend_builder.go#L320-L330
+          - {key: alb.ingress.kubernetes.io/jwt-validation, rule: true, what: "lets in only requests with a JWT its issuer signed"}
+          # a frontend NLB in front of the ALB has its own scheme and security groups, https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/annotations/constants.go#L64-L67
+          - {key: alb.ingress.kubernetes.io/enable-frontend-nlb, open: ["false"], what: "puts a network load balancer in front of the ALB, with its own scheme and security groups"}
+          - {key: alb.ingress.kubernetes.io/frontend-nlb-security-groups, what: "replaces the frontend NLB's security groups with these, so their rules decide who can connect"}
+          # none on any of them puts no web ACL on the ALB, https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer_addons.go#L17-L21
+          - {params: wafv2AclArn, open: [none], what: "puts the ALB behind an AWS WAF web ACL"}
+          - {params: wafv2AclName, open: [none], what: "puts the ALB behind an AWS WAF web ACL"}
+          - {key: alb.ingress.kubernetes.io/wafv2-acl-arn, open: [none], what: "puts the ALB behind an AWS WAF web ACL"}
+          - {key: alb.ingress.kubernetes.io/wafv2-acl-name, open: [none], what: "puts the ALB behind an AWS WAF web ACL"}
+          - {key: alb.ingress.kubernetes.io/waf-acl-id, open: [none], what: "puts the ALB behind an AWS WAF Classic web ACL"}
+          - {key: alb.ingress.kubernetes.io/web-acl-id, open: [none], what: "puts the ALB behind an AWS WAF Classic web ACL"}
+          - {key: alb.ingress.kubernetes.io/mutual-authentication, what: "lets in only clients with a certificate its trust store signed"}
+          - {key: alb.ingress.kubernetes.io/conditions., prefix: true, rule: true, what: "routes only requests matching its conditions, which can be the client's source IP"}
+        # every annotation it reads begins so, one it doesn't list here or above may narrow who connects, so its asked about
+        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/annotations/constants.go#L13-L85
+        family: alb.ingress.kubernetes.io/
+        exposureKeys: [alb.ingress.kubernetes.io/scheme, alb.ingress.kubernetes.io/group.name]
+        # the ones that only configure the load balancer, its targets and health checks, a key ending in . is a prefix
+        settings:
+          - alb.ingress.kubernetes.io/load-balancer-name
+          - alb.ingress.kubernetes.io/group.order
+          - alb.ingress.kubernetes.io/tags
+          - alb.ingress.kubernetes.io/ip-address-type
+          - alb.ingress.kubernetes.io/subnets
+          - alb.ingress.kubernetes.io/customer-owned-ipv4-pool
+          - alb.ingress.kubernetes.io/load-balancer-attributes
+          - alb.ingress.kubernetes.io/shield-advanced-protection
+          - alb.ingress.kubernetes.io/ssl-policy
+          - alb.ingress.kubernetes.io/target-type
+          - alb.ingress.kubernetes.io/backend-protocol
+          - alb.ingress.kubernetes.io/backend-protocol-version
+          - alb.ingress.kubernetes.io/target-group-attributes
+          - alb.ingress.kubernetes.io/healthcheck-port
+          - alb.ingress.kubernetes.io/healthcheck-protocol
+          - alb.ingress.kubernetes.io/healthcheck-path
+          - alb.ingress.kubernetes.io/healthcheck-interval-seconds
+          - alb.ingress.kubernetes.io/healthcheck-timeout-seconds
+          - alb.ingress.kubernetes.io/healthy-threshold-count
+          - alb.ingress.kubernetes.io/unhealthy-threshold-count
+          - alb.ingress.kubernetes.io/success-codes
+          - alb.ingress.kubernetes.io/auth-idp-cognito
+          - alb.ingress.kubernetes.io/auth-idp-oidc
+          - alb.ingress.kubernetes.io/auth-on-unauthenticated-request
+          - alb.ingress.kubernetes.io/auth-scope
+          - alb.ingress.kubernetes.io/auth-session-cookie
+          - alb.ingress.kubernetes.io/auth-session-timeout
+          - alb.ingress.kubernetes.io/target-node-labels
+          - alb.ingress.kubernetes.io/manage-backend-security-group-rules
+          - alb.ingress.kubernetes.io/listener-attributes.
+          - alb.ingress.kubernetes.io/multi-cluster-target-group
+          - alb.ingress.kubernetes.io/minimum-load-balancer-capacity
+          - alb.ingress.kubernetes.io/ipam-ipv4-pool-id
+          - alb.ingress.kubernetes.io/frontend-nlb-
+          - alb.ingress.kubernetes.io/use-regex-path-match
+          - alb.ingress.kubernetes.io/target-control-port
+          - alb.ingress.kubernetes.io/acm-pca-arn
+          - alb.ingress.kubernetes.io/dry-run-plan
+          - alb.ingress.kubernetes.io/actions.
+          - alb.ingress.kubernetes.io/transforms.
+        # listen-ports naming HTTPS alone, or a certificate with no listen-ports, opens HTTPS:443 alone, ssl-redirect redirects plain HTTP
+        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_listener.go#L231-L266
+        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_builder.go#L519-L540
+        # a certificate from the IngressClassParams, or one create-acm-cert has it request, prefers TLS the same way, and the params' sslRedirectPort redirects too
+        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_listener.go#L127-L145
+        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_listener.go#L187-L195
+        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_builder.go#L325-L337, create-acm-cert works only with the controller's ACM flag on, so its read as on, the safe reading
+        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_builder.go#L519-L528
+        https:
+          - {key: alb.ingress.kubernetes.io/listen-ports, listenPorts: true}
+          - {params: certificateArn, aloneHTTPS: alb.ingress.kubernetes.io/listen-ports}
+          - {key: alb.ingress.kubernetes.io/certificate-arn, aloneHTTPS: alb.ingress.kubernetes.io/listen-ports}
+          - {key: alb.ingress.kubernetes.io/create-acm-cert, bool: "true", aloneHTTPS: alb.ingress.kubernetes.io/listen-ports}
+          # the redirect is the IngressGroup's, any member's turns it on for all
+          - {params: sslRedirectPort, redirect: true, group: true}
+          - {key: alb.ingress.kubernetes.io/ssl-redirect, present: true, redirect: true, group: true}
+        # every other IngressClassParams field, read for exposure or only configuring the load balancer, any field not named is asked about
+        # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/apis/elbv2/v1beta1/ingressclassparams_types.go#L118-L200
+        paramsRead: [scheme, group]
+        paramsSettings: [loadBalancerName, namespaceSelector, sslPolicy, subnets, ipAddressType, tags, targetType, loadBalancerAttributes, listeners, minimumLoadBalancerCapacity, ipamConfiguration]
+      # EKS Auto Mode's, which reads its own IngressClassParams, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html read 2026-12-29
+      # it takes groups only from IngressClassParams, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#_ingress_annotations read 2026-12-29
+      - controller: eks.amazonaws.com/alb
+        reads: lbc
+        params: [eks.amazonaws.com]
+        paramsGroupOnly: true
+        # it reads what the AWS Load Balancer Controller reads, on each Ingress and its params, less what AWS's comparison table says it doesn't, and with the params it renames
+        # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html read 2026-12-29, the IngressClassParams and Ingress annotations tables
+        # the docs don't say whether it reads the auth keys off a backend Service, so they're read as the Load Balancer Controller does, which asks more, never less
+        like: ingress.k8s.aws/alb
+        ignores:
+          annotations: [alb.ingress.kubernetes.io/group.name, alb.ingress.kubernetes.io/waf-acl-id, alb.ingress.kubernetes.io/web-acl-id, alb.ingress.kubernetes.io/create-acm-cert, alb.ingress.kubernetes.io/dry-run-plan, alb.ingress.kubernetes.io/acm-pca-arn]
+          params: [sslRedirectPort, wafv2AclArn, wafv2AclName]
+        # a renamed field below another is named by its path, subnets.tags and listeners' listenerAttributes, which Auto Mode doesn't read under their old names
+        renames: {certificateArn: certificateARNs, PrefixListsIDs: prefixListsIDs, subnets.tags: subnets.matchTags, listeners.listenerAttributes: listeners.attributes}
   snapshotDriver: ebs.csi.eks.amazonaws.com
   nodes:
     pools: [eks.amazonaws.com/nodegroup, karpenter.sh/nodepool]

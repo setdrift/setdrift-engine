@@ -1,0 +1,32 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: ingress/aks-agic-to-auto-mode
+covers: [IN1, IN4]
+finding: gap-hunt-1-aks.md, AKS-6, and gap-hunt-1-aws.md, P1-AWSLB-07, an AGIC Ingress on EKS gets no IngressClass, instance targets, HTTP to an HTTPS backend and a probe on / (high)
+source:
+  cloud: azure
+  needs: [per-run-aks, agic]
+  manifest: source.yaml
+probe: ingress-backends
+reads:
+  source:
+    - az network application-gateway show -g <rg> -n <appgw> --query "{settings:backendHttpSettingsCollection[].protocol,probes:probes[].path,redirects:redirectConfigurations[].redirectType}"
+  target:
+    # a per-run EKS Auto Mode cluster
+    - 'eks-auto-mode: aws elbv2 describe-target-groups for the Ingress''s ALB, TargetType ip, Protocol HTTPS, HealthCheckPath /healthz, and describe-listeners, HTTP:80 redirecting to HTTPS:443'
+expect:
+  source: {backendProtocol: HTTPS, healthCheckPath: /healthz, httpRedirect: true}
+  target: {eks-auto-mode: {targetType: ip, backendProtocol: HTTPS, healthCheckPath: /healthz, httpRedirect: true, address: assigned}}
+  evidence:
+    - Azure/application-gateway-kubernetes-ingress@1.9.18 pkg/annotations/ingress_annotations.go:152-154,261-273
+    - Azure/application-gateway-kubernetes-ingress@1.9.18 pkg/appgw/health_probes.go:159-180
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_build_target_group.go:206-210,255-271,320,432
+    - https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html read 2026-12-29, Auto Mode needs an IngressClass of controller eks.amazonaws.com/alb and its IngressClassParams
+translate:
+  targets: [eks]
+  args: [--mode, match]
+  # AGIC's controller-wide private IP setting isn't in the export, answered external
+  decisions: {ingress-class/azure/application-gateway: [external]}
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

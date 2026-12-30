@@ -191,14 +191,14 @@ func whys(r *Result) string { return strings.Join(patchFor(r, "StorageClass", "f
 
 // check that each carried IOPS and throughput setting is named by the source's key and the target's, and a value within the target's baseline is said and left at it
 func TestStoragePerformanceNamed(t *testing.T) {
-	p, _, r := storageCase(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3, iops: \"6000\", throughput: \"250\"}", platform.EKS, platform.GKE)
+	_, _, r := storageCase(t, "provisioner: ebs.csi.eks.amazonaws.com\nparameters: {type: gp3, iops: \"6000\", throughput: \"250\"}", platform.EKS, platform.GKE)
 	// checking if both are said with both keys
 	for _, w := range []string{"iops 6000 becomes provisioned-iops-on-create 6000", "throughput 250 becomes provisioned-throughput-on-create 250Mi"} {
 		if !strings.Contains(whys(r), w) {
 			t.Errorf("want %q in %s", w, whys(r))
 		}
 	}
-	p, _, r = storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: \"6000\", DiskMBpsReadWrite: \"125\"}", platform.AKS, platform.GKE)
+	p, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: \"6000\", DiskMBpsReadWrite: \"125\"}", platform.AKS, platform.GKE)
 	// checking if 125 MB/s, under Hyperdisk Balanced's 140, isn't written and is said, the disk gets the baseline
 	if _, ok := p["provisioned-throughput-on-create"]; ok || p["provisioned-iops-on-create"] != "6000" || !strings.Contains(whys(r), "DiskMBpsReadWrite 125 MB/s (120 MiB/s) is within GKE's baseline of 140") || !strings.Contains(whys(r), "DiskIOPSReadWrite 6000 becomes provisioned-iops-on-create 6000") {
 		t.Errorf("%+v\n%s", p, whys(r))

@@ -367,6 +367,12 @@ func TestNodeRolesLeftOut(t *testing.T) {
 	if !strings.Contains(got, "acme-shop-fargate, acme-shop-nodes") {
 		t.Errorf("node roles left out not explained: %q", got)
 	}
+	// checking if a role's name with a bidi override is named without it, the explanation reaches the terminal
+	crafted := cm("kube-system", "aws-auth", map[string]any{"mapRoles": strings.Replace(nodes, "acme-shop-nodes", "acme\u202eshop-nodes", 1) + admin})
+	cexp, crecorded := export(crafted.Object["data"].(map[string]any))
+	if got := nodeRolesLeftOut(crafted, dryRun(crafted.Object["data"].(map[string]any), cexp), crecorded); got == "" || strings.ContainsRune(got, '\u202e') {
+		t.Errorf("crafted role name: %q", got)
+	}
 	// checking if the live object wasnt changed on the way
 	if live.Object["data"].(map[string]any)["mapRoles"] != nodes+fargate+admin {
 		t.Error("live aws-auth changed")

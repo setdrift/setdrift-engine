@@ -89,6 +89,10 @@ func Gate(in GateInput) []string {
 		return got
 	}
 	for _, c := range in.Cases {
+		// an unscheduled case proves nothing yet, so what it covers stays pending until it runs
+		if c.Unscheduled != "" {
+			continue
+		}
 		for _, cv := range c.Covers {
 			got := expand("case "+c.ID, cv)
 			// checking a group cover against the members the case runs, a group counts only when the case runs every member

@@ -21,12 +21,33 @@ phase: "1"
 covers: [LB1]
 source: {cloud: azure, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
+reads:
+  source: [the frontend's address]
+  target: [the translated Service's load balancer]
 expect:
   source: {exposure: internal}
   evidence:
     - kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4326-4332
 translate:
   targets: [gke, eks/standard]
+meaning: same
+`
+
+// unscheduledCase is a case in the cases' format with no phase, a probe the runner doesnt have, a list value and a field the runner doesnt read
+const unscheduledCase = `id: identity/aks-wi-token
+covers: [ID1]
+source: {cloud: azure, manifest: source.yaml}
+probe: pod-token-shape
+reads:
+  source: [the Pod's projected token]
+  target: [the translated Pod's token]
+cloudSetup: {identity: shop}
+expect:
+  source: {expirationSeconds: 7200, mounted: [app]}
+  evidence:
+    - Azure/azure-workload-identity@v1.6.3 pkg/webhook/webhook.go:384-395, 399-424 and 452-458
+translate:
+  targets: [eks]
 meaning: same
 `
 
@@ -60,6 +81,8 @@ func TestLoadCaseRules(t *testing.T) {
 		{"no evidence", "  evidence:\n    - kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4326-4332\n", "  evidence: []\n", "has no evidence"},
 		{"evidence without a read date", "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4326-4332", "https://learn.microsoft.com/en-us/azure/aks/internal-lb", "neither a docs URL"},
 		{"evidence read in the future", "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4326-4332", "https://learn.microsoft.com/en-us/azure/aks/internal-lb read 2027-03-01", "in the future"},
+		{"source line without a line", "pkg/provider/azure_loadbalancer.go:4326-4332", "pkg/provider/azure_loadbalancer.go", "neither a docs URL"},
+		{"source line with a note but no line", "pkg/provider/azure_loadbalancer.go:4326-4332", "pkg/provider/azure_loadbalancer.go (the internal key)", "neither a docs URL"},
 		{"source line without a tag", "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg", "kubernetes-sigs/cloud-provider-azure pkg", "neither a docs URL"},
 		{"unknown probe", "probe: lb-exposure", "probe: lb-scheme", "isnt registered"},
 		{"a field the probe doesnt read", "source: {exposure: internal}", "source: {scheme: internal}", "isnt one probe"},
@@ -70,6 +93,8 @@ func TestLoadCaseRules(t *testing.T) {
 		{"a group without members", "covers: [LB1]", "covers: [\"keys/*/annotation/*\"]", "lists no members"},
 		{"a decision option with no expectation", "meaning: same", "  decisions: {\"exposure/{ns}/shop\": [internal]}\nmeaning: expected", "no expected target fact"},
 		{"a manifest outside the case", "manifest: source.yaml", "manifest: ../other.yaml", "must be a file"},
+		{"no reads", "reads:\n  source: [the frontend's address]\n", "reads:\n", "reads.source and reads.target"},
+		{"no reads of the target", "  target: [the translated Service's load balancer]\n", "", "reads.source and reads.target"},
 		{"an unknown field", "meaning: same", "meaning: same\nmeanings: same", "unknown field"},
 		{"an aks-automatic source, which has no sweep yet", "source: {cloud: azure,", "source: {cloud: azure, cluster: aks-automatic,", "no sweep"},
 		{"an aks-standard source, which has no sweep yet", "source: {cloud: azure,", "source: {cloud: azure, cluster: aks-standard,", "no sweep"},
@@ -85,6 +110,29 @@ func TestLoadCaseRules(t *testing.T) {
 			}
 		})
 	}
+	// a case with no phase loads in the cases' format, a list value as its JSON, and is unscheduled, so the runner and the gate skip it
+	us, err := LoadCases(writeCase(t, "identity/aks-wi-token", unscheduledCase), today)
+	if err != nil || len(us) != 1 {
+		t.Fatalf("the unscheduled case didnt load: %v", err)
+	}
+	if us[0].Unscheduled == "" || us[0].Expect.Source["mounted"] != `["app"]` || us[0].Expect.Source["expirationSeconds"] != "7200" {
+		t.Errorf("unscheduled %q, source %v", us[0].Unscheduled, us[0].Expect.Source)
+	}
+	if sel, _ := SelectCases(us, "all", "", ""); len(sel) != 0 {
+		t.Errorf("an unscheduled case was selected to run: %v", sel)
+	}
+	// it still needs the shape every case has, its evidence pinned and what it reads
+	for name, change := range map[string][2]string{
+		"no evidence":       {"    - Azure/azure-workload-identity@v1.6.3 pkg/webhook/webhook.go:384-395, 399-424 and 452-458\n", ""},
+		"unpinned evidence": {"Azure/azure-workload-identity@v1.6.3 pkg", "Azure/azure-workload-identity pkg"},
+		"no reads":          {"  target: [the translated Pod's token]\n", ""},
+		"no translate":      {"translate:\n  targets: [eks]\n", ""},
+	} {
+		if _, err := LoadCases(writeCase(t, "identity/aks-wi-token", strings.Replace(unscheduledCase, change[0], change[1], 1)), today); err == nil {
+			t.Errorf("an unscheduled case with %s loaded", name)
+		}
+	}
+
 	// a case whose id isnt its directory is refused, so two cases never share an id
 	if _, err := LoadCases(writeCase(t, "lb/other", goodCase), today); err == nil || !strings.Contains(err.Error(), "isnt its directory") {
 		t.Errorf("error %v, want the id and directory mismatch", err)
@@ -666,6 +714,12 @@ func TestGate(t *testing.T) {
 	in.Families = append(cloneStrings(base.Families), "aks/translate/storage/ultra")
 	if r := reasons(in); !strings.Contains(r, "aks/translate/storage/ultra has no case and no dated waiver") {
 		t.Errorf("a new family:\n%s", r)
+	}
+	// an unscheduled case proves nothing, so what only it covers has no case
+	in = base
+	in.Cases = []*Case{{ID: "lb/a", Covers: []string{"LB1", "aks/translate/loadBalancer/annotation"}, Unscheduled: "no phase"}}
+	if r := reasons(in); !strings.Contains(r, "LB1 has no case") {
+		t.Errorf("an unscheduled case counted as cover:\n%s", r)
 	}
 	in = base
 	in.Cases = []*Case{{ID: "lb/a", Covers: []string{"LB1", "aks/translate/loadBalancer/annotation", "aks/translate/loadBalancer/gone"}}}

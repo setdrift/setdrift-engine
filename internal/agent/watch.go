@@ -12,6 +12,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/metadata/metadatainformer"
 	"k8s.io/client-go/tools/cache"
@@ -21,13 +23,17 @@ import (
 )
 
 // noisyTypes change all the time without changing what a snapshot holds, so watching them would never let the cluster settle
-// endpoints follow pods, and the collector already skips the runtime state types like Events and Leases
-// HorizontalPodAutoscalers and ResourceQuotas have no generation and a status that changes all the time, so they wait for the full snapshot
+// the collector already skips the runtime state types like Events, Leases and Nodes, so theyre never watched
+// Cilium's endpoints and nodes and Calico's IPAM blocks, handles and affinities are the network's own records, written as pods come and go and nodes report
+// the capture leaves them out as generated, see pkg/ownership/generated.go
+// Endpoints, EndpointSlices, HorizontalPodAutoscalers and ResourceQuotas change all the time too, but a person can write them, so theyre watched by their spec, see specwatch.go
 var noisyTypes = map[schema.GroupResource]bool{
-	{Group: "", Resource: "endpoints"}:                           true,
-	{Group: "discovery.k8s.io", Resource: "endpointslices"}:      true,
-	{Group: "autoscaling", Resource: "horizontalpodautoscalers"}: true,
-	{Group: "", Resource: "resourcequotas"}:                      true,
+	{Group: "cilium.io", Resource: "ciliumendpoints"}:             true,
+	{Group: "cilium.io", Resource: "ciliumendpointslices"}:        true,
+	{Group: "cilium.io", Resource: "ciliumnodes"}:                 true,
+	{Group: "crd.projectcalico.org", Resource: "ipamblocks"}:      true,
+	{Group: "crd.projectcalico.org", Resource: "ipamhandles"}:     true,
+	{Group: "crd.projectcalico.org", Resource: "blockaffinities"}: true,
 }
 
 // metadataOnlyTypes count only label, annotation and owner changes when they have no generation, like Pods before Kubernetes gave them one, whose status changes all the time
@@ -44,6 +50,8 @@ type Watcher struct {
 	Discovery discover.Interface
 	// watches them, metadata only, so the agent never holds every object in memory
 	Metadata metadata.Interface
+	// Dynamic watches the specTypes whole, keeping only a hash of their spec, nil leaves them to the timer
+	Dynamic dynamic.Interface
 	// Changes gets a value for each change that counts, a full channel drops it since one waiting signal is enough
 	Changes chan struct{}
 	Log     *slog.Logger
@@ -55,6 +63,13 @@ type Watcher struct {
 	mu sync.Mutex
 	// factories holds an informer factory per field selector, the excluded namespaces make one for namespaced types and one for Namespaces
 	factories map[string]metadatainformer.SharedInformerFactory
+	// specFactories holds the dynamic informer factories for the specTypes, one per field selector as for factories
+	specFactories map[string]dynamicinformer.DynamicSharedInformerFactory
+	specInformers map[schema.GroupVersionResource]cache.SharedIndexInformer
+	// selMu guards selectors, which the Service informer's handler writes while Start may hold mu
+	selMu sync.RWMutex
+	// selectors holds whether each "<namespace>/<name>" Service has a selector, see watchSelectors in specwatch.go
+	selectors map[string]bool
 	watched   map[schema.GroupVersionResource]bool
 }
 
@@ -64,6 +79,9 @@ func (w *Watcher) Start(ctx context.Context) error {
 	defer w.mu.Unlock()
 	if w.factories == nil {
 		w.factories = map[string]metadatainformer.SharedInformerFactory{}
+		w.specFactories = map[string]dynamicinformer.DynamicSharedInformerFactory{}
+		w.specInformers = map[schema.GroupVersionResource]cache.SharedIndexInformer{}
+		w.selectors = map[string]bool{}
 		w.watched = map[schema.GroupVersionResource]bool{}
 	}
 	lists, err := discover.PreferredResources(ctx, w.Discovery)
@@ -86,6 +104,17 @@ func (w *Watcher) Start(ctx context.Context) error {
 				w.Limits.SkipKind(schema.GroupKind{Group: gvr.Group, Kind: r.Kind}) {
 				continue
 			}
+			// checking if its one of the types watched by their spec, if so it needs the dynamic client, without one it waits for the timer
+			if specTypes[gvr.GroupResource()] {
+				if w.Dynamic == nil {
+					continue
+				}
+				w.watched[gvr] = true
+				added++
+				// invoking watchSpec to start its informer, its defined in specwatch.go
+				w.watchSpec(gvr, r.Namespaced)
+				continue
+			}
 			w.watched[gvr] = true
 			added++
 			// invoking watchType to start this type's informer, its defined below
@@ -94,6 +123,9 @@ func (w *Watcher) Start(ctx context.Context) error {
 	}
 	// starting the informers added, a started factory starts only the new ones
 	for _, f := range w.factories {
+		f.Start(ctx.Done())
+	}
+	for _, f := range w.specFactories {
 		f.Start(ctx.Done())
 	}
 	if added > 0 && w.Log != nil {
@@ -121,7 +153,14 @@ func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string, namesp
 	if metadataOnlyTypes[gr] {
 		counts = changedMetadata
 	}
-	_, _ = inf.AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
+	// invoking handler for the events that count, its defined below
+	_, _ = inf.AddEventHandler(w.handler(gr.Group, kind, counts))
+}
+
+// handler takes a type's group and kind and how its updates count, and gives back its informer's event handler
+// an add after the initial list, an update that counts and every delete signal, a delete the informer missed comes as a DeletedFinalStateUnknown and signals too
+func (w *Watcher) handler(group, kind string, counts func(old, cur any) bool) cache.ResourceEventHandlerDetailedFuncs {
+	return cache.ResourceEventHandlerDetailedFuncs{
 		AddFunc: func(obj any, initial bool) {
 			// the initial list isnt a change
 			if !initial {
@@ -131,7 +170,7 @@ func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string, namesp
 		UpdateFunc: func(old, cur any) {
 			// checking if change capture is on, if so the update is checked for hand edits before the counts filter, update is defined in handedit.go
 			if w.Detector != nil {
-				w.Detector.update(gr.Group, kind, old, cur)
+				w.Detector.update(group, kind, old, cur)
 			}
 			if counts(old, cur) {
 				w.signal()
@@ -144,7 +183,7 @@ func (w *Watcher) watchType(gvr schema.GroupVersionResource, kind string, namesp
 			}
 			w.signal()
 		},
-	})
+	}
 }
 
 // factory takes a type and gives back the informer factory for it, the one whose lists and watches carry the field selector leaving out the excluded namespaces
@@ -165,11 +204,15 @@ func (w *Watcher) factory(gr schema.GroupResource, namespaced bool) metadatainfo
 func (w *Watcher) WaitSynced(ctx context.Context) {
 	w.mu.Lock()
 	fs := slices.Collect(maps.Values(w.factories))
+	specs := slices.Collect(maps.Values(w.specFactories))
 	w.mu.Unlock()
 	sctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	// waiting on each factory
 	for _, f := range fs {
+		f.WaitForCacheSync(sctx.Done())
+	}
+	for _, f := range specs {
 		f.WaitForCacheSync(sctx.Done())
 	}
 }

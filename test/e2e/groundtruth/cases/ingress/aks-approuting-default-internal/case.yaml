@@ -1,0 +1,41 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: ingress/aks-approuting-default-internal
+covers: [IN1, IN2, IN5]
+finding: upstream-audit.md, Ingress and Gateway, App Routing's class read as public by default (critical)
+source:
+  cloud: azure
+  # a per-run AKS cluster in setdrift-e2e-testing-rg, created with --enable-app-routing --app-routing-default-nginx-controller Internal, a cluster setting setdrift-fixture can't take
+  needs: [per-run-aks, app-routing]
+  cluster-args: [--enable-app-routing, --app-routing-default-nginx-controller, Internal]
+  manifest: source.yaml
+probe: ingress-exposure
+reads:
+  source:
+    # the add-on's default controller Service and its frontend in the run's MC_ group
+    - kubectl -n app-routing-system get service nginx -o jsonpath='{.metadata.annotations.service\.beta\.kubernetes\.io/azure-load-balancer-internal} {.status.loadBalancer.ingress[0].ip}'
+    - az network lb frontend-ip list -g <MC_ group> --lb-name kubernetes-internal --query "[].{ip:privateIPAddress,subnet:subnet.id}"
+    - kubectl -n app-routing-system get nginxingresscontroller default -o jsonpath='{.spec.loadBalancerAnnotations}'
+  target:
+    - 'eks: aws elbv2 describe-load-balancers, Scheme of the ALB tagged ingress.k8s.aws/stack=sd-gt-<run>-<case>/web'
+    - 'gke: gcloud compute forwarding-rules list --filter="description~sd-gt-<run>-<case>/web", loadBalancingScheme'
+expect:
+  source: {exposure: internal, controller: webapprouting.kubernetes.azure.com/nginx}
+  evidence:
+    - https://learn.microsoft.com/azure/aks/app-routing-nginx-configuration#control-the-default-nginx-ingress-controller-configuration read 2026-12-29
+    - Azure/aks-app-routing-operator@v0.2.27 pkg/controller/nginxingress/default.go:93-102
+    - kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:4327-4333
+translate:
+  targets: [eks, gke]
+  args: [--mode, match]
+  # a whole-cluster export holds the default NginxIngressController, so nothing is asked
+  decisions: {}
+meaning: same
+variants:
+  # export -n shop leaves out the cluster-scoped NginxIngressController, so the class is asked about, each answer its own run
+  - id: namespaced-export
+    export-args: [-n, sd-gt-<run>-<case>]
+    decisions: {ingress-class/webapprouting.kubernetes.azure.com: [internal, external]}
+    meaning: declared-loss
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

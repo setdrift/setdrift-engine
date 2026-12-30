@@ -5,6 +5,11 @@ covers: [IN4, handler/networking.k8s.io/IngressClass]
 source: {cloud: gcp, manifest: source.yaml, object: ingress/shop}
 probe: ingress-exposure
 targetProbe: ingress-class
+reads:
+  source:
+    - "the Ingress's forwarding rule, once GKE names it on the Ingress, gcloud compute forwarding-rules list (its scheme and address)"
+  target:
+    - "the translated Ingress and the target cluster's IngressClasses, kubectl get ingressclass (the class it names and its controller)"
 expect:
   source: {exposure: external}
   target: {class_exists: "true", controller: ingress.k8s.aws/alb}

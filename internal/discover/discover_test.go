@@ -285,6 +285,43 @@ func TestInvalidate(t *testing.T) {
 	}
 }
 
+// check that Invalidate makes the client read the server version again, so a control plane upgraded after the first read is seen
+func TestInvalidateServerVersion(t *testing.T) {
+	var mu sync.Mutex
+	minor := "30"
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]string{"major": "1", "minor": minor})
+	}))
+	defer s.Close()
+	c, err := New(&rest.Config{Host: s.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// read gives back the minor version the client reads now
+	read := func() string {
+		v, err := c.ServerVersionWithContext(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Minor
+	}
+	if got := read(); got != "30" {
+		t.Fatalf("minor = %s, want 30", got)
+	}
+	mu.Lock()
+	minor = "31"
+	mu.Unlock()
+	if got := read(); got != "30" {
+		t.Fatalf("minor = %s, want the kept 30", got)
+	}
+	c.Invalidate()
+	if got := read(); got != "31" {
+		t.Errorf("minor = %s after Invalidate, want 31", got)
+	}
+}
+
 // check that the mapper maps kinds in every served version, defaulting to the preferred one, as client-go's discovery rest mapper does
 func TestRESTMapper(t *testing.T) {
 	for _, aggregated := range []bool{true, false} {

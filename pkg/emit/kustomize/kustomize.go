@@ -29,7 +29,6 @@ package kustomize
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -43,8 +42,8 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/emit/exportset"
 	"setdrift.io/setdrift-engine/pkg/helmsource"
-	"setdrift.io/setdrift-engine/pkg/lifecycle"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/provenance"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -683,52 +682,30 @@ func PlatformName(manager string) string {
 	return manager
 }
 
-// RanOnce tells if r is a finished Job (lifecycle.RanOnce), the snapshot keeps it as a record of what ran
-// the export leaves it out since applying it would run it again, and RESTORE.md lists it
-func RanOnce(r *snapshotv1alpha1.Resource) bool {
-	// going through r's findings to look for the lifecycle.RanOnce one
-	for _, f := range r.GetFindings() {
-		// checking if this is that finding
-		if f.GetCode() == lifecycle.RanOnce {
-			return true
-		}
-	}
-	return false
-}
+// RanOnce tells if r is a finished Job (lifecycle.RanOnce), the export leaves it out, invoking exportset.RanOnce, its defined in pkg/emit/exportset/exportset.go
+func RanOnce(r *snapshotv1alpha1.Resource) bool { return exportset.RanOnce(r) }
 
 // awsAuthNodeRolesDropped is the code normalize.AWSAuthNodeRolesDropped in pkg/normalize/awsauth.go puts on an aws-auth whose node role mappings it left out
-const awsAuthNodeRolesDropped = "AWS_AUTH_NODE_ROLES_DROPPED"
+const awsAuthNodeRolesDropped = exportset.AWSAuthNodeRolesDropped
+
+// awsAuthNoRoleARN and awsAuthNotRoleARN are normalize.AWSAuthNoRoleARN and normalize.AWSAuthNotRoleARN, the words normalize names a node mapping by when it has no role's name
+const (
+	awsAuthNoRoleARN  = "a mapping with no rolearn"
+	awsAuthNotRoleARN = "a mapping whose rolearn isn't a role ARN"
+)
 
 // awsAuthRolesUnread is the code normalize.AWSAuthRolesUnread in pkg/normalize/awsauth.go puts on an aws-auth whose mapRoles it couldnt read, so it kept it as written
 const awsAuthRolesUnread = "AWS_AUTH_ROLES_UNREAD"
 
-// EmptyAWSAuth tells if r is kube-system's aws-auth with nothing left once normalize left out its node role mappings, no data at all
-// applied, it would map nothing and only take the new cluster's aws-auth over, so the export leaves it out and RESTORE.md names the roles
-func EmptyAWSAuth(r *snapshotv1alpha1.Resource) bool {
-	if r.GetApiVersion() != "v1" || r.GetKind() != "ConfigMap" || r.GetNamespace() != "kube-system" || r.GetName() != "aws-auth" || !hasFinding(r, awsAuthNodeRolesDropped) {
-		return false
-	}
-	var m struct {
-		Data       map[string]any `json:"data"`
-		BinaryData map[string]any `json:"binaryData"`
-	}
-	// checking if the manifest reads, if not its written as any other
-	if json.Unmarshal([]byte(r.GetManifestJson()), &m) != nil {
-		return false
-	}
-	return len(m.Data) == 0 && len(m.BinaryData) == 0
-}
+// EmptyAWSAuth tells if r is kube-system's aws-auth with nothing left once normalize left out its node role mappings, invoking exportset.EmptyAWSAuth, its defined in pkg/emit/exportset/exportset.go
+func EmptyAWSAuth(r *snapshotv1alpha1.Resource) bool { return exportset.EmptyAWSAuth(r) }
 
-// NotWritten tells if the export leaves r out though the snapshot has it, thats the platform's own objects, finished Jobs, objects being deleted and an aws-auth left empty
-// invoking Platform (defined below), RanOnce and EmptyAWSAuth (defined above) and lifecycle.Deleting (defined in pkg/lifecycle/lifecycle.go) to tell
-func NotWritten(r *snapshotv1alpha1.Resource) bool {
-	return Platform(r) || RanOnce(r) || lifecycle.Deleting(r) || EmptyAWSAuth(r)
-}
+// NotWritten tells if the export leaves r out though the snapshot has it, invoking exportset.NotWritten, its defined in pkg/emit/exportset/exportset.go
+// the agent's change check uses the same one, so a change only to what the export leaves out sends no snapshot
+func NotWritten(r *snapshotv1alpha1.Resource) bool { return exportset.NotWritten(r) }
 
-// Platform tells if the platform manages r (e.g. eks), then a new cluster gets its own copy and the export leaves it out
-func Platform(r *snapshotv1alpha1.Resource) bool {
-	return r.GetProvenance().GetSource() == snapshotv1alpha1.Source_SOURCE_PLATFORM
-}
+// Platform tells if the platform manages r (e.g. eks), invoking exportset.Platform, its defined in pkg/emit/exportset/exportset.go
+func Platform(r *snapshotv1alpha1.Resource) bool { return exportset.Platform(r) }
 
 // filePath is where a resource is written, rel within bucket
 type filePath struct {

@@ -39,6 +39,7 @@
     }
   ],
   "inventory": {
+    "gcp": {"kubernetesVersion": "1.33.5-gke.1000", "addons": ["httpLoadBalancing"]},
     "volumes": [{"namespace": "shop", "claim": "data", "persistentVolume": "pvc-2", "storageClass": "standard-rwo", "capacity": "10Gi", "accessModes": ["ReadWriteOnce"], "volumeMode": "Filesystem", "driver": "pd.csi.storage.gke.io"}]
   }
 }

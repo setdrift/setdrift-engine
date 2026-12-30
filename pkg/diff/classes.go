@@ -17,6 +17,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/redact"
+	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -57,6 +58,9 @@ type cloudSide struct {
 	storageDefault, storageBy string
 	// ingressDefaults are the IngressClasses the cluster marks default
 	ingressDefaults []string
+	// ingress are the side's IngressClasses, their params and its Ingresses, which an Ingress's exposure is read with
+	// a snapshot holding no IngressClass didn't read them, so a class is taken to load no params
+	ingress *capability.IngressFacts
 }
 
 // cloudPairs pairs what the two sides name each their own cloud's way, nil when the sides arent on two clouds the capability map knows
@@ -110,6 +114,8 @@ func sideOf(m *capability.Map, s *snapshotv1alpha1.Snapshot, label string, d pla
 	case pl != nil:
 		cs.storageBy = pl.Name + " marks no class default"
 	}
+	// invoking ingressFacts for what the side's Ingress controllers read, its defined below
+	cs.ingress = ingressFacts(s)
 	// going through the snapshot's IngressClasses, keeping those marked default
 	for _, r := range s.GetResources() {
 		if r.GetKind() == "IngressClass" && strings.HasPrefix(r.GetApiVersion(), "networking.k8s.io/") {
@@ -124,6 +130,61 @@ func sideOf(m *capability.Map, s *snapshotv1alpha1.Snapshot, label string, d pla
 		}
 	}
 	return cs
+}
+
+// ingressFacts gives back what a snapshot's Ingress controllers read, its IngressClasses, IngressClassParams, NginxIngressControllers and Ingresses
+func ingressFacts(s *snapshotv1alpha1.Snapshot) *capability.IngressFacts {
+	var objs []map[string]any
+	for _, r := range s.GetResources() {
+		switch r.GetKind() {
+		case "IngressClass", "IngressClassParams", "NginxIngressController", "Ingress":
+			var o map[string]any
+			if json.Unmarshal([]byte(r.GetManifestJson()), &o) == nil {
+				objs = append(objs, o)
+			}
+		}
+	}
+	f := capability.NewIngressFacts(objs)
+	// a side holds no IngressClass for certain only when it read the whole cluster's, so a class it didn't read, like the chart's alb under -n, is one whose params are unknown
+	f.NoClasses = len(f.Classes) == 0 && readIngressClasses(s.GetScope())
+	// checking if the side read its GKE cluster from the cloud, the cluster's version says the read went through, if so its add-ons are known
+	if g := s.GetInventory().GetGcp(); g.GetKubernetesVersion() != "" {
+		f.Addons, f.AddonsRead = g.GetAddons(), true
+	}
+	return f
+}
+
+// readIngressClasses tells if a read scope read every IngressClass, the whole cluster, listed when the scope lists types, and neither skipped nor unread, a snapshot that doesn't say isn't taken as one
+// a refused or excluded type is recorded as unread with no namespace, by its kind, or by its group with no kind
+func readIngressClasses(sc *snapshotv1alpha1.ReadScope) bool {
+	const group, kind = "networking.k8s.io", "IngressClass"
+	if sc.GetMode() != snapshot.ScopeCluster {
+		return false
+	}
+	for _, s := range sc.GetSkipped() {
+		if s.GetKind() == kind {
+			return false
+		}
+	}
+	for _, u := range sc.GetUnread() {
+		if u.GetNamespace() == "" && (u.GetKind() == kind || u.GetKind() == snapshot.UnreadAllKinds || u.GetGroup() == group && u.GetKind() == "") {
+			return false
+		}
+	}
+	// checking if the scope lists the types it read, if so IngressClass must be among them
+	if l := sc.GetListed(); len(l) > 0 {
+		return slices.ContainsFunc(l, func(t *snapshotv1alpha1.ListedType) bool { return t.GetGroup() == group && t.GetKind() == kind })
+	}
+	return true
+}
+
+// mapOf gives back string annotations as a manifest holds them
+func mapOf(ann map[string]string) map[string]any {
+	out := make(map[string]any, len(ann))
+	for k, v := range ann {
+		out[k] = v
+	}
+	return out
 }
 
 // storageClasses gives back a snapshot's StorageClasses by name, each its provisioner and parameters, the platform's own too
@@ -436,10 +497,13 @@ func (c *cloudChange) exposure() (*Field, string) {
 	read := func(s cloudSide, m any, implied string) (string, string) {
 		ann := annotations(m)
 		if c.k.Kind == "Ingress" {
-			if cls := ingressClass(m); cls != "" || implied == "" {
-				return c.p.m.IngressExposure(cls, ann)
+			ing, _ := m.(map[string]any)
+			// invoking IngressExposure with the side's IngressClasses and their params, its defined in pkg/capability/readers.go
+			if ingressClass(m) != "" || implied == "" || c.p.m.IngressServedBy(ing, s.dist, s.ingress) != nil {
+				return c.p.m.IngressExposure(ing, s.dist, s.ingress)
 			}
-			x, w := c.p.m.IngressExposure(implied, ann)
+			// an Ingress naming no class that no controller the side shows serves is read as the class it was paired as
+			x, w := c.p.m.IngressExposure(map[string]any{"metadata": map[string]any{"annotations": mapOf(ann)}, "spec": map[string]any{"ingressClassName": implied}}, s.dist, s.ingress)
 			return x, "none named, taken as " + w
 		}
 		cls, _ := mapKey(m, "spec", "loadBalancerClass")
@@ -448,7 +512,10 @@ func (c *cloudChange) exposure() (*Field, string) {
 	}
 	xa, wa := read(c.p.a, c.ma, c.implied[0])
 	xb, wb := read(c.p.b, c.mb, c.implied[1])
-	if xa == xb && xa != "" {
+	// checking if both sides read the same, if so its no difference, unknown on both only when both carry the same class and the same exposure keys and values
+	// two unknowns from different keys, like AWS's legacy internal key True against Azure's internal key True, may build different load balancers
+	// an Ingress whose controller runs as an add-on unread on either side may be served on one and not the other, so its never the same
+	if xa == xb && (xa != "" || c.sameExposureKeys() && !c.addonUnknown()) {
 		return nil, ""
 	}
 	// unread says an exposure that cant be read
@@ -460,6 +527,47 @@ func (c *cloudChange) exposure() (*Field, string) {
 	}
 	return &Field{Path: "(load balancer) exposure", A: unread(xa), B: unread(xb)},
 		fmt.Sprintf("load balancer exposure differs: %s in %s (%s), %s in %s (%s)", unread(xa), c.p.a.label, wa, unread(xb), c.p.b.label, wb)
+}
+
+// addonUnknown tells if an Ingress's controller runs as a cloud add-on whose state either side's snapshot doesn't show
+func (c *cloudChange) addonUnknown() bool {
+	if c.k.Kind != "Ingress" {
+		return false
+	}
+	for _, side := range []struct {
+		s cloudSide
+		m any
+	}{{c.p.a, c.ma}, {c.p.b, c.mb}} {
+		ing, _ := side.m.(map[string]any)
+		// invoking IngressAddon for the add-on's state, its defined in pkg/capability/ingress.go
+		if c.p.m.IngressAddon(c.p.m.IngressServedBy(ing, side.s.dist, side.s.ingress), side.s.dist, side.s.ingress) == capability.AddonUnknown {
+			return true
+		}
+	}
+	return false
+}
+
+// sameExposureKeys tells if both sides name the same load balancer class and carry the same annotations any platform reads exposure from, with the same values
+func (c *cloudChange) sameExposureKeys() bool {
+	class := func(m any) string {
+		if c.k.Kind == "Ingress" {
+			return ingressClass(m)
+		}
+		v, _ := mapKey(m, "spec", "loadBalancerClass")
+		s, _ := v.(string)
+		return s
+	}
+	// keys gives back a side's annotations any platform reads exposure from, invoking ReadsExposure, its defined in pkg/capability/readers.go
+	keys := func(m any) map[string]string {
+		out := map[string]string{}
+		for k, v := range annotations(m) {
+			if c.p.m.ReadsExposure(k) {
+				out[k] = v
+			}
+		}
+		return out
+	}
+	return class(c.ma) == class(c.mb) && maps.Equal(keys(c.ma), keys(c.mb))
 }
 
 // reasons gives back what the pairing tells about the resource, its storage and class reasons, then the load balancer settings each side keeps

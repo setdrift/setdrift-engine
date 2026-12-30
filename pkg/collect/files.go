@@ -562,6 +562,8 @@ func hasKustomization(dir string) bool {
 
 // inExport tells if dir is inside a setdrift export's cluster directory, found by its marker file in dir or a directory above it, up to the directory read
 func inExport(dir, root string) bool {
+	// invoking absClean so a directory named relative to where setdrift runs compares with an absolute one, its defined below
+	dir, root = absClean(dir), absClean(root)
 	// walking up from dir to the directory read
 	for d := dir; ; d = filepath.Dir(d) {
 		// checking if the marker is here, if so its an export
@@ -573,6 +575,15 @@ func inExport(dir, root string) bool {
 			return false
 		}
 	}
+}
+
+// absClean takes a path and gives back its absolute, clean form, or the clean path when the working directory cant be read
+func absClean(p string) string {
+	// checking if it reads as absolute, filepath.Abs cleans it too
+	if a, err := filepath.Abs(p); err == nil {
+		return a
+	}
+	return filepath.Clean(p)
 }
 
 // objectsWord gives back "object was" or "objects were", for a count

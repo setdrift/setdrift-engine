@@ -2,6 +2,26 @@
 
 Push a version tag: `git tag v0.1.0 && git push origin v0.1.0`. The release workflow ([.github/workflows/release.yaml](../../.github/workflows/release.yaml)) first runs the whole of CI and govulncheck on the tagged commit, and publishes only when every job of both passes. It then runs GoReleaser ([.goreleaser.yaml](../../.goreleaser.yaml)): archives for macOS, Linux and Windows with `checksums.txt` on the GitHub release, the formula in [setdrift/homebrew-tap](https://github.com/setdrift/homebrew-tap), and build provenance attestations. CI builds the same archives on every pull request and runs both installers on Linux, macOS and Windows, on Intel/AMD and ARM. Run `make e2e-restore` before a release.
 
+## Release the gatekeeper first
+
+The chart pins the gatekeeper by digest, and that digest is the contract it checks snapshots against. When a release changes what the collector sends, release the gatekeeper first and move the chart's default to it.
+
+1. Push a gatekeeper tag, like `gatekeeper-v0.2.0`. The gatekeeper's release workflow ([.github/workflows/release-gatekeeper.yaml](../../.github/workflows/release-gatekeeper.yaml)) prints the image's digest.
+2. Set `gatekeeper.image.tag` and `gatekeeper.image.digest` in [charts/setdrift-agent/values.yaml](../../charts/setdrift-agent/values.yaml), run `make golden` for `deploy/gatekeeper/admission-policy.yaml`, and merge it.
+3. Add the old digest and tag to the retired lists in the chart's `setdrift-agent.gatekeeperRetired` helper, with the last agent version it fits.
+
+CI on the version tag renders the chart's defaults at that version, and the release stops when the default gatekeeper is retired. On other runs the test is skipped with a note saying the next release would fail.
+
+## Move the agent docs' pins
+
+The agent pages in [docs/agent](../agent/index.md) describe main, and their commands pin the last released chart, agent image and gatekeeper, by version and by digest, so they can be copied as they are. After the release publishes, put the new versions and digests in place of each one this lists, and the new gatekeeper's if the release moved it.
+
+```sh
+grep -rnE '0\.6\.0|0\.6\.1|v0\.1\.1|8dee4cff|06742fb4|0ff77b92' docs/agent
+```
+
+Leave a line that says what an older chart did, like the claim size chart 0.6.1 made, as it is. Then change the pattern here to the new values, so the next release finds them.
+
 ## Versions
 
 SetDrift follows [semantic versioning](https://semver.org): `vMAJOR.MINOR.PATCH`. What it promises not to break is its interface: the command-line flags, the layout of an export (its directories, files and RESTORE.md's steps), and the snapshot format (`proto/`, today `setdrift.snapshot.v1alpha1`).

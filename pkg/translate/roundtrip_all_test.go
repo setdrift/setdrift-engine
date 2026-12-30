@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -39,10 +40,23 @@ func roundTrip(t *testing.T, home, away platform.Distribution) map[string][]stri
 	t.Helper()
 	start := cluster(t, home)
 	// invoking translated there and translatedWith back with home's profile, theyre defined in roundtrip_test.go
-	back := translatedWith(t, translated(t, start, home, away), away, home, homeProfile(t, start, home))
+	there := translated(t, start, home, away)
+	// the away cluster's export holds its own controller's IngressClasses, which its install made, so they come from its representative cluster
+	m := load(t)
+	for _, o := range cluster(t, away) {
+		if ctl, _, _ := unstructured.NestedString(o.Object, "spec", "controller"); o.GetKind() == "IngressClass" && slices.Contains(m.IngressControllerPlatforms(ctl), away) && find(there, "IngressClass", o.GetName()) == nil {
+			// a class the trip there wrote itself, like Auto Mode's, is the cluster's one already
+			there = append(there, o)
+		}
+	}
+	back := translatedWith(t, there, away, home, homeProfile(t, start, home))
 	out := map[string][]string{}
 	// comparing each object of the start with what came back
 	for _, o := range start {
+		// checking if its an IngressClass of home's own controller, the trip away leaves it out and home's own install brings it, so it isnt expected back
+		if ctl, _, _ := unstructured.NestedString(o.Object, "spec", "controller"); o.GetKind() == "IngressClass" && slices.Contains(m.IngressControllerPlatforms(ctl), home) {
+			continue
+		}
 		// invoking find for the object that came back, its defined in roundtrip_test.go
 		got := find(back, o.GetKind(), o.GetName())
 		key := o.GetKind() + "/" + o.GetName()

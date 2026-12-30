@@ -5,6 +5,8 @@
 package compare
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -33,6 +35,8 @@ type Case struct {
 	Source Source `json:"source"`
 	// Probe is the registered probe that reads what the cloud built, the same one runs on the target
 	Probe string `json:"probe"`
+	// Reads says in words what is read from each cloud, the source's and the target's, every case has both
+	Reads Reads `json:"reads"`
 	// TargetProbe is another probe for the target, when what the target shows is read another way, like the IngressClass a translated Ingress names
 	TargetProbe string `json:"targetProbe,omitempty"`
 	// Expect is the hand-written answer with the evidence it rests on
@@ -47,8 +51,48 @@ type Case struct {
 	Loss *Loss `json:"loss,omitempty"`
 	// Export is a check of the export's own files against the source fact, for the cases about reading the source
 	Export *ExportCheck `json:"export,omitempty"`
+	// Also are more runs of the case with other translate args and their meaning, like a second mode
+	Also []map[string]any `json:"also,omitempty"`
+	// Variants are versions of the case on another cloud, manifest or setting, each with its own reads, meaning and evidence
+	Variants []map[string]any `json:"variants,omitempty"`
+	// Unscheduled says why the runner doesnt run the case yet, set by the loader for a case with no phase, whose probe the runner may not have
+	Unscheduled string `json:"-"`
 	// Dir is the case's directory, set by the loader
 	Dir string `json:"-"`
+}
+
+// Reads says in words what a case reads from each cloud
+type Reads struct {
+	// Source is what is read from the source cloud
+	Source []string `json:"source"`
+	// Target is what is read from each target cloud
+	Target []string `json:"target"`
+}
+
+// Values is an expected fact by field, each value a string, a list or another value written as its compact JSON, like ["app"]
+type Values map[string]string
+
+// UnmarshalJSON reads a fact whose values may be strings, numbers, booleans or lists, a string as it is and any other as its compact JSON
+func (v *Values) UnmarshalJSON(b []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	out := Values{}
+	for k, m := range raw {
+		var s string
+		if err := json.Unmarshal(m, &s); err == nil {
+			out[k] = s
+			continue
+		}
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, m); err != nil {
+			return err
+		}
+		out[k] = buf.String()
+	}
+	*v = out
+	return nil
 }
 
 // Source is the cluster a case applies its manifest on first
@@ -68,9 +112,9 @@ type Source struct {
 // Expect is the hand-written answer, never one setdrift wrote
 type Expect struct {
 	// Source is the fact the source cloud must show, by field
-	Source map[string]string `json:"source,omitempty"`
+	Source Values `json:"source,omitempty"`
 	// Target is the fact each target must show, for meaning expected
-	Target map[string]string `json:"target,omitempty"`
+	Target Values `json:"target,omitempty"`
 	// Options is the fact each target must show for each choice of a decision
 	Options map[string]map[string]string `json:"options,omitempty"`
 	// Evidence is where the answer comes from, a docs URL with its read date or a controller's repo@tag path:line
@@ -128,9 +172,10 @@ var targets = []string{"eks", "eks/standard", "eks/auto-mode", "aks", "gke", "gk
 var phases = []string{"1", "1b", "2", "3", "4", "5", "6", "7", "8"}
 
 var (
-	idPattern      = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*/[a-z0-9]+(-[a-z0-9]+)*$`)
-	urlEvidence    = regexp.MustCompile(`^https://\S+ read (\d{4}-\d{2}-\d{2})$`)
-	sourceEvidence = regexp.MustCompile(`^[\w.-]+/[\w.-]+@v?[\w.-]+ \S+:\d+(-\d+)?(,\d+(-\d+)?)*$`)
+	idPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*/[a-z0-9]+(-[a-z0-9]+)*$`)
+	// either may go on with a note after the date or the line, like ", the only value", as the cases' format allows
+	urlEvidence    = regexp.MustCompile(`^https://\S+ read (\d{4}-\d{2}-\d{2})(\D.*)?$`)
+	sourceEvidence = regexp.MustCompile(`^[\w.-]+/[\w.-]+@v?[\w.-]+ \S+:\d+(\D.*)?$`)
 	featurePattern = regexp.MustCompile(`^[a-z-]+/`)
 	needPattern    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	objectPattern  = regexp.MustCompile(`^[a-z.]+/[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
@@ -202,8 +247,15 @@ func LoadCase(p string, now time.Time) (*Case, error) {
 		return nil, err
 	}
 	var c Case
-	if err := yaml.UnmarshalStrict(b, &c); err != nil {
+	// a case with a phase is read strictly, so a misspelled field fails, the cases' format grows by phase, so an unscheduled one may hold fields the runner doesnt read yet
+	if err := yaml.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
+	}
+	if c.Phase != "" {
+		c = Case{}
+		if err := yaml.UnmarshalStrict(b, &c); err != nil {
+			return nil, fmt.Errorf("%s: %w", p, err)
+		}
 	}
 	c.Dir = filepath.Dir(p)
 	if err := c.check(now); err != nil {
@@ -216,6 +268,14 @@ func LoadCase(p string, now time.Time) (*Case, error) {
 func (c *Case) check(now time.Time) error {
 	if !idPattern.MatchString(c.ID) {
 		return fmt.Errorf("id %q isnt category/name in lowercase", c.ID)
+	}
+	if err := c.checkShape(now); err != nil {
+		return err
+	}
+	// a case with no phase is written in the cases' format but not scheduled, its probe or kinds may be ones the runner doesnt have yet
+	if c.Phase == "" {
+		c.Unscheduled = "it has no phase, so the runner doesnt run it yet"
+		return nil
 	}
 	if !slices.Contains(phases, c.Phase) {
 		return fmt.Errorf("phase %q isnt one of %v", c.Phase, phases)
@@ -264,6 +324,45 @@ func (c *Case) check(now time.Time) error {
 		return errors.New("compares the same fields of two different probes, use meaning expected with a target probe")
 	}
 	return c.checkMeaning()
+}
+
+// checkShape says what is wrong with the fields every case has, scheduled or not, the format cases_test.go in the directory above loads
+// what it covers, the source cloud and manifest, what is read from each cloud, the source fact, a meaning, translate targets unless source-only, and pinned evidence
+func (c *Case) checkShape(now time.Time) error {
+	if len(c.Covers) == 0 {
+		return errors.New("covers nothing")
+	}
+	if !slices.Contains([]string{"aws", "azure", "gcp"}, c.Source.Cloud) {
+		return fmt.Errorf("source cloud %q isnt aws, azure or gcp", c.Source.Cloud)
+	}
+	if c.Source.Manifest == "" || filepath.IsAbs(c.Source.Manifest) || strings.Contains(c.Source.Manifest, "..") {
+		return fmt.Errorf("manifest %q must be a file in the case's directory", c.Source.Manifest)
+	}
+	if c.Probe == "" {
+		return errors.New("names no probe")
+	}
+	// a source-only case reads no target
+	if len(c.Reads.Source) == 0 || (len(c.Reads.Target) == 0) != (c.Meaning == MeaningSourceOnly) {
+		return errors.New("reads.source and reads.target say what is read from each cloud, each is needed, and a source-only case reads no target")
+	}
+	if len(c.Expect.Source) == 0 {
+		return errors.New("expects nothing of the source, the source probe is what makes it ground truth")
+	}
+	if !slices.Contains([]string{MeaningSame, MeaningDeclaredLoss, MeaningExpected, MeaningSourceOnly}, c.Meaning) {
+		return fmt.Errorf("meaning %q isnt same, declared-loss, expected or source-only", c.Meaning)
+	}
+	if c.Meaning != MeaningSourceOnly && (c.Translate == nil || len(c.Translate.Targets) == 0) {
+		return fmt.Errorf("meaning %q needs translate targets", c.Meaning)
+	}
+	if len(c.Expect.Evidence) == 0 {
+		return errNoEvidence
+	}
+	for _, e := range c.Expect.Evidence {
+		if err := CheckEvidence(e, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // fieldsOf says whether every field of an expected fact is one the probe reads
