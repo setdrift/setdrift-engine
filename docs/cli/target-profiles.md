@@ -72,7 +72,7 @@ In every mode, an EKS export taken without `--cloud` asks about each ServiceAcco
 
 This used to be asked under `source-floor` only. It's asked in every mode now because a missed association loses the role whatever the mode, so `match` and `target-defaults` would otherwise give the Pods no AWS identity without saying so.
 
-A class, map entry or decision in the target profile comes before the mode. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another.
+A class, map entry or decision in the target profile comes before the mode. SetDrift can't see into a class the profile names, so when zone-redundant disks move to one, `match` and `source-floor` ask `zone-redundancy/<class>`, and `target-defaults` lists in RESTORE.md that the class may keep each disk in one zone. The mode is recorded in `translation.yaml`, and a decision made in one mode is asked again in another.
 
 ## An example
 
