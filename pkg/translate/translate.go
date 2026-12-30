@@ -551,6 +551,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 		}
 		// invoking labelPod for the label the target cloud's webhook needs when the profile gave the ServiceAccount an identity, its defined in mapping.go
 		t.labelPod(o, base, sa)
+		// invoking secretDrivers to move inline volumes off another platform's managed Secrets Store driver, its defined in secretdrivers.go
+		t.secretDrivers(&r.Patches[t.patchOf(o)], o, base)
 	}
 	// invoking applyObjects for the profile's exceptions for single objects, last so they win over the layers below, its defined in mapping.go
 	t.applyObjects(objs)
@@ -1361,18 +1363,26 @@ func (t *translator) minSize(p *Patch, ref string, c map[string]any, tt *capabil
 // carryCSIParams takes the source class's parameters and the target class's, and copies over the CSI parameters every driver reads, like the filesystem type
 // anything else of the source's that its tier doesnt know is said in a note, not dropped silently
 func (t *translator) carryCSIParams(ref string, src *capability.StorageTier, params map[string]string, newParams map[string]any) {
-	var dropped []string
+	var dropped, defaults []string
 	for _, k := range slices.Sorted(maps.Keys(params)) {
 		switch {
 		case strings.HasPrefix(k, "csi.storage.k8s.io/"):
 			newParams[k] = params[k]
 		case !sourceKnows(src, k):
 			dropped = append(dropped, k+"="+params[k])
+			// invoking keyDefault for what the source's driver did with it, where its docs say otherwise, its defined in cloudkeys.go
+			if d := t.keyDefault([]platform.Distribution{t.from}, k); d != "" {
+				defaults = append(defaults, d)
+			}
 		}
 	}
-	// checking if any setting didnt carry, if so the note names them
+	// checking if any setting didnt carry, if so the note names them, with what the source's code did with any its docs get wrong
 	if len(dropped) > 0 {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's settings %s don't carry over to %s's class: set what the workload needs by hand, like encryption with a key of the target cloud's", ref, strings.Join(dropped, ", "), t.tgt.Name))
+		note := fmt.Sprintf("%s's settings %s don't carry over to %s's class: set what the workload needs by hand, like encryption with a key of the target cloud's", ref, strings.Join(dropped, ", "), t.tgt.Name)
+		if len(defaults) > 0 {
+			note += ". " + strings.Join(defaults, ". ")
+		}
+		t.r.Notes = append(t.r.Notes, note)
 	}
 }
 

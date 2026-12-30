@@ -591,6 +591,15 @@ translate:
       - {group: karpenter.k8s.aws, kind: EC2NodeClass, variant: standard, labels: true, check: "Create it before the NodePool, with the node role (or instanceProfile), subnetSelectorTerms, securityGroupSelectorTerms and amiSelectorTerms for the new cluster, and install Karpenter's AWS provider to run it"}
   # what its block storage's disks are called, for the volumes that stay behind
   diskCache: EBS volumes have no node cache setting
+  # what the code does with the keys whose docs say otherwise, said when a translation drops one, so the target is set to what the source had
+  keyDefaults:
+    # the frontend NLB's thresholds take the controller's shared defaults, kubernetes-sigs/aws-load-balancer-controller@970f67cb772f pkg/ingress/model_builder.go:198-199 and model_build_frontend_nlb.go:780-790
+    alb.ingress.kubernetes.io/frontend-nlb-healthcheck-healthy-threshold-count: "unset, the AWS Load Balancer Controller uses 2, not the 3 its docs list"
+    alb.ingress.kubernetes.io/frontend-nlb-healthcheck-unhealthy-threshold-count: "unset, the AWS Load Balancer Controller uses 2, not the 3 its docs list"
+    # unset, the range is DefaultGidMin to DefaultGidMin + AccessPointPerFsLimit, kubernetes-sigs/aws-efs-csi-driver@a2ab680355dc pkg/driver/controller.go:47-49 and 968-969
+    gidRangeEnd: "unset, the EFS driver ends its access point IDs at 60000, from 50000, not the 7000000 its docs give"
+    # copied as written into the access point, never required, same file :52 and :327
+    directoryPerms: "the EFS driver doesn't require it, though its docs mark it required, and copies it unchecked into the access point's root directory"
   diskName: an AWS EBS volume
   # the command that prints a new cluster's OIDC issuer, for the clouds that trust it
   oidcIssuerCommand: "ISSUER=$(aws eks describe-cluster --name '<new cluster>' --query cluster.identity.oidc.issuer --output text)"

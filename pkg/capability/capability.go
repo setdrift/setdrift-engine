@@ -201,6 +201,9 @@ type Translate struct {
 	NetworkPolicy NetworkPolicy `json:"networkPolicy"`
 	// LeaveOut are the platform's own objects, which nothing reads on another, left out of a translation to another
 	LeaveOut []OwnObject `json:"leaveOut,omitempty"`
+	// KeyDefaults says what the code does with a key whose docs say otherwise, like a default or a spelling, said when a translation drops the key, so the target is set to what the source had
+	// a key with a placeholder, like {port}, matches any value there, and a parameter matches in any case, as the drivers read them
+	KeyDefaults map[string]string `json:"keyDefaults,omitempty"`
 	// DefaultDeny are the Pod labels that make the platform deny a Pod's traffic with no NetworkPolicy object, like AKS's enable-default-deny
 	DefaultDeny []PodDefaultDeny `json:"defaultDeny,omitempty"`
 }
@@ -931,6 +934,23 @@ const TranslationsDir = "translations"
 // TranslationDir is where a translation from one platform to another goes in a cluster's directory, like translations/te2g
 func (m *Map) TranslationDir(from, to platform.Distribution) string {
 	return TranslationsDir + "/" + m.TranslationCode(from, to)
+}
+
+// KeyDefault gives back what the platform's code does with key k where its docs say otherwise, from its keyDefaults, empty when it lists none
+func (pl *Platform) KeyDefault(k string) string {
+	if pl == nil {
+		return ""
+	}
+	for pat, d := range pl.Translate.KeyDefaults {
+		parts := placeholder.Split(pat, -1)
+		for i := range parts {
+			parts[i] = regexp.QuoteMeta(parts[i])
+		}
+		if regexp.MustCompile("(?i)^" + strings.Join(parts, ".+") + "$").MatchString(k) {
+			return d
+		}
+	}
+	return ""
 }
 
 // For gives back the platform's entry, nil when the map has none

@@ -187,6 +187,95 @@ func rewrote(r *Result, ptr string) bool {
 	return false
 }
 
+// TestL4StatusKeysDropped checks GKE's L4 status annotations go when a Service leaves GKE and stay on GKE, and that Kubernetes' own topology-mode beside them is never touched
+// the L4 controller writes each with the name of a Google Cloud resource it made, kubernetes/ingress-gce@581ad90e594f pkg/l4/annotations/service.go:37-89
+func TestL4StatusKeysDropped(t *testing.T) {
+	svc := `
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    service.kubernetes.io/backend-service: k8s2-shop-web
+    service.kubernetes.io/tcp-forwarding-rule: k8s2-tcp-shop-web
+    service.kubernetes.io/firewall-rule-for-hc: k8s2-l4-shared-hc-fw
+    service.kubernetes.io/topology-mode: Auto
+spec:
+  type: ClusterIP
+  ports: [{port: 80}]`
+	r, err := Translate([]*unstructured.Unstructured{u(t, svc)}, platform.GKE, platform.EKS, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := patchFor(r, "Service", "web")
+	for _, k := range []string{"backend-service", "tcp-forwarding-rule", "firewall-rule-for-hc"} {
+		if op := opAt(p, "/metadata/annotations/service.kubernetes.io~1"+k); op == nil || op.Op != "remove" {
+			t.Errorf("%s not removed: %+v", k, p)
+		}
+	}
+	if op := opAt(p, "/metadata/annotations/service.kubernetes.io~1topology-mode"); op != nil {
+		t.Errorf("topology-mode touched: %+v", op)
+	}
+	same, err := Translate([]*unstructured.Unstructured{u(t, svc)}, platform.EKS, platform.GKE, load(t), nil, Source{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := patchFor(same, "Service", "web"); p != nil && opAt(p, "/metadata/annotations/service.kubernetes.io~1backend-service") != nil {
+		t.Errorf("a GKE key going to GKE was touched: %+v", p.Ops)
+	}
+}
+
+// TestDroppedKeyCodeDefaults checks a dropped key whose docs and code disagree says the code's default, not the docs', where it goes in a reason and in a class's note
+func TestDroppedKeyCodeDefaults(t *testing.T) {
+	for _, c := range []struct {
+		from, to platform.Distribution
+		obj      string
+		want     string
+	}{
+		{platform.EKS, platform.GKE, `
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  namespace: shop
+  annotations: {alb.ingress.kubernetes.io/frontend-nlb-healthcheck-healthy-threshold-count: "3"}
+spec: {ingressClassName: alb, rules: [{http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: web, port: {number: 80}}}}]}}]}`, "uses 2, not the 3 its docs list"},
+		{platform.AKS, platform.EKS, `
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+  annotations: {service.beta.kubernetes.io/port_80_health-probe_request-path: /ready}
+spec: {type: ClusterIP, ports: [{port: 80}]}`, "Azure probes /, not the /healthz"},
+		{platform.EKS, platform.AKS, `
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: shared}
+provisioner: efs.csi.aws.com
+parameters: {provisioningMode: efs-ap, fileSystemId: fs-0123456789abcdef0, directoryPerms: "700", gidRangeEnd: "2000"}`, "ends its access point IDs at 60000, from 50000, not the 7000000"},
+		{platform.GKE, platform.EKS, `
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: fast}
+provisioner: pd.csi.storage.gke.io
+parameters: {type: pd-standard, use-allowed-disk-topology: "true"}`, "its README's use-allowed-disk-topologies fails the parser"},
+	} {
+		r, err := Translate([]*unstructured.Unstructured{u(t, c.obj)}, c.from, c.to, load(t), nil, Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := slices.Clone(r.Notes)
+		for _, p := range r.Patches {
+			all = append(all, p.Why...)
+		}
+		if !strings.Contains(strings.Join(all, "\n"), c.want) {
+			t.Errorf("%s to %s: no %q in %v", c.from, c.to, c.want, all)
+		}
+	}
+}
+
 // TestSecurityGroupPolicyGroupsFlagged checks both of EKS's SecurityGroupPolicy groups are said to be EKS's going to GKE, the VPC resources controller's as well as eks.amazonaws.com
 func TestSecurityGroupPolicyGroupsFlagged(t *testing.T) {
 	for _, g := range []string{"vpcresources.k8s.aws", "eks.amazonaws.com"} {

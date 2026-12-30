@@ -12,6 +12,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
 // removable are the locations whose keys sit in a map of their own, an annotation or a label, so a key there can go on its own
@@ -29,7 +30,7 @@ func (t *translator) cloudKeys(p *Patch, ref string, o *unstructured.Unstructure
 	gvk := o.GroupVersionKind()
 	obj := capability.Object{Ref: ref, Group: gvk.Group, Kind: gvk.Kind, Content: o.Object}
 	gone := map[string][]string{}
-	var said, selected, leftover []string
+	var said, selected, leftover, defaults []string
 	// invoking Findings for every cloud key on the object, its defined in pkg/capability/keys.go
 	for _, f := range t.m.Findings(obj, t.defined) {
 		l := f.Location
@@ -53,6 +54,10 @@ func (t *translator) cloudKeys(p *Patch, ref string, o *unstructured.Unstructure
 		if slices.Contains(removable, l.Name) && f.Pointer != "" {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: f.Pointer})
 			gone[l.What] = append(gone[l.What], f.Key)
+			// invoking keyDefault for what the source's code did with it, where its docs say otherwise, its defined below
+			if d := t.keyDefault(f.Owners, f.Key); d != "" {
+				defaults = append(defaults, d)
+			}
 			t.r.KeysRemoved++
 			continue
 		}
@@ -61,6 +66,7 @@ func (t *translator) cloudKeys(p *Patch, ref string, o *unstructured.Unstructure
 	for _, what := range slices.Sorted(maps.Keys(gone)) {
 		p.Why = append(p.Why, fmt.Sprintf("%s %s removed: another platform's, no %s component reads it", what, strings.Join(gone[what], ", "), t.tgt.Name))
 	}
+	p.Why = append(p.Why, defaults...)
 	if len(said) > 0 {
 		notes = append(notes, fmt.Sprintf("%s: %s, kept as written, no %s component reads it, set its equivalent by hand", ref, strings.Join(said, ", "), t.tgt.Name))
 	}
@@ -71,6 +77,16 @@ func (t *translator) cloudKeys(p *Patch, ref string, o *unstructured.Unstructure
 		notes = append(notes, fmt.Sprintf("%s: %s, kept as written, this translation keeps no cloud identity and maps none, so no %s component reads it, set its equivalent by hand", ref, strings.Join(leftover, ", "), t.tgt.Name))
 	}
 	return notes
+}
+
+// keyDefault takes a key's owners and the key and gives back what the first owner's code does with it where its docs say otherwise, as a sentence naming the key, empty when none lists it
+func (t *translator) keyDefault(owners []platform.Distribution, k string) string {
+	for _, d := range owners {
+		if def := t.m.For(d).KeyDefault(k); def != "" {
+			return fmt.Sprintf("%s on %s: %s, set the target to what the source had", k, names(t.m, []platform.Distribution{d}), def)
+		}
+	}
+	return ""
 }
 
 // touched tells if the patch already acts on a key, an op at its path or a reason naming it

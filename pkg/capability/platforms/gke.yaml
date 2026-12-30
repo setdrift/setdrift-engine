@@ -367,6 +367,10 @@ translate:
       - {family: memory, arch: arm64, vcpu: 32, memoryGi: 256, names: [c4a-highmem-32]}
   # GKE Data Cache keeps a disk's reads on the node's local SSDs, https://cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/data-cache
   diskCache: "GKE's nearest is Data Cache, data-cache-mode and data-cache-size on the class, which needs a node pool with Data Cache local SSDs"
+  # what the code does with the keys whose docs say otherwise, said when a translation drops one, so the target is set to what the source had
+  keyDefaults:
+    # the parser reads the singular, the README's plural fails it, kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@18b1726e3ad3 pkg/parameters/constants.go:17
+    use-allowed-disk-topology: "the PD driver reads it only under this name, its README's use-allowed-disk-topologies fails the parser, and unset it adds no disk-type topology to the volume"
   diskName: a Google Cloud persistent disk
   oidcIssuerCommand: "ISSUER=$(gcloud container clusters describe '<new cluster>' --location '<location>' --format='value(selfLink)')"
   images:

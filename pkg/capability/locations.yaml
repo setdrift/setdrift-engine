@@ -187,6 +187,14 @@ locations:
     take: value
     owners: values
     catalog: [StorageClass provisioner, CSI driver name]
+  # a Pod's inline CSI volume names its driver, like GKE's managed Secret Manager driver, read in every workload's template, the catalog's CSI driver names sample at provisioner above
+  - name: pod-csi-driver
+    what: CSI driver
+    effect: nothing mounts the volume, so the Pod never starts
+    pod: true
+    paths: ["spec.volumes[].csi.driver"]
+    take: value
+    owners: values
   - name: storage-parameter
     what: parameter
     effect: nothing reads it
@@ -295,6 +303,8 @@ generate:
     - beta.kubernetes.io
     - service.beta.kubernetes.io
     - service.alpha.kubernetes.io
+    # Kubernetes keeps service.kubernetes.io/headless and topology-mode here, GKE's L4 controller its status annotations, kubernetes/ingress-gce@581ad90e594f pkg/l4/annotations/service.go:37
+    - service.kubernetes.io
     - node.kubernetes.io
     - node-role.kubernetes.io
     - topology.kubernetes.io

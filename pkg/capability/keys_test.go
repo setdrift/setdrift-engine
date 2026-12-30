@@ -210,8 +210,9 @@ func TestKubernetesKeysUnowned(t *testing.T) {
 			"service.beta.kubernetes.io/load-balancer-source-ranges", "nginx.ingress.kubernetes.io/rewrite-target",
 			"kubernetes.io/ingress.class", "nvidia.com/gpu", "cert-manager.io/cluster-issuer", "argocd.argoproj.io/sync-wave",
 			"volume.kubernetes.io/storage-provisioner", "pv.kubernetes.io/bound-by-controller", "kubernetes.io/pvc-protection",
+			"service.kubernetes.io/topology-mode", "service.kubernetes.io/headless", "service.kubernetes.io/service-proxy-name", "service.kubernetes.io/load-balancer-cleanup",
 		},
-		"values": {"default", "standard", "nginx", "istio", "csi.trident.netapp.io", "rook-ceph.rbd.csi.ceph.com", "standard-ssd", "premium"},
+		"values": {"default", "standard", "nginx", "istio", "csi.trident.netapp.io", "rook-ceph.rbd.csi.ceph.com", "standard-ssd", "premium", "secrets-store.csi.k8s.io"},
 		"groups": {"apps", "cert-manager.io", "gateway.networking.k8s.io", "argoproj.io", "monitoring.coreos.com", "secrets-store.csi.x-k8s.io"},
 	} {
 		for _, n := range names {
@@ -219,6 +220,32 @@ func TestKubernetesKeysUnowned(t *testing.T) {
 				t.Errorf("%s %s belongs to %v, it should belong to no platform", table, n, owners)
 			}
 		}
+	}
+}
+
+// TestKeyDefaultsNameCatalogKeys checks every key a platform's keyDefaults names is one of its catalog rows, so a misspelled key never sits there unread
+func TestKeyDefaultsNameCatalogKeys(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := readSnapshot(t)
+	n := 0
+	for _, pl := range m.Platforms {
+		for k := range pl.Translate.KeyDefaults {
+			n++
+			if !slices.ContainsFunc(s.Keys, func(r CatalogRow) bool {
+				return r.Name == k && slices.Contains(m.CatalogOwners(r), pl.Distribution)
+			}) {
+				t.Errorf("%s: keyDefaults names %s, which isnt one of its catalog keys", pl.Distribution, k)
+			}
+		}
+	}
+	if n < 9 {
+		t.Errorf("%d keyDefaults, want the 9 the catalog notes found", n)
+	}
+	if got := m.For(platform.AKS).KeyDefault("service.beta.kubernetes.io/port_443_health-probe_request-path"); !strings.Contains(got, "/healthz") {
+		t.Errorf("a filled-in template reads %q", got)
 	}
 }
 
