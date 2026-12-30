@@ -656,6 +656,14 @@ func two(k string) string {
 }
 
 func lit() string { return "exposure/" + "x" }
+
+func named(k string) (f string) {
+	if k == "" {
+		return "exposure/"
+	}
+	f = k
+	return
+}
 `
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "x.go", src, 0)
@@ -679,6 +687,7 @@ func lit() string { return "exposure/" + "x" }
 		`fmt.Sprintf("ingress/%s", k)`: nil,
 		`k`:                            nil,
 		`missing()`:                    nil,
+		`named(k)`:                     nil,
 	} {
 		e, err := parser.ParseExpr(in)
 		if err != nil {
