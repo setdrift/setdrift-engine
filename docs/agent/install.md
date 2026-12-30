@@ -622,20 +622,18 @@ Use cosign 3 or later. The signatures are in Sigstore's newer bundle format, and
 
 ## Sizing
 
-The defaults fit a high-use, multi-team enterprise cluster of about 10,000 objects your organization owns. That's an estimate, from a heavy made-up cluster with 40 large CRDs, large ConfigMaps and 4,400 Pods. The test, its method and every result are in [test/e2e/sizing](https://github.com/setdrift/setdrift-engine/tree/main/test/e2e/sizing).
+The defaults fit a cluster of up to about 6,000 objects your organization owns, with full headroom. They come from a test on a heavy made-up cluster with large CRDs, large ConfigMaps and 4 Pods for every 10 objects. [test/e2e/sizing](https://github.com/setdrift/setdrift-engine/tree/main/test/e2e/sizing) has the method and every result.
 
 | Container | CPU request | CPU limit | Memory request | Memory limit |
 |---|---|---|---|---|
 | The agent, or the collector in the Guarded install | `100m` | `300m` | `96Mi` | `960Mi` |
 | The gatekeeper | `50m` | `150m` | `32Mi` | `576Mi` |
 
-A snapshot runs once an hour. In the test, one of 10,000 objects took about 35 seconds with the agent alone and about 100 seconds in the Guarded install, of the 10 minutes a send may take. Between snapshots the agent holds about 75 MiB and the gatekeeper about 10 MiB. A CPU limit only slows a snapshot. It never makes one fail.
-
-Each container's Go soft limit is 90% of its memory limit, read from the limit, so it follows any limit you set. At 10,000 objects the agent's own peak was 1,075 MiB, and at 960Mi the soft limit held it to 882 MiB with no slowdown. The full headroom below covers about 6,000 objects. Past 10,000 objects, or with larger objects than the test's, raise the memory limit.
+A snapshot runs once an hour. At 10,000 objects one took about 35 seconds in the agent install and 100 seconds in the Guarded install. A CPU limit only makes a snapshot slower. It never makes one fail.
 
 ### Count your objects
 
-This counts the objects your organization owns, much as [`setdrift export`](../cli/commands/) would pick them, in namespaces and cluster-scoped, like CRDs, ClusterRoles and StorageClasses. It leaves out `kube-system` and the other platform namespaces, the defaults Kubernetes makes, objects that a controller made, such as a Deployment's Pods or a CronJob's Jobs, and Secrets, which the agent never reads. Pods you made without a controller count. It needs permission to list objects in every namespace and cluster-wide.
+SetDrift has no command that counts for you yet, so this one is approximate. It counts what [`setdrift export`](../cli/commands/) would pick, in namespaces and cluster-scoped, and leaves out the platform's namespaces, the defaults Kubernetes makes, anything a controller made, and Secrets. Pods you made without a controller count. On the test cluster it gave 10,037 where the snapshot held 10,061. It needs permission to list objects in every namespace and cluster-wide.
 
 ```sh
 skip='^(secrets|replicasets\.apps|controllerrevisions\.apps|events|events\.events\.k8s\.io|endpoints|endpointslices\.discovery\.k8s\.io|leases\.coordination\.k8s\.io|nodes|componentstatuses|csinodes\.storage\.k8s\.io|volumeattachments\.storage\.k8s\.io|csistoragecapacities\.storage\.k8s\.io|certificatesigningrequests\.certificates\.k8s\.io|clustertrustbundles\.certificates\.k8s\.io|ipaddresses\.networking\.k8s\.io|servicecidrs\.networking\.k8s\.io)$|metrics\.k8s\.io'
@@ -647,47 +645,54 @@ done | awk '$1 !~ /^(kube-system|kube-public|kube-node-lease|gmp-system|gmp-publ
   wc -l
 ```
 
-On the test's cluster of 10,000 it counted 10,037. The rest are SetDrift's own objects and kind's.
+### Up to about 6,000 objects
 
-### Size it for your cluster
+The defaults fit, so change nothing. Each container's Go soft limit is 90% of its memory limit, read from the limit itself. At 10,000 objects it held the agent's peak to 882 MiB under the 960Mi limit, with no slowdown. Past 6,000 that's less headroom than the rule below asks for, so size the agent from your own numbers.
 
-Memory grows with what the agent reads, about 0.1 MiB per object in the test, Pods included. The test had about 4 Pods for every 10 objects. Count your Pods with:
+### Above about 6,000 objects
 
-```sh
-kubectl get --raw '/api/v1/pods?limit=1' | jq '.metadata.remainingItemCount + 1'
-```
-
-| Objects | Memory limit by the rule below |
-|---|---|
-| About 3,000 | `384Mi` |
-| About 5,000 | `864Mi` |
-| About 10,000 | `1568Mi` |
-
-To size from your own cluster, watch the working set through a few hourly snapshots. Take the highest you see, from Prometheus if you run it, or from `kubectl top` while a snapshot runs.
+Watch the agent's working set for a day, through several hourly snapshots. Prometheus gives both numbers.
 
 ```sh
-# Prometheus, over the last day
-max_over_time(container_memory_working_set_bytes{namespace="setdrift", container=~"agent|gatekeeper"}[1d])
-# or by hand, every few seconds during a snapshot
-kubectl top pod -n setdrift --containers
+# the p99 working set, for the limit
+quantile_over_time(0.99, container_memory_working_set_bytes{namespace="setdrift", container="agent"}[1d])
+# the p90 working set, for the request
+quantile_over_time(0.90, container_memory_working_set_bytes{namespace="setdrift", container="agent"}[1d])
 ```
 
-Then apply the same rule the defaults use.
+Without Prometheus, run `kubectl top pod -n setdrift --containers` every few seconds while a snapshot runs and take the highest value as the p99. For the p90, take the value a few minutes after a snapshot.
 
-- Memory limit: the highest working set × 1.25 for headroom × 1.15 for variance, rounded up to a multiple of 32Mi.
-- Memory request: what the pod holds between snapshots, from `kubectl top` a few minutes after one, rounded up to 32Mi.
-- CPU limit: raise it only if snapshots take longer than you'd like. In the test, a 10k snapshot took 100 seconds at 300m, 38 at 500m and 25 at 1 CPU, with the gatekeeper at 750m.
+Then work out the new values.
 
-For a highest working set of 1,200 MiB, the limit is 1,200 × 1.25 × 1.15 = 1,725, so `1728Mi`. Add the settings to your install command, or upgrade with them.
+- Memory limit is the p99 × 1.25 for headroom × 1.15 for variance, so the p99 × 1.44, rounded up to a multiple of 32Mi.
+- Memory request is the p90, rounded up to a multiple of 32Mi.
+- CPU can stay as it is. Raise the limit only if snapshots take longer than you'd like. At 10,000 objects a snapshot took 100 seconds at 300m and 25 seconds at 1 CPU.
+
+For example, the acme cluster has 12,000 objects, a p99 of 1,300 MiB and a p90 of 80 MiB. Its limit is 1,300 × 1.44 = 1,872, so `1888Mi`, and its request is `96Mi`.
+
+The gatekeeper needs no change for a bigger cluster. Its limit already fits the largest snapshot its contract takes.
+
+### Raise the defaults
+
+For the Guarded install, upgrade with the agent's new values. The gatekeeper keeps its own.
 
 ```sh
 helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
   --namespace setdrift --reset-then-reuse-values \
-  --set resources.limits.memory=1728Mi \
-  --set resources.limits.cpu=600m
+  --set resources.limits.memory=1888Mi \
+  --set resources.requests.memory=96Mi
 ```
 
-The gatekeeper has its own settings, [`gatekeeper.resources`](settings.md#gatekeeperresources). Its memory limit already fits the largest snapshot its contract takes, so it needs no change for a bigger cluster.
+For the agent install, the settings are the same.
+
+```sh
+helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
+  --namespace setdrift --reset-then-reuse-values \
+  --set resources.limits.memory=1888Mi \
+  --set resources.requests.memory=96Mi
+```
+
+To raise the CPU limit too, add `--set resources.limits.cpu=600m`. If you install by digest, as the Guarded install with your own bucket does, write the chart as `oci://ghcr.io/setdrift/charts/setdrift-agent@$CHART_DIGEST` and drop `--version`. See [`resources`](settings.md#resources) and [`gatekeeper.resources`](settings.md#gatekeeperresources).
 
 In the Guarded install, the gatekeeper also refuses any snapshot over 64 MiB before compression. Higher limits don't change that. Leave namespaces out with [`exclude.namespaces`](settings.md#excludenamespaces) to get under it.
 
