@@ -4,6 +4,7 @@
 package redactparity_test
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -39,7 +40,7 @@ func TestBackendConfigSecretsParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, v := contract.Check(z, now)
+		_, v := contract.Check(context.Background(), z, now)
 		return v
 	}
 	if v := check(manifest); v == nil || v.Rule != "not-redacted" {

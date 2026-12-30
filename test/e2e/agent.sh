@@ -32,7 +32,7 @@ agent_images() {
   [[ -n $agent_ingest && -f $agent_ingest/Dockerfile && -f $agent_ingest/deploy/chart/Chart.yaml ]] ||
     { say "set E2E_AGENT_INGEST to the stand-in ingest's directory, with its Dockerfile and deploy/chart"; return 1; }
   [[ -d $e2e_root/cmd/agent && -f $e2e_root/deploy/agent/Dockerfile ]] || { say "this checkout has no agent to test"; return 1; }
-  command -v helm >/dev/null || { say "install helm"; return 1; }
+  type -P helm >/dev/null || { say "install helm"; return 1; }
   # checking if gcloud's docker helper is missing from PATH, if so the bin folder of the SDK is added
   if ! command -v docker-credential-gcloud >/dev/null; then
     PATH=$(gcloud info --format='value(installation.sdk_root)')/bin:$PATH
@@ -106,7 +106,8 @@ agent_pf_stop() {
 # agent_admin_up starts the port-forward to the admin API if none runs, its stderr kept in the run's work dir, and checks /healthz
 agent_admin_up() {
   if [[ -z $agent_pf ]] || ! kill -0 "$agent_pf" 2>/dev/null; then
-    kubectl --context "$context" -n "$agent_fns" port-forward svc/setdrift-facade-admin "$port:8080" >/dev/null 2>>"$work/agent/port-forward.log" &
+    # command, so $! is kubectl itself, which agent_pf_stop stops, and no deadline cuts a forward the checks still use
+    command kubectl --context "$context" -n "$agent_fns" port-forward svc/setdrift-facade-admin "$port:8080" >/dev/null 2>>"$work/agent/port-forward.log" &
     agent_pf=$!
     sleep 2
   fi

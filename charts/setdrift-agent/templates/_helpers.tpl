@@ -263,3 +263,52 @@ a collector you pin by image.tag or image.digest is yours and passes */}}
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{/* refuses a gatekeeper beside a collector older than its contract needs, the pair an agent pinned by image.tag leaves when the chart's default gatekeeper moves on
+a newer contract can refuse what an older collector leaves in, gatekeeper v0.2.1 refuses a Secret's copy in an annotation, like Rancher's and k3s's objectset.rio.cattle.io/applied, which only collectors from v0.7.0 on drop
+$needs maps each gatekeeper version that needs a newer collector to the first agent version it fits, and holds for every gatekeeper from it on until the next
+versions compare by semver, with or without the v, and a prerelease counts as its release, so v0.2.1-rc.1 needs what v0.2.1 does and agent v0.7.0-rc.1 fits it
+a gatekeeper pinned by digest is told by $digests, which maps each released digest to its version; one not listed is told by the tag beside it, as the chart's own default pins both, and passes when that tag isn't a version
+a collector pinned by image.digest alone has no version to compare and passes */}}
+{{- define "setdrift-agent.gatekeeperNeeds" -}}
+{{- $needs := list (list "0.2.1" "0.7.0") }}
+{{- $digests := dict }}
+{{- $semver := "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$" }}
+{{- $image := dig "image" dict (.Values.gatekeeper | default dict) }}
+{{- $digest := dig "digest" "" $image | toString }}
+{{- $tag := dig "tag" "" $image | toString }}
+{{- $name := $tag }}
+{{- $version := $tag }}
+{{- if $digest }}
+{{- $name = $digest }}
+{{- $version = get $digests $digest }}
+{{- if and (not $version) (regexMatch $semver $tag) }}
+{{- $name = printf "%s (%s)" $tag $digest }}
+{{- $version = $tag }}
+{{- end }}
+{{- else if and $tag (not (regexMatch $semver $tag)) }}
+{{- fail (printf "gatekeeper.image.tag %q isn't a version like v0.2.1, so the chart can't tell which agent its contract needs. Set gatekeeper.image.tag to a version, or set gatekeeper.image.digest to the gatekeeper release you want" $tag) }}
+{{- end }}
+{{- $first := "" }}
+{{- if $version }}
+{{- $core := regexReplaceAll "[-+].*$" (trimPrefix "v" $version) "" }}
+{{- range $needs }}
+{{- if ge ((semver $core).Compare (semver (index . 0))) 0 }}
+{{- $first = index . 1 }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $agentImage := .Values.image | default dict }}
+{{- $agent := dig "tag" "" $agentImage | toString }}
+{{- if and $first (not (dig "digest" "" $agentImage)) }}
+{{- if not $agent }}
+{{- $agent = .Chart.AppVersion }}
+{{- end }}
+{{- if not (regexMatch $semver $agent) }}
+{{- fail (printf "agent %q isn't a version like v%s, so the chart can't tell whether gatekeeper %s fits it. Set image.tag to v%s or newer, or set gatekeeper.image.digest to the gatekeeper release that fits your agent" $agent $first $name $first) }}
+{{- end }}
+{{- if lt ((semver (regexReplaceAll "[-+].*$" (trimPrefix "v" $agent) "")).Compare (semver $first)) 0 }}
+{{- fail (printf "gatekeeper %s needs agent v%s or newer: its contract refuses a Secret's copy in an annotation, like Rancher's objectset.rio.cattle.io/applied, which agent %s leaves in, and it would lock down. Set image.tag to v%s or newer, or set gatekeeper.image.digest to the gatekeeper release that fits agent %s" $name $first $agent $first $agent) }}
+{{- end }}
+{{- end }}
+{{- end -}}

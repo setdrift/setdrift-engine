@@ -17,8 +17,8 @@ const maxEscapeLayers = 4
 // escape matches one escape: \u0026, \U00000026 and \x26 with any number of backslashes, a run of URL-encoded bytes, or an HTML entity
 var escape = regexp.MustCompile(`\\+(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2})|(?:%[0-9a-fA-F]{2})+|&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z]{2,8});`)
 
-// unescaped undoes one layer of the escapes in s, one that stands for a control character is kept as written, so decoding never brings one into a log
-func unescaped(s string) string {
+// unescapedLayer undoes one layer of the escapes in s, one that stands for a control character is kept as written, so decoding never brings one into a log
+func unescapedLayer(s string) string {
 	// checking if theres anything an escape starts with
 	if !strings.ContainsAny(s, `\%&`) {
 		return s
@@ -56,7 +56,7 @@ func everyEncoding(s string, redact func(string) string) string {
 	out := redact(s)
 	d := out
 	for range maxEscapeLayers {
-		next := unescaped(d)
+		next := unescapedLayer(d)
 		if next == d {
 			return out
 		}
@@ -66,15 +66,15 @@ func everyEncoding(s string, redact func(string) string) string {
 		}
 	}
 	// checking if a layer is left
-	if unescaped(d) == d {
+	if unescapedLayer(d) == d {
 		return out
 	}
 	return credentialWord.ReplaceAllStringFunc(out, func(w string) string {
 		bare := w
 		for range maxEscapeLayers {
-			bare = unescaped(bare)
+			bare = unescapedLayer(bare)
 		}
-		if unescaped(bare) != bare {
+		if unescapedLayer(bare) != bare {
 			return Placeholder
 		}
 		return w

@@ -455,7 +455,7 @@ guard_delete() {
     state=$(guard_owned "$target") || return 1
     [[ $state == gone ]] && { say "already gone: $target"; return 0; }
     say "deleting $target"
-    az resource delete --subscription "$account" --ids "$target" --output none
+    E2E_CLI_DEADLINE=${E2E_CLI_DEADLINE:-1800} az resource delete --subscription "$account" --ids "$target" --output none
     ;;
   role-assignment)
     # an assignment id is the id of its scope followed by /providers/Microsoft.Authorization/roleAssignments/<name>
@@ -501,14 +501,14 @@ guard_delete() {
       return 1
     fi
     say "deleting node resource group $target"
-    az group delete --subscription "$account" --name "$target" --yes --output none
+    E2E_CLI_DEADLINE=${E2E_CLI_DEADLINE:-1800} az group delete --subscription "$account" --name "$target" --yes --output none
     ;;
   fixture-resource)
     guard_fixture_new "resource|$target" || return 1
     state=$(guard_fixture_owned "$target") || return 1
     [[ $state == gone ]] && { say "already gone: $target"; return 0; }
     say "deleting $target"
-    az resource delete --subscription "$account" --ids "$target" --output none
+    E2E_CLI_DEADLINE=${E2E_CLI_DEADLINE:-1800} az resource delete --subscription "$account" --ids "$target" --output none
     ;;
   fixture-lb-part)
     # the target is the load balancer's id, the part, rule, frontend-ip or probe, and its name, joined by |

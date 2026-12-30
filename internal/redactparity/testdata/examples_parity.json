@@ -1,0 +1,1223 @@
+{
+ "about": "Inputs the engine and ingest's secret scans must judge alike on the vendors' published example keys. quarantine is the engine gatekeeper's verdict on the manifest as it is, and collectorRedacts says whether the engine's collector replaces a value in it. Where it does, the platform never gets the value as it is, and its first layer, the collector's own list, may quarantine it. {EX0} to {EX3} are AWS's four example keys, {EXF} is {EX0} with one letter changed, {KEY} an AWS key of the same shape, {PW} a password, {B64:...} and {GZB64:...} the base64 and the base64 of gzip of what they hold. Each is filled in at test time, so no line here holds a credential.",
+ "vectors": [
+  {
+   "name": "example 0 in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "for example {EX0}, see the docs"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 0 in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "for example {EX0}, see the docs"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 0 in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "for example {EX0}, see the docs"
+     ]
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 0 in description",
+   "manifest": {
+    "apiVersion": "apiextensions.k8s.io/v1",
+    "kind": "CustomResourceDefinition",
+    "metadata": {
+     "name": "stores.shop.acme.io",
+     "namespace": ""
+    },
+    "spec": {
+     "group": "shop.acme.io",
+     "names": {
+      "kind": "Store",
+      "plural": "stores"
+     },
+     "scope": "Namespaced",
+     "versions": [
+      {
+       "name": "v1",
+       "served": true,
+       "storage": true,
+       "schema": {
+        "openAPIV3Schema": {
+         "type": "object",
+         "properties": {
+          "credsRef": {
+           "type": "object",
+           "description": "for example {EX0}, see the docs"
+          }
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 1 in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "for example {EX1}, see the docs"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 1 in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "for example {EX1}, see the docs"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 1 in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "for example {EX1}, see the docs"
+     ]
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 1 in description",
+   "manifest": {
+    "apiVersion": "apiextensions.k8s.io/v1",
+    "kind": "CustomResourceDefinition",
+    "metadata": {
+     "name": "stores.shop.acme.io",
+     "namespace": ""
+    },
+    "spec": {
+     "group": "shop.acme.io",
+     "names": {
+      "kind": "Store",
+      "plural": "stores"
+     },
+     "scope": "Namespaced",
+     "versions": [
+      {
+       "name": "v1",
+       "served": true,
+       "storage": true,
+       "schema": {
+        "openAPIV3Schema": {
+         "type": "object",
+         "properties": {
+          "credsRef": {
+           "type": "object",
+           "description": "for example {EX1}, see the docs"
+          }
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 2 in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "for example {EX2}, see the docs"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 2 in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "for example {EX2}, see the docs"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 2 in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "for example {EX2}, see the docs"
+     ]
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 2 in description",
+   "manifest": {
+    "apiVersion": "apiextensions.k8s.io/v1",
+    "kind": "CustomResourceDefinition",
+    "metadata": {
+     "name": "stores.shop.acme.io",
+     "namespace": ""
+    },
+    "spec": {
+     "group": "shop.acme.io",
+     "names": {
+      "kind": "Store",
+      "plural": "stores"
+     },
+     "scope": "Namespaced",
+     "versions": [
+      {
+       "name": "v1",
+       "served": true,
+       "storage": true,
+       "schema": {
+        "openAPIV3Schema": {
+         "type": "object",
+         "properties": {
+          "credsRef": {
+           "type": "object",
+           "description": "for example {EX2}, see the docs"
+          }
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 3 in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "for example {EX3}, see the docs"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 3 in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "for example {EX3}, see the docs"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 3 in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "for example {EX3}, see the docs"
+     ]
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 3 in description",
+   "manifest": {
+    "apiVersion": "apiextensions.k8s.io/v1",
+    "kind": "CustomResourceDefinition",
+    "metadata": {
+     "name": "stores.shop.acme.io",
+     "namespace": ""
+    },
+    "spec": {
+     "group": "shop.acme.io",
+     "names": {
+      "kind": "Store",
+      "plural": "stores"
+     },
+     "scope": "Namespaced",
+     "versions": [
+      {
+       "name": "v1",
+       "served": true,
+       "storage": true,
+       "schema": {
+        "openAPIV3Schema": {
+         "type": "object",
+         "properties": {
+          "credsRef": {
+           "type": "object",
+           "description": "for example {EX3}, see the docs"
+          }
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 0 as a data key",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "{EX0}": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 0 as an annotation key",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "{EX0}": "teal"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 1 as a data key",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "{EX1}": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 1 as an annotation key",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "{EX1}": "teal"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 2 as a data key",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "{EX2}": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 2 as an annotation key",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "{EX2}": "teal"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 3 as a data key",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "{EX3}": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example 3 as an annotation key",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "{EX3}": "teal"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example pair in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "aws_access_key_id = {EX0}\naws_secret_access_key = {EX1}"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": true
+  },
+  {
+   "name": "example as a bearer token in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "Authorization: Bearer {EX1}"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": true
+  },
+  {
+   "name": "base64 of an example line in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "{B64:id = {EX0}\n}"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example as a URL's user in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "s3://{EX0}@bucket"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example pair in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "aws_access_key_id = {EX0}\naws_secret_access_key = {EX1}"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": true
+  },
+  {
+   "name": "example as a bearer token in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "Authorization: Bearer {EX1}"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": true
+  },
+  {
+   "name": "base64 of an example line in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "{B64:id = {EX0}\n}"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example as a URL's user in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "s3://{EX0}@bucket"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example pair in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "aws_access_key_id = {EX0}\naws_secret_access_key = {EX1}"
+     ]
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": true
+  },
+  {
+   "name": "example as a bearer token in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "Authorization: Bearer {EX1}"
+     ]
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": true
+  },
+  {
+   "name": "base64 of an example line in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "{B64:id = {EX0}\n}"
+     ]
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "example as a URL's user in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "s3://{EX0}@bucket"
+     ]
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "gzip of an example line in binaryData",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "color": "teal"
+    },
+    "binaryData": {
+     "notes.gz": "{GZB64:id = {EX2}\n}"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "base64 of an example line in binaryData",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "color": "teal"
+    },
+    "binaryData": {
+     "notes": "{B64:id = {EX3}\n}"
+    }
+   },
+   "quarantine": false,
+   "collectorRedacts": false
+  },
+  {
+   "name": "a key in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "use {KEY} here"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "a key beside the example in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "aws_access_key_id = {EX0}\naws_access_key_id = {KEY}"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "a key after the example and a space in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "{EX0} {KEY}"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "a URL whose user is the example in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "https://{EX0}:{PW}@db.acme.io/shop"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "the example's shape, one letter changed, in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "aws_access_key_id = {EXF}"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "the example inside a longer key in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "aws_access_key_id = {KEY}{EX0}"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "base64 of the example and a key in data",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "notes": "{B64:id = {EX0}\nid = {KEY}\n}"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "a key in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "use {KEY} here"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "a key beside the example in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "aws_access_key_id = {EX0}\naws_access_key_id = {KEY}"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "a key after the example and a space in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "{EX0} {KEY}"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "a URL whose user is the example in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "https://{EX0}:{PW}@db.acme.io/shop"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "the example's shape, one letter changed, in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "aws_access_key_id = {EXF}"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "the example inside a longer key in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "aws_access_key_id = {KEY}{EX0}"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "base64 of the example and a key in annotation",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop",
+     "annotations": {
+      "acme.io/notes": "{B64:id = {EX0}\nid = {KEY}\n}"
+     }
+    },
+    "data": {
+     "color": "teal"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "a key in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "use {KEY} here"
+     ]
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "a key beside the example in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "aws_access_key_id = {EX0}\naws_access_key_id = {KEY}"
+     ]
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "a key after the example and a space in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "{EX0} {KEY}"
+     ]
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "a URL whose user is the example in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "https://{EX0}:{PW}@db.acme.io/shop"
+     ]
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "the example's shape, one letter changed, in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "aws_access_key_id = {EXF}"
+     ]
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "the example inside a longer key in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "aws_access_key_id = {KEY}{EX0}"
+     ]
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "base64 of the example and a key in list",
+   "manifest": {
+    "apiVersion": "shop.acme.io/v1",
+    "kind": "Store",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "spec": {
+     "notes": [
+      "teal",
+      "{B64:id = {EX0}\nid = {KEY}\n}"
+     ]
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "a key in description",
+   "manifest": {
+    "apiVersion": "apiextensions.k8s.io/v1",
+    "kind": "CustomResourceDefinition",
+    "metadata": {
+     "name": "stores.shop.acme.io",
+     "namespace": ""
+    },
+    "spec": {
+     "group": "shop.acme.io",
+     "names": {
+      "kind": "Store",
+      "plural": "stores"
+     },
+     "scope": "Namespaced",
+     "versions": [
+      {
+       "name": "v1",
+       "served": true,
+       "storage": true,
+       "schema": {
+        "openAPIV3Schema": {
+         "type": "object",
+         "properties": {
+          "credsRef": {
+           "type": "object",
+           "description": "use {KEY} here"
+          }
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "a key as a data key",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "{KEY}": "teal"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  },
+  {
+   "name": "gzip of the example and a key in binaryData",
+   "manifest": {
+    "apiVersion": "v1",
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "web",
+     "namespace": "shop"
+    },
+    "data": {
+     "color": "teal"
+    },
+    "binaryData": {
+     "notes.gz": "{GZB64:id = {EX2}\nid = {KEY}\n}"
+    }
+   },
+   "quarantine": true,
+   "collectorRedacts": true
+  }
+ ]
+}

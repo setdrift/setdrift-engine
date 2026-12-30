@@ -250,7 +250,7 @@ gt_classes_delete() {
 # gt_ns_delete takes a kubeconfig and a namespace of the run and deletes it, waiting until its gone, refusing any other namespace
 # what kubectl says goes to a raw file a failure names, kept, and removed when the delete went well
 gt_ns_delete() {
-  local kubeconfig=$1 ns=$2 out err
+  local kubeconfig=$1 ns=$2 out err secs
   [[ $ns == sd-gt-$gt_run-* ]] || { say "REFUSED: $ns isnt a namespace of run $gt_run"; return 1; }
   err=$(gt_raw "delete-$ns") || return 1
   # clearing finalizers the cases put on their own ConfigMaps, which would hold the namespace terminating, a failed read fails the delete
@@ -267,7 +267,9 @@ gt_ns_delete() {
   done
   kubectl --kubeconfig "$kubeconfig" --request-timeout=60s delete ns "$ns" --ignore-not-found --wait=false >/dev/null 2>>"$err" ||
     { say "FAILED: couldnt delete $ns, kubectl's output is in $err"; return 1; }
-  kubectl --kubeconfig "$kubeconfig" --request-timeout=60s wait --for=delete "ns/$ns" --timeout="$("$gt" deadline --delete load-balancer)s" >/dev/null 2>&1 || true
+  secs=$("$gt" deadline --delete load-balancer) || return 1
+  # the call's deadline is past the wait's own, so a slow delete is never cut and read as still there
+  E2E_CLI_DEADLINE=$((secs + 60)) kubectl --kubeconfig "$kubeconfig" --request-timeout=60s wait --for=delete "ns/$ns" --timeout="${secs}s" >/dev/null 2>&1 || true
   # checking its gone with a read that must succeed, an error, like a lost connection, is never read as gone
   out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ns "$ns" --ignore-not-found -o name 2>>"$err") || {
     say "FAILED: couldnt read whether $ns is gone, kubectl's output is in $err"

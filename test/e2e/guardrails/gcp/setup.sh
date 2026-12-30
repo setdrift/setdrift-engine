@@ -31,6 +31,11 @@ region=${REGION:-us-central1}
 sa=setdrift-guard@$project.iam.gserviceaccount.com
 build_sa=setdrift-build@$project.iam.gserviceaccount.com
 
+# e2e-lib.sh gives every gcloud call a deadline, a functions deploy takes minutes, so 900s
+# shellcheck source=../../e2e-lib.sh
+source "$here/../../e2e-lib.sh"
+e2e_bound_clis 900
+
 say() { printf '==> %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 

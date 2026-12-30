@@ -30,6 +30,8 @@ case $1 in
     # for EKS cluster.sh only creates and deletes, so the run is wrapped here and the cluster deleted however it ends
     # shellcheck source=cloud-run.sh
     source "$here/cloud-run.sh"
+    # every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+    e2e_bound_clis 120
     export E2E_CLUSTER=setdrift-e2e-split E2E_VERSION=$from
     # shellcheck disable=SC2034 # read by split-steps.sh
     distribution=eks
