@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -193,28 +192,10 @@ func (o *Overview) listed(f *snapshotv1alpha1.Finding, on string) {
 	}
 }
 
-// credentialKey matches a key that holds a credential, like password, token or authorization, and what parts it from its value, = or :, quoted or not
-// with an auth scheme after it, like Bearer, so the value after the scheme is the one taken, as in Authorization: Bearer x
-// the key can end a longer name, like db_password, apiToken or data.key, which a Secret's data or a flag can hold
-var credentialKey = regexp.MustCompile(`(?i)((?:password|passwd|token|secret|api[_-]?key|authorization|bearer|credentials?|\bkey)["']?\s*[:=]\s*["']?(?:(?:bearer|basic|token)\s+)?)([^\s"',;}\]]+)`)
-
-// credentialWord matches a flag or the Bearer scheme followed by its value after a space, as --password x and Bearer x, a flag starting a word
-var credentialWord = regexp.MustCompile(`(?i)((?:(?:^|[\s"'(=])--?[\w-]*(?:password|passwd|token|secret|api-?key)|\bbearer)\s+)([^\s"',;}\]-][^\s"',;}\]]*)`)
-
-// shownText takes a finding's wording and gives it back with each credential replaced by redact.Placeholder, the summary cuts each line to two terminal lines
-// the value after a key like password, token or authorization goes, credentialKey and credentialWord are defined above
-// then each word that reads as a credential on its own, invoking redact.HasCredential, its defined in pkg/redact/embedded.go
+// shownText takes a finding's wording and gives it back with each credential replaced by redact.Placeholder, on one line, the summary cuts each line to two terminal lines
+// invoking redact.Message, its defined in pkg/redact/message.go, it fails closed, a line that names a credential-like key, flag or auth scheme loses the rest after it
 func shownText(msg string) string {
-	msg = credentialKey.ReplaceAllString(msg, "${1}"+redact.Placeholder)
-	msg = credentialWord.ReplaceAllString(msg, "${1}"+redact.Placeholder)
-	words := strings.Fields(msg)
-	// going through each word, without the punctuation around it
-	for i, w := range words {
-		if redact.HasCredential(strings.Trim(w, `"',;:()[]{}`)) {
-			words[i] = redact.Placeholder
-		}
-	}
-	return strings.Join(words, " ")
+	return strings.Join(strings.Fields(redact.Message(msg)), " ")
 }
 
 // incompleteMarkdown builds README.md's section on what the export lacks, empty when it lacks nothing

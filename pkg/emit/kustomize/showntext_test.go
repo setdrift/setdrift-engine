@@ -1,6 +1,7 @@
 package kustomize
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -8,13 +9,18 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// check that shownText replaces a credential in a cluster's error, alone, quoted or after a key, and keeps the rest
+// check that shownText replaces a credential in a cluster's error, alone or after a key, keeps what comes before, and fails closed after a key, dropping the rest of the line
 func TestShownText(t *testing.T) {
 	// fake values, put together so no scanner reads them as real ones
 	token, key := "ghp_"+"A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8", "AKIA"+"QX4TZ7NMB2LK9WPD"
 	got := shownText(`conversion webhook failed: token=` + token + ` key "` + key + `", ok`)
-	if strings.Contains(got, token) || strings.Contains(got, key) || strings.Count(got, redact.Placeholder) != 2 || !strings.HasPrefix(got, "conversion webhook failed:") {
-		t.Errorf("shownText = %q", got)
+	if got != "conversion webhook failed: token="+redact.Placeholder {
+		t.Errorf("after a key: shownText = %q", got)
+	}
+	// checking a credential alone, with no key, is replaced and the words around it kept
+	got = shownText(`conversion webhook failed: sent ` + key + ` back, ok`)
+	if got != "conversion webhook failed: sent "+redact.Placeholder+" back, ok" {
+		t.Errorf("alone: shownText = %q", got)
 	}
 }
 
@@ -32,6 +38,22 @@ func TestShownTextAfterKeys(t *testing.T) {
 		`got passwd: made-up-4, token='made-up-5' apiKey=made-up-6`: "made-up-4 made-up-5 made-up-6",
 		`retry with secret=made-up-7; authorization="made-up-8"`:    "made-up-7 made-up-8",
 		`the header was Bearer made-up-9`:                           "made-up-9",
+		// the forms that got through a word-by-word search, a value split across words, a YAML block, URL-encoded, Go-escaped JSON, Negotiate and Digest, more flags and headers
+		`webhook said password: made up value`:                                                     "made up value",
+		"webhook sent:\n  password: |\n    made-up-10\n    made-up-11":                             "made-up-10 made-up-11",
+		"webhook sent:\n  token: >-\n    made-up-12":                                               "made-up-12",
+		`Post "https://audit.shop.svc/?password%3Dmade-up-13"`:                                     "made-up-13",
+		`header Authorization%3A%20Bearer%20made-up-14`:                                            "made-up-14",
+		`webhook said {\"password\":\"made-up-15\"}`:                                               "made-up-15",
+		`sent Negotiate YIIGmadeup16== back`:                                                       "YIIGmadeup16==",
+		`sent Digest username="shop", response="made-up-17"`:                                       "made-up-17",
+		`exec: tool --token -made-up-18`:                                                           "made-up-18",
+		`exec: tool --pass made-up-19 and --auth made-up-20`:                                       "made-up-19 made-up-20",
+		`exec: mysql -p made-up-21`:                                                                "made-up-21",
+		`config had client_secret made-up-22 and private_key made-up-23`:                           "made-up-22 made-up-23",
+		`header X-Auth made-up-24`:                                                                 "made-up-24",
+		`header Cookie: session=made-up-25`:                                                        "made-up-25",
+		"webhook echoed " + base64.StdEncoding.EncodeToString([]byte(`{"password":"made-up-26"}`)): base64.StdEncoding.EncodeToString([]byte(`{"password":"made-up-26"}`)),
 	} {
 		got := shownText(msg)
 		for _, l := range strings.Fields(leak) {
