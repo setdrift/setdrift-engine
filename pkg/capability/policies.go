@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/version"
 
 	"setdrift.io/setdrift-engine/pkg/netpolicy"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"sigs.k8s.io/yaml"
 )
 
@@ -392,7 +393,7 @@ func (r EngineRange) problem() string {
 	}
 	if r.SettingOffBefore != "" {
 		if _, err := version.ParseSemantic(r.SettingOffBefore); err != nil {
-			return fmt.Sprintf("has a version that doesn't parse, %q: %v", r.SettingOffBefore, err)
+			return fmt.Sprintf("has a version that doesn't parse, %q: %s", r.SettingOffBefore, redact.Scrub(err))
 		}
 	}
 	var vs []*version.Version
@@ -404,7 +405,7 @@ func (r EngineRange) problem() string {
 		}
 		v, err := version.ParseSemantic(s)
 		if err != nil {
-			return fmt.Sprintf("has a version that doesn't parse, %q: %v", s, err)
+			return fmt.Sprintf("has a version that doesn't parse, %q: %s", s, redact.Scrub(err))
 		}
 		vs = append(vs, v)
 	}

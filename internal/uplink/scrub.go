@@ -1,5 +1,5 @@
 // gives a request's error in SetDrift's own words, so no byte a server or a proxy sent reaches a log, health or the terminal
-// once pkg/redact's Scrub (#520) is on main with this, the two fold together: this names the class, Scrub stays for text SetDrift doesn't write
+// a scrubbed error is SetDrift's own text to errclass.Replace, so the uplink's logs and redact.ErrorText keep its class rather than its type alone
 
 package uplink
 
@@ -17,26 +17,42 @@ import (
 	"slices"
 	"sync"
 	"syscall"
+
+	"setdrift.io/setdrift-engine/internal/errclass"
 )
 
 // sentinels are the errors a scrubbed error still answers errors.Is for, none of them holds text from outside
 var sentinels = []error{context.DeadlineExceeded, context.Canceled, io.EOF, io.ErrUnexpectedEOF, syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.EPIPE}
 
 // scrubbed is an error rewritten in SetDrift's own words, it keeps only the sentinels and whether it was a timeout, never the error it came from
+// it answers errors.Is for its sentinels by Is rather than Unwrap, so errclass.Replace takes it as one error of SetDrift's own words, not a wrapper of texts it doesn't hold
 type scrubbed struct {
 	text    string
 	is      []error
 	timeout bool
 }
 
-func (e *scrubbed) Error() string   { return e.text }
-func (e *scrubbed) Unwrap() []error { return e.is }
+func (e *scrubbed) Error() string { return e.text }
+
+// Is tells if target is one of the sentinels it keeps
+func (e *scrubbed) Is(target error) bool {
+	for _, s := range e.is {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *scrubbed) Timeout() bool   { return e.timeout }
 func (e *scrubbed) Temporary() bool { return false }
 
-// ServerError takes a request's error and gives back its method, the URL asked for and a named class, nil for nil
+// OwnText says the error's text is SetDrift's own words, a request's method and host and a class this file wrote, so errclass.Replace keeps it
+func (e *scrubbed) OwnText() {}
+
+// ServerError takes a request's error and gives back its method, the host asked and a named class, nil for nil
 // net/http, textproto, http2, tls and x509 quote status lines, headers, trailers, GOAWAY data and certificate names in their errors, so none of their text is kept
-// the URL is kept, so its only for a client that follows no redirect, one that does takes ErrorClass instead
+// the host is kept, so its only for a client that follows no redirect, one that does takes ErrorClass instead
 func ServerError(err error) error {
 	if err == nil {
 		return nil
@@ -48,7 +64,10 @@ func ServerError(err error) error {
 	out := &scrubbed{text: ErrorClass(err)}
 	var ue *url.Error
 	if errors.As(err, &ue) {
-		out.text = fmt.Sprintf("%s %q: %s", ue.Op, ue.URL, out.text)
+		// invoking errclass.URL for the method and the host alone, never the URL's path, query or userinfo, with the class for what the request's error wraps, its defined in internal/errclass/errclass.go
+		named := *ue
+		named.Err = errors.New(out.text)
+		out.text = errclass.URL(&named, errclass.Network)
 	}
 	for _, s := range sentinels {
 		if errors.Is(err, s) {
@@ -75,11 +94,11 @@ func ErrorClass(err error) string {
 	)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return context.DeadlineExceeded.Error()
+		return "context deadline exceeded"
 	case errors.Is(err, context.Canceled):
-		return context.Canceled.Error()
+		return "context canceled"
 	case errors.As(err, &proxy):
-		return proxy.Error()
+		return fmt.Sprintf("the proxy answered CONNECT with %d", int(proxy))
 	case errors.As(err, &dns):
 		return "the name didn't resolve"
 	case errors.Is(err, syscall.ECONNREFUSED):

@@ -228,7 +228,7 @@ func TestDeadlinePassedBeforeTimer(t *testing.T) {
 	in = &Ingest{URL: "https://ingest.acme.test", TokenFile: tokenFile, plain: answer(`{"certificate":"acme-token`),
 		Fingerprint: func(context.Context) (string, error) { return "kube-system-uid", nil }}
 	err = in.enroll(ctx, &State{Key: key})
-	if !errors.Is(err, ErrSpentToken) || !strings.Contains(err.Error(), "deadline exceeded") || strings.Contains(err.Error(), "acme-token") {
+	if !errors.Is(err, ErrSpentToken) || !strings.Contains(err.Error(), "couldn't be read: timeout") || strings.Contains(err.Error(), "acme-token") {
 		t.Errorf("enrollment: want a spent token for the deadline that quotes nothing, got %v", err)
 	}
 }
@@ -322,7 +322,7 @@ func TestEnrollDeadline(t *testing.T) {
 	in := &Ingest{URL: "https://ingest.acme.test", TokenFile: tokenFile, plain: c,
 		Fingerprint: func(context.Context) (string, error) { return "kube-system-uid", nil }}
 	err = in.enroll(ctx, &State{Key: key})
-	if !errors.Is(err, ErrSpentToken) || !strings.Contains(err.Error(), "deadline exceeded") {
+	if !errors.Is(err, ErrSpentToken) || !strings.Contains(err.Error(), "couldn't be read: timeout") {
 		t.Fatalf("want a spent token for the deadline, got %v", err)
 	}
 	if strings.Contains(err.Error(), "enrollment JSON") || strings.Contains(err.Error(), "acme-token") {

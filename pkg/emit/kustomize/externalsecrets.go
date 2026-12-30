@@ -17,6 +17,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -491,7 +492,7 @@ func marshalYAML(v any) string {
 	// checking if v failed to encode
 	if err := enc.Encode(v); err != nil {
 		// v is one of this file's structs of strings so it always encodes, a failure is a bug
-		panic(fmt.Sprintf("kustomize: marshalYAML: %v", err))
+		panic("kustomize: marshalYAML: " + redact.Scrub(err))
 	}
 	return b.String()
 }

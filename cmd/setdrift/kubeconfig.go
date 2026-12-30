@@ -235,6 +235,8 @@ func explainUnreachable(err error, contextName, host string) error {
 	if errors.As(err, &ue) {
 		cause = ue.Err
 	}
+	// the request's own error's text, only searched for client-go's fixed words for a credential plugin, never given back
+	causeText := cause.Error()
 	// checking which kind of failure it is, rejected credentials, a refusal, another answer, a credential plugin, dns, a timeout, a refused connection or a certificate
 	// invoking capitalize where the check starts a sentence, its defined below
 	switch {
@@ -247,9 +249,9 @@ func explainUnreachable(err error, contextName, host string) error {
 		code := int(status.Status().Code)
 		return fmt.Errorf("can't reach the API server of context %s at %s: it answered %d %s; %s", contextName, host, code, http.StatusText(code), check)
 	// client-go puts this in front of a credential plugin's failure, an answer's error never starts with it
-	case strings.HasPrefix(cause.Error(), "getting credentials: "):
+	case strings.HasPrefix(causeText, "getting credentials: "):
 		// checking if the credential plugin isnt installed, if so the error names it and where to get it
-		if m := missingExec.FindStringSubmatch(cause.Error()); m != nil {
+		if m := missingExec.FindStringSubmatch(causeText); m != nil {
 			return fmt.Errorf("context %s gets its credentials by running `%s`, which is not installed or not on your PATH. "+
 				"Install it (for EKS the AWS CLI, for AKS kubelogin, for GKE gke-gcloud-auth-plugin), then %s", contextName, m[1], check)
 		}

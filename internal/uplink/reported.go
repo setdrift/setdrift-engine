@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/errclass"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 )
 
@@ -59,7 +60,8 @@ func (in *Ingest) Reported(ctx context.Context) []agentprotocol.ReportedValue {
 // errorText gives an error's text for a log line, what a server sent cut out of it, and left out whole when HasCredential knows it as a credential
 // without a credential check the text is left out too, with a sentence that says so
 func (in *Ingest) errorText(err error) string {
-	text := CutQuoted(err.Error())
+	// invoking errclass.Replace first, so a Go error from the network is its class and host alone, its defined in internal/errclass/errclass.go
+	text := CutQuoted(errclass.Replace(err, errclass.Network))
 	if in.HasCredential == nil {
 		return "(an error, left out because no credential check is set)"
 	}

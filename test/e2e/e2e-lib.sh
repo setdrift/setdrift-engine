@@ -282,6 +282,7 @@ e2e_cleanup_begins() {
   set +e
   trap - EXIT
   trap '' INT TERM
+  if [[ -n ${e2e_watchdog_pid:-} ]]; then kill -TERM "$e2e_watchdog_pid" 2>/dev/null; e2e_watchdog_pid=""; fi
   say "cleaning up, ctrl-c is ignored until it ends so nothing is left billing"
 }
 
@@ -301,14 +302,85 @@ e2e_eks_nlb_class() {
   if [[ -z $auto && -n $lbc ]]; then echo service.k8s.aws/nlb; else echo eks.amazonaws.com/nlb; fi
 }
 
-# e2e_eks_ebs_provisioner takes an EKS context and prints the EBS provisioner the cluster runs, and fails when it cant be read
+# e2e_eks_ebs_provisioner takes an EKS context and prints the EBS provisioner the cluster runs, the one whose CSIDriver it has
 # EKS Auto Mode runs ebs.csi.eks.amazonaws.com, a cluster with a managed node group and the EBS CSI driver, like the standing fixture
-# sd-aws-fixture-eks, runs ebs.csi.aws.com, the driver's CSIDriver, with no Auto Mode NodeClass CRD, tells the second
+# sd-aws-fixture-eks, runs ebs.csi.aws.com, it never guesses, so it fails when a CSIDriver cant be read, when the cluster has neither,
+# and when it has both, since then which one serves the run's nodes cant be told
 e2e_eks_ebs_provisioner() {
-  local auto csi
-  auto=$(kubectl --context "$1" --request-timeout=20s get crd nodeclasses.eks.amazonaws.com --ignore-not-found -o name) || return 1
-  csi=$(kubectl --context "$1" --request-timeout=20s get csidriver ebs.csi.aws.com --ignore-not-found -o name) || return 1
-  if [[ -z $auto && -n $csi ]]; then echo ebs.csi.aws.com; else echo ebs.csi.eks.amazonaws.com; fi
+  local d out found=()
+  for d in ebs.csi.aws.com ebs.csi.eks.amazonaws.com; do
+    out=$(kubectl --context "$1" --request-timeout=20s get csidriver "$d" --ignore-not-found -o name) || { say "couldn't read the CSIDriver $d of $1"; return 1; }
+    [[ -z $out ]] || found+=("$d")
+  done
+  case ${#found[@]} in
+    1) echo "${found[0]}" ;;
+    0) say "$1 has no EBS CSIDriver, neither ebs.csi.aws.com nor ebs.csi.eks.amazonaws.com, so no claim of the run would be bound"; return 1 ;;
+    *) say "$1 has both EBS CSIDrivers, so which one serves the run's nodes can't be told"; return 1 ;;
+  esac
+}
+
+# e2e_claims_bound takes a context, a namespace and claim names, and succeeds when each of them is Bound
+e2e_claims_bound() {
+  local ctx=$1 ns=$2 c phase
+  shift 2
+  for c in "$@"; do
+    phase=$(kubectl --context "$ctx" --request-timeout=20s -n "$ns" get pvc "$c" -o jsonpath='{.status.phase}') || return 1
+    [[ $phase == Bound ]] || return 1
+  done
+}
+
+# e2e_deadline takes a command and runs it with a wall-clock limit of E2E_CLI_DEADLINE seconds, 120 by default, so a hung cloud call
+# can't hold the run, the command fails when the limit cuts it, and it fails before running it when neither timeout nor gtimeout is there
+# timeout runs a program in a process of its own, so a shell function, which only a test's stand-in for a cloud CLI is, runs as it is
+e2e_deadline() {
+  local t rc=0 limit=${E2E_CLI_DEADLINE:-120}
+  if [[ $(type -t "$1") == function ]]; then "$@"; return; fi
+  t=$(command -v timeout || command -v gtimeout) || { say "neither timeout nor gtimeout is installed, so $1 can't be given a deadline"; return 1; }
+  "$t" -k 10 "$limit" "$@" || rc=$?
+  # 124 is timeout's status when it stopped the command, 137 when it had to kill it
+  if ((rc == 124 || rc == 137)); then say "FAILED: $1 took over ${limit}s and was stopped: $(printf '%s ' "$@" | cut -c1-100)"; fi
+  return "$rc"
+}
+
+# e2e_watchdog takes a number of seconds and, past it, ends the run the way a ctrl-c would, so its cleanup trap still runs the sweep and the down
+# it stops what the run is waiting on first, every process under the script, since bash runs a trap only once the command it waits on ends
+# e2e_cleanup_begins stops the watchdog, so it never cuts a cleanup
+e2e_watchdog() {
+  local main=$$
+  (
+    trap 'exit 0' TERM
+    sleep "$1" &
+    wait $!
+    say "FAILED: the run passed its limit of $1s, stopping it, its cleanup still runs"
+    kill -TERM "$main" 2>/dev/null
+    # the watchdog's own process id, which bash 3.2, which macOS ships, has no BASHPID for
+    e2e_kill_tree "$main" "$(exec sh -c 'echo "$PPID"')"
+  ) &
+  e2e_watchdog_pid=$!
+}
+
+# e2e_tree takes a process id and the id of a process to spare, and prints the ids of every process under the first, deepest first,
+# but the spared one and its own
+e2e_tree() {
+  local c
+  for c in $(pgrep -P "$1"); do
+    [[ $c == "$2" ]] && continue
+    e2e_tree "$c" "$2"
+    echo "$c"
+  done
+  return 0
+}
+
+# e2e_kill_tree takes a process id and the id of a process to spare, and stops every process under the first, see e2e_tree,
+# with TERM, then E2E_KILL_GRACE seconds later, 10 by default, with KILL for any still going, like a shell script that defers TERM
+e2e_kill_tree() {
+  local pids p
+  pids=$(e2e_tree "$1" "$2")
+  [[ -n $pids ]] || return 0
+  for p in $pids; do kill -TERM "$p" 2>/dev/null; done
+  sleep "${E2E_KILL_GRACE:-10}"
+  for p in $pids; do kill -KILL "$p" 2>/dev/null; done
+  return 0
 }
 
 # e2e_resolves takes a host name and succeeds when it resolves, through the system resolver kubectl uses

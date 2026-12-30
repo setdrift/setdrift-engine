@@ -1,0 +1,21 @@
+# the manifest case lb/eks-idle-to-aks applies on the source, in its own namespace
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: "external"
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
+    service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"
+    service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-80: "tcp.idle_timeout.seconds=600"
+spec:
+  type: LoadBalancer
+  selector:
+    app: shop
+  ports:
+    - port: 80
+      targetPort: 8080
+      protocol: TCP
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

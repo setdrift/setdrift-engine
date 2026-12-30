@@ -65,7 +65,7 @@ func TestLinksNothingOfTheCollector(t *testing.T) {
 		t.Fatalf("go list: %v", err)
 	}
 	const engine = "setdrift.io/setdrift-engine/"
-	ours := []string{"cmd/gatekeeper", "internal/deadline", "internal/gatekeeper", "internal/gatekeeper/contract", "internal/memlimit", "internal/uplink", "internal/version",
+	ours := []string{"cmd/gatekeeper", "internal/deadline", "internal/errclass", "internal/gatekeeper", "internal/gatekeeper/contract", "internal/memlimit", "internal/uplink", "internal/version",
 		"pkg/agentprotocol", "pkg/snapshot/seal", "pkg/snapshot/v1alpha1"}
 	modules := []string{"github.com/klauspost/compress", "github.com/spf13/pflag", "google.golang.org/protobuf"}
 	deps := strings.Fields(string(out))

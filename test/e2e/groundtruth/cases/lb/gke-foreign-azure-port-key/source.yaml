@@ -1,0 +1,18 @@
+# the manifest case lb/gke-foreign-azure-port-key applies on the source, in its own namespace
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop
+  annotations:
+    service.beta.kubernetes.io/port_80_health-probe_protocol: "tcp"
+spec:
+  type: LoadBalancer
+  selector:
+    app: shop
+  ports:
+    - port: 80
+      targetPort: 8080
+      protocol: TCP
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

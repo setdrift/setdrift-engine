@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -18,6 +19,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/errclass"
 )
 
 // check that each kind of failure keeps its class, its sentinel and whether it timed out, and none of the error's text
@@ -49,8 +52,12 @@ func TestServerError(t *testing.T) {
 		{secret, "the request failed, or the answer isn't valid HTTP", nil, false},
 	} {
 		got := ServerError(&url.Error{Op: "Post", URL: "https://ingest.acme.test/v1/health", Err: c.err})
-		if want := `Post "https://ingest.acme.test/v1/health": ` + c.class; got.Error() != want {
+		if want := `Post ingest.acme.test: ` + c.class; got.Error() != want {
 			t.Errorf("got %q, want %q", got, want)
+		}
+		// checking that errclass.Replace keeps the class, as the uplink's logs and redact.ErrorText print it
+		if kept := errclass.Replace(fmt.Errorf("health: %w", got), errclass.Network); kept != "health: "+got.Error() {
+			t.Errorf("%s: errclass.Replace gave %q", c.class, kept)
 		}
 		if c.is != nil && !errors.Is(got, c.is) {
 			t.Errorf("%s: lost %v", c.class, c.is)
@@ -127,6 +134,15 @@ func TestIdleBytesNeverLogged(t *testing.T) {
 	log.Print("an ordinary line")
 	if got := out.String(); strings.Contains(got, marker) || !strings.Contains(got, "what the server sent, left out") || !strings.Contains(got, "an ordinary line") {
 		t.Errorf("got %q", got)
+	}
+}
+
+// check the uplink's log text keeps a request's method, host and class of failure, never a made-up credential in its URL
+func TestErrorTextNoURL(t *testing.T) {
+	in := &Ingest{HasCredential: func(string) bool { return false }}
+	err := &url.Error{Op: "Get", URL: "https://ingest.acme.test/v1/reported?token=made-up-up-1", Err: &net.DNSError{Err: "made-up-up-2", Name: "ingest.acme.test"}}
+	if got := in.errorText(err); got != "Get ingest.acme.test: dns" {
+		t.Errorf("errorText = %q", got)
 	}
 }
 
