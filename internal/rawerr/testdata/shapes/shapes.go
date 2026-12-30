@@ -8,11 +8,19 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net/url"
 	"os"
+	"os/exec"
 	"strings"
+
+	"github.com/aws/smithy-go"
 
 	"github.com/go-logr/logr"
 	"github.com/spf13/cobra"
+	"go.yaml.in/yaml/v3"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/klog/v2"
 )
 
@@ -157,6 +165,78 @@ func shapes(err error, e *apiErr, l *slog.Logger, lr logr.Logger, cmd *cobra.Com
 	_ = []error{err}
 	var q io.Reader = &quiet{err}
 	_ = q
+}
+
+// logsInside logs what it wraps from its own Error method
+type logsInside struct{ inner error }
+
+// Error logs, so nothing in it is taken as its text alone
+func (e logsInside) Error() string {
+	log.Println(e.inner)                    // want 60 a log inside an Error method
+	_, _ = fmt.Fprintln(os.Stderr, e.inner) // want 61 a print inside an Error method
+	s := e.inner.Error()                    // want 62 an Error method that prints gets no leave
+	fmt.Println(s)
+	return "x"
+}
+
+// handsOn hands the text of what it wraps to another function
+type handsOn struct{ inner error }
+
+// report stands in for a function that logs a string
+func report(string) {}
+
+// Error gives the text away
+func (e handsOn) Error() string {
+	report(e.inner.Error()) // want 63 an Error method that hands the text on
+	return "x"
+}
+
+// composes only builds its own text
+type composes struct{ inner error }
+
+// Error builds its text every way, none of them printed
+func (e composes) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "a %v", e.inner)
+	b.WriteString(e.inner.Error())
+	s := e.inner.Error()
+	return b.String() + s + fmt.Sprintf("%s %v", e.inner.Error(), e.inner) + strings.TrimSpace(e.inner.Error()) + fmt.Errorf("x: %w", e.inner).Error()
+}
+
+// stringer is an interface an error can be asserted to
+type stringer interface{ String() string }
+
+// raw is each way of reading the text an error carries beside its Error method
+func raw(err error, fe *field.Error, te *yaml.TypeError, se *apierrors.StatusError, st apierrors.APIStatus, ue *url.Error, ee *exec.ExitError, ae smithy.APIError, s metav1.Status) []string {
+	var out []string
+	out = append(out, se.ErrStatus.Message)        // want 64 the status error's message
+	out = append(out, st.Status().Message)         // want 65 the API status's message
+	out = append(out, ue.URL)                      // want 66 a request error's URL
+	out = append(out, string(ee.Stderr))           // want 67 a command's stderr
+	out = append(out, ae.ErrorMessage())           // want 68 the AWS error's message
+	out = append(out, s.String())                  // want 69 the whole status as text
+	out = append(out, s.Details.Causes[0].Message) // want 70 a cause's message
+	out = append(out, err.(stringer).String())     // want 71 an asserted Stringer
+	fmt.Println(s)                                 // want 72 the status printed
+	fmt.Println(se.ErrStatus)                      // want 73 the status error's status printed
+	if v, ok := err.(stringer); ok {
+		out = append(out, v.String()) // want 74 a variable a type assertion filled
+		fmt.Println(v)                // want 75 printed
+	}
+	switch v := err.(type) {
+	case stringer:
+		out = append(out, v.String()) // want 76 a type switch's variable
+	}
+	if v, ok := errors.AsType[*url.Error](err); ok {
+		out = append(out, v.URL) // want 77 errors.AsType
+	}
+	out = append(out, te.Errors...) // want 78 a yaml error's list of messages
+	fmt.Println(fe.BadValue)        // want 79 the value a field error holds
+	// a field thats not text, or set rather than read, is left
+	_ = s.Code
+	_ = ue.Timeout()
+	s.Message = "shop"
+	return out
 }
 
 // Copyright The SetDrift Authors

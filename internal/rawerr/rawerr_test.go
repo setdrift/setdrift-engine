@@ -44,8 +44,8 @@ func TestShapes(t *testing.T) {
 			wanted[line] = m[1]
 		}
 	}
-	if len(wanted) < 14 {
-		t.Fatalf("testdata has %d shapes, want at least 14", len(wanted))
+	if len(wanted) < 79 {
+		t.Fatalf("testdata has %d shapes, want at least 79", len(wanted))
 	}
 	got := map[int]bool{}
 	for _, fd := range found {
@@ -82,12 +82,45 @@ var allowed = map[string]allow{
 	"cmd/setdrift/kubeconfig.go explainUnreachable: Error() of an error": {1, "only searched for fixed words, never given back"},
 	// reads the line number the YAML parser's text starts with, only the number is given back
 	"cmd/setdrift/snapshotscan.go parseLine: Error() of an error": {1, "reads the line number alone"},
+
+	// the scrubbers themselves, which read an error's text to make it safe, pinned by TestScrubReviewForms, TestEncodedSecretsHidden, TestErrorTextStatus, TestRefusedBy and TestEndlessChain
+	"internal/errclass/errclass.go URLKept: the field Op of net/url.Error":                                {2, "the method, kept only as a plain word"},
+	"internal/errclass/errclass.go URLKept: the field URL of net/url.Error":                               {1, "parsed for its host alone"},
+	"internal/errclass/errclass.go kept.form: Error() of an error":                                        {2, "the words Replace keeps, each checked"},
+	"internal/errclass/errclass.go spans: Error() of an error":                                            {2, "finds where each wrapped error's text is"},
+	"internal/errclass/errclass.go wrapped: an error given to slices.DeleteFunc as S":                     {1, "drops nils from the wrapped errors"},
+	"internal/errclass/errclass.go words: an error given to reflect.TypeOf as any":                        {1, "reads the type's package"},
+	"internal/errclass/errclass.go typeName: an error given to reflect.TypeOf as any":                     {1, "the type's name alone"},
+	"internal/errclass/errclass.go requestURLs: the field URL of net/url.Error":                           {2, "taken out of the words"},
+	"internal/errclass/errclass.go class: the field Op of net.OpError":                                    {1, "compared with dial"},
+	"internal/errclass/errclass.go host: the field URL of net/url.Error":                                  {1, "parsed for its host alone"},
+	"internal/errclass/errclass.go host: the field Name of net.DNSError":                                  {1, "the host looked up, kept by design"},
+	"pkg/redact/cloudtext.go awsText: the field ServiceID of github.com/aws/smithy-go.OperationError":     {1, "the SDK's own name for the service"},
+	"pkg/redact/cloudtext.go awsText: the field OperationName of github.com/aws/smithy-go.OperationError": {1, "the SDK's own name for the operation"},
+	"pkg/redact/errtext.go statusText: the field Message of k8s.io/apimachinery/pkg/apis/meta/v1.Status":  {1, "only the API server's own sentences are read from it"},
+	"pkg/redact/errtext.go statusClass: the field Message of k8s.io/apimachinery/pkg/apis/meta/v1.Status": {1, "only searched for fixed words"},
+	"pkg/redact/parse.go ParseLine: Error() of an error":                                                  {1, "reads the line number alone"},
+
+	// SetDrift's own words or a fixed answer, each pinned by the test named
+	"pkg/azureinventory/arm.go tokenError.DescribeError: the field ErrorCode of github.com/Azure/azure-sdk-for-go/sdk/azcore/internal/exported.ResponseError": {1, "CloudText keeps a plain code alone, TestTokenFailurePrintsNoText"},
+	"internal/text/keytemplate.go ParseKeyTemplate: Error() of an error":                                                                                      {1, "the parser's words about the user's own template, a credential in them taken out, TestKeyTemplateErrorHidesCredential"},
+	"pkg/collect/access.go Identity: Error() of an error":                                                                                                     {1, "the user name a refusal names, never the rest, TestIdentityTakesTheNameAlone"},
+	"pkg/collect/kbuild/kbuild.go buildOne: Error() of an error":                                                                                              {1, "matched for a fixed kind of failure, TestBuildErrorTakesNoText"},
+	"pkg/collect/kbuild/kbuild.go BuildError: Error() of an error":                                                                                            {1, "matched for a fixed kind of failure, TestBuildErrorTakesNoText"},
+	"pkg/collect/kbuild/kbuild.go failure: Error() of an error":                                                                                               {1, "compared with the package's own sentinel, TestBuildErrorTakesNoText"},
+	"pkg/collect/kbuild/offline.go offlineError.Is: Error() of an error":                                                                                      {1, "compared with kustomize's fixed words, TestOfflineErrorIsHTTP"},
+	"pkg/collect/kbuild/offline.go noGitFound: Error() of an error":                                                                                           {1, "searched for fixed words, TestOfflineNoGit"},
+	"pkg/verify/dryrun.go explainApplyError: Error() of an error":                                                                                             {1, "searched for fixed words, the answer is fixed, TestExplainApplyErrorTakesNoText"},
+
+	// the URL hideRequestURL takes out, and the host a lookup failed for
+	"cmd/setdrift/kubeconfig.go hideRequestURL: the field URL of net/url.Error":     {2, "taken out of the words, TestScrubReviewForms"},
+	"cmd/setdrift/kubeconfig.go explainUnreachable: the field Name of net.DNSError": {1, "the host looked up, kept by design"},
 }
 
-// scope is what TestNoRawErrorText checks, the binaries, the in-cluster agent, the gatekeeper and the uplink
-var scope = []string{"./cmd/...", "./internal/agent/...", "./internal/gatekeeper/...", "./internal/uplink/..."}
+// scope is what TestNoRawErrorText checks, every package of the module, wherever the code that sends an error sits
+var scope = []string{"./..."}
 
-// check the scope reaches each binary and each in-cluster package, so taking one out fails here
+// check the scope reaches each binary, in-cluster package and public package, so taking one out fails here
 func TestScope(t *testing.T) {
 	cmd := exec.Command("go", append([]string{"list"}, scope...)...)
 	cmd.Dir = root(t)
@@ -95,14 +128,14 @@ func TestScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"cmd/agent", "cmd/gatekeeper", "cmd/setdrift", "internal/agent", "internal/gatekeeper", "internal/gatekeeper/contract", "internal/uplink"} {
+	for _, p := range []string{"cmd/agent", "cmd/gatekeeper", "cmd/setdrift", "internal/agent", "internal/gatekeeper", "internal/gatekeeper/contract", "internal/uplink", "pkg/translate", "pkg/profile", "pkg/redact"} {
 		if !strings.Contains(string(out), "setdrift.io/setdrift-engine/"+p+"\n") {
 			t.Errorf("scope leaves out %s", p)
 		}
 	}
 }
 
-// check no non-test file of the binaries, the agent, the gatekeeper or the uplink turns an error into text as it is
+// check no non-test file of the module turns an error into text as it is
 // each error printed, logged, written or sent goes through redact.Scrub, redact.ErrorText or errclass.Replace, so what an API server, a webhook or the network sent never reaches stdout, stderr, a log or a file
 func TestNoRawErrorText(t *testing.T) {
 	found, err := Check(root(t), scope...)
@@ -115,6 +148,21 @@ func TestNoRawErrorText(t *testing.T) {
 	}
 	for _, key := range stale {
 		t.Errorf("allowed %s is no longer found, take it off", strconv.Quote(key))
+	}
+}
+
+// check each test an allowed place says pins it is there
+func TestAllowedPinned(t *testing.T) {
+	out, err := exec.Command("git", "-C", root(t), "grep", "-h", "^func Test", "--untracked", "--", "*_test.go").Output()
+	if err != nil {
+		t.Skip("no git")
+	}
+	for key, a := range allowed {
+		for _, name := range regexp.MustCompile(`\bTest\w+`).FindAllString(a.why, -1) {
+			if !strings.Contains(string(out), "func "+name+"(") {
+				t.Errorf("%s is pinned by %s, which isnt there", key, name)
+			}
+		}
 	}
 }
 

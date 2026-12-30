@@ -1225,17 +1225,20 @@ type acrossError struct {
 }
 
 // Error says the list across namespaces failed part way, and why, invoking redact.ErrorText for the class of the later page's error, never its text, its defined in pkg/redact/errtext.go
-func (e *acrossError) Error() string {
+func (e *acrossError) Error() string { return e.text() }
+
+// text is the error's own words and the class of the later page's error
+func (e *acrossError) text() string {
 	return "listing across the requested namespaces failed after the first page: " + redact.ErrorText(e.err)
 }
 
 // DescribeError is Error, so redact.ErrorText keeps the wording and not just the status
-func (e *acrossError) DescribeError() string { return e.Error() }
+func (e *acrossError) DescribeError() string { return e.text() }
 
 // Status makes it an API server answer, which kube.IsObjectError looks for
 // an unavailable API and a missing type keep their codes, so the type is unread for the same reason as from a first page, anything else, a refusal too, is code 500, an error
 func (e *acrossError) Status() metav1.Status {
-	st := metav1.Status{Status: metav1.StatusFailure, Code: http.StatusInternalServerError, Message: e.Error()}
+	st := metav1.Status{Status: metav1.StatusFailure, Code: http.StatusInternalServerError, Message: e.text()}
 	// checking what the later page failed with
 	switch {
 	case apierrors.IsServiceUnavailable(e.err):

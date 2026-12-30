@@ -18,6 +18,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -50,7 +52,7 @@ type listed struct {
 }
 
 // Check takes the module's root and go list patterns, like ./cmd/..., and gives back each place the packages' non-test files turn an error into text as it is
-// an error is turned into text when its Error method is called or taken as a value outside an error type's own Error method, or when it, or a value holding one, like a struct, a slice, a map or a pointer, goes where a non-error interface is wanted
+// an error is turned into text when its Error method is called or taken as a value, but where an error type's own Error method that prints nothing puts it in its text, when text it carries beside Error is read, by rawText, or when it, or a value holding one, like a struct, a slice, a map or a pointer, goes where a non-error interface is wanted
 // that is an argument, a type parameter's included, as in fmt.Println, slog.Any, panic or a generic func[T any], an element of a composite literal, an assignment, a tuple's included, a return into an any result, or a send on a chan any
 // and when its given to a logging package's function or method, like klog.ErrorS or logr's Error, even as an error, or such a function is taken as a value
 // fmt.Errorf is the one call it may be given to as any, with %w alone, since it gives back an error that wraps it, %v or %s would put its text in the new error's own, and the errors package only reads what its given
@@ -101,7 +103,7 @@ func Check(root string, patterns ...string) ([]Finding, error) {
 			}
 			files = append(files, f)
 		}
-		info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}, Defs: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+		info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Implicits: map[ast.Node]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Defs: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
 		conf := types.Config{Importer: imp}
 		if _, err := conf.Check(p.ImportPath, fset, files, info); err != nil {
 			return nil, fmt.Errorf("type checking %s: %w", p.ImportPath, err)
@@ -140,7 +142,7 @@ func holds(t types.Type, seen map[types.Type]bool) bool {
 	if t == nil || seen[t] {
 		return false
 	}
-	if isErr(t) {
+	if isErr(t) || rawTypes[named(t)] {
 		return true
 	}
 	seen[t] = true
@@ -177,36 +179,37 @@ type checker struct {
 	funs map[ast.Expr]bool
 	// the variables errors.As fills, which hold an error whatever their type
 	asTargets map[types.Object]bool
-	found     []Finding
+	// the nodes being walked, the innermost last
+	stack []ast.Node
+	// set in an error type's Error method that only builds its text, where what goes into the text is left
+	composes bool
+	found    []Finding
 }
 
 // file walks each declaration, naming the function each finding is in
 func (c *checker) file(f *ast.File) {
 	for _, d := range f.Decls {
-		c.fn, c.sigs = "", nil
+		c.fn, c.sigs, c.composes, c.stack = "", nil, false, nil
 		if fd, ok := d.(*ast.FuncDecl); ok {
 			c.fn = fd.Name.Name
 			if fd.Recv != nil && len(fd.Recv.List) == 1 {
 				c.fn = recvName(fd.Recv.List[0].Type) + "." + c.fn
 			}
-			// invoking ownError, an error type's own Error method is its text, so its skipped, its defined below
-			if c.ownError(fd) {
-				continue
-			}
+			// invoking ownError and prints, an error type's own Error method that prints nothing only builds its text, theyre defined below
+			c.composes = c.ownError(fd) && !c.prints(fd)
 		}
-		var stack []ast.Node
 		ast.Inspect(d, func(n ast.Node) bool {
 			// checking if a node ended, if so its taken off, with its func's signature when its a func
 			if n == nil {
-				top := stack[len(stack)-1]
-				stack = stack[:len(stack)-1]
+				top := c.stack[len(c.stack)-1]
+				c.stack = c.stack[:len(c.stack)-1]
 				switch top.(type) {
 				case *ast.FuncDecl, *ast.FuncLit:
 					c.sigs = c.sigs[:len(c.sigs)-1]
 				}
 				return true
 			}
-			stack = append(stack, n)
+			c.stack = append(c.stack, n)
 			// checking if its a func, a declaration or a literal, if so its signature is the one a return inside fills, invoking funcSig, its defined below
 			switch n.(type) {
 			case *ast.FuncDecl, *ast.FuncLit:
@@ -230,6 +233,232 @@ func (c *checker) funcSig(n ast.Node) *types.Signature {
 	}
 	sig, _ := t.(*types.Signature)
 	return sig
+}
+
+// builds tells if a call only makes text of what its given, never printing or sending it: fmt's Sprint and Errorf, strings, strconv, the scrubbers, and writing to a strings.Builder or a bytes.Buffer
+func (c *checker) builds(call *ast.CallExpr) bool {
+	if c.info.Types[call.Fun].IsType() {
+		return true
+	}
+	var id *ast.Ident
+	switch f := ast.Unparen(call.Fun).(type) {
+	case *ast.SelectorExpr:
+		if s := c.info.Selections[f]; s != nil && isBuffer(s.Recv()) {
+			return true
+		}
+		id = f.Sel
+	case *ast.Ident:
+		id = f
+	default:
+		return false
+	}
+	if b, ok := c.info.Uses[id].(*types.Builtin); ok {
+		return b.Name() == "append" || b.Name() == "len"
+	}
+	fn, ok := c.info.Uses[id].(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Signature().Recv() != nil {
+		return false
+	}
+	switch p := fn.Pkg().Path(); p {
+	case "fmt":
+		if strings.HasPrefix(fn.Name(), "Fprint") {
+			return len(call.Args) > 0 && isBuffer(c.info.TypeOf(call.Args[0]))
+		}
+		return strings.HasPrefix(fn.Name(), "Sprint") || strings.HasPrefix(fn.Name(), "Append") || fn.Name() == "Errorf"
+	case "strings", "strconv":
+		return true
+	default:
+		return p == module+"/pkg/redact" || p == module+"/internal/errclass"
+	}
+}
+
+// module is the module's path, its own types' fields are SetDrift's to fill
+const module = "setdrift.io/setdrift-engine"
+
+// isBuffer tells if t is a strings.Builder or a bytes.Buffer, or a pointer to one
+func isBuffer(t types.Type) bool {
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n := named(t)
+	return n == "strings.Builder" || n == "bytes.Buffer"
+}
+
+// named gives a named type as path.Name, a pointer's element's, empty for any other
+func named(t types.Type) string {
+	if t == nil {
+		return ""
+	}
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := types.Unalias(t).(*types.Named)
+	if !ok || n.Obj().Pkg() == nil {
+		return ""
+	}
+	return n.Obj().Pkg().Path() + "." + n.Obj().Name()
+}
+
+// outputName is a method that writes, prints or logs what its given, by its name
+var outputName = regexp.MustCompile(`^(?:Print|Write|Fatal|Panic|Log|Warn|Info|Debug|Error|Encode|Send)`)
+
+// prints tells if a function's body prints, writes or logs anything, so nothing in it counts as only building text
+func (c *checker) prints(fd *ast.FuncDecl) bool {
+	found := false
+	ast.Inspect(fd, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) == 0 || c.builds(call) {
+			return true
+		}
+		var id *ast.Ident
+		switch f := ast.Unparen(call.Fun).(type) {
+		case *ast.SelectorExpr:
+			id = f.Sel
+		case *ast.Ident:
+			id = f
+		default:
+			return true
+		}
+		switch o := c.info.Uses[id].(type) {
+		case *types.Builtin:
+			found = found || o.Name() == "print" || o.Name() == "println" || o.Name() == "panic"
+		case *types.Func:
+			found = found || o.Pkg() != nil && sinkPkgs[o.Pkg().Path()] || outputName.MatchString(o.Name())
+		}
+		return true
+	})
+	return found
+}
+
+// intoText tells if the node being walked, or the call it is, only goes into the text an Error method is building
+func (c *checker) intoText() bool {
+	if !c.composes {
+		return false
+	}
+	i := len(c.stack) - 2
+	// going up past brackets to what takes the value
+	for i >= 0 {
+		if _, ok := c.stack[i].(*ast.ParenExpr); !ok {
+			break
+		}
+		i--
+	}
+	if i < 0 {
+		return false
+	}
+	switch p := c.stack[i].(type) {
+	case *ast.BinaryExpr, *ast.ReturnStmt, *ast.AssignStmt, *ast.ValueSpec:
+		return true
+	case *ast.CallExpr:
+		return c.builds(p)
+	}
+	return false
+}
+
+// rawTypes are the types an API server's answer is, whose text is the server's
+var rawTypes = map[string]bool{
+	"k8s.io/apimachinery/pkg/apis/meta/v1.Status": true, "k8s.io/apimachinery/pkg/apis/meta/v1.StatusDetails": true,
+	"k8s.io/apimachinery/pkg/apis/meta/v1.StatusCause": true,
+}
+
+// outsideError tells if t is an error type declared outside the module, whose fields hold what was sent
+func outsideError(t types.Type) bool {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n := named(t)
+	return n != "" && !strings.HasPrefix(n, module) && (isErr(t) || isErr(types.NewPointer(t)))
+}
+
+// isText tells if t can hold text: a string, bytes, a list of strings, a pointer to one, or a value of any type, like field.Error's BadValue
+func isText(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Pointer:
+		return isText(u.Elem())
+	case *types.Slice:
+		b, ok := u.Elem().Underlying().(*types.Basic)
+		return ok && b.Kind() == types.Byte || isText(u.Elem())
+	case *types.Interface:
+		return u.Empty()
+	case *types.Basic:
+		return u.Info()&types.IsString != 0
+	}
+	return false
+}
+
+// rawText tells what a selector reads of the text an error or an API server's answer carries beside Error, empty when nothing
+// a status's or a cause's message, a text field of an error type from outside, like url.Error's URL, and the methods that give such text, String on an error included
+func (c *checker) rawText(sel *ast.SelectorExpr) string {
+	s := c.info.Selections[sel]
+	recv := c.info.TypeOf(sel.X)
+	name := sel.Sel.Name
+	if s != nil && s.Kind() == types.FieldVal {
+		// going down the embedded fields to the struct that declares the one read
+		t := s.Recv()
+		for _, i := range s.Index()[:len(s.Index())-1] {
+			if p, ok := t.Underlying().(*types.Pointer); ok {
+				t = p.Elem()
+			}
+			t = t.Underlying().(*types.Struct).Field(i).Type()
+		}
+		if p, ok := t.Underlying().(*types.Pointer); ok && named(t) == "" {
+			t = p.Elem()
+		}
+		if rawTypes[named(t)] && name == "Message" || outsideError(t) && isText(s.Obj().Type()) {
+			return "the field " + name + " of " + named(t)
+		}
+		return ""
+	}
+	if s == nil {
+		return ""
+	}
+	switch name {
+	case "String", "GoString":
+		if c.errLike(sel.X) || rawTypes[named(recv)] {
+			return name + "() of an error"
+		}
+	case "ErrorMessage", "Message":
+		if c.errLike(sel.X) {
+			return name + "() of an error"
+		}
+	}
+	return ""
+}
+
+// assigned tells if the selector being walked is set, not read
+func (c *checker) assigned(sel *ast.SelectorExpr) bool {
+	if len(c.stack) < 2 {
+		return false
+	}
+	a, ok := c.stack[len(c.stack)-2].(*ast.AssignStmt)
+	return ok && slices.Contains(a.Lhs, ast.Expr(sel))
+}
+
+// taint marks the variable id as holding an error, whatever its type
+func (c *checker) taint(id ast.Expr) {
+	if i, ok := id.(*ast.Ident); ok {
+		if o := c.info.Defs[i]; o != nil {
+			c.asTargets[o] = true
+		} else if o := c.info.Uses[i]; o != nil {
+			c.asTargets[o] = true
+		}
+	}
+}
+
+// fromError tells if e gives an error as another type, a type assertion on one or errors.AsType
+func (c *checker) fromError(e ast.Expr) bool {
+	switch v := ast.Unparen(e).(type) {
+	case *ast.TypeAssertExpr:
+		return v.Type != nil && c.errLike(v.X)
+	case *ast.CallExpr:
+		if ix, ok := ast.Unparen(v.Fun).(*ast.IndexExpr); ok {
+			if sel, ok := ast.Unparen(ix.X).(*ast.SelectorExpr); ok {
+				fn, ok := c.info.Uses[sel.Sel].(*types.Func)
+				return ok && fn.Pkg() != nil && fn.Pkg().Path() == "errors" && fn.Name() == "AsType"
+			}
+		}
+	}
+	return false
 }
 
 // ownError tells if a declaration is an error type's own Error() string method, whose body is the error's text, a method of that name with another signature, like a logger's Error(msg, err), isnt one
@@ -270,9 +499,12 @@ func (c *checker) add(pos token.Pos, what string) {
 	c.found = append(c.found, Finding{File: filepath.ToSlash(rel), Line: p.Line, Func: c.fn, What: what})
 }
 
-// errLike tells if an expression is an error, by its type or as a variable errors.As fills
+// errLike tells if an expression is an error, by its type, as a variable errors.As or a type assertion fills, or as an error asserted to another type
 func (c *checker) errLike(e ast.Expr) bool {
 	if id, ok := ast.Unparen(e).(*ast.Ident); ok && c.asTargets[c.info.Uses[id]] {
+		return true
+	}
+	if a, ok := ast.Unparen(e).(*ast.TypeAssertExpr); ok && a.Type != nil && c.errLike(a.X) {
 		return true
 	}
 	return isErr(c.info.TypeOf(e))
@@ -349,8 +581,25 @@ func (c *checker) node(n ast.Node) bool {
 	case *ast.CompositeLit:
 		c.composite(v)
 	case *ast.AssignStmt:
+		if len(v.Rhs) == 1 && c.fromError(v.Rhs[0]) {
+			c.taint(v.Lhs[0])
+		}
 		c.assign(v.Lhs, v.Rhs)
+	case *ast.TypeSwitchStmt:
+		// marking each case's variable as an error when the switch is on one
+		if a, ok := v.Assign.(*ast.AssignStmt); ok {
+			if x, ok := a.Rhs[0].(*ast.TypeAssertExpr); ok && c.errLike(x.X) {
+				for _, cc := range v.Body.List {
+					if o := c.info.Implicits[cc]; o != nil {
+						c.asTargets[o] = true
+					}
+				}
+			}
+		}
 	case *ast.ValueSpec:
+		if len(v.Values) == 1 && c.fromError(v.Values[0]) {
+			c.taint(v.Names[0])
+		}
 		if v.Type != nil {
 			lhs := make([]ast.Expr, len(v.Names))
 			for i := range v.Names {
@@ -413,10 +662,31 @@ func (c *checker) into(want types.Type, e ast.Expr, how string) {
 // selector checks a selector, the Error method of an error called, taken as a value, err.Error, or as an expression, error.Error, and a logging function taken as a value
 func (c *checker) selector(sel *ast.SelectorExpr) {
 	if s := c.info.Selections[sel]; s != nil && s.Obj().Name() == "Error" && isErr(s.Recv()) {
-		c.add(sel.Pos(), "Error() of an error")
+		if !c.calledIntoText(sel) {
+			c.add(sel.Pos(), "Error() of an error")
+		}
 		return
 	}
+	if what := c.rawText(sel); what != "" && !c.assigned(sel) && !(strings.HasSuffix(what, "() of an error") && c.calledIntoText(sel)) {
+		c.add(sel.Pos(), what)
+	}
 	c.sinkValue(sel.Sel, sel)
+}
+
+// calledIntoText tells if the method sel names is called and what it gives only goes into an Error method's text
+func (c *checker) calledIntoText(sel *ast.SelectorExpr) bool {
+	if len(c.stack) < 2 {
+		return false
+	}
+	call, ok := c.stack[len(c.stack)-2].(*ast.CallExpr)
+	if !ok || call.Fun != ast.Expr(sel) {
+		return false
+	}
+	// looking at what takes the call, one node up
+	stack := c.stack
+	c.stack = c.stack[:len(c.stack)-1]
+	defer func() { c.stack = stack }()
+	return c.intoText()
 }
 
 // sinkValue records a logging package's function or method taken as a value, like lf := klog.ErrorS, as what it then prints isnt checked
@@ -433,6 +703,14 @@ func (c *checker) sinkValue(id *ast.Ident, e ast.Expr) {
 // call checks each argument given where its callee wants a non-error interface, or to a logging package
 func (c *checker) call(call *ast.CallExpr) {
 	fun := ast.Unparen(call.Fun)
+	// checking if the call only builds the text of an Error method, if so what it takes is left
+	if c.composes && c.builds(call) {
+		if sel, ok := fun.(*ast.SelectorExpr); ok {
+			c.funs[sel.Sel] = true
+		}
+		c.funs[fun] = true
+		return
+	}
 	c.funs[fun] = true
 	if sel, ok := fun.(*ast.SelectorExpr); ok {
 		c.funs[sel.Sel] = true
