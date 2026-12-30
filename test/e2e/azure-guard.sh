@@ -624,10 +624,11 @@ guard_gt_locked() {
 guard_gt_gone() { grep -qiE 'notfound|not found|could not be found' "$1"; }
 
 # guard_gt_fixture prints the subscription id and the node resource group of the fixture, read from the cluster itself
-# it refuses a cluster that isnt the one named, and a node resource group that isnt an MC_ group or is a group the e2e keeps
+# it refuses a cluster that isnt the one named, a node resource group that is a group the e2e keeps or the cluster's own,
+# and one whose managedBy isnt the cluster, so only the group AKS manages for setdrift-fixture passes, whatever its name
 guard_gt_fixture() {
-  local out id rg sub want
-  out=$(az aks show --subscription "$gt_az_sub" -g "$gt_az_rg" -n "$gt_az_cluster" --query '{id: id, nodeResourceGroup: nodeResourceGroup}' -o json 2>/dev/null) || {
+  local out id rg sub want owner
+  out=$(e2e_deadline az aks show --subscription "$gt_az_sub" -g "$gt_az_rg" -n "$gt_az_cluster" --query '{id: id, nodeResourceGroup: nodeResourceGroup}' -o json 2>/dev/null) || {
     guard_gt_refuse "could not read $gt_az_cluster in $gt_az_rg to learn its node resource group"
     return 1
   }
@@ -639,9 +640,18 @@ guard_gt_fixture() {
     guard_gt_refuse "az aks show answered with ${id:-no id}, not $gt_az_cluster in $gt_az_rg"
     return 1
   fi
-  local mc='^[Mm][Cc]_[A-Za-z0-9_.()-]+$'
-  if [[ ! $rg =~ $mc || $(lower "$rg") == $(lower "$gt_az_rg") || $(lower "$rg") == $(lower "$e2e_group") ]]; then
-    guard_gt_refuse "the node resource group of $gt_az_cluster is ${rg:-<none>}, not an MC_ group of its own"
+  local name='^[A-Za-z0-9_.()-]+$'
+  if [[ ! $rg =~ $name || $(lower "$rg") == $(lower "$gt_az_rg") || $(lower "$rg") == $(lower "$e2e_group") ]]; then
+    guard_gt_refuse "the node resource group of $gt_az_cluster is ${rg:-<none>}, not a group of its own"
+    return 1
+  fi
+  # checking AKS manages the group for this cluster, so a group of that name another cluster or nothing manages is refused
+  owner=$(e2e_deadline az group show --subscription "$sub" -n "$rg" --query managedBy -o tsv 2>/dev/null) || {
+    guard_gt_refuse "could not read what manages $rg, the node resource group of $gt_az_cluster"
+    return 1
+  }
+  if [[ -z $owner || $(lower "$owner") != $(lower "$id") ]]; then
+    guard_gt_refuse "$rg is managed by ${owner:-nothing}, not $gt_az_cluster"
     return 1
   fi
   echo "$sub $rg"

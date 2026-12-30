@@ -11,7 +11,7 @@
 #
 # the clusters are the standing fixtures, which the suite never creates, scales, stops or deletes
 #   aws    sd-aws-fixture-eks in us-east-2, its profile from FIXTURE_AWS_PROFILE, never root, its kubeconfig ~/.kube/sd-aws-fixture-eks
-#   azure  setdrift-fixture in setdrift-fixtures-rg, the test's own namespaces and what AKS builds in its own MC_ group only
+#   azure  setdrift-fixture in setdrift-fixtures-rg, the test's own namespaces and what AKS builds in the node resource group it manages for the cluster only
 #   gcp    sd-gcp-fixture-gke in us-central1-a, its project from FIXTURE_GCP_PROJECT
 # testclusters.sh up fixture, from PR #507, brings a fixture's nodes up first, a fixture without Ready nodes counts as down and its cases are skipped
 # a per-run cluster, like EKS Auto Mode or GKE Autopilot, is used only when GT_KUBECONFIG_<CLOUD>_<CLUSTER> and GT_NAME_<CLOUD>_<CLUSTER> name it,

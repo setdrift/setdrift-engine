@@ -361,6 +361,11 @@ case "$1 $2 $3" in
     # the API server names, fqdn and privateFqdn, in tsv, or the cluster's id and node resource group
     if [[ $* == *fqdn* ]]; then printf '%s\t%s\n' "${FAKE_FQDN-setdrift-fixture-dns-1a2b3c4d.hcp.eastus.azmk8s.io}" None
     else printf '{"id": "%s", "nodeResourceGroup": "%s"}\n' "${FAKE_AKS_ID-$FAKE_CLUSTER_ID}" "${FAKE_NODE_RG-$FAKE_NODE}"; fi ;;
+  "group show --subscription")
+    # what manages a node resource group, FAKE_MANAGED_BY, by default the fixture in other case, as Azure gives it, or a failed read with FAKE_GROUP_FAIL
+    [[ -n ${FAKE_GROUP_FAIL:-} ]] && { echo "ERROR: (AuthorizationFailed) The client cant read the group." >&2; exit 3; }
+    [[ $* == *"--query managedBy -o tsv"* ]] || { echo "unexpected az $*" >&2; exit 1; }
+    echo "${FAKE_MANAGED_BY-$FAKE_MANAGER}" ;;
   "resource show "*)
     id=$(flag --ids "$@")
     ip=$FAKE_N/providers/Microsoft.Network/publicIPAddresses pls=$FAKE_N/providers/Microsoft.Network/privateLinkServices
@@ -462,6 +467,11 @@ uid=5f6e7d8c-1111-4111-8111-00000000000b live_uid=6a6e7d8c-2222-4222-8222-000000
 # the names AKS gives the Services' frontends, a and the first 31 hex digits of the uid
 fe=a5f6e7d8c11114111811100000000000 live_fe=a6a6e7d8c22224222822200000000000 other_fe=a7a6e7d8c33334333833300000000000
 export FAKE_N=$n FAKE_NODE=$node FAKE_CLUSTER_ID=/subscriptions/$account/resourcegroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture
+# the managedBy of the node group, the fixture's id with Azure's other casing, so the guard has to compare it without case
+export FAKE_MANAGER=/subscriptions/$account/resourceGroups/setdrift-fixtures-rg/providers/microsoft.containerservice/managedClusters/setdrift-fixture
+# a node group the fixture's OpenTofu named itself, and another cluster that could manage a group of that name
+custom=/subscriptions/$account/resourceGroups/setdrift-fixture-nodes-rg
+platform=/subscriptions/$account/resourceGroups/setdrift-platform-rg/providers/Microsoft.ContainerService/managedClusters/platform
 export FAKE_FE=$fe FAKE_LIVE_FE=$live_fe FAKE_OTHER_FE=$other_fe FAKE_LIVE_UID=$live_uid FAKE_DELETES=$log
 # the run recorded its Service, the live one's uid, as a run can only record a uid it made, and the run's addresses
 printf 'uid %s\nuid %s\nip 10.224.0.7\nip 10.224.0.9\nip 10.224.0.11\nip 10.224.0.13\nip fd00::13\n' "$uid" "$live_uid" >"$gt_work/record-azure"
@@ -492,7 +502,11 @@ echo $$ >"$(guard_gt_lock)/pid"
 # the node resource group, read from the fixture
 FAKE_AKS_ID=/subscriptions/$account/resourceGroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/platform refused "anything, when az aks show names another cluster" address "$ip/ip-run"
 FAKE_NODE_RG=setdrift-fixtures-rg refused "anything, when the fixture's node group is its own group" address "$ip/ip-run"
-FAKE_NODE_RG=setdrift-platform-rg refused "anything, when the fixture's node group isnt an MC_ group" address "$ip/ip-run"
+FAKE_NODE_RG=setdrift-fixture-nodes-rg FAKE_MANAGED_BY=$platform refused "a resource in a node group of the fixture's name, managed by another cluster" address "$custom/providers/Microsoft.Network/publicIPAddresses/ip-run"
+FAKE_NODE_RG=setdrift-fixture-nodes-rg FAKE_MANAGED_BY="" refused "a resource in a node group of the fixture's name, managed by nothing" address "$custom/providers/Microsoft.Network/publicIPAddresses/ip-run"
+FAKE_MANAGED_BY=$FAKE_CLUSTER_ID/agentPools/nodes refused "anything, when the node group's managedBy only starts with the fixture's id" address "$ip/ip-run"
+FAKE_GROUP_FAIL=1 refused "anything, when what manages the node group cant be read" address "$ip/ip-run"
+FAKE_NODE_RG=$e2e_group refused "anything, when the fixture's node group is the e2e group, though it says the fixture manages it" address "$ip/ip-run"
 FAKE_NODE_RG="" refused "anything, when the fixture names no node group" address "$ip/ip-run"
 refused "a resource in a group whose name starts like the node group" address "/subscriptions/$account/resourceGroups/${node}2/providers/Microsoft.Network/publicIPAddresses/ip-run"
 refused "a resource in the fixture's own group" address "/subscriptions/$account/resourceGroups/setdrift-fixtures-rg/providers/Microsoft.Network/publicIPAddresses/ip-run"
@@ -568,6 +582,7 @@ mv "$gt_work/azure-start.kept" "$gt_work/azure-start.jsonl"
 # a new item tied to the run
 allowed "the run's address" 1 address "$ip/ip-run"
 allowed "an address of two Services, both the run's" 1 address "$ip/ip-two"
+FAKE_NODE_RG=setdrift-fixture-nodes-rg FAKE_N=$custom allowed "the run's address in a node group named by OpenTofu that AKS manages for the fixture" 1 address "$custom/providers/Microsoft.Network/publicIPAddresses/ip-run"
 allowed "the run's Private Link service, with no connection" 1 private-link-service "$n/providers/Microsoft.Network/privateLinkServices/pls-run"
 allowed "the run's disk" 1 disk "$n/providers/Microsoft.Compute/disks/disk-run"
 allowed "the run's snapshot" 1 snapshot "$n/providers/Microsoft.Compute/snapshots/snap-run"
@@ -608,7 +623,7 @@ else
   say "ok: the shared security rules kept 10.224.0.20 and lost the run's 10.224.0.7, through If-Match on the etag read"
 fi
 # checking the run's folder logged every delete and every refusal that knew the folder
-if [[ $(grep -c ' DELETED ' "$gt_work/azure-guard.log") != 11 || $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") != 2 || $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") != 54 ]]; then
+if [[ $(grep -c ' DELETED ' "$gt_work/azure-guard.log") != 12 || $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") != 2 || $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") != 58 ]]; then
   say "FAILED: the run's guard log has $(grep -c ' DELETED ' "$gt_work/azure-guard.log") deletes, $(grep -c ' UPDATED ' "$gt_work/azure-guard.log") updates and $(grep -c ' REFUSED ' "$gt_work/azure-guard.log") refusals"
   fails=$((fails + 1))
 else

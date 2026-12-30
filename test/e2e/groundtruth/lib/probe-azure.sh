@@ -13,13 +13,43 @@ gt_az_rg=${FIXTURE_AZURE_RESOURCE_GROUP:-setdrift-fixtures-rg}
 # gt_az takes az arguments and runs them in the fixture's subscription
 gt_az() { e2e_deadline az "$@" --subscription "$gt_az_sub" -o json; }
 
-# gt_az_node_rg prints the fixture's node resource group, the MC_ group AKS builds its load balancers in, refusing any other
+# gt_az_lower takes a string and prints it in lower case, bash 3.2 has no ${x,,}
+gt_az_lower() { printf %s "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# gt_az_node_proof prints, one to a line, the fixture's node resource group, the cluster's resource id and the group's managedBy,
+# refusing any group but the one AKS manages for setdrift-fixture: the nodeResourceGroup az aks show reports, whose managedBy is the cluster,
+# whatever its name, so a group OpenTofu named passes and a group of that name another cluster or nothing manages doesnt,
+# nor a group the e2e keeps or the cluster's own group
+gt_az_node_proof() {
+  local out id g owner sub want
+  out=$(gt_read "the node resource group of $gt_az_cluster" gt_az aks show -g "$gt_az_rg" -n "$gt_az_cluster" --query '{id: id, nodeResourceGroup: nodeResourceGroup}') || return 1
+  id=$(jq -r '.id // ""' <<<"$out") && g=$(jq -r '.nodeResourceGroup // ""' <<<"$out") || return 1
+  sub=$(sed -n 's|^/subscriptions/\([0-9a-fA-F-]*\)/.*|\1|p' <<<"$id")
+  want="/subscriptions/$sub/resourcegroups/$gt_az_rg/providers/microsoft.containerservice/managedclusters/$gt_az_cluster"
+  if [[ -z $sub || "$(gt_az_lower "$id")" != "$(gt_az_lower "$want")" ]]; then
+    say "REFUSED: az aks show answered with ${id:-no id}, not $gt_az_cluster in $gt_az_rg"
+    return 1
+  fi
+  local name='^[A-Za-z0-9_.()-]+$' lg
+  lg=$(gt_az_lower "$g")
+  if [[ ! $g =~ $name || $lg == "$(gt_az_lower "$gt_az_rg")" || $lg == "$(gt_az_lower "${e2e_group:-setdrift-e2e-testing-rg}")" ]]; then
+    say "REFUSED: the fixture's node resource group ${g:-<none>} isnt a group of its own"
+    return 1
+  fi
+  owner=$(gt_read "what manages $g" gt_az group show -n "$g" --query '{managedBy: managedBy}') || return 1
+  owner=$(jq -r '.managedBy // ""' <<<"$owner") || return 1
+  if [[ -z $owner || "$(gt_az_lower "$owner")" != "$(gt_az_lower "$id")" ]]; then
+    say "REFUSED: the fixture's node resource group $g is managed by ${owner:-nothing}, not $gt_az_cluster"
+    return 1
+  fi
+  printf '%s\n%s\n%s\n' "$g" "$id" "$owner"
+}
+
+# gt_az_node_rg prints the fixture's node resource group, the group AKS builds its load balancers in, refusing any other, see gt_az_node_proof
 gt_az_node_rg() {
-  local g
-  g=$(gt_read "the node resource group of $gt_az_cluster" gt_az aks show -g "$gt_az_rg" -n "$gt_az_cluster" --query nodeResourceGroup) || return 1
-  g=$(jq -r . <<<"$g") || return 1
-  [[ $g == MC_* ]] || { say "REFUSED: the fixture's node resource group $g isnt an MC_ group"; return 1; }
-  echo "$g"
+  local p
+  p=$(gt_az_node_proof) || return 1
+  echo "${p%%$'\n'*}"
 }
 
 # gt_az_service takes a kubeconfig, namespace and a Service, waits for its address, and prints the Service and the node group's load balancers

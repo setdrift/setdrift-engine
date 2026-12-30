@@ -538,26 +538,44 @@ func TestSweepSelect(t *testing.T) {
 	azure := `{"lbs":[],"nsgs":[],"resources":[{"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Network/publicIPAddresses/ip1","type":"Microsoft.Network/publicIPAddresses","tags":{"k8s-azure-service":"sd-gt-abcd1234-lb-x/shop"}},
  {"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Network/publicIPAddresses/ip2","type":"Microsoft.Network/publicIPAddresses","tags":{"k8s-azure-service":"sd-gt-abcd1234-lb-x/shop,argocd/server"}},
  {"id":"/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Compute/disks/pvc-1","type":"Microsoft.Compute/disks","tags":{"kubernetes.io-created-for-pvc-namespace":"sd-gt-abcd1234-st-y"}}]}`
-	got, err = SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(azure), NodeRG: "MC_fixture"})
+	got, err = SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(azure), NodeRG: "MC_fixture", ClusterID: fixtureID, NodeRGManagedBy: fixtureBy})
 	if err != nil || len(got) != 2 || !strings.HasSuffix(got[0].ID, "/ip1") || got[1].Kind != "disk" {
 		t.Errorf("azure picked %+v, %v, an address another Service shares must stay", got, err)
 	}
 	outside := strings.Replace(azure, "resourceGroups/MC_fixture/providers/Microsoft.Compute", "resourceGroups/setdrift-fixtures-rg/providers/Microsoft.Compute", 1)
-	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(outside), NodeRG: "MC_fixture"}); err == nil || !strings.Contains(err.Error(), "isnt in") {
+	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(outside), NodeRG: "MC_fixture", ClusterID: fixtureID, NodeRGManagedBy: fixtureBy}); err == nil || !strings.Contains(err.Error(), "isnt in") {
 		t.Errorf("a tagged resource outside the node group gave %v", err)
 	}
-	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(azure), NodeRG: "setdrift-fixtures-rg"}); err == nil {
-		t.Error("a group that isnt MC_ was taken")
+	// the node group is taken by what manages it, never its name, so a custom name passes and a group another cluster or nothing manages doesnt
+	custom := strings.ReplaceAll(azure, "resourceGroups/MC_fixture/", "resourceGroups/setdrift-fixture-nodes-rg/")
+	if got, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(custom), NodeRG: "setdrift-fixture-nodes-rg", ClusterID: fixtureID, NodeRGManagedBy: fixtureBy}); err != nil || len(got) != 2 {
+		t.Errorf("a custom-named node group the fixture manages picked %+v, %v", got, err)
+	}
+	other := "/subscriptions/s/resourceGroups/setdrift-platform-rg/providers/Microsoft.ContainerService/managedClusters/platform"
+	for what, in := range map[string]SweepInput{
+		"managed by another cluster":        {NodeRG: "setdrift-fixture-nodes-rg", ClusterID: fixtureID, NodeRGManagedBy: other},
+		"managed by nothing":                {NodeRG: "setdrift-fixture-nodes-rg", ClusterID: fixtureID},
+		"managed by a child of the fixture": {NodeRG: "setdrift-fixture-nodes-rg", ClusterID: fixtureID, NodeRGManagedBy: fixtureID + "/agentPools/nodes"},
+		"the cluster's own group":           {NodeRG: "setdrift-fixtures-rg", ClusterID: fixtureID, NodeRGManagedBy: fixtureBy},
+		"the e2e group":                     {NodeRG: "setdrift-e2e-testing-rg", ClusterID: fixtureID, NodeRGManagedBy: fixtureBy},
+		"with no cluster id":                {NodeRG: "setdrift-fixture-nodes-rg"},
+		"with a cluster id that isnt AKS":   {NodeRG: "setdrift-fixture-nodes-rg", ClusterID: other + "/x", NodeRGManagedBy: other + "/x"},
+		"with no group":                     {ClusterID: fixtureID, NodeRGManagedBy: fixtureBy},
+	} {
+		in.Cloud, in.Run, in.Listing = "azure", "abcd1234", []byte(custom)
+		if _, err := SweepSelect(in); err == nil {
+			t.Errorf("a node group %s was taken", what)
+		}
 	}
 	// a resource whose id only names the node group further along its path isnt in it
 	deeper := strings.Replace(azure, "/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Compute/disks/pvc-1",
 		"/subscriptions/s/resourceGroups/setdrift-fixtures-rg/providers/x/resourceGroups/MC_fixture/providers/Microsoft.Compute/disks/pvc-1", 1)
-	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(deeper), NodeRG: "MC_fixture"}); err == nil || !strings.Contains(err.Error(), "isnt in") {
+	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(deeper), NodeRG: "MC_fixture", ClusterID: fixtureID, NodeRGManagedBy: fixtureBy}); err == nil || !strings.Contains(err.Error(), "isnt in") {
 		t.Errorf("a resource naming the node group only further along its id gave %v", err)
 	}
 	// Azure gives a type in either case, a lower case one is still the kind the guard deletes, never other
 	lowered := strings.Replace(azure, `"type":"Microsoft.Compute/disks"`, `"type":"microsoft.compute/disks"`, 1)
-	if got, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(lowered), NodeRG: "MC_fixture"}); err != nil || len(got) != 2 || got[1].Kind != "disk" {
+	if got, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(lowered), NodeRG: "MC_fixture", ClusterID: fixtureID, NodeRGManagedBy: fixtureBy}); err != nil || len(got) != 2 || got[1].Kind != "disk" {
 		t.Errorf("a lower case disk type picked %+v, %v, want a disk", got, err)
 	}
 	if _, err := SweepSelect(SweepInput{Cloud: "aws", Listing: []byte(aws)}); err == nil {
@@ -565,6 +583,12 @@ func TestSweepSelect(t *testing.T) {
 	}
 	testSweepBlindSpots(t)
 }
+
+// fixtureID is the fixture's id as az aks show gives it, fixtureBy its node group's managedBy, the same id in Azure's other casing
+const (
+	fixtureID = "/subscriptions/s/resourcegroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture"
+	fixtureBy = "/subscriptions/s/resourceGroups/setdrift-fixtures-rg/providers/microsoft.containerservice/managedClusters/setdrift-fixture"
+)
 
 // testSweepBlindSpots checks the sweep finds what a tag on the namespace doesnt name, and refuses what it cant delete
 func testSweepBlindSpots(t *testing.T) {
@@ -581,7 +605,7 @@ func testSweepBlindSpots(t *testing.T) {
   {"name":"k8s-azure-lb_allow_IPv4_0123abcd","destinationAddressPrefixes":["10.224.0.7","10.224.0.9"]},
   {"name":"k8s-azure-lb_allow_IPv4_4567ef01","destinationAddressPrefix":"10.224.0.8"},
   {"name":"owner-rule","destinationAddressPrefix":"10.224.0.7"}]}]}`
-	got, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(azure), NodeRG: "MC_fixture", UIDs: []string{uid}, IPs: []string{"10.224.0.7"}})
+	got, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(azure), NodeRG: "MC_fixture", ClusterID: fixtureID, NodeRGManagedBy: fixtureBy, UIDs: []string{uid}, IPs: []string{"10.224.0.7"}})
 	var kinds []string
 	for _, l := range got {
 		kinds = append(kinds, l.Kind)
@@ -589,10 +613,10 @@ func testSweepBlindSpots(t *testing.T) {
 	if err != nil || strings.Join(kinds, ",") != "private-link-service,lb-rule,lb-rule,lb-probe,lb-frontend,nsg-rule" || !strings.HasSuffix(got[len(got)-1].ID, "|rule|k8s-azure-lb_allow_IPv4_0123abcd") {
 		t.Errorf("azure picked %v, %v, want the Private Link service and the Service's own parts of the shared load balancer", kinds, err)
 	}
-	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(`{"resources":[]}`), NodeRG: "MC_fixture"}); err == nil {
+	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(`{"resources":[]}`), NodeRG: "MC_fixture", ClusterID: fixtureID, NodeRGManagedBy: fixtureBy}); err == nil {
 		t.Error("an azure listing without its load balancers read as nothing left")
 	}
-	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(`{"resources":[],"lbs":[]}`), NodeRG: "MC_fixture"}); err == nil {
+	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(`{"resources":[],"lbs":[]}`), NodeRG: "MC_fixture", ClusterID: fixtureID, NodeRGManagedBy: fixtureBy}); err == nil {
 		t.Error("an azure listing without its security groups read as nothing left")
 	}
 	gcp := `[{"name":"k8s2-um-abc","selfLink":"https://compute/projects/p/global/urlMaps/k8s2-um-abc","description":""},

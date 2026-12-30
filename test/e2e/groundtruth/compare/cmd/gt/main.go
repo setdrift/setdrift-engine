@@ -29,7 +29,7 @@ gt choose       --file translate-decisions.yaml --feature F --option O
 gt judge        --cases DIR --run ID --case ID --source FACT [--target FACT --key RUNKEY --readme FILE] [--export FILE] --out RESULTS.jsonl
 gt skip         --case ID [--key RUNKEY] --why TEXT --out RESULTS.jsonl
 gt report       --cases DIR --results RESULTS.jsonl --tsv FILE [--release]
-gt sweep-select --cloud C --run ID [--node-rg MC_GROUP] < listing.json
+gt sweep-select --cloud C --run ID [--node-rg GROUP --cluster-id ID --node-rg-managed-by ID] < listing.json
 gt deadline     --probe P | --delete KIND
 gt renamespace  --from NS --to NS --run ID < overlay.yaml
 gt catalog      --claims FILE --answers FILE`
@@ -367,6 +367,8 @@ func sweepSelect(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs.StringVar(&in.Cloud, "cloud", "", "")
 	fs.StringVar(&in.Run, "run", "", "")
 	fs.StringVar(&in.NodeRG, "node-rg", "", "")
+	fs.StringVar(&in.ClusterID, "cluster-id", "", "")
+	fs.StringVar(&in.NodeRGManagedBy, "node-rg-managed-by", "", "")
 	fs.StringVar(&in.AutoCluster, "auto-cluster", "", "")
 	fs.StringVar(&in.Fixture, "fixture", "", "")
 	record := fs.String("record", "", "")

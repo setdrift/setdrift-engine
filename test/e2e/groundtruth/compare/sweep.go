@@ -32,8 +32,9 @@ type SweepInput struct {
 	Cloud, Run string
 	// Listing is what the cloud's CLI printed, see SweepSelect
 	Listing []byte
-	// NodeRG is the Azure fixture's node resource group
-	NodeRG string
+	// NodeRG is the Azure fixture's node resource group, ClusterID the fixture's resource id as az aks show gives it,
+	// and NodeRGManagedBy the group's managedBy as az group show gives it, which must be that cluster
+	NodeRG, ClusterID, NodeRGManagedBy string
 	// UIDs are the uids of the run's load balancer Services, which Azure and GKE name the Service's resources by
 	UIDs []string
 	// Names are the GCP resource names the run's Ingresses recorded in their annotations, by kind, see RecordKinds,
@@ -298,6 +299,24 @@ func inAzureGroup(id, group string) bool {
 		p[3] == "resourcegroups" && p[4] == strings.ToLower(group) && p[5] != ""
 }
 
+// azureNodeRGOwned says whether the node resource group is the one AKS manages for the fixture, whatever its name:
+// its managedBy is the cluster's id, compared without case, and it isnt the cluster's own group or the group the e2e keeps
+func azureNodeRGOwned(in SweepInput) error {
+	// /subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.ContainerService/managedClusters/<name>
+	p := strings.Split(strings.ToLower(in.ClusterID), "/")
+	if len(p) != 9 || p[0] != "" || p[1] != "subscriptions" || p[2] == "" || p[3] != "resourcegroups" || p[4] == "" ||
+		p[5] != "providers" || p[6] != "microsoft.containerservice" || p[7] != "managedclusters" || p[8] == "" {
+		return fmt.Errorf("cluster id %q isnt an AKS cluster's", in.ClusterID)
+	}
+	if in.NodeRG == "" || strings.ContainsAny(in.NodeRG, "/ ") || strings.EqualFold(in.NodeRG, p[4]) || strings.EqualFold(in.NodeRG, "setdrift-e2e-testing-rg") {
+		return fmt.Errorf("node resource group %q isnt a group of its own", in.NodeRG)
+	}
+	if !strings.EqualFold(in.NodeRGManagedBy, in.ClusterID) {
+		return fmt.Errorf("node resource group %q is managed by %q, not the fixture %s", in.NodeRG, in.NodeRGManagedBy, p[8])
+	}
+	return nil
+}
+
 // azureLBPart is a named part of an Azure load balancer, a rule, probe or frontend
 type azureLBPart struct {
 	Name string `json:"name"`
@@ -308,8 +327,8 @@ type azureLBPart struct {
 // load balancers named for a Service of the run, a<uid>, never the load balancers themselves, which other Services use
 // it refuses a resource outside the node resource group, which the azure guard would refuse to delete anyway
 func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
-	if in.NodeRG == "" || !strings.HasPrefix(strings.ToUpper(in.NodeRG), "MC_") {
-		return nil, fmt.Errorf("node resource group %q isnt an MC_ group", in.NodeRG)
+	if err := azureNodeRGOwned(in); err != nil {
+		return nil, err
 	}
 	var listing struct {
 		Resources []struct {

@@ -47,7 +47,8 @@ case $args in
   *describe-vpc-endpoint-service-configurations*) echo '{"ServiceConfigurations":[]}' ;;
   *"eks describe-cluster"*) echo '{"cluster":{"resourcesVpcConfig":{"vpcId":"vpc-1"}}}' ;;
   *describe-subnets*) echo '{"Subnets":[{}]}' ;;
-  *"--query nodeResourceGroup"*) echo '"MC_shop"' ;;
+  *"--query {id: id, nodeResourceGroup: nodeResourceGroup}"*) echo '{"id":"/subscriptions/0000/resourcegroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture","nodeResourceGroup":"shop-nodes-rg"}' ;;
+  *"group show -n shop-nodes-rg"*) echo "{\"managedBy\":${FAKE_MANAGED_BY-\"/subscriptions/0000/resourceGroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture\"}}" ;;
   *"aks show"*) echo '{"networkProfile":{}}' ;;
   *"network lb list"* | *private-link-service*) echo '[]' ;;
   *"forwarding-rules list"* | *"subnets list"*) echo '[]' ;;
@@ -165,6 +166,25 @@ gt_read_caps && printf '%s\n' "$gt_caps"`
 					t.Errorf("%s, %s of %q: ok %v %q %s", cloud, how, call, ok, out, errOut)
 				}
 			}
+		}
+	}
+}
+
+// check the Azure node resource group is taken only when AKS manages it for the fixture, by managedBy and not by its name
+func TestNodeGroupOwner(t *testing.T) {
+	out, errOut, ok, _ := fakeRun(t, "azure", `gt_az_node_rg`)
+	if !ok || strings.TrimSpace(out) != "shop-nodes-rg" {
+		t.Fatalf("a custom-named group the fixture manages, in other case, wasnt taken: %v %q %s", ok, out, errOut)
+	}
+	for what, by := range map[string]string{
+		"another cluster": `"/subscriptions/0000/resourceGroups/setdrift-platform-rg/providers/Microsoft.ContainerService/managedClusters/platform"`,
+		"nothing":         `null`,
+		"an empty owner":  `""`,
+		"a fixture child": `"/subscriptions/0000/resourceGroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture/agentPools/nodes"`,
+	} {
+		out, errOut, ok, _ := fakeRun(t, "azure", `gt_az_node_rg`, "FAKE_MANAGED_BY="+by)
+		if ok || out != "" || !strings.Contains(errOut, "REFUSED") {
+			t.Errorf("a group managed by %s was taken: %v %q %s", what, ok, out, errOut)
 		}
 	}
 }
