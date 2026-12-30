@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // TierOf takes a StorageClass's provisioner and parameters and gives back the storage tier its disks are, with the platform's entry for it, empty when no platform's tier matches
@@ -207,11 +208,13 @@ func (m *Map) noClassExposure(ann map[string]string, src *Platform) (exposure, s
 	// checking if the Service carries a key of the source's load balancer family the rules don't know, if so its a decision and never a public default
 	// a setting known to leave the exposure alone, like a health check or cross-zone balancing, doesn't count, so only a spelling SetDrift has never seen, or one held out on purpose, stops the default
 	if k := lb.UnknownKey(ann); k != "" {
+		// invoking redact.Label to show a key that looks like a secret as its stand-in, as the diff's field path does, its defined in pkg/redact/label.go
+		shown := redact.Label(k)
 		// invoking held for what a key left out on purpose does, its defined below
 		if what := lb.held(k); what != "" {
-			return "", k + ": " + ann[k] + ", which SetDrift holds out of the settings", "It carries " + k + ", which " + what + ", so SetDrift won't guess its exposure"
+			return "", shown + ": " + ann[k] + ", which SetDrift holds out of the settings", "It carries " + shown + ", which " + what + ", so SetDrift won't guess its exposure"
 		}
-		return "", k + ": " + ann[k] + ", a load balancer annotation SetDrift doesn't know", "It carries " + k + ", a load balancer annotation SetDrift doesn't know"
+		return "", shown + ": " + ann[k] + ", a load balancer annotation SetDrift doesn't know", "It carries " + shown + ", a load balancer annotation SetDrift doesn't know"
 	}
 	if def == "" {
 		return "internal", "no default on " + src.Name + ", so the safe reading", ""

@@ -44,6 +44,8 @@ for f in "$here"/*.sh; do
 done
 (cd "$here" && shellcheck -x -S warning ./*.sh >/dev/null) || problem "shellcheck finds warnings in test/e2e, run: shellcheck -x -S warning test/e2e/*.sh"
 "$here/azure-guard-test.sh" >/dev/null 2>&1 || problem "azure-guard-test.sh fails"
+"$here/fixture-test.sh" >/dev/null 2>&1 || problem "fixture-test.sh fails"
+"$here/testclusters-test.sh" >/dev/null 2>&1 || problem "testclusters-test.sh fails"
 "$here/e2e-lib-test.sh" >/dev/null 2>&1 || problem "e2e-lib-test.sh fails"
 # invoking e2e_build and e2e_fetch_inputs, theyre defined in cloud-run.sh and e2e-lib.sh
 e2e_build || problem "the build failed or names another commit"
