@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/errclass"
 	"setdrift.io/setdrift-engine/pkg/snapshot/seal"
 )
 
@@ -204,7 +205,7 @@ func (b *Buffer) SetAside(id string, cause error) {
 		}
 		b.entries = slices.Delete(b.entries, i, i+1)
 		b.dropped++
-		b.logDrop("set aside a snapshot that cant be read", e.Entry, cause.Error())
+		b.logDrop("set aside a snapshot that cant be read", e.Entry, CutQuoted(errclass.Replace(cause, errclass.Network)))
 		return
 	}
 }

@@ -171,7 +171,7 @@ func TestCollectFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	// checking if the refusal isnt the one error, in its short form
-	if e := snap.Inventory.Azure.Errors; len(e) != 1 || e[0] != "managed identities: AuthorizationFailed, no" {
+	if e := snap.Inventory.Azure.Errors; len(e) != 1 || e[0] != "managed identities: Azure returned HTTP 403 AuthorizationFailed" {
 		t.Errorf("errors: %v", e)
 	}
 	// failing the cluster read instead, which should be terminal

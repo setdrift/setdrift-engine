@@ -16,10 +16,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/errclass"
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
@@ -115,6 +117,8 @@ type Gate struct {
 	// cleared says once, in the next health report, that a lockdown an older gatekeeper left was cleared at start
 	cleared string
 	refused int
+	// reached is set once ingest has answered a health report in this run, until then nothing is sealed or sent
+	reached bool
 	// when ingest last asked for a snapshot the collector hasn't collected yet, zero for none
 	wanted time.Time
 	// ingest is asked nothing before notBefore, set by a send or enrollment that didnt go through, backoff is the last wait before jitter
@@ -150,7 +154,6 @@ func (g *Gate) Init(ctx context.Context) error {
 	if err := g.loadLock(); err != nil {
 		return err
 	}
-	g.prepare(ctx)
 	return nil
 }
 
@@ -174,7 +177,7 @@ func (g *Gate) loadLock() error {
 		// said once in health too, where a person looking at the cluster in SetDrift sees it
 		g.cleared = fmt.Sprintf("gatekeeper lockdown %s cleared at start: an extra-field lockdown from contract %d, this gatekeeper checks snapshots against contract %d", l.ID, l.Contract, contract.ContractVersion)
 		if err := os.Remove(filepath.Join(g.Dir, lockFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			g.Log.Warn("cleared lockdown record not removed, the next start clears it again", "error", err.Error())
+			g.Log.Warn("cleared lockdown record not removed, the next start clears it again", "error", errorText(err))
 		}
 		return nil
 	}
@@ -293,8 +296,9 @@ func (g *Gate) submit(w http.ResponseWriter, r *http.Request) {
 		g.later(w)
 		return
 	}
-	// reading one byte past the limit, so a body over it is a deviation and not a cut-off snapshot
-	body, err := io.ReadAll(io.LimitReader(r.Body, contract.MaxCompressed+1))
+	body, err := readBody(r)
+	// handing the memory a snapshot took back to the node once its answered, the gatekeeper idles until the next one
+	defer debug.FreeOSMemory()
 	if err != nil {
 		g.later(w)
 		return
@@ -309,10 +313,13 @@ func (g *Gate) submit(w http.ResponseWriter, r *http.Request) {
 		answer(w, code, say)
 		return
 	}
-	code, say := g.forward(r.Context(), s.GetId(), func(st *uplink.State) (*uplink.Entry, error) {
+	id, at := s.GetId(), s.GetCapturedAt().AsTime()
+	code, say := g.forward(r.Context(), id, func(st *uplink.State) (*uplink.Entry, error) {
 		next := st.Sequence + 1
 		sealed, err := seal.Seal(s, seal.Chain{Fingerprint: s.GetClusterFingerprint(), Sequence: next, Previous: st.Previous,
 			ClusterID: st.ClusterID, OrgID: st.OrgID})
+		// the sealed bytes are all thats needed from here, so the decoded snapshot can go while they're compressed
+		s = nil
 		if err != nil {
 			return nil, err
 		}
@@ -321,7 +328,7 @@ func (g *Gate) submit(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		return &uplink.Entry{ID: s.GetId(), Sequence: next, CapturedAt: s.GetCapturedAt().AsTime(), Signature: sig, Body: z}, nil
+		return &uplink.Entry{ID: id, Sequence: next, CapturedAt: at, Signature: sig, Body: z}, nil
 	})
 	if code == http.StatusServiceUnavailable {
 		g.later(w)
@@ -392,9 +399,9 @@ func (g *Gate) stranger(why error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.strangers++
-	g.lastErr = "submit refused: " + why.Error()
+	g.lastErr = "submit refused: " + errorText(why)
 	if now := g.Now(); now.Sub(g.strangerAt) >= time.Minute {
-		g.Log.Warn("a submit that isn't the collector's was refused, nothing was read or forwarded", "reason", why.Error(), "refused", g.strangers)
+		g.Log.Warn("a submit that isn't the collector's was refused, nothing was read or forwarded", "reason", errorText(why), "refused", g.strangers)
 		g.strangerAt, g.strangers = now, 0
 	}
 }
@@ -405,7 +412,7 @@ func (g *Gate) pin(fp string) *contract.Violation {
 	defer g.mu.Unlock()
 	if g.fingerprint == "" {
 		if err := writeFile(filepath.Join(g.Dir, fingerprintFile), []byte(fp)); err != nil {
-			g.Log.Warn("cluster fingerprint not saved", "error", err.Error())
+			g.Log.Warn("cluster fingerprint not saved", "error", errorText(err))
 		}
 		g.fingerprint = fp
 		return nil
@@ -436,7 +443,7 @@ func (g *Gate) deviation(body []byte, snapshotID string, v *contract.Violation) 
 	g.lock = l
 	g.lastErr = "lockdown " + l.ID + ": " + l.Rule
 	if err := g.saveLock(); err != nil {
-		g.Log.Error("lockdown record not saved, the lockdown holds until this pod restarts", "error", err.Error())
+		g.Log.Error("lockdown record not saved, the lockdown holds until this pod restarts", "error", errorText(err))
 	}
 	g.Log.Error("locked down, nothing is forwarded", "lockdown", l.ID, "rule", l.Rule, "where", l.Where, "snapshot", l.SnapshotID)
 	return http.StatusLocked, sayLocked, l.ID
@@ -448,11 +455,24 @@ func (g *Gate) forward(ctx context.Context, id string, seal func(*uplink.State) 
 	g.mu.Lock()
 	st := g.state
 	g.mu.Unlock()
-	if !g.Uplink.Ready() {
-		// enrolling now that a snapshot gave the fingerprint, rather than at the next tick, a snapshot sealed before enrollment couldnt name its cluster
-		if err := g.Uplink.Prepare(ctx, st); err != nil || !g.Uplink.Ready() {
+	// preparing at every send, so a certificate ingest refused is renewed now rather than at the next tick, its nothing while the certificate is fine
+	// it enrolls now that a snapshot gave the fingerprint, a snapshot sealed before enrollment couldnt name its cluster
+	if err := g.Uplink.Prepare(ctx, st); !g.Uplink.Ready() {
+		g.mu.Lock()
+		g.failLocked("prepare", err)
+		g.holdLocked(err)
+		g.mu.Unlock()
+		return http.StatusServiceUnavailable, sayLater
+	} else if err != nil {
+		g.fail("prepare", err)
+	}
+	// sealing nothing until ingest has answered once, so after a restart the link is proven before a snapshot goes out
+	g.mu.Lock()
+	reached := g.reached
+	g.mu.Unlock()
+	if !reached {
+		if _, err := g.report(ctx); err != nil {
 			g.mu.Lock()
-			g.failLocked("prepare", err)
 			g.holdLocked(err)
 			g.mu.Unlock()
 			return http.StatusServiceUnavailable, sayLater
@@ -534,15 +554,32 @@ func (g *Gate) Tick(ctx context.Context) {
 	g.busy.Lock()
 	g.prepare(ctx)
 	g.busy.Unlock()
+	said, err := g.report(ctx)
+	if err != nil {
+		return
+	}
+	// the cleared note is said once a tick has carried it, so a report made while starting or submitting never drops it
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.cleared != "" && said == g.cleared {
+		g.cleared = ""
+	}
+}
+
+// report sends the gatekeeper's health to ingest and takes what ingest asks in its answer
+// it gives back the error text the report carried, and why ingest didnt take it, nil when it did
+func (g *Gate) report(ctx context.Context) (string, error) {
+	// an uplink that isnt ready sends nothing and gives no error, which proves nothing
+	ready := g.Uplink.Ready()
 	h := g.Health()
 	reply, err := g.Uplink.ReportHealth(ctx, h)
 	if err != nil {
 		g.Log.Warn("health report failed", "error", errorText(err))
-		return
+		return h.LastError, err
 	}
 	g.mu.Lock()
-	if g.cleared != "" && h.LastError == g.cleared {
-		g.cleared = ""
+	if ready {
+		g.reached = true
 	}
 	g.mu.Unlock()
 	if reply.SnapshotNow {
@@ -552,7 +589,14 @@ func (g *Gate) Tick(ctx context.Context) {
 		g.mu.Unlock()
 		g.Log.Info("ingest asked for a snapshot, waiting for the collector to ask")
 	}
+	if !ready {
+		return h.LastError, errNotEnrolled
+	}
+	return h.LastError, nil
 }
+
+// errNotEnrolled says a report that sent nothing, which proves nothing
+var errNotEnrolled = errors.New("not enrolled yet")
 
 // prepare enrolls, renews or rotates when its due
 // before the collector's first snapshot theres no cluster fingerprint to enroll with, so theres nothing to do yet and nothing wrong
@@ -609,11 +653,22 @@ func (g *Gate) failLocked(what string, err error) {
 // errorText gives an error's text for a log line or health
 // the text can come from ingest, like a header line it sent, so what it sent is cut out first, whatever its shape, then one with a credential shape is never kept, sent or logged
 func errorText(err error) string {
-	text := uplink.CutQuoted(err.Error())
+	// invoking errclass.Replace first, so a Go error from the network is its class and host alone, its defined in internal/errclass/errclass.go, the gatekeeper imports no Kubernetes client
+	text := uplink.CutQuoted(errclass.Replace(err, errclass.Network))
 	if contract.Detect(text) != "" {
 		return "(an error that looked like it held a credential, left out)"
 	}
 	return text
+}
+
+// readBody reads a posted snapshot and one byte past the limit, so a body over it is a deviation and not a cut-off snapshot
+// into a buffer sized from the Content-Length the collector sends, which never grows past the limit whatever the length says
+func readBody(r *http.Request) ([]byte, error) {
+	size := 0
+	if r.ContentLength > 0 && r.ContentLength <= contract.MaxCompressed+1 {
+		size = int(r.ContentLength)
+	}
+	return contract.ReadLimited(r.Body, size, contract.MaxCompressed)
 }
 
 // answer writes a status and one of the fixed phrases
