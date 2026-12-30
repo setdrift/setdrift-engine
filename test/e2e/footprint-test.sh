@@ -22,6 +22,8 @@ name=${FOOTPRINT_TEST_CLUSTER:-sd-footprint-$run}
 context=kind-$name
 work=$(mktemp -d)
 export KUBECONFIG=$work/kubeconfig
+# set once kind create makes the cluster, so the cleanup deletes only a cluster this test made, never one FOOTPRINT_TEST_CLUSTER names that was there
+created=0
 ns=setdrift
 ins=setdrift-ingest
 release=acme
@@ -61,10 +63,10 @@ cleanup() {
   rc=$(e2e_rc "$rc")
   # stopping a sampler still running, its stop file is in the run folder
   [[ -z ${e2e_keep:-} ]] || touch "$e2e_keep/footprint/stop" 2>/dev/null || true
-  if [ "${E2E_KEEP:-}" = 1 ]; then
+  if [ "${E2E_KEEP:-}" = 1 ] && [ "$created" = 1 ]; then
     say "kept: KUBECONFIG=$KUBECONFIG, kind delete cluster --name $name removes it"
   else
-    kind delete cluster --name "$name" >/dev/null 2>&1 || true
+    [ "$created" != 1 ] || kind delete cluster --name "$name" >/dev/null 2>&1 || true
     rm -rf "$work"
   fi
   exit "$rc"
@@ -96,7 +98,9 @@ printf 'FROM gcr.io/distroless/static-debian12:nonroot\nCOPY splittest /splittes
 docker build -q --platform "linux/$arch" -t "$img/splittest:e2e" "$work/splittest" >/dev/null
 
 say "creating kind cluster $name, its own CNI enforces NetworkPolicy"
+! grep -qxF "$name" <<<"$(kind get clusters 2>/dev/null)" || { say "a kind cluster named $name is already there, this test makes its own"; exit 1; }
 kind create cluster --name "$name" ${KIND_NODE_IMAGE:+--image "$KIND_NODE_IMAGE"} >/dev/null 2>&1
+created=1
 until_ok 120 k wait --for=condition=Ready nodes --all --timeout=5s
 kind load docker-image --name "$name" "$img/splittest:e2e" >/dev/null 2>&1
 pod_cidr=$(k get node "$name-control-plane" -o jsonpath='{.spec.podCIDR}')
