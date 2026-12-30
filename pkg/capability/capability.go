@@ -352,6 +352,8 @@ type Performance struct {
 	// the most is never under BaseIOPS, a disk of any size takes its baseline, so a claim too small for the IOPS written is said
 	MinIOPSPerGi int `json:"minIOPSPerGi,omitempty"`
 	MaxIOPSPerGi int `json:"maxIOPSPerGi,omitempty"`
+	// BaseFromGi is the size the baseline holds from, a smaller disk takes MaxIOPSPerGi for each GiB only, like Hyperdisk Balanced's 4 and 5 GiB disks at 2,000 and 2,500, zero for a baseline at any size
+	BaseFromGi int `json:"baseFromGi,omitempty"`
 	// MaxIOPSPerThroughput is the most IOPS a disk takes for each MiB/s of its throughput, like Hyperdisk Balanced's 256
 	MaxIOPSPerThroughput int `json:"maxIOPSPerThroughput,omitempty"`
 	// PerNode says when the baseline is shared by every disk of the type on a node, said when the class is written
@@ -397,7 +399,10 @@ func (pf *Performance) MaxIOPSAt(gi int) int {
 	if pf.MaxIOPSPerGi == 0 || gi <= 0 {
 		return 0
 	}
-	n := max(pf.MaxIOPSPerGi*gi, pf.BaseIOPS)
+	n := pf.MaxIOPSPerGi * gi
+	if gi >= pf.BaseFromGi {
+		n = max(n, pf.BaseIOPS)
+	}
 	if pf.MaxIOPS > 0 {
 		n = min(n, pf.MaxIOPS)
 	}

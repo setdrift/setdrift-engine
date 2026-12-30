@@ -137,7 +137,10 @@ translate:
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: dynamic, hyperdisk-type: hyperdisk-balanced, pd-type: pd-balanced, use-allowed-disk-topology: "true"}}
       # a dynamic disk that comes out as pd-balanced drops the IOPS and throughput, the driver keeps them only for Hyperdisk
       # Hyperdisk Balanced takes from IOPS/256 to IOPS/4 MiB/s, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced read 2026-12-30
-      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, perIOPS: [{rate: 0.25, max: 2400}], maxIOPSPerThroughput: 256, maxIOPSPerGi: 500, dropped: "on a node that can't attach Hyperdisk, like E2, the disk comes out as pd-balanced, which takes neither and gives 3,000 IOPS and 140 MiB/s, shared by the node's pd-balanced disks"}
+      # it takes 4 GiB to 64 TiB, 4 and 5 GiB disks fixed at 2,000 and 2,500 IOPS, and from 6 GiB 3,000 IOPS up to 500 per GiB, the same page; the driver doesn't round a claim up to 4 GiB (gcp-compute-persistent-disk-csi-driver controller.go MinimumVolumeSizeInBytes, 1 GiB)
+      # no minSizeGi 4: dynamic comes out as pd-balanced on nodes that can't attach Hyperdisk, which takes a smaller disk, so a 1 to 3 GiB claim isn't refused everywhere
+      # baseIOPS and baseThroughput are the free 3,000 and 140, under the default a disk of 6 GiB or more gets with none set, 6 per GiB plus 3,000 and 1.5 MiB/s per GiB plus 140
+      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, perIOPS: [{rate: 0.25, max: 2400}], maxIOPSPerThroughput: 256, maxIOPSPerGi: 500, baseFromGi: 6, dropped: "on a node that can't attach Hyperdisk, like E2, the disk comes out as pd-balanced, which takes neither and gives 3,000 IOPS and 140 MiB/s, shared by the node's pd-balanced disks"}
       # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
       redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced, replication-type: regional-pd}}
       # a regional balanced persistent disk takes no IOPS or throughput from a StorageClass, its baseline is 3,000 IOPS and 140 MiB/s at any size, "Baseline performance is the same for all disk sizes",
@@ -179,6 +182,7 @@ translate:
       parameter: type
       values: [pd-extreme]
       class: *hdx
+      # read on the source only, a class of it is written as Hyperdisk Extreme, so its size and per-GiB limits are Hyperdisk Extreme's, the disk written; pd-extreme's own page gives none per GiB
       performance: {iops: provisioned-iops-on-create, maxIOPS: 120000, perIOPS: [{rate: 0.25}], minIOPSPerGi: 2, maxIOPSPerGi: 1200}
       minSizeGi: 64
       needs: *hdxNeeds

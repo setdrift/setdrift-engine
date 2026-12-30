@@ -1152,16 +1152,16 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 		keepZones, tt = true, r
 		why = append(why, fmt.Sprintf("its disks stay in several zones (%s on the source), as --mode source-floor asks", zone))
 	}
+	// invoking specialTier for the choice a tier whose disks need nodes most clusters don't have needs, like Hyperdisk Extreme's, its defined below, before perGiB and builtStorage so they read the tier written
+	if tt, why, stop = t.specialTier(p, ref, c, tt, why); stop {
+		return
+	}
 	// invoking perGiB for the choice a class setting its IOPS by claim size needs, its defined below
 	if why, stop = t.perGiB(p, ref, c, src, tt, params, why, perGi); stop {
 		return
 	}
 	// invoking builtStorage for the choice a class whose driver built cloud resources needs, its defined below
 	if why, stop = t.builtStorage(p, ref, c, src, tt, params, why); stop {
-		return
-	}
-	// invoking specialTier for the choice a tier whose disks need nodes most clusters don't have needs, like Hyperdisk Extreme's, its defined below
-	if tt, why, stop = t.specialTier(p, ref, c, tt, why); stop {
 		return
 	}
 	newParams := map[string]any{}
@@ -1178,6 +1178,7 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	t.fit(ref, src, tt, newParams, iops, thr)
 	t.derivedNote(ref, src, tt, newParams, iops, thr)
 	t.sizeFit(ref, p.Name, tt, newParams)
+	t.attachNote(ref, tt)
 	t.sizeNote(ref, src, params)
 	// invoking hostCache and zoneSetting to say what the source's node cache and zone settings come to on the target, theyre defined below
 	why = append(why, t.hostCache(ref, src, params)...)
@@ -2123,7 +2124,8 @@ func (t *translator) sizeFit(ref, cls string, tt *capability.StorageTier, params
 		return
 	}
 	at := pf.BaseIOPS
-	if v, set := params[pf.IOPS]; set {
+	v, set := params[pf.IOPS]
+	if set {
 		at, _ = strconv.Atoi(fmt.Sprint(v))
 	}
 	// checking if the largest claim needs more IOPS than written, like Hyperdisk Extreme's 2 per GiB, if so theyre raised
@@ -2132,9 +2134,17 @@ func (t *translator) sizeFit(ref, cls string, tt *capability.StorageTier, params
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s is %d, the least %s takes for its %d GiB claim, %d IOPS per GiB, so the disk isn't refused. IOPS above the baseline cost more", ref, pf.IOPS, n, t.tgt.Name, most, pf.MinIOPSPerGi))
 	}
 	// checking if the smallest claim is too small for the IOPS, like gp3's 500 per GiB, if so its said
-	if top := pf.MaxIOPSAt(least); top > 0 && at > top {
+	// a class that sets no IOPS gets what its disk's size gives, so only IOPS written are checked, like Hyperdisk Balanced's 2,000 on a 4 GiB disk
+	if top := pf.MaxIOPSAt(least); set && top > 0 && at > top {
 		need := (at + pf.MaxIOPSPerGi - 1) / pf.MaxIOPSPerGi
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: a claim of it asks for %d GiB, and %s takes %d IOPS per GiB at most, so %d IOPS need %d GiB, and %s refuses the claim, which stays Pending. Raise its claims to %d GiB or more", ref, least, t.tgt.Name, pf.MaxIOPSPerGi, at, need, t.tgt.Name, need))
+	}
+}
+
+// attachNote says, for a written class, what a node needs to attach its tier's disks that some clusters don't have, like Premium SSD v2's zonal nodes
+func (t *translator) attachNote(ref string, tt *capability.StorageTier) {
+	if tt != nil && tt.Attach != "" {
+		t.r.Notes = append(t.r.Notes, ref+": "+tt.Attach)
 	}
 }
 

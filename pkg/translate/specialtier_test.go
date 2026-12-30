@@ -125,3 +125,38 @@ func TestStorageLows(t *testing.T) {
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
+
+// check that a class written as a tier whose disks need something of the node some clusters don't have says so, on every path that writes one, like Premium SSD v2's zonal nodes
+func TestAttachNote(t *testing.T) {
+	const zonal = "attach only to nodes in a zone"
+	const gp3Default = "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast, annotations: {storageclass.kubernetes.io/is-default-class: \"true\"}}\nprovisioner: ebs.csi.aws.com\nparameters: {type: gp3, iops: \"5000\"}"
+	const noClass = "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\nspec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 20Gi}}}"
+	for what, r := range map[string]*Result{
+		"a class translated in match":        translateObjs(t, platform.EKS, platform.AKS, nil, Source{Mode: ModeMatch}, ebsClass(`type: gp3`), fastClaim("20Gi")),
+		"a class translated in source-floor": translateObjs(t, platform.EKS, platform.AKS, nil, Source{Mode: ModeSourceFloor}, ebsClass(`type: gp3, iops: "5000"`), fastClaim("20Gi")),
+		"a built-in class a claim names":     translateObjs(t, platform.EKS, platform.AKS, nil, Source{}, claimOf("gp3", "20Gi")),
+		"the source's default class":         translateObjs(t, platform.EKS, platform.AKS, nil, Source{Mode: ModeSourceFloor, ZonesRead: true}, gp3Default, noClass),
+		"a class for claims naming none":     translateObjs(t, platform.GKE, platform.AKS, nil, Source{Mode: ModeSourceFloor, ZonesRead: true}, noClass),
+	} {
+		if n := notes(r); !strings.Contains(n, zonal) {
+			t.Errorf("%s: no attach note: %q", what, n)
+		}
+	}
+	// a tier any node attaches says nothing
+	if n := notes(translateObjs(t, platform.AKS, platform.EKS, nil, Source{Mode: ModeMatch}, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: PremiumV2_LRS}")); strings.Contains(n, zonal) {
+		t.Errorf("to EKS: %q", n)
+	}
+}
+
+// check that a class written with more IOPS than a small Hyperdisk Balanced disk takes says so, and a class that sets none, which gets what its size gives, doesn't
+func TestSizeFitSmallHyperdisk(t *testing.T) {
+	for size, refused := range map[string]bool{"4Gi": true, "7Gi": true, "8Gi": false} {
+		r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{Mode: ModeMatch}, ebsClass(`type: gp3, iops: "4000"`), fastClaim(size))
+		if n := notes(r); strings.Contains(n, "4000 IOPS need 8 GiB") != refused {
+			t.Errorf("%s: refused %v, want %v: %q", size, !refused, refused, n)
+		}
+	}
+	if n := notes(translateObjs(t, platform.EKS, platform.GKE, nil, Source{Mode: ModeMatch}, ebsClass(`type: gp3`), fastClaim("4Gi"))); strings.Contains(n, "stays Pending") {
+		t.Errorf("no IOPS: %q", n)
+	}
+}

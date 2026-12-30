@@ -351,6 +351,7 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 	t.costNote("StorageClass "+cls, tt, written)
 	t.fit("StorageClass "+cls, srcTier, tt, written, iops, thr)
 	t.sizeFit("StorageClass "+cls, cls, tt, written)
+	t.attachNote("StorageClass "+cls, tt)
 	t.sizeNote("StorageClass "+cls, srcTier, params)
 	t.addClass(cls, prov, written)
 	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s, so the translation adds a StorageClass %s for %s's class of that kind (%s, %s), and the claims bind. Leave it out if the cluster already has a class by that name",
@@ -741,6 +742,7 @@ func (t *translator) defaultFloor(objs []*unstructured.Unstructured, cs []claim,
 		t.costNote("StorageClass "+name, tt, written)
 		t.fit("StorageClass "+name, src, tt, written, iops, thr)
 		t.sizeFit("StorageClass "+name, "", tt, written)
+		t.attachNote("StorageClass "+name, tt)
 		t.sizeNote("StorageClass "+name, src, f.params)
 		t.addClass(name, prov, written)
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s, and %s's default class gives less than it did. As --mode source-floor asks, the translation adds a StorageClass %s (%s), and the claims name it", served, t.tgt.Name, name, classText(capability.StorageClass{Provisioner: prov, Parameters: stringParams(written)})))
@@ -884,6 +886,7 @@ func (t *translator) defaultClass(objs []*unstructured.Unstructured, claims []cl
 	}}
 	t.r.Added = append(t.r.Added, sc)
 	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the translation adds the StorageClass %s (%s, %s), marked the default, so they bind, %s", claimed, tier.Tier, prov, formatParams(stringParams(params)), why))
+	t.attachNote("StorageClass "+tier.Tier, tier)
 }
 
 // stringParams takes a class's parameters and gives them back as strings, for formatParams

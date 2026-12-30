@@ -161,7 +161,8 @@ translate:
       zoneRedundant: [multi-az-1]
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
       minSizeGi: 4
-      # io2 takes 4 GiB to 64 TiB and 1,000 IOPS per GiB at most, io1 50, and attaches to any instance type, the same page
+      # io2 takes 4 GiB to 64 TiB and 1,000 IOPS per GiB at most, io1 50, the same page; io2 above 64,000 IOPS attaches to Nitro instances only, and up to 64,000 to any, which reaches 32,000 at most off Nitro
+      # every current EKS instance type and all of Auto Mode are Nitro, so no ask
       performance: &io2 {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000, maxThroughput: 4000, perIOPS: [{rate: 0.256, max: 4000}], maxIOPSPerGi: 1000}
     - tier: premium-ssd
       provisioners: [ebs.csi.aws.com]
@@ -458,7 +459,7 @@ translate:
           - {key: alb.ingress.kubernetes.io/create-acm-cert, bool: "true", aloneHTTPS: alb.ingress.kubernetes.io/listen-ports}
           # the redirect is the IngressGroup's, any member's turns it on for all
           - {params: sslRedirectPort, redirect: true, group: true}
-          - {key: alb.ingress.kubernetes.io/ssl-redirect, present: true, redirect: true, group: true}
+          - {key: alb.ingress.kubernetes.io/ssl-redirect, redirect: true, group: true}
         # every other IngressClassParams field, read for exposure or only configuring the load balancer, any field not named is asked about
         # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/apis/elbv2/v1beta1/ingressclassparams_types.go#L118-L200
         paramsRead: [scheme, group]
