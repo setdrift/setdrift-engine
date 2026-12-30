@@ -51,6 +51,7 @@ func configMap(t *testing.T, data, ann map[string]any) *snapshotv1alpha1.Resourc
 
 // check that a manifest of many small strings that each inflate to 4 MiB stops at its budget, fast, as inflate-limit, in its data and in an annotation
 // each string had its own budget before, so 190 of them took three and a half minutes
+// the bounds are on CPU time and bytes allocated, invoking testguard.Spent, which a busy machine doesnt add to, a check that inflated each string in full would allocate 760 MiB
 func TestManifestInflateBounded(t *testing.T) {
 	testguard.Heavy(t)
 	v := gzipped(strings.Repeat("a", 4<<20))
@@ -58,10 +59,11 @@ func TestManifestInflateBounded(t *testing.T) {
 	for i := range 190 {
 		data[fmt.Sprintf("k%03d", i)] = v
 	}
-	start := time.Now()
-	got := newChecker().checkObject(configMap(t, data, nil))
-	if took := time.Since(start); took > testguard.Within(15*time.Second) {
-		t.Errorf("took %s", took)
+	m := configMap(t, data, nil)
+	var got *Violation
+	took, alloc := testguard.Spent(func() { got = newChecker().checkObject(m) })
+	if took > testguard.Within(15*time.Second) || alloc > 256<<20 {
+		t.Errorf("used %s of CPU and allocated %d MiB", took, alloc>>20)
 	}
 	if got == nil || got.Rule != ruleInflate {
 		t.Fatalf("got %v, want %s", got, ruleInflate)
@@ -71,10 +73,10 @@ func TestManifestInflateBounded(t *testing.T) {
 	for i := range 40 {
 		ann[fmt.Sprintf("shop.example.com/k%02d", i)] = gzipped(gzipped(strings.Repeat("region: us-east-1\n", 4<<20/18)))
 	}
-	start = time.Now()
-	got = newChecker().checkObject(configMap(t, map[string]any{"mode": "debug"}, ann))
-	if took := time.Since(start); took > testguard.Within(15*time.Second) {
-		t.Errorf("took %s", took)
+	m = configMap(t, map[string]any{"mode": "debug"}, ann)
+	took, alloc = testguard.Spent(func() { got = newChecker().checkObject(m) })
+	if took > testguard.Within(15*time.Second) || alloc > 256<<20 {
+		t.Errorf("annotations: used %s of CPU and allocated %d MiB", took, alloc>>20)
 	}
 	// the annotation whose copy check ran the budget out is the one named
 	if got == nil || got.Rule != ruleInflate || !strings.HasPrefix(got.Where, "metadata.annotations.") {

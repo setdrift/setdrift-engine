@@ -16,6 +16,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
@@ -66,7 +67,7 @@ func syntheticCluster(size int) ([]*resource.Object, int) {
 
 // check that the redactor gets through a synthetic cluster of about 50 MB within the budget SETDRIFT_SPEED_BUDGET gives, in seconds
 // it runs only when SETDRIFT_SPEED_BUDGET is set, the time depends on the machine
-// a try counts the CPU time the process used, which other work on a busy machine doesnt add to, and wall-clock time only where theres no CPU time to go by, invoking cpuTime, its defined in cputime_unix_test.go
+// a try counts the CPU time the process used, which other work on a busy machine doesnt add to, and wall-clock time only where theres no CPU time to go by, invoking testguard.CPU, its defined in internal/testguard
 // run on one core, as the gate runs it, the CPU time is the time one core takes, so the budget means what it did
 // the redactor gets three tries, each on a fresh copy of the cluster, and the fastest counts, one try within the budget shows the redactor can do it, a slower redactor misses it on every try
 func TestSpeedBudget(t *testing.T) {
@@ -83,12 +84,12 @@ func TestSpeedBudget(t *testing.T) {
 	for try := range 3 {
 		objs, total := syntheticCluster(50 << 20)
 		runtime.GC()
-		start, cpu := time.Now(), cpuTime()
+		start, cpu := time.Now(), testguard.CPU()
 		// invoking Process on all of them at once, as the pipeline does, its defined in redact.go
 		if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), objs); err != nil {
 			t.Fatal(err)
 		}
-		wall, took := time.Since(start), cpuTime()-cpu
+		wall, took := time.Since(start), testguard.CPU()-cpu
 		// checking if theres CPU time to go by, if not its wall-clock time
 		if took <= 0 {
 			took = wall

@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -314,19 +313,8 @@ func fanOut(n, m, size int) string {
 	return string(b)
 }
 
-// spent runs f and gives back how long it took and how many bytes it allocated
-func spent(f func()) (time.Duration, uint64) {
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	before := ms.TotalAlloc
-	start := time.Now()
-	f()
-	took := time.Since(start)
-	runtime.ReadMemStats(&ms)
-	return took, ms.TotalAlloc - before
-}
-
-// check that an annotation that decodes to far more than its size, by fanning out under its layers, is judged in bounded time and memory, and never kept unjudged
+// check that an annotation that decodes to far more than its size, by fanning out under its layers, is judged in bounded CPU time and memory, and never kept unjudged
+// each bound is on the CPU time or bytes allocated, invoking testguard.Spent, which a busy machine doesnt add to
 // it would decode 1.6 GB without the object's shared budget, it took three minutes and 10 GB before
 func TestDecodeFanOutBounded(t *testing.T) {
 	bomb := fanOut(8, 200, 1<<20)
@@ -340,9 +328,9 @@ func TestDecodeFanOutBounded(t *testing.T) {
 	var took time.Duration
 	var alloc uint64
 	// under a hard ceiling, so if the shared budget regresses the test fails in seconds rather than decoding gigabytes
-	testguard.Run(t, 512<<20, 10*time.Second, func() { took, alloc = spent(func() { o = process(t, in) }) })
+	testguard.Run(t, 512<<20, 10*time.Second, func() { took, alloc = testguard.Spent(func() { o = process(t, in) }) })
 	if took > testguard.Within(5*time.Second) || alloc > 256<<20 {
-		t.Errorf("took %s and allocated %d MiB", took, alloc>>20)
+		t.Errorf("used %s of CPU and allocated %d MiB", took, alloc>>20)
 	}
 	// checking that the annotation was dropped or replaced, not kept with what wasnt decoded
 	if v, ok := o.GetAnnotations()["shop.example.com/state"]; ok && v != redact.Placeholder {
@@ -352,25 +340,25 @@ func TestDecodeFanOutBounded(t *testing.T) {
 		t.Error("a plain annotation beside it was changed")
 	}
 	// the same value shown by diff, and judged by Scan, is bounded too, invoking FieldValue and Scan, theyre defined in embedded.go
-	took, alloc = spent(func() {
+	took, alloc = testguard.Spent(func() {
 		if out := redact.FieldValue("metadata.annotations.shop.example.com/state", bomb); out != redact.Placeholder {
 			t.Error("FieldValue kept it unjudged")
 		}
 	})
 	if took > testguard.Within(5*time.Second) || alloc > 256<<20 {
-		t.Errorf("FieldValue took %s and allocated %d MiB", took, alloc>>20)
+		t.Errorf("FieldValue used %s of CPU and allocated %d MiB", took, alloc>>20)
 	}
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(in), &obj); err != nil {
 		t.Fatal(err)
 	}
-	took, _ = spent(func() {
+	took, _ = testguard.Spent(func() {
 		if len(redact.Scan(obj)) == 0 {
 			t.Error("Scan found nothing")
 		}
 	})
 	if took > testguard.Within(5*time.Second) {
-		t.Errorf("Scan took %s", took)
+		t.Errorf("Scan used %s of CPU", took)
 	}
 }
 

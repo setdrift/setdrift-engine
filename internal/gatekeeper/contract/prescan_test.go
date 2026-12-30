@@ -1,4 +1,4 @@
-// tests that the prescan guesses what a check reads closely enough to let every real-looking snapshot through and turn a crafted one away in a second, naming why and where but never a value
+// tests that the prescan guesses what a check reads closely enough to let every real-looking snapshot through and turn a crafted one away early, naming why and where but never a value
 
 package contract
 
@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"setdrift.io/setdrift-engine/internal/testguard"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -154,21 +153,41 @@ func TestPrescanCountsMessages(t *testing.T) {
 	}
 }
 
-// check that the crafted snapshot is refused in under a second, as check-too-costly, naming the object and field and why, never a value, and that the largest real-looking one passes the prescan
+// stringBytes gives back the bytes of every string of a snapshot's manifests, all a prescan that never stopped would go over
+func stringBytes(s *snapshotv1alpha1.Snapshot) int {
+	n := 0
+	for _, r := range s.GetResources() {
+		scanStrings(r.GetManifestJson(), func(v string, _ bool, _ func() string) bool {
+			n += len(v)
+			return true
+		})
+	}
+	return n
+}
+
+// check that the crafted snapshot is refused early, as check-too-costly, naming the object and field and why, never a value, and that the largest real-looking one passes the prescan
+// how early is told by the work done, never by the time it took, which a busy machine or the race detector stretches: the check reads nothing in full, the prescan goes over under half the snapshot's strings, and the heap stays under its ceiling
 func TestPrescanRefusesCrafted(t *testing.T) {
 	crafted := many(t, costliest)
 	b := body(t, crafted)
 	g := guarded(t, craftedCeiling, craftedTime)
-	start := time.Now()
-	_, v, _ := check(g.Ctx, b, now)
-	took := time.Since(start)
+	var v *Violation
+	var read int
+	took, _ := testguard.Spent(func() { _, v, read = check(g.Ctx, b, now) })
 	t.Logf("the heap grew %d MiB at most, its ceiling is %d MiB", g.Stop(t)>>20, craftedCeiling>>20)
 	if v == nil || v.Rule != RuleCostly || !v.Refuse() || v.Retry() {
 		t.Fatalf("got %v, want %s", v, RuleCostly)
 	}
-	// the body is decompressed and unmarshaled before the prescan, that and the prescan together
-	if took > testguard.Within(2*time.Second) {
-		t.Errorf("refused in %s, want under a second or two", took)
+	// the body is decompressed and unmarshaled before the prescan, both bounded by MaxDecompressed, so the work past them is the prescan's
+	if read != 0 {
+		t.Errorf("the check read %d MiB in full, want nothing read before the refusal", read>>20)
+	}
+	// the crafted snapshot is guessed at about three times the budget, so a prescan that stops at the budget goes over about a third of it, invoking prescanSeen and stringBytes, theyre defined in prescan.go and above
+	_, seen := prescanSeen(crafted)
+	all := stringBytes(crafted)
+	t.Logf("the prescan went over %.1f of the %.1f MiB of strings", float64(seen)/(1<<20), float64(all)/(1<<20))
+	if seen > all/2 {
+		t.Errorf("the prescan went over %d of %d bytes of strings before refusing, want under half", seen, all)
 	}
 	// an annotation's key is shown as checkObject shows it, by shownKey
 	if !strings.Contains(v.Where, "ConfigMap shop/web-") || !strings.Contains(v.Where, "metadata.annotations."+shownKey("acme.io/state")) {
@@ -180,16 +199,14 @@ func TestPrescanRefusesCrafted(t *testing.T) {
 	if strings.Contains(v.Where, "MZXW") || strings.Contains(v.Where, "teal") {
 		t.Errorf("a value reached Where: %s", v.Where)
 	}
-	t.Logf("refused in %s: %s", took, v.Where)
-	start = time.Now()
-	_ = prescan(crafted)
-	t.Logf("the prescan alone took %s", time.Since(start))
+	t.Logf("refused in %s of CPU: %s", took, v.Where)
 	for name, s := range map[string]*snapshotv1alpha1.Snapshot{"the largest real-looking snapshot": largest(t), "a typical 10 MB snapshot": typical(t, 10<<20)} {
-		start := time.Now()
-		if v := prescan(s); v != nil {
-			t.Errorf("%s: %v", name, v)
-		}
-		t.Logf("%s passed the prescan in %s", name, time.Since(start))
+		took, _ := testguard.Spent(func() {
+			if v := prescan(s); v != nil {
+				t.Errorf("%s: %v", name, v)
+			}
+		})
+		t.Logf("%s passed the prescan in %s of CPU", name, took)
 	}
 }
 

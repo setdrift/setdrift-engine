@@ -29,15 +29,51 @@ func TestGuardCancels(t *testing.T) {
 	_ = hold
 }
 
-// check that a guard fails a test that runs out its time
+// check that a guard fails a test that runs out its CPU time
 func TestGuardTimesOut(t *testing.T) {
 	g := Start(1<<30, 20*time.Millisecond)
-	<-g.Ctx.Done()
+	// spinning, so the CPU time runs out
+	for n := 0; g.Ctx.Err() == nil; n++ {
+		_ = n * n
+	}
 	var quiet testing.T
 	_ = g.Stop(&quiet)
 	if !quiet.Failed() {
 		t.Error("the guard ran out its time and didn't fail the test")
 	}
+}
+
+// check that a guard goes by CPU time where theres CPU time to go by, so a test waiting on a busy machine isnt failed for the wall-clock time it waited
+func TestGuardIdleKept(t *testing.T) {
+	if CPU() <= 0 {
+		t.Skip("no CPU time to go by here, the guard goes by wall-clock time")
+	}
+	g := Start(1<<30, 50*time.Millisecond)
+	time.Sleep(Within(150 * time.Millisecond))
+	var quiet testing.T
+	_ = g.Stop(&quiet)
+	if quiet.Failed() {
+		t.Error("the guard failed a test that waited without using its CPU time")
+	}
+}
+
+// check that Spent counts the CPU time and bytes f used, and not the wall-clock time it waited
+func TestSpent(t *testing.T) {
+	if CPU() <= 0 {
+		t.Skip("no CPU time to go by here, Spent goes by wall-clock time")
+	}
+	var hold []byte
+	took, alloc := Spent(func() {
+		hold = make([]byte, 8<<20)
+		time.Sleep(200 * time.Millisecond)
+	})
+	if took >= 150*time.Millisecond {
+		t.Errorf("Spent counted %s for a 200ms sleep", took)
+	}
+	if alloc < 8<<20 {
+		t.Errorf("Spent counted %d bytes, want 8 MiB at least", alloc)
+	}
+	_ = hold
 }
 
 // TestMain runs the tests as usual, or, in the child TestMainCeiling starts, under a 64 MiB process ceiling while it allocates past it
@@ -84,12 +120,10 @@ func TestWithinScales(t *testing.T) {
 	}
 	// a guard's own time is scaled too
 	g := Start(1<<30, 20*time.Millisecond)
-	deadline, _ := g.Ctx.Deadline()
 	var quiet testing.T
-	g.cancel()
 	_ = g.Stop(&quiet)
-	if left := time.Until(deadline); left < want*20*time.Millisecond-50*time.Millisecond && want > 1 {
-		t.Errorf("the guard's time wasnt scaled, %s left", left)
+	if g.timeout != want*20*time.Millisecond {
+		t.Errorf("the guard's time is %s, want %s", g.timeout, want*20*time.Millisecond)
 	}
 }
 

@@ -54,6 +54,13 @@ func Prescan(s *snapshotv1alpha1.Snapshot) *Violation { return prescan(s) }
 // prescan guesses what checking a snapshot's manifests would read and gives back RuleCostly when its past prescanBudget, naming the costliest value's place and why, never the value
 // it stops guessing once the guess is past the budget, so a crafted snapshot is turned away after reading part of it once
 func prescan(s *snapshotv1alpha1.Snapshot) *Violation {
+	// invoking prescanSeen, its defined below
+	v, _ := prescanSeen(s)
+	return v
+}
+
+// prescanSeen is prescan, giving back too the bytes of the snapshot's strings it went over, which a test bounds, so how soon a crafted snapshot is turned away is told by the work done, not by the time it took
+func prescanSeen(s *snapshotv1alpha1.Snapshot) (*Violation, int) {
 	g := &guess{inflate: MaxSnapshotInflate}
 	var worst struct {
 		cost  float64
@@ -62,6 +69,7 @@ func prescan(s *snapshotv1alpha1.Snapshot) *Violation {
 	}
 	// the strings outside the manifests first, like findings' messages, each is short but a snapshot can hold many, invoking messageStrings, its defined below
 	messageStrings(s.ProtoReflect(), "snapshot", func(v, where string) {
+		g.seen += len(v)
 		cost, depth := g.value(v)
 		g.total += cost
 		if cost > worst.cost {
@@ -74,6 +82,7 @@ func prescan(s *snapshotv1alpha1.Snapshot) *Violation {
 		}
 		// invoking scanStrings to go over every key and string of the manifest, its defined below
 		scanStrings(r.GetManifestJson(), func(v string, annotation bool, where func() string) bool {
+			g.seen += len(v)
 			cost, depth := g.field(v, annotation)
 			g.total += cost
 			if cost > worst.cost {
@@ -86,13 +95,13 @@ func prescan(s *snapshotv1alpha1.Snapshot) *Violation {
 		}
 	}
 	if g.total <= prescanLimit {
-		return nil
+		return nil, g.seen
 	}
 	why := "its values would take about " + strconv.Itoa(int(g.total)>>20) + " MiB of reading to check, past the " + strconv.Itoa(int(prescanLimit)>>20) + " MiB a check may take"
 	if worst.depth >= 2 {
 		why = "a value looks encoded " + strconv.Itoa(worst.depth) + " layers deep, and " + why
 	}
-	return &Violation{RuleCostly, worst.where + costlyWhy + why + ")"}
+	return &Violation{RuleCostly, worst.where + costlyWhy + why + ")"}, g.seen
 }
 
 // costlyWhy starts why in a RuleCostly violation's Where, after the place, Reason takes what follows it
@@ -133,10 +142,11 @@ func messageStrings(m protoreflect.Message, path string, f func(s, where string)
 	}
 }
 
-// guess is what the prescan has added up for a snapshot: the bytes its check is guessed to read, and what it may still inflate
+// guess is what the prescan has added up for a snapshot: the bytes its check is guessed to read, what it may still inflate, and the bytes of strings it went over
 type guess struct {
 	total   float64
 	inflate float64
+	seen    int
 }
 
 // field guesses what checking one string of a manifest reads, and for an annotation's value what reading it for a Secret's copy reads too

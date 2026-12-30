@@ -219,11 +219,14 @@ func TestGzippedWordsBounded(t *testing.T) {
 		for v.Len() < 900<<10 {
 			v.WriteString(word + " ")
 		}
-		start := time.Now()
 		var o *resource.Object
-		testguard.Run(t, 512<<20, 10*time.Second, func() { o = configMapWith(t, map[string]any{"words": v.String()}, nil) })
-		if took := time.Since(start); took > testguard.Within(10*time.Second) {
-			t.Errorf("%s: took %s", name, took)
+		var took time.Duration
+		// the bound is on CPU time, invoking testguard.Spent, which a busy machine doesnt add to
+		testguard.Run(t, 512<<20, 10*time.Second, func() {
+			took, _ = testguard.Spent(func() { o = configMapWith(t, map[string]any{"words": v.String()}, nil) })
+		})
+		if took > testguard.Within(10*time.Second) {
+			t.Errorf("%s: used %s of CPU", name, took)
 		}
 		found := false
 		for _, f := range o.Findings {

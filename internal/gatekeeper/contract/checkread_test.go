@@ -136,7 +136,7 @@ func TestCheckReadBound(t *testing.T) {
 }
 
 // measure the CPU time a check of the largest snapshot and of a typical 10 MB one takes on one core, for the gatekeeper's CPU request
-// it runs only with SETDRIFT_CHECK_CPU set, the time depends on the machine, invoking cpuTime, its defined in cputime_unix_test.go
+// it runs only with SETDRIFT_CHECK_CPU set, the time depends on the machine, invoking testguard.CPU, its defined in internal/testguard
 func TestCheckCPU(t *testing.T) {
 	if os.Getenv("SETDRIFT_CHECK_CPU") == "" {
 		t.Skip("set SETDRIFT_CHECK_CPU to measure")
@@ -148,9 +148,9 @@ func TestCheckCPU(t *testing.T) {
 			t.Fatalf("%s: %d bytes compressed", name, len(b))
 		}
 		runtime.GC()
-		cpu, wall := cpuTime(), time.Now()
+		cpu, wall := testguard.CPU(), time.Now()
 		_, v, read := check(context.Background(), b, now)
-		took := cpuTime() - cpu
+		took := testguard.CPU() - cpu
 		t.Logf("%s: %d objects, %.1f MB of manifests, %.1f MB compressed, read %d MiB, %.2fs of CPU, %.2fs of wall-clock time, violation %v",
 			name, len(s.Resources), float64(size(s))/1e6, float64(len(b))/1e6, read>>20, took.Seconds(), time.Since(wall).Seconds(), v)
 		if v != nil {
