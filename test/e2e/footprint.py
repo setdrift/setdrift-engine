@@ -24,6 +24,22 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
+# the coverage bound on the sampler's cAdvisor reads, the same on every cloud; footprint.sh tries a failed read twice more, a second apart, first
+# one failed read, or a node an autoscaler took away, is routine on a cloud, so it's a warning that names the gap, and the run fails only when
+# so much went unmeasured that a peak could hide in it; an OOMKill fails on its own whatever the coverage, so a gap can't hide the hard memory signal
+# a right-sizing call, set before any cloud run tested it, kept in the revisit-efficiencies backlog item
+# a long-running container fails under this percent of the reads in its span measured, CPU and memory both
+COVERAGE_MIN_PCT = 95.0
+# or past this many seconds of unmeasured reads in a row, 12 reads at 5 seconds, since a peak can hide in a long gap
+UNMEASURED_RUN_MAX_SECONDS = 60
+# the run fails past this percent of all reads, pod lists and node reads, failed after their retries
+FAILED_READS_MAX_PCT = 2.0
+# reads further apart than this many intervals, a stalled runner or a slow tick, leave the time between them unmeasured
+STALL_INTERVALS = 3
+# a container's reads this close to its first and last cAdvisor refresh have no CPU rate by method, as cAdvisor refreshes every 10 to 15 seconds,
+# so they're named but not counted against it; a failed read is counted wherever it falls
+EDGE_SECONDS = 20
+
 # the app.kubernetes.io/name of each SetDrift component; setdrift-cloud-reader is the cloud reader's, counted from the day it ships
 SETDRIFT_NAMES = ("setdrift-agent", "setdrift-gatekeeper", "setdrift-cloud-reader")
 # the flags of SetDrift's containers that name where data goes, exactly these
@@ -765,7 +781,7 @@ def samples(path, failed=()):
     return by_time, series, unread
 
 
-def held_totals(series, times, unwhole=(), missing=None):
+def held_totals(series, times, unwhole=(), missing=None, cover=None):
     """takes each series as ((first, last), levels, windows), first and last the sample times it was read at in any metric, levels
     {time: value} or windows [(start, end, rate)], the sample times and the times a read failed, and gives back the total at each sample
     time where it's whole: a series runs from its first read to its last, and is measured at a time by its level as of its last reading at
@@ -775,7 +791,8 @@ def held_totals(series, times, unwhole=(), missing=None):
     each container's every 10 to 15 seconds, still add every series that was running then
     a time a read failed, a node or a namespace's pods, is never given: a series missing after it may still have been running, so its
     absence only shows it ended at a time every read succeeded
-    missing, a dict, gets each time left out with the index of each series unmeasured there, none for a time a read failed"""
+    missing, a dict, gets each time left out with the index of each series unmeasured there, none for a time a read failed;
+    cover, a list, gets each series' set of times it's measured at by its own readings, failed reads aside"""
     tot = {t: 0.0 for t in times}
     ran, gaps, unwhole = set(), {}, set(unwhole)
     for i, ((first, last), levels, windows) in enumerate(series):
@@ -796,6 +813,8 @@ def held_totals(series, times, unwhole=(), missing=None):
         for t in span:
             if t not in covered:
                 gaps.setdefault(t, []).append(i)
+        if cover is not None:
+            cover.append(covered)
     if missing is not None:
         missing.update({t: v for t, v in gaps.items() if t not in unwhole})
     return {t: v for t, v in tot.items() if t in ran and t not in gaps and t not in unwhole}
@@ -851,38 +870,123 @@ def cpu_windows(cpu):
     return out
 
 
-def start_window(cpu, starts):
-    """takes one container instance's CPU seconds by cAdvisor time and the times its container started, from the pod watch, and gives back
-    the window from its start to its first reading as (start, end, millicores), or None when no start came before it; the counter starts at
-    0 with the container, so the first reading over the time since the start is its rate, for a container with one cAdvisor refresh, as a
-    short Job's, which has no rate between two readings; the API gives the start to the second, cut, so a second is added to it, which makes
-    the time no longer than it was and the rate never low, and less than a second leaves none"""
+def start_window(cpu, starts, after=None):
+    """takes one container instance's CPU seconds by cAdvisor time and the starts of that container from the pod watch, each a time or
+    (start, finished) from one record, and gives back the window from its start to its first reading as (start, end, millicores), or None;
+    the counter starts at 0 with the container, so the first reading over the time it ran is its average rate since it started, for a container
+    with one cAdvisor refresh, as a short Job's, which has no rate between two readings; that's a lifetime average, labeled so, not a peak
+    only a start of this instance counts: the caller ties it by containerID, and when it can't, after is the last reading of the same container's
+    instance before this one, and a start at or before it belongs to that instance; the latest start left is taken, and none left gives None,
+    unmeasured, never a start of another instance, which would make the rate low
+    the time it ran ends at its finish, when that record has one, since a stamp after it exited adds time it didn't run
+    the API gives times to the second, cut, so a second is added to the start and the finish is taken as given, which makes the time no longer
+    than it was and the rate never low; less than a second leaves none"""
     if not cpu or not starts:
         return None
     a, (ta, va) = min(cpu.items())
-    before = [st for st in starts if st <= a]
-    if not before:
+    cands = []
+    for st in starts:
+        st, fin = st if isinstance(st, tuple) else (st, None)
+        # the start of the instance after `after` can be up to a second past its cut time, so st + 1 > after keeps it
+        if st <= a and (after is None or st + 1 > after):
+            cands.append((st, fin is not None, fin))
+    if not cands:
         return None
-    start = max(before) + 1
-    if a - start < 1:
+    st, _, fin = max(cands)
+    start = st + 1
+    end = min(a, fin) if fin is not None else a
+    if end - start < 1:
         return None
-    return (start, ta, va / (a - start) * 1000.0)
+    return (start, ta, va / (end - start) * 1000.0)
 
 
 def failed_reads(lines):
     """takes cadvisor-failed.txt's lines, <time> <node> for a node's read and <time> pods of <namespace> for a namespace's pod list,
-    and gives back each time one failed, and the times by what failed"""
-    times, by = set(), {}
+    and gives back {time: {("node", name) or ("pods", namespace) or ("unknown", "")}}; a line with a time and nothing else, as a sampler
+    stopped mid-write leaves it, is a read at that time whose target wasn't kept, unmeasured for every container; any other line stops the run"""
+    out = {}
+    for line in lines:
+        f = line.split()
+        if not f or not f[0].isdigit():
+            raise SystemExit("footprint: a line of cadvisor-failed.txt doesn't start with the time of a failed read: %s" % line.strip()[:80])
+        if len(f) == 1:
+            what = ("unknown", "")
+        elif f[1] == "pods" and len(f) == 4 and f[2] == "of":
+            what = ("pods", f[3])
+        elif len(f) == 2:
+            what = ("node", f[1])
+        else:
+            raise SystemExit("footprint: a line of cadvisor-failed.txt isn't <time> <node> or <time> pods of <namespace>: %s" % line.strip()[:80])
+        out.setdefault(int(f[0]), set()).add(what)
+    return out
+
+
+def failed_text(what):
+    """takes a failed read's ("node", name), ("pods", namespace) or ("unknown", "") and gives back what it was, in words"""
+    kind, name = what
+    if kind == "pods":
+        return "the pods of %s couldn't be listed for their nodes' cAdvisor" % name
+    if kind == "node":
+        return "the cAdvisor of node %s couldn't be read" % name
+    return "a read whose target the sampler didn't record, a cut line in cadvisor-failed.txt"
+
+
+def pod_lists(lines):
+    """takes cadvisor-pods.txt's lines, <time> <namespace> <pod>=<node>..., one per pod list that succeeded, and gives back
+    {time: {namespace: {pod: node}}}; any line that isn't one stops the run, it can't tie a failed read to its pods"""
+    out = {}
+    for line in lines:
+        f = line.split()
+        if len(f) < 2 or not f[0].isdigit() or not all("=" in x for x in f[2:]):
+            raise SystemExit("footprint: a line of cadvisor-pods.txt isn't <time> <namespace> <pod>=<node>...: %s" % line.strip()[:80])
+        out.setdefault(int(f[0]), {})[f[1]] = dict(x.split("=", 1) for x in f[2:])
+    return out
+
+
+def time_lines(lines, name):
+    """takes lines of <time> <what> and gives back (time, what) for each; any other line stops the run"""
+    out = []
     for line in lines:
         f = line.split(None, 1)
-        if not f[0].isdigit():
-            raise SystemExit("footprint: a line of cadvisor-failed.txt isn't a failed read: %s" % line.strip()[:80])
-        what = f[1].strip() if len(f) > 1 else "a read"
-        what = ("the pods of %s couldn't be listed for their nodes' cAdvisor" % what[len("pods of "):] if what.startswith("pods of ")
-                else "the cAdvisor of node %s couldn't be read" % what)
-        times.add(int(f[0]))
-        by.setdefault(what, set()).add(int(f[0]))
-    return times, {k: sorted(v) for k, v in by.items()}
+        if len(f) < 2 or not f[0].isdigit():
+            raise SystemExit("footprint: a line of %s isn't <time> <what>: %s" % (name, line.strip()[:80]))
+        out.append((int(f[0]), f[1].strip()))
+    return out
+
+
+def gone_nodes(gone, listed, failed, pod_records):
+    """takes the reads of nodes the API said were gone, [(time, node)], the pod lists, the failed reads and the pod watch's records, and gives
+    back the gone nodes whose pods ended, [(node, times, pods)], after taking those reads, and the failed reads of that node just before them,
+    out of failed: the pods on such a node ended once a later pod list didn't have them or the watch saw them Succeeded or Failed, so their
+    containers ended at their last reading and nothing of them was missed; a gone node whose pods didn't show ended stays a failed read"""
+    terminal = {p.get("name") for p in pod_records if p.get("phase") in ("Succeeded", "Failed")}
+    ltimes = sorted(listed)
+    out = []
+    for t, node in sorted(gone):
+        pods = {(ns, pod) for ns, m in listed.get(t, {}).items() for pod, n in m.items() if n == node}
+        def ended(ns, pod):
+            if "%s/%s" % (ns, pod) in terminal:
+                return True
+            return any(ns in listed[u] and pod not in listed[u][ns] for u in ltimes[bisect.bisect_right(ltimes, t):])
+        if pods and all(ended(ns, pod) for ns, pod in pods):
+            # the failed reads of that node right before it, back to its last read that worked, were the same node going away
+            # each earlier tick, newest first, while that node's read failed there; a tick that read it, or didn't list it, stops it
+            took = [t]
+            for u in sorted((x for x in set(failed) | set(listed) if x < t), reverse=True):
+                if ("node", node) not in failed.get(u, ()):
+                    break
+                failed[u].discard(("node", node))
+                if not failed[u]:
+                    del failed[u]
+                took.append(u)
+            out.append((node, took, sorted("%s/%s" % p for p in pods)))
+        else:
+            failed.setdefault(t, set()).add(("node", node))
+    # one entry for each node and its pods, with every time it was gone or went
+    merged = {}
+    for node, took, pods in out:
+        merged.setdefault((node, tuple(pods)), set()).update(took)
+    return [(node, sorted(ts), list(pods)) for (node, pods), ts in sorted(merged.items())]
 
 
 def spans(ts, times):
@@ -897,6 +1001,87 @@ def spans(ts, times):
     if run:
         out.append(run)
     return ", ".join("%d" % r[0] if len(r) == 1 else "%d to %d (%d reads)" % (r[0], r[-1], len(r)) for r in out)
+
+
+def coverage(keys, seen, read_at, cover_cpu, cover_mem, times, failed, listed, interval):
+    """takes the container instances, (namespace, pod, container, cgroup id), with the times each was first and last read, the times a read
+    had it, and the times its CPU and its memory were measured, all the sample times, the failed reads, {time: {what}}, the pod lists, {time: {namespace: {pod: node}}},
+    and the planned interval, and gives back, by instance, its span's reads, how many were measured, the unmeasured ones by time, its longest
+    run of unmeasured reads in seconds and where, and the stalls, (time, next time), where reads were more than STALL_INTERVALS apart
+    a failed read counts against the instances of the pods it was for: a node's against the pods the pod list had on it then, a namespace's pod
+    list against every pod of it, and with no pod lists, as in a folder from before them, every failed read against every instance;
+    an instance's span runs from its first read to its last, and on through the failed reads of its pods right after, since a container
+    whose node couldn't be read may still have run, and back through those right before; reads within EDGE_SECONDS of its first and last CPU
+    measure have no rate by method and aren't counted, unless they failed; a stall counts the reads it missed as unmeasured"""
+    ix = {t: i for i, t in enumerate(times)}
+    stalls = [(a, b) for a, b in zip(times, times[1:]) if b - a > STALL_INTERVALS * interval]
+    stall_at = dict(stalls)
+
+    def failed_for(k, t):
+        ns, pod = k[0], k[1]
+        what = failed.get(t)
+        if not what:
+            return False
+        if not listed or ("unknown", "") in what or ("pods", ns) in what:
+            return True
+        node = listed.get(t, {}).get(ns, {}).get(pod)
+        return node is not None and ("node", node) in what
+
+    slots = {}
+    for k in keys:
+        slots.setdefault(k[:3], []).append(k)
+    out = {}
+    for k in keys:
+        first, last = seen[k]
+        others = [o for o in slots[k[:3]] if o != k]
+        span = set(times[bisect.bisect_left(times, first):bisect.bisect_right(times, last)])
+        # on past its last read while its pods' reads failed, and back before its first, but not into another instance of the same container
+        later = min([seen[o][0] for o in others if seen[o][0] > last] or [float("inf")])
+        for t in times[bisect.bisect_right(times, last):]:
+            if t >= later or not failed_for(k, t) or t in read_at[k]:
+                break
+            span.add(t)
+        earlier = max([seen[o][1] for o in others if seen[o][1] < first] or [float("-inf")])
+        for t in reversed(times[:bisect.bisect_left(times, first)]):
+            if t <= earlier or not failed_for(k, t):
+                break
+            span.add(t)
+        cpu = sorted(cover_cpu[k])
+        c0, c1 = (cpu[0], cpu[-1]) if cpu else (None, None)
+        reads = measured = run = longest = 0
+        run_from = longest_at = last_bad = None
+        unmeasured = set()
+        prev = None
+        for t in sorted(span):
+            # the reads a stall before this one missed, unmeasured and in the run
+            if prev is not None and stall_at.get(prev) == t:
+                missed = max(1, int(round((t - prev) / float(interval))) - 1)
+                reads += missed
+                run += missed
+                run_from = prev if run_from is None else run_from
+                last_bad = t
+            prev = t
+            # a read that had it measured it, whatever else failed then
+            bad = failed_for(k, t) and t not in read_at[k]
+            ok = not bad and t in cover_cpu[k] and t in cover_mem[k]
+            edge = not bad and not ok and (c0 is None or (t < c0 and t - first <= EDGE_SECONDS) or (t > c1 and t - c1 <= EDGE_SECONDS))
+            if edge:
+                continue
+            reads += 1
+            if ok:
+                measured += 1
+                if run * interval > longest:
+                    longest, longest_at = run * interval, (run_from, last_bad)
+                run, run_from = 0, None
+            else:
+                unmeasured.add(t)
+                run += 1
+                run_from = t if run_from is None else run_from
+                last_bad = t
+        if run * interval > longest:
+            longest, longest_at = run * interval, (run_from, last_bad)
+        out[k] = {"reads": reads, "measured": measured, "unmeasured": unmeasured, "longest_s": longest, "longest_at": longest_at}
+    return out, stalls
 
 
 def stats(values):
@@ -914,26 +1099,51 @@ def peaks_of(fp, invs, pod_records, cloud):
     p95, p99 and max, the working set's peak, its limit and the peak's percent of it, and the containers that ran with no reading;
     container_memory_max_usage_bytes counts page cache the kernel takes back before an OOMKill, so it's shown but never checked"""
     series = cadvisor_samples(os.path.join(fp, "cadvisor-samples.txt"))
-    failed = text_lines(os.path.join(fp, "cadvisor-failed.txt"))
-    # each time a node's cAdvisor or a namespace's pod list couldn't be read is a read too, one that measured nothing
-    failed_at, failed_by = failed_reads(failed)
+    # each time a node's cAdvisor or a namespace's pod list couldn't be read, after its retries, is a read too, one that measured nothing;
+    # a node the API said was gone, whose pods ended, measured nothing that ran, see gone_nodes
+    failed = failed_reads(text_lines(os.path.join(fp, "cadvisor-failed.txt")))
+    listed = pod_lists(text_lines(os.path.join(fp, "cadvisor-pods.txt")))
+    gone = time_lines(text_lines(os.path.join(fp, "cadvisor-gone.txt")), "cadvisor-gone.txt")
+    retries = time_lines(text_lines(os.path.join(fp, "cadvisor-retries.txt")), "cadvisor-retries.txt")
+    gone_ended = gone_nodes(gone, listed, failed, pod_records)
+    failed_at = set(failed)
     times = sorted({t for d in series.values() for t in d["ws"]} | {tt for d in series.values() for (tt, _) in d["cpu"].values()} |
-                   {t for d in series.values() for t in d["seen"]} | failed_at)
-    # when each container started, by namespace, pod and container, from every pod record, for the CPU of one with a single refresh
-    starts = {}
+                   {t for d in series.values() for t in d["seen"]} | failed_at | set(listed) | {t for t, _ in gone})
+    # each container instance's start and finish from the pod watch: tied to its cgroup by containerID when a record has one, and else by
+    # namespace, pod and container, for the CPU of one with a single refresh
+    tied, starts = {}, {}
     for p in pod_records:
         ns, _, pod = (p.get("name") or "").partition("/")
         for c in p.get("containers") or []:
-            for st in (c.get("started"), c.get("runStarted")):
-                if isinstance(st, (int, float)):
-                    starts.setdefault((ns, pod, c.get("name")), set()).add(st)
-    # each container instance's CPU windows, the window from its start when it has no rate between two readings
-    windows = {}
+            slot = (ns, pod, c.get("name"))
+            for cid, st, fin in ((c.get("id"), c.get("started"), c.get("finished")), (c.get("id"), c.get("runStarted"), None),
+                                 (c.get("lastId"), c.get("lastStarted"), c.get("lastFinished"))):
+                if not isinstance(st, (int, float)):
+                    continue
+                fin = fin if isinstance(fin, (int, float)) else None
+                # a runtime's id is 64 hex digits, and a cgroup path holds it whole; a short one could match by chance, so it ties nothing
+                hexid = (cid or "").split("://")[-1]
+                if len(hexid) >= 12:
+                    tied.setdefault(slot, {}).setdefault(hexid, set()).add((st, fin))
+                starts.setdefault(slot, set()).add((st, fin))
+    # each container instance's CPU windows, the window from its start when it has no rate between two readings, which is its lifetime average
+    windows, from_start = {}, set()
     for k, d in series.items():
         w = cpu_windows(d["cpu"])
         if not w:
-            sw = start_window(d["cpu"], starts.get(k[:3]))
+            ids = tied.get(k[:3]) or {}
+            mine = [v for h, v in ids.items() if h in k[3]]
+            if mine:
+                sw = start_window(d["cpu"], mine[0])
+            elif ids:
+                # the watch saw this container's instances by id and not this one, so no start of theirs is this one's
+                sw = None
+            else:
+                prev = [series[o]["seen"][1] for o in series if o[:3] == k[:3] and o != k and series[o]["seen"][1] < d["seen"][0]]
+                sw = start_window(d["cpu"], starts.get(k[:3]), max(prev) if prev else None)
             w = [sw] if sw else []
+            if sw:
+                from_start.add(k)
         windows[k] = w
     # each container's limit, the most any pod of it set, from the inventories and the watch, which sees a Job pod no inventory did;
     # and what each was: a long-running container, an init container or a Job pod's
@@ -966,11 +1176,12 @@ def peaks_of(fp, invs, pod_records, cloud):
             kinds.setdefault(k, "job" if p.get("job") else "seen by the watch")
     by = {}
     for (ns, pod, cont, cid), d in series.items():
-        g = by.setdefault((ns, cont), {"pods": set(), "ws": [], "max_usage": 0.0, "cpu": []})
+        g = by.setdefault((ns, cont), {"pods": set(), "ws": [], "max_usage": 0.0, "cpu": [], "from_start": 0})
         g["pods"].add(pod)
         g["ws"] += [v / 1048576.0 for v in d["ws"].values()]
         g["max_usage"] = max(g["max_usage"], d["max"] / 1048576.0)
         g["cpu"] += [r for _, _, r in windows[(ns, pod, cont, cid)]]
+        g["from_start"] += (ns, pod, cont, cid) in from_start
     conts = {}
     for (ns, cont), g in sorted(by.items()):
         lim = limits.get((ns, cont), {"cpu_m": 0.0, "memory_mib": 0.0})
@@ -984,17 +1195,18 @@ def peaks_of(fp, invs, pod_records, cloud):
              "limits": {"cpu_m": lim["cpu_m"], "memory_mib": lim["memory_mib"]},
              "cpu_pct_of_limit": round(100 * cpu["max"] / lim["cpu_m"]) if cpu and lim["cpu_m"] else None,
              "memory_pct_of_limit": round(100 * peak_mem / lim["memory_mib"]) if peak_mem and lim["memory_mib"] else None}
+        if g["from_start"]:
+            # a container with one cAdvisor refresh has only its average since it started, not a rate between two readings
+            e["cpu_from_start"] = g["from_start"]
         conts["%s/%s" % (ns, cont)] = e
-    # every container any inventory or the watch saw, with no reading: a long-running one wasn't measured, a short one may have ended between reads
-    unsampled = sorted("%s/%s (%s)" % (ns, c, kinds.get((ns, c), "unknown")) for (ns, c) in kinds if "%s/%s" % (ns, c) not in conts)
     # the total at each sample time: every container's working set as of its last reading, and every CPU window that covers the time,
     # since cAdvisor refreshes each container's readings on its own 10 to 15 second clock, so few windows end at any one read;
     # only at times every running container was measured, see held_totals, so CPU with no window, or memory with no reading, gives no total
     # a time a read failed is never given, and each time left out is kept with the containers unmeasured there, which the check warns of
     keys = list(series)
-    mem_gaps, cpu_gaps = {}, {}
-    mem_at = held_totals([(series[k]["seen"], {t: v / 1048576.0 for t, v in series[k]["ws"].items()}, None) for k in keys], times, failed_at, mem_gaps)
-    cpu_at = held_totals([(series[k]["seen"], None, windows[k]) for k in keys], times, failed_at, cpu_gaps)
+    mem_gaps, cpu_gaps, mem_cov, cpu_cov = {}, {}, [], []
+    mem_at = held_totals([(series[k]["seen"], {t: v / 1048576.0 for t, v in series[k]["ws"].items()}, None) for k in keys], times, failed_at, mem_gaps, mem_cov)
+    cpu_at = held_totals([(series[k]["seen"], None, windows[k]) for k in keys], times, failed_at, cpu_gaps, cpu_cov)
     left_out = {}
     for unit, gaps in (("cpu", cpu_gaps), ("memory", mem_gaps)):
         by_series = {}
@@ -1002,33 +1214,108 @@ def peaks_of(fp, invs, pod_records, cloud):
             for i in idx:
                 by_series.setdefault("/".join(keys[i][:3]), set()).add(t)
         left_out[unit] = {k: {"reads": len(v), "at": spans(v, times)} for k, v in sorted(by_series.items())}
+    # the coverage of each container: the reads in its span, how many measured it, and its longest unmeasured run, see coverage
+    interval = int(os.environ.get("FOOTPRINT_CADVISOR_INTERVAL", "5"))
+    cov, stalls = coverage(keys, {k: series[k]["seen"] for k in keys}, {k: set(series[k]["ws"]) | {tt for tt, _ in series[k]["cpu"].values()} for k in keys},
+                           dict(zip(keys, cpu_cov)), dict(zip(keys, mem_cov)), times, failed, listed, interval)
+    covered = {}
+    for k in keys:
+        c = cov[k]
+        g = covered.setdefault("%s/%s" % (k[0], k[2]), {"kind": kinds.get((k[0], k[2]), "unknown"), "reads": 0, "measured": 0, "unmeasured": set(),
+                                                         "longest_unmeasured_s": 0, "longest_at": None})
+        g["reads"] += c["reads"]
+        g["measured"] += c["measured"]
+        g["unmeasured"] |= c["unmeasured"]
+        if c["longest_s"] > g["longest_unmeasured_s"]:
+            g["longest_unmeasured_s"], g["longest_at"] = c["longest_s"], c["longest_at"]
+    for g in covered.values():
+        g["measured_pct"] = round(100.0 * g["measured"] / g["reads"], 1) if g["reads"] else 100.0
+        g["unmeasured"] = spans(g["unmeasured"], times)
+        g["longest_at"] = "%s to %s" % g["longest_at"] if g["longest_at"] else ""
+    # every pod list and node read the sampler made, and those that failed after their retries; with no pod lists kept, each time is one read
+    if listed:
+        calls = sum(len(m) + len({n for pods in m.values() for n in pods.values()}) for m in listed.values())
+        calls += sum(1 for w in failed.values() for x in w if x[0] == "pods")
+    else:
+        calls = len(times)
+    failed_calls = sum(len(w) for w in failed.values())
+    failed_by = {}
+    for t, w in failed.items():
+        for x in w:
+            failed_by.setdefault(failed_text(x), set()).add(t)
+    # every container any inventory or the watch saw, with no reading: a long-running one wasn't measured, a short one may have ended between reads,
+    # or, when the watch saw it running over reads of its node that worked, cAdvisor didn't have it yet
+    ran = {}
+    for p in pod_records:
+        ns, _, pod = (p.get("name") or "").partition("/")
+        for c in p.get("containers") or []:
+            r = ran.setdefault((ns, c.get("name")), {}).setdefault(pod, ([], []))
+            r[0].extend(v for v in (c.get("started"), c.get("runStarted"), c.get("lastStarted")) if isinstance(v, (int, float)))
+            r[1].extend(v for v in (c.get("finished"), c.get("lastFinished")) if isinstance(v, (int, float)))
+    unsampled, unsampled_why = [], {}
+    for (ns, c) in sorted(kinds):
+        if "%s/%s" % (ns, c) in conts:
+            continue
+        name = "%s/%s (%s)" % (ns, c, kinds.get((ns, c), "unknown"))
+        unsampled.append(name)
+        ok = bad = 0
+        span_txt = []
+        for pod, (st, fin) in sorted((ran.get((ns, c)) or {}).items()):
+            if not st:
+                continue
+            lo, hi = min(st), (max(fin) if fin else None)
+            hi_t = hi if hi is not None else (times[-1] if times else lo)
+            span_txt.append("%s from %d to %s" % (pod, lo, hi if hi is not None else "the end"))
+            for t in times[bisect.bisect_right(times, lo):bisect.bisect_right(times, hi_t)]:
+                if failed.get(t) and (not listed or ("unknown", "") in failed[t] or ("pods", ns) in failed[t] or
+                                      ("node", listed.get(t, {}).get(ns, {}).get(pod)) in failed[t]):
+                    bad += 1
+                elif not listed or pod in listed.get(t, {}).get(ns, {}):
+                    ok += 1
+        if ok or bad:
+            unsampled_why[name] = "the pod watch saw it run (%s) over %d reads of its node that didn't have it and %d that failed" % ("; ".join(span_txt), ok, bad)
     # a container instance read with no CPU measure from any source, or no memory reading, wasn't measured, which fails the check
     no_cpu = sorted({"/".join(k[:3]) for k in keys if not windows[k]})
     no_mem = sorted({"/".join(k[:3]) for k in keys if not series[k]["ws"]})
     return {"measured": bool(conts), "source": "kubelet cAdvisor, read through the API server's node proxy", "cloud": cloud,
-            "interval_seconds": int(os.environ.get("FOOTPRINT_CADVISOR_INTERVAL", "5")), "reads": len(times), "read_failures": len(failed),
-            "failed_reads": {k: {"reads": len(v), "at": spans(v, times)} for k, v in failed_by.items()},
-            "left_out": left_out, "cpu_unmeasured": no_cpu, "memory_unmeasured": no_mem,
+            "interval_seconds": interval, "reads": len(times), "calls": calls, "read_failures": failed_calls,
+            "read_failures_pct": round(100.0 * failed_calls / calls, 2) if calls else 0.0, "retries": len(retries),
+            "failed_reads": {k: {"reads": len(v), "at": spans(v, times)} for k, v in sorted(failed_by.items())},
+            "gone_nodes": [{"node": n, "at": spans(ts, times), "pods": pods} for n, ts, pods in gone_ended],
+            "stalls": ["%d to %d (%d s)" % (a, b, b - a) for a, b in stalls],
+            "coverage": covered, "left_out": left_out, "cpu_unmeasured": no_cpu, "memory_unmeasured": no_mem,
             "cpu_note": "CPU is the rate between two cAdvisor readings, the kubelet refreshes them every 10 to 15 seconds",
             "memory_note": "memory is the working set, container_memory_working_set_bytes, which leaves out page cache the kernel can take back",
-            "containers": conts, "unsampled": unsampled,
+            "containers": conts, "unsampled": unsampled, "unsampled_why": unsampled_why,
             "total_memory_mib": stats(list(mem_at.values())), "total_cpu_m": stats(list(cpu_at.values())),
             "total_memory_reads": len(mem_at), "total_cpu_reads": len(cpu_at)}
 
 
 def peaks_unread(peaks, invs):
     """takes the peaks section and the inventories and gives back what of the peaks wasn't measured, which fails the check:
-    no cAdvisor reading while SetDrift pods ran, or a long-running container with none; an init or Job container can end between reads, and is named in the report"""
+    no cAdvisor reading while SetDrift pods ran, a long-running container with none, or reads past the coverage bound, see COVERAGE_MIN_PCT;
+    a read that failed under the bound, an init or Job container that ended between reads, and a gone node are named in the report"""
     out = set()
-    # a node's cAdvisor or a namespace's pod list that couldn't be read at a time: whatever ran there then wasn't measured
-    for what, f in sorted((peaks.get("failed_reads") or {}).items()):
-        out.add("%s at %s, so no usage total is given then" % (what, f["at"]))
+    pct = peaks.get("read_failures_pct") or 0.0
+    if pct > FAILED_READS_MAX_PCT:
+        out.add("%d of %d cAdvisor reads failed after their retries, %s%%, over the %s%% the coverage bound allows: %s" % (
+            peaks["read_failures"], peaks.get("calls", 0), pct, FAILED_READS_MAX_PCT,
+            "; ".join("%s at %s" % (w, f["at"]) for w, f in sorted((peaks.get("failed_reads") or {}).items()))))
     if not peaks["measured"]:
         if any(running(i) for i in invs):
             out.add("every SetDrift container's cAdvisor peaks, no reading of any (%d reads failed)" % peaks["read_failures"])
         return out
+    for c, g in sorted((peaks.get("coverage") or {}).items()):
+        if g["kind"] != "long-running":
+            continue
+        if g["measured_pct"] < COVERAGE_MIN_PCT:
+            out.add("the usage of %s, measured at %d of %d reads, %s%%, under the %s%% the coverage bound needs; unmeasured at %s" % (
+                c, g["measured"], g["reads"], g["measured_pct"], COVERAGE_MIN_PCT, g["unmeasured"]))
+        if g["longest_unmeasured_s"] > UNMEASURED_RUN_MAX_SECONDS:
+            out.add("the usage of %s, unmeasured for %d s in a row from %s, past the %d s the coverage bound allows" % (
+                c, g["longest_unmeasured_s"], g["longest_at"], UNMEASURED_RUN_MAX_SECONDS))
     out |= {"the cAdvisor peaks of %s, which ran with no reading" % u for u in peaks["unsampled"] if u.endswith("(long-running)")}
-    out |= {"the CPU of %s, read with no rate between two readings and no start to rate its first from" % c for c in peaks.get("cpu_unmeasured") or []}
+    out |= {"the CPU of %s, read with no rate between two readings and no start of that instance to rate its first from" % c for c in peaks.get("cpu_unmeasured") or []}
     out |= {"the memory of %s, read with no working set" % c for c in peaks.get("memory_unmeasured") or []}
     return out
 
@@ -1703,6 +1990,18 @@ def check(fp_path, budget_path, root, report, diff_out):
     if doc.get("unreadable"):
         over.append("couldn't read, so these weren't measured: " + "; ".join(doc["unreadable"]))
     peaks = doc.get("peaks") or {}
+    # every gap in the cAdvisor reads under the coverage bound, named with its times: failed reads, gone nodes, stalls and each container's unmeasured reads
+    for w, f in sorted((peaks.get("failed_reads") or {}).items()):
+        near.append("%s at %s after %d retries in all, so no usage total is given then" % (w, f["at"], peaks.get("retries", 0)))
+    for g in peaks.get("gone_nodes") or []:
+        near.append("node %s was gone at %s, and its pods %s ended, so their containers ended at their last reading" % (g["node"], g["at"], ", ".join(g["pods"])))
+    for st in peaks.get("stalls") or []:
+        near.append("the cAdvisor reads were more than %d times the %ss interval apart from %s, so the time between was unmeasured" % (
+            STALL_INTERVALS, peaks.get("interval_seconds"), st))
+    for c, g in sorted((peaks.get("coverage") or {}).items()):
+        if g["measured"] < g["reads"]:
+            near.append("%s (%s) was measured at %d of %d reads, %s%%, unmeasured at %s, at most %d s in a row" % (
+                c, g["kind"], g["measured"], g["reads"], g["measured_pct"], g["unmeasured"] or "reads a stall missed", g["longest_unmeasured_s"]))
     # each time a total left out, as a container's first read before its CPU has a rate, or its reads after its last refresh, named by container
     for unit, label in (("cpu", "CPU"), ("memory", "memory")):
         for c, e in sorted(((peaks.get("left_out") or {}).get(unit) or {}).items()):
@@ -1716,7 +2015,11 @@ def check(fp_path, budget_path, root, report, diff_out):
                 sizing.append("%s's %s peak of %s is %d%% of its limit of %s, over 80%%" % (key, unit, fmt(peak), pc, fmt(lim)))
     for u in peaks.get("unsampled") or []:
         if not u.endswith("(long-running)"):
-            sizing.append("%s ran with no cAdvisor reading, it ended between reads, so its peak is unknown" % u)
+            why = (peaks.get("unsampled_why") or {}).get(u)
+            sizing.append("%s ran with no cAdvisor reading, %s, so its peak is unknown" % (u, why or "it ended between reads"))
+    for key, e in sorted((peaks.get("containers") or {}).items()):
+        if e.get("cpu_from_start"):
+            sizing.append("%s's CPU is its average since it started for %d instance(s) with one cAdvisor refresh, not a peak" % (key, e["cpu_from_start"]))
     conts = sorted({k.split(".")[1] for k in totals if k.startswith("container.")})
     for c in conts:
         for unit, suffix in (("cpu", "m"), ("memory", "mib")):
@@ -1778,9 +2081,10 @@ def check(fp_path, budget_path, root, report, diff_out):
     lines.append("")
     if peaks.get("containers"):
         lines += ["### Peaks per container on %s, from the kubelet's cAdvisor" % (cloud or "the cluster"), "",
-                  "Read every %ss, %d reads, %d failed. CPU is the rate between two readings. Memory is the working set, "
+                  "Read every %ss, %d reads, %d of %d pod lists and node reads failed after %d retries. CPU is the rate between two readings, "
+                  "or, marked avg, the average since the container started. Memory is the working set, "
                   "container_memory_working_set_bytes, which leaves out page cache, and its peak is the most any read saw." % (
-                      peaks.get("interval_seconds"), peaks.get("reads", 0), peaks.get("read_failures", 0)), "",
+                      peaks.get("interval_seconds"), peaks.get("reads", 0), peaks.get("read_failures", 0), peaks.get("calls", 0), peaks.get("retries", 0)), "",
                   "| Container | Kind | CPU p50 / p90 / p95 / p99 / max (m) | CPU limit (m) | CPU % of limit | Memory p50 / p90 / p95 / p99 / max (MiB) "
                   "| Memory peak, working set (MiB) | Memory limit (MiB) | Memory % of limit |",
                   "|---|---|---|---|---|---|---|---|---|"]
@@ -1788,7 +2092,7 @@ def check(fp_path, budget_path, root, report, diff_out):
             return " / ".join(fmt(st[k]) for k in ("p50", "p90", "p95", "p99", "max")) if st else "-"
         for key, e in sorted(peaks["containers"].items()):
             lines.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
-                key, e["kind"], five(e.get("cpu_m")), fmt(e["limits"]["cpu_m"]) if e["limits"]["cpu_m"] else "none",
+                key, e["kind"], five(e.get("cpu_m")) + (" (avg)" if e.get("cpu_from_start") else ""), fmt(e["limits"]["cpu_m"]) if e["limits"]["cpu_m"] else "none",
                 "%d%%" % e["cpu_pct_of_limit"] if e.get("cpu_pct_of_limit") is not None else "-", five(e.get("memory_mib")),
                 fmt(e["memory_peak_mib"]), fmt(e["limits"]["memory_mib"]) if e["limits"]["memory_mib"] else "none",
                 "%d%%" % e["memory_pct_of_limit"] if e.get("memory_pct_of_limit") is not None else "-"))

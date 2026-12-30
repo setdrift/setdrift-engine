@@ -35,8 +35,9 @@
 # usage comes from the kubelet's cAdvisor, read-only through the API server's node proxy, every FOOTPRINT_CADVISOR_INTERVAL seconds (5) and once more
 # just before the teardown: every container in the namespaces, init and Job containers too, at p50, p90, p95, p99 and max, memory as the working set (container_memory_working_set_bytes),
 # and its percent of the container's limit, a warning over 80%; a run with SetDrift running and no reading, or a long-running container with none, fails;
-# a read that failed, a node's or a namespace's pod list, gives no total at its time and fails, a container with no CPU or memory measure fails,
-# and each time a total leaves out, as a container's first read before its CPU has a rate, is a warning naming the container;
+# a read that failed after its retries, a node's or a namespace's pod list, gives no total at its time and is a warning with its times, and the run
+# fails past the coverage bound at the top of footprint.py; a node the API says is gone, whose pods ended, is a warning; a container with no
+# CPU or memory measure fails, and each time a total leaves out, as a container's first read before its CPU has a rate, is a warning naming the container;
 # the metrics API's windowed average (metrics-server) every FOOTPRINT_INTERVAL seconds (30) is kept only as a fallback
 # a Secret is only ever listed as a Table with includeObject=None, through kubectl proxy on a private socket and curl, so no value or annotation
 # crosses the wire; every listing of names alone in the leftovers checks is read the same way
@@ -549,9 +550,13 @@ fp_collect() {
   local node nodes nsre
   nsre=$(tr ',' '|' <<<"$fp_namespaces")
   : >"$raw/cadvisor.txt"
-  nodes=$(jq -r '[.items[].spec.nodeName // empty] | unique | .[]' "$raw/ns-pods.json")
+  # only the nodes of pods that haven't finished, as the sampler reads, so a node a scale-down took with only finished Job pods on it isn't read
+  nodes=$(jq -r '[.items[] | select(.status.phase != "Succeeded" and .status.phase != "Failed") | .spec.nodeName // empty] | unique | .[]' "$raw/ns-pods.json")
   for node in $nodes; do
-    if fp_k get --raw "/api/v1/nodes/$node/proxy/metrics/cadvisor" >"$raw/node.txt" 2>/dev/null; then
+    # tried twice more, a second apart, as the sampler's reads are, since end's quick reads try once and one 503 would mark it unreadable
+    if fp_k get --raw "/api/v1/nodes/$node/proxy/metrics/cadvisor" >"$raw/node.txt" 2>/dev/null ||
+      { sleep "${FP_CAD_RETRY_PAUSE:-1}"; fp_k get --raw "/api/v1/nodes/$node/proxy/metrics/cadvisor" >"$raw/node.txt" 2>/dev/null; } ||
+      { sleep "${FP_CAD_RETRY_PAUSE:-1}"; fp_k get --raw "/api/v1/nodes/$node/proxy/metrics/cadvisor" >"$raw/node.txt" 2>/dev/null; }; then
       fp_grep -E '^container_cpu_cfs_(throttled_)?periods_total\{' "$raw/node.txt" | fp_grep -E "namespace=\"($nsre)\"" >>"$raw/cadvisor.txt" ||
         fp_unreadable "$raw" "the cAdvisor counters of node $node"
     else
@@ -617,6 +622,8 @@ fp_job_filter='select(.metadata.uid) | {uid: .metadata.uid, name: (.metadata.nam
 fp_pod_filter='select(.metadata.uid) | {uid: .metadata.uid, name: (.metadata.namespace + "/" + .metadata.name),
   job: ([.metadata.ownerReferences[]? | select(.kind == "Job") | .name][0] // ""), phase: .status.phase,
   containers: [((.status.initContainerStatuses // []) + (.status.containerStatuses // []))[] | {name, restarts: (.restartCount // 0),
+    id: (.containerID // ""), lastId: (.lastState.terminated.containerID // ""),
+    lastStarted: (.lastState.terminated.startedAt // null | if . then (try fromdateiso8601 catch null) else null end),
     reason: (.state.terminated.reason // ""), exitCode: (.state.terminated.exitCode // null), lastReason: (.lastState.terminated.reason // ""),
     started: (.state.terminated.startedAt // null | if . then (try fromdateiso8601 catch null) else null end),
     runStarted: (.state.running.startedAt // null | if . then (try fromdateiso8601 catch null) else null end),
@@ -669,32 +676,79 @@ function lv(s, k,   p, r) { p = index(s, "," k "=\""); if (!p) return ""; r = su
 fp_cadvisor_lines() { awk -v t="$1" -v nsre="^($2)\$" "$fp_cadvisor_awk"; }
 
 # fp_cadvisor_read takes a sample's time and adds each SetDrift container's cAdvisor reading on every node running a SetDrift pod to cadvisor-samples.txt,
-# read-only, through the API server's node proxy; it fails when the pods or a node can't be read, writing nothing for that node, so no reading is cut short,
-# and writes <time> <node>, or <time> pods of <namespace>, to cadvisor-failed.txt, so that time is unmeasured, never a 0
+# read-only, through the API server's node proxy; only the nodes of pods that haven't finished are read, since a Succeeded or Failed pod has no
+# running container, and a node holding only those can go in a normal scale-down
+# each pod list and node read that fails is tried again FP_CAD_RETRIES times (2), FP_CAD_RETRY_PAUSE seconds apart (1), within the tick:
+# each try stops at 12 seconds, and no retry starts once the tick has run two intervals, 10 seconds at least, so a node that only times out, as one whose VM went,
+# can't stretch the time between reads into a stall for every container; each retry is kept in sampler.log and cadvisor-retries.txt; a read that still fails writes nothing for that node, so no reading is cut short,
+# and writes <time> <node>, or <time> pods of <namespace>, to cadvisor-failed.txt, so that time is unmeasured, never a 0;
+# a node that the API then says is gone, NotFound or being deleted, is written to cadvisor-gone.txt instead, see footprint.py's coverage bound
+# each pod list that succeeded is kept in cadvisor-pods.txt as <time> <namespace> <pod>=<node>..., which ties each failed read to its pods
+# it fails when a read failed; a gone node isn't a failure here, footprint.py decides it from whether its pods ended
 # fp_cad_deadline, when set, is the Unix time its calls stop at, as end's deadline; a call it leaves no time for fails
 fp_cad_deadline=""
 fp_cad_secs() {
   local left
-  [[ -n $fp_cad_deadline ]] || { echo 25; return 0; }
+  [[ -n $fp_cad_deadline ]] || { echo 12; return 0; }
   left=$((fp_cad_deadline - $(date +%s)))
   ((left > 0)) || return 1
-  echo $((left < 25 ? left : 25))
+  echo $((left < 12 ? left : 12))
+}
+# fp_cad_try takes a sample's time, what it reads, an output file and a command, and runs the command into the file, again on a failure
+fp_cad_try() {
+  local t=$1 what=$2 out=$3 try secs fp_cad_budget=$((2 * ${FOOTPRINT_CADVISOR_INTERVAL:-5}))
+  shift 3
+  ((fp_cad_budget >= 10)) || fp_cad_budget=10
+  for ((try = 0; try <= ${FP_CAD_RETRIES:-2}; try++)); do
+    if ((try > 0)); then
+      if (($(date +%s) - t >= fp_cad_budget)); then
+        echo "footprint: $what at $t failed, and the tick has no time left for retry $try" >>"$fp_dir/sampler.log"
+        return 1
+      fi
+      echo "footprint: $what at $t failed, retry $try of ${FP_CAD_RETRIES:-2}" >>"$fp_dir/sampler.log"
+      echo "$t $what" >>"$fp_dir/cadvisor-retries.txt"
+      sleep "${FP_CAD_RETRY_PAUSE:-1}"
+    fi
+    secs=$(fp_cad_secs) || return 1
+    fp_timeout "$secs" "$@" >"$out" 2>/dev/null && return 0
+  done
+  return 1
+}
+# fp_cad_pods takes a namespace and prints <pod>=<node> for each of its pods that has a node and hasn't finished
+fp_cad_pod_filter='.items[] | select(.status.phase != "Succeeded" and .status.phase != "Failed") | select(.spec.nodeName) | .metadata.name + "=" + .spec.nodeName'
+fp_cad_pods() {
+  kubectl --context "$fp_context" --request-timeout=10s -n "$1" get pods -o json | jq -r "$fp_cad_pod_filter"
+}
+# fp_cad_gone takes a node and succeeds when the API says it's gone: NotFound, or a deletionTimestamp; any other answer, or none, isn't proof
+fp_cad_gone() {
+  local out
+  if out=$(fp_timeout 15 kubectl --context "$fp_context" --request-timeout=10s get node "$1" -o 'jsonpath={.metadata.deletionTimestamp}' 2>&1); then
+    [[ -n $out ]]
+  else
+    [[ $out == *"(NotFound)"* ]]
+  fi
 }
 fp_cadvisor_read() {
-  local t=$1 nsre nodes="" ns node rc=0 tmp=$fp_dir/cadvisor-node.tmp secs
+  local t=$1 nsre nodes="" ns node rc=0 tmp=$fp_dir/cadvisor-node.tmp listed
   nsre=$(tr ',' '|' <<<"$fp_namespaces")
   for ns in ${fp_namespaces//,/ }; do
-    nodes+=$'\n'$(secs=$(fp_cad_secs) && fp_timeout "$secs" kubectl --context "$fp_context" --request-timeout=20s -n "$ns" get pods -o json 2>/dev/null |
-      jq -r '.items[].spec.nodeName // empty') || {
+    if fp_cad_try "$t" "pods of $ns" "$tmp" fp_cad_pods "$ns"; then
+      listed=$(tr '\n' ' ' <"$tmp")
+      echo "$t $ns ${listed% }" >>"$fp_dir/cadvisor-pods.txt"
+      nodes+=$'\n'$(sed 's/.*=//' "$tmp")
+    else
       echo "footprint: the pods of $ns at $t couldn't be read for cAdvisor" >>"$fp_dir/sampler.log"
-      # the nodes of that namespace's pods went unread at that time, so no usage total is given then, and the check fails
+      # the nodes of that namespace's pods went unread at that time, so no usage total is given then
       echo "$t pods of $ns" >>"$fp_dir/cadvisor-failed.txt"
       rc=1
-    }
+    fi
   done
   for node in $(sort -u <<<"$nodes"); do
-    if secs=$(fp_cad_secs) && fp_timeout "$secs" kubectl --context "$fp_context" --request-timeout=20s get --raw "/api/v1/nodes/$node/proxy/metrics/cadvisor" >"$tmp" 2>/dev/null; then
+    if fp_cad_try "$t" "node $node" "$tmp" kubectl --context "$fp_context" --request-timeout=10s get --raw "/api/v1/nodes/$node/proxy/metrics/cadvisor"; then
       fp_cadvisor_lines "$t" "$nsre" <"$tmp" >>"$fp_dir/cadvisor-samples.txt" || rc=1
+    elif fp_cad_gone "$node"; then
+      echo "footprint: node $node's cAdvisor at $t couldn't be read, and the node is gone" >>"$fp_dir/sampler.log"
+      echo "$t $node" >>"$fp_dir/cadvisor-gone.txt"
     else
       echo "footprint: node $node's cAdvisor at $t couldn't be read" >>"$fp_dir/sampler.log"
       echo "$t $node" >>"$fp_dir/cadvisor-failed.txt"
@@ -705,11 +759,33 @@ fp_cadvisor_read() {
   return "$rc"
 }
 
+# fp_top_loop takes the sampler's deadline and writes the metrics API's windowed average of each namespace every FOOTPRINT_INTERVAL seconds (30)
+# until the stop file; a sample that fails is logged with its time in sampler.log and samples-failed.txt, so the metrics API's total isn't given then;
+# usage a budget sets with no sample at all fails the check
+fp_top_loop() {
+  local deadline=$1 t ns slept
+  while [[ -d $fp_dir && ! -f $fp_dir/stop ]] && (($(date +%s) < deadline)); do
+    t=$(date +%s)
+    for ns in ${fp_namespaces//,/ }; do
+      fp_timeout 40 kubectl --context "$fp_context" --request-timeout=30s top pod -n "$ns" --containers --no-headers 2>/dev/null |
+        awk -v t="$t" -v ns="$ns" 'NF == 4 {print t, ns, $1, $2, $3, $4}' >>"$fp_dir/samples.txt" || {
+        echo "footprint: the usage sample of $ns at $t failed" >>"$fp_dir/sampler.log"
+        echo "$t $ns" >>"$fp_dir/samples-failed.txt"
+      }
+    done
+    slept=$(($(date +%s) - t))
+    while ((slept < ${FOOTPRINT_INTERVAL:-30})) && [[ -d $fp_dir && ! -f $fp_dir/stop ]]; do
+      sleep 1
+      slept=$((slept + 1))
+    done
+  done
+}
+
 # fp_sample runs until end touches the stop file, FOOTPRINT_MAX_HOURS pass or the cluster hasn't answered for FOOTPRINT_UNREACHABLE_SECONDS,
 # writing each SetDrift container's cAdvisor reading every FOOTPRINT_CADVISOR_INTERVAL seconds (5), the metrics API's windowed average every
 # FOOTPRINT_INTERVAL (30) as a fallback, and, through watches, every Job and pod change
 fp_sample() {
-  local deadline t ns slept last_ok watchers=() w next_top=0 tick=${FOOTPRINT_CADVISOR_INTERVAL:-5}
+  local deadline t ns slept last_ok watchers=() w tick=${FOOTPRINT_CADVISOR_INTERVAL:-5}
   deadline=$(($(date +%s) + ${FOOTPRINT_MAX_HOURS:-6} * 3600))
   last_ok=$(date +%s)
   for ns in ${fp_namespaces//,/ }; do
@@ -718,6 +794,9 @@ fp_sample() {
     fp_watch pods "$ns" "$fp_dir/pods.jsonl" "$fp_pod_filter" &
     watchers+=($!)
   done
+  # the metrics API's samples run on their own clock, so a slow or restarting metrics-server never stretches the time between cAdvisor reads
+  fp_top_loop "$deadline" &
+  watchers+=($!)
   while [[ -d $fp_dir && ! -f $fp_dir/stop ]] && (($(date +%s) < deadline)); do
     t=$(date +%s)
     if fp_timeout 15 kubectl --context "$fp_context" --request-timeout=10s get --raw /readyz >/dev/null 2>&1; then
@@ -727,22 +806,10 @@ fp_sample() {
       echo "the sampler, stopped at $t when the cluster hadn't answered for $((t - last_ok))s" >>"$fp_dir/sampler-stopped.txt"
       break
     fi
-    # a metrics API sample that fails is logged with its time in sampler.log and samples-failed.txt; usage a budget sets with no sample at all fails the check,
-    # and the sampler stops, which fails it too, once the cluster hasn't answered for FOOTPRINT_UNREACHABLE_SECONDS
-    # a cAdvisor read or pod list that fails is logged and kept with its time in cadvisor-failed.txt, which gives no total then and fails the check;
-    # a container with no reading at all is named in the report
+    # a cAdvisor read or pod list that fails after its retries is logged and kept with its time in cadvisor-failed.txt, which gives no total then
+    # and counts against footprint.py's coverage bound; a container with no reading at all is named in the report; the sampler stops,
+    # which fails the check, once the cluster hasn't answered for FOOTPRINT_UNREACHABLE_SECONDS
     fp_cadvisor_read "$t" || true
-    if ((t >= next_top)); then
-      next_top=$((t + ${FOOTPRINT_INTERVAL:-30}))
-      for ns in ${fp_namespaces//,/ }; do
-        fp_timeout 40 kubectl --context "$fp_context" --request-timeout=30s top pod -n "$ns" --containers --no-headers 2>/dev/null |
-          awk -v t="$t" -v ns="$ns" 'NF == 4 {print t, ns, $1, $2, $3, $4}' >>"$fp_dir/samples.txt" || {
-          echo "footprint: the usage sample of $ns at $t failed" >>"$fp_dir/sampler.log"
-          # kept with its time, so the metrics API's total isn't given then
-          echo "$t $ns" >>"$fp_dir/samples-failed.txt"
-        }
-      done
-    fi
     slept=$(($(date +%s) - t))
     while ((slept < tick)) && [[ -d $fp_dir && ! -f $fp_dir/stop ]]; do
       sleep 1
@@ -1146,7 +1213,7 @@ case $cmd in
       fp_stop_sampler
       # checking if the API answers, if not the footprint is made from the earlier inventories, so a broken cluster never holds up its teardown
       if fp_timeout 15 kubectl --context "$fp_context" --request-timeout=10s get --raw /readyz >/dev/null 2>&1; then
-        # the last cAdvisor read, just before the teardown, so a container that ran since the last sample is read too; one that fails fails the check
+        # the last cAdvisor read, just before the teardown, so a container that ran since the last sample is read too; with the same retries, and one that still fails fails the check
         # a third of end's time at most, so the end inventory has the rest
         fp_cad_deadline=$(($(date +%s) + (end_deadline - $(date +%s)) / 3))
         fp_cadvisor_read "$(date +%s)" || echo "the final cAdvisor read, which failed or ran past end's deadline, see sampler.log" >>"$fp_dir/failed.txt"

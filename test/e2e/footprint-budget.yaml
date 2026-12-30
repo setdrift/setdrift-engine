@@ -7,8 +7,9 @@
 # a container.<name>.<item> line must name a container that ran, and fails when it ran and nothing measured the item, unless the item is usage
 # on a cloud whose block doesn't set it
 # a read footprint.sh couldn't make, or that came back empty where no cluster's is, a watch that failed, a sampler that stopped early,
-# or a run with no SetDrift pod in any inventory fails the run whatever this says; so does a sampler's cAdvisor read or pod list that failed,
-# a container read with no CPU or memory measure, and a usage sample whose unit isn't a quantity
+# or a run with no SetDrift pod in any inventory fails the run whatever this says; so do the sampler's cAdvisor reads past the coverage bound
+# at the top of footprint.py (more than 2% failed after retries, or a long-running container under 95% measured or unmeasured over 60 s in a row),
+# a container read with no CPU or memory measure, and a usage sample whose unit isn't a quantity; a failed read under the bound is a warning
 # kind:, eks:, aks: and gke: open a block of that cloud's own numbers, indented, which replace the ones above on that cloud
 # usage items fail only on kind, or on a cloud whose block sets them; elsewhere they warn until a cloud run calibrates them
 # allow <item>: <name> ... leaves objects out of that count by name, a * matching any part; a name with a / matches namespace/name
