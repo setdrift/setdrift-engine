@@ -23,6 +23,7 @@ import (
 	"k8s.io/client-go/metadata"
 
 	"setdrift.io/setdrift-engine/internal/discover"
+	"setdrift.io/setdrift-engine/internal/safefile"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/internal/version"
 	"setdrift.io/setdrift-engine/pkg/capability"
@@ -448,6 +449,13 @@ func (o *exportOptions) writeSnapshots(snap *snapshotv1alpha1.Snapshot, pb, js s
 		if err != nil {
 			return err
 		}
+		// checking if the file goes in the export's own snapshots/, if so it must be a directory, a cloned export could hold a link there to a directory outside it
+		// invoking safefile.NotLinkedDir, its defined in internal/safefile
+		if filepath.Dir(filepath.Clean(f.path)) == filepath.Clean(def) {
+			if err := safefile.NotLinkedDir(def); err != nil {
+				return err
+			}
+		}
 		// creating the directory private, like the snapshots in it
 		if err := os.MkdirAll(filepath.Dir(f.path), 0o700); err != nil {
 			return err
@@ -467,9 +475,9 @@ const gitignoreLine = "/" + snapshotsDir + "/"
 func ignoreSnapshots(out string) error {
 	path := filepath.Join(out, ".gitignore")
 	// reading the current .gitignore, a missing one is fine and reads as empty
-	old, err := os.ReadFile(path) //#nosec G304 -- the export's own .gitignore
-	// checking if reading it failed for any reason but it not existing, if so thats a terminal error
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	// invoking safefile.ReadFile, which refuses a link, a cloned export could hold one to a file outside it, its defined in internal/safefile
+	old, err := safefile.ReadFile(path)
+	if err != nil {
 		return err
 	}
 	// looking for the snapshots line in it
@@ -488,15 +496,8 @@ func ignoreSnapshots(out string) error {
 	if err := os.MkdirAll(out, 0o755); err != nil { //#nosec G301 -- the export's root, a Git repository
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644) //#nosec G302,G304 -- the export's .gitignore, committed with it
-	if err != nil {
-		return err
-	}
-	// checking if the write failed, if so the file still gets closed and both errors come back
-	if _, err := f.WriteString(add); err != nil {
-		return errors.Join(err, f.Close())
-	}
-	return f.Close()
+	// invoking safefile.WriteFile to write the old lines and the new one to a new file renamed into place, so a link or hardlink there isnt written through
+	return safefile.WriteFile(path, append(old, add...), 0o644)
 }
 
 // nonEmpty takes some strings and gives back the ones that arent empty, run uses it to list the snapshot files written
@@ -764,7 +765,8 @@ func explainAccess(err error) error {
 // it writes a new file, mode 0600 from the start, and renames it over path, so an existing file's looser mode never applies to the new contents and a failed write leaves the old file whole
 func writePrivate(path string, data []byte) (err error) {
 	// creating the temporary file next to path, CreateTemp makes it 0600
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	// its name doesnt come from path's, so any name that can be written still can
+	f, err := os.CreateTemp(filepath.Dir(path), ".setdrift-*.tmp")
 	if err != nil {
 		return err
 	}

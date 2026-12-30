@@ -5,10 +5,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -18,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/safefile"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/verify"
 )
@@ -416,19 +415,23 @@ func fileName(cluster string) string {
 // reports show live field values, redacted as the export would be but read from the cluster, so theyre private to their owner
 // with ignore, when dir is the export's own verify/, a .gitignore keeps them out of the export's git repository
 func writeVerifyReport(dir string, d verifyDocument, at time.Time, ignore bool) (string, error) {
+	// checking if the reports go inside the export, if so its verify/ must be a directory, a shared export could hold a link there to a directory outside it, like a Git repository's
+	// invoking safefile.NotLinkedDir, its defined in internal/safefile
+	if ignore {
+		if err := safefile.NotLinkedDir(dir); err != nil {
+			return "", err
+		}
+	}
 	// creating the directory readable by its owner only, since the reports hold live values
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	// checking if the reports go inside the export, if so git is told to ignore them
 	if ignore {
-		gi := filepath.Join(dir, ".gitignore")
-		// checking if theres no .gitignore yet, if so one is written, an existing one is left as the owner made it
-		if _, err := os.Stat(gi); errors.Is(err, fs.ErrNotExist) {
-			// writing a .gitignore that ignores everything in the directory, itself included
-			if err := os.WriteFile(gi, []byte("# setdrift verify's reports: they show live cluster values, kept out of Git\n*\n"), 0o600); err != nil {
-				return "", err
-			}
+		// writing a .gitignore that ignores everything in the directory, itself included, unless one is there, an existing one is left as the owner made it
+		// invoking safefile.CreateFile, which refuses a link there, git doesnt read a .gitignore through one, so the reports wouldnt be ignored
+		if _, err := safefile.CreateFile(filepath.Join(dir, ".gitignore"), []byte("# setdrift verify's reports: they show live cluster values, kept out of Git\n*\n"), 0o600); err != nil {
+			return "", err
 		}
 	}
 	// invoking fileName to fit the cluster's name into the file name, its defined above
@@ -438,11 +441,12 @@ func writeVerifyReport(dir string, d verifyDocument, at time.Time, ignore bool) 
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(base+".json", append(js, '\n'), 0o600); err != nil {
+	// invoking safefile.WritePrivate so a link planted where a report goes isnt written through
+	if err := safefile.WritePrivate(base+".json", append(js, '\n')); err != nil {
 		return "", err
 	}
 	// invoking verifyMarkdown to render the markdown report, its defined below
-	if err := os.WriteFile(base+".md", verifyMarkdown(d), 0o600); err != nil {
+	if err := safefile.WritePrivate(base+".md", verifyMarkdown(d)); err != nil {
 		return "", err
 	}
 	return base + ".md", nil

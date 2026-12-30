@@ -302,7 +302,7 @@ func TestFailedExportKeepsPrevious(t *testing.T) {
 		t.Fatal(err)
 	}
 	// leaving a temporary directory like a killed export would
-	stale := filepath.Join(dir, "clusters", ".c.tmp-123")
+	stale := filepath.Join(dir, "clusters", ".c-"+shortHash("c")+".tmp-123")
 	if err := os.MkdirAll(stale, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -620,6 +620,46 @@ func TestReadExportInfoParseErrorHidesValues(t *testing.T) {
 	_, err := ReadExportInfo(root)
 	if err == nil || strings.Contains(err.Error(), v[4:12]) || !strings.Contains(err.Error(), "yaml doesn't parse") {
 		t.Errorf("got %v, want the file named without its content", err)
+	}
+}
+
+// check that a cluster whose name is as long as its directory's can be is exported, and exported again, the temporary directory's name isnt longer for it
+func TestEmitLongClusterName(t *testing.T) {
+	for _, length := range []int{1, 63, 100, 199, 200, 201, 239, 240, 250, 255} {
+		dir := t.TempDir()
+		s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: strings.Repeat("a", length)}}
+		// writing it, then over it
+		for _, e := range []Emitter{{}, {Force: true}} {
+			if err := e.Emit(s, dir); err != nil {
+				t.Fatalf("%d bytes: %v", length, err)
+			}
+		}
+	}
+}
+
+// check that an export removes only its own cluster's stale temporary directories, not those of a cluster whose name shares its start, which could be another export's in progress
+func TestEmitKeepsOtherTemps(t *testing.T) {
+	long := strings.Repeat("a", maxFileName)
+	for _, c := range []struct{ name, other string }{
+		{"c", "c.tmp-1"},
+		{"shop", "shop-1"},
+		{long + "x", long + "y"},
+	} {
+		dir := t.TempDir()
+		parent := filepath.Join(dir, "clusters")
+		// leaving the other cluster's temporary directory, named as its export names it
+		other := filepath.Join(parent, "."+c.other[:min(len(c.other), maxFileName)]+"-"+shortHash(c.other)+".tmp-123")
+		if err := os.MkdirAll(other, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		s := &snapshotv1alpha1.Snapshot{Cluster: &snapshotv1alpha1.Cluster{Name: c.name}}
+		if err := (Emitter{Force: true}).Emit(s, dir); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		// checking if the other cluster's directory is still there
+		if _, err := os.Stat(other); err != nil {
+			t.Errorf("exporting %.12s removed %.12s's temporary directory: %v", c.name, c.other, err)
+		}
 	}
 }
 

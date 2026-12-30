@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
+	"setdrift.io/setdrift-engine/internal/safefile"
 	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/identity"
@@ -230,28 +231,31 @@ func WriteDecisions(dir string, ds []Decision) error {
 	return writeFile(filepath.Join(dir, DecisionsFile), append([]byte(head), b...))
 }
 
-// noLinkedDir takes the translation's directory and refuses it, or translations/ above it, as a link
+// noLinkedDir takes the translation's directory and refuses it, or translations/ above it, as anything but a directory, like a link
 // a shared export could hold either as a link to a directory outside it, which translate would write into
 func noLinkedDir(dir string) error {
 	// checking the translation's directory, then translations/
 	for _, d := range []string{dir, filepath.Dir(dir)} {
-		// checking if its a link, if so its refused, one that doesnt exist yet is made as a directory
-		if fi, err := os.Lstat(d); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%s isn't a directory: a translation is written only into directories in the export, so a link here isn't followed", d)
+		// invoking safefile.NotLinkedDir, its defined in internal/safefile
+		if err := safefile.NotLinkedDir(d); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// writeFile takes a path in the translation and its contents, and writes it, refusing what's there if it isnt a regular file
-// a shared export could hold a link in the translation, to a file outside it, which writing would overwrite
-func writeFile(path string, b []byte) error {
-	// checking if something that isnt a regular file is there, if so its refused rather than written through
-	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
-		return fmt.Errorf("%s isn't a regular file: a translation holds only files translate wrote, so a link here isn't followed", path)
-	}
-	return os.WriteFile(path, b, 0o600)
-}
+// tempPrefix and tempSuffix start and end the name of the new file writeFile renames into place
+const (
+	tempPrefix = safefile.TempPrefix
+	tempSuffix = safefile.TempSuffix
+)
+
+// isTemp tells if a directory's entry is a new file writeFile made, one still there was left by a run that stopped before renaming it
+func isTemp(e os.DirEntry) bool { return safefile.IsTemp(e) }
+
+// writeFile takes a path in the translation and its contents, and writes it, refusing what's there if it isnt a regular file, a new file readable by its owner alone
+// a shared export could hold a link in the translation, to a file outside it, which writing would overwrite, invoking safefile.WriteFile, its defined in internal/safefile
+func writeFile(path string, b []byte) error { return safefile.WriteFile(path, b, 0o600) }
 
 // writeEquivalents takes the overlay's equivalents directory and the equivalents chosen for cloud resources, and writes each to its own file there
 // it gives back each file's path relative to the overlay, for its resources, and refuses a name that would write outside the overlay
@@ -294,11 +298,22 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	}
 	// checking if the directory exists without a stamp, if so translate didnt write it and leaves it as it is
 	// unless it holds only the decisions file, which a translation that stopped for decisions wrote
+	// new files a stopped run left arent counted
 	if entries, err := os.ReadDir(dir); err == nil {
-		onlyDecisions := len(entries) == 1 && entries[0].Name() == DecisionsFile
+		rest := slices.DeleteFunc(slices.Clone(entries), isTemp)
+		onlyDecisions := len(rest) == 1 && rest[0].Name() == DecisionsFile
+		onlyTemps := len(rest) == 0 && len(entries) > 0
 		// checking for the stamp, a directory without one that holds more than the decisions file isnt ours
-		if _, err := os.Stat(filepath.Join(dir, StampFile)); err != nil && !onlyDecisions {
+		if _, err := os.Stat(filepath.Join(dir, StampFile)); err != nil && !onlyDecisions && !onlyTemps {
 			return fmt.Errorf("%s exists and wasn't written by setdrift translate (it has no %s): move it aside and run translate again", dir, StampFile)
+		}
+		// removing the files a stopped run left, the directory is a translation's
+		for _, e := range entries {
+			if isTemp(e) {
+				if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
