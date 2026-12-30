@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/errclass"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 )
 
@@ -62,12 +63,12 @@ type Ingest struct {
 	// when the certificate's life started for renewal and when it expires
 	// the start is when the agent received it, ingest may backdate NotBefore for clock skew, which would make half its life pass at once
 	start, notAfter time.Time
-	// set by a 403, so the next Prepare renews at once
+	// set by a 401 or 403 to any request, so the next Prepare renews at once
 	renewNow bool
 	// set when renewal is refused, revoked or unknown, so the next Prepare enrolls again with the token file
 	refused bool
-	// set by a 429 or 503 with Retry-After, Prepare asks ingest nothing before then
-	notBefore time.Time
+	// set by a 429 or 503 with Retry-After, by path, nothing is sent there before then, another path's limit doesnt hold it
+	held map[string]time.Time
 	// a state ingest answered with that couldnt be saved yet, its saved and put to use at the next Prepare
 	// the token is burned and the certificate issued once ingest answers, so the answer is kept rather than asked for again
 	unsaved *State
@@ -124,13 +125,6 @@ func (in *Ingest) Prepare(ctx context.Context, st *State) error {
 		if err := in.saveAndUse(ctx, st, unsaved); err != nil {
 			return err
 		}
-	}
-	// checking if ingest asked for a pause, if so nothing is sent until its over
-	in.mu.Lock()
-	notBefore := in.notBefore
-	in.mu.Unlock()
-	if now := in.Now(); now.Before(notBefore) {
-		return fmt.Errorf("ingest asked the agent to wait, trying again after %s", notBefore.UTC().Format(time.RFC3339))
 	}
 	// checking if the agent was ever enrolled
 	if len(st.Cert) == 0 || st.ClusterID == "" {
@@ -215,7 +209,7 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 	if err != nil && code == http.StatusOK {
 		var read *readError
 		if errors.As(err, &read) {
-			return in.spend(tokenHash, "its answer couldn't be read: "+err.Error())
+			return in.spend(tokenHash, "its answer couldn't be read: "+errclass.Replace(err, errclass.Network))
 		}
 		return in.spend(tokenHash, "its answer is not the enrollment JSON, something other than ingest may be answering, check --ingest-url")
 	}
@@ -235,7 +229,7 @@ func (in *Ingest) enroll(ctx context.Context, st *State) error {
 		return in.spend(tokenHash, "its answer has no cluster_id")
 	}
 	if _, err := parseCert(&next); err != nil {
-		return in.spend(tokenHash, err.Error())
+		return in.spend(tokenHash, errclass.Replace(err, errclass.Network))
 	}
 	// saving before the certificate goes live, so a failed save is retried at the next check rather than lost on a restart
 	if err := in.saveAndUse(ctx, st, &next); err != nil {
@@ -300,7 +294,6 @@ func (in *Ingest) renew(ctx context.Context, st *State, key ed25519.PrivateKey) 
 		return err
 	}
 	in.mu.Lock()
-	in.renewNow = false
 	notAfter := in.notAfter
 	in.mu.Unlock()
 	in.Log.Info("certificate renewed", "expires", notAfter.UTC().Format(time.RFC3339))
@@ -369,16 +362,13 @@ func (in *Ingest) recoverAnswer(code int, wait time.Duration, err error) error {
 	return in.busy("recovery", code, wait)
 }
 
-// busy gives the error for an answer the agent tries again, holding off while ingest asked it to wait
+// busy gives the error for an answer the agent tries again, carrying how long ingest asked it to wait
 func (in *Ingest) busy(step string, code int, wait time.Duration) error {
 	if wait <= 0 {
 		return fmt.Errorf("%s: ingest answered %d", step, code)
 	}
-	until := in.Now().Add(asked(wait))
-	in.mu.Lock()
-	in.notBefore = until
-	in.mu.Unlock()
-	return fmt.Errorf("%s: ingest answered %d and asked the agent to wait until %s", step, code, until.UTC().Format(time.RFC3339))
+	until := in.clock().Add(wait)
+	return &waitError{err: fmt.Errorf("%s: ingest answered %d and asked the agent to wait until %s", step, code, until.UTC().Format(time.RFC3339)), wait: wait}
 }
 
 // rotate has ingest certify a new key, saved as pending before ingest sees it, so a crash or failed save never loses a key ingest certified
@@ -439,8 +429,9 @@ func (in *Ingest) install(cert *tls.Certificate, fresh bool) {
 	if now := in.Now(); fresh && now.After(in.start) {
 		in.start = now
 	}
+	// a certificate ingest just gave answers any refusal before it
 	if fresh {
-		in.refused = false
+		in.refused, in.renewNow = false, false
 	}
 	mutual := in.mutual
 	in.mu.Unlock()
@@ -462,7 +453,7 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 	req.Header.Set("Content-Encoding", agentprotocol.ContentEncoding)
 	req.Header.Set(agentprotocol.HeaderSnapshotID, e.ID)
 	req.Header.Set(agentprotocol.HeaderSignature, e.Signature.Signature)
-	res, err := in.client(true).Do(req)
+	res, err := in.do(in.client(true), req)
 	if err != nil {
 		return Retry, err
 	}
@@ -481,11 +472,8 @@ func (in *Ingest) Send(ctx context.Context, e Entry) (Outcome, error) {
 		return Retry, fmt.Errorf("ingest reads an older snapshot schema than this agent writes, snapshots stay buffered until ingest is upgraded: %s", msg)
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
 		return Drop, fmt.Errorf("ingest refused it (%d): %s", res.StatusCode, msg)
-	case http.StatusForbidden:
-		in.mu.Lock()
-		in.renewNow = true
-		in.mu.Unlock()
-		return Retry, fmt.Errorf("ingest refused this agent's identity (403): %s", msg)
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return Retry, fmt.Errorf("ingest refused this agent's identity (%d): %s", res.StatusCode, msg)
 	}
 	err = fmt.Errorf("ingest answered %d: %s", res.StatusCode, msg)
 	// a 429 or 503 may say how long to wait, the agent waits at least that long
@@ -501,7 +489,7 @@ func (in *Ingest) ReportHealth(ctx context.Context, h agentprotocol.Health) (age
 	if !in.Ready() {
 		return reply, nil
 	}
-	code, msg, _, err := in.post(ctx, in.client(true), agentprotocol.PathHealth, h, &reply)
+	code, msg, wait, err := in.post(ctx, in.client(true), agentprotocol.PathHealth, h, &reply)
 	// checking if its a 200 whose body didnt decode, the decoder gives io.EOF for an empty or blank one
 	if err != nil && code == http.StatusOK {
 		var syntax *json.SyntaxError
@@ -522,7 +510,12 @@ func (in *Ingest) ReportHealth(ctx context.Context, h agentprotocol.Health) (age
 		return agentprotocol.HealthReply{}, err
 	}
 	if code != http.StatusNoContent && code != http.StatusOK {
-		return agentprotocol.HealthReply{}, fmt.Errorf("ingest answered %d: %s", code, msg)
+		err = fmt.Errorf("ingest answered %d: %s", code, msg)
+		// carrying the wait, so the caller holds off as long as ingest asked
+		if wait > 0 {
+			err = &waitError{err: err, wait: wait}
+		}
+		return agentprotocol.HealthReply{}, err
 	}
 	return reply, nil
 }
@@ -574,6 +567,36 @@ func proxyAnswer(_ context.Context, _ *url.URL, _ *http.Request, res *http.Respo
 	return fmt.Errorf("the proxy answered CONNECT with %d", res.StatusCode)
 }
 
+// do sends one request to ingest, every request goes through it, so an answer's status does the same whatever was asked
+// a 401 or 403 has the next Prepare renew the certificate, and the Retry-After of a 429 or 503 holds that path until its over
+func (in *Ingest) do(c *http.Client, req *http.Request) (*http.Response, error) {
+	path := req.URL.Path
+	now := in.clock()
+	in.mu.Lock()
+	until := in.held[path]
+	in.mu.Unlock()
+	// checking if ingest asked for a pause here, if so nothing is sent until its over
+	if now.Before(until) {
+		return nil, &waitError{err: fmt.Errorf("ingest asked the agent to wait, trying again after %s", until.UTC().Format(time.RFC3339)), wait: until.Sub(now)}
+	}
+	res, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		in.renewNow = true
+	}
+	if wait := retryAfter(res, now); wait > 0 {
+		if in.held == nil {
+			in.held = map[string]time.Time{}
+		}
+		in.held[path] = now.Add(asked(wait))
+	}
+	return res, nil
+}
+
 // post sends body as JSON and decodes a 200 answer into out, giving back the status, the answer's message and any Retry-After
 func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, out any) (int, string, time.Duration, error) {
 	b, err := json.Marshal(body)
@@ -587,7 +610,7 @@ func (in *Ingest) post(ctx context.Context, c *http.Client, path string, body, o
 		return 0, "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	res, err := c.Do(req)
+	res, err := in.do(c, req)
 	if err != nil {
 		return 0, "", 0, err
 	}

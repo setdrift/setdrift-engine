@@ -42,12 +42,14 @@ jobs:
         run: go install sigs.k8s.io/kind@v0.33.0 && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Shellcheck
         run: cd test/e2e && shellcheck -x -S warning ./*.sh
+      - name: Shellcheck ground-truth suite
+        run: cd test/e2e/groundtruth && shellcheck -x -P SCRIPTDIR -S warning ./*.sh lib/*.sh catalog/*.sh
       - name: Shellcheck article harness
         run: cd test/article2 && shellcheck -x -S warning ./*.sh
       - name: Article guard test
         run: test/article2/guard-test.sh
       - name: Library and guard tests
-        run: test/e2e/e2e-lib-test.sh && test/e2e/azure-guard-test.sh && test/e2e/footprint-unit-test.sh
+        run: test/e2e/e2e-lib-test.sh && test/e2e/azure-guard-test.sh && test/e2e/fixture-test.sh && test/e2e/testclusters-test.sh && test/e2e/footprint-unit-test.sh
       # pwsh comes with the runner, the test checks the groups the Azure kill switch leaves out of its deny
       - name: Kill switch test
         run: pwsh -NoProfile -File test/e2e/guardrails/azure/kill-switch-test.ps1

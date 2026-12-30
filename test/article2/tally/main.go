@@ -14,6 +14,8 @@ import (
 	"text/tabwriter"
 
 	"k8s.io/apimachinery/pkg/api/resource"
+
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 func main() {
@@ -53,7 +55,7 @@ func main() {
 	}
 	// checking if the subcommand failed, if so its error is a terminal error
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tally:", err)
+		fmt.Fprintln(os.Stderr, "tally:", redact.Scrub(err))
 		os.Exit(1)
 	}
 }

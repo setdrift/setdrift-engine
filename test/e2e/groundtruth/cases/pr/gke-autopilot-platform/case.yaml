@@ -1,0 +1,24 @@
+# runs with phase 6's per-run Autopilot cluster, since phase 1 makes none on the GCP trial
+id: pr/gke-autopilot-platform
+phase: "6"
+covers: [PR1]
+source:
+  cloud: gcp
+  cluster: autopilot
+  manifest: source.yaml
+  object: service/shop
+probe: cluster-platform
+reads:
+  source:
+    - "the cluster from the GKE API, gcloud container clusters describe (autopilot says Autopilot)"
+expect:
+  source: {platform: gke, variant: autopilot}
+  evidence:
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/reference/rest/v1/projects.locations.clusters read 2026-12-29"
+meaning: source-only
+export:
+  file: cluster_profile/README.md
+  contains: [platform]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

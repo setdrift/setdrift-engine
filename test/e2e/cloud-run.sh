@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# holds the steps an AKS or GKE e2e run shares, sourced by aks.sh and gke.sh once their cluster is up and KUBECONFIG names it
+# holds the steps an AKS, GKE or fixture e2e run shares, sourced by aks.sh, gke.sh and fixture.sh once their cluster is up and KUBECONFIG names it
 # they populate the cluster as populate.sh does for EKS, export it, and check what the export found about the platform and the cluster profile
 # then they verify the export against the cluster and diff the snapshot with the live cluster
 # each phase prints the time, for pricing a run
@@ -136,7 +136,7 @@ cloud_run() {
     say "NOTE: verify did not pass, not counted until the $distribution platform rule pack exists (report in $keep/verify)"
   fi
   # checking if the Cilium policy fixture was applied, if so verify must have found Cilium enforcing it, counted
-  if kubectl --context "$context" -n sd-apps get ciliumnetworkpolicy allow-dns >/dev/null 2>&1; then
+  if kubectl --context "$context" -n "$(e2e_ns sd-apps)" get ciliumnetworkpolicy allow-dns >/dev/null 2>&1; then
     check "verify finds Cilium enforcing the CiliumNetworkPolicy" \
       grep -q "CiliumNetworkPolicy.cilium.io object enforced here by Cilium" "$(first_of "$keep/verify/*.md")"
   fi

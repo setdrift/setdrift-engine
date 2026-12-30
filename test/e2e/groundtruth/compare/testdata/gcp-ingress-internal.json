@@ -1,0 +1,5 @@
+{"case":"ingress/gke-gce-internal","side":"source","cloud":"gcp","probe":"ingress-exposure",
+ "raw":{
+  "ingress":{"metadata":{"name":"shop","namespace":"sd-gt-abcd1234-ingress-gke-gce-internal","annotations":{"kubernetes.io/ingress.class":"gce-internal","ingress.kubernetes.io/forwarding-rule":"k8s2-fr-abc123-sd-gt-abcd1234-ingr-shop-xyz"}},"status":{"loadBalancer":{"ingress":[{"ip":"10.128.0.22"}]}}},
+  "forwarding_rules":[{"name":"k8s2-fr-abc123-sd-gt-abcd1234-ingr-shop-xyz","description":"{\"kubernetes.io/ingress-name\":\"sd-gt-abcd1234-ingress-gke-gce-internal/shop\"}","loadBalancingScheme":"INTERNAL_MANAGED","IPAddress":"10.128.0.22"}]
+ }}

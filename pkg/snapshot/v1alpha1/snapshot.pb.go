@@ -41,6 +41,10 @@ const (
 	// couldn't read its group, as with an aggregated API like metrics.k8s.io
 	// whose server is down
 	UnreadReason_UNREAD_REASON_API_UNAVAILABLE UnreadReason = 6
+	// the list wasn't tried there: a type the cluster refused across
+	// namespaces is tried namespace by namespace only up to a limit, so
+	// whether it's allowed there is unknown, never a refusal
+	UnreadReason_UNREAD_REASON_NOT_TRIED UnreadReason = 7
 )
 
 // Enum value maps for UnreadReason.
@@ -53,6 +57,7 @@ var (
 		4: "UNREAD_REASON_EXCLUDED",
 		5: "UNREAD_REASON_BY_DESIGN",
 		6: "UNREAD_REASON_API_UNAVAILABLE",
+		7: "UNREAD_REASON_NOT_TRIED",
 	}
 	UnreadReason_value = map[string]int32{
 		"UNREAD_REASON_UNSPECIFIED":     0,
@@ -62,6 +67,7 @@ var (
 		"UNREAD_REASON_EXCLUDED":        4,
 		"UNREAD_REASON_BY_DESIGN":       5,
 		"UNREAD_REASON_API_UNAVAILABLE": 6,
+		"UNREAD_REASON_NOT_TRIED":       7,
 	}
 )
 
@@ -2041,7 +2047,21 @@ type SecretReference struct {
 	ReferencedBy []string `protobuf:"bytes,4,rep,name=referenced_by,json=referencedBy,proto3" json:"referenced_by,omitempty"`
 	// a reference takes every key (envFrom, a volume without items), so keys
 	// may not be all of them
-	AllKeys       bool `protobuf:"varint,5,opt,name=all_keys,json=allKeys,proto3" json:"all_keys,omitempty"`
+	AllKeys bool `protobuf:"varint,5,opt,name=all_keys,json=allKeys,proto3" json:"all_keys,omitempty"`
+	// the controller that writes it, like cert-manager for a Certificate's
+	// secretName, empty for one a person makes; an ExternalSecret with
+	// creationPolicy Merge or None doesn't make its Secret, so it's not set
+	FilledBy string `protobuf:"bytes,6,opt,name=filled_by,json=filledBy,proto3" json:"filled_by,omitempty"`
+	// the keys the controller in filled_by or merged_by writes, sorted; empty
+	// with either set when it writes every key it's given, like an
+	// ExternalSecret with dataFrom. A key in keys but not here is one a
+	// person supplies
+	FilledKeys []string `protobuf:"bytes,7,rep,name=filled_keys,json=filledKeys,proto3" json:"filled_keys,omitempty"`
+	// the controller that writes keys into it but doesn't make it, like an
+	// ExternalSecret with creationPolicy Merge: a person makes the Secret,
+	// with the keys in keys but not in filled_keys, and the controller adds
+	// the rest
+	MergedBy      string `protobuf:"bytes,8,opt,name=merged_by,json=mergedBy,proto3" json:"merged_by,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2109,6 +2129,27 @@ func (x *SecretReference) GetAllKeys() bool {
 		return x.AllKeys
 	}
 	return false
+}
+
+func (x *SecretReference) GetFilledBy() string {
+	if x != nil {
+		return x.FilledBy
+	}
+	return ""
+}
+
+func (x *SecretReference) GetFilledKeys() []string {
+	if x != nil {
+		return x.FilledKeys
+	}
+	return nil
+}
+
+func (x *SecretReference) GetMergedBy() string {
+	if x != nil {
+		return x.MergedBy
+	}
+	return ""
 }
 
 // Profile describes the cluster as infrastructure, what recreating it on
@@ -5525,13 +5566,17 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\aprofile\x18\x06 \x01(\v2#.setdrift.snapshot.v1alpha1.ProfileR\aprofile\x12@\n" +
 	"\x05azure\x18\a \x01(\v2*.setdrift.snapshot.v1alpha1.AzureInventoryR\x05azure\x12:\n" +
 	"\x03gcp\x18\b \x01(\v2(.setdrift.snapshot.v1alpha1.GcpInventoryR\x03gcp\x12X\n" +
-	"\x11secret_references\x18\t \x03(\v2+.setdrift.snapshot.v1alpha1.SecretReferenceR\x10secretReferences\"\x97\x01\n" +
+	"\x11secret_references\x18\t \x03(\v2+.setdrift.snapshot.v1alpha1.SecretReferenceR\x10secretReferences\"\xf2\x01\n" +
 	"\x0fSecretReference\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
 	"\x04keys\x18\x03 \x03(\tR\x04keys\x12#\n" +
 	"\rreferenced_by\x18\x04 \x03(\tR\freferencedBy\x12\x19\n" +
-	"\ball_keys\x18\x05 \x01(\bR\aallKeys\"\xfa\x05\n" +
+	"\ball_keys\x18\x05 \x01(\bR\aallKeys\x12\x1b\n" +
+	"\tfilled_by\x18\x06 \x01(\tR\bfilledBy\x12\x1f\n" +
+	"\vfilled_keys\x18\a \x03(\tR\n" +
+	"filledKeys\x12\x1b\n" +
+	"\tmerged_by\x18\b \x01(\tR\bmergedBy\"\xfa\x05\n" +
 	"\aProfile\x12>\n" +
 	"\x05cloud\x18\x01 \x01(\v2(.setdrift.snapshot.v1alpha1.ProfileCloudR\x05cloud\x12D\n" +
 	"\anetwork\x18\x02 \x01(\v2*.setdrift.snapshot.v1alpha1.ProfileNetworkR\anetwork\x128\n" +
@@ -5867,7 +5912,7 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\rproject_roles\x18\x04 \x03(\tR\fprojectRoles\"L\n" +
 	"\rWorkloadGrant\x12'\n" +
 	"\x0fservice_account\x18\x01 \x01(\tR\x0eserviceAccount\x12\x12\n" +
-	"\x04role\x18\x02 \x01(\tR\x04role*\xdc\x01\n" +
+	"\x04role\x18\x02 \x01(\tR\x04role*\xf9\x01\n" +
 	"\fUnreadReason\x12\x1d\n" +
 	"\x19UNREAD_REASON_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17UNREAD_REASON_FORBIDDEN\x10\x01\x12\x1b\n" +
@@ -5875,7 +5920,8 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\x13UNREAD_REASON_ERROR\x10\x03\x12\x1a\n" +
 	"\x16UNREAD_REASON_EXCLUDED\x10\x04\x12\x1b\n" +
 	"\x17UNREAD_REASON_BY_DESIGN\x10\x05\x12!\n" +
-	"\x1dUNREAD_REASON_API_UNAVAILABLE\x10\x06*h\n" +
+	"\x1dUNREAD_REASON_API_UNAVAILABLE\x10\x06\x12\x1b\n" +
+	"\x17UNREAD_REASON_NOT_TRIED\x10\a*h\n" +
 	"\n" +
 	"SkipReason\x12\x1b\n" +
 	"\x17SKIP_REASON_UNSPECIFIED\x10\x00\x12\x1d\n" +

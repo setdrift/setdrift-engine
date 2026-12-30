@@ -219,6 +219,17 @@ func TestCheckDecompressedLimit(t *testing.T) {
 	}
 }
 
+// check that a body that decompresses to the limit exactly is read whole and judged as a snapshot, not refused for its size
+func TestCheckDecompressedAtLimit(t *testing.T) {
+	z, err := snapshot.Compress(make([]byte, MaxDecompressed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, v := Check(z, now); v == nil || v.Rule != "not-a-snapshot" {
+		t.Fatalf("got %v", v)
+	}
+}
+
 // builtins are objects of built-in kinds with the top-level fields only those kinds have, and what the collector's pipeline must take out
 const builtins = `apiVersion: v1
 kind: Namespace
