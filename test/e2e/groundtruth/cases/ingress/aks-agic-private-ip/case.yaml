@@ -45,7 +45,7 @@ variants:
     only: [web-false]
     expect: {source: {exposure: internal}}
     decisions: {ingress-class/azure/application-gateway: [internal]}
-    meaning: as-decided
+    meaning: declared-loss
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

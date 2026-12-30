@@ -25,7 +25,8 @@ metadata:
     service.beta.kubernetes.io/aws-load-balancer-healthcheck-path: /healthz
 spec: {type: LoadBalancer, ports: [{port: 443}]}`)
 	// invoking Translate from EKS to AKS, its defined in translate.go
-	r, err := Translate([]*unstructured.Unstructured{svc}, platform.EKS, platform.AKS, load(t), nil, Source{})
+	// its every port was TLS, which AKS can't terminate, so it's asked about, allow-plain keeps it to check its settings
+	r, err := Translate([]*unstructured.Unstructured{svc}, platform.EKS, platform.AKS, load(t), []Decision{{Feature: "https-only/Service/shop/web", Choose: AllowPlain}}, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -35,7 +35,7 @@ variants:
   - id: namespaced-export
     export-args: [-n, sd-gt-<run>-<case>]
     decisions: {ingress-class/webapprouting.kubernetes.azure.com: [internal, external]}
-    meaning: as-decided
+    meaning: declared-loss
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

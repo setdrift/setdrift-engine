@@ -2,12 +2,16 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"google.golang.org/protobuf/proto"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/hygiene"
@@ -133,19 +137,29 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 	}
 	// the stages after the inventory and the profile, in order
 	stages := []resource.Stage{p.Hygiene, p.Ownership, p.Lifecycle}
+	// ownershipAt is the ownership stage's place in stages, compared by place since a stage may be of a type that can't be compared
+	const ownershipAt = 1
 	// checking if theres a platform stage, its added only when set since a nil *platform.Stage in the interface slice wouldnt compare equal to nil below
 	if p.Platform != nil {
 		stages = append(stages, p.Platform)
 	}
 	// going through the remaining stages in order, platform before provenance
-	for _, stage := range append(stages, p.Provenance, p.Normalizer) {
+	for i, stage := range append(stages, p.Provenance, p.Normalizer) {
 		// checking if the stage was left out, if so its skipped
 		if stage == nil {
 			continue
 		}
+		before := objs
 		// invoking run with the stage, its defined above
 		if err := run(stage); err != nil {
 			return nil, err
+		}
+		// checking if its the ownership stage and theres a scope, if so the scope records what it left out by owner, a translation can then tell an Ingress it left out from one that isnt there
+		// the scope is cloned first, so neither the caller's nor the collector's changes
+		if i == ownershipAt && meta.Scope != nil {
+			meta.Scope = proto.Clone(meta.Scope).(*snapshotv1alpha1.ReadScope)
+			// invoking ownedDropped to count them, its defined below
+			meta.Scope.OwnedDropped = ownedDropped(before, objs)
 		}
 	}
 
@@ -213,6 +227,31 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 // secretsUnread tells if the read scope records core Secrets as unread, in a namespace or across the cluster, as for a view-only role
 func secretsUnread(scope *snapshotv1alpha1.ReadScope) bool {
 	return slices.ContainsFunc(scope.GetUnread(), func(u *snapshotv1alpha1.Unread) bool { return u.GetGroup() == "" && u.GetKind() == "Secret" })
+}
+
+// ownedDropped takes the objects before and after the ownership stage and counts, per type, the ones it left out that have a controller owner, empty when it left out none
+// the stage drops a child of a collected owner without a finding, so this is the only record of it, like a cert-manager solver's Ingress
+func ownedDropped(before, after []*resource.Object) *snapshotv1alpha1.OwnedDropped {
+	kept := make(map[*resource.Object]bool, len(after))
+	for _, o := range after {
+		kept[o] = true
+	}
+	counts := map[schema.GroupKind]int32{}
+	// going through the objects the stage was given for the ones it left out that have a controller owner
+	for _, o := range before {
+		// invoking metav1.GetControllerOfNoCopy for the object's controller owner, its defined in k8s.io/apimachinery
+		if kept[o] || metav1.GetControllerOfNoCopy(o) == nil {
+			continue
+		}
+		counts[o.GroupVersionKind().GroupKind()]++
+	}
+	out := &snapshotv1alpha1.OwnedDropped{}
+	for _, gk := range slices.SortedFunc(maps.Keys(counts), func(a, b schema.GroupKind) int {
+		return cmp.Or(cmp.Compare(a.Group, b.Group), cmp.Compare(a.Kind, b.Kind))
+	}) {
+		out.Types = append(out.Types, &snapshotv1alpha1.DroppedType{Group: gk.Group, Kind: gk.Kind, Count: counts[gk]})
+	}
+	return out
 }
 
 // Copyright The SetDrift Authors

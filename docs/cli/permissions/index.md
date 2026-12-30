@@ -42,6 +42,8 @@ An entry with a group and no kind covers every type of that API group, one disco
 
 A snapshot taken by v0.6.1 or earlier records the agent's Secrets as `UNREAD_REASON_EXCLUDED` and doesn't record the groups discovery couldn't read.
 
+A snapshot also counts, in `scope.ownedDropped`, the objects it read and left out because their controller owner was read too, which carries their configuration, like a Deployment's ReplicaSets or the Ingress cert-manager makes for a challenge. Each type gets a group, a kind and a count. It's set, and empty when nothing was left out, on every snapshot after v0.6.1. `translate` reads an Ingress left out this way, or a snapshot without the count, like one taken by v0.6.1 or earlier, as an IngressGroup member it can't see, so it asks before a translation changes who can reach the group.
+
 ## Least-privilege permissions
 
 Every permission SetDrift uses, each tied to the command and the output that needs it and to what happens without it, has its own page:

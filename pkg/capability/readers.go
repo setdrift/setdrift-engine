@@ -351,6 +351,12 @@ func (lb *LoadBalancer) UnknownKey(ann map[string]string) string {
 	return ""
 }
 
+// Unread tells if a family annotation is one SetDrift knows nothing of, not an exposure key, its type, a setting, an access key or held out
+// a translation that drops one can't tell it didn't narrow who could connect, so it asks rather than drop it as a setting
+func (lb *LoadBalancer) Unread(k string) bool {
+	return lb.InFamily(k) && lb.UnknownKey(map[string]string{k: ""}) != "" && lb.held(k) == ""
+}
+
 // InFamily tells if an annotation is one of the platform's load balancer annotations
 func (lb *LoadBalancer) InFamily(k string) bool {
 	return slices.ContainsFunc(lb.Family, func(p string) bool { return strings.HasPrefix(k, p) })
@@ -365,7 +371,11 @@ func (m *Map) ReadsExposure(k string) bool {
 }
 
 // isSetting tells if a family annotation is one known to leave the exposure alone, by its key or a prefix ending in - or .
+// an access key leaves internal or external alone too, who it lets in is read on its own, in access.go
 func (lb *LoadBalancer) isSetting(k string) bool {
+	if IsAccessKey(lb.Access, k) {
+		return true
+	}
 	return slices.ContainsFunc(lb.Settings, func(s string) bool {
 		if strings.HasSuffix(s, "-") || strings.HasSuffix(s, ".") {
 			return strings.HasPrefix(k, s)

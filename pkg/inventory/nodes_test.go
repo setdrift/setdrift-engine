@@ -55,5 +55,16 @@ func TestSummarizeNodesMixedNodeInfo(t *testing.T) {
 	}
 }
 
+// check that a node carrying a mark label is counted by the label and its OS, whatever the label's value, and that the marks read as read
+func TestSummarizeNodesMarked(t *testing.T) {
+	win := node("Standard_D4s_v5", "eastus-1", "win", "3860m", "14Gi")
+	win.Object["metadata"].(map[string]any)["labels"].(map[string]any)["kubernetes.io/os"] = "windows"
+	win.Object["metadata"].(map[string]any)["labels"].(map[string]any)["kubernetes.azure.com/podnetwork-multi-tenancy-enabled"] = ""
+	s := SummarizeNodes([]unstructured.Unstructured{win, node("m7g.large", "us-east-1a", "general", "1930m", "7Gi")})
+	if !s.MarkedRead || s.Marked["kubernetes.azure.com/podnetwork-multi-tenancy-enabled windows"] != 1 || len(s.Marked) != 1 {
+		t.Errorf("marked = %v, read %v", s.Marked, s.MarkedRead)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

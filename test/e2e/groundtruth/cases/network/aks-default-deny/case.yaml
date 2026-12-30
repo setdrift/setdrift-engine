@@ -1,0 +1,60 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: network/aks-default-deny
+covers: [NP1]
+finding: gap-hunt-1-aks.md, AKS-3, a Windows Pod default-deny on AKS by label runs open on EKS or GKE (critical)
+source:
+  cloud: azure
+  # only CNS's SwiftV2 middleware applies it, on Windows nodes of a pool labeled for SwiftV2, so the run needs a SwiftV2 Windows pool
+  # that's money, so a per-run AKS cluster in setdrift-e2e-testing-rg after owner approval
+  needs: [per-run-aks, windows-pool, swiftv2-pool, azure-cni]
+  manifest: source.yaml
+probe: pod-reachability
+reads:
+  source:
+    # a client Pod in another namespace can't reach the web Pod, and the web Pod can't reach out
+    - kubectl run client --rm -i --image=busybox -- wget -T 5 -qO- http://<web pod ip>
+  target:
+    - 'eks: the same probe on the target, with its network policy agent on'
+    - 'gke: the same probe on the target, with Dataplane V2'
+expect:
+  source: {ingress: denied, egress: denied}
+  target: {eks: {ingress: denied, egress: denied}, gke: {ingress: denied, egress: denied}}
+  evidence:
+    - Azure/azure-container-networking@v1.8.21 cns/middlewares/k8sSwiftV2_windows.go:147-160
+    - Azure/azure-container-networking@v1.8.21 cns/middlewares/k8sSwiftV2_windows.go:265-281
+    - Azure/azure-container-networking@v1.8.21 cns/service/main.go:1435-1438
+    - Azure/azure-container-networking@v1.8.21 cns/service/main.go:1602-1608
+    - Azure/azure-container-networking@v1.8.21 cns/configuration/env.go:23
+translate:
+  targets: [eks, gke]
+  args: [--mode, match]
+  # the export reads the nodes, and every Windows node is in the SwiftV2 pool, so equivalent is the default for a Pod pinned to Windows, it writes NetworkPolicy web-deployment-default-deny
+  decisions: {default-deny/Deployment/<ns>/web: [equivalent]}
+meaning: same
+variants:
+  # on a Linux node AKS doesn't apply the label, so the Pod is open on the source and accept-unenforced, the default, keeps it open
+  - id: linux
+    patch: {Deployment/web: {spec: {template: {spec: {nodeSelector: {kubernetes.io/os: linux}, containers: [{name: web, image: nginx}]}}}}}
+    needs: [per-run-aks, azure-cni]
+    expect: {source: {ingress: allowed, egress: allowed}, target: {eks: {ingress: allowed, egress: allowed}, gke: {ingress: allowed, egress: allowed}}}
+    decisions: {default-deny/Deployment/<ns>/web: [accept-unenforced]}
+    meaning: same
+  # with a Windows pool not labeled for SwiftV2, CNS never attaches the middleware, so the label does nothing and the Pod is open on the source
+  # the source has no Windows SwiftV2 nodes, so accept-unenforced is the default and the README notes the label did nothing
+  - id: windows-without-swiftv2
+    needs: [per-run-aks, windows-pool, azure-cni]
+    reads:
+      source:
+        - kubectl get nodes -l kubernetes.io/os=windows -o jsonpath='{.items[*].metadata.labels}', no kubernetes.azure.com/podnetwork-multi-tenancy-enabled
+        - kubectl run client --rm -i --image=busybox -- wget -T 5 -qO- http://<web pod ip>
+    expect:
+      source: {ingress: allowed, egress: allowed}
+      target: {eks: {ingress: allowed, egress: allowed}, gke: {ingress: allowed, egress: allowed}}
+      evidence:
+        - Azure/azure-container-networking@v1.8.21 cns/service/main.go:1435-1438
+        - Azure/azure-container-networking@v1.8.21 cns/configuration/env.go:15
+    decisions: {default-deny/Deployment/<ns>/web: [accept-unenforced]}
+    meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

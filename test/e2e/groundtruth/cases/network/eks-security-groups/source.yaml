@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+    # the test's own security group, letting in only 203.0.113.0/24, made and deleted by the probe
+    service.beta.kubernetes.io/aws-load-balancer-security-groups: <sg-id>
+spec:
+  type: LoadBalancer
+  loadBalancerClass: service.k8s.aws/nlb
+  selector: {app: web}
+  ports: [{name: http, port: 80, targetPort: 8080}]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
