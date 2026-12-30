@@ -68,7 +68,7 @@ Each snapshot is protobuf, compressed with zstd (`.pb.zst`). The agent signs the
 
 ## Data and privacy
 
-The agent sends data to the one destination you set and nowhere else. It talks to the Kubernetes API and that destination, and with S3 to AWS for its credentials. It doesn't write to the cluster, and opens no port unless you turn metrics on. In the guarded install from the SetDrift app, the gatekeeper listens on ports 8080 and 8081, for the collector only.
+The agent sends data to the one destination you set and nowhere else. It talks to the Kubernetes API and that destination, and with S3 to AWS for its credentials. It doesn't write to the cluster, and opens no port unless you turn metrics on. In the guarded install from the SetDrift app, the gatekeeper listens on port 8080 for the collector's snapshots, and 8081, a canary the collector's NetworkPolicy blocks.
 
 | What leaves the cluster | When | To |
 |---|---|---|

@@ -376,7 +376,7 @@ One pod sends snapshots to your S3 bucket, with three guardrails you control. Yo
 | Kubernetes 1.30 or later, for ValidatingAdmissionPolicy | `kubectl version` |
 | An S3 bucket | `aws s3 ls s3://acme-snapshots` |
 | An IAM role the agent's ServiceAccount, `setdrift/setdrift-agent`, can assume with IRSA, allowed `s3:PutObject` under its prefix | The policy below |
-| `cosign` 3 or later, `curl`, `kubectl`, and Helm 3.17 or later or Helm 4, to install a chart by digest | `cosign version` |
+| `cosign` 3 or later, `curl`, `kubectl`, and Helm 3.17 or later, or Helm 4 | `cosign version` |
 
 The role needs only this permission.
 
@@ -596,7 +596,7 @@ Every image and chart SetDrift releases is signed with cosign, keyless, by the G
 |---|---|
 | `crane`, to find an image's digest and to copy images | `crane version` |
 | `cosign` 3 or later | `cosign version` |
-| Helm 3.14 or later, and 3.17 or later or Helm 4 to install a chart by digest | `helm version` |
+| Helm 3.14 or later (3.17 or later, or Helm 4, to install by digest) | `helm version` |
 
 ```sh
 helm pull oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1

@@ -93,7 +93,7 @@ The agent snapshots on events, with an hourly snapshot as a floor.
 
 | Trigger | When | Sent |
 |---|---|---|
-| Start | When the agent starts. On a fresh install from the SetDrift app it's skipped, and the first snapshot comes right after enrollment, logged as `timer` | Always |
+| Start | When the agent starts. On a fresh agent install from the SetDrift app it's skipped, and the first snapshot comes right after enrollment, logged as `timer` | Always |
 | Change | Once the cluster has been quiet for [`capture.settle`](settings.md#capturesettle), 60 seconds, after a change | Only when one of the manifests export writes changed, or a one-off Job ran |
 | Hourly | Every [`capture.interval`](settings.md#captureinterval), an hour, at the cluster's own point in the hour | Always, unless a start or change snapshot was sent, or an hourly snapshot was taken, in the 2 minutes before. A snapshot on request doesn't count |
 | On request | When someone presses **Trigger snapshot** in SetDrift, or SetDrift asks for one | Always, at most one a minute |
