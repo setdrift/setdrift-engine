@@ -31,14 +31,14 @@ context=gke_${project}_${zone}_${name}
 cloud=gcp
 distribution=gke
 account=$project
-work=$(mktemp -d)
-export KUBECONFIG=$work/kubeconfig
 # sourcing cloud-run.sh for say, check, field and cloud_run, with e2e-lib.sh for retry, the gates and teardown
 # shellcheck source=cloud-run.sh
 source "$here/cloud-run.sh"
 # shellcheck source=agent.sh
 [[ -z ${E2E_AGENT:-} ]] || source "$here/agent.sh"
 e2e_ctx=$context
+# a deadline on every cloud call, an hour at most, which a create fits in, before the first one, the gcloud info below
+e2e_bound_clis 3600
 
 # checking if the project id contains setdrift, if not the run stops before creating anything
 [[ $project == *setdrift* ]] || { say "the project is not the SetDrift test project"; exit 1; }
@@ -53,6 +53,8 @@ command -v gke-gcloud-auth-plugin >/dev/null || { say "install the GKE auth plug
 
 # invoking preflight.sh, which checks tools, the build, the logins, the trial's vCPU cap, quota and leftovers for free, its defined in test/e2e/preflight.sh
 [[ -n ${E2E_SKIP_PREFLIGHT:-} ]] || "$here/preflight.sh" gke
+# what the run and its cleanup call, checked even when the preflight is skipped
+e2e_tools_ready gcloud jq kubectl helm || exit 1
 e2e_lock gke
 e2e_stay_awake
 e2e_keep_dir gke
@@ -178,6 +180,8 @@ cleanup() {
 gsa_gone() { ! grep -qx "$gsa" <<<"$(gcloud iam service-accounts list --project "$project" --format='value(email)' 2>/dev/null)"; }
 # running cleanup on exit, ctrl-c or termination
 e2e_traps cleanup
+work=$(mktemp -d)
+export KUBECONFIG=$work/kubeconfig
 
 # checking if the agent step is on, if so its images are built and pushed before the cluster is made, so a broken build costs nothing
 if [[ -n ${E2E_AGENT:-} ]]; then

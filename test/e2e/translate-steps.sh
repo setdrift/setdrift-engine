@@ -105,7 +105,7 @@ steps_run() {
     awk '/^```sh$/{c=1;next} /^```$/{c=0} c' |
     sed -E "s#<repo>/chart#$out/chart#; /get values/{s/[[:space:]]+#.*\$//; s/\$/ || true/;}" >"$out/restore-steps.sh"
   # checking if the script fails when run from the export with SRC and DST set, if so the end of its log is printed and the steps stop
-  if ! (cd "$root" && SRC=${E2E_SOURCE_CONTEXT:-gone} DST=$context bash -e "$out/restore-steps.sh") >"$out/restore.log" 2>&1; then
+  if ! (cd "$root" && SRC=${E2E_SOURCE_CONTEXT:-gone} DST=$context e2e_bash -e "$out/restore-steps.sh") >"$out/restore.log" 2>&1; then
     tail -20 "$out/restore.log" >&2
     say "FAILED: the export's CRDs and controllers"
     return 1

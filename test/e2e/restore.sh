@@ -37,7 +37,6 @@ repo=$(cd "$here/../.." && pwd)
 source_cluster=${E2E_SOURCE:-setdrift-e2e-137}
 target_cluster=${E2E_TARGET:-$source_cluster-restore}
 region=${E2E_REGION:-${AWS_REGION:-us-east-2}}
-work=$(mktemp -d "${TMPDIR:-/tmp}/setdrift-restore.XXXXXX")
 started=$(date +%s)
 failures=()
 
@@ -45,6 +44,8 @@ say() { printf '\n== %s\n' "$*" >&2; }
 # sourcing e2e-lib.sh for e2e_wait_until and diag_dump
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
 # the folder of the run for its diagnostics, apart from the work directory, which is never copied anywhere
 e2e_keep_dir eks-restore
 root=""
@@ -66,10 +67,8 @@ target_settled() {
 cleanup() {
   local rc=$? pv key f id
   rc=$(e2e_rc "$rc")
-  # one failed step of the cleanup must never stop the deletes after it
-  set +e
-  trap - EXIT
-  trap '' INT TERM
+  # one failed step of the cleanup must never stop the deletes after it, and no signal can
+  e2e_cleanup_begins
   cd /
   say "clean up ($(elapsed))"
   # checking if the export got far enough to name volumes, secrets and snapshots, if so theyre put back or deleted
@@ -113,9 +112,8 @@ cleanup() {
   rm -rf "$work"
   exit "$rc"
 }
-trap cleanup EXIT
-trap 'e2e_signal=INT; exit 130' INT
-trap 'e2e_signal=TERM; exit 143' TERM
+e2e_traps cleanup
+work=$(mktemp -d "${TMPDIR:-/tmp}/setdrift-restore.XXXXXX")
 fail() { failures+=("$*"); printf 'FAIL: %s\n' "$*" >&2; }
 elapsed() { echo "$(( $(date +%s) - started ))s"; }
 cluster() { E2E_CLUSTER=$1 "$here/cluster.sh" "${@:2}"; }

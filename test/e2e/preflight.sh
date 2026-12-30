@@ -13,6 +13,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 # sourcing cloud-run.sh for say and e2e_build, with e2e-lib.sh for e2e_fetch_inputs
 # shellcheck source=cloud-run.sh
 source "$here/cloud-run.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 600
 which=${1:?say which cloud: aks, gke, eks or all}
 problems=0
 
@@ -33,7 +35,7 @@ wants aks && tools+=(az)
 wants gke && tools+=(gcloud)
 wants eks && tools+=(aws)
 for t in "${tools[@]}"; do
-  command -v "$t" >/dev/null || problem "$t is not installed"
+  type -P "$t" >/dev/null || problem "$t is not installed"
 done
 # checking helm is version 3 or later, the post-renderer flags need it
 [[ $(helm version --template '{{.Version}}' 2>/dev/null) =~ ^v[34]\. ]] || problem "helm is not version 3 or 4"

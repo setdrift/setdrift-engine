@@ -46,6 +46,8 @@ source "$gt_lib/sweep.sh"
 source "$gt_lib/lanes.sh"
 # shellcheck source=lib/findings.sh
 source "$gt_lib/findings.sh"
+# every cloud call of the run and its sweep gets a deadline, a gcloud delete waits for its operation, so 600s
+e2e_bound_clis 600
 
 cloud=all phase="" glob="" gt_run="" dry=0 release=0 credit=""
 while (($#)); do
@@ -96,9 +98,9 @@ say "building gt"
 "$gt" validate --cases "$cases"
 
 say "checking the oracle reads nothing of setdrift's tables, and every family has a case or a dated waiver"
-gate_env=()
-((release)) && gate_env=(GT_STRICT=1 "GT_RELEASE=${GT_RELEASE:?a release run sets GT_RELEASE to the version it tags}")
-(cd "$root" && env ${gate_env[@]+"${gate_env[@]}"} go test -count=1 ./test/e2e/groundtruth/ -run 'TestCompleteness|TestOracle|TestGuard') >"$gt_work/gate.log" 2>&1 ||
+gate_strict=${GT_STRICT:-} gate_release=${GT_RELEASE:-}
+((release)) && gate_strict=1 gate_release=${GT_RELEASE:?a release run sets GT_RELEASE to the version it tags}
+(cd "$root" && GT_STRICT=$gate_strict GT_RELEASE=$gate_release go test -count=1 ./test/e2e/groundtruth/ -run 'TestCompleteness|TestOracle|TestGuard') >"$gt_work/gate.log" 2>&1 ||
   { tail -30 "$gt_work/gate.log" >&2; say "FAILED: the gate, see $gt_work/gate.log"; exit 1; }
 
 plan_args=(--cases "$cases" --run "$gt_run" --cloud "$cloud" --phase "$phase" --case "$glob")
@@ -215,6 +217,7 @@ fi
 
 # the clouds whose fixture the run applies on, its sources' and its targets', each locked so two runs never race on one, swept and checked at the end
 clouds=$(jq -r 'select(.skipped == null or .skipped == "") | .cloud, (.runs // [] | .[].target)' "$gt_work/plan.jsonl" | while read -r t; do
+  # the ( before each pattern lets bash 3.2 parse a case inside $(...)
   case $t in (aws | eks*) echo aws ;; (azure | aks*) echo azure ;; (gcp | gke*) echo gcp ;; esac
 done | sort -u | tr '\n' ' ')
 

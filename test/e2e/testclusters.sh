@@ -49,6 +49,9 @@ source "$here/fixture-lib.sh"
 source "$here/fixture-cloud.sh"
 # shellcheck source=azure-guard.sh
 source "$here/azure-guard.sh"
+# every az, aws and gcloud call has a deadline, 120 seconds unless the call sets a longer one, like a stop or a resize, so a hung call
+# never holds a down with the nodes billing, see e2e_bound_clis
+e2e_bound_clis 120
 
 export AZURE_CONFIG_DIR=${AZURE_CONFIG_DIR:-$HOME/.azure-mfs}
 sub=setdrift-mfs-sub
@@ -302,7 +305,7 @@ up_since() {
     return 0
   fi
   id=$(az_aks show -n "$name" --query id -o tsv 2>/dev/null) || return 0
-  when=$(az monitor activity-log list --subscription "$sub" --resource-id "$id" --offset 14d \
+  when=$(E2E_CLI_DEADLINE=300 az monitor activity-log list --subscription "$sub" --resource-id "$id" --offset 14d \
     --query "[?operationName.value=='Microsoft.ContainerService/managedClusters/start/action' && status.value=='Succeeded'].eventTimestamp | sort(@) | [-1]" -o tsv 2>/dev/null) || return 0
   [[ -n $when ]] || return 0
   # the log gives UTC with fractions of a second, which GNU date reads and BSD date reads once theyre cut, GNU first since GNU and uutils take some BSD flags with another meaning
@@ -383,7 +386,7 @@ nodes_gone() {
 scale() {
   case $cloud in
     aws) retry aws 300 -- aws_eks update-nodegroup-config --cluster-name "$1" --nodegroup-name "$np" --scaling-config "desiredSize=$2" --output text >/dev/null ;;
-    gcp) retry gcloud 1800 -- gke resize "$1" --node-pool "$np" --num-nodes "$2" --quiet >/dev/null ;;
+    gcp) E2E_CLI_DEADLINE=1800 retry gcloud 1800 -- gke resize "$1" --node-pool "$np" --num-nodes "$2" --quiet >/dev/null ;;
   esac
 }
 
@@ -445,7 +448,7 @@ up() {
     # checking if its stopped, if so its started, AKS asks for 15 to 30 minutes between a stop and a start
     if [[ ${s%% *} == Stopped ]]; then
       say "starting $name, which takes about 5 to 10 minutes"
-      retry az 2400 -- az_aks start -n "$name" --output none
+      E2E_CLI_DEADLINE=2400 retry az 2400 -- az_aks start -n "$name" --output none
     else
       say "$name is already ${s%% *}"
     fi
@@ -591,7 +594,7 @@ empty_fixture() {
   fx_check_run || exit 2
   e2e_studio_only "empty $cloud fixture" || exit 1
   e2e_lock "testcluster-$cloud-fixture" || { say "REFUSED: a run holds the fixture's lock, empty $cloud fixture waits for it to end"; exit 1; }
-  trap empty_fixture_done EXIT
+  e2e_traps empty_fixture_done
   name=$(cluster_of "$mode")
   check_login || exit 1
   running "$name" || { say "$name isn't running, up it first"; exit 1; }
@@ -676,7 +679,7 @@ down() {
       say "$name is already stopped"
     else
       say "stopping $name"
-      retry az 2400 -- az_aks stop -n "$name" --output none
+      E2E_CLI_DEADLINE=2400 retry az 2400 -- az_aks stop -n "$name" --output none
     fi
     unstamp "$mode"
     say "$name is stopped, its egress IP, load balancer and disks stay"
@@ -837,7 +840,7 @@ case $cmd in
       say "REFUSED: a test holds the lock $locks/testcluster-$cloud-$mode, down $cloud $mode would take its cluster mid-run"
       exit 1
     fi
-    "$cmd"
+    case $cmd in up) up ;; empty) empty ;; down) down ;; esac
     ;;
   status) status "${2:-}" ;;
   backstop)
