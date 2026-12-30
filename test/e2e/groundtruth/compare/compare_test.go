@@ -1140,7 +1140,9 @@ var targetJudged = map[string][]string{
 	"lb/eks-scheme-internet-facing": {"exposure"}, "lb/eks-to-auto-mode": {"exposure"}, "lb/eks-type-external-default": {"exposure"}, "lb/eks-type-nlb-webhook": {"exposure"},
 	"lb/finalizer-foreign": {"stuck"}, "lb/finalizer-foreign-azure": {"stuck"}, "lb/finalizer-foreign-gke": {"stuck"}, "lb/gke-backendconfig-kind": {"served"},
 	"lb/gke-bare": {"exposure"}, "lb/gke-class-asked": {"exposure"}, "lb/gke-class-regional-internal": {"exposure"}, "lb/gke-foreign-aws-key": {"exposure"},
-	"lb/gke-foreign-azure-port-key": {"exposure"}, "lb/gke-internal": {"exposure"}, "lb/gke-internal-uppercase": {"exposure"}, "lb/gke-legacy-key": {"exposure"},
+	"lb/gke-foreign-azure-port-key": {"exposure"}, "lb/aks-foreign-aws-key": {"exposure"}, "lb/aks-foreign-aws-legacy-key": {"exposure"},
+	"lb/gke-foreign-aws-legacy-key": {"exposure"}, "lb/gke-foreign-azure-key": {"exposure"}, "lb/eks-classic-idle-key-on-nlb": {"exposure", "idle_timeout_seconds"},
+	"lb/eks-idle-below-aks-min": {"exposure", "idle_timeout_seconds"}, "lb/eks-idle-rounds-up": {"exposure", "idle_timeout_seconds"}, "lb/gke-internal": {"exposure"}, "lb/gke-internal-uppercase": {"exposure"}, "lb/gke-legacy-key": {"exposure"},
 	"storage/aks-default-class-to-eks": {"binding"}, "storage/aks-premium-v2-claim": {"binding"},
 	"storage/eks-gp3-to-aks": {"caching", "claim_phase", "disk_after_delete", "disk_type", "driver", "iops", "pod_phase", "throughput"},
 }
