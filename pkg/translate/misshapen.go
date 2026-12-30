@@ -150,7 +150,7 @@ func (t *translator) missingClasses(objs []*unstructured.Unstructured, claims []
 			}
 		}
 		// invoking builtinClass for a class a platform is known to have by that name, its defined below
-		if t.builtinClass(cls, names) {
+		if t.builtinClass(cls, names, cs) {
 			continue
 		}
 		what := fmt.Sprintf("%s %s StorageClass %s, which isn't in the export, so SetDrift can't tell what kind of storage it is, and on %s a claim whose class doesn't exist stays Pending. Name its %s class in the target profile's map.storageClasses (keep, if %s has a class by that name), keep the claims as they are with keep-source and create the class on %s yourself, or leave the claims out",
@@ -232,7 +232,8 @@ func (t *translator) mapZones(cls, to string) bool {
 
 // builtinClass takes a class claims name that the export doesn't hold, and the claims for people, and answers for it when a platform is known to have a class by that name, telling if it did
 // a class the target's clusters come with needs nothing, another platform's is written as the target's class of the same kind of storage, keeping its name so claims need no change
-func (t *translator) builtinClass(cls string, names []string) bool {
+// cs are the claims, which leave-out leaves out when the class's smallest claim is under the target class's smallest size
+func (t *translator) builtinClass(cls string, names []string, cs []claim) bool {
 	// invoking BuiltinClass for the platform that has a class by this name, its defined in pkg/capability/capability.go
 	owner, b := t.m.BuiltinClass(cls, t.from)
 	if b == nil {
@@ -283,10 +284,9 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 		}
 	}
 	// checking if a claim of the class asks for less than the target class gives, if so its fallback is written, like gp3 for claims under st1's 125 GiB
-	if smallest, ok := t.claimMin[cls]; ok && tt.MinSizeGi > 0 && smallest < tt.MinSizeGi && tt.Fallback != "" {
-		if fb := t.targetTier(tt.Fallback); fb != nil {
-			tt = fb
-		}
+	if smallest, ok := t.claimMin[cls]; ok {
+		// invoking fallbackFor, its defined in translate.go
+		tt, _ = t.fallbackFor(tt, smallest)
 	}
 	known := fmt.Sprintf("%s is %s's %s class (%s)", cls, src.Name, tier, classText(capability.StorageClass{Provisioner: b.Class.Provisioner, Parameters: params}))
 	// checking if its zoned form was assumed, if so its said as an assumption, not a fact
@@ -340,30 +340,95 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s, so the claims move to the target profile's %s class %s", claimed, known, tt.Tier, pc))
 		return true
 	}
+	// invoking minSizeClaims for the choice a claim under the target class's smallest size needs, its defined below
+	if t.minSizeClaims(cls, claimed, tt, cs) {
+		return true
+	}
 	// invoking ownProvisioner for the target variant's driver, its defined in variant.go
 	prov, _ := t.ownProvisioner(tt.Class.Provisioner)
 	written := map[string]any{}
 	for k, v := range tt.Class.Parameters {
 		written[k] = v
 	}
-	// invoking carryBase for the source's baseline where the class gives less, its defined in translate.go
-	why := t.carryBase(srcTier, tt, written, iops, thr)
+	// invoking builtinPerf to carry the source class's IOPS and throughput and compare what each side gives at the claims' sizes, as a class in the export is, its defined below
+	why, out := t.builtinPerf(cls, srcTier, tt, capability.StorageClass{Provisioner: b.Class.Provisioner, Parameters: params}, &src.Translate, written)
+	if out {
+		for _, c := range cs {
+			t.leaveOutClaim(c, fmt.Sprintf("its StorageClass %s gives less on %s than the source's, or SetDrift can't say it doesn't, as decided", cls, t.tgt.Name))
+		}
+		// checking if ephemeral volumes name it, if so the class is still written, leaving them out would leave out their workloads
+		if !slices.ContainsFunc(cs, func(c claim) bool { return c.ephemeral }) {
+			return true
+		}
+	}
+	// invoking costNote, perNodeNote, attachNote and sizeNote for what the class written costs above its baseline, shares with the node's other disks, needs of the node, and a source disk that went by its size, theyre defined in translate.go
 	t.costNote("StorageClass "+cls, tt, written)
-	t.fit("StorageClass "+cls, srcTier, tt, written, iops, thr)
-	t.sizeFit("StorageClass "+cls, cls, tt, written)
+	t.perNodeNote("StorageClass "+cls, tt)
 	t.attachNote("StorageClass "+cls, tt)
 	t.sizeNote("StorageClass "+cls, srcTier, params)
 	t.addClass(cls, prov, written)
 	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s, so the translation adds a StorageClass %s for %s's class of that kind (%s, %s), and the claims bind. Leave it out if the cluster already has a class by that name",
 		claimed, known, cls, t.tgt.Name, prov, formatParams(stringParams(written))))
-	for _, w := range why {
-		t.r.Notes = append(t.r.Notes, "StorageClass "+cls+": "+w)
+	if len(why) > 0 {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("StorageClass %s: %s", cls, strings.Join(why, "; ")))
 	}
 	// checking if the class has values to fill in, like EFS's file system ID, if so its said
 	if strings.Contains(fmt.Sprint(tt.Class.Parameters), "<") {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("StorageClass %s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", cls))
 	}
 	return true
+}
+
+// builtinPerf takes a built-in class claims name, its tier on the source and the target, its class, the source platform's map and the parameters the target class is written with,
+// and does what the class path does for a class in the export: carry sets the source class's IOPS and throughput, its own baseline where it sets none, and sizeFloor asks when the target gives less at a claim's size, or it can't say
+// under --mode target-defaults nothing carries, and what the target's default class may give less of is a Lost row
+// why gives the reasons, and out is true when leave-out was decided
+func (t *translator) builtinPerf(cls string, st, tt *capability.StorageTier, b capability.StorageClass, srcTr *capability.Translate, params map[string]any) (why []string, out bool) {
+	if st == nil {
+		return nil, false
+	}
+	ref := "StorageClass " + cls
+	var cut []string
+	// target-defaults carries nothing of the source's, so only sizeFloor's Lost row is left
+	if t.mode != ModeTargetDefaults {
+		iops, thr, _ := perfOf(st, b.Parameters)
+		why, cut = t.carry(ref, st, tt, b.Parameters, params, iops, thr, t.classClaims(t.claimGi[cls]), false, ownBaseline(st, gives(srcTr, st, b.Parameters, 0, false)))
+	}
+	why, out = t.sizeFloor(&Patch{Kind: "StorageClass", Name: cls}, ref, b, true, srcTr, st, tt, b.Parameters, params, why, cut)
+	return why, out
+}
+
+// minSizeClaims takes a class the translation writes for claims that name it, and when its smallest claim is under the target class's smallest size with no fallback, like Hyperdisk Balanced's 4 GiB,
+// has the user choose, with no default, as the cloud refuses those claims: as-is writes the class, and you make them larger, leave-out leaves the claims out, an ephemeral volume's aside, since that would leave out its workload
+// done is true when every claim is left out, so the class isn't written
+func (t *translator) minSizeClaims(cls, claimed string, tt *capability.StorageTier, cs []claim) bool {
+	smallest, ok := t.claimMin[cls]
+	if !ok || tt.MinSizeGi == 0 || smallest >= tt.MinSizeGi {
+		return false
+	}
+	kinds := map[bool]int{}
+	for _, c := range cs {
+		kinds[c.ephemeral]++
+	}
+	opts := []string{AsIs, LeaveOut}
+	if kinds[false] == 0 {
+		opts = []string{AsIs}
+	}
+	class := fmt.Sprint(tt.Class.Parameters[tt.Parameter])
+	what := fmt.Sprintf("%s, and the translation writes it as %s's %s class, %s, which starts at %d GiB, under a claim of %d GiB, so %s refuses the claims under it and they stay Pending. as-is writes the class, and you make those claims %d GiB or larger", claimed, t.tgt.Name, tt.Tier, class, tt.MinSizeGi, smallest, t.tgt.Name, tt.MinSizeGi)
+	if len(opts) > 1 {
+		what += "; leave-out leaves the claims out"
+	}
+	switch t.decide(Decision{Feature: "storage-min-size/" + cls, What: what, Options: opts, Basis: Fingerprint([]any{cls, smallest, class})}) {
+	case LeaveOut:
+		for _, c := range cs {
+			t.leaveOutClaim(c, fmt.Sprintf("its StorageClass %s is written as %s, which starts at %d GiB, as decided", cls, class, tt.MinSizeGi))
+		}
+		return kinds[true] == 0
+	case AsIs:
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("StorageClass %s is written as %s, as decided: make its claims under %d GiB larger before applying, or they stay Pending", cls, class, tt.MinSizeGi))
+	}
+	return false
 }
 
 // addClass adds a StorageClass of the name, driver and parameters to the overlay
@@ -737,7 +802,8 @@ func (t *translator) defaultFloor(objs []*unstructured.Unstructured, cs []claim,
 		for k, v := range tt.Class.Parameters {
 			written[k] = v
 		}
-		why := t.carry("StorageClass "+name, src, tt, f.params, written, iops, thr)
+		// carry sets what the source class sets, its own baseline is carryBase's on this path, and what fit can't make every claim take sizeFit says
+		why, _ := t.carry("StorageClass "+name, src, tt, f.params, written, iops, thr, t.classClaims(t.claimGi[name]), false, false)
 		why = append(why, t.carryBase(src, tt, written, iops, thr)...)
 		t.costNote("StorageClass "+name, tt, written)
 		t.fit("StorageClass "+name, src, tt, written, iops, thr)

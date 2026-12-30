@@ -3,6 +3,7 @@
 package translate
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -80,7 +81,16 @@ func TestGPUCountToAKSWithoutNAP(t *testing.T) {
 		if gpu["key"] != "karpenter.azure.com/sku-gpu-count" || gpu["operator"] != op {
 			t.Errorf("term %d: %v, want sku-gpu-count %s", i, gpu, op)
 		}
-		if len(exprs) != 2 || exprs[1].(map[string]any)["key"] != "kubernetes.io/arch" {
+		// the DoesNotExist term is a node pool's node, and a GPU node pool's leaves the count off too, so AKS's accelerator label keeps those out
+		rest := exprs[1:]
+		if op == "DoesNotExist" {
+			if len(rest) == 0 || fmt.Sprint(rest[0]) != "map[key:kubernetes.azure.com/accelerator operator:DoesNotExist]" {
+				t.Errorf("term %d must keep GPU node pools' nodes out: %v", i, exprs)
+				continue
+			}
+			rest = rest[1:]
+		}
+		if len(rest) != 1 || rest[0].(map[string]any)["key"] != "kubernetes.io/arch" {
 			t.Errorf("term %d must keep the term's other expressions: %v", i, exprs)
 		}
 	}

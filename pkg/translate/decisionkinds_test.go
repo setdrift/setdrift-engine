@@ -41,9 +41,11 @@ var decisionKinds = []struct {
 	{NetworkPolicyFeature, [][]string{{Require, AcceptUnenforced}}},
 	{PolicyKindFeature("ciliumnetworkpolicy.cilium.io"), [][]string{{Require, AcceptUnenforced, LeaveOut}}},
 	{"storage/fast", [][]string{{LeaveOut}}},
+	{"storage-encryption/fast", [][]string{{Encrypted, AccountDefault}}},
 	{"builtin-class/fast", [][]string{{LeaveOut}}},
-	{"storage-floor/fast", [][]string{{BelowSource, LeaveOut}}},
+	{"storage-floor/fast", [][]string{{BelowSource, LeaveOut}, {BelowSource}}},
 	{"storage-per-gib/fast", [][]string{{BelowSource, LeaveOut}}},
+	{"storage-min-size/fast", [][]string{{AsIs, LeaveOut}, {AsIs}}},
 	{"storage-tier/fast", [][]string{{WithNodes, BelowSource, LeaveOut}, {WithNodes, LeaveOut}}},
 	{"storage-built/fast", [][]string{{Equivalent, LeaveOut}}},
 	{"identity/shop/web", [][]string{{KeepSource, LeaveOut}}},
@@ -52,10 +54,16 @@ var decisionKinds = []struct {
 	{"service-access/shop/web", [][]string{{Internal, External, LeaveOut}, {Internal, LeaveOut}}},
 	{"ingress-access/shop/web", [][]string{{Internal, External, LeaveOut}, {Internal, LeaveOut}, {LeaveOut, AcceptUnenforced}}},
 	{"source-ranges/shop/web", [][]string{{RangesOnly, WithNetwork}}},
+	{"target-access/Service/shop/web", [][]string{{Internal, AsWritten, DropKeys}}},
+	{"target-access/Ingress/shop/web", [][]string{{Internal, AsWritten, DropKeys}}},
+	{"target-ranges/Ingress/shop/web", [][]string{{WriteRanges, LeaveOut}}},
 	{"https-only/Service/shop/web", [][]string{{LeaveOut, AllowPlain}}},
 	{"https-only/Ingress/shop/web", [][]string{{LeaveOut, AllowPlain}, {Equivalent, AllowPlain}}},
 	{"default-deny/Deployment/shop/web", [][]string{{Equivalent, AcceptUnenforced}}},
 	{"secret-files/shop/orders", [][]string{{AsIs, LeaveOut}}},
+	{"storage-attributes/fast", [][]string{{AsIs, LeaveOut}}},
+	{"node-exclusion/Deployment/shop/web", [][]string{{AsIs, LeaveOut}}},
+	{"secret-identity/SecretProviderClass/shop/orders", [][]string{{Equivalent, LeaveOut}, {KeepSource, Equivalent, LeaveOut}, {AsIs, LeaveOut}}},
 }
 
 // lbOptions takes a platform and gives back the load balancer class decision's options for it, the names of its kinds of cluster that serve a class, read from the capability map, and none
@@ -162,6 +170,10 @@ func TestDecisionKindsListed(t *testing.T) {
 				prefix = DefaultClassFeature
 			case "LoadBalancerClassFeature":
 				prefix = LoadBalancerClassFeature
+			case "TargetAccessFeature":
+				prefix = TargetAccessFeature
+			case "TargetRangesFeature":
+				prefix = TargetRangesFeature
 			case "NetworkPolicyFeature", "PolicyKindFeature":
 				prefix = NetworkPolicyFeature
 			case "ingressFeature":

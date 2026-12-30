@@ -266,9 +266,9 @@ A fixed address for the gatekeeper's Service, from the cluster's Service range, 
 
 ### `gatekeeper.resources`
 
-*resources · default requests `20m` CPU and `32Mi`, limit `384Mi`*
+*resources · default requests `50m` CPU and `32Mi`, limits `150m` CPU and `576Mi`*
 
-CPU and memory for the gatekeeper. It holds one snapshot about four times over while it checks it. Checking a typical 10 MB snapshot takes about 3.4 seconds of CPU, so at `20m` it's checked in about 3 minutes even on a node with no CPU to spare. The largest real-looking snapshot we measured reads 174 MiB of text in about 30 seconds of CPU, which takes about 25 minutes at `20m`. The gatekeeper refuses a snapshot before its check when it guesses the check would read more than 256 MiB, and the collector waits up to 45 minutes for an answer. A slow check only delays the snapshot. Raise the request if the gatekeeper logs checks that don't finish, with the rule `check-timed-out`. On kind it used 9 to 13 MiB between snapshots and at most 274 MiB while it checked the largest snapshot its contract takes, 64 MiB decompressed. A limit under `300Mi` risks an OOMKill on that snapshot.
+CPU and memory for the gatekeeper. It holds one snapshot about four times over while it checks it. Checking a typical 10 MB snapshot takes about 3.4 seconds of CPU, so at `50m` it's checked in about a minute even on a node with no CPU to spare. The largest real-looking snapshot we measured reads 174 MiB of text in about 30 seconds of CPU, which takes about 10 minutes at `50m`. The gatekeeper refuses a snapshot before its check when it guesses the check would read more than 256 MiB, and the collector waits up to 45 minutes for an answer. A slow check only delays the snapshot. Raise the request if the gatekeeper logs checks that don't finish, with the rule `check-timed-out`. Between snapshots it holds about 10 MiB. The `576Mi` limit is sized to take the largest snapshot its contract allows, 64 MiB decompressed.
 
 ```sh
 --set gatekeeper.resources.limits.memory=1Gi
@@ -583,12 +583,12 @@ Annotations for the agent's ServiceAccount, like an IRSA role for S3.
 
 ### `resources`
 
-*resources · default requests `50m` CPU and `128Mi`, limit `512Mi`*
+*resources · default requests `100m` CPU and `96Mi`, limits `300m` CPU and `960Mi`*
 
-CPU and memory for the agent.
+CPU and memory for the agent. See [Sizing](install.md#sizing) before you change them.
 
 ```sh
---set resources.limits.memory=1Gi
+--set resources.limits.memory=1568Mi
 ```
 
 ### `priorityClass.create`

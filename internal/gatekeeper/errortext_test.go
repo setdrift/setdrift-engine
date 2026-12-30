@@ -93,5 +93,16 @@ func TestFailCutsHeaderLine(t *testing.T) {
 	}
 }
 
+// check that an error holding a bearer token, a shape the contract doesnt know, is left out of the log and health text
+func TestErrorTextUnknownTokenShape(t *testing.T) {
+	bearer := "Bearer " + "acmeshopfakevalue" + "0123456789"
+	if contract.Detect(bearer) != "" {
+		t.Skip("the contract knows the shape now")
+	}
+	if got := errorText(errors.New("ingest refused this agent's identity (401): invalid " + bearer)); strings.Contains(got, "acmeshopfakevalue") {
+		t.Fatal("errorText kept the token")
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

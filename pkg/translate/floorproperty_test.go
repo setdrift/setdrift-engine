@@ -128,6 +128,10 @@ func floorCases(m *capability.Map) []floorCase {
 							out = append(out, floorCase{from: p.Distribution, what: fmt.Sprintf("%s %s %s=%d", p.Name, sh.what, pf.IOPS, v), prov: sh.prov, params: c, src: src, iops: v, zoned: zoned(z)})
 						}
 						for _, bad := range []any{"", nil, "3000.5", "-3000", "fast"} {
+							// checking if the driver reads quantities, like GKE's, if so 3000.5 is a quantity it rounds up to 3,001, not one it can't read
+							if bad == "3000.5" && pf.Quantity {
+								continue
+							}
 							c := clone(z)
 							c[pf.IOPS] = bad
 							out = append(out, floorCase{from: p.Distribution, what: fmt.Sprintf("%s %s %s=%#v", p.Name, sh.what, pf.IOPS, bad), prov: sh.prov, params: c, src: src, unread: true, zoned: zoned(z)})
@@ -401,7 +405,12 @@ func TestStorageFloorProperty(t *testing.T) {
 				// a claim of the class, so the sizes its cloud takes are checked too
 				claim := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": map[string]any{"name": "data", "namespace": "shop"},
 					"spec": map[string]any{"storageClassName": "c", "accessModes": []any{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]any{"storage": fmt.Sprintf("%dGi", floorClaimGi)}}}}}
-				r, err := Translate([]*unstructured.Unstructured{obj, claim}, c.from, to.Distribution, m, nil, Source{Mode: mode})
+				// AKS's profile names its zones, so its classes are Premium SSD v2 and Ultra Disk, whose limits the test knows, not Premium SSD
+				src := Source{Mode: mode}
+				if to.Distribution == platform.AKS {
+					src = zonedAKS(src)
+				}
+				r, err := Translate([]*unstructured.Unstructured{obj, claim}, c.from, to.Distribution, m, nil, src)
 				if err != nil {
 					t.Fatalf("%s to %s: %v", c.what, to.Name, err)
 				}
@@ -485,7 +494,11 @@ func claimFloor(t *testing.T, m *capability.Map, from platform.Distribution, to 
 		spec["storageClassName"] = cls
 	}
 	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": map[string]any{"name": "data", "namespace": "shop"}, "spec": spec}}
-	r, err := Translate([]*unstructured.Unstructured{obj}, from, to.Distribution, m, nil, Source{Mode: ModeSourceFloor, StorageClasses: classes})
+	src := Source{Mode: ModeSourceFloor, StorageClasses: classes}
+	if to.Distribution == platform.AKS {
+		src = zonedAKS(src)
+	}
+	r, err := Translate([]*unstructured.Unstructured{obj}, from, to.Distribution, m, nil, src)
 	if err != nil {
 		t.Fatalf("%s claim of %q to %s: %v", from, cls, to.Name, err)
 	}

@@ -99,22 +99,23 @@ func TestIngestReportedCaches(t *testing.T) {
 	in.Now = func() time.Time { return now }
 	fake.Mu.Lock()
 	fake.Reported = []agentprotocol.ReportedValue{{Kind: "ConfigMap", Namespace: "shop", Name: "web", Keys: []string{"f:data", "f:greeting"}, Path: "data.greeting"}}
+	fake.MarkKey = []byte("acme-shop-fake-mark-key-32-bytes")
 	fake.Mu.Unlock()
-	if got := in.Reported(ctx); len(got) != 1 {
-		t.Fatalf("got %d values", len(got))
+	if got := in.Reported(ctx); len(got.Values) != 1 || string(got.MarkKey) != "acme-shop-fake-mark-key-32-bytes" {
+		t.Fatalf("got %d values, the mark key kept %v", len(got.Values), len(got.MarkKey) > 0)
 	}
 	fake.Mu.Lock()
 	fake.Reported = nil
 	fake.Mu.Unlock()
 	// inside reportedEvery the last answer is used
-	if got := in.Reported(ctx); len(got) != 1 {
-		t.Fatalf("asked again too soon: %d values", len(got))
+	if got := in.Reported(ctx); len(got.Values) != 1 {
+		t.Fatalf("asked again too soon: %d values", len(got.Values))
 	}
 	// ingest gone: the last list stays
 	fake.Server.Close()
 	now = now.Add(time.Minute)
-	if got := in.Reported(ctx); len(got) != 1 {
-		t.Fatalf("lost the list when ingest was down: %d values", len(got))
+	if got := in.Reported(ctx); len(got.Values) != 1 {
+		t.Fatalf("lost the list when ingest was down: %d values", len(got.Values))
 	}
 }
 

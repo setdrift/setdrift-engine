@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-15",
+ "updated": "2026-12-30",
  "keys": [
   {
    "name": "eks.amazonaws.com/IngressClassParams",
@@ -3722,7 +3722,7 @@
    "kind": "Cloud resource tag"
   },
   {
-   "name": "karpenter.k8s.aws/nodeclaim",
+   "name": "karpenter.sh/nodeclaim",
    "platform": "Karpenter",
    "kind": "Cloud resource tag"
   },
@@ -7430,6 +7430,396 @@
    "name": "eks.amazonaws.com/token-expiration",
    "platform": "EKS",
    "kind": "Pod annotation"
+  },
+  {
+   "name": "type",
+   "platform": "EKS",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "iops",
+   "platform": "EKS",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "throughput",
+   "platform": "EKS",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "trimOnAttach",
+   "platform": "EKS",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "iopspergb",
+   "platform": "EKS",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "allowautoiopsincreaseonmodify",
+   "platform": "EKS",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "tagSpecification",
+   "platform": "EKS",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "tagDeletion",
+   "platform": "EKS",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "ebs.csi.aws.com/type",
+   "platform": "EKS",
+   "kind": "PVC annotation"
+  },
+  {
+   "name": "ebs.csi.aws.com/iops",
+   "platform": "EKS",
+   "kind": "PVC annotation"
+  },
+  {
+   "name": "ebs.csi.aws.com/throughput",
+   "platform": "EKS",
+   "kind": "PVC annotation"
+  },
+  {
+   "name": "ebs.csi.aws.com/trimOnAttach",
+   "platform": "EKS",
+   "kind": "PVC annotation"
+  },
+  {
+   "name": "outpostarn",
+   "platform": "EKS",
+   "kind": "VolumeSnapshotClass parameter"
+  },
+  {
+   "name": "tagSpecification",
+   "platform": "EKS",
+   "kind": "VolumeSnapshotClass parameter"
+  },
+  {
+   "name": "iops",
+   "platform": "GKE",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "throughput",
+   "platform": "GKE",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "type",
+   "platform": "GKE",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "skuname",
+   "platform": "AKS",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "storageaccounttype",
+   "platform": "AKS",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "diskiopsreadwrite",
+   "platform": "AKS",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "diskmbpsreadwrite",
+   "platform": "AKS",
+   "kind": "VolumeAttributesClass parameter"
+  },
+  {
+   "name": "aws",
+   "platform": "EKS",
+   "kind": "SecretProviderClass provider"
+  },
+  {
+   "name": "azure",
+   "platform": "AKS",
+   "kind": "SecretProviderClass provider"
+  },
+  {
+   "name": "gcp",
+   "platform": "GKE",
+   "kind": "SecretProviderClass provider"
+  },
+  {
+   "name": "gke",
+   "platform": "GKE",
+   "kind": "SecretProviderClass provider"
+  },
+  {
+   "name": "s3.csi.aws.com",
+   "platform": "EKS",
+   "kind": "CSI driver name"
+  },
+  {
+   "name": "secrets-store-gke.csi.k8s.io",
+   "platform": "GKE",
+   "kind": "CSI driver name"
+  },
+  {
+   "name": "service.kubernetes.io/tcp-forwarding-rule",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.kubernetes.io/udp-forwarding-rule",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.kubernetes.io/l3-forwarding-rule",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.kubernetes.io/tcp-forwarding-rule-ipv6",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.kubernetes.io/udp-forwarding-rule-ipv6",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.kubernetes.io/l3-forwarding-rule-ipv6",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.kubernetes.io/backend-service",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.kubernetes.io/firewall-rule",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.kubernetes.io/firewall-rule-deny",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.kubernetes.io/firewall-rule-ipv6",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.kubernetes.io/firewall-rule-deny-ipv6",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.kubernetes.io/healthcheck",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.kubernetes.io/firewall-rule-for-hc",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "service.kubernetes.io/firewall-rule-for-hc-ipv6",
+   "platform": "GKE",
+   "kind": "Service annotation"
+  },
+  {
+   "name": "configmanagement.gke.io/cluster-name",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configmanagement.gke.io/cluster-selector",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configmanagement.gke.io/namespace-selector",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configmanagement.gke.io/source-path",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configmanagement.gke.io/token",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configmanagement.gke.io/managed",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configsync.gke.io/configmap",
+   "platform": "GKE",
+   "kind": "Pod annotation"
+  },
+  {
+   "name": "configsync.gke.io/declared-fields",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configsync.gke.io/git-context",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configsync.gke.io/manager",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configsync.gke.io/cluster-name-selector",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configsync.gke.io/resource-id",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configsync.gke.io/original-hnc-managed-by-value",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configsync.gke.io/unknown-scope",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configsync.gke.io/requires-rendering",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configsync.gke.io/dynamic-ns-selector-enabled",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configsync.gke.io/image-to-sync",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configsync.gke.io/status",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configsync.gke.io/deletion-propagation-policy",
+   "platform": "GKE",
+   "kind": "Annotation (other)"
+  },
+  {
+   "name": "configmanagement.gke.io/system",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "configmanagement.gke.io/arch",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "configsync.gke.io/reconciler",
+   "platform": "GKE",
+   "kind": "Pod label"
+  },
+  {
+   "name": "configsync.gke.io/declared-version",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "configsync.gke.io/sync-namespace",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "configsync.gke.io/sync-name",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "configsync.gke.io/sync-kind",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "configsync.gke.io/sync-generation",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "configsync.gke.io/deployment-name",
+   "platform": "GKE",
+   "kind": "Pod label"
+  },
+  {
+   "name": "configsync.gke.io/managed-by",
+   "platform": "GKE",
+   "kind": "Label (other)"
+  },
+  {
+   "name": "configsync.gke.io/reconciler",
+   "platform": "GKE",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "configsync.gke.io/reconciler-manager",
+   "platform": "GKE",
+   "kind": "Finalizer"
+  },
+  {
+   "name": "configsync.gke.io/RootSync",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "configsync.gke.io/RepoSync",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "configmanagement.gke.io/ClusterSelector",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "configmanagement.gke.io/NamespaceSelector",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "configmanagement.gke.io/HierarchyConfig",
+   "platform": "GKE",
+   "kind": "CRD kind"
+  },
+  {
+   "name": "ebs.csi.aws.com/cluster",
+   "platform": "EKS",
+   "kind": "Cloud resource tag"
   }
  ]
 }

@@ -1547,7 +1547,8 @@ func (c *ClusterCollector) scope(ctx context.Context, res *Result, kinds map[sch
 	scoped := *c
 	scoped.Namespaces = readable
 	scoped.readable = true
-	res.Scope = &snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeReadableNamespaces, Namespaces: readable, Unreadable: unreadable, Identity: identity}
+	// invoking ShownNames for the unreadable ones, no object of theirs is read so the scope is the only place they go, its defined in access.go
+	res.Scope = &snapshotv1alpha1.ReadScope{Mode: snapshot.ScopeReadableNamespaces, Namespaces: readable, Unreadable: ShownNames(unreadable), Identity: identity}
 	// invoking truncateList to cap the namespaces named, its defined in access.go
 	res.warn("NAMESPACE_READABLE_ONLY", fmt.Sprintf(
 		"credentials can't read resources across the cluster, so the %d namespaces they can read were exported (%s), and cluster-scoped resources were not; "+

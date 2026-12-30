@@ -151,9 +151,10 @@ func (d *Detector) update(group, kind string, old, cur any) {
 			if e.Time != nil {
 				at = e.Time.UTC().Format("2006-01-02T15:04:05Z")
 			}
-			d.Log.Info("hand edit", "group", group, "kind", kind, "namespace", n.Namespace, "name", n.Name,
-				"manager", e.Manager, "operation", string(e.Operation), "subresource", e.Subresource,
-				"owner", owner.Tool, "app", owner.App, "at", at)
+			// invoking shown on each value a client chose, so one holding a credential isnt logged, its defined in agent.go
+			d.Log.Info("hand edit", "group", shown(group), "kind", shown(kind), "namespace", shown(n.Namespace), "name", shown(n.Name),
+				"manager", shown(e.Manager), "operation", string(e.Operation), "subresource", shown(e.Subresource),
+				"owner", shown(owner.Tool), "app", shown(owner.App), "at", at)
 		}
 	}
 }

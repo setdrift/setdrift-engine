@@ -551,10 +551,11 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	// naming each type the capture couldnt read, like a CRD added after the chart's RBAC was rendered, which a helm upgrade fixes
 	for _, f := range s.GetFindings() {
 		if f.GetCode() == "LIST_FAILED" || f.GetCode() == collect.ListDenied || f.GetCode() == snapshot.UnreadGroups {
-			a.Log.Warn("not read", "code", f.GetCode(), "detail", f.GetMessage())
+			// invoking shown on the detail, a type's name comes from the cluster and could hold a credential, its defined below
+			a.Log.Warn("not read", "code", f.GetCode(), "detail", shown(f.GetMessage()))
 		}
 		if f.GetCode() == snapshot.UnreadAggregatedGroup {
-			a.Log.Info("not read, opt-in", "code", f.GetCode(), "group", f.GetNames(), "detail", f.GetMessage())
+			a.Log.Info("not read, opt-in", "code", f.GetCode(), "group", shownAll(f.GetNames()), "detail", shown(f.GetMessage()))
 		}
 	}
 }
@@ -739,6 +740,24 @@ func errorText(err error) string {
 		return "(an error that looked like it held a credential, left out)"
 	}
 	return text
+}
+
+// shownAll is shown for each of names
+func shownAll(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = shown(n)
+	}
+	return out
+}
+
+// shown gives back a value read from the cluster for a log line, redact.Placeholder when it holds a credential
+// names and field managers are anything a client chose, and nothing redacts them before theyre logged
+func shown(s string) string {
+	if redact.HasCredential(s) {
+		return redact.Placeholder
+	}
+	return s
 }
 
 // userHash takes a snapshot and gives back a hash of the manifests export writes from it, the objects it keeps as it writes them, in sorted order

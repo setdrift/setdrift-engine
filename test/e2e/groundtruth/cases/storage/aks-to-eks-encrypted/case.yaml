@@ -1,0 +1,30 @@
+# an AKS managed disk, always encrypted at rest, moved to EKS, whose class gets encrypted "true" so the EBS volume is too
+# gap hunt 1, AKS-14 (high), owner decision 9 of 12-29
+id: storage/aks-to-eks-encrypted
+covers: [ST1, ST10]
+source:
+  cloud: azure
+  needs: [azuredisk-csi]
+  manifest: source.yaml
+probe: storage-claim-binding
+reads:
+  source:
+    - the disk's encryption.type from az disk show on the PV's volumeHandle
+  target:
+    - the EBS volume's Encrypted flag, aws ec2 describe-volumes on the PV's volumeHandle, in an account with EBS encryption by default off
+expect:
+  source: {encryption: EncryptionAtRestWithPlatformKey}
+  evidence:
+    - https://learn.microsoft.com/azure/virtual-machines/disk-encryption read 2026-12-29
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:190-191 (encrypted only on exactly "true")
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:1512-1514
+    - https://docs.aws.amazon.com/eks/latest/userguide/create-storage-class.html read 2026-12-29
+translate:
+  targets: [eks]
+  args: [--mode, match]
+  # encrypted is the default, account-default would leave it to the account's setting
+  decisions: {}
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

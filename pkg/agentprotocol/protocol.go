@@ -165,7 +165,7 @@ type ExcessPermission struct {
 	GrantedBy string `json:"granted_by,omitempty"`
 }
 
-// ErrorBody is the JSON an ingest may answer a failure with, the agent logs only its error field, cut short and with credentials left out
+// ErrorBody is the JSON an ingest may answer a failure with, the agent never logs or keeps its text, only the status and the call it answered
 type ErrorBody struct {
 	Error string `json:"error"`
 }

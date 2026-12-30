@@ -33,22 +33,28 @@ func TestIngestReusesClients(t *testing.T) {
 	}
 }
 
-// check that an answer's raw text never reaches a log, only a JSON error field without control characters or a credential, and nothing at all without a credential check
+// check that no byte of an answer reaches a log, only the fixed reason for its status and the call, whatever the body holds
 func TestIngestMessage(t *testing.T) {
 	aws := "AK" + "IA" + strings.Repeat("Q", 16)
-	left := "(an error message that looked like it held a credential, left out)"
-	in := &Ingest{HasCredential: func(s string) bool { return strings.Contains(s, aws) }}
-	for body, want := range map[string]string{
-		`raw text quoting {"token":"x"}`:             "(no error message)",
-		`{"error":"bad\u0007 field"}`:                "bad field",
-		`{"error":"key ` + aws + ` is not allowed"}`: left,
-	} {
-		if got := in.message(strings.NewReader(body)); got != want {
-			t.Errorf("message(%q) = %q, want %q", body, got, want)
+	for _, body := range []string{`raw text quoting {"token":"x"}`, `{"error":"bad\u0007 field"}`, `{"error":"key ` + aws + ` is not allowed"}`,
+		`{"error":"invalid Bearer acme` + "\u200b" + `shopfakevalue0123456789"}`, `{"error":"cluster not enrolled"}`} {
+		got := message("/v1/health", 401, strings.NewReader(body))
+		if got != "Unauthorized to /v1/health, ingest's own text isn't kept" {
+			t.Errorf("message kept a %d-byte body: %q", len(body), got)
 		}
 	}
-	if got := (&Ingest{}).message(strings.NewReader(`{"error":"bad field"}`)); got != left {
-		t.Errorf("without a credential check the answer was kept: %q", got)
+	if got := message("/v1/snapshots", 799, strings.NewReader("")); !strings.HasPrefix(got, "an unknown status to /v1/snapshots") {
+		t.Errorf("an unknown status = %q", got)
+	}
+}
+
+// check that only an id shaped as ingest gives them is logged
+func TestShownID(t *testing.T) {
+	if got := shownID("0193b6f0-0000-7000-8000-000000000009"); got != "0193b6f0-0000-7000-8000-000000000009" {
+		t.Errorf("a UUID was left out: %q", got)
+	}
+	if got := shownID("Bearer acmeshopfakevalue0123456789"); strings.Contains(got, "acme") {
+		t.Error("an id that isnt a UUID was logged")
 	}
 }
 
@@ -277,8 +283,8 @@ func TestReportedNotJSON(t *testing.T) {
 		in := answering(t, tc.body)
 		in.Log = slog.New(slog.NewTextHandler(&log, nil))
 		last := []agentprotocol.ReportedValue{{}}
-		in.reported.values = last
-		if got := in.Reported(context.Background()); len(got) != 1 {
+		in.reported.list.Values = last
+		if got := in.Reported(context.Background()); len(got.Values) != 1 {
 			t.Errorf("%s: the last list wasn't kept: %v", tc.name, got)
 		}
 		if quotesBody(errors.New(log.String())) {

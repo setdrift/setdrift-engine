@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
 // translateWith is translateObjs with a capability map the test changed
@@ -69,21 +70,36 @@ func withAKSRedundant(t *testing.T) *capability.Map {
 	return m
 }
 
+// zonedAKS gives back src with a target profile naming AKS's zones, so AKS's classes are Premium SSD v2 and Ultra Disk, which attach only to VMs in a zone in most regions, not Premium SSD
+func zonedAKS(src Source) Source {
+	if src.Profile == nil {
+		src.Profile = &targetprofile.Profile{Target: targetprofile.Target{Platform: "aks"}}
+	} else {
+		cp := *src.Profile
+		src.Profile = &cp
+	}
+	src.Profile.Target.Zones = []string{"1", "2", "3"}
+	return src
+}
+
 // check that a GKE class kept in several zones, regional or Hyperdisk Balanced High Availability, with its IOPS and throughput or none, is written as Premium SSD v2 at the source's floor on AKS under source-floor, and its zones asked
 // AKS's ZRS disks set their performance by size and exist only in regions with zones, so they're never written for it, and multi-az names them as the way by hand with both caveats
 func TestSourceFloorZonesToAKS(t *testing.T) {
 	cases := []struct {
-		name, params, iops, zrs, notZRS string
+		name, params, size, iops, zrs, notZRS string
 	}{
-		{"regional", "type: pd-balanced, replication-type: regional-pd", "3000", "StandardSSD_ZRS or Premium_ZRS", ""},
-		{"hdha", "type: hyperdisk-balanced-high-availability", "3000", "StandardSSD_ZRS or Premium_ZRS", ""},
-		{"hdhafast", "type: hyperdisk-balanced-high-availability, provisioned-iops-on-create: \"20000\", provisioned-throughput-on-create: 600Mi", "20000", "StandardSSD_ZRS or Premium_ZRS", ""},
-		{"ssd", "type: pd-ssd, replication-type: regional-pd", "6000", "skuName Premium_ZRS", "StandardSSD_ZRS"},
+		// a 10 GiB pd-balanced counts as up to its shared 3,000 and 6 a GiB, and Hyperdisk Balanced High Availability with none set gets 3,000 and 6 a GiB above 6 GiB
+		{"regional", "type: pd-balanced, replication-type: regional-pd", "10Gi", "3060", "StandardSSD_ZRS or Premium_ZRS", ""},
+		{"hdha", "type: hyperdisk-balanced-high-availability", "10Gi", "3060", "StandardSSD_ZRS or Premium_ZRS", ""},
+		// Premium SSD v2 takes 500 IOPS a GiB, so 20,000 need a 40 GiB claim
+		{"hdhafast", "type: hyperdisk-balanced-high-availability, provisioned-iops-on-create: \"20000\", provisioned-throughput-on-create: 600Mi", "40Gi", "20000", "StandardSSD_ZRS or Premium_ZRS", ""},
+		// a 20 GiB pd-ssd counts as up to its shared 6,000 and 30 a GiB
+		{"ssd", "type: pd-ssd, replication-type: regional-pd", "20Gi", "6600", "skuName Premium_ZRS", "StandardSSD_ZRS"},
 	}
 	for _, m := range []*capability.Map{load(t), withAKSRedundant(t)} {
 		for _, c := range cases {
 			cls := gkeClass(c.name, c.params)
-			r := translateWith(t, m, platform.GKE, platform.AKS, nil, Source{Mode: ModeSourceFloor}, cls, claimOf(c.name, "10Gi"))
+			r := translateWith(t, m, platform.GKE, platform.AKS, nil, zonedAKS(Source{Mode: ModeSourceFloor}), cls, claimOf(c.name, c.size))
 			p := zoneClassParams(r, c.name)
 			if p == nil || p["skuName"] != "PremiumV2_LRS" || p["DiskIOPSReadWrite"] != c.iops || decisionFor(r, "storage-floor/"+c.name) != nil {
 				t.Errorf("%s: %+v %+v", c.name, p, r.Decisions)
@@ -93,7 +109,7 @@ func TestSourceFloorZonesToAKS(t *testing.T) {
 			if d := decisionFor(r, "zone-redundancy/"+c.name); !strings.Contains(d.What, c.zrs) || !strings.Contains(d.What, "availability zones") {
 				t.Errorf("%s: %s", c.name, d.What)
 			}
-			r = translateWith(t, m, platform.GKE, platform.AKS, earlier, Source{Mode: ModeSourceFloor}, cls, claimOf(c.name, "10Gi"))
+			r = translateWith(t, m, platform.GKE, platform.AKS, earlier, zonedAKS(Source{Mode: ModeSourceFloor}), cls, claimOf(c.name, c.size))
 			n := notes(r)
 			if !strings.Contains(n, "ZONE REDUNDANCY BY HAND") || !strings.Contains(n, c.zrs) || !strings.Contains(n, "set their performance by size") && !strings.Contains(n, "sets its performance by size") || !lostFor(r, c.name) {
 				t.Errorf("%s multi-az: %s %+v", c.name, n, r.Lost)
@@ -305,8 +321,8 @@ func TestFloorNotes(t *testing.T) {
 // no table has a built-in its mapped tier can't hold today, so EKS's gp3, then io2 too, is made to take and follow no throughput
 func TestFloorEdges(t *testing.T) {
 	floor := Source{Mode: ModeSourceFloor}
-	r := translateObjs(t, platform.GKE, platform.EKS, nil, floor, gkeClass("fast", "type: pd-ssd"))
-	if why := strings.Join(patchFor(r, "StorageClass", "fast").Why, " "); strings.Contains(why, "extreme class") || len(r.Decisions) != 0 {
+	r := translateObjs(t, platform.GKE, platform.EKS, nil, floor, gkeClass("fast", "type: pd-ssd"), fastClaim("10Gi"))
+	if why := strings.Join(patchFor(r, "StorageClass", "fast").Why, " "); strings.Contains(why, "extreme class") || len(r.Undecided()) != 0 {
 		t.Errorf("%s %+v", why, r.Decisions)
 	}
 	for params, asks := range map[string]bool{`DiskMBpsReadWrite: "600"`: false, `DiskIOPSReadWrite: "20000", DiskMBpsReadWrite: "4500"`: true} {
@@ -358,6 +374,9 @@ func TestDefaultClassFloor(t *testing.T) {
 		return Source{Mode: ModeSourceFloor, StorageClasses: map[string]capability.StorageClass{name: {Provisioner: prov, Parameters: params, Default: true}}}
 	}
 	run := func(from, to platform.Distribution, src Source, docs ...string) *Result {
+		if to == platform.AKS {
+			src = zonedAKS(src)
+		}
 		return translateObjs(t, from, to, nil, src, append(docs, claim)...)
 	}
 	floor := Source{Mode: ModeSourceFloor}
@@ -440,7 +459,12 @@ func TestFitIOPS(t *testing.T) {
 		{"io1", platform.EKS, platform.AKS, ModeSourceFloor, ebs("type: io1, iops: \"3000\""), "DiskMBpsReadWrite", "525", true},
 		{"Hyperdisk Balanced's least throughput", platform.EKS, platform.GKE, ModeMatch, ebs("type: gp3, iops: \"80000\""), "provisioned-throughput-on-create", "313Mi", true},
 	} {
-		r := translateObjs(t, c.from, c.to, nil, Source{Mode: c.mode}, c.class)
+		src := Source{Mode: c.mode}
+		if c.to == platform.AKS {
+			src = zonedAKS(src)
+		}
+		// a claim of a size SetDrift can read, so the IOPS and throughput written are ones its disk takes, not asked about
+		r := translateObjs(t, c.from, c.to, nil, src, c.class, fastClaim("2048Gi"))
 		if got := fmt.Sprint(zoneClassParams(r, "fast")[c.key]); got != c.want || decisionFor(r, "storage-floor/fast") != nil || strings.Contains(notes(r), "cost") != c.costs {
 			t.Errorf("%s: %s %s, want %s: %q %+v", c.what, c.key, got, c.want, notes(r), r.Decisions)
 		}

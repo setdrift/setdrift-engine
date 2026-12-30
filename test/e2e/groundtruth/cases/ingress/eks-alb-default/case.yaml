@@ -7,7 +7,7 @@ covers:
   - decision/ingress-group
   - eks/markers/ingressAnnotationPrefixes
   - eks/markers/ingressClassAnnotations
-  - eks/translate/ingress/controllers/alb.ingress.kubernetes.io/
+  - eks/translate/ingress/controllers/0
   - gke/translate/ingress/classAnnotation
   - gke/translate/ingress/httpsNeeds
   - gke/translate/ingress/httpsOnly

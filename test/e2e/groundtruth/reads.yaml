@@ -7,7 +7,7 @@ reads:
   - decision/ingress-group
   - eks/markers/ingressAnnotationPrefixes
   - eks/markers/ingressClassAnnotations
-  - eks/translate/ingress/controllers/alb.ingress.kubernetes.io/
+  - eks/translate/ingress/controllers/0
   - gke/translate/ingress/classAnnotation
   - gke/translate/ingress/httpsNeeds
   - gke/translate/ingress/httpsOnly
@@ -21,20 +21,30 @@ reads:
   - decision/ingress-exposure
   - eks/translate/ingress/always
   - eks/translate/ingress/external
+  - gke/markers/ingressClassAnnotations
   - gke/markers/nodeLabelPrefixes
   - gke/translate/ingress/controllers/0
   - keys/gke/annotation/google.com
+  - keys/gke/ingress-class/gce
+  ingress/gke-foreign-alb-key:
+  - gke/markers/ingressClassAnnotations
+  - keys/gke/ingress-class/gce
   ingress/gke-gce-external:
   - eks/translate/ingress/className
+  - gke/markers/ingressClassAnnotations
   - handler/networking.k8s.io/Ingress
+  - keys/gke/ingress-class/gce
   ingress/gke-gce-internal:
   - eks/translate/ingress/internal
+  - gke/markers/ingressClassAnnotations
+  - keys/gke/ingress-class/gce-internal
   lb/aks-bare:
   - aks/translate/loadBalancer/default
   - aks/translate/loadBalancer/idleTimeout/default
   - eks/translate/loadBalancer/classKeys
   - eks/translate/loadBalancer/external
   - eks/translate/loadBalancer/idleTimeout/default
+  - eks/translate/loadBalancer/idleTimeout/set
   - gke/variants/autopilot
   - gke/variants/standard
   lb/aks-bare-target-defaults:
@@ -47,9 +57,9 @@ reads:
   - aks/translate/loadBalancer/settings
   - gke/variants/autopilot
   lb/aks-idle-ten-minutes:
+  - aks/translate/loadBalancer/idleTimeout/controllers/load balancer
   - aks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout
   - eks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/aws-load-balancer-listener-attributes.
-  - eks/translate/loadBalancer/idleTimeout/set
   lb/aks-internal:
   - aks/translate/loadBalancer/annotation
   - aks/translate/loadBalancer/internalValues
@@ -68,11 +78,12 @@ reads:
   lb/aks-unknown-value-decision:
   - decision/exposure
   - gke/variants/autopilot
+  lb/eks-classic-idle-key-on-nlb:
+  - eks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout
   lb/eks-classless-default:
   - aks/variants/azure-cni
   - aks/variants/azure-cni-overlay
   - aks/variants/kubenet
-  - eks/translate/loadBalancer/idleTimeout/sourceDefault
   - gke/variants/autopilot
   - handler//Service
   - keys/eks/load-balancer-class/k8s.aws
@@ -88,10 +99,12 @@ reads:
   - gke/markers/serviceAnnotationPrefixes
   - gke/variants/autopilot
   - keys/gke/annotation/gke.io
-  lb/eks-idle-to-aks:
+  lb/eks-idle-rounds-up:
   - aks/translate/loadBalancer/idleTimeout/set
+  lb/eks-idle-to-aks:
   - aks/variants/azure-cni
   - aks/variants/kubenet
+  - eks/translate/loadBalancer/idleTimeout/controllers/NLB
   lb/eks-nlb-class-conflict:
   - aks/variants/azure-cni
   - aks/variants/kubenet
@@ -156,6 +169,7 @@ reads:
   lb/gke-foreign-azure-port-key:
   - aks/variants/azure-cni
   - aks/variants/kubenet
+  - keys/aks/annotation/service.beta.kubernetes.io/port_
   lb/gke-internal:
   - aks/variants/azure-cni
   - aks/variants/kubenet
@@ -178,8 +192,10 @@ reads:
   storage/aks-premium-v2-claim:
   - aks/translate/builtinClasses/managed-csi-premium-v2
   - aks/translate/storage/general-ssd
+  - keys/aks/storage-class/managed-csi-premium-v2
   storage/eks-gp3-to-aks:
   - aks/translate/storage/general-ssd
+  - decision/storage-floor
   - eks/translate/builtinClasses/gp3
   - eks/translate/storage/general-ssd
 

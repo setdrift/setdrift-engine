@@ -55,6 +55,33 @@ func withVariant(tgt *capability.Platform, v *capability.Variant) *capability.Pl
 	return &cp
 }
 
+// withZones takes the target's entry and the profile, and gives back the entry with each tier whose disks attach only to VMs in a zone written as its nonZonal class, when the profile names no zones, and those tiers
+// without zones the target's nodes may not be in any, and such a disk wouldn't attach, so the class that attaches to any VM is the safe default, the profile's zones override it
+// the map's own entry is never changed, a copy is
+func withZones(tgt *capability.Platform, prof *targetprofile.Profile) (*capability.Platform, map[string]string) {
+	if prof != nil && len(prof.Target.Zones) > 0 {
+		return tgt, nil
+	}
+	swapped := map[string]string{}
+	cp := *tgt
+	tr := &cp.Translate
+	tr.Storage = slices.Clone(tr.Storage)
+	for i := range tr.Storage {
+		st := &tr.Storage[i]
+		if st.NonZonal == nil {
+			continue
+		}
+		swapped[st.Tier] = fmt.Sprint(st.Class.Parameters[st.Parameter])
+		st.Class, st.Performance, st.NonZonal = *st.NonZonal, nil, nil
+		// what the zonal disk needs of the nodes and how it bills aren't the class written's
+		st.Needs, st.Cost, st.Attach = "", "", ""
+	}
+	if len(swapped) == 0 {
+		return tgt, nil
+	}
+	return &cp, swapped
+}
+
 // ownProvisioner takes a provisioner the target platform owns and gives back the one its variant writes for it, like Auto Mode's EBS driver for the standard one, and whether it differs
 // any variant's provisioner reads as the platform's default first, then as the target variant's
 func (t *translator) ownProvisioner(prov string) (string, bool) {
