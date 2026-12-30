@@ -76,7 +76,7 @@ const DefaultClassFeature = "default-class"
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
 // choices are every choice a decision can take, a decision's own options are some of them
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, MultiAZ, SingleZone, NoIdentity, BelowSource, WithNodes, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain}
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, MultiAZ, SingleZone, NoIdentity, BelowSource, WithNodes, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain, AsWritten, DropKeys}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
@@ -2197,10 +2197,14 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		}
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s (%s), which %s's own load balancer controllers ignored, so %s did nothing there and SetDrift didn't carry %s to %s", ref, what, strings.Join(ignored, ", "), t.sourceName(), them, them, t.tgt.Name))
 	}
-	// invoking unknownSourceAccess for the target's own access keys on a Service from an export that doesn't say its cloud, its defined in access.go
-	own = t.unknownSourceAccess(p, ref, "Service", o, own)
+	// invoking unknownTargetKeys for the target's own access and exposure keys on a Service from an export that doesn't say its cloud, its defined in access.go
+	forced, own, tgtKeys := t.unknownTargetKeys(p, ref, "Service", o, own)
 	// invoking exposure to read whether the source load balancer is internal or external, its defined below
 	exp, source, why := t.exposure(cls, ann)
+	// checking if the decision keeps it internal, if so that's its exposure, never public, whatever the keys say
+	if forced == Internal {
+		exp, source, why = Internal, "your decision on "+t.tgt.Name+"'s own keys, from an export that doesn't say its cloud", ""
+	}
 	// checking if the exposure couldn't be read, if so the user decides, with no default, told why
 	if exp == "" {
 		what := fmt.Sprintf("%s's load balancer exposure can't be read. %s. Choose internal or external for %s. An internal load balancer must never become public by a guess", ref, why, t.tgt.Name)
@@ -2218,7 +2222,7 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		}
 	}
 	// checking if the mode takes the target's defaults, if so the target's default exposure is written, for its class where it has one, targetExposure is in modes.go
-	if exp != "" && t.mode == ModeTargetDefaults {
+	if exp != "" && t.mode == ModeTargetDefaults && forced != Internal {
 		lb := t.tgt.Translate.LoadBalancer
 		def := lb.Default
 		if d, ok := lb.ClassDefaults[want]; ok && want != "" {
@@ -2231,7 +2235,7 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		return
 	}
 	was := exp
-	exp, gone := t.serviceAccess(p, ref, o, own, exp)
+	exp, gone := t.serviceAccess(p, ref, o, own, exp, tgtKeys)
 	if gone {
 		return
 	}

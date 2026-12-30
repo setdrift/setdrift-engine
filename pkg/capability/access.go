@@ -30,6 +30,8 @@ type AccessKey struct {
 	What string `json:"what"`
 	// Service says a rule forwarding to one Service reads it off that Service too, the Service's winning, like the AWS Load Balancer Controller's auth keys
 	Service bool `json:"service,omitempty"`
+	// Widens says it only lets more clients in, like extra security groups beside the managed one, so a known source's is dropped as a setting, leaving it out narrows, and from an export that doesn't say its cloud it's one of the target's keys asked about
+	Widens bool `json:"widens,omitempty"`
 	// Rule says it applies to the Ingress's own rules alone, never to the rest of its IngressGroup, like a sign-in or a condition
 	Rule bool `json:"rule,omitempty"`
 }
@@ -60,7 +62,7 @@ func ReadAccess(keys []AccessKey, ann map[string]string) []AccessHit {
 	var out []AccessHit
 	for _, k := range sortedKeys(ann) {
 		i := slices.IndexFunc(keys, func(a AccessKey) bool { return a.matches(k) })
-		if i < 0 || slices.Contains(keys[i].Open, ann[k]) || strings.TrimSpace(ann[k]) == "" {
+		if i < 0 || keys[i].Widens || slices.Contains(keys[i].Open, ann[k]) || strings.TrimSpace(ann[k]) == "" {
 			continue
 		}
 		h := AccessHit{Key: k, What: keys[i].What, IsRanges: keys[i].Ranges}

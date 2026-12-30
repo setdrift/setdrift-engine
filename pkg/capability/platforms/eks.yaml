@@ -275,7 +275,6 @@ translate:
       - service.beta.kubernetes.io/aws-load-balancer-listener-attributes.
       - service.beta.kubernetes.io/aws-load-balancer-target-node-labels
       - service.beta.kubernetes.io/aws-load-balancer-manage-backend-security-group-rules
-      - service.beta.kubernetes.io/aws-load-balancer-extra-security-groups
       - service.beta.kubernetes.io/aws-load-balancer-ip-address-type
       - service.beta.kubernetes.io/aws-load-balancer-dual-stack-routing
       - service.beta.kubernetes.io/aws-load-balancer-ipv6-addresses
@@ -295,11 +294,12 @@ translate:
     # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_build_load_balancer.go#L119-L139
     # prefix lists are let in beside the source ranges, https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_build_managed_sg.go#L76-L78
     # mutual-authentication asks each client for a certificate, https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_build_listener.go#L431-L433
-    # extra-security-groups stays a setting, it only adds the legacy provider's groups beside its own, so leaving it out lets in no one new
+    # extra-security-groups only adds the legacy provider's groups beside its own, so leaving it out lets in no one new, it widens, a known source's is dropped as a setting
     access:
       - {key: service.beta.kubernetes.io/aws-load-balancer-security-groups, what: "replaces the load balancer's security group with these, so their rules decide who can connect"}
       - {key: service.beta.kubernetes.io/aws-load-balancer-security-group-prefix-lists, what: "lets in only the addresses of these managed prefix lists"}
       - {key: service.beta.kubernetes.io/aws-load-balancer-mutual-authentication, what: "lets in only clients with a certificate its trust store signed"}
+      - {key: service.beta.kubernetes.io/aws-load-balancer-extra-security-groups, widens: true, what: "adds these security groups beside the load balancer's own, so their rules let more clients in"}
     # the load balancer terminates TLS on every port when ssl-ports is unset or *, the rest of the ports stay TCP otherwise
     # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/service/model_build_listener.go#L132-L146
     tls: {certificate: service.beta.kubernetes.io/aws-load-balancer-ssl-cert, ports: service.beta.kubernetes.io/aws-load-balancer-ssl-ports}

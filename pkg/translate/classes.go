@@ -68,6 +68,12 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		rd = t.m.ReadIngressExposure(s, o.Object, t.ingressFacts)
 	}
 	exp, source := rd.Exposure, rd.By
+	// invoking unknownTargetKeys for the target's own access and exposure keys on an Ingress from an export that doesn't say its cloud, its defined in access.go
+	// internal, the default, keeps it internal whatever the keys say
+	forced, kept, tgtKeys := t.unknownTargetKeys(p, ref, "Ingress", o, ann)
+	if forced == Internal {
+		exp, source = Internal, "your decision on "+t.tgt.Name+"'s own keys, from an export that doesn't say its cloud"
+	}
 	// checking if it can't be read for certain, if so the user decides for its class, never by a guess
 	if exp == "" {
 		// invoking askExposure for the group's or the class's decision, its defined below
@@ -82,19 +88,34 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	tgt := t.tgt.Translate.Ingress
 	// checking if the mode takes the target's defaults, if so its controller's default exposure is written, targetExposure is in modes.go
-	if t.mode == ModeTargetDefaults {
+	if t.mode == ModeTargetDefaults && forced != Internal {
 		exp, source = t.targetExposure("ingress-exposure/"+qualified(o), ref, exp, tgt.Default, o.Object)
 		if exp == "" {
 			return
 		}
 	}
-	// invoking unknownSourceAccess for the target's own access keys on an Ingress from an export that doesn't say its cloud, its defined in access.go
-	kept := t.unknownSourceAccess(p, ref, "Ingress", o, ann)
 	// invoking ingressAccess, ingressHTTPS and ingressBackend for who it lets in, whether it refuses plain HTTP and how its backends are reached, theyre defined in access.go
 	was := exp
 	exp, accessAnn, gone := t.ingressAccess(p, ref, o, s, exp)
 	if gone || exp == "" {
 		return
+	}
+	// checking if the decision dropped the target's own source ranges, if so their CIDRs are kept, as narrow as the source's own ranges allow, invoking intersectRanges, its defined in access.go
+	if k := tgt.SourceRanges; k != "" && tgtKeys[k] != "" {
+		r, _ := capability.SplitValid(capability.SplitRanges(tgtKeys[k]))
+		if cur, ok := accessAnn[k]; ok {
+			r = intersectRanges(r, capability.SplitRanges(cur))
+		}
+		if len(r) == 0 {
+			p.Delete = true
+			p.Why = append(p.Why, "left out: its source ranges and "+k+" let in no address in common, so no range carries what the source allowed")
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s is left out: the export doesn't say its cloud, and its source ranges and %s let in no address in common. Write the ranges it should have by hand", ref, k))
+			return
+		}
+		if accessAnn == nil {
+			accessAnn = map[string]string{}
+		}
+		accessAnn[k] = strings.Join(r, ",")
 	}
 	if exp != was {
 		source = "your decision, " + t.tgt.Name + " can't narrow who connects as the source did"

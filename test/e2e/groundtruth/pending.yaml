@@ -1575,6 +1575,7 @@ pending:
 # asked only for an export that doesn't say its cloud, and every case's run exports a fixture cluster of a known cloud
   - {name: "decision/target-access", phase: "1"}
   - {name: "eks/translate/loadBalancer/older/service.beta.kubernetes.io/aws-load-balancer-internal", phase: "1"}
+  - {name: "eks/translate/loadBalancer/access/service.beta.kubernetes.io/aws-load-balancer-extra-security-groups", phase: "1"}
   - {name: "gke/translate/loadBalancer/externalValues", phase: "1"}
   - {name: "handler/networking.k8s.io/IngressClass", phase: "4"}
 # the storage families PR #521 adds, phase 2 like the rest of storage, which the storage cases of 2026-12-30 dont read, each with why

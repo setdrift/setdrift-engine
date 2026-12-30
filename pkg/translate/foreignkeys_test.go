@@ -5,6 +5,7 @@ package translate
 import (
 	"fmt"
 	"maps"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strings"
@@ -223,74 +224,201 @@ func plantedRun(t *testing.T, m *capability.Map, from, to platform.Distribution,
 	return r, p, final, obj
 }
 
-// unknownInternal gives back annotations that make a Service internal on an export of no known cloud, by a cloud's key that isn't the target's, an internal one from any cloud wins
-func unknownInternal(to platform.Distribution) map[string]string {
-	if to == platform.AKS {
-		return map[string]string{gkeType: "Internal"}
+// the clouds' range facts the oracle goes by, written out from each cloud's code, never read from the capability map
+// AKS lets in spec.loadBalancerSourceRanges, Kubernetes' annotation and azure-allowed-ip-ranges together, https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/loadbalancer/configuration.go#L56-L118
+// EKS and GKE read the field, and the annotation only with the field empty, https://github.com/kubernetes/cloud-provider/blob/v0.36.8/service/helpers/helper.go#L61-L85
+const azRanges = "service.beta.kubernetes.io/azure-allowed-ip-ranges"
+
+// cidrs splits a comma-separated list of CIDRs, leaving out what isn't one
+func cidrs(vs ...string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, v := range vs {
+		for _, c := range strings.Split(v, ",") {
+			if p, err := netip.ParsePrefix(strings.TrimSpace(c)); err == nil {
+				out = append(out, p.Masked())
+			}
+		}
 	}
-	return map[string]string{azInternal: "true"}
+	return out
 }
 
-// check that every access key of the target's planted on a Service from an export that doesn't say its cloud is the target-access decision, which by default drops it and keeps the source's ranges and exposure, and keep-source keeps it
-// it fails on d2211381, where such a key passed through, like EKS's aws-load-balancer-security-groups replacing the rules the source ranges make
+// cloudLetsIn gives back the CIDRs a Service with these annotations and field lets in on cloud d, nil when nothing narrows it
+func cloudLetsIn(d platform.Distribution, ann map[string]string, spec []string) []netip.Prefix {
+	field, annot := cidrs(strings.Join(spec, ",")), cidrs(ann[sourceRangesKey])
+	if d == platform.AKS {
+		return append(append(field, annot...), cidrs(ann[azRanges])...)
+	}
+	if len(field) > 0 {
+		return field
+	}
+	return annot
+}
+
+// within tells if every CIDR of a is inside one of b
+func within(a, b []netip.Prefix) bool {
+	return !slices.ContainsFunc(a, func(x netip.Prefix) bool {
+		return !slices.ContainsFunc(b, func(y netip.Prefix) bool { return y.Bits() <= x.Bits() && y.Contains(x.Addr()) })
+	})
+}
+
+// mostRestrictive is the oracle, what a Service from an export that doesn't say its cloud may let in on the target: internal, and only the addresses every cloud's reading of it that narrows anything lets in, nil when none narrows
+// a reading on a cloud whose own security group, prefix list, service tag or client certificate key it carries narrows to a set no CIDR shows, so internal is the most any reading allows then
+func mostRestrictive(ann map[string]string, spec []string) (allowed []netip.Prefix, narrowed bool) {
+	for _, d := range lbClouds {
+		r := cloudLetsIn(d, ann, spec)
+		if len(r) == 0 {
+			continue
+		}
+		if !narrowed {
+			allowed, narrowed = r, true
+			continue
+		}
+		var both []netip.Prefix
+		for _, x := range allowed {
+			for _, y := range r {
+				switch {
+				case x.Overlaps(y) && x.Bits() >= y.Bits():
+					both = append(both, x)
+				case x.Overlaps(y):
+					both = append(both, y)
+				}
+			}
+		}
+		allowed = both
+	}
+	return allowed, narrowed
+}
+
+// targetKeyValues are the values planted for each of the target's access and exposure keys, a narrow one and a wide one where the key holds ranges, the public spelling for an exposure key
+func targetKeyValues(m *capability.Map, to platform.Distribution) map[string][]string {
+	lb := m.For(to).Translate.LoadBalancer
+	out := map[string][]string{}
+	for _, a := range lb.Access {
+		k := a.Key
+		if a.Prefix {
+			k += "tcp-80"
+		}
+		out[k] = []string{"sg-open"}
+		if a.Ranges {
+			out[k] = []string{"203.0.113.0/24", "0.0.0.0/0", "10.1.0.0/16"}
+		}
+	}
+	for _, e := range lb.ExposureKeys() {
+		out[e.Annotation] = append(slices.Clone(e.ExternalValues), e.InternalValues...)
+	}
+	if lb.Types != nil {
+		for _, v := range lb.Types.Values {
+			out[lb.Types.Annotation] = append(out[lb.Types.Annotation], v.Value)
+		}
+	}
+	return out
+}
+
+// check that a Service from an export that doesn't say its cloud carrying any of the target's own access or exposure keys is one target-access decision, and that internal, its default, and drop-keys let in no more than the oracle's most restrictive reading
+// over every key and value, with spec.loadBalancerSourceRanges set and not, and with a public exposure key beside a narrowing one, like internet-facing with a prefix list
+// it fails on 403e01c3, whose default dropped a narrowing key and kept the public exposure
 func TestUnknownSourceTargetAccessKeys(t *testing.T) {
 	m := load(t)
-	n := 0
+	counts := map[string]int{}
 	for _, to := range lbClouds {
-		keys := plantedKeys(m, to)
-		for _, a := range m.For(to).Translate.LoadBalancer.Access {
-			k := a.Key
-			if a.Prefix {
-				k += "tcp-80"
+		vals := targetKeyValues(m, to)
+		var extras []map[string]string
+		for _, e := range m.For(to).Translate.LoadBalancer.ExposureKeys() {
+			if len(e.ExternalValues) > 0 {
+				extras = append(extras, map[string]string{e.Annotation: e.ExternalValues[0]})
 			}
-			v, ok := keys[k]
-			if !ok {
-				v = "sg-open"
-			}
-			for _, base := range []map[string]string{unknownInternal(to), {}} {
-				n++
-				ann := maps.Clone(base)
-				ann[k] = v
-				name := fmt.Sprintf("unknown to %s, %v, %s: %s", to, base, k, v)
-				r, p, final, obj := plantedRun(t, m, platform.Unknown, to, ann)
-				// checking that it's asked, with leave-out as the default
-				i := slices.IndexFunc(r.Decisions, func(d Decision) bool { return d.Feature == TargetAccessFeature+"Service/shop/web" })
-				if i < 0 || r.Decisions[i].Default != LeaveOut {
-					t.Errorf("%s: no target-access decision defaulting to leave-out: %+v", name, r.Decisions)
-				}
-				if _, _, removed := annotationOp(p, k); !removed {
-					t.Errorf("%s: not removed by default", name)
-				}
-				// checking that the target gets just what it gets without the key, so nothing widens
-				_, pw, without, objWithout := plantedRun(t, m, platform.Unknown, to, base)
-				if (p != nil && p.Delete) != (pw != nil && pw.Delete) || !reflect.DeepEqual(obj["spec"], objWithout["spec"]) || !maps.Equal(final, without) {
-					t.Errorf("%s: the target gets something else with the key than without it:\n with    %v %v\n without %v %v", name, final, obj["spec"], without, objWithout["spec"])
-				}
-				if _, ok := final[k]; ok {
-					t.Errorf("%s: %s on the target", name, k)
-				}
-				if rs, _, _ := unstructured.NestedSlice(obj, "spec", "loadBalancerSourceRanges"); slices.ContainsFunc(rs, func(c any) bool { return !slices.Contains(plantedRanges, c) }) {
-					t.Errorf("%s: source ranges %v, wider than the source's %v", name, rs, plantedRanges)
-				}
-				cls, _, _ := unstructured.NestedString(obj, "spec", "loadBalancerClass")
-				if b := builds(to, lbService{ann: final, class: cls, comps: targetComponents[to]}); len(base) > 0 && b == builtPublic {
-					t.Errorf("%s: internal on the source, public on the target: %v", name, final)
+		}
+		extras = append(extras, map[string]string{})
+		for _, k := range slices.Sorted(maps.Keys(vals)) {
+			for _, v := range vals[k] {
+				for _, extra := range extras {
+					for _, spec := range [][]string{{"10.0.0.0/8"}, nil} {
+						ann := maps.Clone(extra)
+						ann[k] = v
+						for _, choice := range []string{"", DropKeys} {
+							name := fmt.Sprintf("unknown to %s, %v, ranges %v, choice %q", to, ann, spec, choice)
+							decs := slices.Clone(autoMode)
+							if choice != "" {
+								decs = append(decs, Decision{Feature: TargetAccessFeature + "Service/shop/web", Choose: choice})
+							}
+							o := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": "web", "namespace": "shop"}, "spec": map[string]any{"type": "LoadBalancer", "ports": []any{map[string]any{"port": int64(80)}}}}}
+							if spec != nil {
+								_ = unstructured.SetNestedStringSlice(o.Object, spec, "spec", "loadBalancerSourceRanges")
+							}
+							o.SetAnnotations(maps.Clone(ann))
+							r, err := Translate([]*unstructured.Unstructured{o}, platform.Unknown, to, m, decs, Source{})
+							if err != nil {
+								t.Fatalf("%s: %v", name, err)
+							}
+							n := 0
+							for _, d := range r.Decisions {
+								if strings.HasPrefix(d.Feature, TargetAccessFeature) {
+									n++
+									if d.Default != Internal {
+										t.Errorf("%s: the target-access default is %q", name, d.Default)
+									}
+								}
+							}
+							if n != 1 {
+								t.Errorf("%s: %d target-access decisions, want one: %+v", name, n, r.Decisions)
+							}
+							p := patchFor(r, "Service", "web")
+							if p != nil && p.Delete {
+								counts["left out"]++
+								continue
+							}
+							obj := o.DeepCopy().Object
+							if p != nil {
+								for _, op := range p.Ops {
+									applyOp(t, obj, op)
+								}
+							}
+							final := (&unstructured.Unstructured{Object: obj}).GetAnnotations()
+							if final == nil {
+								final = map[string]string{}
+							}
+							gotSpec, _, _ := unstructured.NestedStringSlice(obj, "spec", "loadBalancerSourceRanges")
+							cls, _, _ := unstructured.NestedString(obj, "spec", "loadBalancerClass")
+							// checking that it's internal on the target, the most any reading of the export allows
+							if b := builds(to, lbService{ann: final, class: cls, comps: targetComponents[to]}); b == builtPublic {
+								t.Errorf("%s: public on the target: %v", name, final)
+							}
+							// checking that none of the target's own keys is left to widen it
+							for _, a := range m.For(to).Translate.LoadBalancer.Access {
+								if _, ok := final[a.Key]; ok && !a.Ranges {
+									t.Errorf("%s: %s left on the target", name, a.Key)
+								}
+							}
+							// checking that the target lets in only what every reading allows
+							allowed, narrowed := mostRestrictive(ann, spec)
+							got := cloudLetsIn(to, final, gotSpec)
+							// drop-keys keeps only the export's other ranges, by the owner's choice, so only internal is held to then
+							switch {
+							case choice == DropKeys:
+							case narrowed && len(got) == 0:
+								t.Errorf("%s: no source ranges on the target, every reading let in only %v", name, allowed)
+							case narrowed && !within(got, allowed):
+								t.Errorf("%s: the target lets in %v, every reading let in only %v", name, got, allowed)
+							}
+							counts["checked"]++
+						}
+					}
 				}
 			}
 		}
 	}
-	t.Logf("%d planted", n)
-	if n < 10 {
-		t.Errorf("only %d planted", n)
+	t.Logf("%v", counts)
+	if counts["checked"] < 100 {
+		t.Errorf("too few checked: %v", counts)
 	}
-	// checking that keep-source keeps the key as it was
+	// checking that as-written keeps the key as it was
 	o := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": map[string]any{"service.beta.kubernetes.io/aws-load-balancer-security-groups": "sg-shop"}}, "spec": map[string]any{"type": "LoadBalancer", "ports": []any{map[string]any{"port": int64(80)}}}}}
-	r, err := Translate([]*unstructured.Unstructured{o}, platform.Unknown, platform.EKS, m, append(slices.Clone(autoMode), Decision{Feature: TargetAccessFeature + "Service/shop/web", Choose: KeepSource}), Source{})
+	r, err := Translate([]*unstructured.Unstructured{o}, platform.Unknown, platform.EKS, m, append(slices.Clone(autoMode), Decision{Feature: TargetAccessFeature + "Service/shop/web", Choose: AsWritten}), Source{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, removed := annotationOp(patchFor(r, "Service", "web"), "service.beta.kubernetes.io/aws-load-balancer-security-groups"); removed {
-		t.Error("keep-source removed the security groups")
+		t.Error("as-written removed the security groups")
 	}
 }
 
@@ -325,13 +453,20 @@ func TestUnknownSourceTargetIngressAccessKeys(t *testing.T) {
 				}
 				name := fmt.Sprintf("unknown to %s, Ingress, %s", to, k)
 				if !slices.ContainsFunc(r.Decisions, func(d Decision) bool {
-					return d.Feature == TargetAccessFeature+"Ingress/shop/web" && d.Default == LeaveOut
+					return d.Feature == TargetAccessFeature+"Ingress/shop/web" && d.Default == Internal
 				}) {
 					t.Errorf("%s: no target-access decision: %+v", name, r.Decisions)
 					continue
 				}
-				if v, written, removed := annotationOp(patchFor(r, "Ingress", "web"), k); !removed || written && v == "0.0.0.0/0" {
+				// the target's own source ranges are written back from what every reading allows, any other key goes
+				if v, written, removed := annotationOp(patchFor(r, "Ingress", "web"), k); !removed || written && k != m.For(to).Translate.Ingress.SourceRanges {
 					t.Errorf("%s: carried (removed %t, written %v)", name, removed, v)
+				}
+				// checking that it's internal on the target
+				for ik, iv := range m.For(to).Translate.Ingress.Internal {
+					if v, ok, _ := annotationOp(patchFor(r, "Ingress", "web"), ik); !ok || v != iv {
+						t.Errorf("%s: %s %v, want %s", name, ik, v, iv)
+					}
 				}
 			}
 		}
