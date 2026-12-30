@@ -65,6 +65,19 @@ probe_cluster_platform() {
   jq -c '{cluster: .}' <<<"$c"
 }
 
+# gt_gcp_vcpus prints the vCPUs of the project's running VMs, the fixture's nodes and anything else, which the trial caps at 8 together
+# Autopilot's own nodes, named gk3-, are left out, each case's Autopilot work is counted by the plan, and a machine type it cant size fails it
+gt_gcp_vcpus() {
+  local vms
+  vms=$(gt_read "the project's running VMs" gt_gcloud compute instances list) || return 1
+  jq -e '[.[] | select(.status != "TERMINATED" and (.name | startswith("gk3-") | not)) | .machineType | sub(".*/"; "")
+    | if test("(^|-)custom-(micro|small|medium)-[0-9]+(-ext)?$") or test("^e2-(micro|small|medium)$") then 2
+      elif test("(^|-)custom-[0-9]+-[0-9]+(-ext)?$") then capture("custom-(?<n>[0-9]+)-").n | tonumber
+      elif test("^(f1-micro|g1-small)$") then 1
+      elif test("-(standard|highmem|highcpu|megamem|ultramem)-[0-9]+(-lssd)?$") then capture("-(?<n>[0-9]+)(-lssd)?$").n | tonumber
+      else error("unknown machine type \(.)") end] | add // 0' <<<"$vms" || { say "couldnt read the vCPUs of the project's running VMs"; return 1; }
+}
+
 # gt_gcp_caps prints the fixture's capabilities as a JSON list, read-only
 # proxy-only-subnet is a subnet of purpose REGIONAL_MANAGED_PROXY in the fixture's region, which an internal Ingress needs
 gt_gcp_caps() {

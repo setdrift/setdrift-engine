@@ -1097,3 +1097,38 @@ func TestExpectedClassComesFromTheCluster(t *testing.T) {
 		}
 	}
 }
+
+// check a plan counts the vCPUs a case adds on GCP over each way it gets there, Autopilot as source or target, extra pools, and none else
+func TestPlanCountsGCPVCPUs(t *testing.T) {
+	caps := Capabilities{"gcp": {"fixture": {"n4-pool"}, "autopilot": {"n4-pool"}}, "aws": {"fixture": {"n4-pool"}, "auto-mode": nil}}
+	for _, c := range []struct {
+		name, cloud, cluster string
+		needs, targets       []string
+		targetNeeds          map[string][]string
+		want                 int
+	}{
+		{"fixture to fixture", "gcp", "fixture", nil, []string{"aks"}, nil, 0},
+		{"autopilot source", "gcp", "autopilot", nil, nil, nil, 2},
+		{"autopilot target from aws", "aws", "fixture", nil, []string{"gke/autopilot"}, nil, 2},
+		{"autopilot both ways", "gcp", "autopilot", nil, []string{"gke/autopilot"}, nil, 2},
+		{"a gke target", "aws", "fixture", nil, []string{"gke"}, nil, 0},
+		{"a pool on the source", "gcp", "fixture", []string{"n4-pool"}, nil, nil, 2},
+		{"a pool on the target", "aws", "fixture", nil, []string{"gke"}, map[string][]string{"gke": {"n4-pool"}}, 2},
+		{"a pool named twice", "gcp", "fixture", []string{"n4-pool"}, []string{"gke"}, map[string][]string{"gke": {"n4-pool"}}, 2},
+		{"a pool and autopilot", "gcp", "fixture", []string{"n4-pool"}, []string{"gke/autopilot"}, nil, 4},
+		{"a pool need on aws", "aws", "fixture", []string{"n4-pool"}, []string{"aks"}, nil, 0},
+		{"a skipped source", "gcp", "autopilot", []string{"missing"}, nil, nil, 0},
+	} {
+		k := &Case{ID: "lb/a", Probe: "lb-exposure", Source: Source{Cloud: c.cloud, Cluster: c.cluster, Needs: c.needs}}
+		if c.targets != nil {
+			k.Translate = &Translate{Targets: c.targets, TargetNeeds: c.targetNeeds}
+		}
+		p, err := Plan([]*Case{k}, "abcd1234", caps, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p[0].GCPExtraVCPUs != c.want {
+			t.Errorf("%s: %d vCPUs, want %d, %+v", c.name, p[0].GCPExtraVCPUs, c.want, p[0])
+		}
+	}
+}

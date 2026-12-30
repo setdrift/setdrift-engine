@@ -202,6 +202,14 @@ release_args=()
 ((release)) && release_args=(--release)
 "$gt" plan "${plan_args[@]}" --caps "$gt_work/caps.json" ${release_args[@]+"${release_args[@]}"} ${credit_args[@]+"${credit_args[@]}"} >"$gt_work/plan.jsonl"
 
+# the vCPUs free under the GCP trial's cap, read from the running VMs, the fixture's nodes among them, only when a case adds some
+gcp_free=0
+if jq -es 'any(.[]; (.gcpExtraVCPUs // 0) > 0)' "$gt_work/plan.jsonl" >/dev/null; then
+  running=$(gt_gcp_vcpus) || { say "FAILED: couldnt count the GCP project's running vCPUs, the trial's cap cant be kept"; exit 1; }
+  gcp_free=$((gt_gcp_vcpu_cap - running))
+  say "$running vCPUs run on GCP, $gcp_free are free under the trial's cap of $gt_gcp_vcpu_cap"
+fi
+
 # the clouds whose fixture the run applies on, its sources' and its targets', each locked so two runs never race on one, swept and checked at the end
 clouds=$(jq -r 'select(.skipped == null or .skipped == "") | .cloud, (.runs // [] | .[].target)' "$gt_work/plan.jsonl" | while read -r t; do
   case $t in aws | eks*) echo aws ;; azure | aks*) echo azure ;; gcp | gke*) echo gcp ;; esac
@@ -344,7 +352,14 @@ gt_case() {
   fi
   slots=("$(jq -r .cloud <<<"$item")")
   while read -r key; do [[ -n $key ]] && slots+=("$(gt_target_cloud "$key")"); done < <(jq -r '(.runs // [])[].target' <<<"$item")
-  gt_slots_take "$id" "${slots[@]}" || return 1
+  # the vCPUs are taken before the load balancer slots, so a case waiting for one never holds the other's turn
+  local vcpus
+  vcpus=$(jq -r '.gcpExtraVCPUs // 0' <<<"$item")
+  if ((vcpus > 0)) && ! gt_vcpu_take "$id" "$vcpus" "$gcp_free"; then
+    "$gt" skip --case "$id" --key "" --why "it needs $vcpus vCPUs on GCP, which didnt come free under the trial's cap, $gcp_free are free with nothing else running" --out "$dir/results.jsonl"
+    return 1
+  fi
+  gt_slots_take "$id" "${slots[@]}" || { gt_vcpu_give "$id"; return 1; }
   local rc=0
   gt_case_body "$item" "$dir" || rc=$?
   gt_case_end "$id" "$dir" || rc=1
@@ -360,6 +375,7 @@ gt_case_end() {
     gt_ns_delete "$kc" "$ns" || { say "FAILED: namespace $ns of $id didnt go, the cleanup tries again"; fails=1; }
   done <"$dir/namespaces"
   gt_slots_give "$id"
+  gt_vcpu_give "$id"
   ((fails == 0))
 }
 

@@ -271,6 +271,38 @@ gt_slots_take() {
   done
 }
 
+# the GCP trial runs at most 8 vCPUs at once
+gt_gcp_vcpu_cap=8
+
+# gt_vcpu_take takes the case's key, the vCPUs it adds on GCP and the vCPUs free under the trial's cap, and waits until they fit,
+# so GCP work that would go over the cap runs one at a time, across every lane, it fails at once when the case cant fit even alone
+# it waits GT_SLOT_WAIT seconds at most, as gt_slots_take does
+gt_vcpu_take() {
+  local key=$1 n=$2 free=$3 used f end
+  ((n <= free)) || { say "FAILED: $key needs $n vCPUs on GCP, and only $free are free under the trial's cap of $gt_gcp_vcpu_cap"; return 1; }
+  end=$(($(date +%s) + ${GT_SLOT_WAIT:-3600}))
+  mkdir -p "$gt_work/vcpu"
+  while :; do
+    if mkdir "$gt_work/vcpu/.lock" 2>/dev/null; then
+      used=0
+      for f in "$gt_work"/vcpu/*; do
+        [[ -f $f ]] && used=$((used + $(cat "$f")))
+      done
+      if ((used + n <= free)); then
+        echo "$n" >"$gt_work/vcpu/${key//[^a-z0-9]/-}"
+        rmdir "$gt_work/vcpu/.lock"
+        return 0
+      fi
+      rmdir "$gt_work/vcpu/.lock"
+    fi
+    (($(date +%s) < end)) || { say "FAILED: $key waited ${GT_SLOT_WAIT:-3600} seconds for $n vCPUs on GCP"; return 1; }
+    sleep 5
+  done
+}
+
+# gt_vcpu_give takes the case's key and gives its vCPUs back
+gt_vcpu_give() { rm -f "$gt_work/vcpu/${1//[^a-z0-9]/-}"; }
+
 # gt_slot_cap takes a cloud and prints how many load balancers of the run it may hold at once, failing on a cap that isnt a positive whole number
 gt_slot_cap() {
   local var cap
@@ -281,7 +313,7 @@ gt_slot_cap() {
 }
 
 # gt_slots_reset clears the slots, at the start of a run, so a run id used again never starts with an ended runs slots
-gt_slots_reset() { rm -rf "$gt_work/slots"; }
+gt_slots_reset() { rm -rf "$gt_work/slots" "$gt_work/vcpu"; }
 
 # gt_slots_give takes the case's key and gives its slots back
 gt_slots_give() { find "$gt_work/slots" -type f -name "${1//[^a-z0-9]/-}.*" -delete 2>/dev/null || true; }

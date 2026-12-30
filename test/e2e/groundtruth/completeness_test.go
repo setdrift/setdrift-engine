@@ -84,8 +84,8 @@ func gateInput(t *testing.T) compare.GateInput {
 // check that the repo's own cases cant count a default their source never reads or a handler of a kind they dont hold
 func TestCoverNeedsARead(t *testing.T) {
 	for id, f := range map[string]string{
-		"lb/eks-idle-to-aks":      "eks/translate/loadBalancer/idleTimeout/sourceDefault",
-		"ingress/gke-class-on-eks": "handler/networking.k8s.io/IngressClass",
+		"lb/eks-idle-to-aks":        "eks/translate/loadBalancer/idleTimeout/sourceDefault",
+		"ingress/gke-class-on-eks":  "handler/networking.k8s.io/IngressClass",
 		"pr/eks-auto-mode-platform": "eks/variants/auto-mode",
 	} {
 		in := gateInput(t)

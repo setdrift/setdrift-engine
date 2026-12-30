@@ -67,10 +67,52 @@ type PlanItem struct {
 	// ExportFile is the glob of the export's file a source-only case checks, relative to the cluster's directory
 	ExportFile string `json:"exportFile,omitempty"`
 	Runs       []Run  `json:"runs,omitempty"`
+	// GCPExtraVCPUs are what the case adds on GCP beside what already runs, 0 for most
+	GCPExtraVCPUs int `json:"gcpExtraVCPUs,omitempty"`
 	// Skipped says why the source is skipped, every run with it, empty when it runs
 	Skipped string `json:"skipped,omitempty"`
 	// SkippedRuns are the runs skipped with why, by run key
 	SkippedRuns map[string]string `json:"skippedRuns,omitempty"`
+}
+
+// autopilotVCPUs is what a case's Autopilot work may hold, one node's worth, and extraPools what each pool a case adds to the GCP fixture holds,
+// run.sh holds both under the trial's cap of 8 running vCPUs, which the fixture's 3 e2-standard-2 nodes already take 6 of
+const autopilotVCPUs = 2
+
+var extraPools = map[string]int{"n4-pool": 2}
+
+// gcpExtraVCPUs gives back the vCPUs a plan item adds on GCP beside what already runs, its Autopilot work, counted once, and each extra pool it needs, once
+func gcpExtraVCPUs(c *Case, it PlanItem) int {
+	if it.Skipped != "" {
+		return 0
+	}
+	autopilot := false
+	pools := map[string]bool{}
+	need := func(needs []string) {
+		for _, n := range needs {
+			if extraPools[n] > 0 {
+				pools[n] = true
+			}
+		}
+	}
+	if c.Source.Cloud == "gcp" {
+		autopilot = c.Source.Cluster == "autopilot"
+		need(c.Source.Needs)
+	}
+	for _, r := range it.Runs {
+		if TargetCloud(r.Target) == "gcp" {
+			autopilot = autopilot || TargetCluster(r.Target) == "autopilot"
+			need(r.Needs)
+		}
+	}
+	total := 0
+	if autopilot {
+		total = autopilotVCPUs
+	}
+	for p := range pools {
+		total += extraPools[p]
+	}
+	return total
 }
 
 // Plan takes the selected cases, the run's id and the capabilities, and gives back each case's plan
@@ -112,6 +154,7 @@ func Plan(cases []*Case, run string, caps Capabilities, release bool) ([]PlanIte
 			}
 			it.Runs = append(it.Runs, r)
 		}
+		it.GCPExtraVCPUs = gcpExtraVCPUs(c, it)
 		out = append(out, it)
 	}
 	if release && len(skips) > 0 {
