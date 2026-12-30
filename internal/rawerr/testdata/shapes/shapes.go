@@ -25,6 +25,33 @@ func (e *apiErr) Error() string { return "api: " + e.msg + fmt.Sprint(e) }
 // holder is a struct holding an error, printing it prints the error's text
 type holder struct{ err error }
 
+// nested holds a struct that holds an error
+type nested struct{ h holder }
+
+// hc is a holder with a method, so it can go in coded, its error exported, where fmt calls Error
+type hc struct{ Err error }
+
+// Code gives a code, never the error's text
+func (hc) Code() string { return "x" }
+
+// rd is a holder that reads, so it can go in io.Reader, its error a value type, which fmt prints field by field even unexported
+type rd struct{ err valErr }
+
+// Read gives the error it holds
+func (r rd) Read([]byte) (int, error) { return 0, r.err }
+
+// valErr is an error that isnt a pointer
+type valErr struct{ msg string }
+
+// Error is the error's own text
+func (v valErr) Error() string { return v.msg }
+
+// quiet is a reader holding its error unexported behind the error interface, fmt prints only its address, like a library's reader
+type quiet struct{ err error }
+
+// Read gives the error it holds
+func (q *quiet) Read([]byte) (int, error) { return 0, q.err }
+
 // coded is an interface that isnt an error, errors.As can fill one with an error all the same
 type coded interface{ Code() string }
 
@@ -95,11 +122,24 @@ func shapes(err error, e *apiErr, l *slog.Logger, lr logr.Logger, cmd *cobra.Com
 	print(err)                   // want 41 print
 	println(e)                   // want 42 println
 	format := "x: %w"
-	_ = fmt.Errorf(format, err)         // want 43 a format that isnt a constant
-	_ = fmt.Errorf("%[1]w", err)        // want 44 a format that picks arguments by index
-	_ = fmt.Errorf("%*d %v", 3, 4, err) // want 45 a width from an argument, then %v
-	panic(&holder{err})                 // want 46 panic given a value holding it
-	show[error](err)                    // want 47 a generic func given its type argument
+	_ = fmt.Errorf(format, err)          // want 43 a format that isnt a constant
+	_ = fmt.Errorf("%[1]w", err)         // want 44 a format that picks arguments by index
+	_ = fmt.Errorf("%*d %v", 3, 4, err)  // want 45 a width from an argument, then %v
+	panic(&holder{err})                  // want 46 panic given a value holding it
+	show[error](err)                     // want 47 a generic func given its type argument
+	_ = fmt.Errorf("a %v", holder{err})  // want 48 fmt.Errorf given a struct holding it
+	_ = fmt.Errorf("a %v", []error{err}) // want 49 fmt.Errorf given a slice holding it
+	_ = fmt.Errorf("a %w", holder{err})  // want 50 fmt.Errorf given a holder for %w, which prints %!w(...)
+	l.Info("x", "h", holder{err})        // want 51 slog given a struct holding it
+	l.Info("x", "h", map[string]error{}) // want 52 slog given a map holding it
+	klog.InfoS("x", "h", &holder{err})   // want 53 klog given a pointer to a struct holding it
+	lr.Info("x", "h", []error{err})      // want 54 logr given a slice holding it
+	log.Printf("x %v", nested{})         // want 55 log given a nested struct holding it
+	var c coded = hc{err}                // want 56 a holder put in an interface with methods
+	var r io.Reader = rd{valErr{"x"}}    // want 57 a holder put in io.Reader
+	fmt.Println(c, r)
+	_ = []coded{hc{err}}                // want 58 a holder put in a list of an interface with methods
+	_ = fmt.Sprintf("%+v", holder{err}) // want 59 Sprintf given a holder for %+v
 	_, _ = f, lf
 
 	// what rawerr leaves, an error kept an error or given to a function that takes one
@@ -115,6 +155,8 @@ func shapes(err error, e *apiErr, l *slog.Logger, lr logr.Logger, cmd *cobra.Com
 	fmt.Println(nil)
 	_ = io.MultiReader(strings.NewReader("x"))
 	_ = []error{err}
+	var q io.Reader = &quiet{err}
+	_ = q
 }
 
 // Copyright The SetDrift Authors

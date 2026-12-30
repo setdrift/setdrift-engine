@@ -54,6 +54,7 @@ type listed struct {
 // that is an argument, a type parameter's included, as in fmt.Println, slog.Any, panic or a generic func[T any], an element of a composite literal, an assignment, a tuple's included, a return into an any result, or a send on a chan any
 // and when its given to a logging package's function or method, like klog.ErrorS or logr's Error, even as an error, or such a function is taken as a value
 // fmt.Errorf is the one call it may be given to as any, with %w alone, since it gives back an error that wraps it, %v or %s would put its text in the new error's own, and the errors package only reads what its given
+// a value holding an error is found at every one of those places too, fmt.Errorf and the logging packages included, as fmt prints what it holds, even for %w, and in an interface with methods when fmt would print the error's text
 // a variable errors.As fills is taken to hold an error, whatever its interface
 func Check(root string, patterns ...string) ([]Finding, error) {
 	args := append([]string{"list", "-export", "-deps", "-json=ImportPath,Dir,Export,GoFiles,DepOnly"}, patterns...)
@@ -277,17 +278,63 @@ func (c *checker) errLike(e ast.Expr) bool {
 	return isErr(c.info.TypeOf(e))
 }
 
-// lands tells if e, put where want is wanted, could end up printed as an error's text
-// an error does in any interface but error, and a value holding one, a struct, a slice, a map or a pointer, does in an interface with no methods, like any or a type parameter's, where fmt and the loggers print it, an io.Reader or a RoundTripper holding one doesnt
+// lands tells if e, put where want is wanted, could end up printed as an error's text, invoking landsType, its defined below
 func (c *checker) lands(want types.Type, e ast.Expr) bool {
-	if want == nil || isErr(want) || !types.IsInterface(want) {
+	return c.errLike(e) && wantsText(want) || c.landsType(want, c.info.TypeOf(e))
+}
+
+// wantsText tells if want is an interface but error, where a value put in keeps its dynamic type, so fmt and the loggers print what it holds
+func wantsText(want types.Type) bool {
+	return want != nil && !isErr(want) && types.IsInterface(want)
+}
+
+// landsType tells if a value of type t, put where want is wanted, could end up printed as an error's text
+// an error does in any interface but error, and so does a value holding one, a struct, a slice, a map or a pointer, in an interface with no methods, like any or a type parameter's, where fmt and the loggers print it
+// in an interface with methods, like io.Reader or coded, fmt still prints the dynamic value whatever interface carried it, so a holder counts there too when fmt would print the error's text, by shown
+func (c *checker) landsType(want, t types.Type) bool {
+	if !wantsText(want) || !holds(t, map[types.Type]bool{}) {
 		return false
 	}
-	if c.errLike(e) {
-		return true
-	}
 	iface, ok := want.Underlying().(*types.Interface)
-	return ok && iface.NumMethods() == 0 && holds(c.info.TypeOf(e), map[types.Type]bool{})
+	return !ok || iface.NumMethods() == 0 || shown(t, false, map[types.Type]bool{})
+}
+
+// shown tells if fmt printing a value of type t prints the text of an error it holds
+// fmt calls Error on an error it reaches through exported fields, elements, keys and pointers, and prints an error of a type that isnt a pointer field by field even unexported, like x509.HostnameError
+// an error behind an unexported field of type error, or a pointer, fmt prints as the address it points to, like an http.Transport's or a reader's own err field, so it isnt counted
+func shown(t types.Type, unexported bool, seen map[types.Type]bool) bool {
+	if t == nil || seen[t] {
+		return false
+	}
+	if isErr(t) {
+		_, ptr := t.Underlying().(*types.Pointer)
+		return !unexported || !ptr && !types.IsInterface(t)
+	}
+	seen[t] = true
+	switch u := t.Underlying().(type) {
+	case *types.Pointer:
+		return shown(u.Elem(), unexported, seen)
+	case *types.Slice:
+		return shown(u.Elem(), unexported, seen)
+	case *types.Array:
+		return shown(u.Elem(), unexported, seen)
+	case *types.Chan:
+		return shown(u.Elem(), unexported, seen)
+	case *types.Map:
+		return shown(u.Key(), unexported, seen) || shown(u.Elem(), unexported, seen)
+	case *types.Struct:
+		for i := range u.NumFields() {
+			if shown(u.Field(i).Type(), unexported || !u.Field(i).Exported(), seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// printsHeld tells if an argument given to a printing call prints an error's text, an error itself or a value holding one
+func (c *checker) printsHeld(a ast.Expr) bool {
+	return c.errLike(a) || holds(c.info.TypeOf(a), map[types.Type]bool{})
 }
 
 // node checks one node, a call, a selector, a composite literal, an assignment, a return or a send
@@ -343,8 +390,7 @@ func (c *checker) assign(lhs, rhs []ast.Expr) {
 			if want == nil {
 				continue
 			}
-			iface, ok := want.Underlying().(*types.Interface)
-			if ok && !isErr(want) && (isErr(tuple.At(i).Type()) || iface.NumMethods() == 0 && holds(tuple.At(i).Type(), map[types.Type]bool{})) {
+			if c.landsType(want, tuple.At(i).Type()) {
 				c.add(rhs[0].Pos(), "an error assigned as "+want.String())
 			}
 		}
@@ -403,7 +449,7 @@ func (c *checker) call(call *ast.CallExpr) {
 	if tv.IsBuiltin() {
 		if id, ok := fun.(*ast.Ident); ok && (id.Name == "panic" || id.Name == "print" || id.Name == "println") {
 			for _, a := range call.Args {
-				if c.errLike(a) || holds(c.info.TypeOf(a), map[types.Type]bool{}) {
+				if c.printsHeld(a) {
 					c.add(a.Pos(), "an error given to "+id.Name)
 				}
 			}
@@ -435,8 +481,12 @@ func (c *checker) call(call *ast.CallExpr) {
 		if name == "fmt.Errorf" {
 			verbs := c.errorfVerbs(call)
 			for i, a := range call.Args[1:] {
-				if c.errLike(a) && (i >= len(verbs) || verbs[i] != 'w') {
+				switch {
+				case c.errLike(a) && (i >= len(verbs) || verbs[i] != 'w'):
 					c.add(a.Pos(), "an error put in fmt.Errorf's text, not wrapped with %w")
+				case !c.errLike(a) && holds(c.info.TypeOf(a), map[types.Type]bool{}):
+					// a value holding an error isnt one, so even %w prints it, as %!w(...) with the error's text in it
+					c.add(a.Pos(), "a value holding an error put in fmt.Errorf's text")
 				}
 			}
 			return
@@ -474,7 +524,7 @@ func (c *checker) call(call *ast.CallExpr) {
 			continue
 		}
 		// checking if a logging package takes it, even as an error, or a non-error interface takes it, like any or a type parameter, invoking lands, its defined above
-		if sink && c.errLike(a) {
+		if sink && c.printsHeld(a) {
 			c.add(a.Pos(), "an error given to "+name)
 		} else if !sink && c.lands(pt, a) {
 			c.add(a.Pos(), "an error given to "+name+" as "+pt.String())

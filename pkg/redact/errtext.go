@@ -180,28 +180,26 @@ var (
 	plainResource = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,252}(/[a-z0-9][a-z0-9.-]{0,62})?$`)
 )
 
-// the shapes of a credential in a name from outside, beyond what Message finds
-var (
-	// a long run of hex or of letters and digits, like a 40 character token
-	longRun = regexp.MustCompile(`[0-9a-fA-F]{32,}|[A-Za-z0-9]{32,}`)
-	// a part of a name, between dashes, dots, underscores, colons or slashes, that says what it holds is a credential, like the password in hunter2-password-fake, a resource like secrets is no such part
-	nameSecretWord = regexp.MustCompile(`(?i)(?:^|[-._:/])(?:passw(?:or)?d|pwd|secret|token|api[-_]?key|apikey|credentials?|private[-_]?key)(?:$|[-._:/])`)
-)
+// longRun is the shape of a credential in a name from outside, beyond the value patterns and entropy, a long run of hex or of letters and digits, like a 40 character token
+var longRun = regexp.MustCompile(`[0-9a-fA-F]{32,}|[A-Za-z0-9]{32,}`)
 
-// Name takes a name from outside, like an RBAC resource a role's author picked or an admission policy's, and its shape, and gives it back when it has the shape and no credential's shape, empty otherwise
-// its keep, then a long run of hex or of letters and digits, or a part like password or token, drops it, as Message keeps a value with no key in front
+// Name takes a name from outside, like an RBAC resource, a role's or a binding's name or an admission policy's, and its shape, and gives it back when it has the shape and no credential's shape, empty otherwise
+// a name the API server shows anyone who can read RBAC or the object is an identifier, never a secret value, so a word in it like token, secret or password, as in serviceaccounts/token, system:controller:token-cleaner or vault-token-reviewer, doesnt drop it
+// only a value shaped like a credential does, one a value pattern knows by HasCredential, a long run of hex or of letters and digits, or a random-looking token by its entropy
 func Name(s string, shape *regexp.Regexp) string {
-	k := keep(s, shape)
-	if k == "" || k != s || longRun.MatchString(s) || nameSecretWord.MatchString(s) {
+	if !shape.MatchString(s) || HasCredential(s) || longRun.MatchString(s) || randomLooking(s) {
 		return ""
 	}
-	return k
+	return s
 }
 
 // rbacShape is the shape of a name in an RBAC rule or binding, a verb, a group, a resource with its subresource, a namespace or a binding's name, or the wildcard
 var rbacShape = regexp.MustCompile(`^(?:\*|[A-Za-z0-9][A-Za-z0-9._:/-]{0,252})$`)
 
-// RBACName takes a name an RBAC review gave back, which a role's author picked, and gives it back when its a plain one with no credential's shape, by Name, or says it was left out
+// NameLeftOut is what RBACName gives for a name it leaves out, so what prints the name can say how to find it instead
+const NameLeftOut = "(a name, left out)"
+
+// RBACName takes a name an RBAC review gave back, which a role's author picked, and gives it back when its a plain one with no credential's shape, by Name, or NameLeftOut
 func RBACName(s string) string {
 	if s == "" {
 		return s
@@ -209,61 +207,86 @@ func RBACName(s string) string {
 	if n := Name(s, rbacShape); n != "" {
 		return n
 	}
-	return "(a name, left out)"
+	return NameLeftOut
+}
+
+// refusal is one of the API server's own sentences that names what refused a request, and how its names are given back
+type refusal struct {
+	re *regexp.Regexp
+	// say gives what refused it from the sentence's groups, empty when a name in it isnt a plain one
+	say func(g []string) string
+}
+
+// refusals are the API server's sentences refusedBy reads, in order, a webhook first, as its reason can quote any sentence after it
+var refusals = []refusal{
+	{webhookFailed, sayWebhook},
+	{webhookDenied, sayWebhook},
+	{policyDenied, sayPolicy},
+	{rbacRefused, sayRBAC},
 }
 
 // refusedBy takes an API server's message and gives back what refused the request, by the API server's own sentences for it at the start of the message, so a person sees which webhook or policy to look at or which permission is missing
 // like webhook policy.acme.io, policy require-labels binding require-labels-shop, or cannot list secrets in namespace shop
-// a webhook first, as its reason can quote any sentence after it, and each name through Name, the rest of the message is never kept
-func refusedBy(m string) string {
-	// checking if a webhook couldnt be called or denied it, if so its name
-	for _, re := range []*regexp.Regexp{webhookFailed, webhookDenied} {
-		if g := re.FindStringSubmatch(m); g != nil {
-			if name := Name(g[1], plainKind); name != "" {
-				return "webhook " + name
-			}
-			return ""
+// each name through Name, the rest of the message is never kept
+func refusedBy(m string) string { return firstRefusal(m, refusals) }
+
+// firstRefusal gives what the first sentence of rs that matches m says, the first one decides even when a name in it isnt kept, so a later sentence can never read the free text a webhook or a policy put after its own
+func firstRefusal(m string, rs []refusal) string {
+	// going through the sentences in order
+	for _, r := range rs {
+		if g := r.re.FindStringSubmatch(m); g != nil {
+			return r.say(g)
 		}
-	}
-	// checking if a policy denied it, if so its name and binding
-	if g := policyDenied.FindStringSubmatch(m); g != nil {
-		name := Name(g[1], plainName)
-		if name == "" {
-			return ""
-		}
-		out := "policy " + name
-		if b := Name(g[2], plainName); b != "" {
-			out += " binding " + b
-		}
-		return out
-	}
-	// checking if RBAC refused it, if so the verb, the resource with its group and where
-	if g := rbacRefused.FindStringSubmatch(m); g != nil {
-		verb, res := Name(g[1], plainReason), Name(g[2], plainResource)
-		if verb == "" || res == "" {
-			return ""
-		}
-		// checking if theres a group, if so its resource.group, as kubectl writes it
-		if g[3] != "" {
-			grp := Name(g[3], plainKind)
-			if grp == "" {
-				return ""
-			}
-			res += "." + grp
-		}
-		out := "cannot " + verb + " " + res
-		// checking where, a namespace or across the cluster
-		switch {
-		case g[5] != "":
-			if ns := Name(g[5], plainName); ns != "" {
-				out += " in namespace " + ns
-			}
-		case g[4] != "":
-			out += " at the cluster scope"
-		}
-		return out
 	}
 	return ""
+}
+
+// sayWebhook gives a webhook's name
+func sayWebhook(g []string) string {
+	if name := Name(g[1], plainKind); name != "" {
+		return "webhook " + name
+	}
+	return ""
+}
+
+// sayPolicy gives a policy's name and its binding's
+func sayPolicy(g []string) string {
+	name := Name(g[1], plainName)
+	if name == "" {
+		return ""
+	}
+	out := "policy " + name
+	if b := Name(g[2], plainName); b != "" {
+		out += " binding " + b
+	}
+	return out
+}
+
+// sayRBAC gives the verb and resource RBAC refused, with its group and where
+func sayRBAC(g []string) string {
+	verb, res := Name(g[1], plainReason), Name(g[2], plainResource)
+	if verb == "" || res == "" {
+		return ""
+	}
+	// checking if theres a group, if so its resource.group, as kubectl writes it
+	if g[3] != "" {
+		grp := Name(g[3], plainKind)
+		if grp == "" {
+			return ""
+		}
+		res += "." + grp
+	}
+	out := "cannot " + verb + " " + res
+	// checking where, a namespace or across the cluster
+	switch {
+	case g[5] != "":
+		if ns := Name(g[5], plainName); ns != "" {
+			out += " in namespace " + ns
+		}
+	case g[4] != "":
+		out += " at the cluster scope"
+	}
+	return out
 }
 
 // webhookPhrases are the API server's own fixed words that start the message of a webhook's failure, with the class each means
@@ -375,7 +398,7 @@ func outside(err error) (string, bool) {
 	}
 	// checking if its a request's error, if so errclass.URL names its method and host and what it wraps, its defined in internal/errclass/errclass.go
 	if ue, ok := err.(*url.Error); ok {
-		return errclass.URLKept(ue, outside, Message), true
+		return errclass.URLKept(ue, outside, keptWords), true
 	}
 	// invoking errclass.IsTransport, its defined in internal/errclass/errclass.go
 	if errclass.IsTransport(err) {
@@ -385,9 +408,10 @@ func outside(err error) (string, bool) {
 }
 
 // Scrub takes any error and gives back its text with each error in it an API server, a webhook or the network gave in ErrorText's form, SetDrift's own wording around them kept
+// the words kept go through keptWords, its defined in keptwords.go
 // its what the terminal and the logs print, invoking errclass.Replace, its defined in internal/errclass/errclass.go, an error whose text isnt found in the whole is given in ErrorText's form alone
 func Scrub(err error) string {
-	return errclass.ReplaceKept(err, outside, Message)
+	return errclass.ReplaceKept(err, outside, keptWords)
 }
 
 // Copyright The SetDrift Authors

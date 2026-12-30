@@ -105,13 +105,20 @@ func Replace(err error, describe func(error) (string, bool)) string {
 // an error that wraps none keeps its text only when its type is the standard library's errors.New and fmt.Errorf, a syscall's errno, or one of SetDrift's own that says so with Own, any other is its type alone, like error (textproto.ProtocolError)
 // an error that wraps others keeps its words only where the text of what it wraps is found in them, otherwise only the forms of what it wraps are kept
 // every piece of words kept, whatever built it, is then made safe by keptText, each URL in it cut to its scheme and host by parsing it, and check run on it, like redact.Message, which takes out what has a credential's shape
-func ReplaceKept(err error, describe func(error) (string, bool), check func(string) string) string {
+func ReplaceKept(err error, describe func(error) (string, bool), check func(string) string) (out string) {
 	if err == nil {
 		return ""
 	}
+	// checking if any Error method, or describe or check, panics, if so the error is given as its type alone, as what prints it is a log or a terminal, which must never fail
+	defer func() {
+		if recover() != nil {
+			out = "error (" + typeName(err) + ", its text left out)"
+		}
+	}()
 	// invoking requestURLs for the URL each request's error carries, a path alone, like /v1?token=x, is only known by it
 	k := kept{describe: describe, check: check, urls: requestURLs(err, nil)}
-	return k.form(err)
+	out, _ = k.form(err)
+	return out
 }
 
 // kept is what ReplaceKept gives each error's form with
@@ -121,56 +128,152 @@ type kept struct {
 	urls     []string
 }
 
-// form gives one error's text by ReplaceKept's rules
-func (k kept) form(err error) string {
+// form gives one error's text by ReplaceKept's rules, and whether its safe whatever is put around it, a form describe gave or an error's type, which check never reads again
+func (k kept) form(err error) (string, bool) {
 	// checking if describe knows it, if so its not walked into
 	if f, ok := k.describe(err); ok {
-		return f
+		return f, true
 	}
 	kids, list := wrapped(err)
 	var forms []string
+	var safes []bool
+	safe := true
 	for _, c := range kids {
-		forms = append(forms, k.form(c))
+		f, ok := k.form(c)
+		forms, safes = append(forms, f), append(safes, ok)
+		safe = safe && ok
 	}
 	// checking if its a list, like Kubernetes' aggregate, if so its the forms of its errors in brackets, as the aggregate writes them
 	if list {
-		return "[" + strings.Join(forms, ", ") + "]"
+		return "[" + strings.Join(forms, ", ") + "]", safe
 	}
 	// checking if it wraps none, if so its text is kept only when its words
 	if len(kids) == 0 {
 		if words(err) {
-			return k.text(err.Error())
+			return k.text(err.Error()), false
 		}
-		return "error (" + typeName(err) + ")"
+		return "error (" + typeName(err) + ")", true
 	}
 	msg := err.Error()
-	// going through each error it wraps, marking where its text is in the whole, so only the words around it are made safe and its form put in after
+	// invoking spans for where each error it wraps has its text in the whole, so only the words around them are made safe and each form put in its place, its defined below
+	at, ok := spans(msg, kids)
+	if !ok {
+		return strings.Join(forms, "; "), safe
+	}
+	// invoking boundary for a word that isnt in the text or any form, its defined below
+	brk := boundary(msg, forms)
+	var out, seg strings.Builder
+	// flush makes the words gathered safe as one, then puts them in the text
+	flush := func() {
+		out.WriteString(k.lines(seg.String(), brk))
+		seg.Reset()
+	}
+	last := 0
+	// going through the places in order, the words before each then the form of the error found there
+	// the words and each form of words are made safe together, so check reads a credential split across an error and what it wraps, like password=%w or https://user:%w@host, as one
+	// a safe form isnt read again, the words before it are made safe on their own, so a key before it, like the token of getting a token: %w, never takes it
+	for _, sp := range at {
+		piece := msg[last:sp.start]
+		last = sp.end
+		seg.WriteString(piece)
+		f := forms[sp.kid]
+		// checking if the form is safe, if so its put in as it is after the words before it are made safe
+		if safes[sp.kid] {
+			flush()
+			// checking if the words end in what check put for a credential, if so a space keeps the form from gluing to it
+			if s := out.String(); strings.HasSuffix(s, Placeholder) {
+				out.WriteString(" ")
+			}
+			out.WriteString(f)
+			continue
+		}
+		// checking if the words end in a space, like reading x: %w, if so the form starts a line of its own, so a credential's key before it, which takes the rest of its line, doesnt take the form, while a key with nothing after it, like password: %w, still takes it, as its value on the next line
+		// words ending in anything else run on into the form, like https://user:%w@host or password=%w, so check reads them as one
+		if piece != "" && strings.ContainsRune(" \t", rune(piece[len(piece)-1])) {
+			seg.WriteString("\n" + brk)
+		}
+		seg.WriteString(f)
+	}
+	seg.WriteString(msg[last:])
+	flush()
+	return out.String(), false
+}
+
+// lines makes words safe by text, then takes out each line brk put in, a space put back where check took the one that ended the words, so a form never glues to what check put for a credential, like token=SETDRIFT_REDACTED boom
+func (k kept) lines(s, brk string) string {
+	out := k.text(s)
+	for {
+		i := strings.Index(out, "\n"+brk)
+		if i < 0 {
+			break
+		}
+		sep := ""
+		if i > 0 && out[i-1] != ' ' && out[i-1] != '\t' {
+			sep = " "
+		}
+		out = out[:i] + sep + out[i+1+len(brk):]
+	}
+	return strings.ReplaceAll(out, brk, "")
+}
+
+// Placeholder is what check puts for a credential, redact.Placeholder, so a form put after one is kept apart from it
+const Placeholder = "SETDRIFT_REDACTED"
+
+// boundary gives a word of letters alone that isnt in msg or any form, to mark where a line was put in
+func boundary(msg string, forms []string) string {
+	b := "setdriftline"
+	for strings.Contains(msg, b) || slices.ContainsFunc(forms, func(f string) bool { return strings.Contains(f, b) }) {
+		b += "x"
+	}
+	return b
+}
+
+// span is where one wrapped error's text is in the whole, by byte offsets
+type span struct{ start, end, kid int }
+
+// spans gives where each wrapped error's text is in msg, in order, ok only when every one with text is found
+// each place is found in msg as it is, never by a mark put in it, so no text, a NUL, a digit or anything else, can stand for another's place, and an error found inside another's place isnt found again there
+func spans(msg string, kids []error) ([]span, bool) {
+	var at []span
+	// free gives the first place from from on where t is in msg that no place found holds, -1 when theres none
+	free := func(t string, from int) int {
+		for from <= len(msg)-len(t) {
+			j := strings.Index(msg[from:], t)
+			if j < 0 {
+				return -1
+			}
+			start, end := from+j, from+j+len(t)
+			// checking if a place found holds it, if so its looked for after that place
+			if k := slices.IndexFunc(at, func(o span) bool { return start < o.end && o.start < end }); k >= 0 {
+				from = at[k].end
+				continue
+			}
+			return start
+		}
+		return -1
+	}
+	// going through each error it wraps for the first place its text is, each needs one, so two with the same text each get one, like fmt.Errorf("%w and %w", err, err)
 	for i, c := range kids {
 		ct := c.Error()
 		if ct == "" {
 			continue
 		}
-		if !strings.Contains(msg, ct) {
-			return strings.Join(forms, "; ")
+		j := free(ct, 0)
+		if j < 0 {
+			return nil, false
 		}
-		msg = strings.ReplaceAll(msg, ct, mark(i))
+		at = append(at, span{j, j + len(ct), i})
 	}
-	// going through the words between the marks, each made safe, then each mark given its form
-	parts := strings.Split(msg, "\x00")
-	for i := range parts {
-		// the parts at odd places are marks, a kid's number
-		if i%2 == 1 {
-			n, _ := strconv.Atoi(parts[i])
-			parts[i] = forms[n]
-			continue
+	// going through each again for any other place its text is, as an error can quote what it wraps twice
+	for i, c := range kids {
+		ct := c.Error()
+		for j := free(ct, 0); ct != "" && j >= 0; j = free(ct, j+len(ct)) {
+			at = append(at, span{j, j + len(ct), i})
 		}
-		parts[i] = k.text(parts[i])
 	}
-	return strings.Join(parts, "")
+	slices.SortFunc(at, func(a, b span) int { return a.start - b.start })
+	return at, true
 }
-
-// mark gives the mark that stands for the i-th wrapped error's text, a number between two NULs, which no error's text has
-func mark(i int) string { return "\x00" + strconv.Itoa(i) + "\x00" }
 
 // text makes words kept safe, each request URL known only by its path taken out, each URL in it cut to its scheme and host, then check run on it
 func (k kept) text(s string) string {
@@ -234,8 +337,8 @@ func words(err error) bool {
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	// fmt's wrappers always wrap an error, so a leaf from the standard library's constructors is errors.New's
-	return t.PkgPath() == "errors"
+	// errors.New's, and fmt.Errorf's, a wrapper whose %w got nil or a non-error is a leaf, its text the format's words with fmt's own %!w(<nil>), as words as fmt.Errorf with no %w, which gives errors.New's
+	return t.PkgPath() == "errors" || t.PkgPath() == "fmt"
 }
 
 // typeName gives an error's type as package.Type, without the pointer

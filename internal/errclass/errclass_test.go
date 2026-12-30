@@ -86,5 +86,67 @@ func TestReplace(t *testing.T) {
 	}
 }
 
+// ownWrap is an error of SetDrift's own that wraps one, its text that one's
+type ownWrap struct{ err error }
+
+func (o *ownWrap) Error() string { return o.err.Error() }
+func (o *ownWrap) Unwrap() error { return o.err }
+
+// twice is an error that quotes what it wraps twice
+type twice struct{ err error }
+
+func (t twice) Error() string { return "got " + t.err.Error() + ", again " + t.err.Error() }
+func (t twice) Unwrap() error { return t.err }
+
+// panics is an error whose Error method panics, like a typed nil a library gives back
+type panics struct{}
+
+func (*panics) Error() string { panic("boom") }
+
+// check the text around a wrapped error is told from it by where the error's text is, never by a mark in the text, so a NUL, a digit or a mark's own shape in either never takes another's place or panics
+// and an Error method that panics gives the error's type, never a panic on the logging path
+func TestReplaceMarks(t *testing.T) {
+	inner := errors.New("boom")
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"nul mark":       {fmt.Errorf("x \x0099\x00 %w", inner), "x \x0099\x00 boom"},
+		"nul zero":       {fmt.Errorf("a \x000\x00 %w", inner), "a \x000\x00 boom"},
+		"digit kid":      {fmt.Errorf("%w %w", errors.New("x"), errors.New("0")), "x 0"},
+		"kid in kid":     {fmt.Errorf("%w then %w", errors.New("abc"), errors.New("b")), "abc then b"},
+		"same twice":     {fmt.Errorf("%w and %w", inner, inner), "boom and boom"},
+		"line word":      {fmt.Errorf("setdriftline %w", inner), "setdriftline boom"},
+		"nil %w":         {fmt.Errorf("x %w", nil), "x %!w(<nil>)"},
+		"quoted twice":   {twice{sent("token=made-up-q1")}, "got error (errclass.sent), again error (errclass.sent)"},
+		"nil %w wrapped": {fmt.Errorf("y: %w", fmt.Errorf("x %w", nil)), "y: x %!w(<nil>)"},
+		"panics":         {(*panics)(nil), "error (errclass.panics)"},
+		"panics wrapped": {&ownWrap{(*panics)(nil)}, "error (errclass.ownWrap, its text left out)"},
+	} {
+		if got := ReplaceKept(c.err, Network, func(s string) string { return s }); got != c.want {
+			t.Errorf("%s: ReplaceKept = %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// check ReplaceKept never panics and never gives a NUL it wasnt given, whatever the text around and in what it wraps
+func FuzzReplaceKept(f *testing.F) {
+	for _, s := range []string{"x \x0099\x00 ", "\x000\x00", "0", "\x00", "setdriftline", "%!w(<nil>)"} {
+		f.Add(s, "boom")
+	}
+	f.Fuzz(func(t *testing.T, outer, inner string) {
+		for _, err := range []error{
+			fmt.Errorf(strings.ReplaceAll(outer, "%", "%%")+"%w", errors.New(inner)),
+			fmt.Errorf("%w"+strings.ReplaceAll(outer, "%", "%%")+"%w", errors.New(inner), errors.New(outer)),
+			fmt.Errorf("%w: %w", errors.New(outer), fmt.Errorf("%s %w", inner, errors.New(outer))),
+		} {
+			got := ReplaceKept(err, Network, func(s string) string { return s })
+			if strings.ContainsRune(got, 0) && !strings.ContainsRune(outer+inner, 0) || strings.Contains(got, "setdriftline") && !strings.Contains(outer+inner, "setdriftline") {
+				t.Fatalf("ReplaceKept = %q", got)
+			}
+		}
+	})
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

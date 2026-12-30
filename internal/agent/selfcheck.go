@@ -383,7 +383,12 @@ func grantedBy(reason string) string {
 	if m == nil {
 		return ""
 	}
-	out := m[1] + ` "` + redact.RBACName(m[2]) + `"`
+	// a RoleBinding is written name/namespace, each part its own name, so one left out never takes the other with it
+	name := redact.RBACName(m[2])
+	if n, ns, ok := strings.Cut(m[2], "/"); ok && m[1] == "RoleBinding" {
+		name = redact.RBACName(n) + "/" + redact.RBACName(ns)
+	}
+	out := m[1] + ` "` + name + `"`
 	if m[3] != "" {
 		out += " of " + m[3] + ` "` + redact.RBACName(m[4]) + `"`
 	}
@@ -462,7 +467,7 @@ func (e *ExcessPermissionError) Error() string {
 	for _, g := range order {
 		b.WriteString(" ")
 		// invoking remedy to say how to take the grant away, its defined below
-		b.WriteString(remedy(g, who))
+		b.WriteString(remedy(g, who, e.Namespace, e.ServiceAccount))
 		b.WriteString(" It grants")
 		for i, sc := range by[g] {
 			if i > 0 {
@@ -485,19 +490,38 @@ func (e *ExcessPermissionError) Error() string {
 	return msg
 }
 
-// remedy takes what grants a permission and says how to remove it
-func remedy(grantedBy, who string) string {
+// remedy takes what grants a permission, who holds it and the agent's namespace and ServiceAccount, and says how to remove it, always with a command someone can run
+// a binding whose name was left out, as it looked like a credential, is found by the ServiceAccount it binds, with kubectl's wide listing, which names each binding's ServiceAccounts
+func remedy(grantedBy, who, namespace, serviceAccount string) string {
 	m := bindingRef.FindStringSubmatch(grantedBy)
 	switch {
 	case m == nil && grantedBy == "":
 		return "Something other than an RBAC binding grants it, like the cluster's webhook authorizer; remove " + who + " from it."
 	case m == nil:
 		return "Remove " + who + " from what grants it: " + grantedBy + "."
-	case m[1] == "ClusterRoleBinding":
-		return fmt.Sprintf("Remove %s from %s (kubectl delete clusterrolebinding %s, if nothing else needs it).", who, grantedBy, m[2])
 	}
-	name, ns, _ := strings.Cut(m[2], "/")
-	return fmt.Sprintf("Remove %s from %s (kubectl -n %s delete rolebinding %s, if nothing else needs it).", who, grantedBy, ns, name)
+	kubectl, kind, name := "kubectl", "clusterrolebinding", m[2]
+	if m[1] == "RoleBinding" {
+		kind = "rolebinding"
+		n, ns, _ := strings.Cut(m[2], "/")
+		name = n
+		if ns != "" && ns != redact.NameLeftOut {
+			kubectl += " -n " + ns
+		}
+	}
+	// checking if the binding's name is kept, if so its removed by name
+	if name != redact.NameLeftOut && name != "" {
+		return fmt.Sprintf("Remove %s from %s (%s delete %s %s, if nothing else needs it).", who, grantedBy, kubectl, kind, name)
+	}
+	find := kubectl + " get " + kind + "s -o wide"
+	// checking if a RoleBinding's namespace was left out too, if so every namespace is listed
+	if kind == "rolebinding" && kubectl == "kubectl" {
+		find += " -A"
+	}
+	if serviceAccount != "" {
+		find += " | grep -w " + namespace + "/" + serviceAccount
+	}
+	return fmt.Sprintf("Remove %s from %s; its name is left out here as it looks like a credential, so find it with %s, then run %s delete %s <name>, if nothing else needs it.", who, grantedBy, find, kubectl, kind)
 }
 
 // CheckPermissions runs the self-check and records its outcome for the health report

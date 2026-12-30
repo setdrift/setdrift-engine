@@ -72,7 +72,7 @@ func TestErrorTextStatus(t *testing.T) {
 }
 
 // check refusedBy reads only the API server's own sentence at the start of the message, so a webhook's or policy's free-text reason cant pass for a policy, a webhook or an RBAC refusal
-// and each name it reads is dropped when it has a credential's shape, a long hex run or a word like password, each value made up
+// and each name it reads is dropped when it has a credential's shape, a long hex run or a value pattern, never for a word like password or token in a name, each value made up
 func TestRefusedBy(t *testing.T) {
 	hex := "3f9a0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b"
 	for name, c := range map[string]struct{ msg, want string }{
@@ -90,14 +90,14 @@ func TestRefusedBy(t *testing.T) {
 		"webhook hex":         {`admission webhook "` + hex + `" denied the request`, ""},
 		"policy hex":          {`deployments.apps "web" is forbidden: ValidatingAdmissionPolicy '` + hex + `' with binding 'b' denied request`, ""},
 		"policy shape":        {`deployments.apps "web" is forbidden: ValidatingAdmissionPolicy 'a=made-up-p3' with binding 'b' denied request`, ""},
-		"binding password":    {`deployments.apps "web" is forbidden: MutatingAdmissionPolicy 'labels' with binding 'hunter2-password-fake' denied request`, "policy labels"},
+		"binding password":    {`deployments.apps "web" is forbidden: MutatingAdmissionPolicy 'labels' with binding 'hunter2-password-fake' denied request`, "policy labels binding hunter2-password-fake"},
 		"binding shape":       {`deployments.apps "web" is forbidden: ValidatingAdmissionPolicy 'labels' with binding 'b=made-up-p4' denied request`, "policy labels"},
 		"rbac resource":       {`x "y" is forbidden: User "u" cannot get resource "` + hex + `" in API group "" in the namespace "shop"`, ""},
 		"rbac resource shape": {`x "y" is forbidden: User "u" cannot get resource "Made=up" in API group "" in the namespace "shop"`, ""},
 		"rbac verb":           {`x "y" is forbidden: User "u" cannot ` + strings.Repeat("a", 32) + ` resource "secrets" in API group "" in the namespace "shop"`, ""},
 		"rbac group":          {`x "y" is forbidden: User "u" cannot get resource "widgets" in API group "a=made-up-g1" in the namespace "shop"`, ""},
-		"rbac group token":    {`x "y" is forbidden: User "u" cannot get resource "widgets" in API group "token.acme.io" in the namespace "shop"`, ""},
-		"rbac ns secret":      {`x "y" is forbidden: User "u" cannot get resource "secrets" in API group "" in the namespace "my-secret-ns"`, "cannot get secrets"},
+		"rbac group token":    {`x "y" is forbidden: User "u" cannot get resource "widgets" in API group "token.acme.io" in the namespace "shop"`, "cannot get widgets.token.acme.io in namespace shop"},
+		"rbac ns secret":      {`x "y" is forbidden: User "u" cannot get resource "secrets" in API group "" in the namespace "my-secret-ns"`, "cannot get secrets in namespace my-secret-ns"},
 		"rbac ns shape":       {`x "y" is forbidden: User "u" cannot get resource "secrets" in API group "" in the namespace "a=made-up-n2"`, "cannot get secrets"},
 		"rbac cluster":        {`widgets.shop.acme.io is forbidden: User "u" cannot list resource "widgets" in API group "shop.acme.io" at the cluster scope`, "cannot list widgets.shop.acme.io at the cluster scope"},
 	} {
