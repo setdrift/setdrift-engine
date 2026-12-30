@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/imageref"
+	"setdrift.io/setdrift-engine/internal/safefile"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/identity"
@@ -285,13 +286,16 @@ func heldObjects(root string) ([]*unstructured.Unstructured, error) {
 		if errors.Is(err, os.ErrNotExist) && path == dir {
 			return filepath.SkipDir
 		}
-		// checking if the walk failed here, or its a directory or another file, if so its passed over or the error given back
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".yaml") {
+		if err != nil {
 			return err
 		}
-		// checking if its a regular file, a link could point outside the export, at a file that isnt the export's to read, like verify's sealed build refuses
-		if !d.Type().IsRegular() {
-			return fmt.Errorf("%s isn't a regular file: an export holds only files, so a link here isn't followed", path)
+		// invoking safefile.CheckEntry to refuse a link, at a file or directory that isnt the export's to read, its defined in internal/safefile
+		if err := safefile.CheckEntry(path, d.Type()); err != nil {
+			return err
+		}
+		// checking if its a directory or another file, if so its passed over
+		if d.IsDir() || !strings.HasSuffix(path, ".yaml") {
+			return nil
 		}
 		b, err := os.ReadFile(path) //#nosec G304,G122 -- a regular file inside the export directory the user named
 		if err != nil {

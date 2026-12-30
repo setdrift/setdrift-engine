@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/kube"
+	"setdrift.io/setdrift-engine/internal/safefile"
 	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
@@ -605,7 +606,7 @@ func ClusterRoot(dir string) (string, error) {
 	return "", fmt.Errorf("%s holds %d clusters; verify one of them:\n  %s", dir, len(dirs), strings.Join(dirs, "\n  "))
 }
 
-// localOnly takes the cluster's directory and refuses an export that would make kustomize fetch anything remote or follow a symlink
+// localOnly takes the cluster's directory and refuses an export that would make kustomize fetch anything remote or follow a link
 // kustomize clones a git repository or downloads a url named in any field that names a file or directory, so a changed export could pull in code from anywhere
 // a symlink could lead kustomize out of the export, and an export only ever holds its own regular files
 func localOnly(root string) error {
@@ -614,9 +615,9 @@ func localOnly(root string) error {
 		if err != nil {
 			return err
 		}
-		// checking if its a symlink, file or directory, if so the export is refused
-		if d.Type()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("%s is a symlink: verify builds only an export's own files", path)
+		// invoking safefile.CheckEntry to refuse a link or anything else that isnt a plain file or directory, its defined in internal/safefile
+		if err := safefile.CheckEntry(path, d.Type()); err != nil {
+			return err
 		}
 		// checking if the file is a kustomization, anything else is skipped
 		switch d.Name() {
@@ -710,19 +711,19 @@ func sealedCopy(root string) (filesys.FileSystem, error) {
 			return err
 		}
 		dst := filepath.Join(sealedRoot, rel)
-		// checking what the entry is, a directory is made, a regular file is copied, anything else is refused
-		switch {
-		case d.IsDir():
-			return fSys.MkdirAll(dst)
-		case d.Type().IsRegular():
-			b, err := os.ReadFile(path) //#nosec G304,G122 -- a regular file in the directory the user asked to verify
-			if err != nil {
-				return err
-			}
-			return fSys.WriteFile(dst, b)
-		default:
-			return fmt.Errorf("%s is not a regular file: verify builds only an export's own files", path)
+		// invoking safefile.CheckEntry to refuse anything that isnt a plain file or directory, its defined in internal/safefile
+		if err := safefile.CheckEntry(path, d.Type()); err != nil {
+			return err
 		}
+		// checking if its a directory, if so its made, otherwise the file is copied
+		if d.IsDir() {
+			return fSys.MkdirAll(dst)
+		}
+		b, err := os.ReadFile(path) //#nosec G304,G122 -- a regular file in the directory the user asked to verify
+		if err != nil {
+			return err
+		}
+		return fSys.WriteFile(dst, b)
 	})
 	return fSys, err
 }
@@ -1296,11 +1297,18 @@ func countRedacted(dir string) (int, error) {
 	n := 0
 	// walking every file under dir and counting the redacted ones
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		// checking if its a readable file with the redacted extension, if so its counted
-		if err == nil && !d.IsDir() && strings.HasSuffix(path, kustomize.RedactedExt) {
+		if err != nil {
+			return err
+		}
+		// invoking safefile.CheckEntry to refuse anything that isnt a plain file or directory, its defined in internal/safefile
+		if err := safefile.CheckEntry(path, d.Type()); err != nil {
+			return err
+		}
+		// checking if its a file with the redacted extension, if so its counted
+		if !d.IsDir() && strings.HasSuffix(path, kustomize.RedactedExt) {
 			n++
 		}
-		return err
+		return nil
 	})
 	return n, err
 }

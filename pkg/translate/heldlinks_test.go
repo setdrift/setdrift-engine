@@ -38,5 +38,21 @@ func TestHeldObjectsRefusesLinks(t *testing.T) {
 	}
 }
 
+// check that translate refuses cloud-resources/ itself as a link, rather than reading it as an export with nothing held
+func TestHeldObjectsRefusesLinkedDirectory(t *testing.T) {
+	// checking if its windows, if so the test is skipped since a link needs privileges there
+	if runtime.GOOS == "windows" {
+		t.Skip("links need privileges on Windows")
+	}
+	root := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "cloud-resources")); err != nil {
+		t.Fatal(err)
+	}
+	// invoking heldObjects, its defined in exportsource.go
+	if _, err := heldObjects(root); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("got %v, want the link refused", err)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/kube"
+	"setdrift.io/setdrift-engine/internal/safefile"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -51,9 +52,9 @@ func (f FileSource) manifestPaths() (paths, builds []string, err error) {
 		if err != nil {
 			return err
 		}
-		// checking if its a symlink, if so its not followed since it could lead out of the directory read
-		// WalkDir follows none to directories, this covers files
-		if d.Type()&fs.ModeSymlink != 0 {
+		// checking if its a symlink or anything else that isnt a plain file or directory, if so its left out since it could lead out of the directory read
+		// invoking safefile.IsPlain, its defined in internal/safefile
+		if !safefile.IsPlain(d.Type()) {
 			return nil
 		}
 		// checking if its a dot-directory like .git or .github, if so its skipped so Dir can be a repository checkout
@@ -518,6 +519,10 @@ func leftOut(dir string, listed []string, root string) (string, error) {
 			if strings.HasPrefix(d.Name(), ".") || exportOwnDir(path) || hasKustomization(path) {
 				return fs.SkipDir
 			}
+			return nil
+		}
+		// checking if its a link or anything else that isnt a plain file, if so the read leaves it out, so its not missing from the list
+		if !safefile.IsPlain(d.Type()) {
 			return nil
 		}
 		// checking if its a manifest file, other files are never read

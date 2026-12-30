@@ -1,4 +1,4 @@
-// writes files into a directory a user shares, like an export, without following a link planted there to a file or directory outside it
+// reads and writes files in a directory a user shares, like an export, without following a link planted there to a file or directory outside it
 
 package safefile
 
@@ -31,6 +31,24 @@ func NotLinkedDir(dir string) error {
 		return fmt.Errorf("%s isn't a directory: setdrift writes only into directories, so a link here isn't followed", dir)
 	}
 	return nil
+}
+
+// IsPlain tells if a mode is a regular file's or a directory's, not a link's, a Windows junction's, a pipe's or anything else's
+func IsPlain(mode fs.FileMode) bool { return mode.IsRegular() || mode.Type() == fs.ModeDir }
+
+// CheckEntry takes a path and its mode, from a walk of an export or snapshot directory, and refuses it unless its a regular file or a directory
+// a shared export could hold a link to a file or directory outside it, which reading would follow
+func CheckEntry(path string, mode fs.FileMode) error {
+	// checking if its a plain file or directory, if so it can be read
+	if IsPlain(mode) {
+		return nil
+	}
+	what := "isn't a regular file or directory"
+	// checking if its a symlink, if so its named as one
+	if mode&fs.ModeSymlink != 0 {
+		what = "is a symlink, so it isn't a regular file"
+	}
+	return fmt.Errorf("%s %s: setdrift reads only an export's own files, so it isn't followed", path, what)
 }
 
 // notRegular is the error for a path that holds something other than a regular file

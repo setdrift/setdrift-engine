@@ -4,6 +4,7 @@ package safefile
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -145,6 +146,21 @@ func TestNotLinkedDirRefusesNonDirectories(t *testing.T) {
 	}
 	if err := NotLinkedDir(file); err == nil {
 		t.Error("a file was passed as a directory")
+	}
+}
+
+// check that only a regular file or a directory is plain, a Windows junction reads as irregular, and that CheckEntry refuses the rest
+func TestCheckEntry(t *testing.T) {
+	plain := map[fs.FileMode]bool{0: true, 0o600: true, fs.ModeDir: true, fs.ModeDir | 0o700: true,
+		fs.ModeSymlink: false, fs.ModeIrregular: false, fs.ModeNamedPipe: false, fs.ModeSocket: false, fs.ModeDevice: false}
+	// going through each mode
+	for mode, want := range plain {
+		if got := IsPlain(mode); got != want {
+			t.Errorf("IsPlain(%v) = %v, want %v", mode, got, want)
+		}
+		if err := CheckEntry("verify", mode); (err == nil) != want {
+			t.Errorf("CheckEntry(%v) = %v, want refused %v", mode, err, !want)
+		}
 	}
 }
 
