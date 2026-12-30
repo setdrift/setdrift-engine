@@ -30,8 +30,9 @@ type AccessKey struct {
 	What string `json:"what"`
 	// Service says a rule forwarding to one Service reads it off that Service too, the Service's winning, like the AWS Load Balancer Controller's auth keys
 	Service bool `json:"service,omitempty"`
-	// Widens says it only lets more clients in, like extra security groups beside the managed one, so a known source's is dropped as a setting, leaving it out narrows, and from an export that doesn't say its cloud it's one of the target's keys asked about
-	Widens bool `json:"widens,omitempty"`
+	// Widens says it only lets more clients in, like extra security groups beside the managed one, so a known source's is dropped as a setting and leaving it out narrows
+	// it's set from the platform's accessEffects when the map loads, never in a platform's YAML
+	Widens bool `json:"-"`
 	// Rule says it applies to the Ingress's own rules alone, never to the rest of its IngressGroup, like a sign-in or a condition
 	Rule bool `json:"rule,omitempty"`
 }

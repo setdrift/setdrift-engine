@@ -1574,6 +1574,8 @@ pending:
   - {name: "eks/translate/loadBalancer/idleTimeout/sourceDefault", phase: "1"}
 # asked only for an export that doesn't say its cloud, and every case's run exports a fixture cluster of a known cloud
   - {name: "decision/target-access", phase: "1"}
+# asked only when a foreign controller's Ingress range key and the target's let in no address in common, and no catalog controller but EKS's own has one today
+  - {name: "decision/target-ranges", phase: "1"}
   - {name: "eks/translate/loadBalancer/older/service.beta.kubernetes.io/aws-load-balancer-internal", phase: "1"}
   - {name: "eks/translate/loadBalancer/access/service.beta.kubernetes.io/aws-load-balancer-extra-security-groups", phase: "1"}
   - {name: "gke/translate/loadBalancer/externalValues", phase: "1"}

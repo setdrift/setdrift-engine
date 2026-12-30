@@ -23,6 +23,11 @@ func prefixKey(k string) bool {
 
 // RegistryKeys gives back every annotation the platform's load balancer registry names for a Service, its exposure keys, class keys, type, family, settings, held keys, access keys, source ranges switch, TLS, idle timeout, private link and the keys a translation writes, sorted
 func (lb *LoadBalancer) RegistryKeys() []RegistryKey {
+	return lb.registryKeys(true)
+}
+
+// registryKeys is RegistryKeys, without the family prefixes unless family is set
+func (lb *LoadBalancer) registryKeys(family bool) []RegistryKey {
 	set := map[RegistryKey]bool{}
 	add := func(k string, prefix bool) {
 		if k != "" {
@@ -41,7 +46,9 @@ func (lb *LoadBalancer) RegistryKeys() []RegistryKey {
 		add(lb.Types.Annotation, false)
 	}
 	for _, k := range lb.Family {
-		add(k, true)
+		if family {
+			add(k, true)
+		}
 	}
 	for _, k := range lb.Settings {
 		add(k, prefixKey(k))

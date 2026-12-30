@@ -181,6 +181,8 @@ type Translate struct {
 	BuiltinClasses []BuiltinClass `json:"builtinClasses,omitempty"`
 	LoadBalancer   LoadBalancer   `json:"loadBalancer"`
 	Ingress        Ingress        `json:"ingress"`
+	// AccessEffects says what each of its load balancer and Ingress annotations does to who can connect, read in effects.go
+	AccessEffects AccessEffects `json:"accessEffects"`
 	// SnapshotDriver is the VolumeSnapshotClass driver of the platform's block storage
 	SnapshotDriver string          `json:"snapshotDriver,omitempty"`
 	Nodes          NodeTranslation `json:"nodes"`
@@ -929,6 +931,10 @@ func Load() (*Map, error) {
 		return nil, err
 	}
 	if err := m.checkKeys(); err != nil {
+		return nil, err
+	}
+	// invoking checkEffects for every catalog key's access effect, its defined in effects.go
+	if err := m.checkEffects(); err != nil {
 		return nil, err
 	}
 	// invoking check for every required setting and strategy, its defined in clouds.go

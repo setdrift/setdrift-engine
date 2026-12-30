@@ -35,7 +35,7 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	case addon == capability.AddonUnknown && t.foreign([]platform.Distribution{s.Platform}):
 		// invoking ReadIngressExposure for what it is while the add-on is on, its defined in pkg/capability/ingress.go
 		if on := t.m.ReadIngressExposure(s, o.Object, t.ingressFacts); on.Exposure == "external" {
-			what := fmt.Sprintf("%s is external (%s) only while the cluster's %s add-on runs %s's Ingress controller, and an export without --cloud doesn't show the add-on. Internal is taken until you choose. Choose external if the add-on is on and it should stay public on %s", ref, on.By, s.Reader.Addon, t.m.For(t.from).Name, t.tgt.Name)
+			what := fmt.Sprintf("%s is external (%s) only while the cluster's %s add-on runs %s's Ingress controller, and an export without --cloud doesn't show the add-on. Internal is taken until you choose. Choose external if the add-on is on and it should stay public on %s", ref, on.By, s.Reader.Addon, t.sourceName(), t.tgt.Name)
 			exp := t.decide(Decision{Feature: "ingress-exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Default: Internal, Basis: Fingerprint(o.Object)})
 			if exp == "" {
 				return
@@ -101,16 +101,15 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		return
 	}
 	// checking if the decision dropped the target's own source ranges, if so their CIDRs are kept, as narrow as the source's own ranges allow, invoking intersectRanges, its defined in access.go
+	// ranges that let in no address in common carry nothing the source surely allowed, so the user picks, with no default, invoking disjointRanges, its defined in access.go
 	if k := tgt.SourceRanges; k != "" && tgtKeys[k] != "" {
 		r, _ := capability.SplitValid(capability.SplitRanges(tgtKeys[k]))
 		if cur, ok := accessAnn[k]; ok {
-			r = intersectRanges(r, capability.SplitRanges(cur))
-		}
-		if len(r) == 0 {
-			p.Delete = true
-			p.Why = append(p.Why, "left out: its source ranges and "+k+" let in no address in common, so no range carries what the source allowed")
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s is left out: the export doesn't say its cloud, and its source ranges and %s let in no address in common. Write the ranges it should have by hand", ref, k))
-			return
+			if both := intersectRanges(r, capability.SplitRanges(cur)); len(both) > 0 {
+				r = both
+			} else if !t.disjointRanges(p, ref, "Ingress", o, k, r, capability.SplitRanges(cur)) {
+				return
+			}
 		}
 		if accessAnn == nil {
 			accessAnn = map[string]string{}
@@ -258,7 +257,7 @@ func (t *translator) classlessPublic() bool {
 // a source controller may still serve it by a setting the export can't show, like the AWS Load Balancer Controller's --ingress-class flag left empty, so its intent may be internal
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L265
 func (t *translator) classlessExposure(ref string, o *unstructured.Unstructured) string {
-	what := fmt.Sprintf("%s names no class, and no controller the export shows serves it on %s, though one may by a setting the export can't show. %s serves an Ingress with no class as external. Choose internal or external for it on %s. An internal Ingress must never become public by a guess", ref, t.m.For(t.from).Name, t.tgt.Name, t.tgt.Name)
+	what := fmt.Sprintf("%s names no class, and no controller the export shows serves it on %s, though one may by a setting the export can't show. %s serves an Ingress with no class as external. Choose internal or external for it on %s. An internal Ingress must never become public by a guess", ref, t.sourceName(), t.tgt.Name, t.tgt.Name)
 	return t.decide(Decision{Feature: "ingress-exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Basis: Fingerprint(o.Object)})
 }
 

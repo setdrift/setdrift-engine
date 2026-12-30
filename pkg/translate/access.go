@@ -95,19 +95,11 @@ func (t *translator) serviceAccess(p *Patch, ref string, o *unstructured.Unstruc
 		}
 	}
 	// checking if the source cloud isn't known, if so the ranges are the ones every cloud's reading lets in, invoking unknownRanges, its defined below
-	// readings that let in no address in common leave nothing to write, so it's left out, every source cloud let in fewer than any range would
 	if unknown {
-		var disjoint bool
 		var said string
-		ranges, said, disjoint = t.unknownRanges(spec, ann, tgt)
+		ranges, said = t.unknownRanges(spec, ann, tgt)
 		if said != "" {
 			from = said
-		}
-		if disjoint {
-			p.Delete = true
-			p.Why = append(p.Why, "left out: its source ranges, read as each cloud reads them, let in no address in common, so no range carries what the source allowed")
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s is left out: the export doesn't say its cloud, and its source ranges, read as each cloud reads them, let in no address in common. Write the ranges it should have by hand", ref))
-			return exp, true
 		}
 		// the valid ranges are already read, the invalid ones are asked about as before
 		_, bad := capability.SplitValid(append(append(slices.Clone(spec), capability.SplitRanges(ann[sourceRangesKey])...), rangeValues(t.m, ann, tgt)...))
@@ -188,21 +180,11 @@ const (
 	DropKeys = "drop-keys"
 )
 
-// targetKeysOf gives back, sorted, the target's own keys an object carries that decide who reaches it, its access keys and, for a Service, its exposure keys and the type that picks its controller, by the target's registry
+// targetKeysOf gives back, sorted, the target's own keys an object carries that may change who reaches it, every key of the target's load balancer namespace whose access effect isn't neutral
+// its access keys, its exposure keys, the type that picks its controller and every widening setting, like GKE's global access, a key of the namespace the catalog doesn't list counts, as widening
 func (t *translator) targetKeysOf(ann map[string]string, ingress bool) []string {
-	// invoking AccessKeysOf for the target's own access keys, its defined in pkg/capability/lbkeys.go
-	keys := t.m.AccessKeysOf(ann, t.to, ingress)
-	lb := t.tgt.Translate.LoadBalancer
-	for k := range ann {
-		switch {
-		case ingress && k == t.tgt.Translate.Ingress.ExposureAnnotation:
-		case !ingress && (lb.IsExposureKey(k) || lb.Types != nil && k == lb.Types.Annotation):
-		default:
-			continue
-		}
-		keys = append(keys, k)
-	}
-	return slices.Compact(slices.Sorted(slices.Values(keys)))
+	// invoking AccessChangingKeysOf for them, its defined in pkg/capability/effects.go
+	return t.m.AccessChangingKeysOf(ann, t.to, ingress)
 }
 
 // unknownTargetKeys takes a Service's or Ingress's patch, ref, object and annotations from an export that doesn't say its cloud, and asks once about the target's own access and exposure keys it carries
@@ -237,11 +219,34 @@ func (t *translator) unknownTargetKeys(p *Patch, ref, kind string, o *unstructur
 	return Internal, own, gone
 }
 
+// TargetRangesFeature starts the decision on an object from an export that doesn't say its cloud whose target range key and other source ranges let in no address in common, then its kind and name
+const TargetRangesFeature = "target-ranges/"
+
+// WriteRanges writes the CIDRs the target's own range key named, the ranges the target's controller would have read
+const WriteRanges = "write-ranges"
+
+// disjointRanges takes an object's patch, ref, kind and object, the target's range key it carried and its CIDRs, and the other source ranges, which let in no address in common with them, and asks, with no default, whether to write the key's CIDRs or leave the object out
+// either reading may be the one the source applied, and no range carries both, so SetDrift doesn't pick
+// it tells if the key's CIDRs are written, false when it's left out or still waits for the choice
+func (t *translator) disjointRanges(p *Patch, ref, kind string, o *unstructured.Unstructured, key string, ranges, other []string) bool {
+	what := fmt.Sprintf("%s carries %s's own %s (%s), and the export doesn't say which cloud it came from. Its other source ranges (%s) let in no address in common with them, so no range carries what the source surely allowed. There's no default. write-ranges writes %s, the ranges %s's controller reads; leave-out leaves it for you to write the ranges it should have", ref, t.tgt.Name, key, strings.Join(ranges, ", "), strings.Join(other, ", "), strings.Join(ranges, ", "), t.tgt.Name)
+	switch t.decide(Decision{Feature: TargetRangesFeature + kind + "/" + qualified(o), What: what, Options: []string{WriteRanges, LeaveOut}, Basis: Fingerprint(o.Object)}) {
+	case WriteRanges:
+		p.Why = append(p.Why, fmt.Sprintf("source ranges %s, from %s, written, as decided", strings.Join(ranges, ", "), key))
+		return true
+	case LeaveOut:
+		p.Delete = true
+		p.Why = append(p.Why, "left out, as decided: "+what)
+	}
+	return false
+}
+
 // unknownRanges reads the source ranges of a Service from an export that doesn't say its cloud, as narrow as every reading of it allows
 // each cloud reads them its own way, EKS and GKE the field or else Kubernetes' annotation, AKS both with its own range key, and a cloud's range key counts only on that cloud, so each reading that narrows anything is made and the ranges every one of them lets in are kept
 // tgt are the target's own keys the decision dropped, read as the target would, nil when they're not read
-// it gives back the ranges and what they came from, and disjoint when the readings let in no address in common
-func (t *translator) unknownRanges(spec []string, ann, tgt map[string]string) (ranges []string, from string, disjoint bool) {
+// it gives back the ranges and what they came from
+// they're never empty when any reading narrows: every reading holds the field's or annotation's ranges, and with neither only AKS's reading, which unions its own key with them, narrows, so TestUnknownRangesNeverEmpty holds it
+func (t *translator) unknownRanges(spec []string, ann, tgt map[string]string) (ranges []string, from string) {
 	annot := capability.SplitRanges(strings.TrimSpace(ann[sourceRangesKey]))
 	base := spec
 	if len(base) == 0 {
@@ -283,13 +288,13 @@ func (t *translator) unknownRanges(spec []string, ann, tgt map[string]string) (r
 		}
 	}
 	if len(narrowing) == 0 {
-		return nil, "", false
+		return nil, ""
 	}
 	ranges = narrowing[0]
 	for _, r := range narrowing[1:] {
 		ranges = intersectRanges(ranges, r)
 	}
-	return ranges, strings.Join(slices.Compact(said), ", ") + ", as narrow as every reading of them allows", len(ranges) == 0
+	return ranges, strings.Join(slices.Compact(said), ", ") + ", as narrow as every reading of them allows"
 }
 
 // rangeValues gives back every range the range keys of any cloud name in ann and tgt
