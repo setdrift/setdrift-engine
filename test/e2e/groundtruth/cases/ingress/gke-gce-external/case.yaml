@@ -4,10 +4,7 @@ covers:
   - IN1
   - IN2
   - handler/networking.k8s.io/Ingress
-  - gke/translate/ingress/classAnnotation
-  - gke/translate/ingress/externalClass
   - eks/translate/ingress/className
-  - eks/translate/ingress/external
 source: {cloud: gcp, manifest: source.yaml, object: ingress/shop}
 probe: ingress-exposure
 reads:

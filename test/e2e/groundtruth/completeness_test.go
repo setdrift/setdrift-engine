@@ -71,9 +71,32 @@ func gateInput(t *testing.T) compare.GateInput {
 			t.Fatal(err)
 		}
 	}
+	read, err := compare.ReadReads("reads.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
 	return compare.GateInput{
-		Families: families(t), IDs: ids, Cases: cases, Catalog: cat, Waivers: ws, Pending: pend, Now: now,
+		Read: read, Families: families(t), IDs: ids, Cases: cases, Catalog: cat, Waivers: ws, Pending: pend, Now: now,
 		Strict: os.Getenv("GT_STRICT") == "1", Release: os.Getenv("GT_RELEASE"),
+	}
+}
+
+// check that the repo's own cases cant count a default their source never reads or a handler of a kind they dont hold
+func TestCoverNeedsARead(t *testing.T) {
+	for id, f := range map[string]string{
+		"lb/eks-idle-to-aks":      "eks/translate/loadBalancer/idleTimeout/sourceDefault",
+		"ingress/gke-class-on-eks": "handler/networking.k8s.io/IngressClass",
+		"pr/eks-auto-mode-platform": "eks/variants/auto-mode",
+	} {
+		in := gateInput(t)
+		i := slices.IndexFunc(in.Cases, func(c *compare.Case) bool { return c.ID == id })
+		if i < 0 {
+			t.Fatalf("no case %s", id)
+		}
+		in.Cases[i].Covers = append(in.Cases[i].Covers, f)
+		if !slices.ContainsFunc(compare.Gate(in), func(r string) bool { return strings.HasPrefix(r, "case "+id+" covers "+f+", ") }) {
+			t.Errorf("%s covers %s, which its run never reads, and the gate counted it", id, f)
+		}
 	}
 }
 

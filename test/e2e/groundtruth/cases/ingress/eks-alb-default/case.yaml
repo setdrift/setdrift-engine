@@ -1,6 +1,6 @@
 id: ingress/eks-alb-default
 phase: "1b"
-covers: [IN2, eks/translate/ingress/default, eks/translate/ingress/internal]
+covers: [IN2]
 source:
   cloud: aws
   needs: [lbc, internal-elb-subnets]

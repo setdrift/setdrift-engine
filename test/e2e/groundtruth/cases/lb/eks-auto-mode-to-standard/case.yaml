@@ -1,6 +1,6 @@
 id: lb/eks-auto-mode-to-standard
 phase: "1"
-covers: [PR5, LB6, eks/variants/auto-mode]
+covers: [PR5, LB6]
 source:
   cloud: aws
   cluster: auto-mode

@@ -1,7 +1,7 @@
 # the cloud provider is internal only for exactly true, so True builds a public load balancer
 id: lb/aks-internal-capital-true
 phase: "1"
-covers: [LB1, aks/translate/loadBalancer/externalValues]
+covers: [LB1]
 source: {cloud: azure, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:

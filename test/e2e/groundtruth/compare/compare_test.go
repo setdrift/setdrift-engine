@@ -724,6 +724,7 @@ func TestGate(t *testing.T) {
 		Cases:    cs,
 		Pending:  []PendingEntry{{Name: "aks/translate/storage/hdd", Phase: "2"}, {Name: "ST1", Phase: "2"}},
 		Now:      today,
+		Read:     map[string][]string{"lb/a": {"aks/translate/loadBalancer/annotation", "aks/translate/loadBalancer/default"}},
 	}
 	reasons := func(in GateInput) string {
 		var out []string
@@ -846,7 +847,7 @@ func TestGateCoverTiedToRun(t *testing.T) {
 			k := c.c()
 			k.ID, k.Covers, k.Members = "lb/a", []string{cv, "LB1"}, []string{c.f}
 			var got []string
-			for _, r := range Gate(GateInput{Families: []string{c.f}, IDs: []string{"LB1"}, Cases: []*Case{k}, Now: today}) {
+			for _, r := range Gate(GateInput{Families: []string{c.f}, IDs: []string{"LB1"}, Cases: []*Case{k}, Now: today, Read: map[string][]string{"lb/a": {c.f}}}) {
 				if !strings.HasPrefix(r, "row ") {
 					got = append(got, r)
 				}
@@ -858,6 +859,24 @@ func TestGateCoverTiedToRun(t *testing.T) {
 			if !c.ok && (!strings.Contains(r, "case lb/a covers "+c.f+", ") || !strings.Contains(r, c.f+" has no case")) {
 				t.Errorf("%s, %s: a cover the run cant exercise counted:\n%s", c.name, cv, r)
 			}
+		}
+	}
+}
+
+// check that a family the run could read still needs reads.yaml to say it did, for this case and written the same
+func TestGateCoverNeedsARead(t *testing.T) {
+	f := "eks/translate/loadBalancer/idleTimeout/sourceDefault"
+	c := &Case{ID: "lb/a", Covers: []string{f, "LB1"}, Source: Source{Cloud: "aws"}, Meaning: MeaningSame, Translate: &Translate{Targets: []string{"aks"}}}
+	for name, read := range map[string]map[string][]string{
+		"no reads":        nil,
+		"none for it":     {"lb/a": nil},
+		"another case's":  {"lb/b": {f}},
+		"another family":  {"lb/a": {"eks/translate/loadBalancer/idleTimeout/default"}},
+		"written another": {"lb/a": {f + "/"}},
+	} {
+		r := strings.Join(Gate(GateInput{Families: []string{f}, IDs: []string{"LB1"}, Cases: []*Case{c}, Now: today, Read: read}), "\n")
+		if !strings.Contains(r, f+", which the case's run never reads") || !strings.Contains(r, f+" has no case") {
+			t.Errorf("%s: the cover counted:\n%s", name, r)
 		}
 	}
 }

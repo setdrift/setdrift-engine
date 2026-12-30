@@ -4,7 +4,6 @@ phase: "1"
 covers:
   - LB4
   - LB5
-  - eks/translate/loadBalancer/older/service.beta.kubernetes.io/aws-load-balancer-internal
 source:
   cloud: aws
   needs: [lbc, internal-elb-subnets]

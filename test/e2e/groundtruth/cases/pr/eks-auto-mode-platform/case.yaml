@@ -1,7 +1,7 @@
 # on the per-run Auto Mode cluster phase 1 makes for the variant moves
 id: pr/eks-auto-mode-platform
 phase: "1"
-covers: [PR1, eks/variants/auto-mode]
+covers: [PR1]
 source:
   cloud: aws
   cluster: auto-mode

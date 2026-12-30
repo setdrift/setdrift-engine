@@ -1,7 +1,7 @@
 # runs with phase 6's per-run Autopilot cluster, since phase 1 makes none on the GCP trial
 id: pr/gke-autopilot-platform
 phase: "6"
-covers: [PR1, gke/variants/autopilot]
+covers: [PR1]
 source:
   cloud: gcp
   cluster: autopilot

@@ -50,6 +50,8 @@ type GateInput struct {
 	Catalog []CatalogCheck
 	Waivers []Waiver
 	Pending []PendingEntry
+	// Read are the families each case's translation reads, by case id, from reads.yaml
+	Read map[string][]string
 	// Now is today, for the waivers' age
 	Now time.Time
 	// Strict is the release mode, where pending must be empty or each entry approved for Release
@@ -111,7 +113,7 @@ func Gate(in GateInput) []string {
 			for _, g := range got {
 				// a cover counts only for a family the case's own run reads or writes, see exercises
 				if !ids[g] {
-					if why := exercises(c, g); why != "" {
+					if why := exercises(c, g, in.Read[c.ID]); why != "" {
 						out = append(out, fmt.Sprintf("case %s covers %s, %s", c.ID, g, why))
 						continue
 					}
@@ -175,14 +177,27 @@ func Gate(in GateInput) []string {
 	return out
 }
 
-// exercises takes a case and a family and gives back why the case's own run cant read or write the family, empty when it can
-// it is derived from the case alone, its source's cloud and the targets it translates for, the variants and also runs of a case arent run, so they add nothing
+// exercises takes a case, a family and the families its translation reads, and gives back why the case's own run doesnt read the family, empty when it does
+// the family must be in read, which pkg/translate's TestGroundTruthReads derives from translate itself, so a default no Service of the case
+// takes, or a handler of a kind its manifest lacks, never counts
+// the rest is derived from the case alone, to say why, its source's cloud and the targets it translates for, the variants and also runs of a case arent run, so they add nothing
 //   - a run reads its source and, when it translates, writes each target, so a family of one platform or cloud counts only when that
 //     platform is the source's or a target's, a translation reads the source platform's translate table and writes the target's
 //   - a translate family, a handler or a decision is used only by setdrift translate, so it never counts for a case that translates nothing
 //   - a platform's markers and keys name what is that platform's on any manifest, so any translating case reads them all,
 //     a source-only case only its own platform's, since it reads its source alone
-func exercises(c *Case, f string) string {
+func exercises(c *Case, f string, read []string) string {
+	if why := couldRead(c, f); why != "" {
+		return why
+	}
+	if !slices.Contains(read, f) {
+		return "which the case's run never reads, see reads.yaml"
+	}
+	return ""
+}
+
+// couldRead gives back why no run of the case could read the family, empty when one could
+func couldRead(c *Case, f string) string {
 	src := cloudPlatforms[c.Source.Cloud]
 	var targets []string
 	if c.Meaning != MeaningSourceOnly && c.Translate != nil {
@@ -324,6 +339,14 @@ func ReadPending(p string) ([]PendingEntry, error) {
 		Pending []PendingEntry `json:"pending"`
 	}
 	return v.Pending, readYAML(p, &v)
+}
+
+// ReadReads takes reads.yaml and gives back the families each case's translation reads
+func ReadReads(p string) (map[string][]string, error) {
+	var v struct {
+		Reads map[string][]string `json:"reads"`
+	}
+	return v.Reads, readYAML(p, &v)
 }
 
 // ReadCatalogChecks takes catalog/checks.yaml and gives back its checks

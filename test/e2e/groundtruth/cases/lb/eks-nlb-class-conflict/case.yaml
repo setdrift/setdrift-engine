@@ -5,7 +5,6 @@ covers:
   - LB6
   - eks/translate/loadBalancer/classDefaults
   - eks/markers/loadBalancerClasses
-  - eks/translate/loadBalancer/class
 source:
   cloud: aws
   needs: [lbc]

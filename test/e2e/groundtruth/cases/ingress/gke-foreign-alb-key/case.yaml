@@ -4,8 +4,6 @@ phase: "1b"
 covers:
   - IN5
   - PK3
-  - keys/eks/annotation/alb.ingress.kubernetes.io/
-  - eks/markers/ingressAnnotationPrefixes
 source: {cloud: gcp, manifest: source.yaml, object: ingress/shop}
 probe: ingress-exposure
 reads:

@@ -1,6 +1,6 @@
 id: ingress/gke-gce-internal
 phase: "1b"
-covers: [IN1, gke/translate/ingress/internalClass, eks/translate/ingress/internal]
+covers: [IN1, eks/translate/ingress/internal]
 source:
   cloud: gcp
   needs: [proxy-only-subnet]

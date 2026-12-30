@@ -4,6 +4,7 @@
 # at a release the gate runs strict, each entry must be gone or carry approved: <release> from the owner
 # the families main added before the merge into this branch were added with the owner's OK of 2026-12-29
 # lb/aks-idle-default and lb/eks-idle-default are source-only, so the two idle timeout defaults they read are pending until a case translates them
+# the owner OKed aks/translate/loadBalancer/idleTimeout/default and eks/translate/loadBalancer/idleTimeout/sourceDefault staying pending on 2026-12-30, only those two
 pending:
   - {name: "IN3", phase: "4"}
   - {name: "IN6", phase: "4"}
@@ -1600,6 +1601,28 @@ pending:
   - {name: "policies/NetworkPolicy.crd.projectcalico.org", phase: "5"}
   - {name: "policies/NetworkPolicy.networking.k8s.io", phase: "5"}
   - {name: "policies/NetworkPolicy.projectcalico.org", phase: "5"}
+# no case's run reads these (reads.yaml), so their covers were taken off, they wait on the owner's OK
+  - {name: "aks/translate/loadBalancer/externalValues", phase: "1"}
+  - {name: "aks/translate/loadBalancer/privateLink/set", phase: "1"}
+  - {name: "eks/markers/ingressAnnotationPrefixes", phase: "4"}
+  - {name: "eks/markers/ingressControllers", phase: "4"}
+  - {name: "eks/translate/ingress/default", phase: "4"}
+  - {name: "eks/translate/ingress/exposureAnnotation", phase: "4"}
+  - {name: "eks/translate/ingress/external", phase: "4"}
+  - {name: "eks/translate/loadBalancer/class", phase: "1"}
+  - {name: "eks/translate/loadBalancer/default", phase: "1"}
+  - {name: "eks/translate/loadBalancer/idleTimeout/default", phase: "1"}
+  - {name: "eks/translate/loadBalancer/older/service.beta.kubernetes.io/aws-load-balancer-internal", phase: "1"}
+  - {name: "gke/translate/ingress/classAnnotation", phase: "4"}
+  - {name: "gke/translate/ingress/externalClass", phase: "4"}
+  - {name: "gke/translate/ingress/internalClass", phase: "4"}
+  - {name: "gke/translate/loadBalancer/externalValues", phase: "1"}
+  - {name: "gke/variants/autopilot", phase: "6"}
+  - {name: "gke/variants/standard", phase: "6"}
+  - {name: "handler/networking.k8s.io/IngressClass", phase: "4"}
+  - {name: "keys/aks/annotation/service.beta.kubernetes.io/azure-", phase: "1"}
+  - {name: "keys/aks/annotation/service.beta.kubernetes.io/port_", phase: "1"}
+  - {name: "keys/eks/annotation/alb.ingress.kubernetes.io/", phase: "4"}
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

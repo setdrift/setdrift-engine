@@ -1,7 +1,7 @@
 # the class translate writes on EKS exists there, installed by the LBC, and names the LBC's controller
 id: ingress/gke-class-on-eks
 phase: "1b"
-covers: [IN4, handler/networking.k8s.io/IngressClass]
+covers: [IN4]
 source: {cloud: gcp, manifest: source.yaml, object: ingress/shop}
 probe: ingress-exposure
 targetProbe: ingress-class

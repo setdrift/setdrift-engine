@@ -2,9 +2,6 @@ id: ingress/eks-alb-internet-facing
 phase: "1b"
 covers:
   - IN1
-  - eks/translate/ingress/exposureAnnotation
-  - eks/translate/ingress/external
-  - eks/markers/ingressControllers
 source:
   cloud: aws
   needs: [lbc]
