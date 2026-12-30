@@ -1,0 +1,21 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders
+  namespace: shop
+spec:
+  selector:
+    matchLabels:
+      app: orders
+  template:
+    metadata:
+      annotations:
+        azure.workload.identity/service-account-token-expiration: \u0070assword=PLANTEDFPLANTEDFPLANTEDFPLANTEDF
+      labels:
+        app: orders
+        azure.workload.identity/use: "true"
+    spec:
+      containers:
+      - image: acme/shop:1.0
+        name: app
+      serviceAccountName: orders

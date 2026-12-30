@@ -1,0 +1,12 @@
+
+setdrift.snapshot.v1alpha1 cda476edbe66ef59ba6e8a034221de32µê‘Ÿàœª—"
+shop*
+setdrift-cliv0.6.12—
+v1	ConfigMapshop"escaped2¨{"apiVersion":"v1","data":{"app.json":"{\"cfg\": \"\\u0070assword=PLANTEDFPLANTEDFPLANTEDFPLANTEDF\"}"},"kind":"ConfigMap","metadata":{"name":"escaped","namespace":"shop"}}:2Ù
+v1	ConfigMapshop"json-in-string2»{"apiVersion":"v1","data":{"config.json":"{\"settings\": \"{\\\"password\\\": \\\"PLANTEDGPLANTEDGPLANTEDGPLANTEDG\\\"}\"}"},"kind":"ConfigMap","metadata":{"name":"json-in-string","namespace":"shop"}}:2ÿ
+v1	ConfigMapshop"neutral2≥{"apiVersion":"v1","data":{"settings.ini":"[app]\ngreeting = PLANTEDAPLANTEDAPLANTEDAPLANTEDA\nport = 8080\n"},"kind":"ConfigMap","metadata":{"name":"neutral","namespace":"shop"}}:2‹
+v1	ConfigMapshop"neutral-base642∞{"apiVersion":"v1","data":{"app.cfg":"PLANTEDDPLANTEDDPLANTEDDPLANTEDDPLANTEDDPLANTEDDPLANTEDDPLAN"},"kind":"ConfigMap","metadata":{"name":"neutral-base64","namespace":"shop"}}:2ô
+v1	ConfigMapshop"neutral-cert2Ô{"apiVersion":"v1","data":{"app.conf":"-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQ\n-----END CERTIFICATE-----\ngreeting = PLANTEDEPLANTEDEPLANTEDEPLANTEDE\n"},"kind":"ConfigMap","metadata":{"name":"neutral-cert","namespace":"shop"}}:2›
+v1	ConfigMapshop"neutral-escaped2∞{"apiVersion":"v1","data":{"app.json":"{\"greeting\": \"\\u0058PLANTEDBPLANTEDBPLANTEDBPLANTED\"}"},"kind":"ConfigMap","metadata":{"name":"neutral-escaped","namespace":"shop"}}:2
+v1	ConfigMapshop"neutral-json2∆{"apiVersion":"v1","data":{"config.json":"{\"settings\": \"{\\\"greeting\\\": \\\"PLANTEDCPLANTEDCPLANTEDCPLANTEDC\\\"}\"}"},"kind":"ConfigMap","metadata":{"name":"neutral-json","namespace":"shop"}}:2°
+apiextensions.k8s.io/v1CustomResourceDefinition"widgets.acme.io2÷{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"annotations":{"acme.io/cfg":"password=PLANTEDHPLANTEDHPLANTEDHPLANTEDH"},"name":"widgets.acme.io"},"spec":{"group":"acme.io","names":{"kind":"Widget","listKind":"WidgetList","plural":"widgets","singular":"widget"},"scope":"Namespaced","versions":[{"name":"v1","schema":{"openAPIV3Schema":{"type":"object","x-kubernetes-preserve-unknown-fields":true}},"served":true,"storage":true}]}}:
