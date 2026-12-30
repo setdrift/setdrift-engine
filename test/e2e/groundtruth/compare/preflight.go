@@ -83,9 +83,6 @@ var extraPools = map[string]int{"n4-pool": 2}
 
 // gcpExtraVCPUs gives back the vCPUs a plan item adds on GCP beside what already runs, its Autopilot work, counted once, and each extra pool it needs, once
 func gcpExtraVCPUs(c *Case, it PlanItem) int {
-	if it.Skipped != "" {
-		return 0
-	}
 	autopilot := false
 	pools := map[string]bool{}
 	need := func(needs []string) {

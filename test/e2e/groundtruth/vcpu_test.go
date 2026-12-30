@@ -88,7 +88,7 @@ func TestGCPWorkTakesTurns(t *testing.T) {
 	} {
 		body := `eval "$(sed -n '/^gt_case() {/,/^}/p;/^gt_case_end() {/,/^}/p' run.sh)"
 sleep() { /bin/sleep 0.2; }
-gt=true gcp_free=` + fmt.Sprint(c.free) + `
+gt=true GT_SLOT_WAIT=30 gcp_free=` + fmt.Sprint(c.free) + `
 gt_case_body() { echo "start $(jq -r .case <<<"$1")" >>"$gt_work/order"; /bin/sleep 1; echo end >>"$gt_work/order"; }
 pids=()
 for n in a b d; do

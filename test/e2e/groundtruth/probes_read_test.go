@@ -16,14 +16,17 @@ import (
 )
 
 // fakeCloud stands in for kubectl, the three cloud CLIs and dig, it answers each call as a healthy cloud would
-// and breaks call number BREAK_AT, by failing it, or with BREAK_HOW empty or garbage by answering that with exit 0
+// and breaks call number BREAK_AT, by failing it, or with BREAK_HOW empty or garbage by answering that with exit 0,
+// or partial by answering as a healthy cloud would and exiting 1
 const fakeCloud = `#!/bin/bash
 args="$(basename "$0") $*"
 echo "$args" >>"$FAKE_LOG"
+rc=0
 if [[ $(wc -l <"$FAKE_LOG") -eq ${BREAK_AT:-0} ]]; then
   case $BREAK_HOW in
     empty) exit 0 ;;
     garbage) echo '<html>sign in</html>'; exit 0 ;;
+    partial) rc=1 ;;
     *) echo "Unable to connect to the server" >&2; exit 1 ;;
   esac
 fi
@@ -52,7 +55,7 @@ case $args in
   *"service-attachments describe"*) echo "{\"selfLink\":\"$sa\",\"targetService\":\"projects/shop/regions/us-central1/forwardingRules/fr\"}" ;;
   *"container clusters describe"*) echo '{"name":"shop"}' ;;
 esac
-exit 0
+exit $rc
 `
 
 // fakeRun takes a bash body and the environment, sources the libs of one cloud and run.sh's cluster reads with the fake CLIs first on PATH,
@@ -116,7 +119,7 @@ func TestEveryFailedReadFailsItsProbe(t *testing.T) {
 					t.Fatalf("%s %s with every read working: ok %v, %q, %s", cloud, fn, ok, out, errOut)
 				}
 				for i, call := range calls {
-					for _, how := range []string{"fail", "empty", "garbage"} {
+					for _, how := range []string{"fail", "partial", "empty", "garbage"} {
 						if !readsAnswer(fn, call, how) {
 							continue
 						}
@@ -138,10 +141,10 @@ func TestEveryFailedReadFailsItsProbe(t *testing.T) {
 // and an empty or odd answer must only where the probe reads the call's output
 func readsAnswer(fn, call, how string) bool {
 	if fn == "probe_finalizer" {
-		return !strings.Contains(call, " patch ") && (how == "fail" || strings.Contains(call, " version ") || strings.Contains(call, "get deploy"))
+		return !strings.Contains(call, " patch ") && (how == "fail" || how == "partial" || strings.Contains(call, " version ") || strings.Contains(call, "get deploy"))
 	}
 	// a dry-run that succeeds is the answer, whatever it prints
-	return how == "fail" || !strings.Contains(call, "--dry-run=server")
+	return how == "fail" || how == "partial" || !strings.Contains(call, "--dry-run=server")
 }
 
 // check that reading the clusters stops the run on a cluster or a capability it cant read, never takes it for down or without it
@@ -156,7 +159,7 @@ gt_read_caps && printf '%s\n' "$gt_caps"`
 			t.Fatalf("%s with every read working: %v %q %s", cloud, ok, out, errOut)
 		}
 		for i, call := range calls {
-			for _, how := range []string{"fail", "empty", "garbage"} {
+			for _, how := range []string{"fail", "partial", "empty", "garbage"} {
 				out, errOut, ok, _ := fakeRun(t, cloud, b, "BREAK_AT="+strconv.Itoa(i+1), "BREAK_HOW="+how)
 				if ok || !strings.Contains(errOut, "FAILED: couldnt read") {
 					t.Errorf("%s, %s of %q: ok %v %q %s", cloud, how, call, ok, out, errOut)
