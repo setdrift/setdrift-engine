@@ -840,7 +840,7 @@ case $cmd in
       say "REFUSED: a test holds the lock $locks/testcluster-$cloud-$mode, down $cloud $mode would take its cluster mid-run"
       exit 1
     fi
-    "$cmd"
+    case $cmd in up) up ;; empty) empty ;; down) down ;; esac
     ;;
   status) status "${2:-}" ;;
   backstop)

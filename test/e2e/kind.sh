@@ -159,9 +159,7 @@ fi
 # a library local that hid either would label the ServiceAccount wrongly, which the check below catches
 # on a fixture run its namespace is the run's, renamed and labeled by fx_render
 identity() {
-  local render=(cat)
-  [[ -z ${E2E_FIXTURE_RUN:-} ]] || render=(fx_render -)
-  "${render[@]}" <<YAML | kc apply -f - >/dev/null
+  if [[ -z ${E2E_FIXTURE_RUN:-} ]]; then cat; else fx_render -; fi <<YAML | kc apply -f - >/dev/null
 apiVersion: v1
 kind: Namespace
 metadata:

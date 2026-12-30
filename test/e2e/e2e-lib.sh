@@ -727,29 +727,28 @@ phase() {
 # nodes, pods everywhere, the describe of every Pod not Ready, events, Helm releases by name, webhooks and their endpoints, node use, the API probes
 # a script can define diag_cloud to add the cloud's view of its cluster, its output goes to cloud.txt
 diag_dump() {
-  local dir=${e2e_keep:-/tmp}/diag/${1:-unnamed} ctx=${e2e_ctx:-} k
+  local dir=${e2e_keep:-/tmp}/diag/${1:-unnamed} ctx=${e2e_ctx:-}
   [[ -n $ctx ]] || return 0
   mkdir -p "$dir"
   say "writing diagnostics of ${1:-run} into $dir"
-  k="kubectl --context $ctx --request-timeout=20s"
   {
-    $k get nodes -o wide
-    $k describe nodes
+    kubectl --context "$ctx" --request-timeout=20s get nodes -o wide
+    kubectl --context "$ctx" --request-timeout=20s describe nodes
   } >"$dir/nodes.txt" 2>&1 || true
-  $k get pods -A -o wide >"$dir/pods.txt" 2>&1 || true
+  kubectl --context "$ctx" --request-timeout=20s get pods -A -o wide >"$dir/pods.txt" 2>&1 || true
   # describing each Pod not Running and Ready, which says why it isnt, its env shows references to Secrets, never their values
-  $k get pods -A --no-headers 2>/dev/null | awk '{split($3, r, "/"); if (r[1] != r[2] || ($4 != "Running" && $4 != "Completed")) print $1, $2}' |
-    while read -r ns pod; do $k -n "$ns" describe pod "$pod"; done >"$dir/pods-not-ready.txt" 2>&1 || true
-  $k get events -A --sort-by=.lastTimestamp >"$dir/events.txt" 2>&1 || true
+  kubectl --context "$ctx" --request-timeout=20s get pods -A --no-headers 2>/dev/null | awk '{split($3, r, "/"); if (r[1] != r[2] || ($4 != "Running" && $4 != "Completed")) print $1, $2}' |
+    while read -r ns pod; do kubectl --context "$ctx" --request-timeout=20s -n "$ns" describe pod "$pod"; done >"$dir/pods-not-ready.txt" 2>&1 || true
+  kubectl --context "$ctx" --request-timeout=20s get events -A --sort-by=.lastTimestamp >"$dir/events.txt" 2>&1 || true
   helm --kube-context "$ctx" list -A -a >"$dir/helm-releases.txt" 2>&1 || true
   {
-    $k get validatingwebhookconfigurations,mutatingwebhookconfigurations
+    kubectl --context "$ctx" --request-timeout=20s get validatingwebhookconfigurations,mutatingwebhookconfigurations
     echo "webhooks down:"
     e2e_webhooks_down "$ctx"
-    $k get endpointslices -A
+    kubectl --context "$ctx" --request-timeout=20s get endpointslices -A
   } >"$dir/webhooks.txt" 2>&1 || true
-  $k top nodes >"$dir/top-nodes.txt" 2>&1 || true
-  $k get deployments,statefulsets,daemonsets -A -o wide >"$dir/workloads.txt" 2>&1 || true
+  kubectl --context "$ctx" --request-timeout=20s top nodes >"$dir/top-nodes.txt" 2>&1 || true
+  kubectl --context "$ctx" --request-timeout=20s get deployments,statefulsets,daemonsets -A -o wide >"$dir/workloads.txt" 2>&1 || true
   cp "${e2e_keep:-/tmp}/api-probes.txt" "$dir/" 2>/dev/null || true
   declare -F diag_cloud >/dev/null && { diag_cloud >"$dir/cloud.txt" 2>&1 || true; }
   say "diagnostics: $(grep -c . "$dir/pods-not-ready.txt" 2>/dev/null || echo 0) lines on Pods not Ready, events in $dir/events.txt"

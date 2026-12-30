@@ -68,14 +68,10 @@ func TestCleanupKeepsStatus(t *testing.T) {
 func TestTrapScriptsUseCleanupPattern(t *testing.T) {
 	trap := regexp.MustCompile(`(?m)^\s*(trap [^-].* EXIT|e2e_traps )`)
 	for _, f := range scripts(t) {
-		if f == "e2e-lib.sh" || lockTraps[f] {
+		if f == "e2e-lib.sh" {
 			continue
 		}
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s := string(b)
+		s := trapText(t, f, read(t, f))
 		if !trap.MatchString(s) {
 			continue
 		}
@@ -95,17 +91,14 @@ func TestTrapScriptsIgnoreSignalsInCleanup(t *testing.T) {
 	raw := regexp.MustCompile(`(?m)^\s*trap +[^-].* EXIT\b`)
 	reset := regexp.MustCompile(`(?m)^\s*trap +- +[^\n#]*\b(INT|TERM)\b`)
 	for _, f := range scripts(t) {
-		if f == "e2e-lib.sh" || strings.HasSuffix(f, "-test.sh") || ownTraps[f] || lockTraps[f] {
+		if f == "e2e-lib.sh" || strings.HasSuffix(f, "-test.sh") || ownTraps[f] {
 			continue
 		}
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if m := raw.FindString(string(b)); m != "" {
+		b := trapText(t, f, read(t, f))
+		if m := raw.FindString(b); m != "" {
 			t.Errorf("%s sets an EXIT trap of its own, %q, use e2e_traps so a signal cant stop its cleanup", f, strings.TrimSpace(m))
 		}
-		if m := reset.FindString(string(b)); m != "" {
+		if m := reset.FindString(b); m != "" {
 			t.Errorf("%s sets a signal back to its default, %q, so a second ctrl-c could stop its cleanup, use e2e_cleanup_begins", f, strings.TrimSpace(m))
 		}
 	}
@@ -144,7 +137,7 @@ func TestCloudRunsBoundTheirCalls(t *testing.T) {
 	found := 0
 	for _, f := range scripts(t) {
 		s := read(t, f)
-		if strings.HasSuffix(f, "-test.sh") || ownTraps[f] || !runScript.MatchString(s) {
+		if strings.HasSuffix(f, "-test.sh") || !runScript.MatchString(s) {
 			continue
 		}
 		found++
@@ -173,13 +166,29 @@ func TestCloudRunsBoundTheirCalls(t *testing.T) {
 	}
 }
 
-// lockTraps are the libraries whose only EXIT trap is a subshell's that gives a lock back, gt_locked's, not a run's cleanup
-var lockTraps = map[string]bool{"groundtruth/lib/kube.sh": true}
+// lockTraps are the EXIT traps of subshells that give a lock back, gt_locked's, not a run's cleanup, each the one line of its library the trap
+// rules let through, every other line of the library is held to them
+var lockTraps = map[string]string{
+	"groundtruth/lib/kube.sh": `    trap 'rmdir "$gt_lock_held" 2>/dev/null || { say "FAILED: couldnt give the lock $gt_lock_held back"; exit 1; }' EXIT` + "\n",
+}
 
-// ownTraps are the run scripts that keep their own traps and deadlines, which these rules don't hold yet
-// groundtruth/run.sh stops its lanes by process group and bounds its kubectl calls with --request-timeout, and groundtruth/catalog/catalog.sh,
-// its phase 0, reads catalogs through the same probes, a follow-up moves both to e2e_traps and e2e_bound_clis
-// the guardrails setup scripts are the owner's, run by hand to set up a cloud's cost guard, and source no e2e-lib.sh
+// trapText returns a script's text for the trap rules, its lock trap taken out, and fails the test when the script no longer has it
+func trapText(t *testing.T, f, s string) string {
+	t.Helper()
+	line, ok := lockTraps[f]
+	if !ok {
+		return s
+	}
+	if strings.Count(s, line) != 1 {
+		t.Errorf("%s no longer has its one lock trap %q, update lockTraps", f, strings.TrimSpace(line))
+	}
+	return strings.Replace(s, line, "", 1)
+}
+
+// ownTraps are the run scripts that keep their own traps, which the trap rules don't hold yet, they still bind their CLIs with e2e_bound_clis
+// groundtruth/run.sh stops its lanes by process group, and groundtruth/catalog/catalog.sh, its phase 0, reads catalogs through the same probes,
+// a follow-up moves both to e2e_traps
+// the guardrails setup scripts are the owner's, run by hand to set up a cloud's cost guard
 var ownTraps = map[string]bool{
 	"groundtruth/run.sh":             true,
 	"groundtruth/catalog/catalog.sh": true,
@@ -209,7 +218,7 @@ func callBefore(name, src string) string {
 		return err.Error()
 	}
 	for _, c := range calls {
-		if c.Func == "" && (len(bounds) == 0 || c.Offset < bounds[0]) {
+		if c.Func == "" && (len(bounds) == 0 || c.Offset < bounds[0]) && (c.Dynamic == "" || allowed(c) == "") {
 			return c.Word + " " + c.Src
 		}
 	}
@@ -323,7 +332,10 @@ func guarded(c cliCall) string {
 		}
 	}
 	if c.Dynamic != "" {
-		return c.Dynamic + ", use e2e_timed"
+		if allowed(c) != "" {
+			return ""
+		}
+		return c.Dynamic + ", use e2e_timed or list the site in dynamicSites"
 	}
 	if c.Child != "" {
 		for _, l := range in {
@@ -352,6 +364,31 @@ func guarded(c cliCall) string {
 	}
 	if c.Background {
 		return "a background function call hides the program's id, use command in front"
+	}
+	return c.Unbound
+}
+
+// dynamicSite is a command the scan cant read that the rules let through: the script it is in, the start of its words and why
+type dynamicSite struct{ file, src, why string }
+
+// dynamicSites are the only commands the scan cant read that the rules let through, each for its reason
+var dynamicSites = []dynamicSite{
+	{"*", `"$setdrift" `, "the setdrift binary under test, never a cloud CLI"},
+	{"groundtruth/lib/*", `"$gt" `, "the ground-truth comparer binary the run builds, never a cloud CLI"},
+	{"groundtruth/lib/kube.sh", `"$fn" `, "a probe_ function of probe-<cloud>.sh, sourced the line before, scanned on its own"},
+	{"*", `source "$E2E_STEPS"`, "a *-steps.sh of this folder, scanned on its own, sourced after e2e_bound_clis"},
+	{"restore.sh", `$line`, "a RESTORE.md line eval runs in the script's shell, whose kubectl and helm are e2e_bound_clis's"},
+	{"kind-restore-steps.sh", `$line`, "a RESTORE.md line eval runs in the script's shell, whose kubectl and helm are e2e_bound_clis's"},
+	{"kind-dns-operators.sh", `$block`, "a RESTORE.md block, its bash -c run whole under e2e_timed"},
+	{"drift-harness/drift-harness.sh", `$DH_FINDINGS_CMD `, "the owner's findings hook, a local program, never a cloud CLI"},
+}
+
+// allowed returns why dynamicSites lets a dynamic call through, empty when it doesnt
+func allowed(c cliCall) string {
+	for _, d := range dynamicSites {
+		if ok, _ := filepath.Match(d.file, c.File); (ok || d.file == "*") && strings.HasPrefix(c.Src, d.src) {
+			return d.why
+		}
 	}
 	return ""
 }
@@ -526,6 +563,127 @@ func TestScanFixesReviewRows(t *testing.T) {
 		if got := flagged(t, c.src); (got != "") != c.want {
 			t.Errorf("rules on %q: %q, want refused %v", c.src, got, c.want)
 		}
+	}
+}
+
+// failClosedRows are the eighth review's probes, each a command the scan couldnt read or a runner it couldnt parse and so skipped, which the
+// rules must now refuse, and the shapes near them they must still let through
+var failClosedRows = []struct {
+	src  string
+	want bool
+}{
+	// a command word that isnt a literal
+	{`cmd="aws s3 ls"; $cmd`, true},
+	{`"${cmd[@]}"`, true},
+	{`cmd=(aws s3 ls); "${cmd[@]}"`, true},
+	{`c=$(get_cli); $c s3 ls`, true},
+	{`"$1" s3 ls`, true},
+	// a script that isnt a literal, in sh -c, eval, a here-string, a pipe or source
+	{`cmd="aws s3 ls"; sh -c "$cmd"`, true},
+	{`sh -c "$cmd"`, true},
+	{`cmd="aws s3 ls"; eval "$cmd"`, true},
+	{`eval "$cmd"`, true},
+	{`cmd="aws s3 ls"; bash <<<"$cmd"`, true},
+	{`cmd="aws s3 ls"; echo "$cmd" | bash`, true},
+	{`source <(sed 's/^# //' plan.txt)`, true},
+	{`source "$plan"`, true},
+	// a trap's command, and a function that hands its arguments to a runner or a shell
+	{`trap 'env aws s3 ls' EXIT`, true},
+	{`trap "sudo kubectl delete ns shop" EXIT`, true},
+	{`run(){ env "$@"; }; run aws s3 ls`, true},
+	{`run(){ local c=$1; shift; exec "$c" "$@"; }; run aws s3 ls`, true},
+	{`f(){ bash -c "$1"; }; f "aws s3 ls"`, true},
+	// a runner's flags in any spelling, and runners the scan doesnt follow
+	{`names | xargs -0n 1 aws s3 rm`, true},
+	{`sudo -nu root aws s3 ls`, true},
+	{`sudo --user root aws s3 ls`, true},
+	{`sudo --user=root kubectl get ns`, true},
+	{`nice --bogus kubectl get ns`, true},
+	{`strace -f kubectl get ns`, true},
+	{`alias k=kubectl`, true},
+	{`busybox sh -c "kubectl get ns"`, true},
+	{`su -c "aws s3 ls" shop`, true},
+	{`su shop -c "gcloud info"`, true},
+	{`watch 'kubectl get pods'`, true},
+	{`watch -x kubectl get pods`, true},
+	{`printf kubectl | xargs -I{} {} get ns`, true},
+	{`unset -f kubectl; kubectl get ns`, true},
+	// what they must still let through
+	{`trap cleanup EXIT`, false},
+	{`trap - EXIT`, false},
+	{`trap '' INT TERM`, false},
+	{`trap 'rm -rf "$work"' EXIT`, false},
+	{`cmd=jq; "$cmd" .items`, false},
+	{`source "$here/e2e-lib.sh"`, false},
+	{`source "$here/fixture-$cloud.sh"`, false},
+	{`watch -n 5 'echo shop'`, false},
+	{`su -c "echo shop" shop`, false},
+	{`busybox echo kubectl`, false},
+	{`names | xargs -0n 1 echo kubectl`, false},
+	{`e2e_timed "$cli" s3 ls`, false},
+	{`quiet(){ "$@"; }; quiet kubectl get ns`, false},
+	{`run(){ local c=$1; shift; "$c" "$@"; }; run kubectl get ns`, false},
+	{`f(){ bash -c "$1"; }; f "timeout 30 aws s3 ls"`, false},
+}
+
+// TestScanFailsClosed checks the rules on failClosedRows
+func TestScanFailsClosed(t *testing.T) {
+	for _, c := range failClosedRows {
+		if got := flagged(t, c.src); (got != "") != c.want {
+			t.Errorf("rules on %q: %q, want refused %v", c.src, got, c.want)
+		}
+	}
+}
+
+// TestBareCallsNeedABinding checks a bare call passes only in a script a bound run sources, as the eighth review found sweep.sh's gcloud delete
+// passed though groundtruth/run.sh never ran e2e_bound_clis
+func TestBareCallsNeedABinding(t *testing.T) {
+	for _, c := range []struct {
+		bind string
+		want bool
+	}{{"", true}, {"e2e_bound_clis 600\n", false}} {
+		dir := t.TempDir()
+		run, lib := filepath.Join(dir, "run.sh"), filepath.Join(dir, "lib", "sweep.sh")
+		if err := os.MkdirAll(filepath.Dir(lib), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		src := "set -euo pipefail\nhere=$(dirname \"$0\")\nsource \"$here/lib/sweep.sh\"\n" + c.bind + "gt_sweep\n"
+		if err := os.WriteFile(run, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(lib, []byte("gt_sweep() {\n  gcloud compute disks delete shop --quiet\n}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := newCLIScan([]string{run, lib})
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls, _, err := s.file(lib)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		for _, k := range calls {
+			if why := guarded(k); why != "" {
+				got = why
+			}
+		}
+		if (got != "") != c.want {
+			t.Errorf("sweep.sh's gcloud delete with the run binding %q: %q, want refused %v", c.bind, got, c.want)
+		}
+	}
+}
+
+// TestLockTrapExemptsOneLine checks kube.sh's exemption covers its lock trap only, a second EXIT trap in it is refused
+func TestLockTrapExemptsOneLine(t *testing.T) {
+	raw := regexp.MustCompile(`(?m)^\s*trap +[^-].* EXIT\b`)
+	f := "groundtruth/lib/kube.sh"
+	s := read(t, f)
+	if m := raw.FindString(trapText(t, f, s)); m != "" {
+		t.Errorf("%s has an EXIT trap past its lock trap: %q", f, m)
+	}
+	if raw.FindString(trapText(t, f, s+"trap cleanup EXIT\n")) == "" {
+		t.Errorf("a second EXIT trap in %s passes the trap rules", f)
 	}
 }
 
