@@ -35,7 +35,25 @@ func (t *translator) volumeAttributesClass(p *Patch, ref string, o *unstructured
 		s.Performance, d.Performance = src.Performance.ForAttributes(), tt.Performance.ForAttributes()
 		asSrc, asTgt = &s, &d
 		iops, thr, _ := perfOf(asSrc, params)
-		why = t.carry(ref, asSrc, asTgt, params, newParams, iops, thr)
+		// the claims naming it, of every StorageClass, whose smallest its values must fit
+		var claims []claimAt
+		for _, cs := range t.claimGi {
+			for _, ca := range cs {
+				if ca.vac == o.GetName() {
+					claims = append(claims, ca)
+				}
+			}
+		}
+		var cut []string
+		why, cut = t.carry(ref, asSrc, asTgt, params, newParams, iops, thr, claims, true)
+		// checking if its values don't fit the claims naming it, if so it's the below-source decision with no default, below-source writes what they take
+		if len(cut) > 0 {
+			what := fmt.Sprintf("%s is written for %s's %s class, which takes less than it sets, %s. below-source writes that, and you set the rest by hand, or a larger claim", ref, t.tgt.Name, tt.Tier, strings.Join(cut, "; "))
+			if t.decide(Decision{Feature: "storage-floor/" + "VolumeAttributesClass/" + o.GetName(), What: what, Options: []string{BelowSource}, Basis: Fingerprint(o.Object)}) == "" {
+				return
+			}
+			why = append(why, "written below the source's performance, as decided")
+		}
 	}
 	// checking if the target's class may come out as a disk type that takes none of them, if so its claims there would stay Pending, and it's a decision with no default
 	// as-is writes the class with them, leave-out takes it out as below, its claims getting their StorageClass's performance
@@ -72,6 +90,11 @@ func (t *translator) volumeAttributesClass(p *Patch, ref string, o *unstructured
 	if len(dropped) > 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s's settings %s don't carry over to %s: the claims' StorageClass sets the disk type there", ref, strings.Join(dropped, ", "), t.tgt.Name))
 	}
+	// recording what it sets on the target, for the claims naming it, which vacSetsBoth in translate.go reads
+	if t.vacSets == nil {
+		t.vacSets = map[string]vacSet{}
+	}
+	t.vacSets[o.GetName()] = vacSet{iops: newParams[asTgt.Performance.IOPS] != nil, thr: asTgt.Performance.Throughput != "" && newParams[asTgt.Performance.Throughput] != nil}
 	p.Ops = append(p.Ops, Op{Op: "replace", Path: "/driverName", Value: tt.Class.Provisioner}, Op{Op: "replace", Path: "/parameters", Value: newParams})
 	p.Why = append(p.Why, fmt.Sprintf("driver %s becomes %s, %s's %s driver, so the claims naming it provision", drv, tt.Class.Provisioner, t.tgt.Name, tt.Tier))
 	p.Why = append(p.Why, why...)

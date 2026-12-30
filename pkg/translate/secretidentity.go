@@ -169,13 +169,14 @@ func (t *translator) sourceCloud(objs []*unstructured.Unstructured, sa string) (
 }
 
 // credentialRef tells if a spec names a Secret holding credentials, a secretRef or a key ending in SecretRef at any depth, so its store doesn't run as the controller's identity
-// a TLS client certificate or a CA isn't a credential the provider signs in with, so tls and caProvider aren't looked in: Vault's tls.certSecretRef and keySecretRef only set up the connection,
+// a TLS client certificate isn't a credential the provider signs in with, so tls isn't looked in: Vault's tls.certSecretRef and keySecretRef only set up the connection,
 // external-secrets/external-secrets@v3.0.0 apis/externalsecrets/v1/secretstore_vault_types.go:67-77 and 104-117, and Vault's auth.iam with neither jwt nor secretRef still signs as the controller's pod, providers/v1/vault/auth_iam.go:91-94
+// a caProvider needs no skip, it names its CA by type, name, key and namespace, none a secretRef, apis/externalsecrets/v1/secretstore_types.go CAProvider
 func credentialRef(v any) bool {
 	switch v := v.(type) {
 	case map[string]any:
 		for k, it := range v {
-			if k == "tls" || k == "caProvider" {
+			if k == "tls" {
 				continue
 			}
 			if k == "secretRef" || strings.HasSuffix(k, "SecretRef") || credentialRef(it) {

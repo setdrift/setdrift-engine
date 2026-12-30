@@ -83,7 +83,8 @@ func TestKeptClassNameNotForeign(t *testing.T) {
 func checkKeptClass(t *testing.T, m *capability.Map, name, provisioner string, from, to platform.Distribution) {
 	t.Helper()
 	objs := classAndClaim(t, name, provisioner)
-	// standard-rwo's pd-standard class without type is Standard HDD on AKS, whose "up to" figures SetDrift can't say hold it, so it's decided below-source, TestSizeFloorProbes asks it
+	// the class here names no type, so it's the driver's default, pd-standard, not the real standard-rwo's pd-balanced, and pd-standard is Standard HDD on AKS,
+	// whose "up to" figures SetDrift can't say hold it, so it's decided below-source, TestSizeFloorProbes asks it
 	floor := []Decision{{Feature: "storage-floor/" + name, Choose: BelowSource}}
 	r, err := Translate(objs, from, to, m, floor, Source{Region: "us-east-2"})
 	if err != nil {

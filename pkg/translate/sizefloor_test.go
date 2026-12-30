@@ -36,7 +36,7 @@ func TestSizeFloorProbes(t *testing.T) {
 		sizes    []string
 		ask      string
 	}{
-		{"pd-ssd 500Gi to Premium SSD", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd}", platform.GKE, platform.AKS, false, []string{"500Gi"}, "at 500 GiB it gives 2300 IOPS and 150 MB/s where the source gives 15000 IOPS and 251 MB/s"},
+		{"pd-ssd 500Gi to Premium SSD", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd}", platform.GKE, platform.AKS, false, []string{"500Gi"}, "at 500 GiB it gives 2300 IOPS and 150 MB/s where the source gives 21000 IOPS and 503 MB/s"},
 		{"io2 16000 to pd-ssd 100Gi", "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"16000\"}", platform.EKS, platform.GKE, true, []string{"100Gi"}, "at 100 GiB it gives 3000 IOPS and 50 MB/s where the source gives 16000 IOPS"},
 		// gp3 is raised to hold them, see TestSizeFloorRaises
 		{"Premium ZRS 2Ti to gp3", "provisioner: disk.csi.azure.com\nparameters: {skuName: Premium_ZRS}", platform.AKS, platform.EKS, true, []string{"2Ti"}, ""},
@@ -46,11 +46,16 @@ func TestSizeFloorProbes(t *testing.T) {
 		// Standard SSD and HDD give "up to" their figures, so on the target SetDrift can't say they hold anything
 		{"st1 to Standard HDD", "provisioner: ebs.csi.aws.com\nparameters: {type: st1}", platform.EKS, platform.AKS, false, []string{"1Ti"}, "at 1024 GiB it gives performance SetDrift doesn't know where the source gives 500 IOPS and 41 MB/s"},
 		// pd-standard writes at 1.5 IOPS a GiB, its reads' 0.75, so a 1 TiB disk's 1,536 is the source's, more than st1's 500, which counts the reads on the target
-		{"pd-standard to st1", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-standard}", platform.GKE, platform.EKS, false, []string{"1Ti"}, "at 1024 GiB it gives 500 IOPS and 41 MB/s where the source gives 1536 IOPS and 127 MB/s"},
-		// pd-standard's 15,000 write IOPS at most, reached at 10,000 GiB
-		{"pd-standard writes capped", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-standard}", platform.GKE, platform.EKS, false, []string{"12000Gi"}, "where the source gives 15000 IOPS"},
-		// pd-balanced's 3,000 IOPS and 140 MiB/s baseline is shared by the instance's disks, so a 1 GiB disk is sure only of its 6 IOPS, which gp3 holds
-		{"standard-rwo 1Gi to gp3", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced}", platform.GKE, platform.EKS, false, []string{"1Gi"}, ""},
+		{"pd-standard to st1", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-standard}", platform.GKE, platform.EKS, false, []string{"1Ti"}, "at 1024 GiB it gives 500 IOPS and 41 MB/s where the source gives 1536 IOPS and 128 MB/s"},
+		// pd-standard's 15,000 write IOPS at most, reached at 10,000 GiB, and its reads' 1,200 MiB/s at most, 1,440 at 0.12 a GiB, not its writes' 400
+		{"pd-standard writes capped", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-standard}", platform.GKE, platform.EKS, false, []string{"12000Gi"}, "where the source gives 15000 IOPS and 1258 MB/s"},
+		// pd-balanced's 3,000 IOPS and 140 MiB/s baseline, shared by the instance's disks, counts on the source as what a disk may have had, so a 1 GiB disk's 3,006 IOPS are more than gp3's 3,000,
+		// which a 1 GiB gp3 can't be raised to, it takes 500 IOPS a GiB, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29
+		{"standard-rwo 1Gi to gp3", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced}", platform.GKE, platform.EKS, false, []string{"1Gi"}, "at 1 GiB it gives 3000 IOPS and 131 MB/s where the source gives 3006 IOPS and 147 MB/s"},
+		// a 10 GiB pd-balanced may have had 3,060 IOPS and 142.8 MiB/s, a P3 gives 120 and 25 MB/s
+		{"pd-balanced 10Gi to Premium SSD", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced}", platform.GKE, platform.AKS, false, []string{"10Gi"}, "at 10 GiB it gives 120 IOPS and 25 MB/s where the source gives 3060 IOPS and 149 MB/s"},
+		// pd-ssd's baseline of 6,000 IOPS and 240 MiB/s, 6,300 and 244.8 at 10 GiB
+		{"pd-ssd 10Gi to Premium SSD", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd}", platform.GKE, platform.AKS, false, []string{"10Gi"}, "where the source gives 6300 IOPS and 256 MB/s"},
 		{"a claim above Premium SSD's table", "provisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS}", platform.AKS, platform.EKS, true, []string{"40000Gi"}, "at 40000 GiB it gives 3000 IOPS and 131 MB/s where the source gives performance SetDrift doesn't know"},
 		// its throughput there isn't known, so the IOPS alone are said
 		{"gp2 between 170 and 334 GiB", "provisioner: ebs.csi.aws.com\nparameters: {type: gp2}", platform.EKS, platform.AKS, true, []string{"250Gi"}, "where the source gives 750 IOPS. A disk"},
@@ -233,14 +238,16 @@ func TestSizeFloorRaises(t *testing.T) {
 		iopsK, thrK string
 		iops, thr   any
 	}{
-		// pd-balanced at 1,000 GiB gives 6,000 IOPS and 280 MiB/s, its smaller claim taking them too
-		{"pd-balanced to gp3", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced}", platform.GKE, platform.EKS, []string{"100Gi", "1000Gi"}, "iops", "throughput", "6000", "280"},
-		// 480 MiB/s is 503.3 MB/s, rounded up
-		{"pd-ssd to Premium SSD v2", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd}", platform.GKE, platform.AKS, []string{"1000Gi"}, "DiskIOPSReadWrite", "DiskMBpsReadWrite", "30000", "504"},
+		// pd-balanced at 1,000 GiB gives its shared 3,000 IOPS and 140 MiB/s and 6,000 and 280 by size, its smaller claim taking them too
+		{"pd-balanced to gp3", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced}", platform.GKE, platform.EKS, []string{"100Gi", "1000Gi"}, "iops", "throughput", "9000", "420"},
+		// 6,000 and 30,000 IOPS, 240 and 480 MiB/s, 720 MiB/s is 754.98 MB/s, rounded up
+		{"pd-ssd to Premium SSD v2", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd}", platform.GKE, platform.AKS, []string{"1000Gi"}, "DiskIOPSReadWrite", "DiskMBpsReadWrite", "36000", "755"},
+		// a 7 GiB pd-balanced's 3,042 IOPS and 141.96 MiB/s, 149 MB/s, a 7 GiB Premium SSD v2 takes, above Azure's 6 GiB
+		{"pd-balanced 7Gi to Premium SSD v2", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced}", platform.GKE, platform.AKS, []string{"7Gi"}, "DiskIOPSReadWrite", "DiskMBpsReadWrite", "3042", "149"},
 		// P50's 7,500 IOPS and 250 MB/s, 239 MiB/s
 		{"Premium ZRS 2Ti to gp3", "provisioner: disk.csi.azure.com\nparameters: {skuName: Premium_ZRS}", platform.AKS, platform.EKS, []string{"2Ti"}, "iops", "throughput", "7500", "239"},
-		// pd-balanced at 5,000 GiB gives 30,000 IOPS and its most, 1,200 MiB/s
-		{"pd-balanced at its throughput's most", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced}", platform.GKE, platform.EKS, []string{"5000Gi"}, "iops", "throughput", "30000", "1200"},
+		// pd-balanced at 5,000 GiB gives 33,000 IOPS and its most, 1,200 MiB/s
+		{"pd-balanced at its throughput's most", "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced}", platform.GKE, platform.EKS, []string{"5000Gi"}, "iops", "throughput", "33000", "1200"},
 		// gp2's 9,000 IOPS at 3,000 GiB and 250 MiB/s
 		{"gp2 to Premium SSD v2", "provisioner: ebs.csi.aws.com\nparameters: {type: gp2}", platform.EKS, platform.AKS, []string{"3000Gi"}, "DiskIOPSReadWrite", "DiskMBpsReadWrite", "9000", "263"},
 	} {
@@ -297,6 +304,187 @@ func TestRaiseLimits(t *testing.T) {
 		tr.raise(srcTr, src, tt, map[string]string{"type": "slow"}, map[string]string{"type": "gp3"}, newParams, []claimAt{{gi: c.gi}}, nil)
 		if newParams["iops"] != c.iops || newParams["throughput"] != c.out {
 			t.Errorf("%s: %+v", c.name, newParams)
+		}
+	}
+}
+
+// check that a class raised to Premium SSD v2 for a claim of 6 GiB or less isn't, Azure's rates applying only "After 6 GiB", so it's asked with no default, and the reason says a smaller claim made later may be refused
+// https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssd-v2-performance read 2026-12-29
+func TestRaiseAboveSixGiB(t *testing.T) {
+	class := "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced}"
+	// a 6 GiB pd-balanced's 3,036 IOPS and 142 MiB/s, 148 MB/s, are above the 3,000 and 125 a 6 GiB Premium SSD v2 takes
+	if d := floorCase(t, class, platform.GKE, platform.AKS, zonal(platform.AKS), "6Gi"); d == nil || d.Default != "" || !strings.Contains(d.What, "at 6 GiB it gives 3000 IOPS and 125 MB/s where the source gives 3036 IOPS and 148 MB/s") {
+		t.Errorf("6Gi %+v", d)
+	}
+	// pd-ssd at 1,000 GiB raised, a 5 GiB claim beside it isn't
+	if d := floorCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd}", platform.GKE, platform.AKS, zonal(platform.AKS), "5Gi", "1000Gi"); d == nil || !strings.Contains(d.What, "at 1000 GiB it gives 3000 IOPS and 125 MB/s") {
+		t.Errorf("5Gi and 1000Gi %+v", d)
+	}
+	_, r := raised(t, class, platform.GKE, platform.AKS, "7Gi")
+	if p := patchFor(r, "StorageClass", "fast"); !strings.Contains(strings.Join(p.Why, "\n"), "A smaller claim made later on AKS may be refused: a disk below 7 GiB doesn't take them") {
+		t.Errorf("reason %v", p.Why)
+	}
+}
+
+// check that carried IOPS and throughput are made ones the class's smallest claim takes on gp3 and Premium SSD v2, the IOPS raised for the throughput's 0.25 an IOPS,
+// and asked with no default where they can't be, below 7 GiB, above 500 IOPS a GiB, or with a claim of a size SetDrift can't read
+// https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssd-v2-performance read 2026-12-29
+func TestCarryFits(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		class     string
+		size      string
+		iops, thr any
+		ask       string
+	}{
+		// 700 MiB/s is 735 MB/s, which a 4 GiB Premium SSD v2 doesn't take, so its 125 is written and asked
+		{"gp3 700 at 4Gi", "provisioner: ebs.csi.aws.com\nparameters: {type: gp3, throughput: \"700\"}", "4Gi", "3000", "125", "at 4 GiB, its smallest claim, it takes 3000 IOPS and 125 MB/s where the source's class sets 3000 IOPS and 735 MB/s"},
+		{"gp3 700 at 7Gi", "provisioner: ebs.csi.aws.com\nparameters: {type: gp3, throughput: \"700\"}", "7Gi", "3000", "735", ""},
+		// 1,000 MiB/s is 1,049 MB/s, which needs 4,196 IOPS, and a 7 GiB disk takes 3,500, so 875 MB/s
+		{"gp3 1000 at 7Gi", "provisioner: ebs.csi.aws.com\nparameters: {type: gp3, throughput: \"1000\"}", "7Gi", "3500", "875", "at 7 GiB, its smallest claim, it takes 3500 IOPS and 875 MB/s where the source's class sets 3000 IOPS and 1049 MB/s"},
+		// gp2's 128 MiB/s up to 170 GiB, 135 MB/s, which a 5 GiB Premium SSD v2 doesn't take
+		{"gp2 at 5Gi", "provisioner: ebs.csi.aws.com\nparameters: {type: gp2}", "5Gi", "3000", "125", "at 5 GiB it gives 3000 IOPS and 125 MB/s where the source gives 100 IOPS and 134 MB/s"},
+		// 750 MiB/s is 787 MB/s, which needs 3,148 IOPS at 0.25 MB/s an IOPS
+		{"gp3 750 raises IOPS", "provisioner: ebs.csi.aws.com\nparameters: {type: gp3, throughput: \"750\"}", "100Gi", "3148", "787", ""},
+		// a 10 GiB Premium SSD v2 takes 5,000 IOPS
+		{"io2 10000 at 10Gi", "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"10000\"}", "10Gi", "5000", "125", "at 10 GiB, its smallest claim, it takes 5000 IOPS and 125 MB/s where the source's class sets 10000 IOPS"},
+		{"io2 10000 at 20Gi", "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"10000\"}", "20Gi", "10000", "125", ""},
+		{"a size SetDrift can't read", "provisioner: ebs.csi.aws.com\nparameters: {type: gp3, iops: \"6000\"}", "lots", "6000", "125", "with a claim of a size SetDrift can't read, which may be smaller than the 12 GiB a disk needs"},
+	} {
+		objs := []*unstructured.Unstructured{
+			u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\n"+c.class),
+			u(t, "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\nspec: {storageClassName: fast, resources: {requests: {storage: \""+c.size+"\"}}}"),
+		}
+		r, err := Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{Profile: zonal(platform.AKS)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := decisionOf(r, "storage-floor/fast")
+		switch {
+		case c.ask == "" && d != nil:
+			t.Errorf("%s: asked %s", c.name, d.What)
+		case c.ask != "" && (d == nil || d.Default != "" || !strings.Contains(d.What, c.ask)):
+			t.Errorf("%s: decision %+v", c.name, d)
+		}
+		// with it decided, the values written are ones the claim takes
+		r, _ = Translate(objs, platform.EKS, platform.AKS, load(t), []Decision{{Feature: "storage-floor/fast", Choose: BelowSource}}, Source{Profile: zonal(platform.AKS)})
+		p := patchFor(r, "StorageClass", "fast")
+		if p == nil || opAt(p, "/parameters") == nil {
+			t.Fatalf("%s: patch %+v", c.name, p)
+		}
+		params := opAt(p, "/parameters").Value.(map[string]any)
+		if params["DiskIOPSReadWrite"] != c.iops || params["DiskMBpsReadWrite"] != c.thr {
+			t.Errorf("%s: %+v", c.name, params)
+		}
+	}
+}
+
+// check that a claim naming a VolumeAttributesClass counts toward the smallest claim raise fits, unless its attributes class sets both IOPS and throughput and is kept,
+// gp2 at 3,000 GiB is 9,000 IOPS and 250 MiB/s, which a 7 GiB Premium SSD v2 doesn't take, it takes 3,500 IOPS
+func TestRaiseCountsVACClaims(t *testing.T) {
+	for _, c := range []struct {
+		name, vac string
+		raised    bool
+	}{
+		{"sets IOPS alone", "{iops: \"3500\"}", false},
+		{"sets both", "{iops: \"3500\", throughput: \"130\"}", true},
+		// within Premium SSD v2's own 3,000 and 125 MB/s, so it's left out, as decided, and its claim gets the StorageClass's
+		{"sets both, left out", "{iops: \"3000\", throughput: \"100\"}", false},
+		// 3,000 IOPS is the baseline, so only its 125 MiB/s, 132 MB/s, is written, and the claim's IOPS are the StorageClass's
+		{"sets both, IOPS within the baseline", "{iops: \"3000\", throughput: \"125\"}", false},
+	} {
+		objs := []*unstructured.Unstructured{
+			u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: ebs.csi.aws.com\nparameters: {type: gp2}"),
+			u(t, "apiVersion: storage.k8s.io/v1\nkind: VolumeAttributesClass\nmetadata: {name: tuned}\ndriverName: ebs.csi.aws.com\nparameters: "+c.vac),
+			u(t, "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: big, namespace: shop}\nspec: {storageClassName: fast, resources: {requests: {storage: 3000Gi}}}"),
+			u(t, "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: small, namespace: shop}\nspec: {storageClassName: fast, volumeAttributesClassName: tuned, resources: {requests: {storage: 7Gi}}}"),
+		}
+		r, err := Translate(objs, platform.EKS, platform.AKS, load(t), []Decision{{Feature: "storage-floor/VolumeAttributesClass/tuned", Choose: BelowSource}}, Source{Profile: zonal(platform.AKS)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := patchFor(r, "StorageClass", "fast")
+		params := opAt(p, "/parameters").Value.(map[string]any)
+		d := decisionOf(r, "storage-floor/fast")
+		if c.raised && (params["DiskIOPSReadWrite"] != "9000" || d != nil) || !c.raised && (params["DiskIOPSReadWrite"] == "9000" || d == nil || d.Default != "") {
+			t.Errorf("%s: %+v %+v", c.name, params, d)
+		}
+	}
+}
+
+// check that a claim naming no class counts for every class the source marks default, by either the annotation or its beta name, which Kubernetes still honors
+// a 257 GiB P20's 150 MB/s raises both to 144 MiB/s
+func TestSizeFloorSeveralDefaults(t *testing.T) {
+	objs := []*unstructured.Unstructured{
+		u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast, annotations: {storageclass.kubernetes.io/is-default-class: \"true\"}}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS}"),
+		u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: older, annotations: {storageclass.beta.kubernetes.io/is-default-class: \"true\"}}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS}"),
+		u(t, "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\nspec: {resources: {requests: {storage: 257Gi}}}"),
+	}
+	r, err := Translate(objs, platform.AKS, platform.EKS, load(t), nil, Source{Profile: zonal(platform.EKS)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"fast", "older"} {
+		p := patchFor(r, "StorageClass", name)
+		if p == nil || opAt(p, "/parameters").Value.(map[string]any)["throughput"] != "144" {
+			t.Errorf("%s: patch %+v", name, p)
+		}
+	}
+}
+
+// check that gp2's 128 MiB/s up to 170 GiB, which AWS gives as its maximum, counts on the source and isn't known on the target, its IOPS known on both
+// https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html#gp2-performance read 2026-12-29
+func TestGP2ThroughputUpTo(t *testing.T) {
+	eks := load(t).For(platform.EKS)
+	tier := &capability.StorageTier{Tier: "general-ssd", Parameter: "type"}
+	params := map[string]string{"type": "gp2"}
+	if src := gives(&eks.Translate, tier, params, 100, false); !src.thrOK || src.thr != 128<<20 || src.iops != 300 {
+		t.Errorf("as the source %+v", src)
+	}
+	if tgt := gives(&eks.Translate, tier, params, 100, true); tgt.thrOK || !tgt.iopsOK || tgt.iops != 300 {
+		t.Errorf("as the target %+v", tgt)
+	}
+	if tgt := gives(&eks.Translate, tier, params, 400, true); !tgt.thrOK || tgt.thr != 250<<20 {
+		t.Errorf("at 400 GiB as the target %+v", tgt)
+	}
+}
+
+// check that a VolumeAttributesClass's carried IOPS are fitted to the claims naming it, and one setting only throughput keeps its claims' StorageClass's IOPS, asked when they may be too few
+// a 10 GiB Premium SSD v2 takes 5,000 IOPS, and 750 MiB/s, 787 MB/s, needs 3,148 IOPS at 0.25 MB/s an IOPS
+func TestVACCarryFits(t *testing.T) {
+	for _, c := range []struct {
+		name, vac string
+		iops, thr any
+		ask       string
+	}{
+		{"IOPS above the claim's", "{iops: \"10000\"}", "5000", nil, "at 10 GiB, its smallest claim, it takes 5000 IOPS and 125 MB/s where the source's class sets 10000 IOPS"},
+		{"throughput alone", "{throughput: \"750\"}", nil, "787", "needs more than 3000 IOPS"},
+		{"throughput within the baseline's", "{throughput: \"700\"}", nil, "735", ""},
+	} {
+		objs := []*unstructured.Unstructured{
+			u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: ebs.csi.aws.com\nparameters: {type: gp3}"),
+			u(t, "apiVersion: storage.k8s.io/v1\nkind: VolumeAttributesClass\nmetadata: {name: tuned}\ndriverName: ebs.csi.aws.com\nparameters: "+c.vac),
+			u(t, "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\nspec: {storageClassName: fast, volumeAttributesClassName: tuned, resources: {requests: {storage: 10Gi}}}"),
+		}
+		r, err := Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{Profile: zonal(platform.AKS)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := decisionOf(r, "storage-floor/VolumeAttributesClass/tuned")
+		switch {
+		case c.ask == "" && d != nil:
+			t.Errorf("%s: asked %s", c.name, d.What)
+		case c.ask != "" && (d == nil || d.Default != "" || !strings.Contains(d.What, c.ask)):
+			t.Errorf("%s: decision %+v", c.name, d)
+		}
+		r, _ = Translate(objs, platform.EKS, platform.AKS, load(t), []Decision{{Feature: "storage-floor/VolumeAttributesClass/tuned", Choose: BelowSource}, {Feature: "storage-floor/fast", Choose: BelowSource}}, Source{Profile: zonal(platform.AKS)})
+		p := patchFor(r, "VolumeAttributesClass", "tuned")
+		if p == nil || opAt(p, "/parameters") == nil {
+			t.Fatalf("%s: patch %+v", c.name, p)
+		}
+		params := opAt(p, "/parameters").Value.(map[string]any)
+		if params["DiskIOPSReadWrite"] != c.iops || params["DiskMBpsReadWrite"] != c.thr {
+			t.Errorf("%s: %+v", c.name, params)
 		}
 	}
 }

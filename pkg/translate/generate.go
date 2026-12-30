@@ -19,6 +19,9 @@ import (
 // defaultClassAnnotation marks a cluster's default StorageClass, which a translation to another platform takes off
 const defaultClassAnnotation = "storageclass.kubernetes.io/is-default-class"
 
+// betaDefaultClassAnnotation is the beta name of the same mark, which Kubernetes still reads as default, k8s.io/kubernetes pkg/volume/util/storageclass.go IsDefaultAnnotation
+const betaDefaultClassAnnotation = "storageclass.beta.kubernetes.io/is-default-class"
+
 // ProfileFor takes an export's objects, the platform the profile is for, its name and region, and gives back a target profile of the cluster
 // for the export's own platform its objects part holds what each object loses on a trip to another platform
 // for another platform it holds the classes an earlier version of SetDrift recorded for that platform, read once from the export's setdrift.io/source-class records
