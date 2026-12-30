@@ -66,8 +66,9 @@ func syntheticCluster(size int) ([]*resource.Object, int) {
 
 // check that the redactor gets through a synthetic cluster of about 50 MB within the budget SETDRIFT_SPEED_BUDGET gives, in seconds
 // it runs only when SETDRIFT_SPEED_BUDGET is set, the time depends on the machine
-// the redactor gets three tries, each on a fresh copy of the cluster, and the fastest counts, as the fastest is the least disturbed by other work on the machine
-// one try within the budget shows the redactor can do it, a slower redactor misses it on every try
+// a try counts the CPU time the process used, which other work on a busy machine doesnt add to, and wall-clock time only where theres no CPU time to go by, invoking cpuTime, its defined in cputime_unix_test.go
+// run on one core, as the gate runs it, the CPU time is the time one core takes, so the budget means what it did
+// the redactor gets three tries, each on a fresh copy of the cluster, and the fastest counts, one try within the budget shows the redactor can do it, a slower redactor misses it on every try
 func TestSpeedBudget(t *testing.T) {
 	budget := os.Getenv("SETDRIFT_SPEED_BUDGET")
 	// checking if a budget was given, if not the test is skipped
@@ -82,14 +83,18 @@ func TestSpeedBudget(t *testing.T) {
 	for try := range 3 {
 		objs, total := syntheticCluster(50 << 20)
 		runtime.GC()
-		start := time.Now()
+		start, cpu := time.Now(), cpuTime()
 		// invoking Process on all of them at once, as the pipeline does, its defined in redact.go
 		if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), objs); err != nil {
 			t.Fatal(err)
 		}
-		took := time.Since(start)
+		wall, took := time.Since(start), cpuTime()-cpu
+		// checking if theres CPU time to go by, if not its wall-clock time
+		if took <= 0 {
+			took = wall
+		}
 		best = min(best, took)
-		t.Logf("speed, try %d: %d objects, %.1f MB of values in %.2fs (%.1f MB/s)", try+1, len(objs), float64(total)/(1<<20), took.Seconds(), float64(total)/(1<<20)/took.Seconds())
+		t.Logf("speed, try %d: %d objects, %.1f MB of values in %.2fs of CPU, %.2fs of wall-clock time (%.1f MB/s)", try+1, len(objs), float64(total)/(1<<20), took.Seconds(), wall.Seconds(), float64(total)/(1<<20)/took.Seconds())
 		// checking if anything was redacted, the synthetic cluster holds no secret
 		for _, o := range objs {
 			if len(o.Redactions) > 0 {
