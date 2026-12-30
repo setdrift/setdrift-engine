@@ -28,6 +28,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/agent"
 	"setdrift.io/setdrift-engine/internal/discover"
 	"setdrift.io/setdrift-engine/internal/version"
+	"setdrift.io/setdrift-engine/pkg/cloudread"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
@@ -64,6 +65,11 @@ type options struct {
 	// what each capture leaves out, read into collect.Limits by limits below
 	configMaps                      string
 	excludeNamespaces, excludeKinds []string
+	// cloud turns on the inline cloud read, the rest name the cluster in its cloud, each the chart's cloud.* value
+	cloud                                                    bool
+	cloudProvider, cloudCluster, cloudLocation, cloudProject string
+	cloudResourceGroup                                       string
+	cloudTimeout                                             time.Duration
 }
 
 func main() {
@@ -101,6 +107,13 @@ func main() {
 	fs.StringVar(&o.s3.Region, "s3-region", "", "The bucket's region")
 	fs.StringVar(&o.s3.Endpoint, "s3-endpoint", "", "Endpoint of an S3-compatible store, like MinIO; empty for AWS")
 	fs.BoolVar(&o.s3.PathStyle, "s3-path-style", false, "Use path-style bucket addressing, which most S3-compatible stores need")
+	fs.BoolVar(&o.cloud, "cloud", false, "Read the cloud around the cluster on EKS, AKS or GKE into each snapshot, read-only, through the pod's workload identity")
+	fs.StringVar(&o.cloudProvider, "cloud-provider", "", "The cluster's cloud, with --cloud: aws, azure or gcp")
+	fs.StringVar(&o.cloudCluster, "cloud-cluster", "", "The cluster's name in its cloud, with --cloud")
+	fs.StringVar(&o.cloudLocation, "cloud-location", "", "The cluster's region or zone, with --cloud (default on EKS: the region in the token's issuer)")
+	fs.StringVar(&o.cloudProject, "cloud-project", "", "The GKE cluster's project or the AKS cluster's subscription, with --cloud (default: from the nodes)")
+	fs.StringVar(&o.cloudResourceGroup, "cloud-resource-group", "", "The AKS cluster's resource group, with --cloud")
+	fs.DurationVar(&o.cloudTimeout, "cloud-timeout", cloudread.DefaultTimeout, "Most one cloud read takes; what isn't read by then is reported, and the snapshot goes out on time")
 	showVersion := fs.Bool("version", false, "Print the version and exit")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, pflag.ErrHelp) {
@@ -137,6 +150,11 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	}
 	// invoking limits to read what the captures leave out, its defined below
 	lim, err := limits(o)
+	if err != nil {
+		return err
+	}
+	// invoking cloudReader to check the cloud flags, its defined below
+	cloud, err := cloudReader(o, log)
 	if err != nil {
 		return err
 	}
@@ -204,6 +222,7 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 		Dest:           dest,
 		Changes:        w.Changes,
 		ChangeCapture:  w.Detector,
+		Cloud:          cloud,
 		Settle:         o.settle,
 		Interval:       o.interval,
 		HealthInterval: o.healthInterval,
@@ -249,7 +268,7 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 		defer func() { _ = srv.Close() }()
 	}
 	log.Info("started", "version", version.Version, "destination", dest.Name(), "settle", o.settle.String(), "interval", o.interval.String(),
-		"changeCapture", o.changeCapture, "configmaps", string(lim.ConfigMaps),
+		"changeCapture", o.changeCapture, "cloud", o.cloud, "configmaps", string(lim.ConfigMaps),
 		"excludeNamespaces", strings.Join(lim.ExcludeNamespaces, ","), "excludeKinds", strings.Join(o.excludeKinds, ","))
 	return a.Run(ctx)
 }
@@ -270,6 +289,30 @@ func limits(o options) (collect.Limits, error) {
 		return l, fmt.Errorf("--exclude-kinds: %w", err)
 	}
 	return l, nil
+}
+
+// cloudReader takes the flags and gives back the inline cloud read, nil when --cloud is off
+// the Guarded install reads the cloud in its own reader, which comes in the next release, so a collector refuses --cloud
+func cloudReader(o options, log *slog.Logger) (*cloudread.Inline, error) {
+	if !o.cloud {
+		return nil, nil
+	}
+	switch {
+	case o.destination == "gate":
+		return nil, errors.New("--cloud: cloud reads in the Guarded install come in the next release; the collector never reads the cloud")
+	case o.cloudProvider != cloudread.AWS && o.cloudProvider != cloudread.Azure && o.cloudProvider != cloudread.GCP:
+		return nil, errors.New("--cloud needs --cloud-provider aws, azure or gcp")
+	case o.cloudTimeout <= 0:
+		return nil, errors.New("--cloud-timeout must be more than zero")
+	}
+	r := &cloudread.Inline{Provider: o.cloudProvider, Timeout: o.cloudTimeout, Env: os.Getenv, Log: log,
+		Cluster:   cloudread.Cluster{Name: o.cloudCluster, Location: o.cloudLocation, Project: o.cloudProject, ResourceGroup: o.cloudResourceGroup},
+		Namespace: o.namespace, ServiceAccount: os.Getenv("SERVICE_ACCOUNT")}
+	// checking if snapshots go to S3, if so the agent's own upload is the one write its identity may hold
+	if o.destination == "s3" {
+		r.S3 = cloudread.S3Allow{Bucket: o.s3.Bucket, Prefix: o.s3.Prefix}
+	}
+	return r, nil
 }
 
 // metricsMux serves /metrics only

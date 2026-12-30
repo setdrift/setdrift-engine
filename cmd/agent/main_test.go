@@ -3,7 +3,9 @@
 package main
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"setdrift.io/setdrift-engine/pkg/collect"
 )
@@ -42,6 +44,34 @@ func TestCheckIngestURL(t *testing.T) {
 		}
 		if ok && got[len(got)-1] == '/' {
 			t.Errorf("%q gave %q, with a trailing slash", raw, got)
+		}
+	}
+}
+
+// check that --cloud needs a provider, is refused for a collector, and allows only the agent's own S3 path
+func TestCloudReader(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		o    options
+		err  string
+	}{
+		{name: "off", o: options{}},
+		{name: "no provider", o: options{cloud: true, cloudTimeout: time.Minute}, err: "--cloud-provider aws, azure or gcp"},
+		{name: "collector", o: options{cloud: true, cloudProvider: "aws", destination: "gate", cloudTimeout: time.Minute}, err: "Guarded install"},
+		{name: "no timeout", o: options{cloud: true, cloudProvider: "aws"}, err: "--cloud-timeout"},
+		{name: "aws to s3", o: options{cloud: true, cloudProvider: "aws", destination: "s3", cloudTimeout: time.Minute}},
+	} {
+		c.o.s3.Bucket, c.o.s3.Prefix = "acme-snapshots", "clusters/shop"
+		r, err := cloudReader(c.o, nil)
+		switch {
+		case c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)):
+			t.Errorf("%s: got %v, want %q", c.name, err, c.err)
+		case c.err == "" && err != nil:
+			t.Errorf("%s: %v", c.name, err)
+		case c.name == "off" && r != nil:
+			t.Errorf("off gave a reader")
+		case c.name == "aws to s3" && r.S3.Bucket != "acme-snapshots":
+			t.Errorf("the S3 allowlist is %+v", r.S3)
 		}
 	}
 }

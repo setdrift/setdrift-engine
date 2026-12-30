@@ -19,6 +19,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
+	"setdrift.io/setdrift-engine/pkg/cloudread"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/emit/exportset"
 	"setdrift.io/setdrift-engine/pkg/redact"
@@ -85,6 +86,9 @@ type Agent struct {
 	RBACMode string
 	// Refresh is called before every snapshot, to read and watch types added since, nil skips it
 	Refresh func(ctx context.Context)
+	// Cloud reads the cloud around the cluster into each snapshot, in the Standard install, nil when cloud reads are off
+	// a collector never reads the cloud, its gatekeeper refuses a cloud field
+	Cloud *cloudread.Inline
 	// how long the cluster must be quiet after a change before a snapshot
 	Settle time.Duration
 	// how often a full snapshot is taken whatever changed, at a fixed offset inside the interval per cluster, see timerOffset
@@ -475,6 +479,8 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	}
 	// blanking what the customer reported as secrets before anything is hashed or sealed, reported.go
 	a.blankReported(ctx, s)
+	// invoking cloud to add the cloud read, its defined below
+	a.cloud(ctx, s, trigger)
 	// naming in one finding every API group the agent can't read, with the command that grants them, its defined in unread.go
 	a.mu.Lock()
 	st := a.unread
@@ -594,6 +600,37 @@ func (a *Agent) droppedLocked(id string) {
 // forgetLocked takes a snapshot that left the buffer without being taken, and stops tracking it, lastContent stays as it was, for a caller holding the lock
 func (a *Agent) forgetLocked(id string) {
 	a.pending = slices.DeleteFunc(a.pending, func(p pendingSnapshot) bool { return p.id == id })
+}
+
+// cloud adds the cloud read to a snapshot: live on the first snapshot and one ingest asked for, live on a timed one when the last read is an hour old, and the last read again otherwise
+// with cloud reads off it says so on a cluster the nodes show is EKS, AKS or GKE, and a collector adds nothing, its gatekeeper would refuse the field
+// the read has its own deadline, so it never holds a snapshot up past it
+func (a *Agent) cloud(ctx context.Context, s *snapshotv1alpha1.Snapshot, trigger string) {
+	if a.Collector {
+		return
+	}
+	ids := a.Capturer.ProviderIDs()
+	// checking if cloud reads are off, if so invoking cloudread.Disabled to say so, its defined in pkg/cloudread/inline.go
+	if a.Cloud == nil {
+		cloudread.Disabled(s, ids)
+		return
+	}
+	when := cloudread.Replay
+	// checking what started the snapshot, a timed one reads when due, the first and a requested one read now
+	switch {
+	case trigger == triggerRequest || a.lastSnapshotZero():
+		when = cloudread.Now
+	case trigger == triggerTimer:
+		when = cloudread.IfDue
+	}
+	a.Cloud.Apply(ctx, s, ids, when)
+}
+
+// lastSnapshotZero tells if no snapshot was taken yet in this run
+func (a *Agent) lastSnapshotZero() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.lastSnapshot.IsZero()
 }
 
 // sequenceKey is the log key for a snapshot's sequence, collector_sequence for a collector, whose sequence isn't the one ingest sees
