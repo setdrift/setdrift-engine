@@ -8,8 +8,8 @@ import (
 )
 
 var (
-	// assignment matches a line that sets a name, NAME=x, name: x, "name": "x", export NAME=x or --name=x, its first group is the name and its second the value
-	assignment = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+|--?)?["']?([A-Za-z_][A-Za-z0-9_.\-]*)["']?[ \t]*[:=][ \t]*(.*?)[ \t]*,?[ \t]*$`)
+	// assignment matches a line that sets a name, NAME=x, name: x, "name": "x", export NAME=x, --name=x, or name := x and its like, its first group is the name and its second the value
+	assignment = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+|--?)?["']?([A-Za-z_][A-Za-z0-9_.\-]*)["']?[ \t]*(?:[?:+]?=>?|:)[ \t]*(.*?)[ \t]*,?[ \t]*$`)
 	// wordAssignment matches one word of a command line that sets a name, NAME=x, -Dname=x or --name=x, its first group is the name and its second the value
 	wordAssignment = regexp.MustCompile(`^(?:--?D?|-D)?([A-Za-z_][A-Za-z0-9_.\-]*)=["']?([^"']+)["']?$`)
 	// flagName matches a list item thats only a flag, like --db-pass, its group is the flag's name
@@ -36,7 +36,12 @@ func assignedSecret(s string) bool {
 			continue
 		}
 		// invoking namedSecret and plausibleAssigned to check if the name is secret-like and the value could be the secret, theyre defined in names.go and patterns.go
-		if namedSecret(m[1], v) && plausibleAssigned(v) {
+		// a value in quotes is a string, never code
+		plausible := plausibleAssigned
+		if len(m[2]) > 1 && strings.ContainsAny(m[2][:1], `"'`) && m[2][len(m[2])-1] == m[2][0] {
+			plausible = plausibleLiteral
+		}
+		if namedSecret(m[1], v) && plausible(v) {
 			return true
 		}
 	}

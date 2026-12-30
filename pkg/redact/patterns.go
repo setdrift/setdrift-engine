@@ -60,7 +60,7 @@ var valuePatterns = []valuePattern{
 	// a URL whose userinfo holds a quote anywhere, like a shell's 'postgres://app:<password>'"'"'<password>@db or a " or backtick in a password, replaced scheme to host (quotedURL)
 	{"a URL with a password", quotedURLPattern, quotedURL},
 	{"a DSN with a password", regexp.MustCompile(`\b[A-Za-z0-9_.-]+:([^\s@/:]+)@(?:tcp|unix|udp)\(`), last(notReference)},
-	{"a connection string with a password", regexp.MustCompile(`(?i)(?:^|[;\s"'])(?:password|pwd)\s*=\s*([^;\s"']{3,})`), last(plausibleAssigned)},
+	{"a connection string with a password", regexp.MustCompile(`(?i)(?:^|[;\s"'])(?:password|pwd)\s*=\s*((?:[^;\s"'(]|\([^()\n;]*\)?)+)`), last(plausibleAssigned)},
 	{"a .pgpass line", regexp.MustCompile(`(?m)^[^:\s#]+:(?:\d+|\*):[^:\s]+:[^:\s]+:([^:\s]{3,})$`), last(plausibleValue)},
 	{"an Azure SAS signature", regexp.MustCompile(`[?&;]sig=[A-Za-z0-9%+/=]{20,}`), nil},
 	{"an Azure shared access key", regexp.MustCompile(`(?i)SharedAccessKey=[A-Za-z0-9+/]{40,}={0,2}`), nil},
@@ -135,9 +135,10 @@ var valuePatterns = []valuePattern{
 	// its first group is the whole name the word ends, like initial-cluster-token, so a name known to hold no secret can be ruled out
 	// a declaration before it, local, let, var or const, is its own group, so a lookup like parts[2] can be read as code
 	// a quoted value is all its quotes hold, any character they allow, like a ( ; # or space, and \" in double quotes or '' in single ones, its own group, and as a string its never code
+	// a short one is matched too, and passed over by the check, so its not read again as an unquoted value that runs on past its quote
 	// an unquoted value, or a quoted one that doesnt close on its line, is the last group, it runs to a space, quote, comma or semicolon, but a ( runs to its ) or the end of the line, so a call like getenv("X") is read whole
 	// one pattern holds all four, so the text is searched once, and the credential is the last group that took part
-	{"a password in a config file", regexp.MustCompile(assignedName + `(?:"((?:[^"\\\n]|\\.){4,})"|'((?:[^'\n]|''){4,})'|\x60([^\x60\n]{4,})\x60|["'\x60]?((?:[^\s"'\x60,;(]|\([^()\n]*\)?){4,}))`), assignedValue},
+	{"a password in a config file", regexp.MustCompile(assignedName + `(?:"((?:[^"\\\n]|\\.)+)"|'((?:[^'\n]|'')+)'|\x60([^\x60\n]+)\x60|["'\x60]?(` + unquotedRun + `+))`), assignedValue},
 }
 
 // assignedName matches what comes before a value assigned in a config file, the name and the assignment, its groups are the declaration and the name
@@ -957,7 +958,7 @@ func assignedValue(m []string) bool {
 		v, quoted = m[3+i], true
 	}
 	// checking if its unquoted code, a lookup after a declaration or a call
-	if !quoted && (decl != "" && lookup.MatchString(v) || code.MatchString(v)) {
+	if !quoted && (decl != "" && lookup.MatchString(v) || isCode(v)) {
 		return false
 	}
 	// invoking plausibleLiteral, fillIn and secretObjectName, theyre defined below and in names.go
@@ -1521,7 +1522,7 @@ func notReference(s string) bool {
 // nor is code, a script in a ConfigMap that reads its password with PASSWORD = os.environ.get("X") holds no password
 // nor is a pattern, a Lua script that redacts tokens with token=ya29%.[a-zA-Z0-9._-]* holds the shape of one, not the token (patternText below)
 func plausibleAssigned(s string) bool {
-	return !code.MatchString(s) && plausibleLiteral(s)
+	return !isCode(s) && plausibleLiteral(s)
 }
 
 // plausibleLiteral is plausibleAssigned for a value known to be a string, not code, like one in quotes
@@ -1555,8 +1556,38 @@ func patternText(s string) bool {
 }
 
 // code matches a value thats a function call or a lookup in code, like os.environ.get(, getenv("X"), process.env.X or (USER, PASS), the way a script reads a value rather than holding it
-// a call closes, or is cut short where the value is, like the os.environ.get( of os.environ.get("X") cut at its quote, a password like Zq8x(W2vLr5 goes on past its ( and never closes
-var code = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\((?:$|[^()]*\))|\([A-Za-z_][A-Za-z0-9_]*\s*,|(?:os\.environ|process\.env|System\.getenv|ENV\[|env\.)|[A-Za-z_][A-Za-z0-9_]*\[["'])`)
+// each of its forms must account for the whole value, its start alone never tells, a password can start like a call and go on, like P4ss(w0rd)Zq8x or env.Zq8x!9
+// a call ends the value with its ), calls nested in it or not, then at most a field, an index, a closing bracket or an operator, like load(cfg).password or get(x)},
+// or a space and the rest of the line, like (USER, PASS) if USER else None, a value read a line at a time holds it all
+// or its cut short where the value is, like the os.environ.get( of os.environ.get("X") cut at its quote or sign(payload, cut at its space, or has a quoted argument after a comma, like get(user, "
+// a lookup is the same with [ for (, its key quoted, like os.environ[ cut at its quote, a tuple is names in parentheses, and an environment's member is a field of it
+var code = regexp.MustCompile(`^(?:` +
+	callName + `\((?:$|.*[(,]$|[^()]*,\s*["']|.*\)` + callEnd + `)|` +
+	callName + `\[(?:$|["'].*\]` + callEnd + `)|` +
+	`\([A-Za-z_][A-Za-z0-9_]*\s*,(?:$|.*,$|.*\)` + callEnd + `)|` +
+	`(?:os\.environ|process\.env|env)(?:\.[A-Za-z_][A-Za-z0-9_]*)+` + callEnd + `)`)
+
+// callName is the name a call starts with, like strings.TrimSpace, and afterCall what can follow its ) in code
+// unquotedRun matches a run of an unquoted value's characters, a ( running to its ) or the end of the line, so a call is read whole, spaces and all
+const (
+	callName    = `[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*`
+	afterCall   = `(?:\??\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]]*\]|[\])}:{]|(?:\?\?|\|\||&&)[A-Za-z0-9_.]*)`
+	callEnd     = afterCall + `*(?:$|\s.*$)`
+	unquotedRun = `(?:[^\s"'\x60,;(]|\([^()\n]*\)?)`
+)
+
+// randomCall matches a password written like a call, a name mixing a capital and a digit around capitals and digits, like Zq8x(W2)
+// its groups are the name and what the parentheses hold, a call a script makes, like getenv(DB) or base64(V2), has no such pair
+var randomCall = regexp.MustCompile(`^([A-Za-z0-9]+)\(([A-Z0-9]+)\)$`)
+
+// isCode tells if an unquoted value is code, invoking code and randomCall, defined above
+func isCode(v string) bool {
+	// checking if its a password written like a call, its name and argument each holding a digit
+	if m := randomCall.FindStringSubmatch(v); m != nil && m[1][0] >= 'A' && m[1][0] <= 'Z' && strings.ContainsAny(m[1], "0123456789") && strings.ContainsAny(m[2], "0123456789") {
+		return false
+	}
+	return code.MatchString(v)
+}
 
 // mixedToken tells if a word after Bearer, or the secret half of a bootstrap token, looks like a token rather than a plain word, it has a digit or a symbol
 func mixedToken(s string) bool {
