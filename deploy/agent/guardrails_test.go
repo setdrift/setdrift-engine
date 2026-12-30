@@ -221,7 +221,7 @@ func TestGatekeeperAdmissionPolicy(t *testing.T) {
 }
 
 // gatekeeperHeader is the comment at the top of the gatekeeper's sample
-const gatekeeperHeader = `# a sample admission policy for the Guarded install (topology=split), where a collector and a gatekeeper run in place of the single agent
+const gatekeeperHeader = `# a sample admission policy for the SetDrift guarded install (topology=split), where a collector and a gatekeeper run in place of the single agent
 # it's the image policy of deploy/agent/admission-policy.yaml with both images in its approved list, each by digest:
 # the collector runs the agent's image, released with the engine, and the gatekeeper its own, released apart from it and far less often
 # the gatekeeper's digest is the contract every snapshot is checked against, so a digest you didn't approve is a contract you didn't read

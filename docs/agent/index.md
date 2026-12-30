@@ -22,7 +22,7 @@ There are four installs. Two send snapshots to SetDrift, and two keep them in yo
 | [Self-hosted guarded install](install.md#self-hosted-guarded-install) | Your S3 bucket | One pod, pinned by digest, with a ClusterRole you apply from a file and an admission policy that refuses any other image or any wider binding | A bucket and an identity that can write to it, Kubernetes 1.30 or later, and `cosign` |
 | [Self-hosted agent install](install.md#self-hosted-agent-install) | Your S3 bucket | One pod | A bucket and an identity that can write to it |
 
-The app calls the SetDrift agent install the Standard install. In the chart, the SetDrift guarded install is `topology=split`, and the other three are `topology=single`, the default.
+In the chart, the SetDrift guarded install is `topology=split`, and the other three are `topology=single`, the default.
 
 ## Why guarded first
 
@@ -39,10 +39,10 @@ The agent installs exist for clusters a guarded install can't run on. The SetDri
 |---|---|---|
 | Kubernetes | 1.30 or later | 1.30 or later |
 | Helm | 3.14 or later, or Helm 4, for `--reset-then-reuse-values` on upgrade. 3.8 pulls the chart | The same |
-| Who installs | Someone who can create a namespace, a Secret, a ClusterRole and its binding. A cluster admin can | The same, and for the guarded install, ValidatingAdmissionPolicies |
+| Who installs | Someone who can create a namespace, a Secret, a ClusterRole and its binding. A cluster admin can | The same, and for the self-hosted guarded install, ValidatingAdmissionPolicies |
 | Images | The nodes pull from `ghcr.io`, or a [mirror](topologies.md#private-registry-and-air-gapped) | The same |
 | Network out | HTTPS to `ingest.setdrift.io` on port 443, from the gatekeeper or the agent | HTTPS to S3 in the bucket's region, and to AWS STS for the pod's identity |
-| Network plugin | One that enforces NetworkPolicy for the guarded install, like Cilium, Calico, GKE Dataplane V2, or EKS with its network policy controller turned on | Optional. The chart's NetworkPolicy only applies where it's enforced |
+| Network plugin | One that enforces NetworkPolicy for the SetDrift guarded install, like Cilium, Calico, GKE Dataplane V2, or EKS with its network policy controller turned on | Optional. The chart's NetworkPolicy only applies where it's enforced |
 | CPU and memory | The agent requests 50m CPU and 128Mi, with a 512Mi limit. The gatekeeper requests 20m and 64Mi, with a 512Mi limit | The agent's alone |
 | Storage | A 314Mi PersistentVolumeClaim on the default StorageClass, for the key and the buffer | None, an `emptyDir` |
 
