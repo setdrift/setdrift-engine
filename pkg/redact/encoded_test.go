@@ -96,7 +96,7 @@ func TestEncodedWordsKept(t *testing.T) {
 		}
 	}
 	// a decoded form never brings a control character into the log
-	if got := Message(`%1b[2J %0Aforged password%3Dx`); strings.ContainsAny(got, "\x1b\n") {
+	if got := Message(`%1b[2J %0Aforged pass%77ord=x`); strings.ContainsAny(got, "\x1b\n") {
 		t.Errorf("%q", got)
 	}
 }
