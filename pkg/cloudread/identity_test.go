@@ -5,8 +5,12 @@ package cloudread
 import (
 	"context"
 	"errors"
+	"net"
+	"net/url"
 	"strings"
 	"testing"
+
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // env gives back an Env reading the map given
@@ -76,6 +80,45 @@ func TestGoogleTokens(t *testing.T) {
 		}
 		if err != nil || ts == nil || who != strings.TrimSpace(c.email) {
 			t.Errorf("%s: got %q, %v", c.name, who, err)
+		}
+	}
+}
+
+// check that a cloud refusing the pod's token is no identity, naming what to check, and that a timeout or a network error stays out of reach
+func TestSignIn(t *testing.T) {
+	refused := signIn(context.Background(), "AWS", "the role's trust", func(context.Context) error {
+		return errors.New("InvalidIdentityToken: the web identity token is invalid or malformed")
+	})
+	var noID *NoIdentityError
+	if !errors.As(refused, &noID) || !strings.Contains(noID.Reason, "the role's trust") || !strings.Contains(noID.Reason, "malformed") {
+		t.Errorf("a refused token gave %v", refused)
+	}
+	shaped := signIn(context.Background(), "AWS", "x", func(context.Context) error { return errors.New("bad key AKIAIOSFODNN7EXAMPLE") })
+	if strings.Contains(shaped.Error(), "AKIA") {
+		t.Errorf("the reason shows a credential's shape: %v", shaped)
+	}
+	dial := signIn(context.Background(), "Entra ID", "x", func(context.Context) error {
+		return &url.Error{Op: "Post", URL: "https://login.microsoftonline.com", Err: &net.OpError{Op: "dial", Err: errors.New("connection refused")}}
+	})
+	if IsNoIdentity(dial) {
+		t.Errorf("a network error was taken for no identity: %v", dial)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	late := signIn(ctx, "Google Cloud", "x", func(ctx context.Context) error { return ctx.Err() })
+	if IsNoIdentity(late) || classify(late) != Skipped {
+		t.Errorf("a stopped sign-in gave %v", late)
+	}
+	// each kind lands on its state through failed
+	for _, c := range []struct {
+		err  error
+		want snapshotv1alpha1.CloudReadState
+	}{{refused, snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_NO_IDENTITY}, {dial, snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_UNREACHABLE},
+		{late, snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_UNREACHABLE}} {
+		rd := &read{}
+		rd.failed("signing in", c.err)
+		if rd.state != c.want {
+			t.Errorf("%v gave %v, want %v", c.err, rd.state, c.want)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -111,6 +112,20 @@ func GoogleTokens(ctx context.Context, project, account string, md Metadata) (oa
 			"; turn on Workload Identity (GKE_METADATA) for the node pool; the node's service account is never used"}
 	}
 	return google.ComputeTokenSource("", "https://www.googleapis.com/auth/cloud-platform"), email, nil
+}
+
+// signIn takes the cloud, what to check when the cloud refuses the pod's token, and the call that signs in, and makes it
+// a refusal is a NoIdentityError naming what to check; a timeout or a network error is given back as it is, so the read counts the cloud as out of reach
+func signIn(ctx context.Context, cloud, fix string, fetch func(context.Context) error) error {
+	err := fetch(ctx)
+	if err == nil {
+		return nil
+	}
+	var netErr net.Error
+	if ctx.Err() != nil || errors.As(err, &netErr) || classify(err) == Skipped {
+		return fmt.Errorf("signing in to %s: %w", cloud, err)
+	}
+	return &NoIdentityError{Reason: cloud + " refused the pod's workload identity token (" + errorText(err) + "); check " + fix}
 }
 
 // IsNoIdentity tells if err says there was no workload identity to sign in with

@@ -396,7 +396,7 @@ func azureReader(t *testing.T, arm *mapARM, iss string) *Inline {
 	tok := token(t, iss)
 	env := map[string]string{"AZURE_CLIENT_ID": "11111111-1111-1111-1111-111111111111", "AZURE_FEDERATED_TOKEN_FILE": tok}
 	return &Inline{Provider: Azure, Cluster: Cluster{Name: "shop", ResourceGroup: "acme"}, Namespace: "setdrift", ServiceAccount: "setdrift-agent",
-		Env: func(k string) string { return env[k] }, ConnectAzure: func() (azureinventory.ARM, error) { return arm, nil }}
+		Env: func(k string) string { return env[k] }, ConnectAzure: func(context.Context) (azureinventory.ARM, error) { return arm, nil }}
 }
 
 // the AKS nodes' provider ID
