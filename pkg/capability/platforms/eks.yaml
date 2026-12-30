@@ -471,12 +471,13 @@ translate:
         renames: {certificateArn: certificateARNs, PrefixListsIDs: prefixListsIDs, subnets.tags: subnets.matchTags, listeners.listenerAttributes: listeners.attributes}
   # the EBS types whose performance goes by their size, compared at the claims' sizes, in MiB/s
   storageBySize:
-    # gp2 gives 3 IOPS a GiB, 100 at least and 16,000 at most, and 128 MiB/s up to 170 GiB, 250 MiB/s from 334 GiB, between them it only bursts to 250, so its throughput there isn't known
+    # gp2 gives 3 IOPS a GiB, 100 at least and 16,000 at most, and 250 MiB/s from 334 GiB, between 170 and 334 GiB it only bursts to 250, so its throughput there isn't known
+    # up to 170 GiB AWS gives "a maximum throughput of 128 MiB/s", not what it's sure of, so it's read as the most a disk gives, throughputUpTo, counted on the source and not known on the target
     # https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html#gp2-performance read 2026-12-29, up to 16 TiB
     gp2:
       sizes:
-        - {upToGi: 33, iops: 100, throughput: 128}
-        - {upToGi: 170, iopsPerGi: 3, throughput: 128}
+        - {upToGi: 33, iops: 100, throughput: 128, throughputUpTo: true}
+        - {upToGi: 170, iopsPerGi: 3, throughput: 128, throughputUpTo: true}
         - {upToGi: 333, iopsPerGi: 3}
         - {upToGi: 5333, iopsPerGi: 3, throughput: 250}
         - {upToGi: 16384, iops: 16000, throughput: 250}

@@ -7,6 +7,7 @@ import (
 	"embed"
 	"fmt"
 	"maps"
+	"math"
 	"path"
 	"regexp"
 	"slices"
@@ -314,6 +315,8 @@ type Performance struct {
 	// in the class's unit, like gp3's and Premium SSD v2's 500 and 0.25, so a class raised to hold a source disk's performance is one every claim of it provisions with, zero when SetDrift doesn't raise the class
 	MaxIOPSPerGi         int     `json:"maxIOPSPerGi,omitempty"`
 	MaxThroughputPerIOPS float64 `json:"maxThroughputPerIOPS,omitempty"`
+	// RateAboveGi is the size, in GiB, at or below which neither rate applies, a disk that small taking only its BaseIOPS and BaseThroughput, like Premium SSD v2's 6, zero when the rates apply at any size
+	RateAboveGi int `json:"rateAboveGi,omitempty"`
 	// Attributes are the names a VolumeAttributesClass gives the IOPS and throughput, as bare numbers, when the driver's differ from its StorageClass's, empty when theyre the same
 	Attributes *Attributes `json:"attributes,omitempty"`
 }
@@ -343,26 +346,52 @@ type DiskSize struct {
 	// read on the source, where the workload may have used them, the target is read at the reads' lower rate
 	WriteIOPSPerGi float64 `json:"writeIOPSPerGi,omitempty"`
 	MaxWriteIOPS   int     `json:"maxWriteIOPS,omitempty"`
+	// MaxReadThroughput is the most throughput for reads, when the cloud gives reads more than writes, like pd-standard's 1,200 MiB/s to its writes' 400,
+	// read on the source, where the workload may have used it, the target is read at MaxThroughput, the writes' lower most
+	MaxReadThroughput int `json:"maxReadThroughput,omitempty"`
+	// SharedIOPS and SharedThroughput are a baseline the instance's disks of the type share, added to the rates, like pd-balanced's 3,000 IOPS and 140 MiB/s,
+	// read on the source as what one disk may have had, up to them, the target is read at its rates alone, what a disk is sure of beside others
+	SharedIOPS       int `json:"sharedIOPS,omitempty"`
+	SharedThroughput int `json:"sharedThroughput,omitempty"`
+	// ThroughputUpTo means the throughput is the most a disk gives, not what it's sure of, like gp2's 128 MiB/s up to 170 GiB, read on the source and not known on the target, as a table's UpTo
+	ThroughputUpTo bool `json:"throughputUpTo,omitempty"`
 }
 
 // Gives is what a disk of gi GiB of this size gives, its IOPS and throughput, each ok false when the cloud doesn't say
-// source is true when it's the source's disk, whose writes count where they're higher than its reads
+// source is true when it's the source's disk, whose writes count where they're higher than its reads, and its shared baseline, its reads' higher throughput and its "up to" throughput count too
 func (d DiskSize) Gives(gi int, source bool) (iops, thr int, iopsOK, thrOK bool) {
 	at := func(base int, rate float64, most int) (int, bool) {
 		if base == 0 && rate == 0 {
 			return 0, false
 		}
-		v := base + int(rate*float64(gi))
+		// rounding up on the source, so what it gave is never read as less, and down on the target, so what it gives is never read as more
+		per := math.Floor(rate * float64(gi))
+		if source {
+			per = math.Ceil(rate * float64(gi))
+		}
+		v := base + int(per)
 		if most > 0 && v > most {
 			v = most
 		}
 		return v, true
 	}
-	iops, iopsOK = at(d.IOPS, d.IOPSPerGi, d.MaxIOPS)
-	if w, ok := at(d.IOPS, d.WriteIOPSPerGi, d.MaxWriteIOPS); source && ok && w > iops {
+	base, thrBase, thrMost := d.IOPS, d.Throughput, d.MaxThroughput
+	// checking if it's the source's disk, if so the shared baseline and the reads' higher throughput count, as what the workload may have had
+	if source {
+		base, thrBase = base+d.SharedIOPS, thrBase+d.SharedThroughput
+		if d.MaxReadThroughput > 0 {
+			thrMost = d.MaxReadThroughput
+		}
+	}
+	iops, iopsOK = at(base, d.IOPSPerGi, d.MaxIOPS)
+	if w, ok := at(base, d.WriteIOPSPerGi, d.MaxWriteIOPS); source && ok && w > iops {
 		iops, iopsOK = w, true
 	}
-	thr, thrOK = at(d.Throughput, d.ThroughputPerGi, d.MaxThroughput)
+	thr, thrOK = at(thrBase, d.ThroughputPerGi, thrMost)
+	// checking if the throughput is only the most the target's disk gives, if so it isn't known
+	if !source && d.ThroughputUpTo {
+		thr, thrOK = 0, false
+	}
 	return iops, thr, iopsOK, thrOK
 }
 

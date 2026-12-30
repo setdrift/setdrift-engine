@@ -258,19 +258,21 @@ translate:
         backendProtocol: {servicePorts: [service.alpha.kubernetes.io/app-protocols, cloud.google.com/app-protocols]}
   # the Persistent Disk types whose performance goes by their size, compared at the claims' sizes, in MiB/s, up to 64 TiB
   # a rate a GiB, capped at the most any machine reaches, a smaller machine gives less, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29
-  # pd-balanced's and pd-ssd's baselines, 3,000 IOPS and 140 MiB/s and 6,000 and 240, aren't counted: Google says they don't scale with the number of disks of the type attached to an instance,
-  # two Balanced disks on one instance share 3,000 IOPS, so a disk is only sure of its size's rate
-  # pd-standard reads at 0.75 IOPS a GiB, 7,500 at most, and writes at 1.5, 15,000 at most, the writes counted on the source and the reads on the target, and writes at 400 MiB/s at most
+  # pd-balanced's and pd-ssd's baselines, 3,000 IOPS and 140 MiB/s and 6,000 and 240, are added to the rates, "Maximum performance = B + (G * X)", and Google says they don't scale with the number of disks
+  # of the type attached to an instance, two Balanced disks on one instance share 3,000 IOPS, so on the source they're counted as what a disk may have had, up to them, sharedIOPS and sharedThroughput,
+  # and on the target a disk is only sure of its size's rate
+  # pd-standard reads at 0.75 IOPS a GiB, 7,500 at most, and writes at 1.5, 15,000 at most, the writes counted on the source and the reads on the target,
+  # and its throughput is 0.12 MiB/s a GiB, 1,200 at most for reads and 400 for writes, the reads' counted on the source and the writes' on the target
   storageBySize:
     pd-standard:
       sizes:
-        - {upToGi: 65536, iopsPerGi: 0.75, throughputPerGi: 0.12, maxIOPS: 7500, maxThroughput: 400, writeIOPSPerGi: 1.5, maxWriteIOPS: 15000}
+        - {upToGi: 65536, iopsPerGi: 0.75, throughputPerGi: 0.12, maxIOPS: 7500, maxThroughput: 400, maxReadThroughput: 1200, writeIOPSPerGi: 1.5, maxWriteIOPS: 15000}
     pd-balanced:
       sizes:
-        - {upToGi: 65536, iopsPerGi: 6, maxIOPS: 80000, throughputPerGi: 0.28, maxThroughput: 1200}
+        - {upToGi: 65536, iopsPerGi: 6, maxIOPS: 80000, throughputPerGi: 0.28, maxThroughput: 1200, sharedIOPS: 3000, sharedThroughput: 140}
     pd-ssd:
       sizes:
-        - {upToGi: 65536, iopsPerGi: 30, maxIOPS: 100000, throughputPerGi: 0.48, maxThroughput: 1200}
+        - {upToGi: 65536, iopsPerGi: 30, maxIOPS: 100000, throughputPerGi: 0.48, maxThroughput: 1200, sharedIOPS: 6000, sharedThroughput: 240}
   snapshotDriver: pd.csi.storage.gke.io
   nodes:
     pools: [cloud.google.com/gke-nodepool]

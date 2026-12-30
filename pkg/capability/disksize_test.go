@@ -22,6 +22,25 @@ func TestDiskSizeGives(t *testing.T) {
 			t.Errorf("%d GiB, source %v: %d IOPS, %d MiB/s", c.gi, c.source, iops, thr)
 		}
 	}
+	// pd-balanced's shared 3,000 IOPS and 140 MiB/s count on the source only, its rate rounded up there and down on the target, and pd-standard's reads' 1,200 MiB/s, its writes' 400 on the target, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29
+	b := DiskSize{UpToGi: 65536, IOPSPerGi: 6, MaxIOPS: 80000, ThroughputPerGi: 0.28, MaxThroughput: 1200, SharedIOPS: 3000, SharedThroughput: 140}
+	if iops, thr, _, _ := b.Gives(10, true); iops != 3060 || thr != 143 {
+		t.Errorf("pd-balanced as the source %d IOPS, %d MiB/s", iops, thr)
+	}
+	if iops, thr, _, _ := b.Gives(10, false); iops != 60 || thr != 2 {
+		t.Errorf("pd-balanced as the target %d IOPS, %d MiB/s", iops, thr)
+	}
+	d.MaxReadThroughput = 1200
+	if _, thr, _, _ := d.Gives(20000, true); thr != 1200 {
+		t.Errorf("pd-standard reads %d MiB/s", thr)
+	}
+	if _, thr, _, _ := d.Gives(20000, false); thr != 400 {
+		t.Errorf("pd-standard writes %d MiB/s", thr)
+	}
+	// gp2's "up to" 128 MiB/s isn't known on the target
+	if _, _, _, tok := (DiskSize{UpToGi: 170, IOPSPerGi: 3, Throughput: 128, ThroughputUpTo: true}).Gives(100, false); tok {
+		t.Error("up-to throughput known on the target")
+	}
 	// a size with neither a number nor a rate is one the cloud doesn't say
 	if _, _, _, tok := (DiskSize{UpToGi: 333, IOPSPerGi: 3}).Gives(250, true); tok {
 		t.Error("throughput said")

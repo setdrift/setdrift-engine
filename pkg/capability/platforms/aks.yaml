@@ -110,7 +110,9 @@ translate:
       # in most regions with zones Premium SSD v2 attaches only to VMs in a zone, so without zones in the target profile it's Premium SSD, whose performance is its size's
       # https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#premium-ssd-v2-limitations read 2026-12-29
       nonZonal: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}
-      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25}
+      # Premium SSD v2's rates, 500 IOPS a GiB and 0.25 MB/s a set IOPS, apply only "After 6 GiB", a disk of 6 GiB or less takes only its 3,000 IOPS and 125 MB/s baseline, rateAboveGi
+      # https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssd-v2-performance read 2026-12-29
+      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25, rateAboveGi: 6}
       zoneRedundant: [StandardSSD_ZRS, Premium_ZRS]
       shape: [cachingMode]
       # the node's cache for the disk, from the Azure Disk CSI driver's parameters (2026), None turns it off, Premium SSD v2 and Ultra Disk take only None
@@ -126,7 +128,9 @@ translate:
       # in most regions with zones Premium SSD v2 attaches only to VMs in a zone, so without zones in the target profile it's Premium SSD, whose performance is its size's
       # https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#premium-ssd-v2-limitations read 2026-12-29
       nonZonal: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}
-      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25}
+      # Premium SSD v2's rates, 500 IOPS a GiB and 0.25 MB/s a set IOPS, apply only "After 6 GiB", a disk of 6 GiB or less takes only its 3,000 IOPS and 125 MB/s baseline, rateAboveGi
+      # https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssd-v2-performance read 2026-12-29
+      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25, rateAboveGi: 6}
       promoteAbove: 80000
       promote: extreme
     - tier: extreme
