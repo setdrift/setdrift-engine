@@ -13,9 +13,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -26,6 +28,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/verify"
 )
 
@@ -357,8 +360,9 @@ func TestNoSecretKeyShown(t *testing.T) {
 		t.Helper()
 		keyShown(t, where+" stdout", []byte(stdout))
 		keyShown(t, where+" stderr", []byte(stderr))
+		// the error as exit prints it, the text that reaches the terminal, its defined in main.go
 		if err != nil {
-			keyShown(t, where+" error", []byte(err.Error()))
+			keyShown(t, where+" error", []byte(exited(err)))
 		}
 	}
 	stdout, stderr, err := runCmd(t, "export", "--from-dir", in, "--cluster-name", "prod", "-o", out)
@@ -585,24 +589,21 @@ func TestVerifyHidesKeys(t *testing.T) {
 	if files < 2 {
 		t.Errorf("%d report files, output:\n%s", files, text.String())
 	}
-	// the cluster's own error, as hideError gives it, keeps its status and shows no key
+	// the cluster's own error, as exit prints it after hideError, keeps its status and shows no key
 	root2 := newRootCmd()
 	hideOutput(root2, hide)
 	err = hideError(root2, &exitError{code: 3, err: errors.New("ConfigMap shop/cfg: field data." + livePart + "-live is immutable")})
-	var ee *exitError
-	if !errors.As(err, &ee) || ee.code != 3 || strings.Contains(err.Error(), livePart) {
-		t.Errorf("got %v", err)
-	}
-	if !strings.Contains(err.Error(), "is immutable") {
-		t.Errorf("the error lost its message, got %v", err)
+	var printed bytes.Buffer
+	if code := exit(&printed, err); code != 3 || strings.Contains(printed.String(), livePart) || !strings.Contains(printed.String(), "is immutable") || !standInPattern.Match(printed.Bytes()) {
+		t.Errorf("exit %d printed %q", code, printed.String())
 	}
 	// an error with no status of its own, and what a command prints to stderr once its handed its hider over
 	root3 := newRootCmd()
 	var errOut bytes.Buffer
 	root3.SetErr(&errOut)
 	hideOutput(root3, hide)
-	if err := hideError(root3, errors.New("annotation acme.com/"+livePart+"-live: refused")); strings.Contains(err.Error(), livePart) || !strings.Contains(err.Error(), "refused") {
-		t.Errorf("got %v", err)
+	if p := exited(hideError(root3, errors.New("annotation acme.com/"+livePart+"-live: refused"))); strings.Contains(p, livePart) || !strings.Contains(p, "refused") || !standInPattern.MatchString(p) {
+		t.Errorf("printed %q", p)
 	}
 	fmt.Fprintf(root3.ErrOrStderr(), "warning: data.%s-live\n", livePart)
 	keyShown(t, "stderr", errOut.Bytes())
@@ -664,6 +665,103 @@ func TestDecisionOnKeyShapedName(t *testing.T) {
 	// the choice is still leave-out in the file the second run wrote
 	if got := string(mustRead(os.ReadFile(paths[0]))); !strings.Contains(got, "choose: leave-out") { // #nosec G304 -- a file the test's own translate wrote
 		t.Errorf("the decision isnt leave-out after the second translate (err %v):\n%s", err, got)
+	}
+}
+
+// exited takes a command's error and gives back what exit prints for it, the text that reaches the terminal
+func exited(err error) string {
+	var b bytes.Buffer
+	exit(&b, err)
+	return b.String()
+}
+
+// check that what exit prints for a command's error, the text that reaches the terminal, shows each key its KeyHider hides as its stand-in, however the error wraps it, and keeps the status the command picked
+// a bare UUID is a key Scrub keeps, as an object's name holds one, so only hideError can hide it, which is what this pins
+func TestHiddenErrorPrinted(t *testing.T) {
+	const uid = "0de928ac-9e9c-c2eb-5558-" + "b5ffbb40a5d5"
+	for _, key := range []string{uid, "acme.com/" + uid, "acme.com/" + livePart} {
+		hide := redact.NewKeyHider("salt")
+		hide.AddKey(key)
+		if _, ok := hide.StandIn(key); !ok {
+			t.Fatalf("%s isnt taken for a secret, the test shows nothing", key)
+		}
+		inner := errors.New("boom")
+		for _, c := range []struct {
+			err  error
+			code int
+		}{
+			{fmt.Errorf("annotation %s: refused", key), 1},
+			{fmt.Errorf("reading %s: %w", key, inner), 1},
+			{fmt.Errorf("export: %w", fmt.Errorf("key %q is immutable", key)), 1},
+			{errors.Join(inner, fmt.Errorf("label %s=x", key)), 1},
+			{&exitError{code: 3, err: fmt.Errorf("annotation %s: refused", key)}, 3},
+			{fmt.Errorf("diff: %w", &exitError{code: 2, err: fmt.Errorf("annotation %s: refused", key)}), 2},
+		} {
+			root := newRootCmd()
+			hideOutput(root, hide)
+			var b bytes.Buffer
+			code := exit(&b, hideError(root, c.err))
+			if strings.Contains(b.String(), uid) || strings.Contains(b.String(), livePart) || !standInPattern.MatchString(b.String()) || code != c.code {
+				t.Errorf("%s: exit %d printed %q", key, code, b.String())
+			}
+		}
+	}
+	// an error with no key in it is given back as it is, so all it unwraps to still counts
+	root := newRootCmd()
+	hide := redact.NewKeyHider("salt")
+	hide.AddKey("acme.com/" + livePart)
+	hideOutput(root, hide)
+	if err := hideError(root, fmt.Errorf("export: %w", context.Canceled)); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// check that a command tree only cobra ran, which never reaches hideError, drops out of outputHiders once its gone, so they never pile up across a test binary
+func TestOutputHidersDropGoneTrees(t *testing.T) {
+	for range 50 {
+		hideOutput(newRootCmd(), redact.NewKeyHider("salt"))
+	}
+	runtime.GC()
+	outputHiders.Lock()
+	n := len(liveHiders())
+	outputHiders.Unlock()
+	// other tests in the package may hold a tree still, never 50
+	if n >= 50 {
+		t.Errorf("%d trees still held", n)
+	}
+}
+
+// check that verify's command hands the export's KeyHider over before it reaches the cluster, so its output and its error go through it, no cluster needed as the hider is set up first
+func TestVerifyHandsHiderOver(t *testing.T) {
+	in, out := t.TempDir(), t.TempDir()
+	writeKeyFixture(t, in, "")
+	if _, stderr, err := runCmd(t, "export", "--from-dir", in, "--cluster-name", "prod", "-o", out); err != nil {
+		t.Fatalf("export: %v\n%s", err, stderr)
+	}
+	root := newRootCmd()
+	var errOut bytes.Buffer
+	root.SetErr(&errOut)
+	root.SetOut(io.Discard)
+	// a kubeconfig that isnt there, so verify stops at connect, after the hider is handed over
+	root.SetArgs([]string{"verify", filepath.Join(out, "clusters", "prod"), "--kubeconfig", filepath.Join(t.TempDir(), "none")})
+	// running through cobra alone, not execute, so hideError doesnt forget the hiders before theyre looked at
+	cmd, err := root.ExecuteC()
+	if err == nil {
+		t.Fatal("verify reached a cluster that isnt there")
+	}
+	outputHiders.Lock()
+	hs := liveHiders()[weak.Make(root)]
+	outputHiders.Unlock()
+	if len(hs) == 0 {
+		t.Fatal("verify handed no KeyHider over")
+	}
+	// the export's key in what verify writes to stderr, and in its error as exit prints it
+	fmt.Fprintf(cmd.ErrOrStderr(), "warning: acme.com/%s\n", plantedPart)
+	if keyShown(t, "verify's stderr", errOut.Bytes()); !standInPattern.Match(errOut.Bytes()) {
+		t.Errorf("stderr: %q", errOut.String())
+	}
+	if p := exited(hideError(root, fmt.Errorf("annotation acme.com/%s: refused", plantedPart))); strings.Contains(p, plantedPart) || !standInPattern.MatchString(p) {
+		t.Errorf("printed %q", p)
 	}
 }
 

@@ -70,8 +70,36 @@ func keptPlain(s string) string {
 			i := strings.Index(w, bare)
 			return w[:i] + Placeholder + w[i+len(bare):]
 		}
+		// invoking keyParts for a key whose domain or name looks like a secret, as KeyHider judges it, its defined below
+		if k := keyParts(bare); k != bare {
+			i := strings.Index(w, bare)
+			return w[:i] + k + w[i+len(bare):]
+		}
 		return w
 	})
+}
+
+// keyDomain is the shape of a key's domain, a DNS name with a dot in it
+var keyDomain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+// keyParts takes a word and, when its a Kubernetes key with a domain, like acme.com/<uuid>, gives it back with its domain or name as Placeholder where it looks like a secret, as KeyHider judges them (secretKey)
+// its the second line behind KeyHider, a command hides the keys it read in its error, this catches such a key in an error no KeyHider saw
+// a word with no domain is left, so an object's name, like pvc-<uuid>, or a namespace and name, like shop/pvc-<uuid>, is kept, as is a path of more parts
+func keyParts(w string) string {
+	domain, name, ok := strings.Cut(w, "/")
+	if !ok || strings.Contains(name, "/") || !keyDomain.MatchString(domain) || strings.Contains(w, Placeholder) {
+		return w
+	}
+	changed := false
+	for _, p := range []*string{&domain, &name} {
+		if secretLabel(*p) {
+			*p, changed = Placeholder, true
+		}
+	}
+	if !changed {
+		return w
+	}
+	return domain + "/" + name
 }
 
 // cutQueries takes words and gives them back with each query after a path or a host with no scheme left out, like /blob?sv=2020&sig=x, the punctuation after it kept

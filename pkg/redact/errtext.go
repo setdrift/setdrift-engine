@@ -418,5 +418,11 @@ func Scrub(err error) string {
 	return errclass.ReplaceKept(err, outside, keptWords)
 }
 
+// ScrubHiding is Scrub with hide run on the words kept before they're made safe, like a KeyHider's Hide, so a key in them comes out as its stand-in rather than cut by the shapes keptWords takes out
+// what describe gives, an API server's answer or a network error, isnt run through hide, so the caller hides the whole after too
+func ScrubHiding(err error, hide func(string) string) string {
+	return errclass.ReplaceKept(err, outside, func(s string) string { return keptWords(hide(s)) })
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -6,6 +6,7 @@ package main
 import (
 	"errors"
 	"sync"
+	"weak"
 
 	"github.com/spf13/cobra"
 
@@ -13,10 +14,21 @@ import (
 )
 
 // outputHiders holds, for each command tree, the KeyHiders its command handed over, so its error and its reports go through them too
+// a tree is held weakly, so one a test ran through cobra alone, which never reaches hideError, drops out once its gone rather than piling up
 var outputHiders = struct {
 	sync.Mutex
-	m map[*cobra.Command][]*redact.KeyHider
-}{m: map[*cobra.Command][]*redact.KeyHider{}}
+	m map[weak.Pointer[cobra.Command]][]*redact.KeyHider
+}{m: map[weak.Pointer[cobra.Command]][]*redact.KeyHider{}}
+
+// liveHiders gives every command tree still around and its KeyHiders, dropping the trees that are gone, outputHiders must be locked
+func liveHiders() map[weak.Pointer[cobra.Command]][]*redact.KeyHider {
+	for k := range outputHiders.m {
+		if k.Value() == nil {
+			delete(outputHiders.m, k)
+		}
+	}
+	return outputHiders.m
+}
 
 // hideOutput takes a command and a KeyHider, and sends everything the command prints from now on through it, nil changes nothing
 // a command that runs another, like export --to running translate, hands over each, and both apply
@@ -26,8 +38,8 @@ func hideOutput(cmd *cobra.Command, h *redact.KeyHider) {
 	}
 	outputHiders.Lock()
 	defer outputHiders.Unlock()
-	root := cmd.Root()
-	outputHiders.m[root] = append(outputHiders.m[root], h)
+	root := weak.Make(cmd.Root())
+	liveHiders()[root] = append(liveHiders()[root], h)
 	// invoking Writer to hide what each write holds, its defined in pkg/redact/keyhider.go
 	cmd.SetOut(h.Writer(cmd.OutOrStdout()))
 	cmd.SetErr(h.Writer(cmd.ErrOrStderr()))
@@ -36,7 +48,7 @@ func hideOutput(cmd *cobra.Command, h *redact.KeyHider) {
 // hideText takes a command and a text it writes to a file, and gives it back with the keys of every KeyHider it handed over hidden
 func hideText(cmd *cobra.Command, b []byte) []byte {
 	outputHiders.Lock()
-	hs := outputHiders.m[cmd.Root()]
+	hs := liveHiders()[weak.Make(cmd.Root())]
 	outputHiders.Unlock()
 	for _, h := range hs {
 		b = h.HideBytes(b)
@@ -50,7 +62,7 @@ func hideText(cmd *cobra.Command, b []byte) []byte {
 func hideCut(s string) string {
 	outputHiders.Lock()
 	defer outputHiders.Unlock()
-	for _, hs := range outputHiders.m {
+	for _, hs := range liveHiders() {
 		for _, h := range hs {
 			s = h.Hide(s)
 		}
@@ -59,29 +71,36 @@ func hideCut(s string) string {
 }
 
 // hideError takes the command tree that ran and its error, and gives back the error with the keys of every KeyHider its command handed over hidden, then forgets them
-// the error still unwraps to the one the command gave, so its status, like diff's --exit-code, is kept
+// what it hides is the text exit prints, redact.Scrub's, as Scrub gives each error in the chain its own form and never reads the hidden text of a wrapper around it, the keys hidden before Scrub makes the words safe, so each comes out as its stand-in
+// the error it gives is opaque, it unwraps to nothing, so no printer can reach the text with the keys, only the status the command picked, like diff's --exit-code, is kept
 func hideError(root *cobra.Command, err error) error {
 	outputHiders.Lock()
-	hs := outputHiders.m[root]
-	delete(outputHiders.m, root)
+	k := weak.Make(root)
+	hs := liveHiders()[k]
+	delete(outputHiders.m, k)
 	outputHiders.Unlock()
 	if err == nil || len(hs) == 0 {
 		return err
+	}
+	hideAll := func(s string) string {
+		for _, h := range hs {
+			s = h.Hide(s)
+		}
+		return s
 	}
 	hide := func(e error) error {
 		if e == nil {
 			return nil
 		}
-		msg := e.Error()
-		for _, h := range hs {
-			msg = h.Hide(msg)
-		}
-		if msg == e.Error() {
+		// invoking redact.ScrubHiding for the text printError prints with each key hidden before its made safe, and the whole hidden again for what Scrub gives in its own form, its defined in pkg/redact/errtext.go
+		msg := hideAll(redact.ScrubHiding(e, hideAll))
+		// checking if no key was in the text printed, if so the error stays as it is, with all it unwraps to
+		if msg == redact.Scrub(e) {
 			return e
 		}
-		return &keyHiddenError{msg: msg, err: e}
+		return &keyHiddenError{msg: msg}
 	}
-	// checking if the command picked its own status, if so its message is hidden and the status kept
+	// checking if the command picked its own status, if so its message is hidden and the status kept, exit prints only that message
 	var ee *exitError
 	if errors.As(err, &ee) {
 		return &exitError{code: ee.code, err: hide(ee.err)}
@@ -89,14 +108,14 @@ func hideError(root *cobra.Command, err error) error {
 	return hide(err)
 }
 
-// keyHiddenError is an error whose message has its keys hidden, it unwraps to the error it hides
+// keyHiddenError is an error's printed text with its keys hidden, it wraps nothing, so nothing walks past it to the text it was made from
+// it describes itself, so redact.Scrub and redact.ErrorText give its text as it is, without reading it again
 type keyHiddenError struct {
 	msg string
-	err error
 }
 
-func (e *keyHiddenError) Error() string { return e.msg }
-func (e *keyHiddenError) Unwrap() error { return e.err }
+func (e *keyHiddenError) Error() string         { return e.msg }
+func (e *keyHiddenError) DescribeError() string { return e.msg }
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
