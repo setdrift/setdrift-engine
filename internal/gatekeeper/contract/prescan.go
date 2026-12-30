@@ -48,6 +48,9 @@ func SetPrescanBudget(n int) (restore func()) {
 	return func() { prescanLimit = was }
 }
 
+// Prescan is prescan for the collector, which runs the same glance before it sends a snapshot to the gatekeeper, so it never sends one the gatekeeper would refuse, one implementation for both so they cant drift apart
+func Prescan(s *snapshotv1alpha1.Snapshot) *Violation { return prescan(s) }
+
 // prescan guesses what checking a snapshot's manifests would read and gives back RuleCostly when its past prescanBudget, naming the costliest value's place and why, never the value
 // it stops guessing once the guess is past the budget, so a crafted snapshot is turned away after reading part of it once
 func prescan(s *snapshotv1alpha1.Snapshot) *Violation {

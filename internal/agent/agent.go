@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 	"setdrift.io/setdrift-engine/pkg/collect"
@@ -497,6 +498,16 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 	if !full && content == a.latestContentLocked() {
 		a.Log.Info("no change to send", "trigger", "watch")
 		return
+	}
+	// checking, when the gatekeeper is the destination, if it would refuse the snapshot before its check, if so its not sent, its content is the baseline so the same content isnt tried again, and health says why, invoking Prescan, its defined in internal/gatekeeper/contract
+	if _, ok := a.Dest.(*Gate); ok {
+		if v := contract.Prescan(s); v != nil {
+			a.lastContent = content
+			a.rejected++
+			a.failLocked("snapshot not sent, the gatekeeper would refuse it before its check", errors.New(v.Rule+", "+v.Reason()))
+			a.Log.Error("fix or exclude the value", "where", v.Where)
+			return
+		}
 	}
 	// reading the fingerprint until it has been read once, a snapshot without it is skipped rather than signed for good without its cluster
 	if a.fingerprint == "" {
