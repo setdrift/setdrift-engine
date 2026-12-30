@@ -1,10 +1,10 @@
-// checks that the credential patterns heldWhy runs on the text a proof held look past a locator naming a certificate or CRL file, and only that
+// checks that the credential patterns heldWhy runs on the text a proof held judge a locator naming a certificate or CRL file as any URL
 
 package redact
 
 import "testing"
 
-// check that a URL to a certificate, chain or CRL file is no token in held text, and a token in any other URL's path, or a credential beside a locator, still is one
+// check that a URL to a certificate, chain or CRL file is judged as any URL in held text, as main judges it, and a credential beside a locator is found
 func TestHeldWhyLocators(t *testing.T) {
 	m := "AcmeCodSigPCA2026_2026-01-08"
 	token := "Qz7" + "kR2vXw9LmT4pYb8NcJ5sHd3FgA6eUq1Zo"
@@ -16,6 +16,9 @@ func TestHeldWhyLocators(t *testing.T) {
 		"a key id beside a locator": "http://pki.acme.example.com/certs/" + m + ".crt\nAKIA" + "QZ7RK2VXW9LMT4PY",
 	}
 	want := map[string]string{
+		"an issuer's certificate":   urlPathWhy,
+		"an issuer's chain":         urlPathWhy,
+		"a CRL":                     urlPathWhy,
 		"a token in a path":         urlPathWhy,
 		"a key id beside a locator": "an AWS access key",
 	}

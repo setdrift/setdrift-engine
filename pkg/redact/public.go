@@ -149,38 +149,14 @@ func keepHeld(held string, inside *strings.Builder) string {
 // heldWhy tells why the text proofs held inside public material is a secret, by the credential patterns, or empty when it isnt one
 // the patterns ran on the value as written, the base64, which never shows what a certificate's names, extensions or zero-cut runs say, so they read the text decoded here,
 // an access key id, a token or a private key's header is a credential in a subject's CN as anywhere, and a chance match in base64 is no part of this text
-// a URL whose path names a certificate or CRL file, as an issuer's or a CRL's locator in a certificate does, like /pki/certs/AcmeCodeSigningCA2026_2026-01-01.crt,
-// names public material, its file name isnt a token, it was judged with the rest of the held text before (candidatesWhy in candidate.go), so the patterns look past it
+// a URL naming a certificate or CRL file is judged as any URL is, a token in its path is redacted, over-redaction is the safe direction
 func heldWhy(held string) string {
 	if strings.TrimSpace(held) == "" {
 		return ""
 	}
-	// going through what the patterns find, at most maxHeldLocators locators looked past, invoking valueSpan, its defined in patterns.go
-	for range maxHeldLocators {
-		why, start, end := valueSpan(held)
-		if why != urlPathWhy || !publicFileName(held[start:end]) {
-			return why
-		}
-		held = held[:start] + Placeholder + held[end:]
-	}
-	return urlPathWhy
-}
-
-// maxHeldLocators is how many URLs naming public files heldWhy looks past, more than any certificate holds, past it the URL is judged a token
-const maxHeldLocators = 16
-
-// publicFileExtensions are the extensions of files that hold a certificate, a chain or a CRL, which an issuer's and a CRL's locators name
-var publicFileExtensions = []string{".crt", ".cer", ".der", ".pem", ".crl", ".p7c", ".p7b"}
-
-// publicFileName tells if a piece of a URL's path is a file name with the extension of public material
-func publicFileName(piece string) bool {
-	lower := strings.ToLower(piece)
-	for _, x := range publicFileExtensions {
-		if strings.HasSuffix(lower, x) {
-			return true
-		}
-	}
-	return false
+	// invoking valueSpan, its defined in patterns.go
+	why, _, _ := valueSpan(held)
+	return why
 }
 
 // publicBase64 tells if v is the standard base64 of a whole certificate, public key or SSH public key, with nothing around it, as a bare value or after a flag,

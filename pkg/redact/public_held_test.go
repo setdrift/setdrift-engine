@@ -141,5 +141,24 @@ func TestCredentialInArmorRedacted(t *testing.T) {
 	}
 }
 
+// check that a random token in the path of a URL a certificate holds is redacted as bare base64, as main redacts it,
+// though the URL names a certificate or CRL file, as an issuer's locator, a URI SAN and a CRL's locator do
+func TestTokenInLocatorRedacted(t *testing.T) {
+	m := material{t}
+	tok := heldCredentials(m)["random token"]
+	host := "https://pki.acme.example.com/"
+	shapes := map[string]*x509.Certificate{
+		"an issuer's locator": {Subject: pkix.Name{CommonName: "shop"}, IssuingCertificateURL: []string{host + tok + "/ca.crt"}},
+		"a URI SAN":           {Subject: pkix.Name{CommonName: "shop"}, URIs: []*url.URL{{Scheme: "https", Host: "pki.acme.example.com", Path: "/" + tok + ".crt"}}},
+		"a CRL's locator":     {Subject: pkix.Name{CommonName: "shop"}, CRLDistributionPoints: []string{host + tok + ".crl"}},
+	}
+	for shape, c := range shapes {
+		b := base64.StdEncoding.EncodeToString(heldCertificate(m, c))
+		if publicData(t, map[string]string{"ca.crt": b})["ca.crt"] == b {
+			t.Errorf("a token in %s is kept", shape)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
