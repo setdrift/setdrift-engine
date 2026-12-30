@@ -15,6 +15,7 @@ use.
 | [fixture-cloud.sh](fixture-cloud.sh) | The cloud sweep of a fixture run: finds, deletes and lists again the load balancers, addresses, disks and snapshots the cluster made for the run, by the run's tags |
 | [fixture-azure.sh](fixture-azure.sh), [fixture-aws.sh](fixture-aws.sh), [fixture-gcp.sh](fixture-gcp.sh) | Each cloud's steps of a fixture run: sign-in, the test identity `--cloud` reads, its checks and its removal |
 | [fixture-test.sh](fixture-test.sh) | Tests fixture-lib.sh and fixture-cloud.sh without a cluster or a cloud |
+| [split-load.sh](split-load.sh) | Measures the memory and CPU of the split topology's two pods on kind, on the largest snapshots the contract takes and on a generated large-enterprise cluster, under each candidate limit |
 | [eks-cluster.yaml](eks-cluster.yaml) | The cluster stack: VPC, cluster and node roles, metrics-server, and access entries for an admin, a cluster-wide reader and a one-namespace reader, plus a Pod Identity role for External Secrets Operator |
 | [reaper.yaml](reaper.yaml) | Deployed once per account and region. A Lambda that runs every 15 minutes, deletes cluster stacks idle past `IdleMinutes`, and cleans up what the cluster's controllers left outside CloudFormation (load balancers, security groups, network interfaces, EBS volumes, test secrets) |
 | [cluster.sh](cluster.sh) | Creates, waits for, keeps alive and tears down the cluster |
