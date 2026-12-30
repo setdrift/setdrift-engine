@@ -167,25 +167,31 @@ func TestChangedByName(t *testing.T) {
 	}
 }
 
-// check that an EnsureExists add-on the add-on manager's kubectl manager wrote again more than a second after creating it is a change, as its README says it never writes one again
+// check that an EnsureExists add-on written again more than a second after it was created is a change, as the add-on manager's README says it never writes one again,
+// unless the write is the platform's own entry, the one that sets its labels, applying it again as on an upgrade, or one of the platform's own managers, like GKE's Managed Prometheus operator
 func TestEditedAfterCreation(t *testing.T) {
 	ensure := map[string]string{addonModeLabel: "EnsureExists"}
-	aks := confidentlyOn(platform.AKS)
+	aks, gke := confidentlyOn(platform.AKS), confidentlyOn(platform.GKE)
+	// a kubectl write without the platform's labels, a person's apply of only what they changed
+	scNoMarkers := `{"f:metadata":{"f:annotations":{".":{},"f:acme.io/tier":{}}},"f:provisioner":{},"f:reclaimPolicy":{}}`
 	for _, tc := range []struct {
 		name    string
 		after   time.Duration
 		cluster *platform.Stage
 		manager string
+		fields  string
 		changed bool
 	}{
-		{"written as its created", 0, aks, "kubectl-client-side-apply", false},
-		{"written within a second", time.Second, aks, "kubectl-client-side-apply", false},
-		{"written two seconds after, as kind showed", 2 * time.Second, aks, "kubectl-client-side-apply", true},
-		{"written an hour after", time.Hour, aks, "kubectl-client-side-apply", true},
-		{"GKE's add-on manager writing after", time.Hour, confidentlyOn(platform.GKE), "kube-addon-manager", false},
-		{"a component of the cluster's writing after", time.Hour, aks, "pod_nanny", false},
+		{"written as its created", 0, aks, "kubectl-client-side-apply", scNoMarkers, false},
+		{"written within a second", time.Second, aks, "kubectl-client-side-apply", scNoMarkers, false},
+		{"written two seconds after", 2 * time.Second, aks, "kubectl-client-side-apply", scNoMarkers, true},
+		{"written an hour after", time.Hour, aks, "kubectl-client-side-apply", scNoMarkers, true},
+		// the platform's own entry, setting its add-on manager label, applied again on an upgrade
+		{"the platform's kubectl entry applied again on an upgrade", 30 * 24 * time.Hour, aks, "kubectl-client-side-apply", scApplyFields, false},
+		{"GKE's add-on manager writing after", time.Hour, gke, "kube-addon-manager", scNoMarkers, false},
+		{"a component of the cluster's writing after", time.Hour, aks, "pod_nanny", scNoMarkers, false},
 	} {
-		o := obj("storage.k8s.io/v1", "StorageClass", "", "managed-csi", ensure, at(tc.manager, tc.after, scApplyFields))
+		o := obj("storage.k8s.io/v1", "StorageClass", "", "managed-csi", ensure, at(tc.manager, tc.after, tc.fields))
 		p := (LabelClassifier{Platform: tc.cluster}).Classify(o)
 		if got := p.GetSource() != snapshotv1alpha1.Source_SOURCE_PLATFORM; got != tc.changed {
 			t.Errorf("%s: changed %v (source %v), want %v", tc.name, got, p.GetSource(), tc.changed)
@@ -195,18 +201,38 @@ func TestEditedAfterCreation(t *testing.T) {
 			t.Errorf("%s: platform managers %v, want none, the object is exported whole", tc.name, o.PlatformManagers)
 		}
 	}
+	// GKE's add-on manager creates OperatorConfig gmp-public/config, and Managed Prometheus's operator, GKE's own in that namespace, writes it an hour later
+	opConfig := obj("monitoring.googleapis.com/v1", "OperatorConfig", "gmp-public", "config", ensure,
+		at("kube-addon-manager", 0, `{"f:metadata":{"f:labels":{".":{},"f:addonmanager.kubernetes.io/mode":{}}},"f:collection":{}}`),
+		at("operator", time.Hour, `{"f:features":{"f:config":{}}}`))
+	if m := editedAfterCreation(opConfig, func(m string) bool { return gkeManagersIn("gmp-public")[m] }); m != "" {
+		t.Errorf("gmp-public/config written by GKE's operator: changed by %q, want none", m)
+	}
+	if p := (LabelClassifier{Platform: gke}).Classify(opConfig); p.GetSource() != snapshotv1alpha1.Source_SOURCE_PLATFORM {
+		t.Errorf("gmp-public/config written by GKE's operator: source %v, want the platform's", p.GetSource())
+	}
 	// a stored snapshot has no creation time, so nothing can be told
-	o := obj("storage.k8s.io/v1", "StorageClass", "", "managed-csi", ensure, at("kubectl-client-side-apply", time.Hour, scApplyFields))
+	o := obj("storage.k8s.io/v1", "StorageClass", "", "managed-csi", ensure, at("kubectl-client-side-apply", time.Hour, scNoMarkers))
 	o.SetCreationTimestamp(metav1.Time{})
 	if m := editedAfterCreation(o, noManager); m != "" {
 		t.Errorf("no creation time: changed by %q, want none", m)
 	}
 }
 
-// process runs the stage over one object, as a capture at now does, and gives back its provenance
+// process runs the stage over one object, as a capture does when the API server's time is now, and gives back its provenance
 func process(t *testing.T, c LabelClassifier, o *resource.Object, now time.Time) *snapshotv1alpha1.Provenance {
 	t.Helper()
-	out, _, err := c.Process(resource.WithCaptureTime(context.Background(), now), []*resource.Object{o})
+	return processAt(t, c, o, now, now)
+}
+
+// processAt runs the stage over one object, as a capture does when the API server's time is server and the capture's own clock reads capture, a zero server time is one not read
+func processAt(t *testing.T, c LabelClassifier, o *resource.Object, server, capture time.Time) *snapshotv1alpha1.Provenance {
+	t.Helper()
+	ctx := resource.WithCaptureTime(context.Background(), capture)
+	if !server.IsZero() {
+		ctx = resource.WithServerTime(ctx, server)
+	}
+	out, _, err := c.Process(ctx, []*resource.Object{o})
 	if err != nil || len(out) != 1 {
 		t.Fatalf("process: %v, %d objects", err, len(out))
 	}

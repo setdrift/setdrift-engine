@@ -10,6 +10,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/structured-merge-diff/v7/fieldpath"
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/internal/text"
@@ -84,8 +85,11 @@ func (c LabelClassifier) Process(ctx context.Context, objs []*resource.Object) (
 	// invoking k3sReleases to find the Helm releases k3s installs from its own charts, its defined in local.go
 	k3sRels := k3sReleases(objs, c.platformResult())
 	out := make([]*resource.Object, 0, len(objs))
-	// invoking resource.CaptureTime for when the capture ran, a change to a platform's object is kept only once it has lasted, its defined in pkg/resource/resource.go
-	now, _ := resource.CaptureTime(ctx)
+	// invoking resource.ServerTime for the API server's time at the capture and captureNow to measure ages to it, a change to a platform's object is kept only once it has lasted
+	// theyre defined in pkg/resource/resource.go and lasting.go, the capture's own clock is never used, it can be off from the server's
+	server, _ := resource.ServerTime(ctx)
+	capture, _ := resource.CaptureTime(ctx)
+	now := captureNow(server, capture, objs)
 	// releases counts the dropped Helm release records per namespace
 	releases := map[string]int{}
 	// running each object through the classifier checks
@@ -488,7 +492,13 @@ const (
 	addonModeLabel = "addonmanager.kubernetes.io/mode"
 	// aksManagedByLabel is AKS's, with the value aks
 	aksManagedByLabel = "kubernetes.azure.com/managedby"
+	// clusterServiceLabel is the add-on manager's older mark of its add-ons, still on AKS's, see https://github.com/kubernetes/kubernetes/blob/master/cluster/addons/addon-manager/README.md
+	clusterServiceLabel = "kubernetes.io/cluster-service"
 )
+
+// platformMarkerLabels are the labels a platform puts on the objects it owns, the ones addonEvidence reads, a writer that owns one of them writes as the platform
+// like the add-on manager's kubectl apply of kube-system on AKS, which sets them with kubectl's field manager
+var platformMarkerLabels = []string{addonModeLabel, aksManagedByLabel, clusterServiceLabel}
 
 // eksJavaClient is the field manager EKS's own service writes kube-system's aws-auth with, seen in the kept EKS snapshots (2026-12-23)
 // too generic to trust anywhere else
@@ -803,7 +813,8 @@ func editedAfterCreation(o *resource.Object, own func(string) bool) string {
 	// going over the writes, invoking writes, its defined below, it leaves out Kubernetes' own components, status writes and finalizer writes
 	for _, m := range writes(o) {
 		// checking if its the platform's own or the cluster's components, invoking IsSystemManager, or has no time, if so its no change
-		if own(m.Manager) || IsSystemManager(m.Manager) || m.Time == nil {
+		// or, invoking ownsMarkerKeys, the platform's own entry, which sets its labels, a later write of it is the platform applying again, like on an upgrade, its defined below
+		if own(m.Manager) || IsSystemManager(m.Manager) || ownsMarkerKeys(m) || m.Time == nil {
 			continue
 		}
 		// checking if it wrote more than a second after the object was created
@@ -895,11 +906,16 @@ func changedPlatformWrites(o *resource.Object, p *snapshotv1alpha1.Provenance, c
 // so a writer that isnt IsSystemManager wrote the keys it owns for the user, like kubectl label ns default istio-injection=enabled
 // when one did, it adds the PLATFORM_OBJECT_CHANGED finding and, invoking markPlatformEdit, notes every other writer as the platform's, so normalize keeps only that writer's keys
 func builtinNamespaceEdit(o *resource.Object) bool {
+	// checking if the add-on manager reconciles it, like AKS's kube-system, if so it puts a change back and the namespace stays the cluster's
+	if reconciled(o) {
+		return false
+	}
 	var users []string
 	// going over the writes for the ones of a manager that isnt the cluster's own component, invoking writes and IsSystemManager, theyre defined below and in owner.go
 	for _, m := range writes(o) {
-		// checking if its the cluster's, already listed, or, invoking ownsMetadataKeys, owns no label or annotation, if so it set nothing the export would carry, its defined below
-		if IsSystemManager(m.Manager) || slices.Contains(users, m.Manager) || !ownsMetadataKeys(m) {
+		// checking if its the cluster's, already listed, invoking ownsMarkerKeys, the platform writing its own labels with kubectl's manager,
+		// or, invoking ownsMetadataKeys, owns no label or annotation, if so it set nothing the export would carry, theyre defined below
+		if IsSystemManager(m.Manager) || slices.Contains(users, m.Manager) || ownsMarkerKeys(m) || !ownsMetadataKeys(m) {
 			continue
 		}
 		users = append(users, m.Manager)
@@ -917,28 +933,60 @@ func builtinNamespaceEdit(o *resource.Object) bool {
 	return true
 }
 
-// ownsMetadataKeys tells if the managedFields entry m owns a label or an annotation, read from its fields, an entry whose fields cant be read owns none that can be told
+// ownsMetadataKeys tells if the managedFields entry m owns a label or an annotation, read from its fields, kubectl's record of a client-side apply isnt one, the redactor removes it
 func ownsMetadataKeys(m *metav1.ManagedFieldsEntry) bool {
+	labels, annotations := metadataKeys(m)
+	return len(labels) > 0 || slices.ContainsFunc(annotations, func(k string) bool { return k != lastAppliedAnnotation })
+}
+
+// metadataKeys gives back the label and annotation keys the managedFields entry m owns, read from its fields, nil when its fields cant be read
+func metadataKeys(m *metav1.ManagedFieldsEntry) (labels, annotations []string) {
 	// checking if the entry has no fields, if so what it owns isnt known
 	if m.FieldsV1 == nil {
-		return false
+		return nil, nil
 	}
 	var fields struct {
 		Metadata map[string]map[string]json.RawMessage `json:"f:metadata"`
 	}
-	// checking if its fields cant be read, if so its not counted
+	// checking if its fields cant be read, if so none are given back
 	if json.Unmarshal(m.FieldsV1.GetRawBytes(), &fields) != nil {
-		return false
+		return nil, nil
 	}
-	// going over its labels and annotations for a key, the "." entry is the map itself, and kubectl's record of a client-side apply isnt one, the redactor removes it
-	for _, k := range []string{"f:labels", "f:annotations"} {
+	// keys takes one of the metadata maps and gives back its keys, the "." entry is the map itself
+	keys := func(k string) []string {
+		var out []string
 		for key := range fields.Metadata[k] {
-			if key != "." && key != "f:"+lastAppliedAnnotation {
-				return true
+			if name, ok := strings.CutPrefix(key, "f:"); ok {
+				out = append(out, name)
 			}
 		}
+		return out
 	}
-	return false
+	return keys("f:labels"), keys("f:annotations")
+}
+
+// ownsMarkerKeys tells if the managedFields entry m owns one of the platform's own labels, platformMarkerLabels, then its the platform writing, whatever its manager's name
+func ownsMarkerKeys(m *metav1.ManagedFieldsEntry) bool {
+	labels, _ := metadataKeys(m)
+	return slices.ContainsFunc(labels, func(k string) bool { return slices.Contains(platformMarkerLabels, k) })
+}
+
+// onlyCABundle tells if the managedFields entry m owns CA bundles and nothing else, a cert injector's write, like cert-manager's cainjector on a webhook
+// the bundle is the cluster's own CA, a new cluster's injector writes its own, so the write neither created the object nor changed its configuration
+func onlyCABundle(m *metav1.ManagedFieldsEntry) bool {
+	// invoking kube.FieldSet to read the entry's fields, its defined in internal/kube/kube.go
+	s, err := kube.FieldSet(*m)
+	if err != nil || s == nil || s.Empty() {
+		return false
+	}
+	only := true
+	// going over its leaves, each must end in a caBundle
+	s.Leaves().Iterate(func(p fieldpath.Path) {
+		if last := p[len(p)-1]; last.FieldName == nil || *last.FieldName != "caBundle" {
+			only = false
+		}
+	})
+	return only
 }
 
 // markPlatformEdit takes o, a platform's object someone changed, and who the platform's managers are, and notes them on o as PlatformManagers, with every one of the cluster's own components that wrote it
@@ -949,7 +997,8 @@ func markPlatformEdit(o *resource.Object, platformManagers func(string) bool) {
 	set := map[string]bool{}
 	// going over the managedFields entries for the platform's managers and the cluster's components, invoking IsSystemManager, its defined in owner.go
 	for _, m := range o.GetManagedFields() {
-		if coreManagers[m.Manager] || platformManagers(m.Manager) || IsSystemManager(m.Manager) {
+		// invoking ownsMarkerKeys for a writer that sets the platform's own labels, the platform writing with another manager's name, its defined below
+		if coreManagers[m.Manager] || platformManagers(m.Manager) || IsSystemManager(m.Manager) || ownsMarkerKeys(&m) {
 			set[m.Manager] = true
 		}
 	}
@@ -1013,7 +1062,8 @@ func createdBy(o *resource.Object, creators, own func(string) bool) (string, []s
 	var names []string
 	// going over the other writers, leaving out the creator's own and, invoking IsSystemManager, Kubernetes' and the clouds' own components, its defined in owner.go
 	for _, m := range ws {
-		if m.Manager == creator.Manager || own(m.Manager) || IsSystemManager(m.Manager) {
+		// invoking ownsMarkerKeys to leave out a writer that sets the platform's own labels, its the platform writing, its defined below
+		if m.Manager == creator.Manager || own(m.Manager) || IsSystemManager(m.Manager) || ownsMarkerKeys(m) {
 			continue
 		}
 		// checking if it has no time or didnt write after the creator, to the second, if so the writes dont tell who created it
@@ -1067,7 +1117,8 @@ func writes(o *resource.Object) []*metav1.ManagedFieldsEntry {
 		m := &mf[i]
 		// checking if its Kubernetes' own component, a status-only write or, invoking onlyFinalizers, a write of only finalizers, if so its skipped, its defined below
 		// or, invoking kube.OwnsNothing, an entry that owns nothing, its defined in internal/kube/kube.go
-		if coreManagers[m.Manager] || m.Subresource == "status" || onlyFinalizers(m) || kube.OwnsNothing(*m, o) {
+		// or, invoking onlyCABundle, a cert injector's write of only a CA bundle, its defined below
+		if coreManagers[m.Manager] || m.Subresource == "status" || onlyFinalizers(m) || onlyCABundle(m) || kube.OwnsNothing(*m, o) {
 			continue
 		}
 		out = append(out, m)
@@ -1118,7 +1169,8 @@ func writers(o *resource.Object) []string {
 	for _, m := range o.GetManagedFields() {
 		// checking if its Kubernetes' own component, a status-only write, already listed or, invoking kube.OwnsNothing, owns nothing, if so its skipped
 		// like a kubectl label entry left owning a bare labels map after the label it set was taken and dropped, its defined in internal/kube/kube.go
-		if coreManagers[m.Manager] || m.Subresource == "status" || slices.Contains(out, m.Manager) || kube.OwnsNothing(m, o) {
+		// or, invoking onlyCABundle, a cert injector's write of only a CA bundle, its defined below
+		if coreManagers[m.Manager] || m.Subresource == "status" || slices.Contains(out, m.Manager) || onlyCABundle(&m) || kube.OwnsNothing(m, o) {
 			continue
 		}
 		out = append(out, m.Manager)

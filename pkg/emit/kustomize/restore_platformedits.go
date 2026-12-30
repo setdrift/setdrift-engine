@@ -98,10 +98,8 @@ func (d *restoreData) istioSharedConfigMaps(p *playbook) {
 // heldEdits writes the note on changes to the platform's objects the export didnt carry, too recent to know they last, or fought over with the platform, each one an ask to keep or leave out
 func (d *restoreData) heldEdits(p *playbook) {
 	var recent, conflict []string
+	// going over every resource, a change held back can be on one exported with its other changes, or on the platform's own
 	for _, r := range d.s.GetResources() {
-		if !Platform(r) {
-			continue
-		}
 		for _, f := range r.GetFindings() {
 			ref := r.GetKind() + " " + r.GetName()
 			if r.GetNamespace() != "" {

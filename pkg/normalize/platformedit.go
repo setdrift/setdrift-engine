@@ -44,6 +44,14 @@ func platformEdit(o *resource.Object) {
 	if slices.ContainsFunc(o.Findings, func(f *snapshotv1alpha1.Finding) bool { return f.GetCode() == "CONTROLLER_CREATED" }) {
 		return
 	}
+	// invoking dropCABundles to remove any CA bundle left, a change to a platform's webhook carries none, the bundle is the source cluster's CA and the new cluster has its own, its defined in defaults.go
+	dropCABundles(o)
+	// going through each webhook, removing a client config the bundle was all of, the change never set it
+	for _, w := range items(o.Object, "webhooks") {
+		if c, ok := w["clientConfig"].(map[string]any); ok && len(c) == 0 {
+			delete(w, "clientConfig")
+		}
+	}
 	// checking if its one of Kubernetes' own namespaces, if so only its metadata stays
 	if o.GroupVersionKind().GroupKind() == namespaceGK && builtinNamespaces[o.GetName()] {
 		meta, _ := o.Object["metadata"].(map[string]any)

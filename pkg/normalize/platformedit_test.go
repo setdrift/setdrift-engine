@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/resource"
+	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
 // awsNode is kube-system's aws-node as the VPC CNI add-on applies it, as eks, with server-side apply, then a person's kubectl set env
@@ -104,6 +105,37 @@ func TestPlatformEdit(t *testing.T) {
 	}
 	if _, ok := editFinding(o); ok {
 		t.Error("aws-node not noted as an edit has a PLATFORM_EDIT_ONLY finding")
+	}
+}
+
+// check that a change to a platform's webhook carries no CA bundle, the bundle is the source cluster's CA, and that an object only the platform wrote stays whole with no edit finding
+func TestPlatformEditEdges(t *testing.T) {
+	// a person's kubectl edit of a webhook's timeout and port that also pasted in the source cluster's CA bundle, so its no injector's write
+	o := parse(t, `{"apiVersion": "admissionregistration.k8s.io/v1", "kind": "MutatingWebhookConfiguration",
+	  "metadata": {"name": "acme-hook", "managedFields": [
+	    {"manager": "kubectl-create", "operation": "Update", "time": "2026-12-01T10:00:00Z", "fieldsType": "FieldsV1",
+	     "fieldsV1": {"f:webhooks": {"k:{\"name\":\"acme.io\"}": {".": {}, "f:name": {}, "f:clientConfig": {"f:service": {}}}}}},
+	    {"manager": "kubectl-edit", "operation": "Update", "time": "2026-12-20T10:00:00Z", "fieldsType": "FieldsV1",
+	     "fieldsV1": {"f:webhooks": {"k:{\"name\":\"acme.io\"}": {"f:timeoutSeconds": {}, "f:clientConfig": {"f:caBundle": {}, "f:service": {"f:port": {}}}}}}}]},
+	  "webhooks": [{"name": "acme.io", "timeoutSeconds": 5, "clientConfig": {"caBundle": "Y2E=", "service": {"name": "acme", "namespace": "acme", "port": 8443}}}]}`)
+	o.PlatformManagers = map[string]bool{"kubectl-create": true}
+	if _, _, err := (Normalizer{}).Process(context.Background(), []*resource.Object{o}); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"apiVersion":"admissionregistration.k8s.io/v1","kind":"MutatingWebhookConfiguration","metadata":{"name":"acme-hook"},"webhooks":[{"clientConfig":{"service":{"name":"acme","namespace":"acme","port":8443}},"name":"acme.io","timeoutSeconds":5}]}`
+	if got := jsonOf(o.Object); got != want {
+		t.Errorf("webhook edit:\ngot  %s\nwant %s", got, want)
+	}
+	// aws-node with only the add-on's write, provenance noted eks, pruning keeps it whole and its not the change alone
+	o = parse(t, awsNode)
+	entries := o.GetManagedFields()
+	o.SetManagedFields(entries[:1])
+	o.PlatformManagers = map[string]bool{"eks": true}
+	if _, _, err := (Normalizer{}).Process(context.Background(), []*resource.Object{o}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := editFinding(o); ok || !slices.ContainsFunc(o.Findings, func(f *snapshotv1alpha1.Finding) bool { return f.GetCode() == "CONTROLLER_CREATED" }) {
+		t.Errorf("aws-node only eks wrote: findings %v, want CONTROLLER_CREATED and no %s", o.Findings, PlatformEditOnly)
 	}
 }
 
