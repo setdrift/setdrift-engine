@@ -1246,7 +1246,7 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	carried, cut := t.carry(ref, src, tt, params, newParams, iops, thr, t.classClaims(t.claimGi[qualifiedName(p)]), false, own)
 	why = append(why, carried...)
 	// invoking sizeFloor for the choice a class that gives less than the source at its claims' sizes needs, like gp3's 3,000 IOPS on a small Premium SSD, or whose carried values its smallest claim can't take, its defined below
-	if why, stop = t.sizeFloor(p, ref, c, srcTr, src, tt, params, newParams, why, cut); stop {
+	if why, stop = t.sizeFloor(p, ref, c, false, srcTr, src, tt, params, newParams, why, cut); stop {
 		return
 	}
 	// invoking hostCache and zoneSetting to say what the source's node cache and zone settings come to on the target, theyre defined below
@@ -1618,7 +1618,7 @@ func (t *translator) withAttributes(d diskPerf, vac string, gi int, target bool)
 // only two classes that both set their performance, neither going by size, aren't compared, unless the target's gives less at the claim's size than it sets, carry fits them and asks where it can't, and source-floor raises them
 // cut is what carry couldn't write of the source's values, at the class's smallest claim, each asked about as less
 // it's the below-source decision source-floor asks: below-source writes the class as it is and leaves the rest to set by hand, leave-out takes the class out, stop is true when it's left out
-func (t *translator) sizeFloor(p *Patch, ref string, c any, srcTr *capability.Translate, src, tt *capability.StorageTier, params map[string]string, newParams map[string]any, why, cut []string) ([]string, bool) {
+func (t *translator) sizeFloor(p *Patch, ref string, c any, added bool, srcTr *capability.Translate, src, tt *capability.StorageTier, params map[string]string, newParams map[string]any, why, cut []string) ([]string, bool) {
 	feature := "storage-floor/" + qualifiedName(p)
 	// checking if source-floor asked it already, storageFloor found no tier holding them
 	if slices.ContainsFunc(t.r.Decisions, func(d Decision) bool { return d.Feature == feature }) {
@@ -1733,9 +1733,9 @@ func (t *translator) sizeFloor(p *Patch, ref string, c any, srcTr *capability.Tr
 	if len(bursts) > 0 {
 		what += fmt.Sprintf(". Bursting isn't counted: %s's baseline is compared, not what it bursts to", strings.Join(bursts, "'s and "))
 	}
-	// checking if the class is one the translation adds for claims that name it, a built-in class the export doesn't hold, if so leave-out leaves out the claims
+	// checking if the class is one the translation adds for claims that name it, a built-in class the export doesn't hold, if so leave-out leaves out the claims, an exported one's leave-out deletes it
 	out := "takes the class out"
-	if !slices.ContainsFunc(t.r.Patches, func(q Patch) bool { return q.Kind == p.Kind && q.Name == p.Name && q.Namespace == p.Namespace }) {
+	if added {
 		out = "leaves the claims that name it out, with no class written"
 	}
 	what += fmt.Sprintf(". below-source writes %s and leaves the rest to set by hand, or a larger claim; leave-out %s", class, out)

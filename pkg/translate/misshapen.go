@@ -288,7 +288,7 @@ func (t *translator) builtinPerf(cls string, st, tt *capability.StorageTier, b c
 		iops, thr, _ := perfOf(st, b.Parameters)
 		why, cut = t.carry(ref, st, tt, b.Parameters, params, iops, thr, t.classClaims(t.claimGi[cls]), false, ownBaseline(st, gives(srcTr, st, b.Parameters, 0, false)))
 	}
-	why, out = t.sizeFloor(&Patch{Kind: "StorageClass", Name: cls}, ref, b, srcTr, st, tt, b.Parameters, params, why, cut)
+	why, out = t.sizeFloor(&Patch{Kind: "StorageClass", Name: cls}, ref, b, true, srcTr, st, tt, b.Parameters, params, why, cut)
 	return why, out
 }
 

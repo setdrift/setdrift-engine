@@ -439,6 +439,18 @@ func TestBuiltinPerf(t *testing.T) {
 	}
 }
 
+// check that an exported class's storage-floor says leave-out takes the class out, as LeaveOut deletes it, not the built-in wording that leaves the claims out
+func TestExportedLeaveOutText(t *testing.T) {
+	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: gp3}\nprovisioner: ebs.csi.aws.com\nparameters: {type: gp3}"), u(t, claimOf("gp3", "100Gi"))}
+	r, err := Translate(objs, platform.EKS, platform.AKS, load(t), nil, Source{})
+	if err != nil || !askedWith(r, "storage-floor/gp3", "leave-out takes the class out") || askedWith(r, "storage-floor/gp3", "leaves the claims that name it out") {
+		t.Errorf("%v %+v", err, r.Decisions)
+	}
+	if _, r = fitCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-extreme}", platform.GKE, platform.EKS, nil, "100Gi"); !askedWith(r, "storage-floor/fast", "leave-out takes the class out") || askedWith(r, "storage-floor/fast", "leaves the claims that name it out") {
+		t.Errorf("fast %+v", r.Decisions)
+	}
+}
+
 // check that the source's own baseline carry writes isn't said again when raise sets the values it holds, Hyperdisk Balanced's 140 MiB/s beside the 155 MiB/s its 10 GiB disk gives
 func TestRaiseDropsOwnLine(t *testing.T) {
 	p, r := fitCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: hyperdisk-balanced}", platform.GKE, platform.EKS, nil, "10Gi")
