@@ -220,5 +220,34 @@ func TestTaintMeaning(t *testing.T) {
 	}
 }
 
+// check that every tier's redundant class says what its disks get, since source-floor writes one only when it gives the source's floor, and one without it would never be written
+// and that AKS has none, its ZRS disks exist only in regions with zones and set their performance by size, so it names them as the way by hand instead
+func TestRedundantClassesHavePerformance(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range m.Platforms {
+		for _, st := range p.Translate.Storage {
+			if st.Redundant != nil && (st.RedundantPerformance == nil || st.RedundantPerformance.BaseIOPS == 0) {
+				t.Errorf("%s %s: redundant class %v has no performance", p.Distribution, st.Tier, st.Redundant)
+			}
+			if st.Redundant == nil && st.RedundantPerformance != nil {
+				t.Errorf("%s %s: performance for no redundant class", p.Distribution, st.Tier)
+			}
+			if p.Distribution == platform.AKS && st.Redundant != nil {
+				t.Errorf("AKS %s: redundant class %v", st.Tier, st.Redundant)
+			}
+		}
+	}
+	for _, tier := range []string{"general-ssd", "premium-ssd"} {
+		for _, st := range m.For(platform.AKS).Translate.Storage {
+			if st.Tier == tier && (!strings.Contains(st.ZoneByHand, "ZRS") || !strings.Contains(st.ZoneByHand, "availability zones")) {
+				t.Errorf("AKS %s: %q", tier, st.ZoneByHand)
+			}
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

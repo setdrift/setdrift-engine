@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/internal/uplink"
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
 	"setdrift.io/setdrift-engine/pkg/collect"
@@ -498,6 +499,16 @@ func (a *Agent) snapshot(ctx context.Context, trigger string) {
 		a.Log.Info("no change to send", "trigger", "watch")
 		return
 	}
+	// checking, when the gatekeeper is the destination, if it would refuse the snapshot before its check, if so its not sent, its content is the baseline so the same content isnt tried again, and health says why, invoking Prescan, its defined in internal/gatekeeper/contract
+	if _, ok := a.Dest.(*Gate); ok {
+		if v := contract.Prescan(s); v != nil {
+			a.lastContent = content
+			a.rejected++
+			a.failLocked("snapshot not sent, the gatekeeper would refuse it before its check", errors.New(v.Rule+", "+v.Reason()))
+			a.Log.Error("fix or exclude the value", "where", v.Where)
+			return
+		}
+	}
 	// reading the fingerprint until it has been read once, a snapshot without it is skipped rather than signed for good without its cluster
 	if a.fingerprint == "" {
 		fp, err := a.Capturer.Fingerprint(ctx)
@@ -630,8 +641,12 @@ func (a *Agent) Drain(ctx context.Context) {
 		if !ok {
 			return
 		}
-		// giving each send a deadline, so a destination that never answers cant hold up captures, which share this loop
-		sctx, cancel := context.WithTimeout(ctx, SendTimeout)
+		// giving each send a deadline, so a destination that never answers cant hold up captures, which share this loop, the gatekeeper's is longer as it checks before it answers
+		timeout := SendTimeout
+		if _, ok := a.Dest.(*Gate); ok {
+			timeout = gateSendTimeout
+		}
+		sctx, cancel := context.WithTimeout(ctx, timeout)
 		outcome, err := a.Dest.Send(sctx, e)
 		cancel()
 		a.mu.Lock()
@@ -718,7 +733,8 @@ func (a *Agent) failLocked(what string, err error) {
 // errorText gives an error's text for a log line or health
 // the text can come from outside, like a destination's answer or a header line it sent, so what a server sent is cut out first, then one that holds a credential shape is never kept, sent or logged
 func errorText(err error) string {
-	text := uplink.CutQuoted(err.Error())
+	// invoking redact.Scrub first, so an API server's, a webhook's or the network's error is its class and structure alone, its defined in pkg/redact/errtext.go
+	text := uplink.CutQuoted(redact.Scrub(err))
 	if redact.HasCredential(text) {
 		return "(an error that looked like it held a credential, left out)"
 	}

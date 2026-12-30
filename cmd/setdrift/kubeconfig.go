@@ -256,7 +256,7 @@ func explainUnreachable(err error, contextName, host string) error {
 		return fmt.Errorf("can't reach the API server of context %s at %s: connection refused. Is the cluster running? %s",
 			contextName, host, capitalize(check))
 	case strings.Contains(msg, "x509:") || strings.Contains(msg, "certificate"):
-		return fmt.Errorf("can't trust the API server of context %s at %s: %v. The kubeconfig's certificate authority may be out of date: get the kubeconfig again",
+		return fmt.Errorf("can't trust the API server of context %s at %s: %w. The kubeconfig's certificate authority may be out of date: get the kubeconfig again",
 			contextName, host, err)
 	}
 	// anything else is a terminal error, wrapped with the check to try

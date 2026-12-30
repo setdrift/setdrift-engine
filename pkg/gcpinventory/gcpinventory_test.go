@@ -200,7 +200,7 @@ func TestCollectPartial(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := snap.Inventory.Gcp
-	if len(g.Errors) != 1 || !strings.Contains(g.Errors[0], "IAM policy of "+orders+": PERMISSION_DENIED, no") {
+	if len(g.Errors) != 1 || !strings.Contains(g.Errors[0], "IAM policy of "+orders+": Google Cloud returned HTTP 403 PERMISSION_DENIED") {
 		t.Errorf("errors: %v", g.Errors)
 	}
 	if len(g.GoogleServiceAccounts[0].ProjectRoles) != 2 {

@@ -50,5 +50,15 @@ func TestKeyTemplateRefuses(t *testing.T) {
 	}
 }
 
+// check a parse error never shows a credential the template holds
+func TestKeyTemplateErrorHidesCredential(t *testing.T) {
+	const token = "AKIA" + "Q3EGVNZLWPYTK4XD"
+	for _, in := range []string{"{{ " + token + " }}", "{{ . | " + token + " }}", "{{ define \"" + token + "\" }}"} {
+		if _, err := ParseKeyTemplate(in); err == nil || strings.Contains(err.Error(), token) {
+			t.Errorf("%q gives %v", in, err)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

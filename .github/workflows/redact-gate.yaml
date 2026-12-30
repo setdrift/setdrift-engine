@@ -30,10 +30,14 @@ jobs:
           go-version-file: go.mod
       # helm is on the runner image
       - run: scripts/redact-gate.sh ${{ matrix.gate }}
-      # both detectors stay linear on long values, ci.yaml tests with -race, which skips this test, so it runs here without it
+      # both detectors stay linear on long values, ci.yaml's heavy job owns this test with the others testguard.Heavy skips under race, it runs here too so the weekly run checks it
       - if: matrix.gate == 'speed'
         name: Detectors run in linear time
         run: go test -run '^TestStrayHostEndLinear$' -count=1 -v ./internal/redactparity
+      # the collector and the gatekeeper agree on every value built from their patterns, ci.yaml skips this test under -race too
+      - if: matrix.gate == 'speed'
+        name: Detectors agree
+        run: go test -run '^TestDetectorParity$' -count=1 -v ./pkg/redact
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

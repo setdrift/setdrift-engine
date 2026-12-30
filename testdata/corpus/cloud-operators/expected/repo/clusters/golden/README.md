@@ -17,6 +17,10 @@ with `--unmanaged-only` to write just these):
 | (cluster-scoped) | DeploymentRuntimeConfig shop-runtime; ManagedResourceActivationPolicy shop-aws; Namespace shop; Provider provider-aws-s3 |
 | shop | AdoptedResource adopt-old-logs; Bucket acme-shop-old-logs |
 
+**Warnings:**
+
+- 7 objects have no metadata.namespace and are of kinds with no CustomResourceDefinition in the directory (DeploymentRuntimeConfig, Lock, ManagedResourceActivationPolicy, Provider), so they're exported as cluster-scoped (SCOPE_UNKNOWN)
+
 ## Applying to a new cluster
 
 RESTORE.md is the full checklist: secrets to fill in, volumes to copy,

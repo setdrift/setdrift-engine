@@ -12,8 +12,8 @@ import (
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
-// floorCase translates a class named fast, with a claim of each size on it, and gives back the storage-floor decision, nil when it isn't asked
-func floorCase(t *testing.T, class string, from, to platform.Distribution, prof *targetprofile.Profile, sizes ...string) *Decision {
+// sizeFloorCase translates a class named fast, with a claim of each size on it, and gives back the storage-floor decision, nil when it isn't asked
+func sizeFloorCase(t *testing.T, class string, from, to platform.Distribution, prof *targetprofile.Profile, sizes ...string) *Decision {
 	t.Helper()
 	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\n"+class)}
 	for i, size := range sizes {
@@ -93,7 +93,7 @@ func TestSizeFloorProbes(t *testing.T) {
 		if c.zones {
 			prof = zonal(c.to)
 		}
-		d := floorCase(t, c.class, c.from, c.to, prof, c.sizes...)
+		d := sizeFloorCase(t, c.class, c.from, c.to, prof, c.sizes...)
 		switch {
 		case c.ask == "" && d != nil:
 			t.Errorf("%s: asked %s", c.name, d.What)
@@ -192,7 +192,7 @@ func TestSizeFloorShares(t *testing.T) {
 		{"Filestore to EKS", "provisioner: filestore.csi.storage.gke.io\nparameters: {tier: zonal}", platform.GKE, platform.EKS},
 		{"EFS to AKS", "provisioner: efs.csi.aws.com\nparameters: {provisioningMode: efs-ap, fileSystemId: fs-0123}", platform.EKS, platform.AKS},
 	} {
-		d := floorCase(t, c.class, c.from, c.to, nil, "100Gi")
+		d := sizeFloorCase(t, c.class, c.from, c.to, nil, "100Gi")
 		if d == nil || d.Default != "" || !strings.Contains(d.What, "its file shares', which the capability map doesn't describe") || strings.Contains(d.What, "A disk whose") {
 			t.Errorf("%s: decision %+v", c.name, d)
 		}
@@ -314,11 +314,11 @@ func TestRaiseLimits(t *testing.T) {
 func TestRaiseAboveSixGiB(t *testing.T) {
 	class := "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced}"
 	// a 6 GiB pd-balanced's 3,036 IOPS and 142 MiB/s, 148 MB/s, are above the 3,000 and 125 a 6 GiB Premium SSD v2 takes
-	if d := floorCase(t, class, platform.GKE, platform.AKS, zonal(platform.AKS), "6Gi"); d == nil || d.Default != "" || !strings.Contains(d.What, "at 6 GiB it gives 3000 IOPS and 125 MB/s where the source gives 3036 IOPS and 148 MB/s") {
+	if d := sizeFloorCase(t, class, platform.GKE, platform.AKS, zonal(platform.AKS), "6Gi"); d == nil || d.Default != "" || !strings.Contains(d.What, "at 6 GiB it gives 3000 IOPS and 125 MB/s where the source gives 3036 IOPS and 148 MB/s") {
 		t.Errorf("6Gi %+v", d)
 	}
 	// pd-ssd at 1,000 GiB raised, a 5 GiB claim beside it isn't
-	if d := floorCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd}", platform.GKE, platform.AKS, zonal(platform.AKS), "5Gi", "1000Gi"); d == nil || !strings.Contains(d.What, "at 1000 GiB it gives 3000 IOPS and 125 MB/s") {
+	if d := sizeFloorCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd}", platform.GKE, platform.AKS, zonal(platform.AKS), "5Gi", "1000Gi"); d == nil || !strings.Contains(d.What, "at 1000 GiB it gives 3000 IOPS and 125 MB/s") {
 		t.Errorf("5Gi and 1000Gi %+v", d)
 	}
 	_, r := raised(t, class, platform.GKE, platform.AKS, "7Gi")

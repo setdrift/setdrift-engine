@@ -105,7 +105,7 @@ translate:
     - tier: hdd
       provisioners: [pd.csi.storage.gke.io, kubernetes.io/gce-pd]
       parameter: type
-      values: [pd-standard, hyperdisk-throughput]
+      values: [pd-standard]
       default: true
       # a class without type gets pd-standard, kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@v1.26.15 pkg/parameters/parameters.go:34
       driverDefault: pd-standard
@@ -114,6 +114,21 @@ translate:
       zoneValues: [none, regional-pd]
       zoneRedundant: [regional-pd]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-standard}}
+      # https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-30, a class with no type is pd-standard
+      bySize: {pd-standard: &std "pd-standard goes by disk size, 0.75 read IOPS and 0.12 MiB/s per GiB", "": *std}
+    # Hyperdisk Throughput takes a throughput, up to 2,400 MiB/s, read on the source so it isn't dropped, https://docs.cloud.google.com/compute/docs/disks/hyperdisks read 2026-12-30
+    # pd-standard above is the one written, and it and Hyperdisk Throughput set their performance by size with none set
+    - tier: hdd
+      provisioners: [pd.csi.storage.gke.io]
+      parameter: type
+      values: [hyperdisk-throughput]
+      class: {provisioner: pd.csi.storage.gke.io, parameters: {type: hyperdisk-throughput}}
+      # it gives 4 IOPS per MiB/s up to 9,600, and takes 2 TiB to 32 TiB, on some machine series only, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-throughput read 2026-12-30
+      performance: {throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxThroughput: 2400, perThroughput: [{rate: 4, max: 9600}]}
+      minSizeGi: 2048
+      needs: "Hyperdisk Throughput attaches only to some machine series, like N2, N2D, C3 and T2D, not E2 or N1, so its claims hang at attach on other nodes"
+      cost: "Hyperdisk Throughput bills by its size, 2 TiB at least, and its provisioned throughput"
+      bySize: {hyperdisk-throughput: "Hyperdisk Throughput goes by disk size where its throughput isn't set, from 2 TiB"}
     - tier: general-ssd
       provisioners: [pd.csi.storage.gke.io, kubernetes.io/gce-pd]
       parameter: type
@@ -129,14 +144,20 @@ translate:
       # Hyperdisk Balanced takes 4 GiB to 64 TiB, MIN(500 x GiB, 160,000) IOPS, 2,000 at 4 GiB and 2,500 at 5 GiB, and MAX(140, IOPS/256) to MIN(2,400, IOPS/4) MiB/s, a value outside them refused,
       # https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced read 2026-12-29, the driver doesn't round a claim up to 4 GiB, gcp-compute-persistent-disk-csi-driver@7c31624 pkg/gce-pd-csi-driver/controller.go:4392-4420
       # set IOPS start at 3,000 from 6 GiB, baseIOPSByGi, and a class that sets none gets 6 x GiB + 3,000 IOPS and MIN(2,400, 1.5 x GiB + 140) MiB/s above 6 GiB, same page
-      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, maxIOPSPerGi: 500, baseIOPSByGi: true, maxThroughputPerIOPS: 0.25, minThroughputPerIOPS: 0.00390625, defaultIOPSPerGi: 6, defaultThroughputPerGi: 1.5, defaultAboveGi: 6, attributes: {iops: iops, throughput: throughput}}
-      minSizeGi: 4
+      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, maxIOPSPerGi: 500, baseIOPSByGi: true, maxThroughputPerIOPS: 0.25, minThroughputPerIOPS: 0.00390625, defaultIOPSPerGi: 6, defaultThroughputPerGi: 1.5, defaultAboveGi: 6, attributes: {iops: iops, throughput: throughput}, perIOPS: [{rate: 0.25, max: 2400}], dropped: "on a node that can't attach Hyperdisk, like E2, the disk comes out as pd-balanced, which takes neither and gives 3,000 IOPS and 140 MiB/s, shared by the node's pd-balanced disks"}
       # a VolumeAttributesClass with IOPS or throughput on a claim that comes out pd-balanced is refused, InvalidArgument, so the claim stays Pending,
       # the driver takes them only on the types its supports-dynamic-iops-provisioning and supports-dynamic-throughput-provisioning flags list, Hyperdisk's,
       # kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@7c31624 pkg/gce-pd-csi-driver/controller.go:434-463 and 1067-1080, deploy/kubernetes/base/controller/controller.yaml:147-148
+      # minSizeGi 4 asks storage-min-size with as-is offered: dynamic comes out as pd-balanced on nodes that can't attach Hyperdisk, which takes a smaller disk, so a 1 to 3 GiB claim is refused only on Hyperdisk nodes
+      minSizeGi: 4
       mayComeOutAs: pd-balanced
       # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
       redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced, replication-type: regional-pd}}
+      # a regional balanced persistent disk takes no IOPS or throughput from a StorageClass, its baseline is 3,000 IOPS and 140 MiB/s at any size, "Baseline performance is the same for all disk sizes",
+      # https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29, so source-floor writes it only for a source that asked no more
+      redundantPerformance: {baseIOPS: 3000, baseThroughput: 140, perNode: &node "the baseline is the node's, shared by every disk of the type it attaches"}
+      # pd-balanced and pd-ssd add 6 IOPS and 0.28 MiB/s, and 30 and 0.48, per GiB, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-30
+      bySize: {pd-balanced: "pd-balanced goes by disk size beyond its 3,000 IOPS and 140 MiB/s, 6 IOPS and 0.28 MiB/s per GiB"}
       shape: [hyperdisk-type, pd-type, use-allowed-disk-topology]
     # Hyperdisk Balanced High Availability, read on the source only, takes 4 GiB to 64 TiB, MIN(500 x GiB, 100,000) IOPS, 2,000 at 4 GiB and 2,500 at 5 GiB, MAX(140, IOPS/256) to MIN(2,400, IOPS/4) MiB/s,
     # and a class that sets none gets 6 x GiB + 3,000 IOPS, 100,000 at most, and MIN(2,400, 1.5 x GiB + 140) MiB/s above 6 GiB, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced-ha read 2026-12-29
@@ -148,7 +169,7 @@ translate:
       zoneValues: [none, regional-pd]
       zoneRedundant: [regional-pd, hyperdisk-balanced-high-availability]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: dynamic, hyperdisk-type: hyperdisk-balanced, pd-type: pd-balanced, use-allowed-disk-topology: "true"}}
-      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 100000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, maxIOPSPerGi: 500, baseIOPSByGi: true, maxThroughputPerIOPS: 0.25, minThroughputPerIOPS: 0.00390625, defaultIOPSPerGi: 6, defaultThroughputPerGi: 1.5, defaultAboveGi: 6, attributes: {iops: iops, throughput: throughput}}
+      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 100000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, maxIOPSPerGi: 500, baseIOPSByGi: true, maxThroughputPerIOPS: 0.25, minThroughputPerIOPS: 0.00390625, defaultIOPSPerGi: 6, defaultThroughputPerGi: 1.5, defaultAboveGi: 6, attributes: {iops: iops, throughput: throughput}, perIOPS: [{rate: 0.25, max: 2400}]}
       minSizeGi: 4
       shape: [hyperdisk-type, pd-type, use-allowed-disk-topology]
     # a dynamic class, read on the source only, gives Hyperdisk Balanced or pd-balanced by the node's machine, and the snapshot doesn't say which, so what its disks had isn't known, typeUnknown
@@ -161,7 +182,7 @@ translate:
       zoneValues: [none, regional-pd]
       zoneRedundant: [regional-pd, hyperdisk-balanced-high-availability]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: dynamic, hyperdisk-type: hyperdisk-balanced, pd-type: pd-balanced, use-allowed-disk-topology: "true"}}
-      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, maxIOPSPerGi: 500, baseIOPSByGi: true, maxThroughputPerIOPS: 0.25, minThroughputPerIOPS: 0.00390625, defaultIOPSPerGi: 6, defaultThroughputPerGi: 1.5, defaultAboveGi: 6, attributes: {iops: iops, throughput: throughput}}
+      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, maxIOPSPerGi: 500, baseIOPSByGi: true, maxThroughputPerIOPS: 0.25, minThroughputPerIOPS: 0.00390625, defaultIOPSPerGi: 6, defaultThroughputPerGi: 1.5, defaultAboveGi: 6, attributes: {iops: iops, throughput: throughput}, perIOPS: [{rate: 0.25, max: 2400}]}
       shape: [hyperdisk-type, pd-type, use-allowed-disk-topology]
     - tier: premium-ssd
       provisioners: [pd.csi.storage.gke.io, kubernetes.io/gce-pd]
@@ -172,8 +193,13 @@ translate:
       zoneValues: [none, regional-pd]
       zoneRedundant: [regional-pd]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd}}
+      # an SSD persistent disk takes no IOPS or throughput from a StorageClass, its baseline is 6,000 IOPS and 240 MiB/s, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29
+      performance: {baseIOPS: 6000, baseThroughput: 240, perNode: *node}
+      bySize: {pd-ssd: "pd-ssd goes by disk size beyond its 6,000 IOPS and 240 MiB/s, 30 IOPS and 0.48 MiB/s per GiB"}
       # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
       redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd, replication-type: regional-pd}}
+      # a regional SSD persistent disk takes no IOPS or throughput from a StorageClass, its baseline is 6,000 IOPS and 240 MiB/s at any size, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29
+      redundantPerformance: {baseIOPS: 6000, baseThroughput: 240, perNode: *node}
     # Hyperdisk Extreme takes 64 GiB to 64 TiB, 2 to 1,200 IOPS a GiB, 128 to 350,000 in all, and gives 250 MiB/s a 1,000 IOPS, 5,000 at most, its throughput not set,
     # https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-extreme read 2026-12-29, so a claim under 64 GiB gets Hyperdisk Balanced
     # a class that sets no IOPS gets MIN(350,000, 100 x GiB), same page
@@ -181,18 +207,26 @@ translate:
       provisioners: [pd.csi.storage.gke.io]
       parameter: type
       values: [hyperdisk-extreme]
-      class: {provisioner: pd.csi.storage.gke.io, parameters: {type: hyperdisk-extreme}}
-      performance: {iops: provisioned-iops-on-create, maxIOPS: 350000, maxIOPSPerGi: 1200, minIOPS: 128, minIOPSPerGi: 2, defaultIOPSPerGi: 100, throughputByIOPS: [{upToIOPS: 350000, perIOPS: 0.25, max: 5000}], attributes: {iops: iops}}
+      class: &hdx {provisioner: pd.csi.storage.gke.io, parameters: {type: hyperdisk-extreme}}
+      # it takes 64 GiB to 64 TiB, and from 2 to 1,200 IOPS per GiB, on machine types of 60 vCPUs or more only, like N2 from 80 and C3 from 88, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-extreme read 2026-12-30
+      performance: {iops: provisioned-iops-on-create, maxIOPS: 350000, maxThroughput: 5000, maxIOPSPerGi: 1200, minIOPS: 128, minIOPSPerGi: 2, defaultIOPSPerGi: 100, throughputByIOPS: [{upToIOPS: 350000, perIOPS: 0.25, max: 5000}], perIOPS: [{rate: 0.25, max: 5000}], attributes: {iops: iops}}
       minSizeGi: 64
       fallback: general-ssd
+      needs: &hdxNeeds "Hyperdisk Extreme attaches only to machine types of 60 vCPUs or more, like N2 with 80 or more and C3 with 88 or more, not E2 or N1, so its claims hang at attach on typical nodes"
+      cost: &hdxCost "Hyperdisk Extreme bills by its size, 64 GiB at least, and each provisioned IOPS"
     # pd-extreme's throughput is 256 KB an I/O up to limits by the machine's vCPUs, and its IOPS when unset aren't given, so neither is known and a move from it asks
     # https://docs.cloud.google.com/compute/docs/disks/extreme-persistent-disk read 2026-12-29
+    # pd-extreme gives 256 KiB/s per IOPS, from 2,500 to 120,000, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-30
     - tier: extreme
       provisioners: [pd.csi.storage.gke.io]
       parameter: type
       values: [pd-extreme]
-      class: {provisioner: pd.csi.storage.gke.io, parameters: {type: hyperdisk-extreme}}
-      performance: {iops: provisioned-iops-on-create, maxIOPS: 350000, attributes: {iops: iops}}
+      class: *hdx
+      # read on the source only, a class of it is written as Hyperdisk Extreme, so its size and per-GiB limits are Hyperdisk Extreme's, the disk written; pd-extreme's own page gives none per GiB
+      performance: {iops: provisioned-iops-on-create, maxIOPS: 120000, perIOPS: [{rate: 0.25}], minIOPSPerGi: 2, maxIOPSPerGi: 1200, attributes: {iops: iops}}
+      minSizeGi: 64
+      needs: *hdxNeeds
+      cost: *hdxCost
     - tier: shared-file
       provisioners: [filestore.csi.storage.gke.io]
       default: true
@@ -200,13 +234,18 @@ translate:
       # the Filestore CSI driver makes an instance per claim on the network its class names, default when it names none, https://cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/filestore-csi-driver
       setup: enable the Filestore CSI driver and the Filestore API, the driver makes a Filestore instance for each claim, and set the class's network to the cluster's VPC network if it isn't default
   # the class --mode target-defaults writes: standard-rwo, which GKE marks default, balanced persistent disk
-  defaultClass: {name: standard-rwo, tier: general-ssd, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}}
-  # the classes every GKE cluster comes with, from its storage docs (2026), claims name them without shipping them
-  # standard is also kind's and minikube's default class, so its only read as GKE's from a GKE source
+  defaultClass: {name: standard-rwo, tier: general-ssd, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}, performance: {baseIOPS: 3000, baseThroughput: 140}}
+  # the classes every GKE cluster comes with, claims name them without shipping them
+  # "GKE automatically installs the following StorageClasses", standard-rwo "using balanced persistent disk" and premium-rwo "using SSD persistent disk",
+  # and "In the pre-installed StorageClass (standard-rwo), volumeBindingMode is set to WaitForFirstConsumer", https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gce-pd-csi-driver read 2026-12-29
+  # balanced is pd-balanced and SSD is pd-ssd, "Balanced Persistent Disk (pd-balanced)", "SSD (Performance) Persistent Disk (pd-ssd)", https://docs.cloud.google.com/compute/docs/disks/persistent-disks read 2026-12-29
+  # GKE's docs don't say premium-rwo's binding mode, or any built-in's allowVolumeExpansion, so those are left unset and a class by their name that sets them is asked about
+  # standard is the in-tree default class of Standard clusters, whose name and disk GKE's docs don't state, so it guards its name only, read only from a GKE source since kind and minikube name their default standard too
+  # storage/gke-builtin-class-fields in test/e2e/groundtruth reads them on the fixtures
   builtinClasses:
-    - {name: standard-rwo, onCluster: true, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}}
+    - {name: standard-rwo, onCluster: true, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}, volumeBindingMode: WaitForFirstConsumer}
     - {name: premium-rwo, onCluster: true, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd}}}
-    - {name: standard, onCluster: true, sourceOnly: true, class: {provisioner: kubernetes.io/gce-pd, parameters: {type: pd-standard}}}
+    - {name: standard, onCluster: true, sourceOnly: true, class: {provisioner: ""}}
   # the cluster's ranges, from the GKE docs (2026): the pod range is at least a /24, a Service range you set is a /16 to /28
   network:
     pods: {maxPrefix: 24}

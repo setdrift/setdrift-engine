@@ -1,0 +1,9 @@
+# storage/aks-default-class-to-eks's source objects, applied in the case's own namespace
+# the claim names no class, and no Pod mounts it, so the default class's disk is never made
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: shop-data}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 4Gi}}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

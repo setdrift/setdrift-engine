@@ -18,10 +18,15 @@
 #
 # the caller sets account to the subscription id, run to the id of the run and name to the name of its cluster
 # on a fixture run it also sets fixture_name and fixture_rg to the fixture cluster and its group, fixture_node_rg to the node resource group
-# it read from that cluster's nodeResourceGroup, fixture_uids to the uids, without dashes, of the run's load balancer Services,
+# that cluster names, proven with guard_node_rg_proof, which guard_delete runs again before each delete there,
+# fixture_uids to the uids, without dashes, of the run's load balancer Services,
 # fixture_ips to their addresses, fixture_disks to the names of the run's volumes and fixture_start to the start inventory file,
 # see fx_azure_inventory in fixture-cloud.sh, and e2e_ctx to the fixture's context, which the live Services are read through
 # it also defines say, which cloud-run.sh does
+#
+# it also holds guard_gt_delete, the only way the ground-truth sweep, test/e2e/groundtruth/lib/sweep.sh, deletes on Azure
+# that run works on the standing cluster setdrift-fixture, so guard_gt_delete reaches only into the node resource group the cluster names,
+# never the cluster, its own group or any other group, see the comment above guard_gt_delete
 
 # the one group the Azure e2e works in
 e2e_group=setdrift-e2e-testing-rg
@@ -31,6 +36,64 @@ lower() { printf %s "$1" | tr '[:upper:]' '[:lower:]'; }
 
 # refuse takes a reason and prints it as a refusal, the caller returns 1 after it
 refuse() { printf '==> REFUSED: %s\n' "$*" >&2; }
+
+# guard_same_id takes two Azure ids and succeeds when they are the same id, compared without case and in full,
+# so an empty one, a trailing slash or a path below the other never passes
+guard_same_id() { [[ -n $1 && -n $2 && "$(lower "$1")" == "$(lower "$2")" ]]; }
+
+# guard_node_rg_proof takes a subscription, a cluster's group and name, and a refuser, refuse or guard_gt_refuse, and prints,
+# one to a line, the cluster's subscription id, its node resource group, the cluster's id and the group's managedBy
+# it is the one proof that a group is the node resource group AKS manages for that cluster, and every Azure path that lists
+# or deletes in a node resource group goes through it: the group is the nodeResourceGroup az aks show gives for the cluster asked for,
+# in the subscription asked for when thats an id, and its managedBy is that cluster's id, see guard_same_id
+# a value that is empty or cant be read refuses, as does a group the e2e keeps or the cluster's own group, whatever the group's name
+guard_node_rg_proof() {
+  local sub=$1 crg=$2 cluster=$3 refuser=$4 out id rg csub want owner name='^[A-Za-z0-9_.()-]+$'
+  out=$(e2e_deadline az aks show --subscription "$sub" --resource-group "$crg" --name "$cluster" --query '{id: id, nodeResourceGroup: nodeResourceGroup}' -o json) &&
+    jq -e 'type == "object"' >/dev/null 2>&1 <<<"$out" || {
+    "$refuser" "couldnt read $cluster in $crg to learn its node resource group"
+    return 1
+  }
+  id=$(jq -r '.id // ""' <<<"$out") rg=$(jq -r '.nodeResourceGroup // ""' <<<"$out")
+  csub=$(sed -n 's|^/subscriptions/\([0-9a-fA-F-]*\)/.*|\1|p' <<<"$id")
+  want="/subscriptions/$csub/resourceGroups/$crg/providers/Microsoft.ContainerService/managedClusters/$cluster"
+  # checking the answer is the cluster asked for, in the subscription asked for when its an id, so a node group of another cluster is never taken
+  if [[ -z $csub ]] || ! guard_same_id "$id" "$want" || { [[ $sub =~ ^[0-9a-fA-F-]{36}$ ]] && ! guard_same_id "$csub" "$sub"; }; then
+    "$refuser" "az aks show answered with ${id:-no id}, not $cluster in $crg of $sub"
+    return 1
+  fi
+  if [[ ! $rg =~ $name ]] || guard_same_id "$rg" "$crg" || guard_same_id "$rg" "$e2e_group"; then
+    "$refuser" "the node resource group of $cluster is ${rg:-<none>}, not a group of its own"
+    return 1
+  fi
+  # checking AKS manages the group for this cluster, so a group of that name another cluster or nothing manages is refused
+  out=$(e2e_deadline az group show --subscription "$csub" -n "$rg" --query '{managedBy: managedBy}' -o json) &&
+    jq -e 'type == "object"' >/dev/null 2>&1 <<<"$out" || {
+    "$refuser" "couldnt read what manages $rg, the node resource group of $cluster"
+    return 1
+  }
+  owner=$(jq -r '.managedBy // ""' <<<"$out")
+  if ! guard_same_id "$owner" "$id"; then
+    "$refuser" "$rg is managed by ${owner:-nothing}, not $cluster"
+    return 1
+  fi
+  printf '%s\n%s\n%s\n%s\n' "$csub" "$rg" "$id" "$owner"
+}
+
+# guard_fixture_node_rg checks fixture_node_rg is the node resource group AKS manages for the fixture in subscription account,
+# proven again from the cluster before each delete there, see guard_node_rg_proof
+guard_fixture_node_rg() {
+  local p
+  if [[ -z ${fixture_node_rg:-} || -z ${fixture_name:-} || -z ${fixture_rg:-} ]]; then
+    refuse "the fixture's node resource group isnt known, so nothing in it can be checked"
+    return 1
+  fi
+  p=$(guard_node_rg_proof "$account" "$fixture_rg" "$fixture_name" refuse) || return 1
+  if ! guard_same_id "$(sed -n 1p <<<"$p")" "$account" || ! guard_same_id "$(sed -n 2p <<<"$p")" "$fixture_node_rg"; then
+    refuse "$fixture_node_rg in $account isnt the node resource group $fixture_name names, $(sed -n 2p <<<"$p") in $(sed -n 1p <<<"$p")"
+    return 1
+  fi
+}
 
 # guard_owned takes a resource id and checks its in the e2e group and tagged with the id of this run
 # it prints present when it is, gone when no such resource exists, and returns 1 with a reason for anything else
@@ -45,7 +108,7 @@ guard_owned() {
   err=$(mktemp)
   # reading the run tag of the resource, a resource that isnt there is gone, any other failure is refused
   if ! tag=$(az resource show --subscription "$account" --ids "$id" --query 'tags."setdrift-e2e-run"' -o tsv 2>"$err"); then
-    if grep -qiE 'notfound|not found|could not be found' "$err"; then
+    if grep -qE "$e2e_az_gone" "$err"; then
       rm -f "$err"
       echo gone
       return 0
@@ -100,16 +163,22 @@ guard_aks_op() {
 #   probe         a health probe, its port, protocol and path
 #   nsg-rule      a rule of a network security group, its priority, direction, access, protocol, ports and prefixes
 # ids are compared in lower case, since Azure gives them in either
+# a resource's tags are compared but for the keys AKS itself stamps, those starting with a prefix of azure_managed_tag_prefixes, which AKS adds
+# to what was there before, like aks-managed-cluster-name on the fixture's node NSG, and which name no Service, every other key is compared,
+# k8s-azure-* and kubernetes.io-* included, since those can name a Service or claim of the run
+azure_managed_tag_prefixes="aks-managed-"
 
 # azure_inventory takes the json of az resource list, az network lb list and az network nsg list of one group, and prints its inventory, sorted
 azure_inventory() {
   local res=$1 lbs=$2 nsgs=$3
-  jq -cn --argjson res "$res" --argjson lbs "$lbs" --argjson nsgs "$nsgs" '
+  jq -cn --argjson res "$res" --argjson lbs "$lbs" --argjson nsgs "$nsgs" --arg managed "$azure_managed_tag_prefixes" '
     def l: if type == "string" then ascii_downcase else . end;
+    ($managed | split(" ") | map(select(. != ""))) as $mp |
+    def own_tags: (. // {}) | with_entries(select(.key as $k | any($mp[]; . as $p | $k | startswith($p)) | not));
     def ref: if . == null then null else (.id // null | l) end;
     def arr($a; $b): ([$a // empty] + ($b // []) | map(tostring) | sort);
     ($res[] | {key: "resource|\(.id | l)", kind: "resource", id: (.id | l), name: .name,
-      props: {type: (.type | l), sku: (.sku // null | if type == "object" then del(.capacity) else . end), tags: (.tags // {})}}),
+      props: {type: (.type | l), sku: (.sku // null | if type == "object" then del(.capacity) else . end), tags: (.tags | own_tags)}}),
     ($lbs[] | (.id | l) as $lb |
       ((.frontendIPConfigurations // [])[] | {key: "frontend-ip|\($lb)|\(.name)", kind: "frontend-ip", id: $lb, name: .name,
         props: {publicIp: (.publicIPAddress | ref), privateIp: (.privateIPAddress // null), subnet: (.subnet | ref)}}),
@@ -187,7 +256,7 @@ guard_fixture_owned() {
   fi
   err=$(mktemp)
   if ! tags=$(az resource show --subscription "$account" --ids "$id" --query tags -o json 2>"$err"); then
-    if grep -qiE 'notfound|not found|could not be found' "$err"; then
+    if grep -qE "$e2e_az_gone" "$err"; then
       rm -f "$err"
       echo gone
       return 0
@@ -314,7 +383,7 @@ guard_nsg_strip() {
   err=$(mktemp)
   # reading the rule and its etag again just before the change
   if ! out=$(az rest --method get --url "$rule_url" 2>"$err"); then
-    if grep -qiE 'notfound|not found|could not be found' "$err"; then
+    if grep -qE "$e2e_az_gone" "$err"; then
       rm -f "$err"
       echo gone
       return 0
@@ -386,7 +455,7 @@ guard_lb_part_strip() {
   err=$(mktemp)
   # reading the load balancer and its etag again just before the change
   if ! out=$(az rest --method get --url "$lb_url" 2>"$err"); then
-    if grep -qiE 'notfound|not found|could not be found' "$err"; then
+    if grep -qE "$e2e_az_gone" "$err"; then
       rm -f "$err"
       echo gone
       return 0
@@ -451,7 +520,7 @@ guard_delete() {
     state=$(guard_owned "$target") || return 1
     [[ $state == gone ]] && { say "already gone: $target"; return 0; }
     say "deleting $target"
-    az resource delete --subscription "$account" --ids "$target" --output none
+    E2E_CLI_DEADLINE=${E2E_CLI_DEADLINE:-1800} az resource delete --subscription "$account" --ids "$target" --output none
     ;;
   role-assignment)
     # an assignment id is the id of its scope followed by /providers/Microsoft.Authorization/roleAssignments/<name>
@@ -480,7 +549,7 @@ guard_delete() {
     err=$(mktemp)
     # reading what manages the group, a group that isnt there is gone, any other failure is refused
     if ! managed=$(az group show --subscription "$account" --name "$target" --query managedBy -o tsv 2>"$err"); then
-      if grep -qiE 'notfound|not found|could not be found' "$err"; then
+      if grep -qE "$e2e_az_gone" "$err"; then
         rm -f "$err"
         say "already gone: $target"
         return 0
@@ -492,21 +561,23 @@ guard_delete() {
     rm -f "$err"
     cluster="/subscriptions/$account/resourceGroups/$e2e_group/providers/Microsoft.ContainerService/managedClusters/$name"
     # checking the group is managed by the cluster of this run, so a group another cluster manages is refused
-    if [[ $(lower "$managed") != $(lower "$cluster") ]]; then
+    if ! guard_same_id "$managed" "$cluster"; then
       refuse "$target is managed by ${managed:-nothing}, not this run's cluster $name"
       return 1
     fi
     say "deleting node resource group $target"
-    az group delete --subscription "$account" --name "$target" --yes --output none
+    E2E_CLI_DEADLINE=${E2E_CLI_DEADLINE:-1800} az group delete --subscription "$account" --name "$target" --yes --output none
     ;;
   fixture-resource)
+    guard_fixture_node_rg || return 1
     guard_fixture_new "resource|$target" || return 1
     state=$(guard_fixture_owned "$target") || return 1
     [[ $state == gone ]] && { say "already gone: $target"; return 0; }
     say "deleting $target"
-    az resource delete --subscription "$account" --ids "$target" --output none
+    E2E_CLI_DEADLINE=${E2E_CLI_DEADLINE:-1800} az resource delete --subscription "$account" --ids "$target" --output none
     ;;
   fixture-lb-part)
+    guard_fixture_node_rg || return 1
     # the target is the load balancer's id, the part, rule, frontend-ip or probe, and its name, joined by |
     local lb part pname uid ok="" lbs out
     IFS='|' read -r lb part pname <<<"$target"
@@ -549,6 +620,7 @@ guard_delete() {
     [[ $out != gone ]] || say "already gone: $part $pname of ${lb##*/}"
     ;;
   fixture-nsg-rule)
+    guard_fixture_node_rg || return 1
     # the target is the security group's id and the rule's name, joined by |, a k8s-azure-lb_ rule that holds an address of a Service of this run
     local nsg rname out
     IFS='|' read -r nsg rname <<<"$target"
@@ -575,6 +647,312 @@ guard_delete() {
     refuse "unknown kind $kind"
     return 1
     ;;
+  esac
+}
+
+# guard_gt_delete takes a kind the ground-truth sweep picks and its id, and deletes it on setdrift-fixture only when all of these hold
+#   the run holds the lock testcluster-azure-fixture, so no other run or fixture script works on the cluster meanwhile
+#   the id is in the node resource group the cluster itself names, read again for each delete, compared whole and without case
+#   an address, Private Link service, disk or snapshot still carries tags, read again just before the delete,
+#     whose every Service or claim is in a namespace sd-gt-<run>- of this run
+#   a rule, probe or frontend of a load balancer is named a<uid31> or a<uid31>-... for a uid this run recorded, and no live Service has that uid,
+#     the load balancer itself is never deleted, other Services use it
+#   a k8s-azure-lb_ security rule loses only this run's addresses, and goes only when no other destination is left
+#   and the target isnt in the run's start inventory, $gt_work/azure-start.jsonl, so what was there when the run came is never deleted or changed
+# a Private Link service with a connection, or a frontend a Private Link service still uses, is refused for the owner
+# it returns 0 when the target is gone or was deleted, and 1 with a reason when refused, and logs each delete and refusal in the run's folder
+#
+# the caller sets gt_run and gt_work, the run's id and folder, whose record-azure holds the uid and ip lines of the run's Services,
+# gt_az_sub, gt_az_rg and gt_az_cluster, the fixture, and gt_az_kubeconfig, its kubeconfig
+
+# guard_gt_log takes a word and the rest of a line, and adds it to the run's guard log
+guard_gt_log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$gt_work/azure-guard.log"; }
+
+# guard_gt_refuse takes a reason and prints and logs it as a refusal, the caller returns 1 after it
+guard_gt_refuse() {
+  refuse "$*"
+  [[ -n ${gt_work:-} && -d $gt_work ]] && guard_gt_log REFUSED "$*"
+  return 0
+}
+
+# guard_gt_lock prints the folder of the lock testcluster-azure-fixture, as e2e_lock in e2e-lib.sh makes it
+guard_gt_lock() { echo "${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/locks/testcluster-azure-fixture"; }
+
+# guard_gt_locked checks this process holds the lock testcluster-azure-fixture
+guard_gt_locked() {
+  local dir
+  dir=$(guard_gt_lock)
+  [[ $(cat "$dir/pid" 2>/dev/null || true) == "$$" ]] || {
+    guard_gt_refuse "run $gt_run doesnt hold the lock testcluster-azure-fixture at $dir"
+    return 1
+  }
+}
+
+# guard_gt_gone takes az's error file and says whether it names a resource that isnt there
+guard_gt_gone() { grep -qE "$e2e_az_gone" "$1"; }
+
+# guard_gt_fixture prints the subscription id and the node resource group of the fixture, read from the cluster itself, see guard_node_rg_proof
+guard_gt_fixture() {
+  local p
+  p=$(guard_node_rg_proof "$gt_az_sub" "$gt_az_rg" "$gt_az_cluster" guard_gt_refuse) || return 1
+  echo "$(sed -n 1p <<<"$p") $(sed -n 2p <<<"$p")"
+}
+
+# guard_gt_in_group takes an id, the subscription id and the node resource group, and checks the id is a resource of that one group
+# the whole group segment is compared, so a group whose name starts the same is refused
+guard_gt_in_group() {
+  local id=$1 sub=$2 rg=$3
+  if [[ $id == *..* || $id == *[[:space:]]* || $(lower "$id") != "$(lower "/subscriptions/$sub/resourceGroups/$rg/providers/")"?* ]]; then
+    guard_gt_refuse "$id is not a resource in $rg, the node resource group of $gt_az_cluster"
+    return 1
+  fi
+}
+
+# guard_gt_kube_ok checks the kubeconfig's current context is the fixture's, named for it, and that its server is the fixture's API server,
+# the fqdn or privateFqdn az aks show gives, so the Services read are setdrift-fixture's and never another cluster's
+guard_gt_kube_ok() {
+  local ctx server host fqdns
+  ctx=$(kubectl --kubeconfig "$gt_az_kubeconfig" config current-context 2>/dev/null) || ctx=""
+  if [[ $ctx != "$gt_az_cluster" ]]; then
+    guard_gt_refuse "the current context of $gt_az_kubeconfig is ${ctx:-none}, not $gt_az_cluster"
+    return 1
+  fi
+  server=$(kubectl --kubeconfig "$gt_az_kubeconfig" config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null) || server=""
+  # the server is https://<host>, a port and a slash at most, never a userinfo@ that would hide the real host behind the fixture's name
+  local re='^https://([A-Za-z0-9.-]+)(:[0-9]{1,5})?/?$'
+  host=""
+  if [[ $server != *@* && $server =~ $re ]]; then host=$(lower "${BASH_REMATCH[1]}"); fi
+  # az prints None for a privateFqdn a public cluster doesnt have, which no server may match, nor may an empty line
+  fqdns=$(az aks show --subscription "$gt_az_sub" -g "$gt_az_rg" -n "$gt_az_cluster" --query '[fqdn, privateFqdn]' -o tsv 2>/dev/null | tr '\t' '\n' | tr '[:upper:]' '[:lower:]' |
+    grep -vxE '[[:space:]]*|none|null') || fqdns=""
+  if [[ -z $host ]] || ! grep -qxF "$host" <<<"$fqdns"; then
+    guard_gt_refuse "the server of context $ctx is ${server:-none}, not https:// and the API server of $gt_az_cluster"
+    return 1
+  fi
+}
+
+# guard_gt_services prints the fixture's Services as JSON, every namespace, so a live Service is never missed
+# it reads them only through the fixture's own context, checked by guard_gt_kube_ok first
+guard_gt_services() {
+  guard_gt_kube_ok || return 1
+  kubectl --kubeconfig "$gt_az_kubeconfig" --context "$gt_az_cluster" --request-timeout=60s get services -A -o json 2>/dev/null || {
+    guard_gt_refuse "could not list the Services on $gt_az_cluster to check none still uses what the run left"
+    return 1
+  }
+}
+
+# guard_gt_record takes uid or ip and prints those lines of the run's record
+guard_gt_record() {
+  [[ -f $gt_work/record-azure ]] || return 0
+  awk -v k="$1" '$1 == k && NF == 2 {print $2}' "$gt_work/record-azure" | sort -u
+}
+
+# guard_gt_lbname takes a Service uid and prints the name AKS gives its frontend and the start of its rules' and probes' names,
+# a and the uid without dashes cut to 32 characters, k8s.io/cloud-provider@v0.37.4 cloud.go:89-98 DefaultLoadBalancerName,
+# which kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:534-536 GetLoadBalancerName returns
+guard_gt_lbname() { local n=a${1//-/}; echo "${n:0:32}"; }
+
+# guard_gt_owns takes a part's name and an LB name, and checks the part is named lbname or lbname-...
+# frontends azure_loadbalancer.go:5201-5229, rules azure_standard.go:286-303, probes take the rule's name, azure_loadbalancer_healthprobe.go:199
+guard_gt_owns() { [[ $1 == "$2" || $1 == "$2"-* ]]; }
+
+# guard_gt_resource takes a kind, an id, the subscription id and the node resource group, and deletes an address, Private Link service, disk or snapshot of the run
+guard_gt_resource() {
+  local kind=$1 id=$2 sub=$3 rg=$4 want err out owners o p
+  case $kind in
+    address) want=microsoft.network/publicipaddresses ;;
+    private-link-service) want=microsoft.network/privatelinkservices ;;
+    disk) want=microsoft.compute/disks ;;
+    snapshot) want=microsoft.compute/snapshots ;;
+  esac
+  guard_gt_in_group "$id" "$sub" "$rg" || return 1
+  err=$(mktemp)
+  # reading the resource again just before the delete, a resource that isnt there is gone, any other failure is refused
+  if ! out=$(az resource show --subscription "$sub" --ids "$id" -o json 2>"$err"); then
+    if guard_gt_gone "$err"; then
+      rm -f "$err"
+      guard_gt_log GONE "$kind $id"
+      say "already gone: $id"
+      return 0
+    fi
+    rm -f "$err"
+    guard_gt_refuse "could not read $id"
+    return 1
+  fi
+  rm -f "$err"
+  if [[ $(lower "$(jq -r '.type // ""' <<<"$out")") != "$want" ]]; then
+    guard_gt_refuse "$id is a $(jq -r '.type // "resource of no type"' <<<"$out"), not the $kind the sweep picked"
+    return 1
+  fi
+  # every Service the tags name, namespace/name comma separated, and every claim's namespace must be of this run
+  owners=$(jq -r '(.tags // {}) as $t
+      | (($t["k8s-azure-service"] // ""), ($t["k8s-azure-owner-service"] // "") | split(",")[] | gsub("^\\s+|\\s+$"; "") | select(. != "") | "svc " + .),
+        (($t["kubernetes.io-created-for-pvc-namespace"] // ""), ($t["kubernetes.io-created-for-volumesnapshot-namespace"] // "") | select(. != "") | "ns " + .)' <<<"$out")
+  if [[ -z $owners ]]; then
+    guard_gt_refuse "$id carries no k8s-azure-service, k8s-azure-owner-service or claim namespace tag, so it cant be shown to be run $gt_run's"
+    return 1
+  fi
+  p="sd-gt-$gt_run-"
+  while read -r o; do
+    case $o in
+      "svc "*/*) o=${o#svc } ;;
+      "ns "*) o=${o#ns }/ ;;
+      *) guard_gt_refuse "$id names ${o#* }, which isnt namespace/name"; return 1 ;;
+    esac
+    if [[ ${o%%/*} != "$p"?* ]]; then
+      guard_gt_refuse "$id is also tagged for ${o%/}, outside run $gt_run's namespaces $p..."
+      return 1
+    fi
+  done <<<"$owners"
+  # a Private Link service someone connected to is the owner's to remove, a delete would cut that endpoint off
+  if [[ $kind == private-link-service ]] && [[ $(jq '(.properties.privateEndpointConnections // []) | length' <<<"$out") != 0 ]]; then
+    guard_gt_refuse "the Private Link service $id has a private endpoint connection, the owner removes it"
+    return 1
+  fi
+  say "deleting $kind $id"
+  az resource delete --subscription "$sub" --ids "$id" --output none || { guard_gt_refuse "deleting $id failed"; return 1; }
+  guard_gt_log DELETED "$kind $id"
+}
+
+# guard_gt_lb_part takes a kind, lb-rule, lb-probe or lb-frontend, the id the sweep gives it, <load balancer id>|<rule, probe or frontend-ip>|<name>,
+# the subscription id and the node resource group, and deletes that one part, never the load balancer
+guard_gt_lb_part() {
+  local kind=$1 target=$2 sub=$3 rg=$4 lb part name want lbname uid live mine="" svc out pls fe
+  lb=${target%%|*} part=${target#*|} name=${target##*|}
+  part=${part%|*}
+  case $kind in
+    lb-rule) want=rule ;;
+    lb-probe) want=probe ;;
+    lb-frontend) want=frontend-ip ;;
+  esac
+  if [[ $target != "$lb|$part|$name" || $part != "$want" || -z $name || $name == *[!A-Za-z0-9_.-]* ]]; then
+    guard_gt_refuse "$target isnt a load balancer $want the sweep picks"
+    return 1
+  fi
+  guard_gt_in_group "$lb" "$sub" "$rg" || return 1
+  lbname=${lb##*/}
+  if [[ $(lower "$lb") != "$(lower "/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Network/loadBalancers/$lbname")" || -z $lbname ]]; then
+    guard_gt_refuse "$lb isnt a load balancer of $rg"
+    return 1
+  fi
+  # the part must be named for a Service this run recorded
+  for uid in $(guard_gt_record uid); do
+    [[ $uid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || continue
+    guard_gt_owns "$name" "$(guard_gt_lbname "$uid")" && mine=$uid
+  done
+  if [[ -z $mine ]]; then
+    guard_gt_refuse "$want $name of $lbname isnt named a<uid31> for a Service run $gt_run recorded"
+    return 1
+  fi
+  # a live Service named the same still uses the part, whatever namespace its in
+  svc=$(guard_gt_services) || return 1
+  for live in $(jq -r '.items[].metadata.uid // empty' <<<"$svc"); do
+    if guard_gt_owns "$name" "$(guard_gt_lbname "$live")"; then
+      guard_gt_refuse "$want $name of $lbname belongs to the live Service $(jq -r --arg u "$live" '.items[] | select(.metadata.uid == $u) | .metadata.namespace + "/" + .metadata.name' <<<"$svc")"
+      return 1
+    fi
+  done
+  # a frontend a Private Link service still uses is the owner's to free, the service would lose its load balancer
+  if [[ $kind == lb-frontend ]]; then
+    pls=$(az network private-link-service list --subscription "$sub" -g "$rg" -o json 2>/dev/null) || {
+      guard_gt_refuse "could not list the Private Link services of $rg to check none uses $name"
+      return 1
+    }
+    fe=$(lower "$lb/frontendIPConfigurations/$name")
+    if jq -e --arg fe "$fe" 'any(.[]; any((.loadBalancerFrontendIpConfigurations // [])[]; (.id // "" | ascii_downcase) == $fe))' <<<"$pls" >/dev/null; then
+      guard_gt_refuse "the frontend $name of $lbname is still used by a Private Link service, the owner removes that first"
+      return 1
+    fi
+  fi
+  # reading the load balancer again with its etag, taking only the part out, and writing it back with If-Match, see guard_lb_part_strip
+  out=$(guard_lb_part_strip guard_gt_refuse "$sub" "$rg" "$lbname" "$want" "$name") || return 1
+  if [[ $out == gone ]]; then
+    guard_gt_log GONE "$kind $target"
+    say "already gone: $target"
+    return 0
+  fi
+  guard_gt_log DELETED "$kind $target"
+}
+
+# guard_gt_nsg_rule takes the id the sweep gives a security rule, <security group id>|rule|<name>, the subscription id and the node resource group,
+# and takes this run's addresses out of the rule's destinations, deleting the rule only when no other destination is left, with guard_nsg_strip,
+# which the fixture sweep's guard uses too, a rule on the start inventory loses only the run's addresses it didnt hold then and is never deleted
+guard_gt_nsg_rule() {
+  local target=$1 sub=$2 rg=$3 nsg name nsgname out
+  nsg=${target%%|*} name=${target##*|}
+  if [[ $target != "$nsg|rule|$name" || $name != k8s-azure-lb_* || $name == *[!A-Za-z0-9_.-]* ]]; then
+    guard_gt_refuse "$target isnt a k8s-azure-lb_ security rule"
+    return 1
+  fi
+  guard_gt_in_group "$nsg" "$sub" "$rg" || return 1
+  nsgname=${nsg##*/}
+  if [[ $(lower "$nsg") != "$(lower "/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Network/networkSecurityGroups/$nsgname")" || -z $nsgname ]]; then
+    guard_gt_refuse "$nsg isnt a network security group of $rg"
+    return 1
+  fi
+  # a rule there when the run started loses only the run's addresses it didnt hold then, and is never deleted, see guard_nsg_strip
+  local start=$gt_work/azure-start.jsonl key found before="" start_ips=""
+  [[ -f $start ]] || { guard_gt_refuse "run $gt_run has no start inventory of the node resource group, $start, so nothing in it can be told new"; return 1; }
+  key=$(guard_gt_key nsg-rule "$target") || return 1
+  found=$(azure_inventory_has "$start" "$key") || { guard_gt_refuse "couldnt read the start inventory $start"; return 1; }
+  if [[ $found == true ]]; then
+    before=before
+    start_ips=$(azure_start_destinations "$start" "$key" || true)
+  fi
+  out=$(guard_nsg_strip guard_gt_refuse guard_gt_services "$sub" "$rg" "$nsgname" "$name" "$(guard_gt_record ip)" "$start_ips" "$before") || return 1
+  case $out in
+    gone) guard_gt_log GONE "nsg-rule $target"; say "already gone: $target" ;;
+    clean) guard_gt_log GONE "nsg-rule $target, none of run $gt_run's addresses is left in it"; say "already clean: $target" ;;
+    deleted*) guard_gt_log DELETED "nsg-rule $target" ;;
+    updated*) out=${out#updated }; guard_gt_log UPDATED "nsg-rule $target, removed ${out%%|*}, kept ${out#*|}" ;;
+  esac
+}
+
+# guard_gt_key takes a kind and an id as gt sweep-select prints them, and prints the item's key in the start inventory, see azure_inventory
+guard_gt_key() {
+  local kind=$1 target=$2
+  case $kind in
+    address | private-link-service | disk | snapshot) echo "resource|$target" ;;
+    # <load balancer id>|<rule, probe or frontend-ip>|<name>
+    lb-rule | lb-probe | lb-frontend) echo "$(cut -d'|' -f2 <<<"$target")|${target%%|*}|${target##*|}" ;;
+    # <security group id>|rule|<name>
+    nsg-rule) echo "nsg-rule|${target%%|*}|${target##*|}" ;;
+    *) return 1 ;;
+  esac
+}
+
+# guard_gt_new takes a kind and an id, and succeeds only when the run's start inventory, $gt_work/azure-start.jsonl, is there and doesnt hold it
+guard_gt_new() {
+  local key found start=$gt_work/azure-start.jsonl
+  key=$(guard_gt_key "$1" "$2") || { guard_gt_refuse "$1 $2 isnt a kind the ground-truth sweep deletes on Azure"; return 1; }
+  [[ -f $start ]] || { guard_gt_refuse "run $gt_run has no start inventory of the node resource group, $start, so nothing in it can be told new"; return 1; }
+  found=$(azure_inventory_has "$start" "$key") || found=""
+  case $found in
+    false) return 0 ;;
+    true) guard_gt_refuse "$1 $2 was in the node resource group when run $gt_run started, so it stays as it was"; return 1 ;;
+    *) guard_gt_refuse "couldnt read the start inventory $start"; return 1 ;;
+  esac
+}
+
+# guard_gt_delete takes a kind and an id as gt sweep-select prints them, and deletes the target only when the rules above guard_gt_log allow it
+guard_gt_delete() {
+  local kind=$1 target=$2 fixture sub rg
+  # checking the run and the fixture are known, an empty run id would match every run's namespaces
+  if [[ ! ${gt_run:-} =~ ^[a-z0-9]{4,12}$ || -z ${gt_work:-} || ! -d ${gt_work:-} || -z ${gt_az_sub:-} || -z ${gt_az_rg:-} || -z ${gt_az_cluster:-} || -z ${gt_az_kubeconfig:-} ]]; then
+    guard_gt_refuse "no run id, run folder, fixture or fixture kubeconfig set"
+    return 1
+  fi
+  guard_gt_locked || return 1
+  fixture=$(guard_gt_fixture) || return 1
+  sub=${fixture% *} rg=${fixture#* }
+  # what was in the node resource group when the run started stays as it was, never deleted or changed, see azure_inventory,
+  # but for a shared security rule, which loses only the run's addresses it gained, see guard_gt_nsg_rule
+  [[ $kind == nsg-rule ]] || guard_gt_new "$kind" "$target" || return 1
+  case $kind in
+    address | private-link-service | disk | snapshot) guard_gt_resource "$kind" "$target" "$sub" "$rg" ;;
+    lb-rule | lb-probe | lb-frontend) guard_gt_lb_part "$kind" "$target" "$sub" "$rg" ;;
+    nsg-rule) guard_gt_nsg_rule "$target" "$sub" "$rg" ;;
+    *) guard_gt_refuse "$kind $target isnt a kind the ground-truth sweep deletes on Azure"; return 1 ;;
   esac
 }
 

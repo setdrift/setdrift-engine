@@ -12,6 +12,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
 // removable are the locations whose keys sit in a map of their own, an annotation or a label, so a key there can go on its own
@@ -35,6 +36,10 @@ func (t *translator) cloudKeys(p *Patch, ref string, o *unstructured.Unstructure
 		l := f.Location
 		// checking if the key is another platform's only and nothing has acted on it yet, if not its left alone
 		if !t.foreign(f.Owners) || slices.Contains(handledElsewhere, l.Name) || t.touched(p, f) {
+			continue
+		}
+		// checking if its a class the target profile's map keeps, if so the target has a class by the name and the claims keep it, in every mode, so its not said as one to set by hand
+		if l.Name == "storage-class" && t.profile != nil && t.profile.Map.StorageClasses[f.Key] == targetprofile.Keep {
 			continue
 		}
 		key := fmt.Sprintf("%s %s (%s's)", l.What, f.Key, names(t.m, f.Owners))

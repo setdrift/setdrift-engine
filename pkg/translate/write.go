@@ -96,9 +96,11 @@ func ReadDecisions(dir string) ([]Decision, error) {
 		}
 	}
 	// going through the entries to check each choice, against the entry's own options where it has them, and always against the choices translate knows
+	// the load balancer class's options are the target's kinds of cluster from the capability map, so its checked against its own options alone, and translate checks them against the target's again
 	for _, d := range ds {
+		known := slices.Contains(choices, d.Choose) || (d.Feature == LoadBalancerClassFeature && len(d.Options) > 0)
 		// checking if the choice isnt one the decision offers or translate knows, a typo must not pass as undecided
-		if d.Choose != "" && (!slices.Contains(choices, d.Choose) || (len(d.Options) > 0 && !slices.Contains(d.Options, d.Choose))) {
+		if d.Choose != "" && (!known || (len(d.Options) > 0 && !slices.Contains(d.Options, d.Choose))) {
 			opts := d.Options
 			// checking if the entry lost its options, if so every choice is named
 			if len(opts) == 0 {
@@ -165,7 +167,7 @@ func IdentityKept(ds []Decision) func(*unstructured.Unstructured) string {
 
 // plainYAMLError takes an error from the yaml library and rewords it, since the library speaks of JSON as it converts YAML to JSON first
 func plainYAMLError(err error) string {
-	msg := err.Error()
+	msg := redact.Scrub(err)
 	// checking if its a key the file shouldnt have, if so it names the key and the ones it may have
 	// only an error that starts with it counts, a key holding the same words in another error is never shown
 	if rest, ok := strings.CutPrefix(msg, `error unmarshaling JSON: while decoding JSON: json: unknown field "`); ok {

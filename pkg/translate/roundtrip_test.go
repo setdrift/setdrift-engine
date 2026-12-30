@@ -87,8 +87,14 @@ func translatedChoosing(t *testing.T, objs []*unstructured.Unstructured, from, t
 	t.Helper()
 	root := writeSet(t, objs)
 	// invoking Translate with the source region, its defined in translate.go
+	// with no profile a target whose kinds of cluster serve different load balancer classes, EKS, asks which with no default, so the test answers it as a person with an Auto Mode cluster would
+	// other targets don't ask, and an unused answer changes nothing
+	earlier := ds
+	if prof == nil {
+		earlier = append([]Decision{{Feature: LoadBalancerClassFeature, Choose: "auto-mode"}}, ds...)
+	}
 	// the source was read with --cloud, so GKE's HttpLoadBalancing add-on is known on, as it is by default
-	r, err := Translate(objs, from, to, load(t), ds, Source{Region: "us-east-2", Profile: prof, Addons: []string{"httpLoadBalancing"}, AddonsRead: true})
+	r, err := Translate(objs, from, to, load(t), earlier, Source{Region: "us-east-2", Profile: prof, Addons: []string{"httpLoadBalancing"}, AddonsRead: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +188,7 @@ spec:
 	}
 }
 
-// check that a translation for EKS writes for Auto Mode, its EBS driver and its load balancer class on a load balancer Service
+// check that a translation for EKS writes for Auto Mode, its EBS driver, and with auto-mode chosen its load balancer class on a load balancer Service
 func TestForEKSAutoMode(t *testing.T) {
 	r, err := Translate([]*unstructured.Unstructured{u(t, `
 apiVersion: storage.k8s.io/v1
@@ -193,7 +199,7 @@ parameters: {type: pd-balanced}`), u(t, `
 apiVersion: v1
 kind: Service
 metadata: {name: web, namespace: shop, annotations: {networking.gke.io/load-balancer-type: Internal}}
-spec: {type: LoadBalancer, ports: [{port: 80}]}`)}, platform.GKE, platform.EKS, load(t), nil, Source{})
+spec: {type: LoadBalancer, ports: [{port: 80}]}`)}, platform.GKE, platform.EKS, load(t), []Decision{{Feature: LoadBalancerClassFeature, Choose: "auto-mode"}}, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}

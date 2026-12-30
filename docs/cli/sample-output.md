@@ -41,7 +41,7 @@ They are in no kustomization.yaml: applying them would overwrite the real values
 
 To recreate this cluster elsewhere, follow prod-export/clusters/kind-prod/RESTORE.md: 1 resource to supply secret values for, 1 volume to bring over.
 Overview: prod-export/clusters/kind-prod/README.md (3 redactions, 22 findings; every finding is in the snapshot).
-Snapshot: prod-export/snapshots/2026-12-23T074045Z-kind-prod.pb, prod-export/snapshots/2026-12-23T074045Z-kind-prod.json
+Snapshot: prod-export/snapshots/2026-12-23T074045Z-kind-prod-218-9c41.pb, prod-export/snapshots/2026-12-23T074045Z-kind-prod-218-9c41.json
 ```
 
 | Line | What it tells you |
@@ -109,16 +109,31 @@ setdrift translate ./prod-export --to eks
 ```
 
 ```
-Translated prod-export/clusters/kind-prod from a cluster on no known cloud for EKS: 0 objects changed, 1 decision.
-Overlay: prod-export/clusters/kind-prod/translations/tx2e (README.md says what changed)
-  - the claim shop/orders-data names no StorageClass, and EKS clusters come with no default class: the translation adds the StorageClass general-ssd (ebs.csi.eks.amazonaws.com, type=gp3), marked the default, so they bind; leave it out if the cluster already has a default class
-  - the source's pod range 10.244.0.0/16 can't be kept: EKS pods take addresses from the node network, so pod addresses will change
-Apply it on EKS with: kubectl apply --server-side -k prod-export/clusters/kind-prod/translations/tx2e
+1 feature has no equivalent on EKS and needs your decision:
+  default-class
+      the claim shop/orders-data names no StorageClass, and EKS clusters come with no default class. add-default adds the StorageClass general-ssd (ebs.csi.eks.amazonaws.com, type=gp3) marked the default, so they bind. On a cluster that already has a default class, Kubernetes then gives this one, the newest default, to every new claim that names no class, other teams' too. as-is leaves them to the cluster's own default class, and with none they stay Pending. Set target.noDefaultClass: true in the target profile, or mark the target's default class in target.storage, to answer for every translation
+
+Wrote prod-export/clusters/kind-prod/translations/tx2e/translate-decisions.yaml: set choose for each (add-default, as-is), then run translate again.
+error: translation stopped: decisions needed
 ```
 
-kind isn't a cloud, so the source has no load balancers or identities to rewrite, and the export's own objects stay as they are ("0 objects changed"). The overlay adds the StorageClass on top. The one decision is in `translate-decisions.yaml` in the overlay, with its options and a default. `basis` records what it was decided on, so translate asks again if the source changes.
+A default StorageClass serves every claim in the cluster that names none, so translate doesn't add one unless you say the cluster has none. The decisions are in `translate-decisions.yaml` in the overlay, each with its options, and a default where one is safe. `basis` records what each was decided on, so translate asks again if the source changes.
 
 ```yaml
+- feature: default-class
+  what: 'the claim shop/orders-data names no StorageClass, and EKS clusters come with
+    no default class. add-default adds the StorageClass general-ssd (ebs.csi.eks.amazonaws.com,
+    type=gp3) marked the default, so they bind. On a cluster that already has a default
+    class, Kubernetes then gives this one, the newest default, to every new claim that
+    names no class, other teams'' too. as-is leaves them to the cluster''s own default
+    class, and with none they stay Pending. Set target.noDefaultClass: true in the target
+    profile, or mark the target''s default class in target.storage, to answer for every
+    translation'
+  options:
+  - add-default
+  - as-is
+  choose: add-default
+  basis: dac9576c753b
 - feature: network/ranges
   what: The source's ranges are pods 10.244.0.0/16 and Services 10.96.0.0/16. keep creates
     EKS with the same ranges where it can have them, so addresses written out in config
@@ -131,6 +146,18 @@ kind isn't a cloud, so the source has no load balancers or identities to rewrite
   choose: ""
   basis: 9f7bb4e608d5
 ```
+
+With `choose: add-default` for a new EKS cluster, which has no default class, translate runs again.
+
+```
+Translated prod-export/clusters/kind-prod from a cluster on no known cloud for EKS: 0 objects changed, 2 decisions.
+Overlay: prod-export/clusters/kind-prod/translations/tx2e (README.md says what changed)
+  - the claim shop/orders-data names no StorageClass, and EKS clusters come with no default class: the translation adds the StorageClass general-ssd (ebs.csi.eks.amazonaws.com, type=gp3), marked the default, so they bind, as decided
+  - the source's pod range 10.244.0.0/16 can't be kept: EKS pods take addresses from the node network, so pod addresses will change
+Apply it on EKS with: kubectl apply --server-side -k prod-export/clusters/kind-prod/translations/tx2e
+```
+
+kind isn't a cloud, so the source has no load balancers or identities to rewrite, and the export's own objects stay as they are ("0 objects changed"). The overlay adds the StorageClass on top.
 
 A source on a cloud has more to translate, like load balancers, node placement and workload identities. [`setdrift translate`](commands/translate.md) covers them, and [EKS to AKS](use-case-guides/eks-to-aks.md) walks through one move.
 
@@ -165,7 +192,7 @@ Differ (1):
 `diff` also compares a cluster with its own earlier snapshot, to show what changed since. This run is against the export's snapshot, after the two changes from the verify section.
 
 ```sh
-setdrift diff ./prod-export/snapshots/2026-12-23T074045Z-kind-prod.pb kind-prod
+setdrift diff ./prod-export/snapshots/2026-12-23T074045Z-kind-prod-218-9c41.pb kind-prod
 ```
 
 ```

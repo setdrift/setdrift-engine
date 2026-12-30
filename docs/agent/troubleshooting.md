@@ -114,7 +114,13 @@ The collector logs these as `send` and tries again.
 | `the gatekeeper didn't accept the collector's token` | The gatekeeper can't verify the collector's token, most often because the cluster rotated its ServiceAccount signing keys | Upgrade with the new keys, as in [Upgrade](upgrade.md#guarded-install-from-the-setdrift-app) |
 | `the gatekeeper is locked down (lockdown ...)` | A snapshot broke the gatekeeper's contract | See [Gatekeeper lockdowns](#gatekeeper-lockdowns) |
 | `the gatekeeper at ... can't be reached` | The gatekeeper's pod isn't running, or a policy blocks it | Check the gatekeeper's pod and log |
-| `the gatekeeper refused it for good` | SetDrift wouldn't take that snapshot, or it's the one whose lockdown you acknowledged | None. The collector drops it and goes on |
+| `the gatekeeper refused it for good` | SetDrift wouldn't take that snapshot, its check would cost more than a check may, or it's the one whose lockdown you acknowledged | For `check-too-costly`, see below. Otherwise none. The collector drops it and goes on |
+
+Before it checks a snapshot, the gatekeeper guesses how much text the check would read, from each value's size and how deep it looks encoded. When the guess passes 256 MiB, it logs `refused a snapshot before its check`, with the rule `check-too-costly`, the object and the field, and refuses the snapshot. It doesn't lock down, and nothing in the snapshot was found to be secret. SetDrift shows the reason in the cluster's health, like `a value looks encoded 3 layers deep`, without the object or the field. Fix or exclude that value. Snapshots after it go through once the value is gone. The largest real-looking snapshot we measured reads 174 MiB, so only a value encoded many layers deep, or written to cost the check more, gets here.
+
+The collector makes the same guess before it sends. When it's past 256 MiB, the collector doesn't send the snapshot, and logs `snapshot not sent, the gatekeeper would refuse it before its check` with the rule, the object and the field. That log stays in the cluster, since the collector's health doesn't leave it.
+
+When a check doesn't finish, the gatekeeper logs `a snapshot's check didn't finish`, doesn't forward the snapshot and asks the collector to send it again later. It doesn't lock down, and SetDrift shows the rule in the cluster's health. The rule `check-timed-out` means the check ran for an hour, most often on a node with no CPU to spare. Raise `gatekeeper.resources.requests.cpu`. The rule `check-too-slow` means it read more than 2 GiB of text, which the guess before it should prevent. The collector sends it again in an hour.
 
 The gatekeeper logs `a submit that isn't the collector's was refused, nothing was read or forwarded`, with the reason, at most once a minute. `signed by a key that isn't one of the cluster's signing keys the chart was given` means the keys rotated. Upgrade with the new ones.
 
@@ -139,7 +145,11 @@ SetDrift gatekeeper lockdown 4f9c2e1a: a snapshot broke the contract (credential
 | `wrong-schema`, `not-a-snapshot`, `bad-id`, `bad-time`, `bad-manifest`, `identity-mismatch` | The snapshot isn't one the collector should send |
 | `bad-fingerprint` | The snapshot is from another cluster than the one the gatekeeper first saw |
 | `body-too-large`, `object-too-large`, `string-too-long`, `too-many-objects` | Past the contract's size limits, 32 MiB compressed or 64 MiB decompressed, 2 MiB an object, 8 KiB a string outside a manifest, 250,000 objects |
+| `inflate-limit` | A manifest's encoded text would inflate past 8 MiB, or all the manifests' past 32 MiB, so what wasn't inflated could hold anything |
+| `encoded-too-deep` | A value is still encoded after 4 layers of base64, base32 or hex, or is compressed with xz, which the gatekeeper doesn't read |
 | `lockdown-record` | The gatekeeper's lockdown record on its volume is damaged, so it stays closed |
+
+The collector replaces each value that would break `inflate-limit` or `encoded-too-deep` before it sends a snapshot, with a `VALUE_NOT_CHECKED` warning on the object, so a working collector never trips them. A value compressed with brotli isn't read under its compression, since brotli has no mark that tells it apart.
 
 Look at the object first. Move a credential into a Secret, or leave the object out with [`exclude.kinds`](settings.md#excludekinds) or [`exclude.namespaces`](settings.md#excludenamespaces). When you're sure the snapshot is safe to drop, acknowledge the lockdown by its ID. The gatekeeper forwards again and refuses that one snapshot for good.
 

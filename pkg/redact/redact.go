@@ -4,6 +4,7 @@
 package redact
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,12 +12,13 @@ import (
 	"sort"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/errclass"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// Placeholder is what every redacted value is replaced with
-const Placeholder = "SETDRIFT_REDACTED"
+// Placeholder is what every redacted value is replaced with, errclass's own, so the error text Scrub keeps knows one
+const Placeholder = errclass.Placeholder
 
 // SecretFilledByController is the code of the finding on a Secret a tool created empty and a controller filled in, filledByController below adds it
 const SecretFilledByController = "SECRET_FILLED_BY_CONTROLLER"
@@ -41,7 +43,40 @@ func (SecretRedactor) Process(_ context.Context, objs []*resource.Object) ([]*re
 		// invoking Object to drop its values, unless the collector already did as it read the object, its defined below
 		Object(o)
 	}
+	// invoking limitSnapshot to keep what the gatekeeper inflates for all of them under its limit, its defined below
+	limitSnapshot(objs)
 	return objs, nil, nil
+}
+
+// limitSnapshot takes a snapshot's objects, each read already, and keeps what the gatekeeper inflates reading all of them under maxSnapshotInflate, half its limit for a snapshot
+// the objects are counted in a fixed order, by apiVersion, kind, namespace and name, so the same cluster gives the same snapshot whichever order its pages came in
+// an object past what is left is read again with what is left, and each value that wouldnt fit is replaced as not checked, VALUE_NOT_CHECKED, never kept as it is
+// each object counts at least what the gatekeeper inflates for it, so the snapshot never runs the gatekeeper's limit out, whichever objects the later stages drop
+func limitSnapshot(objs []*resource.Object) {
+	sorted := slices.Clone(objs)
+	slices.SortFunc(sorted, func(a, b *resource.Object) int {
+		return cmp.Or(cmp.Compare(a.GetAPIVersion(), b.GetAPIVersion()), cmp.Compare(a.GetKind(), b.GetKind()),
+			cmp.Compare(a.GetNamespace(), b.GetNamespace()), cmp.Compare(a.GetName(), b.GetName()))
+	})
+	left := maxSnapshotInflate
+	for _, o := range sorted {
+		// checking if it fits what is left
+		if o.Inflates <= left {
+			left -= o.Inflates
+			continue
+		}
+		// invoking previewInflate to read it again with what is left, its defined in preview.go
+		var found []embeddedFinding
+		o.Inflates = previewInflate(o.Object, left, func(path, why string) {
+			found = append(found, embeddedFinding{path, why})
+			o.Redactions = append(o.Redactions, &snapshotv1alpha1.Redaction{Path: path, Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE})
+		})
+		left -= o.Inflates
+		// invoking notCheckedFinding to say which values werent checked, its defined in embedded.go
+		if len(found) > 0 {
+			notCheckedFinding(o, found, "the snapshot's encoded values together would inflate past what one snapshot may hold. Keep compressed values small, or move them into a Secret")
+		}
+	}
 }
 
 // Object drops the secret values in one object, in place, once, a collector calls it on each object as its list page arrives
@@ -57,6 +92,15 @@ func Object(o *resource.Object) {
 
 // redactObject is Object without the check, for an object not redacted yet
 func redactObject(o *resource.Object) {
+	// invoking redactObjectIn with a full budget for the object's annotations, its defined below and newBudget in copies.go
+	// its the object that goes into the snapshot, so its values are read as the gatekeeper inflates them too
+	b := newBudget()
+	b.preview = true
+	redactObjectIn(o, b)
+}
+
+// redactObjectIn is redactObject with what the object's annotations may still decode, a copy found inside an annotation shares its object's budget
+func redactObjectIn(o *resource.Object, b *budget) {
 	isSecret := o.GroupVersionKind().Group == "" && o.GetKind() == "Secret"
 
 	// checking if the object has annotations at all
@@ -77,23 +121,26 @@ func redactObject(o *resource.Object) {
 		}
 	}
 
+	// invoking dropCopies to drop every other annotation holding a copy of an object, like kapp's or wrangler's, plain or encoded, its defined in copies.go
+	dropCopies(o, isSecret, b)
+
 	// invoking cleanOrigins to drop credentials from the repo URLs in Kustomize's build metadata, its defined in origin.go
 	cleanOrigins(o)
 
 	// checking if its anything but a Secret, if so its fields are searched for secret values instead
 	if !isSecret {
 		// invoking redactEmbedded to replace secret values found in its fields, its defined in embedded.go
-		redactEmbedded(o, newLabelBudget())
+		redactEmbedded(o, b, newLabelBudget())
 		return
 	}
 	// invoking redactAnnotations once the data is done, on every return below, so a credential in another annotation is dropped as on any kind, its defined in embedded.go
 	// its last, so filledByController counts only the data's redactions
-	defer redactAnnotations(o.Object["metadata"], func(path, _ string) {
+	defer redactAnnotations(o.Object["metadata"], b, func(path, _ string) {
 		o.Redactions = append(o.Redactions, &snapshotv1alpha1.Redaction{
 			Path:   path,
 			Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE,
 		})
-	})
+	}, dropLink(o))
 	secretType, _ := o.Object["type"].(string)
 	// checking if its a service account token, if so all of its data is dropped
 	if secretType == serviceAccountTokenType {
@@ -166,6 +213,7 @@ const serviceAccountTokenType = "kubernetes.io/service-account-token" //#nosec G
 
 // redactMap takes a Secret and one of its fields, data or stringData, and drops every value in it, encoded says the values are base64 like in data
 // a key a controller generated is deleted outright, since the controller writes it again in a new cluster, every other key keeps its name with a placeholder value
+// a key that looks like a credential itself, as some tools write a token as a key, is renamed to its stand-in, redacted-key, so the name leaves the cluster in no export, snapshot or redaction path
 func redactMap(o *resource.Object, field string, encoded bool) {
 	m, ok := o.Object[field].(map[string]any)
 	// checking if the field is missing or not a map, if so the object is left as it is
@@ -180,8 +228,17 @@ func redactMap(o *resource.Object, field string, encoded bool) {
 	sort.Strings(keys)
 	// invoking keyOwners to find the field managers of each key, its defined in generated.go
 	owners := keyOwners(o, field)
+	// invoking SiblingLabels to find the keys that look like a credential and the stand-in each is renamed to, its defined in label.go
+	standIns := SiblingLabels(keys)
 	// replacing each key's value, in sorted order
 	for _, k := range keys {
+		// checking if the key looks like a credential, if so its value goes under its stand-in from here on
+		if standIn, ok := standIns[k]; ok {
+			m[standIn] = m[k]
+			delete(m, k)
+			owners[standIn] = owners[k]
+			k = standIn
+		}
 		// invoking generated and checking if only controllers own this key, if so its deleted, its defined in generated.go
 		if controller, ok := generated(owners[k]); ok {
 			// the controller writes it again in a new cluster

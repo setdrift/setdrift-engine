@@ -129,10 +129,10 @@ func TestCollectorTakesRequestedSnapshot(t *testing.T) {
 	}
 }
 
-// waitFor waits up to 5 seconds for ok
+// waitFor waits up to signalWait for ok, a passing test never waits it out, a busy machine can hold what it waits on for seconds
 func waitFor(t *testing.T, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(signalWait)
 	for !ok() {
 		if time.Now().After(deadline) {
 			t.Fatal("timed out")

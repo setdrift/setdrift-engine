@@ -108,7 +108,7 @@ metrics_workspace() {
 }
 
 # list takes a JMESPath query and prints the ids of the resources in the group it selects, returning 1 when az fails, so a failed list never reads as an empty one
-list() { az resource list --subscription "$account" --resource-group "$rg" --query "$1" -o tsv 2> >(redact >&2); }
+list() { e2e_read '' az resource list --subscription "$account" --resource-group "$rg" --query "$1" -o tsv 2> >(redact >&2); }
 
 # claim tags with the run the data collection rules, endpoints and Prometheus rule groups Azure monitoring makes in the group for the cluster
 # Azure names them after the cluster and leaves them untagged, and they outlive it, so without the tag the cleanup, which deletes only tagged resources, would leave them
@@ -220,7 +220,7 @@ pin() {
 # hold sets the planned maintenance windows of both upgrade kinds to a weekday 3 days from now, outside the run
 hold() {
   local day kind
-  day=$(date -u -v+3d +%A 2>/dev/null || date -u -d '+3 days' +%A)
+  day=$(date -u -d '+3 days' +%A 2>/dev/null || date -u -v+3d +%A)
   for kind in aksManagedAutoUpgradeSchedule aksManagedNodeOSUpgradeSchedule; do
     x az aks maintenanceconfiguration add --subscription "$account" --resource-group "$rg" --cluster-name "$name" --name "$kind" \
       --schedule-type Weekly --day-of-week "$day" --interval-weeks 1 --start-time 00:00 --duration 4 --output none
@@ -362,7 +362,7 @@ drop_assignment() {
 gone_or_wait() {
   local _ out
   for _ in $(seq 60); do
-    out=$(az group exists --subscription "$account" --name "$1" 2>/dev/null) || return 2
+    out=$(e2e_read '' az group exists --subscription "$account" --name "$1" 2> >(redact >&2)) || return 2
     [[ $out == false ]] && return 0
     sleep 10
   done
@@ -426,7 +426,7 @@ cleanup_cloud() {
     for kind in prometheusrulegroups datacollectionrules datacollectionendpoints ""; do
       query="[?tags.\"setdrift-e2e-run\" == '$run'].id"
       [[ -z $kind ]] || query="[?tags.\"setdrift-e2e-run\" == '$run' || contains(name, 'a2-$run')].id"
-      ids=$(list "$query") || { say "WARNING: couldn't list $rg"; failed=1; break; }
+      ids=$(list "$query") || { say "WARNING: couldn't list $rg"; failed=1; continue; }
       while IFS= read -r id; do
         [[ -n $id ]] || continue
         [[ -z $kind || $(lower "$id") == */$kind/* ]] || continue
@@ -443,7 +443,7 @@ cleanup_cloud() {
   gone_or_wait "$metrics_rg" || true
   left=$(list "[?tags.\"setdrift-e2e-run\" == '$run' || contains(name, 'a2-$run')].id") || { say "WARNING: the sweep couldn't list $rg"; failed=1; }
   for a in "$node_rg" "$metrics_rg"; do
-    out=$(az group exists --subscription "$account" --name "$a" 2>/dev/null) || { say "WARNING: the sweep couldn't read $a"; failed=1; continue; }
+    out=$(e2e_read '' az group exists --subscription "$account" --name "$a" 2> >(redact >&2)) || { say "WARNING: the sweep couldn't read $a, it may be left and billing"; failed=1; continue; }
     [[ $out == false ]] || left="$left"$'\n'"$a"
   done
   if [[ -n ${left//[[:space:]]/} ]]; then

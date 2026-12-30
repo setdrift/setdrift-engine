@@ -68,13 +68,13 @@ func checkRanges(ctx context.Context, dyn dynamic.Interface, sr *translate.Stamp
 	c := &rangesCheck{Choice: sr.Choice}
 	// the API's own Service, default/kubernetes, has the first address of the Service range
 	if svc, err := dyn.Resource(servicesGVR).Namespace("default").Get(ctx, "kubernetes", metav1.GetOptions{}); err != nil {
-		c.Unread = append(c.Unread, "the Service range (reading default/kubernetes: "+err.Error()+")")
+		c.Unread = append(c.Unread, "the Service range (reading default/kubernetes: "+redact.ErrorText(err)+")")
 	} else if ip, _, _ := unstructured.NestedString(svc.Object, "spec", "clusterIP"); ip != "" && len(sr.SourceServices) > 0 {
 		c.Services = compare("Service", sr.SourceServices, []string{ip})
 	}
 	nodes, err := dyn.Resource(nodesGVR).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		c.Unread = append(c.Unread, "the pod range (listing nodes: "+err.Error()+")")
+		c.Unread = append(c.Unread, "the pod range (listing nodes: "+redact.ErrorText(err)+")")
 		return c
 	}
 	var pods []string

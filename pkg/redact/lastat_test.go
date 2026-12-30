@@ -3,11 +3,11 @@
 package redact
 
 import (
-	"math"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/cputime"
 )
 
 // lastAtStops are what can follow an encoded @ inside a password, each one ends a host
@@ -250,31 +250,15 @@ func TestLeftUserinfoURLEnd(t *testing.T) {
 
 // check that leftUserinfo goes through a line of many placeholders before an encoded @ in linear time, a line 8 times longer takes about 8 times as long, a ratio over 24 fails
 func TestLeftUserinfoLinear(t *testing.T) {
+	heavy(t)
 	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
-	// tell times telling n units, the fastest of runs
-	tell := func(unit string, n, runs int) time.Duration {
+	// tell gives back telling n units, timed by the CPU it takes, so a busy machine doesnt stretch it
+	tell := func(unit string, n int) func() {
 		l := strings.Repeat(unit, n)
-		best := time.Duration(math.MaxInt64)
-		for range runs {
-			runtime.GC()
-			start := time.Now()
-			leftUserinfo(l)
-			best = min(best, time.Since(start))
-		}
-		return best
+		return func() { leftUserinfo(l) }
 	}
 	for _, unit := range []string{Placeholder + "%40 ", Placeholder + "%2540 ", Placeholder + "%40/", Placeholder + "%40 a= ", "a%3A%2F%2F" + Placeholder + "%40", "a://" + Placeholder + "%40"} {
-		base := max(tell(unit, small, 5), time.Microsecond)
-		var took time.Duration
-		var ratio float64
-		// timing the long line up to 3 times, stopping once its fast enough
-		for range 3 {
-			took = tell(unit, large, 1)
-			ratio = float64(took) / float64(base)
-			if took > maxLarge || ratio <= maxRatio {
-				break
-			}
-		}
+		ratio, base, took := cputime.Growth(tell(unit, small), tell(unit, large), 5, maxRatio)
 		t.Logf("%q: %d units %.2fms, %d units %.2fms, ratio %.1f", unit, small, base.Seconds()*1000, large, took.Seconds()*1000, ratio)
 		if ratio > maxRatio {
 			t.Errorf("%q took %.1f times as long at %d units as at %d, the limit %.0f", unit, ratio, large, small, maxRatio)

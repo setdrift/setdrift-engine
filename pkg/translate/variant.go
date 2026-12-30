@@ -73,6 +73,8 @@ func withZones(tgt *capability.Platform, prof *targetprofile.Profile) (*capabili
 		}
 		swapped[st.Tier] = fmt.Sprint(st.Class.Parameters[st.Parameter])
 		st.Class, st.Performance, st.NonZonal = *st.NonZonal, nil, nil
+		// what the zonal disk needs of the nodes and how it bills aren't the class written's
+		st.Needs, st.Cost, st.Attach = "", "", ""
 	}
 	if len(swapped) == 0 {
 		return tgt, nil
@@ -135,11 +137,29 @@ func (t *translator) sameSnapshotClass(p *Patch, drv string) {
 
 // sameLoadBalancerClass takes a Service's patch and its load balancer class, in a translation within one cloud, and moves a class of the platform's to the target variant's
 // a class of a controller of the user's own, like a MetalLB one, stays
+// the target profile's loadBalancerClass, when it names one, is the class instead, none taking the platform's class off
 func (t *translator) sameLoadBalancerClass(p *Patch, cls string) {
 	want := t.tgt.Translate.LoadBalancer.Class
 	own := []string{t.m.For(t.to).Translate.LoadBalancer.Class}
 	for _, v := range t.m.For(t.to).Variants {
 		own = append(own, v.LoadBalancerClass)
+	}
+	// invoking profileLBClass for the profile's class, its defined in translate.go
+	if pc, ok := t.profileLBClass(); ok {
+		switch {
+		// checking if its a class of the user's own controller, or already the profile's, if so it stays
+		case cls == pc || (cls != "" && !slices.Contains(own, cls)):
+		case pc == "":
+			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/spec/loadBalancerClass"})
+			p.Why = append(p.Why, fmt.Sprintf("load balancer class %s removed: the target profile's loadBalancerClass is none", cls))
+		case cls == "":
+			p.Ops = append(p.Ops, Op{Op: "add", Path: "/spec/loadBalancerClass", Value: pc})
+			p.Why = append(p.Why, fmt.Sprintf("load balancer class %s added: the target profile's loadBalancerClass", pc))
+		default:
+			p.Ops = append(p.Ops, Op{Op: "replace", Path: "/spec/loadBalancerClass", Value: pc})
+			p.Why = append(p.Why, fmt.Sprintf("load balancer class %s becomes %s, the target profile's loadBalancerClass", cls, pc))
+		}
+		return
 	}
 	// checking if its one of the platform's classes and not the target variant's
 	if cls == "" || want == "" || cls == want || !slices.Contains(own, cls) {
@@ -203,6 +223,14 @@ func (t *translator) where() string {
 		ws = append(ws, "account "+tg.Account)
 	}
 	return strings.Join(ws, ", ")
+}
+
+// variantTitle gives back how people read a variant, its title, its name without one
+func variantTitle(v *capability.Variant) string {
+	if v.Title != "" {
+		return v.Title
+	}
+	return v.Name
 }
 
 // Copyright The SetDrift Authors
