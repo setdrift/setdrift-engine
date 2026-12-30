@@ -1,7 +1,7 @@
 # the legacy cloud provider's internal key on a GKE Service, GKE ignores it, so a translation to AKS or EKS must not make it internal
 id: lb/gke-foreign-aws-legacy-key
 phase: "1"
-covers: [LB8, PK3, eks/translate/loadBalancer/older/service.beta.kubernetes.io/aws-load-balancer-internal]
+covers: [LB8, PK3]
 source: {cloud: gcp, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:

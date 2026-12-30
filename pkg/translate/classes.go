@@ -119,8 +119,22 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	backendAnn, httpsSvc := t.ingressBackend(o, s)
 	var dropped []string
+	// failing closed, on a known source only its own cloud's keys did anything, so every other cloud's Ingress key goes, the target's own included, and each is said as ignored
+	// the target then gets only the keys written below from what the source's own controller did, invoking SourceIgnoredIngressKeys, its defined in pkg/capability/lbkeys.go
+	ignored := t.m.SourceIgnoredIngressKeys(ann, t.from)
+	if len(ignored) > 0 {
+		what, them := "another cloud's Ingress annotation", "it"
+		if len(ignored) > 1 {
+			what, them = "other clouds' Ingress annotations", "them"
+		}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s's controller ignored %s (%s) and built its load balancer without %s, so SetDrift didn't carry %s to %s", ref, t.sourceName(), what, strings.Join(ignored, ", "), them, them, t.tgt.Name))
+	}
 	// going through its annotations, sorted
 	for _, k := range slices.Sorted(maps.Keys(ann)) {
+		if slices.Contains(ignored, k) {
+			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
+			continue
+		}
 		// checking if its the class annotation or another platform's, if so its removed
 		if k == "kubernetes.io/ingress.class" || t.foreign(t.m.IngressAnnotationOwners(k)) {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})

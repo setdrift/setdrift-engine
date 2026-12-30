@@ -324,24 +324,43 @@ spec: {ports: [{port: 5432}]}`)
 	}
 }
 
-// check that a load balancer Service from EKS with no idle timeout gets the default's note for AKS, with EKS's load balancers as a source has them
+// check that a load balancer Service from EKS with no idle timeout gets its NLB's 350 seconds on AKS as 6 minutes, longer than AKS's default, and the note says which load balancers it went by
+// and that one the source built as a Classic Load Balancer alone, with no Load Balancer Controller, keeps the default's note, its 60 seconds is shorter than AKS's 4 minutes
 func TestServiceIdleTimeoutDefaultFromEKSSaid(t *testing.T) {
 	svc := u(t, `
 apiVersion: v1
 kind: Service
 metadata: {name: web, namespace: shop}
 spec: {type: LoadBalancer, ports: [{port: 80}]}`)
-	// invoking Translate from EKS to AKS, its defined in translate.go
-	r, err := Translate([]*unstructured.Unstructured{svc}, platform.EKS, platform.AKS, load(t), nil, Source{})
-	if err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name  string
+		src   Source
+		want  any
+		notes []string
+	}{
+		{"no components known, an NLB or a Classic one", Source{}, "6", []string{"The export doesn't show which load balancer EKS built for it (NLB or Classic Load Balancer), so SetDrift took the longest of what they keep, 350 seconds", "rounded up to 6 minutes"}},
+		{"the Load Balancer Controller's NLB", Source{ComponentsKnown: true, Components: []string{"aws-load-balancer-controller"}}, "6", []string{"took the longest of what they keep, 350 seconds", "rounded up to 6 minutes"}},
+		{"the legacy provider's Classic Load Balancer", Source{ComponentsKnown: true}, nil, []string{"Service shop/web: the load balancer idle timeout default changes", "On EKS a Classic Load Balancer closes an idle connection after 60 seconds, an NLB's TCP listener after 350 seconds", "on AKS its Azure load balancer closes an idle TCP connection after 4 minutes", "azure-load-balancer-tcp-idle-timeout: <minutes>, from 4 to 100"}},
 	}
-	notes := strings.Join(r.Notes, "\n")
-	for _, s := range []string{"Service shop/web: the load balancer idle timeout default changes", "On EKS a Classic Load Balancer closes an idle connection after 60 seconds, an NLB's TCP listener after 350 seconds", "on AKS its Azure load balancer closes an idle TCP connection after 4 minutes", "azure-load-balancer-tcp-idle-timeout: <minutes>, from 4 to 100"} {
-		// checking if this part is missing
-		if !strings.Contains(notes, s) {
-			t.Errorf("%q isn't said: %s", s, notes)
-		}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// invoking Translate from EKS to AKS, its defined in translate.go
+			r, err := Translate([]*unstructured.Unstructured{svc}, platform.EKS, platform.AKS, load(t), nil, c.src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, written, _ := annotationOp(patchFor(r, "Service", "web"), "service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout")
+			if written != (c.want != nil) || (written && v != c.want) {
+				t.Errorf("azure-load-balancer-tcp-idle-timeout %v, want %v", v, c.want)
+			}
+			notes := strings.Join(r.Notes, "\n")
+			for _, s := range c.notes {
+				// checking if this part is missing
+				if !strings.Contains(notes, s) {
+					t.Errorf("%q isn't said: %s", s, notes)
+				}
+			}
+		})
 	}
 }
 

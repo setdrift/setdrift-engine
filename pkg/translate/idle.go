@@ -95,6 +95,28 @@ func (t *translator) idleApplied(o *unstructured.Unstructured, ann map[string]st
 	})
 }
 
+// idleLonger tells if the longest default of the load balancers a Service may have had on a known source is longer than the default of the load balancer translate writes for the target, so leaving it unset would cut connections the source kept open
+// a target whose default SetDrift doesn't know counts as shorter, the source's is written, a target with no idle timeout setting is never longer, nothing can be written there
+// the source's values are its listeners' defaults, read as carryIdle reads them, a Service setting no idle timeout key has nothing for idleValues to say
+func (t *translator) idleLonger(ref string, o *unstructured.Unstructured, ann map[string]string, sources []capability.IdleSource) bool {
+	it := t.tgt.Translate.LoadBalancer.IdleTimeout
+	if t.m.For(t.from) == nil || len(sources) == 0 || it == nil || len(it.Keys) == 0 {
+		return false
+	}
+	longest := 0
+	for _, s := range sources {
+		for _, v := range t.idleValues(ref, o, ann, s) {
+			longest = max(longest, v.sec)
+		}
+	}
+	if longest == 0 {
+		return false
+	}
+	// invoking IdleControllers for the load balancer the target builds for the class translate writes, its defined in pkg/capability/readers.go
+	tgt := t.m.IdleControllers(t.tgt.Translate.LoadBalancer.Class, nil, t.to, capability.Components{Known: true})
+	return len(tgt) == 0 || slices.ContainsFunc(tgt, func(s capability.IdleSource) bool { return s.Seconds < longest })
+}
+
 // amount writes a count of a unit, minutes or seconds
 func amount(n int, unit string) string {
 	if n == 1 {
@@ -124,6 +146,18 @@ func (t *translator) idleValues(ref string, o *unstructured.Unstructured, ann ma
 			why = fmt.Sprintf("%s, whose value isn't a whole number of %s", k, unit)
 		case key.Min > 0 && n < key.Min:
 			why = fmt.Sprintf("%s: %s, below the %s it takes", k, amount(n, unit), amount(key.Min, unit))
+		// a value above the most the cloud takes is refused, so it never applied, and what the load balancer kept can't be read from the export
+		// the most it takes is counted, never shorter than what it really ran, so no connection the source kept open is cut
+		case key.Max > 0 && n > key.Max:
+			sec := key.Max
+			if unit == "minutes" {
+				sec *= 60
+			}
+			note := fmt.Sprintf("%s: %s's %s refuses %s: %s, above the %s it takes, so that value never applied. The export doesn't show what the load balancer kept instead, so SetDrift counted the most it takes, %s, which cuts no connection the source kept open", ref, s.Platform.Name, s.Name, k, amount(n, unit), amount(key.Max, unit), amount(key.Max, unit))
+			if !slices.Contains(t.r.Notes, note) {
+				t.r.Notes = append(t.r.Notes, note)
+			}
+			return idleValue{sec: sec, set: true, said: fmt.Sprintf("%s: %s, counted as %s", k, amount(n, unit), amount(key.Max, unit)), from: s.Platform}
 		default:
 			sec := n
 			if unit == "minutes" {

@@ -1579,10 +1579,11 @@ pending:
   - {name: "eks/markers/ingressControllers", phase: "4"}
   - {name: "eks/translate/ingress/default", phase: "4"}
   - {name: "eks/translate/loadBalancer/default", phase: "1"}
+  - {name: "eks/translate/loadBalancer/idleTimeout/sourceDefault", phase: "1"}
+  - {name: "eks/translate/loadBalancer/older/service.beta.kubernetes.io/aws-load-balancer-internal", phase: "1"}
   - {name: "gke/translate/loadBalancer/externalValues", phase: "1"}
   - {name: "gke/variants/autopilot", phase: "6"}
   - {name: "handler/networking.k8s.io/IngressClass", phase: "4"}
-  - {name: "keys/aks/annotation/service.beta.kubernetes.io/port_", phase: "1"}
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

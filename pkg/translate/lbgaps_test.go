@@ -143,13 +143,13 @@ func TestIdleTimeoutCarried(t *testing.T) {
 		{"EKS 6000 s to AKS, its highest", platform.EKS, platform.AKS, nlbIdle, nlbPrefix + "6000", azIdle, "100", nil, true},
 		{"EKS 610 s to AKS, rounded up", platform.EKS, platform.AKS, nlbIdle, nlbPrefix + "610", azIdle, "11", []string{"rounded up to 11 minutes"}, false},
 		{"EKS 60 s to AKS, below its range", platform.EKS, platform.AKS, nlbIdle, nlbPrefix + "60", azIdle, "4", []string{"raised to 4 minutes"}, false},
-		{"EKS 6001 s to AKS, above its range", platform.EKS, platform.AKS, nlbIdle, nlbPrefix + "6001", azIdle, "100", []string{"rounded up to 101 minutes", "lowered to 100 minutes"}, false},
+		{"EKS 6001 s to AKS, above its range", platform.EKS, platform.AKS, nlbIdle, nlbPrefix + "6001", azIdle, "100", []string{"refuses " + nlbIdle + ": 6001 seconds, above the 6000 seconds it takes, so that value never applied", "counted the most it takes, 6000 seconds"}, false},
 		{"Classic 1200 s to AKS", platform.EKS, platform.AKS, clbIdle, "1200", azIdle, "20", nil, true},
 		{"AKS 10 min to EKS", platform.AKS, platform.EKS, azIdle, "10", nlbIdle, nlbPrefix + "600", nil, true},
 		{"AKS 4 min to EKS", platform.AKS, platform.EKS, azIdle, "4", nlbIdle, nlbPrefix + "240", nil, true},
 		{"AKS 100 min to EKS, its highest", platform.AKS, platform.EKS, azIdle, "100", nlbIdle, nlbPrefix + "6000", nil, true},
 		{"AKS 1 min to EKS, below what AKS takes", platform.AKS, platform.EKS, azIdle, "1", nlbIdle, nlbPrefix + "240", []string{"counted its default, 240 seconds"}, false},
-		{"AKS 101 min to EKS, above its range", platform.AKS, platform.EKS, azIdle, "101", nlbIdle, nlbPrefix + "6000", []string{"lowered to 6000 seconds"}, false},
+		{"AKS 101 min to EKS, above its range", platform.AKS, platform.EKS, azIdle, "101", nlbIdle, nlbPrefix + "6000", []string{"refuses " + azIdle + ": 101 minutes, above the 100 minutes it takes, so that value never applied", "counted the most it takes, 100 minutes"}, false},
 		{"AKS 0 min to EKS, below what AKS takes", platform.AKS, platform.EKS, azIdle, "0", nlbIdle, nlbPrefix + "240", []string{"counted its default, 240 seconds"}, false},
 	}
 	for _, c := range cases {
@@ -207,9 +207,10 @@ func TestForeignIdleTimeoutIgnored(t *testing.T) {
 			t.Fatal(err)
 		}
 		v, written, removed := annotationOp(patchFor(r, "Service", "web"), azIdle)
-		// checking if the key the source ignored is carried
-		if written || !removed {
-			t.Errorf("%s: %s %v, want it removed", from, azIdle, v)
+		// checking if the key the source ignored is carried, an EKS NLB's own 350 second default is written over it as 6 minutes, GKE's has no default SetDrift knows
+		want := map[platform.Distribution]any{platform.EKS: "6"}[from]
+		if !removed || written != (want != nil) || (written && v != want) {
+			t.Errorf("%s: %s %v, want it removed and %v written", from, azIdle, v, want)
 		}
 		notes := strings.Join(r.Notes, "\n")
 		if !strings.Contains(notes, "ignored") || !strings.Contains(notes, azIdle) {

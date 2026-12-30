@@ -7,7 +7,6 @@ covers:
   - PR2
   - handler//Service
   - aks/variants/azure-cni-overlay
-  - eks/translate/loadBalancer/idleTimeout/sourceDefault
   - keys/eks/load-balancer-class/k8s.aws
 source:
   cloud: aws
