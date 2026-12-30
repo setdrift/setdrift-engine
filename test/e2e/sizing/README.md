@@ -87,7 +87,8 @@ CPU and memory, then the gatekeeper's. The snapshot held 10,061 objects at
 | Single | 5,213 | 4.2, 4.2, 4.5 | 14.2, 14.4, 13.4 | 2% |
 
 The deadline is the 10-minute send for the single install and the collector's
-45-minute wait for the gatekeeper for the split one. At 960Mi instead of 2Gi the times were the same within the run-to-run spread.
+45-minute wait for the gatekeeper for the split one. At 960Mi instead of 2Gi
+the times were the same within the run-to-run spread.
 The split install spends most of its time in the gatekeeper at 150m, which
 checks every object.
 
@@ -136,7 +137,7 @@ was 10 MiB.
 | 5,221 | 583 MiB | 864Mi |
 | 10,061 | 1,075 MiB | 1568Mi |
 
-That's about 0.1 MiB per object of this mix, with 0.44 Pods per object.
+That's about 0.11 MiB per object of this mix, with 0.44 Pods per object.
 
 ## The gatekeeper's largest snapshots
 

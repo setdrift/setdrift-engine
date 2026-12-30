@@ -665,13 +665,15 @@ Where 160Mi comes from. In the test, the agent's working set grew by about 0.11 
 
 CPU only changes how long a snapshot takes, so raise it only if that's too slow for you. In the agent install, a snapshot of 10,000 objects took about 35 seconds at the default 300m. In the Guarded install it took about 100 seconds, mostly in the gatekeeper, which checks every object at its default 150m. So to speed up a Guarded snapshot, raise `gatekeeper.resources.limits.cpu` too. With the gatekeeper at 750m and the agent at 1 CPU, it took about 25 seconds.
 
-If your cluster has unusually large objects, like big ConfigMaps or CRDs, check the agent's peak first. Under its current limit the Go soft limit holds the peak down, so it reads low. Raise the limit for one snapshot with `--set resources.limits.memory=2Gi`, the way the test measured, and watch `kubectl top pod -n setdrift --containers` while it runs. Then set the value from the table, and if the peak came within 20% of it, add another 1,000 objects' worth.
+If your cluster has unusually large objects, like big ConfigMaps or CRDs, check the agent's peak first. Under its current limit the Go soft limit holds the peak down, so it reads low. For one snapshot, raise the limit to twice the table value or 2Gi, whichever is bigger, and watch `kubectl top pod -n setdrift --containers` while it runs. Then set the limit to the table value or the peak × 1.44, whichever is bigger, rounded up to a multiple of 32Mi.
+
+For example, the acme cluster has 15,000 objects, so its table value is 2400Mi. Acme measures one snapshot at 4800Mi and sees a peak of 1,800 MiB. That peak times 1.44 is 2,592, which is more than 2400, so acme sets the limit to `2592Mi`.
 
 ### Raise the defaults
 
 This example sets the limit for 12,000 objects. The agent takes the same settings in both installs. In the Guarded install the gatekeeper keeps its own.
 
-<!-- release: set --version to the v0.7.0 chart (BACKLOG "v0.7.0 RELEASE MUST" chart bump) -->
+<!-- release: set --version to the v0.7.0 chart -->
 ```sh
 helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
   --namespace setdrift --reset-then-reuse-values \
