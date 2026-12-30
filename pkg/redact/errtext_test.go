@@ -1,0 +1,113 @@
+package redact
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"strings"
+	"syscall"
+	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+// status makes an API server's error with a message and the rest of its status
+func status(code int32, reason metav1.StatusReason, msg string, details *metav1.StatusDetails) error {
+	return &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: code, Reason: reason, Message: msg, Details: details}}
+}
+
+// check ErrorText keeps an API server's error as its class and structure alone, whatever its message holds, each value made up
+// every form the review found a pattern missed is in a message here, and none of it shows, as the message is never kept
+func TestErrorTextStatus(t *testing.T) {
+	leaks := []string{
+		`[{"name":"DB_PASSWORD","value":"made-up-1"}]`, "AccountKey=made-up-2", "&quot;password&quot;:&quot;made-up-3&quot;",
+		`\\\"token\\\":\\\"made-up-4\\\"`, `\u0022secret\u0022:\u0022made-up-5\u0022`, "mysql -pmade-up-6", "password：made-up-7",
+		"password:\nmade-up-8", "password%253Dmade-up-9",
+	}
+	for _, leak := range leaks {
+		for name, c := range map[string]struct {
+			err  error
+			want string
+		}{
+			"webhook": {status(500, metav1.StatusReasonInternalError, `Internal error occurred: failed calling webhook "audit.acme.io": `+leak, nil),
+				"webhook failed (HTTP 500 InternalError)"},
+			"denied": {status(400, metav1.StatusReasonBadRequest, `admission webhook "policy.acme.io" denied the request: `+leak, nil),
+				"webhook denied (HTTP 400 BadRequest)"},
+			"conversion": {status(500, metav1.StatusReasonInternalError, `conversion webhook for shop.acme.io/v1, Kind=Cart failed: `+leak, nil),
+				"conversion failed (HTTP 500 InternalError)"},
+			"forbidden": {apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "db", errors.New(leak)),
+				"forbidden (HTTP 403 Forbidden; secrets db)"},
+			"invalid": {apierrors.NewInvalid(schema.GroupKind{Group: "apps", Kind: "Deployment"}, "web", field.ErrorList{
+				field.Invalid(field.NewPath("spec", "template", "spec", "containers").Index(0).Child("env"), leak, leak),
+				field.Required(field.NewPath("spec", "selector"), leak)}),
+				"invalid (HTTP 422 Invalid; Deployment.apps web; fields spec.template.spec.containers[0].env, spec.selector)"},
+			"timeout":     {apierrors.NewTimeoutError(leak, 1), "timeout (HTTP 504 Timeout)"},
+			"unavailable": {apierrors.NewServiceUnavailable(leak), "unavailable (HTTP 503 ServiceUnavailable)"},
+			"odd reason": {status(500, metav1.StatusReason("Made up: "+leak), leak, &metav1.StatusDetails{Name: leak, Kind: leak}),
+				"internal error (HTTP 500)"},
+		} {
+			got := ErrorText(fmt.Errorf("listing: %w", c.err))
+			if got != c.want {
+				t.Errorf("%s with %q: ErrorText = %q, want %q", name, leak, got, c.want)
+			}
+		}
+	}
+}
+
+// check a name the details give is kept unless it reads as a credential, and a name a webhook's text uses never makes the class
+func TestErrorTextNames(t *testing.T) {
+	err := apierrors.NewNotFound(schema.GroupResource{Group: "shop.acme.io", Resource: "widgets"}, "webhook-certs")
+	if got := ErrorText(err); got != "not found (HTTP 404 NotFound; widgets.shop.acme.io webhook-certs)" {
+		t.Errorf("ErrorText = %q", got)
+	}
+	err = apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "ghp_"+strings.Repeat("a1B2", 9), errors.New("no"))
+	if got := ErrorText(err); strings.Contains(got, "a1B2") || !strings.HasPrefix(got, "forbidden (HTTP 403 Forbidden; secrets") {
+		t.Errorf("a credential-like name kept: %q", got)
+	}
+}
+
+// check a Go transport error keeps its class and host alone, never the URL's userinfo, path or query
+func TestErrorTextTransport(t *testing.T) {
+	u := "https://shop:made-up-pass" + "@" + "api.shop.example:6443/api/v1/secrets?token=made-up-tok"
+	dial := &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 6443}, Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"refused":   {&url.Error{Op: "Get", URL: u, Err: dial}, "refused (host api.shop.example:6443)"},
+		"dial":      {&net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 1), Port: 6443}, Err: errors.New("made-up-dial")}, "dial (host 10.0.0.1:6443)"},
+		"dns":       {&url.Error{Op: "Get", URL: u, Err: &net.DNSError{Err: "no such host made-up-dns", Name: "api.shop.example"}}, "dns (host api.shop.example:6443)"},
+		"bare dns":  {&net.DNSError{Err: "no such host", Name: "api.shop.example"}, "dns (host api.shop.example)"},
+		"tls":       {&url.Error{Op: "Get", URL: u, Err: x509.UnknownAuthorityError{}}, "tls (host api.shop.example:6443)"},
+		"i/o":       {&url.Error{Op: "Get", URL: u, Err: &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}}, "timeout (host api.shop.example:6443)"},
+		"deadline":  {context.DeadlineExceeded, "timeout"},
+		"canceled":  {fmt.Errorf("made-up-ctx: %w", context.Canceled), "canceled"},
+		"reset":     {&url.Error{Op: "Get", URL: u, Err: syscall.ECONNRESET}, "connection reset (host api.shop.example:6443)"},
+		"bad url":   {&url.Error{Op: "Get", URL: "::made-up-url", Err: errors.New("x")}, "other"},
+		"unknown":   {errors.New("password=made-up-other"), "other"},
+		"described": {Described(errors.New("password=made-up-d")), "other"},
+	} {
+		got := ErrorText(c.err)
+		if got != c.want {
+			t.Errorf("%s: ErrorText = %q, want %q", name, got, c.want)
+		}
+		if strings.Contains(got, "made-up") {
+			t.Errorf("%s: ErrorText kept text: %q", name, got)
+		}
+	}
+	// checking Described keeps the error underneath for errors.Is and the API checks
+	err := Described(apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", errors.New("made-up")))
+	if !apierrors.IsForbidden(fmt.Errorf("x: %w", err)) || err.Error() != "forbidden (HTTP 403 Forbidden; secrets)" || Described(nil) != nil || ErrorText(nil) != "" {
+		t.Errorf("Described = %q", err)
+	}
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

@@ -50,8 +50,8 @@ func (c *ClusterCollector) retryFailed(ctx context.Context, res *Result, tasks [
 		case !apierrors.IsForbidden(err) && !apierrors.IsNotFound(err) && t.info.gvr.Group != "":
 			// invoking storageVersion to read it at the version its CRD stores, its defined below
 			if r, v, ok := c.storageVersion(ctx, t, tasks, results); ok {
-				res.warn(StorageVersionRead, fmt.Sprintf("%s: read at %s, the version its CustomResourceDefinition stores, which needs no conversion, and the export writes it at %s, as reading it at its preferred version %s failed: %s",
-					t.info.gvr.GroupResource(), v, v, t.info.gvr.Version, errText(err)))
+				res.warnError(StorageVersionRead, fmt.Sprintf("%s: read at %s, the version its CustomResourceDefinition stores, which needs no conversion, and the export writes it at %s, as reading it at its preferred version %s failed",
+					t.info.gvr.GroupResource(), v, v, t.info.gvr.Version), err)
 				t.info.gvr.Version = v
 				results[i] = r
 			}

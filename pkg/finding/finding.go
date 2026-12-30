@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // Class is what an export does with a finding
@@ -143,27 +145,40 @@ func Of(code string) Kind {
 }
 
 // Safe takes a finding's code and message and gives back what README.md writes for it, the message itself unless its code ends it with an error
-// for one that does, its the code's Error with the part before the first ": " in it, and the reason class, so no error text a cluster gave, which can quote an object, reaches Git
+// for one that does, its the code's Error with the part before the first ": " in it, and the error's class, so no error text a cluster gave, which can quote an object, reaches Git
+// the class is read from the error alone, never from that part, so a type named like webhooks.acme.io never reads as a webhook's failure
 func Safe(code, msg string) string {
 	k := Of(code)
 	// checking if the message ends with an error, if not its written as it is
 	if k.Error == "" {
 		return msg
 	}
-	line := k.Error
-	// checking if the wording names what failed, if so its the part of the message before the error
+	line, errPart := k.Error, msg
+	// checking if the wording names what failed, if so its the part of the message before the error, and the error is what follows it
 	if strings.Contains(line, "%s") {
-		subject, _, _ := strings.Cut(msg, ": ")
+		subject, rest, _ := strings.Cut(msg, ": ")
 		line = fmt.Sprintf(line, subject)
+		errPart = rest
 	}
 	// invoking Reason for the class of the error, its defined below
-	return line + " (" + Reason(msg) + ")"
+	return line + " (" + Reason(errPart) + ")"
 }
 
-// Reason takes an error's text and gives back its class, forbidden, webhook failed, timeout or other, the words README.md writes in place of the text
-func Reason(msg string) string {
-	m := strings.ToLower(msg)
-	// checking the error's words, a webhook first, as its error can carry a refusal or a timeout of its own
+// Reason takes an error's text, without what failed before it, and gives back its class, the words README.md writes in place of the text
+// a message SetDrift stored, by redact.ErrorText, has a part that starts with its class, its defined in pkg/redact/errtext.go
+// an older snapshot's message, with the error's own text, is read by its words, a webhook first, as its error can carry a refusal or a timeout of its own
+func Reason(errText string) string {
+	// going through the parts of the text, after each ": " or "; ", for one that starts with a class
+	for _, seg := range strings.Split(strings.ReplaceAll(errText, "; ", ": "), ": ") {
+		// checking each class, the part is it alone or it before its structure in parentheses
+		for _, c := range redact.ErrorClasses {
+			if seg == c || strings.HasPrefix(seg, c+" (") {
+				return c
+			}
+		}
+	}
+	m := strings.ToLower(errText)
+	// checking the error's words, as an older snapshot kept them
 	switch {
 	case strings.Contains(m, "webhook"):
 		return "webhook failed"

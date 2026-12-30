@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
 
@@ -94,35 +95,37 @@ func TestSecretsIncompleteReviewsWording(t *testing.T) {
 	}
 }
 
-// check that a list's error quoting a credential is kept in the snapshot with the credential gone, and its status code and reason class kept
-// before, the snapshot's JSON held the API server's or webhook's text as it was
+// check that a list's error keeps only its class and structure in the snapshot, never the text the API server or a webhook gave, whatever it quotes
+// before, the snapshot's JSON held that text through a pattern redactor, which kept missing forms, like an env entry's name and value
+// and that the class README.md writes is read from the error, never from the type's name before it, a type named webhooks or timeouts included
 func TestListFailedRedacted(t *testing.T) {
-	widgets := apiType{"shop.acme.io/v1", "widgets", "Widget", true}
 	for name, c := range map[string]struct {
-		err  error
-		want []string
+		resource string
+		err      error
+		want     string
+		reason   string
 	}{
-		"webhook": {apierrors.NewInternalError(errors.New(`conversion webhook "shop.acme.io" said {"password":"made-up-1","user":"shop"}`)),
-			[]string{"conversion webhook", "status 500 InternalError"}},
-		"reason after the key": {apierrors.NewInternalError(errors.New(`backend said token=made-up-1 then context deadline exceeded`)),
-			[]string{"status 500 InternalError", "timeout"}},
+		"webhook": {"widgets", apierrors.NewInternalError(errors.New(`failed calling webhook "shop.acme.io": [{"name":"DB_PASSWORD","value":"made-up-1"}]`)),
+			"shop.acme.io/v1, Resource=widgets: webhook failed (HTTP 500 InternalError)", "webhook failed"},
+		"timeout after a key": {"widgets", apierrors.NewTimeoutError(`backend said token=made-up-1 then context deadline exceeded`, 1),
+			"shop.acme.io/v1, Resource=widgets: timeout (HTTP 504 Timeout)", "timeout"},
+		"type named webhooks": {"webhooks", apierrors.NewForbidden(schema.GroupResource{Group: "shop.acme.io", Resource: "webhooks"}, "", errors.New("AccountKey=made-up-1")),
+			"shop.acme.io/v1, Resource=webhooks: forbidden (HTTP 403 Forbidden; webhooks.shop.acme.io)", "forbidden"},
+		"type named apikeys": {"apikeys", apierrors.NewServiceUnavailable("made-up-1"),
+			"shop.acme.io/v1, Resource=apikeys: unavailable (HTTP 503 ServiceUnavailable)", "unavailable"},
 	} {
+		widgets := apiType{"shop.acme.io/v1", c.resource, "Widget", true}
 		disc, dyn := fakeCluster([]apiType{namespaceType, configMapType, widgets}, twoNamespaces()...)
 		grant(dyn, "viewer", "")
-		dyn.PrependReactor("list", "widgets", func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, c.err })
+		dyn.PrependReactor("list", c.resource, func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, c.err })
 		snap := runRead(t, &collect.ClusterCollector{Discovery: disc, Dynamic: dyn})
 		msg := codes(snap)["LIST_FAILED"]
-		if strings.Contains(msg, "made-up-1") || !strings.Contains(msg, redact.Placeholder) {
-			t.Errorf("%s: LIST_FAILED = %q, want the value redacted", name, msg)
+		if msg != c.want {
+			t.Errorf("%s: LIST_FAILED = %q, want %q", name, msg, c.want)
 		}
-		for _, w := range c.want {
-			if !strings.Contains(msg, w) {
-				t.Errorf("%s: LIST_FAILED = %q, lacks %q", name, msg, w)
-			}
-		}
-		// checking README's wording still reads the reason class
-		if r := finding.Reason(msg); r == "other" {
-			t.Errorf("%s: reason of %q = other", name, msg)
+		// checking README's wording reads the class from the error alone
+		if got, want := finding.Safe("LIST_FAILED", msg), "shop.acme.io/v1, Resource="+c.resource+" couldn't be listed ("+c.reason+")"; got != want {
+			t.Errorf("%s: Safe = %q, want %q", name, got, want)
 		}
 	}
 }

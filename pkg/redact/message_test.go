@@ -86,5 +86,70 @@ func TestMessageKeepsPlainText(t *testing.T) {
 	}
 }
 
+// check the forms the review found a pattern redactor missed, each value made up, H-1, M-1 and M-2
+// an env entry whose name is credential-like loses its value, in JSON either order and in YAML before or after the name, Azure's AccountKey, HTML entities, quotes escaped twice or as \u0022,
+// mysql's -p with the value right after it, fullwidth colons, a value on the line after its key, and URL-encoding done twice
+func TestMessageReviewForms(t *testing.T) {
+	for msg, leak := range map[string]string{
+		`webhook got [{"name":"DB_PASSWORD","value":"made-up-h1"}]`:                   "made-up-h1",
+		`webhook got [{"value":"made-up-h2","name":"DB_PASSWORD"},{"name":"MODE"}]`:   "made-up-h2",
+		`webhook got [{\"name\":\"API_TOKEN\",\"value\":\"made-up-h3\"}]`:             "made-up-h3",
+		"env:\n- name: DB_PASSWORD\n  value: made-up-h4\n- name: MODE\n  value: fast": "made-up-h4",
+		"env:\n- value: made-up-h5\n  name: DB_PASSWORD\n- name: MODE":                "made-up-h5",
+		"env:\n  - name: STRIPE_SECRET_KEY\n    value: |\n      made-up-h6":           "made-up-h6",
+		"{name: DB_PASSWORD, value: made-up-h7}":                                      "made-up-h7",
+		`conn DefaultEndpointsProtocol=https;AccountName=shop;AccountKey=made-up-m1`:  "made-up-m1",
+		`storage account_key: made-up-m1b`:                                            "made-up-m1b",
+		`body &quot;password&quot;:&quot;made-up-m2a&quot;`:                           "made-up-m2a",
+		`body &#34;token&#34;&#58; &#34;made-up-m2b&#34;`:                             "made-up-m2b",
+		`body {\\\"password\\\":\\\"made-up-m2c\\\"}`:                                 "made-up-m2c",
+		`body {\u0022password\u0022:\u0022made-up-m2d\u0022}`:                         "made-up-m2d",
+		`exec: mysql -u shop -pmade-up-m2e shop`:                                      "made-up-m2e",
+		`config password：made-up-m2f`:                                                 "made-up-m2f",
+		"config password:\nmade-up-m2g\nnext":                                         "made-up-m2g",
+		`Post "https://audit.shop.svc/?password%253Dmade-up-m2h"`:                     "made-up-m2h",
+		`body %2522token%2522%253A%2522made-up-m2i%2522`:                              "made-up-m2i",
+		// the short session key, one word on its own
+		`header session=made-up-session refused`: "made-up-session",
+	} {
+		got := Message(msg)
+		if strings.Contains(got, leak) || !strings.Contains(got, Placeholder) {
+			t.Errorf("Message(%q) = %q, want %q gone", msg, got, leak)
+		}
+	}
+	// checking the other pairs and lines around them are kept
+	if got := Message("env:\n- name: DB_PASSWORD\n  value: made-up-h4\n- name: MODE\n  value: fast"); got != "env:\n- name: DB_PASSWORD\n  value: "+Placeholder+"\n- name: MODE\n  value: fast" {
+		t.Errorf("env pairs: %q", got)
+	}
+	if got := Message("config password:\nmade-up-m2g\nnext"); got != "config password:"+Placeholder+"\nnext" {
+		t.Errorf("next line: %q", got)
+	}
+	// checking a plain name and value pair, and a -p that is a word, are kept
+	for _, msg := range []string{"env:\n- name: MODE\n  value: fast", "spec.containers[0].env[1].value", "pass -n shop"} {
+		if got := Message(msg); got != msg {
+			t.Errorf("Message(%q) = %q, want it kept", msg, got)
+		}
+	}
+}
+
+// check a word that decodes from base64, URL-safe as well as standard, to text Message would redact, though HasCredential alone wouldnt see it, is replaced
+// the second branch of encodedCredential, and its URL-safe alphabet
+func TestMessageEncodedForms(t *testing.T) {
+	inner := "made up --password made-up-enc value"
+	if HasCredential(inner) {
+		t.Fatalf("HasCredential(%q) is true, the test needs text only Message redacts", inner)
+	}
+	std := base64.StdEncoding.EncodeToString([]byte(inner + "??>"))
+	url := base64.URLEncoding.EncodeToString([]byte(inner + "??>"))
+	if !strings.ContainsAny(url, "-_") || !strings.ContainsAny(std, "+/") {
+		t.Fatalf("encodings %q and %q, want each alphabet's own characters", std, url)
+	}
+	for _, w := range []string{std, url} {
+		if got := Message("webhook echoed " + w + " back"); strings.Contains(got, w) {
+			t.Errorf("Message kept %q: %q", w, got)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

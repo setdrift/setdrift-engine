@@ -150,7 +150,7 @@ func TestStorageVersionOnConversionFailure(t *testing.T) {
 	}
 	c := codes(snap)
 	// checking the read says it used the storage version, and didnt fail the type
-	if msg := c[collect.StorageVersionRead]; !strings.Contains(msg, "read at v1alpha1") || !strings.Contains(msg, "conversion webhook") {
+	if msg := c[collect.StorageVersionRead]; !strings.Contains(msg, "read at v1alpha1") || !strings.HasSuffix(msg, "failed: conversion failed (HTTP 500 InternalError)") || strings.Contains(msg, "gizmo-webhook") {
 		t.Errorf("%s = %q", collect.StorageVersionRead, msg)
 	}
 	if _, failed := c["LIST_FAILED"]; failed {

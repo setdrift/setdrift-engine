@@ -21,6 +21,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/finding"
 	"setdrift.io/setdrift-engine/pkg/pipeline"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -99,7 +100,8 @@ func TestSecretsRetryFailureNotRefusal(t *testing.T) {
 			if _, masked := c[collect.SecretsNotListed]; masked {
 				t.Errorf("%s in %v: SECRETS_NOT_LISTED = %q, want the retry's failure", name, allowed, c[collect.SecretsNotListed])
 			}
-			if msg := c["LIST_FAILED"]; !strings.Contains(msg, "secrets") || !strings.Contains(msg, fail.Error()) {
+			// invoking redact.ErrorText for what the snapshot keeps of the retry's error, its class and status, its defined in pkg/redact/errtext.go
+			if msg := c["LIST_FAILED"]; !strings.Contains(msg, "secrets") || !strings.HasSuffix(msg, ": "+redact.ErrorText(fail)) {
 				t.Errorf("%s in %v: LIST_FAILED = %q, want the retry's error %q", name, allowed, msg, fail)
 			}
 		}

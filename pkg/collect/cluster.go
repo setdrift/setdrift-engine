@@ -30,6 +30,7 @@ import (
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/internal/text"
 	"setdrift.io/setdrift-engine/pkg/ownership"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -258,7 +259,7 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 	res := &Result{}
 	// checking if the server version can be read, an unknown version is a warning, not a terminal error
 	if v, err := c.Discovery.ServerVersionWithContext(ctx); err != nil {
-		res.warn("SERVER_VERSION_UNKNOWN", errText(err))
+		res.warnError("SERVER_VERSION_UNKNOWN", "", err)
 	} else {
 		res.KubernetesVersion = v.GitVersion
 	}
@@ -302,7 +303,7 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 		if IsPermission(results[0].err) {
 			return nil, &NoAccessError{Identity: Identity(ctx, sc.Dynamic, results[0].err), Namespaces: sc.namespaces(), Err: results[0].err}
 		}
-		return nil, fmt.Errorf("no resource type could be listed; first error: %w", results[0].err)
+		return nil, fmt.Errorf("no resource type could be listed; first error: %w", redact.Described(results[0].err))
 	}
 	// invoking getNamespaces to add the requested Namespace objects, its defined below
 	if err := sc.getNamespaces(ctx, res, kinds); err != nil {
@@ -330,14 +331,14 @@ func (c *ClusterCollector) discover(ctx context.Context, res *Result) ([]*typeIn
 		// invoking discover.IsPartial to check if only some groups failed, its defined in internal/discover/preferred.go
 		// if every group failed, or it wasnt partial, thats a terminal error
 		if !discover.IsPartial(err) || len(lists) == 0 {
-			return nil, nil, nil, fmt.Errorf("discovering API resources: %w", err)
+			return nil, nil, nil, fmt.Errorf("discovering API resources: %w", redact.Described(err))
 		}
 		// an aggregated API like metrics-server may be registered but unreachable, a warning, not a terminal error
 		// invoking metricsOnly to tell if only the metrics APIs failed, which hold live metrics and nothing an export writes, its defined below
 		if metricsOnly(err) {
-			res.warn(MetricsUnavailable, errText(err))
+			res.warnError(MetricsUnavailable, "", err)
 		} else {
-			res.warn("DISCOVERY_PARTIAL", errText(err))
+			res.warnError("DISCOVERY_PARTIAL", "", err)
 		}
 	}
 	kinds := map[schema.GroupKind]*typeInfo{}
@@ -347,7 +348,7 @@ func (c *ClusterCollector) discover(ctx context.Context, res *Result) ([]*typeIn
 		gv, err := schema.ParseGroupVersion(list.GroupVersion)
 		// checking if the group version doesnt parse, if so its skipped with a warning
 		if err != nil {
-			res.warn("DISCOVERY_BAD_GROUP_VERSION", errText(err))
+			res.warn("DISCOVERY_BAD_GROUP_VERSION", "discovery gave a group version that doesn't parse")
 			continue
 		}
 		// going through each resource of that group version
@@ -561,7 +562,7 @@ func (c *ClusterCollector) merge(ctx context.Context, res *Result, tasks []listT
 			continue
 		}
 		if r.err != nil {
-			res.warn("LIST_FAILED", fmt.Sprintf("%s: %s", gvr, errText(r.err)))
+			res.warnError("LIST_FAILED", gvr.String(), r.err)
 			// invoking unreadReason to say why, its defined below
 			unread = append(unread, &snapshotv1alpha1.Unread{Group: gvr.Group, Kind: tasks[i].info.kind, Reason: unreadReason(r.err)})
 			continue
@@ -724,7 +725,7 @@ func (c *ClusterCollector) hydrate(ctx context.Context, res *Result, partials []
 							res.Scope.Unread = append(res.Scope.Unread, &snapshotv1alpha1.Unread{Group: pt.gvr.Group, Kind: pt.kind, Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN})
 						}
 					} else {
-						res.warn("HYDRATE_FAILED", fmt.Sprintf("%s: %s", pt.gvr, errText(err)))
+						res.warnError("HYDRATE_FAILED", pt.gvr.String(), err)
 					}
 					// marking each needed stub that is still a stub gone and unreadable, the ones fetched in full before the failure are kept
 					for _, o := range need {
@@ -737,7 +738,7 @@ func (c *ClusterCollector) hydrate(ctx context.Context, res *Result, partials []
 					}
 					continue
 				}
-				return fmt.Errorf("fetching %s: %w", pt.gvr, err)
+				return fmt.Errorf("fetching %s: %w", pt.gvr, redact.Described(err))
 			}
 		}
 		// checking if this round fetched no stub, if so were done
@@ -1193,10 +1194,13 @@ type acrossError struct {
 	err error
 }
 
-// Error says the list across namespaces failed part way, and why
+// Error says the list across namespaces failed part way, and why, invoking redact.ErrorText for the class of the later page's error, never its text, its defined in pkg/redact/errtext.go
 func (e *acrossError) Error() string {
-	return "listing across the requested namespaces failed after the first page: " + e.err.Error()
+	return "listing across the requested namespaces failed after the first page: " + redact.ErrorText(e.err)
 }
+
+// DescribeError is Error, so redact.ErrorText keeps the wording and not just the status
+func (e *acrossError) DescribeError() string { return e.Error() }
 
 // Status makes it an API server answer, which kube.IsObjectError looks for
 // an unavailable API and a missing type keep their codes, so the type is unread for the same reason as from a first page, anything else, a refusal too, is code 500, an error
@@ -1252,7 +1256,7 @@ func (c *ClusterCollector) listAll(ctx context.Context, tasks []listTask) ([]lis
 			// checking if it failed with an error not about this type, invoking kube.IsObjectError, its defined in internal/kube/kube.go
 			// if so the run stops
 			if err := results[i].err; err != nil && !kube.IsObjectError(err) {
-				return fmt.Errorf("listing %s: %w", tasks[i].info.gvr, err)
+				return fmt.Errorf("listing %s: %w", tasks[i].info.gvr, redact.Described(err))
 			}
 			return nil
 		})
@@ -1298,9 +1302,9 @@ func (c *ClusterCollector) getNamespaces(ctx context.Context, res *Result, kinds
 		case apierrors.IsNotFound(err):
 			res.warn("NAMESPACE_NOT_FOUND", fmt.Sprintf("requested namespace %q does not exist", ns))
 		case err != nil && kube.IsObjectError(err):
-			res.warn("NAMESPACE_GET_FAILED", fmt.Sprintf("namespace %q: %s", ns, errText(err)))
+			res.warnError("NAMESPACE_GET_FAILED", fmt.Sprintf("namespace %q", ns), err)
 		case err != nil:
-			return fmt.Errorf("getting namespace %s: %w", ns, err)
+			return fmt.Errorf("getting namespace %s: %w", ns, redact.Described(err))
 		default:
 			u.SetAPIVersion(info.gvr.GroupVersion().String())
 			u.SetKind(info.kind)
@@ -1395,9 +1399,9 @@ func (c *ClusterCollector) resolveOwners(ctx context.Context, res *Result, kinds
 			case apierrors.IsNotFound(err):
 				status = resource.OwnerDeleted
 			case err != nil && kube.IsObjectError(err):
-				res.warn("OWNER_GET_FAILED", fmt.Sprintf("%s %s: %s", m.info.gvr, m.ref.Name, errText(err)))
+				res.warnError("OWNER_GET_FAILED", fmt.Sprintf("%s %s", m.info.gvr, m.ref.Name), err)
 			case err != nil:
-				return fmt.Errorf("getting %s %s: %w", m.info.gvr, m.ref.Name, err)
+				return fmt.Errorf("getting %s %s: %w", m.info.gvr, m.ref.Name, redact.Described(err))
 			case u.GetUID() != uid:
 				status = resource.OwnerDeleted
 			default:
@@ -1432,7 +1436,7 @@ type ScopeError struct {
 
 // Error builds the message, saying namespaces to export must be given
 func (e *ScopeError) Error() string {
-	return "credentials can't list resources across the cluster (listing namespaces is forbidden); namespaces to export must be given: " + e.Err.Error()
+	return "credentials can't list resources across the cluster (listing namespaces is forbidden); namespaces to export must be given: " + redact.ErrorText(e.Err)
 }
 
 // Unwrap gives back the refusal, so IsPermission still sees the Forbidden underneath
@@ -1499,7 +1503,7 @@ func (c *ClusterCollector) scope(ctx context.Context, res *Result, kinds map[sch
 	// invoking readableNamespaces to split them, its defined in access.go
 	readable, unreadable, err := readableNamespaces(ctx, c.Dynamic)
 	if err != nil {
-		return nil, fmt.Errorf("listing namespaces: %w", err)
+		return nil, fmt.Errorf("listing namespaces: %w", redact.Described(err))
 	}
 	// invoking Identity to name the credentials in the findings, its defined in access.go
 	identity := Identity(ctx, c.Dynamic)
@@ -1534,7 +1538,7 @@ func (c *ClusterCollector) accessHint(ctx context.Context, ns string) string {
 	out, err := c.Dynamic.Resource(rulesReviewGVR).Create(ctx, review, metav1.CreateOptions{})
 	// checking if the review failed, if so the hint says its unknown
 	if err != nil {
-		return "what they can read in it is unknown (" + err.Error() + ")"
+		return "what they can read in it is unknown (" + redact.ErrorText(err) + ")"
 	}
 	rules, _, _ := unstructured.NestedSlice(out.Object, "status", "resourceRules")
 	seen := map[string]bool{}

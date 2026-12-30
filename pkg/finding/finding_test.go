@@ -406,10 +406,22 @@ func TestSafe(t *testing.T) {
 		"acme.io/v1, Resource=widgets: conversion webhook for acme.io/v1 failed: a secret":   "acme.io/v1, Resource=widgets couldn't be listed (webhook failed)",
 		"acme.io/v1, Resource=widgets: context deadline exceeded":                            "acme.io/v1, Resource=widgets couldn't be listed (timeout)",
 		"acme.io/v1, Resource=widgets: the server has asked for the client to retry":         "acme.io/v1, Resource=widgets couldn't be listed (other)",
+		// what SetDrift stores now, redact.ErrorText's class and structure
+		"acme.io/v1, Resource=widgets: conversion failed (HTTP 500 InternalError)":                                               "acme.io/v1, Resource=widgets couldn't be listed (conversion failed)",
+		"/v1, Resource=secrets: listing across the requested namespaces failed after the first page: expired (HTTP 410 Expired)": "/v1, Resource=secrets couldn't be listed (expired)",
+		"acme.io/v1, Resource=widgets: not found (HTTP 404 NotFound; widgets.acme.io forbidden)":                                 "acme.io/v1, Resource=widgets couldn't be listed (not found)",
+		// L-5, the class never comes from the type named before the error
+		"acme.io/v1, Resource=webhooks: forbidden (HTTP 403 Forbidden; webhooks.acme.io)": "acme.io/v1, Resource=webhooks couldn't be listed (forbidden)",
+		"acme.io/v1, Resource=webhooks: the server has asked for the client to retry":     "acme.io/v1, Resource=webhooks couldn't be listed (other)",
+		"acme.io/v1, Resource=timeouts: the server has asked for the client to retry":     "acme.io/v1, Resource=timeouts couldn't be listed (other)",
 	} {
 		if got := Safe("LIST_FAILED", msg); got != want {
 			t.Errorf("Safe(%q) = %q, want %q", msg, got, want)
 		}
+	}
+	// checking a code whose message is the error alone reads its class from the whole message
+	if got := Safe("DISCOVERY_PARTIAL", "2 group versions failed discovery; metrics.k8s.io/v1beta1: unavailable (HTTP 503 ServiceUnavailable); acme.io/v1: timeout"); got != "discovery couldn't read some API groups, so their types weren't read (unavailable)" {
+		t.Errorf("Safe on discovery = %q", got)
 	}
 	if got := Safe("NAMESPACE_CLEARED", "a: b"); got != "a: b" {
 		t.Errorf("Safe on a message without an error = %q", got)
