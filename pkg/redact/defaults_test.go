@@ -129,7 +129,7 @@ var keepSyntaxes = []defaultSyntax{
 	{"python", []string{`os.environ.get("%k")`, `os.environ.get("%k", "")`, `os.environ.get("%k", None)`, `os.environ["%k"]`, `request.headers.get("Authorization", "").split(" ")[1]`, `cfg.get("db", "password", fallback="")`, `getenv("ALGO", "pbkdf2_sha256")`, `str(os.environ["%k"])`, `input("Enter password: ")`, `getpass.getpass("Password: ")`, `vault.read("secret/db")["password"]`, `base64.b64decode(os.environ["%k"]).decode("utf-8")`, `hashlib.new("sha256")`, `os.environ.get("%k", "changeme")`}, codeAssigns, true},
 	{"node", []string{`process.env.%k`, `process.env.%k || ""`, `process.env["%k"]`, `String(process.env.%k)`, `Buffer.from(process.env.%k, "base64").toString("utf8")`, `crypto.createHash("sha256")`, `req.headers["authorization"].split(" ")[1]`}, codeAssigns, true},
 	{"java", []string{`System.getenv("%k")`, `System.getenv().getOrDefault("%k", "")`, `Optional.ofNullable(System.getenv("%k")).orElseThrow()`, `System.getProperty("db.password")`, `Optional.ofNullable(System.getenv("%k")).orElse(null)`, `System.getenv("%k") ?: ""`}, codeAssigns, false},
-	{"ruby, go, c#", []string{`ENV.fetch("%k")`, `ENV["%k"]`, `os.Getenv("%k")`, `strings.TrimSpace(os.Getenv("%k"))`, `Environment.GetEnvironmentVariable("%k")`, `ENV.fetch("%k", nil)`}, codeAssigns, false},
+	{"ruby, go, c#", []string{`ENV.fetch("%k")`, `ENV["%k"]`, `os.Getenv("%k")`, `strings.TrimSpace(os.Getenv("%k"))`, `Environment.GetEnvironmentVariable("%k")`, `ENV.fetch("%k", nil)`, `fmt.Sprintf("%s.%s.%s", head, body, sig)`, `String.format("%s:%s", user, pass)`}, codeAssigns, false},
 }
 
 // check that each syntax holding no secret is kept as written, for each quote, assignment and name

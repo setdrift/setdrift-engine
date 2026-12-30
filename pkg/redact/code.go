@@ -652,16 +652,11 @@ func codePart(s string) bool {
 	return true
 }
 
-// lookupKey tells if a call's first argument or a lookup's key in quotes names what's read, like DB_PASSWORD, db.password, secret/db or Authorization, or is a prompt or format, like "Password: " or "%s:%s"
+// lookupKey tells if a call's first argument or a lookup's key in quotes names what's read, like DB_PASSWORD, db.password, secret/db or Authorization, or is a prompt, like "Password: "
 // its parts, split at . _ - / and :, are each lower case and digits with no 0 between letters, upper case and digits, or letters in camel case, so Summer2024 or Zq8xW2 isnt one
 func lookupKey(s string) bool {
-	if s == "" || strings.ContainsAny(s, " \t") || strings.Contains(s, "{}") || strings.Contains(s, "{0}") {
+	if s == "" || strings.ContainsAny(s, " \t") {
 		return true
-	}
-	for i := 0; i+1 < len(s); i++ {
-		if s[i] == '%' && isLetter(s[i+1]) {
-			return true
-		}
 	}
 	for part := range strings.FieldsFuncSeq(s, func(r rune) bool { return strings.ContainsRune("._-/:", r) }) {
 		if !keyPart(part) {
