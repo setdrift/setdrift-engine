@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/binary"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +14,6 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"setdrift.io/setdrift-engine/pkg/snapshot"
-	"setdrift.io/setdrift-engine/pkg/snapshot/seal"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -913,28 +913,61 @@ func TestSnapshotScanSecretNames(t *testing.T) {
 	noFake(t, "names", stdout, stderr)
 }
 
-// check that a file over 512 MiB is listed as not scanned under a directory, and is an error named on its own, saying why
-func TestSnapshotScanTooBig(t *testing.T) {
-	dir := t.TempDir()
-	big := filepath.Join(dir, "dump.json")
-	f, err := os.Create(big)
+// sparse takes a path and a size and makes a file of that size without writing it
+func sparse(t *testing.T, p string, size int64) {
+	t.Helper()
+	f, err := os.Create(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Truncate(seal.MaxDecompressed + 1); err != nil {
+	if err := f.Truncate(size); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// check that a file over its cap, 64 MiB for a manifest or text and 512 MiB for a snapshot, is listed as not scanned under a directory, fails --strict, and is an error named on its own
+func TestSnapshotScanTooBig(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "dump.json")
+	sparse(t, big, textCap+1)
+	sparse(t, filepath.Join(dir, "old.pb"), snapshotCap+1)
 	if err := os.WriteFile(filepath.Join(dir, "list.yaml"), []byte("- a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, stderr, err := runCmd(t, "snapshot", "scan", dir); err != nil || !strings.Contains(stderr, "dump.json (over 512 MiB)") {
+	_, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	if err != nil || !strings.Contains(stderr, "dump.json (over 64 MiB)") || !strings.Contains(stderr, "old.pb (over 512 MiB)") {
 		t.Errorf("a directory: err = %v, stderr = %q", err, stderr)
 	}
-	if _, _, err := runCmd(t, "snapshot", "scan", big); err == nil || !strings.Contains(err.Error(), "dump.json: is over 512 MiB, so it wasn't scanned, scan reads files up to 512 MiB") {
+	var ee *exitError
+	if _, _, err := runCmd(t, "snapshot", "scan", "--strict", dir); !errors.As(err, &ee) || ee.code != 1 {
+		t.Errorf("--strict: err = %v, want exit status 1", err)
+	}
+	if _, _, err := runCmd(t, "snapshot", "scan", big); err == nil || !strings.Contains(err.Error(), "dump.json: is over 64 MiB, so it wasn't scanned, scan reads a snapshot up to 512 MiB and any other file up to 64 MiB") {
 		t.Errorf("named: err = %v", err)
+	}
+}
+
+// check that a YAML document over docCap isnt parsed and is listed, the file's other documents are scanned, a file of only that document is skipped whole, and so is a .pb of readable JSON over it
+func TestSnapshotScanBigDocument(t *testing.T) {
+	old := docCap
+	docCap = 1 << 20
+	t.Cleanup(func() { docCap = old })
+	dir := t.TempDir()
+	huge := "---\nkind: ConfigMap\ndata:\n  blob: " + strings.Repeat("a", 1<<20) + "\n"
+	writeFiles(t, dir, map[string]string{"mixed.yaml": scanSecret + huge, "huge.yaml": huge, "snap.pb": "{" + strings.Repeat(" ", 1<<20) + "}"})
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	wantExit1(t, "mixed", err)
+	if !strings.Contains(stdout, "data.DB_PASSWORD") || !strings.Contains(stderr, "mixed.yaml (document 2 is over 1 MiB)") || !strings.Contains(stderr, "huge.yaml (a document over 1 MiB)") || !strings.Contains(stderr, "snap.pb (readable JSON over 1 MiB)") {
+		t.Errorf("stdout = %q, stderr = %q", stdout, stderr)
+	}
+	if _, _, err := runCmd(t, "snapshot", "scan", filepath.Join(dir, "mixed.yaml")); err == nil || !strings.Contains(err.Error(), "mixed.yaml: document 2 is over 1 MiB, so it wasn't scanned, scan parses a YAML or JSON document up to 1 MiB") {
+		t.Errorf("named: err = %v", err)
+	}
+	if _, _, err := runCmd(t, "snapshot", "scan", filepath.Join(dir, "huge.yaml")); err == nil || !strings.Contains(err.Error(), "huge.yaml: holds a document over 1 MiB, so it wasn't scanned, scan parses a YAML or JSON document up to 1 MiB") {
+		t.Errorf("named, one document: err = %v", err)
 	}
 }
 
@@ -946,6 +979,14 @@ func (endless) Read(b []byte) (int, error) {
 		b[i] = 'a'
 	}
 	return len(b), nil
+}
+
+// untouched is a reader that fails the test if its read
+type untouched struct{ t *testing.T }
+
+func (u untouched) Read([]byte) (int, error) {
+	u.t.Error("read a file whose size was over the cap")
+	return 0, io.EOF
 }
 
 // check that the read stops one byte past the cap whatever the file's size said, so a file that grows while its read cant fill the memory
@@ -961,22 +1002,39 @@ func TestReadUpToGrowing(t *testing.T) {
 	}
 }
 
-// check that a file past the cap once opened is refused, as readCapped judges the open handle, not the walk's look
-func TestReadCappedOverCap(t *testing.T) {
-	old := scanCap
-	scanCap = 8
-	t.Cleanup(func() { scanCap = old })
+// check each of cappedRead's checks on its own, a size over the cap refuses before any read, and a file that grew past the cap after its size was read is refused by the read
+func TestCappedRead(t *testing.T) {
+	const max = 1 << 20
+	// invoking cappedRead with a size over the cap, its defined in snapshotscan.go
+	if b, why, err := cappedRead(untouched{t}, max+1, max); b != nil || why != "over 1 MiB" || err != nil {
+		t.Errorf("size over: %d bytes, %q, %v", len(b), why, err)
+	}
+	// a file whose size was read small, then grew past the cap before the read
 	p := filepath.Join(t.TempDir(), "cm.yaml")
 	if err := os.WriteFile(p, []byte("kind: ConfigMap\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// invoking scanFile, its defined in snapshotscan.go
-	if _, why, err := scanFile(p); err != nil || why != tooBig {
-		t.Errorf("got %q %v, want %q", why, err, tooBig)
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(strings.Repeat("a", max+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, why, err := cappedRead(f, fi.Size(), max); b != nil || why != "over 1 MiB" || err != nil {
+		t.Errorf("grew: %d bytes, %q, %v", len(b), why, err)
+	}
+	if b, why, err := cappedRead(strings.NewReader("kind: ConfigMap\n"), 16, max); string(b) != "kind: ConfigMap\n" || why != "" || err != nil {
+		t.Errorf("small: %q, %q, %v", b, why, err)
 	}
 }
 
-// check that a link swapped to /dev/zero after the walk looked is refused as a special file, not read without end
+// check that a link to /dev/zero is refused as a special file before its opened, not read without end
 func TestScanFileLinkToDevZero(t *testing.T) {
 	if _, err := os.Stat("/dev/zero"); err != nil {
 		t.Skip("no /dev/zero here")
@@ -986,8 +1044,25 @@ func TestScanFileLinkToDevZero(t *testing.T) {
 		t.Skip(err)
 	}
 	// invoking scanFile directly, as the walk would after its look at a regular file, its defined in snapshotscan.go
-	if _, why, err := scanFile(link); err != nil || why != specialFile {
+	if _, why, _, err := scanFile(link); err != nil || why != specialFile {
 		t.Errorf("got %q %v, want %q", why, err, specialFile)
+	}
+	// invoking readCapped on the device itself, as a link swapped after scanFile resolved it would be
+	if _, why, err := readCapped("/dev/zero", textCap); err != nil || why != specialFile {
+		t.Errorf("readCapped: got %q %v, want %q", why, err, specialFile)
+	}
+}
+
+// check that UTF-16 decodes a surrogate pair, and refuses a lone surrogate and a NUL
+func TestTextOfUTF16(t *testing.T) {
+	// invoking textOf, its defined in snapshotscan.go
+	if b, why := textOf([]byte{0xff, 0xfe, 'a', 0, 0x3d, 0xd8, 0x00, 0xde}); string(b) != "a\U0001F600" || why != "" {
+		t.Errorf("pair: %q %q", b, why)
+	}
+	for name, b := range map[string][]byte{"lone": {0xff, 0xfe, 0x3d, 0xd8, 'a', 0}, "end": {0xff, 0xfe, 'a', 0, 0x3d, 0xd8}, "nul": {0xfe, 0xff, 0, 0}} {
+		if _, why := textOf(b); why != "not UTF-8 or UTF-16 text" {
+			t.Errorf("%s: %q", name, why)
+		}
 	}
 }
 

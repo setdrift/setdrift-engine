@@ -30,7 +30,7 @@ func TestScanFileLinkToFIFO(t *testing.T) {
 	done := make(chan result, 1)
 	go func() {
 		// invoking scanFile directly, as the walk would after its look at a regular file, its defined in snapshotscan.go
-		_, why, err := scanFile(link)
+		_, why, _, err := scanFile(link)
 		done <- result{why, err}
 	}()
 	select {
