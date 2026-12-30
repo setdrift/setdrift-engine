@@ -128,10 +128,10 @@ func proofCase(t *testing.T, from platform.Distribution, kind, setting string) (
 		switch {
 		case from == "":
 			want = ""
-		// a class no platform has is a self-managed controller's, which makes a LoadBalancer Service with none of the Gateway's annotations, built public by every source's own provider with no key
+		// a class no platform has is a self-managed controller's, which may make a LoadBalancer Service the source's provider builds public with no key, but no key of the source's own proves it, so it's unknown
 		// https://github.com/istio/istio/blob/6b1e24220efb/pilot/pkg/config/kube/gatewaycommon/deploymentcontroller.go#L541-L575
 		case setting == "none":
-			want = External
+			want = ""
 		// another platform's class builds nothing on the source
 		case foreign:
 			want = exposureNone

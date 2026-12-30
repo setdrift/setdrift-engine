@@ -524,11 +524,10 @@ spec:
 	if !strings.Contains(strings.Join(r.Notes, " "), "certificate-arn") {
 		t.Errorf("the dropped certificate isn't listed: %v", r.Notes)
 	}
-	// on AKS, whose Ingress controller is public only, an internal Ingress waits for a decision
+	// on AKS, whose Ingress controller is public only, an Ingress proven internal is left out with nothing asked
 	r, _ = Translate([]*unstructured.Unstructured{cls, ing}, platform.EKS, platform.AKS, load(t), nil, Source{})
-	// checking if the one decision is for the Ingress
-	if len(r.Undecided()) != 1 || !strings.HasPrefix(r.Undecided()[0].Feature, "ingress/") {
-		t.Errorf("decisions %+v", r.Decisions)
+	if p := patchFor(r, "Ingress", "shop"); p == nil || !p.Delete || len(r.Decisions) > 0 {
+		t.Errorf("to AKS: %+v, decisions %+v", p, r.Decisions)
 	}
 }
 
@@ -635,7 +634,8 @@ func TestReadDecisionsParseErrorHidesValues(t *testing.T) {
 	}
 }
 
-// check that an internal Ingress for AKS is a decision whose reason names AKS's private Ingress options, not that AKS has none
+// check that an Ingress proven internal going to AKS is left out with nothing asked, its reason naming AKS's private Ingress options, not that AKS has none
+// the profile's ingress.internalClass moves it to that class where AKS reads it as internal, and a public one is never used
 func TestInternalIngressToAKSMessage(t *testing.T) {
 	ing := u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: shop, namespace: shop, annotations: {alb.ingress.kubernetes.io/scheme: internal}}\nspec: {ingressClassName: alb, rules: [{host: shop.acme.com}]}")
 	// the IngressClass alb loads no IngressClassParams, so the scheme annotation is certain
@@ -644,17 +644,38 @@ func TestInternalIngressToAKSMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Decisions) != 1 {
-		t.Fatalf("decisions %+v", r.Decisions)
+	p := patchFor(r, "Ingress", "shop")
+	if len(r.Decisions) != 0 || p == nil || !p.Delete {
+		t.Fatalf("decisions %+v, patch %+v", r.Decisions, p)
 	}
-	what := r.Decisions[0].What
-	for _, want := range []string{"translate writes AKS's public Ingress class (azure-alb-external)", "azure-alb-internal", "internal application routing controller", "private IP"} {
+	what := strings.Join(p.Why, " ")
+	for _, want := range []string{"AKS's public Ingress class (azure-alb-external) is all translate writes", "azure-alb-internal", "internal application routing controller", "private IP", "ingress.internalClass"} {
 		if !strings.Contains(what, want) {
 			t.Errorf("reason lacks %q: %s", want, what)
 		}
 	}
 	if strings.Contains(what, "only public") {
 		t.Errorf("reason says AKS has only public Ingresses: %s", what)
+	}
+	for _, tc := range []struct{ cls, want string }{{"azure-alb-internal", "azure-alb-internal"}, {"azure-alb-external", ""}} {
+		prof := profile(t, "target:\n  platform: aks\n  ingress: {internalClass: "+tc.cls+"}\n")
+		r, err := Translate([]*unstructured.Unstructured{cls, ing}, platform.EKS, platform.AKS, load(t), nil, Source{Profile: prof})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := patchFor(r, "Ingress", "shop")
+		if len(r.Undecided()) != 0 || p == nil {
+			t.Fatalf("internalClass %s: decisions %+v, patch %+v", tc.cls, r.Undecided(), p)
+		}
+		if tc.want == "" {
+			if !p.Delete || !strings.Contains(strings.Join(r.Notes, " "), "ingress.internalClass "+tc.cls+" wasn't used") {
+				t.Errorf("internalClass %s: %+v, notes %v", tc.cls, p, r.Notes)
+			}
+			continue
+		}
+		if c, _, _ := unstructured.NestedString(rendered(t, ing, r).Object, "spec", "ingressClassName"); p.Delete || c != tc.want {
+			t.Errorf("internalClass %s: class %q, %+v", tc.cls, c, p)
+		}
 	}
 }
 

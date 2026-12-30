@@ -439,6 +439,21 @@ func overridden(t *testing.T, objs []*unstructured.Unstructured, from, to platfo
 
 // keptInternal translates a source proven internal, or no load balancer, that the target profile would make public, and checks its exposure asks nothing, the target's internal setting written in its place
 // it gives back the result and the stop, if keepInternal couldn't keep it internal
+// refusedOut checks a result left an object the source proves internal out, with no stop, and a note naming the target profile's setting it refused
+func refusedOut(t *testing.T, what string, r *Result, err error, kind, setting string) {
+	t.Helper()
+	if err != nil {
+		t.Errorf("%s: %v, want it left out with nothing asked", what, err)
+		return
+	}
+	if p := patchFor(r, kind, "shop"); kind != "" && (p == nil || !p.Delete) {
+		t.Errorf("%s: %+v, want it left out", what, p)
+	}
+	if !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, setting) && strings.Contains(n, "refused") }) {
+		t.Errorf("%s: notes %v, want %s named as refused", what, r.Notes, setting)
+	}
+}
+
 func keptInternal(t *testing.T, objs []*unstructured.Unstructured, from, to platform.Distribution, src Source, feature string) (*Result, error) {
 	t.Helper()
 	r, err := Translate(objs, from, to, load(t), nil, src)
@@ -505,20 +520,18 @@ func TestExposureLegacyProvider(t *testing.T) {
 	}
 }
 
-// check that a class or Ingress controller the profile writes that isn't the target's own, on a source proven internal, asks nothing and stops naming the profile when the internal setting can't be read as internal, unless the source had it
+// check that a class or Ingress controller the profile writes that isn't the target's own, on a source proven internal, asks nothing and, when the internal setting can't be read as internal, is left out with a note naming the refused setting, unless the source had it
 func TestExposureOverrideUnknownController(t *testing.T) {
 	t.Parallel()
 	svc := []*unstructured.Unstructured{webService(t, "LoadBalancer", map[string]string{azInternal: "true"})}
-	if _, err := keptInternal(t, svc, platform.AKS, platform.EKS, Source{Profile: setProfile(t, platform.EKS, map[string]string{"spec.loadBalancerClass": "acme.com/public-lb"})}, overrideFeature); err == nil || !strings.Contains(err.Error(), "take the setting out of the target profile") {
-		t.Errorf("Service class: %v, want it stopped naming the profile", err)
-	}
+	r, err := keptInternal(t, svc, platform.AKS, platform.EKS, Source{Profile: setProfile(t, platform.EKS, map[string]string{"spec.loadBalancerClass": "acme.com/public-lb"})}, overrideFeature)
+	refusedOut(t, "Service class", r, err, "", "objects.Service/shop/web")
 	ing := []*unstructured.Unstructured{u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: shop, namespace: shop, annotations: {kubernetes.io/ingress.class: gce-internal}}\nspec: {rules: [{host: shop.acme.com}]}")}
-	if _, err := keptInternal(t, ing, platform.GKE, platform.EKS, Source{Profile: objProfile(t, platform.EKS, "Ingress/shop/shop", map[string]string{"spec.ingressClassName": "nginx"})}, ExposureOverrideFeature+"Ingress/shop/shop"); err == nil || !strings.Contains(err.Error(), "take the setting out of the target profile") {
-		t.Errorf("Ingress class: %v, want it stopped naming the profile", err)
-	}
+	r, err = keptInternal(t, ing, platform.GKE, platform.EKS, Source{Profile: objProfile(t, platform.EKS, "Ingress/shop/shop", map[string]string{"spec.ingressClassName": "nginx"})}, ExposureOverrideFeature+"Ingress/shop/shop")
+	refusedOut(t, "Ingress class", r, err, "Ingress", "objects.Ingress/shop/shop")
 	// a self-managed nginx Ingress comes over as it is, asking nothing
 	own := []*unstructured.Unstructured{u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: shop, namespace: shop}\nspec: {ingressClassName: nginx, rules: [{host: shop.acme.com}]}")}
-	r, err := Translate(own, platform.GKE, platform.EKS, load(t), nil, Source{})
+	r, err = Translate(own, platform.GKE, platform.EKS, load(t), nil, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -604,7 +617,7 @@ func TestExposureOverrideClassSet(t *testing.T) {
 	}
 }
 
-// check that an internal Ingress the profile makes public through its IngressClassParams stops, asking nothing, the params' scheme winning over the internal annotation written
+// check that an internal Ingress the profile makes public through its IngressClassParams is left out, asking nothing, the params' scheme winning over the internal annotation written, with a note naming the refused params
 // and that an ALB scheme the controller can't read stops the translation
 func TestExposureOverrideIngressParams(t *testing.T) {
 	t.Parallel()
@@ -615,9 +628,8 @@ func TestExposureOverrideIngressParams(t *testing.T) {
 	}
 	const feature = ExposureOverrideFeature + "Ingress/shop/shop"
 	src := Source{Profile: objProfile(t, platform.EKS, "IngressClassParams/shop", map[string]string{"spec.scheme": "internet-facing"})}
-	if _, err := keptInternal(t, objs, platform.EKS, platform.EKS, src, feature); err == nil || !strings.Contains(err.Error(), "so it's never made public, but its target profile settings keep it public") {
-		t.Errorf("params: %v, want it stopped", err)
-	}
+	r, err := keptInternal(t, objs, platform.EKS, platform.EKS, src, feature)
+	refusedOut(t, "params", r, err, "Ingress", "objects.IngressClassParams/shop")
 	src = Source{Profile: objProfile(t, platform.EKS, "Ingress/shop/shop", map[string]string{"metadata.annotations.alb.ingress.kubernetes.io/scheme": "Internal"})}
 	if _, err := Translate(objs, platform.EKS, platform.EKS, load(t), nil, src); err == nil || !strings.Contains(err.Error(), `"Internal"`) {
 		t.Errorf("scheme Internal: %v, want it stopped naming the value", err)

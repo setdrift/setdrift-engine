@@ -162,7 +162,8 @@ func (t *translator) copiedKeys(w *writtenObj) {
 		if !gw && !t.readsKeys(was) && !t.readsKeys(now) {
 			continue
 		}
-		src, _, _ := t.m.GeneratedExposure(was, t.from, t.comps)
+		// invoking GeneratedProof, the source's proof for keys a controller copies, its defined in pkg/capability/exposureproof.go
+		src, _ := t.m.GeneratedProof(was, t.from, t.comps)
 		got, _, bad := t.generatedExposure(now)
 		if bad != "" {
 			t.stop("%s: %s", refOf(w.o), bad)
@@ -170,6 +171,10 @@ func (t *translator) copiedKeys(w *writtenObj) {
 		}
 		if wasConflict || nowConflict {
 			src = ""
+		}
+		// unknown on the source, it's asked about only where the target may build it public
+		if src == "" && !nowConflict && got == Internal {
+			continue
 		}
 		if src == "" || src != got {
 			differ = append(differ, copiedSite{keySite: s, src: src, got: got})
@@ -181,14 +186,30 @@ func (t *translator) copiedKeys(w *writtenObj) {
 	ref := refOf(w.o)
 	what := fmt.Sprintf("%s may have its controller copy these load balancer settings onto a Service it makes, which SetDrift can't tell, and %s may build that Service more or less public than the source did", ref, t.tgt.Name)
 	opts := []string{KeepSource, AcceptPublic, LeaveOut}
+	// across clouds the secure answer is the default, within one cloud the translation holds for one, keep-source may write back what's public there
+	// only where none of the sites is proven either way, a proven one is written as the source built it, and a default could turn it internal with no one choosing
+	def := ""
+	unproven := !slices.ContainsFunc(differ, func(s copiedSite) bool { return s.src != "" })
 	switch {
 	case text:
 		what += ". Some are held as text SetDrift doesn't rewrite. accept-public carries it as it is, leave-out leaves it out of the translation"
 		opts = []string{AcceptPublic, LeaveOut}
+		if t.from != t.to && unproven {
+			def = LeaveOut
+			what += ", which applies by default"
+		}
 	default:
 		what += fmt.Sprintf(". keep-source writes %s's spelling of the source's exposure, internal where it can't be read, accept-public carries it as it is, leave-out leaves it out of the translation", t.tgt.Name)
+		if t.from != t.to && unproven {
+			def = KeepSource
+			what += ". keep-source applies by default"
+		}
 	}
-	switch t.decide(Decision{Feature: feature, What: what, Options: opts, Basis: Fingerprint([]any{w.o.Object, w.out})}) {
+	if def == "" {
+		what += ". The translation holds until you choose"
+	}
+	what += ", in " + DecisionsFile + " for " + feature
+	switch t.decide(Decision{Feature: feature, What: what, Options: opts, Default: def, Basis: Fingerprint([]any{w.o.Object, w.out})}) {
 	case KeepSource:
 		for _, s := range differ {
 			if !t.writeKeys(w, s) {

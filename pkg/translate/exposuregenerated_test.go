@@ -143,6 +143,9 @@ func TestExposureRuleTableGenerated(t *testing.T) {
 								n += len(componentStates)
 								want := generatedBuilds(from, ann, comps)
 								could := generatedCould(from, ann, comps)
+								// proven only by a key of the source's own its rules read for certain
+								srcRead, _, _ := m.GeneratedExposure(ann, from, comps)
+								proven := ownKeys(m, from, ann) && srcRead != ""
 								read := func(r *Result) string {
 									if p := patchFor(r, site.kind, "shop"); p != nil && p.Delete {
 										return builtNone
@@ -159,7 +162,8 @@ func TestExposureRuleTableGenerated(t *testing.T) {
 									// a source no controller builds, or that errs, can't be public, and one whose controllers build it otherwise is neither surely public nor surely not
 									for _, tc := range componentStates {
 										for _, got := range generatedCould(to, annotationsAt(out, path), tc) {
-											if got == builtPublic && !slices.Equal(slices.Compact(slices.Clone(could)), []string{builtPublic}) || got == builtInternal && slices.Contains(could, builtPublic) && !chose {
+											// internal is the secure default for a source its own keys don't prove, the cloud's default for a new Service is no proof
+											if got == builtPublic && !slices.Equal(slices.Compact(slices.Clone(could)), []string{builtPublic}) || got == builtInternal && slices.Contains(could, builtPublic) && !chose && proven {
 												return builtUnsure
 											}
 										}
@@ -232,23 +236,28 @@ func TestExposureGeneratedKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := r.Undecided(); len(d) != 1 || d[0].Feature != "object/ConfigMap/shop/shop" {
-		t.Errorf("text: %+v", d)
+	// it isn't read, so leave-out is its default across clouds
+	if d := decisionOf(r, "object/ConfigMap/shop/shop"); d == nil || d.Default != LeaveOut {
+		t.Errorf("text: %+v", r.Decisions)
 	}
-	// no cloud reads a label, and a Gateway with no keys builds by each cloud's default
+	// no cloud reads a label, and a Gateway with no keys builds by each cloud's default, which proves nothing, so it's asked, keep-source by default, and written internal
 	for _, o := range []*unstructured.Unstructured{gw(""), gw(`, infrastructure: {labels: {service.beta.kubernetes.io/azure-load-balancer-internal: "true"}}`)} {
 		r, err := Translate([]*unstructured.Unstructured{o}, platform.AKS, platform.GKE, m, nil, Source{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if d := r.Undecided(); len(d) != 0 {
-			t.Errorf("no keys: %+v", d)
+		if d := decisionOf(r, "object/Gateway/shop/shop"); d == nil || d.Default != KeepSource {
+			t.Errorf("no keys: %+v", r.Decisions)
+		}
+		got := annotationsAt(rendered(t, o, r).Object, []string{"spec", "infrastructure", "annotations"})
+		if want := m.For(platform.GKE).Translate.LoadBalancer.Internal; !maps.Equal(got, want) {
+			t.Errorf("no keys: %v, want %v", got, want)
 		}
 	}
 }
 
-// check a Gateway of a class no platform has, with no keys, going to EKS is asked with no default, as EKS's Load Balancer Controller webhook or Auto Mode may give the Service its controller makes an internal class
-// keep-source writes EKS's public spelling into its infrastructure, which every controller there builds public, and the Why says a person chose it, and within EKS it's asked for every variant too
+// check a Gateway of a class no platform has, with no keys, is asked, its source's default for a new Service proves nothing, keep-source by default across clouds and with no default within one
+// keep-source writes the target's internal spelling into its infrastructure, which every controller there builds internal, and within EKS it's asked for every variant too
 func TestExposureGeneratedKeylessToEKS(t *testing.T) {
 	t.Parallel()
 	m := load(t)
@@ -259,25 +268,14 @@ func TestExposureGeneratedKeylessToEKS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		d := r.Undecided()
-		if len(d) != 1 || d[0].Feature != feature || d[0].Default != "" || !slices.Contains(d[0].Options, KeepSource) {
-			t.Fatalf("from %s: %+v", from, d)
-		}
-		r, err = Translate([]*unstructured.Unstructured{gw}, from, platform.EKS, m, chosen(t, r, feature, KeepSource), Source{})
-		if err != nil {
-			t.Fatal(err)
+		if d := decisionOf(r, feature); d == nil || d.Default != KeepSource || !slices.Contains(d.Options, AcceptPublic) {
+			t.Fatalf("from %s: %+v", from, r.Decisions)
 		}
 		ann := annotationsAt(rendered(t, gw, r).Object, []string{"spec", "infrastructure", "annotations"})
-		if ann[awsScheme] != "internet-facing" {
-			t.Errorf("from %s: %v", from, ann)
-		}
 		for _, tc := range componentStates {
-			if got := generatedBuilds(platform.EKS, ann, tc); got != builtPublic {
-				t.Errorf("from %s, %+v: builds %s", from, tc, got)
+			if got := generatedBuilds(platform.EKS, ann, tc); got != builtInternal {
+				t.Errorf("from %s, %+v, %v: builds %s", from, tc, ann, got)
 			}
-		}
-		if p := patchFor(r, "Gateway", "shop"); p == nil || !strings.Contains(strings.Join(p.Why, " "), "as decided") {
-			t.Errorf("from %s: %+v", from, p)
 		}
 	}
 	// within EKS a target profile may name another variant, and the target's components are never known, so a webhook may give the Service another class there and it's asked too, from every component state to every variant
@@ -297,11 +295,7 @@ func TestExposureGeneratedKeylessToEKS(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want, _, _ := m.GeneratedExposure(nil, platform.EKS, comps)
-			if want == "" {
-				want = Internal
-			}
-			want = map[string]string{Internal: builtInternal, External: builtPublic}[want]
+			want := builtInternal
 			ann := annotationsAt(rendered(t, gw, r).Object, []string{"spec", "infrastructure", "annotations"})
 			for _, tc := range componentStates {
 				for _, got := range generatedCould(platform.EKS, ann, tc) {
@@ -312,14 +306,14 @@ func TestExposureGeneratedKeylessToEKS(t *testing.T) {
 			}
 		}
 	}
-	// within AKS and GKE no webhook gives the Service a class, so it builds by the same default and isn't asked
+	// within AKS and GKE it's asked too, nothing proves the source public, and the translation holds for the answer
 	for _, d := range []platform.Distribution{platform.AKS, platform.GKE} {
 		for _, prof := range targetVariants(t, m, d, d) {
 			r, err := Translate([]*unstructured.Unstructured{gw}, d, d, m, nil, Source{ComponentsKnown: true, Profile: prof})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if u := r.Undecided(); len(u) > 0 {
+			if u := r.Undecided(); len(u) != 1 || u[0].Feature != feature {
 				t.Errorf("within %s to %s: %+v", d, prof.Target.Variant, u)
 			}
 		}
@@ -341,15 +335,15 @@ func TestExposureGeneratedAsks(t *testing.T) {
 	}{
 		{"a value the source can't read", gw("", ", infrastructure: {annotations: {"+awsScheme+": Internal}}"), nil, true},
 		{"no keys under the controller's webhook", gw("", ""), []string{lbcName}, true},
-		{"no keys with no webhook", gw("", ""), nil, false},
+		{"no keys with no webhook", gw("", ""), nil, true},
 		{"keys in a template's metadata", u(t, "apiVersion: acme.com/v1\nkind: Proxy\nmetadata: {name: shop, namespace: shop}\nspec: {template: {metadata: {annotations: {"+awsInternal+": \"true\"}}}}"), nil, true},
 	} {
 		r, err := Translate([]*unstructured.Unstructured{tc.o}, platform.EKS, platform.AKS, m, nil, Source{Components: tc.comps, ComponentsKnown: true, LBCScheme: "internal"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if asked := len(r.Undecided()) > 0; asked != tc.asks {
-			t.Errorf("%s: asked %t, %+v", tc.name, asked, r.Undecided())
+		if asked := len(r.Decisions) > 0; asked != tc.asks {
+			t.Errorf("%s: asked %t, %+v", tc.name, asked, r.Decisions)
 		}
 	}
 	own := gw(", annotations: {"+azInternal+": \"true\", acme.com/team: shop}", "")
@@ -467,6 +461,12 @@ func TestExposureLiveClassless(t *testing.T) {
 	if strings.HasPrefix(by, azInternal) {
 		t.Errorf("reason: %s", by)
 	}
+}
+
+// ownKeys tells if the source's own controllers read any of the keys, another cloud's left out, so they prove what the Service they're copied onto builds
+func ownKeys(m *capability.Map, from platform.Distribution, ann map[string]string) bool {
+	foreign := m.ForeignExposureKeys("", ann, from)
+	return slices.ContainsFunc(slices.Collect(maps.Keys(ann)), func(k string) bool { return m.ReadsExposure(k) && !slices.Contains(foreign, k) })
 }
 
 // Copyright The SetDrift Authors

@@ -137,15 +137,27 @@ func (t *translator) overrideOne(w *writtenObj, facts, srcFacts *capability.Ingr
 		return
 	}
 	safe := got == Internal || got == exposureNone
+	feature := ExposureOverrideFeature + w.o.GetKind() + "/" + qualified(w.o)
 	switch src {
 	// public on the source, so public is kept
 	case External:
 		return
 	// never public from internal, so the target's internal setting is written, with nothing to decide
 	case Internal, exposureNone:
-		if !safe {
-			t.keepInternal(w, ref, facts, fmt.Sprintf("%s on the source (%s), so it's never made public", map[string]string{Internal: "internal", exposureNone: "not a load balancer"}[src], srcBy), "")
+		if safe {
+			return
 		}
+		why := fmt.Sprintf("%s on the source (%s), so it's never made public", map[string]string{Internal: "internal", exposureNone: "not a load balancer"}[src], srcBy)
+		// nothing is asked, only a person's accept-public for this one object in translate-decisions.yaml keeps it public, never a profile setting or mode
+		if t.decided(feature) == AcceptPublic {
+			what := fmt.Sprintf("%s is %s, but as written it may build public on %s: %s. You chose accept-public for it in %s, so it's kept as written; keep-source writes %s's internal setting", ref, why, t.tgt.Name, by, DecisionsFile, t.tgt.Name)
+			if t.decide(Decision{Feature: feature, What: what, Options: []string{KeepSource, AcceptPublic}, Default: KeepSource, Basis: Fingerprint([]any{w.o.Object, w.out})}) == AcceptPublic {
+				p := t.patch(w)
+				p.Why = append(p.Why, "public on "+t.tgt.Name+", as decided for this object, though it's "+why)
+				return
+			}
+		}
+		t.keepInternal(w, ref, facts, why, "")
 		return
 	}
 	// unknown on the source, its own decision or stop holds the translation when the object raised one, and its answer rewrites the exposure
@@ -165,7 +177,6 @@ func (t *translator) overrideOne(w *writtenObj, facts, srcFacts *capability.Ingr
 	if !t.profileSets(w.o) {
 		cause = "The target profile sets nothing it's read from, so a value SetDrift wrote or an object of the export did this"
 	}
-	feature := ExposureOverrideFeature + w.o.GetKind() + "/" + qualified(w.o)
 	what := fmt.Sprintf("%s isn't proven internal or public on the source: %s, and only what %s's own controllers read counts. As written it may build public on %s: %s. %s", ref, srcBy, t.fromName(), t.tgt.Name, by, cause)
 	// within one cloud keep-source writes back the source's own settings, which may be public, so its no secure default and the translation holds for the answer
 	asIs := t.from == t.to
@@ -271,16 +282,20 @@ func (t *translator) keepInternal(w *writtenObj, ref string, facts *capability.I
 	}
 	if bad == "" && (got == Internal || got == exposureNone) {
 		p.Why = append(p.Why, "kept internal on "+t.tgt.Name+", "+why+", with its internal setting written")
+		// invoking refusedNote for a source proven internal, a setting of the target profile's is refused, never asked about, its defined below
+		t.refusedNote(w.o, ref, why, feature, "kept internal")
 		return
 	}
 	// checking if the target profile sets nothing it's read from, if so nothing the person can take out keeps it public, and its left out so it stays off the internet
-	if !t.profileSets(w.o) {
+	// a source proven internal is left out too, a profile setting never makes it public and isn't asked about, only a person's accept-public for it does
+	if !t.profileSets(w.o) || feature == "" {
 		still := "it still reads public on " + t.tgt.Name
 		if bad == "" && got == "" {
 			still = "SetDrift can't read for certain that " + t.tgt.Name + " builds it internal (" + by + ")"
 		}
 		p.Delete = true
 		p.Why = append(p.Why, fmt.Sprintf("left out, %s: even with %s's internal setting written %s, so it stays off the internet", why, t.tgt.Name, still))
+		t.refusedNote(w.o, ref, why, feature, "left out")
 		return
 	}
 	// checking if it can't be read for certain, rather than read public, if so the stop says what's missing, like an IngressClass the export doesn't hold
@@ -289,6 +304,50 @@ func (t *translator) keepInternal(w *writtenObj, ref string, facts *capability.I
 		return
 	}
 	t.stop("%s: %s, but its target profile settings keep it public on %s even with %s's internal setting written. Take the setting that makes it public out of the target profile", ref, lead, t.tgt.Name, t.tgt.Name)
+}
+
+// refusedNote takes an object a source proved internal and kept off the internet, and names in a note the target profile's settings that reach its exposure, refused, with how to make it public for this one object
+// a decision's keep-source, feature set, says nothing, the person chose it
+func (t *translator) refusedNote(o *unstructured.Unstructured, ref, why, feature, done string) {
+	if feature != "" {
+		return
+	}
+	// invoking profileExposureSettings, its defined below
+	set := t.profileExposureSettings(o)
+	if len(set) == 0 {
+		return
+	}
+	f := ExposureOverrideFeature + o.GetKind() + "/" + qualified(o)
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s on %s, as written it may have built public, and the target profile's %s refused for it, since it's %s. Nothing was asked. To make it public anyway, choose %s for %s in %s", ref, done, t.tgt.Name, strings.Join(set, ", ")+map[bool]string{true: " was", false: " were"}[len(set) == 1], why, AcceptPublic, f, DecisionsFile))
+}
+
+// profileExposureSettings names the target profile's settings that reach an object's exposure on the target, its kind of cluster, its load balancer class for a Service, its Ingress classes and Ingress objects for an Ingress, and the object's own entry
+func (t *translator) profileExposureSettings(o *unstructured.Unstructured) []string {
+	p := t.profile
+	if p == nil {
+		return nil
+	}
+	var out []string
+	if p.Target.Variant != "" {
+		out = append(out, "target.variant "+p.Target.Variant)
+	}
+	if isService(o) && p.Target.LoadBalancerClass != "" {
+		out = append(out, "target.loadBalancerClass "+p.Target.LoadBalancerClass)
+	}
+	if in := p.Target.Ingress; isIngress(o) && in != nil {
+		for _, c := range [][2]string{{"className", in.ClassName}, {"internalClass", in.InternalClass}, {"externalClass", in.ExternalClass}} {
+			if c[1] != "" {
+				out = append(out, "target.ingress."+c[0]+" "+c[1])
+			}
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(p.Objects)) {
+		kind, _, _ := strings.Cut(k, "/")
+		if k == objectKey(o) || isIngress(o) && (kind == "IngressClass" || kind == "IngressClassParams" || kind == "NginxIngressController") {
+			out = append(out, "objects."+k)
+		}
+	}
+	return out
 }
 
 // keepAsSource writes back the source's own exposure settings on a written object whose exposure on the source can't be read, within one cloud, so the target builds it as the source does, and stops if the target profile still makes it build otherwise

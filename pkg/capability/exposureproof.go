@@ -74,6 +74,25 @@ func (m *Map) ExposureProof(obj map[string]any, from platform.Distribution, comp
 	return ProofUnknown, kind + ", which SetDrift doesn't read an exposure for"
 }
 
+// GeneratedProof takes the load balancer keys a controller may copy from an object onto a Service it makes, like a self-managed Gateway's, and gives back what the source's own controllers prove that Service builds, with what it went by
+// only the source's own keys prove it, another cloud's are dropped first, and with none left the cloud's default for a new Service is no proof, the controller may not make one, or may set keys of its own
+func (m *Map) GeneratedProof(ann map[string]string, from platform.Distribution, comps Components) (string, string) {
+	src := m.For(from)
+	if src == nil {
+		return ProofUnknown, "no source platform, so no key on it is known to be read"
+	}
+	own := maps.Clone(ann)
+	for _, k := range m.ForeignExposureKeys("", own, from) {
+		delete(own, k)
+	}
+	if !slices.ContainsFunc(slices.Collect(maps.Keys(own)), m.ReadsExposure) {
+		return ProofUnknown, "no load balancer key " + src.Name + "'s own controllers read, so only " + src.Name + "'s default for a new Service, which proves nothing"
+	}
+	// invoking GeneratedExposure for the source's rules for a Service with those keys, its defined in readers.go
+	x, by, _ := m.GeneratedExposure(own, from, comps)
+	return x, by
+}
+
 // IngressHonored gives back a copy of an Ingress without the annotations only other clouds' controllers read, SourceIgnoredIngressKeys, the ones the source's controller ignored
 // an annotation no cloud owns, like kubernetes.io/ingress.class, stays
 func (m *Map) IngressHonored(ing map[string]any, from platform.Distribution) map[string]any {

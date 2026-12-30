@@ -114,12 +114,11 @@ func TestExposureOwnIngressClassKeep(t *testing.T) {
 			}
 		}
 	}
-	// a class the profile names isn't the target's own, so the internal setting can't be read either, and the stop says to take it out of the profile, which is there to take out
+	// a class the profile names isn't the target's own, so the internal setting can't be read either, and it's left out with a note naming the refused class
 	objs := ownClassIngress(t, platform.GKE, "")
 	src := Source{ComponentsKnown: true, Profile: profile(t, "target:\n  platform: eks\n  variant: standard\n  ingress:\n    className: acme-alb\n")}
-	if _, err := keptInternal(t, objs, platform.GKE, platform.EKS, src, feature); err == nil || !strings.Contains(err.Error(), "take the setting out of the target profile") {
-		t.Errorf("profile class: %v", err)
-	}
+	r, err := keptInternal(t, objs, platform.GKE, platform.EKS, src, feature)
+	refusedOut(t, "profile class", r, err, "Ingress", "target.ingress.className acme-alb")
 }
 
 // Copyright The SetDrift Authors

@@ -2430,6 +2430,10 @@ func (t *translator) matchClass(p *Patch, cls, exp string, written map[string]st
 	if slices.ContainsFunc(lb.ClassKeys[kept], func(k string) bool { _, w := written[k]; return w }) {
 		return
 	}
+	// a class of the target profile's that would build an internal Service public is refused, never asked about, and the note names it
+	if c, ok := t.profileLBClass(); ok && c == kept && exp == Internal {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the target profile's target.loadBalancerClass %s was refused for it, %s builds that class %s whatever the annotations say, and it's internal. Nothing was asked", p.Kind+" "+strings.TrimPrefix(p.Namespace+"/"+p.Name, "/"), kept, t.tgt.Name, builds))
+	}
 	if other := lb.ClassCounterparts[kept]; other != "" && lb.ClassDefaults[other] == exp {
 		setClass(p, other)
 		p.Why = append(p.Why, fmt.Sprintf("load balancer class %s becomes %s: %s builds the class's own exposure, %s, whatever the annotations say, and this one is %s", kept, other, t.tgt.Name, builds, exp))

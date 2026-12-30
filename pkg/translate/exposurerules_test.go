@@ -688,21 +688,15 @@ func TestGatewayForeignClass(t *testing.T) {
 	if c, _, _ := unstructured.NestedString(rendered(t, gw, r).Object, "spec", "gatewayClassName"); c != "gke-l7-rilb-mc" || len(r.Undecided()) > 0 {
 		t.Errorf("EKS to GKE: class %s, %+v", c, r.Undecided())
 	}
-	// a class no platform SetDrift knows, a mesh's, comes over as it is, and to EKS, whose webhooks may give the Service it makes an internal class, it's asked
+	// a class no platform SetDrift knows, a mesh's, comes over as it is, and with no key of GKE's own proving the Service it makes public, it's asked on every target
 	mesh := u(t, "apiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata: {name: shop, namespace: shop}\nspec: {gatewayClassName: istio, listeners: [{name: http, port: 80, protocol: HTTP}]}")
 	for _, to := range lbClouds {
 		r, err := Translate([]*unstructured.Unstructured{mesh}, platform.GKE, to, m, nil, Source{Profile: objProfile(t, to, "", nil)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if to == platform.EKS {
-			if d := r.Undecided(); len(d) != 1 || d[0].Feature != "object/Gateway/shop/shop" {
-				t.Errorf("istio to EKS: %+v", d)
-			}
-			continue
-		}
-		if p := patchFor(r, "Gateway", "shop"); p != nil || len(r.Undecided()) > 0 {
-			t.Errorf("istio to %s: %+v, %+v", to, p, r.Undecided())
+		if d := decisionOf(r, "object/Gateway/shop/shop"); d == nil || (d.Default == "") != (to == platform.GKE) {
+			t.Errorf("istio to %s: %+v", to, r.Decisions)
 		}
 	}
 }
