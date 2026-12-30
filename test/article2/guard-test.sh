@@ -77,6 +77,45 @@ expect allow drop_assignment "$g/Microsoft.ContainerService/managedClusters/$nam
 # a resource already gone succeeds and deletes nothing
 expect skip drop "$g/x/y/gone"
 
+
+# a failed read never reads as gone or as nothing left, in the EKS and GKE teardowns, with stand-in clouds
+# teardown takes a cloud's file, a mode and code, and runs the code with the file's functions, every cloud call failing with ERR
+# the names set here are read by the file it sources
+# shellcheck disable=SC2034
+teardown() {
+  (
+    source "$here/../e2e/e2e-lib.sh"
+    name=shop mode=$2 config=shop context=shop work=$work apply=1
+    # shellcheck source=/dev/null
+    source "$here/$1.sh"
+    name=shop context=shop project=shop region=us-central1
+    export E2E_CLI_DEADLINE=1 E2E_RETRY_FIRST_PAUSE=1
+    # eksctl, kubectl and the deletes all pass, only the reads fail
+    x() { :; }
+    xo() { shift; "$@"; }
+    env() { echo "$ERR" >&2; return 1; }
+    aws() { echo "$ERR" >&2; return 1; }
+    gcloud() { echo "$ERR" >&2; return 1; }
+    e2e_wait_until() { shift 2; "$@"; }
+    sleep() { :; }
+    eval "$3"
+  )
+}
+# check takes a description and a command
+check() {
+  local what=$1
+  shift
+  if "$@" >/dev/null 2>&1; then say "ok: $what"; else say "FAILED: $what"; fails=$((fails + 1)); fi
+}
+ERR='An error occurred (InternalFailure): try later'
+check "an EKS stack that cant be read isnt gone" teardown eks standard '! stack_gone shop'
+check "an EKS stack that cant be read fails the stack retry" teardown eks standard '! stack_retry'
+check "an EKS teardown that cant list what is left fails" teardown eks standard '! cleanup_cloud'
+ERR='An error occurred (ValidationError): Stack with id shop does not exist'
+check "a missing EKS stack is gone" teardown eks standard 'stack_gone shop && stack_retry'
+ERR='ERROR: (gcloud) UNAVAILABLE: try later'
+check "a GKE teardown that cant list what is left fails" teardown gke standard '! cleanup_cloud'
+
 ((fails == 0)) || { say "$fails cases failed"; exit 1; }
 say "all cases passed"
 

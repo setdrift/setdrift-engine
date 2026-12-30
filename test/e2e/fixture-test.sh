@@ -667,6 +667,30 @@ expect "fixture.sh refuses a fixture run off the Studio before it takes the lock
 expect "fixture.sh aws --per-run points to cluster.sh" sh_eval 'out=$("$1" aws --per-run 2>&1 || true); grep -q "make e2e-populate" <<<"$out"' _ "$here/fixture.sh"
 expect "fixture.sh azure --per-run is aks.sh" grep -q 'azure) exec "$here/aks.sh"' "$here/fixture.sh"
 
+# a cloud read that fails is never read as gone, as nothing left or as a match of the start
+# take takes a script and a function name and defines that function, the sed program in a variable since bash 3.2 expands its braces inside "$(...)"
+take() {
+  local prog src
+  if grep -q "^$2() {.*}\$" "$here/$1"; then prog="/^$2() {.*}\$/p"; else prog="/^$2() {/,/^}/p"; fi
+  src=$(sed -n "$prog" "$here/$1")
+  eval "$src"
+}
+export E2E_CLI_DEADLINE=1
+expect "an inventory that cant be listed doesnt match the start" \
+  sh_eval 'fx_azure_left() { return 1; }; ! fx_azure_matches shop'
+expect "network interfaces that cant be listed arent gone" \
+  sh_eval 'fx_aws() { return 1; }; ! fx_aws_no_enis arn:aws:ec2:us-east-2:1:security-group/sg-1'
+expect "an aws command that isnt found doesnt say a volume is gone" \
+  sh_eval 'fx_aws() { echo "aws: command not found" >&2; return 127; }; fx_aws_exists vol-1'
+take fixture-azure.sh az_gone
+expect "the fixture's identity isnt gone when az cant find the subscription" \
+  sh_eval 'az() { echo "ERROR: (SubscriptionNotFound) The subscription could not be found." >&2; return 1; }; ! az_gone shop-id'
+take fixture-gcp.sh gsa_gone
+expect "a service account isnt gone when the accounts cant be listed" \
+  sh_eval 'gcloud() { return 1; }; gsa=shop project=shop; ! gsa_gone 2>/dev/null'
+expect "an object that cant be read isnt gone" sh_eval 'kc() { return 1; }; ! fx_none_left_of "kustomizations sd-e2e-shop/app"'
+unset E2E_CLI_DEADLINE
+
 [[ $fails == 0 ]] || { say "$fails cases failed"; exit 1; }
 say "all cases passed"
 e2e_done=1

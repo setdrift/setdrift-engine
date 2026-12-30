@@ -197,23 +197,41 @@ autoscaler_setup() {
   aws eks list-nodegroups --cluster-name "$name" --output json
 }
 
-# stack_gone takes a stack name and succeeds when CloudFormation no longer has it
-stack_gone() { [[ $(aws cloudformation describe-stacks --stack-name "$1" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo NONE) == NONE ]]; }
+# eks_read takes a pattern of the errors that say a thing doesnt exist and the arguments of an aws read, see e2e_read
+eks_read() {
+  local gone=$1
+  shift
+  e2e_read "$gone" env aws --region "$region" "$@"
+}
+
+# stack_gone takes a stack name and succeeds when CloudFormation says it no longer has it, a failed read isnt gone
+stack_gone() {
+  local rc=0
+  eks_read "$e2e_cfn_gone" cloudformation describe-stacks --stack-name "$1" --query 'Stacks[0].StackStatus' --output text >/dev/null || rc=$?
+  ((rc == 3))
+}
 
 # stack_retry deletes the cluster stack again when eksctl left it DELETE_FAILED, which EKS's cluster security group causes by staying in the VPC
 # the group is deleted only once the cluster is gone, and only the one EKS tagged with this cluster's name
 stack_retry() {
-  local stack=eksctl-$name-cluster status sg
-  status=$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo NONE)
+  local stack=eksctl-$name-cluster status sg groups rc=0
+  status=$(eks_read "$e2e_cfn_gone" cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].StackStatus' --output text) || rc=$?
+  ((rc != 3)) || return 0
+  ((rc == 0)) || { say "FAILED: couldn't read the stack $stack, it and its VPC may be left and billing"; return 1; }
   # checking if the stack failed to delete, if not theres nothing to retry
   [[ $status == DELETE_FAILED ]] || return 0
   # checking if the cluster still exists, if so its security group is still its own and stays
-  if aws eks describe-cluster --name "$name" >/dev/null 2>&1; then
+  rc=0
+  eks_read '\(ResourceNotFoundException\)' eks describe-cluster --name "$name" >/dev/null || rc=$?
+  if ((rc == 0)); then
     say "$name still exists, its security group stays"
     return 1
   fi
-  for sg in $(aws ec2 describe-security-groups --filters "Name=tag:aws:eks:cluster-name,Values=$name" "Name=group-name,Values=eks-cluster-sg-$name-*" \
-    --query 'SecurityGroups[].GroupId' --output text); do
+  ((rc == 3)) || { say "FAILED: couldn't read the cluster $name, it may still be there and billing"; return 1; }
+  groups=$(eks_read '' ec2 describe-security-groups --filters "Name=tag:aws:eks:cluster-name,Values=$name" "Name=group-name,Values=eks-cluster-sg-$name-*" \
+    --query 'SecurityGroups[].GroupId' --output text) ||
+    { say "FAILED: couldn't list the security groups of $name, the stack $stack and its VPC may be left and billing"; return 1; }
+  for sg in $groups; do
     say "deleting $sg, the cluster security group EKS left for $name"
     aws ec2 delete-security-group --group-id "$sg" || return 1
   done
@@ -224,11 +242,17 @@ stack_retry() {
 # cleanup_cloud deletes the Gateway and claims first so their controllers delete the load balancer and volumes, then the Prometheus scraper, then the cluster
 # then the Prometheus workspace, the Container Insights log groups, the controller policy and the node role, and warns about anything left
 cleanup_cloud() {
+  local failed=0 rc out group groups
   x kubectl --context "$context" -n a2-gateway delete gateway web --ignore-not-found --wait --timeout=5m
   x kubectl --context "$context" delete pvc --all -A --wait --timeout=5m
   # the scraper goes before the cluster, its network interfaces sit in the private subnets and keep eksctl from deleting them
   # a scraper a stop kept from being recorded is found by its alias
-  [[ -n $scraper ]] || scraper=$(xo scraper-id aws amp list-scrapers --query "scrapers[?alias=='$name'].scraperId | [0]" --output text 2>/dev/null) || scraper=""
+  if [[ -z $scraper && $apply == 1 ]]; then
+    scraper=$(eks_read '' amp list-scrapers --query "scrapers[?alias=='$name'].scraperId | [0]" --output text) ||
+      { say "WARNING: couldn't list the scrapers, a scraper of $name may be left and billing"; scraper=""; failed=1; }
+  elif [[ -z $scraper ]]; then
+    scraper=$(xo scraper-id aws amp list-scrapers --query "scrapers[?alias=='$name'].scraperId | [0]" --output text)
+  fi
   [[ $scraper == None ]] && scraper=""
   if [[ -n $scraper ]]; then
     x aws amp delete-scraper --scraper-id "$scraper"
@@ -237,17 +261,25 @@ cleanup_cloud() {
     if [[ $apply == 1 ]]; then
       local _
       for _ in $(seq 40); do
-        aws amp describe-scraper --scraper-id "$scraper" >/dev/null 2>&1 || break
+        rc=0
+        eks_read '\(ResourceNotFoundException\)' amp describe-scraper --scraper-id "$scraper" >/dev/null || rc=$?
+        ((rc == 0)) || break
         sleep 30
       done
+      ((rc == 3)) || { say "WARNING: scraper $scraper isn't confirmed gone, it may be left and billing"; failed=1; }
     fi
   fi
   x eksctl delete cluster --name "$name" --region "$region" --wait --disable-nodegroup-eviction
   note "if the cluster stack ends DELETE_FAILED, delete the cluster security group EKS left in its VPC once the cluster is gone, then delete the stack again, polled up to 30 minutes"
   [[ $apply == 1 ]] && { stack_retry || say "WARNING: the cluster stack of $name is left, see the sweep below"; }
   [[ -n $workspace ]] && x aws amp delete-workspace --workspace-id "$workspace"
-  local group
-  for group in $(xo log-groups aws logs describe-log-groups --log-group-name-prefix "/aws/containerinsights/$name/" --query 'logGroups[].logGroupName' --output text); do
+  if [[ $apply == 1 ]]; then
+    groups=$(eks_read '' logs describe-log-groups --log-group-name-prefix "/aws/containerinsights/$name/" --query 'logGroups[].logGroupName' --output text) ||
+      { say "WARNING: couldn't list the log groups, those under /aws/containerinsights/$name/ may be left and billing"; failed=1; }
+  else
+    groups=$(xo log-groups aws logs describe-log-groups --log-group-name-prefix "/aws/containerinsights/$name/" --query 'logGroups[].logGroupName' --output text)
+  fi
+  for group in $groups; do
     x aws logs delete-log-group --log-group-name "$group"
   done
   [[ $mode == standard ]] && x aws iam delete-policy --policy-arn "arn:aws:iam::$account:policy/$lbc_policy"
@@ -258,13 +290,28 @@ cleanup_cloud() {
   fi
   note "sweep: warn about any eksctl stack, load balancer, volume or scraper of $name left"
   [[ $apply == 1 ]] || return 0
-  [[ -n $(aws cloudformation list-stacks --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE DELETE_FAILED --query "StackSummaries[?starts_with(StackName, 'eksctl-$name-')].StackName" --output text) ]] &&
+  if ! out=$(eks_read '' cloudformation list-stacks --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE DELETE_FAILED --query "StackSummaries[?starts_with(StackName, 'eksctl-$name-')].StackName" --output text); then
+    say "WARNING: couldn't list the stacks, eksctl stacks of $name may be left and billing"
+    failed=1
+  elif [[ -n $out ]]; then
     say "WARNING: eksctl stacks of $name are left: aws cloudformation list-stacks --region $region"
-  [[ -n $(aws resourcegroupstaggingapi get-resources --tag-filters "Key=elbv2.k8s.aws/cluster,Values=$name" "Key=eks:eks-cluster-name,Values=$name" --query 'ResourceTagMappingList[].ResourceARN' --output text) ]] &&
+    failed=1
+  fi
+  if ! out=$(eks_read '' resourcegroupstaggingapi get-resources --tag-filters "Key=elbv2.k8s.aws/cluster,Values=$name" "Key=eks:eks-cluster-name,Values=$name" --query 'ResourceTagMappingList[].ResourceARN' --output text); then
+    say "WARNING: couldn't list the tagged resources, load balancers or volumes of $name may be left and billing"
+    failed=1
+  elif [[ -n $out ]]; then
     say "WARNING: load balancers or volumes of $name are left: aws resourcegroupstaggingapi get-resources --region $region --tag-filters Key=eks:eks-cluster-name,Values=$name"
-  [[ -n $(aws ec2 describe-volumes --filters "Name=tag:kubernetes.io/cluster/$name,Values=owned" Name=status,Values=available --query 'Volumes[].VolumeId' --output text) ]] &&
+    failed=1
+  fi
+  if ! out=$(eks_read '' ec2 describe-volumes --filters "Name=tag:kubernetes.io/cluster/$name,Values=owned" Name=status,Values=available --query 'Volumes[].VolumeId' --output text); then
+    say "WARNING: couldn't list the volumes, volumes of $name may be left and billing"
+    failed=1
+  elif [[ -n $out ]]; then
     say "WARNING: volumes of $name are left: aws ec2 describe-volumes --region $region --filters Name=tag:kubernetes.io/cluster/$name,Values=owned"
-  return 0
+    failed=1
+  fi
+  ((failed == 0))
 }
 
 # Copyright The SetDrift Authors

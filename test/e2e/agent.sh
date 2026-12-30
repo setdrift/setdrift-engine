@@ -253,9 +253,14 @@ agent_cleanup() {
   say "deleting Artifact Registry repository $agent_repo"
   gcloud artifacts repositories delete "$agent_repo" --project "$project" --location "${zone%-*}" --quiet >/dev/null 2>&1 || true
   # checking if the repository still exists, if so the run warns with the command to delete it
-  if gcloud artifacts repositories describe "$agent_repo" --project "$project" --location "${zone%-*}" >/dev/null 2>&1; then
-    say "WARNING: $agent_repo still exists, delete it: gcloud artifacts repositories delete $agent_repo --location ${zone%-*} --project $project"
-  fi
+  local rc=0
+  e2e_read "$e2e_gcp_gone" gcloud artifacts repositories describe "$agent_repo" --project "$project" --location "${zone%-*}" >/dev/null || rc=$?
+  case $rc in
+    3) return 0 ;;
+    0) say "WARNING: $agent_repo still exists, delete it: gcloud artifacts repositories delete $agent_repo --location ${zone%-*} --project $project" ;;
+    *) say "WARNING: couldn't read $agent_repo, it may be left and billing: gcloud artifacts repositories describe $agent_repo --location ${zone%-*} --project $project" ;;
+  esac
+  return 1
 }
 
 # Copyright The SetDrift Authors

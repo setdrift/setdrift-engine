@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tests e2e-lib.sh without a cluster or a cloud, with stand-in commands that fail on cue
-# it checks retry by class, its fast fail on errors no retry fixes, its deadline, the retried download of a pinned input, stdin kept for every try, the trap order and masking
+# it checks a cloud read that fails is never read as gone, in e2e_read, cluster.sh, aks.sh and gke.sh,
+# retry by class, its fast fail on errors no retry fixes, its deadline, the retried download of a pinned input, stdin kept for every try, the trap order and masking
 #
 #   e2e-lib-test.sh   prints ok or FAILED for each case, and exits 1 when any failed
 set -euo pipefail
@@ -39,6 +40,8 @@ flaky() {
   if ((try <= n)); then echo "$ERR" >&2; return 1; fi
   echo 'done'
 }
+# sh_not takes a command and succeeds when it fails
+sh_not() { ! "$@" 2>/dev/null; }
 # tries prints how many times flaky ran, and starts the count again
 tries() { cat "$scratch/tries"; rm -f "$scratch/tries"; }
 
@@ -382,6 +385,86 @@ watchdog_spares_cleanup() {
 }
 expect "a run that ends in time passes, and the watchdog never cuts its cleanup" watchdog_spares_cleanup
 unset -f kubectl
+
+
+# a cloud read tells a thing that doesnt exist from a read that failed, which is tried again and never passes as gone
+export E2E_CLI_DEADLINE=30
+ERR='An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id shop does not exist'
+rc=0
+e2e_read "$e2e_cfn_gone" flaky 5 >/dev/null 2>&1 || rc=$?
+expect "a thing that doesnt exist is told apart" test "$rc" = 3
+expect "and read once" test "$(tries)" = 1
+ERR='An error occurred (InternalFailure): try later'
+expect "a failed read is tried again until it works" test "$(e2e_read "$e2e_cfn_gone" flaky 2 2>/dev/null)" = "done"
+expect "three reads" test "$(tries)" = 3
+rc=0
+E2E_CLI_DEADLINE=1 E2E_RETRY_FIRST_PAUSE=1 e2e_read "$e2e_cfn_gone" flaky 99 >/dev/null 2>&1 || rc=$?
+expect "a read that keeps failing fails, it isnt gone" test "$rc" = 1
+tries >/dev/null
+unset E2E_CLI_DEADLINE
+
+# cluster.sh with a fake aws on PATH, where FAKE_STACK is what the cluster's stack read answers, the reaper stack is there
+mkdir -p "$scratch/bin"
+cat >"$scratch/bin/aws" <<'SH'
+#!/usr/bin/env bash
+echo "aws $*" >>"$FAKE_AWS_LOG"
+case "$*" in
+  *"describe-stacks --stack-name setdrift-reaper "*) echo arn:aws:shop ;;
+  *describe-stacks*)
+    case $FAKE_STACK in
+      missing) echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id shop does not exist" >&2; exit 254 ;;
+      fail) echo "An error occurred (InternalFailure): try later" >&2; exit 254 ;;
+      *) echo "$FAKE_STACK" ;;
+    esac ;;
+  *"sts get-caller-identity"*) echo arn:aws:iam::000000000000:user/shop ;;
+esac
+SH
+chmod +x "$scratch/bin/aws"
+# cluster takes FAKE_STACK and a command of cluster.sh, and runs it with the fake aws, its output in scratch/cluster.out
+cluster() {
+  : >"$scratch/aws.log"
+  PATH=$scratch/bin:$PATH FAKE_AWS_LOG=$scratch/aws.log FAKE_STACK=$1 XDG_CACHE_HOME=$scratch/cache E2E_CLUSTER=shop E2E_CLI_DEADLINE=2 E2E_RETRY_FIRST_PAUSE=1 \
+    bash "$here/cluster.sh" "$2" >"$scratch/cluster.out" 2>&1
+}
+expect "cluster status says a missing stack is NONE" cluster missing status
+expect "as NONE" grep -q '^stack shop: NONE' "$scratch/cluster.out"
+cluster fail status || true
+expect "cluster status never says NONE for a stack it couldnt read" grep -q "^stack shop: unknown" "$scratch/cluster.out"
+expect "cluster down passes when the stack doesnt exist" cluster missing down
+down_unread() { ! cluster fail down && grep -q "may be left and billing" "$scratch/cluster.out"; }
+expect "cluster down fails when the stack cant be read, and says what may be left" down_unread
+up_unread() { ! cluster fail up && ! grep -qE "put-parameter|deploy" "$scratch/aws.log"; }
+expect "cluster up creates nothing when the stack cant be read" up_unread
+
+# the reads of aks.sh and gke.sh that decide a wait or a delete, taken from the scripts themselves
+# take takes a script and a function name and defines that function, the sed program in a variable since bash 3.2 expands its braces inside "$(...)"
+take() {
+  local prog src
+  if grep -q "^$2() {.*}\$" "$here/$1"; then prog="/^$2() {.*}\$/p"; else prog="/^$2() {/,/^}/p"; fi
+  src=$(sed -n "$prog" "$here/$1")
+  eval "$src"
+}
+take aks.sh az_gone
+take aks.sh cluster_busy
+take gke.sh cluster_gone
+take gke.sh cluster_quiet
+take gke.sh cluster_ops
+# read by the functions taken above
+# shellcheck disable=SC2034
+account=shop rg=shop-rg name=shop-404 project=shop zone=us-central1-a
+az() { echo "$ERR" >&2; return 1; }
+gcloud() { echo "$ERR" >&2; return 1; }
+export E2E_CLI_DEADLINE=1
+ERR='ERROR: (ResourceNotFound) The Resource was not found.'
+expect "a resource Azure says doesnt exist is gone" az_gone shop-id
+ERR="ERROR: (SubscriptionNotFound) The subscription 'shop' could not be found."
+expect "a subscription az cant find isnt a resource gone" sh_not az_gone shop-id
+expect "a cluster that cant be read counts as busy" cluster_busy
+ERR="ERROR: (gcloud.container.clusters.describe) There was a problem refreshing your auth tokens, the config of shop-404 was not loaded"
+expect "a cluster whose name holds 404 isnt gone on another error" sh_not cluster_gone
+expect "operations that cant be listed arent quiet" sh_not cluster_quiet
+unset -f az gcloud take
+unset E2E_CLI_DEADLINE
 
 if ((fails > 0)); then
   say "$fails failed"

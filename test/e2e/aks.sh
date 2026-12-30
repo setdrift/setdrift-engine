@@ -76,12 +76,17 @@ e2e_fetch_inputs
 az_gone() {
   local err
   err=$(az resource show --subscription "$account" --ids "$1" --query id -o tsv 2>&1 >/dev/null) && return 1
-  grep -qiE 'notfound|not found|could not be found' <<<"$err"
+  grep -qE "$e2e_az_gone" <<<"$err"
 }
 
 # cluster_busy succeeds while the cluster is being created, updated or deleted, when Azure refuses a delete of it
 cluster_busy() {
-  [[ $(az aks show --subscription "$account" -g "$rg" -n "$name" --query provisioningState -o tsv 2>/dev/null) =~ ^(Creating|Updating|Upgrading|Scaling|Starting|Stopping|Deleting)$ ]]
+  local state rc=0
+  state=$(e2e_read "$e2e_az_gone" az aks show --subscription "$account" -g "$rg" -n "$name" --query provisioningState -o tsv) || rc=$?
+  ((rc != 3)) || return 1
+  # a cluster that cant be read counts as busy
+  ((rc == 0)) || return 0
+  [[ $state =~ ^(Creating|Updating|Upgrading|Scaling|Starting|Stopping|Deleting)$ ]]
 }
 
 # cluster_idle succeeds when no operation runs on the cluster, or it cant be read

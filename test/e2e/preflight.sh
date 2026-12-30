@@ -73,7 +73,8 @@ aks() {
     [[ $state == Registered ]] || problem "provider $ns is ${state:-unreadable}, the owner registers it: az provider register --namespace $ns"
   done
   # the subscription's policy allows only the sizes in its SetDrift allowed VM sizes assignment, so the run's size must be one of them
-  allowed=$(az policy assignment list --subscription "$sub" --query "[?displayName=='SetDrift allowed VM sizes'].parameters.allowedSizes.value[]" -o tsv 2>/dev/null || true)
+  allowed=$(e2e_read '' az policy assignment list --subscription "$sub" --query "[?displayName=='SetDrift allowed VM sizes'].parameters.allowedSizes.value[]" -o tsv) ||
+    problem "couldnt read the allowed VM sizes of the subscription"
   if [[ -n $allowed ]] && ! grep -qx "$size" <<<"$allowed"; then
     problem "$size isnt in the subscription's allowed VM sizes: $(tr '\n' ' ' <<<"$allowed")"
   fi
@@ -87,9 +88,11 @@ aks() {
   ok "Azure: regional vCPUs $used of $limit used, the run needs $((nodes * 2))"
   # leftovers from earlier runs, anything tagged with a run in the group, a run's node group or an article MC_ group
   local tagged groups
-  tagged=$(az resource list --subscription "$sub" -g setdrift-e2e-testing-rg --query "[?tags.\"setdrift-e2e-run\"].name" -o tsv 2>/dev/null || true)
+  tagged=$(e2e_read '' az resource list --subscription "$sub" -g setdrift-e2e-testing-rg --query "[?tags.\"setdrift-e2e-run\"].name" -o tsv) ||
+    problem "couldnt list setdrift-e2e-testing-rg, resources of an earlier run may be left and billing"
   [[ -z $tagged ]] || problem "resources of an earlier run are in setdrift-e2e-testing-rg: $(tr '\n' ' ' <<<"$tagged")"
-  groups=$(az group list --subscription "$sub" --query "[?starts_with(name, 'setdrift-e2e-node-') || starts_with(name, 'MC_setdrift-e2e-testing-rg')].name" -o tsv 2>/dev/null || true)
+  groups=$(e2e_read '' az group list --subscription "$sub" --query "[?starts_with(name, 'setdrift-e2e-node-') || starts_with(name, 'MC_setdrift-e2e-testing-rg')].name" -o tsv) ||
+    problem "couldnt list the groups, node resource groups of an earlier run may be left and billing"
   [[ -z $groups ]] || problem "node resource groups of an earlier run are left: $(tr '\n' ' ' <<<"$groups")"
   ok "Azure checked"
 }
@@ -104,8 +107,9 @@ gke() {
     problem "the GKE auth plugin isnt installed, run: gcloud components install gke-gcloud-auth-plugin"
   gcloud auth application-default print-access-token >/dev/null 2>&1 || problem "no application default credentials, run gcloud auth application-default login"
   # the trial runs at most 8 vCPUs at once, so the instances running now plus the run's nodes must fit
-  running=$(gcloud compute instances list --project "$project" --filter=status=RUNNING --format='value(machineType.basename())' 2>/dev/null |
-    awk '{ n = split($1, p, "-"); s += p[n] } END { print s + 0 }')
+  running=$(e2e_read '' gcloud compute instances list --project "$project" --filter=status=RUNNING --format='value(machineType.basename())') ||
+    problem "couldnt list the running instances of $project"
+  running=$(awk '{ n = split($1, p, "-"); s += p[n] } END { print s + 0 }' <<<"$running")
   ((running + nodes * 2 <= 8)) || problem "the trial's 8 running vCPUs: $running run now, the run needs $((nodes * 2))"
   # the regional CPU and address quota
   left=$(gcloud compute regions describe "${zone%-*}" --project "$project" --format=json 2>/dev/null |
@@ -114,13 +118,18 @@ gke() {
   ok "GCP: $running vCPUs running, the run needs $((nodes * 2))"
   # leftovers, an e2e cluster, an unattached claim disk, an e2e service account or any forwarding rule in the trial project
   local left_over
-  left_over=$(gcloud container clusters list --project "$project" --filter='name~^setdrift-e2e-gke' --format='value(name)' 2>/dev/null || true)
+  left_over=$(e2e_read '' gcloud container clusters list --project "$project" --filter='name~^setdrift-e2e-gke' --format='value(name)') ||
+    problem "couldnt list the clusters, GKE e2e clusters may be left and billing"
   [[ -z $left_over ]] || problem "GKE e2e clusters are left: $left_over"
-  left_over=$(gcloud compute disks list --project "$project" --filter='name~^pvc-' --format='value(name,users.len())' 2>/dev/null | awk '$2 == "" || $2 == 0 {print $1}')
+  left_over=$(e2e_read '' gcloud compute disks list --project "$project" --filter='name~^pvc-' --format='value(name,users.len())') ||
+    problem "couldnt list the disks, claim disks may be left and billing"
+  left_over=$(awk '$1 != "" && ($2 == "" || $2 == 0) {print $1}' <<<"$left_over")
   [[ -z $left_over ]] || problem "unattached claim disks are left: $(tr '\n' ' ' <<<"$left_over")"
-  left_over=$(gcloud iam service-accounts list --project "$project" --filter='email~^sd-e2e-' --format='value(email)' 2>/dev/null || true)
+  left_over=$(e2e_read '' gcloud iam service-accounts list --project "$project" --filter='email~^sd-e2e-' --format='value(email)') ||
+    problem "couldnt list the service accounts, e2e service accounts may be left"
   [[ -z $left_over ]] || problem "e2e service accounts are left: $(tr '\n' ' ' <<<"$left_over")"
-  left_over=$(gcloud compute forwarding-rules list --project "$project" --format='value(name)' 2>/dev/null || true)
+  left_over=$(e2e_read '' gcloud compute forwarding-rules list --project "$project" --format='value(name)') ||
+    problem "couldnt list the forwarding rules, load balancers may be left and billing"
   [[ -z $left_over ]] || problem "forwarding rules are left: $(tr '\n' ' ' <<<"$left_over")"
   ok "GCP checked"
 }
@@ -143,20 +152,25 @@ eks() {
   [[ $(aws cloudformation describe-stacks --region "$region" --stack-name setdrift-reaper --query 'Stacks[0].StackStatus' --output text 2>/dev/null) == *COMPLETE ]] ||
     problem "the EKS reaper isnt deployed in $region, run make e2e-setup"
   # each EKS stack takes a VPC and an Elastic IP, 5 of each per region by default
-  vpcs=$(aws ec2 describe-vpcs --region "$region" --query 'length(Vpcs)' --output text 2>/dev/null || echo 0)
-  eips=$(aws ec2 describe-addresses --region "$region" --query 'length(Addresses)' --output text 2>/dev/null || echo 0)
+  vpcs=$(e2e_read '' aws ec2 describe-vpcs --region "$region" --query 'length(Vpcs)' --output text) || { problem "couldnt count the VPCs of $region"; vpcs=0; }
+  eips=$(e2e_read '' aws ec2 describe-addresses --region "$region" --query 'length(Addresses)' --output text) || { problem "couldnt count the Elastic IPs of $region"; eips=0; }
   ((vpcs <= 3)) || problem "$vpcs VPCs in $region, a run with restore needs 2 of the 5 allowed"
   ((eips <= 3)) || problem "$eips Elastic IPs in $region, a run with restore needs 2 of the 5 allowed"
   ok "AWS: $vpcs VPCs and $eips Elastic IPs in $region"
   # leftovers, a failed stack, an unattached claim volume of an e2e cluster, or an EKS cluster security group with no cluster
-  left_over=$(aws cloudformation list-stacks --region "$region" --stack-status-filter DELETE_FAILED ROLLBACK_COMPLETE ROLLBACK_FAILED CREATE_FAILED \
-    --query "StackSummaries[?starts_with(StackName, 'setdrift-e2e') || starts_with(StackName, 'eksctl-setdrift')].StackName" --output text 2>/dev/null || true)
+  left_over=$(e2e_read '' aws cloudformation list-stacks --region "$region" --stack-status-filter DELETE_FAILED ROLLBACK_COMPLETE ROLLBACK_FAILED CREATE_FAILED \
+    --query "StackSummaries[?starts_with(StackName, 'setdrift-e2e') || starts_with(StackName, 'eksctl-setdrift')].StackName" --output text) ||
+    problem "couldnt list the stacks of $region, failed stacks may be left and billing"
   [[ -z $left_over || $left_over == None ]] || problem "failed stacks are left: $left_over"
-  left_over=$(aws ec2 describe-volumes --region "$region" --filters Name=status,Values=available --query 'Volumes[?Tags[?(Key==`KubernetesCluster` || Key==`eks:eks-cluster-name`) && starts_with(Value, `setdrift`)]].VolumeId' --output text 2>/dev/null || true)
+  left_over=$(e2e_read '' aws ec2 describe-volumes --region "$region" --filters Name=status,Values=available --query 'Volumes[?Tags[?(Key==`KubernetesCluster` || Key==`eks:eks-cluster-name`) && starts_with(Value, `setdrift`)]].VolumeId' --output text) ||
+    problem "couldnt list the volumes of $region, claim volumes may be left and billing"
   [[ -z $left_over || $left_over == None ]] || problem "unattached claim volumes are left: $left_over"
-  local clusters sg
-  clusters=$(aws eks list-clusters --region "$region" --query 'clusters' --output text 2>/dev/null || true)
-  for sg in $(aws ec2 describe-security-groups --region "$region" --filters 'Name=group-name,Values=eks-cluster-sg-setdrift*' --query 'SecurityGroups[].Tags[?Key==`aws:eks:cluster-name`].Value[]' --output text 2>/dev/null || true); do
+  local clusters sg groups_of
+  clusters=$(e2e_read '' aws eks list-clusters --region "$region" --query 'clusters' --output text) ||
+    problem "couldnt list the EKS clusters of $region, one may be left and billing"
+  groups_of=$(e2e_read '' aws ec2 describe-security-groups --region "$region" --filters 'Name=group-name,Values=eks-cluster-sg-setdrift*' --query 'SecurityGroups[].Tags[?Key==`aws:eks:cluster-name`].Value[]' --output text) ||
+    problem "couldnt list the security groups of $region, cluster security groups may be left"
+  for sg in $groups_of; do
     grep -qw "$sg" <<<"$clusters" || problem "the cluster security group of $sg is left with no cluster"
   done
   ok "AWS checked"

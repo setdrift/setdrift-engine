@@ -105,7 +105,7 @@ cloud_checks() {
 az_gone() {
   local err
   err=$(az resource show --subscription "$account" --ids "$1" --query id -o tsv 2>&1 >/dev/null) && return 1
-  grep -qiE 'notfound|not found|could not be found' <<<"$err"
+  grep -qE "$e2e_az_gone" <<<"$err"
 }
 
 # fixture_cleanup deletes the run's identity and its role assignments through the guard, and checks theyre gone

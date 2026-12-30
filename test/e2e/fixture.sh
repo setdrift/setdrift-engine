@@ -101,7 +101,8 @@ cleanup() {
       2) rc=1 ;;
       *) say "WARNING: some namespaces of run $run are still going" ;;
     esac
-    fx_record "$rec" 2>/dev/null || true
+    e2e_wait_until 120 "a record of what run $run made" fx_record "$rec" ||
+      { say "FAILED: couldn't record again what run $run made, so a cloud resource made since the first record may be left and billing"; rc=1; }
     # the cloud's own resources of the test, like its identity, which fixture-<cloud>.sh made
     fixture_cleanup || { say "WARNING: the cloud side of the test wasn't all removed"; rc=1; }
     # the cloud deletes a Service's load balancer within minutes of the Service, so the sweep waits for that before deleting any itself

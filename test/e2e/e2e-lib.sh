@@ -35,6 +35,16 @@ e2e_transient_aws='Throttling|RequestLimitExceeded|TooManyRequests|ServiceUnavai
 # a download of a pinned input, curl's 5xx, 429 and 408 answers and its network errors by exit code, and helm pull's, never a 404 or a bad digest
 e2e_transient_fetch='returned error: (5[0-9][0-9]|429|408)|curl: \((5|6|7|16|18|28|35|52|55|56|92)\)|failed to fetch|failed to download|could not download|5[0-9][0-9] [A-Z][a-z]+|TLS handshake timeout|connection reset|connection refused|i/o timeout|no such host|unexpected EOF|Client\.Timeout exceeded'
 
+# the errors that say a thing doesnt exist, each cloud's own code, never a bare "not found",
+# which a missing command, profile or subscription says too
+# read by the scripts that source this file
+# shellcheck disable=SC2034
+e2e_cfn_gone='Stack with id [^ ]+ does not exist'
+# shellcheck disable=SC2034
+e2e_az_gone='\((ResourceNotFound|ResourceGroupNotFound|ParentResourceNotFound|NotFound)\)|"code": ?"(ResourceNotFound|NotFound)"|Code: (ResourceNotFound|ResourceGroupNotFound|ParentResourceNotFound)'
+# shellcheck disable=SC2034
+e2e_gcp_gone='code=404|NOT_FOUND|Not found: projects/|The resource .* was not found'
+
 # the namespaces the fixtures make, which a fixture run renames sd-e2e-<run>-<name> so they are its own and easy to tell apart
 e2e_fixture_namespaces="sd-apps sd-ssa sd-imperative sd-flux sd-argo sd-helm sd-identity"
 
@@ -329,6 +339,36 @@ e2e_claims_bound() {
   done
 }
 
+# e2e_read takes a pattern of the errors that say the thing doesnt exist, empty for a list, and a command that reads a cloud
+# it prints what the read prints and returns 0, returns 3 when the cloud says the thing doesnt exist, and 1 when it cant be read,
+# so a failed read never passes as gone or as an empty list, any other error is tried again within e2e_deadline's limit,
+# except one no retry fixes, see e2e_fatal, and the last error is printed in full
+e2e_read() {
+  local gone=$1 end left pause=${E2E_RETRY_FIRST_PAUSE:-5} err out
+  shift
+  end=$(( $(date +%s) + ${E2E_CLI_DEADLINE:-120} ))
+  err=$(mktemp)
+  while :; do
+    left=$((end - $(date +%s)))
+    if out=$(E2E_CLI_DEADLINE=$((left > 0 ? left : 1)) e2e_deadline "$@" 2>"$err"); then
+      cat "$err" >&2
+      rm -f "$err"
+      [[ -z $out ]] || printf '%s\n' "$out"
+      return 0
+    fi
+    if [[ -n $gone ]] && grep -qE "$gone" "$err"; then
+      rm -f "$err"
+      return 3
+    fi
+    if grep -qiE "$e2e_fatal" "$err" || (( $(date +%s) + pause >= end )); then break; fi
+    sleep "$pause"
+    pause=$((pause * 2 > 30 ? 30 : pause * 2))
+  done
+  cat "$err" >&2
+  rm -f "$err"
+  return 1
+}
+
 # e2e_deadline takes a command and runs it with a wall-clock limit of E2E_CLI_DEADLINE seconds, 120 by default, so a hung cloud call
 # can't hold the run, the command fails when the limit cuts it, and it fails before running it when neither timeout nor gtimeout is there
 # timeout runs a program in a process of its own, so a shell function, which only a test's stand-in for a cloud CLI is, runs as it is
@@ -618,7 +658,7 @@ e2e_snapshot() {
 
 # e2e_claims_and_lbs takes a context and prints the PersistentVolumes and LoadBalancer Services still in the cluster, which hold cloud disks and load balancers
 e2e_claims_and_lbs() {
-  kubectl --context "$1" --request-timeout=20s get pv -o name
+  kubectl --context "$1" --request-timeout=20s get pv -o name || return 1
   kubectl --context "$1" --request-timeout=20s get services -A -o json | jq -r '.items[] | select(.spec.type == "LoadBalancer") | "service/\(.metadata.namespace)/\(.metadata.name)"'
 }
 

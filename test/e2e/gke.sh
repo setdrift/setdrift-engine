@@ -69,26 +69,30 @@ cluster_ops() {
   gcloud container operations list --project "$project" --zone "$zone" \
     --filter="status=RUNNING AND targetLink~/clusters/$name\$" --format='value(name)' 2>/dev/null
 }
-# cluster_quiet succeeds when no operation runs on the cluster
-cluster_quiet() { [[ -z $(cluster_ops) ]]; }
+# cluster_quiet succeeds when no operation runs on the cluster, a failed read isnt quiet
+cluster_quiet() {
+  local ops
+  ops=$(cluster_ops) || return 1
+  [[ -z $ops ]]
+}
 # cluster_gone succeeds when GKE says the cluster of the run doesnt exist, a failed read isnt gone
 cluster_gone() {
   local err
   err=$(gcloud container clusters describe "$name" --project "$project" --zone "$zone" --format='value(name)' 2>&1 >/dev/null) && return 1
-  grep -qiE 'not ?found|404' <<<"$err"
+  grep -qE "$e2e_gcp_gone" <<<"$err"
 }
 # disk_label is the cluster-id-gke-io label GKE puts on the disks the cluster's claims make, the base32 of the cluster's id, set after create
 disk_label=""
 # run_disks prints the disks in the zone with the cluster's label, never another cluster's, nothing before the label is known
 run_disks() {
   [[ -n $disk_label ]] || return 0
-  gcloud compute disks list --project "$project" --filter="zone:$zone AND labels.cluster-id-gke-io=$disk_label" --format='value(name)' 2>/dev/null
+  e2e_read '' gcloud compute disks list --project "$project" --filter="zone:$zone AND labels.cluster-id-gke-io=$disk_label" --format='value(name)'
 }
 # disk_gone takes a disk and succeeds when GKE says it doesnt exist
 disk_gone() {
   local err
   err=$(gcloud compute disks describe "$1" --project "$project" --zone "$zone" --format='value(name)' 2>&1 >/dev/null) && return 1
-  grep -qiE 'not ?found|404|was not found' <<<"$err"
+  grep -qE "$e2e_gcp_gone" <<<"$err"
 }
 # diag_cloud prints the GKE view of the cluster and its operations, for diag_dump
 diag_cloud() {
@@ -105,12 +109,12 @@ created=""
 # it writes diagnostics when a phase failed, keeps a cluster that showed ready up 15 minutes, snapshots it and drains its claims and load balancers before deleting
 # it runs however the run ends, so a failure or ctrl-c still leaves no cluster running, and every delete error shows
 cleanup() {
-  local rc=$? disks left="" tries=0
+  local rc=$? disks labeled left="" tries=0
   rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   # checking if the agent step ran, if so its port-forward stops and its Artifact Registry repository is deleted
   if declare -F agent_cleanup >/dev/null; then
-    agent_cleanup || true
+    agent_cleanup || left="$left"$'\n'"Artifact Registry repository $agent_repo"
   fi
   # checking if a phase failed on a live cluster, if so its diagnostics are written before anything changes
   if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
@@ -131,7 +135,8 @@ cleanup() {
     done
     cluster_gone || left="$left"$'\n'"cluster $name"
     # deleting the claim disks the cluster named and any labeled with the run, never another run's
-    disks=$(printf '%s\n%s\n' "$disks" "$(run_disks)" | sort -u | sed '/^$/d')
+    labeled=$(run_disks) || labeled=""
+    disks=$(printf '%s\n%s\n' "$disks" "$labeled" | sort -u | sed '/^$/d')
     if [[ -n $disks ]]; then
       say "deleting the claims' disks: $(echo "$disks" | tr '\n' ' ')"
       while IFS= read -r d; do
@@ -141,11 +146,18 @@ cleanup() {
           say "WARNING: disk $d was not deleted"
       done <<<"$disks"
     fi
-    [[ -z $(run_disks) ]] || left="$left"$'\n'"disks $(run_disks | tr '\n' ' ')"
+    if ! labeled=$(run_disks); then
+      left="$left"$'\n'"disks labeled cluster-id-gke-io=$disk_label, they couldn't be listed"
+    elif [[ -n $labeled ]]; then
+      left="$left"$'\n'"disks $(tr '\n' ' ' <<<"$labeled")"
+    fi
     # the internal load balancer parts the drain should have removed, made during the run, named here if any are left
     local lb
-    lb=$(gcloud compute forwarding-rules list --project "$project" --filter="creationTimestamp>=$(date -u -r "$started" +%Y-%m-%dT%H:%M:%SZ)" --format='value(name)' 2>/dev/null || true)
-    [[ -z $lb ]] || left="$left"$'\n'"forwarding rules $lb"
+    if ! lb=$(e2e_read '' gcloud compute forwarding-rules list --project "$project" --filter="creationTimestamp>=$(date -u -r "$started" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$started" +%Y-%m-%dT%H:%M:%SZ)" --format='value(name)'); then
+      left="$left"$'\n'"forwarding rules made during the run, they couldn't be listed"
+    elif [[ -n $lb ]]; then
+      left="$left"$'\n'"forwarding rules $lb"
+    fi
   fi
   # the project bindings and Google service account of the test identity outlive the cluster, so theyre removed here
   # checking if before_export made a test identity, if so its bindings and account are removed, each error shown
@@ -175,7 +187,11 @@ cleanup() {
   exit "$rc"
 }
 # gsa_gone succeeds when IAM no longer lists the test account
-gsa_gone() { ! grep -qx "$gsa" <<<"$(gcloud iam service-accounts list --project "$project" --format='value(email)' 2>/dev/null)"; }
+gsa_gone() {
+  local out
+  out=$(e2e_read '' gcloud iam service-accounts list --project "$project" --format='value(email)') || return 1
+  ! grep -qx "$gsa" <<<"$out"
+}
 # running cleanup on exit, ctrl-c or termination
 e2e_traps cleanup
 

@@ -53,11 +53,17 @@ checked=""
 
 # snapshot_done takes a snapshot id and succeeds once it is no longer pending, since a pending snapshot cant be deleted
 snapshot_done() {
-  [[ $(aws ec2 describe-snapshots --region "$region" --snapshot-ids "$1" --query 'Snapshots[0].State' --output text 2>/dev/null) != pending ]]
+  local state rc=0
+  state=$(e2e_read 'InvalidSnapshot\.NotFound' aws ec2 describe-snapshots --region "$region" --snapshot-ids "$1" --query 'Snapshots[0].State' --output text) || rc=$?
+  ((rc != 3)) || return 0
+  ((rc == 0)) && [[ $state != pending ]]
 }
 # target_settled succeeds when the target's stack isnt in the middle of an operation, so it can be torn down
 target_settled() {
-  [[ $(aws cloudformation describe-stacks --region "$region" --stack-name "$target_cluster" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo NONE) != *_IN_PROGRESS ]]
+  local state rc=0
+  state=$(e2e_read "$e2e_cfn_gone" aws cloudformation describe-stacks --region "$region" --stack-name "$target_cluster" --query 'Stacks[0].StackStatus' --output text) || rc=$?
+  ((rc != 3)) || return 0
+  ((rc == 0)) && [[ $state != *_IN_PROGRESS ]]
 }
 
 # cleanup runs however the run ends, it gives the source's volumes their reclaim policy back and deletes the remote secrets and snapshots the run made

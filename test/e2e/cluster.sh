@@ -40,15 +40,36 @@ say() { printf '%s\n' "$*" >&2; }
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
 
-# stack_status takes a stack name and prints its CloudFormation status, NONE when the stack doesnt exist
-stack_status() {
-  aws cloudformation describe-stacks --stack-name "$1" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo NONE
+# read_stack takes a stack name and a query and prints what describe-stacks gives, returning 3 when the stack doesnt exist
+# and 1 when it cant be read, see e2e_read, env runs the aws cli itself, so it has a deadline
+read_stack() {
+  e2e_read "$e2e_cfn_gone" env aws --region "$region" cloudformation describe-stacks --stack-name "$1" --query "$2" --output text
 }
 
-# reaper_output takes an output key of the reaper stack and prints its value, the role or function the commands below need
+# stack_status takes a stack name and prints its CloudFormation status, NONE when the stack doesnt exist, and fails when it cant be read
+stack_status() {
+  local out rc=0
+  out=$(read_stack "$1" 'Stacks[0].StackStatus') || rc=$?
+  case $rc in
+    0) echo "$out" ;;
+    3) echo NONE ;;
+    *) return 1 ;;
+  esac
+}
+
+# reaper_output takes an output key of the reaper stack and prints its value, the role or function the commands below need,
+# nothing when the reaper isnt deployed, and fails when it cant be read
 reaper_output() {
-  aws cloudformation describe-stacks --stack-name "$reaper_stack" \
-    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text 2>/dev/null
+  local rc=0
+  read_stack "$reaper_stack" "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" || rc=$?
+  ((rc == 0 || rc == 3))
+}
+
+# unread takes a stack name, says it couldnt be read and what may be left, and exits 1
+unread() {
+  say "FAILED: couldn't read the stack $1 in $region, so nothing is done; $cluster, its nodes, load balancers and volumes may still be there and billing"
+  say "check: aws cloudformation describe-stacks --region $region --stack-name $1"
+  exit 1
 }
 
 # touch_cluster records the current time in the SSM parameter of the cluster, which the reaper reads as its last use
@@ -80,7 +101,7 @@ setup() {
 # up starts creating the cluster stack in the background and returns at once, so other work can go on while it builds
 up() {
   local role status
-  role=$(reaper_output ClusterStackRoleArn)
+  role=$(reaper_output ClusterStackRoleArn) || unread "$reaper_stack"
   # checking if the reaper is deployed, if not up stops, since the cluster stack is created with the role of the reaper
   if [[ -z $role || $role == None ]]; then
     say "The reaper is not deployed in $region; run: $0 setup"
@@ -88,7 +109,7 @@ up() {
   fi
   # checking the state of the stack, a cluster that is up or on its way is touched and left alone
   # a stack that is gone or failed is created again, and any other state stops up
-  status=$(stack_status "$cluster")
+  status=$(stack_status "$cluster") || unread "$cluster"
   case $status in
     CREATE_COMPLETE | UPDATE_COMPLETE | UPDATE_ROLLBACK_COMPLETE)
       touch_cluster; say "$cluster is up ($status)"; return ;;
@@ -106,10 +127,15 @@ up() {
   # the pid is kept so wait_ready can tell if the background deploy is still running
   nohup bash -c '
     set -e
+    say() { printf "%s\n" "$*" >&2; }
+    source "$7/e2e-lib.sh"
     while true; do
-      s=$(aws --region "$1" cloudformation describe-stacks --stack-name "$2" --query "Stacks[0].StackStatus" --output text 2>/dev/null || echo NONE)
+      rc=0
+      s=$(e2e_read "$e2e_cfn_gone" env aws --region "$1" cloudformation describe-stacks --stack-name "$2" --query "Stacks[0].StackStatus" --output text) || rc=$?
+      ((rc != 3)) || break
+      ((rc == 0)) || { say "FAILED: could not read the stack $2 in $1, so it is not created, it may still be there and billing"; exit 1; }
       case $s in
-        NONE|DELETE_COMPLETE) break ;;
+        DELETE_COMPLETE) break ;;
         ROLLBACK_COMPLETE|DELETE_FAILED) aws --region "$1" cloudformation delete-stack --stack-name "$2" --role-arn "$4" ;;
       esac
       echo "waiting for the previous $2 to be deleted ($s)"; sleep 30
@@ -117,7 +143,7 @@ up() {
     aws --region "$1" cloudformation deploy --stack-name "$2" --template-file "$3" \
       --capabilities CAPABILITY_IAM --role-arn "$4" \
       --parameter-overrides ClusterName="$2" KubernetesVersion="$5" AdminPrincipalArn="$6"
-  ' _ "$region" "$cluster" "$here/eks-cluster.yaml" "$role" "$version" "$admin" >"$log" 2>&1 &
+  ' _ "$region" "$cluster" "$here/eks-cluster.yaml" "$role" "$version" "$admin" "$here" >"$log" 2>&1 &
   echo $! >"$pidfile"
   disown
 }
@@ -132,7 +158,7 @@ wait_ready() {
       say "$cluster is still $status after 45 minutes; see $log"
       exit 1
     fi
-    status=$(stack_status "$cluster")
+    status=$(stack_status "$cluster") || unread "$cluster"
     case $status in
       CREATE_COMPLETE | UPDATE_COMPLETE | UPDATE_ROLLBACK_COMPLETE) break ;;
       *_IN_PROGRESS) ;;
@@ -160,7 +186,7 @@ wait_ready() {
 # status prints the state of the stack, when it was last used and when the reaper tears it down, and the state of the reaper
 status() {
   local s last
-  s=$(stack_status "$cluster")
+  s=$(stack_status "$cluster") || s="unknown, it couldn't be read"
   echo "stack $cluster: $s"
   last=$(aws ssm get-parameter --name "$param" --query Parameter.Value --output text 2>/dev/null || true)
   # checking if a last use is recorded and the stack exists, if so its age is shown
@@ -169,24 +195,30 @@ status() {
     local age=$(( ($(date -u +%s) - $(date -u -j -f %Y-%m-%dT%H:%M:%S "${last%+00:00}" +%s 2>/dev/null || date -u -d "$last" +%s)) / 60 ))
     echo "last used $last ($age min ago); torn down after $idle min idle (checked every 15 min)"
   fi
-  echo "reaper: $(stack_status "$reaper_stack")"
+  s=$(stack_status "$reaper_stack") || s="unknown, it couldn't be read"
+  echo "reaper: $s"
 }
 
 # down asks the reaper to delete the cluster now, and the reaper also cleans up what its controllers made outside CloudFormation
 # it then waits for the stack to be gone and deletes the claims' volumes itself, rather than leave them to the reaper's next pass
 down() {
-  local fn
-  fn=$(reaper_output ReaperFunction)
+  local fn s
+  fn=$(reaper_output ReaperFunction) || unread "$reaper_stack"
   # checking if the reaper is deployed, if not down stops
   [[ -n $fn && $fn != None ]] || { say "The reaper is not deployed; run: $0 setup"; exit 1; }
   aws lambda invoke --function-name "$fn" --cli-binary-format raw-in-base64-out \
     --payload "{\"force\":\"$cluster\"}" /dev/stdout >/dev/null
   say "Deleting $cluster; \`$0 status\` shows progress"
-  wait_gone "$cluster" || return 0
+  wait_gone "$cluster" || return 1
   # the run's restore cluster, made by restore.sh, has its own stack, its volumes go once that stack is gone too
   local rc=0
   claim_volumes "$cluster" || rc=1
-  if [[ $(stack_status "$cluster-restore") == NONE ]]; then claim_volumes "$cluster-restore" || rc=1; fi
+  if ! s=$(stack_status "$cluster-restore"); then
+    say "WARNING: couldn't read the stack $cluster-restore, so it and its volumes may be left and billing"
+    rc=1
+  elif [[ $s == NONE ]]; then
+    claim_volumes "$cluster-restore" || rc=1
+  fi
   return "$rc"
 }
 
@@ -194,7 +226,9 @@ down() {
 wait_gone() {
   local s deadline=$(( $(date +%s) + 1800 ))
   # checking the stack every 20 seconds until its gone, its deletion failed or the time is up
-  while s=$(stack_status "$1"); [[ $s != NONE ]]; do
+  while :; do
+    s=$(stack_status "$1") || { say "FAILED: couldn't read the stack $1 in $region, so it, its volumes and load balancers may be left and billing"; return 1; }
+    [[ $s != NONE ]] || break
     if [[ $s == DELETE_FAILED || $(date +%s) -gt $deadline ]]; then
       say "WARNING: $1 is $s; its volumes are left for the reaper's next pass"
       return 1
@@ -209,7 +243,7 @@ wait_gone() {
 claim_volumes() {
   local key ids id rc=0
   for key in KubernetesCluster eks:eks-cluster-name; do
-    ids=$(aws ec2 describe-volumes --filters Name=status,Values=available "Name=tag:$key,Values=$1" \
+    ids=$(e2e_read '' env aws --region "$region" ec2 describe-volumes --filters Name=status,Values=available "Name=tag:$key,Values=$1" \
       --query 'Volumes[].VolumeId' --output text) ||
       { say "WARNING: couldn't list $1's volumes tagged $key; the reaper retries them"; rc=1; continue; }
     # deleting each, printing it first so the run's log says what went

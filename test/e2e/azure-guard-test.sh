@@ -671,6 +671,12 @@ fi
 
 say "deletes the stand-in az logged, none of them made:"
 sed 's/^/    az /' "$log" >&2
+# a subscription az cant find isnt a resource gone, so the delete guard refuses
+if (
+  az() { echo "ERROR: (SubscriptionNotFound) The subscription could not be found." >&2; return 1; }
+  ! guard_owned "$mi/shop" >/dev/null 2>&1
+); then say "ok: a failed read isnt a resource gone"; else say "FAILED: a failed read isnt a resource gone"; fails=$((fails + 1)); fi
+
 [[ $fails == 0 ]] || { say "$fails cases failed"; exit 1; }
 say "all cases passed"
 e2e_done=1

@@ -352,7 +352,7 @@ fx_clean_cluster() {
     e2e_wait_until 300 "the run's namespaces gone" fx_no_namespaces || gone=0
   fi
   # the run's cluster-wide objects, its CRDs last, which takes the custom resources of the run with them
-  objs=$(fx_labeled cluster) || objs=""
+  objs=$(fx_labeled cluster) || { say "WARNING: couldn't list the run's cluster-wide objects, none is deleted here, the end check lists what stays"; objs=""; }
   for pass in other crds; do
     while read -r t n; do
       [[ -n $t ]] || continue
@@ -424,10 +424,11 @@ fx_helm_left() {
 
 # fx_none_left_of takes lines of type namespace/name and succeeds when none of them exists
 fx_none_left_of() {
-  local t n
+  local t n out
   while read -r t n; do
     [[ -n $t ]] || continue
-    [[ -z $(kc -n "${n%%/*}" get "$t" "${n#*/}" --ignore-not-found -o name) ]] || return 1
+    out=$(kc -n "${n%%/*}" get "$t" "${n#*/}" --ignore-not-found -o name) || return 1
+    [[ -z $out ]] || return 1
   done <<<"$1"
 }
 

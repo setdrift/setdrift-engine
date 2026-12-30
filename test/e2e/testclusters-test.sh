@@ -495,6 +495,20 @@ reset
 check "E2E_NOT_STUDIO=1 lets up start on another host, with a warning" \
   bash -c 'out=$(FAKE_HOST=laptop E2E_NOT_STUDIO=1 FAKE_AWS=$(printf "ACTIVE\t0") FAKE_NODES=3 "$0" up aws fixture 2>&1) && grep -q "WARNING: up aws fixture on laptop, not the Studio" <<<"$out"' "$t"
 
+# a failed read never turns into "off": not a node list, not a profile the aws cli cant find
+reset
+check "the backstop fails a scale whose nodes dont go, as the script has set -e off there" \
+  bash -c 'src=$(sed -n "/^down_scaled() {/,/^}/p;/^still_billing() /p" "$0")
+    say() { echo "$*" >&2; }; check_login() { :; }; cluster_of() { echo shop; }; kubeconfig() { :; }; settled() { :; }; nodes_gone() { return 1; }
+    show() { echo "ACTIVE 3"; }; scale() { :; }; unstamp() { echo unstamped; }; e2e_wait_until() { shift 2; "$@"; }
+    eval "$src"; mode=fixture cloud=aws np=ng; rc=0; out=$(down_scaled 2>&1) || rc=$?; ((rc != 0)) && ! grep -qE "unstamped|has 0 nodes" <<<"$out"' "$t"
+check "auto nodes that cant be listed arent gone" \
+  bash -c 'if grep -q "^auto_nodes_gone() {.*}\$" "$0"; then p="/^auto_nodes_gone() /p"; else p="/^auto_nodes_gone() {/,/^}/p"; fi
+    src=$(sed -n "$p" "$0"); eval "$src"; kc() { return 1; }; pool=shop; ! auto_nodes_gone' "$t"
+check "a profile the aws cli cant find doesnt make a cluster missing" \
+  bash -c 'source "$1"; p="/^show() {/,/^}/p"; src=$(sed -n "$p" "$0"); eval "$src"; cloud=aws
+    read_state() { echo "The config profile (setdrift) could not be found" >&2; return 255; }; ! show shop >/dev/null 2>&1' "$t" "$here/e2e-lib.sh"
+
 ((fails == 0)) || { echo "$fails failed"; exit 1; }
 echo "testclusters-test: ok"
 e2e_done=1

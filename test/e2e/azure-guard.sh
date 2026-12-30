@@ -108,7 +108,7 @@ guard_owned() {
   err=$(mktemp)
   # reading the run tag of the resource, a resource that isnt there is gone, any other failure is refused
   if ! tag=$(az resource show --subscription "$account" --ids "$id" --query 'tags."setdrift-e2e-run"' -o tsv 2>"$err"); then
-    if grep -qiE 'notfound|not found|could not be found' "$err"; then
+    if grep -qE "$e2e_az_gone" "$err"; then
       rm -f "$err"
       echo gone
       return 0
@@ -250,7 +250,7 @@ guard_fixture_owned() {
   fi
   err=$(mktemp)
   if ! tags=$(az resource show --subscription "$account" --ids "$id" --query tags -o json 2>"$err"); then
-    if grep -qiE 'notfound|not found|could not be found' "$err"; then
+    if grep -qE "$e2e_az_gone" "$err"; then
       rm -f "$err"
       echo gone
       return 0
@@ -377,7 +377,7 @@ guard_nsg_strip() {
   err=$(mktemp)
   # reading the rule and its etag again just before the change
   if ! out=$(az rest --method get --url "$rule_url" 2>"$err"); then
-    if grep -qiE 'notfound|not found|could not be found' "$err"; then
+    if grep -qE "$e2e_az_gone" "$err"; then
       rm -f "$err"
       echo gone
       return 0
@@ -449,7 +449,7 @@ guard_lb_part_strip() {
   err=$(mktemp)
   # reading the load balancer and its etag again just before the change
   if ! out=$(az rest --method get --url "$lb_url" 2>"$err"); then
-    if grep -qiE 'notfound|not found|could not be found' "$err"; then
+    if grep -qE "$e2e_az_gone" "$err"; then
       rm -f "$err"
       echo gone
       return 0
@@ -543,7 +543,7 @@ guard_delete() {
     err=$(mktemp)
     # reading what manages the group, a group that isnt there is gone, any other failure is refused
     if ! managed=$(az group show --subscription "$account" --name "$target" --query managedBy -o tsv 2>"$err"); then
-      if grep -qiE 'notfound|not found|could not be found' "$err"; then
+      if grep -qE "$e2e_az_gone" "$err"; then
         rm -f "$err"
         say "already gone: $target"
         return 0
@@ -683,7 +683,7 @@ guard_gt_locked() {
 }
 
 # guard_gt_gone takes az's error file and says whether it names a resource that isnt there
-guard_gt_gone() { grep -qiE 'notfound|not found|could not be found' "$1"; }
+guard_gt_gone() { grep -qE "$e2e_az_gone" "$1"; }
 
 # guard_gt_fixture prints the subscription id and the node resource group of the fixture, read from the cluster itself, see guard_node_rg_proof
 guard_gt_fixture() {

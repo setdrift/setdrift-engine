@@ -209,7 +209,7 @@ show() {
     return 0
   fi
   # checking if the cluster isnt there, if so its missing, any other failure stops the script
-  if grep -qiE 'ResourceNotFound|was not found|could not be found|No cluster found|No node group found|NOT_FOUND' "$err"; then
+  if grep -qE "$e2e_az_gone|$e2e_gcp_gone|\(ResourceNotFoundException\)|No cluster found|No node group found" "$err"; then
     rm -f "$err"
     echo "missing missing"
     return 0
@@ -408,23 +408,27 @@ up_scaled() {
   say "$name is up, $(kc get nodes --no-headers | wc -l | tr -d ' ') nodes Ready, KUBECONFIG=$(kubefile "$mode")"
 }
 
+# still_billing takes a cluster and says it couldnt be turned off or confirmed off
+still_billing() { say "FAILED: $1 isn't confirmed off, its nodes may still be billing"; }
+
 # down_scaled takes the mode in $mode and turns its aws or gcp cluster off, scaling its nodes to 0 and waiting for them to go
 down_scaled() {
   local name s
   name=$(cluster_of "$mode")
   check_login || exit 1
-  s=$(show "$name")
+  s=$(show "$name") || { still_billing "$name"; return 1; }
   [[ $s == "missing missing" ]] && { say "$name doesn't exist on $cloud"; return 0; }
-  e2e_wait_until 1800 "$name settled" settled "$name"
-  s=$(show "$name")
+  # each step returns on a failure itself, since the backstop calls down with set -e off
+  e2e_wait_until 1800 "$name settled" settled "$name" || { still_billing "$name"; return 1; }
+  s=$(show "$name") || { still_billing "$name"; return 1; }
   if ((${s#* } == 0)); then
     say "$np of $name is already at 0 nodes"
   else
     say "scaling $np of $name to 0 nodes"
-    scale "$name" 0
+    scale "$name" 0 || { still_billing "$name"; return 1; }
   fi
-  kubeconfig "$mode" >/dev/null
-  e2e_wait_until 900 "every node of $name gone" nodes_gone
+  kubeconfig "$mode" >/dev/null || { still_billing "$name"; return 1; }
+  e2e_wait_until 900 "every node of $name gone" nodes_gone || { still_billing "$name"; return 1; }
   unstamp "$mode"
   say "$name has 0 nodes, its control plane stays on"
 }
@@ -627,7 +631,8 @@ empty_fixture() {
   # 2 is a cleanup that deleted nothing, or no namespace, without a record of what the run made
   ((crc != 2)) || { say "FAILED: run $E2E_FIXTURE_RUN couldn't be recorded, so its namespaces stay, see above"; exit 1; }
   ((crc == 0)) || say "WARNING: some namespaces of run $E2E_FIXTURE_RUN are still going"
-  fx_record "$rec" 2>/dev/null || true
+  local unrecorded=0
+  e2e_wait_until 120 "a record of what run $E2E_FIXTURE_RUN made" fx_record "$rec" || unrecorded=1
   if [[ $cloud == azure ]]; then
     fixture_uids=$(fx_uids "$rec" | tr '\n' ' ')
     fixture_ips=$(fx_ips "$rec" | tr '\n' ' ')
@@ -661,11 +666,16 @@ empty_fixture() {
   fi
   # on Azure the fixture's node resource group must match what the run found at its start, nothing gone, changed or left over
   if [[ $cloud == azure ]]; then fx_azure_verify "$rec" || exit 1; fi
+  ((unrecorded == 0)) || { say "FAILED: couldn't record again what run $E2E_FIXTURE_RUN made, so a cloud resource made since the first record may be left and billing"; exit 1; }
   say "$name is empty of run $E2E_FIXTURE_RUN: none of its namespaces, objects, volumes or cloud resources left"
 }
 
 # auto_nodes_gone succeeds when no node of the auto NodePool is left
-auto_nodes_gone() { [[ -z $(kc get nodes -l "karpenter.sh/nodepool=$pool" -o name 2>/dev/null) ]]; }
+auto_nodes_gone() {
+  local out
+  out=$(kc get nodes -l "karpenter.sh/nodepool=$pool" -o name 2>/dev/null) || return 1
+  [[ -z $out ]]
+}
 
 # down takes a mode and turns its cluster off
 # std stops, control plane and nodes, auto caps its NodePool at 0 and waits for its nodes to go, since AKS cant stop it
@@ -675,27 +685,27 @@ down() {
   [[ $mode == fixture ]] && { say "$fixture_name always runs, down leaves it on"; return 0; }
   name=$(cluster_of "$mode")
   check_subscription || exit 1
-  s=$(show "$name")
+  s=$(show "$name") || { still_billing "$name"; return 1; }
   [[ $s == "missing missing" ]] && { say "$name doesn't exist"; return 0; }
   if [[ $mode == std ]]; then
-    e2e_wait_until 1800 "$name settled" settled "$name"
-    s=$(show "$name")
+    e2e_wait_until 1800 "$name settled" settled "$name" || { still_billing "$name"; return 1; }
+    s=$(show "$name") || { still_billing "$name"; return 1; }
     if [[ ${s%% *} == Stopped ]]; then
       say "$name is already stopped"
     else
       say "stopping $name"
-      retry az 2400 -- az_aks stop -n "$name" --output none
+      retry az 2400 -- az_aks stop -n "$name" --output none || { still_billing "$name"; return 1; }
     fi
     unstamp "$mode"
     say "$name is stopped, its egress IP, load balancer and disks stay"
     return 0
   fi
-  kubeconfig "$mode" >/dev/null
+  kubeconfig "$mode" >/dev/null || { still_billing "$name"; return 1; }
   say "capping NodePool $pool on $name at 0, so its nodes go"
-  auto_pool "" 0 | retry kube 300 -- kc apply -f - >/dev/null
+  auto_pool "" 0 | retry kube 300 -- kc apply -f - >/dev/null || { still_billing "$name"; return 1; }
   # deleting its node claims drains and removes the nodes now, instead of waiting for NAP to find them empty
   retry kube 120 -- kc delete nodeclaims -l "karpenter.sh/nodepool=$pool" --wait=false >/dev/null || true
-  e2e_wait_until 900 "the nodes of $pool on $name gone" auto_nodes_gone
+  e2e_wait_until 900 "the nodes of $pool on $name gone" auto_nodes_gone || { still_billing "$name"; return 1; }
   say "$name has none of its own nodes left; its control plane and AKS's system nodes stay on, AKS Automatic can't be stopped"
 }
 
@@ -792,7 +802,7 @@ backstop() {
     [[ -z $only || $c == "$only" ]] || continue
     case $power in
       up) ;;
-      unknown) say "$c $m: its state can't be read, left alone"; continue ;;
+      unknown) say "$c $m: its state can't be read, left alone, it may be on and billing"; continue ;;
       *) continue ;;
     esac
     if [[ -z $age ]]; then
