@@ -136,7 +136,7 @@ func Gate(in GateInput) []string {
 		}
 		for _, e := range w.Evidence {
 			if err := CheckEvidence(e, in.Now); err != nil {
-				out = append(out, by+": "+Why(err))
+				out = append(out, by+": "+Why("checking the evidence", err))
 				continue
 			}
 			if d := EvidenceDate(e); !d.IsZero() && in.Now.Sub(d) > WaiverMaxAge {
@@ -260,7 +260,7 @@ func gateRows(cases []*Case) []string {
 	for _, r := range Rows {
 		for _, e := range r.Evidence {
 			if err := CheckEvidence(e, time.Now()); err != nil {
-				out = append(out, fmt.Sprintf("row %s %s %s=%s: %v", r.Probe, r.Cloud, r.Field, r.Meaning, Why(err)))
+				out = append(out, fmt.Sprintf("row %s %s %s=%s: %v", r.Probe, r.Cloud, r.Field, r.Meaning, Why("checking the evidence", err)))
 			}
 		}
 		if len(r.Evidence) == 0 {
@@ -361,10 +361,10 @@ func ReadCatalogChecks(p string) ([]CatalogCheck, error) {
 func readYAML(p string, v any) error {
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return err
+		return Within(err, "reading %s", p)
 	}
 	if err := yaml.UnmarshalStrict(b, v); err != nil {
-		return fmt.Errorf("%s: %w", p, err)
+		return Within(err, "decoding %s", p)
 	}
 	return nil
 }

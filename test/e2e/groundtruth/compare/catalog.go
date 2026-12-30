@@ -65,7 +65,7 @@ func CatalogCompare(c Claims, a Answers) []Result {
 		got, err := instanceShape(ic.Cloud, a.Instances[ic.Cloud+"/"+ic.Name])
 		r.Target = got
 		if err != nil {
-			out = append(out, fail(r, Why(err)))
+			out = append(out, fail(r, Why("reading the instance shape", err)))
 			continue
 		}
 		if d := shapeDiffer(ic, got); d != "" {
@@ -94,7 +94,7 @@ func CatalogCompare(c Claims, a Answers) []Result {
 // instanceShape takes a cloud and its describe answer and gives back vcpu, memoryGi and arch, as amd64 or arm64
 func instanceShape(cloud string, raw json.RawMessage) (map[string]string, error) {
 	if len(raw) == 0 {
-		return nil, fmt.Errorf("the %s catalog didnt answer", cloud)
+		return nil, Faultf("the %s catalog didnt answer", NameOf(cloud))
 	}
 	switch cloud {
 	case "aws":
@@ -106,7 +106,7 @@ func instanceShape(cloud string, raw json.RawMessage) (map[string]string, error)
 			}
 		}
 		if err := json.Unmarshal(raw, &v); err != nil || len(v.InstanceTypes) != 1 {
-			return nil, fmt.Errorf("aws answer isnt one instance type")
+			return nil, Faultf("aws answer isnt one instance type")
 		}
 		t := v.InstanceTypes[0]
 		arch := "amd64"
@@ -121,7 +121,7 @@ func instanceShape(cloud string, raw json.RawMessage) (map[string]string, error)
 			Capabilities []struct{ Name, Value string } `json:"capabilities"`
 		}
 		if err := json.Unmarshal(raw, &v); err != nil || len(v) == 0 {
-			return nil, fmt.Errorf("azure answer isnt a VM size")
+			return nil, Faultf("azure answer isnt a VM size")
 		}
 		out := map[string]string{"arch": "amd64"}
 		for _, c := range v[0].Capabilities {
@@ -144,7 +144,7 @@ func instanceShape(cloud string, raw json.RawMessage) (map[string]string, error)
 			Architecture string  `json:"architecture"`
 		}
 		if err := json.Unmarshal(raw, &v); err != nil {
-			return nil, fmt.Errorf("gcp answer isnt a machine type")
+			return nil, Faultf("gcp answer isnt a machine type")
 		}
 		out := map[string]string{"vcpu": strconv.Itoa(v.GuestCpus), "memoryGi": fmt.Sprint(v.MemoryMb / 1024)}
 		switch strings.ToUpper(v.Architecture) {
@@ -155,7 +155,7 @@ func instanceShape(cloud string, raw json.RawMessage) (map[string]string, error)
 		}
 		return out, nil
 	}
-	return nil, fmt.Errorf("cloud %q", cloud)
+	return nil, Faultf("cloud %s isnt aws, azure or gcp", NameOf(cloud))
 }
 
 // shapeDiffer takes a claim and the catalog's shape and says what differs, memory within 3 percent, arch only where the catalog says one
