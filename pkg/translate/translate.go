@@ -585,6 +585,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 			r.Equivalents = append(r.Equivalents, identity.Map(rep, tgt.Cloud, m))
 		}
 	}
+	// invoking hideKeys last, once everything is said, so no key that looks like a secret is shown, its defined in hidekeys.go
+	hideKeys(r, append(append(slices.Clone(objs), src.Held...), r.Added...))
 	return r, nil
 }
 

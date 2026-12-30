@@ -3,6 +3,7 @@
 package capability
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -217,6 +218,22 @@ func TestTaintMeaning(t *testing.T) {
 		if got := m.TaintMeaning(taint); got != want {
 			t.Errorf("%s: got %q, want %q", taint, got, want)
 		}
+	}
+}
+
+// check that a reason names a key that looks like a secret by its stand-in, two apart, verify and diff print these reasons
+func TestMisfitsHideKeys(t *testing.T) {
+	// two random-looking, made-up key parts
+	const a, b = "Zq8xT2vLm9Rk4Wc7Np3Hb6Yd", "Wc7Np3Hb6YdZq8xT2vLm9Rk4"
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ann := map[string]any{"eks.amazonaws.com/" + a: "on", "eks.amazonaws.com/" + b: "on"}
+	o := Object{Ref: "ServiceAccount shop/web", Kind: "ServiceAccount", Content: map[string]any{"metadata": map[string]any{"name": "web", "annotations": ann}}}
+	got := fmt.Sprint(m.Misfits([]Object{o}, platform.GKE))
+	if strings.Contains(got, a) || strings.Contains(got, b) || !strings.Contains(got, "redacted-key belongs") || !strings.Contains(got, "redacted-key-2 belongs") {
+		t.Errorf("want two stand-ins, got %s", got)
 	}
 }
 
