@@ -95,6 +95,10 @@ enum UnreadReason {
   // couldn't read its group, as with an aggregated API like metrics.k8s.io
   // whose server is down
   UNREAD_REASON_API_UNAVAILABLE = 6;
+  // the list wasn't tried there: a type the cluster refused across
+  // namespaces is tried namespace by namespace only up to a limit, so
+  // whether it's allowed there is unknown, never a refusal
+  UNREAD_REASON_NOT_TRIED = 7;
 }
 
 // A type a capture listed.

@@ -59,6 +59,7 @@ var kinds = map[string]Kind{
 	"DISCOVERY_BAD_KIND":          {Class: Incomplete},
 	"LIST_FAILED":                 {Class: Incomplete, Error: "%s couldn't be listed"},
 	"LIST_DENIED":                 {Class: Incomplete},
+	"LIST_NOT_TRIED":              {Class: Incomplete},
 	"HYDRATE_FAILED":              {Class: Incomplete, Error: "%s couldn't be read in full"},
 	"NAMESPACE_GET_FAILED":        {Class: Incomplete, Error: "%s couldn't be read"},
 	"NAMESPACE_SCOPED_ACCESS":     {Class: Incomplete},

@@ -33,6 +33,7 @@ Every snapshot records each type it couldn't read and why, in `scope.unread` (se
 | `UNREAD_REASON_API_UNAVAILABLE` | The API server answered 503, or discovery couldn't read the type's API group, as with an aggregated API like `metrics.k8s.io` whose server is down | Leaves it out of both sides |
 | `UNREAD_REASON_EXCLUDED` | The capture's settings left it out, like the agent's `exclude.kinds` and `exclude.namespaces` | Leaves it out of both sides |
 | `UNREAD_REASON_BY_DESIGN` | The capture never reads it, like Secrets for the [agent](../../agent/index.md), which has no permission on them | Leaves it out of both sides |
+| `UNREAD_REASON_NOT_TRIED` | A type the cluster refused across namespaces wasn't tried in these namespaces, as the read stops trying it namespace by namespace after 10 refusals in a row, or 500 tries in all | Leaves it out of both sides |
 | `UNREAD_REASON_ERROR` | Any other failure of the list | Leaves it out of both sides |
 
 What's left out of both sides is named in a note, like `left out where a side could not list them: ConfigMap (3)`, so a resource shows as in one side only when it really is.

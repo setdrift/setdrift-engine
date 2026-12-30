@@ -167,6 +167,8 @@ type ClusterCollector struct {
 	readable bool
 	// across remembers which types an access review allowed listing across namespaces, Collect sets it
 	across *acrossChecks
+	// guard holds back the lists a retry makes on a guess, in namespaces a rules review didnt answer for, see retryGuard in retry.go, nil lists every namespace
+	guard *retryGuard
 }
 
 // partialType groups the metadata-only stubs of one type, so hydrate can fetch them in full by type
@@ -213,12 +215,16 @@ type listResult struct {
 	denied []string
 	// unknown are the namespaces of denied where core Secrets werent tried, as the rules review answered incomplete, so its not known if theyre refused
 	unknown []string
+	// notTried are the namespaces a retry didnt try, as its guard reached its limit, so its not known if theyre refused, never in denied
+	notTried []string
 }
 
 // finding codes the cli reads
 const (
 	// ListDenied is the code of the finding naming the types a namespace refused to list, when others allowed them
 	ListDenied = "LIST_DENIED"
+	// ListNotTried is the code of the finding on a type a retry didnt try in some namespaces, as its guard reached its limit, so the export may lack it there
+	ListNotTried = "LIST_NOT_TRIED"
 	// NamespaceScopedAccess is the code of the finding on a capture that read only the kubeconfig context's namespace
 	NamespaceScopedAccess = "NAMESPACE_SCOPED_ACCESS"
 	// SecretsNotListed is the code of the finding on a read the cluster refused core Secrets to, in some namespaces or all
@@ -553,6 +559,12 @@ func (c *ClusterCollector) merge(ctx context.Context, res *Result, tasks []listT
 	// going through each result, in task order
 	for i, r := range results {
 		gvr := tasks[i].info.gvr
+		// checking if a retry left namespaces untried and listed it in none, if so its unread as not tried, Secrets too, so no limit hides behind a refusal, invoking notTriedMessage, its defined in retry.go
+		if r.err != nil && len(r.notTried) > 0 {
+			res.warn(ListNotTried, notTriedMessage(gvr.GroupResource(), r))
+			unread = append(unread, &snapshotv1alpha1.Unread{Group: gvr.Group, Kind: tasks[i].info.kind, Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_NOT_TRIED})
+			continue
+		}
 		// checking if the list failed, an error the API server gave for one type is a warning and the type is recorded as unread
 		// checking if its core Secrets the cluster refused, if so thats what a view-only role does, and the finding says so without an error
 		if r.err != nil && apierrors.IsForbidden(r.err) && coreSecrets(gvr) {
@@ -570,6 +582,13 @@ func (c *ClusterCollector) merge(ctx context.Context, res *Result, tasks []listT
 		tasks[i].info.listed = true
 		listed++
 		listedTypes = append(listedTypes, &snapshotv1alpha1.ListedType{Group: gvr.Group, Kind: tasks[i].info.kind})
+		// checking if a retry left namespaces untried, if so its unread there as not tried, with a finding of its own, never a refusal
+		if len(r.notTried) > 0 {
+			res.warn(ListNotTried, notTriedMessage(gvr.GroupResource(), r))
+			for _, ns := range r.notTried {
+				unread = append(unread, &snapshotv1alpha1.Unread{Namespace: ns, Group: gvr.Group, Kind: tasks[i].info.kind, Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_NOT_TRIED})
+			}
+		}
 		// checking if its core Secrets some namespaces refused, if so they get a finding of their own, as view-only roles refuse them
 		if len(r.denied) > 0 && coreSecrets(gvr) {
 			res.warn(SecretsNotListed, secretsMessage(" in "+text.Plural(len(r.denied), "namespace", "namespaces")+": "+truncateList(r.denied, 12), r.denied, r.unknown))
@@ -1006,13 +1025,24 @@ func (c *ClusterCollector) paginate(ctx context.Context, gr schema.GroupResource
 	}
 	var refused []string
 	var first error
+	tried := 0
 	// listing each namespace page by page
 	for _, ns := range namespaces {
+		// checking if a retry's guard holds this namespace back, if so its not listed, the guard records it, invoking try, its defined in retry.go
+		if c.guard != nil && !c.guard.try(ns) {
+			continue
+		}
+		tried++
 		p := pager.New(page(ns))
 		// invoking pageSize for the page size, its defined below
 		p.PageSize = c.pageSize()
+		err := p.EachListItem(ctx, opts, fn)
+		// checking if a retry's guard counts it, invoking done, its defined in retry.go
+		if c.guard != nil {
+			c.guard.done(ns, err)
+		}
 		// checking if listing this namespace failed
-		if err := p.EachListItem(ctx, opts, fn); err != nil {
+		if err != nil {
 			// checking if the failure cant be skipped, no denied func, a single list, or not a Forbidden, if so it goes back as is
 			if denied == nil || len(namespaces) == 1 || !apierrors.IsForbidden(err) {
 				return err
@@ -1024,8 +1054,8 @@ func (c *ClusterCollector) paginate(ctx context.Context, gr schema.GroupResource
 			}
 		}
 	}
-	// checking if every namespace refused, if so the type fails with the first refusal
-	if len(refused) == len(namespaces) {
+	// checking if every namespace tried refused, if so the type fails with the first refusal, a guard that held back every namespace leaves none tried and no error
+	if tried > 0 && len(refused) == tried {
 		return first
 	}
 	// passing each refused namespace to denied

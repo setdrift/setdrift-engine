@@ -8,12 +8,15 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 
 	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"setdrift.io/setdrift-engine/internal/text"
 )
 
 // StorageVersionRead is the code of the finding on a custom resource type read at its CRD's storage version, as its preferred version failed
@@ -59,6 +62,14 @@ func (c *ClusterCollector) retryFailed(ctx context.Context, res *Result, tasks [
 	}
 }
 
+// the limits on what a retry tries on a guess, in a namespace a rules review didnt answer for, so a cluster with thousands of namespaces and many refused types cant make it list each in each
+const (
+	// RetryStreak is how many refusals in a row, with no list allowed, stop a type being tried on a guess in more namespaces, and how many failed rules reviews in a row, with none answered, stop the reviews
+	RetryStreak = 10
+	// RetryBudget is how many lists on a guess the whole retry makes, across every type
+	RetryBudget = 500
+)
+
 // namespaceRules holds the cluster's namespaces and, once asked, what the credentials may do in each, from a SelfSubjectRulesReview
 type namespaceRules struct {
 	// names are the namespaces the read listed
@@ -66,8 +77,58 @@ type namespaceRules struct {
 	// allowed holds each namespace's resource rules, nil for one the review couldnt answer in full, asked once for all types
 	allowed map[string][]any
 	// failed holds each namespace whose review itself failed, a timeout, a 5xx or a refused connection, kept apart from an incomplete answer as it says nothing of the rules
+	// and each one not asked, as the reviews stopped after RetryStreak failed in a row
 	failed map[string]bool
 	asked  bool
+	// left is how many lists on a guess the retry has left, of RetryBudget
+	left int
+}
+
+// retryGuard holds back the lists of one type a retry makes on a guess, paginate asks it before each namespace, see try and done
+// a list in a namespace the rules review allowed is never held back, its what -n would list
+type retryGuard struct {
+	// rules holds the lists on a guess the whole retry has left
+	rules *namespaceRules
+	// guess are the namespaces of this type tried on a guess
+	guess map[string]bool
+	// streak is how many lists on a guess were refused in a row, since the last one allowed
+	streak int
+	// skipped are the namespaces held back, listed counts the namespaces listed
+	skipped []string
+	listed  int
+}
+
+// try tells if paginate lists the type in ns, false records ns as skipped, when its a guess and the type was refused RetryStreak times in a row or the retry has no lists left
+func (g *retryGuard) try(ns string) bool {
+	// checking if its a guess, if not its always listed
+	if !g.guess[ns] {
+		return true
+	}
+	// checking if the type was refused too often in a row, or the retry has no lists left, if so its held back
+	if g.streak >= RetryStreak || g.rules.left <= 0 {
+		g.skipped = append(g.skipped, ns)
+		return false
+	}
+	g.rules.left--
+	return true
+}
+
+// done takes a namespace paginate listed and its error, an allowed list ends a streak of refusals, a refused guess adds to it
+func (g *retryGuard) done(ns string, err error) {
+	switch {
+	case err == nil:
+		g.listed++
+		g.streak = 0
+	case g.guess[ns] && apierrors.IsForbidden(err):
+		g.streak++
+	}
+}
+
+// notTriedMessage takes a type and a retry's result, and gives back the LIST_NOT_TRIED message, naming the namespaces it wasnt tried in and the limits that held it back
+func notTriedMessage(gr schema.GroupResource, r listResult) string {
+	// invoking truncateList to cap the namespaces named, its defined in access.go
+	return fmt.Sprintf("%s wasn't tried in %s: %s (the cluster refused it across namespaces, and the read stops trying a type namespace by namespace after %d refusals in a row, or %d tries in all, so it's not known whether they allow it)",
+		gr, text.Plural(len(r.notTried), "namespace", "namespaces"), truncateList(r.notTried, 12), RetryStreak, RetryBudget)
 }
 
 // listedNamespaces takes the tasks and their results and gives back the names of the Namespaces the read listed, sorted
@@ -105,14 +166,18 @@ func (c *ClusterCollector) perNamespace(ctx context.Context, t listTask, rules *
 		c.ask(ctx, rules)
 	}
 	gr := t.info.gvr.GroupResource()
-	var try, denied, unknown []string
+	var try, guess, denied, unknown []string
 	// going through each namespace, trying the ones that allow listing the type, or that the review couldnt answer for
 	for _, ns := range rules.names {
 		rs, answered := rules.allowed[ns]
 		// checking what the review said, invoking allowsList to read the rules, its defined below, and coreSecrets, its defined in cluster.go, as Secrets need the review's answer or its failure
 		switch {
-		case answered && allowsList(rs, gr), !answered && (rules.failed[ns] || !coreSecrets(t.info.gvr)):
+		case answered && allowsList(rs, gr):
 			try = append(try, ns)
+		case !answered && (rules.failed[ns] || !coreSecrets(t.info.gvr)):
+			// a guess, as the review didnt say, its guard holds it back past the limits
+			try = append(try, ns)
+			guess = append(guess, ns)
 		case answered:
 			denied = append(denied, ns)
 		default:
@@ -128,23 +193,37 @@ func (c *ClusterCollector) perNamespace(ctx context.Context, t listTask, rules *
 		}
 		return listResult{err: err, denied: denied, unknown: unknown}, true
 	}
-	// listing it in those namespaces alone, the way -n reads them, readable so no list across is tried
+	// listing it in those namespaces alone, the way -n reads them, readable so no list across is tried, with a guard on the guesses
 	scoped := *c
 	scoped.Namespaces = try
 	scoped.readable = true
+	g := &retryGuard{rules: rules, guess: map[string]bool{}}
+	for _, ns := range guess {
+		g.guess[ns] = true
+	}
+	scoped.guard = g
 	// invoking listOne to list it, its defined in cluster.go
 	r := scoped.listOne(ctx, t)
+	// the namespaces the guard held back, once each, a list made again without a selector asks it twice
+	slices.Sort(g.skipped)
+	notTried := slices.Compact(g.skipped)
+	tried := slices.DeleteFunc(slices.Clone(try), func(ns string) bool { return slices.Contains(notTried, ns) })
 	// checking if it failed, if so its that error, a refusal in every namespace tried or the first other error, the way paginate gives it back
 	if r.err != nil {
-		// checking if it was refused in every namespace tried, if so the unknown ones go with it, for the finding's wording
+		// checking if it was refused in every namespace tried, if so the unknown and untried ones go with it, for the finding's wording
 		if apierrors.IsForbidden(r.err) {
-			return listResult{err: r.err, denied: slices.Concat(try, denied), unknown: unknown}, true
+			return listResult{err: r.err, denied: slices.Concat(tried, denied), unknown: unknown, notTried: notTried}, true
 		}
 		return listResult{err: r.err}, true
+	}
+	// checking if the guard held back every namespace, if so it wasnt listed anywhere, and stays failed with the refusal across the cluster
+	if g.listed == 0 {
+		return listResult{err: err, denied: denied, unknown: unknown, notTried: notTried}, true
 	}
 	r.denied = append(r.denied, denied...)
 	slices.Sort(r.denied)
 	r.unknown = unknown
+	r.notTried = notTried
 	return r, true
 }
 
@@ -152,22 +231,43 @@ func (c *ClusterCollector) perNamespace(ctx context.Context, t listTask, rules *
 // the review is never refused, so it leaves no refusal in the audit log, and its one request per namespace for every type
 // an incomplete answer, as a webhook authorizer like EKS's gives, leaves the namespace unanswered, perNamespace then tries it for any type but core Secrets
 // a review that failed, a timeout, a 5xx or a refused connection, is recorded in failed, perNamespace then tries it for every type, core Secrets too, as the failure says nothing of the rules
+// once RetryStreak reviews failed in a row with none answered, the rest arent sent and count as failed, so a review that fails everywhere costs RetryStreak requests and a few in flight, not one per namespace
 func (c *ClusterCollector) ask(ctx context.Context, rules *namespaceRules) {
 	rules.asked = true
+	rules.left = RetryBudget
 	got := make([][]any, len(rules.names))
 	ok := make([]bool, len(rules.names))
 	failed := make([]bool, len(rules.names))
+	// failing counts the reviews failed in a row, answered tells if any was, under mu
+	var mu sync.Mutex
+	failing, answered := 0, false
 	var g errgroup.Group
 	g.SetLimit(8)
 	// asking about each namespace in its own goroutine, each writes only its own slot
 	for i, ns := range rules.names {
 		g.Go(func() error {
+			mu.Lock()
+			stop := !answered && failing >= RetryStreak
+			mu.Unlock()
+			// checking if the reviews failed too often in a row with none answered, if so this one isnt sent and counts as failed
+			if stop {
+				failed[i] = true
+				return nil
+			}
 			review := &unstructured.Unstructured{Object: map[string]any{
 				"apiVersion": "authorization.k8s.io/v1",
 				"kind":       "SelfSubjectRulesReview",
 				"spec":       map[string]any{"namespace": ns},
 			}}
 			out, err := c.Dynamic.Resource(rulesReviewGVR).Create(ctx, review, metav1.CreateOptions{})
+			mu.Lock()
+			// counting it, a failure adds to the ones in a row, an answer ends them
+			if err != nil {
+				failing++
+			} else {
+				failing, answered = 0, true
+			}
+			mu.Unlock()
 			// checking if the review failed, if so the namespace is unanswered and recorded as failed, so it gets tried
 			if err != nil {
 				failed[i] = true

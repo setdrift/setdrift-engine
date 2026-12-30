@@ -41,6 +41,10 @@ const (
 	// couldn't read its group, as with an aggregated API like metrics.k8s.io
 	// whose server is down
 	UnreadReason_UNREAD_REASON_API_UNAVAILABLE UnreadReason = 6
+	// the list wasn't tried there: a type the cluster refused across
+	// namespaces is tried namespace by namespace only up to a limit, so
+	// whether it's allowed there is unknown, never a refusal
+	UnreadReason_UNREAD_REASON_NOT_TRIED UnreadReason = 7
 )
 
 // Enum value maps for UnreadReason.
@@ -53,6 +57,7 @@ var (
 		4: "UNREAD_REASON_EXCLUDED",
 		5: "UNREAD_REASON_BY_DESIGN",
 		6: "UNREAD_REASON_API_UNAVAILABLE",
+		7: "UNREAD_REASON_NOT_TRIED",
 	}
 	UnreadReason_value = map[string]int32{
 		"UNREAD_REASON_UNSPECIFIED":     0,
@@ -62,6 +67,7 @@ var (
 		"UNREAD_REASON_EXCLUDED":        4,
 		"UNREAD_REASON_BY_DESIGN":       5,
 		"UNREAD_REASON_API_UNAVAILABLE": 6,
+		"UNREAD_REASON_NOT_TRIED":       7,
 	}
 )
 
@@ -5738,7 +5744,7 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\rproject_roles\x18\x04 \x03(\tR\fprojectRoles\"L\n" +
 	"\rWorkloadGrant\x12'\n" +
 	"\x0fservice_account\x18\x01 \x01(\tR\x0eserviceAccount\x12\x12\n" +
-	"\x04role\x18\x02 \x01(\tR\x04role*\xdc\x01\n" +
+	"\x04role\x18\x02 \x01(\tR\x04role*\xf9\x01\n" +
 	"\fUnreadReason\x12\x1d\n" +
 	"\x19UNREAD_REASON_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17UNREAD_REASON_FORBIDDEN\x10\x01\x12\x1b\n" +
@@ -5746,7 +5752,8 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\x13UNREAD_REASON_ERROR\x10\x03\x12\x1a\n" +
 	"\x16UNREAD_REASON_EXCLUDED\x10\x04\x12\x1b\n" +
 	"\x17UNREAD_REASON_BY_DESIGN\x10\x05\x12!\n" +
-	"\x1dUNREAD_REASON_API_UNAVAILABLE\x10\x06*h\n" +
+	"\x1dUNREAD_REASON_API_UNAVAILABLE\x10\x06\x12\x1b\n" +
+	"\x17UNREAD_REASON_NOT_TRIED\x10\a*h\n" +
 	"\n" +
 	"SkipReason\x12\x1b\n" +
 	"\x17SKIP_REASON_UNSPECIFIED\x10\x00\x12\x1d\n" +
