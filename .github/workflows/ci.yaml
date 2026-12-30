@@ -258,9 +258,13 @@ jobs:
             ~/go/pkg/mod
           key: go-test-${{ hashFiles('go.sum') }}
           restore-keys: go-test-
-      # every package with a test testguard.Heavy marks, add a package here when it gets its first
+      # every package whose tests import internal/testguard, the only way a test skips under race, so a package is in it the moment it marks its first
+      # internal/testguard's ci_test.go fails if this list stops matching that, or if a test finds another way to skip under race
       - name: Heavy tests without race
-        run: go test -shuffle=on -timeout 20m ./internal/gatekeeper/contract ./internal/redactparity ./pkg/redact ./pkg/translate
+        run: |
+          packages=$(go list -f '{{range .TestImports}}{{if eq . "setdrift.io/setdrift-engine/internal/testguard"}}{{$.ImportPath}}{{"\n"}}{{end}}{{end}}{{range .XTestImports}}{{if eq . "setdrift.io/setdrift-engine/internal/testguard"}}{{$.ImportPath}}{{"\n"}}{{end}}{{end}}' ./... | sort -u)
+          echo "$packages"
+          go test -shuffle=on -timeout 20m $packages
 
   # checks the snapshot schema against the pull request's base branch with buf breaking, using the FILE rules in buf.yaml
   # it runs only on pull requests that change proto/, buf.yaml or this workflow, so most runs skip it
