@@ -89,8 +89,9 @@ func SHA256(b []byte) string {
 func IsCompressed(b []byte) bool { return bytes.HasPrefix(b, zstdMagic) }
 
 // Compress takes protobuf bytes and gives back their zstd encoding, the form the agent sends and stores
+// one encoder, made for the call: an encoder sets up one match table per CPU unless told otherwise, about 4 MiB each, and EncodeAll only ever uses one
 func Compress(b []byte) ([]byte, error) {
-	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBetterCompression))
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBetterCompression), zstd.WithEncoderConcurrency(1), zstd.WithLowerEncoderMem(true))
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +107,7 @@ func Decompress(b []byte) ([]byte, error) {
 	}
 	defer dec.Close()
 	// reading one byte past the cap, so a body that hits it exactly is told from one that goes over
-	out, err := io.ReadAll(io.LimitReader(dec, MaxDecompressed+1))
+	out, err := readAll(io.LimitReader(dec, MaxDecompressed+1), contentSize(b, MaxDecompressed))
 	if err != nil {
 		return nil, fmt.Errorf("zstd: %w", err)
 	}
@@ -114,6 +115,28 @@ func Decompress(b []byte) ([]byte, error) {
 		return nil, errors.New("zstd: decompressed size is over the limit")
 	}
 	return out, nil
+}
+
+// contentSize gives the size a zstd frame says it decompresses to, at most limit, and 0 when it doesnt say
+// its only a hint for sizing a buffer, the frame can still decode to more or less
+func contentSize(b []byte, limit int) int {
+	var h zstd.Header
+	if h.Decode(b) != nil || !h.HasFCS || h.FrameContentSize > uint64(limit) {
+		return 0
+	}
+	return int(h.FrameContentSize)
+}
+
+// readAll reads r to its end like io.ReadAll, into a buffer sized for about size bytes first
+// so a known size is read in one buffer, not one doubled over and over, which leaves the copies it outgrew for the GC
+func readAll(r io.Reader, size int) ([]byte, error) {
+	if size <= 0 {
+		return io.ReadAll(r)
+	}
+	// bytes.Buffer grows unless bytes.MinRead are free, so the end of the stream is found without a copy
+	buf := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead))
+	_, err := buf.ReadFrom(r)
+	return buf.Bytes(), err
 }
 
 // Copyright The SetDrift Authors

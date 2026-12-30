@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"runtime"
 	"testing"
 
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
@@ -53,6 +54,45 @@ func TestSealSignCompress(t *testing.T) {
 		t.Fatalf("compress: %v", err)
 	}
 	if raw, err := Decompress(z); err != nil || !bytes.Equal(raw, body) {
+		t.Fatalf("decompress: %v", err)
+	}
+}
+
+// check that compressing sets up one encoder whatever the CPU count, each one is about 4 MiB of match table, and an encoder per CPU was most of the gatekeeper's memory
+func TestCompressOneEncoder(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(16))
+	body := make([]byte, 200<<10)
+	for i := range body {
+		body[i] = byte(i * 7)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	z, err := Compress(body)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// one encoder takes about 12 MiB with its history, sixteen took over 64
+	if got := after.TotalAlloc - before.TotalAlloc; got > 24<<20 {
+		t.Fatalf("compressing 200 KiB allocated %d MiB", got>>20)
+	}
+	if raw, err := Decompress(z); err != nil || !bytes.Equal(raw, body) {
+		t.Fatalf("decompress: %v", err)
+	}
+}
+
+// check that a body of two frames decompresses whole, the buffer is sized from the first frame's header alone
+func TestDecompressFrames(t *testing.T) {
+	a, b := bytes.Repeat([]byte("acme shop "), 1000), bytes.Repeat([]byte("web cart "), 50000)
+	za, err := Compress(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zb, err := Compress(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := Decompress(append(za, zb...)); err != nil || !bytes.Equal(raw, append(a, b...)) {
 		t.Fatalf("decompress: %v", err)
 	}
 }
