@@ -41,10 +41,10 @@ type Result struct {
 func JudgeSource(c *Case, src Fact) (map[string]string, error) {
 	got, err := Normalize(src)
 	if err != nil {
-		return nil, fmt.Errorf("source: %w", err)
+		return nil, Within(err, "source")
 	}
 	if d := differ(c.Expect.Source, got); d != "" {
-		return got, fmt.Errorf("our model of the cloud is wrong, the source %s built %s", src.Cloud, d)
+		return got, Faultf("our model of the cloud is wrong, the source %s built %s", NameOf(src.Cloud), d)
 	}
 	return got, nil
 }
@@ -58,12 +58,12 @@ func Judge(c *Case, r Run, src, tgt Fact, readme string) Result {
 	s, err := JudgeSource(c, src)
 	res.Source = s
 	if err != nil {
-		return fail(res, err.Error())
+		return fail(res, Why("judging the source", err))
 	}
 	t, err := Normalize(tgt)
 	res.Target = t
 	if err != nil {
-		return fail(res, "target: "+err.Error())
+		return fail(res, "target: "+Why("reading the target fact", err))
 	}
 	// checking if the run answers a decision, if so each option must build what the case says that option builds
 	if r.Choice != "" {
@@ -131,7 +131,7 @@ func SourceOnly(c *Case, src Fact, export string) Result {
 	s, err := JudgeSource(c, src)
 	res.Source = s
 	if err != nil {
-		return fail(res, err.Error())
+		return fail(res, Why("judging the source", err))
 	}
 	if c.Export != nil {
 		for _, k := range c.Export.Contains {

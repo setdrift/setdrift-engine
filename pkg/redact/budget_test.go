@@ -10,7 +10,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"setdrift.io/setdrift-engine/internal/racebuild"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
@@ -69,6 +68,7 @@ func TestManyLongKeysBounded(t *testing.T) {
 
 // check that Scan and Object of a 1 MB object of keys under the cap judge at most the budget, so the work is bounded by bytes in all, and keys past it are hidden whole
 func TestManyKeysBudget(t *testing.T) {
+	heavy(t)
 	obj := manyKeys(2048, maxLabelJudged, "password=Hunter2Hunter2x")
 	if work := judged(func() { Scan(obj) }); work > maxLabelWork {
 		t.Errorf("Scan judged %d bytes, the budget is %d", work, maxLabelWork)
@@ -92,10 +92,7 @@ func TestManyKeysBudget(t *testing.T) {
 
 // check that a 1 MB object of 4 KB keys is scanned and redacted quickly, the cap on wall time is loose, the work is bounded above
 func TestMegabyteOfLongKeys(t *testing.T) {
-	// checking if the race detector is on, if so its skipped, the race detector's slowdown is what it would time
-	if racebuild.On {
-		t.Skip("times the code, the race detector's slowdown would be what it measures")
-	}
+	heavy(t)
 	const maxTook = 10 * time.Second
 	obj := manyKeys(256, 4096, "password=Hunter2Hunter2x")
 	start := time.Now()

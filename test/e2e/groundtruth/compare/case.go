@@ -7,8 +7,6 @@ package compare
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -182,7 +180,7 @@ var (
 	featurePattern = regexp.MustCompile(`^[a-z-]+/`)
 	needPattern    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	objectPattern  = regexp.MustCompile(`^[a-z.]+/[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
-	errNoEvidence  = errors.New("has no evidence, a case without evidence doesnt load")
+	errNoEvidence  = Faultf("has no evidence, a case without evidence doesnt load")
 )
 
 // CheckEvidence takes one evidence line and says why it isnt pinned, nil when it is
@@ -191,18 +189,18 @@ func CheckEvidence(e string, now time.Time) error {
 	if m := urlEvidence.FindStringSubmatch(e); m != nil {
 		d, err := time.Parse("2006-01-02", m[1])
 		if err != nil {
-			return fmt.Errorf("evidence %q has a read date that isnt a date", e)
+			return Faultf("evidence %q has a read date that isnt a date", e)
 		}
 		// checking if the read date is after today, if so it was never read
 		if d.After(now) {
-			return fmt.Errorf("evidence %q was read in the future", e)
+			return Faultf("evidence %q was read in the future", e)
 		}
 		return nil
 	}
 	if sourceEvidence.MatchString(e) {
 		return nil
 	}
-	return fmt.Errorf("evidence %q is neither a docs URL with \"read YYYY-MM-DD\" nor owner/repo@tag path:line", e)
+	return Faultf("evidence %q is neither a docs URL with \"read YYYY-MM-DD\" nor owner/repo@tag path:line", e)
 }
 
 // EvidenceDate takes an evidence line and gives back its read date, zero for a source line, which is pinned by its tag
@@ -219,7 +217,7 @@ func LoadCases(dir string, now time.Time) ([]*Case, error) {
 	var out []*Case
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			return Within(err, "walking %s", p)
 		}
 		if d.IsDir() || d.Name() != "case.yaml" {
 			return nil
@@ -231,7 +229,7 @@ func LoadCases(dir string, now time.Time) ([]*Case, error) {
 		// checking that the case sits in the directory its id names, so ids stay unique
 		rel, _ := filepath.Rel(dir, filepath.Dir(p))
 		if filepath.ToSlash(rel) != c.ID {
-			return fmt.Errorf("%s: id %s isnt its directory %s", p, c.ID, filepath.ToSlash(rel))
+			return Faultf("%s: id %s isnt its directory %s", p, c.ID, filepath.ToSlash(rel))
 		}
 		out = append(out, c)
 		return nil
@@ -247,22 +245,23 @@ func LoadCases(dir string, now time.Time) ([]*Case, error) {
 func LoadCase(p string, now time.Time) (*Case, error) {
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return nil, err
+		return nil, Within(err, "reading %s", p)
 	}
 	var c Case
 	// a case with a phase is read strictly, so a misspelled field fails, the cases' format grows by phase, so an unscheduled one may hold fields the runner doesnt read yet
 	if err := yaml.Unmarshal(b, &c); err != nil {
-		return nil, fmt.Errorf("%s: %w", p, err)
+		return nil, Within(err, "decoding %s", p)
 	}
 	if c.Phase != "" {
 		c = Case{}
+		// the loose read above passed, so a strict one that fails met a field a case doesnt have, or one given twice
 		if err := yaml.UnmarshalStrict(b, &c); err != nil {
-			return nil, fmt.Errorf("%s: %w", p, err)
+			return nil, Faultf("%s holds an unknown field, or a field twice", p)
 		}
 	}
 	c.Dir = filepath.Dir(p)
 	if err := c.check(now); err != nil {
-		return nil, fmt.Errorf("%s: %w", p, err)
+		return nil, Within(err, "%s", p)
 	}
 	return &c, nil
 }
@@ -270,7 +269,7 @@ func LoadCase(p string, now time.Time) (*Case, error) {
 // check takes today and says what is wrong with the case, every rule of design.md that a file can show
 func (c *Case) check(now time.Time) error {
 	if !idPattern.MatchString(c.ID) {
-		return fmt.Errorf("id %q isnt category/name in lowercase", c.ID)
+		return Faultf("id %q isnt category/name in lowercase", c.ID)
 	}
 	if err := c.checkShape(now); err != nil {
 		return err
@@ -284,15 +283,15 @@ func (c *Case) check(now time.Time) error {
 		return nil
 	}
 	if !slices.Contains(phases, c.Phase) {
-		return fmt.Errorf("phase %q isnt one of %v", c.Phase, phases)
+		return Faultf("phase %q isnt one of %v", c.Phase, phases)
 	}
 	if len(c.Covers) == 0 {
-		return errors.New("covers nothing")
+		return Faultf("covers nothing")
 	}
 	for _, cv := range c.Covers {
 		// checking if a cover is a group, if so the case must list the members it runs
 		if strings.Contains(cv, "*") && len(c.Members) == 0 {
-			return fmt.Errorf("covers group %s but lists no members it runs", cv)
+			return Faultf("covers group %s but lists no members it runs", cv)
 		}
 	}
 	if err := c.Source.check(c.Dir); err != nil {
@@ -300,7 +299,7 @@ func (c *Case) check(now time.Time) error {
 	}
 	p, ok := Probes[c.Probe]
 	if !ok {
-		return fmt.Errorf("probe %q isnt registered", c.Probe)
+		return Faultf("probe %q isnt registered", c.Probe)
 	}
 	if len(c.Expect.Evidence) == 0 {
 		return errNoEvidence
@@ -311,7 +310,7 @@ func (c *Case) check(now time.Time) error {
 		}
 	}
 	if len(c.Expect.Source) == 0 {
-		return errors.New("expects nothing of the source, the source probe is what makes it ground truth")
+		return Faultf("expects nothing of the source, the source probe is what makes it ground truth")
 	}
 	if err := fieldsOf(c.Probe, p, c.Expect.Source); err != nil {
 		return err
@@ -319,7 +318,7 @@ func (c *Case) check(now time.Time) error {
 	tp := c.TargetProbeName()
 	tpr, ok := Probes[tp]
 	if !ok {
-		return fmt.Errorf("target probe %q isnt registered", tp)
+		return Faultf("target probe %q isnt registered", tp)
 	}
 	for _, m := range append([]map[string]string{c.Expect.Target}, optionFacts(c)...) {
 		if err := fieldsOf(tp, tpr, m); err != nil {
@@ -327,7 +326,7 @@ func (c *Case) check(now time.Time) error {
 		}
 	}
 	if c.TargetProbe != "" && c.Meaning == MeaningSame {
-		return errors.New("compares the same fields of two different probes, use meaning expected with a target probe")
+		return Faultf("compares the same fields of two different probes, use meaning expected with a target probe")
 	}
 	return c.checkMeaning()
 }
@@ -336,33 +335,33 @@ func (c *Case) check(now time.Time) error {
 // what it covers, the source cloud and manifest, what is read from each cloud, the source fact, a meaning, translate targets unless source-only, and pinned evidence
 func (c *Case) checkShape(now time.Time) error {
 	if len(c.Covers) == 0 {
-		return errors.New("covers nothing")
+		return Faultf("covers nothing")
 	}
 	if !slices.Contains([]string{"aws", "azure", "gcp"}, c.Source.Cloud) {
-		return fmt.Errorf("source cloud %q isnt aws, azure or gcp", c.Source.Cloud)
+		return Faultf("source cloud %q isnt aws, azure or gcp", c.Source.Cloud)
 	}
 	if c.Source.Manifest == "" || filepath.IsAbs(c.Source.Manifest) || strings.Contains(c.Source.Manifest, "..") {
-		return fmt.Errorf("manifest %q must be a file in the case's directory", c.Source.Manifest)
+		return Faultf("manifest %q must be a file in the case's directory", c.Source.Manifest)
 	}
 	if c.Probe == "" {
-		return errors.New("names no probe")
+		return Faultf("names no probe")
 	}
 	// a source-only case reads no target
 	if len(c.Reads.Source) == 0 || (len(c.Reads.Target) == 0) != (c.Meaning == MeaningSourceOnly) {
-		return errors.New("reads.source and reads.target say what is read from each cloud, each is needed, and a source-only case reads no target")
+		return Faultf("reads.source and reads.target say what is read from each cloud, each is needed, and a source-only case reads no target")
 	}
 	if len(c.Expect.Source) == 0 {
-		return errors.New("expects nothing of the source, the source probe is what makes it ground truth")
+		return Faultf("expects nothing of the source, the source probe is what makes it ground truth")
 	}
 	if !slices.Contains([]string{MeaningSame, MeaningDeclaredLoss, MeaningExpected, MeaningSourceOnly}, c.Meaning) {
-		return fmt.Errorf("meaning %q isnt same, declared-loss, expected or source-only", c.Meaning)
+		return Faultf("meaning %q isnt same, declared-loss, expected or source-only", c.Meaning)
 	}
 	// a source-only case reads no target, so an answer about one would never be read, scheduled or not
 	if c.Meaning == MeaningSourceOnly && (c.Translate != nil || c.TargetProbe != "" || c.hasTargetFacts()) {
-		return errors.New("is source-only, so it takes no translate, targetProbe, expect.target or expect.options")
+		return Faultf("is source-only, so it takes no translate, targetProbe, expect.target or expect.options")
 	}
 	if c.Meaning != MeaningSourceOnly && (c.Translate == nil || len(c.Translate.Targets) == 0) {
-		return fmt.Errorf("meaning %q needs translate targets", c.Meaning)
+		return Faultf("meaning %q needs translate targets", c.Meaning)
 	}
 	if len(c.Expect.Evidence) == 0 {
 		return errNoEvidence
@@ -379,7 +378,7 @@ func (c *Case) checkShape(now time.Time) error {
 func fieldsOf(name string, p Probe, m map[string]string) error {
 	for f := range m {
 		if !slices.Contains(p.Fields, f) {
-			return fmt.Errorf("field %s isnt one probe %s reads, it reads %v", f, name, p.Fields)
+			return Faultf("field %s isnt one probe %s reads, it reads %v", f, name, p.Fields)
 		}
 	}
 	return nil
@@ -411,66 +410,66 @@ func (c *Case) checkMeaning() error {
 		return c.checkExport()
 	}
 	if c.Translate == nil || len(c.Translate.Targets) == 0 {
-		return fmt.Errorf("meaning %q needs translate targets", c.Meaning)
+		return Faultf("meaning %q needs translate targets", c.Meaning)
 	}
 	for _, t := range c.Translate.Targets {
 		if !slices.Contains(targets, t) {
-			return fmt.Errorf("target %q isnt one of %v", t, targets)
+			return Faultf("target %q isnt one of %v", t, targets)
 		}
 	}
 	for t, needs := range c.Translate.TargetNeeds {
 		if !slices.Contains(c.Translate.Targets, t) {
-			return fmt.Errorf("targetNeeds names %s, which isnt a target", t)
+			return Faultf("targetNeeds names %s, which isnt a target", t)
 		}
 		for _, n := range needs {
 			if !needPattern.MatchString(n) {
-				return fmt.Errorf("target need %q isnt a capability name", n)
+				return Faultf("target need %q isnt a capability name", n)
 			}
 		}
 	}
 	for f, opts := range c.Translate.Decisions {
 		if !featurePattern.MatchString(f) || len(opts) == 0 {
-			return fmt.Errorf("decision %q needs a prefix/ feature and options", f)
+			return Faultf("decision %q needs a prefix/ feature and options", f)
 		}
 		for _, o := range opts {
 			if _, ok := c.Expect.Options[o]; !ok {
-				return fmt.Errorf("decision %s option %s has no expected target fact under expect.options", f, o)
+				return Faultf("decision %s option %s has no expected target fact under expect.options", f, o)
 			}
 		}
 	}
 	for f, o := range c.Translate.Answers {
 		if !featurePattern.MatchString(f) || o == "" {
-			return fmt.Errorf("answer %q needs a prefix/ feature and an option", f)
+			return Faultf("answer %q needs a prefix/ feature and an option", f)
 		}
 		if _, ok := c.Translate.Decisions[f]; ok {
-			return fmt.Errorf("%s is both a decision and an answer, its options are runs of their own, so give it in one", f)
+			return Faultf("%s is both a decision and an answer, its options are runs of their own, so give it in one", f)
 		}
 	}
 	if len(c.Translate.Decisions) > 1 {
-		return errors.New("answers more than one decision, options of one decision are compared against expect.options, split the case")
+		return Faultf("answers more than one decision, options of one decision are compared against expect.options, split the case")
 	}
 	switch c.Meaning {
 	case MeaningSame:
 		if c.Loss != nil {
-			return errors.New("is same but declares a loss")
+			return Faultf("is same but declares a loss")
 		}
 	case MeaningDeclaredLoss:
 		if c.Loss == nil || c.Loss.Field == "" || c.Loss.Readme == "" || c.Loss.Target == "" {
-			return errors.New("is declared-loss but has no loss field, readme words and target value")
+			return Faultf("is declared-loss but has no loss field, readme words and target value")
 		}
 		if !slices.Contains(Probes[c.Probe].Fields, c.Loss.Field) {
-			return fmt.Errorf("loss field %s isnt one probe %s reads", c.Loss.Field, c.Probe)
+			return Faultf("loss field %s isnt one probe %s reads", c.Loss.Field, c.Probe)
 		}
 	case MeaningExpected:
 		if len(c.Expect.Target) == 0 && len(c.Translate.Decisions) == 0 {
-			return errors.New("is expected but has no expect.target")
+			return Faultf("is expected but has no expect.target")
 		}
 	default:
-		return fmt.Errorf("meaning %q isnt same, declared-loss, expected or source-only", c.Meaning)
+		return Faultf("meaning %q isnt same, declared-loss, expected or source-only", c.Meaning)
 	}
 	for _, f := range c.Compare {
 		if !slices.Contains(Probes[c.Probe].Fields, f) {
-			return fmt.Errorf("compare field %s isnt one probe %s reads", f, c.Probe)
+			return Faultf("compare field %s isnt one probe %s reads", f, c.Probe)
 		}
 	}
 	return c.checkExport()
@@ -482,11 +481,11 @@ func (c *Case) checkExport() error {
 		return nil
 	}
 	if c.Export.File == "" || len(c.Export.Contains) == 0 {
-		return errors.New("export check needs a file and fields it contains")
+		return Faultf("export check needs a file and fields it contains")
 	}
 	for _, f := range c.Export.Contains {
 		if !slices.Contains(Probes[c.Probe].Fields, f) {
-			return fmt.Errorf("export check field %s isnt one probe %s reads", f, c.Probe)
+			return Faultf("export check field %s isnt one probe %s reads", f, c.Probe)
 		}
 	}
 	return nil
@@ -495,34 +494,34 @@ func (c *Case) checkExport() error {
 // check takes the case's directory and says what is wrong with its source
 func (s *Source) check(dir string) error {
 	if !slices.Contains([]string{"aws", "azure", "gcp"}, s.Cloud) {
-		return fmt.Errorf("source cloud %q isnt aws, azure or gcp", s.Cloud)
+		return Faultf("source cloud %q isnt aws, azure or gcp", s.Cloud)
 	}
 	if s.Cluster == "" {
 		s.Cluster = "fixture"
 	}
 	if !slices.Contains(clusters, s.Cluster) {
-		return fmt.Errorf("source cluster %q isnt one of %v", s.Cluster, clusters)
+		return Faultf("source cluster %q isnt one of %v", s.Cluster, clusters)
 	}
 	if slices.Contains(unswept, s.Cluster) {
-		return fmt.Errorf("source cluster %q has no sweep yet, so what Azure builds for it would be left behind", s.Cluster)
+		return Faultf("source cluster %q has no sweep yet, so what Azure builds for it would be left behind", s.Cluster)
 	}
 	for _, n := range s.Needs {
 		if !needPattern.MatchString(n) {
-			return fmt.Errorf("need %q isnt a capability name", n)
+			return Faultf("need %q isnt a capability name", n)
 		}
 	}
 	if s.Manifest == "" || filepath.IsAbs(s.Manifest) || strings.Contains(s.Manifest, "..") {
-		return fmt.Errorf("manifest %q must be a file in the case's directory", s.Manifest)
+		return Faultf("manifest %q must be a file in the case's directory", s.Manifest)
 	}
 	b, err := os.ReadFile(filepath.Join(dir, s.Manifest)) //#nosec G304 -- a file of the case's own directory
 	if err != nil {
-		return fmt.Errorf("manifest: %w", err)
+		return Within(err, "reading the manifest")
 	}
 	if err := CheckSourceManifest(b); err != nil {
-		return fmt.Errorf("manifest %s: %w", s.Manifest, err)
+		return Within(err, "manifest %s", s.Manifest)
 	}
 	if !objectPattern.MatchString(s.Object) {
-		return fmt.Errorf("object %q isnt kind/name", s.Object)
+		return Faultf("object %q isnt kind/name", s.Object)
 	}
 	return nil
 }
@@ -536,7 +535,7 @@ func (c *Case) checkCopied() error {
 	}
 	b, err := os.ReadFile(filepath.Join(c.Dir, c.Source.Manifest)) //#nosec G304 -- a file of the case's own directory
 	if err != nil {
-		return fmt.Errorf("manifest: %w", err)
+		return Within(err, "reading the manifest")
 	}
 	for _, doc := range splitDocs(b) {
 		var o struct {
@@ -545,10 +544,10 @@ func (c *Case) checkCopied() error {
 			} `json:"spec"`
 		}
 		if err := yaml.Unmarshal(doc, &o); err != nil {
-			return fmt.Errorf("manifest %s: %w", c.Source.Manifest, err)
+			return Within(err, "decoding manifest %s", c.Source.Manifest)
 		}
 		if o.Spec.LoadBalancerClass != "" {
-			return fmt.Errorf("expect.source class %s proves nothing, the manifest sets class %s itself, take it out", want, o.Spec.LoadBalancerClass)
+			return Faultf("expect.source class %s proves nothing, the manifest sets class %s itself, take it out", want, o.Spec.LoadBalancerClass)
 		}
 	}
 	return nil

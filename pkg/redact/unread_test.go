@@ -11,8 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"setdrift.io/setdrift-engine/internal/racebuild"
 )
 
 // unreadGzip gzips s and encodes it as base64
@@ -26,10 +24,7 @@ func unreadGzip(s string) string {
 
 // check each limit at its edge, the value at it gives no reason and the value past it gives the one for that limit
 func TestUnreadEdges(t *testing.T) {
-	// checking if the race detector is on, if so its skipped, the edges are megabytes read in one goroutine
-	if racebuild.On {
-		t.Skip("reads megabytes in one goroutine, run without the race detector, as make test does")
-	}
+	heavy(t)
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	secret := "password: Hunter2Hunter2\n"
 	// words are runs that could be encoded and decode to nothing readable, then one that decodes

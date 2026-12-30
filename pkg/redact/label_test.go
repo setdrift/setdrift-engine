@@ -10,7 +10,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"setdrift.io/setdrift-engine/internal/racebuild"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
@@ -254,10 +253,7 @@ func TestLabelIDShapes(t *testing.T) {
 
 // check that a key of a megabyte of dotted parts is hidden whole and judged quickly, a key or path that long is never judged by its runs of parts, the cap is 10 seconds
 func TestLongKeyLinear(t *testing.T) {
-	// checking if the race detector is on, if so its skipped, the race detector's slowdown is what it would time
-	if racebuild.On {
-		t.Skip("times the code, the race detector's slowdown would be what it measures")
-	}
+	redact.Heavy(t)
 	const maxTook = 10 * time.Second
 	key := strings.Repeat("a.", 1<<19)
 	start := time.Now()

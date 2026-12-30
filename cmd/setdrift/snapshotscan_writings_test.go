@@ -55,7 +55,7 @@ var empties = map[string]string{"empty": `password: ""`, "null": "password: null
 
 // check that each writing is listed when read whole, that the same held empty is clean, and that neither is called clean once past a bound
 func TestSnapshotScanWritings(t *testing.T) {
-	skipUnderRace(t)
+	heavy(t)
 	all := writings()
 	for name, line := range empties {
 		all["no value, "+name] = [2]string{"cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: shop}\ndata:\n  " + line + "\n"}
@@ -100,7 +100,7 @@ func TestSnapshotScanWritings(t *testing.T) {
 
 // check that a key spelled each way gives the same answer in every kind of file, read whole
 func TestSnapshotScanSameAnswerEachKind(t *testing.T) {
-	skipUnderRace(t)
+	heavy(t)
 	for _, key := range []string{"password", "PASSWORD", "passwd", "pwd", "DB_PASS", "apiKey", "api_key", "API-KEY", "token", "clientSecret", "note"} {
 		for _, value := range []string{`"Hunter2Hunter2"`, `"12345678"`, `12345678`, `true`, `""`, `null`} {
 			object := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"shop"},"data":{"` + key + `":` + value + `}}`

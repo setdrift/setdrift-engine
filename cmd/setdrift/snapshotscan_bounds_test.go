@@ -182,7 +182,7 @@ func TestSnapshotScanBigTextFile(t *testing.T) {
 
 // check that a snapshot's real readable JSON over docCap, its schema version last, is pointed to the .pb.zst, and a .pb of it isnt
 func TestSnapshotScanBigReadableSnapshot(t *testing.T) {
-	skipUnderRace(t)
+	heavy(t)
 	lowerCap(t, &docCap, 1<<20)
 	b, err := snapshot.MarshalInspectJSON(&snapshotv1alpha1.Snapshot{SchemaVersion: snapshot.SchemaVersion, Resources: []*snapshotv1alpha1.Resource{
 		{ManifestJson: `{"kind":"ConfigMap","data":{"pad":"` + strings.Repeat("a", 1<<20) + `"}}`},
