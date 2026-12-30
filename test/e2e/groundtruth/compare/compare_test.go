@@ -420,7 +420,7 @@ func TestJudge(t *testing.T) {
 	src.Probe = "private-link"
 	tgt := gcp
 	tgt.Probe = "private-link"
-	tgt.Raw["service_attachments"] = json.RawMessage(`{"items":[]}`)
+	tgt.Raw["service_attachments"] = json.RawMessage(`[]`)
 	lr := Expand(loss, "abcd1234")[0]
 	if res := Judge(loss, lr, src, tgt, "The Azure Private Link service isnt built"); res.Status != StatusFail || !strings.Contains(res.Detail, "beyond the declared loss") {
 		t.Errorf("a loss plus an exposure change: %s %s", res.Status, res.Detail)
@@ -1020,3 +1020,49 @@ func clonePending(s []PendingEntry) []PendingEntry { return append([]PendingEntr
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
+
+// check GCP's Private Link reading over each way an attachment names what it fronts, and each answer that cant be read
+func TestGCPServiceAttachment(t *testing.T) {
+	const at = "https://www.googleapis.com/compute/v1/projects/shop/regions/us-central1/"
+	rule := gcpForwardingRule{Name: "fr", SelfLink: at + "forwardingRules/fr"}
+	to := func(target string) string {
+		return `[{"selfLink":"` + at + `serviceAttachments/shop","targetService":"` + target + `"}]`
+	}
+	for _, c := range []struct {
+		name, raw, want string
+		rules           []gcpForwardingRule
+	}{
+		{"none", `[]`, "false", nil},
+		{"the rule's", to(at + "forwardingRules/fr"), "true", nil},
+		{"the rule's, from projects", to("projects/shop/regions/us-central1/forwardingRules/fr"), "true", nil},
+		{"the rule's, the beta API", to("https://compute.googleapis.com/compute/beta/projects/shop/regions/us-central1/forwardingRules/fr"), "true", nil},
+		{"another rule's", to(at + "forwardingRules/fr2"), "false", nil},
+		{"the same name in another region", to("projects/shop/regions/europe-west1/forwardingRules/fr"), "false", nil},
+		{"the second of two rules", to(at + "forwardingRules/fr"), "true", []gcpForwardingRule{{Name: "udp", SelfLink: at + "forwardingRules/udp"}, rule}},
+		{"no target", `[{"selfLink":"x"}]`, "", nil},
+		{"a target that is no URL", to("fr"), "", nil},
+		{"a rule with no selfLink", to(at + "forwardingRules/fr"), "", []gcpForwardingRule{{Name: "fr"}}},
+		{"the cluster's objects", `{"items":[{"spec":{"resourceRef":{"kind":"Service","name":"shop"}}}]}`, "", nil},
+		{"null", `null`, "", nil},
+		{"missing", ``, "", nil},
+	} {
+		rules := c.rules
+		if rules == nil {
+			rules = []gcpForwardingRule{rule}
+		}
+		f := Fact{Cloud: "gcp", Probe: "private-link", Raw: map[string]json.RawMessage{}}
+		if c.raw != "" {
+			f.Raw["service_attachments"] = json.RawMessage(c.raw)
+		}
+		got, err := gcpServiceAttachment(f, rules)
+		if got != c.want || (err != nil) != (c.want == "") {
+			t.Errorf("%s: %q %v, want %q", c.name, got, err, c.want)
+		}
+	}
+	for _, raw := range []string{`{}`, `{"ServiceConfigurations":null}`} {
+		f := Fact{Cloud: "aws", Probe: "private-link", Raw: map[string]json.RawMessage{"endpoint_services": json.RawMessage(raw)}}
+		if got, err := awsEndpointService(f, awsLoadBalancer{}); err == nil {
+			t.Errorf("an AWS answer of %s reads as %s", raw, got)
+		}
+	}
+}

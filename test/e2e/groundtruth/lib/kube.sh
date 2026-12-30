@@ -7,6 +7,18 @@
 
 gt_label=setdrift.io/e2e-run
 
+# gt_read takes words for what is read and a command, and prints the command's JSON, failing and saying what it couldnt read
+# when the command fails or answers nothing that is JSON, so a read that failed is never taken as a value
+gt_read() {
+  local what=$1 out
+  shift
+  if ! out=$("$@") || ! jq -es 'length > 0 and .[0] != null' >/dev/null 2>&1 <<<"$out"; then
+    say "couldnt read $what"
+    return 1
+  fi
+  printf '%s\n' "$out"
+}
+
 # gt_new_run prints a new run id, the time to the minute and 4 random hex digits, 12 characters,
 # so two runs started in one minute share an id, and so each other's namespaces, once in 65536 times, not once in 256
 gt_new_run() { echo "$(date -u +%m%d%H%M)$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"; }
@@ -53,12 +65,14 @@ gt_apply_overlay() {
 
 # gt_versions takes a kubeconfig and prints the cluster's version and its load balancer controller's image tag as a JSON object, recorded with every fact
 gt_versions() {
-  local kubeconfig=$1 kv lbc
-  kv=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s version -o json 2>/dev/null | jq -r '.serverVersion.gitVersion // "unknown"') || kv=unknown
-  lbc=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get deploy -A -o json 2>/dev/null |
-    jq -r '[.items[].spec.template.spec.containers[].image | select(test("aws-load-balancer-controller(:|@|$)"))][0] // ""
-      | split("@")[0] | . as $r | (rindex(":") // -1) as $c | (rindex("/") // -1) as $s | if $c > $s then $r[$c + 1:] else "none" end') || lbc=none
-  jq -cn --arg kv "$kv" --arg lbc "${lbc:-none}" '{kubernetes: $kv, "aws-load-balancer-controller": $lbc}'
+  local kubeconfig=$1 v deps kv lbc
+  v=$(gt_read "the cluster's version" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s version -o json) || return 1
+  kv=$(jq -er '.serverVersion.gitVersion' <<<"$v") || { say "couldnt read the cluster's version, the answer names none"; return 1; }
+  deps=$(gt_read "the cluster's Deployments, for the load balancer controller's version" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get deploy -A -o json) || return 1
+  lbc=$(jq -er '[.items | .[] | .spec.template.spec.containers[].image | select(test("aws-load-balancer-controller(:|@|$)"))][0] // ""
+    | split("@")[0] | . as $r | (rindex(":") // -1) as $c | (rindex("/") // -1) as $s | if $c > $s then $r[$c + 1:] else "none" end' <<<"$deps") ||
+    { say "couldnt read the cluster's Deployments, the answer lists none"; return 1; }
+  jq -cn --arg kv "$kv" --arg lbc "$lbc" '{kubernetes: $kv, "aws-load-balancer-controller": $lbc}'
 }
 
 # gt_probe takes the cloud, probe, kubeconfig, namespace, object, deadline in seconds, out file, case, side, run key and the case's manifest
@@ -66,24 +80,32 @@ gt_versions() {
 # a deadline that passes writes a fact with the error and the namespace's events in the run folder, never a blind retry
 gt_probe() {
   local cloud=$1 probe=$2 kubeconfig=$3 ns=$4 object=$5 deadline=$6 out=$7 id=$8 side=$9 key=${10} manifest=${11}
-  local fn=probe_${probe//-/_} start raw versions
+  local fn=probe_${probe//-/_} start raw versions='{}' err cause
   start=$(date +%s)
-  versions=$(gt_versions "$kubeconfig")
+  err=$(gt_tmp)
   while :; do
     # invoking the cloud's probe, it prints the raw answers as one JSON object when what it reads is ready, and fails while it isnt
     # the cloud's probes come in a subshell, so the three clouds' probe_ functions of one name never meet
-    if raw=$(
+    : >"$err"
+    # the redirect sits inside, on an assignment bash applies it only after the substitution ran
+    if versions=$(exec 2>>"$err"; gt_versions "$kubeconfig") && raw=$(
+      exec 2>>"$err"
       # shellcheck source=/dev/null
       source "$gt_lib/probe-$cloud.sh" && "$fn" "$kubeconfig" "$ns" "$object" "$manifest"
-    ) 2>>"$gt_work/probes.log"; then
+    ) && { jq -es 'length == 1 and (.[0] | type == "object" and length > 0)' >/dev/null 2>&1 <<<"$raw" || { say "the $probe probe printed no answer" 2>>"$err"; false; }; }; then
+      cat "$err" >>"$gt_work/probes.log"
       jq -cn --arg case "$id" --arg side "$side" --arg run "$key" --arg cloud "$cloud" --arg probe "$probe" --argjson raw "$raw" --argjson v "$versions" \
         '{case: $case, side: $side, run: $run, cloud: $cloud, probe: $probe, raw: $raw, versions: $v}' >"$out"
       return 0
     fi
+    cat "$err" >>"$gt_work/probes.log"
     if (($(date +%s) - start >= deadline)); then
       say "the $probe probe of $id ($side) passed its deadline of $deadline seconds"
       kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get events -o wide >"$out.events" 2>&1 || true
-      jq -cn --arg case "$id" --arg side "$side" --arg run "$key" --arg cloud "$cloud" --arg probe "$probe" --argjson v "$versions" --arg e "deadline of $deadline seconds passed, events in $out.events" \
+      # the last try's own words say what it couldnt read or what wasnt there yet
+      cause=$(tail -n 3 "$err" | tr '\n' ' ')
+      jq -cn --arg case "$id" --arg side "$side" --arg run "$key" --arg cloud "$cloud" --arg probe "$probe" --argjson v "${versions:-null}" \
+        --arg e "deadline of $deadline seconds passed, ${cause:-the probe said nothing}, events in $out.events" \
         '{case: $case, side: $side, run: $run, cloud: $cloud, probe: $probe, raw: {}, versions: $v, error: $e}' >"$out"
       return 1
     fi
@@ -92,29 +114,36 @@ gt_probe() {
 }
 
 # gt_object_json takes a kubeconfig, a namespace and kind/name and prints the object as JSON, failing when it isnt there
-gt_object_json() { kubectl --kubeconfig "$1" --request-timeout=60s -n "$2" get "$3" -o json; }
+gt_object_json() { gt_read "$3 in $2" kubectl --kubeconfig "$1" --request-timeout=60s -n "$2" get "$3" -o json; }
 
 # gt_lb_ready takes a Service or Ingress as JSON and succeeds when its status has an address
-gt_lb_ready() { jq -e '(.status.loadBalancer.ingress // []) | length > 0' >/dev/null <<<"$1"; }
+gt_lb_ready() { jq -e '(.status.loadBalancer.ingress // []) | length > 0' >/dev/null <<<"$1" || { say "it has no load balancer address yet"; return 1; }; }
 
 # probe_kind_served takes a kubeconfig, namespace, object and the case's manifest and dry-runs the manifest server-side
 # the manifest is the source's, so on a target it shows whether the target's API serves the kind at all
 probe_kind_served() {
   local kubeconfig=$1 ns=$2 manifest=$4 out rc=0
   out=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" apply --dry-run=server -f "$manifest" 2>&1) || rc=$?
+  # a failure is an answer only when it says the kind isnt served or a webhook refused the object, any other is a dry-run that didnt run
+  ((rc == 0)) || [[ $out == *"no matches for kind"* || $out == *"ensure CRDs are installed first"* || ($out == *"admission webhook"* && $out == *"denied the request"*) ]] ||
+    { say "couldnt dry-run the manifest on the cluster: $out"; return 1; }
   jq -cn --argjson rc "$rc" --arg out "$out" '{dry_run_exit: $rc, dry_run_output: $out}'
 }
 
 # probe_finalizer takes a kubeconfig, namespace and object, deletes the object, waits 30 seconds and says whether it stayed
 # it then takes the finalizers off, so cleanup never waits on an object the probe left terminating
 probe_finalizer() {
-  local kubeconfig=$1 ns=$2 object=$3 present=false
-  kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get "$object" >/dev/null || return 1
-  kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" delete "$object" --wait=false >/dev/null || return 1
+  local kubeconfig=$1 ns=$2 object=$3 present=false left
+  kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get "$object" >/dev/null || { say "couldnt read $object in $ns"; return 1; }
+  kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" delete "$object" --wait=false >/dev/null || { say "couldnt delete $object in $ns"; return 1; }
   sleep 30
-  if kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get "$object" >/dev/null 2>&1; then
+  # only a read that succeeds says it went
+  left=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get "$object" --ignore-not-found -o name) ||
+    { say "couldnt read whether $object in $ns is still there after its delete"; return 1; }
+  if [[ -n $left ]]; then
     present=true
-    kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" patch "$object" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null || true
+    kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" patch "$object" --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null ||
+      say "couldnt take the finalizers off $object, the cleanup tries again"
   fi
   jq -cn --argjson p "$present" '{present_after_delete: $p}'
 }
@@ -123,15 +152,16 @@ probe_finalizer() {
 probe_ingress_class() {
   local kubeconfig=$1 ns=$2 object=$3 ing classes
   ing=$(gt_object_json "$kubeconfig" "$ns" "$object") || return 1
-  classes=$(kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ingressclass -o json) || return 1
+  classes=$(gt_read "the cluster's IngressClasses" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get ingressclass -o json) || return 1
   jq -cn --argjson ingress "$ing" --argjson c "$classes" '{ingress: $ingress, ingressclasses: $c}'
 }
 
 # probe_components takes a kubeconfig and prints the cluster's Deployments, which hold the controllers' images
 probe_components() {
   local deps
-  deps=$(kubectl --kubeconfig "$1" --request-timeout=60s get deploy -A -o json) || return 1
-  jq -c '{deployments: {items: [.items[] | {spec: {template: {spec: {containers: [.spec.template.spec.containers[] | {image}]}}}}]}}' <<<"$deps"
+  deps=$(gt_read "the cluster's Deployments" kubectl --kubeconfig "$1" --request-timeout=60s get deploy -A -o json) || return 1
+  jq -c '{deployments: {items: [.items | .[] | {spec: {template: {spec: {containers: [.spec.template.spec.containers[] | {image}]}}}}]}}' <<<"$deps" ||
+    { say "couldnt read the cluster's Deployments, the answer lists none"; return 1; }
 }
 
 # gt_ns_delete takes a kubeconfig and a namespace of the run and deletes it, waiting until its gone, refusing any other namespace

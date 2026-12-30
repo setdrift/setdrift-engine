@@ -17,7 +17,7 @@ gt_gcloud() {
 
 # gt_gcp_rules prints every forwarding rule of the project, gt picks the one for the Service or Ingress
 # an Ingress's rule names no Service, so gt finds it by the name GKE writes on the Ingress
-gt_gcp_rules() { gt_gcloud compute forwarding-rules list; }
+gt_gcp_rules() { gt_read "the project's forwarding rules" gt_gcloud compute forwarding-rules list; }
 
 # gt_gcp_service takes a kubeconfig, namespace and a Service, waits for its address, and prints the Service and the forwarding rules
 gt_gcp_service() {
@@ -34,11 +34,16 @@ probe_lb_exposure() { gt_gcp_service "$1" "$2" "$3"; }
 # probe_idle_timeout reads the forwarding rule, GKE has no idle timeout setting on an L4 load balancer, which gt reads as none
 probe_idle_timeout() { gt_gcp_service "$1" "$2" "$3"; }
 
-# probe_private_link reads the forwarding rule and the namespace's ServiceAttachments, an empty list when GKE doesnt serve the kind
+# probe_private_link reads the forwarding rule and each of the project's service attachments from GCP, never the cluster's ServiceAttachment objects, which the translation writes
 probe_private_link() {
-  local base sa
+  local base list link one sa='[]'
   base=$(gt_gcp_service "$1" "$2" "$3") || return 1
-  sa=$(kubectl --kubeconfig "$1" --request-timeout=60s -n "$2" get serviceattachments.networking.gke.io -o json 2>/dev/null) || sa='{"items":[]}'
+  list=$(gt_read "the project's service attachments" gt_gcloud compute service-attachments list) || return 1
+  link=$(jq -r '.[] | .selfLink // error("an attachment has no selfLink")' <<<"$list") || { say "couldnt read the project's service attachments, one names no selfLink"; return 1; }
+  for one in $link; do
+    one=$(gt_read "the service attachment $one" gt_gcloud compute service-attachments describe "$one") || return 1
+    sa=$(jq -c --argjson o "$one" '. + [$o]' <<<"$sa") || return 1
+  done
   jq -c --argjson sa "$sa" '. + {service_attachments: $sa}' <<<"$base"
 }
 
@@ -47,7 +52,8 @@ probe_ingress_exposure() {
   local kubeconfig=$1 ns=$2 object=$3 ing rules
   ing=$(gt_object_json "$kubeconfig" "$ns" "$object") || return 1
   gt_lb_ready "$ing" || return 1
-  jq -e '.metadata.annotations["ingress.kubernetes.io/forwarding-rule"] // .metadata.annotations["ingress.kubernetes.io/https-forwarding-rule"]' >/dev/null <<<"$ing" || return 1
+  jq -e '.metadata.annotations["ingress.kubernetes.io/forwarding-rule"] // .metadata.annotations["ingress.kubernetes.io/https-forwarding-rule"]' >/dev/null <<<"$ing" ||
+    { say "GKE hasnt named its forwarding rule on the Ingress yet"; return 1; }
   rules=$(gt_gcp_rules) || return 1
   jq -cn --argjson ingress "$ing" --argjson rules "$rules" '{ingress: $ingress, forwarding_rules: $rules}'
 }
@@ -55,15 +61,16 @@ probe_ingress_exposure() {
 # probe_cluster_platform reads the cluster from the GKE API, whose autopilot field says Autopilot
 probe_cluster_platform() {
   local c
-  c=$(gt_gcloud container clusters describe "${GT_GCP_PROBE_CLUSTER:-$gt_gcp_cluster}" --location "${GT_GCP_PROBE_LOCATION:-$gt_gcp_zone}") || return 1
+  c=$(gt_read "the GKE cluster" gt_gcloud container clusters describe "${GT_GCP_PROBE_CLUSTER:-$gt_gcp_cluster}" --location "${GT_GCP_PROBE_LOCATION:-$gt_gcp_zone}") || return 1
   jq -c '{cluster: .}' <<<"$c"
 }
 
 # gt_gcp_caps prints the fixture's capabilities as a JSON list, read-only
 # proxy-only-subnet is a subnet of purpose REGIONAL_MANAGED_PROXY in the fixture's region, which an internal Ingress needs
 gt_gcp_caps() {
-  local region=${gt_gcp_zone%-*} n
-  n=$(gt_gcloud compute networks subnets list --filter "purpose=REGIONAL_MANAGED_PROXY AND region:$region" | jq length) || n=0
+  local region=${gt_gcp_zone%-*} subnets n
+  subnets=$(gt_read "the region's proxy-only subnets" gt_gcloud compute networks subnets list --filter "purpose=REGIONAL_MANAGED_PROXY AND region:$region") || return 1
+  n=$(jq length <<<"$subnets") || return 1
   if ((n > 0)); then echo '["proxy-only-subnet"]'; else echo '[]'; fi
 }
 

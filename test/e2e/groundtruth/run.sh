@@ -156,30 +156,43 @@ gt_kubeconfig() {
 gt_target_cloud() { case $1 in eks*) echo aws ;; aks*) echo azure ;; gke*) echo gcp ;; esac; }
 gt_target_cluster() { case $1 in eks | eks/auto-mode) echo auto-mode ;; gke/autopilot) echo autopilot ;; *) echo fixture ;; esac; }
 
-# gt_cluster_up takes a kubeconfig and succeeds when the cluster answers and has a Ready node
+# gt_cluster_up takes a kubeconfig and returns 0 when the cluster has a Ready node, 1 when it has none or theres no kubeconfig,
+# and 2 when its nodes cant be read, which is never taken as down
 gt_cluster_up() {
   [[ -f $1 ]] || return 1
-  kubectl --kubeconfig "$1" --request-timeout=30s get nodes -o json 2>/dev/null |
-    jq -e '[.items[] | select(any(.status.conditions[]; .type == "Ready" and .status == "True"))] | length > 0' >/dev/null
+  local nodes n
+  nodes=$(gt_read "the nodes of the cluster of $1" kubectl --kubeconfig "$1" --request-timeout=30s get nodes -o json) || return 2
+  n=$(jq '[.items | .[] | select(any(.status.conditions[]; .type == "Ready" and .status == "True"))] | length' <<<"$nodes") || return 2
+  ((n > 0))
+}
+
+# gt_read_caps reads which clusters are up and what each has into gt_caps and used, failing on a cluster or a capability it cant read
+gt_read_caps() {
+  local c cl kc up have
+  for c in aws azure gcp; do
+    for cl in fixture auto-mode autopilot; do
+      kc=$(gt_kubeconfig "$c" "$cl")
+      [[ -n $kc ]] || continue
+      up=0
+      gt_cluster_up "$kc" || up=$?
+      ((up != 2)) || { say "FAILED: couldnt read whether $c $cl is up, fix or remove $kc"; return 1; }
+      ((up == 0)) || continue
+      case $c in
+        aws) have=$(gt_aws_caps "$kc") ;;
+        azure) have=$(gt_azure_caps) ;;
+        gcp) have=$(gt_gcp_caps) ;;
+      esac || { say "FAILED: couldnt read what $c $cl has"; return 1; }
+      gt_caps=$(jq -c --arg c "$c" --arg cl "$cl" --argjson h "$have" '.[$c][$cl] = $h' <<<"$gt_caps") || return 1
+      used+=("$c|$kc")
+    done
+  done
 }
 
 say "reading which clusters are up and what they have, read-only"
 gt_caps='{}'
 # used holds cloud|kubeconfig for every cluster that is up, the cleanup deletes the run's namespaces on each
 used=()
-for c in aws azure gcp; do
-  for cl in fixture auto-mode autopilot; do
-    kc=$(gt_kubeconfig "$c" "$cl")
-    if [[ -z $kc ]] || ! gt_cluster_up "$kc"; then continue; fi
-    case $c in
-      aws) have=$(gt_aws_caps "$kc") || have='[]' ;;
-      azure) have=$(gt_azure_caps) || have='[]' ;;
-      gcp) have=$(gt_gcp_caps) || have='[]' ;;
-    esac
-    gt_caps=$(jq -c --arg c "$c" --arg cl "$cl" --argjson h "$have" '.[$c][$cl] = $h' <<<"$gt_caps")
-    used+=("$c|$kc")
-  done
-done
+gt_read_caps || exit 1
 printf '%s\n' "$gt_caps" >"$gt_work/caps.json"
 say "capabilities $gt_caps"
 
@@ -380,8 +393,10 @@ gt_case_body() {
   elif [[ $after != true ]]; then
     gt_probe "$cloud" "$probe" "$kc" "$ns" "$object" "$dl" "$dir/source.json" "$id" source "" "$manifest" || true
   fi
+  local exported=1
   rm -rf "$dir/export"
   if ! "$setdrift" export --kubeconfig "$kc" -n "$ns" -o "$dir/export" >"$dir/export.log" 2>&1; then
+    exported=0
     gt_error_fact "$dir/source.json" "$id" source "" "$cloud" "$probe" "setdrift export failed, see $dir/export.log"
   elif [[ $after == true ]]; then
     gt_probe "$cloud" "$probe" "$kc" "$ns" "$object" "$dl" "$dir/source.json" "$id" source "" "$manifest" || true
@@ -391,7 +406,9 @@ gt_case_body() {
     : >"$exp"
     if [[ -n $efile ]]; then
       # shellcheck disable=SC2086 # the export file is a glob
-      cat "$dir"/export/clusters/*/$efile >"$exp" 2>/dev/null || true
+      if ((exported)) && ! cat "$dir"/export/clusters/*/$efile >"$exp" 2>>"$dir/export.log"; then
+        gt_error_fact "$dir/source.json" "$id" source "" "$cloud" "$probe" "couldnt read the export's $efile, see $dir/export.log"
+      fi
     fi
     "$gt" judge --cases "$cases" --run "$gt_run" --case "$id" --source "$dir/source.json" --export "$exp" --out "$results" >&2
     return 0
@@ -448,7 +465,7 @@ done
 lane_fail=0
 gt_lanes_wait || { lane_fail=1; say "WARNING: a lane failed, see $gt_work/lane-*.log"; }
 
-find "$gt_work/cases" -name results.jsonl -exec cat {} + >"$gt_work/results.jsonl" 2>/dev/null || : >"$gt_work/results.jsonl"
+find "$gt_work/cases" -name results.jsonl -exec cat {} + >"$gt_work/results.jsonl" || { lane_fail=1; say "FAILED: couldnt read the cases' results in $gt_work/cases"; }
 report_args=(--cases "$cases" --results "$gt_work/results.jsonl" --tsv "$gt_work/results.tsv" --cloud "$cloud" --phase "$phase" --case "$glob")
 "$gt" report "${report_args[@]}" ${release_args[@]+"${release_args[@]}"}
 say "results in $gt_work/results.tsv"

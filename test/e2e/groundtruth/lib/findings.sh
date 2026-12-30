@@ -81,7 +81,7 @@ gt_snapshot_after() {
   local since logs
   since=$(date -u -r "$2" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$2" +%Y-%m-%dT%H:%M:%SZ)
   logs=$(kubectl --kubeconfig "$1" --request-timeout=60s -n "${FIXTURE_AGENT_NAMESPACE:-setdrift}" logs -l app.kubernetes.io/name=setdrift-agent \
-    --since-time="$since" --tail=-1 2>/dev/null) || return 1
+    --since-time="$since" --tail=-1) || return 1
   awk '/"msg":"snapshot"/ { s = 1 } s && /"msg":"sent"/ { ok = 1 } END { exit !ok }' <<<"$logs"
 }
 

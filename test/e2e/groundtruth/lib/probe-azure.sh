@@ -16,7 +16,8 @@ gt_az() { e2e_deadline az "$@" --subscription "$gt_az_sub" -o json; }
 # gt_az_node_rg prints the fixture's node resource group, the MC_ group AKS builds its load balancers in, refusing any other
 gt_az_node_rg() {
   local g
-  g=$(gt_az aks show -g "$gt_az_rg" -n "$gt_az_cluster" --query nodeResourceGroup | jq -r .) || return 1
+  g=$(gt_read "the node resource group of $gt_az_cluster" gt_az aks show -g "$gt_az_rg" -n "$gt_az_cluster" --query nodeResourceGroup) || return 1
+  g=$(jq -r . <<<"$g") || return 1
   [[ $g == MC_* ]] || { say "REFUSED: the fixture's node resource group $g isnt an MC_ group"; return 1; }
   echo "$g"
 }
@@ -27,7 +28,7 @@ gt_az_service() {
   svc=$(gt_object_json "$kubeconfig" "$ns" "$object") || return 1
   gt_lb_ready "$svc" || return 1
   g=$(gt_az_node_rg) || return 1
-  lbs=$(gt_az network lb list -g "$g") || return 1
+  lbs=$(gt_read "the node resource group's load balancers" gt_az network lb list -g "$g") || return 1
   jq -cn --argjson service "$svc" --argjson lbs "$lbs" '{service: $service, lbs: $lbs}'
 }
 
@@ -42,7 +43,7 @@ probe_private_link() {
   local base g pls
   base=$(gt_az_service "$1" "$2" "$3") || return 1
   g=$(gt_az_node_rg) || return 1
-  pls=$(gt_az network private-link-service list -g "$g") || return 1
+  pls=$(gt_read "the node resource group's Private Link services" gt_az network private-link-service list -g "$g") || return 1
   jq -c --argjson pls "$pls" '. + {pls: $pls}' <<<"$base"
 }
 
@@ -57,7 +58,7 @@ probe_ingress_exposure() {
 # probe_cluster_platform reads the fixture from the AKS API, whose network profile names its plugin and mode
 probe_cluster_platform() {
   local c
-  c=$(gt_az aks show -g "$gt_az_rg" -n "${GT_AZURE_PROBE_CLUSTER:-$gt_az_cluster}") || return 1
+  c=$(gt_read "the AKS cluster" gt_az aks show -g "$gt_az_rg" -n "${GT_AZURE_PROBE_CLUSTER:-$gt_az_cluster}") || return 1
   jq -c '{cluster: .}' <<<"$c"
 }
 

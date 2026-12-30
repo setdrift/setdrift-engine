@@ -381,6 +381,10 @@ func awsEndpointService(f Fact, lb awsLoadBalancer) (string, error) {
 	if err := decode(f, "endpoint_services", &v); err != nil {
 		return "", err
 	}
+	// an answer with no list at all isnt an empty one
+	if v.ServiceConfigurations == nil {
+		return "", errors.New("the endpoint_services answer has no ServiceConfigurations")
+	}
 	for _, c := range v.ServiceConfigurations {
 		if slices.Contains(c.NetworkLoadBalancerArns, lb.LoadBalancerArn) {
 			return "true", nil
@@ -575,6 +579,7 @@ type gcpForwardingRule struct {
 	Description         string `json:"description"`
 	LoadBalancingScheme string `json:"loadBalancingScheme"`
 	IPAddress           string `json:"IPAddress"`
+	SelfLink            string `json:"selfLink"`
 }
 
 // gcpService takes a Service fact on GKE and fills out with its exposure, GKE has no L4 idle timeout setting so that reads none
@@ -590,11 +595,14 @@ func gcpService(f Fact, svc kubeObject, out map[string]string) error {
 		lbName = LBName(svc.Metadata.UID)
 	}
 	out["controller"] = "gke"
-	for _, r := range rules {
+	mine := func(r gcpForwardingRule) bool {
 		var desc map[string]any
 		_ = json.Unmarshal([]byte(r.Description), &desc)
 		named := str(desc["kubernetes.io/service-name"]) == stack || str(desc["networking.gke.io/service-name"]) == stack
-		if !named && (lbName == "" || !strings.Contains(r.Name, lbName)) {
+		return named || (lbName != "" && strings.Contains(r.Name, lbName))
+	}
+	for _, r := range rules {
+		if !mine(r) {
 			continue
 		}
 		var err error
@@ -605,7 +613,8 @@ func gcpService(f Fact, svc kubeObject, out map[string]string) error {
 			out["idle_timeout_seconds"] = "none"
 		}
 		if f.Probe == "private-link" {
-			pl, err := gcpServiceAttachment(f, svc)
+			// a Service of two protocols has two rules, an attachment may front either
+			pl, err := gcpServiceAttachment(f, slices.DeleteFunc(slices.Clone(rules), func(r gcpForwardingRule) bool { return !mine(r) }))
 			if err != nil {
 				return err
 			}
@@ -616,27 +625,38 @@ func gcpService(f Fact, svc kubeObject, out map[string]string) error {
 	return fmt.Errorf("no forwarding rule is for Service %s", stack)
 }
 
-// gcpServiceAttachment takes a fact and a Service and says whether a ServiceAttachment in its namespace publishes it
-func gcpServiceAttachment(f Fact, svc kubeObject) (string, error) {
-	var list struct {
-		Items []struct {
-			Spec struct {
-				ResourceRef struct {
-					Kind string `json:"kind"`
-					Name string `json:"name"`
-				} `json:"resourceRef"`
-			} `json:"spec"`
-		} `json:"items"`
+// gcpServiceAttachment takes a fact and a Service's forwarding rules and says whether one of GCP's service attachments targets one of them
+// it reads gcloud compute service-attachments describe's targetService, never the cluster's ServiceAttachment object, which the translation writes
+func gcpServiceAttachment(f Fact, rules []gcpForwardingRule) (string, error) {
+	var list []struct {
+		SelfLink      string `json:"selfLink"`
+		TargetService string `json:"targetService"`
 	}
 	if err := decode(f, "service_attachments", &list); err != nil {
 		return "", err
 	}
-	for _, a := range list.Items {
-		if a.Spec.ResourceRef.Kind == "Service" && a.Spec.ResourceRef.Name == svc.Metadata.Name {
-			return "true", nil
+	// path is a resource's URL from its project on, so one written with another API version or host still matches
+	path := func(u string) string {
+		if i := strings.Index(u, "projects/"); i >= 0 {
+			return u[i:]
+		}
+		return ""
+	}
+	found := "false"
+	for _, a := range list {
+		if path(a.TargetService) == "" {
+			return "", fmt.Errorf("couldnt tell what the service attachment %q targets, its targetService is %q", a.SelfLink, a.TargetService)
+		}
+		for _, r := range rules {
+			if path(r.SelfLink) == "" {
+				return "", fmt.Errorf("couldnt tell whether an attachment targets forwarding rule %s, it has no selfLink", r.Name)
+			}
+			if path(r.SelfLink) == path(a.TargetService) {
+				found = "true"
+			}
 		}
 	}
-	return "false", nil
+	return found, nil
 }
 
 // normalizeIngress takes a fact about an Ingress and gives back the exposure of the L7 load balancer it built

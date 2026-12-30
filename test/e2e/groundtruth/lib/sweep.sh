@@ -59,7 +59,7 @@ gt_az_new() {
     if key=$(guard_gt_key "$kind" "$id") && found=$(azure_inventory_has "$start" "$key") && [[ $found == true ]]; then
       [[ $kind == nsg-rule ]] || continue
       now=$(jq -r --arg g "$(lower "${id%%|*}")" --arg n "${id##*|}" '.[] | select((.id | ascii_downcase) == $g) | (.securityRules // [])[] | select(.name == $n)
-        | ([.destinationAddressPrefix // empty] + (.destinationAddressPrefixes // []))[]' <<<"$nsgs") || now=""
+        | ([.destinationAddressPrefix // empty] + (.destinationAddressPrefixes // []))[]' <<<"$nsgs") || { echo "$kind $id"; continue; }
       gained=$(comm -23 <(guard_gt_record ip) <(azure_start_destinations "$start" "$key" | sort -u))
       [[ -n $gained && -n $now ]] && grep -qxF -f <(printf '%s\n' "$gained") <<<"$now" || continue
     fi

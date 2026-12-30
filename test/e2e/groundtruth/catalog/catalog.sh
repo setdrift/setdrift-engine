@@ -90,7 +90,7 @@ say "reading the CLIs' help for the flags setdrift's READMEs name"
 while read -r command; do
   [[ -n $command ]] || continue
   # shellcheck disable=SC2086 # the command is its words
-  help=$($command --help 2>&1 || true)
+  help=$($command --help 2>&1) || { say "FAILED: couldnt read $command --help: $(tail -1 <<<"$help")"; exit 1; }
   answers=$(jq -c --arg c "$command" --arg h "$help" '.help[$c] = $h' <<<"$answers")
 done < <(jq -r '.flags[].command' "$claims" | sort -u)
 
