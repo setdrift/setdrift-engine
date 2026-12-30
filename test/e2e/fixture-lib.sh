@@ -24,7 +24,9 @@ fx_config() {
       fx_rg=${FIXTURE_AZURE_RESOURCE_GROUP:-setdrift-fixtures-rg}
       fx_sub=${FIXTURE_AZURE_SUBSCRIPTION:-setdrift-mfs-sub}
       fx_org_cluster=${FIXTURE_ORG_CLUSTER:-azure-fixture}
-      [[ $fx_rg =~ ^[A-Za-z0-9._-]{1,90}$ ]] || { say "REFUSED: $fx_rg is not a resource group name"; return 1; }
+      # the only Azure fixture there is, any other cluster's node group would pass guard_node_rg_proof too, the platform's included
+      [[ $fx_cluster == setdrift-fixture ]] || { say "REFUSED: FIXTURE_AZURE_CLUSTER is $fx_cluster, the Azure fixture is setdrift-fixture"; return 1; }
+      [[ $fx_rg == setdrift-fixtures-rg ]] || { say "REFUSED: FIXTURE_AZURE_RESOURCE_GROUP is $fx_rg, the Azure fixture is in setdrift-fixtures-rg"; return 1; }
       [[ $fx_sub =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { say "REFUSED: $fx_sub is not a subscription name or id"; return 1; }
       ;;
     aws)
@@ -362,7 +364,7 @@ fx_clean_cluster() {
     e2e_wait_until 300 "the run's namespaces gone" fx_no_namespaces || gone=0
   fi
   # the run's cluster-wide objects, its CRDs last, which takes the custom resources of the run with them
-  objs=$(fx_labeled cluster) || objs=""
+  objs=$(fx_labeled cluster) || { say "WARNING: couldn't list the run's cluster-wide objects, none is deleted here, the end check lists what stays"; objs=""; }
   for pass in other crds; do
     while read -r t n; do
       [[ -n $t ]] || continue
@@ -434,10 +436,11 @@ fx_helm_left() {
 
 # fx_none_left_of takes lines of type namespace/name and succeeds when none of them exists
 fx_none_left_of() {
-  local t n
+  local t n out
   while read -r t n; do
     [[ -n $t ]] || continue
-    [[ -z $(kc -n "${n%%/*}" get "$t" "${n#*/}" --ignore-not-found -o name) ]] || return 1
+    out=$(kc -n "${n%%/*}" get "$t" "${n#*/}" --ignore-not-found -o name) || return 1
+    [[ -z $out ]] || return 1
   done <<<"$1"
 }
 
@@ -587,7 +590,8 @@ fx_cleanup() {
       2) rc=1 ;;
       *) say "WARNING: some namespaces of run $run are still going" ;;
     esac
-    fx_record "$rec" 2>/dev/null || true
+    e2e_wait_until 120 "a record of what run $run made" fx_record "$rec" ||
+      { say "FAILED: couldn't record again what run $run made, so a cloud resource made since the first record may be left and billing"; rc=1; }
     # the cloud's own resources of the test, like its identity, which fixture-<cloud>.sh made
     fixture_cleanup || { say "WARNING: the cloud side of the test wasn't all removed"; rc=1; }
     # the cloud deletes a Service's load balancer within minutes of the Service, so the sweep waits for that before deleting any itself
