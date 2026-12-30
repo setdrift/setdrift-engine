@@ -234,12 +234,15 @@ expect "e2e_mkdir_once fails on a folder already there" not e2e_mkdir_once "$scr
 # so any mkdir without -p in a script that isn't a test fails this, the comments aside
 bare_mkdirs() {
   find "$here" -name '*.sh' ! -name '*-test.sh' -exec grep -nHE '(^|[^_[:alnum:]-])mkdir( |$)' {} + |
-    grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' | grep -vE '(^|[^_[:alnum:]-])mkdir +-p( |$)' || true
+    grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' | sed -E 's/(^|[^_[:alnum:]-])mkdir +-p( |$)/\1mkdir_p\2/g' | grep -E '(^|[^_[:alnum:]-])mkdir( |$)' || true
 }
 expect "no e2e script takes a lock with a bare mkdir" test -z "$(bare_mkdirs)"
 # the check sees a bare mkdir, so it would catch one
 bare_seen() { printf 'gt_locked() {\n  mkdir "$lock" || return 2\n}\n' >"$scratch/bare-lock.sh"; [[ $(here=$scratch bare_mkdirs) == *bare-lock.sh* ]]; }
 expect "the bare mkdir check finds a lock taken with mkdir" bare_seen
+# a line that makes a folder with -p as well doesnt hide a bare mkdir after it
+bare_after_p() { printf 'mkdir -p "$work" && mkdir "$lock"\n' >"$scratch/bare-after.sh"; [[ $(here=$scratch bare_mkdirs) == *bare-after.sh* ]]; }
+expect "the bare mkdir check finds a bare mkdir after a mkdir -p" bare_after_p
 
 # the class of an EKS cluster's NLB is the one it serves, a standard cluster with the AWS Load Balancer Controller its, Auto Mode's otherwise
 # kubectl stands in for the cluster's CRDs and CSIDrivers, named in FAKE_CRDS, failing when FAKE_CRDS is fail, or on the one in FAKE_CRD_FAIL alone
