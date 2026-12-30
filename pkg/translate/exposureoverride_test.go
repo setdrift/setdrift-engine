@@ -497,7 +497,11 @@ func TestExposureLegacyProvider(t *testing.T) {
 	// type nlb hands it to the legacy provider, which reads aws-load-balancer-internal false as public, while the controller's webhook reads the scheme as internal
 	objs := []*unstructured.Unstructured{webService(t, "LoadBalancer", map[string]string{eksType: "external"})}
 	src := Source{Profile: setProfile(t, platform.EKS, map[string]string{"metadata.annotations." + eksType: "nlb", "metadata.annotations." + awsInternal: "false"}), Components: []string{lbcName}, ComponentsKnown: true}
-	overridden(t, objs, platform.EKS, platform.EKS, src, overrideFeature)
+	r := overridden(t, objs, platform.EKS, platform.EKS, src, overrideFeature)
+	// keep-source writes the legacy provider's key with the scheme, so every controller builds it internal
+	if got := builtService(t, objs[0], answer(t, objs, platform.EKS, platform.EKS, src, r, overrideFeature, KeepSource), platform.EKS); got != builtInternal {
+		t.Errorf("keep-source builds %s, want internal under every controller", got)
+	}
 }
 
 // check that a class or Ingress controller the profile writes that isn't the target's own asks, unless the source had it
@@ -542,6 +546,12 @@ func TestExposureOverrideGateway(t *testing.T) {
 	r := overridden(t, objs, platform.GKE, platform.EKS, src, feature)
 	if p := patchFor(answer(t, objs, platform.GKE, platform.EKS, src, r, feature, KeepSource), "Gateway", "shop"); p == nil || !p.Delete {
 		t.Errorf("keep-source on EKS: %+v, want it left out", p)
+	}
+	// another platform's class built nothing on the source, and the decision says so
+	src = Source{Profile: objProfile(t, platform.GKE, "Gateway/shop/shop", map[string]string{"spec.gatewayClassName": "gke-l7-global-external-managed"})}
+	r = overridden(t, objs, platform.EKS, platform.GKE, src, feature)
+	if i := slices.IndexFunc(r.Decisions, func(d Decision) bool { return d.Feature == feature }); !strings.Contains(r.Decisions[i].What, "not a load balancer on the source") {
+		t.Errorf("what %q doesn't say it built nothing on the source", r.Decisions[i].What)
 	}
 	// a Gateway kept on its class, or an internal one moved to another internal class, asks nothing
 	for _, src := range []Source{{}, {Profile: objProfile(t, platform.GKE, "Gateway/shop/shop", map[string]string{"spec.gatewayClassName": "gke-l7-rilb-mc"})}} {
@@ -609,6 +619,23 @@ func TestExposureIngressClassConflict(t *testing.T) {
 	src := Source{Profile: objProfile(t, platform.GKE, "Ingress/shop/shop", map[string]string{"spec.ingressClassName": "gce"})}
 	if _, err := Translate(objs, platform.EKS, platform.GKE, load(t), nil, src); err == nil || !strings.Contains(err.Error(), "API server refuses") {
 		t.Errorf("%v, want it stopped", err)
+	}
+}
+
+// check that keep-source on GKE, which reads the class annotation, takes out a spec.ingressClassName the profile wrote, the API server refusing the two together
+func TestExposureKeepSourceIngressClassName(t *testing.T) {
+	t.Parallel()
+	ing := u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: shop, namespace: shop}\nspec: {ingressClassName: nginx, rules: [{host: shop.acme.com}]}")
+	objs := []*unstructured.Unstructured{ing}
+	const feature = ExposureOverrideFeature + "Ingress/shop/shop"
+	src := Source{Profile: objProfile(t, platform.GKE, "Ingress/shop/shop", map[string]string{"spec.ingressClassName": "gce"})}
+	r := overridden(t, objs, platform.EKS, platform.GKE, src, feature)
+	out := rendered(t, ing, answer(t, objs, platform.EKS, platform.GKE, src, r, feature, KeepSource))
+	if n, named, _ := unstructured.NestedString(out.Object, "spec", "ingressClassName"); named {
+		t.Errorf("keep-source leaves spec.ingressClassName %q", n)
+	}
+	if got := out.GetAnnotations()[ingressClassAnnotation]; got != "gce-internal" {
+		t.Errorf("keep-source writes class %q, want gce-internal", got)
 	}
 }
 

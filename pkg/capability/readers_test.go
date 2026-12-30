@@ -433,6 +433,7 @@ func TestWrittenExposureEKS(t *testing.T) {
 		{"public everywhere", "", map[string]string{scheme: "internet-facing"}, "external"},
 		{"type nlb with the legacy key false", "", map[string]string{lbcType: "nlb", scheme: "internal", legacy: "false"}, ""},
 		{"type external, the controller's", "", map[string]string{lbcType: "external"}, "internal"},
+		{"type external with the scheme public", "", map[string]string{lbcType: "external", scheme: "internet-facing"}, "external"},
 		{"Auto Mode's class", "eks.amazonaws.com/nlb", map[string]string{scheme: "internal"}, "internal"},
 		{"a class SetDrift doesn't know", "acme.com/public-lb", nil, ""},
 	}
@@ -440,6 +441,10 @@ func TestWrittenExposureEKS(t *testing.T) {
 		if got, by := m.WrittenExposure(c.cls, c.ann, platform.EKS); got != c.want {
 			t.Errorf("%s: %q (%s), want %q", c.name, got, by, c.want)
 		}
+	}
+	// a public default with a family key SetDrift doesn't know is never taken, the key may change what the provider builds
+	if got, by := m.WrittenExposure("", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-zz-new-spelling": "x"}, platform.AKS); got != "" {
+		t.Errorf("an unknown AKS key: %q (%s), want it unread", got, by)
 	}
 	if got := m.GatewayExposure("gke-l7-rilb", platform.GKE); got != "internal" {
 		t.Errorf("gke-l7-rilb: %q", got)

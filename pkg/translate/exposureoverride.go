@@ -160,6 +160,10 @@ func (t *translator) keepInternal(w *writtenObj, ref string, facts *capability.I
 	default:
 		// the target's own internal setting, never the profile's, which may be what made it public
 		in := t.m.For(t.to).Translate.Ingress
+		// an Ingress with no annotations gets the map its internal setting goes in
+		if _, ok, _ := unstructured.NestedMap(w.out, "metadata", "annotations"); !ok && (in.ClassAnnotation || len(in.Internal) > 0) {
+			p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations", Value: map[string]any{}})
+		}
 		switch {
 		case in.ClassAnnotation && in.InternalClass != "":
 			p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations/" + escape(ingressClassAnnotation), Value: in.InternalClass})
