@@ -4,7 +4,14 @@ package collect
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	"setdrift.io/setdrift-engine/pkg/finding"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -28,12 +35,41 @@ type Result struct {
 }
 
 // warn adds a warning finding with the code and message, a warning and not a terminal error so the collection carries on
+// invoking redact.Message on the message, its defined in pkg/redact/message.go, so no credential an error quotes enters the snapshot, a message with an error passes it through errText first, its defined below
 func (r *Result) warn(code, msg string) {
 	r.Findings = append(r.Findings, &snapshotv1alpha1.Finding{
 		Severity: snapshotv1alpha1.Severity_SEVERITY_WARNING,
 		Code:     code,
-		Message:  msg,
+		Message:  redact.Message(msg),
 	})
+}
+
+// errText takes an error an API server, a webhook or the network gave and gives back its text with each credential redacted, by redact.Message
+// when redacting took part of it, the API status code and reason, and the class finding.Reason reads from the whole text, go before it, so what kind of failure it was is kept
+func errText(err error) string {
+	raw := err.Error()
+	t := redact.Message(raw)
+	// checking if nothing was redacted, if so its the text as it was
+	if t == raw {
+		return t
+	}
+	var keep []string
+	var st apierrors.APIStatus
+	// checking if its an API status, if so its code and reason are kept
+	if errors.As(err, &st) {
+		s := st.Status()
+		keep = append(keep, fmt.Sprintf("status %d %s", s.Code, s.Reason))
+	}
+	// invoking finding.Reason for the class, its defined in pkg/finding/finding.go, kept when the redacted text no longer reads as it
+	if c := finding.Reason(raw); c != "other" && finding.Reason(t) != c {
+		keep = append(keep, c)
+	}
+	// checking if theres nothing to keep
+	if len(keep) == 0 {
+		return t
+	}
+	// putting them first, so redacting the message again, as warn does, cant take them with the rest of the line
+	return "(" + strings.Join(keep, ", ") + ") " + t
 }
 
 // Copyright The SetDrift Authors

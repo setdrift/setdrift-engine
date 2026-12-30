@@ -39,19 +39,19 @@ func (c *ClusterCollector) retryFailed(ctx context.Context, res *Result, tasks [
 		case apierrors.IsForbidden(err) && t.info.namespaced && len(c.Namespaces) == 0 && !c.readable:
 			// checking if the namespaces are known yet, if so theyre reused for every type
 			if rules == nil {
-				rules = &namespaceRules{names: listedNamespaces(tasks, results), allowed: map[string][]any{}}
+				rules = &namespaceRules{names: listedNamespaces(tasks, results), allowed: map[string][]any{}, failed: map[string]bool{}}
 			}
 			// invoking perNamespace to list it in the namespaces that allow it, its defined below
 			// the retry's error decides, so a timeout or a 5xx there is that failure, never a refusal, a Secrets one included
-			if r, ok := c.perNamespace(ctx, t, rules); ok {
+			if r, ok := c.perNamespace(ctx, t, rules, err); ok {
 				results[i] = r
 			}
 		// any other failure, but a missing type, of a type outside the core group may be the preferred version alone, like a custom resource's conversion webhook thats down
 		case !apierrors.IsForbidden(err) && !apierrors.IsNotFound(err) && t.info.gvr.Group != "":
 			// invoking storageVersion to read it at the version its CRD stores, its defined below
 			if r, v, ok := c.storageVersion(ctx, t, tasks, results); ok {
-				res.warn(StorageVersionRead, fmt.Sprintf("%s: read at %s, the version its CustomResourceDefinition stores, which needs no conversion, and the export writes it at %s, as reading it at its preferred version %s failed: %v",
-					t.info.gvr.GroupResource(), v, v, t.info.gvr.Version, err))
+				res.warn(StorageVersionRead, fmt.Sprintf("%s: read at %s, the version its CustomResourceDefinition stores, which needs no conversion, and the export writes it at %s, as reading it at its preferred version %s failed: %s",
+					t.info.gvr.GroupResource(), v, v, t.info.gvr.Version, errText(err)))
 				t.info.gvr.Version = v
 				results[i] = r
 			}
@@ -65,7 +65,9 @@ type namespaceRules struct {
 	names []string
 	// allowed holds each namespace's resource rules, nil for one the review couldnt answer in full, asked once for all types
 	allowed map[string][]any
-	asked   bool
+	// failed holds each namespace whose review itself failed, a timeout, a 5xx or a refused connection, kept apart from an incomplete answer as it says nothing of the rules
+	failed map[string]bool
+	asked  bool
 }
 
 // listedNamespaces takes the tasks and their results and gives back the names of the Namespaces the read listed, sorted
@@ -92,29 +94,39 @@ func listedNamespaces(tasks []listTask, results []listResult) []string {
 
 // perNamespace takes a namespaced type the cluster refused to list across namespaces and lists it in each namespace a rules review allows it in
 // a namespace the review couldnt answer for is tried as well, the list then says, and the namespaces left are recorded as denied, so the type shows as unread there
-// core Secrets are tried only where a review answered in full and allows them, a view-only role like EKS's AmazonEKSViewPolicy refuses them everywhere and its webhook authorizer answers every review incomplete, so trying would only add a refusal per namespace to the audit log
-// ok is false when no namespace allows it, the type then stays refused
+// core Secrets are tried where a review answered in full and allows them, or where the review itself failed, as a failed review says nothing of the rules, so the list there says
+// where the review answered incomplete theyre not tried, a view-only role like EKS's AmazonEKSViewPolicy refuses them everywhere and its webhook authorizer answers every review incomplete, so trying would only add a refusal per namespace to the audit log
+// those namespaces are in denied and unknown both, so the finding says the cluster couldnt say, not that it refused
+// ok is false when no namespace allows it and none is unknown, the type then stays refused, err is the list's refusal across the cluster
 // when the lists fail, the result holds their error, a refusal in every namespace tried or the first other error, so a timeout is never read as a refusal
-func (c *ClusterCollector) perNamespace(ctx context.Context, t listTask, rules *namespaceRules) (listResult, bool) {
+func (c *ClusterCollector) perNamespace(ctx context.Context, t listTask, rules *namespaceRules, err error) (listResult, bool) {
 	// checking if the namespaces havent been asked about, if so invoking ask to ask about each once, its defined below
 	if !rules.asked {
 		c.ask(ctx, rules)
 	}
 	gr := t.info.gvr.GroupResource()
-	var try, denied []string
+	var try, denied, unknown []string
 	// going through each namespace, trying the ones that allow listing the type, or that the review couldnt answer for
 	for _, ns := range rules.names {
 		rs, answered := rules.allowed[ns]
-		// invoking allowsList to read the rules, its defined below, and coreSecrets, its defined in cluster.go, as Secrets need the review's answer
-		if (!answered && !coreSecrets(t.info.gvr)) || (answered && allowsList(rs, gr)) {
+		// checking what the review said, invoking allowsList to read the rules, its defined below, and coreSecrets, its defined in cluster.go, as Secrets need the review's answer or its failure
+		switch {
+		case answered && allowsList(rs, gr), !answered && (rules.failed[ns] || !coreSecrets(t.info.gvr)):
 			try = append(try, ns)
-		} else {
+		case answered:
+			denied = append(denied, ns)
+		default:
+			// Secrets where the review answered incomplete, so its not known if they may be listed
+			unknown = append(unknown, ns)
 			denied = append(denied, ns)
 		}
 	}
-	// checking if no namespace allows it, if so it stays failed
+	// checking if no namespace allows it, if so it stays failed, with the namespaces the cluster couldnt answer for when there are some
 	if len(try) == 0 {
-		return listResult{}, false
+		if len(unknown) == 0 {
+			return listResult{}, false
+		}
+		return listResult{err: err, denied: denied, unknown: unknown}, true
 	}
 	// listing it in those namespaces alone, the way -n reads them, readable so no list across is tried
 	scoped := *c
@@ -124,20 +136,27 @@ func (c *ClusterCollector) perNamespace(ctx context.Context, t listTask, rules *
 	r := scoped.listOne(ctx, t)
 	// checking if it failed, if so its that error, a refusal in every namespace tried or the first other error, the way paginate gives it back
 	if r.err != nil {
+		// checking if it was refused in every namespace tried, if so the unknown ones go with it, for the finding's wording
+		if apierrors.IsForbidden(r.err) {
+			return listResult{err: r.err, denied: slices.Concat(try, denied), unknown: unknown}, true
+		}
 		return listResult{err: r.err}, true
 	}
 	r.denied = append(r.denied, denied...)
 	slices.Sort(r.denied)
+	r.unknown = unknown
 	return r, true
 }
 
 // ask sends a SelfSubjectRulesReview for each namespace, up to 8 at once, and keeps the rules of each one the review answered in full
 // the review is never refused, so it leaves no refusal in the audit log, and its one request per namespace for every type
 // an incomplete answer, as a webhook authorizer like EKS's gives, leaves the namespace unanswered, perNamespace then tries it for any type but core Secrets
+// a review that failed, a timeout, a 5xx or a refused connection, is recorded in failed, perNamespace then tries it for every type, core Secrets too, as the failure says nothing of the rules
 func (c *ClusterCollector) ask(ctx context.Context, rules *namespaceRules) {
 	rules.asked = true
 	got := make([][]any, len(rules.names))
 	ok := make([]bool, len(rules.names))
+	failed := make([]bool, len(rules.names))
 	var g errgroup.Group
 	g.SetLimit(8)
 	// asking about each namespace in its own goroutine, each writes only its own slot
@@ -149,8 +168,9 @@ func (c *ClusterCollector) ask(ctx context.Context, rules *namespaceRules) {
 				"spec":       map[string]any{"namespace": ns},
 			}}
 			out, err := c.Dynamic.Resource(rulesReviewGVR).Create(ctx, review, metav1.CreateOptions{})
-			// checking if the review failed, if so the namespace is unanswered and gets tried
+			// checking if the review failed, if so the namespace is unanswered and recorded as failed, so it gets tried
 			if err != nil {
+				failed[i] = true
 				return nil
 			}
 			// checking if the authorizer said its answer is incomplete, like a webhook authorizer does, if so the namespace gets tried
@@ -163,10 +183,13 @@ func (c *ClusterCollector) ask(ctx context.Context, rules *namespaceRules) {
 		})
 	}
 	_ = g.Wait() // the goroutines return no errors
-	// keeping the answered ones
+	// keeping the answered ones, and the failed ones
 	for i, ns := range rules.names {
 		if ok[i] {
 			rules.allowed[ns] = got[i]
+		}
+		if failed[i] {
+			rules.failed[ns] = true
 		}
 	}
 }

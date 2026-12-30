@@ -210,6 +210,8 @@ type listResult struct {
 	err error
 	// denied are the namespaces that refused the list with Forbidden, when others allowed it
 	denied []string
+	// unknown are the namespaces of denied where core Secrets werent tried, as the rules review answered incomplete, so its not known if theyre refused
+	unknown []string
 }
 
 // finding codes the cli reads
@@ -226,6 +228,25 @@ const (
 // secretsRefused is the message of a SecretsNotListed finding, with where they werent listed after "listed"
 const secretsRefused = "Secrets weren't listed%s (the cluster's role refuses it, as view-only roles like AmazonEKSViewPolicy do)"
 
+// secretsUnknown is the message of a SecretsNotListed finding where the cluster couldnt say which namespaces allow them, as a webhook authorizer like EKS's answers every rules review incomplete
+// after where, the count of namespaces not tried, then where it did refuse them, if anywhere
+const secretsUnknown = "Secrets weren't listed%s (the cluster couldn't say which namespaces allow them, so they weren't tried in %s%s)"
+
+// secretsMessage takes where Secrets werent listed, after "listed", the namespaces they werent listed in and those of them the cluster couldnt answer for, and gives back the SecretsNotListed message
+// it claims a refusal only when the cluster answered for every namespace
+func secretsMessage(where string, denied, unknown []string) string {
+	// checking if the cluster answered for every namespace, if so they were refused
+	if len(unknown) == 0 {
+		return fmt.Sprintf(secretsRefused, where)
+	}
+	refused := ""
+	// checking if some namespaces did refuse them, if so the message says how many
+	if n := len(denied) - len(unknown); n > 0 {
+		refused = "; its role refuses them in " + text.Plural(n, "namespace", "namespaces")
+	}
+	return fmt.Sprintf(secretsUnknown, where, text.Plural(len(unknown), "namespace", "namespaces"), refused)
+}
+
 // coreSecrets tells if a resource is the core group's Secrets, the one type whose refusal leaves an export complete
 func coreSecrets(gvr schema.GroupVersionResource) bool {
 	return gvr.Group == "" && gvr.Resource == "secrets"
@@ -237,7 +258,7 @@ func (c *ClusterCollector) Collect(ctx context.Context) (*Result, error) {
 	res := &Result{}
 	// checking if the server version can be read, an unknown version is a warning, not a terminal error
 	if v, err := c.Discovery.ServerVersionWithContext(ctx); err != nil {
-		res.warn("SERVER_VERSION_UNKNOWN", err.Error())
+		res.warn("SERVER_VERSION_UNKNOWN", errText(err))
 	} else {
 		res.KubernetesVersion = v.GitVersion
 	}
@@ -314,9 +335,9 @@ func (c *ClusterCollector) discover(ctx context.Context, res *Result) ([]*typeIn
 		// an aggregated API like metrics-server may be registered but unreachable, a warning, not a terminal error
 		// invoking metricsOnly to tell if only the metrics APIs failed, which hold live metrics and nothing an export writes, its defined below
 		if metricsOnly(err) {
-			res.warn(MetricsUnavailable, err.Error())
+			res.warn(MetricsUnavailable, errText(err))
 		} else {
-			res.warn("DISCOVERY_PARTIAL", err.Error())
+			res.warn("DISCOVERY_PARTIAL", errText(err))
 		}
 	}
 	kinds := map[schema.GroupKind]*typeInfo{}
@@ -326,7 +347,7 @@ func (c *ClusterCollector) discover(ctx context.Context, res *Result) ([]*typeIn
 		gv, err := schema.ParseGroupVersion(list.GroupVersion)
 		// checking if the group version doesnt parse, if so its skipped with a warning
 		if err != nil {
-			res.warn("DISCOVERY_BAD_GROUP_VERSION", err.Error())
+			res.warn("DISCOVERY_BAD_GROUP_VERSION", errText(err))
 			continue
 		}
 		// going through each resource of that group version
@@ -534,12 +555,13 @@ func (c *ClusterCollector) merge(ctx context.Context, res *Result, tasks []listT
 		// checking if the list failed, an error the API server gave for one type is a warning and the type is recorded as unread
 		// checking if its core Secrets the cluster refused, if so thats what a view-only role does, and the finding says so without an error
 		if r.err != nil && apierrors.IsForbidden(r.err) && coreSecrets(gvr) {
-			res.warn(SecretsNotListed, fmt.Sprintf(secretsRefused, ""))
+			// invoking secretsMessage for the wording, its defined above, it says the cluster couldnt say where its rules reviews were incomplete
+			res.warn(SecretsNotListed, secretsMessage("", r.denied, r.unknown))
 			unread = append(unread, &snapshotv1alpha1.Unread{Group: gvr.Group, Kind: tasks[i].info.kind, Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN})
 			continue
 		}
 		if r.err != nil {
-			res.warn("LIST_FAILED", fmt.Sprintf("%s: %v", gvr, r.err))
+			res.warn("LIST_FAILED", fmt.Sprintf("%s: %s", gvr, errText(r.err)))
 			// invoking unreadReason to say why, its defined below
 			unread = append(unread, &snapshotv1alpha1.Unread{Group: gvr.Group, Kind: tasks[i].info.kind, Reason: unreadReason(r.err)})
 			continue
@@ -549,7 +571,7 @@ func (c *ClusterCollector) merge(ctx context.Context, res *Result, tasks []listT
 		listedTypes = append(listedTypes, &snapshotv1alpha1.ListedType{Group: gvr.Group, Kind: tasks[i].info.kind})
 		// checking if its core Secrets some namespaces refused, if so they get a finding of their own, as view-only roles refuse them
 		if len(r.denied) > 0 && coreSecrets(gvr) {
-			res.warn(SecretsNotListed, fmt.Sprintf(secretsRefused, " in "+text.Plural(len(r.denied), "namespace", "namespaces")+": "+truncateList(r.denied, 12)))
+			res.warn(SecretsNotListed, secretsMessage(" in "+text.Plural(len(r.denied), "namespace", "namespaces")+": "+truncateList(r.denied, 12), r.denied, r.unknown))
 		}
 		// recording each namespace that refused this type
 		for _, ns := range r.denied {
@@ -702,7 +724,7 @@ func (c *ClusterCollector) hydrate(ctx context.Context, res *Result, partials []
 							res.Scope.Unread = append(res.Scope.Unread, &snapshotv1alpha1.Unread{Group: pt.gvr.Group, Kind: pt.kind, Reason: snapshotv1alpha1.UnreadReason_UNREAD_REASON_FORBIDDEN})
 						}
 					} else {
-						res.warn("HYDRATE_FAILED", fmt.Sprintf("%s: %v", pt.gvr, err))
+						res.warn("HYDRATE_FAILED", fmt.Sprintf("%s: %s", pt.gvr, errText(err)))
 					}
 					// marking each needed stub that is still a stub gone and unreadable, the ones fetched in full before the failure are kept
 					for _, o := range need {
@@ -1276,7 +1298,7 @@ func (c *ClusterCollector) getNamespaces(ctx context.Context, res *Result, kinds
 		case apierrors.IsNotFound(err):
 			res.warn("NAMESPACE_NOT_FOUND", fmt.Sprintf("requested namespace %q does not exist", ns))
 		case err != nil && kube.IsObjectError(err):
-			res.warn("NAMESPACE_GET_FAILED", fmt.Sprintf("namespace %q: %v", ns, err))
+			res.warn("NAMESPACE_GET_FAILED", fmt.Sprintf("namespace %q: %s", ns, errText(err)))
 		case err != nil:
 			return fmt.Errorf("getting namespace %s: %w", ns, err)
 		default:
@@ -1373,7 +1395,7 @@ func (c *ClusterCollector) resolveOwners(ctx context.Context, res *Result, kinds
 			case apierrors.IsNotFound(err):
 				status = resource.OwnerDeleted
 			case err != nil && kube.IsObjectError(err):
-				res.warn("OWNER_GET_FAILED", fmt.Sprintf("%s %s: %v", m.info.gvr, m.ref.Name, err))
+				res.warn("OWNER_GET_FAILED", fmt.Sprintf("%s %s: %s", m.info.gvr, m.ref.Name, errText(err)))
 			case err != nil:
 				return fmt.Errorf("getting %s %s: %w", m.info.gvr, m.ref.Name, err)
 			case u.GetUID() != uid:
