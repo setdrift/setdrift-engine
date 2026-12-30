@@ -32,6 +32,10 @@
 {{- end }}
 {{- end }}
 {{- $destCIDRs := dig "destination" "cidrs" list $np }}
+{{- /* with cloud.enabled, the cloud's APIs on 443 and the pod's credential endpoint; IMDS stays out */}}
+{{- $cloud := include "setdrift-agent.cloud" . }}
+{{- $cloudCIDRs := dig "egress" "cidrs" list (.Values.cloud | default dict) }}
+{{- $publicTLS := and (ne $dest "dir") (eq (int $destPort) 443) (not $destCIDRs) }}
 # lets the agent's pod reach only DNS, the Kubernetes API server and where its snapshots go, and lets nothing in but metrics when they're on
 # a NetworkPolicy can't name a host, so the destination is any public address unless networkPolicy.destination.cidrs names it;
 # private and link-local addresses are left out, the cloud metadata address included
@@ -89,6 +93,51 @@ spec:
             cidr: ::/0
             except: ["fc00::/7", "fe80::/10"]
         {{- end }}
+    {{- end }}
+    {{- if and $cloud (or $cloudCIDRs (not $publicTLS)) }}
+    # the {{ $cloud }} APIs the cloud read calls, read-only
+    - ports:
+        - port: 443
+          protocol: TCP
+      to:
+        {{- if $cloudCIDRs }}
+        {{- range $cloudCIDRs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+        {{- else }}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+        - ipBlock:
+            cidr: ::/0
+            except: ["fc00::/7", "fe80::/10"]
+        {{- end }}
+    {{- end }}
+    {{- if and (eq $cloud "aws") (not (dig "aws" "roleArn" "" .Values.cloud)) }}
+    # EKS Pod Identity's agent on the node, which gives the pod its credentials; the instance metadata address, 169.254.169.254, stays blocked
+    - ports:
+        - port: 80
+          protocol: TCP
+      to:
+        - ipBlock:
+            cidr: 169.254.170.23/32
+        - ipBlock:
+            cidr: fd00:ec2::23/128
+    {{- else if eq $cloud "gcp" }}
+    # the GKE metadata server, which gives the pod its Workload Identity tokens: 988 on the node, and 169.254.169.254 on port 80 with Dataplane V2
+    - ports:
+        - port: 988
+          protocol: TCP
+      to:
+        - ipBlock:
+            cidr: 169.254.169.252/32
+    - ports:
+        - port: 80
+          protocol: TCP
+      to:
+        - ipBlock:
+            cidr: 169.254.169.254/32
     {{- end }}
     {{- with (dig "extraEgress" list $np) }}
     {{- toYaml . | nindent 4 }}

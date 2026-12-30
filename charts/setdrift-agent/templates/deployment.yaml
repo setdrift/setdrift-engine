@@ -18,6 +18,9 @@
 {{- $maxSize := include "setdrift-agent.bytes" .Values.buffer.maxSize | int64 }}
 {{- $volumeSize := add $maxSize (div $maxSize 4) 67108864 }}
 {{- $persist := include "setdrift-agent.persistence" . }}
+{{- /* the cloud the agent reads inline, empty with cloud.enabled off */}}
+{{- $cloud := include "setdrift-agent.cloud" . }}
+{{- $c := .Values.cloud | default dict }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -37,6 +40,10 @@ spec:
     metadata:
       labels:
         {{- include "setdrift-agent.selector" . | nindent 8 }}
+        {{- if eq $cloud "azure" }}
+        # the Entra Workload ID webhook gives the pod its token file, client id and tenant id only with this label
+        azure.workload.identity/use: "true"
+        {{- end }}
       {{- with .Values.podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
@@ -116,6 +123,22 @@ spec:
             {{- with (dig "kinds" list $exclude) }}
             - {{ printf "--exclude-kinds=%v" (join "," .) | quote }}
             {{- end }}
+            {{- if $cloud }}
+            # read the cloud around the cluster into each snapshot, read-only, through the pod's workload identity
+            - --cloud=true
+            - {{ printf "--cloud-provider=%v" $cloud | quote }}
+            - {{ printf "--cloud-cluster=%v" (dig "cluster" "" $c) | quote }}
+            {{- with dig "location" "" $c }}
+            - {{ printf "--cloud-location=%v" . | quote }}
+            {{- end }}
+            {{- with dig "project" "" $c }}
+            - {{ printf "--cloud-project=%v" . | quote }}
+            {{- end }}
+            {{- with dig "resourceGroup" "" $c }}
+            - {{ printf "--cloud-resource-group=%v" . | quote }}
+            {{- end }}
+            - {{ printf "--cloud-timeout=%v" (dig "timeout" "60s" $c) | quote }}
+            {{- end }}
           env:
             - name: POD_NAMESPACE
               valueFrom:
@@ -129,6 +152,12 @@ spec:
             # how the ClusterRole got its custom resource groups, so the command the agent gives for a group it can't read grants it
             - name: RBAC_GROUPS
               value: {{ include "setdrift-agent.rbacGroups" . | quote }}
+            {{- if and (eq $cloud "aws") (ne $dest "s3") }}
+            # the AWS SDK never asks the node's instance metadata for a role; the cloud read turns it off in its own config too
+            # left out with destination.type s3, whose upload may sign in as the node today
+            - name: AWS_EC2_METADATA_DISABLED
+              value: "true"
+            {{- end }}
           # the agent writes why it stopped, like a binding that lets it read Secrets, and kubectl describe pod shows it
           terminationMessagePolicy: FallbackToLogsOnError
           {{- if and (eq $dest "s3") .Values.s3.credentialsSecret }}
