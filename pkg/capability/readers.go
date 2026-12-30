@@ -45,6 +45,22 @@ func Param(params map[string]string, name string) (string, bool) {
 	return "", false
 }
 
+// SameParams tells if two StorageClasses' parameters are the same, the names without regard to case, like AKS's skuname for skuName, and the values exactly
+func SameParams(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	// going through each side's names, each must name a value of the other side's, so neither holds a name the other doesn't
+	for _, pair := range [][2]map[string]string{{a, b}, {b, a}} {
+		for k, v := range pair[0] {
+			if w, ok := Param(pair[1], k); !ok || w != v {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Components is what a reading knows of the source cluster's components, Known false when it knows nothing, like a manifest directory with no snapshot, else Names are the ones its profile lists
 type Components struct {
 	Known bool

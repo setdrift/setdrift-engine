@@ -168,7 +168,7 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 		if sh.StorageClasses == nil {
 			sh.StorageClasses = map[string]capability.StorageClass{}
 		}
-		sh.StorageClasses[c.GetName()] = capability.StorageClass{Provisioner: c.GetProvisioner(), Parameters: c.GetParameters()}
+		sh.StorageClasses[c.GetName()] = capability.StorageClass{Provisioner: c.GetProvisioner(), Parameters: c.GetParameters(), Default: c.GetDefault()}
 	}
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())

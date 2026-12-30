@@ -414,5 +414,25 @@ func TestTypeControllerNotRunning(t *testing.T) {
 	}
 }
 
+// check that two classes' parameters are the same with their names in any case, AKS's skuname for skuName, and not with another value, another name or one more
+func TestSameParams(t *testing.T) {
+	want := map[string]string{"skuName": "StandardSSD_LRS"}
+	for name, c := range map[string]struct {
+		got  map[string]string
+		same bool
+	}{
+		"as written":    {map[string]string{"skuName": "StandardSSD_LRS"}, true},
+		"lowercase":     {map[string]string{"skuname": "StandardSSD_LRS"}, true},
+		"another value": {map[string]string{"skuname": "StandardSSD_ZRS"}, false},
+		"one more":      {map[string]string{"skuname": "StandardSSD_LRS", "networkAccessPolicy": "DenyAll"}, false},
+		"another name":  {map[string]string{"kind": "StandardSSD_LRS"}, false},
+		"none":          {nil, false},
+	} {
+		if got := SameParams(c.got, want); got != c.same {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

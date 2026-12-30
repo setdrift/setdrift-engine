@@ -1143,11 +1143,11 @@ func (t *translator) targetBuiltin(p *Patch, ref string, c map[string]any) bool 
 		differs = append(differs, fmt.Sprintf("driver %s with parameters (%s), and the target's class's driver and parameters aren't documented", cmp.Or(prov, "none"), formatParams(params)))
 	// checking if its the built-in's own driver and parameters, in either of its forms
 	case prov == b.Class.Provisioner:
-		if !maps.Equal(params, b.Class.Parameters) && (b.ZonedParameters() == nil || !maps.Equal(params, b.ZonedParameters())) {
+		if !capability.SameParams(params, b.Class.Parameters) && (b.ZonedParameters() == nil || !capability.SameParams(params, b.ZonedParameters())) {
 			differs = append(differs, fmt.Sprintf("parameters (%s)", formatParams(params)))
 		}
 	// checking if its another platform's stock class of the built-in's kind of storage, which the translation would write as the target's class of that kind
-	case t.foreign(t.m.ProvisionerOwners(prov)) && src != nil && maps.Equal(params, src.Class.Parameters) && tier != "" && tier == bTier:
+	case t.foreign(t.m.ProvisionerOwners(prov)) && src != nil && capability.SameParams(params, src.Class.Parameters) && tier != "" && tier == bTier:
 	case t.foreign(t.m.ProvisionerOwners(prov)) && tier != "" && tier == bTier:
 		differs = append(differs, fmt.Sprintf("parameters (%s)", formatParams(params)))
 	default:

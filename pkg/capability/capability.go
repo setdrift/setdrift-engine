@@ -305,6 +305,8 @@ type Performance struct {
 type StorageClass struct {
 	Provisioner string            `json:"provisioner"`
 	Parameters  map[string]string `json:"parameters,omitempty"`
+	// Default means a source cluster marked it its default class, as its snapshot records, the platform tables never set it
+	Default bool `json:"default,omitempty"`
 }
 
 // LoadBalancer says how a Service's exposure, internal or external, reads and is written on a platform

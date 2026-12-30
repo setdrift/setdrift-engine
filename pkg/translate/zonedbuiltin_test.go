@@ -3,8 +3,14 @@
 package translate
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
@@ -165,11 +171,11 @@ func TestZonedBuiltinRecorded(t *testing.T) {
 	}
 }
 
-// check that the export's source carries the StorageClasses its snapshot's profile records
+// check that the export's source carries the StorageClasses its snapshot's profile records, and which it marked default
 func TestShapeStorageClasses(t *testing.T) {
-	s := &snapshotv1alpha1.Snapshot{Inventory: &snapshotv1alpha1.Inventory{Profile: &snapshotv1alpha1.Profile{StorageClasses: []*snapshotv1alpha1.ProfileStorageClass{{Name: "managed-csi", Provisioner: "disk.csi.azure.com", Parameters: map[string]string{"skuName": "StandardSSD_ZRS"}}}}}}
+	s := &snapshotv1alpha1.Snapshot{Inventory: &snapshotv1alpha1.Inventory{Profile: &snapshotv1alpha1.Profile{StorageClasses: []*snapshotv1alpha1.ProfileStorageClass{{Name: "managed-csi", Provisioner: "disk.csi.azure.com", Parameters: map[string]string{"skuName": "StandardSSD_ZRS"}, Default: true}}}}}
 	src, err := exportSource(t.TempDir(), nil, ShapeOf(s), Options{})
-	if c := src.StorageClasses["managed-csi"]; err != nil || c.Provisioner != "disk.csi.azure.com" || c.Parameters["skuName"] != "StandardSSD_ZRS" {
+	if c := src.StorageClasses["managed-csi"]; err != nil || c.Provisioner != "disk.csi.azure.com" || c.Parameters["skuName"] != "StandardSSD_ZRS" || !c.Default {
 		t.Errorf("%+v %v", src.StorageClasses, err)
 	}
 }
@@ -226,6 +232,66 @@ func TestExportSourceZones(t *testing.T) {
 	}
 	if src, _ := exportSource(t.TempDir(), nil, Shape{}, Options{}); src.ZonesRead {
 		t.Errorf("no nodes read: %+v", src)
+	}
+}
+
+// aksDRClasses gives back the StorageClasses of the AKS fixture pkg/diff/testdata/oneside/aks-dr.json as a snapshot's profile records them, with AKS's own lowercase skuname
+func aksDRClasses(t *testing.T) (map[string]capability.StorageClass, []string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "diff", "testdata", "oneside", "aks-dr.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap struct {
+		Resources []struct {
+			Manifest map[string]any `json:"manifest"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal(b, &snap); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]capability.StorageClass{}
+	var docs []string
+	for _, r := range snap.Resources {
+		o := &unstructured.Unstructured{Object: r.Manifest}
+		if o.GetKind() != "StorageClass" {
+			continue
+		}
+		params, _, _ := unstructured.NestedStringMap(o.Object, "parameters")
+		prov, _, _ := unstructured.NestedString(o.Object, "provisioner")
+		out[o.GetName()] = capability.StorageClass{Provisioner: prov, Parameters: params, Default: o.GetAnnotations()[defaultClassAnnotation] == "true"}
+		// the export's class, its metadata only its name, so only its driver and parameters are read against the built-in's
+		held := o.DeepCopy()
+		held.Object["metadata"] = map[string]any{"name": o.GetName()}
+		y, err := yaml.Marshal(held.Object)
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs = append(docs, string(y))
+	}
+	if _, ok := out["managed-csi"].Parameters["skuname"]; !ok {
+		t.Fatalf("the fixture's managed-csi isn't written skuname: %+v", out["managed-csi"])
+	}
+	return out, docs
+}
+
+// check that AKS's built-in classes as a real AKS cluster records them, skuname in lowercase, are read as the built-ins, not asked about as other classes
+// from AKS, recorded in the source's snapshot, and on AKS, held in the export with only its driver, parameters and fields
+func TestBuiltinClassAKSLowercase(t *testing.T) {
+	classes, docs := aksDRClasses(t)
+	src := Source{Zones: 0, ZonesRead: true, KubernetesVersion: "v1.33.2", StorageClasses: classes}
+	for _, cls := range []string{"managed-csi", "managed-csi-premium"} {
+		r := translateObjs(t, platform.AKS, platform.EKS, nil, src, claimOf(cls, "10Gi"))
+		if len(r.Decisions) != 0 || strings.Contains(strings.Join(r.Notes, " "), "isn't AKS's") || addedClass(r, cls) == nil {
+			t.Errorf("%s from AKS: %+v %q", cls, r.Decisions, r.Notes)
+		}
+	}
+	for i, doc := range docs {
+		o := u(t, doc)
+		r := translateObjs(t, platform.GKE, platform.AKS, nil, Source{}, doc, claimOf(o.GetName(), "10Gi"))
+		if p := patchFor(r, "StorageClass", o.GetName()); p == nil || !p.Delete || decisionFor(r, "builtin-class/"+o.GetName()) != nil {
+			t.Errorf("%d %s on AKS: %+v %+v", i, o.GetName(), p, r.Decisions)
+		}
 	}
 }
 
