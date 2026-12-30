@@ -800,6 +800,8 @@ expect "fp_timeout stops a call past its seconds" bash "$tmp/timeout-test.sh" "$
 run=kind-gone-$(stamp 53)
 fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud kind 2>/dev/null
 sampler=$(cat "$tmp/runs/$run/footprint/sampler.pid")
+# the folder goes only once the sampler has sampled, so it's in its loop, not still starting, where a missing folder ends it anyway
+for _ in $(seq 40); do [[ ! -s $tmp/runs/$run/footprint/samples.txt ]] || break; sleep 0.25; done
 rm -rf "$tmp/runs/$run"
 expect "a sampler whose footprint folder is gone stops, with its watches" sh -c "sleep 4; ! kill -0 $sampler 2>/dev/null && ! pgrep -f 'footprint.sh sample --keep $tmp/runs/$run'"
 
