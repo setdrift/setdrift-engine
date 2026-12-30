@@ -129,7 +129,7 @@ gt_sweep_list() {
       ;;
     azure)
       local proof res lbs nsgs
-      # the group, the cluster's id and what manages the group, gt sweep-select checks the last two match again
+      # the group, the cluster's id and what manages the group, which gt sweep-select checks a second time, on this same read
       proof=$(gt_az_node_proof) || return 1
       node_rg=$(sed -n 1p <<<"$proof") cluster_id=$(sed -n 2p <<<"$proof") managed_by=$(sed -n 3p <<<"$proof")
       res=$(gt_az resource list -g "$node_rg") || return 1

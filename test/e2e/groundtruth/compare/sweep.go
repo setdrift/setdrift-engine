@@ -291,30 +291,31 @@ func azureKind(t string) string {
 	return "other"
 }
 
-// inAzureGroup takes a resource id and a resource group and says whether the id is a resource of that group,
-// /subscriptions/<id>/resourceGroups/<group>/<more>, compared without case from the start of the id, so a group of that name further along never passes
-func inAzureGroup(id, group string) bool {
+// inAzureGroup takes a resource id, a subscription id and a resource group and says whether the id is a resource of that group in that subscription,
+// /subscriptions/<sub>/resourceGroups/<group>/<more>, compared without case from the start of the id, so a group of that name further along,
+// or in another subscription, never passes
+func inAzureGroup(id, sub, group string) bool {
 	p := strings.SplitN(strings.ToLower(id), "/", 6)
-	return group != "" && !strings.Contains(id, "..") && len(p) == 6 && p[0] == "" && p[1] == "subscriptions" && p[2] != "" &&
-		p[3] == "resourcegroups" && p[4] == strings.ToLower(group) && p[5] != ""
+	return sub != "" && group != "" && !strings.Contains(id, "..") && len(p) == 6 && p[0] == "" && p[1] == "subscriptions" &&
+		p[2] == strings.ToLower(sub) && p[3] == "resourcegroups" && p[4] == strings.ToLower(group) && p[5] != ""
 }
 
-// azureNodeRGOwned says whether the node resource group is the one AKS manages for the fixture, whatever its name:
+// azureNodeRGOwned says whether the node resource group is the one AKS manages for the fixture, whatever its name, and gives the fixture's subscription:
 // its managedBy is the cluster's id, compared without case, and it isnt the cluster's own group or the group the e2e keeps
-func azureNodeRGOwned(in SweepInput) error {
+func azureNodeRGOwned(in SweepInput) (string, error) {
 	// /subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.ContainerService/managedClusters/<name>
 	p := strings.Split(strings.ToLower(in.ClusterID), "/")
 	if len(p) != 9 || p[0] != "" || p[1] != "subscriptions" || p[2] == "" || p[3] != "resourcegroups" || p[4] == "" ||
 		p[5] != "providers" || p[6] != "microsoft.containerservice" || p[7] != "managedclusters" || p[8] == "" {
-		return fmt.Errorf("cluster id %q isnt an AKS cluster's", in.ClusterID)
+		return "", fmt.Errorf("cluster id %q isnt an AKS cluster's", in.ClusterID)
 	}
 	if in.NodeRG == "" || strings.ContainsAny(in.NodeRG, "/ ") || strings.EqualFold(in.NodeRG, p[4]) || strings.EqualFold(in.NodeRG, "setdrift-e2e-testing-rg") {
-		return fmt.Errorf("node resource group %q isnt a group of its own", in.NodeRG)
+		return "", fmt.Errorf("node resource group %q isnt a group of its own", in.NodeRG)
 	}
 	if !strings.EqualFold(in.NodeRGManagedBy, in.ClusterID) {
-		return fmt.Errorf("node resource group %q is managed by %q, not the fixture %s", in.NodeRG, in.NodeRGManagedBy, p[8])
+		return "", fmt.Errorf("node resource group %q is managed by %q, not the fixture %s", in.NodeRG, in.NodeRGManagedBy, p[8])
 	}
-	return nil
+	return p[2], nil
 }
 
 // azureLBPart is a named part of an Azure load balancer, a rule, probe or frontend
@@ -327,7 +328,8 @@ type azureLBPart struct {
 // load balancers named for a Service of the run, a<uid>, never the load balancers themselves, which other Services use
 // it refuses a resource outside the node resource group, which the azure guard would refuse to delete anyway
 func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
-	if err := azureNodeRGOwned(in); err != nil {
+	sub, err := azureNodeRGOwned(in)
+	if err != nil {
 		return nil, err
 	}
 	var listing struct {
@@ -357,7 +359,7 @@ func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
 	if listing.Resources == nil || listing.LBs == nil || listing.NSGs == nil {
 		return nil, errors.New("azure listing needs resources, lbs and nsgs, a missing one would read as nothing left")
 	}
-	inGroup := func(id string) bool { return inAzureGroup(id, in.NodeRG) }
+	inGroup := func(id string) bool { return inAzureGroup(id, sub, in.NodeRG) }
 	var out []Leftover
 	for _, r := range listing.Resources {
 		mine := strings.HasPrefix(r.Tags["kubernetes.io-created-for-pvc-namespace"], prefix) || strings.HasPrefix(r.Tags["kubernetes.io-created-for-volumesnapshot-namespace"], prefix)

@@ -28,11 +28,16 @@ case "$1 $2" in
   "account show") [[ $* == *"--query id"* ]] && echo 00000000-0000-0000-0000-000000000000 || echo setdrift-mfs-sub ;;
   "aks show")
     case "$*" in
-      *nodeResourceGroup*) echo MC_setdrift-fixtures-rg_setdrift-fixture_eastus ;;
+      *"--name setdrift-fixture --query {id: id, nodeResourceGroup: nodeResourceGroup} -o json"*)
+        echo '{"id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture", "nodeResourceGroup": "MC_setdrift-fixtures-rg_setdrift-fixture_eastus"}' ;;
       *setdrift-test-std*) printf '%s\tSucceeded\n' "$FAKE_STD" ;;
       *"-n setdrift-fixture "*) printf '%s\tSucceeded\n' "${FAKE_FIXTURE:-Running}" ;;
       *) echo "(ResourceNotFound) The Resource was not found" >&2; exit 3 ;;
     esac ;;
+  # the fixture's node resource group is managed by the fixture, in Azure's other casing, as guard_node_rg_proof reads it, or by FAKE_MANAGED_BY
+  "group show")
+    [[ $* == *"-n MC_setdrift-fixtures-rg_setdrift-fixture_eastus --query {managedBy: managedBy} -o json"* ]] || { echo "unexpected az $*" >&2; exit 9; }
+    printf '{"managedBy": "%s"}\n' "${FAKE_MANAGED_BY-/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/setdrift-fixtures-rg/providers/microsoft.containerservice/managedClusters/setdrift-fixture}" ;;
   "aks get-credentials") file=$(sed -n 's/.*--file \([^ ]*\).*/\1/p' <<<"$*"); echo "apiVersion: v1" >"$file" ;;
   "aks stop") ;;
   "resource list" | "network lb" | "network nsg") echo "[]" ;;
@@ -267,6 +272,11 @@ mkdir -p "$XDG_CACHE_HOME/setdrift-e2e/testclusters"
 check "empty on the Azure fixture deletes only what run 0101abcd made, and checks the node resource group" \
   bash -c 'E2E_FIXTURE_RUN=0101abcd FAKE_NODES=1 "$0" empty azure fixture 2>/dev/null && run_gone && kept_all &&
     grep -q "^az resource list --subscription 00000000-0000-0000-0000-000000000000 --resource-group MC_setdrift-fixtures-rg_setdrift-fixture_eastus" "$FAKE_LOG"' "$t"
+reset
+check "empty on the Azure fixture refuses a node resource group another cluster manages, and lists or deletes nothing in it" \
+  bash -c 'out=$(FAKE_MANAGED_BY=/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/setdrift-platform-rg/providers/Microsoft.ContainerService/managedClusters/platform \
+    E2E_FIXTURE_RUN=0101abcd FAKE_NODES=1 "$0" empty azure fixture 2>&1); rc=$?; ((rc != 0)) &&
+    grep -q "REFUSED: MC_setdrift-fixtures-rg_setdrift-fixture_eastus is managed by .*platform, not setdrift-fixture" <<<"$out" && ! grep -qE "^az (resource|network) " "$FAKE_LOG"' "$t"
 check "empty on a fixture gives back the fixture's lock it took" test -z "$(ls -A "$XDG_CACHE_HOME/setdrift-e2e/locks" 2>/dev/null)"
 # empty on a fixture starts only on the Studio and only while no run holds the fixture's lock, before any call
 reset

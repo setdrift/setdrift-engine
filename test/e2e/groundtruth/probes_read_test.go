@@ -48,7 +48,7 @@ case $args in
   *"eks describe-cluster"*) echo '{"cluster":{"resourcesVpcConfig":{"vpcId":"vpc-1"}}}' ;;
   *describe-subnets*) echo '{"Subnets":[{}]}' ;;
   *"--query {id: id, nodeResourceGroup: nodeResourceGroup}"*) echo '{"id":"/subscriptions/0000/resourcegroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture","nodeResourceGroup":"shop-nodes-rg"}' ;;
-  *"group show -n shop-nodes-rg"*) echo "{\"managedBy\":${FAKE_MANAGED_BY-\"/subscriptions/0000/resourceGroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture\"}}" ;;
+  *"group show --subscription 0000 -n shop-nodes-rg --query {managedBy: managedBy} -o json"*) echo "{\"managedBy\":${FAKE_MANAGED_BY-\"/subscriptions/0000/resourceGroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture\"}}" ;;
   *"aks show"*) echo '{"networkProfile":{}}' ;;
   *"network lb list"* | *private-link-service*) echo '[]' ;;
   *"forwarding-rules list"* | *"subnets list"*) echo '[]' ;;

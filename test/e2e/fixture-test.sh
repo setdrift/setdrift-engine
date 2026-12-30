@@ -493,6 +493,10 @@ az() {
       echo "$t" ;;
     "resource delete "*) jq --arg id "$(lower "$id")" 'map(select((.id | ascii_downcase) != $id))' "$azw/res.json" >"$azw/t" && mv "$azw/t" "$azw/res.json" ;;
     "network private-link-service list") echo "${FAKE_PLS:-[]}" ;;
+    # the fixture names its node resource group, and that group's managedBy is the fixture, in Azure's other casing, as guard_node_rg_proof reads them
+    "aks show --subscription") printf '{"id": "/subscriptions/%s/resourcegroups/%s/providers/Microsoft.ContainerService/managedClusters/%s", "nodeResourceGroup": "%s"}\n' \
+      "$account" "$fixture_rg" "$fixture_name" MC_setdrift-fixtures-rg_setdrift-fixture_eastus ;;
+    "group show --subscription") printf '{"managedBy": "/subscriptions/%s/resourceGroups/%s/providers/microsoft.containerservice/managedClusters/%s"}\n' "$account" "$fixture_rg" "$fixture_name" ;;
     rest* ) az_rest "$@" ;;
     *) echo "unexpected az $*" >&2; return 9 ;;
   esac

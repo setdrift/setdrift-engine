@@ -546,6 +546,11 @@ func TestSweepSelect(t *testing.T) {
 	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(outside), NodeRG: "MC_fixture", ClusterID: fixtureID, NodeRGManagedBy: fixtureBy}); err == nil || !strings.Contains(err.Error(), "isnt in") {
 		t.Errorf("a tagged resource outside the node group gave %v", err)
 	}
+	// a resource of the node group's name in another subscription than the fixture's isnt in it
+	otherSub := strings.Replace(azure, "/subscriptions/s/resourceGroups/MC_fixture/providers/Microsoft.Compute", "/subscriptions/t/resourceGroups/MC_fixture/providers/Microsoft.Compute", 1)
+	if _, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(otherSub), NodeRG: "MC_fixture", ClusterID: fixtureID, NodeRGManagedBy: fixtureBy}); err == nil || !strings.Contains(err.Error(), "isnt in") {
+		t.Errorf("a tagged resource in the node group's name in another subscription gave %v", err)
+	}
 	// the node group is taken by what manages it, never its name, so a custom name passes and a group another cluster or nothing manages doesnt
 	custom := strings.ReplaceAll(azure, "resourceGroups/MC_fixture/", "resourceGroups/setdrift-fixture-nodes-rg/")
 	if got, err := SweepSelect(SweepInput{Cloud: "azure", Run: "abcd1234", Listing: []byte(custom), NodeRG: "setdrift-fixture-nodes-rg", ClusterID: fixtureID, NodeRGManagedBy: fixtureBy}); err != nil || len(got) != 2 {

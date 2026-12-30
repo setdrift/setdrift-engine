@@ -26,6 +26,7 @@ ra=providers/Microsoft.Authorization/roleAssignments
 fixture_name=setdrift-fixture
 fixture_rg=setdrift-fixtures-rg
 fixture_node_rg=MC_setdrift-fixtures-rg_setdrift-fixture_eastus
+fxnode=$fixture_node_rg
 fixture_uids="0f1e2d3c4b5a69788796a5b4c3d2e1f0"
 # AKS names the parts of a Service's load balancer a and the first 31 of its uid's hex
 lbn=a${fixture_uids:0:31}
@@ -37,6 +38,9 @@ fixture_ips="10.224.0.7 10.224.0.9 10.224.0.11"
 e2e_ctx=setdrift-fixture
 nsg=$fx/Microsoft.Network/networkSecurityGroups/aks-agentpool-nsg
 fxc=/subscriptions/$account/resourceGroups/$fixture_rg/providers/Microsoft.ContainerService/managedClusters/$fixture_name
+# the fixture's id as az aks show gives it, and its node group's managedBy, the same id in Azure's other casing, so the guard compares without case
+fxid=/subscriptions/$account/resourcegroups/$fixture_rg/providers/Microsoft.ContainerService/managedClusters/$fixture_name
+fxby=/subscriptions/$account/resourceGroups/$fixture_rg/providers/microsoft.containerservice/managedClusters/$fixture_name
 fxp=sd-e2e-$run-
 log=$(mktemp)
 # the start inventory of the fixture's node resource group, what was there before the run, in lower case ids as fx_azure_inventory writes them
@@ -98,9 +102,19 @@ az() {
     *) echo "ERROR: (ResourceNotFound) The Resource was not found." >&2; return 3 ;;
     esac
     ;;
+  "aks show")
+    # the fixture's id and node resource group, FX_AKS_ID and FX_NODE_RG to answer others, FX_AKS_FAIL to fail the read
+    [[ $* == *"--resource-group $fixture_rg --name $fixture_name --query {id: id, nodeResourceGroup: nodeResourceGroup} -o json"* ]] || { echo "unexpected az $*" >&2; return 1; }
+    [[ -n ${FX_AKS_FAIL:-} ]] && { echo "ERROR: (AuthorizationFailed) The client cant read the cluster." >&2; return 3; }
+    printf '{"id": "%s", "nodeResourceGroup": "%s"}\n' "${FX_AKS_ID-$fxid}" "${FX_NODE_RG-$fxnode}"
+    ;;
   "group show")
-    # the managedBy of each node resource group the table knows, by name
+    # the managedBy of each node resource group the table knows, by name, the fixture's as json, by default the fixture in Azure's other casing
     case $6 in
+    "$fxnode" | setdrift-fixture-nodes-rg)
+      [[ $* == *"--query {managedBy: managedBy} -o json"* ]] || { echo "unexpected az $*" >&2; return 1; }
+      [[ -n ${FX_GROUP_FAIL:-} ]] && { echo "ERROR: (AuthorizationFailed) The client cant read the group." >&2; return 3; }
+      jq -cn --arg m "${FX_MANAGED_BY-$fxby}" '{managedBy: (if $m == "" then null else $m end)}' ;;
     "setdrift-e2e-node-$run") echo "${NODE_MANAGED_BY-$mc/$name}" ;;
     *) echo "ERROR: (ResourceGroupNotFound) Resource group could not be found." >&2; return 3 ;;
     esac
@@ -236,6 +250,30 @@ refused "a load balancer rule whose name only starts with the run's" fixture-lb-
 refused "a load balancer part given as a path under the load balancer" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes/frontendIPConfigurations/x|rule|$lbn-TCP-80"
 refused "a load balancer part given as a path climbing back to one" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/x/y/Microsoft.Network/loadBalancers/kubernetes|rule|$lbn-TCP-80"
 fixture_node_rg="" refused "anything in the node resource group when it isnt known" fixture-resource "$fx/Microsoft.Compute/disks/pvc-run"
+# the node resource group, proven again from the fixture before each delete there, by what manages it and never by its name
+fxplatform=/subscriptions/$account/resourceGroups/setdrift-platform-rg/providers/Microsoft.ContainerService/managedClusters/platform
+fxcustom=/subscriptions/$account/resourceGroups/setdrift-fixture-nodes-rg/providers
+FX_AKS_ID=$fxplatform refused "anything in the node group, when az aks show names another cluster" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+FX_NODE_RG=$fixture_rg fixture_node_rg=$fixture_rg refused "anything, when the fixture's node group is its own group" \
+  fixture-resource "/subscriptions/$account/resourceGroups/$fixture_rg/providers/Microsoft.Network/publicIPAddresses/ip-run"
+FX_NODE_RG=setdrift-fixture-nodes-rg fixture_node_rg=setdrift-fixture-nodes-rg FX_MANAGED_BY=$fxplatform \
+  refused "a resource in a node group of the fixture's name, managed by another cluster" fixture-resource "$fxcustom/Microsoft.Network/publicIPAddresses/ip-run"
+FX_NODE_RG=setdrift-fixture-nodes-rg fixture_node_rg=setdrift-fixture-nodes-rg FX_MANAGED_BY="" \
+  refused "a resource in a node group of the fixture's name, managed by nothing" fixture-resource "$fxcustom/Microsoft.Network/publicIPAddresses/ip-run"
+FX_MANAGED_BY=$fxby/agentPools/nodes refused "anything, when the node group's managedBy only starts with the fixture's id" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+FX_MANAGED_BY=$fxby/ refused "anything, when the node group's managedBy is the fixture's id with a trailing slash" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+FX_GROUP_FAIL=1 refused "anything, when what manages the node group cant be read" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+FX_AKS_FAIL=1 refused "anything, when the fixture cant be read" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+FX_NODE_RG=$e2e_group fixture_node_rg=$e2e_group refused "anything, when the fixture's node group is the e2e group, though it says the fixture manages it" \
+  fixture-resource "$g/providers/Microsoft.Network/publicIPAddresses/ip-run"
+FX_NODE_RG="" refused "anything, when the fixture names no node group" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+fixture_node_rg=setdrift-fixture-nodes-rg refused "a node group the fixture doesnt name, though the fixture's own one is proven" fixture-resource "$fxcustom/Microsoft.Network/publicIPAddresses/ip-run"
+FX_AKS_ID=/subscriptions/$other/resourcegroups/$fixture_rg/providers/Microsoft.ContainerService/managedClusters/$fixture_name FX_MANAGED_BY=/subscriptions/$other/resourcegroups/$fixture_rg/providers/Microsoft.ContainerService/managedClusters/$fixture_name \
+  refused "anything, when az aks show answers with the fixture of another subscription" fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
+FX_MANAGED_BY=$fxplatform refused "this run's load balancer rule, when the node group is managed by another cluster" fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes-internal|rule|$lbn-TCP-80"
+FX_MANAGED_BY=$fxplatform refused "this run's security rule, when the node group is managed by another cluster" fixture-nsg-rule "$nsg|k8s-azure-lb_allow_IPv4_only"
+FX_NODE_RG=setdrift-fixture-nodes-rg fixture_node_rg=setdrift-fixture-nodes-rg \
+  allowed "this run's load balancer frontend in a node group named by OpenTofu that AKS manages for the fixture" 1 fixture-lb-part "$fxcustom/Microsoft.Network/loadBalancers/kubernetes|frontend-ip|$lbn"
 allowed "this run's public IP in the fixture's node resource group" 1 fixture-resource "$fx/Microsoft.Network/publicIPAddresses/ip-run"
 allowed "this run's claim disk in the fixture's node resource group" 1 fixture-resource "$fx/Microsoft.Compute/disks/pvc-run"
 allowed "this run's load balancer rule" 1 fixture-lb-part "$fx/Microsoft.Network/loadBalancers/kubernetes-internal|rule|$lbn-TCP-80"
@@ -364,8 +402,9 @@ case "$1 $2 $3" in
   "group show --subscription")
     # what manages a node resource group, FAKE_MANAGED_BY, by default the fixture in other case, as Azure gives it, or a failed read with FAKE_GROUP_FAIL
     [[ -n ${FAKE_GROUP_FAIL:-} ]] && { echo "ERROR: (AuthorizationFailed) The client cant read the group." >&2; exit 3; }
-    [[ $* == *"--query managedBy -o tsv"* ]] || { echo "unexpected az $*" >&2; exit 1; }
-    echo "${FAKE_MANAGED_BY-$FAKE_MANAGER}" ;;
+    [[ $* == *"--query {managedBy: managedBy} -o json"* ]] || { echo "unexpected az $*" >&2; exit 1; }
+    m=${FAKE_MANAGED_BY-$FAKE_MANAGER}
+    if [[ -n $m ]]; then printf '{"managedBy": "%s"}\n' "$m"; else echo '{"managedBy": null}'; fi ;;
   "resource show "*)
     id=$(flag --ids "$@")
     ip=$FAKE_N/providers/Microsoft.Network/publicIPAddresses pls=$FAKE_N/providers/Microsoft.Network/privateLinkServices

@@ -519,10 +519,12 @@ ns_gone() {
 # loose_disks takes a cluster and prints the disks of its claims that no node has, which a volume deleted in the cluster but not in the cloud would leave, reads only
 # on azure the unattached disks of its node group, on aws available EBS volumes tagged for the cluster, on gcp unused disks GKE labeled with its id
 loose_disks() {
-  local label
+  local label node
   case $cloud in
     azure)
-      az disk list --subscription "$sub" --resource-group "$(az_aks show -n "$1" --query nodeResourceGroup -o tsv)" \
+      # the node resource group the cluster names, proven to be the one AKS manages for it, see guard_node_rg_proof
+      node=$(guard_node_rg_proof "$sub" "$(group_of "$mode")" "$1" refuse) || { say "FAILED: couldn't prove the node resource group of $1, so its loose disks can't be checked"; return 1; }
+      az disk list --subscription "$sub" --resource-group "$(sed -n 2p <<<"$node")" \
         --query "[?diskState=='Unattached'].name" -o tsv 2>/dev/null || true ;;
     aws)
       aws ec2 describe-volumes --profile "$aws_profile" --region "$aws_region" \
@@ -566,7 +568,7 @@ empty() {
     printf '%s\n' "$left" | sed 's/^/    /' >&2
     exit 1
   fi
-  disks=$(loose_disks "$name")
+  disks=$(loose_disks "$name") || exit 1
   if [[ -n ${disks//[[:space:]]/} ]]; then
     say "LEFT by $name, unattached disks still billing: $(echo "$disks" | tr '\n\t' '  ')"
     exit 1
@@ -608,7 +610,9 @@ empty_fixture() {
     # guard_delete wants a cluster name, the fixture's, which it never deletes
     # shellcheck disable=SC2034
     name=$fixture_name
-    fixture_node_rg=$(az_aks show -n "$fixture_name" --query nodeResourceGroup -o tsv) || exit 1
+    # the node resource group the fixture names, proven to be the one AKS manages for it, see guard_node_rg_proof
+    fixture_node_rg=$(guard_node_rg_proof "$sub" "$fixture_rg" "$fixture_name" refuse) || exit 1
+    fixture_node_rg=$(sed -n 2p <<<"$fixture_node_rg")
     fixture_uids=$(fx_uids "$rec" | tr '\n' ' ')
     fixture_ips=$(fx_ips "$rec" | tr '\n' ' ')
     # the list of the node resource group fixture.sh made at the start of the run, without it nothing there is deleted
