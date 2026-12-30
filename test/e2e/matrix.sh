@@ -19,6 +19,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 # sourcing cloud-run.sh for say
 # shellcheck source=cloud-run.sh
 source "$here/cloud-run.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
 
 # invoking preflight.sh for all three clouds once, so the nested runs skip their own, its defined in test/e2e/preflight.sh
 "$here/preflight.sh" all

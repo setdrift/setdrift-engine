@@ -11,12 +11,12 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
 root=$(cd "$here/../.." && pwd)
 name=sd-helm-post-$(date -u +%m%d%H%M%S)
-work=$(mktemp -d)
-export KUBECONFIG=$work/kubeconfig
 helm3=${HELM3:-}
-helm4=${HELM4:-$(command -v helm || true)}
+helm4=${HELM4:-$(type -P helm || true)}
 
 # cleanup deletes the cluster and the run's folder however the run ends
 cleanup() {
@@ -27,6 +27,8 @@ cleanup() {
   exit "$rc"
 }
 e2e_traps cleanup
+work=$(mktemp -d)
+export KUBECONFIG=$work/kubeconfig
 
 # major prints a Helm binary's major version, 3 or 4, or nothing when there is no binary
 major() {
@@ -39,7 +41,7 @@ helm_in() {
   local home=$work/$1 bin=$2
   shift 2
   HELM_CONFIG_HOME=$home/config HELM_DATA_HOME=$home/data HELM_CACHE_HOME=$home/cache \
-    PATH=$work/bin:/usr/bin:/bin "$bin" "$@"
+    PATH=$work/bin:/usr/bin:/bin e2e_deadline "$bin" "$@"
 }
 
 # check fails unless the shop chart's objects in namespace $1 carry the chart-repo annotation $2

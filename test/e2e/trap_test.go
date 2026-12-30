@@ -144,34 +144,86 @@ func TestTrapRulesCatchRawTraps(t *testing.T) {
 	}
 }
 
-// TestCloudRunsBoundTheirCalls checks each script that makes or scales something billed checks its programs before it takes its lock,
-// so a missing one costs nothing, and gives every cloud call a deadline, so a hung one never holds it or its cleanup
+// TestCloudRunsBoundTheirCalls checks every run script here gives its cloud calls a deadline, since a shell function never reaches a child script,
+// and that each script that makes or scales something billed checks its programs before it takes its lock, so a missing one costs nothing
+// a run script is one that sets -e, the others are sourced by one and share its deadlines
 func TestCloudRunsBoundTheirCalls(t *testing.T) {
-	for _, c := range []struct {
-		file  string
-		tools bool
-	}{{"aks.sh", true}, {"gke.sh", true}, {"fixture.sh", true}, {"testclusters.sh", false}} {
-		b, err := os.ReadFile(c.file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s := string(b)
-		bound := regexp.MustCompile(`(?m)^e2e_bound_clis [0-9]+$`).FindStringIndex(s)
-		if bound == nil {
-			t.Errorf("%s doesnt give its cloud calls a deadline with e2e_bound_clis", c.file)
-		}
-		if !c.tools {
+	run := regexp.MustCompile(`(?m)^set -[a-z]*e`)
+	bound := regexp.MustCompile(`(?m)^[ \t]*e2e_bound_clis [0-9]+$`)
+	found := 0
+	for _, f := range scripts(t) {
+		s := read(t, f)
+		if strings.HasSuffix(f, "-test.sh") || !run.MatchString(s) {
 			continue
 		}
+		found++
+		if !bound.MatchString(s) {
+			t.Errorf("%s doesnt give its cloud calls a deadline with e2e_bound_clis", f)
+		}
+	}
+	if found < 20 {
+		t.Errorf("only %d run scripts found", found)
+	}
+	for _, f := range []string{"aks.sh", "gke.sh", "fixture.sh"} {
+		s := read(t, f)
 		tools := regexp.MustCompile(`(?m)^e2e_tools_ready .*\|\| exit 1$`).FindStringIndex(s)
 		lock := regexp.MustCompile(`(?m)^e2e_lock `).FindStringIndex(s)
 		switch {
 		case tools == nil:
-			t.Errorf("%s doesnt check its programs with e2e_tools_ready", c.file)
+			t.Errorf("%s doesnt check its programs with e2e_tools_ready", f)
 		case lock == nil || tools[0] > lock[0]:
-			t.Errorf("%s checks its programs after it takes its lock, or takes none", c.file)
+			t.Errorf("%s checks its programs after it takes its lock, or takes none", f)
 		}
 	}
+}
+
+// TestNoCallGetsPastItsDeadline checks no script here makes a cloud call in a way the functions of e2e_bound_clis cant reach
+func TestNoCallGetsPastItsDeadline(t *testing.T) {
+	past := map[string]*regexp.Regexp{
+		"command -v passes on the function, use type -P":             regexp.MustCompile(`command -v (kubectl|helm|az|aws|gcloud|eksctl)\b`),
+		"command skips the function, use e2e_timed":                  regexp.MustCompile(`(?m)^\s*command (kubectl|helm|az|aws|gcloud|eksctl)\b[^&\n]*$`),
+		"sh -c has no functions, give --request-timeout":             regexp.MustCompile(`sh -c .*kubectl( --context '\$context')?( -n \S+)? (get|logs|rollout|apply)\b`),
+		"a background function call hides the program's id":          regexp.MustCompile(`(?m)^\s*(kubectl|helm|az|aws|gcloud|eksctl)\b.*[^&]&$`),
+		"a binary run by its path has no deadline, use e2e_deadline": regexp.MustCompile(`(?m)^\s*(PATH=\S+ )?"\$(bin|helm3|helm4)" `),
+		"a child bash has no functions, use e2e_bash":                regexp.MustCompile(`\bbash -e "\$`),
+	}
+	for _, f := range scripts(t) {
+		if strings.HasSuffix(f, "-test.sh") {
+			continue
+		}
+		s := read(t, f)
+		for why, re := range past {
+			if m := re.FindString(s); m != "" {
+				t.Errorf("%s: %q, %s", f, strings.TrimSpace(m), why)
+			}
+		}
+	}
+}
+
+// TestTrapScriptsMakeNothingBeforeTheirTrap checks no run script makes a temporary file or folder before its trap is set, which a stop there would leave
+func TestTrapScriptsMakeNothingBeforeTheirTrap(t *testing.T) {
+	trap := regexp.MustCompile(`(?m)^e2e_traps `)
+	temp := regexp.MustCompile(`(?m)^[a-z_]+=\$\(mktemp\b`)
+	for _, f := range scripts(t) {
+		if strings.HasSuffix(f, "-test.sh") {
+			continue
+		}
+		s := read(t, f)
+		set, made := trap.FindStringIndex(s), temp.FindStringIndex(s)
+		if set != nil && made != nil && made[0] < set[0] {
+			t.Errorf("%s makes a temporary file or folder before e2e_traps", f)
+		}
+	}
+}
+
+// read returns the content of a script
+func read(t *testing.T, f string) string {
+	t.Helper()
+	b, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 // scripts lists the shell scripts here and one folder down

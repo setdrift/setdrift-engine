@@ -8,10 +8,10 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
 root=$(cd "$here/../.." && pwd)
 name=sd-selfcheck-$(date -u +%m%d%H%M%S)
-work=$(mktemp -d)
-export KUBECONFIG=$work/kubeconfig
 
 # cleanup deletes the cluster and the run's folder however the run ends
 cleanup() {
@@ -22,6 +22,8 @@ cleanup() {
   exit "$rc"
 }
 e2e_traps cleanup
+work=$(mktemp -d)
+export KUBECONFIG=$work/kubeconfig
 
 kind create cluster --name "$name" --wait 120s
 kubectl create namespace setdrift

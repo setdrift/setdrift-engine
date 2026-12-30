@@ -22,28 +22,44 @@ fixture_login() {
   export_flags=(--cloud)
 }
 
-# fx_aws_login_lasts takes a number of seconds and fails when the AWS SSO sign-in in ~/.aws/sso/cache ends sooner, the latest one of them,
-# a token with a refresh token, of an sso-session, renews itself, and a login that isn't SSO is renewed by the CLI's chain, so both pass
+# fx_aws_login_lasts takes a number of seconds and fails when the AWS SSO sign-in of the profile, AWS_PROFILE or default, ends sooner,
+# the token of its own sso-session or start URL, or of its source_profile, one with a refresh token renews itself,
+# and a login that isn't SSO is renewed by the CLI's chain, so both pass
 fx_aws_login_lasts() {
   python3 -I - "$1" <<'PY'
-import datetime, glob, json, os, sys
+import configparser, datetime, hashlib, json, os, sys
 need = int(sys.argv[1])
-best = None
-for f in glob.glob(os.path.expanduser("~/.aws/sso/cache/*.json")):
-    try:
-        d = json.load(open(f))
-    except Exception:
-        continue
-    if "accessToken" not in d or "expiresAt" not in d:
-        continue
-    if d.get("refreshToken"):
-        sys.exit(0)
-    t = datetime.datetime.strptime(d["expiresAt"].replace("UTC", "").replace("Z", "").strip()[:19], "%Y-%m-%dT%H:%M:%S")
-    t = t.replace(tzinfo=datetime.timezone.utc)
-    best = t if best is None or t > best else best
-if best is None:
+name = os.environ.get("AWS_PROFILE")
+# keys in the environment come before the default profile
+if not name and os.environ.get("AWS_ACCESS_KEY_ID"):
     sys.exit(0)
-sys.exit(0 if (best - datetime.datetime.now(datetime.timezone.utc)).total_seconds() >= need else 1)
+name = name or "default"
+config = configparser.RawConfigParser()
+config.read(os.path.expanduser(os.environ.get("AWS_CONFIG_FILE") or "~/.aws/config"))
+seen, key = set(), None
+while name and name not in seen:
+    seen.add(name)
+    section = "profile " + name
+    if not config.has_section(section):
+        section = name
+    if not config.has_section(section):
+        break
+    profile = dict(config.items(section))
+    key = profile.get("sso_session") or profile.get("sso_start_url")
+    name = None if key else profile.get("source_profile")
+if not key:
+    sys.exit(0)
+try:
+    # the CLI names a token's file by the SHA-1 of its session's name or start URL
+    with open(os.path.expanduser("~/.aws/sso/cache/%s.json" % hashlib.sha1(key.encode()).hexdigest())) as f:
+        token = json.load(f)
+    if token.get("refreshToken"):
+        sys.exit(0)
+    ends = datetime.datetime.strptime(token["expiresAt"].replace("UTC", "").replace("Z", "").strip()[:19], "%Y-%m-%dT%H:%M:%S")
+except (OSError, ValueError, KeyError):
+    sys.exit(1)
+left = ends.replace(tzinfo=datetime.timezone.utc) - datetime.datetime.now(datetime.timezone.utc)
+sys.exit(0 if left.total_seconds() >= need else 1)
 PY
 }
 

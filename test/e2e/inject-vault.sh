@@ -17,13 +17,13 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
 root=$(cd "$here/../.." && pwd)
 run=$(date -u +%m%d%H%M%S)
 name=sd-vault-$run
 context=kind-$name
-work=$(mktemp -d)
 out=${OUT:-$HOME/.cache/setdrift-e2e/inject-vault-$run}
-export KUBECONFIG=$work/kubeconfig
 
 # the pinned chart, 0.35.0 runs vault-k8s 1.8.0 and Vault 2.2.2
 vault_chart_version=${VAULT_CHART_VERSION:-0.35.0}
@@ -38,6 +38,8 @@ cleanup() {
   exit "$rc"
 }
 e2e_traps cleanup
+work=$(mktemp -d)
+export KUBECONFIG=$work/kubeconfig
 
 fails=0
 say() { echo "== $*"; }

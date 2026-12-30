@@ -34,8 +34,6 @@ identity=sd-e2e-orders-$run
 node_rg=setdrift-e2e-node-$run
 cloud=azure
 distribution=aks
-work=$(mktemp -d)
-export KUBECONFIG=$work/kubeconfig
 # sourcing cloud-run.sh for say, check, field and cloud_run, with e2e-lib.sh for retry, the gates and teardown, and azure-guard.sh for e2e_group and guard_delete
 # shellcheck source=cloud-run.sh
 source "$here/cloud-run.sh"
@@ -171,6 +169,8 @@ cleanup() {
 }
 # running cleanup on exit, ctrl-c or termination
 e2e_traps cleanup
+work=$(mktemp -d)
+export KUBECONFIG=$work/kubeconfig
 
 policy=()
 # checking if a network policy engine was asked for, if so its turned on, cilium needs the cilium dataplane of Azure

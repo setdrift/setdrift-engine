@@ -34,6 +34,8 @@ case $E2E_TO in
     # for EKS cluster.sh only creates and deletes, so the run is wrapped here and the cluster deleted however it ends
     # shellcheck source=cloud-run.sh
     source "$here/cloud-run.sh"
+    # every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+    e2e_bound_clis 120
     export E2E_CLUSTER=setdrift-e2e-translate
     started=$(date +%s)
     # cleanup takes the exit status of the run, deletes the cluster and exits with that status, so a failed delete warns without hiding the result

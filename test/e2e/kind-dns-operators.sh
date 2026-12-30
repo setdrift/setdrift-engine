@@ -21,13 +21,13 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
 root=$(cd "$here/../.." && pwd)
 run=$(date -u +%m%d%H%M%S)
 name=sd-dnsops-$run
 context=kind-$name
-work=$(mktemp -d)
 out=${OUT:-$HOME/.cache/setdrift-e2e/kind-dns-operators-$run}
-export KUBECONFIG=$work/kubeconfig
 
 # the pinned ExternalDNS chart and Config Connector operator bundle, each with the digest of the file at its version, neither publishes a sum
 externaldns_chart_pin=1.24.0
@@ -49,6 +49,8 @@ cleanup() {
   exit "$rc"
 }
 e2e_traps cleanup
+work=$(mktemp -d)
+export KUBECONFIG=$work/kubeconfig
 
 fails=0
 say() { echo "== $*"; }
@@ -412,7 +414,7 @@ blocks=0
 while IFS= read -r -d '' block; do
   [[ $block == *cnrm.cloud.google.com/deletion-policy* ]] || continue
   blocks=$((blocks + 1))
-  (cd "$dir" && timeout 120 bash -euo pipefail -c "$block" >>"$out/restore.log" 2>&1) || fail "a RESTORE.md block failed: $(head -1 <<<"$block" | cut -c1-120)"
+  (cd "$dir" && timeout --foreground -k 10 120 bash -euo pipefail -c "$block" >>"$out/restore.log" 2>&1) || fail "a RESTORE.md block failed: $(head -1 <<<"$block" | cut -c1-120)"
 done < <(awk '/^```sh$/ { inblock = 1; next } /^```$/ && inblock { inblock = 0; printf "%c", 0; next } inblock { print }' "$dir/RESTORE.md")
 [[ $blocks == "${#objs[@]}" ]] || fail "RESTORE.md moves $blocks Config Connector objects, want ${#objs[@]}"
 k -n shop get dnsmanagedzones,dnsrecordsets,artifactregistryrepositories -o json >"$out/again.json"

@@ -31,8 +31,6 @@ context=gke_${project}_${zone}_${name}
 cloud=gcp
 distribution=gke
 account=$project
-work=$(mktemp -d)
-export KUBECONFIG=$work/kubeconfig
 # sourcing cloud-run.sh for say, check, field and cloud_run, with e2e-lib.sh for retry, the gates and teardown
 # shellcheck source=cloud-run.sh
 source "$here/cloud-run.sh"
@@ -181,6 +179,8 @@ cleanup() {
 gsa_gone() { ! grep -qx "$gsa" <<<"$(gcloud iam service-accounts list --project "$project" --format='value(email)' 2>/dev/null)"; }
 # running cleanup on exit, ctrl-c or termination
 e2e_traps cleanup
+work=$(mktemp -d)
+export KUBECONFIG=$work/kubeconfig
 
 # checking if the agent step is on, if so its images are built and pushed before the cluster is made, so a broken build costs nothing
 if [[ -n ${E2E_AGENT:-} ]]; then

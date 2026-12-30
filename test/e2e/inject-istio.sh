@@ -17,14 +17,14 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
 root=$(cd "$here/../.." && pwd)
 run=$(date -u +%m%d%H%M%S)
 cni=${ISTIO_CNI:-}
 name=sd-istio${cni:+-cni}-$run
 context=kind-$name
-work=$(mktemp -d)
 out=${OUT:-$HOME/.cache/setdrift-e2e/inject-istio${cni:+-cni}-$run}
-export KUBECONFIG=$work/kubeconfig
 
 # the pinned release, 1.32 puts the sidecar in initContainers as a native sidecar unless a Pod opts out
 istio_version=${ISTIO_VERSION:-1.32.2}
@@ -39,6 +39,8 @@ cleanup() {
   exit "$rc"
 }
 e2e_traps cleanup
+work=$(mktemp -d)
+export KUBECONFIG=$work/kubeconfig
 
 fails=0
 say() { echo "== $*"; }

@@ -51,9 +51,6 @@ case $cloud in
   aws) distribution=eks ;;
   gcp) distribution=gke ;;
 esac
-work=$(mktemp -d)
-# a copy of the fixture's kubeconfig for the run, so nothing else the shell has is reached
-export KUBECONFIG=$work/kubeconfig
 # the namespace of the DNS probe, one of the run's
 export E2E_PROBE_NS
 E2E_PROBE_NS=$(fx_prefix)probe
@@ -86,6 +83,9 @@ cleanup() {
   fx_cleanup "$rc"
 }
 e2e_traps cleanup
+work=$(mktemp -d)
+# a copy of the fixture's kubeconfig for the run, so nothing else the shell has is reached
+export KUBECONFIG=$work/kubeconfig
 # past E2E_RUN_DEADLINE seconds, 3 hours by default, the run is stopped and its cleanup runs, so a hung step never leaves the nodes billing
 e2e_watchdog "${E2E_RUN_DEADLINE:-10800}"
 e2e_stay_awake

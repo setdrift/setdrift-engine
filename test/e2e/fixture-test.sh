@@ -662,23 +662,41 @@ expect "fixture.sh aws --per-run points to cluster.sh" sh_eval 'out=$("$1" aws -
 expect "fixture.sh azure --per-run is aks.sh" grep -q 'azure) exec "$here/aks.sh"' "$here/fixture.sh"
 
 # the AWS SSO sign-in must outlast the run and its cleanup, else its deletes and the down would fail with the nodes billing
-# sso_cache takes the seconds until the token ends and whether it has a refresh token, and writes it into a fresh HOME's cache
+# sso_cache takes the seconds until the token ends and whether it has a refresh token, and writes a fresh HOME with a config and the token
+# of the sso-session shop, which the profile setdrift and, through source_profile, admin use, legacy has a start URL of its own
 sso_cache() {
   local h=$tmp/home-$RANDOM
   mkdir -p "$h/.aws/sso/cache"
-  python3 -I -c 'import datetime,json,sys; t=datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=int(sys.argv[1])); d={"accessToken":"x","expiresAt":t.strftime("%Y-%m-%dT%H:%M:%SZ")}; d.update({"refreshToken":"r"} if sys.argv[2]=="1" else {}); json.dump(d,open(sys.argv[3],"w"))' "$1" "$2" "$h/.aws/sso/cache/shop.json"
+  printf '%s\n' '[sso-session shop]' 'sso_start_url = https://shop.example' '[profile setdrift]' 'sso_session = shop' \
+    '[profile admin]' 'role_arn = arn:aws:iam::000000000000:role/shop' 'source_profile = setdrift' \
+    '[profile legacy]' 'sso_start_url = https://acme.example' '[profile other]' 'sso_session = acme' '[profile keys]' 'region = us-east-2' >"$h/.aws/config"
+  sso_token "$h" shop "$1" "$2"
   echo "$h"
 }
-lasts() { (source "$here/fixture-aws.sh"; HOME=$1 fx_aws_login_lasts "$2"); }
+# sso_token takes a HOME, the sso-session or start URL, the seconds left and 1 for a refresh token, and writes the token as the CLI names it
+sso_token() {
+  python3 -I -c 'import datetime,hashlib,json,sys; t=datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=int(sys.argv[1])); d={"accessToken":"x","expiresAt":t.strftime("%Y-%m-%dT%H:%M:%SZ")}; d.update({"refreshToken":"r"} if sys.argv[2]=="1" else {}); json.dump(d,open(sys.argv[3]+"/"+hashlib.sha1(sys.argv[4].encode()).hexdigest()+".json","w"))' "$3" "$4" "$1/.aws/sso/cache" "$2"
+}
+# lasts takes a HOME, the seconds needed and a profile, setdrift by default
+lasts() { (source "$here/fixture-aws.sh"; unset AWS_CONFIG_FILE AWS_ACCESS_KEY_ID; HOME=$1 AWS_PROFILE=${3-setdrift} fx_aws_login_lasts "$2"); }
 expect "an SSO sign-in ending in 10 minutes fails a 4-hour run before anything is made" sh_eval '! lasts "$(sso_cache 600 0)" 14400'
 expect "an SSO sign-in lasting 8 hours passes a 4-hour run" lasts "$(sso_cache 28800 0)" 14400
 expect "an SSO sign-in with a refresh token renews itself and passes" lasts "$(sso_cache 600 1)" 14400
-expect "a login that isn't SSO passes" sh_eval 'mkdir -p "$tmp/nosso" && lasts "$tmp/nosso" 14400'
+expect "a profile that isn't SSO passes" lasts "$(sso_cache 600 0)" 14400 keys
+expect "a login with no config passes" sh_eval 'mkdir -p "$tmp/nosso" && lasts "$tmp/nosso" 14400'
+source_token() { local h; h=$(sso_cache 600 0); ! lasts "$h" 14400 admin; }
+expect "a profile with a source_profile is judged by that one's sign-in" source_token
+other_token() { local h; h=$(sso_cache 600 0); sso_token "$h" acme 28800 1; ! lasts "$h" 14400; }
+expect "another session's token never passes for the profile's" other_token
+legacy_token() { local h; h=$(sso_cache 28800 1); sso_token "$h" https://acme.example 600 0; ! lasts "$h" 14400 legacy; }
+expect "a profile with a start URL of its own is judged by its token" legacy_token
+no_token() { ! lasts "$(sso_cache 28800 1)" 14400 other; }
+expect "an SSO profile with no token fails" no_token
 login_stops() {
   (
     source "$here/fixture-aws.sh"
     retry() { echo 000000000000; }
-    HOME=$(sso_cache 600 0) fixture_login 2>"$tmp/login.err"
+    AWS_PROFILE=setdrift HOME=$(sso_cache 600 0) fixture_login 2>"$tmp/login.err"
   ) && return 1
   grep -q "sign in again first" "$tmp/login.err"
 }

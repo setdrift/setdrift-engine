@@ -16,13 +16,13 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
 root=$(cd "$here/../.." && pwd)
 run=$(date -u +%m%d%H%M%S)
 name=sd-dapr-$run
 context=kind-$name
-work=$(mktemp -d)
 out=${OUT:-$HOME/.cache/setdrift-e2e/inject-dapr-$run}
-export KUBECONFIG=$work/kubeconfig
 
 # the pinned chart, its version is the Dapr version it runs
 dapr_chart_version=${DAPR_CHART_VERSION:-1.19.3}
@@ -37,6 +37,8 @@ cleanup() {
   exit "$rc"
 }
 e2e_traps cleanup
+work=$(mktemp -d)
+export KUBECONFIG=$work/kubeconfig
 
 fails=0
 say() { echo "== $*"; }

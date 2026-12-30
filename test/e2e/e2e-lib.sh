@@ -287,9 +287,10 @@ e2e_traps() {
   e2e_signal=""
   # the EXIT trap ignores INT and TERM first, so a signal in the cleanup's first lines cant end the run with no cleanup,
   # and hands the cleanup the status the run exited with, which local rc=$? reads
+  # e2e_shielded tells e2e_timed, here and in the scripts the cleanup runs, that ctrl-c is ignored, and a spare file no watchdog reads goes here
   # shellcheck disable=SC2064
   # the if keeps set -e from ending the trap on a failed status, and in either branch the cleanup starts with that status as its $?
-  trap "e2e_exit_rc=\$?; trap '' INT TERM; if (exit \$e2e_exit_rc); then $1; else $1; fi" EXIT
+  trap "e2e_exit_rc=\$?; trap '' INT TERM; export e2e_shielded=1; [[ -n \${e2e_watchdog_pid:-} ]] || rm -f \"\$e2e_spare_file\"; if (exit \$e2e_exit_rc); then $1; else $1; fi" EXIT
   trap 'e2e_signal=INT; exit 130' INT
   trap 'e2e_signal=TERM; exit 143' TERM
 }
@@ -313,6 +314,7 @@ e2e_cleanup_begins() {
   set +e
   trap - EXIT
   trap '' INT TERM
+  export e2e_shielded=1
   if [[ -n ${e2e_watchdog_pid:-} ]]; then kill -TERM "$e2e_watchdog_pid" 2>/dev/null; e2e_watchdog_pid=""; fi
   rm -f "$e2e_spare_file"
   # the watchdog no longer bounds the run, so every cloud call of the cleanup gets a deadline of its own, see e2e_bound_clis
@@ -375,14 +377,37 @@ e2e_deadline() {
   e2e_timed "$@"
 }
 
+# e2e_tree_runner is perl that runs a program and, on the TERM of its deadline, stops every process under it, with TERM, then with KILL
+# 5 seconds later, within timeout's 10, so a helper the program started never holds the pipe a caller reads, it exits as the program did
+# shellcheck disable=SC2089 # perl, passed as one argument
+e2e_tree_runner='
+  sub under { map { (under($_), $_) } split " ", `pgrep -P $_[0]` }
+  my $pid = fork // exit 125;
+  if (!$pid) { exec { $ARGV[0] } @ARGV; exit 127 }
+  $SIG{TERM} = sub {
+    my @all = under($$);
+    kill "TERM", @all;
+    for (1 .. 50) { waitpid -1, 1; last unless grep { kill 0, $_ } @all; select undef, undef, undef, 0.1 }
+    kill "KILL", grep { kill 0, $_ } @all;
+    exit 124;
+  };
+  waitpid $pid, 0;
+  exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+'
+
 # e2e_timed takes a program and its arguments and runs the program with a deadline, E2E_CLI_DEADLINE seconds, else the limit e2e_bound_clis set, else 120
 # it runs the program found on PATH, never a shell function of its name, so a wrapper of e2e_bound_clis can call it
 # with neither timeout nor gtimeout it runs the program with no deadline and warns, since a delete that never runs leaves what it should remove,
 # a run checks for them before it makes anything, see e2e_tools_ready
 e2e_timed() {
-  local t rc=0 limit=${E2E_CLI_DEADLINE:-${e2e_cli_limit:-120}}
+  local t rc=0 limit=${E2E_CLI_DEADLINE:-${e2e_cli_limit:-120}} under
   t=$(command -v timeout || command -v gtimeout) || { say "WARNING: neither timeout nor gtimeout is installed, so $1 runs with no deadline"; command "$@"; return; }
-  "$t" -k 10 "$limit" "$@" || rc=$?
+  # --foreground keeps the program in the run's process group, so ctrl-c reaches it, but then timeout stops only its own child,
+  # so e2e_tree_runner stands between, and stops all the program started. Never in a cleanup, where timeout would catch the ignored
+  # ctrl-c itself and stop the program, so there it runs in a group of its own, which timeout stops as a whole
+  under=(-k 10 "$limit")
+  [[ -n ${e2e_shielded:-} ]] || under=(--foreground -k 10 "$limit" perl -e "$e2e_tree_runner" --)
+  "$t" "${under[@]}" "$@" || rc=$?
   # 124 is timeout's status when it stopped the command, 137 when it had to kill it
   if ((rc == 124 || rc == 137)); then say "FAILED: $1 took over ${limit}s and was stopped: $(printf '%s ' "$@" | cut -c1-100)"; fi
   return "$rc"
@@ -393,7 +418,7 @@ e2e_timed() {
 e2e_tools_ready() {
   local t lack=()
   command -v timeout >/dev/null || command -v gtimeout >/dev/null || lack+=("timeout or gtimeout, from coreutils")
-  for t in "$@"; do command -v "$t" >/dev/null || lack+=("$t"); done
+  for t in "$@"; do type -P "$t" >/dev/null || lack+=("$t"); done
   ((${#lack[@]} == 0)) && return 0
   say "the run needs what isn't installed, so nothing was made: ${lack[*]}"
   return 1
@@ -417,6 +442,17 @@ e2e_bound_clis() {
     eval "$c() { E2E_CLI_DEADLINE=\${E2E_CLI_DEADLINE:-\$e2e_kube_limit} e2e_timed $c \"\$@\"; }"
   done
 }
+
+# e2e_bash takes the arguments of bash and runs it with the functions of e2e_bound_clis, for a generated script like RESTORE.md's steps,
+# which would otherwise run its kubectl and helm with no deadline
+e2e_bash() (
+  for c in az aws gcloud eksctl kubectl helm e2e_timed say; do
+    [[ $(type -t "$c") != function ]] || export -f "${c?}"
+  done
+  # shellcheck disable=SC2090 # perl, passed as one argument
+  export e2e_cli_limit e2e_kube_limit e2e_tree_runner
+  bash "$@"
+)
 
 # e2e_watchdog takes a number of seconds and, past it, ends the run the way a ctrl-c would, so its cleanup trap still runs the sweep and the down
 # it stops what the run is waiting on first, every process under the script, since bash runs a trap only once the command it waits on ends

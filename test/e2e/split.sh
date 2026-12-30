@@ -17,11 +17,11 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
 root=$(cd "$here/../.." && pwd)
 run=$(date -u +%m%d%H%M%S)
 name=sd-split-$run
-work=$(mktemp -d)
-export KUBECONFIG=$work/kubeconfig
 ns=setdrift
 ins=setdrift-ingest
 release=acme
@@ -65,6 +65,8 @@ cleanup() {
   exit "$rc"
 }
 e2e_traps cleanup
+work=$(mktemp -d)
+export KUBECONFIG=$work/kubeconfig
 
 k() { kubectl "$@"; }
 # state asks the stand-in ingest what it has, through the API server's proxy, with a jq filter
@@ -124,7 +126,7 @@ spec:
         sources:
 $(if $token; then echo "          - serviceAccountToken: {audience: setdrift-gatekeeper, expirationSeconds: 600, path: token}"; else echo "          - downwardAPI: {items: [{path: none, fieldRef: {fieldPath: metadata.name}}]}"; fi)
 YAML
-  until_ok 120 sh -c "kubectl -n $ns get pod $pod -o jsonpath='{.status.phase}' | grep -Eq 'Succeeded|Failed'" || true
+  until_ok 120 sh -c "kubectl --request-timeout=60s -n $ns get pod $pod -o jsonpath='{.status.phase}' | grep -Eq 'Succeeded|Failed'" || true
   k -n $ns logs "$pod"
   k -n $ns delete pod "$pod" --wait=false >/dev/null
 }
@@ -140,7 +142,7 @@ install() {
 }
 
 for tool in docker kind kubectl helm jq; do
-  command -v "$tool" >/dev/null || { say "install docker, kind, kubectl, helm and jq"; exit 1; }
+  type -P "$tool" >/dev/null || { say "install docker, kind, kubectl, helm and jq"; exit 1; }
 done
 
 say "run $run: building the agent, gatekeeper and test images for linux/$(docker version -f '{{.Server.Arch}}')"
@@ -226,17 +228,17 @@ say "1. split on a cluster whose CNI doesn't enforce NetworkPolicy"
 install --set topology=split
 gate_ip=$(k -n $ns get svc $gk -o jsonpath='{.spec.clusterIP}')
 check "the collector stops, and its termination message says its NetworkPolicy isn't enforced" until_ok 180 collector_stopped "NetworkPolicy isn't enforced"
-check "the collector never got as far as reading the cluster" sh -c "! kubectl -n $ns logs $(collector_pod) --previous | grep -q '\"msg\":\"started\"'"
+check "the collector never got as far as reading the cluster" sh -c "! kubectl --request-timeout=60s -n $ns logs $(collector_pod) --previous | grep -q '\"msg\":\"started\"'"
 check "nothing reached ingest" test "$(snapshots)" = 0
 
 say "2. installing kind's own CNI, which enforces NetworkPolicy"
 # the manifest kind itself applies, with the cluster's pod range filled in as kind fills it
-docker exec "$node" sh -c "sed 's|{{ .PodSubnet }}|$pod_subnet|g' /kind/manifests/default-cni.yaml | kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f -" >/dev/null
+docker exec "$node" sh -c "sed 's|{{ .PodSubnet }}|$pod_subnet|g' /kind/manifests/default-cni.yaml | kubectl --request-timeout=60s --kubeconfig /etc/kubernetes/admin.conf apply -f -" >/dev/null
 until_ok 180 k -n kube-system rollout status ds/kindnet --timeout=5s
 k -n $ns delete pod -l app.kubernetes.io/name=setdrift-agent --wait=false >/dev/null
 check "the collector runs" until_ok 240 collector_running
 check "the collector's log says the policy is enforced, with the canary and DNS blocked" \
-  sh -c "kubectl -n $ns logs deploy/$release | grep 'NetworkPolicy is enforced' | grep -q '$gate_ip:8081,$dns_ip:53'"
+  sh -c "kubectl --request-timeout=60s -n $ns logs deploy/$release | grep 'NetworkPolicy is enforced' | grep -q '$gate_ip:8081,$dns_ip:53'"
 check "the gatekeeper is ready" until_ok 120 gk_ready
 check "ingest has a snapshot" until_ok 180 more_snapshots 0
 k create ns shop >/dev/null
@@ -251,7 +253,7 @@ check "the snapshots are the collector's, hundreds of objects" test "$(state '.s
 check "the gatekeeper pod has no ServiceAccount token" \
   test "$(k -n $ns get "$(gk_pod)" -o jsonpath='{.spec.automountServiceAccountToken}{.spec.volumes[*].projected}')" = false
 check "the collector pod mounts no enrollment token, and its state is in memory" \
-  sh -c "kubectl -n $ns get $(collector_pod) -o json | jq -e '([.spec.volumes[].secret] | all(. == null)) and (.spec.containers[0].args | index(\"--state-file=\"))'"
+  sh -c "kubectl --request-timeout=60s -n $ns get $(collector_pod) -o json | jq -e '([.spec.volumes[].secret] | all(. == null)) and (.spec.containers[0].args | index(\"--state-file=\"))'"
 
 say "3. what the collector's NetworkPolicy lets it reach"
 probes=$(crafted probe "$gate_ip:8080" "$gate_ip:8081" "$dns_ip:53" "$ingest_pod_ip:8443" "$ingest_svc_ip:8443" "$ingest_pod_ip:8081")
@@ -267,11 +269,11 @@ lockdown() {
   id=$(awk '/^RESULT 423/ {print $3}' <<<"$out")
   check "$mode: the gatekeeper answers 423 with a lockdown id" test -n "$id"
   check "$mode: the gatekeeper's Deployment is unavailable" until_ok 60 gk_unready
-  check "$mode: the pod is not ready" sh -c "kubectl -n $ns get $(gk_pod) -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}' | grep -q False"
+  check "$mode: the pod is not ready" sh -c "kubectl --request-timeout=60s -n $ns get $(gk_pod) -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}' | grep -q False"
   check "$mode: a Warning event on the pod names the lockdown, the rule $rule and how to acknowledge" until_ok 60 \
-    sh -c "kubectl -n $ns get events --field-selector type=Warning,reason=Unhealthy -o json | jq -e --arg id '$id' --arg rule '$rule' '[.items[].message] | any(contains(\"lockdown \" + \$id) and contains(\$rule) and contains(\"gatekeeper.acknowledge=\" + \$id))'"
+    sh -c "kubectl --request-timeout=60s -n $ns get events --field-selector type=Warning,reason=Unhealthy -o json | jq -e --arg id '$id' --arg rule '$rule' '[.items[].message] | any(contains(\"lockdown \" + \$id) and contains(\$rule) and contains(\"gatekeeper.acknowledge=\" + \$id))'"
   check "$mode: ingest's health names the lockdown and the rule, not the object" until_ok 60 \
-    sh -c "kubectl get --raw /api/v1/namespaces/$ins/services/http:ingest:8081/proxy/state | jq -e --arg id '$id' --arg rule '$rule' '.health.last_error | (contains(\"gatekeeper lockdown \" + \$id) and contains(\$rule) and (contains(\"shop\") | not))'"
+    sh -c "kubectl --request-timeout=60s get --raw /api/v1/namespaces/$ins/services/http:ingest:8081/proxy/state | jq -e --arg id '$id' --arg rule '$rule' '.health.last_error | (contains(\"gatekeeper lockdown \" + \$id) and contains(\$rule) and (contains(\"shop\") | not))'"
   # counted once the lockdown holds, since a snapshot of the collector's already in flight when the crafted one came may still land
   before=$(snapshots)
   # a change in the cluster while locked down: the collector's snapshot is held too
@@ -284,14 +286,14 @@ lockdown() {
   fi
   if [ "$mode" = credential ]; then
     printf %s "$PLANTED" >"$work/needle"
-    check "$mode: the planted value is in no gatekeeper log" sh -c "! kubectl -n $ns logs $(gk_pod) | grep -qF '$PLANTED'"
-    check "$mode: the planted value is in no event" sh -c "! kubectl get events -A -o json | grep -qF '$PLANTED'"
+    check "$mode: the planted value is in no gatekeeper log" sh -c "! kubectl --request-timeout=60s -n $ns logs $(gk_pod) | grep -qF '$PLANTED'"
+    check "$mode: the planted value is in no event" sh -c "! kubectl --request-timeout=60s get events -A -o json | grep -qF '$PLANTED'"
     check "$mode: the planted value never reached ingest" \
       test "$(k create --raw "/api/v1/namespaces/$ins/services/http:ingest:8081/proxy/contains" -f "$work/needle")" = false
     rm -f "$work/needle"
   fi
   install --set topology=split --set gatekeeper.acknowledge="$id"
-  check "$mode: after the acknowledgment the gatekeeper is ready" until_ok 180 sh -c "kubectl -n $ns rollout status deploy/$gk --timeout=5s && kubectl -n $ns get deploy $gk -o jsonpath='{.status.readyReplicas}' | grep -q 1"
+  check "$mode: after the acknowledgment the gatekeeper is ready" until_ok 180 sh -c "kubectl --request-timeout=60s -n $ns rollout status deploy/$gk --timeout=5s && kubectl --request-timeout=60s -n $ns get deploy $gk -o jsonpath='{.status.readyReplicas}' | grep -q 1"
   # the collector tries again within two minutes, its longest wait after a refusal
   check "$mode: the held snapshot arrives" until_ok 240 more_snapshots "$before"
   check "$mode: the gatekeeper didn't enroll again, its key is on the claim" test "$(state .enrolls)" = 1
@@ -331,7 +333,7 @@ say "7. back to the single agent"
 before=$(snapshots)
 install --set topology=single
 check "the gatekeeper's Deployment, Service and NetworkPolicy are gone" until_ok 120 \
-  sh -c "! kubectl -n $ns get deploy,svc,networkpolicy -o name | grep -q gatekeeper"
+  sh -c "! kubectl --request-timeout=60s -n $ns get deploy,svc,networkpolicy -o name | grep -q gatekeeper"
 check "the single agent runs" until_ok 240 collector_running
 check "the single agent's snapshots arrive" until_ok 180 more_snapshots "$before"
 check "ingest's health says the topology is single" until_ok 60 topology_is single
@@ -342,7 +344,7 @@ say "8. and to split again"
 before=$(snapshots)
 install --set topology=split
 k -n $ns delete pod -l app.kubernetes.io/name=setdrift-agent --wait=false >/dev/null 2>&1 || true
-check "the collector and the gatekeeper run" until_ok 240 sh -c "kubectl -n $ns get deploy $gk -o jsonpath='{.status.readyReplicas}' | grep -q 1"
+check "the collector and the gatekeeper run" until_ok 240 sh -c "kubectl --request-timeout=60s -n $ns get deploy $gk -o jsonpath='{.status.readyReplicas}' | grep -q 1"
 check "the collector got past its checks" until_ok 240 collector_running
 check "snapshots arrive through the gatekeeper" until_ok 180 more_snapshots "$before"
 check "still one enrollment, one key and an unbroken chain" \

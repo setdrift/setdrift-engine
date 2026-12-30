@@ -39,6 +39,8 @@ say() { printf '%s\n' "$*" >&2; }
 # sourcing e2e-lib.sh for the readiness gate and e2e_wait_until
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 3600
 
 # stack_status takes a stack name and prints its CloudFormation status, NONE when the stack doesnt exist
 stack_status() {

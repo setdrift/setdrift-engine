@@ -345,6 +345,19 @@ cluster_aws_cut() {
   ((rc != 0 && $(date +%s) - start < 10))
 }
 expect "a hung aws call of cluster.sh is cut by its deadline" cluster_aws_cut
+# a call read into a variable returns at its deadline, though a program it started, which holds the pipe, ignores TERM
+printf '#!/usr/bin/env bash\n(trap "" TERM; exec sleep 40) &\nwait\n' >"$scratch/bin/wrappercloud"
+chmod +x "$scratch/bin/wrappercloud"
+captured_cut() {
+  local rc=0 start out
+  start=$(date +%s)
+  out=$(PATH="$scratch/bin:$PATH" E2E_CLI_DEADLINE=2 e2e_timed "$1" list 2>/dev/null) || rc=$?
+  ((rc != 0 && $(date +%s) - start < 15))
+}
+expect "a captured call is cut with all it started" captured_cut wrappercloud
+expect "a captured call of a wrapper that waits on its program is cut with it" captured_cut hungcloud
+quick_status() { local rc=0; e2e_timed sh -c 'exit 7' || rc=$?; ((rc == 7)) && test "$(echo shop | e2e_timed cat)" = shop; }
+expect "a bounded call keeps the program's status and its input" quick_status
 # the cleanup's teardown snapshot, a setdrift export, is cut by its deadline, so a hung export never holds the cleanup
 snapshot_cut() {
   local rc=0 start
@@ -382,6 +395,91 @@ kube_floor() {
   test "$out" = "done" && test "$(e2e_bound_clis 900; echo "$e2e_kube_limit")" = 900
 }
 expect "kubectl and helm get the longer of the two limits" kube_floor
+# ctrl-c is a signal to the run's process group, which a bounded call must be in, and a cleanup's call must outlive it
+# int_group takes what SHIELD_BEGINS is and a script, sends INT to the script's group 2 seconds in, and prints how long the script took
+int_group() {
+  python3 -I - "$BASH" "$1" "$here/e2e-lib.sh" "$scratch" <<'PY'
+import os, signal, subprocess, sys, time
+start = time.time()
+p = subprocess.Popen(sys.argv[1:], start_new_session=True,
+                     preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL), stderr=subprocess.DEVNULL)
+time.sleep(2)
+os.killpg(p.pid, signal.SIGINT)
+p.wait()
+print(int(time.time() - start))
+PY
+}
+mkdir -p "$scratch/int"
+printf '#!/usr/bin/env bash\nexec sleep "${FAKE_SLEEP:-25}"\n' >"$scratch/int/kubectl"
+chmod +x "$scratch/int/kubectl"
+cat >"$scratch/int.sh" <<'SH'
+set -euo pipefail
+source "$1"
+PATH=$2/int:$PATH
+e2e_bound_clis 60
+cleanup() { local rc=$?; : >"$cleaned"; exit "$rc"; }
+cleaned=$2/int.cleaned
+e2e_traps cleanup
+kubectl get nodes
+e2e_done=1
+SH
+int_reaches_call() {
+  local took
+  rm -f "$scratch/int.cleaned"
+  took=$(int_group "$scratch/int.sh")
+  [[ -f $scratch/int.cleaned ]] && ((took < 10))
+}
+expect "ctrl-c reaches a bounded call, and the cleanup starts at once" int_reaches_call
+cat >"$scratch/shield.sh" <<'SH'
+set -euo pipefail
+source "$1"
+PATH=$2/int:$PATH
+# longer than the 2 seconds to the ctrl-c and timeout's 10 seconds to a kill, so a call it reached never ends by itself
+export FAKE_SLEEP=15
+e2e_bound_clis 60
+own() { kubectl delete pod shop; }
+child() { "$BASH" -c 'source "$1"; e2e_timed kubectl delete pod cart' _ "$lib"; }
+cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  ${SHIELD_BEGINS:-e2e_cleanup_begins}
+  "$SHIELD_CALL" && : >"$shield_done"
+  exit 0
+}
+lib=$1 shield_done=$2/shield.done
+e2e_traps cleanup
+e2e_done=1
+SH
+cleanup_outlives_int() {
+  rm -f "$scratch/shield.done"
+  SHIELD_BEGINS=$1 SHIELD_CALL=$2 int_group "$scratch/shield.sh" >/dev/null
+  [[ -f $scratch/shield.done ]]
+}
+expect "a second ctrl-c never cuts a cleanup's call" cleanup_outlives_int e2e_cleanup_begins own
+expect "nor one of a script the cleanup runs" cleanup_outlives_int e2e_cleanup_begins child
+expect "nor a call of an EXIT trap that skips e2e_cleanup_begins" cleanup_outlives_int : own
+spare_removed() {
+  local f
+  f=$("$BASH" -c 'source "$1"; c() { exit 0; }; e2e_traps c; e2e_spare 1; echo "$e2e_spare_file"' _ "$here/e2e-lib.sh")
+  [[ -n $f && ! -e $f ]]
+}
+expect "a run's EXIT trap removes its spare file" spare_removed
+# a generated script, like RESTORE.md's steps, keeps the deadlines through e2e_bash
+bash_bounded() {
+  local rc=0 start
+  start=$(date +%s)
+  (
+    E2E_KUBE_DEADLINE=2 e2e_bound_clis 2
+    ln -sf "$scratch/bin/hungcloud" "$scratch/bin/kubectl"
+    PATH="$scratch/bin:$PATH" e2e_bash -ec 'kubectl get nodes' >/dev/null 2>&1
+  ) || rc=$?
+  rm -f "$scratch/bin/kubectl"
+  ((rc != 0 && rc != 127 && $(date +%s) - start < 10))
+}
+expect "a hung call of a generated script is cut through e2e_bash" bash_bounded
+# a bounded script's own function of a CLI's name never counts as the program being installed
+function_is_not_installed() { ! ( shopcli() { :; }; e2e_tools_ready shopcli 2>/dev/null ); }
+expect "the check never takes a shell function for an installed program" function_is_not_installed
 # a stand-in a test defined, or the region wrapper of cluster.sh, is never replaced
 keeps_function() { test "$(az() { echo stand-in; }; e2e_bound_clis 2; az)" = stand-in; }
 expect "e2e_bound_clis never replaces a function of the same name" keeps_function

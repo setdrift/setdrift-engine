@@ -30,7 +30,7 @@ helm3_install() {
   local f
   for f in "${files[@]}"; do cat "$f" && echo ---; done >"$chart/templates/pods.yaml"
   HELM_CONFIG_HOME=$work/helm3/config HELM_DATA_HOME=$work/helm3/data HELM_CACHE_HOME=$work/helm3/cache \
-    "$helm3" --kube-context "$context" install shop-pods3 "$chart" -n shop "$@" >/dev/null
+    e2e_deadline "$helm3" --kube-context "$context" install shop-pods3 "$chart" -n shop "$@" >/dev/null
 }
 
 # Copyright The SetDrift Authors
