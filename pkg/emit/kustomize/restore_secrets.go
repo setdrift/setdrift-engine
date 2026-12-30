@@ -95,15 +95,40 @@ func (d *restoreData) secrets(p *playbook) {
 	}
 }
 
-// unlisted gives back the message of the snapshot's first SECRETS_NOT_LISTED finding, empty when the cluster didnt refuse Secrets
+// unlisted gives back the note on Secrets the read didnt list, empty when it has no SECRETS_NOT_LISTED finding, collect.SecretsNotListed
+// the note says where from the scope, as the table below it does, so the two never disagree, a read can have more than one such finding, like one per namespace list and one for the fetch in full
+// the why in parentheses at the end of the findings goes after, when every finding gives the same one
 func (d *restoreData) unlisted() string {
-	// going through the snapshot's findings for the one the read adds, collect.SecretsNotListed
+	var whys []string
+	// going through the snapshot's findings for the ones the read adds, collect.SecretsNotListed, keeping each one's why
 	for _, f := range d.s.GetFindings() {
-		if f.GetCode() == "SECRETS_NOT_LISTED" {
-			return f.GetMessage()
+		if f.GetCode() != "SECRETS_NOT_LISTED" {
+			continue
+		}
+		why := ""
+		if i := strings.Index(f.GetMessage(), " ("); i >= 0 && strings.HasSuffix(f.GetMessage(), ")") {
+			why = f.GetMessage()[i:]
+		}
+		if !slices.Contains(whys, why) {
+			whys = append(whys, why)
 		}
 	}
-	return ""
+	// checking if the read has none, if so theres no note
+	if len(whys) == 0 {
+		return ""
+	}
+	why := ""
+	// checking if they all give the same why, if so its kept
+	if len(whys) == 1 {
+		why = whys[0]
+	}
+	// invoking unreadSecretNamespaces for where they werent read, its defined below
+	all, unread := d.unreadSecretNamespaces()
+	if all {
+		return "Secrets weren't listed" + why
+	}
+	// invoking sortedMapKeys for the namespaces in order, its defined in restore.go, and codeList for each as code, its defined below
+	return "Secrets weren't listed in " + text.Plural(len(unread), "namespace", "namespaces") + ": " + codeList(sortedMapKeys(unread)) + why
 }
 
 // unlistedSteps writes the note on the Secrets the cluster refused, then each Secret the workloads name, to make again with its keys, from the inventory's references
@@ -133,20 +158,8 @@ func (d *restoreData) unlistedSteps(p *playbook, note string) {
 	p.printf("| Secret | Keys | Named by |\n|---|---|---|\n")
 	// a row for each Secret, every key when a reference takes them all, like envFrom
 	for _, r := range refs {
-		var keys []string
-		// making each key a code span safe in a table cell, invoking codeCell, its defined below
-		for _, k := range r.GetKeys() {
-			keys = append(keys, codeCell(k))
-		}
-		// checking if a reference takes every key, if so the row says so
-		if r.GetAllKeys() {
-			keys = append(keys, "every key")
-		}
-		cellKeys := strings.Join(keys, ", ")
-		// checking if a controller writes it, if so the row says not to make it, invoking textCell for the controller's name, its defined in manifest.go
-		if c := r.GetFilledBy(); c != "" {
-			cellKeys = "filled in by " + textCell(c) + "; don't create by hand"
-		}
+		// invoking keysCell for the row's keys, its defined below
+		cellKeys := keysCell(r)
 		name := codeCell(r.GetNamespace() + "/" + r.GetName())
 		// checking if the redactor took the name, if so the row says so rather than show the placeholder
 		if strings.Contains(r.GetName(), redact.Placeholder) {
@@ -154,6 +167,33 @@ func (d *restoreData) unlistedSteps(p *playbook, note string) {
 		}
 		p.printf("| %s | %s | %s |\n", name, cellKeys, cell(comment(strings.Join(r.GetReferencedBy(), ", "))))
 	}
+}
+
+// keysCell gives back a table row's keys, each a code span safe in a cell, invoking codeCell, its defined below
+// a Secret a controller writes says so, with the keys other objects name beyond the ones it writes, as those a person still supplies
+func keysCell(r *snapshotv1alpha1.SecretReference) string {
+	c := r.GetFilledBy()
+	var keys []string
+	// going through the keys named, leaving out the ones the controller writes, all of them when it writes every key
+	for _, k := range r.GetKeys() {
+		if c != "" && (len(r.GetFilledKeys()) == 0 || slices.Contains(r.GetFilledKeys(), k)) {
+			continue
+		}
+		keys = append(keys, codeCell(k))
+	}
+	// checking if a controller writes it, if so the row says not to make it, invoking textCell for the controller's name, its defined in manifest.go
+	if c != "" {
+		// checking if other objects name keys it doesnt write, if so the row lists them to supply
+		if len(keys) > 0 {
+			return strings.Join(keys, ", ") + "; " + textCell(c) + " fills in the rest"
+		}
+		return "filled in by " + textCell(c) + "; don't create by hand"
+	}
+	// checking if a reference takes every key, if so the row says so
+	if r.GetAllKeys() {
+		keys = append(keys, "every key")
+	}
+	return strings.Join(keys, ", ")
 }
 
 // unreadSecretNamespaces gives back where the read left core Secrets unread, all true when its every namespace, otherwise the namespaces, from the snapshot's scope

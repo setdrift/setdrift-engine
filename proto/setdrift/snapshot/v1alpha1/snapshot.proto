@@ -383,8 +383,14 @@ message SecretReference {
   // may not be all of them
   bool all_keys = 5;
   // the controller that writes it, like cert-manager for a Certificate's
-  // secretName, empty for one a person makes
+  // secretName, empty for one a person makes; an ExternalSecret with
+  // creationPolicy Merge or None doesn't make its Secret, so it's not set
   string filled_by = 6;
+  // the keys the controller in filled_by writes, sorted; empty with
+  // filled_by set when it writes every key it's given, like an
+  // ExternalSecret with dataFrom. A key in keys but not here is one a
+  // person supplies
+  repeated string filled_keys = 7;
 }
 
 // Profile describes the cluster as infrastructure, what recreating it on

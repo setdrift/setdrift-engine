@@ -68,5 +68,41 @@ func TestRestoreUnlistedSecrets(t *testing.T) {
 	}
 }
 
+// check that RESTORE.md's note says where Secrets werent listed from the scope, as its table does, never from the first finding, which can say less
+// before, a read with one finding naming kube-system and a fetch in full refused everywhere had a note on kube-system above a table of every namespace
+func TestRestoreUnlistedNoteMatchesTable(t *testing.T) {
+	refs := []*snapshotv1alpha1.SecretReference{
+		{Namespace: "kube-system", Name: "cloud-creds", Keys: []string{"key"}, ReferencedBy: []string{"apps/Deployment kube-system/csi"}},
+		{Namespace: "shop", Name: "db", Keys: []string{"password"}, ReferencedBy: []string{"apps/Deployment shop/web"}},
+	}
+	got := unlistedRestore(t, "Secrets weren't listed in 1 namespace: kube-system (the cluster's role refuses it)",
+		[]*snapshotv1alpha1.Unread{{Namespace: "kube-system", Kind: "Secret"}, {Kind: "Secret"}}, refs...)
+	if !strings.Contains(got, "Secrets weren't listed (the cluster's role refuses it).") || strings.Contains(got, "1 namespace: kube-system") || !strings.Contains(got, "`shop/db`") {
+		t.Errorf("unread everywhere, RESTORE.md:\n%s", got)
+	}
+	got = unlistedRestore(t, "Secrets weren't listed (the cluster's role refuses it)",
+		[]*snapshotv1alpha1.Unread{{Namespace: "kube-system", Kind: "Secret"}, {Namespace: "web", Kind: "Secret"}}, refs...)
+	if !strings.Contains(got, "Secrets weren't listed in 2 namespaces: `kube-system`, `web` (the cluster's role refuses it).") || strings.Contains(got, "`shop/db`") {
+		t.Errorf("unread in two, RESTORE.md:\n%s", got)
+	}
+}
+
+// check the keys a controller writes arent listed to supply, the keys other objects name beyond them are, and a controller that writes every key leaves none
+func TestRestoreUnlistedFilledKeys(t *testing.T) {
+	refs := []*snapshotv1alpha1.SecretReference{
+		{Namespace: "shop", Name: "edge-tls", Keys: []string{"api-password", "ca.crt", "tls.crt", "tls.key"}, FilledBy: "cert-manager", FilledKeys: []string{"ca.crt", "tls.crt", "tls.key"}, ReferencedBy: []string{"apps/Deployment shop/web", "cert-manager.io/Certificate shop/edge"}},
+		{Namespace: "shop", Name: "synced", Keys: []string{"token"}, AllKeys: true, FilledBy: "External Secrets Operator", ReferencedBy: []string{"external-secrets.io/ExternalSecret shop/synced"}},
+	}
+	got := strings.Join(strings.Fields(unlistedRestore(t, "", []*snapshotv1alpha1.Unread{{Kind: "Secret"}}, refs...)), " ")
+	for _, want := range []string{
+		"| `shop/edge-tls` | `api-password`; cert-manager fills in the rest |",
+		"| `shop/synced` | filled in by External Secrets Operator; don't create by hand |",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("RESTORE.md lacks %q:\n%s", want, got)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

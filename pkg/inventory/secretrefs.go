@@ -30,6 +30,8 @@ type secretRef struct {
 	all bool
 	// the controller that writes the Secret, empty for one a person makes
 	filledBy string
+	// the keys filledBy writes, nil with filledBy set when it writes every key its given
+	filledKeys []string
 }
 
 // the controllers that write a Secret an object names, by the object's group and kind
@@ -103,9 +105,15 @@ func SecretReferences(objs []*resource.Object) []*snapshotv1alpha1.SecretReferen
 				ref = &snapshotv1alpha1.SecretReference{Namespace: r.namespace, Name: r.name}
 				byKey[id] = ref
 			}
-			// checking if a controller writes it, if so the entry names the controller
+			// checking if a controller writes it, if so the entry names the controller and the keys it writes
+			// the keys stay in Keys with those other objects name, so a key only a person supplies is the one in Keys and not in FilledKeys
 			if r.filledBy != "" {
 				ref.FilledBy = r.filledBy
+				for _, k := range r.filledKeys {
+					if !slices.Contains(ref.FilledKeys, k) {
+						ref.FilledKeys = append(ref.FilledKeys, k)
+					}
+				}
 			}
 			// adding the keys and the object, each once
 			for _, k := range r.keys {
@@ -123,6 +131,7 @@ func SecretReferences(objs []*resource.Object) []*snapshotv1alpha1.SecretReferen
 	// sorting each entry's lists, then the entries
 	for _, ref := range byKey {
 		slices.Sort(ref.Keys)
+		slices.Sort(ref.FilledKeys)
 		slices.Sort(ref.ReferencedBy)
 		out = append(out, ref)
 	}
@@ -195,6 +204,7 @@ func storageClassRefs(o *resource.Object, add func(name, ns string, keys []strin
 
 // controllerRefs takes an object and gives back each Secret a controller writes from it, cert-manager for a Certificate, External Secrets Operator for an ExternalSecret and the Secrets Store CSI Driver for a SecretProviderClass's secretObjects
 // an ExternalSecret without target.name writes a Secret of its own name, as the operator does
+// an ExternalSecret whose creationPolicy is Merge or None doesnt make its Secret, a person does, so its reference has no filledBy, only the keys its data names
 func controllerRefs(o *resource.Object) []secretRef {
 	gvk := o.GroupVersionKind()
 	ns := o.GetNamespace()
@@ -204,7 +214,9 @@ func controllerRefs(o *resource.Object) []secretRef {
 	switch {
 	case gvk.Group == "cert-manager.io" && gvk.Kind == "Certificate":
 		if name, _ := spec["secretName"].(string); name != "" {
-			out = append(out, secretRef{namespace: ns, name: name, keys: []string{"ca.crt", "tls.crt", "tls.key"}, filledBy: certManager})
+			// invoking certManagerKeys for the keys it writes, its defined below
+			keys := certManagerKeys(spec)
+			out = append(out, secretRef{namespace: ns, name: name, keys: keys, filledBy: certManager, filledKeys: keys})
 		}
 	case gvk.Group == "external-secrets.io" && gvk.Kind == "ExternalSecret":
 		target, _ := spec["target"].(map[string]any)
@@ -224,7 +236,26 @@ func controllerRefs(o *resource.Object) []secretRef {
 			}
 		}
 		dataFrom, _ := spec["dataFrom"].([]any)
-		out = append(out, secretRef{namespace: ns, name: name, keys: keys, all: len(dataFrom) > 0 || len(keys) == 0, filledBy: externalSecrets})
+		all := len(dataFrom) > 0 || len(keys) == 0
+		// checking the creationPolicy, Owner, the default, and Orphan make the Secret, Merge and None write into one a person made, or not at all
+		policy, _ := target["creationPolicy"].(string)
+		if policy == "Merge" || policy == "None" {
+			out = append(out, secretRef{namespace: ns, name: name, keys: keys, all: all})
+			break
+		}
+		filled := slices.Clone(keys)
+		template, _ := target["template"].(map[string]any)
+		tdata, _ := template["data"].(map[string]any)
+		// adding the keys a template writes, templateFrom can write any key, so every key
+		for k := range tdata {
+			filled = append(filled, k)
+		}
+		templateFrom, _ := template["templateFrom"].([]any)
+		// checking if it writes keys it can't name, dataFrom's or templateFrom's, if so its every key
+		if len(dataFrom) > 0 || len(templateFrom) > 0 || len(filled) == 0 {
+			filled = nil
+		}
+		out = append(out, secretRef{namespace: ns, name: name, keys: keys, all: all, filledBy: externalSecrets, filledKeys: filled})
 	case gvk.Group == "secrets-store.csi.x-k8s.io" && gvk.Kind == "SecretProviderClass":
 		objs, _ := spec["secretObjects"].([]any)
 		// going through each Secret the driver syncs, with the keys its data names
@@ -243,10 +274,37 @@ func controllerRefs(o *resource.Object) []secretRef {
 					}
 				}
 			}
-			out = append(out, secretRef{namespace: ns, name: name, keys: keys, all: len(keys) == 0, filledBy: secretsStoreCSI})
+			out = append(out, secretRef{namespace: ns, name: name, keys: keys, all: len(keys) == 0, filledBy: secretsStoreCSI, filledKeys: keys})
 		}
 	}
 	return out
+}
+
+// certManagerKeys takes a Certificate's spec and gives back the keys cert-manager writes in its Secret, the certificate's and those its keystores and additional output formats add
+func certManagerKeys(spec map[string]any) []string {
+	keys := []string{"ca.crt", "tls.crt", "tls.key"}
+	stores, _ := spec["keystores"].(map[string]any)
+	// checking each keystore asked for, a JKS one and a PKCS#12 one, each with its truststore
+	for name, ext := range map[string]string{"jks": "jks", "pkcs12": "p12"} {
+		if m, _ := stores[name].(map[string]any); m != nil {
+			if create, _ := m["create"].(bool); create {
+				keys = append(keys, "keystore."+ext, "truststore."+ext)
+			}
+		}
+	}
+	formats, _ := spec["additionalOutputFormats"].([]any)
+	// adding the key of each additional output format
+	for _, f := range formats {
+		m, _ := f.(map[string]any)
+		switch m["type"] {
+		case "CombinedPEM":
+			keys = append(keys, "tls-combined.pem")
+		case "DER":
+			keys = append(keys, "key.der")
+		}
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 // walk takes a value, the field it was found under and the object's kind, and calls add for each Secret reference in it, then searches deeper

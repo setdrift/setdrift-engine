@@ -137,5 +137,44 @@ func TestSecretReferencesRedactedNames(t *testing.T) {
 	}
 }
 
+// check an ExternalSecret with creationPolicy Merge or None isnt filled by the operator, a person makes that Secret, while Owner, the default, and Orphan are
+// and a Certificate's Secret another object names a key of beyond cert-manager's keeps that key as one a person supplies, with cert-manager's keys apart
+func TestSecretReferencesFilledByPolicy(t *testing.T) {
+	es := func(name, policy string) *resource.Object {
+		target := `"name":"` + name + `"`
+		if policy != "" {
+			target += `,"creationPolicy":"` + policy + `"`
+		}
+		return parse(t, `{"apiVersion":"external-secrets.io/v1","kind":"ExternalSecret","metadata":{"namespace":"shop","name":"`+name+`"},"spec":{"target":{`+target+`},"data":[{"secretKey":"password","remoteRef":{"key":"shop/db"}}]}}`)
+	}
+	objs := []*resource.Object{
+		es("merged", "Merge"), es("none", "None"), es("owned", "Owner"), es("orphaned", "Orphan"), es("default", ""),
+		parse(t, `{"apiVersion":"external-secrets.io/v1","kind":"ExternalSecret","metadata":{"namespace":"shop","name":"templated"},"spec":{"target":{"template":{"data":{"url":"x"}}},"data":[{"secretKey":"password","remoteRef":{"key":"shop/db"}}]}}`),
+		parse(t, `{"apiVersion":"cert-manager.io/v1","kind":"Certificate","metadata":{"namespace":"shop","name":"edge"},"spec":{"secretName":"edge-tls","keystores":{"pkcs12":{"create":true}}}}`),
+		parse(t, `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"namespace":"shop","name":"web"},"spec":{"template":{"spec":{"containers":[{"name":"web","env":[
+			{"name":"API_PASSWORD","valueFrom":{"secretKeyRef":{"name":"edge-tls","key":"api-password"}}},
+			{"name":"KEY","valueFrom":{"secretKeyRef":{"name":"edge-tls","key":"tls.key"}}}]}]}}}}`),
+	}
+	got := map[string]string{}
+	for _, r := range SecretReferences(objs) {
+		b, _ := json.Marshal(map[string]any{"keys": r.Keys, "by": r.FilledBy, "filled": r.FilledKeys})
+		got[r.Namespace+"/"+r.Name] = string(b)
+	}
+	want := map[string]string{
+		"shop/merged":    `{"by":"","filled":null,"keys":["password"]}`,
+		"shop/none":      `{"by":"","filled":null,"keys":["password"]}`,
+		"shop/owned":     `{"by":"External Secrets Operator","filled":["password"],"keys":["password"]}`,
+		"shop/orphaned":  `{"by":"External Secrets Operator","filled":["password"],"keys":["password"]}`,
+		"shop/default":   `{"by":"External Secrets Operator","filled":["password"],"keys":["password"]}`,
+		"shop/templated": `{"by":"External Secrets Operator","filled":["password","url"],"keys":["password"]}`,
+		"shop/edge-tls":  `{"by":"cert-manager","filled":["ca.crt","keystore.p12","tls.crt","tls.key","truststore.p12"],"keys":["api-password","ca.crt","keystore.p12","tls.crt","tls.key","truststore.p12"]}`,
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s = %s, want %s", k, got[k], w)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
