@@ -65,11 +65,27 @@ type Object struct {
 	// who wrote the object and when, kept by the normalizer when it removes metadata.managedFields from the manifest, for the snapshot's field_managers
 	FieldManagers []*snapshotv1alpha1.FieldManager
 
+	// PlatformManagers are the field managers of the platform that created an object someone changed since, and the cluster's own components that wrote it, provenance sets them with its PLATFORM_OBJECT_CHANGED finding
+	// normalize removes the fields only they own, so the export carries the change alone, not the platform's object, which a new cluster's platform makes itself
+	// nil when the object isnt the platform's or the change cant be told apart from the platform's writes, then its kept whole, its never written to a snapshot
+	PlatformManagers map[string]bool
+
+	// Edit is the change someone made to a platform's object, provenance sets it with its PLATFORM_OBJECT_CHANGED finding, nil otherwise, its never written to a snapshot
+	Edit *PlatformEdit
+
 	// metadata.managedFields parsed once, taken out of the manifest by CompactManagedFields
 	// as decoded JSON they take more memory than the rest of most objects, and every reader parsed them again
 	managedFields []metav1.ManagedFieldsEntry
 	// true once CompactManagedFields moved them, GetManagedFields and SetManagedFields use managedFields from then on
 	compacted bool
+}
+
+// PlatformEdit is a change someone made to a platform's object after the platform created it
+type PlatformEdit struct {
+	// Platform names the platform as a platform's provenance does, like eks, kubeadm or kubernetes
+	Platform string
+	// Changers are the field managers that changed it
+	Changers []string
 }
 
 // OwnerStatus says what happened to a controller owner that is not in the collected objects

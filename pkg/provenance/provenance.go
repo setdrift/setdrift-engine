@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -29,6 +30,8 @@ const (
 	managedByLabel           = "app.kubernetes.io/managed-by"
 	helmReleaseName          = "meta.helm.sh/release-name"
 	helmReleaseNS            = "meta.helm.sh/release-namespace"
+	// lastAppliedAnnotation is kubectl's record of a client-side apply
+	lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
 )
 
 // the API groups of the external systems' own objects, for finding the managers among the collected objects
@@ -81,6 +84,8 @@ func (c LabelClassifier) Process(ctx context.Context, objs []*resource.Object) (
 	// invoking k3sReleases to find the Helm releases k3s installs from its own charts, its defined in local.go
 	k3sRels := k3sReleases(objs, c.platformResult())
 	out := make([]*resource.Object, 0, len(objs))
+	// invoking resource.CaptureTime for when the capture ran, a change to a platform's object is kept only once it has lasted, its defined in pkg/resource/resource.go
+	now, _ := resource.CaptureTime(ctx)
 	// releases counts the dropped Helm release records per namespace
 	releases := map[string]int{}
 	// running each object through the classifier checks
@@ -104,6 +109,8 @@ func (c LabelClassifier) Process(ctx context.Context, objs []*resource.Object) (
 		o.Provenance = installedBy(o, o.Provenance)
 		// invoking changedPlatformWrites to say when the platform's object was changed by someone else, its defined below
 		changedPlatformWrites(o, o.Provenance, c.platformResult())
+		// invoking holdRecentEdit to keep such a change the platform's until it has lasted, its defined in lasting.go
+		o.Provenance = holdRecentEdit(o, o.Provenance, now)
 		gvk := o.GroupVersionKind()
 		// invoking kappApp to name the kapp app of what kapp wrote, its defined in writer.go
 		kappApp(o.Provenance, gvk.Group, gvk.Kind, o.GetNamespace(), o.GetName(), o.GetLabels(), o.Object["data"], idx.kappApps)
@@ -514,8 +521,13 @@ var eksCRDGroups = []string{"eks.amazonaws.com", "vpcresources.k8s.aws", "networ
 // Calico's startup defaults are named the same wherever it runs, so that rule applies on any cluster too
 // kind's add-ons were applied with kubectl and are known only by name, so those rules apply only on a cluster classified as kind, and k3s's, RKE2's, Rancher Desktop's, OpenShift's and minikube's only on theirs
 func platformObject(o *resource.Object, cls *platform.Classification) (string, map[string]string) {
-	// checking if its one of the namespaces Kubernetes itself creates in every cluster, if so a new cluster has its own, and applied elsewhere it would only take over its metadata
+	// checking if its one of the namespaces Kubernetes itself creates in every cluster, if so a new cluster has its own
 	if gvk := o.GroupVersionKind(); gvk.Group == "" && gvk.Kind == "Namespace" && builtinNamespaces[o.GetName()] {
+		// invoking builtinNamespaceEdit to tell if someone set labels or annotations on it, like istio-injection or a Pod Security label on default, its defined below
+		// if so its exported with only those, normalize leaves out the rest, so applied it adds them to the new cluster's own namespace
+		if builtinNamespaceEdit(o) {
+			return "", nil
+		}
 		return "kubernetes", map[string]string{"namespace": o.GetName()}
 	}
 	// invoking eksEvidence and checking if EKS manages the object, its defined below
@@ -588,7 +600,11 @@ func aksPlatformEvidence(o *resource.Object, cls *platform.Classification) (mana
 		return "", nil, false
 	}
 	// checking if the managed-by label says aks, as EKS's says eks, like on the webhook and TLS Secret of AKS's managed VPA, which its webhook-tls-manager writes
+	// invoking changedByName and checking if someone changed it since AKS created it, if so the change is exported, its defined below
 	if v := o.GetLabels()[managedByLabel]; strings.EqualFold(v, "aks") {
+		if changedByName(o, platform.AKS) {
+			return "", nil, true
+		}
 		return "aks", map[string]string{managedByLabel: v}, true
 	}
 	// invoking onlyManagers to check every writer is one of AKS's, its defined below
@@ -604,7 +620,11 @@ func aksPlatformEvidence(o *resource.Object, cls *platform.Classification) (mana
 		return "aks", map[string]string{"group": g}, true
 	}
 	// checking if its one of AKS's known objects that carry no marker of AKS's, if so its AKS's by name
+	// invoking changedByName and checking if someone changed it since AKS created it, if so the change is exported, its defined below
 	if aksUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
+		if changedByName(o, platform.AKS) {
+			return "", nil, true
+		}
 		return "aks", map[string]string{"name": o.GetName()}, true
 	}
 	// invoking aksFluxEvidence and checking if AKS's own Flux applied it from the control plane, its defined below
@@ -614,7 +634,10 @@ func aksPlatformEvidence(o *resource.Object, cls *platform.Classification) (mana
 		if others := aksFluxChanges(o); len(others) > 0 {
 			// invoking AddFinding to say the object was changed after AKS created it, its defined in pkg/resource/resource.go
 			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
-				"was created by AKS and changed since by %s, so it is exported to keep the change; a new cluster gets AKS's own", strings.Join(others, ", "))
+				"was created by AKS and changed since by %s, so the change is exported; a new cluster gets AKS's own", strings.Join(others, ", "))
+			o.Edit = &resource.PlatformEdit{Platform: "aks", Changers: others}
+			// invoking markPlatformEdit to note AKS's Flux controllers as the platform's for normalize, its defined below
+			markPlatformEdit(o, aksFluxManager)
 			return "", nil, true
 		}
 		return "aks", ev, true
@@ -641,7 +664,8 @@ func gkePlatformEvidence(o *resource.Object, cls *platform.Classification) map[s
 		return ev
 	}
 	// checking if its one of GKE's known objects that carry no marker at all, if so its GKE's by name
-	if gkeUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] {
+	// invoking changedByName and checking if someone changed it since GKE created it, if so the change is exported, its defined below
+	if gkeUnmarked[o.GetNamespace()+"/"+o.GroupVersionKind().Kind+"/"+o.GetName()] && !changedByName(o, platform.GKE) {
 		return map[string]string{"name": o.GetName()}
 	}
 	return nil
@@ -669,9 +693,12 @@ func aksFluxEvidence(o *resource.Object) map[string]string {
 func aksFluxChanges(o *resource.Object) []string {
 	// invoking writers and IsSystemManager to leave out Flux's controllers and the cluster's own components, theyre defined above and in owner.go
 	return slices.DeleteFunc(writers(o), func(m string) bool {
-		return m == "helm-controller" || m == "kustomize-controller" || IsSystemManager(m)
+		return aksFluxManager(m) || IsSystemManager(m)
 	})
 }
+
+// aksFluxManager tells if m is one of the controllers of the Flux AKS runs from its control plane
+func aksFluxManager(m string) bool { return m == "helm-controller" || m == "kustomize-controller" }
 
 // aksControlPlaneID tells if s is shaped like the id of an AKS control plane's namespace, 24 lowercase hex digits
 func aksControlPlaneID(s string) bool {
@@ -713,7 +740,12 @@ func addonEvidence(o *resource.Object, cls *platform.Classification) (string, ma
 		name = "minikube"
 	}
 	// checking if AKS's own label is on it, if so AKS owns it
+	// invoking changedByName and checking if someone changed it since AKS created it, if so the change is exported, its defined below
+	// a Reconcile object stays AKS's, the add-on manager puts a change back
 	if v := labels[aksManagedByLabel]; strings.EqualFold(v, "aks") {
+		if changedByName(o, platform.AKS) {
+			return "", nil
+		}
 		return "aks", map[string]string{aksManagedByLabel: v}
 	}
 	// checking the add-on manager's mode, a Reconcile object is the platform's, an EnsureExists one only until someone else writes it
@@ -730,17 +762,56 @@ func addonEvidence(o *resource.Object, cls *platform.Classification) (string, ma
 			own = func(m string) bool { return managers[m] }
 		}
 		// invoking changedSince to list who wrote it after the platform created it, leaving out the platform's own components, like GKE's fast start controller on dpv2-fast-start-config, its defined below
-		_, others := changedSince(o, anyManager, own)
+		creator, others := changedSince(o, anyManager, own)
 		// checking if anyone else wrote it, if so someone changed it after the platform created it
 		if len(others) > 0 {
 			// invoking AddFinding to say the object was changed after the platform created it, its defined in pkg/resource/resource.go
 			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
-				"was created by the platform for you to change, and changed since by %s, so it is exported to keep the change", strings.Join(others, ", "))
+				"was created by the platform for you to change, and changed since by %s, so the change is exported", strings.Join(others, ", "))
+			o.Edit = &resource.PlatformEdit{Platform: name, Changers: others}
+			// invoking createdBy and checking if the write times tell the creator, not only managedFields' order, if so invoking markPlatformEdit to note it and the platform's own for normalize, theyre defined below
+			// otherwise its exported whole, a guessed creator could be the one who changed it
+			if timed, _ := createdBy(o, anyManager, own); timed == creator {
+				markPlatformEdit(o, func(m string) bool { return m == creator || own(m) })
+			}
+			return "", nil
+		}
+		// invoking editedAfterCreation and checking if the creator's own manager wrote it again after creating it, if so thats a change too, its defined below
+		if m := editedAfterCreation(o, own); m != "" {
+			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
+				"was created by the platform for you to change, and written again since by %s, which the add-on manager never does, so it is exported whole to keep the change", m)
+			o.Edit = &resource.PlatformEdit{Platform: name, Changers: []string{m}}
 			return "", nil
 		}
 		return name, map[string]string{addonModeLabel: mode}
 	}
 	return "", nil
+}
+
+// editedAfterCreation takes o, an EnsureExists add-on, and who the platform's own managers are, and gives back the manager that wrote it after it was created, or ""
+// the add-on manager only creates an EnsureExists object and never writes it again, see https://github.com/kubernetes/kubernetes/blob/master/cluster/addons/addon-manager/README.md
+// AKS's writes with kubectl's field managers, so a user's kubectl apply merges into the same entry and the managers alone dont tell it apart, the entry's time does
+// a write more than a second after metadata.creationTimestamp, by a manager that isnt the platform's own or the cluster's components, is a change, the second covers a create whose two times fall on either side of one
+// the export keeps the object whole, the change shares its entry with the platform's fields, so they cant be split
+// a stored snapshot keeps no creationTimestamp, so this tells only on a live capture
+func editedAfterCreation(o *resource.Object, own func(string) bool) string {
+	created := o.GetCreationTimestamp()
+	// checking if the creation time isnt known, if so a write cant be compared with it
+	if created.IsZero() {
+		return ""
+	}
+	// going over the writes, invoking writes, its defined below, it leaves out Kubernetes' own components, status writes and finalizer writes
+	for _, m := range writes(o) {
+		// checking if its the platform's own or the cluster's components, invoking IsSystemManager, or has no time, if so its no change
+		if own(m.Manager) || IsSystemManager(m.Manager) || m.Time == nil {
+			continue
+		}
+		// checking if it wrote more than a second after the object was created
+		if m.Time.Sub(created.Time) > time.Second {
+			return m.Manager
+		}
+	}
+	return ""
 }
 
 // onlyManagers takes o and a platform's field managers and gives back the evidence when every manager that wrote o, besides Kubernetes' own components, is one of them, or nil
@@ -809,11 +880,106 @@ func changedPlatformWrites(o *resource.Object, p *snapshotv1alpha1.Provenance, c
 		// checking if the platform created it and anyone else wrote it since, if so its the platform's object changed, invoking AddFinding to say so, its defined in pkg/resource/resource.go
 		if creator != "" && len(others) > 0 {
 			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
-				"was created by %s, as %s, and changed since by %s, so it is exported to keep the change; a new %s cluster creates its own",
+				"was created by %s, as %s, and changed since by %s, so the change is exported; a new %s cluster creates its own",
 				r.dist.Name(), creator, strings.Join(others, ", "), r.dist.Name())
+			o.Edit = &resource.PlatformEdit{Platform: string(r.dist), Changers: others}
+			// invoking markPlatformEdit to note the platform's managers for normalize, its defined below
+			markPlatformEdit(o, ours)
 			return
 		}
 	}
+}
+
+// builtinNamespaceEdit takes o, one of the namespaces Kubernetes creates in every cluster, and tells if someone besides the cluster's own components wrote it, setting its labels or annotations
+// the API server creates these namespaces as kube-apiserver, one of Kubernetes' own managers writers leaves out, and sets only kubernetes.io/metadata.name on them
+// so a writer that isnt IsSystemManager wrote the keys it owns for the user, like kubectl label ns default istio-injection=enabled
+// when one did, it adds the PLATFORM_OBJECT_CHANGED finding and, invoking markPlatformEdit, notes every other writer as the platform's, so normalize keeps only that writer's keys
+func builtinNamespaceEdit(o *resource.Object) bool {
+	var users []string
+	// going over the writes for the ones of a manager that isnt the cluster's own component, invoking writes and IsSystemManager, theyre defined below and in owner.go
+	for _, m := range writes(o) {
+		// checking if its the cluster's, already listed, or, invoking ownsMetadataKeys, owns no label or annotation, if so it set nothing the export would carry, its defined below
+		if IsSystemManager(m.Manager) || slices.Contains(users, m.Manager) || !ownsMetadataKeys(m) {
+			continue
+		}
+		users = append(users, m.Manager)
+	}
+	// checking if no one else set a label or annotation on it, if so its as Kubernetes made it
+	if len(users) == 0 {
+		return false
+	}
+	// invoking AddFinding to say what the export carries, its defined in pkg/resource/resource.go
+	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
+		"is created by Kubernetes in every cluster, and its labels or annotations were set since by %s, so only those are exported, for the new cluster's own namespace",
+		strings.Join(users, ", "))
+	o.Edit = &resource.PlatformEdit{Platform: "kubernetes", Changers: users}
+	markPlatformEdit(o, noManager)
+	return true
+}
+
+// ownsMetadataKeys tells if the managedFields entry m owns a label or an annotation, read from its fields, an entry whose fields cant be read owns none that can be told
+func ownsMetadataKeys(m *metav1.ManagedFieldsEntry) bool {
+	// checking if the entry has no fields, if so what it owns isnt known
+	if m.FieldsV1 == nil {
+		return false
+	}
+	var fields struct {
+		Metadata map[string]map[string]json.RawMessage `json:"f:metadata"`
+	}
+	// checking if its fields cant be read, if so its not counted
+	if json.Unmarshal(m.FieldsV1.GetRawBytes(), &fields) != nil {
+		return false
+	}
+	// going over its labels and annotations for a key, the "." entry is the map itself, and kubectl's record of a client-side apply isnt one, the redactor removes it
+	for _, k := range []string{"f:labels", "f:annotations"} {
+		for key := range fields.Metadata[k] {
+			if key != "." && key != "f:"+lastAppliedAnnotation {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// markPlatformEdit takes o, a platform's object someone changed, and who the platform's managers are, and notes them on o as PlatformManagers, with every one of the cluster's own components that wrote it
+// normalize then removes the fields only they own, so the export carries the change alone, as a server-side apply of it merges into the new cluster's own object
+// server-side apply moves a field to the manager that last changed it, on an Update too, so whats left is exactly what was changed since
+// a platform manager with the same name as someone who changed it can't be told apart, so callers pass only managers that didnt change it
+func markPlatformEdit(o *resource.Object, platformManagers func(string) bool) {
+	set := map[string]bool{}
+	// going over the managedFields entries for the platform's managers and the cluster's components, invoking IsSystemManager, its defined in owner.go
+	for _, m := range o.GetManagedFields() {
+		if coreManagers[m.Manager] || platformManagers(m.Manager) || IsSystemManager(m.Manager) {
+			set[m.Manager] = true
+		}
+	}
+	o.PlatformManagers = set
+}
+
+// reconciled tells if the add-on manager's label on o says it puts back any change, Reconcile mode, then an edit doesnt last and the object stays the platform's
+func reconciled(o *resource.Object) bool { return o.GetLabels()[addonModeLabel] == "Reconcile" }
+
+// changedByName takes o, an object a platform rule claims by its name or a label, and the platform's name, and tells if someone changed it after it was created
+// the rule names the object, not who wrote it, so the same change test the writers rules use runs after it, invoking createdBy, its defined below
+// the object stays the platform's while no one but its creator and the cluster's own components wrote it, or when the write times dont tell who created it
+// an object the add-on manager reconciles stays the platform's whoever wrote it, the change is put back
+// when someone did change it, it adds the PLATFORM_OBJECT_CHANGED finding and, invoking markPlatformEdit, notes the creator for normalize, like a gp2 StorageClass whose default annotation was edited
+func changedByName(o *resource.Object, dist platform.Distribution) bool {
+	// checking if the add-on manager reconciles it, if so a change is put back and it stays the platform's
+	if reconciled(o) {
+		return false
+	}
+	creator, others := createdBy(o, anyManager, noManager)
+	// checking if the creator is known and someone else wrote it since
+	if creator == "" || len(others) == 0 {
+		return false
+	}
+	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
+		"was created by %s, as %s, and changed since by %s, so the change is exported; a new %s cluster creates its own",
+		dist.Name(), creator, strings.Join(others, ", "), dist.Name())
+	o.Edit = &resource.PlatformEdit{Platform: string(dist), Changers: others}
+	markPlatformEdit(o, func(m string) bool { return m == creator })
+	return true
 }
 
 // createdBy takes o, who could have created it and who counts as the creator's own, and gives back the manager that created o, with the writers since that arent the creator's own or Kubernetes' or the clouds' own components
@@ -975,8 +1141,11 @@ func kubeadmEvidence(o *resource.Object, cls *platform.Classification) map[strin
 	case len(others) < len(managers):
 		// invoking AddFinding to say the object was changed after kubeadm created it, its defined in pkg/resource/resource.go
 		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
-			"was created by kubeadm and changed since by %s, so it is exported to keep the change; a cluster built with kubeadm creates its own",
+			"was created by kubeadm and changed since by %s, so the change is exported; a cluster built with kubeadm creates its own",
 			strings.Join(others, ", "))
+		o.Edit = &resource.PlatformEdit{Platform: "kubeadm", Changers: others}
+		// invoking markPlatformEdit to note kubeadm as the platform for normalize, its defined above
+		markPlatformEdit(o, func(m string) bool { return m == "kubeadm" })
 		return nil
 	}
 	// invoking Is to tell if the cluster is confidently built with kubeadm, its defined in pkg/platform/platform.go
@@ -1018,7 +1187,11 @@ func kindEvidence(o *resource.Object) map[string]string {
 // exported they would carry the old cluster's values, like webhook CA bundles and endpoints, and some are rejected on apply
 func eksEvidence(o *resource.Object) map[string]string {
 	// checking if the managed-by label says eks, in any case, if so thats the evidence
+	// invoking changedByName and checking if someone changed it since EKS created it, if so the change is exported, its defined below
 	if v := o.GetLabels()[managedByLabel]; strings.EqualFold(v, "eks") {
+		if changedByName(o, platform.EKS) {
+			return nil
+		}
 		return map[string]string{managedByLabel: v}
 	}
 	// invoking onlyManagers to tell if every field manager that wrote it is EKS's, its defined above
@@ -1031,9 +1204,11 @@ func eksEvidence(o *resource.Object) map[string]string {
 	name := o.GetName()
 	// checking if the object is one EKS is known to create by name
 	switch {
-	case strings.HasPrefix(gk, "rbac.authorization.k8s.io/") && strings.HasPrefix(name, "eks:"):
-		return map[string]string{"name": name}
-	case eksBootstrap[gk][name]:
+	case strings.HasPrefix(gk, "rbac.authorization.k8s.io/") && strings.HasPrefix(name, "eks:"), eksBootstrap[gk][name]:
+		// invoking changedByName and checking if someone changed it since EKS created it, if so the change is exported, its defined above
+		if changedByName(o, platform.EKS) {
+			return nil
+		}
 		return map[string]string{"name": name}
 	case gk == "/ConfigMap" && o.GetNamespace() == "kube-system" && name == "aws-auth" && slices.Contains(writers(o), eksJavaClient):
 		// EKS writes aws-auth itself when it adds a managed node group, as its Java client, once anyone else writes its data, like a role added to mapRoles, its the user's
@@ -1043,11 +1218,16 @@ func eksEvidence(o *resource.Object) map[string]string {
 			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
 				"was created by EKS and its data changed since by %s, so it is exported whole to keep the change, without the node role mappings; a new EKS cluster adds its own",
 				strings.Join(others, ", "))
+			o.Edit = &resource.PlatformEdit{Platform: "eks", Changers: others}
 			return nil
 		}
 		return map[string]string{"managedFields": eksJavaClient}
 	case gk == "storage.k8s.io/StorageClass" && name == "gp2" && o.Object["provisioner"] == "kubernetes.io/aws-ebs":
 		// EKS creates gp2 in every cluster, with the in-tree provisioner
+		// invoking changedByName and checking if someone changed it since, like taking its default annotation off, if so the change is exported, its defined above
+		if changedByName(o, platform.EKS) {
+			return nil
+		}
 		return map[string]string{"name": name}
 	case gk == "apiextensions.k8s.io/CustomResourceDefinition":
 		_, group, _ := strings.Cut(name, ".")
