@@ -391,7 +391,12 @@ Prints the command's help.
 
 The terminal shows what was applied by hand, by namespace, then where the README, RESTORE.md and the snapshots are, with how many values were redacted and how many findings there are. The export holds these. The count and the README leave out findings on the platform's own objects, which nobody can change, unless someone edited the object or its deletion is stuck. The snapshot keeps every finding.
 
-When SetDrift couldn't read everything, the terminal lists what it lacks under `Incomplete`, before anything else it found, and README.md starts with the same list. Warnings, like a resource that appears twice under `--from-dir`, come after what was applied by hand. When the API server or a webhook gave an error, the terminal and README.md name the type and the kind of error (forbidden, webhook failed, timeout or other) but never its text, since an error can quote the object it was sent. The snapshot keeps the text with its status code, but once a line of it names a password, token, key or other credential, SetDrift drops the rest of that line.
+When SetDrift couldn't read everything, the terminal lists what it lacks under `Incomplete`, before anything else it found, and README.md starts with the same list. Warnings, like a resource that appears twice under `--from-dir`, come after what was applied by hand. When the API server, a webhook or the network gave an error, SetDrift never keeps its text, since an error can quote the object it was sent. The terminal and README.md name the type and the kind of error, like forbidden, webhook failed, conversion failed or timeout. The snapshot keeps the same kind of error and the parts of it with a fixed form:
+
+- **From the API server or a webhook -** the HTTP status code, the status reason (like `Forbidden`), the kind, group and name of the object it was about, and the field paths of its causes (like `spec.selector`), never their messages.
+- **From the network -** the kind of failure (like dial, TLS, DNS or timeout) and the host, never the URL's path, query or user info.
+
+For example, a list a webhook refused is stored as `shop.acme.io/v1, Resource=widgets: webhook failed (HTTP 500 InternalError)`. A name that reads as a credential is replaced with `SETDRIFT_REDACTED`.
 
 | Exit status | Means |
 |---|---|
