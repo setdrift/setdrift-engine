@@ -48,7 +48,7 @@ func Choose(file []byte, feature, option string) ([]byte, error) {
 		}
 		// checking if translate offers the case's option, if not the case and translate disagree on what can be chosen
 		if !slices.Contains(opts, option) {
-			return nil, fmt.Errorf("decision %s offers %v, not %s", feature, opts, option)
+			return nil, Faultf("decision %s offers %s, not %s", NameOf(feature), NamesOf(opts), NameOf(option))
 		}
 		d["choose"] = option
 	}
@@ -57,16 +57,17 @@ func Choose(file []byte, feature, option string) ([]byte, error) {
 		for _, d := range ds {
 			have = append(have, str(d["feature"]))
 		}
-		return nil, fmt.Errorf("translate didnt ask decision %s, it asked %v", feature, have)
+		return nil, Faultf("translate didnt ask decision %s, it asked %s", NameOf(feature), NamesOf(have))
 	}
-	return yaml.Marshal(ds)
+	out, err := yaml.Marshal(ds)
+	return out, Within(err, "encoding translate-decisions.yaml")
 }
 
 // readDecisions takes translate-decisions.yaml and gives back its entries
 func readDecisions(file []byte) ([]decision, error) {
 	var ds []decision
 	if err := yaml.Unmarshal(file, &ds); err != nil {
-		return nil, fmt.Errorf("translate-decisions.yaml: %w", err)
+		return nil, Within(err, "decoding translate-decisions.yaml")
 	}
 	return ds, nil
 }

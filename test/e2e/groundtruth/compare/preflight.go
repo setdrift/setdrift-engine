@@ -5,7 +5,6 @@ package compare
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -19,7 +18,7 @@ type Capabilities map[string]map[string][]string
 func ReadCapabilities(b []byte) (Capabilities, error) {
 	var c Capabilities
 	if err := json.Unmarshal(b, &c); err != nil {
-		return nil, fmt.Errorf("capabilities: %w", err)
+		return nil, Within(err, "decoding the capabilities")
 	}
 	return c, nil
 }
@@ -165,7 +164,7 @@ func Plan(cases []*Case, run string, caps Capabilities, release bool) ([]PlanIte
 	}
 	if release && len(skips) > 0 {
 		sort.Strings(skips)
-		return out, fmt.Errorf("at a release nothing is skipped, these need a capability thats off:\n  %s", strings.Join(skips, "\n  "))
+		return out, Faultf("at a release nothing is skipped, these need a capability thats off:\n  %s", strings.Join(skips, "\n  "))
 	}
 	return out, nil
 }
@@ -213,11 +212,14 @@ func Estimate(plan []PlanItem) map[string]float64 {
 		// the source stands for its own provisioning, the export, every target run and the teardown
 		caseMin := minutes.up + minutes.export + float64(len(it.Runs))*minutes.up + minutes.teardown
 		out[it.Cloud] += costs.lb[it.Cloud] * caseMin / 60
+		// a probe that has the cluster build something, like the storage-provision probe's disk, bills each call on the side it runs
+		out[it.Cloud] += Probes[it.Probe].CostUSD
 		for i, r := range it.Runs {
 			tc := TargetCloud(r.Target)
 			clouds[tc] = true
 			// a target stands from its own apply, through the runs after it, to the teardown
 			out[tc] += costs.lb[tc] * (float64(len(it.Runs)-i)*minutes.up + minutes.teardown) / 60
+			out[tc] += Probes[it.TargetProbe].CostUSD
 			if cl := TargetCluster(r.Target); cl != "fixture" {
 				perRun[tc+"/"+cl] = true
 			}
@@ -256,7 +258,7 @@ func RunHours(plan []PlanItem) float64 {
 // twice the estimate must be left, since reruns after a fix come out of the same credit
 func CheckCredit(estimate, credit float64) error {
 	if credit < 2*estimate {
-		return fmt.Errorf("the GCP trial has $%.2f left, under twice this run's estimate of $%.2f", credit, estimate)
+		return Faultf("the GCP trial has $%.2f left, under twice this run's estimate of $%.2f", credit, estimate)
 	}
 	return nil
 }

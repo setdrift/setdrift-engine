@@ -5,6 +5,8 @@ covers:
   - PK3
   - eks/translate/loadBalancer/settings
   - eks/translate/loadBalancer/types/annotation
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
 source:
   cloud: aws
   needs: [lbc]

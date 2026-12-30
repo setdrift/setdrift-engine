@@ -75,6 +75,9 @@ done
 # every CLI runs without a prompt, a lane has no one to answer it
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1 AZURE_CORE_ONLY_SHOW_ERRORS=1 AZURE_CORE_NO_COLOR=1 AZURE_CORE_COLLECT_TELEMETRY=0 AWS_PAGER="" KUBECTL_INTERACTIVE_DELETE=false
 
+# every file the run writes, its logs and facts holding what kubectl and the clouds said, is readable by the user alone
+umask 077
+
 # a dry run works in a temporary folder it removes on exit, unless GT_WORK names one to keep
 if ((dry)) && [[ -z ${GT_WORK:-} ]]; then
   gt_work=$(mktemp -d "${TMPDIR:-/tmp}/groundtruth-$gt_run.XXXXXX")
@@ -212,7 +215,7 @@ fi
 
 # the clouds whose fixture the run applies on, its sources' and its targets', each locked so two runs never race on one, swept and checked at the end
 clouds=$(jq -r 'select(.skipped == null or .skipped == "") | .cloud, (.runs // [] | .[].target)' "$gt_work/plan.jsonl" | while read -r t; do
-  case $t in aws | eks*) echo aws ;; azure | aks*) echo azure ;; gcp | gke*) echo gcp ;; esac
+  case $t in (aws | eks*) echo aws ;; (azure | aks*) echo azure ;; (gcp | gke*) echo gcp ;; esac
 done | sort -u | tr '\n' ' ')
 
 # checking the fixture org findings check can run for each fixture the run touches, setdrift-fixture always needs it, a release needs it everywhere
@@ -387,6 +390,7 @@ gt_case_end() {
     [[ -n $ns ]] || continue
     gt_record "$kc" "$ns" "$gt_work/record-$c" || fails=1
     gt_ns_delete "$kc" "$ns" || { say "FAILED: namespace $ns of $id didnt go, the cleanup tries again"; fails=1; }
+    gt_classes_delete "$kc" "$ns" || { say "FAILED: the StorageClasses of $ns didnt go, the cleanup tries again"; fails=1; }
   done <"$dir/namespaces"
   gt_slots_give "$id"
   gt_vcpu_give "$id"
@@ -410,6 +414,9 @@ gt_case_body() {
   args=$(jq -c '.args // []' <<<"$item")
   efile=$(jq -r '.exportFile // ""' <<<"$item")
   results=$dir/results.jsonl
+  # the case's start, which the diagnostics read the CSI driver's logs from
+  local started
+  started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   say "case $id on $cloud $cluster, in $ns"
   kc=$(gt_kubeconfig "$cloud" "$cluster")
   # the cluster-platform probe of a per-run cluster reads that cluster by its name
@@ -463,6 +470,12 @@ gt_case_body() {
       gt_error_fact "$tfact" "$id" target "$key" "$tcloud" "$tprobe" "applying the translation failed, see $dir/apply.log"
     else
       gt_probe "$tcloud" "$tprobe" "$tkc" "$tns" "$object" "$tdl" "$tfact" "$id" target "$key" "$manifest" || true
+      # the storage-provision probe had the fixture build a disk, so before the judge its diagnostics are kept, the Pod and the claim deleted,
+      # and the disk read again, its teardown written into the fact, see gt_az_provision_end in lib/probe-azure.sh
+      if [[ $tprobe == storage-provision ]]; then
+        gt_az_provision_end "$tkc" "$tns" "$object" "$started" "$tfact" "$tfact.diagnostics" >>"$dir/apply.log" 2>&1 ||
+          say "FAILED: the teardown of $object in $tns, see $tfact.diagnostics and $dir/apply.log"
+      fi
     fi
     local readme=""
     [[ -f $tdir/README.md ]] && readme=$tdir/README.md

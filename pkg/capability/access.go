@@ -106,11 +106,10 @@ type HTTPSKey struct {
 	// Params is the IngressClassParams spec field holding it instead, any value set turns it on
 	Params string `json:"params,omitempty"`
 	// Bool is the value that turns HTTPS-only on, read with strconv.ParseBool as the controllers do, a value that doesn't parse leaves plain HTTP on
+	// a key with neither Bool nor ListenPorts is on for any value, like the AWS Load Balancer Controller's ssl-redirect port
 	Bool string `json:"bool,omitempty"`
 	// ListenPorts says its a JSON list of protocol to port, HTTPS-only when every entry is HTTPS, as the AWS Load Balancer Controller's listen-ports
 	ListenPorts bool `json:"listenPorts,omitempty"`
-	// Present says any value turns it on, like the AWS Load Balancer Controller's ssl-redirect port
-	Present bool `json:"present,omitempty"`
 	// AloneHTTPS says it gives HTTPS only when the ListenPorts key is unset, like a certificate ARN, whose listener is HTTPS:443 alone
 	AloneHTTPS string `json:"aloneHTTPS,omitempty"`
 	// Redirect says it redirects plain HTTP to HTTPS rather than refusing it

@@ -5,6 +5,9 @@ covers:
   - eks/translate/loadBalancer/internalValues
   - aks/translate/loadBalancer/internal
   - gke/translate/loadBalancer/internal
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/variants/autopilot
 source:
   cloud: aws
   needs: [lbc, internal-elb-subnets]

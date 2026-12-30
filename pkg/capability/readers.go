@@ -13,7 +13,12 @@ import (
 )
 
 // TierOf takes a StorageClass's provisioner and parameters and gives back the storage tier its disks are, with the platform's entry for it, empty when no platform's tier matches
+// a class that sets a parameter twice, under names that are the same without regard to case, with different values, like replication-type and Replication-Type, can't be read, so its empty, and whats asked about isn't a guess
 func (m *Map) TierOf(prov string, params map[string]string) (string, *StorageTier) {
+	// invoking conflicting for a parameter set twice with different values, its defined below
+	if conflicting(params) {
+		return "", nil
+	}
 	// going through every platform's tiers, in the map's order
 	for i := range m.Platforms {
 		for j := range m.Platforms[i].Translate.Storage {
@@ -36,14 +41,63 @@ func (m *Map) TierOf(prov string, params map[string]string) (string, *StorageTie
 	return "", nil
 }
 
-// Param reads a StorageClass parameter without regard to case, Azure's skuName is also written skuname and storageaccounttype
-func Param(params map[string]string, name string) (string, bool) {
+// paramKey gives back a parameter's name as Param compares it, lowercased, with Azure's storageaccounttype read as skuName, its other name
+func paramKey(name string) string {
+	k := strings.ToLower(name)
+	if k == "storageaccounttype" {
+		return "skuname"
+	}
+	return k
+}
+
+// Conflicting tells if a StorageClass's parameters hold names that are the same without regard to case but hold different values, like skuName and skuname, so its kind of storage can't be read
+func Conflicting(params map[string]string) bool {
+	return conflicting(params)
+}
+
+// conflicting tells if parameters set one name twice, the same as Param reads names, with different values
+func conflicting(params map[string]string) bool {
+	seen := map[string]string{}
 	for k, v := range params {
-		if strings.EqualFold(k, name) || (strings.EqualFold(name, "skuName") && strings.EqualFold(k, "storageaccounttype")) {
-			return v, true
+		if w, ok := seen[paramKey(k)]; ok && w != v {
+			return true
+		}
+		seen[paramKey(k)] = v
+	}
+	return false
+}
+
+// Param reads a StorageClass parameter without regard to case, Azure's skuName is also written skuname and storageaccounttype, either way round
+// names that are the same this way but hold different values, like skuName and skuname, can't be read, so its not found, and whats asked about isn't a guess
+func Param(params map[string]string, name string) (string, bool) {
+	var got string
+	found := false
+	for k, v := range params {
+		if paramKey(k) == paramKey(name) {
+			// checking if another name read this way holds another value, if so it can't be read
+			if found && v != got {
+				return "", false
+			}
+			got, found = v, true
 		}
 	}
-	return "", false
+	return got, found
+}
+
+// SameParams tells if two StorageClasses' parameters are the same, the names as Param reads them, without regard to case and with storageaccounttype as skuName, and the values exactly
+func SameParams(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	// going through each side's names, each must name a value of the other side's, so neither holds a name the other doesn't
+	for _, pair := range [][2]map[string]string{{a, b}, {b, a}} {
+		for k, v := range pair[0] {
+			if w, ok := Param(pair[1], k); !ok || w != v {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Components is what a reading knows of the source cluster's components, Known false when it knows nothing, like a manifest directory with no snapshot, else Names are the ones its profile lists

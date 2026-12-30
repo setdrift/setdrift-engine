@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
-	"sigs.k8s.io/yaml"
 )
 
 // Locations is locations.yaml, every place a cloud key can sit and how its owner is found
@@ -136,14 +135,14 @@ func (m *Map) readKeys() error {
 	if err != nil {
 		return err
 	}
-	if err := yaml.UnmarshalStrict(b, &m.Locations); err != nil {
+	if err := strict("locations.yaml", b, &m.Locations); err != nil {
 		return fmt.Errorf("capability map locations.yaml: %w", err)
 	}
 	m.Owned = map[platform.Distribution]Owned{}
 	// invoking read for each platform's key table, its defined in capability.go
-	return read("keys", func(b []byte) error {
+	return read("keys", func(name string, b []byte) error {
 		var o Owned
-		err := yaml.UnmarshalStrict(b, &o)
+		err := strict(name, b, &o)
 		m.Owned[o.Distribution] = o
 		return err
 	})

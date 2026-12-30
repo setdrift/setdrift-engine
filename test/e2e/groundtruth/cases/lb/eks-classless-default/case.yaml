@@ -8,6 +8,9 @@ covers:
   - handler//Service
   - aks/variants/azure-cni-overlay
   - keys/eks/load-balancer-class/k8s.aws
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/variants/autopilot
 source:
   cloud: aws
   needs: [lbc, internal-elb-subnets]
