@@ -86,12 +86,10 @@ func previewInflate(obj map[string]any, left int, redact func(path, why string))
 		u, _ := unescaped(out, false)
 		var found string
 		w := read(func() {
-			// a credential shape is judged in it only when the string as it is has none, one the string shows already was judged where it is, as a CRD's description shows an example key's layout
+			// each credential shape in it the string as it is doesnt show is judged, one the string shows already was judged where it is, as a CRD's description shows an example key's layout, invoking unshownShape, its defined below
 			if u != out {
-				if matchValue(out) == "" {
-					if why := matchValue(u); why != "" {
-						found = why + encodedWhy
-					}
+				if why := unshownShape(out, u); why != "" {
+					found = why + encodedWhy
 				}
 				if found == "" {
 					found = lookPieces(u, previewLayers, b)
@@ -170,6 +168,46 @@ func previewInflate(obj map[string]any, left int, redact func(path, why string))
 	// invoking previewWalk, its defined below
 	previewWalk(obj, "", false, check, redact)
 	return start - b.bytes
+}
+
+// maxShown is the most credential shapes unshownShape tells apart in one string, past it every shape left in the unescaped string is judged
+const maxShown = 64
+
+// unshownShape takes a string and the same string with its escapes taken out, and tells why the second holds a credential shape the first doesnt show, empty when it holds none
+// a shape the string shows as it is, its own escapes taken out, matches one shape of the unescaped string, so a real key written as \u escapes beside an example key, or beside a description showing a key's layout, is still found
+// shapes are told apart by their text, each one the string shows counts once, so a shown example never hides another shape of its kind, and one an escape after it breaks hides nothing
+func unshownShape(s, u string) string {
+	// checking if the string shows none, if so every shape in the unescaped one is judged
+	why, start, end := valueSpan(s)
+	if why == "" {
+		return matchValue(u)
+	}
+	// counting the shapes the string shows by their text, as the unescaped string would hold them, replacing each as its counted so the next is found, as scrubLine does
+	shown := map[string]int{}
+	for range maxShown {
+		if why == "" {
+			break
+		}
+		t, _ := unescaped(s[start:end], false)
+		shown[t]++
+		s = s[:start] + Placeholder + s[end:]
+		why, start, end = valueSpan(s)
+	}
+	// going over the shapes of the unescaped string, the first the string doesnt show names it
+	for range maxShown {
+		why, start, end := valueSpan(u)
+		if why == "" {
+			return ""
+		}
+		t := u[start:end]
+		if shown[t] == 0 {
+			return why
+		}
+		shown[t]--
+		u = u[:start] + Placeholder + u[end:]
+	}
+	// checking if a shape is left past those told apart, if so its judged as it is, as it couldnt be told apart
+	return matchValue(u)
 }
 
 // judgeOnly takes an object found inside another, a copy in an annotation, and replaces each gzipped word the judging would inflate past what b has left, as previewInflate does for the object it was in

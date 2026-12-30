@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +96,41 @@ func TestPreviewReadsAgain(t *testing.T) {
 	previewInflate(obj, maxFieldInflate, func(_, why string) { whys = append(whys, why) })
 	if got := obj["data"].(map[string]any)["blob"]; got != Placeholder || len(whys) != 1 {
 		t.Fatalf("got %q, %v, want the string replaced whole", got, whys)
+	}
+}
+
+// check that unshownShape finds each shape the unescaped string holds that the string as it is doesnt show, by its text, and none it shows already
+func TestUnshownShape(t *testing.T) {
+	// key is an AWS access key ID's shape, made at run time, and esc writes it as \u escapes
+	key := "AKIA" + strings.Repeat("Q", 16)
+	esc := func(s string) string {
+		var b strings.Builder
+		for _, c := range s {
+			b.WriteString(`\u00` + strings.ToLower(strconv.FormatInt(int64(c), 16)))
+		}
+		return b.String()
+	}
+	example := "AKIAIOSFODNN7EXAMPLE"
+	many := strings.Repeat(example+" ", maxShown+1)
+	for name, c := range map[string]struct {
+		s    string
+		want bool
+	}{
+		"nothing shown, a key under escapes":         {esc(key), true},
+		"an example shown, a key under escapes":      {example + " " + esc(key), true},
+		"a key under escapes, then an example":       {esc(key) + " " + example, true},
+		"an example broken by an escape after it":    {example + `\u0041 ` + esc(key), true},
+		"an example shown, escapes elsewhere":        {example + ` see https:\/\/acme.io`, false},
+		"an example shown, the same example escaped": {example + " " + esc(example), true},
+		"past maxShown shown, a key under escapes":   {many + esc(key), true},
+		"past maxShown shown, the rest is judged":    {many + `\/`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u, _ := unescaped(c.s, false)
+			if got := unshownShape(c.s, u) != ""; got != c.want {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
 	}
 }
 

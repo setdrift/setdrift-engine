@@ -206,6 +206,16 @@ func matchValue(v string) string {
 	return why
 }
 
+// valueSpan is matchValue giving back too where the credential is, the start and end of the credential itself, as matchSpan finds it
+func valueSpan(v string) (why string, start, end int) {
+	lower := strings.ToLower(v)
+	present := presentKeywords(lower)
+	if why, start, end = matchSpanIn(currentSet, v, lower, present); why != "" || !strings.Contains(lower, "hook") {
+		return why, start, end
+	}
+	return matchSpanFrom(narrowSet, v, lower, present, true)
+}
+
 // sharedPatterns tells, for each place in the patterns, if the current and narrow sets have the same pattern there, judged the same way, every place but the webhook patterns
 // a value one set found nothing in at those places has nothing the other set would find there, so its judged there only once
 var sharedPatterns = func() []bool {
