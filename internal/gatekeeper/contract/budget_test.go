@@ -459,7 +459,8 @@ func TestZstdPastBudget(t *testing.T) {
 // check that random base64 runs, like a trust bundle's lines, never stop the snapshot, 300,000 of them and as many again starting with a zlib header
 // each run's bytes go to unpack, the step detect and secretCopy both take, and to deep, as a run with no layer left is read, a few go through detect whole
 func TestRandomRunsDontStop(t *testing.T) {
-	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 5))
+	seed := uint64(time.Now().UnixNano())
+	r := rand.New(rand.NewPCG(seed, 5))
 	raw := make([]byte, 48)
 	hits := 0
 	for i := range 600_000 {
@@ -473,12 +474,16 @@ func TestRandomRunsDontStop(t *testing.T) {
 		}
 		c := newChecker()
 		c.unpack(raw)
-		if c.stopped() != "" || c.deep(raw) != "" {
+		if stop, deep := c.stopped(), c.deep(raw); stop != "" || deep != "" {
+			t.Logf("seed %d run %d: unpack %q, deep %q, bytes %x", seed, i, stop, deep, raw)
 			hits++
 		}
 		// every thousandth run goes through detect whole, as a certificate's line
-		if i%1000 == 0 && detect("-----BEGIN CERTIFICATE-----\n"+base64.StdEncoding.EncodeToString(raw)+"\n-----END CERTIFICATE-----") != "" {
-			hits++
+		if i%1000 == 0 {
+			if rule := detect("-----BEGIN CERTIFICATE-----\n" + base64.StdEncoding.EncodeToString(raw) + "\n-----END CERTIFICATE-----"); rule != "" {
+				t.Logf("seed %d run %d: detect %q, bytes %x", seed, i, rule, raw)
+				hits++
+			}
 		}
 	}
 	if hits > 0 {
