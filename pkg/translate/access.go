@@ -187,36 +187,118 @@ func (t *translator) targetKeysOf(ann map[string]string, ingress bool) []string 
 	return t.m.AccessChangingKeysOf(ann, t.to, ingress)
 }
 
-// unknownTargetKeys takes a Service's or Ingress's patch, ref, object and annotations from an export that doesn't say its cloud, and asks once about the target's own access and exposure keys it carries
+// unknownKeys is what the target-access decision did to an object, its choice, empty when nothing was asked, and for internal the target's keys it dropped, whose ranges count as the target's own reading
+type unknownKeys struct {
+	choice string
+	gone   map[string]string
+}
+
+// annotationSet is one map of annotations on an object a target's controller reads, where it sits and whether its an Ingress's
+type annotationSet struct {
+	path    []string
+	ingress bool
+}
+
+// annotationSets gives back the maps of annotations a target's load balancer or Ingress controller reads on an object, by its kind, none for another kind
+// a Gateway's own and its spec.infrastructure.annotations, which Gateway API implementations copy onto the load balancer Service they make
+// https://gateway-api.sigs.k8s.io/reference/spec/#gatewayinfrastructure
+func annotationSets(o *unstructured.Unstructured) []annotationSet {
+	gvk := o.GroupVersionKind()
+	switch gvk.Group + "/" + gvk.Kind {
+	case "/Service":
+		return []annotationSet{{path: []string{"metadata", "annotations"}}}
+	case "networking.k8s.io/Ingress":
+		return []annotationSet{{path: []string{"metadata", "annotations"}, ingress: true}}
+	case "gateway.networking.k8s.io/Gateway":
+		return []annotationSet{{path: []string{"metadata", "annotations"}}, {path: []string{"spec", "infrastructure", "annotations"}}}
+	}
+	return nil
+}
+
+// unknownSourceKeys takes an object's patch, ref and the object, from an export that doesn't say its cloud, and asks once about the target's own keys it carries that may change who reaches it, on a Service, an Ingress or a Gateway
+// it runs before the kind's handler, so no early return there skips it, whatever its class or type
 // nothing says whether the source read them, and a key may narrow who connects or widen it, so neither keeping nor dropping them is safe alone
 // internal, the default, drops them, keeps the object internal and carries every CIDR they name into the target's source ranges, as narrow as every reading of the export allows, so it never comes out public
 // as-written keeps them and the exposure they say, drop-keys drops them and stays internal with the source ranges the rest of the export gives
-// it gives back the choice, empty when theres nothing to ask, the annotations left and, for internal, the keys dropped, whose ranges count as the target's own reading
-func (t *translator) unknownTargetKeys(p *Patch, ref, kind string, o *unstructured.Unstructured, ann map[string]string) (string, map[string]string, map[string]string) {
+// it gives back the object as the decision leaves it, a copy when keys were dropped, and what it did
+func (t *translator) unknownSourceKeys(p *Patch, ref string, o *unstructured.Unstructured) (*unstructured.Unstructured, unknownKeys) {
 	if t.m.For(t.from) != nil || t.from == t.to {
-		return "", ann, nil
+		return o, unknownKeys{}
 	}
-	keys := t.targetKeysOf(ann, kind == "Ingress")
-	if len(keys) == 0 {
-		return "", ann, nil
+	type found struct {
+		set  annotationSet
+		ann  map[string]string
+		keys []string
 	}
-	what := fmt.Sprintf("%s carries %s's own access or exposure annotations (%s), and the export doesn't say which cloud it came from, so SetDrift can't tell whether anything there read them. Carried, %s's controller applies them, and each may let in more clients than the source did or fewer. internal drops them and keeps it internal, with the source ranges every reading of the export allows, its CIDRs included; as-written keeps them and the exposure they say; drop-keys drops them and keeps it internal with only the export's other source ranges", ref, t.tgt.Name, strings.Join(keys, ", "), t.tgt.Name)
+	var all []found
+	var names []string
+	for _, set := range annotationSets(o) {
+		ann, _, _ := unstructured.NestedStringMap(o.Object, set.path...)
+		// invoking targetKeysOf for the target's own keys that may change who reaches it, its defined above
+		if keys := t.targetKeysOf(ann, set.ingress); len(keys) > 0 {
+			all = append(all, found{set, ann, keys})
+			names = append(names, keys...)
+		}
+	}
+	if len(all) == 0 {
+		return o, unknownKeys{}
+	}
+	kind := o.GetKind()
+	what := fmt.Sprintf("%s carries %s's own annotations that can change who reaches it (%s), and the export doesn't say which cloud it came from, so SetDrift can't tell whether anything there read them. Carried, %s's controller applies them, and each may let in more clients than the source did or fewer. internal drops them and keeps it internal, with the source ranges every reading of the export allows, its CIDRs included; as-written keeps them and the exposure they say; drop-keys drops them and keeps it internal with only the export's other source ranges", ref, t.tgt.Name, strings.Join(names, ", "), t.tgt.Name)
 	choice := t.decide(Decision{Feature: TargetAccessFeature + kind + "/" + qualified(o), What: what, Options: []string{Internal, AsWritten, DropKeys}, Default: Internal, Basis: Fingerprint(o.Object)})
 	if choice == AsWritten {
-		p.Why = append(p.Why, fmt.Sprintf("annotations %s kept, as decided", strings.Join(keys, ", ")))
-		return choice, ann, nil
+		p.Why = append(p.Why, fmt.Sprintf("annotations %s kept, as decided", strings.Join(names, ", ")))
+		return o, unknownKeys{choice: choice}
 	}
-	own, gone := maps.Clone(ann), map[string]string{}
-	for _, k := range keys {
-		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
-		gone[k] = ann[k]
-		delete(own, k)
+	out, gone := o.DeepCopy(), map[string]string{}
+	for _, f := range all {
+		left := maps.Clone(f.ann)
+		for _, k := range f.keys {
+			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/" + strings.Join(f.set.path, "/") + "/" + escape(k)})
+			delete(left, k)
+			if f.set.path[0] == "metadata" {
+				gone[k] = f.ann[k]
+			}
+		}
+		_ = unstructured.SetNestedStringMap(out.Object, left, f.set.path...)
 	}
-	p.Why = append(p.Why, fmt.Sprintf("annotations %s removed and the %s kept internal, as decided: nothing shows the source read them", strings.Join(keys, ", "), strings.ToLower(kind)))
+	// invoking gatewayInternal for a Gateway, whose handler writes nothing, its defined below
+	if kind == "Gateway" {
+		t.gatewayInternal(p, out)
+	}
+	p.Why = append(p.Why, fmt.Sprintf("annotations %s removed and the %s kept internal, as decided: nothing shows the source read them", strings.Join(names, ", "), strings.ToLower(kind)))
 	if choice != Internal {
 		gone = nil
 	}
-	return Internal, own, gone
+	return out, unknownKeys{choice: Internal, gone: gone}
+}
+
+// gatewayInternal takes a Gateway's patch and the Gateway as the target-access decision left it, and writes the target's internal load balancer annotations in its spec.infrastructure.annotations, which the implementations that make a load balancer Service copy onto it
+// without them a target whose default is public, like AKS, would make it public
+func (t *translator) gatewayInternal(p *Patch, o *unstructured.Unstructured) {
+	want := t.tgt.Translate.LoadBalancer.Internal
+	if len(want) == 0 {
+		return
+	}
+	infra, hasInfra, _ := unstructured.NestedMap(o.Object, "spec", "infrastructure")
+	ann, hasAnn, _ := unstructured.NestedStringMap(o.Object, "spec", "infrastructure", "annotations")
+	vals := map[string]any{}
+	for k, v := range want {
+		vals[k] = v
+	}
+	switch {
+	case !hasInfra || infra == nil:
+		p.Ops = append(p.Ops, Op{Op: "add", Path: "/spec/infrastructure", Value: map[string]any{"annotations": vals}})
+	case !hasAnn:
+		p.Ops = append(p.Ops, Op{Op: "add", Path: "/spec/infrastructure/annotations", Value: vals})
+	default:
+		for _, k := range slices.Sorted(maps.Keys(want)) {
+			if ann[k] != want[k] {
+				p.Ops = append(p.Ops, Op{Op: "add", Path: "/spec/infrastructure/annotations/" + escape(k), Value: want[k]})
+			}
+		}
+	}
+	p.Why = append(p.Why, fmt.Sprintf("spec.infrastructure.annotations %s written, so the load balancer it makes on %s is internal", strings.Join(slices.Sorted(maps.Keys(want)), ", "), t.tgt.Name))
 }
 
 // TargetRangesFeature starts the decision on an object from an export that doesn't say its cloud whose target range key and other source ranges let in no address in common, then its kind and name

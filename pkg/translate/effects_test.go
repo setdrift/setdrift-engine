@@ -248,5 +248,175 @@ func TestUnknownSourceClasslessIngress(t *testing.T) {
 	}
 }
 
+// pathCase is one way an object can reach its handler, the object and the widening key of the target's it carries, with its value
+type pathCase struct {
+	name string
+	obj  *unstructured.Unstructured
+	key  string
+	val  string
+}
+
+// pathCases gives back a Service, Ingress and Gateway down every path their handling can take on target to, each carrying one of the target's widening keys
+// Services of every type and class, Ingresses of each class the target's own controllers serve, another cloud's, a self-managed controller's and none, and Gateways with the key on themselves or their infrastructure
+func pathCases(t *testing.T, m *capability.Map, to platform.Distribution) []pathCase {
+	t.Helper()
+	pl := m.For(to)
+	lb := pl.Translate.LoadBalancer
+	var out []pathCase
+	svcKey, svcVal := lb.Annotation, lb.ExternalValues[0]
+	svc := func(name, typ, cls string, key, val string) {
+		spec := map[string]any{"type": typ, "ports": []any{map[string]any{"port": int64(80)}}}
+		if cls != "" {
+			spec["loadBalancerClass"] = cls
+		}
+		o := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": map[string]any{key: val}}, "spec": spec}}
+		out = append(out, pathCase{"Service " + name, o, key, val})
+	}
+	for _, typ := range []string{"LoadBalancer", "ClusterIP", "NodePort"} {
+		svc(typ, typ, "", svcKey, svcVal)
+	}
+	svc("ClusterIP with a class", "ClusterIP", "eks.amazonaws.com/nlb", svcKey, svcVal)
+	for _, cls := range []string{"eks.amazonaws.com/nlb", "service.k8s.aws/nlb", "networking.gke.io/l4-regional-external", "example.com/lb"} {
+		svc("class "+cls, "LoadBalancer", cls, svcKey, svcVal)
+	}
+	// a widening setting beside the exposure key, like GKE's global access
+	for _, k := range pl.CatalogKeys() {
+		if pl.AccessEffect(k) == capability.Widens && slices.ContainsFunc(lb.RegistryKeys(), func(r capability.RegistryKey) bool { return r.Key == k }) && k != svcKey {
+			svc("setting "+k, "LoadBalancer", "", plantedName(k), "true")
+		}
+	}
+	// the Ingress's widening key, the target's exposure annotation at its public value, GKE's Ingress has none, its class picks the exposure
+	in := pl.Translate.Ingress
+	widening := map[platform.Distribution][2]string{platform.EKS: {"alb.ingress.kubernetes.io/scheme", "internet-facing"}, platform.AKS: {"appgw.ingress.kubernetes.io/use-private-ip", "false"}}
+	ingKey, ingVal := widening[to][0], widening[to][1]
+	rules := "rules: [{http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: web, port: {number: 80}}}}]}}]"
+	ing := func(name, ann, spec string) {
+		if ingKey == "" {
+			return
+		}
+		o := u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: web\n  namespace: shop\n  annotations: {"+ann+"\""+ingKey+"\": \""+ingVal+"\"}\nspec: {"+spec+rules+"}")
+		out = append(out, pathCase{"Ingress " + name, o, ingKey, ingVal})
+	}
+	for _, r := range in.Controllers {
+		for _, a := range r.Annotations {
+			ing("class annotation "+a, "kubernetes.io/ingress.class: "+a+", ", "")
+		}
+		for _, c := range r.Classes {
+			ing("ingressClassName "+c, "", "ingressClassName: "+c+", ")
+		}
+	}
+	ing("another cloud's class", "kubernetes.io/ingress.class: gce-internal, ", "")
+	ing("alb", "", "ingressClassName: alb, ")
+	ing("nginx", "", "ingressClassName: nginx, ")
+	ing("no class", "", "")
+	// a Gateway, the key on itself and on its infrastructure
+	for _, where := range []string{"metadata", "infrastructure"} {
+		o := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway", "metadata": map[string]any{"name": "web", "namespace": "shop"}, "spec": map[string]any{"gatewayClassName": "envoy", "listeners": []any{map[string]any{"name": "http", "port": int64(80), "protocol": "HTTP"}}}}}
+		if where == "metadata" {
+			o.SetAnnotations(map[string]string{svcKey: svcVal})
+		} else {
+			_ = unstructured.SetNestedStringMap(o.Object, map[string]string{svcKey: svcVal}, "spec", "infrastructure", "annotations")
+		}
+		out = append(out, pathCase{"Gateway key on " + where, o, svcKey, svcVal})
+	}
+	return out
+}
+
+// check that on an export that doesn't say its cloud every path of the Service, Ingress and Gateway handling asks the target-access decision and, by default, drops the target's widening key, so no early return carries it
+// it fails on d1a44bc2, whose Ingress of the target's own class returned before the check and kept the key
+func TestUnknownSourceEveryPath(t *testing.T) {
+	m := load(t)
+	n := 0
+	for _, to := range lbClouds {
+		for _, c := range pathCases(t, m, to) {
+			name := fmt.Sprintf("unknown to %s, %s, %s: %s", to, c.name, c.key, c.val)
+			r, err := Translate([]*unstructured.Unstructured{c.obj}, platform.Unknown, to, m, autoMode, Source{})
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			n++
+			if got := targetAccessCount(r); got != 1 {
+				t.Errorf("%s: %d target-access decisions, want one", name, got)
+				continue
+			}
+			p := patchFor(r, c.obj.GetKind(), "web")
+			if p == nil {
+				t.Errorf("%s: no patch", name)
+				continue
+			}
+			if p.Delete {
+				continue
+			}
+			obj := c.obj.DeepCopy().Object
+			for _, op := range p.Ops {
+				applyOp(t, obj, op)
+			}
+			for _, path := range [][]string{{"metadata", "annotations"}, {"spec", "infrastructure", "annotations"}} {
+				got, _, _ := unstructured.NestedStringMap(obj, path...)
+				if v, ok := got[c.key]; ok && v == c.val {
+					t.Errorf("%s: kept in %s: %v", name, strings.Join(path, "."), got)
+				}
+			}
+			switch c.obj.GetKind() {
+			case "Service":
+				ann := (&unstructured.Unstructured{Object: obj}).GetAnnotations()
+				cls, _, _ := unstructured.NestedString(obj, "spec", "loadBalancerClass")
+				if typ, _, _ := unstructured.NestedString(obj, "spec", "type"); typ == "LoadBalancer" && builds(to, lbService{ann: ann, class: cls, comps: targetComponents[to]}) == builtPublic {
+					t.Errorf("%s: public on the target: %v", name, ann)
+				}
+			case "Gateway":
+				got, _, _ := unstructured.NestedStringMap(obj, "spec", "infrastructure", "annotations")
+				for k, v := range m.For(to).Translate.LoadBalancer.Internal {
+					if got[k] != v {
+						t.Errorf("%s: infrastructure annotations %v, want %s: %s", name, got, k, v)
+					}
+				}
+			}
+		}
+	}
+	t.Logf("%d paths", n)
+	if n < 60 {
+		t.Errorf("only %d paths", n)
+	}
+}
+
+// check that a settings map's value has the effect of its strongest setting, an unknown setting or a value that doesn't parse widening
+func TestSettingsMapEffects(t *testing.T) {
+	m := load(t)
+	eks, aks := m.For(platform.EKS), m.For(platform.AKS)
+	for _, c := range []struct {
+		pl   *capability.Platform
+		k, v string
+		want capability.Effect
+	}{
+		{eks, "service.beta.kubernetes.io/aws-load-balancer-attributes", "deletion_protection.enabled=true", capability.Neutral},
+		{eks, "service.beta.kubernetes.io/aws-load-balancer-attributes", "deletion_protection.enabled=true,ipv6.deny_all_igw_traffic=false", capability.Widens},
+		{eks, "alb.ingress.kubernetes.io/load-balancer-attributes", "ipv6.deny_all_igw_traffic=false", capability.Widens},
+		{eks, "alb.ingress.kubernetes.io/load-balancer-attributes", "idle_timeout.timeout_seconds=600", capability.Neutral},
+		{eks, "alb.ingress.kubernetes.io/load-balancer-attributes", "example.new_attribute=true", capability.Widens},
+		{eks, "alb.ingress.kubernetes.io/load-balancer-attributes", "true", capability.Widens},
+		{eks, "service.beta.kubernetes.io/aws-load-balancer-target-group-attributes", "preserve_client_ip.enabled=false", capability.Widens},
+		{eks, "service.beta.kubernetes.io/aws-load-balancer-target-group-attributes", "stickiness.enabled=true,stickiness.type=source_ip", capability.Neutral},
+		{eks, "service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-80", "tcp.idle_timeout.seconds=400", capability.Neutral},
+		{eks, "alb.ingress.kubernetes.io/listener-attributes.HTTPS-443", "routing.http.response.access_control_allow_origin.header_value=*", capability.Widens},
+		{aks, "service.beta.kubernetes.io/azure-pip-ip-tags", "RoutingPreference=Internet", capability.Neutral},
+		{aks, "service.beta.kubernetes.io/azure-pip-ip-tags", "FirstPartyUsage=/Unprivileged", capability.Widens},
+		{aks, "service.beta.kubernetes.io/azure-pip-name", "shop-ip", capability.Widens},
+		{eks, "service.beta.kubernetes.io/aws-load-balancer-enable-icmp-for-path-mtu-discovery", "on", capability.Widens},
+		{eks, "alb.ingress.kubernetes.io/group.order", "1", capability.Widens},
+	} {
+		if got := c.pl.AccessEffectOf(c.k, c.v); got != c.want {
+			t.Errorf("%s %s=%s: %s, want %s", c.pl.Distribution, c.k, c.v, got, c.want)
+		}
+	}
+	// a neutral value of a settings map is carried with no decision, a widening one is asked about
+	for v, want := range map[string]int{"deletion_protection.enabled=true": 0, "ipv6.deny_all_igw_traffic=false": 1} {
+		r, _, _ := unknownRun(t, m, platform.EKS, "Service", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-attributes": v}, nil)
+		if got := targetAccessCount(r); got != want {
+			t.Errorf("attributes %s: %d target-access decisions, want %d", v, got, want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

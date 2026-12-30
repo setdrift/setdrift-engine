@@ -201,8 +201,12 @@ translate:
     podDefault: 10.244.0.0/16
     serviceDefault: 10.0.0.0/16
   # what each load balancer and Ingress annotation above and below does to who can connect, every one of them listed once, a key with none counts as widening
+  # a neutral key is one no value of can let in more clients than the target's default does without it
   # the exposure key, Private Link, which publishes the load balancer to other networks, and HA ports, which open every port of an internal load balancer, widen
-  # https://cloud-provider-azure.sigs.k8s.io/topics/loadbalancer/#loadbalancer-annotations
+  # the public IP keys give it a public address, or more of them, and a shared security rule lets one rule's sources reach every Service sharing it, so they widen
+  # tags only label the public IP, so no tag widens, an IP tag sets how its traffic is routed, RoutingPreference, any other one widens
+  # https://cloud-provider-azure.sigs.k8s.io/topics/loadbalancer/#loadbalancer-annotations read 2026-12-30
+  # https://learn.microsoft.com/azure/virtual-network/ip-services/routing-preference-overview
   accessEffects:
     narrows:
       - service.beta.kubernetes.io/azure-allowed-ip-ranges
@@ -213,6 +217,12 @@ translate:
       - service.beta.kubernetes.io/azure-load-balancer-internal
       - service.beta.kubernetes.io/azure-load-balancer-enable-high-availability-ports
       - service.beta.kubernetes.io/azure-pls-
+      - service.beta.kubernetes.io/azure-shared-securityrule
+      - service.beta.kubernetes.io/azure-pip-name
+      - service.beta.kubernetes.io/azure-pip-name-ipv6
+      - service.beta.kubernetes.io/azure-pip-prefix-id
+      - service.beta.kubernetes.io/azure-pip-prefix-id-ipv6
+      - service.beta.kubernetes.io/azure-additional-public-ips
       - appgw.ingress.kubernetes.io/use-private-ip
     neutral:
       - service.beta.kubernetes.io/azure-load-balancer-configurations
@@ -224,9 +234,15 @@ translate:
       - service.beta.kubernetes.io/azure-load-balancer-mode
       - service.beta.kubernetes.io/azure-load-balancer-resource-group
       - service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout
+      - service.beta.kubernetes.io/azure-dns-label-name
+      - service.beta.kubernetes.io/azure-pip-tags
+      - service.beta.kubernetes.io/azure-disable-load-balancer-floating-ip
       - appgw.ingress.kubernetes.io/backend-protocol
       - appgw.ingress.kubernetes.io/health-probe-path
       - appgw.ingress.kubernetes.io/ssl-redirect
+    maps:
+      - keys: [service.beta.kubernetes.io/azure-pip-ip-tags]
+        neutral: [RoutingPreference]
   loadBalancer:
     annotation: service.beta.kubernetes.io/azure-load-balancer-internal
     internalValues: ["true"]
@@ -236,8 +252,22 @@ translate:
     exact: true
     # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
     # https://cloud-provider-azure.sigs.k8s.io/topics/loadbalancer/#loadbalancer-annotations
-    family: [service.beta.kubernetes.io/azure-load-balancer-]
+    # every other service.beta.kubernetes.io/azure- key is cloud-provider-azure's too, read 2026-12-30: the public IP, DNS label, shared security rule and floating IP keys
+    # https://cloud-provider-azure.sigs.k8s.io/topics/loadbalancer/#loadbalancer-annotations
+    family: [service.beta.kubernetes.io/azure-load-balancer-, service.beta.kubernetes.io/azure-]
     settings:
+      - service.beta.kubernetes.io/azure-dns-label-name
+      - service.beta.kubernetes.io/azure-shared-securityrule
+      - service.beta.kubernetes.io/azure-pip-name
+      - service.beta.kubernetes.io/azure-pip-name-ipv6
+      - service.beta.kubernetes.io/azure-pip-prefix-id
+      - service.beta.kubernetes.io/azure-pip-prefix-id-ipv6
+      - service.beta.kubernetes.io/azure-pip-tags
+      - service.beta.kubernetes.io/azure-pip-ip-tags
+      - service.beta.kubernetes.io/azure-additional-public-ips
+      - service.beta.kubernetes.io/azure-disable-load-balancer-floating-ip
+      - service.beta.kubernetes.io/azure-deny-all-except-load-balancer-source-ranges
+      - service.beta.kubernetes.io/azure-pls-
       - service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout
       - service.beta.kubernetes.io/azure-load-balancer-disable-tcp-reset
       - service.beta.kubernetes.io/azure-load-balancer-health-probe-

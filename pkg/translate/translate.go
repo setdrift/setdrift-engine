@@ -728,6 +728,8 @@ type translator struct {
 	ingressMoved bool
 	// httpsSvc are the backend Services that speak HTTPS where only some of an Ingress's backends do, given the target's backend protocol after the objects
 	httpsSvc []*unstructured.Unstructured
+	// unknown is what the target-access decision did to the object being translated, from an export that doesn't say its cloud, read by its handler
+	unknown unknownKeys
 	// cloudRead tells if the export read the source's cloud, --cloud
 	cloudRead bool
 	// podIdentity is the role an EKS Pod Identity association gives each ServiceAccount, by namespace/name, from what --cloud read
@@ -870,6 +872,9 @@ func (t *translator) object(o *unstructured.Unstructured) {
 		}
 	}
 
+	// invoking unknownSourceKeys for the target's own keys on a Service, Ingress or Gateway from an export that doesn't say its cloud, before any handler, so no path of one skips it, its defined in access.go
+	// the handler reads the object as the decision leaves it
+	o, t.unknown = t.unknownSourceKeys(&p, ref, o)
 	// invoking the kind's handler, if translate has one for it, theyre registered in handlers below
 	if h := handlers[gvk.Group+"/"+gvk.Kind]; h != nil {
 		h(t, &p, ref, o)
@@ -2197,8 +2202,8 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		}
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s (%s), which %s's own load balancer controllers ignored, so %s did nothing there and SetDrift didn't carry %s to %s", ref, what, strings.Join(ignored, ", "), t.sourceName(), them, them, t.tgt.Name))
 	}
-	// invoking unknownTargetKeys for the target's own access and exposure keys on a Service from an export that doesn't say its cloud, its defined in access.go
-	forced, own, tgtKeys := t.unknownTargetKeys(p, ref, "Service", o, own)
+	// what the target-access decision did, the object already reads as it left it, unknownSourceKeys is in access.go
+	forced, tgtKeys := t.unknown.choice, t.unknown.gone
 	// invoking exposure to read whether the source load balancer is internal or external, its defined below
 	exp, source, why := t.exposure(cls, ann)
 	// checking if the decision keeps it internal, if so that's its exposure, never public, whatever the keys say

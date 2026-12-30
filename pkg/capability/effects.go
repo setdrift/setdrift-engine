@@ -31,10 +31,68 @@ type AccessEffects struct {
 	Narrows []string `json:"narrows,omitempty"`
 	Neutral []string `json:"neutral,omitempty"`
 	Widens  []string `json:"widens,omitempty"`
+	// Maps are the keys whose value is a comma-separated list of name=value settings, like the Load Balancer Controller's attributes, each setting with its own effect
+	Maps []SettingsMap `json:"maps,omitempty"`
+}
+
+// SettingsMap is a key whose value is a comma-separated list of name=value settings, each named in one of its lists by its effect, a setting it doesn't name widens
+type SettingsMap struct {
+	// Keys are the annotations holding the same settings, like a Service's and an Ingress's load balancer attributes
+	Keys    []string `json:"keys"`
+	Narrows []string `json:"narrows,omitempty"`
+	Neutral []string `json:"neutral,omitempty"`
+	Widens  []string `json:"widens,omitempty"`
+}
+
+// matches tells if the map is for annotation k, by one of its keys or a prefix ending in - or .
+func (s *SettingsMap) matches(k string) bool {
+	return slices.ContainsFunc(s.Keys, func(key string) bool { return key == k || prefixKey(key) && strings.HasPrefix(k, key) })
+}
+
+// of gives back the effect of a value of the key, the strongest of its settings', widens over narrows over neutral, widens when a setting isn't named or the value doesn't parse as name=value pairs
+// the value is split on commas and each part on its first =, as the Load Balancer Controller's map annotations are, a part with no = or an escaped comma doesn't parse here and widens
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/annotations/parser.go#L148-L172
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/annotations/parser.go#L216-L252
+func (s *SettingsMap) of(v string) Effect {
+	out := Neutral
+	parts := SplitRanges(v)
+	if len(parts) == 0 {
+		return Widens
+	}
+	for _, part := range parts {
+		name, _, ok := strings.Cut(part, "=")
+		name = strings.TrimSpace(name)
+		switch {
+		case !ok || name == "":
+			return Widens
+		case slices.Contains(s.Widens, name):
+			return Widens
+		case slices.Contains(s.Narrows, name):
+			out = Narrows
+		case slices.Contains(s.Neutral, name):
+		default:
+			return Widens
+		}
+	}
+	return out
+}
+
+// settingsMap gives back the settings map for annotation k, nil when it's not one
+func (e *AccessEffects) settingsMap(k string) *SettingsMap {
+	for i := range e.Maps {
+		if e.Maps[i].matches(k) {
+			return &e.Maps[i]
+		}
+	}
+	return nil
 }
 
 // of gives back the effect listed for annotation k, the exact key's or else the longest prefix's, and whether one is listed
+// a settings map's key with no value read widens, as some value of it can
 func (e *AccessEffects) of(k string) (Effect, bool) {
+	if e.settingsMap(k) != nil {
+		return Widens, true
+	}
 	best, eff := -1, Effect("")
 	for _, l := range []struct {
 		keys []string
@@ -58,6 +116,14 @@ func (pl *Platform) AccessEffect(k string) Effect {
 		return e
 	}
 	return Widens
+}
+
+// AccessEffectOf gives back what annotation k with value v does to who connects on the platform, a settings map's by each setting the value holds, otherwise as AccessEffect
+func (pl *Platform) AccessEffectOf(k, v string) Effect {
+	if sm := pl.Translate.AccessEffects.settingsMap(k); sm != nil {
+		return sm.of(v)
+	}
+	return pl.AccessEffect(k)
 }
 
 // CatalogKeys gives back, sorted, every Service and Ingress annotation the platform's load balancer and Ingress registries name, less the family prefixes, which only say whose namespace a key is in
@@ -109,6 +175,22 @@ func (m *Map) checkEffects() error {
 		for _, l := range [][]string{e.Narrows, e.Neutral, e.Widens} {
 			for _, k := range l {
 				seen[k]++
+			}
+		}
+		for _, sm := range e.Maps {
+			for _, k := range sm.Keys {
+				seen[k]++
+			}
+			subs := map[string]int{}
+			for _, l := range [][]string{sm.Narrows, sm.Neutral, sm.Widens} {
+				for _, n := range l {
+					if subs[n]++; subs[n] > 1 {
+						return fmt.Errorf("%s: accessEffects map %s lists %s more than once", pl.Distribution, sm.Keys[0], n)
+					}
+				}
+			}
+			if len(subs) == 0 {
+				return fmt.Errorf("%s: accessEffects map %v names no setting", pl.Distribution, sm.Keys)
 			}
 		}
 		for _, k := range slices.Sorted(maps.Keys(seen)) {
@@ -168,7 +250,7 @@ func (m *Map) AccessChangingKeysOf(ann map[string]string, d platform.Distributio
 	}
 	var out []string
 	for _, k := range slices.Sorted(maps.Keys(ann)) {
-		if inSpace(k) && pl.AccessEffect(k) != Neutral {
+		if inSpace(k) && pl.AccessEffectOf(k, ann[k]) != Neutral {
 			out = append(out, k)
 		}
 	}

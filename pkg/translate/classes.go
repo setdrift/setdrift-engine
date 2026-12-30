@@ -24,6 +24,8 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	// invoking IngressServedBy for the controller that serves it on the source, its defined in pkg/capability/ingress.go
 	s := t.m.IngressServedBy(o.Object, t.from, t.ingressFacts)
 	var rd capability.IngressReading
+	// what the target-access decision did, the object already reads as it left it, unknownSourceKeys is in access.go
+	forced, tgtKeys := t.unknown.choice, t.unknown.gone
 	// checking if its served by a controller that runs as a cloud add-on, like GKE's Ingress controller, if so it serves it only while the add-on is on
 	// invoking IngressAddon for the add-on's state, its defined in pkg/capability/ingress.go
 	switch addon := t.m.IngressAddon(s, t.from, t.ingressFacts); {
@@ -49,6 +51,9 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		cls = s.Class
 	}
 	switch {
+	// checking if the target-access decision keeps it internal, if so that's its exposure, whatever class or controller it names, so it moves to the target's class written internal
+	case forced == Internal:
+		rd = capability.IngressReading{Exposure: Internal}
 	// checking if it names no class, no source controller is shown to serve it, and the target serves such an Ingress as public, if so the user decides, never left to the target's default
 	case s == nil && clsName == "" && ann["kubernetes.io/ingress.class"] == "" && t.from != t.tgt.Distribution && t.classlessPublic():
 		// invoking classlessExposure for the decision, its defined below
@@ -68,9 +73,8 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		rd = t.m.ReadIngressExposure(s, o.Object, t.ingressFacts)
 	}
 	exp, source := rd.Exposure, rd.By
-	// invoking unknownTargetKeys for the target's own access and exposure keys on an Ingress from an export that doesn't say its cloud, its defined in access.go
-	// internal, the default, keeps it internal whatever the keys say
-	forced, kept, tgtKeys := t.unknownTargetKeys(p, ref, "Ingress", o, ann)
+	// internal, the target-access default, keeps it internal whatever the keys say
+	kept := ann
 	if forced == Internal {
 		exp, source = Internal, "your decision on "+t.tgt.Name+"'s own keys, from an export that doesn't say its cloud"
 	}
