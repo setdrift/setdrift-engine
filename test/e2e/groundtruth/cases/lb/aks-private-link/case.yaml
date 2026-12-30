@@ -1,0 +1,27 @@
+id: lb/aks-private-link
+phase: "1"
+covers:
+  - LB10
+  - aks/translate/loadBalancer/privateLink/prefix
+  - gke/variants/autopilot
+source: {cloud: azure, manifest: source.yaml, object: service/shop}
+probe: private-link
+reads:
+  source:
+    - "the Service's frontend and the node resource group's Private Link services, az network private-link-service list"
+  target:
+    - "the translated Service on each target and the Private Link service, VPC endpoint service or ServiceAttachment in front of it"
+expect:
+  source: {exposure: internal, private_link: "true"}
+  evidence:
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/consts/consts.go:545"
+    - "https://learn.microsoft.com/en-us/azure/aks/internal-lb read 2026-12-29"
+translate:
+  targets: [gke]
+  args: ["--mode", match]
+meaning: declared-loss
+compare: [exposure, private_link]
+loss: {field: private_link, readme: "Private Link service", target: "false"}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -16,6 +16,7 @@ import (
 
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -168,7 +169,7 @@ func AddLoadBalancers(p *snapshotv1alpha1.Profile, c *snapshotv1alpha1.Cluster, 
 	m, err := rules()
 	// checking if the embedded map reads, it always does in a released binary, a test reads it too, if not no load balancing is listed rather than a guess, and the warning says so
 	if err != nil {
-		fmt.Fprintf(warnings, "warning. SetDrift's capability map didn't read, so no load balancing is listed (%v)\n", err)
+		fmt.Fprintf(warnings, "warning. SetDrift's capability map didn't read, so no load balancing is listed (%s)\n", redact.Scrub(err))
 		b.sort()
 		return b.p
 	}

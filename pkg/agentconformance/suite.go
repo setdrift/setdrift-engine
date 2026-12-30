@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -54,7 +55,7 @@ func Run(t *testing.T, tg Target) {
 		code, body := c.post(t, nil, agentprotocol.PathEnroll, enrollRequest(token, key))
 		want(t, code, http.StatusOK)
 		if err := json.Unmarshal(body, &cl); err != nil {
-			t.Fatalf("enroll answer is not JSON: %v", err)
+			t.Fatalf("enroll answer is not JSON: %s", redact.Scrub(err))
 		}
 		if cl.ClusterID == "" || cl.OrgID == "" || cl.CA == "" {
 			t.Fatalf("enroll answer misses cluster_id, org_id or ca: %+v", cl)
@@ -113,7 +114,7 @@ func Run(t *testing.T, tg Target) {
 		want(t, code, http.StatusOK)
 		var r agentprotocol.Renewed
 		if err := json.Unmarshal(body, &r); err != nil {
-			t.Fatalf("renew answer is not JSON: %v", err)
+			t.Fatalf("renew answer is not JSON: %s", redact.Scrub(err))
 		}
 		checkCert(t, r.Certificate, key)
 		id.cert = tlsCert(t, r.Certificate, key)
@@ -128,7 +129,7 @@ func Run(t *testing.T, tg Target) {
 		want(t, code, http.StatusOK)
 		var r agentprotocol.Renewed
 		if err := json.Unmarshal(body, &r); err != nil {
-			t.Fatalf("renew answer is not JSON: %v", err)
+			t.Fatalf("renew answer is not JSON: %s", redact.Scrub(err))
 		}
 		checkCert(t, r.Certificate, next)
 		// ingest holds the new key as enrolled from here, whatever the send below does
@@ -162,7 +163,7 @@ func Run(t *testing.T, tg Target) {
 		want(t, code, http.StatusOK)
 		var r agentprotocol.Enrolled
 		if err := json.Unmarshal(body, &r); err != nil {
-			t.Fatalf("recover answer is not JSON: %v", err)
+			t.Fatalf("recover answer is not JSON: %s", redact.Scrub(err))
 		}
 		if r.ClusterID != cl.ClusterID || r.OrgID != cl.OrgID || r.CA == "" {
 			t.Fatalf("recover answered cluster %q org %q, want %q %q, and a ca", r.ClusterID, r.OrgID, cl.ClusterID, cl.OrgID)
@@ -182,7 +183,7 @@ func (c *client) challenge(t *testing.T, clusterID string) string {
 	want(t, code, http.StatusOK)
 	var ch agentprotocol.RecoverChallenge
 	if err := json.Unmarshal(body, &ch); err != nil {
-		t.Fatalf("challenge answer is not JSON: %v", err)
+		t.Fatalf("challenge answer is not JSON: %s", redact.Scrub(err))
 	}
 	return ch.Nonce
 }
@@ -226,11 +227,11 @@ func (c *client) post(t *testing.T, id *identity, path string, body any) (int, [
 	t.Helper()
 	b, err := json.Marshal(body)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(redact.Scrub(err))
 	}
 	res, err := c.http(id).Post(c.target.URL+path, "application/json", bytes.NewReader(b))
 	if err != nil {
-		t.Fatalf("POST %s: %v", path, err)
+		t.Fatalf("POST %s: %s", path, redact.Scrub(err))
 	}
 	defer func() { _ = res.Body.Close() }()
 	ans, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
@@ -242,7 +243,7 @@ func (c *client) send(t *testing.T, id *identity, s sealed, contentType string, 
 	t.Helper()
 	code, err := c.do(id, s, contentType, key)
 	if err != nil {
-		t.Fatalf("POST %s: %v", agentprotocol.PathSnapshots, err)
+		t.Fatalf("POST %s: %s", agentprotocol.PathSnapshots, redact.Scrub(err))
 	}
 	return code
 }
@@ -276,7 +277,7 @@ func newSnapshot(t *testing.T, chain snapshot.Chain) sealed {
 	t.Helper()
 	id, err := uuid.NewV7()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(redact.Scrub(err))
 	}
 	return newSnapshotID(t, chain, id.String())
 }
@@ -294,11 +295,11 @@ func newSnapshotID(t *testing.T, chain snapshot.Chain, id string) sealed {
 	}
 	raw, err := snapshot.Seal(s, chain)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(redact.Scrub(err))
 	}
 	zst, err := snapshot.Compress(raw)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(redact.Scrub(err))
 	}
 	return sealed{id: s.Id, raw: raw, zst: zst}
 }
@@ -311,7 +312,7 @@ func newKey(t *testing.T) ed25519.PrivateKey {
 	t.Helper()
 	_, k, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(redact.Scrub(err))
 	}
 	return k
 }
@@ -329,7 +330,7 @@ func checkCert(t *testing.T, pemCert string, key ed25519.PrivateKey) {
 	}
 	leaf, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		t.Fatalf("certificate: %v", err)
+		t.Fatalf("certificate: %s", redact.Scrub(err))
 	}
 	if pub, ok := leaf.PublicKey.(ed25519.PublicKey); !ok || !pub.Equal(key.Public()) {
 		t.Fatal("certificate is not for the key sent")

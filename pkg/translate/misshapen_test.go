@@ -121,7 +121,7 @@ func TestMissingBuiltinClassCorpus(t *testing.T) {
 	}
 }
 
-// check that a class the target's clusters come with needs nothing, another platform's built-in class is written as the target's, and GKE's standard is only read from GKE
+// check that a class the target's clusters come with needs nothing, another platform's built-in class is written as the target's, and one whose driver and parameters aren't documented is asked about
 func TestMissingBuiltinClass(t *testing.T) {
 	// managed-csi on AKS is there already
 	r := translateObjs(t, platform.Unknown, platform.AKS, nil, Source{}, claimOf("managed-csi", "1Gi"))
@@ -138,19 +138,24 @@ func TestMissingBuiltinClass(t *testing.T) {
 	if sc := addedClass(r, "premium-rwo"); sc == nil || sc.Object["parameters"].(map[string]any)["type"] != "gp3" {
 		t.Errorf("1Gi %+v %+v", r.Decisions, r.Added)
 	}
-	// azurefile-csi is a share, EKS writes EFS with its file system ID to fill in
+	// azurefile-csi's parameters aren't documented, so its claims are asked about, nothing is guessed
 	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, claimOf("azurefile-csi", "1Gi"))
-	if sc := addedClass(r, "azurefile-csi"); sc == nil || sc.Object["provisioner"] != "efs.csi.aws.com" {
-		t.Errorf("%+v", r.Added)
+	if decisionFor(r, "claim-class/azurefile-csi") == nil || addedClass(r, "azurefile-csi") != nil {
+		t.Errorf("%+v %+v", r.Decisions, r.Added)
 	}
 	// standard from a source that isnt GKE could be kind's, so its decided
 	r = translateObjs(t, platform.Unknown, platform.EKS, nil, Source{}, claimOf("standard", "1Gi"))
 	if decisionFor(r, "claim-class/standard") == nil {
 		t.Errorf("%+v", r.Decisions)
 	}
-	// from GKE its pd-standard, hdd, and a claim under st1's 125 GiB gets gp3 instead
+	// from GKE too, its driver and type aren't documented
 	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, claimOf("standard", "10Gi"))
-	if sc := addedClass(r, "standard"); sc == nil || sc.Object["parameters"].(map[string]any)["type"] != "gp3" {
+	if decisionFor(r, "claim-class/standard") == nil || addedClass(r, "standard") != nil {
+		t.Errorf("%+v %+v", r.Decisions, r.Added)
+	}
+	// GKE's standard-rwo is documented, so its claims get the target's class with no decision
+	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, claimOf("standard-rwo", "10Gi"))
+	if sc := addedClass(r, "standard-rwo"); sc == nil || len(r.Decisions) != 0 {
 		t.Errorf("%+v %+v", r.Decisions, r.Added)
 	}
 	// a profile naming the tier's class takes the claims, nothing is added
@@ -266,34 +271,63 @@ func TestUnknownSourceHeader(t *testing.T) {
 	}
 }
 
-// check that claims naming no class get a default class on EKS, whose clusters come with none, that a class the source marked default stays it, and that AKS gets neither
+// check that claims naming no class get a default class on EKS, whose clusters come with none, only when the target profile says the cluster has none or its decided,
+// that a class the source marked default stays it, that a profile's default class serves them, and that AKS gets neither
 func TestDefaultClass(t *testing.T) {
 	const noClass = "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\nspec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}"
-	r := translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, noClass)
-	// checking if the general-ssd class is added, marked default, with Auto Mode's driver
-	if len(r.Added) != 1 || r.Added[0].GetName() != "general-ssd" || r.Added[0].GetAnnotations()["storageclass.kubernetes.io/is-default-class"] != "true" {
-		t.Fatalf("added %+v", r.Added)
+	// the source ran outside availability zones, so its default class kept its disks in one zone, defaultzones_test.go checks the zoned ones
+	flat := Source{ZonesRead: true}
+	noDefault := Source{ZonesRead: true, Profile: &targetprofile.Profile{Target: targetprofile.Target{Platform: "eks", NoDefaultClass: true}}}
+	// checking if without a profile its decided, with no default, and nothing is added until it is
+	r := translateObjs(t, platform.AKS, platform.EKS, nil, flat, noClass)
+	d := decisionFor(r, DefaultClassFeature)
+	if d == nil || !slices.Equal(d.Options, []string{AddDefault, AsIs}) || d.Default != "" || len(r.Undecided()) != 1 || len(r.Added) != 0 ||
+		!strings.Contains(d.What, "other teams'") || !strings.Contains(d.What, "target.noDefaultClass") {
+		t.Fatalf("decisions %+v added %+v", r.Decisions, r.Added)
 	}
-	if prov, _, _ := unstructured.NestedString(r.Added[0].Object, "provisioner"); prov != "ebs.csi.eks.amazonaws.com" {
-		t.Errorf("provisioner %q", prov)
+	// checking if as-is adds nothing and says so
+	d.Choose = AsIs
+	if r = translateObjs(t, platform.AKS, platform.EKS, []Decision{*d}, flat, noClass); len(r.Added) != 0 || !strings.Contains(notes(r), "left to the cluster's own default class") {
+		t.Errorf("as-is: added %+v notes:\n%s", r.Added, notes(r))
 	}
-	// checking if a class the source marked default stays the default, and nothing is added
+	// checking if add-default, or a profile saying the cluster has no default class, adds the general-ssd class marked default, with Auto Mode's driver
+	d.Choose = AddDefault
+	for name, r := range map[string]*Result{
+		"add-default":    translateObjs(t, platform.AKS, platform.EKS, []Decision{*d}, flat, noClass),
+		"noDefaultClass": translateObjs(t, platform.AKS, platform.EKS, nil, noDefault, noClass),
+	} {
+		if len(r.Added) != 1 || r.Added[0].GetName() != "general-ssd" || r.Added[0].GetAnnotations()["storageclass.kubernetes.io/is-default-class"] != "true" || len(r.Undecided()) != 0 {
+			t.Fatalf("%s: added %+v decisions %+v", name, r.Added, r.Decisions)
+		}
+		if prov, _, _ := unstructured.NestedString(r.Added[0].Object, "provisioner"); prov != "ebs.csi.eks.amazonaws.com" {
+			t.Errorf("%s: provisioner %q", name, prov)
+		}
+	}
+	if r = translateObjs(t, platform.AKS, platform.EKS, nil, noDefault, noClass); decisionFor(r, DefaultClassFeature) != nil || !strings.Contains(notes(r), "target.noDefaultClass") {
+		t.Errorf("noDefaultClass: decisions %+v notes:\n%s", r.Decisions, notes(r))
+	}
+	// checking if a profile marking a class default answers, with nothing added
+	withDefault := Source{ZonesRead: true, Profile: &targetprofile.Profile{Target: targetprofile.Target{Platform: "eks", Storage: map[string]targetprofile.StorageTier{"premium-ssd": {Class: "io2", Default: true}}}}}
+	if r = translateObjs(t, platform.AKS, platform.EKS, nil, withDefault, noClass); len(r.Added) != 0 || decisionFor(r, DefaultClassFeature) != nil || !strings.Contains(notes(r), "default class io2 serves them") {
+		t.Errorf("profile default: added %+v decisions %+v notes:\n%s", r.Added, r.Decisions, notes(r))
+	}
+	// checking if a class the source marked default stays the default, and nothing is added or asked
 	const defClass = "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast, annotations: {storageclass.kubernetes.io/is-default-class: \"true\"}}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS}"
-	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, noClass, defClass)
-	if len(r.Added) != 0 || !strings.Contains(fmt.Sprint(r.Patches), "stays the default class") {
+	r = translateObjs(t, platform.AKS, platform.EKS, nil, flat, noClass, defClass)
+	if len(r.Added) != 0 || decisionFor(r, DefaultClassFeature) != nil || !strings.Contains(fmt.Sprint(r.Patches), "stays the default class") {
 		t.Errorf("added %+v patches %+v", r.Added, r.Patches)
 	}
-	// checking if AKS, whose clusters have a default class, gets nothing added
-	if r = translateObjs(t, platform.EKS, platform.AKS, nil, Source{}, noClass); len(r.Added) != 0 {
+	// checking if AKS, whose clusters have a default class, gets nothing added or asked
+	if r = translateObjs(t, platform.EKS, platform.AKS, nil, flat, noClass); len(r.Added) != 0 || decisionFor(r, DefaultClassFeature) != nil {
 		t.Errorf("aks added %+v", r.Added)
 	}
 	// checking if a class marked "false" isnt the default, as Kubernetes reads it: EKS gets one general-ssd default, and the class keeps its mark
 	const notDefault = "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast, annotations: {storageclass.kubernetes.io/is-default-class: \"false\"}}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS}"
-	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, noClass, notDefault)
+	r = translateObjs(t, platform.AKS, platform.EKS, nil, noDefault, noClass, notDefault)
 	if len(r.Added) != 1 || r.Added[0].GetName() != "general-ssd" || strings.Contains(fmt.Sprint(r.Patches), "stays the default class") {
 		t.Errorf("false on eks: added %+v patches %+v", r.Added, r.Patches)
 	}
-	r = translateObjs(t, platform.AKS, platform.GKE, nil, Source{}, notDefault)
+	r = translateObjs(t, platform.AKS, platform.GKE, nil, flat, notDefault)
 	if strings.Contains(fmt.Sprint(r.Patches), "no longer marked the default class") || strings.Contains(fmt.Sprint(r.Patches), "is-default-class") {
 		t.Errorf("false on gke: patches %+v", r.Patches)
 	}

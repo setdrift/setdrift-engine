@@ -22,7 +22,7 @@ setdrift diff A B [flags]
 | Argument | Read as | Example |
 |---|---|---|
 | `context:NAME` | Always the kubeconfig context `NAME`, read live, `context:arn:aws:eks:...` too | `setdrift diff context:east context:west` |
-| A path, one with `/` or `\`, or ending in `.pb`, `.json`, `.yaml` or `.yml` | Always that file or directory, and an error if it does not exist | `setdrift diff ./snapshots/2026-11-16T090000Z-prod.pb context:prod` |
+| A path, one with `/` or `\`, or ending in `.pb`, `.json`, `.yaml` or `.yml` | Always that file or directory, and an error if it does not exist | `setdrift diff ./snapshots/2026-11-16T090000Z-prod-000-7c1a.pb context:prod` |
 | A bare name that is a file or directory here | That file or directory | `setdrift diff prod-export staging-export` |
 | A bare name that is a kubeconfig context | The context, read live | `setdrift diff east west` |
 | A bare name that is **both** | An error that says to write `./prod` for the directory or `context:prod` for the cluster | `setdrift diff ./prod context:prod` |
@@ -107,10 +107,12 @@ The classes each cloud comes with, which a claim can name without the cluster's 
 |---|---|---|
 | EKS | `gp2`, `gp3` | `general-ssd` |
 | AKS | `managed-csi`, `managed-csi-premium`, `default` | `general-ssd` |
+| AKS | `managed-csi-premium-v2` (from Kubernetes 1.35) | `general-ssd` |
 | AKS | `azurefile-csi`, `azurefile-csi-premium` | `shared-file` |
 | GKE | `standard-rwo` | `general-ssd` |
 | GKE | `premium-rwo` | `premium-ssd` |
-| GKE | `standard` | `hdd` |
+
+GKE's docs don't say what disk its `standard` class uses, so a claim of it gets a tier only from the cluster's own class in the snapshot.
 
 Two tiers that differ count, and `diff` names both.
 
@@ -228,7 +230,7 @@ Only in west (1):
 What changed in a cluster since an earlier export, and who changed it.
 
 ```sh
-setdrift diff setdrift-export/snapshots/2026-11-16T090000Z-prod.pb prod
+setdrift diff setdrift-export/snapshots/2026-11-16T090000Z-prod-000-7c1a.pb prod
 ```
 
 One namespace, named differently on each side.
@@ -270,7 +272,7 @@ setdrift diff eks-prod gke-prod --translation-dir ./prod-export/clusters/prod/tr
 The same once the EKS cluster is gone, from the snapshot the export took.
 
 ```sh
-setdrift diff ./prod-export/snapshots/2026-11-25T010605Z-prod.pb gke-prod --translation-dir ./prod-export/clusters/prod/translations/te2g
+setdrift diff ./prod-export/snapshots/2026-11-25T010605Z-prod-417-b03e.pb gke-prod --translation-dir ./prod-export/clusters/prod/translations/te2g
 ```
 
 ## Flags
@@ -384,6 +386,7 @@ setdrift diff eks-prod gke-prod --translation-dir ./prod-export/clusters/prod/tr
 
 The text output names both sides, counts what is in both (identical or not) and what is only in one, then lists these.
 
+- **Images -** How images were compared. When both sides are snapshots of live clusters that recorded the digests their Pods run, from `status.containerStatuses[].imageID` (an export with [`--full-list`](export.md#--full-list) reads Pods in full), each workload's containers compare by running digest too, so one tag pushed twice with different contents counts, as `running image digest of container <name>`. Otherwise only the reference each spec names, tag or digest, is compared, and the line says which side recorded no digests. In JSON it's `images.by`, `digest` or `reference`, with `images.why`.
 - **Differ -** Each resource that differs beyond the clusters' own values, with who manages it on each side and up to `--max-fields` fields as `path: A -> B`. Secret values show as `(redacted)`.
 - **Only in A, Only in B -** By namespace and manager. A resource `helm template | kubectl apply` deployed is applied by hand, see [Pipeline resources showing as unmanaged](../pipeline-integration/unmanaged-pipeline-resources.md).
 - **Differ only in each cluster's own values -** Resources whose every difference is a cluster's name, region, account or mapped namespace, or a region-bound value, marked `(region-bound)`. Across clouds, each is also marked by what was paired, `(identity bound on both sides)`, `(storage class paired)`, `(ingress class paired)`, `(load balancer class paired)` or `(each cloud's load balancer settings)`, see [Compare across clouds](#compare-across-clouds).

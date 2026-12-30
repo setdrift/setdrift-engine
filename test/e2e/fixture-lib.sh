@@ -24,7 +24,9 @@ fx_config() {
       fx_rg=${FIXTURE_AZURE_RESOURCE_GROUP:-setdrift-fixtures-rg}
       fx_sub=${FIXTURE_AZURE_SUBSCRIPTION:-setdrift-mfs-sub}
       fx_org_cluster=${FIXTURE_ORG_CLUSTER:-azure-fixture}
-      [[ $fx_rg =~ ^[A-Za-z0-9._-]{1,90}$ ]] || { say "REFUSED: $fx_rg is not a resource group name"; return 1; }
+      # the only Azure fixture there is, any other cluster's node group would pass guard_node_rg_proof too, the platform's included
+      [[ $fx_cluster == setdrift-fixture ]] || { say "REFUSED: FIXTURE_AZURE_CLUSTER is $fx_cluster, the Azure fixture is setdrift-fixture"; return 1; }
+      [[ $fx_rg == setdrift-fixtures-rg ]] || { say "REFUSED: FIXTURE_AZURE_RESOURCE_GROUP is $fx_rg, the Azure fixture is in setdrift-fixtures-rg"; return 1; }
       [[ $fx_sub =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { say "REFUSED: $fx_sub is not a subscription name or id"; return 1; }
       ;;
     aws)
@@ -84,11 +86,23 @@ fx_gate() {
   e2e_wait_until 600 "the nodes Ready" e2e_nodes_ready "$e2e_ctx" 1
   e2e_wait_until 600 "every kube-system Deployment available" e2e_all_available "$e2e_ctx" kube-system ||
     { say "not available in kube-system: $(e2e_unavailable "$e2e_ctx" kube-system 2>/dev/null | tr '\n' ' ')"; return 1; }
+  fx_earlier_runs
   kc create namespace "$E2E_PROBE_NS" --dry-run=client -o yaml | fx_render - | kc apply -f - >/dev/null
   e2e_dns_probe "$e2e_ctx"
   # e2e_ready_at is read by e2e-lib.sh's teardown steps
   # shellcheck disable=SC2034
   e2e_ready_at=$(date +%s)
+}
+
+# fx_earlier_runs names each earlier run whose namespaces are still on the fixture, like one stopped by a crash its trap never saw,
+# the run leaves them as it found them, since they arent its own, and says how to clean each, it fails only when the namespaces cant be read
+fx_earlier_runs() {
+  local out ids
+  out=$(kc get namespaces -l "$fx_label" -o json) || { say "couldn't list the namespaces of earlier runs on $e2e_ctx"; return 1; }
+  ids=$(jq -r --arg l "$fx_label" --arg r "$E2E_FIXTURE_RUN" '[.items[].metadata.labels[$l] // empty | select(. != $r)] | unique | join(" ")' <<<"$out")
+  [[ -z $ids ]] && return 0
+  say "WARNING: earlier runs left namespaces on $e2e_ctx, this run leaves them as they are: $ids"
+  say "    clean each with: E2E_FIXTURE_RUN=<id> test/e2e/testclusters.sh empty ${fx_cloud:-<cloud>} fixture"
 }
 
 # fx_render takes a manifest file, - for stdin, and prints it as this run applies it: the fixtures' namespaces renamed and every object labeled
@@ -144,7 +158,7 @@ fx_eks_storage() {
   fx_check_run || return 1
   out=$(KUBECONFIG=/dev/null kubectl label --local -f "$1" -o json "$fx_label=$E2E_FIXTURE_RUN" --overwrite) || return 1
   jq -c --arg n "$(fx_storage_class)" --arg p "$2" '(if .kind == "List" then .items[] else . end) | select(.kind == "StorageClass")
-    | .metadata.name = $n | .provisioner = $p
+    | .metadata.name = $n | .provisioner = $p | .reclaimPolicy = "Delete"
     | .metadata.annotations = ((.metadata.annotations // {}) | del(.["storageclass.kubernetes.io/is-default-class"], .["storageclass.beta.kubernetes.io/is-default-class"]))' <<<"$out"
 }
 
@@ -350,7 +364,7 @@ fx_clean_cluster() {
     e2e_wait_until 300 "the run's namespaces gone" fx_no_namespaces || gone=0
   fi
   # the run's cluster-wide objects, its CRDs last, which takes the custom resources of the run with them
-  objs=$(fx_labeled cluster) || objs=""
+  objs=$(fx_labeled cluster) || { say "WARNING: couldn't list the run's cluster-wide objects, none is deleted here, the end check lists what stays"; objs=""; }
   for pass in other crds; do
     while read -r t n; do
       [[ -n $t ]] || continue
@@ -422,10 +436,11 @@ fx_helm_left() {
 
 # fx_none_left_of takes lines of type namespace/name and succeeds when none of them exists
 fx_none_left_of() {
-  local t n
+  local t n out
   while read -r t n; do
     [[ -n $t ]] || continue
-    [[ -z $(kc -n "${n%%/*}" get "$t" "${n#*/}" --ignore-not-found -o name) ]] || return 1
+    out=$(kc -n "${n%%/*}" get "$t" "${n#*/}" --ignore-not-found -o name) || return 1
+    [[ -z $out ]] || return 1
   done <<<"$1"
 }
 
@@ -519,7 +534,7 @@ fx_findings_clean() {
 # it reads the agent's own log, a read, in FIXTURE_AGENT_NAMESPACE, setdrift by default, by the label of the agent's chart
 fx_snapshot_after() {
   local since logs
-  since=$(date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ)
+  since=$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ)
   logs=$(kubectl --context "$e2e_ctx" --request-timeout=60s -n "${FIXTURE_AGENT_NAMESPACE:-setdrift}" logs -l app.kubernetes.io/name=setdrift-agent \
     --since-time="$since" --tail=-1 2>/dev/null) || return 1
   # a snapshot line, then a sent line after it, so the snapshot taken after the cleanup has reached the platform
@@ -554,6 +569,69 @@ fx_findings_check() {
     sleep "${E2E_FINDINGS_POLL:-60}"
   done
   say "ok: no finding of run $E2E_FIXTURE_RUN is open in the fixture org"
+}
+
+# fx_cleanup takes the exit status of a fixture run, cleans up what the run made, checks nothing of it is left, then turns the nodes off, and exits
+# the cluster and the cloud are cleaned and checked even when the test failed, and the nodes go even when the check failed
+# what it cleans follows how far the run got: up_started once the nodes were asked for, upped once the cluster was up and listed
+# it reads fixture.sh's here, cloud, run, rec, work and started, and the cloud's fixture_cleanup
+fx_cleanup() {
+  local rc=$1 left cleaned crc
+  e2e_cleanup_begins
+  if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
+  if [[ -n ${upped:-} ]]; then
+    e2e_snapshot
+    say "cleaning up run $run on $fx_cluster"
+    crc=0
+    fx_clean_cluster "$rec" || crc=$?
+    # 2 is a cleanup that deleted nothing, or no namespace, without a record of what the run made, which fails the run
+    case $crc in
+      0) ;;
+      2) rc=1 ;;
+      *) say "WARNING: some namespaces of run $run are still going" ;;
+    esac
+    e2e_wait_until 120 "a record of what run $run made" fx_record "$rec" ||
+      { say "FAILED: couldn't record again what run $run made, so a cloud resource made since the first record may be left and billing"; rc=1; }
+    # the cloud's own resources of the test, like its identity, which fixture-<cloud>.sh made
+    fixture_cleanup || { say "WARNING: the cloud side of the test wasn't all removed"; rc=1; }
+    # the cloud deletes a Service's load balancer within minutes of the Service, so the sweep waits for that before deleting any itself
+    # shellcheck disable=SC2034 # read by the guard in azure-guard.sh
+    fixture_uids=$(fx_uids "$rec" | tr '\n' ' ')
+    # shellcheck disable=SC2034 # read by the guard in azure-guard.sh
+    fixture_ips=$(fx_ips "$rec" | tr '\n' ' ')
+    # shellcheck disable=SC2034 # read by the guard in azure-guard.sh
+    fixture_disks=$(fx_disks "$rec" | tr '\n' ' ')
+    e2e_wait_until 300 "the cloud resources of run $run gone" fx_cloud_clean "$rec" || fx_cloud_sweep "$rec" || true
+    # verifying, both lists again, each failing the run when anything of it is left
+    if ! e2e_wait_until 600 "nothing of run $run left in $fx_cluster" fx_cluster_clean "$rec"; then
+      left=$(fx_cluster_left "$rec" 2>&1 || true)
+      say "FAILED: LEFT in $fx_cluster by run $run:"
+      printf '%s\n' "$left" | sed 's/^/    /' >&2
+      rc=1
+    fi
+    if ! e2e_wait_until 600 "no cloud resource of run $run left" fx_cloud_clean "$rec"; then
+      left=$(fx_cloud_left "$rec" 2>&1 || true)
+      say "FAILED: LEFT in $cloud by run $run, still billing:"
+      printf '%s\n' "$left" | sed 's/^/    /' >&2
+      rc=1
+    fi
+    # on Azure the fixture's node resource group must match what the run found, nothing of it gone or changed, nothing new left
+    if [[ $cloud == azure ]]; then fx_azure_verify "$rec" || rc=1; fi
+    cleaned=$(date +%s)
+    # the findings need the agent, which on aws and gcp runs on the nodes, so they come before down
+    fx_findings_check "$rec" "$cleaned" || rc=1
+  fi
+  # down, at once on aws and gcp, however the steps above went
+  if [[ $cloud != azure && -n ${up_started:-} ]]; then
+    "$here/testclusters.sh" down "$cloud" fixture || { say "FAILED: scaling $fx_cluster to 0, it may still be billing: test/e2e/testclusters.sh down $cloud fixture"; rc=1; }
+  fi
+  e2e_unlock
+  # the backstop downs any other test cluster of this cloud left idle, like the one of a run that crashed before its own trap
+  "$here/testclusters.sh" backstop "$cloud" || say "WARNING: the backstop failed, run: test/e2e/testclusters.sh status"
+  ((rc == 0)) && say "run $run passed and left nothing" || say "run $run FAILED"
+  say "the run took $(( ($(date +%s) - ${started:-$(date +%s)}) / 60 )) minutes, its folder is ${e2e_keep:-none}, what it made is in ${rec:-none}"
+  [[ -z ${work:-} ]] || rm -rf "$work"
+  exit "$rc"
 }
 
 # Copyright The SetDrift Authors

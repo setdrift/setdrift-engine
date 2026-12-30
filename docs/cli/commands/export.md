@@ -52,7 +52,7 @@ Applied by hand, so this export is their only record (no GitOps tool, Helm or op
 
 To recreate this cluster elsewhere, follow setdrift-export/clusters/east/RESTORE.md.
 Overview: setdrift-export/clusters/east/README.md (0 redactions, 0 findings; every finding is in the snapshot).
-Snapshot: setdrift-export/snapshots/2026-11-23T223643Z-east.pb, setdrift-export/snapshots/2026-11-23T223643Z-east.json
+Snapshot: setdrift-export/snapshots/2026-11-23T223643Z-east-482-3fa9.pb, setdrift-export/snapshots/2026-11-23T223643Z-east-482-3fa9.json
 ```
 
 One cluster's two namespaces, into a directory of your choosing.
@@ -141,7 +141,7 @@ setdrift export --from-dir ./manifests --cluster-name test -o ./out
 
 *on/off · default off · not with `--from-dir`*
 
-Lists every resource in full. By default, high-volume types (Pods, ReplicaSets, Jobs, ControllerRevisions, EndpointSlices) are listed metadata-only first, and only those no collected object owns are fetched in full, which is much lighter on a big cluster. With this flag every resource is read in one full list per type instead.
+Lists every resource in full. By default, high-volume types (Pods, ReplicaSets, Jobs, ControllerRevisions, EndpointSlices) are listed metadata-only first, and only those no collected object owns are fetched in full, which is much lighter on a big cluster. With this flag every resource is read in one full list per type instead. The snapshot then also records the image digests each workload's Pods run, from their status, which [`diff`](diff.md#output) compares between two such snapshots.
 
 ```sh
 setdrift export --full-list
@@ -191,7 +191,7 @@ setdrift export -o ./prod-export --force --yes
 
 *text · default none*
 
-Where the protobuf snapshot goes, a file or a directory. Without it the snapshot goes to `<output>/snapshots/<time>-<cluster>.pb`, which the export's `.gitignore` keeps out of Git. A directory gets the default file name in it, and an existing file is replaced only with `--force`. See [Snapshots](../snapshots.md).
+Where the protobuf snapshot goes, a file or a directory. Without it the snapshot goes to `<output>/snapshots/<time>-<cluster>-<suffix>.pb`, which the export's `.gitignore` keeps out of Git. The time is to the second, like `2026-11-23T223643Z`, and the suffix is the milliseconds and the start of the snapshot's ID, like `482-3fa9`, so two exports in the same second never share a name. A directory gets the default file name in it, and an existing file is replaced only with `--force`. See [Snapshots](../snapshots.md).
 
 ```sh
 setdrift export -o ./out --snapshot ~/snapshots/
@@ -201,7 +201,7 @@ setdrift export -o ./out --snapshot ~/snapshots/
 
 *text · default none*
 
-Where the same snapshot goes as readable JSON, a file or a directory, `<output>/snapshots/<time>-<cluster>.json` by default. [`diff`](diff.md) reads either form.
+Where the same snapshot goes as readable JSON, a file or a directory, `<output>/snapshots/<time>-<cluster>-<suffix>.json` by default. [`diff`](diff.md) reads either form.
 
 ```sh
 setdrift export -o ./out --snapshot-json ./review/prod.json
@@ -229,7 +229,7 @@ setdrift export --unmanaged-only -o ./adopt
 
 ### `--argocd-instance-label`
 
-*text · default `app.kubernetes.io/instance`*
+*text · default none*
 
 A custom label Argo CD's label tracking uses, for an Argo CD whose `argocd-cm` sets `application.instanceLabelKey`. Resources with that label count as managed by Argo CD.
 
@@ -369,16 +369,41 @@ Translates the export for another platform once it's written, the same as runnin
 setdrift export --context prod -o ./prod-export --to gke
 ```
 
+### `--allow-incomplete`
+
+*on/off · default off*
+
+Exits `0` when SetDrift couldn't read everything. Without it, such an export is still written whole, but it exits `3`. An export is incomplete when a type couldn't be listed, a namespace refused some types, the credentials could read only some namespaces, or an object was left out because no kustomize build can hold it. The terminal and the export's README.md list each one. Use the flag when you know the credentials can't read everything and the export is still what you want.
+
+A refused Secrets list doesn't make an export incomplete, since view-only roles like AmazonEKSViewPolicy refuse it by design. The export exits `0`, and README.md and RESTORE.md say Secrets weren't listed. RESTORE.md lists the Secrets to create again, with their keys. It lists only the Secrets the exported objects name, and only in the namespaces whose Secrets weren't read. A Secret a controller writes, like a cert-manager Certificate's, is marked "filled in by" that controller, so you don't create it by hand. If the workloads read other keys from it too, RESTORE.md lists those keys for you to supply. The source cluster may hold other Secrets that nothing in the export names, like Argo CD's repository credentials, so check it for those too. If the cluster refuses Secrets and any other type, the export is incomplete.
+
+```sh
+setdrift export --context stage-reader -o ./stage-export --allow-incomplete
+```
+
 ### `--help`, `-h`
 
 *on/off · default off*
 
 Prints the command's help.
 
-
 ## Output
 
 The terminal shows what was applied by hand, by namespace, then where the README, RESTORE.md and the snapshots are, with how many values were redacted and how many findings there are. The export holds these. The count and the README leave out findings on the platform's own objects, which nobody can change, unless someone edited the object or its deletion is stuck. The snapshot keeps every finding.
+
+When SetDrift couldn't read everything, the terminal lists what it lacks under `Incomplete`, before anything else it found, and README.md starts with the same list. Warnings, like a resource that appears twice under `--from-dir`, come after what was applied by hand. When the API server, a webhook or the network gave an error, SetDrift never keeps its text, since an error can quote the object it was sent. The terminal and README.md name the type and the kind of error, like forbidden, webhook failed, conversion failed or timeout. The snapshot keeps the same kind of error and the parts of it with a fixed form:
+
+- **From the API server or a webhook -** the HTTP status code, the status reason (like `Forbidden`), the kind, group and name of the object it was about, and the field paths of its causes (like `spec.selector`), never their messages. It also keeps what refused the request: the webhook's name, the admission policy and its binding, or the verb, resource and namespace RBAC refused (like `cannot list secrets in namespace shop`).
+- **From a cloud -** the HTTP status code, the service's error code (like `AuthorizationFailed` or `AccessDenied`) and, for AWS, the service and operation, never the service's message.
+- **From the network -** the kind of failure (like dial, TLS, DNS or timeout) and the host, never the URL's path, query or user info.
+
+For example, a list a webhook refused is stored as `shop.acme.io/v1, Resource=widgets: webhook failed (HTTP 500 InternalError; webhook audit.shop.acme.io)`. An error of a type SetDrift doesn't know is kept as its type alone, like `error (textproto.ProtocolError)`. Any other words an error keeps go through the redactor too, and a URL in them is cut to its scheme and host, like `https://api.shop.acme.io`. A name that reads as a credential is replaced with `SETDRIFT_REDACTED`.
+
+| Exit status | Means |
+|---|---|
+| `0` | The export was written, and SetDrift read everything it was asked to, or everything but Secrets the cluster refused |
+| `1` | An error, printed on stderr |
+| `3` | The export was written, but it's incomplete. `--allow-incomplete` makes this `0` |
 
 - **`clusters/<cluster>/` -** The repository, with a `kustomization.yaml` that applies everything in order, CRDs first, then cluster-scoped resources, then each namespace. Platform-specific resources go in `platform/<cloud>/<distribution>/`.
 - **`README.md` and `RESTORE.md` -** What the export found and who manages it, and the playbook for recreating the cluster.

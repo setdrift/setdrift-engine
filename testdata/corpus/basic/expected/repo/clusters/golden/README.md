@@ -18,6 +18,10 @@ with `--unmanaged-only` to write just these):
 **Secrets: 1 Secret whose values were left out.** RESTORE.md's secrets step says
 how to supply them.
 
+**Warnings:**
+
+- Pod shop/migrate-x7k2p: controller owner Job migrate is not in the export; kept as a top-level object (OWNER_NOT_EXPORTED)
+
 ## Applying to a new cluster
 
 RESTORE.md is the full checklist: secrets to fill in, volumes to copy,

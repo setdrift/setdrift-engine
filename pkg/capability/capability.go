@@ -16,7 +16,6 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
-	"sigs.k8s.io/yaml"
 )
 
 //go:embed platforms/*.yaml clouds/*.yaml policies.yaml features.yaml permissions.yaml locations.yaml keys/*.yaml secretsources.yaml
@@ -246,6 +245,13 @@ type StorageTier struct {
 	// MinSizeGi is the smallest volume the class gives, and Fallback the tier written instead when a claim of the class asks for less, like st1's 125 GiB
 	MinSizeGi int    `json:"minSizeGi,omitempty"`
 	Fallback  string `json:"fallback,omitempty"`
+	// Needs is what the tier's disks need of the nodes that most clusters don't have, like Hyperdisk Extreme's machine types of 60 vCPUs or more or Ultra Disk's node pool,
+	// a class of the tier is never written without asking, since its claims would hang at attach on any other node, empty for a tier any node attaches
+	Needs string `json:"needs,omitempty"`
+	// Cost is how the tier's disks bill, said with Needs when it's asked about
+	Cost string `json:"cost,omitempty"`
+	// Attach is what a node needs to attach the tier's disks that some clusters don't have, said in a note when the class is written, like Premium SSD v2's zonal nodes, empty for none
+	Attach string `json:"attach,omitempty"`
 	// ZoneRedundant are values of Parameter whose disks are kept in several zones, which a translation says loudly when the target's aren't
 	ZoneRedundant []string `json:"zoneRedundant,omitempty"`
 	// ZoneParameter is a second parameter read for ZoneRedundant's values, like GKE's replication-type beside its type
@@ -260,6 +266,13 @@ type StorageTier struct {
 	// MayComeOutAs is a disk type the class may provision that takes no IOPS or throughput, like pd-balanced for GKE's dynamic class on a machine without Hyperdisk, empty when it always takes them
 	// a VolumeAttributesClass setting them on such a disk is refused, so its claim stays Pending
 	MayComeOutAs string `json:"mayComeOutAs,omitempty"`
+	// RedundantPerformance is what Redundant's disks get, its baseline, and the parameters it takes, nil when it takes none and its baseline isn't documented
+	// source-floor writes Redundant only when it holds the source's IOPS and throughput, or the baseline its disks got, else the zones are asked about
+	RedundantPerformance *Performance `json:"redundantPerformance,omitempty"`
+	// BySize says, by the value of Parameter, a disk type whose performance goes by its size, which the default class path of source-floor can't carry, "" for a class without it
+	BySize map[string]string `json:"bySize,omitempty"`
+	// ZoneByHand is how to keep the tier's disks in several zones by hand, with its caveats, when translate can't write it, like AKS's ZRS disks, which only regions with zones have
+	ZoneByHand string `json:"zoneByHand,omitempty"`
 	// Shape are the class's own parameters that make it this tier, not a user's tuning, so a translation doesn't list them as not carried, like GKE's pd-type
 	Shape []string `json:"shape,omitempty"`
 	// ZoneValues are the values of ZoneParameter SetDrift knows, like GKE's none and regional-pd, a value outside them is never printed
@@ -287,6 +300,35 @@ type BuiltinClass struct {
 	OnCluster bool `json:"onCluster,omitempty"`
 	// SourceOnly means the name is read as this platform's only when the source is the platform, since others use it too, like GKE's standard, kind's default
 	SourceOnly bool `json:"sourceOnly,omitempty"`
+	// VolumeBindingMode and AllowVolumeExpansion are the class's own, when they arent the API server's defaults, Immediate and unset
+	// a class by its name that sets them the same is still the built-in
+	VolumeBindingMode    string `json:"volumeBindingMode,omitempty"`
+	AllowVolumeExpansion bool   `json:"allowVolumeExpansion,omitempty"`
+	// Zoned is the class a cluster in availability zones comes with instead, from a Kubernetes version on, like AKS's ZRS disks from 1.29, nil when the class is the same everywhere
+	Zoned *ZonedClass `json:"zoned,omitempty"`
+	// Since is the Kubernetes version clusters come with it from, like 1.35 for AKS's managed-csi-premium-v2, empty when every supported version does
+	Since string `json:"since,omitempty"`
+}
+
+// ZonedClass is the class a built-in is on a cluster in availability zones, from a Kubernetes version on
+type ZonedClass struct {
+	// From is the first Kubernetes minor version, like 1.29
+	From string `json:"from"`
+	// Class is the driver and parameters there, the driver the built-in's when empty
+	Class StorageClass `json:"class"`
+}
+
+// Known tells if the built-in's driver and parameters are documented, a built-in without them guards its name only: a class or claim by it is asked about, never guessed
+func (b *BuiltinClass) Known() bool {
+	return b != nil && b.Class.Provisioner != "" && len(b.Class.Parameters) > 0
+}
+
+// ZonedParameters gives back the parameters the built-in has on a cluster in availability zones, nil when its the same everywhere
+func (b *BuiltinClass) ZonedParameters() map[string]string {
+	if b == nil || b.Zoned == nil {
+		return nil
+	}
+	return b.Zoned.Class.Parameters
 }
 
 // DefaultClass is the StorageClass a new cluster of a platform marks default, by its name and tier
@@ -298,6 +340,8 @@ type DefaultClass struct {
 	// Tier is the storage tier it is, and Class how it's written, the tier's class when nil
 	Tier  string        `json:"tier"`
 	Class *StorageClass `json:"class,omitempty"`
+	// Performance is what a disk of it gets, source-floor writes another class for a source that had more
+	Performance *Performance `json:"performance,omitempty"`
 }
 
 // Performance is how a class sets its disks' IOPS and throughput
@@ -319,6 +363,14 @@ type Performance struct {
 	// BaseIOPS and BaseThroughput are what a disk of the class gets without them set, a source value equal to them isn't carried, the target's class gives the same
 	BaseIOPS       int `json:"baseIOPS,omitempty"`
 	BaseThroughput int `json:"baseThroughput,omitempty"`
+	// PerIOPS is the throughput the IOPS give, the most of each rate's, a class that takes a throughput is written with no more, like gp3's 0.25 MiB/s per IOPS, one that takes none gets it, like io2's
+	PerIOPS []Rate `json:"perIOPS,omitempty"`
+	// PerThroughput is the IOPS the throughput gives, the most of each rate's, for a class that takes no IOPS, like Hyperdisk Throughput's 4 per MiB/s up to 9,600
+	PerThroughput []Rate `json:"perThroughput,omitempty"`
+	// PerNode says when the baseline is shared by every disk of the type on a node, said when the class is written
+	PerNode string `json:"perNode,omitempty"`
+	// Dropped says when a disk of the class takes neither value and gets the baseline, so only the baseline is sure
+	Dropped string `json:"dropped,omitempty"`
 	// MaxIOPSPerGi is the most IOPS a disk takes for each GiB of its size, its BaseIOPS taken at any size, and MaxThroughputPerIOPS the most throughput it takes for each IOPS set,
 	// in the class's unit, like gp3's and Premium SSD v2's 500 and 0.25, so a class raised to hold a source disk's performance is one every claim of it provisions with, zero when SetDrift doesn't raise the class
 	MaxIOPSPerGi         int     `json:"maxIOPSPerGi,omitempty"`
@@ -534,6 +586,51 @@ func (t *Translate) BySize(value string) (SizePerformance, bool) {
 	return SizePerformance{}, false
 }
 
+// Rate is throughput for each IOPS, in the class's unit, up to Max, none when zero
+type Rate struct {
+	Rate float64 `json:"rate"`
+	Max  int     `json:"max,omitempty"`
+}
+
+// ThroughputAt gives back the throughput n IOPS give by PerIOPS, zero when it has none
+func (pf *Performance) ThroughputAt(n int) int {
+	best := 0
+	for _, r := range pf.PerIOPS {
+		v := int(math.Floor(float64(n)*r.Rate + 1e-9))
+		if r.Max > 0 {
+			v = min(v, r.Max)
+		}
+		best = max(best, v)
+	}
+	return best
+}
+
+// IOPSAt gives back the IOPS throughput v gives by PerThroughput, zero when it has none
+func (pf *Performance) IOPSAt(v int) int {
+	best := 0
+	for _, r := range pf.PerThroughput {
+		n := int(math.Floor(float64(v)*r.Rate + 1e-9))
+		if r.Max > 0 {
+			n = min(n, r.Max)
+		}
+		best = max(best, n)
+	}
+	return best
+}
+
+// IOPSFor gives back the least IOPS that give throughput v by PerIOPS, zero when none do
+func (pf *Performance) IOPSFor(v int) int {
+	least := 0
+	for _, r := range pf.PerIOPS {
+		if r.Max == 0 || v <= r.Max {
+			if n := int(math.Ceil(float64(v)/r.Rate - 1e-9)); least == 0 || n < least {
+				least = n
+			}
+		}
+	}
+	return least
+}
+
 // Attributes are a driver's VolumeAttributesClass parameter names for IOPS and throughput
 type Attributes struct {
 	IOPS       string `json:"iops,omitempty"`
@@ -556,6 +653,8 @@ func (p *Performance) ForAttributes() *Performance {
 type StorageClass struct {
 	Provisioner string            `json:"provisioner"`
 	Parameters  map[string]string `json:"parameters,omitempty"`
+	// Default means a source cluster marked it its default class, as its snapshot records, the platform tables never set it
+	Default bool `json:"default,omitempty"`
 }
 
 // LoadBalancer says how a Service's exposure, internal or external, reads and is written on a platform
@@ -1032,17 +1131,17 @@ func (m *Map) LocalSecretProvider(name string) bool {
 func Load() (*Map, error) {
 	m := &Map{}
 	// invoking read to read each file of a directory into a value of its own, its defined below
-	if err := read("clouds", func(b []byte) error {
+	if err := read("clouds", func(name string, b []byte) error {
 		var c Cloud
-		err := yaml.UnmarshalStrict(b, &c)
+		err := strict(name, b, &c)
 		m.Clouds = append(m.Clouds, c)
 		return err
 	}); err != nil {
 		return nil, err
 	}
-	if err := read("platforms", func(b []byte) error {
+	if err := read("platforms", func(name string, b []byte) error {
 		var p Platform
-		err := yaml.UnmarshalStrict(b, &p)
+		err := strict(name, b, &p)
 		m.Platforms = append(m.Platforms, p)
 		return err
 	}); err != nil {
@@ -1071,7 +1170,7 @@ func Load() (*Map, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := yaml.UnmarshalStrict(b, &m.SecretSources); err != nil {
+	if err := strict("secretsources.yaml", b, &m.SecretSources); err != nil {
 		return nil, fmt.Errorf("secretsources.yaml: %w", err)
 	}
 	// invoking readKeys for where cloud keys sit and who owns them, its defined in keys.go
@@ -1104,19 +1203,20 @@ func (m *Map) deriveReaders() error {
 }
 
 // read reads each embedded file in dir and hands it to take
-func read(dir string, take func([]byte) error) error {
+func read(dir string, take func(name string, b []byte) error) error {
 	// invoking files.ReadDir to list the embedded files
 	entries, err := files.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		b, err := files.ReadFile(path.Join(dir, e.Name()))
+		name := path.Join(dir, e.Name())
+		b, err := files.ReadFile(name)
 		if err != nil {
 			return err
 		}
-		// UnmarshalStrict so a misspelled key fails instead of being ignored
-		if err := take(b); err != nil {
+		// read strictly, invoking strict, so a misspelled key fails instead of being ignored, its defined in decode.go
+		if err := take(name, b); err != nil {
 			return fmt.Errorf("capability map %s/%s: %w", dir, e.Name(), err)
 		}
 	}

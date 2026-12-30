@@ -1,0 +1,103 @@
+# the inventory ids of inventory.md, one per rule family as people name them, with the phase its case is built in
+# the completeness gate checks every id has a case, a dated waiver or a line in pending.yaml, and that a case covers only ids listed here
+# written from inventory.md of 2026-12-29, a new id is a new row here and in inventory.md
+ids:
+  - {id: LB1, phase: "1", where: "F+ on EKS (LBC), F on AKS and GKE", family: "Exposure keys"}
+  - {id: LB2, phase: "1", where: "F", family: "Cloud default"}
+  - {id: LB3, phase: "1", where: "F+ (EKS LBC), R (Auto Mode class), F (GKE)", family: "Class defaults and class goes first"}
+  - {id: LB4, phase: "1", where: "F+ (LBC)", family: "EKS type values"}
+  - {id: LB5, phase: "1", where: "F+ (LBC at a pinned chart)", family: "LBC webhook"}
+  - {id: LB6, phase: "1", where: "F, F+, R", family: "Class rewrite"}
+  - {id: LB7, phase: "1", where: "F", family: "Load balancer family and known settings"}
+  - {id: LB8, phase: "1", where: "F", family: "Foreign keys stay inert"}
+  - {id: LB9, phase: "1", where: "F, F+", family: "Idle timeout"}
+  - {id: LB10, phase: "1", where: "F (AKS), U (GKE, EKS)", family: "Private link"}
+  - {id: LB11, phase: "1", where: "F", family: "Mode target-defaults on exposure"}
+  - {id: LB12, phase: "1", where: "F", family: "Undecidable exposure decision"}
+  - {id: LB13, phase: "1", where: "F", family: "Load balancer controller objects for"}
+  - {id: IN1, phase: "4", where: "F+ (EKS LBC), F (GKE `gce`, and `gce-internal` once a proxy-only subnet exists), F+ (AKS needs Application Gateway for Containers, money)", family: "Ingress class and exposure"}
+  - {id: IN2, phase: "4", where: "Same", family: "Ingress defaults"}
+  - {id: IN3, phase: "4", where: "U, F+", family: "AKS internal Ingress decision"}
+  - {id: IN4, phase: "4", where: "F", family: "IngressClass left out"}
+  - {id: IN5, phase: "4", where: "F", family: "Ingress controller markers"}
+  - {id: IN6, phase: "4", where: "F+ (GKE), U (AKS until AGC), F+ (EKS LBC Gateway)", family: "Gateway API"}
+  - {id: IN7, phase: "8", where: "U", family: "Certificates"}
+  - {id: ST1, phase: "2", where: "F+ (EKS EBS CSI add-on), F (AKS, GKE)", family: "Tier mapping with"}
+  - {id: ST2, phase: "2", where: "F+, F", family: "Performance carry (iops"}
+  - {id: ST3, phase: "2", where: "F+", family: "Promote and fallback"}
+  - {id: ST4, phase: "2", where: "F", family: "Per-GiB IOPS decision"}
+  - {id: ST5, phase: "2", where: "F (an AKS ZRS disk attaches to a VM with no zone, a GKE regional pd attaches in its replica zone us-central1-a)", family: "Zone redundancy decision"}
+  - {id: ST6, phase: "2", where: "F", family: "Host cache"}
+  - {id: ST7, phase: "2", where: "F, R", family: "Builtin and default classes decision"}
+  - {id: ST8, phase: "2", where: "F (AKS, GKE Filestore, about $0.28 an hour for 1 TiB), U or R (EFS)", family: "Shared file tier decision"}
+  - {id: ST9, phase: "2", where: "F", family: "Built storage decision"}
+  - {id: ST10, phase: "2", where: "F, F+", family: "CSI parameter carry"}
+  - {id: ST11, phase: "2", where: "F+ (standard), R (Auto Mode)", family: "Variant provisioners"}
+  - {id: ST12, phase: "2", where: "F (E2), R or F+ (a 2 vCPU N4 pool inside the trial cap)", family: "GKE dynamic class"}
+  - {id: ST13, phase: "2", where: "F (unattached)", family: "Extreme tier"}
+  - {id: ST14, phase: "2", where: "F+ (EKS), F (AKS snapshot controller on, GKE)", family: "Volume snapshots"}
+  - {id: ST15, phase: "2", where: "F", family: "Claims and templates"}
+  - {id: ST16, phase: "8", where: "U", family: "Other storage drivers"}
+  - {id: ID1, phase: "3", where: "F (EKS webhook runs in EKS's control plane)", family: "Kept identity injection"}
+  - {id: ID2, phase: "3", where: "F", family: "Kept identity injection"}
+  - {id: ID3, phase: "3", where: "F", family: "GKE identity"}
+  - {id: ID4, phase: "3", where: "R, owner decision", family: "A call that works"}
+  - {id: ID5, phase: "3", where: "F", family: "Removal on the way home"}
+  - {id: ID6, phase: "3", where: "F", family: "Trust steps"}
+  - {id: ID7, phase: "3", where: "F", family: "Identity trace decision decision"}
+  - {id: ID8, phase: "3", where: "F+ (EKS Pod Identity agent)", family: "Pod Identity and IRSA rows"}
+  - {id: ID9, phase: "3", where: "C", family: "Permission templates"}
+  - {id: ID10, phase: "3", where: "F", family: "Cloud RBAC subjects"}
+  - {id: ND1, phase: "6", where: "F, R (Autopilot)", family: "Pool labels"}
+  - {id: ND2, phase: "6", where: "F (EKS node group added by the test, quota 32), R (AKS, a pool on the fixture isn't allowed), F (GKE, inside the trial cap)", family: "Spot labels and on-demand values"}
+  - {id: ND3, phase: "6", where: "R (AKS), F (EKS, GKE)", family: "Spot taints and anti-spot"}
+  - {id: ND4, phase: "6", where: "F, R, U", family: "GPU count labels and taints"}
+  - {id: ND5, phase: "0", where: "C", family: "Instance type table"}
+  - {id: ND6, phase: "6", where: "F", family: "Instance type placement"}
+  - {id: ND7, phase: "6", where: "R (Auto Mode and AKS Automatic, per test)", family: "Shape labels"}
+  - {id: ND8, phase: "6", where: "F (EKS m7g, GKE t2a inside the cap), U (AKS)", family: "Arch"}
+  - {id: ND9, phase: "6", where: "F", family: "Zone"}
+  - {id: ND10, phase: "6", where: "F", family: "Foreign node labels"}
+  - {id: ND11, phase: "6", where: "F, R", family: "Toleration rewrite"}
+  - {id: AS1, phase: "6", where: "R (AKS Automatic and EKS Auto Mode, per test)", family: "NodePool requirements"}
+  - {id: AS2, phase: "6", where: "R", family: "Node class ref"}
+  - {id: AS3, phase: "6", where: "C, R", family: "Karpenter AWS install decision"}
+  - {id: NP1, phase: "5", where: "F", family: "Enforcement default decision"}
+  - {id: NP2, phase: "5", where: "F, K", family: "Other policy kinds"}
+  - {id: NP3, phase: "5", where: "F", family: "ACNS"}
+  - {id: NP4, phase: "5", where: "F", family: "Selectors keep labels"}
+  - {id: NP5, phase: "8", where: "R (AKS), F (reads), U (limits)", family: "Network ranges (limits"}
+  - {id: DN1, phase: "8", where: "R", family: "Own ConfigMaps"}
+  - {id: DN2, phase: "8", where: "R", family: "Read ConfigMaps (coredns-custom"}
+  - {id: DN3, phase: "8", where: "U, F", family: "DNS features"}
+  - {id: DN4, phase: "8", where: "R", family: "EKS Auto Mode coredns"}
+  - {id: IM1, phase: "8", where: "F, owner decision on the test repositories", family: "Registry recognition"}
+  - {id: IM2, phase: "8", where: "F", family: "Copy step"}
+  - {id: IM3, phase: "8", where: "F", family: "Unknown registries"}
+  - {id: SE1, phase: "7", where: "F+ (each cloud's CSI provider add-on), owner decision", family: "SecretProviderClass provider and names"}
+  - {id: SE2, phase: "7", where: "U", family: "Name rules"}
+  - {id: SE3, phase: "7", where: "F", family: "External Secrets stores decision"}
+  - {id: FT1, phase: "8", where: "F", family: "Monitoring"}
+  - {id: FT2, phase: "8", where: "C, U", family: "Service mesh"}
+  - {id: FT3, phase: "8", where: "F", family: "GitOps 4"}
+  - {id: FT4, phase: "8", where: "F", family: "alwaysSeen"}
+  - {id: CR1, phase: "8", where: "K", family: "Operator recognition"}
+  - {id: CR2, phase: "8", where: "R, U", family: "Retain and adopt"}
+  - {id: CR3, phase: "8", where: "K, R", family: "Bucket equivalents"}
+  - {id: PK1, phase: "1", where: "F", family: "Foreign API groups decision"}
+  - {id: PK2, phase: "1", where: "F", family: "Finalizers"}
+  - {id: PK3, phase: "1 to 4, by location", where: "F", family: "Foreign annotations and labels"}
+  - {id: PK4, phase: "8", where: "F", family: "Platform's own objects"}
+  - {id: CC1, phase: "8", where: "R", family: "az aks create from the source's shape"}
+  - {id: CC2, phase: "8", where: "F", family: "Kubernetes version check"}
+  - {id: MO1, phase: "1, 2", where: "F", family: "match"}
+  - {id: MO2, phase: "1, 2", where: "F", family: "target-defaults"}
+  - {id: MO3, phase: "2", where: "F", family: "source-floor"}
+  - {id: PR1, phase: "1", where: "F, R", family: "Source platform and variant"}
+  - {id: PR2, phase: "1", where: "F", family: "Components"}
+  - {id: PR3, phase: "6", where: "F", family: "Node facts"}
+  - {id: PR4, phase: "2", where: "F", family: "Target profile"}
+  - {id: PR5, phase: "1, 2", where: "F+, R", family: "Same-cloud translation"}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

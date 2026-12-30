@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"text/template/parse"
+
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // KeyFields are the only fields a KeyTemplate may name
@@ -32,7 +34,12 @@ func ParseKeyTemplate(s string) (*KeyTemplate, error) {
 	trees, err := parse.Parse("key", s, "", "")
 	// checking if the syntax is wrong, if so the error goes back without the parser's "template: " prefix
 	if err != nil {
-		return nil, errors.New(strings.TrimPrefix(err.Error(), "template: "))
+		msg := strings.TrimPrefix(err.Error(), "template: ")
+		// the parser quotes the template the user wrote, checking if what it quotes is a credential, if so it goes, invoking redact.HasCredential, its defined in pkg/redact/embedded.go
+		if redact.HasCredential(msg) {
+			msg = "the key template doesn't parse (content left out of this error, as it may hold secrets)"
+		}
+		return nil, errors.New(msg)
 	}
 	// checking if theres more than the one tree, that only happens with define or block, which we dont support
 	if len(trees) > 1 {

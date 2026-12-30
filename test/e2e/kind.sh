@@ -20,6 +20,41 @@ context=kind-$name
 cloud=""
 distribution=kind
 account=""
+export E2E_MIN_UPTIME=${E2E_MIN_UPTIME:-0}
+# sourcing cloud-run.sh for say, check, e2e_build, e2e_export and the library
+# shellcheck source=cloud-run.sh
+source "$here/cloud-run.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
+e2e_ctx=$context
+e2e_keep_dir kind
+say "run $run, its folder is $e2e_keep${E2E_CHAOS:+, with chaos}"
+e2e_build
+e2e_fetch_inputs
+
+started=$(date +%s)
+# cleanup takes the exit status of the run, unpauses the control plane, snapshots and deletes the cluster, then exits with that status
+cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  e2e_cleanup_begins
+  docker unpause "$name-control-plane" >/dev/null 2>&1 || true
+  if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
+  # checking if a restore run failed with its target up, if so the target's diagnostics are written too
+  if ((rc != 0)) && [[ -n $restore_up ]]; then e2e_ctx=$restore_context diag_dump restore-target; fi
+  e2e_min_uptime
+  e2e_snapshot
+  kind delete cluster --name "$name" >/dev/null 2>&1 || say "WARNING: kind cluster $name was not deleted"
+  # checking if the run made a restore target, if so its create is waited out and the cluster deleted too
+  if [[ -n ${E2E_RESTORE:-} ]]; then
+    [[ -z $restore_pid ]] || wait "$restore_pid" 2>/dev/null
+    kind delete cluster --name "$restore_name" >/dev/null 2>&1 || say "WARNING: kind cluster $restore_name was not deleted"
+  fi
+  say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
+  rm -rf "$work"
+  exit "$rc"
+}
+e2e_traps cleanup
 work=$(mktemp -d)
 export KUBECONFIG=$work/kubeconfig
 # the target of E2E_RESTORE=1, a cluster of its own with its own kubeconfig file, so the two creates never write one file at once
@@ -28,15 +63,6 @@ restore_context=kind-$restore_name
 restore_pid=""
 restore_up=""
 [[ -z ${E2E_RESTORE:-} ]] || export KUBECONFIG=$work/kubeconfig:$work/kubeconfig-restore
-export E2E_MIN_UPTIME=${E2E_MIN_UPTIME:-0}
-# sourcing cloud-run.sh for say, check, e2e_build, e2e_export and the library
-# shellcheck source=cloud-run.sh
-source "$here/cloud-run.sh"
-e2e_ctx=$context
-e2e_keep_dir kind
-say "run $run, its folder is $e2e_keep${E2E_CHAOS:+, with chaos}"
-e2e_build
-e2e_fetch_inputs
 
 # the images the probe and the fixtures run, pulled once on the host and loaded into the nodes, so the nodes never pull them
 # public.ecr.aws answers 429 to anonymous pulls from shared addresses such as GitHub's runners, so each pull is tried again with a growing pause
@@ -75,30 +101,6 @@ pull_image() {
   say "WARNING: couldnt pull $1, the nodes pull it themselves"
 }
 for image in "${kind_images[@]}"; do pull_image "$image"; done
-
-started=$(date +%s)
-# cleanup takes the exit status of the run, unpauses the control plane, snapshots and deletes the cluster, then exits with that status
-cleanup() {
-  local rc=$?
-  rc=$(e2e_rc "$rc")
-  e2e_cleanup_begins
-  docker unpause "$name-control-plane" >/dev/null 2>&1 || true
-  if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
-  # checking if a restore run failed with its target up, if so the target's diagnostics are written too
-  if ((rc != 0)) && [[ -n $restore_up ]]; then e2e_ctx=$restore_context diag_dump restore-target; fi
-  e2e_min_uptime
-  e2e_snapshot
-  kind delete cluster --name "$name" >/dev/null 2>&1 || say "WARNING: kind cluster $name was not deleted"
-  # checking if the run made a restore target, if so its create is waited out and the cluster deleted too
-  if [[ -n ${E2E_RESTORE:-} ]]; then
-    [[ -z $restore_pid ]] || wait "$restore_pid" 2>/dev/null
-    kind delete cluster --name "$restore_name" >/dev/null 2>&1 || say "WARNING: kind cluster $restore_name was not deleted"
-  fi
-  say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep"
-  rm -rf "$work"
-  exit "$rc"
-}
-e2e_traps cleanup
 
 say "creating kind cluster $name, one control plane and one worker"
 kind_config=$work/kind.yaml
@@ -157,9 +159,7 @@ fi
 # a library local that hid either would label the ServiceAccount wrongly, which the check below catches
 # on a fixture run its namespace is the run's, renamed and labeled by fx_render
 identity() {
-  local render=(cat)
-  [[ -z ${E2E_FIXTURE_RUN:-} ]] || render=(fx_render -)
-  "${render[@]}" <<YAML | kc apply -f - >/dev/null
+  if [[ -z ${E2E_FIXTURE_RUN:-} ]]; then cat; else fx_render -; fi <<YAML | kc apply -f - >/dev/null
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -195,11 +195,11 @@ check "the snapshot holds the External Secrets Operator release" grep -q 'extern
 fixture_checks() {
   local ns
   check "the fixtures' namespaces are the run's" kubectl --context "$context" get namespace "$(e2e_ns sd-apps)" "$(e2e_ns sd-imperative)" "$(e2e_ns sd-helm)"
-  check "no fixture namespace has its plain name" test -z "$(kubectl --context "$context" get namespaces -o name | grep -E '^namespace/sd-(apps|ssa|imperative|flux|argo|helm|identity)$')"
+  check "no fixture namespace has its plain name" e2e_none_left '^namespace/sd-(apps|ssa|imperative|flux|argo|helm|identity)$' kubectl --context "$context" get namespaces -o name
   check "the namespaces of the run carry its label" test "$(kubectl --context "$context" get namespace "$(e2e_ns sd-apps)" -o jsonpath='{.metadata.labels.setdrift\.io/e2e-run}')" = "$E2E_FIXTURE_RUN"
   check "the run's cluster-wide objects carry its label" test "$(kubectl --context "$context" get clusterrole sd-reader -o jsonpath='{.metadata.labels.setdrift\.io/e2e-run}')" = "$E2E_FIXTURE_RUN"
   check "Argo CD, which the stand-in runs, was left alone" grep -qx "Argo CD" "$e2e_keep/skipped.txt"
-  check "the stand-in's argocd namespace has no object of the run" test -z "$(kubectl --context "$context" -n argocd get all,configmaps -l "$fx_label" -o name)"
+  check "the stand-in's argocd namespace has no object of the run" e2e_none_left '' kubectl --context "$context" -n argocd get all,configmaps -l "$fx_label" -o name
   phase cleanup fx_clean_cluster "$rec"
   check "nothing of the run is left" e2e_wait_until 300 "nothing of the run left" fx_cluster_clean "$rec"
   for ns in argocd setdrift; do

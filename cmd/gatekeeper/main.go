@@ -21,6 +21,7 @@ import (
 
 	"github.com/spf13/pflag"
 
+	"setdrift.io/setdrift-engine/internal/errclass"
 	"setdrift.io/setdrift-engine/internal/gatekeeper"
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/internal/memlimit"
@@ -95,7 +96,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, o, log); err != nil {
-		log.Error("stopped", "error", err.Error())
+		log.Error("stopped", "error", errclass.Replace(err, errclass.Network))
 		os.Exit(1)
 	}
 }
@@ -139,6 +140,20 @@ func byteSize(s string) (int64, error) {
 		return int64(n * u.bytes), nil
 	}
 	return 0, fmt.Errorf("%q isn't a size like 200Mi or 1Gi", s)
+}
+
+// stopWithin is how long stopping waits for requests in flight, inside Kubernetes' default grace period of 30 seconds
+const stopWithin = 20 * time.Second
+
+// stop shuts the servers down, waiting up to within for what theyre serving, then closes whats left
+func stop(within time.Duration, servers ...*http.Server) {
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	for _, srv := range servers {
+		if err := srv.Shutdown(ctx); err != nil {
+			_ = srv.Close()
+		}
+	}
 }
 
 // run takes the flags and runs the gatekeeper until ctx ends
@@ -187,11 +202,14 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	canary := &http.Server{Addr: o.canary, Handler: gatekeeper.Canary(), ReadHeaderTimeout: 10 * time.Second}
 	for _, srv := range []*http.Server{submit, canary} {
 		go func() { errs <- srv.ListenAndServe() }()
-		defer func() { _ = srv.Close() }()
 	}
+	// letting a snapshot already being forwarded finish, within the pod's 30 second grace period
+	defer stop(stopWithin, submit, canary)
 	log.Info("started", "version", version.Version, "contract", contract.ContractVersion, "ingest", in.URL, "lockedDown", g.Locked() != nil)
 	tick := time.NewTicker(max(o.healthInterval, time.Second))
 	defer tick.Stop()
+	// the first tick now, after listening so a slow ingest never delays readiness, the cluster shows as back at once
+	g.Tick(ctx)
 	for {
 		select {
 		case <-ctx.Done():

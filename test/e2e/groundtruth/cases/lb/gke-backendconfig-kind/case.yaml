@@ -1,0 +1,33 @@
+# GKE's BackendConfig, no controller on AKS or EKS serves its kind, whichever is chosen
+id: lb/gke-backendconfig-kind
+phase: "1"
+covers:
+  - LB13
+  - PK1
+  - gke/markers/apiGroupSuffixes
+  - decision/object
+  - keys/gke/api-group/cloud.google.com
+source: {cloud: gcp, manifest: source.yaml, object: backendconfig/shop}
+probe: kind-served
+reads:
+  source:
+    - "the cluster's answer to a server-side dry run of the manifest, kubectl apply --dry-run=server"
+  target:
+    - "whether the target cluster serves the translated kind, a server-side dry run of the translation"
+expect:
+  source: {served: "true"}
+  options:
+    keep-source: {served: "false"}
+    leave-out: {served: "false"}
+  evidence:
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/how-to/ingress-configuration read 2026-12-29"
+    - "kubernetes/apimachinery@v0.38.0 pkg/api/meta/errors.go:114-118"
+translate:
+  targets: [aks, eks/standard]
+  args: ["--mode", match]
+  decisions:
+    "object/BackendConfig/{ns}/shop": [keep-source, leave-out]
+meaning: expected
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

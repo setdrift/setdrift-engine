@@ -1,0 +1,32 @@
+# the LBC's scheme key on a GKE Ingress, GKE ignores it, so a translation to EKS must not make the ALB internal
+id: ingress/gke-foreign-alb-key
+phase: "1b"
+covers:
+  - IN5
+  - PK3
+  - gke/markers/ingressClassAnnotations
+  - keys/gke/ingress-class/gce
+source: {cloud: gcp, manifest: source.yaml, object: ingress/shop}
+probe: ingress-exposure
+reads:
+  source:
+    - "the Ingress's forwarding rule, once GKE names it on the Ingress, gcloud compute forwarding-rules list (its scheme and address)"
+  target:
+    - "the translated Ingress's load balancer on each target, read the same way, ALB scheme or forwarding rule scheme"
+expect:
+  source: {exposure: external, controller: ingress-gce}
+  evidence:
+    - "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/ingress read 2026-12-29"
+    - "kubernetes/ingress-gce@v1.44.3 pkg/annotations/ingress.go:63-65"
+translate:
+  targets: [eks/standard]
+  targetNeeds:
+    eks/standard: [lbc]
+  args: ["--mode", match]
+  # the case answers what translate asks as its source shows it, so no default decides for the case with nobody choosing
+  answers:
+    "ingress-exposure/{ns}/shop": external
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

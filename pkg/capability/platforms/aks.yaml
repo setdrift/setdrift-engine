@@ -98,6 +98,7 @@ translate:
       parameter: skuName
       values: [Standard_LRS]
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: Standard_LRS}}
+      bySize: {Standard_LRS: "Standard HDD goes by disk size, up to 500 IOPS and 60 MB/s to 4 TiB, up to 2,000 and 500 MB/s from 16 TiB"}
     - tier: general-ssd
       provisioners: [disk.csi.azure.com, kubernetes.io/azure-disk]
       parameter: skuName
@@ -112,8 +113,21 @@ translate:
       nonZonal: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}
       # Premium SSD v2's rates, 500 IOPS a GiB and 0.25 MB/s a set IOPS, apply only "After 6 GiB", a disk of 6 GiB or less takes only its 3,000 IOPS and 125 MB/s baseline, rateAboveGi
       # https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssd-v2-performance read 2026-12-29
-      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25, rateAboveGi: 6}
+      performance: &v2 {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25, rateAboveGi: 6, perIOPS: [{rate: 0.25, max: 2000}]}
+      # where a region takes nonzonal disks on nonzonal VMs, the first attach starts a background copy that aligns the disk with the VM's zone, up to 24 hours, and an attach during it might fail,
+      # https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#additional-limitations-for-nonzonal-disks-in-regions-with-availability-zones read 2026-12-30
+      attach: &v2Attach "in most regions with availability zones, Premium SSD v2 disks attach only to nodes in a zone, so a node pool made without zones there can't attach them, and their claims hang at attach. Where a region takes them on nodes without zones, Azure copies each disk to the node's zone in the background for up to 24 hours, and moving the claim's Pod to another node during that copy can fail its attach until the copy ends"
+      # the P and E tiers of https://learn.microsoft.com/azure/virtual-machines/disks-types read 2026-12-30, a class with no skuName is Standard SSD
+      bySize:
+        StandardSSD_LRS: &e "Standard SSD goes by disk size, up to 500 IOPS and 100 MB/s to 4 TiB, up to 2,000 and 400 MB/s from 8 TiB, 6,000 and 750 MB/s at 32 TiB"
+        StandardSSD_ZRS: *e
+        "": *e
+        Premium_LRS: &p "Premium SSD goes by disk size, P10 (128 GiB) 500 IOPS and 100 MB/s, P15 1,100 and 125, P20 (512 GiB) 2,300 and 150, P30 (1 TiB) 5,000 and 200, up to P80 20,000 and 900 MB/s"
+        Premium_ZRS: *p
       zoneRedundant: [StandardSSD_ZRS, Premium_ZRS]
+      # no redundant class: zone-redundant storage (ZRS) keeps a disk in three zones, but only "in all regions that have availability zone support", https://learn.microsoft.com/azure/virtual-machines/disks-redundancy read 2026-12-29, and translate doesn't know the target's region
+      # Standard SSD ZRS and Premium SSD ZRS also set performance by size only, below Premium SSD v2's 3,000 IOPS and 125 MB/s on small disks, so source-floor asks about the zones, and multi-az names ZRS as the way by hand
+      zoneByHand: "write the class with skuName StandardSSD_ZRS or Premium_ZRS yourself, only where the target's region has availability zones, since ZRS disks aren't offered elsewhere and their claims would stay Pending. ZRS disks set their performance by size, so check a small disk gets the IOPS and throughput the workload needs"
       shape: [cachingMode]
       # the node's cache for the disk, from the Azure Disk CSI driver's parameters (2026), None turns it off, Premium SSD v2 and Ultra Disk take only None
       hostCache: cachingMode
@@ -125,14 +139,13 @@ translate:
       # no AKS class reads as premium, another platform's provisioned-IOPS disks are written as Premium SSD v2, or Ultra Disk above its maximum
       values: []
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: "3000", DiskMBpsReadWrite: "125"}}
-      # in most regions with zones Premium SSD v2 attaches only to VMs in a zone, so without zones in the target profile it's Premium SSD, whose performance is its size's
-      # https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#premium-ssd-v2-limitations read 2026-12-29
       nonZonal: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}
-      # Premium SSD v2's rates, 500 IOPS a GiB and 0.25 MB/s a set IOPS, apply only "After 6 GiB", a disk of 6 GiB or less takes only its 3,000 IOPS and 125 MB/s baseline, rateAboveGi
-      # https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssd-v2-performance read 2026-12-29
-      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25, rateAboveGi: 6}
+      performance: *v2
+      attach: *v2Attach
       promoteAbove: 80000
       promote: extreme
+      # no redundant class: Premium SSD v2 has no ZRS, "ZRS for managed disks isn't supported with Premium SSD v2 managed disks or Ultra Disks", https://learn.microsoft.com/azure/virtual-machines/disks-redundancy read 2026-12-29, and Premium SSD ZRS sets performance by size only, so source-floor asks about the zones
+      zoneByHand: "write the class with skuName Premium_ZRS yourself, only where the target's region has availability zones, since ZRS disks aren't offered elsewhere and their claims would stay Pending. Premium SSD ZRS sets its performance by size, unlike Premium SSD v2, so check the disk size gives the IOPS and throughput the workload needs"
     - tier: extreme
       provisioners: [disk.csi.azure.com]
       parameter: skuName
@@ -148,9 +161,13 @@ translate:
       # Ultra Disk takes 4 GiB to 64 TiB, 100 IOPS at least and 1,000 a GiB at most, 400,000 in all, and 0.25 MB/s a provisioned IOPS, 10,000 at most, so a claim under 4 GiB gets Premium SSD v2
       # https://learn.microsoft.com/azure/virtual-machines/disks-types#ultra-disks read 2026-12-29
       # a class that sets neither gets the driver's defaults, 500 IOPS and 100 MB/s, https://learn.microsoft.com/azure/aks/create-volume-azure-disk#storage-class-parameters-for-dynamic-pvs-with-azure-disks read 2026-12-29
-      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 400000, maxThroughput: 10000, baseIOPS: 500, baseThroughput: 100, maxIOPSPerGi: 1000, minIOPS: 100, maxThroughputPerIOPS: 0.25}
+      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 400000, maxThroughput: 10000, baseIOPS: 500, baseThroughput: 100, maxIOPSPerGi: 1000, minIOPS: 100, maxThroughputPerIOPS: 0.25, perIOPS: [{rate: 0.25, max: 10000}]}
       minSizeGi: 4
       fallback: premium-ssd
+      # Ultra Disk needs a node pool made with --enable-ultra-ssd, in availability zones, on VM series that take it, and that pool pays a reservation charge per vCPU while no Ultra Disk is attached,
+      # https://learn.microsoft.com/azure/aks/use-ultra-disks and https://learn.microsoft.com/azure/virtual-machines/disks-types read 2026-12-30
+      needs: "Ultra Disk attaches only to nodes of a node pool made with --enable-ultra-ssd, in availability zones, on VM series that take it, and a node pool can't turn it on once made, so its claims hang at attach on other nodes"
+      cost: "Ultra Disk bills by its size, IOPS and throughput, and a node pool with Ultra Disk on pays a reservation charge per vCPU for each node with none attached"
     - tier: shared-file
       provisioners: [file.csi.azure.com, kubernetes.io/azure-file]
       default: true
@@ -170,15 +187,27 @@ translate:
       setup: "set up an Azure storage account for the shares, file.csi.azure.com makes one when the class names none"
   # the class --mode target-defaults writes: managed-csi, Standard SSD, the same disks as the class AKS marks default, named default
   # seen on AKS Standard and Automatic clusters (2026-12-28), default is the one marked storageclass.kubernetes.io/is-default-class
-  defaultClass: {name: managed-csi, marked: default, tier: general-ssd, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
-  # the classes every AKS cluster comes with, from its storage docs (2026), claims name them without shipping them
+  # Standard SSD up to 4 TiB gets 500 IOPS and 100 MB/s, https://learn.microsoft.com/azure/virtual-machines/disks-types read 2026-12-30
+  defaultClass: {name: managed-csi, marked: default, tier: general-ssd, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}, performance: {baseIOPS: 500, baseThroughput: 100, throughputDecimal: true}}
+  # the classes every AKS cluster comes with, claims name them without shipping them
+  # managed-csi "Uses Azure Standard SSD locally redundant storage (LRS)", managed-csi-premium "Uses Azure Premium locally redundant storage (LRS)", and "The default class will be the same as managed-csi",
+  # and on clusters "deployed across multiple availability zones" from Kubernetes 1.29 they use Standard SSD and Premium zone-redundant storage (ZRS), https://learn.microsoft.com/en-us/azure/aks/concepts-storage read 2026-12-29
+  # create-volume-azure-disk says "across one or multiple availability zones", so a source in one zone counts as zoned too, and a zone count or version not read is asked about
+  # the disk classes bind on WaitForFirstConsumer, "The default storage classes use volumeBindingMode: WaitForFirstConsumer", https://learn.microsoft.com/en-us/azure/aks/create-volume-azure-disk read 2026-12-29
+  # and expand, managed-csi "configures the persistent volumes to be expandable" and managed-csi-premium "allows for persistent volumes to be expanded", concepts-storage above
+  # managed-csi-premium-v2 "provisions a Premium SSD v2 Azure Disk", from 1.35, as LRS on every cluster, "excluding managed-csi-premium-v2, which provisions LRS disks", create-volume-azure-disk above
+  # the Azure Files classes are file.csi.azure.com's, on HDD (azurefile-csi) and SSD (azurefile-csi-premium) storage, and expand, https://learn.microsoft.com/en-us/azure/aks/create-volume-azure-files read 2026-12-29
+  # their SKU names and redundancy aren't documented, so they guard their names only, and a claim or class by them is asked about
+  # storage/aks-builtin-class-fields in test/e2e/groundtruth reads them on the fixtures
+  # azureblob-nfs-premium and azureblob-fuse-premium aren't listed, AKS has them only with the Blob CSI driver on
   builtinClasses:
-    - {name: managed-csi, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
-    # default is the same as managed-csi, from AKS's storage docs (2026), and other platforms name classes default too, so its only read as AKS's from an AKS source
-    - {name: default, onCluster: true, sourceOnly: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
-    - {name: managed-csi-premium, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}}
-    - {name: azurefile-csi, onCluster: true, class: {provisioner: file.csi.azure.com, parameters: {skuName: Standard_LRS}}}
-    - {name: azurefile-csi-premium, onCluster: true, class: {provisioner: file.csi.azure.com, parameters: {skuName: Premium_LRS}}}
+    - {name: managed-csi, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}, zoned: {from: "1.29", class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_ZRS}}}, volumeBindingMode: WaitForFirstConsumer, allowVolumeExpansion: true}
+    # other platforms name classes default too, so its only read as AKS's from an AKS source
+    - {name: default, onCluster: true, sourceOnly: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}, zoned: {from: "1.29", class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_ZRS}}}, volumeBindingMode: WaitForFirstConsumer, allowVolumeExpansion: true}
+    - {name: managed-csi-premium, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}, zoned: {from: "1.29", class: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_ZRS}}}, volumeBindingMode: WaitForFirstConsumer, allowVolumeExpansion: true}
+    - {name: managed-csi-premium-v2, onCluster: true, since: "1.35", class: {provisioner: disk.csi.azure.com, parameters: {skuName: PremiumV2_LRS}}, volumeBindingMode: WaitForFirstConsumer}
+    - {name: azurefile-csi, onCluster: true, class: {provisioner: file.csi.azure.com}, allowVolumeExpansion: true}
+    - {name: azurefile-csi-premium, onCluster: true, class: {provisioner: file.csi.azure.com}, allowVolumeExpansion: true}
   # the cluster's ranges, from the AKS docs (2026): with Azure CNI Overlay each node gets a /24 of the pod range, the Service range must be smaller than a /12
   network:
     pods: {maxPrefix: 24}

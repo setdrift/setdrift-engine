@@ -19,6 +19,8 @@ platform=${E2E_PLATFORM:-eks}
 # sourcing e2e-lib.sh for retry, kc, the gates and diag_dump
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 120
 # shellcheck source=fixture-lib.sh
 source "$here/fixture-lib.sh"
 e2e_ctx=$context
@@ -36,7 +38,7 @@ on_exit() {
   ((rc == 0)) || diag_dump populate
   exit "$rc"
 }
-trap on_exit EXIT
+e2e_traps on_exit
 
 # tool takes a name, a namespace and its CRDs, and succeeds when the run may install it, always off a fixture run
 # on a fixture run a tool the fixture already runs is skipped, and named in skipped.txt of the run's folder
@@ -154,6 +156,10 @@ apply_fixture "$here/fixtures/10-cluster.yaml"
 # waiting for the CRDs from 10-cluster.yaml before the objects that use them
 e2e_wait_until 60 "the fixture CRDs established" crds_established widgets.example.com buckets.s3.services.k8s.aws
 apply_fixture "$here/fixtures/20-apps.yaml"
+# on an EKS fixture run, waiting for the run's claims to be bound, so their volumes are made and the cleanup's volume delete and sweep run on them
+if [[ $platform == eks && -n ${E2E_FIXTURE_RUN:-} ]]; then
+  e2e_wait_until 600 "the claims of run $E2E_FIXTURE_RUN bound" e2e_claims_bound "$context" "$(e2e_ns sd-apps)" scratch data-db-0
+fi
 # checking if the platform has its own objects, kind has none
 # on EKS the NLB's class is the one the cluster serves, see e2e_eks_nlb_class in e2e-lib.sh, so the cloud builds it and a fixture run's sweep has a load balancer to find
 if [[ $platform == eks ]]; then

@@ -1,0 +1,22 @@
+id: lb/finalizer-foreign-azure
+phase: "1"
+covers: [PK2, aks/markers/finalizerPrefixes]
+source: {cloud: gcp, manifest: source.yaml, object: configmap/shop}
+probe: finalizer
+reads:
+  source:
+    - "whether the object stays 30 seconds after it is deleted, kubectl get"
+  target:
+    - "whether the translated object stays 30 seconds after it is deleted on each target, kubectl get"
+expect:
+  source: {stuck: "true"}
+  target: {stuck: "false"}
+  evidence:
+    - "https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/ read 2026-12-29"
+translate:
+  targets: [eks/standard]
+  args: ["--mode", match]
+meaning: expected
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

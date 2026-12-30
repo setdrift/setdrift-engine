@@ -34,6 +34,16 @@ split_until() {
     sleep 5
   done
 }
+# split_volumes prints the PersistentVolumes bound to a claim in the install's namespace
+split_volumes() { sk get pv -o jsonpath="{range .items[?(@.spec.claimRef.namespace==\"$split_ns\")]}{.metadata.name}{\"\\n\"}{end}"; }
+# split_remove uninstalls the install and deletes its claim, and fails when a volume of its claim is still there after 5 minutes,
+# or the volumes cant be read, a failed read is never read as none left
+split_remove() {
+  say "split: removing the install and its claim, so no disk outlives the cluster"
+  helm --kube-context "$context" uninstall $split_release -n $split_ns --wait >/dev/null 2>&1 || true
+  sk -n $split_ns delete pvc --all --wait=true >/dev/null 2>&1 || true
+  split_until 300 e2e_none_left '' split_volumes || { say "split: a volume of the install's claim is still there, or the volumes couldn't be read"; return 1; }
+}
 split_state() { sk get --raw "/api/v1/namespaces/$split_ins/services/http:ingest:8081/proxy/state" | jq -r "$1"; }
 split_snapshots() { split_state '.snapshots | length'; }
 split_more() { [ "$(split_snapshots)" -gt "$1" ]; }
@@ -71,7 +81,7 @@ split_all_connect() {
 # split_load takes a pod and copies splittest into it, then tells the pod's shell to run it
 split_load() {
   local pod=$1 ns=$2
-  split_until 300 sh -c "kubectl --context '$context' -n $ns get pod $pod -o jsonpath='{.status.phase}' | grep -q Running"
+  split_until 300 sh -c "kubectl --context '$context' --request-timeout=60s -n $ns get pod $pod -o jsonpath='{.status.phase}' | grep -q Running"
   sk -n "$ns" cp "$split_work/splittest" "$pod:/opt/t/splittest" -c splittest >/dev/null
   sk -n "$ns" exec "$pod" -c splittest -- sh -c 'chmod +x /opt/t/splittest && touch /opt/t/ready'
 }
@@ -122,7 +132,7 @@ $(split_container "$args")
 $(if $token; then echo "          - serviceAccountToken: {audience: setdrift-gatekeeper, expirationSeconds: 600, path: token}"; else echo "          - downwardAPI: {items: [{path: none, fieldRef: {fieldPath: metadata.name}}]}"; fi)
 YAML
   split_load "$pod" $split_ns
-  split_until 120 sh -c "kubectl --context '$context' -n $split_ns get pod $pod -o jsonpath='{.status.phase}' | grep -Eq 'Succeeded|Failed'" || true
+  split_until 120 sh -c "kubectl --context '$context' --request-timeout=60s -n $split_ns get pod $pod -o jsonpath='{.status.phase}' | grep -Eq 'Succeeded|Failed'" || true
   sk -n $split_ns logs "$pod" -c splittest
   sk -n $split_ns delete pod "$pod" --wait=false >/dev/null
 }
@@ -150,9 +160,9 @@ split_upgrade() {
       ;;
     gke) gcloud container clusters upgrade "$name" --project "$project" --zone "$zone" --master --cluster-version "$to" --quiet >/dev/null ;;
     eks)
-      command aws --region "${E2E_REGION:-us-east-2}" eks update-cluster-version --name "$E2E_CLUSTER" --kubernetes-version "$to" >/dev/null
+      e2e_timed aws --region "${E2E_REGION:-us-east-2}" eks update-cluster-version --name "$E2E_CLUSTER" --kubernetes-version "$to" >/dev/null
       sleep 60
-      command aws --region "${E2E_REGION:-us-east-2}" eks wait cluster-active --name "$E2E_CLUSTER"
+      E2E_CLI_DEADLINE=3600 e2e_timed aws --region "${E2E_REGION:-us-east-2}" eks wait cluster-active --name "$E2E_CLUSTER"
       ;;
   esac
 }
@@ -262,19 +272,19 @@ YAML
   # where no pod carries k8s-app=kube-dns (EKS Auto Mode answers DNS on each node), the chart's DNS rule names the cluster's DNS address, with no policy of the customer's
   if [ -z "$(sk -n kube-system get pod -l k8s-app=kube-dns -o name)" ]; then
     say "split: no pod in kube-system has k8s-app=kube-dns, so DNS rides the chart's rule for $dns_ip"
-    check "split: the gatekeeper's DNS rule names $dns_ip" sh -c "kubectl --context '$context' -n $split_ns get networkpolicy $split_gk -o json | jq -e --arg c '$dns_ip/32' '[.spec.egress[0].to[].ipBlock.cidr // empty] | index(\$c) != null' >/dev/null"
+    check "split: the gatekeeper's DNS rule names $dns_ip" sh -c "kubectl --context '$context' --request-timeout=60s -n $split_ns get networkpolicy $split_gk -o json | jq -e --arg c '$dns_ip/32' '[.spec.egress[0].to[].ipBlock.cidr // empty] | index(\$c) != null' >/dev/null"
   fi
 
   say "split: 1. the Guarded install on $distribution"
   check "split: the collector runs" split_until 400 split_running
-  check "split: the collector's log says its NetworkPolicy is enforced" sh -c "kubectl --context '$context' -n $split_ns logs deploy/$split_release | grep -q 'NetworkPolicy is enforced'"
+  check "split: the collector's log says its NetworkPolicy is enforced" sh -c "kubectl --context '$context' --request-timeout=60s -n $split_ns logs deploy/$split_release | grep -q 'NetworkPolicy is enforced'"
   check "split: the gatekeeper is ready" split_until 300 split_gk_ready
   check "split: ingest has a snapshot, so the gatekeeper took the collector's token by the published keys" split_until 300 split_more 0
   sk create ns shop >/dev/null
   sk -n shop create configmap web --from-literal=color=teal >/dev/null
   check "split: a change in the cluster brings a second snapshot" split_until 180 split_more 1
   check "split: the gatekeeper enrolled once" test "$(split_state .enrolls)" = 1
-  check "split: ingest's health says the topology is split" split_until 60 sh -c "[ \"\$(kubectl --context '$context' get --raw /api/v1/namespaces/$split_ins/services/http:ingest:8081/proxy/state | jq -r .health.topology)\" = split ]"
+  check "split: ingest's health says the topology is split" split_until 60 sh -c "[ \"\$(kubectl --context '$context' --request-timeout=60s get --raw /api/v1/namespaces/$split_ins/services/http:ingest:8081/proxy/state | jq -r .health.topology)\" = split ]"
   check "split: no snapshot holds a Secret" test "$(split_state '[.snapshots[].secrets] | add')" = 0
   check "split: the snapshots are the collector's, hundreds of objects" test "$(split_state '.snapshots[0].objects > 50')" = true
 
@@ -300,8 +310,8 @@ YAML
   check "split: the gatekeeper is still ready" split_gk_ready
 
   say "split: 4. a planted credential, posted as the collector"
-  # AWS's documented example key id, put together here so no file holds it
-  PLANTED="AKIA""IOSFODNN7""EXAMPLE"
+  # an AWS access key id that is no one's, put together here so no file holds it, AWS's documented example isnt a credential
+  PLANTED="AKIA""SHOPDEMO7""KEY2345"
   out=$(split_crafted post credential)
   id=$(awk '/^RESULT 423/ {print $3}' <<<"$out")
   PLANTED=""
@@ -336,16 +346,13 @@ YAML
       check "split: after the upgrade the collector still reads the cluster and a snapshot arrives" split_until 600 split_more "$before"
       check "split: still one enrollment" test "$(split_state .enrolls)" = 1
       check "split: the signing keys still verify the collector's token (no 401 in the gatekeeper's log since the upgrade)" \
-        sh -c "! kubectl --context '$context' -n $split_ns logs $(split_gk_pod) --since=20m | grep -q \"isn't the collector's\""
+        sh -c "! kubectl --context '$context' --request-timeout=60s -n $split_ns logs $(split_gk_pod) --since=20m | grep -q \"isn't the collector's\""
     else
       check "split: the control plane upgraded" false
     fi
   fi
 
-  say "split: removing the install and its claim, so no disk outlives the cluster"
-  helm --kube-context "$context" uninstall $split_release -n $split_ns --wait >/dev/null 2>&1 || true
-  sk -n $split_ns delete pvc --all --wait=true >/dev/null 2>&1 || true
-  split_until 300 sh -c "[ -z \"\$(kubectl --context '$context' get pv -o name)\" ]" || say "split: a PersistentVolume is still there"
+  check "split: the install and its claim removed, so no disk outlives the cluster" split_remove
   say "split: $checks_ok passed, $fails failed, $(( ($(date +%s) - started) / 60 )) minutes"
   rm -rf "$split_work"
   [ "$fails" = 0 ]

@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/binary"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,11 +20,11 @@ import (
 // check that an export this version wrote scans clean, the golden secrets case has a credential in a ConfigMap already replaced
 func TestSnapshotScanCleanExport(t *testing.T) {
 	_, stderr, err := runCmd(t, "snapshot", "scan", "../../testdata/corpus/secrets/expected")
-	// checking if it found nothing and said so
+	// checking if it found nothing and said so, the export's README.md and RESTORE.md are skipped, so it speaks for what was read only
 	if err != nil {
 		t.Fatalf("scan: %v, stderr %s", err, stderr)
 	}
-	if !strings.Contains(stderr, "no value looks like a credential") {
+	if !strings.Contains(stderr, "nothing found in what was read. 2 paths skipped") || strings.Contains(stderr, "no value looks like a credential") {
 		t.Errorf("stderr = %q", stderr)
 	}
 }
@@ -143,7 +144,7 @@ func TestSnapshotScanUnparseableAlone(t *testing.T) {
 // check that a file that doesnt parse is still read line by line as text, so a credential in it is listed by line and key, never the value
 func TestSnapshotScanUnparseableFindsValues(t *testing.T) {
 	dir := t.TempDir()
-	body := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n  aws: AKIAIOSFODNN7EXAMPLE\n  password: Hunter2Hunter2\n  level: [info\n" +
+	body := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n  aws: AKIA" + "SHOPDEMO7KEY2345\n  password: Hunter2Hunter2\n  level: [info\n" +
 		"spec:\n  containers:\n  - name: api\n    env:\n    - name: PGPASSWORD\n      value: Hunter2Hunter2\n    - {name: DB_PASS, value: Hunter2Hunter2}\n"
 	if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -164,7 +165,7 @@ func TestSnapshotScanUnparseableFindsValues(t *testing.T) {
 	if !strings.Contains(stderr, "0 files scanned, 5 values look like credentials, 2 paths weren't scanned") {
 		t.Errorf("stderr = %q", stderr)
 	}
-	for _, v := range []string{"AKIAIOSFODNN7EXAMPLE", "Hunter2", "ghp_"} {
+	for _, v := range []string{"AKIA" + "SHOPDEMO7KEY2345", "Hunter2", "ghp_"} {
 		if strings.Contains(stdout+stderr+err.Error(), v) {
 			t.Errorf("the output holds %q", v)
 		}
@@ -202,7 +203,7 @@ func TestSnapshotScanGoodAndBroken(t *testing.T) {
 	for name, body := range map[string]string{
 		"clean.yaml":    "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: clean, namespace: shop}\ndata:\n  level: info\n",
 		"hit.yaml":      "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hit, namespace: shop}\ndata:\n  app.env: DB_PASS=Hunter2Hunter2\n",
-		"broken.yaml":   "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: broken\ndata:\n  key: AKIAIOSFODNN7EXAMPLE\n",
+		"broken.yaml":   "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: broken\ndata:\n  key: AKIA" + "SHOPDEMO7KEY2345\n",
 		"empty-ish.yml": "kind: [\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
@@ -226,7 +227,7 @@ func TestSnapshotScanGoodAndBroken(t *testing.T) {
 	if !strings.Contains(stderr, "2 files scanned, 2 values look like credentials, 2 paths weren't scanned") {
 		t.Errorf("stderr = %q", stderr)
 	}
-	if strings.Contains(stdout+stderr+err.Error(), "Hunter2") || strings.Contains(stdout+stderr+err.Error(), "AKIAIOSFODNN7EXAMPLE") {
+	if strings.Contains(stdout+stderr+err.Error(), "Hunter2") || strings.Contains(stdout+stderr+err.Error(), "AKIA"+"SHOPDEMO7KEY2345") {
 		t.Error("the output holds a value")
 	}
 }
@@ -534,12 +535,12 @@ func TestSnapshotScanSnapshotDuplicateKey(t *testing.T) {
 		"json":     `{"schemaVersion":"` + snapshot.SchemaVersion + `","resources":[{"kind":"ConfigMap","manifest":` + dup + `}]}`,
 		"protobuf": pbFile(t, bin, false),
 	} {
-		_, err := scanFails(t, name, "old.pb", body, "password")
+		_, err := scanFails(t, name, "old.pb", body)
 		if err != nil && !strings.Contains(err.Error(), "has a key its mapping already has") {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
-	_, err := scanFails(t, "zstd", "old.pb.zst", pbFile(t, bin, true), "password")
+	_, err := scanFails(t, "zstd", "old.pb.zst", pbFile(t, bin, true))
 	if err != nil && !strings.Contains(err.Error(), "resource 1's manifest, line 1 has a key its mapping already has") {
 		t.Errorf("zstd: err = %v", err)
 	}
@@ -547,10 +548,10 @@ func TestSnapshotScanSnapshotDuplicateKey(t *testing.T) {
 
 // check that the values of a .pb outside its manifests are scanned, findings and cluster strings, in the JSON and in protobuf
 func TestSnapshotScanSnapshotOutsideManifests(t *testing.T) {
-	msg := "password=Hunter2Hunter2 AKIAIOSFODNN7EXAMPLE"
+	msg := "password=Hunter2Hunter2 AKIA" + "SHOPDEMO7KEY2345"
 	bin := &snapshotv1alpha1.Snapshot{
 		Findings: []*snapshotv1alpha1.Finding{{Code: "X", Message: msg}},
-		Cluster:  &snapshotv1alpha1.Cluster{Name: "AKIAIOSFODNN7EXAMPLE"},
+		Cluster:  &snapshotv1alpha1.Cluster{Name: "AKIA" + "SHOPDEMO7KEY2345"},
 	}
 	for name, body := range map[string]string{
 		"json":     `{"schemaVersion":"` + snapshot.SchemaVersion + `","findings":[{"code":"X","message":"` + msg + `"}],"resources":[]}`,
@@ -857,7 +858,7 @@ func TestSnapshotScanCorpusProtobuf(t *testing.T) {
 }
 
 // fakeParts are made-up credentials and secret-looking names the scan tests use, none may be printed
-var fakeParts = []string{"Hunter2", "AKIAIOSFODNN7", "ghp_", "eyJ", "wJalr", "postgres://"}
+var fakeParts = []string{"Hunter2", "AKIASHOPDEMO7", "ghp_", "eyJ", "wJalr", "postgres://"}
 
 // noFake fails the test when the output holds any of fakeParts
 func noFake(t *testing.T, label string, out ...string) {
@@ -875,8 +876,8 @@ func TestSnapshotScanComments(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
 		"cm.yaml":   "# a ConfigMap\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\ndata:\n  # password: Hunter2Hunter2\n  host: db  # ghp_abcdefghijklmnopqrstuvwxyz0123456789\n",
-		"only.yaml": "# aws: AKIAIOSFODNN7EXAMPLE\n",
-		"run.sh":    "# AKIAIOSFODNN7EXAMPLE\nexport A=1\n",
+		"only.yaml": "# aws: AKIA" + "SHOPDEMO7KEY2345\n",
+		"run.sh":    "# AKIA" + "SHOPDEMO7KEY2345\nexport A=1\n",
 	})
 	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
 	wantExit1(t, "comments", err)
@@ -896,11 +897,11 @@ func TestSnapshotScanSecretNames(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
 		"keys.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\ndata:\n" +
-			"  \"eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" + ".eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0" + "." + "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U\": AKIAIOSFODNN7EXAMPLE\n" +
-			"  \"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\": AKIAIOSFODNN7EXAMPLE\n" +
-			"  \"https://admin:Hunter2Hunter2@db.example.com/x\": AKIAIOSFODNN7EXAMPLE\n",
+			"  \"eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" + ".eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0" + "." + "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U\": AKIA" + "SHOPDEMO7KEY2345\n" +
+			"  \"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\": AKIA" + "SHOPDEMO7KEY2345\n" +
+			"  \"https://admin:Hunter2Hunter2@db.example.com/x\": AKIA" + "SHOPDEMO7KEY2345\n",
 		"values.yaml": "creds:\n  \"postgres://admin:Hunter2Hunter2@db.example.com/app\": {password: Hunter2Hunter2}\n",
-		"names.yaml":  "kind: \"postgres://admin:Hunter2Hunter2@db/x\"\nmetadata:\n  name: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n  namespace: AKIAIOSFODNN7EXAMPLE\ndata:\n  password: Hunter2Hunter2\n",
+		"names.yaml":  "kind: \"postgres://admin:Hunter2Hunter2@db/x\"\nmetadata:\n  name: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n  namespace: AKIA" + "SHOPDEMO7KEY2345\ndata:\n  password: Hunter2Hunter2\n",
 	})
 	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
 	wantExit1(t, "names", err)
@@ -910,6 +911,213 @@ func TestSnapshotScanSecretNames(t *testing.T) {
 		}
 	}
 	noFake(t, "names", stdout, stderr)
+}
+
+// sparse takes a path and a size and makes a file of that size without writing it
+func sparse(t *testing.T, p string, size int64) {
+	t.Helper()
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// check that a file over its cap, 64 MiB for a manifest or text and 512 MiB for a snapshot, is listed as not scanned under a directory, fails --strict, and is an error named on its own
+func TestSnapshotScanTooBig(t *testing.T) {
+	underCeiling(t, 384, filesTooBig)
+}
+
+func filesTooBig(t *testing.T) {
+	// the caps are lowered so no file here is large
+	lowerCap(t, &textCap, 4<<20)
+	lowerCap(t, &snapshotCap, 8<<20)
+	dir := t.TempDir()
+	big := filepath.Join(dir, "dump.json")
+	sparse(t, big, textCap+1)
+	sparse(t, filepath.Join(dir, "old.pb"), snapshotCap+1)
+	if err := os.WriteFile(filepath.Join(dir, "list.yaml"), []byte("- a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	if err != nil || !strings.Contains(stderr, "dump.json (over 4 MiB)") || !strings.Contains(stderr, "old.pb (over 8 MiB)") {
+		t.Errorf("a directory: err = %v, stderr = %q", err, stderr)
+	}
+	var ee *exitError
+	if _, _, err := runCmd(t, "snapshot", "scan", "--strict", dir); !errors.As(err, &ee) || ee.code != 1 {
+		t.Errorf("--strict: err = %v, want exit status 1", err)
+	}
+	if _, _, err := runCmd(t, "snapshot", "scan", big); err == nil || !strings.Contains(err.Error(), "dump.json: is over 4 MiB, so it wasn't scanned, scan reads a file up to 8 MiB, and only text over 4 MiB") {
+		t.Errorf("named: err = %v", err)
+	}
+}
+
+// check that a YAML document over docCap isnt parsed and is listed, the file's other documents are scanned, a file of only that document is skipped whole, and so is a .pb of readable JSON over it
+// a snapshot's readable JSON, by its schema, is pointed to the .pb.zst, any other JSON isnt, even with a .pb or .pb.zst beside it, and --strict fails on each
+func TestSnapshotScanBigDocument(t *testing.T) {
+	heavy(t)
+	old := docCap
+	docCap = 1 << 20
+	t.Cleanup(func() { docCap = old })
+	dir := t.TempDir()
+	pad := strings.Repeat("a", 1<<20)
+	huge := "---\nkind: ConfigMap\ndata:\n  blob: " + pad + "\n"
+	writeFiles(t, dir, map[string]string{
+		"mixed.yaml": scanSecret + huge, "huge.yaml": huge, "snap.pb": "{" + strings.Repeat(" ", 1<<20) + "}",
+		"prod.json": `{"schemaVersion": "setdrift.snapshot.v1alpha2", "pad": "` + pad + `"}`,
+		"shop.json": `{"pad": "` + pad + `"}`, "shop.pb.zst": "", "acme.json": `{"pad": "` + pad + `"}`, "acme.pb": "",
+		"other.json": `{"pad": "` + pad + `"}`,
+	})
+	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
+	wantExit1(t, "mixed", err)
+	text := " is over 1 MiB, not parsed, only read line by line as text"
+	pbzst := text + ", scan its .pb.zst instead"
+	for _, want := range []string{
+		"mixed.yaml (document 2" + text + ")",
+		"huge.yaml (the document" + text + ")",
+		"snap.pb (the snapshot's readable JSON" + text + ")",
+		"prod.json (the document" + pbzst + ")",
+		"shop.json (the document" + text + ")",
+		"acme.json (the document" + text + ")",
+		"other.json (the document" + text + ")",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr is missing %q:\n%s", want, stderr)
+		}
+	}
+	if !strings.Contains(stdout, "data.DB_PASSWORD") {
+		t.Errorf("the mixed file's other document wasn't scanned: %q", stdout)
+	}
+	if strings.Count(stderr, "scan its .pb.zst") != 1 {
+		t.Errorf("the .pb.zst hint is for the snapshot's JSON only: %q", stderr)
+	}
+	// a directory of only skipped files, so --strict is what fails it
+	only := t.TempDir()
+	writeFiles(t, only, map[string]string{"other.json": `{"pad": "` + pad + `"}`, "list.yaml": "- a\n"})
+	if _, _, err := runCmd(t, "snapshot", "scan", only); err != nil {
+		t.Errorf("without --strict: err = %v", err)
+	}
+	var ee *exitError
+	if _, _, err := runCmd(t, "snapshot", "scan", "--strict", only); !errors.As(err, &ee) || ee.code != 1 {
+		t.Errorf("--strict: err = %v, want exit status 1", err)
+	}
+	for name, want := range map[string]string{
+		"mixed.yaml": "mixed.yaml: document 2" + text,
+		"huge.yaml":  "huge.yaml: the document" + text,
+		"prod.json":  "prod.json: the document" + pbzst,
+	} {
+		if _, _, err := runCmd(t, "snapshot", "scan", filepath.Join(dir, name)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("named %s: err = %v, want %q", name, err, want)
+		}
+	}
+}
+
+// endless is a reader that never ends, like a file written to faster than its read
+type endless struct{}
+
+func (endless) Read(b []byte) (int, error) {
+	for i := range b {
+		b[i] = 'a'
+	}
+	return len(b), nil
+}
+
+// untouched is a reader that fails the test if its read
+type untouched struct{ t *testing.T }
+
+func (u untouched) Read([]byte) (int, error) {
+	u.t.Error("read a file whose size was over the cap")
+	return 0, io.EOF
+}
+
+// check that the read stops one byte past the cap whatever the file's size said, so a file that grows while its read cant fill the memory
+func TestReadUpToGrowing(t *testing.T) {
+	underCeiling(t, 128, readUpToGrowing)
+}
+
+func readUpToGrowing(t *testing.T) {
+	// invoking readUpTo on a reader that never ends, its defined in snapshotscan.go
+	b, over, err := readUpTo(endless{}, 1<<10)
+	if err != nil || !over || len(b) != 1<<10+1 {
+		t.Errorf("got %d bytes, over %v, err %v, want the cap plus one and over", len(b), over, err)
+	}
+	b, over, err = readUpTo(strings.NewReader("kind: ConfigMap\n"), 1<<10)
+	if err != nil || over || string(b) != "kind: ConfigMap\n" {
+		t.Errorf("a small file: %q %v %v", b, over, err)
+	}
+}
+
+// check each of cappedRead's checks on its own, a size over the cap refuses before any read, and a file that grew past the cap after its size was read is refused by the read
+func TestCappedRead(t *testing.T) {
+	const max = 1 << 20
+	// invoking cappedRead with a size over the cap, its defined in snapshotscan.go
+	if b, why, err := cappedRead(untouched{t}, max+1, max); b != nil || why != "over 1 MiB" || err != nil {
+		t.Errorf("size over: %d bytes, %q, %v", len(b), why, err)
+	}
+	// a file whose size was read small, then grew past the cap before the read
+	p := filepath.Join(t.TempDir(), "cm.yaml")
+	if err := os.WriteFile(p, []byte("kind: ConfigMap\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(strings.Repeat("a", max+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, why, err := cappedRead(f, fi.Size(), max); b != nil || why != "over 1 MiB" || err != nil {
+		t.Errorf("grew: %d bytes, %q, %v", len(b), why, err)
+	}
+	if b, why, err := cappedRead(strings.NewReader("kind: ConfigMap\n"), 16, max); string(b) != "kind: ConfigMap\n" || why != "" || err != nil {
+		t.Errorf("small: %q, %q, %v", b, why, err)
+	}
+}
+
+// check that a link to /dev/zero is refused as a special file before its opened, not read without end
+func TestScanFileLinkToDevZero(t *testing.T) {
+	underCeiling(t, 256, linkToDevZero)
+}
+
+func linkToDevZero(t *testing.T) {
+	if _, err := os.Stat("/dev/zero"); err != nil {
+		t.Skip("no /dev/zero here")
+	}
+	link := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.Symlink("/dev/zero", link); err != nil {
+		t.Skip(err)
+	}
+	// invoking scanFile directly, as the walk would after its look at a regular file, its defined in snapshotscan.go
+	if why, _, err := scanFile(&scanOut{}, link); err != nil || why != specialFile {
+		t.Errorf("got %q %v, want %q", why, err, specialFile)
+	}
+	// invoking readCapped on the device itself, as a link swapped after scanFile resolved it would be
+	if _, why, err := readCapped("/dev/zero", textCap); err != nil || why != specialFile {
+		t.Errorf("readCapped: got %q %v, want %q", why, err, specialFile)
+	}
+}
+
+// check that UTF-16 decodes a surrogate pair, and refuses a lone surrogate and a NUL
+func TestTextOfUTF16(t *testing.T) {
+	// invoking textOf, its defined in snapshotscan.go
+	if b, why := textOf([]byte{0xff, 0xfe, 'a', 0, 0x3d, 0xd8, 0x00, 0xde}); string(b) != "a\U0001F600" || why != "" {
+		t.Errorf("pair: %q %q", b, why)
+	}
+	for name, b := range map[string][]byte{"lone": {0xff, 0xfe, 0x3d, 0xd8, 'a', 0}, "end": {0xff, 0xfe, 'a', 0, 0x3d, 0xd8}, "nul": {0xfe, 0xff, 0, 0}} {
+		if _, why := textOf(b); why != "not UTF-8 or UTF-16 text" {
+			t.Errorf("%s: %q", name, why)
+		}
+	}
 }
 
 // Copyright The SetDrift Authors

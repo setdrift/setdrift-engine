@@ -36,6 +36,8 @@ require (
 	golang.org/x/oauth2 v0.38.0
 	// errgroup handling
 	golang.org/x/sync v0.25.0
+	// CPU clocks for the tests that bound how work grows, internal/cputime
+	golang.org/x/sys v0.51.0
 	// terminal detection
 	golang.org/x/term v0.49.0
 	// NFKC folding of URL paths in pkg/redact/
@@ -47,6 +49,8 @@ require (
 	// k8s client libraries
 	k8s.io/apimachinery v0.38.0
 	k8s.io/client-go v0.38.0
+	// shell parser for the e2e script checks, test/e2e/clicalls_test.go only, never in the binary
+	mvdan.cc/sh/v3 v3.15.0
 	sigs.k8s.io/kustomize/api v0.21.3
 	sigs.k8s.io/kustomize/kyaml v0.21.3
 	sigs.k8s.io/structured-merge-diff/v7 v7.0.1
@@ -95,7 +99,6 @@ require (
 	go.yaml.in/yaml/v2 v2.4.4 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	gopkg.in/evanphx/json-patch.v4 v4.13.0 // indirect
 	gopkg.in/inf.v0 v0.9.1 // indirect

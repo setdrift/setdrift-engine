@@ -195,20 +195,20 @@ func TestExtremeMinSize(t *testing.T) {
 // check that a decision on a type whose table counts only its baseline says bursting isn't counted
 // https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html#gp2-performance read 2026-12-29
 func TestBurstsSaid(t *testing.T) {
-	if d := floorCase(t, "provisioner: ebs.csi.aws.com\nparameters: {type: gp2}", platform.EKS, platform.AKS, zonal(platform.AKS), "250Gi"); d == nil || !strings.Contains(d.What, "Bursting isn't counted: gp2's baseline is compared, not what it bursts to") {
+	if d := sizeFloorCase(t, "provisioner: ebs.csi.aws.com\nparameters: {type: gp2}", platform.EKS, platform.AKS, zonal(platform.AKS), "250Gi"); d == nil || !strings.Contains(d.What, "Bursting isn't counted: gp2's baseline is compared, not what it bursts to") {
 		t.Errorf("gp2 %+v", d)
 	}
-	if d := floorCase(t, "provisioner: ebs.csi.aws.com\nparameters: {type: st1}", platform.EKS, platform.AKS, nil, "1Ti"); d == nil || !strings.Contains(d.What, "Bursting isn't counted: st1's baseline") {
+	if d := sizeFloorCase(t, "provisioner: ebs.csi.aws.com\nparameters: {type: st1}", platform.EKS, platform.AKS, nil, "1Ti"); d == nil || !strings.Contains(d.What, "Bursting isn't counted: st1's baseline") {
 		t.Errorf("st1 %+v", d)
 	}
-	if d := floorCase(t, "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"16000\"}", platform.EKS, platform.GKE, zonal(platform.GKE), "100Gi"); d == nil || strings.Contains(d.What, "Bursting") {
+	if d := sizeFloorCase(t, "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"16000\"}", platform.EKS, platform.GKE, zonal(platform.GKE), "100Gi"); d == nil || strings.Contains(d.What, "Bursting") {
 		t.Errorf("io2 %+v", d)
 	}
 }
 
 // check that a target that gives one IOPS less than the source asks, at a P30's 5,000 IOPS for gp3 set to 5,001
 func TestSizeFloorOneBelow(t *testing.T) {
-	if d := floorCase(t, "provisioner: ebs.csi.aws.com\nparameters: {type: gp3, iops: \"5001\"}", platform.EKS, platform.AKS, nil, "1Ti"); d == nil || !strings.Contains(d.What, "it gives 5000 IOPS and 200 MB/s where the source gives 5001 IOPS") {
+	if d := sizeFloorCase(t, "provisioner: ebs.csi.aws.com\nparameters: {type: gp3, iops: \"5001\"}", platform.EKS, platform.AKS, nil, "1Ti"); d == nil || !strings.Contains(d.What, "it gives 5000 IOPS and 200 MB/s where the source gives 5001 IOPS") {
 		t.Errorf("%+v", d)
 	}
 }

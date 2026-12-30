@@ -1,0 +1,40 @@
+# a class named like AKS's own managed-csi, with the fields AKS documents for it, translated to AKS: it's left out, the built-in serves its claim, and nothing writes over AKS's class
+# aks.yaml records volumeBindingMode and allowVolumeExpansion for the built-ins from the docs below; this case reads them on the fixture, so a drift between the docs and a real cluster fails here
+id: storage/aks-builtin-class-fields
+covers: [ST7]
+source:
+  cloud: aws
+  needs: [ebs-csi]
+  manifest: source.yaml
+probe: storage-claim-binding
+reads:
+  source:
+    - the claim's phase, kubectl get pvc shop-data
+  target:
+    - every built-in class's provisioner, parameters, reclaimPolicy, volumeBindingMode, allowVolumeExpansion, mountOptions and is-default-class annotation, kubectl get storageclass managed-csi managed-csi-premium default azurefile-csi azurefile-csi-premium managed-csi-premium-v2 -o json, before and after the translation applies
+    - the claim's phase and its PV's storageClassName
+    - the cluster's Kubernetes version and whether its nodes span zones, az aks show, recorded with the fact (multi-zone clusters on 1.29 and later use ZRS SKUs in the built-ins)
+expect:
+  source: {claim: Bound}
+  target:
+    managed-csi: {provisioner: disk.csi.azure.com, skuName: StandardSSD_ZRS on a cluster in zones from 1.29 else StandardSSD_LRS, volumeBindingMode: WaitForFirstConsumer, allowVolumeExpansion: true, reclaimPolicy: Delete}
+    managed-csi-premium: {provisioner: disk.csi.azure.com, skuName: Premium_ZRS on a cluster in zones from 1.29 else Premium_LRS, volumeBindingMode: WaitForFirstConsumer, allowVolumeExpansion: true, reclaimPolicy: Delete}
+    default: {provisioner: disk.csi.azure.com, skuName: the same as managed-csi, volumeBindingMode: WaitForFirstConsumer, allowVolumeExpansion: true, reclaimPolicy: Delete}
+    managed-csi-premium-v2: {present: from Kubernetes 1.35, provisioner: disk.csi.azure.com, skuName: PremiumV2_LRS, volumeBindingMode: WaitForFirstConsumer}
+    azurefile-csi: {allowVolumeExpansion: true, reclaimPolicy: Delete}
+    azurefile-csi-premium: {allowVolumeExpansion: true, reclaimPolicy: Delete}
+    unchanged: every built-in class reads the same after the translation applies as before
+  evidence:
+    - https://learn.microsoft.com/en-us/azure/aks/create-volume-azure-disk read 2026-12-29 (the default storage classes use volumeBindingMode WaitForFirstConsumer)
+    - https://learn.microsoft.com/en-us/azure/aks/concepts-storage read 2026-12-29 (managed-csi and managed-csi-premium are expandable and deleted with their volume, default is the same as managed-csi, ZRS on multi-zone clusters from 1.29)
+    - https://learn.microsoft.com/en-us/azure/aks/reliability-availability-zones-configure read 2026-12-29 (Kubernetes 1.29 and later use zone-redundant managed disks for claims by default)
+    - https://learn.microsoft.com/en-us/azure/aks/create-volume-azure-files read 2026-12-29 (azurefile-csi and azurefile-csi-premium are expandable and deleted with their volume)
+translate:
+  targets: [aks]
+  args: [--mode, match]
+  decisions: {}
+# the class is EKS's stock gp3, the general SSD kind managed-csi is, with only the fields AKS documents for managed-csi, so it's left out with a note and its claim binds on AKS's class; a builtin-class decision here fails the case
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
