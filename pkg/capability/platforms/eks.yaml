@@ -223,9 +223,10 @@ translate:
     # the Load Balancer Controller's mutating webhook, on by default since v2.5 (enableServiceMutatorWebhook), sets service.k8s.aws/nlb on every LoadBalancer Service created naming no class
     # it skips no type annotation, so type nlb gets the class too, and the controller makes it internal with no scheme
     # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/7dad58c169e1/webhooks/core/service_mutator.go
+    # its webhook leaves updates alone, so a Service already there naming no class was built by the legacy cloud provider, Auto Mode's docs don't say how it sets its own
     # Auto Mode sets eks.amazonaws.com/nlb as the cluster's default class, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
     mutators:
-      - {component: aws-load-balancer-controller, what: the AWS Load Balancer Controller, class: service.k8s.aws/nlb}
+      - {component: aws-load-balancer-controller, what: the AWS Load Balancer Controller, class: service.k8s.aws/nlb, onCreate: true}
       - {component: eks-auto-mode-load-balancing, what: EKS Auto Mode, class: eks.amazonaws.com/nlb}
     # the legacy cloud provider, which builds a Service no controller takes, reads only the legacy internal key, never the scheme, so a Service naming no class needs it to stay internal there
     # https://github.com/kubernetes/cloud-provider-aws/blob/24d4e22227af/pkg/providers/v1/aws.go#L2473-L2480

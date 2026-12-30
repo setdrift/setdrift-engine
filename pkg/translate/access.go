@@ -169,22 +169,22 @@ func (t *translator) sourceName() string {
 }
 
 // askAccess asks what to do with a load balancer or Ingress whose access controls the target has no key for, giving back the exposure to write and whether its left out
-// internal is the default, it keeps everything off the internet the source kept off it; external is offered only for one the source made public, never for an internal one
+// an internal one defaults to internal, and is never offered external; a public one has no default, internal would cut off clients the source let in, and external would let in everyone
 func (t *translator) askAccess(feature string, p *Patch, ref, kind, exp string, blocked []capability.AccessHit, basis any) (string, bool) {
 	var said []string
 	for _, h := range blocked {
 		said = append(said, h.Key+" "+h.What)
 	}
-	opts := []string{Internal, External}
+	opts, def := []string{Internal, External}, Internal
 	what := fmt.Sprintf("%s's %s lets in only some clients on %s: %s. %s has no key for that. internal keeps it off the internet, so only the target's own network reaches it; external makes it public, so restrict who reaches it yourself first; leave-out leaves it out", ref, kind, t.sourceName(), strings.Join(said, "; "), t.tgt.Name)
 	// checking if its internal on the source, if so it can't become public, internal keeps it inside the network
 	if exp == Internal {
 		opts = []string{Internal, LeaveOut}
 		what = fmt.Sprintf("%s's internal %s lets in only some clients on %s: %s. %s has no key for that. internal keeps it internal, so every host in the target's network reaches it, restrict that yourself; leave-out leaves it out", ref, kind, t.sourceName(), strings.Join(said, "; "), t.tgt.Name)
 	} else {
-		opts = append(opts, LeaveOut)
+		opts, def = append(opts, LeaveOut), ""
 	}
-	switch t.decide(Decision{Feature: feature, What: what, Options: opts, Default: Internal, Basis: Fingerprint(basis)}) {
+	switch t.decide(Decision{Feature: feature, What: what, Options: opts, Default: def, Basis: Fingerprint(basis)}) {
 	case LeaveOut:
 		p.Delete = true
 		p.Why = append(p.Why, "left out, as decided: "+what)
@@ -198,7 +198,8 @@ func (t *translator) askAccess(feature string, p *Patch, ref, kind, exp string, 
 		}
 		return Internal, false
 	}
-	return "", false
+	// with no choice yet the translation waits, its read on as internal so every other ask about it is raised in the same run
+	return Internal, false
 }
 
 // serviceTLS takes a load balancer Service's patch, ref, object and annotations, and when another platform's load balancer terminated TLS on its every port and the target's can't, asks, giving back whether its left out

@@ -283,6 +283,8 @@ type IngressFacts struct {
 	// NoClasses says the objects read hold no IngressClass at all for certain, a snapshot that read every IngressClass, so a class's IngressClass is taken to load no params rather than asked about
 	// diff reads with it, translate never does
 	NoClasses bool
+	// LBCScheme is the AWS Load Balancer Controller's default scheme, as LBCScheme reads it
+	LBCScheme string
 	// Addons are the source's cloud add-ons that are on, from its cloud inventory, AddonsRead tells if the inventory read them
 	Addons     []string
 	AddonsRead bool
@@ -333,6 +335,7 @@ func NewIngressFacts(objs []map[string]any) *IngressFacts {
 			f.Nginx[cls] = o
 		}
 	}
+	f.LBCScheme = LBCScheme(objs)
 	return f
 }
 
@@ -583,7 +586,7 @@ type lbcScheme struct {
 // lbcExposure reads an Ingress's scheme as the AWS Load Balancer Controller builds it, for its whole IngressGroup
 // a member's IngressClassParams.spec.scheme comes before its scheme annotation, and the explicit schemes of every member must agree, else no load balancer is built
 // params the export doesn't show may set the scheme over anything an Ingress says, so a member with such params makes the group a decision
-// with no scheme set its the controller's --default-load-balancer-scheme, which no export shows, taken as its own default, internal
+// with no scheme set its the controller's --default-load-balancer-scheme, read from its Deployment, Auto Mode has no such flag
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/model_build_load_balancer.go#L138-L167
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L268-L291
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/config/controller_config.go#L193-L194
@@ -686,7 +689,22 @@ func (m *Map) lbcExposure(s *IngressServed, ing map[string]any, f *IngressFacts)
 		r.Exposure = map[string]string{"internal": "internal", "internet-facing": "external"}[sure[0].scheme]
 		return r
 	}
-	r.Exposure, r.By = "internal", "no scheme set, the AWS Load Balancer Controller's default (its --default-load-balancer-scheme flag isn't in an export, taken as internal)"
+	scheme := f.LBCScheme
+	if s.Reader.ParamsGroupOnly {
+		scheme = ""
+	}
+	switch scheme {
+	case "internet-facing":
+		r.Exposure, r.By = "external", "no scheme set, the AWS Load Balancer Controller's --default-load-balancer-scheme, internet-facing"
+	case SchemeUnread:
+		r.By = "no scheme set, the AWS Load Balancer Controller's default"
+		r.Why = []string{fmt.Sprintf("%s sets no scheme, so the AWS Load Balancer Controller builds it by its --default-load-balancer-scheme, which the export doesn't show", where)}
+	default:
+		r.Exposure, r.By = "internal", "no scheme set, the AWS Load Balancer Controller's default (its --default-load-balancer-scheme flag isn't in an export, taken as internal)"
+		if f.LBCScheme != "" && !s.Reader.ParamsGroupOnly {
+			r.By = "no scheme set, the AWS Load Balancer Controller's default, internal"
+		}
+	}
 	return r
 }
 

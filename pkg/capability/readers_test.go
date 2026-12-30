@@ -220,7 +220,7 @@ func TestExposureWhy(t *testing.T) {
 		{"held private addresses", platform.EKS, "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses": "10.0.0.5"}, Components{Known: true}, "which picks the private addresses of an internal load balancer"},
 		{"held Azure subnet", platform.AKS, "", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal-subnet": "apps"}, Components{Known: true}, "which picks the subnet of an internal load balancer"},
 		{"held GKE internal key", platform.GKE, "", map[string]string{"networking.gke.io/internal-load-balancer-allow-global-access": "true"}, Components{Known: true}, "which sets up an internal load balancer, like its subnet or global access"},
-		{"Auto Mode listed", platform.EKS, "", nil, Components{Known: true, Names: []string{"eks-auto-mode-load-balancing"}}, "The source runs EKS Auto Mode, which gives a Service with no class the class eks.amazonaws.com/nlb"},
+		{"Auto Mode listed", platform.EKS, "", nil, Components{Known: true, Names: []string{"eks-auto-mode-load-balancing"}}, "The source runs EKS Auto Mode, and its docs don't say how it sets a Service's class. With eks.amazonaws.com/nlb it reads differently"},
 		{"empty value", platform.AKS, "", map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": ""}, Components{Known: true}, "is empty, a value SetDrift doesn't know"},
 		{"keys disagree", platform.EKS, "", map[string]string{scheme: "internet-facing", legacy: "true"}, Components{Known: true}, "Its annotations " + scheme + " and " + legacy + " disagree"},
 		{"keys disagree on a class", platform.EKS, "service.k8s.aws/nlb", map[string]string{scheme: "internal", legacy: "false"}, Components{Known: true}, "disagree"},
@@ -229,7 +229,6 @@ func TestExposureWhy(t *testing.T) {
 		{"unknown type", platform.EKS, "", map[string]string{lbcType: "alb"}, Components{Known: true}, "a load balancer type SetDrift doesn't know"},
 		{"unknown family key", platform.EKS, "", map[string]string{"service.beta.kubernetes.io/aws-load-balancer-zz-new": "a"}, Components{Known: true}, "It carries service.beta.kubernetes.io/aws-load-balancer-zz-new, a load balancer annotation SetDrift doesn't know"},
 		{"webhook, components unknown", platform.EKS, "", nil, Components{}, "The export didn't read the whole cluster, so SetDrift can't tell if the AWS Load Balancer Controller runs there"},
-		{"webhook, controller listed", platform.EKS, "", nil, Components{Known: true, Names: []string{"aws-load-balancer-controller"}}, "The source runs the AWS Load Balancer Controller"},
 		{"unknown source key", platform.Unknown, "", map[string]string{"networking.gke.io/load-balancer-type": "External"}, Components{}, "The export doesn't say which cloud it came from"},
 		{"unknown source class", platform.Unknown, "networking.gke.io/l4-regional-external", nil, Components{}, "The export doesn't say which cloud it came from"},
 	}
@@ -309,7 +308,7 @@ func TestInternalKeysNeverSettings(t *testing.T) {
 	}
 }
 
-// check that a Service taking EKS's public default is a decision when the AWS Load Balancer Controller's webhook may give it the controller's internal class, the profile lists the controller or the components aren't known
+// check that a Service taking EKS's public default is a decision when the components aren't known, and public in a snapshot with the AWS Load Balancer Controller, whose webhook gives a class only on create
 // with the components known and no controller, the in-tree default stands, a scheme still decides, and other clouds have no such webhook
 func TestServiceExposureClassMutator(t *testing.T) {
 	m, err := Load()
@@ -325,10 +324,10 @@ func TestServiceExposureClassMutator(t *testing.T) {
 		comps Components
 		want  string
 	}{
-		{"EKS no annotations, controller listed", platform.EKS, nil, lbc, ""},
+		{"EKS no annotations, controller listed", platform.EKS, nil, lbc, "external"},
 		{"EKS no annotations, components unknown", platform.EKS, nil, unknown, ""},
 		{"EKS no annotations, no controller", platform.EKS, nil, none, "external"},
-		{"EKS type nlb, controller listed", platform.EKS, map[string]string{lbcType: "nlb"}, lbc, ""},
+		{"EKS type nlb, controller listed", platform.EKS, map[string]string{lbcType: "nlb"}, lbc, "external"},
 		{"EKS type nlb, components unknown", platform.EKS, map[string]string{lbcType: "nlb"}, unknown, ""},
 		{"EKS type nlb, no controller", platform.EKS, map[string]string{lbcType: "nlb"}, none, "external"},
 		{"EKS health check, components unknown", platform.EKS, map[string]string{"service.beta.kubernetes.io/aws-load-balancer-healthcheck-path": "/healthz"}, unknown, ""},
@@ -479,8 +478,8 @@ func TestSourceExposureProvider(t *testing.T) {
 		{"EKS scheme internal, no controller", platform.EKS, map[string]string{scheme: "internal"}, none, "external"},
 		{"EKS scheme internal and legacy true, no controller", platform.EKS, map[string]string{scheme: "internal", legacy: "true"}, none, "internal"},
 		{"EKS legacy true, no controller", platform.EKS, map[string]string{legacy: "true"}, none, "internal"},
-		{"EKS scheme internal, controller listed", platform.EKS, map[string]string{scheme: "internal"}, lbc, "internal"},
-		{"EKS scheme internal, Auto Mode listed", platform.EKS, map[string]string{scheme: "internal"}, auto, "internal"},
+		{"EKS scheme internal, controller listed", platform.EKS, map[string]string{scheme: "internal"}, lbc, "external"},
+		{"EKS scheme internal, Auto Mode listed", platform.EKS, map[string]string{scheme: "internal"}, auto, ""},
 		{"EKS scheme internal, components unknown", platform.EKS, map[string]string{scheme: "internal"}, unknown, "internal"},
 		{"EKS type external, scheme internal, no controller", platform.EKS, map[string]string{lbcType: "external", scheme: "internal"}, none, "internal"},
 		{"EKS GKE Internal, no controller", platform.EKS, map[string]string{gkeType: "Internal"}, none, "external"},

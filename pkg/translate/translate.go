@@ -96,6 +96,8 @@ type Source struct {
 	// Addons are the cloud add-ons the source's cloud inventory lists as on, AddonsRead tells if the export read them, false without export --cloud
 	Addons     []string
 	AddonsRead bool
+	// LBCScheme is the AWS Load Balancer Controller's default scheme, read from the snapshot's workloads, empty when it holds none
+	LBCScheme string
 	// PodIdentity are the EKS Pod Identity associations the export's snapshot holds, the role ARN by namespace/ServiceAccount, empty when its role couldn't be read
 	// an association is an EKS API object, not a manifest, so its read here as well as from the identity reports, which hold only roles whose policies were read
 	PodIdentity map[string]string
@@ -445,6 +447,16 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	}
 	// invoking NewIngressFacts for what the export's Ingress controllers read, its defined in pkg/capability/ingress.go
 	t.ingressFacts, t.classAsked = capability.NewIngressFacts(raw), map[string]string{}
+	// the Load Balancer Controller's default scheme, from the snapshot, else its Deployment among the objects
+	// moving off EKS with none to read, where the controller may run, what rests on it is asked about
+	scheme := src.LBCScheme
+	if scheme == "" {
+		scheme = t.ingressFacts.LBCScheme
+	}
+	if scheme == "" && from == platform.EKS && to != from && (!src.ComponentsKnown || slices.Contains(src.Components, "aws-load-balancer-controller")) {
+		scheme = capability.SchemeUnread
+	}
+	t.ingressFacts.LBCScheme, t.comps.LBCScheme = scheme, scheme
 	// the cloud add-ons the export read, an add-on's controller serves nothing while its add-on is off
 	t.ingressFacts.Addons, t.ingressFacts.AddonsRead = src.Addons, src.AddonsRead
 	t.services, t.backendConfigs, t.frontendConfigs, t.runtimeClasses = map[string]*unstructured.Unstructured{}, map[string]map[string]any{}, map[string]map[string]any{}, map[string]map[string]any{}

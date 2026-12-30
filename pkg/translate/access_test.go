@@ -92,7 +92,7 @@ spec: {type: LoadBalancer, loadBalancerClass: service.k8s.aws/nlb, loadBalancerS
 	}
 }
 
-// check that an access control with no equivalent is a decision, internal by default, and external offered only for a public source, P1-AWSLB-05
+// check that an access control with no equivalent is a decision, with no default for a public source and internal for an internal one, and external offered only for a public source, P1-AWSLB-05
 func TestServiceAccessAsked(t *testing.T) {
 	for _, c := range []struct {
 		scheme string
@@ -116,10 +116,14 @@ spec: {type: LoadBalancer, loadBalancerClass: service.k8s.aws/nlb, ports: [{port
 			t.Fatal(err)
 		}
 		d := decisionOf(r, "service-access/shop/web")
-		if d == nil || d.Default != Internal || !slices.Equal(d.Options, c.opts) || !strings.Contains(d.What, "security-groups") {
+		def := ""
+		if c.scheme == "internal" {
+			def = Internal
+		}
+		if d == nil || d.Default != def || !slices.Equal(d.Options, c.opts) || !strings.Contains(d.What, "security-groups") {
 			t.Fatalf("%s: decision %+v", c.scheme, d)
 		}
-		// the default writes it internal on GKE
+		// until chosen its read on as internal on GKE, the translation held
 		if op := opAt(patchFor(r, "Service", "web"), "/metadata/annotations/networking.gke.io~1load-balancer-type"); op == nil || op.Value != "Internal" {
 			t.Errorf("%s: not internal by default: %+v", c.scheme, patchFor(r, "Service", "web"))
 		}
@@ -188,7 +192,7 @@ spec:
   ingressClassName: alb
   rules: [{host: shop.acme.com, http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: web, port: {number: 80}}}}]}}]`
 
-// check that an ALB Ingress's inbound CIDRs and WAF are asked about on a target with no key for them, internal by default, and the auth on its backend Service counts, P1-AWSLB-04 and 05
+// check that an ALB Ingress's inbound CIDRs and WAF are asked about on a target with no key for them, with no default for a public one, and the auth on its backend Service counts, P1-AWSLB-04 and 05
 func TestIngressAccessAsked(t *testing.T) {
 	cls := u(t, `{apiVersion: networking.k8s.io/v1, kind: IngressClass, metadata: {name: alb}, spec: {controller: ingress.k8s.aws/alb}}`)
 	for _, c := range []struct{ name, ing, svcAnn, want string }{
@@ -203,7 +207,7 @@ func TestIngressAccessAsked(t *testing.T) {
 			t.Fatal(err)
 		}
 		d := decisionOf(r, "ingress-access/shop/web")
-		if d == nil || d.Default != Internal || !strings.Contains(d.What, c.want) {
+		if d == nil || d.Default != "" || !strings.Contains(d.What, c.want) {
 			t.Fatalf("%s: decision %+v", c.name, r.Decisions)
 		}
 		if op := opAt(patchFor(r, "Ingress", "web"), "/metadata/annotations/kubernetes.io~1ingress.class"); op == nil || op.Value != "gce-internal" {

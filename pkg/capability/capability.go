@@ -486,6 +486,8 @@ type ClassMutator struct {
 	// What names it for people, like AWS Load Balancer Controller
 	What  string `json:"what"`
 	Class string `json:"class"`
+	// OnCreate says it sets the class only on a Service as its created, so one a cluster holds naming no class never got it
+	OnCreate bool `json:"onCreate,omitempty"`
 }
 
 // ProvisionerType is one value of a ProvisionerTypes annotation, matched as written

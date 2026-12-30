@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"setdrift.io/setdrift-engine/internal/imageref"
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
@@ -49,14 +50,73 @@ func Param(params map[string]string, name string) (string, bool) {
 type Components struct {
 	Known bool
 	Names []string
+	// LBCScheme is the AWS Load Balancer Controller's --default-load-balancer-scheme, internal or internet-facing, SchemeUnread when it can't be told, empty to take its own default, internal
+	LBCScheme string
 	// live says the Service is read as it runs, so its type's controller isn't asked about, the components aren't really known
 	live bool
 }
 
+// SchemeUnread says the AWS Load Balancer Controller's default scheme couldn't be read, so what rests on it is asked about
+const SchemeUnread = "unread"
+
+// lbcComponent is the profile's name for the AWS Load Balancer Controller
+const lbcComponent = "aws-load-balancer-controller"
+
+// LBCScheme reads the AWS Load Balancer Controller's --default-load-balancer-scheme from its Deployment among objs, empty when there's none, SchemeUnread for a value it wouldn't take or Deployments that differ
+// without the flag its internal
+// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v2.13.0/pkg/config/controller_config.go#L148-L149
+func LBCScheme(objs []map[string]any) string {
+	const flag = "--default-load-balancer-scheme"
+	out := ""
+	for _, o := range objs {
+		if k, _ := str(o, "kind"); k != "Deployment" {
+			continue
+		}
+		spec, _ := o["spec"].(map[string]any)
+		tpl, _ := spec["template"].(map[string]any)
+		pod, _ := tpl["spec"].(map[string]any)
+		cs, _ := pod["containers"].([]any)
+		for _, c := range cs {
+			cm, _ := c.(map[string]any)
+			image, _ := cm["image"].(string)
+			path, _ := imageref.Split(image)
+			if path[strings.LastIndex(path, "/")+1:] != lbcComponent {
+				continue
+			}
+			var args []string
+			for _, f := range []string{"command", "args"} {
+				l, _ := cm[f].([]any)
+				for _, a := range l {
+					s, _ := a.(string)
+					args = append(args, s)
+				}
+			}
+			scheme := "internal"
+			for i, a := range args {
+				if v, ok := strings.CutPrefix(a, flag+"="); ok {
+					scheme = v
+				} else if a == flag && i+1 < len(args) {
+					scheme = args[i+1]
+				}
+			}
+			if scheme != "internal" && scheme != "internet-facing" || out != "" && out != scheme {
+				return SchemeUnread
+			}
+			out = scheme
+		}
+	}
+	return out
+}
+
 // ServiceExposure reads a live load balancer Service's exposure, invoking SourceExposure, its defined below, with the components taken as known and none of them a class mutator
 // a live Service already carries the class a mutating webhook gave it, so no webhook is left to change it
-func (m *Map) ServiceExposure(cls string, ann map[string]string, from platform.Distribution) (exposure, source string) {
-	x, by, _ := m.SourceExposure(cls, ann, from, Components{Known: true, live: true})
+// scheme is the side's Load Balancer Controller's default scheme, as LBCScheme reads it
+func (m *Map) ServiceExposure(cls string, ann map[string]string, from platform.Distribution, scheme ...string) (exposure, source string) {
+	s := ""
+	if len(scheme) > 0 && scheme[0] != SchemeUnread {
+		s = scheme[0]
+	}
+	x, by, _ := m.SourceExposure(cls, ann, from, Components{Known: true, live: true, LBCScheme: s})
 	return x, by
 }
 
@@ -205,6 +265,66 @@ func agree(hs []keyHit) (string, string) {
 // why is then the reason, a sentence for people, empty when theres an exposure
 // comps are the source's components, a Service that would take the public default is a decision when a class mutator, like the AWS Load Balancer Controller's webhook, may give it an internal class on the target
 func (m *Map) SourceExposure(cls string, ann map[string]string, from platform.Distribution, comps Components) (exposure, source, why string) {
+	x, by, why := m.annotatedExposure(cls, ann, from, comps)
+	// checking if it reads internal only by the Load Balancer Controller's default, which its flag can change, if so the flag decides
+	mu := m.lbcDefaulted(cls, ann, from, comps)
+	if x != "internal" || mu == nil {
+		return x, by, why
+	}
+	switch comps.LBCScheme {
+	case "internet-facing":
+		return "external", "the --default-load-balancer-scheme of " + mu.What + ", internet-facing", ""
+	case SchemeUnread:
+		return "", "the default scheme of " + mu.What + ", which the export doesn't show",
+			"Nothing on it says internal or external, so " + mu.What + " builds it by its --default-load-balancer-scheme, which the export doesn't show"
+	}
+	return x, by, why
+}
+
+// GeneratedExposure reads the exposure of a Service a controller creates with these annotations and no class, as SourceExposure does, but a mutating webhook the source runs gives it its class
+func (m *Map) GeneratedExposure(ann map[string]string, from platform.Distribution, comps Components) (exposure, source, why string) {
+	src := m.For(from)
+	var mus []ClassMutator
+	if src != nil && comps.Known {
+		mus = slices.DeleteFunc(slices.Clone(src.Translate.LoadBalancer.Mutators), func(mu ClassMutator) bool { return !slices.Contains(comps.Names, mu.Component) })
+	}
+	if len(mus) == 0 {
+		return m.SourceExposure("", ann, from, comps)
+	}
+	for i, mu := range mus {
+		x, by, w := m.SourceExposure(mu.Class, ann, from, comps)
+		if i > 0 && x != exposure {
+			return "", source + "; " + by, "The source runs more than one controller that may give a new Service its class, and they read it differently"
+		}
+		exposure, source, why = x, by, w
+	}
+	return exposure, source, why
+}
+
+// lbcDefaulted gives back the Load Balancer Controller's class mutator when its own default may be what decides a Service's exposure, its class or type hands it over, or it may have been given its class, and no key it reads is set
+func (m *Map) lbcDefaulted(cls string, ann map[string]string, from platform.Distribution, comps Components) *ClassMutator {
+	src := m.For(from)
+	if src == nil {
+		return nil
+	}
+	lb := &src.Translate.LoadBalancer
+	i := slices.IndexFunc(lb.Mutators, func(mu ClassMutator) bool { return mu.Component == lbcComponent })
+	if i < 0 {
+		return nil
+	}
+	mu := &lb.Mutators[i]
+	if slices.ContainsFunc(lb.ClassKeys[mu.Class], func(k string) bool { _, ok := ann[k]; return ok }) {
+		return nil
+	}
+	t, _, _ := lb.TypeOf(ann)
+	if cls == mu.Class || cls == "" && (!comps.Known || t != nil && t.Controller == mu.Component) {
+		return mu
+	}
+	return nil
+}
+
+// annotatedExposure is SourceExposure with the Load Balancer Controller's default taken as internal
+func (m *Map) annotatedExposure(cls string, ann map[string]string, from platform.Distribution, comps Components) (exposure, source, why string) {
 	src := m.For(from)
 	// checking if the Service names a class, if so only that class's controller decides, Kubernetes' service controller leaves a Service naming any class alone, and GKE's gives the class precedence over its annotations
 	if cls != "" {
@@ -223,18 +343,30 @@ func (m *Map) SourceExposure(cls string, ann map[string]string, from platform.Di
 				"Its annotation " + lb.Types.Annotation + " is " + value(v) + ", which hands it to " + t.Controller + ". The source doesn't run it, so nothing built its load balancer there"
 		}
 	}
-	// checking if no class mutator may run, the components known with none of them listed or a live Service, and no type hands it to a controller, if so the source's own cloud provider builds it, by the keys it reads alone
-	// the legacy AWS provider reads only aws-load-balancer-internal, and no provider reads another cloud's key, so a Service saying internal only by those is public there
+	// checking if it was built by the source's own cloud provider, no type hands it to a controller and either the components are known or there's no class mutator
+	// a snapshot's Service naming no class never got one from a webhook that sets it only on create, and no cloud provider reads another cloud's key
+	// the legacy AWS provider reads only aws-load-balancer-internal, never the scheme, so a Service saying internal only by that is public there
 	lb := &src.Translate.LoadBalancer
-	running := slices.ContainsFunc(lb.Mutators, func(mu ClassMutator) bool { return !comps.Known || slices.Contains(comps.Names, mu.Component) })
-	if t, _, typed := lb.TypeOf(ann); !running && !(typed && t != nil && t.Controller != "") {
+	if t, _, typed := lb.TypeOf(ann); (comps.Known || len(lb.Mutators) == 0) && !(typed && t != nil && t.Controller != "") {
 		// invoking providerExposure, its defined above
-		if px, pby := m.providerExposure(ann, src); px != x {
-			if px == "" {
-				return "", pby, "Only " + src.Name + "'s cloud provider builds it on the source, and SetDrift can't read for certain what that builds"
+		px, pby := m.providerExposure(ann, src)
+		// going through the mutators that may have given it a class another way, its reading must agree
+		for _, mu := range lb.Mutators {
+			if mu.OnCreate || !slices.Contains(comps.Names, mu.Component) {
+				continue
 			}
-			return px, pby, ""
+			if cx, _, _ := m.classExposure(mu.Class, ann, src); cx != px {
+				return "", "the source runs " + mu.Component + ", which may have given it " + mu.Class + ", which reads it otherwise",
+					"The source runs " + mu.What + ", and its docs don't say how it sets a Service's class. With " + mu.Class + " it reads differently from what " + src.Name + "'s cloud provider builds"
+			}
 		}
+		if px == "" {
+			return "", pby, "Only " + src.Name + "'s cloud provider builds it on the source, and SetDrift can't read for certain what that builds"
+		}
+		if px == x {
+			return x, by, why
+		}
+		return px, pby, ""
 	}
 	// going through the source's class mutators, checking if one may run, the profile lists it or the components aren't known, if so it may give the Service its class, and that class's reading must agree
 	// the Load Balancer Controller's class reads the scheme and its legacy key, Auto Mode's the scheme only, so with the components unknown a Service the legacy provider makes public may come out internal, the secure reading
@@ -252,7 +384,18 @@ func (m *Map) SourceExposure(cls string, ann map[string]string, from platform.Di
 		return "", "the source may run " + mu.Component + ", which gives a Service naming no class " + mu.Class + ", which reads it otherwise",
 			"The export didn't read the whole cluster, so SetDrift can't tell if " + mu.What + " runs there. If it does, it gives a Service with no class the class " + mu.Class + ", which is internal unless a scheme says otherwise"
 	}
+	// checking if it reads internal only by another cloud's key, which no controller here reads, if so what makes it internal is the class it may be given
+	if x == "internal" && len(lb.Mutators) > 0 && !slices.ContainsFunc(lb.ExposureKeys(), func(k ExposureKey) bool { _, ok := ann[k.Annotation]; return ok }) && !typedInternal(lb, ann) {
+		mu := lb.Mutators[0]
+		by = "the default of " + src.Name + "'s class " + mu.Class + ", which " + mu.What + " may give it, as " + src.Name + " reads no other cloud's key"
+	}
 	return x, by, why
+}
+
+// typedInternal tells if a Service's type annotation alone makes it internal
+func typedInternal(lb *LoadBalancer, ann map[string]string) bool {
+	t, _, _ := lb.TypeOf(ann)
+	return t != nil && t.Default == "internal"
 }
 
 // noClassExposure reads the exposure of a Service naming no class on source src, nil when theres no platform to go by, by the keys every cloud reads and the source's default, and gives back the exposure, what it went by and, for a decision, why

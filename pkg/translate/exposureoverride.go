@@ -51,7 +51,9 @@ func (t *translator) exposureOverrides(objs []*unstructured.Unstructured) {
 	for _, o := range objs {
 		// only the objects an exposure is read from are rendered, a Service, an Ingress, a Gateway and what an Ingress's controller reads
 		read := isService(o) || isIngress(o) || isGateway(o)
-		if !read && !ingressFact(o) {
+		// or any other object holding load balancer keys, which a controller may copy onto a Service it makes
+		keyed := !read && t.keyed(o.Object)
+		if !read && !keyed && !ingressFact(o) {
 			continue
 		}
 		// invoking findPatch for the object's patch without adding one, an object with none is written as it is, its defined in translate.go
@@ -67,14 +69,14 @@ func (t *translator) exposureOverrides(objs []*unstructured.Unstructured) {
 		out, err := render(o.Object, ops)
 		switch {
 		// an object whose exposure can't be read is never taken as safe
-		case err != nil && read:
+		case err != nil && (read || keyed):
 			t.stop("%s: its patch can't be applied to read its exposure on %s: %v", refOf(o), t.tgt.Name, err)
 			continue
 		case err != nil:
 			continue
 		}
 		raw = append(raw, out)
-		if read {
+		if read || keyed {
 			ws = append(ws, &writtenObj{o: o, i: i, out: out})
 		}
 	}
@@ -83,6 +85,10 @@ func (t *translator) exposureOverrides(objs []*unstructured.Unstructured) {
 	}
 	// the facts an Ingress's controller reads on the target are those of the overlay as written
 	facts := capability.NewIngressFacts(raw)
+	// within one cloud the source's controller is the one the target runs
+	if t.from == t.to {
+		facts.LBCScheme = t.ingressFacts.LBCScheme
+	}
 	for _, w := range ws {
 		t.overrideOne(w, facts)
 	}
@@ -93,6 +99,11 @@ func (t *translator) overrideOne(w *writtenObj, facts *capability.IngressFacts) 
 	ref := refOf(w.o)
 	// invoking foreignGateway for a Gateway kept on another platform's class, its defined below
 	if isGateway(w.o) && t.foreignGateway(w) {
+		return
+	}
+	// invoking copiedKeys for a Gateway of a class no platform has, or an object that isn't a Service, Ingress or Gateway, theyre defined in exposuregenerated.go
+	if !isService(w.o) && !isIngress(w.o) && (!isGateway(w.o) || t.selfManaged(w)) {
+		t.copiedKeys(w)
 		return
 	}
 	src, srcBy := t.sourceExposure(w.o)
@@ -286,15 +297,9 @@ func (t *translator) writtenExposure(src *unstructured.Unstructured, out map[str
 		return t.writtenService(src, out, ann)
 	case isGateway(u):
 		cls, _, _ := unstructured.NestedString(out, "spec", "gatewayClassName")
-		was, _, _ := unstructured.NestedString(src.Object, "spec", "gatewayClassName")
 		// invoking GatewayExposure, the reader of each class's exposure, its defined in pkg/capability/readers.go
 		if x := t.m.GatewayExposure(cls, t.to); x != "" {
 			return x, "Gateway class " + cls + ", which " + t.tgt.Name + " builds " + x, ""
-		}
-		// checking if its the source's own class and no platform SetDrift knows has it, like a mesh's, if so it builds on the target what it built on the source
-		// another platform's class never gets here as it is, foreignGateway writes the target's class for it or holds it with a decision
-		if cls == was && !t.knownGatewayClass(cls) {
-			return exposureNone, "", ""
 		}
 		return "", "Gateway class " + cls + ", which isn't one of " + t.tgt.Name + "'s that SetDrift knows", ""
 	}

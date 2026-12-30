@@ -331,12 +331,12 @@ func TestGKEClasslessNeedsAddon(t *testing.T) {
 	if got := written(t, r, "web"); got != "external" {
 		t.Errorf("add-on on: wrote %q, want external", got)
 	}
-	// without the inventory the add-on can't be read, so the secure choice, internal, is taken by default and listed to override
+	// without the inventory the add-on can't be read, so it stays external, as the class says on the source, and is listed to override
 	r = translateIngress(t, platform.GKE, platform.EKS, nil, ing)
-	if got := written(t, r, "web"); got != "internal" {
-		t.Errorf("no inventory: wrote %q, want internal by default", got)
+	if got := written(t, r, "web"); got != "external" {
+		t.Errorf("no inventory: wrote %q, want external by default", got)
 	}
-	if d := decisionFor(r, "ingress-exposure/shop/web"); d == nil || d.Default != Internal || !strings.Contains(d.What, "httpLoadBalancing add-on") {
+	if d := decisionFor(r, "ingress-exposure/shop/web"); d == nil || d.Default != External || !strings.Contains(d.What, "httpLoadBalancing add-on") {
 		t.Errorf("no inventory: decisions %+v", r.Decisions)
 	}
 	r = translateIngress(t, platform.GKE, platform.EKS, []Decision{{Feature: "ingress-exposure/shop/web", Choose: External}}, ing)
@@ -371,10 +371,10 @@ func TestGKEClassNeedsAddon(t *testing.T) {
 		t.Errorf("add-on on: wrote %q, want external", got)
 	}
 	r = translateIngress(t, platform.GKE, platform.EKS, nil, ing)
-	if got := written(t, r, "web"); got != "internal" {
-		t.Errorf("no inventory: wrote %q, want internal by default", got)
+	if got := written(t, r, "web"); got != "external" {
+		t.Errorf("no inventory: wrote %q, want external by default", got)
 	}
-	if d := decisionFor(r, "ingress-exposure/shop/web"); d == nil || d.Default != Internal {
+	if d := decisionFor(r, "ingress-exposure/shop/web"); d == nil || d.Default != External {
 		t.Errorf("no inventory: decisions %+v", r.Decisions)
 	}
 	// gce-internal is internal whether or not the add-on runs, so theres nothing to ask

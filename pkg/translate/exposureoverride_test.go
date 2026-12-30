@@ -474,7 +474,7 @@ func TestExposureLegacyProvider(t *testing.T) {
 		comps []string
 	}{
 		{"the legacy internal key", map[string]string{awsInternal: "true"}, nil},
-		{"the scheme under Auto Mode", map[string]string{awsScheme: "internal"}, []string{autoModeName}},
+		{"the scheme and legacy key under Auto Mode", map[string]string{awsScheme: "internal", awsInternal: "true"}, []string{autoModeName}},
 		{"type external under the controller", map[string]string{eksType: "external"}, []string{lbcName}},
 	}
 	for _, c := range cases {

@@ -29,6 +29,8 @@ type Shape struct {
 	// IngressesKnown tells if the capture read every Ingress the source ran, a capture of the whole cluster that listed Ingresses everywhere and left none out by its owner, false for any other and for a snapshot from before listed types or owned drops were recorded
 	// the export may still not have written them all, so exportSource checks Ingresses against the objects it built
 	IngressesKnown bool
+	// LBCScheme is the AWS Load Balancer Controller's default scheme, as capability.LBCScheme reads it
+	LBCScheme string
 	// Ingresses are the snapshot's Ingresses, as namespace/name
 	Ingresses []string
 	// MilliCPU and MemoryBytes are the nodes' allocatable totals, Kubernetes quantities read into millicores and bytes

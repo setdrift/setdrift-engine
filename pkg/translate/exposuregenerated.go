@@ -1,0 +1,293 @@
+// reads the cloud load balancer keys a controller SetDrift doesn't model may copy onto a Service it makes, from a Gateway of its class, its parameters or any other object
+// SetDrift can't tell whether a controller copies them, so where the target would build another exposure than the source, its asked
+
+package translate
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"setdrift.io/setdrift-engine/pkg/capability"
+)
+
+// gatewayKeys are where a Gateway holds the annotations its controller may copy, its infrastructure's, and its own, which Istio copies when the infrastructure has none
+// https://github.com/istio/istio/blob/6b1e24220efb/pilot/pkg/config/kube/gatewaycommon/deploymentcontroller.go#L541-L575
+var gatewayKeys = [][]string{{"metadata", "annotations"}, {"spec", "infrastructure", "annotations"}}
+
+// keySite is one set of annotations a controller may put on a Service, the maps it comes from by path, or the text it sits in, which can't be rewritten
+type keySite struct {
+	paths [][]string
+	text  string
+}
+
+// selfManaged tells if a Gateway keeps a class of its own that no platform SetDrift knows has, so its controller makes what it makes
+func (t *translator) selfManaged(w *writtenObj) bool {
+	cls, _, _ := unstructured.NestedString(w.out, "spec", "gatewayClassName")
+	was, _, _ := unstructured.NestedString(w.o.Object, "spec", "gatewayClassName")
+	return cls == was && !t.knownGatewayClass(cls)
+}
+
+// keyed tells if an object holds a load balancer key a cloud reads, anywhere but its metadata and status
+func (t *translator) keyed(obj map[string]any) bool {
+	return len(t.keySites(obj)) > 0
+}
+
+// keySites finds every place an object holds load balancer keys, each map of them and each text naming one, outside its metadata and status, which no controller copies
+// a CustomResourceDefinition only describes objects, so it has none
+func (t *translator) keySites(obj map[string]any) []keySite {
+	if obj["kind"] == "CustomResourceDefinition" {
+		return nil
+	}
+	var out []keySite
+	var walk func(v any, path []string)
+	walk = func(v any, path []string) {
+		switch c := v.(type) {
+		case map[string]any:
+			if slices.ContainsFunc(slices.Collect(maps.Keys(c)), t.m.ReadsExposure) {
+				out = append(out, keySite{paths: [][]string{slices.Clone(path)}})
+			}
+			for _, k := range slices.Sorted(maps.Keys(c)) {
+				if len(path) > 0 || k != "metadata" && k != "status" {
+					walk(c[k], append(path, k))
+				}
+			}
+		case []any:
+			for i, x := range c {
+				walk(x, append(path, strconv.Itoa(i)))
+			}
+		case string:
+			if t.namesKey(c) {
+				out = append(out, keySite{text: c})
+			}
+		}
+	}
+	walk(obj, nil)
+	return out
+}
+
+// namesKey tells if a text names a load balancer key, like a chart's values held as YAML, with its dots escaped or not
+func (t *translator) namesKey(s string) bool {
+	s = strings.ReplaceAll(s, `\`, "")
+	for _, pl := range t.m.Platforms {
+		lb := &pl.Translate.LoadBalancer
+		if slices.ContainsFunc(lb.ExposureKeys(), func(k capability.ExposureKey) bool { return strings.Contains(s, k.Annotation) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// annotationsIn merges the annotations at each path of an object, conflict telling two of them disagree on a key
+func annotationsIn(obj map[string]any, paths [][]string) (ann map[string]string, conflict bool) {
+	ann = map[string]string{}
+	for _, path := range paths {
+		m, _ := at(obj, path).(map[string]any)
+		for k, v := range m {
+			s := fmt.Sprint(v)
+			if have, ok := ann[k]; ok && have != s {
+				conflict = true
+			}
+			ann[k] = s
+		}
+	}
+	return ann, conflict
+}
+
+// at gives back the value at a path of maps and lists, nil when there's none
+func at(v any, path []string) any {
+	for _, p := range path {
+		switch c := v.(type) {
+		case map[string]any:
+			v = c[p]
+		case []any:
+			i, err := strconv.Atoi(p)
+			if err != nil || i < 0 || i >= len(c) {
+				return nil
+			}
+			v = c[i]
+		default:
+			return nil
+		}
+	}
+	return v
+}
+
+// generatedExposure reads what a Service made with these annotations builds on the target, by the target's own rules for a Service naming no class
+func (t *translator) generatedExposure(ann map[string]string) (exposure, by, bad string) {
+	svc := map[string]any{"spec": map[string]any{"type": "LoadBalancer"}}
+	return t.writtenService(&unstructured.Unstructured{Object: svc}, svc, ann)
+}
+
+// readsKeys tells if any of the annotations is one a cloud reads exposure from
+func (t *translator) readsKeys(ann map[string]string) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Keys(ann)), t.m.ReadsExposure)
+}
+
+// copiedSite is a site whose Service the target may build otherwise than the source did, with the source's exposure, empty when it can't be read
+type copiedSite struct {
+	keySite
+	src, got string
+}
+
+// copiedKeys reads the Services a controller may make from a Gateway or another object's keys, on the source and on the target as written, and asks where they may differ
+func (t *translator) copiedKeys(w *writtenObj) {
+	feature := "object/" + w.o.GetKind() + "/" + qualified(w.o)
+	// an object already asked about, like another platform's, is settled by that answer
+	if slices.ContainsFunc(t.r.Decisions, func(d Decision) bool { return d.Feature == feature }) {
+		return
+	}
+	gw := isGateway(w.o)
+	sites := []keySite{{paths: gatewayKeys}}
+	if !gw {
+		sites = t.keySites(w.out)
+	}
+	var differ []copiedSite
+	text := false
+	for _, s := range sites {
+		if s.text != "" {
+			// text over one cloud that the translation left as it was builds what it built
+			if t.from != t.to || !strings.Contains(fmt.Sprint(w.o.Object), s.text) {
+				text = true
+				differ = append(differ, copiedSite{keySite: s})
+			}
+			continue
+		}
+		was, wasConflict := annotationsIn(w.o.Object, s.paths)
+		now, nowConflict := annotationsIn(w.out, s.paths)
+		// no keys on either side leaves each cloud's default, which only a webhook on the source that makes a new Service internal changes
+		keys := t.readsKeys(was) || t.readsKeys(now)
+		if t.from == t.to && maps.Equal(was, now) || !keys && (!gw || t.from == t.to || !t.newServiceInternal()) {
+			continue
+		}
+		src, _, _ := t.m.GeneratedExposure(was, t.from, t.comps)
+		got, _, bad := t.generatedExposure(now)
+		if bad != "" {
+			t.stop("%s: %s", refOf(w.o), bad)
+			return
+		}
+		if wasConflict || nowConflict {
+			src = ""
+		}
+		if src == "" || src != got {
+			differ = append(differ, copiedSite{keySite: s, src: src, got: got})
+		}
+	}
+	if len(differ) == 0 {
+		return
+	}
+	ref := refOf(w.o)
+	what := fmt.Sprintf("%s may have its controller copy these load balancer settings onto a Service it makes, which SetDrift can't tell, and %s may build that Service more or less public than the source did", ref, t.tgt.Name)
+	opts := []string{KeepSource, AcceptPublic, LeaveOut}
+	switch {
+	case text:
+		what += ". Some are held as text SetDrift doesn't rewrite. accept-public carries it as it is, leave-out leaves it out of the translation"
+		opts = []string{AcceptPublic, LeaveOut}
+	default:
+		what += fmt.Sprintf(". keep-source writes %s's spelling of the source's exposure, internal where it can't be read, accept-public carries it as it is, leave-out leaves it out of the translation", t.tgt.Name)
+	}
+	switch t.decide(Decision{Feature: feature, What: what, Options: opts, Basis: Fingerprint([]any{w.o.Object, w.out})}) {
+	case KeepSource:
+		for _, s := range differ {
+			if !t.writeKeys(w, s) {
+				t.stop("%s: keep-source was chosen, but the target profile's settings keep %s from building it as the source did. Take them out of the target profile", ref, t.tgt.Name)
+				return
+			}
+		}
+		p := t.patch(w)
+		p.Why = append(p.Why, "load balancer settings written in "+t.tgt.Name+"'s spelling, as decided. Check the Service its controller makes, SetDrift can't tell if it copies them")
+	case AcceptPublic:
+		p := t.patch(w)
+		p.Why = append(p.Why, "carried with its load balancer settings as they are, as decided")
+	case LeaveOut:
+		p := t.patch(w)
+		p.Delete = true
+		p.Why = append(p.Why, "left out of the translation, as decided: "+what)
+	}
+}
+
+// newServiceInternal tells if a webhook the source is known to run may make a new Service with no keys internal
+func (t *translator) newServiceInternal() bool {
+	x, _, _ := t.m.GeneratedExposure(nil, t.from, t.comps)
+	plain, _, _ := t.m.GeneratedExposure(nil, t.from, capability.Components{Known: true})
+	return x != plain
+}
+
+// writeKeys replaces every cloud's exposure keys in a site's maps with the target's for the source's exposure, and tells if the target then builds it so
+// an object keeping its own copy where its infrastructure had none keeps what its controller copied from there, so the new map starts with it
+func (t *translator) writeKeys(w *writtenObj, s copiedSite) bool {
+	p := t.patch(w)
+	exp := s.src
+	if exp == "" {
+		exp = Internal
+	}
+	want := t.exposureAnnotations(exp, "")
+	for i, path := range s.paths {
+		have, ok := at(w.out, path).(map[string]any)
+		// a Gateway's own annotations are written only where they held keys, its infrastructure's always
+		own := isGateway(w.o) && i == 0
+		if own && !t.readsKeys(stringsOf(have)) {
+			continue
+		}
+		next := map[string]any{}
+		if !ok && isGateway(w.o) && t.readsKeys(w.o.GetAnnotations()) {
+			kept, _ := at(w.out, gatewayKeys[0]).(map[string]any)
+			maps.Copy(next, kept)
+		}
+		maps.Copy(next, have)
+		for k := range next {
+			if t.m.ReadsExposure(k) {
+				delete(next, k)
+			}
+		}
+		for k, v := range want {
+			next[k] = v
+		}
+		// every map on the way is made, a patch adds only into one that's there
+		for n := 1; n < len(path); n++ {
+			if at(w.out, path[:n]) == nil {
+				t.addKeys(w, p, path[:n], map[string]any{})
+			}
+		}
+		t.addKeys(w, p, path, next)
+	}
+	out, err := render(w.o.Object, p.Ops)
+	if err != nil {
+		return false
+	}
+	w.out = out
+	now, conflict := annotationsIn(out, s.paths)
+	got, _, bad := t.generatedExposure(now)
+	return bad == "" && !conflict && got == exp
+}
+
+// addKeys adds a value at a path to the patch and to the object as read so far
+func (t *translator) addKeys(w *writtenObj, p *Patch, path []string, v map[string]any) {
+	var b strings.Builder
+	for _, s := range path {
+		b.WriteString("/" + escape(s))
+	}
+	op := Op{Op: "add", Path: b.String(), Value: v}
+	// a list's item is replaced, adding would insert another
+	if _, err := strconv.Atoi(path[len(path)-1]); err == nil {
+		op.Op = "replace"
+	}
+	p.Ops = append(p.Ops, op)
+	_ = applyPatchOp(w.out, op)
+}
+
+// stringsOf gives back a map's values as text
+func stringsOf(m map[string]any) map[string]string {
+	out := map[string]string{}
+	for k, v := range m {
+		out[k] = fmt.Sprint(v)
+	}
+	return out
+}
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

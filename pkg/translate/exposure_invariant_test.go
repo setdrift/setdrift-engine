@@ -233,6 +233,10 @@ func eksCould(s lbService) []string {
 		return []string{builtNone}
 	}
 	lbc, auto := slices.Contains(s.comps.Names, lbcName), slices.Contains(s.comps.Names, autoModeName)
+	// the webhook gives a class only when a Service is created, so one a snapshot holds with none was built by the legacy provider
+	if t := s.ann[eksType]; s.comps.Known && !auto && t != "external" && t != "nlb-ip" {
+		return []string{legacyAWSBuilds(s.ann, lbc)}
+	}
 	var could []string
 	if auto || !s.comps.Known {
 		could = append(could, autoModeBuilds(s.ann))
@@ -535,7 +539,7 @@ func TestExposureNeverGuessedPublic(t *testing.T) {
 	t.Logf("outcomes %v", seen)
 }
 
-// check that an EKS Service naming no class, type or scheme is a decision when the source's profile lists the AWS Load Balancer Controller or no snapshot says what ran, since the controller's webhook gives it an internal class, and keeps the public default with a profile that has no controller
+// check that an EKS Service naming no class, type or scheme is a decision when Auto Mode is listed or no snapshot says what ran, and public in a snapshot without either or with the Load Balancer Controller, whose webhook gives a class only on create
 func TestEKSWebhookDecision(t *testing.T) {
 	m := load(t)
 	cases := []struct {
@@ -544,13 +548,13 @@ func TestEKSWebhookDecision(t *testing.T) {
 		ann   map[string]string
 		want  string
 	}{
-		{"controller listed", componentStates[1], nil, "decision"},
+		{"controller listed", componentStates[1], nil, "public"},
 		{"components unknown", componentStates[3], nil, "decision"},
 		{"Auto Mode listed", componentStates[2], nil, "decision"},
 		{"Auto Mode listed, legacy internal false", componentStates[2], map[string]string{"service.beta.kubernetes.io/aws-load-balancer-internal": "false"}, "decision"},
 		{"controller listed, legacy internal false", componentStates[1], map[string]string{"service.beta.kubernetes.io/aws-load-balancer-internal": "false"}, "public"},
 		{"no controller", componentStates[0], nil, "public"},
-		{"type nlb, controller listed", componentStates[1], map[string]string{eksType: "nlb"}, "decision"},
+		{"type nlb, controller listed", componentStates[1], map[string]string{eksType: "nlb"}, "public"},
 		{"type nlb, no controller", componentStates[0], map[string]string{eksType: "nlb"}, "public"},
 		{"internet-facing, components unknown", componentStates[3], map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internet-facing"}, "public"},
 	}
@@ -660,7 +664,7 @@ func TestInternalSpellings(t *testing.T) {
 	}
 	// the scheme alone, by which components run on EKS, the legacy provider's public never made private and the controller's or Auto Mode's internal kept
 	scheme := map[string]string{"service.beta.kubernetes.io/aws-load-balancer-scheme": "internal"}
-	for i, want := range []string{builtPublic, builtInternal, builtInternal, builtInternal} {
+	for i, want := range []string{builtPublic, builtPublic, "decision", builtInternal} {
 		for _, to := range lbClouds {
 			if got := exposureOut(t, m, lbService{ann: scheme, comps: componentStates[i]}, platform.EKS, to); got != want {
 				t.Errorf("EKS scheme internal %+v to %s: %s, want %s", componentStates[i], to, got, want)

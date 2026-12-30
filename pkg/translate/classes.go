@@ -33,17 +33,23 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	// with the add-on off nothing on the source serves it
 	case addon == capability.AddonOff:
 		s = nil
-	// without the cloud inventory the add-on can't be read, so a public reading is a decision, internal until the user chooses, internal is internal either way
+	// without the cloud inventory the add-on can't be read, so a public reading is a decision, kept public as the source's class builds it until the user chooses, internal is internal either way
+	// a public Ingress made internal would break what worked, and ingress-gce serves class gce as external
+	// https://github.com/kubernetes/ingress-gce/blob/17c783d49d20/pkg/utils/common/common.go
 	// within one cloud the Ingress stays as it is, so theres nothing to decide
 	case addon == capability.AddonUnknown && t.foreign([]platform.Distribution{s.Platform}):
 		// invoking ReadIngressExposure for what it is while the add-on is on, its defined in pkg/capability/ingress.go
 		if on := t.m.ReadIngressExposure(s, o.Object, t.ingressFacts); on.Exposure == "external" {
-			what := fmt.Sprintf("%s is external (%s) only while the cluster's %s add-on runs %s's Ingress controller, and an export without --cloud doesn't show the add-on. Internal is taken until you choose. Choose external if the add-on is on and it should stay public on %s", ref, on.By, s.Reader.Addon, t.m.For(t.from).Name, t.tgt.Name)
-			exp := t.decide(Decision{Feature: "ingress-exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Default: Internal, Basis: Fingerprint(o.Object)})
+			what := fmt.Sprintf("%s is external (%s) only while the cluster's %s add-on runs %s's Ingress controller, and an export without --cloud doesn't show the add-on. It stays external on %s, as its class says on the source, until you choose. Choose internal if the add-on is off or it shouldn't be public", ref, on.By, s.Reader.Addon, t.m.For(t.from).Name, t.tgt.Name)
+			exp := t.decide(Decision{Feature: "ingress-exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Default: External, Basis: Fingerprint(o.Object)})
 			if exp == "" {
 				return
 			}
-			rd = capability.IngressReading{Exposure: exp, By: "your decision for " + qualified(o)}
+			by := "your decision for " + qualified(o)
+			if d := t.r.Decisions[len(t.r.Decisions)-1]; d.Choose == "" {
+				by = "kept from the source, " + on.By
+			}
+			rd = capability.IngressReading{Exposure: exp, By: by}
 		}
 	}
 	cls := "(none)"
