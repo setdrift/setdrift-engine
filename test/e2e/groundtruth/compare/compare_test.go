@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,30 @@ func TestLoadCaseRules(t *testing.T) {
 	} {
 		if _, err := LoadCases(writeCase(t, "identity/aks-wi-token", strings.Replace(unscheduledCase, change[0], change[1], 1)), today); err == nil {
 			t.Errorf("an unscheduled case with %s loaded", name)
+		}
+	}
+
+	// a source-only case takes nothing about a target, with a phase or without
+	only := strings.Replace(goodCase, "meaning: same", "meaning: source-only", 1)
+	only = strings.Replace(only, "  target: [the translated Service's load balancer]\n", "", 1)
+	only = strings.Replace(only, "translate:\n  targets: [gke, eks/standard]\n", "", 1)
+	if _, err := LoadCases(writeCase(t, "lb/aks-internal", only), today); err != nil {
+		t.Fatalf("the source-only case didnt load: %v", err)
+	}
+	for name, add := range map[string][2]string{
+		"expect.target":  {"  source: {exposure: internal}\n", "  source: {exposure: internal}\n  target: {exposure: internal}\n"},
+		"expect.options": {"  source: {exposure: internal}\n", "  source: {exposure: internal}\n  options: {internal: {exposure: internal}}\n"},
+		"translate":      {"meaning: source-only", "translate:\n  targets: [gke]\nmeaning: source-only"},
+		"targetProbe":    {"probe: lb-exposure", "probe: lb-exposure\ntargetProbe: lb-exposure"},
+	} {
+		body := strings.Replace(only, add[0], add[1], 1)
+		if body == only {
+			t.Fatalf("%s: the test didnt change the case", name)
+		}
+		for phase, b := range map[string]string{"scheduled": body, "unscheduled": regexp.MustCompile(`(?m)^phase:.*\n`).ReplaceAllString(body, "")} {
+			if _, err := LoadCases(writeCase(t, "lb/aks-internal", b), today); err == nil || !strings.Contains(err.Error(), "is source-only, so it takes no") {
+				t.Errorf("a %s source-only case with %s: error %v, want it refused", phase, name, err)
+			}
 		}
 	}
 
@@ -816,6 +841,26 @@ func TestGateRows(t *testing.T) {
 	}
 	if r := gateRows(cs); len(r) != len(Rows) {
 		t.Errorf("with every case unscheduled %d rows fail, want all %d", len(r), len(Rows))
+	}
+}
+
+// check that a source-only case with a target answer marks no normalization row, even one the loader never saw
+func TestGateRowsSourceOnly(t *testing.T) {
+	for _, r := range Rows {
+		meaning := r.Meaning
+		cloud := r.Cloud
+		if cloud == "*" {
+			cloud = "aws"
+		}
+		fact := map[string]string{r.Field: meaning}
+		c := &Case{ID: "lb/a", Probe: r.Probe, Meaning: MeaningSourceOnly, Source: Source{Cloud: cloud}, Expect: Expect{Source: fact, Target: fact}}
+		if rowChecked(r, []*Case{c}) {
+			t.Errorf("row %s %s %s=%s is checked by a source-only case with expect.target", r.Probe, r.Cloud, r.Field, r.Meaning)
+		}
+		c.Expect = Expect{Options: map[string]map[string]string{"internal": fact}}
+		if rowChecked(r, []*Case{c}) {
+			t.Errorf("row %s %s %s=%s is checked by a source-only case with expect.options", r.Probe, r.Cloud, r.Field, r.Meaning)
+		}
 	}
 }
 

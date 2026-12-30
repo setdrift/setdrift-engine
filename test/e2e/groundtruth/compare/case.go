@@ -351,6 +351,10 @@ func (c *Case) checkShape(now time.Time) error {
 	if !slices.Contains([]string{MeaningSame, MeaningDeclaredLoss, MeaningExpected, MeaningSourceOnly}, c.Meaning) {
 		return fmt.Errorf("meaning %q isnt same, declared-loss, expected or source-only", c.Meaning)
 	}
+	// a source-only case reads no target, so an answer about one would never be read, scheduled or not
+	if c.Meaning == MeaningSourceOnly && (c.Translate != nil || c.TargetProbe != "" || c.hasTargetFacts()) {
+		return errors.New("is source-only, so it takes no translate, targetProbe, expect.target or expect.options")
+	}
 	if c.Meaning != MeaningSourceOnly && (c.Translate == nil || len(c.Translate.Targets) == 0) {
 		return fmt.Errorf("meaning %q needs translate targets", c.Meaning)
 	}
@@ -375,6 +379,9 @@ func fieldsOf(name string, p Probe, m map[string]string) error {
 	return nil
 }
 
+// hasTargetFacts says whether the case writes an answer about a target
+func (c *Case) hasTargetFacts() bool { return len(c.Expect.Target) > 0 || len(c.Expect.Options) > 0 }
+
 // optionFacts gives back the expected fact of each decision option
 func optionFacts(c *Case) []map[string]string {
 	var out []map[string]string
@@ -395,9 +402,6 @@ func (c *Case) TargetProbeName() string {
 // checkMeaning says what is wrong with the case's meaning and what it needs for it
 func (c *Case) checkMeaning() error {
 	if c.Meaning == MeaningSourceOnly {
-		if c.Translate != nil {
-			return errors.New("is source-only but translates")
-		}
 		return c.checkExport()
 	}
 	if c.Translate == nil || len(c.Translate.Targets) == 0 {

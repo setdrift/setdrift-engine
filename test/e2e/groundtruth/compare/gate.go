@@ -219,6 +219,10 @@ func rowChecked(r Row, cases []*Case) bool {
 		if c.Unscheduled != "" {
 			continue
 		}
+		// a source-only case with a target answer checks no row, the loader refuses it and the gate doesnt trust that alone
+		if c.Meaning == MeaningSourceOnly && c.hasTargetFacts() {
+			continue
+		}
 		if r.Cloud != "*" && c.Source.Cloud != r.Cloud {
 			continue
 		}
