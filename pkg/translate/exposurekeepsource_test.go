@@ -7,6 +7,9 @@ package translate
 import (
 	"cmp"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"reflect"
 	"slices"
@@ -39,7 +42,7 @@ const (
 
 // keepCases gives back the Services, Ingresses and Gateways of cloud from that the table walks, internal, public, no load balancer and not known, each Ingress with its IngressClass in every state
 // lbcScheme is the Load Balancer Controller's default scheme, read internal, internet-facing or not at all
-func keepCases(t *testing.T, m *capability.Map, from platform.Distribution, lbcScheme string) []keepCase {
+func keepCases(t *testing.T, from platform.Distribution, lbcScheme string) []keepCase {
 	t.Helper()
 	ing := func(name, md, spec string) *unstructured.Unstructured {
 		return u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: "+name+", namespace: shop"+md+"}\nspec: {"+spec+"defaultBackend: {service: {name: shop, port: {number: 80}}}}")
@@ -152,10 +155,9 @@ func keepCases(t *testing.T, m *capability.Map, from platform.Distribution, lbcS
 	add("Ingress no class", "", ing("shop", "", ""))
 	// a self-managed Gateway's controller may make its own Service, which SetDrift can't show, the keys it may copy are TestExposureRuleTableGenerated's, so here only one with none
 	add("Gateway acme-gw", "", gateway("acme-gw", ""))
-	if gw := m.For(from).Translate.Gateway; gw != nil {
-		for _, cls := range slices.Sorted(maps.Keys(gw.Classes)) {
-			add("Gateway "+cls, gw.Classes[cls], gateway(cls, ""))
-		}
+	// the cloud's own GatewayClasses, by the docs table below
+	for _, cls := range slices.Sorted(maps.Keys(keepGatewayClasses[from])) {
+		add("Gateway "+cls, map[string]string{builtPublic: External, builtInternal: Internal}[keepGatewayClasses[from][cls]], gateway(cls, ""))
 	}
 	return cases
 }
@@ -221,12 +223,10 @@ func keepShapes(m *capability.Map, to platform.Distribution, c keepCase) []keepS
 			shapes = append(shapes, withLabel)
 		}
 	case isGateway(o):
-		if gw := tr.Gateway; gw != nil {
-			for _, cls := range slices.Sorted(maps.Keys(gw.Classes)) {
-				if gw.Classes[cls] == External {
-					shapes = append(shapes, keepShape{objects: one(key, map[string]string{"spec.gatewayClassName": cls})})
-					break
-				}
+		for _, cls := range slices.Sorted(maps.Keys(keepGatewayClasses[to])) {
+			if keepGatewayClasses[to][cls] == builtPublic {
+				shapes = append(shapes, keepShape{objects: one(key, map[string]string{"spec.gatewayClassName": cls})})
+				break
 			}
 		}
 		ann := tr.LoadBalancer.External
@@ -242,40 +242,52 @@ func keepShapes(m *capability.Map, to platform.Distribution, c keepCase) []keepS
 	return shapes
 }
 
+// keepProf is one target profile a case is walked with, its variant and shape, so a stop can walk it again without the objects it names
+type keepProf struct {
+	variant string
+	shape   keepShape
+	p       *targetprofile.Profile
+}
+
 // keepProfiles gives back the target profiles a case is walked with, each shape with no variant named, across clouds, and with each of the target's variants
-func keepProfiles(t *testing.T, m *capability.Map, from, to platform.Distribution, c keepCase) []*targetprofile.Profile {
+func keepProfiles(t *testing.T, m *capability.Map, from, to platform.Distribution, c keepCase) []keepProf {
 	t.Helper()
 	variants := m.For(to).VariantNames()
 	if from != to {
 		variants = append([]string{""}, variants...)
 	}
-	var out []*targetprofile.Profile
+	var out []keepProf
 	for _, v := range variants {
 		for _, sh := range keepShapes(m, to, c) {
-			if v == "" && sh.ingress == "" && len(sh.objects) == 0 {
-				out = append(out, nil)
-				continue
-			}
-			body := "target:\n  platform: " + string(to) + "\n"
-			if v != "" {
-				body += "  variant: " + v + "\n"
-			}
-			if sh.ingress != "" {
-				body += "  ingress: {" + sh.ingress + "}\n"
-			}
-			if len(sh.objects) > 0 {
-				body += "objects:\n"
-				for _, k := range slices.Sorted(maps.Keys(sh.objects)) {
-					body += "  " + k + ":\n    set:\n"
-					for _, p := range slices.Sorted(maps.Keys(sh.objects[k])) {
-						body += "      " + p + ": \"" + sh.objects[k][p] + "\"\n"
-					}
-				}
-			}
-			out = append(out, profile(t, body))
+			out = append(out, keepProf{v, sh, profileOf(t, to, v, sh)})
 		}
 	}
 	return out
+}
+
+// profileOf writes the target profile of a variant and a shape, nil for no variant and an empty shape
+func profileOf(t *testing.T, to platform.Distribution, v string, sh keepShape) *targetprofile.Profile {
+	t.Helper()
+	if v == "" && sh.ingress == "" && len(sh.objects) == 0 {
+		return nil
+	}
+	body := "target:\n  platform: " + string(to) + "\n"
+	if v != "" {
+		body += "  variant: " + v + "\n"
+	}
+	if sh.ingress != "" {
+		body += "  ingress: {" + sh.ingress + "}\n"
+	}
+	if len(sh.objects) > 0 {
+		body += "objects:\n"
+		for _, k := range slices.Sorted(maps.Keys(sh.objects)) {
+			body += "  " + k + ":\n    set:\n"
+			for _, p := range slices.Sorted(maps.Keys(sh.objects[k])) {
+				body += "      " + p + ": \"" + sh.objects[k][p] + "\"\n"
+			}
+		}
+	}
+	return profile(t, body)
 }
 
 // prefixed gives back annotations as a profile's set writes them
@@ -288,18 +300,21 @@ func prefixed(ann map[string]string) map[string]string {
 }
 
 // keepAnswer translates, answering every open decision keep-source where it's offered, else as a person who knows the source's real exposure, truth, would: truth itself, allow-plain, which doesn't touch exposure, leave-out for internal, then equivalent
-// it gives back the result, the error of a stop, whether truth reached the translation by an answer, and why no answer could be picked
-func keepAnswer(t *testing.T, m *capability.Map, objs []*unstructured.Unstructured, from, to platform.Distribution, src Source, truth string) (r *Result, err error, told bool, stuck string) {
+// it gives back the result, the error of a stop, whether truth reached the translation by an answer, why no answer could be picked, and the first translation, before any answer
+func keepAnswer(t *testing.T, m *capability.Map, objs []*unstructured.Unstructured, from, to platform.Distribution, src Source, truth string) (r *Result, err error, told bool, stuck string, first *Result) {
 	t.Helper()
 	var earlier []Decision
-	for range 8 {
+	for i := range 8 {
 		r, err = Translate(objs, from, to, m, earlier, src)
+		if i == 0 {
+			first = r
+		}
 		if err != nil {
-			return nil, err, told, ""
+			return nil, err, told, "", first
 		}
 		open := r.Undecided()
 		if len(open) == 0 {
-			return r, nil, told, ""
+			return r, nil, told, "", first
 		}
 		ds := slices.Clone(r.Decisions)
 		for i := range ds {
@@ -319,103 +334,350 @@ func keepAnswer(t *testing.T, m *capability.Map, objs []*unstructured.Unstructur
 			case has(Equivalent):
 				pick = Equivalent
 			default:
-				return r, nil, told, ds[i].Feature + " offers " + strings.Join(ds[i].Options, ", ")
+				return r, nil, told, ds[i].Feature + " offers " + strings.Join(ds[i].Options, ", "), first
 			}
 			ds[i].Choose, ds[i].Previous = pick, ""
 		}
 		earlier = ds
 	}
 	t.Fatalf("%s to %s: the answers never settle", from, to)
-	return nil, nil, false, ""
+	return nil, nil, false, "", nil
 }
 
-// keepWritten reads a case's object as a result writes it on the target, by the target's own readers, public, internal, none when it's left out or builds nothing, unsure when they can't tell
+// the oracle below says what a written Service, Ingress or Gateway builds on the target, from the controllers' docs and code, apart from the capability map and its readers
+// no production reader or capability YAML feeds it, TestKeepSourceOracleIndependent fails if one does
+// it uses the Service oracle of exposure_invariant_test.go, builds and its controllers, and the self-managed one of exposuregenerated_test.go
+
+// keepGatewayClasses are the GatewayClasses each cloud comes with and what each builds, by the clouds' docs
+// GKE's, https://docs.cloud.google.com/kubernetes-engine/docs/concepts/gateway-api#gatewayclass read 2026-12-30, gke-td left out as the page gives it no exposure
+// EKS and AKS clusters come with none, a Gateway there is served by a controller you install, which the table walks as one that makes its own Service
+var keepGatewayClasses = map[platform.Distribution]map[string]string{
+	platform.GKE: {
+		"gke-l7-global-external-managed":            builtPublic,
+		"gke-l7-regional-external-managed":          builtPublic,
+		"gke-l7-rilb":                               builtInternal,
+		"gke-l7-gxlb":                               builtPublic,
+		"asm-l7-gxlb":                               builtPublic,
+		"gke-l7-global-external-managed-mc":         builtPublic,
+		"gke-l7-regional-external-managed-mc":       builtPublic,
+		"gke-l7-cross-regional-internal-managed-mc": builtInternal,
+		"gke-l7-rilb-mc":                            builtInternal,
+		"gke-l7-gxlb-mc":                            builtPublic,
+	},
+}
+
+// keepExposureKeys are the annotations a cloud's controllers decide exposure by, on a Service, an Ingress or a Gateway's infrastructure
+// the Service ones are the oracle's above, the Ingress ones the AWS Load Balancer Controller's scheme and group, the class annotation, and AGIC's private IP
+// https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/#scheme
+// https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/#group.name
+// https://azure.github.io/application-gateway-kubernetes-ingress/annotations/#use-private-ip
+var keepExposureKeys = []string{awsScheme, awsInternal, eksType, azInternal, gkeType, gkeOldType, "alb.ingress.kubernetes.io/scheme", "alb.ingress.kubernetes.io/group.name", "kubernetes.io/ingress.class", "appgw.ingress.kubernetes.io/use-private-ip"}
+
+// keepClassFields are the fields that pick a Service's, an Ingress's or a Gateway's controller
+var keepClassFields = [][]string{{"spec", "type"}, {"spec", "loadBalancerClass"}, {"spec", "ingressClassName"}, {"spec", "gatewayClassName"}}
+
+// keepDefaultVariant is the EKS variant a translation writes with no target profile naming one, Auto Mode
+const keepDefaultVariant = "auto-mode"
+
+// keepTarget is the target cluster the oracle reads a written object on
+type keepTarget struct {
+	to platform.Distribution
+	// comps are the EKS load balancer controllers it runs, not known within one cloud, where the target is the source's kind of cluster
+	comps capability.Components
+	// lbcDefaults are the AWS Load Balancer Controller's --default-load-balancer-scheme values it may have, internal unless changed
+	// https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/deploy/configurations/#controller-command-line-flags
+	lbcDefaults []string
+	// brought is the IngressClass its controller's install creates with no params, the AWS Load Balancer Controller chart's alb
+	// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/helm/aws-load-balancer-controller/templates/ingressclass.yaml
+	brought string
+}
+
+// keepTargetOf gives back the target of a translation from cloud from to cloud to, with its variant and its Load Balancer Controller's default scheme, read internal, internet-facing or not at all
+// Auto Mode runs only its own controllers, a standard EKS cluster the AWS Load Balancer Controller, https://docs.aws.amazon.com/eks/latest/userguide/auto-networking.html
+func keepTargetOf(from, to platform.Distribution, variant, scheme string) keepTarget {
+	tg := keepTarget{to: to, lbcDefaults: map[string][]string{"": {"internal"}, "internet-facing": {"internet-facing"}, capability.SchemeUnread: {"internal", "internet-facing"}}[scheme]}
+	if to != platform.EKS {
+		return tg
+	}
+	if variant == "" {
+		variant = keepDefaultVariant
+	}
+	if variant == "standard" {
+		tg.brought = "alb"
+	}
+	switch {
+	case from == to:
+	case variant == "standard":
+		tg.comps = capability.Components{Known: true, Names: []string{lbcName}}
+	default:
+		tg.comps = capability.Components{Known: true, Names: []string{autoModeName}}
+	}
+	return tg
+}
+
+// runs tells if the target may run an EKS controller
+func (tg keepTarget) runs(name string) bool {
+	return !tg.comps.Known || slices.Contains(tg.comps.Names, name)
+}
+
+// keepAll gives back what every controller that may serve an object builds, unsure when they don't agree or none may
+func keepAll(could []string) string {
+	if len(could) == 0 || slices.ContainsFunc(could, func(x string) bool { return x != could[0] }) {
+		return builtUnsure
+	}
+	return could[0]
+}
+
+// keepScheme is what an AWS load balancer scheme builds, nothing for a value its controllers refuse
+func keepScheme(v string) string {
+	return cmp.Or(map[string]string{"internal": builtInternal, "internet-facing": builtPublic}[v], builtNone)
+}
+
+// keepServiceBuilds is what a written Service builds on the target, by the Service oracle, with the Load Balancer Controller's default scheme where it reads neither of its keys
+func keepServiceBuilds(tg keepTarget, out *unstructured.Unstructured) string {
+	typ, _, _ := unstructured.NestedString(out.Object, "spec", "type")
+	cls, _, _ := unstructured.NestedString(out.Object, "spec", "loadBalancerClass")
+	if typ != "LoadBalancer" {
+		return builtNone
+	}
+	ann := out.GetAnnotations()
+	if tg.to != platform.EKS {
+		return builds(tg.to, lbService{ann: ann, class: cls})
+	}
+	lbc := func() []string {
+		_, scheme := ann[awsScheme]
+		_, legacy := ann[awsInternal]
+		if scheme || legacy {
+			return []string{lbcBuilds(ann, true)}
+		}
+		var out []string
+		for _, d := range tg.lbcDefaults {
+			out = append(out, keepScheme(d))
+		}
+		return out
+	}
+	switch cls {
+	case "service.k8s.aws/nlb":
+		return keepAll(lbc())
+	case "eks.amazonaws.com/nlb":
+		return autoModeBuilds(ann)
+	case "":
+	default:
+		return builtNone
+	}
+	// naming no class, as eksCould reads it, the webhook's class where Auto Mode or the controller runs, else the controller's types and the legacy provider
+	auto, lbcOn, typed := tg.runs(autoModeName), tg.runs(lbcName), ann[eksType] == "external" || ann[eksType] == "nlb-ip"
+	var could []string
+	if auto {
+		could = append(could, autoModeBuilds(ann))
+	}
+	if lbcOn {
+		could = append(could, lbc()...)
+	}
+	if !auto || !tg.comps.Known {
+		switch {
+		case typed && lbcOn:
+			could = append(could, lbc()...)
+		case typed:
+			could = append(could, builtNone)
+		default:
+			could = append(could, legacyAWSBuilds(ann, lbcOn))
+		}
+	}
+	return keepAll(could)
+}
+
+// keepGatewayBuilds is what a written Gateway builds on the target, by its cloud's GatewayClass, unsure for another cloud's, else what the Service its own controller makes builds
+func keepGatewayBuilds(tg keepTarget, out *unstructured.Unstructured) string {
+	cls, _, _ := unstructured.NestedString(out.Object, "spec", "gatewayClassName")
+	if x, ok := keepGatewayClasses[tg.to][cls]; ok {
+		return x
+	}
+	if keepCloudClass(cls) {
+		return builtUnsure
+	}
+	// a class no cloud has is a controller that makes its own Service with the Gateway's infrastructure annotations, read by each controller of the target's that may serve it, whose components aren't known
+	return keepAll(generatedCould(tg.to, annotationsAt(out.Object, []string{"spec", "infrastructure", "annotations"}), capability.Components{}))
+}
+
+// keepCloudClass tells if a GatewayClass is one a cloud comes with
+func keepCloudClass(cls string) bool {
+	for _, classes := range keepGatewayClasses {
+		if _, ok := classes[cls]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// keepFind gives back the object of a kind and name among objs, nil for none
+func keepFind(objs []map[string]any, kind, name string) map[string]any {
+	for _, o := range objs {
+		k, _, _ := unstructured.NestedString(o, "kind")
+		n, _, _ := unstructured.NestedString(o, "metadata", "name")
+		if k == kind && n == name {
+			return o
+		}
+	}
+	return nil
+}
+
+// keepIngressBuilds is what a written Ingress builds on the target, with the IngressClasses, params and NginxIngressControllers written beside it, by the target's controllers' docs
+// every controller reads the kubernetes.io/ingress.class annotation before spec.ingressClassName, https://kubernetes.io/docs/concepts/services-networking/ingress/#deprecated-annotation
+func keepIngressBuilds(tg keepTarget, out map[string]any, objs []map[string]any) string {
+	ann, _, _ := unstructured.NestedStringMap(out, "metadata", "annotations")
+	if v := ann["kubernetes.io/ingress.class"]; v != "" {
+		switch tg.to {
+		// the AWS Load Balancer Controller serves alb by the annotation, loading no IngressClass, Auto Mode doesn't read it
+		// https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/ingress_class/#deprecated-kubernetesioingressclass-annotation
+		// https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#_ingress_annotations read 2026-12-30
+		case platform.EKS:
+			if v == "alb" && tg.runs(lbcName) {
+				return keepALB(nil, "", ann, objs, tg.lbcDefaults)
+			}
+		// Application Gateway for Containers' two classes, https://learn.microsoft.com/azure/application-gateway/for-containers/private-ingress#frontend-types read 2026-12-30
+		case platform.AKS:
+			if x := map[string]string{"azure-alb-internal": builtInternal, "azure-alb-external": builtPublic}[v]; x != "" {
+				return x
+			}
+			return keepAppRouting(v, objs)
+		// ingress-gce's gce and gce-internal, https://docs.cloud.google.com/kubernetes-engine/docs/concepts/ingress#controller_summary read 2026-12-30
+		case platform.GKE:
+			if x := map[string]string{"gce": builtPublic, "gce-internal": builtInternal}[v]; x != "" {
+				return x
+			}
+		}
+		return builtUnsure
+	}
+	_, emptyAnn := ann["kubernetes.io/ingress.class"]
+	cls, named, _ := unstructured.NestedString(out, "spec", "ingressClassName")
+	// ingress-gce reads only the annotation, and serves an Ingress naming no class as an external load balancer, while the HttpLoadBalancing add-on, on by default, is on
+	// https://docs.cloud.google.com/kubernetes-engine/docs/concepts/ingress#controller_summary read 2026-12-30
+	if tg.to == platform.GKE {
+		return map[bool]string{true: builtUnsure, false: builtPublic}[named]
+	}
+	// naming none, the cluster's one default IngressClass, https://kubernetes.io/docs/concepts/services-networking/ingress/#default-ingress-class
+	if !named {
+		var defs []string
+		for _, o := range objs {
+			k, _, _ := unstructured.NestedString(o, "kind")
+			d, _, _ := unstructured.NestedString(o, "metadata", "annotations", "ingressclass.kubernetes.io/is-default-class")
+			if n, _, _ := unstructured.NestedString(o, "metadata", "name"); k == "IngressClass" && d == "true" {
+				defs = append(defs, n)
+			}
+		}
+		if len(defs) != 1 {
+			return builtUnsure
+		}
+		cls = defs[0]
+	}
+	ic := keepFind(objs, "IngressClass", cls)
+	ctl, _, _ := unstructured.NestedString(ic, "spec", "controller")
+	switch tg.to {
+	case platform.EKS:
+		if ic == nil && cls != tg.brought {
+			return builtUnsure
+		}
+		if ic == nil {
+			ctl = "ingress.k8s.aws/alb"
+		}
+		switch {
+		// an empty class annotation is matched by no class, so the AWS Load Balancer Controller doesn't serve it
+		// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L234-L245
+		case ctl == "ingress.k8s.aws/alb" && tg.runs(lbcName) && !emptyAnn:
+			return keepALB(ic, "elbv2.k8s.aws", ann, objs, tg.lbcDefaults)
+		// Auto Mode's own class, internal unless its params or the Ingress say internet-facing, https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#ingress-reference read 2026-12-30
+		case ctl == "eks.amazonaws.com/alb" && tg.runs(autoModeName):
+			return keepALB(ic, "eks.amazonaws.com", ann, objs, []string{"internal"})
+		}
+	case platform.AKS:
+		switch {
+		case strings.HasPrefix(ctl, "alb.networking.azure.io/") || ic == nil && strings.HasPrefix(cls, "azure-alb-"):
+			return cmp.Or(map[string]string{"azure-alb-internal": builtInternal, "azure-alb-external": builtPublic}[cls], builtUnsure)
+		// application routing's controllers, https://learn.microsoft.com/azure/aks/app-routing-nginx-configuration read 2026-12-30
+		case ic == nil || ctl == "webapprouting.kubernetes.azure.com/nginx" || strings.HasPrefix(ctl, "approuting.kubernetes.azure.com/"):
+			return keepAppRouting(cls, objs)
+		}
+	}
+	return builtUnsure
+}
+
+// keepALB is what an ALB controller builds for an Ingress, its IngressClassParams' scheme first, then the Ingress's scheme annotation, then the controller's defaults
+// params of a group the controller doesn't load, or that aren't written, may set any scheme, so it's unsure
+// https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/ingress_class/#specscheme
+// https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/#scheme
+// https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#ingress-reference read 2026-12-30
+func keepALB(ic map[string]any, group string, ann map[string]string, objs []map[string]any, defaults []string) string {
+	if ref, ok, _ := unstructured.NestedStringMap(ic, "spec", "parameters"); ok {
+		if ref["kind"] != "IngressClassParams" || ref["apiGroup"] != group {
+			return builtUnsure
+		}
+		p := keepFind(objs, "IngressClassParams", ref["name"])
+		if api, _, _ := unstructured.NestedString(p, "apiVersion"); p == nil || !strings.HasPrefix(api, group+"/") {
+			return builtUnsure
+		}
+		if v, _, _ := unstructured.NestedString(p, "spec", "scheme"); v != "" {
+			return keepScheme(v)
+		}
+	}
+	if v, ok := ann["alb.ingress.kubernetes.io/scheme"]; ok {
+		return keepScheme(v)
+	}
+	var could []string
+	for _, d := range defaults {
+		could = append(could, keepScheme(d))
+	}
+	return keepAll(could)
+}
+
+// keepAppRouting is what application routing builds for an Ingress of class cls, by its NginxIngressController's loadBalancerAnnotations, which its Service takes, read as Azure's cloud provider reads them
+// https://learn.microsoft.com/azure/aks/app-routing-nginx-configuration#create-an-internal-nginx-controller-with-a-private-ip-address read 2026-12-30
+func keepAppRouting(cls string, objs []map[string]any) string {
+	for _, o := range objs {
+		k, _, _ := unstructured.NestedString(o, "kind")
+		if c, _, _ := unstructured.NestedString(o, "spec", "ingressClassName"); k != "NginxIngressController" || c != cls {
+			continue
+		}
+		ann, _, _ := unstructured.NestedStringMap(o, "spec", "loadBalancerAnnotations")
+		return aksBuilds(lbService{ann: ann})
+	}
+	return builtUnsure
+}
+
+// keepSame tells if a written object keeps the source's annotations and the fields that pick its controller
+func keepSame(o, out *unstructured.Unstructured) bool {
+	// every annotation counts, failing closed, as one the oracle doesn't know may decide exposure
+	for _, at := range [][]string{{"metadata", "annotations"}, {"spec", "infrastructure", "annotations"}} {
+		if !maps.Equal(annotationsAt(o.Object, at), annotationsAt(out.Object, at)) {
+			return false
+		}
+	}
+	for _, f := range keepClassFields {
+		was, _, _ := unstructured.NestedFieldNoCopy(o.Object, f...)
+		now, _, _ := unstructured.NestedFieldNoCopy(out.Object, f...)
+		if !reflect.DeepEqual(was, now) {
+			return false
+		}
+	}
+	return true
+}
+
+// keepWritten reads a case's object as a result writes it, by the oracle, public, internal, none when it's left out or builds nothing, unsure when the oracle can't tell
 // and tells if the settings it's built by are the source's own
-// scheme is the target's Load Balancer Controller's default scheme on EKS, read internal, internet-facing or not at all
-func keepWritten(t *testing.T, m *capability.Map, c keepCase, r *Result, to platform.Distribution, scheme string) (built string, same bool) {
+func keepWritten(t *testing.T, c keepCase, r *Result, tg keepTarget) (built string, same bool) {
 	t.Helper()
 	o := c.objs[0]
 	if p := patchFor(r, o.GetKind(), o.GetName()); p != nil && p.Delete {
 		return builtNone, false
 	}
 	out := rendered(t, o, r)
-	reads := func(k string) bool {
-		return m.ReadsExposure(k) || k == ingressClassAnnotation || isIngress(o) && slices.Contains(m.IngressAnnotationOwners(k), to)
+	same = keepSame(o, out)
+	switch o.GetKind() {
+	case "Service":
+		return keepServiceBuilds(tg, out), same
+	case "Gateway":
+		return keepGatewayBuilds(tg, out), same
 	}
-	own := func(ann map[string]string) map[string]string {
-		return maps.Collect(func(yield func(string, string) bool) {
-			for k, v := range ann {
-				if reads(k) && !yield(k, v) {
-					return
-				}
-			}
-		})
-	}
-	same = maps.Equal(own(o.GetAnnotations()), own(out.GetAnnotations()))
-	same = same && maps.Equal(own(annotationsAt(o.Object, []string{"spec", "infrastructure", "annotations"})), own(annotationsAt(out.Object, []string{"spec", "infrastructure", "annotations"})))
-	for _, f := range [][]string{{"spec", "type"}, {"spec", "loadBalancerClass"}, {"spec", "ingressClassName"}, {"spec", "gatewayClassName"}} {
-		was, _, _ := unstructured.NestedFieldNoCopy(o.Object, f...)
-		now, _, _ := unstructured.NestedFieldNoCopy(out.Object, f...)
-		same = same && reflect.DeepEqual(was, now)
-	}
-	readAs := func(x string) string {
-		return map[string]string{External: builtPublic, Internal: builtInternal}[x] + map[bool]string{true: builtUnsure}[x == ""]
-	}
-	switch {
-	case isService(o):
-		typ, _, _ := unstructured.NestedString(out.Object, "spec", "type")
-		cls, _, _ := unstructured.NestedString(out.Object, "spec", "loadBalancerClass")
-		if typ != "LoadBalancer" && cls == "" {
-			return builtNone, same
-		}
-		ann := map[string]string{}
-		// another cloud's keys go unread on the target
-		for k, v := range out.GetAnnotations() {
-			if m.For(to).Translate.LoadBalancer.IsExposureKey(k) || !slices.ContainsFunc(m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.IsExposureKey(k) }) {
-				ann[k] = v
-			}
-		}
-		if _, ok := m.For(to).Translate.LoadBalancer.ClassDefaults[cls]; cls != "" && !ok {
-			return builtNone, same
-		}
-		// on EKS a Service naming no scheme that the Load Balancer Controller may build takes its default scheme, so it's read with each default the controller may have
-		const schemeKey = "service.beta.kubernetes.io/aws-load-balancer-scheme"
-		if _, set := ann[schemeKey]; to == platform.EKS && scheme != "" && !set && cls != "eks.amazonaws.com/nlb" {
-			var xs []string
-			for _, d := range map[string][]string{"internet-facing": {"internet-facing"}, capability.SchemeUnread: {"internal", "internet-facing"}}[scheme] {
-				x, _ := m.WrittenExposure(cls, maps.Collect(func(yield func(string, string) bool) {
-					for k, v := range ann {
-						yield(k, v)
-					}
-					yield(schemeKey, d)
-				}), to)
-				xs = append(xs, x)
-			}
-			if len(xs) > 0 {
-				if slices.ContainsFunc(xs, func(x string) bool { return x != xs[0] }) {
-					return builtUnsure, same
-				}
-				return readAs(xs[0]), same
-			}
-		}
-		x, _ := m.WrittenExposure(cls, ann, to)
-		return readAs(x), same
-	case isGateway(o):
-		cls, _, _ := unstructured.NestedString(out.Object, "spec", "gatewayClassName")
-		if x := m.GatewayExposure(cls, to); x != "" {
-			return readAs(x), same
-		}
-		if slices.ContainsFunc(m.Platforms, func(pl capability.Platform) bool { return m.GatewayExposure(cls, pl.Distribution) != "" }) {
-			return builtUnsure, same
-		}
-		// a class no platform has is a controller that makes its own Service with the Gateway's infrastructure annotations, read by each controller of the target's that may serve it, whose components aren't known
-		xs := generatedCould(to, annotationsAt(out.Object, []string{"spec", "infrastructure", "annotations"}), capability.Components{})
-		if len(xs) == 0 || slices.ContainsFunc(xs, func(x string) bool { return x != xs[0] }) {
-			return builtUnsure, same
-		}
-		return xs[0], same
-	}
-	// the Ingress is read as ingressBuilt reads it, with the class the target's own controller comes with taken to load no params where the variant writes no IngressClass, as translate states it does
 	var raw []map[string]any
 	for _, x := range c.objs[1:] {
 		if p := patchFor(r, x.GetKind(), x.GetName()); p == nil || !p.Delete {
@@ -425,30 +687,122 @@ func keepWritten(t *testing.T, m *capability.Map, c keepCase, r *Result, to plat
 	for _, a := range r.Added {
 		raw = append(raw, a.Object)
 	}
-	facts := capability.NewIngressFacts(raw)
-	if r.Variant == nil || r.Variant.IngressClass == nil {
-		facts.Brought = m.For(to).Translate.Ingress.ClassName
-	}
-	if to == platform.EKS {
-		facts.LBCScheme = scheme
-	}
-	sv := m.IngressServedBy(out.Object, to, facts)
-	if sv == nil || sv.Platform != to {
-		// served by none of the target's controllers, its class come over as the source's, the keys of the target's own controllers changed on it are read by nothing
-		if from := ingressClassOf(o.Object, capability.NewIngressFacts(rawOf(c.objs[1:]))); from == ingressClassOf(out.Object, facts) {
-			was, _, _ := unstructured.NestedFieldNoCopy(o.Object, "spec", "ingressClassName")
-			now, _, _ := unstructured.NestedFieldNoCopy(out.Object, "spec", "ingressClassName")
-			same = reflect.DeepEqual(was, now) && o.GetAnnotations()[ingressClassAnnotation] == out.GetAnnotations()[ingressClassAnnotation]
+	// served by none of the target's controllers, with its class come over as the source's, nothing on the target reads its exposure keys, so it builds as it did
+	if keepIngressUnserved(tg, out.Object, raw) {
+		same = true
+		for _, f := range [][]string{{"spec", "ingressClassName"}, {"metadata", "annotations", "kubernetes.io/ingress.class"}} {
+			was, _, _ := unstructured.NestedFieldNoCopy(o.Object, f...)
+			now, _, _ := unstructured.NestedFieldNoCopy(out.Object, f...)
+			same = same && reflect.DeepEqual(was, now)
 		}
 		return builtUnsure, same
 	}
-	return readAs(m.ReadIngressExposure(sv, out.Object, facts).Exposure), same
+	return keepIngressBuilds(tg, out.Object, raw), same
 }
 
-// selfManagedBuilt is what the Service a Gateway's own controller makes with its infrastructure annotations builds on the source, for a Gateway of a class no platform has, empty for any other object
-func selfManagedBuilt(m *capability.Map, o *unstructured.Unstructured, from platform.Distribution) string {
+// keepSet sets a profile's dotted path on an object, an annotation's or a label's key whole
+func keepSet(o *unstructured.Unstructured, path, v string) {
+	for _, at := range [][]string{{"metadata", "annotations"}, {"metadata", "labels"}, {"spec", "infrastructure", "annotations"}} {
+		if k, ok := strings.CutPrefix(path, strings.Join(at, ".")+"."); ok {
+			cur, _, _ := unstructured.NestedStringMap(o.Object, at...)
+			if cur == nil {
+				cur = map[string]string{}
+			}
+			cur[k] = v
+			_ = unstructured.SetNestedStringMap(o.Object, cur, at...)
+			return
+		}
+	}
+	_ = unstructured.SetNestedField(o.Object, v, strings.Split(path, ".")...)
+}
+
+// keepAsSourceBuilds is what a case's object builds on the target within one cloud with the shape's sets made and the source's own exposure settings written back, keep-source's stop's claim
+func keepAsSourceBuilds(c keepCase, sh keepShape, tg keepTarget) string {
+	objs := make([]*unstructured.Unstructured, len(c.objs))
+	for i, o := range c.objs {
+		objs[i] = o.DeepCopy()
+		for p, v := range sh.objects[keepKey(o)] {
+			keepSet(objs[i], p, v)
+		}
+	}
+	o, src := objs[0], c.objs[0]
+	for _, at := range [][]string{{"metadata", "annotations"}, {"spec", "infrastructure", "annotations"}} {
+		was, now := annotationsAt(src.Object, at), annotationsAt(o.Object, at)
+		for _, k := range keepExposureKeys {
+			if v, ok := was[k]; ok {
+				now[k] = v
+			} else {
+				delete(now, k)
+			}
+		}
+		if len(now) > 0 {
+			_ = unstructured.SetNestedStringMap(o.Object, now, at...)
+		}
+	}
+	for _, f := range keepClassFields {
+		if v, ok, _ := unstructured.NestedFieldCopy(src.Object, f...); ok {
+			_ = unstructured.SetNestedField(o.Object, v, f...)
+		} else {
+			unstructured.RemoveNestedField(o.Object, f...)
+		}
+	}
+	switch o.GetKind() {
+	case "Service":
+		return keepServiceBuilds(tg, o)
+	case "Gateway":
+		return keepGatewayBuilds(tg, o)
+	}
+	return keepIngressBuilds(tg, o.Object, rawOf(objs[1:]))
+}
+
+// keepKey gives back an object's key in a profile's objects part, Kind/namespace/name, or Kind/name for a cluster-scoped one
+func keepKey(o *unstructured.Unstructured) string {
+	return strings.Join(slices.DeleteFunc([]string{o.GetKind(), o.GetNamespace(), o.GetName()}, func(s string) bool { return s == "" }), "/")
+}
+
+// keepIngressUnserved tells if it's certain none of the target's Ingress controllers serves an Ingress, by the same docs as keepIngressBuilds, failing closed: an Ingress whose class the written objects can't show may be served by an IngressClass of the target's own, so it isn't
+// ingress-gce serves only its class annotation's values, and an Ingress with neither the annotation nor spec.ingressClassName, https://docs.cloud.google.com/kubernetes-engine/docs/concepts/ingress#controller_summary read 2026-12-30
+// on EKS and AKS only an IngressClass the written objects hold, of a controller the target doesn't run, is certain
+func keepIngressUnserved(tg keepTarget, ing map[string]any, objs []map[string]any) bool {
+	ann, _, _ := unstructured.NestedStringMap(ing, "metadata", "annotations")
+	v := ann["kubernetes.io/ingress.class"]
+	cls, named, _ := unstructured.NestedString(ing, "spec", "ingressClassName")
+	if tg.to == platform.GKE {
+		return v != "" && !slices.Contains([]string{"gce", "gce-internal", "gce-regional-external"}, v) || v == "" && named
+	}
+	if v != "" || !named {
+		return false
+	}
+	ic := keepFind(objs, "IngressClass", cls)
+	return ic != nil && !keepServedOn(tg.to, &unstructured.Unstructured{Object: ic})
+}
+
+// keepServedOn tells if an object a translation may leave out is one a target's controller reads, by the controllers' docs above, an IngressClass of its controllers, their IngressClassParams, or application routing's NginxIngressController
+func keepServedOn(to platform.Distribution, o *unstructured.Unstructured) bool {
+	ctl, _, _ := unstructured.NestedString(o.Object, "spec", "controller")
+	group := o.GroupVersionKind().Group
+	switch o.GetKind() {
+	case "IngressClass":
+		switch to {
+		case platform.EKS:
+			return ctl == "ingress.k8s.aws/alb" || ctl == "eks.amazonaws.com/alb"
+		case platform.AKS:
+			return strings.HasPrefix(ctl, "alb.networking.azure.io/") || ctl == "webapprouting.kubernetes.azure.com/nginx" || strings.HasPrefix(ctl, "approuting.kubernetes.azure.com/")
+		}
+		// ingress-gce reads no IngressClass
+		return false
+	case "IngressClassParams":
+		return to == platform.EKS && (group == "elbv2.k8s.aws" || group == "eks.amazonaws.com")
+	case "NginxIngressController":
+		return to == platform.AKS && group == "approuting.kubernetes.azure.com"
+	}
+	return true
+}
+
+// selfManagedBuilt is what the Service a Gateway's own controller makes with its infrastructure annotations builds on the source, for a Gateway of a class no cloud comes with, empty for any other object
+func selfManagedBuilt(o *unstructured.Unstructured, from platform.Distribution) string {
 	cls, _, _ := unstructured.NestedString(o.Object, "spec", "gatewayClassName")
-	if !isGateway(o) || slices.ContainsFunc(m.Platforms, func(pl capability.Platform) bool { return m.GatewayExposure(cls, pl.Distribution) != "" }) {
+	if o.GetKind() != "Gateway" || keepCloudClass(cls) {
 		return ""
 	}
 	return generatedBuilds(from, annotationsAt(o.Object, []string{"spec", "infrastructure", "annotations"}), capability.Components{Known: true})
@@ -471,51 +825,42 @@ func rawOf(objs []*unstructured.Unstructured) []map[string]any {
 	return out
 }
 
-// foreignClass tells if a written Service keeps the source's own class, one no platform's controllers serve, which builds nothing SetDrift can read, so a person's answer can't be checked by what it builds
-func foreignClass(m *capability.Map, o *unstructured.Unstructured, r *Result, t *testing.T) bool {
-	if !isService(o) {
+// foreignClass tells if a written Service keeps the source's own class, one no cloud's controllers serve by the oracle, which builds nothing it can read, so a person's answer can't be checked by what it builds
+func foreignClass(o, out *unstructured.Unstructured) bool {
+	if o.GetKind() != "Service" {
 		return false
 	}
 	was, _, _ := unstructured.NestedString(o.Object, "spec", "loadBalancerClass")
-	now, _, _ := unstructured.NestedString(rendered(t, o, r).Object, "spec", "loadBalancerClass")
-	return was != "" && was == now && !slices.ContainsFunc(m.Platforms, func(pl capability.Platform) bool {
-		_, ok := pl.Translate.LoadBalancer.ClassDefaults[was]
-		return ok
-	})
+	now, _, _ := unstructured.NestedString(out.Object, "spec", "loadBalancerClass")
+	return was != "" && was == now && !slices.ContainsFunc(lbClouds, func(d platform.Distribution) bool { return slices.Contains(servedClasses[d], was) })
 }
 
-// check keep-source, the answer --unmatched keep-source gives, never changes an exposure either way, for every case, every pair of clouds, every target variant across clouds and within one, and every profile shape above
-// with the Load Balancer Controller's default scheme read internal, public or not at all, on an EKS source and an EKS target alike
-// a decision that offers no keep-source is answered as a person who knows the source's real exposure would, both ways where the export can't show it, so every case is checked, and the table fails if any case runs without an assertion
-// within one cloud a source left as it was, or only labeled, asks nothing whose objects show its exposure, the round 7 review's within-EKS public alb Ingress with no IngressClass among them
-func TestExposureKeepSourceTable(t *testing.T) {
-	t.Parallel()
+// keepTally counts a table's cases, those that assert nothing, those whose stop isn't proven right, and the stops by kind
+type keepTally struct {
+	mu                     sync.Mutex
+	n, unasserted, unsound int
+	stops                  map[string]int
+}
+
+// keepTable walks every case of the source clouds given to each cloud, with the Load Balancer Controller's default scheme read internal, public or not at all where an EKS cluster is on either side
+// each pair, scheme and case runs in parallel, and the totals are checked once all have run
+func keepTable(t *testing.T, froms ...platform.Distribution) {
 	m := load(t)
-	var mu sync.Mutex
-	n, unasserted := 0, 0
-	stops := map[string]int{}
-	// each scheme and pair of clouds runs in parallel, the totals are checked once all have run
+	tally := &keepTally{stops: map[string]int{}}
 	t.Run("pairs", func(t *testing.T) {
 		for _, scheme := range []string{"", "internet-facing", capability.SchemeUnread} {
-			for _, from := range lbClouds {
+			for _, from := range froms {
 				for _, to := range lbClouds {
-					// the controller's default scheme is walked only where an EKS cluster is on either side
 					if scheme != "" && from != platform.EKS && to != platform.EKS {
 						continue
 					}
+					// each case runs in parallel too, so no pair's cases run as one long tail
 					t.Run(string(from)+" to "+string(to)+", scheme "+scheme, func(t *testing.T) {
 						t.Parallel()
-						for _, c := range keepCases(t, m, from, scheme) {
-							keepCheck(t, m, c, from, to, scheme, func(asserted bool, stop string) {
-								mu.Lock()
-								defer mu.Unlock()
-								n++
-								if !asserted {
-									unasserted++
-								}
-								if stop != "" {
-									stops[stop]++
-								}
+						for _, c := range keepCases(t, from, scheme) {
+							t.Run(c.name, func(t *testing.T) {
+								t.Parallel()
+								keepCheck(t, m, c, from, to, scheme, tally)
 							})
 						}
 					})
@@ -523,22 +868,48 @@ func TestExposureKeepSourceTable(t *testing.T) {
 			}
 		}
 	})
-	if unasserted > 0 {
-		t.Errorf("%d of %d cases assert nothing", unasserted, n)
+	if tally.unasserted > 0 {
+		t.Errorf("%d of %d cases assert nothing", tally.unasserted, tally.n)
 	}
-	// keep-source's own stop, the profile making a source it can't read build otherwise, is reached
-	if stops[keepAsSourceStop] == 0 {
-		t.Errorf("no case reaches keep-source's stop that names the target profile, stops %v", stops)
+	if tally.unsound > 0 {
+		t.Errorf("%d of %d cases stop without the oracle showing the stop is right", tally.unsound, tally.n)
 	}
-	t.Logf("%d cases, stops %v", n, stops)
+	// keep-source's own stop, the profile making a source it can't read build otherwise within one cloud, is reached
+	if slices.Contains(froms, platform.EKS) && tally.stops[keepAsSourceStop] == 0 {
+		t.Errorf("no case reaches keep-source's stop that names the target profile, stops %v", tally.stops)
+	}
+	t.Logf("%d cases, stops %v", tally.n, tally.stops)
+}
+
+// check keep-source, the answer --unmatched keep-source gives, never changes an exposure either way, for every case, every pair of clouds, every target variant across clouds and within one, and every profile shape above
+// what the target builds is read by the oracle above, never by SetDrift's readers or capability YAML
+// a decision that offers no keep-source is answered as a person who knows the source's real exposure would, both ways where the export can't show it, so every case is checked, and the table fails if any case runs without an assertion
+// a case that stops is proven right by the oracle, or walked again without what the stop names, so no stop goes unchecked
+// within one cloud a source left as it was, or only labeled, asks nothing whose objects show its exposure, the round 7 review's within-EKS public alb Ingress with no IngressClass among them
+// the table runs split by source cloud, so its three parts run beside the package's other tests
+func TestExposureKeepSourceTableEKS(t *testing.T) {
+	t.Parallel()
+	keepTable(t, platform.EKS)
+}
+
+func TestExposureKeepSourceTableAKS(t *testing.T) {
+	t.Parallel()
+	keepTable(t, platform.AKS)
+}
+
+func TestExposureKeepSourceTableGKE(t *testing.T) {
+	t.Parallel()
+	keepTable(t, platform.GKE)
 }
 
 // keepAsSourceStop is what keep-source's stop says when the target profile makes a source it can't read build otherwise within one cloud
 const keepAsSourceStop = "even with the source's own exposure settings written back"
 
-// keepCheck walks one case from cloud from to cloud to, with every profile and every truth a person may know, and checks keep-source keeps its exposure
-// done is told, for each, whether it asserted anything and the kind of stop it reached, empty for none
-func keepCheck(t *testing.T, m *capability.Map, c keepCase, from, to platform.Distribution, scheme string, done func(asserted bool, stop string)) {
+// keepLeftOutStop is what a stop says when the target profile sets a field on an object the translation leaves out
+const keepLeftOutStop = "the translation leaves it out"
+
+// keepCheck walks one case from cloud from to cloud to, with every profile and every truth a person may know, and checks keep-source keeps its exposure, counting each in tally
+func keepCheck(t *testing.T, m *capability.Map, c keepCase, from, to platform.Distribution, scheme string, tally *keepTally) {
 	t.Helper()
 	// a source not known to be public or internal is walked with each, as a person who knows it would answer
 	truths := []string{c.shows}
@@ -548,38 +919,99 @@ func keepCheck(t *testing.T, m *capability.Map, c keepCase, from, to platform.Di
 	case exposureNone:
 		truths = []string{Internal}
 	}
-	for _, prof := range keepProfiles(t, m, from, to, c) {
+	for _, kp := range keepProfiles(t, m, from, to, c) {
 		for _, truth := range truths {
-			asserted, stop := 0, ""
-			name := c.name + ", " + string(from) + " to " + string(to) + " " + profName(prof) + ", scheme " + scheme + ", truth " + truth
+			asserted, stop, sound := 0, "", true
+			name := c.name + ", " + string(from) + " to " + string(to) + " " + profName(kp.p) + ", scheme " + scheme + ", truth " + truth
 			check := func(ok bool, format string, args ...any) {
 				asserted++
 				if !ok {
 					t.Errorf(name+": "+format, args...)
 				}
 			}
-			src := Source{ComponentsKnown: true, LBCScheme: map[bool]string{true: scheme}[from == platform.EKS], Profile: prof}
-			r, err, told, stuck := keepAnswer(t, m, c.objs, from, to, src, truth)
-			// an exposure the objects show isn't asked about within one cloud while the profile sets nothing but a label
-			if from == to && c.shows != "" && c.shows != exposureNone && (prof == nil || prof.Target.Ingress == nil && isLabelOnly(prof)) {
-				r0, err := Translate(c.objs, from, to, m, nil, src)
-				check(err == nil && !slices.ContainsFunc(r0.Decisions, func(d Decision) bool { return strings.HasPrefix(d.Feature, ExposureOverrideFeature) }), "asked though its exposure is the source's: %v %+v", err, decisionsOf(r0))
+			srcOf := func(p *targetprofile.Profile) Source {
+				return Source{ComponentsKnown: true, LBCScheme: map[bool]string{true: scheme}[from == platform.EKS], Profile: p}
 			}
-			switch {
-			// a stop changes nothing, it writes no overlay, and says what in the profile or the export to change
-			case err != nil:
+			r, err, told, stuck, first := keepAnswer(t, m, c.objs, from, to, srcOf(kp.p), truth)
+			// an exposure the objects show isn't asked about within one cloud while the profile sets nothing but a label
+			if from == to && c.shows != "" && c.shows != exposureNone && (kp.p == nil || kp.p.Target.Ingress == nil && isLabelOnly(kp.p)) {
+				check(first != nil && !slices.ContainsFunc(first.Decisions, func(d Decision) bool { return strings.HasPrefix(d.Feature, ExposureOverrideFeature) }), "asked though its exposure is the source's: %+v", decisionsOf(first))
+			}
+			tg := keepTargetOf(from, to, kp.variant, scheme)
+			if err != nil {
 				check(strings.Contains(err.Error(), "can't be applied as written"), "%v", err)
 				stop = "other"
-				for _, kind := range []string{keepAsSourceStop, "even with", "the export has no such object", "the translation leaves it out"} {
+				for _, kind := range []string{keepAsSourceStop, "even with", keepLeftOutStop} {
 					if strings.Contains(err.Error(), kind) {
 						stop = kind
 						break
 					}
 				}
+				switch stop {
+				// keep-source's stop is right only where, with the source's settings written back, the profile's sets build it otherwise than the source, or the oracle can't tell
+				case keepAsSourceStop, "even with":
+					got := keepAsSourceBuilds(c, kp.shape, tg)
+					sound = from == to && got != map[string]string{Internal: builtInternal, External: builtPublic}[truth]
+					check(sound, "keep-source stopped, though with the source's settings written back the target profile builds it %s, as the source: %v", got, err)
+				// a set on an object the translation leaves out, walked again without the sets on objects left out, which must be left out still
+				// each left out is the case's own object, whose exposure the walk below checks, or an object no controller of the target's reads, by the oracle
+				case keepLeftOutStop:
+					r0, err0, _, _, _ := keepAnswer(t, m, c.objs, from, to, srcOf(profileOf(t, to, kp.variant, keepShape{ingress: kp.shape.ingress})), truth)
+					sh := keepShape{ingress: kp.shape.ingress, objects: map[string]map[string]string{}}
+					var left []*unstructured.Unstructured
+					for _, o := range c.objs {
+						k := objectKey(o)
+						if _, named := kp.shape.objects[k]; !named {
+							continue
+						}
+						if p := patchFor(r0, o.GetKind(), o.GetName()); err0 == nil && p != nil && p.Delete {
+							left = append(left, o)
+							continue
+						}
+						sh.objects[k] = kp.shape.objects[k]
+					}
+					sound = len(left) > 0
+					check(sound, "stopped on an object left out, though without the profile it leaves none out: %v %v", err, err0)
+					for _, o := range left {
+						// another Ingress left out is one the answers left out, as internal on the source, so it isn't made public
+						if o != c.objs[0] && o.GetKind() == "Ingress" {
+							source := keepTarget{to: from, lbcDefaults: keepTargetOf(from, from, "", scheme).lbcDefaults}
+							if got := keepIngressBuilds(source, o.Object, rawOf(c.objs)); got != builtInternal {
+								sound = false
+								check(false, "%s is left out, though it builds %s on the source", keepKey(o), got)
+							}
+							continue
+						}
+						if o != c.objs[0] && keepServedOn(to, o) {
+							sound = false
+							check(false, "%s is left out, though a controller of %s reads it", objectKey(o), to)
+						}
+					}
+					if !sound {
+						break
+					}
+					r, err, told, stuck, _ = keepAnswer(t, m, c.objs, from, to, srcOf(profileOf(t, to, kp.variant, sh)), truth)
+					sound = err == nil
+					check(sound, "stops again without the sets on objects left out: %v", err)
+					for _, o := range left {
+						if p := patchFor(r, o.GetKind(), o.GetName()); err == nil && (p == nil || !p.Delete) {
+							check(false, "%s is left out only while the profile sets it", objectKey(o))
+						}
+					}
+				default:
+					sound = false
+					check(false, "stops: %v", err)
+				}
+			}
+			switch {
+			case err != nil:
 			case stuck != "":
 				check(false, "no answer keeps its exposure: %s", stuck)
 			default:
-				built, same := keepWritten(t, m, c, r, to, scheme)
+				if r.Variant != nil {
+					tg = keepTargetOf(from, to, r.Variant.Name, scheme)
+				}
+				built, same := keepWritten(t, c, r, tg)
 				x := c.shows
 				if x == "" && told {
 					x = truth
@@ -590,10 +1022,10 @@ func keepCheck(t *testing.T, m *capability.Map, c keepCase, from, to platform.Di
 				case Internal:
 					check(from == to && same || built != builtPublic && built != builtUnsure, "internal on the source, %s after keep-source", built)
 				case External:
-					check(from == to && same || built == builtPublic || keptOnSource(r) || foreignClass(m, c.objs[0], r, t), "public on the source, %s after keep-source", built)
+					check(from == to && same || built == builtPublic || keptOnSource(r) || foreignClass(c.objs[0], rendered(t, c.objs[0], r)), "public on the source, %s after keep-source", built)
 				// not known and not told, within one cloud it keeps the source's own settings, across clouds it's never made public, unless it's a self-managed Gateway whose own Service builds public on the source too
 				case "":
-					self := selfManagedBuilt(m, c.objs[0], from)
+					self := selfManagedBuilt(c.objs[0], from)
 					if from == to {
 						check(same || keptOnSource(r) || built != builtUnsure && built == self, "not known on the source, and keep-source changed its settings, built %s", built)
 					} else {
@@ -605,7 +1037,18 @@ func keepCheck(t *testing.T, m *capability.Map, c keepCase, from, to platform.Di
 			if asserted == 0 {
 				t.Errorf("%s: asserts nothing", name)
 			}
-			done(asserted > 0, stop)
+			tally.mu.Lock()
+			tally.n++
+			if asserted == 0 {
+				tally.unasserted++
+			}
+			if !sound {
+				tally.unsound++
+			}
+			if stop != "" {
+				tally.stops[stop]++
+			}
+			tally.mu.Unlock()
 		}
 	}
 }
@@ -642,6 +1085,133 @@ func profName(p *targetprofile.Profile) string {
 	}
 	slices.Sort(sets)
 	return p.Target.Variant + " " + strings.Join(sets, ",")
+}
+
+// keepOracleRoots are the functions the table reads expected exposures by, which TestKeepSourceOracleIndependent walks
+var keepOracleRoots = []string{"keepCases", "keepWritten", "keepAsSourceBuilds", "keepServedOn", "selfManagedBuilt", "foreignClass"}
+
+// the oracle may use only what's declared here, failing closed: any other name, of the package's own code, a package or a field or method, fails TestKeepSourceOracleIndependent
+// keepOracleOwn are the package's own names it may use, render applies a result's patches, so it reads what a translation writes, not how a cloud builds it, and the rest are a result's type and exposure's spellings
+var keepOracleOwn = []string{"render", "Result", "Patch", "Op", "External", "Internal", "exposureNone"}
+
+// keepOraclePackages are the packages it may use, each with the names it may use of it, none listed for any
+var keepOraclePackages = map[string][]string{
+	"capability": {"Components", "SchemeUnread"}, "yaml": {"Unmarshal"}, "platform": {"Distribution", "EKS", "AKS", "GKE"}, "unstructured": nil, "strings": nil, "slices": nil, "maps": nil, "strconv": nil, "reflect": nil, "cmp": nil, "testing": nil, "fmt": nil,
+}
+
+// keepOracleFields are the fields and methods it may use, of objects, results and its own types
+var keepOracleFields = []string{
+	// an object's, read with unstructured
+	"Object", "GetKind", "GetName", "GetNamespace", "GetAnnotations", "DeepCopy", "GroupVersionKind", "Group",
+	// a result's patches and the objects it adds, what a translation writes
+	"Patches", "Added", "Delete", "Ops", "Name", "Kind",
+	// the oracle's own types, lbService, keepTarget, keepCase and keepShape, and capability.Components
+	"ann", "class", "comps", "to", "runs", "lbcDefaults", "brought", "objs", "shows", "objects", "md", "Known", "Names",
+	// the test's
+	"Helper", "Fatal",
+}
+
+// keepOracleBuiltins are the Go builtins and types it may use
+var keepOracleBuiltins = []string{"len", "append", "make", "delete", "string", "bool", "int", "any", "error", "nil", "true", "false", "map", "range", "new", "byte", "copy", "panic"}
+
+// check the oracle the table reads expected exposures by uses no production reader or capability YAML, walking every function and variable it uses in the package's test files
+// it fails closed, on any name the declarations above don't allow, so a new reader can't slip in by a name no one thought to ban
+func TestKeepSourceOracleIndependent(t *testing.T) {
+	t.Parallel()
+	fset := token.NewFileSet()
+	pkgs, err := parser.ParseDir(fset, ".", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the test files' top-level functions and variables, walked when used, and the names of the package's own code
+	testDecls, prodNames := map[string]ast.Node{}, map[string]bool{}
+	for _, pkg := range pkgs {
+		for name, f := range pkg.Files {
+			test := strings.HasSuffix(name, "_test.go")
+			add := func(id *ast.Ident, n ast.Node) {
+				if test {
+					testDecls[id.Name] = n
+				} else {
+					prodNames[id.Name] = true
+				}
+			}
+			for _, d := range f.Decls {
+				switch d := d.(type) {
+				case *ast.FuncDecl:
+					if d.Recv == nil {
+						add(d.Name, d)
+					}
+				case *ast.GenDecl:
+					for _, sp := range d.Specs {
+						switch sp := sp.(type) {
+						case *ast.ValueSpec:
+							for _, id := range sp.Names {
+								add(id, sp)
+							}
+						case *ast.TypeSpec:
+							add(sp.Name, sp)
+						}
+					}
+				}
+			}
+		}
+	}
+	seen, sels := map[string]bool{}, map[*ast.Ident]bool{}
+	var walk func(name, via string)
+	walk = func(name, via string) {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		ast.Inspect(testDecls[name], func(n ast.Node) bool {
+			switch x := n.(type) {
+			// a composite literal's keys are fields
+			case *ast.KeyValueExpr:
+				if id, ok := x.Key.(*ast.Ident); ok && !slices.Contains(keepOracleBuiltins, id.Name) && id.Obj == nil && testDecls[id.Name] == nil && !prodNames[id.Name] {
+					sels[id] = true
+					if !slices.Contains(keepOracleFields, id.Name) {
+						t.Errorf("%s (from %s) uses the field %s", name, via, id.Name)
+					}
+				}
+			case *ast.SelectorExpr:
+				sels[x.Sel] = true
+				if id, ok := x.X.(*ast.Ident); ok && id.Obj == nil && testDecls[id.Name] == nil && !prodNames[id.Name] {
+					allowed, known := keepOraclePackages[id.Name]
+					if !known {
+						t.Errorf("%s (from %s) uses the package %s", name, via, id.Name)
+					} else if allowed != nil && !slices.Contains(allowed, x.Sel.Name) {
+						t.Errorf("%s (from %s) uses %s.%s", name, via, id.Name, x.Sel.Name)
+					}
+					return true
+				}
+				if !slices.Contains(keepOracleFields, x.Sel.Name) {
+					t.Errorf("%s (from %s) uses the field or method %s", name, via, x.Sel.Name)
+				}
+			case *ast.Ident:
+				switch {
+				case sels[x], x.Obj != nil && x.Obj.Kind != ast.Fun, x.Name == "_":
+				case testDecls[x.Name] != nil:
+					walk(x.Name, name)
+				case prodNames[x.Name]:
+					if !slices.Contains(keepOracleOwn, x.Name) {
+						t.Errorf("%s (from %s) uses the package's own %s", name, via, x.Name)
+					}
+				case keepOraclePackages[x.Name] != nil || slices.Contains(keepOracleBuiltins, x.Name):
+				default:
+					if _, pkg := keepOraclePackages[x.Name]; !pkg {
+						t.Errorf("%s (from %s) uses %s, which nothing declares", name, via, x.Name)
+					}
+				}
+			}
+			return true
+		})
+	}
+	for _, r := range keepOracleRoots {
+		if testDecls[r] == nil {
+			t.Errorf("oracle function %s isn't in a test file", r)
+		}
+		walk(r, "the table")
+	}
 }
 
 // Copyright The SetDrift Authors
