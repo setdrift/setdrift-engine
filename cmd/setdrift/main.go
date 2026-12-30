@@ -6,14 +6,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/go-logr/logr"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"k8s.io/klog/v2"
 
 	"setdrift.io/setdrift-engine/internal/version"
 )
@@ -24,6 +27,8 @@ func main() { os.Exit(run()) }
 // run takes the command line, runs it and gives back the exit status
 // its split out from main so the deferred cleanup still runs before the program exits
 func run() int {
+	// invoking quietClientLogs so client-go's own log lines never reach the terminal, its defined below
+	quietClientLogs()
 	// setting up ctrl-c so an export stops cleanly instead of in the middle of writing files
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	// putting normal signal handling back once run returns
@@ -42,13 +47,25 @@ func run() int {
 	if errors.As(err, &ee) {
 		// checking if theres also a message to print before exiting with that status
 		if ee.err != nil {
-			fmt.Fprintln(os.Stderr, "error:", ee.err)
+			printError(os.Stderr, ee.err)
 		}
 		return ee.code
 	}
 	// anything else is a terminal error, print it and exit with 1
-	fmt.Fprintln(os.Stderr, "error:", err)
+	printError(os.Stderr, err)
 	return 1
+}
+
+// quietClientLogs drops client-go's klog lines, like its throttling one, which names the request's URL with the server's path, a token in it included
+// what setdrift has to say about a request comes back as an error instead
+func quietClientLogs() {
+	klog.SetLogger(logr.Discard())
+}
+
+// printError takes the writer and a terminal error and prints it
+// invoking hideRequestURL so a request's URL, which can hold a token in its path or query, never reaches the terminal, its defined in kubeconfig.go
+func printError(w io.Writer, err error) {
+	fmt.Fprintln(w, "error:", hideRequestURL(err))
 }
 
 // execute takes a context, the command tree and the command line, runs the command and gives back its error

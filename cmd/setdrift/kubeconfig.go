@@ -188,9 +188,10 @@ func listContexts(names []string) string {
 // then what export or verify reads comes from whatever answers at that address
 func warnInsecure(w io.Writer, kc *kubeContext) {
 	// checking if the context skips the certificate check, if so the warning is printed
+	// invoking redact.ShownURL so a token in the server URL's path or query never reaches the warning, its defined in pkg/redact/url.go
 	if kc.config.Insecure {
 		fmt.Fprintf(w, "warning: context %s skips the API server's certificate check (insecure-skip-tls-verify): "+
-			"anything on the network path to %s could answer in the cluster's place\n", kc.name, kc.config.Host)
+			"anything on the network path to %s could answer in the cluster's place\n", kc.name, redact.ShownURL(kc.config.Host))
 	}
 }
 

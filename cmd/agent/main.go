@@ -116,9 +116,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, o, log); err != nil {
-		log.Error("stopped", "error", err.Error())
+		// invoking agent.ErrorText so a request's URL or a credential shape in the error never reaches the log, its defined in internal/agent/agent.go
+		log.Error("stopped", "error", agent.ErrorText(err))
 		// the reason goes in the termination message too, so kubectl describe pod shows it beside CrashLoopBackOff; outside a pod theres no file to write
-		_ = os.WriteFile(terminationLog, []byte(err.Error()), 0)
+		_ = os.WriteFile(terminationLog, []byte(agent.ErrorText(err)), 0)
 		os.Exit(1)
 	}
 }
@@ -218,7 +219,7 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 			// forgetting the types read so far, so the watch and the capture both see ones added since, like a new CRD
 			dc.Invalidate()
 			if err := w.Start(ctx); err != nil {
-				log.Warn("watch refresh failed", "error", err.Error())
+				log.Warn("watch refresh failed", "error", agent.ErrorText(err))
 			}
 		},
 	}
@@ -334,8 +335,8 @@ func gate(o options, log *slog.Logger) (*agent.Gate, error) {
 	g.TokenFile = o.gateToken
 	// the same exit as the permissions check: the reason in the log and the termination message, and a non-zero status
 	g.Stop = func(err error) {
-		log.Error("stopped", "error", err.Error())
-		_ = os.WriteFile(terminationLog, []byte(err.Error()), 0)
+		log.Error("stopped", "error", agent.ErrorText(err))
+		_ = os.WriteFile(terminationLog, []byte(agent.ErrorText(err)), 0)
 		os.Exit(1)
 	}
 	return g, nil
@@ -352,7 +353,7 @@ func waitForPolicy(ctx context.Context, g *agent.Gate, log *slog.Logger) error {
 		if errors.Is(err, agent.ErrPolicyNotEnforced) || ctx.Err() != nil {
 			return err
 		}
-		log.Warn("waiting for the gatekeeper before reading anything", "error", err.Error())
+		log.Warn("waiting for the gatekeeper before reading anything", "error", agent.ErrorText(err))
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
