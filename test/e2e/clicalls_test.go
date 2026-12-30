@@ -658,6 +658,11 @@ func (w *walker) command(args []*syntax.Word, s *syntax.Stmt, f *frame, stdin *s
 				kind = "bound"
 			}
 			g := f.with(link{kind, r.name})
+			// parallel with no command before its ::: runs each word after it as a command
+			if r.name == "parallel" && len(p.rest) > 0 && strings.HasPrefix(w.text(p.rest[0]), ":::") {
+				w.emit(args, s, f, word{dyn: "parallel runs the words after ::: as commands"})
+				return
+			}
 			switch {
 			case p.script != nil:
 				// flock -c runs its string in sh, env -S splits its string into the command
@@ -679,6 +684,11 @@ func (w *walker) command(args []*syntax.Word, s *syntax.Stmt, f *frame, stdin *s
 			}
 			f, args = g, p.rest
 			continue
+		case r.name == "make":
+			if !goTargets(w, args[1:]) {
+				w.emit(args, s, f, word{dyn: "make runs a recipe the scan cant read"})
+			}
+			return
 		case unreadRunners[r.name]:
 			w.emit(args, s, f, word{dyn: r.name + " runs a command the scan doesnt follow"})
 			return
@@ -701,6 +711,10 @@ func (w *walker) command(args []*syntax.Word, s *syntax.Stmt, f *frame, stdin *s
 			}
 			f, args = w.through(r.name, sites[0], f), rest
 			continue
+		case r.path && strings.Contains(w.text(args[0]), "/") && !strings.HasSuffix(w.text(args[0]), ".sh"):
+			// a program or script run by a path, which the scan never reads
+			w.emit(args, s, f, word{dyn: w.raw(args[0]) + " runs a file the scan doesnt read"})
+			return
 		default:
 			w.argShells(r.name, args[1:], s, f, stdin)
 			return
@@ -788,6 +802,23 @@ func (w *walker) repoScript(a *syntax.Word) bool {
 		return false
 	}
 	return strings.HasSuffix(lit, ".sh") && len(lit) > 3 && !strings.ContainsAny(lit, " \t\n")
+}
+
+// goTargets is set for a make of only targets that run no cloud call of their own: the Go builds, and e2e-populate, whose script binds its CLIs
+func goTargets(w *walker, args []*syntax.Word) bool {
+	found := false
+	for i := 0; i < len(args); i++ {
+		switch t := w.text(args[i]); t {
+		case "-C":
+			i++
+		case "-s":
+		case "build", "plugin", "helm-plugin", "e2e-populate":
+			found = true
+		default:
+			return false
+		}
+	}
+	return found
 }
 
 // unreadRunners are programs that run a command the scan doesnt follow, refused wherever one is
@@ -915,7 +946,7 @@ flags:
 			if w.resolve(args[i]).posArg || functions {
 				return
 			}
-			if t := w.text(args[i]); !strings.Contains(t, dynMark) {
+			if t := w.text(args[i]); !strings.Contains(t, dynMark) && strings.HasSuffix(t, ".sh") {
 				// a script file of the repo, scanned as a script of its own
 				return
 			}

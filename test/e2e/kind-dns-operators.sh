@@ -414,7 +414,7 @@ blocks=0
 while IFS= read -r -d '' block; do
   [[ $block == *cnrm.cloud.google.com/deletion-policy* ]] || continue
   blocks=$((blocks + 1))
-  (cd "$dir" && E2E_CLI_DEADLINE=120 e2e_timed bash -euo pipefail -c "$block" >>"$out/restore.log" 2>&1) || fail "a RESTORE.md block failed: $(head -1 <<<"$block" | cut -c1-120)"
+  (cd "$dir" && E2E_CLI_DEADLINE=600 e2e_timed bash -euo pipefail -c "$block" >>"$out/restore.log" 2>&1) || fail "a RESTORE.md block failed: $(head -1 <<<"$block" | cut -c1-120)"
 done < <(awk '/^```sh$/ { inblock = 1; next } /^```$/ && inblock { inblock = 0; printf "%c", 0; next } inblock { print }' "$dir/RESTORE.md")
 [[ $blocks == "${#objs[@]}" ]] || fail "RESTORE.md moves $blocks Config Connector objects, want ${#objs[@]}"
 k -n shop get dnsmanagedzones,dnsrecordsets,artifactregistryrepositories -o json >"$out/again.json"

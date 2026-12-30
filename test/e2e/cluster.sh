@@ -32,7 +32,7 @@ log=$state/$cluster.log
 pidfile=$state/$cluster.pid
 param=/setdrift-e2e/$cluster/last-used
 
-# aws takes the arguments of an aws command and runs it in the region of the cluster, with a deadline of an hour at most, see e2e_timed in e2e-lib.sh
+# aws takes the arguments of an aws command and runs it in the region of the cluster, with a deadline of an hour unless the call sets its own, see e2e_timed in e2e-lib.sh
 aws() { E2E_CLI_DEADLINE=${E2E_CLI_DEADLINE:-3600} e2e_timed aws --region "$region" "$@"; }
 # say takes a message and prints it to stderr, so stdout carries only output like the context name
 say() { printf '%s\n' "$*" >&2; }
@@ -74,7 +74,8 @@ admin_arn() {
 
 # setup deploys the reaper stack from reaper.yaml with the idle time, once per account and region
 setup() {
-  aws cloudformation deploy --stack-name "$reaper_stack" \
+  # deploy waits up to an hour for the stack, so its deadline is past that
+  E2E_CLI_DEADLINE=3900 aws cloudformation deploy --stack-name "$reaper_stack" \
     --template-file "$here/reaper.yaml" --capabilities CAPABILITY_IAM \
     --parameter-overrides IdleMinutes="$idle" --no-fail-on-empty-changeset
 }
@@ -120,7 +121,8 @@ up() {
         esac
         echo "waiting for the previous $1 to be deleted ($s)"; sleep 30
       done
-      aws cloudformation deploy --stack-name "$1" --template-file "$2" \
+      # deploy waits up to an hour for the stack, so its deadline is past that
+      E2E_CLI_DEADLINE=3900 aws cloudformation deploy --stack-name "$1" --template-file "$2" \
         --capabilities CAPABILITY_IAM --role-arn "$3" \
         --parameter-overrides ClusterName="$1" KubernetesVersion="$4" AdminPrincipalArn="$5"
     ' _ "$cluster" "$here/eks-cluster.yaml" "$role" "$version" "$admin"

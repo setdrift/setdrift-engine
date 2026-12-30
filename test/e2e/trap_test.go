@@ -624,6 +624,17 @@ var failClosedRows = []struct {
 	{`quiet(){ "$@"; }; quiet kubectl get ns`, false},
 	{`run(){ local c=$1; shift; "$c" "$@"; }; run kubectl get ns`, false},
 	{`f(){ bash -c "$1"; }; f "timeout 30 aws s3 ls"`, false},
+	// files and recipes the scan never reads
+	{`parallel ::: "aws s3 ls"`, true},
+	{`parallel -j 2 ::: "gcloud info"`, true},
+	{`make e2e-down`, true},
+	{`make`, true},
+	{`bash ./x.bash`, true},
+	{`./noext`, true},
+	{`"$dir/noext" shop`, true},
+	{`make -C "$root" -s build`, false},
+	{`bash ./deploy/helm/install.sh`, false},
+	{`parallel echo ::: shop`, false},
 }
 
 // TestScanFailsClosed checks the rules on failClosedRows
