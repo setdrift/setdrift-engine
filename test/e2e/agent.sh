@@ -133,6 +133,8 @@ agent_down() {
   kubectl --context "$context" delete namespace "$agent_ans" "$agent_fns" --ignore-not-found --timeout 180s >/dev/null 2>&1
   check "agent: both uninstalled, their namespaces gone" \
     test -z "$(kubectl --context "$context" get namespace "$agent_ans" "$agent_fns" --ignore-not-found -o name 2>/dev/null)"
+  # anything of the agent's still on the cluster, see footprint.sh leftovers
+  ! declare -F footprint_leftovers >/dev/null || footprint_leftovers "$agent_ans"
 }
 
 # agent_run takes the settings of the run, installs the stand-in and the agent, checks them and uninstalls both

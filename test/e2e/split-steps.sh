@@ -348,6 +348,9 @@ YAML
   helm --kube-context "$context" uninstall $split_release -n $split_ns --wait >/dev/null 2>&1 || true
   sk -n $split_ns delete pvc --all --wait=true >/dev/null 2>&1 || true
   split_until 300 sh -c "[ -z \"\$(kubectl --context '$context' get pv -o name)\" ]" || say "split: a PersistentVolume is still there"
+  # the namespaces go too, the enrollment Secret and the stand-in with them, so the leftovers check sees only what SetDrift left
+  sk delete namespace $split_ns $split_ins --ignore-not-found --timeout 180s >/dev/null 2>&1 || say "split: a namespace is still there"
+  ! declare -F footprint_leftovers >/dev/null || footprint_leftovers "$split_ns"
   say "split: $checks_ok passed, $fails failed, $(( ($(date +%s) - started) / 60 )) minutes"
   rm -rf "$split_work"
   [ "$fails" = 0 ]

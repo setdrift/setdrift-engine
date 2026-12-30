@@ -2,13 +2,17 @@
 # footprint.sh does every kubectl call and hands this script the files they wrote, so this script reads only files and, for image sizes, registries
 #
 #   footprint.py reduce <raw dir> <label> <namespaces> <out>          one inventory of the objects, from the raw kubectl output
-#   footprint.py aggregate <footprint dir> <out>                      footprint.json from the inventories, the usage samples and the Job records
-#   footprint.py check <footprint.json> <budget> <previous or -> <report>   the budget, the diff with the last run and the report table
+#   footprint.py aggregate <footprint dir> <out>                      footprint.json from the inventories, the usage samples and the Job and pod records
+#   footprint.py check <footprint.json> <budget> <history> <report> <diff>   the budget, the diff with the last run and the report table
+#   footprint.py leftovers <raw dir> <label> <uninstalled namespaces> <run namespaces> <leftovers.jsonl>   what of SetDrift's an uninstall left
 #
-# it never reads a Secret's values: footprint.sh lists Secrets as a table, which carries names and types only
-# FOOTPRINT_NO_REGISTRY=1 skips the registry reads, for the tests
+# check exits 0 within budget, 3 on a breach (an item over its budget, an OOMKilled container, a cloud resource, a leftover) and 4 on a budget file it can't use;
+# any other status is a crash, which footprint.sh reports as a warning, never as a breach
+# it never reads a Secret's values: footprint.sh lists Secrets as kubectl's table, which carries names and types only
+# FOOTPRINT_NO_REGISTRY=1 skips the registry reads, for the tests; FOOTPRINT_DEADLINE, a Unix time, is when the registry reads stop
 # it runs on the python3 macOS ships, with the standard library only
 
+import fnmatch
 import json
 import os
 import re
@@ -18,9 +22,21 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-SETDRIFT_NAMES = ("setdrift-agent", "setdrift-gatekeeper")
-# the flags of the agent and gatekeeper that name where data goes, exactly these
-EGRESS_FLAGS = ("destination", "ingest-url", "s3-bucket", "s3-region", "s3-endpoint", "gate-address", "metrics-address")
+# the app.kubernetes.io/name of each SetDrift component; setdrift-cloud-reader is the cloud reader's, counted from the day it ships
+SETDRIFT_NAMES = ("setdrift-agent", "setdrift-gatekeeper", "setdrift-cloud-reader")
+# the flags of SetDrift's containers that name where data goes, exactly these
+EGRESS_FLAGS = ("destination", "ingest-url", "s3-bucket", "s3-region", "s3-endpoint", "gate-address", "gate-canary-address", "gate-service",
+                "metrics-address",
+                # a placeholder for the cloud reader's endpoint flag, so its cloud API address is counted the day it ships; rename it to the real flag then
+                "cloud-endpoint")
+# flags that name an address SetDrift listens on, not one it sends to
+LISTEN_FLAGS = ("listen", "canary-listen")
+# a flag value that looks like somewhere to send data: a URL, or a host and port
+URLISH = re.compile(r"^(?:[a-z][a-z0-9+.-]*://\S+|[A-Za-z0-9][A-Za-z0-9.-]*:[0-9]{1,5})$")
+READ_VERBS = ("get", "list", "watch")
+# the one write SetDrift may hold, the role syncer's of #524: its <release>-roles ClusterRole may create and update only its own <release>-crds ClusterRole
+SYNCER_WRITES = ("create", "update")
+CLOUDS = ("kind", "eks", "aks", "gke")
 
 
 def load(path, default=None):
@@ -33,6 +49,22 @@ def load(path, default=None):
     if not text.strip():
         return default
     return json.loads(text)
+
+
+def lines_of(path):
+    """takes a JSON lines file and gives back its records, skipping a line cut short"""
+    out = []
+    try:
+        with open(path) as f:
+            for line in f:
+                if line.strip():
+                    try:
+                        out.append(json.loads(line))
+                    except ValueError:
+                        pass
+    except OSError:
+        pass
+    return out
 
 
 def items(raw, name):
@@ -71,6 +103,22 @@ def meta(o):
     return o.get("metadata", {})
 
 
+def qname(o):
+    """takes an object and gives back namespace/name, or the name alone for a cluster-scoped one"""
+    ns = meta(o).get("namespace")
+    return ("%s/%s" % (ns, meta(o).get("name"))) if ns else meta(o).get("name")
+
+
+def setdrift_subject(o, namespaces, sa_names):
+    """tells if a binding grants to a SetDrift ServiceAccount, by name or as every ServiceAccount of a release namespace"""
+    for s in o.get("subjects") or []:
+        if s.get("kind") == "ServiceAccount" and (s.get("namespace", ""), s.get("name", "")) in sa_names:
+            return True
+        if s.get("kind") == "Group" and s.get("name", "") in ["system:serviceaccounts:" + n for n in namespaces]:
+            return True
+    return False
+
+
 def is_setdrift(o, namespaces, sa_names):
     """tells if a cluster-scoped object or one outside the release namespaces is SetDrift's:
     a SetDrift name label, a Helm release in a release namespace, a name starting setdrift, or a binding to a SetDrift ServiceAccount"""
@@ -83,36 +131,92 @@ def is_setdrift(o, namespaces, sa_names):
         return True
     if m.get("name", "").startswith("setdrift"):
         return True
-    for s in o.get("subjects") or []:
-        if s.get("kind") == "ServiceAccount" and (s.get("namespace", ""), s.get("name", "")) in sa_names:
-            return True
-    return False
+    return setdrift_subject(o, namespaces, sa_names)
 
 
 def rules_of(o):
-    """takes a Role or ClusterRole and gives back its rule count and the resources it names, group/resource [verbs]"""
+    """takes a Role or ClusterRole and gives back its rule count and one entry per group and resource, or nonResourceURL, of each rule"""
     out = []
     for r in o.get("rules") or []:
-        verbs = ",".join(sorted(r.get("verbs") or []))
+        verbs = sorted(r.get("verbs") or [])
+        names = sorted(r.get("resourceNames") or [])
         for g in r.get("apiGroups") or [""]:
             for res in r.get("resources") or []:
-                out.append("%s/%s [%s]" % (g or "core", res, verbs))
+                out.append({"group": g or "core", "resource": res, "verbs": verbs, "names": names})
         for u in r.get("nonResourceURLs") or []:
-            out.append("url %s [%s]" % (u, verbs))
+            out.append({"url": u, "verbs": verbs})
     return len(o.get("rules") or []), out
 
 
-def container(c, status):
+def entry_name(e):
+    """takes a rule entry and gives back group/resource, or url <path>"""
+    return ("url " + e["url"]) if "url" in e else "%s/%s" % (e["group"], e["resource"])
+
+
+def entry_text(e):
+    return "%s [%s]%s" % (entry_name(e), ",".join(e["verbs"]), (" names " + ",".join(e["names"])) if e.get("names") else "")
+
+
+def container(c, status, sidecar=False):
     req = (c.get("resources") or {}).get("requests") or {}
     lim = (c.get("resources") or {}).get("limits") or {}
+    term = (status.get("state") or {}).get("terminated") or {}
+    last = (status.get("lastState") or {}).get("terminated") or {}
     return {
         "name": c.get("name"),
         "image": c.get("image"),
         "imageID": status.get("imageID", ""),
+        "sidecar": sidecar,
         "requests": {"cpu_m": cpu_m(req.get("cpu")), "memory_mib": mem_mib(req.get("memory"))},
         "limits": {"cpu_m": cpu_m(lim.get("cpu")), "memory_mib": mem_mib(lim.get("memory"))},
         "restarts": status.get("restartCount", 0),
+        # why it last stopped, now or before its last restart, like OOMKilled or Error
+        "reasons": sorted({x.get("reason") for x in (term, last) if x.get("reason")}),
     }
+
+
+def args_egress(c):
+    """takes a container and gives back the egress flags it runs with and any other flag whose value looks like an address it sends to"""
+    known, unknown = set(), set()
+    args = [str(a) for a in (c.get("command") or []) + (c.get("args") or [])]
+    for i, a in enumerate(args):
+        m = re.match(r"^--([a-z0-9-]+)(?:=(.*))?$", a)
+        if not m:
+            continue
+        flag, value = m.group(1), m.group(2)
+        if value is None:
+            # --flag value: the next argument, unless it's another flag
+            value = args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else None
+        if value is None or value == "":
+            continue
+        if flag in EGRESS_FLAGS:
+            known.add("%s=%s" % (flag, value))
+        elif flag not in LISTEN_FLAGS and URLISH.match(value):
+            unknown.add("%s=%s" % (flag, value))
+    return known, unknown
+
+
+OPEN_CIDRS = ("0.0.0.0/0", "::/0")
+
+
+def cadvisor(path):
+    """takes the kubelet's cAdvisor lines footprint.sh kept and gives back each container's CFS periods and throttled periods"""
+    out = {}
+    try:
+        with open(path) as f:
+            for line in f:
+                m = re.match(r"^container_cpu_cfs_(throttled_)?periods_total\{([^}]*)\}\s+([0-9.eE+]+)", line)
+                if not m:
+                    continue
+                labels = dict(re.findall(r'(\w+)="([^"]*)"', m.group(2)))
+                if not labels.get("container"):
+                    continue
+                key = "%s/%s/%s" % (labels.get("namespace"), labels.get("pod"), labels.get("container"))
+                d = out.setdefault(key, {"periods": 0.0, "throttled": 0.0})
+                d["throttled" if m.group(1) else "periods"] = float(m.group(3))
+    except OSError:
+        pass
+    return out
 
 
 def reduce(raw, label, namespaces_arg, out):
@@ -123,43 +227,72 @@ def reduce(raw, label, namespaces_arg, out):
 
     pods = []
     for p in items(raw, "ns-pods"):
-        statuses = {s.get("name"): s for s in (p.get("status") or {}).get("containerStatuses") or []}
-        istatuses = {s.get("name"): s for s in (p.get("status") or {}).get("initContainerStatuses") or []}
+        st = p.get("status") or {}
+        statuses = {s.get("name"): s for s in st.get("containerStatuses") or []}
+        istatuses = {s.get("name"): s for s in st.get("initContainerStatuses") or []}
         spec = p.get("spec") or {}
         pods.append({
-            "namespace": meta(p).get("namespace"), "name": meta(p).get("name"), "phase": (p.get("status") or {}).get("phase"),
+            "namespace": meta(p).get("namespace"), "name": meta(p).get("name"), "phase": st.get("phase"),
             "node": spec.get("nodeName", ""), "owner": [r.get("kind") for r in meta(p).get("ownerReferences") or []],
+            "job": next((r.get("name") for r in meta(p).get("ownerReferences") or [] if r.get("kind") == "Job"), ""),
             "containers": [container(c, statuses.get(c.get("name"), {})) for c in spec.get("containers") or []],
-            "initContainers": [container(c, istatuses.get(c.get("name"), {})) for c in spec.get("initContainers") or []],
+            # an init container with restartPolicy Always is a native sidecar, which runs beside the others for the pod's life
+            "initContainers": [container(c, istatuses.get(c.get("name"), {}), c.get("restartPolicy") == "Always") for c in spec.get("initContainers") or []],
             "overhead": {"cpu_m": cpu_m((spec.get("overhead") or {}).get("cpu")), "memory_mib": mem_mib((spec.get("overhead") or {}).get("memory"))},
         })
     inv["pods"] = pods
 
     def names(kind):
-        return ["%s/%s" % (meta(o).get("namespace", ""), meta(o).get("name")) for o in items(raw, kind)]
+        return [qname(o) for o in items(raw, kind)]
 
     inv["workloads"] = {k: names("ns-" + k) for k in ("deployments", "statefulsets", "daemonsets")}
     inv["jobs"] = [job(j) for j in items(raw, "ns-jobs")]
-    inv["cronjobs"] = [{"name": "%s/%s" % (meta(c).get("namespace"), meta(c).get("name")), "schedule": (c.get("spec") or {}).get("schedule", ""),
-                        "suspend": bool((c.get("spec") or {}).get("suspend"))} for c in items(raw, "ns-cronjobs")]
+    # with each CronJob's history limits, Kubernetes' defaults when unset, and one run active
+    inv["cronjobs"] = [{"name": qname(c), "schedule": (c.get("spec") or {}).get("schedule", ""),
+                        "suspend": bool((c.get("spec") or {}).get("suspend")),
+                        "keeps": (c.get("spec") or {}).get("successfulJobsHistoryLimit", 3) + (c.get("spec") or {}).get("failedJobsHistoryLimit", 1) + 1}
+                       for c in items(raw, "ns-cronjobs")]
 
     sas = items(raw, "ns-serviceaccounts")
+    # every ServiceAccount, the default ones included, can be a binding's subject; only the ones SetDrift made are counted
     sa_names = {(meta(s).get("namespace", ""), meta(s).get("name", "")) for s in sas}
-    inv["serviceAccounts"] = ["%s/%s" % k for k in sorted(sa_names)]
+    inv["serviceAccounts"] = ["%s/%s" % k for k in sorted(sa_names) if k[1] != "default"]
 
-    rbac = {"clusterRoles": [], "roles": [], "clusterRoleBindings": [], "roleBindings": []}
-    for kind, key in (("clusterroles", "clusterRoles"), ("roles", "roles")):
-        for o in items(raw, kind):
-            if meta(o).get("namespace") in namespaces or is_setdrift(o, namespaces, sa_names):
-                n, res = rules_of(o)
-                rbac[key].append({"name": "%s%s" % (meta(o).get("namespace", "") + "/" if meta(o).get("namespace") else "", meta(o).get("name")),
-                                  "rules": n, "resources": res,
-                                  "aggregated": bool(o.get("aggregationRule"))})
+    all_cluster_roles = {meta(o).get("name"): o for o in items(raw, "clusterroles")}
+    all_roles = {(meta(o).get("namespace"), meta(o).get("name")): o for o in items(raw, "roles")}
+    picked = {}
+
+    def pick(o, bound_by=None):
+        key = qname(o)
+        if key in picked:
+            if bound_by:
+                picked[key]["boundBy"] = sorted(set(picked[key]["boundBy"]) | {bound_by})
+            return
+        n, entries = rules_of(o)
+        picked[key] = {"name": key, "kind": "Role" if meta(o).get("namespace") else "ClusterRole", "rules": n, "entries": entries,
+                       "aggregated": bool(o.get("aggregationRule")), "boundBy": [bound_by] if bound_by else []}
+
+    for o in list(all_cluster_roles.values()) + list(all_roles.values()):
+        if meta(o).get("namespace") in namespaces or is_setdrift(o, namespaces, sa_names):
+            pick(o)
+    bindings = {"clusterRoleBindings": [], "roleBindings": []}
     for kind, key in (("clusterrolebindings", "clusterRoleBindings"), ("rolebindings", "roleBindings")):
         for o in items(raw, kind):
-            if meta(o).get("namespace") in namespaces or is_setdrift(o, namespaces, sa_names):
-                rbac[key].append({"name": "%s%s" % (meta(o).get("namespace", "") + "/" if meta(o).get("namespace") else "", meta(o).get("name")),
-                                  "role": "%s/%s" % ((o.get("roleRef") or {}).get("kind"), (o.get("roleRef") or {}).get("name"))})
+            if not (meta(o).get("namespace") in namespaces or is_setdrift(o, namespaces, sa_names)):
+                continue
+            ref = o.get("roleRef") or {}
+            bindings[key].append({"name": qname(o), "role": "%s/%s" % (ref.get("kind"), ref.get("name"))})
+            # a binding to a SetDrift ServiceAccount grants whatever role it names, a cluster's own like cluster-admin too, so that role's rules count
+            if setdrift_subject(o, namespaces, sa_names):
+                if ref.get("kind") == "ClusterRole":
+                    target = all_cluster_roles.get(ref.get("name"))
+                else:
+                    target = all_roles.get((meta(o).get("namespace"), ref.get("name")))
+                if target is not None:
+                    pick(target, qname(o))
+    rbac = {"clusterRoles": [r for r in picked.values() if r["kind"] == "ClusterRole"],
+            "roles": [r for r in picked.values() if r["kind"] == "Role"]}
+    rbac.update(bindings)
     inv["rbac"] = rbac
 
     def cluster(kind):
@@ -175,16 +308,23 @@ def reduce(raw, label, namespaces_arg, out):
     for o in items(raw, "ns-networkpolicies"):
         egress = []
         for rule in (o.get("spec") or {}).get("egress") or []:
-            to = []
+            to, open_ = [], False
             for peer in rule.get("to") or []:
                 if "ipBlock" in peer:
-                    to.append(peer["ipBlock"].get("cidr"))
+                    cidr = peer["ipBlock"].get("cidr")
+                    to.append(cidr + (" except " + ",".join(peer["ipBlock"].get("except") or []) if peer["ipBlock"].get("except") else ""))
+                    open_ = open_ or cidr in OPEN_CIDRS
                 elif peer:
                     to.append("pods " + json.dumps(peer, sort_keys=True))
+                else:
+                    to.append("anywhere")
+                    open_ = True
+            if not rule.get("to"):
+                # an egress rule with no peers allows every address
+                to, open_ = ["anywhere"], True
             ports = ["%s/%s" % (p.get("protocol", "TCP"), p.get("port", "any")) for p in rule.get("ports") or []]
-            egress.append({"to": to or ["anywhere"], "ports": ports or ["any"]})
-        netpols.append({"name": "%s/%s" % (meta(o).get("namespace"), meta(o).get("name")),
-                        "types": (o.get("spec") or {}).get("policyTypes") or [], "egress": egress})
+            egress.append({"to": to, "ports": ports or ["any"], "open": open_})
+        netpols.append({"name": qname(o), "types": (o.get("spec") or {}).get("policyTypes") or [], "egress": egress})
     inv["networkPolicies"] = netpols
 
     pvs = {}
@@ -193,12 +333,12 @@ def reduce(raw, label, namespaces_arg, out):
         spec = pv.get("spec") or {}
         driver = (spec.get("csi") or {}).get("driver") or next((k for k in ("hostPath", "local", "awsElasticBlockStore", "azureDisk", "gcePersistentDisk") if k in spec), "")
         pvs[(ref.get("namespace"), ref.get("name"))] = {"name": meta(pv).get("name"), "driver": driver}
-    inv["pvcs"] = [{"name": "%s/%s" % (meta(c).get("namespace"), meta(c).get("name")),
+    inv["pvcs"] = [{"name": qname(c),
                     "size_mib": mem_mib(((c.get("spec") or {}).get("resources") or {}).get("requests", {}).get("storage")),
                     "storageClass": (c.get("spec") or {}).get("storageClassName", ""),
                     "volume": pvs.get((meta(c).get("namespace"), meta(c).get("name")), {})} for c in items(raw, "ns-persistentvolumeclaims")]
 
-    # Secrets come from kubectl's table, NAMESPACE NAME TYPE DATA AGE, never as objects, so no value is ever read here
+    # Secrets come from kubectl's table, already cut to NAMESPACE NAME TYPE by footprint.sh, never as objects, so no value or annotation is read here
     secrets = []
     try:
         with open(os.path.join(raw, "secrets.txt")) as f:
@@ -211,33 +351,34 @@ def reduce(raw, label, namespaces_arg, out):
     inv["secrets"] = {"count": len(secrets), "names": [s["name"] for s in secrets], "typeOf": [s["type"] for s in secrets],
                       "types": sorted({s["type"] for s in secrets})}
 
-    inv["configMaps"] = [{"name": "%s/%s" % (meta(c).get("namespace"), meta(c).get("name")),
+    inv["configMaps"] = [{"name": qname(c),
                           "bytes": sum(len(v) for v in (c.get("data") or {}).values()) + sum(len(v) for v in (c.get("binaryData") or {}).values())}
                          for c in items(raw, "ns-configmaps") if meta(c).get("name") != "kube-root-ca.crt"]
-    inv["services"] = [{"name": "%s/%s" % (meta(s).get("namespace"), meta(s).get("name")), "type": (s.get("spec") or {}).get("type", "ClusterIP")}
-                       for s in items(raw, "ns-services")]
+    inv["services"] = [{"name": qname(s), "type": (s.get("spec") or {}).get("type", "ClusterIP")} for s in items(raw, "ns-services")]
     inv["ingresses"] = names("ns-ingresses")
     inv["leases"] = names("ns-leases")
 
     # where SetDrift sends data, from the address flags its containers run with
-    egress = set()
-    for kind in ("ns-deployments", "ns-statefulsets", "ns-daemonsets", "ns-cronjobs"):
+    egress, unknown = set(), set()
+    for kind in ("ns-deployments", "ns-statefulsets", "ns-daemonsets", "ns-cronjobs", "ns-jobs"):
         for o in items(raw, kind):
-            tmpl = ((o.get("spec") or {}).get("template") or {}).get("spec") or ((((o.get("spec") or {}).get("jobTemplate") or {}).get("spec") or {}).get("template") or {}).get("spec") or {}
-            for c in tmpl.get("containers") or []:
-                for a in (c.get("args") or []) + (c.get("command") or []):
-                    m = re.match(r"--([a-z0-9-]+)=(.+)", a)
-                    if m and m.group(1) in EGRESS_FLAGS:
-                        egress.add("%s=%s" % (m.group(1), m.group(2)))
+            spec = o.get("spec") or {}
+            tmpl = (spec.get("template") or {}).get("spec") or (((spec.get("jobTemplate") or {}).get("spec") or {}).get("template") or {}).get("spec") or {}
+            for c in (tmpl.get("containers") or []) + (tmpl.get("initContainers") or []):
+                k, u = args_egress(c)
+                egress |= k
+                unknown |= u
     inv["egressConfig"] = sorted(egress)
+    inv["egressUnknown"] = sorted(unknown)
 
     # what the cloud would bill for: a load balancer, an ingress, or a cloud operator's resource; a claim's disk is listed apart
     cloud = ["Service %s (LoadBalancer)" % s["name"] for s in inv["services"] if s["type"] == "LoadBalancer"]
     cloud += ["Ingress " + i for i in inv["ingresses"]]
-    cloud += ["%s %s/%s" % (o.get("kind"), meta(o).get("namespace"), meta(o).get("name")) for o in items(raw, "ns-cloudoperators")]
+    cloud += ["%s %s" % (o.get("kind"), qname(o)) for o in items(raw, "ns-cloudoperators")]
     inv["cloudResources"] = cloud
     inv["cloudDisks"] = [c["name"] for c in inv["pvcs"] if c["volume"].get("driver") and c["volume"].get("driver") not in ("hostPath", "local", "rancher.io/local-path")]
 
+    inv["throttling"] = cadvisor(os.path.join(raw, "cadvisor.txt"))
     nodes = items(raw, "nodes")
     inv["nodeArch"] = sorted({(meta(n).get("labels") or {}).get("kubernetes.io/arch", "amd64") for n in nodes}) or ["amd64"]
     inv["metricsAPI"] = os.path.exists(os.path.join(raw, "metrics-api"))
@@ -263,7 +404,7 @@ def ts(v):
 
 def job(j):
     st = j.get("status") or {}
-    return {"uid": meta(j).get("uid"), "name": "%s/%s" % (meta(j).get("namespace"), meta(j).get("name")),
+    return {"uid": meta(j).get("uid"), "name": qname(j),
             "cronjob": next((r.get("name") for r in meta(j).get("ownerReferences") or [] if r.get("kind") == "CronJob"), ""),
             "start": ts(st.get("startTime")), "end": ts(st.get("completionTime")),
             "succeeded": st.get("succeeded", 0), "failed": st.get("failed", 0)}
@@ -299,11 +440,26 @@ def split_ref(ref):
     return host, repo, version
 
 
+class Deadline(Exception):
+    pass
+
+
+def time_left():
+    """gives back the seconds a registry call may take: at most 20, and none past FOOTPRINT_DEADLINE"""
+    d = os.environ.get("FOOTPRINT_DEADLINE")
+    if not d:
+        return 20
+    left = float(d) - time.time()
+    if left < 1:
+        raise Deadline()
+    return min(20, left)
+
+
 def fetch(url, token=None):
     req = urllib.request.Request(url, headers={"Accept": ACCEPT, "User-Agent": "setdrift-e2e-footprint"})
     if token:
         req.add_header("Authorization", "Bearer " + token)
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with urllib.request.urlopen(req, timeout=time_left()) as r:
         return json.loads(r.read().decode())
 
 
@@ -314,7 +470,7 @@ def anonymous_token(challenge):
         return None
     q = "&".join("%s=%s" % (k, urllib.request.quote(fields[k], safe=":/,")) for k in ("service", "scope") if k in fields)
     req = urllib.request.Request(fields["realm"] + ("?" + q if q else ""), headers={"User-Agent": "setdrift-e2e-footprint"})
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with urllib.request.urlopen(req, timeout=time_left()) as r:
         d = json.loads(r.read().decode())
     return d.get("token") or d.get("access_token")
 
@@ -343,33 +499,46 @@ def image_size(ref, arch):
             m, _ = manifest(host, repo, pick[0]["digest"], token)
         size = sum(l.get("size", 0) for l in m.get("layers") or []) + (m.get("config") or {}).get("size", 0)
         return {"readable": True, "bytes": size, "layers": len(m.get("layers") or [])}
+    except Deadline:
+        return {"readable": False, "reason": "skipped, the end's deadline had passed"}
     except urllib.error.HTTPError as e:
         return {"readable": False, "reason": "registry answered %d, private or not in a registry" % e.code}
     except Exception as e:  # a registry that isn't there, like an image loaded straight into kind
         return {"readable": False, "reason": "registry unreachable: %s" % type(e).__name__}
 
 
-def images_of(inv):
-    """takes an inventory and gives back each image SetDrift's pods run, with the reference to read its size by"""
+def images_of(invs):
+    """takes the inventories and gives back each image SetDrift's pods ran in any of them, with the reference to read its size by"""
     out = {}
-    for p in inv.get("pods", []):
-        for c in p["containers"] + p["initContainers"]:
-            image = c["image"]
-            ref = image
-            iid = c.get("imageID") or ""
-            # the digest the node pulled, when it names a registry; an image loaded into kind has a bare sha256 id
-            if "@sha256:" in iid and "/" in iid.split("@")[0]:
-                ref = iid
-            elif "@sha256:" in image:
+    for inv in invs:
+        for p in inv.get("pods", []):
+            for c in p["containers"] + p["initContainers"]:
+                image = c["image"]
                 ref = image
-            out.setdefault(image, ref)
+                iid = c.get("imageID") or ""
+                # the digest the node pulled, when it names a registry; an image loaded into kind has a bare sha256 id
+                if "@sha256:" in iid and "/" in iid.split("@")[0]:
+                    ref = iid
+                elif "@sha256:" in image:
+                    ref = image
+                if out.get(image, image) == image:
+                    out[image] = ref
     return out
 
 
+def pct(values, p):
+    """takes numbers and a percentile and gives back the nearest-rank percentile, or 0 for none"""
+    if not values:
+        return 0.0
+    v = sorted(values)
+    k = max(0, min(len(v) - 1, int(-(-p * len(v) // 100)) - 1))
+    return v[k]
+
+
 def samples(path):
-    """takes the sampler's file of kubectl top lines and gives back each sample's total CPU and memory and each container's peak"""
+    """takes the sampler's file of kubectl top lines and gives back each sample's total CPU and memory and each container series' values"""
     by_time = {}
-    peaks = {}
+    series = {}
     try:
         with open(path) as f:
             for line in f:
@@ -382,13 +551,159 @@ def samples(path):
                 tot = by_time.setdefault(t, [0.0, 0.0])
                 tot[0] += c
                 tot[1] += m
-                key = "%s/%s" % (ns, cont)
-                pk = peaks.setdefault(key, [0.0, 0.0])
-                pk[0] = max(pk[0], c)
-                pk[1] = max(pk[1], m)
+                s = series.setdefault((ns, pod, cont), ([], []))
+                s[0].append(c)
+                s[1].append(m)
     except OSError:
         pass
-    return by_time, peaks
+    return by_time, series
+
+
+def running(inv):
+    """takes an inventory and gives back its pods that hold the scheduler's room, Pending or Running"""
+    return [p for p in inv["pods"] if p.get("phase") in ("Pending", "Running")]
+
+
+def pod_need(p, kind, unit):
+    """takes a pod and gives back what the scheduler reserves for it, as Kubernetes does with native sidecars:
+    the larger of the sidecars plus the main containers, and each regular init container plus the sidecars started before it, then the overhead"""
+    sidecars = 0.0
+    init_peak = 0.0
+    for c in p["initContainers"]:
+        if c.get("sidecar"):
+            sidecars += c[kind][unit]
+        else:
+            init_peak = max(init_peak, sidecars + c[kind][unit])
+    main = sum(c[kind][unit] for c in p["containers"]) + sidecars
+    return max(main, init_peak) + (p.get("overhead") or {}).get(unit, 0)
+
+
+def long_running(p):
+    """takes a pod and gives back its containers that run for its life: the main ones and the native sidecars"""
+    return p["containers"] + [c for c in p["initContainers"] if c.get("sidecar")]
+
+
+def rbac_counts(rbac):
+    """takes an inventory's RBAC and gives back its counts and the details behind them"""
+    roles = rbac["clusterRoles"] + rbac["roles"]
+    entries = [(r, e) for r in roles for e in r["entries"]]
+    names = {entry_name(e) for _, e in entries}
+    wild, read_wild, writes, allowed = set(), set(), set(), set()
+    for r, e in entries:
+        text = "%s: %s" % (r["name"], entry_text(e))
+        reads_only = all(v in READ_VERBS for v in e["verbs"])
+        if "url" in e:
+            if "*" in e["url"] or "*" in e["verbs"]:
+                wild.add(text)
+        elif e["group"] == "*" or "*" in e["verbs"] or ("*" in e["resource"] and (e["group"] == "core" or not reads_only or e["resource"] != "*")):
+            # a * group also matches the core group, a * resource there or a */ subresource reaches pods/exec and nodes/proxy, a * verb is every write
+            wild.add(text)
+        elif e["resource"] == "*":
+            # every resource of one named group, read only: how the agent reads a group, counted on its own
+            read_wild.add(text)
+        for v in e["verbs"]:
+            if v in READ_VERBS:
+                continue
+            w = "%s: %s %s%s" % (r["name"], v, entry_name(e), (" names " + ",".join(e.get("names") or [])) if e.get("names") else "")
+            base = r["name"].rsplit("/", 1)[-1]
+            if (r["kind"] == "ClusterRole" and base.endswith("-roles") and e.get("group") == "rbac.authorization.k8s.io"
+                    and e.get("resource") == "clusterroles" and e.get("names") == [base[:-len("-roles")] + "-crds"] and v in SYNCER_WRITES):
+                allowed.add(w)
+            else:
+                writes.add(w)
+    groups = {n.split("/", 1)[0] for n in names if not n.startswith("url ")} - {"*"}
+    # the agent reads every custom resource group the cluster has, so those grow with the cluster's CRDs, not with SetDrift; they're counted apart, by group
+    custom = sorted(g for g in groups if not builtin_group(g))
+    # a * group's entry is a wildcard, counted there and not here
+    builtin = sorted(n for n in names if n.startswith("url ") or n.split("/", 1)[0] not in custom + ["*"])
+    return {"rules": sum(r["rules"] for r in roles), "resources": builtin, "custom": custom, "wildcards": sorted(wild),
+            "read_wildcards": sorted(read_wild), "writes": sorted(writes), "allowed_writes": sorted(allowed),
+            "detail": sorted({"%s: %s" % (r["name"], entry_text(e)) for r, e in entries})}
+
+
+def inv_totals(inv):
+    """takes one inventory and gives back the totals it alone shows"""
+    pods = running(inv)
+    conts = [c for p in pods for c in long_running(p)]
+    inits = [c for p in pods for c in p["initContainers"] if not c.get("sidecar")]
+    rc = rbac_counts(inv["rbac"])
+    secrets = inv["secrets"]
+    helm = [n for n, t in zip(secrets["names"], secrets.get("typeOf", [])) if t == "helm.sh/release.v1"]
+    t = {
+        "pods": len(pods),
+        "finished_pods": len(inv["pods"]) - len(pods),
+        "containers": len(conts),
+        "init_containers": len(inits),
+        "sidecars": len([c for p in pods for c in p["initContainers"] if c.get("sidecar")]),
+        "workloads": sum(len(v) for v in inv["workloads"].values()),
+        "cronjobs": len(inv["cronjobs"]),
+        "requests_cpu_m": round(sum(pod_need(p, "requests", "cpu_m") for p in pods), 1),
+        "requests_memory_mib": round(sum(pod_need(p, "requests", "memory_mib") for p in pods), 1),
+        "limits_cpu_m": round(sum(pod_need(p, "limits", "cpu_m") for p in pods), 1),
+        "limits_memory_mib": round(sum(pod_need(p, "limits", "memory_mib") for p in pods), 1),
+        "containers_without_memory_limit": len([c for c in conts if not c["limits"]["memory_mib"]]),
+        "restarts": sum(c["restarts"] for p in inv["pods"] for c in p["containers"] + p["initContainers"]),
+        "cluster_roles": len(inv["rbac"]["clusterRoles"]),
+        "roles": len(inv["rbac"]["roles"]),
+        "bindings": len(inv["rbac"]["clusterRoleBindings"]) + len(inv["rbac"]["roleBindings"]),
+        "rbac_rules": rc["rules"],
+        "rbac_resources": len(rc["resources"]),
+        "rbac_custom_groups": len(rc["custom"]),
+        "rbac_wildcards": len(rc["wildcards"]),
+        "rbac_read_wildcards": len(rc["read_wildcards"]),
+        "rbac_write_verbs": len(rc["writes"]),
+        "service_accounts": len(inv["serviceAccounts"]),
+        "crds": len(inv["crds"]),
+        "webhooks": len(inv["webhooks"]["validating"]) + len(inv["webhooks"]["mutating"]),
+        "admission_policies": len(inv["admissionPolicies"]),
+        "admission_policy_bindings": len(inv["admissionPolicyBindings"]),
+        "network_policies": len(inv["networkPolicies"]),
+        "egress_open_peers": len([r for n in inv["networkPolicies"] for r in n["egress"] if r.get("open")]),
+        "pvcs": len(inv["pvcs"]),
+        "pvc_storage_mib": round(sum(c["size_mib"] for c in inv["pvcs"]), 1),
+        # Helm keeps one Secret per release revision, so its history is counted apart from the Secrets SetDrift itself needs
+        "secrets": secrets["count"] - len(helm),
+        "helm_release_secrets": len(helm),
+        "configmaps": len(inv["configMaps"]),
+        "services": len(inv["services"]),
+        "priority_classes": len(inv["priorityClasses"]),
+        "egress_endpoints": len(inv["egressConfig"]),
+        "egress_unknown_flags": len(inv.get("egressUnknown", [])),
+        "cloud_resources": len(inv["cloudResources"]),
+        "cloud_disks": len(inv["cloudDisks"]),
+    }
+    t["jobs_retained_max"] = max([max(r["jobs"], r["pods"]) for r in retained(inv)] or [0])
+    th = [100.0 * v["throttled"] / v["periods"] for v in (inv.get("throttling") or {}).values() if v["periods"]]
+    if inv.get("throttling"):
+        t["cpu_throttled_pct_max"] = round(max(th or [0.0]), 1)
+    for p in pods:
+        for c in long_running(p):
+            for kind in ("requests", "limits"):
+                for unit in ("cpu_m", "memory_mib"):
+                    k = "container.%s.%s_%s" % (c["name"], kind, unit)
+                    t[k] = round(max(t.get(k, 0.0), c[kind][unit]), 1)
+    return t
+
+
+def retained(inv):
+    """takes one inventory and gives back, for each SetDrift CronJob, the Jobs it made still there, their pods, and how many its history limits keep"""
+    out = []
+    for c in inv["cronjobs"]:
+        ns, name = c["name"].split("/", 1)
+        jobs = {j["name"].split("/", 1)[1] for j in inv["jobs"] if j.get("cronjob") == name and j["name"].startswith(ns + "/")}
+        pods = [p for p in inv["pods"] if p.get("namespace") == ns and p.get("job") in jobs]
+        out.append({"cronjob": c["name"], "jobs": len(jobs), "pods": len(pods), "keeps": c.get("keeps", 5), "inventory": inv["label"]})
+    return out
+
+
+def inv_names(inv):
+    """takes one inventory and gives back the names behind the counts a budget can allow by name, and each role's rule count"""
+    return {"names": {"cluster_roles": [r["name"] for r in inv["rbac"]["clusterRoles"]], "roles": [r["name"] for r in inv["rbac"]["roles"]],
+                      "bindings": [b["name"] for b in inv["rbac"]["clusterRoleBindings"] + inv["rbac"]["roleBindings"]],
+                      "admission_policies": inv["admissionPolicies"], "admission_policy_bindings": inv["admissionPolicyBindings"],
+                      "cronjobs": [c["name"] for c in inv["cronjobs"]], "service_accounts": inv["serviceAccounts"],
+                      "network_policies": [n["name"] for n in inv["networkPolicies"]]},
+            "role_rules": {r["name"]: r["rules"] for r in inv["rbac"]["clusterRoles"] + inv["rbac"]["roles"]}}
 
 
 def aggregate(fp, out):
@@ -403,49 +718,91 @@ def aggregate(fp, out):
         raise SystemExit("footprint: no inventory in %s" % fp)
 
     def weight(i):
-        return (len(i["pods"]), sum(len(p["containers"]) for p in i["pods"]), len(i["rbac"]["clusterRoles"]) + len(i["rbac"]["roles"]))
+        pods = running(i)
+        return (len(pods), sum(len(long_running(p)) for p in pods), len(i["rbac"]["clusterRoles"]) + len(i["rbac"]["roles"]))
 
-    # the inventory with the most installed is what SetDrift puts on the cluster; the last says what the run left
+    # the inventory with the most running is shown in detail; each total is the most any inventory showed, the last says what the run left
     peak = max(invs, key=weight)
     last = invs[-1]
+    per = [inv_totals(i) for i in invs]
+    totals = {}
+    for t in per:
+        for k, v in t.items():
+            totals[k] = max(totals.get(k, v), v)
     started, ended = run.get("started", invs[0]["at"]), max(int(time.time()), invs[-1]["at"])
     hours = max((ended - started) / 3600.0, 1 / 60.0)
 
-    # every Job the sampler or an inventory saw, by uid, since a finished Job can be gone by the end
+    # every Job the watch or an inventory saw, by uid, since a finished Job can be gone by the end
     jobs = {}
-    try:
-        with open(os.path.join(fp, "jobs.jsonl")) as f:
-            for line in f:
-                if line.strip():
-                    j = json.loads(line)
-                    jobs[j["uid"]] = j
-    except OSError:
-        pass
+    for j in lines_of(os.path.join(fp, "jobs.jsonl")):
+        if j.get("uid"):
+            jobs[j["uid"]] = dict(jobs.get(j["uid"], {}), **{k: v for k, v in j.items() if v not in (None, "")})
     for inv in invs:
         for j in inv["jobs"]:
-            jobs[j["uid"]] = j
+            if j.get("uid"):
+                jobs[j["uid"]] = dict(jobs.get(j["uid"], {}), **{k: v for k, v in j.items() if v not in (None, "")})
     runs = [j for j in jobs.values() if j.get("start") and j["start"] >= started - 60]
     durations = [j["end"] - j["start"] for j in runs if j.get("end")]
     cron_runs = [j for j in runs if j.get("cronjob")]
 
-    by_time, peaks = samples(os.path.join(fp, "samples.txt"))
+    # each pod's last state the watch saw, for a Job pod's end and any container's OOMKilled between inventories
+    pod_states = {}
+    for p in lines_of(os.path.join(fp, "pods.jsonl")):
+        if p.get("uid"):
+            pod_states[p["uid"]] = p
+    job_pods = []
+    for p in pod_states.values():
+        if not p.get("job"):
+            continue
+        conts = p.get("containers") or []
+        secs = [c["finished"] - c["started"] for c in conts if c.get("finished") and c.get("started")]
+        job_pods.append({"name": p.get("name"), "job": p.get("job"), "phase": p.get("phase"),
+                         "containers": [{k: c.get(k) for k in ("name", "reason", "exitCode")} for c in conts],
+                         "seconds": round(max(secs), 1) if secs else None})
+    job_pods.sort(key=lambda p: p["name"] or "")
+    ooms = set()
+    for inv in invs:
+        for p in inv["pods"]:
+            for c in p["containers"] + p["initContainers"]:
+                if "OOMKilled" in c.get("reasons", []):
+                    ooms.add("%s/%s %s" % (p["namespace"], p["name"], c["name"]))
+    for p in pod_states.values():
+        for c in p.get("containers") or []:
+            if "OOMKilled" in (c.get("reason"), c.get("lastReason")):
+                ooms.add("%s %s" % (p.get("name"), c.get("name")))
+
+    by_time, series = samples(os.path.join(fp, "samples.txt"))
     usage = {"measured": bool(by_time), "samples": len(by_time)}
     if by_time:
         cpus = [v[0] for v in by_time.values()]
         mems = [v[1] for v in by_time.values()]
-        usage.update({"cpu_peak_m": round(max(cpus), 1), "cpu_avg_m": round(sum(cpus) / len(cpus), 1),
-                      "memory_peak_mib": round(max(mems), 1), "memory_avg_mib": round(sum(mems) / len(mems), 1),
-                      "containers": {k: {"cpu_peak_m": v[0], "memory_peak_mib": round(v[1], 1)} for k, v in sorted(peaks.items())}})
+        per_cont = {}
+        for (ns, pod, cont), (cs, ms) in series.items():
+            d = per_cont.setdefault(cont, {})
+            for unit, vals in (("cpu", cs), ("memory", ms)):
+                suffix = "m" if unit == "cpu" else "mib"
+                for stat, v in (("peak", max(vals)), ("p95", pct(vals, 95)), ("p50", pct(vals, 50))):
+                    k = "usage_%s_%s_%s" % (unit, stat, suffix)
+                    d[k] = round(max(d.get(k, 0.0), v), 1)
+        usage.update({"cpu_peak_m": round(max(cpus), 1), "cpu_p95_m": round(pct(cpus, 95), 1), "cpu_avg_m": round(sum(cpus) / len(cpus), 1),
+                      "memory_peak_mib": round(max(mems), 1), "memory_p95_mib": round(pct(mems, 95), 1), "memory_avg_mib": round(sum(mems) / len(mems), 1),
+                      "containers": per_cont})
+        totals.update({"usage_cpu_peak_m": usage["cpu_peak_m"], "usage_cpu_p95_m": usage["cpu_p95_m"], "usage_cpu_avg_m": usage["cpu_avg_m"],
+                       "usage_memory_peak_mib": usage["memory_peak_mib"], "usage_memory_p95_mib": usage["memory_p95_mib"],
+                       "usage_memory_avg_mib": usage["memory_avg_mib"]})
+        for cont, d in per_cont.items():
+            for k, v in d.items():
+                totals["container.%s.%s" % (cont, k)] = v
     elif not any(i.get("metricsAPI") for i in invs):
         usage["note"] = "the cluster has no metrics API (metrics-server), so usage wasn't measured"
-    elif not peak["pods"]:
+    elif not running(peak):
         usage["note"] = "no SetDrift pods ran, so there was nothing to sample"
     else:
         usage["note"] = "the metrics API answered no samples for SetDrift's pods"
 
     arch = peak["nodeArch"][0]
     imgs = {}
-    for image, ref in sorted(images_of(peak).items()):
+    for image, ref in sorted(images_of(invs).items()):
         if os.environ.get("FOOTPRINT_NO_REGISTRY"):
             imgs[image] = {"readable": False, "reason": "registry reads off (FOOTPRINT_NO_REGISTRY)"}
         else:
@@ -453,80 +810,27 @@ def aggregate(fp, out):
         imgs[image]["ref"] = ref
     readable = [v["bytes"] for v in imgs.values() if v.get("readable")]
 
-    # a pod counts while it holds the scheduler's room, Pending or Running; a finished Job's pod is counted apart
-    pods = [p for p in peak["pods"] if p.get("phase") in ("Pending", "Running")]
-    finished = [p for p in peak["pods"] if p.get("phase") not in ("Pending", "Running")]
-    conts = [c for p in pods for c in p["containers"]]
-    inits = [c for p in pods for c in p["initContainers"]]
-    rbac = peak["rbac"]
-    detail = sorted({r for k in ("clusterRoles", "roles") for o in rbac[k] for r in o["resources"]})
-    # each group/resource once, whatever verbs the rules give it; a nonResourceURL is its own entry, a * anywhere is counted on its own
-    names = {r.rsplit(" [", 1)[0] for r in detail}
-    wildcards = sorted(n for n in names if not n.startswith("url ") and "*" in n.split("/", 1)[0])
-    groups = {n.split("/", 1)[0] for n in names if not n.startswith("url ")} - {"*"}
-    # the agent reads every custom resource group the cluster has, so those grow with the cluster's CRDs, not with SetDrift; they're counted apart, by group
-    custom = sorted(g for g in groups if not builtin_group(g))
-    builtin = sorted(n for n in names if n.startswith("url ") or (n.split("/", 1)[0] not in custom and n not in wildcards))
-    secrets = peak["secrets"]
-    helm_secrets = [n for n, t in zip(secrets["names"], secrets.get("typeOf", [])) if t == "helm.sh/release.v1"]
-
-    def pod_total(kind, unit):
-        # an init container runs before the others, so a pod takes the larger of its biggest init container and the sum of the rest, plus its overhead, as the scheduler does
-        return sum(max(sum(c[kind][unit] for c in p["containers"]), max([c[kind][unit] for c in p["initContainers"]] or [0])) +
-                   (p.get("overhead") or {}).get(unit, 0) for p in pods)
-
-    totals = {
-        "pods": len(pods),
-        "finished_pods": len(finished),
-        "containers": len(conts),
-        "init_containers": len(inits),
-        "workloads": sum(len(v) for v in peak["workloads"].values()),
-        "cronjobs": len(peak["cronjobs"]),
+    totals.update({
         "job_runs": len(runs),
         # Jobs no CronJob made, like a Helm hook at install, upgrade or uninstall
         "install_job_runs": len(runs) - len(cron_runs),
         # over at least an hour, so a CronJob's first run in a short test doesn't read as a high rate
         "cronjob_runs_per_hour": round(len(cron_runs) / max(hours, 1.0), 2),
         "job_seconds_max": round(max(durations), 1) if durations else 0,
-        "requests_cpu_m": round(pod_total("requests", "cpu_m"), 1),
-        "requests_memory_mib": round(pod_total("requests", "memory_mib"), 1),
-        "limits_cpu_m": round(pod_total("limits", "cpu_m"), 1),
-        "limits_memory_mib": round(pod_total("limits", "memory_mib"), 1),
-        "containers_without_memory_limit": len([c for c in conts if not c["limits"]["memory_mib"]]),
-        "restarts": sum(c["restarts"] for c in conts + inits),
+        "job_pod_failures": len([p for p in job_pods if p["phase"] == "Failed" or any((c.get("exitCode") or 0) != 0 for c in p["containers"])]),
+        "oom_killed": len(ooms),
         "images": len(imgs),
         "images_total_mib": round(sum(readable) / 1048576, 1),
-        "cluster_roles": len(rbac["clusterRoles"]),
-        "roles": len(rbac["roles"]),
-        "bindings": len(rbac["clusterRoleBindings"]) + len(rbac["roleBindings"]),
-        "rbac_rules": sum(o["rules"] for k in ("clusterRoles", "roles") for o in rbac[k]),
-        "rbac_resources": len(builtin),
-        "rbac_custom_groups": len(custom),
-        "rbac_wildcards": len(wildcards),
-        "service_accounts": len(peak["serviceAccounts"]),
-        "crds": len(peak["crds"]),
-        "webhooks": len(peak["webhooks"]["validating"]) + len(peak["webhooks"]["mutating"]),
-        "admission_policies": len(peak["admissionPolicies"]),
-        "admission_policy_bindings": len(peak["admissionPolicyBindings"]),
-        "network_policies": len(peak["networkPolicies"]),
-        "pvcs": len(peak["pvcs"]),
-        "pvc_storage_mib": round(sum(c["size_mib"] for c in peak["pvcs"]), 1),
-        # Helm keeps one Secret per release revision, so its history is counted apart from the Secrets SetDrift itself needs
-        "secrets": secrets["count"] - len(helm_secrets),
-        "helm_release_secrets": len(helm_secrets),
-        "configmaps": len(peak["configMaps"]),
-        "services": len(peak["services"]),
-        "priority_classes": len(peak["priorityClasses"]),
-        "egress_endpoints": len(peak["egressConfig"]),
-        "cloud_resources": len(peak["cloudResources"]),
-        "cloud_disks": len(peak["cloudDisks"]),
-    }
-    if usage["measured"]:
-        totals.update({"usage_cpu_peak_m": usage["cpu_peak_m"], "usage_cpu_avg_m": usage["cpu_avg_m"],
-                       "usage_memory_peak_mib": usage["memory_peak_mib"], "usage_memory_avg_mib": usage["memory_avg_mib"]})
+    })
+    over_kept = [r for i in invs for r in retained(i) if max(r["jobs"], r["pods"]) > r["keeps"]]
+    left = lines_of(os.path.join(fp, "leftovers.jsonl"))
+    totals["leftovers"] = sum(len(r.get("objects") or []) for r in left)
+    rc = rbac_counts(peak["rbac"])
+    unknown = sorted({u for i in invs for u in i.get("egressUnknown", [])})
+    secrets = peak["secrets"]
 
     doc = {
-        "version": 1,
+        "version": 2,
         "cloud": run.get("cloud", ""),
         "run_kind": run.get("run_kind", ""),
         "cluster": run.get("cluster", ""),
@@ -540,19 +844,29 @@ def aggregate(fp, out):
         "measured_at": peak["label"],
         "inventories": [i["label"] for i in invs],
         "totals": totals,
-        "workloads": {"pods": pods, "finished_pods": finished, "controllers": peak["workloads"], "cronjobs": peak["cronjobs"],
-                      "jobs": sorted(runs, key=lambda j: j["start"])},
+        "by_inventory": [dict(inv_names(i), label=i["label"]) for i in invs],
+        "workloads": {"pods": running(peak), "finished_pods": [p for p in peak["pods"] if p not in running(peak)], "controllers": peak["workloads"],
+                      "cronjobs": peak["cronjobs"], "jobs": sorted(runs, key=lambda j: j["start"]), "job_pods": job_pods},
+        "oom_killed": sorted(ooms),
+        "cronjob_history": {"over_limits": over_kept, "most": max([r for i in invs for r in retained(i)], key=lambda r: max(r["jobs"], r["pods"]), default=None)},
+        # each leftovers check: when it ran, which namespaces had just been uninstalled, what it found, and the cloud resources the run's sweeps own
+        "leftovers": {"checked": bool(left), "checks": left,
+                      "cloud_noted": {"resources": sorted({r for i in invs for r in i["cloudResources"]}), "disks": sorted({d for i in invs for d in i["cloudDisks"]})}},
         "usage": usage,
+        "throttling": peak.get("throttling") or {},
         "images": imgs,
         "images_skipped": sorted(k for k, v in imgs.items() if not v.get("readable")),
-        "rbac": dict(rbac, resources=builtin, custom_groups=custom, wildcards=wildcards, rules_detail=detail),
-        "objects": {k: (dict((kk, vv) for kk, vv in peak[k].items() if kk != "typeOf") if k == "secrets" else peak[k]) for k in ("serviceAccounts", "crds", "webhooks", "admissionPolicies", "admissionPolicyBindings",
-                                          "networkPolicies", "pvcs", "secrets", "configMaps", "services", "priorityClasses", "leases")},
+        "rbac": dict(peak["rbac"], resources=rc["resources"], custom_groups=rc["custom"], wildcards=rc["wildcards"],
+                     read_wildcards=rc["read_wildcards"], write_verbs=rc["writes"], allowed_writes=rc["allowed_writes"], rules_detail=rc["detail"]),
+        "objects": {k: ({"count": secrets["count"], "names": secrets["names"], "types": secrets["types"]} if k == "secrets" else peak[k])
+                    for k in ("serviceAccounts", "crds", "webhooks", "admissionPolicies", "admissionPolicyBindings",
+                              "networkPolicies", "pvcs", "secrets", "configMaps", "services", "priorityClasses", "leases")},
         "kube_api": {"measured": False,
                      "reason": "the agent and gatekeeper don't count their own API requests in metrics or logs; see the backlog item for a counting transport"},
-        "egress": {"config": peak["egressConfig"], "networkPolicy": [r for n in peak["networkPolicies"] for r in n["egress"]]},
-        "cloud_resources": {"resources": peak["cloudResources"], "disks": peak["cloudDisks"]},
-        "left_after_run": {"label": last["label"], "pods": len([p for p in last["pods"] if p.get("phase") in ("Pending", "Running")]),
+        "egress": {"config": sorted({e for i in invs for e in i["egressConfig"]}), "unknown_flags": unknown,
+                   "networkPolicy": [r for n in peak["networkPolicies"] for r in n["egress"]]},
+        "cloud_resources": {"resources": sorted({r for i in invs for r in i["cloudResources"]}), "disks": sorted({d for i in invs for d in i["cloudDisks"]})},
+        "left_after_run": {"label": last["label"], "pods": len(running(last)),
                            "objects": len(last["pods"]) + len(last["serviceAccounts"]) + len(last["rbac"]["clusterRoles"]) + len(last["rbac"]["roles"]) +
                            len(last["rbac"]["clusterRoleBindings"]) + len(last["rbac"]["roleBindings"]) + len(last["configMaps"]) + last["secrets"]["count"] +
                            len(last["networkPolicies"]) + len(last["pvcs"]) + len(last["crds"]) + len(last["priorityClasses"]),
@@ -562,19 +876,64 @@ def aggregate(fp, out):
         json.dump(doc, f, indent=1, sort_keys=True)
 
 
+# every item a budget may name; container.<name>.<item> lines are checked by CONTAINER_ITEM
+TOTAL_KEYS = (
+    "pods", "finished_pods", "containers", "init_containers", "sidecars", "workloads", "cronjobs", "job_runs", "install_job_runs",
+    "cronjob_runs_per_hour", "job_seconds_max", "job_pod_failures", "oom_killed", "requests_cpu_m", "requests_memory_mib", "limits_cpu_m",
+    "limits_memory_mib", "containers_without_memory_limit", "restarts", "images", "images_total_mib", "cluster_roles", "roles", "bindings",
+    "rbac_rules", "rbac_resources", "rbac_custom_groups", "rbac_wildcards", "rbac_read_wildcards", "rbac_write_verbs", "service_accounts",
+    "crds", "webhooks", "admission_policies", "admission_policy_bindings", "network_policies", "egress_open_peers", "pvcs", "pvc_storage_mib",
+    "secrets", "helm_release_secrets", "configmaps", "services", "priority_classes", "egress_endpoints", "egress_unknown_flags",
+    "cloud_resources", "cloud_disks", "cpu_throttled_pct_max", "jobs_retained_max", "leftovers",
+    "usage_cpu_peak_m", "usage_cpu_p95_m", "usage_cpu_avg_m", "usage_memory_peak_mib", "usage_memory_p95_mib", "usage_memory_avg_mib",
+)
+CONTAINER_ITEM = re.compile(r"^container\.[a-z0-9]([a-z0-9-]*[a-z0-9])?\.((requests|limits)_(cpu_m|memory_mib)|usage_(cpu_(peak|p95|p50)_m|memory_(peak|p95|p50)_mib))$")
+# the counts a budget can allow objects in by name, with allow <item>: <glob> ...
+ALLOWABLE = ("cluster_roles", "roles", "bindings", "admission_policies", "admission_policy_bindings", "cronjobs", "service_accounts",
+             "network_policies", "install_job_runs", "rbac_rules")
+
+
+class BudgetError(Exception):
+    pass
+
+
+def known_item(k):
+    return k in TOTAL_KEYS or bool(CONTAINER_ITEM.match(k))
+
+
 def budget_of(path):
-    """takes the budget file and gives back its limits, one number per item, read without a YAML library"""
-    limits = {}
+    """takes the budget file and gives back its limits, each cloud's own limits and the names it allows, read without a YAML library:
+    item: number lines, allow <item>: <glob> <glob> lines, and kind:, eks:, aks: or gke: opening an indented block of that cloud's item: number lines"""
+    limits, clouds, allow = {}, {c: {} for c in CLOUDS}, {}
+    section = None
     with open(path) as f:
-        for n, line in enumerate(f, 1):
-            line = line.split("#", 1)[0].strip()
-            if not line:
+        for n, raw in enumerate(f, 1):
+            line = raw.split("#", 1)[0].rstrip()
+            if not line.strip():
                 continue
-            m = re.match(r"^([a-z_]+):\s*([0-9]+(?:\.[0-9]+)?)$", line)
+            indented = line[0] in " \t"
+            line = line.strip()
+            m = re.match(r"^([a-z]+):$", line)
+            if m and not indented:
+                if m.group(1) not in CLOUDS:
+                    raise BudgetError("%s line %d: %s isn't a cloud, only %s" % (path, n, m.group(1), ", ".join(CLOUDS)))
+                section = m.group(1)
+                continue
+            if not indented:
+                section = None
+            m = re.match(r"^allow ([a-z_]+):\s*(\S.*)$", line)
+            if m and section is None:
+                if m.group(1) not in ALLOWABLE:
+                    raise BudgetError("%s line %d: %s can't be allowed by name, only %s" % (path, n, m.group(1), ", ".join(ALLOWABLE)))
+                allow.setdefault(m.group(1), []).extend(m.group(2).split())
+                continue
+            m = re.match(r"^([a-z0-9_.-]+):\s*([0-9]+(?:\.[0-9]+)?)$", line)
             if not m:
-                raise SystemExit("footprint: %s line %d isn't 'item: number': %s" % (path, n, line))
-            limits[m.group(1)] = float(m.group(2))
-    return limits
+                raise BudgetError("%s line %d isn't 'item: number': %s" % (path, n, line))
+            if not known_item(m.group(1)):
+                raise BudgetError("%s line %d: %s isn't an item footprint.py measures" % (path, n, m.group(1)))
+            (clouds[section] if section else limits)[m.group(1)] = float(m.group(2))
+    return limits, clouds, allow
 
 
 def family(cluster):
@@ -605,17 +964,60 @@ def previous_of(doc, here, root):
     return best[1] if best else None
 
 
+def allowed_totals(doc, allow):
+    """takes footprint.json and the names the budget allows, and gives back the totals with allowed objects left out, and what was left out"""
+    totals = dict(doc["totals"])
+    if not allow:
+        return totals, []
+
+    def ok(item, name):
+        base = name.rsplit("/", 1)[-1]
+        return any(fnmatch.fnmatchcase(base, g) or fnmatchcase_full(name, g) for g in allow.get(item, []))
+
+    left_out = set()
+    for item in ALLOWABLE:
+        if item not in allow:
+            continue
+        if item == "install_job_runs":
+            hits = [j["name"] for j in doc["workloads"]["jobs"] if not j.get("cronjob") and ok(item, j["name"])]
+            totals[item] = totals.get(item, 0) - len(hits)
+            left_out |= {"%s %s" % (item, h) for h in hits}
+            continue
+        best = 0
+        for inv in doc.get("by_inventory", []):
+            if item == "rbac_rules":
+                hits = [r for r in inv["role_rules"] if ok("rbac_rules", r)]
+                v = sum(inv["role_rules"].values()) - sum(inv["role_rules"][r] for r in hits)
+            else:
+                names = inv["names"].get(item, [])
+                hits = [x for x in names if ok(item, x)]
+                v = len(names) - len(hits)
+            left_out |= {"%s %s" % (item, h) for h in hits}
+            best = max(best, v)
+        totals[item] = best
+    return totals, sorted(left_out)
+
+
+def fnmatchcase_full(name, glob):
+    return "/" in glob and fnmatch.fnmatchcase(name, glob)
+
+
 # the items the report's short table shows, with their labels
 TABLE = [
-    ("pods", "Pods"), ("containers", "Containers"), ("init_containers", "Init containers"), ("cronjobs", "CronJobs"),
-    ("cronjob_runs_per_hour", "CronJob runs an hour"), ("install_job_runs", "Other Job runs"), ("finished_pods", "Finished pods"), ("requests_cpu_m", "CPU requested (m)"), ("requests_memory_mib", "Memory requested (MiB)"),
-    ("limits_memory_mib", "Memory limit (MiB)"), ("usage_cpu_peak_m", "CPU used, peak (m)"), ("usage_cpu_avg_m", "CPU used, average (m)"),
-    ("usage_memory_peak_mib", "Memory used, peak (MiB)"), ("usage_memory_avg_mib", "Memory used, average (MiB)"), ("images_total_mib", "Images, compressed (MiB)"),
+    ("pods", "Pods"), ("containers", "Containers"), ("init_containers", "Init containers"), ("sidecars", "Native sidecars"), ("cronjobs", "CronJobs"),
+    ("cronjob_runs_per_hour", "CronJob runs an hour"), ("install_job_runs", "Other Job runs"), ("job_seconds_max", "Longest Job (s)"),
+    ("finished_pods", "Finished pods"), ("restarts", "Restarts"), ("oom_killed", "OOMKilled containers"),
+    ("requests_cpu_m", "CPU requested (m)"), ("requests_memory_mib", "Memory requested (MiB)"), ("limits_memory_mib", "Memory limit (MiB)"),
+    ("usage_cpu_peak_m", "CPU used, peak (m)"), ("usage_cpu_p95_m", "CPU used, p95 (m)"), ("usage_cpu_avg_m", "CPU used, average (m)"),
+    ("usage_memory_peak_mib", "Memory used, peak (MiB)"), ("usage_memory_p95_mib", "Memory used, p95 (MiB)"), ("usage_memory_avg_mib", "Memory used, average (MiB)"),
+    ("cpu_throttled_pct_max", "CPU throttled, most of any container (%)"), ("images_total_mib", "Images, compressed (MiB)"),
     ("cluster_roles", "ClusterRoles"), ("bindings", "Bindings"), ("rbac_rules", "RBAC rules"), ("rbac_resources", "Built-in resources named in RBAC"),
-    ("rbac_custom_groups", "Custom resource groups named in RBAC"),
-    ("service_accounts", "ServiceAccounts"), ("network_policies", "NetworkPolicies"), ("pvc_storage_mib", "Volume storage (MiB)"),
-    ("secrets", "Secrets"), ("helm_release_secrets", "Helm release Secrets"), ("configmaps", "ConfigMaps"), ("crds", "CRDs"), ("webhooks", "Webhooks"), ("admission_policies", "Admission policies"),
-    ("cloud_resources", "Cloud resources"), ("cloud_disks", "Cloud disks for claims"),
+    ("rbac_custom_groups", "Custom resource groups named in RBAC"), ("rbac_wildcards", "RBAC wildcards"), ("rbac_write_verbs", "RBAC write verbs"),
+    ("service_accounts", "ServiceAccounts"), ("network_policies", "NetworkPolicies"), ("egress_open_peers", "Egress open to anywhere"),
+    ("egress_endpoints", "Egress endpoints"), ("pvc_storage_mib", "Volume storage (MiB)"),
+    ("secrets", "Secrets"), ("helm_release_secrets", "Helm release Secrets"), ("configmaps", "ConfigMaps"), ("crds", "CRDs"), ("webhooks", "Webhooks"),
+    ("admission_policies", "Admission policies"), ("cloud_resources", "Cloud resources"), ("cloud_disks", "Cloud disks for claims"),
+    ("jobs_retained_max", "Most Jobs or pods a CronJob kept"), ("leftovers", "Left after uninstall"),
 ]
 
 
@@ -625,52 +1027,124 @@ def fmt(v):
     return ("%d" % v) if float(v) == int(v) else ("%.1f" % v)
 
 
+def may_be_missing(item):
+    """tells if a budget item can have nothing measured in a run: usage, with no metrics API, and a container that run didn't install"""
+    return item.startswith("usage_") or item.startswith("container.") or item == "cpu_throttled_pct_max"
+
+
+def usage_item(item):
+    return item.startswith("usage_") or ".usage_" in item
+
+
 def check(fp_path, budget_path, root, report, diff_out):
-    """takes footprint.json and the budget, prints and writes the report table, writes the diff with the last run, and exits 1 on a breach"""
+    """takes footprint.json and the budget, prints and writes the report table, writes the diff with the last run, and exits 3 on a breach"""
     doc = load(fp_path)
-    totals = doc["totals"]
-    limits = budget_of(budget_path)
-    over, near, unmeasured = [], [], []
+    try:
+        base, clouds, allow = budget_of(budget_path)
+    except (BudgetError, OSError) as e:
+        sys.stderr.write("footprint: the budget can't be used: %s\n" % e)
+        return 4
+    cloud = doc.get("cloud") or ""
+    own = clouds.get(cloud, {})
+    limits = dict(base, **own)
+    totals, left_out = allowed_totals(doc, allow)
+    over, near, unmeasured, missing = [], [], [], []
     for item, limit in sorted(limits.items()):
         if item not in totals:
-            unmeasured.append(item)
+            (unmeasured if may_be_missing(item) else missing).append(item)
             continue
         v = totals[item]
+        # usage is a breach only where it was calibrated: on kind, or on a cloud whose own block sets it
+        soft = usage_item(item) and cloud != "kind" and item not in own
         if v > limit:
-            over.append("%s is %s, over its budget of %s" % (item, fmt(v), fmt(limit)))
-        elif limit > 0 and v >= 0.8 * limit:
+            msg = "%s is %s, over its budget of %s" % (item, fmt(v), fmt(limit))
+            if soft:
+                near.append(msg + ", not yet calibrated on %s so only a warning" % (cloud or "this cloud"))
+            else:
+                over.append(msg)
+        # a container's request or limit is a setting, which sits at its budget by design, so only what's measured warns near its budget
+        elif limit > 0 and v >= 0.8 * limit and not re.match(r"^container\.[^.]+\.(requests|limits)_", item):
             near.append("%s is %s, %d%% of its budget of %s" % (item, fmt(v), round(100 * v / limit), fmt(limit)))
+    for item in missing:
+        over.append("%s has a budget but nothing measured it; only usage and container items may be missing" % item)
+    # sizing: each container's peak at or below 80% of its limit, its request at or above its median use
+    sizing = []
+    conts = sorted({k.split(".")[1] for k in totals if k.startswith("container.")})
+    for c in conts:
+        for unit, suffix in (("cpu", "m"), ("memory", "mib")):
+            u = "cpu_m" if unit == "cpu" else "memory_mib"
+            peak, p50 = totals.get("container.%s.usage_%s_peak_%s" % (c, unit, suffix)), totals.get("container.%s.usage_%s_p50_%s" % (c, unit, suffix))
+            lim, req = totals.get("container.%s.limits_%s" % (c, u), 0), totals.get("container.%s.requests_%s" % (c, u), 0)
+            if peak is not None and lim and peak > 0.8 * lim:
+                sizing.append("%s's %s peak of %s is over 80%% of its limit of %s" % (c, unit, fmt(peak), fmt(lim)))
+            if p50 is not None and req < p50:
+                sizing.append("%s's %s request of %s is under its median use of %s" % (c, unit, fmt(req), fmt(p50)))
+    # a warning on every cloud until load tests at the platforms' limits set the requests and limits; a near-empty cluster can't size them alone
+    for s in sizing:
+        near.append("sizing: %s, until load tests size the chart's requests and limits only a warning" % s)
+    # these fail the run whatever the budget says, each with what caused it
+    if doc.get("oom_killed"):
+        over.append("a SetDrift container was OOMKilled: " + ", ".join(doc["oom_killed"]))
+    for r in (doc.get("cronjob_history") or {}).get("over_limits", []):
+        over.append("CronJob %s kept %d Jobs and %d pods at %s, past the %d its history limits keep" % (r["cronjob"], r["jobs"], r["pods"], r["inventory"], r["keeps"]))
+    for chk in (doc.get("leftovers") or {}).get("checks", []):
+        if chk.get("objects"):
+            over.append("left on the cluster after uninstalling %s (%s): %s" % (chk["scope"], chk["label"], ", ".join(chk["objects"])))
     if totals.get("cloud_resources", 0) > 0:
-        msg = "SetDrift made cloud resources: " + ", ".join(doc["cloud_resources"]["resources"])
-        if not any(o.startswith("cloud_resources ") for o in over):
-            over.append(msg)
+        over.append("SetDrift made cloud resources: " + ", ".join(doc["cloud_resources"]["resources"]))
+    if totals.get("egress_open_peers", 0) > 0:
+        over.append("a NetworkPolicy lets SetDrift reach anywhere: " + "; ".join(
+            "to %s on %s" % (",".join(r["to"]), ",".join(r["ports"])) for r in doc["egress"]["networkPolicy"] if r.get("open")))
+    if totals.get("rbac_write_verbs", 0) > 0:
+        over.append("SetDrift's RBAC can write: " + ", ".join(doc["rbac"]["write_verbs"]))
 
     prev_path = previous_of(doc, fp_path, root)
     prev = load(prev_path)["totals"] if prev_path else {}
-    changes = {k: [prev.get(k), v] for k, v in sorted(totals.items()) if prev_path and prev.get(k) != v}
+    changes = {k: [prev.get(k), v] for k, v in sorted(doc["totals"].items()) if prev_path and prev.get(k) != v}
     with open(diff_out, "w") as f:
         json.dump({"previous": prev_path, "changes": changes}, f, indent=1, sort_keys=True)
 
-    lines = ["## SetDrift footprint on %s" % (doc.get("cloud") or "the cluster"), "",
+    lines = ["## SetDrift footprint on %s" % (cloud or "the cluster"), "",
              "Measured at %s over %.1f hours in %s." % (doc["measured_at"], doc["hours"], ", ".join(doc["namespaces"]) or "no namespace"), ""]
     lines += ["| Item | This run | Budget | Last run |", "|---|---|---|---|"]
     for key, label in TABLE:
         if key in totals or key in limits:
             lines.append("| %s | %s | %s | %s |" % (label, fmt(totals.get(key)), fmt(limits.get(key)), fmt(prev.get(key)) if prev_path else "-"))
+    for c in conts:
+        for item, label in (("requests_cpu_m", "CPU requested (m)"), ("requests_memory_mib", "memory requested (MiB)"), ("limits_memory_mib", "memory limit (MiB)"),
+                            ("usage_cpu_peak_m", "CPU used, peak (m)"), ("usage_memory_peak_mib", "memory used, peak (MiB)"), ("usage_memory_p50_mib", "memory used, median (MiB)")):
+            key = "container.%s.%s" % (c, item)
+            if key in totals or key in limits:
+                lines.append("| %s, %s | %s | %s | %s |" % (c, label, fmt(totals.get(key)), fmt(limits.get(key)), fmt(prev.get(key)) if prev_path else "-"))
     lines.append("")
     for o in over:
         lines.append("- OVER BUDGET: " + o)
     for n in near:
         lines.append("- WARNING: " + n)
+    if left_out:
+        lines.append("- Allowed by name in the budget, not counted: " + ", ".join(left_out))
+    if doc["rbac"].get("allowed_writes"):
+        lines.append("- The role syncer's allowed writes: " + ", ".join(doc["rbac"]["allowed_writes"]))
+    if doc["egress"].get("unknown_flags"):
+        lines.append("- WARNING: flags that look like an address SetDrift sends to, not in footprint.py's EGRESS_FLAGS: " + ", ".join(doc["egress"]["unknown_flags"]))
     if prev_path:
         grew = ["%s %s to %s" % (k, fmt(a), fmt(b)) for k, (a, b) in changes.items() if a is not None and b is not None and b > a]
-        lines.append("- Grew since the last %s run: %s" % (doc.get("run_kind") or doc.get("cloud"), ", ".join(grew) if grew else "none of it"))
+        lines.append("- Grew since the last %s run: %s" % (doc.get("run_kind") or cloud, ", ".join(grew) if grew else "none of it"))
     else:
-        lines.append("- No earlier %s footprint to compare with" % (doc.get("run_kind") or doc.get("cloud") or "kept"))
+        lines.append("- No earlier %s footprint to compare with" % (doc.get("run_kind") or cloud or "kept"))
     if not doc["usage"]["measured"]:
         lines.append("- Usage not measured: " + doc["usage"].get("note", ""))
     for image in doc["images_skipped"]:
         lines.append("- Image size not read for %s: %s" % (image, doc["images"][image].get("reason")))
+    lo = doc.get("leftovers") or {}
+    if lo.get("checked"):
+        if not totals.get("leftovers"):
+            lines.append("- Nothing of SetDrift's left after %s" % ", ".join("uninstalling %s" % c["scope"] for c in lo["checks"]))
+        cn = lo.get("cloud_noted") or {}
+        if cn.get("resources") or cn.get("disks"):
+            lines.append("- Cloud resources the run made, for its sweeps to delete: " + ", ".join(cn.get("resources", []) + ["disk for " + d for d in cn.get("disks", [])]))
+    else:
+        lines.append("- No leftovers check ran; footprint.sh leftovers runs after an uninstall")
     if doc["left_after_run"]["objects"]:
         lines.append("- Left on the cluster at the end (%s): %d objects" % (doc["left_after_run"]["label"], doc["left_after_run"]["objects"]))
     lines.append("- Kube API requests not measured: " + doc["kube_api"]["reason"])
@@ -680,7 +1154,68 @@ def check(fp_path, budget_path, root, report, diff_out):
     with open(report, "a") as f:
         f.write("\n" + text)
     sys.stderr.write(text)
-    return 1 if over else 0
+    return 3 if over else 0
+
+
+def leftovers(raw, label, scope_arg, run_ns_arg, out):
+    """takes the raw lists of the whole cluster after an uninstall and adds a record of what of SetDrift's is still there to leftovers.jsonl:
+    anything of SetDrift's in an uninstalled namespace, anywhere a Helm release there made, bound to a ServiceAccount there or claimed from there,
+    and, once every run namespace is gone, anything anywhere with SetDrift's labels or name"""
+    scope = [n for n in scope_arg.split(",") if n]
+    run_ns = [n for n in run_ns_arg.split(",") if n]
+    present = {meta(n).get("name") for n in items(raw, "namespaces")}
+    everything_gone = not any(n in present for n in run_ns)
+    found = set()
+
+    def ours(o):
+        m = meta(o)
+        ns = m.get("namespace")
+        name = m.get("name", "")
+        if ns in scope and (ns, name) in {(n, "default") for n in scope} | {(n, "kube-root-ca.crt") for n in scope}:
+            return False
+        labelled = is_setdrift(o, scope, set())
+        for s_ in o.get("subjects") or []:
+            if s_.get("kind") == "ServiceAccount" and s_.get("namespace") in scope:
+                return True
+        claim = ((o.get("spec") or {}).get("claimRef") or {})
+        if claim.get("namespace") in scope:
+            return True
+        if (m.get("annotations") or {}).get("meta.helm.sh/release-namespace") in scope:
+            return True
+        if ns in scope and (labelled or name.startswith("sh.helm.release.v1.")):
+            return True
+        return labelled and everything_gone
+
+    for name in sorted(os.listdir(raw)):
+        if name.startswith("all-") and name.endswith(".json"):
+            for o in items(raw, name[:-5]):
+                if ours(o):
+                    found.add("%s %s" % (o.get("kind") or name[4:-5], qname(o)))
+    labelled = set()
+    try:
+        with open(os.path.join(raw, "secrets-labeled.txt")) as f:
+            labelled = {tuple(line.split()[:2]) for line in f if len(line.split()) >= 2}
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(raw, "secrets.txt")) as f:
+            for line in f:
+                cols = line.split()
+                if len(cols) < 2:
+                    continue
+                ns, name = cols[0], cols[1]
+                o = {"metadata": {"namespace": ns, "name": name}}
+                if (ns, name) in labelled:
+                    o["metadata"]["labels"] = {"app.kubernetes.io/part-of": "setdrift"}
+                if ours(o):
+                    found.add("Secret %s/%s" % (ns, name))
+    except OSError:
+        pass
+    with open(out, "a") as f:
+        f.write(json.dumps({"label": label, "at": int(time.time()), "scope": ",".join(scope), "every_run_namespace_gone": everything_gone,
+                            "objects": sorted(found)}, sort_keys=True) + "\n")
+    sys.stderr.write("footprint: %s\n" % ("left after uninstalling %s: %s" % (",".join(scope), ", ".join(sorted(found))) if found else
+                                          "nothing of SetDrift's left after uninstalling " + ",".join(scope)))
 
 
 def main(argv):
@@ -690,6 +1225,9 @@ def main(argv):
         return 0
     if cmd == "aggregate" and len(argv) == 4:
         aggregate(*argv[2:])
+        return 0
+    if cmd == "leftovers" and len(argv) == 7:
+        leftovers(*argv[2:])
         return 0
     if cmd == "check" and len(argv) == 7:
         return check(*argv[2:])

@@ -9,7 +9,7 @@ This page shows what the SetDrift agent runs on your cluster, what it asks the s
 | Standard (`topology: single`, the default) | 1 | The agent reads the cluster and sends snapshots to your destination |
 | Guarded (`topology: split`) | 2 | The collector reads the cluster and reaches only the API server and the gatekeeper. The gatekeeper reads none of the cluster, checks each snapshot and is the only pod that reaches ingest |
 
-Neither install runs a DaemonSet, and neither adds a CRD, a webhook or an admission policy. The Guarded install may also run the role-sync CronJob, which keeps the collector's read-only ClusterRole in step with the API groups the cluster serves. It runs once at install and then about once an hour, and each run is a short Job. It creates no cloud resources, no load balancer, ingress or cloud operator object. With persistence on, the default with ingest, its buffer is a PersistentVolumeClaim, and on EKS, AKS and GKE the cluster's storage class backs that claim with a cloud disk.
+Neither install runs a DaemonSet, a CronJob or a Job, and neither adds a CRD, a webhook or an admission policy. Neither creates cloud resources, no load balancer, ingress or cloud operator object. With persistence on, the default with ingest, its buffer is a PersistentVolumeClaim, and on EKS, AKS and GKE the cluster's storage class backs that claim with a cloud disk.
 
 ## Typical footprint
 
@@ -25,7 +25,7 @@ Measured on kind, a one-node cluster running Kubernetes 1.37 with a few Deployme
 | Memory used | 238 MiB at peak (collector 132 MiB, gatekeeper 106 MiB), about 175 MiB on average |
 | Images | 2, 14.7 MiB compressed for arm64 and 16.4 MiB for amd64 |
 | RBAC | 1 ClusterRole with 2 rules, read only, and 1 ClusterRoleBinding. The rules name 31 built-in resources and groups, plus one group for each CRD group in the cluster |
-| ServiceAccounts | 2 |
+| ServiceAccounts | 1 |
 | NetworkPolicies | 2 |
 | PersistentVolumeClaims | 1 of 314 MiB, the buffer |
 | Secrets | 1, the enrollment token you create, plus Helm's record of each release revision |
@@ -35,7 +35,19 @@ Measured on kind, a one-node cluster running Kubernetes 1.37 with a few Deployme
 
 The Standard install is the collector's row alone, one pod asking for 50m of CPU and 128 MiB of memory, with a 512 MiB limit.
 
-Every e2e run of SetDrift measures this footprint on its cluster and fails when an item grows past its budget in [`test/e2e/footprint-budget.yaml`](https://github.com/setdrift/setdrift-engine/blob/main/test/e2e/footprint-budget.yaml).
+Every e2e run of SetDrift measures this footprint on its cluster and fails when an item grows past its budget in [`test/e2e/footprint-budget.yaml`](https://github.com/setdrift/setdrift-engine/blob/main/test/e2e/footprint-budget.yaml). It also fails when a SetDrift container is OOMKilled, when its RBAC holds a wildcard group or verb or any write, when a NetworkPolicy lets it reach any address, or when anything of SetDrift's is left on the cluster after an uninstall.
+
+## Sizing
+
+Every e2e run checks each container's CPU and memory requests and limits against what it uses. A container's request should cover its median use, so the scheduler places it where it fits. Its peak should stay at or below 80% of its memory limit, so a busy snapshot doesn't end in an OOMKill. Each run warns when a container misses either one. These become failures once load tests at each platform's limits set the requests and limits, since a small cluster alone can't size them.
+
+Each run records every container's peak, 95th percentile and median use, its restarts and why it last stopped, and how often the kernel throttled its CPU. A change that moves a number past its budget fails its runs until the budget, or the requests and limits, change with it.
+
+The numbers above come from a small cluster. These measurements come next.
+
+- Memory against cluster size, from clusters of 1,000, 10,000 and 50,000 objects and clusters with many CRDs
+- GKE Autopilot, small nodes, a namespace with a LimitRange, and EKS on Fargate
+- The rate of requests the agent sends the Kubernetes API server
 
 ## Measure your own
 

@@ -17,7 +17,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 source "$here/e2e-lib.sh"
 root=$(cd "$here/../.." && pwd)
 run=$(date -u +%m%d%H%M%S)
-name=sd-footprint-$run
+# FOOTPRINT_TEST_CLUSTER names the kind cluster, sd-footprint-<time> by default
+name=${FOOTPRINT_TEST_CLUSTER:-sd-footprint-$run}
 context=kind-$name
 work=$(mktemp -d)
 export KUBECONFIG=$work/kubeconfig
@@ -174,6 +175,11 @@ while (($(date +%s) < end)); do
 done
 check "a change brought more snapshots" more_snapshots 1
 
+say "uninstalling, then deleting the namespaces, as a user would"
+helm --kube-context "$context" uninstall $release -n $ns --wait >/dev/null
+k delete namespace $ns $ins --timeout 180s >/dev/null
+"$here/footprint.sh" leftovers --keep "$e2e_keep" --namespaces "$ns"
+
 say "footprint: end"
 footprint_rc=0
 "$here/footprint.sh" end --keep "$e2e_keep" || footprint_rc=$?
@@ -187,7 +193,12 @@ check "it summed requests and limits" fj '.totals.requests_cpu_m > 0 and .totals
 check "it sampled usage through metrics-server" fj '.usage.measured and .usage.samples >= 3 and .totals.usage_memory_peak_mib > 0'
 check "it read both images' sizes from the registry" fj '.totals.images == 2 and ([.images[] | select(.readable and .bytes > 1000000)] | length) == 2'
 check "it found the agent's ClusterRole, binding and rules" fj '.totals.cluster_roles >= 1 and .totals.bindings >= 1 and .totals.rbac_rules >= 1 and .totals.rbac_resources > 10'
-check "it found the NetworkPolicies, ServiceAccounts and the buffer claim" fj '.totals.network_policies >= 2 and .totals.service_accounts >= 2 and .totals.pvcs >= 1'
+check "it found the NetworkPolicies, ServiceAccounts besides the default one, and the buffer claim" fj '.totals.network_policies >= 2 and .totals.service_accounts >= 1 and .totals.pvcs >= 1 and (.objects.serviceAccounts | map(endswith("/default")) | any | not)'
+check "SetDrift's RBAC holds no wildcard and no write" fj '.totals.rbac_wildcards == 0 and .totals.rbac_write_verbs == 0'
+check "no NetworkPolicy lets it reach anywhere" fj '.totals.egress_open_peers == 0'
+check "no container was OOMKilled" fj '.totals.oom_killed == 0'
+check "each container's request, limit and use is its own total" fj '.totals["container.agent.requests_memory_mib"] > 0 and .totals["container.gatekeeper.usage_memory_p50_mib"] > 0'
+check "the watches ran, a record of each SetDrift pod" test -s "$e2e_keep/footprint/pods.jsonl"
 check "Secrets are counted by name only, never a value" fj '.totals.secrets >= 1 and (.objects.secrets | keys) == ["count", "names", "types"]'
 check "it found where SetDrift sends data" fj '[.egress.config[] | select(startswith("ingest-url="))] | length >= 1'
 check "SetDrift made no cloud resources" fj '.totals.cloud_resources == 0 and (.cloud_resources.disks | length) == 0'
@@ -195,6 +206,8 @@ check "it says the kube API load isn't measured yet" fj '.kube_api.measured == f
 check "the stand-in ingest isn't counted" fj '[.workloads.pods[] | select(.namespace == "setdrift-ingest")] | length == 0'
 check "report.md has the table" grep -q '^| Pods | 2 |' "$e2e_keep/report.md"
 check "footprint-diff.json was written" jq -e 'has("previous") and has("changes")' "$e2e_keep/footprint-diff.json"
+check "the leftovers check ran after the uninstall and found nothing" fj '.leftovers.checked and .totals.leftovers == 0'
+check "no CronJob kept more than its history limits" fj '(.cronjob_history.over_limits | length) == 0'
 check "the sampler stopped" sh -c "! kill -0 \$(cat '$e2e_keep/footprint/sampler.pid') 2>/dev/null"
 
 say "$checks_ok passed, $checks_failed failed, footprint.json in $e2e_keep"

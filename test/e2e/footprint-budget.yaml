@@ -1,49 +1,78 @@
 # the most SetDrift may put on or ask of a cluster in an e2e run, read by footprint.sh end
 # one item a line, item: number; an item over its number fails the run, one at 80% or more of it warns
-# an item footprint.json doesn't have this run, like usage on a cluster with no metrics API, is named in the report and not checked
+# every item must be one footprint.py measures, and only usage items and container.<name>.<item> lines may have nothing measured in a run,
+# like usage on a cluster with no metrics API; those are named in the report and not checked
+# kind:, eks:, aks: and gke: open a block of that cloud's own numbers, indented, which replace the ones above on that cloud
+# usage items fail only on kind, or on a cloud whose block sets them; elsewhere they warn until a cloud run calibrates them
+# allow <item>: <name> ... leaves objects out of that count by name, a * matching any part; a name with a / matches namespace/name
 #
 # the first numbers are the kind measurement of footprint-test.sh on 2026-12-29 (the Guarded install, collector and gatekeeper, v0.6.0 images)
 # with a modest margin; raise one only with the change that needs it, so growth is a choice someone made
-# units: CPU in millicores (m), memory and storage in MiB, images compressed as the registry stores them
+# units: CPU in millicores (m), memory and storage in MiB, images compressed as the registry stores them, time in seconds
 
 # workloads: kind ran 2 pods of one container each; pods counts only Pending and Running ones, a finished Job's pod is reported apart
 pods: 3
 containers: 3
 init_containers: 1
 workloads: 3
-# no CronJob on main; room for the role syncer of #524, which runs hourly (approved 2026-12-29), counted over at least an hour,
-# and its Jobs at install and uninstall: split-steps.sh installs twice and uninstalls once
-cronjobs: 1
+# no CronJob or Job on main; the role syncer's (#524) CronJob and hook Jobs are allowed by name below, so any other one counts
+cronjobs: 0
 cronjob_runs_per_hour: 2
-install_job_runs: 4
+install_job_runs: 0
+job_seconds_max: 300
+job_pod_failures: 0
+# a restart is reported; an OOMKilled SetDrift container fails the run whatever its budget
+oom_killed: 0
+# the most Jobs, or pods of them, any SetDrift CronJob had at once: the role syncer (#524) keeps 1 succeeded and 3 failed, and runs 1;
+# one past its own history limits fails the run whatever this says
+jobs_retained_max: 5
+# anything of SetDrift's still on the cluster after an uninstall and its cleanup, which footprint.sh leftovers looks for: Jobs, pods, ConfigMaps,
+# Secrets by name, RBAC, webhooks, admission policies, claims and volumes, CRDs; any one fails the run whatever this says
+leftovers: 0
 
-# what the running pods ask the scheduler for, with each pod's overhead: kind 70m and 192 MiB requested, 1024 MiB of limits
+# what the running pods ask the scheduler for, with each pod's overhead and native sidecars: kind 70m and 192 MiB requested, 1024 MiB of limits
 requests_cpu_m: 90
 requests_memory_mib: 256
 limits_memory_mib: 1400
 # every container sets a memory limit
 containers_without_memory_limit: 0
 
-# what they use, summed over SetDrift's containers at each sample: kind peaked at 12m to 18m and 238 MiB over two runs on a near-empty cluster
+# what they use, summed over SetDrift's containers at each sample: kind peaked at 12m to 21m and 239 MiB over three runs on a near-empty cluster
 # the agent's memory grows with the objects it reads, so these get the widest margin
 usage_cpu_peak_m: 50
 usage_memory_peak_mib: 320
+
+# each container: its request and limit as the chart sets them, and its own memory peak; footprint.py also checks each peak stays at or below 80% of
+# its limit and each request at or above its median use, a warning until load tests at the platforms' limits size the chart's requests and limits
+container.agent.requests_cpu_m: 50
+container.agent.requests_memory_mib: 128
+container.agent.limits_memory_mib: 512
+container.agent.usage_memory_peak_mib: 200
+container.gatekeeper.requests_cpu_m: 20
+container.gatekeeper.requests_memory_mib: 64
+container.gatekeeper.limits_memory_mib: 512
+container.gatekeeper.usage_memory_peak_mib: 160
 
 # images: kind 2, 14.7 MiB for the node's architecture
 images: 3
 images_total_mib: 20
 
-# RBAC: kind 1 ClusterRole, 1 binding, 2 rules naming 31 distinct built-in resources or groups
-# the custom resource groups the agent reads grow with the cluster's CRDs, so they're reported, one per group, and not budgeted; a * is counted apart
+# RBAC: kind 1 ClusterRole, 1 binding, 2 rules naming 31 distinct built-in resources or groups, every one read only
+# a role that a binding to a SetDrift ServiceAccount names counts, a cluster's own like cluster-admin too
+# the custom resource groups the agent reads grow with the cluster's CRDs, so they're reported, one per group, and not budgeted
+# a * group, verb or nonResourceURL, or a * resource in the core group, a */ subresource or a * with a write, is a wildcard;
+# a named group's * resource, read only, is how the agent reads a group, and is counted in rbac_read_wildcards
 rbac_wildcards: 0
+# a verb besides get, list and watch; the only write allowed is the role syncer's (#524) create and update of its own <release>-crds ClusterRole
+rbac_write_verbs: 0
 cluster_roles: 2
 roles: 1
 bindings: 2
 rbac_rules: 4
 rbac_resources: 40
 
-# other objects: kind 2 ServiceAccounts, 2 NetworkPolicies (split-steps.sh adds a third of its own), 1 claim of 314 MiB,
-# 1 Secret besides Helm's release history, 2 ConfigMaps, 1 Service
+# other objects: kind 1 ServiceAccount besides the namespace's default one, which isn't counted, 2 NetworkPolicies (split-steps.sh adds a third
+# of its own), 1 claim of 314 MiB, 1 Secret besides Helm's release history, 2 ConfigMaps, 1 Service
 service_accounts: 3
 network_policies: 4
 pvcs: 2
@@ -52,16 +81,39 @@ secrets: 2
 configmaps: 3
 services: 2
 priority_classes: 1
-# the chart installs none of these
+# the chart installs none of these; the role syncer's (#524) admission policy and its binding are allowed by name below
 crds: 0
 webhooks: 0
 admission_policies: 0
 admission_policy_bindings: 0
 
+# where SetDrift sends data: kind 3, the collector's destination and gatekeeper service and the gatekeeper's ingest URL; the cloud reader will add its cloud API endpoint
+egress_endpoints: 4
+# a NetworkPolicy egress rule to anywhere, with no peers, 0.0.0.0/0 or ::/0, fails the run whatever its budget
+egress_open_peers: 0
+
 # SetDrift makes no cloud resources: no load balancer, ingress or cloud operator object
 cloud_resources: 0
 # a cloud disk backs the buffer's claim when persistence is on, as it is with ingest; kind's claims are host paths, so it measured 0
 cloud_disks: 1
+
+# the role syncer of #524, by the names its chart gives them, so these count for nothing until it's on main and then for only these:
+# its <release>-roles ClusterRole, binding, ServiceAccount, NetworkPolicy and CronJob, the <release>-crds ClusterRole and binding it keeps,
+# its <release>-rbac admission policy and binding, and its hook Jobs <release>-roles-now and <release>-roles-remove
+allow cluster_roles: *-roles *-crds
+allow bindings: *-roles *-crds
+allow rbac_rules: *-roles *-crds
+allow service_accounts: *-roles
+allow network_policies: *-roles
+allow cronjobs: *-roles
+allow install_job_runs: *-roles-now *-roles-remove
+allow admission_policies: *-rbac
+allow admission_policy_bindings: *-rbac
+
+# each cloud's own numbers go in its block once a run there measures them; until then a cloud uses the numbers above, and its usage only warns
+eks:
+aks:
+gke:
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0
