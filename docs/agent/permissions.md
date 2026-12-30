@@ -20,7 +20,7 @@ The agent reads everything except Secrets, `aks.clusterconfig.azure.com`, `clust
 | ClusterRole | (core) | `configmaps`, `endpoints`, `limitranges`, `namespaces`, `nodes`, `persistentvolumeclaims`, `persistentvolumes`, `pods`, `podtemplates`, `replicationcontrollers`, `resourcequotas`, `serviceaccounts`, `services` | `get`, `list`, `watch` | The whole cluster | Capturing the cluster as `export` does, and watching for changes. Endpoints, EndpointSlices, HorizontalPodAutoscalers and ResourceQuotas are watched whole, and the agent keeps only a hash of what each holds |
 | ClusterRole | The built-in groups (`apps`, `batch`, `networking.k8s.io`, `rbac.authorization.k8s.io`, `storage.k8s.io` and the rest), each CRD's group, and `rbac.extraApiGroups` | Every resource | `get`, `list`, `watch` | The whole cluster | The same |
 
-The chart makes no Role, and none on Secrets. The enrollment token reaches the pod as a mounted volume, so the agent needs no access to its Secret. In the SetDrift guarded install, the gatekeeper has no ServiceAccount token and no permission in the cluster.
+The chart makes no Role, and none on Secrets. The enrollment token reaches the pod as a mounted volume, so the agent needs no access to its Secret. In the guarded install from the SetDrift app, the gatekeeper has no ServiceAccount token and no permission in the cluster.
 
 ### Why the groups are named
 
@@ -54,7 +54,7 @@ The command follows how the chart chose its custom resource groups.
 | Was rendered without a cluster, as under Argo CD | The `rbac.extraApiGroups` line to add to your values, beside the groups listed there now |
 | Set `rbac.create=false`, with a ClusterRole you apply yourself | The groups to add to the second rule of that ClusterRole |
 
-The command uses `--reset-then-reuse-values`, as every upgrade should. With the SetDrift guarded install it passes `gatekeeper.serviceAccountKeys` too. When the agent can't tell its release, namespace or chart version, the command holds `RELEASE`, `NAMESPACE` or `CHART` to replace. A list too long for the command becomes the groups to add to your values file. `setdrift diff` prints the finding under "Not readable by the agent, so not compared".
+The command uses `--reset-then-reuse-values`, as every upgrade should. With the guarded install from the SetDrift app it passes `gatekeeper.serviceAccountKeys` too. When the agent can't tell its release, namespace or chart version, the command holds `RELEASE`, `NAMESPACE` or `CHART` to replace. A list too long for the command becomes the groups to add to your values file. `setdrift diff` prints the finding under "Not readable by the agent, so not compared".
 
 ## Aggregated APIs are opt-in
 
@@ -91,7 +91,7 @@ A rule limited to some names counts the same as one without them. If the agent h
 
 ## Apply the RBAC yourself
 
-Download the file from the release's tag, read it, and apply it. It grants `get`, `list` and `watch` only, and none on Secrets. Then install the chart with `rbac.create=false`, so the chart makes no RBAC of its own. The [Self-hosted guarded install](install.md#self-hosted-guarded-install) does this, and it works with any install.
+Download the file from the release's tag, read it, and apply it. It grants `get`, `list` and `watch` only, and none on Secrets. Then install the chart with `rbac.create=false`, so the chart makes no RBAC of its own. The [Guarded install with your own bucket](install.md#guarded-install-with-your-own-bucket) does this, and it works with any install.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/setdrift/setdrift-engine/v0.6.1/deploy/agent/rbac.yaml
@@ -122,7 +122,7 @@ sed -i.bak "s/sha256:0\{64\}/sha256:06742fb476768c627e17fc79ddbcbf69c38c96b46f8a
 kubectl apply -f admission-policy.yaml
 ```
 
-For the SetDrift guarded install, apply [`deploy/gatekeeper/admission-policy.yaml`](../../deploy/gatekeeper/admission-policy.yaml) in place of the image policy. It has the same name, and approves both images, the collector's and the gatekeeper's, each by digest. The `setdrift-agent-rbac` policy still applies as it is. Install with `--set image.digest=<agent digest>`, so the collector runs the digest the policy approves.
+For the guarded install from the SetDrift app, apply [`deploy/gatekeeper/admission-policy.yaml`](../../deploy/gatekeeper/admission-policy.yaml) in place of the image policy. It has the same name, and approves both images, the collector's and the gatekeeper's, each by digest. The `setdrift-agent-rbac` policy still applies as it is. Install with `--set image.digest=<agent digest>`, so the collector runs the digest the policy approves.
 
 A policy can't see what a role grants, so a binding to a wider group the agent is in, like `system:authenticated` or `system:serviceaccounts`, isn't refused. The agent's own check catches that one. Anyone who can delete the policies can turn them off, so keep that to your cluster admins.
 
@@ -130,6 +130,6 @@ A policy can't see what a role grants, so a binding to a wider group the agent i
 
 ## Next
 
-- [Install](install.md#self-hosted-guarded-install), whose check shows each refusal
+- [Install](install.md#guarded-install-with-your-own-bucket), whose check shows each refusal
 - [Upgrade](upgrade.md), for approving a new digest before an upgrade
 - [Troubleshooting](troubleshooting.md), for `UNREAD_GROUPS` and the refusal message

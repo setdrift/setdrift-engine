@@ -6,14 +6,14 @@ An upgrade is one `helm upgrade` with the new chart version. Use `--reset-then-r
 
 | Install | What else the upgrade needs | Section |
 |---|---|---|
-| SetDrift guarded install | The cluster's ServiceAccount signing keys, every time | [SetDrift guarded install](#setdrift-guarded-install) |
-| SetDrift agent install | None | [SetDrift agent install](#setdrift-agent-install) |
-| Self-hosted guarded install | The new digests, approved in the admission policy first, and the new `rbac.yaml` | [Self-hosted guarded install](#self-hosted-guarded-install) |
-| Self-hosted agent install | None | [Self-hosted agent install](#self-hosted-agent-install) |
+| Guarded install from the SetDrift app | The cluster's ServiceAccount signing keys, every time | [Guarded install from the SetDrift app](#guarded-install-from-the-setdrift-app) |
+| Agent install from the SetDrift app | None | [Agent install from the SetDrift app](#agent-install-from-the-setdrift-app) |
+| Guarded install with your own bucket | The new digests, approved in the admission policy first, and the new `rbac.yaml` | [Guarded install with your own bucket](#guarded-install-with-your-own-bucket) |
+| Agent install with your own bucket | None | [Agent install with your own bucket](#agent-install-with-your-own-bucket) |
 
 With SetDrift, the agent's key, certificate and sequence are on a PersistentVolumeClaim, so the new pod keeps them and needs no new enrollment token. A snapshot not yet sent waits in the buffer on the same claim. On upgrade, the claim keeps its size unless you set [`buffer.persistence.size`](settings.md#bufferpersistencesize). With S3, the new pod makes a new key and starts its sequence at 1 again, and the bucket keeps every snapshot sent.
 
-## SetDrift guarded install
+## Guarded install from the SetDrift app
 
 Pass the cluster's ServiceAccount signing keys on every upgrade. When the cluster rotates them, the gatekeeper refuses the collector's new token, and snapshots stop until it has the new keys.
 
@@ -48,7 +48,7 @@ kubectl -n setdrift logs deploy/setdrift-agent-gatekeeper | grep -E 'started|for
 
 The gatekeeper's `started` line names its version and its contract, and a `forwarded` line follows for the next snapshot.
 
-## SetDrift agent install
+## Agent install from the SetDrift app
 
 ```sh
 helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
@@ -63,7 +63,7 @@ The agent's `started` line names its new version, and it doesn't log `enrolled` 
 kubectl -n setdrift logs deploy/setdrift-agent | grep -E 'started|sent'
 ```
 
-## Self-hosted guarded install
+## Guarded install with your own bucket
 
 Approve the new image in the admission policy before you upgrade, then upgrade by digest, then remove the old digest once you won't [roll back](rollback.md). A release you didn't approve fails at `helm upgrade`, with the image named.
 
@@ -96,7 +96,7 @@ kubectl -n setdrift get deploy setdrift-agent -o jsonpath='{.spec.template.spec.
 
 The image is the new digest, and the agent checked its permissions.
 
-## Self-hosted agent install
+## Agent install with your own bucket
 
 ```sh
 helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
@@ -119,20 +119,20 @@ helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
   --set capture.interval=15m
 ```
 
-With the SetDrift guarded install, add `--set-file gatekeeper.serviceAccountKeys=service-account-keys.json` as above. [Settings](settings.md) lists every value.
+With the guarded install from the SetDrift app, add `--set-file gatekeeper.serviceAccountKeys=service-account-keys.json` as above. [Settings](settings.md) lists every value.
 
 ## Move between installs
 
 | From | To | How |
 |---|---|---|
-| SetDrift agent install | SetDrift guarded install | Upgrade with `--set topology=split` and the signing keys, as in the [guarded block](#setdrift-guarded-install) |
-| SetDrift guarded install | SetDrift agent install | Upgrade with `--set topology=single` |
-| Self-hosted agent install | Self-hosted guarded install | Apply `rbac.yaml` and the admission policy, then upgrade by digest with `--set rbac.create=false` |
+| Agent install from the SetDrift app | Guarded install from the SetDrift app | Upgrade with `--set topology=split` and the signing keys, as in the [guarded block](#guarded-install-from-the-setdrift-app) |
+| Guarded install from the SetDrift app | Agent install from the SetDrift app | Upgrade with `--set topology=single` |
+| Agent install with your own bucket | Guarded install with your own bucket | Apply `rbac.yaml` and the admission policy, then upgrade by digest with `--set rbac.create=false` |
 
-Between the two SetDrift installs, the key, the sequence and any snapshot not yet sent carry over on the claim, in either direction, with no new token.
+Between the two installs from the SetDrift app, the key, the sequence and any snapshot not yet sent carry over on the claim, in either direction, with no new token.
 
 ## Under Argo CD
 
-Change `targetRevision` to the new chart version and sync. With the SetDrift guarded install, update `gatekeeper.serviceAccountKeys` when the cluster rotates its keys. Argo CD can't see the claim, so keep [`buffer.persistence.size`](settings.md#bufferpersistencesize) at your claim's size, `256Mi` for a claim chart 0.6.1 or earlier made with no size set, or Argo CD tries to resize it.
+Change `targetRevision` to the new chart version and sync. With the guarded install from the SetDrift app, update `gatekeeper.serviceAccountKeys` when the cluster rotates its keys. Argo CD can't see the claim, so keep [`buffer.persistence.size`](settings.md#bufferpersistencesize) at your claim's size, `256Mi` for a claim chart 0.6.1 or earlier made with no size set, or Argo CD tries to resize it.
 
 > **To revisit:** the version moves in these blocks (0.6.1 to the next release) and the retired-gatekeeper refusal weren't run against a real new release, since main hasn't been released. The upgrade path was run on kind from chart 0.6.1 to main's chart, and the guarded upgrade and the topology switch on chart 0.6.1. The `256Mi` claim size is what chart 0.6.1 made with `buffer.persistence.enabled=true`, and main makes 314Mi.

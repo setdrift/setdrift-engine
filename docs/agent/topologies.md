@@ -8,14 +8,14 @@ How the agent fits around your clusters, where its snapshots go, when it takes t
 
 Run one agent per cluster, in a namespace of its own. Two agents in one cluster would fork its snapshot sequence, so the chart runs one replica.
 
-| Clusters | SetDrift installs | Self-hosted installs |
+| Clusters | Installs from the SetDrift app | Installs with your own bucket |
 |---|---|---|
 | One | Add the cluster in SetDrift and run its install | One bucket, one prefix |
 | Many | Add each cluster in SetDrift. Each one gets its own enrollment token, and its own install command with its name | One bucket, a prefix per cluster, like `clusters/prod` and `clusters/staging`, and a `clusterName` for each |
 
 Each cluster takes its hourly snapshot at its own point in the hour, worked out from its fingerprint, so a fleet installed in the same minute doesn't snapshot all at once. A snapshot names its cluster by fingerprint, the UID of its `kube-system` namespace, so two clusters with the same `clusterName` are still told apart.
 
-For a self-hosted fleet, give each cluster's IAM role `s3:PutObject` on its own prefix only, so one cluster can't write over another's snapshots.
+For a fleet that writes to your own bucket, give each cluster's IAM role `s3:PutObject` on its own prefix only, so one cluster can't write over another's snapshots.
 
 ```json
 {
@@ -121,7 +121,7 @@ helm pull oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1
 helm push setdrift-agent-0.6.1.tgz oci://registry.acme.example.com/charts
 ```
 
-Then install from your registry, with the images by digest. This is the SetDrift guarded install, so it runs both images. Put the enrollment token in the cluster first, with the token command in the [SetDrift guarded install](install.md#setdrift-guarded-install)'s Values file tab. For a self-hosted install, leave out the `gatekeeper` and `topology` lines and set the S3 values as in [Install](install.md#self-hosted-agent-install).
+Then install from your registry, with the images by digest. This is the guarded install from the SetDrift app, so it runs both images. Put the enrollment token in the cluster first, with the token command in the Values file tab of the [Guarded install from the SetDrift app](install.md#guarded-install-from-the-setdrift-app). For an install with your own bucket, leave out the `gatekeeper` and `topology` lines and set the S3 values as in [Install](install.md#agent-install-with-your-own-bucket).
 
 ```sh
 kubectl get --raw /openid/v1/jwks > service-account-keys.json
@@ -141,6 +141,6 @@ helm install setdrift-agent oci://registry.acme.example.com/charts/setdrift-agen
 
 The chart has no `imagePullSecrets` value, so the nodes must be able to pull from your registry on their own, as EKS nodes pull from ECR with their node role, AKS from an attached ACR, and GKE from Artifact Registry with the node's service account.
 
-In an air-gapped cluster, use a self-hosted install with an S3-compatible store the cluster can reach, as in [An S3-compatible store](#an-s3-compatible-store). The SetDrift installs need HTTPS to `ingest.setdrift.io`. The agent reads a proxy from `HTTPS_PROXY` for SetDrift, but the chart has no value to set one.
+In an air-gapped cluster, use an install with your own bucket, an S3-compatible store the cluster can reach, as in [An S3-compatible store](#an-s3-compatible-store). The Installs from the SetDrift app need HTTPS to `ingest.setdrift.io`. The agent reads a proxy from `HTTPS_PROXY` for SetDrift, but the chart has no value to set one.
 
 > **To revisit:** the private registry and Pod Identity blocks weren't run here. The chart has no imagePullSecrets or proxy value, which a private registry with pull secrets or a proxied cluster needs.

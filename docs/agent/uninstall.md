@@ -4,12 +4,12 @@
 
 | Install | Run | Left behind |
 |---|---|---|
-| SetDrift guarded install | `helm uninstall`, then delete the namespace | The cluster in SetDrift, with its snapshots and history |
-| SetDrift agent install | The same | The same |
-| Self-hosted guarded install | `helm uninstall`, then delete the RBAC and the admission policy you applied, then the namespace | The snapshots in your bucket, and the IAM role |
-| Self-hosted agent install | `helm uninstall`, then delete the namespace | The snapshots in your bucket, and the IAM role |
+| Guarded install from the SetDrift app | `helm uninstall`, then delete the namespace | The cluster in SetDrift, with its snapshots and history |
+| Agent install from the SetDrift app | The same | The same |
+| Guarded install with your own bucket | `helm uninstall`, then delete the RBAC and the admission policy you applied, then the namespace | The snapshots in your bucket, and the IAM role |
+| Agent install with your own bucket | `helm uninstall`, then delete the namespace | The snapshots in your bucket, and the IAM role |
 
-## SetDrift guarded install and SetDrift agent install
+## Guarded install and agent install from the SetDrift app
 
 ```sh
 helm uninstall setdrift-agent --namespace setdrift
@@ -20,7 +20,7 @@ Deleting the namespace deletes the enrollment token's Secret with it. An agent f
 
 Then, in SetDrift, revoke or delete the cluster at **Clusters**. Revoking refuses the agent's next connection and keeps the snapshots already stored. Deleting removes the cluster, its snapshots and its history, and can't be undone. A new install makes a new key and needs a new enrollment token.
 
-## Self-hosted guarded install
+## Guarded install with your own bucket
 
 Delete the files you applied, from the same release's tag.
 
@@ -30,7 +30,7 @@ kubectl delete -f admission-policy.yaml -f rbac.yaml
 kubectl delete namespace setdrift
 ```
 
-## Self-hosted agent install
+## Agent install with your own bucket
 
 ```sh
 helm uninstall setdrift-agent --namespace setdrift
@@ -59,6 +59,6 @@ The `grep` lines print none. With a StorageClass whose reclaim policy is `Retain
 kubectl get pv | grep setdrift-agent-buffer
 ```
 
-Under Argo CD, delete the Application with cascading deletion, then the namespace and, for the self-hosted guarded install, the RBAC and policy Application.
+Under Argo CD, delete the Application with cascading deletion, then the namespace and, for the guarded install with your own bucket, the RBAC and policy Application.
 
 > **To revisit:** sync with #524. Its Helm pre-delete hook Job deletes the role syncer's ClusterRole `<release>-crds`. Argo CD's prune leaves that role, since Argo CD doesn't own it, so this page needs a line for it.

@@ -6,12 +6,12 @@ Each install is one block to copy and run, in a terminal where `kubectl` points 
 
 | Install | Destination | `topology` | Section |
 |---|---|---|---|
-| SetDrift guarded install | SetDrift | `split` | [SetDrift guarded install](#setdrift-guarded-install) |
-| SetDrift agent install | SetDrift | `single` | [SetDrift agent install](#setdrift-agent-install) |
-| Self-hosted guarded install | Your S3 bucket | `single`, with the guardrails | [Self-hosted guarded install](#self-hosted-guarded-install) |
-| Self-hosted agent install | Your S3 bucket | `single` | [Self-hosted agent install](#self-hosted-agent-install) |
+| Guarded install from the SetDrift app | SetDrift | `split` | [Guarded install from the SetDrift app](#guarded-install-from-the-setdrift-app) |
+| Agent install from the SetDrift app | SetDrift | `single` | [Agent install from the SetDrift app](#agent-install-from-the-setdrift-app) |
+| Guarded install with your own bucket | Your S3 bucket | `single`, with the guardrails | [Guarded install with your own bucket](#guarded-install-with-your-own-bucket) |
+| Agent install with your own bucket | Your S3 bucket | `single` | [Agent install with your own bucket](#agent-install-with-your-own-bucket) |
 
-## SetDrift guarded install
+## Guarded install from the SetDrift app
 
 A collector reads the cluster and can reach only the API server and the gatekeeper. The gatekeeper doesn't read the cluster, checks every snapshot, and is the only pod that reaches SetDrift.
 
@@ -241,7 +241,7 @@ kubectl -n setdrift logs deploy/setdrift-agent-gatekeeper | grep -E 'enrolled|fo
 
 In SetDrift, the cluster's checklist shows **Agent enrolled**, then the first snapshot, then its findings. If it stalls, see [Troubleshooting](troubleshooting.md).
 
-## SetDrift agent install
+## Agent install from the SetDrift app
 
 One pod reads the cluster and sends signed snapshots to SetDrift. It runs on any cluster.
 
@@ -292,7 +292,7 @@ helm upgrade --install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-age
 
 #### Values file
 
-Put the enrollment token in the cluster with the token command from the [SetDrift guarded install](#setdrift-guarded-install)'s Values file tab. Save this as `values.yaml`.
+Put the enrollment token in the cluster with the token command from the Values file tab of the [Guarded install from the SetDrift app](#guarded-install-from-the-setdrift-app). Save this as `values.yaml`.
 
 ```yaml
 clusterName: prod
@@ -314,7 +314,7 @@ helm upgrade --install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-age
 
 #### Argo CD
 
-Put the enrollment token in the cluster with the token command, and add the repository Secret, both from the [SetDrift guarded install](#setdrift-guarded-install)'s tabs. List the cluster's CRD groups for `rbac.extraApiGroups`.
+Put the enrollment token in the cluster with the token command, and add the repository Secret, both from the tabs of the [Guarded install from the SetDrift app](#guarded-install-from-the-setdrift-app). List the cluster's CRD groups for `rbac.extraApiGroups`.
 
 ```sh
 kubectl get crd -o jsonpath='{range .items[*]}{.spec.group}{"\n"}{end}' | sort -u
@@ -367,7 +367,7 @@ kubectl -n setdrift logs deploy/setdrift-agent
 
 In SetDrift, the cluster's checklist shows **Agent enrolled**, then the first snapshot, then its findings.
 
-## Self-hosted guarded install
+## Guarded install with your own bucket
 
 One pod sends snapshots to your S3 bucket, with three guardrails you control. You verify the image and the chart and install them by digest, so a moved tag can't change what runs. The agent's ClusterRole comes from a file you read and apply. An admission policy refuses any image in the `setdrift` namespace you didn't approve, and any binding that names the agent other than its own. [Permissions](permissions.md) explains each one.
 
@@ -428,7 +428,7 @@ Read `rbac.yaml` and `admission-policy.yaml` before you apply them. The ClusterR
 
 #### Argo CD
 
-Verify the digests and download the two files as in the Helm tab, set the digest in `admission-policy.yaml`, and commit both files to the repository Argo CD syncs, in an Application of their own that syncs before the agent's. Add the repository Secret from the [SetDrift guarded install](#setdrift-guarded-install)'s Argo CD tab, then this Application.
+Verify the digests and download the two files as in the Helm tab, set the digest in `admission-policy.yaml`, and commit both files to the repository Argo CD syncs, in an Application of their own that syncs before the agent's. Add the repository Secret from the Argo CD tab of the [Guarded install from the SetDrift app](#guarded-install-from-the-setdrift-app), then this Application.
 
 ```yaml
 apiVersion: argoproj.io/v1alpha1
@@ -499,16 +499,16 @@ kubectl create clusterrolebinding acme-admin --clusterrole=cluster-admin --servi
 error: failed to create clusterrolebinding: clusterrolebindings.rbac.authorization.k8s.io "acme-admin" is forbidden: ValidatingAdmissionPolicy 'setdrift-agent-rbac' with binding 'setdrift-agent-rbac' denied request: ClusterRoleBinding acme-admin names the SetDrift agent; only the chart binding setdrift-agent may, to the ClusterRole setdrift-agent, so the agent never gets more than reads
 ```
 
-Then compare two snapshots from the bucket, as in the [Self-hosted agent install](#self-hosted-agent-install).
+Then compare two snapshots from the bucket, as in the [Agent install with your own bucket](#agent-install-with-your-own-bucket).
 
-## Self-hosted agent install
+## Agent install with your own bucket
 
 One pod sends signed snapshots to your S3 bucket. This block is for EKS with IRSA. For EKS Pod Identity, an S3-compatible store or access keys, see [Destinations](topologies.md#destinations).
 
 | You need | How to check |
 |---|---|
 | An S3 bucket | `aws s3 ls s3://acme-snapshots` |
-| An IAM role the agent's ServiceAccount, `setdrift/setdrift-agent`, can assume with IRSA, allowed `s3:PutObject` under its prefix | The policy in the [Self-hosted guarded install](#self-hosted-guarded-install) |
+| An IAM role the agent's ServiceAccount, `setdrift/setdrift-agent`, can assume with IRSA, allowed `s3:PutObject` under its prefix | The policy in the [Guarded install with your own bucket](#guarded-install-with-your-own-bucket) |
 | `kubectl` and Helm 3.14 or later | `helm version` |
 
 <!-- tabs -->
@@ -527,7 +527,7 @@ helm install setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
 
 #### Argo CD
 
-Add the repository Secret from the [SetDrift guarded install](#setdrift-guarded-install)'s Argo CD tab, and list the cluster's CRD groups for `rbac.extraApiGroups`.
+Add the repository Secret from the Argo CD tab of the [Guarded install from the SetDrift app](#guarded-install-from-the-setdrift-app), and list the cluster's CRD groups for `rbac.extraApiGroups`.
 
 ```sh
 kubectl get crd -o jsonpath='{range .items[*]}{.spec.group}{"\n"}{end}' | sort -u
@@ -590,7 +590,7 @@ setdrift diff snapshots/<older-id>.pb.zst snapshots/<newer-id>.pb.zst
 
 ## Verify the images
 
-Every image and chart SetDrift releases is signed with cosign, keyless, by the GitHub workflow that built it. Find a release's digests, check each signature, then install by digest, as the [Self-hosted guarded install](#self-hosted-guarded-install) does. This works for any install.
+Every image and chart SetDrift releases is signed with cosign, keyless, by the GitHub workflow that built it. Find a release's digests, check each signature, then install by digest, as the [Guarded install with your own bucket](#guarded-install-with-your-own-bucket) does. This works for any install.
 
 | You need | How to check |
 |---|---|
@@ -618,7 +618,7 @@ cosign verify ghcr.io/setdrift/gatekeeper@sha256:8dee4cffed82ae7e51441646a07e54c
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Use cosign 3 or later. The signatures are in Sigstore's newer bundle format, and cosign 2 reports `no signatures found`. To pin the SetDrift installs, add `--set image.digest=<agent digest>` to the helm command. The gatekeeper is pinned by digest already.
+Use cosign 3 or later. The signatures are in Sigstore's newer bundle format, and cosign 2 reports `no signatures found`. To pin the installs from the SetDrift app, add `--set image.digest=<agent digest>` to the helm command. The gatekeeper is pinned by digest already.
 
 ## Keep it scheduled
 

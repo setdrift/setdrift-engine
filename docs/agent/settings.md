@@ -32,7 +32,7 @@ Where snapshots go. `ingest` is SetDrift, for the beta, by invitation. `s3` is y
 
 *`single` or `split` · default `single`*
 
-`single` runs one pod. `split` is the SetDrift guarded install, a collector and a gatekeeper. `split` needs `destination.type=ingest`, `gatekeeper.serviceAccountKeys` and `networkPolicy.enabled`, and the chart fails without them.
+`single` runs one pod. `split` is the guarded install from the SetDrift app, a collector and a gatekeeper. `split` needs `destination.type=ingest`, `gatekeeper.serviceAccountKeys` and `networkPolicy.enabled`, and the chart fails without them.
 
 ```sh
 --set topology=split
@@ -42,7 +42,7 @@ Where snapshots go. `ingest` is SetDrift, for the beta, by invitation. `s3` is y
 
 *text · default `ghcr.io/setdrift/agent`*
 
-The image the agent runs, and the collector in the SetDrift guarded install. Set it to a mirror for a [private registry](topologies.md#private-registry-and-air-gapped).
+The image the agent runs, and the collector in the guarded install from the SetDrift app. Set it to a mirror for a [private registry](topologies.md#private-registry-and-air-gapped).
 
 ```sh
 --set image.repository=registry.acme.example.com/setdrift/agent
@@ -459,7 +459,7 @@ Rendered without a cluster and with no `rbac.extraApiGroups`, reads only `rbac.r
 
 *on/off · default on*
 
-Lets the agent's pod reach only DNS, the API server and its destination, and lets traffic in only to metrics. It needs a network plugin that enforces NetworkPolicy, and the SetDrift guarded install needs it on.
+Lets the agent's pod reach only DNS, the API server and its destination, and lets traffic in only to metrics. It needs a network plugin that enforces NetworkPolicy, and the guarded install from the SetDrift app needs it on.
 
 ```sh
 --set networkPolicy.enabled=false
@@ -469,7 +469,7 @@ Lets the agent's pod reach only DNS, the API server and its destination, and let
 
 *list · default none, the API server's endpoints read at install*
 
-The API server's addresses the agent may reach, as CIDRs. On EKS, name the cluster's subnet CIDRs, since the API server's endpoints there are network interfaces in those subnets and an upgrade replaces them. Without a cluster to read, as under Argo CD, none allows the API server's ports to any address, except in the SetDrift guarded install, where the chart fails without it.
+The API server's addresses the agent may reach, as CIDRs. On EKS, name the cluster's subnet CIDRs, since the API server's endpoints there are network interfaces in those subnets and an upgrade replaces them. Without a cluster to read, as under Argo CD, none allows the API server's ports to any address, except in the guarded install from the SetDrift app, where the chart fails without it.
 
 ```sh
 aws ec2 describe-subnets --subnet-ids $(aws eks describe-cluster --name prod --query 'cluster.resourcesVpcConfig.subnetIds' --output text) --query 'Subnets[].CidrBlock'
@@ -543,7 +543,7 @@ The addresses snapshots go to, as CIDRs. A NetworkPolicy can't name a host, so n
 
 *list of NetworkPolicy egress rules · default none*
 
-More egress rules, like EKS Pod Identity's agent at `169.254.170.23/32` on port 80, or an in-cluster MinIO. With the SetDrift guarded install they go to the gatekeeper's policy, and the collector still reaches only the API server and the gatekeeper.
+More egress rules, like EKS Pod Identity's agent at `169.254.170.23/32` on port 80, or an in-cluster MinIO. With the guarded install from the SetDrift app they go to the gatekeeper's policy, and the collector still reaches only the API server and the gatekeeper.
 
 ```sh
 --set-json 'networkPolicy.extraEgress=[{"to":[{"ipBlock":{"cidr":"169.254.170.23/32"}}],"ports":[{"port":80,"protocol":"TCP"}]}]'

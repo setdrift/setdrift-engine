@@ -13,42 +13,42 @@ It's a Helm chart, `oci://ghcr.io/setdrift/charts/setdrift-agent`, running the i
 
 ## Choose an install
 
-There are four installs. Two send snapshots to SetDrift, and two keep them in your own bucket.
+There are two installs, the guarded install and the agent install. You can install either from the SetDrift app, which sends snapshots to SetDrift, or without it, keeping snapshots in your own bucket.
 
 | Install | Where snapshots go | What runs in the cluster | Requirements |
 |---|---|---|---|
-| [SetDrift guarded install](install.md#setdrift-guarded-install) | SetDrift | Two pods. A collector reads the cluster and can't reach the internet. A gatekeeper doesn't read the cluster, checks every snapshot and is the only pod that reaches SetDrift | A SetDrift beta invitation, and a network plugin that enforces NetworkPolicy |
-| [SetDrift agent install](install.md#setdrift-agent-install) | SetDrift | One pod that reads the cluster and sends to SetDrift | A SetDrift beta invitation |
-| [Self-hosted guarded install](install.md#self-hosted-guarded-install) | Your S3 bucket | One pod, pinned by digest, with a ClusterRole you apply from a file and an admission policy that refuses any other image and any other binding that names the agent | A bucket and an identity that can write to it, Kubernetes 1.30 or later, and `cosign` |
-| [Self-hosted agent install](install.md#self-hosted-agent-install) | Your S3 bucket | One pod | A bucket and an identity that can write to it |
+| [Guarded install from the SetDrift app](install.md#guarded-install-from-the-setdrift-app) | SetDrift | Two pods. A collector reads the cluster and can't reach the internet. A gatekeeper doesn't read the cluster, checks every snapshot and is the only pod that reaches SetDrift | A SetDrift beta invitation, and a network plugin that enforces NetworkPolicy |
+| [Agent install from the SetDrift app](install.md#agent-install-from-the-setdrift-app) | SetDrift | One pod that reads the cluster and sends to SetDrift | A SetDrift beta invitation |
+| [Guarded install with your own bucket](install.md#guarded-install-with-your-own-bucket) | Your S3 bucket | One pod, pinned by digest, with a ClusterRole you apply from a file and an admission policy that refuses any other image and any other binding that names the agent | A bucket and an identity that can write to it, Kubernetes 1.30 or later, and `cosign` |
+| [Agent install with your own bucket](install.md#agent-install-with-your-own-bucket) | Your S3 bucket | One pod | A bucket and an identity that can write to it |
 
-In the chart, the SetDrift guarded install is `topology=split`, and the other three are `topology=single`, the default.
+In the chart, the guarded install from the SetDrift app is `topology=split`, and the other three are `topology=single`, the default.
 
 ## Why guarded first
 
 Use a guarded install unless your cluster can't run one. The agent already removes recognized credentials before a snapshot leaves the cluster. A guarded install adds a second check that doesn't depend on the first.
 
 - **With SetDrift**, the gatekeeper is that check. It's a separate pod with its own small image, released apart from the agent and far less often, so the code that decides what may leave the cluster changes rarely and is easy to review. It checks every snapshot against a fixed contract before it goes out. A snapshot that holds a Secret, a value in a credential format or a field the contract doesn't know stops at the gatekeeper, and snapshots stay in the cluster until you look. The collector, which reads your cluster, can't reach the internet at all.
-- **With your own bucket**, the gatekeeper isn't available yet, since it forwards to SetDrift only. The self-hosted guarded install puts the check in your hands instead. You run the exact image you verified, the agent's ClusterRole comes from a file you read, and the API server refuses any other image in the namespace and any binding that names the agent other than its own.
+- **With your own bucket**, the gatekeeper isn't available yet, since it forwards to SetDrift only. The guarded install with your own bucket puts the check in your hands instead. You run the exact image you verified, the agent's ClusterRole comes from a file you read, and the API server refuses any other image in the namespace and any binding that names the agent other than its own.
 
-The agent installs exist for clusters a guarded install can't run on. The SetDrift guarded install needs a network plugin that enforces NetworkPolicy, and the self-hosted one needs Kubernetes 1.30 for its admission policy.
+The agent installs exist for clusters a guarded install can't run on. The guarded install from the SetDrift app needs a network plugin that enforces NetworkPolicy, and the guarded install with your own bucket needs Kubernetes 1.30 for its admission policy.
 
 ## Requirements
 
-| Requirement | SetDrift installs | Self-hosted installs |
+| Requirement | Installs from the SetDrift app | Installs with your own bucket |
 |---|---|---|
 | Kubernetes | 1.30 or later | 1.30 or later |
 | Helm | 3.14 or later, or Helm 4. Every upgrade uses `--reset-then-reuse-values`, which came in Helm 3.14 | The same |
-| Who installs | Someone who can create a namespace, a Secret, a ClusterRole and its binding. A cluster admin can | The same, and for the self-hosted guarded install, ValidatingAdmissionPolicies |
+| Who installs | Someone who can create a namespace, a Secret, a ClusterRole and its binding. A cluster admin can | The same, and for the guarded install with your own bucket, ValidatingAdmissionPolicies |
 | Images | The nodes pull from `ghcr.io`, or a [mirror](topologies.md#private-registry-and-air-gapped) | The same |
 | Network out | HTTPS to `ingest.setdrift.io` on port 443, from the gatekeeper or the agent | HTTPS to S3 in the bucket's region, and to AWS STS for the pod's identity |
-| Network plugin | One that enforces NetworkPolicy for the SetDrift guarded install, like Cilium, Calico, GKE Dataplane V2, or EKS with its network policy controller turned on | Optional. The chart's NetworkPolicy only applies where it's enforced |
+| Network plugin | One that enforces NetworkPolicy for the guarded install from the SetDrift app, like Cilium, Calico, GKE Dataplane V2, or EKS with its network policy controller turned on | Optional. The chart's NetworkPolicy only applies where it's enforced |
 | CPU and memory | The agent requests 50m CPU and 128Mi, with a 512Mi limit. The gatekeeper requests 20m and 64Mi, with a 512Mi limit | The agent's alone |
 | Storage | A 314Mi PersistentVolumeClaim on the default StorageClass, for the key and the buffer | None, an `emptyDir` |
 
 > **To revisit:** TODO add the measured footprint (pods, CPU and memory at peak, images, RBAC objects) from docs/agent/footprint.md once #525 merges.
 
-> **To revisit:** sync with #524, which makes the chart refuse Kubernetes older than 1.30 (`kubeVersion`). On main the chart doesn't check, and only the self-hosted guarded install's admission policy needs 1.30.
+> **To revisit:** sync with #524, which makes the chart refuse Kubernetes older than 1.30 (`kubeVersion`). On main the chart doesn't check, and only the admission policy of the guarded install with your own bucket needs 1.30.
 
 ## What a snapshot holds
 

@@ -17,7 +17,7 @@ The agent logs a JSON line for each step. A line at level `ERROR` names what fai
 |---|---|
 | `started` | The agent is up, with its version, destination and schedule |
 | `permissions checked` | The [self-check](permissions.md#what-the-agent-must-not-do) passed, logged on the first check |
-| `the collector's NetworkPolicy is enforced` | The SetDrift guarded install's collector may read the cluster |
+| `the collector's NetworkPolicy is enforced` | In the guarded install from the SetDrift app, the collector may read the cluster |
 | `enrolled` | The agent, or the gatekeeper, traded its token for a certificate |
 | `snapshot` | A snapshot was taken, with its trigger, `start`, `watch`, `timer` or `request` |
 | `sent` | The agent handed a snapshot to its destination, or the collector to the gatekeeper |
@@ -61,18 +61,18 @@ Each of these logs `stopped` and restarts the pod.
 
 | Message | Means | Fix |
 |---|---|---|
-| `the collector's NetworkPolicy isn't enforced: it reached ...` | The collector reached an address its policy forbids. The network plugin doesn't enforce NetworkPolicy, or the policy was removed or widened | Use a network plugin that enforces NetworkPolicy, turn on EKS's network policy controller, or move to the SetDrift agent install with `--set topology=single` |
+| `the collector's NetworkPolicy isn't enforced: it reached ...` | The collector reached an address its policy forbids. The network plugin doesn't enforce NetworkPolicy, or the policy was removed or widened | Use a network plugin that enforces NetworkPolicy, turn on EKS's network policy controller, or move to the agent install from the SetDrift app with `--set topology=single` |
 | `the gatekeeper Service ... isn't in this pod's environment` | The collector started before the gatekeeper's Service existed, or pods run without service links | Restart the collector's pod. Without service links, set [`gatekeeper.clusterIP`](settings.md#gatekeeperclusterip) |
 | `reading the state file: ...` or `the state file is not the agent's JSON` | The file on the claim that holds the key, certificate and sequence can't be read | See [A damaged state file](#a-damaged-state-file) |
 | `--s3-bucket is required ...`, `--s3-region is required when the environment sets no AWS region` | An S3 value is missing | Set [`s3.bucket`](settings.md#s3bucket) and [`s3.region`](settings.md#s3region) |
 | `--ingest-url must be an https:// URL with a host` | `ingest.url` isn't a base `https://` URL | Set it to `https://ingest.setdrift.io` |
 | `--ingest-ca-file holds no PEM certificate` | `ingest.caBundle` isn't PEM | Pass the file with `--set-file` |
 
-While it waits for the gatekeeper, the collector logs `waiting for the gatekeeper before reading anything` every 5 seconds and doesn't read the cluster yet. That's normal for the first seconds of a SetDrift guarded install.
+While it waits for the gatekeeper, the collector logs `waiting for the gatekeeper before reading anything` every 5 seconds and doesn't read the cluster yet. That's normal for the first seconds of a guarded install from the SetDrift app.
 
 ### A damaged state file
 
-To recover, put a new enrollment token in the Secret, then delete the claim and the pod that mounts it, the gatekeeper's in the SetDrift guarded install. Wait for the claim to go, since Kubernetes keeps it until its pod is gone, then upgrade to make a new one. The agent makes a new key, enrolls again, and loses any snapshot it hadn't sent.
+To recover, put a new enrollment token in the Secret, then delete the claim and the pod that mounts it, the gatekeeper's in the guarded install from the SetDrift app. Wait for the claim to go, since Kubernetes keeps it until its pod is gone, then upgrade to make a new one. The agent makes a new key, enrolls again, and loses any snapshot it hadn't sent.
 
 ```sh
 kubectl -n setdrift delete pvc setdrift-agent-buffer --wait=false
@@ -84,11 +84,11 @@ helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --versi
 
 ## Enrollment and SetDrift
 
-These don't stop the agent. It logs them as `prepare` and tries again every [`health.interval`](settings.md#healthinterval), a minute, and takes no snapshot until it's enrolled. In the SetDrift guarded install, the gatekeeper logs them.
+These don't stop the agent. It logs them as `prepare` and tries again every [`health.interval`](settings.md#healthinterval), a minute, and takes no snapshot until it's enrolled. In the guarded install from the SetDrift app, the gatekeeper logs them.
 
 | Message | Means | Fix |
 |---|---|---|
-| `enrollment: reading the token file (the chart's enrollment.tokenSecret)` | The token Secret isn't there | Put the token in the cluster with the token command in [Install](install.md#setdrift-guarded-install) |
+| `enrollment: reading the token file (the chart's enrollment.tokenSecret)` | The token Secret isn't there | Put the token in the cluster with the token command in [Install](install.md#guarded-install-from-the-setdrift-app) |
 | `enrollment: ingest refused the token (bad, used or expired), make a new one and update the token Secret` | The token was wrong, used or more than an hour old | In SetDrift, get a new token at **Clusters**, the cluster, **Agent settings**, **Agent install**, and run the token command. The agent enrolls within a minute |
 | `enrollment: ingest took the token but its answer could not be used, so the token is spent` | Something other than SetDrift answered, or the answer was damaged | Check `ingest.url` and any proxy, then put a new token in the Secret |
 | `renewal: ingest refused this cluster (revoked or unknown)` | The cluster was revoked or deleted in SetDrift | Add the cluster again in SetDrift, and put its token in the Secret |
@@ -111,7 +111,7 @@ The collector logs these as `send` and tries again.
 
 | Message | Means | Fix |
 |---|---|---|
-| `the gatekeeper didn't accept the collector's token` | The gatekeeper can't verify the collector's token, most often because the cluster rotated its ServiceAccount signing keys | Upgrade with the new keys, as in [Upgrade](upgrade.md#setdrift-guarded-install) |
+| `the gatekeeper didn't accept the collector's token` | The gatekeeper can't verify the collector's token, most often because the cluster rotated its ServiceAccount signing keys | Upgrade with the new keys, as in [Upgrade](upgrade.md#guarded-install-from-the-setdrift-app) |
 | `the gatekeeper is locked down (lockdown ...)` | A snapshot broke the gatekeeper's contract | See [Gatekeeper lockdowns](#gatekeeper-lockdowns) |
 | `the gatekeeper at ... can't be reached` | The gatekeeper's pod isn't running, or a policy blocks it | Check the gatekeeper's pod and log |
 | `the gatekeeper refused it for good` | SetDrift wouldn't take that snapshot, or it's the one whose lockdown you acknowledged | None. The collector drops it and goes on |
@@ -166,7 +166,7 @@ The chart checks its values before anything changes in the cluster.
 | Message | Fix |
 |---|---|
 | `destination.type is required` | Set [`destination.type`](settings.md#destinationtype) |
-| `topology split needs destination.type ingest` | The SetDrift guarded install sends to SetDrift only. Use a self-hosted install for S3 |
+| `topology split needs destination.type ingest` | The guarded install from the SetDrift app sends to SetDrift only. Use an install with your own bucket for S3 |
 | `topology split needs gatekeeper.serviceAccountKeys` | Pass `--set-file gatekeeper.serviceAccountKeys=service-account-keys.json`, from `kubectl get --raw /openid/v1/jwks` |
 | `topology split needs networkPolicy.enabled` | Leave [`networkPolicy.enabled`](settings.md#networkpolicyenabled) on |
 | `topology split needs networkPolicy.apiServer.cidrs when the chart is rendered without a cluster` | Under Argo CD, set [`networkPolicy.apiServer.cidrs`](settings.md#networkpolicyapiservercidrs) |
