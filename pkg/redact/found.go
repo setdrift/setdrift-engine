@@ -26,7 +26,11 @@ import (
 const (
 	markValueDomain  = "setdrift-reported-value\x00"
 	markAnchorDomain = "setdrift-reported-anchor\x00"
+	markCheckDomain  = "setdrift-reported-check\x00"
 )
+
+// MarkKeySize is how long a cluster's mark key is, a key of any other length marks nothing and checks no mark
+const MarkKeySize = 32
 
 // why a container was blanked whole, or left, a Fallback's Reason
 const (
@@ -38,6 +42,12 @@ const (
 	FallbackValueChanged = "value-changed"
 	// FallbackLabelsKept is a container that is a label map, left as it is so a selector still matches its pod template
 	FallbackLabelsKept = "labels-kept"
+	// FallbackMarkUnverifiable is a marked value whose mark cant be checked with the key at hand, no key, a key of the wrong length, or another key than the one that made it, a stale or rotated key or another cluster's
+	FallbackMarkUnverifiable = "mark-unverifiable"
+	// FallbackMarkMalformed is a mark that isnt one MarkReported makes, a hash that isnt hex of its length or anchors that dont match the steps
+	FallbackMarkMalformed = "mark-malformed"
+	// FallbackMarkEmpty is a mark with nothing to find the value by, one the platform made when the copy reported from was gone or didnt hold the field
+	FallbackMarkEmpty = "mark-empty"
 )
 
 // identityFields are the fields that name a list's map item apart from its position, the first one an item has is its anchor
@@ -53,9 +63,9 @@ type marker struct {
 	values int
 }
 
-// newMarker gives back a marker for key, nil for an empty key
+// newMarker gives back a marker for key, nil for a key that isnt MarkKeySize long
 func newMarker(key []byte) *marker {
-	if len(key) == 0 {
+	if len(key) != MarkKeySize {
 		return nil
 	}
 	return &marker{h: hmac.New(sha256.New, key)}
@@ -122,7 +132,7 @@ func MarkReported(manifestJSON string, keys []string, key []byte) (*agentprotoco
 			return nil, false
 		}
 	}
-	mark := &agentprotocol.ReportedMark{}
+	mark := &agentprotocol.ReportedMark{Check: m.sum(markCheckDomain, "")}
 	if anchoredAny {
 		mark.Anchors = anchors
 	}
@@ -134,6 +144,39 @@ func MarkReported(manifestJSON string, keys []string, key []byte) (*agentprotoco
 		mark.Sum = m.sum(markValueDomain, s)
 	}
 	return mark, true
+}
+
+// EmptyMark gives back a mark with nothing to find the value by, made under key so it can be checked, for a value whose copy reported from is gone or doesnt hold it, its drifting steps blank their container
+// false for a key that isnt MarkKeySize long
+func EmptyMark(key []byte) (*agentprotocol.ReportedMark, bool) {
+	m := newMarker(key)
+	if m == nil {
+		return nil, false
+	}
+	return &agentprotocol.ReportedMark{Check: m.sum(markCheckDomain, "")}, true
+}
+
+// hexSum matches a hash as a mark holds it
+var hexSum = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// checkMark gives back why mark cant be used to find a value with keys under m, empty when it can
+// a mark is checked before anything is matched by it, a key it wasnt made under would match nothing, and a value that matches nothing would be taken for one removed
+func checkMark(mark *agentprotocol.ReportedMark, keys []string, m *marker) string {
+	if m == nil || !hexSum.MatchString(mark.Check) || !hmac.Equal([]byte(m.sum(markCheckDomain, "")), []byte(mark.Check)) {
+		return FallbackMarkUnverifiable
+	}
+	if (mark.Sum != "" && !hexSum.MatchString(mark.Sum)) || (len(mark.Anchors) != 0 && len(mark.Anchors) != len(keys)) {
+		return FallbackMarkMalformed
+	}
+	for _, a := range mark.Anchors {
+		if a != "" && !hexSum.MatchString(a) {
+			return FallbackMarkMalformed
+		}
+	}
+	if mark.Sum == "" && len(mark.Anchors) == 0 {
+		return FallbackMarkEmpty
+	}
+	return ""
 }
 
 // Fallback is a container blanked whole, or left, because a reported value couldnt be found in it
@@ -537,10 +580,14 @@ type located struct {
 
 // locate gives back the concrete steps of every field of root the reported value means, sorted, each once, and the containers it couldnt find it in
 func locate(root any, v agentprotocol.ReportedValue, m *marker, ss *sums) located {
-	var mark *agentprotocol.ReportedMark
-	// checking if the value is marked and theres a key, if not its followed as written while the steps reach a string
-	if m != nil && v.Mark != nil {
-		mark = v.Mark
+	var out located
+	mark := v.Mark
+	// checking if the value is marked, if so the mark is checked first, one that cant be used blanks every drifting step's container with the reason, fail closed
+	if mark != nil {
+		// invoking checkMark, its defined above
+		if why := checkMark(mark, v.Keys, m); why != "" {
+			return unusable(root, v.Keys, why)
+		}
 	}
 	var anchors []string
 	if mark != nil && len(mark.Anchors) == len(v.Keys) {
@@ -550,7 +597,6 @@ func locate(root any, v agentprotocol.ReportedValue, m *marker, ss *sums) locate
 	if mark != nil {
 		bySum = ss.find(mark.Sum)
 	}
-	var out located
 	// gone is a drifting step whose anchor isnt there, its container blanked unless the value has a hash that found nothing, the value removed
 	gone := func(steps, rest []string) {
 		if mark.Sum != "" && len(bySum) == 0 {
@@ -650,6 +696,33 @@ func locate(root any, v agentprotocol.ReportedValue, m *marker, ss *sums) locate
 	// sorting and keeping each field once, so every side blanks the same fields in the same order
 	slices.SortFunc(out.fields, func(a, b []string) int { return slices.Compare(a, b) })
 	out.fields = slices.CompactFunc(out.fields, slices.Equal)
+	return out
+}
+
+// unusable gives back what locate finds for a value whose mark cant be used: the steps that cant drift followed as written, and each drifting step's container blanked with reason why
+// a step as written that reaches nothing blanks its container too, the hash that would have found the value where it moved cant be used
+func unusable(root any, keys []string, why string) located {
+	var out located
+	front := []at{{v: root}}
+	for i, k := range keys {
+		var next []at
+		for _, f := range front {
+			if drifts(k) {
+				out.whole = append(out.whole, whole{steps: f.steps, rest: keys[i+1:], reason: why})
+				continue
+			}
+			x, ok := child(f.v, k)
+			if !ok {
+				out.whole = append(out.whole, whole{steps: f.steps, rest: keys[i+1:], reason: why})
+				continue
+			}
+			next = append(next, at{v: x, steps: append(slices.Clone(f.steps), k)})
+		}
+		front = next
+	}
+	for _, f := range front {
+		out.fields = append(out.fields, f.steps)
+	}
 	return out
 }
 

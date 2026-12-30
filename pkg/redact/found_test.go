@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,7 +96,7 @@ func TestFoundMarked(t *testing.T) {
 	}
 }
 
-// check that with no mark or no key a value is followed by its steps as written while they reach a string, as BlankReported blanks it, and its container is blanked only when they dont
+// check that with no mark a value is followed by its steps as written while they reach a string, as BlankReported blanks it, and its container is blanked only when they dont
 func TestFoundUnmarked(t *testing.T) {
 	key := foundKey(t)
 	for _, tc := range foundmatrix.Cases() {
@@ -114,9 +115,6 @@ func TestFoundUnmarked(t *testing.T) {
 			for how, run := range map[string]func(*snapshotv1alpha1.Snapshot) (redact.Found, error){
 				"no mark": func(s *snapshotv1alpha1.Snapshot) (redact.Found, error) {
 					return redact.BlankFound(s, []agentprotocol.ReportedValue{unmarked}, key)
-				},
-				"no key": func(s *snapshotv1alpha1.Snapshot) (redact.Found, error) {
-					return redact.BlankFound(s, []agentprotocol.ReportedValue{marked}, nil)
 				},
 			} {
 				name := tc.Name + ", " + kind + ", " + how
@@ -143,6 +141,67 @@ func TestFoundUnmarked(t *testing.T) {
 				}
 				if len(f.Fallbacks) == 0 || f.Fallbacks[0].Reason != redact.FallbackUnmarked {
 					t.Errorf("%s: no fallback named the container: %+v", name, f.Fallbacks)
+				}
+			}
+		}
+	}
+}
+
+// check that a mark that cant be used is never matched, whatever made it so, and every drifting step blanks its container with the reason, fail closed: no key, a key of the wrong length, another key than the one that made it, a mark with no check, a hash that isnt one, anchors that dont match the steps, and an empty mark
+func TestFoundMarkUnusableFailsClosed(t *testing.T) {
+	key := foundKey(t)
+	empty, ok := redact.EmptyMark(key)
+	if !ok {
+		t.Fatal("no empty mark")
+	}
+	for _, tc := range foundmatrix.Cases() {
+		for kind, val := range foundmatrix.Values() {
+			reported, captured := tc.Manifests(val)
+			marked, err := tc.Report(reported, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			with := func(change func(m *agentprotocol.ReportedMark)) agentprotocol.ReportedValue {
+				v := marked
+				m := *marked.Mark
+				m.Anchors = slices.Clone(m.Anchors)
+				change(&m)
+				v.Mark = &m
+				return v
+			}
+			for how, c := range map[string]struct {
+				v      agentprotocol.ReportedValue
+				key    []byte
+				reason string
+			}{
+				"no key":           {marked, nil, redact.FallbackMarkUnverifiable},
+				"a short key":      {marked, key[:16], redact.FallbackMarkUnverifiable},
+				"another key":      {marked, foundKey(t), redact.FallbackMarkUnverifiable},
+				"no check":         {with(func(m *agentprotocol.ReportedMark) { m.Check = "" }), key, redact.FallbackMarkUnverifiable},
+				"a hash that isnt": {with(func(m *agentprotocol.ReportedMark) { m.Sum = "not-a-hash" }), key, redact.FallbackMarkMalformed},
+				"anchors too few":  {with(func(m *agentprotocol.ReportedMark) { m.Anchors = []string{""} }), key, redact.FallbackMarkMalformed},
+				"an anchor that isnt": {with(func(m *agentprotocol.ReportedMark) {
+					m.Anchors = make([]string, len(marked.Keys))
+					m.Anchors[len(m.Anchors)-1] = "x"
+				}), key, redact.FallbackMarkMalformed},
+				"an empty mark": {with(func(m *agentprotocol.ReportedMark) { *m = *empty }), key, redact.FallbackMarkEmpty},
+			} {
+				name := tc.Name + ", " + kind + ", " + how
+				s := foundmatrix.Snapshot(captured)
+				f, err := redact.BlankFound(s, []agentprotocol.ReportedValue{c.v}, c.key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, p := range foundmatrix.Problems(s.GetResources()[0], val) {
+					t.Errorf("%s: %s", name, p)
+				}
+				if len(f.Fallbacks) == 0 {
+					t.Errorf("%s: no fallback", name)
+				}
+				for _, fb := range f.Fallbacks {
+					if fb.Reason != c.reason {
+						t.Errorf("%s: fallback %s, want %s", name, fb.Reason, c.reason)
+					}
 				}
 			}
 		}

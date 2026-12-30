@@ -36,6 +36,9 @@ type ReportedMark struct {
 	// Anchors are one per step, the keyed hash of what names the step's item apart from its position, like the flag before an arg, an item's name or a key, hex
 	// empty for a step that cant drift, or one whose item has nothing stable beside it
 	Anchors []string `json:"anchors,omitempty"`
+	// Check is the keyed hash of nothing, hex, so a side can tell the mark was made under the key it holds before it matches anything by it
+	// a mark whose check fails, or that has none, is never matched, its drifting steps blank their container
+	Check string `json:"check,omitempty"`
 }
 
 // MarkKey is a cluster's key for its marks, only that cluster's ingest and agent hold it
