@@ -692,7 +692,7 @@ If your cluster has unusually large objects, like large ConfigMaps or CRDs, meas
 
    Note the highest MEMORY value. `kubectl top` reads memory every 15 seconds or so, so it can read a little low. Acme's highest value is `1800Mi`.
 
-   If it runs the full 10 minutes without a send, the snapshot didn't go through. Read the agent's log with `kubectl -n setdrift logs deploy/setdrift-agent`, look up its message in [Troubleshooting](troubleshooting.md), and run step 2 again after the next snapshot. If it prints no MEMORY values at all, metrics-server isn't running.
+   If it runs the full 10 minutes without a send, the snapshot hasn't gone through yet. In the Guarded install from the SetDrift app the collector waits up to 45 minutes for the gatekeeper, so a large snapshot can take longer there. Read the agent's log with `kubectl -n setdrift logs deploy/setdrift-agent`, look up its message in [Troubleshooting](troubleshooting.md), and run step 2 again after the next snapshot. If it prints no MEMORY values at all, metrics-server isn't running.
 
 3. Set the real limit, the table value or the highest value × 1.44, whichever is bigger, rounded up to a multiple of 32Mi. For acme, 1,800 × 1.44 is 2,592, which is more than 2400, so the limit is 2592Mi.
 
