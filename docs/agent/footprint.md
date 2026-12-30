@@ -9,7 +9,7 @@ This page shows what the SetDrift agent runs on your cluster, what it asks the s
 | Standard (`topology: single`, the default) | 1 | The agent reads the cluster and sends snapshots to your destination |
 | Guarded (`topology: split`) | 2 | The collector reads the cluster and reaches only the API server and the gatekeeper. The gatekeeper reads none of the cluster, checks each snapshot and is the only pod that reaches ingest |
 
-Neither install runs a DaemonSet, a CronJob or a Job, and neither adds a CRD, a webhook or an admission policy. It creates no cloud resources, no load balancer, ingress or cloud operator object. With persistence on, the default with ingest, its buffer is a PersistentVolumeClaim, and on EKS, AKS and GKE the cluster's storage class backs that claim with a cloud disk.
+Neither install runs a DaemonSet, and neither adds a CRD, a webhook or an admission policy. The Guarded install may also run the role-sync CronJob, which keeps the collector's read-only ClusterRole in step with the API groups the cluster serves. It runs once at install and then about once an hour, and each run is a short Job. It creates no cloud resources, no load balancer, ingress or cloud operator object. With persistence on, the default with ingest, its buffer is a PersistentVolumeClaim, and on EKS, AKS and GKE the cluster's storage class backs that claim with a cloud disk.
 
 ## Typical footprint
 

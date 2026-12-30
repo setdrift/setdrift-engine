@@ -113,7 +113,7 @@ for app in web cart checkout; do
 done
 
 say "footprint: begin, before anything of SetDrift is installed"
-"$here/footprint.sh" begin --context "$context" --namespaces "$ns" --keep "$e2e_keep" --cloud kind
+"$here/footprint.sh" begin --context "$context" --cluster "$name" --namespaces "$ns" --keep "$e2e_keep" --cloud kind
 
 say "installing the stand-in ingest"
 k create ns $ns >/dev/null
@@ -181,6 +181,7 @@ footprint_rc=0
 check "the footprint is within its budget" test "$footprint_rc" = 0
 check "footprint.json names the cloud and both inventories" fj '.cloud == "kind" and (.inventories | index("begin")) and (.inventories | index("after-install"))'
 check "it found the collector and the gatekeeper, two pods" fj '.totals.pods == 2 and .totals.containers >= 2'
+check "it names the kind of run and the cluster" fj '.run_kind == "kind-footprint" and (.cluster | startswith("sd-footprint-")) and (.cluster_uid | length) > 0'
 check "it measured from the inventory after install" fj '.measured_at != "begin"'
 check "it summed requests and limits" fj '.totals.requests_cpu_m > 0 and .totals.requests_memory_mib > 0 and .totals.limits_memory_mib > 0'
 check "it sampled usage through metrics-server" fj '.usage.measured and .usage.samples >= 3 and .totals.usage_memory_peak_mib > 0'

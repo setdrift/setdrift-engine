@@ -101,7 +101,8 @@ e2e-up: ## Start creating the e2e cluster in the background
 
 e2e-ready: ## Create the e2e cluster if needed and wait until it is ready, and start measuring SetDrift's footprint on it
 	test/e2e/cluster.sh ensure
-	test/e2e/footprint.sh begin --context "$$(test/e2e/cluster.sh context)" --namespaces setdrift,setdrift-agent --keep auto --cloud eks
+	ctx=$$(test/e2e/cluster.sh context); test/e2e/footprint.sh begin --context "$$ctx" --cluster "$${ctx%-admin}" --namespaces setdrift,setdrift-agent --keep auto --cloud eks || \
+	  echo "WARNING: the footprint didn't start, see test/e2e/footprint.sh" >&2
 
 e2e-populate: e2e-ready ## Install Argo CD, Flux, ESO and the fixtures
 	test/e2e/populate.sh
@@ -113,7 +114,7 @@ e2e-status: ## Show the e2e cluster's state and time until teardown
 	test/e2e/cluster.sh status
 
 e2e-down: ## Check SetDrift's footprint against its budget, then tear the e2e cluster down now
-	test/e2e/footprint.sh end --cloud eks; rc=$$?; test/e2e/cluster.sh down && exit $$rc
+	ctx=$$(test/e2e/cluster.sh context); test/e2e/footprint.sh end --cluster "$${ctx%-admin}"; rc=$$?; test/e2e/cluster.sh down && exit $$rc
 
 release-snapshot: ## Build the release archives and Homebrew formula into dist/ without publishing (needs goreleaser)
 	goreleaser release --snapshot --clean

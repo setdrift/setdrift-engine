@@ -49,7 +49,8 @@ e2e_build() {
 footprint_namespaces=${E2E_FOOTPRINT_NAMESPACES:-setdrift,setdrift-agent}
 # footprint_begin starts measuring SetDrift's footprint once the cluster is ready, see footprint.sh; a failure to start is only a warning
 footprint_begin() {
-  "$e2e_root/test/e2e/footprint.sh" begin --context "$context" --namespaces "$footprint_namespaces" --keep "$e2e_keep" --cloud "$distribution" ||
+  "$e2e_root/test/e2e/footprint.sh" begin --context "$context" --cluster "${E2E_CLUSTER:-${name:-$context}}" --namespaces "$footprint_namespaces" \
+    --keep "$e2e_keep" --cloud "$distribution" ||
     say "WARNING: the footprint didn't start, the run goes on without it"
 }
 # footprint_mark takes a label and takes an inventory, like after-install

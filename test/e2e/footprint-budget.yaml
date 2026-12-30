@@ -6,16 +6,18 @@
 # with a modest margin; raise one only with the change that needs it, so growth is a choice someone made
 # units: CPU in millicores (m), memory and storage in MiB, images compressed as the registry stores them
 
-# workloads: kind ran 2 pods of one container each
+# workloads: kind ran 2 pods of one container each; pods counts only Pending and Running ones, a finished Job's pod is reported apart
 pods: 3
 containers: 3
 init_containers: 1
 workloads: 3
-# no CronJob on main; room for one, like the RBAC syncer in #524, at most every 10 minutes
+# no CronJob on main; room for the role syncer of #524, which runs hourly (approved 2026-12-29), counted over at least an hour,
+# and its Jobs at install and uninstall: split-steps.sh installs twice and uninstalls once
 cronjobs: 1
-cronjob_runs_per_hour: 6
+cronjob_runs_per_hour: 2
+install_job_runs: 4
 
-# what the pods ask the scheduler for: kind 70m and 192 MiB requested, 1024 MiB of limits
+# what the running pods ask the scheduler for, with each pod's overhead: kind 70m and 192 MiB requested, 1024 MiB of limits
 requests_cpu_m: 90
 requests_memory_mib: 256
 limits_memory_mib: 1400
@@ -31,8 +33,9 @@ usage_memory_peak_mib: 320
 images: 3
 images_total_mib: 20
 
-# RBAC: kind 1 ClusterRole, 1 binding, 2 rules naming 31 built-in resources or groups
-# the custom resource groups the agent reads grow with the cluster's CRDs, so they're reported and not budgeted
+# RBAC: kind 1 ClusterRole, 1 binding, 2 rules naming 31 distinct built-in resources or groups
+# the custom resource groups the agent reads grow with the cluster's CRDs, so they're reported, one per group, and not budgeted; a * is counted apart
+rbac_wildcards: 0
 cluster_roles: 2
 roles: 1
 bindings: 2

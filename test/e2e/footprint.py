@@ -19,6 +19,8 @@ import urllib.request
 from datetime import datetime, timezone
 
 SETDRIFT_NAMES = ("setdrift-agent", "setdrift-gatekeeper")
+# the flags of the agent and gatekeeper that name where data goes, exactly these
+EGRESS_FLAGS = ("destination", "ingest-url", "s3-bucket", "s3-region", "s3-endpoint", "gate-address", "metrics-address")
 
 
 def load(path, default=None):
@@ -39,33 +41,30 @@ def items(raw, name):
     return d.get("items", []) if isinstance(d, dict) else []
 
 
+# a Kubernetes quantity: a number, an optional decimal exponent, then an optional binary or decimal suffix
+QUANTITY = re.compile(r"^([+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+))(?:[eE]([+-]?[0-9]+))?(Ki|Mi|Gi|Ti|Pi|Ei|n|u|m|k|M|G|T|P|E)?$")
+SUFFIX = {None: 1, "n": 1e-9, "u": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15, "E": 1e18,
+          "Ki": 2 ** 10, "Mi": 2 ** 20, "Gi": 2 ** 30, "Ti": 2 ** 40, "Pi": 2 ** 50, "Ei": 2 ** 60}
+
+
+def quantity(v):
+    """takes a Kubernetes quantity and gives back its value in base units, cores or bytes, or 0 for one it can't read"""
+    if v is None or v == "":
+        return 0.0
+    m = QUANTITY.match(str(v).strip())
+    if not m:
+        return 0.0
+    return float(m.group(1)) * (10 ** int(m.group(2)) if m.group(2) else 1) * SUFFIX[m.group(3)]
+
+
 def cpu_m(v):
     """takes a Kubernetes CPU quantity and gives back millicores"""
-    if v is None or v == "":
-        return 0
-    v = str(v)
-    if v.endswith("n"):
-        return float(v[:-1]) / 1e6
-    if v.endswith("u"):
-        return float(v[:-1]) / 1e3
-    if v.endswith("m"):
-        return float(v[:-1])
-    return float(v) * 1000
-
-
-MEM_UNITS = {"Ki": 1 / 1024, "Mi": 1, "Gi": 1024, "Ti": 1024 * 1024, "k": 1000 / 1048576, "K": 1000 / 1048576,
-             "M": 1e6 / 1048576, "G": 1e9 / 1048576, "T": 1e12 / 1048576}
+    return quantity(v) * 1000
 
 
 def mem_mib(v):
     """takes a Kubernetes memory quantity and gives back MiB"""
-    if v is None or v == "":
-        return 0
-    v = str(v)
-    for unit in ("Ki", "Mi", "Gi", "Ti", "k", "K", "M", "G", "T"):
-        if v.endswith(unit):
-            return float(v[: -len(unit)]) * MEM_UNITS[unit]
-    return float(v) / 1048576
+    return quantity(v) / 2 ** 20
 
 
 def meta(o):
@@ -91,7 +90,7 @@ def is_setdrift(o, namespaces, sa_names):
 
 
 def rules_of(o):
-    """takes a Role or ClusterRole and gives back its rule count and the resources it names, group/resource, with its verbs"""
+    """takes a Role or ClusterRole and gives back its rule count and the resources it names, group/resource [verbs]"""
     out = []
     for r in o.get("rules") or []:
         verbs = ",".join(sorted(r.get("verbs") or []))
@@ -132,6 +131,7 @@ def reduce(raw, label, namespaces_arg, out):
             "node": spec.get("nodeName", ""), "owner": [r.get("kind") for r in meta(p).get("ownerReferences") or []],
             "containers": [container(c, statuses.get(c.get("name"), {})) for c in spec.get("containers") or []],
             "initContainers": [container(c, istatuses.get(c.get("name"), {})) for c in spec.get("initContainers") or []],
+            "overhead": {"cpu_m": cpu_m((spec.get("overhead") or {}).get("cpu")), "memory_mib": mem_mib((spec.get("overhead") or {}).get("memory"))},
         })
     inv["pods"] = pods
 
@@ -226,9 +226,8 @@ def reduce(raw, label, namespaces_arg, out):
             tmpl = ((o.get("spec") or {}).get("template") or {}).get("spec") or ((((o.get("spec") or {}).get("jobTemplate") or {}).get("spec") or {}).get("template") or {}).get("spec") or {}
             for c in tmpl.get("containers") or []:
                 for a in (c.get("args") or []) + (c.get("command") or []):
-                    m = re.match(r"--((?:ingest|s3)[a-z-]*|destination|gate-address|metrics-address)=(.+)", a)
-                    # a flag naming a file in the pod, like the CA bundle, is no place data goes
-                    if m and m.group(2) and not m.group(1).endswith("-file"):
+                    m = re.match(r"--([a-z0-9-]+)=(.+)", a)
+                    if m and m.group(1) in EGRESS_FLAGS:
                         egress.add("%s=%s" % (m.group(1), m.group(2)))
     inv["egressConfig"] = sorted(egress)
 
@@ -242,16 +241,18 @@ def reduce(raw, label, namespaces_arg, out):
     nodes = items(raw, "nodes")
     inv["nodeArch"] = sorted({(meta(n).get("labels") or {}).get("kubernetes.io/arch", "amd64") for n in nodes}) or ["amd64"]
     inv["metricsAPI"] = os.path.exists(os.path.join(raw, "metrics-api"))
-    with open(out, "w") as f:
+    # written beside and moved into place, so a stopped reduce never leaves half an inventory
+    with open(out + ".part", "w") as f:
         json.dump(inv, f, indent=1, sort_keys=True)
+    os.replace(out + ".part", out)
 
 
-BUILTIN_GROUPS = ("core", "apps", "autoscaling", "batch", "policy", "url")
+BUILTIN_GROUPS = ("core", "apps", "autoscaling", "batch", "policy", "extensions")
 
 
 def builtin_group(g):
     """tells if an API group is one Kubernetes itself serves, not a CRD's"""
-    return g in BUILTIN_GROUPS or g.endswith(".k8s.io") or g.startswith("url ")
+    return g in BUILTIN_GROUPS or g.endswith(".k8s.io")
 
 
 def ts(v):
@@ -452,36 +453,45 @@ def aggregate(fp, out):
         imgs[image]["ref"] = ref
     readable = [v["bytes"] for v in imgs.values() if v.get("readable")]
 
-    pods = peak["pods"]
+    # a pod counts while it holds the scheduler's room, Pending or Running; a finished Job's pod is counted apart
+    pods = [p for p in peak["pods"] if p.get("phase") in ("Pending", "Running")]
+    finished = [p for p in peak["pods"] if p.get("phase") not in ("Pending", "Running")]
     conts = [c for p in pods for c in p["containers"]]
     inits = [c for p in pods for c in p["initContainers"]]
     rbac = peak["rbac"]
-    resources = sorted({r for k in ("clusterRoles", "roles") for o in rbac[k] for r in o["resources"]})
-    # the agent reads every custom resource group the cluster has, so those entries grow with the cluster's CRDs, not with SetDrift; they're counted apart
-    custom = [r for r in resources if not builtin_group(r.split("/", 1)[0])]
+    detail = sorted({r for k in ("clusterRoles", "roles") for o in rbac[k] for r in o["resources"]})
+    # each group/resource once, whatever verbs the rules give it; a nonResourceURL is its own entry, a * anywhere is counted on its own
+    names = {r.rsplit(" [", 1)[0] for r in detail}
+    wildcards = sorted(n for n in names if not n.startswith("url ") and "*" in n.split("/", 1)[0])
+    groups = {n.split("/", 1)[0] for n in names if not n.startswith("url ")} - {"*"}
+    # the agent reads every custom resource group the cluster has, so those grow with the cluster's CRDs, not with SetDrift; they're counted apart, by group
+    custom = sorted(g for g in groups if not builtin_group(g))
+    builtin = sorted(n for n in names if n.startswith("url ") or (n.split("/", 1)[0] not in custom and n not in wildcards))
     secrets = peak["secrets"]
     helm_secrets = [n for n, t in zip(secrets["names"], secrets.get("typeOf", [])) if t == "helm.sh/release.v1"]
 
-    def total(cs, kind, unit):
-        # an init container runs before the others, so a pod asks for the larger of its biggest init container and the sum of the rest, as the scheduler does
-        return sum(c[kind][unit] for c in cs)
-
-    def pod_requests(unit):
-        return sum(max(total(p["containers"], "requests", unit), max([c["requests"][unit] for c in p["initContainers"]] or [0])) for p in pods)
+    def pod_total(kind, unit):
+        # an init container runs before the others, so a pod takes the larger of its biggest init container and the sum of the rest, plus its overhead, as the scheduler does
+        return sum(max(sum(c[kind][unit] for c in p["containers"]), max([c[kind][unit] for c in p["initContainers"]] or [0])) +
+                   (p.get("overhead") or {}).get(unit, 0) for p in pods)
 
     totals = {
         "pods": len(pods),
+        "finished_pods": len(finished),
         "containers": len(conts),
         "init_containers": len(inits),
         "workloads": sum(len(v) for v in peak["workloads"].values()),
         "cronjobs": len(peak["cronjobs"]),
         "job_runs": len(runs),
-        "cronjob_runs_per_hour": round(len(cron_runs) / hours, 2),
+        # Jobs no CronJob made, like a Helm hook at install, upgrade or uninstall
+        "install_job_runs": len(runs) - len(cron_runs),
+        # over at least an hour, so a CronJob's first run in a short test doesn't read as a high rate
+        "cronjob_runs_per_hour": round(len(cron_runs) / max(hours, 1.0), 2),
         "job_seconds_max": round(max(durations), 1) if durations else 0,
-        "requests_cpu_m": round(pod_requests("cpu_m"), 1),
-        "requests_memory_mib": round(pod_requests("memory_mib"), 1),
-        "limits_cpu_m": round(total(conts, "limits", "cpu_m"), 1),
-        "limits_memory_mib": round(total(conts, "limits", "memory_mib"), 1),
+        "requests_cpu_m": round(pod_total("requests", "cpu_m"), 1),
+        "requests_memory_mib": round(pod_total("requests", "memory_mib"), 1),
+        "limits_cpu_m": round(pod_total("limits", "cpu_m"), 1),
+        "limits_memory_mib": round(pod_total("limits", "memory_mib"), 1),
         "containers_without_memory_limit": len([c for c in conts if not c["limits"]["memory_mib"]]),
         "restarts": sum(c["restarts"] for c in conts + inits),
         "images": len(imgs),
@@ -490,8 +500,9 @@ def aggregate(fp, out):
         "roles": len(rbac["roles"]),
         "bindings": len(rbac["clusterRoleBindings"]) + len(rbac["roleBindings"]),
         "rbac_rules": sum(o["rules"] for k in ("clusterRoles", "roles") for o in rbac[k]),
-        "rbac_resources": len(resources) - len(custom),
+        "rbac_resources": len(builtin),
         "rbac_custom_groups": len(custom),
+        "rbac_wildcards": len(wildcards),
         "service_accounts": len(peak["serviceAccounts"]),
         "crds": len(peak["crds"]),
         "webhooks": len(peak["webhooks"]["validating"]) + len(peak["webhooks"]["mutating"]),
@@ -517,6 +528,9 @@ def aggregate(fp, out):
     doc = {
         "version": 1,
         "cloud": run.get("cloud", ""),
+        "run_kind": run.get("run_kind", ""),
+        "cluster": run.get("cluster", ""),
+        "cluster_uid": run.get("cluster_uid", ""),
         "context": run.get("context", ""),
         "commit": run.get("commit", ""),
         "started": started,
@@ -526,19 +540,19 @@ def aggregate(fp, out):
         "measured_at": peak["label"],
         "inventories": [i["label"] for i in invs],
         "totals": totals,
-        "workloads": {"pods": pods, "controllers": peak["workloads"], "cronjobs": peak["cronjobs"],
+        "workloads": {"pods": pods, "finished_pods": finished, "controllers": peak["workloads"], "cronjobs": peak["cronjobs"],
                       "jobs": sorted(runs, key=lambda j: j["start"])},
         "usage": usage,
         "images": imgs,
         "images_skipped": sorted(k for k, v in imgs.items() if not v.get("readable")),
-        "rbac": dict(rbac, resources=resources),
+        "rbac": dict(rbac, resources=builtin, custom_groups=custom, wildcards=wildcards, rules_detail=detail),
         "objects": {k: (dict((kk, vv) for kk, vv in peak[k].items() if kk != "typeOf") if k == "secrets" else peak[k]) for k in ("serviceAccounts", "crds", "webhooks", "admissionPolicies", "admissionPolicyBindings",
                                           "networkPolicies", "pvcs", "secrets", "configMaps", "services", "priorityClasses", "leases")},
         "kube_api": {"measured": False,
                      "reason": "the agent and gatekeeper don't count their own API requests in metrics or logs; see the backlog item for a counting transport"},
         "egress": {"config": peak["egressConfig"], "networkPolicy": [r for n in peak["networkPolicies"] for r in n["egress"]]},
         "cloud_resources": {"resources": peak["cloudResources"], "disks": peak["cloudDisks"]},
-        "left_after_run": {"label": last["label"], "pods": len(last["pods"]),
+        "left_after_run": {"label": last["label"], "pods": len([p for p in last["pods"] if p.get("phase") in ("Pending", "Running")]),
                            "objects": len(last["pods"]) + len(last["serviceAccounts"]) + len(last["rbac"]["clusterRoles"]) + len(last["rbac"]["roles"]) +
                            len(last["rbac"]["clusterRoleBindings"]) + len(last["rbac"]["roleBindings"]) + len(last["configMaps"]) + last["secrets"]["count"] +
                            len(last["networkPolicies"]) + len(last["pvcs"]) + len(last["crds"]) + len(last["priorityClasses"]),
@@ -563,8 +577,14 @@ def budget_of(path):
     return limits
 
 
+def family(cluster):
+    """takes a cluster name and gives it back without the run id a run puts on the end, like setdrift-e2e-aks-20261229120000abcd"""
+    return re.sub(r"-[0-9][0-9a-f]{9,}$", "", cluster or "")
+
+
 def previous_of(doc, here, root):
-    """takes this footprint and the folder every run keeps its own in, and gives back the path of the last one kept for the same cloud"""
+    """takes this footprint and the folder every run keeps its own in, and gives back the path of the last one kept
+    for the same cloud, kind of run and cluster, never a run of another kind"""
     if not root or root == "-" or not os.path.isdir(root):
         return None
     best = None
@@ -576,7 +596,9 @@ def previous_of(doc, here, root):
             d = load(path)
         except ValueError:
             continue
-        if d.get("cloud") != doc.get("cloud") or d.get("ended", 0) > doc.get("ended", 0):
+        if (d.get("cloud"), d.get("run_kind"), family(d.get("cluster", ""))) != (doc.get("cloud"), doc.get("run_kind"), family(doc.get("cluster", ""))):
+            continue
+        if d.get("ended", 0) > doc.get("ended", 0):
             continue
         if best is None or d["ended"] > best[0]:
             best = (d["ended"], path)
@@ -586,7 +608,7 @@ def previous_of(doc, here, root):
 # the items the report's short table shows, with their labels
 TABLE = [
     ("pods", "Pods"), ("containers", "Containers"), ("init_containers", "Init containers"), ("cronjobs", "CronJobs"),
-    ("cronjob_runs_per_hour", "CronJob runs an hour"), ("requests_cpu_m", "CPU requested (m)"), ("requests_memory_mib", "Memory requested (MiB)"),
+    ("cronjob_runs_per_hour", "CronJob runs an hour"), ("install_job_runs", "Other Job runs"), ("finished_pods", "Finished pods"), ("requests_cpu_m", "CPU requested (m)"), ("requests_memory_mib", "Memory requested (MiB)"),
     ("limits_memory_mib", "Memory limit (MiB)"), ("usage_cpu_peak_m", "CPU used, peak (m)"), ("usage_cpu_avg_m", "CPU used, average (m)"),
     ("usage_memory_peak_mib", "Memory used, peak (MiB)"), ("usage_memory_avg_mib", "Memory used, average (MiB)"), ("images_total_mib", "Images, compressed (MiB)"),
     ("cluster_roles", "ClusterRoles"), ("bindings", "Bindings"), ("rbac_rules", "RBAC rules"), ("rbac_resources", "Built-in resources named in RBAC"),
@@ -642,9 +664,9 @@ def check(fp_path, budget_path, root, report, diff_out):
         lines.append("- WARNING: " + n)
     if prev_path:
         grew = ["%s %s to %s" % (k, fmt(a), fmt(b)) for k, (a, b) in changes.items() if a is not None and b is not None and b > a]
-        lines.append("- Grew since the last %s run: %s" % (doc.get("cloud"), ", ".join(grew) if grew else "nothing"))
+        lines.append("- Grew since the last %s run: %s" % (doc.get("run_kind") or doc.get("cloud"), ", ".join(grew) if grew else "none of it"))
     else:
-        lines.append("- No earlier %s footprint to compare with" % (doc.get("cloud") or "kept"))
+        lines.append("- No earlier %s footprint to compare with" % (doc.get("run_kind") or doc.get("cloud") or "kept"))
     if not doc["usage"]["measured"]:
         lines.append("- Usage not measured: " + doc["usage"].get("note", ""))
     for image in doc["images_skipped"]:
