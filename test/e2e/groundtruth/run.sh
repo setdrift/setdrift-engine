@@ -156,6 +156,9 @@ if ((release)); then
   GT_WORK=$gt_work/catalog "$here/catalog/catalog.sh" --cloud "$cloud" || { say "FAILED: the catalog checks, a release cant go on"; exit 1; }
 fi
 
+# the Azure guard reads the fixture through gt_az_kubeconfig, so it is set once here, before gt_az_start reads the fixture's Services
+gt_az_kubeconfig=${gt_az_kubeconfig:-$(gt_kubeconfig azure fixture)}
+
 # gt_target_cloud and gt_target_cluster take a translate target, like eks/auto-mode, and print its cloud and the cluster its run applies on
 # they follow compare.TargetCloud and compare.TargetCluster, EKS's default variant is Auto Mode
 gt_target_cloud() { case $1 in eks*) echo aws ;; aks*) echo azure ;; gke*) echo gcp ;; esac; }
