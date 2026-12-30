@@ -21,7 +21,8 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// skipGroups are the API groups whose objects are left alone, their content is meant to be committed (sealed ciphertext) or names secrets rather than holding them
+// skipGroups are the API groups whose objects are left alone but for unmistakable credentials, their content is meant to be committed (sealed ciphertext) or names secrets rather than holding them
+// no key's name makes a value in them a secret, a CRD's schema has properties named password that only describe a field, but a real credential in one, like an AWS key in a description, is replaced, as the gatekeeper refuses one anywhere
 // External Secrets isnt one, an ExternalSecret's target template and a SecretStore's provider can hold literal values, its references are in referenceKeys instead
 var skipGroups = map[string]bool{
 	"bitnami.com":                true, // SealedSecrets, ciphertext thats safe in Git
@@ -182,8 +183,9 @@ func embeddedSecrets(o *resource.Object, b *budget, lb *labelBudget) ([]embedded
 	} else {
 		judgeOnly(o.Object, b, redact)
 	}
-	// checking if its in a group meant to hold references or ciphertext, if so its left alone
+	// checking if its in a group meant to hold references or ciphertext, if so only what is unmistakably a credential is replaced, invoking unmistakable, its defined below
 	if skipGroups[group] {
+		o.Object, _ = unmistakable(o.Object, "", redact).(map[string]any)
 		return found, expandForms{}
 	}
 	refs := referenceKeys[group]
@@ -239,6 +241,57 @@ func embeddedSecrets(o *resource.Object, b *budget, lb *labelBudget) ([]embedded
 		forms = markExpands(held, group, kind, o.Redactions[start:])
 	}
 	return found, forms
+}
+
+// shapeKinds are the kinds of credential the gatekeeper refuses as they are, by their fixed prefix or structure, the formats and URL rules of internal/gatekeeper/contract/detect.go
+// a group left alone is judged by these alone, so a setting a schema's description shows, like password: changeme, keeps its CRD in the applied set as the gatekeeper passes it
+var shapeKinds = map[string]bool{
+	"a private key": true, "an AWS access key": true, "a JSON web token": true, "a URL with a password": true, "a URL with a token as its user": true,
+	"a GitHub token": true, "a GitHub fine-grained token": true, "a Slack token": true, "a Stripe key": true, "a Google API key": true,
+	"a SetDrift API token": true, "an Azure storage account key": true,
+}
+
+// keyStart matches a private key as the gatekeeper does, its BEGIN line and the start of the key itself, base64 after any PEM header lines, raw or with JSON's escaped newlines
+// so a placeholder after the BEGIN line, like the <private-key> in a CRD description's example layout, isnt one, valuePatterns' private key takes the BEGIN line alone
+var keyStart = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:\s|\\[nr])*(?:[A-Za-z-]{2,20}: [^\n\\]{1,200}(?:\s|\\[nr])+)*[A-Za-z0-9+/]{32}`)
+
+// shapeSet is the patterns of shapeKinds, from valuePatterns, a private key by keyStart
+var shapeSet = func() *patternSet {
+	var ps []valuePattern
+	for _, p := range valuePatterns {
+		// checking if its a private key, if so its the gatekeeper's pattern
+		if p.what == "a private key" {
+			p = valuePattern{p.what, keyStart, nil}
+		}
+		if shapeKinds[p.what] {
+			ps = append(ps, p)
+		}
+	}
+	return newPatternSet(ps, locators, true)
+}()
+
+// unmistakable takes a value and its path and gives it back with each string holding a credential the gatekeeper refuses as it is replaced, by shapeSet alone, never by a key's name, calling redact for each
+// one encoded or escaped is replaced already, by previewInflate, which judges the shapes a string doesnt show as it is, see preview.go
+// the vendors' example keys are no credential's shape, so a CRD's description showing one is kept, matched exactly, see examples.go
+func unmistakable(v any, path string, redact func(path, why string)) any {
+	// checking what kind of value it is, maps and lists are gone through, strings are matched
+	switch n := v.(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(n)) {
+			n[k] = unmistakable(n[k], strings.TrimPrefix(path+"."+k, "."), redact)
+		}
+	case []any:
+		for i := range n {
+			n[i] = unmistakable(n[i], fmt.Sprintf("%s[%d]", path, i), redact)
+		}
+	case string:
+		// invoking matchValueIn and checking if it holds one of the shapes, if so only where it is is replaced, invoking scrub, its defined in patterns.go and scrub.go
+		if why := matchValueIn(shapeSet, n); why != "" {
+			redact(path, why)
+			return scrub(n)
+		}
+	}
+	return v
 }
 
 // inlineStore takes an object and, when its an External Secrets SecretStore or ClusterSecretStore, replaces each value its fake provider holds inline, data[].value and data[].valueMap, calling redact for each
