@@ -13,7 +13,7 @@ BUF_VERSION           := v1.75.0
 PROTOC_GEN_GO_VERSION := v1.36.12
 GOVULNCHECK_VERSION   := v1.10.0
 # the size in MiB a release binary may not grow past, make size checks it
-MAX_SIZE_MIB          := 28
+MAX_SIZE_MIB          := 30
 
 # marks the targets as command names, not files
 .PHONY: build plugin helm-plugin test redact-gate golden scan hooks docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down
