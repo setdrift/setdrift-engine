@@ -26,8 +26,6 @@ const (
 	maxGunzip = 1 << 20
 	// maxJSON is the longest JSON text thats parsed, a longer one is still matched by pattern and line by line
 	maxJSON = 4 << 20
-	// maxEncodedWords is the most encoded words decoded in one value
-	maxEncodedWords = 256
 )
 
 var (
@@ -39,7 +37,7 @@ var (
 	percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 )
 
-// notWhole gives back the text decodedText gives back for a gzipped value it couldnt inflate in full, why being tooLarge past maxGunzip or cutShort for a stream cut short, theyre defined in preview.go
+// notWhole gives back the text decodedText gives back for a gzipped value it couldnt inflate in full, why being tooLarge past maxGunzip, its defined in preview.go
 // decodedWhyIn judges it as a value that couldnt be checked, as what wasnt inflated could hold anything, so only the first part of a value is never passed on
 func notWhole(why string) string { return "\x00" + why + "\x00" }
 
@@ -117,7 +115,9 @@ var decoders = []decoder{
 }
 
 // gunzip takes bytes and, when they start like gzip, gives them back inflated, up to maxGunzip, and why not all of it was, empty when it was
-// short is tooLarge when the stream runs past maxGunzip and cutShort when it ends early, then what came out is only its first part and mustnt be judged as the value
+// short is tooLarge when the stream runs past maxGunzip, then what came out is only its first part and mustnt be judged as the value
+// a stream that ends early or holds a bad code gives back what came out before it did, as the gatekeeper reads it, nothing past that point can be read
+// what it inflates is bounded for each object by judgeInflates in preview.go, which replaced every word that would gunzip past what one object may
 func gunzip(b []byte) (out []byte, short string, ok bool) {
 	// checking if they start with the gzip magic number
 	if len(b) < 2 || b[0] != 0x1f || b[1] != 0x8b {
@@ -130,23 +130,20 @@ func gunzip(b []byte) (out []byte, short string, ok bool) {
 	}
 	// reading one byte past the limit, so a stream that runs past it is told from one that ends at it
 	out, err = io.ReadAll(io.LimitReader(r, maxGunzip+1))
-	switch {
-	case len(out) > maxGunzip:
+	if len(out) > maxGunzip {
 		return out, tooLarge, true
-	case err != nil:
-		// once the header was gzip's, any error means the stream couldnt be inflated in full, as the gatekeeper reads it
-		return out, cutShort, true
 	}
 	return out, "", true
 }
 
-// encodedWords takes a value and gives back its runs that could be base64, base64url, base32 or hex, at least 16 characters with up to 6 = after, up to maxEncodedWords of them
+// encodedWords takes a value and gives back its runs that could be base64, base64url, base32 or hex, at least 16 characters with up to 6 = after, every one of them
+// each is decoded once, so the work grows with the value, and what it gunzips is bounded by judgeInflates in preview.go
 // its a loop over the bytes rather than a regular expression, a large ConfigMap is mostly such runs
 func encodedWords(s string) []string {
 	var out []string
 	start := -1
 	// going through each byte and one past the end, ending a run at any byte thats not in the alphabets
-	for i := 0; i <= len(s) && len(out) < maxEncodedWords; i++ {
+	for i := 0; i <= len(s); i++ {
 		// checking if this byte is in a run
 		if i < len(s) && encodedByte(s[i]) {
 			// checking if its the first byte of a run

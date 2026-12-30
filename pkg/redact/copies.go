@@ -215,87 +215,79 @@ func decodeOne(t string, b *budget) (string, bool) {
 	return "", false
 }
 
-// minCut is the least a stream with a weak start, zlib's header or raw deflate with none, must inflate to before its cut counts, as random bytes start either often
-// a cut stream counts only when its input ran out, what came out reads as text and its bytes are varied, so random bytes, which almost always fail on a bad code first, dont
-// and neither do the bytes under a run of one letter or a few, like XXXX or abab, which can read as deflate that runs on to their end
-// the gatekeeper's rule is the same
-const minCut = 16
-
-// varied tells if bytes are as varied as compressed ones are, at least half of them, up to 256 of them, different, the bytes under a run of a few letters repeat
-func varied(b []byte) bool {
-	var seen [256]bool
-	n := 0
-	for _, c := range b {
-		if !seen[c] {
-			seen[c] = true
-			n++
-		}
-	}
-	return 2*n >= min(len(b), 256)
-}
-
 // unpack takes bytes and, when theyre compressed, gzip, zlib, zstd or raw deflate, gives them back inflated, taking what it inflates from b
-// gzip and zstd are told by their magic numbers, once one matched any error from the decoder means the stream couldnt be inflated in full, and b counts it as refused
-// zlib's two-byte header random bytes can have, and raw deflate has none, so its tried only on bytes that arent text, and either counts as cut by minCut's rule, and raw deflate is kept only when it ends cleanly
-// a stream that would inflate past what b has left, or is cut short, gives false, and b counts it as refused
+// gzip and zstd are told by their magic numbers and zlib by its header, raw deflate has none, so its tried on any bytes that arent text
+// a stream that ends early or holds a bad code gives back what came out before it did, which is judged like the rest, text or not, nothing past that point can be read
+// false means nothing came out, or the stream would inflate past what b has left, which b counts as refused
 // the gatekeeper's unpack has the same rules
 func unpack(raw []byte, b *budget) ([]byte, bool) {
+	// invoking stream, its defined below
+	s := stream(raw, b)
+	return s.out, len(s.out) > 0
+}
+
+// inflated is what stream got from some bytes: what came out, whether they started like gzip or zstd, and whether the stream ended cleanly at their end
+type inflated struct {
+	out           []byte
+	strong, whole bool
+}
+
+// stream is unpack, telling too how the bytes started and whether the stream ended cleanly at their end, a stream that did is compressed beyond doubt
+func stream(raw []byte, b *budget) inflated {
 	var r io.Reader
-	// strong is a stream told by its magic number, deflate is raw deflate with no header
-	strong, deflate := false, false
+	in := bytes.NewReader(raw)
+	var s inflated
 	// checking how it starts
 	switch {
 	case len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b:
-		g, err := gzip.NewReader(bytes.NewReader(raw))
+		g, err := gzip.NewReader(in)
 		// checking if the rest of its header is gzip's, if not its other bytes that start the same
 		if err != nil {
-			return nil, false
+			return s
 		}
-		r, strong = g, true
+		r, s.strong = g, true
 	case len(raw) >= 4 && raw[0] == 0x28 && raw[1] == 0xb5 && raw[2] == 0x2f && raw[3] == 0xfd:
-		z, err := zstd.NewReader(bytes.NewReader(raw), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(max(b.bytes, 1))))
-		// checking if the decoder refused it already, if so it couldnt be inflated
+		s.strong = true
+		z, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(max(b.bytes, 1))))
+		// checking if the decoder refused it already for its size, if so it couldnt be inflated, invoking overflow, its defined below
 		if err != nil {
-			b.refused++
-			return nil, false
+			if overflow(err) {
+				b.take(b.bytes + 1)
+			}
+			return s
 		}
 		defer z.Close()
-		r, strong = z, true
+		r = z
 	case len(raw) >= 2 && raw[0]&0x0f == 8 && (uint16(raw[0])<<8|uint16(raw[1]))%31 == 0:
-		z, err := zlib.NewReader(bytes.NewReader(raw))
+		z, err := zlib.NewReader(in)
 		if err != nil {
-			return nil, false
+			return s
 		}
 		r = z
 	case len(raw) >= 2 && !printable(string(raw)):
-		r, deflate = flate.NewReader(bytes.NewReader(raw)), true
+		r = flate.NewReader(in)
 	default:
-		return nil, false
+		return s
 	}
 	// reading one byte past what the budget has, so a stream that runs past it is told from one that ends at it
 	out, err := io.ReadAll(io.LimitReader(r, int64(b.bytes)+1))
-	if len(out) > b.bytes {
-		b.take(len(out))
-		return nil, false
-	}
-	// checking if the stream was cut short or the decoder refused it, if so what came out is only its first part, and the budget refuses the value rather than pass that on
-	// gzip and zstd always count, a weak stream only when its input ran out after minCut bytes of text and its bytes are varied, invoking readable and varied, theyre defined below
-	if err != nil {
-		if strong || (errors.Is(err, io.ErrUnexpectedEOF) && len(out) >= minCut && readable(out) && varied(raw)) {
-			b.refused++
-		}
-		return nil, false
-	}
-	// checking if raw deflate ended cleanly in nothing, if so its taken for bytes that arent compressed
-	if deflate && len(out) == 0 {
-		return nil, false
+	// checking if it ran past what is left, or zstd said it would, if so the budget refuses it
+	if len(out) > b.bytes || (err != nil && overflow(err)) {
+		b.take(b.bytes + 1)
+		return inflated{strong: s.strong}
 	}
 	b.take(len(out))
-	return out, true
+	s.out, s.whole = out, err == nil && in.Len() == 0
+	return s
+}
+
+// overflow tells if a decoder's error is zstd saying the stream needs more memory or would inflate past its limit
+func overflow(err error) bool {
+	return errors.Is(err, zstd.ErrDecoderSizeExceeded) || errors.Is(err, zstd.ErrWindowSizeExceeded) || errors.Is(err, zstd.ErrFrameSizeExceeded)
 }
 
 // readable tells if b is text, valid UTF-8 with no control character but a tab or line break, as the gatekeeper's readable does
-// its printable in patterns.go but for a U+FFFD written out, which printable takes for a rune that didnt decode, so a cut stream counts here whenever it does there
+// its printable in patterns.go but for a U+FFFD written out, which printable takes for a rune that didnt decode
 func readable(b []byte) bool {
 	if !utf8.Valid(b) {
 		return false
@@ -306,13 +298,6 @@ func readable(b []byte) bool {
 		}
 	}
 	return true
-}
-
-// headed tells if bytes start like gzip, zstd or zlib, a stream unpack knows by how it starts rather than raw deflate, which has no header
-func headed(raw []byte) bool {
-	return (len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b) ||
-		(len(raw) >= 4 && raw[0] == 0x28 && raw[1] == 0xb5 && raw[2] == 0x2f && raw[3] == 0xfd) ||
-		(len(raw) >= 2 && raw[0]&0x0f == 8 && (uint16(raw[0])<<8|uint16(raw[1]))%31 == 0)
 }
 
 // objectCopy tells if decoded JSON is a Kubernetes object, a map naming its apiVersion and kind, or a Secret in any form, invoking secretShaped, its defined below

@@ -83,12 +83,9 @@ func redactEmbedded(o *resource.Object, b *budget) {
 			found = append(found, f)
 		}
 	}
-	// checking if a value couldnt be checked in full, if so its own finding says so, as it wasnt found to be a secret
+	// checking if a value couldnt be checked in full, if so its own finding says so, as it wasnt found to be a secret, invoking notCheckedFinding, its defined below
 	if len(unchecked) > 0 {
-		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "VALUE_NOT_CHECKED",
-			"holds encoded text in %s that couldn't be checked in full; it was redacted, since what wasn't checked could hold a secret, so this resource is kept out of the applied manifests. "+
-				"Keep compressed values under 1 MiB once inflated and whole, or move the value into a Secret",
-			strings.Join(shown(unchecked), ", "))
+		notCheckedFinding(o, unchecked, "Keep compressed values under 1 MiB once inflated and no more than 4 layers deep, or move the value into a Secret")
 	}
 	// checking if no value looked like a secret, if so the object gets no other finding
 	if len(found) == 0 {
@@ -139,6 +136,24 @@ func redactEmbedded(o *resource.Object, b *budget) {
 		strings.Join(paths, ", "))
 }
 
+// notCheckedFinding adds the VALUE_NOT_CHECKED warning for the values found that couldnt be checked in full, the first three paths with why and how many more, and hint, how to keep them in
+func notCheckedFinding(o *resource.Object, found []embeddedFinding, hint string) {
+	// one Labeler for the finding, so a key that looks like a secret isnt shown, its defined in label.go
+	var labels Labeler
+	paths := make([]string, 0, min(len(found), 4))
+	for i, f := range found {
+		// checking if three are listed already, if so the rest is a count
+		if i == 3 {
+			paths = append(paths, fmt.Sprintf("and %d more", len(found)-3))
+			break
+		}
+		paths = append(paths, fmt.Sprintf("%s (%s)", labels.Path(f.path), f.why))
+	}
+	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "VALUE_NOT_CHECKED",
+		"holds encoded text in %s that couldn't be checked in full; it was redacted, since what wasn't checked could hold a secret, so this resource is kept out of the applied manifests. %s",
+		strings.Join(paths, ", "), hint)
+}
+
 // embeddedSecrets takes an object thats not a Secret, replaces the secret values in its fields and records each as a SECRET_VALUE redaction
 // it gives back each value it replaced, its path and why, and nothing for an object thats dropped anyway or in a group in skipGroups
 // and which of $(VAR) and $$ the values it marked as unable to move used
@@ -160,9 +175,12 @@ func embeddedSecrets(o *resource.Object, b *budget) ([]embeddedFinding, expandFo
 	}
 	// checking if its the object that goes into the snapshot, not a copy found inside one, if so each value the gatekeeper would stop on as it inflates is replaced first
 	// an object in a group left alone goes into the snapshot too, so it gets this one check, invoking previewInflate, its defined in preview.go
+	// a copy found inside an annotation has only its gzipped words counted, from what the object it was in may still decode, invoking judgeOnly, its defined in preview.go
 	if b.preview {
 		b.preview = false
-		previewInflate(o.Object, redact)
+		o.Inflates = previewInflate(o.Object, maxFieldInflate, redact)
+	} else {
+		judgeOnly(o.Object, b, redact)
 	}
 	// checking if its in a group meant to hold references or ciphertext, if so its left alone
 	if skipGroups[group] {

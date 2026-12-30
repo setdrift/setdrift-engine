@@ -262,7 +262,7 @@ func TestInflatePipelinePassesGatekeeper(t *testing.T) {
 			direct := &snapshotv1alpha1.Snapshot{Id: gapID, Cluster: &snapshotv1alpha1.Cluster{Name: "acme"},
 				Producer: &snapshotv1alpha1.Producer{Name: "setdrift-agent", Version: "v0.6.0-test"}, CapturedAt: timestamppb.New(now), Resources: []*snapshotv1alpha1.Resource{{ApiVersion: "v1", Kind: "ConfigMap", Namespace: "shop", Name: obj["metadata"].(map[string]any)["name"].(string), ManifestJson: string(m)}}}
 			_, v := contract.Check(gapBody(t, direct), now)
-			if name != "a trust bundle" && (v == nil || (v.Rule != "inflate-limit" && v.Rule != "inflate-incomplete")) {
+			if !strings.HasPrefix(name, "a trust bundle") && !strings.HasPrefix(name, "cut") && (v == nil || v.Rule != "inflate-limit") {
 				t.Fatalf("the gatekeeper meeting it directly: %v", v)
 			}
 			if _, v := contract.Check(pipelineObjects(t, now, obj), now); v != nil {

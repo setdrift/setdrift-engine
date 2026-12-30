@@ -425,8 +425,9 @@ func TestLinkAnnotationDropped(t *testing.T) {
 	}
 }
 
-// check that a gzipped value too long to inflate in full, or cut short, is replaced and never judged by its first part, in a ConfigMap's data, binaryData, an annotation and what diff shows
+// check that a gzipped value too long to inflate in full is replaced and never judged by its first part, in a ConfigMap's data, binaryData, an annotation and what diff shows
 // the setting sits after the first MiB, past where inflating stops, so only replacing the value whole keeps it out
+// and that one cut short is judged by what came out before the cut, as nothing past it can be read: a credential there is replaced, settings are kept
 func TestGzipPastLimitReplaced(t *testing.T) {
 	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 17))
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -446,7 +447,7 @@ func TestGzipPastLimitReplaced(t *testing.T) {
 	raw, _ := base64.StdEncoding.DecodeString(clean)
 	cut := base64.StdEncoding.EncodeToString(raw[:len(raw)-12])
 	binary, _ := base64.StdEncoding.DecodeString(long)
-	for name, v := range map[string]string{"past the limit": long, "cut short": cut} {
+	for name, v := range map[string]string{"past the limit": long} {
 		o := process(t, manifestJSON(t, map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
 			"metadata":   map[string]any{"name": "web", "namespace": "shop", "annotations": map[string]any{"shop.example.com/state": v}},
 			"data":       map[string]any{"settings": v, "notes": "owner: team-web\nblob: " + v + "\n"},
@@ -466,11 +467,29 @@ func TestGzipPastLimitReplaced(t *testing.T) {
 			t.Errorf("%s: FieldValue kept it", name)
 		}
 	}
-	// a gzipped value that inflates in full and holds nothing is kept
+	// a gzipped value that inflates in full and holds nothing is kept, and so is one cut short
+	for name, v := range map[string]string{"whole": clean, "cut short": cut} {
+		o := process(t, manifestJSON(t, map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]any{"name": "web", "namespace": "shop"}, "data": map[string]any{"settings": v}}))
+		if len(o.Redactions) > 0 {
+			t.Errorf("%s: a gzipped value that holds nothing was redacted: %v", name, paths(o))
+		}
+	}
+	// a credential before the cut is replaced, in data and in an annotation
+	key := "AKIA" + strings.ToUpper(string(b[:16]))
+	key = strings.Map(func(c rune) rune {
+		if c < 'A' || c > 'Z' {
+			return 'Q'
+		}
+		return c
+	}, key)
+	raw, _ = base64.StdEncoding.DecodeString(gzipBase64("aws_access_key_id = " + key + "\n" + strings.Repeat("region: us-east-1\n", 4096)))
+	cutKey := base64.StdEncoding.EncodeToString(raw[:len(raw)-12])
 	o := process(t, manifestJSON(t, map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]any{"name": "web", "namespace": "shop"}, "data": map[string]any{"settings": clean}}))
-	if len(o.Redactions) > 0 {
-		t.Errorf("a gzipped value that holds nothing was redacted: %v", paths(o))
+		"metadata": map[string]any{"name": "web", "namespace": "shop", "annotations": map[string]any{"shop.example.com/state": cutKey}},
+		"data":     map[string]any{"settings": cutKey}}))
+	if out := manifestJSON(t, o.Object); strings.Contains(out, cutKey) || strings.Contains(out, key) {
+		t.Error("cut short: the credential before the cut was kept")
 	}
 }
 

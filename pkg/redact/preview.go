@@ -1,16 +1,21 @@
-// replaces, before an object is judged, each value the gatekeeper would stop on as it inflates, so the collector never sends a snapshot the gatekeeper locks down on
-// the gatekeeper inflates the base64 under every key and string of a manifest, from one budget of 8 MiB for the manifest (its MaxInflate), and stops on a stream that would run past it or is cut short
-// the collector reads each value the same way, by the same rules (unpack in copies.go), from a budget half as large for the whole object, data, binaryData and annotations alike, so what it keeps never runs the gatekeeper's budget out
-// it reads at least all the gatekeeper does, so it counts at least as much, and a value it stops on couldnt be judged in full, so its replaced and never kept as it is
+// replaces, before an object is judged, each value the gatekeeper would stop on as it reads it, so the collector never sends a snapshot the gatekeeper locks down on
+// the gatekeeper decodes every encoded piece of every key and string of a manifest, base64, base32 or hex, inflates what is compressed and looks again, up to 4 layers,
+// from one budget of 8 MiB for the manifest (its MaxInflate) and one of 32 MiB for the snapshot (its MaxSnapshotInflate), and stops on a credential, a stream that would run past a budget, or a value still encoded past the layers
+// the collector reads each value the same way, by the same rules, from budgets half as large, one for the object and one for the snapshot (SnapshotBudget in redact.go), so what it keeps never runs the gatekeeper's budgets out
+// a value with a credential under its encodings is redacted as a secret, one it couldnt read in full or still encoded past the layers is replaced as not checked, VALUE_NOT_CHECKED, and never kept as it is
 // the gatekeeper's code is its own, it shares nothing with the collector, internal/redactparity checks the two agree
 
 package redact
 
 import (
+	"bytes"
+	"compress/gzip"
+	"encoding/base32"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -19,59 +24,36 @@ import (
 const (
 	// maxFieldInflate is the most one object's strings may inflate as the gatekeeper reads them, half the gatekeeper's limit for a manifest
 	maxFieldInflate = 4 << 20
-	// previewLayers is how many layers of base64 the gatekeeper looks under, its maxPeel
+	// maxSnapshotInflate is the most the strings of all the objects of one snapshot may inflate as the gatekeeper reads them, half the gatekeeper's limit for a snapshot
+	maxSnapshotInflate = 16 << 20
+	// maxJudgeInflate is the most the judging after this may gunzip, each time it reads one object's strings, see judgeInflates below
+	maxJudgeInflate = 4 << 20
+	// previewLayers is how many layers of encoding the gatekeeper looks under, its maxPeel
 	previewLayers = 4
-	// previewRuns is the most base64 runs the gatekeeper looks under in one string, its maxRuns
-	previewRuns = 256
+	// minRun is the shortest run of base64 characters the gatekeeper decodes, its minRun
+	minRun = 40
 )
 
 // the reasons a value that couldnt be judged in full is replaced, each starts what redactEmbedded tells apart from a secret by notChecked
 const (
 	// tooLarge is a compressed value that would inflate past what may be inflated for it
 	tooLarge = "too large to check once inflated"
-	// cutShort is a compressed value whose stream ends before it should, only its first part could be read
-	cutShort = "compressed and cut short"
+	// tooDeep is a value still encoded once as many layers as the gatekeeper reads were taken off
+	tooDeep = "encoded too deep to check"
 )
 
-// previewRuns finds the runs the gatekeeper decodes as base64, what its encoded, [A-Za-z0-9+/]{40,}={0,2}, matches, each as its start and end, up to n of them, every one when n is negative
-// it scans by hand, a regular expression took half the redactor's time on a large cluster
-func previewRunsIn(s string, n int) [][2]int {
-	var out [][2]int
-	for i := 0; i < len(s) && n != 0; {
-		// checking if a run of base64 characters starts here
-		if !runByte(s[i]) {
-			i++
-			continue
-		}
-		j := i
-		for j < len(s) && runByte(s[j]) {
-			j++
-		}
-		// checking if its long enough, if so the padding after it is part of it
-		if j-i >= 40 {
-			end := j
-			for end < len(s) && end-j < 2 && s[end] == '=' {
-				end++
-			}
-			out = append(out, [2]int{i, end})
-			n--
-			j = end
-		}
-		i = j
-	}
-	return out
-}
+// encodedWhy is what follows why a value is a secret when the secret was found under its encodings
+const encodedWhy = " under its encoding"
 
-// runByte tells if c is a character of a run the gatekeeper decodes, a letter, a digit, + or /
-func runByte(c byte) bool {
-	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/'
-}
-
-// previewInflate takes an object about to be judged and replaces each base64 run the gatekeeper would stop on as it inflates, in every key and string of it, and an annotation the gatekeeper would stop on as it reads it for a Secret's copy
+// previewInflate takes an object about to be judged and replaces each encoded piece the gatekeeper would stop on as it reads it, in every key and string of it, and an annotation the gatekeeper would stop on as it reads it for a Secret's copy
+// left is what the snapshot has left for it, it gives back what the gatekeeper will inflate reading what is kept, at most left and maxFieldInflate
 // it calls redact with each path and why, and goes in sorted order, so the same object gives the same redactions every run
-// a key the gatekeeper would stop on is dropped with what it holds
-func previewInflate(obj map[string]any, redact func(path, why string)) {
-	b := &budget{bytes: maxFieldInflate}
+// a key the gatekeeper would stop on, or that is a credential itself, is renamed to a stand-in, redacted-key, so neither the key nor a path holding it leaves the cluster
+func previewInflate(obj map[string]any, left int, redact func(path, why string)) int {
+	b := &budget{bytes: min(left, maxFieldInflate)}
+	start := b.bytes
+	// judging is what judgeInflates reads for, its own budget
+	judging := &budget{bytes: maxJudgeInflate}
 	// read runs f with what b has left and tells why it stopped, empty when it didnt, what f inflated is given back to b when it stopped
 	read := func(f func()) string {
 		left := b.bytes
@@ -81,46 +63,43 @@ func previewInflate(obj map[string]any, redact func(path, why string)) {
 			return ""
 		}
 		b.bytes = left
-		if b.ranOut {
-			return tooLarge
-		}
-		return cutShort
+		return tooLarge
 	}
-	// stops takes a string and gives it back with each base64 run the gatekeeper would stop on replaced, and why, empty when it would pass it all, invoking previewString and previewCopy, theyre defined below
+	// stops takes a string and gives it back with each encoded piece the gatekeeper would stop on replaced, and why, empty when it would pass it all
 	// an annotation's value the gatekeeper would stop on as it reads it for a Secret's copy is replaced whole, as that reads all of it
-	// the string as its given back is read once more, so a run that only forms once another is replaced is read too, and when that stops its replaced whole
+	// the string as its given back is read once more, so a piece that only forms once another is replaced is read too, and when that stops its replaced whole
 	stops := func(s string, annotation bool) (string, string) {
-		// checking if its an annotation's value the gatekeeper would stop on read whole
+		// checking if its an annotation's value the gatekeeper would stop on read whole, invoking previewCopy, its defined below
 		if annotation {
 			if why := read(func() { previewCopy(s, previewLayers, b) }); why != "" {
 				return Placeholder, why
 			}
 		}
-		// checking if its too short to hold a run
-		if len(s) < 40 {
+		// checking if its too short to hold a piece
+		if len(s) < minRun {
 			return s, ""
 		}
 		left := b.bytes
 		var out strings.Builder
-		why, last, kept := "", 0, 0
-		// going over each run, until as many as the gatekeeper reads are kept
-		for _, at := range previewRunsIn(s, -1) {
-			if kept == previewRuns {
-				break
-			}
-			w := read(func() { previewString(s[at[0]:at[1]], previewLayers, b) })
+		why, last := "", 0
+		// going over each piece, invoking piecesIn and lookPiece, theyre defined below
+		for _, p := range piecesIn(s) {
+			var found string
+			w := read(func() { found = lookPiece(p.text, previewLayers, b) })
 			if w == "" {
-				kept++
+				w = found
+			}
+			if w == "" {
 				continue
 			}
 			if why == "" {
 				why = w
 			}
-			out.WriteString(s[last:at[0]])
+			out.WriteString(s[last:p.start])
 			out.WriteString(Placeholder)
-			last = at[1]
+			last = p.end
 		}
-		// checking if a run was replaced, if not what was read is what the gatekeeper reads
+		// checking if a piece was replaced, if not what was read is what the gatekeeper reads
 		if why == "" {
 			return s, ""
 		}
@@ -128,82 +107,328 @@ func previewInflate(obj map[string]any, redact func(path, why string)) {
 		s = out.String()
 		// reading what is given back as the gatekeeper will, from the budget as it was
 		b.bytes = left
+		var found string
 		if w := read(func() {
-			previewString(s, previewLayers, b)
+			found = lookPieces(s, previewLayers, b)
 			if annotation && b.refused == 0 {
 				previewCopy(s, previewLayers, b)
 			}
-		}); w != "" {
-			return Placeholder, w
+		}); w != "" || found != "" {
+			return Placeholder, why
 		}
 		return s, why
 	}
-	// annotation says v is an annotation's value
-	var each func(v any, path string, annotation bool) any
-	each = func(v any, path string, annotation bool) any {
-		switch n := v.(type) {
-		case map[string]any:
-			// going through the keys in sorted order
-			for _, k := range slices.Sorted(maps.Keys(n)) {
-				p := k
-				if path != "" {
-					p = path + "." + k
-				}
-				// checking if the key would stop the gatekeeper, if so its dropped with what it holds
-				if _, why := stops(k, false); why != "" {
-					delete(n, k)
-					redact(p, why)
-					continue
-				}
-				n[k] = each(n[k], p, path == "metadata.annotations")
-			}
-		case []any:
-			for i := range n {
-				n[i] = each(n[i], fmt.Sprintf("%s[%d]", path, i), false)
-			}
-		case string:
-			// checking if the string would stop the gatekeeper, if so whats replaced is recorded
-			if out, why := stops(n, annotation); why != "" {
-				redact(path, why)
-				// checking if its a value of binaryData, if so its replaced with the placeholder in base64, as binaryData holds only base64
-				if strings.HasPrefix(path, "binaryData.") {
-					return base64.StdEncoding.EncodeToString([]byte(Placeholder))
-				}
-				return out
+	// check takes a string and gives it back with what stops the gatekeeper replaced, then each gzipped word the judging after this would inflate past judging, and why, invoking judgeInflates, its defined below
+	check := func(s string, annotation bool) (string, string) {
+		out, why := stops(s, annotation)
+		if kept, w := judgeInflates(out, judging); w != "" {
+			out = kept
+			if why == "" {
+				why = w
 			}
 		}
-		return v
+		return out, why
 	}
-	each(obj, "", false)
+	// invoking previewWalk, its defined below
+	previewWalk(obj, "", false, check, redact)
+	return start - b.bytes
 }
 
-// previewString reads one string as the gatekeeper's detect does, each base64 run in it decoded, inflated when its compressed, and read again, up to layers deep, taking what it inflates from b
-// the gatekeeper stops at a credential it finds, this reads on, so it never counts less
-func previewString(s string, layers int, b *budget) {
-	if layers <= 0 {
-		return
-	}
-	// going over each run, as many as the gatekeeper does
-	for _, at := range previewRunsIn(s, previewRuns) {
-		run := s[at[0]:at[1]]
-		raw, err := base64.StdEncoding.DecodeString(run)
-		if err != nil {
-			raw, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(run, "="))
+// judgeOnly takes an object found inside another, a copy in an annotation, and replaces each gzipped word the judging would inflate past what b has left, as previewInflate does for the object it was in
+// the copy is judged like an object, so without this its words could gunzip without end
+func judgeOnly(obj map[string]any, b *budget, redact func(path, why string)) {
+	previewWalk(obj, "", false, func(s string, _ bool) (string, string) { return judgeInflates(s, b) }, redact)
+}
+
+// previewWalk goes through every key and string of v, in sorted order, giving each to check, and calls redact with each path and why check gave, annotation says v is an annotation's value
+// a key check would change, or that is a credential itself, is renamed to a stand-in with what it holds, invoking keyStops, its defined below
+func previewWalk(v any, path string, annotation bool, check func(s string, annotation bool) (string, string), redact func(path, why string)) any {
+	switch n := v.(type) {
+	case map[string]any:
+		// going through the keys in sorted order
+		for _, k := range slices.Sorted(maps.Keys(n)) {
+			if why := keyStops(k, check); why != "" {
+				name := freeStandIn(n)
+				n[name] = n[k]
+				delete(n, k)
+				k = name
+				redact(joinPath(path, k), why)
+			}
+			n[k] = previewWalk(n[k], joinPath(path, k), path == "metadata.annotations", check, redact)
 		}
-		if err != nil {
+	case []any:
+		for i := range n {
+			n[i] = previewWalk(n[i], fmt.Sprintf("%s[%d]", path, i), false, check, redact)
+		}
+	case string:
+		// checking if the string would stop the gatekeeper, or the judging, if so whats replaced is recorded
+		if out, why := check(n, annotation); why != "" {
+			redact(path, why)
+			// checking if its a value of binaryData, if so its replaced with the placeholder in base64, as binaryData holds only base64
+			if strings.HasPrefix(path, "binaryData.") {
+				return base64.StdEncoding.EncodeToString([]byte(Placeholder))
+			}
+			return out
+		}
+	}
+	return v
+}
+
+// keyStops tells why a key is renamed, check would change it, or its a credential itself, empty when its kept
+func keyStops(k string, check func(string, bool) (string, string)) string {
+	// invoking matchValue to check if the key itself is a credential, as the gatekeeper reads keys like values, its defined in patterns.go
+	// a key shorter than 16 with no @, like most, holds none of the shapes the gatekeeper finds
+	if len(k) >= 16 || strings.Contains(k, "@") || strings.Contains(k, "%40") {
+		if why := matchValue(k); why != "" {
+			return "a key that is " + why
+		}
+	}
+	_, why := check(k, false)
+	return why
+}
+
+// joinPath gives back a key's path under its parent's
+func joinPath(path, k string) string {
+	if path == "" {
+		return k
+	}
+	return path + "." + k
+}
+
+// freeStandIn gives back the first stand-in, redacted-key, redacted-key-2 and on, that isnt a key of m already, invoking standInFor, its defined in label.go
+func freeStandIn(m map[string]any) string {
+	for n := 1; ; n++ {
+		if _, taken := m[standInFor(n)]; !taken {
+			return standInFor(n)
+		}
+	}
+}
+
+// piece is a stretch of a string that can be encoded, as the gatekeeper's pieces finds them: a run of base64 characters, or a block of lines wrapped at one width, its text with the line breaks and indentation taken out
+type piece struct {
+	start, end int
+	text       string
+}
+
+// piecesIn finds the stretches of s the gatekeeper decodes: each block of wrapped lines, and each run of at least minRun base64 characters, with up to two = after, outside the blocks
+// a block is two or more lines of base64 characters alone, all as long as the first, 16 or more, but the last, which can be shorter and end in =, read joined, its lines read alone too when their width isnt a multiple of 4
+// it scans by hand, a regular expression took half the redactor's time on a large cluster
+func piecesIn(s string) []piece {
+	var out []piece
+	blocks := blocksIn(s)
+	next := 0
+	for i := 0; i < len(s); {
+		// checking if a block starts here, if so its added, and the runs inside it skipped unless theyre to be read alone
+		if next < len(blocks) && i >= blocks[next].start {
+			b := blocks[next]
+			out = append(out, b.piece)
+			next++
+			if !b.alone {
+				i = max(i, b.end)
+				continue
+			}
+		}
+		if !runByte(s[i]) {
+			i++
 			continue
 		}
-		// invoking unpack to inflate it when its compressed, and headed and readable, theyre defined in copies.go
-		// raw deflate that isnt text is read on as the bytes it was, as the gatekeeper does
-		if out, ok := unpack(raw, b); ok && (headed(raw) || readable(out)) {
-			raw = out
+		j := i
+		for j < len(s) && runByte(s[j]) {
+			j++
 		}
-		// checking if it stopped, if so theres no use reading further
-		if b.refused > 0 {
-			return
+		// checking if its long enough, if so the padding after it is part of it
+		if j-i >= minRun {
+			end := j
+			for end < len(s) && end-j < 2 && s[end] == '=' {
+				end++
+			}
+			out = append(out, piece{i, end, s[i:end]})
+			j = end
 		}
-		previewString(string(raw), layers-1, b)
+		i = j
 	}
+	return out
+}
+
+// wrapped is one block of wrapped lines, alone says its lines are read on their own too
+type wrapped struct {
+	piece
+	alone bool
+}
+
+// blocksIn finds the blocks of wrapped lines in s, in order, as piecesIn describes them
+func blocksIn(s string) []wrapped {
+	var out []wrapped
+	// line is a line thats base64 characters alone, its start, end and whether it ends in =
+	type line struct {
+		start, end int
+		padded     bool
+	}
+	var run []line
+	// flush ends a run of such lines, taking the blocks out of it
+	flush := func() {
+		for i := 0; i < len(run); {
+			width := run[i].end - run[i].start
+			// checking if the line is padded, if so it can only end a block
+			if run[i].padded {
+				i++
+				continue
+			}
+			// the lines as long as the first, unpadded, then one that can be shorter or padded
+			j := i + 1
+			for j < len(run) && !run[j].padded && run[j].end-run[j].start == width {
+				j++
+			}
+			if j < len(run) && run[j].end-run[j].start <= width {
+				j++
+			}
+			// checking if its two lines where the second starts a block of its own, if so the first is a line alone
+			if j == i+2 && j < len(run) && !run[i+1].padded && run[j].end-run[j].start == run[i+1].end-run[i+1].start {
+				i++
+				continue
+			}
+			var text strings.Builder
+			for _, l := range run[i:j] {
+				text.WriteString(s[l.start:l.end])
+			}
+			// checking if its a block, two lines or more, each 16 or more but the last, and minRun characters or more in all
+			if j-i >= 2 && width >= 16 && text.Len() >= minRun {
+				t := text.String()
+				out = append(out, wrapped{piece{run[i].start, run[j-1].end, t}, width%4 != 0 || len(strings.TrimRight(t, "="))%4 == 1})
+				i = j
+				continue
+			}
+			i++
+		}
+		run = run[:0]
+	}
+	for start := 0; start < len(s); {
+		end := strings.IndexByte(s[start:], '\n')
+		if end < 0 {
+			end = len(s)
+		} else {
+			end += start
+		}
+		// taking off the indentation and the spaces and carriage return at the end
+		a, z := start, end
+		for a < z && (s[a] == ' ' || s[a] == '\t') {
+			a++
+		}
+		for z > a && (s[z-1] == ' ' || s[z-1] == '\t' || s[z-1] == '\r') {
+			z--
+		}
+		// checking if the line is base64 characters alone, with up to two = at its end
+		k := z
+		for k > a && z-k < 2 && s[k-1] == '=' {
+			k--
+		}
+		ok := k > a
+		for p := a; p < k && ok; p++ {
+			ok = runByte(s[p])
+		}
+		if ok {
+			run = append(run, line{a, z, k < z})
+		} else {
+			flush()
+		}
+		start = end + 1
+	}
+	flush()
+	return out
+}
+
+// runByte tells if c is a base64 character the gatekeeper decodes, a letter, a digit, + or /
+func runByte(c byte) bool {
+	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/'
+}
+
+// decodingsOf takes a piece's text and gives back the bytes under each encoding its shape fits, as the gatekeeper decodes it: hex when its hex, base32 and base64 when its in the base32 alphabet, base64 otherwise, padded or not
+// hexShape and base32Shape are defined in decode.go
+func decodingsOf(t string) [][]byte {
+	if hexShape.MatchString(t) {
+		if b, err := hex.DecodeString(t); err == nil {
+			return [][]byte{b}
+		}
+	}
+	var out [][]byte
+	trimmed := strings.TrimRight(t, "=")
+	if base32Shape.MatchString(t) {
+		if b, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(trimmed); err == nil {
+			out = append(out, b)
+		}
+	}
+	if b, err := base64.RawStdEncoding.DecodeString(trimmed); err == nil {
+		out = append(out, b)
+	}
+	return out
+}
+
+// lookPiece reads one piece of a string with layers left, as the gatekeeper's detectIn does, and tells why it would stop on it, a credential or tooDeep, empty when it wouldnt, taking what it inflates from b
+// once b says no theres no use reading further, the caller sees that in b
+func lookPiece(t string, layers int, b *budget) string {
+	for _, raw := range decodingsOf(t) {
+		// invoking lookRaw, its defined below
+		if why := lookRaw(raw, layers, b); why != "" || b.refused > 0 {
+			return why
+		}
+	}
+	return ""
+}
+
+// lookRaw reads the bytes a piece decoded to, with the layers the piece's string had left
+// with none left, bytes still encoded are tooDeep, invoking deep, its defined below, otherwise theyre read as text and, when theyre compressed, what they inflate to is read too
+func lookRaw(raw []byte, layers int, b *budget) string {
+	if layers <= 0 {
+		return deep(raw, b)
+	}
+	// invoking lookString to read them as text, its defined below
+	if why := lookString(string(raw), layers-1, b); why != "" || b.refused > 0 {
+		return why
+	}
+	// invoking unpack to inflate them when theyre compressed, its defined in copies.go
+	if out, ok := unpack(raw, b); ok {
+		return lookString(string(out), layers-1, b)
+	}
+	return ""
+}
+
+// lookString reads decoded text as the gatekeeper's detectIn does, with layers left, and tells why it would stop on it
+// a credential in it is found by matchValue, which finds every shape the gatekeeper's detector does, then each piece in it is read
+// the gatekeeper stops at the first credential, so this does too, the value is replaced and never sent
+func lookString(s string, layers int, b *budget) string {
+	// invoking matchValue to find a credential in it, its defined in patterns.go
+	if why := matchValue(s); why != "" {
+		return why + encodedWhy
+	}
+	// invoking lookPieces, its defined below
+	return lookPieces(s, layers, b)
+}
+
+// lookPieces reads each piece of a string with layers left, and tells why the gatekeeper would stop on one
+func lookPieces(s string, layers int, b *budget) string {
+	for _, p := range piecesIn(s) {
+		if why := lookPiece(p.text, layers, b); why != "" || b.refused > 0 {
+			return why
+		}
+	}
+	return ""
+}
+
+// deep tells if bytes decoded with no layer left are still encoded, as the gatekeeper's deep does, tooDeep, or why what they inflate to is a credential, empty when neither
+// still encoded is text, gzip or zstd, or zlib or raw deflate that ends cleanly at the bytes' end
+func deep(raw []byte, b *budget) string {
+	if len(raw) >= 8 && readable(raw) {
+		return tooDeep
+	}
+	// invoking stream, its defined in copies.go
+	s := stream(raw, b)
+	if why := matchValue(string(s.out)); why != "" {
+		return why + encodedWhy
+	}
+	if s.strong || (s.whole && len(s.out) >= 8) {
+		return tooDeep
+	}
+	return ""
 }
 
 // previewCopy reads an annotation's value as the gatekeeper's secretCopy does, JSON for the strings in it, or the whole value as hex or base64, inflated when its compressed, and read again, up to layers deep, taking what it inflates from b
@@ -231,7 +456,7 @@ func previewCopy(s string, layers int, b *budget) {
 	if !ok {
 		return
 	}
-	if out, ok := unpack(raw, b); ok && (headed(raw) || readable(out)) {
+	if out, ok := unpack(raw, b); ok {
 		raw = out
 	}
 	if b.refused > 0 {
@@ -282,9 +507,95 @@ func previewRunDecode(t string) ([]byte, bool) {
 	return nil, false
 }
 
+// judgeInflates takes a string and gives it back with each word the judging after this would gunzip replaced once judging, what one object's judging may gunzip, runs out, and why, empty when none was
+// the judging decodes each encoded word of a value, hex, base32 or base64, and gunzips it up to maxGunzip (decodedText in decode.go), many words of a small value could gunzip gigabytes
+// this counts each word as the judging reads it, every decoding that starts like gzip, so one pass of the judging over the object gunzips at most maxJudgeInflate, and what doesnt fit is replaced as tooLarge
+func judgeInflates(s string, judging *budget) (string, string) {
+	var out strings.Builder
+	why, last := "", 0
+	// going over each word the judging decodes, invoking wordsIn, its defined below
+	for _, w := range wordsIn(s) {
+		word := s[w[0]:w[1]]
+		need := 0
+		// going over each decoding that fits it, as decodedText tries them, and counting what each that starts like gzip inflates to
+		for _, d := range decoders {
+			// checking if its gzip, without decoding all of it, invoking gzipStart, its defined below
+			if !gzipStart(d.name, word) {
+				continue
+			}
+			raw, ok := d.decode(word)
+			if !ok {
+				continue
+			}
+			need += gunzipSize(raw, max(0, min(judging.bytes-need, maxGunzip))+1)
+		}
+		// checking if it fits, if so its taken from what is left, a word that doesnt fit is replaced and takes nothing, so a shorter one after it can still fit
+		if need <= judging.bytes {
+			judging.bytes -= need
+			continue
+		}
+		if why == "" {
+			why = tooLarge
+		}
+		out.WriteString(s[last:w[0]])
+		out.WriteString(Placeholder)
+		last = w[1]
+	}
+	if why == "" {
+		return s, ""
+	}
+	out.WriteString(s[last:])
+	return out.String(), why
+}
+
+// wordsIn finds the words the judging decodes, as encodedWords in decode.go finds them but every one of them, and the whole of a string thats one word
+func wordsIn(s string) [][2]int {
+	var out [][2]int
+	start := -1
+	for i := 0; i <= len(s); i++ {
+		if i < len(s) && encodedByte(s[i]) {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 && i-start >= minDecoded {
+			end := i
+			for end < len(s) && end-i < 6 && s[end] == '=' {
+				end++
+			}
+			out = append(out, [2]int{start, end})
+			i = end - 1
+		}
+		start = -1
+	}
+	return out
+}
+
+// gzipStart tells if a word under an encoding starts with gzip's magic number, 1f 8b, which is H4s in base64, 1f8b in hex and D6F in base32
+func gzipStart(encoding, word string) bool {
+	switch encoding {
+	case "hex":
+		return len(word) > 4 && strings.EqualFold(word[:4], "1f8b")
+	case "base32":
+		return strings.HasPrefix(word, "D6F")
+	}
+	return strings.HasPrefix(word, "H4s")
+}
+
+// gunzipSize gives back how many bytes gzip bytes inflate to, up to limit, as gunzip in decode.go reads them
+func gunzipSize(raw []byte, limit int) int {
+	r, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return 0
+	}
+	n, _ := io.Copy(io.Discard, io.LimitReader(r, int64(limit)))
+	return int(n)
+}
+
 // notChecked tells if why says a value was replaced because it couldnt be judged in full, not because it looked like a secret
 func notChecked(why string) bool {
-	return strings.HasPrefix(why, notJudged) || strings.HasPrefix(why, tooLarge) || strings.HasPrefix(why, cutShort)
+	return strings.HasPrefix(why, notJudged) || strings.HasPrefix(why, tooLarge) || strings.HasPrefix(why, tooDeep)
 }
 
 // Copyright The SetDrift Authors

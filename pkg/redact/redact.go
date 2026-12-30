@@ -4,6 +4,7 @@
 package redact
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -41,7 +42,40 @@ func (SecretRedactor) Process(_ context.Context, objs []*resource.Object) ([]*re
 		// invoking Object to drop its values, unless the collector already did as it read the object, its defined below
 		Object(o)
 	}
+	// invoking limitSnapshot to keep what the gatekeeper inflates for all of them under its limit, its defined below
+	limitSnapshot(objs)
 	return objs, nil, nil
+}
+
+// limitSnapshot takes a snapshot's objects, each read already, and keeps what the gatekeeper inflates reading all of them under maxSnapshotInflate, half its limit for a snapshot
+// the objects are counted in a fixed order, by apiVersion, kind, namespace and name, so the same cluster gives the same snapshot whichever order its pages came in
+// an object past what is left is read again with what is left, and each value that wouldnt fit is replaced as not checked, VALUE_NOT_CHECKED, never kept as it is
+// each object counts at least what the gatekeeper inflates for it, so the snapshot never runs the gatekeeper's limit out, whichever objects the later stages drop
+func limitSnapshot(objs []*resource.Object) {
+	sorted := slices.Clone(objs)
+	slices.SortFunc(sorted, func(a, b *resource.Object) int {
+		return cmp.Or(cmp.Compare(a.GetAPIVersion(), b.GetAPIVersion()), cmp.Compare(a.GetKind(), b.GetKind()),
+			cmp.Compare(a.GetNamespace(), b.GetNamespace()), cmp.Compare(a.GetName(), b.GetName()))
+	})
+	left := maxSnapshotInflate
+	for _, o := range sorted {
+		// checking if it fits what is left
+		if o.Inflates <= left {
+			left -= o.Inflates
+			continue
+		}
+		// invoking previewInflate to read it again with what is left, its defined in preview.go
+		var found []embeddedFinding
+		o.Inflates = previewInflate(o.Object, left, func(path, why string) {
+			found = append(found, embeddedFinding{path, why})
+			o.Redactions = append(o.Redactions, &snapshotv1alpha1.Redaction{Path: path, Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE})
+		})
+		left -= o.Inflates
+		// invoking notCheckedFinding to say which values werent checked, its defined in embedded.go
+		if len(found) > 0 {
+			notCheckedFinding(o, found, "the snapshot's encoded values together would inflate past what one snapshot may hold. Keep compressed values small, or move them into a Secret")
+		}
+	}
 }
 
 // Object drops the secret values in one object, in place, once, a collector calls it on each object as its list page arrives

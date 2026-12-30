@@ -6,7 +6,10 @@ package redact_test
 import (
 	"bytes"
 	"compress/flate"
+	"compress/gzip"
+	"encoding/base32"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"math/rand/v2"
 	"strings"
@@ -45,6 +48,16 @@ func cutHalf(b64 string) string {
 	return base64.StdEncoding.EncodeToString(raw[:len(raw)/2])
 }
 
+// randomUpper gives back n characters of an AWS access key's alphabet, random and made at run time
+func randomUpper(r *rand.Rand, n int) string {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = alphabet[r.IntN(len(alphabet))]
+	}
+	return string(b)
+}
+
 // settingsText gives back about n bytes of a settings file with nothing secret in it, its owners random and made at run time
 func settingsText(r *rand.Rand, n int) string {
 	var b strings.Builder
@@ -64,13 +77,19 @@ func configMapWith(t *testing.T, data, ann map[string]any) *resource.Object {
 	return process(t, manifestJSON(t, map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta, "data": data}))
 }
 
-// check that raw deflate cut short is replaced, in an annotation and in data, and that whole raw deflate holding a Secret's copy is dropped
-func TestCutDeflateReplaced(t *testing.T) {
+// check that raw deflate cut short is judged by what came out before the cut, in an annotation and in data, settings kept and a credential replaced, and that whole raw deflate holding a Secret's copy is dropped
+func TestCutDeflateRead(t *testing.T) {
 	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 11))
 	cut := cutHalf(deflated(settingsText(r, 64<<10)))
-	o := configMapWith(t, map[string]any{"settings": cut, "mode": "debug"}, map[string]any{"shop.example.com/state": cut})
-	if strings.Contains(manifestJSON(t, o.Object), cut) {
-		t.Error("the cut stream was kept")
+	// in data base64 of bytes that arent text reads as a random value, so the settings are kept in an annotation
+	o := configMapWith(t, map[string]any{"mode": "debug"}, map[string]any{"shop.example.com/state": cut})
+	if !strings.Contains(manifestJSON(t, o.Object), cut) || len(o.Redactions) > 0 {
+		t.Errorf("the cut stream of settings wasnt kept: %v %v", paths(o), o.Findings)
+	}
+	key := cutHalf(deflated("aws_access_key_id = AKIA" + randomUpper(r, 16) + "\n" + settingsText(r, 64<<10)))
+	o = configMapWith(t, map[string]any{"settings": key, "mode": "debug"}, map[string]any{"shop.example.com/state": key})
+	if strings.Contains(manifestJSON(t, o.Object), key) {
+		t.Error("the cut stream with a credential was kept")
 	}
 	if o.Object["data"].(map[string]any)["mode"] != "debug" {
 		t.Error("a plain value beside it was changed")
@@ -181,6 +200,36 @@ func randomOf(r *rand.Rand, n int) string {
 		b[i] = alphabet[r.IntN(len(alphabet))]
 	}
 	return string(b)
+}
+
+// check that a ConfigMap of hex and base32 words that each gzip a MiB of text is judged fast, with what one object may gunzip, the words past it replaced as not checked
+// each word was gunzipped on its own before, up to 1 MiB, so a ConfigMap of 0.9 MiB took over 30 seconds
+func TestGzippedWordsBounded(t *testing.T) {
+	bomb := func() []byte {
+		var b bytes.Buffer
+		w := gzip.NewWriter(&b)
+		_, _ = w.Write([]byte(strings.Repeat("region: us-east-1\n", (1<<20)/18)))
+		_ = w.Close()
+		return b.Bytes()
+	}()
+	for name, word := range map[string]string{"hex": hex.EncodeToString(bomb), "base32": base32.StdEncoding.EncodeToString(bomb)} {
+		var v strings.Builder
+		for v.Len() < 900<<10 {
+			v.WriteString(word + " ")
+		}
+		start := time.Now()
+		o := configMapWith(t, map[string]any{"words": v.String()}, nil)
+		if took := time.Since(start); took > 10*time.Second {
+			t.Errorf("%s: took %s", name, took)
+		}
+		found := false
+		for _, f := range o.Findings {
+			found = found || f.Code == "VALUE_NOT_CHECKED"
+		}
+		if !found || strings.Contains(manifestJSON(t, o.Object), v.String()) {
+			t.Errorf("%s: the words past the budget werent replaced as not checked", name)
+		}
+	}
 }
 
 // Copyright The SetDrift Authors
