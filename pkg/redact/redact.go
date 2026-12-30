@@ -83,7 +83,7 @@ func redactObject(o *resource.Object) {
 	// checking if its anything but a Secret, if so its fields are searched for secret values instead
 	if !isSecret {
 		// invoking redactEmbedded to replace secret values found in its fields, its defined in embedded.go
-		redactEmbedded(o)
+		redactEmbedded(o, newLabelBudget())
 		return
 	}
 	// invoking redactAnnotations once the data is done, on every return below, so a credential in another annotation is dropped as on any kind, its defined in embedded.go

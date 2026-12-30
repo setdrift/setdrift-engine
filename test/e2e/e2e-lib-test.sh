@@ -159,6 +159,109 @@ expect "the library declares no local the scripts use as a global" \
 # mask hides subscription ids, account ids and addresses
 expect "mask hides ids and addresses" test "$(echo 'sub 00000000-1111-2222-3333-444444444444 acct 123456789012 ip 10.1.2.3' | mask)" = 'sub <id> acct <account> ip <ip>'
 
+# e2e_lock lets one of two racing takers win, on a free lock and on the lock of an ended run, and the loser stops
+locks=$scratch/cache/setdrift-e2e/locks
+cat >"$scratch/taker.sh" <<SCRIPT
+say() { printf '%s\n' "\$*" >&2; }
+source "$here/e2e-lib.sh"
+e2e_lock race || exit 1
+echo won >"$scratch/won.\$\$"
+sleep 2
+SCRIPT
+# race takes how the lock starts, free or ended, runs two takers at once and prints how many won
+race() {
+  rm -rf "$locks" "$scratch"/won.*
+  mkdir -p "$locks"
+  if [[ $1 == ended ]]; then
+    mkdir "$locks/race"
+    bash -c 'echo $$' >"$locks/race/pid"
+  fi
+  XDG_CACHE_HOME=$scratch/cache bash "$scratch/taker.sh" 2>/dev/null &
+  local a=$!
+  XDG_CACHE_HOME=$scratch/cache bash "$scratch/taker.sh" 2>/dev/null &
+  local b=$!
+  wait "$a" || true
+  wait "$b" || true
+  find "$scratch" -maxdepth 1 -name 'won.*' | wc -l | tr -d ' '
+}
+lock_ok=1
+for _ in 1 2 3 4 5; do
+  [[ $(race free) == 1 ]] || lock_ok=0
+  [[ $(race ended) == 1 ]] || lock_ok=0
+done
+expect "one of two racing takers wins a free lock and an ended runs lock" test "$lock_ok" = 1
+expect "a takeover leaves no takeover or stale folder" test -z "$(find "$locks" -maxdepth 1 -name 'race.*')"
+# a holder that is alive keeps its lock, and e2e_unlock leaves a lock another run took
+rm -rf "$locks"
+mkdir -p "$locks/race"
+echo $$ >"$locks/race/pid"
+expect "a live holder keeps its lock" not env XDG_CACHE_HOME="$scratch/cache" bash "$scratch/taker.sh"
+expect "e2e_unlock leaves a lock this run doesnt hold" bash -c "say() { :; }; source '$here/e2e-lib.sh'; e2e_lock_dir='$locks/race'; echo 1 >'$locks/race/pid'; e2e_unlock; test -d '$locks/race'"
+# a lock folder with no pid yet is held for e2e_lock_grace, 60 seconds, the grace lock_held in testclusters.sh gives it too, then taken over
+# ago takes seconds and prints that time ago for touch -t, BSD date then GNU date
+ago() { date -v-"$1"S +%Y%m%d%H%M.%S 2>/dev/null || date -d "-$1 sec" +%Y%m%d%H%M.%S; }
+rm -rf "$locks"
+mkdir -p "$locks/race"
+touch -t "$(ago 30)" "$locks/race"
+expect "a lock folder 30 seconds old with no pid yet is held" not env XDG_CACHE_HOME="$scratch/cache" bash "$scratch/taker.sh"
+expect "the grace of a lock folder with no pid is 60 seconds" test "${e2e_lock_grace:-}" = 60
+touch -t "$(ago 90)" "$locks/race"
+expect "a lock folder 90 seconds old with no pid is taken over" env XDG_CACHE_HOME="$scratch/cache" bash "$scratch/taker.sh"
+# a takeover writes the new lock's pid before it removes its .takeover folder, so a reader always finds one of them with a pid
+rm -rf "$locks" "$scratch/order"
+mkdir -p "$locks/race"
+bash -c 'echo $$' >"$locks/race/pid"
+expect "a takeover writes the pid before it removes .takeover" bash -c "
+  say() { :; }
+  source '$here/e2e-lib.sh'
+  rm() { if [[ \${!#} == *.takeover ]]; then if [[ -s \${!#%.takeover}/pid ]]; then echo pid-first >>'$scratch/order'; else echo pid-late >>'$scratch/order'; fi; fi; command rm \"\$@\"; }
+  XDG_CACHE_HOME='$scratch/cache' e2e_lock race && [[ \$(cat '$scratch/order') == pid-first ]]"
+rm -rf "$locks"
+
+# e2e_mkdir_once lets exactly one of many racers make a folder, which the mkdir of uutils coreutils doesnt, and fails on one already there
+mk_ok=1
+for _ in 1 2 3 4 5; do
+  rm -rf "$scratch/once" "$scratch"/made.*
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    (e2e_mkdir_once "$scratch/once" && : >"$scratch/made.$i") &
+  done
+  wait
+  [[ $(find "$scratch" -maxdepth 1 -name 'made.*' | wc -l | tr -d ' ') == 1 ]] || mk_ok=0
+done
+expect "one of 16 racers makes a folder with e2e_mkdir_once" test "$mk_ok" = 1
+expect "e2e_mkdir_once fails on a folder already there" not e2e_mkdir_once "$scratch/once"
+# every test and set of a lock in the library goes through e2e_mkdir_once, never a bare mkdir
+expect "the library takes no lock with a bare mkdir" not grep -nE '(^|[^_])mkdir "\$(dir|1)' "$here/e2e-lib.sh"
+
+# the class of an EKS cluster's NLB is the one it serves, a standard cluster with the AWS Load Balancer Controller its, Auto Mode's otherwise
+# kubectl stands in for the cluster's CRDs and CSIDrivers, named in FAKE_CRDS, failing when FAKE_CRDS is fail, or on the one in FAKE_CRD_FAIL alone
+kubectl() {
+  [[ ${FAKE_CRDS:-} == fail ]] && return 1
+  [[ -n ${FAKE_CRD_FAIL:-} && " $* " == *" get "*" $FAKE_CRD_FAIL "* ]] && return 1
+  local crd
+  for crd in ${FAKE_CRDS:-}; do [[ " $* " == *" get crd $crd "* || " $* " == *" get csidriver $crd "* ]] && echo "x/$crd"; done
+  return 0
+}
+expect "a cluster with the AWS Load Balancer Controller and no Auto Mode gets its class" \
+  test "$(FAKE_CRDS=targetgroupbindings.elbv2.k8s.aws e2e_eks_nlb_class shop)" = service.k8s.aws/nlb
+expect "an Auto Mode cluster gets Auto Mode's class" test "$(FAKE_CRDS=nodeclasses.eks.amazonaws.com e2e_eks_nlb_class shop)" = eks.amazonaws.com/nlb
+expect "an Auto Mode cluster that also runs the controller keeps Auto Mode's class" \
+  test "$(FAKE_CRDS="nodeclasses.eks.amazonaws.com targetgroupbindings.elbv2.k8s.aws" e2e_eks_nlb_class shop)" = eks.amazonaws.com/nlb
+nlb_fails() { ! FAKE_CRDS=fail e2e_eks_nlb_class shop >/dev/null; }
+expect "a cluster whose CRDs cant be read fails the pick" nlb_fails
+nlb_auto_unread() { ! FAKE_CRDS=targetgroupbindings.elbv2.k8s.aws FAKE_CRD_FAIL=nodeclasses.eks.amazonaws.com e2e_eks_nlb_class shop >/dev/null; }
+expect "a cluster whose Auto Mode CRD cant be read fails the pick, never takes it for a standard one" nlb_auto_unread
+# the EBS provisioner is the one the cluster runs, the EBS CSI driver's on a standard cluster, Auto Mode's otherwise
+expect "a cluster with the EBS CSI driver and no Auto Mode gets its provisioner" test "$(FAKE_CRDS=ebs.csi.aws.com e2e_eks_ebs_provisioner shop)" = ebs.csi.aws.com
+expect "an Auto Mode cluster gets Auto Mode's provisioner" test "$(FAKE_CRDS=nodeclasses.eks.amazonaws.com e2e_eks_ebs_provisioner shop)" = ebs.csi.eks.amazonaws.com
+expect "an Auto Mode cluster that also runs the EBS CSI driver keeps Auto Mode's provisioner" \
+  test "$(FAKE_CRDS="nodeclasses.eks.amazonaws.com ebs.csi.aws.com" e2e_eks_ebs_provisioner shop)" = ebs.csi.eks.amazonaws.com
+ebs_auto_unread() { ! FAKE_CRDS=ebs.csi.aws.com FAKE_CRD_FAIL=nodeclasses.eks.amazonaws.com e2e_eks_ebs_provisioner shop >/dev/null; }
+expect "a cluster whose Auto Mode CRD cant be read fails the provisioner pick" ebs_auto_unread
+ebs_csi_unread() { ! FAKE_CRD_FAIL=ebs.csi.aws.com e2e_eks_ebs_provisioner shop >/dev/null; }
+expect "a cluster whose CSIDriver cant be read fails the provisioner pick" ebs_csi_unread
+unset -f kubectl
+
 if ((fails > 0)); then
   say "$fails failed"
   exit 1

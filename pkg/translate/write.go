@@ -182,6 +182,10 @@ func plainYAMLError(err error) string {
 // WriteDecisions takes a directory and the decisions and writes the decisions file in it, with a header saying how to use it
 // every key that looks like a secret is written as its stand-in, by hide, a nil hide hides none
 func WriteDecisions(dir string, ds []Decision, hide *redact.KeyHider) error {
+	// invoking noLinkedDir to refuse a link where the translation goes, its defined below
+	if err := noLinkedDir(dir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
@@ -230,7 +234,30 @@ func WriteDecisions(dir string, ds []Decision, hide *redact.KeyHider) error {
 // a manifest or a patch, which carries the keys to the cluster, is written with os.WriteFile
 func writeText(hide *redact.KeyHider, path string, b []byte) error {
 	// invoking HideBytes to hide the keys, its defined in pkg/redact/keyhider.go
-	return os.WriteFile(path, hide.HideBytes(b), 0o600)
+	return writeFile(path, hide.HideBytes(b))
+}
+
+// noLinkedDir takes the translation's directory and refuses it, or translations/ above it, as a link
+// a shared export could hold either as a link to a directory outside it, which translate would write into
+func noLinkedDir(dir string) error {
+	// checking the translation's directory, then translations/
+	for _, d := range []string{dir, filepath.Dir(dir)} {
+		// checking if its a link, if so its refused, one that doesnt exist yet is made as a directory
+		if fi, err := os.Lstat(d); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s isn't a directory: a translation is written only into directories in the export, so a link here isn't followed", d)
+		}
+	}
+	return nil
+}
+
+// writeFile takes a path in the translation and its contents, and writes it, refusing what's there if it isnt a regular file
+// a shared export could hold a link in the translation, to a file outside it, which writing would overwrite
+func writeFile(path string, b []byte) error {
+	// checking if something that isnt a regular file is there, if so its refused rather than written through
+	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s isn't a regular file: a translation holds only files translate wrote, so a link here isn't followed", path)
+	}
+	return os.WriteFile(path, b, 0o600)
 }
 
 // writeEquivalents takes the overlay's equivalents directory and the equivalents chosen for cloud resources, and writes each to its own file there
@@ -255,7 +282,7 @@ func writeEquivalents(eqDir string, added []*unstructured.Unstructured) ([]strin
 		if err := os.MkdirAll(eqDir, 0o750); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(filepath.Join(eqDir, name), b, 0o600); err != nil {
+		if err := writeFile(filepath.Join(eqDir, name), b); err != nil {
 			return nil, err
 		}
 		res = append(res, equivalentsDir+"/"+name)
@@ -268,6 +295,10 @@ func writeEquivalents(eqDir string, added []*unstructured.Unstructured) ([]strin
 // it refuses a directory that isnt a translation, like the export's own platform set
 func Write(root string, r *Result, resources []string, version string, ri RestoreInfo) error {
 	dir := filepath.Join(root, filepath.FromSlash(r.Dir))
+	// invoking noLinkedDir to refuse a link where the translation goes, its defined above
+	if err := noLinkedDir(dir); err != nil {
+		return err
+	}
 	// checking if the directory exists without a stamp, if so translate didnt write it and leaves it as it is
 	// unless it holds only the decisions file, which a translation that stopped for decisions wrote
 	if entries, err := os.ReadDir(dir); err == nil {
@@ -347,7 +378,7 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 		from = "a cluster on no known cloud"
 	}
 	kHead := fmt.Sprintf("# Written by setdrift translate: this export's generic set, translated from %s for %s.\n# Apply it with kubectl apply --server-side -k %s; README.md says what changed.\n", from, r.To.Name(), r.Dir)
-	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), append([]byte(kHead), kb...), 0o600); err != nil {
+	if err := writeFile(filepath.Join(dir, "kustomization.yaml"), append([]byte(kHead), kb...)); err != nil {
 		return err
 	}
 	st := Stamp{Code: r.Code, ID: r.ID, From: string(r.From), To: string(r.To), TranslatedAt: time.Now().UTC().Format(time.RFC3339), SetDrift: version, Mode: r.Mode}
@@ -359,8 +390,8 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	// a translation without one has no copy, so an old one from an earlier run is removed
 	if r.Profile != nil {
 		st.Profile = &StampProfile{Name: r.Profile.Metadata.Name, SHA256: r.Profile.Hash}
-		// invoking Copy to write the profile beside the stamp, its defined in pkg/targetprofile/targetprofile.go
-		if err := r.Profile.Copy(dir); err != nil {
+		// invoking writeFile to copy the profile beside the stamp exactly as read, its defined above
+		if err := writeFile(filepath.Join(dir, targetprofile.FileName), r.Profile.Raw); err != nil {
 			return err
 		}
 	} else if err := os.Remove(filepath.Join(dir, targetprofile.FileName)); err != nil && !os.IsNotExist(err) {
