@@ -58,6 +58,7 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, objs []*
 	known.Zones, known.ZonesRead = shape.AvailabilityZones, shape.Nodes > 0
 	known.Profile, known.Mode = opts.Profile, opts.Mode
 	known.Ranges = Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
+	known.LBCScheme = shape.LBCScheme
 	known.Components, known.ComponentsKnown, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.ComponentsKnown, shape.WorkloadIdentity, shape.ComponentVersions
 	known.Addons, known.AddonsRead = shape.Addons, shape.AddonsRead
 	known.PodIdentity, known.StorageClasses = shape.PodIdentity, shape.StorageClasses
@@ -211,6 +212,15 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 	sh.MarkedRead = n.GetMarkedRead()
 	// invoking ingressesKnown for whether the capture read every Ingress, its defined below
 	sh.IngressesKnown = ingressesKnown(s)
+	var deploys []map[string]any
+	for _, r := range s.GetResources() {
+		var o map[string]any
+		if r.GetKind() == "Deployment" && json.Unmarshal([]byte(r.GetManifestJson()), &o) == nil {
+			deploys = append(deploys, o)
+		}
+	}
+	// invoking LBCScheme for the Load Balancer Controller's default scheme, its defined in pkg/capability/readers.go
+	sh.LBCScheme = capability.LBCScheme(deploys)
 	for _, r := range s.GetResources() {
 		// invoking schema.ParseGroupVersion for the resource's group, its defined in k8s.io/apimachinery
 		if gv, err := schema.ParseGroupVersion(r.GetApiVersion()); err == nil && ingressKind(gv.Group, r.GetKind()) {

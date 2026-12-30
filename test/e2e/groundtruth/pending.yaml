@@ -5,6 +5,18 @@
 # the families main added before the merge into this branch were added with the owner's OK of 2026-12-29
 # a family leaves it once a case's run reads it, TestGroundTruthPendingUnread in pkg/translate fails while a pending family is read,
 # so the idle timeout defaults lb/aks-bare and lb/eks-classless-default translate left on 2026-12-30
+# the GKE Gateway classes, EKS's legacy provider keys and the exposure-override decision came here from waivers.yaml on 2026-12-30, by the owner's standing direction that a check the harness can't run yet is pending, with a real case before the final release
+# each needs its real case before the final release:
+# - decision/exposure-override, phase 1: the harness takes a target profile first, case.go a profile field and {ns} expanded in profile objects keys as expand.go does for answers
+#   then an AKS azure-load-balancer-internal Service to EKS with a profile Service/{ns}/shop set of aws-load-balancer-scheme internet-facing, keep-source applied reads the ELB scheme internal from AWS, accept-public reads internet-facing
+#   and a within-EKS run with the LBC default scheme unread and a profile that only labels, which asks nothing and builds as the source does
+#   the IngressClass-params-missing branch is cluster-scoped, so no run can apply it, it keeps a kind-only case in pkg/translate
+# - eks/translate/loadBalancer/providerKeys, phase 4 though familyPhase gives /loadBalancer/ 1, its case needs a Gateway or EnvoyProxy applied, which comes only when compare.NamespacedKinds takes them in phase 4
+#   a Gateway controller on the EKS run cluster, Envoy Gateway or istio, and an internal AKS or GKE Gateway on that class to EKS with keep-source
+#   the controller's Service names no class, so the legacy provider reads aws-load-balancer-internal, the ELB reads internal from AWS, and reads.yaml shows providerKeys read
+# - gke/translate/gateway/classes and internalClass, phase 4: compare.NamespacedKinds takes Gateway, the run cluster has the Gateway API on and a proxy-only subnet for the regional internal class
+#   an internal EKS or AKS Gateway on a known class to GKE is written gke-l7-rilb, its forwarding rule's loadBalancingScheme reads INTERNAL_MANAGED from GCP
+#   its public twin is written gke-l7-global-external-managed and reads EXTERNAL_MANAGED, both deleted at the end under the e2e cost rules
 pending:
   - {name: "IN3", phase: "4"}
   - {name: "IN6", phase: "4"}
@@ -215,6 +227,7 @@ pending:
   - {name: "decision/claim-class", phase: "2"}
   - {name: "decision/cloud-resource", phase: "8"}
   - {name: "decision/default-deny", phase: "8"}
+  - {name: "decision/exposure-override", phase: "1"}
   - {name: "decision/identity", phase: "3"}
   - {name: "decision/identity-store", phase: "3"}
   - {name: "decision/identity-trace", phase: "3"}
@@ -264,7 +277,7 @@ pending:
   - {name: "eks/translate/loadBalancer/held/service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses", phase: "1"}
   - {name: "eks/translate/loadBalancer/held/service.beta.kubernetes.io/aws-load-balancer-subnets", phase: "1"}
   - {name: "eks/translate/loadBalancer/mutators/eks.amazonaws.com/nlb", phase: "1"}
-  - {name: "eks/translate/loadBalancer/mutators/service.k8s.aws/nlb", phase: "1"}
+  - {name: "eks/translate/loadBalancer/providerKeys", phase: "4"}
   - {name: "eks/translate/loadBalancer/tls/certificate", phase: "1"}
   - {name: "eks/translate/loadBalancer/tls/ports", phase: "1"}
   - {name: "eks/translate/loadBalancer/types/values/0", phase: "1"}
@@ -372,6 +385,8 @@ pending:
   - {name: "gke/translate/defaultClass/class/provisioner", phase: "2"}
   - {name: "gke/translate/defaultClass/tier", phase: "2"}
   - {name: "gke/translate/diskCache", phase: "2"}
+  - {name: "gke/translate/gateway/classes", phase: "4"}
+  - {name: "gke/translate/gateway/internalClass", phase: "4"}
   - {name: "gke/translate/images/strategy", phase: "8"}
   - {name: "gke/translate/ingress/default", phase: "4"}
   - {name: "gke/translate/loadBalancer/classCounterparts", phase: "1"}
