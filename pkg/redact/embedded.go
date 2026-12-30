@@ -54,12 +54,12 @@ type embeddedFinding struct{ path, why string }
 
 // redactEmbedded takes an object thats not a Secret and drops the secret values found in its fields, replacing each with Placeholder
 // it then adds a SECRET_IN_MANIFEST warning naming where, and how to move the value into a Secret
-// b is what its annotations may still decode
-func redactEmbedded(o *resource.Object, b *budget) {
+// b is what its annotations may still decode, lb what its names may still have judged
+func redactEmbedded(o *resource.Object, b *budget, lb *labelBudget) {
 	// invoking embeddedSecrets to replace the secret values and record each, its defined below
-	all, forms := embeddedSecrets(o, b)
+	all, forms := embeddedSecrets(o, b, lb)
 	// one Labeler for the object, so two secret-looking keys in the findings dont look the same, its defined in label.go
-	var labels Labeler
+	labels := Labeler{budget: lb}
 	// shown lists the first three paths of some found values with why, and how many more there are after that
 	shown := func(found []embeddedFinding) []string {
 		paths := make([]string, 0, min(len(found), 4))
@@ -157,8 +157,8 @@ func notCheckedFinding(o *resource.Object, found []embeddedFinding, hint string)
 // embeddedSecrets takes an object thats not a Secret, replaces the secret values in its fields and records each as a SECRET_VALUE redaction
 // it gives back each value it replaced, its path and why, and nothing for an object thats dropped anyway or in a group in skipGroups
 // and which of $(VAR) and $$ the values it marked as unable to move used
-// b is what its annotations may still decode
-func embeddedSecrets(o *resource.Object, b *budget) ([]embeddedFinding, expandForms) {
+// b is what its annotations may still decode, lb what its names may still have judged
+func embeddedSecrets(o *resource.Object, b *budget, lb *labelBudget) ([]embeddedFinding, expandForms) {
 	group := o.GroupVersionKind().Group
 	// checking if the object will be dropped anyway, if so its left alone
 	if o.Partial {
@@ -222,7 +222,7 @@ func embeddedSecrets(o *resource.Object, b *budget) ([]embeddedFinding, expandFo
 		// checking if its a ConfigMap's binaryData, if so each value is decoded and judged as text
 		if key == "binaryData" {
 			// invoking walkBinary to judge each decoded value, its defined below
-			walkBinary(v, redact)
+			walkBinary(v, lb, redact)
 			continue
 		}
 		// invoking protected and checking if the field holds protected settings, if so every value under it is replaced, its defined below
@@ -231,7 +231,7 @@ func embeddedSecrets(o *resource.Object, b *budget) ([]embeddedFinding, expandFo
 			continue
 		}
 		// invoking walk to replace secret values anywhere under this field, its defined below
-		o.Object[key] = walk(v, key, refs, redact)
+		o.Object[key] = walk(v, key, refs, lb, redact)
 	}
 	// checking if the values were kept, if so invoking markExpands to mark the ones that cant move for using $(VAR) or $$, its defined in moved.go
 	var forms expandForms
@@ -355,7 +355,8 @@ func Scan(obj map[string]any) []Hit {
 	m, _ := deepCopy(obj).(map[string]any)
 	u := &unstructured.Unstructured{Object: m}
 	// one Labeler for the object, so two secret-looking keys dont look the same, its defined in label.go
-	var labels Labeler
+	// it holds the object's budget for judging names, every name judged in the scan takes from it
+	labels := Labeler{budget: newLabelBudget()}
 	// checking if its a Secret, if so each value thats not the placeholder is a hit, as an older tool or a person can have written it, invoking secretHits, its defined in secretscan.go
 	if u.GroupVersionKind().Group == "" && u.GetKind() == "Secret" {
 		return secretHits(obj, &labels)
@@ -365,7 +366,7 @@ func Scan(obj map[string]any) []Hit {
 	// invoking embeddedSecrets on the copy with a full budget, its defined above and newBudget in copies.go, reading its values as the gatekeeper inflates them as the redactor does
 	b := newBudget()
 	b.preview = true
-	found, _ := embeddedSecrets(o, b)
+	found, _ := embeddedSecrets(o, b, labels.budget)
 	for _, f := range found {
 		// invoking PathIn so a key that looks like a secret, or holds one between its dots, isnt shown, its defined in label.go
 		hits = append(hits, Hit{Path: labels.PathIn(obj, f.path), Why: f.why})
@@ -385,7 +386,7 @@ func Scan(obj map[string]any) []Hit {
 			delete(rest.(map[string]any), "annotations")
 			delete(rest.(map[string]any), "managedFields")
 		}
-		walk(deepCopy(rest), "metadata", nil, func(path, why string) {
+		walk(deepCopy(rest), "metadata", nil, labels.budget, func(path, why string) {
 			hits = append(hits, Hit{Path: labels.PathIn(obj, path), Why: why})
 		})
 	}
@@ -413,7 +414,7 @@ func keyHits(root any, labels *Labeler) []Hit {
 				}
 				// invoking secretLabel to check if the key looks like a secret, its defined in label.go
 				// a key of words run together, like previousSnapshotSha256, a snapshot's own field, is a name
-				if secretLabel(k) && !wordsKey.MatchString(k) {
+				if labels.judging().secretLabel(k) && !wordsKey.MatchString(k) {
 					hits = append(hits, Hit{Path: labels.PathIn(root, p), Why: "a key that looks like a credential"})
 				}
 				each(n[k], p)
@@ -433,9 +434,9 @@ func keyHits(root any, labels *Labeler) []Hit {
 // the paths are for showing, a key that looks like a secret is given as its stand-in (Labeler in label.go)
 func Values(v any) (any, []string) {
 	var paths []string
-	var labels Labeler
+	labels := Labeler{budget: newLabelBudget()}
 	// invoking walk with a redact that only records the path, without the leading dot, its defined below
-	v = walk(v, "", nil, func(path, _ string) {
+	v = walk(v, "", nil, labels.budget, func(path, _ string) {
 		paths = append(paths, labels.Path(strings.TrimPrefix(path, ".")))
 	})
 	return v, paths
@@ -445,10 +446,10 @@ func Values(v any) (any, []string) {
 // v itself is not changed, the paths are given as Values gives them
 func ScanValues(v any) []Hit {
 	var hits []Hit
-	var labels Labeler
+	labels := Labeler{budget: newLabelBudget()}
 	// invoking walk on a copy with a redact that only records the path and rule, without the leading dot
 	// invoking PathIn so each key is judged whole, its defined in label.go
-	walk(deepCopy(v), "", nil, func(path, why string) {
+	walk(deepCopy(v), "", nil, labels.budget, func(path, why string) {
 		hits = append(hits, Hit{Path: labels.PathIn(v, strings.TrimPrefix(path, ".")), Why: why})
 	})
 	// invoking nestedSecretHits to find a Secret among the values, like one in a top-level array, its defined in secretscan.go
@@ -565,12 +566,12 @@ func deepCopy(v any) any {
 
 // walk takes a decoded value and its path and gives it back with secret values replaced, calling redact for each one it drops
 // refs are the keys whose values name a secret in this object's API group, from referenceKeys, nil for none
-func walk(v any, path string, refs map[string]bool, redact func(path, why string)) any {
+func walk(v any, path string, refs map[string]bool, b *labelBudget, redact func(path, why string)) any {
 	// checking what kind of value it is, maps go to walkMap, lists are walked item by item, strings are matched
 	switch n := v.(type) {
 	case map[string]any:
 		// invoking walkMap for a map, its defined below
-		return walkMap(n, path, refs, redact)
+		return walkMap(n, path, refs, b, redact)
 	case []any:
 		// going through each list item, labelled by its name when it has one, by its index otherwise
 		for i, item := range n {
@@ -580,7 +581,7 @@ func walk(v any, path string, refs map[string]bool, redact func(path, why string
 			if s, ok := item.(string); ok && i > 0 {
 				if prev, ok := n[i-1].(string); ok && prev != Placeholder && secretFlag(prev) && !strings.HasPrefix(s, "-") && plausibleAssigned(s) {
 					n[i] = Placeholder
-					redact(fmt.Sprintf("%s[%s]", path, label), "a value after the flag "+Label(prev))
+					redact(fmt.Sprintf("%s[%s]", path, label), "a value after the flag "+b.label(prev))
 					continue
 				}
 			}
@@ -589,11 +590,11 @@ func walk(v any, path string, refs map[string]bool, redact func(path, why string
 				// checking if it has a name, if so thats its label in the path
 				// invoking secretLabel to keep the index for a name that looks like a secret itself, walkMap replaces that name in the item too, its defined in label.go
 				// invoking variableItem to keep an admission policy variable's name, a CEL identifier, its defined in known.go
-				if name, ok := m["name"].(string); ok && (!secretLabel(name) || variableItem(path, name)) {
+				if name, ok := m["name"].(string); ok && (!b.secretLabel(name) || variableItem(path, name)) {
 					label = name
 				}
 			}
-			n[i] = walk(item, fmt.Sprintf("%s[%s]", path, label), refs, redact)
+			n[i] = walk(item, fmt.Sprintf("%s[%s]", path, label), refs, b, redact)
 		}
 		return n
 	case string:
@@ -614,7 +615,7 @@ func walk(v any, path string, refs map[string]bool, redact func(path, why string
 
 // walkMap takes a map and its path and gives it back with secret values replaced, its walk for a map
 // a map holding a name and a value, like an env var, is a pair, the name says whether the value is a secret
-func walkMap(n map[string]any, path string, refs map[string]bool, redact func(path, why string)) map[string]any {
+func walkMap(n map[string]any, path string, refs map[string]bool, b *labelBudget, redact func(path, why string)) map[string]any {
 	pair := false
 	// checking if the map has a string name
 	if name, ok := n["name"].(string); ok {
@@ -633,7 +634,7 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 				by = ""
 			}
 			// invoking namedWhy to check the value by pattern, by the name and with no name to go on, its defined below
-			if why, whole := namedWhy(by, "name", val); why != "" {
+			if why, whole := namedWhy(by, "name", val, b); why != "" {
 				// invoking replaced to replace the value whole or where the secret is, its defined below
 				n["value"] = replaced(val, whole)
 				redact(p, why)
@@ -656,7 +657,7 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 		// checking what to do with this entry, anything but a string is walked, a pair's value is already done, any other string is judged by its key
 		switch {
 		case !ok:
-			n[k] = walk(n[k], p, refs, redact)
+			n[k] = walk(n[k], p, refs, b, redact)
 		case k == "value" && pair:
 			// handled with its name above
 		case imageField(path, k):
@@ -675,7 +676,7 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 			}
 		default:
 			// invoking namedWhy to check the value by pattern, by its key and with no name to go on, its defined below
-			if why, whole := namedWhy(k, "key", s); why != "" {
+			if why, whole := namedWhy(k, "key", s, b); why != "" {
 				n[k] = replaced(s, whole)
 				redact(p, why)
 				continue
@@ -693,7 +694,7 @@ func walkMap(n map[string]any, path string, refs map[string]bool, redact func(pa
 // namedWhy takes a name, what kind of name it is, key or name, and the string under it, and tells why the string is a secret, or empty when it isnt one
 // a credential pattern wins, then the name, then the checks that need no name
 // whole says the name made it a secret, so the value goes whole, otherwise only where the secret is
-func namedWhy(name, kind, s string) (why string, whole bool) {
+func namedWhy(name, kind, s string, b *labelBudget) (why string, whole bool) {
 	// invoking namedSecret to check if the name is secret-like and the value could be the secret, its defined in names.go
 	named := namedSecret(name, s)
 	// invoking matchValue to check the credential patterns first, so the finding names the kind of credential, its defined in patterns.go
@@ -703,7 +704,7 @@ func namedWhy(name, kind, s string) (why string, whole bool) {
 	// checking if the name made it a secret
 	if named {
 		// invoking Label so a name that also looks like a secret itself isnt shown, its defined in label.go
-		return "secret-like " + kind + " " + Label(name), true
+		return "secret-like " + kind + " " + b.label(name), true
 	}
 	// checking if its a pointer to a cloud secret manager, if so its not a secret, pointer is defined in names.go
 	if pointer.MatchString(s) {
@@ -780,7 +781,7 @@ func replaced(s string, whole bool) string {
 
 // walkBinary takes a ConfigMap's binaryData and replaces each value that, decoded, holds a credential, a private key in a .pem file for one
 // the patterns never match base64 itself, so each value is decoded first, binary content that isnt text is left alone
-func walkBinary(v any, redact func(path, why string)) {
+func walkBinary(v any, budget *labelBudget, redact func(path, why string)) {
 	m, ok := v.(map[string]any)
 	// checking if binaryData is a map, anything else is left as it is
 	if !ok {
@@ -813,7 +814,7 @@ func walkBinary(v any, redact func(path, why string)) {
 		// checking if nothing matched and its text, if so the name checks inside it run too
 		if why == "" && printable(text) {
 			// invoking namedWhy on the key and the decoded text, its defined above
-			why, _ = namedWhy(k, "key", text)
+			why, _ = namedWhy(k, "key", text, budget)
 		}
 		// checking if the decoded value holds a credential, if so its replaced with the placeholder in base64
 		if why != "" {

@@ -89,9 +89,9 @@ func SHA256(b []byte) string {
 func IsCompressed(b []byte) bool { return bytes.HasPrefix(b, zstdMagic) }
 
 // Compress takes protobuf bytes and gives back their zstd encoding, the form the agent sends and stores
-// one encoder, EncodeAll uses one anyway, the default of one per core allocated about 90 MB a call on an 18-core machine for the same bytes, 20 MB with one
+// one encoder, made for the call: an encoder sets up one match table per CPU unless told otherwise, about 4 MiB each, and EncodeAll only ever uses one
 func Compress(b []byte) ([]byte, error) {
-	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBetterCompression), zstd.WithEncoderConcurrency(1))
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBetterCompression), zstd.WithEncoderConcurrency(1), zstd.WithLowerEncoderMem(true))
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +107,7 @@ func Decompress(b []byte) ([]byte, error) {
 	}
 	defer dec.Close()
 	// reading one byte past the cap, so a body that hits it exactly is told from one that goes over
-	out, err := io.ReadAll(io.LimitReader(dec, MaxDecompressed+1))
+	out, err := readLimited(dec, contentSize(b, MaxDecompressed), MaxDecompressed)
 	if err != nil {
 		return nil, fmt.Errorf("zstd: %w", err)
 	}
@@ -115,6 +115,42 @@ func Decompress(b []byte) ([]byte, error) {
 		return nil, errors.New("zstd: decompressed size is over the limit")
 	}
 	return out, nil
+}
+
+// contentSize gives the size a zstd frame says it decompresses to, at most limit, and 0 when it doesnt say
+// its only a hint for sizing a buffer, the frame can still decode to more or less
+func contentSize(b []byte, limit int) int {
+	var h zstd.Header
+	if h.Decode(b) != nil || !h.HasFCS || h.FrameContentSize > uint64(limit) {
+		return 0
+	}
+	return int(h.FrameContentSize)
+}
+
+// readLimited reads r to its end like io.ReadAll of an io.LimitReader of limit+1 bytes, one past the limit so a stream over it is told from one at it
+// the buffer starts sized for the size hint, like a zstd frame's content size, and never grows past limit+1 and bytes.MinRead, whatever the hint or the stream says
+// so a snapshot is read into one buffer, not one doubled over and over, and a stream that outgrows its hint can't double it past the limit
+func readLimited(r io.Reader, size, limit int) ([]byte, error) {
+	ceiling := limit + 1 + bytes.MinRead
+	// the bytes.MinRead spare lets the end of a stream of the hinted size be found without growing
+	b := make([]byte, 0, min(max(size, 0), limit+1)+bytes.MinRead)
+	r = io.LimitReader(r, int64(limit)+1)
+	for {
+		if len(b) == cap(b) {
+			// growing by doubling, as append does, held to the ceiling, the limited reader never gives more than limit+1
+			grown := make([]byte, len(b), min(2*cap(b), ceiling))
+			copy(grown, b)
+			b = grown
+		}
+		n, err := r.Read(b[len(b):cap(b)])
+		b = b[:len(b)+n]
+		if errors.Is(err, io.EOF) {
+			return b, nil
+		}
+		if err != nil {
+			return b, err
+		}
+	}
 }
 
 // Copyright The SetDrift Authors
