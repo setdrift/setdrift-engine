@@ -9,6 +9,7 @@ import (
 )
 
 // Env is the variable the chart fills with the container's memory limit in bytes, from resourceFieldRef limits.memory
+// a container with no memory limit gets the node's allocatable memory there, so its soft limit is 90% of the node's
 const Env = "MEMORY_LIMIT"
 
 // Set takes getenv, like os.Getenv, and sets the soft limit to 90% of the container's limit, the rest left for what the runtime doesnt count

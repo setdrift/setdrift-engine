@@ -153,7 +153,7 @@ spec:
             failureThreshold: 1
           terminationMessagePolicy: FallbackToLogsOnError
           env:
-            # the container's memory limit in bytes, the gatekeeper holds its Go heap to 90% of it
+            # the container's memory limit in bytes, the gatekeeper holds its Go heap to 90% of it; with no memory limit this is the node's allocatable memory, so the soft limit is 90% of the node's
             - name: MEMORY_LIMIT
               valueFrom:
                 resourceFieldRef:
