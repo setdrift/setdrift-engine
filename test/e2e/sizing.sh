@@ -2,16 +2,21 @@
 # measures the agent and the gatekeeper on the 10k sizing mix on a one-node kind cluster, under each CPU and memory limit given, for free
 #
 #   test/e2e/sizing.sh                        create, measure, delete; the table is printed and written with the raw results to SIZING_LOGS
-#   SIZING_CONFIGS="none@1Gi 500m@1Gi"        the limits, cpu@memory for the agent (or collector) and the gatekeeper alike, none for no CPU limit;
-#                                             cpu@memory@gatekeeper-cpu@gatekeeper-memory sets the gatekeeper's apart
+#   SIZING_CONFIGS="none@2Gi 500m@2Gi"        the limits, cpu@memory for the agent (or collector) and the gatekeeper alike, none for no CPU limit;
+#                                             cpu@memory@gatekeeper-cpu@gatekeeper-memory sets the gatekeeper's apart. The default sweeps the agent's CPU
+#                                             with the gatekeeper at 750m, at 2Gi so the Go soft limit never holds a peak down
 #   SIZING_TOPOLOGY=single                    the agent alone, writing to a directory in its pod, instead of the collector and gatekeeper
 #   SIZING_RUNS=3                             fresh pods and a fresh snapshot this many times per config
-#   SIZING_NAMESPACES=200                     the mix's size, 50 objects a namespace, see sizing/mix.py
+#   SIZING_SET="--set resources.requests.cpu=100m"   more chart settings for every config, like the requests
+#   SIZING_SETTLE=300                         seconds to wait after the last run before reading the pods' settled working set, 0 skips it
+#   SIZING_NAMESPACES=200                     the mix's size, about 50 objects and 22 Pods a namespace, see sizing/mix.py
 #
 # each run restarts the pods, so every peak is of one snapshot alone, then reads from the node: the snapshot's capture time (its UUIDv7's time to the
 # collector's "snapshot" log), the time to "sent", each container's peak RSS (VmHWM), its cgroup's memory.peak, which the limit is held against,
-# and its cgroup's cpu.stat, with nr_throttled and throttled_usec. A sampler reads cpu.stat once a second for the peak rate
-# it stays inside hard ceilings: the kind node gets SIZING_NODE_MEMORY (8g), every container at most 2Gi, the run SIZING_SECONDS (5400)
+# and its cgroup's cpu.stat, with nr_throttled and throttled_usec. A sampler reads cpu.stat and the working set once a second, for the
+# percentiles of CPU and memory
+# it also runs the count command from docs/agent/install.md on the cluster and keeps its answer with each result
+# it stays inside hard ceilings: the kind node gets SIZING_NODE_MEMORY (8g), every container at most 2Gi, the run SIZING_SECONDS (7200)
 # the first OOMKill or snapshot not sent stops the run, nothing is retried with more. Needs docker, kind, kubectl, helm, jq, python3 and go;
 # it touches no cluster but the one it makes
 # shellcheck disable=SC2016 # the jq programs keep their own $ variables in single quotes
@@ -31,7 +36,7 @@ ins=setdrift-ingest
 release=acme
 gk=$release-gatekeeper
 img=setdrift-sizing-e2e
-configs=${SIZING_CONFIGS:-none@1Gi 500m@1Gi 750m@1Gi 1@1Gi 1500m@1Gi}
+configs=${SIZING_CONFIGS:-none@2Gi@none@2Gi 500m@2Gi@750m@2Gi 750m@2Gi@750m@2Gi 1@2Gi@750m@2Gi 1500m@2Gi@750m@2Gi}
 topology=${SIZING_TOPOLOGY:-split}
 runs=${SIZING_RUNS:-3}
 namespaces=${SIZING_NAMESPACES:-200}
@@ -59,7 +64,7 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
-(sleep "${SIZING_SECONDS:-5400}" && kill -TERM $$) </dev/null >/dev/null 2>&1 &
+(sleep "${SIZING_SECONDS:-7200}" && kill -TERM $$) </dev/null >/dev/null 2>&1 &
 watchdog=$!
 disown "$watchdog"
 
@@ -106,7 +111,9 @@ sample_cpu() {
       }
       read -r name dir </tmp/cg-$id
       u=$(awk "\$1 == \"usage_usec\" {print \$2}" $dir/cpu.stat 2>/dev/null)
-      [ -z "$u" ] || echo "$(date +%s.%N) $name $id $u"
+      # the working set, as kubectl top and the kubelet count it: memory.current less inactive file pages
+      ws=$(awk -v c="$(cat $dir/memory.current 2>/dev/null)" "\$1 == \"inactive_file\" {print c - \$2}" $dir/memory.stat 2>/dev/null)
+      [ -z "$u" ] || echo "$(date +%s.%N) $name $id $u ${ws:-0}"
     done >>/tmp/cpu.log
     sleep 1
   done'
@@ -159,7 +166,7 @@ python3 -I "$here/sizing/mix.py" "$namespaces" >"$work/mix.json"
 head -n 1 "$work/mix.json" | k create -f - >/dev/null
 k wait --for=condition=Established crd -l app.kubernetes.io/part-of=shop --timeout=120s >/dev/null
 tail -n 1 "$work/mix.json" | k create -f - >/dev/null
-want=$((2600 * namespaces / 200))
+want=$((22 * namespaces))
 until_ok 900 sh -c "[ \$(kubectl get pods -A --no-headers 2>/dev/null | grep -c Pending) -ge $want ]"
 say "$(k get pods -A --no-headers | grep -c Pending) Pods Pending, as meant"
 
@@ -206,6 +213,11 @@ YAML
 fi
 
 : >"$work/results.jsonl"
+# the docs' count command, as a reader would run it, with SetDrift's own objects and kind's in the cluster too
+install --set resources.limits.memory=1Gi
+k -n $ns scale "deploy/$release" --replicas=0 >/dev/null
+count=$(sed -n '/^skip=/,/wc -l$/p' "$root/docs/agent/install.md" | bash | tr -d ' ')
+say "the docs' count command gives $count"
 sample_cpu
 for limits in $configs; do
   IFS=@ read -r cpu mem gcpu gmem <<<"$limits"
@@ -214,6 +226,8 @@ for limits in $configs; do
   set -- --set resources.limits.memory="$mem" --set gatekeeper.resources.limits.memory="$gmem"
   if [ "$cpu" = none ]; then set -- "$@" --set resources.limits.cpu=null; else set -- "$@" --set resources.limits.cpu="$cpu"; fi
   if [ "$gcpu" = none ]; then set -- "$@" --set gatekeeper.resources.limits.cpu=null; else set -- "$@" --set gatekeeper.resources.limits.cpu="$gcpu"; fi
+  # shellcheck disable=SC2086 # SIZING_SET is helm arguments, split on spaces
+  set -- "$@" ${SIZING_SET:-}
   install "$@"
   for i in $(seq 1 "$runs"); do
     say "limits $limits, run $i of $runs"
@@ -244,14 +258,28 @@ for limits in $configs; do
     g=null
     [ "$topology" != split ] || g=$(stats setdrift-gatekeeper)
     jq -nc --arg limits "$limits" --arg topology "$topology" --argjson run "$i" --argjson t "$t" --argjson a "$a" --argjson g "$g" \
-      --arg from "$from" --arg to "$to" '{limits: $limits, topology: $topology, run: $run, from: ($from | tonumber), to: ($to | tonumber), agent: $a, gatekeeper: $g} + $t' |
+      --arg from "$from" --arg to "$to" --argjson count "$count" \
+      '{limits: $limits, topology: $topology, run: $run, from: ($from | tonumber), to: ($to | tonumber), docsCount: $count, agent: $a, gatekeeper: $g} + $t' |
       tee -a "$work/results.jsonl" >&2
   done
 done
+# the working set once the last snapshot has settled, what the pods hold between snapshots most of each hour
+settle=${SIZING_SETTLE:-300}
+if [ "$settle" -gt 0 ]; then
+  say "waiting ${settle}s for the pods to settle after the last snapshot"
+  sleep "$settle"
+  for c in setdrift-agent setdrift-gatekeeper; do
+    [ "$topology" = split ] || [ "$c" = setdrift-agent ] || continue
+    id=$(k -n $ns get pod "$(pod_of $c)" -o jsonpath='{.status.containerStatuses[0].containerID}')
+    pid=$(docker exec "$node" crictl inspect -o go-template --template '{{.info.pid}}' "${id#containerd://}")
+    docker exec "$node" sh -c "cg=/sys/fs/cgroup\$(cut -d: -f3 /proc/$pid/cgroup); awk -v c=\$(cat \$cg/memory.current) '\$1 == \"inactive_file\" {print c - \$2}' \$cg/memory.stat" |
+      jq -c --arg c "$c" --arg limits "$limits" --argjson s "$settle" '{container: $c, limits: $limits, afterSeconds: $s, workingSetMiB: (. / 1048576 | ceil)}' | tee -a "$work/settled.jsonl" >&2
+  done
+fi
 docker exec "$node" cat /tmp/cpu.log >"$work/cpu.log"
 
 mkdir -p "$logs"
-cp "$work/results.jsonl" "$work/cpu.log" "$logs/" 2>/dev/null || true
+cp "$work/results.jsonl" "$work/cpu.log" "$work/settled.jsonl" "$logs/" 2>/dev/null || true
 python3 -I "$here/sizing/report.py" "$logs/results.jsonl" "$logs/cpu.log" | tee "$logs/table.md"
 say "written to $logs"
 e2e_done=1
