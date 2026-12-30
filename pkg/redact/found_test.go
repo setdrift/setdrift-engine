@@ -278,9 +278,40 @@ func TestFoundEmptyMarkLikeNoMark(t *testing.T) {
 	}
 }
 
-// check that a mark that checks, whole or anchors alone, is never less safe than no mark, every way the value moves and every way its form changes: what the value with no mark blanks is blanked too, unless the mark found the value, which is then gone and the values around it kept
+// shapeCase is a manifest the value V moved into from data.PASSWORD, as a token of a string, and what blanking it with a mark gives
+type shapeCase struct{ name, captured, want string }
+
+// shapeCases are the shapes a value takes in a string once moved, each found by its hash as a token, only its string blanked
+func shapeCases() []shapeCase {
+	in := func(name, s string) shapeCase {
+		b, _ := json.Marshal(map[string]any{"data": map[string]any{"ARGS": s, "color": "teal", "user": "admin"}})
+		return shapeCase{name, string(b), `{"data":{"ARGS":"SETDRIFT_REDACTED","color":"teal","user":"admin"}}`}
+	}
+	return []shapeCase{
+		in("joined to its flag", "--password=V"),
+		in("inside a shell line", "run --user admin --password V"),
+		in("a newline after it", "V\n"),
+		in("in a URL", "postgres://admin:V@db/shop"),
+		in("quoted single", "--password='V'"),
+		in("quoted double", `--password="V"`),
+		in("a quoted shell line", `sh -c 'mysql -u admin -p"V"'`),
+		in("a URL query", "postgres://db/shop?password=V&sslmode=require"),
+		in("a JDBC string", "jdbc:sqlserver://db;password=V;user=admin"),
+		in("a comma list", "V,other"),
+		in("a trailing semicolon", "export PW=V;"),
+		in("in brackets", "[V]"),
+		in("in parentheses", "(V)"),
+		in("a short flag joined", "mysql -uadmin -pV"),
+		in("JSON in a string", `{"db":{"password":"V","port":5432}}`),
+		{"JSON in an annotation", `{"metadata":{"annotations":{"cfg":"{\"password\":\"V\"}"}},"data":{"color":"teal"}}`,
+			`{"metadata":{"annotations":{"cfg":"SETDRIFT_REDACTED"}},"data":{"color":"teal"}}`},
+	}
+}
+
+// check that a mark that checks, whole, anchors alone or empty, and every mark that cant be used, never leaves a value at a path no mark blanks
+// every foundmatrix case, every form change, the drift cases r3 built and every token shape: each path the value with no mark blanks is blanked with the mark too, no exceptions
 func TestFoundMarkedNoLessThanNone(t *testing.T) {
-	key := foundKey(t)
+	key, other := foundKey(t), foundKey(t)
 	cases := foundmatrix.Cases()
 	// the value's form changed, joined to its flag, inside a shell line, a newline after it, the flag renamed too
 	args := []string{"f:args", "i:3"}
@@ -291,10 +322,24 @@ func TestFoundMarkedNoLessThanNone(t *testing.T) {
 		{"the flag renamed, a newline after it", `{"args":["--user","admin","--pass","V\n"]}`},
 		{"inside a shell line", `{"args":["-c","run --user admin --password V"]}`},
 		{"in a URL", `{"args":["--user","admin","--db","postgres://admin:V@db/shop"]}`},
+		{"the flag renamed, quoted", `{"args":["--user","admin","--pass","'V'"],"env":[{"name":"P","value":"V"}]}`},
 		{"removed", `{"args":["--user","admin"]}`},
 	} {
-		cases = append(cases, foundmatrix.Case{Name: c.name, Reported: src, Captured: c.captured, Keys: args, Kept: []string{"--user", "admin"}})
+		cases = append(cases, foundmatrix.Case{Name: c.name, Reported: src, Captured: c.captured, Keys: args})
 	}
+	// the value found by its anchor, and a quoted copy at the path as written, which no mark blanks
+	cases = append(cases,
+		foundmatrix.Case{Name: "the args reordered, a quoted copy where it was", Reported: `{"args":["a","b","--password","V"]}`,
+			Captured: `{"args":["--password","V","b","'V'"]}`, Keys: args},
+		foundmatrix.Case{Name: "the env reordered, a quoted copy where it was", Reported: `{"env":[{"name":"A","value":"x"},{"name":"TOKEN","value":"V"}]}`,
+			Captured: `{"env":[{"name":"TOKEN","value":"V"},{"name":"B","value":"token=\"V\""}]}`, Keys: []string{"f:env", "i:1", "f:value"}},
+		foundmatrix.Case{Name: "a label key renamed, a copy elsewhere", Reported: `{"metadata":{"name":"web","labels":{"api-token":"V"}},"data":{"x":"V"}}`,
+			Captured: `{"metadata":{"name":"web","labels":{"api-key":"pre.V"}},"data":{"x":"V"}}`, Keys: []string{"f:metadata", "f:labels", "f:api-token"}},
+	)
+	for _, sc := range shapeCases() {
+		cases = append(cases, foundmatrix.Case{Name: "moved, " + sc.name, Reported: `{"data":{"PASSWORD":"V","color":"teal"}}`, Captured: sc.captured, Keys: []string{"f:data", "f:PASSWORD"}})
+	}
+	empty, _ := redact.EmptyMark(key)
 	for _, tc := range cases {
 		for kind, val := range foundmatrix.Values() {
 			reported, captured := tc.Manifests(val)
@@ -308,41 +353,55 @@ func TestFoundMarkedNoLessThanNone(t *testing.T) {
 			if _, err := redact.BlankFound(floor, []agentprotocol.ReportedValue{unmarked}, key); err != nil {
 				t.Fatal(err)
 			}
-			states := map[string]agentprotocol.ReportedValue{"whole": marked}
+			type state struct {
+				v   agentprotocol.ReportedValue
+				key []byte
+			}
+			states := map[string]state{"whole": {marked, key}}
 			// the mark the platform makes again from a source it blanked, after the key changed
 			if ao, ok := redact.MarkReported(strings.ReplaceAll(reported, val, redact.Placeholder), marked.Keys, key); ok {
 				x := marked
 				x.Mark = ao
-				states["anchors alone"] = x
+				states["anchors alone"] = state{x, key}
 			}
-			for how, v := range states {
+			e := marked
+			e.Mark = empty
+			states["empty"] = state{e, key}
+			us, err := foundmatrix.Unusables(marked, key, other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, u := range us {
+				states["unusable, "+u.Name] = state{u.Value, u.Key}
+			}
+			for how, st := range states {
 				name := tc.Name + ", " + kind + ", " + how
 				s := foundmatrix.Snapshot(captured)
-				if _, err := redact.BlankFound(s, []agentprotocol.ReportedValue{v}, key); err != nil {
+				if _, err := redact.BlankFound(s, []agentprotocol.ReportedValue{st.v}, st.key); err != nil {
 					t.Fatal(err)
 				}
 				r := s.GetResources()[0]
-				left := strings.Contains(r.GetManifestJson(), val)
-				if left && !strings.Contains(floor.GetResources()[0].GetManifestJson(), val) {
-					t.Errorf("%s: the value is left where no mark blanks it: %s", name, r.GetManifestJson())
-				}
 				got := map[string]bool{}
 				for _, red := range r.GetRedactions() {
 					got[red.GetPath()] = true
 				}
-				superset := true
+				// each path no mark blanks, checked one by one, never the manifest as a whole
 				for _, red := range floor.GetResources()[0].GetRedactions() {
-					superset = superset && got[red.GetPath()]
+					if !got[red.GetPath()] {
+						t.Errorf("%s: %s is blanked with no mark and left with it: %s", name, red.GetPath(), r.GetManifestJson())
+					}
 				}
-				if !superset && (left || len(tc.Unkept(r)) != 0) {
-					t.Errorf("%s: blanks less than no mark without finding the value: %s", name, r.GetManifestJson())
+				for _, p := range foundmatrix.Problems(r, val) {
+					if how == "whole" {
+						t.Errorf("%s: %s: %s", name, p, r.GetManifestJson())
+					}
 				}
 			}
 		}
 	}
 }
 
-// check that a marked value whose form changed is found by its hash as a token of a string, split at = : @ / and whitespace, and only that string is blanked
+// check that a marked value whose form changed is found by its hash as a token of a string, each shape it takes, and only that string is blanked
 func TestFoundMarkedByToken(t *testing.T) {
 	key := foundKey(t)
 	val := "fake-acme-" + "pw1secret"
@@ -351,15 +410,38 @@ func TestFoundMarkedByToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, moved := range []string{"--password=" + val, "run --user admin --password " + val, val + "\\n", "postgres://admin:" + val + "@db/shop"} {
-		s := foundmatrix.Snapshot(`{"data":{"ARGS":"` + moved + `","color":"teal","user":"admin"}}`)
+	for _, sc := range shapeCases() {
+		s := foundmatrix.Snapshot(strings.ReplaceAll(sc.captured, "V", val))
 		f, err := redact.BlankFound(s, []agentprotocol.ReportedValue{v}, key)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := `{"data":{"ARGS":"SETDRIFT_REDACTED","color":"teal","user":"admin"}}`
-		if got := s.GetResources()[0].GetManifestJson(); !sameJSON(t, got, want) || len(f.Fallbacks) != 0 {
-			t.Errorf("got %s %+v, want %s", got, f.Fallbacks, want)
+		if got := s.GetResources()[0].GetManifestJson(); !sameJSON(t, got, sc.want) || len(f.Fallbacks) != 0 {
+			t.Errorf("%s: got %s %+v, want %s", sc.name, got, f.Fallbacks, sc.want)
+		}
+	}
+}
+
+// check that a value holding signs a split cuts at is still found whole: one with ; and , as a part of the narrow split, quoted or not, and one with a space as a leaf of JSON
+func TestFoundMarkedByTokenSigns(t *testing.T) {
+	key := foundKey(t)
+	for _, c := range []struct{ val, in string }{
+		{"fake;acme,pw1", "PW=V"},
+		{"fake;acme,pw1", "--password='V'"},
+		{"fake;acme,pw1", "[V]"},
+		{"fake acme pw1", `{"db":{"password":"V"}}`},
+	} {
+		v, err := foundmatrix.Case{Keys: []string{"f:data", "f:PASSWORD"}}.Report(`{"data":{"PASSWORD":"`+c.val+`","color":"teal"}}`, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(map[string]any{"data": map[string]any{"ARGS": strings.ReplaceAll(c.in, "V", c.val), "color": "teal"}})
+		s := foundmatrix.Snapshot(string(b))
+		if _, err := redact.BlankFound(s, []agentprotocol.ReportedValue{v}, key); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.GetResources()[0].GetManifestJson(); !sameJSON(t, got, `{"data":{"ARGS":"SETDRIFT_REDACTED","color":"teal"}}`) {
+			t.Errorf("%q in %s: got %s", c.val, c.in, got)
 		}
 	}
 }
@@ -588,11 +670,11 @@ func TestFoundFallbacks(t *testing.T) {
 		{"an env item renamed and rotated", `{"env":[{"name":"DB_PASS","value":"pw1"},{"name":"LOG","value":"info"}]}`, `{"env":[{"name":"LOG","value":"info"},{"name":"DATABASE_PASS","value":"pw2"}]}`,
 			[]string{"f:env", "i:0", "f:value"}, `{"env":[{"name":"LOG","value":"SETDRIFT_REDACTED"},{"name":"DATABASE_PASS","value":"pw2"}]}`, "", ""},
 		{"an env item renamed, the value kept", `{"env":[{"name":"DB_PASS","value":"pw1"},{"name":"LOG","value":"info"}]}`, `{"env":[{"name":"LOG","value":"info"},{"name":"DATABASE_PASS","value":"pw1"}]}`,
-			[]string{"f:env", "i:0", "f:value"}, `{"env":[{"name":"LOG","value":"SETDRIFT_REDACTED"},{"name":"DATABASE_PASS","value":"SETDRIFT_REDACTED"}]}`, redact.FallbackAnchorGone, "env"},
+			[]string{"f:env", "i:0", "f:value"}, `{"env":[{"name":"LOG","value":"SETDRIFT_REDACTED"},{"name":"DATABASE_PASS","value":"SETDRIFT_REDACTED"}]}`, "", ""},
 		{"an unnamed item inserted, numbers and bools beside it", `{"items":[{"value":"pw1","weight":5,"on":true}]}`, `{"items":[{"value":"teal","weight":7,"on":false},{"value":"pw1","weight":5,"on":true}]}`,
-			[]string{"f:items", "i:0", "f:value"}, `{"items":[{"on":false,"value":"SETDRIFT_REDACTED","weight":7},{"on":true,"value":"SETDRIFT_REDACTED","weight":5}]}`, redact.FallbackValueChanged, "items"},
+			[]string{"f:items", "i:0", "f:value"}, `{"items":[{"on":false,"value":"SETDRIFT_REDACTED","weight":7},{"on":true,"value":"SETDRIFT_REDACTED","weight":5}]}`, "", ""},
 		{"a sidecar injected before it", `{"containers":[{"name":"web","args":["--password","pw1"]}]}`, `{"containers":[{"name":"istio-proxy","args":["proxy","--password","x"]},{"name":"web","args":["-v","--password","pw1"]}]}`,
-			[]string{"f:containers", "i:0", "f:args", "i:1"}, `{"containers":[{"args":["proxy","--password","x"],"name":"istio-proxy"},{"args":["-v","--password","SETDRIFT_REDACTED"],"name":"web"}]}`, "", ""},
+			[]string{"f:containers", "i:0", "f:args", "i:1"}, `{"containers":[{"args":["proxy","SETDRIFT_REDACTED","x"],"name":"istio-proxy"},{"args":["-v","--password","SETDRIFT_REDACTED"],"name":"web"}]}`, "", ""},
 		{"a template label's stand-in removed", `{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web","` + idKey + `":"pw1"}}}}}`,
 			`{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}}}}}`,
 			[]string{"f:spec", "f:template", "f:metadata", "f:labels", "f:" + idKey}, `{"spec":{"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}}}}}`, redact.FallbackLabelsKept, "spec.template.metadata.labels"},
@@ -637,7 +719,7 @@ func sameJSON(t *testing.T, a, b string) bool {
 	return reflect.DeepEqual(x, y)
 }
 
-// check that a value is marked from the copy it was reported from, and blanks a later copy that drifted where marking the later copy would leave it
+// check that a value is marked from the copy it was reported from, and blanks a later copy that drifted where marking the later copy would leave it, the steps as written blanked too
 func TestFoundMarkedFromSource(t *testing.T) {
 	key := foundKey(t)
 	val := "fake-acme-" + "pw1secret"
@@ -658,7 +740,7 @@ func TestFoundMarkedFromSource(t *testing.T) {
 		if _, err := redact.BlankFound(s, []agentprotocol.ReportedValue{fromSource}, key); err != nil {
 			t.Fatal(err)
 		}
-		if got := s.GetResources()[0].GetManifestJson(); strings.Contains(got, val) || !strings.Contains(got, `"--password"`) {
+		if got := s.GetResources()[0].GetManifestJson(); strings.Contains(got, val) {
 			t.Errorf("marked from the source: %s", got)
 		}
 	}

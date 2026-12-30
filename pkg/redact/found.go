@@ -37,7 +37,7 @@ const MarkKeySize = 32
 
 // why a container was blanked whole, or left, a Fallback's Reason
 const (
-	// FallbackUnmarked is a value with no mark whose steps no longer reach a string
+	// FallbackUnmarked is a value with no mark whose steps no longer reach a string, or a marked value's, the floor a mark is held to
 	FallbackUnmarked = "unmarked-steps-moved"
 	// FallbackAnchorGone is a drifting step whose item is gone, the value found elsewhere or not a string
 	FallbackAnchorGone = "anchor-gone"
@@ -621,14 +621,84 @@ func newSums(root any, m *marker) *sums {
 	return s
 }
 
-// tokens gives back the parts of s split at = : @ / and whitespace, each once, none when s is one part
+// narrowSep and wideSep are where tokens splits a string, the narrow set = : @ / and whitespace, the wide one also quotes, ; & , ? brackets and backticks
+// both are run and every part kept, so a value that holds a sign of the wide set, like ; or ,, still matches whole as a part of the narrow split
+func narrowSep(r rune) bool {
+	return r == '=' || r == ':' || r == '@' || r == '/' || unicode.IsSpace(r)
+}
+
+func wideSep(r rune) bool { return narrowSep(r) || strings.ContainsRune(wideSigns, r) }
+
+const (
+	wideSigns = "'\";&,?[]{}()<>`"
+	// tokenTrim is what a part loses at each end, the quotes and brackets around a value
+	tokenTrim = "'\"[]{}()<>`"
+)
+
+// tokens gives back the parts of s a value can sit in, each once, none when s is one part
+// a part of either split, its quotes and brackets trimmed, so --password='V', ?password=V&sslmode, ;password=V;, V,other, PW=V; and [V] each give V
+// a part joined to a short flag gives what follows the flag too, -pV gives V, and a string that is JSON gives each of its string leaves and their parts, {"password":"V"} gives V
+// a value URL-encoded (V%21), base64-encoded or split across two lines with a backslash is a known limit: its form changed, so no part of the string hashes to it, and the mark falls back to the floor its steps as written give
 func tokens(s string) []string {
-	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '=' || r == ':' || r == '@' || r == '/' || unicode.IsSpace(r) })
-	if len(parts) == 1 && parts[0] == s {
+	var out []string
+	add := func(t string) {
+		if t != "" && t != s {
+			out = append(out, t)
+		}
+	}
+	for _, sep := range []func(rune) bool{narrowSep, wideSep} {
+		for _, p := range strings.FieldsFunc(s, sep) {
+			add(p)
+			t := strings.Trim(p, tokenTrim)
+			add(t)
+			// checking if its a short flag with its value joined, like -pV, if so what follows the flag is a part too, one sign of flag or two
+			if len(t) > 2 && t[0] == '-' && t[1] != '-' {
+				add(t[2:])
+				if len(t) > 3 {
+					add(t[3:])
+				}
+			}
+		}
+	}
+	// invoking jsonLeaves for the strings of a JSON string, its defined below
+	for _, leaf := range jsonLeaves(s) {
+		add(leaf)
+		for _, t := range tokens(leaf) {
+			add(t)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// jsonLeaves gives back the string leaves of s when it is a JSON object or list, none when it isnt
+func jsonLeaves(s string) []string {
+	t := strings.TrimSpace(s)
+	if len(t) < 2 || (t[0] != '{' && t[0] != '[') {
 		return nil
 	}
-	slices.Sort(parts)
-	return slices.Compact(parts)
+	var v any
+	if json.Unmarshal([]byte(t), &v) != nil {
+		return nil
+	}
+	var out []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch c := v.(type) {
+		case map[string]any:
+			for _, k := range sortedKeys(c) {
+				walk(c[k])
+			}
+		case []any:
+			for _, x := range c {
+				walk(x)
+			}
+		case string:
+			out = append(out, c)
+		}
+	}
+	walk(v)
+	return out
 }
 
 // find gives back the steps of every string whose hash is want
@@ -818,15 +888,23 @@ func locate(root any, v agentprotocol.ReportedValue, m *marker, ss *sums) locate
 		}
 	}
 	out.fields = append(out.fields, bySum...)
-	// checking if the mark found no field, if so what the value with no mark blanks is blanked too, a mark is never less safe than none, a value whose form changed matches no hash and no anchor
-	if mark != nil && len(out.fields) == 0 {
+	// what the value with no mark blanks is always blanked too, a mark is never less safe than none: its steps as written are the floor, as BlankReported blanks them
+	// so a neighbor of a found value is kept only where the steps as written dont reach it, the secure floor wins over keeping it
+	if mark != nil {
+		// checking if the mark found no field, if so its form changed or it was removed, and the floor's containers give that reason
+		reason := ""
+		if len(out.fields) == 0 {
+			reason = FallbackMarkNotFound
+		}
 		plain := v
 		plain.Mark = nil
 		// invoking locate with no mark, the steps followed as written
 		none := locate(root, plain, m, ss)
 		out.fields = append(out.fields, none.fields...)
 		for _, w := range none.whole {
-			w.reason = FallbackMarkNotFound
+			if reason != "" {
+				w.reason = reason
+			}
 			out.whole = append(out.whole, w)
 		}
 	}

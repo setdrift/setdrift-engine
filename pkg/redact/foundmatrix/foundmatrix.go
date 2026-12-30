@@ -31,7 +31,7 @@ type Case struct {
 	Reported, Captured string
 	// Keys are the field's steps in Reported, as diff gives them
 	Keys []string
-	// Kept are values that must stay when the value is marked, the ones around it
+	// Kept are values that must stay when the value is marked, the ones around it the steps as written dont reach, a mark never blanks less than no mark
 	Kept []string
 }
 
@@ -39,21 +39,21 @@ type Case struct {
 func Cases() []Case {
 	return []Case{
 		{"an arg inserted before it", `{"args":["--password","V","--color","teal"]}`,
-			`{"args":["--verbose","--password","V","--color","teal"]}`, []string{"f:args", "i:1"}, []string{"--verbose", "--password", "teal"}},
+			`{"args":["--verbose","--password","V","--color","teal"]}`, []string{"f:args", "i:1"}, []string{"--verbose", "teal"}},
 		{"an arg deleted before it", `{"args":["--verbose","--password","V","--color","teal"]}`,
 			`{"args":["--password","V","--color","teal"]}`, []string{"f:args", "i:2"}, []string{"--password", "teal"}},
 		{"the args reordered", `{"args":["--password","V","--color","teal"]}`,
-			`{"args":["--color","teal","--password","V"]}`, []string{"f:args", "i:1"}, []string{"--password", "teal"}},
+			`{"args":["--color","teal","--password","V"]}`, []string{"f:args", "i:1"}, []string{"--password"}},
 		{"the list shrunk past it", `{"args":["--color","teal","--password","V"]}`,
-			`{"args":["--password","V"]}`, []string{"f:args", "i:3"}, []string{"--password"}},
+			`{"args":["--password","V"]}`, []string{"f:args", "i:3"}, nil},
 		{"the value rotated in place", `{"args":["--password","V","--color","teal"]}`,
 			`{"args":["--password","V2","--color","teal"]}`, []string{"f:args", "i:1"}, []string{"--password", "teal"}},
 		{"a named item inserted before it", `{"items":[{"name":"db","value":"V"}]}`,
-			`{"items":[{"name":"color","value":"teal"},{"name":"db","value":"V"}]}`, []string{"f:items", "i:0", "f:value"}, []string{"teal", "db"}},
+			`{"items":[{"name":"color","value":"teal"},{"name":"db","value":"V"}]}`, []string{"f:items", "i:0", "f:value"}, []string{"db"}},
 		{"an unnamed item inserted before it", `{"items":[{"value":"V"}]}`,
 			`{"items":[{"value":"teal"},{"value":"V"}]}`, []string{"f:items", "i:0", "f:value"}, nil},
 		{"an env item inserted before it", `{"env":[{"name":"` + idKey5 + `","value":"V"}]}`,
-			`{"env":[{"name":"` + idKey1 + `","value":"teal"},{"name":"` + idKey5 + `","value":"V"}]}`, []string{"f:env", "n:" + idKey5, "f:value"}, []string{"teal"}},
+			`{"env":[{"name":"` + idKey1 + `","value":"teal"},{"name":"` + idKey5 + `","value":"V"}]}`, []string{"f:env", "n:" + idKey5, "f:value"}, nil},
 		{"a stand-in then an index", `{"spec":{"` + idKey5 + `":["V","x"],"color":"teal"}}`,
 			`{"spec":{"` + idKey1 + `":["teal"],"` + idKey5 + `":["x","V"],"color":"teal"}}`, []string{"f:spec", "f:" + idKey5, "i:0"}, []string{"teal"}},
 		{"a key added before a stand-in", `{"data":{"color":"teal","` + idKey5 + `":"V"}}`,
@@ -61,7 +61,7 @@ func Cases() []Case {
 		{"the value moved to another key", `{"data":{"PASSWORD":"V","color":"teal"}}`,
 			`{"data":{"DB_PASS":"V","color":"teal"}}`, []string{"f:data", "f:PASSWORD"}, []string{"teal"}},
 		{"a key added before a stand-in label key", `{"metadata":{"name":"web","labels":{"app":"web","` + idKey5 + `":"V"}}}`,
-			`{"metadata":{"name":"web","labels":{"app":"web","` + idKey1 + `":"teal","` + idKey5 + `":"V"}}}`, []string{"f:metadata", "f:labels", "f:" + idKey5}, []string{"teal", "web"}},
+			`{"metadata":{"name":"web","labels":{"app":"web","` + idKey1 + `":"teal","` + idKey5 + `":"V"}}}`, []string{"f:metadata", "f:labels", "f:" + idKey5}, []string{"web"}},
 		{"the value moved to another container", `{"spec":{"containers":[{"name":"web","env":[{"name":"DB_PASSWORD","value":"V"},{"name":"COLOR","value":"teal"}]},{"name":"side","env":[{"name":"COLOR","value":"teal"}]}]}}`,
 			`{"spec":{"containers":[{"name":"web","env":[{"name":"COLOR","value":"teal"}]},{"name":"side","env":[{"name":"COLOR","value":"teal"},{"name":"DB_PASSWORD","value":"V"}]}]}}`,
 			[]string{"f:spec", "f:containers", "n:web", "f:env", "n:DB_PASSWORD", "f:value"}, []string{"teal", "web", "side", "DB_PASSWORD"}},
@@ -221,7 +221,7 @@ type Pair struct {
 	Reported, Captured string
 	// Keys are each value's steps in Reported, as diff gives them
 	Keys [2][]string
-	// Blanked is how many fields blanking both blanks, Kept the values that must stay
+	// Blanked is how many fields blanking both blanks, the steps as written of each included, Kept the values that must stay
 	Blanked int
 	Kept    []string
 	// Prior marks the second value from Reported with the first blanked in it already, a stored copy the rewrite blanked before the second was reported
@@ -245,15 +245,15 @@ func Pairs() []Pair {
 		{Name: "two args side by side", Reported: adjacent, Captured: adjacent,
 			Keys: [2][]string{{"f:args", "i:1"}, {"f:args", "i:2"}}, Blanked: 2, Kept: []string{"--a", "--keep", "kept"}},
 		{Name: "two args side by side, an arg inserted before them", Reported: adjacent, Captured: `{"args":["--verbose","--a","<A>","<B>","--keep","kept"]}`,
-			Keys: [2][]string{{"f:args", "i:1"}, {"f:args", "i:2"}}, Blanked: 2, Kept: []string{"--verbose", "--a", "--keep", "kept"}},
+			Keys: [2][]string{{"f:args", "i:1"}, {"f:args", "i:2"}}, Blanked: 3, Kept: []string{"--verbose", "--keep", "kept"}},
 		{Name: "two args side by side, the second marked with the first blanked", Reported: adjacent, Captured: adjacent,
 			Keys: [2][]string{{"f:args", "i:1"}, {"f:args", "i:2"}}, Blanked: 2, Kept: []string{"--a", "--keep", "kept"}, Prior: true},
 		{Name: "two args side by side reversed, an arg inserted", Reported: `{"args":["--f","<B>","<A>","--keep","kept"]}`,
 			Captured: `{"args":["-v","--f","<B>","<A>","--keep","kept"]}`,
-			Keys:     [2][]string{{"f:args", "i:2"}, {"f:args", "i:1"}}, Blanked: 2, Kept: []string{"-v", "--f", "--keep", "kept"}},
+			Keys:     [2][]string{{"f:args", "i:2"}, {"f:args", "i:1"}}, Blanked: 3, Kept: []string{"-v", "--keep", "kept"}},
 		{Name: "two env values, an item inserted before them", Reported: env,
 			Captured: `{"env":[{"name":"TZ","value":"utc"},{"name":"DB","value":"<A>"},{"name":"LOG","value":"info"},{"name":"API","value":"<B>"}]}`,
-			Keys:     [2][]string{{"f:env", "i:0", "f:value"}, {"f:env", "i:2", "f:value"}}, Blanked: 2, Kept: []string{"utc", "info"}},
+			Keys:     [2][]string{{"f:env", "i:0", "f:value"}, {"f:env", "i:2", "f:value"}}, Blanked: 4},
 	}
 }
 
