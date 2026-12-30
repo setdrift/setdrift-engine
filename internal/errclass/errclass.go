@@ -22,7 +22,37 @@ import (
 // Transport takes an error and gives back the class of the network failure in it, other when there is none, and the host it names, empty when none does
 // never a URL's path, query or userinfo, nor a body
 func Transport(err error) (string, string) {
+	// checking if the chain ends, errors.Is and errors.As walk it for good otherwise, invoking Bounded, its defined below
+	if !Bounded(err) {
+		return "other", ""
+	}
 	return class(err), host(err)
+}
+
+// the most of a chain thats walked, how far down it goes and how many errors it holds, past either its taken to have no end, like an error that unwraps to itself
+const (
+	maxDepth = 64
+	maxChain = 10000
+)
+
+// Bounded tells if err's chain, through Unwrap and Errors, is within maxDepth and maxChain, ask it before anything walks a chain
+func Bounded(err error) bool {
+	seen := 0
+	var within func(error, int) bool
+	within = func(e error, depth int) bool {
+		seen++
+		if depth > maxDepth || seen > maxChain {
+			return false
+		}
+		kids, _ := wrapped(e)
+		for _, k := range kids {
+			if !within(k, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	return err == nil || within(err, 0)
 }
 
 // IsTransport tells if err is itself a Go error from the network, a dial's, a lookup's or a certificate's, or a context's deadline, a URL's error is told apart by URL
@@ -67,6 +97,10 @@ func URL(ue *url.Error, describe func(error) (string, bool)) string {
 
 // URLKept is URL with the check ReplaceKept runs on the words kept of what the request's error wraps
 func URLKept(ue *url.Error, describe func(error) (string, bool), check func(string) string) string {
+	// checking if the chain ends, before anything walks it
+	if !Bounded(ue) {
+		return tooDeep(ue)
+	}
 	out := "request"
 	// checking if the method is a plain word, if so it names the request
 	if plainWord.MatchString(ue.Op) {
@@ -115,6 +149,10 @@ func ReplaceKept(err error, describe func(error) (string, bool), check func(stri
 			out = "error (" + typeName(err) + ", its text left out)"
 		}
 	}()
+	// checking if the chain ends, if not the error is named by its type alone
+	if !Bounded(err) {
+		return tooDeep(err)
+	}
 	// invoking requestURLs for the URL each request's error carries, a path alone, like /v1?token=x, is only known by it
 	k := kept{describe: describe, check: check, urls: requestURLs(err, nil)}
 	out, _ = k.form(err)
@@ -127,6 +165,9 @@ type kept struct {
 	check    func(string) string
 	urls     []string
 }
+
+// tooDeep names an error whose chain has no end in sight, by its type alone
+func tooDeep(err error) string { return "error (" + typeName(err) + ", its chain too deep, left out)" }
 
 // form gives one error's text by ReplaceKept's rules, and whether its safe whatever is put around it, a form describe gave or an error's type, which check never reads again
 func (k kept) form(err error) (string, bool) {

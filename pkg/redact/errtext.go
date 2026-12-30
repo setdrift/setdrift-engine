@@ -41,6 +41,10 @@ func ErrorText(err error) string {
 	if err == nil {
 		return ""
 	}
+	// checking if its chain ends, errors.As walks it for good otherwise, invoking errclass.Bounded, its defined in internal/errclass/errclass.go
+	if !errclass.Bounded(err) {
+		return "other"
+	}
 	var d ErrorDescriber
 	// checking if its an error of SetDrift's own that says what it is, if so its own words are used
 	if errors.As(err, &d) {
