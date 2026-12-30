@@ -663,22 +663,60 @@ func judgeInflates(s string, judging *budget) (string, string) {
 	for _, w := range wordsIn(s) {
 		word := s[w[0]:w[1]]
 		need := 0
+		// fresh is what a Reading inflated for the word and the places it charged, kept once the word fits
+		var fresh []keptRead
 		// going over each decoding that fits it, as decodedText tries them, and counting what each that starts like gzip inflates to
 		for _, d := range decoders {
 			// checking if its gzip, without decoding all of it, invoking gzipStart, its defined below
 			if !gzipStart(d.name, word) {
 				continue
 			}
-			raw, ok := d.decode(word)
-			if !ok {
+			limit := max(0, min(judging.bytes-need, maxGunzip)) + 1
+			if judging.read == nil {
+				raw, ok := d.decode(word)
+				if ok {
+					need += gunzipSize(raw, limit)
+				}
 				continue
 			}
-			need += gunzipSize(raw, max(0, min(judging.bytes-need, maxGunzip))+1)
+			// a Reading charges each place a word comes once, and inflates each word once, invoking place and wordKey, theyre defined in reading.go
+			place := judging.read.place(w[0], d.name)
+			if judging.read.charged[place] {
+				continue
+			}
+			in := judging.read.words[wordKey(d.name, word)]
+			if in == nil {
+				raw, ok := d.decode(word)
+				if !ok {
+					continue
+				}
+				// what came out is kept once the word fits, so the looks after this read it without inflating it again
+				in = judging.read.inflate(raw, limit)
+				fresh = append(fresh, keptRead{wordKey(d.name, word), in})
+			}
+			// a word the object had no room for before has none now
+			if in.spent {
+				need += limit
+			} else {
+				need += len(in.out)
+			}
+			fresh = append(fresh, keptRead{key: place})
 		}
 		// checking if it fits, if so its taken from what is left, a word that doesnt fit is replaced and takes nothing, so a shorter one after it can still fit
 		if need <= judging.bytes {
 			judging.bytes -= need
+			for _, f := range fresh {
+				if f.in == nil {
+					judging.read.charged[f.key] = true
+				} else {
+					judging.read.words[f.key] = f.in
+				}
+			}
 			continue
+		}
+		// a Reading has no gatekeeper's reading before it bounding the strings it gets, so a word that doesnt fit takes what is left, and what measuring the next words inflates stays bounded
+		if judging.read != nil {
+			judging.bytes = 0
 		}
 		if why == "" {
 			why = tooLarge
