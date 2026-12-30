@@ -356,6 +356,15 @@ func redactAnnotations(meta any, b *budget, redact func(path, why string), drop 
 		if out, why, ok := decodedSecret(ann[k], maxLayers, b); ok {
 			raw[k] = out
 			redact("metadata.annotations."+k, why)
+			continue
+		}
+		// invoking knownAnnotation and candidateWhy for a random token under a key that says nothing, alone or in a k=v, list, hidden whole, theyre defined in candidate.go
+		// digests, hashes, UUIDs, ULIDs and request ids arent random by randomLooking's rules, so theyre kept
+		if !knownAnnotation(k) {
+			if why := annotationWhy(ann[k]); why != "" {
+				raw[k] = Placeholder
+				redact("metadata.annotations."+k, why)
+			}
 		}
 	}
 }
@@ -625,6 +634,8 @@ func walk(v any, path string, refs map[string]bool, b *labelBudget, redact func(
 		// invoking walkMap for a map, its defined below
 		return walkMap(n, path, refs, b, redact)
 	case []any:
+		// invoking listStrings for the items' strings as they are, for the join across them below, its defined below
+		idx, vals := listStrings(n)
 		// going through each list item, labelled by its name when it has one, by its index otherwise
 		for i, item := range n {
 			label := fmt.Sprint(i)
@@ -648,6 +659,8 @@ func walk(v any, path string, refs map[string]bool, b *labelBudget, redact func(
 			}
 			n[i] = walk(item, fmt.Sprintf("%s[%s]", path, label), refs, b, redact)
 		}
+		// invoking listJoin for a token cut across the list's items, like two env vars of one container, its defined below
+		listJoin(n, idx, vals, path, b, redact)
 		return n
 	case string:
 		// invoking judge and checking if the string is a secret with no name to go on, if so its dropped, its defined in assign.go
@@ -665,9 +678,57 @@ func walk(v any, path string, refs map[string]bool, b *labelBudget, redact func(
 	return v
 }
 
+// listStrings gives the indexes of a list's items that are strings, or name and value pairs like env vars, and the strings, each item's string or value
+func listStrings(n []any) (idx []int, vals []string) {
+	if len(n) < 2 {
+		return nil, nil
+	}
+	for i, item := range n {
+		s, ok := item.(string)
+		if m, isMap := item.(map[string]any); isMap {
+			s, ok = m["value"].(string)
+		}
+		if ok && s != Placeholder && len(s) >= minRunPiece {
+			idx, vals = append(idx, i), append(vals, s)
+		}
+	}
+	return idx, vals
+}
+
+// listJoin takes a list, its strings by listStrings as they were before the walk, and its path and hides, whole, the strings of a token cut across its items (siblingJoin in candidate.go)
+func listJoin(n []any, idx []int, vals []string, path string, b *labelBudget, redact func(path, why string)) {
+	if len(vals) < 2 {
+		return
+	}
+	why, took := siblingJoin(vals)
+	for _, t := range took {
+		i := idx[t]
+		label := fmt.Sprint(i)
+		if m, isMap := n[i].(map[string]any); isMap {
+			if name, ok := m["name"].(string); ok && !b.secretLabel(name) {
+				label = name
+			}
+			if m["value"] != Placeholder {
+				m["value"] = Placeholder
+				redact(fmt.Sprintf("%s[%s].value", path, label), why)
+			}
+			continue
+		}
+		if n[i] != Placeholder {
+			n[i] = Placeholder
+			redact(fmt.Sprintf("%s[%s]", path, label), why)
+		}
+	}
+}
+
 // walkMap takes a map and its path and gives it back with secret values replaced, its walk for a map
 // a map holding a name and a value, like an env var, is a pair, the name says whether the value is a secret
 func walkMap(n map[string]any, path string, refs map[string]bool, b *labelBudget, redact func(path, why string)) map[string]any {
+	// invoking siblingStrings for the string values as they are, for the join across them below, its defined below
+	keys, vals := siblingStrings(n)
+	// inner records the keys whose values were hidden whole for a credential of their own, not a random token, which a join with a sibling doesnt need
+	inner := map[string]bool{}
+	redact = sibling(redact, path, inner)
 	pair := false
 	// checking if the map has a string name
 	if name, ok := n["name"].(string); ok {
@@ -740,7 +801,48 @@ func walkMap(n map[string]any, path string, refs map[string]bool, b *labelBudget
 			}
 		}
 	}
+	// invoking siblingJoin for a token cut across the map's string values as they were, like a ConfigMap's part1 and part2, each value it took is hidden whole, its defined in candidate.go
+	// the values as they were, as one half hidden by itself above leaves the other half to the join
+	if len(inner) > 0 {
+		k2, v2 := keys[:0:0], vals[:0:0]
+		for i, k := range keys {
+			if !inner[k] {
+				k2, v2 = append(k2, k), append(v2, vals[i])
+			}
+		}
+		keys, vals = k2, v2
+	}
+	if len(vals) > 1 {
+		if why, took := siblingJoin(vals); why != "" {
+			for _, i := range took {
+				if n[keys[i]] != Placeholder {
+					n[keys[i]] = Placeholder
+					redact(path+"."+keys[i], why)
+				}
+			}
+		}
+	}
 	return n
+}
+
+// sibling wraps redact to record in inner each key of the map at path hidden for anything but a random token, a credential by itself or a secret-like name
+func sibling(redact func(path, why string), path string, inner map[string]bool) func(path, why string) {
+	return func(p, why string) {
+		if k, ok := strings.CutPrefix(p, path+"."); ok && !strings.Contains(why, "random-looking") {
+			inner[strings.TrimSuffix(k, ".value")] = true
+		}
+		redact(p, why)
+	}
+}
+
+// siblingStrings gives a map's keys whose values are strings not hidden yet, in sorted order, and those strings
+func siblingStrings(n map[string]any) (keys, vals []string) {
+	for _, k := range slices.Sorted(maps.Keys(n)) {
+		if s, ok := n[k].(string); ok && s != Placeholder && len(s) >= minRunPiece {
+			keys, vals = append(keys, k), append(vals, s)
+		}
+	}
+	return keys, vals
 }
 
 // namedWhy takes a name, what kind of name it is, key or name, and the string under it, and tells why the string is a secret, or empty when it isnt one
@@ -767,16 +869,22 @@ func namedWhy(name, kind, s string, b *labelBudget) (why string, whole bool) {
 	if digestName(name) && digestShape(s) {
 		return judgeDecoded(s), false
 	}
-	// invoking judgeRest for the checks that need no name, the patterns already ran, its defined in assign.go
-	if why := judgeRest(s); why != "" {
+	// invoking shortToken for a short random token as the whole value, its defined in entropy.go
+	if shortToken(s) {
+		return "a random-looking value", false
+	}
+	// invoking holdsPayload and judgeRestOf for the checks that need no name, the patterns already ran, theyre defined in payload.go and assign.go
+	payload := holdsPayload(s)
+	if why := judgeRestOf(s, payload); why != "" {
 		return why, false
 	}
-	// checking if it holds a config file, if so each line and key in it is judged as a top-level one is, invoking holdsPayload and payloadSecrets, theyre defined in payload.go
-	if holdsPayload(s) {
+	// checking if it holds a config file, if so each line and key in it is judged as a top-level one is, invoking payloadSecrets, its defined in payload.go
+	if payload {
 		_, why := payloadSecrets(s)
 		return why, false
 	}
-	return "", false
+	// invoking candidateWhy for each candidate in a value with no config file in it, like a token in a line of prose, its defined in candidate.go
+	return candidateWhy(s), false
 }
 
 // digestWords are the last words of a name that says its value is a hash of something, like configHash, podTemplateHash or config-checksum

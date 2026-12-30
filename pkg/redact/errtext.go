@@ -417,7 +417,13 @@ func outside(err error) (string, bool) {
 // a UUID in the text is kept only where errorUUIDs allows one, its defined in identifier.go
 func Scrub(err error) string {
 	// invoking errorPayloads for a word that decodes to a secret or a token cut into pieces, its defined in payload.go
-	return errorUUIDs(errorPayloads(scrubKeys(err)))
+	return errorUUIDs(errorPayloads(rawText(err), scrubKeys(err)))
+}
+
+// rawText is the error's text with nothing made safe, as errclass.ReplaceKept gives it, so an Error method that panics or a chain without end is named by its type alone
+// its only read for the pieces of a token cut into pieces, to hide them in the text made safe, never printed
+func rawText(err error) string {
+	return errclass.ReplaceKept(err, func(error) (string, bool) { return "", false }, func(s string) string { return s })
 }
 
 // scrubKeys is Scrub before errorUUIDs, the words judged as every key judge judges them, so the judges can be held to agree
@@ -428,7 +434,7 @@ func scrubKeys(err error) string {
 // ScrubHiding is Scrub with hide run on the words kept before they're made safe, like a KeyHider's Hide, so a key in them comes out as its stand-in rather than cut by the shapes keptWords takes out
 // what describe gives, an API server's answer or a network error, isnt run through hide, so the caller hides the whole after too
 func ScrubHiding(err error, hide func(string) string) string {
-	return errorUUIDs(errorPayloads(errclass.ReplaceKept(err, outside, func(s string) string { return keptWords(hide(s)) })))
+	return errorUUIDs(errorPayloads(rawText(err), errclass.ReplaceKept(err, outside, func(s string) string { return keptWords(hide(s)) })))
 }
 
 // Copyright The SetDrift Authors

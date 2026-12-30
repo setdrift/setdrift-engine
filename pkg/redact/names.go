@@ -141,7 +141,8 @@ func segments(name string) []string {
 			cur = cur[:0]
 		}
 	}
-	runes := []rune(name)
+	// invoking folded so a name written with letters that look like Latin ones, like pаssword with a Cyrillic а, reads as it looks, its defined in candidate.go
+	runes := []rune(folded(name))
 	// going through the name one rune at a time
 	for i, r := range runes {
 		// checking where a word ends, at a separator or where a lower-case letter is followed by an upper-case one

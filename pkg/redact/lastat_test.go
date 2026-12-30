@@ -63,6 +63,33 @@ func TestURLLastAtKeepsTheRest(t *testing.T) {
 	}
 }
 
+// check that a value holding a password ending at an encoded @ with a host then text and a later @ after it, like an email or a tag, is replaced whole, so its URL never gets a host the value didnt hold
+func TestURLLastAtNoNewHost(t *testing.T) {
+	const pw = "s3cretpwZq9"
+	for _, in := range []string{
+		"DATABASE_URL: postgres://app%3A" + pw + "%40db.acme.io/shop owner ops" + "@acme.io",
+		"url: postgres://app%3A" + pw + "%40db.acme.io/shop?notify=ops" + "@acme.io",
+		"url: postgres://app%3A" + pw + "%40db.acme.io/shop git" + "@github.com:acme/shop.git",
+		"url: postgres://app%3A" + pw + "%40db.acme.io/shop;ghcr.io/acme/shop" + "@sha256:0f3a",
+		"url: postgres://app%3A" + pw + "%40db.acme.io/shop>ops" + "@acme.io",
+		"url: postgres://app%3A" + pw + "%40db.acme.io/shop)ops" + "@acme.io",
+		"url: postgres://app%3A" + pw + "%40db.acme.io\tops" + "@acme.io",
+		"url: postgres://app%3A" + pw + "%40db.acme.io,ops" + "@acme.io",
+		"url: https://u%3A" + pw + "%40git.acme.io/acme/shop.git" + "@v1.2.3",
+		"url: postgres://app%3A" + pw + "%2540db.acme.io/shop owner ops" + "@acme.io",
+		"url: postgres://app%3Az7%40ab'mK2" + "%40db.acme.io/shop",
+	} {
+		out := scrub("name: shop\n" + in + "\ninterval: 5m")
+		if judge(in) == "" || out != Placeholder {
+			t.Errorf("scrub(%q) = %q, want the value replaced whole", in, out)
+		}
+		// checking that scrubbing the output again changes nothing
+		if again := scrub(out); again != out {
+			t.Errorf("scrub(scrub(%q)) = %q, want %q", in, again, out)
+		}
+	}
+}
+
 // check that a URL whose password is the placeholder already, with an email after it, isnt judged a password again
 func TestURLLastAtPlaceholder(t *testing.T) {
 	for _, in := range []string{

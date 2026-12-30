@@ -14,6 +14,8 @@ import (
 const (
 	// minRandomLength is the shortest value judged, shorter ones are too likely to be ordinary words or ids
 	minRandomLength = 20
+	// minShortToken is the shortest whole value judged as a random token, one under minRandomLength needs nearly every character different (random) and no word in it (shortToken)
+	minShortToken = 16
 	// minEntropy is the Shannon entropy per character a value needs, random base62 of 20 characters gives about 4, an English word about 3
 	minEntropy = 3.7
 	// minLongSegment is the length of the longest run between separators a value needs, so dashed and dotted names, made of short words, dont count
@@ -84,7 +86,32 @@ func randomLookingIn(ps *patternSet, v string) bool {
 	}
 	// checking if its a base64url token, where dashes and underscores are part of the token rather than between words
 	// a dashed name like shop-api-6d4cf56db6 or SCRAM-SHA-512 doesnt mix both cases all the way through like a random token does
-	return !strings.HasPrefix(v, "/") && mixedCase(v) && random(longestSegment(v, dottedSeparators))
+	// the mix is measured on that run, so a key before an = , like the request of request=req_<ULID>, doesnt lend it a case
+	seg := longestSegment(v, dottedSeparators)
+	return !strings.HasPrefix(v, "/") && mixedCase(seg) && random(seg)
+}
+
+// shortToken takes a whole value and tells if its a random token of minShortToken to minRandomLength characters, alone, with no word or name in it
+// such a short token is judged only as a whole value, as in free text it reads like an id or a name too often, like NGINXTooMany500s
+func shortToken(v string) bool {
+	if len(v) < minShortToken || len(v) >= minRandomLength || !tokenShape.MatchString(v) || hexOnly.MatchString(v) || v == Placeholder {
+		return false
+	}
+	// invoking nameLike and camelParts, theyre defined in candidate.go and below
+	if strictName(v) || nameLike(v) {
+		return false
+	}
+	// both cases, two of each or more, as few letters as it has can lean either way
+	upper, lower := 0, 0
+	for i := 0; i < len(v); i++ {
+		switch c := v[i]; {
+		case 'A' <= c && c <= 'Z':
+			upper++
+		case 'a' <= c && c <= 'z':
+			lower++
+		}
+	}
+	return upper >= 2 && lower >= 2 && random(v)
 }
 
 // random takes the longest run of a value and tells if its long enough and mixes characters like a random token, with a digit
@@ -92,8 +119,56 @@ func randomLookingIn(ps *patternSet, v string) bool {
 // so is a constant's name, words in capitals joined by underscores, like ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
 func random(seg string) bool {
 	// invoking classes and entropy to check the mix of characters, theyre defined below
-	return len(seg) >= minLongSegment && !constantWords.MatchString(seg) && strings.ContainsAny(seg, "0123456789") && classes(seg) >= 3 && entropy(seg) >= minEntropy
+	// a run under 20 characters holds few enough that its entropy is measured against the most it could have, a random one has nearly every character different
+	// and no run of 7 lower-case letters, which a long word has (letterRun below)
+	want := minEntropy
+	if len(seg) < 20 {
+		// a dashed or underscored id, like GHSA-5p3w-hgjv-f6q3, is an id under 20
+		if letterRun(seg) >= 7 || strings.ContainsAny(seg, "-_") {
+			return false
+		}
+		want = math.Log2(float64(len(seg))) - 0.6
+	}
+	return len(seg) >= minLongSegment && !constantWords.MatchString(seg) && strings.ContainsAny(seg, "0123456789") && classes(seg) >= 3 && entropy(seg) >= want
 }
+
+// letterRun gives the longest run of lower-case letters in s that reads as a word (wordShaped)
+func letterRun(s string) int {
+	best := 0
+	for i := 0; i < len(s); {
+		k := i
+		for k < len(s) && s[k] >= 'a' && s[k] <= 'z' {
+			k++
+		}
+		if k == i {
+			i++
+			continue
+		}
+		if k-i > best && wordShaped(s[i:k]) {
+			best = k - i
+		}
+		i = k
+	}
+	return best
+}
+
+// wordShaped tells if a run of lower-case letters could be a word, a vowel and no four consonants in a row but the clusters words have, like the ngth of length or the stgr of postgres, a random run like iojhvla has one
+func wordShaped(w string) bool {
+	vowel := false
+	for i, run := 0, 0; i < len(w); i++ {
+		if strings.IndexByte("aeiouy", w[i]) >= 0 {
+			vowel, run = true, 0
+			continue
+		}
+		if run++; run >= 4 && !wordClusters[w[i-3:i+1]] {
+			return false
+		}
+	}
+	return vowel
+}
+
+// wordClusters are the runs of four consonants words have
+var wordClusters = map[string]bool{"ngth": true, "stgr": true, "nstr": true, "rstr": true, "mpst": true, "ntst": true, "rtsc": true, "ckst": true, "ngst": true, "tchl": true}
 
 // mixedCase tells if a value has both cases and digits, with between a fifth and four fifths of its letters upper-case, as a random token has
 func mixedCase(v string) bool {
@@ -178,6 +253,18 @@ func entropy(s string) float64 {
 // between its words a name holds capitals and digits, like CPU, V2 and X1, or a version or K8s, a lower-case letter there, like the q of 7Xq, is a token's
 // a word like Token, Secret or Auth says its a credential however its shaped, like MaxRetriesExceededToken9
 func camelParts(s string) (words, name bool) {
+	return camelPartsOf(s, false)
+}
+
+// strictName tells if s is a name by camelParts, its words read as words strictly, so a random token of 32 whose letters fall into runs like Pujbdufk and if by chance isnt taken for one
+// its what the payload judge and a short whole value are judged by, a name there exempts a random-looking value outright
+func strictName(s string) bool {
+	_, name := camelPartsOf(s, true)
+	return name
+}
+
+// camelPartsOf is camelParts, strictly or not (strictName)
+func camelPartsOf(s string, strict bool) (words, name bool) {
 	covered, side, longest, clean := 0, 0, 0, true
 	var gap strings.Builder
 	// going through the words and what lies between them, adding up the letters in words and the longest run of words side by side
@@ -192,12 +279,13 @@ func camelParts(s string) (words, name bool) {
 		for k < len(s) && 'a' <= s[k] && s[k] <= 'z' {
 			k++
 		}
-		// checking if its a word, two lower-case letters or more with a vowel, the capital counts, like the O of Ops
-		if k-j >= 2 && strings.ContainsAny(strings.ToLower(s[i:k]), "aeiouy") {
+		// checking if its a word, two lower-case letters or more with a vowel and no four consonants side by side, the capital counts, like the O of Ops, or a protocol's name without one, like Http or Grpc
+		// strictly, a run with four consonants side by side, like Whzsq, isnt a word (wordShaped), nor a run of two, like the if of a token, a name's two-letter words are In, On and the like (nameGapParts)
+		w := strings.ToLower(s[i:k])
+		if k-j >= 2 && (!strict || k-i >= 3) && (vowelless[w] || strict && wordShaped(w) || !strict && strings.ContainsAny(w, "aeiouy")) {
 			// checking if whats between this word and the last, or the word itself, isnt a name's
 			// the Auth of OAuth names a protocol rather than a credential
-			w := strings.ToLower(s[i:k])
-			if !nameGap(gap.String()) || (credentialWords[w] && !(w == "auth" && strings.HasSuffix(gap.String(), "O"))) {
+			if !nameGap(gap.String(), strict) || (credentialWords[w] && !(w == "auth" && strings.HasSuffix(gap.String(), "O"))) {
 				clean = false
 			}
 			gap.Reset()
@@ -211,17 +299,30 @@ func camelParts(s string) (words, name bool) {
 		side, i = 0, next
 	}
 	words = longest >= 9 && covered*2 >= len(s)
-	return words, words && clean && nameGap(gap.String())
+	// strictly, a name is words for two thirds of it, like oldPodHasNodeP7SAAudience, a random token's words by chance rarely are
+	if strict && covered*3 < len(s)*2 {
+		return words, false
+	}
+	return words, words && clean && nameGap(gap.String(), strict)
 }
 
 // nameGap takes what lies between two words of a name and tells if a name could hold it, capitals and digits, with versions like v1beta2 and rc1, K8s, and short words like In
-func nameGap(gap string) bool {
-	return !strings.ContainsAny(nameGapParts.ReplaceAllString(gap, ""), "abcdefghijklmnopqrstuvwxyz")
+func nameGap(gap string, strict bool) bool {
+	parts := nameGapParts
+	if strict {
+		parts = strictGapParts
+	}
+	return !strings.ContainsAny(parts.ReplaceAllString(gap, ""), "abcdefghijklmnopqrstuvwxyz")
 }
+
+// vowelless are the words a name holds that have no vowel, protocols and formats like http and grpc
+var vowelless = map[string]bool{"http": true, "https": true, "grpc": true, "tcp": true, "dns": true, "tls": true, "ssl": true, "sql": true, "xml": true, "html": true, "css": true, "rpc": true, "cdn": true, "smtp": true, "ldap": true, "ssh": true, "jwt": true, "crd": true, "pvc": true, "cpu": true, "gpu": true, "rbac": true}
 
 var (
 	// nameGapParts matches the parts with lower-case letters a name holds between its words, K8s, versions like v2, beta2 and rc1, and words of two letters like In and On
 	nameGapParts = regexp.MustCompile(`(?i:k8s|v\d+|alpha\d*|beta\d*|rc\d*)|At|By|Go|In|Is|No|Of|On|Or|To|Up`)
+	// strictGapParts are nameGapParts with the two-letter words in either case, as strictly a run of two letters is between words, like the is of isEnabled
+	strictGapParts = regexp.MustCompile(`(?i:k8s|v\d+|alpha\d*|beta\d*|rc\d*|at|by|go|in|is|no|of|on|or|to|up)`)
 	// credentialWords are the words that say a value is a credential, a name joined from words that holds one isnt taken for a name
 	credentialWords = map[string]bool{"token": true, "tokens": true, "secret": true, "secrets": true, "password": true, "passwd": true, "key": true, "keys": true, "auth": true, "credential": true, "credentials": true}
 )
