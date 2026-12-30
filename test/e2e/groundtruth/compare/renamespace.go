@@ -15,11 +15,13 @@ const RunLabel = "setdrift.io/e2e-run"
 
 // NamespacedKinds are the kinds a case may apply, each namespaced, so deleting the run's namespaces deletes everything a run made
 // a kind not listed is refused, a cluster-scoped object would outlive the run and could change what the fixture runs
+// a claim, or a StatefulSet with its claim templates, isnt listed, its volume outlives the namespace on a Retain class,
+// and gt has no fx_* volume record or sweep yet to delete it
 var NamespacedKinds = map[string]bool{
 	"Service": true, "Ingress": true, "ConfigMap": true, "Deployment": true, "Pod": true, "ServiceAccount": true,
 	"BackendConfig": true, "FrontendConfig": true, "ServiceAttachment": true, "ServiceNetworkEndpointGroup": true,
-	"TargetGroupBinding": true, "PersistentVolumeClaim": true, "NetworkPolicy": true, "HorizontalPodAutoscaler": true,
-	"PodDisruptionBudget": true, "StatefulSet": true, "DaemonSet": true, "Job": true, "Role": true, "RoleBinding": true,
+	"TargetGroupBinding": true, "NetworkPolicy": true, "HorizontalPodAutoscaler": true,
+	"PodDisruptionBudget": true, "DaemonSet": true, "Job": true, "Role": true, "RoleBinding": true,
 }
 
 // unsweptIngressKeys are the Ingress settings that make GKE build or use an SSL certificate, which the sweep doesnt list,

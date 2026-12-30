@@ -13,9 +13,9 @@ gt_aws_cluster=${FIXTURE_AWS_CLUSTER:-sd-aws-fixture-eks}
 # gt_aws takes aws arguments and runs them with the fixture's profile, when theres one, and region
 gt_aws() {
   if [[ -n $gt_aws_profile ]]; then
-    aws --profile "$gt_aws_profile" --region "$gt_aws_region" --output json "$@"
+    e2e_deadline aws --profile "$gt_aws_profile" --region "$gt_aws_region" --output json "$@"
   else
-    aws --region "$gt_aws_region" --output json "$@"
+    e2e_deadline aws --region "$gt_aws_region" --output json "$@"
   fi
 }
 

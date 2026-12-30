@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeKubectl answers a namespace list with a namespace of the run and one outside it, fails every call when KUBECTL_FAIL is set,
@@ -50,6 +51,7 @@ printf '%s\n' "$body" >"$o"
 // fakeGcloud fails every call, like a list the account cant read
 const fakeGcloud = `#!/bin/bash
 echo "gcloud $*" >>"$FAKE_LOG"
+` + fakeHang + `
 echo "ERROR: (gcloud.compute.url-maps.list) PERMISSION_DENIED" >&2
 exit 1
 `
@@ -57,8 +59,19 @@ exit 1
 // fakeAz logs and fails every call, so a test can see the Azure guard refused before it asked Azure anything
 const fakeAz = `#!/bin/bash
 echo "az $*" >>"$FAKE_LOG"
+` + fakeHang + `
 exit 1
 `
+
+// fakeAws logs and fails every call
+const fakeAws = `#!/bin/bash
+echo "aws $*" >>"$FAKE_LOG"
+` + fakeHang + `
+exit 1
+`
+
+// fakeHang makes a fake cloud CLI hang when FAKE_HANG is set, with a child that hangs too, as a CLI's helper would
+const fakeHang = `if [[ -n ${FAKE_HANG:-} ]]; then sleep 300 & sleep 300; fi`
 
 // runLib takes a bash body and the environment, sources e2e-lib.sh and the suite's lib files with fakes first on PATH, and gives back the output, the exit code and the fakes' log
 func runLib(t *testing.T, body string, env ...string) (string, int, string) {
@@ -77,7 +90,7 @@ func runLib(t *testing.T, body string, env ...string) (string, int, string) {
 	if err := os.MkdirAll(bin, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	for name, src := range map[string]string{"kubectl": fakeKubectl, "gcloud": fakeGcloud, "curl": fakeCurl, "az": fakeAz} {
+	for name, src := range map[string]string{"kubectl": fakeKubectl, "gcloud": fakeGcloud, "curl": fakeCurl, "az": fakeAz, "aws": fakeAws} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(src), 0o700); err != nil { //#nosec G306 -- a fake the test runs
 			t.Fatal(err)
 		}
@@ -118,6 +131,17 @@ func runLib(t *testing.T, body string, env ...string) (string, int, string) {
 	}
 	b, _ := os.ReadFile(log) //#nosec G304 -- the test's own log
 	return string(out), code, string(b)
+}
+
+// check that a hung cloud call of each probe is cut by its deadline and fails, so a hung call never holds the run
+func TestProbeCallsHaveADeadline(t *testing.T) {
+	for _, call := range []string{"gt_aws ec2 describe-vpcs", "gt_aws_profile=shop gt_aws ec2 describe-vpcs", "FIXTURE_GCP_PROJECT=shop gt_gcp_project=shop gt_gcloud compute forwarding-rules list", "gt_az network lb list"} {
+		start := time.Now()
+		out, _, _ := runLib(t, call+` && echo ANSWERED || echo CUT`, "FAKE_HANG=1", "E2E_CLI_DEADLINE=2")
+		if !strings.Contains(out, "CUT") || !strings.Contains(out, "took over 2s and was stopped") || time.Since(start) > 30*time.Second {
+			t.Errorf("%s wasnt cut by its deadline in %s:\n%s", call, time.Since(start), out)
+		}
+	}
 }
 
 // check that a namespace list that cant be read fails the cleanup loudly, never reads as clean
