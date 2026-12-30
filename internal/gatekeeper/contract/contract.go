@@ -22,7 +22,7 @@ import (
 )
 
 // ContractVersion names this contract, it changes whenever a rule or a limit does
-const ContractVersion = 13
+const ContractVersion = 14
 
 // the limits, fixed
 const (
@@ -170,13 +170,14 @@ func Check(body []byte, now time.Time) (*snapshotv1alpha1.Snapshot, *Violation) 
 	if v := checkEnvelope(s, now); v != nil {
 		return nil, v
 	}
-	// one checker for the snapshot, its strings outside the manifests share one inflate budget and each manifest gets its own, invoking newChecker, its defined in budget.go
+	// one checker for the snapshot, its strings outside the manifests share one inflate budget, each manifest gets its own, and the manifests share MaxSnapshotInflate, invoking newChecker, its defined in budget.go
 	c := newChecker()
 	c.deadline = time.Now().Add(checkTime)
 	// going over every field of the message tree: no unknown field, no long string, no credential shape
 	if v := c.walkMessage(s.ProtoReflect(), "snapshot"); v != nil {
 		return nil, v
 	}
+	c.total = MaxSnapshotInflate
 	for i, r := range s.GetResources() {
 		c.fresh()
 		if v := c.checkObject(r); v != nil {
@@ -294,7 +295,7 @@ func (c *checker) found(s, path string) *Violation {
 	switch rule := c.detect(s); rule {
 	case "":
 		return nil
-	case ruleInflate, ruleIncomplete:
+	case ruleInflate, ruleDeep:
 		return &Violation{rule, path}
 	default:
 		return &Violation{"credential:" + rule, path}
@@ -451,7 +452,7 @@ func Describe() map[string]any {
 		"limits": map[string]any{"compressedBytes": MaxCompressed, "decompressedBytes": MaxDecompressed, "objects": MaxObjects,
 			"manifestBytes": MaxManifest, "stringBytes": MaxString, "manifestDepth": MaxDepth, "captureSkew": MaxSkew.String(),
 			"urlMatchesPassedOver": maxPassedOver, "urlMatchPassedOverBytes": maxPassedLen,
-			"inflateBytesPerManifest": MaxInflate, "encodedLayers": maxPeel, "encodedRunsPerString": maxRuns, "cutStreamTextBytes": minCut, "checkTime": MaxCheckTime.String()},
+			"inflateBytesPerManifest": MaxInflate, "inflateBytesPerSnapshot": MaxSnapshotInflate, "encodedLayers": maxPeel, "encodedRunLength": minRun, "checkTime": MaxCheckTime.String()},
 		"deniedKinds":        []string{"v1 Secret"},
 		"metadataFields":     keys(metadataFields),
 		"removedAnnotations": removedAnnotations,

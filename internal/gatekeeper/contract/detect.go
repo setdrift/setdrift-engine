@@ -4,7 +4,6 @@
 package contract
 
 import (
-	"encoding/base64"
 	"math"
 	"net/url"
 	"regexp"
@@ -298,18 +297,12 @@ func drivePath(user, password string) bool {
 // only a number, a word before a slash, like the s3cret of deploy:s3cret/pass@, is a password, the slash can be escaped or encoded as slash lists, like 8443%2Facme
 var portPath = regexp.MustCompile(`^\d{1,5}(?:` + slash + `|[?#])`)
 
-// encoded finds a run long enough to be base64 of something worth decoding
-var encoded = regexp.MustCompile(`[A-Za-z0-9+/]{40,}={0,2}`)
-
-// maxRuns is the most base64 runs looked under in one string, the collector decodes as many, its maxEncodedWords
-const maxRuns = 256
-
 // Detect is detect for the gatekeeper's own texts, like an error from ingest it is about to log
 func Detect(s string) string { return detect(s) }
 
 // detect takes one string and gives back the rule code of the first credential shape in it, empty when theres none
-// it looks at the string as it is and at what base64 inside it holds, compressed or not, up to maxPeel layers, like wrangler's base64 of gzip of an object
-// it has MaxInflate to inflate, and gives back inflate-limit when thats not enough, or inflate-incomplete for a stream cut short, as what wasnt inflated could hold anything
+// it looks at the string as it is and at what each encoded piece of it holds, base64, base32 or hex, compressed or not, up to maxPeel layers, like wrangler's base64 of gzip of an object
+// it has MaxInflate to inflate, and gives back inflate-limit when thats not enough, as what wasnt inflated could hold anything, and encoded-too-deep for a value still encoded past maxPeel layers
 func detect(s string) string {
 	// invoking newChecker for a checker of its own, its defined in budget.go
 	return newChecker().detect(s)
@@ -318,7 +311,7 @@ func detect(s string) string {
 // detect is detect with what the checker has left to inflate, a manifest's strings share it
 func (c *checker) detect(s string) string {
 	rule := c.detectIn(s, maxPeel)
-	// checking if the inflate budget ran out or a stream was cut short, if so the string wasnt all looked at
+	// checking if the inflate budget ran out, if so the string wasnt all looked at
 	if rule := c.stopped(); rule != "" {
 		return rule
 	}
@@ -334,29 +327,30 @@ func (c *checker) detectIn(s string, layers int) string {
 	if rule := detectPlain(s); rule != "" {
 		return rule
 	}
-	// checking if theres a layer left to look under
-	if layers <= 0 {
-		return ""
-	}
-	// going over each base64-looking run, decoding it and looking once more, like a key in a ConfigMap's binaryData
-	for _, run := range encoded.FindAllString(s, maxRuns) {
-		raw, err := base64.StdEncoding.DecodeString(run)
-		if err != nil {
-			raw, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(run, "="))
-		}
-		if err != nil {
-			continue
-		}
-		// checking if its compressed, if so whats inflated is looked at, invoking unpack, its defined in budget.go
-		if text, ok := c.unpack(raw); ok {
-			raw = text
-		}
-		// checking if the budget ran out or a stream was cut short, if so theres no use looking further
-		if c.stopped() != "" {
-			return ""
-		}
-		if rule := c.detectIn(string(raw), layers-1); rule != "" {
-			return rule
+	// going over each encoded piece, decoding it and looking once more, at the bytes it decodes to and at what they inflate to, like a key in a ConfigMap's binaryData
+	// invoking pieces and decodings, theyre defined in budget.go
+	for _, p := range pieces(s) {
+		for _, raw := range decodings(p.text) {
+			// checking if theres no layer left, if so a piece still encoded stops the check, invoking deep, its defined in budget.go
+			if layers <= 0 {
+				if rule := c.deep(raw); rule != "" {
+					return rule
+				}
+			} else {
+				if rule := c.detectIn(string(raw), layers-1); rule != "" {
+					return rule
+				}
+				// checking if its compressed, if so whats inflated is looked at too, invoking unpack, its defined in budget.go
+				if out, ok := c.unpack(raw); ok {
+					if rule := c.detectIn(string(out), layers-1); rule != "" {
+						return rule
+					}
+				}
+			}
+			// checking if the budget ran out, if so theres no use looking further
+			if c.stopped() != "" {
+				return ""
+			}
 		}
 	}
 	return ""

@@ -1,5 +1,6 @@
-// what one check may spend: the bytes a manifest's strings may inflate and how long a snapshot's check may take
-// a string can be base64 of gzip of more base64, so a small manifest could make the check inflate gigabytes, each manifest shares one budget for all of its strings
+// what one check may spend: the bytes the strings of a manifest and of the whole snapshot may inflate, and how long a snapshot's check may take
+// a string can be base64 of gzip of more base64, so a small manifest could make the check inflate gigabytes, each manifest has one budget for all of its strings and the manifests share one for the snapshot
+// the budgets are bytes, not time, so the same snapshot always passes or stops the same way, and the collector reads each value as this does and replaces what wouldnt fit, see pkg/redact/preview.go
 // running out is a violation, what wasnt inflated or checked could hold anything, so the snapshot isnt forwarded
 
 package contract
@@ -9,11 +10,13 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"encoding/base32"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -24,21 +27,26 @@ import (
 )
 
 const (
-	// maxPeel is how many layers of base64, each compressed or not, detect and secretCopy look under
+	// maxPeel is how many layers of base64, base32 or hex, each compressed or not, detect and secretCopy look under, a value still encoded past them stops the snapshot
 	maxPeel = 4
 	// MaxInflate is the most bytes one manifest's strings may inflate, over every layer and every string, and the same for all the strings outside the manifests
-	// the collector decodes at most half this for one object's annotations, so what it judged and kept is never past it
+	// the collector inflates at most half this for one object, so what it judged and kept is never past it
 	MaxInflate = 8 << 20
-	// MaxCheckTime is the longest checking one snapshot may take
-	MaxCheckTime = 2 * time.Minute
+	// MaxSnapshotInflate is the most bytes the strings of all the manifests of one snapshot may inflate together
+	// checking text runs at about 5 MB a second on one core, so this and MaxDecompressed bound the check to well under MaxCheckTime at the chart's CPU request
+	// the collector inflates at most half this for all the objects of a snapshot, and replaces each value past it
+	MaxSnapshotInflate = 32 << 20
+	// MaxCheckTime is the longest checking one snapshot may take, a backstop far past what the byte budgets allow, they decide whether a snapshot passes
+	// its under the agent's send timeout, 10 minutes, so a check that ran this long still answers the agent
+	MaxCheckTime = 5 * time.Minute
 )
 
 // the rule codes for running out
 const (
-	// ruleInflate is a string that would inflate past what its manifest has left
+	// ruleInflate is a string that would inflate past what its manifest or the snapshot has left
 	ruleInflate = "inflate-limit"
-	// ruleIncomplete is a compressed string cut short, only its first part could be inflated and checked
-	ruleIncomplete = "inflate-incomplete"
+	// ruleDeep is a value still encoded after maxPeel layers were taken off, what is under it wasnt looked at
+	ruleDeep = "encoded-too-deep"
 	// ruleSlow is a check that ran past MaxCheckTime
 	ruleSlow = "check-too-slow"
 )
@@ -48,12 +56,12 @@ var checkTime = MaxCheckTime
 
 // checker is what one check has left: the bytes the strings being checked may still inflate and when the check must end
 type checker struct {
-	// inflate is the bytes left, reset for each manifest
+	// inflate is the bytes left for the manifest being checked, reset for each manifest
 	inflate int
+	// total is the bytes left for the snapshot's manifests together, it has no limit until the first manifest
+	total int
 	// over is set once a string would have inflated past what was left
 	over bool
-	// cut is set once a compressed string ended before its stream did
-	cut bool
 	// deadline is when the check must end, zero for a check of one string
 	deadline time.Time
 	// ticks counts the strings checked, the clock is read every 64
@@ -61,20 +69,17 @@ type checker struct {
 }
 
 // newChecker gives back a checker with a full budget and no deadline
-func newChecker() *checker { return &checker{inflate: MaxInflate} }
+func newChecker() *checker { return &checker{inflate: MaxInflate, total: math.MaxInt} }
 
-// fresh gives the checker a full budget again, for the next manifest
+// fresh gives the checker a full budget again, for the next manifest, what the snapshot has left stays as it is
 func (c *checker) fresh() {
-	c.inflate, c.over, c.cut = MaxInflate, false, false
+	c.inflate, c.over = MaxInflate, false
 }
 
-// stopped gives back the rule for what stopped the check of a string, the budget ran out or a stream was cut short, empty when neither did
+// stopped gives back the rule for what stopped the check of a string, the budget ran out, empty when it didnt
 func (c *checker) stopped() string {
-	switch {
-	case c.over:
+	if c.over {
 		return ruleInflate
-	case c.cut:
-		return ruleIncomplete
 	}
 	return ""
 }
@@ -85,97 +90,265 @@ func (c *checker) late() bool {
 	return !c.deadline.IsZero() && c.ticks%64 == 0 && time.Now().After(c.deadline)
 }
 
-// minCut is the least a stream with a weak start, zlib's header or raw deflate with none, must inflate to before its cut counts, as random bytes start either often
-// a cut stream counts only when its input ran out, what came out reads as text and its bytes are varied, so random bytes, which almost always fail on a bad code first, dont
-// and neither do the bytes under a run of one letter or a few, like XXXX or abab, which can read as deflate that runs on to their end
-// the collector's rule is the same
-const minCut = 16
-
-// varied tells if bytes are as varied as compressed ones are, at least half of them, up to 256 of them, different, the bytes under a run of a few letters repeat
-func varied(b []byte) bool {
-	var seen [256]bool
-	n := 0
-	for _, c := range b {
-		if !seen[c] {
-			seen[c] = true
-			n++
-		}
-	}
-	return 2*n >= min(len(b), 256)
-}
-
-// unpack takes bytes and, when theyre compressed, gzip, zlib, zstd or raw deflate, gives them back inflated, taking what it inflates from the checker's budget
-// gzip and zstd are told by their magic numbers, once one matched any error from the decoder means the stream couldnt be inflated in full, so it sets over or cut
-// zlib's two-byte header random bytes can have, and raw deflate has none, so its tried only on bytes that arent text, and either counts as cut by minCut's rule, and raw deflate is kept only when it ends cleanly and reads as text
-// a stream that would inflate past what is left gives false and sets over, one cut short gives false and sets cut, as only its first part could be checked
+// unpack takes bytes and, when theyre compressed, gzip, zlib, zstd or raw deflate, gives them back inflated, taking what it inflates from the checker's budgets
+// gzip and zstd are told by their magic numbers and zlib by its header, raw deflate has none, so its tried on any bytes that arent text
+// a stream that ends early or holds a bad code gives back what came out before it did, which is looked at like the rest, text or not, nothing past that point can be read
+// false means nothing came out, or the stream would inflate past what is left, which sets over
 // the collector's unpack has the same rules, so what it keeps never stops the gatekeeper
 func (c *checker) unpack(b []byte) ([]byte, bool) {
+	s := c.stream(b)
+	return s.out, len(s.out) > 0
+}
+
+// inflated is what stream got from some bytes: what came out, whether they started like gzip or zstd, and whether the stream ended cleanly at their end
+type inflated struct {
+	out           []byte
+	strong, whole bool
+}
+
+// stream is unpack, telling too how the bytes started and whether the stream ended cleanly at their end, a stream that did is compressed beyond doubt
+func (c *checker) stream(b []byte) inflated {
+	left := min(c.inflate, c.total)
 	var r io.Reader
-	// strong is a stream told by its magic number, raw is deflate with no header
-	strong, raw := false, false
+	in := bytes.NewReader(b)
+	var s inflated
 	// checking how it starts
 	switch {
 	case len(b) >= 2 && b[0] == 0x1f && b[1] == 0x8b:
-		g, err := gzip.NewReader(bytes.NewReader(b))
+		g, err := gzip.NewReader(in)
 		// checking if the rest of its header is gzip's, if not its other bytes that start the same
 		if err != nil {
-			return nil, false
+			return s
 		}
-		r, strong = g, true
+		r, s.strong = g, true
 	case len(b) >= 4 && b[0] == 0x28 && b[1] == 0xb5 && b[2] == 0x2f && b[3] == 0xfd:
-		z, err := zstd.NewReader(bytes.NewReader(b), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(max(c.inflate, 1))))
-		// checking if the decoder refused it already, if so it couldnt be inflated, invoking overflow, its defined below
+		s.strong = true
+		z, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(max(left, 1))))
+		// checking if the decoder refused it already, invoking overflow, its defined below
 		if err != nil {
-			if overflow(err) {
-				c.over = true
-			} else {
-				c.cut = true
-			}
-			return nil, false
+			c.over = c.over || overflow(err)
+			return s
 		}
 		defer z.Close()
-		r, strong = z, true
+		r = z
 	case len(b) >= 2 && b[0]&0x0f == 8 && (uint16(b[0])<<8|uint16(b[1]))%31 == 0:
-		z, err := zlib.NewReader(bytes.NewReader(b))
+		z, err := zlib.NewReader(in)
 		if err != nil {
-			return nil, false
+			return s
 		}
 		r = z
 	case len(b) >= 2 && !readable(b):
-		r, raw = flate.NewReader(bytes.NewReader(b)), true
+		r = flate.NewReader(in)
 	default:
-		return nil, false
+		return s
 	}
 	// reading one byte past what is left, so a stream that runs past it is told from one that ends at it
-	out, err := io.ReadAll(io.LimitReader(r, int64(c.inflate)+1))
-	if len(out) > c.inflate {
+	out, err := io.ReadAll(io.LimitReader(r, int64(left)+1))
+	// checking if it ran past what is left, or zstd said it would, if so it couldnt all be looked at
+	if len(out) > left || (err != nil && overflow(err)) {
 		c.over = true
-		return nil, false
-	}
-	if err != nil {
-		switch {
-		// checking if its gzip or zstd, if so any error means it wasnt inflated in full, invoking overflow, its defined below
-		case strong && overflow(err):
-			c.over = true
-		case strong:
-			c.cut = true
-		// checking if its input ran out with text already out and its bytes are as varied as compressed ones, if so its a weak stream cut short, invoking readable and varied, theyre defined below
-		case errors.Is(err, io.ErrUnexpectedEOF) && len(out) >= minCut && readable(out) && varied(b):
-			c.cut = true
-		}
-		return nil, false
-	}
-	// checking if raw deflate ended cleanly in something other than text, if so its taken for bytes that arent compressed
-	if raw && (len(out) == 0 || !readable(out)) {
-		return nil, false
+		return inflated{strong: s.strong}
 	}
 	c.inflate -= len(out)
-	return out, true
+	c.total -= len(out)
+	s.out, s.whole = out, err == nil && in.Len() == 0
+	return s
 }
 
 // overflow tells if a decoder's error is zstd saying the stream needs more memory or would inflate past its limit
 func overflow(err error) bool {
 	return errors.Is(err, zstd.ErrDecoderSizeExceeded) || errors.Is(err, zstd.ErrWindowSizeExceeded) || errors.Is(err, zstd.ErrFrameSizeExceeded)
+}
+
+// piece is a stretch of a string that can be encoded: a run of base64 characters, or a block of lines wrapped at one width, its text with the line breaks and indentation taken out
+type piece struct {
+	start, end int
+	text       string
+}
+
+// minRun is the shortest run of base64 characters thats decoded, as the collector reads it
+const minRun = 40
+
+// pieces finds the stretches of s that can be encoded: each block of wrapped lines, and each run of at least minRun base64 characters, with up to two = after, outside the blocks
+// a block is two or more lines of base64 characters alone, all as long as the first, 16 or more, but the last, which can be shorter and end in =, like base64 wrapped at 64 or 76 columns inside an indented YAML block
+// a block is read joined, so a value split across a line break is read whole, and its lines are read alone too when their width isnt a multiple of 4, as they can be values of their own
+// there is no limit on how many, each is decoded once, so the work grows with the string and what is inflated, which the budgets bound
+// the collector finds the same pieces, see piecesIn in pkg/redact/preview.go
+func pieces(s string) []piece {
+	var out []piece
+	// blocks are found first, a run inside one is taken alone only when the block's width isnt a multiple of 4
+	blocks := wrappedBlocks(s)
+	next := 0
+	for i := 0; i < len(s); {
+		// checking if a block starts here, if so its added, and the runs inside it skipped unless theyre to be read alone
+		if next < len(blocks) && i >= blocks[next].start {
+			b := blocks[next]
+			out = append(out, b.piece)
+			next++
+			if !b.alone {
+				i = max(i, b.end)
+				continue
+			}
+		}
+		if !runByte(s[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(s) && runByte(s[j]) {
+			j++
+		}
+		// checking if its long enough, if so the padding after it is part of it
+		if j-i >= minRun {
+			end := j
+			for end < len(s) && end-j < 2 && s[end] == '=' {
+				end++
+			}
+			out = append(out, piece{i, end, s[i:end]})
+			j = end
+		}
+		i = j
+	}
+	return out
+}
+
+// block is one block of wrapped lines, alone says its lines are read on their own too
+type block struct {
+	piece
+	alone bool
+}
+
+// wrappedBlocks finds the blocks of wrapped lines in s, in order, as pieces describes them
+func wrappedBlocks(s string) []block {
+	var out []block
+	// lines are the lines that are base64 characters alone, as their start, end and whether they end in =
+	type line struct {
+		start, end int
+		padded     bool
+	}
+	var run []line
+	// flush ends a run of such lines, taking the blocks out of it
+	flush := func() {
+		for i := 0; i < len(run); {
+			width := run[i].end - run[i].start
+			// checking if the line is padded, if so it can only end a block
+			if run[i].padded {
+				i++
+				continue
+			}
+			// the lines as long as the first, unpadded, then one that can be shorter or padded
+			j := i + 1
+			for j < len(run) && !run[j].padded && run[j].end-run[j].start == width {
+				j++
+			}
+			if j < len(run) && run[j].end-run[j].start <= width {
+				j++
+			}
+			// checking if its two lines where the second starts a block of its own, if so the first is a line alone
+			if j == i+2 && j < len(run) && !run[i+1].padded && run[j].end-run[j].start == run[i+1].end-run[i+1].start {
+				i++
+				continue
+			}
+			var text strings.Builder
+			for _, l := range run[i:j] {
+				text.WriteString(s[l.start:l.end])
+			}
+			// checking if its a block, two lines or more, each 16 or more but the last, and minRun characters or more in all
+			if j-i >= 2 && width >= 16 && text.Len() >= minRun {
+				t := text.String()
+				out = append(out, block{piece{run[i].start, run[j-1].end, t}, width%4 != 0 || len(strings.TrimRight(t, "="))%4 == 1})
+				i = j
+				continue
+			}
+			i++
+		}
+		run = run[:0]
+	}
+	for start := 0; start < len(s); {
+		end := strings.IndexByte(s[start:], '\n')
+		if end < 0 {
+			end = len(s)
+		} else {
+			end += start
+		}
+		// taking off the indentation and the spaces and carriage return at the end
+		a, z := start, end
+		for a < z && (s[a] == ' ' || s[a] == '\t') {
+			a++
+		}
+		for z > a && (s[z-1] == ' ' || s[z-1] == '\t' || s[z-1] == '\r') {
+			z--
+		}
+		// checking if the line is base64 characters alone, with up to two = at its end
+		k := z
+		for k > a && z-k < 2 && s[k-1] == '=' {
+			k--
+		}
+		ok := k > a
+		for p := a; p < k && ok; p++ {
+			ok = runByte(s[p])
+		}
+		if ok {
+			run = append(run, line{a, z, k < z})
+		} else {
+			flush()
+		}
+		start = end + 1
+	}
+	flush()
+	return out
+}
+
+// runByte tells if c is a base64 character, a letter, a digit, + or /
+func runByte(c byte) bool {
+	return 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/'
+}
+
+var (
+	// hexRun matches text thats all hex digits, an even number of them
+	hexRun = regexp.MustCompile(`^(?:[0-9a-fA-F]{2})+$`)
+	// base32Run matches text in the base32 alphabet, upper-case letters and 2 to 7, with up to six = after
+	base32Run = regexp.MustCompile(`^[A-Z2-7]+=*$`)
+)
+
+// decodings takes a piece's text and gives back the bytes under each encoding its shape fits: hex when its hex, base32 and base64 when its in the base32 alphabet, base64 otherwise, padded or not
+// hex digits alone are never base64 of a credential's text, so hex is the one decoding of them, text in the base32 alphabet can be either
+// the collector decodes the same, see decodingsOf in pkg/redact/preview.go
+func decodings(t string) [][]byte {
+	if hexRun.MatchString(t) {
+		if b, err := hex.DecodeString(t); err == nil {
+			return [][]byte{b}
+		}
+	}
+	var out [][]byte
+	trimmed := strings.TrimRight(t, "=")
+	if base32Run.MatchString(t) {
+		if b, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(trimmed); err == nil {
+			out = append(out, b)
+		}
+	}
+	if b, err := base64.RawStdEncoding.DecodeString(trimmed); err == nil {
+		out = append(out, b)
+	}
+	return out
+}
+
+// deep tells if bytes decoded with no layer left are still encoded, and gives back the rule, ruleDeep, a credential found in what they inflate to, or empty
+// still encoded is text, gzip or zstd, or zlib or raw deflate that ends cleanly at the bytes' end, which random bytes almost never do
+// what they inflate to is looked at for a credential, whole or not, as it is in the layers before
+// the collector's rule is the same, see deep in pkg/redact/preview.go
+func (c *checker) deep(raw []byte) string {
+	if len(raw) >= 8 && readable(raw) {
+		return ruleDeep
+	}
+	s := c.stream(raw)
+	if rule := detectPlain(string(s.out)); rule != "" {
+		return rule
+	}
+	if s.strong || (s.whole && len(s.out) >= 8) {
+		return ruleDeep
+	}
+	return ""
 }
 
 // secretCopy tells if an annotation's value is a copy of a Secret, as JSON or YAML, a list or a List holding one, JSON text of one, or base64 or hex of any of those, compressed or not, up to layers deep
@@ -364,9 +537,6 @@ func readable(b []byte) bool {
 	}
 	return true
 }
-
-// hexRun matches text thats all hex digits, an even number of them
-var hexRun = regexp.MustCompile(`^(?:[0-9a-fA-F]{2})+$`)
 
 // decodeRun takes text and gives back the bytes its hex or base64 of, standard or URL, padded or not, wrapped or spaced, false when its neither
 // hex comes first, as the collector reads it, every hex value also reads as base64
