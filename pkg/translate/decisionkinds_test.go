@@ -44,6 +44,7 @@ var decisionKinds = []struct {
 	{"builtin-class/fast", [][]string{{LeaveOut}}},
 	{"storage-floor/fast", [][]string{{BelowSource, LeaveOut}}},
 	{"storage-per-gib/fast", [][]string{{BelowSource, LeaveOut}}},
+	{"storage-tier/fast", [][]string{{WithNodes, BelowSource, LeaveOut}, {WithNodes, LeaveOut}}},
 	{"storage-built/fast", [][]string{{Equivalent, LeaveOut}}},
 	{"identity/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"identity-store/shop/web", [][]string{{KeepSource, LeaveOut}}},

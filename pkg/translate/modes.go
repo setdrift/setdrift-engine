@@ -98,6 +98,10 @@ func floorOf(src *capability.StorageTier, iops, thr int) (fi, ft int, baseI, bas
 	if pf := src.Performance; ft == 0 && pf.Throughput == "" && pf.ThroughputAt(fi) > 0 {
 		ft, baseT = pf.ThroughputAt(fi), true
 	}
+	// checking if the IOPS follow the throughput, like Hyperdisk Throughput's, if so its what it gave
+	if pf := src.Performance; fi == 0 && pf.IOPS == "" && pf.IOPSAt(ft) > 0 {
+		fi, baseI = pf.IOPSAt(ft), true
+	}
 	return fi, ft, baseI, baseT
 }
 

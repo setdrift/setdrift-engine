@@ -103,7 +103,9 @@ translate:
       values: [StandardSSD_LRS, StandardSSD_ZRS, PremiumV2_LRS, Premium_LRS, Premium_ZRS]
       default: true
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: "3000", DiskMBpsReadWrite: "125"}}
-      performance: &v2 {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, perIOPS: [{rate: 0.25, max: 2000}]}
+      # Premium SSD v2 takes 3,000 IOPS at any size, and 500 more per GiB above 6 GiB, and in most regions with zones attaches only to nodes in a zone, https://learn.microsoft.com/azure/virtual-machines/disks-types read 2026-12-30
+      performance: &v2 {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, perIOPS: [{rate: 0.25, max: 2000}], maxIOPSPerGi: 500}
+      attach: &v2Attach "in most regions with availability zones, Premium SSD v2 disks attach only to nodes in a zone, so a node pool made without zones there can't attach them, and their claims hang at attach"
       # the P and E tiers of https://learn.microsoft.com/azure/virtual-machines/disks-types read 2026-12-30, a class with no skuName is Standard SSD
       bySize:
         StandardSSD_LRS: &e "Standard SSD goes by disk size, up to 500 IOPS and 100 MB/s to 4 TiB, up to 2,000 and 400 MB/s from 8 TiB, 6,000 and 750 MB/s at 32 TiB"
@@ -127,6 +129,7 @@ translate:
       values: []
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: "3000", DiskMBpsReadWrite: "125"}}
       performance: *v2
+      attach: *v2Attach
       promoteAbove: 80000
       promote: extreme
       # no redundant class: Premium SSD v2 has no ZRS, "ZRS for managed disks isn't supported with Premium SSD v2 managed disks or Ultra Disks", https://learn.microsoft.com/azure/virtual-machines/disks-redundancy read 2026-12-29, and Premium SSD ZRS sets performance by size only, so source-floor asks about the zones
@@ -140,8 +143,13 @@ translate:
       hostCache: cachingMode
       hostCacheOff: [None]
       hostCacheOn: [ReadOnly, ReadWrite]
-      # Ultra Disk takes 0.25 MB/s per IOPS at most, same page
-      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 400000, maxThroughput: 10000, perIOPS: [{rate: 0.25, max: 10000}]}
+      # Ultra Disk takes 0.25 MB/s per IOPS at most, 1,000 IOPS per GiB at most and 4 GiB at least, same page
+      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 400000, maxThroughput: 10000, perIOPS: [{rate: 0.25, max: 10000}], maxIOPSPerGi: 1000}
+      minSizeGi: 4
+      # Ultra Disk needs a node pool made with --enable-ultra-ssd, in availability zones, on VM series that take it, and that pool pays a reservation charge per vCPU while no Ultra Disk is attached,
+      # https://learn.microsoft.com/azure/aks/use-ultra-disks and https://learn.microsoft.com/azure/virtual-machines/disks-types read 2026-12-30
+      needs: "Ultra Disk attaches only to nodes of a node pool made with --enable-ultra-ssd, in availability zones, on VM series that take it, and a node pool can't turn it on once made, so its claims hang at attach on other nodes"
+      cost: "Ultra Disk bills by its size, IOPS and throughput, and a node pool with Ultra Disk on pays a reservation charge per vCPU for each node with none attached"
     - tier: shared-file
       provisioners: [file.csi.azure.com, kubernetes.io/azure-file]
       default: true

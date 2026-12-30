@@ -311,6 +311,11 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 	}
 	// invoking profileClass for the class the profile names for the tier, which the claims move to, the target already has it, its defined in profile.go
 	pc := t.profileClass(tt.Tier)
+	// checking if the tier's disks need nodes most clusters don't have, like Hyperdisk Extreme's, if so its never added without asking, the claims are asked about
+	if pc == "" && tt.Needs != "" {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s, which on %s is the %s class, and %s, so it isn't added without asking and the claims are asked about", claimed, known, t.tgt.Name, tt.Tier, tt.Needs))
+		return false
+	}
 	// checking if the target has a class by the name, one the profile names for another tier, or the overlay adds one already, if so its never written over, the claims are asked about
 	// t.added guards against reordering: builtinClass runs once per class today, but a class something earlier writes must never be written twice
 	if pc == "" && (t.targetOwn(cls) || t.added(cls)) {
@@ -343,7 +348,9 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 	}
 	// invoking carryBase for the source's baseline where the class gives less, its defined in translate.go
 	why := t.carryBase(srcTier, tt, written, iops, thr)
+	t.costNote("StorageClass "+cls, tt, written)
 	t.fit("StorageClass "+cls, srcTier, tt, written, iops, thr)
+	t.sizeFit("StorageClass "+cls, cls, tt, written)
 	t.sizeNote("StorageClass "+cls, srcTier, params)
 	t.addClass(cls, prov, written)
 	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s, so the translation adds a StorageClass %s for %s's class of that kind (%s, %s), and the claims bind. Leave it out if the cluster already has a class by that name",
@@ -585,12 +592,12 @@ func (t *translator) sourceDefault(builtin string, owner platform.Distribution, 
 // unreadDefault takes claims that name no class, the source's default class, which the source's snapshot records in a form SetDrift can't read, and has them decided the way a claim naming a class the export doesn't hold is
 // what it kept, like disks in several zones, isn't known, and the claims get the target's default class. target-defaults takes it and says what may be lost, the others ask with no default, and a claim naming the class shares its answer
 func (t *translator) unreadDefault(cs []claim, names []string, name, served string, f classForm) {
-	recorded := fmt.Sprintf("The source's snapshot records StorageClass %s as %s, which SetDrift can't read", name, classText(f.recorded))
-	feature := "claim-class/" + name
+	recorded, key := fmt.Sprintf("The source's snapshot records StorageClass %s as %s, which SetDrift can't read", name, classText(f.recorded)), name
 	if len(f.several) > 0 {
 		recorded = fmt.Sprintf("The source's snapshot records StorageClasses %s all marked default, so which served them isn't known", strings.Join(f.several, ", "))
-		feature = "claim-class/" + strings.Join(f.several, ",")
+		key = strings.Join(f.several, ",")
 	}
+	feature := "claim-class/" + key
 	unknown := fmt.Sprintf("%s. %s, so what it kept, like disks in several zones, isn't known, and on %s the claims get its default class", served, recorded, t.tgt.Name)
 	// checking if its read but no class can be written for it, if so thats why
 	if f.why != "" {
@@ -719,6 +726,10 @@ func (t *translator) defaultFloor(objs []*unstructured.Unstructured, cs []claim,
 	case !ok || t.targetOwn(name) || exportClasses(objs)[name] != nil:
 		f.why = fmt.Sprintf("The source's default class %s had more than %s's default class gives, and no class is written for it", name, t.tgt.Name)
 		t.unreadDefault(cs, names, name, served, f)
+	// checking if the tier's disks need nodes most clusters don't have, like Hyperdisk Extreme's, if so its never added without asking
+	case tt.Needs != "":
+		f.why = fmt.Sprintf("The source's default class %s had more than %s's default class gives, which only its %s class holds, and %s, so no class is written for it without asking", name, t.tgt.Name, tt.Tier, tt.Needs)
+		t.unreadDefault(cs, names, name, served, f)
 	default:
 		prov, _ := t.ownProvisioner(tt.Class.Provisioner)
 		written := map[string]any{}
@@ -727,7 +738,9 @@ func (t *translator) defaultFloor(objs []*unstructured.Unstructured, cs []claim,
 		}
 		why := t.carry("StorageClass "+name, src, tt, f.params, written, iops, thr)
 		why = append(why, t.carryBase(src, tt, written, iops, thr)...)
+		t.costNote("StorageClass "+name, tt, written)
 		t.fit("StorageClass "+name, src, tt, written, iops, thr)
+		t.sizeFit("StorageClass "+name, "", tt, written)
 		t.sizeNote("StorageClass "+name, src, f.params)
 		t.addClass(name, prov, written)
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s, and %s's default class gives less than it did. As --mode source-floor asks, the translation adds a StorageClass %s (%s), and the claims name it", served, t.tgt.Name, name, classText(capability.StorageClass{Provisioner: prov, Parameters: stringParams(written)})))

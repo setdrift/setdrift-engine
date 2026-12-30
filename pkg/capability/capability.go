@@ -239,6 +239,13 @@ type StorageTier struct {
 	// MinSizeGi is the smallest volume the class gives, and Fallback the tier written instead when a claim of the class asks for less, like st1's 125 GiB
 	MinSizeGi int    `json:"minSizeGi,omitempty"`
 	Fallback  string `json:"fallback,omitempty"`
+	// Needs is what the tier's disks need of the nodes that most clusters don't have, like Hyperdisk Extreme's machine types of 60 vCPUs or more or Ultra Disk's node pool,
+	// a class of the tier is never written without asking, since its claims would hang at attach on any other node, empty for a tier any node attaches
+	Needs string `json:"needs,omitempty"`
+	// Cost is how the tier's disks bill, said with Needs when it's asked about
+	Cost string `json:"cost,omitempty"`
+	// Attach is what a node needs to attach the tier's disks that some clusters don't have, said in a note when the class is written, like Premium SSD v2's zonal nodes, empty for none
+	Attach string `json:"attach,omitempty"`
 	// ZoneRedundant are values of Parameter whose disks are kept in several zones, which a translation says loudly when the target's aren't
 	ZoneRedundant []string `json:"zoneRedundant,omitempty"`
 	// ZoneParameter is a second parameter read for ZoneRedundant's values, like GKE's replication-type beside its type
@@ -339,6 +346,12 @@ type Performance struct {
 	BaseThroughput int `json:"baseThroughput,omitempty"`
 	// PerIOPS is the throughput the IOPS give, the most of each rate's, a class that takes a throughput is written with no more, like gp3's 0.25 MiB/s per IOPS, one that takes none gets it, like io2's
 	PerIOPS []Rate `json:"perIOPS,omitempty"`
+	// PerThroughput is the IOPS the throughput gives, the most of each rate's, for a class that takes no IOPS, like Hyperdisk Throughput's 4 per MiB/s up to 9,600
+	PerThroughput []Rate `json:"perThroughput,omitempty"`
+	// MinIOPSPerGi and MaxIOPSPerGi are the fewest and most IOPS a disk takes for each GiB of its size, like Hyperdisk Extreme's 2 and gp3's 500, zero for no limit
+	// the most is never under BaseIOPS, a disk of any size takes its baseline, so a claim too small for the IOPS written is said
+	MinIOPSPerGi int `json:"minIOPSPerGi,omitempty"`
+	MaxIOPSPerGi int `json:"maxIOPSPerGi,omitempty"`
 	// MaxIOPSPerThroughput is the most IOPS a disk takes for each MiB/s of its throughput, like Hyperdisk Balanced's 256
 	MaxIOPSPerThroughput int `json:"maxIOPSPerThroughput,omitempty"`
 	// PerNode says when the baseline is shared by every disk of the type on a node, said when the class is written
@@ -364,6 +377,31 @@ func (pf *Performance) ThroughputAt(n int) int {
 		best = max(best, v)
 	}
 	return best
+}
+
+// IOPSAt gives back the IOPS throughput v gives by PerThroughput, zero when it has none
+func (pf *Performance) IOPSAt(v int) int {
+	best := 0
+	for _, r := range pf.PerThroughput {
+		n := int(math.Floor(float64(v)*r.Rate + 1e-9))
+		if r.Max > 0 {
+			n = min(n, r.Max)
+		}
+		best = max(best, n)
+	}
+	return best
+}
+
+// MaxIOPSAt gives back the most IOPS a disk of size gi GiB takes, its baseline at least, up to MaxIOPS, zero when the size sets no limit
+func (pf *Performance) MaxIOPSAt(gi int) int {
+	if pf.MaxIOPSPerGi == 0 || gi <= 0 {
+		return 0
+	}
+	n := max(pf.MaxIOPSPerGi*gi, pf.BaseIOPS)
+	if pf.MaxIOPS > 0 {
+		n = min(n, pf.MaxIOPS)
+	}
+	return n
 }
 
 // IOPSFor gives back the least IOPS that give throughput v by PerIOPS, zero when none do

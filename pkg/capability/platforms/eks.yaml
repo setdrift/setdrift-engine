@@ -131,7 +131,7 @@ translate:
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
-      performance: &gp3 {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, perIOPS: [{rate: 0.25, max: 2000}]}
+      performance: &gp3 {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, perIOPS: [{rate: 0.25, max: 2000}], maxIOPSPerGi: 500}
       bySize: &gp2 {gp2: "gp2 goes by disk size, 3 IOPS per GiB from 100 up to 16,000, and 128 MiB/s up to 170 GiB, 250 MiB/s from 334 GiB"}
     - tier: general-ssd
       provisioners: [ebs.csi.aws.com]
@@ -141,7 +141,7 @@ translate:
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: gp3}}
-      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 1000, baseThroughput: 125, perIOPS: [{rate: 0.25, max: 2000}]}
+      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 1000, baseThroughput: 125, perIOPS: [{rate: 0.25, max: 2000}], maxIOPSPerGi: 500}
     - tier: general-ssd
       provisioners: [ebs.csi.eks.amazonaws.com, kubernetes.io/aws-ebs]
       parameter: type
@@ -160,7 +160,9 @@ translate:
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
-      performance: &io2 {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000, maxThroughput: 4000, perIOPS: [{rate: 0.256, max: 4000}]}
+      minSizeGi: 4
+      # io2 takes 4 GiB to 64 TiB and 1,000 IOPS per GiB at most, io1 50, and attaches to any instance type, the same page
+      performance: &io2 {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000, maxThroughput: 4000, perIOPS: [{rate: 0.256, max: 4000}], maxIOPSPerGi: 1000}
     - tier: premium-ssd
       provisioners: [ebs.csi.aws.com]
       parameter: type
@@ -169,7 +171,7 @@ translate:
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
-      performance: &io1 {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 64000, maxThroughput: 1000, perIOPS: [{rate: 0.25, max: 500}, {rate: 0.015625, max: 1000}]}
+      performance: &io1 {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 64000, maxThroughput: 1000, perIOPS: [{rate: 0.25, max: 500}, {rate: 0.015625, max: 1000}], maxIOPSPerGi: 50}
     - tier: premium-ssd
       provisioners: [ebs.csi.eks.amazonaws.com]
       parameter: type
@@ -188,6 +190,7 @@ translate:
       # no EKS class reads as extreme, io2 Block Express is written for another platform's extreme disks
       values: []
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
+      minSizeGi: 4
       performance: *io2
     - tier: shared-file
       provisioners: [efs.csi.aws.com]

@@ -437,7 +437,7 @@ func TestFitIOPS(t *testing.T) {
 		{"gp3 at 0.25", platform.EKS, platform.AKS, ModeMatch, ebs("type: gp3, iops: \"3000\", throughput: \"750\""), "DiskIOPSReadWrite", "3148", true},
 		{"io2", platform.EKS, platform.AKS, ModeSourceFloor, ebs("type: io2, iops: \"6000\""), "DiskMBpsReadWrite", "1611", true},
 		{"io2 IOPS", platform.EKS, platform.AKS, ModeSourceFloor, ebs("type: io2, iops: \"6000\""), "DiskIOPSReadWrite", "6444", true},
-		{"io1", platform.EKS, platform.AKS, ModeSourceFloor, ebs("type: io1, iops: \"3000\""), "DiskMBpsReadWrite", "525", false},
+		{"io1", platform.EKS, platform.AKS, ModeSourceFloor, ebs("type: io1, iops: \"3000\""), "DiskMBpsReadWrite", "525", true},
 		{"Hyperdisk Balanced's least throughput", platform.EKS, platform.GKE, ModeMatch, ebs("type: gp3, iops: \"80000\""), "provisioned-throughput-on-create", "313Mi", true},
 	} {
 		r := translateObjs(t, c.from, c.to, nil, Source{Mode: c.mode}, c.class)

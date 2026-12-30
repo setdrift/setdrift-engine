@@ -135,7 +135,7 @@ func floorCases(m *capability.Map) []floorCase {
 					}
 					// the throughput, in each form, at 600 and above every target's maximum
 					if pf.Throughput != "" {
-						for _, v := range []int{600, 5000} {
+						for _, v := range []int{600, 2400, 5000} {
 							for _, f := range throughputForms(pf, v) {
 								c := clone(z)
 								c[pf.Throughput] = f.value
@@ -210,20 +210,30 @@ func fromIOPS(kind string, iops int) int {
 	return 0
 }
 
-// valid gives back why a written disk is one its cloud refuses, its IOPS or throughput out of range or the one too much for the other, empty when its cloud takes it
-// AWS gp3 3,000 to 80,000 IOPS and 125 to 2,000 MiB/s, at most 0.25 MiB/s per IOPS, io2 100 to 256,000 IOPS, the AWS pages above
-// Azure Premium SSD v2 3,000 to 80,000 and 125 to 2,000 MB/s, Ultra Disk 100 to 400,000 and 1 to 10,000 MB/s, both at most 0.25 MB/s per IOPS, disks-types above
-// Google Hyperdisk Balanced 3,000 to 160,000 and 140 to 2,400 MiB/s, from IOPS/256 to IOPS/4 MiB/s, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced, Hyperdisk Extreme to 350,000 IOPS
-func valid(params map[string]string, d disk) string {
+// specialNodes are the disk types that attach only to nodes most clusters don't have, so a class of them is never written without asking
+// Google: Hyperdisk Extreme and pd-extreme only on machine types of 60 vCPUs or more, like N2 from 80 and C3 from 88, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-extreme,
+// Hyperdisk Throughput only on some series, not E2 or N1, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-throughput
+// Azure: Ultra Disk only on a node pool made with --enable-ultra-ssd in availability zones, https://learn.microsoft.com/azure/aks/use-ultra-disks
+var specialNodes = []string{"hyperdisk-extreme", "pd-extreme", "hyperdisk-throughput", "ultrassd_lrs"}
+
+// valid gives back why a written disk of gib GiB is one its cloud refuses, its size, its IOPS or throughput out of range, the IOPS too many or too few for its size, or one too much for the other, empty when its cloud takes it, a size of zero checks no size
+// AWS gp3 3,000 to 80,000 IOPS and 125 to 2,000 MiB/s, at most 0.25 MiB/s per IOPS and 500 IOPS per GiB above its 3,000, io2 4 GiB at least, 100 to 256,000 IOPS and 1,000 per GiB at most, the AWS pages above
+// Azure Premium SSD v2 3,000 to 80,000 and 125 to 2,000 MB/s, and 500 IOPS per GiB above its 3,000, Ultra Disk 4 GiB at least, 100 to 400,000 and 1 to 10,000 MB/s and 1,000 IOPS per GiB, both at most 0.25 MB/s per IOPS, disks-types above
+// Google Hyperdisk Balanced 3,000 to 160,000 and 140 to 2,400 MiB/s, from IOPS/256 to IOPS/4 MiB/s, and 500 IOPS per GiB, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced,
+// Hyperdisk Extreme 64 GiB at least, 128 to 350,000 IOPS, and from 2 to 1,200 IOPS per GiB, the Hyperdisk Extreme page above
+func valid(params map[string]string, d disk, gib int) string {
 	type limits struct {
 		key                              string
 		loI, hiI, loT, hiT, unit, minPer int
+		// minGi is the smallest disk, perGi the most IOPS per GiB above free, the IOPS any size takes, and leastPerGi the fewest IOPS per GiB
+		minGi, perGi, free, leastPerGi int
 	}
 	const gcp = "provisioned-iops-on-create"
 	l, ok := map[string]limits{
-		"gp3": {"iops", 3000, 80000, 125, 2000, 1 << 20, 0}, "io2": {"iops", 100, 256000, 0, 0, 1 << 20, 0},
-		"premiumv2_lrs": {"DiskIOPSReadWrite", 3000, 80000, 125, 2000, 1e6, 0}, "ultrassd_lrs": {"DiskIOPSReadWrite", 100, 400000, 1, 10000, 1e6, 0},
-		"hyperdisk-balanced": {gcp, 3000, 160000, 140, 2400, 1 << 20, 256}, "dynamic": {gcp, 3000, 160000, 140, 2400, 1 << 20, 256}, "hyperdisk-extreme": {gcp, 1, 350000, 0, 0, 1 << 20, 0},
+		"gp3": {"iops", 3000, 80000, 125, 2000, 1 << 20, 0, 1, 500, 3000, 0}, "io2": {"iops", 100, 256000, 0, 0, 1 << 20, 0, 4, 1000, 0, 0},
+		"premiumv2_lrs": {"DiskIOPSReadWrite", 3000, 80000, 125, 2000, 1e6, 0, 1, 500, 3000, 0}, "ultrassd_lrs": {"DiskIOPSReadWrite", 100, 400000, 1, 10000, 1e6, 0, 4, 1000, 0, 0},
+		"hyperdisk-balanced": {gcp, 3000, 160000, 140, 2400, 1 << 20, 256, 4, 500, 3000, 0}, "dynamic": {gcp, 3000, 160000, 140, 2400, 1 << 20, 256, 4, 500, 3000, 0},
+		"hyperdisk-extreme": {gcp, 128, 350000, 0, 0, 1 << 20, 0, 64, 1200, 0, 2},
 	}[kindOf(params)]
 	if !ok {
 		return ""
@@ -234,6 +244,12 @@ func valid(params map[string]string, d disk) string {
 		return fmt.Sprintf("IOPS %q", v)
 	}
 	switch {
+	case gib > 0 && gib < l.minGi:
+		return fmt.Sprintf("a %d GiB disk, under its %d GiB", gib, l.minGi)
+	case gib > 0 && iops > max(l.free, l.perGi*gib):
+		return fmt.Sprintf("%d IOPS on a %d GiB disk, more than %d per GiB", iops, gib, l.perGi)
+	case gib > 0 && iops < l.leastPerGi*gib:
+		return fmt.Sprintf("%d IOPS on a %d GiB disk, fewer than %d per GiB", iops, gib, l.leastPerGi)
 	case iops > 0 && (iops < l.loI || iops > l.hiI):
 		return fmt.Sprintf("%d IOPS, outside %d to %d", iops, l.loI, l.hiI)
 	case l.hiT > 0 && thr > 0 && (thr < l.loT || thr > l.hiT):
@@ -259,8 +275,8 @@ func kindOf(params map[string]string) string {
 // given gives back what a disk of a written class is sure to get, ok is false for a type the table doesn't have
 // a setting counts only where the cloud's disk type takes it: pd-balanced, pd-ssd and Standard SSD take none, GKE's dynamic comes out as pd-balanced on a node that can't attach Hyperdisk, so it's sure of no more than that,
 // and io2's and Hyperdisk Extreme's throughput follows their IOPS, fromIOPS
-// it fails the test for a disk its cloud refuses, valid
-func given(t *testing.T, what string, params map[string]string) (disk, bool) {
+// it fails the test for a disk its cloud refuses, valid, for claims of gib GiB, unless the translation says the claims stay Pending, and for a disk of specialNodes written without asking
+func given(t *testing.T, what string, params map[string]string, gib int, r *Result) (disk, bool) {
 	d, ok := givenDisk(params)
 	// the disk as the cloud makes it, every value set or its default, checked against the cloud's limits
 	all := d
@@ -273,8 +289,11 @@ func given(t *testing.T, what string, params map[string]string) (disk, bool) {
 			all.bytes = n
 		}
 	}
-	if why := valid(params, all); why != "" {
-		t.Errorf("%s: wrote %v, which its cloud refuses: %s", what, params, why)
+	if why := valid(params, all, gib); why != "" && !strings.Contains(notes(r), "stays Pending") {
+		t.Errorf("%s: wrote %v, which its cloud refuses for a %d GiB claim, not said: %s", what, params, gib, why)
+	}
+	if kind := kindOf(params); slices.Contains(specialNodes, kind) && !slices.ContainsFunc(r.Decisions, func(d Decision) bool { return strings.HasPrefix(d.Feature, "storage-tier/") }) {
+		t.Errorf("%s: wrote %v, which attaches only to nodes most clusters don't have, without asking", what, params)
 	}
 	return d, ok
 }
@@ -361,6 +380,9 @@ func floorOfCase(c floorCase) disk {
 	return d
 }
 
+// floorClaimGi is the size of the claim each class of TestStorageFloorProperty is translated with
+const floorClaimGi = 20
+
 // below tells if a disk gives less than a floor
 func (d disk) below(floor disk) bool { return d.iops < floor.iops || d.bytes < floor.bytes }
 
@@ -376,7 +398,10 @@ func TestStorageFloorProperty(t *testing.T) {
 			}
 			for _, mode := range []string{ModeMatch, ModeSourceFloor, ModeTargetDefaults} {
 				obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": map[string]any{"name": "c"}, "provisioner": c.prov, "parameters": c.params}}
-				r, err := Translate([]*unstructured.Unstructured{obj}, c.from, to.Distribution, m, nil, Source{Mode: mode})
+				// a claim of the class, so the sizes its cloud takes are checked too
+				claim := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": map[string]any{"name": "data", "namespace": "shop"},
+					"spec": map[string]any{"storageClassName": "c", "accessModes": []any{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]any{"storage": fmt.Sprintf("%dGi", floorClaimGi)}}}}}
+				r, err := Translate([]*unstructured.Unstructured{obj, claim}, c.from, to.Distribution, m, nil, Source{Mode: mode})
 				if err != nil {
 					t.Fatalf("%s to %s: %v", c.what, to.Name, err)
 				}
@@ -392,6 +417,10 @@ func TestStorageFloorProperty(t *testing.T) {
 				}
 				prov, _ := opAt(p, "/provisioner").Value.(string)
 				written := asRead(opAt(p, "/parameters").Value.(map[string]any))
+				// a disk that needs nodes most clusters don't have is never written without asking, in every mode
+				if kind := kindOf(written); slices.Contains(specialNodes, kind) && !asked("storage-tier") {
+					t.Errorf("%s to %s %s: wrote %v, which attaches only to nodes most clusters don't have, without asking", c.what, to.Name, mode, written)
+				}
 				// the zones, in every mode: a regional class, or asked, or listed as lost
 				if c.zoned {
 					zonedN++
@@ -413,7 +442,7 @@ func TestStorageFloorProperty(t *testing.T) {
 				if c.src.Tier == "shared-file" {
 					continue
 				}
-				got, ok := given(t, c.what+" to "+to.Name+" "+mode, written)
+				got, ok := given(t, c.what+" to "+to.Name+" "+mode, written, floorClaimGi, r)
 				if !ok {
 					t.Errorf("%s to %s: wrote %s %v, a disk type the test doesn't know", c.what, to.Name, prov, written)
 					continue
@@ -425,7 +454,8 @@ func TestStorageFloorProperty(t *testing.T) {
 					}
 					continue
 				}
-				if asked("storage-floor") {
+				// a floor asked about, or a disk type asked about, is the user's
+				if asked("storage-floor", "storage-tier") {
 					continue
 				}
 				// a disk type that goes by its size is said, for the claims of its larger disks
@@ -473,7 +503,7 @@ func claimFloor(t *testing.T, m *capability.Map, from platform.Distribution, to 
 	for _, o := range r.Added {
 		if o.GetKind() == "StorageClass" && (o.GetName() == name || name == "") {
 			written := asRead(o.Object["parameters"].(map[string]any))
-			got, ok := given(t, fmt.Sprint(from, " claim of ", cls, " to ", to.Name), written)
+			got, ok := given(t, fmt.Sprint(from, " claim of ", cls, " to ", to.Name), written, 10, r)
 			if !ok {
 				t.Errorf("%s to %s: added %v, a disk type the test doesn't know", from, to.Name, written)
 			}

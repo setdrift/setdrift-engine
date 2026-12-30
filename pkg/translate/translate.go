@@ -50,6 +50,8 @@ const (
 	MultiAZ = "multi-az"
 	// SingleZone accepts a class's disks being kept in one zone on the target
 	SingleZone = "single-zone"
+	// WithNodes writes a tier whose disks need nodes most clusters don't have, like Hyperdisk Extreme's, for a cluster that has them
+	WithNodes = "with-nodes"
 	// NoIdentity says a ServiceAccount uses no cloud identity
 	NoIdentity = "none"
 	// NoLoadBalancerClass leaves load balancer Services with no class, for a target whose controller takes them by their annotations, the target profile's word for it too
@@ -74,7 +76,7 @@ const DefaultClassFeature = "default-class"
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
 // choices are every choice a decision can take, a decision's own options are some of them
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, MultiAZ, SingleZone, NoIdentity, BelowSource, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain}
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, MultiAZ, SingleZone, NoIdentity, BelowSource, WithNodes, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
@@ -207,6 +209,8 @@ func (d Decision) Subject() string {
 		return "StorageClass " + rest + ", named like the target's own"
 	case "storage-floor":
 		return "StorageClass " + rest + "'s IOPS and throughput"
+	case "storage-tier":
+		return "StorageClass " + rest + "'s disk type"
 	case "storage-per-gib":
 		return "StorageClass " + rest + "'s IOPS per GiB"
 	case "storage-built":
@@ -267,6 +271,8 @@ func (d Decision) Describe(choice string) string {
 		words = "to accept " + s + " not being enforced"
 	case AddDefault:
 		words = "to add a default StorageClass for " + s
+	case WithNodes:
+		words = "to write " + s + " for nodes that attach it"
 	default:
 		words = choice + " for " + s
 	}
@@ -446,7 +452,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), lbServices: loadBalancerServices(objs), zones: src.Zones, zonesRead: src.ZonesRead, kubeVersion: src.KubernetesVersion, srcClasses: src.StorageClasses, profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, lbServices: loadBalancerServices(objs), zones: src.Zones, zonesRead: src.ZonesRead, kubeVersion: src.KubernetesVersion, srcClasses: src.StorageClasses, profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown}
+	t.claimMin, t.claimMax = claimSizes(objs)
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
 	t.jwtStores, t.storeUsers = jwtStoresOf(objs), storeUsersOf(objs)
@@ -618,26 +625,30 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	return r, nil
 }
 
-// claimSizes gives back the smallest size each StorageClass's claims ask for, in GiB rounded up, from claims, StatefulSets' claim templates and ephemeral volumes
-func claimSizes(objs []*unstructured.Unstructured) map[string]int {
-	out := map[string]int{}
+// claimSizes gives back the smallest and the largest size each StorageClass's claims ask for, in GiB rounded up, from claims, StatefulSets' claim templates and ephemeral volumes
+// the claims that name no class are under "", for the class written for the source's default
+func claimSizes(objs []*unstructured.Unstructured) (least, most map[string]int) {
+	least, most = map[string]int{}, map[string]int{}
 	note := func(spec map[string]any) {
 		cls, _ := spec["storageClassName"].(string)
 		size, _, _ := unstructured.NestedString(spec, "resources", "requests", "storage")
 		q, err := resource.ParseQuantity(size)
-		if cls == "" || err != nil {
+		if err != nil {
 			return
 		}
 		gi := int((q.Value() + (1 << 30) - 1) >> 30)
-		if cur, ok := out[cls]; !ok || gi < cur {
-			out[cls] = gi
+		if cur, ok := least[cls]; !ok || gi < cur {
+			least[cls] = gi
+		}
+		if cur, ok := most[cls]; !ok || gi > cur {
+			most[cls] = gi
 		}
 	}
 	// invoking claimsOf for every claim of the export, its defined in misshapen.go
 	for _, c := range claimsOf(objs) {
 		note(c.spec)
 	}
-	return out
+	return least, most
 }
 
 // patchKey orders patches by kind, namespace and name
@@ -657,8 +668,8 @@ type translator struct {
 	jwtStores map[string][]*unstructured.Unstructured
 	// storeUsers are the External Secrets objects the export shows using each store or generator, by its kind/name, storeUsersOf gives them
 	storeUsers map[string][]storeUser
-	// claimMin is the smallest size, in GiB rounded up, a claim of each StorageClass asks for, by class name
-	claimMin map[string]int
+	// claimMin and claimMax are the smallest and largest size, in GiB rounded up, a claim of each StorageClass asks for, by class name, "" for the claims that name none
+	claimMin, claimMax map[string]int
 	// profile is the target profile, nil when there's none
 	profile *targetprofile.Profile
 	// comps are what the translation knows of the source's components, for a Service a class mutator's webhook may change
@@ -1149,6 +1160,10 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	if why, stop = t.builtStorage(p, ref, c, src, tt, params, why); stop {
 		return
 	}
+	// invoking specialTier for the choice a tier whose disks need nodes most clusters don't have needs, like Hyperdisk Extreme's, its defined below
+	if tt, why, stop = t.specialTier(p, ref, c, tt, why); stop {
+		return
+	}
 	newParams := map[string]any{}
 	for k, v := range tt.Class.Parameters {
 		newParams[k] = v
@@ -1158,7 +1173,11 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	why = append(why, t.carry(ref, src, tt, params, newParams, iops, thr)...)
 	// invoking carryBase for the source's baseline where it sets none and the target's is less, fit for a disk the cloud takes, and sizeNote for performance that went by size, theyre defined below
 	why = append(why, t.carryBase(src, tt, newParams, iops, thr)...)
+	// invoking costNote, for what's written above the target's free baseline, and derivedNote, for a throughput that followed the source's IOPS, theyre defined below
+	t.costNote(ref, tt, newParams)
 	t.fit(ref, src, tt, newParams, iops, thr)
+	t.derivedNote(ref, src, tt, newParams, iops, thr)
+	t.sizeFit(ref, p.Name, tt, newParams)
 	t.sizeNote(ref, src, params)
 	// invoking hostCache and zoneSetting to say what the source's node cache and zone settings come to on the target, theyre defined below
 	why = append(why, t.hostCache(ref, src, params)...)
@@ -1910,8 +1929,11 @@ func (t *translator) carryBase(src, tt *capability.StorageTier, params map[strin
 			}
 		}
 		how := "without it set, its baseline"
-		if what == "throughput" && sp.Throughput == "" {
+		switch {
+		case what == "throughput" && sp.Throughput == "":
 			how = "from its IOPS"
+		case what == "IOPS" && sp.IOPS == "" && len(sp.PerThroughput) > 0:
+			how = "from its throughput"
 		}
 		why = append(why, fmt.Sprintf("the source's disks got %s %s, so %s is %s, as --mode source-floor asks", shown, how, name, params[name]))
 	}
@@ -1961,6 +1983,158 @@ func (t *translator) fit(ref string, src, tt *capability.StorageTier, params map
 		n := (at + k - 1) / k
 		params[pf.Throughput] = strconv.Itoa(n) + pf.ThroughputUnit
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s is %d %s, the least %s takes for %d IOPS, so the disk isn't refused. Throughput above the baseline costs more", ref, pf.Throughput, n, unit, t.tgt.Name, at))
+	}
+}
+
+// costNote says when a written class's IOPS or throughput are above the target's free baseline, which bills by what's provisioned above it, like gp3's or Premium SSD v2's
+func (t *translator) costNote(ref string, tt *capability.StorageTier, params map[string]any) {
+	pf := tt.Performance
+	if pf == nil {
+		return
+	}
+	// num reads a written value, zero when its not written
+	num := func(name string) int {
+		v, ok := params[name]
+		if !ok || name == "" {
+			return 0
+		}
+		n, _ := strconv.Atoi(strings.TrimSuffix(fmt.Sprint(v), pf.ThroughputUnit))
+		return n
+	}
+	var above []string
+	if n := num(pf.IOPS); pf.BaseIOPS > 0 && n > pf.BaseIOPS {
+		above = append(above, fmt.Sprintf("%s %d is above its free %d", pf.IOPS, n, pf.BaseIOPS))
+	}
+	if n := num(pf.Throughput); pf.BaseThroughput > 0 && n > pf.BaseThroughput {
+		above = append(above, fmt.Sprintf("%s %d %s is above its free %d", pf.Throughput, n, throughputUnit(pf), pf.BaseThroughput))
+	}
+	if len(above) > 0 {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s on %s's %s class, which costs more", ref, strings.Join(above, " and "), t.tgt.Name, tt.Tier))
+	}
+}
+
+// derivedNote says, under --mode match, when the source's throughput followed its IOPS, like io2's, and the class written gives less, since match carries only what the source class sets
+func (t *translator) derivedNote(ref string, src, tt *capability.StorageTier, params map[string]any, iops, thr int) {
+	if t.mode != ModeMatch || src == nil || src.Performance == nil || tt.Performance == nil || thr > 0 || iops == 0 {
+		return
+	}
+	spf, pf := src.Performance, tt.Performance
+	had := spf.ThroughputAt(iops)
+	if spf.Throughput != "" || had == 0 {
+		return
+	}
+	want := convertThroughput(had, spf, pf)
+	// gets is what the class written gives, its throughput set or its baseline, or what its own IOPS give
+	gets := pf.BaseThroughput
+	if pf.Throughput != "" {
+		if v, ok := params[pf.Throughput]; ok {
+			gets, _ = strconv.Atoi(strings.TrimSuffix(fmt.Sprint(v), pf.ThroughputUnit))
+		}
+	} else {
+		n := pf.BaseIOPS
+		if v, ok := params[pf.IOPS]; ok && pf.IOPS != "" {
+			n, _ = strconv.Atoi(fmt.Sprint(v))
+		}
+		gets = pf.ThroughputAt(n)
+	}
+	if gets >= want {
+		return
+	}
+	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: the source's disks got throughput %d %s from their %d IOPS, which --mode match doesn't carry, it carries what the class sets, and %s's %s class gives %d %s. Use --mode source-floor to carry it, or set it by hand",
+		ref, had, throughputUnit(spf), iops, t.tgt.Name, tt.Tier, gets, throughputUnit(pf)))
+}
+
+// specialTier takes a class's target tier and, when its disks need nodes most clusters don't have, like Hyperdisk Extreme's machine types or Ultra Disk's node pool, has the user decide before its written, in every mode
+// its claims would hang at attach on any other node, so its never written silently: with-nodes writes it, below-source writes the highest tier under it that any node attaches, leave-out takes the class out
+// stop is true when its left out
+func (t *translator) specialTier(p *Patch, ref string, c map[string]any, tt *capability.StorageTier, why []string) (*capability.StorageTier, []string, bool) {
+	if tt == nil || tt.Needs == "" {
+		return tt, why, false
+	}
+	// invoking belowTier for the tier written instead, its defined below
+	below := t.belowTier(tt)
+	opts := []string{WithNodes, LeaveOut}
+	instead := ""
+	if below != nil {
+		opts = []string{WithNodes, BelowSource, LeaveOut}
+		instead = fmt.Sprintf(", below-source writes the %s class (%s), which any node attaches, and leaves the rest to set by hand", below.Tier, formatParams(below.Class.Parameters))
+	}
+	what := fmt.Sprintf("%s would be written as %s's %s class (%s). %s. with-nodes writes it, for a cluster that has those nodes%s, leave-out takes the class out",
+		ref, t.tgt.Name, tt.Tier, formatParams(tt.Class.Parameters), strings.Join(slices.DeleteFunc([]string{tt.Needs, tierLimits(tt), tt.Cost}, func(s string) bool { return s == "" }), ". "), instead)
+	switch t.decide(Decision{Feature: "storage-tier/" + qualifiedName(p), What: what, Options: opts, Basis: Fingerprint(c)}) {
+	case LeaveOut:
+		p.Delete = true
+		p.Why = append(p.Why, "left out, as decided: "+what)
+		return tt, why, true
+	case BelowSource:
+		why = append(why, fmt.Sprintf("written as the %s class, which any node attaches, not the %s class, as decided: %s", below.Tier, tt.Tier, tt.Needs))
+		return below, why, false
+	case WithNodes:
+		why = append(why, fmt.Sprintf("written as the %s class, as decided, for nodes that attach it: %s", tt.Tier, tt.Needs))
+		if tt.Cost != "" {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s", ref, tt.Cost))
+		}
+	}
+	return tt, why, false
+}
+
+// belowTier takes a tier whose disks need nodes most clusters don't have and gives back the highest tier of the target under it whose disks any node attaches, nil when there's none
+func (t *translator) belowTier(tt *capability.StorageTier) *capability.StorageTier {
+	at := slices.Index(tierRank, tt.Tier)
+	for i := at - 1; i >= 0; i-- {
+		if b := t.targetTier(tierRank[i]); b != nil && b.Needs == "" {
+			return b
+		}
+	}
+	return nil
+}
+
+// tierLimits says the sizes and IOPS per GiB a tier's disks take, like Hyperdisk Extreme's 64 GiB at least and 2 to 1,200 IOPS per GiB, empty when it says none
+func tierLimits(tt *capability.StorageTier) string {
+	var ls []string
+	if tt.MinSizeGi > 0 {
+		ls = append(ls, fmt.Sprintf("its disks are %d GiB at least", tt.MinSizeGi))
+	}
+	if pf := tt.Performance; pf != nil {
+		switch {
+		case pf.MinIOPSPerGi > 0 && pf.MaxIOPSPerGi > 0:
+			ls = append(ls, fmt.Sprintf("they take %d to %d IOPS per GiB", pf.MinIOPSPerGi, pf.MaxIOPSPerGi))
+		case pf.MaxIOPSPerGi > 0:
+			ls = append(ls, fmt.Sprintf("they take %d IOPS per GiB at most", pf.MaxIOPSPerGi))
+		}
+	}
+	return strings.Join(ls, ", and ")
+}
+
+// sizeFit takes a written class, its name and the sizes its claims ask for, and keeps it within what its cloud takes for disks of those sizes, so a claim isn't refused at create
+// IOPS under the least the largest claim takes are raised, and said to cost more, a claim smaller than the class's smallest disk or too small for its IOPS is said, its cloud refuses it, and a claim can't be resized by the translation
+func (t *translator) sizeFit(ref, cls string, tt *capability.StorageTier, params map[string]any) {
+	pf := tt.Performance
+	least, ok := t.claimMin[cls]
+	if !ok {
+		return
+	}
+	most := t.claimMax[cls]
+	// checking if a claim is smaller than the class's smallest disk, with no tier to fall back to, if so its said
+	if tt.MinSizeGi > 0 && least < tt.MinSizeGi && tt.Fallback == "" {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: a claim of it asks for %d GiB, and %s's %s disks are %d GiB at least, so %s refuses it and the claim stays Pending. Raise its claims to %d GiB or more", ref, least, t.tgt.Name, tt.Tier, tt.MinSizeGi, t.tgt.Name, tt.MinSizeGi))
+	}
+	if pf == nil || pf.IOPS == "" {
+		return
+	}
+	at := pf.BaseIOPS
+	if v, set := params[pf.IOPS]; set {
+		at, _ = strconv.Atoi(fmt.Sprint(v))
+	}
+	// checking if the largest claim needs more IOPS than written, like Hyperdisk Extreme's 2 per GiB, if so theyre raised
+	if n := pf.MinIOPSPerGi * most; n > at && (pf.MaxIOPS == 0 || n <= pf.MaxIOPS) {
+		params[pf.IOPS], at = strconv.Itoa(n), n
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s is %d, the least %s takes for its %d GiB claim, %d IOPS per GiB, so the disk isn't refused. IOPS above the baseline cost more", ref, pf.IOPS, n, t.tgt.Name, most, pf.MinIOPSPerGi))
+	}
+	// checking if the smallest claim is too small for the IOPS, like gp3's 500 per GiB, if so its said
+	if top := pf.MaxIOPSAt(least); top > 0 && at > top {
+		need := (at + pf.MaxIOPSPerGi - 1) / pf.MaxIOPSPerGi
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: a claim of it asks for %d GiB, and %s takes %d IOPS per GiB at most, so %d IOPS need %d GiB, and %s refuses the claim, which stays Pending. Raise its claims to %d GiB or more", ref, least, t.tgt.Name, pf.MaxIOPSPerGi, at, need, t.tgt.Name, need))
 	}
 }
 
