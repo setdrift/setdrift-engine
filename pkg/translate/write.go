@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
+	"setdrift.io/setdrift-engine/internal/safefile"
 	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/identity"
@@ -241,63 +242,18 @@ func noLinkedDir(dir string) error {
 	return nil
 }
 
-// the start and end of the name of the new file writeFile renames into place, short whatever the file's own name, so any name that can be written still can
+// tempPrefix and tempSuffix start and end the name of the new file writeFile renames into place
 const (
-	tempPrefix = ".setdrift-"
-	tempSuffix = ".tmp"
+	tempPrefix = safefile.TempPrefix
+	tempSuffix = safefile.TempSuffix
 )
 
 // isTemp tells if a directory's entry is a new file writeFile made, one still there was left by a run that stopped before renaming it
-func isTemp(e os.DirEntry) bool {
-	return e.Type().IsRegular() && strings.HasPrefix(e.Name(), tempPrefix) && strings.HasSuffix(e.Name(), tempSuffix)
-}
+func isTemp(e os.DirEntry) bool { return safefile.IsTemp(e) }
 
-// writeFile takes a path in the translation and its contents, and writes it, refusing what's there if it isnt a regular file
-// a shared export could hold a link in the translation, to a file outside it, which writing would overwrite
-// the contents go to a new file in the same directory, renamed into place, so a hardlink planted there, a regular file sharing its data with one outside, is replaced and never written through
-// a file that's replaced keeps its permissions, and one that can't be written is refused
-func writeFile(path string, b []byte) (err error) {
-	// checking if something that isnt a regular file is there, if so its refused rather than written through
-	old, statErr := os.Lstat(path)
-	if statErr == nil {
-		if !old.Mode().IsRegular() {
-			return fmt.Errorf("%s isn't a regular file: a translation holds only files translate wrote, so a link here isn't followed", path)
-		}
-		// opening it for writing, without changing it, a rename would replace a read-only file
-		f, err := os.OpenFile(path, os.O_WRONLY, 0) //#nosec G304 -- a file of the translation in the export the user named
-		if err != nil {
-			return err
-		}
-		if err := f.Close(); err != nil {
-			return err
-		}
-	}
-	// CreateTemp makes a new file only, readable by its owner alone
-	tmp, err := os.CreateTemp(filepath.Dir(path), tempPrefix+"*"+tempSuffix)
-	if err != nil {
-		return err
-	}
-	// removing the new file if anything below fails, so no part-written file is left
-	defer func() {
-		if err != nil {
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	// checking if it replaces a file, if so the new one takes its permissions
-	if statErr == nil {
-		if err := os.Chmod(tmp.Name(), old.Mode().Perm()); err != nil {
-			return err
-		}
-	}
-	return os.Rename(tmp.Name(), path)
-}
+// writeFile takes a path in the translation and its contents, and writes it, refusing what's there if it isnt a regular file, a new file readable by its owner alone
+// a shared export could hold a link in the translation, to a file outside it, which writing would overwrite, invoking safefile.WriteFile, its defined in internal/safefile
+func writeFile(path string, b []byte) error { return safefile.WriteFile(path, b, 0o600) }
 
 // writeEquivalents takes the overlay's equivalents directory and the equivalents chosen for cloud resources, and writes each to its own file there
 // it gives back each file's path relative to the overlay, for its resources, and refuses a name that would write outside the overlay

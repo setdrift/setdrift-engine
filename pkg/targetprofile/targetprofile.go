@@ -12,6 +12,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"setdrift.io/setdrift-engine/internal/safefile"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
@@ -191,8 +192,9 @@ func (p *Profile) Marshal() ([]byte, error) {
 }
 
 // Copy takes a translation's directory and writes the profile into it as FileName, exactly as it was read, so the translation carries the profile its hash names
+// invoking safefile.WriteFile, so a link planted there in a shared export isnt written through, its defined in internal/safefile
 func (p *Profile) Copy(dir string) error {
-	return os.WriteFile(filepath.Join(dir, FileName), p.Raw, 0o600)
+	return safefile.WriteFile(filepath.Join(dir, FileName), p.Raw, 0o600)
 }
 
 // Copyright The SetDrift Authors
