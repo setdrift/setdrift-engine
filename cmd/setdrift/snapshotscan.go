@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -183,7 +184,7 @@ func (sc *scanRun) file(p string, named bool) {
 	found, why, bigDocs, err := scanFile(p)
 	for _, d := range bigDocs {
 		if named {
-			sc.errs = append(sc.errs, fmt.Errorf("%s: %s, so it wasn't scanned, scan parses a YAML or JSON document up to %s", p, d, mib(docCap)))
+			sc.errs = append(sc.errs, fmt.Errorf("%s: %s", p, d))
 		} else {
 			sc.skip(p, d)
 		}
@@ -195,10 +196,8 @@ func (sc *scanRun) file(p string, named bool) {
 	case why == "":
 		sc.files++
 		sc.hits = append(sc.hits, found...)
-	case named && strings.HasPrefix(why, "a document over "):
-		sc.errs = append(sc.errs, fmt.Errorf("%s: holds %s, so it wasn't scanned, scan parses a YAML or JSON document up to %s", p, why, mib(docCap)))
-	case named && strings.HasPrefix(why, "readable JSON over "):
-		sc.errs = append(sc.errs, fmt.Errorf("%s: is %s, so it wasn't scanned, scan its .pb.zst instead", p, why))
+	case named && strings.Contains(why, notParsed):
+		sc.errs = append(sc.errs, fmt.Errorf("%s: %s", p, why))
 	case named && strings.HasPrefix(why, "over "):
 		sc.errs = append(sc.errs, fmt.Errorf("%s: is %s, so it wasn't scanned, scan reads a snapshot up to %s and any other file up to %s", p, why, mib(snapshotCap), mib(textCap)))
 	case named:
@@ -307,7 +306,7 @@ func scanTarget(p, target string) ([]scanHit, string, []string, error) {
 		}
 		// checking if its the readable JSON and over docCap, if so its not parsed, as parsing JSON takes many times its size
 		if t := bytes.TrimSpace(b); !snapshot.IsCompressed(b) && len(t) > 0 && t[0] == '{' && int64(len(b)) > docCap {
-			return nil, "readable JSON over " + mib(docCap), nil, nil
+			return nil, bigSnapshot(""), nil, nil
 		}
 		// invoking snapshot.Parse to read the snapshot, its defined in pkg/snapshot/snapshot.go
 		// its error is left out, as the JSON decoder's text can quote a key or value
@@ -387,11 +386,12 @@ func scanTarget(p, target string) ([]scanHit, string, []string, error) {
 		}
 		// checking if every document was too big to parse, if so the file wasnt scanned at all
 		if len(big) > 0 && len(big) == docs {
-			return nil, "a document over " + mib(docCap), nil, nil
+			// invoking bigDocument to say why, pointing a snapshot's readable JSON to its .pb.zst, its defined below
+			return nil, bigDocument(target, big[0], 0), nil, nil
 		}
 		var bigDocs []string
-		for _, n := range big {
-			bigDocs = append(bigDocs, fmt.Sprintf("document %d is over %s", n, mib(docCap)))
+		for _, d := range big {
+			bigDocs = append(bigDocs, bigDocument(target, d, d.n))
 		}
 		return append(commentHits(p, b), hits...), "", bigDocs, nil
 	}
@@ -653,9 +653,48 @@ func documents(b []byte) ([]docPart, error) {
 		return nil, err
 	}
 	if len(big) > 0 {
-		return nil, fmt.Errorf("can't be read as JSON, so it wasn't scanned: document %d is over %s", big[0], mib(docCap))
+		return nil, fmt.Errorf("can't be read as JSON, so it wasn't scanned: document %d is over %s", big[0].n, mib(docCap))
 	}
 	return out, nil
+}
+
+// bigDoc is a document over docCap, its number and whether it reads as a SetDrift snapshot's readable JSON
+type bigDoc struct {
+	n        int
+	snapshot bool
+}
+
+// notParsed ends each reason a document over docCap gives, so a file named on its own says it as it is
+const notParsed = " and wasn't scanned"
+
+// bigSnapshot gives the reason for a snapshot's readable JSON over docCap, doc names its document in a file of many, empty when its the file, the .pb.zst holds the same snapshot
+func bigSnapshot(doc string) string {
+	if doc == "" {
+		return "the snapshot's readable JSON is over " + mib(docCap) + notParsed + ", scan its .pb.zst instead"
+	}
+	return doc + " is a snapshot's readable JSON over " + mib(docCap) + notParsed + ", scan its .pb.zst instead"
+}
+
+// bigDocument takes the file, a document over docCap and its number, 0 when its the file's only document, and gives the reason its not scanned
+// a snapshot's readable JSON, by its schema or a .pb.zst or .pb of the same name beside it, is pointed to the .pb.zst
+func bigDocument(target string, d bigDoc, n int) string {
+	doc := ""
+	if n > 0 {
+		doc = fmt.Sprintf("document %d", n)
+	}
+	// checking if its a snapshot's readable JSON, if so the .pb.zst is the way to scan it
+	if strings.EqualFold(filepath.Ext(target), ".json") && !d.snapshot {
+		base := strings.TrimSuffix(target, filepath.Ext(target))
+		for _, ext := range []string{".pb.zst", ".pb"} {
+			if fi, err := os.Lstat(base + ext); err == nil && fi.Mode().IsRegular() {
+				d.snapshot = true
+			}
+		}
+	}
+	if d.snapshot {
+		return bigSnapshot(doc)
+	}
+	return cmp.Or(doc, "the document") + " is over " + mib(docCap) + notParsed
 }
 
 // eachDocument takes a file of YAML or JSON and gives fn the objects in it, a list's items, and a readable snapshot's manifests, and each document's values around them
@@ -663,7 +702,7 @@ func documents(b []byte) ([]docPart, error) {
 // a document over docCap isnt parsed, its number is given back in big, docs counts the documents that arent blank
 // it gives back an error when a document doesnt parse, like one with a duplicate key or a tab in its indentation, so its never counted as clean
 // the error says the document and line only, as the parser's own text can quote a value
-func eachDocument(b []byte, fn func(docPart)) (big []int, docs int, err error) {
+func eachDocument(b []byte, fn func(docPart)) (big []bigDoc, docs int, err error) {
 	// the yaml reader splits the file on the --- delimiter as export does, JSON is one document
 	reader := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(b)))
 	// reading one document at a time, n counts them for the error messages
@@ -684,7 +723,8 @@ func eachDocument(b []byte, fn func(docPart)) (big []int, docs int, err error) {
 		docs++
 		// checking if the document is over docCap, if so its not parsed, as the parse takes many times its size
 		if int64(len(doc)) > docCap {
-			big = append(big, n)
+			// checking if it reads as a SetDrift snapshot, by the schema its first bytes name, so the reason can point to the .pb.zst
+			big = append(big, bigDoc{n: n, snapshot: bytes.Contains(doc[:min(len(doc), 4096)], []byte(`"setdrift.snapshot.v1`))})
 			continue
 		}
 		// invoking oneDocument to parse it and give fn its parts, its defined below

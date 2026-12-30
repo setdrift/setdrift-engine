@@ -31,8 +31,8 @@ The command skips these, and names each one on stderr with the reason, so none i
 | A file in UTF-7 with a byte order mark, which would look clean read as ASCII | `UTF-7 text` |
 | A pipe, socket or device | `a special file` |
 | A `.pb` or `.pb.zst` snapshot over 512 MiB, or any other file over 64 MiB, like a database dump | `over 512 MiB` or `over 64 MiB` |
-| A YAML or JSON document over 16 MiB, far past the 1.5 MiB etcd allows for an object. The file's other documents are still scanned | `document 2 is over 16 MiB`, or `a document over 16 MiB` when it's the only one |
-| A `.pb` that holds a readable JSON snapshot over 16 MiB. Scan its `.pb.zst` instead | `readable JSON over 16 MiB` |
+| A YAML or JSON document over 16 MiB, far past the 1.5 MiB etcd allows for an object. The file's other documents are still scanned | `document 2 is over 16 MiB and wasn't scanned`, or `the document is over 16 MiB and wasn't scanned` when it's the only one |
+| A snapshot's readable JSON over 16 MiB, told by its schema or a `.pb.zst` or `.pb` of the same name beside it, or a `.pb` that holds one. Scan the `.pb.zst` instead | `the snapshot's readable JSON is over 16 MiB and wasn't scanned, scan its .pb.zst instead` |
 | A Git checkout's `.git` directory | `a Git directory` |
 
 | Argument | Example |

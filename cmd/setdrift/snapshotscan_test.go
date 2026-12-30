@@ -951,23 +951,56 @@ func TestSnapshotScanTooBig(t *testing.T) {
 }
 
 // check that a YAML document over docCap isnt parsed and is listed, the file's other documents are scanned, a file of only that document is skipped whole, and so is a .pb of readable JSON over it
+// a snapshot's readable JSON, by its schema or a .pb.zst beside it, is pointed to the .pb.zst, any other JSON isnt, and --strict fails on each
 func TestSnapshotScanBigDocument(t *testing.T) {
 	old := docCap
 	docCap = 1 << 20
 	t.Cleanup(func() { docCap = old })
 	dir := t.TempDir()
-	huge := "---\nkind: ConfigMap\ndata:\n  blob: " + strings.Repeat("a", 1<<20) + "\n"
-	writeFiles(t, dir, map[string]string{"mixed.yaml": scanSecret + huge, "huge.yaml": huge, "snap.pb": "{" + strings.Repeat(" ", 1<<20) + "}"})
+	pad := strings.Repeat("a", 1<<20)
+	huge := "---\nkind: ConfigMap\ndata:\n  blob: " + pad + "\n"
+	writeFiles(t, dir, map[string]string{
+		"mixed.yaml": scanSecret + huge, "huge.yaml": huge, "snap.pb": "{" + strings.Repeat(" ", 1<<20) + "}",
+		"prod.json": `{"schemaVersion": "setdrift.snapshot.v1alpha2", "pad": "` + pad + `"}`,
+		"shop.json": `{"pad": "` + pad + `"}`, "shop.pb.zst": "",
+		"other.json": `{"pad": "` + pad + `"}`,
+	})
 	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
 	wantExit1(t, "mixed", err)
-	if !strings.Contains(stdout, "data.DB_PASSWORD") || !strings.Contains(stderr, "mixed.yaml (document 2 is over 1 MiB)") || !strings.Contains(stderr, "huge.yaml (a document over 1 MiB)") || !strings.Contains(stderr, "snap.pb (readable JSON over 1 MiB)") {
-		t.Errorf("stdout = %q, stderr = %q", stdout, stderr)
+	pbzst := " is over 1 MiB and wasn't scanned, scan its .pb.zst instead"
+	for _, want := range []string{
+		"mixed.yaml (document 2 is over 1 MiB and wasn't scanned)",
+		"huge.yaml (the document is over 1 MiB and wasn't scanned)",
+		"snap.pb (the snapshot's readable JSON" + pbzst + ")",
+		"prod.json (the snapshot's readable JSON" + pbzst + ")",
+		"shop.json (the snapshot's readable JSON" + pbzst + ")",
+		"other.json (the document is over 1 MiB and wasn't scanned)",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr is missing %q:\n%s", want, stderr)
+		}
 	}
-	if _, _, err := runCmd(t, "snapshot", "scan", filepath.Join(dir, "mixed.yaml")); err == nil || !strings.Contains(err.Error(), "mixed.yaml: document 2 is over 1 MiB, so it wasn't scanned, scan parses a YAML or JSON document up to 1 MiB") {
-		t.Errorf("named: err = %v", err)
+	if !strings.Contains(stdout, "data.DB_PASSWORD") {
+		t.Errorf("the mixed file's other document wasn't scanned: %q", stdout)
 	}
-	if _, _, err := runCmd(t, "snapshot", "scan", filepath.Join(dir, "huge.yaml")); err == nil || !strings.Contains(err.Error(), "huge.yaml: holds a document over 1 MiB, so it wasn't scanned, scan parses a YAML or JSON document up to 1 MiB") {
-		t.Errorf("named, one document: err = %v", err)
+	// a directory of only skipped files, so --strict is what fails it
+	only := t.TempDir()
+	writeFiles(t, only, map[string]string{"other.json": `{"pad": "` + pad + `"}`, "list.yaml": "- a\n"})
+	if _, _, err := runCmd(t, "snapshot", "scan", only); err != nil {
+		t.Errorf("without --strict: err = %v", err)
+	}
+	var ee *exitError
+	if _, _, err := runCmd(t, "snapshot", "scan", "--strict", only); !errors.As(err, &ee) || ee.code != 1 {
+		t.Errorf("--strict: err = %v, want exit status 1", err)
+	}
+	for name, want := range map[string]string{
+		"mixed.yaml": "mixed.yaml: document 2 is over 1 MiB and wasn't scanned",
+		"huge.yaml":  "huge.yaml: the document is over 1 MiB and wasn't scanned",
+		"prod.json":  "prod.json: the snapshot's readable JSON" + pbzst,
+	} {
+		if _, _, err := runCmd(t, "snapshot", "scan", filepath.Join(dir, name)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("named %s: err = %v, want %q", name, err, want)
+		}
 	}
 }
 
