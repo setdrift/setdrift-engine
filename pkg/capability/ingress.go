@@ -283,6 +283,9 @@ type IngressFacts struct {
 	// NoClasses says the objects read hold no IngressClass at all for certain, a snapshot that read every IngressClass, so a class's IngressClass is taken to load no params rather than asked about
 	// diff reads with it, translate never does
 	NoClasses bool
+	// Brought is the IngressClass the target's own controller comes with and loads no params by, like the AWS Load Balancer Controller chart's alb, the class a translation writes, read only where the objects don't hold it
+	// translate sets it for the target, never for a class the target profile names
+	Brought string
 	// LBCScheme is the AWS Load Balancer Controller's default scheme, as LBCScheme reads it
 	LBCScheme string
 	// Addons are the source's cloud add-ons that are on, from its cloud inventory, AddonsRead tells if the inventory read them
@@ -809,7 +812,10 @@ func (m *Map) lbcParams(s *IngressServed, f *IngressFacts) (map[string]any, bool
 	if s == nil || s.ByAnnotation {
 		return nil, true, ""
 	}
-	if s.ClassObject == nil && f.NoClasses {
+	// the chart's alb class names no params unless they're given a spec, which is empty by default
+	// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/helm/aws-load-balancer-controller/templates/ingressclass.yaml
+	// https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/helm/aws-load-balancer-controller/values.yaml#L154-L182
+	if s.ClassObject == nil && (f.NoClasses || f.Brought != "" && s.Class == f.Brought) {
 		return nil, true, ""
 	}
 	if s.ClassObject == nil {

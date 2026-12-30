@@ -13,6 +13,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
+	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
 // selfManaged are Gateway classes no platform's table has, each a controller that may make its own LoadBalancer Service
@@ -52,6 +53,21 @@ func generatedBuilds(d platform.Distribution, ann map[string]string, comps capab
 		s.class = "eks.amazonaws.com/nlb"
 	}
 	return builds(d, s)
+}
+
+// generatedCould is what each controller that may serve the Service a controller makes with ann builds on cloud d, as generatedBuilds, but one for each, none where it builds nothing or errs
+func generatedCould(d platform.Distribution, ann map[string]string, comps capability.Components) []string {
+	if d != platform.EKS {
+		return []string{generatedBuilds(d, ann, comps)}
+	}
+	s := lbService{ann: ann, comps: comps}
+	if slices.Contains(comps.Names, lbcName) {
+		s.class = "service.k8s.aws/nlb"
+	}
+	if slices.Contains(comps.Names, autoModeName) {
+		s.class = "eks.amazonaws.com/nlb"
+	}
+	return eksCould(s)
 }
 
 // annotationsAt reads the annotations at a path of a rendered object, a number a list's index
@@ -99,7 +115,7 @@ func generatedAnns(m *capability.Map, from platform.Distribution) []map[string]s
 	})
 }
 
-// check every exposure spelling of the rule tables, none and near spellings, in every place a controller may copy it from, on every self-managed class, from each cloud to each cloud in every component state of the source and of the target
+// check every exposure spelling of the rule tables, none and near spellings, in every place a controller may copy it from, on every self-managed class, from each cloud to each cloud and within one cloud to each of its variants, in every component state of the source and of the target
 // the Service made on the target is never public where the source's is internal, nor internal where it's public, unless a person chose it, every answer of every decision walked
 // the target's components can't be known to a translation, so what it writes must build the same under each, its Load Balancer Controller's webhook, Auto Mode, neither or not known
 func TestExposureRuleTableGenerated(t *testing.T) {
@@ -122,34 +138,38 @@ func TestExposureRuleTableGenerated(t *testing.T) {
 					o := u(t, strings.ReplaceAll(strings.ReplaceAll(site.yaml, "CLASS", cls), "ANN", annText(ann)))
 					for _, comps := range componentStates {
 						for _, to := range lbClouds {
-							if from == to {
-								continue
-							}
-							n += len(componentStates)
-							want := generatedBuilds(from, ann, comps)
-							read := func(r *Result) string {
-								if p := patchFor(r, site.kind, "shop"); p != nil && p.Delete {
+							// within one cloud a target profile names the variant, each of which is walked, as it may change the controllers
+							for _, prof := range targetVariants(t, m, from, to) {
+								n += len(componentStates)
+								want := generatedBuilds(from, ann, comps)
+								could := generatedCould(from, ann, comps)
+								read := func(r *Result) string {
+									if p := patchFor(r, site.kind, "shop"); p != nil && p.Delete {
+										return builtNone
+									}
+									out := rendered(t, o, r).Object
+									path := site.path
+									// Istio reads the Gateway's own annotations only where its infrastructure has none
+									if site.name == "metadata" && len(annotationsAt(out, keySites[0].path)) > 0 {
+										path = keySites[0].path
+									}
+									// a public Service made internal is a person's call only where one answered a decision
+									chose := slices.ContainsFunc(r.Decisions, func(d Decision) bool { return d.Choose != "" })
+									// each controller that may serve it on the target is read, a public one where the source wasn't surely public, or an internal one where it may have been, is a person's call
+									// a source no controller builds, or that errs, can't be public, and one whose controllers build it otherwise is neither surely public nor surely not
+									for _, tc := range componentStates {
+										for _, got := range generatedCould(to, annotationsAt(out, path), tc) {
+											if got == builtPublic && !slices.Equal(slices.Compact(slices.Clone(could)), []string{builtPublic}) || got == builtInternal && slices.Contains(could, builtPublic) && !chose {
+												return builtUnsure
+											}
+										}
+									}
 									return builtNone
 								}
-								out := rendered(t, o, r).Object
-								path := site.path
-								// Istio reads the Gateway's own annotations only where its infrastructure has none
-								if site.name == "metadata" && len(annotationsAt(out, keySites[0].path)) > 0 {
-									path = keySites[0].path
+								src := Source{Components: comps.Names, ComponentsKnown: comps.Known, LBCScheme: "internal", Profile: prof}
+								if got := walkAll(t, m, []*unstructured.Unstructured{o}, from, to, src, nil, false, read); got == builtUnsure {
+									t.Errorf("%s %s of class %s, %s to %s %s, %+v, %v: the source builds %s and the target may differ with no one choosing it", site.kind, site.name, cls, from, to, variantName(prof), comps, ann, want)
 								}
-								// a public Service made internal is a person's call only where one answered a decision
-								chose := slices.ContainsFunc(r.Decisions, func(d Decision) bool { return d.Choose != "" })
-								for _, tc := range componentStates {
-									got := generatedBuilds(to, annotationsAt(out, path), tc)
-									if want == builtInternal && got != builtInternal || want == builtPublic && got == builtInternal && !chose {
-										return builtUnsure
-									}
-								}
-								return builtNone
-							}
-							src := Source{Components: comps.Names, ComponentsKnown: comps.Known, LBCScheme: "internal"}
-							if got := walkAll(t, m, []*unstructured.Unstructured{o}, from, to, src, nil, false, read); got == builtUnsure {
-								t.Errorf("%s %s of class %s, %s to %s, %+v, %v: the source builds %s and the target may differ with no one choosing it", site.kind, site.name, cls, from, to, comps, ann, want)
 							}
 						}
 					}
@@ -158,6 +178,26 @@ func TestExposureRuleTableGenerated(t *testing.T) {
 		}
 	}
 	t.Logf("%d cases", n)
+}
+
+// targetVariants gives back the target profiles a pair of clouds is walked with, none across clouds, and one naming each of the target's variants within one
+func targetVariants(t *testing.T, m *capability.Map, from, to platform.Distribution) []*targetprofile.Profile {
+	if from != to {
+		return []*targetprofile.Profile{nil}
+	}
+	var out []*targetprofile.Profile
+	for _, v := range m.For(to).VariantNames() {
+		out = append(out, profile(t, "target:\n  platform: "+string(to)+"\n  variant: "+v+"\n"))
+	}
+	return out
+}
+
+// variantName names the variant a profile asks for, for a failure, empty with none
+func variantName(p *targetprofile.Profile) string {
+	if p == nil {
+		return ""
+	}
+	return p.Target.Variant
 }
 
 // check keep-source writes the target's spelling where the keys were, keys held as text are asked about, and a label or a Gateway with no keys isn't
@@ -208,7 +248,7 @@ func TestExposureGeneratedKeys(t *testing.T) {
 }
 
 // check a Gateway of a class no platform has, with no keys, going to EKS is asked with no default, as EKS's Load Balancer Controller webhook or Auto Mode may give the Service its controller makes an internal class
-// keep-source writes EKS's public spelling into its infrastructure, which every controller there builds public, and the Why says a person chose it, and within EKS it isn't asked
+// keep-source writes EKS's public spelling into its infrastructure, which every controller there builds public, and the Why says a person chose it, and within EKS it's asked for every variant too
 func TestExposureGeneratedKeylessToEKS(t *testing.T) {
 	t.Parallel()
 	m := load(t)
@@ -240,14 +280,48 @@ func TestExposureGeneratedKeylessToEKS(t *testing.T) {
 			t.Errorf("from %s: %+v", from, p)
 		}
 	}
-	// within EKS the same controllers build what they built, so it isn't asked, even with a profile setting another annotation
+	// within EKS a target profile may name another variant, and the target's components are never known, so a webhook may give the Service another class there and it's asked too, from every component state to every variant
+	// keep-source then writes a spelling every controller there builds as the source did, internal where the source can't be read
 	for _, comps := range componentStates {
-		r, err := Translate([]*unstructured.Unstructured{gw}, platform.EKS, platform.EKS, m, nil, Source{Components: comps.Names, ComponentsKnown: comps.Known, LBCScheme: "internal", Profile: objProfile(t, platform.EKS, "Gateway/shop/shop", map[string]string{"metadata.annotations.acme.com/team": "shop"})})
-		if err != nil {
-			t.Fatal(err)
+		for _, prof := range targetVariants(t, m, platform.EKS, platform.EKS) {
+			src := Source{Components: comps.Names, ComponentsKnown: comps.Known, LBCScheme: "internal", Profile: prof}
+			r, err := Translate([]*unstructured.Unstructured{gw}, platform.EKS, platform.EKS, m, nil, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := r.Undecided()
+			if len(d) != 1 || d[0].Feature != feature || d[0].Default != "" || !slices.Contains(d[0].Options, KeepSource) {
+				t.Fatalf("within EKS to %s, %+v: %+v", prof.Target.Variant, comps, d)
+			}
+			r, err = Translate([]*unstructured.Unstructured{gw}, platform.EKS, platform.EKS, m, chosen(t, r, feature, KeepSource), src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, _, _ := m.GeneratedExposure(nil, platform.EKS, comps)
+			if want == "" {
+				want = Internal
+			}
+			want = map[string]string{Internal: builtInternal, External: builtPublic}[want]
+			ann := annotationsAt(rendered(t, gw, r).Object, []string{"spec", "infrastructure", "annotations"})
+			for _, tc := range componentStates {
+				for _, got := range generatedCould(platform.EKS, ann, tc) {
+					if got != want {
+						t.Errorf("within EKS to %s, %+v, kept as %v, %+v: builds %s, want %s", prof.Target.Variant, comps, ann, tc, got, want)
+					}
+				}
+			}
 		}
-		if d := r.Undecided(); len(d) > 0 {
-			t.Errorf("within EKS, %+v: %+v", comps, d)
+	}
+	// within AKS and GKE no webhook gives the Service a class, so it builds by the same default and isn't asked
+	for _, d := range []platform.Distribution{platform.AKS, platform.GKE} {
+		for _, prof := range targetVariants(t, m, d, d) {
+			r, err := Translate([]*unstructured.Unstructured{gw}, d, d, m, nil, Source{ComponentsKnown: true, Profile: prof})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if u := r.Undecided(); len(u) > 0 {
+				t.Errorf("within %s to %s: %+v", d, prof.Target.Variant, u)
+			}
 		}
 	}
 }

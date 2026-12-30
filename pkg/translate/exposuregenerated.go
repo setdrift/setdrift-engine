@@ -150,19 +150,16 @@ func (t *translator) copiedKeys(w *writtenObj) {
 	text := false
 	for _, s := range sites {
 		if s.text != "" {
-			// text over one cloud that the translation left as it was builds what it built
-			if t.from != t.to || !strings.Contains(fmt.Sprint(w.o.Object), s.text) {
-				text = true
-				differ = append(differ, copiedSite{keySite: s})
-			}
+			// text is asked about even within one cloud, a target profile may change the variant and with it the controllers that read it
+			text = true
+			differ = append(differ, copiedSite{keySite: s})
 			continue
 		}
 		was, wasConflict := annotationsIn(w.o.Object, s.paths)
 		now, nowConflict := annotationsIn(w.out, s.paths)
 		// a Gateway with no keys on either side builds by each cloud's default for a new Service, which a webhook on either cloud may change, like EKS's Load Balancer Controller or Auto Mode giving it an internal class
-		// so its read on both like any other, and within one cloud the same controllers build what they built
-		keys := t.readsKeys(was) || t.readsKeys(now)
-		if t.from == t.to && maps.Equal(was, now) || !keys && (!gw || t.from == t.to) {
+		// so its read on both like any other, within one cloud too, where a target profile may change the variant, and the target's components are never known, so the same keys may build otherwise there
+		if !gw && !t.readsKeys(was) && !t.readsKeys(now) {
 			continue
 		}
 		src, _, _ := t.m.GeneratedExposure(was, t.from, t.comps)
@@ -195,6 +192,13 @@ func (t *translator) copiedKeys(w *writtenObj) {
 	case KeepSource:
 		for _, s := range differ {
 			if !t.writeKeys(w, s) {
+				// with nothing of the target profile's on it, nothing the person can take out would fix it, so its left out and stays off the internet
+				if !t.profileSets(w.o) {
+					p := t.patch(w)
+					p.Delete = true
+					p.Why = append(p.Why, "left out, as decided: even with its load balancer settings written in "+t.tgt.Name+"'s spelling, SetDrift can't read for certain that "+t.tgt.Name+" builds it as the source did, so it stays off the internet")
+					return
+				}
 				t.stop("%s: keep-source was chosen, but the target profile's settings keep %s from building it as the source did. Take them out of the target profile", ref, t.tgt.Name)
 				return
 			}

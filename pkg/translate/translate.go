@@ -569,7 +569,12 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// invoking exposureOverrides last, once every patch is written, to read each Service, Ingress and Gateway as the target gets it, its defined in exposureoverride.go
 	t.exposureOverrides(objs)
 	if len(t.stops) > 0 {
-		return nil, fmt.Errorf("the target profile can't be applied as written:\n  - %s", strings.Join(t.stops, "\n  - "))
+		// the profile is named only where there's one, a stop can come from the export or a value SetDrift wrote too
+		what := "the target profile"
+		if src.Profile == nil {
+			what = "the translation"
+		}
+		return nil, fmt.Errorf("%s can't be applied as written:\n  - %s", what, strings.Join(t.stops, "\n  - "))
 	}
 	r.Patches = slices.DeleteFunc(r.Patches, func(p Patch) bool { return len(p.Ops) == 0 && !p.Delete })
 	for _, id := range t.kept {

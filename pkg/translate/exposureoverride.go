@@ -14,6 +14,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // AcceptPublic makes a Service, Ingress or Gateway public on the target though the source wasn't, chosen only by hand
@@ -70,7 +71,7 @@ func (t *translator) exposureOverrides(objs []*unstructured.Unstructured) {
 		switch {
 		// an object whose exposure can't be read is never taken as safe
 		case err != nil && (read || keyed):
-			t.stop("%s: its patch can't be applied to read its exposure on %s: %v", refOf(o), t.tgt.Name, err)
+			t.stop("%s: its patch can't be applied to read its exposure on %s: %s", refOf(o), t.tgt.Name, redact.Scrub(err))
 			continue
 		case err != nil:
 			continue
@@ -88,6 +89,10 @@ func (t *translator) exposureOverrides(objs []*unstructured.Unstructured) {
 	// within one cloud the source's controller is the one the target runs
 	if t.from == t.to {
 		facts.LBCScheme = t.ingressFacts.LBCScheme
+	}
+	// the class the translation writes comes with the target's own controller where the variant needs none written, the map's and never the profile's, which may set a scheme
+	if t.variant == nil || t.variant.IngressClass == nil {
+		facts.Brought = t.m.For(t.to).Translate.Ingress.ClassName
 	}
 	for _, w := range ws {
 		t.overrideOne(w, facts)
@@ -146,7 +151,11 @@ func (t *translator) overrideOne(w *writtenObj, facts *capability.IngressFacts) 
 	case exposureUnknown:
 		was = "not known to be public"
 	}
-	what := fmt.Sprintf("%s is %s on the source (%s), and the translation as written makes it public on %s: %s. The target profile's objects or classes, or a value SetDrift wrote, did this. keep-source writes %s's internal setting for it; accept-public keeps it public, choose it only if it should be reachable from the internet", ref, was, srcBy, t.tgt.Name, by, t.tgt.Name)
+	cause := "The target profile's objects or classes, or a value SetDrift wrote, did this"
+	if !t.profileSets(w.o) {
+		cause = "The target profile sets nothing it's read from, so a value SetDrift wrote or an object of the export did this"
+	}
+	what := fmt.Sprintf("%s is %s on the source (%s), and the translation as written makes it public on %s: %s. %s. keep-source writes %s's internal setting for it, or leaves it out where that can't be read as internal; accept-public keeps it public, choose it only if it should be reachable from the internet", ref, was, srcBy, t.tgt.Name, by, cause, t.tgt.Name)
 	switch t.decide(Decision{Feature: ExposureOverrideFeature + w.o.GetKind() + "/" + qualified(w.o), What: what, Options: []string{KeepSource, AcceptPublic}, Basis: Fingerprint([]any{w.o.Object, w.out})}) {
 	case KeepSource:
 		t.keepInternal(w, ref, facts)
@@ -215,21 +224,56 @@ func (t *translator) keepInternal(w *writtenObj, ref string, facts *capability.I
 			return
 		}
 	}
-	out, err := render(w.o.Object, p.Ops)
-	if err == nil {
-		// the facts are read again with the object as now written, an IngressClass or its params among them
-		got, by, bad := t.writtenExposure(w.o, out, facts)
-		if bad == "" && (got == Internal || got == exposureNone) {
-			p.Why = append(p.Why, "kept internal on "+t.tgt.Name+", as decided, with its internal setting written")
-			return
-		}
-		// checking if it can't be read for certain, rather than read public, if so the stop says what's missing, like an IngressClass the export doesn't hold
+	// the facts are read again with the object as now written, an IngressClass or its params among them, a patch that can't be applied reads as not known
+	got, by, bad := "", "", ""
+	if out, err := render(w.o.Object, p.Ops); err != nil {
+		by = "its patch can't be applied: " + redact.Scrub(err)
+	} else {
+		got, by, bad = t.writtenExposure(w.o, out, facts)
+	}
+	if bad == "" && (got == Internal || got == exposureNone) {
+		p.Why = append(p.Why, "kept internal on "+t.tgt.Name+", as decided, with its internal setting written")
+		return
+	}
+	// checking if the target profile sets nothing it's read from, if so nothing the person can take out keeps it public, and its left out so it stays off the internet
+	if !t.profileSets(w.o) {
+		why := "it still reads public on " + t.tgt.Name
 		if bad == "" && got == "" {
-			t.stop("%s: keep-source was chosen, but even with %s's internal setting written SetDrift can't read for certain that %s builds it internal (%s). Add what it reads to the export, like its IngressClass, or take the setting out of the target profile", ref, t.tgt.Name, t.tgt.Name, by)
-			return
+			why = "SetDrift can't read for certain that " + t.tgt.Name + " builds it internal (" + by + ")"
 		}
+		p.Delete = true
+		p.Why = append(p.Why, fmt.Sprintf("left out, as decided: even with %s's internal setting written %s, so it stays off the internet", t.tgt.Name, why))
+		return
+	}
+	// checking if it can't be read for certain, rather than read public, if so the stop says what's missing, like an IngressClass the export doesn't hold
+	if bad == "" && got == "" {
+		t.stop("%s: keep-source was chosen, but even with %s's internal setting written SetDrift can't read for certain that %s builds it internal (%s). Add what it reads to the export, like its IngressClass, or take the setting out of the target profile", ref, t.tgt.Name, t.tgt.Name, by)
+		return
 	}
 	t.stop("%s: keep-source was chosen, but its target profile settings keep it public on %s even with %s's internal setting written. Take the setting that makes it public out of the target profile", ref, t.tgt.Name, t.tgt.Name)
+}
+
+// profileSets tells if the target profile sets anything an object's exposure on the target is read from, an objects entry for it, and for an Ingress the profile's ingress classes or an IngressClass, its params or an NginxIngressController
+func (t *translator) profileSets(o *unstructured.Unstructured) bool {
+	p := t.profile
+	if p == nil {
+		return false
+	}
+	if _, ok := p.Objects[objectKey(o)]; ok {
+		return true
+	}
+	if !isIngress(o) {
+		return false
+	}
+	if p.Target.Ingress != nil {
+		return true
+	}
+	for k := range p.Objects {
+		if kind, _, _ := strings.Cut(k, "/"); kind == "IngressClass" || kind == "IngressClassParams" || kind == "NginxIngressController" {
+			return true
+		}
+	}
+	return false
 }
 
 // changedAnnotations gives back a copy of a written object with only the annotations whose value isn't the source's, added or changed
