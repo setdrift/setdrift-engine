@@ -118,9 +118,9 @@ expect "fx_render refuses an odd run id" sh_eval '! E2E_FIXTURE_RUN="x y" fx_ren
 
 # the EKS storage class of a fixture run: named for the run, the provisioner the cluster runs, never a default, and named by the run's claims
 sc=$(fx_eks_storage "$here/fixtures/05-storage-eks.yaml" ebs.csi.aws.com)
-expect "the run's StorageClass is named for the run, with the provisioner given, labeled, and not a default" \
-  test "$(jq -r '[.kind, .metadata.name, .provisioner, .metadata.labels["setdrift.io/e2e-run"], (.metadata.annotations | has("storageclass.kubernetes.io/is-default-class"))] | join(" ")' <<<"$sc")" \
-    = "StorageClass ${p}gp3 ebs.csi.aws.com 0101abcd false"
+expect "the run's StorageClass is named for the run, with the provisioner given, labeled, not a default, and deletes its volumes with its claims" \
+  test "$(jq -r '[.kind, .metadata.name, .provisioner, .metadata.labels["setdrift.io/e2e-run"], (.metadata.annotations | has("storageclass.kubernetes.io/is-default-class")), .reclaimPolicy] | join(" ")' <<<"$sc")" \
+    = "StorageClass ${p}gp3 ebs.csi.aws.com 0101abcd false Delete"
 expect "the run's StorageClass renders as it is" sh_eval 'fx_render - <<<"$1" | grep -q "\"name\": \"${p}gp3\""' _ "$sc"
 expect "a fixture run refuses a default StorageClass, like the storage fixture as it is, and prints nothing of it" \
   sh_eval 'out=$(fx_render "$1" 2>&1); rc=$?; ((rc != 0)) && grep -q "REFUSED: the StorageClass gp3 would be a default class" <<<"$out" && ! grep -q "\"kind\"" <<<"$out"' _ "$here/fixtures/05-storage-eks.yaml"
