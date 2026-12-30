@@ -19,6 +19,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
+	"setdrift.io/setdrift-engine/internal/testguard"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -51,6 +52,7 @@ func configMap(t *testing.T, data, ann map[string]any) *snapshotv1alpha1.Resourc
 // check that a manifest of many small strings that each inflate to 4 MiB stops at its budget, fast, as inflate-limit, in its data and in an annotation
 // each string had its own budget before, so 190 of them took three and a half minutes
 func TestManifestInflateBounded(t *testing.T) {
+	testguard.Heavy(t)
 	v := gzipped(strings.Repeat("a", 4<<20))
 	data := map[string]any{}
 	for i := range 190 {
@@ -58,7 +60,7 @@ func TestManifestInflateBounded(t *testing.T) {
 	}
 	start := time.Now()
 	got := newChecker().checkObject(configMap(t, data, nil))
-	if took := time.Since(start); took > 15*time.Second {
+	if took := time.Since(start); took > testguard.Within(15*time.Second) {
 		t.Errorf("took %s", took)
 	}
 	if got == nil || got.Rule != ruleInflate {
@@ -71,7 +73,7 @@ func TestManifestInflateBounded(t *testing.T) {
 	}
 	start = time.Now()
 	got = newChecker().checkObject(configMap(t, map[string]any{"mode": "debug"}, ann))
-	if took := time.Since(start); took > 15*time.Second {
+	if took := time.Since(start); took > testguard.Within(15*time.Second) {
 		t.Errorf("took %s", took)
 	}
 	// the annotation whose copy check ran the budget out is the one named
@@ -82,6 +84,7 @@ func TestManifestInflateBounded(t *testing.T) {
 
 // check that Check gives each manifest a budget of its own, two that each inflate 5 MiB pass, and that the manifests share one for the snapshot, past it stops
 func TestCheckBudgets(t *testing.T) {
+	testguard.Heavy(t)
 	v := gzipped(strings.Repeat("region: us-east-1\n", (5<<20)/18))
 	s := clean(func(s *snapshotv1alpha1.Snapshot) {
 		s.Resources = []*snapshotv1alpha1.Resource{configMap(t, map[string]any{"a": v}, nil), configMap(t, map[string]any{"a": v}, nil)}
@@ -197,6 +200,7 @@ func TestEveryRunRead(t *testing.T) {
 
 // check that a gzipped value that inflates to less than the budget passes, a large file kept compressed in a ConfigMap
 func TestInflateUnderBudgetPasses(t *testing.T) {
+	testguard.Heavy(t)
 	var text strings.Builder
 	for i := 0; text.Len() < 3<<20; i++ {
 		fmt.Fprintf(&text, "line %d of the shop's access log, GET /orders/%d 200\n", i, i*7)
@@ -208,6 +212,7 @@ func TestInflateUnderBudgetPasses(t *testing.T) {
 
 // check that the snapshot's strings outside its manifests share one budget, and each manifest gets its own
 func TestInflateBudgetPerManifest(t *testing.T) {
+	testguard.Heavy(t)
 	c := newChecker()
 	v := gzipped(strings.Repeat("a", 5<<20))
 	if got := c.checkObject(configMap(t, map[string]any{"a": v}, nil)); got != nil {
@@ -432,6 +437,7 @@ func TestRawDeflateRead(t *testing.T) {
 // check that zstd stops the snapshot as inflate-limit when its past the budget, with a full budget and one partly spent, and is read for what came out when its cut short
 // the decoder refuses a frame larger than its memory limit without inflating any of it, which read as not compressed before
 func TestZstdPastBudget(t *testing.T) {
+	testguard.Heavy(t)
 	big := base64.StdEncoding.EncodeToString(zstded(t, strings.Repeat("region: us-east-1\n", (MaxInflate+(1<<20))/18)))
 	if got := newChecker().checkObject(configMap(t, map[string]any{"settings": big}, nil)); got == nil || got.Rule != ruleInflate {
 		t.Errorf("past a full budget: got %v, want %s", got, ruleInflate)
@@ -459,6 +465,7 @@ func TestZstdPastBudget(t *testing.T) {
 // check that random base64 runs, like a trust bundle's lines, never stop the snapshot, 300,000 of them and as many again starting with a zlib header
 // each run's bytes go to unpack, the step detect and secretCopy both take, and to deep, as a run with no layer left is read, a few go through detect whole
 func TestRandomRunsDontStop(t *testing.T) {
+	testguard.Heavy(t)
 	seed := uint64(time.Now().UnixNano())
 	r := rand.New(rand.NewPCG(seed, 5))
 	raw := make([]byte, 48)

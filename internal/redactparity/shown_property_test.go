@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
+	"setdrift.io/setdrift-engine/internal/testguard"
 )
 
 // percentAll writes every byte of s as a percent escape
@@ -78,6 +79,7 @@ var propertySlots = make(chan struct{}, 8)
 
 // check the property over credential kinds x written forms x shown shapes x orders x places x separators x sizes, 2 x 15 x 5 x 2 x 4 x 2 x 2 = 4,800 cases
 func TestEscapedBesideShownProperty(t *testing.T) {
+	testguard.Heavy(t)
 	r := rand.New(rand.NewPCG(53, 59))
 	now := time.Now()
 	creds := map[string][2]string{"aws-key": {"aws_access_key_id", awsKey(r)}, "github-token": {"token", ghToken(r)}}

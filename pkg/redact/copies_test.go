@@ -341,7 +341,7 @@ func TestDecodeFanOutBounded(t *testing.T) {
 	var alloc uint64
 	// under a hard ceiling, so if the shared budget regresses the test fails in seconds rather than decoding gigabytes
 	testguard.Run(t, 512<<20, 10*time.Second, func() { took, alloc = spent(func() { o = process(t, in) }) })
-	if took > 5*time.Second || alloc > 256<<20 {
+	if took > testguard.Within(5*time.Second) || alloc > 256<<20 {
 		t.Errorf("took %s and allocated %d MiB", took, alloc>>20)
 	}
 	// checking that the annotation was dropped or replaced, not kept with what wasnt decoded
@@ -357,7 +357,7 @@ func TestDecodeFanOutBounded(t *testing.T) {
 			t.Error("FieldValue kept it unjudged")
 		}
 	})
-	if took > 5*time.Second || alloc > 256<<20 {
+	if took > testguard.Within(5*time.Second) || alloc > 256<<20 {
 		t.Errorf("FieldValue took %s and allocated %d MiB", took, alloc>>20)
 	}
 	var obj map[string]any
@@ -369,7 +369,7 @@ func TestDecodeFanOutBounded(t *testing.T) {
 			t.Error("Scan found nothing")
 		}
 	})
-	if took > 5*time.Second {
+	if took > testguard.Within(5*time.Second) {
 		t.Errorf("Scan took %s", took)
 	}
 }

@@ -12,10 +12,10 @@ import (
 // TestMain runs the package's tests under testguard's process ceiling
 func TestMain(m *testing.M) { testguard.Main(m, testguard.Process) }
 
-// guarded starts a guard of limit bytes and timeout, longer with the race detector on
+// guarded starts a guard of limit bytes and timeout, a timeout for a plain run, longer with the race detector on
 func guarded(t *testing.T, limit uint64, timeout time.Duration) *testguard.Guard {
 	t.Helper()
-	return testguard.Start(limit, timeout, raceOn)
+	return testguard.Start(limit, timeout)
 }
 
 // the ceiling and time for checking a crafted snapshot of as many costliest manifests as fit, which the prescan refuses before its check:

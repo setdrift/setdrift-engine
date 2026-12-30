@@ -55,11 +55,38 @@ type Guard struct {
 	wg     sync.WaitGroup
 }
 
-// Start starts a guard of limit bytes and timeout, ten times the time when slow is true, as with the race detector on
-func Start(limit uint64, timeout time.Duration, slow bool) *Guard {
-	if slow {
-		timeout *= 10
+// Slowdown is how many times slower than a plain run the tests run, 10 with the race detector on, and twice that with coverage on
+// a time limit set for a plain run is multiplied by it, invoking Within, so a slow mode never fails a test a plain run passes
+func Slowdown() time.Duration {
+	n := time.Duration(1)
+	// checking if the race detector is on, invoking race, its defined in race_on.go and race_off.go
+	if race {
+		n *= 10
 	}
+	// checking if coverage is on
+	if testing.CoverMode() != "" {
+		n *= 2
+	}
+	return n
+}
+
+// Within takes a time limit set for a plain run and gives it back for the mode the tests run in, invoking Slowdown, its defined above
+// every wall-clock limit in a test that feeds crafted input goes through it, a bound on the work done, bytes allocated or read, needs none
+func Within(d time.Duration) time.Duration { return d * Slowdown() }
+
+// Heavy skips a test under the race detector, one that computes on one goroutine for seconds on input sized to the budgets it checks
+// the race detector finds nothing in one goroutine and runs it about ten times slower, past the 10 minute package timeout, so CI runs these in its plain step, "Heavy tests without race" in ci.yaml
+func Heavy(t testing.TB) {
+	t.Helper()
+	// checking if the race detector is on, if so the test runs in the plain step instead
+	if race {
+		t.Skip("one goroutine on budget-sized input, it runs without -race in CI's heavy step")
+	}
+}
+
+// Start starts a guard of limit bytes and timeout, a timeout set for a plain run, invoking Within for the mode the tests run in
+func Start(limit uint64, timeout time.Duration) *Guard {
+	timeout = Within(timeout)
 	runtime.GC()
 	g := &Guard{base: read(heapMem), limit: limit, done: make(chan struct{})}
 	g.Ctx, g.cancel = context.WithTimeout(context.Background(), timeout)
@@ -114,7 +141,7 @@ func (g *Guard) Stop(t testing.TB) uint64 {
 // Run runs f under a guard and gives back the heap's peak growth, for tests with no context to pass
 func Run(t testing.TB, limit uint64, timeout time.Duration, f func()) uint64 {
 	t.Helper()
-	g := Start(limit, timeout, false)
+	g := Start(limit, timeout)
 	f()
 	return g.Stop(t)
 }

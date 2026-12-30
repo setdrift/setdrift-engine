@@ -156,6 +156,9 @@ jobs:
       - name: Test
         # -shuffle=on runs the tests in a random order, so one that only passes by luck of the order fails here instead of in a later PR
         run: go test -race -shuffle=on ./...
+      # the tests testguard.Heavy marks skip under -race, which finds nothing in their one goroutine and runs them ten times slower, so they run here without it
+      - name: Heavy tests without race
+        run: go test -shuffle=on ./internal/gatekeeper/contract ./internal/redactparity ./pkg/redact
       - if: env.SAVE_CACHE == 'true' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

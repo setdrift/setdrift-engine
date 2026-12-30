@@ -20,6 +20,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/internal/leakfixture"
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/pipeline"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
@@ -222,6 +223,7 @@ func settingsText(r *rand.Rand, n int) string {
 // raw deflate and zstd cut short, zstd past the budget whole and with the budget partly spent, twelve gzipped values that only together run past it, and a trust bundle of random lines
 // each one locks the gatekeeper down when it meets it directly, so the collector must have replaced it
 func TestInflatePipelinePassesGatekeeper(t *testing.T) {
+	testguard.Heavy(t)
 	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 29))
 	text := settingsText(r, 64<<10)
 	half := func(b []byte) string { return base64.StdEncoding.EncodeToString(b[:len(b)/2]) }

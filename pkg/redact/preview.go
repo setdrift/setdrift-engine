@@ -189,10 +189,15 @@ func percentShown(t string) string { p, _ := unescaped(unescapeShown(t), true); 
 
 // norm writes a shape the string shows as the unescaped string would hold it, unescapeShown or percentShown
 func unshownShape(s, u string, norm func(string) string) string {
+	// checking if the unescaped string holds no shape, if so theres none to tell apart, and the string's own shapes arent counted
+	all := matchValue(u)
+	if all == "" {
+		return ""
+	}
 	// checking if the string shows none, if so every shape in the unescaped one is judged
 	why, start, end := valueSpan(s)
 	if why == "" {
-		return matchValue(u)
+		return all
 	}
 	// counting the shapes the string shows by their text, as the unescaped string would hold them, replacing each as its counted so the next is found, as scrubLine does
 	shown := map[string]int{}

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/testguard"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -116,6 +117,7 @@ func size(s *snapshotv1alpha1.Snapshot) int {
 // check that one manifest as large as a cluster allows, of the largest real-looking shape and of the costliest crafted one, passes, and that as many as fit a snapshot read far under MaxCheckRead
 // what one reads is counted and every such manifest reads the same, so this bounds the largest snapshot without checking all of it, costliest is defined in prescan_test.go
 func TestCheckReadBound(t *testing.T) {
+	testguard.Heavy(t)
 	for name, make := range map[string]func(*testing.T, int) *snapshotv1alpha1.Resource{"the largest real-looking": widest, "the costliest crafted": costliest} {
 		one := clean(func(s *snapshotv1alpha1.Snapshot) { s.Resources = []*snapshotv1alpha1.Resource{make(t, 0)} })
 		b := body(t, one)

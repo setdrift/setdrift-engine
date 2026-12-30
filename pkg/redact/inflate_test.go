@@ -158,6 +158,7 @@ func TestGzipTooLargeFinding(t *testing.T) {
 
 // check that random runs the length of a trust bundle's lines never read as a stream cut short or too large, 300,000 of them and as many again starting with a zlib header
 func TestRandomRunsKept(t *testing.T) {
+	testguard.Heavy(t)
 	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 23))
 	raw := make([]byte, 48)
 	hits := 0
@@ -221,7 +222,7 @@ func TestGzippedWordsBounded(t *testing.T) {
 		start := time.Now()
 		var o *resource.Object
 		testguard.Run(t, 512<<20, 10*time.Second, func() { o = configMapWith(t, map[string]any{"words": v.String()}, nil) })
-		if took := time.Since(start); took > 10*time.Second {
+		if took := time.Since(start); took > testguard.Within(10*time.Second) {
 			t.Errorf("%s: took %s", name, took)
 		}
 		found := false

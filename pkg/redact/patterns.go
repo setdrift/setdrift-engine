@@ -608,6 +608,12 @@ func locateEach(p valuePattern, locate func(m []string) (start, end int, ok bool
 		if j > i && may(v[i:j]) {
 			// going through the matches in the run, from where the last one ended
 			for off := i; off < j; {
+				// checking if the pattern can start only at some places, if so the search starts at the next of them, invoking the pattern's own finder in runStarts, theyre defined below
+				if next, ok := runStarts[p.what]; ok {
+					if off = next(v, off, j); off < 0 {
+						break
+					}
+				}
 				ix := p.re.FindStringSubmatchIndex(v[off:j])
 				// checking if theres no other match
 				if ix == nil {
@@ -665,6 +671,30 @@ func mayHoldHook(run string) bool {
 // runChecks are, for a pattern with a locator that isnt a webhook pattern, what a run between spaces must hold to be searched, in place of mayHoldHook
 var runChecks = map[string]func(run string) bool{
 	"a token in a URL's path": mayHoldURL,
+}
+
+// runStarts are, for a pattern with a locator, where in v from from to to the next match can start, -1 when nowhere, so the expression isnt stepped over every byte of a long run
+// a match the expression finds from there is the one it finds from from, as none can start before it
+var runStarts = map[string]func(v string, from, to int) int{
+	"a token in a URL's path": nextURL,
+}
+
+// nextURL gives back where the next http in any case is that \b allows before it, from from to to, or -1
+// a match of "a token in a URL's path" starts with \bhttp, and no character beyond ASCII matches a letter of http without case
+// the search starts at from as if nothing were before it, as the expression does when given v from there, so a place at from is allowed whatever is before it
+func nextURL(v string, from, to int) int {
+	for k := from; k+4 <= to; k++ {
+		// checking if its the start of http, and from, or not after a letter, digit or _, which \b would refuse
+		if c := v[k]; (c == 'h' || c == 'H') && strings.EqualFold(v[k:k+4], "http") && (k == from || !wordByte(v[k-1])) {
+			return k
+		}
+	}
+	return -1
+}
+
+// wordByte tells if c is a character \w matches, a letter, digit or _
+func wordByte(c byte) bool {
+	return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 // mayHoldURL tells if a run holds http in any case, or a character beyond ASCII, which can match a letter of it without case
@@ -817,19 +847,30 @@ func schemeSlashes(lower string) bool {
 	return false
 }
 
-// pgpassShape tells if a value has a line with four colons, as every .pgpass line has, host:port:database:user:password
+// pgpassShape tells if a value has a line .pgpass's pattern could match, host:port:database:user:password
+// the pattern takes a whole line, so that line has four colons exactly, no space, tab, carriage return or form feed, and no # before its first colon
+// a long JSON line with many colons, like a dashboard's, is read once and never given to the pattern
 func pgpassShape(lower string) bool {
-	colons := 0
-	// going through each byte, counting the colons on each line
-	for i := range len(lower) {
-		switch lower[i] {
-		case ':':
-			// checking if its the fourth on the line
-			if colons++; colons == 4 {
+	colons, blank := 0, false
+	// going through each byte and one past the end, judging each line as it ends
+	for i := 0; i <= len(lower); i++ {
+		if i == len(lower) || lower[i] == '\n' {
+			if colons == 4 && !blank {
 				return true
 			}
-		case '\n':
-			colons = 0
+			colons, blank = 0, false
+			continue
+		}
+		switch c := lower[i]; c {
+		case ':':
+			colons++
+		case ' ', '\t', '\r', '\f':
+			blank = true
+		case '#':
+			// checking if its before the line's first colon, the host cant hold one
+			if colons == 0 {
+				blank = true
+			}
 		}
 	}
 	return false

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/testguard"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -99,6 +100,7 @@ func guessOf(s *snapshotv1alpha1.Snapshot) float64 {
 
 // check that the prescan's guess of one manifest of each shape is within a quarter of what its check reads, and that the snapshots of as many as fit fall on the right side of the budget
 func TestPrescanGuess(t *testing.T) {
+	testguard.Heavy(t)
 	for name, c := range map[string]struct {
 		make func(*testing.T, int) *snapshotv1alpha1.Resource
 		pass bool
@@ -165,7 +167,7 @@ func TestPrescanRefusesCrafted(t *testing.T) {
 		t.Fatalf("got %v, want %s", v, RuleCostly)
 	}
 	// the body is decompressed and unmarshaled before the prescan, that and the prescan together
-	if took > 2*time.Second && !raceOn {
+	if took > testguard.Within(2*time.Second) {
 		t.Errorf("refused in %s, want under a second or two", took)
 	}
 	// an annotation's key is shown as checkObject shows it, by shownKey

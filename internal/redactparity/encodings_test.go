@@ -25,6 +25,7 @@ import (
 
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
 	"setdrift.io/setdrift-engine/internal/leakfixture"
+	"setdrift.io/setdrift-engine/internal/testguard"
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/pipeline"
 	"setdrift.io/setdrift-engine/pkg/resource"
@@ -325,6 +326,7 @@ func TestCredentialKeysRenamed(t *testing.T) {
 // check that a snapshot of ConfigMaps whose gzipped values together inflate past the gatekeeper's limit for a snapshot, though each fits its own, stops the gatekeeper meeting it directly
 // and that the agent's pipeline keeps what fits half that limit and replaces the rest as not checked, so its snapshot passes
 func TestSnapshotInflatePipelinePassesGatekeeper(t *testing.T) {
+	testguard.Heavy(t)
 	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 47))
 	now := time.Now()
 	var objs []map[string]any
@@ -387,6 +389,7 @@ func TestLargeInflateKept(t *testing.T) {
 
 // check that ordinary large ConfigMaps pass the pipeline and the gatekeeper with nothing redacted: a trust bundle of 3000 lines copied into 60 namespaces, dashboards of JSON, digests one per line and a large binaryData file
 func TestOrdinaryLargeConfigMapsKept(t *testing.T) {
+	testguard.Heavy(t)
 	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 59))
 	now := time.Now()
 	var bundle strings.Builder

@@ -12,7 +12,7 @@ import (
 
 // check that a guard cancels its context once the heap grows past its ceiling
 func TestGuardCancels(t *testing.T) {
-	g := Start(8<<20, time.Minute, false)
+	g := Start(8<<20, time.Minute)
 	var hold [][]byte
 	for g.Ctx.Err() == nil && len(hold) < 64 {
 		hold = append(hold, make([]byte, 1<<20))
@@ -31,7 +31,7 @@ func TestGuardCancels(t *testing.T) {
 
 // check that a guard fails a test that runs out its time
 func TestGuardTimesOut(t *testing.T) {
-	g := Start(1<<30, 20*time.Millisecond, false)
+	g := Start(1<<30, 20*time.Millisecond)
 	<-g.Ctx.Done()
 	var quiet testing.T
 	_ = g.Stop(&quiet)
@@ -67,6 +67,29 @@ func TestMainCeiling(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "past their 64 MiB ceiling") {
 		t.Fatalf("the child exited %v: %s", err, out)
+	}
+}
+
+// check that a time limit is scaled for the race detector and coverage, and left as it is in a plain run, so a slow mode never fails a test a plain run passes
+func TestWithinScales(t *testing.T) {
+	want := time.Duration(1)
+	if race {
+		want *= 10
+	}
+	if testing.CoverMode() != "" {
+		want *= 2
+	}
+	if got := Within(3 * time.Second); got != want*3*time.Second {
+		t.Errorf("Within(3s) = %s, want %s", got, want*3*time.Second)
+	}
+	// a guard's own time is scaled too
+	g := Start(1<<30, 20*time.Millisecond)
+	deadline, _ := g.Ctx.Deadline()
+	var quiet testing.T
+	g.cancel()
+	_ = g.Stop(&quiet)
+	if left := time.Until(deadline); left < want*20*time.Millisecond-50*time.Millisecond && want > 1 {
+		t.Errorf("the guard's time wasnt scaled, %s left", left)
 	}
 }
 
