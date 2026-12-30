@@ -19,7 +19,7 @@ func (in *Ingest) reportedValues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(agentprotocol.ReportedValues{Values: append([]agentprotocol.ReportedValue{}, in.Reported...)})
+	_ = json.NewEncoder(w).Encode(agentprotocol.ReportedValues{Values: append([]agentprotocol.ReportedValue{}, in.Reported...), MarkKey: in.MarkKey})
 }
 
 // Copyright The SetDrift Authors
