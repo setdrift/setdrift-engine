@@ -3,11 +3,11 @@
 package contract
 
 import (
-	"math"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/cputime"
 )
 
 // quotedCases are the collector's, each password split at its @ so secret scanners dont flag this file
@@ -100,28 +100,13 @@ func TestDetectURLAfterUserAt(t *testing.T) {
 func TestDetectQuotedURLLinear(t *testing.T) {
 	heavy(t)
 	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
-	detectTime := func(unit string, n, runs int) time.Duration {
+	// detecting gives back detecting on a string of n units, timed by the CPU it takes, so a busy machine doesnt stretch it
+	detecting := func(unit string, n int) func() {
 		v := "a://" + strings.Repeat(unit, n)
-		best := time.Duration(math.MaxInt64)
-		for range runs {
-			runtime.GC()
-			start := time.Now()
-			detect(v)
-			best = min(best, time.Since(start))
-		}
-		return best
+		return func() { detect(v) }
 	}
 	for _, unit := range []string{"'@", "',',", "\"@:", "'a://", "%27%40", "',%40", "x'\"`:", "u@a://"} {
-		base := max(detectTime(unit, small, 5), time.Microsecond)
-		var took time.Duration
-		var ratio float64
-		for range 3 {
-			took = detectTime(unit, large, 1)
-			ratio = float64(took) / float64(base)
-			if took > maxLarge || ratio <= maxRatio {
-				break
-			}
-		}
+		ratio, base, took := cputime.Growth(detecting(unit, small), detecting(unit, large), 5, maxRatio)
 		t.Logf("%q: %d units %.1fms, %d units %.1fms, ratio %.1f", unit, small, base.Seconds()*1000, large, took.Seconds()*1000, ratio)
 		if ratio > maxRatio || took > maxLarge {
 			t.Errorf("%q took %.2fs at %d units, %.1f times as long as at %d", unit, took.Seconds(), large, ratio, small)

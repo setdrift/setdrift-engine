@@ -215,7 +215,7 @@ fi
 
 # the clouds whose fixture the run applies on, its sources' and its targets', each locked so two runs never race on one, swept and checked at the end
 clouds=$(jq -r 'select(.skipped == null or .skipped == "") | .cloud, (.runs // [] | .[].target)' "$gt_work/plan.jsonl" | while read -r t; do
-  case $t in aws | eks*) echo aws ;; azure | aks*) echo azure ;; gcp | gke*) echo gcp ;; esac
+  case $t in (aws | eks*) echo aws ;; (azure | aks*) echo azure ;; (gcp | gke*) echo gcp ;; esac
 done | sort -u | tr '\n' ' ')
 
 # checking the fixture org findings check can run for each fixture the run touches, setdrift-fixture always needs it, a release needs it everywhere
