@@ -229,14 +229,14 @@ func WriteDecisions(dir string, ds []Decision) error {
 	return writeFile(filepath.Join(dir, DecisionsFile), append([]byte(head), b...))
 }
 
-// noLinkedDir takes the translation's directory and refuses it, or translations/ above it, as a link
+// noLinkedDir takes the translation's directory and refuses it, or translations/ above it, as anything but a directory, like a link
 // a shared export could hold either as a link to a directory outside it, which translate would write into
 func noLinkedDir(dir string) error {
 	// checking the translation's directory, then translations/
 	for _, d := range []string{dir, filepath.Dir(dir)} {
-		// checking if its a link, if so its refused, one that doesnt exist yet is made as a directory
-		if fi, err := os.Lstat(d); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%s isn't a directory: a translation is written only into directories in the export, so a link here isn't followed", d)
+		// invoking safefile.NotLinkedDir, its defined in internal/safefile
+		if err := safefile.NotLinkedDir(d); err != nil {
+			return err
 		}
 	}
 	return nil

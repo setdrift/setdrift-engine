@@ -71,6 +71,18 @@ func TestWriteRefusesLinks(t *testing.T) {
 	}
 }
 
+// check that noLinkedDir refuses what is neither a link nor a directory where translations/ goes, like a Windows junction, a regular file stands in for one
+func TestNoLinkedDirRefusesNonDirectories(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "translations")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// checking if it was passed, the translation's own directory is under the file, so only translations/ can refuse it
+	if err := noLinkedDir(filepath.Join(file, "te2a")); err == nil || !strings.Contains(err.Error(), "isn't a directory") {
+		t.Fatalf("got %v, want the file refused", err)
+	}
+}
+
 // check that Write replaces a hardlink planted in a translation it wrote before, rather than writing through it to the file outside the export it shares data with
 func TestWriteReplacesHardlinks(t *testing.T) {
 	// invoking translateObjs for a translation to write, its defined in misshapen_test.go
