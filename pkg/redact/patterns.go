@@ -287,6 +287,8 @@ func newPatternSet(patterns []valuePattern, locators map[string]func(m []string)
 		// checking if the pattern has its own precheck, if so it takes the kind's place, its defined below
 		if pre := patternPrechecks[p.re]; pre != nil {
 			ps.gates[i].pre = pre
+			// typedValuePattern finds only what follows a secret word, so its kind's keywords come first
+			ps.gates[i].keywordsToo = p.re == typedValuePattern
 		}
 	}
 	return ps
@@ -965,6 +967,8 @@ type kindGate struct {
 	// its keywords by their place in allKeywords, and whether it has any
 	kws      []int
 	keywords bool
+	// keywordsToo is true when its precheck runs after its keywords, not in their place
+	keywordsToo bool
 }
 
 // gateFor gives back the gate of a kind of credential
@@ -980,7 +984,7 @@ func gateFor(what string) kindGate {
 // mayMatch takes a value in lower case and the keywords it holds, and tells if it holds one of the kind's keywords and the character it needs, or passes its precheck, or the kind has neither
 func (g *kindGate) mayMatch(lower string, present []bool) bool {
 	// checking if the kind has a precheck, if so it decides
-	if g.pre != nil {
+	if g.pre != nil && !g.keywordsToo {
 		return g.pre(lower)
 	}
 	// checking if the kind needs a character the value doesnt hold as many times, if so its pattern cant match
@@ -989,12 +993,12 @@ func (g *kindGate) mayMatch(lower string, present []bool) bool {
 	}
 	// checking if the kind has no keywords, if so its pattern always runs
 	if !g.keywords {
-		return true
+		return g.pre == nil || g.pre(lower)
 	}
 	// checking each keyword
 	for _, k := range g.kws {
 		if present[k] {
-			return true
+			return g.pre == nil || g.pre(lower)
 		}
 	}
 	return false
