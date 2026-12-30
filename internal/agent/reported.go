@@ -26,14 +26,19 @@ func (a *Agent) blankReported(ctx context.Context, s *snapshotv1alpha1.Snapshot)
 	if len(list.Values) == 0 {
 		return
 	}
-	// invoking redact.BlankFound so a value is found again by its mark wherever it moved, and a container it cant be found in is blanked whole, the way the platform blanks, its defined in pkg/redact/found.go
-	n, err := redact.BlankFound(s, list.Values, list.MarkKey)
-	// logging counts only, never a field's value
+	// invoking redact.BlankFound so a value is found again by its mark wherever it moved, and a container it cant be found in is blanked, the way the platform blanks, its defined in pkg/redact/found.go
+	found, err := redact.BlankFound(s, list.Values, list.MarkKey)
+	// logging counts and paths only, never a field's value, a path's secret-looking names are stand-ins already
 	if err != nil {
 		a.Log.Warn("a reported value could not be blanked", "error", errorText(err))
 	}
-	if n > 0 {
-		a.Log.Info("reported values blanked", "fields", n)
+	if found.Fields > 0 {
+		a.Log.Info("reported values blanked", "fields", found.Fields)
+	}
+	// each container blanked whole, or left, because a value couldnt be found in it, so the gap shows
+	for _, fb := range found.Fallbacks {
+		a.Log.Warn("a reported value wasnt found where it was reported", "kind", fb.Kind, "namespace", fb.Namespace, "name", fb.Name,
+			"container", fb.Path, "reason", fb.Reason, "fields", fb.Fields)
 	}
 }
 

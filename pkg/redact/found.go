@@ -1,7 +1,7 @@
 // finds a reported value again after the object drifted, by what it is and what is beside it, not where it was, and blanks it
 // a report carries a mark, keyed hashes of the value and of each drifting step's anchor, like the flag before an arg or an item's name, under a key only the cluster's ingest and agent hold
-// the agent before it sends, and the platform on receipt and when it rewrites what it stored, all blank through BlankResourceFound, so they give the same bytes and the same hash
-// a drifting step it cant find again blanks every field of its container, each with a record of its own, fail closed
+// the agent before it sends, and the platform on receipt and when it rewrites what it stored, all blank an object through BlankObjectFound with every value about it at once, so they give the same bytes and the same hash whatever order the values come in
+// a value with no mark follows its steps as written while they reach a string, a drifting step it cant find again blanks the strings of its container instead, each with a record of its own and a Fallback naming the container
 
 package redact
 
@@ -28,12 +28,29 @@ const (
 	markAnchorDomain = "setdrift-reported-anchor\x00"
 )
 
+// why a container was blanked whole, or left, a Fallback's Reason
+const (
+	// FallbackUnmarked is a value with no mark whose steps no longer reach a string
+	FallbackUnmarked = "unmarked-steps-moved"
+	// FallbackAnchorGone is a drifting step whose item is gone, the value found elsewhere or not a string
+	FallbackAnchorGone = "anchor-gone"
+	// FallbackValueChanged is a drifting step with nothing beside it to name it, that reaches another value or none
+	FallbackValueChanged = "value-changed"
+	// FallbackLabelsKept is a container that is a label map, left as it is so a selector still matches its pod template
+	FallbackLabelsKept = "labels-kept"
+)
+
 // identityFields are the fields that name a list's map item apart from its position, the first one an item has is its anchor
 var identityFields = []string{"name", "key", "id"}
+
+// labelSteps are the label maps a fallback never blanks, a pod template's labels have to stay what its selector matches
+var labelSteps = map[string]bool{"f:labels": true, "f:matchLabels": true, "f:selector": true}
 
 // marker hashes under one cluster's mark key
 type marker struct {
 	h hash.Hash
+	// values counts the value hashes made, a test checks each string of an object is hashed once however many values are about it
+	values int
 }
 
 // newMarker gives back a marker for key, nil for an empty key
@@ -46,6 +63,9 @@ func newMarker(key []byte) *marker {
 
 // sum gives back the keyed hash of s in domain, hex
 func (m *marker) sum(domain, s string) string {
+	if domain == markValueDomain {
+		m.values++
+	}
 	m.h.Reset()
 	m.h.Write([]byte(domain))
 	m.h.Write([]byte(s))
@@ -58,7 +78,7 @@ func (m *marker) match(domain, s, want string) bool {
 }
 
 // MarkReported takes a manifest and a reported value's steps, as ingest stores them, and gives back the value's mark under key
-// false when there is no key, the steps dont reach a value there or the value is blanked already, a value with no mark is found the fail-closed way
+// false when there is no key, the steps dont reach a value there or the value is blanked already, a value with no mark is followed as written
 func MarkReported(manifestJSON string, keys []string, key []byte) (*agentprotocol.ReportedMark, bool) {
 	m := newMarker(key)
 	if m == nil || !ValidReportedKeys(keys) {
@@ -93,7 +113,7 @@ func MarkReported(manifestJSON string, keys []string, key []byte) (*agentprotoco
 				return nil, false
 			}
 			if drifts(k) {
-				if a := anchorAt(c, j, k[:2]); a != "" {
+				if a, _ := anchorAt(c, j, k[:2]); a != "" {
 					anchors[i], anchoredAny = m.sum(markAnchorDomain, a), true
 				}
 			}
@@ -116,52 +136,105 @@ func MarkReported(manifestJSON string, keys []string, key []byte) (*agentprotoco
 	return mark, true
 }
 
-// BlankFound is BlankResourceFound for every object of s each value is about, and gives back how many fields it blanked
-func BlankFound(s *snapshotv1alpha1.Snapshot, values []agentprotocol.ReportedValue, key []byte) (int, error) {
-	n := 0
-	var firstErr error
-	// going through the values in order, then the objects, the way the platform's rewrite goes, so every side blanks in the same order
-	for _, v := range values {
-		for _, r := range s.GetResources() {
-			if !ReportedMatches(v, r) {
-				continue
-			}
-			c, err := BlankResourceFound(r, v, key)
-			// keeping the first error and going on, one bad manifest doesnt keep the rest from being blanked
-			if err != nil && firstErr == nil {
-				firstErr = err
-			}
-			n += c
-		}
-	}
-	return n, firstErr
+// Fallback is a container blanked whole, or left, because a reported value couldnt be found in it
+type Fallback struct {
+	// Kind, Namespace and Name are the object's
+	Kind, Namespace, Name string
+	// Value is the reported value's place in the list given
+	Value int
+	// Path is the container's path, as RecordPath writes it
+	Path string
+	// Reason is why, one of the Fallback constants
+	Reason string
+	// Fields is how many fields it blanked
+	Fields int
 }
 
-// BlankResourceFound blanks every field of r the reported value v means now, and gives back how many it blanked
-// those are the steps as written when none can drift, each place a drifting step's anchor is found, and each string anywhere in r whose hash is the mark's
-// a drifting step it cant find again, with no mark, no key or no anchor that matches, blanks every field of its container instead
-// each field blanked gets a record of its own, its path written by RecordPath
+// Found is what blanking found values did
+type Found struct {
+	// Fields is how many fields were blanked
+	Fields int
+	// Hits are the places in the list given of the values that blanked a field, each once, in order
+	Hits []int
+	// Fallbacks are the containers blanked whole, or left, because a value couldnt be found in them
+	Fallbacks []Fallback
+}
+
+// BlankFound is BlankObjectFound for every object of s, with the values about it, and gives back what it did
+func BlankFound(s *snapshotv1alpha1.Snapshot, values []agentprotocol.ReportedValue, key []byte) (Found, error) {
+	var out Found
+	var firstErr error
+	hit := make([]bool, len(values))
+	for _, r := range s.GetResources() {
+		var mine []agentprotocol.ReportedValue
+		var at []int
+		for i, v := range values {
+			if ReportedMatches(v, r) {
+				mine, at = append(mine, v), append(at, i)
+			}
+		}
+		if len(mine) == 0 {
+			continue
+		}
+		f, err := BlankObjectFound(r, mine, key)
+		// keeping the first error and going on, one bad manifest doesnt keep the rest from being blanked
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		out.Fields += f.Fields
+		for _, h := range f.Hits {
+			hit[at[h]] = true
+		}
+		for _, fb := range f.Fallbacks {
+			fb.Value = at[fb.Value]
+			out.Fallbacks = append(out.Fallbacks, fb)
+		}
+	}
+	for i, h := range hit {
+		if h {
+			out.Hits = append(out.Hits, i)
+		}
+	}
+	return out, firstErr
+}
+
+// BlankResourceFound is BlankObjectFound for one value, and gives back how many fields it blanked
 func BlankResourceFound(r *snapshotv1alpha1.Resource, v agentprotocol.ReportedValue, key []byte) (int, error) {
-	if !ValidReportedKeys(v.Keys) {
-		return 0, nil
+	f, err := BlankObjectFound(r, []agentprotocol.ReportedValue{v}, key)
+	return f.Fields, err
+}
+
+// BlankObjectFound blanks every field of r the reported values mean now, values all about r, and gives back what it did
+// those are the steps as written when none can drift, each place a drifting step's anchor is found, and each string anywhere in r whose hash is a mark's
+// every value is found against the same object, again after each round blanks, until a round blanks nothing, so the order of values never changes the bytes
+// a drifting step it cant find again blanks the strings of its container last, each field blanked gets a record of its own, its path written by RecordPath
+func BlankObjectFound(r *snapshotv1alpha1.Resource, values []agentprotocol.ReportedValue, key []byte) (Found, error) {
+	return blankObject(r, values, newMarker(key))
+}
+
+// blankObject is BlankObjectFound under marker m, nil for no key
+func blankObject(r *snapshotv1alpha1.Resource, values []agentprotocol.ReportedValue, m *marker) (Found, error) {
+	var out Found
+	var valid []int
+	for i, v := range values {
+		if ValidReportedKeys(v.Keys) {
+			valid = append(valid, i)
+		}
+	}
+	if len(valid) == 0 {
+		return out, nil
 	}
 	root, err := decodeManifest(r.GetManifestJson())
 	if err != nil {
-		return 0, errReportedDecode
+		return out, errReportedDecode
 	}
-	// invoking locate for the fields, its defined below
-	fields := locate(root, v, newMarker(key))
-	if len(fields) == 0 {
-		return 0, nil
-	}
-	// writing each field's path before any is blanked, the names are what number them
-	paths := make([]string, len(fields))
-	for i, f := range fields {
-		paths[i] = RecordPath(root, f)
-	}
+	// a second copy that isnt blanked, so every record's path is written against the object as it came
+	orig, _ := decodeManifest(r.GetManifestJson())
+	// invoking newSums so each string of the object is hashed once for every value, its defined below
+	ss := newSums(root, m)
 	group := APIGroup(r.GetApiVersion())
-	n := 0
-	for i, f := range fields {
+	hit := make([]bool, len(values))
+	blank := func(f []string) bool {
 		stand := Placeholder
 		// a ConfigMap's binaryData holds base64, so the placeholder goes in as base64 too
 		if f[0] == "f:binaryData" {
@@ -170,23 +243,117 @@ func BlankResourceFound(r *snapshotv1alpha1.Resource, v agentprotocol.ReportedVa
 		// invoking setReported to put the placeholder at the field, its defined in reported.go
 		old, ok := setReported(root, f, stand)
 		if !ok {
+			return false
+		}
+		path := RecordPath(orig, f)
+		// checking if the value can move into a Secret and used $(VAR) or $$, the way markExpands judges it in moved.go, if so the export keeps it in place
+		_, movable := Movable(group, r.GetKind(), path)
+		s, isString := old.(string)
+		record(r, path, movable && isString && Expands(s))
+		out.Fields++
+		return true
+	}
+	var last []located
+	// going round until a round blanks nothing, each round finding every value against the object as the round before left it
+	for round := 0; round <= len(valid); round++ {
+		last = make([]located, len(valid))
+		for j, i := range valid {
+			// invoking locate for the fields, its defined below
+			last[j] = locate(root, values[i], m, ss)
+		}
+		// blanking the fields of every value together, sorted, so the records come in the same order whatever order the values came in
+		var fields [][]string
+		by := map[string][]int{}
+		for j, l := range last {
+			for _, f := range l.fields {
+				k := strings.Join(f, "\x00")
+				if by[k] == nil {
+					fields = append(fields, f)
+				}
+				by[k] = append(by[k], valid[j])
+			}
+		}
+		slices.SortFunc(fields, func(a, b []string) int { return slices.Compare(a, b) })
+		changed := false
+		for _, f := range fields {
+			if blank(f) {
+				changed = true
+				for _, i := range by[strings.Join(f, "\x00")] {
+					hit[i] = true
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	// blanking the containers no value could be found in, last and sorted, so a container blanked never hides a value found by its anchor
+	type wholeOf struct {
+		whole
+		value int
+	}
+	var wholes []wholeOf
+	seen := map[string]bool{}
+	for j, l := range last {
+		for _, w := range l.whole {
+			k := strings.Join(w.steps, "\x00") + "\x01" + strings.Join(w.rest, "\x00")
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			wholes = append(wholes, wholeOf{w, valid[j]})
+		}
+	}
+	slices.SortStableFunc(wholes, func(a, b wholeOf) int {
+		if c := slices.Compare(a.steps, b.steps); c != 0 {
+			return c
+		}
+		return slices.Compare(a.rest, b.rest)
+	})
+	shown := map[string]int{}
+	for _, w := range wholes {
+		path := RecordPath(orig, w.steps)
+		fb := Fallback{Kind: r.GetKind(), Namespace: r.GetNamespace(), Name: r.GetName(), Value: w.value, Path: path, Reason: w.reason}
+		// checking if the container is a label map, if so its left, a pod template's labels have to stay what its selector matches
+		if slices.ContainsFunc(w.steps, func(k string) bool { return labelSteps[k] }) {
+			fb.Reason = FallbackLabelsKept
+		} else {
+			var fields [][]string
+			// invoking container and expand for the container's strings, theyre defined below
+			expand(container(root, w.steps), w.steps, w.rest, &fields)
+			slices.SortFunc(fields, func(a, b []string) int { return slices.Compare(a, b) })
+			for _, f := range slices.CompactFunc(fields, slices.Equal) {
+				if blank(f) {
+					fb.Fields++
+					hit[w.value] = true
+				}
+			}
+			if fb.Fields == 0 {
+				continue
+			}
+		}
+		// one fallback per container, its fields added up
+		if i, ok := shown[path]; ok {
+			out.Fallbacks[i].Fields += fb.Fields
 			continue
 		}
-		n++
-		// checking if the value can move into a Secret and used $(VAR) or $$, the way markExpands judges it in moved.go, if so the export keeps it in place
-		_, movable := Movable(group, r.GetKind(), paths[i])
-		s, isString := old.(string)
-		record(r, paths[i], movable && isString && Expands(s))
+		shown[path] = len(out.Fallbacks)
+		out.Fallbacks = append(out.Fallbacks, fb)
 	}
-	if n == 0 {
-		return 0, nil
+	for i, h := range hit {
+		if h {
+			out.Hits = append(out.Hits, i)
+		}
+	}
+	if out.Fields == 0 {
+		return out, nil
 	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	// writing it the way pkg/snapshot writes every manifest, without HTML escaping and without the newline Encode adds
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(root); err != nil {
-		return 0, err
+		return Found{}, err
 	}
 	r.ManifestJson = string(bytes.TrimSuffix(b.Bytes(), []byte("\n")))
 	// checking if the object records a hash, if so its recomputed the way pkg/snapshot.ObjectSHA256 does
@@ -194,7 +361,7 @@ func BlankResourceFound(r *snapshotv1alpha1.Resource, v agentprotocol.ReportedVa
 		sum := sha256.Sum256([]byte(r.GetManifestJson()))
 		r.Sha256 = hex.EncodeToString(sum[:])
 	}
-	return n, nil
+	return out, nil
 }
 
 // record adds a secret value redaction for path to r, once per path
@@ -232,38 +399,45 @@ func blanked(s string) bool {
 	return s == Placeholder || s == placeholderBase64
 }
 
+// isBlanked tells if v is a string blanked already
+func isBlanked(v any) bool {
+	s, ok := v.(string)
+	return ok && blanked(s)
+}
+
 // drifts tells if a step can name another field once the manifest changes, an index or a stand-in
 func drifts(k string) bool {
 	return k[:2] == "i:" || ((k[:2] == "f:" || k[:2] == "n:") && standInShape.MatchString(k[2:]))
 }
 
-// anchorAt gives back the text that names item j of l apart from its position, empty when nothing does
+// anchorAt gives back the text that names item j of l apart from its position, empty when nothing does, and if what names it is blanked
 // an item an n: step names is its name, a map item its first identity field, a string or number the item before it, or after it when its first
-func anchorAt(l []any, j int, kind string) string {
+// a blanked anchor is weak, another value blanked it, so the item is taken only when its own value is the reported one or blanked too
+func anchorAt(l []any, j int, kind string) (string, bool) {
 	if m, ok := l[j].(map[string]any); ok {
 		if kind == "n:" {
 			if n, ok := m["name"].(string); ok {
-				return "n:" + n
+				return "n:" + n, blanked(n)
 			}
-			return ""
+			return "", false
 		}
 		for _, f := range identityFields {
 			if s, ok := m[f].(string); ok && s != "" {
-				return "m:" + f + "=" + s
+				return "m:" + f + "=" + s, blanked(s)
 			}
 		}
-		return ""
+		return "", false
 	}
 	if kind == "n:" {
-		return ""
+		return "", false
 	}
 	switch {
 	case j > 0:
-		return "p:" + canonical(l[j-1])
+		return "p:" + canonical(l[j-1]), isBlanked(l[j-1])
 	case len(l) > 1:
-		return "x:" + canonical(l[1])
+		return "x:" + canonical(l[1]), isBlanked(l[1])
 	}
-	return "o:"
+	return "o:", false
 }
 
 // canonical writes a value as JSON, map keys sorted, so a neighbor reads the same on every side
@@ -275,20 +449,96 @@ func canonical(v any) string {
 	return string(b)
 }
 
-// at is one value reached and the concrete steps that reach it
-type at struct {
-	v     any
-	steps []string
-	// loose is the container blanked whole when the value reached isnt the one reported, set at a drifting step with no anchor to check it by
-	loose []string
-	// rest is the reported steps after loose's container
-	rest []string
+// sums holds the keyed hash of each string of one object, made once for every value about it and every round
+type sums struct {
+	// at are the strings' steps, and sum their hashes, in the same order
+	at  [][]string
+	sum []string
 }
 
-// locate gives back the concrete steps of every field of root the reported value means, sorted, each once
-func locate(root any, v agentprotocol.ReportedValue, m *marker) [][]string {
+// newSums hashes every string under root that isnt blanked, nil without a key
+func newSums(root any, m *marker) *sums {
+	if m == nil {
+		return nil
+	}
+	s := &sums{}
+	var walk func(v any, steps []string)
+	walk = func(v any, steps []string) {
+		switch c := v.(type) {
+		case map[string]any:
+			for _, k := range sortedKeys(c) {
+				walk(c[k], append(slices.Clone(steps), "f:"+k))
+			}
+		case []any:
+			for j, it := range c {
+				walk(it, append(slices.Clone(steps), "i:"+strconv.Itoa(j)))
+			}
+		case string:
+			if len(steps) > 0 && !blanked(c) {
+				s.at, s.sum = append(s.at, steps), append(s.sum, m.sum(markValueDomain, c))
+			}
+		}
+	}
+	walk(root, nil)
+	return s
+}
+
+// find gives back the steps of every string whose hash is want
+func (s *sums) find(want string) [][]string {
+	if s == nil || want == "" {
+		return nil
+	}
+	var out [][]string
+	for i, h := range s.sum {
+		if hmac.Equal([]byte(h), []byte(want)) {
+			out = append(out, s.at[i])
+		}
+	}
+	return out
+}
+
+// the tests a check runs on the value reached
+const (
+	// checkString passes a string, for a value with no mark followed as written
+	checkString = iota
+	// checkValue passes the reported value or a blanked string, for a drifting step with nothing beside it to name it
+	checkValue
+	// checkWeak is checkValue for an item taken by a blanked anchor, failing it drops the item and nothing else
+	checkWeak
+)
+
+// check is a test the value reached has to pass, set at a drifting step that couldnt be sure of its item
+type check struct {
+	kind int
+	// steps are the container blanked whole when the test fails, rest the reported steps after it
+	steps, rest []string
+	// origin is the weak step the item came from
+	origin int
+}
+
+// at is one value reached, the concrete steps that reach it and the checks it has to pass
+type at struct {
+	v      any
+	steps  []string
+	checks []check
+}
+
+// whole is a container to blank the strings of, at steps, the reported steps after it rest, and why
+type whole struct {
+	steps, rest []string
+	reason      string
+}
+
+// located is what locate found for one value, the fields to blank and the containers to blank whole once nothing else blanks
+type located struct {
+	fields [][]string
+	whole  []whole
+}
+
+// locate gives back the concrete steps of every field of root the reported value means, sorted, each once, and the containers it couldnt find it in
+func locate(root any, v agentprotocol.ReportedValue, m *marker, ss *sums) located {
 	var mark *agentprotocol.ReportedMark
-	// checking if the value is marked and theres a key, if not every drifting step blanks its container
+	// checking if the value is marked and theres a key, if not its followed as written while the steps reach a string
 	if m != nil && v.Mark != nil {
 		mark = v.Mark
 	}
@@ -296,8 +546,21 @@ func locate(root any, v agentprotocol.ReportedValue, m *marker) [][]string {
 	if mark != nil && len(mark.Anchors) == len(v.Keys) {
 		anchors = mark.Anchors
 	}
-	var fields [][]string
-	var whole []at
+	var bySum [][]string
+	if mark != nil {
+		bySum = ss.find(mark.Sum)
+	}
+	var out located
+	// gone is a drifting step whose anchor isnt there, its container blanked unless the value has a hash that found nothing, the value removed
+	gone := func(steps, rest []string) {
+		if mark.Sum != "" && len(bySum) == 0 {
+			return
+		}
+		out.whole = append(out.whole, whole{steps: steps, rest: rest, reason: FallbackAnchorGone})
+	}
+	// weak are the containers items came from by a blanked anchor, weakFound if one of them was the value
+	var weak []whole
+	var weakFound []bool
 	front := []at{{v: root}}
 	// going down the steps, a drifting step followed by its anchor
 	for i, k := range v.Keys {
@@ -306,87 +569,132 @@ func locate(root any, v agentprotocol.ReportedValue, m *marker) [][]string {
 			// checking if the step can drift, if not its followed as written
 			if !drifts(k) {
 				if x, ok := child(f.v, k); ok {
-					next = append(next, at{v: x, steps: append(slices.Clone(f.steps), k), loose: f.loose, rest: f.rest})
+					next = append(next, at{v: x, steps: append(slices.Clone(f.steps), k), checks: f.checks})
 				}
 				continue
 			}
-			// checking if the step has an anchor, if so every item whose anchor matches is one, and none blanks the container
+			// checking if the value is marked, if not its followed as written and has to reach a string
+			if mark == nil {
+				x, ok := child(f.v, k)
+				if !ok {
+					out.whole = append(out.whole, whole{steps: f.steps, rest: v.Keys[i+1:], reason: FallbackUnmarked})
+					continue
+				}
+				next = append(next, at{v: x, steps: append(slices.Clone(f.steps), concrete(f.v, k)),
+					checks: append(slices.Clone(f.checks), check{kind: checkString, steps: f.steps, rest: v.Keys[i+1:]})})
+				continue
+			}
+			// checking if the step has an anchor, if so every item whose anchor matches is one
 			if anchors != nil && anchors[i] != "" {
 				// invoking anchoredItems, its defined below
-				found := anchoredItems(f.v, k, anchors[i], m)
-				if len(found) == 0 {
-					whole = append(whole, at{steps: f.steps, rest: v.Keys[i+1:]})
+				strong, loose := anchoredItems(f.v, k, anchors[i], m)
+				for _, c := range strong {
+					next = append(next, at{v: c.v, steps: append(slices.Clone(f.steps), c.steps...), checks: f.checks})
 				}
-				for _, c := range found {
-					next = append(next, at{v: c.v, steps: append(slices.Clone(f.steps), c.steps...), loose: f.loose, rest: f.rest})
+				if len(strong) > 0 {
+					continue
+				}
+				if len(loose) == 0 {
+					gone(f.steps, v.Keys[i+1:])
+					continue
+				}
+				// the items beside a blanked anchor, each taken only when its value is the reported one or blanked
+				o := len(weak)
+				weak, weakFound = append(weak, whole{steps: f.steps, rest: v.Keys[i+1:]}), append(weakFound, false)
+				for _, c := range loose {
+					next = append(next, at{v: c.v, steps: append(slices.Clone(f.steps), c.steps...),
+						checks: append(slices.Clone(f.checks), check{kind: checkWeak, origin: o})})
 				}
 				continue
 			}
 			x, ok := child(f.v, k)
 			// checking if theres a value hash to check the field by, if not, or the step reaches nothing, the container is blanked
-			if mark == nil || mark.Sum == "" || !ok {
-				whole = append(whole, at{steps: f.steps, rest: v.Keys[i+1:]})
+			if mark.Sum == "" || !ok {
+				out.whole = append(out.whole, whole{steps: f.steps, rest: v.Keys[i+1:], reason: FallbackValueChanged})
 				continue
 			}
-			c := at{v: x, steps: append(slices.Clone(f.steps), concrete(f.v, k)), loose: f.loose, rest: f.rest}
-			if c.loose == nil {
-				c.loose, c.rest = slices.Clone(f.steps), v.Keys[i+1:]
-			}
-			next = append(next, c)
+			next = append(next, at{v: x, steps: append(slices.Clone(f.steps), concrete(f.v, k)),
+				checks: append(slices.Clone(f.checks), check{kind: checkValue, steps: f.steps, rest: v.Keys[i+1:]})})
 		}
 		front = next
 	}
 	for _, f := range front {
-		// checking a value reached past a step with no anchor, its the reported one when its hash is the mark's or its blanked already
-		if f.loose != nil {
-			s, ok := f.v.(string)
-			if !ok || !(blanked(s) || m.match(markValueDomain, s, mark.Sum)) {
-				whole = append(whole, at{steps: f.loose, rest: f.rest})
-				continue
+		s, isString := f.v.(string)
+		isValue := isString && (blanked(s) || (mark != nil && m.match(markValueDomain, s, mark.Sum)))
+		// invoking failed for the first check the value fails, outermost first, its defined below
+		c, bad := failed(f.checks, isString, isValue)
+		if bad {
+			switch c.kind {
+			case checkString:
+				out.whole = append(out.whole, whole{steps: c.steps, rest: c.rest, reason: FallbackUnmarked})
+			case checkValue:
+				out.whole = append(out.whole, whole{steps: c.steps, rest: c.rest, reason: FallbackValueChanged})
+			}
+			// a weak item that isnt the value is dropped, and its step decides below
+			continue
+		}
+		for _, c := range f.checks {
+			if c.kind == checkWeak {
+				weakFound[c.origin] = true
 			}
 		}
-		fields = append(fields, f.steps)
+		out.fields = append(out.fields, f.steps)
 	}
-	// invoking findSum for every string in the object whose hash is the mark's, its defined below
-	if mark != nil && mark.Sum != "" {
-		findSum(root, nil, m, mark.Sum, &fields)
+	// a weak step none of whose items was the value is an anchor gone
+	for o, w := range weak {
+		if !weakFound[o] {
+			gone(w.steps, w.rest)
+		}
 	}
-	// invoking container and expand for every field of each container blanked whole, theyre defined below
-	for _, w := range whole {
-		expand(container(root, w.steps), w.steps, w.rest, &fields)
-	}
+	out.fields = append(out.fields, bySum...)
 	// sorting and keeping each field once, so every side blanks the same fields in the same order
-	slices.SortFunc(fields, func(a, b []string) int { return slices.Compare(a, b) })
-	return slices.CompactFunc(fields, slices.Equal)
+	slices.SortFunc(out.fields, func(a, b []string) int { return slices.Compare(a, b) })
+	out.fields = slices.CompactFunc(out.fields, slices.Equal)
+	return out
 }
 
-// anchoredItems gives back each item of v whose anchor for step k hashes to want, with its concrete step
-func anchoredItems(v any, k, want string, m *marker) []at {
-	var out []at
+// failed gives back the first of checks the value reached fails, and if one does
+func failed(checks []check, isString, isValue bool) (check, bool) {
+	for _, c := range checks {
+		if (c.kind == checkString && !isString) || (c.kind != checkString && !isValue) {
+			return c, true
+		}
+	}
+	return check{}, false
+}
+
+// anchoredItems gives back each item of v whose anchor for step k hashes to want, with its concrete step, and each item beside a blanked anchor
+func anchoredItems(v any, k, want string, m *marker) (strong, loose []at) {
 	switch c := v.(type) {
 	case map[string]any:
 		if k[:2] != "f:" {
-			return nil
+			return nil, nil
 		}
 		for _, key := range sortedKeys(c) {
 			if m.match(markAnchorDomain, "f:"+key, want) {
-				out = append(out, at{v: c[key], steps: []string{"f:" + key}})
+				strong = append(strong, at{v: c[key], steps: []string{"f:" + key}})
 			}
 		}
 	case []any:
 		for j, it := range c {
-			a := anchorAt(c, j, k[:2])
-			if a == "" || !m.match(markAnchorDomain, a, want) {
+			a, weak := anchorAt(c, j, k[:2])
+			if a == "" {
 				continue
 			}
 			step := "i:" + strconv.Itoa(j)
 			if k[:2] == "n:" {
 				step = "n:" + a[2:]
 			}
-			out = append(out, at{v: it, steps: []string{step}})
+			// a blanked anchor reads the same beside every blanked item, so it only ever names an item loosely, whatever its hash
+			switch {
+			case weak:
+				loose = append(loose, at{v: it, steps: []string{step}})
+			case m.match(markAnchorDomain, a, want):
+				strong = append(strong, at{v: it, steps: []string{step}})
+			}
 		}
 	}
-	return out
+	return strong, loose
 }
 
 // concrete gives back step k as the step to its value in v now, a stand-in as the name it stands for
@@ -402,24 +710,6 @@ func concrete(v any, k string) string {
 	return k
 }
 
-// findSum adds to fields every string under v whose hash is want, steps the path to v
-func findSum(v any, steps []string, m *marker, want string, fields *[][]string) {
-	switch c := v.(type) {
-	case map[string]any:
-		for _, k := range sortedKeys(c) {
-			findSum(c[k], append(slices.Clone(steps), "f:"+k), m, want, fields)
-		}
-	case []any:
-		for j, it := range c {
-			findSum(it, append(slices.Clone(steps), "i:"+strconv.Itoa(j)), m, want, fields)
-		}
-	case string:
-		if len(steps) > 0 && m.match(markValueDomain, c, want) {
-			*fields = append(*fields, steps)
-		}
-	}
-}
-
 // container gives back the value steps reach in root, nil when they reach nothing
 func container(root any, steps []string) any {
 	v := root
@@ -433,8 +723,8 @@ func container(root any, steps []string) any {
 	return v
 }
 
-// expand adds to fields the fields of container c, at steps, the reported steps rest reach from any of its items, each drifting step in rest taken as every item
-// a value whose shape changed, a string where rest goes on, is a field too
+// expand adds to fields the strings of container c, at steps, the reported steps rest reach from any of its items, each drifting step in rest taken as every item
+// a string where rest goes on is a field too, a number or a bool never is, and a label map is left
 func expand(c any, steps, rest []string, fields *[][]string) {
 	switch x := c.(type) {
 	case map[string]any:
@@ -445,18 +735,20 @@ func expand(c any, steps, rest []string, fields *[][]string) {
 		for j, it := range x {
 			follow(it, append(slices.Clone(steps), "i:"+strconv.Itoa(j)), rest, fields)
 		}
-	case nil:
-	default:
+	case string:
 		leaves(c, steps, fields)
 	}
 }
 
-// follow goes down rest from v, at steps, and adds the fields reached
+// follow goes down rest from v, at steps, and adds the strings reached
 func follow(v any, steps, rest []string, fields *[][]string) {
+	if labelSteps[steps[len(steps)-1]] {
+		return
+	}
 	switch v.(type) {
 	case map[string]any, []any:
 	default:
-		// a string or number is a field, whatever steps were left
+		// a string is a field, whatever steps were left
 		leaves(v, steps, fields)
 		return
 	}
@@ -474,11 +766,14 @@ func follow(v any, steps, rest []string, fields *[][]string) {
 	}
 }
 
-// leaves adds to fields every string or number at or under v, at steps, that isnt blanked already
+// leaves adds to fields every string at or under v, at steps, that isnt blanked already, outside label maps
 func leaves(v any, steps []string, fields *[][]string) {
 	switch c := v.(type) {
 	case map[string]any:
 		for _, k := range sortedKeys(c) {
+			if labelSteps["f:"+k] {
+				continue
+			}
 			leaves(c[k], append(slices.Clone(steps), "f:"+k), fields)
 		}
 	case []any:
@@ -487,10 +782,6 @@ func leaves(v any, steps []string, fields *[][]string) {
 		}
 	case string:
 		if len(steps) > 0 && !blanked(c) {
-			*fields = append(*fields, steps)
-		}
-	case json.Number:
-		if len(steps) > 0 {
 			*fields = append(*fields, steps)
 		}
 	}

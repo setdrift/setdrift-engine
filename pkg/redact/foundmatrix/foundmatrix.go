@@ -155,5 +155,97 @@ func (c Case) Unkept(r *snapshotv1alpha1.Resource) []string {
 	return out
 }
 
+// Pair is two values reported in one object, whose order must never change what is blanked
+type Pair struct {
+	Name string
+	// Reported is the manifest both were reported from, Captured the one captured later, <A> and <B> standing for the two values
+	Reported, Captured string
+	// Keys are each value's steps in Reported, as diff gives them
+	Keys [2][]string
+	// Blanked is how many fields blanking both blanks, Kept the values that must stay
+	Blanked int
+	Kept    []string
+	// Prior marks the second value from Reported with the first blanked in it already, a stored copy the rewrite blanked before the second was reported
+	Prior bool
+}
+
+// pair values, fakes put together at run time
+var (
+	pairA = "fake-acme-" + "a1a1"
+	pairB = "fake-acme-" + "b2b2"
+)
+
+// PairValues are the two fake values a pair's manifests hold, a record or a manifest blanked must hold neither
+func PairValues() [2]string { return [2]string{pairA, pairB} }
+
+// Pairs gives back every pair the order tests run
+func Pairs() []Pair {
+	adjacent := `{"args":["--a","<A>","<B>","--keep","kept"]}`
+	env := `{"env":[{"name":"DB","value":"<A>"},{"name":"LOG","value":"info"},{"name":"API","value":"<B>"}]}`
+	return []Pair{
+		{Name: "two args side by side", Reported: adjacent, Captured: adjacent,
+			Keys: [2][]string{{"f:args", "i:1"}, {"f:args", "i:2"}}, Blanked: 2, Kept: []string{"--a", "--keep", "kept"}},
+		{Name: "two args side by side, an arg inserted before them", Reported: adjacent, Captured: `{"args":["--verbose","--a","<A>","<B>","--keep","kept"]}`,
+			Keys: [2][]string{{"f:args", "i:1"}, {"f:args", "i:2"}}, Blanked: 2, Kept: []string{"--verbose", "--a", "--keep", "kept"}},
+		{Name: "two args side by side, the second marked with the first blanked", Reported: adjacent, Captured: adjacent,
+			Keys: [2][]string{{"f:args", "i:1"}, {"f:args", "i:2"}}, Blanked: 2, Kept: []string{"--a", "--keep", "kept"}, Prior: true},
+		{Name: "two args side by side reversed, an arg inserted", Reported: `{"args":["--f","<B>","<A>","--keep","kept"]}`,
+			Captured: `{"args":["-v","--f","<B>","<A>","--keep","kept"]}`,
+			Keys:     [2][]string{{"f:args", "i:2"}, {"f:args", "i:1"}}, Blanked: 2, Kept: []string{"-v", "--f", "--keep", "kept"}},
+		{Name: "two env values, an item inserted before them", Reported: env,
+			Captured: `{"env":[{"name":"TZ","value":"utc"},{"name":"DB","value":"<A>"},{"name":"LOG","value":"info"},{"name":"API","value":"<B>"}]}`,
+			Keys:     [2][]string{{"f:env", "i:0", "f:value"}, {"f:env", "i:2", "f:value"}}, Blanked: 2, Kept: []string{"utc", "info"}},
+	}
+}
+
+// fill puts the pair's values in m
+func (p Pair) fill(m string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(m, "<A>", pairA), "<B>", pairB)
+}
+
+// Manifests gives back the pair's manifests with the values in them
+func (p Pair) Manifests() (reported, captured string) { return p.fill(p.Reported), p.fill(p.Captured) }
+
+// Report gives back both values as a customer reports them against the manifest reported, marked under key
+func (p Pair) Report(key []byte) ([2]agentprotocol.ReportedValue, error) {
+	var out [2]agentprotocol.ReportedValue
+	reported, _ := p.Manifests()
+	for i, keys := range p.Keys {
+		body := reported
+		// checking if the second is marked from a copy with the first blanked in it, if so the first is blanked there first
+		if i == 1 && p.Prior {
+			s := Snapshot(reported)
+			if _, err := redact.BlankFound(s, out[:1], key); err != nil {
+				return out, err
+			}
+			body = s.GetResources()[0].GetManifestJson()
+		}
+		v, err := Case{Name: p.Name, Keys: keys}.Report(body, key)
+		if err != nil {
+			return out, err
+		}
+		out[i] = v
+	}
+	return out, nil
+}
+
+// Check gives back what is wrong with r once both values were blanked: a value left, a count of fields other than the pair's, a value kept blanked, or a problem Problems finds
+func (p Pair) Check(r *snapshotv1alpha1.Resource) []string {
+	var out []string
+	got := r.GetManifestJson()
+	for _, v := range PairValues() {
+		out = append(out, Problems(r, v)...)
+	}
+	if n := strings.Count(got, redact.Placeholder); n != p.Blanked {
+		out = append(out, fmt.Sprintf("%d fields blanked, the pair is %d", n, p.Blanked))
+	}
+	for _, k := range p.Kept {
+		if !strings.Contains(got, `"`+k+`"`) {
+			out = append(out, k+" was blanked")
+		}
+	}
+	return out
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
