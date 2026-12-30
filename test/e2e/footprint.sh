@@ -35,6 +35,8 @@
 # usage comes from the kubelet's cAdvisor, read-only through the API server's node proxy, every FOOTPRINT_CADVISOR_INTERVAL seconds (5) and once more
 # just before the teardown: every container in the namespaces, init and Job containers too, at p50, p90, p95, p99 and max, memory as the working set (container_memory_working_set_bytes),
 # and its percent of the container's limit, a warning over 80%; a run with SetDrift running and no reading, or a long-running container with none, fails;
+# a read that failed, a node's or a namespace's pod list, gives no total at its time and fails, a container with no CPU or memory measure fails,
+# and each time a total leaves out, as a container's first read before its CPU has a rate, is a warning naming the container;
 # the metrics API's windowed average (metrics-server) every FOOTPRINT_INTERVAL seconds (30) is kept only as a fallback
 # a Secret is only ever listed as a Table with includeObject=None, through kubectl proxy on a private socket and curl, so no value or annotation
 # crosses the wire; every listing of names alone in the leftovers checks is read the same way
@@ -617,6 +619,7 @@ fp_pod_filter='select(.metadata.uid) | {uid: .metadata.uid, name: (.metadata.nam
   containers: [((.status.initContainerStatuses // []) + (.status.containerStatuses // []))[] | {name, restarts: (.restartCount // 0),
     reason: (.state.terminated.reason // ""), exitCode: (.state.terminated.exitCode // null), lastReason: (.lastState.terminated.reason // ""),
     started: (.state.terminated.startedAt // null | if . then (try fromdateiso8601 catch null) else null end),
+    runStarted: (.state.running.startedAt // null | if . then (try fromdateiso8601 catch null) else null end),
     finished: (.state.terminated.finishedAt // null | if . then (try fromdateiso8601 catch null) else null end),
     lastFinished: (.lastState.terminated.finishedAt // null | if . then (try fromdateiso8601 catch null) else null end)}],
   limits: [((.spec.initContainers // []) + (.spec.containers // []))[] | {name, cpu: (.resources.limits.cpu // null), memory: (.resources.limits.memory // null)}]}'
@@ -666,7 +669,8 @@ function lv(s, k,   p, r) { p = index(s, "," k "=\""); if (!p) return ""; r = su
 fp_cadvisor_lines() { awk -v t="$1" -v nsre="^($2)\$" "$fp_cadvisor_awk"; }
 
 # fp_cadvisor_read takes a sample's time and adds each SetDrift container's cAdvisor reading on every node running a SetDrift pod to cadvisor-samples.txt,
-# read-only, through the API server's node proxy; it fails when the pods or a node can't be read, writing nothing for that node, so no reading is cut short
+# read-only, through the API server's node proxy; it fails when the pods or a node can't be read, writing nothing for that node, so no reading is cut short,
+# and writes <time> <node>, or <time> pods of <namespace>, to cadvisor-failed.txt, so that time is unmeasured, never a 0
 # fp_cad_deadline, when set, is the Unix time its calls stop at, as end's deadline; a call it leaves no time for fails
 fp_cad_deadline=""
 fp_cad_secs() {
@@ -681,7 +685,12 @@ fp_cadvisor_read() {
   nsre=$(tr ',' '|' <<<"$fp_namespaces")
   for ns in ${fp_namespaces//,/ }; do
     nodes+=$'\n'$(secs=$(fp_cad_secs) && fp_timeout "$secs" kubectl --context "$fp_context" --request-timeout=20s -n "$ns" get pods -o json 2>/dev/null |
-      jq -r '.items[].spec.nodeName // empty') || { echo "footprint: the pods of $ns at $t couldn't be read for cAdvisor" >>"$fp_dir/sampler.log"; rc=1; }
+      jq -r '.items[].spec.nodeName // empty') || {
+      echo "footprint: the pods of $ns at $t couldn't be read for cAdvisor" >>"$fp_dir/sampler.log"
+      # the nodes of that namespace's pods went unread at that time, so no usage total is given then, and the check fails
+      echo "$t pods of $ns" >>"$fp_dir/cadvisor-failed.txt"
+      rc=1
+    }
   done
   for node in $(sort -u <<<"$nodes"); do
     if secs=$(fp_cad_secs) && fp_timeout "$secs" kubectl --context "$fp_context" --request-timeout=20s get --raw "/api/v1/nodes/$node/proxy/metrics/cadvisor" >"$tmp" 2>/dev/null; then
@@ -718,16 +727,20 @@ fp_sample() {
       echo "the sampler, stopped at $t when the cluster hadn't answered for $((t - last_ok))s" >>"$fp_dir/sampler-stopped.txt"
       break
     fi
-    # a sample that fails is one point fewer, logged with its time in sampler.log; usage a budget sets with no sample at all fails the check,
+    # a metrics API sample that fails is logged with its time in sampler.log and samples-failed.txt; usage a budget sets with no sample at all fails the check,
     # and the sampler stops, which fails it too, once the cluster hasn't answered for FOOTPRINT_UNREACHABLE_SECONDS
-    # a cAdvisor read that fails is logged and counted in cadvisor-failed.txt; a container with no reading at all is named in the report
+    # a cAdvisor read or pod list that fails is logged and kept with its time in cadvisor-failed.txt, which gives no total then and fails the check;
+    # a container with no reading at all is named in the report
     fp_cadvisor_read "$t" || true
     if ((t >= next_top)); then
       next_top=$((t + ${FOOTPRINT_INTERVAL:-30}))
       for ns in ${fp_namespaces//,/ }; do
         fp_timeout 40 kubectl --context "$fp_context" --request-timeout=30s top pod -n "$ns" --containers --no-headers 2>/dev/null |
-          awk -v t="$t" -v ns="$ns" 'NF == 4 {print t, ns, $1, $2, $3, $4}' >>"$fp_dir/samples.txt" ||
+          awk -v t="$t" -v ns="$ns" 'NF == 4 {print t, ns, $1, $2, $3, $4}' >>"$fp_dir/samples.txt" || {
           echo "footprint: the usage sample of $ns at $t failed" >>"$fp_dir/sampler.log"
+          # kept with its time, so the metrics API's total isn't given then
+          echo "$t $ns" >>"$fp_dir/samples-failed.txt"
+        }
       done
     fi
     slept=$(($(date +%s) - t))
@@ -759,6 +772,7 @@ fp_env_ok() { [[ $1 =~ ^[A-Za-z0-9._:@/,+=-]*$ ]]; }
 fp_load() {
   local line key value keys=() values=()
   [[ -f $fp_dir/run.env ]] || return 1
+  # read as text line by line, not sourced as it was before, so a changed run.env can't run a command in this shell
   while IFS= read -r line || [[ -n $line ]]; do
     [[ -n $line ]] || continue
     key=${line%%=*} value=${line#*=}
@@ -768,6 +782,7 @@ fp_load() {
     keys+=("$key") values+=("$value")
   done <"$fp_dir/run.env"
   ((${#keys[@]})) || return 1
+  # every line passed, so only now is a setting taken, all of them or none
   local i
   for i in "${!keys[@]}"; do printf -v "${keys[$i]}" '%s' "${values[$i]}"; done
 }

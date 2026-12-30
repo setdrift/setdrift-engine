@@ -367,7 +367,14 @@ py() { python3 -I -B -c "import sys; sys.path.insert(0, '$here'); import footpri
 say "quantities, exponents and suffixes"
 expect "1e3, 1E3, 1e-3 and 0.2e3m read as numbers" py 'assert f.quantity("1e3") == 1000 and f.quantity("1E3") == 1000 and abs(f.quantity("1e-3") - 0.001) < 1e-12 and abs(f.cpu_m("0.2e3m") - 200) < 1e-9'
 expect "an exponent with a binary suffix and a leading dot" py 'assert f.quantity("1e1Ki") == 10240 and f.quantity(".5Gi") == 2 ** 29 and f.quantity("+2Mi") == 2 ** 21'
-expect "a bare e, an e without a number and a suffix alone read as 0" py 'assert f.quantity("1e") == 0 and f.quantity("e3") == 0 and f.quantity("Mi") == 0 and f.quantity("1.2.3") == 0'
+expect "none set reads as 0" py 'assert f.quantity(None) == 0 and f.quantity("") == 0'
+expect "a bare e, an e without a number, a suffix alone and an unknown unit never read as 0" py '
+for v in ("1e", "e3", "Mi", "1.2.3", "15x", "40Qi"):
+    try:
+        f.quantity(v)
+    except f.BadQuantity:
+        continue
+    raise AssertionError(v)'
 
 say "totals across containers whose cAdvisor readings refresh out of phase"
 # phase writes cadvisor-samples.txt for steady containers, each <name> <millicores> <working set MiB> <refresh seconds> <offset seconds>,
@@ -394,7 +401,7 @@ phase() { python3 -I -B "$tmp/phase.py" "$here" "$tmp/phase-$1" "$2" "${3:-}"; }
 expect "two steady 100m containers refreshing 5 seconds apart total 200m, not the 100m of the windows ending at one read" test "$(phase two 'a:100:40:10:0 b:100:60:10:5')" = '200.0 200.0 100.0'
 expect "three at 100m, 50m and 25m, refreshing every 10, 12 and 15 seconds at offsets, total 175m" test "$(phase three 'a:100:40:10:0 b:50:30:12:3 c:25:20:15:7')" = '175.0 175.0 90.0'
 expect "a read that left one container out still counts it, at its last reading" test "$(phase gap 'a:100:40:10:0 b:100:60:10:5' 'b@1050 b@1055')" = '200.0 200.0 100.0'
-expect "the metrics API's total holds a namespace whose sample failed at one time" py 'import tempfile, os; d = tempfile.mkdtemp(); p = os.path.join(d, "s.txt"); open(p, "w").write("1 setdrift a c 10m 40Mi\n1 setdrift-agent b c 20m 60Mi\n2 setdrift a c 10m 40Mi\n3 setdrift a c 10m 40Mi\n3 setdrift-agent b c 20m 60Mi\n"); bt, _ = f.samples(p); assert bt == {1: [30.0, 100.0], 2: [30.0, 100.0], 3: [30.0, 100.0]}, bt'
+expect "the metrics API's total holds a namespace whose sample failed at one time" py 'import tempfile, os; d = tempfile.mkdtemp(); p = os.path.join(d, "s.txt"); open(p, "w").write("1 setdrift a c 10m 40Mi\n1 setdrift-agent b c 20m 60Mi\n2 setdrift a c 10m 40Mi\n3 setdrift a c 10m 40Mi\n3 setdrift-agent b c 20m 60Mi\n"); bt, _, _ = f.samples(p); assert bt == {1: [30.0, 100.0], 2: [30.0, 100.0], 3: [30.0, 100.0]}, bt'
 
 say "a total is given only at times every running container was measured, never a 0 for what wasn't"
 # cad writes cadvisor-samples.txt from lines <time> <cadvisor time or -> <cpu|ws> <container> <value>, then prints the totals and their whole reads
@@ -438,6 +445,137 @@ run_once "$run" "$budget" || rc=$?
 rm -f "$fake/cadvisor-nocpu"
 expect "a run whose cAdvisor gave memory and no CPU fails its CPU budget as measuring nothing, never passes at 0" \
   sh -c "test $rc = 1 && grep -q 'OVER BUDGET: usage_cpu_peak_m has a budget but nothing measured it; usage was read from cadvisor' '$tmp/end.err' && jq -e '(.totals | has(\"usage_cpu_peak_m\") | not) and .totals.usage_memory_peak_mib == 65' '$tmp/runs/$run/footprint.json'"
+
+say "a read that failed or went missing is unmeasured, never a 0 or a container that stopped"
+# unm runs one case of unmeasured.py and succeeds when its assertions hold; each case writes cadvisor-samples.txt, cadvisor-failed.txt and pod records
+cat >"$tmp/unmeasured.py" <<'PY'
+import os, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+import footprint as f
+def cpu(t, c, v, ts=None, pod="acme-7d9"): return "%d %d container_cpu_usage_seconds_total setdrift %s %s /k/%s@%s %s" % (t, (ts or t) * 1000, pod, c, c, pod, v)
+def ws(t, c, mib, pod="acme-7d9"): return "%d - container_memory_working_set_bytes setdrift %s %s /k/%s@%s %d" % (t, pod, c, c, pod, mib * 1048576)
+def run(lines, failed=(), records=(), invs=()):
+    d = tempfile.mkdtemp()
+    open(os.path.join(d, "cadvisor-samples.txt"), "w").write("".join(l + "\n" for l in lines))
+    if failed:
+        open(os.path.join(d, "cadvisor-failed.txt"), "w").write("".join(l + "\n" for l in failed))
+    p = f.peaks_of(d, list(invs), list(records), "kind")
+    return p, f.peaks_unread(p, list(invs))
+inv = [{"pods": [{"namespace": "setdrift", "phase": "Running", "containers": [{"name": "a"}, {"name": "b"}], "initContainers": []}]}]
+case = sys.argv[2]
+if case == "tail":
+    # the review's repro: a on node A, b on node B, whose cAdvisor fails from the 3rd read to the end while b keeps running
+    L = []
+    for t in range(1000, 1305, 5):
+        L += [cpu(t, "a", t / 10.0), ws(t, "a", 40)]
+        if t <= 1005:
+            L += [cpu(t, "b", t / 10.0), ws(t, "b", 100)]
+    p, u = run(L, ["%d node-b" % t for t in range(1010, 1305, 5)], invs=inv)
+    assert p["reads"] == 61 and p["total_memory_reads"] == 2 and p["total_memory_mib"]["p50"] == 140, p
+    assert p["total_cpu_reads"] == 1 and p["total_cpu_m"]["max"] == 200, p
+    assert u == {"the cAdvisor of node node-b couldn't be read at 1010 to 1300 (59 reads), so no usage total is given then"}, u
+elif case == "mid":
+    # one failed read mid-run: no total then, though both containers' last readings would hold it
+    L = []
+    for t in range(1000, 1035, 5):
+        if t != 1015:
+            L += [cpu(t, "a", t / 10.0), ws(t, "a", 40), cpu(t, "b", t / 10.0), ws(t, "b", 60)]
+    p, u = run(L, ["1015 node-b"])
+    assert p["reads"] == 7 and p["total_memory_reads"] == 6 and p["total_cpu_reads"] == 5, p
+    assert p["left_out"]["memory"] == {} and list(u) == ["the cAdvisor of node node-b couldn't be read at 1015, so no usage total is given then"], (p, u)
+elif case == "podlist":
+    # a namespace's pod list that failed, so its nodes went unread, at 1010 and 1015
+    L = []
+    for t in range(1000, 1030, 5):
+        L += [cpu(t, "a", t / 10.0), ws(t, "a", 40)]
+        if t not in (1010, 1015):
+            L += [cpu(t, "b", t / 10.0), ws(t, "b", 60)]
+    p, u = run(L, ["1010 pods of setdrift", "1015 pods of setdrift"])
+    assert p["total_memory_reads"] == 4 and p["total_memory_mib"]["p50"] == 100, p
+    assert u == {"the pods of setdrift couldn't be listed for their nodes' cAdvisor at 1010 to 1015 (2 reads), so no usage total is given then"}, u
+elif case == "ended":
+    # a container gone from a node read that succeeded, as an evicted pod's, has ended: the 5 later totals are given without it, nothing unread
+    L = []
+    for t in range(1000, 1055, 5):
+        L += [cpu(t, "a", t / 10.0), ws(t, "a", 40)]
+        if t <= 1025:
+            L += [cpu(t, "b", t / 10.0), ws(t, "b", 60)]
+    p, u = run(L)
+    assert p["total_memory_reads"] == 11 and p["total_memory_mib"]["max"] == 100 and u == set(), (p, u)
+elif case == "replaced":
+    # b's pod replaced mid-run: the new pod's first read has no CPU rate yet, left out of the CPU total and named, never counted as 0
+    L = []
+    for t in range(1000, 1045, 5):
+        L += [cpu(t, "a", t / 10.0), ws(t, "a", 40)]
+        if t <= 1015:
+            L += [cpu(t, "b", t / 10.0), ws(t, "b", 60)]
+        if t >= 1025:
+            L += [cpu(t, "b", t / 10.0, pod="acme-8f2"), ws(t, "b", 60, pod="acme-8f2")]
+    p, u = run(L)
+    assert p["left_out"]["cpu"]["setdrift/acme-8f2/b"] == {"reads": 1, "at": "1025"}, p["left_out"]
+    assert p["left_out"]["cpu"]["setdrift/acme-7d9/a"] == {"reads": 1, "at": "1000"} and p["total_cpu_m"]["max"] == 200 and u == set(), (p, u)
+elif case == "short":
+    # a Job container read three times with one cAdvisor refresh: its CPU from its start, which the pod watch gave, 5 CPU seconds in 4
+    L = []
+    for t in range(1000, 1055, 5):
+        L += [cpu(t, "a", t / 10.0), ws(t, "a", 40)]
+        if 1020 <= t <= 1030:
+            L += [cpu(t, "j", 5.0, ts=1020), ws(t, "j", 500)]
+    rec = [{"name": "setdrift/acme-7d9", "containers": [{"name": "j", "runStarted": 1015}]}]
+    p, u = run(L, records=rec)
+    assert p["total_cpu_m"]["max"] == 1350 and p["containers"]["setdrift/j"]["cpu_m"]["max"] == 1250 and u == set(), (p, u)
+    assert p["left_out"]["cpu"]["setdrift/acme-7d9/j"] == {"reads": 2, "at": "1025 to 1030 (2 reads)"}, p["left_out"]
+elif case == "nostart":
+    # the same Job with no start from any record has no CPU measure from any source, which fails
+    L = []
+    for t in range(1000, 1055, 5):
+        L += [cpu(t, "a", t / 10.0), ws(t, "a", 40)]
+        if 1020 <= t <= 1030:
+            L += [cpu(t, "j", 5.0, ts=1020), ws(t, "j", 500)]
+    p, u = run(L)
+    assert u == {"the CPU of setdrift/acme-7d9/j, read with no rate between two readings and no start to rate its first from"}, u
+elif case == "nomem":
+    # CPU readings with no working set have no memory measure, which fails
+    p, u = run([cpu(1000, "a", 100), cpu(1005, "a", 100.5), ws(1000, "b", 40), ws(1005, "b", 40), cpu(1000, "b", 1), cpu(1005, "b", 1.5)])
+    assert u == {"the memory of setdrift/acme-7d9/a, read with no working set"} and p["total_memory_reads"] == 0, (p, u)
+elif case == "startwindow":
+    c = {1020.0: (1020, 5.0)}
+    assert f.start_window(c, {1015}) == (1016, 1020, 1250.0)
+    assert f.start_window(c, {1010, 1015, 1030}) == (1016, 1020, 1250.0), "the latest start before the reading"
+    assert f.start_window(c, {1019}) is None and f.start_window(c, {1030}) is None and f.start_window(c, None) is None
+elif case == "units":
+    # a metrics API sample whose unit isn't a quantity: unmeasured at its time, and named
+    d = tempfile.mkdtemp(); s = os.path.join(d, "s.txt")
+    open(s, "w").write("1 setdrift a c 10m 40Mi\n2 setdrift a c 15x 40Mi\n3 setdrift a c 10m 40Qi\n4 setdrift a c 10m 40Mi\n")
+    bt, series, unread = f.samples(s)
+    assert bt == {1: [10.0, 40.0], 4: [10.0, 40.0]} and len(unread) == 2 and "15x" in unread[0] and "40Qi" in unread[1], (bt, unread)
+elif case == "topfailed":
+    # a metrics API sample that failed at a time gives no total then
+    d = tempfile.mkdtemp(); s = os.path.join(d, "s.txt")
+    open(s, "w").write("1 setdrift a c 10m 40Mi\n3 setdrift a c 10m 40Mi\n")
+    bt, _, unread = f.samples(s, ["2"])
+    assert bt == {1: [10.0, 40.0], 3: [10.0, 40.0]} and unread == [], bt
+elif case == "held":
+    m = {}
+    assert f.held_totals([((1, 3), {1: 5.0, 3: 5.0}, None)], [1, 2, 3], {2}, m) == {1: 5.0, 3: 5.0} and m == {}
+    m = {}
+    assert f.held_totals([((1, 3), {1: 5.0, 3: 5.0}, None), ((1, 3), None, [(1, 2, 7.0)])], [1, 2, 3], (), m) == {2: 12.0} and m == {1: [1], 3: [1]}, m
+else:
+    raise SystemExit("no case " + case)
+PY
+unm() { python3 -I -B "$tmp/unmeasured.py" "$here" "$1"; }
+expect "the review's repro: a node failing from the 3rd read to the end gives no total then, and fails" unm tail
+expect "a node read that failed mid-run gives no total then, though last readings would hold it" unm mid
+expect "a namespace's pod list that failed gives no total then, and fails" unm podlist
+expect "a container gone from a read that succeeded, as an evicted pod's, has ended, nothing unread" unm ended
+expect "a replaced pod's first read, before its CPU has a rate, is left out and named" unm replaced
+expect "a Job with one cAdvisor refresh is measured from its start, its stale reads named" unm short
+expect "and with no start from any record it has no CPU measure, which fails" unm nostart
+expect "CPU readings with no working set have no memory measure, which fails" unm nomem
+expect "the window from a start: the latest start before the reading, a second added, none under a second" unm startwindow
+expect "a metrics API sample with a unit that isn't a quantity is unmeasured and named, never 0" unm units
+expect "a metrics API sample that failed gives no total then" unm topfailed
+expect "a time a read failed is never given, and missing names who was unmeasured, not a failed time" unm held
 
 say "a run within budget"
 bud '# limits\npods: 3\nrequests_cpu_m: 1000   # millicores\nrbac_rules: 100\ncloud_resources: 0\nservice_accounts: 10\n'
@@ -594,6 +732,57 @@ expect "off kind, where usage isn't calibrated, an unmeasured usage line on a ru
 rc=0
 check_with 'del(.totals["container.agent.usage_memory_peak_mib"]) | .cloud = "eks"' 'container.agent.usage_memory_peak_mib: 100\n' || rc=$?
 expect "and on a run that read usage it warns, as its breach would" sh -c "test $rc = 0 && grep -q 'WARNING: container.agent.usage_memory_peak_mib has a budget but nothing measured it; usage was read.*not yet calibrated on eks' '$tmp/check.err'"
+rc=0
+check_with '.peaks.left_out = {"cpu": {"setdrift/acme-7d9/agent": {"reads": 2, "at": "1000, 1050"}}, "memory": {"setdrift/acme-7d9/proxy": {"reads": 1, "at": "1005"}}} | .peaks.reads = 11' 'pods: 3\n' || rc=$?
+expect "each time a total left out is a warning, by container and time, never silent" sh -c "test $rc = 0 && grep -q 'WARNING: the CPU total leaves out 2 of 11 reads, where setdrift/acme-7d9/agent had no CPU measure, at 1000, 1050' '$tmp/check.err' && grep -q 'WARNING: the memory total leaves out 1 of 11 reads, where setdrift/acme-7d9/proxy had no memory measure, at 1005' '$tmp/check.err'"
+# the pod watch's filter from footprint.sh, run on one running pod
+sed -n "/^fp_pod_filter='/,/limits: /p" "$here/footprint.sh" | sed "1s/^fp_pod_filter='//;\$s/'\$//" >"$tmp/pod-filter.jq"
+expect "the pod watch keeps when each running container started, for the CPU of one with a single refresh" sh -c "echo '{\"metadata\": {\"uid\": \"u\", \"namespace\": \"setdrift\", \"name\": \"acme-7d9\"}, \"status\": {\"containerStatuses\": [{\"name\": \"agent\", \"state\": {\"running\": {\"startedAt\": \"2026-12-29T12:00:00Z\"}}}]}}' |
+  jq -e -f '$tmp/pod-filter.jq' | jq -e '.containers[0].runStarted == 1798545600'"
+expect "a metrics API sample that failed is kept with its time, and with cAdvisor read it isn't unreadable" \
+  sh -c "grep -Eq '^[0-9]+ setdrift-agent\$' '$tmp/runs/$r1/footprint/samples-failed.txt' && jq -e '.usage.source == \"cadvisor\" and .unreadable == []' '$tmp/runs/$r1/footprint.json'"
+# reagg copies a run outside the runs folder, so no later run diffs with it, changes its footprint folder with a command,
+# then aggregates and checks the copy, giving back check's status
+reagg() {
+  local dst=$tmp/reagg/$2 rc=0
+  rm -rf "$dst" "$tmp/hist-empty"
+  mkdir -p "$tmp/hist-empty" "$tmp/reagg"
+  cp -R "$tmp/runs/$1" "$dst"
+  "$3" "$dst/footprint"
+  python3 -I -B "$here/footprint.py" aggregate "$dst/footprint" "$dst/footprint.json" 2>"$tmp/check.err" || return 9
+  python3 -I -B "$here/footprint.py" check "$dst/footprint.json" "$budget" "$tmp/hist-empty" "$dst/report.md" "$dst/diff.json" >>"$tmp/check.err" 2>&1 || rc=$?
+  return "$rc"
+}
+# tail_fail keeps the agent's cAdvisor readings for the first two reads only, and writes the later reads as node-1's that failed, as the review's repro
+tail_fail() {
+  python3 -I -B - "$1" <<'PY'
+import os, sys
+d = sys.argv[1]
+p = os.path.join(d, "cadvisor-samples.txt")
+lines = open(p).read().splitlines()
+times = sorted({int(l.split()[0]) for l in lines})
+keep = set(times[:2])
+open(p, "w").write("".join(l + "\n" for l in lines if l.split()[5] != "agent" or int(l.split()[0]) in keep))
+open(os.path.join(d, "cadvisor-failed.txt"), "a").write("".join("%d node-1\n" % t for t in times[2:]))
+PY
+}
+bud 'pods: 3\n'
+rc=0
+reagg "$r1" kind-tail-"$(stamp 20)" tail_fail || rc=$?
+expect "a run whose node read fails from the 3rd read to the end, its container still running, fails and names the node" \
+  sh -c "test $rc = 3 && grep -q \"OVER BUDGET: couldn't read, so these weren't measured: .*the cAdvisor of node node-1 couldn't be read at\" '$tmp/check.err'"
+expect "and its totals leave out every failed read, never counting the agent as 0" \
+  jq -e '.peaks.total_memory_reads <= 2 and .peaks.read_failures == (.peaks.reads - 2)' "$tmp/reagg/kind-tail-$(stamp 20)/footprint.json"
+no_change() { :; }
+rc=0
+reagg "$r1" kind-same-"$(stamp 21)" no_change || rc=$?
+expect "the same run aggregated again with nothing changed passes" test "$rc" = 0
+# metrics_only leaves the run with no cAdvisor reading, so the metrics API is the usage source, and one of its samples failed
+metrics_only() { : >"$1/cadvisor-samples.txt"; rm -f "$1/cadvisor-failed.txt"; printf '1000 setdrift acme-7d9 agent 10m 40Mi\n1010 setdrift acme-7d9 agent 10m 40Mi\n' >"$1/samples.txt"; echo '1005 setdrift' >"$1/samples-failed.txt"; }
+rc=0
+reagg "$r1" kind-top-"$(stamp 22)" metrics_only || rc=$?
+expect "with the metrics API the usage source, a sample that failed fails the run and names its time" \
+  sh -c "test $rc = 3 && jq -e '.usage.source == \"metrics-api\" and (.unreadable | index(\"the metrics API'\''s sample, which failed at 1005, so no usage total is given then\") != null)' '$tmp/reagg/kind-top-$(stamp 22)/footprint.json'"
 bud 'pods: 3\npods: 4\n'
 expect "an item set twice fails the check" sh -c "FOOTPRINT_BUDGET='$budget' '$here/footprint.sh' check --keep '$tmp/runs/$r1' 2>&1 | grep -q 'pods is set twice'"
 bud 'eks:\n  pods: 3\n  pods: 4\n'
@@ -1060,6 +1249,8 @@ inv_fails() {
 expect "a cluster list that fails is unreadable and fails the run" inv_fails fail-clusterroles "$(stamp 55)" "after-install inventory: clusterroles"
 expect "and so does one kind in a release namespace" inv_fails fail-configmaps "$(stamp 56)" "after-install inventory: configmaps in setdrift"
 expect "and a node's cAdvisor counters" inv_fails cadvisor-fail "$(stamp 57)" "after-install inventory: the cAdvisor counters of node node-1"
+expect "and the sampler's cAdvisor read of that node, with its times" inv_fails cadvisor-fail "$(stamp 66)" "the cAdvisor of node node-1 couldn't be read at"
+expect "and a namespace's pod list the sampler couldn't read, kept with its time" inv_fails fail-pods "$(stamp 67)" "the pods of setdrift couldn't be listed for their nodes' cAdvisor at"
 expect "and the list of kinds the cloud operators' are found in" inv_fails api-res-fail "$(stamp 58)" "after-install inventory: the cloud operators' kinds"
 expect "and a watch that fails" inv_fails watch-fail "$(stamp 59)" "the pods watch in setdrift failed: Error from server (Forbidden)"
 mv "$fake/nodes.json" "$fake/nodes.keep"
