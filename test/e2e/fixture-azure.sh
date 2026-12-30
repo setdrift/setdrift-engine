@@ -110,14 +110,17 @@ az_gone() {
 
 # fixture_cleanup deletes the run's identity and its role assignments through the guard, and checks theyre gone
 fixture_cleanup() {
-  local principal a
+  local principal found a
   [[ -n $account && -n $identity_id ]] || return 0
-  principal=$(retry az 120 -- az identity show --subscription "$account" --ids "$identity_id" --query principalId -o tsv 2>/dev/null || true)
-  if [[ -n $principal ]]; then
+  # a failed read isnt no assignments, the identity then stays so they can still be found by it, and the run fails
+  if ! az_gone "$identity_id"; then
+    principal=$(retry az 120 -- az identity show --subscription "$account" --ids "$identity_id" --query principalId -o tsv) && [[ -n $principal ]] &&
+      found=$(retry az 120 -- az role assignment list --subscription "$account" --scope "$identity_id" --query "[?principalId=='$principal'].id" -o tsv) ||
+      { say "FAILED: couldn't list the role assignments of identity $identity, so it stays, the reaper deletes it once its 3-hour time to live is up"; return 1; }
     while IFS= read -r a; do
       [[ -n $a ]] || continue
       guard_delete role-assignment "$a" || say "WARNING: role assignment $a was not deleted"
-    done < <(retry az 120 -- az role assignment list --subscription "$account" --scope "$identity_id" --query "[?principalId=='$principal'].id" -o tsv 2>/dev/null || true)
+    done <<<"$found"
   fi
   guard_delete resource "$identity_id" || say "WARNING: identity $identity was not deleted"
   e2e_wait_until 180 "$identity gone" az_gone "$identity_id" || { say "FAILED: $identity_id is still there, the reaper deletes it once its 3-hour time to live is up"; return 1; }

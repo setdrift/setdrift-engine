@@ -184,9 +184,10 @@ down() {
   say "Deleting $cluster; \`$0 status\` shows progress"
   wait_gone "$cluster" || return 0
   # the run's restore cluster, made by restore.sh, has its own stack, its volumes go once that stack is gone too
-  claim_volumes "$cluster"
-  [[ $(stack_status "$cluster-restore") == NONE ]] && claim_volumes "$cluster-restore"
-  return 0
+  local rc=0
+  claim_volumes "$cluster" || rc=1
+  if [[ $(stack_status "$cluster-restore") == NONE ]]; then claim_volumes "$cluster-restore" || rc=1; fi
+  return "$rc"
 }
 
 # wait_gone takes a stack name and waits until CloudFormation no longer has it, giving back 1 when its deletion failed or took over 30 minutes
@@ -204,11 +205,13 @@ wait_gone() {
 
 # claim_volumes takes a cluster name and deletes the EBS volumes its claims left: only unattached ones the EBS CSI driver tagged with that cluster's name
 # KubernetesCluster is the add-on driver's tag and eks:eks-cluster-name Auto Mode's, an untagged volume or another cluster's is never touched
+# it fails when a list fails, since a volume it couldnt see may be left
 claim_volumes() {
-  local key ids id
+  local key ids id rc=0
   for key in KubernetesCluster eks:eks-cluster-name; do
     ids=$(aws ec2 describe-volumes --filters Name=status,Values=available "Name=tag:$key,Values=$1" \
-      --query 'Volumes[].VolumeId' --output text 2>/dev/null || true)
+      --query 'Volumes[].VolumeId' --output text) ||
+      { say "WARNING: couldn't list $1's volumes tagged $key; the reaper retries them"; rc=1; continue; }
     # deleting each, printing it first so the run's log says what went
     for id in $ids; do
       [[ $id == None ]] && continue
@@ -216,6 +219,7 @@ claim_volumes() {
       aws ec2 delete-volume --volume-id "$id" >/dev/null || say "WARNING: deleting $id failed; the reaper retries it"
     done
   done
+  return "$rc"
 }
 
 # running the command the first argument names, or printing the help at the top of this file

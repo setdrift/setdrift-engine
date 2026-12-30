@@ -24,7 +24,9 @@ fx_config() {
       fx_rg=${FIXTURE_AZURE_RESOURCE_GROUP:-setdrift-fixtures-rg}
       fx_sub=${FIXTURE_AZURE_SUBSCRIPTION:-setdrift-mfs-sub}
       fx_org_cluster=${FIXTURE_ORG_CLUSTER:-azure-fixture}
-      [[ $fx_rg =~ ^[A-Za-z0-9._-]{1,90}$ ]] || { say "REFUSED: $fx_rg is not a resource group name"; return 1; }
+      # the only Azure fixture there is, any other cluster's node group would pass guard_node_rg_proof too, the platform's included
+      [[ $fx_cluster == setdrift-fixture ]] || { say "REFUSED: FIXTURE_AZURE_CLUSTER is $fx_cluster, the Azure fixture is setdrift-fixture"; return 1; }
+      [[ $fx_rg == setdrift-fixtures-rg ]] || { say "REFUSED: FIXTURE_AZURE_RESOURCE_GROUP is $fx_rg, the Azure fixture is in setdrift-fixtures-rg"; return 1; }
       [[ $fx_sub =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { say "REFUSED: $fx_sub is not a subscription name or id"; return 1; }
       ;;
     aws)

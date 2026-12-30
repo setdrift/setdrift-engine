@@ -518,6 +518,7 @@ ns_gone() {
 
 # loose_disks takes a cluster and prints the disks of its claims that no node has, which a volume deleted in the cluster but not in the cloud would leave, reads only
 # on azure the unattached disks of its node group, on aws available EBS volumes tagged for the cluster, on gcp unused disks GKE labeled with its id
+# it fails when a read fails, so a failed list never passes as no loose disks
 loose_disks() {
   local label node
   case $cloud in
@@ -525,18 +526,21 @@ loose_disks() {
       # the node resource group the cluster names, proven to be the one AKS manages for it, see guard_node_rg_proof
       node=$(guard_node_rg_proof "$sub" "$(group_of "$mode")" "$1" refuse) || { say "FAILED: couldn't prove the node resource group of $1, so its loose disks can't be checked"; return 1; }
       az disk list --subscription "$sub" --resource-group "$(sed -n 2p <<<"$node")" \
-        --query "[?diskState=='Unattached'].name" -o tsv 2>/dev/null || true ;;
+        --query "[?diskState=='Unattached'].name" -o tsv ||
+        { say "FAILED: couldn't list the disks of $1's node resource group, so its loose disks can't be checked"; return 1; } ;;
     aws)
       aws ec2 describe-volumes --profile "$aws_profile" --region "$aws_region" \
         --filters Name=status,Values=available "Name=tag-key,Values=kubernetes.io/cluster/$1" \
-        --query 'Volumes[].VolumeId' --output text 2>/dev/null || true ;;
+        --query 'Volumes[].VolumeId' --output text ||
+        { say "FAILED: couldn't list the volumes of $1, so its loose disks can't be checked"; return 1; } ;;
     gcp)
       # GKE puts the cluster's id, in base32, on the disks of its claims as cluster-id-gke-io, as gke.sh reads it
-      label=$(gke describe "$1" --format='value(id)' 2>/dev/null |
-        python3 -I -c 'import base64,sys; print(base64.b32encode(bytes.fromhex(sys.stdin.read().strip())).decode().lower().rstrip("="))' 2>/dev/null) || return 0
-      [[ -n $label ]] || return 0
+      label=$(gke describe "$1" --format='value(id)' |
+        python3 -I -c 'import base64,sys; print(base64.b32encode(bytes.fromhex(sys.stdin.read().strip())).decode().lower().rstrip("="))') && [[ -n $label ]] ||
+        { say "FAILED: couldn't read the id of $1, so its loose disks can't be checked"; return 1; }
       gcloud compute disks list --project "$project" --filter="zone:$gcp_zone AND labels.cluster-id-gke-io=$label AND -users:*" \
-        --format='value(name)' 2>/dev/null || true ;;
+        --format='value(name)' ||
+        { say "FAILED: couldn't list the disks of $1, so its loose disks can't be checked"; return 1; } ;;
   esac
 }
 

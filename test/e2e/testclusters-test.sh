@@ -20,7 +20,7 @@ trap cleanup EXIT
 mkdir -p "$tmp/bin"
 export XDG_CACHE_HOME=$tmp/cache HOME=$tmp/home AZURE_CONFIG_DIR=$tmp/azure FAKE_DIR=$tmp/fake
 mkdir -p "$FAKE_DIR"
-# the fake az logs every call, answers the subscription check, gives std the power state in FAKE_STD, the fixture FAKE_FIXTURE and auto none
+# the fake az logs every call, answers the subscription check, gives std the power state in FAKE_STD, the fixture FAKE_FIXTURE and auto FAKE_AUTO or none
 cat >"$tmp/bin/az" <<'SH'
 #!/usr/bin/env bash
 echo "az $*" >>"$FAKE_LOG"
@@ -30,16 +30,31 @@ case "$1 $2" in
     case "$*" in
       *"--name setdrift-fixture --query {id: id, nodeResourceGroup: nodeResourceGroup} -o json"*)
         echo '{"id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/setdrift-fixtures-rg/providers/Microsoft.ContainerService/managedClusters/setdrift-fixture", "nodeResourceGroup": "MC_setdrift-fixtures-rg_setdrift-fixture_eastus"}' ;;
+      # std and auto name their node resource group, as guard_node_rg_proof reads it
+      *"--name setdrift-test-"*"--query {id: id, nodeResourceGroup: nodeResourceGroup} -o json"*)
+        n=$(sed -n 's/.*--name \([^ ]*\).*/\1/p' <<<"$*")
+        printf '{"id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/setdrift-testclusters-rg/providers/Microsoft.ContainerService/managedClusters/%s", "nodeResourceGroup": "%s-nodes-rg"}\n' "$n" "$n" ;;
+      *"-n setdrift-test-auto "*)
+        [[ -n ${FAKE_AUTO:-} ]] || { echo "(ResourceNotFound) The Resource was not found" >&2; exit 3; }
+        printf '%s\tSucceeded\n' "$FAKE_AUTO" ;;
       *setdrift-test-std*) printf '%s\tSucceeded\n' "$FAKE_STD" ;;
       *"-n setdrift-fixture "*) printf '%s\tSucceeded\n' "${FAKE_FIXTURE:-Running}" ;;
       *) echo "(ResourceNotFound) The Resource was not found" >&2; exit 3 ;;
     esac ;;
   # the fixture's node resource group is managed by the fixture, in Azure's other casing, as guard_node_rg_proof reads it, or by FAKE_MANAGED_BY
   "group show")
+    if [[ $* =~ -n\ (setdrift-test-(std|auto))-nodes-rg\  ]]; then
+      printf '{"managedBy": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/setdrift-testclusters-rg/providers/Microsoft.ContainerService/managedClusters/%s"}\n' "${BASH_REMATCH[1]}"
+      exit 0
+    fi
     [[ $* == *"-n MC_setdrift-fixtures-rg_setdrift-fixture_eastus --query {managedBy: managedBy} -o json"* ]] || { echo "unexpected az $*" >&2; exit 9; }
     printf '{"managedBy": "%s"}\n' "${FAKE_MANAGED_BY-/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/setdrift-fixtures-rg/providers/microsoft.containerservice/managedClusters/setdrift-fixture}" ;;
   "aks get-credentials") file=$(sed -n 's/.*--file \([^ ]*\).*/\1/p' <<<"$*"); echo "apiVersion: v1" >"$file" ;;
   "aks stop") ;;
+  # the unattached disks of a node resource group, in FAKE_DISKS, or a failed list when its fail
+  "disk list")
+    [[ ${FAKE_DISKS:-} == fail ]] && { echo "(AuthorizationFailed) no" >&2; exit 1; }
+    printf '%s' "${FAKE_DISKS:-}" ;;
   "resource list" | "network lb" | "network nsg") echo "[]" ;;
   "monitor activity-log") echo "" ;;
   *) echo "unexpected az $*" >&2; exit 9 ;;
@@ -141,7 +156,7 @@ if "get nodes" in s:
 elif a[:1] == ["api-resources"]:
     print("\n".join(["configmaps", "kustomizations.kustomize.toolkit.fluxcd.io"] if "--namespaced=true" in a else
                      ["namespaces", "clusterroles.rbac.authorization.k8s.io", "customresourcedefinitions.apiextensions.k8s.io", "storageclasses.storage.k8s.io"]))
-elif a[:2] == ["get", "namespaces"] and "json" in s:
+elif a[:2] == ["get", "namespaces"] and flag("-o") == "json":
     items = [{"metadata": {"name": n, "labels": {} if l == "-" else {"setdrift.io/e2e-run": l}}} for n, l in ns if not want or l == want]
     print(json.dumps({"items": items}))
 elif a[:2] == ["get", "namespaces"]:
@@ -149,7 +164,9 @@ elif a[:2] == ["get", "namespaces"]:
 elif a[:2] == ["get", "namespace"]:
     pass
 elif a[:1] == ["get"] and a[1] in ("services", "pv"):
-    print(json.dumps({"items": []}))
+    # none of either is there, so only a json read prints anything
+    if flag("-o") == "json":
+        print(json.dumps({"items": []}))
 elif a[:1] == ["get"] and want:
     items = [{"metadata": {"name": o.split("/")[1], **({} if o.startswith("-/") else {"namespace": o.split("/")[0]})}}
              for t, o, l in objs if t == a[1] and l == want]
@@ -225,6 +242,9 @@ check "gcp refuses a malformed project id before any call" \
   bash -c '! TESTCLUSTERS_GCP_PROJECT="acme-shop --project=other" "$0" up gcp fixture 2>/dev/null && [[ ! -s $FAKE_LOG ]]' "$t"
 check "a malformed fixture name is refused before any call" \
   bash -c '! FIXTURE_AWS_CLUSTER="shop --name other" "$0" up aws fixture 2>/dev/null && ! FIXTURE_AWS_NODEGROUP="a b" "$0" down aws fixture 2>/dev/null && [[ ! -s $FAKE_LOG ]]' "$t"
+reset
+check "another Azure fixture cluster or group is refused before any call" \
+  bash -c '! FIXTURE_AZURE_CLUSTER=platform "$0" up azure fixture 2>/dev/null && ! FIXTURE_AZURE_RESOURCE_GROUP=setdrift-platform-rg "$0" empty azure fixture 2>/dev/null && [[ ! -s $FAKE_LOG ]]' "$t"
 for n in 4 10 0 03 abc 2.5 -1 99999999999999999999; do
   reset
   check "TESTCLUSTERS_STD_NODES=$n is refused with no cloud call" \
@@ -246,6 +266,20 @@ reset
 check "down stops a running std" bash -c '"$0" down azure std 2>/dev/null && grep -q "^az aks stop .*-n setdrift-test-std" "$FAKE_LOG"' "$t"
 check "every az aks call on std names the subscription and its group" \
   bash -c '! grep "^az aks" "$FAKE_LOG" | grep -v -- "--subscription setdrift-mfs-sub --resource-group setdrift-testclusters-rg"'
+
+# empty on std and auto ends by listing the unattached disks of the node resource group, a failed list never passes as none
+for m in std auto; do
+  reset
+  check "empty azure $m passes with no loose disk in its proven node resource group" \
+    bash -c 'out=$(FAKE_AUTO=Running "$0" empty azure "$1" 2>&1) && grep -q "setdrift-test-$1 is empty" <<<"$out" &&
+      grep -q "^az disk list --subscription setdrift-mfs-sub --resource-group setdrift-test-$1-nodes-rg " "$FAKE_LOG"' "$t" "$m"
+  reset
+  check "empty azure $m fails on a loose disk and names it" \
+    bash -c 'out=$(FAKE_AUTO=Running FAKE_DISKS=pvc-0101 "$0" empty azure "$1" 2>&1); rc=$?; ((rc != 0)) && grep -q "unattached disks still billing: pvc-0101" <<<"$out"' "$t" "$m"
+  reset
+  check "empty azure $m fails when the disks cant be listed" \
+    bash -c 'out=$(FAKE_AUTO=Running FAKE_DISKS=fail "$0" empty azure "$1" 2>&1); rc=$?; ((rc != 0)) && grep -q "FAILED: couldn.t list the disks" <<<"$out" && ! grep -q "is empty" <<<"$out"' "$t" "$m"
+done
 
 # the Azure fixture, setdrift-fixture in setdrift-fixtures-rg, always runs
 reset
