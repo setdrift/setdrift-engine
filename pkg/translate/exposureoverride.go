@@ -5,6 +5,7 @@ package translate
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -94,13 +95,22 @@ func (t *translator) exposureOverrides(objs []*unstructured.Unstructured) {
 	if t.variant == nil || t.variant.IngressClass == nil {
 		facts.Brought = t.m.For(t.to).Translate.Ingress.ClassName
 	}
+	// the source's objects are read by the same facts within one cloud, the class its own controller comes with too, so one assumption reads the source, what it builds as it is and the target alike
+	// across clouds the source's own facts stand, its controller isn't the target's
+	srcFacts := t.ingressFacts
+	if t.from == t.to && t.ingressFacts != nil {
+		c := *t.ingressFacts
+		c.Brought = facts.Brought
+		srcFacts = &c
+	}
 	for _, w := range ws {
-		t.overrideOne(w, facts)
+		t.overrideOne(w, facts, srcFacts)
 	}
 }
 
 // overrideOne reads one written object's exposure on the target and the source's, and stops or asks when the target's is more public
-func (t *translator) overrideOne(w *writtenObj, facts *capability.IngressFacts) {
+// srcFacts are the facts the source's objects are read by
+func (t *translator) overrideOne(w *writtenObj, facts, srcFacts *capability.IngressFacts) {
 	ref := refOf(w.o)
 	// invoking foreignGateway for a Gateway kept on another platform's class, its defined below
 	if isGateway(w.o) && t.foreignGateway(w) {
@@ -111,7 +121,7 @@ func (t *translator) overrideOne(w *writtenObj, facts *capability.IngressFacts) 
 		t.copiedKeys(w)
 		return
 	}
-	src, srcBy := t.sourceExposure(w.o)
+	src, srcBy := t.sourceExposure(w.o, srcFacts)
 	got, by, bad := t.writtenExposure(w.o, w.out, facts)
 	pending := t.pending[w.o.GetKind()+"/"+qualified(w.o)]
 	// a value the target can't read stops it whatever the source's exposure reads, undecided or not
@@ -125,15 +135,15 @@ func (t *translator) overrideOne(w *writtenObj, facts *capability.IngressFacts) 
 		return
 	}
 	// checking if the source's exposure is undecided, if so its decision or stop holds the translation only when the object raised one, and its answer rewrites the exposure
-	// else nothing settled it, like an Ingress come over as it is whose IngressClass isn't in the export, so its not known to be internal and a public reading is asked
+	// else nothing settled it, like an Ingress come over as it is whose IngressClass names params the export doesn't hold, so its not known to be internal and a public reading is asked
 	if src == "" {
 		if pending {
 			return
 		}
 		// checking if its within one cloud and the target reads the written object as it reads the source's, with the export's own facts, if so nothing the translation wrote changed what it builds
 		// like a GKE Ingress whose add-on the export can't show, which the cluster's own controller builds as it did
-		// an exposure neither side reads counts only for an object the translation left exactly as it was
-		if base, _, _ := t.writtenExposure(w.o, w.o.Object, t.ingressFacts); t.from == t.to && got == base && (got != "" || reflect.DeepEqual(w.out, jsonValue(w.o.Object))) {
+		// an exposure neither side reads counts only for an object the translation left exactly as it was, or one whose exposure settings are the source's own, its type, class and every annotation the target reads them from, while the profile changes nothing else its controller reads, like a label set on it
+		if base, _, _ := t.writtenExposure(w.o, w.o.Object, srcFacts); t.from == t.to && (got == base && (got != "" || reflect.DeepEqual(w.out, jsonValue(w.o.Object))) || len(t.sourceSettings(w.o, w.out)) == 0 && !t.profileSetsFacts(w.o)) {
 			return
 		}
 		src, srcBy = exposureUnknown, "SetDrift can't read it for certain, "+srcBy
@@ -155,9 +165,19 @@ func (t *translator) overrideOne(w *writtenObj, facts *capability.IngressFacts) 
 	if !t.profileSets(w.o) {
 		cause = "The target profile sets nothing it's read from, so a value SetDrift wrote or an object of the export did this"
 	}
-	what := fmt.Sprintf("%s is %s on the source (%s), and the translation as written makes it public on %s: %s. %s. keep-source writes %s's internal setting for it, or leaves it out where that can't be read as internal; accept-public keeps it public, choose it only if it should be reachable from the internet", ref, was, srcBy, t.tgt.Name, by, cause, t.tgt.Name)
+	keep := fmt.Sprintf("keep-source writes %s's internal setting for it, or leaves it out where that can't be read as internal", t.tgt.Name)
+	// within one cloud a source whose exposure can't be read keeps its own settings, an internal setting could make a public one internal, which would break what worked
+	asIs := src == exposureUnknown && t.from == t.to
+	if asIs {
+		keep = "keep-source writes back the source's own exposure settings, so it builds as it does on the source"
+	}
+	what := fmt.Sprintf("%s is %s on the source (%s), and the translation as written makes it public on %s: %s. %s. %s; accept-public keeps it public, choose it only if it should be reachable from the internet", ref, was, srcBy, t.tgt.Name, by, cause, keep)
 	switch t.decide(Decision{Feature: ExposureOverrideFeature + w.o.GetKind() + "/" + qualified(w.o), What: what, Options: []string{KeepSource, AcceptPublic}, Basis: Fingerprint([]any{w.o.Object, w.out})}) {
 	case KeepSource:
+		if asIs {
+			t.keepAsSource(w, ref, facts, srcFacts)
+			return
+		}
 		t.keepInternal(w, ref, facts)
 	case AcceptPublic:
 		p := t.patch(w)
@@ -251,6 +271,113 @@ func (t *translator) keepInternal(w *writtenObj, ref string, facts *capability.I
 		return
 	}
 	t.stop("%s: keep-source was chosen, but its target profile settings keep it public on %s even with %s's internal setting written. Take the setting that makes it public out of the target profile", ref, t.tgt.Name, t.tgt.Name)
+}
+
+// keepAsSource writes back the source's own exposure settings on a written object whose exposure on the source can't be read, within one cloud, so the target builds it as the source does, and stops if the target profile still makes it build otherwise
+// its class and every annotation the target reads its exposure or its controller's settings from go back to the source's, nothing else of the translation's is undone
+func (t *translator) keepAsSource(w *writtenObj, ref string, facts, srcFacts *capability.IngressFacts) {
+	p := t.patch(w)
+	p.Ops = append(p.Ops, t.sourceSettings(w.o, w.out)...)
+	// read again as now written, and against the source as it is, by the same facts as everywhere else
+	got, by, bad := "", "", ""
+	if out, err := render(w.o.Object, p.Ops); err != nil {
+		by = "its patch can't be applied: " + redact.Scrub(err)
+	} else {
+		w.out = out
+		got, by, bad = t.writtenExposure(w.o, out, facts)
+	}
+	base, _, _ := t.writtenExposure(w.o, w.o.Object, srcFacts)
+	// with the source's settings, read by the same facts, it builds what it built, so long as the target profile changes nothing else it's read from
+	if bad == "" && (got == base && got != "" || len(t.sourceSettings(w.o, w.out)) == 0 && !t.profileSetsFacts(w.o)) {
+		p.Why = append(p.Why, "kept with the source's own exposure settings on "+t.tgt.Name+", as decided, so it builds as it does on the source")
+		return
+	}
+	t.stop("%s: keep-source was chosen, but even with the source's own exposure settings written back, the target profile's settings may make %s build it otherwise than the source (%s). Take the setting out of the target profile", ref, t.tgt.Name, by)
+}
+
+// sourceSettings gives back the patch ops that bring a written object's exposure settings back to the source object's, none when they're the same
+// the settings are its type and class, and every annotation the target reads its exposure or its Ingress controller's settings from, a Gateway's infrastructure annotations among them
+func (t *translator) sourceSettings(src *unstructured.Unstructured, written map[string]any) []Op {
+	out, _ := jsonValue(written).(map[string]any)
+	if out == nil {
+		return nil
+	}
+	var ops []Op
+	apply := func(op Op) {
+		if applyPatchOp(out, op) == nil {
+			ops = append(ops, op)
+		}
+	}
+	var fields [][]string
+	switch {
+	case isService(src):
+		fields = [][]string{{"spec", "type"}, {"spec", "loadBalancerClass"}}
+	case isIngress(src):
+		fields = [][]string{{"spec", "ingressClassName"}}
+	case isGateway(src):
+		fields = [][]string{{"spec", "gatewayClassName"}, {"spec", "infrastructure", "annotations"}}
+	}
+	for _, f := range fields {
+		was, had, _ := unstructured.NestedFieldNoCopy(src.Object, f...)
+		now, has, _ := unstructured.NestedFieldNoCopy(out, f...)
+		switch {
+		case had && (!has || !reflect.DeepEqual(jsonValue(was), jsonValue(now))):
+			// every map on the way is made, a patch adds only into one that's there
+			for n := 1; n < len(f); n++ {
+				if at(out, f[:n]) == nil {
+					apply(Op{Op: "add", Path: pathOf(f[:n]), Value: map[string]any{}})
+				}
+			}
+			apply(Op{Op: "add", Path: pathOf(f), Value: jsonValue(was)})
+		case !had && has:
+			apply(Op{Op: "remove", Path: pathOf(f)})
+		}
+	}
+	was := src.GetAnnotations()
+	now := (&unstructured.Unstructured{Object: out}).GetAnnotations()
+	reads := func(k string) bool {
+		return t.m.ReadsExposure(k) || k == ingressClassAnnotation || isIngress(src) && slices.Contains(t.m.IngressAnnotationOwners(k), t.to)
+	}
+	for _, k := range slices.Sorted(maps.Keys(now)) {
+		if _, kept := was[k]; !kept && reads(k) {
+			apply(Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(was)) {
+		if v, ok := now[k]; reads(k) && (!ok || v != was[k]) {
+			if _, ok, _ := unstructured.NestedMap(out, "metadata", "annotations"); !ok {
+				apply(Op{Op: "add", Path: "/metadata/annotations", Value: map[string]any{}})
+			}
+			apply(Op{Op: "add", Path: "/metadata/annotations/" + escape(k), Value: was[k]})
+		}
+	}
+	return ops
+}
+
+// profileSetsFacts tells if the target profile sets anything an Ingress's controller reads besides the Ingress itself, the profile's ingress classes, an IngressClass, its params, an NginxIngressController, or another Ingress, which may share its load balancer
+func (t *translator) profileSetsFacts(o *unstructured.Unstructured) bool {
+	p := t.profile
+	if p == nil || !isIngress(o) {
+		return false
+	}
+	if p.Target.Ingress != nil {
+		return true
+	}
+	for k := range p.Objects {
+		if kind, _, _ := strings.Cut(k, "/"); kind == "IngressClass" || kind == "IngressClassParams" || kind == "NginxIngressController" || kind == "Ingress" && k != objectKey(o) {
+			return true
+		}
+	}
+	return false
+}
+
+// pathOf writes a path of keys as a JSON patch path
+func pathOf(path []string) string {
+	var b strings.Builder
+	for _, s := range path {
+		b.WriteString("/" + escape(s))
+	}
+	return b.String()
 }
 
 // profileSets tells if the target profile sets anything an object's exposure on the target is read from, an objects entry for it, and for an Ingress the profile's ingress classes or an IngressClass, its params or an NginxIngressController
@@ -446,7 +573,8 @@ func unreadable(key, value string, accepted []string, target string) string {
 }
 
 // sourceExposure gives back a Service's, Ingress's or Gateway's exposure on the source with what it went by, the one the translation settled on, read or chosen, else the source's readers' own, empty while its undecided
-func (t *translator) sourceExposure(o *unstructured.Unstructured) (string, string) {
+// facts are what an Ingress's controller reads on the source
+func (t *translator) sourceExposure(o *unstructured.Unstructured, facts *capability.IngressFacts) (string, string) {
 	if x, ok := t.meant[o.GetKind()+"/"+qualified(o)]; ok {
 		if x == "" {
 			return "", "as neither read nor chosen"
@@ -473,7 +601,7 @@ func (t *translator) sourceExposure(o *unstructured.Unstructured) (string, strin
 		}
 		return exposureUnknown, "Gateway class " + cls + ", whose exposure SetDrift doesn't know"
 	}
-	return t.m.IngressExposure(o.Object, t.from, t.ingressFacts)
+	return t.m.IngressExposure(o.Object, t.from, facts)
 }
 
 // isService, isIngress and isGateway tell an object's kind, a core Service, a networking Ingress and a Gateway API Gateway

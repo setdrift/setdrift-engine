@@ -52,6 +52,31 @@ func TestExposureOwnIngressClass(t *testing.T) {
 	}
 }
 
+// check a public alb Ingress whose IngressClass isn't in the export, within EKS to each variant, is read public on the source by the same class the target reads, so nothing is asked and it stays public
+// the round 7 review's regression, where only the target took alb as loading no params, so it asked and keep-source made it internal
+func TestExposureOwnIngressClassWithinEKS(t *testing.T) {
+	t.Parallel()
+	m := load(t)
+	for _, scheme := range []string{"internet-facing", "internal"} {
+		for _, v := range m.For(platform.EKS).VariantNames() {
+			ing := u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: shop, namespace: shop, annotations: {alb.ingress.kubernetes.io/scheme: "+scheme+"}}\nspec: {ingressClassName: alb, defaultBackend: {service: {name: shop, port: {number: 80}}}}")
+			for _, prof := range []string{"", "objects:\n  Ingress/shop/shop:\n    set:\n      metadata.labels.team: shop\n"} {
+				src := Source{ComponentsKnown: true, Profile: profile(t, "target:\n  platform: eks\n  variant: "+v+"\n"+prof)}
+				r, err := Translate([]*unstructured.Unstructured{ing}, platform.EKS, platform.EKS, m, nil, src)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if slices.ContainsFunc(r.Decisions, func(d Decision) bool { return strings.HasPrefix(d.Feature, ExposureOverrideFeature) }) {
+					t.Errorf("%s to %s %q: %+v", scheme, v, prof, r.Decisions)
+				}
+				if got := rendered(t, ing, r).GetAnnotations()["alb.ingress.kubernetes.io/scheme"]; got != scheme {
+					t.Errorf("%s to %s %q: written %s", scheme, v, prof, got)
+				}
+			}
+		}
+	}
+}
+
 // check keep-source on an Ingress made public on EKS standard builds it internal when the target profile's set is what did it, stops naming the profile when the profile's own class can't be read, and leaves it out when only the export's objects keep it unreadable
 // so no private Ingress is left with accept-public as its only way through
 func TestExposureOwnIngressClassKeep(t *testing.T) {

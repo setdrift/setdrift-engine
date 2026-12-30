@@ -571,25 +571,17 @@ func TestExposureUndecidedSourceIngress(t *testing.T) {
 			case len(r.Undecided()) > 0:
 				got = "asked elsewhere"
 			}
-			// the internal scheme as written, with no IngressClass to read, can't be read for certain either, so it may ask
-			if withClass || v != "internal" {
-				if got != want {
-					t.Errorf("IngressClass in the export %v, scheme %q: %s, want %s", withClass, v, got, want)
-				}
-			} else if got != "quiet" && got != "asked" {
-				t.Errorf("IngressClass in the export %v, scheme %q: %s", withClass, v, got)
+			// with no IngressClass in the export, alb is read on both sides as the class the controller's chart makes, so the internal scheme as written is the source's and asks nothing
+			if got != want {
+				t.Errorf("IngressClass in the export %v, scheme %q: %s, want %s", withClass, v, got, want)
 			}
 			if got != "asked" || v != "internet-facing" {
 				continue
 			}
-			// keep-source writes the target's internal setting, stopping when it can't be read for certain without the IngressClass, and accept-public keeps the profile's
-			if withClass {
-				ks := answer(t, objs, platform.EKS, platform.EKS, src, r, feature, KeepSource)
-				if a := rendered(t, ing, ks).GetAnnotations()["alb.ingress.kubernetes.io/scheme"]; a != "internal" {
-					t.Errorf("keep-source writes scheme %q", a)
-				}
-			} else if _, err := Translate(objs, platform.EKS, platform.EKS, m, chosen(t, r, feature, KeepSource), src); err == nil || !strings.Contains(err.Error(), "can't read for certain") {
-				t.Errorf("keep-source with no IngressClass: %v, want a stop saying it can't be read for certain", err)
+			// keep-source writes the target's internal setting, with the IngressClass in the export or not, and accept-public keeps the profile's
+			ks := answer(t, objs, platform.EKS, platform.EKS, src, r, feature, KeepSource)
+			if a := rendered(t, ing, ks).GetAnnotations()["alb.ingress.kubernetes.io/scheme"]; a != "internal" {
+				t.Errorf("IngressClass in the export %v, keep-source writes scheme %q", withClass, a)
 			}
 			ap := answer(t, objs, platform.EKS, platform.EKS, src, r, feature, AcceptPublic)
 			if a := rendered(t, ing, ap).GetAnnotations()["alb.ingress.kubernetes.io/scheme"]; a != "internet-facing" {
