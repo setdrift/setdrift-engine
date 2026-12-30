@@ -239,10 +239,11 @@ gt_cleanup_cluster() {
 
 # gt_locked takes a lock folder and a command, and runs the command only while it holds the lock, giving back 2 when another holds it
 # the command runs in a subshell, so however it ends, a failed read or an arithmetic error included, the lock is given back
+# the lock is taken with e2e_mkdir_once, since the mkdir of uutils coreutils, which Ubuntu 26.04 ships, can let two racers both take it
 gt_locked() {
   local lock=$1 rc=0
   shift
-  mkdir "$lock" 2>/dev/null || return 2
+  e2e_mkdir_once "$lock" || return 2
   ("$@") || rc=$?
   rmdir "$lock" 2>/dev/null || { say "FAILED: couldnt give the lock $lock back"; return 1; }
   return "$rc"

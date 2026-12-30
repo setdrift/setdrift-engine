@@ -194,18 +194,42 @@ var boundCall = regexp.MustCompile(`(?m)^[ \t]*e2e_bound_clis [0-9]+$`)
 // topCall finds a cloud CLI, kubectl or helm call on a line, alone, in a command substitution or after a bang or an if
 var topCall = regexp.MustCompile(`^\s*(if !? *|! *|[a-zA-Z_]+=|[A-Z_]+=\S* +)*(.*\$\()?(kubectl|helm|az|aws|gcloud|eksctl)( .*)?$`)
 
+// funcHead finds the first line of a function, at any indent, written name() or function name, with or without the parentheses,
+// its first group the indent, the last the rest of the line after the brace
+var funcHead = regexp.MustCompile(`^(\s*)(function +[A-Za-z_][A-Za-z_0-9-]*( *\(\))?|[A-Za-z_][A-Za-z_0-9-]*\(\)) *[{(](.*)$`)
+
+// hereDoc finds a heredoc's start, its delimiter quoted or not, and whether it is <<-, which lets the end be indented with tabs
+var hereDoc = regexp.MustCompile(`<<(-?) *['"]?([A-Za-z_][A-Za-z_0-9]*)['"]?`)
+
 // callBefore takes the part of a script before its e2e_bound_clis and returns its first call that runs there, outside any function body
+// and any heredoc, whose lines are text, not commands
 func callBefore(s string) string {
-	inFunc := false
+	inFunc, end, doc, dash := false, "", "", false
 	for _, line := range strings.Split(s, "\n") {
 		switch {
+		case doc != "":
+			if line == doc || dash && strings.TrimLeft(line, "\t") == doc {
+				doc = ""
+			}
+			continue
 		case inFunc:
-			inFunc = line != "}" && line != ")"
-		case regexp.MustCompile(`^[a-z_0-9]+\(\) *[{(] *$`).MatchString(line):
-			inFunc = true
-		case regexp.MustCompile(`^[a-z_0-9]+\(\) *[{(]`).MatchString(line), strings.HasPrefix(strings.TrimSpace(line), "#"):
-		case topCall.MatchString(line):
+			inFunc = line != end+"}" && line != end+")"
+			continue
+		case strings.HasPrefix(strings.TrimSpace(line), "#"):
+			continue
+		}
+		if m := funcHead.FindStringSubmatch(line); m != nil {
+			// a body on the same line is a function of one line, else the body runs to the brace at the same indent
+			if strings.TrimSpace(m[4]) == "" {
+				inFunc, end = true, m[1]
+			}
+			continue
+		}
+		if topCall.MatchString(line) {
 			return strings.TrimSpace(line)
+		}
+		if m := hereDoc.FindStringSubmatch(line); m != nil {
+			doc, dash = m[2], m[1] == "-"
 		}
 	}
 	return ""
@@ -234,6 +258,15 @@ func TestRunRulesFindRunScripts(t *testing.T) {
 		{"k() {\n  kubectl get nodes\n}", false, false},
 		{"# gcloud info, see below", false, false},
 		{"e2e_tools_ready az jq kubectl helm || exit 1", false, false},
+		{"  k() {\n    kubectl get nodes\n  }", false, false},
+		{"function k {\n  kubectl get nodes\n}", false, false},
+		{"function k() {\n  kubectl get nodes\n}", false, false},
+		{"function k { kubectl get nodes; }\ngcloud info", false, true},
+		{"  k() {\n    kubectl get nodes\n  }\nkubectl get ns", false, true},
+		{"cat <<EOF\nkubectl get nodes, run it by hand\nEOF", false, false},
+		{"cat <<'EOF'\nkubectl get nodes\nEOF\naz account show", false, true},
+		{"cat <<-EOF\n\tkubectl get nodes\n\tEOF\n", false, false},
+		{"kubectl apply -f - <<EOF\nkind: Namespace\nEOF", false, true},
 	} {
 		if got := runScript.MatchString(c.src); got != c.run {
 			t.Errorf("run script rule on %q: %v, want %v", c.src, got, c.run)
@@ -252,7 +285,7 @@ func TestNoCallGetsPastItsDeadline(t *testing.T) {
 		"a background function call hides the program's id":          regexp.MustCompile(`(?m)^\s*(kubectl|helm|az|aws|gcloud|eksctl)\b.*[^&]&$`),
 		"a binary run by its path has no deadline, use e2e_deadline": regexp.MustCompile(`(?m)^\s*(PATH=\S+ )?"\$(bin|helm3|helm4)" `),
 		"a child bash has no functions, use e2e_bash":                regexp.MustCompile(`\bbash -e "\$`),
-		"a program runner has no functions, use e2e_timed":           regexp.MustCompile(`\b(env|xargs|exec|nohup|setsid|time|watch|timeout|gtimeout)( +-\S+| +[A-Z_]+=\S*)* +"?` + clis),
+		"a program runner has no functions, use e2e_timed":           regexp.MustCompile(cmdStart + `(env|xargs|exec|nohup|setsid|time|watch|timeout|gtimeout)( +-\S+| +[A-Z_]+=\S*)* +"?` + clis),
 		"nohup's child has no functions, use e2e_bash":               regexp.MustCompile(`\bnohup +(ba)?sh\b`),
 		"a program found by its path has no deadline, use e2e_timed": regexp.MustCompile(`\$\((type -P|which) ` + clis + `\)`),
 	}
@@ -260,7 +293,7 @@ func TestNoCallGetsPastItsDeadline(t *testing.T) {
 		if strings.HasSuffix(f, "-test.sh") {
 			continue
 		}
-		s := read(t, f)
+		s := code(read(t, f))
 		for why, re := range past {
 			if m := re.FindString(s); m != "" {
 				t.Errorf("%s: %q, %s", f, strings.TrimSpace(m), why)
@@ -270,6 +303,63 @@ func TestNoCallGetsPastItsDeadline(t *testing.T) {
 			if unbounded(m) {
 				t.Errorf("%s: %q, sh -c has no functions, give its call a timeout of its own or use e2e_bash", f, strings.TrimSpace(m))
 			}
+		}
+	}
+}
+
+// cmdStart is where a command starts, a line's start or after a separator, a $( or a keyword, with any variables set before it
+const cmdStart = `(?m)(^|[|;&(!]|\$\(|\b(then|do|else|if|while|until)\b) *([A-Za-z_][A-Za-z_0-9]*=\S* +)*`
+
+// code takes a script and returns it with its comments blanked, whole-line ones and those after code, so prose never trips a rule
+// a # starts a comment only at a line's start or after a space, outside quotes, as in bash, so $# and ${#a[@]} stay
+func code(s string) string {
+	lines := strings.Split(s, "\n")
+	for n, line := range lines {
+		var q byte
+		for i := 0; i < len(line); i++ {
+			c := line[i]
+			switch {
+			case q != 0:
+				if c == '\\' && q == '"' {
+					i++
+				} else if c == q {
+					q = 0
+				}
+			case c == '\\':
+				i++
+			case c == '\'' || c == '"':
+				q = c
+			case c == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t'):
+				lines[n] = line[:i]
+				i = len(line)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// TestPastRulesSkipProse checks the rules of TestNoCallGetsPastItsDeadline on comments and words, which they must let through,
+// and on the calls they must still refuse
+func TestPastRulesSkipProse(t *testing.T) {
+	runner := regexp.MustCompile(cmdStart + `(env|xargs|exec|nohup|setsid|time|watch|timeout|gtimeout)( +-\S+| +[A-Z_]+=\S*)* +"?` + clis)
+	for _, c := range []struct {
+		src  string
+		want bool
+	}{
+		{"# wait some time aws needs", false},
+		{"  # the first time kubectl connects", false},
+		{"sleep 5 # wait some time aws needs", false},
+		{`say "this exec kubectl runs later"`, false},
+		{`echo "${#pods[@]} left" # time kubectl took`, false},
+		{"exec kubectl get nodes", true},
+		{"  time aws s3 ls", true},
+		{"names | xargs kubectl delete", true},
+		{"x=$(env KUBECONFIG=k kubectl get ns)", true},
+		{"FOO=1 nohup gcloud info", true},
+		{`echo "a # b"; time helm list`, true},
+	} {
+		if got := runner.MatchString(code(c.src)); got != c.want {
+			t.Errorf("runner rule on %q: %v, want %v", c.src, got, c.want)
 		}
 	}
 }
@@ -311,16 +401,19 @@ func closing(s string) int {
 	return -1
 }
 
+// shCall finds a cloud CLI, kubectl or helm where a command starts, so a path like deploy/helm/values.yaml or a word like aws in an echo isn't one,
+// its last group the call to the end of its command
+var shCall = regexp.MustCompile(cmdStart + `((timeout|gtimeout)( +-\S+)* +\S+ +)?` + clis + `([^|;&\n)]*)`)
+
 // unbounded takes what a sh -c runs and succeeds when it calls a cloud CLI, kubectl or helm with no timeout of its own
 // a kubectl call is bounded by --request-timeout, an aws call by --cli-read-timeout, and anything by a timeout in front of it
 func unbounded(body string) bool {
-	for _, call := range regexp.MustCompile(clis+`[^|;&\n]*`).FindAllString(body, -1) {
-		if regexp.MustCompile(`--request-timeout|--cli-read-timeout`).MatchString(call) {
+	body = strings.TrimLeft(body, `'"`)
+	for _, m := range shCall.FindAllStringSubmatch(code(body), -1) {
+		if m[5] != "" || regexp.MustCompile(`--request-timeout|--cli-read-timeout`).MatchString(m[8]) {
 			continue
 		}
-		if regexp.MustCompile(`^(kubectl|helm|az|aws|gcloud|eksctl)\b`).MatchString(call) {
-			return true
-		}
+		return true
 	}
 	return false
 }
@@ -338,6 +431,17 @@ func TestShellCRuleFindsUnboundedCalls(t *testing.T) {
 		{`sh -c "sed s/a/b/ cart.yaml | kubectl --request-timeout=60s apply -f -"`, false},
 		{`k -n shop exec db-0 -- sh -c "echo shop > /data/marker"`, false},
 		{`sh -c 'sleep 10; nc -w 5 -z dns.googleapis.com 443'`, false},
+		{`sh -c "cat deploy/helm/values.yaml | grep shop"`, false},
+		{`sh -c "ls /etc/kubectl"`, false},
+		{`sh -c "echo the aws region is set"`, false},
+		{`sh -c "timeout 30 kubectl get pod shop"`, false},
+		{`sh -c "echo shop # kubectl get pod shop"`, false},
+		{`sh -c "cat cart.yaml | kubectl apply -f -"`, true},
+		{`sh -c "set -e; aws s3 ls"`, true},
+		{`sh -c "x=\$(gcloud info)"`, true},
+		{`sh -c "if ! az account show; then exit 1; fi"`, true},
+		{`sh -c "KUBECONFIG=/tmp/k kubectl get ns"`, true},
+		{`sh -c "true && helm list"`, true},
 	} {
 		got := false
 		for _, m := range shellBodies(c.src) {

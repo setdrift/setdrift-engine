@@ -230,8 +230,16 @@ for _ in 1 2 3 4 5; do
 done
 expect "one of 16 racers makes a folder with e2e_mkdir_once" test "$mk_ok" = 1
 expect "e2e_mkdir_once fails on a folder already there" not e2e_mkdir_once "$scratch/once"
-# every test and set of a lock in the library goes through e2e_mkdir_once, never a bare mkdir
-expect "the library takes no lock with a bare mkdir" not grep -nE '(^|[^_])mkdir "\$(dir|1)' "$here/e2e-lib.sh"
+# every test and set of a lock in the e2e scripts goes through e2e_mkdir_once, never a bare mkdir, which is the only use of a mkdir without -p,
+# so any mkdir without -p in a script that isn't a test fails this, the comments aside
+bare_mkdirs() {
+  find "$here" -name '*.sh' ! -name '*-test.sh' -exec grep -nHE '(^|[^_[:alnum:]-])mkdir( |$)' {} + |
+    grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' | grep -vE '(^|[^_[:alnum:]-])mkdir +-p( |$)' || true
+}
+expect "no e2e script takes a lock with a bare mkdir" test -z "$(bare_mkdirs)"
+# the check sees a bare mkdir, so it would catch one
+bare_seen() { printf 'gt_locked() {\n  mkdir "$lock" || return 2\n}\n' >"$scratch/bare-lock.sh"; [[ $(here=$scratch bare_mkdirs) == *bare-lock.sh* ]]; }
+expect "the bare mkdir check finds a lock taken with mkdir" bare_seen
 
 # the class of an EKS cluster's NLB is the one it serves, a standard cluster with the AWS Load Balancer Controller its, Auto Mode's otherwise
 # kubectl stands in for the cluster's CRDs and CSIDrivers, named in FAKE_CRDS, failing when FAKE_CRDS is fail, or on the one in FAKE_CRD_FAIL alone
@@ -379,6 +387,42 @@ not_a_cut() {
 }
 expect "a program killed before its limit isn't counted as cut" not_a_cut 'kill -KILL $$' 137
 expect "nor one that exits 124 itself" not_a_cut 'exit 124' 124
+# a walk of the process tree that ends past the deadline, as under load, still cuts the call at it, with 124, and leaves nothing running
+# the stand-in pgrep takes 0.35 seconds a call, so the second walk of a 3 second limit ends past it, and a cut with no time left is at once
+mkdir -p "$scratch/slowwalk"
+printf '#!/usr/bin/env bash\nsleep 0.35\nexec %s "$@"\n' "$(type -P pgrep)" >"$scratch/slowwalk/pgrep"
+chmod +x "$scratch/slowwalk/pgrep"
+slow_walk_cut() {
+  local rc=0 start out took
+  start=$(date +%s)
+  out=$(PATH="$scratch/slowwalk:$PATH" E2E_CLI_DEADLINE=$1 e2e_timed sleep 37 2>&1) || rc=$?
+  took=$(($(date +%s) - start))
+  ((rc == 124 && took >= $1 && took < $1 + 8)) && [[ $out == *"took over $1s"* ]] && ! pgrep -f "^sleep 37$" >/dev/null
+}
+for l in 2 3 4; do expect "a call whose tree walk runs past its ${l}s deadline is still cut at it, with nothing left" slow_walk_cut "$l"; done
+# the bare runner, with limits that land mid-walk, every one cut with 124 and none left running
+slow_walk_runner() {
+  local l rc pids=() bad=0
+  for l in 1.2 1.5 1.7 2.1 2.4 2.6 2.9 3.3; do
+    PATH="$scratch/slowwalk:$PATH" perl -e "$e2e_tree_runner" -- "$l" sleep 38 2>/dev/null &
+    pids+=("$!")
+  done
+  for l in "${pids[@]}"; do rc=0; wait "$l" || rc=$?; ((rc == 124)) || bad=$((bad + 1)); done
+  ((bad == 0)) && ! pgrep -f "^sleep 38$" >/dev/null
+}
+expect "a runner whose walk runs past its deadline cuts at it, at any phase of the walk" slow_walk_runner
+# a limit of 0, below 0 or not a number is refused before the program runs, since 0 disarms the alarm and timeout, and below 0 kills perl
+bad_limit() {
+  local rc=0
+  E2E_CLI_DEADLINE=$1 e2e_timed touch "$scratch/ran" 2>"$scratch/bad.err" || rc=$?
+  ((rc == 125)) && [[ ! -e $scratch/ran ]] && grep -q "must be a whole number of seconds over 0" "$scratch/bad.err"
+}
+for l in 0 -3 1.5 x; do expect "a deadline of '$l' is refused before the call runs" bad_limit "$l"; done
+runner_bad_limit() { local rc=0; perl -e "$e2e_tree_runner" -- "$1" touch "$scratch/ran" 2>/dev/null || rc=$?; ((rc == 125)) && [[ ! -e $scratch/ran ]]; }
+for l in 0 0.001 -1 x; do expect "the runner refuses a limit of '$l'" runner_bad_limit "$l"; done
+watchdog_bad_limit() { local rc=0; (e2e_watchdog "$1") 2>/dev/null || rc=$?; ((rc == 1)); }
+for l in 0 -5; do expect "the watchdog refuses a limit of '$l' and never starts" watchdog_bad_limit "$l"; done
+
 missing_says() { local rc=0; e2e_timed shop-missing-cli 2>"$scratch/missing.err" || rc=$?; ((rc == 127)) && grep -q "shop-missing-cli" "$scratch/missing.err"; }
 expect "a program that isn't installed fails 127 and says so" missing_says
 quick_status() { local rc=0; e2e_timed sh -c 'exit 7' || rc=$?; ((rc == 7)) && test "$(echo shop | e2e_timed cat)" = shop; }

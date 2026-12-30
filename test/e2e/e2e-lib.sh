@@ -395,6 +395,8 @@ e2e_deadline() {
 e2e_tree_runner='
   use Time::HiRes qw(time alarm);
   my $limit = shift;
+  # a limit of 0 would disarm the alarm and a negative one kill perl, either way the program would run with no deadline
+  if ($limit !~ /^[0-9]*\.?[0-9]+$/ || $limit < 0.01) { warn "the deadline must be a number of seconds over 0, not $limit\n"; exit 125 }
   my ($int, @seen) = (0);
   sub under { map { (under($_), $_) } split " ", `pgrep -P $_[0]` }
   sub stop {
@@ -409,12 +411,15 @@ e2e_tree_runner='
   $SIG{INT} = $SIG{QUIT} = sub { $int = $_[0] eq "INT" ? 130 : 131 };
   $SIG{TERM} = sub { stop(@seen); exit($int || 143) };
   my $end = time + $limit;
-  $SIG{ALRM} = sub {
-    if (time >= $end) { stop(@seen); exit($int || 124) }
-    @seen = under($$);
-    alarm($end - time < 1 ? $end - time : 1);
-  };
-  alarm($limit < 1 ? $limit : 1);
+  # the time left is read again after each walk, which can run past the limit under load, and a wait under 10 ms counts as none left,
+  # since a negative alarm kills perl, which would leave the program running, and one that rounds to 0 disarms the alarm
+  sub arm {
+    my $left = $end - time;
+    if ($left < 0.01) { stop(@seen); exit($int || 124) }
+    alarm($left < 1 ? $left : 1);
+  }
+  $SIG{ALRM} = sub { if (time >= $end) { stop(@seen); exit($int || 124) } @seen = under($$); arm() };
+  arm();
   waitpid $pid, 0;
   my $rc = $? & 127 ? 128 + ($? & 127) : $? >> 8;
   alarm 0;
@@ -422,12 +427,21 @@ e2e_tree_runner='
   exit($int && $rc ? $int : $rc);
 '
 
+# e2e_seconds takes what a limit is for and the limit, and succeeds when it is a whole number of seconds over 0, else it says so and fails,
+# since a limit of 0 means none to timeout and to perl's alarm, and a sleep of 0 or less ends at once
+e2e_seconds() {
+  [[ $2 =~ ^[0-9]+$ ]] && ((10#$2 > 0)) && return 0
+  say "FAILED: $1 must be a whole number of seconds over 0, not '$2'"
+  return 1
+}
+
 # e2e_timed takes a program and its arguments and runs the program with a deadline, E2E_CLI_DEADLINE seconds, else the limit e2e_bound_clis set, else 120
 # it runs the program found on PATH, never a shell function of its name, so a wrapper of e2e_bound_clis can call it
 # with neither timeout nor gtimeout it runs the program with no deadline and warns, since a delete that never runs leaves what it should remove,
 # a run checks for them before it makes anything, see e2e_tools_ready
 e2e_timed() {
   local t rc=0 limit=${E2E_CLI_DEADLINE:-${e2e_cli_limit:-120}} start
+  e2e_seconds "the deadline of $1" "$limit" || return 125
   t=$(command -v timeout || command -v gtimeout) || { say "WARNING: neither timeout nor gtimeout is installed, so $1 runs with no deadline"; command "$@"; return; }
   start=$(date +%s)
   # outside a cleanup e2e_tree_runner keeps the deadline in the run's process group, so ctrl-c reaches the program, never in a cleanup,
@@ -497,6 +511,7 @@ e2e_bash() (
 # it spares itself and each helper of e2e_spare, like caffeinate, so the Mac stays awake through the cleanup
 e2e_watchdog() {
   local main=$$
+  e2e_seconds "the run's limit" "$1" || return 1
   (
     s=""
     trap 'kill "$s" 2>/dev/null; exit 0' TERM
