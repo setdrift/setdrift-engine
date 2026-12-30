@@ -107,25 +107,27 @@ func cutPublicOf(v string) (out, why string) {
 	defer failClosed(func() { out, why = v, brokenProofWhy })
 	s := v
 	private := false
+	// inside gathers the text each proof held, which the credential patterns read once the material is cut, invoking heldWhy, its defined below
+	var inside strings.Builder
 	if strings.Contains(s, "BEGIN ") {
-		s, private = cutBlocks(s)
+		s, private = cutBlocks(s, &inside)
 	}
 	if strings.Contains(s, "MI") {
 		// invoking bareDERPublic, its defined below
 		s = bareDER.ReplaceAllStringFunc(s, func(run string) string {
 			if held, ok := bareDERPublic(run); ok {
-				return "\n" + held + "\n"
+				return keepHeld(held, &inside)
 			}
 			return run
 		})
 	}
 	if strings.Contains(s, "AAAA") {
 		// invoking cutPublicSSH for a key after its type, as known_hosts and authorized_keys write one, its defined in payload.go
-		s = cutPublicSSH(s)
+		s = cutPublicSSH(s, &inside)
 		s = bareSSH.ReplaceAllStringFunc(s, func(run string) string {
 			if b, err := base64.StdEncoding.DecodeString(run); err == nil {
 				if held, ok := sshKeyHeld(b); ok {
-					return "\n" + held + "\n"
+					return keepHeld(held, &inside)
 				}
 			}
 			return run
@@ -134,11 +136,55 @@ func cutPublicOf(v string) (out, why string) {
 	if private {
 		return s, privateBlockWhy
 	}
-	return s, ""
+	return s, heldWhy(inside.String())
+}
+
+// keepHeld adds the text a proof held to inside, for heldWhy, and gives it back on lines of its own, in place of the material
+func keepHeld(held string, inside *strings.Builder) string {
+	inside.WriteString(held)
+	inside.WriteByte('\n')
+	return "\n" + held + "\n"
+}
+
+// heldWhy tells why the text proofs held inside public material is a secret, by the credential patterns, or empty when it isnt one
+// the patterns ran on the value as written, the base64, which never shows what a certificate's names, extensions or zero-cut runs say, so they read the text decoded here,
+// an access key id, a token or a private key's header is a credential in a subject's CN as anywhere, and a chance match in base64 is no part of this text
+// a URL whose path names a certificate or CRL file, as an issuer's or a CRL's locator in a certificate does, like /pki/certs/AcmeCodeSigningCA2026_2026-01-01.crt,
+// names public material, its file name isnt a token, it was judged with the rest of the held text before (candidatesWhy in candidate.go), so the patterns look past it
+func heldWhy(held string) string {
+	if strings.TrimSpace(held) == "" {
+		return ""
+	}
+	// going through what the patterns find, at most maxHeldLocators locators looked past, invoking valueSpan, its defined in patterns.go
+	for range maxHeldLocators {
+		why, start, end := valueSpan(held)
+		if why != urlPathWhy || !publicFileName(held[start:end]) {
+			return why
+		}
+		held = held[:start] + Placeholder + held[end:]
+	}
+	return urlPathWhy
+}
+
+// maxHeldLocators is how many URLs naming public files heldWhy looks past, more than any certificate holds, past it the URL is judged a token
+const maxHeldLocators = 16
+
+// publicFileExtensions are the extensions of files that hold a certificate, a chain or a CRL, which an issuer's and a CRL's locators name
+var publicFileExtensions = []string{".crt", ".cer", ".der", ".pem", ".crl", ".p7c", ".p7b"}
+
+// publicFileName tells if a piece of a URL's path is a file name with the extension of public material
+func publicFileName(piece string) bool {
+	lower := strings.ToLower(piece)
+	for _, x := range publicFileExtensions {
+		if strings.HasSuffix(lower, x) {
+			return true
+		}
+	}
+	return false
 }
 
 // publicBase64 tells if v is the standard base64 of a whole certificate, public key or SSH public key, with nothing around it, as a bare value or after a flag,
-// and the text inside it its structure doesnt prove holds no secret, and if its proof panicked, so the caller treats v as a secret
+// and the text inside it its structure doesnt prove holds no secret, and if its proof panicked or that text holds a credential, so the caller treats v as a secret
 func publicBase64(v string) (public, broken bool) {
 	defer failClosed(func() { public, broken = false, true })
 	// invoking encodedShape, the cheap check first, its defined in decode.go
@@ -153,19 +199,31 @@ func publicBase64(v string) (public, broken bool) {
 	case strings.HasPrefix(v, "M"):
 		// invoking derPublic, its defined below, and candidateWhy for the text inside, its defined in candidate.go
 		held, ok := derPublic(b)
-		return ok && (strings.TrimSpace(held) == "" || candidateWhy(held) == ""), false
+		return heldPublic(held, ok)
 	case strings.HasPrefix(v, "AAAA"):
 		held, ok := sshKeyHeld(b)
-		return ok && (held == "" || candidateWhy(held) == ""), false
+		return heldPublic(held, ok)
 	}
 	return false, false
+}
+
+// heldPublic is publicBase64's answer for material proven or not, by ok, and the text its proof held: public when that text holds no secret,
+// and a secret, as a broken proof is, when the credential patterns find one in it, invoking heldWhy and candidateWhy, theyre defined above and in candidate.go
+func heldPublic(held string, ok bool) (public, secret bool) {
+	switch {
+	case !ok:
+		return false, false
+	case heldWhy(held) != "":
+		return false, true
+	}
+	return strings.TrimSpace(held) == "" || candidateWhy(held) == "", false
 }
 
 // minPublicBase64 is the shortest base64 publicBase64 reads, an Ed25519 public key's, the smallest public material there is
 const minPublicBase64 = 40
 
 // cutBlocks is cutPublicOf of the blocks alone, each block is swapped whole for its headers and the text it holds, or stays as it is
-func cutBlocks(s string) (string, bool) {
+func cutBlocks(s string, inside *strings.Builder) (string, bool) {
 	var out strings.Builder
 	private := false
 	// going through the blocks, keeping the text before each and each block that isnt public
@@ -188,7 +246,7 @@ func cutBlocks(s string) (string, bool) {
 		if ended {
 			held, ok, der := publicArmor(kind, body)
 			if ok {
-				out.WriteString("\n" + held + "\n")
+				out.WriteString(keepHeld(held, inside))
 				s = rest
 				continue
 			}
