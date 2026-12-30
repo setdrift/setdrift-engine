@@ -86,8 +86,16 @@ func previewInflate(obj map[string]any, left int, redact func(path, why string))
 		u, _ := unescaped(out, false)
 		var found string
 		w := read(func() {
+			// a credential shape is judged in it only when the string as it is has none, one the string shows already was judged where it is, as a CRD's description shows an example key's layout
 			if u != out {
-				found = lookString(u, previewLayers, b)
+				if matchValue(out) == "" {
+					if why := matchValue(u); why != "" {
+						found = why + encodedWhy
+					}
+				}
+				if found == "" {
+					found = lookPieces(u, previewLayers, b)
+				}
 			}
 			if p, ok := unescaped(u, true); ok && found == "" && b.refused == 0 {
 				found = lookPieces(p, previewLayers, b)

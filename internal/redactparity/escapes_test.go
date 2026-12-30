@@ -130,5 +130,21 @@ func TestEscapedSecretCopy(t *testing.T) {
 	}
 }
 
+// check that a CRD's description showing a key's layout with \n, as External Secrets' nebiusmysterybox provider does, is kept, the shape it shows once unescaped is the one it showed already
+func TestEscapedExampleKept(t *testing.T) {
+	now := time.Now()
+	desc := "Expected JSON structure:\n{\n  \"subject-credentials\": {\n    \"alg\": \"RS256\",\n    \"private-key\": \"-----BEGIN PRIVATE KEY-----\\n<private-key>\\n-----END PRIVATE KEY-----\\n\",\n    \"kid\": \"<public-key-id>\"\n  }\n}"
+	crd := map[string]any{"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition", "metadata": map[string]any{"name": "stores.shop.acme.io", "namespace": ""},
+		"spec": map[string]any{"group": "shop.acme.io", "versions": []any{map[string]any{"name": "v1", "schema": map[string]any{"openAPIV3Schema": map[string]any{
+			"type": "object", "properties": map[string]any{"credsRef": map[string]any{"type": "object", "description": desc}}}}}}}}
+	s := memSnapshot(t, now, crd)
+	if !strings.Contains(s.GetResources()[0].GetManifestJson(), "subject-credentials") || len(s.GetResources()[0].GetRedactions()) > 0 {
+		t.Errorf("the description wasnt kept: %v", s.GetResources()[0].GetRedactions())
+	}
+	if _, v := contract.Check(gapBody(t, s), now); v != nil {
+		t.Errorf("the gatekeeper: %v", v)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
