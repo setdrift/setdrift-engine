@@ -138,15 +138,18 @@ autoscaler_setup() {
 # cleanup_cloud deletes the Gateway and the cluster, the claim disks, the NAT and router, and the grant of the identity test
 # it then checks for each and warns with the command to delete what is left
 cleanup_cloud() {
-  local disks
+  local disks labeled="" out what kind failed=0 rc
   # the Gateway goes first so its controller deletes the load balancer, which would outlive the cluster
   x kubectl --context "$context" -n a2-gateway delete gateway web --ignore-not-found --wait --timeout=5m
   disks=$(xo disks kubectl --context "$context" get pv -o 'jsonpath={range .items[*]}{.spec.csi.volumeHandle}{"\n"}{end}' 2>/dev/null || true)
   x gcloud container clusters delete "$name" --project "$project" --region "$region" --quiet
   # the disks of claims outlive the cluster, so those it named and any unattached disk carrying its cluster-id-gke-io label are deleted, never another cluster's
   if [[ $apply == 1 ]]; then
-    disks=$(printf '%s\n%s\n' "$(echo "$disks" | sed -n 's#^projects/[^/]*/zones/\([^/]*\)/disks/\(.*\)#\2 \1#p')" \
-      "$([[ -z $disk_label ]] || gcloud compute disks list --project "$project" --filter="labels.cluster-id-gke-io=$disk_label AND -users:*" --format='value(name,zone.basename())')" | sort -u | sed '/^$/d')
+    if [[ -n $disk_label ]]; then
+      labeled=$(e2e_read '' gcloud compute disks list --project "$project" --filter="labels.cluster-id-gke-io=$disk_label AND -users:*" --format='value(name,zone.basename())') ||
+        { say "WARNING: couldn't list the disks labeled cluster-id-gke-io=$disk_label, they may be left and billing"; failed=1; }
+    fi
+    disks=$(printf '%s\n%s\n' "$(echo "$disks" | sed -n 's#^projects/[^/]*/zones/\([^/]*\)/disks/\(.*\)#\2 \1#p')" "$labeled" | sort -u | sed '/^$/d')
     echo "$disks" | while read -r disk zone; do
       [[ -n $disk ]] && gcloud compute disks delete "$disk" --project "$project" --zone "$zone" --quiet >/dev/null 2>&1 || true
     done
@@ -158,15 +161,33 @@ cleanup_cloud() {
   [[ -n $member ]] && x gcloud projects remove-iam-policy-binding "$project" --member "$member" --role roles/container.clusterViewer --condition None --quiet
   note "sweep: warn about any cluster, router, pvc- disk or Gateway forwarding rule left in the project"
   [[ $apply == 1 ]] || return 0
-  gcloud container clusters describe "$name" --project "$project" --region "$region" >/dev/null 2>&1 &&
-    say "WARNING: $name still exists, delete it: gcloud container clusters delete $name --region $region --project $project"
-  gcloud compute routers describe "$router" --project "$project" --region "$region" >/dev/null 2>&1 &&
-    say "WARNING: $router still exists, delete it: gcloud compute routers delete $router --region $region --project $project"
-  [[ -n $(gcloud compute disks list --project "$project" --filter='name~^pvc-' --format='value(name)' 2>/dev/null) ]] &&
+  for what in "container clusters:$name" "compute routers:$router"; do
+    rc=0
+    kind=${what%%:*}
+    # the two words of the kind are gcloud's command group, its last word and the name are the path a not found names, like routers/shop
+    # shellcheck disable=SC2086
+    e2e_read "$(e2e_gcp_gone_of "$project" "$region" "${kind##* }/${what#*:}")" gcloud ${what%%:*} describe "${what#*:}" --project "$project" --region "$region" >/dev/null || rc=$?
+    case $rc in
+      3) ;;
+      0) say "WARNING: ${what#*:} still exists, delete it: gcloud ${what%%:*} delete ${what#*:} --region $region --project $project"; failed=1 ;;
+      *) say "WARNING: couldn't read ${what#*:}, it may be left and billing"; failed=1 ;;
+    esac
+  done
+  if ! out=$(e2e_read '' gcloud compute disks list --project "$project" --filter='name~^pvc-' --format='value(name)'); then
+    say "WARNING: couldn't list the disks, claim disks may be left and billing"
+    failed=1
+  elif [[ -n $out ]]; then
     say "WARNING: claim disks are left: gcloud compute disks list --project $project --filter='name~^pvc-'"
-  [[ -n $(gcloud compute forwarding-rules list --project "$project" --filter='name~^gkegw' --format='value(name)' 2>/dev/null) ]] &&
+    failed=1
+  fi
+  if ! out=$(e2e_read '' gcloud compute forwarding-rules list --project "$project" --filter='name~^gkegw' --format='value(name)'); then
+    say "WARNING: couldn't list the forwarding rules, Gateway forwarding rules may be left and billing"
+    failed=1
+  elif [[ -n $out ]]; then
     say "WARNING: Gateway forwarding rules are left: gcloud compute forwarding-rules list --project $project"
-  return 0
+    failed=1
+  fi
+  ((failed == 0))
 }
 
 # Copyright The SetDrift Authors

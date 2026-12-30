@@ -103,7 +103,7 @@ gt_sweep_add_tags() {
 # gt_sweep_list takes a cloud and prints the run's cloud resources still there, kind and id on each line, nothing when its clean
 # it fails when the cloud cant be read, so a failed read never passes as clean
 gt_sweep_list() {
-  local cloud=$1 listing kind out node_rg="" auto=""
+  local cloud=$1 listing kind out node_rg="" cluster_id="" managed_by="" auto=""
   case $cloud in
     aws)
       listing='{"ResourceTagMappingList":[]}'
@@ -138,8 +138,10 @@ gt_sweep_list() {
       done
       ;;
     azure)
-      node_rg=$(gt_az_node_rg) || return 1
-      local res lbs nsgs
+      local proof res lbs nsgs
+      # the group, the cluster's id and what manages the group, which gt sweep-select checks a second time, on this same read
+      proof=$(gt_az_node_proof) || return 1
+      node_rg=$(sed -n 1p <<<"$proof") cluster_id=$(sed -n 2p <<<"$proof") managed_by=$(sed -n 3p <<<"$proof")
       res=$(gt_az resource list -g "$node_rg") || return 1
       lbs=$(gt_az network lb list -g "$node_rg") || return 1
       nsgs=$(gt_az network nsg list -g "$node_rg") || return 1
@@ -149,12 +151,12 @@ gt_sweep_list() {
   esac
   if [[ $cloud == azure ]]; then
     # only what is new since the start of the run, what was there when it came stays as it was
-    out=$("$gt" sweep-select --cloud "$cloud" --run "$gt_run" --node-rg "$node_rg" --record "$gt_work/record-$cloud" \
+    out=$("$gt" sweep-select --cloud "$cloud" --run "$gt_run" --node-rg "$node_rg" --cluster-id "$cluster_id" --node-rg-managed-by "$managed_by" --record "$gt_work/record-$cloud" \
       --auto-cluster "$auto" --fixture "$gt_aws_cluster" <<<"$listing") || return 1
     gt_az_new "$nsgs" <<<"$out"
     return 0
   fi
-  "$gt" sweep-select --cloud "$cloud" --run "$gt_run" --node-rg "$node_rg" --record "$gt_work/record-$cloud" \
+  "$gt" sweep-select --cloud "$cloud" --run "$gt_run" --node-rg "$node_rg" --cluster-id "$cluster_id" --node-rg-managed-by "$managed_by" --record "$gt_work/record-$cloud" \
     --auto-cluster "$auto" --fixture "$gt_aws_cluster" <<<"$listing"
 }
 

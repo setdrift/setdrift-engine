@@ -224,7 +224,8 @@ expect "fx_record without a start time takes no provisioned volume as the run's"
   fx_labeled() { :; }
   fx_record "$1" && ! grep -q "^pv " "$1"' _ "$tmp/rec-nostart.txt"
 # the volume from before the run is in no cloud's sweep, its disk stays
-expect "the AWS sweep never takes the disk of a volume from before the run that a claim of the run bound" sh_eval '! fx_recorded "$1" pv | grep -qE "vol-0prior|vol-0cnew|vol-0late"' _ "$rec2"
+expect "the AWS sweep never takes the disk of a volume from before the run that a claim of the run bound" \
+  sh_eval 'out=$(fx_recorded "$1" pv) && grep -q "vol-1" <<<"$out" && ! grep -qE "vol-0prior|vol-0cnew|vol-0late" <<<"$out"' _ "$rec2"
 expect "the Azure sweep never takes the disk of a volume from before the run that a claim of the run bound" sh_eval '[[ $(fx_disks "$1" | tr "\n" " ") == "pvc-1 vol-1 " ]]' _ "$rec2"
 
 # a volume of the run is deleted only when it carries the run's label or a provisioner made it for a claim of the run, never by its claim alone
@@ -333,6 +334,7 @@ mv "$FAKE_DIR/clean.csv" "$FAKE_DIR/findings.csv"
 printf '%s\n' '{"time":"x","level":"INFO","msg":"snapshot","objects":10}' '{"time":"x","level":"INFO","msg":"sent","id":"a"}' >"$FAKE_DIR/agent.log"
 expect "after a snapshot sent since the cleanup and no open finding of the run, the check passes" \
   sh_eval 'E2E_FINDINGS_SECONDS=5 fx_findings_check "$1" 0 2>/dev/null' _ "$rec"
+expect "a snapshot then a sent is enough" fx_snapshot_after 0
 printf '%s\n' '{"time":"x","level":"INFO","msg":"sent","id":"a"}' '{"time":"x","level":"INFO","msg":"snapshot","objects":10}' >"$FAKE_DIR/agent.log"
 expect "a snapshot taken but not yet sent isnt enough" sh_eval '! fx_snapshot_after 0'
 expect "the check is skipped with a note without a token" sh_eval 'SETDRIFT_TOKEN= fx_findings_check "$1" 0 2>&1 | grep -q "SKIPPED: the fixture org findings check needs SETDRIFT_TOKEN"' _ "$rec"
@@ -389,7 +391,7 @@ rm -f "$FAKE_DIR/namespaces"
 fx_cloud_sweep "$rec" 2>/dev/null
 expect "the AWS sweep deletes the run's load balancer and volume, then finds nothing" \
   sh_eval 'grep -q "elbv2 delete-load-balancer --load-balancer-arn '"$uid_arn"'" "$FAKE_LOG" && grep -q "ec2 delete-volume --volume-id vol-0aaa" "$FAKE_LOG" && [[ -z $(fx_cloud_left "$1") ]]' _ "$rec"
-expect "every aws call names the profile and the region" sh_eval '! grep "^aws" "$FAKE_LOG" | grep -v -- "--profile setdrift --region us-east-2"'
+expect "every aws call names the profile and the region" sh_eval 'grep -q "^aws" "$FAKE_LOG" && ! grep "^aws" "$FAKE_LOG" | grep -v -- "--profile setdrift --region us-east-2"'
 # the run's NLB of the AWS Load Balancer Controller: its own frontend group sg-run, tagged for the run's Service, which the nodes' group opened to,
 # the controller's shared backend group sg-backend, new since the start and tagged for no Service, and a rule of the nodes' group for it
 arn_sg=arn:aws:ec2:us-east-2:000000000000:security-group/sg-run
@@ -493,6 +495,10 @@ az() {
       echo "$t" ;;
     "resource delete "*) jq --arg id "$(lower "$id")" 'map(select((.id | ascii_downcase) != $id))' "$azw/res.json" >"$azw/t" && mv "$azw/t" "$azw/res.json" ;;
     "network private-link-service list") echo "${FAKE_PLS:-[]}" ;;
+    # the fixture names its node resource group, and that group's managedBy is the fixture, in Azure's other casing, as guard_node_rg_proof reads them
+    "aks show --subscription") printf '{"id": "/subscriptions/%s/resourcegroups/%s/providers/Microsoft.ContainerService/managedClusters/%s", "nodeResourceGroup": "%s"}\n' \
+      "$account" "$fixture_rg" "$fixture_name" MC_setdrift-fixtures-rg_setdrift-fixture_eastus ;;
+    "group show --subscription") printf '{"managedBy": "/subscriptions/%s/resourceGroups/%s/providers/microsoft.containerservice/managedClusters/%s"}\n' "$account" "$fixture_rg" "$fixture_name" ;;
     rest* ) az_rest "$@" ;;
     *) echo "unexpected az $*" >&2; return 9 ;;
   esac
@@ -657,11 +663,50 @@ expect "without a start inventory the sweep finds nothing it may delete and the 
 
 # fixture.sh refuses a cloud it doesnt know and the per-run EKS before any call, and hands azure --per-run to aks.sh
 : >"$FAKE_LOG"
-expect "fixture.sh refuses another cloud before any call" sh_eval '! "$1" oci 2>/dev/null && [[ ! -s $FAKE_LOG ]]' _ "$here/fixture.sh"
+expect "fixture.sh refuses another cloud before any call" \
+  sh_eval 'out=$("$1" oci 2>&1); rc=$?; ((rc != 0)) && grep -q "the cloud is azure, aws or gcp, not oci" <<<"$out" && [[ ! -s $FAKE_LOG ]]' _ "$here/fixture.sh"
 expect "fixture.sh refuses a fixture run off the Studio before it takes the lock" \
   sh_eval 'out=$(FAKE_HOST=laptop XDG_CACHE_HOME=$2/cache "$1" aws 2>&1); rc=$?; ((rc != 0)) && grep -q "REFUSED: a fixture run on aws starts only on the Studio" <<<"$out" && [[ ! -e $2/cache/setdrift-e2e/locks ]]' _ "$here/fixture.sh" "$tmp"
 expect "fixture.sh aws --per-run points to cluster.sh" sh_eval 'out=$("$1" aws --per-run 2>&1 || true); grep -q "make e2e-populate" <<<"$out"' _ "$here/fixture.sh"
 expect "fixture.sh azure --per-run is aks.sh" grep -q 'azure) exec "$here/aks.sh"' "$here/fixture.sh"
+
+# a cloud read that fails is never read as gone, as nothing left or as a match of the start
+# take takes a script and a function name and defines that function, the sed program in a variable since bash 3.2 expands its braces inside "$(...)"
+take() {
+  local prog src
+  if grep -q "^$2() {.*}\$" "$here/$1"; then prog="/^$2() {.*}\$/p"; else prog="/^$2() {/,/^}/p"; fi
+  src=$(sed -n "$prog" "$here/$1")
+  eval "$src"
+  # checking if the function came out of the script, if not every case on it would pass or fail for the wrong reason, so the test stops
+  declare -F "$2" >/dev/null || { say "FAILED: take found no function $2 in $1"; exit 1; }
+}
+export E2E_CLI_DEADLINE=1
+expect "an inventory that cant be listed doesnt match the start" \
+  sh_eval 'fx_azure_left() { return 1; }; ! fx_azure_matches shop'
+expect "network interfaces that cant be listed arent gone" \
+  sh_eval 'fx_aws() { return 1; }; ! fx_aws_no_enis arn:aws:ec2:us-east-2:1:security-group/sg-1'
+expect "network interfaces listed as none are gone" \
+  sh_eval 'fx_aws() { echo None; }; fx_aws_no_enis arn:aws:ec2:us-east-2:1:security-group/sg-1'
+expect "a network interface listed isnt gone" \
+  sh_eval 'fx_aws() { echo eni-1; }; ! fx_aws_no_enis arn:aws:ec2:us-east-2:1:security-group/sg-1'
+expect "an aws command that isnt found doesnt say a volume is gone" \
+  sh_eval 'fx_aws() { echo "aws: command not found" >&2; return 127; }; fx_aws_exists vol-1'
+take fixture-azure.sh az_gone
+expect "the fixture's identity isnt gone when az cant find the subscription" \
+  sh_eval 'az() { echo "ERROR: (SubscriptionNotFound) The subscription could not be found." >&2; return 1; }; ! az_gone shop-id'
+expect "the fixture's identity Azure says doesnt exist is gone" \
+  sh_eval 'az() { echo "ERROR: (ResourceNotFound) The Resource was not found." >&2; return 1; }; az_gone shop-id'
+take fixture-gcp.sh gsa_gone
+expect "a service account isnt gone when the accounts cant be listed" \
+  sh_eval 'gcloud() { return 1; }; gsa=shop project=shop; ! gsa_gone 2>/dev/null'
+expect "a service account the list leaves out is gone" \
+  sh_eval 'gcloud() { echo shop-other-sa; }; gsa=shop-sa project=shop; gsa_gone 2>/dev/null'
+expect "a service account the list names isnt gone" \
+  sh_eval 'gcloud() { echo shop-sa; }; gsa=shop-sa project=shop; ! gsa_gone 2>/dev/null'
+expect "an object that cant be read isnt gone" sh_eval 'kc() { return 1; }; ! fx_none_left_of "kustomizations sd-e2e-shop/app"'
+expect "an object the cluster doesnt have is gone" sh_eval 'kc() { :; }; fx_none_left_of "kustomizations sd-e2e-shop/app"'
+expect "an object the cluster has isnt gone" sh_eval 'kc() { echo kustomization/app; }; ! fx_none_left_of "kustomizations sd-e2e-shop/app"'
+unset E2E_CLI_DEADLINE
 
 # the AWS SSO sign-in must outlast the run and its cleanup, else its deletes and the down would fail with the nodes billing
 # sso_cache takes the seconds until the token ends and whether it has a refresh token, and writes a fresh HOME with a config and the token

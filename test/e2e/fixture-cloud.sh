@@ -49,7 +49,8 @@ fx_aws_exists() {
     *) return 0 ;;
   esac
   ((rc == 0)) && return 0
-  ! grep -qE 'NotFound|not found|does not exist|InvalidGroup\.NotFound|InvalidVolume\.NotFound|InvalidSnapshot\.NotFound|LoadBalancerNotFound|TargetGroupNotFound|AccessPointNotFound' <<<"$out"
+  # only the API's own error code says gone, such as InvalidVolume.NotFound or LoadBalancerNotFound
+  ! grep -qE 'An error occurred \([A-Za-z.]*NotFound[A-Za-z]*\)' <<<"$out"
 }
 
 # fx_aws_found takes the record file and prints every AWS resource the run caused, read by its tags, whether or not its still there
@@ -133,11 +134,11 @@ fx_aws_enis() {
     case $id in
       arn:*:loadbalancer/app/* | arn:*:loadbalancer/net/*)
         lb=${id#*:loadbalancer/}
-        fx_aws ec2 describe-network-interfaces --filters "Name=description,Values=ELB $lb" --query 'NetworkInterfaces[].NetworkInterfaceId' --output text ;;
+        fx_aws ec2 describe-network-interfaces --filters "Name=description,Values=ELB $lb" --query 'NetworkInterfaces[].NetworkInterfaceId' --output text || exit 1 ;;
       arn:*:loadbalancer/*)
-        fx_aws ec2 describe-network-interfaces --filters "Name=description,Values=ELB ${id##*/}" --query 'NetworkInterfaces[].NetworkInterfaceId' --output text ;;
+        fx_aws ec2 describe-network-interfaces --filters "Name=description,Values=ELB ${id##*/}" --query 'NetworkInterfaces[].NetworkInterfaceId' --output text || exit 1 ;;
       arn:*:security-group/*)
-        fx_aws ec2 describe-network-interfaces --filters "Name=group-id,Values=${id##*/}" --query 'NetworkInterfaces[].NetworkInterfaceId' --output text ;;
+        fx_aws ec2 describe-network-interfaces --filters "Name=group-id,Values=${id##*/}" --query 'NetworkInterfaces[].NetworkInterfaceId' --output text || exit 1 ;;
     esac
   done | tr '\t' '\n' | sed '/^$/d; /^None$/d'
 }
@@ -272,7 +273,11 @@ fx_azure_found() {
 }
 
 # fx_azure_matches takes the record file and succeeds when the node resource group matches the start inventory, nothing missing, changed or new
-fx_azure_matches() { [[ -z $(fx_azure_left "$1") ]]; }
+fx_azure_matches() {
+  local left
+  left=$(fx_azure_left "$1") || return 1
+  [[ -z $left ]]
+}
 
 # fx_azure_left takes the record file and prints each difference from the start inventory, a new item tied to the run marked so
 # it fails when the group or the start inventory cant be read, so a failed read never passes as clean
@@ -313,7 +318,7 @@ fx_cloud_left() {
         fx_aws_exists "$id" && { echo "$id"; ids+=("$id"); }
       done
       # the network interfaces of the run's load balancers and security groups, which outlive them by minutes
-      [[ ${#ids[@]} -eq 0 ]] || fx_aws_enis "${ids[@]}"
+      [[ ${#ids[@]} -eq 0 ]] || fx_aws_enis "${ids[@]}" || return 1
       # what the run added to the security groups it shares with the fixture, found only, see fx_aws_sg_found
       fx_aws_sg_found "$rec" ${ids[@]+"${ids[@]}"} || return 1
       ;;
@@ -405,7 +410,11 @@ fx_swept_forms() {
 }
 
 # fx_aws_no_enis takes a security group ARN and succeeds when no network interface uses it
-fx_aws_no_enis() { [[ -z $(fx_aws_enis "$1") ]]; }
+fx_aws_no_enis() {
+  local out
+  out=$(fx_aws_enis "$1") || return 1
+  [[ -z $out ]]
+}
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

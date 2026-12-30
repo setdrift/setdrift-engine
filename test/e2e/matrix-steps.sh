@@ -37,11 +37,12 @@ matrix_reset() {
     kubectl --context "$ctx" delete namespace "$ns" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   done
   # waiting until they're gone, a restore into a namespace still terminating fails
-  local deadline=$(( $(date +%s) + 600 ))
-  while kubectl --context "$ctx" get namespaces -o name | grep -qE 'namespace/(sd-|argocd$|flux-system$|external-secrets$)'; do
+  # a namespace list that cant be read is never read as none left
+  local deadline=$(( $(date +%s) + 600 )) left
+  until left=$(e2e_none_left 'namespace/(sd-|argocd$|flux-system$|external-secrets$)' kubectl --context "$ctx" get namespaces -o name 2>/dev/null); do
     # checking if 10 minutes have passed, if so the reset is said to have failed, the restore after it would collide
     if (( $(date +%s) > deadline )); then
-      say "FAILED: resetting $ctx, namespaces still terminating"
+      say "FAILED: resetting $ctx, namespaces still terminating: ${left:-the namespaces could not be read}"
       return 1
     fi
     sleep 15
