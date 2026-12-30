@@ -32,10 +32,8 @@ e2e_transient_helm="$e2e_transient_kube|failed to fetch|failed to download|could
 e2e_transient_az='\(429\)|TooManyRequests|Too Many Requests|InternalServerError|ServiceUnavailable|GatewayTimeout|BadGateway|AnotherOperationInProgress|OperationNotAllowed.*in progress|PrincipalNotFound|does not exist in the directory|No subscriptions found|RetryableError|Connection aborted|Connection reset|timed out|Max retries exceeded|RemoteDisconnected'
 e2e_transient_gcloud='concurrent policy changes|operation .* (is )?(currently|already) (running|in progress)|already an operation|FAILED_PRECONDITION|code=429|\[429\]|Error 429|code=503|\[503\]|Error 503|UNAVAILABLE|Internal error|try again|Connection reset|timed out'
 e2e_transient_aws='Throttling|RequestLimitExceeded|TooManyRequests|ServiceUnavailable|InternalError|InternalFailure|Could not connect to the endpoint|Read timeout|Connection was closed'
-# e2e_cut is what e2e_deadline says when its limit cut a call, a cut is retried once with a fresh deadline, never more, see retry
+# e2e_cut is what e2e_timed says when its limit cut a call, in any class a cut is retried once with a fresh deadline, never more, see retry
 e2e_cut='took over [0-9]+s and was stopped'
-e2e_transient_gcloud="$e2e_transient_gcloud|$e2e_cut"
-e2e_transient_aws="$e2e_transient_aws|$e2e_cut"
 # a download of a pinned input, curl's 5xx, 429 and 408 answers and its network errors by exit code, and helm pull's, never a 404 or a bad digest
 e2e_transient_fetch='returned error: (5[0-9][0-9]|429|408)|curl: \((5|6|7|16|18|28|35|52|55|56|92)\)|failed to fetch|failed to download|could not download|5[0-9][0-9] [A-Z][a-z]+|TLS handshake timeout|connection reset|connection refused|i/o timeout|no such host|unexpected EOF|Client\.Timeout exceeded'
 
@@ -108,15 +106,17 @@ retry() {
       rm -f "$err" ${input:+"$input"}
       return 0
     fi
-    # checking if the deadline cut it, if so it gets one more try, and a second cut fails
+    # checking if the deadline cut it, if so it gets one more try whatever the class and the time left, and a second cut fails
     if grep -qE "$e2e_cut" "$err"; then
       cuts=$((cuts + 1))
+      cat "$err" >&2
       if ((cuts > 1)); then
-        cat "$err" >&2
         say "cut by its deadline again, not retried: $(printf '%s ' "$@" | cut -c1-80)"
         rm -f "$err" ${input:+"$input"}
         return "$rc"
       fi
+      say "cut by its deadline, trying once more: $(printf '%s ' "$@" | cut -c1-80)"
+      continue
     fi
     # checking if the error is one no retry fixes, or isnt transient for the class, or the deadline would pass, if so it fails now
     if grep -qiE "$e2e_fatal" "$err" || ! grep -qE "$pattern" "$err" || (( $(date +%s) + pause > end )); then
@@ -261,12 +261,22 @@ e2e_unlock() {
   e2e_lock_dir=""
 }
 
+# e2e_spare_file holds the process ids of the helpers a cleanup still needs, one a line, which the watchdog spares, see e2e_spare
+e2e_spare_file=${TMPDIR:-/tmp}/sd-e2e-spare.$$
+
+# e2e_spare takes the process id of a helper the cleanup still needs, like caffeinate, and keeps it from the watchdog's stop of the run,
+# the watchdog reads the file when it fires, so a helper started after it is spared too, and the cleanup removes the file
+e2e_spare() {
+  echo "$1" >>"$e2e_spare_file"
+}
+
 # e2e_stay_awake keeps the Mac awake while the run lives, since traps dont run while it sleeps and a cluster bills on
 # its process id is e2e_awake_pid, which the watchdog spares, so the Mac stays awake through the cleanup
 e2e_stay_awake() {
   if command -v caffeinate >/dev/null; then
     caffeinate -dims -w $$ 2>/dev/null &
     e2e_awake_pid=$!
+    e2e_spare "$e2e_awake_pid"
   fi
   return 0
 }
@@ -304,6 +314,9 @@ e2e_cleanup_begins() {
   trap - EXIT
   trap '' INT TERM
   if [[ -n ${e2e_watchdog_pid:-} ]]; then kill -TERM "$e2e_watchdog_pid" 2>/dev/null; e2e_watchdog_pid=""; fi
+  rm -f "$e2e_spare_file"
+  # the watchdog no longer bounds the run, so every cloud call of the cleanup gets a deadline of its own, see e2e_bound_clis
+  e2e_bound_clis "${e2e_cli_limit:-3600}"
   say "cleaning up, ctrl-c is ignored until it ends so nothing is left billing"
 }
 
@@ -358,27 +371,50 @@ e2e_claims_bound() {
 # can't hold the run, the command fails when the limit cuts it, and it fails before running it when neither timeout nor gtimeout is there
 # timeout runs a program in a process of its own, so a shell function, which only a test's stand-in for a cloud CLI is, runs as it is
 e2e_deadline() {
-  local t rc=0 limit=${E2E_CLI_DEADLINE:-120}
   if [[ $(type -t "$1") == function ]]; then "$@"; return; fi
-  t=$(command -v timeout || command -v gtimeout) || { say "neither timeout nor gtimeout is installed, so $1 can't be given a deadline"; return 1; }
+  e2e_timed "$@"
+}
+
+# e2e_timed takes a program and its arguments and runs the program with a deadline, E2E_CLI_DEADLINE seconds, else the limit e2e_bound_clis set, else 120
+# it runs the program found on PATH, never a shell function of its name, so a wrapper of e2e_bound_clis can call it
+# with neither timeout nor gtimeout it runs the program with no deadline and warns, since a delete that never runs leaves what it should remove,
+# a run checks for them before it makes anything, see e2e_tools_ready
+e2e_timed() {
+  local t rc=0 limit=${E2E_CLI_DEADLINE:-${e2e_cli_limit:-120}}
+  t=$(command -v timeout || command -v gtimeout) || { say "WARNING: neither timeout nor gtimeout is installed, so $1 runs with no deadline"; command "$@"; return; }
   "$t" -k 10 "$limit" "$@" || rc=$?
   # 124 is timeout's status when it stopped the command, 137 when it had to kill it
   if ((rc == 124 || rc == 137)); then say "FAILED: $1 took over ${limit}s and was stopped: $(printf '%s ' "$@" | cut -c1-100)"; fi
   return "$rc"
 }
 
-# e2e_deadline_ready fails when neither timeout nor gtimeout is installed, so a run checks it before it makes anything, see e2e_deadline
-e2e_deadline_ready() {
-  command -v timeout >/dev/null || command -v gtimeout >/dev/null || {
-    say "neither timeout nor gtimeout is installed, so the run's cloud calls can't be given a deadline, install coreutils first"
-    return 1
-  }
+# e2e_tools_ready takes the programs a run and its cleanup call, and fails naming each one that isn't installed, so a run checks it before it makes anything
+# it always needs timeout or gtimeout, which give every cloud call its deadline, see e2e_timed, since a cleanup missing a tool leaves what it should delete
+e2e_tools_ready() {
+  local t lack=()
+  command -v timeout >/dev/null || command -v gtimeout >/dev/null || lack+=("timeout or gtimeout, from coreutils")
+  for t in "$@"; do command -v "$t" >/dev/null || lack+=("$t"); done
+  ((${#lack[@]} == 0)) && return 0
+  say "the run needs what isn't installed, so nothing was made: ${lack[*]}"
+  return 1
+}
+
+# e2e_bound_clis takes a limit in seconds and gives every az, aws, gcloud and eksctl call of the script from here on a deadline of it, see e2e_timed,
+# as a shell function of the same name, so no call is left out, a call longer by design sets E2E_CLI_DEADLINE for itself
+# it never replaces a function of that name, like a test's stand-in or the region wrapper of cluster.sh
+e2e_bound_clis() {
+  local c
+  e2e_cli_limit=${1:-120}
+  for c in az aws gcloud eksctl; do
+    [[ $(type -t "$c") == function ]] && continue
+    eval "$c() { e2e_timed $c \"\$@\"; }"
+  done
 }
 
 # e2e_watchdog takes a number of seconds and, past it, ends the run the way a ctrl-c would, so its cleanup trap still runs the sweep and the down
 # it stops what the run is waiting on first, every process under the script, since bash runs a trap only once the command it waits on ends
 # e2e_cleanup_begins stops the watchdog, so it never cuts a cleanup, and the watchdog stops its own sleep with it, so nothing of it is left
-# it spares itself and e2e_awake_pid, see e2e_stay_awake, which a run starts first, so the Mac stays awake through the cleanup
+# it spares itself and each helper of e2e_spare, like caffeinate, so the Mac stays awake through the cleanup
 e2e_watchdog() {
   local main=$$
   (
@@ -391,7 +427,7 @@ e2e_watchdog() {
     # the run first, so it goes to its cleanup the moment what it waits on ends, never to its next step
     kill -TERM "$main" 2>/dev/null
     # the watchdog's own process id, which bash 3.2, which macOS ships, has no BASHPID for
-    e2e_kill_tree "$main" "$(exec sh -c 'echo "$PPID"') ${e2e_awake_pid:-}"
+    e2e_kill_tree "$main" "$(exec sh -c 'echo "$PPID"') $(tr '\n' ' ' <"$e2e_spare_file" 2>/dev/null)"
   ) &
   e2e_watchdog_pid=$!
 }
@@ -730,6 +766,8 @@ e2e_chaos_point() {
   say "chaos at $1: pausing the control plane for 20s"
   docker pause "$E2E_CHAOS_CONTAINER" >/dev/null
   { sleep 20; docker unpause "$E2E_CHAOS_CONTAINER" >/dev/null 2>&1; } &
+  # the watchdog spares it, so a stop of the run never leaves the control plane paused
+  e2e_spare "$!"
 }
 
 # mask takes lines on stdin and prints them with subscription, tenant and account ids and IP addresses masked, line by line, for anything shown outside the run's folder

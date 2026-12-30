@@ -37,14 +37,14 @@ started=$(date +%s)
 cleanup() {
   local rc=$?
   rc=$(e2e_rc "$rc")
-  trap - EXIT INT TERM
+  e2e_cleanup_begins
   say "deleting EKS cluster $E2E_CLUSTER"
   "$here/cluster.sh" down >&2 || say "WARNING: deleting $E2E_CLUSTER failed, run: E2E_CLUSTER=$E2E_CLUSTER make e2e-down"
   say "the matrix ran for $(( ($(date +%s) - started) / 60 )) minutes, results in $MATRIX_DIR"
   exit "$rc"
 }
-# running cleanup on exit, ctrl-c or termination
-trap cleanup EXIT INT TERM
+# running cleanup on exit, ctrl-c or termination, which a second ctrl-c cant stop, see e2e_traps
+e2e_traps cleanup
 
 say "creating EKS cluster $E2E_CLUSTER in the background"
 # invoking cluster.sh up to start the EKS stack and return at once, matrix-steps.sh waits for it, its defined in test/e2e/cluster.sh

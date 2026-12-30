@@ -53,6 +53,9 @@ command -v gke-gcloud-auth-plugin >/dev/null || { say "install the GKE auth plug
 
 # invoking preflight.sh, which checks tools, the build, the logins, the trial's vCPU cap, quota and leftovers for free, its defined in test/e2e/preflight.sh
 [[ -n ${E2E_SKIP_PREFLIGHT:-} ]] || "$here/preflight.sh" gke
+# what the run and its cleanup call, checked even when the preflight is skipped, then a deadline on every cloud call, an hour at most, which a create fits in
+e2e_tools_ready gcloud jq kubectl helm || exit 1
+e2e_bound_clis 3600
 e2e_lock gke
 e2e_stay_awake
 e2e_keep_dir gke

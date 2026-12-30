@@ -32,8 +32,8 @@ log=$state/$cluster.log
 pidfile=$state/$cluster.pid
 param=/setdrift-e2e/$cluster/last-used
 
-# aws takes the arguments of an aws command and runs it in the region of the cluster
-aws() { command aws --region "$region" "$@"; }
+# aws takes the arguments of an aws command and runs it in the region of the cluster, with a deadline of an hour at most, see e2e_timed in e2e-lib.sh
+aws() { E2E_CLI_DEADLINE=${E2E_CLI_DEADLINE:-3600} e2e_timed aws --region "$region" "$@"; }
 # say takes a message and prints it to stderr, so stdout carries only output like the context name
 say() { printf '%s\n' "$*" >&2; }
 # sourcing e2e-lib.sh for the readiness gate and e2e_wait_until

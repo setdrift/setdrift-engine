@@ -64,7 +64,7 @@ cleanup() {
   fi
   exit "$rc"
 }
-trap cleanup EXIT
+e2e_traps cleanup
 
 k() { kubectl "$@"; }
 # state asks the stand-in ingest what it has, through the API server's proxy, with a jq filter

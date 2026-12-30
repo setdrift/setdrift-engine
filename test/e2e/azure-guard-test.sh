@@ -56,7 +56,7 @@ lfx=$(lower "$fx")
 cleanup() {
   local rc=$?
   rc=$(e2e_rc "$rc")
-  rm -f "$log" "$fixture_start"
+  rm -f "$log" "$log.deadlines" "$fixture_start"
   exit "$rc"
 }
 trap cleanup EXIT
@@ -148,7 +148,7 @@ az() {
     # the Private Link services of the group, one using a frontend in FAKE_PLS
     echo "${FAKE_PLS:-[]}"
     ;;
-  "resource delete" | "group delete" | "role assignment") echo "$*" >>"$log" ;;
+  "resource delete" | "group delete" | "role assignment") echo "$*" >>"$log"; echo "${E2E_CLI_DEADLINE:-none} $1 $2" >>"$log.deadlines" ;;
   *) echo "unexpected az $*" >&2; return 1 ;;
   esac
 }
@@ -340,6 +340,13 @@ allowed "this run's identity" 1 resource "$mi/sd-e2e-orders-$run"
 allowed "this run's cluster" 1 resource "$mc/$name"
 allowed "this run's node group, managed by its cluster" 1 node-group "setdrift-e2e-node-$run"
 allowed "a resource of this run that's already gone, deleting nothing" 0 resource "$mc/setdrift-e2e-aks-gone"
+
+# a resource or group delete, which can take minutes, gets a deadline of 30 minutes, so a hung one never holds the cleanup
+if grep -qx "1800 resource delete" "$log.deadlines" && grep -qx "1800 group delete" "$log.deadlines" && ! grep -qE "^none (resource|group) delete" "$log.deadlines"; then
+  say "ok: every resource and group delete has a deadline of 1800s"
+else
+  say "FAILED: a resource or group delete has no deadline of 1800s"; fails=$((fails + 1))
+fi
 
 say "deletes the stand-in az logged, none of them made:"
 sed 's/^/    az /' "$log" >&2

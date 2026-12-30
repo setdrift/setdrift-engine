@@ -21,7 +21,7 @@ cleanup() {
   rm -rf "$work"
   exit "$rc"
 }
-trap cleanup EXIT
+e2e_traps cleanup
 
 kind create cluster --name "$name" --wait 120s
 kubectl create namespace setdrift

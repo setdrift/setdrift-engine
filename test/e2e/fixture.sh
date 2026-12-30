@@ -64,8 +64,15 @@ E2E_PROBE_NS=$(fx_prefix)probe
 source "$here/fixture-$cloud.sh"
 
 e2e_studio_only "a fixture run on $cloud" || exit 1
-# every cloud call of the run has a deadline, so a host that cant give one stops here, before anything is made
-e2e_deadline_ready || exit 1
+# every program the run and its cleanup call, so a host missing one stops here, before anything is made, a cleanup without one leaves what it should delete
+case $cloud in
+  azure) cli=az ;;
+  aws) cli=aws ;;
+  gcp) cli=gcloud ;;
+esac
+e2e_tools_ready "$cli" jq kubectl helm curl pgrep python3 perl git make shasum || exit 1
+# every az, aws and gcloud call of the run and its cleanup has a deadline, 120 seconds unless the call sets a longer one, see e2e_bound_clis
+e2e_bound_clis 120
 e2e_lock "testcluster-$cloud-fixture"
 e2e_stay_awake
 e2e_keep_dir "fixture-$cloud"

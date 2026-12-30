@@ -66,10 +66,8 @@ target_settled() {
 cleanup() {
   local rc=$? pv key f id
   rc=$(e2e_rc "$rc")
-  # one failed step of the cleanup must never stop the deletes after it
-  set +e
-  trap - EXIT
-  trap '' INT TERM
+  # one failed step of the cleanup must never stop the deletes after it, and no signal can
+  e2e_cleanup_begins
   cd /
   say "clean up ($(elapsed))"
   # checking if the export got far enough to name volumes, secrets and snapshots, if so theyre put back or deleted
@@ -113,9 +111,7 @@ cleanup() {
   rm -rf "$work"
   exit "$rc"
 }
-trap cleanup EXIT
-trap 'e2e_signal=INT; exit 130' INT
-trap 'e2e_signal=TERM; exit 143' TERM
+e2e_traps cleanup
 fail() { failures+=("$*"); printf 'FAIL: %s\n' "$*" >&2; }
 elapsed() { echo "$(( $(date +%s) - started ))s"; }
 cluster() { E2E_CLUSTER=$1 "$here/cluster.sh" "${@:2}"; }

@@ -308,8 +308,66 @@ expect "a hung cloud call is cut by its deadline and fails" cut_within e2e_deadl
 expect "a quick cloud call passes through its deadline with its answer" test "$(PATH="$scratch/bin:$PATH" e2e_deadline quickcloud)" = answered
 deadline_status() { local rc=0; e2e_deadline false || rc=$?; ((rc == 1)); }
 expect "a cloud call's own failure keeps its status" deadline_status
-no_timeout() { ! PATH=/nonexistent "$BASH" -c 'source "$1"; e2e_deadline true' _ "$here/e2e-lib.sh" 2>/dev/null; }
-expect "without timeout or gtimeout a cloud call fails, never runs without a deadline" no_timeout
+# with neither timeout nor gtimeout a cloud call still runs, with a warning, since a cleanup's delete that never runs leaves what it should remove
+mkdir -p "$scratch/bare"
+printf '#!/bin/sh\necho answered\n' >"$scratch/bare/shopcloud"
+chmod +x "$scratch/bare/shopcloud"
+no_timeout() {
+  local out
+  out=$(PATH="$scratch/bare" "$BASH" -c 'source "$1"; e2e_deadline shopcloud' _ "$here/e2e-lib.sh" 2>"$scratch/bare.err") &&
+    test "$out" = answered && grep -q "WARNING: neither timeout nor gtimeout is installed, so shopcloud runs with no deadline" "$scratch/bare.err"
+}
+expect "without timeout or gtimeout a cloud call still runs, with a warning" no_timeout
+# e2e_bound_clis gives az, aws, gcloud and eksctl a deadline as functions of their names, so a call with no e2e_deadline of its own is bounded too
+bound_cut() {
+  local cli=$1 rc=0 start
+  start=$(date +%s)
+  (
+    e2e_bound_clis 2
+    ln -sf "$scratch/bin/hungcloud" "$scratch/bin/$cli"
+    PATH="$scratch/bin:$PATH" "$cli" list >/dev/null 2>&1
+  ) || rc=$?
+  rm -f "$scratch/bin/$cli"
+  ((rc != 0 && $(date +%s) - start < 10))
+}
+for c in az aws gcloud eksctl; do expect "a hung $c call with no deadline of its own is cut by the one e2e_bound_clis set" bound_cut "$c"; done
+# cluster.sh, the per-run EKS cluster, keeps its own aws, which runs under a deadline too
+cluster_aws_cut() {
+  local rc=0 start
+  start=$(date +%s)
+  (
+    region=us-east-2
+    eval "$(grep '^aws()' "$here/cluster.sh")"
+    ln -sf "$scratch/bin/hungcloud" "$scratch/bin/aws"
+    PATH="$scratch/bin:$PATH" E2E_CLI_DEADLINE=2 aws cloudformation describe-stacks >/dev/null 2>&1
+  ) || rc=$?
+  rm -f "$scratch/bin/aws"
+  ((rc != 0 && $(date +%s) - start < 10))
+}
+expect "a hung aws call of cluster.sh is cut by its deadline" cluster_aws_cut
+# a call longer by design sets E2E_CLI_DEADLINE for itself and runs past the default
+printf '#!/usr/bin/env bash\nsleep 3\necho done\n' >"$scratch/bin/slowcloud"
+chmod +x "$scratch/bin/slowcloud"
+long_call() {
+  local out
+  out=$(
+    e2e_bound_clis 1
+    ln -sf "$scratch/bin/slowcloud" "$scratch/bin/az"
+    PATH="$scratch/bin:$PATH" E2E_CLI_DEADLINE=8 az aks stop 2>/dev/null
+  )
+  rm -f "$scratch/bin/az"
+  test "$out" = "done"
+}
+expect "a call that sets a longer deadline runs past the default" long_call
+# a stand-in a test defined, or the region wrapper of cluster.sh, is never replaced
+keeps_function() { test "$(az() { echo stand-in; }; e2e_bound_clis 2; az)" = stand-in; }
+expect "e2e_bound_clis never replaces a function of the same name" keeps_function
+# every cleanup bounds its cloud calls, an hour by default, the run's own limit when it set one
+cleanup_bounds() {
+  test "$(unset -f az aws gcloud eksctl; e2e_cli_limit=""; e2e_cleanup_begins 2>/dev/null; type -t gcloud; echo "$e2e_cli_limit")" = "$(printf 'function\n3600')" &&
+    test "$(unset -f az aws gcloud eksctl; e2e_bound_clis 120; e2e_cleanup_begins 2>/dev/null; type -t az; echo "$e2e_cli_limit")" = "$(printf 'function\n120')"
+}
+expect "a cleanup gives every cloud call a deadline, keeping the run's own limit" cleanup_bounds
 # fx_aws, the fixture sweep's aws, runs under the deadline
 fx_aws_cut() {
   local rc=0 start
@@ -353,9 +411,9 @@ cutter() {
   echo "FAILED: gcloud took over 2s and was stopped: gcloud compute disks delete" >&2
   return 124
 }
-cut_twice() { rm -f "$scratch/cuts"; ! retry "$1" 300 -- cutter 2>/dev/null && test "$(cat "$scratch/cuts")" = 2; }
-expect "a gcloud call cut twice is tried twice, then fails" cut_twice gcloud
-expect "an aws call cut twice is tried twice, then fails" cut_twice aws
+cut_twice() { rm -f "$scratch/cuts"; ! retry "$1" "${2:-300}" -- cutter 2>/dev/null && test "$(cat "$scratch/cuts")" = 2; }
+for c in gcloud aws az kube helm fetch none; do expect "a call of the $c class cut twice is tried twice, then fails" cut_twice "$c"; done
+expect "a cut is tried once more even past the retry's own time" cut_twice az 0
 cut_then_ok() { rm -f "$scratch/cuts"; FAKE_CUT_OK=2 retry gcloud 300 -- cutter 2>/dev/null && test "$(cat "$scratch/cuts")" = 2; }
 expect "a call cut once and then answered passes" cut_then_ok
 # the fixture sweep's aws delete, hung, is cut, tried once more and fails, so the leftover stays for the end check to fail loudly
@@ -374,10 +432,12 @@ aws_delete_retried_once() {
   ((rc != 0)) && test "$(wc -l <"$scratch/aws.calls" | tr -d ' ')" = 2
 }
 expect "a hung aws delete of the sweep is cut, tried once more, and fails" aws_delete_retried_once
-# a run checks for a deadline tool before it makes anything
-expect "with timeout installed the deadline check passes" e2e_deadline_ready
-no_deadline_tool() { ! PATH=/nonexistent "$BASH" -c 'source "$1"; e2e_deadline_ready' _ "$here/e2e-lib.sh" 2>/dev/null; }
-expect "without timeout or gtimeout the deadline check fails" no_deadline_tool
+# a run checks for timeout and every program it and its cleanup call before it makes anything
+expect "with timeout and the programs installed the check passes" e2e_tools_ready bash sleep
+no_deadline_tool() { ! PATH=/nonexistent "$BASH" -c 'source "$1"; e2e_tools_ready' _ "$here/e2e-lib.sh" 2>/dev/null; }
+expect "without timeout or gtimeout the check fails" no_deadline_tool
+names_missing() { ! e2e_tools_ready bash shop-missing-cli 2>"$scratch/tools.err" && grep -q "shop-missing-cli" "$scratch/tools.err" && ! grep -q "bash" "$scratch/tools.err"; }
+expect "the check fails naming each missing program, and only those" names_missing
 
 # the watchdog, past its limit, stops a run hung on a cloud call, and its cleanup still sweeps, then downs
 # caffeinate stands in for the Mac's, living while the run it watches does, so a watchdog that stops it is seen
@@ -398,6 +458,8 @@ cleanup() {
   echo swept >>"$log"
   # the stand-in caffeinate still keeping the Mac awake at the cleanup's end
   if command kill -0 "$e2e_awake_pid" 2>/dev/null; then echo awake >>"$log"; fi
+  if command kill -0 "$late" 2>/dev/null; then echo late >>"$log"; command kill "$late"; fi
+  [[ -e $e2e_spare_file ]] || echo "spares gone" >>"$log"
   echo down >>"$log"
   exit "$rc"
 }
@@ -406,6 +468,10 @@ echo "$$ ${e2e_awake_pid:-}" >"$log.pids"
 e2e_traps cleanup
 e2e_watchdog "${3:-2}"
 echo "$e2e_watchdog_pid" >>"$log.pids"
+# a helper started after the watchdog, like the chaos unpause, is spared too
+sleep 30 &
+late=$!
+e2e_spare "$late"
 # a hung call whose failure the run goes past, so only the watchdog's signal to the run itself ends it
 out=$(stubborncloud) || true
 echo "not cut: $out" >>"$log"
@@ -416,7 +482,7 @@ watchdog_cuts() {
   rm -f "$scratch/wd.log" "$scratch/wd.log.kills"
   start=$(date +%s)
   PATH="$scratch/bin:$PATH" E2E_KILL_GRACE=2 "$BASH" "$scratch/run.sh" "$here/e2e-lib.sh" "$scratch/wd.log" 2 2>/dev/null || rc=$?
-  ((rc != 0 && $(date +%s) - start < 20)) && test "$(cat "$scratch/wd.log")" = "$(printf 'swept\nawake\ndown')"
+  ((rc != 0 && $(date +%s) - start < 20)) && test "$(cat "$scratch/wd.log")" = "$(printf 'swept\nawake\nlate\nspares gone\ndown')"
 }
 expect "past its limit the watchdog stops a hung run, which fails, its cleanup sweeps then downs, and the Mac stays awake through it" watchdog_cuts
 # the watchdog signals the run before anything under it, and never signals itself or the stay-awake

@@ -26,7 +26,7 @@ cleanup() {
   rm -rf "$work"
   exit "$rc"
 }
-trap cleanup EXIT
+e2e_traps cleanup
 
 # major prints a Helm binary's major version, 3 or 4, or nothing when there is no binary
 major() {

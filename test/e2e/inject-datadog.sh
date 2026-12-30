@@ -41,7 +41,7 @@ cleanup() {
   rm -rf "$work"
   exit "$rc"
 }
-trap cleanup EXIT
+e2e_traps cleanup
 
 fails=0
 say() { echo "== $*"; }

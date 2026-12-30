@@ -36,7 +36,7 @@ on_exit() {
   ((rc == 0)) || diag_dump populate
   exit "$rc"
 }
-trap on_exit EXIT
+e2e_traps on_exit
 
 # tool takes a name, a namespace and its CRDs, and succeeds when the run may install it, always off a fixture run
 # on a fixture run a tool the fixture already runs is skipped, and named in skipped.txt of the run's folder
