@@ -1145,7 +1145,8 @@ func stringBytes(s string) []byte {
 
 // cutPublicSSH gives back text without the base64 of each SSH public key that parses as one, its type and fields as the wire format writes them, which holds nothing secret
 // base64 after a key type that doesnt parse as that type stays in and is judged
-func cutPublicSSH(s string) string {
+// the text each key held is added to inside too, for heldWhy in public.go
+func cutPublicSSH(s string, inside *strings.Builder) string {
 	// a key's base64 starts with its type's length, AAAA, so text without it holds none
 	if !strings.Contains(s, "AAAA") || !strings.Contains(s, "ssh") && !strings.Contains(s, "ecdsa") {
 		return s
@@ -1166,7 +1167,7 @@ func cutPublicSSH(s string) string {
 			return m
 		}
 		if held != "" {
-			return g[1] + "\n" + held + "\n"
+			return g[1] + keepHeld(held, inside)
 		}
 		return g[1]
 	})
