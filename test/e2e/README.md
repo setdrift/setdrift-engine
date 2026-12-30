@@ -322,7 +322,9 @@ The standing clusters are made by OpenTofu in SetDrift's infrastructure repo.
   `~/.kube/setdrift-fixture`; it never starts it, and `down azure fixture`
   leaves it on. `up aws|gcp fixture` scales `sd-aws-fixture-ng` or
   `sd-gcp-fixture-pool` to 3 nodes and writes `~/.kube/<cluster>`; `down`
-  scales it to 0 and waits for the nodes to go. Their control planes stay on.
+  scales it to 0 and waits for the nodes to go, on AWS until every EC2
+  instance of the node group is `shutting-down` or `terminated`, for up to
+  `TESTCLUSTERS_DOWN_WAIT` seconds (1800). Their control planes stay on.
   `empty <cloud> fixture` deletes only what the run in `E2E_FIXTURE_RUN` made.
 - `std` and `auto` on Azure: the fixtures v2 clusters `setdrift-test-std`
   (AKS Free tier, 3 x `Standard_D2as_v7`) and `setdrift-test-auto` (AKS
@@ -350,11 +352,15 @@ test/e2e/testclusters.sh backstop --dry-run
   the project `FIXTURE_GCP_PROJECT` names. `FIXTURE_NODES` must be 1 to 3.
 - A test holds the lock `testcluster-<cloud>-<mode>` (`e2e_lock` in
   e2e-lib.sh) while it runs. `status` reads every cloud; a cloud whose login
-  fails reads `unknown`, and GCP is left out when no project is set.
+  fails reads `unknown`, and so does GCP when no project is set. A cluster
+  that doesn't exist reads `missing`.
 - `backstop [--dry-run] [cloud]` downs any cluster up past
   `TESTCLUSTERS_IDLE_MINUTES` (60) whose lock no live process holds, a
   cluster up for a time not known counting as past it. It never downs the
-  Azure fixture or a cluster whose state can't be read. A launchd job on the
+  Azure fixture or a cluster whose state can't be read. It fails when it
+  can't read a cluster, can't confirm one off, or reads fewer than all five
+  (`std`, `auto` and `fixture` on Azure, `fixture` on AWS and GCP), and each
+  failure line starts `FAILED: <cloud> <mode>:`. A launchd job on the
   Studio runs a backstop every 15 minutes, and `fixture.sh` runs
   `backstop <cloud>` as its last step. It reads each lock again and takes it
   while it downs a cluster, so a test that started since keeps its cluster.

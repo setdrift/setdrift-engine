@@ -88,7 +88,13 @@ case "$a $b" in
   "eks describe-nodegroup")
     [[ $FAKE_AWS == missing ]] && { echo "An error occurred (ResourceNotFoundException): No cluster found for name: sd-aws-fixture-eks." >&2; exit 254; }
     printf '%s\n' "$FAKE_AWS" ;;
-  "eks update-nodegroup-config") [[ $all == *desiredSize=0* ]] && touch "$FAKE_LOG.zero"; echo update ;;
+  # FAKE_AWS_READS_STDIN makes the scale read its stdin, as a cli may, so a caller that feeds it its own list loses the rest
+  "eks update-nodegroup-config") [[ -z ${FAKE_AWS_READS_STDIN:-} ]] || cat >/dev/null; [[ $all == *desiredSize=0* ]] && touch "$FAKE_LOG.zero"; echo update ;;
+  # the node group's instances, FAKE_NODES running until a scale to 0, then the ones in FAKE_EC2_AFTER, shutting down by default, or a failed read
+  "ec2 describe-instances")
+    [[ ${FAKE_EC2_AFTER:-} == fail ]] && { echo "An error occurred (UnauthorizedOperation)" >&2; exit 254; }
+    if [[ -e $FAKE_LOG.zero ]]; then printf '%b' "${FAKE_EC2_AFTER-i-0a\tshutting-down\ni-0b\tterminated\n}"
+    else for ((i = 0; i < ${FAKE_NODES:-0}; i++)); do printf 'i-0%d\trunning\n' "$i"; done; fi ;;
   "eks update-kubeconfig") file=$(sed -n 's/.*--kubeconfig \([^ ]*\).*/\1/p' <<<"$all"); echo "apiVersion: v1" >"$file" ;;
   "ec2 describe-volumes" | "resourcegroupstaggingapi get-resources") ;;
   # the fixture's VPC with the nodes' security group alone, as it was at the start of the run
@@ -275,8 +281,10 @@ check "another mode is refused" bash -c '! "$0" down azure big 2>/dev/null' "$t"
 
 FAKE_AWS=$(printf "ACTIVE\t0")
 export FAKE_STD=Stopped FAKE_AWS
-check "status: a stopped std reads as down, a missing auto is left out, the Azure fixture stands, aws at 0 nodes is down, gcp with no project is left out" \
-  bash -c '[[ $(TESTCLUSTERS_GCP_PROJECT= "$0" status --tsv 2>/dev/null) == "$(printf "azure\tstd\tdown\t\tno\nazure\tfixture\tstanding\t\tno\naws\tfixture\tdown\t\tno")" ]]' "$t"
+check "status: a stopped std reads as down, a missing auto as missing, the Azure fixture stands, aws at 0 nodes is down, gcp with no project is unknown" \
+  bash -c '[[ $(TESTCLUSTERS_GCP_PROJECT= "$0" status --tsv 2>/dev/null) == "$(printf "azure\tstd\tdown\t\tno\nazure\tauto\tmissing\t\tno\nazure\tfixture\tstanding\t\tno\naws\tfixture\tdown\t\tno\ngcp\tfixture\tunknown\t\tno")" ]]' "$t"
+check "status by hand says why gcp with no project can't be read" \
+  bash -c 'out=$(TESTCLUSTERS_GCP_PROJECT= "$0" status 2>/dev/null) && grep -q "gcp fixture  can.t be read, set FIXTURE_GCP_PROJECT" <<<"$out"' "$t"
 export FAKE_STD=""
 check "a std with no power state reads as its provisioning state alone, as before" \
   bash -c 'out=$(TESTCLUSTERS_GCP_PROJECT= "$0" status 2>/dev/null) && [[ $out == *"setdrift-test-std  Succeeded (Succeeded)"* && $out != *"Succeeded 0"* ]]' "$t"
@@ -386,10 +394,25 @@ check "empty on the aws fixture deletes only what run 0101abcd made" \
 reset
 check "empty refuses an aws fixture at 0 nodes" bash -c 'E2E_FIXTURE_RUN=0101abcd FAKE_AWS=$(printf "ACTIVE\t0") refused "isn.t running, up it first" "$0" empty aws fixture' "$t"
 reset
-check "down scales the aws node group to 0 and waits for its nodes" \
+check "down scales the aws node group to 0 and waits for its EC2 instances, shutting-down counting as gone" \
   bash -c 'FAKE_AWS=$(printf "ACTIVE\t3") FAKE_NODES=3 "$0" down aws fixture 2>/dev/null &&
     grep -q "^aws eks update-nodegroup-config --profile setdrift --region us-east-2 --cluster-name sd-aws-fixture-eks --nodegroup-name sd-aws-fixture-ng --scaling-config desiredSize=0 --output text$" "$FAKE_LOG" &&
-    scaled_then_waited desiredSize=0 && [[ ! -e $XDG_CACHE_HOME/setdrift-e2e/testclusters/aws-fixture.up ]]' "$t"
+    awk "/desiredSize=0/ { s = 1 } s && /ec2 describe-instances .*tag:eks:cluster-name,Values=sd-aws-fixture-eks .*tag:eks:nodegroup-name,Values=sd-aws-fixture-ng/ { w = 1 } END { exit !w }" "$FAKE_LOG" &&
+    [[ ! -e $XDG_CACHE_HOME/setdrift-e2e/testclusters/aws-fixture.up ]]' "$t"
+for after in 'i-0a\trunning\n' 'i-0a\tstopping\n' 'i-0a\tpending\n' fail; do
+  reset
+  state=unreadable
+  [[ $after == fail ]] || state=$(printf "%b" "$after" | cut -f2 | tr -d "\n")
+  check "down on aws fails when an instance is still $state after TESTCLUSTERS_DOWN_WAIT, keeping its stamp" \
+    bash -c 'echo 1 >"$XDG_CACHE_HOME/setdrift-e2e/testclusters/aws-fixture.up"
+      out=$(TESTCLUSTERS_DOWN_WAIT=1 FAKE_EC2_AFTER=$1 FAKE_AWS=$(printf "ACTIVE\t3") FAKE_NODES=3 "$0" down aws fixture 2>&1); rc=$?
+      ((rc != 0)) && grep -q "FAILED: every EC2 instance of sd-aws-fixture-ng shutting down or gone, not within 1s" <<<"$out" &&
+      grep -q "isn.t confirmed off" <<<"$out" && [[ -e $XDG_CACHE_HOME/setdrift-e2e/testclusters/aws-fixture.up ]]' "$t" "$after"
+done
+reset
+check "down refuses a TESTCLUSTERS_DOWN_WAIT that isnt seconds, and says it may be billing" \
+  bash -c 'out=$(TESTCLUSTERS_DOWN_WAIT=30m FAKE_AWS=$(printf "ACTIVE\t3") FAKE_NODES=3 "$0" down aws fixture 2>&1); rc=$?
+    ((rc != 0)) && grep -q "REFUSED: TESTCLUSTERS_DOWN_WAIT is 30m" <<<"$out" && grep -q "isn.t confirmed off" <<<"$out"' "$t"
 check "every aws eks call names the profile and the region, and none uses --debug" \
   bash -c '! grep "^aws eks" "$FAKE_LOG" | grep -v -- "--profile setdrift --region us-east-2" && ! grep -q -- "--debug" "$FAKE_LOG"'
 
@@ -437,6 +460,36 @@ check "backstop --dry-run names the idle aws and gcp fixtures and changes nothin
   bash -c 'out=$("$0" backstop --dry-run 2>&1) && grep -q "aws fixture: up 120 minutes with no test running, would down it" <<<"$out" &&
     grep -q "gcp fixture: up 120 minutes with no test running, would down it" <<<"$out" && ! grep -q "azure fixture" <<<"$out" &&
     ! grep -qE "update-nodegroup-config|clusters resize|aks stop" "$FAKE_LOG"' "$t"
+reset
+up_two_hours
+check "backstop --dry-run reads all 5 clusters of the inventory and says so" \
+  bash -c 'out=$("$0" backstop --dry-run 2>&1) && grep -q "checked 5 of 5 test clusters, 0 failed" <<<"$out"' "$t"
+reset
+up_two_hours
+check "backstop with no gcp project fails on the gcp fixture, never skips it, and still downs aws" \
+  bash -c 'out=$(TESTCLUSTERS_GCP_PROJECT= "$0" backstop 2>&1); rc=$?; ((rc != 0)) &&
+    grep -q "FAILED: gcp fixture: its state can.t be read" <<<"$out" && grep -q "checked 5 of 5 test clusters, 1 failed" <<<"$out" &&
+    grep -q "update-nodegroup-config .*desiredSize=0" "$FAKE_LOG" && ! grep -q "^gcloud" "$FAKE_LOG"' "$t"
+reset
+up_two_hours
+check "backstop dry run with no gcp project fails too" \
+  bash -c '! out=$(TESTCLUSTERS_GCP_PROJECT= "$0" backstop --dry-run 2>&1) && grep -q "FAILED: gcp fixture" <<<"$out"' "$t"
+check "backstop fails for each cluster of the inventory status has no line for" \
+  bash -c 'src=$(sed -n "/^backstop() {/,/^}/p" "$0"); eval "$src"; say() { echo "$*"; }; usage() { exit 2; }
+    inventory="azure:std azure:auto azure:fixture aws:fixture gcp:fixture"
+    status() { printf "azure\tstd\tdown\t\tno\nazure\tfixture\tstanding\t\tno\naws\tfixture\tdown\t\tno\n"; }
+    rc=0; out=$(backstop --dry-run) || rc=$?; ((rc != 0)) && grep -q "FAILED: azure auto: not read by status" <<<"$out" &&
+    grep -q "FAILED: gcp fixture: not read by status" <<<"$out" && grep -q "checked 3 of 5 test clusters, 2 failed" <<<"$out" &&
+    out=$(backstop --dry-run aws) && grep -q "checked 1 of 1 test clusters, 0 failed" <<<"$out"' "$t"
+reset
+up_two_hours
+check "a down that reads its stdin never eats the backstop's list, so the clusters after it are still read and downed" \
+  bash -c 'FAKE_AWS_READS_STDIN=1 "$0" backstop 2>/dev/null && grep -q "clusters resize .*--num-nodes 0" "$FAKE_LOG"' "$t"
+reset
+up_two_hours
+check "a failed down names its cloud and mode for the alert" \
+  bash -c 'out=$(TESTCLUSTERS_DOWN_WAIT=1 FAKE_EC2_AFTER=$(printf "i-0a\trunning\n") "$0" backstop aws 2>&1); rc=$?; ((rc != 0)) &&
+    grep -q "FAILED: aws fixture: down isn.t confirmed, it may still be billing" <<<"$out"' "$t"
 reset
 up_two_hours
 check "backstop leaves a cluster idle less than TESTCLUSTERS_IDLE_MINUTES" \
@@ -536,8 +589,9 @@ reset
 check "the backstop fails a scale whose nodes dont go, as the script has set -e off there" \
   bash -c 'src=$(sed -n "/^down_scaled() {/,/^}/p;/^still_billing() /p" "$0")
     say() { echo "$*" >&2; }; check_login() { :; }; cluster_of() { echo shop; }; kubeconfig() { :; }; settled() { :; }; nodes_gone() { return 1; }
-    show() { echo "ACTIVE 3"; }; scale() { :; }; unstamp() { echo unstamped; }; e2e_wait_until() { shift 2; "$@"; }
-    eval "$src"; mode=fixture cloud=aws np=ng; rc=0; out=$(down_scaled 2>&1) || rc=$?; ((rc != 0)) && ! grep -qE "unstamped|has 0 nodes" <<<"$out"' "$t"
+    instances_gone() { return 1; }; show() { echo "ACTIVE 3"; }; scale() { :; }; unstamp() { echo unstamped; }; e2e_wait_until() { shift 2; "$@"; }
+    eval "$src"; mode=fixture np=ng down_wait=60
+    for cloud in aws gcp; do rc=0; out=$(down_scaled 2>&1) || rc=$?; ((rc != 0)) && grep -q "confirmed off" <<<"$out" && ! grep -qE "unstamped|has 0 nodes" <<<"$out" || exit 1; done' "$t"
 check "auto nodes that cant be listed arent gone" \
   bash -c 'if grep -q "^auto_nodes_gone() {.*}\$" "$0"; then p="/^auto_nodes_gone() /p"; else p="/^auto_nodes_gone() {/,/^}/p"; fi
     src=$(sed -n "$p" "$0"); eval "$src"; kc() { return 1; }; pool=shop; ! auto_nodes_gone' "$t"

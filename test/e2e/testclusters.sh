@@ -32,6 +32,8 @@
 #
 # a test that uses a cluster holds the lock testcluster-<cloud>-<mode> while it runs, with e2e_lock from e2e-lib.sh
 # backstop downs any cluster up past the idle time whose lock no live process holds, the Studio's backstop job runs it every 15 minutes
+# it reads every cluster of the inventory, std, auto and the fixture on azure and the fixture on aws and gcp, and fails when it can't read one,
+# can't confirm one off, or read fewer than all of them, like gcp with no project set, so no cluster is ever skipped quietly
 # and fixture.sh runs it as its last step, it never downs the Azure fixture, which always runs
 #
 # AZURE_CONFIG_DIR defaults to ~/.azure-mfs, the login of the SetDrift subscription setdrift-mfs-sub
@@ -75,6 +77,10 @@ np=""
 # the most nodes the infrastructure repo lets the node group or pool have
 std_max=3
 std_nodes=${FIXTURE_NODES:-${TESTCLUSTERS_STD_NODES:-3}}
+# how long down waits for the nodes of aws or gcp to go, 1800s by default, twice the 15 minutes EKS gives a node group's pods to drain on a scale in
+down_wait=${TESTCLUSTERS_DOWN_WAIT:-1800}
+# the clusters status and the backstop must read, each as cloud:mode
+inventory="azure:std azure:auto azure:fixture aws:fixture gcp:fixture"
 # the cloud of the command
 cloud=azure
 project=""
@@ -384,8 +390,17 @@ nodes_gone() {
   [[ -z $all ]]
 }
 
+# instances_gone takes a cluster and succeeds when no EC2 instance of its node group is pending, running, stopping or stopped
+# shutting-down counts as gone, since EC2 stops billing an instance once it's shutting down, and a failed read is never gone
+instances_gone() {
+  local out
+  out=$(fx_aws ec2 describe-instances --filters "Name=tag:eks:cluster-name,Values=$1" "Name=tag:eks:nodegroup-name,Values=$np" \
+    --query 'Reservations[].Instances[].[InstanceId, State.Name]' --output text 2>/dev/null) || return 1
+  ! awk '$2 != "" && $2 != "shutting-down" && $2 != "terminated" { found = 1 } END { exit !found }' <<<"$out"
+}
+
 # scale takes a cluster and a node count, and sets its node group or pool on aws or gcp to that many nodes
-# gcloud waits for the resize, EKS takes the size at once and nodes_ready or nodes_gone wait for the nodes
+# gcloud waits for the resize, EKS takes the size at once and nodes_ready or instances_gone wait for the nodes
 scale() {
   case $cloud in
     aws) retry aws 300 -- aws_eks update-nodegroup-config --cluster-name "$1" --nodegroup-name "$np" --scaling-config "desiredSize=$2" --output text >/dev/null ;;
@@ -434,8 +449,13 @@ down_scaled() {
     say "scaling $np of $name to 0 nodes"
     scale "$name" 0 || { still_billing "$name"; return 1; }
   fi
-  kubeconfig "$mode" >/dev/null || { still_billing "$name"; return 1; }
-  e2e_wait_until 900 "every node of $name gone" nodes_gone || { still_billing "$name"; return 1; }
+  [[ $down_wait =~ ^[0-9]{1,5}$ ]] || { say "REFUSED: TESTCLUSTERS_DOWN_WAIT is $down_wait, it must be a whole number of seconds"; still_billing "$name"; return 1; }
+  if [[ $cloud == aws ]]; then
+    e2e_wait_until "$down_wait" "every EC2 instance of $np shutting down or gone" instances_gone "$name" || { still_billing "$name"; return 1; }
+  else
+    kubeconfig "$mode" >/dev/null || { still_billing "$name"; return 1; }
+    e2e_wait_until "$down_wait" "every node of $name gone" nodes_gone || { still_billing "$name"; return 1; }
+  fi
   unstamp "$mode"
   say "$name has 0 nodes, its control plane stays on"
 }
@@ -719,8 +739,8 @@ down() {
 }
 
 # status_line takes a mode of the cloud in $cloud and prints its line, for status, or with --tsv its tsv line, none for a missing cluster
-# a tsv line is cloud, mode, up, down, standing or unknown, seconds up (empty when not known) and whether a test holds its lock
-# standing is the Azure fixture, which always runs and which the backstop never downs
+# a tsv line is cloud, mode, up, down, standing, missing or unknown, seconds up (empty when not known) and whether a test holds its lock
+# standing is the Azure fixture, which always runs and which the backstop never downs, missing a cluster that doesnt exist, so it bills nothing
 status_line() {
   local m=$1 tsv=${2:-} name s since="" age="" held=no power=down line cap
   mode=$m
@@ -753,7 +773,8 @@ status_line() {
   lock_held "$m" && held=yes
   [[ -n $since ]] && age=$(($(date +%s) - since))
   if [[ $tsv == --tsv ]]; then
-    [[ $s == "missing missing" ]] || printf '%s\t%s\t%s\t%s\t%s\n' "$cloud" "$m" "$power" "$age" "$held"
+    [[ $s != "missing missing" ]] || power=missing
+    printf '%s\t%s\t%s\t%s\t%s\n' "$cloud" "$m" "$power" "$age" "$held"
     return 0
   fi
   if [[ $power == up ]]; then
@@ -764,16 +785,22 @@ status_line() {
 }
 
 # status prints each cluster's power state and how long its been up, and with --tsv one line per cluster for the backstop
-# a cloud whose login fails gets an unknown line and the others are still read, gcp is left out with a note when no project is set
+# a cloud whose login fails, or whose fixture cant be named, like gcp with no project set, gets an unknown line and the others are still read
 status() {
-  local tsv=${1:-} c m modes
+  local tsv=${1:-} c m modes why
   for c in azure aws gcp; do
-    if ! use_cloud "$c" 2>/dev/null; then
-      [[ $tsv == --tsv ]] || say "$c: left out, $(use_cloud "$c" 2>&1 | sed 's/^==> [0-9:]*  //' | head -1)"
-      continue
-    fi
     modes=fixture
     [[ $c == azure ]] && modes="std auto fixture"
+    if ! use_cloud "$c" 2>/dev/null; then
+      why=$(use_cloud "$c" 2>&1 | sed 's/^==> [0-9:]*  //' | head -1 || true)
+      for m in $modes; do
+        mode=$m
+        if [[ $tsv == --tsv ]]; then printf '%s\t%s\tunknown\t\t%s\n' "$c" "$m" "$(lock_held "$m" && echo yes || echo no)"
+        else echo "$c $m  can't be read, $why"; fi
+      done
+      [[ $tsv != --tsv ]] || say "$c: can't be read, $why" >&2
+      continue
+    fi
     if ! check_login 2>/dev/null; then
       for m in $modes; do
         mode=$m
@@ -792,8 +819,10 @@ status() {
 # a cluster up for a time not known counts as past it, one whose state cant be read is left alone, and the Azure fixture is never downed
 # its run by the Studio's backstop job every 15 minutes, and by fixture.sh right after a run, so a run that crashed leaves no nodes billing
 # a cloud given reads and downs only that cloud's clusters, as fixture.sh does for its own
+# it fails when a cluster of the inventory has no line, so every cluster is read or the run fails, and it ends saying how many it read
+# each failure about a cluster starts FAILED: <cloud> <mode>:, which the Studio's backstop job reads to alert on that cluster
 backstop() {
-  local dry="" only="" arg limit lines c m power age held why fails=0
+  local dry="" only="" arg limit lines c m power age held why fails=0 want="" seen=" " k read_n=0
   for arg in "$@"; do
     case $arg in
       --dry-run) dry=1 ;;
@@ -809,6 +838,7 @@ backstop() {
     [[ -n $c ]] || continue
     [[ $age != - ]] || age=""
     [[ -z $only || $c == "$only" ]] || continue
+    seen="$seen$c:$m "
     case $power in
       up) ;;
       unknown) say "FAILED: $c $m: its state can't be read, left alone, it may be on and billing"; fails=$((fails + 1)); continue ;;
@@ -840,8 +870,17 @@ backstop() {
       down || rc=$?
       e2e_unlock
       exit "$rc"
-    ) || { say "FAILED: down $c $m, it may still be billing"; fails=$((fails + 1)); }
+    ) </dev/null || { say "FAILED: $c $m: down isn't confirmed, it may still be billing"; fails=$((fails + 1)); }
   done <<<"$lines"
+  # every cluster of the inventory must have had a line, one that didnt was never read
+  for k in $inventory; do
+    [[ -z $only || ${k%%:*} == "$only" ]] || continue
+    want="$want$k "
+    if [[ $seen == *" $k "* ]]; then read_n=$((read_n + 1)); continue; fi
+    say "FAILED: ${k%%:*} ${k#*:}: not read by status, it may be on and billing"
+    fails=$((fails + 1))
+  done
+  say "checked $read_n of $(wc -w <<<"$want" | tr -d ' ') test clusters, $fails failed"
   ((fails == 0))
 }
 
