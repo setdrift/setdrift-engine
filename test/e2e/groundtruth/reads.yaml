@@ -61,6 +61,7 @@ reads:
   lb/eks-classless-default:
   - aks/variants/azure-cni-overlay
   - eks/translate/loadBalancer/idleTimeout/sourceDefault
+  - eks/translate/loadBalancer/mutators/service.k8s.aws/nlb
   - handler//Service
   - keys/eks/load-balancer-class/k8s.aws
   lb/eks-foreign-azure-key:

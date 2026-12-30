@@ -271,7 +271,6 @@ pending:
   - {name: "eks/translate/loadBalancer/held/service.beta.kubernetes.io/aws-load-balancer-subnets", phase: "1"}
   - {name: "eks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout", phase: "1"}
   - {name: "eks/translate/loadBalancer/mutators/eks.amazonaws.com/nlb", phase: "1"}
-  - {name: "eks/translate/loadBalancer/mutators/service.k8s.aws/nlb", phase: "1"}
   - {name: "eks/translate/loadBalancer/tls/certificate", phase: "1"}
   - {name: "eks/translate/loadBalancer/tls/ports", phase: "1"}
   - {name: "eks/translate/loadBalancer/types/values/0", phase: "1"}
