@@ -86,6 +86,8 @@ type PlatformEdit struct {
 	Platform string
 	// Changers are the field managers that changed it
 	Changers []string
+	// Unknown are the changers whose change cant be told from the platform's own write, held back whatever its age, the rule that found them adds the finding saying why
+	Unknown []string
 }
 
 // OwnerStatus says what happened to a controller owner that is not in the collected objects
@@ -285,16 +287,16 @@ func CaptureTime(ctx context.Context) (time.Time, bool) {
 // serverTimeKey is the context key the API server's time is stored under
 type serverTimeKey struct{}
 
-// WithServerTime takes a context and the API server's time during the capture, from its responses' Date header, and gives back a context carrying it
-// a stage comparing the server's own timestamps, like managedFields write times, compares them with it rather than with this machine's clock, which can be off
+// WithServerTime takes a context of a capture read from a cluster and the API server's time at its end, from its responses' Date header, zero when it gave none, and gives back a context carrying it
+// a stage comparing the server's own timestamps, like managedFields write times, compares them with it rather than with this machine's clock alone, which can be off
 func WithServerTime(ctx context.Context, t time.Time) context.Context {
 	return context.WithValue(ctx, serverTimeKey{}, t)
 }
 
-// ServerTime takes a context and gives back the time WithServerTime set, and false when none was set or it is zero
+// ServerTime takes a context and gives back the time WithServerTime set, zero when the server gave none, and whether it was set, meaning the capture was read from a cluster
 func ServerTime(ctx context.Context) (time.Time, bool) {
 	t, ok := ctx.Value(serverTimeKey{}).(time.Time)
-	return t, ok && !t.IsZero()
+	return t, ok
 }
 
 // readScopeKey is the context key the read scope is stored under, its own type so no other package's key can collide with it

@@ -25,8 +25,10 @@ type Result struct {
 	Findings []*snapshotv1alpha1.Finding
 	// the server's kubernetes version, empty for directories
 	KubernetesVersion string
-	// ServerTime is the API server's time from its responses, zero for directories or when no response gave one
+	// ServerTime is the API server's time from its responses' Date header, read after the lists, zero for directories or when the server gave none
 	ServerTime time.Time
+	// Live tells that the objects were read from a cluster, not a directory, so the server's time, or that it wasnt read, is what ages are measured to
+	Live bool
 	// Scope is what was read, the full cluster or which namespaces, and which ones the credentials couldnt read
 	Scope *snapshotv1alpha1.ReadScope
 }

@@ -97,8 +97,8 @@ func (p *Pipeline) Run(ctx context.Context, meta snapshot.Meta) (*snapshotv1alph
 		return nil, fmt.Errorf("collect: %w", err)
 	}
 
-	// invoking resource.WithServerTime to carry the API server's time, when the collector read it, its defined in pkg/resource/resource.go
-	if !res.ServerTime.IsZero() {
+	// checking if the objects were read from a cluster, if so invoking resource.WithServerTime to carry the API server's time, zero when it gave none, its defined in pkg/resource/resource.go
+	if res.Live {
 		ctx = resource.WithServerTime(ctx, res.ServerTime)
 	}
 	objs := res.Objects
