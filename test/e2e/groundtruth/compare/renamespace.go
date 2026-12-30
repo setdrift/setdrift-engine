@@ -16,7 +16,7 @@ const RunLabel = "setdrift.io/e2e-run"
 
 // NamespacedKinds are the kinds a case may apply, each namespaced, so deleting the run's namespaces deletes everything a run made
 // a kind not listed is refused, a cluster-scoped object would outlive the run and could change what the fixture runs
-// a claim is listed, but only one nothing mounts, see checkUnmounted, so its class never makes a disk, which waits for a Pod, and run.sh refuses a claim whose class binds at once,
+// a claim is listed, but only one nothing of the manifest mounts, see checkUnmounted, so its class makes no disk but for the storage-provision probe's, and run.sh refuses a claim whose class binds at once,
 // a StatefulSet isnt listed, its claim templates are mounted
 var NamespacedKinds = map[string]bool{
 	"PersistentVolumeClaim": true,
@@ -52,7 +52,9 @@ func checkSweepable(o map[string]any) error {
 // podKinds are the kinds holding a Pod spec, where at spec or spec.template.spec
 var podKinds = map[string]bool{"Pod": true, "Deployment": true, "DaemonSet": true, "Job": true}
 
-// checkUnmounted takes an object and refuses a Pod spec mounting a claim, a mounted claim's class makes a disk the sweep would have to find
+// checkUnmounted takes an object of a case's manifest or a translated overlay and refuses a Pod spec mounting a claim, a mounted claim's class makes a disk
+// the only Pod that mounts a claim is the storage-provision probe's consumer, which the runner applies itself in lib/probe-azure.sh, never through a manifest or an overlay,
+// so a manifest that copies its labels or name is still refused here
 func checkUnmounted(o map[string]any) error {
 	kind, _ := o["kind"].(string)
 	if !podKinds[kind] {
@@ -161,6 +163,10 @@ func Renamespace(stream []byte, from, to, run string) ([]byte, error) {
 		// a class that binds at once would make its claims' disks, a case's claims have no Pod, so only one that waits for a consumer makes none
 		if o["volumeBindingMode"] != "WaitForFirstConsumer" {
 			return nil, fmt.Errorf("StorageClass %s binds %v, not WaitForFirstConsumer, so its claims would make disks, which no case does", name, orImmediate(o["volumeBindingMode"]))
+		}
+		// a class that keeps its disks would leave the storage-provision probe's disk behind once its claim goes, the API server's default, unset, is Delete
+		if rp, set := o["reclaimPolicy"]; set && rp != "Delete" {
+			return nil, fmt.Errorf("StorageClass %s reclaims %v, not Delete, so a disk made for its claims would outlive the run", name, rp)
 		}
 		classes[name] = RunClass(to, name)
 		md["name"] = classes[name]

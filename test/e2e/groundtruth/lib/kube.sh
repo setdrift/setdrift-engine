@@ -56,7 +56,7 @@ gt_apply() {
 
 # gt_claims_wait takes a kubeconfig, a namespace and a manifest, and refuses it when a claim of it would get a class that makes its disk at once
 # a server-side dry-run gives each claim the class the cluster would, the default one for a claim naming none, and each such class of the cluster
-# must wait for a consumer, which no case has, so no case's claim ever makes a disk, a class of the run, sd-gt-<run>-, gt renamespace checked already,
+# must wait for a consumer, which no case's manifest has, so a claim makes a disk only for the storage-provision probe's own Pod, a class of the run, sd-gt-<run>-, gt renamespace checked already,
 # and a class the cluster hasnt leaves the claim Pending
 gt_claims_wait() {
   local kubeconfig=$1 ns=$2 file=$3 out classes names n mode
@@ -190,7 +190,7 @@ probe_components() {
 # probe_storage_class takes a kubeconfig, namespace and a claim, and prints the claim, the cluster's StorageClasses, and a claim naming no class
 # as a server-side dry-run gives it back, with the class the DefaultStorageClass admission named, nothing of the dry-run is stored
 # the claim is one nothing mounts, so its class never makes a disk, and a server-side dry-run of a class checks its schema only, never its parameters,
-# which the disk-baseline probe checks by making the disk
+# so its fact says dry-run, not built live, the storage-provision probe on setdrift-fixture is the one that has the driver build a disk
 probe_storage_class() {
   local kubeconfig=$1 ns=$2 object=$3 claim classes admitted
   claim=$(gt_object_json "$kubeconfig" "$ns" "$object") || return 1
@@ -200,33 +200,6 @@ probe_storage_class() {
       "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Gi"}}}}') || return 1
   jq -cn --argjson claim "$claim" --argjson classes "$classes" --argjson admitted "$admitted" '{claim: $claim, storageclasses: $classes, admitted: $admitted}' ||
     { say "couldnt read the claim, the classes or the dry-run's answer"; return 1; }
-}
-
-# gt_claim_class takes a kubeconfig, namespace and a claim, and prints {claim, class, gib}, the claim, the StorageClass it names as the cluster has it,
-# null when it names none or the cluster has no class by the name, and the GiB it asks for, failing on a size that isnt a whole number of Gi
-gt_claim_class() {
-  local claim classes
-  claim=$(gt_object_json "$1" "$2" "$3") || return 1
-  classes=$(gt_read "the cluster's StorageClasses" kubectl --kubeconfig "$1" --request-timeout=60s get storageclass -o json) || return 1
-  jq -ce --argjson c "$classes" '(.spec.storageClassName // "") as $n | (.spec.resources.requests.storage // "") as $s
-    | select($s | test("^[1-9][0-9]*Gi$")) | {claim: ., class: ([$c.items[] | select(.metadata.name == $n)][0] // null), gib: ($s | rtrimstr("Gi") | tonumber)}' <<<"$claim" ||
-    { say "couldnt read the claim's class and size, a size of whole Gi, from $3 in $2"; return 1; }
-}
-
-# gt_class_param takes {claim, class} as gt_claim_class prints it, a parameter's name and its default, and prints the class's value, matched without regard to case
-# as the CSI drivers read them, or the default when the class sets none
-gt_class_param() {
-  jq -r --arg k "$2" --arg d "$3" '[(.class.parameters // {}) | to_entries[] | select((.key | ascii_downcase) == ($k | ascii_downcase)) | .value][0] // $d' <<<"$1"
-}
-
-# gt_disk_once takes the disk's size, type, the namespace it is named or tagged for and where it goes, and says what the disk-baseline probe makes
-# and what it costs, before it makes it, it fails when the probe made a disk for the namespace already, gt_probe calls a probe again until it prints a fact,
-# and a probe that failed after its make tries no second one, so a case makes one disk at most
-gt_disk_once() {
-  local mark=$gt_work/disk-made-$3
-  [[ ! -e $mark ]] || { say "the disk-baseline probe made its one disk for $3 already, it makes no second"; return 1; }
-  : >"$mark" || return 1
-  say "the disk-baseline probe makes one $1 GiB $2 disk for $3, $4, never attached, and deletes it at once, estimated under \$0.01"
 }
 
 # gt_classes_delete takes a kubeconfig and a namespace of the run, or none for the whole run, and deletes the StorageClasses the run applied for it,

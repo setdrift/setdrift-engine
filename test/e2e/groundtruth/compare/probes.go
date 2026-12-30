@@ -12,8 +12,10 @@ type Probe struct {
 	Class string
 	// AfterExport says the probe changes what it reads, like a delete, so on the source it runs after the export
 	AfterExport bool
-	// CostUSD is what one call of the probe bills at most, for what it makes and deletes itself, like a throwaway disk, zero for a read
+	// CostUSD is what one call of the probe bills at most, for what it has the cluster build and the runner deletes, like a disk, zero for a read
 	CostUSD float64
+	// Provisions says the probe has the cluster build what it reads, so it runs only where its teardown and sweep reach, see the storage-provision probe
+	Provisions bool
 }
 
 // Probes are the probes a case can name, by name, each one is a function probe_<name> with dashes as underscores in every lib/probe-<cloud>.sh
@@ -37,11 +39,13 @@ var Probes = map[string]Probe{
 	// the load balancer controller running in the cluster and its version, read from its Deployment's image
 	"components": {Fields: []string{"lbc", "lbc_version"}, Class: "pod"},
 	// the StorageClass a claim of the case got and its fields as the cluster has them, the classes the cluster marks default,
-	// and the class the API server's DefaultStorageClass admission gives a claim naming none, by a server-side dry-run, nothing is built for a claim no Pod mounts
-	"storage-class": {Fields: []string{"claim_class", "claim_phase", "class_exists", "provisioner", "parameters", "disk_type", "binding_mode", "default_classes", "admitted_class"}, Class: "claim"},
-	// the IOPS and throughput the cloud gives a disk of the type the claim's class makes with none set, read from one throwaway disk the probe makes
-	// at the claim's size, never attached, and deletes at once through a guard, a disk of a few GiB for a minute or two bills well under a cent
-	"disk-baseline": {Fields: []string{"claim_class", "disk_type", "iops", "throughput"}, Class: "claim", CostUSD: 0.01},
+	// and the class the API server's DefaultStorageClass admission gives a claim naming none, by a server-side dry-run, nothing is built for a claim no Pod mounts,
+	// so its proof is dry-run: a class's dry-run checks its schema only, never what the driver makes of its parameters
+	"storage-class": {Fields: []string{"claim_class", "claim_phase", "class_exists", "provisioner", "parameters", "disk_type", "binding_mode", "default_classes", "admitted_class", "proof"}, Class: "claim"},
+	// the disk the fixture's own CSI driver made for a claim of the run's translated class, once the runner's consumer Pod mounts it, read back read-only from Azure,
+	// its SKU, IOPS, MB/s and zones, the claim's and the Pod's phase, the volume's driver, caching and reclaim policy, and after the teardown whether the disk is gone,
+	// on setdrift-fixture only, a 4 GiB Premium SSD v2 disk for a few minutes bills well under a cent
+	"storage-provision": {Fields: []string{"claim_class", "claim_phase", "pod_phase", "driver", "disk_type", "iops", "throughput", "caching", "zones", "node_zone", "reclaim_policy", "disk_after_delete", "proof"}, Class: "volume", CostUSD: 0.01, Provisions: true},
 }
 
 // Deadlines are how long a probe of each class waits for the cloud to build what it reads, from design.md
@@ -50,8 +54,10 @@ var Deadlines = map[string]time.Duration{
 	"service-lb": 10 * time.Minute,
 	"ingress":    15 * time.Minute,
 	"claim":      5 * time.Minute,
-	"pod":        5 * time.Minute,
-	"snapshot":   10 * time.Minute,
+	// a claim a Pod mounts, provisioned, attached and the Pod started, on a node the autoscaler may have to add
+	"volume":   10 * time.Minute,
+	"pod":      5 * time.Minute,
+	"snapshot": 10 * time.Minute,
 }
 
 // DeleteDeadlines are how long cleanup waits for each kind of cloud resource to go, past it the run stops for the owner with the delete command

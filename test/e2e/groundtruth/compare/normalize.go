@@ -140,8 +140,8 @@ func Normalize(f Fact) (map[string]string, error) {
 		return normalizeComponents(f)
 	case "storage-class":
 		return normalizeStorageClass(f)
-	case "disk-baseline":
-		return normalizeDiskBaseline(f)
+	case "storage-provision":
+		return normalizeStorageProvision(f)
 	}
 	return nil, fmt.Errorf("probe %q has no normalizer", f.Probe)
 }
@@ -948,7 +948,9 @@ func normalizeStorageClass(f Fact) (map[string]string, error) {
 		return nil, err
 	}
 	out := map[string]string{"claim_class": className(c, classes.Items...), "claim_phase": c.Status.Phase, "class_exists": "false",
-		"provisioner": "none", "parameters": "none", "disk_type": "none", "binding_mode": "none", "default_classes": "none", "admitted_class": "none"}
+		"provisioner": "none", "parameters": "none", "disk_type": "none", "binding_mode": "none", "default_classes": "none", "admitted_class": "none",
+		// nothing is built for a claim no Pod mounts, so what the class says is checked by kubectl and a server-side dry-run only
+		"proof": ProofDryRun}
 	if out["claim_phase"] == "" {
 		return nil, errors.New("the claim has no phase")
 	}
@@ -988,7 +990,7 @@ func normalizeStorageClass(f Fact) (map[string]string, error) {
 	return out, nil
 }
 
-// number takes a JSON value, a number or a string of one, as gcloud prints an int64, and gives it back as a string, none when its null or missing
+// number takes a JSON value, a number or a string of one, and gives it back as a string, none when its null or missing
 func number(b json.RawMessage) (string, error) {
 	if len(b) == 0 || string(b) == "null" {
 		return "none", nil
@@ -1004,58 +1006,92 @@ func number(b json.RawMessage) (string, error) {
 	return n.String(), nil
 }
 
-// normalizeDiskBaseline takes a fact about a throwaway disk the claim's class would make and gives back the class, the disk's type,
-// and the IOPS and throughput, in MB/s, the cloud gave it, each as the cloud's API names it
-func normalizeDiskBaseline(f Fact) (map[string]string, error) {
+// the proof a storage fact says it rests on, printed in results.tsv with the fact
+const (
+	// ProofDryRun is a fact read with kubectl get and a server-side dry-run, nothing built
+	ProofDryRun = "checked by dry-run, not built live"
+	// ProofProvisioned is a fact read from a disk the cluster's own CSI driver built
+	ProofProvisioned = "provisioned"
+)
+
+// normalizeStorageProvision takes a fact about a claim the runner's consumer Pod mounted and the disk the CSI driver made for it,
+// and gives back the claim's class and phase, the Pod's phase, the volume's driver, caching and reclaim policy, the disk's SKU, IOPS, MB/s and zones as Azure shows them,
+// the zone of the Pod's node, and whether the disk was gone after the teardown, none for a value that isnt there
+func normalizeStorageProvision(f Fact) (map[string]string, error) {
+	if f.Cloud != "azure" {
+		return nil, fmt.Errorf("the storage-provision probe reads Azure disks only, not %s", f.Cloud)
+	}
 	var c claim
-	if err := decode(f, "claim", &c); err != nil {
-		return nil, err
-	}
 	var sc storageClass
-	if err := decode(f, "class", &sc); err != nil {
-		return nil, err
+	var pod struct {
+		Status struct {
+			Phase string `json:"phase"`
+		} `json:"status"`
 	}
-	var d map[string]json.RawMessage
-	if err := decode(f, "disk", &d); err != nil {
-		return nil, err
+	var pv struct {
+		Spec struct {
+			CSI struct {
+				Driver           string            `json:"driver"`
+				VolumeAttributes map[string]string `json:"volumeAttributes"`
+			} `json:"csi"`
+			ReclaimPolicy string `json:"persistentVolumeReclaimPolicy"`
+		} `json:"spec"`
 	}
-	var typ string
-	var iops, mbps json.RawMessage
-	switch f.Cloud {
-	case "aws":
-		if err := json.Unmarshal(d["VolumeType"], &typ); err != nil {
-			return nil, fmt.Errorf("VolumeType: %w", err)
-		}
-		iops, mbps = d["Iops"], d["Throughput"]
-	case "azure":
-		var sku struct {
+	var node struct {
+		Metadata struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"metadata"`
+	}
+	var disk struct {
+		Sku struct {
 			Name string `json:"name"`
-		}
-		if err := json.Unmarshal(d["sku"], &sku); err != nil {
-			return nil, fmt.Errorf("sku: %w", err)
-		}
-		typ, iops, mbps = sku.Name, d["diskIopsReadWrite"], d["diskMBpsReadWrite"]
-	case "gcp":
-		if err := json.Unmarshal(d["type"], &typ); err != nil {
-			return nil, fmt.Errorf("type: %w", err)
-		}
-		typ = typ[strings.LastIndex(typ, "/")+1:]
-		iops, mbps = d["provisionedIops"], d["provisionedThroughput"]
-	default:
-		return nil, fmt.Errorf("cloud %q", f.Cloud)
+		} `json:"sku"`
+		IOPS  json.RawMessage `json:"diskIopsReadWrite"`
+		MBps  json.RawMessage `json:"diskMBpsReadWrite"`
+		Zones []string        `json:"zones"`
 	}
-	if typ == "" {
-		return nil, errors.New("the disk has no type")
+	var td struct {
+		DiskAfterDelete string `json:"disk_after_delete"`
 	}
-	out := map[string]string{"claim_class": className(c, sc), "disk_type": typ}
+	for k, v := range map[string]any{"claim": &c, "class": &sc, "pod": &pod, "pv": &pv, "node": &node, "disk": &disk, "teardown": &td} {
+		if err := decode(f, k, v); err != nil {
+			return nil, err
+		}
+	}
+	if disk.Sku.Name == "" {
+		return nil, errors.New("the disk has no SKU")
+	}
+	out := map[string]string{"claim_class": className(c, sc), "claim_phase": noneIfEmpty(c.Status.Phase), "pod_phase": noneIfEmpty(pod.Status.Phase),
+		"driver": noneIfEmpty(pv.Spec.CSI.Driver), "disk_type": disk.Sku.Name, "caching": "none", "zones": "none",
+		"node_zone": noneIfEmpty(node.Metadata.Labels["topology.kubernetes.io/zone"]), "reclaim_policy": noneIfEmpty(pv.Spec.ReclaimPolicy),
+		"disk_after_delete": noneIfEmpty(td.DiskAfterDelete), "proof": ProofProvisioned}
+	// the driver keeps the class's parameters on the volume, matched without regard to case as it reads them
+	for k, v := range pv.Spec.CSI.VolumeAttributes {
+		if strings.EqualFold(k, "cachingMode") {
+			out["caching"] = v
+		}
+	}
+	if len(disk.Zones) > 0 {
+		z := slices.Clone(disk.Zones)
+		slices.Sort(z)
+		out["zones"] = strings.Join(z, ",")
+	}
 	var err error
-	if out["iops"], err = number(iops); err != nil {
+	if out["iops"], err = number(disk.IOPS); err != nil {
 		return nil, fmt.Errorf("iops: %w", err)
 	}
-	if out["throughput"], err = number(mbps); err != nil {
+	if out["throughput"], err = number(disk.MBps); err != nil {
 		return nil, fmt.Errorf("throughput: %w", err)
 	}
 	return out, nil
+}
+
+// noneIfEmpty gives back a value read from the cluster or the cloud, none when theres none
+func noneIfEmpty(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
 }
 
 // Copyright The SetDrift Authors

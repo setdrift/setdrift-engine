@@ -242,7 +242,6 @@ pending:
   - {name: "eks/markers/storageProvisioners", phase: "2"}
   - {name: "eks/ownConfigMaps/coredns", phase: "8"}
   - {name: "eks/translate/builtinClasses/gp2", phase: "2"}
-  - {name: "eks/translate/builtinClasses/gp3", phase: "2"}
   - {name: "eks/translate/createCommand", phase: "8"}
   - {name: "eks/translate/defaultClass/tier", phase: "2"}
   - {name: "eks/translate/diskCache", phase: "2"}
@@ -294,7 +293,6 @@ pending:
   - {name: "eks/translate/oidcIssuerCommand", phase: "3"}
   - {name: "eks/translate/snapshotDriver", phase: "2"}
   - {name: "eks/translate/storage/extreme", phase: "2"}
-  - {name: "eks/translate/storage/general-ssd", phase: "2"}
   - {name: "eks/translate/storage/hdd", phase: "2"}
   - {name: "eks/translate/storage/premium-ssd", phase: "2"}
   - {name: "eks/translate/storage/shared-file", phase: "2"}
@@ -1587,8 +1585,11 @@ pending:
 # asked only for a StorageClass in the export, and run.sh exports the case's namespace, which holds no cluster-scoped class
   - {name: "decision/builtin-class", phase: "2"}
 # attaches on qualifying nodes, a Premium SSD v2 or Hyperdisk disk that a Pod mounts needs a node of the right zone or machine series,
-# which bills dollars an hour per node, and the cases mount nothing, so it waits for the owner's OK on that cost
+# which bills dollars an hour per node, and the storage-provision probe mounts a claim only on the fixture's own nodes, so it waits for the owner's OK on that cost
   - {name: "decision/storage-tier", phase: "2"}
+# proved only by a claim provisioned on EKS, which runs with a release run when the EKS fixture is up, the storage cases on EKS are checked by dry-run, not built live, and source-floor, which reads them, has no case until then
+  - {name: "eks/translate/defaultClass/performance/baseIOPS", phase: "2"}
+  - {name: "eks/translate/defaultClass/performance/baseThroughput", phase: "2"}
 # pd-balanced, GKE's default class's disk, takes its IOPS and throughput from the VM it attaches to, a disk that isnt attached shows none
   - {name: "gke/translate/defaultClass/performance/baseIOPS", phase: "2"}
   - {name: "gke/translate/defaultClass/performance/baseThroughput", phase: "2"}

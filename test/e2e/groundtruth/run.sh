@@ -411,6 +411,9 @@ gt_case_body() {
   args=$(jq -c '.args // []' <<<"$item")
   efile=$(jq -r '.exportFile // ""' <<<"$item")
   results=$dir/results.jsonl
+  # the case's start, which the diagnostics read the CSI driver's logs from
+  local started
+  started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   say "case $id on $cloud $cluster, in $ns"
   kc=$(gt_kubeconfig "$cloud" "$cluster")
   # the cluster-platform probe of a per-run cluster reads that cluster by its name
@@ -464,6 +467,12 @@ gt_case_body() {
       gt_error_fact "$tfact" "$id" target "$key" "$tcloud" "$tprobe" "applying the translation failed, see $dir/apply.log"
     else
       gt_probe "$tcloud" "$tprobe" "$tkc" "$tns" "$object" "$tdl" "$tfact" "$id" target "$key" "$manifest" || true
+      # the storage-provision probe had the fixture build a disk, so before the judge its diagnostics are kept, the Pod and the claim deleted,
+      # and the disk read again, its teardown written into the fact, see gt_az_provision_end in lib/probe-azure.sh
+      if [[ $tprobe == storage-provision ]]; then
+        gt_az_provision_end "$tkc" "$tns" "$object" "$started" "$tfact" "$tfact.diagnostics" >>"$dir/apply.log" 2>&1 ||
+          say "FAILED: the teardown of $object in $tns, see $tfact.diagnostics and $dir/apply.log"
+      fi
     fi
     local readme=""
     [[ -f $tdir/README.md ]] && readme=$tdir/README.md

@@ -213,7 +213,7 @@ func Estimate(plan []PlanItem) map[string]float64 {
 		// the source stands for its own provisioning, the export, every target run and the teardown
 		caseMin := minutes.up + minutes.export + float64(len(it.Runs))*minutes.up + minutes.teardown
 		out[it.Cloud] += costs.lb[it.Cloud] * caseMin / 60
-		// a probe that makes something of its own, like the disk-baseline probe's throwaway disk, bills each call on the side it runs
+		// a probe that has the cluster build something, like the storage-provision probe's disk, bills each call on the side it runs
 		out[it.Cloud] += Probes[it.Probe].CostUSD
 		for i, r := range it.Runs {
 			tc := TargetCloud(r.Target)

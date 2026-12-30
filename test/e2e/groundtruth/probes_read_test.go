@@ -32,21 +32,30 @@ if [[ $(wc -l <"$FAKE_LOG") -eq ${BREAK_AT:-0} ]]; then
 fi
 lb=arn:aws:elasticloadbalancing:us-east-2:111122223333:loadbalancer/net/shop/1
 sa=https://www.googleapis.com/compute/v1/projects/shop/regions/us-central1/serviceAttachments/shop
-disk=/subscriptions/0000-1111/resourceGroups/setdrift-e2e-testing-rg/providers/Microsoft.Compute/disks/sd-gt-r1-shop
+disk=/subscriptions/0000-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-1
 case $args in
-  *"get persistentvolumeclaim/shop -o json"*) echo "{\"spec\":{\"storageClassName\":\"$FAKE_CLASS\",\"resources\":{\"requests\":{\"storage\":\"4Gi\"}}},\"status\":{\"phase\":\"Pending\"}}" ;;
+  *"-o jsonpath={.spec.volumeName}"*) echo pvc-1 ;;
+  *"-o jsonpath={.spec.nodeName}"*) echo aks-system-0 ;;
+  *"-o jsonpath={.spec.csi.volumeHandle}"*) echo "${FAKE_HANDLE:-$disk}" ;;
+  *"get persistentvolumeclaim/shop -o json"*) echo "{\"spec\":{\"storageClassName\":\"$FAKE_CLASS\",\"volumeName\":\"pvc-1\",\"resources\":{\"requests\":{\"storage\":\"4Gi\"}}},\"status\":{\"phase\":\"${FAKE_PHASE:-Pending}\"}}" ;;
   *"get storageclass -o json"*) echo '{"items":[{"metadata":{"name":"shop-aws"},"provisioner":"ebs.csi.aws.com","parameters":{"type":"gp3","iops":"4000"}},
     {"metadata":{"name":"shop-azure"},"provisioner":"disk.csi.azure.com","parameters":{"skuName":"PremiumV2_LRS","DiskIOPSReadWrite":"3000"}},
     {"metadata":{"name":"shop-gcp"},"provisioner":"pd.csi.storage.gke.io","parameters":{"type":"hyperdisk-balanced"}}]}' ;;
+  *"get storageclass sd-gt-r1-shop-gp3 -o json"*) if [[ -n ${FAKE_CLASS_JSON:-} ]]; then echo "$FAKE_CLASS_JSON"; else echo '{"metadata":{"name":"sd-gt-r1-shop-gp3","labels":{"setdrift.io/e2e-namespace":"sd-gt-r1-shop"}},"provisioner":"disk.csi.azure.com",
+    "parameters":{"skuName":"PremiumV2_LRS"},"reclaimPolicy":"Delete","volumeBindingMode":"WaitForFirstConsumer"}'; fi ;;
   *"create --dry-run=server -o json"*) echo '{"spec":{"storageClassName":"managed-csi"}}' ;;
-  *describe-availability-zones*) echo '{"AvailabilityZones":[{"ZoneName":"us-east-2a"}]}' ;;
-  *create-volume*) echo '{"VolumeId":"vol-1"}' ;;
-  *"describe-volumes --volume-ids"*) echo '{"Volumes":[{"VolumeId":"vol-1","State":"available","VolumeType":"gp3","Iops":4000,"Throughput":125}]}' ;;
-  *"describe-volumes --filters"*) if [[ -n ${FAKE_VOLUMES:-} ]]; then echo "$FAKE_VOLUMES"; else echo '{"Volumes":[{"VolumeId":"vol-1","Tags":[{"Key":"setdrift.io/e2e-namespace","Value":"sd-gt-r1-shop"}],"Attachments":[]}]}'; fi ;;
-  *"--query location"*) echo '"eastus"' ;;
-  *"disk show"*) echo "{\"id\":\"$disk\",\"sku\":{\"name\":\"PremiumV2_LRS\"},\"diskIopsReadWrite\":3000,\"diskMBpsReadWrite\":125,\"tags\":{\"setdrift.io-e2e-run\":\"r1\"},\"diskState\":\"Unattached\"}" ;;
-  *"disks describe"*) echo '{"type":"https://www.googleapis.com/compute/v1/projects/shop/zones/us-central1-a/diskTypes/hyperdisk-balanced","provisionedIops":"3000","provisionedThroughput":"140"}' ;;
-  *"disks list"*) if [[ -n ${FAKE_DISKS:-} ]]; then echo "$FAKE_DISKS"; else echo '[{"name":"sd-gt-r1-shop","description":"{\"setdrift.io/e2e-namespace\":\"sd-gt-r1-shop\"}"}]'; fi ;;
+  *"apply -f -"*) ;;
+  *"get pod/sd-gt-consumer -o json"*) echo '{"spec":{"nodeName":"aks-system-0"},"status":{"phase":"Running"}}' ;;
+  *"get pv pvc-1 -o json"*) echo "{\"spec\":{\"csi\":{\"driver\":\"disk.csi.azure.com\",\"volumeHandle\":\"${FAKE_HANDLE:-$disk}\"},\"persistentVolumeReclaimPolicy\":\"Delete\"}}" ;;
+  *"get node aks-system-0 -o json"*) echo '{"metadata":{"labels":{"topology.kubernetes.io/zone":"0"}}}' ;;
+  *"disk show --ids"*)
+    case ${FAKE_DISK:-there} in
+      gone) echo "ERROR: (ResourceNotFound) The Resource 'Microsoft.Compute/disks/pvc-1' under resource group 'MC_shop' was not found." >&2; exit 3 ;;
+      broken) echo "ERROR: The client does not have authorization" >&2; exit 1 ;;
+      # a made-up subscription id, put together here so no scanner takes it for a real one, which the diagnostics must redact
+      *) echo "{\"id\":\"/subscriptions/$(printf '%s-%s' 0a1b2c3d-0000-1111-2222 333344445555)/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-1\",\"sku\":{\"name\":\"PremiumV2_LRS\"},\"diskIopsReadWrite\":3000,\"diskMBpsReadWrite\":125}" ;;
+    esac
+    ;;
   *" version -o json"*) echo '{"serverVersion":{"gitVersion":"v1.33.0"}}' ;;
   *"get deploy -A"*) echo '{"items":[{"spec":{"template":{"spec":{"containers":[{"image":"eks/aws-load-balancer-controller:v3.8.0"}]}}}}]}' ;;
   *"get nodes"*) echo '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}' ;;
@@ -111,11 +120,12 @@ gt_work=` + dir + `
 // and answering what isnt JSON, one call at a time
 func TestEveryFailedReadFailsItsProbe(t *testing.T) {
 	probes := []string{"probe_lb_exposure", "probe_idle_timeout", "probe_private_link", "probe_ingress_exposure", "probe_cluster_platform",
-		"probe_ingress_class", "probe_components", "probe_finalizer", "probe_kind_served", "probe_storage_class", "probe_disk_baseline", "gt_versions"}
+		"probe_ingress_class", "probe_components", "probe_finalizer", "probe_kind_served", "probe_storage_class", "probe_storage_provision", "gt_versions"}
 	for cloud, caps := range map[string]string{"aws": "gt_aws_caps", "azure": "gt_azure_caps", "gcp": "gt_gcp_caps"} {
 		for _, fn := range append(probes, caps) {
 			// gt_azure_caps reads nothing
-			if fn == "gt_azure_caps" {
+			// the storage-provision probe runs on setdrift-fixture only, see checkProvisions in compare/case.go
+			if fn == "gt_azure_caps" || (fn == "probe_storage_provision" && cloud != "azure") {
 				continue
 			}
 			t.Run(cloud+"/"+fn, func(t *testing.T) {
@@ -125,15 +135,18 @@ func TestEveryFailedReadFailsItsProbe(t *testing.T) {
 					object = "ingress/shop"
 				}
 				ns := "ns"
-				if fn == "probe_storage_class" || fn == "probe_disk_baseline" {
+				env := []string{"FAKE_CLASS=shop-" + cloud}
+				if fn == "probe_storage_class" || fn == "probe_storage_provision" {
 					object, ns = "persistentvolumeclaim/shop", "sd-gt-r1-shop"
+				}
+				if fn == "probe_storage_provision" {
+					env = []string{"FAKE_CLASS=sd-gt-r1-shop-gp3", "FAKE_PHASE=Bound"}
 				}
 				body := `gt_run=r1
 ` + fn + ` "$gt_work/kc" ` + ns + ` ` + object + ` m.yaml`
 				if fn == "gt_gcp_caps" {
 					body = fn
 				}
-				env := []string{"FAKE_CLASS=shop-" + cloud}
 				out, errOut, ok, calls := fakeRun(t, cloud, body, env...)
 				if !ok || !json.Valid([]byte(out)) {
 					t.Fatalf("%s %s with every read working: ok %v, %q, %s", cloud, fn, ok, out, errOut)
@@ -163,49 +176,88 @@ func readsAnswer(fn, call, how string) bool {
 	if fn == "probe_finalizer" {
 		return !strings.Contains(call, " patch ") && (how == "fail" || how == "partial" || strings.Contains(call, " version ") || strings.Contains(call, "get deploy"))
 	}
-	// a make or delete whose output is dropped has only its exit to answer with
-	for _, w := range []string{"disk create", "disks create", "disk delete", "disks delete", "delete-volume"} {
-		if strings.Contains(call, w) {
-			return how == "fail" || how == "partial"
-		}
+	// an apply whose output is dropped has only its exit to answer with
+	if strings.Contains(call, "apply -f -") {
+		return how == "fail" || how == "partial"
 	}
 	// a dry-run that succeeds is the answer, whatever it prints, but for the class it admitted a claim with, which the probe reads
 	return how == "fail" || how == "partial" || !strings.Contains(call, "--dry-run=server") || fn == "probe_storage_class"
 }
 
-// check the AWS and GCP deletes of the disk-baseline probe's throwaway disk refuse one that isnt the run's or is attached, and delete nothing then
-func TestDiskDeleteGuards(t *testing.T) {
-	vol := func(ns, attached string) string {
-		return `{"Volumes":[{"VolumeId":"vol-1","Tags":[{"Key":"setdrift.io/e2e-namespace","Value":"` + ns + `"}],"Attachments":[` + attached + `]}]}`
-	}
-	disk := func(desc, users string) string {
-		b, _ := json.Marshal([]map[string]any{{"name": "sd-gt-r1-shop", "description": desc, "users": json.RawMessage(users)}})
-		return string(b)
-	}
+// check the storage-provision probe applies its consumer Pod only for a claim of the run's own translated Azure Disk class that waits and deletes,
+// and reads only a disk of the fixture's node resource group
+func TestStorageProvisionRefuses(t *testing.T) {
+	good := `{"metadata":{"name":"sd-gt-r1-shop-gp3","labels":{"setdrift.io/e2e-namespace":"sd-gt-r1-shop"}},"provisioner":"disk.csi.azure.com","reclaimPolicy":"Delete","volumeBindingMode":"WaitForFirstConsumer"}`
 	for _, tc := range []struct {
-		name, cloud, body, env, want string
-		deletes                      bool
+		name, ns, class, classJSON, handle, want string
+		applies                                  bool
 	}{
-		{"aws, the run's", "aws", `gt_aws_volumes_delete sd-gt-r1-shop`, "FAKE_VOLUMES=" + vol("sd-gt-r1-shop", ""), "", true},
-		{"aws, another run", "aws", `gt_aws_volumes_delete sd-gt-r2-shop`, "FAKE_VOLUMES=" + vol("sd-gt-r2-shop", ""), "isnt a namespace of run r1", false},
-		{"aws, not a namespace", "aws", `gt_aws_volumes_delete sd-gt-r1-`, "FAKE_VOLUMES=" + vol("sd-gt-r1-", ""), "isnt a namespace of run r1", false},
-		{"aws, tagged for another", "aws", `gt_aws_volumes_delete sd-gt-r1-shop`, "FAKE_VOLUMES=" + vol("sd-gt-r1-other", ""), "", false},
-		{"aws, attached", "aws", `gt_aws_volumes_delete sd-gt-r1-shop`, "FAKE_VOLUMES=" + vol("sd-gt-r1-shop", `{"InstanceId":"i-1"}`), "is attached", false},
-		{"gcp, the run's", "gcp", `gt_gcp_disk_delete sd-gt-r1-shop`, "FAKE_DISKS=" + disk(`{"setdrift.io/e2e-namespace":"sd-gt-r1-shop"}`, "[]"), "", true},
-		{"gcp, gone", "gcp", `gt_gcp_disk_delete sd-gt-r1-shop`, "FAKE_DISKS=[]", "", false},
-		{"gcp, another run", "gcp", `gt_gcp_disk_delete sd-gt-r2-shop`, "FAKE_DISKS=" + disk(`{"setdrift.io/e2e-namespace":"sd-gt-r2-shop"}`, "[]"), "isnt a namespace of run r1", false},
-		{"gcp, undescribed", "gcp", `gt_gcp_disk_delete sd-gt-r1-shop`, "FAKE_DISKS=" + disk("", "[]"), "isnt described with the run's namespace", false},
-		{"gcp, used", "gcp", `gt_gcp_disk_delete sd-gt-r1-shop`, "FAKE_DISKS=" + disk(`{"setdrift.io/e2e-namespace":"sd-gt-r1-shop"}`, `["instances/vm"]`), "used by a VM", false},
+		{"the run's class", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", good, "", "", true},
+		{"a namespace of another run", "sd-gt-r2-shop", "sd-gt-r1-shop-gp3", good, "", "only a claim of a namespace of run r1", false},
+		{"a class of the cluster", "sd-gt-r1-shop", "managed-csi-premium-v2", good, "", "not one the run applied", false},
+		{"a class that keeps its disk", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", strings.Replace(good, `"Delete"`, `"Retain"`, 1), "", "deletes its disk", false},
+		{"a class that binds at once", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", strings.Replace(good, "WaitForFirstConsumer", "Immediate", 1), "", "waits for a Pod", false},
+		{"a class of another namespace", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", strings.Replace(good, `"sd-gt-r1-shop"}`, `"sd-gt-r1-other"}`, 1), "", "of sd-gt-r1-shop", false},
+		{"a class of another driver", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", strings.Replace(good, "disk.csi.azure.com", "file.csi.azure.com", 1), "", "Azure Disk class", false},
+		{"a disk of another group", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", good, "/subscriptions/0000-1111/resourceGroups/MC_shop2/providers/Microsoft.Compute/disks/pvc-1", "isnt a disk of the fixture's node resource group", true},
+		{"a disk of the fixture's own group", "sd-gt-r1-shop", "sd-gt-r1-shop-gp3", good, "/subscriptions/0000-1111/resourceGroups/setdrift-fixtures-rg/providers/Microsoft.Compute/disks/pvc-1", "isnt a disk of the fixture's node resource group", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, errOut, ok, calls := fakeRun(t, tc.cloud, "gt_run=r1\n"+tc.body, tc.env)
-			deleted := false
-			for _, c := range calls {
-				deleted = deleted || strings.Contains(c, "delete")
+			env := []string{"FAKE_CLASS=" + tc.class, "FAKE_PHASE=Bound", "FAKE_CLASS_JSON=" + strings.Replace(tc.classJSON, "sd-gt-r1-shop-gp3", tc.class, 1)}
+			if tc.handle != "" {
+				env = append(env, "FAKE_HANDLE="+tc.handle)
 			}
-			if deleted != tc.deletes || ok != (tc.want == "") || !strings.Contains(errOut, tc.want) {
-				t.Errorf("ok %v, deleted %v, want deleted %v and %q: %s\n%s", ok, deleted, tc.deletes, tc.want, errOut, strings.Join(calls, "\n"))
+			out, errOut, ok, calls := fakeRun(t, "azure", "gt_run=r1\nprobe_storage_provision \"$gt_work/kc\" "+tc.ns+" persistentvolumeclaim/shop", env...)
+			applied, read := false, false
+			for _, c := range calls {
+				applied = applied || strings.Contains(c, "apply -f -")
+				read = read || strings.Contains(c, "disk show")
+			}
+			if ok != (tc.want == "") || !strings.Contains(errOut, tc.want) || applied != tc.applies || (read && tc.want != "") {
+				t.Errorf("ok %v, applied %v, read the disk %v, want %q: %s %s\n%s", ok, applied, read, tc.want, out, errOut, strings.Join(calls, "\n"))
+			}
+		})
+	}
+}
+
+// check the storage-provision teardown keeps the diagnostics, redacted, deletes the Pod and the claim, and writes whether the disk went into the fact,
+// failing the fact when the disk stayed or couldnt be read
+func TestStorageProvisionEnd(t *testing.T) {
+	for _, tc := range []struct{ disk, after, err string }{
+		{"gone", "NotFound", ""},
+		{"there", "present", "reclaim Delete didnt take it"},
+		{"broken", "unread", "the disk couldnt be read after the teardown"},
+	} {
+		t.Run(tc.disk, func(t *testing.T) {
+			t.Parallel()
+			body := `gt_run=r1
+gt=$gt_work/gt
+printf '#!/bin/sh\necho 0\n' >"$gt" && chmod +x "$gt"
+echo '{"case":"c","raw":{"claim":{}}}' >"$gt_work/fact.json"
+gt_az_provision_end "$gt_work/kc" sd-gt-r1-shop persistentvolumeclaim/shop 2026-12-30T00:00:00Z "$gt_work/fact.json" "$gt_work/diag"
+rc=$?
+cat "$gt_work/fact.json"
+grep -c '0a1b2c3d' "$gt_work/diag/disk.json"
+ls "$gt_work/diag" | tr '\n' ' '
+exit $rc`
+			out, errOut, ok, calls := fakeRun(t, "azure", body, "FAKE_DISK="+tc.disk)
+			joined := strings.Join(calls, "\n")
+			for _, want := range []string{"delete pod/sd-gt-consumer", "delete persistentvolumeclaim/shop", "wait --for=delete pv/pvc-1", "describe pod,pvc", "get volumeattachment", "logs -l app=csi-azuredisk-controller"} {
+				if !strings.Contains(joined, want) {
+					t.Errorf("no %q among the calls:\n%s", want, joined)
+				}
+			}
+			for _, want := range []string{`"disk_after_delete":"` + tc.after + `"`, "objects.yaml", "events.txt", "nodes.txt", "classes.yaml", "volumeattachments.json"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("no %q in %s %s", want, out, errOut)
+				}
+			}
+			if tc.disk == "there" && !strings.Contains(out, "\n0\n") {
+				t.Errorf("the diagnostics kept the subscription id: %s", out)
+			}
+			if ok != (tc.err == "") || (tc.err != "" && !strings.Contains(out, tc.err)) {
+				t.Errorf("ok %v, want the error %q: %s %s", ok, tc.err, out, errOut)
 			}
 		})
 	}

@@ -327,6 +327,9 @@ func (c *Case) check(now time.Time) error {
 			return err
 		}
 	}
+	if err := c.checkProvisions(); err != nil {
+		return err
+	}
 	if c.TargetProbe != "" && c.Meaning == MeaningSame {
 		return errors.New("compares the same fields of two different probes, use meaning expected with a target probe")
 	}
@@ -396,6 +399,24 @@ func optionFacts(c *Case) []map[string]string {
 		out = append(out, m)
 	}
 	return out
+}
+
+// checkProvisions says what is wrong with where a case runs a probe that has the cluster build a disk
+// it runs only as a targetProbe on setdrift-fixture, where run.sh tears the disk down and checks it went,
+// and the fixture's own CSI identity builds it in the fixture's own MC_ group, which the sweep reaches
+func (c *Case) checkProvisions() error {
+	if Probes[c.Probe].Provisions {
+		return fmt.Errorf("probe %s has the cluster build a disk, so it runs only as a targetProbe, on setdrift-fixture", c.Probe)
+	}
+	if !Probes[c.TargetProbeName()].Provisions || c.Translate == nil {
+		return nil
+	}
+	for _, t := range c.Translate.Targets {
+		if TargetCloud(t) != "azure" || TargetCluster(t) != "fixture" {
+			return fmt.Errorf("target probe %s has the cluster build a disk, so it runs only on setdrift-fixture, not on %s", c.TargetProbeName(), t)
+		}
+	}
+	return nil
 }
 
 // TargetProbeName gives back the probe run on each target, the case's probe unless it names another

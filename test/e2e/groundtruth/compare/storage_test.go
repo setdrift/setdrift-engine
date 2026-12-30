@@ -1,5 +1,5 @@
 // tests the storage parts of the harness without a cloud, a translated StorageClass applied for the run, claims that never make a disk,
-// the storage normalizers and the cost of a probe that makes a disk
+// the storage normalizers, and the cost and place of the probe that has the cluster build a disk
 
 package compare
 
@@ -19,6 +19,7 @@ metadata:
   annotations:
     storageclass.kubernetes.io/is-default-class: "true"
 provisioner: ebs.csi.aws.com
+reclaimPolicy: Delete
 volumeBindingMode: WaitForFirstConsumer
 ---
 apiVersion: v1
@@ -66,6 +67,8 @@ spec:
 		"two default classes":            "kind: StorageClass\nmetadata:\n  name: a\n  annotations:\n    storageclass.kubernetes.io/is-default-class: \"true\"\nvolumeBindingMode: WaitForFirstConsumer\n---\nkind: StorageClass\nmetadata:\n  name: b\n  annotations:\n    storageclass.kubernetes.io/is-default-class: \"true\"\nvolumeBindingMode: WaitForFirstConsumer\n",
 		"a Deployment mounting a claim":  "kind: Deployment\nmetadata:\n  name: shop\n  namespace: " + from + "\nspec:\n  template:\n    spec:\n      volumes:\n      - name: d\n        persistentVolumeClaim:\n          claimName: named\n",
 		"a Pod with an ephemeral volume": "kind: Pod\nmetadata:\n  name: shop\n  namespace: " + from + "\nspec:\n  volumes:\n  - name: d\n    ephemeral: {}\n",
+		"a class that keeps its disks":   "kind: StorageClass\nmetadata:\n  name: gp3\nreclaimPolicy: Retain\nvolumeBindingMode: WaitForFirstConsumer\n",
+		"a copy of the consumer Pod":     "kind: Pod\nmetadata:\n  name: sd-gt-consumer\n  namespace: " + from + "\n  labels:\n    setdrift.io/e2e-consumer: \"true\"\nspec:\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: named\n",
 	} {
 		if _, err := Renamespace([]byte(doc), from, to, run); err == nil {
 			t.Errorf("%s was let through", name)
@@ -106,46 +109,69 @@ func TestNormalizeStorageClass(t *testing.T) {
 	}
 }
 
-// check the disk-baseline normalizer reads each cloud's disk as its API names the type, IOPS and throughput
-func TestNormalizeDiskBaseline(t *testing.T) {
-	claim := json.RawMessage(`{"spec":{"storageClassName":"managed-csi"}}`)
-	class := json.RawMessage(`{"metadata":{"name":"managed-csi"}}`)
-	for _, tc := range []struct {
-		cloud, disk string
-		want        [3]string
-	}{
-		{"azure", `{"sku":{"name":"StandardSSD_LRS"},"diskIopsReadWrite":500,"diskMBpsReadWrite":100}`, [3]string{"StandardSSD_LRS", "500", "100"}},
-		{"aws", `{"VolumeType":"gp3","Iops":3000,"Throughput":125}`, [3]string{"gp3", "3000", "125"}},
-		{"aws", `{"VolumeType":"st1","Iops":null}`, [3]string{"st1", "none", "none"}},
-		{"gcp", `{"type":"https://www.googleapis.com/compute/v1/projects/shop/zones/us-central1-a/diskTypes/hyperdisk-balanced","provisionedIops":"3000","provisionedThroughput":"140"}`, [3]string{"hyperdisk-balanced", "3000", "140"}},
-	} {
-		got, err := Normalize(Fact{Probe: "disk-baseline", Cloud: tc.cloud, Raw: map[string]json.RawMessage{"claim": claim, "class": class, "disk": json.RawMessage(tc.disk)}})
-		if err != nil {
-			t.Errorf("%s: %v", tc.cloud, err)
-			continue
-		}
-		if g := [3]string{got["disk_type"], got["iops"], got["throughput"]}; g != tc.want || got["claim_class"] != "managed-csi" {
-			t.Errorf("%s: %v, want %v", tc.cloud, got, tc.want)
+// check the storage-provision normalizer reads the disk the driver made as Azure shows it, the volume's caching and reclaim policy, and the teardown
+func TestNormalizeStorageProvision(t *testing.T) {
+	raw := func(disk, teardown string) map[string]json.RawMessage {
+		return map[string]json.RawMessage{
+			"claim":    json.RawMessage(`{"spec":{"storageClassName":"sd-gt-r-x-aks-gp3"},"status":{"phase":"Bound"}}`),
+			"class":    json.RawMessage(`{"metadata":{"name":"sd-gt-r-x-aks-gp3","annotations":{"setdrift.io/e2e-class":"gp3"}}}`),
+			"pod":      json.RawMessage(`{"status":{"phase":"Running"}}`),
+			"pv":       json.RawMessage(`{"spec":{"csi":{"driver":"disk.csi.azure.com","volumeAttributes":{"cachingmode":"None","skuname":"PremiumV2_LRS"}},"persistentVolumeReclaimPolicy":"Delete"}}`),
+			"node":     json.RawMessage(`{"metadata":{"labels":{"topology.kubernetes.io/zone":"0"}}}`),
+			"disk":     json.RawMessage(disk),
+			"teardown": json.RawMessage(teardown),
 		}
 	}
-	for name, disk := range map[string]string{"no type": `{"Iops":3000}`, "IOPS that arent a number": `{"VolumeType":"gp3","Iops":"lots"}`} {
-		if _, err := Normalize(Fact{Probe: "disk-baseline", Cloud: "aws", Raw: map[string]json.RawMessage{"claim": claim, "class": class, "disk": json.RawMessage(disk)}}); err == nil {
-			t.Errorf("a disk with %s normalized", name)
+	got, err := Normalize(Fact{Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"},"diskIopsReadWrite":3000,"diskMBpsReadWrite":125,"zones":["2","1"]}`, `{"disk_after_delete":"NotFound"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"claim_class": "gp3", "claim_phase": "Bound", "pod_phase": "Running", "driver": "disk.csi.azure.com", "disk_type": "PremiumV2_LRS",
+		"iops": "3000", "throughput": "125", "caching": "None", "zones": "1,2", "node_zone": "0", "reclaim_policy": "Delete", "disk_after_delete": "NotFound", "proof": ProofProvisioned}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s=%q, want %q", k, got[k], v)
+		}
+	}
+	if got, err = Normalize(Fact{Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `{}`)}); err != nil || got["zones"] != "none" || got["iops"] != "none" || got["disk_after_delete"] != "none" {
+		t.Errorf("a nonzonal disk with no performance and no teardown answer gave %v %v", got, err)
+	}
+	for name, f := range map[string]Fact{
+		"a disk with no SKU":      {Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"diskIopsReadWrite":3000}`, `{}`)},
+		"IOPS that arent numbers": {Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"},"diskIopsReadWrite":"lots"}`, `{}`)},
+		"no teardown":             {Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `null`)},
+		"another cloud":           {Probe: "storage-provision", Cloud: "aws", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `{}`)},
+	} {
+		if _, err := Normalize(f); err == nil {
+			t.Errorf("%s normalized", name)
 		}
 	}
 }
 
-// check a probe that makes a disk adds its cost on each side it runs, and a read adds none
+// check a probe that has the cluster build a disk adds its cost on the side it runs, and a read adds none
 func TestEstimateProbeCost(t *testing.T) {
-	base := PlanItem{Case: "c", Cloud: "azure", Cluster: "fixture", Probe: "storage-class", TargetProbe: "storage-class", Runs: []Run{{Target: "eks/standard"}}}
+	base := PlanItem{Case: "c", Cloud: "aws", Cluster: "fixture", Probe: "storage-class", TargetProbe: "storage-class", Runs: []Run{{Target: "aks"}}}
 	disk := base
-	disk.Probe, disk.TargetProbe = "disk-baseline", "disk-baseline"
+	disk.TargetProbe = "storage-provision"
 	a, b := Estimate([]PlanItem{base}), Estimate([]PlanItem{disk})
 	if d := b["azure"] - a["azure"]; d < 0.0099 || d > 0.0101 {
-		t.Errorf("the source's disk added $%.4f, want $0.01", d)
-	}
-	if d := b["aws"] - a["aws"]; d < 0.0099 || d > 0.0101 {
 		t.Errorf("the target's disk added $%.4f, want $0.01", d)
+	}
+	if d := b["aws"] - a["aws"]; d != 0 {
+		t.Errorf("the source's read added $%.4f, want none", d)
+	}
+}
+
+// check a probe that has the cluster build a disk is refused as a case's source probe and on any target but setdrift-fixture
+func TestProvisionsOnlyOnTheFixture(t *testing.T) {
+	c := &Case{Probe: "storage-class", TargetProbe: "storage-provision", Translate: &Translate{Targets: []string{"aks"}}, Meaning: MeaningExpected}
+	good := c.checkProvisions()
+	c.Translate.Targets = []string{"aks", "eks/standard"}
+	other := c.checkProvisions()
+	c.Translate.Targets, c.Probe = []string{"aks"}, "storage-provision"
+	source := c.checkProvisions()
+	if good != nil || other == nil || source == nil {
+		t.Errorf("on the fixture %v, on EKS %v, as the source probe %v", good, other, source)
 	}
 }
 
