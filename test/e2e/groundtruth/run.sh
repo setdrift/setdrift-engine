@@ -75,6 +75,9 @@ done
 # every CLI runs without a prompt, a lane has no one to answer it
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1 AZURE_CORE_ONLY_SHOW_ERRORS=1 AZURE_CORE_NO_COLOR=1 AZURE_CORE_COLLECT_TELEMETRY=0 AWS_PAGER="" KUBECTL_INTERACTIVE_DELETE=false
 
+# every file the run writes, its logs and facts holding what kubectl and the clouds said, is readable by the user alone
+umask 077
+
 # a dry run works in a temporary folder it removes on exit, unless GT_WORK names one to keep
 if ((dry)) && [[ -z ${GT_WORK:-} ]]; then
   gt_work=$(mktemp -d "${TMPDIR:-/tmp}/groundtruth-$gt_run.XXXXXX")
@@ -212,7 +215,7 @@ fi
 
 # the clouds whose fixture the run applies on, its sources' and its targets', each locked so two runs never race on one, swept and checked at the end
 clouds=$(jq -r 'select(.skipped == null or .skipped == "") | .cloud, (.runs // [] | .[].target)' "$gt_work/plan.jsonl" | while read -r t; do
-  case $t in aws | eks*) echo aws ;; azure | aks*) echo azure ;; gcp | gke*) echo gcp ;; esac
+  case $t in (aws | eks*) echo aws ;; (azure | aks*) echo azure ;; (gcp | gke*) echo gcp ;; esac
 done | sort -u | tr '\n' ' ')
 
 # checking the fixture org findings check can run for each fixture the run touches, setdrift-fixture always needs it, a release needs it everywhere

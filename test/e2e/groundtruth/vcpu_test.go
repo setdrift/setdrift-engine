@@ -93,7 +93,15 @@ func TestGCPWorkTakesTurns(t *testing.T) {
 		body := `eval "$(sed -n '/^gt_case() {/,/^}/p;/^gt_case_end() {/,/^}/p' run.sh)"
 sleep() { /bin/sleep 0.2; }
 gt=true GT_SLOT_WAIT=30 gcp_free=` + fmt.Sprint(c.free) + `
-gt_case_body() { echo "start $(jq -r .case <<<"$1")" >>"$gt_work/order"; /bin/sleep 1; echo end >>"$gt_work/order"; }
+# each case waits, 10 seconds at most, until as many have started as may run at once, then holds its turn a second,
+# so cases that may run together overlap however slow a loaded machine starts them, and one let in too many still shows
+gt_case_body() {
+  local n=0
+  echo "start $(jq -r .case <<<"$1")" >>"$gt_work/order"
+  until (($(grep -c '^start' "$gt_work/order") >= ` + fmt.Sprint(c.most) + `)) || ((++n > 100)); do /bin/sleep 0.1; done
+  /bin/sleep 1
+  echo end >>"$gt_work/order"
+}
 pids=()
 for n in a b d; do
   gt_case "{\"case\":\"lb/$n\",\"cloud\":\"aws\",\"gcpExtraVCPUs\":` + fmt.Sprint(c.vcpus) + `,\"gcpAutopilot\":` + fmt.Sprint(c.autopilot) + `}" & pids+=($!)

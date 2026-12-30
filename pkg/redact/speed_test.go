@@ -6,9 +6,7 @@ package redact_test
 import (
 	"context"
 	"fmt"
-	"math"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,7 +14,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"setdrift.io/setdrift-engine/internal/testguard"
+	"setdrift.io/setdrift-engine/internal/cputime"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
@@ -65,11 +63,9 @@ func syntheticCluster(size int) ([]*resource.Object, int) {
 	return objs, total
 }
 
-// check that the redactor gets through a synthetic cluster of about 50 MB within the budget SETDRIFT_SPEED_BUDGET gives, in seconds
+// check that the redactor gets through a synthetic cluster of about 50 MB within the budget SETDRIFT_SPEED_BUDGET gives, in seconds of CPU
 // it runs only when SETDRIFT_SPEED_BUDGET is set, the time depends on the machine
-// a try counts the CPU time the process used, which other work on a busy machine doesnt add to, and wall-clock time only where theres no CPU time to go by, invoking testguard.CPU, its defined in internal/testguard
-// run on one core, as the gate runs it, the CPU time is the time one core takes, so the budget means what it did
-// the redactor gets three tries, each on a fresh copy of the cluster, and the fastest counts, one try within the budget shows the redactor can do it, a slower redactor misses it on every try
+// the budget is CPU time, as the agent's CPU limit counts it, so other work on a busy machine doesnt stretch it as it stretches the wall clock
 func TestSpeedBudget(t *testing.T) {
 	budget := os.Getenv("SETDRIFT_SPEED_BUDGET")
 	// checking if a budget was given, if not the test is skipped
@@ -80,36 +76,23 @@ func TestSpeedBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	best := time.Duration(math.MaxInt64)
-	for try := range 3 {
-		objs, total := syntheticCluster(50 << 20)
-		runtime.GC()
-		start, cpu := time.Now(), testguard.CPU()
-		// invoking Process on all of them at once, as the pipeline does, its defined in redact.go
-		if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), objs); err != nil {
-			t.Fatal(err)
-		}
-		wall, took := time.Since(start), testguard.CPU()-cpu
-		// checking if theres CPU time to go by, if not its wall-clock time
-		if took <= 0 {
-			took = wall
-		}
-		best = min(best, took)
-		t.Logf("speed, try %d: %d objects, %.1f MB of values in %.2fs of CPU, %.2fs of wall-clock time (%.1f MB/s)", try+1, len(objs), float64(total)/(1<<20), took.Seconds(), wall.Seconds(), float64(total)/(1<<20)/took.Seconds())
-		// checking if anything was redacted, the synthetic cluster holds no secret
-		for _, o := range objs {
-			if len(o.Redactions) > 0 {
-				t.Errorf("%s was redacted, the synthetic cluster holds no secret", o.GetName())
-			}
-		}
-		// checking if this try was within the budget, if so theres no need for another
-		if took.Seconds() <= seconds {
-			break
-		}
+	objs, total := syntheticCluster(50 << 20)
+	start := cputime.Process()
+	// invoking Process on all of them at once, as the pipeline does, its defined in redact.go
+	if _, _, err := (redact.SecretRedactor{}).Process(context.Background(), objs); err != nil {
+		t.Fatal(err)
 	}
-	// checking if the fastest try took longer than the budget
-	if best.Seconds() > seconds {
-		t.Errorf("the fastest of three tries took %.2fs, budget %.2fs", best.Seconds(), seconds)
+	took := cputime.Process() - start
+	t.Logf("speed: %d objects, %.1f MB of values in %.2fs of CPU (%.1f MB/s)", len(objs), float64(total)/(1<<20), took.Seconds(), float64(total)/(1<<20)/took.Seconds())
+	// checking if it took longer than the budget
+	if took.Seconds() > seconds {
+		t.Errorf("took %.2fs of CPU, budget %.2fs", took.Seconds(), seconds)
+	}
+	// checking if anything was redacted, the synthetic cluster holds no secret
+	for _, o := range objs {
+		if len(o.Redactions) > 0 {
+			t.Errorf("%s was redacted, the synthetic cluster holds no secret", o.GetName())
+		}
 	}
 }
 
@@ -118,20 +101,15 @@ func TestSpeedBudget(t *testing.T) {
 // judging what follows every equals sign took 11 seconds on 30 KB of a.=, a fixed budget flakes on a slow machine, so the test compares two lengths
 // a path 8 times longer takes about 8 times as long in linear time and 64 times in quadratic time, so a ratio over 24 fails, between the two
 func TestHookPathDense(t *testing.T) {
+	redact.Heavy(t)
 	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
-	// judge times judging a path of n units, the fastest of runs, the fastest is the least disturbed by the machine
-	judge := func(host, unit string, n, runs int) time.Duration {
+	// judge gives back judging a path of n units, timed by the CPU it takes, so a busy machine doesnt stretch it
+	judge := func(host, unit string, n int) func() {
 		v := host + strings.Repeat(unit, n)
-		best := time.Duration(math.MaxInt64)
-		// going through the runs
-		for range runs {
-			runtime.GC()
-			start := time.Now()
+		return func() {
 			redact.CredentialKind(v)
 			redact.FieldValue("data.url", v)
-			best = min(best, time.Since(start))
 		}
-		return best
 	}
 	// the shapes, each on a hooks host and a Make host
 	var shapes [][2]string
@@ -143,18 +121,7 @@ func TestHookPathDense(t *testing.T) {
 	// going through the shapes
 	for _, c := range shapes {
 		host, unit := c[0], c[1]
-		base := max(judge(host, unit, small, 5), time.Microsecond)
-		var took time.Duration
-		var ratio float64
-		// timing the long path up to 3 times, stopping once its fast enough, a slower run only adds noise
-		for range 3 {
-			took = judge(host, unit, large, 1)
-			ratio = float64(took) / float64(base)
-			// checking if it took longer than the cap, if so a second run would take as long
-			if took > maxLarge || ratio <= maxRatio {
-				break
-			}
-		}
+		ratio, base, took := cputime.Growth(judge(host, unit, small), judge(host, unit, large), 5, maxRatio)
 		t.Logf("%s%q: %d units %.1fms, %d units %.1fms, ratio %.1f", host, unit, small, base.Seconds()*1000, large, took.Seconds()*1000, ratio)
 		// checking if it grew faster than linear or took longer than the cap
 		if ratio > maxRatio {

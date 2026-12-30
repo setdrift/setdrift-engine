@@ -10,6 +10,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/internal/cputime"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
@@ -251,32 +252,34 @@ func TestLabelIDShapes(t *testing.T) {
 	}
 }
 
-// check that a key of a megabyte of dotted parts is hidden whole and judged quickly, a key or path that long is never judged by its runs of parts, the cap is 10 seconds
+// check that a key of a megabyte of dotted parts is hidden whole and judged quickly, a key or path that long is never judged by its runs of parts, the cap is 10 seconds of CPU
+// the cap is CPU time, so a busy machine doesnt stretch it
 func TestLongKeyLinear(t *testing.T) {
 	const maxTook = 10 * time.Second
 	key := strings.Repeat("a.", 1<<19)
-	start := time.Now()
-	// checking the path is hidden whole, its too long to judge
-	if got := redact.SafePath("spec." + key); got != "redacted-key" {
-		t.Errorf("SafePath gave %d bytes, want redacted-key", len(got))
-	}
-	// checking Object redacts the value and its finding hides the key
-	o := resource.New(&unstructured.Unstructured{Object: map[string]any{"apiVersion": "acme.io/v1", "kind": "Shop", "metadata": map[string]any{"name": "shop"},
-		"spec": map[string]any{key: "password=Hunter2Hunter2x"}}})
-	redact.Object(o)
-	for _, f := range o.Findings {
-		if strings.Contains(f.GetMessage(), "a.a.a.a.") {
-			t.Errorf("finding shows the key, %d bytes", len(f.GetMessage()))
+	took := cputime.Thread(func() {
+		// checking the path is hidden whole, its too long to judge
+		if got := redact.SafePath("spec." + key); got != "redacted-key" {
+			t.Errorf("SafePath gave %d bytes, want redacted-key", len(got))
 		}
-	}
-	// checking Scan hides the key
-	for _, h := range redact.Scan(map[string]any{"apiVersion": "acme.io/v1", "kind": "Shop", "metadata": map[string]any{"name": "shop"}, "spec": map[string]any{key: "shop"}}) {
-		if strings.Contains(h.Path, "a.a.a.a.") {
-			t.Errorf("Scan path shows the key, %d bytes", len(h.Path))
+		// checking Object redacts the value and its finding hides the key
+		o := resource.New(&unstructured.Unstructured{Object: map[string]any{"apiVersion": "acme.io/v1", "kind": "Shop", "metadata": map[string]any{"name": "shop"},
+			"spec": map[string]any{key: "password=Hunter2Hunter2x"}}})
+		redact.Object(o)
+		for _, f := range o.Findings {
+			if strings.Contains(f.GetMessage(), "a.a.a.a.") {
+				t.Errorf("finding shows the key, %d bytes", len(f.GetMessage()))
+			}
 		}
-	}
-	if took := time.Since(start); took > maxTook {
-		t.Errorf("a %d byte key took %.2fs, the cap is %s", len(key), took.Seconds(), maxTook)
+		// checking Scan hides the key
+		for _, h := range redact.Scan(map[string]any{"apiVersion": "acme.io/v1", "kind": "Shop", "metadata": map[string]any{"name": "shop"}, "spec": map[string]any{key: "shop"}}) {
+			if strings.Contains(h.Path, "a.a.a.a.") {
+				t.Errorf("Scan path shows the key, %d bytes", len(h.Path))
+			}
+		}
+	})
+	if took > maxTook {
+		t.Errorf("a %d byte key took %.2fs of CPU, the cap is %s", len(key), took.Seconds(), maxTook)
 	}
 }
 

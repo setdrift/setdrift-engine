@@ -82,14 +82,15 @@ func TestWithinScales(t *testing.T) {
 	if got := Within(3 * time.Second); got != want*3*time.Second {
 		t.Errorf("Within(3s) = %s, want %s", got, want*3*time.Second)
 	}
-	// a guard's own time is scaled too
+	// a guard's own time is scaled too, its deadline read against a time taken before it started, so a slow machine can only lengthen what the test sees
+	before := time.Now()
 	g := Start(1<<30, 20*time.Millisecond)
 	deadline, _ := g.Ctx.Deadline()
 	var quiet testing.T
 	g.cancel()
 	_ = g.Stop(&quiet)
-	if left := time.Until(deadline); left < want*20*time.Millisecond-50*time.Millisecond && want > 1 {
-		t.Errorf("the guard's time wasnt scaled, %s left", left)
+	if given := deadline.Sub(before); given < want*20*time.Millisecond {
+		t.Errorf("the guard's time wasnt scaled, it was given %s, want at least %s", given, want*20*time.Millisecond)
 	}
 }
 

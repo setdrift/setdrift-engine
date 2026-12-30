@@ -5,7 +5,6 @@ package compare
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -106,14 +105,14 @@ func mean(table, cloud, field, raw string) (string, error) {
 			return r.Meaning, nil
 		}
 	}
-	return "", fmt.Errorf("%s %s %s %q, which no row maps", table, cloud, field, raw)
+	return "", Faultf("%s %s %s has a value no row maps, the fact file holds it", table, cloud, field)
 }
 
 // must takes the table, cloud, field and value of a mapping the code itself names and gives back its meaning, a missing row is a bug of this file
 func must(table, cloud, field, raw string) string {
 	m, err := mean(table, cloud, field, raw)
 	if err != nil {
-		panic(err)
+		panic(fmt.Sprintf("no row maps %s %s %s %q", table, cloud, field, raw))
 	}
 	return m
 }
@@ -121,7 +120,7 @@ func must(table, cloud, field, raw string) string {
 // Normalize takes a fact and gives back its plain fields, failing when the API answers dont hold what the probe needs
 func Normalize(f Fact) (map[string]string, error) {
 	if f.Error != "" {
-		return nil, fmt.Errorf("the probe read no fact: %s", f.Error)
+		return nil, Faultf("the %s probe read no fact, the fact file says why", NameOf(f.Probe))
 	}
 	switch f.Probe {
 	case "lb-exposure", "idle-timeout", "private-link":
@@ -139,7 +138,7 @@ func Normalize(f Fact) (map[string]string, error) {
 	case "components":
 		return normalizeComponents(f)
 	}
-	return nil, fmt.Errorf("probe %q has no normalizer", f.Probe)
+	return nil, Faultf("probe %s has no normalizer", NameOf(f.Probe))
 }
 
 // kubeObject is the part of a Kubernetes object the normalizers read
@@ -169,10 +168,10 @@ type kubeObject struct {
 func decode(f Fact, name string, v any) error {
 	b, ok := f.Raw[name]
 	if !ok || len(b) == 0 || string(b) == "null" {
-		return fmt.Errorf("the %s probe on %s gave no %s", f.Probe, f.Cloud, name)
+		return Faultf("the %s probe on %s gave no %s", NameOf(f.Probe), NameOf(f.Cloud), name)
 	}
 	if err := json.Unmarshal(b, v); err != nil {
-		return fmt.Errorf("%s: %w", name, err)
+		return Within(err, "decoding %s", name)
 	}
 	return nil
 }
@@ -196,7 +195,7 @@ func normalizeService(f Fact) (map[string]string, error) {
 	case "gcp":
 		err = gcpService(f, svc, out)
 	default:
-		err = fmt.Errorf("cloud %q", f.Cloud)
+		err = Faultf("cloud %s isnt aws, azure or gcp", NameOf(f.Cloud))
 	}
 	if err != nil {
 		return nil, err
@@ -208,10 +207,10 @@ func normalizeService(f Fact) (map[string]string, error) {
 	out["address"] = addr
 	// checking that the address agrees with the exposure, an internal load balancer with a public address is a fact that cant be trusted
 	if out["exposure"] == "internal" && addr == "public" {
-		return nil, fmt.Errorf("the load balancer reads internal but its address is public")
+		return nil, Faultf("the load balancer reads internal but its address is public")
 	}
 	if out["exposure"] == "external" && addr == "private" {
-		return nil, fmt.Errorf("the load balancer reads external but its address is private")
+		return nil, Faultf("the load balancer reads external but its address is private")
 	}
 	return out, nil
 }
@@ -244,7 +243,7 @@ func classifyAddresses(ips []string) (string, error) {
 	for _, s := range ips {
 		a, err := netip.ParseAddr(strings.TrimSpace(s))
 		if err != nil {
-			return "", fmt.Errorf("address %q isnt an IP", s)
+			return "", Faultf("an address the Service reads isnt an IP")
 		}
 		if a.IsPrivate() {
 			seen[must("lb-exposure", "*", "address", "RFC 1918")] = true
@@ -253,7 +252,7 @@ func classifyAddresses(ips []string) (string, error) {
 		}
 	}
 	if len(seen) > 1 {
-		return "", fmt.Errorf("the addresses %v are both private and public", ips)
+		return "", Faultf("the addresses are both private and public")
 	}
 	for k := range seen {
 		return k, nil
@@ -308,7 +307,7 @@ func awsService(f Fact, svc kubeObject, out map[string]string) error {
 			arn, controller = m.ResourceARN, must("lb-exposure", "aws", "controller", "elbv2.k8s.aws/cluster")
 		case keys["kubernetes.io/service-name"] == stack:
 			// the legacy cloud provider's tag, the fixture's LBC webhook leaves it nothing to build, so no row maps it yet
-			return fmt.Errorf("load balancer %s was built by the legacy cloud provider, which no row maps yet", m.ResourceARN)
+			return Faultf("load balancer %s was built by the legacy cloud provider, which no row maps yet", NameOf(m.ResourceARN))
 		}
 	}
 	var lb awsLoadBalancer
@@ -317,7 +316,7 @@ func awsService(f Fact, svc kubeObject, out map[string]string) error {
 		// a load balancer tagged another way, like EKS Auto Mode's, is found by the DNS name in the Service's status
 		lb, err = awsByHostname(f, svc)
 		if err != nil {
-			return fmt.Errorf("no load balancer is tagged for Service %s, and %w", stack, err)
+			return Within(err, "no load balancer is tagged for Service %s", NameOf(stack))
 		}
 		controller = "untagged"
 	} else if lb, err = awsFind(f, arn); err != nil {
@@ -325,7 +324,7 @@ func awsService(f Fact, svc kubeObject, out map[string]string) error {
 	}
 	out["controller"] = controller
 	if out["exposure"], err = mean("lb-exposure", "aws", "exposure", lb.Scheme); err != nil {
-		return fmt.Errorf("load balancer %s: %w", lb.LoadBalancerName, err)
+		return Within(err, "load balancer %s", NameOf(lb.LoadBalancerName))
 	}
 	if f.Probe == "idle-timeout" {
 		s, err := awsIdle(f, lb)
@@ -353,7 +352,7 @@ func awsByHostname(f Fact, svc kubeObject) (awsLoadBalancer, error) {
 		}
 	}
 	if host == "" {
-		return awsLoadBalancer{}, errors.New("the Service has no hostname yet")
+		return awsLoadBalancer{}, Faultf("the Service has no hostname yet")
 	}
 	var v2 struct {
 		LoadBalancers []awsLoadBalancer `json:"LoadBalancers"`
@@ -368,7 +367,7 @@ func awsByHostname(f Fact, svc kubeObject) (awsLoadBalancer, error) {
 			return lb, nil
 		}
 	}
-	return awsLoadBalancer{}, fmt.Errorf("no load balancer has the DNS name %s", host)
+	return awsLoadBalancer{}, Faultf("no load balancer has the DNS name %s", NameOf(host))
 }
 
 // awsEndpointService takes a fact and a load balancer and says whether a VPC endpoint service fronts it
@@ -383,7 +382,7 @@ func awsEndpointService(f Fact, lb awsLoadBalancer) (string, error) {
 	}
 	// an answer with no list at all isnt an empty one
 	if v.ServiceConfigurations == nil {
-		return "", errors.New("the endpoint_services answer has no ServiceConfigurations")
+		return "", Faultf("the endpoint_services answer has no ServiceConfigurations")
 	}
 	for _, c := range v.ServiceConfigurations {
 		if slices.Contains(c.NetworkLoadBalancerArns, lb.LoadBalancerArn) {
@@ -422,7 +421,7 @@ func awsFind(f Fact, arn string) (awsLoadBalancer, error) {
 			}
 		}
 	}
-	return awsLoadBalancer{}, fmt.Errorf("load balancer %s isnt in the describe answers", arn)
+	return awsLoadBalancer{}, Faultf("load balancer %s isnt in the describe answers", NameOf(arn))
 }
 
 // awsIdle takes a fact and its load balancer and gives back the idle timeout in seconds
@@ -455,7 +454,7 @@ func awsIdle(f Fact, lb awsLoadBalancer) (string, error) {
 			return kv.Value, nil
 		}
 	}
-	return "", errors.New("the listener has no tcp.idle_timeout.seconds")
+	return "", Faultf("the listener has no tcp.idle_timeout.seconds")
 }
 
 // azureLB is one load balancer of az network lb list, the parts the normalizer reads
@@ -513,7 +512,7 @@ func azureService(f Fact, svc kubeObject, out map[string]string) error {
 			case c.PrivateIPAddress != "":
 				out["exposure"] = must("lb-exposure", "azure", "exposure", "privateIPAddress")
 			default:
-				return fmt.Errorf("frontend %s has neither a public nor a private address", c.Name)
+				return Faultf("frontend %s has neither a public nor a private address", NameOf(c.Name))
 			}
 			if f.Probe == "idle-timeout" {
 				s, err := azureIdle(lb, fe)
@@ -532,7 +531,7 @@ func azureService(f Fact, svc kubeObject, out map[string]string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("no frontend %s for Service %s/%s in the node resource group", fe, svc.Metadata.Namespace, svc.Metadata.Name)
+	return Faultf("no frontend %s for Service %s/%s in the node resource group", NameOf(fe), NameOf(svc.Metadata.Namespace), NameOf(svc.Metadata.Name))
 }
 
 // azureIdle takes a load balancer and a frontend name and gives back its rules' idle timeout in seconds, all rules of a Service must agree
@@ -544,11 +543,11 @@ func azureIdle(lb azureLB, fe string) (string, error) {
 		}
 	}
 	if len(got) == 0 {
-		return "", fmt.Errorf("no load balancing rule %s* has an idle timeout", fe)
+		return "", Faultf("no load balancing rule %s* has an idle timeout", NameOf(fe))
 	}
 	slices.Sort(got)
 	if got[0] != got[len(got)-1] {
-		return "", fmt.Errorf("the rules of %s disagree on the idle timeout, %v", fe, got)
+		return "", Faultf("the rules of %s disagree on the idle timeout, %v", NameOf(fe), got)
 	}
 	return strconv.Itoa(got[0] * 60), nil
 }
@@ -607,7 +606,7 @@ func gcpService(f Fact, svc kubeObject, out map[string]string) error {
 		}
 		var err error
 		if out["exposure"], err = mean("lb-exposure", "gcp", "exposure", r.LoadBalancingScheme); err != nil {
-			return fmt.Errorf("forwarding rule %s: %w", r.Name, err)
+			return Within(err, "forwarding rule %s", NameOf(r.Name))
 		}
 		if f.Probe == "idle-timeout" {
 			out["idle_timeout_seconds"] = "none"
@@ -622,7 +621,7 @@ func gcpService(f Fact, svc kubeObject, out map[string]string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("no forwarding rule is for Service %s", stack)
+	return Faultf("no forwarding rule is for Service %s", NameOf(stack))
 }
 
 // gcpServiceAttachment takes a fact and a Service's forwarding rules and says whether one of GCP's service attachments targets one of them
@@ -645,11 +644,11 @@ func gcpServiceAttachment(f Fact, rules []gcpForwardingRule) (string, error) {
 	found := "false"
 	for _, a := range list {
 		if path(a.TargetService) == "" {
-			return "", fmt.Errorf("couldnt tell what the service attachment %q targets, its targetService is %q", a.SelfLink, a.TargetService)
+			return "", Faultf("couldnt tell what the service attachment %s targets, its targetService is %s", NameOf(a.SelfLink), NameOf(a.TargetService))
 		}
 		for _, r := range rules {
 			if path(r.SelfLink) == "" {
-				return "", fmt.Errorf("couldnt tell whether an attachment targets forwarding rule %s, it has no selfLink", r.Name)
+				return "", Faultf("couldnt tell whether an attachment targets forwarding rule %s, it has no selfLink", NameOf(r.Name))
 			}
 			if path(r.SelfLink) == path(a.TargetService) {
 				found = "true"
@@ -682,7 +681,7 @@ func normalizeIngress(f Fact) (map[string]string, error) {
 			}
 		}
 		if arn == "" {
-			return nil, fmt.Errorf("no ALB is tagged for Ingress %s", stack)
+			return nil, Faultf("no ALB is tagged for Ingress %s", NameOf(stack))
 		}
 		lb, err := awsFind(f, arn)
 		if err != nil {
@@ -690,7 +689,7 @@ func normalizeIngress(f Fact) (map[string]string, error) {
 		}
 		out["controller"] = "aws-load-balancer-controller"
 		if out["exposure"], err = mean("ingress-exposure", "aws", "exposure", lb.Scheme); err != nil {
-			return nil, fmt.Errorf("ALB %s: %w", lb.LoadBalancerName, err)
+			return nil, Within(err, "ALB %s", NameOf(lb.LoadBalancerName))
 		}
 	case "gcp":
 		var rules []gcpForwardingRule
@@ -703,7 +702,7 @@ func normalizeIngress(f Fact) (map[string]string, error) {
 			name = ing.Metadata.Annotations["ingress.kubernetes.io/https-forwarding-rule"]
 		}
 		if name == "" {
-			return nil, errors.New("the Ingress names no forwarding rule yet")
+			return nil, Faultf("the Ingress names no forwarding rule yet")
 		}
 		out["controller"] = "ingress-gce"
 		for _, r := range rules {
@@ -712,15 +711,15 @@ func normalizeIngress(f Fact) (map[string]string, error) {
 			}
 			m, err := mean("ingress-exposure", "gcp", "exposure", r.LoadBalancingScheme)
 			if err != nil {
-				return nil, fmt.Errorf("forwarding rule %s: %w", r.Name, err)
+				return nil, Within(err, "forwarding rule %s", NameOf(r.Name))
 			}
 			out["exposure"] = m
 		}
 		if out["exposure"] == "" {
-			return nil, fmt.Errorf("forwarding rule %s isnt in the list", name)
+			return nil, Faultf("forwarding rule %s isnt in the list", NameOf(name))
 		}
 	default:
-		return nil, fmt.Errorf("the ingress-exposure probe has no reading on %s yet, it needs Application Gateway for Containers", f.Cloud)
+		return nil, Faultf("the ingress-exposure probe has no reading on %s yet, it needs Application Gateway for Containers", NameOf(f.Cloud))
 	}
 	addr, err := addressOf(f, ing)
 	if err != nil {
@@ -728,10 +727,10 @@ func normalizeIngress(f Fact) (map[string]string, error) {
 	}
 	out["address"] = addr
 	if out["exposure"] == "internal" && addr == "public" {
-		return nil, errors.New("the Ingress reads internal but its address is public")
+		return nil, Faultf("the Ingress reads internal but its address is public")
 	}
 	if out["exposure"] == "external" && addr == "private" {
-		return nil, errors.New("the Ingress reads external but its address is private")
+		return nil, Faultf("the Ingress reads external but its address is private")
 	}
 	return out, nil
 }
@@ -784,7 +783,7 @@ func normalizeKindServed(f Fact) (map[string]string, error) {
 	if strings.Contains(output, "admission webhook") && strings.Contains(output, "denied the request") {
 		return map[string]string{"served": "true"}, nil
 	}
-	return nil, fmt.Errorf("the dry-run failed for another reason than an unserved kind: %s", output)
+	return nil, Faultf("the dry-run failed for another reason than an unserved kind, dry_run_output in the fact file says why")
 }
 
 // normalizeFinalizer takes a fact about a delete and says whether the object stayed, held by its finalizer
@@ -849,7 +848,7 @@ func normalizePlatform(f Fact) (map[string]string, error) {
 		}
 		return map[string]string{"platform": "gke", "variant": v}, nil
 	}
-	return nil, fmt.Errorf("cloud %q", f.Cloud)
+	return nil, Faultf("cloud %s isnt aws, azure or gcp", NameOf(f.Cloud))
 }
 
 // normalizeComponents takes a fact listing the cluster's Deployments and says whether the AWS Load Balancer Controller runs and at which image tag
