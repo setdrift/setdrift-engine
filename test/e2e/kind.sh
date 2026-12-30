@@ -6,6 +6,9 @@
 #   kind.sh             create, populate, export, verify, delete
 #   E2E_RESTORE=1 kind.sh   the same, then follows the export's RESTORE.md into a second, fresh kind cluster and verifies it there, see kind-restore-steps.sh
 #
+#   E2E_FIXTURE=1 kind.sh  the same as a fixture run, see fixture.sh: a stand-in fixture with its own argocd namespace and agent namespace,
+#                          populate in the run's namespaces only, then the run's cleanup, which must leave nothing of the run and all of the stand-in
+#
 # KIND_NODE_IMAGE picks the kind node image, the default of the kind binary when unset
 # E2E_MIN_UPTIME defaults to 0 here, a kind cluster has nothing to measure after ready
 set -euo pipefail
@@ -114,10 +117,49 @@ for file in "$work"/images/*.tar; do
 done
 phase ready gate_cluster_ready "$context" 2
 
+# checking if this is a fixture run, if so the cluster gets a stand-in of what a fixture runs, and the run its id
+if [[ -n ${E2E_FIXTURE:-} ]]; then
+  # sourcing fixture-lib.sh for the run's id, rendering and cleanup
+  # shellcheck source=fixture-lib.sh
+  source "$here/fixture-lib.sh"
+  fx_new_run
+  rec=$e2e_keep/made.txt
+  : >"$rec"
+  say "fixture run $E2E_FIXTURE_RUN, its namespaces start with $(fx_prefix)"
+  # the stand-in, an Argo CD namespace and an agent namespace the fixture runs itself, and a cluster-wide object of its own
+  kc apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Namespace
+metadata: {name: argocd}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: fixture-owned, namespace: argocd}
+data: {owner: fixture}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: setdrift}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: agent, namespace: setdrift}
+data: {owner: fixture}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: shop-reader}
+rules: []
+YAML
+fi
+
 # identity stands in for the identity phase of aks.sh and gke.sh, run as a phase that reads the script's own name and context
 # a library local that hid either would label the ServiceAccount wrongly, which the check below catches
+# on a fixture run its namespace is the run's, renamed and labeled by fx_render
 identity() {
-  kc apply -f - >/dev/null <<YAML
+  local render=(cat)
+  [[ -z ${E2E_FIXTURE_RUN:-} ]] || render=(fx_render -)
+  "${render[@]}" <<YAML | kc apply -f - >/dev/null
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -134,7 +176,7 @@ YAML
 }
 phase identity identity
 check "the identity phase saw the run's cluster name" \
-  test "$(kubectl --context "$context" -n sd-identity get serviceaccount orders -o jsonpath='{.metadata.annotations.setdrift\.io/e2e-cluster}')" = "$name"
+  test "$(kubectl --context "$context" -n "$(e2e_ns sd-identity)" get serviceaccount orders -o jsonpath='{.metadata.annotations.setdrift\.io/e2e-cluster}')" = "$name"
 
 # checking if chaos is on, if so populate pauses the control plane before the CRD applies and the fixtures, and this script before the export
 [[ -z ${E2E_CHAOS:-} ]] || export E2E_CHAOS_CONTAINER=$name-control-plane
@@ -149,9 +191,28 @@ check "the export wrote cluster_profile/" test -s "$(first_of "$work/export/clus
 check "the snapshot holds the imperative Deployment" grep -q '"hello"' "$snap"
 check "the snapshot holds the Flux podinfo Kustomization" grep -q '"podinfo"' "$snap"
 check "the snapshot holds the External Secrets Operator release" grep -q 'external-secrets' "$snap"
+# fixture_checks checks a fixture run kept to its own namespaces and left the stand-in alone, then cleans up and checks nothing of the run is left
+fixture_checks() {
+  local ns
+  check "the fixtures' namespaces are the run's" kubectl --context "$context" get namespace "$(e2e_ns sd-apps)" "$(e2e_ns sd-imperative)" "$(e2e_ns sd-helm)"
+  check "no fixture namespace has its plain name" test -z "$(kubectl --context "$context" get namespaces -o name | grep -E '^namespace/sd-(apps|ssa|imperative|flux|argo|helm|identity)$')"
+  check "the namespaces of the run carry its label" test "$(kubectl --context "$context" get namespace "$(e2e_ns sd-apps)" -o jsonpath='{.metadata.labels.setdrift\.io/e2e-run}')" = "$E2E_FIXTURE_RUN"
+  check "the run's cluster-wide objects carry its label" test "$(kubectl --context "$context" get clusterrole sd-reader -o jsonpath='{.metadata.labels.setdrift\.io/e2e-run}')" = "$E2E_FIXTURE_RUN"
+  check "Argo CD, which the stand-in runs, was left alone" grep -qx "Argo CD" "$e2e_keep/skipped.txt"
+  check "the stand-in's argocd namespace has no object of the run" test -z "$(kubectl --context "$context" -n argocd get all,configmaps -l "$fx_label" -o name)"
+  phase cleanup fx_clean_cluster "$rec"
+  check "nothing of the run is left" e2e_wait_until 300 "nothing of the run left" fx_cluster_clean "$rec"
+  for ns in argocd setdrift; do
+    check "the stand-in's $ns is still there" kubectl --context "$context" -n "$ns" get configmap -o name
+  done
+  check "the stand-in's ClusterRole is still there" kubectl --context "$context" get clusterrole shop-reader
+  check "kube-system and default are still there" kubectl --context "$context" get namespace kube-system default
+}
 cp -R "$work/export" "$e2e_keep/export"
 # verify is printed and not counted, a kind cluster has no platform rule pack
 "$setdrift" verify --context "$context" -o "$e2e_keep/verify" "$work/export" >&2 && say "ok: verify passes" || say "NOTE: verify did not pass (report in $e2e_keep/verify)"
+# checking if this is a fixture run, if so it cleans up as one, after verify read the cluster
+[[ -z ${E2E_FIXTURE_RUN:-} ]] || fixture_checks
 
 # restore_target waits for the background create of the target, loads the images into its nodes and gates it, its own phase
 restore_target() {

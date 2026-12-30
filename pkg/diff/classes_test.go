@@ -329,6 +329,21 @@ func TestLoadBalancerExposureDiffers(t *testing.T) {
 	}
 }
 
+// check that a load balancer annotation SetDrift doesn't know, whose key looks like a secret, shows as its stand-in in the exposure reason, as it does in the field path
+func TestLoadBalancerExposureHidesKey(t *testing.T) {
+	m := featureMap(t)
+	// a random-looking, made-up key in the source's load balancer family
+	tok := randomName
+	eks := identitySnap("eks-prod", "eks", service(`{"service.beta.kubernetes.io/aws-load-balancer-nlb-target-type":"ip","service.beta.kubernetes.io/aws-load-balancer-`+tok+`":"x"}`, ""))
+	c := changeOf(t, mustCompare(t, eks, identitySnap("gke-prod", "gke", service("", "")), Options{Capability: m}), "Service", "web")
+	shown := slices.ContainsFunc(c.Reasons, func(s string) bool {
+		return strings.HasPrefix(s, "load balancer exposure differs: ") && strings.Contains(s, "redacted-key")
+	})
+	if !shown || slices.ContainsFunc(c.Reasons, func(s string) bool { return strings.Contains(s, tok) }) {
+		t.Errorf("fields %+v, reasons %q", c.Fields, c.Reasons)
+	}
+}
+
 // gkeRead gives back a GKE snapshot that read its cluster from the cloud, with the HttpLoadBalancing add-on on, as it is by default, so its Ingress controller runs
 func gkeRead(s *snapshotv1alpha1.Snapshot) *snapshotv1alpha1.Snapshot {
 	if s.Inventory == nil {

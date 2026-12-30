@@ -284,6 +284,32 @@ func TestServiceExposureSettings(t *testing.T) {
 	}
 }
 
+// check that a family key SetDrift doesn't know, or holds out, whose name looks like a secret shows as its stand-in in what the reading went by and why
+func TestServiceExposureHidesKey(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a random-looking, made-up key, in EKS's family and in GKE's held internal-load-balancer- family
+	tok := "Zq8xT2vLm9Rk4Wc7Np3Hb6Yd"
+	cases := []struct {
+		name string
+		from platform.Distribution
+		key  string
+	}{
+		{"unknown", platform.EKS, "service.beta.kubernetes.io/aws-load-balancer-" + tok},
+		{"held", platform.GKE, "networking.gke.io/internal-load-balancer-" + tok},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			x, by, why := m.SourceExposure("", map[string]string{c.key: "x"}, c.from, Components{})
+			if x != "" || !strings.Contains(by, "redacted-key") || !strings.Contains(why, "redacted-key") || strings.Contains(by+why, tok) {
+				t.Errorf("got %q by %s, why %s", x, by, why)
+			}
+		})
+	}
+}
+
 // check that no cloud's settings match a key that only goes with an internal load balancer, so carrying one never leaves the public default standing
 func TestInternalKeysNeverSettings(t *testing.T) {
 	m, err := Load()
