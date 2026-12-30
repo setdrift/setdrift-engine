@@ -1572,6 +1572,8 @@ pending:
   - {name: "eks/translate/ingress/default", phase: "4"}
   - {name: "eks/translate/loadBalancer/default", phase: "1"}
   - {name: "eks/translate/loadBalancer/idleTimeout/sourceDefault", phase: "1"}
+# asked only for an export that doesn't say its cloud, and every case's run exports a fixture cluster of a known cloud
+  - {name: "decision/target-access", phase: "1"}
   - {name: "eks/translate/loadBalancer/older/service.beta.kubernetes.io/aws-load-balancer-internal", phase: "1"}
   - {name: "gke/translate/loadBalancer/externalValues", phase: "1"}
   - {name: "handler/networking.k8s.io/IngressClass", phase: "4"}

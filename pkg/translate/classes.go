@@ -88,6 +88,8 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 			return
 		}
 	}
+	// invoking unknownSourceAccess for the target's own access keys on an Ingress from an export that doesn't say its cloud, its defined in access.go
+	kept := t.unknownSourceAccess(p, ref, "Ingress", o, ann)
 	// invoking ingressAccess, ingressHTTPS and ingressBackend for who it lets in, whether it refuses plain HTTP and how its backends are reached, theyre defined in access.go
 	was := exp
 	exp, accessAnn, gone := t.ingressAccess(p, ref, o, s, exp)
@@ -127,10 +129,10 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		if len(ignored) > 1 {
 			what, them = "other clouds' Ingress annotations", "them"
 		}
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s's controller ignored %s (%s) and built its load balancer without %s, so SetDrift didn't carry %s to %s", ref, t.sourceName(), what, strings.Join(ignored, ", "), them, them, t.tgt.Name))
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s (%s), which %s's own Ingress controllers ignored, so %s did nothing there and SetDrift didn't carry %s to %s", ref, what, strings.Join(ignored, ", "), t.sourceName(), them, them, t.tgt.Name))
 	}
 	// going through its annotations, sorted
-	for _, k := range slices.Sorted(maps.Keys(ann)) {
+	for _, k := range slices.Sorted(maps.Keys(kept)) {
 		if slices.Contains(ignored, k) {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
 			continue

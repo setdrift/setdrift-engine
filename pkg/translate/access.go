@@ -152,6 +152,36 @@ func (t *translator) rangesOnly(p *Patch, ref string, o *unstructured.Unstructur
 	p.Why = append(p.Why, fmt.Sprintf("annotation %s: %q added, so only the source ranges reach it, as decided", ro.Annotation, ro.Value))
 }
 
+// TargetAccessFeature starts the decision on the target's own access keys carried by an object from a source of no known cloud, then its kind and name
+const TargetAccessFeature = "target-access/"
+
+// unknownSourceAccess takes a Service's or Ingress's patch, ref, object and annotations from an export that doesn't say its cloud, and asks about the target's own access keys it carries, by the target's registry
+// nothing says the source's controller read them, and carried the target's controller would, a security group replacing the rules the source ranges make or a range unioned with them may let in more than the source did
+// the default leaves them out, keeping the source's own ranges and exposure, keep-source keeps them, and it gives back the annotations without those it left out
+// exposure keys are read by SourceExposure's own rule for such an export, an internal one wins, so only access keys are asked here
+func (t *translator) unknownSourceAccess(p *Patch, ref, kind string, o *unstructured.Unstructured, ann map[string]string) map[string]string {
+	if t.m.For(t.from) != nil || t.from == t.to {
+		return ann
+	}
+	// invoking AccessKeysOf for the target's own access keys, its defined in pkg/capability/lbkeys.go
+	keys := t.m.AccessKeysOf(ann, t.to, kind == "Ingress")
+	if len(keys) == 0 {
+		return ann
+	}
+	what := fmt.Sprintf("%s carries %s's own access annotations (%s), and the export doesn't say which cloud it came from, so SetDrift can't tell whether anything there read them. Carried, %s's controller applies them, and they may let in more clients than the source did, like a security group whose rules replace the source ranges or a range added to them. leave-out drops them and keeps the source's own ranges and exposure; keep-source keeps them as they are", ref, t.tgt.Name, strings.Join(keys, ", "), t.tgt.Name)
+	if t.decide(Decision{Feature: TargetAccessFeature + kind + "/" + qualified(o), What: what, Options: []string{LeaveOut, KeepSource}, Default: LeaveOut, Basis: Fingerprint(o.Object)}) == KeepSource {
+		p.Why = append(p.Why, fmt.Sprintf("annotations %s kept, as decided", strings.Join(keys, ", ")))
+		return ann
+	}
+	own := maps.Clone(ann)
+	for _, k := range keys {
+		p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
+		delete(own, k)
+	}
+	p.Why = append(p.Why, fmt.Sprintf("annotations %s removed: nothing shows the source read them, and %s's controller would", strings.Join(keys, ", "), t.tgt.Name))
+	return own
+}
+
 // readOnSource tells if a platform's keys were read on the source, its own platform's, or every platform's but the target's for an export of a cluster on no known cloud
 func (t *translator) readOnSource(pl capability.Platform) bool {
 	if pl.Distribution == t.to {

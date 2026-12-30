@@ -322,7 +322,8 @@ translate:
     idleTimeout:
       keys:
         - {annotation: service.beta.kubernetes.io/aws-load-balancer-listener-attributes., prefix: true, attribute: tcp.idle_timeout.seconds, unit: seconds, min: 60, max: 6000}
-        - {annotation: service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout, unit: seconds, min: 1}
+        # a Classic Load Balancer takes 1 to 4000 seconds, https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/config-idle-timeout.html read 2026-12-30
+        - {annotation: service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout, unit: seconds, min: 1, max: 4000}
       # the load balancer each controller builds, the key it reads and what it keeps without it, the legacy cloud provider's NLB (type nlb) reads neither key
       controllers:
         - {name: NLB, classes: [service.k8s.aws/nlb, eks.amazonaws.com/nlb], types: [external, nlb-ip], annotation: service.beta.kubernetes.io/aws-load-balancer-listener-attributes., seconds: 350}

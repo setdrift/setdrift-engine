@@ -72,7 +72,7 @@ func TestForeignExposureKeyIgnored(t *testing.T) {
 				ann += `, service.beta.kubernetes.io/aws-load-balancer-type: external, ` + awsScheme + `: internet-facing`
 			}
 			// invoking Translate, its defined in translate.go
-			r, err := Translate([]*unstructured.Unstructured{webLB(t, ann, "[{port: 80}]")}, c.from, c.to, load(t), nil, Source{})
+			r, err := Translate([]*unstructured.Unstructured{webLB(t, ann, "[{port: 80}]")}, c.from, c.to, load(t), autoMode, Source{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -108,7 +108,7 @@ func TestForeignExposureKeyIgnored(t *testing.T) {
 func TestUnknownSourceExposureKeyKept(t *testing.T) {
 	svc := webLB(t, `service.beta.kubernetes.io/aws-load-balancer-scheme: internal`, "[{port: 80}]")
 	// invoking Translate from no known cloud to AKS, its defined in translate.go
-	r, err := Translate([]*unstructured.Unstructured{svc}, platform.Unknown, platform.AKS, load(t), nil, Source{})
+	r, err := Translate([]*unstructured.Unstructured{svc}, platform.Unknown, platform.AKS, load(t), autoMode, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +145,7 @@ func TestIdleTimeoutCarried(t *testing.T) {
 		{"EKS 60 s to AKS, below its range", platform.EKS, platform.AKS, nlbIdle, nlbPrefix + "60", azIdle, "4", []string{"raised to 4 minutes"}, false},
 		{"EKS 6001 s to AKS, above its range", platform.EKS, platform.AKS, nlbIdle, nlbPrefix + "6001", azIdle, "100", []string{"refuses " + nlbIdle + ": 6001 seconds, above the 6000 seconds it takes, so that value never applied", "counted the most it takes, 6000 seconds"}, false},
 		{"Classic 1200 s to AKS", platform.EKS, platform.AKS, clbIdle, "1200", azIdle, "20", nil, true},
+		{"Classic 5000 s to AKS, above what a Classic one takes", platform.EKS, platform.AKS, clbIdle, "5000", azIdle, "67", []string{"refuses " + clbIdle + ": 5000 seconds, above the 4000 seconds it takes, so that value never applied", "counted the most it takes, 4000 seconds"}, false},
 		{"AKS 10 min to EKS", platform.AKS, platform.EKS, azIdle, "10", nlbIdle, nlbPrefix + "600", nil, true},
 		{"AKS 4 min to EKS", platform.AKS, platform.EKS, azIdle, "4", nlbIdle, nlbPrefix + "240", nil, true},
 		{"AKS 100 min to EKS, its highest", platform.AKS, platform.EKS, azIdle, "100", nlbIdle, nlbPrefix + "6000", nil, true},
@@ -156,7 +157,7 @@ func TestIdleTimeoutCarried(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			ann := `"` + c.key + `": "` + c.v + `"`
 			// invoking Translate, its defined in translate.go
-			r, err := Translate([]*unstructured.Unstructured{webLB(t, ann, "[{port: 80}]")}, c.from, c.to, load(t), nil, Source{})
+			r, err := Translate([]*unstructured.Unstructured{webLB(t, ann, "[{port: 80}]")}, c.from, c.to, load(t), autoMode, Source{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -187,7 +188,7 @@ func TestIdleTimeoutCarried(t *testing.T) {
 func TestIdleTimeoutToGKESaid(t *testing.T) {
 	svc := webLB(t, `service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout: "10"`, "[{port: 80}]")
 	// invoking Translate from AKS to GKE, its defined in translate.go
-	r, err := Translate([]*unstructured.Unstructured{svc}, platform.AKS, platform.GKE, load(t), nil, Source{})
+	r, err := Translate([]*unstructured.Unstructured{svc}, platform.AKS, platform.GKE, load(t), autoMode, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +203,7 @@ func TestForeignIdleTimeoutIgnored(t *testing.T) {
 	for _, from := range []platform.Distribution{platform.GKE, platform.EKS} {
 		svc := webLB(t, `"`+azIdle+`": "30", service.beta.kubernetes.io/aws-load-balancer-type: external, service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing`, "[{port: 80}]")
 		// invoking Translate to AKS, its defined in translate.go
-		r, err := Translate([]*unstructured.Unstructured{svc}, from, platform.AKS, load(t), nil, Source{})
+		r, err := Translate([]*unstructured.Unstructured{svc}, from, platform.AKS, load(t), autoMode, Source{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,7 +224,7 @@ func TestForeignIdleTimeoutIgnored(t *testing.T) {
 func TestIdleTimeoutTCPPortsOnly(t *testing.T) {
 	svc := webLB(t, `service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout: "10"`, "[{port: 80}, {port: 443, protocol: TCP}, {port: 53, protocol: UDP}]")
 	// invoking Translate from AKS to EKS, its defined in translate.go
-	r, err := Translate([]*unstructured.Unstructured{svc}, platform.AKS, platform.EKS, load(t), nil, Source{})
+	r, err := Translate([]*unstructured.Unstructured{svc}, platform.AKS, platform.EKS, load(t), autoMode, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +270,7 @@ func TestIdleTimeoutByListener(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			// invoking Translate, its defined in translate.go
-			r, err := Translate([]*unstructured.Unstructured{webLB(t, c.ann, c.ports)}, c.from, c.to, load(t), nil, Source{ComponentsKnown: true})
+			r, err := Translate([]*unstructured.Unstructured{webLB(t, c.ann, c.ports)}, c.from, c.to, load(t), autoMode, Source{ComponentsKnown: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -298,7 +299,7 @@ func TestIdleTimeoutByListener(t *testing.T) {
 func TestUnknownSourceNoteCanBeFollowed(t *testing.T) {
 	svc := webLB(t, `service.beta.kubernetes.io/aws-load-balancer-scheme: internal`, "[{port: 80}]")
 	// invoking Translate from no known cloud to AKS, its defined in translate.go
-	r, err := Translate([]*unstructured.Unstructured{svc}, platform.Unknown, platform.AKS, load(t), nil, Source{})
+	r, err := Translate([]*unstructured.Unstructured{svc}, platform.Unknown, platform.AKS, load(t), autoMode, Source{})
 	if err != nil {
 		t.Fatal(err)
 	}

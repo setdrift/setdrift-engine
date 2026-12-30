@@ -2195,8 +2195,10 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		if len(ignored) > 1 {
 			what, them = "other clouds' load balancer annotations", "them"
 		}
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s's controller ignored %s (%s) and built its load balancer without %s, so SetDrift didn't carry %s to %s", ref, t.sourceName(), what, strings.Join(ignored, ", "), them, them, t.tgt.Name))
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s (%s), which %s's own load balancer controllers ignored, so %s did nothing there and SetDrift didn't carry %s to %s", ref, what, strings.Join(ignored, ", "), t.sourceName(), them, them, t.tgt.Name))
 	}
+	// invoking unknownSourceAccess for the target's own access keys on a Service from an export that doesn't say its cloud, its defined in access.go
+	own = t.unknownSourceAccess(p, ref, "Service", o, own)
 	// invoking exposure to read whether the source load balancer is internal or external, its defined below
 	exp, source, why := t.exposure(cls, ann)
 	// checking if the exposure couldn't be read, if so the user decides, with no default, told why
