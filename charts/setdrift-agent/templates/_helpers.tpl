@@ -268,7 +268,7 @@ a collector you pin by image.tag or image.digest is yours and passes */}}
 a newer contract can refuse what an older collector leaves in, gatekeeper v0.2.1 refuses a Secret's copy in an annotation, like Rancher's and k3s's objectset.rio.cattle.io/applied, which only collectors after v0.6.1 drop
 $needs maps each gatekeeper version that needs a newer collector to the first agent version it fits, and holds for every gatekeeper from it on until the next
 versions compare by semver, with or without the v, and a prerelease counts as its release, so v0.2.1-rc.1 needs what v0.2.1 does and agent v0.6.2-rc.1 fits it
-a gatekeeper pinned by digest is told by $digests, which maps each released digest to its version; one not listed is a release you chose, the digest is its contract, and passes
+a gatekeeper pinned by digest is told by $digests, which maps each released digest to its version; one not listed is told by the tag beside it, as the chart's own default pins both, and passes when that tag isn't a version
 a collector pinned by image.digest alone has no version to compare and passes */}}
 {{- define "setdrift-agent.gatekeeperNeeds" -}}
 {{- $needs := list (list "0.2.1" "0.6.2") }}
@@ -282,6 +282,10 @@ a collector pinned by image.digest alone has no version to compare and passes */
 {{- if $digest }}
 {{- $name = $digest }}
 {{- $version = get $digests $digest }}
+{{- if and (not $version) (regexMatch $semver $tag) }}
+{{- $name = printf "%s (%s)" $tag $digest }}
+{{- $version = $tag }}
+{{- end }}
 {{- else if and $tag (not (regexMatch $semver $tag)) }}
 {{- fail (printf "gatekeeper.image.tag %q isn't a version like v0.2.1, so the chart can't tell which agent its contract needs. Set gatekeeper.image.tag to a version, or set gatekeeper.image.digest to the gatekeeper release you want" $tag) }}
 {{- end }}
