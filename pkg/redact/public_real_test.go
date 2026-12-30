@@ -1,14 +1,12 @@
 // checks that real public material, as people put it in ConfigMaps, is kept whole: CA bundles, cloud and kind roots, mesh sample certificates,
-// what openssl and ssh-keygen write, and the signing keys of the package repositories clusters install from
-// every file in testdata/public is public, a CA's, a vendor's or one made by openssl or ssh-keygen whose private half was never kept
-// the macOS bundle and the Kubernetes key are gzipped, since the secret scan's email rule reads the CA and vendor role addresses in them, which arent anyone's own
+// what openssl and ssh-keygen write, the signing keys of the package repositories clusters install from,
+// and keys OpenPGP.js, Proton and GopenPGP write, each signature salted with a notation
+// every file in testdata/public is public, a CA's, a vendor's or one made by openssl, ssh-keygen, OpenPGP.js 6 or ProtonMail/go-crypto whose private half was never kept
+// the secret scan allows the CA and vendor role addresses in the macOS bundle and the Kubernetes key, by path and address, in .gitleaks.toml
 
 package redact_test
 
 import (
-	"bytes"
-	"compress/gzip"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -31,16 +29,6 @@ func realPublic(t *testing.T) map[string]string {
 			t.Fatal(err)
 		}
 		name := filepath.Base(f)
-		if n, ok := strings.CutSuffix(name, ".gz"); ok {
-			r, err := gzip.NewReader(bytes.NewReader(b))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if b, err = io.ReadAll(r); err != nil {
-				t.Fatal(err)
-			}
-			name = n
-		}
 		v := string(b)
 		items[name] = v
 		// each block of a bundle alone, as one certificate in a ConfigMap is

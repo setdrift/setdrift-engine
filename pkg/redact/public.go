@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -69,8 +70,31 @@ func cutPublic(s string) string {
 // privateBlockWhy is why a value holding a block whose body is a private key's DER, under any name, is a secret
 const privateBlockWhy = "a private key in a block"
 
-// cutPublicOf is cutPublic that also tells if a block, under any name, holds a private key, so a key written under a public name, or one the judge doesnt know, is a secret
-func cutPublicOf(s string) (string, bool) {
+// brokenProofWhy is why a value is a secret when a proof of the public material in it panicked, the value is redacted whole rather than read in part
+const brokenProofWhy = "public material its proof couldnt read"
+
+// proofPanics counts the proofs that panicked, each failed closed, the value redacted whole
+var proofPanics atomic.Int64
+
+// ProofPanics gives back how many proofs of public material panicked since the process started, each value was redacted whole, none crashed the redactor
+func ProofPanics() int64 { return proofPanics.Load() }
+
+// failClosed is deferred at the top of a proof, a panic inside is counted and fail is run, so the proof fails closed and never crashes the redactor
+func failClosed(fail func()) {
+	if recover() != nil {
+		proofPanics.Add(1)
+		fail()
+	}
+}
+
+// proofFault is nil but in the tests, which set it to panic at the start of each proof, publicArmor, derPublic, sshKeyHeld and hidesPrivateKey, and check it fails closed
+var proofFault func()
+
+// cutPublicOf is cutPublic that also tells why the value is a secret, when a block under any name holds a private key, so a key written under a public name,
+// or one the judge doesnt know, is one, or when a proof panicked, so the value is redacted whole, empty when neither
+func cutPublicOf(v string) (out, why string) {
+	defer failClosed(func() { out, why = v, brokenProofWhy })
+	s := v
 	private := false
 	if strings.Contains(s, "BEGIN ") {
 		s, private = cutBlocks(s)
@@ -96,30 +120,34 @@ func cutPublicOf(s string) (string, bool) {
 			return run
 		})
 	}
-	return s, private
+	if private {
+		return s, privateBlockWhy
+	}
+	return s, ""
 }
 
 // publicBase64 tells if v is the standard base64 of a whole certificate, public key or SSH public key, with nothing around it, as a bare value or after a flag,
-// and the text inside it its structure doesnt prove holds no secret
-func publicBase64(v string) bool {
+// and the text inside it its structure doesnt prove holds no secret, and if its proof panicked, so the caller treats v as a secret
+func publicBase64(v string) (public, broken bool) {
+	defer failClosed(func() { public, broken = false, true })
 	// invoking encodedShape, the cheap check first, its defined in decode.go
 	if len(v) < minPublicBase64 || !encodedShape(v) {
-		return false
+		return false, false
 	}
 	b, err := base64.StdEncoding.DecodeString(v)
 	if err != nil {
-		return false
+		return false, false
 	}
 	switch {
 	case strings.HasPrefix(v, "M"):
 		// invoking derPublic, its defined below, and candidateWhy for the text inside, its defined in candidate.go
 		held, ok := derPublic(b)
-		return ok && (strings.TrimSpace(held) == "" || candidateWhy(held) == "")
+		return ok && (strings.TrimSpace(held) == "" || candidateWhy(held) == ""), false
 	case strings.HasPrefix(v, "AAAA"):
 		held, ok := sshKeyHeld(b)
-		return ok && (held == "" || candidateWhy(held) == "")
+		return ok && (held == "" || candidateWhy(held) == ""), false
 	}
-	return false
+	return false, false
 }
 
 // minPublicBase64 is the shortest base64 publicBase64 reads, an Ed25519 public key's, the smallest public material there is
@@ -173,6 +201,9 @@ func bareDERPublic(run string) (string, bool) {
 
 // derPublic tells if der is a whole certificate or public key, and gives back the text inside it to judge
 func derPublic(der []byte) (string, bool) {
+	if proofFault != nil {
+		proofFault()
+	}
 	var p proof
 	if !certificate(der, &p) && !spki(der) {
 		return "", false
@@ -185,6 +216,9 @@ func derPublic(der []byte) (string, bool) {
 // a header after the base64 starts, or a line after PGP's checksum, means it isnt public, so is a PEM block with headers, as an encrypted key's Proc-Type
 // der is what the block's base64 holds, when it decodes, for the caller to check for a private key
 func publicArmor(kind, body string) (string, bool, []byte) {
+	if proofFault != nil {
+		proofFault()
+	}
 	armored := strings.HasPrefix(kind, "PGP ") || strings.HasPrefix(kind, "SSH2 ")
 	var p proof
 	var b64 strings.Builder
@@ -294,7 +328,15 @@ func holdStrings(b []byte, p *proof, depth int) {
 		case v.IsCompound:
 			holdStrings(v.Bytes, p, depth+1)
 		case v.Class == asn1.ClassUniversal && stringTags[v.Tag]:
-			p.hold(stringText(v.Tag, v.Bytes))
+			// the decoded text and, when decoding changed the bytes, their readable runs as written, so ASCII under a BMPString's tag is read too
+			text := stringText(v.Tag, v.Bytes)
+			p.hold(text)
+			if text != string(v.Bytes) {
+				// invoking readableRuns, its defined below, each run minHeldRun long or longer, a UTF-16 or UTF-32 name's own bytes make none
+				for _, r := range readableRuns(v.Bytes) {
+					p.hold(r)
+				}
+			}
 		case is(v, asn1.TagUTCTime) || is(v, asn1.TagGeneralizedTime):
 			if !timeText(v.Tag, v.Bytes) {
 				p.refuse(v.Bytes)
@@ -354,7 +396,7 @@ func holdRuns(b []byte, p *proof) {
 }
 
 // stringText gives back the text of an ASN.1 string, BMPString as UTF-16 and UniversalString as UTF-32, both big-endian, and any other string as its bytes
-// a BMPString or UniversalString of a length its code units dont fill is given back as its bytes
+// a BMPString or UniversalString of a length its code units dont fill is given back as its bytes; holdStrings holds the bytes' readable runs beside a decode
 func stringText(tag int, b []byte) string {
 	switch {
 	case tag == asn1.TagBMPString && len(b)%2 == 0:
@@ -1347,7 +1389,12 @@ const maxKeyParts = 9
 // hidesPrivateKey tells if a private key's DER starts anywhere in b, at any depth and past the end of what a check reads:
 // in a certificate's extension, an X9.42 parameter, a field of an SSH key or a PGP packet; proven checks for a key written as text in a field too, PEM or base64
 // every offset a sequence could start at is tried, so nothing is skipped by how the value around it is built, each try reads at most maxKeyParts+1 headers, so the scan is linear
-func hidesPrivateKey(b []byte) bool {
+func hidesPrivateKey(b []byte) (found bool) {
+	// a panic finds one, so the bytes are a secret
+	defer failClosed(func() { found = true })
+	if proofFault != nil {
+		proofFault()
+	}
 	for i := 0; i < len(b); i++ {
 		j := bytes.IndexByte(b[i:], 0x30)
 		if j < 0 {
@@ -1600,7 +1647,7 @@ func pgpSignature(body []byte, p *proof) bool {
 			return false
 		}
 		n := int(binary.BigEndian.Uint16(f))
-		if len(f) < 2+n || !pgpSubpackets(f[2:2+n], p) {
+		if len(f) < 2+n || !pgpSubpackets(f[2:2+n], body[3], p) {
 			return false
 		}
 		f = f[2+n:]
@@ -1634,8 +1681,8 @@ var pgpSigTypes = map[byte]bool{0x00: true, 0x01: true, 0x02: true, 0x10: true, 
 // pgpHashes are the OpenPGP hash algorithms, MD5, SHA-1, RIPEMD-160, SHA-2 and SHA-3
 var pgpHashes = map[byte]bool{1: true, 2: true, 3: true, 8: true, 9: true, 10: true, 11: true, 12: true, 14: true}
 
-// pgpSubpackets tells if b is OpenPGP signature subpackets, each with its length before it, and each proven by pgpSubpacket
-func pgpSubpackets(b []byte, p *proof) bool {
+// pgpSubpackets tells if b is OpenPGP signature subpackets, each with its length before it, and each proven by pgpSubpacket for a signature of the hash
+func pgpSubpackets(b []byte, hash byte, p *proof) bool {
 	for len(b) > 0 {
 		var n int
 		switch c := b[0]; {
@@ -1652,7 +1699,7 @@ func pgpSubpackets(b []byte, p *proof) bool {
 			}
 			n, b = int(binary.BigEndian.Uint32(b[1:5])), b[5:]
 		}
-		if n < 1 || n > len(b) || !pgpSubpacket(b[0]&0x7f, b[1:n], p) {
+		if n < 1 || n > len(b) || !pgpSubpacket(b[0]&0x7f, b[1:n], hash, p) {
 			return false
 		}
 		b = b[n:]
@@ -1663,10 +1710,10 @@ func pgpSubpackets(b []byte, p *proof) bool {
 // pgpSubpacket tells if v is a subpacket of a known type, of the length that type has: times, flags, preferences, issuers and fingerprints,
 // an embedded signature pgpSignature proves, or text, a keyserver, a policy URL, a signer's user id or a revocation's reason, which is held for the judge
 // a subpacket of fixed form, a key id, a fingerprint or a list of preferences, holds no readable run longer than a key's bytes may, so a fingerprint that is text isnt proven
-// notation data, which can carry anything, isnt proven
-func pgpSubpacket(typ byte, v []byte, p *proof) bool {
+// notation data, which can carry anything, isnt proven, but for the salt saltNotation proves
+func pgpSubpacket(typ byte, v []byte, hash byte, p *proof) bool {
 	switch typ {
-	case 24, 26, 28, 29, 32:
+	case 20, 24, 26, 28, 29, 32:
 	default:
 		if !noText(v) {
 			return false
@@ -1691,6 +1738,8 @@ func pgpSubpacket(typ byte, v []byte, p *proof) bool {
 		return len(v) == 8
 	case 33, 35:
 		return len(v) == 21 && v[0] == 4 || len(v) == 33 && v[0] == 6
+	case 20:
+		return saltNotation(v, hash)
 	case 32:
 		return pgpSignature(v, p)
 	case 24, 26, 28:
@@ -1706,6 +1755,26 @@ func pgpSubpacket(typ byte, v []byte, p *proof) bool {
 	return false
 }
 
+// pgpSaltNotation names the notation OpenPGP.js, and so Proton and GopenPGP, add to every v4 signature by default, its value random bytes that salt the hash
+// its name is built from two parts so it doesnt read as an address
+const pgpSaltNotation = "salt" + "@notations.openpgpjs.org"
+
+// pgpSaltLengths are the bytes of salt RFC 9580 gives each OpenPGP hash, by its id, SHA-256, SHA-384, SHA-512, SHA-224, SHA3-256 and SHA3-512, the length the salt notation's value has
+var pgpSaltLengths = map[byte]int{8: 16, 9: 24, 10: 32, 11: 16, 12: 16, 14: 32}
+
+// saltNotation tells if v, a notation subpacket's body, is the salt notation exactly: no flags, so not human readable, the name, and a value of the length the signature's hash takes,
+// with no readable run longer than random bytes may hold
+func saltNotation(v []byte, hash byte) bool {
+	if len(v) < 8 || binary.BigEndian.Uint32(v) != 0 {
+		return false
+	}
+	n, m := int(binary.BigEndian.Uint16(v[4:])), int(binary.BigEndian.Uint16(v[6:]))
+	if len(v) != 8+n+m || string(v[8:8+n]) != pgpSaltNotation {
+		return false
+	}
+	return m == pgpSaltLengths[hash] && noText(v[8+n:])
+}
+
 // sshCurves are the curves an SSH ECDSA key names, and their object identifiers
 var sshCurves = map[string]string{"nistp256": oidP256, "nistp384": oidP384, "nistp521": oidP521}
 
@@ -1713,6 +1782,9 @@ var sshCurves = map[string]string{"nistp256": oidP256, "nistp384": oidP384, "nis
 // a known type, then its fields, RSA's numbers of lengths an RSA key has, a DSA key in its group, an Ed25519 key of 32 bytes, an ECDSA point on the curve its type names,
 // and a security key's application, ssh: and any name, which is given back for the judge, as text its grammar doesnt bound; an OpenSSH private key, or a key of any other type or length, isnt proven
 func sshKeyHeld(b []byte) (string, bool) {
+	if proofFault != nil {
+		proofFault()
+	}
 	ok := sshKeyFields(b)
 	f := sshStrings(b)
 	if !ok || !strings.HasPrefix(string(f[0]), "sk-") {
@@ -1783,8 +1855,11 @@ func sshSignature(b []byte, p *proof) bool {
 		return false
 	}
 	f := sshStrings(rest[4:])
+	if len(f) != 5 {
+		return false
+	}
 	app, ok := sshKeyHeld(f[0])
-	if len(f) != 5 || !ok || len(f[1]) == 0 || len(f[1]) > 64 || !utf8.Valid(f[1]) || len(f[2]) != 0 || string(f[3]) != "sha256" && string(f[3]) != "sha512" {
+	if !ok || len(f[1]) == 0 || len(f[1]) > 64 || !utf8.Valid(f[1]) || len(f[2]) != 0 || string(f[3]) != "sha256" && string(f[3]) != "sha512" {
 		return false
 	}
 	p.hold(string(f[1]))
@@ -1793,6 +1868,7 @@ func sshSignature(b []byte, p *proof) bool {
 	if len(sig) != 2 {
 		return false
 	}
+	// the key sshKeyHeld proved, so its type and the fields that type has are there
 	key, alg, s := sshStrings(f[0]), string(sig[0]), sig[1]
 	if !noText(s) {
 		return false

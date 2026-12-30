@@ -73,14 +73,20 @@ func randomLookingIn(ps *patternSet, v string) bool {
 		return false
 	}
 	// invoking publicBase64 to check if its base64 of a certificate, a public key or an SSH key with no lines around it, if so its public, its defined in public.go
-	if publicBase64(v) {
+	switch public, broken := publicBase64(v); {
+	case broken:
+		return true
+	case public:
 		return false
 	}
 	// checking if its a flag whose value is base64 of a PEM block, of several lines or of public material, like --tls-cert-base64=, and the text holds no credential, if so its not a token
 	// the config file judge reads what it decodes to, with the public material left out (cutPublic in public.go)
 	// base64 of one line, a password or user:password after --upstream= or --header=, is still judged, invoking decodedWhyIn, its defined in decode.go
 	if m := flagValue.FindStringSubmatch(v); m != nil {
-		if publicBase64(m[2]) {
+		switch public, broken := publicBase64(m[2]); {
+		case broken:
+			return true
+		case public:
 			return false
 		}
 		if text, how, ok := decodedText(m[2]); ok && decodedWhyIn(ps, text, how) == "" && (strings.Contains(text, "-----BEGIN ") || strings.Count(strings.TrimSpace(text), "\n") >= 2 || cutPublic(text) != text) {

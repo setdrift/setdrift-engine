@@ -442,9 +442,9 @@ func (j *payloadJudge) candidatesWhy(s string, depth int) string {
 // candidateWhy is candidatesWhy of a value with no config file in it, like one line of prose, a command line or an annotation
 func candidateWhy(s string) string {
 	// invoking cutPublicOf to leave out each certificate, public key and signature proven one, and find a private key in a block of any name, and withoutExamples for the vendors' example keys, theyre defined in public.go and examples.go
-	s, private := cutPublicOf(s)
-	if private {
-		return privateBlockWhy
+	s, why := cutPublicOf(s)
+	if why != "" {
+		return why
 	}
 	s, _ = withoutExamples(s, s)
 	j := payloadJudge{value: true}
@@ -453,9 +453,9 @@ func candidateWhy(s string) string {
 
 // annotationWhy is candidateWhy of an annotation, whose runs past maxAnnotationToken are files, not tokens
 func annotationWhy(s string) string {
-	s, private := cutPublicOf(s)
-	if private {
-		return privateBlockWhy
+	s, why := cutPublicOf(s)
+	if why != "" {
+		return why
 	}
 	s, _ = withoutExamples(s, s)
 	j := payloadJudge{value: true}
@@ -477,7 +477,7 @@ func annotationWhy(s string) string {
 			}
 		}
 	}
-	why, _ := j.joinWhy(pieceList(s))
+	why, _ = j.joinWhy(pieceList(s))
 	return why
 }
 

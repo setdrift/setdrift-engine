@@ -253,5 +253,12 @@ func TestMislabeledKeyRedacted(t *testing.T) {
 	}
 }
 
+// check that an SSH signature cut short after its version, as a bad paste leaves one, goes through Process without crashing it
+func TestCutSSHSignatureProcessed(t *testing.T) {
+	b := append([]byte("SSHSIG"), 0, 0, 0, 1)
+	v := "-----BEGIN SSH SIGNATURE-----\n" + base64.StdEncoding.EncodeToString(b) + "\n-----END SSH SIGNATURE-----\n"
+	publicData(t, map[string]string{"ca.crt": v})
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -133,9 +133,9 @@ type payloadJudge struct {
 func (j *payloadJudge) judge(s string, depth int, normalized bool) string {
 	// invoking cutPublicOf to leave out each certificate, public key and signature proven one, and find a private key in a block of any name, its defined in public.go
 	// and withoutExamples for the vendors' documented example keys, which grant nothing, its defined in examples.go
-	s, private := cutPublicOf(s)
-	if private {
-		return privateBlockWhy
+	s, why := cutPublicOf(s)
+	if why != "" {
+		return why
 	}
 	s, _ = withoutExamples(s, s)
 	if normalized {

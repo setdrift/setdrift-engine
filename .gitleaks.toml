@@ -31,6 +31,13 @@ regexes = [
   # a field path for one kind only in the cloud key locations, like metadata.name@storage.k8s.io
   '''^metadata\.name@[a-z0-9.-]+\.k8s\.io$''',
 ]
+# the role addresses in two pieces of real public material the redaction tests keep whole, CA addresses in the macOS root bundle's certificates
+# and the openSUSE build project's address in the Kubernetes package key's user id, each allowed only in its own file, and no one's own
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''^pkg/redact/testdata/public/macos-cert\.pem$''', '''^pkg/redact/testdata/public/kubernetes\.gpg\.asc$''']
+regexTarget = "match"
+regexes = ['''^(?:accv@accv\.es|ec_acc@catcert\.net|info@e-szigno\.hu|info@izenpe\.com|kubernetes@build\.opensuse\.org)$''']
 
 # an AWS account ID, in an ARN, as an ECR registry, or right after the word account
 # the documentation placeholders and the public accounts AWS owns are allowed

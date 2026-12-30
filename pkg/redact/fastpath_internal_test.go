@@ -23,11 +23,17 @@ func slowRandomLookingIn(ps *patternSet, v string) bool {
 	if _, _, ok := decodedText(v); ok {
 		return false
 	}
-	if publicBase64(v) {
+	switch public, broken := publicBase64(v); {
+	case broken:
+		return true
+	case public:
 		return false
 	}
 	if m := flagValue.FindStringSubmatch(v); m != nil {
-		if publicBase64(m[2]) {
+		switch public, broken := publicBase64(m[2]); {
+		case broken:
+			return true
+		case public:
 			return false
 		}
 		if text, how, ok := decodedText(m[2]); ok && decodedWhyIn(ps, text, how) == "" &&
