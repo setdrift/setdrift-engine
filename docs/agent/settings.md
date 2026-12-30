@@ -266,7 +266,7 @@ A fixed address for the gatekeeper's Service, from the cluster's Service range, 
 
 ### `gatekeeper.resources`
 
-*resources · default requests `20m` CPU and `64Mi`, limit `512Mi`*
+*resources · default requests `20m` CPU and `32Mi`, limit `384Mi`*
 
 CPU and memory for the gatekeeper. It holds one snapshot about four times over while it checks it, and checking a 350-object snapshot took 16m CPU.
 
