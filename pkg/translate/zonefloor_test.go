@@ -77,7 +77,7 @@ func TestSourceFloorZonesToAKS(t *testing.T) {
 		{"regional", "type: pd-balanced, replication-type: regional-pd", "3000", "StandardSSD_ZRS or Premium_ZRS", ""},
 		{"hdha", "type: hyperdisk-balanced-high-availability", "3000", "StandardSSD_ZRS or Premium_ZRS", ""},
 		{"hdhafast", "type: hyperdisk-balanced-high-availability, provisioned-iops-on-create: \"20000\", provisioned-throughput-on-create: 600Mi", "20000", "StandardSSD_ZRS or Premium_ZRS", ""},
-		{"ssd", "type: pd-ssd, replication-type: regional-pd", "3000", "skuName Premium_ZRS", "StandardSSD_ZRS"},
+		{"ssd", "type: pd-ssd, replication-type: regional-pd", "6000", "skuName Premium_ZRS", "StandardSSD_ZRS"},
 	}
 	for _, m := range []*capability.Map{load(t), withAKSRedundant(t)} {
 		for _, c := range cases {
@@ -117,10 +117,13 @@ func TestSourceFloorRegionalBaseline(t *testing.T) {
 	}{
 		{"gp3", "type: gp3", true, "pd-balanced"},
 		{"gp3base", "type: gp3, iops: \"3000\", throughput: \"125\"", true, "pd-balanced"},
-		{"gp3fast", "type: gp3, iops: \"6000\"", false, ""},
+		// pd-ssd gives 6,000 and 240 with nothing set, more than pd-balanced is sure of
+		{"gp3ssd", "type: gp3, iops: \"6000\"", true, "pd-ssd"},
+		{"gp3fast", "type: gp3, iops: \"8000\"", false, ""},
 		{"gp3wide", "type: gp3, throughput: \"250\"", false, ""},
-		// GKE's pd-ssd takes no IOPS, so io2's carry on Hyperdisk Extreme, which has no regional form
-		{"io2", "type: io2, iops: \"3000\"", false, ""},
+		// GKE's pd-ssd takes no IOPS, so more than its baseline carries on Hyperdisk Extreme, which has no regional form
+		{"io2", "type: io2, iops: \"3000\"", true, "pd-ssd"},
+		{"io2fast", "type: io2, iops: \"8000\"", false, ""},
 		{"io2none", "type: io2", true, "pd-ssd"},
 	}
 	for _, c := range cases {
@@ -236,7 +239,7 @@ func TestFloorTierBaseline(t *testing.T) {
 	for i := range st {
 		if st[i].Performance != nil {
 			p := *st[i].Performance
-			p.Throughput = ""
+			p.Throughput, p.IOPSPerMiBs = "", 0
 			st[i].Performance = &p
 		}
 	}
@@ -248,6 +251,124 @@ func TestFloorTierBaseline(t *testing.T) {
 	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{Mode: ModeSourceFloor}, gkeClass("fast", "type: hyperdisk-balanced"))
 	if p := zoneClassParams(r, "fast"); decisionFor(r, "storage-floor/fast") != nil || p["throughput"] != "140" {
 		t.Errorf("%+v %+v", p, r.Decisions)
+	}
+}
+
+// check what's said where a written value may not be kept or isn't taken: GKE's dynamic class on a node without Hyperdisk in every mode, and GKE's pd-ssd and EKS's io2
+func TestFloorNotes(t *testing.T) {
+	const e2 = "like E2, the disk comes out as pd-balanced"
+	gp3 := func(params string) string {
+		return "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: ebs.csi.aws.com\nparameters: {" + params + "}"
+	}
+	for _, mode := range []string{ModeMatch, ModeSourceFloor} {
+		// invoking translateObjs for the class on GKE, its defined in misshapen_test.go
+		r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{Mode: mode}, gp3("type: gp3, iops: \"16000\""))
+		asked := decisionFor(r, "storage-floor/fast")
+		if (asked != nil) != (mode == ModeSourceFloor) || !strings.Contains(notes(r), e2) || asked != nil && !strings.Contains(asked.What, e2) {
+			t.Errorf("%s: %q %+v", mode, notes(r), r.Decisions)
+		}
+	}
+	// within pd-balanced's baseline nothing is written, so nothing is said
+	if r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{}, gp3("type: gp3, iops: \"3000\"")); strings.Contains(notes(r), e2) {
+		t.Errorf("%q", notes(r))
+	}
+	// more than dynamic is sure of becomes pd-ssd, and why says so
+	r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{Mode: ModeSourceFloor}, gp3("type: gp3, iops: \"5000\""))
+	if why := strings.Join(patchFor(r, "StorageClass", "fast").Why, " "); !strings.Contains(why, "is sure to give, so it becomes the premium-ssd class") {
+		t.Errorf("%s", why)
+	}
+	r = translateObjs(t, platform.EKS, platform.GKE, nil, Source{}, gp3("type: io2, iops: \"20000\""))
+	if !strings.Contains(notes(r), "GKE's premium-ssd class doesn't take from a StorageClass") {
+		t.Errorf("%q", notes(r))
+	}
+	// Hyperdisk Throughput's throughput is read, not dropped, on EKS's gp3 under source-floor
+	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{Mode: ModeSourceFloor}, gkeClass("fast", "type: hyperdisk-throughput, provisioned-throughput-on-create: 600Mi"))
+	if p := zoneClassParams(r, "fast"); p["throughput"] != "600" {
+		t.Errorf("%+v %+v", p, r.Decisions)
+	}
+	// io2 holds a throughput its IOPS give, 256 KiB each, and not more
+	for thr, asks := range map[string]bool{"500": false, "600": true} {
+		r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{Mode: ModeSourceFloor}, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: ultra}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: UltraSSD_LRS, DiskIOPSReadWrite: \"2100\", DiskMBpsReadWrite: \""+thr+"\"}")
+		if (decisionFor(r, "storage-floor/ultra") != nil) != asks {
+			t.Errorf("%s: %+v", thr, r.Decisions)
+		}
+	}
+}
+
+// check who serves claims that name no class under source-floor when the target's default class gives less than the source's default did
+func TestDefaultClassFloor(t *testing.T) {
+	const claim = "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: data, namespace: shop}\nspec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Gi}}}"
+	named := func(r *Result) string {
+		p := patchFor(r, "PersistentVolumeClaim", "data")
+		if p == nil {
+			return ""
+		}
+		if op := opAt(p, "/spec/storageClassName"); op != nil {
+			return op.Value.(string)
+		}
+		return ""
+	}
+	marked := func(name, prov string, params map[string]string) Source {
+		return Source{Mode: ModeSourceFloor, StorageClasses: map[string]capability.StorageClass{name: {Provisioner: prov, Parameters: params, Default: true}}}
+	}
+	run := func(from, to platform.Distribution, src Source, docs ...string) *Result {
+		return translateObjs(t, from, to, nil, src, append(docs, claim)...)
+	}
+	floor := Source{Mode: ModeSourceFloor}
+	r := run(platform.GKE, platform.AKS, floor)
+	if c := addedClass(r, "standard-rwo"); c == nil || named(r) != "standard-rwo" || !strings.Contains(notes(r), "DiskMBpsReadWrite=147") {
+		t.Errorf("%q %q", named(r), notes(r))
+	}
+	// a claim naming the class and one naming none share the one added
+	r = run(platform.GKE, platform.AKS, floor, strings.ReplaceAll(claimOf("standard-rwo", "1Gi"), "name: data", "name: other"))
+	if len(r.Added) != 1 || named(r) != "standard-rwo" {
+		t.Errorf("%+v %q", r.Added, named(r))
+	}
+	// match keeps the target's default
+	if r = run(platform.GKE, platform.AKS, Source{}); len(r.Added) != 0 || named(r) != "" {
+		t.Errorf("match: %+v %q", r.Added, named(r))
+	}
+	// the profile's class for the tier is named, and its default class serves them
+	for body, want := range map[string]string{"{class: ours}": "ours", "{class: ours, default: true}": ""} {
+		src := floor
+		src.Profile = profile(t, "target:\n  platform: aks\n  storage:\n    general-ssd: "+body+"\n")
+		if r = run(platform.GKE, platform.AKS, src); len(r.Added) != 0 || named(r) != want {
+			t.Errorf("%s: %+v %q", body, r.Added, named(r))
+		}
+	}
+	// the profile's map moves them with the claims naming the class, or keeps the target's own by the name
+	for to, want := range map[string]string{"mine": "mine", "keep": "standard-rwo"} {
+		src := floor
+		src.Profile = profile(t, "target:\n  platform: aks\nmap:\n  storageClasses:\n    standard-rwo: "+to+"\n")
+		if r = run(platform.GKE, platform.AKS, src); len(r.Added) != 0 || named(r) != want {
+			t.Errorf("%s: %+v %q", to, r.Added, named(r))
+		}
+	}
+	// nothing can be written where no tier holds it, the class is the target's own, or a setting can't be read, so the claims are asked about
+	for what, c := range map[string]struct {
+		to   platform.Distribution
+		src  Source
+		name string
+	}{
+		"no tier":    {platform.GKE, marked("fast", "ebs.csi.aws.com", map[string]string{"type": "gp3", "iops": "16000"}), "fast"},
+		"own name":   {platform.AKS, marked("managed-csi", "ebs.csi.aws.com", map[string]string{"type": "gp3"}), "managed-csi"},
+		"unreadable": {platform.AKS, marked("fast", "ebs.csi.aws.com", map[string]string{"type": "gp3", "iops": "lots"}), "fast"},
+	} {
+		r = run(platform.EKS, c.to, c.src)
+		if d := decisionFor(r, "claim-class/"+c.name); d == nil || !strings.Contains(d.What, "no class is written for it") || len(r.Added) != 0 {
+			t.Errorf("%s: %+v %+v", what, r.Decisions, r.Added)
+		}
+	}
+	// the recorded default's own IOPS are carried
+	r = run(platform.EKS, platform.AKS, marked("fast", "ebs.csi.aws.com", map[string]string{"type": "gp3", "iops": "9000"}))
+	if c := addedClass(r, "fast"); c == nil || c.Object["parameters"].(map[string]any)["DiskIOPSReadWrite"] != "9000" {
+		t.Errorf("%+v %+v", r.Added, r.Decisions)
+	}
+	// an EKS source that records no default has no floor to go by, and one with a shared-file default none either
+	for _, src := range []Source{floor, marked("efs", "efs.csi.aws.com", nil)} {
+		if r = run(platform.EKS, platform.AKS, src); len(r.Added) != 0 || len(r.Decisions) != 0 {
+			t.Errorf("%+v %+v", r.Added, r.Decisions)
+		}
 	}
 }
 

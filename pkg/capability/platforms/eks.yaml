@@ -152,22 +152,23 @@ translate:
       zoneParameter: configurationType
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
+      # io2's throughput follows its IOPS, 256 KiB each up to 4,000 MiB/s, https://docs.aws.amazon.com/ebs/latest/userguide/provisioned-iops.html read 2026-12-30
       # io2 needs its IOPS set, 3000 like the other clouds' baseline unless the source's carry over
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
-      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000}
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000, iopsPerMiBs: 4, maxThroughput: 4000}
     - tier: premium-ssd
       provisioners: [ebs.csi.eks.amazonaws.com]
       parameter: type
       values: [io1, io2]
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
-      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000}
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000, iopsPerMiBs: 4, maxThroughput: 4000}
     - tier: extreme
       provisioners: [ebs.csi.aws.com, ebs.csi.eks.amazonaws.com]
       parameter: type
       # no EKS class reads as extreme, io2 Block Express is written for another platform's extreme disks
       values: []
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {type: io2, iops: "3000"}}
-      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000}
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000, iopsPerMiBs: 4, maxThroughput: 4000}
     - tier: shared-file
       provisioners: [efs.csi.aws.com]
       default: true
@@ -175,7 +176,7 @@ translate:
       # the EFS CSI driver makes an access point per claim in a file system that must already exist, https://docs.aws.amazon.com/eks/latest/userguide/efs-csi.html
       setup: create an Amazon EFS file system with one mount target in each Availability Zone the nodes run in, and a security group that lets the nodes in on NFS port 2049. Then put its ID in the class's fileSystemId
   # the class --mode target-defaults writes: EKS marks no class default (Auto Mode has none, the EBS add-on's gp2 isn't marked since Kubernetes 1.30), so the general-purpose tier, gp3
-  defaultClass: {tier: general-ssd}
+  defaultClass: {tier: general-ssd, performance: {baseIOPS: 3000, baseThroughput: 125}}
   # the classes claims of EKS name without shipping, gp2 is the in-tree class standard clusters come with (Auto Mode has none), gp3 the name EKS's docs and most charts give the general-purpose class, which clusters don't come with
   # neither is on every new cluster, so a translation to EKS writes the class for them
   builtinClasses:

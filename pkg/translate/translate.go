@@ -1479,9 +1479,17 @@ func (t *translator) storageFloor(p *Patch, ref string, c map[string]any, src, t
 			if !holds(src, tt, iops, thr) {
 				above = perfText(src, iops, thr)
 			}
-			why = append(why, fmt.Sprintf("%s is more than the %s class takes, so it becomes the %s class, as --mode source-floor asks", above, tt.Tier, up.Tier))
+			takes := "takes"
+			if tt.Performance != nil && tt.Performance.Dropped != "" {
+				takes = "is sure to give"
+			}
+			why = append(why, fmt.Sprintf("%s is more than the %s class %s, so it becomes the %s class, as --mode source-floor asks", above, tt.Tier, takes, up.Tier))
 		}
 		return up, why, false
+	}
+	// checking if the class takes the values but isn't sure to keep them, if so why is said
+	if pf := tt.Performance; pf != nil && pf.Dropped != "" {
+		floor += " (" + pf.Dropped + ")"
 	}
 	what := fmt.Sprintf("%s %s %s, more than any %s class SetDrift writes takes from a StorageClass. --mode source-floor never writes less than the source had without asking: below-source writes the %s class and leaves the rest to set by hand, leave-out takes the class out", ref, sets, floor, t.tgt.Name, tt.Tier)
 	switch t.decide(Decision{Feature: "storage-floor/" + qualifiedName(p), What: what, Options: []string{BelowSource, LeaveOut}, Basis: Fingerprint(c)}) {
@@ -1727,7 +1735,11 @@ func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParam
 			return
 		}
 		if name == "" {
-			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class sets by its IOPS instead", ref, shown, t.tgt.Name, tt.Tier))
+			how := "sets by its IOPS instead"
+			if pf.IOPS == "" {
+				how = "doesn't take from a StorageClass: set it by hand if the workload needs it"
+			}
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class %s", ref, shown, t.tgt.Name, tt.Tier, how))
 			return
 		}
 		if maxV > 0 && tv > maxV {
@@ -1749,6 +1761,10 @@ func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParam
 	}
 	set(pf.IOPS, "", iops, iops, pf.MaxIOPS, pf.BaseIOPS, spf.IOPS, "", "")
 	set(pf.Throughput, pf.ThroughputUnit, thr, convertThroughput(thr, spf, pf), pf.MaxThroughput, pf.BaseThroughput, spf.Throughput, throughputUnit(spf), throughputUnit(pf))
+	// checking if a value was written that the disk may not take, if so its said
+	if pf.Dropped != "" && (params[pf.IOPS] != nil || params[pf.Throughput] != nil) {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s", ref, pf.Dropped))
+	}
 	return why
 }
 

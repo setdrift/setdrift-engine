@@ -298,6 +298,14 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 	// invoking redundantTier for the target's class that keeps them in several and gives the source's floor, its defined in modes.go, its IOPS and throughput are the floor, else its baseline
 	var keepZones bool
 	iops, thr, _ := perfOf(srcTier, params)
+	// checking if the mode keeps the source's floor, if so the class holds it, or the claims are asked about, floorTier is in modes.go
+	if t.mode == ModeSourceFloor {
+		up, ok := t.floorTier(srcTier, tt, iops, thr)
+		if !ok {
+			return false
+		}
+		tt = up
+	}
 	if r := t.redundantTier(srcTier, tt, iops, thr); zoned && r != nil {
 		keepZones, tt = true, r
 	}
@@ -333,22 +341,31 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 	for k, v := range tt.Class.Parameters {
 		written[k] = v
 	}
-	sc := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
-		"metadata":          map[string]any{"name": cls},
-		"provisioner":       prov,
-		"parameters":        written,
-		"volumeBindingMode": "WaitForFirstConsumer",
-		"reclaimPolicy":     "Delete",
-	}}
-	t.r.Added = append(t.r.Added, sc)
+	// invoking carryBase for the source's baseline where the class gives less, its defined in translate.go
+	why := t.carryBase(srcTier, tt, written, iops, thr)
+	t.addClass(cls, prov, written)
 	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s, so the translation adds a StorageClass %s for %s's class of that kind (%s, %s), and the claims bind. Leave it out if the cluster already has a class by that name",
-		claimed, known, cls, t.tgt.Name, prov, formatParams(tt.Class.Parameters)))
+		claimed, known, cls, t.tgt.Name, prov, formatParams(stringParams(written))))
+	for _, w := range why {
+		t.r.Notes = append(t.r.Notes, "StorageClass "+cls+": "+w)
+	}
 	// checking if the class has values to fill in, like EFS's file system ID, if so its said
 	if strings.Contains(fmt.Sprint(tt.Class.Parameters), "<") {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("StorageClass %s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", cls))
 	}
 	return true
+}
+
+// addClass adds a StorageClass of the name, driver and parameters to the overlay
+func (t *translator) addClass(name, prov string, params map[string]any) {
+	t.r.Added = append(t.r.Added, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+		"metadata":          map[string]any{"name": name},
+		"provisioner":       prov,
+		"parameters":        params,
+		"volumeBindingMode": "WaitForFirstConsumer",
+		"reclaimPolicy":     "Delete",
+	}})
 }
 
 // builtinForm takes a class's name, the built-in class's platform and the class, and gives back the form the source's class had
@@ -399,6 +416,8 @@ type classForm struct {
 	// other means the source's snapshot records a class by the name with another driver or other parameters, recorded, so its not the built-in
 	other    bool
 	recorded capability.StorageClass
+	// why is set when the class is read but none can be written for it
+	why string
 	// several are the classes the source's snapshot records marked default when its more than one, so which served a claim isn't known
 	several []string
 }
@@ -454,11 +473,15 @@ func (t *translator) defaultZones(objs []*unstructured.Unstructured, claims []cl
 	dc := src.Translate.DefaultClass
 	builtin := cmp.Or(dc.Marked, dc.Name)
 	owner, b := t.m.BuiltinClass(builtin, t.from)
-	if b == nil || owner != t.from || b.Zoned == nil {
+	// the zones matter where the platform's default class has a zoned form, the floor under source-floor on every source
+	floor := t.mode == ModeSourceFloor && t.from != t.to
+	if !floor && (b == nil || owner != t.from || b.Zoned == nil) {
 		return
 	}
 	cs, names := t.noClassClaims(objs, claims)
-	if len(cs) == 0 {
+	// checking if which class served them is known, the one the snapshot records marked default, else the platform's
+	known := b != nil && owner == t.from || slices.ContainsFunc(slices.Collect(maps.Values(t.srcClasses)), func(c capability.StorageClass) bool { return c.Default })
+	if len(cs) == 0 || !known {
 		return
 	}
 	// invoking sourceDefault for the class the source marked default and the form it had, its defined below
@@ -470,6 +493,9 @@ func (t *translator) defaultZones(objs []*unstructured.Unstructured, claims []cl
 		return
 	}
 	if !f.zoned {
+		if floor {
+			t.defaultFloor(objs, cs, names, name, prov, served, f)
+		}
 		return
 	}
 	ref := "StorageClass " + name
@@ -510,12 +536,12 @@ func (t *translator) defaultZones(objs []*unstructured.Unstructured, claims []cl
 		t.builtinZones(zp, ref, zc, f.zone, tb)
 	// checking if source-floor keeps the disks in several zones, the target has a redundant class, if so the claims get a class that keeps them, its defined below
 	// invoking redundantTier for the target's class that keeps them in several and gives the source's floor, its defined in modes.go, the default class's IOPS and throughput are the floor, else its baseline
-	case t.redundantTier(srcTier, tt, iops, thr) != nil:
-		if t.keepDefaultZones(objs, cs, name, served, f, tt) {
-			return
-		}
-		t.zoneRedundancy(zp, ref+", the source's default class", zc, f.zone, tt)
+	case t.redundantTier(srcTier, tt, iops, thr) != nil && t.keepDefaultZones(objs, cs, name, served, f, tt):
+		return
 	default:
+		if floor {
+			t.defaultFloor(objs, cs, names, name, prov, served, f)
+		}
 		t.zoneRedundancy(zp, ref+", the source's default class", zc, f.zone, tt)
 	}
 	for _, w := range zp.Why {
@@ -564,6 +590,10 @@ func (t *translator) unreadDefault(cs []claim, names []string, name, served stri
 		feature = "claim-class/" + strings.Join(f.several, ",")
 	}
 	unknown := fmt.Sprintf("%s. %s, so what it kept, like disks in several zones, isn't known, and on %s the claims get its default class", served, recorded, t.tgt.Name)
+	// checking if its read but no class can be written for it, if so thats why
+	if f.why != "" {
+		unknown = fmt.Sprintf("%s. %s, so on %s the claims get its default class", served, f.why, t.tgt.Name)
+	}
 	// checking if a claim naming the class has it decided already, if so that answer is the class's, and these claims share it
 	if i := slices.IndexFunc(t.r.Decisions, func(d Decision) bool { return d.Feature == feature }); i >= 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s, and the decision %s answers for them too", unknown, feature))
@@ -633,18 +663,72 @@ func (t *translator) keepDefaultZones(objs []*unstructured.Unstructured, cs []cl
 	for k, v := range tt.Redundant.Parameters {
 		written[k] = v
 	}
-	t.r.Added = append(t.r.Added, &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
-		"metadata":          map[string]any{"name": name},
-		"provisioner":       prov,
-		"parameters":        written,
-		"volumeBindingMode": "WaitForFirstConsumer",
-		"reclaimPolicy":     "Delete",
-	}})
+	t.addClass(name, prov, written)
 	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s, which kept its disks in several zones (%s). As --mode source-floor asks, the translation adds a StorageClass %s for %s's class that keeps them in several (%s), and the claims name it",
 		served, f.zone, name, t.tgt.Name, classText(capability.StorageClass{Provisioner: prov, Parameters: tt.Redundant.Parameters})))
 	t.nameClass(cs, name, t.addedWhy(name))
 	return true
+}
+
+// defaultFloor takes claims that name no class and the source's default class, and for source-floor, when the target's default class gives less than the source's floor, names a class that holds it on them
+// a profile's default class is the target's and serves them, and where no class can be written the claims are asked about
+func (t *translator) defaultFloor(objs []*unstructured.Unstructured, cs []claim, names []string, name, from, served string, f classForm) {
+	tier, src := t.tierOf(from, f.params)
+	iops, thr, _ := perfOf(src, f.params)
+	fi, ft, _, _ := floorOf(src, iops, thr)
+	read := len(unreadable(src, f.params)) == 0
+	dc := t.tgt.Translate.DefaultClass
+	// checking if theres no floor, or the target's default class gives it, holdsFloor is in modes.go
+	if read && (fi == 0 && ft == 0 || dc != nil && dc.Performance != nil && holdsFloor(src, &capability.StorageTier{Performance: dc.Performance}, iops, thr)) {
+		return
+	}
+	if t.profile != nil {
+		for n, st := range t.profile.Target.Storage {
+			if st.Default && st.Class != "" && n != "shared-file" {
+				return
+			}
+		}
+	}
+	// checking if the claims naming the class move by the profile's map or its class for the tier, or it keeps the target's own, if so these follow them
+	to := t.classTo[name]
+	if m, ok := t.mapClass(name); to == "" && ok {
+		if to = m; m == targetprofile.Keep {
+			to = name
+		}
+	}
+	if to != "" {
+		t.nameClass(cs, to, "the target profile's class for "+name)
+		return
+	}
+	tt := t.targetTier(tier)
+	ok := read && tt != nil
+	if ok {
+		tt, ok = t.floorTier(src, tt, iops, thr)
+	}
+	// checking if the profile names a class for the tier, or the overlay adds one by the name already, if so the claims name it
+	switch {
+	case ok && t.profileClass(tt.Tier) != "":
+		t.nameClass(cs, t.profileClass(tt.Tier), fmt.Sprintf("the target profile's %s class", tt.Tier))
+	case t.added(name):
+		t.nameClass(cs, name, t.addedWhy(name))
+	case !ok || t.targetOwn(name) || exportClasses(objs)[name] != nil:
+		f.why = fmt.Sprintf("The source's default class %s had more than %s's default class gives, and no class is written for it", name, t.tgt.Name)
+		t.unreadDefault(cs, names, name, served, f)
+	default:
+		prov, _ := t.ownProvisioner(tt.Class.Provisioner)
+		written := map[string]any{}
+		for k, v := range tt.Class.Parameters {
+			written[k] = v
+		}
+		why := t.carry("StorageClass "+name, src, tt, f.params, written, iops, thr)
+		why = append(why, t.carryBase(src, tt, written, iops, thr)...)
+		t.addClass(name, prov, written)
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s, and %s's default class gives less than it did. As --mode source-floor asks, the translation adds a StorageClass %s (%s), and the claims name it", served, t.tgt.Name, name, classText(capability.StorageClass{Provisioner: prov, Parameters: stringParams(written)})))
+		for _, w := range why {
+			t.r.Notes = append(t.r.Notes, "StorageClass "+name+": "+w)
+		}
+		t.nameClass(cs, name, t.addedWhy(name))
+	}
 }
 
 // defaultProfileZones takes claims that name no class, the source's default class, which kept its disks in several zones, and the target profile's class that serves them, and has the user choose, SetDrift can't see into it

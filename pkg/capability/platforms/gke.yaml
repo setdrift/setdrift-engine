@@ -103,13 +103,21 @@ translate:
     - tier: hdd
       provisioners: [pd.csi.storage.gke.io, kubernetes.io/gce-pd]
       parameter: type
-      values: [pd-standard, hyperdisk-throughput]
+      values: [pd-standard]
       default: true
       # a regional persistent disk keeps a copy in two zones, set by replication-type beside the type
       zoneParameter: replication-type
       zoneValues: [none, regional-pd]
       zoneRedundant: [regional-pd]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-standard}}
+    # Hyperdisk Throughput takes a throughput, up to 2,400 MiB/s, read on the source so it isn't dropped, https://docs.cloud.google.com/compute/docs/disks/hyperdisks read 2026-12-30
+    # pd-standard above is the one written, and it and Hyperdisk Throughput set their performance by size with none set
+    - tier: hdd
+      provisioners: [pd.csi.storage.gke.io]
+      parameter: type
+      values: [hyperdisk-throughput]
+      class: {provisioner: pd.csi.storage.gke.io, parameters: {type: hyperdisk-throughput}}
+      performance: {throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxThroughput: 2400}
     - tier: general-ssd
       provisioners: [pd.csi.storage.gke.io, kubernetes.io/gce-pd]
       parameter: type
@@ -121,7 +129,7 @@ translate:
       # dynamic gives Hyperdisk Balanced where the node's machine supports it and pd-balanced where not (E2 machines cant attach Hyperdisk), found in M1
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: dynamic, hyperdisk-type: hyperdisk-balanced, pd-type: pd-balanced, use-allowed-disk-topology: "true"}}
       # a dynamic disk that comes out as pd-balanced drops the IOPS and throughput, the driver keeps them only for Hyperdisk
-      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140}
+      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, dropped: "on a node that can't attach Hyperdisk, like E2, the disk comes out as pd-balanced, which takes neither and gives 3,000 IOPS and 140 MiB/s"}
       # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
       redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced, replication-type: regional-pd}}
       # a regional balanced persistent disk takes no IOPS or throughput from a StorageClass, its baseline is 3,000 IOPS and 140 MiB/s at any size, "Baseline performance is the same for all disk sizes",
@@ -137,6 +145,8 @@ translate:
       zoneValues: [none, regional-pd]
       zoneRedundant: [regional-pd]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd}}
+      # an SSD persistent disk takes no IOPS or throughput from a StorageClass, its baseline is 6,000 IOPS and 240 MiB/s, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29
+      performance: {baseIOPS: 6000, baseThroughput: 240}
       # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
       redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd, replication-type: regional-pd}}
       # a regional SSD persistent disk takes no IOPS or throughput from a StorageClass, its baseline is 6,000 IOPS and 240 MiB/s at any size, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29
@@ -154,7 +164,7 @@ translate:
       # the Filestore CSI driver makes an instance per claim on the network its class names, default when it names none, https://cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/filestore-csi-driver
       setup: enable the Filestore CSI driver and the Filestore API, the driver makes a Filestore instance for each claim, and set the class's network to the cluster's VPC network if it isn't default
   # the class --mode target-defaults writes: standard-rwo, which GKE marks default, balanced persistent disk
-  defaultClass: {name: standard-rwo, tier: general-ssd, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}}
+  defaultClass: {name: standard-rwo, tier: general-ssd, class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced}}, performance: {baseIOPS: 3000, baseThroughput: 140}}
   # the classes every GKE cluster comes with, claims name them without shipping them
   # "GKE automatically installs the following StorageClasses", standard-rwo "using balanced persistent disk" and premium-rwo "using SSD persistent disk",
   # and "In the pre-installed StorageClass (standard-rwo), volumeBindingMode is set to WaitForFirstConsumer", https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/gce-pd-csi-driver read 2026-12-29

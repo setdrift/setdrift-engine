@@ -6,6 +6,7 @@ package translate
 import (
 	"fmt"
 	"slices"
+	"strconv"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
 )
@@ -111,6 +112,18 @@ func holdsFloor(src, tt *capability.StorageTier, iops, thr int) bool {
 			return convertThroughput(v, src.Performance, pf)
 		}
 		return v
+	}
+	// checking if the class is only sure of its baseline, like GKE's dynamic class on an E2 node
+	if base.Dropped != "" {
+		return fi <= base.BaseIOPS && in(ft) <= base.BaseThroughput
+	}
+	// checking if the throughput follows the IOPS, those written, the source's or else the class's own
+	if n := base.IOPSPerMiBs; n > 0 {
+		at := fi
+		if at == 0 {
+			at, _ = strconv.Atoi(tt.Class.Parameters[base.IOPS])
+		}
+		base.BaseThroughput = min(at/n, base.MaxThroughput)
 	}
 	// checking each part of the floor, the class takes it or its baseline gives it, holds is above
 	if fi > 0 && fi > base.BaseIOPS && !holds(src, tt, fi, 0) {

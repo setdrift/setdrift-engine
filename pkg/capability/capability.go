@@ -314,6 +314,8 @@ type DefaultClass struct {
 	// Tier is the storage tier it is, and Class how it's written, the tier's class when nil
 	Tier  string        `json:"tier"`
 	Class *StorageClass `json:"class,omitempty"`
+	// Performance is what a disk of it gets, source-floor writes another class for a source that had more
+	Performance *Performance `json:"performance,omitempty"`
 }
 
 // Performance is how a class sets its disks' IOPS and throughput
@@ -332,6 +334,10 @@ type Performance struct {
 	// BaseIOPS and BaseThroughput are what a disk of the class gets without them set, a source value equal to them isn't carried, the target's class gives the same
 	BaseIOPS       int `json:"baseIOPS,omitempty"`
 	BaseThroughput int `json:"baseThroughput,omitempty"`
+	// IOPSPerMiBs means the throughput follows the IOPS, this many for each MiB/s up to MaxThroughput, like io2
+	IOPSPerMiBs int `json:"iopsPerMiBs,omitempty"`
+	// Dropped says when a disk of the class takes neither value and gets the baseline, so only the baseline is sure
+	Dropped string `json:"dropped,omitempty"`
 }
 
 // StorageClass is a provisioner with its parameters

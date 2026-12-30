@@ -152,7 +152,8 @@ translate:
       setup: "set up an Azure storage account for the shares, file.csi.azure.com makes one when the class names none"
   # the class --mode target-defaults writes: managed-csi, Standard SSD, the same disks as the class AKS marks default, named default
   # seen on AKS Standard and Automatic clusters (2026-12-28), default is the one marked storageclass.kubernetes.io/is-default-class
-  defaultClass: {name: managed-csi, marked: default, tier: general-ssd, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}}
+  # Standard SSD up to 4 TiB gets 500 IOPS and 100 MB/s, https://learn.microsoft.com/azure/virtual-machines/disks-types read 2026-12-30
+  defaultClass: {name: managed-csi, marked: default, tier: general-ssd, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}, performance: {baseIOPS: 500, baseThroughput: 100, throughputDecimal: true}}
   # the classes every AKS cluster comes with, claims name them without shipping them
   # managed-csi "Uses Azure Standard SSD locally redundant storage (LRS)", managed-csi-premium "Uses Azure Premium locally redundant storage (LRS)", and "The default class will be the same as managed-csi",
   # and on clusters "deployed across multiple availability zones" from Kubernetes 1.29 they use Standard SSD and Premium zone-redundant storage (ZRS), https://learn.microsoft.com/en-us/azure/aks/concepts-storage read 2026-12-29
