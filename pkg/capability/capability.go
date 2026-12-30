@@ -321,6 +321,14 @@ type Performance struct {
 	BaseIOPSByGi bool `json:"baseIOPSByGi,omitempty"`
 	// MinThroughputPerIOPS is the least throughput a disk takes for each IOPS set, in the class's unit, like Hyperdisk Balanced's 1/256 MiB/s, a throughput set below it is refused, zero when there's none
 	MinThroughputPerIOPS float64 `json:"minThroughputPerIOPS,omitempty"`
+	// MinIOPS and MinIOPSPerGi are the least IOPS a disk takes, in all and for each GiB of its size, like Hyperdisk Extreme's 128 and 2 a GiB, an IOPS set below them refused
+	MinIOPS      int     `json:"minIOPS,omitempty"`
+	MinIOPSPerGi float64 `json:"minIOPSPerGi,omitempty"`
+	// DefaultIOPSPerGi and DefaultThroughputPerGi are what a disk above DefaultAboveGi GiB gets for each GiB when its class sets none, on top of BaseIOPS and BaseThroughput,
+	// like Hyperdisk Balanced's 6 IOPS and 1.5 MiB/s, capped at MaxIOPS and MaxThroughput, zero when a disk gets only its baseline
+	DefaultIOPSPerGi       float64 `json:"defaultIOPSPerGi,omitempty"`
+	DefaultThroughputPerGi float64 `json:"defaultThroughputPerGi,omitempty"`
+	DefaultAboveGi         int     `json:"defaultAboveGi,omitempty"`
 	// ThroughputByIOPS is the throughput a disk gets from its IOPS when the class takes no throughput, in the class's unit, like io2's 0.256 MiB/s an IOPS up to 4,000, each step for IOPS up to its UpToIOPS
 	ThroughputByIOPS []IOPSThroughput `json:"throughputByIOPS,omitempty"`
 	// Attributes are the names a VolumeAttributesClass gives the IOPS and throughput, as bare numbers, when the driver's differ from its StorageClass's, empty when theyre the same
@@ -374,6 +382,41 @@ func (p *Performance) MaxIOPSAt(gi int) int {
 		lower(p.BaseIOPS)
 	}
 	return lim
+}
+
+// MinIOPSAt is the least IOPS a disk of gi GiB takes set, by MinIOPS, MinIOPSPerGi, and BaseIOPSAt where BaseIOPSByGi says set IOPS start at the baseline, like Hyperdisk Balanced's 3,000 from 6 GiB
+func (p *Performance) MinIOPSAt(gi int) int {
+	if p == nil {
+		return 0
+	}
+	low := p.MinIOPS
+	if gi > 0 {
+		low = max(low, int(math.Ceil(p.MinIOPSPerGi*float64(gi))))
+		if p.BaseIOPSByGi {
+			low = max(low, p.BaseIOPSAt(gi))
+		}
+	}
+	return low
+}
+
+// DefaultAt is the IOPS and throughput a disk of gi GiB gets when its class sets neither, its baseline, and above DefaultAboveGi its default rates a GiB on top, ok false when they don't go by its size there
+func (p *Performance) DefaultAt(gi int) (iops, thr int, ok bool) {
+	if p == nil {
+		return 0, 0, false
+	}
+	iops, thr = p.BaseIOPSAt(gi), p.BaseThroughput
+	if gi <= p.DefaultAboveGi || p.DefaultIOPSPerGi == 0 && p.DefaultThroughputPerGi == 0 {
+		return iops, thr, false
+	}
+	iops += int(math.Floor(p.DefaultIOPSPerGi * float64(gi)))
+	thr += int(math.Floor(p.DefaultThroughputPerGi * float64(gi)))
+	if p.MaxIOPS > 0 {
+		iops = min(iops, p.MaxIOPS)
+	}
+	if p.MaxThroughput > 0 {
+		thr = min(thr, p.MaxThroughput)
+	}
+	return iops, thr, true
 }
 
 // BaseIOPSAt is the IOPS a disk of gi GiB gets without them set, its BaseIOPS, or less where BaseIOPSByGi holds a small disk to MaxIOPSPerGi

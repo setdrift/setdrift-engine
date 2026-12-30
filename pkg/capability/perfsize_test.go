@@ -72,5 +72,41 @@ func TestThroughputFor(t *testing.T) {
 	}
 }
 
+// check the least IOPS a disk takes set, Hyperdisk Extreme's 128 and 2 a GiB, and Hyperdisk Balanced's 3,000 from 6 GiB, its fixed 2,000 at 4 GiB,
+// and Hyperdisk Balanced's default by size, 6 x GiB + 3,000 IOPS and MIN(2,400, 1.5 x GiB + 140) MiB/s above 6 GiB
+// https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-extreme, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced read 2026-12-29
+func TestMinIOPSAndDefault(t *testing.T) {
+	hde := &Performance{MinIOPS: 128, MinIOPSPerGi: 2}
+	hdb := &Performance{MaxIOPS: 160000, MaxThroughput: 2400, BaseIOPS: 3000, BaseThroughput: 140, MaxIOPSPerGi: 500, BaseIOPSByGi: true, DefaultIOPSPerGi: 6, DefaultThroughputPerGi: 1.5, DefaultAboveGi: 6}
+	for _, c := range []struct {
+		name     string
+		pf       *Performance
+		gi, want int
+	}{
+		{"Hyperdisk Extreme 64Gi", hde, 64, 128},
+		{"Hyperdisk Extreme 1000Gi", hde, 1000, 2000},
+		{"Hyperdisk Extreme unknown size", hde, 0, 128},
+		{"Hyperdisk Balanced 4Gi", hdb, 4, 2000},
+		{"Hyperdisk Balanced 100Gi", hdb, 100, 3000},
+	} {
+		if got := c.pf.MinIOPSAt(c.gi); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		gi, iops, thr int
+		ok            bool
+	}{
+		{5, 2500, 140, false},
+		{6, 3000, 140, false},
+		{100, 3600, 290, true},
+		{30000, 160000, 2400, true},
+	} {
+		if iops, thr, ok := hdb.DefaultAt(c.gi); iops != c.iops || thr != c.thr || ok != c.ok {
+			t.Errorf("default at %d GiB: %d %d %v", c.gi, iops, thr, ok)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

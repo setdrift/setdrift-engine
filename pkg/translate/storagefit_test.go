@@ -251,5 +251,82 @@ func TestVACOtherGroup(t *testing.T) {
 	}
 }
 
+// check that IOPS moved to Hyperdisk Extreme are raised to its least, 2 a GiB at the largest claim, asked where no one value fits every claim or a claim's size can't be read
+// https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-extreme read 2026-12-29
+func TestMinIOPSBySize(t *testing.T) {
+	ultra := func(iops string) string {
+		return "provisioner: disk.csi.azure.com\nparameters: {skuName: UltraSSD_LRS, cachingMode: None, DiskIOPSReadWrite: \"" + iops + "\"}"
+	}
+	p, r := fitCase(t, ultra("1000"), platform.AKS, platform.GKE, nil, "1000Gi")
+	if p["provisioned-iops-on-create"] != "2000" || decisionOf(r, "storage-floor/fast") != nil || !strings.Contains(whys(r), "provisioned-iops-on-create becomes 2000, the least a disk of 1000 GiB, its largest claim, takes") {
+		t.Errorf("1000Gi %+v %+v %s", p, r.Decisions, whys(r))
+	}
+	// a 64 GiB disk takes at most 76,800 IOPS, 1,200 a GiB, and a 50,000 GiB one at least 100,000
+	_, r = fitCase(t, ultra("70000"), platform.AKS, platform.GKE, nil, "64Gi", "50000Gi")
+	if !askedWith(r, "storage-floor/fast", "no one provisioned-iops-on-create fits every claim: a disk of 64 GiB takes at most 76800 IOPS, and one of 50000 GiB at least 100000") {
+		t.Errorf("64Gi and 50000Gi %+v", r.Decisions)
+	}
+	_, r = fitCase(t, ultra("1000"), platform.AKS, platform.GKE, nil, "100Gi", "lots")
+	if !askedWith(r, "storage-floor/fast", "may be larger than the 500 GiB 1000 IOPS cover, at least 2 a GiB") {
+		t.Errorf("unread %+v", r.Decisions)
+	}
+	// at 100 GiB 1,000 IOPS are above its 200 least
+	if p, r = fitCase(t, ultra("1000"), platform.AKS, platform.GKE, nil, "100Gi"); p["provisioned-iops-on-create"] != "1000" || decisionOf(r, "storage-floor/fast") != nil {
+		t.Errorf("100Gi %+v %+v", p, r.Decisions)
+	}
+}
+
+// check that a claim naming a class another cloud has built in, written as the target's class that starts above it with no fallback, asks storage-min-size, with no default, never silently
+// https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced read 2026-12-29
+func TestBuiltinMinSize(t *testing.T) {
+	r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{}, claimOf("gp3", "1Gi"))
+	d := decisionOf(r, "storage-min-size/gp3")
+	if d == nil || d.Default != "" || len(d.Options) != 2 || !strings.Contains(d.What, "which starts at 4 GiB, under a claim of 1 GiB") {
+		t.Fatalf("%+v", r.Decisions)
+	}
+	r = translateObjs(t, platform.EKS, platform.GKE, []Decision{{Feature: "storage-min-size/gp3", Choose: LeaveOut}}, Source{}, claimOf("gp3", "1Gi"))
+	if c := patchFor(r, "PersistentVolumeClaim", "data"); c == nil || !c.Delete || addedClass(r, "gp3") != nil {
+		t.Errorf("left out %+v %+v", c, r.Added)
+	}
+	r = translateObjs(t, platform.EKS, platform.GKE, []Decision{{Feature: "storage-min-size/gp3", Choose: AsIs}}, Source{}, claimOf("gp3", "1Gi"))
+	if addedClass(r, "gp3") == nil || !strings.Contains(notes(r), "make its claims under 4 GiB larger before applying") {
+		t.Errorf("as-is %+v %s", r.Added, notes(r))
+	}
+	if r = translateObjs(t, platform.EKS, platform.GKE, nil, Source{}, claimOf("gp3", "4Gi")); decisionOf(r, "storage-min-size/gp3") != nil {
+		t.Errorf("4Gi asked")
+	}
+}
+
+// check that a class that sets none of its performance carries its own baseline where it's above the target's, gp3's 125 MiB/s, 132 MB/s rounded up, to Premium SSD v2's 125,
+// and that Hyperdisk Balanced's default by size, 6 x GiB + 3,000 IOPS and 1.5 x GiB + 140 MiB/s, counts as what its disks had
+// https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html#gp3-performance, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced read 2026-12-29
+func TestOwnBaselineCarries(t *testing.T) {
+	p, r := fitCase(t, "provisioner: ebs.csi.aws.com\nparameters: {type: gp3}", platform.EKS, platform.AKS, nil, "100Gi")
+	if p["DiskMBpsReadWrite"] != "132" || p["DiskIOPSReadWrite"] != "3000" || decisionOf(r, "storage-floor/fast") != nil || !strings.Contains(whys(r), "the source class's own throughput 125 MiB/s becomes DiskMBpsReadWrite 132") {
+		t.Errorf("gp3 %+v %+v %s", p, r.Decisions, whys(r))
+	}
+	// Premium SSD v2's own 125 MB/s is within gp3's 125 MiB/s, so nothing's written or said
+	p, r = fitCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: PremiumV2_LRS, cachingMode: None}", platform.AKS, platform.EKS, nil, "100Gi")
+	if p["throughput"] != nil || p["iops"] != nil || strings.Contains(whys(r), "own") {
+		t.Errorf("Premium SSD v2 %+v %s", p, whys(r))
+	}
+	hdb := "provisioner: pd.csi.storage.gke.io\nparameters: {type: hyperdisk-balanced}"
+	if p, _ = fitCase(t, hdb, platform.GKE, platform.AKS, nil, "100Gi"); p["DiskIOPSReadWrite"] != "3600" || p["DiskMBpsReadWrite"] != "305" {
+		t.Errorf("Hyperdisk Balanced 100Gi to AKS %+v", p)
+	}
+	if p, _ = fitCase(t, hdb, platform.GKE, platform.EKS, nil, "10Gi"); p["iops"] != "3060" || p["throughput"] != "155" {
+		t.Errorf("Hyperdisk Balanced 10Gi to EKS %+v", p)
+	}
+	// a 5 GiB Premium SSD v2 takes only its 125 MB/s, under Hyperdisk Balanced's 140 MiB/s
+	if _, r = fitCase(t, hdb, platform.GKE, platform.AKS, nil, "5Gi"); !askedWith(r, "storage-floor/fast", "at 5 GiB, its smallest claim, it takes 3000 IOPS and 125 MB/s") {
+		t.Errorf("5Gi %+v", r.Decisions)
+	}
+	// target-defaults carries nothing of the source's, Hyperdisk Balanced's own 140 MiB/s isn't written on gp3, EKS's default
+	p, _ = modeClass(t, hdb, platform.GKE, platform.EKS, ModeTargetDefaults)
+	if p["type"] != "gp3" || p["throughput"] != nil {
+		t.Errorf("target-defaults %+v", p)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

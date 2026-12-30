@@ -128,6 +128,7 @@ func TestSizeFloorCountsVAC(t *testing.T) {
 }
 
 // check that a claim's VolumeAttributesClass whose performance SetDrift doesn't know, st1's, which sets none, asks, with no default, as the source's claim gets what SetDrift can't say
+// a 100 GiB Hyperdisk Balanced that sets none gets 6 x 100 + 3,000 IOPS and 1.5 x 100 + 140 MiB/s, 304 MB/s, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced read 2026-12-29
 func TestSizeFloorUnknownVAC(t *testing.T) {
 	objs := []*unstructured.Unstructured{
 		u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: ebs.csi.aws.com\nparameters: {type: gp3}"),
@@ -138,13 +139,13 @@ func TestSizeFloorUnknownVAC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := decisionOf(r, "storage-floor/fast"); d == nil || d.Default != "" || !strings.Contains(d.What, "with VolumeAttributesClass slow it gives 3000 IOPS and 146 MB/s where the source gives performance SetDrift doesn't know") {
+	if d := decisionOf(r, "storage-floor/fast"); d == nil || d.Default != "" || !strings.Contains(d.What, "with VolumeAttributesClass slow it gives 3600 IOPS and 304 MB/s where the source gives performance SetDrift doesn't know") {
 		t.Errorf("decision %+v", d)
 	}
 }
 
 // check that a VolumeAttributesClass decided leave-out doesn't count for its claims on the target, whichever comes first in the export, the StorageClass or it
-// gp3 with 16,000 IOPS and 600 MiB/s on a 100 GiB claim, GKE's class giving 3,000 IOPS without them
+// gp3 with 16,000 IOPS and 600 MiB/s on a 100 GiB claim, GKE's class giving 3,600 IOPS without them, its default at 100 GiB
 func TestSizeFloorVACLeftOutAnyOrder(t *testing.T) {
 	sc := u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: ebs.csi.aws.com\nparameters: {type: gp3}")
 	vac := u(t, "apiVersion: storage.k8s.io/v1\nkind: VolumeAttributesClass\nmetadata: {name: faster}\ndriverName: ebs.csi.aws.com\nparameters: {iops: \"16000\", throughput: \"600\"}")
@@ -155,7 +156,7 @@ func TestSizeFloorVACLeftOutAnyOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if d := decisionOf(r, "storage-floor/fast"); d == nil || d.Default != "" || !strings.Contains(d.What, "at 100 GiB with VolumeAttributesClass faster it gives 3000 IOPS") {
+		if d := decisionOf(r, "storage-floor/fast"); d == nil || d.Default != "" || !strings.Contains(d.What, "at 100 GiB with VolumeAttributesClass faster it gives 3600 IOPS") {
 			t.Errorf("%s: decision %+v", name, d)
 		}
 	}
@@ -353,7 +354,8 @@ func TestCarryFits(t *testing.T) {
 		{"io2 10000 at 20Gi", "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"10000\"}", "20Gi", "10000", "2000", "2560 MiB/s (2685 MB/s) is above 2000, the most AKS's premium-ssd class takes"},
 		// io2's 3,000 IOPS give 768 MiB/s, 806 MB/s, which needs 3,224 IOPS at 0.25 MB/s an IOPS
 		{"io2 3000 at 20Gi", "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"3000\"}", "20Gi", "3224", "806", ""},
-		{"a size SetDrift can't read", "provisioner: ebs.csi.aws.com\nparameters: {type: gp3, iops: \"6000\"}", "lots", "6000", "125", "with a claim of a size SetDrift can't read, which may be smaller than the 12 GiB a disk needs"},
+		// gp3's own 125 MiB/s, which the class doesn't set, is 132 MB/s rounded up, above Premium SSD v2's 125
+		{"a size SetDrift can't read", "provisioner: ebs.csi.aws.com\nparameters: {type: gp3, iops: \"6000\"}", "lots", "6000", "132", "with a claim of a size SetDrift can't read, which may be smaller than the 12 GiB a disk needs"},
 	} {
 		objs := []*unstructured.Unstructured{
 			u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\n"+c.class),

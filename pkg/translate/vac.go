@@ -45,7 +45,7 @@ func (t *translator) volumeAttributesClass(p *Patch, ref string, o *unstructured
 			}
 		}
 		var cut []string
-		why, cut = t.carry(ref, asSrc, asTgt, params, newParams, iops, thr, claims, true)
+		why, cut = t.carry(ref, asSrc, asTgt, params, newParams, iops, thr, claims, true, false)
 		// checking if its values don't fit the claims naming it, if so it's the below-source decision with no default, below-source writes what they take
 		if len(cut) > 0 {
 			what := fmt.Sprintf("%s is written for %s's %s class, which takes less than it sets, %s. below-source writes that, and you set the rest by hand, or a larger claim", ref, t.tgt.Name, tt.Tier, strings.Join(cut, "; "))

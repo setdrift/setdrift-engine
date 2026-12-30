@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
@@ -142,7 +143,7 @@ func (t *translator) missingClasses(objs []*unstructured.Unstructured, claims []
 			}
 		}
 		// invoking builtinClass for a class a platform is known to have by that name, its defined below
-		if t.builtinClass(cls, names) {
+		if t.builtinClass(cls, names, cs) {
 			continue
 		}
 		what := fmt.Sprintf("%s %s StorageClass %s, which isn't in the export, so SetDrift can't tell what kind of storage it is, and on %s a claim whose class doesn't exist stays Pending. Name its %s class in the target profile's map.storageClasses (keep, if %s has a class by that name), keep the claims as they are with keep-source and create the class on %s yourself, or leave the claims out",
@@ -189,7 +190,8 @@ func (t *translator) missingClasses(objs []*unstructured.Unstructured, claims []
 
 // builtinClass takes a class claims name that the export doesn't hold, and the claims for people, and answers for it when a platform is known to have a class by that name, telling if it did
 // a class the target's clusters come with needs nothing, another platform's is written as the target's class of the same kind of storage, keeping its name so claims need no change
-func (t *translator) builtinClass(cls string, names []string) bool {
+// cs are the claims, which leave-out leaves out when the class's smallest claim is under the target class's smallest size
+func (t *translator) builtinClass(cls string, names []string, cs []claim) bool {
 	// invoking BuiltinClass for the platform that has a class by this name, its defined in pkg/capability/capability.go
 	owner, b := t.m.BuiltinClass(cls, t.from)
 	if b == nil {
@@ -225,6 +227,10 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s, so the claims move to the target profile's %s class %s", claimed, known, tt.Tier, pc))
 		return true
 	}
+	// invoking minSizeClaims for the choice a claim under the target class's smallest size needs, its defined below
+	if t.minSizeClaims(cls, claimed, tt, cs) {
+		return true
+	}
 	// invoking ownProvisioner for the target variant's driver, its defined in variant.go
 	prov, _ := t.ownProvisioner(tt.Class.Provisioner)
 	params := map[string]any{}
@@ -247,6 +253,39 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("StorageClass %s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", cls))
 	}
 	return true
+}
+
+// minSizeClaims takes a class the translation writes for claims that name it, and when its smallest claim is under the target class's smallest size with no fallback, like Hyperdisk Balanced's 4 GiB,
+// has the user choose, with no default, as the cloud refuses those claims: as-is writes the class, and you make them larger, leave-out leaves the claims out, an ephemeral volume's aside, since that would leave out its workload
+// done is true when every claim is left out, so the class isn't written
+func (t *translator) minSizeClaims(cls, claimed string, tt *capability.StorageTier, cs []claim) bool {
+	smallest, ok := t.claimMin[cls]
+	if !ok || tt.MinSizeGi == 0 || smallest >= tt.MinSizeGi {
+		return false
+	}
+	kinds := map[bool]int{}
+	for _, c := range cs {
+		kinds[c.ephemeral]++
+	}
+	opts := []string{AsIs, LeaveOut}
+	if kinds[false] == 0 {
+		opts = []string{AsIs}
+	}
+	class := fmt.Sprint(tt.Class.Parameters[tt.Parameter])
+	what := fmt.Sprintf("%s, and the translation writes it as %s's %s class, %s, which starts at %d GiB, under a claim of %d GiB, so %s refuses the claims under it and they stay Pending. as-is writes the class, and you make those claims %d GiB or larger", claimed, t.tgt.Name, tt.Tier, class, tt.MinSizeGi, smallest, t.tgt.Name, tt.MinSizeGi)
+	if len(opts) > 1 {
+		what += "; leave-out leaves the claims out"
+	}
+	switch t.decide(Decision{Feature: "storage-min-size/" + cls, What: what, Options: opts, Basis: Fingerprint([]any{cls, smallest, class})}) {
+	case LeaveOut:
+		for _, c := range cs {
+			t.leaveOutClaim(c, fmt.Sprintf("its StorageClass %s is written as %s, which starts at %d GiB, as decided", cls, class, tt.MinSizeGi))
+		}
+		return kinds[true] == 0
+	case AsIs:
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("StorageClass %s is written as %s, as decided: make its claims under %d GiB larger before applying, or they stay Pending", cls, class, tt.MinSizeGi))
+	}
+	return false
 }
 
 // defaultClass takes the export's objects and its claims, and on a target whose clusters come with no default StorageClass, like EKS, gives the claims that name no class one

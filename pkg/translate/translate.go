@@ -1234,7 +1234,13 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	}
 	// invoking unreadPerf to say the performance settings that aren't numbers, and carry to set the IOPS and throughput on the target's class, or say why they couldn't, theyre defined below
 	t.unreadPerf(ref, src, tt, params)
-	carried, cut := t.carry(ref, src, tt, params, newParams, iops, thr, t.classClaims(t.claimGi[qualifiedName(p)]), false)
+	// the source class's own baseline carries where it sets none, unless the mode takes the target's defaults or its disk's performance goes by its size, whose table sizeFloor reads
+	srcTr := &t.tgt.Translate
+	if sp := t.m.For(t.from); sp != nil {
+		srcTr = &sp.Translate
+	}
+	own := t.mode != ModeTargetDefaults && !gives(srcTr, src, params, 0, false).sized
+	carried, cut := t.carry(ref, src, tt, params, newParams, iops, thr, t.classClaims(t.claimGi[qualifiedName(p)]), false, own)
 	why = append(why, carried...)
 	// invoking sizeFloor for the choice a class that gives less than the source at its claims' sizes needs, like gp3's 3,000 IOPS on a small Premium SSD, or whose carried values its smallest claim can't take, its defined below
 	if t.mode != ModeTargetDefaults {
@@ -1472,15 +1478,18 @@ func gives(tr *capability.Translate, tier *capability.StorageTier, params map[st
 	if pf == nil {
 		return diskPerf{described: tier.Parameter != ""}
 	}
-	out := diskPerf{described: true, iops: pf.BaseIOPSAt(gi)}
+	// what a disk gets of each the class doesn't set, its baseline, or above DefaultAboveGi its default by size, like Hyperdisk Balanced's 6 IOPS and 1.5 MiB/s a GiB, which goes by its size like a table's
+	di, thrN, byGi := pf.DefaultAt(gi)
+	out := diskPerf{described: true, iops: di}
 	out.limited = out.iops < pf.BaseIOPS
-	thrN := pf.BaseThroughput
+	iSet, tSet := false, false
 	if n, _ := perfNum(params, pf.IOPS, ""); n > 0 {
-		out.iops = n
+		out.iops, iSet = n, true
 	}
 	if n, _ := perfNum(params, pf.Throughput, pf.ThroughputUnit); n > 0 {
-		thrN = n
+		thrN, tSet = n, true
 	}
+	out.sized = byGi && (!iSet || pf.Throughput != "" && !tSet)
 	// invoking sizeLimits to hold them to what a disk of the size takes, like io2's 1,000 IOPS a GiB, which its driver caps without a word, its defined below
 	var cut bool
 	out.iops, thrN, cut = sizeLimits(pf, gi, out.iops, thrN, !target)
@@ -2006,11 +2015,12 @@ func (t *translator) builtStorage(p *Patch, ref string, c map[string]any, src, t
 // a target class without performance settings cant take them, and thats a note to set them by hand
 // claims are the class's, whose smallest the values must fit, fit makes them ones it takes, and cut is what it couldn't keep of the source's, for sizeFloor to ask
 // vac is true for a VolumeAttributesClass, whose IOPS, when it sets none, are its claims' StorageClass's, so it's fitted only when it sets them
-func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParams map[string]string, params map[string]any, iops, thr int, claims []claimAt, vac bool) (why, cut []string) {
-	if iops == 0 && thr == 0 {
+// own is true when the source class's own baseline carries where it sets neither value, like gp3's 125 MiB/s, 131 MB/s, above Premium SSD v2's 125, so the target never gives less than the source did by default
+func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParams map[string]string, params map[string]any, iops, thr int, claims []claimAt, vac, own bool) (why, cut []string) {
+	spf := src.Performance
+	if spf == nil || iops == 0 && thr == 0 && (!own || spf.BaseIOPS == 0 && spf.BaseThroughput == 0) {
 		return nil, nil
 	}
-	spf := src.Performance
 	iopsKey := writtenKey(srcParams, spf.IOPS)
 	thrKey := writtenKey(srcParams, spf.Throughput)
 	var keys []string
@@ -2022,8 +2032,19 @@ func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParam
 	}
 	pf := tt.Performance
 	if pf == nil {
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class doesn't take from a StorageClass: set them by hand if the workload needs them", ref, strings.Join(keys, " and "), t.tgt.Name, tt.Tier))
+		// checking if the source's class sets any, if so they're said, its own baseline is compared by sizeFloor
+		if len(keys) > 0 {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class doesn't take from a StorageClass: set them by hand if the workload needs them", ref, strings.Join(keys, " and "), t.tgt.Name, tt.Tier))
+		}
 		return nil, nil
+	}
+	// checking if the source's class sets neither value, if so its disks get its own baseline, which carries like a value it set, said as its own, like gp3's 3,000 IOPS and 125 MiB/s
+	ownI, ownT := false, false
+	if own && iops == 0 && spf.IOPS != "" && spf.BaseIOPS > 0 {
+		iops, ownI, iopsKey = spf.BaseIOPS, true, "the source class's own IOPS"
+	}
+	if own && thr == 0 && spf.Throughput != "" && spf.BaseThroughput > 0 {
+		thr, ownT, thrKey = spf.BaseThroughput, true, "the source class's own throughput"
 	}
 	// checking if the source's class takes no throughput and its disks get it from their IOPS, like io2's 0.256 MiB/s an IOPS, if so that throughput carries too
 	if v, ok := spf.ThroughputFor(iops, true); ok && thr == 0 && spf.Throughput == "" {
@@ -2032,7 +2053,8 @@ func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParam
 	// capped is what set couldn't write of the source's values, above the class's most, asked like fit's cuts
 	var capped []string
 	// set writes one value, v in the source's unit and tv in the target's, saying both units when they differ
-	set := func(name, unit string, v, tv, maxV, base int, key, from, to string) {
+	// quiet is true for the source's own baseline, said only when it's written
+	set := func(name, unit string, v, tv, maxV, base int, key, from, to string, quiet bool) {
 		if v == 0 {
 			return
 		}
@@ -2042,13 +2064,16 @@ func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParam
 		}
 		if name == "" {
 			// checking if the target's disks get their throughput from their IOPS, like io2's, if so what they get is compared after fit
-			if len(pf.ThroughputByIOPS) == 0 {
+			if len(pf.ThroughputByIOPS) == 0 && !quiet {
 				t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s sets %s, which %s's %s class sets by its IOPS instead", ref, shown, t.tgt.Name, tt.Tier))
 			}
 			return
 		}
 		// checking if the value is at most what the target's class gives anyway, its baseline and least, if so the target's class stays as it is
 		if base > 0 && tv <= base {
+			if quiet {
+				return
+			}
 			why = append(why, fmt.Sprintf("%s is within %s's baseline of %d, so %s stays at it", shown, t.tgt.Name, base, name))
 			return
 		}
@@ -2070,8 +2095,8 @@ func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParam
 		}
 		why = append(why, fmt.Sprintf("%s %d becomes %s %s", key, v, name, params[name]))
 	}
-	set(pf.IOPS, "", iops, iops, pf.MaxIOPS, pf.BaseIOPS, iopsKey, "", "")
-	set(pf.Throughput, pf.ThroughputUnit, thr, convertThroughput(thr, spf, pf), pf.MaxThroughput, pf.BaseThroughput, thrKey, throughputUnit(spf), throughputUnit(pf))
+	set(pf.IOPS, "", iops, iops, pf.MaxIOPS, pf.BaseIOPS, iopsKey, "", "", ownI)
+	set(pf.Throughput, pf.ThroughputUnit, thr, convertThroughput(thr, spf, pf), pf.MaxThroughput, pf.BaseThroughput, thrKey, throughputUnit(spf), throughputUnit(pf), ownT)
 	// checking if it's a VolumeAttributesClass whose IOPS are its StorageClass's, if so SetDrift doesn't know them, and it's left as it is,
 	// asked when its throughput needs more than the class's baseline IOPS give, at the target's ratio
 	if vac && params[pf.IOPS] == nil {
@@ -2103,7 +2128,7 @@ func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParam
 // a class that takes no throughput, like io2, has its IOPS fitted alone, as its driver caps them by size without a word
 // it gives back the reasons, and cut, what the values lost or a claim of a size SetDrift can't read may not take, for sizeFloor to ask, a class with no limit by size or ratio is left as it is
 func fit(pf *capability.Performance, params map[string]any, claims []claimAt) (why, cut []string) {
-	if pf.IOPS == "" || pf.MaxIOPSPerGi == 0 && pf.MaxThroughputPerIOPS == 0 && pf.MinThroughputPerIOPS == 0 && pf.RateAboveGi == 0 {
+	if pf.IOPS == "" || pf.MaxIOPSPerGi == 0 && pf.MaxThroughputPerIOPS == 0 && pf.MinThroughputPerIOPS == 0 && pf.RateAboveGi == 0 && pf.MinIOPS == 0 && pf.MinIOPSPerGi == 0 {
 		return nil, nil
 	}
 	hasT := pf.Throughput != ""
@@ -2120,7 +2145,7 @@ func fit(pf *capability.Performance, params map[string]any, claims []claimAt) (w
 	if wantI <= pf.BaseIOPS && wantT <= pf.BaseThroughput && !pf.BaseIOPSByGi {
 		return nil, nil
 	}
-	smallest, unread := 0, false
+	smallest, largest, unread := 0, 0, false
 	for _, ca := range claims {
 		switch {
 		case ca.gi == 0:
@@ -2128,6 +2153,7 @@ func fit(pf *capability.Performance, params map[string]any, claims []claimAt) (w
 		case smallest == 0 || ca.gi < smallest:
 			smallest = ca.gi
 		}
+		largest = max(largest, ca.gi)
 	}
 	// the IOPS are capped at what a disk of the smallest claim takes, MaxIOPS when no claim's size is known, and the throughput at the baseline at or below RateAboveGi
 	limI, limT := wantI, wantT
@@ -2162,12 +2188,31 @@ func fit(pf *capability.Performance, params map[string]any, claims []claimAt) (w
 		}
 	}
 	unit := throughputUnit(pf)
+	// written is true when the class sets IOPS, as the source's carried, or fit raises them
+	written := setI > 0 || gotI > pf.BaseIOPS
+	var lowWhy string
+	// checking if the IOPS written are below the least a disk of the largest claim takes, like Hyperdisk Extreme's 2 a GiB, if so they're raised to it, when the smallest still takes them
+	if low := pf.MinIOPSAt(largest); written && low > gotI {
+		if low <= limI {
+			lowWhy = fmt.Sprintf("%s becomes %d, the least a disk of %d GiB, its largest claim, takes", pf.IOPS, low, largest)
+			gotI = low
+		} else {
+			cut = append(cut, fmt.Sprintf("no one %s fits every claim: a disk of %d GiB takes at most %d IOPS, and one of %d GiB at least %d", pf.IOPS, smallest, limI, largest, low))
+		}
+	}
 	// checking if the IOPS changed, if so they're written, unless the class sets none and a small disk gets fewer than its baseline anyway, like Hyperdisk Balanced at 4 GiB
 	if (gotI != wantI || setI > 0 && gotI != setI) && (setI > 0 || gotI > pf.BaseIOPS) {
 		params[pf.IOPS] = strconv.Itoa(gotI)
-		if gotI > wantI {
+		switch {
+		case lowWhy != "":
+			why = append(why, lowWhy)
+		case gotI > wantI:
 			why = append(why, fmt.Sprintf("%s becomes %d, so the class takes its %d %s, at most %g %s an IOPS", pf.IOPS, gotI, wantT, unit, pf.MaxThroughputPerIOPS, unit))
 		}
+	}
+	// checking if a claim's size isn't known and the IOPS written have a least a GiB, if so SetDrift can't say a larger claim takes them
+	if unread && written && pf.MinIOPSPerGi > 0 {
+		cut = append(cut, fmt.Sprintf("with a claim of a size SetDrift can't read, which may be larger than the %d GiB %d IOPS cover, at least %g a GiB", int(float64(gotI)/pf.MinIOPSPerGi), gotI, pf.MinIOPSPerGi))
 	}
 	if hasT && gotT != wantT {
 		params[pf.Throughput] = strconv.Itoa(gotT) + pf.ThroughputUnit
