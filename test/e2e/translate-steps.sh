@@ -9,6 +9,9 @@
 # E2E_SOURCE_CONTEXT names the context of the source while its still there, for its Helm values, without it a release gets the defaults of its chart
 # E2E_ACCEPT_UNENFORCED=1 lets a target that doesnt enforce NetworkPolicies pass, said loudly
 # E2E_POLICY_KINDS is a choice like leave-out, written into the decision of every other policy kind
+# E2E_LB_CLASS is the load balancer class choice for an EKS target, auto-mode, standard or none
+# when its not set, auto-mode is chosen only when the target has Auto Mode's NodeClass API, else the steps stop and ask for it
+# E2E_BUILTIN_CLASS is the choice for a StorageClass named like one the target comes with, leave-out, its only option; with none set and one asked, the steps stop and ask for it
 # E2E_KEEP_DIR is where the results go
 
 # steps_run takes the settings above, translates the export, restores it on the target, verifies and diffs it
@@ -34,9 +37,43 @@ steps_run() {
   # invoking setdrift translate for the target with --unmatched keep-source
   # checking if it failed, if so its log is printed and the steps stop
   if ! "$setdrift" translate "$exp" --to "$E2E_TO" --unmatched keep-source ${accept[@]+"${accept[@]}"} >"$out/translate.log" 2>&1; then
-    cat "$out/translate.log" >&2
-    say "FAILED: translate"
-    return 1
+    local dec
+    dec=$(ls "$exp"/clusters/*/translations/t*2"${E2E_TO:0:1}"/translate-decisions.yaml 2>/dev/null || true)
+    # checking if it asked about a default StorageClass, if so add-default is chosen, what translate did before it asked, and translate runs again
+    # --unmatched doesnt answer it, and the e2e targets are treated as clusters with no default class
+    if [[ -n $dec ]] && grep -q "^- feature: default-class" "$dec"; then
+      say "choosing add-default for the claims that name no StorageClass"
+      awk '/^- feature: default-class/{f=1} f && /^  choose:/{sub(/choose:.*/, "choose: add-default"); f=0} {print}' "$dec" >"$out/decisions.yaml" && cp "$out/decisions.yaml" "$dec"
+    fi
+    # checking if it asked about the load balancer class, if so E2E_LB_CLASS is chosen and translate runs again
+    # without it, the target's own kind of cluster says: Auto Mode's NodeClass API means auto-mode, and anything else stops, since a class the cluster doesn't serve leaves Services Pending
+    if [[ -n $dec ]] && grep -q "^- feature: load-balancer-class" "$dec"; then
+      local lb=${E2E_LB_CLASS:-}
+      if [[ -z $lb ]] && kubectl --context "$context" get crd nodeclasses.eks.amazonaws.com >/dev/null 2>&1; then
+        lb=auto-mode
+      fi
+      if [[ -z $lb ]]; then
+        say "FAILED: translate asks for the load balancer class, and the target isn't Auto Mode. Set E2E_LB_CLASS to standard or none for this cluster"
+        return 1
+      fi
+      say "choosing $lb for the load balancer class"
+      awk -v c="$lb" '/^- feature: load-balancer-class/{f=1} f && /^  choose:/{sub(/choose:.*/, "choose: " c); f=0} {print}' "$dec" >"$out/decisions.yaml" && cp "$out/decisions.yaml" "$dec"
+    fi
+    # checking if it asked about a class named like one the target comes with, if so E2E_BUILTIN_CLASS is chosen for each and translate runs again
+    # without it the steps stop, nothing is chosen for a class without being told
+    if [[ -n $dec ]] && grep -q "^- feature: builtin-class/" "$dec"; then
+      if [[ ${E2E_BUILTIN_CLASS:-} != leave-out ]]; then
+        say "FAILED: translate asks about $(grep "^- feature: builtin-class/" "$dec" | sed 's/^- feature: //' | paste -sd, -), named like the target's own classes. Set E2E_BUILTIN_CLASS=leave-out to leave them out"
+        return 1
+      fi
+      say "choosing leave-out for the classes named like the target's own"
+      awk '/^- feature: builtin-class\//{f=1} f && /^  choose:/{sub(/choose:.*/, "choose: leave-out"); f=0} {print}' "$dec" >"$out/decisions.yaml" && cp "$out/decisions.yaml" "$dec"
+    fi
+    if [[ -z $dec ]] || ! "$setdrift" translate "$exp" --to "$E2E_TO" --unmatched keep-source ${accept[@]+"${accept[@]}"} >>"$out/translate.log" 2>&1; then
+      cat "$out/translate.log" >&2
+      say "FAILED: translate"
+      return 1
+    fi
   fi
   root=$(ls -d "$exp"/clusters/*)
   # finding the translation for this target, its code ends in the first letter of the target, like te2a for AKS

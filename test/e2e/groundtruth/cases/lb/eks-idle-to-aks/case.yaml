@@ -4,6 +4,8 @@ phase: "1"
 covers:
   - LB9
   - aks/translate/loadBalancer/idleTimeout/set
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
 source:
   cloud: aws
   needs: [lbc]

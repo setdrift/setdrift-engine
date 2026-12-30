@@ -4,6 +4,8 @@ covers:
   - LB1
   - gke/translate/loadBalancer/annotation
   - gke/translate/loadBalancer/internalValues
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
 source: {cloud: gcp, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:

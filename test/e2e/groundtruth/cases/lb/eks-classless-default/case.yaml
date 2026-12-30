@@ -9,6 +9,9 @@ covers:
   - aks/variants/azure-cni-overlay
   - eks/translate/loadBalancer/idleTimeout/sourceDefault
   - keys/eks/load-balancer-class/k8s.aws
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/variants/autopilot
 source:
   cloud: aws
   needs: [lbc, internal-elb-subnets]

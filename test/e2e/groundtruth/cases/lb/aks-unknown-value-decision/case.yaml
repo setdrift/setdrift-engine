@@ -1,7 +1,7 @@
 # an exposure value translate doesnt know stops for a decision, each option must build what it says
 id: lb/aks-unknown-value-decision
 phase: "1"
-covers: [LB12, decision/exposure]
+covers: [LB12, decision/exposure, gke/variants/autopilot]
 source: {cloud: azure, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:

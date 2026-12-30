@@ -7,6 +7,9 @@ covers:
   - keys/gke/annotation/gke.io
   - gke/markers/serviceAnnotationPrefixes
   - gke/markers/ingressAnnotationPrefixes
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/variants/autopilot
 source:
   cloud: aws
   needs: [lbc]

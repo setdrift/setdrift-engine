@@ -1,0 +1,46 @@
+# a claim naming no class on AKS, which the cluster's default class serves, moved to EKS, which has no default class for it, with add-default
+# both sides read the classes with kubectl get and the class a classless claim is admitted with by a server-side dry-run, nothing makes a disk, checked by dry-run, not built live
+# the target is judged only by what the EKS cluster did with the translated claim, never by the claim or class the run applied from the translation
+id: storage/aks-default-class-to-eks
+phase: "2"
+covers:
+  - decision/default-class
+  - decision/zone-redundancy
+  - aks/translate/builtinClasses/default
+  - aks/translate/defaultClass/marked
+  - aks/translate/storage/general-ssd
+source: {cloud: azure, manifest: source.yaml, object: persistentvolumeclaim/shop-data}
+probe: storage-class
+reads:
+  source:
+    - "the claim and the cluster's StorageClasses, kubectl get pvc and kubectl get storageclass (the class admission gave it, its fields, and the classes marked default)"
+    - "a claim naming no class as a server-side dry-run gives it back, kubectl create --dry-run=server (the class the DefaultStorageClass admission names), nothing is stored"
+  target:
+    - "the same reads on the target, the translated claim and the class add-default wrote, which waits for a Pod, so no disk is made"
+    - "on both, the claim's events, kubectl get events (the PV controller's WaitForFirstConsumer for a claim it holds for a Pod)"
+expect:
+  # the fixture's node pool has no zones, so its default class is LRS, the 1.29 ZRS classes are for clusters across zones
+  source: {claim_class: default, claim_phase: Pending, class_exists: "true", provisioner: disk.csi.azure.com, disk_type: StandardSSD_LRS, binding_mode: WaitForFirstConsumer, binding: WaitForFirstConsumer, default_classes: default, admitted_class: default, proof: "checked by dry-run, not built live"}
+  # binding is what the cluster did, the PV controller's WaitForFirstConsumer event about the claim by its uid, only when the claim's class is there and waits,
+  # and counted only through the class the run applied from the translation, so a claim and class translate wrote apart, or a claim on the cluster's own class, fail it
+  # recorded, not judged: claim_class, class_exists, provisioner, parameters, disk_type and binding_mode are read back from the claim and class the run applied from the translation,
+  # and the disk's type and the volume's driver cant be read, nothing is provisioned on EKS, the storage-provision probe runs on setdrift-fixture only;
+  # default_classes and admitted_class are the EKS fixture's own, the run never marks its class default
+  # claim_phase Pending is what any claim not yet bound shows, and proof is the harness's own label, so neither is judged
+  target: {binding: WaitForFirstConsumer}
+  evidence:
+    - "https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/ read 2026-12-30 (DefaultStorageClass gives a claim naming no class the default class)"
+    - "https://learn.microsoft.com/en-us/azure/aks/concepts-storage read 2026-12-30 (the default class is the same as managed-csi, Standard SSD LRS, and ZRS only on clusters deployed across availability zones from 1.29)"
+    - "https://learn.microsoft.com/en-us/azure/aks/create-volume-azure-disk read 2026-12-30 (the default classes bind on WaitForFirstConsumer)"
+    - "kubernetes/kubernetes@v1.34.0 pkg/controller/volume/persistentvolume/pv_controller.go:366 (a claim of a class that waits, with no Pod, gets the WaitForFirstConsumer event, line 307, and one whose class isnt there goes to provisioning and fails instead)"
+translate:
+  targets: [eks/standard]
+  args: [--mode, match]
+  # the case answers what translate asks, so no default decides for it
+  answers:
+    default-class: add-default
+    zone-redundancy/default: single-zone
+meaning: expected
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

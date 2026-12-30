@@ -1,7 +1,7 @@
 # GKE's default is external, so target-defaults never makes an internal load balancer public without asking
 id: lb/aks-internal-target-defaults
 phase: "1"
-covers: [LB11, MO2, decision/exposure]
+covers: [LB11, MO2, decision/exposure, gke/variants/autopilot]
 source: {cloud: azure, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:

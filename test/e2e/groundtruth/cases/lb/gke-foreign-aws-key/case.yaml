@@ -5,6 +5,8 @@ covers:
   - PK3
   - keys/eks/annotation/service.beta.kubernetes.io/aws-
   - eks/markers/serviceAnnotationPrefixes
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
 source: {cloud: gcp, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:
