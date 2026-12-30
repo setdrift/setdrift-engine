@@ -58,7 +58,7 @@ func TestEveryDecisionAnswerable(t *testing.T) {
 		for _, opts := range k.options {
 			for _, c := range opts {
 				dir := t.TempDir()
-				if err := WriteDecisions(dir, []Decision{{Feature: k.feature, What: "shop/web", Options: opts}}); err != nil {
+				if err := WriteDecisions(dir, []Decision{{Feature: k.feature, What: "shop/web", Options: opts}}, nil); err != nil {
 					t.Fatal(err)
 				}
 				// choosing c in the file as a person would, on the entry's choose line
@@ -90,7 +90,7 @@ func TestEveryDecisionAnswerable(t *testing.T) {
 // check that a choice the decision doesn't offer is refused, even one another decision offers
 func TestDecisionChoiceNotOffered(t *testing.T) {
 	dir := t.TempDir()
-	if err := WriteDecisions(dir, []Decision{{Feature: "exposure/shop/web", What: "shop/web", Options: []string{Internal, External}, Choose: KeepSource}}); err != nil {
+	if err := WriteDecisions(dir, []Decision{{Feature: "exposure/shop/web", What: "shop/web", Options: []string{Internal, External}, Choose: KeepSource}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ReadDecisions(dir); err == nil || !strings.Contains(err.Error(), "choose must be internal, external") {

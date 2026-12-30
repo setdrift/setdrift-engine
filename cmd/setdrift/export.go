@@ -240,6 +240,9 @@ func (o *exportOptions) run(cmd *cobra.Command) error {
 		return err
 	}
 
+	// everything printed from now on shows the keys that look like secrets as their stand-ins, the ones the export writes
+	// invoking SnapshotSalt and SnapshotHider, theyre defined in pkg/emit/kustomize/hidekeys.go, and hideOutput, its defined in hidekeys.go
+	hideOutput(cmd, kustomize.SnapshotHider(snap, kustomize.SnapshotSalt(snap)))
 	// checking if a cluster was read, if so the export records its context and region
 	if kc != nil {
 		emitter.SourceContext = kc.name

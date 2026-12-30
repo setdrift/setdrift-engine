@@ -103,7 +103,7 @@ func writeVolumes(out *outDir, vols []*snapshotv1alpha1.Volume) (ebs []*snapshot
 			return nil, nil, 0, err
 		}
 		// invoking out.write to save it under restore/volumes/<namespace>/<claim>.yaml, its defined in kustomize.go, volumeFile in restore_disks.go
-		if err := out.write(filepath.FromSlash(volumeFile(v)), pv); err != nil {
+		if err := out.writeObject(filepath.FromSlash(volumeFile(v)), pv); err != nil {
 			return nil, nil, 0, err
 		}
 		wrote++
@@ -444,8 +444,8 @@ func (d *restoreData) storageClasses(p *playbook, out *outDir) error {
 			return err
 		}
 		file := filepath.ToSlash(filepath.Join(restoreDir, "storageclasses", SafeName(name)+".yaml"))
-		// invoking out.write to save the class, its defined in kustomize.go
-		if err := out.write(filepath.FromSlash(file), b); err != nil {
+		// invoking out.writeObject to save the class, a manifest, its defined in kustomize.go
+		if err := out.writeObject(filepath.FromSlash(file), b); err != nil {
 			return err
 		}
 		lines = append(lines, fmt.Sprintf(`kubectl --context "$DST" get %s >/dev/null 2>&1 || kubectl --context "$DST" apply -f %s   # provisioner %s`,

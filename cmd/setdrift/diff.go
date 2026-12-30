@@ -4,7 +4,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +26,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/collect"
 	"setdrift.io/setdrift-engine/pkg/collect/kbuild"
 	"setdrift.io/setdrift-engine/pkg/diff"
+	"setdrift.io/setdrift-engine/pkg/emit/kustomize"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
@@ -166,6 +169,13 @@ func (o *diffOptions) run(cmd *cobra.Command, a, b string) error {
 	if err != nil {
 		return err
 	}
+	// everything printed from now on shows each side's keys that look like secrets as their stand-ins, past the ones the diff labels itself
+	// invoking kustomize.SnapshotHider and hideOutput, theyre defined in pkg/emit/kustomize/hidekeys.go and hidekeys.go
+	hide := kustomize.SnapshotHider(s.sa, diffSalt(s.sa, s.sb))
+	for _, r := range s.sb.GetResources() {
+		hide.AddManifest(r.GetManifestJson())
+	}
+	hideOutput(cmd, hide)
 	// checking if theres a translation, if so it sets which side is the target, its defined below
 	if tr != nil {
 		if err := s.orient(cmd, tr); err != nil {
@@ -208,6 +218,12 @@ type diffSides struct {
 	nsMap map[string]string
 	// whether both arguments name the same cluster or file, two of its namespaces being compared
 	same bool
+}
+
+// diffSalt takes the two sides and gives back the salt the keys' stand-ins are made with, from the clusters and when each was read, the same for the same two sides
+func diffSalt(a, b *snapshotv1alpha1.Snapshot) string {
+	sum := sha256.Sum256([]byte("setdrift diff\x00" + a.GetCluster().GetName() + "\x00" + a.GetCapturedAt().String() + "\x00" + b.GetCluster().GetName() + "\x00" + b.GetCapturedAt().String()))
+	return hex.EncodeToString(sum[:16])
 }
 
 // pairs takes --map-namespace and --map-value and turns each into a map from A's name or value to B's

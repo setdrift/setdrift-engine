@@ -166,7 +166,7 @@ func TestVerifyReportFiles(t *testing.T) {
 	doc := verifyDocument{Cluster: "arn:aws:eks:us-east-2:111122223333:cluster/prod", Report: verify.Report{Total: 2, Clean: 1, Diffs: []verify.Diff{
 		{Ref: "ConfigMap shop/a", Kind: verify.KindChanged, Fields: []verify.Field{{Path: "data.k", Cluster: "x|y", Export: "z"}}}}}}
 	// invoking writeVerifyReport to write both files, its defined in verifyreport.go
-	md, err := writeVerifyReport(dir, doc, at, true)
+	md, err := writeVerifyReport(dir, doc, at, true, func(b []byte) []byte { return b })
 	if err != nil {
 		t.Fatal(err)
 	}

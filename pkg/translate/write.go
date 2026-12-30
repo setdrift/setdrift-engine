@@ -180,7 +180,8 @@ func plainYAMLError(err error) string {
 }
 
 // WriteDecisions takes a directory and the decisions and writes the decisions file in it, with a header saying how to use it
-func WriteDecisions(dir string, ds []Decision) error {
+// every key that looks like a secret is written as its stand-in, by hide, a nil hide hides none
+func WriteDecisions(dir string, ds []Decision, hide *redact.KeyHider) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
@@ -221,7 +222,15 @@ func WriteDecisions(dir string, ds []Decision) error {
 		"# is one; with no default, translate stops until you choose. basis records what\n" +
 		"# each was decided on: when the source changes under your choice, translate asks\n" +
 		"# again, with your earlier choice in previous.\n"
-	return os.WriteFile(filepath.Join(dir, DecisionsFile), append([]byte(head), b...), 0o600)
+	// invoking writeText to write it with the keys hidden, its defined below
+	return writeText(hide, filepath.Join(dir, DecisionsFile), append([]byte(head), b...))
+}
+
+// writeText takes a KeyHider, a path and a text for people or tools and writes it with every key that looks like a secret as its stand-in, nil hides none
+// a manifest or a patch, which carries the keys to the cluster, is written with os.WriteFile
+func writeText(hide *redact.KeyHider, path string, b []byte) error {
+	// invoking HideBytes to hide the keys, its defined in pkg/redact/keyhider.go
+	return os.WriteFile(path, hide.HideBytes(b), 0o600)
 }
 
 // writeEquivalents takes the overlay's equivalents directory and the equivalents chosen for cloud resources, and writes each to its own file there
@@ -291,7 +300,7 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	}
 	res = append(res, eqs...)
 	// invoking writeIdentities for the target's equivalent of each identity's permissions, its defined below
-	if err := writeIdentities(dir, r.Equivalents); err != nil {
+	if err := writeIdentities(dir, r.Equivalents, r.Hide); err != nil {
 		return err
 	}
 	k["resources"] = res
@@ -361,18 +370,18 @@ func Write(root string, r *Result, resources []string, version string, ri Restor
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, StampFile), sb, 0o600); err != nil {
+	if err := writeText(r.Hide, filepath.Join(dir, StampFile), sb); err != nil {
 		return err
 	}
 	// invoking readme to write what the translation changed and what to do, its defined below
-	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte(readme(r)), 0o600); err != nil {
+	if err := writeText(r.Hide, filepath.Join(dir, "README.md"), []byte(readme(r))); err != nil {
 		return err
 	}
 	// invoking restore to write the cross-cloud RESTORE.md, its defined in restore.go
-	if err := os.WriteFile(filepath.Join(dir, "RESTORE.md"), []byte(restore(r, ri)), 0o600); err != nil {
+	if err := writeText(r.Hide, filepath.Join(dir, "RESTORE.md"), []byte(restore(r, ri))); err != nil {
 		return err
 	}
-	return WriteDecisions(dir, r.Decisions)
+	return WriteDecisions(dir, r.Decisions, r.Hide)
 }
 
 // patchEntry takes a patch and writes it as a kustomize patches entry, a JSON patch on its target, or a strategic merge patch deleting it
@@ -605,7 +614,7 @@ func rangesSection(b *strings.Builder, r *Result) {
 const identitiesDir = "identities"
 
 // writeIdentities takes the overlay's directory and the identity equivalents and writes each as the target cloud's own template in identities/, written fresh each run
-func writeIdentities(dir string, eqs []identity.Equivalent) error {
+func writeIdentities(dir string, eqs []identity.Equivalent, hide *redact.KeyHider) error {
 	idDir := filepath.Join(dir, identitiesDir)
 	// removing the templates of the last run first
 	if err := os.RemoveAll(idDir); err != nil {
@@ -630,7 +639,7 @@ func writeIdentities(dir string, eqs []identity.Equivalent) error {
 		if err := os.MkdirAll(idDir, 0o750); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(idDir, name), b, 0o600); err != nil {
+		if err := writeText(hide, filepath.Join(idDir, name), b); err != nil {
 			return err
 		}
 	}

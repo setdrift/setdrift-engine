@@ -1,22 +1,24 @@
-// tests that an access key whose name looks like a secret, an annotation or an IngressClassParams field, shows as its stand-in in everything translate says, its decisions, notes, reasons, lost list and README
+// tests that an access key whose name looks like a secret, an annotation or an IngressClassParams field, shows as its stand-in in everything translate writes, its decisions, notes, reasons, lost list and README, once the writers hide it
 
 package translate
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"setdrift.io/setdrift-engine/internal/shellmd"
 	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // spoken gives back everything a translation says, the README it writes among it, and not the patches' ops, which carry the keys the target writes
-func spoken(t *testing.T, r *Result) string {
+// its hidden as translate's writers hide it, by a KeyHider holding the objects' keys, its defined in pkg/redact/keyhider.go
+func spoken(t *testing.T, r *Result, objs []*unstructured.Unstructured) string {
 	t.Helper()
 	var why []string
 	for _, p := range r.Patches {
@@ -30,27 +32,12 @@ func spoken(t *testing.T, r *Result) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// invoking readme for the README written beside the patches, its defined in write.go
-	return string(b) + readme(r)
-}
-
-// check that every text of a result has its keys hidden, however its written, and that a key's name alone hides it, not its platform's long name after a domain
-func TestHideKeys(t *testing.T) {
-	// a random-looking, made-up key part
-	const tok = "Zq8xT2vLm9Rk4Wc7Np3Hb6Yd"
-	// a key a table cell writes with an escape, one with a domain, a finalizer, a taint and a platform's own
-	cell, secret, public := tok+"_a_", "shop.acme.com/"+tok, "vpc.amazonaws.com/PrivateIPv4Address"
-	o := u(t, `{apiVersion: v1, kind: Pod, metadata: {name: web, finalizers: [`+tok+`f]}, spec: {tolerations: [{key: `+tok+`t}]}, data: {`+cell+`: a, `+secret+`: b, `+public+`: c}}`)
-	line := strings.Join([]string{shellmd.TextCell(cell), secret, escape(secret), tok + "f", tok + "t", public}, " ")
-	lost := func() []Lost { return []Lost{{What: line, Why: line, ToDo: line}} }
-	r := &Result{Decisions: []Decision{{What: line}}, Patches: []Patch{{Why: []string{line}}}, Notes: []string{line}, Lost: lost(), Warnings: lost()}
-	hideKeys(r, []*unstructured.Unstructured{o})
-	l, w := r.Lost[0], r.Warnings[0]
-	for i, text := range []string{r.Decisions[0].What, r.Patches[0].Why[0], r.Notes[0], l.What, l.Why, l.ToDo, w.What, w.Why, w.ToDo} {
-		if strings.Contains(text, tok) || !strings.Contains(text, "redacted-key") || !strings.Contains(text, public) {
-			t.Errorf("text %d: %s", i, text)
-		}
+	hide := redact.NewKeyHider("test salt")
+	for _, o := range append(slices.Clone(objs), r.Added...) {
+		hide.AddObject(o.Object)
 	}
+	// invoking readme for the README written beside the patches, its defined in write.go
+	return hide.Hide(string(b) + readme(r))
 }
 
 // check that each way an access key reaches a decision or a note, on its own, through an IngressGroup member or a backend Service, or as a params field, shows a secret-looking key as its stand-in
@@ -151,16 +138,22 @@ spec: {type: LoadBalancer, loadBalancerClass: service.k8s.aws/nlb, ports: [{port
 			if c.edit != nil {
 				c.edit(m)
 			}
-			r, err := Translate(c.objs(), c.from, c.to, m, nil, c.src)
+			objs := c.objs()
+			r, err := Translate(objs, c.from, c.to, m, nil, c.src)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if shown := spoken(t, r); strings.Contains(shown, tok) || !strings.Contains(shown, c.want) {
+			// a stand-in reads as redacted-key here, so each want names the place it sits and not its number
+			shown := spoken(t, r, objs)
+			if strings.Contains(shown, tok) || !strings.Contains(standIn.ReplaceAllString(shown, "redacted-key"), c.want) {
 				t.Errorf("want %q and no key shown, got %s", c.want, shown)
 			}
 		})
 	}
 }
+
+// standIn matches a stand-in a KeyHider gives
+var standIn = regexp.MustCompile(`redacted-key-[0-9]{6}`)
 
 // check that two secret-looking keys stay apart, one stand-in each in the decision, the reasons and the README, and the same ones on every run
 func TestAccessKeysNumbered(t *testing.T) {
@@ -170,20 +163,21 @@ func TestAccessKeysNumbered(t *testing.T) {
 		return "alb.ingress.kubernetes.io/" + a + `: "on"` + sep + "alb.ingress.kubernetes.io/" + b + `: "on"`
 	}
 	for name, c := range map[string]struct{ ing, svc, want string }{
-		"on the Ingress":         {"    " + ann("\n    "), "{}", "redacted-key is an annotation"},
-		"on its backend Service": {"", "{" + ann(", ") + "}", "Service web's redacted-key is an annotation"},
+		"on the Ingress":         {"    " + ann("\n    "), "{}", " is an annotation"},
+		"on its backend Service": {"", "{" + ann(", ") + "}", "Service web's redacted-key-"},
 	} {
 		var first string
 		for range 10 {
-			r, err := Translate([]*unstructured.Unstructured{u(t, albClass), u(t, strings.Replace(eksIngress, "%s", c.ing, 1)), svcWith(t, "web", c.svc)}, platform.EKS, platform.GKE, load(t), nil, Source{})
+			objs := []*unstructured.Unstructured{u(t, albClass), u(t, strings.Replace(eksIngress, "%s", c.ing, 1)), svcWith(t, "web", c.svc)}
+			r, err := Translate(objs, platform.EKS, platform.GKE, load(t), nil, Source{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			shown := spoken(t, r)
+			shown := spoken(t, r, objs)
 			if first == "" {
 				first = shown
 			}
-			if shown != first || strings.Contains(shown, a) || strings.Contains(shown, b) || !strings.Contains(shown, c.want) || !strings.Contains(shown, "redacted-key-2") {
+			if shown != first || strings.Contains(shown, a) || strings.Contains(shown, b) || !standIn.MatchString(shown) || len(slices.Compact(slices.Sorted(slices.Values(standIn.FindAllString(shown, -1))))) != 2 {
 				t.Fatalf("%s: want two stand-ins, the same every run, got %s", name, shown)
 			}
 		}

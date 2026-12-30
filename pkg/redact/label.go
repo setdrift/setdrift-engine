@@ -191,16 +191,6 @@ func (l *Labeler) Key(s string) string {
 	return s
 }
 
-// Qualified takes a Kubernetes key, like alb.ingress.kubernetes.io/scheme, and gives it back as it can be shown, the stand-in when its domain or its name looks like a secret
-// the two are judged apart, as each is a name of its own, so a platform's long name after its domain, like vpc.amazonaws.com/PrivateIPv4Address, isnt judged with it
-func (l *Labeler) Qualified(s string) string {
-	// invoking secretLabel to judge each side of the /, its defined above
-	if slices.ContainsFunc(strings.Split(s, "/"), secretLabel) {
-		return l.hide(s)
-	}
-	return s
-}
-
 // Path takes a path as the redactor writes them, like data.app.env or spec.containers[web].env[DB_PASS].value, and gives it back for showing
 // each run of parts that looks like a secret is replaced with its stand-in, the rest is kept as it is, a key with dots or slashes in it is judged whole too
 // use PathIn when the object the path is in is at hand, so each key is judged and hidden whole

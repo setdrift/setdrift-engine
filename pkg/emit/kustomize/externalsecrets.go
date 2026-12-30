@@ -214,7 +214,7 @@ func (x *ExternalSecrets) emit(s *snapshotv1alpha1.Snapshot, resources []*snapsh
 	if x.Service != "" && strings.HasPrefix(platDir, awsDir) {
 		storeFile = filepath.ToSlash(filepath.Join(filepath.Dir(platDir), "secret-store.yaml"))
 		// invoking awsStore and region, both defined below, for the store's yaml, and out.write to write it, its defined in kustomize.go
-		if err := out.write(filepath.FromSlash(storeFile), []byte(x.awsStore(region(s), ""))); err != nil {
+		if err := out.writeObject(filepath.FromSlash(storeFile), []byte(x.awsStore(region(s), ""))); err != nil {
 			return nil, err
 		}
 	}

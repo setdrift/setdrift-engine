@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
-	"setdrift.io/setdrift-engine/pkg/redact"
 	"sigs.k8s.io/yaml"
 )
 
@@ -927,8 +926,6 @@ func (m *Map) reasons(o Object, target platform.Distribution, defined Defined) [
 	var rs []string
 	// seen holds the values a reason was given for, so the key tables dont give a second one
 	seen := map[string]bool{}
-	// labels shows a key that looks like a secret as its stand-in, the reasons are printed and written to reports, its defined in pkg/redact/label.go
-	var labels redact.Labeler
 	// foreign adds a reason when the value belongs to platforms that dont include the target
 	foreign := func(what, value string, owners []platform.Distribution, effect string) {
 		if len(owners) == 0 || slices.Contains(owners, target) || seen[value] {
@@ -939,7 +936,7 @@ func (m *Map) reasons(o Object, target platform.Distribution, defined Defined) [
 		for i, d := range owners {
 			names[i] = m.name(d)
 		}
-		rs = append(rs, fmt.Sprintf("%s %s belongs to %s, and on %s %s", what, labels.Qualified(value), strings.Join(names, " and "), m.name(target), effect))
+		rs = append(rs, fmt.Sprintf("%s %s belongs to %s, and on %s %s", what, value, strings.Join(names, " and "), m.name(target), effect))
 	}
 	c := o.Content
 

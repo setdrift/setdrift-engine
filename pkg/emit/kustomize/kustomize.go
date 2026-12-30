@@ -46,6 +46,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/helmsource"
 	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/provenance"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -283,6 +284,8 @@ func (e Emitter) Emit(s *snapshotv1alpha1.Snapshot, dir string) error {
 	}
 	// invoking fluxReleases to work out the Helm release of each Flux HelmRelease, its defined in helmownership.go
 	out.fluxReleases = fluxReleases(s.GetResources())
+	// invoking SnapshotSalt and SnapshotHider for the keys and their stand-ins, theyre defined in hidekeys.go
+	out.hide = SnapshotHider(s, SnapshotSalt(s))
 	// invoking write to write the export into the temporary directory, its defined below
 	err = e.write(s, out, name)
 	// invoking close to release the directory, its defined below
@@ -641,8 +644,8 @@ func (out *outDir) writeManifest(path string, r *snapshotv1alpha1.Resource) ([]b
 	if err != nil {
 		return nil, fmt.Errorf("%s %s/%s: %w", r.Kind, r.Namespace, r.Name, err)
 	}
-	// invoking out.write to write it, its defined below
-	return b, out.write(path, b)
+	// invoking out.writeObject to write it, its defined below
+	return b, out.writeObject(path, b)
 }
 
 // writtenFile is a resource as Emit wrote it, for RESTORE.md
@@ -864,8 +867,8 @@ func (out *outDir) writeKustomization(dir string, resources []string) error {
 	if err != nil {
 		return err
 	}
-	// invoking out.write to write it, its defined below
-	return out.write(filepath.Join(dir, "kustomization.yaml"), b)
+	// invoking out.writeObject to write it, its defined below
+	return out.writeObject(filepath.Join(dir, "kustomization.yaml"), b)
 }
 
 // outDir is a directory an export or its ExternalSecrets are written to
@@ -874,6 +877,8 @@ func (out *outDir) writeKustomization(dir string, resources []string) error {
 type outDir struct {
 	// the os.Root every write goes through
 	root *os.Root
+	// hide hides every key that looks like a secret in each file write writes, writeObject writes a manifest as it is
+	hide *redact.KeyHider
 	// fluxReleases holds the Helm release of each Flux HelmRelease, for helmOwnership in helmownership.go
 	fluxReleases map[string]string
 }
@@ -895,9 +900,16 @@ func openOutDir(dir string) (*outDir, error) {
 // close releases the directory
 func (out *outDir) close() error { return out.root.Close() }
 
-// write writes path, relative to the directory, creating its directories
+// write writes a file for people or tools, path relative to the directory, creating its directories, with every key that looks like a secret as its stand-in
 // the export is a repository to commit, with placeholders for every secret value, so its files are readable like any checkout's
+// a manifest, which carries its keys to the cluster, is written by writeObject
 func (out *outDir) write(path string, data []byte) error {
+	// invoking HideBytes to hide the keys, its defined in pkg/redact/keyhider.go
+	return out.writeObject(path, out.hide.HideBytes(data))
+}
+
+// writeObject writes a manifest or a kustomization, path relative to the directory, as it is, its keys are the cluster's
+func (out *outDir) writeObject(path string, data []byte) error {
 	path = filepath.Clean(path)
 	// creating the file's directories inside the root
 	if err := out.root.MkdirAll(filepath.Dir(path), 0o755); err != nil { //#nosec G301 -- see write's doc

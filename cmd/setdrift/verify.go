@@ -162,6 +162,10 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	if err != nil {
 		return err
 	}
+	// everything printed from now on, and the report, shows the export's keys that look like secrets as their stand-ins, and the live objects' as theyre read
+	// invoking kustomize.ExportHider for them, its defined in pkg/emit/kustomize/hidekeys.go, and hideOutput, its defined in hidekeys.go
+	hide := kustomize.ExportHider(root)
+	hideOutput(cmd, hide)
 	// invoking connect to reach the cluster, its defined above
 	kc, dc, dyn, err := o.connect(cmd)
 	if err != nil {
@@ -172,6 +176,7 @@ func (o *verifyOptions) run(cmd *cobra.Command, dir string) error {
 	if err != nil {
 		return err
 	}
+	v.Hide = hide
 	started := time.Now().UTC()
 	// invoking pickSet to choose the part of the export to check, and the decisions of the translation checked, if its one, its defined below
 	set, why, decisions, err := o.pickSet(given, root, info, cls, v)
@@ -518,7 +523,7 @@ func (o *verifyOptions) finish(cmd *cobra.Command, w io.Writer, doc verifyDocume
 			out, ignore = filepath.Join(dir, "verify"), true
 		}
 		// invoking writeVerifyReport to write the markdown and json report, its defined in verifyreport.go
-		md, err := writeVerifyReport(out, doc, started, ignore)
+		md, err := writeVerifyReport(out, doc, started, ignore, func(b []byte) []byte { return hideText(cmd, b) })
 		if err != nil {
 			return fmt.Errorf("writing the report: %w", err)
 		}

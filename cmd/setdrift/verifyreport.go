@@ -415,7 +415,8 @@ func fileName(cluster string) string {
 // writeVerifyReport takes a run and writes it as <dir>/<time>-<cluster>-report.md and .json, and gives back the markdown file's path
 // reports show live field values, redacted as the export would be but read from the cluster, so theyre private to their owner
 // with ignore, when dir is the export's own verify/, a .gitignore keeps them out of the export's git repository
-func writeVerifyReport(dir string, d verifyDocument, at time.Time, ignore bool) (string, error) {
+// hide hides the keys that look like secrets in each, as the command printing them does
+func writeVerifyReport(dir string, d verifyDocument, at time.Time, ignore bool, hide func([]byte) []byte) (string, error) {
 	// creating the directory readable by its owner only, since the reports hold live values
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -438,11 +439,11 @@ func writeVerifyReport(dir string, d verifyDocument, at time.Time, ignore bool) 
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(base+".json", append(js, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(base+".json", hide(append(js, '\n')), 0o600); err != nil {
 		return "", err
 	}
 	// invoking verifyMarkdown to render the markdown report, its defined below
-	if err := os.WriteFile(base+".md", verifyMarkdown(d), 0o600); err != nil {
+	if err := os.WriteFile(base+".md", hide(verifyMarkdown(d)), 0o600); err != nil {
 		return "", err
 	}
 	return base + ".md", nil
