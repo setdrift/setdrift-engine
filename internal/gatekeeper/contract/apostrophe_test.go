@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/racebuild"
 )
 
 // the fake password and user, each address split at its @ so secret scanners dont flag this file
@@ -146,6 +148,10 @@ func TestDetectURLApostropheJoined(t *testing.T) {
 
 // check that strings dense with ' and URL starts are judged in linear time, a string 8 times longer takes about 8 times as long, a ratio over 24 fails
 func TestDetectURLApostropheLinear(t *testing.T) {
+	// checking if the race detector is on, if so its skipped, the race detector's slowdown is what it would time
+	if racebuild.On {
+		t.Skip("times the code, the race detector's slowdown would be what it measures")
+	}
 	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
 	// judge times detecting on n units, the fastest of runs
 	judge := func(unit string, n, runs int) time.Duration {

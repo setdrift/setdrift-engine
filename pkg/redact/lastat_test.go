@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/racebuild"
 )
 
 // lastAtStops are what can follow an encoded @ inside a password, each one ends a host
@@ -250,6 +252,10 @@ func TestLeftUserinfoURLEnd(t *testing.T) {
 
 // check that leftUserinfo goes through a line of many placeholders before an encoded @ in linear time, a line 8 times longer takes about 8 times as long, a ratio over 24 fails
 func TestLeftUserinfoLinear(t *testing.T) {
+	// checking if the race detector is on, if so its skipped, the race detector's slowdown is what it would time
+	if racebuild.On {
+		t.Skip("times the code, the race detector's slowdown would be what it measures")
+	}
 	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
 	// tell times telling n units, the fastest of runs
 	tell := func(unit string, n, runs int) time.Duration {

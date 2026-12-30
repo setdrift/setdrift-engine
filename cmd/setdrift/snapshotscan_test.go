@@ -960,6 +960,7 @@ func filesTooBig(t *testing.T) {
 // check that a YAML document over docCap isnt parsed and is listed, the file's other documents are scanned, a file of only that document is skipped whole, and so is a .pb of readable JSON over it
 // a snapshot's readable JSON, by its schema, is pointed to the .pb.zst, any other JSON isnt, even with a .pb or .pb.zst beside it, and --strict fails on each
 func TestSnapshotScanBigDocument(t *testing.T) {
+	skipUnderRace(t)
 	old := docCap
 	docCap = 1 << 20
 	t.Cleanup(func() { docCap = old })

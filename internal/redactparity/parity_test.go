@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
+	"setdrift.io/setdrift-engine/internal/racebuild"
 	"setdrift.io/setdrift-engine/internal/testnames"
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
@@ -677,7 +678,7 @@ func TestStrayHostEndLinear(t *testing.T) {
 		return best
 	}
 	// checking if its a short run or one with the race detector, if so the 8 MB values are skipped, the race detector's timings measure it, not the detectors
-	if testing.Short() || raceOn {
+	if testing.Short() || racebuild.On {
 		t.Skip("8 MB values take seconds, and longer with the race detector")
 	}
 	for _, unit := range []string{"%Z", "%25Z", strayRef + "%Fs", twiceRef + "%25Fs", "x%3A%2F%2Fu%3A%Z%40db%Z"} {

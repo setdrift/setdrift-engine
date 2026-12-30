@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"setdrift.io/setdrift-engine/internal/racebuild"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -32,8 +33,10 @@ func held() uint64 {
 
 // underCeiling runs body in a process of its own that ends the moment it holds more than ceiling MiB
 // so a bound that stops holding fails in seconds, and never takes the machine's memory with it
+// with the race detector each is skipped, invoking skipUnderRace, its defined below
 func underCeiling(t *testing.T, ceiling uint64, body func(t *testing.T)) {
 	t.Helper()
+	skipUnderRace(t)
 	if os.Getenv(ceilingChild) != t.Name() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -77,6 +80,15 @@ func underCeiling(t *testing.T, ceiling uint64, body func(t *testing.T)) {
 	close(done)
 	runtime.Gosched()
 	fmt.Printf("peak %d MiB of %d\n", peak.Load()>>20, ceiling)
+}
+
+// skipUnderRace skips a test that reads megabytes, or many files, through scan when the race detector is on
+// scan runs in one goroutine, so the race detector finds nothing there, and its slowdown of 10 to 30 times would take the package past its timeout, make test runs each one
+func skipUnderRace(t *testing.T) {
+	t.Helper()
+	if racebuild.On {
+		t.Skip("reads megabytes in one goroutine, run without the race detector, as make test does")
+	}
 }
 
 // maxObject is the largest object a real cluster holds, etcd's default request limit of 1.5 MiB, which GKE gives as its single resource size

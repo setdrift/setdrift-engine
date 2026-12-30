@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"setdrift.io/setdrift-engine/internal/racebuild"
 )
 
 // quotedCases are URLs only quotedURLPattern finds, each password split at its @ so secret scanners dont flag this file, the gatekeeper's and the parity tests have the same
@@ -99,6 +101,10 @@ func TestQuotedURLKept(t *testing.T) {
 
 // check that values dense with quotes, colons and @ after one URL start are judged in linear time, a value 8 times longer takes about 8 times as long, a ratio over 24 fails
 func TestQuotedURLLinear(t *testing.T) {
+	// checking if the race detector is on, if so its skipped, the race detector's slowdown is what it would time
+	if racebuild.On {
+		t.Skip("times the code, the race detector's slowdown would be what it measures")
+	}
 	const small, large, maxRatio, maxLarge = 1_250, 10_000, 24.0, 10 * time.Second
 	judgeTime := func(unit string, n, runs int) time.Duration {
 		v := "a://" + strings.Repeat(unit, n)
