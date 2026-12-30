@@ -18,6 +18,7 @@ A snapshot records the cluster as it was at the moment of the export, so it's wh
 - Who manages each resource, and who wrote it and when, from its field managers (names and times only, never the fields they own)
 - Every finding
 - The inventory, volumes, Helm releases, load balancers and nodes, and with `--cloud` the AWS, Azure or Google Cloud settings
+- What the capture read and couldn't, and the objects it left out because their owner carries their configuration, counted by type (see [Read coverage](permissions/index.md#read-coverage))
 
 Snapshots hold no Secret values. A snapshot you take with the CLI stays on your disk. One the agent sends goes to the destination you set.
 

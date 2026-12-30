@@ -87,7 +87,8 @@ func translatedWith(t *testing.T, objs []*unstructured.Unstructured, from, to pl
 	if prof == nil {
 		earlier = []Decision{{Feature: LoadBalancerClassFeature, Choose: "auto-mode"}}
 	}
-	r, err := Translate(objs, from, to, load(t), earlier, Source{Region: "us-east-2", Profile: prof})
+	// the source was read with --cloud, so GKE's HttpLoadBalancing add-on is known on, as it is by default
+	r, err := Translate(objs, from, to, load(t), earlier, Source{Region: "us-east-2", Profile: prof, Addons: []string{"httpLoadBalancing"}, AddonsRead: true})
 	if err != nil {
 		t.Fatal(err)
 	}

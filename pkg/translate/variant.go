@@ -198,5 +198,13 @@ func (t *translator) where() string {
 	return strings.Join(ws, ", ")
 }
 
+// variantTitle gives back how people read a variant, its title, its name without one
+func variantTitle(v *capability.Variant) string {
+	if v.Title != "" {
+		return v.Title
+	}
+	return v.Name
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

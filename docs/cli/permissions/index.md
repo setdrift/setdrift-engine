@@ -30,7 +30,7 @@ Every snapshot records each type it couldn't read and why, in `scope.unread` (se
 | `UNREAD_REASON_NOT_FOUND` | The API server no longer serves the type | Leaves it out of both sides |
 | `UNREAD_REASON_API_UNAVAILABLE` | The API server answered 503, or discovery couldn't read the type's API group, as with an aggregated API like `metrics.k8s.io` whose server is down | Leaves it out of both sides |
 | `UNREAD_REASON_EXCLUDED` | The capture's settings left it out, like the agent's `exclude.kinds` and `exclude.namespaces` | Leaves it out of both sides |
-| `UNREAD_REASON_BY_DESIGN` | The capture never reads it, like Secrets for the [agent](../../agent/index.md), which has no permission on them | Leaves it out of both sides |
+| `UNREAD_REASON_BY_DESIGN` | The capture never reads it, like Secrets for the [agent](../../agent/permissions.md), which has no permission on them | Leaves it out of both sides |
 | `UNREAD_REASON_ERROR` | Any other failure of the list | Leaves it out of both sides |
 
 What's left out of both sides is named in a note, like `left out where a side could not list them: ConfigMap (3)`, so a resource shows as in one side only when it really is.
@@ -38,6 +38,8 @@ What's left out of both sides is named in a note, like `left out where a side co
 An entry with a group and no kind covers every type of that API group, one discovery couldn't read, so its kinds aren't known. `diff` leaves out every resource of the group on both sides. An entry with a namespace and the kind `*` is a whole namespace the capture's settings excluded.
 
 A snapshot taken by v0.6.1 or earlier records the agent's Secrets as `UNREAD_REASON_EXCLUDED` and doesn't record the groups discovery couldn't read.
+
+A snapshot also counts, in `scope.ownedDropped`, the objects it read and left out because their controller owner was read too, which carries their configuration, like a Deployment's ReplicaSets or the Ingress cert-manager makes for a challenge. Each type gets a group, a kind and a count. It's set, and empty when nothing was left out, on every snapshot after v0.6.1. `translate` reads an Ingress left out this way, or a snapshot without the count, like one taken by v0.6.1 or earlier, as an IngressGroup member it can't see, so it asks before a translation changes who can reach the group.
 
 ## Least-privilege permissions
 

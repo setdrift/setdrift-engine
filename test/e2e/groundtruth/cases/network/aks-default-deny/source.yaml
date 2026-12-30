@@ -1,0 +1,16 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: shop
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata:
+      labels: {app: web, kubernetes.azure.com/enable-default-deny: "true"}
+    spec:
+      nodeSelector: {kubernetes.io/os: windows}
+      containers: [{name: web, image: "mcr.microsoft.com/windows/servercore/iis:windowsservercore-ltsc2022", ports: [{containerPort: 80}]}]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

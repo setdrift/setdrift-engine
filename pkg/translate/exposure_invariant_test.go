@@ -362,7 +362,8 @@ func exposureIn(t *testing.T, m *capability.Map, s lbService, from, to platform.
 		}
 		if i := slices.IndexFunc(r.Decisions, func(d Decision) bool { return d.Choose == "" }); i >= 0 {
 			d := r.Decisions[i]
-			if d.Feature == "exposure/shop/web" && out == "" {
+			// a decision on who it lets in asks about the exposure too, its default internal
+			if (d.Feature == "exposure/shop/web" || d.Feature == "service-access/shop/web") && out == "" {
 				out = "decision"
 			}
 			if dir == "" {
@@ -380,7 +381,8 @@ func exposureIn(t *testing.T, m *capability.Map, s lbService, from, to platform.
 					t.Fatalf("%s to %s, %s: reading %s choosing %s: %v", from, to, s, d.Feature, o, err)
 				}
 				a := answer
-				if d.Feature == "exposure/shop/web" {
+				// an answer on who it lets in decides the exposure too, it comes after the exposure's own
+				if d.Feature == "exposure/shop/web" || d.Feature == "service-access/shop/web" {
 					a = o
 				}
 				walk(back, a)
@@ -388,6 +390,13 @@ func exposureIn(t *testing.T, m *capability.Map, s lbService, from, to platform.
 			return
 		}
 		pt := patchFor(r, "Service", "web")
+		// checking if the Service is left out, as answered, if so the target builds nothing for it
+		if pt != nil && pt.Delete {
+			if out == "" {
+				out = builtNone
+			}
+			return
+		}
 		ps := patched(t, s, pt, to)
 		got := builds(to, ps)
 		wrote := wroteExposure(pt)

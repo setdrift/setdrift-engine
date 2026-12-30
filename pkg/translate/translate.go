@@ -73,7 +73,7 @@ const DefaultClassFeature = "default-class"
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
 // choices are every choice a decision can take, a decision's own options are some of them
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, MultiAZ, SingleZone, NoIdentity, BelowSource, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges}
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, AddDefault, MultiAZ, SingleZone, NoIdentity, BelowSource, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
@@ -114,9 +114,21 @@ type Source struct {
 	// StorageClasses are the source's StorageClasses its snapshot's profile records, their driver and parameters by name, empty with no snapshot
 	// a built-in class the export leaves out is read from them first, its nodes and version only say its form when theyre not recorded
 	StorageClasses map[string]capability.StorageClass
+	// Addons are the cloud add-ons the source's cloud inventory lists as on, AddonsRead tells if the export read them, false without export --cloud
+	Addons     []string
+	AddonsRead bool
 	// PodIdentity are the EKS Pod Identity associations the export's snapshot holds, the role ARN by namespace/ServiceAccount, empty when its role couldn't be read
 	// an association is an EKS API object, not a manifest, so its read here as well as from the identity reports, which hold only roles whose policies were read
 	PodIdentity map[string]string
+	// Nodes are the source's node counts by OS and by mark, nil when the export's snapshot didn't read them
+	Nodes *Nodes
+	// IngressesKnown tells if the export holds every Ingress the source ran, so an IngressGroup member it doesn't hold didn't exist, false when it can't be told
+	IngressesKnown bool
+}
+
+// Nodes are a source's node counts, Platforms by OS and architecture, like windows/amd64, Marked by a mark label and the node's OS, as "label os", for the labels inventory.MarkLabels lists
+type Nodes struct {
+	Platforms, Marked map[string]int
 }
 
 // the modes, what a translation does with what the target profile leaves unsaid
@@ -200,6 +212,20 @@ func (d Decision) Subject() string {
 		return "the cloud storage StorageClass " + rest + "'s driver built"
 	case "ingress":
 		return "Ingress " + rest
+	case "ingress-exposure":
+		return "Ingress " + rest + "'s exposure"
+	case "ingress-class":
+		return "the Ingresses of class " + rest
+	case "ingress-group":
+		// an IngressGroup's name has no slash, an implicit group is its Ingress's namespace/name, and Auto Mode's is keyed after its controller, which has one
+		switch strings.Count(rest, "/") {
+		case 0:
+			return "IngressGroup " + rest
+		case 1:
+			return "Ingress " + rest
+		}
+		i := strings.LastIndex(rest, "/")
+		return "IngressGroup " + rest[i+1:] + " of " + rest[:i]
 	case "object", "cloud-resource":
 		k, name, _ := strings.Cut(rest, "/")
 		return k + " " + name
@@ -419,7 +445,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), lbServices: loadBalancerServices(objs), zones: src.Zones, zonesRead: src.ZonesRead, kubeVersion: src.KubernetesVersion, srcClasses: src.StorageClasses, profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), lbServices: loadBalancerServices(objs), zones: src.Zones, zonesRead: src.ZonesRead, kubeVersion: src.KubernetesVersion, srcClasses: src.StorageClasses, profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown}
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
 	t.jwtStores, t.storeUsers = jwtStoresOf(objs), storeUsersOf(objs)
@@ -435,12 +461,38 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	if out := t.nodeProvisioner(objs); len(out) > 0 {
 		objs = slices.DeleteFunc(slices.Clone(objs), func(o *unstructured.Unstructured) bool { return slices.Contains(out, o) })
 	}
+	raw := make([]map[string]any, 0, len(objs))
+	for _, o := range objs {
+		raw = append(raw, o.Object)
+	}
+	// invoking NewIngressFacts for what the export's Ingress controllers read, its defined in pkg/capability/ingress.go
+	t.ingressFacts, t.classAsked = capability.NewIngressFacts(raw), map[string]string{}
+	// the cloud add-ons the export read, an add-on's controller serves nothing while its add-on is off
+	t.ingressFacts.Addons, t.ingressFacts.AddonsRead = src.Addons, src.AddonsRead
+	t.services, t.backendConfigs, t.frontendConfigs, t.runtimeClasses = map[string]*unstructured.Unstructured{}, map[string]map[string]any{}, map[string]map[string]any{}, map[string]map[string]any{}
+	for _, o := range objs {
+		switch gvk := o.GroupVersionKind(); {
+		case gvk.Group == "" && gvk.Kind == "Service":
+			t.services[qualified(o)] = o
+		case gvk.Group == "cloud.google.com" && gvk.Kind == "BackendConfig":
+			t.backendConfigs[qualified(o)] = o.Object
+		case gvk.Group == "node.k8s.io" && gvk.Kind == "RuntimeClass":
+			t.runtimeClasses[o.GetName()] = o.Object
+		// a FrontendConfig an Ingress controller reads, by any platform's, like GKE's
+		case t.frontendConfigKind(gvk.Group, gvk.Kind):
+			t.frontendConfigs[qualified(o)] = o.Object
+		}
+	}
 	for _, o := range objs {
 		// invoking object to work out one object's patch and decisions, its defined below
 		t.object(o)
 	}
 	// invoking idleDefaults to say once that the load balancer idle timeout default changes, its defined below
 	t.idleDefaults()
+	// invoking httpsBackends, ingressClassObjects and defaultDeny for what the Ingresses' backends, the target variant's IngressClass and default-deny Pods need, theyre defined in access.go and defaultdeny.go
+	t.httpsBackends()
+	t.ingressClassObjects(objs)
+	t.defaultDeny(objs)
 	claims := claimsOf(objs)
 	// invoking missingClasses for the classes claims name that the export doesnt hold, before moveClaims so a map entry for one moves its claims, its defined in misshapen.go
 	t.missingClasses(objs, claims)
@@ -513,7 +565,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// invoking proxyNotes to say which Pods get Azure Workload Identity's proxy though they ask for none, or get rejected for it on the node's network, after labelPod and applyObjects so it judges the label the output has, its defined in identity.go
 	t.proxyNotes(objs)
 	// invoking selectedLabels for the labels a selector anywhere in the export selects on, held-back objects too, so cloudKeys never removes one, its defined in cloudkeys.go
-	t.selected = selectedLabels(append(slices.Clone(objs), src.Held...))
+	// the objects the translation adds count too, a NetworkPolicy written for default-deny Pods may select on their cloud label
+	t.selected = selectedLabels(append(append(slices.Clone(objs), src.Held...), r.Added...))
 	// invoking definedNames for the export's object names, a claim naming a class in the export is judged on the class, its defined in cloudkeys.go
 	t.defined = definedNames(objs)
 	// invoking cloudKeys last, once every rewrite above has had its turn, for the cloud keys left on each object, its defined in cloudkeys.go
@@ -631,6 +684,10 @@ type translator struct {
 	selected map[string][]string
 	// defined are the names of the export's objects, by group/Kind, for the cloud key pass
 	defined capability.Defined
+	// ingressFacts are the export's IngressClasses, IngressClassParams and NginxIngressControllers, what an Ingress's controller reads besides the Ingress
+	ingressFacts *capability.IngressFacts
+	// classAsked is the exposure chosen for each Ingress decision, an IngressGroup or a class whose exposure the export cant show, by its feature, empty while undecided
+	classAsked map[string]string
 	// idleDefault are the load balancer Services moving between clouds that set no idle timeout, by namespace/name
 	idleDefault []string
 	// lbAnswered is set once the class load balancer Services get is settled, lbWant is it, and lbOK says it was, not left undecided
@@ -644,6 +701,21 @@ type translator struct {
 	// srcClasses are the source's StorageClasses its snapshot's profile records, by name
 	srcClasses map[string]capability.StorageClass
 	lbWant     string
+	// services and backendConfigs are the export's Services and BackendConfigs' content, by namespace/name, for what an Ingress's controller reads off its backends
+	services       map[string]*unstructured.Unstructured
+	backendConfigs map[string]map[string]any
+	// frontendConfigs are the export's FrontendConfigs' content, by namespace/name, for whether an Ingress redirects plain HTTP
+	frontendConfigs map[string]map[string]any
+	// nodes are the source's node counts, nil when the export didn't read them
+	nodes *Nodes
+	// ingressesKnown tells if the export holds every Ingress the source ran
+	ingressesKnown bool
+	// runtimeClasses are the export's RuntimeClasses, by name, for the nodes a Pod naming one runs on
+	runtimeClasses map[string]map[string]any
+	// ingressMoved says an Ingress was moved to the target's class, so a variant needing its IngressClass written gets it
+	ingressMoved bool
+	// httpsSvc are the backend Services that speak HTTPS where only some of an Ingress's backends do, given the target's backend protocol after the objects
+	httpsSvc []*unstructured.Unstructured
 	// cloudRead tells if the export read the source's cloud, --cloud
 	cloudRead bool
 	// podIdentity is the role an EKS Pod Identity association gives each ServiceAccount, by namespace/name, from what --cloud read
@@ -733,6 +805,11 @@ func (t *translator) object(o *unstructured.Unstructured) {
 	if op, _ := t.m.CloudResourceOperator(gvk.Group, gvk.Kind); op != nil {
 		// invoking cloudResource to decide what happens to it, its defined below
 		t.cloudResource(o, true)
+		return
+	}
+	// invoking ingressParams for another platform's IngressClassParams, read for its Ingresses and then left out, its defined in classes.go
+	if t.ingressParams(&p, o) {
+		t.r.Patches = append(t.r.Patches, p)
 		return
 	}
 	// an object whose kind belongs to another platform, like an EC2NodeClass, has nothing to run it here
@@ -1749,6 +1826,18 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		}
 		exp, source = t.targetExposure("exposure/"+qualified(o), ref, exp, def, o.Object)
 	}
+	// invoking serviceTLS and serviceAccess for whether it refused plain connections and who it let in, theyre defined in access.go
+	if t.serviceTLS(p, ref, o, ann) {
+		return
+	}
+	was := exp
+	exp, gone := t.serviceAccess(p, ref, o, ann, exp)
+	if gone {
+		return
+	}
+	if exp != was {
+		source = "your decision, " + t.tgt.Name + " can't narrow who connects as the source did"
+	}
 	switch {
 	// a translation within one cloud moves only a class of the platform's own to the target variant's, sameLoadBalancerClass is in variant.go
 	case t.from == t.to:
@@ -1792,7 +1881,8 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 				pl := t.privateLinkOf(k)
 				linked[pl.What] = append(linked[pl.What], k)
 			// invoking IsExposureKey, its defined in pkg/capability/readers.go
-			case !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.IsExposureKey(k) }):
+			// an access control, or a key SetDrift doesn't know, is serviceAccess's, never dropped as a setting
+			case !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.IsExposureKey(k) }) && !t.serviceAccessKey(k):
 				dropped = append(dropped, k)
 			}
 		}

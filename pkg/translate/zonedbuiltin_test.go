@@ -174,7 +174,7 @@ func TestZonedBuiltinRecorded(t *testing.T) {
 // check that the export's source carries the StorageClasses its snapshot's profile records, and which it marked default
 func TestShapeStorageClasses(t *testing.T) {
 	s := &snapshotv1alpha1.Snapshot{Inventory: &snapshotv1alpha1.Inventory{Profile: &snapshotv1alpha1.Profile{StorageClasses: []*snapshotv1alpha1.ProfileStorageClass{{Name: "managed-csi", Provisioner: "disk.csi.azure.com", Parameters: map[string]string{"skuName": "StandardSSD_ZRS"}, Default: true}}}}}
-	src, err := exportSource(t.TempDir(), nil, ShapeOf(s), Options{})
+	src, err := exportSource(t.TempDir(), nil, ShapeOf(s), nil, Options{})
 	if c := src.StorageClasses["managed-csi"]; err != nil || c.Provisioner != "disk.csi.azure.com" || c.Parameters["skuName"] != "StandardSSD_ZRS" || !c.Default {
 		t.Errorf("%+v %v", src.StorageClasses, err)
 	}
@@ -226,11 +226,11 @@ func TestShapeAvailabilityZones(t *testing.T) {
 
 // check that the export's source carries the availability zones, whether the nodes were read and the Kubernetes version, which pick a built-in class's form
 func TestExportSourceZones(t *testing.T) {
-	src, err := exportSource(t.TempDir(), &kustomize.ExportInfo{KubernetesVersion: "v1.33.2"}, Shape{Nodes: 3, Zones: 1, AvailabilityZones: 0}, Options{})
+	src, err := exportSource(t.TempDir(), &kustomize.ExportInfo{KubernetesVersion: "v1.33.2"}, Shape{Nodes: 3, Zones: 1, AvailabilityZones: 0}, nil, Options{})
 	if err != nil || src.Zones != 0 || !src.ZonesRead || src.KubernetesVersion != "v1.33.2" {
 		t.Errorf("%+v %v", src, err)
 	}
-	if src, _ := exportSource(t.TempDir(), nil, Shape{}, Options{}); src.ZonesRead {
+	if src, _ := exportSource(t.TempDir(), nil, Shape{}, nil, Options{}); src.ZonesRead {
 		t.Errorf("no nodes read: %+v", src)
 	}
 }

@@ -1,19 +1,28 @@
-# End-to-end tests on EKS
+# End-to-end tests
 
-A disposable EKS Auto Mode cluster to run `setdrift export` and `verify`
-against real clusters. It is created on demand and torn down automatically
-after two hours without use.
+Cloud e2e runs on one standing fixture cluster per cloud, enrolled in the
+SetDrift fixture org, with [fixture.sh](fixture.sh). See
+[Fixture runs](#fixture-runs). Runs that need a fresh cluster, like Automatic
+clusters, translations and the matrix, still make and delete one per run:
+[aks.sh](aks.sh), [gke.sh](gke.sh) and the disposable EKS Auto Mode cluster
+of [cluster.sh](cluster.sh), torn down automatically after two hours without
+use.
 
 | File | What it is |
 |---|---|
+| [fixture.sh](fixture.sh) | The cloud e2e, `fixture.sh azure\|aws\|gcp`: up, test, clean up, verify and down on the cloud's standing fixture cluster, however the run ends. `--per-run` (or `E2E_PER_RUN=1`) runs the old per-run path instead. See [Fixture runs](#fixture-runs) |
+| [fixture-lib.sh](fixture-lib.sh) | What a fixture run needs: the fixtures' names from `FIXTURE_` variables, the run's id, its namespaces and label, applying only over its own objects, the in-cluster cleanup and check, and the fixture org findings check |
+| [fixture-cloud.sh](fixture-cloud.sh) | The cloud sweep of a fixture run: finds, deletes and lists again the load balancers, addresses, disks and snapshots the cluster made for the run, by the run's tags |
+| [fixture-azure.sh](fixture-azure.sh), [fixture-aws.sh](fixture-aws.sh), [fixture-gcp.sh](fixture-gcp.sh) | Each cloud's steps of a fixture run: sign-in, the test identity `--cloud` reads, its checks and its removal |
+| [fixture-test.sh](fixture-test.sh) | Tests fixture-lib.sh and fixture-cloud.sh without a cluster or a cloud |
 | [eks-cluster.yaml](eks-cluster.yaml) | The cluster stack: VPC, cluster and node roles, metrics-server, and access entries for an admin, a cluster-wide reader and a one-namespace reader, plus a Pod Identity role for External Secrets Operator |
 | [reaper.yaml](reaper.yaml) | Deployed once per account and region. A Lambda that runs every 15 minutes, deletes cluster stacks idle past `IdleMinutes`, and cleans up what the cluster's controllers left outside CloudFormation (load balancers, security groups, network interfaces, EBS volumes, test secrets) |
 | [cluster.sh](cluster.sh) | Creates, waits for, keeps alive and tears down the cluster |
 | [restore.sh](restore.sh) | The restore experiment: exports the cluster and follows the RESTORE.md it writes into a second e2e cluster, then checks the result (`make e2e-restore`) |
 | [populate.sh](populate.sh) | Installs Argo CD, Flux and External Secrets Operator with real apps, a Helm release and the [fixtures](fixtures) |
 | [translate.sh](translate.sh) | A translation run in one line, `translate.sh <path-to-export> --to <eks\|aks\|gke>`: creates a fresh target cluster, translates the export for it, follows the translation's RESTORE.md, runs verify and `diff --translation-dir` against the export's snapshot, and deletes the cluster however the run ends. The export can come from a cluster that's gone, like the one `aks.sh` or `gke.sh` keeps. Its steps are [translate-steps.sh](translate-steps.sh) |
-| [aks.sh](aks.sh) | The AKS run: a two-node Standard tier AKS cluster in the resource group `setdrift-e2e-testing-rg`, the shared checks in [cloud-run.sh](cloud-run.sh), then cleanup however the run ends. See [AKS runs](#aks-runs) |
-| [gke.sh](gke.sh) | The GKE run: a two-node zonal GKE Standard cluster named for the run, the shared checks, then cleanup however the run ends |
+| [aks.sh](aks.sh) | The per-run AKS run: a two-node Standard tier AKS cluster in the resource group `setdrift-e2e-testing-rg`, the shared checks in [cloud-run.sh](cloud-run.sh), then cleanup however the run ends. See [AKS runs](#aks-runs) |
+| [gke.sh](gke.sh) | The per-run GKE run: a two-node zonal GKE Standard cluster named for the run, the shared checks, then cleanup however the run ends |
 | [e2e-lib.sh](e2e-lib.sh) | What every script shares: retries by call class, the readiness gates, phases, diagnostics on failure, the teardown steps and the pinned inputs. See [How a run works](#how-a-run-works) |
 | [e2e-lib-test.sh](e2e-lib-test.sh) | Tests the library without a cluster or a cloud |
 | [preflight.sh](preflight.sh) | The free checks before any run spends anything, `preflight.sh aks\|gke\|eks\|all` |
@@ -26,14 +35,116 @@ after two hours without use.
 | [inject-datadog.sh](inject-datadog.sh) | The Datadog admission controller on a one-node kind cluster, `inject-datadog.sh`: the Cluster Agent alone from the official chart, with a placeholder API key in a Secret and egress from its namespace blocked by a NetworkPolicy (checked before the install), mutates bare Pods made by `kubectl create`, `kubectl apply --server-side` and `helm install` with config injection, standard tags and Python library injection, plus Pods in hostip mode, with a socket volume each, a library for one of two containers, tracer configs and debug, the user's own Datadog env vars, the library's init container and volume already set, and the admission controller turned off. Library injection's `csi` and `image_volume` modes, config injection's service mode, `<language>-lib.config.v1` annotations and a single step instrumentation target each get three Pods made the same three ways, and so does the agent sidecar as on EKS Fargate, plus two Pods it skips, one with no library. The Datadog CSI driver isn't installed, so the `csi` Pods never start, and only their admission is checked. Each Pod's export must have none of what the webhooks added, keep what the user set and carry its info finding, and the exported Pods are created again and must be injected the same way. It writes which field manager owns each field to `managers.txt` in the run's folder. `DATADOG_CHART_VERSION` picks the chart (default 3.293.1), `CLUSTER_AGENT_TAG` the Cluster Agent (default 7.87.0) and `SETDRIFT` another build. Nothing is sent outside the cluster, and the cluster is deleted however the run ends |
 | [inject-multus.sh](inject-multus.sh) | The thick Multus plugin on a one-node kind cluster, `inject-multus.sh`: Multus v4.3.2 from its thick daemonset manifest, checked against its digest, with a NetworkAttachmentDefinition on kind's own ptp plugin, attaches a second network to bare Pods made by `kubectl create`, `kubectl apply --server-side` and `helm install`, one asking in the JSON form and one applied with a network status already set. Multus adds no container, volume or field of its own; its daemon writes only the `k8s.v1.cni.cncf.io/network-status` annotation, through the status subresource as `multus-daemon`. Each Pod's export must keep its `k8s.v1.cni.cncf.io/networks` request and drop the network status, and the exported Pods are created again and must get the same networks. It writes which field manager owns each field to `managers.txt` in the run's folder. `HELM3` adds a Helm 3 release and `SETDRIFT` another build. No cloud is called, and the cluster is deleted however the run ends |
 | [kind-dns-operators.sh](kind-dns-operators.sh) | ExternalDNS and Config Connector on a one-node kind cluster, `kind-dns-operators.sh`: ExternalDNS from its official chart with the in-memory provider and its crd registry, and Config Connector from its operator bundle in cluster mode with a key made up for the run, so each call to Google Cloud fails inside the pod, and a NetworkPolicy blocks egress from `cnrm-system` to anything outside the cluster, which a probe shows before Config Connector starts. A DNSEndpoint, a Service with ExternalDNS's hostname annotation, and Config Connector zones, record sets and Artifact Registry repositories made by `kubectl create`, `kubectl apply --server-side` and `helm install`, plus a zone with the finalizers of a reconciled one. ExternalDNS writes only the DNSEndpoint's status and its own DNSRecords; Config Connector's controller writes only status, and its webhook fills in the project and policy annotations. Each Config Connector object's export must be in `cloud-resources/` with its annotations and spec and without status or finalizers, Config Connector's own `ConfigConnector` and `ControllerResource` must be exported with the rest, and the profile must find ExternalDNS and its domain. Then RESTORE.md's cloud resources step runs with the cluster as source and target, and the DNSEndpoint is created again from its export. It writes which field manager owns each field to `managers.txt` and the provenance of what the controllers write themselves to `provenance.txt`. `HELM3` adds a Helm 3 release and `SETDRIFT` another build. `EXTERNALDNS_CHART_VERSION` or `KCC_VERSION` downloads another version, and only that file skips its digest check. No cloud is called, and the cluster is deleted however the run ends |
-| [kind.sh](kind.sh) | The free local stage: the same run on a two-node kind cluster, `E2E_CHAOS=1` pauses its control plane three times, `E2E_RESTORE=1` restores the export onto a second, fresh kind cluster and verifies it there |
+| [kind.sh](kind.sh) | The free local stage: the same run on a two-node kind cluster, `E2E_CHAOS=1` pauses its control plane three times, `E2E_RESTORE=1` restores the export onto a second, fresh kind cluster and verifies it there, `E2E_FIXTURE=1` runs it as a fixture run beside a stand-in fixture and checks the cleanup leaves the stand-in alone |
 | [kind-restore-steps.sh](kind-restore-steps.sh) | The steps of `E2E_RESTORE=1`. It follows the export's RESTORE.md into the second cluster with Secrets copied from the source, checks the workloads come up and the copied Secrets match, then counts `setdrift verify`. The restore-kind workflow runs it on every pull request |
 | [inputs.sha256](inputs.sha256) | The digests of the Argo CD and Flux manifests and the External Secrets Operator chart populate.sh installs |
-| [azure-guard.sh](azure-guard.sh) | `guard_delete`, the only way the AKS run deletes anything. It refuses anything the run didn't make |
+| [azure-guard.sh](azure-guard.sh) | `guard_delete`, the only way an Azure run deletes anything. It refuses anything the run didn't make. `guard_aks_op` refuses any `az aks` call on the fixture but a read |
 | [azure-guard-test.sh](azure-guard-test.sh) | Tests `guard_delete` without Azure, with a stand-in `az` that deletes nothing |
 | [matrix.sh](matrix.sh) | The translation matrix, `matrix.sh`: EKS, AKS and GKE up together, each populated and exported with `--cloud`, then every export translated and restored into every other cloud (six directions), the target reset before each restore. All three clusters are deleted however the run ends, GKE then AKS then EKS. Needs `AWS_PROFILE`, `AZURE_SUBSCRIPTION` and `GCP_PROJECT`; about 1½ to 2 hours and $6 to $9. Its steps are [matrix-steps.sh](matrix-steps.sh), and the results are in `~/.cache/setdrift-e2e/matrix-<time>/results.txt` |
-| [testclusters.sh](testclusters.sh) | Turns the standing test clusters of fixtures v2 on and off and empties them, `up\|empty\|down azure\|aws\|gcp std\|auto` and `status`. See [Test clusters](#test-clusters) |
+| [testclusters.sh](testclusters.sh) | Turns the standing clusters on and off and empties them, `up\|empty\|down azure\|aws\|gcp fixture` (and `std\|auto` on Azure), `status` and `backstop`. See [Test clusters](#test-clusters) |
 | [testclusters-test.sh](testclusters-test.sh) | Tests testclusters.sh without a cloud, with a stand-in `az`, `aws`, `gcloud` and `kubectl` |
+
+## Fixture runs
+
+```sh
+test/e2e/fixture.sh azure    # setdrift-fixture in setdrift-fixtures-rg, always on
+test/e2e/fixture.sh aws      # sd-aws-fixture-eks in us-east-2
+test/e2e/fixture.sh gcp      # sd-gcp-fixture-gke in us-central1-a, needs FIXTURE_GCP_PROJECT
+```
+
+A fixture stays between runs and runs other things too: the fixture org's
+agent, acme/shop and, on Azure, CI runners. So a run works only in what it
+makes, and finds that only by its own id, never by a broad name pattern.
+
+1. **Up**: on AWS and GCP, `testclusters.sh up <cloud> fixture` scales the
+   node group or pool from 0 to `FIXTURE_NODES` (3) and waits for Ready. The
+   Azure fixture always runs; a run only checks that it does.
+2. **Test**: the same populate, export with `--cloud`, verify and diff as
+   the per-run path, with three differences. The fixtures' namespaces are
+   `sd-e2e-<run>-<name>`, like `sd-e2e-12291530ab12-apps`. Every other object
+   the run applies carries the label `setdrift.io/e2e-run=<run>`. Nothing is
+   applied over an object that exists without that label, so a tool the
+   fixture runs itself, like the Azure fixture's Argo CD and External
+   Secrets Operator, is left alone, with the fixtures that need it (listed in
+   `skipped.txt`).
+3. **Clean up**: the run's Flux and Argo CD objects, then its namespaces,
+   then its cluster-wide objects, its CRDs last, then any volume a claim of
+   the run left, when it carries the run's label or a provisioner made it
+   for a claim of the run. Then the test identity in the cloud, then each cloud
+   resource the cluster made for the run that is still there after 5
+   minutes, found by the tags the cloud put on it for the run's namespaces
+   or Services: load balancers, target groups, security groups, volumes and
+   snapshots on AWS; forwarding rules, target pools, backend services,
+   health checks, firewall rules, addresses, disks and snapshots on GCP;
+   public IPs, disks, snapshots, load balancer rules, frontends and probes,
+   and security rules in the fixture's own node resource group on Azure,
+   only those new since the run's start list (see below).
+4. **Verify**: both lists again; anything of the run still there fails the
+   run with its name. On Azure the node resource group must also match its
+   start list. Then the run waits for the fixture's agent to send a
+   snapshot taken after the cleanup, and for no finding of the run to be
+   open in the fixture org.
+5. **Down**: on AWS and GCP the node group or pool goes to 0 at once, then
+   `testclusters.sh backstop <cloud>` downs any other idle cluster of the
+   cloud. The Azure fixture stays on.
+
+Steps 3 to 5 run from the trap, so a failed, stopped or crashed run still
+cleans up and turns its nodes off. What the run made is recorded in
+`made.txt` in its folder; `E2E_FIXTURE_RUN=<run> E2E_FIXTURE_RECORD=<made.txt>
+testclusters.sh empty <cloud> fixture` cleans up after a run by hand. It
+starts only on the Studio and holds the fixture's lock while it works.
+
+On Azure the run makes its test identity in `setdrift-e2e-testing-rg`, tagged
+with the run, with its Reader role scoped to the identity itself, so it
+writes nothing in the fixture's group.
+
+The run leaves the fixture's node resource group (read from the cluster's
+`nodeResourceGroup`, never a pattern) as it found it:
+
+- Before it makes anything, the run lists every resource there, every load
+  balancer frontend, rule and probe, and every security rule, in
+  `made.azure-start.jsonl` in its folder. Nothing on that list is ever
+  deleted or changed by the run.
+- A run won't start while the group holds what looks like an earlier run
+  left: a resource AKS tagged for an `sd-e2e-` namespace. It names each one
+  and the `testclusters.sh empty azure fixture` command that cleans that
+  run. `E2E_FIXTURE_ACCEPT_LEFTOVERS=1` keeps them on the start list
+  instead, with a warning, and the run then leaves them as they are.
+- Cleanup goes through Kubernetes: deleting the run's Services and claims
+  lets the cloud controller and the disk driver remove what they made.
+- The sweep is only a backstop. It deletes what is new since the start list
+  and tied to the run: a load balancer part named `a` and the first 31 hex
+  of the uid of a Service the run recorded, a public IP, disk or snapshot
+  AKS tagged for the run's namespaces alone, or a disk named for a volume
+  the run recorded. Something new that can't be tied to the run is never
+  deleted.
+- A security rule is tied by the addresses the run's Services had, which it
+  records. AKS names a rule `k8s-azure-lb_<access>_<IPv4 or IPv6>_<hash>` and
+  shares it between Services, so the sweep takes only the run's addresses out
+  of a new rule and deletes the rule only when none is left. A rule on the
+  start list that gained an address of the run is left and fails the run.
+- The run passes only when the group matches the start list again. Anything
+  missing, changed or new fails the run with its name.
+
+Every delete goes through `guard_delete`, which checks the same rules, and
+refuses what is on the start list, the fixture, its group and its node
+resource group. `guard_aks_op` refuses any `az aks` call on the fixture but
+a read.
+
+| Setting | Default | What it is |
+|---|---|---|
+| `FIXTURE_AZURE_CLUSTER`, `FIXTURE_AZURE_RESOURCE_GROUP` | `setdrift-fixture`, `setdrift-fixtures-rg` | The Azure fixture |
+| `FIXTURE_AZURE_SUBSCRIPTION` | `setdrift-mfs-sub` | The subscription, by name or id, read with `AZURE_CONFIG_DIR` (`~/.azure-mfs`) |
+| `FIXTURE_AWS_CLUSTER`, `FIXTURE_AWS_NODEGROUP`, `FIXTURE_AWS_REGION` | `sd-aws-fixture-eks`, `sd-aws-fixture-ng`, `us-east-2` | The AWS fixture |
+| `FIXTURE_AWS_PROFILE` | `setdrift` | Empty uses the AWS CLI's own chain, like a headless run's environment keys |
+| `FIXTURE_GCP_CLUSTER`, `FIXTURE_GCP_POOL`, `FIXTURE_GCP_ZONE` | `sd-gcp-fixture-gke`, `sd-gcp-fixture-pool`, `us-central1-a` | The GCP fixture |
+| `FIXTURE_GCP_PROJECT` | none, required | The project id, never in the repository (`TESTCLUSTERS_GCP_PROJECT` also works) |
+| `FIXTURE_NODES` | 3 | Nodes up scales AWS and GCP to, 1 to 3 |
+| `FIXTURE_ORG_CLUSTER` | `azure-fixture` on Azure | The fixture's cluster name in the fixture org |
+| `SETDRIFT_TOKEN` | none | A findings API token of the fixture org, made in its Settings under API tokens, sent only in a header read from stdin |
+| `E2E_FINDINGS` | `auto` | `auto` runs the findings check when the token and cluster name are set and notes it skipped otherwise, `require` fails a run that can't check, `off` skips it |
+| `E2E_FINDINGS_SECONDS` | 1800 | How long to wait for the agent's snapshot, then for the findings to close |
+| `FIXTURE_AGENT_NAMESPACE` | `setdrift` | Where the fixture's agent runs; its log says when it sent a snapshot |
 
 ## How a run works
 
@@ -47,7 +158,7 @@ fails with its cause written down:
    8 running vCPUs), leftovers of earlier runs, and the Mac on AC power. A
    problem stops the run before anything is created. A lock per cloud keeps
    two runs apart.
-2. **Create**: the same shape on every cloud, two nodes of 2 vCPUs and 8 GiB
+2. **Create** (per-run) or **up** (fixture): the same shape on every cloud, two nodes of 2 vCPUs and 8 GiB
    (AKS `Standard_D2as_v7`, GKE `e2-standard-2`) on the paid control plane tier
    where one exists, with upgrades held for the run. EKS Auto Mode picks its own
    nodes; the run records which. A failed create isn't retried.
@@ -58,7 +169,8 @@ fails with its cause written down:
    webhook gate after the heavy CRD applies and again before the export.
    Identity grants are made first and waited on until the cloud's reads show
    them.
-5. **Teardown**, however the run ends: diagnostics if a phase failed, the
+5. **Teardown**, however the run ends (a fixture run's is in
+   [Fixture runs](#fixture-runs)): diagnostics if a phase failed, the
    15-minute minimum after ready (skipped on ctrl-c or a cluster that never
    showed ready), a snapshot, a drain of claims and load balancers (GKE), the
    deletes with retries after any running operation, and a check by id that
@@ -75,7 +187,8 @@ their endpoints, node use, the API probes and the cloud's view. It never holds
 a Secret or Helm values, and restore.sh's work folder is never copied into it.
 
 Each run keeps its folder in `~/.cache/setdrift-e2e/<cloud>-<time>/`, never in
-Git. Runs start from the Studio by default.
+Git. Runs start from the Studio by default, and fixture runs only from the
+Studio (see [Test clusters](#test-clusters)).
 
 ## Use
 
@@ -156,6 +269,7 @@ test/e2e/preflight.sh aks        # or gke, eks, all
 
 ## AKS runs
 
+These are the per-run AKS runs, `aks.sh` or `fixture.sh azure --per-run`.
 The SetDrift platform runs in the same Azure subscription as the AKS e2e,
 so a run works only inside the resource group `setdrift-e2e-testing-rg`
 and never touches anything else in the subscription. The group stays
@@ -199,37 +313,56 @@ workloads need, a NAT gateway and the EBS volumes, a few dollars a day.
 
 ## Test clusters
 
-Fixtures v2 keeps two test clusters per cloud standing, made by OpenTofu in
-SetDrift's infrastructure repo, and turns them on only for a test. On Azure they're `setdrift-test-std` (AKS Free tier,
-3 x `Standard_D2as_v7`) and `setdrift-test-auto` (AKS Automatic) in
-`setdrift-testclusters-rg`.
+The standing clusters are made by OpenTofu in SetDrift's infrastructure repo.
+`testclusters.sh` only turns them on and off and empties them.
+
+- `fixture` on every cloud: the clusters of [Fixture runs](#fixture-runs).
+  `up azure fixture` checks `setdrift-fixture` runs and writes
+  `~/.kube/setdrift-fixture`; it never starts it, and `down azure fixture`
+  leaves it on. `up aws|gcp fixture` scales `sd-aws-fixture-ng` or
+  `sd-gcp-fixture-pool` to 3 nodes and writes `~/.kube/<cluster>`; `down`
+  scales it to 0 and waits for the nodes to go. Their control planes stay on.
+  `empty <cloud> fixture` deletes only what the run in `E2E_FIXTURE_RUN` made.
+- `std` and `auto` on Azure: the fixtures v2 clusters `setdrift-test-std`
+  (AKS Free tier, 3 x `Standard_D2as_v7`) and `setdrift-test-auto` (AKS
+  Automatic) in `setdrift-testclusters-rg`.
 
 ```sh
 test/e2e/testclusters.sh up azure std      # start, wait for 3 Ready nodes, write ~/.kube/setdrift-test-std
 KUBECONFIG=~/.kube/setdrift-test-std ...   # the usual test
 test/e2e/testclusters.sh empty azure std   # delete the test namespaces, check no load balancer, claim, volume or loose disk is left
 test/e2e/testclusters.sh down azure std    # az aks stop
-test/e2e/testclusters.sh status
+test/e2e/testclusters.sh status            # every cloud's clusters, their power state and how long they've been up
+test/e2e/testclusters.sh backstop --dry-run
 ```
 
-- It signs in with `AZURE_CONFIG_DIR=~/.azure-mfs`, names `setdrift-mfs-sub`
-  and `setdrift-testclusters-rg` on every `az aks` call and refuses any other
-  group. `empty` also lists unattached disks in the cluster's node group, a
-  read.
+- Azure calls sign in with `AZURE_CONFIG_DIR=~/.azure-mfs`, name
+  `setdrift-mfs-sub` and the cluster's group on every `az aks` call, and refuse
+  any other group. `empty azure std` also lists unattached disks in the
+  cluster's node group, a read.
 - AKS Automatic can't be pinned to three nodes of one size, and AKS refuses
   `az aks stop` on it. `up azure auto` opens a NodePool of `Standard_D2as_v7`
   only, capped at 6 vCPU, so at most three nodes, and caps AKS's default pool
   at 0. `down azure auto` caps it at 0 and waits for its nodes to go. Its
   control plane and the system nodes AKS runs for it stay on.
-- On AWS and GCP only `setdrift-test-std` stands: EKS in `us-east-2`, node
-  group `std` of `m6a.large`, and zonal GKE Standard in `us-central1-a`, node
-  pool `std` of `e2-standard-2`. `up aws|gcp std` scales it to 3 nodes
-  (`TESTCLUSTERS_STD_NODES`) and writes `~/.kube/setdrift-test-<cloud>-std`.
-  `down` scales it to 0 and waits for the nodes to go. Their control planes
-  stay on. AWS calls use the profile `setdrift`, GCP calls only the project
-  `TESTCLUSTERS_GCP_PROJECT` names. `TESTCLUSTERS_STD_NODES` must be 1 to 3.
-  `status` and the backstop read Azure only so far.
+- AWS calls use the profile `setdrift` (`FIXTURE_AWS_PROFILE`), GCP calls only
+  the project `FIXTURE_GCP_PROJECT` names. `FIXTURE_NODES` must be 1 to 3.
 - A test holds the lock `testcluster-<cloud>-<mode>` (`e2e_lock` in
-  e2e-lib.sh) while it runs. A launchd job on the Studio runs every 15
-  minutes and downs any test cluster up over an hour whose lock no live
-  process holds, and logs it.
+  e2e-lib.sh) while it runs. `status` reads every cloud; a cloud whose login
+  fails reads `unknown`, and GCP is left out when no project is set.
+- `backstop [--dry-run] [cloud]` downs any cluster up past
+  `TESTCLUSTERS_IDLE_MINUTES` (60) whose lock no live process holds, a
+  cluster up for a time not known counting as past it. It never downs the
+  Azure fixture or a cluster whose state can't be read. A launchd job on the
+  Studio runs a backstop every 15 minutes, and `fixture.sh` runs
+  `backstop <cloud>` as its last step. It reads each lock again and takes it
+  while it downs a cluster, so a test that started since keeps its cluster.
+  A lock with no pid yet counts as held for its first 60 seconds, by
+  `e2e_lock` and `backstop` alike.
+- `down` by hand refuses while a test holds the cluster's lock.
+- Fixture runs start only from the Studio. The locks and `.up` stamps are
+  files on the host a run starts from, so the Studio's backstop can't see a
+  run from another host and would down its cluster mid-run. `fixture.sh`,
+  `testclusters.sh up` and `backstop` (not `--dry-run`) refuse on any host
+  whose `hostname -s` isn't `studio`. `E2E_NOT_STUDIO=1` starts one anyway,
+  with a warning; stop the Studio's backstop job for as long as it runs.

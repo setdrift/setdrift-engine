@@ -26,6 +26,14 @@ type Shape struct {
 	Nodes, Zones int
 	// AvailabilityZones is how many of those zones are availability zones, not a fault domain's number like AKS's 0 on a node pool without zones
 	AvailabilityZones int
+	// Platforms are the node counts by OS and architecture, like windows/amd64, Marked by a mark label and the node's OS, as inventory.MarkLabels lists, MarkedRead tells if the snapshot read the marks
+	Platforms, Marked map[string]int
+	MarkedRead        bool
+	// IngressesKnown tells if the capture read every Ingress the source ran, a capture of the whole cluster that listed Ingresses everywhere and left none out by its owner, false for any other and for a snapshot from before listed types or owned drops were recorded
+	// the export may still not have written them all, so exportSource checks Ingresses against the objects it built
+	IngressesKnown bool
+	// Ingresses are the snapshot's Ingresses, as namespace/name
+	Ingresses []string
 	// MilliCPU and MemoryBytes are the nodes' allocatable totals, Kubernetes quantities read into millicores and bytes
 	MilliCPU, MemoryBytes int64
 	// Arm tells if the nodes were arm64
@@ -38,6 +46,9 @@ type Shape struct {
 	WorkloadIdentity []string
 	// ComponentVersions are the versions the source's components run at, by name, read from the snapshot's workloads, a component without exactly one isnt in it
 	ComponentVersions map[string]string
+	// Addons are the cloud add-ons the source's cloud inventory lists as on, AddonsRead tells if the export read them, export --cloud
+	Addons     []string
+	AddonsRead bool
 	// PodIdentity are the EKS Pod Identity associations the snapshot's --cloud read, the role ARN by namespace/ServiceAccount, empty when its role couldn't be read
 	PodIdentity map[string]string
 	// StorageClasses are the StorageClasses the snapshot's profile records, their driver and parameters by name, empty when it records none

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // TierOf takes a StorageClass's provisioner and parameters and gives back the storage tier its disks are, with the platform's entry for it, empty when no platform's tier matches
@@ -256,11 +257,13 @@ func (m *Map) noClassExposure(ann map[string]string, src *Platform) (exposure, s
 	// checking if the Service carries a key of the source's load balancer family the rules don't know, if so its a decision and never a public default
 	// a setting known to leave the exposure alone, like a health check or cross-zone balancing, doesn't count, so only a spelling SetDrift has never seen, or one held out on purpose, stops the default
 	if k := lb.UnknownKey(ann); k != "" {
+		// invoking redact.Label to show a key that looks like a secret as its stand-in, as the diff's field path does, its defined in pkg/redact/label.go
+		shown := redact.Label(k)
 		// invoking held for what a key left out on purpose does, its defined below
 		if what := lb.held(k); what != "" {
-			return "", k + ": " + ann[k] + ", which SetDrift holds out of the settings", "It carries " + k + ", which " + what + ", so SetDrift won't guess its exposure"
+			return "", shown + ": " + ann[k] + ", which SetDrift holds out of the settings", "It carries " + shown + ", which " + what + ", so SetDrift won't guess its exposure"
 		}
-		return "", k + ": " + ann[k] + ", a load balancer annotation SetDrift doesn't know", "It carries " + k + ", a load balancer annotation SetDrift doesn't know"
+		return "", shown + ": " + ann[k] + ", a load balancer annotation SetDrift doesn't know", "It carries " + shown + ", a load balancer annotation SetDrift doesn't know"
 	}
 	if def == "" {
 		return "internal", "no default on " + src.Name + ", so the safe reading", ""
@@ -400,6 +403,12 @@ func (lb *LoadBalancer) UnknownKey(ann map[string]string) string {
 	return ""
 }
 
+// Unread tells if a family annotation is one SetDrift knows nothing of, not an exposure key, its type, a setting, an access key or held out
+// a translation that drops one can't tell it didn't narrow who could connect, so it asks rather than drop it as a setting
+func (lb *LoadBalancer) Unread(k string) bool {
+	return lb.InFamily(k) && lb.UnknownKey(map[string]string{k: ""}) != "" && lb.held(k) == ""
+}
+
 // InFamily tells if an annotation is one of the platform's load balancer annotations
 func (lb *LoadBalancer) InFamily(k string) bool {
 	return slices.ContainsFunc(lb.Family, func(p string) bool { return strings.HasPrefix(k, p) })
@@ -414,7 +423,11 @@ func (m *Map) ReadsExposure(k string) bool {
 }
 
 // isSetting tells if a family annotation is one known to leave the exposure alone, by its key or a prefix ending in - or .
+// an access key leaves internal or external alone too, who it lets in is read on its own, in access.go
 func (lb *LoadBalancer) isSetting(k string) bool {
+	if IsAccessKey(lb.Access, k) {
+		return true
+	}
 	return slices.ContainsFunc(lb.Settings, func(s string) bool {
 		if strings.HasSuffix(s, "-") || strings.HasSuffix(s, ".") {
 			return strings.HasPrefix(k, s)
@@ -435,39 +448,28 @@ func (m *Map) ServiceController(ann map[string]string, d platform.Distribution) 
 	return ""
 }
 
-// IngressExposure takes an Ingress's class and annotations and reads its exposure on the platform its class belongs to, and says what it went by
-func (m *Map) IngressExposure(cls string, ann map[string]string) (exposure, source string) {
-	// going through every platform, by its exposure annotation and then its classes
-	for _, pl := range m.Platforms {
-		ing := pl.Translate.Ingress
-		// checking if the Ingress has this platform's exposure annotation
-		if v, ok := ann[ing.ExposureAnnotation]; ok && ing.ExposureAnnotation != "" {
-			// checking if its value means internal or external
-			switch {
-			case slices.Contains(ing.InternalValues, v):
-				return "internal", ing.ExposureAnnotation + ": " + v
-			case slices.Contains(ing.ExternalValues, v):
-				return "external", ing.ExposureAnnotation + ": " + v
-			}
-		}
-		// checking if the class is this platform's internal class
-		if ing.InternalClass != "" && cls == ing.InternalClass {
-			return "internal", "class " + cls
-		}
-		// checking if the class is this platform's external class
-		if ing.ExternalClass != "" && cls == ing.ExternalClass {
-			return "external", "class " + cls
-		}
+// IngressExposure takes an Ingress, its platform, empty when unknown, and the facts of the objects read with it, and reads its exposure on the platform whose controller serves it, and says what it went by
+// an exposure that can't be read for certain is empty, invoking IngressServedBy and ReadIngressExposure, theyre defined in ingress.go
+func (m *Map) IngressExposure(ing map[string]any, src platform.Distribution, f *IngressFacts) (exposure, source string) {
+	s := m.IngressServedBy(ing, src, f)
+	// with no platform's controller to go by, internal is the safe reading
+	if s == nil {
+		return "internal", "no platform to go by, so the safe reading"
 	}
-	// then going by the default of the platforms that own the class
-	for _, d := range m.IngressClassOwners(cls) {
-		// checking if this platform has a default exposure
-		if p := m.For(d); p != nil && p.Translate.Ingress.Default != "" {
-			return p.Translate.Ingress.Default, "the default of " + p.Name + "'s class " + cls
-		}
+	// invoking IngressAddon for the add-on its controller runs as, its defined in ingress.go
+	addon := m.IngressAddon(s, src, f)
+	if addon == AddonOff {
+		return "internal", "served by nothing, the cluster's " + s.Reader.Addon + " add-on is off"
 	}
-	// with no platform to go by, internal is the safe reading
-	return "internal", "no platform to go by, so the safe reading"
+	r := m.ReadIngressExposure(s, ing, f)
+	if r.Exposure == "" {
+		return "", r.By + ". " + strings.Join(r.Why, ". ")
+	}
+	// a public reading holds only while the add-on runs its controller, which a side without the cloud inventory doesn't show
+	if addon == AddonUnknown && r.Exposure == "external" {
+		return "", r.By + ", but only while the cluster's " + s.Reader.Addon + " add-on is on, which a snapshot without the cloud inventory doesn't show"
+	}
+	return r.Exposure, r.By
 }
 
 // Copyright The SetDrift Authors

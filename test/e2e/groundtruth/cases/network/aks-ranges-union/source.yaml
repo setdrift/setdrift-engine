@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    service.beta.kubernetes.io/load-balancer-source-ranges: 198.51.100.0/24
+spec:
+  type: LoadBalancer
+  loadBalancerSourceRanges: [203.0.113.0/24]
+  selector: {app: web}
+  ports: [{port: 80, targetPort: 80}]
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

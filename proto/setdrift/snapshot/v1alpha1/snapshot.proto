@@ -62,6 +62,25 @@ message ReadScope {
   // types left out on purpose, and why; types the capture's settings left
   // out are in unread instead, as a diff must not read them as deleted
   repeated SkippedType skipped = 7;
+  // objects the capture read and left out because their controller owner
+  // was read too, which carries their configuration, like a Deployment's
+  // ReplicaSets, or because their owner was deleted. Set, empty when none
+  // was left out, by every capture from when it was recorded; unset in
+  // snapshots from before, which don't say what was left out
+  OwnedDropped owned_dropped = 8;
+}
+
+// The objects a capture left out because of their controller owner.
+message OwnedDropped {
+  // one entry per type, sorted by group and kind
+  repeated DroppedType types = 1;
+}
+
+// How many objects of one type a capture left out.
+message DroppedType {
+  string group = 1;
+  string kind = 2;
+  int32 count = 3;
 }
 
 // A type a capture could not list.
@@ -598,6 +617,13 @@ message NodeSummary {
   string cpu = 7;
   string memory = 8;
   int64 pods = 9;
+  // node counts by a node label that marks what runs on the node, and the
+  // node's OS (kubernetes.io/os), as "label os", e.g.
+  // "kubernetes.azure.com/podnetwork-multi-tenancy-enabled windows" for AKS's
+  // SwiftV2 Windows nodes; only the labels inventory.MarkLabels lists
+  map<string, int32> marked = 10;
+  // the marks were read, unset in a snapshot from before they were
+  bool marked_read = 11;
 }
 
 message HelmRelease {

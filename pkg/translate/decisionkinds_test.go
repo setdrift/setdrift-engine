@@ -24,6 +24,8 @@ var decisionKinds = []struct {
 }{
 	{"ingress/shop/web", [][]string{{Equivalent, LeaveOut}}},
 	{"ingress-exposure/shop/web", [][]string{{Internal, External}}},
+	{"ingress-class/webapprouting.kubernetes.azure.com", [][]string{{Internal, External}}},
+	{"ingress-group/shop", [][]string{{Internal, External}}},
 	{"zone-redundancy/fast", [][]string{{MultiAZ, SingleZone}}},
 	{"storage-zones/fast", [][]string{{LeaveOut}}},
 	{"claim-class/fast", [][]string{{KeepSource, LeaveOut}, {KeepSource}}},
@@ -46,6 +48,12 @@ var decisionKinds = []struct {
 	{"identity/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"identity-store/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"secret-store/shop/vault", [][]string{{KeepSource, Equivalent}}},
+	{"service-access/shop/web", [][]string{{Internal, External, LeaveOut}, {Internal, LeaveOut}}},
+	{"ingress-access/shop/web", [][]string{{Internal, External, LeaveOut}, {Internal, LeaveOut}, {LeaveOut, AcceptUnenforced}}},
+	{"source-ranges/shop/web", [][]string{{RangesOnly, WithNetwork}}},
+	{"https-only/Service/shop/web", [][]string{{LeaveOut, AllowPlain}}},
+	{"https-only/Ingress/shop/web", [][]string{{LeaveOut, AllowPlain}, {Equivalent, AllowPlain}}},
+	{"default-deny/Deployment/shop/web", [][]string{{Equivalent, AcceptUnenforced}}},
 	{"secret-files/shop/orders", [][]string{{AsIs, LeaveOut}}},
 }
 
@@ -155,6 +163,19 @@ func TestDecisionKindsListed(t *testing.T) {
 				prefix = LoadBalancerClassFeature
 			case "NetworkPolicyFeature", "PolicyKindFeature":
 				prefix = NetworkPolicyFeature
+			case "ingressFeature":
+				// askExposure's, an IngressGroup's or a class's, both listed
+				for _, pre := range []string{capability.IngressGroupFeature, capability.IngressClassFeature} {
+					if !slices.ContainsFunc(decisionKinds, func(k struct {
+						feature string
+						options [][]string
+					}) bool {
+						return strings.HasPrefix(k.feature, pre)
+					}) {
+						t.Errorf("%s asks a decision %s that decisionKinds doesn't list", f, pre)
+					}
+				}
+				continue
 			case "feature":
 				// targetExposure's, its callers name exposure/ and ingress-exposure/, both listed
 				continue
