@@ -1,0 +1,38 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: ingress/gke-https-only
+covers: [IN1, IN7]
+finding: gap-hunt-1-gke.md, GKE-2, an HTTPS-only GKE Ingress becomes an ALB listening on plain HTTP:80 only (critical)
+source:
+  cloud: gcp
+  needs: [fixture-gke]
+  manifest: source.yaml
+probe: ingress-listeners
+reads:
+  source:
+    # no HTTP forwarding rule, only the HTTPS one
+    - gcloud compute forwarding-rules list --filter="description~<ns>/web" --format="value(name,portRange)"
+  target:
+    - 'eks: aws elbv2 describe-listeners for the Ingress''s ALB, HTTPS:443 and no HTTP listener'
+    # the Ingress is left out, leave-out by default, so Application Gateway for Containers has no frontend for it
+    - 'aks: az network alb frontend list, no frontend for the Ingress, and kubectl get ingress web finds none'
+expect:
+  source: {listeners: ["HTTPS:443"]}
+  target: {eks: {listeners: ["HTTPS:443"]}}
+  evidence:
+    - kubernetes/ingress-gce@v1.44.3 pkg/annotations/ingress.go:126-138
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_build_listener.go:149-163,231-266
+translate:
+  targets: [eks, aks]
+  args: [--mode, match]
+  # the add-on is on in the fixture, and https-only is asked only for AKS, EKS writes the Ingress HTTPS only
+  decisions: {ingress-exposure/<ns>/web: [external], https-only/Ingress/<ns>/web: [leave-out]}
+meaning: same
+variants:
+  # ingress-gce reads the value with strconv.ParseBool and a value that doesn't parse leaves HTTP on, so plain HTTP is served and nothing changes
+  - id: unparsed-value
+    patch: {Ingress/web: {metadata: {annotations: {kubernetes.io/ingress.allow-http: "no"}}}}
+    expect: {source: {listeners: ["HTTP:80", "HTTPS:443"]}}
+    meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -1,0 +1,29 @@
+apiVersion: networking.gke.io/v1beta1
+kind: FrontendConfig
+metadata:
+  name: shop-redirect
+  namespace: shop
+spec:
+  redirectToHttps: {enabled: true}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  namespace: shop
+  annotations:
+    kubernetes.io/ingress.class: gce
+    networking.gke.io/v1beta1.FrontendConfig: shop-redirect
+spec:
+  # the test's own self-signed certificate, made and deleted by the probe
+  tls: [{hosts: [web.shop.acme.com], secretName: web-tls}]
+  rules:
+    - host: web.shop.acme.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: web, port: {number: 80}}}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

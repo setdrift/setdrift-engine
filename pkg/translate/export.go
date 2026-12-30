@@ -104,7 +104,7 @@ func fromExport(root string, to platform.Distribution, opts Options, snap *snaps
 	}
 	in.Shape = ShapeOf(snap)
 	// invoking exportSource to gather what the export recorded about its source, its defined in exportsource.go
-	known, err := exportSource(root, info, in.Shape, opts)
+	known, err := exportSource(root, info, in.Shape, objs, opts)
 	if err != nil {
 		return nil, nil, err
 	}

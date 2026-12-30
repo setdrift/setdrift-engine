@@ -60,6 +60,8 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	// checking if another platform's controller serves it, a self-managed one like nginx or traefik comes over as it is
 	case rd.Exposure != "":
 	case s == nil || !t.foreign([]platform.Distribution{s.Platform}):
+		// invoking variantUnsupported for what the target variant's own controller wouldn't read, its defined in access.go
+		t.variantUnsupported(p, ref, o, s)
 		return
 	default:
 		// invoking ReadIngressExposure to read whether its internal or external by that controller's rules, its defined in pkg/capability/ingress.go
@@ -86,6 +88,15 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 			return
 		}
 	}
+	// invoking ingressAccess, ingressHTTPS and ingressBackend for who it lets in, whether it refuses plain HTTP and how its backends are reached, theyre defined in access.go
+	was := exp
+	exp, accessAnn, gone := t.ingressAccess(p, ref, o, s, exp)
+	if gone || exp == "" {
+		return
+	}
+	if exp != was {
+		source = "your decision, " + t.tgt.Name + " can't narrow who connects as the source did"
+	}
 	// checking if its internal and the target's controller only offers public Ingresses, if so the user decides
 	if exp == "internal" && tgt.InternalUnsupported {
 		what := fmt.Sprintf("%s is an internal Ingress (%s), and translate writes %s's public Ingress class (%s). %s can serve a private Ingress only through a controller you set up first, like Application Gateway for Containers' azure-alb-internal, an internal application routing controller or the Application Gateway Ingress Controller's private IP. equivalent makes it public on %s, so restrict who can reach it yourself; leave-out leaves it for you to put behind a private controller of your own", ref, source, t.tgt.Name, tgt.ClassName, t.tgt.Name, t.tgt.Name)
@@ -102,6 +113,11 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 			return
 		}
 	}
+	httpsAnn, gone := t.ingressHTTPS(p, ref, o, s)
+	if gone {
+		return
+	}
+	backendAnn, httpsSvc := t.ingressBackend(o, s)
 	var dropped []string
 	// going through its annotations, sorted
 	for _, k := range slices.Sorted(maps.Keys(ann)) {
@@ -109,10 +125,15 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		if k == "kubernetes.io/ingress.class" || t.foreign(t.m.IngressAnnotationOwners(k)) {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
 			// checking if its a setting rather than the class or exposure, if so its listed as dropped
-			if k != "kubernetes.io/ingress.class" && !t.exposureKey(k) {
+			// a key carried over as who it lets in, HTTPS only or its backends' protocol isn't dropped either
+			if k != "kubernetes.io/ingress.class" && !t.exposureKey(k) && !handledIngressKey(s, k, httpsAnn != nil) {
 				dropped = append(dropped, k)
 			}
 		}
+	}
+	// the IngressClassParams fields that only configured its load balancer are listed with the annotations, ReadParams is in pkg/capability/access.go
+	if name, spec := t.paramsOf(s); spec != nil {
+		dropped = append(dropped, capability.ReadParams(s.Reader, name, spec).Settings...)
 	}
 	// checking if the class is named in the spec, if so its removed there too
 	if clsName != "" {
@@ -139,6 +160,23 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 			want = tgt.Internal
 		}
 	}
+	// the access, HTTPS and backend annotations go beside the exposure's, in a map of the Ingress's own, the platform's maps are shared
+	want = maps.Clone(want)
+	if want == nil {
+		want = map[string]string{}
+	}
+	always := tgt.Always
+	// invoking nodePortBackends, a target type of ip is written only when a backend isn't reached through node ports, its defined in access.go
+	if t.nodePortBackends(o) {
+		always = nil
+	}
+	for _, m := range []map[string]string{always, accessAnn, httpsAnn, backendAnn} {
+		maps.Copy(want, m)
+	}
+	t.httpsSvc = append(t.httpsSvc, httpsSvc...)
+	if !tgt.ClassAnnotation {
+		t.ingressMoved = true
+	}
 	// checking if annotations are to be added and the Ingress has none, if so the map is added first
 	if len(want) > 0 && len(ann) == 0 {
 		p.Ops = append(p.Ops, Op{Op: "add", Path: "/metadata/annotations", Value: map[string]any{}})
@@ -152,6 +190,20 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	if len(dropped) > 0 {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: its load balancer settings (%s) were dropped, set %s's equivalents for them (certificates, health checks, WAF) by hand", ref, strings.Join(dropped, ", "), t.tgt.Name))
 	}
+}
+
+// handledIngressKey tells if an Ingress annotation is one the controller serving it reads for who it lets in, HTTPS only or its backends, which a translation carries over or asks about rather than drops
+// the HTTPS keys count only when it was HTTPS only, otherwise a listener setting is still for the user to carry over, and a certificate always is
+func handledIngressKey(s *capability.IngressServed, k string, https bool) bool {
+	if s == nil || s.Reader == nil {
+		return false
+	}
+	r := s.Reader
+	// an annotation of its family no list reads was asked about as an access control, Unread is in pkg/capability/ingress.go
+	if r.Unread(k) || capability.IsAccessKey(r.Access, k) || (https && slices.ContainsFunc(r.HTTPS, func(h capability.HTTPSKey) bool { return h.Key == k && h.AloneHTTPS == "" })) || k == r.HealthCheckPath {
+		return true
+	}
+	return r.BackendProtocol != nil && r.BackendProtocol.Annotation == k
 }
 
 // classlessPublic tells if the target's own controller serves an Ingress that names no class as external, like GKE's ingress-gce
@@ -214,6 +266,30 @@ func (t *translator) exposureKey(k string) bool {
 		}
 	}
 	return false
+}
+
+// ingressParams takes an object's patch and the object, and leaves out another platform's IngressClassParams, giving back whether it did
+// its Ingresses move to the target's class, and what it said about them, their exposure and who they let in, is read off it first
+func (t *translator) ingressParams(p *Patch, o *unstructured.Unstructured) bool {
+	gvk := o.GroupVersionKind()
+	// a FrontendConfig of another platform's controller is read field by field off the Ingresses naming it, so it goes the same way, frontendConfigKind is in access.go
+	if t.frontendConfigKind(gvk.Group, gvk.Kind) && t.foreign(t.m.GroupOwners(gvk.Group)) {
+		p.Delete = true
+		p.Why = append(p.Why, fmt.Sprintf("left out: %s's controller isn't on %s, the Ingresses naming it had its redirect read off it, its other settings noted", gvk.Group, t.tgt.Name))
+		return true
+	}
+	if gvk.Kind != "IngressClassParams" || !t.foreign(t.m.GroupOwners(gvk.Group)) {
+		return false
+	}
+	// checking if a platform's Ingress controller reads params of this group, if not its another kind of object
+	if !slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool {
+		return slices.ContainsFunc(pl.Translate.Ingress.Controllers, func(r capability.IngressReader) bool { return slices.Contains(r.Params, gvk.Group) })
+	}) {
+		return false
+	}
+	p.Delete = true
+	p.Why = append(p.Why, fmt.Sprintf("left out: %s's controller isn't on %s, its Ingresses move to %s's class, their exposure and who they let in read off it first", gvk.Group, t.tgt.Name, t.tgt.Name))
+	return true
 }
 
 // ingressClass takes an IngressClass's patch, its ref and the object, and leaves out another platform's IngressClass

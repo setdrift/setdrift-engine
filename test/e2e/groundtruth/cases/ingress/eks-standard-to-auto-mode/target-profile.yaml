@@ -1,0 +1,11 @@
+# the target profile the case translates with, EKS Auto Mode
+apiVersion: setdrift.io/v1alpha1
+kind: TargetProfile
+metadata:
+  name: sd-gt-auto-mode
+target:
+  platform: eks
+  variant: auto-mode
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

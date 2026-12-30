@@ -436,9 +436,9 @@ func readme(r *Result) string {
 		b.WriteString("\n")
 	}
 	var eqs []*unstructured.Unstructured
-	// collecting the cloud resources' equivalents, a default StorageClass written beside them is told in the notes
+	// collecting the cloud resources' equivalents, a StorageClass, IngressClass or NetworkPolicy written beside them is told in the notes
 	for _, a := range r.Added {
-		if a.GetKind() != "StorageClass" {
+		if !slices.Contains([]string{"StorageClass", "IngressClass", "IngressClassParams", "NetworkPolicy"}, a.GetKind()) {
 			eqs = append(eqs, a)
 		}
 	}
