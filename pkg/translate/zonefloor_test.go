@@ -212,6 +212,8 @@ func TestHoldsFloor(t *testing.T) {
 		{"above the baseline throughput", gp3, regional, 0, 141, false},
 		{"the source's baseline, none set", gp3, regional, 0, 0, true},
 		{"the source's baseline in MB/s", azure, regional, 0, 0, true},
+		{"a throughput in MB/s within the baseline in MiB/s", azure, regional, 0, 146, true},
+		{"a throughput in MB/s above the baseline in MiB/s", azure, regional, 0, 147, false},
 		{"no baseline, none set", gp3, none, 0, 0, false},
 		{"no baseline, IOPS set", gp3, none, 3000, 0, false},
 		{"a source with no baseline", io2, none, 0, 0, true},
@@ -223,6 +225,29 @@ func TestHoldsFloor(t *testing.T) {
 		if got := holdsFloor(c.src, c.tt, c.iops, c.thr); got != c.want {
 			t.Errorf("%s: %v", c.what, got)
 		}
+	}
+}
+
+// check that source-floor raises the tier, or asks, when the target's class can't take or give the baseline a source disk got with nothing set
+// no table has such a pair today, so EKS's gp3 is made to take no throughput: a GKE Hyperdisk Balanced class's 140 MiB/s baseline is then more than gp3's 125, and nothing it writes can set it
+func TestFloorTierBaseline(t *testing.T) {
+	m := load(t)
+	st := m.For(platform.EKS).Translate.Storage
+	for i := range st {
+		if st[i].Performance != nil {
+			p := *st[i].Performance
+			p.Throughput = ""
+			st[i].Performance = &p
+		}
+	}
+	r := translateWith(t, m, platform.GKE, platform.EKS, nil, Source{Mode: ModeSourceFloor}, gkeClass("fast", "type: hyperdisk-balanced"))
+	if d := decisionFor(r, "storage-floor/fast"); d == nil || !strings.Contains(d.What, "has a floor of 3000 IOPS and throughput 140 MiB/s, its baseline with neither set") {
+		t.Errorf("%+v", r.Decisions)
+	}
+	// and the real gp3 takes it, so it's written at 140 and nothing is asked
+	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{Mode: ModeSourceFloor}, gkeClass("fast", "type: hyperdisk-balanced"))
+	if p := zoneClassParams(r, "fast"); decisionFor(r, "storage-floor/fast") != nil || p["throughput"] != "140" {
+		t.Errorf("%+v %+v", p, r.Decisions)
 	}
 }
 
