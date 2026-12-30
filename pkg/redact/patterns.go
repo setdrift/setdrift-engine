@@ -24,6 +24,59 @@ type valuePattern struct {
 	check func(m []string) bool
 }
 
+// finders are, for a pattern, how to find its credential in place of its check, given the value, the match's places and its groups, it can be past the match
+// like a default a call falls back to, the <password> of os.environ.get("X", "<password>") or getenv("X") or "<password>"
+var finders = map[*regexp.Regexp]func(v string, ix []int, m []string) (start, end int, ok bool){
+	assignedPattern:   assignedSpan,
+	connectionPattern: codeSpan,
+}
+
+// connectionPattern matches a password in a connection string, Password=x or pwd=x, its credential found by codeSpan, defined below
+var connectionPattern = regexp.MustCompile(`(?i)(?:^|[;\s"'])(?:password|pwd)\s*=\s*((?:[^;\s"'(]|\([^()\n;]*\)?)+)`)
+
+// codeSpan finds the credential in a pattern's last group, a plausible value, or when its code, the first plausible value the code holds, like the default of getenv("X", "<password>"), invoking readCode, its defined in code.go
+// the code is read from the group to the end of its line, as a quote or space can cut the group short, like the getenv("X")|| of getenv("X")||"<password>"
+func codeSpan(v string, ix []int, m []string) (start, end int, ok bool) {
+	last := lastGroup(ix)
+	start, end = ix[2*last], ix[2*last+1]
+	line := restOfLine(v, start)
+	if r := readCode(line); r.code {
+		// going through the values the code holds, the first plausible one is the span
+		for _, l := range r.literals {
+			if lit := line[l[0]:l[1]]; lit != Placeholder && plausibleLiteral(lit) {
+				return start + l[0], start + l[1], true
+			}
+		}
+		return 0, 0, false
+	}
+	return start, cutEnd(v, line, start, end), plausibleAssigned(m[last])
+}
+
+// cutEnd takes a value, the rest of the line from where an unquoted value starts, and where the value starts and ends, and gives back where it ends
+// a value that isnt code and that a quote cut short, like the Zq8x[ of Zq8x["W2"], runs on to a ; or space, so none of it is left
+func cutEnd(v, line string, start, end int) int {
+	if end >= len(v) || v[end] != '"' && v[end] != '\'' {
+		return end
+	}
+	if k := strings.IndexAny(line, "; \t"); k >= 0 {
+		return max(end, start+k)
+	}
+	return start + len(line)
+}
+
+// restOfLine gives back a value from a place to the end of its line, at most maxCodeLine bytes of it, so a long line is read once, not once a match
+// code cut short there isnt read as code, so its judged as a value
+func restOfLine(v string, start int) string {
+	line := v[start:min(len(v), start+maxCodeLine)]
+	if nl := strings.IndexByte(line, '\n'); nl >= 0 {
+		line = line[:nl]
+	}
+	return line
+}
+
+// maxCodeLine is the most of a line read as code, a line of code in a config file is far shorter
+const maxCodeLine = 4096
+
 // locators are, for a kind of credential, how to find it inside its pattern's last group, like one part of a URL's path, a kind without one is the whole group
 // each takes the match and its groups, so it can go by the others, like a webhook URL's host, a match it finds none in isnt a credential
 var locators = map[string]func(m []string) (start, end int, ok bool){
@@ -60,7 +113,7 @@ var valuePatterns = []valuePattern{
 	// a URL whose userinfo holds a quote anywhere, like a shell's 'postgres://app:<password>'"'"'<password>@db or a " or backtick in a password, replaced scheme to host (quotedURL)
 	{"a URL with a password", quotedURLPattern, quotedURL},
 	{"a DSN with a password", regexp.MustCompile(`\b[A-Za-z0-9_.-]+:([^\s@/:]+)@(?:tcp|unix|udp)\(`), last(notReference)},
-	{"a connection string with a password", regexp.MustCompile(`(?i)(?:^|[;\s"'])(?:password|pwd)\s*=\s*((?:[^;\s"'(]|\([^()\n;]*\)?)+)`), last(plausibleAssigned)},
+	{"a connection string with a password", connectionPattern, nil},
 	{"a .pgpass line", regexp.MustCompile(`(?m)^[^:\s#]+:(?:\d+|\*):[^:\s]+:[^:\s]+:([^:\s]{3,})$`), last(plausibleValue)},
 	{"an Azure SAS signature", regexp.MustCompile(`[?&;]sig=[A-Za-z0-9%+/=]{20,}`), nil},
 	{"an Azure shared access key", regexp.MustCompile(`(?i)SharedAccessKey=[A-Za-z0-9+/]{40,}={0,2}`), nil},
@@ -138,8 +191,11 @@ var valuePatterns = []valuePattern{
 	// a short one is matched too, and passed over by the check, so its not read again as an unquoted value that runs on past its quote
 	// an unquoted value, or a quoted one that doesnt close on its line, is the last group, it runs to a space, quote, comma or semicolon, but a ( runs to its ) or the end of the line, so a call like getenv("X") is read whole
 	// one pattern holds all four, so the text is searched once, and the credential is the last group that took part
-	{"a password in a config file", regexp.MustCompile(assignedName + `(?:"((?:[^"\\\n]|\\.)+)"|'((?:[^'\n]|'')+)'|\x60([^\x60\n]+)\x60|["'\x60]?(` + unquotedRun + `+))`), assignedValue},
+	{"a password in a config file", assignedPattern, nil},
 }
+
+// assignedPattern is the last pattern of a password in a config file, its credential found by assignedSpan, defined below
+var assignedPattern = regexp.MustCompile(assignedName + `(?:"((?:[^"\\\n]|\\.)+)"|'((?:[^'\n]|'')+)'|\x60([^\x60\n]+)\x60|["'\x60]?(` + unquotedRun + `+))`)
 
 // assignedName matches what comes before a value assigned in a config file, the name and the assignment, its groups are the declaration and the name
 // the assignment can be = or :, or a Makefile's ?=, :=, += or .=, or => as in a Logstash pipeline
@@ -276,6 +332,15 @@ func matchSpanFrom(ps *patternSet, v, lower string, present []bool, skipShared b
 			// checking if the credential part is the placeholder, or the match doesnt pass the check, if so its not a credential
 			if m[last] == Placeholder || (p.check != nil && !p.check(m)) {
 				return true
+			}
+			// checking if the pattern finds the credential itself, if so thats the span
+			if find := finders[p.re]; find != nil {
+				st, en, ok := find(v, ix, m)
+				if !ok {
+					return true
+				}
+				start, end, found = st, en, true
+				return false
 			}
 			// checking if the pattern finds the credential inside its last group, like one part of a URL's path, if so thats the span
 			if locate != nil {
@@ -944,24 +1009,40 @@ func last(check func(string) bool) func([]string) bool {
 	return func(m []string) bool { return check(m[len(m)-1]) }
 }
 
-// assignedValue tells if a name and value caught in a config file are a secret, a plausible value thats not the name of a Secret, like key-secret=shop-db
+// assignedSpan finds the secret in a name and value caught in a config file, a plausible value thats not the name of a Secret, like key-secret=shop-db, and gives back where it is
 // a value ending in a colon is the next line's key, the name opens a block like secret: then name: on the line after
 // a name known to hold no secret, like etcd's initial-cluster-token, isnt one either (notSecretNames in names.go)
 // a lookup like parts[2] is code only after a declaration, local token = parts[2], a password like hunter2[1] isnt
 // a value in quotes is a string, so its never code, the first of its groups that took part is it, an unquoted one is the last
-func assignedValue(m []string) bool {
+// unquoted code is read to the end of its line, and each value it holds is judged, like the default of os.environ.get("X", "<password>") or the one after getenv("X") or, ||, ?? or else
+func assignedSpan(v string, ix []int, m []string) (start, end int, ok bool) {
 	decl, name := m[1], m[2]
-	v := m[len(m)-1]
-	// checking if its quoted, if so its the group of its quote
-	quoted := false
-	if i := slices.IndexFunc(m[3:len(m)-1], func(g string) bool { return g != "" }); i >= 0 {
-		v, quoted = m[3+i], true
+	last := lastGroup(ix)
+	start, end = ix[2*last], ix[2*last+1]
+	val := m[last]
+	// checking if its unquoted, if so its read as code to the end of its line, invoking readCode, its defined in code.go
+	if last == len(m)-1 {
+		line := restOfLine(v, start)
+		if r := readCode(line); r.code {
+			// going through the values the code holds, the first secret is the span
+			for _, l := range r.literals {
+				if lit := line[l[0]:l[1]]; lit != Placeholder && literalSecret(name, lit) {
+					return start + l[0], start + l[1], true
+				}
+			}
+			return 0, 0, false
+		}
+		// checking if its a lookup after a declaration, if so its code
+		if decl != "" && lookup.MatchString(val) {
+			return 0, 0, false
+		}
+		end = cutEnd(v, line, start, end)
 	}
-	// checking if its unquoted code, a lookup after a declaration or a call
-	if !quoted && (decl != "" && lookup.MatchString(v) || isCode(v)) {
-		return false
-	}
-	// invoking plausibleLiteral, fillIn and secretObjectName, theyre defined below and in names.go
+	return start, end, literalSecret(name, val)
+}
+
+// literalSecret tells if a value under a name in a config file is a secret, invoking plausibleLiteral, fillIn and secretObjectName, theyre defined below and in names.go
+func literalSecret(name, v string) bool {
 	return plausibleLiteral(v) && !fillIn(name, v) && !secretObjectName(name, v) && !strings.HasSuffix(v, ":") && !notSecretNames[strings.Join(segments(name), " ")]
 }
 
@@ -1555,38 +1636,23 @@ func patternText(s string) bool {
 	return false
 }
 
-// code matches a value thats a function call or a lookup in code, like os.environ.get(, getenv("X"), process.env.X or (USER, PASS), the way a script reads a value rather than holding it
-// each of its forms must account for the whole value, its start alone never tells, a password can start like a call and go on, like P4ss(w0rd)Zq8x or env.Zq8x!9
-// a call ends the value with its ), calls nested in it or not, then at most a field, an index, a closing bracket or an operator, like load(cfg).password or get(x)},
-// or a space and the rest of the line, like (USER, PASS) if USER else None, a value read a line at a time holds it all
-// or its cut short where the value is, like the os.environ.get( of os.environ.get("X") cut at its quote or sign(payload, cut at its space, or has a quoted argument after a comma, like get(user, "
-// a lookup is the same with [ for (, its key quoted, like os.environ[ cut at its quote, a tuple is names in parentheses, and an environment's member is a field of it
-var code = regexp.MustCompile(`^(?:` +
-	callName + `\((?:$|.*[(,]$|[^()]*,\s*["']|.*\)` + callEnd + `)|` +
-	callName + `\[(?:$|["'].*\]` + callEnd + `)|` +
-	`\([A-Za-z_][A-Za-z0-9_]*\s*,(?:$|.*,$|.*\)` + callEnd + `)|` +
-	`(?:os\.environ|process\.env|env)(?:\.[A-Za-z_][A-Za-z0-9_]*)+` + callEnd + `)`)
-
-// callName is the name a call starts with, like strings.TrimSpace, and afterCall what can follow its ) in code
 // unquotedRun matches a run of an unquoted value's characters, a ( running to its ) or the end of the line, so a call is read whole, spaces and all
-const (
-	callName    = `[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*`
-	afterCall   = `(?:\??\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]]*\]|[\])}:{]|(?:\?\?|\|\||&&)[A-Za-z0-9_.]*)`
-	callEnd     = afterCall + `*(?:$|\s.*$)`
-	unquotedRun = `(?:[^\s"'\x60,;(]|\([^()\n]*\)?)`
-)
+const unquotedRun = `(?:[^\s"'\x60,;(]|\([^()\n]*\)?)`
 
-// randomCall matches a password written like a call, a name mixing a capital and a digit around capitals and digits, like Zq8x(W2)
-// its groups are the name and what the parentheses hold, a call a script makes, like getenv(DB) or base64(V2), has no such pair
-var randomCall = regexp.MustCompile(`^([A-Za-z0-9]+)\(([A-Z0-9]+)\)$`)
-
-// isCode tells if an unquoted value is code, invoking code and randomCall, defined above
+// isCode tells if an unquoted value is code that holds no plausible value, a call or a lookup in code, like os.environ.get("X"), getenv(DB), process.env.X or (USER, PASS), the way a script reads a value rather than holding it
+// code holding a plausible value, like the default of os.environ.get("X", "<password>"), or a value written like a call, like Summer(2024), isnt, invoking readCode, its defined in code.go
 func isCode(v string) bool {
-	// checking if its a password written like a call, its name and argument each holding a digit
-	if m := randomCall.FindStringSubmatch(v); m != nil && m[1][0] >= 'A' && m[1][0] <= 'Z' && strings.ContainsAny(m[1], "0123456789") && strings.ContainsAny(m[2], "0123456789") {
+	r := readCode(v)
+	if !r.code {
 		return false
 	}
-	return code.MatchString(v)
+	// going through the values the code holds, checking each
+	for _, l := range r.literals {
+		if lit := v[l[0]:l[1]]; lit != Placeholder && plausibleLiteral(lit) {
+			return false
+		}
+	}
+	return true
 }
 
 // mixedToken tells if a word after Bearer, or the secret half of a bootstrap token, looks like a token rather than a plain word, it has a digit or a symbol

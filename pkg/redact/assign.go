@@ -9,7 +9,10 @@ import (
 
 var (
 	// assignment matches a line that sets a name, NAME=x, name: x, "name": "x", export NAME=x, --name=x, or name := x and its like, its first group is the name and its second the value
-	assignment = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+|--?)?["']?([A-Za-z_][A-Za-z0-9_.\-]*)["']?[ \t]*(?:[?:+]?=>?|:)[ \t]*(.*?)[ \t]*,?[ \t]*$`)
+	// a declaration before the name, like const NAME = x, local, let, var or readonly, is passed over
+	assignment = regexp.MustCompile(`(?m)^[ \t]*(?:(?:export|local|let|var|const|readonly)[ \t]+|--?)?["']?([A-Za-z_][A-Za-z0-9_.\-]*)["']?[ \t]*(?:[?:+]?=>?|:)[ \t]*(.*?)[ \t]*,?[ \t]*$`)
+	// declaration matches what comes before a name thats declared, like local or const
+	declaration = regexp.MustCompile(`^[ \t]*(?:local|let|var|const|readonly)[ \t]`)
 	// wordAssignment matches one word of a command line that sets a name, NAME=x, -Dname=x or --name=x, its first group is the name and its second the value
 	wordAssignment = regexp.MustCompile(`^(?:--?D?|-D)?([A-Za-z_][A-Za-z0-9_.\-]*)=["']?([^"']+)["']?$`)
 	// flagName matches a list item thats only a flag, like --db-pass, its group is the flag's name
@@ -18,6 +21,7 @@ var (
 
 // assignedSecret takes a string and tells if it assigns a plausible value to a secret-like name, on any of its lines or in a command line
 func assignedSecret(s string) bool {
+	codeLines := false
 	// going through each line that sets a name, as a config file would
 	for _, ix := range assignment.FindAllStringSubmatchIndex(s, -1) {
 		m := []string{s[ix[0]:ix[1]], s[ix[2]:ix[3]], s[ix[4]:ix[5]]}
@@ -36,17 +40,19 @@ func assignedSecret(s string) bool {
 			continue
 		}
 		// invoking namedSecret and plausibleAssigned to check if the name is secret-like and the value could be the secret, theyre defined in names.go and patterns.go
-		// a value in quotes is a string, never code
-		plausible := plausibleAssigned
-		if len(m[2]) > 1 && strings.ContainsAny(m[2][:1], `"'`) && m[2][len(m[2])-1] == m[2][0] {
-			plausible = plausibleLiteral
-		}
-		if namedSecret(m[1], v) && plausible(v) {
+		// a value in quotes is a string, never code, one that isnt is read as code as written, its quotes and all, like the "" of process.env.X || ""
+		quoted := len(m[2]) > 1 && strings.ContainsAny(m[2][:1], `"'`) && m[2][len(m[2])-1] == m[2][0]
+		// a lookup like parts[2] is code after a declaration, like local token = parts[2], lookup is defined in patterns.go
+		declared := declaration.MatchString(s[ix[0]:ix[2]])
+		code := !quoted && (isCode(m[2]) || declared && lookup.MatchString(m[2]))
+		if namedSecret(m[1], v) && plausibleLiteral(v) && !code {
 			return true
 		}
+		// a line whose whole value is code isnt a command line, like password=DEFAULT or "x" isnt PASSWORD=DEFAULT then a command
+		codeLines = codeLines || code && ix[0] == 0 && ix[1] == len(s)
 	}
-	// checking if its one line, if so its also read as a command line
-	if strings.ContainsAny(s, "\n") {
+	// checking if its one line, if so its also read as a command line, unless its value is code
+	if strings.ContainsAny(s, "\n") || codeLines {
 		return false
 	}
 	words := strings.FieldsFunc(s, shellBreak)
