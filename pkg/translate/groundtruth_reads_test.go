@@ -22,7 +22,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -145,7 +144,7 @@ func TestGroundTruthDecisionsAnswered(t *testing.T) {
 			continue
 		}
 		runs := gtRuns(t, c)
-		_, asked := gtTranslateRuns(gtObjects(t, c), gtPlatforms[c.Source.Cloud], runs, gtLoad(t))
+		_, asked := gtTranslateRuns(gtObjects(t, c), gtPlatforms[c.Source.Cloud], runs, own(t))
 		for i, run := range runs {
 			answered := slices.Collect(maps.Keys(run.answers))
 			if run.feature != "" {
@@ -292,8 +291,8 @@ func familiesRead(t *testing.T, c *compare.Case) []string {
 	objs := gtObjects(t, c)
 	runs := gtRuns(t, c)
 	from := gtPlatforms[c.Source.Cloud]
-	base, decisions := gtTranslate(objs, from, runs, gtLoad(t))
-	again, _ := gtTranslate(objs, from, runs, gtLoad(t))
+	base, decisions := gtTranslate(objs, from, runs, own(t))
+	again, _ := gtTranslate(objs, from, runs, own(t))
 	if base != again {
 		t.Fatalf("%s translates two ways from the same input, so what it reads cant be told", c.ID)
 	}
@@ -313,7 +312,7 @@ func familiesRead(t *testing.T, c *compare.Case) []string {
 		case "keys":
 			// a platform's table of keys is one for every location, so taking an entry away changes each location's family alike,
 			// a key family is read only when a key of the manifest sits at that location and is the entry, and taking it away changes the translation
-			if !gtKeyOnObjects(gtLoad(t), objs, f) {
+			if !gtKeyOnObjects(own(t), objs, f) {
 				continue
 			}
 			fallthrough
@@ -321,7 +320,7 @@ func familiesRead(t *testing.T, c *compare.Case) []string {
 			// a name a platform owns may be said again, in another list of its markers or in keys/, and translate reads any of them,
 			// so the others are taken away first, and the family counts when it alone changes the translation
 			without := func() *capability.Map {
-				m := gtLoad(t)
+				m := own(t)
 				part := strings.Split(f, "/")
 				switch {
 				case first == "keys":
@@ -349,21 +348,6 @@ func familiesRead(t *testing.T, c *compare.Case) []string {
 			}
 		}
 	}
-	return out
-}
-
-// gtMap is the capability map, read once, gtLoad gives back a copy of it, since a case reads it hundreds of times over
-var gtMap = sync.OnceValues(capability.Load)
-
-// gtLoad gives back a copy of the capability map that the caller may change, as load does, without reading it again
-func gtLoad(t *testing.T) *capability.Map {
-	t.Helper()
-	m, err := gtMap()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := &capability.Map{}
-	gtDeepCopy(reflect.ValueOf(out).Elem(), reflect.ValueOf(m).Elem())
 	return out
 }
 
@@ -413,16 +397,16 @@ func gtDeepCopy(dst, src reflect.Value) {
 	}
 }
 
-// check that gtLoad's copy is the map load reads, and that changing it leaves the next copy as it was
+// check that own's copy is the map load reads, and that changing it leaves the next copy as it was
 func TestGroundTruthLoadCopies(t *testing.T) {
-	a := gtLoad(t)
+	a := own(t)
 	if !reflect.DeepEqual(a, load(t)) {
-		t.Fatal("gtLoad's copy isnt the map load reads")
+		t.Fatal("own's copy isnt the map load reads")
 	}
 	if !perturb(a, "eks/translate/loadBalancer/class", true) {
 		t.Fatal("no family eks/translate/loadBalancer/class to change")
 	}
-	if !reflect.DeepEqual(gtLoad(t), load(t)) {
+	if !reflect.DeepEqual(own(t), load(t)) {
 		t.Error("changing one copy changed the next")
 	}
 }

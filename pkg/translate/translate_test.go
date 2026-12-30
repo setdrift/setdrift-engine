@@ -3,9 +3,12 @@
 package translate
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -25,15 +28,56 @@ func u(t *testing.T, doc string) *unstructured.Unstructured {
 	return o
 }
 
-// load reads the capability map the translation runs on, failing the test when it cant be read
+// shared is the capability map read once for every test of the package, so a test that only reads it doesnt pay for reading it again
+// reading it takes about 2ms, and 40ms under -race, which thousands of table cases each paid before
+var shared = sync.OnceValues(capability.Load)
+
+// load gives back the capability map the translation runs on, shared by the package's tests, failing the test when it cant be read
+// a test that changes the map takes its own from own instead, TestMain fails the run if the shared one was changed
 func load(t *testing.T) *capability.Map {
-	// invoking capability.Load for the map built into the binary, its defined in pkg/capability/capability.go
 	t.Helper()
-	m, err := capability.Load()
+	m, err := shared()
 	if err != nil {
 		t.Fatal(err)
 	}
 	return m
+}
+
+// own gives back a copy of the shared capability map for a test that changes it, without reading it again
+func own(t *testing.T) *capability.Map {
+	// invoking gtDeepCopy for a copy whose every map, slice and pointer is new, its defined in groundtruth_reads_test.go
+	t.Helper()
+	out := &capability.Map{}
+	gtDeepCopy(reflect.ValueOf(out).Elem(), reflect.ValueOf(load(t)).Elem())
+	return out
+}
+
+// TestMain runs the tests, then checks the shared map is still the one built into the binary, so a test that changed it fails the run
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if code == 0 {
+		if err := sharedUnchanged(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
+
+// sharedUnchanged gives back an error when a test changed the shared capability map, nil when it wasnt changed or wasnt read
+func sharedUnchanged() error {
+	got, err := shared()
+	if err != nil {
+		return nil
+	}
+	want, err := capability.Load()
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(got, want) {
+		return fmt.Errorf("a test changed the shared capability map, a test that changes it takes its own from own(t)")
+	}
+	return nil
 }
 
 // patchFor takes a result, a kind and a name and gives back the patch for that object, or nil when it has none

@@ -81,7 +81,7 @@ func TestInstanceTypeSKULabelToEKS(t *testing.T) {
 
 // check that a type with no close match on the target goes with a note naming its shape, here a GKE without arm64 types
 func TestInstanceTypeNoCloseMatch(t *testing.T) {
-	m := load(t)
+	m := own(t)
 	// keeping only GKE's x86 types, so an arm64 type has no match
 	for i := range m.Platforms {
 		if n := &m.Platforms[i].Translate.Nodes; m.Platforms[i].Distribution == platform.GKE {

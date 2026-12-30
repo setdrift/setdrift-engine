@@ -157,7 +157,7 @@ func TestAttachNote(t *testing.T) {
 // check the add-default write in defaultClass says a zonal tier attaches only in a zone, on a target variant with no default class whose general-ssd tier is zonal
 // no shipped map reaches it today, only EKS's variants come with no default class and its tiers attach anywhere, so the test gives AKS's variants none
 func TestAttachNoteAddDefault(t *testing.T) {
-	m := load(t)
+	m := own(t)
 	for i := range m.For(platform.AKS).Variants {
 		m.For(platform.AKS).Variants[i].NoDefaultClass = true
 	}
@@ -177,7 +177,7 @@ func TestAttachNoteAddDefault(t *testing.T) {
 // no shipped tier has both today, so the test gives GKE's general-ssd tier one
 func TestAttachNoteRedundant(t *testing.T) {
 	const zonal = "ZONAL CLASS ONLY"
-	m := load(t)
+	m := own(t)
 	for i, tt := range m.For(platform.GKE).Translate.Storage {
 		if tt.Tier == "general-ssd" {
 			m.For(platform.GKE).Translate.Storage[i].Attach = zonal

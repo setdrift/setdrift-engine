@@ -705,7 +705,7 @@ func TestGatewayForeignClass(t *testing.T) {
 // no target but GKE has Gateway classes in the tables today, so the target here is EKS given one
 func TestGatewayForeignClassToInternalClass(t *testing.T) {
 	t.Parallel()
-	m := load(t)
+	m := own(t)
 	m.For(platform.EKS).Translate.Gateway = &capability.Gateway{InternalClass: "acme-internal", Classes: map[string]string{"acme-internal": Internal}}
 	for cls, want := range map[string]string{"gke-l7-rilb": "acme-internal", "gke-l7-global-external-managed": ""} {
 		gw := u(t, "apiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata: {name: shop, namespace: shop}\nspec: {gatewayClassName: "+cls+", listeners: [{name: http, port: 80, protocol: HTTP}]}")

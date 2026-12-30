@@ -167,7 +167,7 @@ func TestUnknownSourceWideningProbes(t *testing.T) {
 // check that an Ingress whose target range key and other source ranges let in no address in common is a decision with no default, write-ranges writing the key's CIDRs and leave-out leaving it out
 // today only EKS's own controller has an Ingress range key, so no foreign controller reaches it, the map here gives GKE's ingress-gce one, as a future catalog may
 func TestUnknownSourceDisjointIngressRanges(t *testing.T) {
-	m := load(t)
+	m := own(t)
 	gce := &m.For(platform.GKE).Translate.Ingress.Controllers[0]
 	gce.Access = append(gce.Access, capability.AccessKey{Key: "networking.gke.io/example-source-ranges", Ranges: true, What: "lets in only these CIDRs"})
 	ann := map[string]string{"alb.ingress.kubernetes.io/inbound-cidrs": "192.168.0.0/16", "networking.gke.io/example-source-ranges": "10.0.0.0/8"}
