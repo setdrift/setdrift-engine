@@ -268,7 +268,7 @@ func (rd *read) failed(step string, err error) {
 		rd.stop(snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_UNREACHABLE, step+": the cloud's API didn't answer in time; check the agent's egress to the cloud's APIs, or set cloud.egress.cidrs")
 	case o == Failed:
 		// invoking errorText for what went wrong, its defined below
-		rd.stop(snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_UNREACHABLE, step+" failed ("+errorText(err)+"); check the agent's egress to the cloud's APIs, or set cloud.egress.cidrs")
+		rd.stop(snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_UNREACHABLE, step+" failed ("+errorText(err)+"); check the cloud identity's trust and the agent's egress to the cloud's APIs")
 	case o == NotFound:
 		rd.stop(snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_WRONG_CLUSTER, step+": the cloud has no such cluster; check cloud.cluster, cloud.location, cloud.project and cloud.resourceGroup")
 	default:
