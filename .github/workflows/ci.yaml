@@ -142,6 +142,15 @@ jobs:
             echo "error: the public repo references the private module" >&2
             exit 1
           fi
+      # the secret corpus in testdata/corpus/secret-bar is the release bar, a pull request may do better on it than main, never worse
+      # TestSecretBar in the test jobs checks baseline.json is what the code does, this checks it against main's, so a worse baseline cant be committed
+      - name: Secret corpus no worse than main
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git show "$BASE:testdata/corpus/secret-bar/baseline.json" > "$RUNNER_TEMP/main-baseline.json" 2>/dev/null || rm -f "$RUNNER_TEMP/main-baseline.json"
+          SECRETBAR_MAIN=$RUNNER_TEMP/main-baseline.json go test ./internal/secretbar -run '^TestRatchet$' -count=1 -v
       # generated code and THIRD_PARTY_NOTICES are committed, this regenerates both and fails if a file changed or a new one appeared
       # git status sees new files, git diff wouldnt
       - name: Generated files are up to date
