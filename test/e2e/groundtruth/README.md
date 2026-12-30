@@ -14,6 +14,8 @@ This branch carries PR #507, whose `testclusters.sh` never stops a fixture while
 4. The translation goes on the target cluster in its own namespace, and the same probe reads what that cloud built.
 5. `gt judge` compares the two facts against the case's meaning, `same`, `expected`, `declared-loss` or `source-only`.
 
+Every probe field declares where it comes from in `compare/probes.go`: the cloud's API, a controller, a node, the cluster, what the run applied, or the harness. Only the first four can judge a target. A field the run applied or the harness fills in is recorded, not judged, and a field with no declared source fails every case's loading.
+
 A case covers its ids only when every run key it expands to passed or was a declared loss. A family, an id with a `/`, counts only when the case's translation reads it: `reads.yaml` lists what each case reads, `make test` fails when it's stale, and `go test ./pkg/translate -run 'TestGroundTruthReads$' -groundtruth.reads` rewrites it. A skipped or missing run covers nothing, and at a release nothing may be skipped. A family pending.yaml lists that a case's translation reads fails `make test`, so it moves to that case's covers. Every decision a case's translation asks is answered by the case, in `decisions` with a run per option or in `answers` with one option on every run, so no default decides for a case with nobody choosing.
 
 A probe that can't read the cluster or the cloud fails the case and names what it couldn't read. A cluster the run can't read at all stops the run.

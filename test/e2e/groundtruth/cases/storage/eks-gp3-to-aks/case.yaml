@@ -25,8 +25,10 @@ expect:
   source: {claim_class: gp3, claim_phase: Pending, class_exists: "false", proof: "checked by dry-run, not built live"}
   # zones and node_zone are recorded, not judged: the fixture's node pool has no zones, and East US takes a nonzonal Premium SSD v2 disk on a nonzonal VM
   # claim_class and reclaim_policy are recorded, not judged: the claim's class is the one translate kept, and the probe refuses a class that doesnt delete its disk,
-  # so disk_after_delete, Azure's own answer after the teardown, is what judges the reclaim
-  target: {claim_phase: Bound, pod_phase: Running, driver: disk.csi.azure.com, disk_type: PremiumV2_LRS, iops: "3000", throughput: "125", caching: None, disk_after_delete: NotFound, proof: provisioned}
+  # so disk_after_delete, Azure's own answer after the teardown, is what judges the reclaim; proof is the harness's own label, recorded, not judged
+  # driver is the one the CSI provisioner wrote on the volume it made for this claim, by the volume's claimRef uid and provisioned-by annotation,
+  # and the disk Azure answers for is the volume's handle, so a volume of another claim or one made by hand never passes
+  target: {claim_phase: Bound, pod_phase: Running, driver: disk.csi.azure.com, disk_type: PremiumV2_LRS, iops: "3000", throughput: "125", caching: None, disk_after_delete: NotFound}
   evidence:
     - "https://docs.aws.amazon.com/eks/latest/userguide/create-storage-class.html read 2026-12-30 (type defaults to gp3)"
     - "https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html read 2026-12-30 (gp3 has a baseline of 3,000 IOPS and 125 MiB/s at any size)"

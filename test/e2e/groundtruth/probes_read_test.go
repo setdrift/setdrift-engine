@@ -55,9 +55,10 @@ case $args in
     ;;
   *"reason=ProvisioningSucceeded -o json"*)
     if [[ $FAKE_LATE == event ]]; then echo '{"items":[{"message":"Successfully provisioned volume pvc-u1"}]}'; else echo '{"items":[]}'; fi ;;
-  *"involvedObject.kind=PersistentVolumeClaim,involvedObject.name=shop -o json"*) echo "{\"items\":[{\"reason\":\"${FAKE_EVENT:-WaitForFirstConsumer}\"}]}" ;;
+  *"involvedObject.kind=PersistentVolumeClaim,involvedObject.name=shop,involvedObject.uid=u1 -o json"*)
+    echo "{\"items\":[{\"reason\":\"${FAKE_EVENT:-WaitForFirstConsumer}\",\"involvedObject\":{\"uid\":\"${FAKE_EVENT_UID:-u1}\"}}]}" ;;
   *"reason=FailedAttachVolume -o json"*) echo "{\"items\":[{\"message\":\"${FAKE_ATTACH:-}\"}]}" ;;
-  *"get persistentvolumeclaim/shop -o json"*) echo "{\"spec\":{\"storageClassName\":\"$FAKE_CLASS\",\"volumeName\":\"${FAKE_VOLUME-pvc-1}\",\"resources\":{\"requests\":{\"storage\":\"4Gi\"}}},\"status\":{\"phase\":\"${FAKE_PHASE:-Pending}\"}}" ;;
+  *"get persistentvolumeclaim/shop -o json"*) echo "{\"metadata\":{\"uid\":\"u1\"},\"spec\":{\"storageClassName\":\"$FAKE_CLASS\",\"volumeName\":\"${FAKE_VOLUME-pvc-1}\",\"resources\":{\"requests\":{\"storage\":\"4Gi\"}}},\"status\":{\"phase\":\"${FAKE_PHASE:-Pending}\"}}" ;;
   *"get storageclass -o json"*) echo '{"items":[{"metadata":{"name":"shop-aws"},"provisioner":"ebs.csi.aws.com","parameters":{"type":"gp3","iops":"4000"}},
     {"metadata":{"name":"shop-azure"},"provisioner":"disk.csi.azure.com","parameters":{"skuName":"PremiumV2_LRS","DiskIOPSReadWrite":"3000"}},
     {"metadata":{"name":"shop-gcp"},"provisioner":"pd.csi.storage.gke.io","parameters":{"type":"hyperdisk-balanced"}}]}' ;;
@@ -214,18 +215,21 @@ func readsAnswer(fn, call, how string) bool {
 // check the storage-class probe reads the claim's events, and reads again while the claim's class is there and the cluster shows no binding for it yet
 func TestStorageClassWaitsForBinding(t *testing.T) {
 	for _, tc := range []struct {
-		name, class, event string
-		ok                 bool
+		name, class, event, uid string
+		ok                      bool
 	}{
-		{"held for a Pod", "shop-aws", "WaitForFirstConsumer", true},
-		{"provisioning", "shop-aws", "ExternalProvisioning", true},
-		{"nothing yet", "shop-aws", "Unrelated", false},
-		{"a class that isnt there", "gp3", "ProvisioningFailed", true},
+		{"held for a Pod", "shop-aws", "WaitForFirstConsumer", "u1", true},
+		{"provisioning", "shop-aws", "ExternalProvisioning", "u1", true},
+		{"nothing yet", "shop-aws", "Unrelated", "u1", false},
+		// an event about another object, which the uid filter should have kept out, never says how this claim binds
+		{"an event of another object", "shop-aws", "WaitForFirstConsumer", "u2", false},
+		{"a class that isnt there", "gp3", "ProvisioningFailed", "u1", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			out, errOut, ok, _ := fakeRun(t, "aws", "probe_storage_class \"$gt_work/kc\" sd-gt-r1-shop persistentvolumeclaim/shop", "FAKE_CLASS="+tc.class, "FAKE_EVENT="+tc.event, "FAKE_VOLUME=")
-			if ok != tc.ok || (!ok && !strings.Contains(errOut, "isnt seen yet")) || (ok && !strings.Contains(out, `"reason":"`+tc.event+`"`)) {
+			out, errOut, ok, _ := fakeRun(t, "aws", "probe_storage_class \"$gt_work/kc\" sd-gt-r1-shop persistentvolumeclaim/shop", "FAKE_CLASS="+tc.class, "FAKE_EVENT="+tc.event,
+				"FAKE_EVENT_UID="+tc.uid, "FAKE_VOLUME=")
+			if ok != tc.ok || (!ok && !strings.Contains(errOut, "isnt seen yet")) || (ok && !strings.Contains(out, `"reason":"`+tc.event+`","type":null,"count":null,"uid":"u1"`)) {
 				t.Errorf("ok %v, want %v: %s %s", ok, tc.ok, out, errOut)
 			}
 		})

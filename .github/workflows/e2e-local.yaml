@@ -44,6 +44,12 @@ jobs:
         run: cd test/e2e && shellcheck -x -S warning ./*.sh
       - name: Shellcheck ground-truth suite
         run: cd test/e2e/groundtruth && shellcheck -x -P SCRIPTDIR -S warning ./*.sh lib/*.sh catalog/*.sh
+      # the scripts run on the bash 3.2 macOS ships, whose parser refuses what 5 takes, so they're parsed under 3.2 too
+      - name: Parse ground-truth suite under bash 3.2
+        run: >-
+          docker run --rm -v "$PWD:/w:ro" -w /w/test/e2e/groundtruth
+          bash:3.2@sha256:cf0cad9724a4ef6abc3a94e83bb3b7622770ed3063f4a4827339c0ab62d2b643
+          sh -c 'for f in ./*.sh lib/*.sh catalog/*.sh; do bash -n "$f" || exit 1; done'
       - name: Shellcheck article harness
         run: cd test/article2 && shellcheck -x -S warning ./*.sh
       - name: Article guard test

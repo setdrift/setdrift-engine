@@ -194,15 +194,18 @@ probe_components() {
 # the claim's events are how the cluster binds it, the PV controller's WaitForFirstConsumer for a claim it holds for a Pod, a provisioning event for one it doesnt,
 # so a claim of a class that exists, with neither yet, isnt read, and gt_probe reads it again
 probe_storage_class() {
-  local kubeconfig=$1 ns=$2 object=$3 claim classes admitted events
+  local kubeconfig=$1 ns=$2 object=$3 claim uid classes admitted events
   claim=$(gt_object_json "$kubeconfig" "$ns" "$object") || return 1
+  uid=$(jq -r '.metadata.uid // ""' <<<"$claim") || uid=""
+  [[ $uid =~ ^[A-Za-z0-9-]+$ ]] || { say "couldnt read the uid of $object"; return 1; }
   classes=$(gt_read "the cluster's StorageClasses" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s get storageclass -o json) || return 1
+  # the events about this claim only, by its uid, so an event about another object, or a claim of the same name before, never says how this one binds
   events=$(gt_read "the events of $object" kubectl --kubeconfig "$kubeconfig" --request-timeout=60s -n "$ns" get events \
-    --field-selector "involvedObject.kind=PersistentVolumeClaim,involvedObject.name=${object#persistentvolumeclaim/}" -o json) || return 1
+    --field-selector "involvedObject.kind=PersistentVolumeClaim,involvedObject.name=${object#persistentvolumeclaim/},involvedObject.uid=$uid" -o json) || return 1
   jq -e '.items | type == "array"' >/dev/null 2>&1 <<<"$events" || { say "couldnt read the events of $object, the answer lists none"; return 1; }
   if jq -e --argjson classes "$classes" '(.spec.storageClassName // "") as $c | $c != "" and ((.spec.volumeName // "") == "")
     and ([$classes.items[]? | select(.metadata.name == $c)] | length > 0)' >/dev/null 2>&1 <<<"$claim" &&
-    ! jq -e '[.items[] | .reason // "" | select(test("^(WaitForFirstConsumer|WaitForPodScheduled|Provisioning|ExternalProvisioning|ProvisioningSucceeded)$"))] | length > 0' >/dev/null 2>&1 <<<"$events"; then
+    ! jq -e --arg uid "$uid" '[.items[] | select((.involvedObject.uid // "") == $uid) | .reason // "" | select(test("^(WaitForFirstConsumer|WaitForPodScheduled|Provisioning|ExternalProvisioning|ProvisioningSucceeded)$"))] | length > 0' >/dev/null 2>&1 <<<"$events"; then
     say "how the cluster binds $object isnt seen yet, it has no binding or provisioning event"
     return 1
   fi
@@ -210,7 +213,7 @@ probe_storage_class() {
     create --dry-run=server -o json -f - <<<'{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "sd-gt-default-class"},
       "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Gi"}}}}') || return 1
   jq -cn --argjson claim "$claim" --argjson classes "$classes" --argjson admitted "$admitted" --argjson events "$events" \
-    '{claim: $claim, storageclasses: $classes, admitted: $admitted, events: {items: [$events.items[] | {reason, type, count}]}}' ||
+    '{claim: $claim, storageclasses: $classes, admitted: $admitted, events: {items: [$events.items[] | {reason, type, count, uid: (.involvedObject.uid // "")}]}}' ||
     { say "couldnt read the claim, the classes, the events or the dry-run's answer"; return 1; }
 }
 

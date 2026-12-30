@@ -910,6 +910,7 @@ type storageClass struct {
 // claim is the part of a PersistentVolumeClaim the storage normalizers read
 type claim struct {
 	Metadata struct {
+		UID         string            `json:"uid"`
 		Annotations map[string]string `json:"annotations"`
 	} `json:"metadata"`
 	Spec struct {
@@ -935,6 +936,19 @@ func className(c claim, classes ...storageClass) string {
 	return *c.Spec.StorageClassName
 }
 
+// runClass says whether the claim names a class the run applied from the translation, marked with ClassNameKey by gt renamespace
+func runClass(c claim, classes []storageClass) bool {
+	if c.Spec.StorageClassName == nil {
+		return false
+	}
+	for _, sc := range classes {
+		if sc.Metadata.Name == *c.Spec.StorageClassName && sc.Metadata.Annotations[ClassNameKey] != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // selectedNodeKey is the annotation the scheduler puts on a claim it held for a Pod, once it picks the Pod's node
 const selectedNodeKey = "volume.kubernetes.io/selected-node"
 
@@ -957,8 +971,13 @@ func binding(c claim, reasons []string) string {
 	return "none"
 }
 
+// OtherClass is the binding of a target claim held on a class the run didnt apply from the translation, like one the cluster had,
+// so a claim the translation pointed at another class never reads as the translated class's binding
+const OtherClass = "on a class not applied from the translation"
+
 // normalizeStorageClass takes a fact about a claim and the cluster's classes and gives back the class the claim names and its fields,
-// the classes the cluster marks default, the class a claim naming none is admitted with, and how the cluster bound the claim, by its events
+// the classes the cluster marks default, the class a claim naming none is admitted with, and how the cluster bound the claim, by the events about the claim itself, by its uid,
+// on a target counted only through a class the run applied from the translation, OtherClass for any other
 func normalizeStorageClass(f Fact) (map[string]string, error) {
 	var c, admitted claim
 	var classes struct {
@@ -967,6 +986,7 @@ func normalizeStorageClass(f Fact) (map[string]string, error) {
 	var events struct {
 		Items []struct {
 			Reason string `json:"reason"`
+			UID    string `json:"uid"`
 		} `json:"items"`
 	}
 	if err := decode(f, "claim", &c); err != nil {
@@ -975,9 +995,12 @@ func normalizeStorageClass(f Fact) (map[string]string, error) {
 	if err := decode(f, "events", &events); err != nil {
 		return nil, err
 	}
+	// only an event about this claim, by its uid, says how the cluster bound it, one about another object, or a claim of the name before, never does
 	var reasons []string
 	for _, e := range events.Items {
-		reasons = append(reasons, e.Reason)
+		if c.Metadata.UID != "" && e.UID == c.Metadata.UID {
+			reasons = append(reasons, e.Reason)
+		}
 	}
 	if err := decode(f, "storageclasses", &classes); err != nil {
 		return nil, err
@@ -1022,6 +1045,11 @@ func normalizeStorageClass(f Fact) (map[string]string, error) {
 		slices.Sort(defaults)
 		out["default_classes"] = strings.Join(defaults, ",")
 	}
+	// on a target the binding counts only through the class the run applied from the translation, the one gt renamespace marked with its own name,
+	// so a claim held on the cluster's own class, like a gp2 that waits for a Pod too, never passes for the translated class
+	if f.Side == "target" && out["binding"] != "none" && !runClass(c, classes.Items) {
+		out["binding"] = OtherClass
+	}
 	if admitted.Spec.StorageClassName != nil && *admitted.Spec.StorageClassName != "" {
 		out["admitted_class"] = *admitted.Spec.StorageClassName
 	}
@@ -1052,6 +1080,9 @@ const (
 	ProofProvisioned = "provisioned"
 )
 
+// provisionedByKey is the annotation the CSI external-provisioner puts on a volume it made, naming its driver
+const provisionedByKey = "pv.kubernetes.io/provisioned-by"
+
 // normalizeStorageProvision takes a fact about a claim the runner's consumer Pod mounted and the disk the CSI driver made for it,
 // and gives back the claim's class and phase, the Pod's phase, the volume's driver and reclaim policy, the disk's SKU, IOPS, MB/s and zones as Azure shows them,
 // the host caching it was attached with, from the node VM's data disks,
@@ -1068,10 +1099,17 @@ func normalizeStorageProvision(f Fact) (map[string]string, error) {
 		} `json:"status"`
 	}
 	var pv struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
 		Spec struct {
 			CSI struct {
-				Driver string `json:"driver"`
+				Driver       string `json:"driver"`
+				VolumeHandle string `json:"volumeHandle"`
 			} `json:"csi"`
+			ClaimRef struct {
+				UID string `json:"uid"`
+			} `json:"claimRef"`
 			ReclaimPolicy string `json:"persistentVolumeReclaimPolicy"`
 		} `json:"spec"`
 	}
@@ -1110,6 +1148,17 @@ func normalizeStorageProvision(f Fact) (map[string]string, error) {
 	}
 	if disk.Sku.Name == "" {
 		return nil, errors.New("the disk has no SKU")
+	}
+	// the driver is judged as the CSI provisioner wrote it on the volume it made for this claim, so the volume must be the claim's, by its claimRef uid,
+	// provisioned by that driver, by the provisioner's own annotation, and its handle the disk Azure answered for, never a volume of another claim or one made by hand
+	if c.Metadata.UID == "" || pv.Spec.ClaimRef.UID != c.Metadata.UID {
+		return nil, fmt.Errorf("the volume is bound to claim uid %q, not the claim's %q", pv.Spec.ClaimRef.UID, c.Metadata.UID)
+	}
+	if by := pv.Metadata.Annotations[provisionedByKey]; by == "" || by != pv.Spec.CSI.Driver {
+		return nil, fmt.Errorf("the volume's driver %q isnt the one its provisioner wrote, %s is %q", pv.Spec.CSI.Driver, provisionedByKey, by)
+	}
+	if disk.ID == "" || !strings.EqualFold(disk.ID, pv.Spec.CSI.VolumeHandle) {
+		return nil, fmt.Errorf("the disk Azure answered for, %q, isnt the volume's handle %q", disk.ID, pv.Spec.CSI.VolumeHandle)
 	}
 	out := map[string]string{"claim_class": className(c, sc), "claim_phase": noneIfEmpty(c.Status.Phase), "pod_phase": noneIfEmpty(pod.Status.Phase),
 		"driver": noneIfEmpty(pv.Spec.CSI.Driver), "disk_type": disk.Sku.Name, "caching": "none", "zones": "none",

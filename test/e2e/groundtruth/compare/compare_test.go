@@ -5,6 +5,7 @@ package compare
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -1096,12 +1097,88 @@ func TestExpectedClassComesFromTheCluster(t *testing.T) {
 	}
 }
 
-// check a case never judges a target field its probe reads back from what the run applied, by expect.target, expect.options, a same or declared-loss compare,
-// a loss or an also run, while one the cloud or the cluster gives is judged
+// targetJudged are the target fields each scheduled case judges, written out by hand from the cases on 72968d2b, less the ones round 17 took out,
+// storage's proof, the harness's own label, and the aks cases' claim_phase, which any unbound claim shows, so a case that starts or stops judging a field
+// changes this table, and the declarations in probes.go are checked against it, never the other way round
+var targetJudged = map[string][]string{
+	"ingress/eks-alb-default": {"exposure"}, "ingress/eks-alb-internet-facing": {"exposure"}, "ingress/gke-class-on-eks": {"class_exists", "controller"},
+	"ingress/gke-foreign-alb-key": {"exposure"}, "ingress/gke-gce-external": {"exposure"}, "ingress/gke-gce-internal": {"exposure"},
+	"lb/aks-bare": {"exposure"}, "lb/aks-bare-target-defaults": {"exposure"}, "lb/aks-foreign-gke-key": {"exposure"}, "lb/aks-health-probe-setting": {"exposure"},
+	"lb/aks-idle-ten-minutes": {"exposure", "idle_timeout_seconds"}, "lb/aks-internal": {"exposure"}, "lb/aks-internal-capital-true": {"exposure"},
+	"lb/aks-internal-target-defaults": {"exposure"}, "lb/aks-private-link": {"exposure", "private_link"}, "lb/aks-unknown-value-decision": {"exposure"},
+	"lb/eks-auto-mode-to-standard": {"exposure"}, "lb/eks-classless-default": {"exposure"}, "lb/eks-foreign-azure-key": {"exposure"}, "lb/eks-foreign-gke-key": {"exposure"},
+	"lb/eks-idle-to-aks": {"exposure", "idle_timeout_seconds"}, "lb/eks-nlb-class-conflict": {"exposure"}, "lb/eks-scheme-internal": {"exposure"},
+	"lb/eks-scheme-internet-facing": {"exposure"}, "lb/eks-to-auto-mode": {"exposure"}, "lb/eks-type-external-default": {"exposure"}, "lb/eks-type-nlb-webhook": {"exposure"},
+	"lb/finalizer-foreign": {"stuck"}, "lb/finalizer-foreign-azure": {"stuck"}, "lb/finalizer-foreign-gke": {"stuck"}, "lb/gke-backendconfig-kind": {"served"},
+	"lb/gke-bare": {"exposure"}, "lb/gke-class-asked": {"exposure"}, "lb/gke-class-regional-internal": {"exposure"}, "lb/gke-foreign-aws-key": {"exposure"},
+	"lb/gke-foreign-azure-port-key": {"exposure"}, "lb/gke-internal": {"exposure"}, "lb/gke-internal-uppercase": {"exposure"}, "lb/gke-legacy-key": {"exposure"},
+	"storage/aks-default-class-to-eks": {"binding"}, "storage/aks-premium-v2-claim": {"binding"},
+	"storage/eks-gp3-to-aks": {"caching", "claim_phase", "disk_after_delete", "disk_type", "driver", "iops", "pod_phase", "throughput"},
+}
+
+// neverJudged are the fields read back from what the run applied, or filled in by the harness, written out by hand, so a declaration that turns one observed fails
+var neverJudged = map[string][]string{
+	"storage-class":     {"claim_class", "class_exists", "provisioner", "parameters", "disk_type", "binding_mode", "proof"},
+	"storage-provision": {"claim_class", "reclaim_policy", "proof"},
+	"lb-exposure":       {"class", "controller"},
+	"ingress-exposure":  {"controller"},
+}
+
+// check each scheduled case judges just the fields the table says, and loads, so every one of them is declared observed
+func TestTargetJudgedTable(t *testing.T) {
+	cs, err := LoadCases(filepath.Join("..", "cases"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, c := range cs {
+		if c.Phase == "" || c.Meaning == MeaningSourceOnly {
+			continue
+		}
+		seen[c.ID] = true
+		if got := slices.Sorted(maps.Keys(c.judgedTarget())); !slices.Equal(got, targetJudged[c.ID]) {
+			t.Errorf("%s judges %v, the table says %v", c.ID, got, targetJudged[c.ID])
+		}
+	}
+	for id := range targetJudged {
+		if !seen[id] {
+			t.Errorf("%s is in the table but isnt a scheduled case that judges a target", id)
+		}
+	}
+}
+
+// check every case of the table fails to load once a field it judges loses its observed source, made applied, made harness, or left with none,
+// so the guard rests on the declarations, and no field is judged by default
+func TestRemovedSourceFailsLoading(t *testing.T) {
+	cs, err := LoadCases(filepath.Join("..", "cases"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cs {
+		for _, f := range targetJudged[c.ID] {
+			tp := c.TargetProbeName()
+			for _, o := range []Origin{FromApplied, FromHarness, ""} {
+				p := Probes[tp]
+				was := p.Fields[f]
+				p.Fields[f] = o
+				_, err := LoadCase(filepath.Join(c.Dir, "case.yaml"), time.Now())
+				p.Fields[f] = was
+				if err == nil || !strings.Contains(err.Error(), f) {
+					t.Errorf("%s loaded with %s's %s declared %q: %v", c.ID, tp, f, o, err)
+				}
+			}
+		}
+	}
+}
+
+// check a case never judges a field the run applied or the harness fills in, by expect.target, expect.options, a same or declared-loss compare,
+// a loss, an also run or a target probe, by the hand-written table, not the declarations
 func TestTargetFieldsComeFromTheCloud(t *testing.T) {
-	for name, p := range Probes {
-		for _, f := range p.Fields {
-			read := !slices.Contains(p.Applied, f)
+	for name, fields := range neverJudged {
+		for _, f := range fields {
+			if !Probes[name].Has(f) {
+				t.Fatalf("probe %s doesnt read %s", name, f)
+			}
 			for _, c := range []struct {
 				how string
 				k   Case
@@ -1113,7 +1190,7 @@ func TestTargetFieldsComeFromTheCloud(t *testing.T) {
 				{"an also run", Case{Probe: name, Meaning: MeaningExpected, Compare: []string{f}, Also: []map[string]any{{"meaning": MeaningSame}}}},
 				{"a target probe", Case{Probe: "kind-served", TargetProbe: name, Meaning: MeaningExpected, Expect: Expect{Target: Values{f: "x"}}}},
 			} {
-				if err := c.k.checkSelfRead(); (err == nil) != read {
+				if err := c.k.checkSelfRead(); err == nil || !strings.Contains(err.Error(), " "+f+" (") {
 					t.Errorf("%s %s by %s: %v", name, f, c.how, err)
 				}
 			}
@@ -1125,12 +1202,27 @@ func TestTargetFieldsComeFromTheCloud(t *testing.T) {
 	}
 }
 
+// check a probe field with no source, or one that isnt known, fails every case's loading
+func TestUndeclaredSourceFailsLoading(t *testing.T) {
+	for _, o := range []Origin{"", "guessed"} {
+		Probes["sd-test"] = Probe{Fields: map[string]Origin{"a": o}, Class: "pod"}
+		_, err := LoadCase(filepath.Join("..", "cases", "lb", "aks-bare", "case.yaml"), time.Now())
+		delete(Probes, "sd-test")
+		if err == nil || !strings.Contains(err.Error(), "declares no known source") {
+			t.Errorf("a field declared %q loaded: %v", o, err)
+		}
+	}
+	if err := CheckProbes(); err != nil {
+		t.Error(err)
+	}
+}
+
 // check the guard fails the storage cases as they were before round 16, each judging fields read back from the translation's claim and class
 func TestOldStorageCasesFail(t *testing.T) {
 	for id, old := range map[string]Values{
 		"storage/aks-default-class-to-eks": {"claim_class": "general-ssd", "claim_phase": "Pending", "class_exists": "true", "provisioner": "ebs.csi.aws.com", "disk_type": "gp3", "binding_mode": "WaitForFirstConsumer"},
 		"storage/aks-premium-v2-claim":     {"claim_class": "managed-csi-premium-v2", "claim_phase": "Pending", "class_exists": "true", "provisioner": "ebs.csi.aws.com", "disk_type": "gp3", "binding_mode": "WaitForFirstConsumer"},
-		"storage/eks-gp3-to-aks":           {"claim_class": "gp3", "claim_phase": "Bound", "driver": "disk.csi.azure.com", "disk_type": "PremiumV2_LRS", "reclaim_policy": "Delete"},
+		"storage/eks-gp3-to-aks":           {"claim_class": "gp3", "claim_phase": "Bound", "driver": "disk.csi.azure.com", "disk_type": "PremiumV2_LRS", "reclaim_policy": "Delete", "proof": "provisioned"},
 	} {
 		k, err := LoadCase(filepath.Join("..", "cases", id, "case.yaml"), time.Now())
 		if err != nil {
@@ -1143,7 +1235,7 @@ func TestOldStorageCasesFail(t *testing.T) {
 			continue
 		}
 		for f := range old {
-			if bad := slices.Contains(Probes[k.TargetProbeName()].Applied, f); bad != strings.Contains(err.Error(), " "+f) {
+			if bad := slices.Contains(neverJudged[k.TargetProbeName()], f); bad != strings.Contains(err.Error(), " "+f+" (") {
 				t.Errorf("%s: %s judged %v: %v", id, f, bad, err)
 			}
 		}

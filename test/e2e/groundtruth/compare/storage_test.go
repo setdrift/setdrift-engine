@@ -79,13 +79,13 @@ spec:
 // check the storage-class normalizer reads the claim's class, the defaults and the admitted class, and names a run class by its own name
 func TestNormalizeStorageClass(t *testing.T) {
 	f := Fact{Probe: "storage-class", Cloud: "aws", Run: "r", Raw: map[string]json.RawMessage{
-		"claim": json.RawMessage(`{"spec":{"storageClassName":"sd-gt-r-x-eks-gp3"},"status":{"phase":"Pending"}}`),
+		"claim": json.RawMessage(`{"metadata":{"uid":"u1"},"spec":{"storageClassName":"sd-gt-r-x-eks-gp3"},"status":{"phase":"Pending"}}`),
 		"storageclasses": json.RawMessage(`{"items":[
 			{"metadata":{"name":"sd-gt-r-x-eks-gp3","annotations":{"setdrift.io/e2e-class":"gp3"}},"provisioner":"ebs.csi.aws.com","parameters":{"type":"gp3","iops":"3000"},"volumeBindingMode":"WaitForFirstConsumer"},
 			{"metadata":{"name":"standard","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}},"provisioner":"ebs.csi.aws.com"},
 			{"metadata":{"name":"old","annotations":{"storageclass.beta.kubernetes.io/is-default-class":"true"}},"provisioner":"kubernetes.io/aws-ebs"}]}`),
 		"admitted": json.RawMessage(`{"spec":{"storageClassName":"standard"}}`),
-		"events":   json.RawMessage(`{"items":[{"reason":"WaitForFirstConsumer"}]}`),
+		"events":   json.RawMessage(`{"items":[{"reason":"WaitForFirstConsumer","uid":"u1"}]}`),
 	}}
 	got, err := Normalize(f)
 	if err != nil {
@@ -120,22 +120,39 @@ func TestStorageClassBinding(t *testing.T) {
 	for _, c := range []struct {
 		name, claim, events, want string
 	}{
-		{"held for a Pod", `{"status":{"phase":"Pending"}}`, `[{"reason":"WaitForFirstConsumer"}]`, "WaitForFirstConsumer"},
-		{"held for a Pod not scheduled", `{"status":{"phase":"Pending"}}`, `[{"reason":"WaitForPodScheduled"}]`, "WaitForFirstConsumer"},
-		{"provisioning with no node picked", `{"status":{"phase":"Pending"}}`, `[{"reason":"ExternalProvisioning"}]`, "Immediate"},
-		{"provisioned with no node picked", `{"status":{"phase":"Pending"}}`, `[{"reason":"ProvisioningSucceeded"}]`, "Immediate"},
-		{"provisioning on the node picked", `{"metadata":{"annotations":{"volume.kubernetes.io/selected-node":"n1"}},"status":{"phase":"Pending"}}`, `[{"reason":"Provisioning"}]`, "none"},
-		{"bound with no node picked", `{"spec":{"volumeName":"pvc-1"},"status":{"phase":"Bound"}}`, `[]`, "Immediate"},
-		{"bound on the node picked", `{"metadata":{"annotations":{"volume.kubernetes.io/selected-node":"n1"}},"spec":{"volumeName":"pvc-1"},"status":{"phase":"Bound"}}`, `[]`, "WaitForFirstConsumer"},
+		{"held for a Pod", `{"metadata":{"uid":"u1"},"status":{"phase":"Pending"}}`, `[{"reason":"WaitForFirstConsumer","uid":"u1"}]`, "WaitForFirstConsumer"},
+		{"held for a Pod not scheduled", `{"metadata":{"uid":"u1"},"status":{"phase":"Pending"}}`, `[{"reason":"WaitForPodScheduled","uid":"u1"}]`, "WaitForFirstConsumer"},
+		{"provisioning with no node picked", `{"metadata":{"uid":"u1"},"status":{"phase":"Pending"}}`, `[{"reason":"ExternalProvisioning","uid":"u1"}]`, "Immediate"},
+		{"provisioned with no node picked", `{"metadata":{"uid":"u1"},"status":{"phase":"Pending"}}`, `[{"reason":"ProvisioningSucceeded","uid":"u1"}]`, "Immediate"},
+		{"provisioning on the node picked", `{"metadata":{"uid":"u1","annotations":{"volume.kubernetes.io/selected-node":"n1"}},"status":{"phase":"Pending"}}`, `[{"reason":"Provisioning","uid":"u1"}]`, "none"},
+		{"bound with no node picked", `{"metadata":{"uid":"u1"},"spec":{"volumeName":"pvc-1"},"status":{"phase":"Bound"}}`, `[]`, "Immediate"},
+		{"bound on the node picked", `{"metadata":{"uid":"u1","annotations":{"volume.kubernetes.io/selected-node":"n1"}},"spec":{"volumeName":"pvc-1"},"status":{"phase":"Bound"}}`, `[]`, "WaitForFirstConsumer"},
 		// a class that isnt there goes to provisioning, which fails, so a claim and class translate wrote apart never read as waiting
-		{"a class that isnt there", `{"spec":{"storageClassName":"gp3"},"status":{"phase":"Pending"}}`, `[{"reason":"ProvisioningFailed"}]`, "none"},
-		{"no events yet", `{"status":{"phase":"Pending"}}`, `[]`, "none"},
+		{"a class that isnt there", `{"metadata":{"uid":"u1"},"spec":{"storageClassName":"gp3"},"status":{"phase":"Pending"}}`, `[{"reason":"ProvisioningFailed","uid":"u1"}]`, "none"},
+		// an event about another object, or a claim of the name before, never says how this one binds
+		{"an event of another object", `{"metadata":{"uid":"u1"},"status":{"phase":"Pending"}}`, `[{"reason":"WaitForFirstConsumer","uid":"u2"}]`, "none"},
+		{"an event of no uid", `{"metadata":{"uid":"u1"},"status":{"phase":"Pending"}}`, `[{"reason":"WaitForFirstConsumer"}]`, "none"},
+		{"no events yet", `{"metadata":{"uid":"u1"},"status":{"phase":"Pending"}}`, `[]`, "none"},
 	} {
 		f := Fact{Probe: "storage-class", Cloud: "aws", Raw: map[string]json.RawMessage{"claim": json.RawMessage(c.claim), "storageclasses": json.RawMessage(`{"items":[]}`),
 			"admitted": json.RawMessage(`{"spec":{}}`), "events": json.RawMessage(`{"items":` + c.events + `}`)}}
 		got, err := Normalize(f)
 		if err != nil || got["binding"] != c.want {
 			t.Errorf("%s: binding %q, want %q, %v", c.name, got["binding"], c.want, err)
+		}
+	}
+	// on a target the binding counts only through the class the run applied from the translation, never the cluster's own class that waits too
+	run := `{"items":[{"metadata":{"name":"sd-gt-r-x-gp3","annotations":{"setdrift.io/e2e-class":"gp3"}},"volumeBindingMode":"WaitForFirstConsumer"},
+		{"metadata":{"name":"gp2"},"volumeBindingMode":"WaitForFirstConsumer"}]}`
+	for class, want := range map[string]string{"sd-gt-r-x-gp3": "WaitForFirstConsumer", "gp2": OtherClass} {
+		for side, w := range map[string]string{"target": want, "source": "WaitForFirstConsumer"} {
+			f := Fact{Probe: "storage-class", Cloud: "aws", Side: side, Raw: map[string]json.RawMessage{
+				"claim":          json.RawMessage(`{"metadata":{"uid":"u1"},"spec":{"storageClassName":"` + class + `"},"status":{"phase":"Pending"}}`),
+				"storageclasses": json.RawMessage(run), "admitted": json.RawMessage(`{"spec":{}}`),
+				"events": json.RawMessage(`{"items":[{"reason":"WaitForFirstConsumer","uid":"u1"}]}`)}}
+			if got, err := Normalize(f); err != nil || got["binding"] != w {
+				t.Errorf("a %s claim on %s: binding %q, want %q, %v", side, class, got["binding"], w, err)
+			}
 		}
 	}
 }
@@ -156,11 +173,12 @@ func TestNormalizeStorageProvision(t *testing.T) {
 		}
 		return map[string]json.RawMessage{
 			"vm":    vm(attached("/subscriptions/0000-1111/resourceGroups/MC_shop/providers/Microsoft.Compute/disks/pvc-other", "ReadWrite"), attached(id, "None")),
-			"claim": json.RawMessage(`{"spec":{"storageClassName":"sd-gt-r-x-aks-gp3"},"status":{"phase":"Bound"}}`),
+			"claim": json.RawMessage(`{"metadata":{"uid":"u1"},"spec":{"storageClassName":"sd-gt-r-x-aks-gp3"},"status":{"phase":"Bound"}}`),
 			"class": json.RawMessage(`{"metadata":{"name":"sd-gt-r-x-aks-gp3","annotations":{"setdrift.io/e2e-class":"gp3"}}}`),
 			"pod":   json.RawMessage(`{"status":{"phase":"Running"}}`),
 			// the volume's cachingMode says ReadOnly, what the class asked, so a caching read from it fails the want below
-			"pv":       json.RawMessage(`{"spec":{"csi":{"driver":"disk.csi.azure.com","volumeAttributes":{"cachingmode":"ReadOnly","skuname":"PremiumV2_LRS"}},"persistentVolumeReclaimPolicy":"Delete"}}`),
+			"pv": json.RawMessage(`{"metadata":{"annotations":{"pv.kubernetes.io/provisioned-by":"disk.csi.azure.com"}},"spec":{"claimRef":{"uid":"u1"},` +
+				`"csi":{"driver":"disk.csi.azure.com","volumeHandle":"` + id + `","volumeAttributes":{"cachingmode":"ReadOnly","skuname":"PremiumV2_LRS"}},"persistentVolumeReclaimPolicy":"Delete"}}`),
 			"node":     json.RawMessage(`{"metadata":{"labels":{"topology.kubernetes.io/zone":"0"}}}`),
 			"disk":     json.RawMessage(disk),
 			"teardown": json.RawMessage(teardown),
@@ -185,6 +203,12 @@ func TestNormalizeStorageProvision(t *testing.T) {
 	twice["vm"] = vm(attached(id, "None"), attached(id, "None"))
 	noVM := raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `{}`)
 	delete(noVM, "vm")
+	// the driver is judged only as the provisioner wrote it on this claim's volume, whose handle is the disk Azure answered for
+	pvOf := func(old, new string) map[string]json.RawMessage {
+		r := raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `{}`)
+		r["pv"] = json.RawMessage(strings.Replace(string(r["pv"]), old, new, 1))
+		return r
+	}
 	for name, f := range map[string]Fact{
 		"a disk the node's VM hasnt attached": {Probe: "storage-provision", Cloud: "azure", Raw: notAttached},
 		"a disk attached twice":               {Probe: "storage-provision", Cloud: "azure", Raw: twice},
@@ -192,6 +216,10 @@ func TestNormalizeStorageProvision(t *testing.T) {
 		"a disk with no SKU":                  {Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"diskIopsReadWrite":3000}`, `{}`)},
 		"IOPS that arent numbers":             {Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"},"diskIopsReadWrite":"lots"}`, `{}`)},
 		"no teardown":                         {Probe: "storage-provision", Cloud: "azure", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `null`)},
+		"a volume of another claim":           {Probe: "storage-provision", Cloud: "azure", Raw: pvOf(`"claimRef":{"uid":"u1"}`, `"claimRef":{"uid":"u2"}`)},
+		"a volume no provisioner made":        {Probe: "storage-provision", Cloud: "azure", Raw: pvOf(`"annotations":{"pv.kubernetes.io/provisioned-by":"disk.csi.azure.com"}`, `"annotations":{}`)},
+		"a volume another driver made":        {Probe: "storage-provision", Cloud: "azure", Raw: pvOf(`provisioned-by":"disk.csi.azure.com"`, `provisioned-by":"file.csi.azure.com"`)},
+		"a volume of another disk":            {Probe: "storage-provision", Cloud: "azure", Raw: pvOf(`disks/pvc-1"`, `disks/pvc-9"`)},
 		"another cloud":                       {Probe: "storage-provision", Cloud: "aws", Raw: raw(`{"sku":{"name":"PremiumV2_LRS"}}`, `{}`)},
 	} {
 		if _, err := Normalize(f); err == nil {

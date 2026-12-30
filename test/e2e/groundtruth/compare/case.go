@@ -247,6 +247,10 @@ func LoadCases(dir string, now time.Time) ([]*Case, error) {
 
 // LoadCase takes a case.yaml path and reads and checks it
 func LoadCase(p string, now time.Time) (*Case, error) {
+	// a probe field that declares no source fails every case, so a new field is never judged by default
+	if err := CheckProbes(); err != nil {
+		return nil, err
+	}
 	b, err := os.ReadFile(p)
 	if err != nil {
 		return nil, err
@@ -386,8 +390,8 @@ func (c *Case) checkShape(now time.Time) error {
 // fieldsOf says whether every field of an expected fact is one the probe reads
 func fieldsOf(name string, p Probe, m map[string]string) error {
 	for f := range m {
-		if !slices.Contains(p.Fields, f) {
-			return fmt.Errorf("field %s isnt one probe %s reads, it reads %v", f, name, p.Fields)
+		if !p.Has(f) {
+			return fmt.Errorf("field %s isnt one probe %s reads, it reads %v", f, name, p.Names())
 		}
 	}
 	return nil
@@ -484,7 +488,7 @@ func (c *Case) checkMeaning() error {
 		if c.Loss == nil || c.Loss.Field == "" || c.Loss.Readme == "" || c.Loss.Target == "" {
 			return errors.New("is declared-loss but has no loss field, readme words and target value")
 		}
-		if !slices.Contains(Probes[c.Probe].Fields, c.Loss.Field) {
+		if !Probes[c.Probe].Has(c.Loss.Field) {
 			return fmt.Errorf("loss field %s isnt one probe %s reads", c.Loss.Field, c.Probe)
 		}
 	case MeaningExpected:
@@ -495,7 +499,7 @@ func (c *Case) checkMeaning() error {
 		return fmt.Errorf("meaning %q isnt same, declared-loss, expected or source-only", c.Meaning)
 	}
 	for _, f := range c.Compare {
-		if !slices.Contains(Probes[c.Probe].Fields, f) {
+		if !Probes[c.Probe].Has(f) {
 			return fmt.Errorf("compare field %s isnt one probe %s reads", f, c.Probe)
 		}
 	}
@@ -511,7 +515,7 @@ func (c *Case) checkExport() error {
 		return errors.New("export check needs a file and fields it contains")
 	}
 	for _, f := range c.Export.Contains {
-		if !slices.Contains(Probes[c.Probe].Fields, f) {
+		if !Probes[c.Probe].Has(f) {
 			return fmt.Errorf("export check field %s isnt one probe %s reads", f, c.Probe)
 		}
 	}
@@ -580,16 +584,9 @@ func (c *Case) checkCopied() error {
 	return nil
 }
 
-// checkSelfRead refuses a judged target field its probe reads back from an object the run applied, the translation's claim, class or Service,
-// since judging it grades SetDrift by its own output, the target is judged only by what the cloud or the cluster built or did
-// a field is judged when expect.target or expect.options names it, or when meaning same or declared-loss compares it, the case's own or an also run's,
-// one the probe reads back is still in the fact, recorded, not judged, results.tsv prints it
-func (c *Case) checkSelfRead() error {
-	tp := c.TargetProbeName()
-	applied := Probes[tp].Applied
-	if len(applied) == 0 {
-		return nil
-	}
+// judgedTarget gives back each target field the case judges and how, by expect.target or expect.options, or by meaning same or declared-loss's compare
+// or loss.field, the case's own or an also run's, one the probe reads but the case doesnt judge is still in the fact, recorded, results.tsv prints it
+func (c *Case) judgedTarget() map[string]string {
 	judged := map[string]string{}
 	for f := range c.Expect.Target {
 		judged[f] = "expect.target"
@@ -616,15 +613,28 @@ func (c *Case) checkSelfRead() error {
 			judged[c.Loss.Field] = "loss.field"
 		}
 	}
+	return judged
+}
+
+// checkSelfRead refuses a judged target field unless its probe declares it observed, read from the cloud's API, written by a controller,
+// observed on a node or answered by the cluster, see Observed in probes.go, so a field read back from an object the run applied, the translation's claim,
+// class or Service, or one the harness fills in itself, is never judged, judging it grades SetDrift by its own output, and a field of no declared source fails closed
+func (c *Case) checkSelfRead() error {
+	tp := c.TargetProbeName()
+	p, ok := Probes[tp]
+	if !ok {
+		return nil
+	}
+	judged := c.judgedTarget()
 	var bad []string
 	for _, f := range slices.Sorted(maps.Keys(judged)) {
-		if slices.Contains(applied, f) {
-			bad = append(bad, judged[f]+" "+f)
+		if s, has := p.Fields[f]; has && !s.Observed() {
+			bad = append(bad, judged[f]+" "+f+" ("+string(s)+")")
 		}
 	}
 	if len(bad) > 0 {
-		return fmt.Errorf("judges the target by %s, which probe %s reads back from the objects the run applied from the translation, so it grades SetDrift by its own output, "+
-			"judge what the cloud or the cluster built instead, or leave them out, recorded, not judged", strings.Join(bad, ", "), tp)
+		return fmt.Errorf("judges the target by %s, which probe %s doesnt observe, it reads them back from the objects the run applied from the translation, or fills them in itself, "+
+			"so judging them grades SetDrift by its own output, judge what the cloud or the cluster built instead, or leave them out, recorded, not judged", strings.Join(bad, ", "), tp)
 	}
 	return nil
 }
