@@ -11,6 +11,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,6 +60,9 @@ type Violation struct {
 
 // Error gives the rule and the place
 func (v *Violation) Error() string { return v.Rule + " at " + v.Where }
+
+// Retry tells if the violation is the check reading all it may, RuleSlow, which isnt the snapshot breaking the contract, so the gatekeeper asks for it again later and never locks down on it
+func (v *Violation) Retry() bool { return v.Rule == RuleSlow }
 
 // metadataFields are the only keys an object's metadata may hold, the collector's pipeline removes every other one
 var metadataFields = set("name", "namespace", "generateName", "labels", "annotations", "finalizers")
@@ -156,36 +160,43 @@ func set(keys ...string) map[string]bool {
 // Check takes a zstd snapshot body as the collector posted it and gives back the snapshot when it keeps the contract, or the first violation
 // it never changes the snapshot and never reports a value
 func Check(body []byte, now time.Time) (*snapshotv1alpha1.Snapshot, *Violation) {
+	// invoking check, its defined below
+	s, v, _ := check(body, now)
+	return s, v
+}
+
+// check is Check, giving back too how many bytes of text the check read, which a test compares with MaxCheckRead
+func check(body []byte, now time.Time) (*snapshotv1alpha1.Snapshot, *Violation, int) {
 	if len(body) > MaxCompressed {
-		return nil, &Violation{"body-too-large", "the compressed body"}
+		return nil, &Violation{"body-too-large", "the compressed body"}, 0
 	}
 	raw, v := decompress(body)
 	if v != nil {
-		return nil, v
+		return nil, v, 0
 	}
 	s := &snapshotv1alpha1.Snapshot{}
 	if err := proto.Unmarshal(raw, s); err != nil || len(raw) == 0 {
-		return nil, &Violation{"not-a-snapshot", "the body is not a snapshot"}
+		return nil, &Violation{"not-a-snapshot", "the body is not a snapshot"}, 0
 	}
 	if v := checkEnvelope(s, now); v != nil {
-		return nil, v
+		return nil, v, 0
 	}
 	// one checker for the snapshot, its strings outside the manifests share one inflate budget, each manifest gets its own, and the manifests share MaxSnapshotInflate, invoking newChecker, its defined in budget.go
 	c := newChecker()
-	c.deadline = time.Now().Add(checkTime)
+	c.read = checkRead
 	// going over every field of the message tree: no unknown field, no long string, no credential shape
 	if v := c.walkMessage(s.ProtoReflect(), "snapshot"); v != nil {
-		return nil, v
+		return nil, v, checkRead - c.read
 	}
 	c.total = MaxSnapshotInflate
 	for i, r := range s.GetResources() {
 		c.fresh()
 		if v := c.checkObject(r); v != nil {
 			v.Where = fmt.Sprintf("resources[%d] %s: %s", i, ref(r), v.Where)
-			return nil, v
+			return nil, v, checkRead - c.read
 		}
 	}
-	return s, nil
+	return s, nil, checkRead - c.read
 }
 
 // decompress gives back what the zstd body encodes, refusing anything past MaxDecompressed
@@ -286,15 +297,13 @@ func (c *checker) walkString(s, path string) *Violation {
 	return c.found(s, path)
 }
 
-// found checks one string with what the checker has left, and gives back the violation it is, a credential shape, too much to inflate or a check thats taken too long
+// found checks one string with what the checker has left, and gives back the violation it is, a credential shape, too much to inflate or a check that read too much
 func (c *checker) found(s, path string) *Violation {
-	// invoking late and checking if the check ran past its deadline, its defined in budget.go
-	if c.late() {
-		return &Violation{ruleSlow, "the snapshot took longer than " + MaxCheckTime.String() + " to check"}
-	}
 	switch rule := c.detect(s); rule {
 	case "":
 		return nil
+	case RuleSlow:
+		return &Violation{RuleSlow, "the snapshot's check read more than " + strconv.Itoa(MaxCheckRead>>20) + " MiB"}
 	case ruleInflate, ruleDeep:
 		return &Violation{rule, path}
 	default:
@@ -452,7 +461,7 @@ func Describe() map[string]any {
 		"limits": map[string]any{"compressedBytes": MaxCompressed, "decompressedBytes": MaxDecompressed, "objects": MaxObjects,
 			"manifestBytes": MaxManifest, "stringBytes": MaxString, "manifestDepth": MaxDepth, "captureSkew": MaxSkew.String(),
 			"urlMatchesPassedOver": maxPassedOver, "urlMatchPassedOverBytes": maxPassedLen,
-			"inflateBytesPerManifest": MaxInflate, "inflateBytesPerSnapshot": MaxSnapshotInflate, "encodedLayers": maxPeel, "encodedRunLength": minRun, "checkTime": MaxCheckTime.String()},
+			"inflateBytesPerManifest": MaxInflate, "inflateBytesPerSnapshot": MaxSnapshotInflate, "encodedLayers": maxPeel, "encodedRunLength": minRun, "checkReadBytes": MaxCheckRead},
 		"deniedKinds":        []string{"v1 Secret"},
 		"metadataFields":     keys(metadataFields),
 		"removedAnnotations": removedAnnotations,

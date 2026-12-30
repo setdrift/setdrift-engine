@@ -1,12 +1,14 @@
-// what one check may spend: the bytes the strings of a manifest and of the whole snapshot may inflate, and how long a snapshot's check may take
+// what one check may spend: the bytes the strings of a manifest and of the whole snapshot may inflate, and the bytes a snapshot's check may read
 // a string can be base64 of gzip of more base64, so a small manifest could make the check inflate gigabytes, each manifest has one budget for all of its strings and the manifests share one for the snapshot
-// the budgets are bytes, not time, so the same snapshot always passes or stops the same way, and the collector reads each value as this does and replaces what wouldnt fit, see pkg/redact/preview.go
-// running out is a violation, what wasnt inflated or checked could hold anything, so the snapshot isnt forwarded
+// the budgets are bytes, not time, so the same snapshot always passes or stops the same way whatever the load, and the collector reads each value as this does and replaces what wouldnt fit, see pkg/redact/preview.go
+// running out of what may be inflated is a violation, what wasnt inflated could hold anything, so the snapshot isnt forwarded
+// running out of what may be read is a backstop the inflate budgets keep out of reach, the gatekeeper answers it with try again later, never a lockdown
 
 package contract
 
 import (
 	"bytes"
+	"compress/bzip2"
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
@@ -18,9 +20,10 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
-	"time"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/klauspost/compress/zstd"
@@ -33,12 +36,12 @@ const (
 	// the collector inflates at most half this for one object, so what it judged and kept is never past it
 	MaxInflate = 8 << 20
 	// MaxSnapshotInflate is the most bytes the strings of all the manifests of one snapshot may inflate together
-	// checking text runs at about 5 MB a second on one core, so this and MaxDecompressed bound the check to well under MaxCheckTime at the chart's CPU request
 	// the collector inflates at most half this for all the objects of a snapshot, and replaces each value past it
 	MaxSnapshotInflate = 32 << 20
-	// MaxCheckTime is the longest checking one snapshot may take, a backstop far past what the byte budgets allow, they decide whether a snapshot passes
-	// its under the agent's send timeout, 10 minutes, so a check that ran this long still answers the agent
-	MaxCheckTime = 5 * time.Minute
+	// MaxCheckRead is the most bytes of text one snapshot's check may read, over every string, every layer and every way a string is read, a backstop the byte budgets keep far out of reach
+	// its counted, not timed, so a busy node never makes a snapshot fail that an idle one passes, and running out is answered with try again later, never a lockdown
+	// the largest snapshot that fits the contract, 57 MB of base64 of base64 of base64 text, reads about 175 MiB, see TestCheckReadBound in checkread_test.go
+	MaxCheckRead = 2 << 30
 )
 
 // the rule codes for running out
@@ -47,12 +50,19 @@ const (
 	ruleInflate = "inflate-limit"
 	// ruleDeep is a value still encoded after maxPeel layers were taken off, what is under it wasnt looked at
 	ruleDeep = "encoded-too-deep"
-	// ruleSlow is a check that ran past MaxCheckTime
-	ruleSlow = "check-too-slow"
+	// RuleSlow is a check that read past MaxCheckRead, the gatekeeper answers it with try again later
+	RuleSlow = "check-too-slow"
 )
 
-// checkTime is MaxCheckTime, a test makes it shorter
-var checkTime = MaxCheckTime
+// checkRead is MaxCheckRead, a test makes it smaller
+var checkRead = MaxCheckRead
+
+// SetCheckRead sets what a snapshot's check may read, for a test of what the gatekeeper does when a check reads all it may, and gives back a func that puts it back
+func SetCheckRead(n int) (restore func()) {
+	was := checkRead
+	checkRead = n
+	return func() { checkRead = was }
+}
 
 // checker is what one check has left: the bytes the strings being checked may still inflate and when the check must end
 type checker struct {
@@ -62,36 +72,45 @@ type checker struct {
 	total int
 	// over is set once a string would have inflated past what was left
 	over bool
-	// deadline is when the check must end, zero for a check of one string
-	deadline time.Time
-	// ticks counts the strings checked, the clock is read every 64
-	ticks int
+	// sealed is set once a layer was in a format that isnt read, xz, so what is under it wasnt looked at
+	sealed bool
+	// read is the bytes of text the check may still read, it has no limit for a check of one string
+	read int
 }
 
-// newChecker gives back a checker with a full budget and no deadline
-func newChecker() *checker { return &checker{inflate: MaxInflate, total: math.MaxInt} }
+// newChecker gives back a checker with a full budget and nothing to stop what it reads
+func newChecker() *checker {
+	return &checker{inflate: MaxInflate, total: math.MaxInt, read: math.MaxInt}
+}
 
 // fresh gives the checker a full budget again, for the next manifest, what the snapshot has left stays as it is
 func (c *checker) fresh() {
-	c.inflate, c.over = MaxInflate, false
+	c.inflate, c.over, c.sealed = MaxInflate, false, false
 }
 
-// stopped gives back the rule for what stopped the check of a string, the budget ran out, empty when it didnt
+// stopped gives back the rule for what stopped the check of a string, the budget ran out, a layer wasnt readable or the check read all it may, empty when none did
 func (c *checker) stopped() string {
-	if c.over {
+	switch {
+	case c.read < 0:
+		return RuleSlow
+	case c.over:
 		return ruleInflate
+	case c.sealed:
+		return ruleDeep
 	}
 	return ""
 }
 
-// late tells if the check ran past its deadline, it reads the clock every 64 calls
-func (c *checker) late() bool {
-	c.ticks++
-	return !c.deadline.IsZero() && c.ticks%64 == 0 && time.Now().After(c.deadline)
+// spend counts n bytes of text read against what the check may read
+func (c *checker) spend(n int) {
+	if c.read != math.MaxInt {
+		c.read -= n
+	}
 }
 
-// unpack takes bytes and, when theyre compressed, gzip, zlib, zstd or raw deflate, gives them back inflated, taking what it inflates from the checker's budgets
-// gzip and zstd are told by their magic numbers and zlib by its header, raw deflate has none, so its tried on any bytes that arent text
+// unpack takes bytes and, when theyre compressed, gzip, bzip2, zlib, zstd or raw deflate, gives them back inflated, taking what it inflates from the checker's budgets
+// gzip, bzip2 and zstd are told by their magic numbers and zlib by its header, raw deflate has none, so its tried on any bytes that arent text
+// xz, told by its magic number, isnt read, it sets sealed, so a value under it stops the snapshot as encoded-too-deep, brotli has no magic number and reads as any other bytes
 // a stream that ends early or holds a bad code gives back what came out before it did, which is looked at like the rest, text or not, nothing past that point can be read
 // false means nothing came out, or the stream would inflate past what is left, which sets over
 // the collector's unpack has the same rules, so what it keeps never stops the gatekeeper
@@ -121,6 +140,11 @@ func (c *checker) stream(b []byte) inflated {
 			return s
 		}
 		r, s.strong = g, true
+	case bzip2Start(b):
+		r, s.strong = bzip2.NewReader(in), true
+	case len(b) >= 6 && string(b[:6]) == "\xfd7zXZ\x00":
+		c.sealed = true
+		return s
 	case len(b) >= 4 && b[0] == 0x28 && b[1] == 0xb5 && b[2] == 0x2f && b[3] == 0xfd:
 		s.strong = true
 		z, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(max(left, 1))))
@@ -153,6 +177,12 @@ func (c *checker) stream(b []byte) inflated {
 	c.total -= len(out)
 	s.out, s.whole = out, err == nil && in.Len() == 0
 	return s
+}
+
+// bzip2Start tells if bytes start like bzip2, its magic number, a block size from 1 to 9, then the magic of its first block or of the stream's end
+func bzip2Start(b []byte) bool {
+	return len(b) >= 10 && string(b[:3]) == "BZh" && '1' <= b[3] && b[3] <= '9' &&
+		(string(b[4:10]) == "\x31\x41\x59\x26\x53\x59" || string(b[4:10]) == "\x17\x72\x45\x38\x50\x90")
 }
 
 // overflow tells if a decoder's error is zstd saying the stream needs more memory or would inflate past its limit
@@ -370,6 +400,10 @@ func (c *checker) secretCopy(s string, layers int) bool {
 	if len(t) < 2 {
 		return false
 	}
+	c.spend(len(t))
+	if c.read < 0 {
+		return false
+	}
 	// checking if its JSON, if so whats in it is looked at, invoking holdsSecret, its defined below
 	if t[0] == '{' || t[0] == '[' || t[0] == '"' {
 		var v any
@@ -550,8 +584,10 @@ func readable(b []byte) bool {
 }
 
 // decodeRun takes text and gives back the bytes its hex or base64 of, standard or URL, padded or not, wrapped or spaced, false when its neither
+// wrapped can be with line breaks written as JSON escapes, \n, and a slash can be written \/, as base64 is when put in JSON text by hand, those are taken out first
 // hex comes first, as the collector reads it, every hex value also reads as base64
 func decodeRun(t string) ([]byte, bool) {
+	t = strings.NewReplacer(`\n`, "", `\r`, "", `\t`, "", `\/`, "/").Replace(t)
 	w := strings.Map(func(r rune) rune {
 		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
 			return -1
@@ -573,6 +609,75 @@ func decodeRun(t string) ([]byte, bool) {
 		}
 	}
 	return nil, false
+}
+
+// unescaped gives back a string with its JSON escapes, \n, \r, \t, \/, \", \\ and \uXXXX, taken out, or with percent its percent escapes, %2F and the like, true when that changed it
+// a value can hold JSON text written by hand, base64 wrapped at 76 columns with \n as base64 | jq -Rs writes it, or a slash escaped as \/, which would split it into runs read alone, or base64 percent-encoded for a URL
+// detect reads a string as it is and then these ways too, the collector reads it the same, see unescaped in pkg/redact/preview.go
+func unescaped(s string, percent bool) (string, bool) {
+	mark := `\`
+	if percent {
+		mark = "%"
+	}
+	if !strings.Contains(s, mark) {
+		return s, false
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	changed := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case !percent && c == '\\' && i+1 < len(s):
+			switch e := s[i+1]; e {
+			case 'n', 'r', 't', '/', '"', '\\':
+				switch e {
+				case 'n':
+					e = '\n'
+				case 'r':
+					e = '\r'
+				case 't':
+					e = '\t'
+				}
+				b.WriteByte(e)
+				i++
+				changed = true
+				continue
+			case 'u':
+				// invoking hex4, its defined below, a high surrogate takes the low one after it
+				if r, ok := hex4(s, i+2); ok {
+					i += 5
+					if utf16.IsSurrogate(r) {
+						if lo, ok := hex4(s, i+3); ok && s[i+1] == '\\' && s[i+2] == 'u' && utf16.DecodeRune(r, lo) != unicode.ReplacementChar {
+							r = utf16.DecodeRune(r, lo)
+							i += 6
+						}
+					}
+					b.WriteRune(r)
+					changed = true
+					continue
+				}
+			}
+		case percent && c == '%' && i+2 < len(s):
+			if v, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
+				b.WriteByte(byte(v))
+				i += 2
+				changed = true
+				continue
+			}
+		}
+		b.WriteByte(c)
+	}
+	return b.String(), changed
+}
+
+// hex4 reads the four hex digits at s[i:], as a \u escape holds them
+func hex4(s string, i int) (rune, bool) {
+	if i+4 > len(s) {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(s[i:i+4], 16, 16)
+	return rune(v), err == nil
 }
 
 // Copyright The SetDrift Authors

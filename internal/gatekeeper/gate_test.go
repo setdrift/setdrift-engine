@@ -354,6 +354,27 @@ func TestDeviationsLockDown(t *testing.T) {
 	}
 }
 
+// check that a snapshot whose check reads all it may is answered with try again later and never locks down, and the next snapshot that fits is forwarded
+func TestCheckReadNotLockdown(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	_, big := shot(t, func(s *snapshotv1alpha1.Snapshot) {
+		s.Resources[0].ManifestJson = `{"apiVersion":"v1","data":{"notes":"` + strings.Repeat("the shop's settings, region us-east-1 ", 200) + `"},"kind":"ConfigMap","metadata":{"name":"web","namespace":"shop"}}`
+	})
+	restore := contract.SetCheckRead(1000)
+	code, id := r.post(big)
+	restore()
+	if code != http.StatusServiceUnavailable || id != "" {
+		t.Fatalf("got %d, lockdown %q, want 503 and none", code, id)
+	}
+	if code, _ := r.status(); code != http.StatusOK {
+		t.Fatalf("the gatekeeper isnt ready after it: %d", code)
+	}
+	if code, _ := r.post(big); code != http.StatusOK || len(r.received()) != 1 {
+		t.Fatalf("the same snapshot with the full budget: %d", code)
+	}
+}
+
 // check that a snapshot naming another cluster than the first one locks down
 func TestFingerprintPinned(t *testing.T) {
 	fake := agentconformance.New(t, "acme-token", time.Hour)

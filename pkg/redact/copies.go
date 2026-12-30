@@ -8,6 +8,7 @@ package redact
 
 import (
 	"bytes"
+	"compress/bzip2"
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
@@ -55,6 +56,8 @@ const secretCopyWhy = "a copy of a Secret"
 type budget struct {
 	bytes, decodes, refused int
 	strict, preview, ranOut bool
+	// sealed is set once a layer was xz, which isnt read, and counts as refused, what is under it wasnt looked at
+	sealed bool
 }
 
 // newBudget gives back a full budget, for one object
@@ -176,7 +179,8 @@ func yamlDoc(t string, b *budget) (any, bool) {
 // decodeOne takes text and gives back the text it holds under one encoding, base64 (wrapped or spaced), base32 or hex, compressed with gzip, zlib, zstd or deflate or not
 // it gives back false when its none of those, or doesnt decode to readable text, or the budget ran out
 func decodeOne(t string, b *budget) (string, bool) {
-	// taking out the spaces and line breaks base64 can be wrapped or spaced at, as the gatekeeper reads it
+	// taking out the spaces and line breaks base64 can be wrapped or spaced at, and line breaks and slashes written as JSON escapes, as the gatekeeper reads it
+	t = jsonWrapped.Replace(t)
 	w := strings.Map(func(r rune) rune {
 		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
 			return -1
@@ -215,8 +219,9 @@ func decodeOne(t string, b *budget) (string, bool) {
 	return "", false
 }
 
-// unpack takes bytes and, when theyre compressed, gzip, zlib, zstd or raw deflate, gives them back inflated, taking what it inflates from b
-// gzip and zstd are told by their magic numbers and zlib by its header, raw deflate has none, so its tried on any bytes that arent text
+// unpack takes bytes and, when theyre compressed, gzip, bzip2, zlib, zstd or raw deflate, gives them back inflated, taking what it inflates from b
+// gzip, bzip2 and zstd are told by their magic numbers and zlib by its header, raw deflate has none, so its tried on any bytes that arent text
+// xz, told by its magic number, isnt read, b counts it as refused and sealed, so the value is replaced as encoded too deep, brotli has no magic number and reads as any other bytes
 // a stream that ends early or holds a bad code gives back what came out before it did, which is judged like the rest, text or not, nothing past that point can be read
 // false means nothing came out, or the stream would inflate past what b has left, which b counts as refused
 // the gatekeeper's unpack has the same rules
@@ -246,6 +251,12 @@ func stream(raw []byte, b *budget) inflated {
 			return s
 		}
 		r, s.strong = g, true
+	case bzip2Start(raw):
+		r, s.strong = bzip2.NewReader(in), true
+	case len(raw) >= 6 && string(raw[:6]) == "\xfd7zXZ\x00":
+		b.refused++
+		b.sealed = true
+		return s
 	case len(raw) >= 4 && raw[0] == 0x28 && raw[1] == 0xb5 && raw[2] == 0x2f && raw[3] == 0xfd:
 		s.strong = true
 		z, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(uint64(max(b.bytes, 1))))
@@ -279,6 +290,12 @@ func stream(raw []byte, b *budget) inflated {
 	b.take(len(out))
 	s.out, s.whole = out, err == nil && in.Len() == 0
 	return s
+}
+
+// bzip2Start tells if bytes start like bzip2, its magic number, a block size from 1 to 9, then the magic of its first block or of the stream's end, as the gatekeeper's bzip2Start does
+func bzip2Start(b []byte) bool {
+	return len(b) >= 10 && string(b[:3]) == "BZh" && '1' <= b[3] && b[3] <= '9' &&
+		(string(b[4:10]) == "\x31\x41\x59\x26\x53\x59" || string(b[4:10]) == "\x17\x72\x45\x38\x50\x90")
 }
 
 // overflow tells if a decoder's error is zstd saying the stream needs more memory or would inflate past its limit

@@ -9,6 +9,7 @@ package redact
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"encoding/base32"
 	"encoding/base64"
@@ -18,7 +19,10 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 )
 
 const (
@@ -57,18 +61,44 @@ func previewInflate(obj map[string]any, left int, redact func(path, why string))
 	// read runs f with what b has left and tells why it stopped, empty when it didnt, what f inflated is given back to b when it stopped
 	read := func(f func()) string {
 		left := b.bytes
-		b.refused, b.ranOut = 0, false
+		b.refused, b.ranOut, b.sealed = 0, false, false
 		f()
 		if b.refused == 0 {
 			return ""
 		}
 		b.bytes = left
+		if b.sealed {
+			return tooDeep
+		}
 		return tooLarge
 	}
 	// stops takes a string and gives it back with each encoded piece the gatekeeper would stop on replaced, and why, empty when it would pass it all
 	// an annotation's value the gatekeeper would stop on as it reads it for a Secret's copy is replaced whole, as that reads all of it
 	// the string as its given back is read once more, so a piece that only forms once another is replaced is read too, and when that stops its replaced whole
+	var piecesStop func(s string, annotation bool) (string, string)
+	// the gatekeeper reads a string with its JSON and percent escapes taken out too, so the string as its given back is read that way, and replaced whole when that stops
 	stops := func(s string, annotation bool) (string, string) {
+		out, why := piecesStop(s, annotation)
+		if out == Placeholder {
+			return out, why
+		}
+		// reading it with its JSON escapes taken out, then the pieces of that with its percent escapes taken out, invoking unescaped, its defined below
+		u, _ := unescaped(out, false)
+		var found string
+		w := read(func() {
+			if u != out {
+				found = lookString(u, previewLayers, b)
+			}
+			if p, ok := unescaped(u, true); ok && found == "" && b.refused == 0 {
+				found = lookPieces(p, previewLayers, b)
+			}
+		})
+		if w != "" || found != "" {
+			return Placeholder, cmp.Or(why, w, found)
+		}
+		return out, why
+	}
+	piecesStop = func(s string, annotation bool) (string, string) {
 		// checking if its an annotation's value the gatekeeper would stop on read whole, invoking previewCopy, its defined below
 		if annotation {
 			if why := read(func() { previewCopy(s, previewLayers, b) }); why != "" {
@@ -513,7 +543,9 @@ func previewStrings(v any, layers int, b *budget) {
 }
 
 // previewRunDecode takes text and gives back the bytes its hex or base64 of, standard or URL, padded or not, wrapped or spaced, as the gatekeeper's decodeRun does, false when its neither
+// line breaks and slashes written as JSON escapes, \n and \/, are taken out first, as the gatekeeper does
 func previewRunDecode(t string) ([]byte, bool) {
+	t = jsonWrapped.Replace(t)
 	w := strings.Map(func(r rune) rune {
 		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
 			return -1
@@ -627,6 +659,77 @@ func gunzipSize(raw []byte, limit int) int {
 // notChecked tells if why says a value was replaced because it couldnt be judged in full, not because it looked like a secret
 func notChecked(why string) bool {
 	return strings.HasPrefix(why, notJudged) || strings.HasPrefix(why, tooLarge) || strings.HasPrefix(why, tooDeep)
+}
+
+// jsonWrapped takes out the line breaks base64 is wrapped at when theyre written as JSON escapes, \n, \r and \t, and writes \/ as the slash it is, as the gatekeeper's decodeRun does
+var jsonWrapped = strings.NewReplacer(`\n`, "", `\r`, "", `\t`, "", `\/`, "/")
+
+// unescaped gives back a string with its JSON escapes, \n, \r, \t, \/, \", \\ and \uXXXX, taken out, or with percent its percent escapes, %2F and the like, true when that changed it, as the gatekeeper's unescaped does
+// base64 put in JSON text by hand, wrapped at 76 columns with \n as base64 | jq -Rs writes it or with \/ for its slashes, would be split into runs read alone, the gatekeeper reads it joined this way
+func unescaped(s string, percent bool) (string, bool) {
+	mark := `\`
+	if percent {
+		mark = "%"
+	}
+	if !strings.Contains(s, mark) {
+		return s, false
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	changed := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case !percent && c == '\\' && i+1 < len(s):
+			switch e := s[i+1]; e {
+			case 'n', 'r', 't', '/', '"', '\\':
+				switch e {
+				case 'n':
+					e = '\n'
+				case 'r':
+					e = '\r'
+				case 't':
+					e = '\t'
+				}
+				b.WriteByte(e)
+				i++
+				changed = true
+				continue
+			case 'u':
+				// invoking hex4, its defined below, a high surrogate takes the low one after it
+				if r, ok := hex4(s, i+2); ok {
+					i += 5
+					if utf16.IsSurrogate(r) {
+						if lo, ok := hex4(s, i+3); ok && s[i+1] == '\\' && s[i+2] == 'u' && utf16.DecodeRune(r, lo) != unicode.ReplacementChar {
+							r = utf16.DecodeRune(r, lo)
+							i += 6
+						}
+					}
+					b.WriteRune(r)
+					changed = true
+					continue
+				}
+			}
+		case percent && c == '%' && i+2 < len(s):
+			if v, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
+				b.WriteByte(byte(v))
+				i += 2
+				changed = true
+				continue
+			}
+		}
+		b.WriteByte(c)
+	}
+	return b.String(), changed
+}
+
+// hex4 reads the four hex digits at s[i:], as a \u escape holds them
+func hex4(s string, i int) (rune, bool) {
+	if i+4 > len(s) {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(s[i:i+4], 16, 16)
+	return rune(v), err == nil
 }
 
 // Copyright The SetDrift Authors

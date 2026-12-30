@@ -309,9 +309,20 @@ func detect(s string) string {
 }
 
 // detect is detect with what the checker has left to inflate, a manifest's strings share it
+// the string is read as it is, then with its JSON escapes taken out, so base64 wrapped with \n or holding \/ is read joined, invoking unescaped, its defined in budget.go
+// then the encoded pieces of that with its percent escapes taken out are read, as base64 percent-encoded for a URL, but not the URLs in it, which detectPercent reads encoded
 func (c *checker) detect(s string) string {
 	rule := c.detectIn(s, maxPeel)
-	// checking if the inflate budget ran out, if so the string wasnt all looked at
+	u, ok := unescaped(s, false)
+	if ok && rule == "" && c.stopped() == "" {
+		rule = c.detectIn(u, maxPeel)
+	}
+	if p, ok := unescaped(u, true); ok && rule == "" && c.stopped() == "" {
+		if c.spend(len(p)); c.read >= 0 {
+			rule = c.detectPieces(p, maxPeel)
+		}
+	}
+	// checking if a budget ran out, if so the string wasnt all looked at
 	if rule := c.stopped(); rule != "" {
 		return rule
 	}
@@ -324,9 +335,18 @@ func (c *checker) detectIn(s string, layers int) string {
 	if len(s) < 16 && !strings.Contains(s, "@") && !strings.Contains(s, "%40") {
 		return ""
 	}
+	// counting what is read, invoking spend, its defined in budget.go
+	if c.spend(len(s)); c.read < 0 {
+		return ""
+	}
 	if rule := detectPlain(s); rule != "" {
 		return rule
 	}
+	return c.detectPieces(s, layers)
+}
+
+// detectPieces is detectIn for the encoded pieces of s alone
+func (c *checker) detectPieces(s string, layers int) string {
 	// going over each encoded piece, decoding it and looking once more, at the bytes it decodes to and at what they inflate to, like a key in a ConfigMap's binaryData
 	// invoking pieces and decodings, theyre defined in budget.go
 	for _, p := range pieces(s) {

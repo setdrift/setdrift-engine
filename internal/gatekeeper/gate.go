@@ -303,6 +303,12 @@ func (g *Gate) submit(w http.ResponseWriter, r *http.Request) {
 	if v == nil {
 		v = g.pin(s.GetClusterFingerprint())
 	}
+	// checking if the check read all it may, if so the snapshot wasnt judged, its asked for again later and the gatekeeper doesnt lock down
+	if v != nil && v.Retry() {
+		g.Log.Warn("a snapshot's check read all it may, it wasnt forwarded and the collector sends it again later", "rule", v.Rule)
+		g.later(w)
+		return
+	}
 	if v != nil {
 		code, say, id := g.deviation(body, s.GetId(), v)
 		w.Header().Set(HeaderLockdown, id)

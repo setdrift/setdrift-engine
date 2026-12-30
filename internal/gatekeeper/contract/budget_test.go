@@ -258,19 +258,27 @@ func TestCutStreamRead(t *testing.T) {
 	}
 }
 
-// check that a check that runs past its deadline stops the snapshot as check-too-slow
-func TestCheckDeadline(t *testing.T) {
-	defer func(d time.Duration) { checkTime = d }(checkTime)
-	checkTime = time.Nanosecond
+// check that a check that reads past what it may stops the snapshot as check-too-slow, one Retry tells apart, and that the same snapshot passes with the full budget
+// whats read is counted, not timed, so the same snapshot stops at the same budget whatever the load
+func TestCheckReadBudget(t *testing.T) {
 	s := clean(func(s *snapshotv1alpha1.Snapshot) {
 		data := map[string]any{}
 		for i := range 200 {
-			data[fmt.Sprintf("k%03d", i)] = "teal"
+			data[fmt.Sprintf("k%03d", i)] = "the shop's settings, region us-east-1, owner team-shop"
 		}
 		s.Resources[0] = configMap(t, data, nil)
 	})
-	if _, v := Check(body(t, s), now); v == nil || v.Rule != ruleSlow {
-		t.Fatalf("got %v, want %s", v, ruleSlow)
+	if _, v := Check(body(t, s), now); v != nil {
+		t.Fatalf("with the full budget: %v", v)
+	}
+	defer SetCheckRead(5000)()
+	for range 3 {
+		if _, v := Check(body(t, s), now); v == nil || v.Rule != RuleSlow || !v.Retry() {
+			t.Fatalf("got %v, want %s", v, RuleSlow)
+		}
+	}
+	if v := (&Violation{Rule: "credential:aws-key"}); v.Retry() {
+		t.Error("a credential is retried")
 	}
 }
 

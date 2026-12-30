@@ -232,5 +232,28 @@ func TestGzippedWordsBounded(t *testing.T) {
 	}
 }
 
+// check that what the judging gunzips for one object is bounded by itself, not only by what the gatekeeper inflates
+// base64url of gzip holds a _ in its header, so the gatekeeper, which reads standard base64 only, never inflates it, but the judging gunzips each word, so words of 900 KiB each past 4 MiB are replaced as not checked
+func TestJudgedGzipBounded(t *testing.T) {
+	var b bytes.Buffer
+	w := gzip.NewWriter(&b)
+	_, _ = w.Write([]byte(strings.Repeat("region: us-east-1\n", (900<<10)/18)))
+	_ = w.Close()
+	word := base64.RawURLEncoding.EncodeToString(b.Bytes())
+	if !strings.Contains(word[:16], "_") {
+		t.Fatalf("the word doesnt hold a _ in its first 16 characters: %s", word[:16])
+	}
+	words := strings.TrimSpace(strings.Repeat(word+" ", 6))
+	o := configMapWith(t, map[string]any{"words": words}, nil)
+	found := false
+	for _, f := range o.Findings {
+		found = found || f.Code == "VALUE_NOT_CHECKED"
+	}
+	kept := strings.Count(manifestJSON(t, o.Object), word)
+	if !found || kept == 0 || kept > 4 {
+		t.Errorf("want 1 to 4 of the 6 words kept and the rest replaced as not checked, kept %d, not checked %v", kept, found)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0
