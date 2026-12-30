@@ -6,9 +6,7 @@ package redact_test
 import (
 	"context"
 	"fmt"
-	"math"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +14,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/internal/growth"
 	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
@@ -105,16 +104,11 @@ func TestHookPathDense(t *testing.T) {
 	// judge times judging a path of n units, the fastest of runs, the fastest is the least disturbed by the machine
 	judge := func(host, unit string, n, runs int) time.Duration {
 		v := host + strings.Repeat(unit, n)
-		best := time.Duration(math.MaxInt64)
-		// going through the runs
-		for range runs {
-			runtime.GC()
-			start := time.Now()
+		// invoking growth.PerCall for the CPU time a call takes, not the wall clock, so a loaded machine doesnt fail it, its defined in internal/growth/growth.go
+		return growth.PerCall(func() {
 			redact.CredentialKind(v)
 			redact.FieldValue("data.url", v)
-			best = min(best, time.Since(start))
-		}
-		return best
+		}, runs)
 	}
 	// the shapes, each on a hooks host and a Make host
 	var shapes [][2]string

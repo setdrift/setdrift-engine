@@ -10,6 +10,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/internal/growth"
 	"setdrift.io/setdrift-engine/pkg/resource"
 )
 
@@ -89,14 +90,16 @@ func TestManyKeysBudget(t *testing.T) {
 	}
 }
 
-// check that a 1 MB object of 4 KB keys is scanned and redacted quickly, the cap on wall time is loose, the work is bounded above
+// check that a 1 MB object of 4 KB keys is scanned and redacted quickly, the cap on CPU time is loose, the work is bounded above
 func TestMegabyteOfLongKeys(t *testing.T) {
 	const maxTook = 10 * time.Second
 	obj := manyKeys(256, 4096, "password=Hunter2Hunter2x")
-	start := time.Now()
-	Scan(obj)
-	Object(resource.New(&unstructured.Unstructured{Object: deepCopy(obj).(map[string]any)}))
-	if took := time.Since(start); took > maxTook {
+	// invoking growth.Once for the CPU time it takes, not the wall clock, so a loaded machine doesnt fail it, its defined in internal/growth/growth.go
+	took := growth.Once(func() {
+		Scan(obj)
+		Object(resource.New(&unstructured.Unstructured{Object: deepCopy(obj).(map[string]any)}))
+	})
+	if took > maxTook {
 		t.Errorf("a 1 MB object of 4 KB keys took %.2fs, the cap is %s", took.Seconds(), maxTook)
 	}
 }

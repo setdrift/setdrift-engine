@@ -5,14 +5,13 @@ package redactparity_test
 
 import (
 	"fmt"
-	"math"
 	"math/rand/v2"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"setdrift.io/setdrift-engine/internal/gatekeeper/contract"
+	"setdrift.io/setdrift-engine/internal/growth"
 	"setdrift.io/setdrift-engine/internal/testnames"
 	"setdrift.io/setdrift-engine/pkg/redact"
 )
@@ -666,15 +665,11 @@ func TestStrayHostEndLinear(t *testing.T) {
 	// judge times both detectors on a value of n bytes of unit, the fastest of runs
 	judge := func(unit string, n, runs int) time.Duration {
 		v := strings.Repeat(unit, n/len(unit))
-		best := time.Duration(math.MaxInt64)
-		for range runs {
-			runtime.GC()
-			start := time.Now()
+		// invoking growth.PerCall for the CPU time a call takes, not the wall clock, so a loaded machine doesnt fail it, its defined in internal/growth/growth.go
+		return growth.PerCall(func() {
 			redact.CredentialKind(v)
 			contract.Detect(v)
-			best = min(best, time.Since(start))
-		}
-		return best
+		}, runs)
 	}
 	// checking if its a short run or one with the race detector, if so the 8 MB values are skipped, the race detector's timings measure it, not the detectors
 	if testing.Short() || raceOn {
