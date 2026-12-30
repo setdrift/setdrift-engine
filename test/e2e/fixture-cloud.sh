@@ -143,16 +143,17 @@ fx_aws_enis() {
 }
 
 # fx_aws_delete takes an ARN or volume id of the run and deletes it, network interfaces are left to their load balancer
+# each delete is retried on a transient error, and once on a cut by its deadline, since deleting again is safe
 fx_aws_delete() {
   local id=$1
   say "deleting $id"
   case $id in
-    arn:*:loadbalancer/app/* | arn:*:loadbalancer/net/*) fx_aws elbv2 delete-load-balancer --load-balancer-arn "$id" ;;
-    arn:*:elasticloadbalancing:*:loadbalancer/*) fx_aws elb delete-load-balancer --load-balancer-name "${id##*/}" ;;
-    arn:*:targetgroup/*) fx_aws elbv2 delete-target-group --target-group-arn "$id" ;;
-    arn:*:security-group/*) fx_aws ec2 delete-security-group --group-id "${id##*/}" ;;
-    arn:*:volume/* | vol-*) fx_aws ec2 delete-volume --volume-id "${id##*/}" ;;
-    arn:*:snapshot/*) fx_aws ec2 delete-snapshot --snapshot-id "${id##*/}" ;;
+    arn:*:loadbalancer/app/* | arn:*:loadbalancer/net/*) retry aws 300 -- fx_aws elbv2 delete-load-balancer --load-balancer-arn "$id" ;;
+    arn:*:elasticloadbalancing:*:loadbalancer/*) retry aws 300 -- fx_aws elb delete-load-balancer --load-balancer-name "${id##*/}" ;;
+    arn:*:targetgroup/*) retry aws 300 -- fx_aws elbv2 delete-target-group --target-group-arn "$id" ;;
+    arn:*:security-group/*) retry aws 300 -- fx_aws ec2 delete-security-group --group-id "${id##*/}" ;;
+    arn:*:volume/* | vol-*) retry aws 300 -- fx_aws ec2 delete-volume --volume-id "${id##*/}" ;;
+    arn:*:snapshot/*) retry aws 300 -- fx_aws ec2 delete-snapshot --snapshot-id "${id##*/}" ;;
     *) return 0 ;;
   esac
 }

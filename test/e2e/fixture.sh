@@ -64,6 +64,8 @@ E2E_PROBE_NS=$(fx_prefix)probe
 source "$here/fixture-$cloud.sh"
 
 e2e_studio_only "a fixture run on $cloud" || exit 1
+# every cloud call of the run has a deadline, so a host that cant give one stops here, before anything is made
+e2e_deadline_ready || exit 1
 e2e_lock "testcluster-$cloud-fixture"
 e2e_stay_awake
 e2e_keep_dir "fixture-$cloud"

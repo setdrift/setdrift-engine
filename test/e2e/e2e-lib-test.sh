@@ -240,6 +240,8 @@ kubectl() {
   [[ -n ${FAKE_CRD_FAIL:-} && " $* " == *" get "*" $FAKE_CRD_FAIL "* ]] && return 1
   local crd
   for crd in ${FAKE_CRDS:-}; do [[ " $* " == *" get crd $crd "* || " $* " == *" get csidriver $crd "* ]] && echo "x/$crd"; done
+  # the list of every CSIDriver, which the pick names when it finds neither EBS one
+  if [[ " $* " == *" get csidriver -o name "* ]]; then for crd in ${FAKE_CSIDRIVERS:-}; do echo "csidriver.storage.k8s.io/$crd"; done; fi
   return 0
 }
 expect "a cluster with the AWS Load Balancer Controller and no Auto Mode gets its class" \
@@ -256,6 +258,13 @@ expect "a cluster with the EBS CSI driver's CSIDriver gets its provisioner" test
 expect "a cluster with Auto Mode's CSIDriver gets Auto Mode's provisioner" test "$(FAKE_CRDS=ebs.csi.eks.amazonaws.com e2e_eks_ebs_provisioner shop)" = ebs.csi.eks.amazonaws.com
 ebs_none() { ! FAKE_CRDS=nodeclasses.eks.amazonaws.com e2e_eks_ebs_provisioner shop >/dev/null 2>&1; }
 expect "a cluster with neither CSIDriver fails the pick, even with Auto Mode's NodeClass CRD, it never falls back" ebs_none
+ebs_none_says() {
+  local out
+  out=$(FAKE_CRDS=nodeclasses.eks.amazonaws.com FAKE_CSIDRIVERS="efs.csi.aws.com secrets-store.csi.k8s.io" e2e_eks_ebs_provisioner shop 2>&1 >/dev/null) || true
+  grep -q "the CSIDrivers it has are: efs.csi.aws.com secrets-store.csi.k8s.io" <<<"$out" &&
+    grep -q "a per-run EKS Auto Mode cluster may not show ebs.csi.eks.amazonaws.com as a CSIDriver object" <<<"$out"
+}
+expect "with neither, the pick names the CSIDrivers it found and says an Auto Mode cluster may not show its own" ebs_none_says
 ebs_both() { ! FAKE_CRDS="ebs.csi.aws.com ebs.csi.eks.amazonaws.com" e2e_eks_ebs_provisioner shop >/dev/null 2>&1; }
 expect "a cluster with both CSIDrivers fails the pick" ebs_both
 ebs_csi_unread() { ! FAKE_CRDS=ebs.csi.eks.amazonaws.com FAKE_CRD_FAIL=ebs.csi.aws.com e2e_eks_ebs_provisioner shop >/dev/null 2>&1; }
@@ -334,23 +343,69 @@ fx_list_cut() {
 expect "a hung gcloud list of the fixture sweep is cut by its deadline" fx_list_cut gcloud fx_gcp_found "$scratch/rec"
 expect "a hung az resource list of the fixture inventory is cut by its deadline" fx_list_cut az fx_azure_inventory
 
+# a call the deadline cut is retried once with a fresh deadline, never more, a delete being safe to run again
+# cutter counts its tries in scratch/cuts and says what e2e_deadline says on a cut, succeeding on try FAKE_CUT_OK when set
+cutter() {
+  local n
+  n=$(( $(cat "$scratch/cuts" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" >"$scratch/cuts"
+  [[ $n == "${FAKE_CUT_OK:-}" ]] && return 0
+  echo "FAILED: gcloud took over 2s and was stopped: gcloud compute disks delete" >&2
+  return 124
+}
+cut_twice() { rm -f "$scratch/cuts"; ! retry "$1" 300 -- cutter 2>/dev/null && test "$(cat "$scratch/cuts")" = 2; }
+expect "a gcloud call cut twice is tried twice, then fails" cut_twice gcloud
+expect "an aws call cut twice is tried twice, then fails" cut_twice aws
+cut_then_ok() { rm -f "$scratch/cuts"; FAKE_CUT_OK=2 retry gcloud 300 -- cutter 2>/dev/null && test "$(cat "$scratch/cuts")" = 2; }
+expect "a call cut once and then answered passes" cut_then_ok
+# the fixture sweep's aws delete, hung, is cut, tried once more and fails, so the leftover stays for the end check to fail loudly
+printf '#!/usr/bin/env bash\necho x >>"$FAKE_CALLS"\nsleep 300\n' >"$scratch/bin/countcloud"
+chmod +x "$scratch/bin/countcloud"
+aws_delete_retried_once() {
+  local rc=0
+  rm -f "$scratch/aws.calls"
+  (
+    source "$here/fixture-cloud.sh"
+    fx_region=us-east-2 fx_profile=""
+    ln -sf "$scratch/bin/countcloud" "$scratch/bin/aws"
+    PATH="$scratch/bin:$PATH" FAKE_CALLS="$scratch/aws.calls" E2E_CLI_DEADLINE=2 fx_aws_delete vol-0run >/dev/null 2>&1
+  ) || rc=$?
+  rm -f "$scratch/bin/aws"
+  ((rc != 0)) && test "$(wc -l <"$scratch/aws.calls" | tr -d ' ')" = 2
+}
+expect "a hung aws delete of the sweep is cut, tried once more, and fails" aws_delete_retried_once
+# a run checks for a deadline tool before it makes anything
+expect "with timeout installed the deadline check passes" e2e_deadline_ready
+no_deadline_tool() { ! PATH=/nonexistent "$BASH" -c 'source "$1"; e2e_deadline_ready' _ "$here/e2e-lib.sh" 2>/dev/null; }
+expect "without timeout or gtimeout the deadline check fails" no_deadline_tool
+
 # the watchdog, past its limit, stops a run hung on a cloud call, and its cleanup still sweeps, then downs
+# caffeinate stands in for the Mac's, living while the run it watches does, so a watchdog that stops it is seen
+printf '#!/usr/bin/env bash\nwhile (($#)); do [[ $1 == -w ]] && w=$2; shift; done\nwhile kill -0 "$w" 2>/dev/null; do sleep 1; done\n' >"$scratch/bin/caffeinate"
+chmod +x "$scratch/bin/caffeinate"
 cat >"$scratch/run.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 source "$1"
 say() { printf '%s\n' "$*" >&2; }
 log=$2
+# kill logs what it signals, the watchdog inherits it, so its order and what it spares are seen
+kill() { echo "$*" >>"$log.kills"; command kill "$@"; }
 cleanup() {
   local rc=$?
   rc=$(e2e_rc "$rc")
   e2e_cleanup_begins
   echo swept >>"$log"
+  # the stand-in caffeinate still keeping the Mac awake at the cleanup's end
+  if command kill -0 "$e2e_awake_pid" 2>/dev/null; then echo awake >>"$log"; fi
   echo down >>"$log"
   exit "$rc"
 }
+e2e_stay_awake
+echo "$$ ${e2e_awake_pid:-}" >"$log.pids"
 e2e_traps cleanup
 e2e_watchdog "${3:-2}"
+echo "$e2e_watchdog_pid" >>"$log.pids"
 # a hung call whose failure the run goes past, so only the watchdog's signal to the run itself ends it
 out=$(stubborncloud) || true
 echo "not cut: $out" >>"$log"
@@ -358,11 +413,24 @@ e2e_done=1
 SH
 watchdog_cuts() {
   local start rc=0
+  rm -f "$scratch/wd.log" "$scratch/wd.log.kills"
   start=$(date +%s)
-  PATH="$scratch/bin:$PATH" E2E_KILL_GRACE=2 bash "$scratch/run.sh" "$here/e2e-lib.sh" "$scratch/wd.log" 2 2>/dev/null || rc=$?
-  ((rc != 0 && $(date +%s) - start < 20)) && test "$(cat "$scratch/wd.log")" = "$(printf 'swept\ndown')"
+  PATH="$scratch/bin:$PATH" E2E_KILL_GRACE=2 "$BASH" "$scratch/run.sh" "$here/e2e-lib.sh" "$scratch/wd.log" 2 2>/dev/null || rc=$?
+  ((rc != 0 && $(date +%s) - start < 20)) && test "$(cat "$scratch/wd.log")" = "$(printf 'swept\nawake\ndown')"
 }
-expect "past its limit the watchdog stops a hung run, which fails, and its cleanup sweeps then downs" watchdog_cuts
+expect "past its limit the watchdog stops a hung run, which fails, its cleanup sweeps then downs, and the Mac stays awake through it" watchdog_cuts
+# the watchdog signals the run before anything under it, and never signals itself or the stay-awake
+# its last line is the cleanup stopping the watchdog, which is how a watchdog ends
+watchdog_order() {
+  local main awake dog
+  read -r main awake <"$scratch/wd.log.pids"
+  dog=$(sed -n 2p "$scratch/wd.log.pids")
+  test "$(head -1 "$scratch/wd.log.kills")" = "-TERM $main" &&
+    test "$(tail -1 "$scratch/wd.log.kills")" = "-TERM $dog" &&
+    ! grep -qE -- "-(TERM|KILL) ($awake|$dog)$" <<<"$(sed '$d' "$scratch/wd.log.kills")" &&
+    ! grep -qE -- "-(TERM|KILL) $awake$" "$scratch/wd.log.kills"
+}
+expect "the watchdog signals the run first, and spares itself and the stay-awake" watchdog_order
 cat >"$scratch/ok.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -371,16 +439,62 @@ say() { printf '%s\n' "$*" >&2; }
 log=$2
 cleanup() { local rc=$?; rc=$(e2e_rc "$rc"); e2e_cleanup_begins; echo "cleaned $rc" >>"$log"; sleep 4 && echo "after $rc" >>"$log"; exit "$rc"; }
 e2e_traps cleanup
-e2e_watchdog 2
+e2e_watchdog "${3:-2}"
 e2e_done=1
 SH
 watchdog_spares_cleanup() {
   local rc=0
+  rm -f "$scratch/ok.log"
   # a cleanup's processes ignore TERM, as e2e_cleanup_begins does, so a watchdog left going would KILL its sleep past a grace of 1
-  E2E_KILL_GRACE=1 bash "$scratch/ok.sh" "$here/e2e-lib.sh" "$scratch/ok.log" 2>/dev/null || rc=$?
+  E2E_KILL_GRACE=1 "$BASH" "$scratch/ok.sh" "$here/e2e-lib.sh" "$scratch/ok.log" 2>/dev/null || rc=$?
   ((rc == 0)) && test "$(cat "$scratch/ok.log")" = "$(printf 'cleaned 0\nafter 0')"
 }
 expect "a run that ends in time passes, and the watchdog never cuts its cleanup" watchdog_spares_cleanup
+# the watchdog the cleanup stops leaves no sleep of its own behind
+no_orphan_sleep() {
+  E2E_KILL_GRACE=1 "$BASH" "$scratch/ok.sh" "$here/e2e-lib.sh" "$scratch/orphan.log" 4321 2>/dev/null || return 1
+  sleep 1
+  ! pgrep -f "^sleep 4321$" >/dev/null
+}
+expect "the stopped watchdog leaves no sleep behind" no_orphan_sleep
+# e2e_tree spares the ids it is given, one or several
+tree_spares() {
+  local a b one two
+  sleep 30 &
+  a=$!
+  sleep 30 &
+  b=$!
+  one=$(e2e_tree $$ "$a")
+  two=$(e2e_tree $$ "$a $b")
+  command kill "$a" "$b" 2>/dev/null
+  grep -qx "$b" <<<"$one" && ! grep -qx "$a" <<<"$one" && ! grep -qxE "$a|$b" <<<"$two"
+}
+expect "e2e_tree spares the ids it is given" tree_spares
+# a TERM in the first lines of a cleanup, before it ignores signals itself, never skips it, on this bash and on /bin/bash, 3.2 on macOS
+cat >"$scratch/race.sh" <<'SH'
+source "$1"
+say() { :; }
+log=$2
+cleanup() { local rc=$?; rc=$(sleep 2; e2e_rc "$rc"); e2e_cleanup_begins; echo "ran $rc" >>"$log"; exit "$rc"; }
+e2e_traps cleanup
+e2e_done=1
+exit "${3:-0}"
+SH
+term_race() {
+  local bin=$1 want=$2 p rc=0
+  rm -f "$scratch/race.log"
+  "$bin" "$scratch/race.sh" "$here/e2e-lib.sh" "$scratch/race.log" "$want" &
+  p=$!
+  sleep 0.5
+  command kill -TERM "$p"
+  wait "$p" || rc=$?
+  ((rc == want)) && test "$(cat "$scratch/race.log" 2>/dev/null)" = "ran $want"
+}
+for b in "$BASH" /bin/bash; do
+  [[ -x $b ]] || continue
+  expect "a TERM in a cleanup's first lines doesnt skip it, on $b" term_race "$b" 0
+  expect "the cleanup still gets the run's status, on $b" term_race "$b" 3
+done
 unset -f kubectl
 
 if ((fails > 0)); then

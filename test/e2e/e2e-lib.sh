@@ -32,6 +32,10 @@ e2e_transient_helm="$e2e_transient_kube|failed to fetch|failed to download|could
 e2e_transient_az='\(429\)|TooManyRequests|Too Many Requests|InternalServerError|ServiceUnavailable|GatewayTimeout|BadGateway|AnotherOperationInProgress|OperationNotAllowed.*in progress|PrincipalNotFound|does not exist in the directory|No subscriptions found|RetryableError|Connection aborted|Connection reset|timed out|Max retries exceeded|RemoteDisconnected'
 e2e_transient_gcloud='concurrent policy changes|operation .* (is )?(currently|already) (running|in progress)|already an operation|FAILED_PRECONDITION|code=429|\[429\]|Error 429|code=503|\[503\]|Error 503|UNAVAILABLE|Internal error|try again|Connection reset|timed out'
 e2e_transient_aws='Throttling|RequestLimitExceeded|TooManyRequests|ServiceUnavailable|InternalError|InternalFailure|Could not connect to the endpoint|Read timeout|Connection was closed'
+# e2e_cut is what e2e_deadline says when its limit cut a call, a cut is retried once with a fresh deadline, never more, see retry
+e2e_cut='took over [0-9]+s and was stopped'
+e2e_transient_gcloud="$e2e_transient_gcloud|$e2e_cut"
+e2e_transient_aws="$e2e_transient_aws|$e2e_cut"
 # a download of a pinned input, curl's 5xx, 429 and 408 answers and its network errors by exit code, and helm pull's, never a 404 or a bad digest
 e2e_transient_fetch='returned error: (5[0-9][0-9]|429|408)|curl: \((5|6|7|16|18|28|35|52|55|56|92)\)|failed to fetch|failed to download|could not download|5[0-9][0-9] [A-Z][a-z]+|TLS handshake timeout|connection reset|connection refused|i/o timeout|no such host|unexpected EOF|Client\.Timeout exceeded'
 
@@ -70,7 +74,7 @@ e2e_reads_stdin() {
 # stdin is kept in a file first, so a retried kubectl apply -f - gets its input again
 # only short calls go through it, never an outer wait like helm --wait or kubectl wait, which would retry for their whole timeout
 retry() {
-  local cls=$1 limit=$2 pattern end attempt=0 pause=${E2E_RETRY_FIRST_PAUSE:-5} rc err input=""
+  local cls=$1 limit=$2 pattern end attempt=0 pause=${E2E_RETRY_FIRST_PAUSE:-5} rc err input="" cuts=0
   shift 2
   [[ ${1:-} == -- ]] && shift
   case $cls in
@@ -103,6 +107,16 @@ retry() {
       cat "$err" >&2
       rm -f "$err" ${input:+"$input"}
       return 0
+    fi
+    # checking if the deadline cut it, if so it gets one more try, and a second cut fails
+    if grep -qE "$e2e_cut" "$err"; then
+      cuts=$((cuts + 1))
+      if ((cuts > 1)); then
+        cat "$err" >&2
+        say "cut by its deadline again, not retried: $(printf '%s ' "$@" | cut -c1-80)"
+        rm -f "$err" ${input:+"$input"}
+        return "$rc"
+      fi
     fi
     # checking if the error is one no retry fixes, or isnt transient for the class, or the deadline would pass, if so it fails now
     if grep -qiE "$e2e_fatal" "$err" || ! grep -qE "$pattern" "$err" || (( $(date +%s) + pause > end )); then
@@ -248,8 +262,12 @@ e2e_unlock() {
 }
 
 # e2e_stay_awake keeps the Mac awake while the run lives, since traps dont run while it sleeps and a cluster bills on
+# its process id is e2e_awake_pid, which the watchdog spares, so the Mac stays awake through the cleanup
 e2e_stay_awake() {
-  command -v caffeinate >/dev/null && { caffeinate -dims -w $$ & } 2>/dev/null
+  if command -v caffeinate >/dev/null; then
+    caffeinate -dims -w $$ 2>/dev/null &
+    e2e_awake_pid=$!
+  fi
   return 0
 }
 
@@ -257,8 +275,11 @@ e2e_stay_awake() {
 # the cleanup reads e2e_signal, so ctrl-c skips the 15-minute minimum and goes straight to deleting
 e2e_traps() {
   e2e_signal=""
+  # the EXIT trap ignores INT and TERM first, so a signal in the cleanup's first lines cant end the run with no cleanup,
+  # and hands the cleanup the status the run exited with, which local rc=$? reads
   # shellcheck disable=SC2064
-  trap "$1" EXIT
+  # the if keeps set -e from ending the trap on a failed status, and in either branch the cleanup starts with that status as its $?
+  trap "e2e_exit_rc=\$?; trap '' INT TERM; if (exit \$e2e_exit_rc); then $1; else $1; fi" EXIT
   trap 'e2e_signal=INT; exit 130' INT
   trap 'e2e_signal=TERM; exit 143' TERM
 }
@@ -307,14 +328,18 @@ e2e_eks_nlb_class() {
 # sd-aws-fixture-eks, runs ebs.csi.aws.com, it never guesses, so it fails when a CSIDriver cant be read, when the cluster has neither,
 # and when it has both, since then which one serves the run's nodes cant be told
 e2e_eks_ebs_provisioner() {
-  local d out found=()
+  local d out all found=()
   for d in ebs.csi.aws.com ebs.csi.eks.amazonaws.com; do
     out=$(kubectl --context "$1" --request-timeout=20s get csidriver "$d" --ignore-not-found -o name) || { say "couldn't read the CSIDriver $d of $1"; return 1; }
     [[ -z $out ]] || found+=("$d")
   done
   case ${#found[@]} in
     1) echo "${found[0]}" ;;
-    0) say "$1 has no EBS CSIDriver, neither ebs.csi.aws.com nor ebs.csi.eks.amazonaws.com, so no claim of the run would be bound"; return 1 ;;
+    0)
+      all=$(kubectl --context "$1" --request-timeout=20s get csidriver -o name 2>/dev/null | sed 's|.*/||' | tr '\n' ' ') || all=""
+      say "$1 has no EBS CSIDriver, neither ebs.csi.aws.com nor ebs.csi.eks.amazonaws.com, the CSIDrivers it has are: ${all:-none}"
+      say "a per-run EKS Auto Mode cluster may not show ebs.csi.eks.amazonaws.com as a CSIDriver object, if so the provisioner can't be read from it, so no claim of the run would be bound"
+      return 1 ;;
     *) say "$1 has both EBS CSIDrivers, so which one serves the run's nodes can't be told"; return 1 ;;
   esac
 }
@@ -342,36 +367,48 @@ e2e_deadline() {
   return "$rc"
 }
 
+# e2e_deadline_ready fails when neither timeout nor gtimeout is installed, so a run checks it before it makes anything, see e2e_deadline
+e2e_deadline_ready() {
+  command -v timeout >/dev/null || command -v gtimeout >/dev/null || {
+    say "neither timeout nor gtimeout is installed, so the run's cloud calls can't be given a deadline, install coreutils first"
+    return 1
+  }
+}
+
 # e2e_watchdog takes a number of seconds and, past it, ends the run the way a ctrl-c would, so its cleanup trap still runs the sweep and the down
 # it stops what the run is waiting on first, every process under the script, since bash runs a trap only once the command it waits on ends
-# e2e_cleanup_begins stops the watchdog, so it never cuts a cleanup
+# e2e_cleanup_begins stops the watchdog, so it never cuts a cleanup, and the watchdog stops its own sleep with it, so nothing of it is left
+# it spares itself and e2e_awake_pid, see e2e_stay_awake, which a run starts first, so the Mac stays awake through the cleanup
 e2e_watchdog() {
   local main=$$
   (
-    trap 'exit 0' TERM
+    s=""
+    trap 'kill "$s" 2>/dev/null; exit 0' TERM
     sleep "$1" &
-    wait $!
+    s=$!
+    wait "$s"
     say "FAILED: the run passed its limit of $1s, stopping it, its cleanup still runs"
+    # the run first, so it goes to its cleanup the moment what it waits on ends, never to its next step
     kill -TERM "$main" 2>/dev/null
     # the watchdog's own process id, which bash 3.2, which macOS ships, has no BASHPID for
-    e2e_kill_tree "$main" "$(exec sh -c 'echo "$PPID"')"
+    e2e_kill_tree "$main" "$(exec sh -c 'echo "$PPID"') ${e2e_awake_pid:-}"
   ) &
   e2e_watchdog_pid=$!
 }
 
-# e2e_tree takes a process id and the id of a process to spare, and prints the ids of every process under the first, deepest first,
-# but the spared one and its own
+# e2e_tree takes a process id and the ids of the processes to spare, separated by spaces, and prints the ids of every process under the first,
+# deepest first, but the spared ones and their own
 e2e_tree() {
   local c
   for c in $(pgrep -P "$1"); do
-    [[ $c == "$2" ]] && continue
+    [[ " $2 " == *" $c "* ]] && continue
     e2e_tree "$c" "$2"
     echo "$c"
   done
   return 0
 }
 
-# e2e_kill_tree takes a process id and the id of a process to spare, and stops every process under the first, see e2e_tree,
+# e2e_kill_tree takes a process id and the ids of the processes to spare, and stops every process under the first, see e2e_tree,
 # with TERM, then E2E_KILL_GRACE seconds later, 10 by default, with KILL for any still going, like a shell script that defers TERM
 e2e_kill_tree() {
   local pids p
