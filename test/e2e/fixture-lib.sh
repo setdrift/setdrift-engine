@@ -92,6 +92,8 @@ fx_gate() {
 }
 
 # fx_render takes a manifest file, - for stdin, and prints it as this run applies it: the fixtures' namespaces renamed and every object labeled
+# a fixture's default StorageClass is the owner's, so a StorageClass that would be a default is refused, nothing of the file printed,
+# and with FX_STORAGE_CLASS set, a claim or StatefulSet claim template that names no class names that one, the run's own, see fx_eks_storage
 # off a fixture run it prints the file as it is
 fx_render() {
   if [[ -z ${E2E_FIXTURE_RUN:-} ]]; then
@@ -103,9 +105,10 @@ fx_render() {
   # kubectl prints the objects as a stream of JSON objects, which are split here into YAML documents, one per object, in their order
   perl -pe 'BEGIN { $r = shift } s/(?<![A-Za-z0-9-])sd-(apps|ssa|imperative|flux|argo|helm|identity)(?![A-Za-z0-9-])/sd-e2e-$r-$1/g' "$E2E_FIXTURE_RUN" "$1" |
     KUBECONFIG=/dev/null kubectl label --local -f - -o json "$fx_label=$E2E_FIXTURE_RUN" --overwrite |
-    python3 -I -c '
-import json, sys
+    FX_STORAGE_CLASS=${FX_STORAGE_CLASS:-} python3 -I -c '
+import json, os, sys
 text, dec, i = sys.stdin.read(), json.JSONDecoder(), 0
+sc, out = os.environ.get("FX_STORAGE_CLASS", ""), []
 while True:
     while i < len(text) and text[i].isspace():
         i += 1
@@ -113,9 +116,36 @@ while True:
         break
     obj, i = dec.raw_decode(text, i)
     for o in obj.get("items", [obj]) if obj.get("kind") == "List" else [obj]:
-        print("---")
-        print(json.dumps(o))
+        ann = (o.get("metadata") or {}).get("annotations") or {}
+        if o.get("kind") == "StorageClass" and any(ann.get(k) == "true" for k in ("storageclass.kubernetes.io/is-default-class", "storageclass.beta.kubernetes.io/is-default-class")):
+            sys.exit("REFUSED: the StorageClass %s would be a default class of the fixture, which is the owner\x27s" % o["metadata"].get("name"))
+        if sc:
+            spec = o.get("spec") or {}
+            if o.get("kind") == "PersistentVolumeClaim":
+                spec.setdefault("storageClassName", sc)
+            elif o.get("kind") == "StatefulSet":
+                for t in spec.get("volumeClaimTemplates") or []:
+                    t.setdefault("spec", {}).setdefault("storageClassName", sc)
+        out.append(o)
+for o in out:
+    print("---")
+    print(json.dumps(o))
 '
+}
+
+# fx_storage_class prints the name of the run's own StorageClass on EKS, which no other run or the fixture has
+fx_storage_class() { echo "$(fx_prefix)gp3"; }
+
+# fx_eks_storage takes the EKS storage fixture file and a provisioner, see e2e_eks_ebs_provisioner, and prints it as a fixture run applies it
+# the run's StorageClass is named for the run, never a default, so the fixture's default class, or its lack of one, stays as it was,
+# and the run's claims name it through FX_STORAGE_CLASS, it carries the run's label, so the record and the cleanup take it with the run
+fx_eks_storage() {
+  local out
+  fx_check_run || return 1
+  out=$(KUBECONFIG=/dev/null kubectl label --local -f "$1" -o json "$fx_label=$E2E_FIXTURE_RUN" --overwrite) || return 1
+  jq -c --arg n "$(fx_storage_class)" --arg p "$2" '(if .kind == "List" then .items[] else . end) | select(.kind == "StorageClass")
+    | .metadata.name = $n | .provisioner = $p
+    | .metadata.annotations = ((.metadata.annotations // {}) | del(.["storageclass.kubernetes.io/is-default-class"], .["storageclass.beta.kubernetes.io/is-default-class"]))' <<<"$out"
 }
 
 # fx_foreign takes a rendered manifest file and kubectl flags, like -n argocd, and prints each object in it that exists without this run's label

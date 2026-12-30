@@ -116,6 +116,40 @@ expect "fx_render labels every object with the run" test "$(jq -r '.metadata.lab
 expect "fx_render prints the file as it is off a fixture run" sh_eval 'diff <(E2E_FIXTURE_RUN= fx_render "$1") "$1" >/dev/null' _ "$tmp/m.yaml"
 expect "fx_render refuses an odd run id" sh_eval '! E2E_FIXTURE_RUN="x y" fx_render "$1" >/dev/null 2>&1' _ "$tmp/m.yaml"
 
+# the EKS storage class of a fixture run: named for the run, the provisioner the cluster runs, never a default, and named by the run's claims
+sc=$(fx_eks_storage "$here/fixtures/05-storage-eks.yaml" ebs.csi.aws.com)
+expect "the run's StorageClass is named for the run, with the provisioner given, labeled, and not a default" \
+  test "$(jq -r '[.kind, .metadata.name, .provisioner, .metadata.labels["setdrift.io/e2e-run"], (.metadata.annotations | has("storageclass.kubernetes.io/is-default-class"))] | join(" ")' <<<"$sc")" \
+    = "StorageClass ${p}gp3 ebs.csi.aws.com 0101abcd false"
+expect "the run's StorageClass renders as it is" sh_eval 'fx_render - <<<"$1" | grep -q "\"name\": \"${p}gp3\""' _ "$sc"
+expect "a fixture run refuses a default StorageClass, like the storage fixture as it is, and prints nothing of it" \
+  sh_eval 'out=$(fx_render "$1" 2>&1); rc=$?; ((rc != 0)) && grep -q "REFUSED: the StorageClass gp3 would be a default class" <<<"$out" && ! grep -q "\"kind\"" <<<"$out"' _ "$here/fixtures/05-storage-eks.yaml"
+expect "a fixture run refuses a StorageClass with the beta default annotation too" \
+  sh_eval '! fx_render - >/dev/null 2>&1 <<<"{\"apiVersion\": \"storage.k8s.io/v1\", \"kind\": \"StorageClass\", \"metadata\": {\"name\": \"x\", \"annotations\": {\"storageclass.beta.kubernetes.io/is-default-class\": \"true\"}}, \"provisioner\": \"p\"}"'
+claims=$(FX_STORAGE_CLASS=${p}gp3 fx_render "$here/fixtures/20-apps.yaml" | grep -v '^---$')
+expect "with the run's class set, every claim and claim template of the apps fixture names it" \
+  test "$(jq -r 'select(.kind == "PersistentVolumeClaim") | .spec.storageClassName, (select(.kind == "StatefulSet") | .spec.volumeClaimTemplates[]?.spec.storageClassName)' <<<"$claims"; \
+    jq -r 'select(.kind == "StatefulSet") | .spec.volumeClaimTemplates[]?.spec.storageClassName' <<<"$claims" | sort -u)" = "$(printf '%s\n' "${p}gp3" "${p}gp3")"
+expect "a claim that names its class keeps it" \
+  test "$(FX_STORAGE_CLASS=${p}gp3 fx_render - <<<'{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "c", "namespace": "sd-apps"}, "spec": {"storageClassName": "managed-csi"}}' | grep -v '^---$' | jq -r '.spec.storageClassName')" = managed-csi
+expect "without the run's class, a claim names none, so AKS and GKE fixtures use the cluster's own default" \
+  test "$(fx_render "$here/fixtures/20-apps.yaml" | grep -v '^---$' | jq -r 'select(.kind == "PersistentVolumeClaim") | .spec.storageClassName // "none"')" = none
+# every cluster-scoped object a fixture run applies, on any cloud, carries the run's label, so fx_apply refuses one that isnt the run's,
+# fx_record records it and the cleanup deletes it, and none is a default StorageClass
+cluster_kinds="Namespace PriorityClass ClusterRole ClusterRoleBinding IngressClass CustomResourceDefinition StorageClass ValidatingWebhookConfiguration MutatingWebhookConfiguration"
+all_cluster_scoped_run() {
+  local f out
+  for f in "$here"/fixtures/*.yaml; do
+    if [[ $f == */05-storage-eks.yaml ]]; then out=$(fx_eks_storage "$f" ebs.csi.aws.com | fx_render -) || return 1
+    else out=$(fx_render "$f") || return 1; fi
+    grep -v '^---$' <<<"$out" | jq -e --arg k "$cluster_kinds" --arg run 0101abcd '($k | split(" ")) as $ks | select(.kind as $x | $ks | index($x))
+      | (.metadata.labels["setdrift.io/e2e-run"] // "") != $run
+        or ((.metadata.annotations // {})["storageclass.kubernetes.io/is-default-class"] == "true")' >/dev/null && { say "not the run's: $f"; return 1; }
+  done
+  return 0
+}
+expect "every cluster-scoped object of every fixture file carries the run's label, and none is a default StorageClass" all_cluster_scoped_run
+
 # applying over what isnt the run's
 echo '{"kind":"List","items":[{"kind":"ClusterRole","metadata":{"name":"sd-reader","labels":{}}}]}' >"$FAKE_DIR/existing"
 : >"$FAKE_LOG"
