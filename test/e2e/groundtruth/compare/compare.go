@@ -58,12 +58,12 @@ func Judge(c *Case, r Run, src, tgt Fact, readme string) Result {
 	s, err := JudgeSource(c, src)
 	res.Source = s
 	if err != nil {
-		return fail(res, err.Error())
+		return fail(res, Why(err))
 	}
 	t, err := Normalize(tgt)
 	res.Target = t
 	if err != nil {
-		return fail(res, "target: "+err.Error())
+		return fail(res, "target: "+Why(err))
 	}
 	// checking if the run answers a decision, if so each option must build what the case says that option builds
 	if r.Choice != "" {
@@ -120,6 +120,12 @@ func judgeLoss(c *Case, res Result, s, t map[string]string, readme string) Resul
 	return res
 }
 
+// Why takes one of the suite's errors and gives back its words, for a result's detail and gt's stderr
+// the suite imports nothing of SetDrift, redact included, so this is its one place an error turns into text, over facts read from the run's own test clusters
+func Why(err error) string {
+	return err.Error()
+}
+
 // Skip takes a case, the run (empty for the source) and why, and gives back a skipped result, which covers nothing
 func Skip(c *Case, run, why string) Result {
 	return Result{Case: c.ID, Run: run, Status: StatusSkipped, Evidence: c.Expect.Evidence, Detail: why}
@@ -131,7 +137,7 @@ func SourceOnly(c *Case, src Fact, export string) Result {
 	s, err := JudgeSource(c, src)
 	res.Source = s
 	if err != nil {
-		return fail(res, err.Error())
+		return fail(res, Why(err))
 	}
 	if c.Export != nil {
 		for _, k := range c.Export.Contains {

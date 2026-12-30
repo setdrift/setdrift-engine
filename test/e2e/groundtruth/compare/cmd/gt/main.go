@@ -69,7 +69,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "gt:", err)
+		fmt.Fprintln(stderr, "gt:", compare.Why(err))
 		return 1
 	}
 	return 0

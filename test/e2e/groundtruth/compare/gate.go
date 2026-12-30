@@ -136,7 +136,7 @@ func Gate(in GateInput) []string {
 		}
 		for _, e := range w.Evidence {
 			if err := CheckEvidence(e, in.Now); err != nil {
-				out = append(out, by+": "+err.Error())
+				out = append(out, by+": "+Why(err))
 				continue
 			}
 			if d := EvidenceDate(e); !d.IsZero() && in.Now.Sub(d) > WaiverMaxAge {
@@ -260,7 +260,7 @@ func gateRows(cases []*Case) []string {
 	for _, r := range Rows {
 		for _, e := range r.Evidence {
 			if err := CheckEvidence(e, time.Now()); err != nil {
-				out = append(out, fmt.Sprintf("row %s %s %s=%s: %v", r.Probe, r.Cloud, r.Field, r.Meaning, err))
+				out = append(out, fmt.Sprintf("row %s %s %s=%s: %v", r.Probe, r.Cloud, r.Field, r.Meaning, Why(err)))
 			}
 		}
 		if len(r.Evidence) == 0 {

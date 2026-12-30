@@ -112,6 +112,9 @@ var allowed = map[string]allow{
 	"pkg/collect/kbuild/offline.go noGitFound: Error() of an error":                                                                                           {1, "searched for fixed words, TestOfflineNoGit"},
 	"pkg/verify/dryrun.go explainApplyError: Error() of an error":                                                                                             {1, "searched for fixed words, the answer is fixed, TestExplainApplyErrorTakesNoText"},
 
+	// the ground-truth suite, test code that never ships, whose oracle may not import redact, TestOracleImportsNothingOfSetDrift
+	"test/e2e/groundtruth/compare/compare.go Why: Error() of an error": {1, "the suite's words about its own test clusters, TestOracleImportsNothingOfSetDrift keeps redact out"},
+
 	// the URL hideRequestURL takes out, and the host a lookup failed for
 	"cmd/setdrift/kubeconfig.go hideRequestURL: the field URL of net/url.Error":     {2, "taken out of the words, TestScrubReviewForms"},
 	"cmd/setdrift/kubeconfig.go explainUnreachable: the field Name of net.DNSError": {1, "the host looked up, kept by design"},

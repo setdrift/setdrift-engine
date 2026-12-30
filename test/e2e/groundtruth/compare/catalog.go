@@ -65,7 +65,7 @@ func CatalogCompare(c Claims, a Answers) []Result {
 		got, err := instanceShape(ic.Cloud, a.Instances[ic.Cloud+"/"+ic.Name])
 		r.Target = got
 		if err != nil {
-			out = append(out, fail(r, err.Error()))
+			out = append(out, fail(r, Why(err)))
 			continue
 		}
 		if d := shapeDiffer(ic, got); d != "" {

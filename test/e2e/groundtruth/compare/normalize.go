@@ -113,7 +113,7 @@ func mean(table, cloud, field, raw string) (string, error) {
 func must(table, cloud, field, raw string) string {
 	m, err := mean(table, cloud, field, raw)
 	if err != nil {
-		panic(err)
+		panic(fmt.Sprintf("no row maps %s %s %s %q", table, cloud, field, raw))
 	}
 	return m
 }
