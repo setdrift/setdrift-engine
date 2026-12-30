@@ -82,6 +82,17 @@ type Clients struct {
 	EC2 EC2
 }
 
+// reads are the IAM actions of every call Collect can make, one per method of the EKS, IAM and EC2 interfaces, docs/cli/permissions/aws.md documents exactly these
+var reads = []string{
+	"ec2:DescribeSubnets", "ec2:DescribeVolumes", "ec2:DescribeVpcs",
+	"eks:DescribeAccessEntry", "eks:DescribeAddon", "eks:DescribeCluster", "eks:DescribePodIdentityAssociation",
+	"eks:ListAccessEntries", "eks:ListAddons", "eks:ListAssociatedAccessPolicies", "eks:ListPodIdentityAssociations",
+	"iam:GetPolicy", "iam:GetPolicyVersion", "iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListRolePolicies",
+}
+
+// Reads gives back the IAM action of every call Collect can make, sorted, for the permissions docs, the cloud read's call record and their tests
+func Reads() []string { return slices.Clone(reads) }
+
 // Collect takes the AWS clients, the EKS cluster's name and region and the snapshot, reads the AWS side of the cluster into snap.Inventory.Aws, and fills in the EBS details of snap's volumes
 // it gives back an error only when the cluster cant be described or ctx is done, every other failure is recorded in the inventory's errors
 func Collect(ctx context.Context, c Clients, cluster, region string, snap *snapshotv1alpha1.Snapshot) error {

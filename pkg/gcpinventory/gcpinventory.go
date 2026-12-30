@@ -43,6 +43,24 @@ func Reads() []string {
 	return out
 }
 
+// Permission takes a URL Collect reads and gives back the IAM permission the read needs, empty for a URL Collect never reads
+// the cloud read records each call's outcome under its permission, so the record names exactly what to grant
+func Permission(u string) string {
+	host, path, _ := strings.Cut(strings.TrimPrefix(u, "https://"), "/")
+	// checking which API the URL is on, and on IAM which of its two reads it is
+	switch {
+	case host == "container.googleapis.com":
+		return readCluster
+	case host == "cloudresourcemanager.googleapis.com" && strings.HasSuffix(path, ":getIamPolicy"):
+		return readProjectPolicy
+	case host == "iam.googleapis.com" && strings.Contains(path, "/serviceAccounts/") && strings.HasSuffix(path, ":getIamPolicy"):
+		return readAccountPolicy
+	case host == "iam.googleapis.com" && (strings.HasPrefix(path, "v1/roles/") || strings.Contains(path, "/roles/")):
+		return readRole
+	}
+	return ""
+}
+
 // Cluster names the GKE cluster to read
 type Cluster struct {
 	// the project id, the location (a region or zone) and the cluster's name

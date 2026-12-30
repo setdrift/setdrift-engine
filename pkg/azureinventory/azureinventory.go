@@ -53,6 +53,25 @@ func Reads() []string {
 	return out
 }
 
+// Permission takes an ARM path or nextLink that Collect reads and gives back the Azure RBAC action the read needs, empty for a path Collect never reads
+// the cloud read records each call's outcome under its action, so the record names exactly what to grant
+func Permission(path string) string {
+	p, _, _ := strings.Cut(strings.ToLower(path), "?")
+	// going through the reads, the federated credentials first since their path is under an identity's
+	for _, r := range []read{readFederated, readRoleDefinitions, readRoleAssignments, readIdentities, readCluster} {
+		// the action names the path's provider and type, like Microsoft.ManagedIdentity/userAssignedIdentities
+		typ := strings.ToLower(strings.TrimSuffix(r.action, "/read"))
+		// checking if its the federated credentials, which sit under an identity with their own type name
+		if r == readFederated {
+			typ = "/federatedidentitycredentials"
+		}
+		if strings.Contains(p, typ) {
+			return r.action
+		}
+	}
+	return ""
+}
+
 // Cluster names the AKS cluster to read
 type Cluster struct {
 	// the subscription id, the resource group and the cluster's name, together they make its resource path
