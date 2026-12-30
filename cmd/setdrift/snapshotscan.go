@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -163,7 +164,7 @@ func (sc *scanRun) walk(dir string) {
 			sc.file(p, false)
 		default:
 			// a socket, device or pipe isnt read, as reading one could block
-			sc.skip(p, "a special file, like a pipe, socket or device")
+			sc.skip(p, specialFile)
 		}
 	}
 }
@@ -186,6 +187,8 @@ func (sc *scanRun) file(p string, named bool) {
 	case why == "":
 		sc.files++
 		sc.hits = append(sc.hits, found...)
+	case named && why == tooBig:
+		sc.errs = append(sc.errs, fmt.Errorf("%s: is %s, so it wasn't scanned, scan reads files up to 512 MiB", p, why))
 	case named:
 		sc.errs = append(sc.errs, fmt.Errorf("%s: is %s, so it wasn't scanned, scan reads manifests, snapshots and other text files", p, why))
 	default:
@@ -263,17 +266,15 @@ func scanFile(p string) ([]scanHit, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	if fi, err := os.Stat(target); err == nil && fi.Size() > seal.MaxDecompressed {
-		return nil, "over 512 MiB", nil
-	}
 	name := strings.TrimSuffix(strings.ToLower(filepath.Base(target)), ".redacted")
 	ext := filepath.Ext(name)
 	// checking if its a snapshot, a manifest, or neither
 	switch {
 	case strings.HasSuffix(name, ".pb") || strings.HasSuffix(name, ".pb.zst"):
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return nil, "", err
+		// invoking readCapped to read it once, refusing a special file and one over the cap, its defined below
+		b, why, err := readCapped(target)
+		if err != nil || why != "" {
+			return nil, why, err
 		}
 		// invoking snapshot.Parse to read the snapshot, its defined in pkg/snapshot/snapshot.go
 		// its error is left out, as the JSON decoder's text can quote a key or value
@@ -312,9 +313,10 @@ func scanFile(p string) ([]scanHit, string, error) {
 		}
 		return hits, "", nil
 	case ext == ".yaml" || ext == ".yml" || ext == ".json":
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return nil, "", err
+		// invoking readCapped to read it once, refusing a special file and one over the cap, its defined below
+		raw, why, err := readCapped(target)
+		if err != nil || why != "" {
+			return nil, why, err
 		}
 		// invoking textOf to decode UTF-16, a file thats not text is an error, as a manifest is text, its defined above
 		b, why := textOf(raw)
@@ -355,9 +357,10 @@ func scanFile(p string) ([]scanHit, string, error) {
 	if exportDoc(target) {
 		return nil, "the " + filepath.Base(target) + " export writes, its commands name secret-like keys", nil
 	}
-	raw, err := os.ReadFile(p)
-	if err != nil {
-		return nil, "", err
+	// invoking readCapped to read it once, refusing a special file and one over the cap, its defined below
+	raw, why, err := readCapped(target)
+	if err != nil || why != "" {
+		return nil, why, err
 	}
 	// invoking textOf to decode UTF-16 and tell a file thats not text, its defined above
 	b, why := textOf(raw)
@@ -366,6 +369,55 @@ func scanFile(p string) ([]scanHit, string, error) {
 	}
 	// invoking textLines to read its lines as text, its defined below
 	return textLines(p, b), "", nil
+}
+
+// scanCap is the most scan reads of one file, seal.MaxDecompressed, a variable for tests
+var scanCap int64 = seal.MaxDecompressed
+
+// tooBig is why a file over scanCap isnt scanned
+const tooBig = "over 512 MiB"
+
+// specialFile is why a pipe, socket or device isnt scanned
+const specialFile = "a special file, like a pipe, socket or device"
+
+// readCapped takes a file and reads it whole, giving back why when its not read, a special file or one over scanCap
+// the file is opened once and judged by its open handle, so a link swapped after the walk looked, like to /dev/zero, is judged as what was opened
+// its opened without blocking, so a pipe with no writer is refused rather than waited on, and the read stops past scanCap, so a file that grows while its read still cant fill the memory
+func readCapped(p string) ([]byte, string, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, "", err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, "", err
+	}
+	// checking if its not a regular file, if so its not read, as reading one could block or never end
+	if !fi.Mode().IsRegular() {
+		return nil, specialFile, nil
+	}
+	if fi.Size() > scanCap {
+		return nil, tooBig, nil
+	}
+	// invoking readUpTo to read no more than one byte past the cap, its defined below
+	b, over, err := readUpTo(f, scanCap)
+	if err != nil {
+		return nil, "", err
+	}
+	if over {
+		return nil, tooBig, nil
+	}
+	return b, "", nil
+}
+
+// readUpTo takes a reader and a cap and reads it to its end, giving back whether it held more than the cap, reading at most one byte past it
+func readUpTo(r io.Reader, max int64) ([]byte, bool, error) {
+	b, err := io.ReadAll(io.LimitReader(r, max+1))
+	if err != nil {
+		return nil, false, err
+	}
+	return b, int64(len(b)) > max, nil
 }
 
 // lineKey matches a line of a key and its value, key: value as YAML writes it or "key": value as JSON does, the key a plain name so its safe to show

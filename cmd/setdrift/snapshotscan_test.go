@@ -913,6 +913,7 @@ func TestSnapshotScanSecretNames(t *testing.T) {
 	noFake(t, "names", stdout, stderr)
 }
 
+// check that a file over 512 MiB is listed as not scanned under a directory, and is an error named on its own, saying why
 func TestSnapshotScanTooBig(t *testing.T) {
 	dir := t.TempDir()
 	big := filepath.Join(dir, "dump.json")
@@ -932,8 +933,61 @@ func TestSnapshotScanTooBig(t *testing.T) {
 	if _, stderr, err := runCmd(t, "snapshot", "scan", dir); err != nil || !strings.Contains(stderr, "dump.json (over 512 MiB)") {
 		t.Errorf("a directory: err = %v, stderr = %q", err, stderr)
 	}
-	if _, _, err := runCmd(t, "snapshot", "scan", big); err == nil || !strings.Contains(err.Error(), "dump.json: is over 512 MiB, so it wasn't scanned") {
+	if _, _, err := runCmd(t, "snapshot", "scan", big); err == nil || !strings.Contains(err.Error(), "dump.json: is over 512 MiB, so it wasn't scanned, scan reads files up to 512 MiB") {
 		t.Errorf("named: err = %v", err)
+	}
+}
+
+// endless is a reader that never ends, like a file written to faster than its read
+type endless struct{}
+
+func (endless) Read(b []byte) (int, error) {
+	for i := range b {
+		b[i] = 'a'
+	}
+	return len(b), nil
+}
+
+// check that the read stops one byte past the cap whatever the file's size said, so a file that grows while its read cant fill the memory
+func TestReadUpToGrowing(t *testing.T) {
+	// invoking readUpTo on a reader that never ends, its defined in snapshotscan.go
+	b, over, err := readUpTo(endless{}, 1<<10)
+	if err != nil || !over || len(b) != 1<<10+1 {
+		t.Errorf("got %d bytes, over %v, err %v, want the cap plus one and over", len(b), over, err)
+	}
+	b, over, err = readUpTo(strings.NewReader("kind: ConfigMap\n"), 1<<10)
+	if err != nil || over || string(b) != "kind: ConfigMap\n" {
+		t.Errorf("a small file: %q %v %v", b, over, err)
+	}
+}
+
+// check that a file past the cap once opened is refused, as readCapped judges the open handle, not the walk's look
+func TestReadCappedOverCap(t *testing.T) {
+	old := scanCap
+	scanCap = 8
+	t.Cleanup(func() { scanCap = old })
+	p := filepath.Join(t.TempDir(), "cm.yaml")
+	if err := os.WriteFile(p, []byte("kind: ConfigMap\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// invoking scanFile, its defined in snapshotscan.go
+	if _, why, err := scanFile(p); err != nil || why != tooBig {
+		t.Errorf("got %q %v, want %q", why, err, tooBig)
+	}
+}
+
+// check that a link swapped to /dev/zero after the walk looked is refused as a special file, not read without end
+func TestScanFileLinkToDevZero(t *testing.T) {
+	if _, err := os.Stat("/dev/zero"); err != nil {
+		t.Skip("no /dev/zero here")
+	}
+	link := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.Symlink("/dev/zero", link); err != nil {
+		t.Skip(err)
+	}
+	// invoking scanFile directly, as the walk would after its look at a regular file, its defined in snapshotscan.go
+	if _, why, err := scanFile(link); err != nil || why != specialFile {
+		t.Errorf("got %q %v, want %q", why, err, specialFile)
 	}
 }
 

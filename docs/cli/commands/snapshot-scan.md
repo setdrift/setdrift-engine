@@ -30,6 +30,7 @@ The command skips these, and names each one on stderr with the reason, so none i
 | A file that isn't UTF-8 or UTF-16 with a byte order mark, like a Latin-1 `.properties` | `not UTF-8 text` |
 | A file in UTF-7 with a byte order mark, which would look clean read as ASCII | `UTF-7 text` |
 | A pipe, socket or device | `a special file` |
+| A file over 512 MiB, like a database dump | `over 512 MiB` |
 | A Git checkout's `.git` directory | `a Git directory` |
 
 | Argument | Example |
