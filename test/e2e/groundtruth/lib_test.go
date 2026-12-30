@@ -215,6 +215,40 @@ func TestFindingsExport(t *testing.T) {
 	}
 }
 
+// check a sweep listing that answers JSON that isnt a list, an object or a tagging answer with no ResourceTagMappingList, fails the sweep,
+// never reads as nothing of the run left, on AWS and GCP
+func TestSweepListUnknownIsntClean(t *testing.T) {
+	fake := `#!/bin/bash
+echo "$(basename "$0") $*" >>"$FAKE_LOG"
+echo "$FAKE_ANSWER"
+`
+	run := func(t *testing.T, cloud, answer string) string {
+		bin := t.TempDir()
+		for _, n := range []string{"aws", "gcloud"} {
+			if err := os.WriteFile(filepath.Join(bin, n), []byte(fake), 0o700); err != nil { //#nosec G306 -- a fake the test runs
+				t.Fatal(err)
+			}
+		}
+		out, _, _ := runLib(t, `PATH=`+bin+`:$PATH; gt_sweep_list `+cloud+` && echo LISTED || echo FAILED-RC`,
+			"FIXTURE_GCP_PROJECT=sd-gt-test-0001", "FIXTURE_AWS_PROFILE=shop", "FAKE_ANSWER="+answer)
+		return out
+	}
+	for _, tc := range []struct{ cloud, answer string }{
+		{"aws", `{}`}, {"aws", `{"ResourceTagMappingList":null}`}, {"aws", `{"ResourceTagMappingList":{}}`},
+		{"gcp", `{}`}, {"gcp", `{"items":[]}`}, {"gcp", `null`},
+	} {
+		if out := run(t, tc.cloud, tc.answer); !strings.Contains(out, "FAILED-RC") {
+			t.Errorf("the %s listing %s read as clean:\n%s", tc.cloud, tc.answer, out)
+		}
+	}
+	// and a list that is a list, empty, reads as clean, so the check above isnt one that fails every listing
+	for cloud, answer := range map[string]string{"gcp": `[]`, "aws": `{"ResourceTagMappingList":[]}`} {
+		if out := run(t, cloud, answer); !strings.Contains(out, "LISTED") {
+			t.Errorf("an empty %s list didnt read as clean:\n%s", cloud, out)
+		}
+	}
+}
+
 // check that a listing the sweep cant read fails it, a kind it doesnt know is refused, and an Azure leftover goes to the guard,
 // which refuses it without the fixture's lock before asking Azure anything, and a refusal stops the run naming the resource
 func TestSweepRefuses(t *testing.T) {
