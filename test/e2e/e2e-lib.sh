@@ -369,6 +369,22 @@ e2e_read() {
   return 1
 }
 
+# e2e_none_left takes a pattern, empty for every line, and a command that lists what a cleanup may have left, and succeeds only when the list
+# was read and no line of it matches, it prints the lines that match and returns 1, and returns 2 when the list cant be read,
+# so a failed read, like kubectl losing the API server, never passes as nothing left
+e2e_none_left() {
+  local pattern=$1 out rc=0
+  shift
+  out=$("$@") || { say "couldn't read what is left: $(printf '%s ' "$@" | cut -c1-100)"; return 2; }
+  if [[ -n $pattern ]]; then
+    out=$(grep -E "$pattern" <<<"$out") || rc=$?
+    ((rc <= 1)) || return 2
+  fi
+  [[ -n $out ]] || return 0
+  printf '%s\n' "$out"
+  return 1
+}
+
 # e2e_deadline takes a command and runs it with a wall-clock limit of E2E_CLI_DEADLINE seconds, 120 by default, so a hung cloud call
 # can't hold the run, the command fails when the limit cuts it, and it fails before running it when neither timeout nor gtimeout is there
 # timeout runs a program in a process of its own, so a shell function, which only a test's stand-in for a cloud CLI is, runs as it is

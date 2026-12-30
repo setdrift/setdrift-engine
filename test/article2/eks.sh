@@ -211,15 +211,47 @@ stack_gone() {
   ((rc == 3))
 }
 
+# amp_workspace_gone takes a workspace id and succeeds when AMP says it no longer has it, a failed read or one still DELETING isnt gone
+amp_workspace_gone() {
+  local rc=0
+  eks_read '\(ResourceNotFoundException\)' amp describe-workspace --workspace-id "$1" >/dev/null || rc=$?
+  ((rc == 3))
+}
+
+# iam_gone takes a description and the arguments of an IAM read, and succeeds when IAM says the thing doesnt exist
+# it warns with what is left, or that it couldnt be read, and fails
+iam_gone() {
+  local what=$1 rc=0
+  shift
+  eks_read '\(NoSuchEntity\)' iam "$@" >/dev/null || rc=$?
+  case $rc in
+    3) return 0 ;;
+    0) say "WARNING: the IAM $what of $name is left: aws iam $*" ;;
+    *) say "WARNING: couldn't read the IAM $what of $name, it may be left" ;;
+  esac
+  return 1
+}
+
+# stack_settled takes a stack name and succeeds when CloudFormation no longer has it or no operation runs on it, a failed read isnt settled
+stack_settled() {
+  local status rc=0
+  status=$(eks_read "$e2e_cfn_gone" cloudformation describe-stacks --stack-name "$1" --query 'Stacks[0].StackStatus' --output text) || rc=$?
+  ((rc != 3)) || return 0
+  ((rc == 0)) && [[ $status != *_IN_PROGRESS ]]
+}
+
 # stack_retry deletes the cluster stack again when eksctl left it DELETE_FAILED, which EKS's cluster security group causes by staying in the VPC
+# it first waits out a delete still running, which an eksctl that timed out leaves, and fails on a stack in any other state, or one it cant read
 # the group is deleted only once the cluster is gone, and only the one EKS tagged with this cluster's name
 stack_retry() {
   local stack=eksctl-$name-cluster status sg groups rc=0
+  e2e_wait_until 1800 "stack $stack done deleting" stack_settled "$stack" ||
+    { say "FAILED: the stack $stack is still being deleted or cant be read, it and its VPC may be left and billing"; return 1; }
   status=$(eks_read "$e2e_cfn_gone" cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].StackStatus' --output text) || rc=$?
   ((rc != 3)) || return 0
   ((rc == 0)) || { say "FAILED: couldn't read the stack $stack, it and its VPC may be left and billing"; return 1; }
-  # checking if the stack failed to delete, if not theres nothing to retry
-  [[ $status == DELETE_FAILED ]] || return 0
+  # checking if the stack failed to delete, if not eksctl didnt delete it and theres nothing to retry
+  [[ $status == DELETE_FAILED ]] || { say "FAILED: the stack $stack is $status, not deleted, it and its VPC may be left and billing"; return 1; }
   # checking if the cluster still exists, if so its security group is still its own and stays
   rc=0
   eks_read '\(ResourceNotFoundException\)' eks describe-cluster --name "$name" >/dev/null || rc=$?
@@ -271,7 +303,7 @@ cleanup_cloud() {
   fi
   x eksctl delete cluster --name "$name" --region "$region" --wait --disable-nodegroup-eviction
   note "if the cluster stack ends DELETE_FAILED, delete the cluster security group EKS left in its VPC once the cluster is gone, then delete the stack again, polled up to 30 minutes"
-  [[ $apply == 1 ]] && { stack_retry || say "WARNING: the cluster stack of $name is left, see the sweep below"; }
+  [[ $apply == 1 ]] && { stack_retry || { say "WARNING: the cluster stack of $name is left, see the sweep below"; failed=1; }; }
   [[ -n $workspace ]] && x aws amp delete-workspace --workspace-id "$workspace"
   if [[ $apply == 1 ]]; then
     groups=$(eks_read '' logs describe-log-groups --log-group-name-prefix "/aws/containerinsights/$name/" --query 'logGroups[].logGroupName' --output text) ||
@@ -288,14 +320,38 @@ cleanup_cloud() {
     x aws iam detach-role-policy --role-name "$node_role" --policy-arn arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly
     x aws iam delete-role --role-name "$node_role"
   fi
-  note "sweep: warn about any eksctl stack, load balancer, volume or scraper of $name left"
+  note "sweep: warn about any eksctl stack, load balancer, volume, workspace, log group or IAM policy or role of $name left"
   [[ $apply == 1 ]] || return 0
-  if ! out=$(eks_read '' cloudformation list-stacks --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE DELETE_FAILED --query "StackSummaries[?starts_with(StackName, 'eksctl-$name-')].StackName" --output text); then
+  # every stack not DELETE_COMPLETE is left, one still DELETE_IN_PROGRESS included
+  if ! out=$(eks_read '' cloudformation list-stacks --query "StackSummaries[?starts_with(StackName, 'eksctl-$name-') && StackStatus != 'DELETE_COMPLETE'].[StackName, StackStatus]" --output text); then
     say "WARNING: couldn't list the stacks, eksctl stacks of $name may be left and billing"
     failed=1
   elif [[ -n $out ]]; then
-    say "WARNING: eksctl stacks of $name are left: aws cloudformation list-stacks --region $region"
+    say "WARNING: eksctl stacks of $name are left: $(tr '\t\n' '  ' <<<"$out"), aws cloudformation list-stacks --region $region"
     failed=1
+  fi
+  if [[ -n $workspace ]] && ! e2e_wait_until 600 "workspace $workspace deleted" amp_workspace_gone "$workspace"; then
+    say "WARNING: workspace $workspace isn't confirmed gone, it may be left and billing: aws amp describe-workspace --workspace-id $workspace --region $region"
+    failed=1
+  fi
+  if ! out=$(eks_read '' amp list-workspaces --alias "$name" --query 'workspaces[].workspaceId' --output text); then
+    say "WARNING: couldn't list the workspaces, a workspace of $name may be left and billing"
+    failed=1
+  elif [[ -n $out ]]; then
+    say "WARNING: workspaces of $name are left: $(tr '\t\n' '  ' <<<"$out"), aws amp list-workspaces --alias $name --region $region"
+    failed=1
+  fi
+  if ! out=$(eks_read '' logs describe-log-groups --log-group-name-prefix "/aws/containerinsights/$name/" --query 'logGroups[].logGroupName' --output text); then
+    say "WARNING: couldn't list the log groups, those under /aws/containerinsights/$name/ may be left and billing"
+    failed=1
+  elif [[ -n $out ]]; then
+    say "WARNING: log groups of $name are left: $(tr '\t\n' '  ' <<<"$out")"
+    failed=1
+  fi
+  if [[ $mode == standard ]]; then
+    iam_gone "policy $lbc_policy" get-policy --policy-arn "arn:aws:iam::$account:policy/$lbc_policy" || failed=1
+  else
+    iam_gone "role $node_role" get-role --role-name "$node_role" || failed=1
   fi
   if ! out=$(eks_read '' resourcegroupstaggingapi get-resources --tag-filters "Key=elbv2.k8s.aws/cluster,Values=$name" "Key=eks:eks-cluster-name,Values=$name" --query 'ResourceTagMappingList[].ResourceARN' --output text); then
     say "WARNING: couldn't list the tagged resources, load balancers or volumes of $name may be left and billing"

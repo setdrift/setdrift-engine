@@ -209,10 +209,10 @@ down() {
   aws lambda invoke --function-name "$fn" --cli-binary-format raw-in-base64-out \
     --payload "{\"force\":\"$cluster\"}" /dev/stdout >/dev/null
   say "Deleting $cluster; \`$0 status\` shows progress"
-  wait_gone "$cluster" || return 1
-  # the run's restore cluster, made by restore.sh, has its own stack, its volumes go once that stack is gone too
+  # the cluster's volumes go once its stack is gone, a stack that isnt still has the restore stack checked, which is separate
   local rc=0
-  claim_volumes "$cluster" || rc=1
+  if wait_gone "$cluster"; then claim_volumes "$cluster" || rc=1; else rc=1; fi
+  # the run's restore cluster, made by restore.sh, has its own stack, its volumes go once that stack is gone too
   if ! s=$(stack_status "$cluster-restore"); then
     say "WARNING: couldn't read the stack $cluster-restore, so it and its volumes may be left and billing"
     rc=1
@@ -250,7 +250,7 @@ claim_volumes() {
     for id in $ids; do
       [[ $id == None ]] && continue
       say "deleting $1's unattached claim volume $id"
-      aws ec2 delete-volume --volume-id "$id" >/dev/null || say "WARNING: deleting $id failed; the reaper retries it"
+      aws ec2 delete-volume --volume-id "$id" >/dev/null || { say "WARNING: deleting $id failed; the reaper retries it"; rc=1; }
     done
   done
   return "$rc"

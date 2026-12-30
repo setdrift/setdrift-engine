@@ -426,7 +426,7 @@ cleanup_cloud() {
     for kind in prometheusrulegroups datacollectionrules datacollectionendpoints ""; do
       query="[?tags.\"setdrift-e2e-run\" == '$run'].id"
       [[ -z $kind ]] || query="[?tags.\"setdrift-e2e-run\" == '$run' || contains(name, 'a2-$run')].id"
-      ids=$(list "$query") || { say "WARNING: couldn't list $rg"; failed=1; break; }
+      ids=$(list "$query") || { say "WARNING: couldn't list $rg"; failed=1; continue; }
       while IFS= read -r id; do
         [[ -n $id ]] || continue
         [[ -z $kind || $(lower "$id") == */$kind/* ]] || continue

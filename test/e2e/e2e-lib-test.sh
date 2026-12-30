@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tests e2e-lib.sh without a cluster or a cloud, with stand-in commands that fail on cue
-# it checks a cloud read that fails is never read as gone, in e2e_read, cluster.sh, aks.sh and gke.sh,
+# it checks a cloud read that fails is never read as gone, in e2e_read, e2e_none_left, cluster.sh, aks.sh, gke.sh, agent.sh, matrix-steps.sh and split-steps.sh,
 # retry by class, its fast fail on errors no retry fixes, its deadline, the retried download of a pinned input, stdin kept for every try, the trap order and masking
 #
 #   e2e-lib-test.sh   prints ok or FAILED for each case, and exits 1 when any failed
@@ -410,6 +410,8 @@ cat >"$scratch/bin/aws" <<'SH'
 echo "aws $*" >>"$FAKE_AWS_LOG"
 case "$*" in
   *"describe-stacks --stack-name setdrift-reaper "*) echo arn:aws:shop ;;
+  # the restore cluster's stack is gone
+  *"describe-stacks --stack-name shop-restore "*) echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id shop-restore does not exist" >&2; exit 254 ;;
   *describe-stacks*)
     case $FAKE_STACK in
       missing) echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id shop does not exist" >&2; exit 254 ;;
@@ -417,6 +419,8 @@ case "$*" in
       *) echo "$FAKE_STACK" ;;
     esac ;;
   *"sts get-caller-identity"*) echo arn:aws:iam::000000000000:user/shop ;;
+  *describe-volumes*) echo "${FAKE_VOLS:-}" ;;
+  *delete-volume*) [[ ${FAKE_DELVOL:-} != fail ]] || { echo "An error occurred (VolumeInUse): vol-1 is in use" >&2; exit 254; } ;;
 esac
 SH
 chmod +x "$scratch/bin/aws"
@@ -435,6 +439,12 @@ down_unread() { ! cluster fail down && grep -q "may be left and billing" "$scrat
 expect "cluster down fails when the stack cant be read, and says what may be left" down_unread
 up_unread() { ! cluster fail up && ! grep -qE "put-parameter|deploy" "$scratch/aws.log"; }
 expect "cluster up creates nothing when the stack cant be read" up_unread
+down_failed_restore() { ! cluster DELETE_FAILED down && grep -q "Values=shop-restore" "$scratch/aws.log"; }
+expect "cluster down fails on a stack left DELETE_FAILED, and still deletes the restore cluster's volumes" down_failed_restore
+down_volume_kept() { ! FAKE_VOLS=vol-1 FAKE_DELVOL=fail cluster missing down; }
+expect "cluster down fails when a claim volume isnt deleted" down_volume_kept
+down_volume_deleted() { FAKE_VOLS=vol-1 cluster missing down && grep -q "delete-volume --volume-id vol-1" "$scratch/aws.log"; }
+expect "cluster down deletes a claim volume and passes" down_volume_deleted
 
 # the reads of aks.sh and gke.sh that decide a wait or a delete, taken from the scripts themselves
 # take takes a script and a function name and defines that function, the sed program in a variable since bash 3.2 expands its braces inside "$(...)"
@@ -465,6 +475,59 @@ expect "a cluster whose name holds 404 isnt gone on another error" sh_not cluste
 expect "operations that cant be listed arent quiet" sh_not cluster_quiet
 unset -f az gcloud take
 unset E2E_CLI_DEADLINE
+
+# e2e_none_left, and the cleanup checks of agent.sh, matrix-steps.sh and split-steps.sh that use it, with a kubectl that fails on cue
+# FAKE_GET is what a kubectl get prints, or fail for a lost API server, every other kubectl call passes
+kubectl() {
+  case " $* " in
+    *" get "*) [[ $FAKE_GET != fail ]] || { echo "Unable to connect to the server: dial tcp: i/o timeout" >&2; return 1; }; [[ -z $FAKE_GET ]] || printf '%s\n' "$FAKE_GET" ;;
+  esac
+}
+helm() { :; }
+listed() { FAKE_GET=$1 e2e_none_left "$2" kubectl get namespaces -o name >/dev/null 2>&1; }
+expect "nothing listed is nothing left" listed "" ""
+expect "a list that cant be read isnt nothing left" sh_not listed fail ""
+expect "a list with a line is something left" sh_not listed namespace/sd-apps ""
+expect "a line the pattern matches is something left" sh_not listed $'namespace/default\nnamespace/sd-apps' '^namespace/sd-'
+expect "lines the pattern doesnt match are nothing left" listed namespace/default '^namespace/sd-'
+# agent_down, its namespaces checked with a read that must work
+agent_gone() (
+  # shellcheck source=agent.sh
+  source "$here/agent.sh"
+  context=shop work=$scratch
+  check() { shift; "$@"; }
+  FAKE_GET=$1 agent_down >/dev/null 2>&1
+)
+expect "agent down passes when its namespaces are gone" agent_gone ""
+expect "agent down fails when its namespaces cant be read" sh_not agent_gone fail
+expect "agent down fails when a namespace is left" sh_not agent_gone namespace/setdrift-agent
+# matrix_reset, its wait for the namespaces to go, on a clock that moves 5 minutes a read
+reset_done() (
+  # shellcheck source=matrix-steps.sh
+  source "$here/matrix-steps.sh"
+  MATRIX_DIR=$scratch e2e_root=$scratch
+  : >"$scratch/baseline-aks.txt"
+  ctx_of() { echo shop; }
+  sleep() { :; }
+  date() { local t; t=$(cat "$scratch/clock" 2>/dev/null || echo 0); echo $((t + 300)) >"$scratch/clock"; echo "$t"; }
+  rm -f "$scratch/clock"
+  FAKE_GET=$1 matrix_reset aks >/dev/null 2>&1
+)
+expect "matrix reset passes when the namespaces are gone" reset_done namespace/default
+expect "matrix reset fails when the namespaces cant be read" sh_not reset_done fail
+expect "matrix reset fails when a namespace is left" sh_not reset_done namespace/sd-apps
+# split_remove, its wait for the volumes of its claim to go
+split_gone() (
+  # shellcheck source=split-steps.sh
+  source "$here/split-steps.sh"
+  context=shop
+  sleep() { :; }
+  FAKE_GET=$1 split_remove >/dev/null 2>&1
+)
+expect "split remove passes when its volumes are gone" split_gone ""
+expect "split remove fails when the volumes cant be read" sh_not split_gone fail
+expect "split remove fails when a volume is left" sh_not split_gone pvc-1
+unset -f kubectl helm
 
 if ((fails > 0)); then
   say "$fails failed"

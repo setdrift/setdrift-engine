@@ -802,7 +802,7 @@ backstop() {
     [[ -z $only || $c == "$only" ]] || continue
     case $power in
       up) ;;
-      unknown) say "$c $m: its state can't be read, left alone, it may be on and billing"; continue ;;
+      unknown) say "FAILED: $c $m: its state can't be read, left alone, it may be on and billing"; fails=$((fails + 1)); continue ;;
       *) continue ;;
     esac
     if [[ -z $age ]]; then

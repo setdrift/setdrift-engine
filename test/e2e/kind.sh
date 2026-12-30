@@ -195,11 +195,11 @@ check "the snapshot holds the External Secrets Operator release" grep -q 'extern
 fixture_checks() {
   local ns
   check "the fixtures' namespaces are the run's" kubectl --context "$context" get namespace "$(e2e_ns sd-apps)" "$(e2e_ns sd-imperative)" "$(e2e_ns sd-helm)"
-  check "no fixture namespace has its plain name" test -z "$(kubectl --context "$context" get namespaces -o name | grep -E '^namespace/sd-(apps|ssa|imperative|flux|argo|helm|identity)$')"
+  check "no fixture namespace has its plain name" e2e_none_left '^namespace/sd-(apps|ssa|imperative|flux|argo|helm|identity)$' kubectl --context "$context" get namespaces -o name
   check "the namespaces of the run carry its label" test "$(kubectl --context "$context" get namespace "$(e2e_ns sd-apps)" -o jsonpath='{.metadata.labels.setdrift\.io/e2e-run}')" = "$E2E_FIXTURE_RUN"
   check "the run's cluster-wide objects carry its label" test "$(kubectl --context "$context" get clusterrole sd-reader -o jsonpath='{.metadata.labels.setdrift\.io/e2e-run}')" = "$E2E_FIXTURE_RUN"
   check "Argo CD, which the stand-in runs, was left alone" grep -qx "Argo CD" "$e2e_keep/skipped.txt"
-  check "the stand-in's argocd namespace has no object of the run" test -z "$(kubectl --context "$context" -n argocd get all,configmaps -l "$fx_label" -o name)"
+  check "the stand-in's argocd namespace has no object of the run" e2e_none_left '' kubectl --context "$context" -n argocd get all,configmaps -l "$fx_label" -o name
   phase cleanup fx_clean_cluster "$rec"
   check "nothing of the run is left" e2e_wait_until 300 "nothing of the run left" fx_cluster_clean "$rec"
   for ns in argocd setdrift; do

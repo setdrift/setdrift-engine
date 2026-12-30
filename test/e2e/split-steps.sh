@@ -34,6 +34,16 @@ split_until() {
     sleep 5
   done
 }
+# split_volumes prints the PersistentVolumes bound to a claim in the install's namespace
+split_volumes() { sk get pv -o jsonpath="{range .items[?(@.spec.claimRef.namespace==\"$split_ns\")]}{.metadata.name}{\"\\n\"}{end}"; }
+# split_remove uninstalls the install and deletes its claim, and fails when a volume of its claim is still there after 5 minutes,
+# or the volumes cant be read, a failed read is never read as none left
+split_remove() {
+  say "split: removing the install and its claim, so no disk outlives the cluster"
+  helm --kube-context "$context" uninstall $split_release -n $split_ns --wait >/dev/null 2>&1 || true
+  sk -n $split_ns delete pvc --all --wait=true >/dev/null 2>&1 || true
+  split_until 300 e2e_none_left '' split_volumes || { say "split: a volume of the install's claim is still there, or the volumes couldn't be read"; return 1; }
+}
 split_state() { sk get --raw "/api/v1/namespaces/$split_ins/services/http:ingest:8081/proxy/state" | jq -r "$1"; }
 split_snapshots() { split_state '.snapshots | length'; }
 split_more() { [ "$(split_snapshots)" -gt "$1" ]; }
@@ -342,10 +352,7 @@ YAML
     fi
   fi
 
-  say "split: removing the install and its claim, so no disk outlives the cluster"
-  helm --kube-context "$context" uninstall $split_release -n $split_ns --wait >/dev/null 2>&1 || true
-  sk -n $split_ns delete pvc --all --wait=true >/dev/null 2>&1 || true
-  split_until 300 sh -c "[ -z \"\$(kubectl --context '$context' get pv -o name)\" ]" || say "split: a PersistentVolume is still there"
+  check "split: the install and its claim removed, so no disk outlives the cluster" split_remove
   say "split: $checks_ok passed, $fails failed, $(( ($(date +%s) - started) / 60 )) minutes"
   rm -rf "$split_work"
   [ "$fails" = 0 ]

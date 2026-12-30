@@ -132,7 +132,7 @@ agent_down() {
   helm --kube-context "$context" -n "$agent_fns" uninstall setdrift-facade --wait >/dev/null 2>&1
   kubectl --context "$context" delete namespace "$agent_ans" "$agent_fns" --ignore-not-found --timeout 180s >/dev/null 2>&1
   check "agent: both uninstalled, their namespaces gone" \
-    test -z "$(kubectl --context "$context" get namespace "$agent_ans" "$agent_fns" --ignore-not-found -o name 2>/dev/null)"
+    e2e_none_left '' kubectl --context "$context" get namespace "$agent_ans" "$agent_fns" --ignore-not-found -o name
 }
 
 # agent_run takes the settings of the run, installs the stand-in and the agent, checks them and uninstalls both

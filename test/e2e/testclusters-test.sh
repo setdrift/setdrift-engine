@@ -424,9 +424,10 @@ check "backstop downs an idle fixture up for a time not known" \
   bash -c 'out=$("$0" backstop --dry-run aws 2>&1) && grep -q "aws fixture: up for a time not known with no test running, would down it" <<<"$out" && ! grep -q "gcp fixture" <<<"$out"' "$t"
 check "backstop refuses an idle time that isnt minutes" bash -c '! TESTCLUSTERS_IDLE_MINUTES=1h "$0" backstop --dry-run 2>/dev/null' "$t"
 reset
-check "a cloud whose login fails reads unknown, and the backstop leaves it alone" \
+check "a cloud whose login fails reads unknown, and the backstop leaves it alone, downs the others and fails" \
   bash -c 'printf "#!/usr/bin/env bash\necho \"An error occurred (ExpiredToken)\" >&2; exit 255\n" >"$FAKE_DIR/aws" && chmod +x "$FAKE_DIR/aws" &&
-    out=$(PATH=$FAKE_DIR:$PATH "$0" backstop 2>&1) && grep -q "aws fixture: its state can.t be read, left alone" <<<"$out"' "$t"
+    ! out=$(PATH=$FAKE_DIR:$PATH "$0" backstop 2>&1) && grep -q "FAILED: aws fixture: its state can.t be read, left alone" <<<"$out" &&
+    grep -q "clusters resize .*--num-nodes 0" "$FAKE_LOG"' "$t"
 rm -f "$FAKE_DIR/aws"
 
 # a lock folder with no pid yet is a run between its mkdir and its pid, held while its younger than 60 seconds, and so is a takeover
