@@ -70,5 +70,53 @@ func TestWriteRefusesLinks(t *testing.T) {
 	}
 }
 
+// check that Write replaces a hardlink planted in a translation it wrote before, rather than writing through it to the file outside the export it shares data with
+func TestWriteReplacesHardlinks(t *testing.T) {
+	// invoking translateObjs for a translation to write, its defined in misshapen_test.go
+	r := translateObjs(t, platform.EKS, platform.AKS, nil, Source{}, "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings, namespace: shop}")
+	root, outside := t.TempDir(), t.TempDir()
+	// invoking Write once, so the translation is there with its stamp
+	if err := Write(root, r, nil, "test", RestoreInfo{Cluster: "prod"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, filepath.FromSlash(r.Dir))
+	victim := filepath.Join(outside, "notes.md")
+	if err := os.WriteFile(victim, []byte("the shop's notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// planting the hardlink in place of each file Write writes
+	for _, name := range []string{"README.md", "RESTORE.md", "kustomization.yaml", StampFile} {
+		p := filepath.Join(dir, name)
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(victim, p); err != nil {
+			t.Skipf("hardlinks arent supported here: %v", err)
+		}
+	}
+	// invoking Write again, its defined in write.go
+	if err := Write(root, r, nil, "test", RestoreInfo{Cluster: "prod"}); err != nil {
+		t.Fatal(err)
+	}
+	// checking if the file outside the export was written
+	if got, _ := os.ReadFile(victim); string(got) != "the shop's notes\n" {
+		t.Fatalf("the file outside the export was written: %q", got)
+	}
+	// checking each file is the translation's own again, and no new file was left beside it
+	readme, err := os.ReadFile(filepath.Join(dir, "README.md"))
+	if err != nil || !strings.Contains(string(readme), "translate") {
+		t.Errorf("README.md wasnt rewritten: %v %q", err, readme)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Errorf("a new file was left beside the translation: %s", e.Name())
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

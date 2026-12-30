@@ -243,12 +243,31 @@ func noLinkedDir(dir string) error {
 
 // writeFile takes a path in the translation and its contents, and writes it, refusing what's there if it isnt a regular file
 // a shared export could hold a link in the translation, to a file outside it, which writing would overwrite
-func writeFile(path string, b []byte) error {
+// the contents go to a new file in the same directory, renamed into place, so a hardlink planted there, a regular file sharing its data with one outside, is replaced and never written through
+func writeFile(path string, b []byte) (err error) {
 	// checking if something that isnt a regular file is there, if so its refused rather than written through
 	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
 		return fmt.Errorf("%s isn't a regular file: a translation holds only files translate wrote, so a link here isn't followed", path)
 	}
-	return os.WriteFile(path, b, 0o600)
+	// CreateTemp makes a new file only, readable by its owner alone
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	// removing the new file if anything below fails, so no part-written file is left
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // writeEquivalents takes the overlay's equivalents directory and the equivalents chosen for cloud resources, and writes each to its own file there
