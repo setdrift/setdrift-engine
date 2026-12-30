@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"io"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,10 +97,19 @@ func (h *KeyHider) AddKey(k string) {
 	h.dirty = h.dirty || secret
 }
 
-// secretKey tells if a Kubernetes key looks like a secret, its domain or its name, each judged as a name of its own (secretLabel in label.go)
+// secretKey tells if a Kubernetes key looks like a secret, its domain or its name, each judged as a name of its own (secretKeyPart below)
 func secretKey(k string) bool {
-	return slices.ContainsFunc(strings.Split(k, "/"), secretLabel)
+	return slices.ContainsFunc(strings.Split(k, "/"), secretKeyPart)
 }
+
+// volumeID matches an id a cluster or a cloud makes for a volume, a claim or a snapshot, under any domain, which names an object rather than
+// holding a secret: a claim's volume pvc-<uuid>, which every CSI driver names its disks after, a snapshot's content snapcontent-<uuid>,
+// and an AWS volume, snapshot, EFS file system or access point, vol-, snap-, fs- or fsap- then 8 or 17 hex digits
+var volumeID = regexp.MustCompile(`^(?:(?:pvc|snapcontent)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:vol|snap|fs|fsap)-(?:[0-9a-f]{8}|[0-9a-f]{17}))$`)
+
+// secretKeyPart tells if a key's domain or name looks like a secret, as secretLabel in label.go judges a name, but for a volume's id,
+// which is kept, like the name of kubernetes.io/pvc-<uuid> or ebs.csi.aws.com/vol-<id>, while any other secret-looking part is hidden
+func secretKeyPart(p string) bool { return !volumeID.MatchString(p) && secretLabel(p) }
 
 // StandIn gives back a key's stand-in and true, or the key and false when it wasnt added or doesnt look like a secret
 func (h *KeyHider) StandIn(k string) (string, bool) {
@@ -205,7 +215,7 @@ func keyForms(k string) []string {
 	}
 	if parts := strings.Split(k, "/"); len(parts) > 1 {
 		for _, p := range parts {
-			if secretLabel(p) {
+			if secretKeyPart(p) {
 				forms = append(forms, p)
 			}
 		}

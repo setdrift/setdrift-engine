@@ -66,5 +66,53 @@ func TestScrubKeyShapes(t *testing.T) {
 	}
 }
 
+// TestVolumeIDKeys checks a volume's id under a domain, which a cluster or a cloud makes, is kept by Scrub and KeyHider alike, as a bare one is,
+// while a part shaped like a secret is still hidden, a near miss of an id's shape or a secret's own shape under the same domains
+func TestVolumeIDKeys(t *testing.T) {
+	const uid = "0f8e2c4a-1b3d-4e5f-8a9b-0c1d2e3f4a5b"
+	inner := errors.New("boom")
+	for _, c := range []struct {
+		key, part string
+		hidden    bool
+	}{
+		{"kubernetes.io/pvc-" + uid, "", false},
+		{"disk.csi.azure.com/pvc-" + uid, "", false},
+		{"pd.csi.storage.gke.io/pvc-" + uid, "", false},
+		{"ebs.csi.aws.com/vol-0a1b2c3d4e5f60718", "", false},
+		{"ebs.csi.aws.com/vol-0a1b2c3d", "", false},
+		{"ebs.csi.aws.com/snap-0a1b2c3d4e5f60718", "", false},
+		{"efs.csi.aws.com/fs-0a1b2c3d4e5f60718", "", false},
+		{"efs.csi.aws.com/fsap-0a1b2c3d4e5f60718", "", false},
+		{"snapshot.storage.k8s.io/snapcontent-" + uid, "", false},
+		{"acme.com/" + uid, uid, true},
+		{"kubernetes.io/pvc-0a1b2c3d4e5f60718293a4b5", "pvc-0a1b2c3d4e5f60718293a4b5", true},
+		{"kubernetes.io/pvc-" + uid + "-k9Xq2mZ7vB4nL8wR", "pvc-" + uid + "-k9Xq2mZ7vB4nL8wR", true},
+		{"ebs.csi.aws.com/vol-0a1b2c3d4e5f607182", "vol-0a1b2c3d4e5f607182", true},
+		{"ebs.csi.aws.com/vol-k9Xq2mZ7vB4nL8wR", "vol-k9Xq2mZ7vB4nL8wR", true},
+		{"ebs.csi.aws.com/vol-AKIAIOSFODNN7EXAMPLE", "vol-AKIAIOSFODNN7EXAMPLE", true},
+		{"disk.csi.azure.com/ghp_16C7e42F292c6912E7710c838347Ae178B4a", "ghp_16C7e42F292c6912E7710c838347Ae178B4a", true},
+	} {
+		if got := secretKey(c.key); got != c.hidden {
+			t.Errorf("secretKey(%q) = %v, want %v", c.key, got, c.hidden)
+		}
+		got := Scrub(fmt.Errorf("reading %s: %w", c.key, inner))
+		if c.hidden && strings.Contains(got, c.part) {
+			t.Errorf("Scrub kept %q of %q, %q", c.part, c.key, got)
+		}
+		if !c.hidden && !strings.Contains(got, c.key) {
+			t.Errorf("Scrub took %q out, %q", c.key, got)
+		}
+		h := NewKeyHider("shop")
+		h.AddKey(c.key)
+		shown := h.Hide("annotation " + c.key + " on pv/shop, " + c.key[strings.Index(c.key, "/")+1:])
+		if c.hidden && strings.Contains(shown, c.part) {
+			t.Errorf("KeyHider kept %q of %q, %q", c.part, c.key, shown)
+		}
+		if !c.hidden && !strings.Contains(shown, c.key) {
+			t.Errorf("KeyHider hid %q, %q", c.key, shown)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

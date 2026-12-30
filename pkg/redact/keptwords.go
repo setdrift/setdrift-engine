@@ -84,7 +84,8 @@ var keyDomain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a
 
 // keyParts takes a word and, when its a Kubernetes key with a domain, like acme.com/<uuid>, gives it back with its domain or name as Placeholder where it looks like a secret, as KeyHider judges them (secretKey)
 // its the second line behind KeyHider, a command hides the keys it read in its error, this catches such a key in an error no KeyHider saw
-// a word with no domain is left, so an object's name, like pvc-<uuid>, or a namespace and name, like shop/pvc-<uuid>, is kept, as is a path of more parts
+// a word with no domain is left, so an object's name, like pvc-<uuid>, or a namespace and name, like shop/pvc-<uuid>, is kept, as is a path of more parts,
+// and so is a volume's id under a domain, like disk.csi.azure.com/pvc-<uuid>, see secretKeyPart in keyhider.go
 func keyParts(w string) string {
 	domain, name, ok := strings.Cut(w, "/")
 	if !ok || strings.Contains(name, "/") || !keyDomain.MatchString(domain) || strings.Contains(w, Placeholder) {
@@ -92,7 +93,7 @@ func keyParts(w string) string {
 	}
 	changed := false
 	for _, p := range []*string{&domain, &name} {
-		if secretLabel(*p) {
+		if secretKeyPart(*p) {
 			*p, changed = Placeholder, true
 		}
 	}
