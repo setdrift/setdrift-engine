@@ -207,6 +207,8 @@ func run(ctx context.Context, o options, log *slog.Logger) error {
 	log.Info("started", "version", version.Version, "contract", contract.ContractVersion, "ingest", in.URL, "lockedDown", g.Locked() != nil)
 	tick := time.NewTicker(max(o.healthInterval, time.Second))
 	defer tick.Stop()
+	// the first tick now, after listening so a slow ingest never delays readiness, the cluster shows as back at once
+	g.Tick(ctx)
 	for {
 		select {
 		case <-ctx.Done():

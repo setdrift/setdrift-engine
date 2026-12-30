@@ -153,19 +153,8 @@ func (g *Gate) Init(ctx context.Context) error {
 	if err := g.loadLock(); err != nil {
 		return err
 	}
-	g.prepare(ctx)
-	// reporting at once when already enrolled, so ingest sees the cluster back now rather than at the first tick
-	// a failed report doesnt stop the gatekeeper, the next submit or tick tries again
-	if g.Uplink.Ready() {
-		hctx, cancel := context.WithTimeout(ctx, startReport)
-		defer cancel()
-		g.report(hctx)
-	}
 	return nil
 }
-
-// startReport is the longest Init waits for ingest to answer
-const startReport = 10 * time.Second
 
 // loadLock reads the lockdown record and marks it acknowledged when the customer named its id
 func (g *Gate) loadLock() error {
@@ -465,22 +454,26 @@ func (g *Gate) forward(ctx context.Context, id string, seal func(*uplink.State) 
 	g.mu.Lock()
 	st := g.state
 	g.mu.Unlock()
-	if !g.Uplink.Ready() {
-		// enrolling now that a snapshot gave the fingerprint, rather than at the next tick, a snapshot sealed before enrollment couldnt name its cluster
-		if err := g.Uplink.Prepare(ctx, st); err != nil || !g.Uplink.Ready() {
-			g.mu.Lock()
-			g.failLocked("prepare", err)
-			g.holdLocked(err)
-			g.mu.Unlock()
-			return http.StatusServiceUnavailable, sayLater
-		}
+	// preparing at every send, so a certificate ingest refused is renewed now rather than at the next tick, its nothing while the certificate is fine
+	// it enrolls now that a snapshot gave the fingerprint, a snapshot sealed before enrollment couldnt name its cluster
+	if err := g.Uplink.Prepare(ctx, st); !g.Uplink.Ready() {
+		g.mu.Lock()
+		g.failLocked("prepare", err)
+		g.holdLocked(err)
+		g.mu.Unlock()
+		return http.StatusServiceUnavailable, sayLater
+	} else if err != nil {
+		g.fail("prepare", err)
 	}
 	// sealing nothing until ingest has answered once, so after a restart the link is proven before a snapshot goes out
 	g.mu.Lock()
 	reached := g.reached
 	g.mu.Unlock()
 	if !reached {
-		if _, ok := g.report(ctx); !ok {
+		if _, err := g.report(ctx); err != nil {
+			g.mu.Lock()
+			g.holdLocked(err)
+			g.mu.Unlock()
 			return http.StatusServiceUnavailable, sayLater
 		}
 	}
@@ -560,8 +553,8 @@ func (g *Gate) Tick(ctx context.Context) {
 	g.busy.Lock()
 	g.prepare(ctx)
 	g.busy.Unlock()
-	said, ok := g.report(ctx)
-	if !ok {
+	said, err := g.report(ctx)
+	if err != nil {
 		return
 	}
 	// the cleared note is said once a tick has carried it, so a report made while starting or submitting never drops it
@@ -573,15 +566,15 @@ func (g *Gate) Tick(ctx context.Context) {
 }
 
 // report sends the gatekeeper's health to ingest and takes what ingest asks in its answer
-// it gives back the error text the report carried and whether ingest took it
-func (g *Gate) report(ctx context.Context) (string, bool) {
+// it gives back the error text the report carried, and why ingest didnt take it, nil when it did
+func (g *Gate) report(ctx context.Context) (string, error) {
 	// an uplink that isnt ready sends nothing and gives no error, which proves nothing
 	ready := g.Uplink.Ready()
 	h := g.Health()
 	reply, err := g.Uplink.ReportHealth(ctx, h)
 	if err != nil {
 		g.Log.Warn("health report failed", "error", errorText(err))
-		return h.LastError, false
+		return h.LastError, err
 	}
 	g.mu.Lock()
 	if ready {
@@ -595,8 +588,14 @@ func (g *Gate) report(ctx context.Context) (string, bool) {
 		g.mu.Unlock()
 		g.Log.Info("ingest asked for a snapshot, waiting for the collector to ask")
 	}
-	return h.LastError, ready
+	if !ready {
+		return h.LastError, errNotEnrolled
+	}
+	return h.LastError, nil
 }
+
+// errNotEnrolled says a report that sent nothing, which proves nothing
+var errNotEnrolled = errors.New("not enrolled yet")
 
 // prepare enrolls, renews or rotates when its due
 // before the collector's first snapshot theres no cluster fingerprint to enroll with, so theres nothing to do yet and nothing wrong

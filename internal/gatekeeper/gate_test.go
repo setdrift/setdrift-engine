@@ -72,7 +72,7 @@ func start(t *testing.T, fake *agentconformance.Ingest, dir, acknowledge string)
 		Version: "v0.1.0-test", Log: log}
 	g.Uplink = &uplink.Ingest{URL: fake.URL(), RootCAs: pool, TokenFile: tokenFile, Store: g.Store, Fingerprint: g.Fingerprint,
 		Version: "v0.1.0-test", Log: log, Buffered: g.Pending,
-		HasCredential: func(s string) bool { return contract.Detect(s) != "" }}
+		HasCredential: func(s string) bool { return contract.Detect(s) != "" }, Now: g.Now}
 	if err := g.Init(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -452,6 +452,7 @@ func TestSealsNothingUntilIngestAnswers(t *testing.T) {
 	fake.Mu.Lock()
 	fake.HealthStatus = 0
 	fake.Mu.Unlock()
+	r.ahead(maxBackoff)
 	if code, _ := r.post(b2); code != http.StatusOK {
 		t.Fatalf("ingest back: %d\n%s", code, r.log)
 	}
@@ -461,7 +462,7 @@ func TestSealsNothingUntilIngestAnswers(t *testing.T) {
 	}
 }
 
-// check that a restarted gatekeeper reports to ingest as it starts, so the cluster shows as back at once rather than at the next tick
+// check that a restarted gatekeeper's first tick, which run makes once its listening, reports to ingest, so the cluster shows as back at once
 func TestReportsHealthOnStart(t *testing.T) {
 	fake := agentconformance.New(t, "acme-token", time.Hour)
 	dir := t.TempDir()
@@ -473,7 +474,14 @@ func TestReportsHealthOnStart(t *testing.T) {
 	fake.Mu.Lock()
 	before := len(fake.Health)
 	fake.Mu.Unlock()
-	start(t, fake, dir, "")
+	r = start(t, fake, dir, "")
+	// Init asks ingest nothing, it runs before the gatekeeper listens
+	fake.Mu.Lock()
+	if len(fake.Health) != before {
+		t.Fatalf("health reports from Init: %d", len(fake.Health)-before)
+	}
+	fake.Mu.Unlock()
+	r.gate.Tick(context.Background())
 	fake.Mu.Lock()
 	defer fake.Mu.Unlock()
 	if len(fake.Health) != before+1 {
@@ -753,6 +761,11 @@ func TestClearedLockdownInHealth(t *testing.T) {
 	if got := r.gate.Health().LastError; !strings.Contains(got, "lockdown 0a1b2c3d cleared") || strings.Contains(got, "spec.x") {
 		t.Fatalf("health before the report %q", got)
 	}
+	// a tick before enrollment reports nothing, so the note stays
+	r.gate.Tick(context.Background())
+	if got := r.gate.Health().LastError; !strings.Contains(got, "lockdown 0a1b2c3d cleared") {
+		t.Fatalf("health after a tick that reported nothing %q", got)
+	}
 	// a snapshot forwarded first, which enrolls, doesn't take the note away
 	_, clean := shot(t, nil)
 	if code, _ := r.post(clean); code != http.StatusOK {
@@ -767,6 +780,98 @@ func TestClearedLockdownInHealth(t *testing.T) {
 	}
 	if got := r.gate.Health().LastError; got != "" {
 		t.Fatalf("health after the report %q, want it said once", got)
+	}
+}
+
+// check that after a restart an identity refusal on any route is renewed at the collector's next try, with no tick
+func TestRefusedCertificateRenews(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		for _, route := range []struct{ health, snapshots bool }{{true, false}, {false, true}, {true, true}} {
+			fake := agentconformance.New(t, "acme-token", time.Hour)
+			dir := t.TempDir()
+			r := start(t, fake, dir, "")
+			_, b1 := shot(t, nil)
+			if got, _ := r.post(b1); got != http.StatusOK {
+				t.Fatalf("first snapshot: %d", got)
+			}
+			fake.Mu.Lock()
+			if route.health {
+				fake.HealthStatus = code
+			}
+			if route.snapshots {
+				fake.Status = code
+			}
+			fake.Mu.Unlock()
+			r = start(t, fake, dir, "")
+			_, b2 := shot(t, nil)
+			if got, _ := r.post(b2); got != http.StatusServiceUnavailable {
+				t.Fatalf("%d %+v: %d", code, route, got)
+			}
+			fake.Mu.Lock()
+			fake.HealthStatus, fake.Status = 0, 0
+			before := fake.Renewals
+			fake.Mu.Unlock()
+			r.ahead(maxBackoff)
+			got, _ := r.post(b2)
+			fake.Mu.Lock()
+			if got != http.StatusOK || fake.Renewals != before+1 {
+				t.Errorf("%d %+v: then %d with %d renewals", code, route, got, fake.Renewals-before)
+			}
+			fake.Mu.Unlock()
+		}
+	}
+}
+
+// check that a renewal that fails while the certificate still works is logged and the snapshot still goes out
+func TestSendsWhileRenewalFails(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	dir := t.TempDir()
+	r := start(t, fake, dir, "")
+	_, b1 := shot(t, nil)
+	if got, _ := r.post(b1); got != http.StatusOK {
+		t.Fatalf("first snapshot: %d", got)
+	}
+	fake.Mu.Lock()
+	fake.RenewStatus = http.StatusInternalServerError
+	fake.Mu.Unlock()
+	r = start(t, fake, dir, "")
+	r.ahead(40 * time.Minute)
+	_, b2 := shot(t, nil)
+	if got, _ := r.post(b2); got != http.StatusOK || !strings.Contains(r.log.String(), "renewal: ingest answered 500") {
+		t.Fatalf("while renewal fails: %d\n%s", got, r.log)
+	}
+}
+
+// check that a report ingest doesnt take before the first send holds the gatekeeper off, for as long as ingest asked and at least its own backoff
+func TestHealthRefusalHoldsOffIngest(t *testing.T) {
+	for _, c := range []struct {
+		code       int
+		retryAfter string
+		least      int
+	}{
+		{http.StatusTooManyRequests, "600", 600},
+		{http.StatusServiceUnavailable, "600", 600},
+		{http.StatusTooManyRequests, "", 3},
+		{http.StatusInternalServerError, "", 3},
+		{http.StatusBadGateway, "", 3},
+		{http.StatusForbidden, "", 3},
+	} {
+		fake := agentconformance.New(t, "acme-token", time.Hour)
+		dir := t.TempDir()
+		r := start(t, fake, dir, "")
+		_, b1 := shot(t, nil)
+		if got, _ := r.post(b1); got != http.StatusOK {
+			t.Fatalf("first snapshot: %d", got)
+		}
+		fake.Mu.Lock()
+		fake.HealthStatus, fake.RetryAfter = c.code, c.retryAfter
+		fake.Mu.Unlock()
+		r = start(t, fake, dir, "")
+		_, b2 := shot(t, nil)
+		code, secs := r.retryAfter(b2)
+		if code != http.StatusServiceUnavailable || secs < c.least || r.gate.Pending() != 0 {
+			t.Errorf("%d Retry-After %q: %d, Retry-After %d, %d sealed", c.code, c.retryAfter, code, secs, r.gate.Pending())
+		}
 	}
 }
 
