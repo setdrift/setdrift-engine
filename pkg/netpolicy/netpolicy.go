@@ -512,7 +512,8 @@ func kindnetEnforces(o *unstructured.Unstructured) bool {
 		if !strings.Contains(img, "kindnetd:") {
 			continue
 		}
-		tag := img[strings.LastIndex(img, ":")+1:]
+		// invoking imageref.Split for the tag, its defined in internal/imageref/imageref.go, it drops a digest
+		_, tag := imageref.Split(img)
 		date, _, _ := strings.Cut(strings.TrimPrefix(tag, "v"), "-")
 		// checking if the tag is a date older than the first that enforces, if so it only routes
 		if len(date) == len(kindnetPolicySince) && strings.Trim(date, "0123456789") == "" && date < kindnetPolicySince {

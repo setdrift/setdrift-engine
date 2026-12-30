@@ -230,6 +230,7 @@ func TestDetect(t *testing.T) {
 		{"kindnet", []*unstructured.Unstructured{kindnet("docker.io/kindest/kindnetd:v20240813-c6f155d6")}, "kindnet"},
 		{"kindnet standalone", []*unstructured.Unstructured{kindnet("ghcr.io/aojea/kindnetd:v1.8.0")}, "kindnet"},
 		{"kindnet before policies", []*unstructured.Unstructured{kindnet("docker.io/kindest/kindnetd:v20240513-cd2ac642")}, None},
+		{"kindnet before policies by digest", []*unstructured.Unstructured{kindnet("docker.io/kindest/kindnetd:v20230511-dc714da8@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")}, None},
 		{"kindnet policies off", []*unstructured.Unstructured{kindnet("ghcr.io/aojea/kindnetd:v1.8.0", "--network-policy=false")}, None},
 		// an engine's name in an app's namespace isnt the cluster's
 		{"other namespace", []*unstructured.Unstructured{ds("shop", "cilium", "cilium")}, None},
