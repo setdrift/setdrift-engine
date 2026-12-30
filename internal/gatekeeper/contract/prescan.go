@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 
+	"google.golang.org/protobuf/reflect/protoreflect"
+
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -55,7 +57,18 @@ func prescan(s *snapshotv1alpha1.Snapshot) *Violation {
 		depth int
 		where string
 	}
+	// the strings outside the manifests first, like findings' messages, each is short but a snapshot can hold many, invoking messageStrings, its defined below
+	messageStrings(s.ProtoReflect(), "snapshot", func(v, where string) {
+		cost, depth := g.value(v)
+		g.total += cost
+		if cost > worst.cost {
+			worst.cost, worst.depth, worst.where = cost, depth, where
+		}
+	})
 	for i, r := range s.GetResources() {
+		if g.total > prescanLimit {
+			break
+		}
 		// invoking scanStrings to go over every key and string of the manifest, its defined below
 		scanStrings(r.GetManifestJson(), func(v string, annotation bool, where func() string) bool {
 			cost, depth := g.value(v)
@@ -85,6 +98,41 @@ func prescan(s *snapshotv1alpha1.Snapshot) *Violation {
 
 // costlyWhy starts why in a RuleCostly violation's Where, after the place, Reason takes what follows it
 const costlyWhy = " (refused before its check: "
+
+// messageStrings gives f every string of a message and the messages under it, keys of maps too, but a manifest, which scanStrings reads, with the field's path, in the order the schema lists the fields
+func messageStrings(m protoreflect.Message, path string, f func(s, where string)) {
+	fields := m.Descriptor().Fields()
+	for i := range fields.Len() {
+		fd := fields.Get(i)
+		if !m.Has(fd) || fd.Name() == "manifest_json" {
+			continue
+		}
+		p := path + "." + string(fd.Name())
+		one := func(fd protoreflect.FieldDescriptor, v protoreflect.Value, p string) {
+			switch fd.Kind() {
+			case protoreflect.MessageKind, protoreflect.GroupKind:
+				messageStrings(v.Message(), p, f)
+			case protoreflect.StringKind:
+				f(v.String(), p)
+			}
+		}
+		v := m.Get(fd)
+		switch {
+		case fd.IsMap():
+			v.Map().Range(func(k protoreflect.MapKey, mv protoreflect.Value) bool {
+				f(k.String(), p)
+				one(fd.MapValue(), mv, p)
+				return true
+			})
+		case fd.IsList():
+			for j := range v.List().Len() {
+				one(fd, v.List().Get(j), fmt.Sprintf("%s[%d]", p, j))
+			}
+		default:
+			one(fd, v, p)
+		}
+	}
+}
 
 // guess is what the prescan has added up for a snapshot: the bytes its check is guessed to read, and what it may still inflate
 type guess struct {

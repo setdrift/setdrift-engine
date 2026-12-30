@@ -102,6 +102,26 @@ func TestPrescanGuess(t *testing.T) {
 	}
 }
 
+// check that strings outside the manifests count too, many findings whose messages are base32 three deep are refused before their check
+func TestPrescanCountsMessages(t *testing.T) {
+	enc := base32.StdEncoding.WithPadding(base32.NoPadding)
+	m := prose(MaxString * 125 / 1000 / 2)
+	for range 3 {
+		m = enc.EncodeToString([]byte(m))
+	}
+	s := clean(func(s *snapshotv1alpha1.Snapshot) {
+		r := s.Resources[0]
+		for range 4000 {
+			r.Findings = append(r.Findings, &snapshotv1alpha1.Finding{Code: "SHOP_NOTE", Message: m[:min(len(m), MaxString)]})
+		}
+	})
+	restore := SetPrescanBudget(16 << 20)
+	defer restore()
+	if v := prescan(s); v == nil || v.Rule != RuleCostly || !strings.HasPrefix(v.Where, "snapshot.resources[") {
+		t.Fatalf("got %v, want %s at a finding", v, RuleCostly)
+	}
+}
+
 // check that the crafted snapshot is refused in under a second, as check-too-costly, naming the object and field and why, never a value, and that the largest real-looking one passes the prescan
 func TestPrescanRefusesCrafted(t *testing.T) {
 	crafted := many(t, costliest)
