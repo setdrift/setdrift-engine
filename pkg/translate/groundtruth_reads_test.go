@@ -97,7 +97,8 @@ func TestGroundTruthReadsForms(t *testing.T) {
 		{"lb/eks-idle-to-aks", "eks/translate/loadBalancer/idleTimeout/default", false},
 		{"lb/eks-idle-to-aks", "eks/translate/loadBalancer/idleTimeout/sourceDefault", false},
 		{"lb/eks-idle-to-aks", "aks/translate/loadBalancer/idleTimeout/default", false},
-		{"lb/eks-idle-to-aks", "aks/translate/loadBalancer/idleTimeout/set", true},
+		{"lb/eks-idle-to-aks", "aks/translate/loadBalancer/idleTimeout/set", false},
+		{"lb/eks-idle-rounds-up", "aks/translate/loadBalancer/idleTimeout/set", true},
 		{"lb/eks-scheme-internal", "eks/translate/loadBalancer/idleTimeout/sourceDefault", true},
 		{"lb/eks-scheme-internal", "aks/translate/loadBalancer/internal", true},
 		// a source-side table on the source's side only, and a platform that is neither

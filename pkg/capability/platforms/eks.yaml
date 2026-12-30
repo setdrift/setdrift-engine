@@ -296,7 +296,7 @@ translate:
     # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html
     idleTimeout:
       keys:
-        - {annotation: service.beta.kubernetes.io/aws-load-balancer-listener-attributes., prefix: true, attribute: tcp.idle_timeout.seconds, unit: seconds}
+        - {annotation: service.beta.kubernetes.io/aws-load-balancer-listener-attributes., prefix: true, attribute: tcp.idle_timeout.seconds, unit: seconds, min: 60, max: 6000}
         - {annotation: service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout, unit: seconds}
       # a translation for EKS always writes an NLB's class, Auto Mode's or the Load Balancer Controller's, so the target's wording names only the NLB, from 60 to 6000 seconds
       set: "service.beta.kubernetes.io/aws-load-balancer-listener-attributes.TCP-<port>: tcp.idle_timeout.seconds=<seconds>, from 60 to 6000"

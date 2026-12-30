@@ -212,7 +212,7 @@ translate:
     # https://cloud-provider-azure.sigs.k8s.io/topics/loadbalancer/#loadbalancer-annotations
     idleTimeout:
       keys:
-        - {annotation: service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout, unit: minutes}
+        - {annotation: service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout, unit: minutes, min: 4, max: 100}
       set: "service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout: <minutes>, from 4 to 100"
       default: its Azure load balancer closes an idle TCP connection after 4 minutes
     # an Azure Private Link service in front of the internal load balancer, built by the azure-pls- annotations, read 2026-12-28

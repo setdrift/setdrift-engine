@@ -398,6 +398,9 @@ type IdleTimeoutKey struct {
 	Attribute string `json:"attribute,omitempty"`
 	// Unit is the unit of its value, minutes or seconds
 	Unit string `json:"unit"`
+	// Min and Max are the range the platform takes, in Unit, zero where SetDrift doesn't know one, a translation for the platform keeps the value written inside them
+	Min int `json:"min,omitempty"`
+	Max int `json:"max,omitempty"`
 }
 
 // Read takes a Service annotation and gives back the idle timeout it sets, its unit and the names of the other attributes its list holds, ok false when it sets none

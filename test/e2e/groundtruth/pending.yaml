@@ -1580,7 +1580,6 @@ pending:
   - {name: "eks/markers/ingressControllers", phase: "4"}
   - {name: "eks/translate/ingress/default", phase: "4"}
   - {name: "eks/translate/loadBalancer/default", phase: "1"}
-  - {name: "eks/translate/loadBalancer/older/service.beta.kubernetes.io/aws-load-balancer-internal", phase: "1"}
   - {name: "gke/translate/loadBalancer/externalValues", phase: "1"}
   - {name: "gke/variants/autopilot", phase: "6"}
   - {name: "handler/networking.k8s.io/IngressClass", phase: "4"}

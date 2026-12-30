@@ -35,16 +35,18 @@ reads:
   - eks/translate/loadBalancer/classKeys
   - eks/translate/loadBalancer/external
   - eks/translate/loadBalancer/idleTimeout/default
+  - eks/translate/loadBalancer/idleTimeout/set
   - gke/variants/standard
   lb/aks-bare-target-defaults:
   - gke/translate/loadBalancer/default
+  lb/aks-foreign-aws-legacy-key:
+  - eks/translate/loadBalancer/older/service.beta.kubernetes.io/aws-load-balancer-internal
   lb/aks-health-probe-setting:
   - aks/markers/serviceAnnotationPrefixes
   - aks/translate/loadBalancer/settings
   lb/aks-idle-ten-minutes:
   - aks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/azure-load-balancer-tcp-idle-timeout
   - eks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/aws-load-balancer-listener-attributes.
-  - eks/translate/loadBalancer/idleTimeout/set
   lb/aks-internal:
   - aks/translate/loadBalancer/annotation
   - aks/translate/loadBalancer/internalValues
@@ -70,7 +72,7 @@ reads:
   - gke/markers/ingressAnnotationPrefixes
   - gke/markers/serviceAnnotationPrefixes
   - keys/gke/annotation/gke.io
-  lb/eks-idle-to-aks:
+  lb/eks-idle-rounds-up:
   - aks/translate/loadBalancer/idleTimeout/set
   lb/eks-nlb-class-conflict:
   - eks/markers/loadBalancerClasses
@@ -108,6 +110,8 @@ reads:
   lb/gke-foreign-aws-key:
   - eks/markers/serviceAnnotationPrefixes
   - keys/eks/annotation/service.beta.kubernetes.io/aws-
+  lb/gke-foreign-aws-legacy-key:
+  - eks/translate/loadBalancer/older/service.beta.kubernetes.io/aws-load-balancer-internal
   lb/gke-internal:
   - gke/translate/loadBalancer/annotation
   - gke/translate/loadBalancer/internalValues
