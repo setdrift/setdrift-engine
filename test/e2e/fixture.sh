@@ -74,6 +74,20 @@ e2e_tools_ready "$cli" jq kubectl helm curl pgrep python3 perl git make shasum |
 # every az, aws and gcloud call of the run and its cleanup has a deadline, 120 seconds unless the call sets a longer one, see e2e_bound_clis
 e2e_bound_clis 120
 e2e_lock "testcluster-$cloud-fixture"
+# the cleanup's trap from the moment the run holds the lock, so a stop at any step after gives the lock back and removes what the run made,
+# what it cleans follows how far the run got, see fx_cleanup in fixture-lib.sh
+started=$(date +%s)
+upped=""
+up_started=""
+# cleanup takes the exit status of the run and hands it to fx_cleanup in fixture-lib.sh, which cleans up, checks, turns the nodes off and exits
+cleanup() {
+  local rc=$?
+  rc=$(e2e_rc "$rc")
+  fx_cleanup "$rc"
+}
+e2e_traps cleanup
+# past E2E_RUN_DEADLINE seconds, 3 hours by default, the run is stopped and its cleanup runs, so a hung step never leaves the nodes billing
+e2e_watchdog "${E2E_RUN_DEADLINE:-10800}"
 e2e_stay_awake
 e2e_keep_dir "fixture-$cloud"
 rec=$e2e_keep/made.txt
@@ -89,69 +103,6 @@ phase login fixture_login
 [[ $cloud != azure ]] || fixture_start=$(fx_start_file "$rec")
 e2e_build
 e2e_fetch_inputs
-
-started=$(date +%s)
-upped=""
-# cleanup takes the exit status of the run, cleans up what the run made, checks nothing of it is left, then turns the nodes off
-# the cluster and the cloud are cleaned and checked even when the test failed, and the nodes go even when the check failed
-cleanup() {
-  local rc=$? left cleaned crc
-  rc=$(e2e_rc "$rc")
-  e2e_cleanup_begins
-  if ((rc != 0)) && [[ -n ${e2e_phase:-} ]]; then diag_dump "$e2e_phase"; fi
-  if [[ -n $upped ]]; then
-    e2e_snapshot
-    say "cleaning up run $run on $fx_cluster"
-    crc=0
-    fx_clean_cluster "$rec" || crc=$?
-    # 2 is a cleanup that deleted nothing, or no namespace, without a record of what the run made, which fails the run
-    case $crc in
-      0) ;;
-      2) rc=1 ;;
-      *) say "WARNING: some namespaces of run $run are still going" ;;
-    esac
-    fx_record "$rec" 2>/dev/null || true
-    # the cloud's own resources of the test, like its identity, which fixture-<cloud>.sh made
-    fixture_cleanup || { say "WARNING: the cloud side of the test wasn't all removed"; rc=1; }
-    # the cloud deletes a Service's load balancer within minutes of the Service, so the sweep waits for that before deleting any itself
-    fixture_uids=$(fx_uids "$rec" | tr '\n' ' ')
-    fixture_ips=$(fx_ips "$rec" | tr '\n' ' ')
-    fixture_disks=$(fx_disks "$rec" | tr '\n' ' ')
-    e2e_wait_until 300 "the cloud resources of run $run gone" fx_cloud_clean "$rec" || fx_cloud_sweep "$rec" || true
-    # verifying, both lists again, each failing the run when anything of it is left
-    if ! e2e_wait_until 600 "nothing of run $run left in $fx_cluster" fx_cluster_clean "$rec"; then
-      left=$(fx_cluster_left "$rec" 2>&1 || true)
-      say "FAILED: LEFT in $fx_cluster by run $run:"
-      printf '%s\n' "$left" | sed 's/^/    /' >&2
-      rc=1
-    fi
-    if ! e2e_wait_until 600 "no cloud resource of run $run left" fx_cloud_clean "$rec"; then
-      left=$(fx_cloud_left "$rec" 2>&1 || true)
-      say "FAILED: LEFT in $cloud by run $run, still billing:"
-      printf '%s\n' "$left" | sed 's/^/    /' >&2
-      rc=1
-    fi
-    # on Azure the fixture's node resource group must match what the run found, nothing of it gone or changed, nothing new left
-    if [[ $cloud == azure ]]; then fx_azure_verify "$rec" || rc=1; fi
-    cleaned=$(date +%s)
-    # the findings need the agent, which on aws and gcp runs on the nodes, so they come before down
-    fx_findings_check "$rec" "$cleaned" || rc=1
-  fi
-  # down, at once on aws and gcp, however the steps above went
-  if [[ $cloud != azure && -n ${up_started:-} ]]; then
-    "$here/testclusters.sh" down "$cloud" fixture || { say "FAILED: scaling $fx_cluster to 0, it may still be billing: test/e2e/testclusters.sh down $cloud fixture"; rc=1; }
-  fi
-  e2e_unlock
-  # the backstop downs any other test cluster of this cloud left idle, like the one of a run that crashed before its own trap
-  "$here/testclusters.sh" backstop "$cloud" || say "WARNING: the backstop failed, run: test/e2e/testclusters.sh status"
-  ((rc == 0)) && say "run $run passed and left nothing" || say "run $run FAILED"
-  say "the run took $(( ($(date +%s) - started) / 60 )) minutes, its folder is $e2e_keep, what it made is in $rec"
-  rm -rf "$work"
-  exit "$rc"
-}
-e2e_traps cleanup
-# past E2E_RUN_DEADLINE seconds, 3 hours by default, the run is stopped and its cleanup runs, so a hung step never leaves the nodes billing
-e2e_watchdog "${E2E_RUN_DEADLINE:-10800}"
 
 # up
 up_started=1
