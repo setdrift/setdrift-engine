@@ -1,0 +1,32 @@
+# within EKS only the variant's class moves, standard's LBC class to Auto Mode's
+id: lb/eks-to-auto-mode
+phase: "1"
+covers:
+  - PR5
+  - LB6
+  - eks/variants/auto-mode
+  - eks/variants/standard
+  - eks/translate/loadBalancer/class
+source:
+  cloud: aws
+  needs: [lbc]
+  manifest: source.yaml
+  object: service/shop
+probe: lb-exposure
+reads:
+  source:
+    - "the Service's NLB, aws elbv2 describe-load-balancers (its scheme) and the tags of the controller that made it"
+  target:
+    - "the translated Service's load balancer on each target, read the same way, NLB scheme, Azure frontend address or forwarding rule scheme"
+expect:
+  source: {exposure: external}
+  evidence:
+    - "https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/nlb/ read 2026-12-29"
+    - "https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html read 2026-12-29"
+translate:
+  targets: [eks/auto-mode]
+  args: ["--mode", match]
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

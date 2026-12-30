@@ -50,7 +50,7 @@ func TestReportedHeaderCredentialNotLogged(t *testing.T) {
 	if strings.Contains(log.String(), aws) {
 		t.Fatalf("the credential was logged:\n%s", log.String())
 	}
-	if !strings.Contains(log.String(), "reported values not read") || !strings.Contains(log.String(), "malformed MIME header: missing colon: (what the server sent, left out)") {
+	if !strings.Contains(log.String(), "reported values not read") || !strings.Contains(log.String(), "transport connection broken: error (textproto.ProtocolError)") {
 		t.Fatalf("want the warning with the plain message:\n%s", log.String())
 	}
 }

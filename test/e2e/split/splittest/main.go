@@ -34,6 +34,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"setdrift.io/setdrift-engine/pkg/agentprotocol"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -92,7 +93,7 @@ func ingest() {
 		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, f.caKey.Public(), f.caKey)
 	if err != nil {
-		panic(err)
+		panic(redact.Scrub(err))
 	}
 	f.caCert, _ = x509.ParseCertificate(der)
 	f.caPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
@@ -101,7 +102,7 @@ func ingest() {
 		NotAfter: time.Now().Add(24 * time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, DNSNames: strings.Split(os.Getenv("INGEST_HOSTS"), ",")}
 	sder, err := x509.CreateCertificate(rand.Reader, stmpl, f.caCert, sk.Public(), f.caKey)
 	if err != nil {
-		panic(err)
+		panic(redact.Scrub(err))
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(f.caCert)
@@ -130,10 +131,10 @@ func ingest() {
 		found = found || bytes.Contains(h, needle)
 		_, _ = fmt.Fprintf(w, "%v\n", found)
 	})
-	go func() { panic(http.ListenAndServe(":8081", admin)) }()
+	go func() { panic(redact.Scrub(http.ListenAndServe(":8081", admin))) }()
 	srv := &http.Server{Addr: ":8443", Handler: mux, ReadHeaderTimeout: 10 * time.Second, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13,
 		ClientCAs: pool, ClientAuth: tls.VerifyClientCertIfGiven, Certificates: []tls.Certificate{{Certificate: [][]byte{sder}, PrivateKey: sk}}}}
-	panic(srv.ListenAndServeTLS("", ""))
+	panic(redact.Scrub(srv.ListenAndServeTLS("", "")))
 }
 
 // issue gives back a client certificate for a public key
@@ -266,13 +267,13 @@ func post(mode string) {
 	}
 	raw, err := snapshot.Seal(s, snapshot.Chain{Fingerprint: os.Getenv("CLUSTER_FINGERPRINT"), Sequence: 1})
 	if err != nil {
-		panic(err)
+		panic(redact.Scrub(err))
 	}
 	z, _ := snapshot.Compress(raw)
 	c := &http.Client{Timeout: time.Minute}
 	req, err := http.NewRequest(http.MethodPost, "http://"+os.Getenv("GATE_ADDRESS")+"/v1/snapshots", bytes.NewReader(z))
 	if err != nil {
-		panic(err)
+		panic(redact.Scrub(err))
 	}
 	req.Header.Set("Content-Type", agentprotocol.ContentType)
 	// TOKEN_FILE is the pod's token for the gatekeeper when it has one, a pod that only wears the collector's labels has none, or another ServiceAccount's
@@ -281,7 +282,7 @@ func post(mode string) {
 	}
 	res, err := c.Do(req)
 	if err != nil {
-		fmt.Println("RESULT error", err)
+		fmt.Println("RESULT error", redact.Scrub(err))
 		return
 	}
 	defer func() { _ = res.Body.Close() }()

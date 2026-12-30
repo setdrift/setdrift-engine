@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/targetprofile"
 )
 
@@ -68,14 +69,14 @@ func (t *translator) networkRanges(objs []*unstructured.Unstructured, src Ranges
 			case lim.PodsFromNodes:
 				t.r.Notes = append(t.r.Notes, fmt.Sprintf("the source's pod range %s can't be kept: %s pods take addresses from the node network, so pod addresses will change", p, t.tgt.Name))
 			case err != nil:
-				t.r.Notes = append(t.r.Notes, fmt.Sprintf("the source's pod range can't be kept: %v, on %s. %s assigns its own", err, t.tgt.Name, t.tgt.Name))
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("the source's pod range can't be kept: %s, on %s. %s assigns its own", redact.Scrub(err), t.tgt.Name, t.tgt.Name))
 			default:
 				plan.Pods = p
 			}
 		}
 		if s, err := firstPrefix(src.Services); err == nil {
 			if err := lim.Services.Check(s); err != nil {
-				t.r.Notes = append(t.r.Notes, fmt.Sprintf("the source's Service range can't be kept: %v, on %s. %s assigns its own", err, t.tgt.Name, t.tgt.Name))
+				t.r.Notes = append(t.r.Notes, fmt.Sprintf("the source's Service range can't be kept: %s, on %s. %s assigns its own", redact.Scrub(err), t.tgt.Name, t.tgt.Name))
 			} else {
 				plan.Services = s
 			}

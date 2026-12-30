@@ -1,0 +1,12 @@
+# the manifest case lb/finalizer-foreign applies on the source, in its own namespace
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop
+  finalizers:
+    - service.k8s.aws/resources
+data:
+  app: shop
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

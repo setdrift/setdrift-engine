@@ -16,7 +16,7 @@ GOVULNCHECK_VERSION   := v1.10.0
 MAX_SIZE_MIB          := 30
 
 # marks the targets as command names, not files
-.PHONY: build plugin helm-plugin test redact-gate golden scan hooks docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down
+.PHONY: build plugin helm-plugin test redact-gate golden scan hooks docs generate notices lint vulncheck size size-deps tools clean release-snapshot e2e-setup e2e-up e2e-ready e2e-populate e2e-restore e2e-status e2e-down groundtruth-gate e2e-groundtruth e2e-groundtruth-catalog
 
 build: ## Build bin/setdrift
 	go build -ldflags "$(LDFLAGS)" -o $(BIN)/setdrift ./cmd/setdrift
@@ -113,6 +113,23 @@ e2e-status: ## Show the e2e cluster's state and time until teardown
 
 e2e-down: ## Tear the e2e cluster down now
 	test/e2e/cluster.sh down
+
+# the cloud, phase and case of a ground-truth run, like make e2e-groundtruth CLOUD=aws PHASE=1 CASE='lb/eks-*'
+# RELEASE=1 makes it release step 3a's run, strict, with the catalog checks, and failing on any skip, it needs GT_RELEASE too
+CLOUD   ?= all
+PHASE   ?=
+CASE    ?=
+RELEASE ?=
+
+groundtruth-gate: ## Check every family has a ground-truth case or a dated waiver, and the oracle reads nothing of setdrift's tables (no cloud)
+	go test -count=1 ./test/e2e/groundtruth/...
+	test/e2e/groundtruth/run.sh --dry-run --cloud $(CLOUD) $(if $(PHASE),--phase $(PHASE)) $(if $(CASE),--case '$(CASE)')
+
+e2e-groundtruth: ## Prove the exposure rules against what the clouds build, on the standing fixtures (bills, needs GT_OWNER_OK=1)
+	test/e2e/groundtruth/run.sh --cloud $(CLOUD) $(if $(PHASE),--phase $(PHASE)) $(if $(CASE),--case '$(CASE)') $(if $(RELEASE),--release)
+
+e2e-groundtruth-catalog: ## Check setdrift's instance types, permission actions and CLI flags against the clouds' catalogs (read-only, needs GT_OWNER_OK=1)
+	test/e2e/groundtruth/catalog/catalog.sh --cloud $(CLOUD)
 
 release-snapshot: ## Build the release archives and Homebrew formula into dist/ without publishing (needs goreleaser)
 	goreleaser release --snapshot --clean

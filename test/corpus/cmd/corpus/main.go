@@ -21,6 +21,8 @@ import (
 
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
+
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // Index is sets.yaml, every set one test run can apply or translate as a unit
@@ -67,7 +69,7 @@ func main() {
 		err = fmt.Errorf("unknown command %q, want index or pick", os.Args[1])
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "corpus:", err)
+		fmt.Fprintln(os.Stderr, "corpus:", redact.Scrub(err))
 		os.Exit(1)
 	}
 }
