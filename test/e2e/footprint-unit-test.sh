@@ -797,6 +797,22 @@ t0=$(date +%s)
 SH
 expect "fp_kill_tree stops a parent and a child that ignores TERM, KILL after its grace" bash "$tmp/kill-test.sh" "$tmp/kill-fns.sh" "$tmp/child.pid"
 expect "fp_timeout stops a call past its seconds" bash "$tmp/timeout-test.sh" "$tmp/kill-fns.sh"
+# an end inventory stopped on its deadline while its proxy starts, one that never makes its socket, leaves no socket folder in /tmp
+sed -n '/^fp_proxy_up()/,/^}/p; /^fp_proxy_down()/,/^}/p; /^fp_proxy_dirs_gone()/,/^}/p; /^fp_end_inventory()/,/^}/p' "$here/footprint.sh" >"$tmp/proxy-fns.sh"
+cat >"$tmp/proxydir-test.sh" <<'SH'
+set -euo pipefail
+source "$1"
+source "$2"
+say() { :; }
+kubectl() { sleep 60; }
+fp_collect() { fp_proxy_up; }
+fp_dir=$3 fp_context=kind-shop fp_proxy_pid="" fp_sock=""
+mkdir -p "$fp_dir"
+fp_end_inventory $(($(date +%s) + 2))
+test -s "$fp_dir/proxy-dirs.txt"
+while read -r d; do test ! -e "$d"; done <"$fp_dir/proxy-dirs.txt"
+SH
+expect "an end inventory stopped on its deadline as its proxy starts leaves no socket folder" bash "$tmp/proxydir-test.sh" "$tmp/kill-fns.sh" "$tmp/proxy-fns.sh" "$tmp/proxydir"
 run=kind-gone-$(stamp 53)
 fp begin --context kind-shop --namespaces setdrift --keep "$tmp/runs/$run" --cloud kind 2>/dev/null
 sampler=$(cat "$tmp/runs/$run/footprint/sampler.pid")
