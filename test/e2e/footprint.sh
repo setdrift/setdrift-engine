@@ -70,11 +70,26 @@ fp_cleanup() {
   if [[ ${cmd:-} == end || ${cmd:-} == check ]] && ((rc != 0)) && [[ -z $fp_breach ]]; then
     say "footprint: FAILED: the measurement stopped with an error (status $rc), so the footprint wasn't checked"
   fi
-  # an end that stops with an error still stops its own sampler, with all of its process group, so nothing of the run outlives it
-  if [[ ${cmd:-} == end && -n ${fp_end_owns:-} && -d ${fp_dir:-} ]] && ((rc != 0)); then fp_stop_sampler || true; fi
+  # the one way out of every end, and of a begin that fails, however it ends: a refusal, an early return, an error or a TERM or INT,
+  # so no path can leave a sampler polling for hours; a sampler that ends, however it ends, takes its process group with it, see footprint.py supervise
+  case ${cmd:-} in
+    end) fp_stop_keep_sampler ;;
+    begin) ((rc == 0)) || fp_stop_keep_sampler ;;
+  esac
   exit "$rc"
 }
-trap fp_cleanup EXIT
+# fp_stop_keep_sampler stops the sampler of the run folder the command was given or found by the pointer, with all of its process group,
+# when one of this folder's still runs; it records the failure only in a folder this end owns, see fp_end_owns
+fp_stop_keep_sampler() {
+  local d=${fp_keep:-}/footprint pid
+  [[ -n ${fp_keep:-} && $fp_keep != auto && -d $d ]] || return 0
+  fp_dir=$d
+  pid=$(cat "$d/sampler.pid" 2>/dev/null || true)
+  [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1)) || return 0
+  fp_sampler_alive "$d" || fp_group_ours "$pid" || return 0
+  if [[ -n ${fp_end_owns:-} ]]; then fp_stop_sampler || true; else fp_stop_sampler quiet || true; fi
+}
+e2e_traps fp_cleanup
 # fp_exit takes a status and ends the script there on purpose
 fp_exit() {
   e2e_done=1
@@ -717,12 +732,7 @@ fp_sample() {
     echo "the sampler, stopped after FOOTPRINT_MAX_HOURS (${FOOTPRINT_MAX_HOURS:-6})" >>"$fp_dir/sampler-stopped.txt"
   fi
   for w in "${watchers[@]}"; do fp_kill_tree "$w"; done
-  # then anything left in the sampler's own process group, a call whose parent already went, but the sampler itself
-  local p pids
-  if [[ $(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ') == "$$" ]]; then
-    pids=$(pgrep -g $$ 2>/dev/null || true)
-    for p in $pids; do [[ $p == "$$" || $p == "$BASHPID" ]] || kill -KILL "$p" 2>/dev/null || true; done
-  fi
+  # anything left in the group, a call whose parent already went, the supervisor stops once this ends
 }
 
 # fp_load_at takes a run folder and reads the settings begin wrote into its footprint folder
@@ -948,17 +958,18 @@ case $cmd in
     say "footprint: measuring SetDrift in $fp_namespaces on $fp_context, kept in $fp_keep"
     fp_collect begin
     fp_baseline
-    # the sampler leads a session and process group of its own, so end stops everything under it by that group, even a call whose parent
-    # already went and left it to init, which a walk of the process tree no longer finds
-    nohup python3 -I -B -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$0" sample --keep "$fp_keep" >/dev/null 2>&1 &
+    # the sampler runs under footprint.py supervise, which leads a session and process group of its own, so end stops everything under it
+    # by that group, even a call whose parent already went and left it to init, which a walk of the process tree no longer finds; and
+    # however the sampler itself ends, a KILL too, or a TERM sent to the pid recorded here, the supervisor stops the rest of the group with it
+    nohup python3 -I -B "$fp_here/footprint.py" supervise "$0" sample --keep "$fp_keep" >/dev/null 2>&1 &
     echo $! >"$fp_dir/sampler.pid"
-    # started once it leads its own process group and runs footprint.sh, not the python3 that makes the group, so end can stop the whole group
+    # started once the supervisor leads its own process group and runs footprint.sh sample in it, so end can stop the whole group
     sampler=$(cat "$fp_dir/sampler.pid")
     for _ in $(seq 50); do
-      [[ $(ps -o pgid= -p "$sampler" 2>/dev/null | tr -d ' ') != "$sampler" || $(ps -ww -o command= -p "$sampler" 2>/dev/null) == *os.setsid* ]] || break
+      [[ $(ps -o pgid= -p "$sampler" 2>/dev/null | tr -d ' ') != "$sampler" || -z $(pgrep -P "$sampler" 2>/dev/null) ]] || break
       sleep 0.1
     done
-    if [[ $(ps -o pgid= -p "$sampler" 2>/dev/null | tr -d ' ') != "$sampler" ]] || ! fp_sampler_alive "$fp_dir"; then
+    if [[ $(ps -o pgid= -p "$sampler" 2>/dev/null | tr -d ' ') != "$sampler" || -z $(pgrep -P "$sampler" 2>/dev/null) ]] || ! fp_sampler_alive "$fp_dir"; then
       echo "the sampler, which didn't start in a process group of its own" >>"$fp_dir/failed.txt"
       touch "$fp_dir/stop"
       fp_exit 1
@@ -1024,13 +1035,11 @@ case $cmd in
     fp_pointer_check
     # from here the folder is this session's own, see fp_cleanup
     fp_end_owns=1
-    [[ -z $fp_keep ]] || fp_dir=$fp_keep/footprint
     # a footprint folder whose settings can't be read was begun, so it fails like any measurement that can't be made
     if [[ -n $fp_keep && -d $fp_keep/footprint ]] && ! fp_load_at "$fp_keep"; then
       fp_breach=1
       say "footprint: FAILED: the footprint in $fp_keep has no settings that can be read, so nothing was checked"
-      # its sampler, which needs no settings to find, is stopped all the same, so nothing of the run outlives its end
-      [[ $cmd != end ]] || fp_stop_sampler
+      # its sampler, which needs no settings to find, is stopped all the same by fp_cleanup, so nothing of the run outlives its end
       fp_exit 1
     fi
     if [[ -z $fp_keep || ! -d $fp_keep/footprint ]]; then

@@ -35,6 +35,25 @@ LISTEN_FLAGS = ("listen", "canary-listen")
 # a flag value that looks like somewhere to send data: a URL, or a host and port
 URLISH = re.compile(r"^(?:[a-z][a-z0-9+.-]*://\S+|[A-Za-z0-9][A-Za-z0-9.-]*:[0-9]{1,5})$")
 READ_VERBS = ("get", "list", "watch")
+# a URL's parts, its scheme, authority, path, query and fragment; a value with no scheme is read as an authority and what follows it
+URL_PARTS = re.compile(r"^(?:([a-z][a-z0-9+.-]*:)//)?([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#(.*))?$", re.I)
+
+
+def scrub_value(v):
+    """takes a flag's value and gives back what the footprint may write of it: no userinfo, as in scheme://user:pass@host, and no query
+    or fragment value, each shown as <hidden>, since any of them can carry a credential; a value that can't be read as a URL is hidden whole"""
+    m = URL_PARTS.match(v)
+    if not m:
+        return "<hidden>"
+    scheme, auth, path, query, frag = m.groups()
+    if "@" in auth:
+        auth = "<hidden>@" + auth.rsplit("@", 1)[1]
+    out = ("%s//" % scheme if scheme else "") + auth + path
+    if query is not None:
+        out += "?" + "&".join((q.split("=", 1)[0] + "=<hidden>") if q else "" for q in query.split("&"))
+    if frag is not None:
+        out += "#<hidden>"
+    return out
 # the one write SetDrift may hold, the role syncer's of #524: the <release>-roles ClusterRole of a Helm release in a release namespace
 # may create and update only that release's <release>-crds ClusterRole
 SYNCER_WRITES = ("create", "update")
@@ -230,10 +249,12 @@ def args_egress(c):
             value = args[i + 1] if i + 1 < len(args) and not args[i + 1].startswith("-") else None
         if value is None or value == "":
             continue
+        # every value written out is scrubbed first, see scrub_value; an unknown flag is matched on its value without userinfo,
+        # so scheme://user:pass@host still reads as an address
         if flag in EGRESS_FLAGS:
-            known.add("%s=%s" % (flag, value))
-        elif flag not in LISTEN_FLAGS and URLISH.match(value):
-            unknown.add("%s=%s" % (flag, value))
+            known.add("%s=%s" % (flag, scrub_value(value)))
+        elif flag not in LISTEN_FLAGS and (URLISH.match(value) or URLISH.match(scrub_value(value).replace("<hidden>@", ""))):
+            unknown.add("%s=%s" % (flag, scrub_value(value)))
     return known, unknown
 
 
@@ -1770,8 +1791,45 @@ def ns_leftovers(objects, label, scope_arg, out):
     print(len(found))
 
 
+def supervise(args):
+    """leads a session and process group of its own and runs args, footprint.sh sample, in it; however the sampler ends, its own exit,
+    a crash, a KILL, or a TERM, INT or HUP sent here, everything left in the group, its watches and their calls, is stopped with it:
+    TERM, up to 3 seconds, then KILL, which ends this process too; the handler only notes the signal, the stopping is done here"""
+    import signal
+    import subprocess
+    os.setsid()
+    pg = os.getpgid(0)
+    child = subprocess.Popen(args)
+    asked = []
+
+    def note(*_):
+        if not asked:
+            asked.append(time.time())
+            try:
+                os.killpg(pg, signal.SIGTERM)
+            except OSError:
+                pass
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, note)
+    while child.poll() is None and not (asked and time.time() - asked[0] >= 3):
+        time.sleep(0.2)
+    # the sampler is gone, or was asked to go 3 seconds ago: the rest of the group goes now, its TERM first so a watch can end cleanly
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, signal.SIG_IGN)
+    try:
+        os.killpg(pg, signal.SIGTERM)
+    except OSError:
+        pass
+    time.sleep(0.5)
+    os.killpg(pg, signal.SIGKILL)
+    return 1
+
+
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
+    if cmd == "supervise" and len(argv) > 2:
+        return supervise(argv[2:])
     if cmd == "reduce" and len(argv) == 6:
         reduce(*argv[2:])
         return 0

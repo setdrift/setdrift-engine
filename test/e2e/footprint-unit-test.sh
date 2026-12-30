@@ -34,7 +34,7 @@ expect() {
 
 fake=$tmp/fake
 mkdir -p "$fake/bin" "$tmp/runs"
-export FAKE_DIR=$fake FOOTPRINT_NO_REGISTRY=1 FOOTPRINT_INTERVAL=1 E2E_KEEP_DIR=$tmp/runs E2E_RETRY_FIRST_PAUSE=0 FP_UID_PAUSE=0
+export FAKE_DIR=$fake FOOTPRINT_NO_REGISTRY=1 FOOTPRINT_INTERVAL=1 FOOTPRINT_CADVISOR_INTERVAL=1 E2E_KEEP_DIR=$tmp/runs E2E_RETRY_FIRST_PAUSE=0 FP_UID_PAUSE=0
 # no session here installs SetDrift unless a case says so, see e2e_installs_setdrift
 unset E2E_STEPS E2E_AGENT E2E_FOOTPRINT
 export PATH=$fake/bin:$PATH
@@ -355,6 +355,10 @@ run_once() {
   fp mark after-install --keep "$keep" 2>/dev/null
   [[ -n ${NO_LEFTOVERS:-} ]] || echo '{"label": "leftovers-1", "at": 1, "scope": "setdrift", "stage": "cluster", "objects": []}' >>"$keep/footprint/leftovers.jsonl"
   sleep 3
+  # on a loaded machine the watches can lag; up to 10 seconds more until the pod watch has written what it sees, when it can
+  if [[ -f $fake/watch-pods.json && ! -f $fake/watch-fail && ! -f $fake/watch-garbage ]]; then
+    for _ in $(seq 40); do ! grep -q acme-hook-q8 "$keep/footprint/pods.jsonl" 2>/dev/null || break; sleep 0.25; done
+  fi
   fp end --keep "$keep" 2>"$tmp/end.err"
 }
 t() { jq -e "$1" "$tmp/runs/$run/footprint.json"; }
@@ -423,6 +427,21 @@ expect "the sampler stopped" sh -c "! kill -0 \$(cat '$tmp/runs/$run/footprint/s
 expect "and its watches with it" no_proc "footprint.sh sample --keep $tmp/runs/$run"
 expect "and no kubectl watch is left" no_proc "$fake/bin/kubectl" "--watch"
 expect "and nothing else of the sampler's process group, grandchildren too" no_group "$(cat "$tmp/runs/$run/footprint/sampler.pid")"
+
+say "a URL with credentials in it is written without them"
+cp "$fake/ns-deployments.json" "$fake/ns-deployments.ok"
+# the userinfo is put together here, so the secret scan finds no credential URL written out
+at=@
+jq --arg a "https://acme:not-kept-pa55${at}ingest.shop.example:8443/v1?token=not-kept-tok&shop=1#not-kept-frag" \
+  --arg b "--trace-url=http://ops:not-kept-pw${at}trace.shop.example:4318/x?key=not-kept-key" \
+  '.items[0].spec.template.spec.containers[0].args += ["--ingest-url", $a, $b]' "$fake/ns-deployments.ok" >"$fake/ns-deployments.json"
+run=kind-cred-$(stamp 65)
+run_once "$run" "$budget" || true
+cp "$fake/ns-deployments.ok" "$fake/ns-deployments.json"
+expect "a known flag's userinfo and query values are hidden" t '.egress.config | index("ingest-url=https://<hidden>@ingest.shop.example:8443/v1?token=<hidden>&shop=<hidden>#<hidden>")'
+expect "and an unknown flag's, which still reads as an address" t '.egress.unknown_flags | index("trace-url=http://<hidden>@trace.shop.example:4318/x?key=<hidden>")'
+expect "nothing of either credential reached any file of the run, or the report" sh -c "! grep -rq not-kept- '$tmp/runs/$run' && ! grep -q not-kept- '$tmp/end.err'"
+expect "the scrub: userinfo with no scheme, a query with no value, and a plain name kept as it is" py 'assert f.scrub_value("u:p@host:443") == "<hidden>@host:443" and f.scrub_value("https://h/p?a") == "https://h/p?a=<hidden>" and f.scrub_value("ingest") == "ingest"'
 
 say "a breach, a warning at 80%, cloud blocks and the budget file's errors"
 bud 'pods: 0\nrequests_cpu_m: 100\nrbac_rules: 7\ncontainers: 3\n'
@@ -1285,22 +1304,31 @@ expect "the pointer names the folder and the session in its run.env" test "$(sed
 expect "and the session id is a real one" grep -Eq '^fp_session=[0-9]{8}T[0-9]{6}Z-[0-9]+-[0-9]+$' "$a1/footprint/run.env"
 # end_138 ends by the cluster as make e2e-down does, in a session that installs SetDrift, giving back its status
 end_138() { local rc=0; E2E_FOOTPRINT=1 FOOTPRINT_BUDGET=$budget fp end --cluster setdrift-e2e-138 --cloud eks 2>"$tmp/end.err" || rc=$?; return "$rc"; }
-good=$(cat "$ptr")
-printf '%s\n%s\n' "$a1" other-session >"$ptr"
-rc=0; end_138 || rc=$?
-expect "a pointer whose session isn't its folder's fails the end, with the reason" sh -c "test $rc = 1 && grep -q \"is session other-session's, but .* holds session\" '$tmp/end.err' && test ! -e '$a1/footprint.json'"
-echo "$a1" >"$ptr"
-rc=0; end_138 || rc=$?
-expect "so does a pointer from before session ids" sh -c "test $rc = 1 && grep -q 'names no session' '$tmp/end.err'"
-FOOTPRINT_BUDGET=$budget fp check --cluster setdrift-e2e-138 2>"$tmp/end.err" && rc=0 || rc=$?
-expect "and check refuses it too" sh -c "test $rc = 1 && grep -q 'names no session' '$tmp/end.err'"
-printf '%s\n' "$good" >"$ptr"
-echo 11111111-aaaa-bbbb-cccc-000000000009 >"$fake/uid"
-rc=0; end_138 || rc=$?
-expect "a pointer to another cluster of the same name fails the end" sh -c "test $rc = 1 && grep -q 'measured another cluster named setdrift-e2e-138' '$tmp/end.err'"
-: >"$fake/uid"
-rc=0; end_138 || rc=$?
-expect "and one whose cluster UID can't be read fails closed" sh -c "test $rc = 1 && grep -q \"UID can't be read\" '$tmp/end.err'"
+# each way a pointer is refused, on a folder of its own with its sampler running: the end fails with the reason, measures nothing,
+# and still stops that sampler with all of its process group, so a refused pointer never leaves one polling for hours
+cross_session() { printf '%s\n%s\n' "$1" other-session >"$ptr"; }
+no_session() { echo "$1" >"$ptr"; }
+other_uid() { echo 11111111-aaaa-bbbb-cccc-000000000009 >"$fake/uid"; }
+no_uid() { : >"$fake/uid"; }
+bad_env() { echo 'fp_context=$(' >"$1/footprint/run.env"; }
+for refusal in "cross_session|is session other-session's, but .* holds session" "no_session|names no session" \
+  "other_uid|measured another cluster named setdrift-e2e-138" "no_uid|UID can't be read" "bad_env|holds session none's"; do
+  how=${refusal%%|*}
+  a1=$(begin_auto)
+  s1=$(cat "$a1/footprint/sampler.pid")
+  expect "$how: the sampler runs before the end" kill -0 "$s1"
+  "$how" "$a1"
+  if [[ $how == no_session ]]; then
+    rc=0
+    FOOTPRINT_BUDGET=$budget fp check --cluster setdrift-e2e-138 2>"$tmp/end.err" || rc=$?
+    expect "$how: check refuses it too" sh -c "test $rc = 1 && grep -q 'names no session' '$tmp/end.err'"
+  fi
+  rc=0; end_138 || rc=$?
+  echo 11111111-aaaa-bbbb-cccc-000000000001 >"$fake/uid"
+  expect "$how: the end fails with the reason and measures nothing" sh -c "test $rc = 1 && grep -q \"${refusal#*|}\" '$tmp/end.err' && test ! -e '$a1/footprint.json'"
+  expect "$how: and stops that sampler with all of its process group" sh -c "! kill -0 $s1 2>/dev/null && ! pgrep -g $s1 >/dev/null"
+done
+a1=$(begin_auto)
 echo 11111111-aaaa-bbbb-cccc-000000000001 >"$fake/uid"
 rc=0
 FOOTPRINT_BUDGET=$budget fp end --cluster setdrift-e2e-138 --cloud eks 2>"$tmp/end.err" || rc=$?
