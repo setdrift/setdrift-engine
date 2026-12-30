@@ -32,13 +32,15 @@ log=$state/$cluster.log
 pidfile=$state/$cluster.pid
 param=/setdrift-e2e/$cluster/last-used
 
-# aws takes the arguments of an aws command and runs it in the region of the cluster
-aws() { command aws --region "$region" "$@"; }
+# aws takes the arguments of an aws command and runs it in the region of the cluster, with a deadline of an hour unless the call sets its own, see e2e_timed in e2e-lib.sh
+aws() { E2E_CLI_DEADLINE=${E2E_CLI_DEADLINE:-3600} e2e_timed aws --region "$region" "$@"; }
 # say takes a message and prints it to stderr, so stdout carries only output like the context name
 say() { printf '%s\n' "$*" >&2; }
 # sourcing e2e-lib.sh for the readiness gate and e2e_wait_until
 # shellcheck source=e2e-lib.sh
 source "$here/e2e-lib.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 3600
 
 # read_stack takes a stack name and a query and prints what describe-stacks gives, returning 3 when the stack doesnt exist
 # and 1 when it cant be read, see e2e_read, env runs the aws cli itself, so it has a deadline
@@ -93,7 +95,8 @@ admin_arn() {
 
 # setup deploys the reaper stack from reaper.yaml with the idle time, once per account and region
 setup() {
-  aws cloudformation deploy --stack-name "$reaper_stack" \
+  # deploy waits up to an hour for the stack, so its deadline is past that
+  E2E_CLI_DEADLINE=3900 aws cloudformation deploy --stack-name "$reaper_stack" \
     --template-file "$here/reaper.yaml" --capabilities CAPABILITY_IAM \
     --parameter-overrides IdleMinutes="$idle" --no-fail-on-empty-changeset
 }
@@ -125,25 +128,30 @@ up() {
   say "Creating $cluster (Kubernetes $version) in the background; log: $log"
   # deploying in the background, first deleting a failed stack and waiting until any previous stack is gone
   # the pid is kept so wait_ready can tell if the background deploy is still running
-  nohup bash -c '
-    set -e
-    say() { printf "%s\n" "$*" >&2; }
-    source "$7/e2e-lib.sh"
-    while true; do
-      rc=0
-      s=$(e2e_read "$e2e_cfn_gone" env aws --region "$1" cloudformation describe-stacks --stack-name "$2" --query "Stacks[0].StackStatus" --output text) || rc=$?
-      ((rc != 3)) || break
-      ((rc == 0)) || { say "FAILED: could not read the stack $2 in $1, so it is not created, it may still be there and billing"; exit 1; }
-      case $s in
-        DELETE_COMPLETE) break ;;
-        ROLLBACK_COMPLETE|DELETE_FAILED) aws --region "$1" cloudformation delete-stack --stack-name "$2" --role-arn "$4" ;;
-      esac
-      echo "waiting for the previous $2 to be deleted ($s)"; sleep 30
-    done
-    aws --region "$1" cloudformation deploy --stack-name "$2" --template-file "$3" \
-      --capabilities CAPABILITY_IAM --role-arn "$4" \
-      --parameter-overrides ClusterName="$2" KubernetesVersion="$5" AdminPrincipalArn="$6"
-  ' _ "$region" "$cluster" "$here/eks-cluster.yaml" "$role" "$version" "$admin" "$here" >"$log" 2>&1 &
+  # it runs through e2e_bash, so its aws calls keep the deadline of the aws above, and ignores HUP, as nohup would, so a closed terminal leaves it
+  (
+    trap '' HUP
+    export region
+    e2e_bash -c '
+      set -e
+      source "$5/e2e-lib.sh"
+      while true; do
+        rc=0
+        s=$(e2e_read "$e2e_cfn_gone" env aws --region "$region" cloudformation describe-stacks --stack-name "$1" --query "Stacks[0].StackStatus" --output text) || rc=$?
+        ((rc != 3)) || break
+        ((rc == 0)) || { say "FAILED: could not read the stack $1 in $region, so it is not created, it may still be there and billing"; exit 1; }
+        case $s in
+          DELETE_COMPLETE) break ;;
+          ROLLBACK_COMPLETE|DELETE_FAILED) aws cloudformation delete-stack --stack-name "$1" --role-arn "$3" ;;
+        esac
+        echo "waiting for the previous $1 to be deleted ($s)"; sleep 30
+      done
+      # deploy waits up to an hour for the stack, so its deadline is past that
+      E2E_CLI_DEADLINE=3900 aws cloudformation deploy --stack-name "$1" --template-file "$2" \
+        --capabilities CAPABILITY_IAM --role-arn "$3" \
+        --parameter-overrides ClusterName="$1" KubernetesVersion="$4" AdminPrincipalArn="$5"
+    ' _ "$cluster" "$here/eks-cluster.yaml" "$role" "$version" "$admin" "$here"
+  ) >"$log" 2>&1 &
   echo $! >"$pidfile"
   disown
 }

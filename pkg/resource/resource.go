@@ -48,6 +48,9 @@ type Object struct {
 	// true once the redactor removed the object's secret values, so the redact stage doesnt run on it again
 	Redacted bool
 
+	// the bytes the gatekeeper inflates reading what the redactor kept of the object's values, as the redactor counted them, the redact stage keeps a snapshot's objects together under the gatekeeper's limit
+	Inflates int
+
 	// the chart metadata of a Helm release record, a Secret of type helm.sh/release.v1, read by the redactor before it replaces the record's data
 	// only the non-secret chart metadata, no values and no manifests
 	HelmRelease *snapshotv1alpha1.HelmRelease

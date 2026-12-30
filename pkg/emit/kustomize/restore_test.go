@@ -423,7 +423,7 @@ func TestFillInFilesSecretLookingKey(t *testing.T) {
 	yaml := []byte("apiVersion: v1\ndata:\n  " + name + ": SETDRIFT_REDACTED\nkind: ConfigMap\n")
 	var p playbook
 	// invoking fillInFiles on the one file, its defined in restore_secrets.go
-	fillInFiles(&p, []writtenFile{{resource: r, path: "redacted/shop/configmap-app.yaml", yaml: yaml}})
+	fillInFiles(&p, []writtenFile{{resource: r, path: "redacted/shop/configmap-app.yaml", yaml: yaml}}, "A")
 	got := p.head.String()
 	// checking the line was found and the key isnt shown
 	if strings.Contains(got, name) || !strings.Contains(got, "line 3: `data.redacted-") {

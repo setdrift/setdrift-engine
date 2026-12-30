@@ -71,6 +71,15 @@ func TestGCPRunningVCPUs(t *testing.T) {
 	if out, ok := vcpuRun(t, "", "gt_gcp_vcpus"); ok {
 		t.Errorf("no answer counted as %s", out)
 	}
+	// an answer that is JSON but not a list is unknown, never no VMs and every vCPU free, and the same for the proxy-only subnets
+	for _, answer := range []string{`{}`, `{"items":[]}`, `"none"`} {
+		if out, ok := vcpuRun(t, answer, "gt_gcp_vcpus"); ok {
+			t.Errorf("the answer %s counted as %s vCPUs", answer, out)
+		}
+		if out, ok := vcpuRun(t, answer, "gt_gcp_caps"); ok {
+			t.Errorf("the answer %s read as the capabilities %s", answer, out)
+		}
+	}
 }
 
 // check that cases over the free vCPUs take turns, ones that fit run together, and one that cant fit alone fails at once,

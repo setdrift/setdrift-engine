@@ -143,7 +143,7 @@ func TestSnapshotScanUnparseableAlone(t *testing.T) {
 // check that a file that doesnt parse is still read line by line as text, so a credential in it is listed by line and key, never the value
 func TestSnapshotScanUnparseableFindsValues(t *testing.T) {
 	dir := t.TempDir()
-	body := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n  aws: AKIAIOSFODNN7EXAMPLE\n  password: Hunter2Hunter2\n  level: [info\n" +
+	body := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n  aws: AKIA" + "SHOPDEMO7KEY2345\n  password: Hunter2Hunter2\n  level: [info\n" +
 		"spec:\n  containers:\n  - name: api\n    env:\n    - name: PGPASSWORD\n      value: Hunter2Hunter2\n    - {name: DB_PASS, value: Hunter2Hunter2}\n"
 	if err := os.WriteFile(filepath.Join(dir, "app.yaml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
@@ -164,7 +164,7 @@ func TestSnapshotScanUnparseableFindsValues(t *testing.T) {
 	if !strings.Contains(stderr, "0 files scanned, 5 values look like credentials, 2 paths weren't scanned") {
 		t.Errorf("stderr = %q", stderr)
 	}
-	for _, v := range []string{"AKIAIOSFODNN7EXAMPLE", "Hunter2", "ghp_"} {
+	for _, v := range []string{"AKIA" + "SHOPDEMO7KEY2345", "Hunter2", "ghp_"} {
 		if strings.Contains(stdout+stderr+err.Error(), v) {
 			t.Errorf("the output holds %q", v)
 		}
@@ -202,7 +202,7 @@ func TestSnapshotScanGoodAndBroken(t *testing.T) {
 	for name, body := range map[string]string{
 		"clean.yaml":    "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: clean, namespace: shop}\ndata:\n  level: info\n",
 		"hit.yaml":      "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: hit, namespace: shop}\ndata:\n  app.env: DB_PASS=Hunter2Hunter2\n",
-		"broken.yaml":   "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: broken\ndata:\n  key: AKIAIOSFODNN7EXAMPLE\n",
+		"broken.yaml":   "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: broken\ndata:\n  key: AKIA" + "SHOPDEMO7KEY2345\n",
 		"empty-ish.yml": "kind: [\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
@@ -226,7 +226,7 @@ func TestSnapshotScanGoodAndBroken(t *testing.T) {
 	if !strings.Contains(stderr, "2 files scanned, 2 values look like credentials, 2 paths weren't scanned") {
 		t.Errorf("stderr = %q", stderr)
 	}
-	if strings.Contains(stdout+stderr+err.Error(), "Hunter2") || strings.Contains(stdout+stderr+err.Error(), "AKIAIOSFODNN7EXAMPLE") {
+	if strings.Contains(stdout+stderr+err.Error(), "Hunter2") || strings.Contains(stdout+stderr+err.Error(), "AKIA"+"SHOPDEMO7KEY2345") {
 		t.Error("the output holds a value")
 	}
 }
@@ -547,10 +547,10 @@ func TestSnapshotScanSnapshotDuplicateKey(t *testing.T) {
 
 // check that the values of a .pb outside its manifests are scanned, findings and cluster strings, in the JSON and in protobuf
 func TestSnapshotScanSnapshotOutsideManifests(t *testing.T) {
-	msg := "password=Hunter2Hunter2 AKIAIOSFODNN7EXAMPLE"
+	msg := "password=Hunter2Hunter2 AKIA" + "SHOPDEMO7KEY2345"
 	bin := &snapshotv1alpha1.Snapshot{
 		Findings: []*snapshotv1alpha1.Finding{{Code: "X", Message: msg}},
-		Cluster:  &snapshotv1alpha1.Cluster{Name: "AKIAIOSFODNN7EXAMPLE"},
+		Cluster:  &snapshotv1alpha1.Cluster{Name: "AKIA" + "SHOPDEMO7KEY2345"},
 	}
 	for name, body := range map[string]string{
 		"json":     `{"schemaVersion":"` + snapshot.SchemaVersion + `","findings":[{"code":"X","message":"` + msg + `"}],"resources":[]}`,
@@ -857,7 +857,7 @@ func TestSnapshotScanCorpusProtobuf(t *testing.T) {
 }
 
 // fakeParts are made-up credentials and secret-looking names the scan tests use, none may be printed
-var fakeParts = []string{"Hunter2", "AKIAIOSFODNN7", "ghp_", "eyJ", "wJalr", "postgres://"}
+var fakeParts = []string{"Hunter2", "AKIASHOPDEMO7", "ghp_", "eyJ", "wJalr", "postgres://"}
 
 // noFake fails the test when the output holds any of fakeParts
 func noFake(t *testing.T, label string, out ...string) {
@@ -875,8 +875,8 @@ func TestSnapshotScanComments(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
 		"cm.yaml":   "# a ConfigMap\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\ndata:\n  # password: Hunter2Hunter2\n  host: db  # ghp_abcdefghijklmnopqrstuvwxyz0123456789\n",
-		"only.yaml": "# aws: AKIAIOSFODNN7EXAMPLE\n",
-		"run.sh":    "# AKIAIOSFODNN7EXAMPLE\nexport A=1\n",
+		"only.yaml": "# aws: AKIA" + "SHOPDEMO7KEY2345\n",
+		"run.sh":    "# AKIA" + "SHOPDEMO7KEY2345\nexport A=1\n",
 	})
 	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
 	wantExit1(t, "comments", err)
@@ -896,11 +896,11 @@ func TestSnapshotScanSecretNames(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
 		"keys.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app, namespace: shop}\ndata:\n" +
-			"  \"eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" + ".eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0" + "." + "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U\": AKIAIOSFODNN7EXAMPLE\n" +
-			"  \"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\": AKIAIOSFODNN7EXAMPLE\n" +
-			"  \"https://admin:Hunter2Hunter2@db.example.com/x\": AKIAIOSFODNN7EXAMPLE\n",
+			"  \"eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" + ".eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0" + "." + "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U\": AKIA" + "SHOPDEMO7KEY2345\n" +
+			"  \"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\": AKIA" + "SHOPDEMO7KEY2345\n" +
+			"  \"https://admin:Hunter2Hunter2@db.example.com/x\": AKIA" + "SHOPDEMO7KEY2345\n",
 		"values.yaml": "creds:\n  \"postgres://admin:Hunter2Hunter2@db.example.com/app\": {password: Hunter2Hunter2}\n",
-		"names.yaml":  "kind: \"postgres://admin:Hunter2Hunter2@db/x\"\nmetadata:\n  name: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n  namespace: AKIAIOSFODNN7EXAMPLE\ndata:\n  password: Hunter2Hunter2\n",
+		"names.yaml":  "kind: \"postgres://admin:Hunter2Hunter2@db/x\"\nmetadata:\n  name: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n  namespace: AKIA" + "SHOPDEMO7KEY2345\ndata:\n  password: Hunter2Hunter2\n",
 	})
 	stdout, stderr, err := runCmd(t, "snapshot", "scan", dir)
 	wantExit1(t, "names", err)

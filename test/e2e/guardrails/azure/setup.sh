@@ -25,6 +25,11 @@ guard=setdrift-guard
 e2e=setdrift-e2e-testing-rg
 arm=https://management.azure.com
 
+# e2e-lib.sh gives every az call a deadline, a runbook publish takes minutes, so 900s
+# shellcheck source=../../e2e-lib.sh
+source "$here/../../e2e-lib.sh"
+e2e_bound_clis 900
+
 # say takes a message and prints it to stderr as a step
 say() { printf '==> %s\n' "$*" >&2; }
 # die takes a message, prints it as an error and exits 1

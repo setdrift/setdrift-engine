@@ -38,11 +38,11 @@ fx_aws_exists() {
       out=$(fx_aws elb describe-load-balancers --load-balancer-names "${id##*/}" --output text 2>&1) || rc=$? ;;
     arn:*:elasticloadbalancing:*:targetgroup/*)
       out=$(fx_aws elbv2 describe-target-groups --target-group-arns "$id" --output text 2>&1) || rc=$? ;;
-    arn:*:ec2:*:security-group/*)
+    arn:*:ec2:*:security-group/* | sg-*)
       out=$(fx_aws ec2 describe-security-groups --group-ids "${id##*/}" --output text 2>&1) || rc=$? ;;
     arn:*:ec2:*:volume/* | vol-*)
       out=$(fx_aws ec2 describe-volumes --volume-ids "${id##*/}" --output text 2>&1) || rc=$? ;;
-    arn:*:ec2:*:snapshot/*)
+    arn:*:ec2:*:snapshot/* | snap-*)
       out=$(fx_aws ec2 describe-snapshots --snapshot-ids "${id##*/}" --output text 2>&1) || rc=$? ;;
     eni-*)
       out=$(fx_aws ec2 describe-network-interfaces --network-interface-ids "$id" --output text 2>&1) || rc=$? ;;
@@ -144,17 +144,18 @@ fx_aws_enis() {
 }
 
 # fx_aws_delete takes an ARN or volume id of the run and deletes it, network interfaces are left to their load balancer
+# each delete is retried on a transient error, and once on a cut by its deadline, since deleting again is safe
 fx_aws_delete() {
   local id=$1
   say "deleting $id"
   case $id in
-    arn:*:loadbalancer/app/* | arn:*:loadbalancer/net/*) fx_aws elbv2 delete-load-balancer --load-balancer-arn "$id" ;;
-    arn:*:elasticloadbalancing:*:loadbalancer/*) fx_aws elb delete-load-balancer --load-balancer-name "${id##*/}" ;;
-    arn:*:targetgroup/*) fx_aws elbv2 delete-target-group --target-group-arn "$id" ;;
-    arn:*:security-group/*) fx_aws ec2 delete-security-group --group-id "${id##*/}" ;;
-    arn:*:volume/* | vol-*) fx_aws ec2 delete-volume --volume-id "${id##*/}" ;;
-    arn:*:snapshot/*) fx_aws ec2 delete-snapshot --snapshot-id "${id##*/}" ;;
-    *) return 0 ;;
+    arn:*:loadbalancer/app/* | arn:*:loadbalancer/net/*) retry aws 300 -- fx_aws elbv2 delete-load-balancer --load-balancer-arn "$id" ;;
+    arn:*:elasticloadbalancing:*:loadbalancer/*) retry aws 300 -- fx_aws elb delete-load-balancer --load-balancer-name "${id##*/}" ;;
+    arn:*:targetgroup/*) retry aws 300 -- fx_aws elbv2 delete-target-group --target-group-arn "$id" ;;
+    arn:*:security-group/* | sg-*) retry aws 300 -- fx_aws ec2 delete-security-group --group-id "${id##*/}" ;;
+    arn:*:volume/* | vol-*) retry aws 300 -- fx_aws ec2 delete-volume --volume-id "${id##*/}" ;;
+    arn:*:snapshot/* | snap-*) retry aws 300 -- fx_aws ec2 delete-snapshot --snapshot-id "${id##*/}" ;;
+    *) say "STOP: $id is a kind the sweep doesn't delete"; return 1 ;;
   esac
 }
 
@@ -346,15 +347,15 @@ fx_cloud_sweep() {
   case $fx_cloud in
     aws)
       # load balancers, then target groups, then security groups once the load balancers' interfaces are gone, then volumes and snapshots
-      for kind in 'loadbalancer/' 'targetgroup/' 'security-group/' 'volume/|^vol-' 'snapshot/'; do
+      for kind in 'loadbalancer/' 'targetgroup/' 'security-group/|^sg-[0-9a-f]+$' 'volume/|^vol-' 'snapshot/|^snap-'; do
         for id in $(grep -E "$kind" <<<"$left" | grep -vE '^sg-(rule|new):' || true); do
           # a group of the run that a shared group still has a rule for cant go until the owner deletes that rule, so its not tried
-          if [[ $kind == security-group/ ]] && grep -q "^sg-rule:[^|]*|${id##*/}\$" <<<"$left"; then
+          if [[ $kind == security-group/* ]] && grep -q "^sg-rule:[^|]*|${id##*/}\$" <<<"$left"; then
             say "STOP: ${id##*/} waits on a rule of a shared security group, which the owner deletes first"
             fails=$((fails + 1))
             continue
           fi
-          [[ $kind == security-group/ ]] && e2e_wait_until 300 "the network interfaces of $id gone" fx_aws_no_enis "$id"
+          [[ $kind == security-group/* ]] && e2e_wait_until 300 "the network interfaces of $id gone" fx_aws_no_enis "$id"
           fx_aws_delete "$id" >/dev/null || { say "WARNING: deleting $id failed"; fails=$((fails + 1)); }
         done
       done
@@ -389,7 +390,23 @@ fx_cloud_sweep() {
       done <<<"$(grep '^resource ' <<<"$left" || true)"
       ;;
   esac
+  # whatever the steps above dont handle, a kind or a form they dont know, is named and fails the run, never passed over in silence
+  while read -r line; do
+    [[ -n $line ]] || continue
+    say "STOP: $line is a kind the sweep doesn't delete, the end check lists it"
+    fails=$((fails + 1))
+  done <<<"$(grep -vE "$(fx_swept_forms)" <<<"$left" || true)"
   ((fails == 0))
+}
+
+# fx_swept_forms prints the pattern of the leftovers the sweep of fx_cloud handles, by deleting them or by naming them for the owner,
+# an AWS network interface goes with its load balancer, so it is handled by waiting for it
+fx_swept_forms() {
+  case $fx_cloud in
+    aws) echo 'loadbalancer/|targetgroup/|security-group/|^sg-[0-9a-f]+$|volume/|^vol-|snapshot/|^snap-|^sg-(rule|new):|^eni-' ;;
+    gcp) echo '/(forwardingRules|targetPools|backendServices|networkEndpointGroups|healthChecks|firewalls|addresses|disks|snapshots)/' ;;
+    azure) echo '^nsg-rule |^lb-part [^|]*[|](rule|probe|frontend-ip)[|]|^resource ' ;;
+  esac
 }
 
 # fx_aws_no_enis takes a security group ARN and succeeds when no network interface uses it

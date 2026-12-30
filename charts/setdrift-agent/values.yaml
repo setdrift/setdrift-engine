@@ -37,7 +37,9 @@ gatekeeper:
   serviceAccountKeys: ""
   # Fixed address for the gatekeeper's Service, from the cluster's Service range; set it where pods run without service links (enableServiceLinks: false), the collector never uses DNS
   clusterIP: ""
-  # CPU and memory for the gatekeeper; checking and sealing a 350-object snapshot took 16m CPU
+  # CPU and memory for the gatekeeper; checking a typical 10 MB snapshot takes about 3.4s of CPU, so at 20m it checks in about 3 minutes even on a node with no CPU to spare
+  # the largest real-looking snapshot measured reads 174 MiB in about 30s of CPU, 25 minutes at 20m; one whose check is guessed past 256 MiB is refused before it, and the collector waits 45 minutes for an answer
+  # a slow check only delays the snapshot; raise the request if the gatekeeper's log shows checks that don't finish (check-timed-out)
   # on kind it used 9 to 13 MiB between snapshots, and 274 MiB at most while it checked the largest snapshot its contract takes, 64 MiB decompressed, so the limit leaves that about 40% more
   # it keeps its Go heap to 90% of the limit and collects garbage harder near it, so a limit under 300Mi risks an OOMKill on the largest snapshot
   resources:

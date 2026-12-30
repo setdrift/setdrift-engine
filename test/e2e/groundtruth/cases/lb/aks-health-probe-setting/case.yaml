@@ -5,6 +5,7 @@ covers:
   - PK3
   - aks/markers/serviceAnnotationPrefixes
   - aks/translate/loadBalancer/settings
+  - gke/variants/autopilot
 source: {cloud: azure, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:

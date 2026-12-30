@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -177,7 +178,8 @@ var (
 	// either may go on with a note after the date or the line, like ", the only value", as the cases' format allows
 	urlEvidence    = regexp.MustCompile(`^https://\S+ read (\d{4}-\d{2}-\d{2})(\D.*)?$`)
 	sourceEvidence = regexp.MustCompile(`^[\w.-]+/[\w.-]+@v?[\w.-]+ \S+:\d+(\D.*)?$`)
-	featurePattern = regexp.MustCompile(`^[a-z-]+/`)
+	// a feature is a prefix and what it's for, like exposure/{ns}/shop, or a decision asked once a translation, like load-balancer-class
+	featurePattern = regexp.MustCompile(`^[a-z-]+(/|$)`)
 	needPattern    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	objectPattern  = regexp.MustCompile(`^[a-z.]+/[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 	errNoEvidence  = Faultf("has no evidence, a case without evidence doesnt load")
@@ -243,6 +245,10 @@ func LoadCases(dir string, now time.Time) ([]*Case, error) {
 
 // LoadCase takes a case.yaml path and reads and checks it
 func LoadCase(p string, now time.Time) (*Case, error) {
+	// a probe field that declares no source fails every case, so a new field is never judged by default
+	if err := CheckProbes(); err != nil {
+		return nil, err
+	}
 	b, err := os.ReadFile(p)
 	if err != nil {
 		return nil, Within(err, "reading %s", p)
@@ -275,6 +281,9 @@ func (c *Case) check(now time.Time) error {
 		return err
 	}
 	if err := c.checkCopied(); err != nil {
+		return err
+	}
+	if err := c.checkSelfRead(); err != nil {
 		return err
 	}
 	// a case with no phase is written in the cases' format but not scheduled, its probe or kinds may be ones the runner doesnt have yet
@@ -324,6 +333,9 @@ func (c *Case) check(now time.Time) error {
 		if err := fieldsOf(tp, tpr, m); err != nil {
 			return err
 		}
+	}
+	if err := c.checkProvisions(); err != nil {
+		return err
 	}
 	if c.TargetProbe != "" && c.Meaning == MeaningSame {
 		return Faultf("compares the same fields of two different probes, use meaning expected with a target probe")
@@ -377,8 +389,8 @@ func (c *Case) checkShape(now time.Time) error {
 // fieldsOf says whether every field of an expected fact is one the probe reads
 func fieldsOf(name string, p Probe, m map[string]string) error {
 	for f := range m {
-		if !slices.Contains(p.Fields, f) {
-			return Faultf("field %s isnt one probe %s reads, it reads %v", f, name, p.Fields)
+		if !p.Has(f) {
+			return Faultf("field %s isnt one probe %s reads, it reads %v", f, name, p.Names())
 		}
 	}
 	return nil
@@ -394,6 +406,24 @@ func optionFacts(c *Case) []map[string]string {
 		out = append(out, m)
 	}
 	return out
+}
+
+// checkProvisions says what is wrong with where a case runs a probe that has the cluster build a disk
+// it runs only as a targetProbe on setdrift-fixture, where run.sh tears the disk down and checks it went,
+// and the fixture's own CSI identity builds it in the fixture's own MC_ group, which the sweep reaches
+func (c *Case) checkProvisions() error {
+	if Probes[c.Probe].Provisions {
+		return Faultf("probe %s has the cluster build a disk, so it runs only as a targetProbe, on setdrift-fixture", c.Probe)
+	}
+	if !Probes[c.TargetProbeName()].Provisions || c.Translate == nil {
+		return nil
+	}
+	for _, t := range c.Translate.Targets {
+		if TargetCloud(t) != "azure" || TargetCluster(t) != "fixture" {
+			return Faultf("target probe %s has the cluster build a disk, so it runs only on setdrift-fixture, not on %s", c.TargetProbeName(), t)
+		}
+	}
+	return nil
 }
 
 // TargetProbeName gives back the probe run on each target, the case's probe unless it names another
@@ -429,7 +459,7 @@ func (c *Case) checkMeaning() error {
 	}
 	for f, opts := range c.Translate.Decisions {
 		if !featurePattern.MatchString(f) || len(opts) == 0 {
-			return Faultf("decision %q needs a prefix/ feature and options", f)
+			return Faultf("decision %q needs a feature and options", f)
 		}
 		for _, o := range opts {
 			if _, ok := c.Expect.Options[o]; !ok {
@@ -439,7 +469,7 @@ func (c *Case) checkMeaning() error {
 	}
 	for f, o := range c.Translate.Answers {
 		if !featurePattern.MatchString(f) || o == "" {
-			return Faultf("answer %q needs a prefix/ feature and an option", f)
+			return Faultf("answer %q needs a feature and an option", f)
 		}
 		if _, ok := c.Translate.Decisions[f]; ok {
 			return Faultf("%s is both a decision and an answer, its options are runs of their own, so give it in one", f)
@@ -457,7 +487,7 @@ func (c *Case) checkMeaning() error {
 		if c.Loss == nil || c.Loss.Field == "" || c.Loss.Readme == "" || c.Loss.Target == "" {
 			return Faultf("is declared-loss but has no loss field, readme words and target value")
 		}
-		if !slices.Contains(Probes[c.Probe].Fields, c.Loss.Field) {
+		if !Probes[c.Probe].Has(c.Loss.Field) {
 			return Faultf("loss field %s isnt one probe %s reads", c.Loss.Field, c.Probe)
 		}
 	case MeaningExpected:
@@ -468,7 +498,7 @@ func (c *Case) checkMeaning() error {
 		return Faultf("meaning %q isnt same, declared-loss, expected or source-only", c.Meaning)
 	}
 	for _, f := range c.Compare {
-		if !slices.Contains(Probes[c.Probe].Fields, f) {
+		if !Probes[c.Probe].Has(f) {
 			return Faultf("compare field %s isnt one probe %s reads", f, c.Probe)
 		}
 	}
@@ -484,7 +514,7 @@ func (c *Case) checkExport() error {
 		return Faultf("export check needs a file and fields it contains")
 	}
 	for _, f := range c.Export.Contains {
-		if !slices.Contains(Probes[c.Probe].Fields, f) {
+		if !Probes[c.Probe].Has(f) {
 			return Faultf("export check field %s isnt one probe %s reads", f, c.Probe)
 		}
 	}
@@ -549,6 +579,61 @@ func (c *Case) checkCopied() error {
 		if o.Spec.LoadBalancerClass != "" {
 			return Faultf("expect.source class %s proves nothing, the manifest sets class %s itself, take it out", want, o.Spec.LoadBalancerClass)
 		}
+	}
+	return nil
+}
+
+// judgedTarget gives back each target field the case judges and how, by expect.target or expect.options, or by meaning same or declared-loss's compare
+// or loss.field, the case's own or an also run's, one the probe reads but the case doesnt judge is still in the fact, recorded, results.tsv prints it
+func (c *Case) judgedTarget() map[string]string {
+	judged := map[string]string{}
+	for f := range c.Expect.Target {
+		judged[f] = "expect.target"
+	}
+	for o, m := range c.Expect.Options {
+		for f := range m {
+			judged[f] = "expect.options." + o
+		}
+	}
+	meanings := []string{c.Meaning}
+	for _, a := range c.Also {
+		if m, ok := a["meaning"].(string); ok {
+			meanings = append(meanings, m)
+		}
+	}
+	for _, m := range meanings {
+		if m != MeaningSame && m != MeaningDeclaredLoss {
+			continue
+		}
+		for _, f := range c.CompareFields() {
+			judged[f] = "meaning " + m + "'s compare"
+		}
+		if m == MeaningDeclaredLoss && c.Loss != nil {
+			judged[c.Loss.Field] = "loss.field"
+		}
+	}
+	return judged
+}
+
+// checkSelfRead refuses a judged target field unless its probe declares it observed, read from the cloud's API, written by a controller,
+// observed on a node or answered by the cluster, see Observed in probes.go, so a field read back from an object the run applied, the translation's claim,
+// class or Service, or one the harness fills in itself, is never judged, judging it grades SetDrift by its own output, and a field of no declared source fails closed
+func (c *Case) checkSelfRead() error {
+	tp := c.TargetProbeName()
+	p, ok := Probes[tp]
+	if !ok {
+		return nil
+	}
+	judged := c.judgedTarget()
+	var bad []string
+	for _, f := range slices.Sorted(maps.Keys(judged)) {
+		if s, has := p.Fields[f]; has && !s.Observed() {
+			bad = append(bad, judged[f]+" "+f+" ("+string(s)+")")
+		}
+	}
+	if len(bad) > 0 {
+		return Faultf("judges the target by %s, which probe %s doesnt observe, it reads them back from the objects the run applied from the translation, or fills them in itself, "+
+			"so judging them grades SetDrift by its own output, judge what the cloud or the cluster built instead, or leave them out, recorded, not judged", strings.Join(bad, ", "), tp)
 	}
 	return nil
 }

@@ -24,6 +24,9 @@ mkdir -p "$FAKE_DIR"
 cat >"$tmp/bin/az" <<'SH'
 #!/usr/bin/env bash
 echo "az $*" >>"$FAKE_LOG"
+# the deadline a call set for itself, none for the default, and FAKE_HANG makes a show hang
+echo "${E2E_CLI_DEADLINE:-none} az $1 $2" >>"$FAKE_LOG.deadlines"
+[[ -n ${FAKE_HANG:-} && "$1 $2" == "aks show" ]] && sleep 300
 case "$1 $2" in
   "account show") [[ $* == *"--query id"* ]] && echo 00000000-0000-0000-0000-000000000000 || echo setdrift-mfs-sub ;;
   "aks show")
@@ -104,6 +107,7 @@ SH
 cat >"$tmp/bin/gcloud" <<'SH'
 #!/usr/bin/env bash
 echo "gcloud $*" >>"$FAKE_LOG"
+echo "${E2E_CLI_DEADLINE:-none} gcloud $1 $2 $3" >>"$FAKE_LOG.deadlines"
 case "$1 $2 $3" in
   "projects describe "*) echo "$3" ;;
   "container clusters describe")
@@ -206,7 +210,7 @@ fails=0
 # reset empties the log and the fakes' state between checks, the cluster holding the cloud's namespaces, the agent's, acme/shop and the run's
 reset() {
   : >"$FAKE_LOG"
-  rm -f "$FAKE_LOG.zero"
+  rm -f "$FAKE_LOG.zero" "$FAKE_LOG.deadlines"
   printf '%s\n' "default -" "kube-system -" "setdrift -" "shop -" "argocd -" "sd-e2e-0101abcd-apps 0101abcd" "sd-e2e-0101abcd-flux -" \
     "flux-system 0101abcd" "sd-e2e-0102beef-apps 0102beef" >"$FAKE_DIR/ns"
   printf '%s\n' "kustomizations.kustomize.toolkit.fluxcd.io flux-system/podinfo 0101abcd" "configmaps shop/front -" \
@@ -280,6 +284,16 @@ check "a std with no power state reads as its provisioning state alone, as befor
 export FAKE_STD=Running
 reset
 check "down stops a running std" bash -c '"$0" down azure std 2>/dev/null && grep -q "^az aks stop .*-n setdrift-test-std" "$FAKE_LOG"' "$t"
+check "the stop of a std, longer by design, gets a deadline of 2400s" grep -qx "2400 az aks stop" "$FAKE_LOG.deadlines"
+check "an az call that sets no deadline of its own takes the default" grep -qx "none az aks show" "$FAKE_LOG.deadlines"
+# a hung az call is cut by the default deadline, here 2s, tried once more, and fails, so a down never hangs with the nodes billing
+hung_down() {
+  local start rc=0
+  start=$(date +%s)
+  FAKE_HANG=1 E2E_CLI_DEADLINE=2 E2E_RETRY_FIRST_PAUSE=0 "$t" down azure std >/dev/null 2>&1 || rc=$?
+  ((rc != 0 && $(date +%s) - start < 40))
+}
+check "a hung az call of a down is cut and fails, never holds the down" hung_down
 check "every az aks call on std names the subscription and its group" \
   bash -c '! grep "^az aks" "$FAKE_LOG" | grep -v -- "--subscription setdrift-mfs-sub --resource-group setdrift-testclusters-rg"'
 
@@ -401,6 +415,7 @@ reset
 check "down resizes the gcp pool to 0 and waits for its nodes" \
   bash -c 'FAKE_GKE=$(printf "RUNNING\t3") FAKE_NODES=3 "$0" down gcp fixture 2>/dev/null && grep -q "^gcloud container clusters resize .*--num-nodes 0" "$FAKE_LOG" &&
     scaled_then_waited "clusters resize .*--num-nodes 0" && [[ ! -e $XDG_CACHE_HOME/setdrift-e2e/testclusters/gcp-fixture.up ]]' "$t"
+check "the resize of the gcp pool, longer by design, gets a deadline of 1800s" grep -qx "1800 gcloud container clusters resize" "$FAKE_LOG.deadlines"
 check "every gcloud container call names the project and the zone" \
   bash -c '! grep "^gcloud container" "$FAKE_LOG" | grep -v -- "--project sd-gcp-fixture-stub --zone us-central1-a"'
 

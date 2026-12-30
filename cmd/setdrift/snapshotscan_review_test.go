@@ -14,7 +14,7 @@ import (
 var (
 	scanRandom = "q7Xk2" + "LmP9vR4" + "tZ8wN3" + "bH6jC1yF5s"
 	scanGitHub = "ghp_" + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF3hJ5"
-	scanAWS    = "AKIA" + "IOSFODNN7EXAMPLE"
+	scanAWS    = "AKIA" + "SHOPDEMO7KEY2345"
 )
 
 // noneOf fails the test when the output holds any of the values
