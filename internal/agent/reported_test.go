@@ -99,9 +99,10 @@ func TestIngestReportedCaches(t *testing.T) {
 	in.Now = func() time.Time { return now }
 	fake.Mu.Lock()
 	fake.Reported = []agentprotocol.ReportedValue{{Kind: "ConfigMap", Namespace: "shop", Name: "web", Keys: []string{"f:data", "f:greeting"}, Path: "data.greeting"}}
+	fake.MarkKey = []byte("acme-shop-fake-mark-key-32-bytes")
 	fake.Mu.Unlock()
-	if got := in.Reported(ctx); len(got.Values) != 1 {
-		t.Fatalf("got %d values", len(got.Values))
+	if got := in.Reported(ctx); len(got.Values) != 1 || string(got.MarkKey) != "acme-shop-fake-mark-key-32-bytes" {
+		t.Fatalf("got %d values, the mark key kept %v", len(got.Values), len(got.MarkKey) > 0)
 	}
 	fake.Mu.Lock()
 	fake.Reported = nil
