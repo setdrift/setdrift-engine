@@ -48,6 +48,15 @@ func TestTypedParam(t *testing.T) {
 		"x = 1\rdef login(password: SecretStr)\ry = 2",
 		// an earlier default means its not read as a signature, but the ): ending still refuses it
 		"def login(self, retries=3, password: SecretStr):",
+		// a type's name with a bit width or a standard's number in it, in each language's signature
+		"function hash(key: Uint8Array) {",
+		"def decode(token: Base64Str):",
+		"def sign(key: ed25519.Ed25519PrivateKey, retries=3):",
+		"func load(cert: X509Certificate) {",
+		"fn read(token: u64, retries: u8) {",
+		"def f(user, password: Optional[str]):",
+		"    def rotate(self, token: TokenHolder2) -> None:",
+		"def login(self, retries=3, password: Base64Str):",
 	} {
 		if got := CredentialKind(in); got != "" {
 			t.Errorf("CredentialKind(%q) = %q, want nothing", in, got)
@@ -68,6 +77,20 @@ func TestTypedParam(t *testing.T) {
 		"def login(x, y,\r\npassword: " + pw + ")",
 		"def login(password: " + pw + "\r)",
 		"func f(password: X\npassword: " + pw,
+		// a password where a type would be is no type, whatever ends the parameter or the language
+		"function login(password: " + pw + ") {",
+		"export async function login(password: " + pw + ", retries: number) {",
+		"fn login(password: " + pw + ",",
+		"pub fn login(password: " + pw + ") -> Result<()> {",
+		"def login(password: " + pw + " = None):",
+		"def login(password: " + pw + "):",
+		"def login(password: " + pw + "]):",
+		"func login(password: " + pw + ") {",
+		"def login(password: " + pw + ") -> None:",
+		"def login(password: " + pw + " | None):",
+		"def login(password: " + pw + "[str]):",
+		"def login(password: shop." + pw + "):",
+		"password: " + pw + "):",
 		// a longer literal form matched by its own pattern takes no match from the config file pattern
 		"secret = \nr\"\"${PW}password://):str|None",
 		// a default in any language or form is judged as if there were no signature

@@ -1075,8 +1075,9 @@ func assignedValue(m []string) bool {
 	if !quoted && decl != "" && lookup.MatchString(v) {
 		return false
 	}
-	// checking if the value ends a function's signature, like SecretStr): or Optional[str]):, if so its code
-	if !quoted && strings.HasSuffix(v, "):") {
+	// checking if the value ends a function's signature, like SecretStr): or Optional[str]):, with a type's name before it, if so its code, invoking typeShaped, its defined below
+	// a password there, like Zq8x<password>): or Zq8x<password>]):, isnt one
+	if !quoted && strings.HasSuffix(v, "):") && typeShaped(strings.TrimSuffix(v, "):")) {
 		return false
 	}
 	// checking if the value ends in a colon and a line break comes between the name and it, if so its the next line's key
@@ -1123,7 +1124,30 @@ func typedParam(v string, ix []int) bool {
 	if end := strings.IndexAny(tail, "\r\n"); end >= 0 {
 		tail = tail[:end]
 	}
-	return signatureHead.MatchString(head[start+1:]) && typeSeparator.MatchString(v[nameEnd:value]) && typeTail.MatchString(tail)
+	return signatureHead.MatchString(head[start+1:]) && typeSeparator.MatchString(v[nameEnd:value]) && typeTail.MatchString(tail) && typeShaped(tail)
+}
+
+// typeNamePart matches one dotted part of a type's name, letters with digits only at the end, like str, u64 or TokenHolder2,
+// or words around one bit width or standard's number, like Uint8Array, Base64Str or Ed25519PrivateKey, a password mixes digits all through, like Zq8xW2vLr5Tn9Kp3
+var typeNamePart = regexp.MustCompile(`^(?:[A-Za-z_]+\d*|(?:[A-Z][a-z]+|[A-Z]{1,4}|[a-z]{2,})+(?:8|16|32|64|128|256|384|512|448|509|25519)(?:[A-Z][a-z]{2,}|[A-Z]{1,4})*\d*)$`)
+
+// loneLower matches a lower-case letter on its own before a capital, a word in a type's name has two or more
+var loneLower = regexp.MustCompile(`(?:^|[^a-z])[a-z][A-Z]`)
+
+// typeShaped takes what starts at a parameter's type and tells if its first name, up to a bracket, union, default or the parameter's end, reads as a type's, every dotted part of it
+func typeShaped(s string) bool {
+	// cutting the name at what ends it
+	if end := strings.IndexAny(s, "[|=, \t)"); end >= 0 {
+		s = s[:end]
+	}
+	// going through the dotted parts, checking each reads as a type's
+	for _, part := range strings.Split(s, ".") {
+		// checking if this part isnt a type's, or holds a lone lower-case letter before a capital, like the q of ZqWv, as a random password does and a name of words doesnt, if so the name isnt
+		if !typeNamePart.MatchString(part) || loneLower.MatchString(part) {
+			return false
+		}
+	}
+	return true
 }
 
 // quoteRun matches a run of up to six plain ', YAML inside single quotes writes each one twice, so a password holding a run of two has four there and one holding three has six
