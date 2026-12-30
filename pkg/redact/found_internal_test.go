@@ -97,5 +97,64 @@ func TestMarkBlankedByAnchors(t *testing.T) {
 	}
 }
 
+// longSigned gives back an n-byte value like a long base64 key, no two parts alike, a / every 7 bytes and a sign of = : @ + every 21, so one word holds n/7 parts
+func longSigned(n int) string {
+	var b strings.Builder
+	for i := 0; b.Len() < n; i++ {
+		fmt.Fprintf(&b, "%06x", i)
+		if i%3 == 2 {
+			b.WriteByte("=:@+"[i/3%4])
+		} else {
+			b.WriteByte('/')
+		}
+	}
+	return b.String()[:n]
+}
+
+// tokenBytes is how many bytes tokens gives back for s, what hashing them costs
+func tokenBytes(s string) int {
+	n := 0
+	for _, t := range tokens(s) {
+		n += len(t)
+	}
+	return n
+}
+
+// check that the bytes tokens gives grow linearly with one long word, the edge spans add a bounded number of spans per run, never one per pair of parts
+func TestTokensLinear(t *testing.T) {
+	for _, shape := range []string{"V", "--key=V", "export KEY=\"V\"", "https://admin:V@db/shop"} {
+		small := tokenBytes(strings.ReplaceAll(shape, "V", longSigned(64<<10)))
+		large := tokenBytes(strings.ReplaceAll(shape, "V", longSigned(1<<20)))
+		// 16 times the input, so linear gives 16 times the bytes, quadratic 256 times
+		if ratio := float64(large) / float64(small); ratio > 20 {
+			t.Errorf("%s: 1 MB gives %d token bytes, 64 KB %d, %.1f times, want about 16", shape, large, small, ratio)
+		}
+		// edgeParts squared spans per run per split, each with its trimmed and = run forms, plus the spans of up to maxSpan parts
+		if per := float64(large) / float64(1<<20); per > 4*3*edgeParts*edgeParts+60 {
+			t.Errorf("%s: %.0f token bytes per byte of input", shape, per)
+		}
+	}
+}
+
+// the cost of the tokens of a 1 MB value with a sign every 7 bytes
+func BenchmarkTokensLong(b *testing.B) {
+	s := "export KEY=\"" + longSigned(1<<20) + "\""
+	b.SetBytes(int64(len(s)))
+	for b.Loop() {
+		tokens(s)
+	}
+}
+
+// the cost of hashing every string of an object holding a 1 MB value with a sign every 7 bytes
+func BenchmarkSumsLong(b *testing.B) {
+	key := []byte("acme-shop-fake-mark-key-32-bytes")
+	m := newMarker(key)
+	root := map[string]any{"data": map[string]any{"ARGS": "export KEY=\"" + longSigned(1<<20) + "\"", "color": "teal"}}
+	b.SetBytes(1 << 20)
+	for b.Loop() {
+		newSums(root, m)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

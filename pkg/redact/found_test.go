@@ -5,6 +5,7 @@ package redact_test
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -472,9 +473,29 @@ func TestFoundMarkedByTokenSigns(t *testing.T) {
 	}
 }
 
-// sepValues are real secret shapes that hold a sign a split cuts at: base64 with = padding, an AWS secret key's /, and a password with : and @
+// sepValues are real secret shapes that hold a sign a split cuts at: base64 with = padding, an AWS secret key's /, a password with : and @,
+// and values with more signs than a span joins, 300 bytes as base64, like a one-line DER key, and a 64-character value with 6 slashes
 func sepValues() []string {
-	return []string{"c2VjcmV0dmFsdWUxMjM0NQ==", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "Fake:Acme@pw1"}
+	return []string{"c2VjcmV0dmFsdWUxMjM0NQ==", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "Fake:Acme@pw1", longBase64(300), "Fake/Acme/pw1/shop/Kq7Zp/Xw2Rt/Ue9Hb4NcVm1Gs8Yd3Fa6Jo0Pi5Ql2Ws9E"}
+}
+
+// longBase64 gives back n bytes made from a fixed seed as base64, the same on every run
+func longBase64(n int) string {
+	var b []byte
+	for i := 0; len(b) < n; i++ {
+		sum := sha256.Sum256([]byte("acme-shop-" + strconv.Itoa(i)))
+		b = append(b, sum[:]...)
+	}
+	return base64.StdEncoding.EncodeToString(b[:n])
+}
+
+// check that the long sepValues hold more signs than a span joins, so they test the edge spans
+func TestSepValuesLong(t *testing.T) {
+	for _, v := range sepValues()[3:] {
+		if n := strings.Count(v, "/") + strings.Count(v, "="); n < 6 {
+			t.Errorf("%d-byte value holds %d signs, want 6 or more", len(v), n)
+		}
+	}
 }
 
 // check that a value holding = / : or @ is found by its spans in every token shape, and in the shapes a flag, a variable and a URL give
