@@ -375,7 +375,7 @@ guard_nsg_strip() {
 # the way cloud-provider-azure writes it, with the etag it read
 # it prints gone or deleted, and returns 1 when it refuses, the caller checks the part is the run's and the load balancer is in the node resource group
 guard_lb_part_strip() {
-  local refuser=$1 sub=$2 rg=$3 lbname=$4 part=$5 pname=$6 field url err out etag body
+  local refuser=$1 sub=$2 rg=$3 lbname=$4 part=$5 pname=$6 field lb_url err out etag body
   case $part in
     rule) field=loadBalancingRules ;;
     probe) field=probes ;;
@@ -386,10 +386,10 @@ guard_lb_part_strip() {
     "$refuser" "$part ${pname:-<none>} of ${lbname:-<none>} isnt a load balancer part the sweep changes"
     return 1
   fi
-  url="https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Network/loadBalancers/$lbname?api-version=2024-05-01"
+  lb_url="https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Network/loadBalancers/$lbname?api-version=2024-05-01"
   err=$(mktemp)
   # reading the load balancer and its etag again just before the change
-  if ! out=$(az rest --method get --url "$url" 2>"$err"); then
+  if ! out=$(az rest --method get --url "$lb_url" 2>"$err"); then
     if grep -qiE 'notfound|not found|could not be found' "$err"; then
       rm -f "$err"
       echo gone
@@ -417,7 +417,7 @@ guard_lb_part_strip() {
     return 1
   fi
   say "deleting load balancer $part $pname of $lbname"
-  az rest --method put --url "$url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --body "$body" --output none ||
+  az rest --method put --url "$lb_url" --headers "$(jq -cn --arg e "$etag" '{"If-Match": $e}')" --body "$body" --output none ||
     { "$refuser" "taking $part $pname out of $lbname failed, or the load balancer changed since it was read"; return 1; }
   echo deleted
 }

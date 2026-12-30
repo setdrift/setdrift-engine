@@ -287,7 +287,7 @@ fx_disks() { fx_recorded "$1" pv | awk '{print tolower($1); n = split($3, a, "/"
 fx_clean_cluster() {
   local rec=$1 objs t n ns pass gone=1 hrc=0
   fx_check_run || return 2
-  if ! e2e_wait_until "${FX_RECORD_SECONDS:-120}" "a record of what run $E2E_FIXTURE_RUN made" fx_record "$rec"; then
+  if ! e2e_wait_until 120 "a record of what run $E2E_FIXTURE_RUN made" fx_record "$rec"; then
     say "FAILED: couldn't record what run $E2E_FIXTURE_RUN made, so nothing of it is deleted, the end check lists what stays"
     return 2
   fi
