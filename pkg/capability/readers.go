@@ -399,19 +399,19 @@ func typedInternal(lb *LoadBalancer, ann map[string]string) bool {
 	return t != nil && t.Default == "internal"
 }
 
-// noClassExposure reads the exposure of a Service naming no class on source src, nil when theres no platform to go by, by the keys every cloud reads and the source's default, and gives back the exposure, what it went by and, for a decision, why
+// noClassExposure reads the exposure of a Service naming no class on source src, nil when theres no platform to go by, by the source's own keys and its default, and gives back the exposure, what it went by and, for a decision, why
+// on a known source only its own controller's keys count, another cloud's key, internal or external, is one the source ignored, ForeignExposureKeys names them
+// with no platform to go by every cloud's keys count, an internal one from any cloud is the safe reading
 func (m *Map) noClassExposure(ann map[string]string, src *Platform) (exposure, source, why string) {
 	var hs []keyHit
 	for i := range m.Platforms {
 		pl := &m.Platforms[i]
-		// going through the platform's exposure annotations, its current one first, then the older ones it still reads
-		for _, h := range hits(pl, pl.Translate.LoadBalancer.ExposureKeys(), ann) {
-			// checking if another cloud's key reads external on a known source, if so its skipped, that cloud's controller never builds the source's load balancer, so it can't say its public
-			if h.x == "external" && src != nil && pl.Distribution != src.Distribution {
-				continue
-			}
-			hs = append(hs, h)
+		// checking if the platform is another cloud's on a known source, if so its keys are skipped, the source's controller never reads them, so they prove nothing either way
+		if src != nil && pl.Distribution != src.Distribution {
+			continue
 		}
+		// going through the platform's exposure annotations, its current one first, then the older ones it still reads
+		hs = append(hs, hits(pl, pl.Translate.LoadBalancer.ExposureKeys(), ann)...)
 	}
 	// checking if any exposure annotation was found, if so they must all read the same, invoking agree, its defined above
 	if len(hs) > 0 {
@@ -503,6 +503,18 @@ func (m *Map) classExposure(cls string, ann map[string]string, src *Platform) (s
 		return x, by, ""
 	}
 	return "", "load balancer class " + cls + ", which SetDrift doesn't know", "Its load balancer class " + cls + " is one SetDrift doesn't know, so its controller's default can't be read"
+}
+
+// ForeignExposureKeys takes a Service's class and annotations on source from, and gives back the exposure keys it carries that the source's controller ignored, another cloud's, sorted, none when the source isn't known
+// a key of the cloud whose class the Service names isn't one, that class's controller reads it, its the ignored keys of SourceIgnoredKeys, defined in lbkeys.go, that are exposure keys
+func (m *Map) ForeignExposureKeys(cls string, ann map[string]string, from platform.Distribution) []string {
+	return slices.DeleteFunc(m.SourceIgnoredKeys(ann, from), func(k string) bool {
+		return !slices.ContainsFunc(m.Platforms, func(pl Platform) bool {
+			lb := &pl.Translate.LoadBalancer
+			_, named := lb.ClassDefaults[cls]
+			return lb.IsExposureKey(k) && (cls == "" || !named)
+		})
+	})
 }
 
 // OwnExposure reads the exposure the platform itself builds for a Service naming no class, as GKE's controller does, from the first of its exposure keys the Service carries, the current one before the older

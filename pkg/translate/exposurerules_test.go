@@ -548,6 +548,7 @@ func ingressBuilt(t *testing.T, m *capability.Map, objs []*unstructured.Unstruct
 }
 
 // check that an Ingress come over as it is, whose exposure nothing read or chose, is asked about or stopped when the profile writes a public or unreadable value, with its IngressClass in the export or not
+// with its IngressClass in the export the source proves it internal, so the profile's public value asks nothing and it's kept internal
 // the round 3 review's repro, an EKS alb Ingress with scheme internal and no IngressClass, where a set of internet-facing went through unasked
 func TestExposureUndecidedSourceIngress(t *testing.T) {
 	t.Parallel()
@@ -572,6 +573,12 @@ func TestExposureUndecidedSourceIngress(t *testing.T) {
 				got = "asked elsewhere"
 			}
 			// with no IngressClass in the export, alb is read on both sides as the class the controller's chart makes, so the internal scheme as written is the source's and asks nothing
+			if withClass && v == "internet-facing" {
+				want = "quiet"
+				if a := rendered(t, ing, r).GetAnnotations()["alb.ingress.kubernetes.io/scheme"]; a != "internal" {
+					t.Errorf("proven internal, written scheme %q", a)
+				}
+			}
 			if got != want {
 				t.Errorf("IngressClass in the export %v, scheme %q: %s, want %s", withClass, v, got, want)
 			}
@@ -598,10 +605,12 @@ func TestExposureUndecidedSourceIngress(t *testing.T) {
 	if len(r.Undecided()) > 0 {
 		t.Errorf("GKE Ingress as it is asked %+v", r.Undecided())
 	}
-	// the same Ingress made public by the profile, from gce-internal, asks
+	// the same Ingress made public by the profile, from gce-internal, asks nothing, the source proving it internal
 	gi := u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata: {name: shop, namespace: shop, annotations: {kubernetes.io/ingress.class: gce-internal}}\nspec: {rules: [{host: shop.acme.com}]}")
 	src := Source{Profile: objProfile(t, platform.GKE, "Ingress/shop/shop", map[string]string{"metadata.annotations.kubernetes.io/ingress.class": "gce"})}
-	overridden(t, []*unstructured.Unstructured{gi}, platform.GKE, platform.GKE, src, feature)
+	if _, err := keptInternal(t, []*unstructured.Unstructured{gi}, platform.GKE, platform.GKE, src, feature); err != nil {
+		t.Error(err)
+	}
 }
 
 // check that a source exposure left undecided by a decision of the object's own waits for that answer, and that a value the profile writes that the target can't read stops it even then
@@ -626,15 +635,18 @@ func TestExposureUndecidedSourceService(t *testing.T) {
 			t.Errorf("EKS to %s, an unreadable %s from the profile while the source is undecided: %v", to, key, err)
 		}
 	}
-	// the decision answered, the profile's public value asks
+	// the decision answered internal, the answer is its proof, so the profile's public value asks nothing and it's kept internal
 	src := Source{Profile: setProfile(t, platform.EKS, map[string]string{"metadata.annotations.service.beta.kubernetes.io/aws-load-balancer-scheme": "internet-facing"})}
 	r, err = Translate(objs, platform.EKS, platform.EKS, m, nil, src)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := answer(t, objs, platform.EKS, platform.EKS, src, r, "exposure/shop/web", Internal)
-	if !slices.ContainsFunc(a.Undecided(), func(d Decision) bool { return d.Feature == overrideFeature }) {
-		t.Errorf("answered internal, the profile's internet-facing didn't ask: %+v", a.Decisions)
+	if slices.ContainsFunc(a.Decisions, func(d Decision) bool { return d.Feature == overrideFeature }) {
+		t.Errorf("answered internal, the profile's internet-facing asked: %+v", a.Decisions)
+	}
+	if got := rendered(t, svc, a).GetAnnotations()["service.beta.kubernetes.io/aws-load-balancer-scheme"]; got != "internal" {
+		t.Errorf("answered internal, written %q", got)
 	}
 }
 
@@ -724,14 +736,16 @@ func TestExposureKeepSourceRemovesCarriedKeys(t *testing.T) {
 	svc := webService(t, "LoadBalancer", map[string]string{"networking.gke.io/load-balancer-type": "Internal"})
 	objs := []*unstructured.Unstructured{svc}
 	src := Source{Profile: setProfile(t, platform.GKE, map[string]string{"metadata.annotations.networking.gke.io/load-balancer-type": "External", "metadata.annotations." + older: "External"})}
-	r := overridden(t, objs, platform.GKE, platform.GKE, src, overrideFeature)
-	ks := answer(t, objs, platform.GKE, platform.GKE, src, r, overrideFeature, KeepSource)
+	ks, err := keptInternal(t, objs, platform.GKE, platform.GKE, src, overrideFeature)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ann := rendered(t, svc, ks).GetAnnotations()
 	if v, carried := ann[older]; carried {
-		t.Errorf("keep-source kept %s: %q beside %v", older, v, ann)
+		t.Errorf("kept %s: %q beside %v", older, v, ann)
 	}
 	if ann["networking.gke.io/load-balancer-type"] != "Internal" {
-		t.Errorf("keep-source wrote %v", ann)
+		t.Errorf("wrote %v", ann)
 	}
 }
 

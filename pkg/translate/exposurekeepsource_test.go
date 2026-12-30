@@ -331,8 +331,9 @@ func keepAnswer(t *testing.T, m *capability.Map, objs []*unstructured.Unstructur
 				pick = AllowPlain
 			case truth == Internal && has(LeaveOut):
 				pick, told = LeaveOut, true
+			// equivalent on an internal Ingress the target serves only public makes it public, so for a public truth it tells it
 			case has(Equivalent):
-				pick = Equivalent
+				pick, told = Equivalent, told || truth == External && strings.HasPrefix(ds[i].Feature, "ingress/")
 			default:
 				return r, nil, told, ds[i].Feature + " offers " + strings.Join(ds[i].Options, ", "), first
 			}

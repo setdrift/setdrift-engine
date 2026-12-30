@@ -77,35 +77,30 @@ func TestExposureOwnIngressClassWithinEKS(t *testing.T) {
 	}
 }
 
-// check keep-source on an Ingress made public on EKS standard builds it internal when the target profile's set is what did it, stops naming the profile when the profile's own class can't be read, and leaves it out when only the export's objects keep it unreadable
-// so no private Ingress is left with accept-public as its only way through
+// check an internal Ingress made public on EKS standard asks nothing, the source proving it internal: it's built internal when the target profile's set is what did it, left out when only the export's objects keep it unreadable, and stopped naming the profile when the profile's own class can't be read
+// so no private Ingress is ever made public, and none is left with only a public way through
 func TestExposureOwnIngressClassKeep(t *testing.T) {
 	t.Parallel()
 	const feature = "exposure-override/Ingress/shop/shop"
 	params := "apiVersion: networking.k8s.io/v1\nkind: IngressClass\nmetadata: {name: alb}\nspec: {controller: ingress.k8s.aws/alb, parameters: {apiGroup: elbv2.k8s.aws, kind: IngressClassParams, name: shared}}"
 	for _, tc := range []struct {
 		name, prof, extra string
-		// profiled says the message names the target profile as the cause, kept that keep-source builds it internal, else it's left out
-		profiled, kept bool
+		// kept says it's built internal, else it's left out
+		kept bool
 	}{
-		{"a profile set", "objects:\n  Ingress/shop/shop:\n    set:\n      metadata.annotations.alb.ingress.kubernetes.io/scheme: internet-facing\n", "", true, true},
-		{"the export's class naming params it doesn't hold", "", params, false, false},
+		{"a profile set", "objects:\n  Ingress/shop/shop:\n    set:\n      metadata.annotations.alb.ingress.kubernetes.io/scheme: internet-facing\n", "", true},
+		{"the export's class naming params it doesn't hold", "", params, false},
 	} {
 		for _, from := range []platform.Distribution{platform.GKE, platform.AKS} {
 			objs := ownClassIngress(t, from, tc.extra)
 			src := Source{ComponentsKnown: true, Profile: profile(t, "target:\n  platform: eks\n  variant: standard\n"+tc.prof)}
-			r, err := Translate(objs, from, platform.EKS, load(t), nil, src)
+			r, err := keptInternal(t, objs, from, platform.EKS, src, feature)
 			if err != nil {
 				t.Fatal(err)
 			}
-			d := r.Undecided()
-			if len(d) != 1 || d[0].Feature != feature || d[0].Default != "" {
+			if d := r.Undecided(); len(d) != 0 {
 				t.Fatalf("%s from %s: %+v", tc.name, from, d)
 			}
-			if got := strings.Contains(d[0].What, "The target profile's objects or classes"); got != tc.profiled {
-				t.Errorf("%s from %s: %s", tc.name, from, d[0].What)
-			}
-			r = answer(t, objs, from, platform.EKS, src, r, feature, KeepSource)
 			p := patchFor(r, "Ingress", "shop")
 			switch {
 			case p == nil:
@@ -119,18 +114,10 @@ func TestExposureOwnIngressClassKeep(t *testing.T) {
 			}
 		}
 	}
-	// a class the profile names isn't the target's own, so keep-source can't read it either, and the stop says to take it out of the profile, which is there to take out
+	// a class the profile names isn't the target's own, so the internal setting can't be read either, and the stop says to take it out of the profile, which is there to take out
 	objs := ownClassIngress(t, platform.GKE, "")
 	src := Source{ComponentsKnown: true, Profile: profile(t, "target:\n  platform: eks\n  variant: standard\n  ingress:\n    className: acme-alb\n")}
-	r, err := Translate(objs, platform.GKE, platform.EKS, load(t), nil, src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d := r.Undecided(); len(d) != 1 || d[0].Feature != feature || !strings.Contains(d[0].What, "The target profile's objects or classes") {
-		t.Fatalf("profile class: %+v", d)
-	}
-	_, err = Translate(objs, platform.GKE, platform.EKS, load(t), chosen(t, r, feature, KeepSource), src)
-	if err == nil || !strings.Contains(err.Error(), "take the setting out of the target profile") {
+	if _, err := keptInternal(t, objs, platform.GKE, platform.EKS, src, feature); err == nil || !strings.Contains(err.Error(), "take the setting out of the target profile") {
 		t.Errorf("profile class: %v", err)
 	}
 }

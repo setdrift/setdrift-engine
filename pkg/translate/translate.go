@@ -426,7 +426,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, meant: map[string]string{}, pending: map[string]bool{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, meant: map[string]string{}, chose: map[string]string{}, pending: map[string]bool{}}
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
 	t.jwtStores, t.storeUsers = jwtStoresOf(objs), storeUsersOf(objs)
@@ -686,6 +686,8 @@ type translator struct {
 	ingressFacts *capability.IngressFacts
 	// meant is the exposure each Service and Ingress has on the source, read or chosen, by Kind/namespace/name, which the written object must not exceed
 	meant map[string]string
+	// chose is the exposure a decision or the mode gave each Service and Ingress on the source, by Kind/namespace/name, which counts as its proof where the source's own controllers prove nothing
+	chose map[string]string
 	// pending are the Services and Ingresses whose exposure is undecided on the source because a decision or stop they raised holds the translation, by Kind/namespace/name, the only ones the written object isn't checked against yet
 	pending map[string]bool
 	// classAsked is the exposure chosen for each Ingress decision, an IngressGroup or a class whose exposure the export cant show, by its feature, empty while undecided
@@ -1640,20 +1642,36 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	// invoking exposure to read whether the source load balancer is internal or external, its defined below
 	exp, source, why := t.exposure(cls, ann)
 	// checking if the exposure couldn't be read, if so the user decides, with no default, told why
+	// checking if the source platform isn't known and no cloud's exposure key says anything, if so internal is only the safe reading, the target's default may be public, so its asked with internal as the default
+	if exp == Internal && t.m.For(t.from) == nil && !slices.ContainsFunc(slices.Collect(maps.Keys(ann)), func(k string) bool {
+		return slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return pl.Translate.LoadBalancer.IsExposureKey(k) })
+	}) {
+		exp, why = "", "The export doesn't say which cloud it came from, and no exposure key on it says internal or external"
+	}
+	// chosen says a decision or the mode gave the exposure, rather than the source's own controllers
+	chosen := exp == ""
 	if exp == "" {
 		what := fmt.Sprintf("%s's load balancer exposure can't be read. %s. Choose internal or external for %s. An internal load balancer must never become public by a guess", ref, why, t.tgt.Name)
-		exp = t.decide(Decision{Feature: "exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Basis: Fingerprint(o.Object)})
+		// with no source platform nothing proves it public, so its written internal by default, else the translation holds for the answer
+		def := ""
+		if t.m.For(t.from) == nil {
+			def = Internal
+			what = fmt.Sprintf("%s's load balancer exposure can't be read. %s. With no source platform nothing proves it public, so it's written internal on %s by default. Choose external only if it should be reachable from the internet", ref, why, t.tgt.Name)
+		}
+		exp = t.decide(Decision{Feature: "exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Default: def, Basis: Fingerprint(o.Object)})
 		source = "your decision"
 	}
 	want := t.tgt.Translate.LoadBalancer.Class
 	// checking if the mode takes the target's defaults, if so the target's default exposure is written, for its class where it has one, targetExposure is in modes.go
-	if exp != "" && t.mode == ModeTargetDefaults {
+	// an exposure the decision above gave is the answer, so target-defaults asks nothing more of it under the same feature
+	if exp != "" && !chosen && t.mode == ModeTargetDefaults {
 		lb := t.tgt.Translate.LoadBalancer
 		def := lb.Default
 		if d, ok := lb.ClassDefaults[want]; ok && want != "" {
 			def = d
 		}
 		exp, source = t.targetExposure("exposure/"+qualified(o), ref, exp, def, o.Object)
+		chosen = true
 	}
 	// the exposure is undecided until its written below
 	t.meant["Service/"+qualified(o)] = ""
@@ -1668,6 +1686,7 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	if exp != was {
 		source = "your decision, " + t.tgt.Name + " can't narrow who connects as the source did"
+		chosen = true
 	}
 	switch {
 	// a translation within one cloud moves only a class of the platform's own to the target variant's, sameLoadBalancerClass is in variant.go
@@ -1731,6 +1750,9 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	// the exposure on the source, empty while its undecided, which the written object is checked against
 	t.meant["Service/"+qualified(o)] = exp
+	if chosen && exp != "" {
+		t.chose["Service/"+qualified(o)] = exp
+	}
 	// checking if the exposure is still undecided, if so nothing is written for it, the translation stops for the decision
 	if exp == "" {
 		return
@@ -1927,10 +1949,15 @@ func hasAddedAnnotations(p *Patch) bool {
 	return slices.ContainsFunc(p.Ops, func(o Op) bool { return o.Op == "add" && o.Path == "/metadata/annotations" })
 }
 
-// exposure reads a Service's exposure on the platform that owns its class or annotations, else on the source platform, and says what it went by and, for a decision, why, invoking SourceExposure, its defined in pkg/capability/readers.go
+// exposure reads a Service's exposure on the source by only the keys the source's own controllers read, as ExposureProof does, and says what it went by and, for a decision, why, invoking SourceExposure, its defined in pkg/capability/readers.go
 // the source's components count, a Service naming no class from a source running a class mutator, or one whose components aren't known, may have taken an internal class there
+// another cloud's exposure key is one the source ignored, so it says neither internal nor public, ForeignExposureKeys names them
 func (t *translator) exposure(cls string, ann map[string]string) (exposure, source, why string) {
-	return t.m.SourceExposure(cls, ann, t.from, t.comps)
+	own := maps.Clone(ann)
+	for _, k := range t.m.ForeignExposureKeys(cls, ann, t.from) {
+		delete(own, k)
+	}
+	return t.m.SourceExposure(cls, own, t.from, t.comps)
 }
 
 // identity records the decision for a ServiceAccount carrying another platform's cloud identity

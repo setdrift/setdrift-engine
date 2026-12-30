@@ -108,7 +108,8 @@ func (t *translator) exposureOverrides(objs []*unstructured.Unstructured) {
 	}
 }
 
-// overrideOne reads one written object's exposure on the target and the source's, and stops or asks when the target's is more public
+// overrideOne reads one written object's exposure on the target and what the source proves of it, and acts by the proof alone
+// provably internal, or no load balancer, is written with the target's internal setting, provably public is kept public, and unknown is a decision when the target would build it public
 // srcFacts are the facts the source's objects are read by
 func (t *translator) overrideOne(w *writtenObj, facts, srcFacts *capability.IngressFacts) {
 	ref := refOf(w.o)
@@ -121,7 +122,8 @@ func (t *translator) overrideOne(w *writtenObj, facts, srcFacts *capability.Ingr
 		t.copiedKeys(w)
 		return
 	}
-	src, srcBy := t.sourceExposure(w.o, srcFacts)
+	// invoking sourceProof, the one reading of the source's exposure, its defined below
+	src, srcBy := t.sourceProof(w.o, srcFacts)
 	got, by, bad := t.writtenExposure(w.o, w.out, facts)
 	pending := t.pending[w.o.GetKind()+"/"+qualified(w.o)]
 	// a value the target can't read stops it whatever the source's exposure reads, undecided or not
@@ -134,76 +136,76 @@ func (t *translator) overrideOne(w *writtenObj, facts, srcFacts *capability.Ingr
 		t.stop("%s: %s", ref, bad)
 		return
 	}
-	// checking if the source's exposure is undecided, if so its decision or stop holds the translation only when the object raised one, and its answer rewrites the exposure
-	// else nothing settled it, like an Ingress come over as it is whose IngressClass names params the export doesn't hold, so its not known to be internal and a public reading is asked
-	if src == "" {
-		if pending {
-			return
+	safe := got == Internal || got == exposureNone
+	switch src {
+	// public on the source, so public is kept
+	case External:
+		return
+	// never public from internal, so the target's internal setting is written, with nothing to decide
+	case Internal, exposureNone:
+		if !safe {
+			t.keepInternal(w, ref, facts, fmt.Sprintf("%s on the source (%s), so it's never made public", map[string]string{Internal: "internal", exposureNone: "not a load balancer"}[src], srcBy), "")
 		}
-		// checking if its within one cloud and the target reads the written object as it reads the source's, with the export's own facts, if so nothing the translation wrote changed what it builds
-		// like a GKE Ingress whose add-on the export can't show, which the cluster's own controller builds as it did
-		// an exposure neither side reads counts only for an object the translation left exactly as it was, or one whose exposure settings are the source's own, its type, class and every annotation the target reads them from, while the profile changes nothing else its controller reads, like a label set on it
-		if base, _, _ := t.writtenExposure(w.o, w.o.Object, srcFacts); t.from == t.to && (got == base && (got != "" || reflect.DeepEqual(w.out, jsonValue(w.o.Object))) || len(t.sourceSettings(w.o, w.out)) == 0 && !t.profileSetsFacts(w.o)) {
-			return
-		}
-		src, srcBy = exposureUnknown, "SetDrift can't read it for certain, "+srcBy
+		return
 	}
-	if src == External || (got != External && got != "") {
+	// unknown on the source, its own decision or stop holds the translation when the object raised one, and its answer rewrites the exposure
+	if pending || safe {
+		return
+	}
+	// checking if its within one cloud and the target reads the written object as it reads the source's, with the export's own facts, if so nothing the translation wrote changed what it builds
+	// like a GKE Ingress whose add-on the export can't show, which the cluster's own controller builds as it did
+	// an exposure neither side reads counts only for an object the translation left exactly as it was, or one whose exposure settings are the source's own, its type, class and every annotation the target reads them from, while the profile changes nothing else its controller reads, like a label set on it
+	if base, _, _ := t.writtenExposure(w.o, w.o.Object, srcFacts); t.from == t.to && (got == base && (got != "" || reflect.DeepEqual(w.out, jsonValue(w.o.Object))) || len(t.sourceSettings(w.o, w.out)) == 0 && !t.profileSetsFacts(w.o)) {
 		return
 	}
 	if got == "" {
 		by = "an exposure " + t.tgt.Name + "'s rules can't read for certain (" + by + "), which may be public"
 	}
-	was := "internal"
-	switch src {
-	case exposureNone:
-		was = "not a load balancer"
-	case exposureUnknown:
-		was = "not known to be public"
-	}
 	cause := "The target profile's objects or classes, or a value SetDrift wrote, did this"
 	if !t.profileSets(w.o) {
 		cause = "The target profile sets nothing it's read from, so a value SetDrift wrote or an object of the export did this"
 	}
-	keep := fmt.Sprintf("keep-source writes %s's internal setting for it, or leaves it out where that can't be read as internal", t.tgt.Name)
-	// within one cloud a source whose exposure can't be read keeps its own settings, an internal setting could make a public one internal, which would break what worked
-	asIs := src == exposureUnknown && t.from == t.to
-	if asIs {
-		keep = "keep-source writes back the source's own exposure settings, so it builds as it does on the source"
-	}
 	feature := ExposureOverrideFeature + w.o.GetKind() + "/" + qualified(w.o)
-	// checking if its an Ingress whose class the export can't show carrying the target's public setting, if so the source's exposure isn't known and keep-source keeps it internal, the secure default, with the override named
-	_, unshown := t.unshownPublic(w.o, w.out, facts)
-	unshown = unshown && isIngress(w.o) && got == ""
-	override := ""
-	if unshown {
-		was = "not known to be public"
-		override = fmt.Sprintf("Its exposure on the source can't be shown, so it's kept internal by default; to make it internet-facing, choose accept-public for %s in translate-decisions.yaml", feature)
-		keep = fmt.Sprintf("keep-source writes %s's internal setting for it, %s", t.tgt.Name, annotationPairs(t.tgt.Translate.Ingress.Internal))
+	what := fmt.Sprintf("%s isn't proven internal or public on the source: %s, and only what %s's own controllers read counts. As written it may build public on %s: %s. %s", ref, srcBy, t.fromName(), t.tgt.Name, by, cause)
+	// within one cloud keep-source writes back the source's own settings, which may be public, so its no secure default and the translation holds for the answer
+	asIs := t.from == t.to
+	def := KeepSource
+	if asIs {
+		def = ""
+		what += ". The translation holds until you choose. keep-source writes back the source's own exposure settings, so it builds as it does on the source; accept-public keeps it as written, public. Choose one for " + feature + " in " + DecisionsFile
+	} else {
+		what += fmt.Sprintf(". It's written with %s's internal setting by default (keep-source), or left out where that can't be read as internal. To make it internet-facing, choose accept-public for %s in %s, only if it should be reachable from the internet", t.tgt.Name, feature, DecisionsFile)
 	}
-	what := fmt.Sprintf("%s is %s on the source (%s), and the translation as written makes it public on %s: %s. %s. %s; accept-public keeps it public, choose it only if it should be reachable from the internet", ref, was, srcBy, t.tgt.Name, by, cause, keep)
-	if override != "" {
-		what += ". " + override
-	}
-	switch t.decide(Decision{Feature: feature, What: what, Options: []string{KeepSource, AcceptPublic}, Basis: Fingerprint([]any{w.o.Object, w.out})}) {
+	switch t.decide(Decision{Feature: feature, What: what, Options: []string{KeepSource, AcceptPublic}, Default: def, Basis: Fingerprint([]any{w.o.Object, w.out})}) {
 	case KeepSource:
 		if asIs {
 			t.keepAsSource(w, ref, facts, srcFacts)
 			return
 		}
-		t.keepInternal(w, ref, facts)
-		if p := t.patch(w); override != "" && !p.Delete {
-			p.Why = append(p.Why, override)
-		}
+		t.keepInternal(w, ref, facts, "its exposure on the source isn't proven"+t.decidedHow(feature), feature)
 	case AcceptPublic:
 		p := t.patch(w)
-		p.Why = append(p.Why, "public on "+t.tgt.Name+", as decided, though the source wasn't")
+		p.Why = append(p.Why, "public on "+t.tgt.Name+", as decided, though the source didn't prove it public")
 	}
 }
 
-// keepInternal writes the target's internal setting on a written object the user chose to keep as exposed as the source, and stops if it still reads public
-func (t *translator) keepInternal(w *writtenObj, ref string, facts *capability.IngressFacts) {
+// fromName names the source platform for people, the source when it isn't known
+func (t *translator) fromName() string {
+	if pl := t.m.For(t.from); pl != nil {
+		return pl.Name
+	}
+	return "the source"
+}
+
+// keepInternal writes the target's internal setting on a written object kept off the internet, and leaves it out or stops if it still reads public
+// why says why it's kept internal, for its Why, and feature is the decision that chose it, empty when the source proved it internal and nothing was asked
+func (t *translator) keepInternal(w *writtenObj, ref string, facts *capability.IngressFacts, why, feature string) {
 	p := t.patch(w)
+	// lead says what kept it internal, for a stop
+	lead := "keep-source was chosen"
+	if feature == "" {
+		lead = "it's " + why
+	}
 	switch {
 	case isService(w.o):
 		lb := t.tgt.Translate.LoadBalancer
@@ -231,7 +233,7 @@ func (t *translator) keepInternal(w *writtenObj, ref string, facts *capability.I
 		gw := t.m.For(t.to).Translate.Gateway
 		if gw == nil || gw.InternalClass == "" {
 			p.Delete = true
-			p.Why = append(p.Why, "left out, as decided: "+t.tgt.Name+" has no internal Gateway class SetDrift knows, so it stays off the internet")
+			p.Why = append(p.Why, "left out, "+why+": "+t.tgt.Name+" has no internal Gateway class SetDrift knows, so it stays off the internet")
 			return
 		}
 		p.Ops = append(p.Ops, Op{Op: "add", Path: "/spec/gatewayClassName", Value: gw.InternalClass})
@@ -256,7 +258,7 @@ func (t *translator) keepInternal(w *writtenObj, ref string, facts *capability.I
 		default:
 			// the target offers no internal Ingress of its own, so keeping it off the internet means leaving it out
 			p.Delete = true
-			p.Why = append(p.Why, "left out, as decided: "+t.tgt.Name+"'s own controller offers no internal Ingress, so it stays off the internet")
+			p.Why = append(p.Why, "left out, "+why+": "+t.tgt.Name+"'s own controller offers no internal Ingress, so it stays off the internet")
 			return
 		}
 	}
@@ -268,25 +270,25 @@ func (t *translator) keepInternal(w *writtenObj, ref string, facts *capability.I
 		got, by, bad = t.writtenExposure(w.o, out, facts)
 	}
 	if bad == "" && (got == Internal || got == exposureNone) {
-		p.Why = append(p.Why, "kept internal on "+t.tgt.Name+", as decided, with its internal setting written")
+		p.Why = append(p.Why, "kept internal on "+t.tgt.Name+", "+why+", with its internal setting written")
 		return
 	}
 	// checking if the target profile sets nothing it's read from, if so nothing the person can take out keeps it public, and its left out so it stays off the internet
 	if !t.profileSets(w.o) {
-		why := "it still reads public on " + t.tgt.Name
+		still := "it still reads public on " + t.tgt.Name
 		if bad == "" && got == "" {
-			why = "SetDrift can't read for certain that " + t.tgt.Name + " builds it internal (" + by + ")"
+			still = "SetDrift can't read for certain that " + t.tgt.Name + " builds it internal (" + by + ")"
 		}
 		p.Delete = true
-		p.Why = append(p.Why, fmt.Sprintf("left out, as decided: even with %s's internal setting written %s, so it stays off the internet", t.tgt.Name, why))
+		p.Why = append(p.Why, fmt.Sprintf("left out, %s: even with %s's internal setting written %s, so it stays off the internet", why, t.tgt.Name, still))
 		return
 	}
 	// checking if it can't be read for certain, rather than read public, if so the stop says what's missing, like an IngressClass the export doesn't hold
 	if bad == "" && got == "" {
-		t.stop("%s: keep-source was chosen, but even with %s's internal setting written SetDrift can't read for certain that %s builds it internal (%s). Add what it reads to the export, like its IngressClass, or take the setting out of the target profile", ref, t.tgt.Name, t.tgt.Name, by)
+		t.stop("%s: %s, but even with %s's internal setting written SetDrift can't read for certain that %s builds it internal (%s). Add what it reads to the export, like its IngressClass, or take the setting out of the target profile", ref, lead, t.tgt.Name, t.tgt.Name, by)
 		return
 	}
-	t.stop("%s: keep-source was chosen, but its target profile settings keep it public on %s even with %s's internal setting written. Take the setting that makes it public out of the target profile", ref, t.tgt.Name, t.tgt.Name)
+	t.stop("%s: %s, but its target profile settings keep it public on %s even with %s's internal setting written. Take the setting that makes it public out of the target profile", ref, lead, t.tgt.Name, t.tgt.Name)
 }
 
 // keepAsSource writes back the source's own exposure settings on a written object whose exposure on the source can't be read, within one cloud, so the target builds it as the source does, and stops if the target profile still makes it build otherwise
@@ -519,7 +521,7 @@ func (t *translator) writtenExposure(src *unstructured.Unstructured, out map[str
 	if s == nil || s.Platform != t.to {
 		if ingressClassOf(out, facts) == ingressClassOf(src.Object, t.ingressFacts) {
 			// invoking unshownPublic for a public setting of the target's own written on an Ingress whose class the export can't show, its defined below
-			if by, public := t.unshownPublic(src, out, facts); public {
+			if by, public := t.unshownPublic(out, facts); public {
 				return "", by, ""
 			}
 			return Internal, "served by none of " + t.tgt.Name + "'s controllers, the source's own class", ""
@@ -564,10 +566,10 @@ func (t *translator) writtenService(src *unstructured.Unstructured, out map[stri
 	return x, by, ""
 }
 
-// unshownPublic tells if a written Ingress, which none of the target's controllers serves by what the export shows, carries a public setting of the target's own controller that the source didn't, saying why
-// its class may still be one of the target's that the export doesn't hold, a default IngressClass or one of that name, which would build it public, so it isn't read internal
+// unshownPublic tells if a written Ingress, which none of the target's controllers serves by what the export shows, carries a public setting of the target's own controller, saying why
+// its class may still be one of the target's that the export doesn't hold, a default IngressClass for one naming no class, else one of that name, which would build it public, so it isn't read internal
 // only an IngressClass the export holds, of a controller that isn't the target's, is certain, and on a platform whose controllers read only the class annotation, like GKE's, the annotation is
-func (t *translator) unshownPublic(src *unstructured.Unstructured, out map[string]any, facts *capability.IngressFacts) (string, bool) {
+func (t *translator) unshownPublic(out map[string]any, facts *capability.IngressFacts) (string, bool) {
 	in := t.tgt.Translate.Ingress
 	if !slices.ContainsFunc(in.Controllers, func(r capability.IngressReader) bool { return r.Controller != "" }) {
 		return "", false
@@ -580,22 +582,19 @@ func (t *translator) unshownPublic(src *unstructured.Unstructured, out map[strin
 	if _, held := facts.Classes[cls]; ann[ingressClassAnnotation] == "" && named && held {
 		return "", false
 	}
-	was := src.GetAnnotations()
+	// a default IngressClass takes only an Ingress naming no class, one naming a class is taken by an IngressClass of that name
+	// https://kubernetes.io/docs/concepts/services-networking/ingress/#default-ingress-class
+	may := "an IngressClass of that name the export doesn't hold may be"
+	if ann[ingressClassAnnotation] == "" && !named {
+		may = "a default IngressClass the export doesn't hold may be"
+	}
+	// a public setting counts wherever it came from, one carried from the source proves nothing there unless the source's own controller read it, which sourceProof alone decides
 	for _, k := range sortedKeys(in.External) {
-		if v, ok := ann[k]; ok && v == in.External[k] && was[k] != v {
-			return fmt.Sprintf("class %s, which the export can't show is served by none of %s's controllers, a default IngressClass or one of that name the export doesn't hold may be, and %s: %s builds it public there", ingressClassOf(out, facts), t.tgt.Name, k, v), true
+		if v, ok := ann[k]; ok && v == in.External[k] {
+			return fmt.Sprintf("class %s, which the export can't show is served by none of %s's controllers, %s, and %s: %s builds it public there", ingressClassOf(out, facts), t.tgt.Name, may, k, v), true
 		}
 	}
 	return "", false
-}
-
-// annotationPairs writes annotations as key: value pairs, in order
-func annotationPairs(ann map[string]string) string {
-	var out []string
-	for _, k := range sortedKeys(ann) {
-		out = append(out, k+": "+ann[k])
-	}
-	return strings.Join(out, ", ")
 }
 
 // ingressClassOf names an Ingress's class as its controller resolves it, its class annotation, else its spec.ingressClassName with the controller of that IngressClass in facts
@@ -626,36 +625,19 @@ func unreadable(key, value string, accepted []string, target string) string {
 	return fmt.Sprintf("its annotation %s is %s, which %s doesn't read as an exposure, so it may build a public load balancer. Write one of %s, as written", key, strconv.Quote(shellmd.Comment(value)), target, strings.Join(quoted, ", "))
 }
 
-// sourceExposure gives back a Service's, Ingress's or Gateway's exposure on the source with what it went by, the one the translation settled on, read or chosen, else the source's readers' own, empty while its undecided
+// sourceProof gives back what the source proves of a Service's, Ingress's or Gateway's exposure, internal, external, none or empty for unknown, with what it went by
+// a decision's or the mode's answer counts as proof, else only the keys and classes the source's own controllers honor, read by ExposureProof
 // facts are what an Ingress's controller reads on the source
-func (t *translator) sourceExposure(o *unstructured.Unstructured, facts *capability.IngressFacts) (string, string) {
-	if x, ok := t.meant[o.GetKind()+"/"+qualified(o)]; ok {
-		if x == "" {
-			return "", "as neither read nor chosen"
-		}
-		return x, "as SetDrift read it or you chose"
+func (t *translator) sourceProof(o *unstructured.Unstructured, facts *capability.IngressFacts) (string, string) {
+	if x, ok := t.chose[o.GetKind()+"/"+qualified(o)]; ok {
+		return x, "as you chose"
 	}
-	if isService(o) {
-		typ, _, _ := unstructured.NestedString(o.Object, "spec", "type")
-		cls, _, _ := unstructured.NestedString(o.Object, "spec", "loadBalancerClass")
-		if typ != "LoadBalancer" && cls == "" {
-			return exposureNone, "type " + typ
-		}
-		x, by, _ := t.m.SourceExposure(cls, o.GetAnnotations(), t.from, t.comps)
-		return x, by
+	// invoking ExposureProof, its defined in pkg/capability/exposureproof.go
+	x, by := t.m.ExposureProof(o.Object, t.from, t.comps, facts)
+	if x == capability.ProofUnknown && by == "" {
+		by = "SetDrift can't read it for certain"
 	}
-	if isGateway(o) {
-		cls, _, _ := unstructured.NestedString(o.Object, "spec", "gatewayClassName")
-		// invoking GatewayExposure for the class on the source, then on every other platform, whose class builds nothing on the source, its defined in pkg/capability/readers.go
-		if x := t.m.GatewayExposure(cls, t.from); x != "" {
-			return x, "Gateway class " + cls
-		}
-		if slices.ContainsFunc(t.m.Platforms, func(pl capability.Platform) bool { return t.m.GatewayExposure(cls, pl.Distribution) != "" }) {
-			return exposureNone, "Gateway class " + cls + ", another platform's"
-		}
-		return exposureUnknown, "Gateway class " + cls + ", whose exposure SetDrift doesn't know"
-	}
-	return t.m.IngressExposure(o.Object, t.from, facts)
+	return x, by
 }
 
 // isService, isIngress and isGateway tell an object's kind, a core Service, a networking Ingress and a Gateway API Gateway

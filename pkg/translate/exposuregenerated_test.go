@@ -371,7 +371,7 @@ func TestShapeLBCScheme(t *testing.T) {
 	}
 }
 
-// check an ask with a default never changes what the source built: a public Ingress whose add-on the export can't show stays public, and one narrowing who connects has no default
+// check an ask with a default is never public where the source isn't proven public: a public Ingress whose add-on the export can't show is internal by default, and one narrowing who connects has no default
 func TestExposureDefaultsKeepSource(t *testing.T) {
 	t.Parallel()
 	m := load(t)
@@ -383,7 +383,7 @@ func TestExposureDefaultsKeepSource(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, d := range r.Decisions {
-			if d.Feature == "ingress-exposure/shop/web" && d.Default != External {
+			if d.Feature == "ingress-exposure/shop/web" && d.Default != Internal {
 				t.Errorf("to %s: default %q", to, d.Default)
 			}
 		}
