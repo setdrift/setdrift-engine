@@ -272,6 +272,19 @@ func TestMovedOnlyLiveOtherSecret(t *testing.T) {
 	}
 }
 
+// check that a moved env var of the user's own named like SETDRIFT_TOKEN counts as a moved value, only SETDRIFT_COMMAND_N and SETDRIFT_ARGS_N are an item's
+func TestMovedOnlyUserSetdriftEnv(t *testing.T) {
+	obj := revDeploy([]any{map[string]any{"name": "SETDRIFT_TOKEN", "valueFrom": revRef("SETDRIFT_TOKEN")}}, nil)
+	live := literalEnv("web", "nginx", "SETDRIFT_TOKEN", "live-token")
+	if got := movedOnly(obj, live, obj, []string{"shop/web-deployment-secrets"}); got == "" {
+		t.Error("no explanation for the moved SETDRIFT_TOKEN")
+	}
+	// checking the live side missing it isnt explained
+	if got := movedOnly(obj, revDeploy([]any{}, nil), obj, []string{"shop/web-deployment-secrets"}); got != "" {
+		t.Errorf("explained a missing env var: %q", got)
+	}
+}
+
 // check that a moved args item the live side holds another flag in isnt explained, and one holding the secret value is
 func TestMovedOnlyLiveArgChanged(t *testing.T) {
 	obj := revDeploy([]any{map[string]any{"name": "SETDRIFT_ARGS_1", "valueFrom": revRef("web.args.1")}}, []any{"--token", "$(SETDRIFT_ARGS_1)"})

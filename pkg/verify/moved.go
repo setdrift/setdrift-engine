@@ -22,8 +22,14 @@ import (
 // containerLists are the lists of a Pod spec that hold containers with env vars
 var containerLists = []string{"containers", "initContainers", "ephemeralContainers"}
 
+// itemVarPattern is the name of an env var the export made for a moved command or args item, like SETDRIFT_ARGS_0
+const itemVarPattern = `SETDRIFT_(?:COMMAND|ARGS)_\d+`
+
 // movedItem matches a command or args item the export pointed at an env var read from its Secret, like $(SETDRIFT_ARGS_0)
-var movedItem = regexp.MustCompile(`^\$\((SETDRIFT_(?:COMMAND|ARGS)_\d+)\)$`)
+var movedItem = regexp.MustCompile(`^\$\((` + itemVarPattern + `)\)$`)
+
+// itemVar matches the name of an env var the export made for a moved item, a user's own like SETDRIFT_TOKEN isnt one
+var itemVar = regexp.MustCompile(`^` + itemVarPattern + `$`)
 
 // podSpec takes an object and gives back its Pod spec, not a copy, nil for a kind without one or an object without it
 func podSpec(o map[string]any, group, kind string) map[string]any {
@@ -126,7 +132,7 @@ func moved(obj *unstructured.Unstructured) (movedValues, string) {
 			n, _ := ev["name"].(string)
 			mv.env[k][n], _, _ = unstructured.NestedString(ev, "valueFrom", "secretKeyRef", "key")
 			// checking if its an env var for an item, those count with the item
-			if !strings.HasPrefix(n, "SETDRIFT_") {
+			if !itemVar.MatchString(n) {
 				mv.count++
 			}
 		}
@@ -196,7 +202,7 @@ func liveHoldsMoved(live map[string]any, group, kind string, mv movedValues, sec
 		}
 		// going through the moved env vars, those for an item are checked with the item
 		for n, sk := range env {
-			if !strings.HasPrefix(n, "SETDRIFT_") && !reads(c, n, sk, true) {
+			if !itemVar.MatchString(n) && !reads(c, n, sk, true) {
 				return false
 			}
 		}
