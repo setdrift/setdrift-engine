@@ -1,7 +1,14 @@
 # a Service with no class and no scheme, the LBC's webhook gives it service.k8s.aws/nlb and the LBC builds it internal
 id: lb/eks-classless-default
 phase: "1"
-covers: [LB2, LB5, PR2, handler//Service]
+covers:
+  - LB2
+  - LB5
+  - PR2
+  - handler//Service
+  - aks/variants/azure-cni-overlay
+  - eks/translate/loadBalancer/idleTimeout/sourceDefault
+  - keys/eks/load-balancer-class/k8s.aws
 source:
   cloud: aws
   needs: [lbc, internal-elb-subnets]

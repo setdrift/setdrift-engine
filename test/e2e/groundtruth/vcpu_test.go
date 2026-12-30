@@ -35,7 +35,7 @@ func vcpuRun(t *testing.T, instances, body string) (string, bool) {
 	return string(out), err == nil
 }
 
-// check the running vCPUs over each form of machine type, stopped and Autopilot VMs left out, and one it cant size failing
+// check the running vCPUs over each form of machine type, stopped VMs left out, Autopilot's counted, and one it cant size failing
 func TestGCPRunningVCPUs(t *testing.T) {
 	vm := func(name, status, machine string) string {
 		return fmt.Sprintf(`{"name":%q,"status":%q,"machineType":"https://www.googleapis.com/compute/v1/projects/shop/zones/z/machineTypes/%s"}`, name, status, machine)
@@ -46,7 +46,8 @@ func TestGCPRunningVCPUs(t *testing.T) {
 		{"", "0"},
 		{vm("a", "RUNNING", "e2-standard-2") + "," + vm("b", "RUNNING", "e2-standard-2") + "," + vm("c", "STAGING", "e2-standard-2"), "6"},
 		{vm("a", "TERMINATED", "e2-standard-8"), "0"},
-		{vm("gk3-shop-pool-1", "RUNNING", "e2-standard-4"), "0"},
+		{vm("gk3-shop-pool-1", "RUNNING", "e2-standard-4"), "4"},
+		{vm("gk3-shop-pool-2", "RUNNING", "ek-standard-8"), "8"},
 		{vm("a", "RUNNING", "e2-medium"), "2"},
 		{vm("a", "RUNNING", "e2-micro"), "2"},
 		{vm("a", "RUNNING", "g1-small"), "1"},
@@ -78,13 +79,16 @@ func TestGCPWorkTakesTurns(t *testing.T) {
 	for _, c := range []struct {
 		free, vcpus, most int
 		ok                bool
+		autopilot         bool
 	}{
-		{2, 2, 1, true},
-		{3, 2, 1, true},
-		{4, 2, 2, true},
-		{2, 0, 3, true},
-		{0, 2, 0, false},
-		{1, 2, 0, false},
+		// Autopilot work holds every free vCPU, so it runs alone though 4 are free
+		{4, 2, 1, true, true},
+		{2, 2, 1, true, false},
+		{3, 2, 1, true, false},
+		{4, 2, 2, true, false},
+		{2, 0, 3, true, false},
+		{0, 2, 0, false, false},
+		{1, 2, 0, false, false},
 	} {
 		body := `eval "$(sed -n '/^gt_case() {/,/^}/p;/^gt_case_end() {/,/^}/p' run.sh)"
 sleep() { /bin/sleep 0.2; }
@@ -92,7 +96,7 @@ gt=true GT_SLOT_WAIT=30 gcp_free=` + fmt.Sprint(c.free) + `
 gt_case_body() { echo "start $(jq -r .case <<<"$1")" >>"$gt_work/order"; /bin/sleep 1; echo end >>"$gt_work/order"; }
 pids=()
 for n in a b d; do
-  gt_case "{\"case\":\"lb/$n\",\"cloud\":\"aws\",\"gcpExtraVCPUs\":` + fmt.Sprint(c.vcpus) + `}" & pids+=($!)
+  gt_case "{\"case\":\"lb/$n\",\"cloud\":\"aws\",\"gcpExtraVCPUs\":` + fmt.Sprint(c.vcpus) + `,\"gcpAutopilot\":` + fmt.Sprint(c.autopilot) + `}" & pids+=($!)
 done
 fail=0
 for p in "${pids[@]}"; do wait "$p" || fail=1; done
@@ -115,6 +119,33 @@ exit $fail`
 		if !c.ok && !strings.Contains(out, "only "+fmt.Sprint(c.free)+" are free") {
 			t.Errorf("%d free: the failure doesnt say why:\n%s", c.free, out)
 		}
+	}
+}
+
+// check that a count that fails, or that isnt a number, fails the take at once and never leaves the lock behind, for the vCPUs and the slots alike,
+// and that a give while another case takes never breaks the count
+func TestTakesGiveTheLockBack(t *testing.T) {
+	for _, bad := range []string{`gt_count() { return 1; }`, `gt_count() { echo 'x+'; }`} {
+		for _, take := range []string{`gt_vcpu_take lb/a 2 4`, `gt_slots_take lb/a gcp`} {
+			out, _ := vcpuRun(t, "[]", bad+"\nGT_SLOT_WAIT=30\n"+take+` && echo TOOK || echo FAILED-RC
+ls -a "$gt_work/vcpu" "$gt_work/slots" 2>/dev/null | grep -x .lock && echo LOCK-LEFT
+true`)
+			if !strings.Contains(out, "FAILED-RC") || strings.Contains(out, "LOCK-LEFT") || strings.Contains(out, "waited") {
+				t.Errorf("%s with %s: want a failure at once with the lock given back:\n%s", take, bad, out)
+			}
+		}
+	}
+	out, ok := vcpuRun(t, "[]", `GT_SLOT_WAIT=30
+sleep() { /bin/sleep 0.05; }
+for i in 1 2 3 4 5 6 7 8; do
+  (gt_vcpu_take lb/a$i 1 2 || echo FAILED-$i; /bin/sleep 0.1; gt_vcpu_give lb/a$i) &
+done
+wait
+ls "$gt_work/vcpu" | sed 's/^/LEFT /'
+ls -a "$gt_work/vcpu" | grep -x .lock && echo LOCK-LEFT
+true`)
+	if !ok || strings.Contains(out, "FAILED") || strings.Contains(out, "LEFT") {
+		t.Errorf("takes and gives at once broke the count or left a lock:\n%s", out)
 	}
 }
 

@@ -66,11 +66,11 @@ probe_cluster_platform() {
 }
 
 # gt_gcp_vcpus prints the vCPUs of the project's running VMs, the fixture's nodes and anything else, which the trial caps at 8 together
-# Autopilot's own nodes, named gk3-, are left out, each case's Autopilot work is counted by the plan, and a machine type it cant size fails it
+# Autopilot's own nodes, named gk3-, count too, they run against the cap like any VM, and a machine type it cant size fails it
 gt_gcp_vcpus() {
   local vms
   vms=$(gt_read "the project's running VMs" gt_gcloud compute instances list) || return 1
-  jq -e '[.[] | select(.status != "TERMINATED" and (.name | startswith("gk3-") | not)) | .machineType | sub(".*/"; "")
+  jq -e '[.[] | select(.status != "TERMINATED") | .machineType | sub(".*/"; "")
     | if test("(^|-)custom-(micro|small|medium)-[0-9]+(-ext)?$") or test("^e2-(micro|small|medium)$") then 2
       elif test("(^|-)custom-[0-9]+-[0-9]+(-ext)?$") then capture("custom-(?<n>[0-9]+)-").n | tonumber
       elif test("^(f1-micro|g1-small)$") then 1

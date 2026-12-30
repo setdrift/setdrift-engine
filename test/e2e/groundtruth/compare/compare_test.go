@@ -1127,6 +1127,9 @@ func TestPlanCountsGCPVCPUs(t *testing.T) {
 		if p[0].GCPExtraVCPUs != c.want {
 			t.Errorf("%s: %d vCPUs, want %d, %+v", c.name, p[0].GCPExtraVCPUs, c.want, p[0])
 		}
+		if ap := strings.Contains(c.name, "autopilot"); p[0].GCPAutopilot != ap && p[0].Skipped == "" {
+			t.Errorf("%s: autopilot %v, want %v", c.name, p[0].GCPAutopilot, ap)
+		}
 	}
 }
 

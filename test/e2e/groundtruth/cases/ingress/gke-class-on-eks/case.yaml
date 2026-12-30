@@ -1,7 +1,14 @@
 # the class translate writes on EKS exists there, installed by the LBC, and names the LBC's controller
 id: ingress/gke-class-on-eks
 phase: "1b"
-covers: [IN4]
+covers:
+  - IN4
+  - decision/ingress-exposure
+  - eks/translate/ingress/always
+  - eks/translate/ingress/external
+  - gke/markers/nodeLabelPrefixes
+  - gke/translate/ingress/controllers/0
+  - keys/gke/annotation/google.com
 source: {cloud: gcp, manifest: source.yaml, object: ingress/shop}
 probe: ingress-exposure
 targetProbe: ingress-class
@@ -21,6 +28,9 @@ translate:
   targetNeeds:
     eks/standard: [lbc]
   args: ["--mode", match]
+  # the case answers what translate asks as its source shows it, so no default decides for the case with nobody choosing
+  answers:
+    "ingress-exposure/{ns}/shop": external
 meaning: expected
 
 # Copyright The SetDrift Authors

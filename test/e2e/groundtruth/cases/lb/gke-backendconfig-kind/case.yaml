@@ -1,7 +1,12 @@
 # GKE's BackendConfig, no controller on AKS or EKS serves its kind, whichever is chosen
 id: lb/gke-backendconfig-kind
 phase: "1"
-covers: [LB13, PK1, gke/markers/apiGroupSuffixes, decision/object]
+covers:
+  - LB13
+  - PK1
+  - gke/markers/apiGroupSuffixes
+  - decision/object
+  - keys/gke/api-group/cloud.google.com
 source: {cloud: gcp, manifest: source.yaml, object: backendconfig/shop}
 probe: kind-served
 reads:

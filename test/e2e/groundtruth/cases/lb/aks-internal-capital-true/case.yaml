@@ -1,7 +1,9 @@
 # the cloud provider is internal only for exactly true, so True builds a public load balancer
 id: lb/aks-internal-capital-true
 phase: "1"
-covers: [LB1]
+covers:
+  - LB1
+  - aks/translate/loadBalancer/exact
 source: {cloud: azure, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:
@@ -17,6 +19,9 @@ expect:
 translate:
   targets: [gke]
   args: ["--mode", match]
+  # the case answers what translate asks as its source shows it, so no default decides for the case with nobody choosing
+  answers:
+    "exposure/{ns}/shop": external
 meaning: same
 
 # Copyright The SetDrift Authors

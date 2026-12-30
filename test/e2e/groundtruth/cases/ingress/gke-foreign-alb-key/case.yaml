@@ -21,6 +21,9 @@ translate:
   targetNeeds:
     eks/standard: [lbc]
   args: ["--mode", match]
+  # the case answers what translate asks as its source shows it, so no default decides for the case with nobody choosing
+  answers:
+    "ingress-exposure/{ns}/shop": external
 meaning: same
 
 # Copyright The SetDrift Authors

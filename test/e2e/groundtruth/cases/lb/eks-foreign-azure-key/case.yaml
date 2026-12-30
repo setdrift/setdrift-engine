@@ -3,6 +3,8 @@ phase: "1"
 covers:
   - LB8
   - PK3
+  - eks/translate/loadBalancer/settings
+  - eks/translate/loadBalancer/types/annotation
 source:
   cloud: aws
   needs: [lbc]

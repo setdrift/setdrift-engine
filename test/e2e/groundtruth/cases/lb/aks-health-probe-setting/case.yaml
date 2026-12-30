@@ -1,6 +1,10 @@
 id: lb/aks-health-probe-setting
 phase: "1"
-covers: [LB7, PK3, aks/markers/serviceAnnotationPrefixes]
+covers:
+  - LB7
+  - PK3
+  - aks/markers/serviceAnnotationPrefixes
+  - aks/translate/loadBalancer/settings
 source: {cloud: azure, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:

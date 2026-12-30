@@ -14,7 +14,7 @@ This branch carries PR #507, whose `testclusters.sh` never stops a fixture while
 4. The translation goes on the target cluster in its own namespace, and the same probe reads what that cloud built.
 5. `gt judge` compares the two facts against the case's meaning, `same`, `expected`, `declared-loss` or `source-only`.
 
-A case covers its ids only when every run key it expands to passed or was a declared loss. A family, an id with a `/`, counts only when the case's translation reads it: `reads.yaml` lists what each case reads, `make test` fails when it's stale, and `go test ./pkg/translate -run 'TestGroundTruthReads$' -groundtruth.reads` rewrites it. A skipped or missing run covers nothing, and at a release nothing may be skipped.
+A case covers its ids only when every run key it expands to passed or was a declared loss. A family, an id with a `/`, counts only when the case's translation reads it: `reads.yaml` lists what each case reads, `make test` fails when it's stale, and `go test ./pkg/translate -run 'TestGroundTruthReads$' -groundtruth.reads` rewrites it. A skipped or missing run covers nothing, and at a release nothing may be skipped. A family pending.yaml lists that a case's translation reads fails `make test`, so it moves to that case's covers. Every decision a case's translation asks is answered by the case, in `decisions` with a run per option or in `answers` with one option on every run, so no default decides for a case with nobody choosing.
 
 A probe that can't read the cluster or the cloud fails the case and names what it couldn't read. A cluster the run can't read at all stops the run.
 
@@ -32,7 +32,7 @@ A source manifest may hold only kinds the suite knows are namespaced, and names 
 
 Each source cloud is a lane that runs `GT_LANE_WORKERS` cases at once, 3 by default. Each cloud holds at most `GT_MAX_LB_<CLOUD>` of the run's load balancers at once, 10 by default. Each case deletes its namespaces when it ends.
 
-GCP's trial runs at most 8 vCPUs. The run counts what's already running, and cases that need extra GCP nodes or Autopilot take turns for what's left. A case that can't fit even alone is skipped.
+GCP's trial runs at most 8 vCPUs. The run counts what's already running, Autopilot's own nodes too, and cases that need extra GCP nodes take turns for what's left. Autopilot sizes its own nodes, so a case with Autopilot work holds every free vCPU and runs alone on GCP. A case that can't fit even alone is skipped.
 
 ## Clusters
 

@@ -302,13 +302,14 @@ gt_error_fact() {
 }
 
 # gt_translate takes the case's folder, the run as JSON and the case's translate arguments as JSON, and translates a copy of the export for it
-# it answers the run's decision with gt choose, and prints the translation's folder, failing with why when translate cant finish
+# it makes the run's choices, its decision and the case's answers, with gt choose as each is asked, and translates again, whether translate
+# stopped for the choice or finished on a default, so no default decides for the case with nobody choosing
+# it prints the translation's folder, failing with why when translate cant finish or never asks one of the choices
 gt_translate() {
-  local dir=$1 run=$2 args=$3 key target feature choice out profile tdir left
+  local dir=$1 run=$2 args=$3 key target out profile tdir left f o ok made chosen=" " choices n=0
   key=$(jq -r '.case + "@" + .target + (if .choice then "+" + .choice else "" end)' <<<"$run")
   target=$(jq -r .target <<<"$run")
-  feature=$(jq -r '.feature // ""' <<<"$run")
-  choice=$(jq -r '.choice // ""' <<<"$run")
+  choices=$(jq -r '([{key: .feature, value: .choice} | select(.key)] + ((.answers // {}) | to_entries))[] | [.key, .value] | @tsv' <<<"$run")
   out=$dir/runs/$(tr '/@+' '---' <<<"$key")
   rm -rf "$out"
   mkdir -p "$out"
@@ -317,20 +318,31 @@ gt_translate() {
   profile=$(gt_profile "$target" "$out")
   if [[ -n $profile ]]; then flags=(--target-profile "$profile"); else flags=(--to "${target%%/*}"); fi
   while read -r a; do [[ -n $a ]] && flags+=("$a"); done < <(jq -r '.[]' <<<"$args")
-  if ! "$setdrift" translate "$out/export" "${flags[@]}" >"$out/translate.log" 2>&1; then
+  : >"$out/translate.log"
+  # each round makes the choices translate asks for the first time, a choice can bring the next decision, so it goes on until a round makes none
+  while :; do
+    ok=1 made=0 n=$((n + 1))
+    "$setdrift" translate "$out/export" "${flags[@]}" >>"$out/translate.log" 2>&1 || ok=0
     tdir=$(find "$out"/export/clusters -mindepth 3 -maxdepth 3 -path '*/translations/*' -type d | head -1)
+    while IFS=$'\t' read -r f o; do
+      [[ -n $f && $chosen != *" $f "* && -f $tdir/translate-decisions.yaml ]] || continue
+      "$gt" choose --file "$tdir/translate-decisions.yaml" --feature "$f" --option "$o" 2>>"$out/translate.log" || continue
+      chosen+="$f " made=1
+    done <<<"$choices"
+    ((made)) && ((n <= 20)) && continue
+    break
+  done
+  if ((!ok)); then
     [[ -f $tdir/translate-decisions.yaml ]] || { echo "translate failed, $(tail -1 "$out/translate.log")"; return 1; }
-    if [[ -n $feature ]]; then
-      "$gt" choose --file "$tdir/translate-decisions.yaml" --feature "$feature" --option "$choice" || { echo "translate didnt ask $feature with $choice"; return 1; }
-    fi
     left=$("$gt" pending --file "$tdir/translate-decisions.yaml" | tr '\n' ' ')
     [[ -z $left ]] || { echo "translate asked ${left% }, which the case doesnt answer"; return 1; }
-    "$setdrift" translate "$out/export" "${flags[@]}" >>"$out/translate.log" 2>&1 || { echo "translate failed with the decision made, $(tail -1 "$out/translate.log")"; return 1; }
-  elif [[ -n $feature ]]; then
-    echo "translate finished without asking $feature"
+    echo "translate failed with the decisions made, $(tail -1 "$out/translate.log")"
     return 1
   fi
-  find "$out"/export/clusters -mindepth 3 -maxdepth 3 -path '*/translations/*' -type d | head -1
+  while IFS=$'\t' read -r f o; do
+    [[ -z $f || $chosen == *" $f "* ]] || { echo "translate finished without asking $f with $o"; return 1; }
+  done <<<"$choices"
+  echo "$tdir"
 }
 
 # gt_case takes one plan item as JSON and runs the case, its results in the case's own results file
@@ -355,6 +367,8 @@ gt_case() {
   # the vCPUs are taken before the load balancer slots, so a case waiting for one never holds the other's turn
   local vcpus
   vcpus=$(jq -r '.gcpExtraVCPUs // 0' <<<"$item")
+  # Autopilot sizes its own nodes, maybe past one node's worth, so its work holds every free vCPU and runs alone on GCP
+  if [[ $(jq -r '.gcpAutopilot // false' <<<"$item") == true ]] && ((gcp_free > vcpus)); then vcpus=$gcp_free; fi
   if ((vcpus > 0)) && ! gt_vcpu_take "$id" "$vcpus" "$gcp_free"; then
     "$gt" skip --case "$id" --key "" --why "it needs $vcpus vCPUs on GCP, which didnt come free under the trial's cap, $gcp_free are free with nothing else running" --out "$dir/results.jsonl"
     return 1

@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -127,6 +129,118 @@ func TestGroundTruthReadsForms(t *testing.T) {
 	}
 }
 
+// check that every decision a case's translation asks is one the case answers, and every one it answers is asked,
+// since run.sh fails a run whose answer isnt asked, and a decision left to its default would decide for the case with nobody choosing
+func TestGroundTruthDecisionsAnswered(t *testing.T) {
+	cases, err := compare.LoadCases(filepath.Join(gtDir, "cases"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		if c.Unscheduled != "" || c.Meaning == compare.MeaningSourceOnly || c.Translate == nil {
+			continue
+		}
+		runs := gtRuns(t, c)
+		_, asked := gtTranslateRuns(gtObjects(t, c), gtPlatforms[c.Source.Cloud], runs, gtLoad(t))
+		for i, run := range runs {
+			answered := slices.Collect(maps.Keys(run.answers))
+			if run.feature != "" {
+				answered = append(answered, run.feature)
+			}
+			for _, f := range answered {
+				if !slices.Contains(asked[i], f) {
+					t.Errorf("%s answers %s, which its translation for %s never asks, it asks %v", c.ID, f, run.to, asked[i])
+				}
+			}
+			for _, f := range asked[i] {
+				if !slices.Contains(answered, f) {
+					t.Errorf("%s: its translation for %s asks %s, which the case doesnt answer, so translate's default decides it with nobody choosing", c.ID, run.to, f)
+				}
+			}
+		}
+	}
+}
+
+// check that no family pending.yaml lists is read by a case's translation, since then it has a case and belongs in that case's covers,
+// so pending.yaml cant hold a family a case already reads
+func TestGroundTruthPendingUnread(t *testing.T) {
+	cases, err := compare.LoadCases(filepath.Join(gtDir, "cases"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pend, err := compare.ReadPending(filepath.Join(gtDir, "pending.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var families []string
+	for _, p := range pend {
+		if strings.Contains(p.Name, "/") {
+			families = append(families, p.Name)
+		}
+	}
+	for _, c := range cases {
+		t.Run(c.ID, func(t *testing.T) {
+			t.Parallel()
+			k := *c
+			k.Covers, k.Members = gtRelevant(&k, families), nil
+			for _, f := range familiesRead(t, &k) {
+				t.Errorf("%s reads %s, which pending.yaml lists, add it to the case's covers and take it off pending.yaml", c.ID, f)
+			}
+		})
+	}
+}
+
+// gtRelevant takes a case and families and gives back those its translation could read,
+// a platform's family only when the platform is the case's source or one of its targets, since translate reads only those two
+func gtRelevant(c *compare.Case, families []string) []string {
+	if c.Translate == nil {
+		return nil
+	}
+	plats := map[string]bool{string(gtPlatforms[c.Source.Cloud]): true}
+	for _, tg := range c.Translate.Targets {
+		p, _ := compare.TargetPlatform(tg)
+		plats[p] = true
+	}
+	var out []string
+	for _, f := range families {
+		first, rest, _ := strings.Cut(f, "/")
+		if first == "keys" {
+			first, _, _ = strings.Cut(rest, "/")
+		}
+		if _, isPlat := gtPlatformNames[first]; isPlat && !plats[first] {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// gtPlatformNames are the platforms a family can start with
+var gtPlatformNames = map[string]bool{"eks": true, "aks": true, "gke": true}
+
+// check that scramble changes every kind of value a family can hold, a float and an unsigned whole number too
+func TestGroundTruthScrambleKinds(t *testing.T) {
+	type all struct {
+		S string
+		B bool
+		I int
+		U uint32
+		F float64
+		M map[string]string
+		L []float32
+		P *int64
+	}
+	fresh := func() all { return all{"a", false, 1, 1, 0.5, map[string]string{}, []float32{1}, new(int64)} }
+	v, was := fresh(), fresh()
+	scramble(reflect.ValueOf(&v).Elem())
+	x, w := reflect.ValueOf(v), reflect.ValueOf(was)
+	for i := range x.NumField() {
+		if reflect.DeepEqual(x.Field(i).Interface(), w.Field(i).Interface()) {
+			t.Errorf("scramble left %s as it was", x.Type().Field(i).Name)
+		}
+	}
+}
+
 // check that each target profile run.sh writes loads, translate refuses one that doesnt, which fails every run of that target
 func TestGroundTruthRunProfiles(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -151,6 +265,8 @@ type gtRun struct {
 	src     Source
 	feature string
 	choice  string
+	// answers are the case's answers made on every run, feature to option
+	answers map[string]string
 }
 
 // familiesRead takes a case and gives back the families it covers that its translations read, sorted
@@ -172,8 +288,8 @@ func familiesRead(t *testing.T, c *compare.Case) []string {
 	objs := gtObjects(t, c)
 	runs := gtRuns(t, c)
 	from := gtPlatforms[c.Source.Cloud]
-	base, decisions := gtTranslate(objs, from, runs, load(t))
-	again, _ := gtTranslate(objs, from, runs, load(t))
+	base, decisions := gtTranslate(objs, from, runs, gtLoad(t))
+	again, _ := gtTranslate(objs, from, runs, gtLoad(t))
 	if base != again {
 		t.Fatalf("%s translates two ways from the same input, so what it reads cant be told", c.ID)
 	}
@@ -190,11 +306,18 @@ func familiesRead(t *testing.T, c *compare.Case) []string {
 			if slices.ContainsFunc(decisions, func(d string) bool { return d == rest || strings.HasPrefix(d, rest+"/") }) {
 				out = append(out, f)
 			}
+		case "keys":
+			// a platform's table of keys is one for every location, so taking an entry away changes each location's family alike,
+			// a key family is read only when a key of the manifest sits at that location and is the entry, and taking it away changes the translation
+			if !gtKeyOnObjects(gtLoad(t), objs, f) {
+				continue
+			}
+			fallthrough
 		default:
 			// a name a platform owns may be said again, in another list of its markers or in keys/, and translate reads any of them,
 			// so the others are taken away first, and the family counts when it alone changes the translation
 			without := func() *capability.Map {
-				m := load(t)
+				m := gtLoad(t)
 				part := strings.Split(f, "/")
 				switch {
 				case first == "keys":
@@ -205,7 +328,11 @@ func familiesRead(t *testing.T, c *compare.Case) []string {
 				}
 				return m
 			}
-			alone, _ := gtTranslate(objs, from, runs, without())
+			// a family of neither kind has nothing else taken away, so its translation alone is the case's own
+			alone := base
+			if first == "keys" || strings.HasPrefix(rest, "markers/") {
+				alone, _ = gtTranslate(objs, from, runs, without())
+			}
 			for _, change := range []bool{false, true} {
 				m := without()
 				if !perturb(m, f, change) {
@@ -221,6 +348,107 @@ func familiesRead(t *testing.T, c *compare.Case) []string {
 	return out
 }
 
+// gtMap is the capability map, read once, gtLoad gives back a copy of it, since a case reads it hundreds of times over
+var gtMap = sync.OnceValues(capability.Load)
+
+// gtLoad gives back a copy of the capability map that the caller may change, as load does, without reading it again
+func gtLoad(t *testing.T) *capability.Map {
+	t.Helper()
+	m, err := gtMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &capability.Map{}
+	gtDeepCopy(reflect.ValueOf(out).Elem(), reflect.ValueOf(m).Elem())
+	return out
+}
+
+// gtDeepCopy copies src into dst, every map, slice and pointer of it anew, an unexported field as it is, like a compiled pattern
+func gtDeepCopy(dst, src reflect.Value) {
+	switch src.Kind() {
+	case reflect.Pointer:
+		if !src.IsNil() {
+			n := reflect.New(src.Elem().Type())
+			gtDeepCopy(n.Elem(), src.Elem())
+			dst.Set(n)
+		}
+	case reflect.Interface:
+		if !src.IsNil() {
+			n := reflect.New(src.Elem().Type()).Elem()
+			gtDeepCopy(n, src.Elem())
+			dst.Set(n)
+		}
+	case reflect.Struct:
+		dst.Set(src)
+		for i := range src.NumField() {
+			if src.Type().Field(i).IsExported() {
+				gtDeepCopy(dst.Field(i), src.Field(i))
+			}
+		}
+	case reflect.Slice:
+		if !src.IsNil() {
+			n := reflect.MakeSlice(src.Type(), src.Len(), src.Len())
+			for i := range src.Len() {
+				gtDeepCopy(n.Index(i), src.Index(i))
+			}
+			dst.Set(n)
+		}
+	case reflect.Map:
+		if !src.IsNil() {
+			n := reflect.MakeMapWithSize(src.Type(), src.Len())
+			for it := src.MapRange(); it.Next(); {
+				k, e := reflect.New(src.Type().Key()).Elem(), reflect.New(src.Type().Elem()).Elem()
+				gtDeepCopy(k, it.Key())
+				gtDeepCopy(e, it.Value())
+				n.SetMapIndex(k, e)
+			}
+			dst.Set(n)
+		}
+	default:
+		dst.Set(src)
+	}
+}
+
+// check that gtLoad's copy is the map load reads, and that changing it leaves the next copy as it was
+func TestGroundTruthLoadCopies(t *testing.T) {
+	a := gtLoad(t)
+	if !reflect.DeepEqual(a, load(t)) {
+		t.Fatal("gtLoad's copy isnt the map load reads")
+	}
+	if !perturb(a, "eks/translate/loadBalancer/class", true) {
+		t.Fatal("no family eks/translate/loadBalancer/class to change")
+	}
+	if !reflect.DeepEqual(gtLoad(t), load(t)) {
+		t.Error("changing one copy changed the next")
+	}
+}
+
+// gtKeyOnObjects takes the map, the objects and a key family, keys/<platform>/<location>/<entry>, and tells if a key of the objects
+// that platform owns sits at that location and is the entry, exactly, by its start, or by its domain's end
+func gtKeyOnObjects(m *capability.Map, objs []*unstructured.Unstructured, family string) bool {
+	p := strings.SplitN(family, "/", 4)
+	if len(p) != 4 {
+		return false
+	}
+	var in []capability.Object
+	for _, o := range objs {
+		in = append(in, capability.Object{Group: o.GroupVersionKind().Group, Kind: o.GetKind(), Content: o.Object})
+	}
+	defined := capability.DefinedIn(in)
+	for _, o := range in {
+		for _, f := range m.Findings(o, defined) {
+			if f.Location.Name != p[2] || !slices.Contains(f.Owners, platform.Distribution(p[1])) {
+				continue
+			}
+			dom, _, _ := strings.Cut(f.Key, "/")
+			if f.Key == p[3] || strings.HasPrefix(f.Key, p[3]) || dom == p[3] || strings.HasSuffix(dom, "."+p[3]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // gtOnlyMarkers empties every list of every platform's markers but the one of that name
 func gtOnlyMarkers(m *capability.Map, name string) {
 	for i := range m.Platforms {
@@ -233,7 +461,14 @@ func gtOnlyMarkers(m *capability.Map, name string) {
 	}
 }
 
-// gtObjects takes a case and gives back its manifest's objects as the source cluster holds them
+// gtRunID is the run id the reads name namespaces with, so a case's {ns} is filled in as run.sh fills it in
+const gtRunID = "reads"
+
+// gtClusterScoped are the cluster-scoped kinds a case's manifest may hold, which setdrift export -n leaves out, pkg/collect/cluster.go
+var gtClusterScoped = []string{"IngressClass", "IngressClassParams", "StorageClass", "VolumeSnapshotClass", "ClusterSecretStore", "PriorityClass",
+	"ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition", "Namespace", "PersistentVolume", "GatewayClass"}
+
+// gtObjects takes a case and gives back its manifest's objects as run.sh's export of the case's namespace holds them
 // the AWS Load Balancer Controller's webhook gives a LoadBalancer Service naming no class its own,
 // kubernetes-sigs/aws-load-balancer-controller@v3.8.0 webhooks/core/service_mutator.go:42-51
 func gtObjects(t *testing.T, c *compare.Case) []*unstructured.Unstructured {
@@ -255,9 +490,12 @@ func gtObjects(t *testing.T, c *compare.Case) []*unstructured.Unstructured {
 			continue
 		}
 		u := &unstructured.Unstructured{Object: o}
-		if u.GetNamespace() == "" && !slices.Contains([]string{"IngressClass", "IngressClassParams", "StorageClass", "VolumeSnapshotClass", "ClusterSecretStore"}, u.GetKind()) {
-			u.SetNamespace("shop")
+		// run.sh exports the case's namespace alone, setdrift export -n, which skips cluster-scoped kinds,
+		// so an IngressClass or StorageClass the manifest applies is never in what translate reads
+		if slices.Contains(gtClusterScoped, u.GetKind()) {
+			continue
 		}
+		u.SetNamespace(compare.Namespace(gtRunID, c.ID))
 		kind, _, _ := unstructured.NestedString(o, "spec", "type")
 		cls, _, _ := unstructured.NestedString(o, "spec", "loadBalancerClass")
 		if c.Source.Cloud == "aws" && slices.Contains(c.Source.Needs, "lbc") && u.GetKind() == "Service" && kind == "LoadBalancer" && cls == "" {
@@ -285,9 +523,9 @@ func gtRuns(t *testing.T, c *compare.Case) []gtRun {
 		}
 	}
 	var out []gtRun
-	for _, r := range compare.Expand(c, "reads") {
+	for _, r := range compare.Expand(c, gtRunID) {
 		p, variant := compare.TargetPlatform(r.Target)
-		run := gtRun{to: platform.Distribution(p), src: Source{Mode: mode}, feature: r.Feature, choice: r.Choice}
+		run := gtRun{to: platform.Distribution(p), src: Source{Mode: mode}, feature: r.Feature, choice: r.Choice, answers: r.Answers}
 		var profile []byte
 		if file != "" {
 			b, err := os.ReadFile(filepath.Join(c.Dir, file))
@@ -313,6 +551,16 @@ func gtRuns(t *testing.T, c *compare.Case) []gtRun {
 // gtTranslate translates the runs, each with its decision answered as run.sh does, and gives back everything they made as one string
 // and the features of the decisions asked
 func gtTranslate(objs []*unstructured.Unstructured, from platform.Distribution, runs []gtRun, m *capability.Map) (out string, asked []string) {
+	out, each := gtTranslateRuns(objs, from, runs, m)
+	for _, a := range each {
+		asked = append(asked, a...)
+	}
+	return out, asked
+}
+
+// gtTranslateRuns is gtTranslate with the features of the decisions each run asked, one list a run, in the runs' order
+func gtTranslateRuns(objs []*unstructured.Unstructured, from platform.Distribution, runs []gtRun, m *capability.Map) (out string, asked [][]string) {
+	asked = make([][]string, len(runs))
 	var all []any
 	// a map with a piece taken away may make translate panic, which is a read of it all the same
 	defer func() {
@@ -320,9 +568,18 @@ func gtTranslate(objs []*unstructured.Unstructured, from platform.Distribution, 
 			out = fmt.Sprintf("panic: %v", p)
 		}
 	}()
-	for _, run := range runs {
+	for ri, run := range runs {
 		var earlier []Decision
-		for range 2 {
+		choices := maps.Clone(run.answers)
+		if run.feature != "" {
+			if choices == nil {
+				choices = map[string]string{}
+			}
+			choices[run.feature] = run.choice
+		}
+		// as run.sh does, each round makes the choices asked for the first time, until a round makes none, a choice can bring the next decision
+		made := map[string]bool{}
+		for range len(choices) + 1 {
 			in := make([]*unstructured.Unstructured, len(objs))
 			for i, o := range objs {
 				in[i] = o.DeepCopy()
@@ -334,11 +591,20 @@ func gtTranslate(objs []*unstructured.Unstructured, from platform.Distribution, 
 			}
 			all = append(all, r)
 			earlier = slices.Clone(r.Decisions)
+			fresh := false
 			for i := range earlier {
-				asked = append(asked, earlier[i].Feature)
-				if earlier[i].Feature == run.feature {
-					earlier[i].Choose = run.choice
+				f := earlier[i].Feature
+				if !slices.Contains(asked[ri], f) {
+					asked[ri] = append(asked[ri], f)
 				}
+				if o, ok := choices[f]; ok {
+					earlier[i].Choose = o
+					fresh = fresh || !made[f]
+					made[f] = true
+				}
+			}
+			if !fresh {
+				break
 			}
 		}
 	}
@@ -490,8 +756,13 @@ func scramble(v reflect.Value) {
 		}
 	case reflect.Bool:
 		v.SetBool(!v.Bool())
-	case reflect.Int, reflect.Int32, reflect.Int64:
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		v.SetInt(v.Int() + 1)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		v.SetUint(v.Uint() + 1)
+	// a float like a size's MemoryGi
+	case reflect.Float32, reflect.Float64:
+		v.SetFloat(v.Float() + 1)
 	case reflect.Pointer:
 		if !v.IsNil() {
 			scramble(v.Elem())

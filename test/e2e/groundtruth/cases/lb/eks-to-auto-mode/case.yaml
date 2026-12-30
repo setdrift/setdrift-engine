@@ -1,7 +1,12 @@
 # within EKS only the variant's class moves, standard's LBC class to Auto Mode's
 id: lb/eks-to-auto-mode
 phase: "1"
-covers: [PR5, LB6, eks/variants/auto-mode, eks/variants/standard]
+covers:
+  - PR5
+  - LB6
+  - eks/variants/auto-mode
+  - eks/variants/standard
+  - eks/translate/loadBalancer/class
 source:
   cloud: aws
   needs: [lbc]

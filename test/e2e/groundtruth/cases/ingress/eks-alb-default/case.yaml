@@ -1,6 +1,19 @@
 id: ingress/eks-alb-default
 phase: "1b"
-covers: [IN2]
+covers:
+  - IN2
+  - decision/https-only
+  - decision/ingress-access
+  - decision/ingress-group
+  - eks/markers/ingressAnnotationPrefixes
+  - eks/markers/ingressClassAnnotations
+  - eks/translate/ingress/controllers/alb.ingress.kubernetes.io/
+  - gke/translate/ingress/classAnnotation
+  - gke/translate/ingress/httpsNeeds
+  - gke/translate/ingress/httpsOnly
+  - gke/translate/ingress/internalClass
+  - keys/eks/annotation/alb.ingress.kubernetes.io/
+  - keys/eks/ingress-class/alb
 source:
   cloud: aws
   needs: [lbc, internal-elb-subnets]
@@ -21,6 +34,11 @@ translate:
   targetNeeds:
     gke: [proxy-only-subnet]
   args: ["--mode", match]
+  # the case answers what translate asks as its source shows it, so no default decides for the case with nobody choosing
+  answers:
+    "ingress-group/{ns}/shop": internal
+    "https-only/Ingress/{ns}/shop": allow-plain
+    "ingress-access/{ns}/shop": internal
 meaning: same
 
 # Copyright The SetDrift Authors

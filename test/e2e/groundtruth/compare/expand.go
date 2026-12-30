@@ -23,6 +23,8 @@ type Run struct {
 	Feature string `json:"feature,omitempty"`
 	// Choice is the option chosen for Feature
 	Choice string `json:"choice,omitempty"`
+	// Answers are the case's answers, feature to option, with {ns} filled in, made on every run
+	Answers map[string]string `json:"answers,omitempty"`
 	// Needs are the target's capabilities the run needs on
 	Needs []string `json:"needs,omitempty"`
 	// Namespace is the run's namespace on the target, so two runs of a case on one cluster never share one
@@ -47,6 +49,12 @@ func Expand(c *Case, run string) []Run {
 	var out []Run
 	for _, t := range c.Translate.Targets {
 		base := Run{Case: c.ID, Target: t, Needs: c.Translate.TargetNeeds[t]}
+		for f, o := range c.Translate.Answers {
+			if base.Answers == nil {
+				base.Answers = map[string]string{}
+			}
+			base.Answers[strings.ReplaceAll(f, "{ns}", ns)] = o
+		}
 		base.Namespace = Namespace(run, c.ID+"/"+strings.ReplaceAll(t, "/", "-"))
 		// checking if the case answers a decision, if so each option is a run of its own, translated again as a user does
 		if len(c.Translate.Decisions) == 0 {

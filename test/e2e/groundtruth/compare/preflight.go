@@ -69,13 +69,16 @@ type PlanItem struct {
 	Runs       []Run  `json:"runs,omitempty"`
 	// GCPExtraVCPUs are what the case adds on GCP beside what already runs, 0 for most
 	GCPExtraVCPUs int `json:"gcpExtraVCPUs,omitempty"`
+	// GCPAutopilot says the case does Autopilot work, whose nodes Autopilot sizes, maybe past one node's worth,
+	// so run.sh has it hold every vCPU free under the trial's cap, and no other GCP work runs beside it
+	GCPAutopilot bool `json:"gcpAutopilot,omitempty"`
 	// Skipped says why the source is skipped, every run with it, empty when it runs
 	Skipped string `json:"skipped,omitempty"`
 	// SkippedRuns are the runs skipped with why, by run key
 	SkippedRuns map[string]string `json:"skippedRuns,omitempty"`
 }
 
-// autopilotVCPUs is what a case's Autopilot work may hold, one node's worth, and extraPools what each pool a case adds to the GCP fixture holds,
+// autopilotVCPUs is the least a case's Autopilot work holds, one node's worth, it holds every free vCPU when more are free, see GCPAutopilot, and extraPools what each pool a case adds to the GCP fixture holds,
 // run.sh holds both under the trial's cap of 8 running vCPUs, which the fixture's 3 e2-standard-2 nodes already take 6 of
 const autopilotVCPUs = 2
 
@@ -83,6 +86,12 @@ var extraPools = map[string]int{"n4-pool": 2}
 
 // gcpExtraVCPUs gives back the vCPUs a plan item adds on GCP beside what already runs, its Autopilot work, counted once, and each extra pool it needs, once
 func gcpExtraVCPUs(c *Case, it PlanItem) int {
+	n, _ := gcpWork(c, it)
+	return n
+}
+
+// gcpWork gives back gcpExtraVCPUs and whether the plan item does Autopilot work
+func gcpWork(c *Case, it PlanItem) (int, bool) {
 	autopilot := false
 	pools := map[string]bool{}
 	need := func(needs []string) {
@@ -109,7 +118,7 @@ func gcpExtraVCPUs(c *Case, it PlanItem) int {
 	for p := range pools {
 		total += extraPools[p]
 	}
-	return total
+	return total, autopilot
 }
 
 // Plan takes the selected cases, the run's id and the capabilities, and gives back each case's plan
@@ -151,7 +160,7 @@ func Plan(cases []*Case, run string, caps Capabilities, release bool) ([]PlanIte
 			}
 			it.Runs = append(it.Runs, r)
 		}
-		it.GCPExtraVCPUs = gcpExtraVCPUs(c, it)
+		it.GCPExtraVCPUs, it.GCPAutopilot = gcpWork(c, it)
 		out = append(out, it)
 	}
 	if release && len(skips) > 0 {

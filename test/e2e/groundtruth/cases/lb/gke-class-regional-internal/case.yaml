@@ -4,6 +4,8 @@ covers:
   - LB3
   - gke/translate/loadBalancer/classDefaults
   - gke/markers/loadBalancerClasses
+  - gke/markers/gatewayControllerPrefixes
+  - keys/gke/load-balancer-class/gke.io
 source: {cloud: gcp, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:

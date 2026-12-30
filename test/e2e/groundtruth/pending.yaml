@@ -3,8 +3,8 @@
 # adding to it needs the owner, a family that shows up later fails the gate until it has a case or a waiver
 # at a release the gate runs strict, each entry must be gone or carry approved: <release> from the owner
 # the families main added before the merge into this branch were added with the owner's OK of 2026-12-29
-# lb/aks-idle-default and lb/eks-idle-default are source-only, so the two idle timeout defaults they read are pending until a case translates them
-# the owner OKed aks/translate/loadBalancer/idleTimeout/default and eks/translate/loadBalancer/idleTimeout/sourceDefault staying pending on 2026-12-30, only those two
+# a family leaves it once a case's run reads it, TestGroundTruthPendingUnread in pkg/translate fails while a pending family is read,
+# so the idle timeout defaults lb/aks-bare and lb/eks-classless-default translate left on 2026-12-30
 pending:
   - {name: "IN3", phase: "4"}
   - {name: "IN6", phase: "4"}
@@ -112,14 +112,11 @@ pending:
   - {name: "aks/translate/ingress/internalUnsupported", phase: "4"}
   - {name: "aks/translate/loadBalancer/access/service.beta.kubernetes.io/azure-allowed-ip-ranges", phase: "1"}
   - {name: "aks/translate/loadBalancer/access/service.beta.kubernetes.io/azure-allowed-service-tags", phase: "1"}
-  - {name: "aks/translate/loadBalancer/exact", phase: "1"}
   - {name: "aks/translate/loadBalancer/family", phase: "1"}
   - {name: "aks/translate/loadBalancer/held/service.beta.kubernetes.io/azure-load-balancer-enable-high-availability-ports", phase: "1"}
   - {name: "aks/translate/loadBalancer/held/service.beta.kubernetes.io/azure-load-balancer-internal-subnet", phase: "1"}
-  - {name: "aks/translate/loadBalancer/idleTimeout/default", phase: "1"}
   - {name: "aks/translate/loadBalancer/rangesOnly/annotation", phase: "1"}
   - {name: "aks/translate/loadBalancer/rangesOnly/value", phase: "1"}
-  - {name: "aks/translate/loadBalancer/settings", phase: "1"}
   - {name: "aks/translate/loadBalancer/unionRanges", phase: "1"}
   - {name: "aks/translate/network/podDefault", phase: "8"}
   - {name: "aks/translate/network/podFlag", phase: "8"}
@@ -148,7 +145,6 @@ pending:
   - {name: "aks/translate/storage/premium-ssd", phase: "2"}
   - {name: "aks/translate/storage/shared-file", phase: "2"}
   - {name: "aks/variants/azure-cni", phase: "6"}
-  - {name: "aks/variants/azure-cni-overlay", phase: "6"}
   - {name: "aks/variants/kubenet", phase: "6"}
   - {name: "clouds/aws/buckets", phase: "8"}
   - {name: "clouds/aws/identity/annotation", phase: "3"}
@@ -222,15 +218,11 @@ pending:
   - {name: "decision/claim-class", phase: "2"}
   - {name: "decision/cloud-resource", phase: "8"}
   - {name: "decision/default-deny", phase: "8"}
-  - {name: "decision/https-only", phase: "8"}
   - {name: "decision/identity", phase: "3"}
   - {name: "decision/identity-store", phase: "3"}
   - {name: "decision/identity-trace", phase: "3"}
   - {name: "decision/ingress", phase: "4"}
-  - {name: "decision/ingress-access", phase: "4"}
   - {name: "decision/ingress-class", phase: "4"}
-  - {name: "decision/ingress-exposure", phase: "4"}
-  - {name: "decision/ingress-group", phase: "4"}
   - {name: "decision/network", phase: "8"}
   - {name: "decision/network-policy-enforcement", phase: "5"}
   - {name: "decision/node-provisioner", phase: "6"}
@@ -249,7 +241,6 @@ pending:
   - {name: "eks/cloudResources/Crossplane's AWS provider", phase: "8"}
   - {name: "eks/markers/apiGroupSuffixes", phase: "1"}
   - {name: "eks/markers/gatewayControllerPrefixes", phase: "4"}
-  - {name: "eks/markers/ingressClassAnnotations", phase: "4"}
   - {name: "eks/markers/nodeLabelPrefixes", phase: "6"}
   - {name: "eks/markers/secretProviderClassProviders", phase: "7"}
   - {name: "eks/markers/secretStoreProviders", phase: "7"}
@@ -263,9 +254,7 @@ pending:
   - {name: "eks/translate/diskCache", phase: "2"}
   - {name: "eks/translate/images/createRepository", phase: "8"}
   - {name: "eks/translate/images/strategy", phase: "8"}
-  - {name: "eks/translate/ingress/always", phase: "4"}
   - {name: "eks/translate/ingress/backendProtocol", phase: "4"}
-  - {name: "eks/translate/ingress/controllers/alb.ingress.kubernetes.io/", phase: "4"}
   - {name: "eks/translate/ingress/healthCheckPath", phase: "4"}
   - {name: "eks/translate/ingress/httpsNeeds", phase: "4"}
   - {name: "eks/translate/ingress/httpsOnly", phase: "4"}
@@ -276,19 +265,15 @@ pending:
   - {name: "eks/translate/loadBalancer/access/service.beta.kubernetes.io/aws-load-balancer-mutual-authentication", phase: "1"}
   - {name: "eks/translate/loadBalancer/access/service.beta.kubernetes.io/aws-load-balancer-security-group-prefix-lists", phase: "1"}
   - {name: "eks/translate/loadBalancer/access/service.beta.kubernetes.io/aws-load-balancer-security-groups", phase: "1"}
-  - {name: "eks/translate/loadBalancer/classKeys", phase: "1"}
   - {name: "eks/translate/loadBalancer/exact", phase: "1"}
   - {name: "eks/translate/loadBalancer/family", phase: "1"}
   - {name: "eks/translate/loadBalancer/held/service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses", phase: "1"}
   - {name: "eks/translate/loadBalancer/held/service.beta.kubernetes.io/aws-load-balancer-subnets", phase: "1"}
   - {name: "eks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout", phase: "1"}
-  - {name: "eks/translate/loadBalancer/idleTimeout/sourceDefault", phase: "1"}
   - {name: "eks/translate/loadBalancer/mutators/eks.amazonaws.com/nlb", phase: "1"}
   - {name: "eks/translate/loadBalancer/mutators/service.k8s.aws/nlb", phase: "1"}
-  - {name: "eks/translate/loadBalancer/settings", phase: "1"}
   - {name: "eks/translate/loadBalancer/tls/certificate", phase: "1"}
   - {name: "eks/translate/loadBalancer/tls/ports", phase: "1"}
-  - {name: "eks/translate/loadBalancer/types/annotation", phase: "1"}
   - {name: "eks/translate/loadBalancer/types/values/0", phase: "1"}
   - {name: "eks/translate/loadBalancer/types/values/1", phase: "1"}
   - {name: "eks/translate/loadBalancer/types/values/2", phase: "1"}
@@ -381,10 +366,7 @@ pending:
   - {name: "features/velero", phase: "8"}
   - {name: "gke/cloudResources/Config Connector", phase: "8"}
   - {name: "gke/cloudResources/Crossplane's Google Cloud provider", phase: "8"}
-  - {name: "gke/markers/gatewayControllerPrefixes", phase: "4"}
-  - {name: "gke/markers/ingressAnnotationPrefixes", phase: "4"}
   - {name: "gke/markers/ingressClassAnnotations", phase: "4"}
-  - {name: "gke/markers/nodeLabelPrefixes", phase: "6"}
   - {name: "gke/markers/podAnnotations", phase: "3"}
   - {name: "gke/markers/secretProviderClassProviders", phase: "7"}
   - {name: "gke/markers/secretStoreProviders", phase: "7"}
@@ -400,12 +382,8 @@ pending:
   - {name: "gke/translate/defaultClass/tier", phase: "2"}
   - {name: "gke/translate/diskCache", phase: "2"}
   - {name: "gke/translate/images/strategy", phase: "8"}
-  - {name: "gke/translate/ingress/controllers/0", phase: "4"}
   - {name: "gke/translate/ingress/default", phase: "4"}
-  - {name: "gke/translate/ingress/httpsNeeds", phase: "4"}
-  - {name: "gke/translate/ingress/httpsOnly", phase: "4"}
   - {name: "gke/translate/loadBalancer/classCounterparts", phase: "1"}
-  - {name: "gke/translate/loadBalancer/exact", phase: "1"}
   - {name: "gke/translate/loadBalancer/family", phase: "1"}
   - {name: "gke/translate/loadBalancer/held/networking.gke.io/internal-load-balancer-", phase: "1"}
   - {name: "gke/translate/loadBalancer/settings", phase: "1"}
@@ -832,7 +810,6 @@ pending:
   - {name: "keys/eks/gateway-class/k8s.aws", phase: "4"}
   - {name: "keys/eks/gateway-class/kubernetes.io/aws-ebs", phase: "4"}
   - {name: "keys/eks/gateway-class/lis.csi.aws.com", phase: "4"}
-  - {name: "keys/eks/ingress-class/alb", phase: "4"}
   - {name: "keys/eks/ingress-class/amazon-vpc-lattice", phase: "4"}
   - {name: "keys/eks/ingress-class/amazonaws.com", phase: "4"}
   - {name: "keys/eks/ingress-class/ebs.csi.aws.com", phase: "4"}
@@ -861,7 +838,6 @@ pending:
   - {name: "keys/eks/load-balancer-class/efs.csi.aws.com", phase: "1"}
   - {name: "keys/eks/load-balancer-class/eks-agents-gp3", phase: "1"}
   - {name: "keys/eks/load-balancer-class/fsx.csi.aws.com", phase: "1"}
-  - {name: "keys/eks/load-balancer-class/k8s.aws", phase: "1"}
   - {name: "keys/eks/load-balancer-class/kubernetes.io/aws-ebs", phase: "1"}
   - {name: "keys/eks/load-balancer-class/lis.csi.aws.com", phase: "1"}
   - {name: "keys/eks/node-key/CapacityProvisioned", phase: "6"}
@@ -1002,7 +978,6 @@ pending:
   - {name: "keys/eks/volume-attribute/service.ki8s.aws/", phase: "2"}
   - {name: "keys/gke/annotation/gce.dra.net/", phase: "8"}
   - {name: "keys/gke/annotation/gke-gcsfuse/", phase: "8"}
-  - {name: "keys/gke/annotation/google.com", phase: "8"}
   - {name: "keys/gke/annotation/ingress.gcp.kubernetes.io/", phase: "4"}
   - {name: "keys/gke/annotation/ingress.kubernetes.io/forwarding-rule", phase: "4"}
   - {name: "keys/gke/annotation/ingress.kubernetes.io/https-", phase: "4"}
@@ -1015,7 +990,6 @@ pending:
   - {name: "keys/gke/annotation/kubernetes.io/ingress.global-static-ip-name", phase: "4"}
   - {name: "keys/gke/annotation/kubernetes.io/ingress.regional-static-ip-name", phase: "4"}
   - {name: "keys/gke/annotation/service.alpha.kubernetes.io/app-protocols", phase: "1"}
-  - {name: "keys/gke/api-group/cloud.google.com", phase: "1"}
   - {name: "keys/gke/api-group/gke.io", phase: "1"}
   - {name: "keys/gke/api-group/googleapis.com", phase: "1"}
   - {name: "keys/gke/controller/asm-l7-gxlb", phase: "8"}
@@ -1278,7 +1252,6 @@ pending:
   - {name: "keys/gke/load-balancer-class/gke-persistent-regional-external-managed", phase: "1"}
   - {name: "keys/gke/load-balancer-class/gke-persistent-regional-internal-managed", phase: "1"}
   - {name: "keys/gke/load-balancer-class/gke-td", phase: "1"}
-  - {name: "keys/gke/load-balancer-class/gke.io", phase: "1"}
   - {name: "keys/gke/load-balancer-class/gke.networking.io/", phase: "1"}
   - {name: "keys/gke/load-balancer-class/kubernetes.io/gce-pd", phase: "1"}
   - {name: "keys/gke/load-balancer-class/lustre-rwx-1000mbps-per-tib", phase: "1"}
@@ -1604,25 +1577,14 @@ pending:
 # no case's run reads these (reads.yaml), so their covers were taken off, they wait on the owner's OK
   - {name: "aks/translate/loadBalancer/externalValues", phase: "1"}
   - {name: "aks/translate/loadBalancer/privateLink/set", phase: "1"}
-  - {name: "eks/markers/ingressAnnotationPrefixes", phase: "4"}
   - {name: "eks/markers/ingressControllers", phase: "4"}
   - {name: "eks/translate/ingress/default", phase: "4"}
-  - {name: "eks/translate/ingress/exposureAnnotation", phase: "4"}
-  - {name: "eks/translate/ingress/external", phase: "4"}
-  - {name: "eks/translate/loadBalancer/class", phase: "1"}
   - {name: "eks/translate/loadBalancer/default", phase: "1"}
-  - {name: "eks/translate/loadBalancer/idleTimeout/default", phase: "1"}
   - {name: "eks/translate/loadBalancer/older/service.beta.kubernetes.io/aws-load-balancer-internal", phase: "1"}
-  - {name: "gke/translate/ingress/classAnnotation", phase: "4"}
-  - {name: "gke/translate/ingress/externalClass", phase: "4"}
-  - {name: "gke/translate/ingress/internalClass", phase: "4"}
   - {name: "gke/translate/loadBalancer/externalValues", phase: "1"}
   - {name: "gke/variants/autopilot", phase: "6"}
-  - {name: "gke/variants/standard", phase: "6"}
   - {name: "handler/networking.k8s.io/IngressClass", phase: "4"}
-  - {name: "keys/aks/annotation/service.beta.kubernetes.io/azure-", phase: "1"}
   - {name: "keys/aks/annotation/service.beta.kubernetes.io/port_", phase: "1"}
-  - {name: "keys/eks/annotation/alb.ingress.kubernetes.io/", phase: "4"}
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

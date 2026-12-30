@@ -131,6 +131,9 @@ type Translate struct {
 	Args []string `json:"args,omitempty"`
 	// Decisions are the decisions the case answers, each option a run of its own, {ns} in a feature is the case's namespace
 	Decisions map[string][]string `json:"decisions,omitempty"`
+	// Answers are the decisions the case answers one way on every run, as its source shows them, {ns} as in Decisions,
+	// so translate never takes a default for the case with nobody choosing, they make no runs of their own
+	Answers map[string]string `json:"answers,omitempty"`
 }
 
 // Loss is the one difference a declared-loss case expects on the target
@@ -433,6 +436,14 @@ func (c *Case) checkMeaning() error {
 			if _, ok := c.Expect.Options[o]; !ok {
 				return fmt.Errorf("decision %s option %s has no expected target fact under expect.options", f, o)
 			}
+		}
+	}
+	for f, o := range c.Translate.Answers {
+		if !featurePattern.MatchString(f) || o == "" {
+			return fmt.Errorf("answer %q needs a prefix/ feature and an option", f)
+		}
+		if _, ok := c.Translate.Decisions[f]; ok {
+			return fmt.Errorf("%s is both a decision and an answer, its options are runs of their own, so give it in one", f)
 		}
 	}
 	if len(c.Translate.Decisions) > 1 {

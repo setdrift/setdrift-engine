@@ -5,6 +5,7 @@ covers:
   - aks/translate/loadBalancer/annotation
   - aks/translate/loadBalancer/internalValues
   - eks/translate/loadBalancer/internal
+  - keys/aks/annotation/service.beta.kubernetes.io/azure-
 source: {cloud: azure, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:

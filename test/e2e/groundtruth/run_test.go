@@ -113,6 +113,52 @@ echo "EXIT $?"`
 	}
 }
 
+// check that a run answers its decision whether translate stops for it or finishes on its default,
+// and fails when translate never asks it, with a fake setdrift and the real gt
+func TestTranslateAnswersDefaultedDecisions(t *testing.T) {
+	run, err := filepath.Abs("run.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := `printf -- '- feature: ingress-exposure/ns/shop\n  options: [internal, external]\n%b' "$def" >"$d/translate-decisions.yaml"`
+	for _, c := range []struct {
+		name, fake, want string
+		ok               bool
+		answers          string
+	}{
+		// finishes on its default, so the case's choice is written and translate runs again
+		{"default", `def='  default: internal\n'; grep -q choose "$d/translate-decisions.yaml" 2>/dev/null || ` + ask + `; exit 0`, "choose: external", true, ""},
+		// stops for a choice it has no default for
+		{"stop", `def=; grep -q choose "$d/translate-decisions.yaml" 2>/dev/null && exit 0; ` + ask + `; exit 1`, "choose: external", true, ""},
+		// finishes asking nothing
+		{"none", `exit 0`, "translate finished without asking ingress-exposure/ns/shop", false, ""},
+		// the choice brings the next decision, which finishes on its default, and the case's answer for it is made too
+		{"next", `f=$d/translate-decisions.yaml; grep -q 'choose: external' "$f" 2>/dev/null || { def=; ` + ask + `; exit 1; }
+grep -q https-only "$f" || printf -- '- feature: https-only/Ingress/ns/shop\n  options: [leave-out, allow-plain]\n  default: leave-out\n' >>"$f"; exit 0`, "choose: allow-plain", true, `,"answers":{"https-only/Ingress/ns/shop":"allow-plain"}`},
+	} {
+		body := `eval "$(sed -n '/^gt_profile() {/,/^}/p;/^gt_translate() {/,/^}/p' ` + run + `)"
+dir=$gt_work/case
+mkdir -p "$dir/export/clusters/c/translations/t"
+setdrift=$gt_work/setdrift
+cat >"$setdrift" <<'FAKE'
+#!/bin/bash
+d=$2/clusters/c/translations/t
+echo TRANSLATE >>"$d/../../../../../calls"
+` + c.fake + `
+FAKE
+chmod +x "$setdrift"
+gt_translate "$dir" '{"case":"ingress/x","target":"eks","feature":"ingress-exposure/ns/shop","choice":"external"` + c.answers + `}' '[]' && echo RESULT-OK || echo RESULT-FAILED
+cat "$dir"/runs/*/calls "$dir"/runs/*/export/clusters/c/translations/t/translate-decisions.yaml 2>/dev/null`
+		out, _, _ := runLib(t, body)
+		if !strings.Contains(out, c.want) || strings.Contains(out, "RESULT-OK") != c.ok {
+			t.Errorf("%s: want %q and ok %v:\n%s", c.name, c.want, c.ok, out)
+		}
+		if want := map[string]int{"default": 2, "stop": 2, "next": 3}[c.name]; c.ok && strings.Count(out, "TRANSLATE") != want {
+			t.Errorf("%s: want translate run again once the choice is made:\n%s", c.name, out)
+		}
+	}
+}
+
 // check a run's default id has 4 random hex digits after the minute, so two runs in one minute rarely share one
 func TestRunIDHasTwoRandomBytes(t *testing.T) {
 	out, _, _ := runLib(t, `gt_new_run`)

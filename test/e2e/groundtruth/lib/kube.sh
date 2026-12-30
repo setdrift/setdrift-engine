@@ -237,38 +237,77 @@ gt_cleanup_cluster() {
   ((fails == 0))
 }
 
+# gt_locked takes a lock folder and a command, and runs the command only while it holds the lock, giving back 2 when another holds it
+# the command runs in a subshell, so however it ends, a failed read or an arithmetic error included, the lock is given back
+gt_locked() {
+  local lock=$1 rc=0
+  shift
+  mkdir "$lock" 2>/dev/null || return 2
+  ("$@") || rc=$?
+  rmdir "$lock" 2>/dev/null || { say "FAILED: couldnt give the lock $lock back"; return 1; }
+  return "$rc"
+}
+
+# gt_count takes a folder and prints how many files it holds, one a slot or a vCPU, failing when the folder isnt there
+# it reads no file, so one given back while it counts is just not counted
+gt_count() {
+  local f n=0
+  [[ -d $1 ]] || { say "FAILED: $1 isnt there to count"; return 1; }
+  for f in "$1"/*; do [[ -f $f ]] && n=$((n + 1)); done
+  echo "$n"
+}
+
+# gt_take takes a lock folder, a wait in seconds, the case's key, what it waits for, and a command that takes it under the lock,
+# the command giving back 0 taken, 3 no room yet, anything else failed
+# it tries every 5 seconds until the command takes it, and fails at once when the command fails, or once the wait is over
+gt_take() {
+  local lock=$1 wait=$2 key=$3 what=$4 rc end
+  shift 4
+  end=$(($(date +%s) + wait))
+  while :; do
+    rc=0
+    gt_locked "$lock" "$@" || rc=$?
+    case $rc in
+      0) return 0 ;;
+      2 | 3) ;;
+      *) return 1 ;;
+    esac
+    (($(date +%s) < end)) || { say "FAILED: $key waited $wait seconds for $what"; return 1; }
+    sleep 5
+  done
+}
+
 # gt_slots_take takes the case's key and the clouds of each load balancer it builds, one word each, and waits until each cloud has room
 # a cloud has room for GT_MAX_LB_<CLOUD> load balancers of the run at once, 10 by default, the design's GCP cap, and the slots are taken all at once under a lock
 # it waits GT_SLOT_WAIT seconds at most, an hour by default, then fails, so a slot never given back never hangs the run
 gt_slots_take() {
-  local key=$1 c n cap free ok w end
+  local key=$1 c n cap w
   shift
-  end=$(($(date +%s) + ${GT_SLOT_WAIT:-3600}))
-  mkdir -p "$gt_work/slots"
-  while :; do
-    if mkdir "$gt_work/slots/.lock" 2>/dev/null; then
-      ok=1
-      for c in aws azure gcp; do
-        n=0
-        for w in "$@"; do [[ $w == "$c" ]] && n=$((n + 1)); done
-        ((n == 0)) && continue
-        cap=$(gt_slot_cap "$c") || { rmdir "$gt_work/slots/.lock"; return 1; }
-        ((n > cap)) && { rmdir "$gt_work/slots/.lock"; say "FAILED: $key builds $n load balancers on $c, over its cap of $cap"; return 1; }
-        mkdir -p "$gt_work/slots/$c"
-        free=$((cap - $(find "$gt_work/slots/$c" -type f | wc -l)))
-        ((n <= free)) || ok=0
-      done
-      if ((ok)); then
-        n=0
-        for w in "$@"; do n=$((n + 1)); : >"$gt_work/slots/$w/${key//[^a-z0-9]/-}.$n"; done
-        rmdir "$gt_work/slots/.lock"
-        return 0
-      fi
-      rmdir "$gt_work/slots/.lock"
-    fi
-    (($(date +%s) < end)) || { say "FAILED: $key waited ${GT_SLOT_WAIT:-3600} seconds for load balancer slots"; return 1; }
-    sleep 5
+  mkdir -p "$gt_work/slots" || return 1
+  for c in aws azure gcp; do
+    n=0
+    for w in "$@"; do [[ $w == "$c" ]] && n=$((n + 1)); done
+    ((n == 0)) && continue
+    cap=$(gt_slot_cap "$c") || return 1
+    ((n > cap)) && { say "FAILED: $key builds $n load balancers on $c, over its cap of $cap"; return 1; }
+    mkdir -p "$gt_work/slots/$c" || return 1
   done
+  gt_take "$gt_work/slots/.lock" "${GT_SLOT_WAIT:-3600}" "$key" "load balancer slots" gt_slots_try "$key" "$@"
+}
+
+# gt_slots_try takes the case's key and its clouds, and takes the slots if every cloud has room, run under the lock by gt_slots_take
+gt_slots_try() {
+  local key=$1 c n w used
+  shift
+  for c in aws azure gcp; do
+    n=0
+    for w in "$@"; do [[ $w == "$c" ]] && n=$((n + 1)); done
+    ((n == 0)) && continue
+    used=$(gt_count "$gt_work/slots/$c") || return 1
+    ((used + n <= $(gt_slot_cap "$c"))) || return 3
+  done
+  n=0
+  for w in "$@"; do n=$((n + 1)); : >"$gt_work/slots/$w/${key//[^a-z0-9]/-}.$n" || return 1; done
 }
 
 # the GCP trial runs at most 8 vCPUs at once
@@ -276,32 +315,25 @@ gt_gcp_vcpu_cap=8
 
 # gt_vcpu_take takes the case's key, the vCPUs it adds on GCP and the vCPUs free under the trial's cap, and waits until they fit,
 # so GCP work that would go over the cap runs one at a time, across every lane, it fails at once when the case cant fit even alone
+# each vCPU is a file, taken under the lock and given back by deleting it, as the slots are, so no count is ever read back from a file
 # it waits GT_SLOT_WAIT seconds at most, as gt_slots_take does
 gt_vcpu_take() {
-  local key=$1 n=$2 free=$3 used f end
+  local key=$1 n=$2 free=$3
   ((n <= free)) || { say "FAILED: $key needs $n vCPUs on GCP, and only $free are free under the trial's cap of $gt_gcp_vcpu_cap"; return 1; }
-  end=$(($(date +%s) + ${GT_SLOT_WAIT:-3600}))
-  mkdir -p "$gt_work/vcpu"
-  while :; do
-    if mkdir "$gt_work/vcpu/.lock" 2>/dev/null; then
-      used=0
-      for f in "$gt_work"/vcpu/*; do
-        [[ -f $f ]] && used=$((used + $(cat "$f")))
-      done
-      if ((used + n <= free)); then
-        echo "$n" >"$gt_work/vcpu/${key//[^a-z0-9]/-}"
-        rmdir "$gt_work/vcpu/.lock"
-        return 0
-      fi
-      rmdir "$gt_work/vcpu/.lock"
-    fi
-    (($(date +%s) < end)) || { say "FAILED: $key waited ${GT_SLOT_WAIT:-3600} seconds for $n vCPUs on GCP"; return 1; }
-    sleep 5
-  done
+  mkdir -p "$gt_work/vcpu" || return 1
+  gt_take "$gt_work/vcpu/.lock" "${GT_SLOT_WAIT:-3600}" "$key" "$n vCPUs on GCP" gt_vcpu_try "$key" "$n" "$free"
+}
+
+# gt_vcpu_try takes the case's key, its vCPUs and the free vCPUs, and takes them if they fit, run under the lock by gt_vcpu_take
+gt_vcpu_try() {
+  local key=$1 n=$2 free=$3 used i
+  used=$(gt_count "$gt_work/vcpu") || return 1
+  ((used + n <= free)) || return 3
+  for ((i = 1; i <= n; i++)); do : >"$gt_work/vcpu/${key//[^a-z0-9]/-}.$i" || return 1; done
 }
 
 # gt_vcpu_give takes the case's key and gives its vCPUs back
-gt_vcpu_give() { rm -f "$gt_work/vcpu/${1//[^a-z0-9]/-}"; }
+gt_vcpu_give() { find "$gt_work/vcpu" -type f -name "${1//[^a-z0-9]/-}.*" -delete 2>/dev/null || true; }
 
 # gt_slot_cap takes a cloud and prints how many load balancers of the run it may hold at once, failing on a cap that isnt a positive whole number
 gt_slot_cap() {

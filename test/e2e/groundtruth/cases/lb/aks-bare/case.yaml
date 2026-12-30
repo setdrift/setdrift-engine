@@ -4,6 +4,10 @@ covers:
   - LB2
   - aks/translate/loadBalancer/default
   - eks/translate/loadBalancer/external
+  - aks/translate/loadBalancer/idleTimeout/default
+  - eks/translate/loadBalancer/classKeys
+  - eks/translate/loadBalancer/idleTimeout/default
+  - gke/variants/standard
 source: {cloud: azure, manifest: source.yaml, object: service/shop}
 probe: lb-exposure
 reads:
