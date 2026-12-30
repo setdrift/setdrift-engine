@@ -84,10 +84,9 @@ func do[I any, O any](w wrap, action string, in I, live func() (O, error)) (O, e
 	// the input as JSON keys the answer, the SDK's inputs marshal their exported fields only
 	b, _ := json.Marshal(in)
 	key := action + "\x00" + string(b)
-	// checking if its a replay, if so the cached answer is the answer
-	if w.replay {
-		v, ok := w.cache.get(key)
-		o, _ := v.out.(O)
+	// checking if the answer is cached, if so its the answer: in a replay always, in a live read when an earlier step made the same call, so each call is made once a read
+	v, ok := w.cache.get(key)
+	if o, _ := v.out.(O); ok || w.replay {
 		if !ok {
 			return o, ErrNotCached
 		}
@@ -120,9 +119,8 @@ func keepable(out any) any {
 // json takes a permission, the key, where the answer goes and the live call, for ARM and Google, which decode into out
 // a live call is counted and its decoded fields kept, a replay decodes the kept fields into out
 func (w wrap) json(permission, key string, out any, live func() error) error {
-	// checking if its a replay
-	if w.replay {
-		v, ok := w.cache.get(key)
+	// checking if the answer is cached, if so its the answer: in a replay always, in a live read when an earlier step made the same call
+	if v, ok := w.cache.get(key); ok || w.replay {
 		if !ok {
 			return ErrNotCached
 		}

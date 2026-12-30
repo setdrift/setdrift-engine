@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -205,6 +206,17 @@ func TestInlineAWS(t *testing.T) {
 	}
 	if c := codes(snap); c != "CLOUD_EXTRA_ACCESS/INFO" {
 		t.Errorf("findings %s, want only the not-checked note", c)
+	}
+	onceEach(t, cr, "eks:DescribeCluster", "iam:GetRole")
+}
+
+// onceEach fails the test when a permission was called more than once in a read, as when the identity check and the inventory read each made the same call
+func onceEach(t *testing.T, cr *snapshotv1alpha1.CloudRead, perms ...string) {
+	t.Helper()
+	for _, c := range cr.Calls {
+		if slices.Contains(perms, c.Permission) && c.Count != 1 {
+			t.Errorf("%s was called %d times in one read, want once", c.Permission, c.Count)
+		}
 	}
 }
 
@@ -410,6 +422,7 @@ func TestInlineAzure(t *testing.T) {
 	if cr := snap.Inventory.CloudRead; cr.State != snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_OK || cr.Identity != "11111111-1111-1111-1111-111111111111" || snap.Inventory.Azure == nil {
 		t.Errorf("custom role: %v", cr)
 	}
+	onceEach(t, snap.Inventory.CloudRead, "Microsoft.ContainerService/managedClusters/read", "Microsoft.Authorization/roleAssignments/read")
 	snap = &snapshotv1alpha1.Snapshot{}
 	azureReader(t, azureFake("Reader", []string{"*/read"}), iss).Apply(context.Background(), snap, []string{aksNodeID}, Now)
 	if cr := snap.Inventory.CloudRead; cr.State != snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_REFUSED_EXTRA_ACCESS || snap.Inventory.Azure != nil {
@@ -479,6 +492,7 @@ func TestInlineGCP(t *testing.T) {
 	if cr := snap.Inventory.CloudRead; cr.State != snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_OK || snap.Inventory.Gcp == nil {
 		t.Errorf("custom role: %v %v", cr, snap.Findings)
 	}
+	onceEach(t, snap.Inventory.CloudRead, "container.clusters.get", "resourcemanager.projects.getIamPolicy")
 	snap = run(reader(gcpFake("roles/viewer", []string{"container.clusters.get"}), iss))
 	if cr := snap.Inventory.CloudRead; cr.State != snapshotv1alpha1.CloudReadState_CLOUD_READ_STATE_REFUSED_EXTRA_ACCESS {
 		t.Errorf("viewer: %v", cr)
