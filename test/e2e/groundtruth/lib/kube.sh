@@ -42,7 +42,7 @@ gt_kc() {
 gt_ns_make() {
   local kubeconfig=$1 ns=$2
   [[ $ns == sd-gt-$gt_run-* ]] || { say "REFUSED: $ns isnt a namespace of run $gt_run"; return 1; }
-  printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n  labels:\n    %s: %s\n' "$ns" "$gt_label" "$gt_run" |
+  printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n  labels:\n    %s: "%s"\n' "$ns" "$gt_label" "$gt_run" |
     gt_kc "$kubeconfig" apply -f - >/dev/null
 }
 
