@@ -38,10 +38,11 @@ gatekeeper:
   # Fixed address for the gatekeeper's Service, from the cluster's Service range; set it where pods run without service links (enableServiceLinks: false), the collector never uses DNS
   clusterIP: ""
   # CPU and memory for the gatekeeper; it holds one snapshot about four times over while it checks and seals it
-  # checking reads text at about 5 MB a second on one core, so at 100m the largest snapshot and all it may inflate check in a few minutes even when the node is busy, under the 5-minute limit
+  # checking a typical 10 MB snapshot takes about 3.4s of CPU and the largest the contract allows about 30s, so at 20m a typical one checks in about 3 minutes even on a node with no CPU to spare
+  # the check counts what it reads, it never fails for taking long, raise the request for clusters whose snapshots pass 30 MB
   resources:
     requests:
-      cpu: 100m
+      cpu: 20m
       memory: 64Mi
     limits:
       memory: 512Mi

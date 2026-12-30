@@ -268,7 +268,7 @@ A fixed address for the gatekeeper's Service, from the cluster's Service range, 
 
 *resources · default requests `20m` CPU and `64Mi`, limit `512Mi`*
 
-CPU and memory for the gatekeeper. It holds one snapshot about four times over while it checks it, and checking a 350-object snapshot took 16m CPU.
+CPU and memory for the gatekeeper. It holds one snapshot about four times over while it checks it. Checking a typical 10 MB snapshot takes about 3.4 seconds of CPU, and the largest a snapshot can be about 30 seconds. At `20m`, a typical snapshot is checked in about 3 minutes even on a node with no CPU to spare. A slow check never fails. It only delays the snapshot, so raise the request for a cluster whose snapshots pass 30 MB.
 
 ```sh
 --set gatekeeper.resources.limits.memory=1Gi
