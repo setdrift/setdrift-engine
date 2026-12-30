@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"runtime/debug"
 	"testing"
 )
 
@@ -16,6 +17,8 @@ func (l loop) Unwrap() error { return l }
 
 // check the chain's limits, and each way in gives a named result for a chain with no end
 func TestBounded(t *testing.T) {
+	// a stack ceiling, so a lost limit fails here at once instead of taking the machine's memory
+	defer debug.SetMaxStack(debug.SetMaxStack(32 << 20))
 	err := errors.New("boom")
 	for range maxDepth {
 		err = fmt.Errorf("a: %w", err)

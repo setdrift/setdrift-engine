@@ -3,6 +3,7 @@ package redact
 import (
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -41,6 +42,8 @@ func (e *ringErr) Unwrap() error { return e.next }
 
 // check a chain with no end gives a named result everywhere an error is turned into text, never a hang or a stack overflow
 func TestEndlessChain(t *testing.T) {
+	// a stack ceiling, so a lost limit fails here at once instead of taking the machine's memory
+	defer debug.SetMaxStack(debug.SetMaxStack(32 << 20))
 	a, b := &ringErr{}, &ringErr{}
 	a.next, b.next = b, a
 	for n, e := range map[string]error{"self": &selfErr{}, "pair": &pairErr{}, "list": &listErr{}, "endless": endless{}, "ring": a} {
