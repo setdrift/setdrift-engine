@@ -662,6 +662,34 @@ func keepSame(o, out *unstructured.Unstructured) bool {
 	return true
 }
 
+// keepInternalSettings are the settings each target's own Ingress controller builds an Ingress internal by, by their docs, the AWS Load Balancer Controller's and Auto Mode's scheme
+// https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/#scheme and https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#_ingress_annotations read 2026-12-30
+var keepInternalSettings = map[platform.Distribution]map[string]string{platform.EKS: {"alb.ingress.kubernetes.io/scheme": "internal"}}
+
+// keepInternalOnly tells if a written object's settings are the source's own but for the target's internal setting written over them, the secure default for a source whose exposure can't be shown
+func keepInternalOnly(o, out *unstructured.Unstructured, to platform.Distribution) bool {
+	c := out.DeepCopy()
+	ann, was := annotationsAt(c.Object, []string{"metadata", "annotations"}), annotationsAt(o.Object, []string{"metadata", "annotations"})
+	wrote := false
+	for k, v := range keepInternalSettings[to] {
+		if ann[k] != v || was[k] == v {
+			continue
+		}
+		wrote = true
+		if w, ok := was[k]; ok {
+			ann[k] = w
+		} else {
+			delete(ann, k)
+		}
+	}
+	if len(ann) > 0 {
+		_ = unstructured.SetNestedStringMap(c.Object, ann, "metadata", "annotations")
+	} else {
+		unstructured.RemoveNestedField(c.Object, "metadata", "annotations")
+	}
+	return wrote && keepSame(o, c)
+}
+
 // keepWritten reads a case's object as a result writes it, by the oracle, public, internal, none when it's left out or builds nothing, unsure when the oracle can't tell
 // and tells if the settings it's built by are the source's own
 func keepWritten(t *testing.T, c keepCase, r *Result, tg keepTarget) (built string, same bool) {
@@ -1023,11 +1051,11 @@ func keepCheck(t *testing.T, m *capability.Map, c keepCase, from, to platform.Di
 					check(from == to && same || built != builtPublic && built != builtUnsure, "internal on the source, %s after keep-source", built)
 				case External:
 					check(from == to && same || built == builtPublic || keptOnSource(r) || foreignClass(c.objs[0], rendered(t, c.objs[0], r)), "public on the source, %s after keep-source", built)
-				// not known and not told, within one cloud it keeps the source's own settings, across clouds it's never made public, unless it's a self-managed Gateway whose own Service builds public on the source too
+				// not known and not told, within one cloud it keeps the source's own settings, or them with only the target's internal setting written, the secure default when the source can't be shown public, across clouds it's never made public, unless it's a self-managed Gateway whose own Service builds public on the source too
 				case "":
 					self := selfManagedBuilt(c.objs[0], from)
 					if from == to {
-						check(same || keptOnSource(r) || built != builtUnsure && built == self, "not known on the source, and keep-source changed its settings, built %s", built)
+						check(same || keptOnSource(r) || built != builtUnsure && built == self || built != builtPublic && built != builtNone && keepInternalOnly(c.objs[0], rendered(t, c.objs[0], r), to), "not known on the source, and keep-source changed its settings, built %s", built)
 					} else {
 						check(built != builtPublic || self == builtPublic, "not known on the source, public after keep-source")
 					}
@@ -1088,7 +1116,7 @@ func profName(p *targetprofile.Profile) string {
 }
 
 // keepOracleRoots are the functions the table reads expected exposures by, which TestKeepSourceOracleIndependent walks
-var keepOracleRoots = []string{"keepCases", "keepWritten", "keepAsSourceBuilds", "keepServedOn", "selfManagedBuilt", "foreignClass"}
+var keepOracleRoots = []string{"keepCases", "keepWritten", "keepAsSourceBuilds", "keepServedOn", "selfManagedBuilt", "foreignClass", "keepInternalOnly"}
 
 // the oracle may use only what's declared here, failing closed: any other name, of the package's own code, a package or a field or method, fails TestKeepSourceOracleIndependent
 // keepOracleOwn are the package's own names it may use, render applies a result's patches, so it reads what a translation writes, not how a cloud builds it, and the rest are a result's type and exposure's spellings

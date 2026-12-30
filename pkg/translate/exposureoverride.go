@@ -171,14 +171,30 @@ func (t *translator) overrideOne(w *writtenObj, facts, srcFacts *capability.Ingr
 	if asIs {
 		keep = "keep-source writes back the source's own exposure settings, so it builds as it does on the source"
 	}
+	feature := ExposureOverrideFeature + w.o.GetKind() + "/" + qualified(w.o)
+	// checking if its an Ingress whose class the export can't show carrying the target's public setting, if so the source's exposure isn't known and keep-source keeps it internal, the secure default, with the override named
+	_, unshown := t.unshownPublic(w.o, w.out, facts)
+	unshown = unshown && isIngress(w.o) && got == ""
+	override := ""
+	if unshown {
+		was = "not known to be public"
+		override = fmt.Sprintf("Its exposure on the source can't be shown, so it's kept internal by default; to make it internet-facing, choose accept-public for %s in translate-decisions.yaml", feature)
+		keep = fmt.Sprintf("keep-source writes %s's internal setting for it, %s", t.tgt.Name, annotationPairs(t.tgt.Translate.Ingress.Internal))
+	}
 	what := fmt.Sprintf("%s is %s on the source (%s), and the translation as written makes it public on %s: %s. %s. %s; accept-public keeps it public, choose it only if it should be reachable from the internet", ref, was, srcBy, t.tgt.Name, by, cause, keep)
-	switch t.decide(Decision{Feature: ExposureOverrideFeature + w.o.GetKind() + "/" + qualified(w.o), What: what, Options: []string{KeepSource, AcceptPublic}, Basis: Fingerprint([]any{w.o.Object, w.out})}) {
+	if override != "" {
+		what += ". " + override
+	}
+	switch t.decide(Decision{Feature: feature, What: what, Options: []string{KeepSource, AcceptPublic}, Basis: Fingerprint([]any{w.o.Object, w.out})}) {
 	case KeepSource:
 		if asIs {
 			t.keepAsSource(w, ref, facts, srcFacts)
 			return
 		}
 		t.keepInternal(w, ref, facts)
+		if p := t.patch(w); override != "" && !p.Delete {
+			p.Why = append(p.Why, override)
+		}
 	case AcceptPublic:
 		p := t.patch(w)
 		p.Why = append(p.Why, "public on "+t.tgt.Name+", as decided, though the source wasn't")
@@ -502,6 +518,10 @@ func (t *translator) writtenExposure(src *unstructured.Unstructured, out map[str
 	// checking if none of the target's controllers serves it, if so its class is one SetDrift can't read there, and only the source's own class, come over as it is, builds what it built
 	if s == nil || s.Platform != t.to {
 		if ingressClassOf(out, facts) == ingressClassOf(src.Object, t.ingressFacts) {
+			// invoking unshownPublic for a public setting of the target's own written on an Ingress whose class the export can't show, its defined below
+			if by, public := t.unshownPublic(src, out, facts); public {
+				return "", by, ""
+			}
 			return Internal, "served by none of " + t.tgt.Name + "'s controllers, the source's own class", ""
 		}
 		return "", "class " + ingressClassOf(out, facts) + ", which none of " + t.tgt.Name + "'s controllers SetDrift knows serves", ""
@@ -542,6 +562,40 @@ func (t *translator) writtenService(src *unstructured.Unstructured, out map[stri
 	// invoking WrittenExposure, which reads it by every controller of the target's that may serve it, the target's components not known, its defined in pkg/capability/readers.go
 	x, by := t.m.WrittenExposure(cls, own, t.to)
 	return x, by, ""
+}
+
+// unshownPublic tells if a written Ingress, which none of the target's controllers serves by what the export shows, carries a public setting of the target's own controller that the source didn't, saying why
+// its class may still be one of the target's that the export doesn't hold, a default IngressClass or one of that name, which would build it public, so it isn't read internal
+// only an IngressClass the export holds, of a controller that isn't the target's, is certain, and on a platform whose controllers read only the class annotation, like GKE's, the annotation is
+func (t *translator) unshownPublic(src *unstructured.Unstructured, out map[string]any, facts *capability.IngressFacts) (string, bool) {
+	in := t.tgt.Translate.Ingress
+	if !slices.ContainsFunc(in.Controllers, func(r capability.IngressReader) bool { return r.Controller != "" }) {
+		return "", false
+	}
+	if facts == nil {
+		facts = &capability.IngressFacts{}
+	}
+	ann := (&unstructured.Unstructured{Object: out}).GetAnnotations()
+	cls, named, _ := unstructured.NestedString(out, "spec", "ingressClassName")
+	if _, held := facts.Classes[cls]; ann[ingressClassAnnotation] == "" && named && held {
+		return "", false
+	}
+	was := src.GetAnnotations()
+	for _, k := range sortedKeys(in.External) {
+		if v, ok := ann[k]; ok && v == in.External[k] && was[k] != v {
+			return fmt.Sprintf("class %s, which the export can't show is served by none of %s's controllers, a default IngressClass or one of that name the export doesn't hold may be, and %s: %s builds it public there", ingressClassOf(out, facts), t.tgt.Name, k, v), true
+		}
+	}
+	return "", false
+}
+
+// annotationPairs writes annotations as key: value pairs, in order
+func annotationPairs(ann map[string]string) string {
+	var out []string
+	for _, k := range sortedKeys(ann) {
+		out = append(out, k+": "+ann[k])
+	}
+	return strings.Join(out, ", ")
 }
 
 // ingressClassOf names an Ingress's class as its controller resolves it, its class annotation, else its spec.ingressClassName with the controller of that IngressClass in facts
