@@ -107,7 +107,7 @@ func Decompress(b []byte) ([]byte, error) {
 	}
 	defer dec.Close()
 	// reading one byte past the cap, so a body that hits it exactly is told from one that goes over
-	out, err := readAll(io.LimitReader(dec, MaxDecompressed+1), contentSize(b, MaxDecompressed))
+	out, err := readLimited(dec, contentSize(b, MaxDecompressed), MaxDecompressed)
 	if err != nil {
 		return nil, fmt.Errorf("zstd: %w", err)
 	}
@@ -127,16 +127,30 @@ func contentSize(b []byte, limit int) int {
 	return int(h.FrameContentSize)
 }
 
-// readAll reads r to its end like io.ReadAll, into a buffer sized for about size bytes first
-// so a known size is read in one buffer, not one doubled over and over, which leaves the copies it outgrew for the GC
-func readAll(r io.Reader, size int) ([]byte, error) {
-	if size <= 0 {
-		return io.ReadAll(r)
+// readLimited reads r to its end like io.ReadAll of an io.LimitReader of limit+1 bytes, one past the limit so a stream over it is told from one at it
+// the buffer starts sized for the size hint, like a zstd frame's content size, and never grows past limit+1 and bytes.MinRead, whatever the hint or the stream says
+// so a snapshot is read into one buffer, not one doubled over and over, and a stream that outgrows its hint can't double it past the limit
+func readLimited(r io.Reader, size, limit int) ([]byte, error) {
+	ceiling := limit + 1 + bytes.MinRead
+	// the bytes.MinRead spare lets the end of a stream of the hinted size be found without growing
+	b := make([]byte, 0, min(max(size, 0), limit+1)+bytes.MinRead)
+	r = io.LimitReader(r, int64(limit)+1)
+	for {
+		if len(b) == cap(b) {
+			// growing by doubling, as append does, held to the ceiling, the limited reader never gives more than limit+1
+			grown := make([]byte, len(b), min(2*cap(b), ceiling))
+			copy(grown, b)
+			b = grown
+		}
+		n, err := r.Read(b[len(b):cap(b)])
+		b = b[:len(b)+n]
+		if errors.Is(err, io.EOF) {
+			return b, nil
+		}
+		if err != nil {
+			return b, err
+		}
 	}
-	// bytes.Buffer grows unless bytes.MinRead are free, so the end of the stream is found without a copy
-	buf := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead))
-	_, err := buf.ReadFrom(r)
-	return buf.Bytes(), err
 }
 
 // Copyright The SetDrift Authors

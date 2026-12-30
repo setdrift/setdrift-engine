@@ -4,7 +4,6 @@
 package gatekeeper
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -623,16 +622,13 @@ func errorText(err error) string {
 }
 
 // readBody reads a posted snapshot and one byte past the limit, so a body over it is a deviation and not a cut-off snapshot
-// into a buffer sized from the Content-Length the collector sends, so its read once and not into one doubled over and over
+// into a buffer sized from the Content-Length the collector sends, which never grows past the limit whatever the length says
 func readBody(r *http.Request) ([]byte, error) {
-	in := io.LimitReader(r.Body, contract.MaxCompressed+1)
-	if r.ContentLength <= 0 || r.ContentLength > contract.MaxCompressed+1 {
-		return io.ReadAll(in)
+	size := 0
+	if r.ContentLength > 0 && r.ContentLength <= contract.MaxCompressed+1 {
+		size = int(r.ContentLength)
 	}
-	// bytes.Buffer grows unless bytes.MinRead are free, so the end of the body is found without a copy
-	buf := bytes.NewBuffer(make([]byte, 0, r.ContentLength+bytes.MinRead))
-	_, err := buf.ReadFrom(in)
-	return buf.Bytes(), err
+	return contract.ReadLimited(r.Body, size, contract.MaxCompressed)
 }
 
 // answer writes a status and one of the fixed phrases
