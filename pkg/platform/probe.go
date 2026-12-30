@@ -56,10 +56,28 @@ func Probe(ctx context.Context, d discover.Interface, dyn dynamic.Interface) (si
 	for _, n := range list.Items {
 		// reading the node's provider id
 		id, _, _ := unstructured.NestedString(n.Object, "spec", "providerID")
-		nodes = append(nodes, Node{Name: n.GetName(), ProviderID: id, Labels: n.GetLabels()})
+		// invoking shownLabels so a label holding a credential never reaches a signal, its defined below
+		nodes = append(nodes, Node{Name: n.GetName(), ProviderID: id, Labels: shownLabels(n.GetLabels())})
 	}
 	// invoking FromNodes to read the signals in the nodes, its defined in signals.go
 	return append(signals, FromNodes(nodes)...), notes
+}
+
+// shownLabels takes a node's labels and gives back the ones a signal may show, a key holding a credential left out and a value holding one replaced by redact.Placeholder
+// a signal's detail names a label key and its region a label value, and nodes are never collected, so the redactor never reads them
+// invoking redact.HasCredential, its defined in pkg/redact/embedded.go
+func shownLabels(labels map[string]string) map[string]string {
+	out := make(map[string]string, len(labels))
+	for k, v := range labels {
+		if redact.HasCredential(k) {
+			continue
+		}
+		if redact.HasCredential(v) {
+			v = redact.Placeholder
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // shortError takes an error and gives back a short reason for the note, its class and structure, like forbidden (HTTP 403 Forbidden; nodes), never the text the API server or the network sent

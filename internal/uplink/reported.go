@@ -65,7 +65,8 @@ func (in *Ingest) errorText(err error) string {
 	if in.HasCredential == nil {
 		return "(an error, left out because no credential check is set)"
 	}
-	if in.HasCredential(text) {
+	// invoking TokenLike too, its defined in tokenlike.go
+	if in.HasCredential(text) || TokenLike(text) {
 		return "(an error that looked like it held a credential, left out)"
 	}
 	return text

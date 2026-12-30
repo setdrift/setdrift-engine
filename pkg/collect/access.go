@@ -21,6 +21,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // the resources the dynamic client goes through to ask who we are, what we may do, and which namespaces there are
@@ -40,7 +41,7 @@ func Identity(ctx context.Context, dyn dynamic.Interface, errs ...error) string 
 	if out, err := dyn.Resource(selfReviewGVR).Create(ctx, review, metav1.CreateOptions{}); err == nil {
 		// checking if the answer carries a user name, if so thats who we are
 		if name, _, _ := unstructured.NestedString(out.Object, "status", "userInfo", "username"); name != "" {
-			return name
+			return shownIdentity(name)
 		}
 	}
 	// going through the errors given, looking for one that names the user
@@ -51,10 +52,35 @@ func Identity(ctx context.Context, dyn dynamic.Interface, errs ...error) string 
 		}
 		// checking if the error message names a user, if so thats who we are
 		if m := forbiddenUser.FindStringSubmatch(err.Error()); m != nil {
-			return m[1]
+			return shownIdentity(m[1])
 		}
 	}
 	return ""
+}
+
+// shownIdentity takes a user name the cluster gave and gives it back, or empty when it holds a credential, so the credentials go unnamed
+// invoking redact.HasCredential, its defined in pkg/redact/embedded.go
+func shownIdentity(name string) string {
+	if redact.HasCredential(name) {
+		return ""
+	}
+	return name
+}
+
+// ShownNames takes names read from the cluster, like namespaces, and gives back a copy to record or show, one holding a credential replaced by redact.Placeholder
+// a name is never redacted where its object is, but one a scope or a message lists alone goes through this, invoking redact.HasCredential, its defined in pkg/redact/embedded.go
+func ShownNames(names []string) []string {
+	if names == nil {
+		return nil
+	}
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = n
+		if redact.HasCredential(n) {
+			out[i] = redact.Placeholder
+		}
+	}
+	return out
 }
 
 // Can asks the API server whether the credentials may do verb on resource (in group) in namespace, empty for every namespace
@@ -144,7 +170,7 @@ func (e *NamespaceError) Error() string {
 		// checking if the cluster's namespaces could be listed, if so the message lists them to help spot a typo
 		if len(e.Existing) > 0 {
 			// invoking truncateList to cap the list at 15, its defined below
-			s += "; its namespaces are " + truncateList(e.Existing, 15)
+			s += "; its namespaces are " + truncateList(ShownNames(e.Existing), 15)
 		}
 		parts = append(parts, s)
 	}
@@ -159,7 +185,7 @@ func (e *NamespaceError) Error() string {
 		// invoking Subject for the rolebinding flag that names the credentials, its defined below
 		s += fmt.Sprintf(": %s, or they have no access to %s. To read %s, they need get and list there; "+
 			"the built-in view role is enough: kubectl create rolebinding setdrift-read -n %s --clusterrole=view %s",
-			text.Word(len(e.Unreadable), "it does not exist", "they do not exist"), it, it, e.Unreadable[0], Subject(e.Identity))
+			text.Word(len(e.Unreadable), "it does not exist", "they do not exist"), it, it, ShownNames(e.Unreadable)[0], Subject(e.Identity))
 		parts = append(parts, s)
 	}
 	// capitalizing each part so each one reads as a sentence
@@ -338,6 +364,8 @@ func dedupe(in []string) []string {
 
 // namespaceList names ns for a message, "namespace x" for one and "namespaces x, y" for several
 func namespaceList(ns []string) string {
+	// invoking ShownNames so a name holding a credential isnt shown, its defined above
+	ns = ShownNames(ns)
 	// checking if theres only one, if so its singular
 	if len(ns) == 1 {
 		return "namespace " + ns[0]

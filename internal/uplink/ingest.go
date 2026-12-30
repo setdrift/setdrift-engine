@@ -676,7 +676,8 @@ func (in *Ingest) message(r io.Reader) string {
 		return r
 	}, ans.Error)
 	// checking the whole field before its cut, so a credential across the cut is never kept in part
-	if in.HasCredential == nil || in.HasCredential(ans.Error) || in.HasCredential(msg) {
+	// invoking TokenLike too, so a token of a shape the check doesnt know, like a Bearer token to the gatekeeper's contract.Detect, is left out, its defined in tokenlike.go
+	if in.HasCredential == nil || in.HasCredential(ans.Error) || in.HasCredential(msg) || TokenLike(ans.Error) {
 		return "(an error message that looked like it held a credential, left out)"
 	}
 	if len(msg) > 200 {

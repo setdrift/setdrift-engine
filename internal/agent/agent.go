@@ -741,6 +741,15 @@ func errorText(err error) string {
 	return text
 }
 
+// shown gives back a value read from the cluster for a log line, redact.Placeholder when it holds a credential
+// names and field managers are anything a client chose, and nothing redacts them before theyre logged
+func shown(s string) string {
+	if redact.HasCredential(s) {
+		return redact.Placeholder
+	}
+	return s
+}
+
 // userHash takes a snapshot and gives back a hash of the manifests export writes from it, the objects it keeps as it writes them, in sorted order
 // the files export works out from the snapshot's inventory, like the restore steps' reference copies under restore/, arent in it, the next timer snapshot records a change to them
 // the platform's own objects, finished Jobs and objects being deleted are left out, and Helm release records never reach the snapshot's objects

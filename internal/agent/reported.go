@@ -26,7 +26,8 @@ func (a *Agent) blankReported(ctx context.Context, s *snapshotv1alpha1.Snapshot)
 	if len(values) == 0 {
 		return
 	}
-	n, err := redact.BlankReported(s, values)
+	// invoking widenStandIns so a stand-in step blanks every secret-looking sibling, its defined in standins.go
+	n, err := redact.BlankReported(s, widenStandIns(s, values))
 	// logging counts only, never a field's value
 	if err != nil {
 		a.Log.Warn("a reported value could not be blanked", "error", errorText(err))

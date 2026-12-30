@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -52,7 +53,22 @@ func ListNodes(ctx context.Context, dyn dynamic.Interface) ([]unstructured.Unstr
 	if err != nil {
 		return nil, err
 	}
-	return list.Items, nil
+	// invoking ScreenNodes so a credential in a label, taint or any other value never reaches the summary or the profile, its defined below
+	return ScreenNodes(list.Items), nil
+}
+
+// ScreenNodes takes nodes as the API gives them and replaces each value that holds a credential with redact.Placeholder, in place
+// nodes are never collected, so the redactor never reads them, and their labels, like the pool, zone or instance type, are anything a node was given
+// invoking redact.Values, its defined in pkg/redact/embedded.go
+func ScreenNodes(nodes []unstructured.Unstructured) []unstructured.Unstructured {
+	for i := range nodes {
+		if v, _ := redact.Values(nodes[i].Object); v != nil {
+			if m, ok := v.(map[string]any); ok {
+				nodes[i].Object = m
+			}
+		}
+	}
+	return nodes
 }
 
 // SummarizeNodes takes nodes as read from the API and adds them up, counts per instance type, zone, platform, kubelet version and pool, and the total allocatable cpu, memory and pods
