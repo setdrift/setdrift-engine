@@ -40,7 +40,7 @@ func TestLoadShapesFillTheContract(t *testing.T) {
 
 // check the large-enterprise reference passes the contract, and holds what it says it holds
 func TestLargeEnterprisePasses(t *testing.T) {
-	s := enterpriseSnapshot()
+	s := enterpriseSnapshot(1)
 	raw, err := snapshot.Seal(s, snapshot.Chain{Fingerprint: "0e6f0b9a-6c1d-4f57-9b3c-6a2f9d1c5e42", Sequence: 1})
 	if err != nil {
 		t.Fatal(err)

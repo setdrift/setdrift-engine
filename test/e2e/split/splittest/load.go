@@ -36,8 +36,8 @@ var shapes = map[string]func(i int) *snapshotv1alpha1.Resource{
 }
 
 func load(shape string) {
-	if shape == "large-enterprise" {
-		send(enterpriseSnapshot(), 30*time.Minute)
+	if k, ok := scaleOf(shape); ok {
+		send(enterpriseSnapshot(k), 30*time.Minute)
 		return
 	}
 	object, ok := shapes[shape]

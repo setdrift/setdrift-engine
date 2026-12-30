@@ -6,7 +6,6 @@ cpu.log holds one line a second per container: time, name, container ID, usage_u
 """
 
 import json
-import math
 import sys
 
 # a rate is taken over at least this many seconds, so one late sample doesn't make a peak
@@ -63,9 +62,8 @@ def main(results_path, cpu_path, out_path):
     for r in results:
         if r["cgroupPeakMiB"] is not None:
             peaks[r["container"]] = max(peaks.get(r["container"], 0), r["cgroupPeakMiB"])
-    recommended = {c: math.ceil(p * 1.3 / 64) * 64 for c, p in peaks.items()}
     with open(out_path, "w") as f:
-        json.dump({"results": results, "highestCgroupPeakMiB": peaks, "memoryLimitMiBAtPeakPlus30Percent": recommended}, f, indent=1)
+        json.dump({"results": results, "highestCgroupPeakMiB": peaks}, f, indent=1)
     table = [["limits", "container", "work", "RSS MiB", "cgroup MiB", "CPU peak", "CPU busy", "CPU s", "throttled s", "seconds", "OOM", "answer"]]
     for r in results:
         table.append([r["limits"], r["container"], r["work"], r["peakRSSMiB"], r["cgroupPeakMiB"], "%dm" % r["peakMillicores"],
@@ -74,7 +72,7 @@ def main(results_path, cpu_path, out_path):
     widths = [max(len(str(row[i])) for row in table) for i in range(len(table[0]))]
     for row in table:
         print("  ".join(str(v).ljust(w) for v, w in zip(row, widths)).rstrip())
-    print("highest memory peaks:", ", ".join("%s %d MiB (%dMi with 30%% on top)" % (c, p, recommended[c]) for c, p in sorted(peaks.items())))
+    print("highest memory peaks:", ", ".join("%s %d MiB" % (c, p) for c, p in sorted(peaks.items())))
 
 
 if __name__ == "__main__":

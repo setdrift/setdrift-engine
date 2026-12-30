@@ -55,7 +55,11 @@ func main() {
 	case "generate":
 		generate(os.Args[2])
 	case "manifests":
-		manifests()
+		k, ok := scaleOf(os.Args[2])
+		if !ok {
+			os.Exit(2)
+		}
+		manifests(k)
 	case "probe":
 		probe(os.Args[2:])
 	default:

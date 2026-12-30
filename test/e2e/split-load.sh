@@ -10,7 +10,9 @@
 #   E2E_KEEP=1 test/e2e/split-load.sh   leave the cluster for a look
 #   SPLIT_LOAD_CONFIGS="chart 500m"     the limits to measure under: chart, 1Gi, a CPU limit for both containers at the chart's memory limits,
 #                                       or cpu@gatekeeper memory@agent memory, like 1@512Mi@768Mi
-#   SPLIT_LOAD_CLUSTER=large-enterprise SPLIT_LOAD_SHAPES=large-enterprise   the large-enterprise reference instead, see split/splittest/enterprise.go
+#   SPLIT_LOAD_CLUSTER=large-enterprise SPLIT_LOAD_SHAPES=large-enterprise   the large-enterprise reference instead, see split/splittest/enterprise.go;
+#                                       large-enterprise-2x to -4x multiply it
+#   SPLIT_LOAD_CONTRACT_MIB=256         builds both from a copy of the source whose contract takes that many MiB, to size a new limit
 #
 # peak RSS is the process's own peak resident memory (VmHWM), cgroup is its cgroup's peak (memory.peak), which is what the memory limit is held against
 # CPU comes from the cgroup's cpu.stat once a second: the highest rate over about 3 seconds, the average while busy, and the time throttled
@@ -42,7 +44,10 @@ shapes=${SPLIT_LOAD_SHAPES-encoded plain many}
 cluster=${SPLIT_LOAD_CLUSTER:-encoded}
 # the fewest objects a snapshot of that cluster holds
 least=$maps
-[ "$cluster" = encoded ] || least=10000
+scale=1
+[[ $cluster != large-enterprise-?x ]] || { scale=${cluster#large-enterprise-} && scale=${scale%x}; }
+[ "$cluster" = encoded ] || least=$((10000 * scale))
+contract_mib=${SPLIT_LOAD_CONTRACT_MIB:-}
 
 say() { printf '==> %s  %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 until_ok() {
@@ -56,7 +61,7 @@ until_ok() {
 }
 cleanup() {
   local rc=$?
-  [ -z "${watchdog:-}" ] || kill "$watchdog" 2>/dev/null || true
+  [ -z "${watchdog:-}" ] || { pkill -P "$watchdog" && kill "$watchdog"; } 2>/dev/null || true
   rc=$(e2e_rc "$rc")
   if [ "${E2E_KEEP:-}" = 1 ]; then
     say "kept: KUBECONFIG=$KUBECONFIG, kind delete cluster --name $name removes it"
@@ -70,6 +75,7 @@ trap cleanup EXIT
 # the deadline for the whole run, the signal runs the cleanup
 (sleep "${SPLIT_LOAD_SECONDS:-3600}" && kill -TERM $$) </dev/null >/dev/null 2>&1 &
 watchdog=$!
+disown "$watchdog"
 
 k() { kubectl "$@"; }
 state() { k get --raw "/api/v1/namespaces/$ins/services/http:ingest:8081/proxy/state" | jq -r "$1"; }
@@ -157,6 +163,7 @@ spec:
     - name: splittest
       image: $img/splittest:e2e
       imagePullPolicy: Never
+      resources: {limits: {memory: 2Gi}}
       args: [load, $1]
       env:
         - {name: GATE_ADDRESS, value: "$gate_ip:8080"}
@@ -187,8 +194,24 @@ for tool in docker kind kubectl helm jq python3; do
   command -v "$tool" >/dev/null || { say "install docker, kind, kubectl, helm, jq and python3"; exit 1; }
 done
 
-say "run $run: the contract's largest snapshots, checked without a cluster first"
-(cd "$root" && SPLIT_LOAD_TEST=1 go test -count=1 -run '^TestLoadShapesFillTheContract$' ./test/e2e/split/splittest)
+if [ -n "$contract_mib" ]; then
+  say "copying the source and raising the copy's contract to $contract_mib MiB, a quarter of that compressed, and 1,000,000 objects"
+  mkdir -p "$work/src"
+  tar -C "$root" --exclude .git -cf - . | tar -C "$work/src" -xf -
+  root=$work/src
+  python3 -I - "$root/internal/gatekeeper/contract/contract.go" "$contract_mib" <<'PY'
+import re, sys
+path, mib = sys.argv[1], int(sys.argv[2])
+text = open(path).read()
+for name, value in (("MaxCompressed", "%d << 20" % (mib // 4)), ("MaxDecompressed", "%d << 20" % mib), ("MaxObjects", "1000000")):
+    text, n = re.subn(r"(?m)^(\t%s += ).*$" % name, lambda m: m.group(1) + value, text)
+    assert n == 1, name
+open(path, "w").write(text)
+PY
+else
+  say "run $run: the contract's largest snapshots, checked without a cluster first"
+  (cd "$root" && SPLIT_LOAD_TEST=1 go test -count=1 -run '^TestLoadShapesFillTheContract$' ./test/e2e/split/splittest)
+fi
 say "building the agent, gatekeeper and test images"
 arch=$(docker version -f '{{.Server.Arch}}')
 for bin in agent gatekeeper; do
@@ -228,7 +251,7 @@ for i in range(int(sys.argv[1])):
 PY
 else
   say "filling the cluster with the large-enterprise reference"
-  (cd "$root" && go run ./test/e2e/split/splittest manifests) >"$work/manifests.json"
+  (cd "$root" && go run ./test/e2e/split/splittest manifests "$cluster") >"$work/manifests.json"
   # the CRDs first, their objects can't be created until the API server serves them
   head -n 2 "$work/manifests.json" | k create -f - >/dev/null
   k wait --for=condition=Established crd/backups.velero.io crd/schedules.velero.io --timeout=120s >/dev/null
@@ -243,7 +266,7 @@ for c in json.load(sys.stdin)["items"]:
         owner = {"apiVersion": "batch/v1", "kind": "CronJob", "name": m["name"], "uid": m["uid"], "controller": True}
         print(json.dumps({"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "%s-%d" % (m["name"], n), "namespace": m["namespace"], "ownerReferences": [owner]}, "spec": spec}))
 ' | k create -f - >/dev/null
-  until_ok 900 sh -c '[ "$(kubectl get pods -A --no-headers 2>/dev/null | wc -l)" -ge 2500 ]'
+  until_ok 900 sh -c "[ \$(kubectl get pods -A --no-headers 2>/dev/null | wc -l) -ge $((2500 * scale)) ]"
   say "$(k get pods -A --no-headers | wc -l | tr -d ' ') Pods, Pending as meant"
 fi
 
@@ -268,6 +291,7 @@ spec:
         - name: ingest
           image: $img/splittest:e2e
           imagePullPolicy: Never
+          resources: {limits: {memory: 2Gi}}
           args: [ingest]
           env:
             - {name: INGEST_HOSTS, value: "ingest.$ins.svc"}
@@ -324,7 +348,7 @@ for limits in $configs; do
   k -n $ns scale "deploy/$release" --replicas=0 >/dev/null
   until_ok 120 sh -c "[ -z \"\$(kubectl -n $ns get pod -l app.kubernetes.io/name=setdrift-agent,e2e!=load -o name)\" ]"
   for shape in $shapes; do
-    say "limits $limits: the gatekeeper takes the largest $shape snapshot"
+    say "limits $limits: the gatekeeper takes the $shape snapshot"
     restart setdrift-gatekeeper
     sleep 3
     from=$(now)

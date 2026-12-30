@@ -21,17 +21,31 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// the reference's counts
+// the reference's counts for one cluster, "large-enterprise-2x" and on multiply all but the last two
 const (
 	teams      = 100
-	nsPerTeam  = 2
 	apps       = 1000
 	dashboards = 200
 	cronJobs   = 300
 	schedules  = 40
 	hourly     = 4
+	nsPerTeam  = 2
 	days       = 30
 )
+
+// scaleOf gives how many times the reference a shape's name asks for: large-enterprise is once, large-enterprise-2x twice, up to 4
+func scaleOf(shape string) (int, bool) {
+	rest, ok := strings.CutPrefix(shape, "large-enterprise")
+	switch {
+	case !ok:
+		return 0, false
+	case rest == "":
+		return 1, true
+	case len(rest) == 3 && rest[0] == '-' && rest[1] >= '1' && rest[1] <= '4' && rest[2] == 'x':
+		return int(rest[1] - '0'), true
+	}
+	return 0, false
+}
 
 type obj = map[string]any
 
@@ -49,19 +63,21 @@ func object(apiVersion, kind, namespace, name string, rest obj) obj {
 	return o
 }
 
-func namespaceOf(i int) string { return fmt.Sprintf("team-%03d-%d", i%teams, (i/teams)%nsPerTeam) }
+func namespaceOf(i, k int) string {
+	return fmt.Sprintf("team-%03d-%d", i%(teams*k), (i/(teams*k))%nsPerTeam)
+}
 
 // replicasOf gives 2 or 3, about 2,500 Pods over all the apps
 func replicasOf(i int) int { return 2 + i%2 }
 
 // dashboard gives back a Grafana dashboard's JSON of about n bytes
-func dashboard(i, n int) string {
+func dashboard(i, n, k int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `{"title":"shop %d","schemaVersion":39,"panels":[`, i)
 	for p := 0; b.Len() < n; p++ {
 		fmt.Fprintf(&b, `{"id":%d,"type":"timeseries","title":"Requests by code %d","gridPos":{"h":8,"w":12,"x":0,"y":%d},"datasource":{"type":"prometheus","uid":"prometheus"},`+
 			`"targets":[{"expr":"sum(rate(http_requests_total{namespace=\"%s\"}[5m])) by (code)","legendFormat":"{{code}}","refId":"A"}],`+
-			`"fieldConfig":{"defaults":{"unit":"reqps","thresholds":{"mode":"absolute","steps":[{"color":"green","value":null},{"color":"red","value":80}]}},"overrides":[]}},`, p, p, p*8, namespaceOf(i+p))
+			`"fieldConfig":{"defaults":{"unit":"reqps","thresholds":{"mode":"absolute","steps":[{"color":"green","value":null},{"color":"red","value":80}]}},"overrides":[]}},`, p, p, p*8, namespaceOf(i+p, k))
 	}
 	b.WriteString(`{"id":0}]}`)
 	return b.String()
@@ -80,7 +96,11 @@ func container(name, image string, env int) obj {
 	for j := range env {
 		vars = append(vars, obj{"name": fmt.Sprintf("SHOP_SETTING_%d", j), "value": fmt.Sprintf("shop-api-%d.shop.svc.cluster.local:8080", j)})
 	}
-	return obj{"name": name, "image": image, "env": vars, "ports": []any{obj{"containerPort": 8080, "name": "http-" + name[:min(len(name), 8)]}},
+	port := 8080
+	if name == "proxy" {
+		port = 9090
+	}
+	return obj{"name": name, "image": image, "env": vars, "ports": []any{obj{"containerPort": port, "name": "http-" + name[:min(len(name), 8)]}},
 		"resources":       obj{"requests": obj{"cpu": "10m", "memory": "16Mi"}, "limits": obj{"cpu": "200m", "memory": "256Mi"}},
 		"readinessProbe":  obj{"httpGet": obj{"path": "/ready", "port": 8080}, "periodSeconds": 10},
 		"livenessProbe":   obj{"httpGet": obj{"path": "/healthz", "port": 8080}, "periodSeconds": 20},
@@ -89,7 +109,7 @@ func container(name, image string, env int) obj {
 }
 
 // largeEnterprise gives the cluster's objects, in an order kubectl can create them in; Pods, ReplicaSets and CronJobs' Jobs come from the cluster itself
-func largeEnterprise() []obj {
+func largeEnterprise(k int) []obj {
 	var out []obj
 	add := func(o ...obj) { out = append(out, o...) }
 	for _, kind := range [][2]string{{"Schedule", "schedules"}, {"Backup", "backups"}} {
@@ -99,8 +119,8 @@ func largeEnterprise() []obj {
 					"schema": obj{"openAPIV3Schema": obj{"type": "object", "x-kubernetes-preserve-unknown-fields": true}}}}}})
 	}
 	add(object("v1", "Namespace", "", "velero", nil), object("v1", "Namespace", "", "monitoring", nil))
-	for n := range teams * nsPerTeam {
-		ns := fmt.Sprintf("team-%03d-%d", n%teams, n/teams)
+	for n := range teams * k * nsPerTeam {
+		ns := fmt.Sprintf("team-%03d-%d", n%(teams*k), n/(teams*k))
 		add(object("v1", "Namespace", "", ns, nil),
 			object("v1", "ResourceQuota", ns, "quota", obj{"spec": obj{"hard": obj{"requests.cpu": "40", "requests.memory": "80Gi", "limits.cpu": "80", "limits.memory": "160Gi", "pods": "200", "services": "50"}}}),
 			object("v1", "LimitRange", ns, "limits", obj{"spec": obj{"limits": []any{obj{"type": "Container", "default": obj{"cpu": "500m", "memory": "512Mi"}, "defaultRequest": obj{"cpu": "10m", "memory": "32Mi"}}}}}))
@@ -122,8 +142,8 @@ func largeEnterprise() []obj {
 					"subjects": []any{obj{"apiGroup": "rbac.authorization.k8s.io", "kind": "Group", "name": "team-" + ns + "-" + role}}}))
 		}
 	}
-	for i := range apps {
-		ns, name := namespaceOf(i), fmt.Sprintf("shop-%04d", i)
+	for i := range apps * k {
+		ns, name := namespaceOf(i, k), fmt.Sprintf("shop-%04d", i)
 		sel := obj{"app.kubernetes.io/name": name}
 		containers := []any{container("api", "ghcr.io/acme/"+name+":1.8.2", 25)}
 		if i%5 != 0 {
@@ -148,20 +168,20 @@ func largeEnterprise() []obj {
 				"http": obj{"paths": []any{obj{"path": "/", "pathType": "Prefix", "backend": obj{"service": obj{"name": name, "port": obj{"number": 80}}}}}}}}}}))
 		}
 	}
-	for i := range dashboards {
-		add(object("v1", "ConfigMap", "monitoring", fmt.Sprintf("dashboard-%03d", i), obj{"data": obj{fmt.Sprintf("dashboard-%03d.json", i): dashboard(i, dashboardSize(i))}}))
+	for i := range dashboards * k {
+		add(object("v1", "ConfigMap", "monitoring", fmt.Sprintf("dashboard-%03d", i), obj{"data": obj{fmt.Sprintf("dashboard-%03d.json", i): dashboard(i, dashboardSize(i), k)}}))
 	}
-	for i := range cronJobs {
-		add(object("batch/v1", "CronJob", namespaceOf(i*3), fmt.Sprintf("report-%03d", i), obj{"spec": obj{"schedule": "0 */6 * * *", "suspend": true,
+	for i := range cronJobs * k {
+		add(object("batch/v1", "CronJob", namespaceOf(i*3, k), fmt.Sprintf("report-%03d", i), obj{"spec": obj{"schedule": "0 */6 * * *", "suspend": true,
 			"successfulJobsHistoryLimit": 3, "failedJobsHistoryLimit": 1,
 			"jobTemplate": obj{"spec": obj{"template": obj{"spec": obj{"restartPolicy": "Never", "containers": []any{container("report", "ghcr.io/acme/report:2.1.0", 12)}, "volumes": []any{obj{"name": "config", "emptyDir": obj{}}}}}}}}}))
 	}
-	for i := range schedules {
+	for i := range schedules * k {
 		name, every, runs := fmt.Sprintf("team-%02d", i), "0 2 * * *", days
-		if i < hourly {
+		if i < hourly*k {
 			every, runs = "0 * * * *", days*24
 		}
-		spec := obj{"includedNamespaces": []any{namespaceOf(i), namespaceOf(i + teams)}, "snapshotVolumes": true, "ttl": "720h0m0s", "storageLocation": "default"}
+		spec := obj{"includedNamespaces": []any{namespaceOf(i, k), namespaceOf(i+teams*k, k)}, "snapshotVolumes": true, "ttl": "720h0m0s", "storageLocation": "default"}
 		add(object("velero.io/v1", "Schedule", "velero", name, obj{"spec": obj{"schedule": every, "template": spec}}))
 		for r := range runs {
 			b := object("velero.io/v1", "Backup", "velero", fmt.Sprintf("%s-%04d", name, r), obj{"spec": spec})
@@ -173,13 +193,13 @@ func largeEnterprise() []obj {
 }
 
 // enterpriseSnapshot is the reference as the collector would hold it, without the CRDs' own objects, which it reads too
-func enterpriseSnapshot() *snapshotv1alpha1.Snapshot {
+func enterpriseSnapshot(k int) *snapshotv1alpha1.Snapshot {
 	s := &snapshotv1alpha1.Snapshot{
 		Id: uuid.Must(uuid.NewV7()).String(), CapturedAt: timestamppb.Now(),
 		Cluster:  &snapshotv1alpha1.Cluster{Name: "acme"},
 		Producer: &snapshotv1alpha1.Producer{Name: "setdrift-agent", Version: "v0.0.0-crafted"},
 	}
-	for _, o := range largeEnterprise() {
+	for _, o := range largeEnterprise(k) {
 		meta := o["metadata"].(obj)
 		namespace, _ := meta["namespace"].(string)
 		b, err := json.Marshal(o)
@@ -193,9 +213,9 @@ func enterpriseSnapshot() *snapshotv1alpha1.Snapshot {
 }
 
 // manifests prints the reference's objects for kubectl create
-func manifests() {
+func manifests(k int) {
 	enc := json.NewEncoder(os.Stdout)
-	for _, o := range largeEnterprise() {
+	for _, o := range largeEnterprise(k) {
 		if err := enc.Encode(o); err != nil {
 			panic(err)
 		}
@@ -204,7 +224,7 @@ func manifests() {
 
 // generate writes the reference snapshot to a file, compressed, and prints what it holds
 func generate(path string) {
-	s := enterpriseSnapshot()
+	s := enterpriseSnapshot(1)
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(s)
 	if err != nil {
 		panic(err)
