@@ -21,6 +21,9 @@ import (
 func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured) {
 	ann := o.GetAnnotations()
 	clsName, _, _ := unstructured.NestedString(o.Object, "spec", "ingressClassName")
+	// the exposure on the source is undecided until its read or chosen below, the written Ingress is checked against it
+	key := "Ingress/" + qualified(o)
+	t.meant[key] = ""
 	// invoking IngressServedBy for the controller that serves it on the source, its defined in pkg/capability/ingress.go
 	s := t.m.IngressServedBy(o.Object, t.from, t.ingressFacts)
 	var rd capability.IngressReading
@@ -60,6 +63,8 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	// checking if another platform's controller serves it, a self-managed one like nginx or traefik comes over as it is
 	case rd.Exposure != "":
 	case s == nil || !t.foreign([]platform.Distribution{s.Platform}):
+		// it comes over as it is, so its source exposure is read where its checked
+		delete(t.meant, key)
 		// invoking variantUnsupported for what the target variant's own controller wouldn't read, its defined in access.go
 		t.variantUnsupported(p, ref, o, s)
 		return
@@ -113,6 +118,7 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 			return
 		}
 	}
+	t.meant[key] = exp
 	httpsAnn, gone := t.ingressHTTPS(p, ref, o, s)
 	if gone {
 		return

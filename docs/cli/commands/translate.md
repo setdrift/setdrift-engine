@@ -97,6 +97,7 @@ What has no 1:1 equivalent is a decision, kept in `translate-decisions.yaml` in 
 | `assign` | For the network ranges, let the target choose its own |
 | `internal` | For a load balancer or Ingress, keep it off the internet |
 | `external` | For a load balancer or Ingress, make it public |
+| `accept-public` | For a Service or Ingress the target profile makes public, though the source wasn't, keep it public. Choose it only by hand |
 | `ranges-only` | For a Service with source ranges moving to AKS, let only the ranges in, keeping out the rest of the VNet. The default |
 | `with-network` | For a Service with source ranges moving to AKS, let the VNet and peered VNets in too, AKS's own default |
 | `allow-plain` | For a Service or Ingress that refused plain connections on the source, serve them on a target that can't refuse them |
@@ -167,6 +168,9 @@ Where a source is broken or hides something, translate stops and asks instead of
 | Under `--mode source-floor`, a class whose IOPS or throughput no target tier takes | `storage-floor/<class>` | `below-source` or `leave-out` |
 | A class that sets its IOPS per GiB of claim size, like EBS's `iopsPerGB`, which no other cloud's class reads | `storage-per-gib/<class>` | `below-source` or `leave-out` |
 | A class whose driver builds or names cloud resources outside the cluster, like Azure Files' `createAccount`, `storageAccount` or `networkEndpointType`. The entry names each one and what to set up on the target instead | `storage-built/<class>` | `equivalent` (the target's shared-file class, its storage set up by you) or `leave-out` |
+| A Service or Ingress that the overlay as written makes public on the target, though it wasn't public on the source. It's read after every patch, the target profile's included, by the target's own rules, so an `objects` set like `aws-load-balancer-scheme: internet-facing` or `spec.type: LoadBalancer` on a ClusterIP Service, or an `ingress.internalClass` that's public, like GKE's `gce`, stops here | `exposure-override/<kind>/<namespace>/<name>` | `keep-source`, which writes the target's own internal setting, or `accept-public`. There's no default, and `--unmatched keep-source` answers it, never `accept-public` |
+
+An exposure value the target can't read, like `yes` for AKS's `azure-load-balancer-internal` or `Internel` for GKE's `networking.gke.io/load-balancer-type`, stops the translation with an error that names the value and the spellings the target reads. AKS builds `yes` public and GKE builds `Internel` external, so SetDrift never takes such a value as internal.
 
 A class a cloud is known to have by name doesn't stop the translation. Claims often name `gp2` or `gp3` on EKS, `managed-csi`, `managed-csi-premium`, `azurefile-csi` or `azurefile-csi-premium` on AKS, and `standard-rwo`, `premium-rwo` or (from a GKE source) `standard` on GKE without the class in the input. When the target's clusters come with it, the claims stay as they are. Otherwise the translation adds a class by that name for the target's same kind of storage, or moves the claims to the target profile's class for it, and says so in the README.
 

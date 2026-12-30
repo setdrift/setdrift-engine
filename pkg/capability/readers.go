@@ -302,6 +302,17 @@ func (lb *LoadBalancer) IsExposureKey(k string) bool {
 	return slices.ContainsFunc(lb.ExposureKeys(), func(e ExposureKey) bool { return e.Annotation == k })
 }
 
+// UnknownValue takes a Service's annotations and gives back the first of the platform's exposure keys it carries with a value the key doesn't know, with that value and the spellings the key reads, ok false when every one is known
+// a value the platform's controller can't read as an exposure is never taken as public or internal, AKS builds yes public and GKE Internel external
+func (lb *LoadBalancer) UnknownValue(ann map[string]string) (key, value string, accepted []string, ok bool) {
+	for _, k := range lb.ExposureKeys() {
+		if v, has := ann[k.Annotation]; has && k.read(v) == "" {
+			return k.Annotation, v, append(slices.Clone(k.InternalValues), k.ExternalValues...), true
+		}
+	}
+	return "", "", nil, false
+}
+
 // read takes an exposure key's value and gives back internal, external, or empty when it isn't one the key knows
 // a key the platform reads exactly matches its values as written, so False on the legacy AWS key is a decision, not external
 func (k ExposureKey) read(v string) string {

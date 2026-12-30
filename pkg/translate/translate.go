@@ -61,7 +61,7 @@ const NetworkPolicyFeature = "network-policy-enforcement"
 func PolicyKindFeature(key string) string { return NetworkPolicyFeature + "/" + key }
 
 // choices are every choice a decision can take, a decision's own options are some of them
-var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, MultiAZ, SingleZone, NoIdentity, BelowSource, Internal, External, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain}
+var choices = []string{KeepSource, Equivalent, LeaveOut, Require, AcceptUnenforced, SharedFile, AsIs, MultiAZ, SingleZone, NoIdentity, BelowSource, Internal, External, AcceptPublic, targetprofile.KeepRanges, targetprofile.AssignRanges, RangesOnly, WithNetwork, AllowPlain}
 
 // Source is what a translation needs to know about the export besides its generic set
 type Source struct {
@@ -189,6 +189,9 @@ func (d Decision) Subject() string {
 		return "the cloud storage StorageClass " + rest + "'s driver built"
 	case "ingress":
 		return "Ingress " + rest
+	case "exposure-override":
+		k, name, _ := strings.Cut(rest, "/")
+		return k + " " + name + "'s exposure"
 	case "ingress-exposure":
 		return "Ingress " + rest + "'s exposure"
 	case "ingress-class":
@@ -230,6 +233,10 @@ func (d Decision) Describe(choice string) string {
 		// checking if its a missing class, if so the claims keep naming it for a class made on the target
 		if strings.HasPrefix(d.Feature, "claim-class/") {
 			words = "to keep " + s + " as they are, for a class you create on the target"
+		}
+		// checking if its an exposure override, if so the target's internal setting is written
+		if strings.HasPrefix(d.Feature, ExposureOverrideFeature) {
+			words = "to keep " + s + " no more public than the source"
 		}
 	case Equivalent:
 		words = "to use the target's equivalent of " + s
@@ -416,7 +423,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, claimMin: claimSizes(objs), profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, meant: map[string]string{}}
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
 	t.jwtStores, t.storeUsers = jwtStoresOf(objs), storeUsersOf(objs)
@@ -546,6 +553,8 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 		keyNotes = append(keyNotes, t.cloudKeys(&r.Patches[t.patchOf(o)], strings.TrimPrefix(o.GetKind()+" "+qualified(o), " "), o)...)
 	}
 	r.Notes = append(r.Notes, keyNotes...)
+	// invoking exposureOverrides last, once every patch is written, to read each Service and Ingress as the target gets it, its defined in exposureoverride.go
+	t.exposureOverrides(objs)
 	if len(t.stops) > 0 {
 		return nil, fmt.Errorf("the target profile can't be applied as written:\n  - %s", strings.Join(t.stops, "\n  - "))
 	}
@@ -657,6 +666,8 @@ type translator struct {
 	defined capability.Defined
 	// ingressFacts are the export's IngressClasses, IngressClassParams and NginxIngressControllers, what an Ingress's controller reads besides the Ingress
 	ingressFacts *capability.IngressFacts
+	// meant is the exposure each Service and Ingress has on the source, read or chosen, by Kind/namespace/name, which the written object must not exceed
+	meant map[string]string
 	// classAsked is the exposure chosen for each Ingress decision, an IngressGroup or a class whose exposure the export cant show, by its feature, empty while undecided
 	classAsked map[string]string
 	// idleDefault are the load balancer Services moving between clouds that set no idle timeout, by namespace/name
@@ -1601,6 +1612,8 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		}
 		exp, source = t.targetExposure("exposure/"+qualified(o), ref, exp, def, o.Object)
 	}
+	// the exposure is undecided until its written below
+	t.meant["Service/"+qualified(o)] = ""
 	// invoking serviceTLS and serviceAccess for whether it refused plain connections and who it let in, theyre defined in access.go
 	if t.serviceTLS(p, ref, o, ann) {
 		return
@@ -1673,6 +1686,8 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	if typ == "LoadBalancer" && !idle && t.from != t.to {
 		t.idleDefault = append(t.idleDefault, qualified(o))
 	}
+	// the exposure on the source, empty while its undecided, which the written object is checked against
+	t.meant["Service/"+qualified(o)] = exp
 	// checking if the exposure is still undecided, if so nothing is written for it, the translation stops for the decision
 	if exp == "" {
 		return
