@@ -194,7 +194,7 @@ read_state() {
 # show takes a cluster and prints two words, missing missing when it doesnt exist
 # on azure its power state and provisioning state, on aws and gcp its state and how many nodes its node group or pool has
 show() {
-  local out err a b
+  local out err a b gone
   err=$(mktemp)
   if out=$(read_state "$1" 2>"$err"); then
     rm -f "$err"
@@ -209,7 +209,10 @@ show() {
     return 0
   fi
   # checking if the cluster isnt there, if so its missing, any other failure stops the script
-  if grep -qE "$e2e_az_gone|$e2e_gcp_gone|\(ResourceNotFoundException\)|No cluster found|No node group found" "$err"; then
+  # on gcp only GKE's not found of the fixture in its own project and zone, never one of another zone or project
+  gone="$e2e_az_gone|\(ResourceNotFoundException\)|No cluster found|No node group found"
+  [[ $cloud != gcp ]] || gone=$(e2e_gcp_gone_of "$project" "$gcp_zone" "clusters/$1")
+  if grep -qE "$gone" "$err"; then
     rm -f "$err"
     echo "missing missing"
     return 0

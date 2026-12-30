@@ -40,8 +40,12 @@ flaky() {
   if ((try <= n)); then echo "$ERR" >&2; return 1; fi
   echo 'done'
 }
-# sh_not takes a command and succeeds when it fails
-sh_not() { ! "$@" 2>/dev/null; }
+# sh_not takes a command and succeeds when it fails for a reason of its own, never for a function or command it couldnt find
+sh_not() {
+  local out
+  out=$("$@" 2>&1) && return 1
+  ! grep -q "command not found" <<<"$out"
+}
 # tries prints how many times flaky ran, and starts the count again
 tries() { cat "$scratch/tries"; rm -f "$scratch/tries"; }
 
@@ -86,8 +90,8 @@ expect "and the input wasnt empty" test -s "$scratch/input.2"
 tries >/dev/null
 expect "e2e_reads_stdin finds -f -" e2e_reads_stdin kubectl apply -f -
 expect "e2e_reads_stdin finds --filename=-" e2e_reads_stdin kubectl apply --filename=-
-# not takes a command and succeeds when it fails
-not() { ! "$@"; }
+# not takes a command and succeeds when it fails, as sh_not
+not() { sh_not "$@"; }
 expect "e2e_reads_stdin skips a file" not e2e_reads_stdin kubectl apply -f x.yaml
 
 # a pinned input whose download meets a GitHub 503 is fetched again until it lands, and a 404 fails at once with nothing left behind
@@ -302,7 +306,11 @@ expect "a hung cloud call is cut by its deadline and fails" cut_within e2e_deadl
 expect "a quick cloud call passes through its deadline with its answer" test "$(PATH="$scratch/bin:$PATH" e2e_deadline quickcloud)" = answered
 deadline_status() { local rc=0; e2e_deadline false || rc=$?; ((rc == 1)); }
 expect "a cloud call's own failure keeps its status" deadline_status
-no_timeout() { ! PATH=/nonexistent "$BASH" -c 'source "$1"; e2e_deadline true' _ "$here/e2e-lib.sh" 2>/dev/null; }
+no_timeout() {
+  local out
+  out=$(PATH=/nonexistent "$BASH" -c 'source "$1"; e2e_deadline true' _ "$here/e2e-lib.sh" 2>&1) && return 1
+  grep -q "neither timeout nor gtimeout is installed" <<<"$out"
+}
 expect "without timeout or gtimeout a cloud call fails, never runs without a deadline" no_timeout
 # fx_aws, the fixture sweep's aws, runs under the deadline
 fx_aws_cut() {
@@ -437,7 +445,7 @@ expect "cluster status never says NONE for a stack it couldnt read" grep -q "^st
 expect "cluster down passes when the stack doesnt exist" cluster missing down
 down_unread() { ! cluster fail down && grep -q "may be left and billing" "$scratch/cluster.out"; }
 expect "cluster down fails when the stack cant be read, and says what may be left" down_unread
-up_unread() { ! cluster fail up && ! grep -qE "put-parameter|deploy" "$scratch/aws.log"; }
+up_unread() { ! cluster fail up && grep -q "couldn't read the stack shop" "$scratch/cluster.out" && ! grep -qE "put-parameter|deploy" "$scratch/aws.log"; }
 expect "cluster up creates nothing when the stack cant be read" up_unread
 down_failed_restore() { ! cluster DELETE_FAILED down && grep -q "Values=shop-restore" "$scratch/aws.log"; }
 expect "cluster down fails on a stack left DELETE_FAILED, and still deletes the restore cluster's volumes" down_failed_restore
@@ -453,6 +461,8 @@ take() {
   if grep -q "^$2() {.*}\$" "$here/$1"; then prog="/^$2() {.*}\$/p"; else prog="/^$2() {/,/^}/p"; fi
   src=$(sed -n "$prog" "$here/$1")
   eval "$src"
+  # checking if the function came out of the script, if not every case on it would pass or fail for the wrong reason, so the test stops
+  declare -F "$2" >/dev/null || { say "FAILED: take found no function $2 in $1"; exit 1; }
 }
 take aks.sh az_gone
 take aks.sh cluster_busy
@@ -470,9 +480,28 @@ expect "a resource Azure says doesnt exist is gone" az_gone shop-id
 ERR="ERROR: (SubscriptionNotFound) The subscription 'shop' could not be found."
 expect "a subscription az cant find isnt a resource gone" sh_not az_gone shop-id
 expect "a cluster that cant be read counts as busy" cluster_busy
+az() { echo Succeeded; }
+expect "a cluster that settled isnt busy" sh_not cluster_busy
+az() { echo "$ERR" >&2; return 1; }
 ERR="ERROR: (gcloud.container.clusters.describe) There was a problem refreshing your auth tokens, the config of shop-404 was not loaded"
 expect "a cluster whose name holds 404 isnt gone on another error" sh_not cluster_gone
 expect "operations that cant be listed arent quiet" sh_not cluster_quiet
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/shop/zones/us-central1-a/clusters/shop-404."
+expect "a cluster GKE says isnt in its project and zone is gone" cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/shop/locations/us-central1-a/clusters/shop-404. Could not find [shop-404] in [us-central1-a]."
+expect "and GKE's locations form of it too" cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/shop/zones/us-east1-b/clusters/shop-404."
+expect "a cluster not found in another zone isnt gone" sh_not cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/acme/zones/us-central1-a/clusters/shop-404."
+expect "a cluster not found in another project isnt gone" sh_not cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/shop/zones/us-central1-a/clusters/shop-4040."
+expect "another cluster not found isnt this one gone" sh_not cluster_gone
+ERR="ERROR: (gcloud.container.clusters.describe) NOT_FOUND: Requested entity was not found."
+expect "a not found that doesnt name the cluster isnt gone" sh_not cluster_gone
+gcloud() { :; }
+expect "no running operation is quiet" cluster_quiet
+gcloud() { echo operation-1; }
+expect "a running operation isnt quiet" sh_not cluster_quiet
 unset -f az gcloud take
 unset E2E_CLI_DEADLINE
 
@@ -501,6 +530,22 @@ agent_gone() (
 expect "agent down passes when its namespaces are gone" agent_gone ""
 expect "agent down fails when its namespaces cant be read" sh_not agent_gone fail
 expect "agent down fails when a namespace is left" sh_not agent_gone namespace/setdrift-agent
+# agent_cleanup, its Artifact Registry repository gone only when a list that works leaves it out, FAKE_REPOS what the list prints or fail
+repo_gone() (
+  # shellcheck source=agent.sh
+  source "$here/agent.sh"
+  agent_repo=setdrift-e2e-agent-1 project=shop zone=us-central1-a
+  agent_pf_stop() { :; }
+  gcloud() {
+    [[ "$1 $2 $3" == "artifacts repositories list" ]] || return 0
+    [[ $FAKE_REPOS != fail ]] || { echo "ERROR: (gcloud.artifacts.repositories.list) UNAVAILABLE: try later" >&2; return 1; }
+    [[ -z $FAKE_REPOS ]] || printf '%s\n' "$FAKE_REPOS"
+  }
+  E2E_CLI_DEADLINE=1 FAKE_REPOS=$1 agent_cleanup >/dev/null 2>&1
+)
+expect "the agent's repository is gone when the list leaves it out" repo_gone projects/shop/locations/us-central1/repositories/setdrift-e2e-agent-10
+expect "the agent's repository isnt gone when the list names it" sh_not repo_gone projects/shop/locations/us-central1/repositories/setdrift-e2e-agent-1
+expect "the agent's repository isnt gone when the list fails" sh_not repo_gone fail
 # matrix_reset, its wait for the namespaces to go, on a clock that moves 5 minutes a read
 reset_done() (
   # shellcheck source=matrix-steps.sh

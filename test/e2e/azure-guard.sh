@@ -163,16 +163,22 @@ guard_aks_op() {
 #   probe         a health probe, its port, protocol and path
 #   nsg-rule      a rule of a network security group, its priority, direction, access, protocol, ports and prefixes
 # ids are compared in lower case, since Azure gives them in either
+# a resource's tags are compared but for the keys AKS itself stamps, those starting with a prefix of azure_managed_tag_prefixes, which AKS adds
+# to what was there before, like aks-managed-cluster-name on the fixture's node NSG, and which name no Service, every other key is compared,
+# k8s-azure-* and kubernetes.io-* included, since those can name a Service or claim of the run
+azure_managed_tag_prefixes="aks-managed-"
 
 # azure_inventory takes the json of az resource list, az network lb list and az network nsg list of one group, and prints its inventory, sorted
 azure_inventory() {
   local res=$1 lbs=$2 nsgs=$3
-  jq -cn --argjson res "$res" --argjson lbs "$lbs" --argjson nsgs "$nsgs" '
+  jq -cn --argjson res "$res" --argjson lbs "$lbs" --argjson nsgs "$nsgs" --arg managed "$azure_managed_tag_prefixes" '
     def l: if type == "string" then ascii_downcase else . end;
+    ($managed | split(" ") | map(select(. != ""))) as $mp |
+    def own_tags: (. // {}) | with_entries(select(.key as $k | any($mp[]; . as $p | $k | startswith($p)) | not));
     def ref: if . == null then null else (.id // null | l) end;
     def arr($a; $b): ([$a // empty] + ($b // []) | map(tostring) | sort);
     ($res[] | {key: "resource|\(.id | l)", kind: "resource", id: (.id | l), name: .name,
-      props: {type: (.type | l), sku: (.sku // null | if type == "object" then del(.capacity) else . end), tags: (.tags // {})}}),
+      props: {type: (.type | l), sku: (.sku // null | if type == "object" then del(.capacity) else . end), tags: (.tags | own_tags)}}),
     ($lbs[] | (.id | l) as $lb |
       ((.frontendIPConfigurations // [])[] | {key: "frontend-ip|\($lb)|\(.name)", kind: "frontend-ip", id: $lb, name: .name,
         props: {publicIp: (.publicIPAddress | ref), privateIp: (.privateIPAddress // null), subnet: (.subnet | ref)}}),

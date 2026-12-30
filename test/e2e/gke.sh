@@ -75,11 +75,11 @@ cluster_quiet() {
   ops=$(cluster_ops) || return 1
   [[ -z $ops ]]
 }
-# cluster_gone succeeds when GKE says the cluster of the run doesnt exist, a failed read isnt gone
+# cluster_gone succeeds when GKE says the cluster of the run doesnt exist, in its own project and zone, a failed read isnt gone
 cluster_gone() {
   local err
   err=$(gcloud container clusters describe "$name" --project "$project" --zone "$zone" --format='value(name)' 2>&1 >/dev/null) && return 1
-  grep -qE "$e2e_gcp_gone" <<<"$err"
+  grep -qE "$(e2e_gcp_gone_of "$project" "$zone" "clusters/$name")" <<<"$err"
 }
 # disk_label is the cluster-id-gke-io label GKE puts on the disks the cluster's claims make, the base32 of the cluster's id, set after create
 disk_label=""
@@ -88,11 +88,11 @@ run_disks() {
   [[ -n $disk_label ]] || return 0
   e2e_read '' gcloud compute disks list --project "$project" --filter="zone:$zone AND labels.cluster-id-gke-io=$disk_label" --format='value(name)'
 }
-# disk_gone takes a disk and succeeds when GKE says it doesnt exist
+# disk_gone takes a disk and succeeds when GKE says it doesnt exist, in the run's project and zone
 disk_gone() {
   local err
   err=$(gcloud compute disks describe "$1" --project "$project" --zone "$zone" --format='value(name)' 2>&1 >/dev/null) && return 1
-  grep -qE "$e2e_gcp_gone" <<<"$err"
+  grep -qE "$(e2e_gcp_gone_of "$project" "$zone" "disks/$1")" <<<"$err"
 }
 # diag_cloud prints the GKE view of the cluster and its operations, for diag_dump
 diag_cloud() {
@@ -124,7 +124,11 @@ cleanup() {
     e2e_snapshot
     # the disks the claims made, named while the cluster can still say which, for the sweep after the delete
     disks=$(kubectl --context "$context" --request-timeout=20s get pv -o jsonpath='{range .items[*]}{.spec.csi.volumeHandle}{"\n"}{end}' 2>/dev/null | sed -n 's#^projects/[^/]*/zones/[^/]*/disks/##p' || true)
+    e2e_drain_skipped=""
     [[ -n ${e2e_ready_at:-} ]] && e2e_drain "$context"
+    # checking if the drain couldnt reach the cluster and the disks' label isnt known, if so the sweep below cant find the claims' disks, so the run fails
+    [[ -z $e2e_drain_skipped || -n $disk_label ]] ||
+      left="$left"$'\n'"the claims' disks of $name, it wasn't drained and its cluster-id-gke-io label isn't known"
     say "deleting cluster $name"
     # waiting out an operation still running on it, like a create cut short or a repair, since GKE refuses a delete meanwhile
     e2e_wait_until 900 "the cluster's running operations ending" cluster_quiet || say "an operation still runs on $name, deleting anyway"

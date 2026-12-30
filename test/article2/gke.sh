@@ -138,7 +138,7 @@ autoscaler_setup() {
 # cleanup_cloud deletes the Gateway and the cluster, the claim disks, the NAT and router, and the grant of the identity test
 # it then checks for each and warns with the command to delete what is left
 cleanup_cloud() {
-  local disks labeled="" out what failed=0 rc
+  local disks labeled="" out what kind failed=0 rc
   # the Gateway goes first so its controller deletes the load balancer, which would outlive the cluster
   x kubectl --context "$context" -n a2-gateway delete gateway web --ignore-not-found --wait --timeout=5m
   disks=$(xo disks kubectl --context "$context" get pv -o 'jsonpath={range .items[*]}{.spec.csi.volumeHandle}{"\n"}{end}' 2>/dev/null || true)
@@ -163,9 +163,10 @@ cleanup_cloud() {
   [[ $apply == 1 ]] || return 0
   for what in "container clusters:$name" "compute routers:$router"; do
     rc=0
-    # the two words of the kind are gcloud's command group
+    kind=${what%%:*}
+    # the two words of the kind are gcloud's command group, its last word and the name are the path a not found names, like routers/shop
     # shellcheck disable=SC2086
-    e2e_read "$e2e_gcp_gone" gcloud ${what%%:*} describe "${what#*:}" --project "$project" --region "$region" >/dev/null || rc=$?
+    e2e_read "$(e2e_gcp_gone_of "$project" "$region" "${kind##* }/${what#*:}")" gcloud ${what%%:*} describe "${what#*:}" --project "$project" --region "$region" >/dev/null || rc=$?
     case $rc in
       3) ;;
       0) say "WARNING: ${what#*:} still exists, delete it: gcloud ${what%%:*} delete ${what#*:} --region $region --project $project"; failed=1 ;;

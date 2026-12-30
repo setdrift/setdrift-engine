@@ -393,6 +393,22 @@ gt_case_end() {
   ((fails == 0))
 }
 
+# gt_export_scope takes a plan item and prints the scope its export takes, -n and the case's namespace, or nothing for the whole cluster
+# only a case that reads the cluster's own profile exports the whole cluster: a pr/ case, a components probe or an export file under cluster_profile/,
+# since a namespaced export holds none of kube-system's components, every other case keeps to its namespace, and an item it cant read fails
+gt_export_scope() {
+  local whole ns
+  whole=$(jq -r '((.case // "") | startswith("pr/")) or (.probe == "components") or ((.exportFile // "") | startswith("cluster_profile/"))' <<<"$1") || return 1
+  case $whole in
+    true) return 0 ;;
+    false)
+      ns=$(jq -r '.namespace // ""' <<<"$1")
+      [[ $ns =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || return 1
+      echo "-n $ns" ;;
+    *) return 1 ;;
+  esac
+}
+
 # gt_case_body takes a plan item and the case's folder, applies the source, probes, exports, translates each run, applies, probes and judges
 gt_case_body() {
   local item=$1 dir=$2 id cloud cluster ns manifest object probe tprobe after dl tdl args efile kc key run results
@@ -423,9 +439,14 @@ gt_case_body() {
   elif [[ $after != true ]]; then
     gt_probe "$cloud" "$probe" "$kc" "$ns" "$object" "$dl" "$dir/source.json" "$id" source "" "$manifest" || true
   fi
-  local exported=1
+  local exported=1 scope
   rm -rf "$dir/export"
-  if ! "$setdrift" export --kubeconfig "$kc" -n "$ns" -o "$dir/export" >"$dir/export.log" 2>&1; then
+  # the scope is one flag and its namespace, or nothing for the whole cluster, so its left unquoted
+  # shellcheck disable=SC2086
+  if ! scope=$(gt_export_scope "$item"); then
+    exported=0
+    gt_error_fact "$dir/source.json" "$id" source "" "$cloud" "$probe" "couldnt read the export scope of the plan item"
+  elif ! "$setdrift" export --kubeconfig "$kc" $scope -o "$dir/export" >"$dir/export.log" 2>&1; then
     exported=0
     gt_error_fact "$dir/source.json" "$id" source "" "$cloud" "$probe" "setdrift export failed, see $dir/export.log"
   elif [[ $after == true ]]; then

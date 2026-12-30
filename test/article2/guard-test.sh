@@ -114,6 +114,12 @@ teardown() {
     eval "$3"
   )
 }
+# fails takes a command and succeeds when it fails and says why with a WARNING or FAILED line, so a teardown that breaks any other way never passes
+fails() {
+  local out
+  out=$("$@" 2>&1) && return 1
+  grep -qE "==> (WARNING|FAILED): " <<<"$out"
+}
 # check takes a description and a command
 check() {
   local what=$1
@@ -121,13 +127,41 @@ check() {
   if "$@" >/dev/null 2>&1; then say "ok: $what"; else say "FAILED: $what"; fails=$((fails + 1)); fi
 }
 ERR='An error occurred (InternalFailure): try later'
+# stack_gone is a quiet test, so its negative case leans on the positive one below, with the same function
 check "an EKS stack that cant be read isnt gone" teardown eks standard '! stack_gone shop'
-check "an EKS stack that cant be read fails the stack retry" teardown eks standard '! stack_retry'
-check "an EKS teardown that cant list what is left fails" teardown eks standard '! cleanup_cloud'
+check "an EKS stack that cant be read fails the stack retry" fails teardown eks standard 'stack_retry'
+check "an EKS teardown that cant list what is left fails" fails teardown eks standard 'cleanup_cloud'
 ERR='An error occurred (ValidationError): Stack with id shop does not exist'
 check "a missing EKS stack is gone" teardown eks standard 'stack_gone shop && stack_retry'
 ERR='ERROR: (gcloud) UNAVAILABLE: try later'
-check "a GKE teardown that cant list what is left fails" teardown gke standard '! cleanup_cloud'
+check "a GKE teardown that cant list what is left fails" fails teardown gke standard 'cleanup_cloud'
+
+# gke_teardown takes the region GKE's not found errors name, and runs the GKE teardown with reads that work, the cluster and router gone and the lists empty
+# shellcheck disable=SC2034
+gke_teardown() {
+  (
+    source "$here/../e2e/e2e-lib.sh"
+    name=shop mode=standard config=shop context=shop work=$work apply=1
+    # shellcheck source=/dev/null
+    source "$here/gke.sh"
+    name=shop context=shop project=shop region=us-central1 router=shop-router gone_in=$1
+    export E2E_CLI_DEADLINE=1 E2E_RETRY_FIRST_PAUSE=1
+    x() { :; }
+    kubectl() { :; }
+    sleep() { :; }
+    gcloud() {
+      case "$1 $2 $3" in
+        "container clusters describe") echo "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/shop/locations/$gone_in/clusters/$4." >&2; return 1 ;;
+        "compute routers describe") printf '%s\n' "ERROR: (gcloud.compute.routers.describe) Could not fetch resource:" " - The resource 'projects/shop/regions/$gone_in/routers/$4' was not found" >&2; return 1 ;;
+        *" list") return 0 ;;
+        *) return 9 ;;
+      esac
+    }
+    cleanup_cloud
+  )
+}
+check "a GKE teardown that leaves nothing passes" gke_teardown us-central1
+check "a GKE cluster and router not found in another region arent gone" fails gke_teardown us-east1
 
 # the EKS teardown with reads that work, where what CloudFormation, AMP, CloudWatch and IAM still hold is set per case
 # STACK is the cluster stack's state, or missing, LEFT a stack and its state the stack list finds, WS the recorded workspace's state, or missing,
@@ -178,7 +212,7 @@ clean() {
   )
 }
 # leaks takes the settings of a teardown that leaves something, and succeeds when cleanup_cloud fails
-leaks() { ! clean "$@"; }
+leaks() { fails clean "$@"; }
 check "an EKS teardown that leaves nothing passes" clean
 check "an EKS cluster stack still DELETE_IN_PROGRESS fails the teardown" leaks STACK=DELETE_IN_PROGRESS
 check "an EKS stack the list finds DELETE_IN_PROGRESS fails the teardown" leaks LEFT=$'eksctl-shop-cluster\tDELETE_IN_PROGRESS'

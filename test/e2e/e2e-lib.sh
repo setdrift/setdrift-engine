@@ -42,8 +42,15 @@ e2e_transient_fetch='returned error: (5[0-9][0-9]|429|408)|curl: \((5|6|7|16|18|
 e2e_cfn_gone='Stack with id [^ ]+ does not exist'
 # shellcheck disable=SC2034
 e2e_az_gone='\((ResourceNotFound|ResourceGroupNotFound|ParentResourceNotFound|NotFound)\)|"code": ?"(ResourceNotFound|NotFound)"|Code: (ResourceNotFound|ResourceGroupNotFound|ParentResourceNotFound)'
-# shellcheck disable=SC2034
-e2e_gcp_gone='code=404|NOT_FOUND|Not found: projects/|The resource .* was not found'
+
+# e2e_gcp_gone_of takes a project, a zone or region and the rest of a resource's path, like clusters/shop, and prints the pattern of the error
+# that says that resource doesnt exist, GKE's "Not found: projects/..." or Compute's "The resource 'projects/...' was not found"
+# it names the resource's own project, location and name, so a not found of another zone, region or project, or any other error, is a failed read
+e2e_gcp_gone_of() {
+  local path
+  path=$(printf 'projects/%s/(zones|regions|locations)/%s/%s' "$1" "$2" "$3" | sed 's/\./\\./g')
+  printf "(Not found: |The resource ')%s([.' ]|\$)" "$path"
+}
 
 # the namespaces the fixtures make, which a fixture run renames sd-e2e-<run>-<name> so they are its own and easy to tell apart
 e2e_fixture_namespaces="sd-apps sd-ssa sd-imperative sd-flux sd-argo sd-helm sd-identity"
@@ -687,9 +694,18 @@ e2e_drained() {
 
 # e2e_drain takes a context and deletes the fixtures' namespaces and every LoadBalancer Service, then waits up to 5 minutes for their disks and load balancers to go
 # the cluster's own controllers delete those cloud resources while it still runs, which a cluster delete doesnt always do (GKE keeps claim disks)
+# its best effort and never fails, but when the API server doesnt answer it warns and sets e2e_drain_skipped, so the caller's cloud sweep is required
 e2e_drain() {
   local ctx=$1 ns svc
-  kubectl --context "$ctx" get --raw /readyz --request-timeout=10s >/dev/null 2>&1 || { say "the cluster doesnt answer, nothing to drain"; return 0; }
+  e2e_drain_skipped=""
+  # checking if the cluster answers, if not nothing is drained, which is said loudly, and the cloud sweep after the delete must find what it left
+  if ! kubectl --context "$ctx" get --raw /readyz --request-timeout=10s >/dev/null 2>&1; then
+    # read by the caller, whose cloud sweep it makes required
+    # shellcheck disable=SC2034
+    e2e_drain_skipped=1
+    say "WARNING: the API server of $ctx doesnt answer, so nothing was drained: the fixtures' namespaces, their claims' disks and the LoadBalancer Services' load balancers are left to the cloud sweep"
+    return 0
+  fi
   say "draining $ctx: the fixtures' namespaces, claims and load balancers"
   # clearing the finalizer the fixtures put on sd-apps/stuck on purpose, which would hold its namespace terminating
   kubectl --context "$ctx" --request-timeout=30s -n sd-apps patch configmap stuck --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true

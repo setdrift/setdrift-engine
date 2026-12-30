@@ -252,9 +252,11 @@ agent_cleanup() {
   [[ -n $agent_repo ]] || return 0
   say "deleting Artifact Registry repository $agent_repo"
   gcloud artifacts repositories delete "$agent_repo" --project "$project" --location "${zone%-*}" --quiet >/dev/null 2>&1 || true
-  # checking if the repository still exists, if so the run warns with the command to delete it
-  local rc=0
-  e2e_read "$e2e_gcp_gone" gcloud artifacts repositories describe "$agent_repo" --project "$project" --location "${zone%-*}" >/dev/null || rc=$?
+  # checking if the repository is still listed, if so the run warns with the command to delete it
+  # a list that works and leaves it out is gone, since Artifact Registry's not found doesnt name the repository, a list that fails isnt
+  local rc=0 repos
+  repos=$(e2e_read '' gcloud artifacts repositories list --project "$project" --location "${zone%-*}" --format='value(name)') || rc=1
+  if ((rc == 0)) && ! grep -qE "(^|/)$agent_repo\$" <<<"$repos"; then rc=3; fi
   case $rc in
     3) return 0 ;;
     0) say "WARNING: $agent_repo still exists, delete it: gcloud artifacts repositories delete $agent_repo --location ${zone%-*} --project $project" ;;

@@ -112,7 +112,13 @@ case "$1 $2 $3" in
       mkdir -p "$FAKE_TAKE_LOCK"
       [[ -z ${FAKE_LOCK_PID:-} ]] || echo "$FAKE_LOCK_PID" >"$FAKE_TAKE_LOCK/pid"
     fi
-    [[ $FAKE_GKE == missing ]] && { echo "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: sd-gcp-fixture-gke. NOT_FOUND" >&2; exit 1; }
+    # GKE's not found names the cluster's project, zone and name, FAKE_GKE=otherzone is one of another zone
+    if [[ $FAKE_GKE == missing || $FAKE_GKE == otherzone ]]; then
+      p=$(sed -n 's/.*--project \([^ ]*\).*/\1/p' <<<"$*") z=$(sed -n 's/.*--zone \([^ ]*\).*/\1/p' <<<"$*")
+      [[ $FAKE_GKE == missing ]] || z=us-east1-b
+      echo "ERROR: (gcloud.container.clusters.describe) ResponseError: code=404, message=Not found: projects/$p/zones/$z/clusters/$4." >&2
+      exit 1
+    fi
     case "$*" in *'value(id)'*) echo 0123abcd ;; *) printf '%s\n' "$FAKE_GKE" ;; esac ;;
   "container clusters resize") [[ $* == *"--num-nodes 0"* ]] && touch "$FAKE_LOG.zero"; true ;;
   "container clusters get-credentials") echo "apiVersion: v1" >"$KUBECONFIG" ;;
@@ -230,18 +236,28 @@ check() {
 
 t=$here/testclusters.sh
 : >"$FAKE_LOG"
+# refused takes the message a refusal says and a command, and succeeds when the command fails saying it, so a script that breaks some other way never passes
+refused() {
+  local said=$1 out
+  shift
+  out=$("$@" 2>&1) && return 1
+  grep -q -- "$said" <<<"$out" || { printf '    said instead: %s\n' "$out" | head -3; return 1; }
+}
+export -f refused
 check "another group is refused before any az call" \
-  bash -c '! TESTCLUSTERS_RESOURCE_GROUP=setdrift-platform-rg "$0" status 2>/dev/null && [[ ! -s $FAKE_LOG ]]' "$t"
-check "another cloud is refused" bash -c '! "$0" up oci fixture 2>/dev/null' "$t"
+  bash -c 'TESTCLUSTERS_RESOURCE_GROUP=setdrift-platform-rg refused "REFUSED: this script works only in" "$0" status && [[ ! -s $FAKE_LOG ]]' "$t"
+check "another cloud is refused" refused "the cloud is azure, aws or gcp, not oci" "$t" up oci fixture
 check "std and auto are refused on aws and gcp" \
-  bash -c '! "$0" up aws std 2>/dev/null && ! "$0" up aws auto 2>/dev/null && ! TESTCLUSTERS_GCP_PROJECT=acme-shop-test "$0" up gcp auto 2>/dev/null' "$t"
+  bash -c 'refused "aws has only fixture here" "$0" up aws std && refused "aws has only fixture here" "$0" up aws auto &&
+    TESTCLUSTERS_GCP_PROJECT=acme-shop-test refused "gcp has only fixture here" "$0" up gcp auto' "$t"
 reset
 check "gcp needs FIXTURE_GCP_PROJECT or TESTCLUSTERS_GCP_PROJECT, and GCP_PROJECT_ID doesnt stand in for it" \
-  bash -c '! TESTCLUSTERS_GCP_PROJECT= GCP_PROJECT_ID=acme-shop-test "$0" up gcp fixture 2>/dev/null && [[ ! -s $FAKE_LOG ]]' "$t"
+  bash -c 'TESTCLUSTERS_GCP_PROJECT= GCP_PROJECT_ID=acme-shop-test refused "set FIXTURE_GCP_PROJECT" "$0" up gcp fixture && [[ ! -s $FAKE_LOG ]]' "$t"
 check "gcp refuses a malformed project id before any call" \
-  bash -c '! TESTCLUSTERS_GCP_PROJECT="acme-shop --project=other" "$0" up gcp fixture 2>/dev/null && [[ ! -s $FAKE_LOG ]]' "$t"
+  bash -c 'TESTCLUSTERS_GCP_PROJECT="acme-shop --project=other" refused "is not a GCP project id" "$0" up gcp fixture && [[ ! -s $FAKE_LOG ]]' "$t"
 check "a malformed fixture name is refused before any call" \
-  bash -c '! FIXTURE_AWS_CLUSTER="shop --name other" "$0" up aws fixture 2>/dev/null && ! FIXTURE_AWS_NODEGROUP="a b" "$0" down aws fixture 2>/dev/null && [[ ! -s $FAKE_LOG ]]' "$t"
+  bash -c 'FIXTURE_AWS_CLUSTER="shop --name other" refused "is not a cluster name" "$0" up aws fixture &&
+    FIXTURE_AWS_NODEGROUP="a b" refused "is not a node group or pool name" "$0" down aws fixture && [[ ! -s $FAKE_LOG ]]' "$t"
 reset
 check "another Azure fixture cluster or group is refused before any call" \
   bash -c '! FIXTURE_AZURE_CLUSTER=platform "$0" up azure fixture 2>/dev/null && ! FIXTURE_AZURE_RESOURCE_GROUP=setdrift-platform-rg "$0" empty azure fixture 2>/dev/null && [[ ! -s $FAKE_LOG ]]' "$t"
@@ -354,7 +370,7 @@ echo '{"groups": ["sg-node"], "rules": [{"id": "sgr-1", "group": "sg-node", "ref
 check "empty on the aws fixture deletes only what run 0101abcd made" \
   bash -c 'E2E_FIXTURE_RUN=0101abcd FAKE_AWS=$(printf "ACTIVE\t3") FAKE_NODES=3 "$0" empty aws fixture 2>/dev/null && run_gone && kept_all' "$t"
 reset
-check "empty refuses an aws fixture at 0 nodes" bash -c '! E2E_FIXTURE_RUN=0101abcd FAKE_AWS=$(printf "ACTIVE\t0") "$0" empty aws fixture 2>/dev/null' "$t"
+check "empty refuses an aws fixture at 0 nodes" bash -c 'E2E_FIXTURE_RUN=0101abcd FAKE_AWS=$(printf "ACTIVE\t0") refused "isn.t running, up it first" "$0" empty aws fixture' "$t"
 reset
 check "down scales the aws node group to 0 and waits for its nodes" \
   bash -c 'FAKE_AWS=$(printf "ACTIVE\t3") FAKE_NODES=3 "$0" down aws fixture 2>/dev/null &&
@@ -368,6 +384,10 @@ export TESTCLUSTERS_GCP_PROJECT=sd-gcp-fixture-stub
 reset
 check "up on a missing gcp fixture fails clearly and resizes nothing" \
   bash -c '! FAKE_GKE=missing "$0" up gcp fixture 2>"$FAKE_LOG.err" && grep -q "doesn.t exist on gcp yet" "$FAKE_LOG.err" && ! grep -q "clusters resize" "$FAKE_LOG"' "$t"
+reset
+check "a gcp fixture not found in another zone isnt missing, up fails on the read and resizes nothing" \
+  bash -c '! FAKE_GKE=otherzone "$0" up gcp fixture 2>"$FAKE_LOG.err" && grep -q "zones/us-east1-b/clusters/sd-gcp-fixture-gke" "$FAKE_LOG.err" &&
+    ! grep -q "doesn.t exist" "$FAKE_LOG.err" && ! grep -q "clusters resize" "$FAKE_LOG"' "$t"
 reset
 check "up resizes the gcp pool to 3 and names the context for the cluster" \
   bash -c 'FAKE_GKE=RUNNING FAKE_NODES=3 "$0" up gcp fixture 2>/dev/null &&
@@ -422,7 +442,7 @@ reset
 rm -f "$stamps/aws-fixture.up"
 check "backstop downs an idle fixture up for a time not known" \
   bash -c 'out=$("$0" backstop --dry-run aws 2>&1) && grep -q "aws fixture: up for a time not known with no test running, would down it" <<<"$out" && ! grep -q "gcp fixture" <<<"$out"' "$t"
-check "backstop refuses an idle time that isnt minutes" bash -c '! TESTCLUSTERS_IDLE_MINUTES=1h "$0" backstop --dry-run 2>/dev/null' "$t"
+check "backstop refuses an idle time that isnt minutes" bash -c 'TESTCLUSTERS_IDLE_MINUTES=1h refused "it must be a whole number of minutes" "$0" backstop --dry-run' "$t"
 reset
 check "a cloud whose login fails reads unknown, and the backstop leaves it alone, downs the others and fails" \
   bash -c 'printf "#!/usr/bin/env bash\necho \"An error occurred (ExpiredToken)\" >&2; exit 255\n" >"$FAKE_DIR/aws" && chmod +x "$FAKE_DIR/aws" &&

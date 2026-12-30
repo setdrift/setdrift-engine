@@ -182,13 +182,16 @@ kubectl() {
 fails=0
 # guard_fn is the guard the cases call, guard_delete first, then guard_gt_delete
 guard_fn=guard_delete
-# refused takes a description and a guard call, and checks the guard refused it and deleted nothing
+# refused takes a description and a guard call, and checks the guard refused it, saying REFUSED, and deleted nothing, so a guard that fails any other way never passes
 refused() {
-  local what=$1 before
+  local what=$1 before err
   shift
   before=$(wc -l <"$log")
-  if ("$guard_fn" "$@") 2>/dev/null; then
+  if err=$( ("$guard_fn" "$@") 2>&1 >/dev/null); then
     say "FAILED: $what was allowed"
+    fails=$((fails + 1))
+  elif ! grep -q "REFUSED: " <<<"$err"; then
+    say "FAILED: $what failed without the guard refusing it: $(head -1 <<<"$err")"
     fails=$((fails + 1))
   elif [[ $(wc -l <"$log") != "$before" ]]; then
     say "FAILED: $what was refused but still deleted"
@@ -669,13 +672,39 @@ else
   say "ok: the run's guard log holds every delete, update and refusal"
 fi
 
+# the inventory compares every tag of a resource but the aks-managed- keys AKS stamps itself, as it did on the fixture's node NSG
+# inv takes a tags object and prints the inventory of one NSG with those tags
+inv() { azure_inventory "[{\"id\": \"$fx/Microsoft.Network/networkSecurityGroups/aks-agentpool-nsg\", \"name\": \"aks-agentpool-nsg\", \"type\": \"Microsoft.Network/networkSecurityGroups\", \"tags\": $1}]" '[]' '[]'; }
+inv_start=$(mktemp)
+inv '{"k8s-azure-service": "shop/front"}' >"$inv_start"
+# same takes a tags object and succeeds when the inventory with those tags matches the start, failing when the diff cant be made
+same() { local d; d=$(azure_inventory_diff "$inv_start" "$(inv "$1")") || return 2; [[ -z $d ]]; }
+# differs is the opposite of same, and fails too when the diff cant be made
+differs() { local d; d=$(azure_inventory_diff "$inv_start" "$(inv "$1")") || return 2; [[ $d == "changed resource|"* ]]; }
+tag_case() {
+  if "$2" "$3"; then say "ok: $1"; else say "FAILED: $1"; fails=$((fails + 1)); fi
+}
+tag_case "the start inventory matches itself" same '{"k8s-azure-service": "shop/front"}'
+tag_case "the tags AKS stamps on the fixture's NSG arent a change" same \
+  '{"k8s-azure-service": "shop/front", "aks-managed-cluster-name": "setdrift-fixture", "aks-managed-cluster-rg": "setdrift-fixtures-rg"}'
+tag_case "a Service's k8s-azure- tag that changed is a change" differs '{"k8s-azure-service": "sd-e2e-0101abcd-apps/web"}'
+tag_case "a k8s-azure- tag that went is a change" differs '{}'
+tag_case "a new tag that isnt AKS's own is a change, even one that looks like it" differs '{"k8s-azure-service": "shop/front", "aks-managedx": "1"}'
+tag_case "a kubernetes.io- tag added is a change" differs '{"k8s-azure-service": "shop/front", "kubernetes.io-created-for-pvc-namespace": "sd-e2e-0101abcd-apps"}'
+rm -f "$inv_start"
+
 say "deletes the stand-in az logged, none of them made:"
 sed 's/^/    az /' "$log" >&2
-# a subscription az cant find isnt a resource gone, so the delete guard refuses
+# a subscription az cant find isnt a resource gone, so the delete guard refuses, saying so, and a resource Azure says isnt there is gone
 if (
   az() { echo "ERROR: (SubscriptionNotFound) The subscription could not be found." >&2; return 1; }
-  ! guard_owned "$mi/shop" >/dev/null 2>&1
+  err=$(guard_owned "$mi/shop" 2>&1 >/dev/null) && exit 1
+  grep -q "could not read the tags of" <<<"$err"
 ); then say "ok: a failed read isnt a resource gone"; else say "FAILED: a failed read isnt a resource gone"; fails=$((fails + 1)); fi
+if (
+  az() { echo "ERROR: (ResourceNotFound) The Resource was not found." >&2; return 3; }
+  [[ $(guard_owned "$mi/shop" 2>/dev/null) == gone ]]
+); then say "ok: a resource Azure says isnt there is gone"; else say "FAILED: a resource Azure says isnt there is gone"; fails=$((fails + 1)); fi
 
 [[ $fails == 0 ]] || { say "$fails cases failed"; exit 1; }
 say "all cases passed"
