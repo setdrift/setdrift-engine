@@ -57,12 +57,16 @@ func TestScrubKeyShapes(t *testing.T) {
 	if judged < 400 {
 		t.Fatalf("only %d keys judged secret, the test shows little", judged)
 	}
-	// the words that only look like keys, an object's name holding a UID and its namespace, a path and keys of plain names, are kept
+	// the words that only look like keys, an object's name holding a UID and its namespace, and keys of plain names, are kept
 	uid := "0f8e2c4a-1b3d-4e5f-8a9b-0c1d2e3f4a5b"
-	for _, w := range []string{"pvc-" + uid, "shop/pvc-" + uid, "app.kubernetes.io/name", "kubernetes.io/hostname", "./out/prod/" + uid} {
+	for _, w := range []string{"pvc-" + uid, "shop/pvc-" + uid, "app.kubernetes.io/name", "kubernetes.io/hostname"} {
 		if got := Scrub(fmt.Errorf("reading %s: %w", w, inner)); !strings.Contains(got, w) {
 			t.Errorf("Scrub took %q out, %q", w, got)
 		}
+	}
+	// a bare UUID in a path is hidden, as every judge of a key hides one, Scrub no longer skips a word for the UUID it holds
+	if got := Scrub(fmt.Errorf("reading ./out/prod/%s: %w", uid, inner)); strings.Contains(got, uid) {
+		t.Errorf("Scrub kept the UUID, %q", got)
 	}
 }
 

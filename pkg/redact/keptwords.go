@@ -1,5 +1,5 @@
 // makes the words Scrub keeps around an error safe, the words SetDrift's own errors put around what they wrap, which can quote a value the code was given
-// its Message, then the shapes a credential has in such words that Message, made for text an API server sent, leaves: a long hex or random token on its own, a URL's query with no scheme before it, userinfo with no scheme, and a password after a space
+// its Message, then the shapes a credential has in such words that Message, made for text an API server sent, leaves: a word that holds a token, judged as a key is, a URL's query with no scheme before it, userinfo with no scheme, and a password after a space
 
 package redact
 
@@ -19,8 +19,6 @@ var (
 	digestHost = regexp.MustCompile(`(?i)^sha(?:1|224|256|384|512)$`)
 	// spacedPassword is a password's key with its value after a space, password hunter2, the group is the key with the space
 	spacedPassword = regexp.MustCompile(`(?i)(\b(?:passw(?:or)?d|passphrase|pwd)\s+)(\S+)`)
-	// digest is a hash with its algorithm in front, like sha256:<hex> or an image's @sha256:<hex>, which is public, never a credential
-	digest = regexp.MustCompile(`(?i)(?:^|[@:/=])sha(?:1|224|256|384|512)[:-][0-9a-f]+$`)
 )
 
 // passwordWords are the words after password that are SetDrift's own wording, never its value, like password is wrong or password for the user
@@ -36,8 +34,11 @@ var passwordWords = map[string]bool{
 // invoking everyEncoding, so a key or a signature written with escapes is found too, its defined in unescape.go
 func keptWords(s string) string { return everyEncoding(s, keptPlain) }
 
-// keptPlain is keptWords of words as they are written
-func keptPlain(s string) string {
+// keptPlain is keptWords of words as they are written, the shapes of a value first, then each word judged as a key is
+func keptPlain(s string) string { return keptKeyWords(keptShapes(s)) }
+
+// keptShapes is the first half of keptPlain, the shapes a value has in such words, Message's assignments, a query, a signature, userinfo and a password after a space
+func keptShapes(s string) string {
 	// Message first, as it takes the rest of a line after a key, so no shape below can take the key away from it
 	s = message(s, 2)
 	// invoking cutQueries for a query after a path or a host, its defined below
@@ -59,70 +60,59 @@ func keptPlain(s string) string {
 		}
 		return g[1] + Placeholder
 	})
-	// going through each word for a long hex or random token on its own, which Message keeps when no key is in front
+	return s
+}
+
+// keptKeyWords is the second half of keptPlain, each word, a token on its own, which Message keeps when no key is in front, judged as every key is (scrubWord below)
+func keptKeyWords(s string) string {
+	budget := newLabelBudget()
 	return credentialWord.ReplaceAllStringFunc(s, func(w string) string {
 		bare := strings.Trim(w, `"',;:()[]{}.`)
-		if bare == "" || bare == Placeholder || digest.MatchString(bare) {
+		if bare == "" {
 			return w
 		}
 		// the punctuation around the word is kept, so a token never glues to what follows
+		// the word with its punctuation is judged too, as a key judge reads a key whole, like the dot of .0001120789+ABCXYZab that makes it long enough to judge
 		i := strings.Index(w, bare)
-		if longRun.MatchString(bare) {
+		if bare != w && bare != Placeholder && !strings.Contains(w, Placeholder) && len(budget.secretSpans(w)) > 0 {
 			return w[:i] + Placeholder + w[i+len(bare):]
 		}
-		// invoking keyParts for a key with a domain, judged as KeyHider judges it rather than as a token, its defined below
-		if k, ok := keyParts(bare); ok {
-			return w[:i] + k + w[i+len(bare):]
-		}
-		// invoking slashedToken for a token that holds slashes, which randomLooking would judge a path a slash at a time, its defined below
-		if randomLooking(bare) || slashedToken(bare) {
-			return w[:i] + Placeholder + w[i+len(bare):]
-		}
-		return w
+		return w[:i] + scrubWord(budget, bare) + w[i+len(bare):]
 	})
 }
 
-// stdBase64Word matches a word of standard base64, letters, digits, + and / with = after, like an AWS secret access key, which can start with a slash as a path does
-var stdBase64Word = regexp.MustCompile(`^[A-Za-z0-9+/]+=*$`)
-
-// slashedToken tells if a word with slashes in it is one random token, judged whole as KeyHider judges a key, rather than a path judged a slash at a time,
-// so /Tp2p8LQHstCptgQe6/OU/OgledaVxheB7Ab/hII is hidden while /var/lib/kubelet, whose parts are words, is kept, invoking random, its defined in entropy.go
-func slashedToken(w string) bool {
-	return strings.Contains(w, "/") && stdBase64Word.MatchString(w) && random(strings.TrimRight(w, "="))
-}
-
-// keyDomain is the shape of a key's domain, a DNS name with a dot in it
-var keyDomain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
-
-// keyWord is the rest of a key after its domain, the letters, digits and marks a key's name, a path of names or a secret in base64 holds
-var keyWord = regexp.MustCompile(`^[A-Za-z0-9._/+=-]+$`)
-
-// keyParts takes a word and, when its a key with a domain, like acme.com/<name> or acme.com/<path>, gives it back with its domain or the rest as Placeholder where it holds a range that looks like a secret,
-// judged as KeyHider judges a key (keySpans in label.go), and true, or the word and false when its no such key
-// its the second line behind KeyHider, a command hides the keys it read in its error, this catches such a key in an error no KeyHider saw
-// a word with no domain is left to the other checks, so an object's name, like pvc-<uuid>, or a namespace and name, like shop/pvc-<uuid>, is kept,
-// and so is a volume's id under a domain, like disk.csi.azure.com/pvc-<uuid>, and a key whose domain and name only look random read as one, like vpc.amazonaws.com/PrivateIPv4Address
-// the rest after the domain is hidden whole, so no piece of a secret that holds slashes is shown
-func keyParts(w string) (string, bool) {
-	// invoking domainCut for the slash after the domain, its defined in label.go
+// scrubWord takes one word of the words Scrub keeps and gives it back with Placeholder where it holds a range that looks like a secret, judged as KeyHider, Labeler and Scan judge a key (keySpans in label.go)
+// so a word is never split at its slashes, nor skipped for the UUID or the volume's id it holds, like subscriptions/<uuid>/<key> or pvc-<uuid>/<key>, and a digest is kept only when its provably one (digestSpans in label.go)
+// a word with a domain, like acme.com/<name>, keeps its domain or its name when only the other holds a range, any other word is hidden whole, so no piece of a secret that holds slashes is shown
+// a word already holding Placeholder is judged by the pieces either side of it, and hidden whole when one holds a range
+func scrubWord(b *labelBudget, w string) string {
+	if w == Placeholder {
+		return w
+	}
+	if strings.Contains(w, Placeholder) {
+		// going through the pieces around each placeholder
+		for _, p := range strings.Split(w, Placeholder) {
+			if len(b.secretSpans(p)) > 0 {
+				return Placeholder
+			}
+		}
+		return w
+	}
+	// invoking secretSpans for the ranges that look like a secret, its defined in label.go, a word too long to judge is one range whole
+	spans := b.secretSpans(w)
+	if len(spans) == 0 {
+		return w
+	}
+	// invoking domainCut for the slash after the domain, its defined in label.go, the side of the slash each range is on is hidden
 	cut := domainCut(w)
-	if cut < 0 || !keyWord.MatchString(w[cut+1:]) || strings.Contains(w, Placeholder) {
-		return w, false
+	if cut < 0 {
+		return Placeholder
 	}
 	domain, name := w[:cut], w[cut+1:]
-	// checking if the key looks like a secret, as KeyHider judges it, if not its kept
-	if !secretKey(w) {
-		return w, true
-	}
 	hideDomain, hideName := false, false
-	// invoking keySpans for the ranges that look like a secret, its defined in label.go, the side of the slash each is on is hidden
-	for _, r := range keySpans(w) {
+	for _, r := range spans {
 		hideDomain = hideDomain || r[0] < cut
 		hideName = hideName || r[1] > cut
-	}
-	// checking if no range is found, the key was too long to judge, so its hidden whole
-	if !hideDomain && !hideName {
-		return Placeholder, true
 	}
 	if hideDomain {
 		domain = Placeholder
@@ -130,7 +120,7 @@ func keyParts(w string) (string, bool) {
 	if hideName {
 		name = Placeholder
 	}
-	return domain + "/" + name, true
+	return domain + "/" + name
 }
 
 // cutQueries takes words and gives them back with each query after a path or a host with no scheme left out, like /blob?sv=2020&sig=x, the punctuation after it kept

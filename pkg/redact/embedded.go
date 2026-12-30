@@ -288,9 +288,8 @@ func keyHits(root any, labels *Labeler) []Hit {
 				if path != "" {
 					p = path + "." + k
 				}
-				// invoking secretLabel to check if the key looks like a secret, its defined in label.go
-				// a key of words run together, like previousSnapshotSha256, a snapshot's own field, is a name
-				if labels.judging().secretLabel(k) && !wordsKey.MatchString(k) {
+				// invoking secretLabel to check if the key looks like a secret, its defined in label.go, a key of words run together is a name there (keySpans)
+				if labels.judging().secretLabel(k) {
 					hits = append(hits, Hit{Path: labels.PathIn(root, p), Why: "a key that looks like a credential"})
 				}
 				each(n[k], p)

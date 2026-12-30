@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -87,7 +88,8 @@ var parityJudges = map[string]func(k string) (shown string, flagged bool){
 		return strings.Join(shown, " "), len(hits) > 0
 	},
 	"Scrub": func(k string) (string, bool) {
-		s := Scrub(fmt.Errorf("reading %s: %w", k, errors.New("boom")))
+		// the key is a word on its own, with a space either side, so Scrub judges the same word the others do
+		s := Scrub(fmt.Errorf("reading %s for shop: %w", k, errors.New("boom")))
 		return s, !strings.Contains(s, k)
 	},
 }
@@ -109,38 +111,40 @@ func TestKeyJudgesAgree(t *testing.T) {
 	}
 }
 
-// check that random AWS secret access keys, 40 characters of base64 with its + and /, bare and under a domain, are judged alike by every judge and never shown by one that flags them
+// check that random AWS secret access keys and base64url tokens, 40 characters with their + and / or - and _, in every wrapper the differential corpus has, are hidden by every judge and never shown by one
+// a key with no digit is judged too, one in a thousand AWS keys draws none (lettersToken in label.go)
 func TestKeyJudgesAgreeOnAWSKeys(t *testing.T) {
-	const b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	r := rand.New(rand.NewPCG(548, 6))
-	slashed := 0
-	for range 300 {
-		secret := randomPart(r, b64, 40)
-		// a token with no digit, one in a thousand, reads as words to every judge, a run of 32 letters is hidden only by Scrub, so its drawn again
-		for !strings.ContainsAny(secret, "0123456789") {
-			secret = randomPart(r, b64, 40)
+	r := rand.New(rand.NewPCG(548, 7))
+	slashed, noDigit := 0, 0
+	for i := range 200 {
+		set := diffB64
+		if i%4 == 3 {
+			set = diffURL
+		}
+		secret := randomPart(r, set, 40)
+		// every tenth key is drawn with no digit
+		if i%10 == 9 {
+			secret = randomPart(r, diffAlph, 40)
+			noDigit++
 		}
 		if strings.Contains(secret, "/") {
 			slashed++
 		}
-		for _, k := range []string{secret, "acme.com/" + secret} {
-			var flags []string
-			for judge, j := range parityJudges {
-				shown, flagged := j(k)
-				if flagged {
-					flags = append(flags, judge)
-				}
-				if showsPiece(shown, secret) {
-					t.Errorf("%s showed %q, %q", judge, k, shown)
-				}
+		for _, wn := range slices.Sorted(mapKeys(diffWrappers)) {
+			k := diffWrappers[wn](secret)
+			hid, shown := judgeAll(k)
+			if len(hid) != len(diffJudges) {
+				t.Errorf("%s: only %v hid %q", wn, hid, k)
 			}
-			if len(flags) != len(parityJudges) {
-				t.Errorf("only %v flagged %q", flags, k)
+			for j, s := range shown {
+				if showsPiece(s, secret) || showsPiece(s, strings.ReplaceAll(secret, "/", `\/`)) {
+					t.Errorf("%s: %s showed %q, %q", wn, j, k, s)
+				}
 			}
 		}
 	}
-	if slashed < 100 {
-		t.Fatalf("only %d keys held a slash, the test shows little", slashed)
+	if slashed < 60 || noDigit < 20 {
+		t.Fatalf("only %d keys held a slash and %d no digit, the test shows little", slashed, noDigit)
 	}
 }
 

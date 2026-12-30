@@ -148,8 +148,45 @@ func secretWhole(s string) bool {
 		return false
 	}
 	judgedBytes.Add(int64(len(s)))
-	// invoking idShape to check if its a part shaped like a key or an ID, a long run of letters with digits, hex or a UUID, its defined below
-	return s != Placeholder && (idShape(s) || judge(s) != "")
+	// a slash written \/, as JSON may escape it, is judged as the slash it is, so a key with slashes reads the same escaped or not
+	if strings.Contains(s, `\/`) {
+		s = strings.ReplaceAll(s, `\/`, "/")
+	}
+	// invoking idShape to check if its a part shaped like a key or an ID, a long run of letters with digits, hex or a UUID, and lettersToken for a random one with no digit, theyre defined below
+	return s != Placeholder && (idShape(s) || lettersToken(s) || judge(s) != "")
+}
+
+// minLettersToken is the shortest run lettersToken judges, and minLettersEntropy the entropy per character it needs, random letters of 24 give about 4.3, a name of words about 3.8
+const (
+	minLettersToken   = 24
+	minLettersEntropy = 4.2
+)
+
+// lettersShape matches a run of letters and the marks base64 holds, with no digit, dot or colon
+var lettersShape = regexp.MustCompile(`^[A-Za-z+/_=-]+$`)
+
+// lettersToken tells if a run with no digit looks like a random token, like an AWS secret access key that drew no digit, one in a thousand do
+// thats 24 or more letters and base64 marks, both cases mixed all through as mixedCase counts them, high entropy, and not a name of words as camelParts reads one, like AmazonEKSWorkerNodePolicy
+func lettersToken(s string) bool {
+	if len(s) < minLettersToken || !lettersShape.MatchString(s) {
+		return false
+	}
+	var upper, lower int
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case 'A' <= c && c <= 'Z':
+			upper++
+		case 'a' <= c && c <= 'z':
+			lower++
+		}
+	}
+	letters := upper + lower
+	if upper*5 < letters || upper*5 > letters*4 || entropy(s) < minLettersEntropy {
+		return false
+	}
+	// invoking camelParts to check if its a name of words, its defined in entropy.go, random letters hold words too, but with lower-case letters between them no name has
+	_, name := camelParts(s)
+	return !name
 }
 
 // longPart matches a run of 16 or more letters and digits, hexPart one of hex digits, uuidShape a UUID, each can be an API key the patterns call an ID
@@ -256,6 +293,10 @@ func (b *labelBudget) secretSpans(path string) [][2]int {
 // thats each run of its parts with no shorter run in it that does (secretRuns), and the name whole, or, for a key with a domain, like acme.com/<name>, the domain and the name each whole, when no run in it does
 // a key isnt judged a slash at a time, as a secret can hold slashes, like an AWS secret access key or base64
 func keySpans(s string) [][2]int {
+	// checking if its lower-case words run together in camel case, like previousSnapshotSha256, a snapshot's own field, if so its a name
+	if wordsKey.MatchString(s) {
+		return nil
+	}
 	runs := secretRuns(s)
 	out := runs
 	// invoking keyHalves for the name whole or its domain and name, its defined below
@@ -281,7 +322,10 @@ func keyHalves(s string) [][2]int {
 	return [][2]int{{0, len(s)}}
 }
 
-// domainCut gives back where the slash after a key's domain is, like the / of acme.com/name, or -1 when it has no domain, keyDomain in keptwords.go is a domain's shape
+// keyDomain is the shape of a key's domain, a DNS name with a dot in it
+var keyDomain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+// domainCut gives back where the slash after a key's domain is, like the / of acme.com/name, or -1 when it has no domain, keyDomain is a domain's shape
 func domainCut(s string) int {
 	i := strings.IndexByte(s, '/')
 	if i <= 0 || !keyDomain.MatchString(s[:i]) {
@@ -332,8 +376,33 @@ var volumeID = regexp.MustCompile(`^(?:(?:pvc|snapcontent)-[0-9a-f]{8}-[0-9a-f]{
 // idWord matches a word a volume's id could be, a run of letters, digits, - and _, so an id glued to more of a word, like xvol-<id> or vol-<id>x, is no id
 var idWord = regexp.MustCompile(`[A-Za-z0-9_-]+`)
 
+// digestOf matches a hex digest behind its algorithm, sha256: or the @sha256: of an image's reference, or after a field that names a digest, like digest= or checksum:
+// its groups are the algorithm, the field and the hex, digestLength tells the length each must have
+var digestOf = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9])(?:sha(1|224|256|384|512):|(digest|checksum|sha1sum|sha256sum|sha512sum)[=:])([0-9a-f]+)(?:$|[^A-Za-z0-9])`)
+
+// digestLength is the length in hex of each algorithm's digest
+var digestLength = map[string]int{"1": 40, "224": 56, "256": 64, "384": 96, "512": 128}
+
+// digestSpans gives back the ranges of a name that are provably a digest, the hex digestOf finds, of its algorithm's length, or of a digest's length after a digest's field
+// the digest rule: a hex digest is public, an image's digest or a chart's checksum that restore needs, so its kept only when its shown to be one this way
+// bare hex, or hex behind any other word, isnt provably a digest, and every judge hides it, a key that looks like a token or an ID (idShape below)
+func digestSpans(s string) [][2]int {
+	// checking if it could hold one, every one has a colon or an equals sign, which keeps the common name fast
+	if !strings.ContainsAny(s, ":=") {
+		return nil
+	}
+	var out [][2]int
+	for _, m := range digestOf.FindAllStringSubmatchIndex(s, -1) {
+		hex := m[7] - m[6]
+		if m[2] >= 0 && hex == digestLength[s[m[2]:m[3]]] || m[4] >= 0 && slices.Contains([]int{32, 40, 56, 64, 96, 128}, hex) {
+			out = append(out, [2]int{m[6], m[7]})
+		}
+	}
+	return out
+}
+
 // partGroups takes a name and its parts, as pathPart finds them, and gives back the group of each part, only parts of one group are judged as a run
-// a part inside a word thats a volume's id is -1, in no group, the parts of a key's domain are 0 and of its name 1, any other name is one group
+// a part inside a word thats a volume's id, or a part thats a digest (digestSpans above), is -1, in no group, the parts of a key's domain are 0 and of its name 1, any other name is one group
 // its the one place a name, a key or a path is told apart from an id, so KeyHider, Labeler, Scan and Scrub keep the same ids, like kubernetes.io/pvc-<uuid> or ebs.csi.aws.com/vol-<id>
 func partGroups(s string, locs [][]int) []int {
 	group := make([]int, len(locs))
@@ -342,6 +411,14 @@ func partGroups(s string, locs [][]int) []int {
 		for j := range locs {
 			if locs[j][0] > c {
 				group[j] = 1
+			}
+		}
+	}
+	// marking the parts that are a digest
+	for _, d := range digestSpans(s) {
+		for j := range locs {
+			if locs[j][0] == d[0] && locs[j][1] == d[1] {
+				group[j] = -1
 			}
 		}
 	}
@@ -386,13 +463,14 @@ func (l *Labeler) Path(path string) string {
 	}
 	// marking each byte to hide, runs that overlap or touch are hidden as one
 	// each run is hidden on to the next bracket, quote or the end, as the rest of a key with a secret in it, like the end of a password, may not look like one alone
+	// and back to where its key starts, as a secret can hold slashes and pluses and its start alone may not look like one, like the je7MtGbClwBF/ of an AWS secret access key (pathKeyStart below)
 	hidden := make([]bool, len(path))
 	for _, sp := range spans {
 		end := len(path)
 		if j := strings.IndexAny(path[sp[1]:], `[]"`); j >= 0 {
 			end = sp[1] + j
 		}
-		for i := sp[0]; i < end; i++ {
+		for i := pathKeyStart(path, sp[0]); i < end; i++ {
 			hidden[i] = true
 		}
 	}
@@ -412,6 +490,26 @@ func (l *Labeler) Path(path string) string {
 		i = j
 	}
 	return b.String()
+}
+
+// pathKeyStart takes a path and where a range to hide starts, and gives back where to hide from, the start of the key the range is in
+// a quoted key, like ["acme.com/<key>"], is hidden from its quote, or from the slash after its domain when the range is in its name, as Key judges it by its domain and name (keyHalves)
+// any other key is hidden from the dot or bracket before it, no base64 or hex holds a dot
+func pathKeyStart(path string, at int) int {
+	// checking if its inside quotes, an odd number of them before it
+	if strings.Count(path[:at], `"`)%2 == 1 {
+		start := strings.LastIndexByte(path[:at], '"') + 1
+		key := path[start:]
+		if j := strings.IndexByte(key, '"'); j >= 0 {
+			key = key[:j]
+		}
+		// invoking domainCut for the slash after the key's domain, its defined below
+		if c := domainCut(key); c >= 0 && at > start+c {
+			return start + c + 1
+		}
+		return start
+	}
+	return strings.LastIndexAny(path[:at], `.[]`) + 1
 }
 
 // PathIn takes the object or value a path is in and the path, and gives it back for showing, each key and list item name found in the object judged whole by Key
