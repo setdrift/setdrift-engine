@@ -179,7 +179,8 @@ var (
 	// either may go on with a note after the date or the line, like ", the only value", as the cases' format allows
 	urlEvidence    = regexp.MustCompile(`^https://\S+ read (\d{4}-\d{2}-\d{2})(\D.*)?$`)
 	sourceEvidence = regexp.MustCompile(`^[\w.-]+/[\w.-]+@v?[\w.-]+ \S+:\d+(\D.*)?$`)
-	featurePattern = regexp.MustCompile(`^[a-z-]+/`)
+	// a feature is a prefix and what it's for, like exposure/{ns}/shop, or a decision asked once a translation, like load-balancer-class
+	featurePattern = regexp.MustCompile(`^[a-z-]+(/|$)`)
 	needPattern    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	objectPattern  = regexp.MustCompile(`^[a-z.]+/[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 	errNoEvidence  = errors.New("has no evidence, a case without evidence doesnt load")
@@ -430,7 +431,7 @@ func (c *Case) checkMeaning() error {
 	}
 	for f, opts := range c.Translate.Decisions {
 		if !featurePattern.MatchString(f) || len(opts) == 0 {
-			return fmt.Errorf("decision %q needs a prefix/ feature and options", f)
+			return fmt.Errorf("decision %q needs a feature and options", f)
 		}
 		for _, o := range opts {
 			if _, ok := c.Expect.Options[o]; !ok {
@@ -440,7 +441,7 @@ func (c *Case) checkMeaning() error {
 	}
 	for f, o := range c.Translate.Answers {
 		if !featurePattern.MatchString(f) || o == "" {
-			return fmt.Errorf("answer %q needs a prefix/ feature and an option", f)
+			return fmt.Errorf("answer %q needs a feature and an option", f)
 		}
 		if _, ok := c.Translate.Decisions[f]; ok {
 			return fmt.Errorf("%s is both a decision and an answer, its options are runs of their own, so give it in one", f)

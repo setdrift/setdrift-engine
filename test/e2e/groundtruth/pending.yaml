@@ -144,8 +144,6 @@ pending:
   - {name: "aks/translate/storage/hdd", phase: "2"}
   - {name: "aks/translate/storage/premium-ssd", phase: "2"}
   - {name: "aks/translate/storage/shared-file", phase: "2"}
-  - {name: "aks/variants/azure-cni", phase: "6"}
-  - {name: "aks/variants/kubenet", phase: "6"}
   - {name: "clouds/aws/buckets", phase: "8"}
   - {name: "clouds/aws/identity/annotation", phase: "3"}
   - {name: "clouds/aws/identity/audience", phase: "3"}
@@ -1582,9 +1580,20 @@ pending:
   - {name: "eks/translate/loadBalancer/default", phase: "1"}
   - {name: "eks/translate/loadBalancer/older/service.beta.kubernetes.io/aws-load-balancer-internal", phase: "1"}
   - {name: "gke/translate/loadBalancer/externalValues", phase: "1"}
-  - {name: "gke/variants/autopilot", phase: "6"}
   - {name: "handler/networking.k8s.io/IngressClass", phase: "4"}
   - {name: "keys/aks/annotation/service.beta.kubernetes.io/port_", phase: "1"}
+# the storage families PR #521 adds, built-in and default classes, the default classes' performance and the disk type decision, phase 2 like the rest of storage, whose cases have no runner yet, they wait on the owner's OK
+  - {name: "aks/translate/builtinClasses/managed-csi-premium-v2", phase: "2"}
+  - {name: "aks/translate/defaultClass/performance/baseIOPS", phase: "2"}
+  - {name: "aks/translate/defaultClass/performance/baseThroughput", phase: "2"}
+  - {name: "aks/translate/defaultClass/performance/throughputDecimal", phase: "2"}
+  - {name: "decision/builtin-class", phase: "2"}
+  - {name: "decision/default-class", phase: "2"}
+  - {name: "decision/storage-tier", phase: "2"}
+  - {name: "eks/translate/defaultClass/performance/baseIOPS", phase: "2"}
+  - {name: "eks/translate/defaultClass/performance/baseThroughput", phase: "2"}
+  - {name: "gke/translate/defaultClass/performance/baseIOPS", phase: "2"}
+  - {name: "gke/translate/defaultClass/performance/baseThroughput", phase: "2"}
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

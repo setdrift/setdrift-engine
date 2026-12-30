@@ -8,6 +8,9 @@ covers:
   - eks/translate/loadBalancer/externalValues
   - aks/translate/loadBalancer/external
   - gke/translate/loadBalancer/external
+  - aks/variants/azure-cni
+  - aks/variants/kubenet
+  - gke/variants/autopilot
 source:
   cloud: aws
   needs: [lbc]
