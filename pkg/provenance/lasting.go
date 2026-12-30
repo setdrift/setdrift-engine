@@ -3,6 +3,7 @@
 package provenance
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,9 +11,11 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/structured-merge-diff/v7/fieldpath"
+	"sigs.k8s.io/structured-merge-diff/v7/typed"
 
 	"setdrift.io/setdrift-engine/internal/kube"
 	"setdrift.io/setdrift-engine/internal/text"
+	"setdrift.io/setdrift-engine/pkg/platform"
 	"setdrift.io/setdrift-engine/pkg/resource"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
@@ -55,6 +58,16 @@ func holdRecentEdit(o *resource.Object, p *snapshotv1alpha1.Provenance, now time
 	if e == nil {
 		return p
 	}
+	// checking if a platform rule found no managedFields, if so its the platform's, and on a live capture, where the API server always records them, someone cleared them, so its asked about
+	if e.Cleared {
+		o.Edit = nil
+		if live && p.GetSource() == snapshotv1alpha1.Source_SOURCE_PLATFORM {
+			o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, PlatformEditUnknown,
+				"is %s's, but its managedFields were cleared, so who changed it since it was created isn't known and none of it is exported. "+
+					"If you changed it, set the change by hand in the new cluster", distName(platform.Distribution(e.Platform)))
+		}
+		return p
+	}
 	// timed tells if ages can be judged, unclocked if the capture was read from a cluster whose time wasnt read, so none can
 	timed, unclocked := !now.IsZero(), now.IsZero() && live
 	ws := writes(o)
@@ -76,6 +89,8 @@ func holdRecentEdit(o *resource.Object, p *snapshotv1alpha1.Provenance, now time
 			}
 		}
 	}
+	// invoking manifestFields for the fields of an add-on manager's Reconcile object its manifest names, which the add-on manager puts back, its defined below
+	manifest, nodes := manifestFields(o)
 	created := o.GetCreationTimestamp().Time
 	// rewrote tells if the platform wrote the object again within the window, after creating it
 	rewrote := timed && !platformWrote.IsZero() && !created.IsZero() && platformWrote.Sub(created) > time.Second && now.Sub(platformWrote) < EditWindow
@@ -106,8 +121,8 @@ func holdRecentEdit(o *resource.Object, p *snapshotv1alpha1.Provenance, now time
 		switch {
 		case slices.Contains(e.Unknown, c):
 			unknown = append(unknown, c)
-		case readable && !owned.Empty() && owned.Difference(applied).Empty():
-			// every field it changed is one the platform's apply owns too, so the next apply puts it back
+		case readable && !owned.Empty() && inManifest(owned.Difference(applied), manifest, nodes):
+			// every field it changed is one the platform's apply owns too, or its Reconcile manifest names, so the next apply puts it back
 			reconciled = append(reconciled, c)
 		case !timed && !unclocked:
 			kept = append(kept, c)
@@ -160,7 +175,7 @@ func holdRecentEdit(o *resource.Object, p *snapshotv1alpha1.Provenance, now time
 		case unclocked:
 			f = resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, PlatformEditRecent,
 				"was changed by %s, but the cluster's time wasn't read, so how long the change has lasted isn't known and it isn't kept. "+
-					"Keep it by exporting again, or leave it out", strings.Join(recent, ", "))
+					"To keep it, the cluster's time must be readable. A proxy between here and the API server may be stripping its Date header", strings.Join(recent, ", "))
 		case untimed:
 			f = resource.NewFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, PlatformEditRecent,
 				"was changed by %s at a time the cluster didn't record, so the change isn't kept: it can't be told from one the platform puts back. "+
@@ -193,6 +208,58 @@ func holdRecentEdit(o *resource.Object, p *snapshotv1alpha1.Provenance, now time
 		ev["changedBy"] = strings.Join(held, ", ")
 	}
 	return &snapshotv1alpha1.Provenance{Source: snapshotv1alpha1.Source_SOURCE_PLATFORM, Manager: e.Platform, Evidence: ev}
+}
+
+// manifestFields takes o and, when its an add-on manager's Reconcile object, gives back the leaves of the fields its last-applied-configuration names, and the maps that lead to them, otherwise empty sets
+// the add-on manager applies its manifest with kubectl apply, which puts back the fields it names and leaves the rest, see https://github.com/kubernetes/kubernetes/blob/master/cluster/addons/addon-manager/README.md
+// the manifest is read with a deduced schema, its maps by key and its lists whole, so a change inside a list it names counts as put back
+func manifestFields(o *resource.Object) (leaves, nodes *fieldpath.Set) {
+	leaves, nodes = fieldpath.NewSet(), fieldpath.NewSet()
+	// checking if its not a Reconcile object or has no record of the apply, if so no field is the manifest's
+	la := o.GetAnnotations()[lastAppliedAnnotation]
+	if o.GetLabels()[addonModeLabel] != "Reconcile" || la == "" {
+		return leaves, nodes
+	}
+	var m map[string]any
+	// invoking typed.DeducedParseableType to read the manifest's fields, checking if it cant be read, if so none are taken
+	if json.Unmarshal([]byte(la), &m) != nil {
+		return leaves, nodes
+	}
+	tv, err := typed.DeducedParseableType.FromUnstructured(m)
+	if err != nil {
+		return leaves, nodes
+	}
+	fs, err := tv.ToFieldSet()
+	if err != nil {
+		return leaves, nodes
+	}
+	leaves = fs.Leaves()
+	// going over the leaves for the maps on the way to each, a writer that owns one, like kubectl label's labels map, changed nothing the manifest doesnt
+	leaves.Iterate(func(p fieldpath.Path) {
+		for i := 1; i < len(p); i++ {
+			nodes.Insert(p[:i].Copy())
+		}
+	})
+	return leaves, nodes
+}
+
+// inManifest tells if every field of s, the fields a changer owns that the platform's apply doesnt, is one manifestFields gives back, or inside one of its leaves, or a map leading to one
+func inManifest(s, leaves, nodes *fieldpath.Set) bool {
+	in := true
+	// going over its fields for one outside the manifest
+	s.Iterate(func(p fieldpath.Path) {
+		if nodes.Has(p) {
+			return
+		}
+		// checking if it or a map holding it is one of the manifest's leaves
+		for i := len(p); i > 0; i-- {
+			if leaves.Has(p[:i]) {
+				return
+			}
+		}
+		in = false
+	})
+	return in
 }
 
 // lastsAt takes a write time and words when it will have lasted EditWindow, to the minute and rounded up, so an export at that time keeps it

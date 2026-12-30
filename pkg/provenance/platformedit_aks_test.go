@@ -109,11 +109,18 @@ func TestEnoEdit(t *testing.T) {
 			t.Errorf("coredns Corefile edited %v ago: %v %q findings %v, want AKS's, asked about", after, p.GetSource(), p.GetManager(), codes(o))
 		}
 	}
-	// without the managed-by label naming the Apply entry's manager, theres no sign the platform applies it, so its not asked about
+	// without the managed-by label naming the Apply entry's manager, eno's apply when the object was created, before the edit, still shows its the platform applying, so its asked about
 	o := fixture(t, kindEnoEdited)
 	o.SetLabels(map[string]string{"k8s-app": "kube-dns"})
+	if p := process(t, aks, o, edited.Add(2*time.Hour)); p.GetSource() != snapshotv1alpha1.Source_SOURCE_PLATFORM || !slices.Equal(codes(o), []string{PlatformEditUnknown}) {
+		t.Errorf("coredns without Eno's label: %v findings %v, want AKS's, asked about", p.GetSource(), codes(o))
+	}
+	// eno's labels-only apply long after the object was created, by someone else, is eno labeling it, not a field taken from eno's apply, so its not asked about
+	o = fixture(t, strings.Replace(kindEnoEdited, `"manager":"eno","operation":"Apply","time":"2026-12-30T01:34:24Z"`, `"manager":"eno","operation":"Apply","time":"2026-12-30T01:34:25Z"`, 1))
+	o.SetLabels(map[string]string{"k8s-app": "kube-dns"})
+	o.SetCreationTimestamp(metav1.NewTime(edited.Add(-time.Hour)))
 	if process(t, aks, o, edited.Add(2*time.Hour)); slices.Contains(codes(o), PlatformEditUnknown) {
-		t.Errorf("coredns without Eno's label: findings %v, want no ask", codes(o))
+		t.Errorf("coredns eno labeled an hour after it was created: findings %v, want no ask", codes(o))
 	}
 	// eno's apply still owns the Corefile, so a writer with no time, which keeps the writes from telling a creator, isnt asked about as a field taken from eno
 	o = fixture(t, strings.Replace(kindEnoShared, `"manager":"kubectl","operation":"Apply","time":"2026-12-30T01:40:14Z"`, `"manager":"kubectl","operation":"Apply"`, 1))
@@ -284,12 +291,19 @@ func TestEnsureExistsUntimedCreator(t *testing.T) {
 	}
 }
 
-// check that a writer setting AKS's own labels after the creator is the platform, not a change, on an object AKS's label claims
+// check that a writer setting AKS's own labels after the creator isnt taken as a change, on an object AKS's label claims, but its content written later cant be told from the platform's,
+// so its asked about and stays AKS's, while one setting only the labels is the platform's with no finding
 func TestMarkerWriterAfterCreator(t *testing.T) {
 	aks := LabelClassifier{Platform: confidentlyOn(platform.AKS)}
 	o := obj("storage.k8s.io/v1", "StorageClass", "", "managed-csi", map[string]string{aksManagedByLabel: "aks"},
 		at("kubectl-create", 0, `{"f:provisioner":{},"f:parameters":{}}`),
 		at("kubectl-client-side-apply", 79*time.Second, `{"f:metadata":{"f:labels":{"f:kubernetes.azure.com/managedby":{}}},"f:reclaimPolicy":{}}`))
+	if p := process(t, aks, o, created.Add(3*time.Hour)); p.GetSource() != snapshotv1alpha1.Source_SOURCE_PLATFORM || !slices.Equal(codes(o), []string{PlatformEditUnknown}) {
+		t.Errorf("managed-csi with a later write setting AKS's labels: %v findings %v, want AKS's, asked about", p.GetSource(), codes(o))
+	}
+	o = obj("storage.k8s.io/v1", "StorageClass", "", "managed-csi", map[string]string{aksManagedByLabel: "aks"},
+		at("kubectl-create", 0, `{"f:provisioner":{},"f:parameters":{}}`),
+		at("kubectl-client-side-apply", 79*time.Second, `{"f:metadata":{"f:labels":{"f:kubernetes.azure.com/managedby":{}}}}`))
 	if p := process(t, aks, o, created.Add(3*time.Hour)); p.GetSource() != snapshotv1alpha1.Source_SOURCE_PLATFORM || len(o.Findings) != 0 {
 		t.Errorf("managed-csi with AKS's own labeling write: %v findings %v, want AKS's with none", p.GetSource(), codes(o))
 	}

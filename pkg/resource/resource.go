@@ -88,6 +88,8 @@ type PlatformEdit struct {
 	Changers []string
 	// Unknown are the changers whose change cant be told from the platform's own write, held back whatever its age, the rule that found them adds the finding saying why
 	Unknown []string
+	// Cleared tells that the object had no managedFields, so who changed it isnt known, on a live capture its asked about, the object stays the platform's
+	Cleared bool
 }
 
 // OwnerStatus says what happened to a controller owner that is not in the collected objects

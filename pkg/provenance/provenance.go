@@ -2,6 +2,7 @@
 package provenance
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -754,24 +755,34 @@ func addonEvidence(o *resource.Object, cls *platform.Classification) (string, ma
 	// checking if AKS's own label is on it, if so AKS owns it
 	// invoking changedByName and checking if someone changed it since AKS created it, if so the change is exported, its defined below
 	// a Reconcile object stays AKS's, the add-on manager puts a change back
+	// invoking changedBy with reconcile set for a Reconcile object, its defined below, the add-on manager puts back only the fields of its manifest, so a change to another field lasts
 	if v := labels[aksManagedByLabel]; strings.EqualFold(v, "aks") {
-		if changedByName(o, platform.AKS) {
+		if changedBy(o, platform.AKS, noManager, labels[addonModeLabel] == "Reconcile") {
 			return "", nil
 		}
 		return "aks", map[string]string{aksManagedByLabel: v}
 	}
-	// checking the add-on manager's mode, a Reconcile object is the platform's, an EnsureExists one only until someone else writes it
+	// own tells if a manager is the platform's own, on GKE with the namespace's own too, like Managed Prometheus's operator, which writes OperatorConfig gmp-public/config after the add-on manager creates it
+	// https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/setup-managed
+	own := noManager
+	// checking if the cluster is confidently GKE, if so invoking gkeManagersIn for its managers in o's namespace, its defined above
+	if cls.Is(platform.GKE) {
+		managers := gkeManagersIn(o.GetNamespace())
+		own = func(m string) bool { return managers[m] }
+	}
+	// checking the add-on manager's mode, a Reconcile object is the platform's but for a change outside its manifest, an EnsureExists one only until someone else writes it
 	switch mode := labels[addonModeLabel]; mode {
 	case "Reconcile":
+		// invoking changedBy and checking if someone changed it since the platform created it, if so holdRecentEdit keeps a lasting change to a field outside the add-on's manifest, and drops one inside it
+		// the add-on manager's kubectl apply puts back only the fields in its manifest, a label or key it doesnt name lasts, see who-manages-a-resource.md
+		if changedBy(o, platform.Distribution(name), own, true) {
+			return "", nil
+		}
 		return name, map[string]string{addonModeLabel: mode}
 	case "EnsureExists":
-		// own tells if a manager is the platform's own, on GKE with the namespace's own too, like Managed Prometheus's operator, which writes OperatorConfig gmp-public/config after the add-on manager creates it
-		// https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/setup-managed
-		own := noManager
-		// checking if the cluster is confidently GKE, if so invoking gkeManagersIn for its managers in o's namespace, its defined above
-		if cls.Is(platform.GKE) {
-			managers := gkeManagersIn(o.GetNamespace())
-			own = func(m string) bool { return managers[m] }
+		// invoking clearedWrites and checking if its managedFields were cleared, if so who changed it isnt known, holdRecentEdit asks about it on a live capture, its defined below
+		if clearedWrites(o, platform.Distribution(name)) {
+			return name, map[string]string{addonModeLabel: mode}
 		}
 		// invoking changedSince to list who wrote it after the platform created it, leaving out the platform's own components, like GKE's fast start controller on dpv2-fast-start-config, its defined below
 		creator, others := changedSince(o, anyManager, own)
@@ -895,8 +906,8 @@ func changedPlatformWrites(o *resource.Object, p *snapshotv1alpha1.Provenance, c
 	if p.GetSource() != snapshotv1alpha1.Source_SOURCE_UNMANAGED {
 		return
 	}
-	// checking if a platform rule already said the object was changed, like the EnsureExists one, if so its not said twice
-	if slices.ContainsFunc(o.Findings, func(f *snapshotv1alpha1.Finding) bool { return f.GetCode() == "PLATFORM_OBJECT_CHANGED" }) {
+	// checking if a platform rule already said the object was changed or asked about it, like the EnsureExists one, if so its not said twice
+	if o.Edit != nil || slices.ContainsFunc(o.Findings, func(f *snapshotv1alpha1.Finding) bool { return f.GetCode() == "PLATFORM_OBJECT_CHANGED" }) {
 		return
 	}
 	// going over the writers rules that apply, invoking writersRules, its defined above
@@ -906,7 +917,7 @@ func changedPlatformWrites(o *resource.Object, p *snapshotv1alpha1.Provenance, c
 		// invoking createdBy to tell which of the platform's managers created it and who wrote it since, the platform's managers are each other's own, its defined below
 		creator, others := createdBy(o, ours, ours)
 		// checking if the writes dont tell a creator, if so invoking forcedApplyEdit for an object the platform server-side applies whose fields someone took, its defined below
-		if creator == "" && forcedApplyEdit(o, r, ours) {
+		if creator == "" && forcedApplyEdit(o, r.dist, ours, ours, false) {
 			return
 		}
 		// checking if the platform created it and anyone else wrote it since, if so its the platform's object changed, invoking AddFinding to say so, its defined in pkg/resource/resource.go
@@ -922,28 +933,48 @@ func changedPlatformWrites(o *resource.Object, p *snapshotv1alpha1.Provenance, c
 	}
 }
 
-// forcedApplyEdit takes o, a writers rule and its managers, and tells if o is an object the platform server-side applies, its managed-by label naming the manager of an Apply entry of its own,
-// whose Apply entry owns no content, only metadata, because someone's Update took the fields it applied, server-side apply moves a changed field to whoever changed it
-// like AKS's coredns after a kubectl edit of its Corefile, Eno's entry left with its labels, see https://kubernetes.io/docs/reference/using-api/server-side-apply/#field-management
+// forcedApplyEdit takes o, the platform, who could have applied it and who counts as the platform's own, and whether a rule already knows o is the platform's, by its name or labels,
+// and tells if o is an object the platform server-side applies whose Apply entry owns no content, only metadata, because someone's Update or forced apply took the fields it applied,
+// server-side apply moves a changed field to whoever changed it, like AKS's coredns after a kubectl edit of its Corefile, Eno's entry left with its labels, or EKS's coredns,
+// see https://kubernetes.io/docs/reference/using-api/server-side-apply/#field-management
 // the platform may apply those fields again, on its next reconcile, or may have stopped, Eno reconciles on a change or a restart unless told an interval, and the managedFields dont say which
 // so the change is held back and asked about, never exported or dropped, it adds the PLATFORM_EDIT_UNKNOWN finding, and the Edit holdRecentEdit holds back
-func forcedApplyEdit(o *resource.Object, r writersRule, ours func(string) bool) bool {
-	applier := ""
-	// going over the writes for the platform's Apply entry the managed-by label names, invoking writes and writesContent, theyre defined below
-	for _, m := range writes(o) {
-		if ours(m.Manager) && m.Operation == metav1.ManagedFieldsOperationApply && !writesContent(m) && strings.EqualFold(o.GetLabels()[managedByLabel], m.Manager) {
-			applier = m.Manager
+// the Apply entry the managed-by label names is the platform's, otherwise its the oldest, and every other writer must have written after it, so its the platform applying first, not labeling someone's object later,
+// and when no rule knows o is the platform's, an entry the label doesnt name must also have been written within a second of o's creation
+func forcedApplyEdit(o *resource.Object, dist platform.Distribution, appliers, own func(string) bool, known bool) bool {
+	ws := writes(o)
+	var applier *metav1.ManagedFieldsEntry
+	labeled := false
+	// going over the writes for the platform's Apply entries left with only metadata, invoking writesContent, its defined below
+	for _, m := range ws {
+		if !appliers(m.Manager) || m.Operation != metav1.ManagedFieldsOperationApply || writesContent(m) || labeled {
+			continue
+		}
+		// checking if the managed-by label names its manager, if so its the one, otherwise the oldest with a time
+		switch {
+		case strings.EqualFold(o.GetLabels()[managedByLabel], m.Manager):
+			applier, labeled = m, true
+		case m.Time != nil && (applier == nil || m.Time.Before(applier.Time)):
+			applier = m
 		}
 	}
-	// checking if theres no such entry, if so its not one
-	if applier == "" {
+	// checking if theres no such entry, or its manager wrote content in an Update entry of its own, then it created the object that way and kept its fields, if so its not one
+	if applier == nil || slices.ContainsFunc(ws, func(m *metav1.ManagedFieldsEntry) bool { return m.Manager == applier.Manager && writesContent(m) }) {
+		return false
+	}
+	// checking if no rule knows its the platform's and the label doesnt name the entry, if so it must have been written when o was created
+	if created := o.GetCreationTimestamp(); !known && !labeled && (created.IsZero() || applier.Time.Sub(created.Time) > time.Second) {
 		return false
 	}
 	var others []string
-	// going over the writes for the ones that arent the platform's or the cluster's own components, invoking IsSystemManager, its defined in owner.go
-	for _, m := range writes(o) {
-		if ours(m.Manager) || IsSystemManager(m.Manager) || slices.Contains(others, m.Manager) {
+	// going over the writes for the ones that arent the applier's, the platform's own or the cluster's own components, invoking IsSystemManager, its defined in owner.go
+	for _, m := range ws {
+		if m.Manager == applier.Manager || own(m.Manager) || IsSystemManager(m.Manager) || slices.Contains(others, m.Manager) {
 			continue
+		}
+		// checking if the label doesnt name the entry and this write wasnt after it, to the second, if so the platform may have applied later, onto someone's object
+		if !labeled && (m.Time == nil || applier.Time == nil || !applier.Time.Before(m.Time)) {
+			return false
 		}
 		others = append(others, m.Manager)
 	}
@@ -953,9 +984,17 @@ func forcedApplyEdit(o *resource.Object, r writersRule, ours func(string) bool) 
 	}
 	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, PlatformEditUnknown,
 		"is applied by %s, as %s, and %s changed fields it applied; the platform may apply them again, or may no longer apply them, and the cluster doesn't say which, so the change isn't kept. "+
-			"If it's yours, make it through %s's own settings, or set it by hand in the new cluster", r.dist.Name(), applier, strings.Join(others, ", "), r.dist.Name())
-	o.Edit = &resource.PlatformEdit{Platform: string(r.dist), Changers: others, Unknown: others}
+			"If it's yours, make it through %s's own settings, or set it by hand in the new cluster", distName(dist), applier.Manager, strings.Join(others, ", "), distName(dist))
+	o.Edit = &resource.PlatformEdit{Platform: string(dist), Changers: others, Unknown: others}
 	return true
+}
+
+// distName gives back the platform's display name, or "the platform" when it has none, like the add-on manager's on a cluster that isnt confidently one platform
+func distName(d platform.Distribution) string {
+	if n := d.Name(); n != "" {
+		return n
+	}
+	return "the platform"
 }
 
 // builtinNamespaceEdit takes o, one of the namespaces Kubernetes creates in every cluster, and tells if someone besides the cluster's own components wrote it, setting its labels or annotations
@@ -1020,6 +1059,10 @@ func metadataKeys(m *metav1.ManagedFieldsEntry) (labels, annotations []string) {
 
 // ownsMarkerKeys tells if the managedFields entry m owns one of the platform's own labels, platformMarkerLabels, then its the platform writing, whatever its manager's name
 func ownsMarkerKeys(m *metav1.ManagedFieldsEntry) bool {
+	// checking if its fields name none of the labels, if so it owns none, without parsing them
+	if m.FieldsV1 == nil || !slices.ContainsFunc(platformMarkerLabels, func(k string) bool { return bytes.Contains(m.FieldsV1.GetRawBytes(), []byte(`"f:`+k+`"`)) }) {
+		return false
+	}
 	labels, _ := metadataKeys(m)
 	return slices.ContainsFunc(labels, func(k string) bool { return slices.Contains(platformMarkerLabels, k) })
 }
@@ -1027,6 +1070,10 @@ func ownsMarkerKeys(m *metav1.ManagedFieldsEntry) bool {
 // onlyCABundle tells if the managedFields entry m owns CA bundles and nothing else, a cert injector's write, like cert-manager's cainjector on a webhook
 // the bundle is the cluster's own CA, a new cluster's injector writes its own, so the write neither created the object nor changed its configuration
 func onlyCABundle(m *metav1.ManagedFieldsEntry) bool {
+	// checking if its fields dont name a caBundle at all, if so it isnt one, without parsing them, writes reads every entry of every object
+	if m.FieldsV1 == nil || !bytes.Contains(m.FieldsV1.GetRawBytes(), []byte(`"f:caBundle"`)) {
+		return false
+	}
 	// invoking kube.FieldSet to read the entry's fields, its defined in internal/kube/kube.go
 	s, err := kube.FieldSet(*m)
 	if err != nil || s == nil || s.Empty() {
@@ -1058,22 +1105,94 @@ func markPlatformEdit(o *resource.Object, platformManagers func(string) bool) {
 	o.PlatformManagers = set
 }
 
-// changedByName takes o, an object a platform rule claims by its name or a label, and the platform's name, and tells if someone changed it after it was created
+// changedByName takes o, an object a platform rule claims by its name or a label, and the platform's name, and tells if someone changed it after it was created, invoking changedBy, its defined below
+func changedByName(o *resource.Object, dist platform.Distribution) bool {
+	return changedBy(o, dist, noManager, false)
+}
+
+// changedBy takes o, an object a platform rule claims by its name or a label, the platform's name, who counts as the platform's own, and whether its an add-on manager's Reconcile object,
+// and tells if someone changed it after it was created
 // the rule names the object, not who wrote it, so the same change test the writers rules use runs after it, invoking createdBy, its defined below
 // the object stays the platform's while no one but its creator and the cluster's own components wrote it, or when the write times dont tell who created it
-// the add-on manager's Reconcile mode puts back only the fields in the add-on's manifest, and its own write sets the platform's labels, so ownsMarkerKeys leaves it out, a lasting change to another field is the user's
+// the add-on manager's Reconcile mode puts back only the fields in the add-on's manifest, and its own write sets the platform's labels, so ownsMarkerKeys leaves it out, a lasting change to another field is the user's,
+// holdRecentEdit drops a change to the manifest's fields, read from its last-applied-configuration
 // when someone did change it, it adds the PLATFORM_OBJECT_CHANGED finding and, invoking markPlatformEdit, notes the creator for normalize, like a gp2 StorageClass whose default annotation was edited
-func changedByName(o *resource.Object, dist platform.Distribution) bool {
-	creator, others := createdBy(o, anyManager, noManager)
-	// checking if the creator is known and someone else wrote it since
-	if creator == "" || len(others) == 0 {
+// when the platform's server-side apply was left with only metadata, invoking forcedApplyEdit, or a writer that sets the platform's own labels wrote content after the object was created,
+// invoking markerRewrite, the change cant be told from the platform's own, so its asked about, theyre defined above and below
+// an object with no managedFields at all, invoking clearedWrites, is asked about on a live capture, its defined below
+func changedBy(o *resource.Object, dist platform.Distribution, own func(string) bool, reconcile bool) bool {
+	// checking if its managedFields were cleared, if so who wrote it isnt known
+	if clearedWrites(o, dist) {
 		return false
 	}
-	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
-		"was created by %s, as %s, and changed since by %s, so the change is exported; a new %s cluster creates its own",
-		dist.Name(), creator, strings.Join(others, ", "), dist.Name())
-	o.Edit = &resource.PlatformEdit{Platform: string(dist), Changers: others}
-	markPlatformEdit(o, func(m string) bool { return m == creator })
+	// checking if the platform's apply was left with only its metadata, if so the change is asked about
+	if forcedApplyEdit(o, dist, anyManager, own, true) {
+		return true
+	}
+	creator, others := createdBy(o, anyManager, own)
+	// checking if the creator is known and someone else wrote it since
+	if creator != "" && len(others) > 0 {
+		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_INFO, "PLATFORM_OBJECT_CHANGED",
+			"was created by %s, as %s, and changed since by %s, so the change is exported; a new %s cluster creates its own",
+			distName(dist), creator, strings.Join(others, ", "), distName(dist))
+		o.Edit = &resource.PlatformEdit{Platform: string(dist), Changers: others}
+		markPlatformEdit(o, func(m string) bool { return m == creator || own(m) })
+		return true
+	}
+	// checking if its not a Reconcile object, the add-on manager applies those again, and a writer setting the platform's labels wrote its content after it was created
+	// invoking platformManagers for the platform's own field managers, its write is the platform's, its defined below
+	ours := platformManagers(dist, o.GetNamespace())
+	if m := markerRewrite(o, func(m string) bool { return own(m) || ours[m] }); !reconcile && m != "" {
+		o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, PlatformEditUnknown,
+			"is %s's, and was written again since it was created by %s, setting the platform's own labels; the platform applying it again, as on an upgrade, "+
+				"and someone applying its manifest again look the same, so the change isn't kept. If you changed it, make the change with kubectl edit and export again, or set it by hand in the new cluster",
+			distName(dist), m)
+		o.Edit = &resource.PlatformEdit{Platform: string(dist), Changers: []string{m}, Unknown: []string{m}}
+		return true
+	}
+	return false
+}
+
+// platformManagers gives back the field managers of the platform's own components, EKS's, AKS's, or GKE's with those of namespace ns, or none
+func platformManagers(dist platform.Distribution, ns string) map[string]bool {
+	switch dist {
+	case platform.EKS:
+		return eksManagers
+	case platform.AKS:
+		return aksManagers
+	case platform.GKE:
+		// invoking gkeManagersIn for the namespace's own, its defined above
+		return gkeManagersIn(ns)
+	}
+	return nil
+}
+
+// markerRewrite takes o and who counts as the platform's own, and gives back the manager that set the platform's own labels and wrote o's content more than a second after o was created, or ""
+// thats the platform applying it again or someone applying a manifest with its labels, the same check editedAfterCreation makes for an EnsureExists add-on, its defined above
+func markerRewrite(o *resource.Object, own func(string) bool) string {
+	created := o.GetCreationTimestamp()
+	// checking if the creation time isnt known, if so a write cant be compared with it
+	if created.IsZero() {
+		return ""
+	}
+	// going over the writes for one that sets the platform's labels, invoking ownsMarkerKeys and writesContent, theyre defined below
+	for _, m := range writes(o) {
+		if own(m.Manager) || IsSystemManager(m.Manager) || m.Time == nil || m.Time.Sub(created.Time) <= time.Second || !ownsMarkerKeys(m) || !writesContent(m) {
+			continue
+		}
+		return m.Manager
+	}
+	return ""
+}
+
+// clearedWrites takes o, an object a platform rule claims by its name or a label, and the platform's name, and tells if o has no managedFields, then who changed it isnt known
+// a person can clear them, with a patch of managedFields to [{}], so it notes an Edit holdRecentEdit turns into a PLATFORM_EDIT_UNKNOWN finding on a live capture, the object stays the platform's
+// a directory of manifests or a stored snapshot often has none, so then theres no finding
+func clearedWrites(o *resource.Object, dist platform.Distribution) bool {
+	if len(o.GetManagedFields()) > 0 {
+		return false
+	}
+	o.Edit = &resource.PlatformEdit{Platform: string(dist), Cleared: true}
 	return true
 }
 
@@ -1176,6 +1295,10 @@ func writes(o *resource.Object) []*metav1.ManagedFieldsEntry {
 func onlyFinalizers(m *metav1.ManagedFieldsEntry) bool {
 	// checking if the entry has no fields, if so it isnt one
 	if m.FieldsV1 == nil {
+		return false
+	}
+	// checking if its fields dont name finalizers, if so it isnt one, without parsing them
+	if !bytes.Contains(m.FieldsV1.GetRawBytes(), []byte(`"f:finalizers"`)) {
 		return false
 	}
 	var fields map[string]map[string]json.RawMessage
