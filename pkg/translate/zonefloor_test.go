@@ -123,7 +123,9 @@ func TestSourceFloorRegionalBaseline(t *testing.T) {
 		{"gp3fast", "type: gp3, iops: \"8000\"", false, ""},
 		{"gp3wide", "type: gp3, throughput: \"250\"", false, ""},
 		// GKE's pd-ssd takes no IOPS, so more than its baseline carries on Hyperdisk Extreme, which has no regional form
-		{"io2", "type: io2, iops: \"3000\"", true, "pd-ssd"},
+		// io2's throughput follows its IOPS, 0.256 MiB/s each, so 900 give 230 MiB/s, within pd-ssd's 240, and 3,000 give 768, more
+		{"io2", "type: io2, iops: \"900\"", true, "pd-ssd"},
+		{"io2wide", "type: io2, iops: \"3000\"", false, ""},
 		{"io2fast", "type: io2, iops: \"8000\"", false, ""},
 		{"io2none", "type: io2", true, "pd-ssd"},
 	}
@@ -240,7 +242,7 @@ func TestFloorTierBaseline(t *testing.T) {
 	for i := range st {
 		if st[i].Performance != nil {
 			p := *st[i].Performance
-			p.Throughput, p.IOPSPerMiBs = "", 0
+			p.Throughput, p.PerIOPS = "", nil
 			st[i].Performance = &p
 		}
 	}
@@ -261,12 +263,13 @@ func TestFloorNotes(t *testing.T) {
 	gp3 := func(params string) string {
 		return "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: ebs.csi.aws.com\nparameters: {" + params + "}"
 	}
+	// under match the dynamic class takes it and says what E2 gives, under source-floor Hyperdisk Extreme holds it, its throughput following its IOPS
 	for _, mode := range []string{ModeMatch, ModeSourceFloor} {
 		// invoking translateObjs for the class on GKE, its defined in misshapen_test.go
 		r := translateObjs(t, platform.EKS, platform.GKE, nil, Source{Mode: mode}, gp3("type: gp3, iops: \"16000\""))
-		asked := decisionFor(r, "storage-floor/fast")
-		if (asked != nil) != (mode == ModeSourceFloor) || !strings.Contains(notes(r), e2) || asked != nil && !strings.Contains(asked.What, e2) {
-			t.Errorf("%s: %q %+v", mode, notes(r), r.Decisions)
+		typ := zoneClassParams(r, "fast")["type"]
+		if decisionFor(r, "storage-floor/fast") != nil || strings.Contains(notes(r), e2) != (mode == ModeMatch) || (typ == "hyperdisk-extreme") != (mode == ModeSourceFloor) {
+			t.Errorf("%s: %q %+v %v", mode, notes(r), r.Decisions, typ)
 		}
 	}
 	// within pd-balanced's baseline nothing is written, so nothing is said
@@ -287,11 +290,13 @@ func TestFloorNotes(t *testing.T) {
 	if p := zoneClassParams(r, "fast"); p["throughput"] != "600" {
 		t.Errorf("%+v %+v", p, r.Decisions)
 	}
-	// io2 holds a throughput its IOPS give, 256 KiB each, and not more
-	for thr, asks := range map[string]bool{"500": false, "600": true} {
+	// io2's throughput follows its IOPS, 0.256 MiB/s each, so its IOPS are raised for more, and that costs more
+	// 500 MB/s is 477 MiB/s, which 2,100 IOPS give, 600 MB/s is 573 MiB/s, which needs 2,239
+	for thr, iops := range map[string]string{"500": "2100", "600": "2239"} {
 		r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{Mode: ModeSourceFloor}, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: ultra}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: UltraSSD_LRS, DiskIOPSReadWrite: \"2100\", DiskMBpsReadWrite: \""+thr+"\"}")
-		if (decisionFor(r, "storage-floor/ultra") != nil) != asks {
-			t.Errorf("%s: %+v", thr, r.Decisions)
+		raised := strings.Contains(notes(r), "IOPS above the baseline cost more")
+		if decisionFor(r, "storage-floor/ultra") != nil || zoneClassParams(r, "ultra")["iops"] != iops || raised != (iops != "2100") {
+			t.Errorf("%s: %+v %+v %q", thr, r.Decisions, zoneClassParams(r, "ultra"), notes(r))
 		}
 	}
 }
@@ -324,7 +329,7 @@ func TestFloorEdges(t *testing.T) {
 		for i := range st {
 			if slices.Contains(c.tiers, st[i].Tier) {
 				p := *st[i].Performance
-				p.Throughput, p.IOPSPerMiBs = "", 0
+				p.Throughput, p.PerIOPS = "", nil
 				st[i].Performance = &p
 			}
 		}
@@ -391,7 +396,7 @@ func TestDefaultClassFloor(t *testing.T) {
 		src  Source
 		name string
 	}{
-		"no tier":    {platform.GKE, marked("fast", "ebs.csi.aws.com", map[string]string{"type": "gp3", "iops": "16000"}), "fast"},
+		"no tier":    {platform.GKE, marked("fast", "ebs.csi.aws.com", map[string]string{"type": "io2", "iops": "400000"}), "fast"},
 		"own name":   {platform.AKS, marked("managed-csi", "ebs.csi.aws.com", map[string]string{"type": "gp3"}), "managed-csi"},
 		"unreadable": {platform.AKS, marked("fast", "ebs.csi.aws.com", map[string]string{"type": "gp3", "iops": "lots"}), "fast"},
 	} {
@@ -410,6 +415,44 @@ func TestDefaultClassFloor(t *testing.T) {
 		if r = run(platform.EKS, platform.AKS, src); len(r.Added) != 0 || len(r.Decisions) != 0 {
 			t.Errorf("%+v %+v", r.Added, r.Decisions)
 		}
+	}
+}
+
+// check that a disk is written with IOPS enough for its throughput, in every mode, and an io1 or io2 source's throughput is what its IOPS gave, and a disk going by its size is said
+// gp3 and Premium SSD v2 take 0.25 per IOPS at most, Hyperdisk Balanced at least IOPS/256, io2 gives 0.256 MiB/s per IOPS, io1 0.25 up to 500
+func TestFitIOPS(t *testing.T) {
+	ebs := func(params string) string {
+		return "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: ebs.csi.aws.com\nparameters: {" + params + "}"
+	}
+	for _, c := range []struct {
+		what     string
+		from, to platform.Distribution
+		mode     string
+		class    string
+		key      string
+		want     string
+		costs    bool
+	}{
+		{"hyperdisk-throughput", platform.GKE, platform.EKS, ModeSourceFloor, gkeClass("fast", "type: hyperdisk-throughput, provisioned-throughput-on-create: 1000Mi"), "iops", "4000", true},
+		{"gp3 at 0.25", platform.EKS, platform.AKS, ModeMatch, ebs("type: gp3, iops: \"3000\", throughput: \"750\""), "DiskIOPSReadWrite", "3148", true},
+		{"io2", platform.EKS, platform.AKS, ModeSourceFloor, ebs("type: io2, iops: \"6000\""), "DiskMBpsReadWrite", "1611", true},
+		{"io2 IOPS", platform.EKS, platform.AKS, ModeSourceFloor, ebs("type: io2, iops: \"6000\""), "DiskIOPSReadWrite", "6444", true},
+		{"io1", platform.EKS, platform.AKS, ModeSourceFloor, ebs("type: io1, iops: \"3000\""), "DiskMBpsReadWrite", "525", false},
+		{"Hyperdisk Balanced's least throughput", platform.EKS, platform.GKE, ModeMatch, ebs("type: gp3, iops: \"80000\""), "provisioned-throughput-on-create", "313Mi", true},
+	} {
+		r := translateObjs(t, c.from, c.to, nil, Source{Mode: c.mode}, c.class)
+		if got := fmt.Sprint(zoneClassParams(r, "fast")[c.key]); got != c.want || decisionFor(r, "storage-floor/fast") != nil || strings.Contains(notes(r), "cost") != c.costs {
+			t.Errorf("%s: %s %s, want %s: %q %+v", c.what, c.key, got, c.want, notes(r), r.Decisions)
+		}
+	}
+	r := translateObjs(t, platform.AKS, platform.EKS, nil, Source{Mode: ModeSourceFloor}, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: p}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS}")
+	if !strings.Contains(notes(r), "Premium SSD goes by disk size") {
+		t.Errorf("%q", notes(r))
+	}
+	// pd-ssd's baseline is the node's, shared by its pd-ssd disks
+	r = translateObjs(t, platform.EKS, platform.GKE, nil, Source{Mode: ModeSourceFloor}, ebs("type: gp3, iops: \"5000\""))
+	if zoneClassParams(r, "fast")["type"] != "pd-ssd" || !strings.Contains(notes(r), "the baseline is the node's") {
+		t.Errorf("%+v %q", zoneClassParams(r, "fast"), notes(r))
 	}
 }
 

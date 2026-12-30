@@ -172,16 +172,78 @@ func clone(params map[string]any) map[string]any {
 type disk struct{ iops, bytes int }
 
 // documented is each cloud's disk performance as its docs publish it, written here and not read from the platform tables, so a wrong or missing number in them fails the test
-// AWS: gp3 3,000 IOPS and 125 MiB/s, gp3a's least 1,000 IOPS, https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html
+// AWS: gp3 3,000 IOPS and 125 MiB/s, gp3a's least 1,000 IOPS and 125 MiB/s, https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html
 // Google: pd-balanced and Hyperdisk Balanced 3,000 and 140 MiB/s, pd-ssd 6,000 and 240, https://docs.cloud.google.com/compute/docs/disks/performance
 // Azure: Premium SSD v2 3,000 and 125 MB/s, Standard SSD 500 and 100 up to 4 TiB, https://learn.microsoft.com/azure/virtual-machines/disks-types
-// outside it, as their performance goes by the disk's size, which a class doesn't say: st1, sc1, gp2, pd-standard, Standard HDD and Premium SSD v1 (P10 100 MB/s, P15 125, P20 150, P30 200)
+// outside it, as their performance goes by the disk's size, which a class doesn't say, the types of bySize
 var documented = map[string]disk{
-	"gp3": {3000, 125 << 20}, "gp3a": {1000, 0},
+	"gp3": {3000, 125 << 20}, "gp3a": {1000, 125 << 20},
 	"pd-balanced": {3000, 140 << 20}, "pd-ssd": {6000, 240 << 20}, "dynamic": {3000, 140 << 20}, "hyperdisk-balanced": {3000, 140 << 20}, "hyperdisk-balanced-high-availability": {3000, 140 << 20},
 	"premiumv2_lrs": {3000, 125e6}, "standardssd_lrs": {500, 100e6}, "standardssd_zrs": {500, 100e6},
 	// by size, so a class of them is sure of no number
 	"st1": {}, "pd-standard": {}, "standard_lrs": {},
+}
+
+// bySize are the disk types whose performance goes by the disk's size, so source-floor says it isn't carried
+// AWS: gp2 3 IOPS per GiB and 128 to 250 MiB/s, general-purpose.html above, st1 40 and sc1 12 MiB/s per TiB, https://docs.aws.amazon.com/ebs/latest/userguide/hdd-vols.html
+// Azure: Standard HDD, Standard SSD and Premium SSD's S, E and P sizes (P10 100 MB/s, P20 150, P30 200), disks-types above
+// Google: pd-standard 0.12 MiB/s per GiB, pd-balanced and pd-ssd add 0.28 and 0.48 MiB/s per GiB to their baseline, performance above, Hyperdisk Throughput with none set
+var bySize = []string{"gp2", "st1", "sc1", "standard_lrs", "standardssd_lrs", "standardssd_zrs", "premium_lrs", "premium_zrs", "pd-standard", "pd-balanced", "pd-ssd", "hyperdisk-throughput"}
+
+// fromIOPS gives back the throughput in bytes a second a source disk type's IOPS give, where it follows them
+// AWS: io2 and io2a 0.256 MiB/s per IOPS up to 4,000, io1 256 KiB per IOPS up to 500 MiB/s, and 16 KiB per IOPS above 32,000 up to 1,000, https://docs.aws.amazon.com/ebs/latest/userguide/provisioned-iops.html
+// Google: Hyperdisk Extreme 250 MiB/s per 1,000 IOPS up to 5,000, https://docs.cloud.google.com/compute/docs/disks/hyperdisk-performance, pd-extreme 256 KiB/s per IOPS, performance above
+func fromIOPS(kind string, iops int) int {
+	switch kind {
+	case "io2", "io2a":
+		return min(iops*256/1000, 4000) << 20
+	case "io1":
+		if iops > 32000 {
+			return min(iops*16<<10, 1000<<20)
+		}
+		return min(iops*256<<10, 500<<20)
+	case "hyperdisk-extreme":
+		return min(iops/4, 5000) << 20
+	case "pd-extreme":
+		return iops * 256 << 10
+	}
+	return 0
+}
+
+// valid gives back why a written disk is one its cloud refuses, its IOPS or throughput out of range or the one too much for the other, empty when its cloud takes it
+// AWS gp3 3,000 to 80,000 IOPS and 125 to 2,000 MiB/s, at most 0.25 MiB/s per IOPS, io2 100 to 256,000 IOPS, the AWS pages above
+// Azure Premium SSD v2 3,000 to 80,000 and 125 to 2,000 MB/s, Ultra Disk 100 to 400,000 and 1 to 10,000 MB/s, both at most 0.25 MB/s per IOPS, disks-types above
+// Google Hyperdisk Balanced 3,000 to 160,000 and 140 to 2,400 MiB/s, from IOPS/256 to IOPS/4 MiB/s, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced, Hyperdisk Extreme to 350,000 IOPS
+func valid(params map[string]string, d disk) string {
+	type limits struct {
+		key                              string
+		loI, hiI, loT, hiT, unit, minPer int
+	}
+	const gcp = "provisioned-iops-on-create"
+	l, ok := map[string]limits{
+		"gp3": {"iops", 3000, 80000, 125, 2000, 1 << 20, 0}, "io2": {"iops", 100, 256000, 0, 0, 1 << 20, 0},
+		"premiumv2_lrs": {"DiskIOPSReadWrite", 3000, 80000, 125, 2000, 1e6, 0}, "ultrassd_lrs": {"DiskIOPSReadWrite", 100, 400000, 1, 10000, 1e6, 0},
+		"hyperdisk-balanced": {gcp, 3000, 160000, 140, 2400, 1 << 20, 256}, "dynamic": {gcp, 3000, 160000, 140, 2400, 1 << 20, 256}, "hyperdisk-extreme": {gcp, 1, 350000, 0, 0, 1 << 20, 0},
+	}[kindOf(params)]
+	if !ok {
+		return ""
+	}
+	iops, thr := d.iops, d.bytes/l.unit
+	// an IOPS written that isn't a number above zero
+	if v, set := capability.Param(params, l.key); set && iops == 0 {
+		return fmt.Sprintf("IOPS %q", v)
+	}
+	switch {
+	case iops > 0 && (iops < l.loI || iops > l.hiI):
+		return fmt.Sprintf("%d IOPS, outside %d to %d", iops, l.loI, l.hiI)
+	case l.hiT > 0 && thr > 0 && (thr < l.loT || thr > l.hiT):
+		return fmt.Sprintf("throughput %d, outside %d to %d", thr, l.loT, l.hiT)
+	case l.hiT > 0 && thr > 0 && iops > 0 && thr*4 > iops:
+		return fmt.Sprintf("throughput %d, more than %d IOPS take", thr, iops)
+	case l.minPer > 0 && iops > thr*l.minPer:
+		return fmt.Sprintf("%d IOPS, more than throughput %d takes", iops, thr)
+	}
+	return ""
 }
 
 // kindOf gives back a class's disk type, whichever cloud's parameter names it
@@ -196,21 +258,45 @@ func kindOf(params map[string]string) string {
 
 // given gives back what a disk of a written class is sure to get, ok is false for a type the table doesn't have
 // a setting counts only where the cloud's disk type takes it: pd-balanced, pd-ssd and Standard SSD take none, GKE's dynamic comes out as pd-balanced on a node that can't attach Hyperdisk, so it's sure of no more than that,
-// and io2's throughput follows its IOPS, 256 KiB each up to 4,000 MiB/s, https://docs.aws.amazon.com/ebs/latest/userguide/provisioned-iops.html
-func given(params map[string]string) (disk, bool) {
+// and io2's and Hyperdisk Extreme's throughput follows their IOPS, fromIOPS
+// it fails the test for a disk its cloud refuses, valid
+func given(t *testing.T, what string, params map[string]string) (disk, bool) {
+	d, ok := givenDisk(params)
+	// the disk as the cloud makes it, every value set or its default, checked against the cloud's limits
+	all := d
+	if kind := kindOf(params); kind == "dynamic" || kind == "hyperdisk-balanced" {
+		all = disk{3000, 140 << 20}
+		if n := quantity(params, "provisioned-iops-on-create"); n > 0 {
+			all.iops = n
+		}
+		if n := quantity(params, "provisioned-throughput-on-create"); n > 0 {
+			all.bytes = n
+		}
+	}
+	if why := valid(params, all); why != "" {
+		t.Errorf("%s: wrote %v, which its cloud refuses: %s", what, params, why)
+	}
+	return d, ok
+}
+
+// quantity reads a parameter as a Kubernetes quantity, zero when its unset or not one
+func quantity(params map[string]string, name string) int {
+	v, set := capability.Param(params, name)
+	if !set {
+		return 0
+	}
+	q, err := resource.ParseQuantity(v)
+	if err != nil {
+		return 0
+	}
+	return int(q.Value())
+}
+
+// givenDisk is given without the check
+func givenDisk(params map[string]string) (disk, bool) {
 	kind := kindOf(params)
 	d, ok := documented[kind]
-	num := func(name string) int {
-		v, set := capability.Param(params, name)
-		if !set {
-			return 0
-		}
-		q, err := resource.ParseQuantity(v)
-		if err != nil {
-			return 0
-		}
-		return int(q.Value())
-	}
+	num := func(name string) int { return quantity(params, name) }
 	set := func(iops, thr string, unit int) {
 		if n := num(iops); n > 0 {
 			d.iops = n
@@ -224,13 +310,13 @@ func given(params map[string]string) (disk, bool) {
 		set("iops", "throughput", 1<<20)
 	case "io2":
 		d.iops, ok = num("iops"), true
-		d.bytes = min(d.iops/4, 4000) << 20
+		d.bytes = fromIOPS(kind, d.iops)
 	case "premiumv2_lrs", "ultrassd_lrs":
 		set("DiskIOPSReadWrite", "DiskMBpsReadWrite", 1e6)
 		ok = true
 	case "hyperdisk-extreme":
 		set("provisioned-iops-on-create", "", 1)
-		ok = true
+		d.bytes, ok = fromIOPS(kind, d.iops), true
 	case "hyperdisk-balanced":
 		set("provisioned-iops-on-create", "provisioned-throughput-on-create", 1)
 	case "st1":
@@ -263,6 +349,14 @@ func floorOfCase(c floorCase) disk {
 			unit = 1e6
 		}
 		d.bytes = c.thr * unit
+	}
+	kind := kindOf(asRead(c.params))
+	if c.thr == 0 {
+		d.bytes = max(d.bytes, fromIOPS(kind, d.iops))
+	}
+	// Hyperdisk Throughput gets 4 IOPS per MiB/s up to 9,600, hyperdisk-performance above
+	if kind == "hyperdisk-throughput" && c.iops == 0 {
+		d.iops = min(4*c.thr, 9600)
 	}
 	return d
 }
@@ -319,7 +413,7 @@ func TestStorageFloorProperty(t *testing.T) {
 				if c.src.Tier == "shared-file" {
 					continue
 				}
-				got, ok := given(written)
+				got, ok := given(t, c.what+" to "+to.Name+" "+mode, written)
 				if !ok {
 					t.Errorf("%s to %s: wrote %s %v, a disk type the test doesn't know", c.what, to.Name, prov, written)
 					continue
@@ -333,6 +427,12 @@ func TestStorageFloorProperty(t *testing.T) {
 				}
 				if asked("storage-floor") {
 					continue
+				}
+				// a disk type that goes by its size is said, for the claims of its larger disks
+				if kind := kindOf(asRead(c.params)); slices.Contains(bySize, kind) || kind == "" && c.src.Default && c.from != platform.EKS {
+					if !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "goes by disk size") }) {
+						t.Errorf("%s to %s: its disks go by their size, and no note says so: %v", c.what, to.Name, r.Notes)
+					}
 				}
 				if floor := floorOfCase(c); got.below(floor) {
 					t.Errorf("%s to %s: wrote %v giving %+v, below the floor of %+v, not asked", c.what, to.Name, written, got, floor)
@@ -348,7 +448,8 @@ func TestStorageFloorProperty(t *testing.T) {
 }
 
 // claimFloor translates claims under source-floor and gives back what each claim's disk is sure to get, ok is false when it's asked about or binds to a class of the target's own
-func claimFloor(t *testing.T, m *capability.Map, from platform.Distribution, to *capability.Platform, cls string, classes map[string]capability.StorageClass) (disk, string, bool) {
+// a class it adds for a source disk type that goes by its size, kind, must be said
+func claimFloor(t *testing.T, m *capability.Map, from platform.Distribution, to *capability.Platform, cls string, classes map[string]capability.StorageClass, kind string) (disk, string, bool) {
 	spec := map[string]any{"accessModes": []any{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]any{"storage": "10Gi"}}}
 	if cls != "" {
 		spec["storageClassName"] = cls
@@ -372,9 +473,12 @@ func claimFloor(t *testing.T, m *capability.Map, from platform.Distribution, to 
 	for _, o := range r.Added {
 		if o.GetKind() == "StorageClass" && (o.GetName() == name || name == "") {
 			written := asRead(o.Object["parameters"].(map[string]any))
-			got, ok := given(written)
+			got, ok := given(t, fmt.Sprint(from, " claim of ", cls, " to ", to.Name), written)
 			if !ok {
 				t.Errorf("%s to %s: added %v, a disk type the test doesn't know", from, to.Name, written)
+			}
+			if slices.Contains(bySize, kind) && !strings.Contains(strings.Join(r.Notes, "\n"), "goes by disk size") {
+				t.Errorf("%s claim of %q to %s: added %v for disks that go by their size, and no note says so", from, cls, to.Name, written)
 			}
 			return got, fmt.Sprint(written), ok
 		}
@@ -396,7 +500,7 @@ func TestClaimFloorProperty(t *testing.T) {
 			if to.Distribution == c.from || len(to.Translate.Storage) == 0 {
 				continue
 			}
-			got, written, ok := claimFloor(t, m, c.from, &to, cls, classes)
+			got, written, ok := claimFloor(t, m, c.from, &to, cls, classes, kindOf(asRead(c.params)))
 			if !ok {
 				continue
 			}

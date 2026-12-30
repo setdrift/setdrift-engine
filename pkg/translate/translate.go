@@ -1155,8 +1155,10 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	// invoking unreadPerf to say the performance settings that aren't numbers, and carry to set the IOPS and throughput on the target's class, or say why they couldn't, theyre defined below
 	t.unreadPerf(ref, src, tt, params)
 	why = append(why, t.carry(ref, src, tt, params, newParams, iops, thr)...)
-	// invoking carryBase for the source's baseline where it sets none and the target's is less, its defined below
+	// invoking carryBase for the source's baseline where it sets none and the target's is less, fit for a disk the cloud takes, and sizeNote for performance that went by size, theyre defined below
 	why = append(why, t.carryBase(src, tt, newParams, iops, thr)...)
+	t.fit(ref, src, tt, newParams, iops, thr)
+	t.sizeNote(ref, src, params)
 	// invoking hostCache and zoneSetting to say what the source's node cache and zone settings come to on the target, theyre defined below
 	why = append(why, t.hostCache(ref, src, params)...)
 	if !zoned {
@@ -1550,9 +1552,12 @@ func perfOf(src *capability.StorageTier, params map[string]string) (iops, thr, p
 	if src == nil || src.Performance == nil {
 		return 0, 0, 0
 	}
+	// num reads one, zero for a value no driver reads as a number, like -3000, so its never carried
 	num := func(name, unit string) int {
-		n, _ := perfNum(params, name, unit)
-		return n
+		if n, ok := perfNum(params, name, unit); ok {
+			return n
+		}
+		return 0
 	}
 	pf := src.Performance
 	return num(pf.IOPS, ""), num(pf.Throughput, pf.ThroughputUnit), num(pf.IOPSPerGi, "")
@@ -1871,6 +1876,8 @@ func floorText(src *capability.StorageTier, iops, thr int) string {
 		text += ", its baseline with neither set"
 	case bi && fi > 0:
 		text += ", the IOPS its baseline with none set"
+	case bt && ft > 0 && src.Performance.Throughput == "":
+		text += ", the throughput its IOPS give"
 	case bt && ft > 0:
 		text += ", the throughput its baseline with none set"
 	}
@@ -1885,6 +1892,7 @@ func (t *translator) carryBase(src, tt *capability.StorageTier, params map[strin
 		return nil
 	}
 	sp := src.Performance
+	fi, ft, _, _ := floorOf(src, iops, thr)
 	var why []string
 	// set writes one baseline value, v in the source's unit and tv in the target's, when the target takes it and gives less on its own
 	set := func(name, unit string, v, tv, base, maxV int, what, from, to string) {
@@ -1900,15 +1908,73 @@ func (t *translator) carryBase(src, tt *capability.StorageTier, params map[strin
 				shown += fmt.Sprintf(" (%d %s)", tv, to)
 			}
 		}
-		why = append(why, fmt.Sprintf("the source's disks got %s without it set, its baseline, so %s is %s, as --mode source-floor asks", shown, name, params[name]))
+		how := "without it set, its baseline"
+		if what == "throughput" && sp.Throughput == "" {
+			how = "from its IOPS"
+		}
+		why = append(why, fmt.Sprintf("the source's disks got %s %s, so %s is %s, as --mode source-floor asks", shown, how, name, params[name]))
 	}
 	if iops == 0 {
-		set(pf.IOPS, "", sp.BaseIOPS, sp.BaseIOPS, pf.BaseIOPS, pf.MaxIOPS, "IOPS", "", "")
+		set(pf.IOPS, "", fi, fi, pf.BaseIOPS, pf.MaxIOPS, "IOPS", "", "")
 	}
 	if thr == 0 {
-		set(pf.Throughput, pf.ThroughputUnit, sp.BaseThroughput, convertThroughput(sp.BaseThroughput, sp, pf), pf.BaseThroughput, pf.MaxThroughput, "throughput", throughputUnit(sp), throughputUnit(pf))
+		set(pf.Throughput, pf.ThroughputUnit, ft, convertThroughput(ft, sp, pf), pf.BaseThroughput, pf.MaxThroughput, "throughput", throughputUnit(sp), throughputUnit(pf))
 	}
 	return why
+}
+
+// fit raises a written class's IOPS to the least its throughput needs, or its throughput to the least its IOPS need, so the cloud doesn't refuse the disk, and says it costs more
+// under source-floor a class whose throughput follows its IOPS, like io2, gets the IOPS for the source's floor too, it also says where the baseline is the node's, not the disk's
+func (t *translator) fit(ref string, src, tt *capability.StorageTier, params map[string]any, iops, thr int) {
+	pf := tt.Performance
+	if pf == nil {
+		return
+	}
+	if pf.PerNode != "" && t.mode == ModeSourceFloor {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s's %s class %s", ref, t.tgt.Name, tt.Tier, pf.PerNode))
+	}
+	if pf.IOPS == "" {
+		return
+	}
+	// num reads a written value, the class's baseline when its not written
+	num := func(name string, base int) int {
+		if v, ok := params[name]; ok && name != "" {
+			n, _ := strconv.Atoi(strings.TrimSuffix(fmt.Sprint(v), pf.ThroughputUnit))
+			return n
+		}
+		return base
+	}
+	at, rate := num(pf.IOPS, pf.BaseIOPS), num(pf.Throughput, pf.BaseThroughput)
+	if pf.Throughput == "" {
+		rate = 0
+		if _, ft, _, _ := floorOf(src, iops, thr); t.mode == ModeSourceFloor && ft > 0 && src != nil && src.Performance != nil {
+			rate = convertThroughput(ft, src.Performance, pf)
+		}
+	}
+	unit := throughputUnit(pf)
+	if n := pf.IOPSFor(rate); n > 0 && n > at && (pf.MaxIOPS == 0 || n <= pf.MaxIOPS) {
+		params[pf.IOPS], at = strconv.Itoa(n), n
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s is %d, the least %s takes for throughput %d %s, so the disk isn't refused. IOPS above the baseline cost more", ref, pf.IOPS, n, t.tgt.Name, rate, unit))
+	}
+	if k := pf.MaxIOPSPerThroughput; k > 0 && pf.Throughput != "" && at > k*rate {
+		n := (at + k - 1) / k
+		params[pf.Throughput] = strconv.Itoa(n) + pf.ThroughputUnit
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s is %d %s, the least %s takes for %d IOPS, so the disk isn't refused. Throughput above the baseline costs more", ref, pf.Throughput, n, unit, t.tgt.Name, at))
+	}
+}
+
+// sizeNote says, under source-floor, a source class whose disks went by their size, which isn't carried, so a large disk may get less
+func (t *translator) sizeNote(ref string, src *capability.StorageTier, params map[string]string) {
+	if t.mode != ModeSourceFloor || src == nil {
+		return
+	}
+	v, _ := param(params, src.Parameter)
+	for k, text := range src.BySize {
+		if strings.EqualFold(k, v) {
+			t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s, which --mode source-floor doesn't carry, it carries what the class sets and its baseline. Check the claims of its larger disks get what they need on %s", ref, text, t.tgt.Name))
+			return
+		}
+	}
 }
 
 // tierOf takes a source class's provisioner and parameters and gives back its storage tier, with the platform's entry for it, invoking TierOf, its defined in pkg/capability/readers.go

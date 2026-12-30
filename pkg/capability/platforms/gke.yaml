@@ -110,6 +110,8 @@ translate:
       zoneValues: [none, regional-pd]
       zoneRedundant: [regional-pd]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-standard}}
+      # https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-30, a class with no type is pd-standard
+      bySize: {pd-standard: &std "pd-standard goes by disk size, 0.75 read IOPS and 0.12 MiB/s per GiB", "": *std}
     # Hyperdisk Throughput takes a throughput, up to 2,400 MiB/s, read on the source so it isn't dropped, https://docs.cloud.google.com/compute/docs/disks/hyperdisks read 2026-12-30
     # pd-standard above is the one written, and it and Hyperdisk Throughput set their performance by size with none set
     - tier: hdd
@@ -118,6 +120,7 @@ translate:
       values: [hyperdisk-throughput]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: hyperdisk-throughput}}
       performance: {throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxThroughput: 2400}
+      bySize: {hyperdisk-throughput: "Hyperdisk Throughput goes by disk size where its throughput isn't set, from 2 TiB"}
     - tier: general-ssd
       provisioners: [pd.csi.storage.gke.io, kubernetes.io/gce-pd]
       parameter: type
@@ -129,12 +132,15 @@ translate:
       # dynamic gives Hyperdisk Balanced where the node's machine supports it and pd-balanced where not (E2 machines cant attach Hyperdisk), found in M1
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: dynamic, hyperdisk-type: hyperdisk-balanced, pd-type: pd-balanced, use-allowed-disk-topology: "true"}}
       # a dynamic disk that comes out as pd-balanced drops the IOPS and throughput, the driver keeps them only for Hyperdisk
-      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, dropped: "on a node that can't attach Hyperdisk, like E2, the disk comes out as pd-balanced, which takes neither and gives 3,000 IOPS and 140 MiB/s"}
+      # Hyperdisk Balanced takes from IOPS/256 to IOPS/4 MiB/s, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced read 2026-12-30
+      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, perIOPS: [{rate: 0.25, max: 2400}], maxIOPSPerThroughput: 256, dropped: "on a node that can't attach Hyperdisk, like E2, the disk comes out as pd-balanced, which takes neither and gives 3,000 IOPS and 140 MiB/s, shared by the node's pd-balanced disks"}
       # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
       redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced, replication-type: regional-pd}}
       # a regional balanced persistent disk takes no IOPS or throughput from a StorageClass, its baseline is 3,000 IOPS and 140 MiB/s at any size, "Baseline performance is the same for all disk sizes",
       # https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29, so source-floor writes it only for a source that asked no more
-      redundantPerformance: {baseIOPS: 3000, baseThroughput: 140}
+      redundantPerformance: {baseIOPS: 3000, baseThroughput: 140, perNode: &node "the baseline is the node's, shared by every disk of the type it attaches"}
+      # pd-balanced and pd-ssd add 6 IOPS and 0.28 MiB/s, and 30 and 0.48, per GiB, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-30
+      bySize: {pd-balanced: "pd-balanced goes by disk size beyond its 3,000 IOPS and 140 MiB/s, 6 IOPS and 0.28 MiB/s per GiB"}
       shape: [hyperdisk-type, pd-type, use-allowed-disk-topology]
     - tier: premium-ssd
       provisioners: [pd.csi.storage.gke.io, kubernetes.io/gce-pd]
@@ -146,17 +152,26 @@ translate:
       zoneRedundant: [regional-pd]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd}}
       # an SSD persistent disk takes no IOPS or throughput from a StorageClass, its baseline is 6,000 IOPS and 240 MiB/s, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29
-      performance: {baseIOPS: 6000, baseThroughput: 240}
+      performance: {baseIOPS: 6000, baseThroughput: 240, perNode: *node}
+      bySize: {pd-ssd: "pd-ssd goes by disk size beyond its 6,000 IOPS and 240 MiB/s, 30 IOPS and 0.48 MiB/s per GiB"}
       # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
       redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd, replication-type: regional-pd}}
       # a regional SSD persistent disk takes no IOPS or throughput from a StorageClass, its baseline is 6,000 IOPS and 240 MiB/s at any size, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29
-      redundantPerformance: {baseIOPS: 6000, baseThroughput: 240}
+      redundantPerformance: {baseIOPS: 6000, baseThroughput: 240, perNode: *node}
+    # Hyperdisk Extreme gives 250 MiB/s per 1,000 IOPS up to 5,000, https://docs.cloud.google.com/compute/docs/disks/hyperdisk-performance read 2026-12-30
     - tier: extreme
       provisioners: [pd.csi.storage.gke.io]
       parameter: type
-      values: [pd-extreme, hyperdisk-extreme]
-      class: {provisioner: pd.csi.storage.gke.io, parameters: {type: hyperdisk-extreme}}
-      performance: {iops: provisioned-iops-on-create, maxIOPS: 350000}
+      values: [hyperdisk-extreme]
+      class: &hdx {provisioner: pd.csi.storage.gke.io, parameters: {type: hyperdisk-extreme}}
+      performance: {iops: provisioned-iops-on-create, maxIOPS: 350000, maxThroughput: 5000, perIOPS: [{rate: 0.25, max: 5000}]}
+    # pd-extreme gives 256 KiB/s per IOPS, from 2,500 to 120,000, the performance page above
+    - tier: extreme
+      provisioners: [pd.csi.storage.gke.io]
+      parameter: type
+      values: [pd-extreme]
+      class: *hdx
+      performance: {iops: provisioned-iops-on-create, maxIOPS: 120000, perIOPS: [{rate: 0.25}]}
     - tier: shared-file
       provisioners: [filestore.csi.storage.gke.io]
       default: true

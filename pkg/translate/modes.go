@@ -94,6 +94,10 @@ func floorOf(src *capability.StorageTier, iops, thr int) (fi, ft int, baseI, bas
 	if ft == 0 && src.Performance.BaseThroughput > 0 {
 		ft, baseT = src.Performance.BaseThroughput, true
 	}
+	// checking if the throughput follows the IOPS, like io2's, if so its what they gave
+	if pf := src.Performance; ft == 0 && pf.Throughput == "" && pf.ThroughputAt(fi) > 0 {
+		ft, baseT = pf.ThroughputAt(fi), true
+	}
 	return fi, ft, baseI, baseT
 }
 
@@ -117,13 +121,16 @@ func holdsFloor(src, tt *capability.StorageTier, iops, thr int) bool {
 	if base.Dropped != "" {
 		return fi <= base.BaseIOPS && in(ft) <= base.BaseThroughput
 	}
-	// checking if the throughput follows the IOPS, those written, the source's or else the class's own
-	if n := base.IOPSPerMiBs; n > 0 {
+	// checking if the throughput follows the IOPS, like io2's, if so the IOPS are the source's or the class's own, raised by fit in translate.go where the floor's throughput needs more
+	if base.Throughput == "" && len(base.PerIOPS) > 0 {
 		at := fi
 		if at == 0 {
 			at, _ = strconv.Atoi(tt.Class.Parameters[base.IOPS])
 		}
-		base.BaseThroughput = min(at/n, base.MaxThroughput)
+		if need := base.IOPSFor(in(ft)); need > at && (base.MaxIOPS == 0 || need <= base.MaxIOPS) {
+			at = need
+		}
+		base.BaseThroughput = base.ThroughputAt(at)
 	}
 	// checking each part of the floor, the class takes it or its baseline gives it, holds is above
 	if fi > 0 && fi > base.BaseIOPS && !holds(src, tt, fi, 0) {

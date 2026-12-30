@@ -7,6 +7,7 @@ import (
 	"embed"
 	"fmt"
 	"maps"
+	"math"
 	"path"
 	"regexp"
 	"slices"
@@ -247,6 +248,8 @@ type StorageTier struct {
 	// RedundantPerformance is what Redundant's disks get, its baseline, and the parameters it takes, nil when it takes none and its baseline isn't documented
 	// source-floor writes Redundant only when it holds the source's IOPS and throughput, or the baseline its disks got, else the zones are asked about
 	RedundantPerformance *Performance `json:"redundantPerformance,omitempty"`
+	// BySize says, by the value of Parameter, a disk type whose performance goes by its size, which source-floor can't carry, "" for a class without it
+	BySize map[string]string `json:"bySize,omitempty"`
 	// ZoneByHand is how to keep the tier's disks in several zones by hand, with its caveats, when translate can't write it, like AKS's ZRS disks, which only regions with zones have
 	ZoneByHand string `json:"zoneByHand,omitempty"`
 	// Shape are the class's own parameters that make it this tier, not a user's tuning, so a translation doesn't list them as not carried, like GKE's pd-type
@@ -334,10 +337,46 @@ type Performance struct {
 	// BaseIOPS and BaseThroughput are what a disk of the class gets without them set, a source value equal to them isn't carried, the target's class gives the same
 	BaseIOPS       int `json:"baseIOPS,omitempty"`
 	BaseThroughput int `json:"baseThroughput,omitempty"`
-	// IOPSPerMiBs means the throughput follows the IOPS, this many for each MiB/s up to MaxThroughput, like io2
-	IOPSPerMiBs int `json:"iopsPerMiBs,omitempty"`
+	// PerIOPS is the throughput the IOPS give, the most of each rate's, a class that takes a throughput is written with no more, like gp3's 0.25 MiB/s per IOPS, one that takes none gets it, like io2's
+	PerIOPS []Rate `json:"perIOPS,omitempty"`
+	// MaxIOPSPerThroughput is the most IOPS a disk takes for each MiB/s of its throughput, like Hyperdisk Balanced's 256
+	MaxIOPSPerThroughput int `json:"maxIOPSPerThroughput,omitempty"`
+	// PerNode says when the baseline is shared by every disk of the type on a node, said when the class is written
+	PerNode string `json:"perNode,omitempty"`
 	// Dropped says when a disk of the class takes neither value and gets the baseline, so only the baseline is sure
 	Dropped string `json:"dropped,omitempty"`
+}
+
+// Rate is throughput for each IOPS, in the class's unit, up to Max, none when zero
+type Rate struct {
+	Rate float64 `json:"rate"`
+	Max  int     `json:"max,omitempty"`
+}
+
+// ThroughputAt gives back the throughput n IOPS give by PerIOPS, zero when it has none
+func (pf *Performance) ThroughputAt(n int) int {
+	best := 0
+	for _, r := range pf.PerIOPS {
+		v := int(math.Floor(float64(n)*r.Rate + 1e-9))
+		if r.Max > 0 {
+			v = min(v, r.Max)
+		}
+		best = max(best, v)
+	}
+	return best
+}
+
+// IOPSFor gives back the least IOPS that give throughput v by PerIOPS, zero when none do
+func (pf *Performance) IOPSFor(v int) int {
+	least := 0
+	for _, r := range pf.PerIOPS {
+		if r.Max == 0 || v <= r.Max {
+			if n := int(math.Ceil(float64(v)/r.Rate - 1e-9)); least == 0 || n < least {
+				least = n
+			}
+		}
+	}
+	return least
 }
 
 // StorageClass is a provisioner with its parameters

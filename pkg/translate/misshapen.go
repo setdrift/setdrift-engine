@@ -343,6 +343,8 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 	}
 	// invoking carryBase for the source's baseline where the class gives less, its defined in translate.go
 	why := t.carryBase(srcTier, tt, written, iops, thr)
+	t.fit("StorageClass "+cls, srcTier, tt, written, iops, thr)
+	t.sizeNote("StorageClass "+cls, srcTier, params)
 	t.addClass(cls, prov, written)
 	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s, so the translation adds a StorageClass %s for %s's class of that kind (%s, %s), and the claims bind. Leave it out if the cluster already has a class by that name",
 		claimed, known, cls, t.tgt.Name, prov, formatParams(stringParams(written))))
@@ -536,7 +538,7 @@ func (t *translator) defaultZones(objs []*unstructured.Unstructured, claims []cl
 		t.builtinZones(zp, ref, zc, f.zone, tb)
 	// checking if source-floor keeps the disks in several zones, the target has a redundant class, if so the claims get a class that keeps them, its defined below
 	// invoking redundantTier for the target's class that keeps them in several and gives the source's floor, its defined in modes.go, the default class's IOPS and throughput are the floor, else its baseline
-	case t.redundantTier(srcTier, tt, iops, thr) != nil && t.keepDefaultZones(objs, cs, name, served, f, tt):
+	case t.redundantTier(srcTier, tt, iops, thr) != nil && t.keepDefaultZones(objs, cs, name, served, f, srcTier, tt):
 		return
 	default:
 		if floor {
@@ -630,7 +632,7 @@ func (t *translator) unreadDefault(cs []claim, names []string, name, served stri
 // keepDefaultZones takes claims that name no class, the source's default class and its form, and the target's tier for it, which has a redundant class, and for source-floor gives the claims a class that keeps their disks in several zones, telling if it did
 // a class the target profile marks default, or names for the tier, is the target's and serves them, one the overlay adds already is named on them,
 // else the target's redundant class is written under the source class's name, never over a class the target has by it or the export holds, which are asked about
-func (t *translator) keepDefaultZones(objs []*unstructured.Unstructured, cs []claim, name, served string, f classForm, tt *capability.StorageTier) bool {
+func (t *translator) keepDefaultZones(objs []*unstructured.Unstructured, cs []claim, name, served string, f classForm, src, tt *capability.StorageTier) bool {
 	// checking if the profile marks a block tier's class the default, if so the target has it and it serves the claims, as for a claim naming the class
 	if t.profile != nil {
 		for _, tier := range slices.Sorted(maps.Keys(t.profile.Target.Storage)) {
@@ -663,6 +665,9 @@ func (t *translator) keepDefaultZones(objs []*unstructured.Unstructured, cs []cl
 	for k, v := range tt.Redundant.Parameters {
 		written[k] = v
 	}
+	// invoking fit and sizeNote for what the class's baseline is and what went by size, theyre defined in translate.go
+	t.fit("StorageClass "+name, src, &capability.StorageTier{Tier: tt.Tier, Performance: tt.RedundantPerformance}, written, 0, 0)
+	t.sizeNote("StorageClass "+name, src, f.params)
 	t.addClass(name, prov, written)
 	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s, which kept its disks in several zones (%s). As --mode source-floor asks, the translation adds a StorageClass %s for %s's class that keeps them in several (%s), and the claims name it",
 		served, f.zone, name, t.tgt.Name, classText(capability.StorageClass{Provisioner: prov, Parameters: tt.Redundant.Parameters})))
@@ -722,6 +727,8 @@ func (t *translator) defaultFloor(objs []*unstructured.Unstructured, cs []claim,
 		}
 		why := t.carry("StorageClass "+name, src, tt, f.params, written, iops, thr)
 		why = append(why, t.carryBase(src, tt, written, iops, thr)...)
+		t.fit("StorageClass "+name, src, tt, written, iops, thr)
+		t.sizeNote("StorageClass "+name, src, f.params)
 		t.addClass(name, prov, written)
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s, and %s's default class gives less than it did. As --mode source-floor asks, the translation adds a StorageClass %s (%s), and the claims name it", served, t.tgt.Name, name, classText(capability.StorageClass{Provisioner: prov, Parameters: stringParams(written)})))
 		for _, w := range why {
