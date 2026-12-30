@@ -15,6 +15,7 @@ import (
 
 	apiresource "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/internal/imageref"
@@ -49,8 +50,8 @@ func SourcePlatform(m *capability.Map, info *kustomize.ExportInfo) platform.Dist
 	return from
 }
 
-// exportSource takes the cluster's directory, what the export recorded, the source's shape and the options, and gathers what the translation knows about the source
-func exportSource(root string, info *kustomize.ExportInfo, shape Shape, opts Options) (Source, error) {
+// exportSource takes the cluster's directory, what the export recorded, the source's shape, the objects the export builds and the options, and gathers what the translation knows about the source
+func exportSource(root string, info *kustomize.ExportInfo, shape Shape, objs []*unstructured.Unstructured, opts Options) (Source, error) {
 	known := Source{}
 	// checking if the export recorded the source's region and network policy engine, if so the translation uses them
 	if info != nil {
@@ -60,7 +61,14 @@ func exportSource(root string, info *kustomize.ExportInfo, shape Shape, opts Opt
 	known.Profile, known.Mode = opts.Profile, opts.Mode
 	known.Ranges = Ranges{Pods: shape.PodCIDRs, Services: shape.ServiceCIDRs, Nodes: shape.NodeCIDRs}
 	known.Components, known.ComponentsKnown, known.WorkloadIdentity, known.ComponentVersions = shape.Components, shape.ComponentsKnown, shape.WorkloadIdentity, shape.ComponentVersions
+	known.Addons, known.AddonsRead = shape.Addons, shape.AddonsRead
 	known.PodIdentity = shape.PodIdentity
+	// invoking allBuilt for whether the export builds every Ingress the snapshot holds, its defined below
+	// the export leaves some out, with --unmanaged-only, reference-only in redacted/, or the platform's and hooks', and a member it doesn't build is one the translation can't read
+	known.IngressesKnown = shape.IngressesKnown && allBuilt(shape.Ingresses, objs)
+	if shape.MarkedRead {
+		known.Nodes = &Nodes{Platforms: shape.Platforms, Marked: shape.Marked}
+	}
 	var err error
 	// invoking heldObjects to read the cloud-resource objects export held back, its defined below
 	if known.Held, err = heldObjects(root); err != nil {
@@ -125,6 +133,51 @@ func componentsKnown(s *snapshotv1alpha1.Snapshot) bool {
 	})
 }
 
+// ingressKind tells if a group and kind are an Ingress's, networking.k8s.io or the older extensions
+func ingressKind(group, kind string) bool {
+	return kind == "Ingress" && (group == "networking.k8s.io" || group == "extensions")
+}
+
+// allBuilt takes the snapshot's Ingresses, as namespace/name, and the objects the export builds, and tells if every one is among them
+func allBuilt(ingresses []string, objs []*unstructured.Unstructured) bool {
+	built := map[string]bool{}
+	for _, o := range objs {
+		if gvk := o.GroupVersionKind(); ingressKind(gvk.Group, gvk.Kind) {
+			built[o.GetNamespace()+"/"+o.GetName()] = true
+		}
+	}
+	return !slices.ContainsFunc(ingresses, func(i string) bool { return !built[i] })
+}
+
+// ingressesKnown takes the source's snapshot and tells if the capture read every Ingress in the cluster, so an IngressGroup member it doesn't hold didn't exist
+// an IngressGroup spans namespaces, so only a capture of the whole cluster that listed Ingresses, with no namespace unreadable, no Ingress list refused or left out and no Ingress left out by its owner, shows them all
+// a snapshot from before the listed types or the owned drops were recorded doesn't say, so its unknown
+func ingressesKnown(s *snapshotv1alpha1.Snapshot) bool {
+	sc := s.GetScope()
+	if sc.GetMode() != snapshot.ScopeCluster || len(sc.GetUnreadable()) > 0 {
+		return false
+	}
+	// checking if the capture recorded what it left out by owner and left out an Ingress, like a cert-manager solver's, which the snapshot then doesn't hold
+	if sc.GetOwnedDropped() == nil || slices.ContainsFunc(sc.GetOwnedDropped().GetTypes(), func(d *snapshotv1alpha1.DroppedType) bool { return ingressKind(d.GetGroup(), d.GetKind()) }) {
+		return false
+	}
+	ingress := func(group, kind string) bool {
+		return group == "networking.k8s.io" && (kind == "Ingress" || kind == "" || kind == "*")
+	}
+	if !slices.ContainsFunc(sc.GetListed(), func(l *snapshotv1alpha1.ListedType) bool {
+		return l.GetGroup() == "networking.k8s.io" && l.GetKind() == "Ingress"
+	}) {
+		return false
+	}
+	if slices.ContainsFunc(sc.GetSkipped(), func(k *snapshotv1alpha1.SkippedType) bool { return ingress(k.GetGroup(), k.GetKind()) }) {
+		return false
+	}
+	// a namespace the capture's settings left out is unread as kind "*" with any group
+	return !slices.ContainsFunc(sc.GetUnread(), func(u *snapshotv1alpha1.Unread) bool {
+		return ingress(u.GetGroup(), u.GetKind()) || u.GetKind() == "*"
+	})
+}
+
 // ShapeOf takes the source's snapshot and gives back the source cluster's shape, its ranges, components and nodes, an empty shape for nil
 func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 	var sh Shape
@@ -154,6 +207,10 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 	// invoking componentsKnown for whether the profile's components are all of what ran, its defined below
 	sh.ComponentsKnown = componentsKnown(s)
 	sh.WorkloadIdentity = s.GetInventory().GetProfile().GetWorkloadIdentity()
+	// checking if the export read the GKE cluster from its cloud, the cluster's version says the read went through, if so its add-ons are known
+	if g := s.GetInventory().GetGcp(); g.GetKubernetesVersion() != "" {
+		sh.Addons, sh.AddonsRead = g.GetAddons(), true
+	}
 	// going through the EKS Pod Identity associations --cloud read, each one's role, empty when it couldn't be described
 	for _, a := range s.GetInventory().GetAws().GetPodIdentityAssociations() {
 		if sh.PodIdentity == nil {
@@ -163,6 +220,27 @@ func ShapeOf(s *snapshotv1alpha1.Snapshot) Shape {
 	}
 	n := s.GetInventory().GetNodes()
 	sh.Nodes, sh.Zones = int(n.GetCount()), len(n.GetZones())
+	sh.MarkedRead = n.GetMarkedRead()
+	// invoking ingressesKnown for whether the capture read every Ingress, its defined below
+	sh.IngressesKnown = ingressesKnown(s)
+	for _, r := range s.GetResources() {
+		// invoking schema.ParseGroupVersion for the resource's group, its defined in k8s.io/apimachinery
+		if gv, err := schema.ParseGroupVersion(r.GetApiVersion()); err == nil && ingressKind(gv.Group, r.GetKind()) {
+			sh.Ingresses = append(sh.Ingresses, r.GetNamespace()+"/"+r.GetName())
+		}
+	}
+	for k, c := range n.GetPlatforms() {
+		if sh.Platforms == nil {
+			sh.Platforms = map[string]int{}
+		}
+		sh.Platforms[k] = int(c)
+	}
+	for k, c := range n.GetMarked() {
+		if sh.Marked == nil {
+			sh.Marked = map[string]int{}
+		}
+		sh.Marked[k] = int(c)
+	}
 	// checking if the allocatable totals read as quantities, if so theyre kept as millicores and bytes
 	if q, err := apiresource.ParseQuantity(n.GetCpu()); err == nil {
 		sh.MilliCPU = q.MilliValue()

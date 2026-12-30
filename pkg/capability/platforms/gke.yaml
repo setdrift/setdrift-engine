@@ -37,6 +37,7 @@ markers:
   ingressClassAnnotations:
     - gce
     - gce-internal
+    - gce-regional-external
   gatewayControllerPrefixes:
     - networking.gke.io/
   storageProvisioners:
@@ -203,6 +204,49 @@ translate:
     internalClass: gce-internal
     externalClass: gce
     default: external
+    # allow-http false turns off the HTTP frontend, ingress-gce serves HTTPS from spec.tls Secrets or a ManagedCertificate
+    # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/ingress.go#L126-L138
+    httpsOnly: {kubernetes.io/ingress.allow-http: "false"}
+    httpsNeeds: give it a certificate, a spec.tls Secret or a ManagedCertificate, or it serves nothing
+    # ingress-gce reads only the class annotation, never ingressClassName, and serves an Ingress naming no class at all as an external load balancer
+    # gce-regional-external is served only with its regional external flag on, which no export shows
+    # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/utils/utils.go#L331-L354
+    # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/ingress.go#L62-L66
+    controllers:
+      - reads: class
+        annotations: [gce, gce-internal, gce-regional-external]
+        internalClasses: [gce-internal]
+        externalClasses: [gce, gce-regional-external]
+        flagged: {gce-regional-external: --enable-ingress-regional-external}
+        classless: external
+        # GKE runs ingress-gce only while the cluster's HttpLoadBalancing add-on is on, which users can turn off, the --cloud inventory reads it
+        # https://cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress read 2026-12-29
+        addon: httpLoadBalancing
+        # who it lets in, a BackendConfig its backend Services name in cloud.google.com/backend-config, a Cloud Armor policy or Identity-Aware Proxy
+        # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/service.go#L37-L47
+        # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/backends/features/securitypolicy.go#L33-L41
+        # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/backends/features/iap.go#L34-L41, an empty policy name or iap.enabled false turns either off
+        # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/apis/backendconfig/v1/types.go#L39-L41
+        access:
+          - {backendConfig: securityPolicy.name, what: "puts its backends behind a Cloud Armor security policy"}
+          - {backendConfig: iap.enabled, what: "makes every client sign in through Identity-Aware Proxy first"}
+        # allow-http false, read with strconv.ParseBool, turns off the HTTP frontend
+        # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/ingress.go#L126-L138
+        https:
+          - {key: kubernetes.io/ingress.allow-http, bool: "false"}
+        # a FrontendConfig the Ingress names redirects plain HTTP with redirectToHttps.enabled, and sets the TLS policy with sslPolicy
+        # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/ingress.go#L82-L88
+        # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/apis/frontendconfig/v1beta1/types.go#L37-L49
+        # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/translator/translator.go#L231-L241
+        frontendConfig:
+          annotation: networking.gke.io/v1beta1.FrontendConfig
+          group: networking.gke.io
+          kind: FrontendConfig
+          redirect: redirectToHttps.enabled
+          settings: {sslPolicy: "sets the TLS versions and ciphers the load balancer accepts, set the target's TLS policy by hand"}
+        # the protocol of each backend Service port, by port name, the older key first
+        # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/service.go#L28-L35
+        backendProtocol: {servicePorts: [service.alpha.kubernetes.io/app-protocols, cloud.google.com/app-protocols]}
   snapshotDriver: pd.csi.storage.gke.io
   nodes:
     pools: [cloud.google.com/gke-nodepool]

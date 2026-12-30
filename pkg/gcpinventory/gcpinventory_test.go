@@ -234,5 +234,25 @@ func TestRefusesOtherHosts(t *testing.T) {
 	}
 }
 
+// check that the HttpLoadBalancing add-on is on when the API leaves it out or leaves out its disabled field, and off only when disabled is true
+// https://cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress read 2026-12-29, "This add-on is enabled by default"
+func TestHTTPLoadBalancingDefault(t *testing.T) {
+	for name, tc := range map[string]struct {
+		config map[string]map[string]any
+		on     bool
+	}{
+		"left out":          {map[string]map[string]any{}, true},
+		"no disabled field": {map[string]map[string]any{"httpLoadBalancing": {}}, true},
+		"disabled false":    {map[string]map[string]any{"httpLoadBalancing": {"disabled": false}}, true},
+		"disabled true":     {map[string]map[string]any{"httpLoadBalancing": {"disabled": true}}, false},
+	} {
+		inv := &snapshotv1alpha1.GcpInventory{}
+		settings(inv, &gkeCluster{AddonsConfig: tc.config})
+		if on := slices.Contains(inv.Addons, "httpLoadBalancing"); on != tc.on {
+			t.Errorf("%s: add-ons %v, want httpLoadBalancing on %v", name, inv.Addons, tc.on)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

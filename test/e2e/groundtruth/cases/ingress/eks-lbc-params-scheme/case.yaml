@@ -1,0 +1,84 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: ingress/eks-lbc-params-scheme
+covers: [IN1, IN4, IN5]
+finding: upstream-audit.md, Ingress and Gateway, IngressClassParams.spec.scheme wins over the scheme annotation for the whole IngressGroup (critical)
+source:
+  cloud: aws
+  # the IngressClass and IngressClassParams are cluster-scoped, the test's own objects, deleted when it ends
+  needs: [lbc, internal-subnets]
+  manifest: source.yaml
+probe: ingress-exposure
+reads:
+  source:
+    - aws elbv2 describe-load-balancers, then describe-tags for ingress.k8s.aws/stack=<ns>/web, its Scheme
+    - kubectl -n <ns> describe ingress web, no error event
+  target:
+    - 'gke: gcloud compute forwarding-rules list, loadBalancingScheme of the Ingress''s rule'
+    - 'aks: the translation''s decision ingress/<ns>/web, AKS''s Application Gateway for Containers has no private Ingress frontend'
+expect:
+  source: {exposure: internal, controller: ingress.k8s.aws/alb}
+  evidence:
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/model_build_load_balancer.go:138-167
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/class_loader.go:95-114
+translate:
+  targets: [gke, aks]
+  args: [--mode, match]
+  decisions: {ingress/<ns>/web: [leave-out]}
+meaning: same
+variants:
+  # two members of IngressGroup shop on the chart's class alb, one internet-facing and one with no scheme, share one internet-facing ALB
+  - id: group-public-member
+    manifest: group.yaml
+    reads:
+      source:
+        - aws elbv2 describe-load-balancers, then describe-tags, the one load balancer tagged ingress.k8s.aws/stack=sd-gt-shop and its Scheme
+    expect: {source: {exposure: {web: external, api: external}}}
+    meaning: same
+  # one internal and one internet-facing member conflict, the LBC builds nothing and records an error event, so SetDrift asks
+  - id: group-conflict
+    manifest: group.yaml
+    reads:
+      source:
+        - kubectl get events, the conflicting scheme event, and aws elbv2 describe-load-balancers, then describe-tags, none tagged ingress.k8s.aws/stack=sd-gt-shop
+    patch: {Ingress/api: {metadata: {annotations: {alb.ingress.kubernetes.io/scheme: internal}}}}
+    expect: {source: {exposure: none, event: "conflicting scheme"}}
+    decisions: {ingress-group/sd-gt-shop: [internal, external]}
+    meaning: declared-loss
+  # the export leaves out IngressClassParams (export -n), so internet-facing can't be trusted
+  # with no scheme annotation at all the unseen params still decide, so it's asked too
+  - id: params-not-exported
+    export-args: [-n, sd-gt-<run>-<case>]
+    patch: {IngressClassParams/sd-gt-internal: {spec: {scheme: internet-facing}}}
+    expect: {source: {exposure: external}}
+    decisions: {ingress-group/<ns>/web: [internal, external]}
+    meaning: declared-loss
+  # the members really conflict, but the export (-n) leaves out their IngressClass, so the conflict isn't certain and SetDrift names what it can't see
+  - id: group-conflict-params-unseen
+    manifest: group.yaml
+    reads:
+      source:
+        - kubectl get events, the conflicting scheme event, and aws elbv2 describe-load-balancers, then describe-tags, none tagged ingress.k8s.aws/stack=sd-gt-shop
+    export-args: [-n, sd-gt-<run>-<case>]
+    patch: {Ingress/api: {metadata: {annotations: {alb.ingress.kubernetes.io/scheme: internal}}}}
+    expect: {source: {exposure: none, event: "conflicting scheme"}}
+    decisions: {ingress-group/sd-gt-shop: [internal, external]}
+    meaning: declared-loss
+  # EKS Auto Mode doesn't support the group.name annotation, groups come only from IngressClassParams
+  # https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html#_ingress_annotations read 2026-12-29
+  # so web and api each get their own ALB, web internet-facing and api internal, Auto Mode's default scheme
+  - id: auto-mode-group-annotation
+    cloud: aws-auto-mode
+    needs: [auto-mode, internal-subnets]
+    manifest: auto-mode.yaml
+    reads:
+      source:
+        - aws elbv2 describe-load-balancers, then describe-tags for each Ingress's load balancer, two load balancers and each one's Scheme
+    expect:
+      source: {exposure: {web: external, api: internal}, controller: eks.amazonaws.com/alb, load-balancers: 2}
+      evidence:
+        - https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-alb.html read 2026-12-29, Ingress annotations table, alb.ingress.kubernetes.io/group.name "Not supported"
+    decisions: {}
+    meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

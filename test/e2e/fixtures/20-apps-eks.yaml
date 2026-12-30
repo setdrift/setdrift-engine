@@ -60,7 +60,7 @@ spec:
         image: 111122223333.dkr.ecr.us-east-2.amazonaws.com/acme/shop:1.4
         resources: {requests: {cpu: 10m, memory: 16Mi}}
 ---
-# an internal NLB (EKS Auto Mode), whose address changes in a new cluster
+# an internal NLB, whose address changes in a new cluster, its class EKS Auto Mode's, which populate.sh swaps for the AWS Load Balancer Controller's on a cluster that runs that, like the fixture
 apiVersion: v1
 kind: Service
 metadata:

@@ -1,0 +1,29 @@
+# ground-truth case, format from the ground-truth e2e design (case.yaml beside source.yaml), the expectation is hand-written from the evidence, never from setdrift
+id: ingress/eks-custom-class-moved
+covers: [IN1, IN4]
+finding: upstream-audit.md, Ingress and Gateway, Ingresses on a custom-named class are orphaned (high)
+source:
+  cloud: aws
+  needs: [lbc, internal-subnets]
+  manifest: source.yaml
+probe: ingress-exposure
+reads:
+  source:
+    - aws elbv2 describe-load-balancers, Scheme of the ALB tagged ingress.k8s.aws/stack=<ns>/web
+  target:
+    - 'gke: kubectl get ingress web -o jsonpath=''{.metadata.annotations.kubernetes\.io/ingress\.class}'' is gce-internal, and its forwarding rule''s loadBalancingScheme INTERNAL_MANAGED'
+    - 'all: kubectl get ingressclass alb-internal (expect not found) and kubectl get ingress web -o jsonpath=''{.status.loadBalancer.ingress}'' not empty within the deadline'
+expect:
+  source: {exposure: internal, controller: ingress.k8s.aws/alb}
+  evidence:
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/class_loader.go:95-114
+    - kubernetes-sigs/aws-load-balancer-controller@v3.8.0 pkg/ingress/group_loader.go:232-266
+translate:
+  # gce-internal needs the proxy-only subnet on the GKE fixture (design prerequisite 4)
+  targets: [gke]
+  args: [--mode, match]
+  decisions: {}
+meaning: same
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

@@ -32,13 +32,14 @@ func (t *translator) passThrough(objs []*unstructured.Unstructured) {
 		if gvk.Group == "networking.k8s.io" && o.GetKind() == "IngressClass" {
 			brought[o.GetName()] = true
 		}
-		// checking if its an Ingress whose class no platform owns, like nginx, if so its controller must run on the target
+		// checking if its an Ingress no platform's controller serves, like nginx, if so its controller must run on the target
 		if gvk.Group == "networking.k8s.io" && o.GetKind() == "Ingress" {
 			cls, _, _ := unstructured.NestedString(o.Object, "spec", "ingressClassName")
 			if cls == "" {
 				cls = o.GetAnnotations()["kubernetes.io/ingress.class"]
 			}
-			if cls != "" && len(t.m.IngressClassOwners(cls)) == 0 && !slices.Contains(classes[cls], ref) {
+			// invoking IngressServedBy for the controller that serves it, by its IngressClass's spec.controller, its defined in pkg/capability/ingress.go
+			if cls != "" && t.m.IngressServedBy(o.Object, t.from, t.ingressFacts) == nil && !slices.Contains(classes[cls], ref) {
 				classes[cls] = append(classes[cls], ref)
 			}
 		}

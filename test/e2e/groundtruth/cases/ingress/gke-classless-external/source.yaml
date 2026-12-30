@@ -1,0 +1,13 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+  namespace: shop
+spec:
+  defaultBackend:
+    service:
+      name: web
+      port: {number: 80}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

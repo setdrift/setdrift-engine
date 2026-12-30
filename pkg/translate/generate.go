@@ -28,7 +28,11 @@ func ProfileFor(objs []*unstructured.Unstructured, from, d platform.Distribution
 		return nil, fmt.Errorf("no capability map for %s: target-profile knows %s", d, m.Names("and"))
 	}
 	p := &targetprofile.Profile{APIVersion: targetprofile.APIVersion, Kind: targetprofile.Kind, Metadata: targetprofile.Metadata{Name: name}, Target: targetprofile.Target{Platform: string(d), Region: region}, Objects: map[string]targetprofile.Object{}}
-	g := generator{m: m, d: d}
+	raw := make([]map[string]any, len(objs))
+	for i, o := range objs {
+		raw[i] = o.Object
+	}
+	g := generator{m: m, d: d, ingress: capability.NewIngressFacts(raw), from: from}
 	for _, o := range objs {
 		var set map[string]any
 		// checking if the profile is for the export's own platform, if so the object is read as it is, otherwise only the records of that platform are
@@ -50,8 +54,10 @@ func ProfileFor(objs []*unstructured.Unstructured, from, d platform.Distribution
 
 // generator holds what writing one profile needs, the capability map and the platform the profile is for
 type generator struct {
-	m *capability.Map
-	d platform.Distribution
+	m       *capability.Map
+	d       platform.Distribution
+	from    platform.Distribution
+	ingress *capability.IngressFacts
 }
 
 // owns tells if the platform the profile is for is among a value's owners
@@ -88,8 +94,11 @@ func (g generator) own(o *unstructured.Unstructured) map[string]any {
 		}
 	case "Ingress.networking.k8s.io":
 		g.annotations(o, set, g.m.IngressAnnotationOwners)
-		if cls, _, _ := unstructured.NestedString(o.Object, "spec", "ingressClassName"); cls != "" && g.owns(g.m.IngressClassOwners(cls)) {
-			set["spec.ingressClassName"] = cls
+		// invoking IngressServedBy so the class counts as the platform's own only when its controller is, its defined in pkg/capability/ingress.go
+		if cls, _, _ := unstructured.NestedString(o.Object, "spec", "ingressClassName"); cls != "" {
+			if s := g.m.IngressServedBy(o.Object, g.from, g.ingress); s != nil && s.Platform == g.d {
+				set["spec.ingressClassName"] = cls
+			}
 		}
 	}
 	g.zonePins(o, set)
