@@ -4,7 +4,6 @@ package compare
 
 import (
 	"bytes"
-	"fmt"
 	"strings"
 
 	"sigs.k8s.io/yaml"
@@ -36,12 +35,12 @@ func checkSweepable(o map[string]any) error {
 	md, _ := o["metadata"].(map[string]any)
 	spec, _ := o["spec"].(map[string]any)
 	if _, ok := spec["tls"]; ok {
-		return fmt.Errorf("Ingress %v has tls, GKE would make an SSL certificate the sweep doesnt list", md["name"])
+		return Faultf("Ingress %s has tls, GKE would make an SSL certificate the sweep doesnt list", NameOf(md["name"]))
 	}
 	ann, _ := md["annotations"].(map[string]any)
 	for _, k := range unsweptIngressKeys {
 		if _, ok := ann[k]; ok {
-			return fmt.Errorf("Ingress %v sets %s, an SSL certificate the sweep doesnt list", md["name"], k)
+			return Faultf("Ingress %s sets %s, an SSL certificate the sweep doesnt list", NameOf(md["name"]), k)
 		}
 	}
 	return nil
@@ -51,10 +50,10 @@ func checkSweepable(o map[string]any) error {
 // the runner puts every object in the case's own namespace, a namespace in the manifest would put it somewhere else
 func CheckSourceManifest(stream []byte) error {
 	n := 0
-	for _, doc := range splitDocs(stream) {
+	for i, doc := range splitDocs(stream) {
 		var o map[string]any
 		if err := yaml.Unmarshal(doc, &o); err != nil {
-			return err
+			return Within(err, "decoding document %d of the manifest", i+1)
 		}
 		if len(o) == 0 {
 			continue
@@ -63,17 +62,17 @@ func CheckSourceManifest(stream []byte) error {
 		kind, _ := o["kind"].(string)
 		md, _ := o["metadata"].(map[string]any)
 		if !NamespacedKinds[kind] {
-			return fmt.Errorf("%s %v isnt a kind the suite knows is namespaced, so it could outlive the run", kind, md["name"])
+			return Faultf("%s %s isnt a kind the suite knows is namespaced, so it could outlive the run", NameOf(kind), NameOf(md["name"]))
 		}
 		if ns, ok := md["namespace"]; ok {
-			return fmt.Errorf("%s %v names namespace %v, the runner gives it the case's", kind, md["name"], ns)
+			return Faultf("%s %s names namespace %s, the runner gives it the case's", NameOf(kind), NameOf(md["name"]), NameOf(ns))
 		}
 		if err := checkSweepable(o); err != nil {
 			return err
 		}
 	}
 	if n == 0 {
-		return fmt.Errorf("holds no object")
+		return Faultf("holds no object")
 	}
 	return nil
 }
@@ -86,13 +85,13 @@ func Renamespace(stream []byte, from, to, run string) ([]byte, error) {
 		return nil, err
 	}
 	if !strings.HasPrefix(to, Prefix(run)) {
-		return nil, fmt.Errorf("namespace %s isnt the run's, it must start %s", to, Prefix(run))
+		return nil, Faultf("namespace %s isnt the run's, it must start %s", NameOf(to), Prefix(run))
 	}
 	var out bytes.Buffer
-	for _, doc := range splitDocs(stream) {
+	for i, doc := range splitDocs(stream) {
 		var o map[string]any
 		if err := yaml.Unmarshal(doc, &o); err != nil {
-			return nil, err
+			return nil, Within(err, "decoding document %d of the overlay", i+1)
 		}
 		if len(o) == 0 {
 			continue
@@ -101,7 +100,7 @@ func Renamespace(stream []byte, from, to, run string) ([]byte, error) {
 			continue
 		}
 		if kind, _ := o["kind"].(string); !NamespacedKinds[kind] {
-			return nil, fmt.Errorf("%s isnt a kind the suite knows is namespaced, so the overlay could change the cluster outside the run", kind)
+			return nil, Faultf("%s isnt a kind the suite knows is namespaced, so the overlay could change the cluster outside the run", NameOf(kind))
 		}
 		if err := checkSweepable(o); err != nil {
 			return nil, err
@@ -116,9 +115,9 @@ func Renamespace(stream []byte, from, to, run string) ([]byte, error) {
 			md["namespace"] = to
 		case "":
 			// an object with no namespace is cluster-scoped, or namespaced and left to the default, either way it isnt the run's to apply
-			return nil, fmt.Errorf("%s %v has no namespace, a translated overlay of a case may only hold objects of the case's namespace", o["kind"], md["name"])
+			return nil, Faultf("%s %s has no namespace, a translated overlay of a case may only hold objects of the case's namespace", NameOf(o["kind"]), NameOf(md["name"]))
 		default:
-			return nil, fmt.Errorf("%s %v is in namespace %s, not the case's %s", o["kind"], md["name"], ns, from)
+			return nil, Faultf("%s %s is in namespace %s, not the case's %s", NameOf(o["kind"]), NameOf(md["name"]), NameOf(ns), NameOf(from))
 		}
 		labels, _ := md["labels"].(map[string]any)
 		if labels == nil {
@@ -128,7 +127,7 @@ func Renamespace(stream []byte, from, to, run string) ([]byte, error) {
 		md["labels"] = labels
 		b, err := yaml.Marshal(o)
 		if err != nil {
-			return nil, err
+			return nil, Within(err, "encoding document %d of the overlay", i+1)
 		}
 		if out.Len() > 0 {
 			out.WriteString("---\n")
