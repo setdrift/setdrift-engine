@@ -38,14 +38,15 @@ gatekeeper:
   # Fixed address for the gatekeeper's Service, from the cluster's Service range; set it where pods run without service links (enableServiceLinks: false), the collector never uses DNS
   clusterIP: ""
   # CPU and memory for the gatekeeper; checking and sealing a 350-object snapshot took 16m CPU
-  # on kind it used 164 MiB at most on 10,000 objects, and 355 MiB at most on the largest snapshots its contract takes, 64 MiB decompressed; its busiest was 1.0 CPU
+  # on kind it used 166 MiB at most on 10,000 objects, and 355 MiB at most on the largest snapshots its contract takes, 64 MiB decompressed
+  # a higher CPU limit checks a snapshot sooner; at 500m the largest one took 53 seconds, of the 10 minutes a send may take
   # it keeps its Go heap to 90% of the memory limit and collects garbage harder near it, so a limit under 384Mi risks an OOMKill on the largest snapshot
   resources:
     requests:
       cpu: 20m
       memory: 32Mi
     limits:
-      cpu: 1400m
+      cpu: 500m
       memory: 384Mi
 
 # How much of each ConfigMap the agent reads: values, or keys to drop every value as each is decoded, keeping key names
@@ -186,13 +187,13 @@ serviceAccount:
 
 # CPU and memory for the agent, and the collector with topology split
 # the limits fit about 10,000 organization-owned objects, an estimate for a high-use, multi-team enterprise cluster; raise them past that, see Sizing in docs/agent/install.md
-# on kind with 10,000 objects it used 575 MiB and 2.3 CPU at most
+# on kind with 10,000 objects it used 650 MiB at most; a higher CPU limit takes a snapshot sooner, more memory fits a bigger one
 resources:
   requests:
     cpu: 50m
     memory: 128Mi
   limits:
-    cpu: "3"
+    cpu: 500m
     memory: 768Mi
 
 # PriorityClass the agent's pod runs with, and the gatekeeper's with topology split; empty uses the one priorityClass.create makes, or none

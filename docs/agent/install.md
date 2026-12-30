@@ -626,8 +626,8 @@ The default limits fit about 10,000 organization-owned objects in one cluster. T
 
 | Container | CPU request | CPU limit | Memory request | Memory limit |
 |---|---|---|---|---|
-| The agent, or the collector in the Guarded install | `50m` | `3` | `128Mi` | `768Mi` |
-| The gatekeeper | `20m` | `1400m` | `32Mi` | `384Mi` |
+| The agent, or the collector in the Guarded install | `50m` | `500m` | `128Mi` | `768Mi` |
+| The gatekeeper | `20m` | `500m` | `32Mi` | `384Mi` |
 
 ### Count your objects
 
@@ -643,17 +643,24 @@ kubectl get "$kinds" -A --no-headers -o custom-columns='NS:.metadata.namespace,K
 
 ### Raise the limits
 
-If you count more than 10,000, or a SetDrift pod is `OOMKilled`, raise the agent's memory limit in step with your count. For about 20,000 objects, double it. Add the setting to your install command, or upgrade with it.
+A bigger cluster changes two things. More CPU makes a snapshot finish sooner. More memory lets a bigger snapshot fit. At the default limits, a snapshot of 10,000 objects took under a minute in the test.
+
+| You see | Raise |
+|---|---|
+| You count more than 10,000 objects, or the agent's pod is `OOMKilled` | `resources.limits.memory`, in step with your count. For about 20,000 objects, double it |
+| Snapshots take longer than you'd like | `resources.limits.cpu` |
+| The gatekeeper's pod is `OOMKilled`, or its checks are slow | [`gatekeeper.resources`](settings.md#gatekeeperresources) `limits.memory` or `limits.cpu` |
+
+Add the settings to your install command, or upgrade with them.
 
 ```sh
 helm upgrade setdrift-agent oci://ghcr.io/setdrift/charts/setdrift-agent --version 0.6.1 \
   --namespace setdrift --reset-then-reuse-values \
-  --set resources.limits.memory=1536Mi
+  --set resources.limits.memory=1536Mi \
+  --set resources.limits.cpu=1
 ```
 
-The CPU limit works the same way, with `resources.limits.cpu`. The gatekeeper has its own settings, [`gatekeeper.resources`](settings.md#gatekeeperresources). Its memory limit already fits the largest snapshot it takes, so raise it only if the gatekeeper's pod is `OOMKilled`.
-
-In the Guarded install, the gatekeeper also refuses any snapshot over 64 MiB before compression, about 17,000 objects like the test's. Higher limits don't change that. Leave namespaces out with [`exclude.namespaces`](settings.md#excludenamespaces) to get under it.
+In the Guarded install, the gatekeeper also refuses any snapshot over 64 MiB before compression. Higher limits don't change that. Leave namespaces out with [`exclude.namespaces`](settings.md#excludenamespaces) to get under it.
 
 ## Keep it scheduled
 

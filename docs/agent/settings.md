@@ -266,7 +266,7 @@ A fixed address for the gatekeeper's Service, from the cluster's Service range, 
 
 ### `gatekeeper.resources`
 
-*resources · default requests `20m` CPU and `32Mi`, limits `1400m` CPU and `384Mi`*
+*resources · default requests `20m` CPU and `32Mi`, limits `500m` CPU and `384Mi`*
 
 CPU and memory for the gatekeeper. It holds one snapshot about four times over while it checks it, and checking a 350-object snapshot took 16m CPU.
 
@@ -583,7 +583,7 @@ Annotations for the agent's ServiceAccount, like an IRSA role for S3.
 
 ### `resources`
 
-*resources · default requests `50m` CPU and `128Mi`, limits `3` CPU and `768Mi`*
+*resources · default requests `50m` CPU and `128Mi`, limits `500m` CPU and `768Mi`*
 
 CPU and memory for the agent. See [Sizing](install.md#sizing) before you change them.
 
