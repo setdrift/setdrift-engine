@@ -116,6 +116,8 @@ type Gate struct {
 	// cleared says once, in the next health report, that a lockdown an older gatekeeper left was cleared at start
 	cleared string
 	refused int
+	// reached is set once ingest has answered a health report in this run, until then nothing is sealed or sent
+	reached bool
 	// when ingest last asked for a snapshot the collector hasn't collected yet, zero for none
 	wanted time.Time
 	// ingest is asked nothing before notBefore, set by a send or enrollment that didnt go through, backoff is the last wait before jitter
@@ -152,8 +154,18 @@ func (g *Gate) Init(ctx context.Context) error {
 		return err
 	}
 	g.prepare(ctx)
+	// reporting at once when already enrolled, so ingest sees the cluster back now rather than at the first tick
+	// a failed report doesnt stop the gatekeeper, the next submit or tick tries again
+	if g.Uplink.Ready() {
+		hctx, cancel := context.WithTimeout(ctx, startReport)
+		defer cancel()
+		g.report(hctx)
+	}
 	return nil
 }
+
+// startReport is the longest Init waits for ingest to answer
+const startReport = 10 * time.Second
 
 // loadLock reads the lockdown record and marks it acknowledged when the customer named its id
 func (g *Gate) loadLock() error {
@@ -463,6 +475,15 @@ func (g *Gate) forward(ctx context.Context, id string, seal func(*uplink.State) 
 			return http.StatusServiceUnavailable, sayLater
 		}
 	}
+	// sealing nothing until ingest has answered once, so after a restart the link is proven before a snapshot goes out
+	g.mu.Lock()
+	reached := g.reached
+	g.mu.Unlock()
+	if !reached {
+		if _, ok := g.report(ctx); !ok {
+			return http.StatusServiceUnavailable, sayLater
+		}
+	}
 	// a snapshot the collector offers again after a "try again" is sealed once, its bytes are in the buffer
 	if !g.Buffer.Has(id) {
 		g.mu.Lock()
@@ -539,15 +560,32 @@ func (g *Gate) Tick(ctx context.Context) {
 	g.busy.Lock()
 	g.prepare(ctx)
 	g.busy.Unlock()
+	said, ok := g.report(ctx)
+	if !ok {
+		return
+	}
+	// the cleared note is said once a tick has carried it, so a report made while starting or submitting never drops it
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.cleared != "" && said == g.cleared {
+		g.cleared = ""
+	}
+}
+
+// report sends the gatekeeper's health to ingest and takes what ingest asks in its answer
+// it gives back the error text the report carried and whether ingest took it
+func (g *Gate) report(ctx context.Context) (string, bool) {
+	// an uplink that isnt ready sends nothing and gives no error, which proves nothing
+	ready := g.Uplink.Ready()
 	h := g.Health()
 	reply, err := g.Uplink.ReportHealth(ctx, h)
 	if err != nil {
 		g.Log.Warn("health report failed", "error", errorText(err))
-		return
+		return h.LastError, false
 	}
 	g.mu.Lock()
-	if g.cleared != "" && h.LastError == g.cleared {
-		g.cleared = ""
+	if ready {
+		g.reached = true
 	}
 	g.mu.Unlock()
 	if reply.SnapshotNow {
@@ -557,6 +595,7 @@ func (g *Gate) Tick(ctx context.Context) {
 		g.mu.Unlock()
 		g.Log.Info("ingest asked for a snapshot, waiting for the collector to ask")
 	}
+	return h.LastError, ready
 }
 
 // prepare enrolls, renews or rotates when its due

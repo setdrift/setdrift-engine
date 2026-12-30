@@ -429,6 +429,58 @@ func TestFingerprintPinned(t *testing.T) {
 	}
 }
 
+// check that after a restart nothing is sealed or sent until ingest has answered this run, so a cluster back from zero nodes sends only once its link is proven
+func TestSealsNothingUntilIngestAnswers(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	dir := t.TempDir()
+	r := start(t, fake, dir, "")
+	_, b1 := shot(t, nil)
+	if code, _ := r.post(b1); code != http.StatusOK {
+		t.Fatalf("first snapshot: %d", code)
+	}
+	fake.Mu.Lock()
+	fake.HealthStatus = http.StatusServiceUnavailable
+	fake.Mu.Unlock()
+	r = start(t, fake, dir, "")
+	_, b2 := shot(t, nil)
+	if code, _ := r.post(b2); code != http.StatusServiceUnavailable {
+		t.Fatalf("ingest unreached: %d", code)
+	}
+	if r.gate.Pending() != 0 {
+		t.Fatal("a snapshot was sealed before ingest answered")
+	}
+	fake.Mu.Lock()
+	fake.HealthStatus = 0
+	fake.Mu.Unlock()
+	if code, _ := r.post(b2); code != http.StatusOK {
+		t.Fatalf("ingest back: %d\n%s", code, r.log)
+	}
+	got := r.received()
+	if len(got) != 2 || got[1].GetSequence() != 2 {
+		t.Fatalf("ingest stored %d snapshots", len(got))
+	}
+}
+
+// check that a restarted gatekeeper reports to ingest as it starts, so the cluster shows as back at once rather than at the next tick
+func TestReportsHealthOnStart(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	dir := t.TempDir()
+	r := start(t, fake, dir, "")
+	_, b1 := shot(t, nil)
+	if code, _ := r.post(b1); code != http.StatusOK {
+		t.Fatalf("first snapshot: %d", code)
+	}
+	fake.Mu.Lock()
+	before := len(fake.Health)
+	fake.Mu.Unlock()
+	start(t, fake, dir, "")
+	fake.Mu.Lock()
+	defer fake.Mu.Unlock()
+	if len(fake.Health) != before+1 {
+		t.Fatalf("health reports on start: %d", len(fake.Health)-before)
+	}
+}
+
 // check that while ingest is down the sealed snapshot waits, and that a retry, a restart and a newer snapshot all keep the chain whole
 func TestIngestDownKeepsTheChain(t *testing.T) {
 	fake := agentconformance.New(t, "acme-token", time.Hour)
