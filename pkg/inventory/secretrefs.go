@@ -30,7 +30,9 @@ type secretRef struct {
 	all bool
 	// the controller that writes the Secret, empty for one a person makes
 	filledBy string
-	// the keys filledBy writes, nil with filledBy set when it writes every key its given
+	// the controller that writes keys into a Secret a person makes, an ExternalSecret with creationPolicy Merge
+	mergedBy string
+	// the keys filledBy or mergedBy writes, nil with either set when it writes every key its given
 	filledKeys []string
 }
 
@@ -58,6 +60,8 @@ const (
 // Secrets themselves and metadata and status are never searched, a reference without a name, like one templated, is skipped
 func SecretReferences(objs []*resource.Object) []*snapshotv1alpha1.SecretReference {
 	byKey := map[string]*snapshotv1alpha1.SecretReference{}
+	// every holds each entry a controller writes every key of, as one reference that writes every key, like dataFrom, outweighs another that names its keys
+	every := map[*snapshotv1alpha1.SecretReference]bool{}
 	// going through each object that isnt a Secret
 	for _, o := range objs {
 		gvk := o.GroupVersionKind()
@@ -88,9 +92,10 @@ func SecretReferences(objs []*resource.Object) []*snapshotv1alpha1.SecretReferen
 		storageClassRefs(o, add)
 		// invoking controllerRefs for the Secrets a controller writes from this object, its defined below
 		filled = controllerRefs(o)
-		// dropping each reference walk found to a Secret a controller writes from this object, its entry from controllerRefs says so
+		// dropping each reference walk found to a Secret a controller writes from this object, its entry from controllerRefs says so, like a Certificate's secretName
+		// one that names keys stays, like a keystore's passwordSecretRef naming the Certificate's own Secret, as a person supplies that key
 		found = slices.DeleteFunc(found, func(r secretRef) bool {
-			return slices.ContainsFunc(filled, func(f secretRef) bool { return f.namespace == r.namespace && f.name == r.name })
+			return len(r.keys) == 0 && slices.ContainsFunc(filled, func(f secretRef) bool { return f.namespace == r.namespace && f.name == r.name })
 		})
 		// merging each reference into the one for its Secret
 		for i, r := range append(found, filled...) {
@@ -107,8 +112,14 @@ func SecretReferences(objs []*resource.Object) []*snapshotv1alpha1.SecretReferen
 			}
 			// checking if a controller writes it, if so the entry names the controller and the keys it writes
 			// the keys stay in Keys with those other objects name, so a key only a person supplies is the one in Keys and not in FilledKeys
-			if r.filledBy != "" {
-				ref.FilledBy = r.filledBy
+			// a controller that merges keys into it is kept apart, a person still makes that Secret
+			if r.filledBy != "" || r.mergedBy != "" {
+				if r.filledBy != "" {
+					ref.FilledBy = r.filledBy
+				} else {
+					ref.MergedBy = r.mergedBy
+				}
+				every[ref] = every[ref] || len(r.filledKeys) == 0
 				for _, k := range r.filledKeys {
 					if !slices.Contains(ref.FilledKeys, k) {
 						ref.FilledKeys = append(ref.FilledKeys, k)
@@ -130,6 +141,14 @@ func SecretReferences(objs []*resource.Object) []*snapshotv1alpha1.SecretReferen
 	out := make([]*snapshotv1alpha1.SecretReference, 0, len(byKey))
 	// sorting each entry's lists, then the entries
 	for _, ref := range byKey {
+		// checking if a controller writes every key, if so the keys others name for it are dropped, every key is filled
+		if every[ref] {
+			ref.FilledKeys = nil
+		}
+		// checking if a controller makes it, if so one that merges into it is the same one and doesnt make a person make it
+		if ref.FilledBy != "" {
+			ref.MergedBy = ""
+		}
 		slices.Sort(ref.Keys)
 		slices.Sort(ref.FilledKeys)
 		slices.Sort(ref.ReferencedBy)
@@ -204,7 +223,8 @@ func storageClassRefs(o *resource.Object, add func(name, ns string, keys []strin
 
 // controllerRefs takes an object and gives back each Secret a controller writes from it, cert-manager for a Certificate, External Secrets Operator for an ExternalSecret and the Secrets Store CSI Driver for a SecretProviderClass's secretObjects
 // an ExternalSecret without target.name writes a Secret of its own name, as the operator does
-// an ExternalSecret whose creationPolicy is Merge or None doesnt make its Secret, a person does, so its reference has no filledBy, only the keys its data names
+// an ExternalSecret whose creationPolicy is None doesnt write its Secret, a person makes it with every key, so its reference has no filledBy, only the keys its data names
+// one whose creationPolicy is Merge writes its keys into a Secret a person makes, so its reference has mergedBy and the keys it writes, and the person supplies the rest
 func controllerRefs(o *resource.Object) []secretRef {
 	gvk := o.GroupVersionKind()
 	ns := o.GetNamespace()
@@ -239,23 +259,29 @@ func controllerRefs(o *resource.Object) []secretRef {
 		all := len(dataFrom) > 0 || len(keys) == 0
 		// checking the creationPolicy, Owner, the default, and Orphan make the Secret, Merge and None write into one a person made, or not at all
 		policy, _ := target["creationPolicy"].(string)
-		if policy == "Merge" || policy == "None" {
+		if policy == "None" {
 			out = append(out, secretRef{namespace: ns, name: name, keys: keys, all: all})
 			break
 		}
 		filled := slices.Clone(keys)
 		template, _ := target["template"].(map[string]any)
 		tdata, _ := template["data"].(map[string]any)
-		// adding the keys a template writes, templateFrom can write any key, so every key
+		// adding the keys a template writes
 		for k := range tdata {
 			filled = append(filled, k)
 		}
 		templateFrom, _ := template["templateFrom"].([]any)
-		// checking if it writes keys it can't name, dataFrom's or templateFrom's, if so its every key
-		if len(dataFrom) > 0 || len(templateFrom) > 0 || len(filled) == 0 {
+		// checking if it writes keys it can't name, dataFrom's, or templateFrom's into data, the default target, if so its every key
+		// invoking intoData to tell, its defined below, a templateFrom whose target is Annotations or Labels writes no data key
+		if len(dataFrom) > 0 || slices.ContainsFunc(templateFrom, intoData) || len(filled) == 0 {
 			filled = nil
 		}
-		out = append(out, secretRef{namespace: ns, name: name, keys: keys, all: all, filledBy: externalSecrets, filledKeys: filled})
+		ref := secretRef{namespace: ns, name: name, keys: keys, all: all, filledBy: externalSecrets, filledKeys: filled}
+		// checking if it merges into a Secret a person makes, if so its the merger, not the maker
+		if policy == "Merge" {
+			ref.filledBy, ref.mergedBy = "", externalSecrets
+		}
+		out = append(out, ref)
 	case gvk.Group == "secrets-store.csi.x-k8s.io" && gvk.Kind == "SecretProviderClass":
 		objs, _ := spec["secretObjects"].([]any)
 		// going through each Secret the driver syncs, with the keys its data names
@@ -278,6 +304,13 @@ func controllerRefs(o *resource.Object) []secretRef {
 		}
 	}
 	return out
+}
+
+// intoData tells if an ExternalSecret's templateFrom entry writes the Secret's data, its target Data or left out, rather than its annotations or labels
+func intoData(e any) bool {
+	m, _ := e.(map[string]any)
+	target, _ := m["target"].(string)
+	return target == "" || strings.EqualFold(target, "Data")
 }
 
 // certManagerKeys takes a Certificate's spec and gives back the keys cert-manager writes in its Secret, the certificate's and those its keystores and additional output formats add
@@ -326,8 +359,12 @@ func walk(v any, field, kind string, add func(name, ns string, keys []string, al
 			key, _ := t["key"].(string)
 			add(name, "", nonEmpty(key), false)
 		case field == "secretRef" || strings.HasSuffix(field, "SecretRef"):
-			// envFrom, and custom resources' and CSI's references, every key
-			add(name, ns, nil, true)
+			// envFrom, and custom resources' and CSI's references, every key, or the key it names, like a cert-manager keystore's passwordSecretRef
+			if key, _ := t["key"].(string); key != "" {
+				add(name, ns, []string{key}, false)
+			} else {
+				add(name, ns, nil, true)
+			}
 		case field == "secret" && name != "":
 			// a projected volume's source, its items or every key
 			keys, all := items(t)

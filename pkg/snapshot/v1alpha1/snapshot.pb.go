@@ -1932,11 +1932,16 @@ type SecretReference struct {
 	// secretName, empty for one a person makes; an ExternalSecret with
 	// creationPolicy Merge or None doesn't make its Secret, so it's not set
 	FilledBy string `protobuf:"bytes,6,opt,name=filled_by,json=filledBy,proto3" json:"filled_by,omitempty"`
-	// the keys the controller in filled_by writes, sorted; empty with
-	// filled_by set when it writes every key it's given, like an
+	// the keys the controller in filled_by or merged_by writes, sorted; empty
+	// with either set when it writes every key it's given, like an
 	// ExternalSecret with dataFrom. A key in keys but not here is one a
 	// person supplies
-	FilledKeys    []string `protobuf:"bytes,7,rep,name=filled_keys,json=filledKeys,proto3" json:"filled_keys,omitempty"`
+	FilledKeys []string `protobuf:"bytes,7,rep,name=filled_keys,json=filledKeys,proto3" json:"filled_keys,omitempty"`
+	// the controller that writes keys into it but doesn't make it, like an
+	// ExternalSecret with creationPolicy Merge: a person makes the Secret,
+	// with the keys in keys but not in filled_keys, and the controller adds
+	// the rest
+	MergedBy      string `protobuf:"bytes,8,opt,name=merged_by,json=mergedBy,proto3" json:"merged_by,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2018,6 +2023,13 @@ func (x *SecretReference) GetFilledKeys() []string {
 		return x.FilledKeys
 	}
 	return nil
+}
+
+func (x *SecretReference) GetMergedBy() string {
+	if x != nil {
+		return x.MergedBy
+	}
+	return ""
 }
 
 // Profile describes the cluster as infrastructure, what recreating it on
@@ -5406,7 +5418,7 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\aprofile\x18\x06 \x01(\v2#.setdrift.snapshot.v1alpha1.ProfileR\aprofile\x12@\n" +
 	"\x05azure\x18\a \x01(\v2*.setdrift.snapshot.v1alpha1.AzureInventoryR\x05azure\x12:\n" +
 	"\x03gcp\x18\b \x01(\v2(.setdrift.snapshot.v1alpha1.GcpInventoryR\x03gcp\x12X\n" +
-	"\x11secret_references\x18\t \x03(\v2+.setdrift.snapshot.v1alpha1.SecretReferenceR\x10secretReferences\"\xd5\x01\n" +
+	"\x11secret_references\x18\t \x03(\v2+.setdrift.snapshot.v1alpha1.SecretReferenceR\x10secretReferences\"\xf2\x01\n" +
 	"\x0fSecretReference\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
@@ -5415,7 +5427,8 @@ const file_setdrift_snapshot_v1alpha1_snapshot_proto_rawDesc = "" +
 	"\ball_keys\x18\x05 \x01(\bR\aallKeys\x12\x1b\n" +
 	"\tfilled_by\x18\x06 \x01(\tR\bfilledBy\x12\x1f\n" +
 	"\vfilled_keys\x18\a \x03(\tR\n" +
-	"filledKeys\"\xfa\x05\n" +
+	"filledKeys\x12\x1b\n" +
+	"\tmerged_by\x18\b \x01(\tR\bmergedBy\"\xfa\x05\n" +
 	"\aProfile\x12>\n" +
 	"\x05cloud\x18\x01 \x01(\v2(.setdrift.snapshot.v1alpha1.ProfileCloudR\x05cloud\x12D\n" +
 	"\anetwork\x18\x02 \x01(\v2*.setdrift.snapshot.v1alpha1.ProfileNetworkR\anetwork\x128\n" +

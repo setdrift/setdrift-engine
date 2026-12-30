@@ -150,5 +150,57 @@ func TestRetryStreak(t *testing.T) {
 	}
 }
 
+// reviewsBy answers each namespace's rules review as answers says, "fail" fails it, "incomplete" answers incomplete, "secrets" allows listing Secrets, anything else answers with no rule
+func reviewsBy(answers map[string]string) clienttesting.ReactionFunc {
+	return func(a clienttesting.Action) (bool, runtime.Object, error) {
+		u := a.(clienttesting.CreateAction).GetObject().(*unstructured.Unstructured)
+		ns, _, _ := unstructured.NestedString(u.Object, "spec", "namespace")
+		out := u.DeepCopy()
+		switch answers[ns] {
+		case "fail":
+			return true, nil, apierrors.NewInternalError(errors.New("authorizer down"))
+		case "incomplete":
+			_ = unstructured.SetNestedField(out.Object, true, "status", "incomplete")
+		case "secrets":
+			_ = unstructured.SetNestedSlice(out.Object, []any{map[string]any{"verbs": []any{"list"}, "apiGroups": []any{""}, "resources": []any{"secrets"}}}, "status", "resourceRules")
+		default:
+			_ = unstructured.SetNestedSlice(out.Object, nil, "status", "resourceRules")
+		}
+		return true, out, nil
+	}
+}
+
+// check the Secrets a retry couldnt read are named in order, and a refusal in every namespace tried keeps the namespaces the cluster couldnt answer for, for the wording
+// a-ns answers with no rule, b-ns's review fails so its tried and refused, c-ns allows them unless it answers with no rule, d-ns answers with no rule, or incomplete so its not tried
+func TestRetryDeniedOrder(t *testing.T) {
+	ns := []*unstructured.Unstructured{}
+	for _, n := range []string{"a-ns", "b-ns", "c-ns", "d-ns"} {
+		ns = append(ns, owned("v1", "Namespace", n, n, nil))
+	}
+	for name, c := range map[string]struct {
+		answers map[string]string
+		want    string
+	}{
+		"some read": {map[string]string{"b-ns": "fail", "c-ns": "secrets"},
+			"Secrets weren't listed in 3 namespaces: a-ns, b-ns, d-ns (the cluster's role refuses it, as view-only roles like AmazonEKSViewPolicy do)"},
+		"none read": {map[string]string{"b-ns": "fail", "d-ns": "incomplete"},
+			"Secrets weren't listed (the cluster couldn't say which namespaces allow them, so they weren't tried in 1 namespace; its role refuses them in 3 namespaces)"},
+	} {
+		disc, dyn := fakeCluster([]apiType{namespaceType, configMapType, secretType}, ns...)
+		grant(dyn, "viewer", "", "c-ns")
+		dyn.PrependReactor("list", "secrets", func(a clienttesting.Action) (bool, runtime.Object, error) {
+			if a.GetNamespace() == "c-ns" {
+				return false, nil, nil
+			}
+			return true, nil, apierrors.NewForbidden(secretsGR, "", errors.New("view-only"))
+		})
+		dyn.PrependReactor("create", "selfsubjectrulesreviews", reviewsBy(c.answers))
+		snap := runRead(t, &collect.ClusterCollector{Discovery: disc, Dynamic: dyn})
+		if got := codes(snap)[collect.SecretsNotListed]; got != c.want {
+			t.Errorf("%s: SECRETS_NOT_LISTED = %q, want %q", name, got, c.want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -77,7 +77,7 @@ func TestSecretReferencesFilledBy(t *testing.T) {
 	}
 	want := map[string]string{
 		"shop/web-tls":  `{"all":false,"by":"cert-manager","keys":["ca.crt","tls.crt","tls.key"]}`,
-		"shop/jks-pass": `{"all":true,"by":"","keys":null}`,
+		"shop/jks-pass": `{"all":false,"by":"","keys":["password"]}`,
 		"shop/db-creds": `{"all":false,"by":"External Secrets Operator","keys":["password"]}`,
 		"shop/api":      `{"all":true,"by":"External Secrets Operator","keys":null}`,
 		"shop/synced":   `{"all":false,"by":"Secrets Store CSI Driver","keys":["pw"]}`,
@@ -159,9 +159,13 @@ func TestSecretReferencesFilledByPolicy(t *testing.T) {
 	for _, r := range SecretReferences(objs) {
 		b, _ := json.Marshal(map[string]any{"keys": r.Keys, "by": r.FilledBy, "filled": r.FilledKeys})
 		got[r.Namespace+"/"+r.Name] = string(b)
+		// checking only the Merge one has a merger, External Secrets Operator, M-3
+		if (r.Name == "merged") != (r.MergedBy == "External Secrets Operator") {
+			t.Errorf("%s: merged_by %q", r.Name, r.MergedBy)
+		}
 	}
 	want := map[string]string{
-		"shop/merged":    `{"by":"","filled":null,"keys":["password"]}`,
+		"shop/merged":    `{"by":"","filled":["password"],"keys":["password"]}`,
 		"shop/none":      `{"by":"","filled":null,"keys":["password"]}`,
 		"shop/owned":     `{"by":"External Secrets Operator","filled":["password"],"keys":["password"]}`,
 		"shop/orphaned":  `{"by":"External Secrets Operator","filled":["password"],"keys":["password"]}`,
@@ -173,6 +177,56 @@ func TestSecretReferencesFilledByPolicy(t *testing.T) {
 		if got[k] != w {
 			t.Errorf("%s = %s, want %s", k, got[k], w)
 		}
+	}
+}
+
+// check the keys a controller writes, each form the mutants showed untested: cert-manager's JKS keystore and DER and combined PEM outputs,
+// an ExternalSecret's dataFrom beside data and templateFrom into data each writing every key, templateFrom into annotations or labels writing none,
+// two ExternalSecrets on one Secret, one with dataFrom, filling every key, the filled keys sorted, and a SecretProviderClass's synced keys
+// and a keystore's passwordSecretRef with a key, L-1, naming the Certificate's own Secret as a key a person supplies, or another Secret's key alone
+func TestSecretReferencesFilledKeys(t *testing.T) {
+	es := func(name, spec string) *resource.Object {
+		return parse(t, `{"apiVersion":"external-secrets.io/v1","kind":"ExternalSecret","metadata":{"namespace":"shop","name":"`+name+`"},"spec":`+spec+`}`)
+	}
+	objs := []*resource.Object{
+		parse(t, `{"apiVersion":"cert-manager.io/v1","kind":"Certificate","metadata":{"namespace":"shop","name":"edge"},"spec":{"secretName":"edge-tls",
+			"keystores":{"jks":{"create":true,"passwordSecretRef":{"name":"edge-tls","key":"keystore-pass"}},"pkcs12":{"create":false,"passwordSecretRef":{"name":"p12-pass","key":"pw"}}},
+			"additionalOutputFormats":[{"type":"DER"},{"type":"CombinedPEM"}]}}`),
+		es("both", `{"data":[{"secretKey":"password","remoteRef":{"key":"x"}}],"dataFrom":[{"extract":{"key":"x"}}]}`),
+		es("into-data", `{"data":[{"secretKey":"password","remoteRef":{"key":"x"}}],"target":{"template":{"templateFrom":[{"configMap":{"name":"t"}}]}}}`),
+		es("into-labels", `{"data":[{"secretKey":"password","remoteRef":{"key":"x"}}],"target":{"template":{"templateFrom":[{"target":"Annotations","configMap":{"name":"t"}},{"target":"Labels","literal":"x"}]}}}`),
+		es("shared-a", `{"target":{"name":"shared"},"data":[{"secretKey":"zeta","remoteRef":{"key":"x"}},{"secretKey":"alpha","remoteRef":{"key":"x"}}]}`),
+		es("shared-b", `{"target":{"name":"shared"},"dataFrom":[{"extract":{"key":"x"}}]}`),
+		es("sorted", `{"data":[{"secretKey":"zeta","remoteRef":{"key":"x"}}],"target":{"template":{"data":{"beta":"x","alpha":"y"}}}}`),
+		parse(t, `{"apiVersion":"secrets-store.csi.x-k8s.io/v1","kind":"SecretProviderClass","metadata":{"namespace":"shop","name":"vault"},"spec":{"secretObjects":[{"secretName":"synced","data":[{"objectName":"pw","key":"pw"}]}]}}`),
+		// M-3, a Merge ExternalSecret writes password into db, which a Deployment also reads user-supplied from, the key a person supplies
+		es("merge", `{"target":{"name":"db","creationPolicy":"Merge"},"data":[{"secretKey":"password","remoteRef":{"key":"x"}}]}`),
+		parse(t, `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"namespace":"shop","name":"web"},"spec":{"template":{"spec":{"containers":[{"name":"web","env":[
+			{"name":"X","valueFrom":{"secretKeyRef":{"name":"db","key":"user-supplied"}}}]}]}}}}`),
+	}
+	got := map[string]string{}
+	for _, r := range SecretReferences(objs) {
+		b, _ := json.Marshal(map[string]any{"keys": r.Keys, "all": r.AllKeys, "by": r.FilledBy + r.MergedBy, "filled": r.FilledKeys})
+		got[r.Name] = string(b)
+	}
+	want := map[string]string{
+		"edge-tls":    `{"all":false,"by":"cert-manager","filled":["ca.crt","key.der","keystore.jks","tls-combined.pem","tls.crt","tls.key","truststore.jks"],"keys":["ca.crt","key.der","keystore-pass","keystore.jks","tls-combined.pem","tls.crt","tls.key","truststore.jks"]}`,
+		"p12-pass":    `{"all":false,"by":"","filled":null,"keys":["pw"]}`,
+		"both":        `{"all":true,"by":"External Secrets Operator","filled":null,"keys":["password"]}`,
+		"into-data":   `{"all":false,"by":"External Secrets Operator","filled":null,"keys":["password"]}`,
+		"into-labels": `{"all":false,"by":"External Secrets Operator","filled":["password"],"keys":["password"]}`,
+		"shared":      `{"all":true,"by":"External Secrets Operator","filled":null,"keys":["alpha","zeta"]}`,
+		"sorted":      `{"all":false,"by":"External Secrets Operator","filled":["alpha","beta","zeta"],"keys":["zeta"]}`,
+		"synced":      `{"all":false,"by":"Secrets Store CSI Driver","filled":["pw"],"keys":["pw"]}`,
+		"db":          `{"all":false,"by":"External Secrets Operator","filled":["password"],"keys":["password","user-supplied"]}`,
+	}
+	for k, w := range want {
+		if got[k] != w {
+			t.Errorf("%s = %s, want %s", k, got[k], w)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("found %d Secrets, want %d: %v", len(got), len(want), got)
 	}
 }
 

@@ -390,11 +390,16 @@ message SecretReference {
   // secretName, empty for one a person makes; an ExternalSecret with
   // creationPolicy Merge or None doesn't make its Secret, so it's not set
   string filled_by = 6;
-  // the keys the controller in filled_by writes, sorted; empty with
-  // filled_by set when it writes every key it's given, like an
+  // the keys the controller in filled_by or merged_by writes, sorted; empty
+  // with either set when it writes every key it's given, like an
   // ExternalSecret with dataFrom. A key in keys but not here is one a
   // person supplies
   repeated string filled_keys = 7;
+  // the controller that writes keys into it but doesn't make it, like an
+  // ExternalSecret with creationPolicy Merge: a person makes the Secret,
+  // with the keys in keys but not in filled_keys, and the controller adds
+  // the rest
+  string merged_by = 8;
 }
 
 // Profile describes the cluster as infrastructure, what recreating it on

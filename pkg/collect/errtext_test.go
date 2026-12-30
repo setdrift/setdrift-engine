@@ -53,5 +53,22 @@ func TestDiscoveryPartialText(t *testing.T) {
 	}
 }
 
+// check the SecretsNotListed wording claims a refusal only for the namespaces the cluster answered for, and names how many when some did
+func TestSecretsMessageCounts(t *testing.T) {
+	for _, c := range []struct {
+		denied, unknown []string
+		want            string
+	}{
+		{[]string{"a"}, nil, "Secrets weren't listed (the cluster's role refuses it, as view-only roles like AmazonEKSViewPolicy do)"},
+		{[]string{"a"}, []string{"a"}, "Secrets weren't listed (the cluster couldn't say which namespaces allow them, so they weren't tried in 1 namespace)"},
+		{[]string{"a", "b"}, []string{"a"}, "Secrets weren't listed (the cluster couldn't say which namespaces allow them, so they weren't tried in 1 namespace; its role refuses them in 1 namespace)"},
+		{[]string{"a", "b", "c"}, []string{"a"}, "Secrets weren't listed (the cluster couldn't say which namespaces allow them, so they weren't tried in 1 namespace; its role refuses them in 2 namespaces)"},
+	} {
+		if got := secretsMessage("", c.denied, c.unknown); got != c.want {
+			t.Errorf("secretsMessage(%v, %v) = %q, want %q", c.denied, c.unknown, got, c.want)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

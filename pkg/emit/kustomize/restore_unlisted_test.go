@@ -92,14 +92,50 @@ func TestRestoreUnlistedFilledKeys(t *testing.T) {
 	refs := []*snapshotv1alpha1.SecretReference{
 		{Namespace: "shop", Name: "edge-tls", Keys: []string{"api-password", "ca.crt", "tls.crt", "tls.key"}, FilledBy: "cert-manager", FilledKeys: []string{"ca.crt", "tls.crt", "tls.key"}, ReferencedBy: []string{"apps/Deployment shop/web", "cert-manager.io/Certificate shop/edge"}},
 		{Namespace: "shop", Name: "synced", Keys: []string{"token"}, AllKeys: true, FilledBy: "External Secrets Operator", ReferencedBy: []string{"external-secrets.io/ExternalSecret shop/synced"}},
+		// M-3, an ExternalSecret with creationPolicy Merge, the person makes the Secret with the keys it doesnt merge
+		{Namespace: "shop", Name: "merged", Keys: []string{"password", "user-supplied"}, MergedBy: "External Secrets Operator", FilledKeys: []string{"password"}, ReferencedBy: []string{"apps/Deployment shop/web", "external-secrets.io/ExternalSecret shop/merged"}},
+		{Namespace: "shop", Name: "merged-only", Keys: []string{"password"}, MergedBy: "External Secrets Operator", FilledKeys: []string{"password"}, ReferencedBy: []string{"external-secrets.io/ExternalSecret shop/merged-only"}},
+		{Namespace: "shop", Name: "merged-all", AllKeys: true, MergedBy: "External Secrets Operator", ReferencedBy: []string{"external-secrets.io/ExternalSecret shop/merged-all"}},
+		{Namespace: "shop", Name: "merged-env", Keys: []string{"password"}, AllKeys: true, MergedBy: "External Secrets Operator", FilledKeys: []string{"password"}, ReferencedBy: []string{"apps/Deployment shop/web"}},
 	}
 	got := strings.Join(strings.Fields(unlistedRestore(t, "", []*snapshotv1alpha1.Unread{{Kind: "Secret"}}, refs...)), " ")
 	for _, want := range []string{
 		"| `shop/edge-tls` | `api-password`; cert-manager fills in the rest |",
 		"| `shop/synced` | filled in by External Secrets Operator; don't create by hand |",
+		"| `shop/merged` | create it with `user-supplied`; External Secrets Operator merges `password` |",
+		"| `shop/merged-only` | create it empty; External Secrets Operator merges `password` |",
+		"| `shop/merged-all` | create it empty; External Secrets Operator merges every key it's given |",
+		"| `shop/merged-env` | create it with every other key; External Secrets Operator merges `password` |",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("RESTORE.md lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+// check RESTORE.md's note keeps the why in parentheses when every SECRETS_NOT_LISTED finding gives the same one, and leaves it out when they differ
+func TestRestoreUnlistedSameWhy(t *testing.T) {
+	for name, c := range map[string]struct {
+		whys []string
+		want string
+	}{
+		"same":      {[]string{" (the cluster's role refuses it)", " (the cluster's role refuses it)"}, "Secrets weren't listed (the cluster's role refuses it)."},
+		"different": {[]string{" (the cluster's role refuses it)", " (the cluster couldn't say)"}, "Secrets weren't listed."},
+	} {
+		s := &snapshotv1alpha1.Snapshot{
+			Cluster:   &snapshotv1alpha1.Cluster{Name: "shop"},
+			Producer:  &snapshotv1alpha1.Producer{Version: "test"},
+			Resources: []*snapshotv1alpha1.Resource{configMap("shop", "settings", "")},
+			Findings: []*snapshotv1alpha1.Finding{{Code: "SECRETS_NOT_LISTED", Message: "Secrets weren't listed" + c.whys[0]},
+				{Code: "SECRETS_NOT_LISTED", Message: "Secrets weren't listed in full" + c.whys[1]}},
+			Scope: &snapshotv1alpha1.ReadScope{Unread: []*snapshotv1alpha1.Unread{{Kind: "Secret"}}},
+		}
+		dir := t.TempDir()
+		if err := (Emitter{SourceContext: "shop-ctx"}).Emit(s, dir); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, ClusterDir(dir, "shop"), "RESTORE.md"); !strings.Contains(got, c.want) {
+			t.Errorf("%s: RESTORE.md lacks %q:\n%s", name, c.want, got)
 		}
 	}
 }

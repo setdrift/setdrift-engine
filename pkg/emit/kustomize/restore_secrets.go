@@ -171,12 +171,13 @@ func (d *restoreData) unlistedSteps(p *playbook, note string) {
 
 // keysCell gives back a table row's keys, each a code span safe in a cell, invoking codeCell, its defined below
 // a Secret a controller writes says so, with the keys other objects name beyond the ones it writes, as those a person still supplies
+// one a controller merges keys into, an ExternalSecret with creationPolicy Merge, says to create it with the keys a person supplies, and which keys the controller merges
 func keysCell(r *snapshotv1alpha1.SecretReference) string {
-	c := r.GetFilledBy()
+	c, m := r.GetFilledBy(), r.GetMergedBy()
 	var keys []string
 	// going through the keys named, leaving out the ones the controller writes, all of them when it writes every key
 	for _, k := range r.GetKeys() {
-		if c != "" && (len(r.GetFilledKeys()) == 0 || slices.Contains(r.GetFilledKeys(), k)) {
+		if (c != "" || m != "") && (len(r.GetFilledKeys()) == 0 || slices.Contains(r.GetFilledKeys(), k)) {
 			continue
 		}
 		keys = append(keys, codeCell(k))
@@ -188,6 +189,27 @@ func keysCell(r *snapshotv1alpha1.SecretReference) string {
 			return strings.Join(keys, ", ") + "; " + textCell(c) + " fills in the rest"
 		}
 		return "filled in by " + textCell(c) + "; don't create by hand"
+	}
+	// checking if a controller merges keys into it, if so the row says to make it with the keys a person supplies, and names the ones merged
+	if m != "" {
+		merged := "every key it's given"
+		// checking if it names the keys it merges, if so theyre listed
+		if len(r.GetFilledKeys()) > 0 {
+			var fk []string
+			for _, k := range r.GetFilledKeys() {
+				fk = append(fk, codeCell(k))
+			}
+			merged = strings.Join(fk, ", ")
+			// checking if a reference takes every key, if so the other keys are a person's too
+			if r.GetAllKeys() {
+				keys = append(keys, "every other key")
+			}
+		}
+		// checking if a person supplies any key, if not its created empty
+		if len(keys) == 0 {
+			return "create it empty; " + textCell(m) + " merges " + merged
+		}
+		return "create it with " + strings.Join(keys, ", ") + "; " + textCell(m) + " merges " + merged
 	}
 	// checking if a reference takes every key, if so the row says so
 	if r.GetAllKeys() {
