@@ -129,9 +129,14 @@ func TestMissingBuiltinClass(t *testing.T) {
 		t.Errorf("%+v %+v", r.Decisions, r.Added)
 	}
 	// premium-rwo is GKE's pd-ssd, premium-ssd on EKS is io2
-	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, claimOf("premium-rwo", "1Gi"))
+	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, claimOf("premium-rwo", "10Gi"))
 	if sc := addedClass(r, "premium-rwo"); sc == nil || sc.Object["parameters"].(map[string]any)["type"] != "io2" {
 		t.Errorf("%+v %+v", r.Decisions, r.Added)
+	}
+	// io2 starts at 4 GiB, so a 1 GiB claim's class is gp3, https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volume-types.html read 2026-12-29
+	r = translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, claimOf("premium-rwo", "1Gi"))
+	if sc := addedClass(r, "premium-rwo"); sc == nil || sc.Object["parameters"].(map[string]any)["type"] != "gp3" {
+		t.Errorf("1Gi %+v %+v", r.Decisions, r.Added)
 	}
 	// azurefile-csi is a share, EKS writes EFS with its file system ID to fill in
 	r = translateObjs(t, platform.AKS, platform.EKS, nil, Source{}, claimOf("azurefile-csi", "1Gi"))

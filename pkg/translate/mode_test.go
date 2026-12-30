@@ -78,8 +78,9 @@ func TestSourceFloorStorage(t *testing.T) {
 	if d == nil || !slices.Equal(d.Options, []string{BelowSource, LeaveOut}) || d.Default != "" {
 		t.Fatalf("%+v", r.Decisions)
 	}
-	if _, r := modeClass(t, ultra, platform.AKS, platform.GKE, ModeMatch); decisionFor(r, "storage-floor/fast") != nil {
-		t.Errorf("match asked: %+v", r.Decisions)
+	// match caps it at Hyperdisk Extreme's 350,000, less than the source's, so it asks too, with no default
+	if _, r := modeClass(t, ultra, platform.AKS, platform.GKE, ModeMatch); decisionFor(r, "storage-floor/fast") == nil || decisionFor(r, "storage-floor/fast").Default != "" {
+		t.Errorf("match didn't ask: %+v", r.Decisions)
 	}
 }
 

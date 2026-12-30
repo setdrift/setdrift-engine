@@ -106,7 +106,7 @@ func TestSizeFloorProbes(t *testing.T) {
 }
 
 // check that a claim's VolumeAttributesClass counts as its source's performance, so a class whose target can't give what the claim's attributes set asks, with no default
-// 100,000 IOPS on a VolumeAttributesClass, above the 80,000 Premium SSD v2 takes, its class gp3's 3,000 the same on both
+// 100,000 IOPS on a VolumeAttributesClass, above the 50,000 a 100 GiB Premium SSD v2 takes at 500 a GiB, its class gp3's 3,000 the same on both
 func TestSizeFloorCountsVAC(t *testing.T) {
 	objs := []*unstructured.Unstructured{
 		u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: ebs.csi.aws.com\nparameters: {type: gp3}"),
@@ -117,7 +117,7 @@ func TestSizeFloorCountsVAC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := decisionOf(r, "storage-floor/fast"); d == nil || d.Default != "" || !strings.Contains(d.What, "at 100 GiB with VolumeAttributesClass faster it gives 80000 IOPS") {
+	if d := decisionOf(r, "storage-floor/fast"); d == nil || d.Default != "" || !strings.Contains(d.What, "at 100 GiB with VolumeAttributesClass faster it gives 50000 IOPS") {
 		t.Errorf("decision %+v", d)
 	}
 	// without it, gp3's 3,000 IOPS and 125 MiB/s are Premium SSD v2's own
@@ -347,8 +347,12 @@ func TestCarryFits(t *testing.T) {
 		// 750 MiB/s is 787 MB/s, which needs 3,148 IOPS at 0.25 MB/s an IOPS
 		{"gp3 750 raises IOPS", "provisioner: ebs.csi.aws.com\nparameters: {type: gp3, throughput: \"750\"}", "100Gi", "3148", "787", ""},
 		// a 10 GiB Premium SSD v2 takes 5,000 IOPS
-		{"io2 10000 at 10Gi", "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"10000\"}", "10Gi", "5000", "125", "at 10 GiB, its smallest claim, it takes 5000 IOPS and 125 MB/s where the source's class sets 10000 IOPS"},
-		{"io2 10000 at 20Gi", "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"10000\"}", "20Gi", "10000", "125", ""},
+		// io2's 10,000 IOPS give 2,560 MiB/s, 0.256 an IOPS, 2,685 MB/s, above the 2,000 Premium SSD v2 takes, so it's capped and asked
+		// https://docs.aws.amazon.com/ebs/latest/userguide/provisioned-iops.html read 2026-12-29
+		{"io2 10000 at 10Gi", "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"10000\"}", "10Gi", "5000", "1250", "at 10 GiB, its smallest claim, it takes 5000 IOPS and 1250 MB/s"},
+		{"io2 10000 at 20Gi", "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"10000\"}", "20Gi", "10000", "2000", "2560 MiB/s (2685 MB/s) is above 2000, the most AKS's premium-ssd class takes"},
+		// io2's 3,000 IOPS give 768 MiB/s, 806 MB/s, which needs 3,224 IOPS at 0.25 MB/s an IOPS
+		{"io2 3000 at 20Gi", "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"3000\"}", "20Gi", "3224", "806", ""},
 		{"a size SetDrift can't read", "provisioner: ebs.csi.aws.com\nparameters: {type: gp3, iops: \"6000\"}", "lots", "6000", "125", "with a claim of a size SetDrift can't read, which may be smaller than the 12 GiB a disk needs"},
 	} {
 		objs := []*unstructured.Unstructured{

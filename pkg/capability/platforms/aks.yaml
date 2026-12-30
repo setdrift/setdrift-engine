@@ -145,7 +145,11 @@ translate:
       hostCache: cachingMode
       hostCacheOff: [None]
       hostCacheOn: [ReadOnly, ReadWrite]
-      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 400000, maxThroughput: 10000}
+      # Ultra Disk takes 4 GiB to 64 TiB, 1,000 IOPS a GiB, 400,000 at most, and 0.25 MB/s a provisioned IOPS, 10,000 at most, so a claim under 4 GiB gets Premium SSD v2
+      # https://learn.microsoft.com/azure/virtual-machines/disks-types#ultra-disks read 2026-12-29
+      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 400000, maxThroughput: 10000, maxIOPSPerGi: 1000, maxThroughputPerIOPS: 0.25}
+      minSizeGi: 4
+      fallback: premium-ssd
     - tier: shared-file
       provisioners: [file.csi.azure.com, kubernetes.io/azure-file]
       default: true
@@ -292,8 +296,10 @@ translate:
   # Premium SSD (v1) gives by its size, the smallest size holding the claim, its base provisioned IOPS and MB/s, without bursting or performance plus
   # https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssds read 2026-12-29
   storageBySize:
+    # Premium SSD up to 512 GiB and Standard SSD up to 1 TiB burst above them for 30 minutes, which isn't counted, https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssd-size read 2026-12-29
     Premium_LRS: &premium
       throughputDecimal: true
+      bursts: true
       sizes:
         - {upToGi: 4, iops: 120, throughput: 25}
         - {upToGi: 8, iops: 120, throughput: 25}
@@ -316,6 +322,7 @@ translate:
     StandardSSD_LRS: &standardssd
       throughputDecimal: true
       upTo: true
+      bursts: true
       sizes:
         - {upToGi: 4096, iops: 500, throughput: 100}
         - {upToGi: 8192, iops: 2000, throughput: 400}

@@ -317,8 +317,74 @@ type Performance struct {
 	MaxThroughputPerIOPS float64 `json:"maxThroughputPerIOPS,omitempty"`
 	// RateAboveGi is the size, in GiB, at or below which neither rate applies, a disk that small taking only its BaseIOPS and BaseThroughput, like Premium SSD v2's 6, zero when the rates apply at any size
 	RateAboveGi int `json:"rateAboveGi,omitempty"`
+	// BaseIOPSByGi means a disk too small for its BaseIOPS at MaxIOPSPerGi gets only MaxIOPSPerGi a GiB, like Hyperdisk Balanced's 2,000 IOPS at 4 GiB, otherwise its BaseIOPS hold at any size, like gp3's
+	BaseIOPSByGi bool `json:"baseIOPSByGi,omitempty"`
+	// MinThroughputPerIOPS is the least throughput a disk takes for each IOPS set, in the class's unit, like Hyperdisk Balanced's 1/256 MiB/s, a throughput set below it is refused, zero when there's none
+	MinThroughputPerIOPS float64 `json:"minThroughputPerIOPS,omitempty"`
+	// ThroughputByIOPS is the throughput a disk gets from its IOPS when the class takes no throughput, in the class's unit, like io2's 0.256 MiB/s an IOPS up to 4,000, each step for IOPS up to its UpToIOPS
+	ThroughputByIOPS []IOPSThroughput `json:"throughputByIOPS,omitempty"`
 	// Attributes are the names a VolumeAttributesClass gives the IOPS and throughput, as bare numbers, when the driver's differ from its StorageClass's, empty when theyre the same
 	Attributes *Attributes `json:"attributes,omitempty"`
+}
+
+// IOPSThroughput is one step of the throughput a disk gets from its IOPS, PerIOPS for each IOPS up to UpToIOPS, capped at Max
+type IOPSThroughput struct {
+	UpToIOPS int     `json:"upToIOPS"`
+	PerIOPS  float64 `json:"perIOPS"`
+	Max      int     `json:"max"`
+}
+
+// ThroughputFor is the throughput a disk gets from iops IOPS, in the class's unit, ok false when its throughput doesn't come from its IOPS or iops is above every step
+// source rounds up, so what the source's disk gave is never read as less, and the target's rounds down, so what it gives is never read as more
+func (p *Performance) ThroughputFor(iops int, source bool) (thr int, ok bool) {
+	if p == nil || iops <= 0 {
+		return 0, false
+	}
+	for _, s := range p.ThroughputByIOPS {
+		if iops <= s.UpToIOPS {
+			v := math.Floor(s.PerIOPS * float64(iops))
+			if source {
+				v = math.Ceil(s.PerIOPS * float64(iops))
+			}
+			return min(int(v), s.Max), true
+		}
+	}
+	return 0, false
+}
+
+// MaxIOPSAt is the most IOPS a disk of gi GiB takes, by MaxIOPS, MaxIOPSPerGi, BaseIOPSByGi and RateAboveGi, zero when nothing limits it, gi 0 when its size isn't known
+func (p *Performance) MaxIOPSAt(gi int) int {
+	if p == nil {
+		return 0
+	}
+	lim := p.MaxIOPS
+	lower := func(v int) {
+		if lim == 0 || v < lim {
+			lim = v
+		}
+	}
+	if gi > 0 && p.MaxIOPSPerGi > 0 {
+		per := p.MaxIOPSPerGi * gi
+		if !p.BaseIOPSByGi {
+			per = max(per, p.BaseIOPS)
+		}
+		lower(per)
+	}
+	if gi > 0 && gi <= p.RateAboveGi {
+		lower(p.BaseIOPS)
+	}
+	return lim
+}
+
+// BaseIOPSAt is the IOPS a disk of gi GiB gets without them set, its BaseIOPS, or less where BaseIOPSByGi holds a small disk to MaxIOPSPerGi
+func (p *Performance) BaseIOPSAt(gi int) int {
+	if p == nil {
+		return 0
+	}
+	if p.BaseIOPSByGi && gi > 0 && p.MaxIOPSPerGi > 0 {
+		return min(p.BaseIOPS, p.MaxIOPSPerGi*gi)
+	}
+	return p.BaseIOPS
 }
 
 // SizePerformance is what a disk type gives by its size, each size the smallest disk Azure, or another cloud, provisions for a claim up to it
@@ -328,6 +394,8 @@ type SizePerformance struct {
 	ThroughputDecimal bool `json:"throughputDecimal,omitempty"`
 	// UpTo means the figures are the most a disk gives, not what it's guaranteed, like Azure's Standard SSD and HDD, so on the target SetDrift can't say it holds anything
 	UpTo bool `json:"upTo,omitempty"`
+	// Bursts means a disk bursts above the figures for a while, like gp2's and st1's credits, which SetDrift doesn't count, its baseline compared on both sides, and a decision says so
+	Bursts bool `json:"bursts,omitempty"`
 	// Sizes are in order of size, a disk above the largest is one SetDrift doesn't know
 	Sizes []DiskSize `json:"sizes"`
 }

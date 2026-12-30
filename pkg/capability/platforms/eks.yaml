@@ -157,32 +157,58 @@ translate:
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: gp3}}
       encryption: encrypted
       performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25}
+    # io2 and io2a take 1,000 IOPS a GiB, 256,000 at most, from 4 GiB, and their throughput is 0.256 MiB/s a provisioned IOPS, 4,000 at most, which the class doesn't set
+    # https://docs.aws.amazon.com/ebs/latest/userguide/provisioned-iops.html read 2026-12-29, sizes https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volume-types.html read 2026-12-29
+    # the driver caps IOPS above 1,000 a GiB without a word, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:85 and 3204-3229, so a class is fitted to its smallest claim, and a claim under 4 GiB gets gp3
     - tier: premium-ssd
       provisioners: [ebs.csi.aws.com]
       parameter: type
-      values: [io1, io2, io2a]
+      values: [io2, io2a]
       zoneParameter: configurationType
       zoneValues: [multi-az-1]
       zoneRedundant: [multi-az-1]
       # io2 needs its IOPS set, 3000 like the other clouds' baseline unless the source's carry over
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: io2, iops: "3000"}}
       encryption: encrypted
-      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000}
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000, maxIOPSPerGi: 1000, throughputByIOPS: [{upToIOPS: 256000, perIOPS: 0.256, max: 4000}]}
+      minSizeGi: 4
+      fallback: general-ssd
+    # io1 takes 50 IOPS a GiB, 64,000 at most, and up to 32,000 IOPS gives 0.25 MiB/s an IOPS, 256 KiB I/O, 500 at most, above them 16 KiB an IOPS, 1,000 at most
+    # https://docs.aws.amazon.com/ebs/latest/userguide/provisioned-iops.html#EBSVolumeTypes_piops read 2026-12-29, the driver's io1MaxIOPSPerGB, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:82
+    - tier: premium-ssd
+      provisioners: [ebs.csi.aws.com]
+      parameter: type
+      values: [io1]
+      zoneParameter: configurationType
+      zoneValues: [multi-az-1]
+      zoneRedundant: [multi-az-1]
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: io2, iops: "3000"}}
+      encryption: encrypted
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 64000, maxIOPSPerGi: 50, throughputByIOPS: [{upToIOPS: 32000, perIOPS: 0.25, max: 500}, {upToIOPS: 64000, perIOPS: 0.015625, max: 1000}]}
     - tier: premium-ssd
       provisioners: [ebs.csi.eks.amazonaws.com]
       parameter: type
-      values: [io1, io2]
+      values: [io2]
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: io2, iops: "3000"}}
       encryption: encrypted
-      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000}
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000, maxIOPSPerGi: 1000, throughputByIOPS: [{upToIOPS: 256000, perIOPS: 0.256, max: 4000}]}
+    - tier: premium-ssd
+      provisioners: [ebs.csi.eks.amazonaws.com]
+      parameter: type
+      values: [io1]
+      class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: io2, iops: "3000"}}
+      encryption: encrypted
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 64000, maxIOPSPerGi: 50, throughputByIOPS: [{upToIOPS: 32000, perIOPS: 0.25, max: 500}, {upToIOPS: 64000, perIOPS: 0.015625, max: 1000}]}
     - tier: extreme
       provisioners: [ebs.csi.aws.com, ebs.csi.eks.amazonaws.com]
       parameter: type
-      # no EKS class reads as extreme, io2 Block Express is written for another platform's extreme disks
+      # no EKS class reads as extreme, io2 Block Express is written for another platform's extreme disks, with io2's limits above
       values: []
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: io2, iops: "3000"}}
       encryption: encrypted
-      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000}
+      performance: {iops: iops, iopsPerGi: iopsPerGB, maxIOPS: 256000, maxIOPSPerGi: 1000, throughputByIOPS: [{upToIOPS: 256000, perIOPS: 0.256, max: 4000}]}
+      minSizeGi: 4
+      fallback: general-ssd
     - tier: shared-file
       provisioners: [efs.csi.aws.com]
       default: true
@@ -474,7 +500,10 @@ translate:
     # gp2 gives 3 IOPS a GiB, 100 at least and 16,000 at most, and 250 MiB/s from 334 GiB, between 170 and 334 GiB it only bursts to 250, so its throughput there isn't known
     # up to 170 GiB AWS gives "a maximum throughput of 128 MiB/s", not what it's sure of, so it's read as the most a disk gives, throughputUpTo, counted on the source and not known on the target
     # https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html#gp2-performance read 2026-12-29, up to 16 TiB
+    # gp2 under 1 TiB, st1 and sc1 burst above these baselines on credits, which aren't counted, https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html#gp2-performance
+    # and https://docs.aws.amazon.com/ebs/latest/userguide/hdd-vols.html read 2026-12-29
     gp2:
+      bursts: true
       sizes:
         - {upToGi: 33, iops: 100, throughput: 128, throughputUpTo: true}
         - {upToGi: 170, iopsPerGi: 3, throughput: 128, throughputUpTo: true}
@@ -484,9 +513,11 @@ translate:
     # st1 gives a baseline of 40 MiB/s a TiB, 500 at most, and sc1 12 MiB/s a TiB, 192 at most, from 125 GiB to 16 TiB, https://docs.aws.amazon.com/ebs/latest/userguide/hdd-vols.html read 2026-12-29
     # their IOPS are 500 and 250 at most, of 1 MiB each, https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volume-types.html#vol-type-hdd read 2026-12-29
     st1:
+      bursts: true
       sizes:
         - {upToGi: 16384, iops: 500, throughputPerGi: 0.0390625, maxThroughput: 500}
     sc1:
+      bursts: true
       sizes:
         - {upToGi: 16384, iops: 250, throughputPerGi: 0.01171875, maxThroughput: 192}
   snapshotDriver: ebs.csi.eks.amazonaws.com

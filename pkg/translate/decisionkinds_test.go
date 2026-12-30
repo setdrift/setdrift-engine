@@ -40,6 +40,7 @@ var decisionKinds = []struct {
 	{"storage-encryption/fast", [][]string{{Encrypted, AccountDefault}}},
 	{"storage-floor/fast", [][]string{{BelowSource, LeaveOut}, {BelowSource}}},
 	{"storage-per-gib/fast", [][]string{{BelowSource, LeaveOut}}},
+	{"storage-min-size/fast", [][]string{{AsIs, LeaveOut}}},
 	{"storage-built/fast", [][]string{{Equivalent, LeaveOut}}},
 	{"identity/shop/web", [][]string{{KeepSource, LeaveOut}}},
 	{"identity-store/shop/web", [][]string{{KeepSource, LeaveOut}}},

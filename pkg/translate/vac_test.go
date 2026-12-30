@@ -80,10 +80,15 @@ func TestVACLeftOutOnAKS(t *testing.T) {
 	if c := patchFor(r, "PersistentVolumeClaim", "data"); c == nil || opAt(c, "/spec/volumeAttributesClassName") == nil {
 		t.Errorf("claim %+v", c)
 	}
-	// with the target's zones, Premium SSD v2 takes the IOPS
+	// with the target's zones, Premium SSD v2 takes the IOPS, and io2's 4,000 MiB/s from them, 0.256 an IOPS, is above its 2,000 MB/s, so it's asked, below-source writing 2,000
+	// https://docs.aws.amazon.com/ebs/latest/userguide/provisioned-iops.html read 2026-12-29
 	r, _ = Translate(vacObjects(t), platform.EKS, platform.AKS, load(t), nil, Source{Profile: zonal(platform.AKS)})
+	if d := decisionOf(r, "storage-floor/VolumeAttributesClass/io2-fast"); d == nil || d.Default != "" || !strings.Contains(d.What, "the throughput iops 40000 gives, 4000 MiB/s (4195 MB/s) is above 2000") {
+		t.Errorf("zonal decision %+v", d)
+	}
+	r, _ = Translate(vacObjects(t), platform.EKS, platform.AKS, load(t), belowVAC, Source{Profile: zonal(platform.AKS)})
 	p := patchFor(r, "VolumeAttributesClass", "io2-fast")
-	if p == nil || p.Delete || opAt(p, "/parameters").Value.(map[string]any)["DiskIOPSReadWrite"] != "40000" {
+	if p == nil || p.Delete || opAt(p, "/parameters").Value.(map[string]any)["DiskIOPSReadWrite"] != "40000" || opAt(p, "/parameters").Value.(map[string]any)["DiskMBpsReadWrite"] != "2000" {
 		t.Errorf("zonal %+v", p)
 	}
 }

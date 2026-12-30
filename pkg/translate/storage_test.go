@@ -169,9 +169,9 @@ func TestStorageProvisionedIOPS(t *testing.T) {
 		t.Errorf("io2 100000 %+v", p)
 	}
 	p, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: UltraSSD_LRS, cachingMode: None, DiskIOPSReadWrite: \"300000\"}", platform.AKS, platform.EKS)
-	// checking if Ultra at 300000 IOPS becomes io2 capped at 256000, with a note and a reason saying the cap
-	if p["type"] != "io2" || p["iops"] != "256000" || !strings.Contains(notes(r), "capped at 256000") || !strings.Contains(whys(r), "DiskIOPSReadWrite 300000 becomes iops 256000, capped at the class's 256000 maximum") {
-		t.Errorf("Ultra 300000 %+v\n%s", p, notes(r))
+	// checking if Ultra at 300000 IOPS becomes io2 capped at 256000, asked as less than the source's with no default, and a reason saying the cap
+	if d := decisionOf(r, "storage-floor/fast"); p["type"] != "io2" || p["iops"] != "256000" || d == nil || d.Default != "" || !strings.Contains(d.What, "DiskIOPSReadWrite 300000 is above 256000, the most EKS's extreme class takes") || !strings.Contains(whys(r), "DiskIOPSReadWrite 300000 becomes iops 256000, capped at the class's 256000 maximum") {
+		t.Errorf("Ultra 300000 %+v\n%+v", p, r.Decisions)
 	}
 	// io2 without carried IOPS still sets them, io2 needs them
 	p, _, _ = storageCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-ssd}", platform.GKE, platform.EKS)
@@ -284,9 +284,9 @@ func TestStoragePerformanceGKE(t *testing.T) {
 		t.Errorf("to EKS %+v", p)
 	}
 	p, _, r := storageCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: UltraSSD_LRS, cachingMode: None, DiskIOPSReadWrite: \"380000\"}", platform.AKS, platform.GKE)
-	// checking if Ultra at 380000 IOPS becomes Hyperdisk Extreme capped at 350000, with a note
-	if p["type"] != "hyperdisk-extreme" || p["provisioned-iops-on-create"] != "350000" || !strings.Contains(notes(r), "capped at 350000") {
-		t.Errorf("to GKE extreme %+v\n%s", p, notes(r))
+	// checking if Ultra at 380000 IOPS becomes Hyperdisk Extreme capped at 350000, asked as less than the source's
+	if d := decisionOf(r, "storage-floor/fast"); p["type"] != "hyperdisk-extreme" || p["provisioned-iops-on-create"] != "350000" || d == nil || !strings.Contains(d.What, "is above 350000") {
+		t.Errorf("to GKE extreme %+v\n%+v", p, r.Decisions)
 	}
 }
 

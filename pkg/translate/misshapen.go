@@ -214,10 +214,9 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 		}
 	}
 	// checking if a claim of the class asks for less than the target class gives, if so its fallback is written, like gp3 for claims under st1's 125 GiB
-	if smallest, ok := t.claimMin[cls]; ok && tt.MinSizeGi > 0 && smallest < tt.MinSizeGi && tt.Fallback != "" {
-		if fb := t.targetTier(tt.Fallback); fb != nil {
-			tt = fb
-		}
+	if smallest, ok := t.claimMin[cls]; ok {
+		// invoking fallbackFor, its defined in translate.go
+		tt, _ = t.fallbackFor(tt, smallest)
 	}
 	known := fmt.Sprintf("%s is %s's %s class (%s, %s)", cls, src.Name, tier, b.Class.Provisioner, formatParams(b.Class.Parameters))
 	// checking if the profile names a class for the tier, if so the claims move to it, the target already has it
