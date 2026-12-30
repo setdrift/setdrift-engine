@@ -4,6 +4,7 @@
 package gatekeeper
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -293,8 +295,9 @@ func (g *Gate) submit(w http.ResponseWriter, r *http.Request) {
 		g.later(w)
 		return
 	}
-	// reading one byte past the limit, so a body over it is a deviation and not a cut-off snapshot
-	body, err := io.ReadAll(io.LimitReader(r.Body, contract.MaxCompressed+1))
+	body, err := readBody(r)
+	// handing the memory a snapshot took back to the node once its answered, the gatekeeper idles until the next one
+	defer debug.FreeOSMemory()
 	if err != nil {
 		g.later(w)
 		return
@@ -309,10 +312,13 @@ func (g *Gate) submit(w http.ResponseWriter, r *http.Request) {
 		answer(w, code, say)
 		return
 	}
-	code, say := g.forward(r.Context(), s.GetId(), func(st *uplink.State) (*uplink.Entry, error) {
+	id, at := s.GetId(), s.GetCapturedAt().AsTime()
+	code, say := g.forward(r.Context(), id, func(st *uplink.State) (*uplink.Entry, error) {
 		next := st.Sequence + 1
 		sealed, err := seal.Seal(s, seal.Chain{Fingerprint: s.GetClusterFingerprint(), Sequence: next, Previous: st.Previous,
 			ClusterID: st.ClusterID, OrgID: st.OrgID})
+		// the sealed bytes are all thats needed from here, so the decoded snapshot can go while they're compressed
+		s = nil
 		if err != nil {
 			return nil, err
 		}
@@ -321,7 +327,7 @@ func (g *Gate) submit(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		return &uplink.Entry{ID: s.GetId(), Sequence: next, CapturedAt: s.GetCapturedAt().AsTime(), Signature: sig, Body: z}, nil
+		return &uplink.Entry{ID: id, Sequence: next, CapturedAt: at, Signature: sig, Body: z}, nil
 	})
 	if code == http.StatusServiceUnavailable {
 		g.later(w)
@@ -614,6 +620,19 @@ func errorText(err error) string {
 		return "(an error that looked like it held a credential, left out)"
 	}
 	return text
+}
+
+// readBody reads a posted snapshot and one byte past the limit, so a body over it is a deviation and not a cut-off snapshot
+// into a buffer sized from the Content-Length the collector sends, so its read once and not into one doubled over and over
+func readBody(r *http.Request) ([]byte, error) {
+	in := io.LimitReader(r.Body, contract.MaxCompressed+1)
+	if r.ContentLength <= 0 || r.ContentLength > contract.MaxCompressed+1 {
+		return io.ReadAll(in)
+	}
+	// bytes.Buffer grows unless bytes.MinRead are free, so the end of the body is found without a copy
+	buf := bytes.NewBuffer(make([]byte, 0, r.ContentLength+bytes.MinRead))
+	_, err := buf.ReadFrom(in)
+	return buf.Bytes(), err
 }
 
 // answer writes a status and one of the fixed phrases

@@ -190,6 +190,26 @@ func (r *rig) received() []*snapshotv1alpha1.Snapshot {
 	return out
 }
 
+// check that a snapshot posted without a Content-Length, chunked, is read whole and forwarded, the buffer is sized from the length only when theres one
+func TestChunkedSubmit(t *testing.T) {
+	fake := agentconformance.New(t, "acme-token", time.Hour)
+	r := start(t, fake, t.TempDir(), "")
+	_, body := shot(t, nil)
+	req, err := http.NewRequest(http.MethodPost, r.server.URL+PathSnapshots, io.MultiReader(bytes.NewReader(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+collectorToken(t))
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if req.ContentLength != 0 || res.StatusCode != http.StatusOK || len(r.received()) != 1 {
+		t.Fatalf("chunked snapshot: %d, length %d\n%s", res.StatusCode, req.ContentLength, r.log)
+	}
+}
+
 // check that clean snapshots are forwarded, signed with the gatekeeper's key and chained by the gatekeeper, not the collector
 func TestForwardsAndChains(t *testing.T) {
 	fake := agentconformance.New(t, "acme-token", time.Hour)

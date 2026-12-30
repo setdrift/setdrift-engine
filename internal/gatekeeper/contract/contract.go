@@ -191,7 +191,7 @@ func decompress(body []byte) ([]byte, *Violation) {
 	}
 	defer dec.Close()
 	// reading one byte past the limit, so a body that hits it exactly is told from one over it
-	raw, err := io.ReadAll(io.LimitReader(dec, MaxDecompressed+1))
+	raw, err := readAll(io.LimitReader(dec, MaxDecompressed+1), contentSize(body))
 	if err != nil {
 		return nil, &Violation{"not-a-snapshot", "the body is not zstd"}
 	}
@@ -199,6 +199,28 @@ func decompress(body []byte) ([]byte, *Violation) {
 		return nil, &Violation{"body-too-large", "the decompressed body"}
 	}
 	return raw, nil
+}
+
+// contentSize gives the size the zstd frame says it decompresses to, 0 when it doesnt say or says more than MaxDecompressed
+// its only a hint for sizing a buffer, the frame is still read to its end and held to the limit
+func contentSize(body []byte) int {
+	var h zstd.Header
+	if h.Decode(body) != nil || !h.HasFCS || h.FrameContentSize > MaxDecompressed {
+		return 0
+	}
+	return int(h.FrameContentSize)
+}
+
+// readAll reads r to its end like io.ReadAll, into a buffer sized for about size bytes first
+// so a snapshot is read into one buffer, not one doubled over and over, which leaves the copies it outgrew for the GC
+func readAll(r io.Reader, size int) ([]byte, error) {
+	if size <= 0 {
+		return io.ReadAll(r)
+	}
+	// bytes.Buffer grows unless bytes.MinRead are free, so the end of the stream is found without a copy
+	buf := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead))
+	_, err := buf.ReadFrom(r)
+	return buf.Bytes(), err
 }
 
 // checkEnvelope checks the snapshot's own fields
