@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/binary"
@@ -17,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -29,9 +31,22 @@ var (
 	bareSSH = regexp.MustCompile(`AAAA[A-Za-z0-9+/]{16,}={0,2}`)
 )
 
-// proof gathers the text inside public material that its structure doesnt prove, which the judge reads in place of the material
+// proof gathers the text inside public material that its structure doesnt prove, which the judge reads in place of the material,
+// and whether a primitive broke its type's grammar, a time, a BOOLEAN, a serial or a count that isnt one, which no client accepts, so the material isnt proven
 type proof struct {
-	held strings.Builder
+	held   strings.Builder
+	broken bool
+	// wrapped counts the OCTET and BIT STRINGs holdWrapped is inside, whose DER may be a key id's or a signature's random bytes that parse by chance
+	wrapped int
+}
+
+// refuse marks the proof failed, a primitive b broke its grammar, unless its inside bytes that may be DER only by chance, which are held as readable runs
+func (p *proof) refuse(b []byte) {
+	if p.wrapped > 0 {
+		holdRuns(b, p)
+		return
+	}
+	p.broken = true
 }
 
 // hold adds s to the text the judge reads
@@ -73,8 +88,10 @@ func cutPublicOf(s string) (string, bool) {
 		// invoking cutPublicSSH for a key after its type, as known_hosts and authorized_keys write one, its defined in payload.go
 		s = cutPublicSSH(s)
 		s = bareSSH.ReplaceAllStringFunc(s, func(run string) string {
-			if b, err := base64.StdEncoding.DecodeString(run); err == nil && sshKeyBytes(b) {
-				return "\n"
+			if b, err := base64.StdEncoding.DecodeString(run); err == nil {
+				if held, ok := sshKeyHeld(b); ok {
+					return "\n" + held + "\n"
+				}
 			}
 			return run
 		})
@@ -99,7 +116,8 @@ func publicBase64(v string) bool {
 		held, ok := derPublic(b)
 		return ok && (strings.TrimSpace(held) == "" || candidateWhy(held) == "")
 	case strings.HasPrefix(v, "AAAA"):
-		return sshKeyBytes(b)
+		held, ok := sshKeyHeld(b)
+		return ok && (held == "" || candidateWhy(held) == "")
 	}
 	return false
 }
@@ -156,7 +174,7 @@ func bareDERPublic(run string) (string, bool) {
 // derPublic tells if der is a whole certificate or public key, and gives back the text inside it to judge
 func derPublic(der []byte) (string, bool) {
 	var p proof
-	if !certificate(der) && !spki(der) {
+	if !certificate(der, &p) && !spki(der) {
 		return "", false
 	}
 	return proven(der, &p)
@@ -245,19 +263,30 @@ func proven(der []byte, p *proof) (string, bool) {
 		// invoking holdStrings, its defined below
 		holdStrings(der, p, 0)
 	}
+	if p.broken {
+		return "", false
+	}
 	return p.held.String(), true
 }
 
 // maxStringDepth is how deep holdStrings walks, deeper than any public material nests
 const maxStringDepth = 32
 
-// holdStrings walks the DER values in b and holds every string for the judge: each value of a string type, each tagged value that is all printable,
-// as a name in a certificate's alternative names is, and the strings in an OCTET or BIT STRING that holds DER, as an extension's value does
+// holdStrings walks the DER values in b, and each primitive value is checked to its type's grammar or held for the judge:
+// a string of any string type as its text, BMPString and UniversalString decoded, a tagged value that is all printable, as a name in a certificate's alternative names is,
+// a time or a BOOLEAN that isnt well formed refuses the proof, the strings in an OCTET or BIT STRING that holds DER, as an extension's value does,
+// and of any other primitive, an INTEGER, an object identifier, a key id or bytes that arent DER, each readable run longer than a key's bytes may hold
+// bytes that dont parse, or that nest deeper than maxStringDepth, are held as readable runs too, so nothing is passed over unread
 func holdStrings(b []byte, p *proof, depth int) {
-	for len(b) > 0 && depth <= maxStringDepth {
+	if depth > maxStringDepth {
+		holdRuns(b, p)
+		return
+	}
+	for len(b) > 0 {
 		var v asn1.RawValue
 		rest, err := asn1.Unmarshal(b, &v)
 		if err != nil {
+			holdRuns(b, p)
 			return
 		}
 		b = rest
@@ -265,24 +294,147 @@ func holdStrings(b []byte, p *proof, depth int) {
 		case v.IsCompound:
 			holdStrings(v.Bytes, p, depth+1)
 		case v.Class == asn1.ClassUniversal && stringTags[v.Tag]:
-			p.hold(string(v.Bytes))
-		case v.Class == asn1.ClassContextSpecific && printableBytes(v.Bytes):
+			p.hold(stringText(v.Tag, v.Bytes))
+		case is(v, asn1.TagUTCTime) || is(v, asn1.TagGeneralizedTime):
+			if !timeText(v.Tag, v.Bytes) {
+				p.refuse(v.Bytes)
+			}
+		case is(v, asn1.TagBoolean):
+			if len(v.Bytes) != 1 || v.Bytes[0] != 0 && v.Bytes[0] != 0xff {
+				p.refuse(v.Bytes)
+			}
+		case v.Class != asn1.ClassUniversal && printableBytes(v.Bytes):
 			p.hold(string(v.Bytes))
 		case is(v, asn1.TagOctetString) && printableBytes(v.Bytes):
 			p.hold(string(v.Bytes))
 		case is(v, asn1.TagOctetString):
-			holdWrapped(v.Bytes, p, depth)
+			if !holdWrapped(v.Bytes, p, depth) {
+				holdRuns(v.Bytes, p)
+			}
 		case is(v, asn1.TagBitString) && len(v.Bytes) > 1 && v.Bytes[0] == 0:
-			holdWrapped(v.Bytes[1:], p, depth)
+			if !holdWrapped(v.Bytes[1:], p, depth) {
+				holdRuns(v.Bytes, p)
+			}
+		default:
+			holdRuns(v.Bytes, p)
 		}
 	}
 }
 
 // holdWrapped is holdStrings of what an OCTET or BIT STRING holds, when its one constructed DER value, one string or one OCTET STRING, as an extension's value is,
-// never of a key's or a signature's bytes, which are one such value only by chance
-func holdWrapped(b []byte, p *proof, depth int) {
+// never of a key's or a signature's bytes, which are one such value only by chance, and tells if it was
+// a grammar broken inside holds the bytes rather than refusing the proof, as a key id's random bytes can parse as a time by chance;
+// the fields a check proves, an extension's flag, a path length, a serial, a validity or a signing time, are outside one or checked by that check
+func holdWrapped(b []byte, p *proof, depth int) bool {
 	if v, ok := one(b); ok && (v.IsCompound || v.Class == asn1.ClassUniversal && (stringTags[v.Tag] || v.Tag == asn1.TagOctetString)) {
+		p.wrapped++
 		holdStrings(b, p, depth+1)
+		p.wrapped--
+		return true
+	}
+	return false
+}
+
+// holdRuns holds each run of readable bytes in b longer than maxKeyText, the most a key's or a signature's bytes hold by chance, each run alone,
+// so text in a primitive the structure doesnt read as text, an INTEGER, a key id, a fingerprint or bytes that dont parse, is judged
+func holdRuns(b []byte, p *proof) {
+	start := -1
+	for i := 0; i <= len(b); i++ {
+		if i < len(b) && b[i] >= 0x20 && b[i] < 0x7f {
+			if start < 0 {
+				start = i
+			}
+			continue
+		}
+		if start >= 0 && i-start > maxKeyText {
+			p.hold(string(b[start:i]))
+		}
+		start = -1
+	}
+}
+
+// stringText gives back the text of an ASN.1 string, BMPString as UTF-16 and UniversalString as UTF-32, both big-endian, and any other string as its bytes
+// a BMPString or UniversalString of a length its code units dont fill is given back as its bytes
+func stringText(tag int, b []byte) string {
+	switch {
+	case tag == asn1.TagBMPString && len(b)%2 == 0:
+		u := make([]uint16, len(b)/2)
+		for i := range u {
+			u[i] = binary.BigEndian.Uint16(b[2*i:])
+		}
+		return string(utf16.Decode(u))
+	case tag == tagUniversalString && len(b)%4 == 0:
+		r := make([]rune, len(b)/4)
+		for i := range r {
+			r[i] = rune(binary.BigEndian.Uint32(b[4*i:]))
+		}
+		return string(r)
+	}
+	return string(b)
+}
+
+// tagUniversalString is ASN.1's UniversalString, UTF-32, which encoding/asn1 doesnt name
+const tagUniversalString = 28
+
+// timeText tells if b is a well-formed UTCTime or GeneralizedTime: YYMMDDHHMM or YYYYMMDDHHMM, then seconds, for GeneralizedTime a fraction too,
+// then Z or an offset of +hhmm or -hhmm, as RFC 5280 and the older forms a few long-lived roots still carry write them
+func timeText(tag int, b []byte) bool {
+	digits := func(n int) bool {
+		if len(b) < n {
+			return false
+		}
+		for _, c := range b[:n] {
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+		b = b[n:]
+		return true
+	}
+	year := 2
+	if tag == asn1.TagGeneralizedTime {
+		year = 4
+	}
+	if !digits(year + 8) {
+		return false
+	}
+	if len(b) >= 2 && b[0] >= '0' && b[0] <= '9' && !digits(2) {
+		return false
+	}
+	if tag == asn1.TagGeneralizedTime && len(b) > 1 && (b[0] == '.' || b[0] == ',') {
+		b = b[1:]
+		n := 0
+		for n < len(b) && b[n] >= '0' && b[n] <= '9' {
+			n++
+		}
+		if n == 0 || !digits(n) {
+			return false
+		}
+	}
+	switch {
+	case len(b) == 1 && b[0] == 'Z':
+		return true
+	case len(b) == 5 && (b[0] == '+' || b[0] == '-'):
+		b = b[1:]
+		return digits(4)
+	}
+	return tag == asn1.TagGeneralizedTime && len(b) == 0
+}
+
+// maxSerial is the most bytes a certificate's serial, a CRL entry's or a signer's may have, RFC 5280's 20 octets
+const maxSerial = 20
+
+// maxSmallInteger is the most bytes an extension's count, as a path length or a number of certificates to skip, has, a 32-bit number
+const maxSmallInteger = 4
+
+// holdLong refuses the proof when an INTEGER's magnitude is longer than its field allows, as Go refuses a certificate of one, so a piece of text no judge would flag cant ride in it
+func holdLong(v asn1.RawValue, most int, p *proof) {
+	b := v.Bytes
+	if len(b) > 1 && b[0] == 0 {
+		b = b[1:]
+	}
+	if len(b) > most {
+		p.refuse(v.Bytes)
 	}
 }
 
@@ -382,23 +534,23 @@ func base64Char(c rune) bool {
 func publicDER(kind string, der []byte, p *proof) bool {
 	switch kind {
 	case "CERTIFICATE", "X509 CERTIFICATE":
-		return certificate(der)
+		return certificate(der, p)
 	case "PUBLIC KEY":
 		return spki(der)
 	case "RSA PUBLIC KEY":
 		return rsaPublic(der)
 	case "CERTIFICATE REQUEST", "NEW CERTIFICATE REQUEST":
-		return request(der)
+		return request(der, p)
 	case "X509 CRL":
-		return revocationList(der)
+		return revocationList(der, p)
 	case "TRUSTED CERTIFICATE":
-		return trustedCertificate(der)
+		return trustedCertificate(der, p)
 	case "DH PARAMETERS":
 		return dhParameters(der)
 	case "X9.42 DH PARAMETERS":
 		return x942Parameters(der)
 	case "PKCS7", "CMS":
-		return signedData(der)
+		return signedData(der, p)
 	case "EC PARAMETERS":
 		v, ok := one(der)
 		return ok && curveSizes[oidOf(v)] > 0
@@ -407,7 +559,9 @@ func publicDER(kind string, der []byte, p *proof) bool {
 	case "PGP SIGNATURE":
 		return pgpPackets(der, true, p)
 	case "SSH2 PUBLIC KEY":
-		return sshKeyBytes(der)
+		held, ok := sshKeyHeld(der)
+		p.hold(held)
+		return ok
 	case "SSH SIGNATURE":
 		return sshSignature(der, p)
 	}
@@ -475,13 +629,13 @@ var curveSizes = map[string]int{
 // nistCurves are the curves crypto/ecdh checks a point is on
 var nistCurves = map[string]ecdh.Curve{oidP256: ecdh.P256(), oidP384: ecdh.P384(), oidP521: ecdh.P521()}
 
-// extensions are the X.509 extensions a certificate, request or CRL can hold, an extension of any other kind isnt proven public
+// extensions are the X.509 extensions of known kinds a certificate, request or CRL can hold, one of any other kind is proven only when its not critical
 var extensions = map[string]bool{}
 
 func init() {
 	// RFC 5280's, for certificates and CRLs, each under the certificate extensions' arc, 2.5.29
 	for _, arc := range []int{9, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 27, 28, 29, 30, 31, 32, 33, 35, 36, 37, 46, 54} {
-		extensions["2.5.29."+strconv.Itoa(arc)] = true
+		extensions[oidCertExtensions+strconv.Itoa(arc)] = true
 	}
 	for _, o := range []string{
 		// PKIX: authority and subject information access, qualified statements, logotypes, TLS features, OCSP's no check
@@ -642,9 +796,9 @@ func signatureFits(kind int, sig []byte) bool {
 }
 
 // certificate tells if der is an X.509 certificate proven from its structure: a signature that fits its known algorithm, then what was signed,
-// a version of 1 to 3, a serial, the same algorithm, two names, a validity, a public key proven by spki, and extensions of known kinds alone
+// a version of 1 to 3, a serial of 20 octets or less, the same algorithm, two names, a validity, a public key proven by spki, and extensions knownExtensions proves
 // Go refuses a negative serial or a curve it doesnt know, like brainpool, this doesnt, since neither is a way to hide a secret
-func certificate(der []byte) bool {
+func certificate(der []byte, p *proof) bool {
 	tbs, alg, ok := signed(der)
 	if !ok {
 		return false
@@ -658,10 +812,12 @@ func certificate(der []byte) bool {
 		}
 		i++
 	}
-	if len(e) < i+6 || !is(e[i], asn1.TagInteger) || e[i].IsCompound || len(e[i].Bytes) == 0 || len(e[i].Bytes) > 21 || !bytes.Equal(e[i+1].FullBytes, alg.FullBytes) ||
+	if len(e) < i+6 || !is(e[i], asn1.TagInteger) || e[i].IsCompound || len(e[i].Bytes) == 0 || !bytes.Equal(e[i+1].FullBytes, alg.FullBytes) ||
 		!name(e[i+2]) || !validity(e[i+3]) || !name(e[i+4]) || !spki(e[i+5].FullBytes) {
 		return false
 	}
+	// a serial longer than RFC 5280's 20 octets refuses the proof
+	holdLong(e[i], maxSerial, p)
 	last := 0
 	// going through the unique ids, tagged [1] and [2], and the extensions, tagged [3], each once and in order
 	for _, x := range e[i+6:] {
@@ -674,7 +830,7 @@ func certificate(der []byte) bool {
 		}
 		if x.Tag == 3 {
 			in, ok := elements(x.FullBytes, asn1.ClassContextSpecific, 3)
-			if !ok || len(in) != 1 || !knownExtensions(in[0]) {
+			if !ok || len(in) != 1 || !knownExtensions(in[0], p) {
 				return false
 			}
 		}
@@ -682,15 +838,23 @@ func certificate(der []byte) bool {
 	return true
 }
 
-// knownExtensions tells if v is a sequence of X.509 extensions, each of a known kind, an optional critical flag, then its value as one DER value in an OCTET STRING
-func knownExtensions(v asn1.RawValue) bool {
+// knownExtensions tells if v is a sequence of X.509 extensions, each an object identifier, an optional critical flag, then its value as one DER value in an OCTET STRING
+// an extension of a kind not in extensions is proven when its not critical, since proven walks its value like any other, each primitive checked or held;
+// a critical one isnt, as no client would accept the certificate, and a value that isnt DER isnt either
+// an INTEGER in a value longer than a serial, or a count longer than a 32-bit number, as a path length, refuses the proof
+func knownExtensions(v asn1.RawValue, p *proof) bool {
 	exts, ok := within(v, asn1.ClassUniversal, asn1.TagSequence)
 	if !ok {
 		return false
 	}
 	for _, x := range exts {
 		parts, ok := within(x, asn1.ClassUniversal, asn1.TagSequence)
-		if !ok || len(parts) < 2 || len(parts) > 3 || !extensions[oidOf(parts[0])] || len(parts) == 3 && !is(parts[1], asn1.TagBoolean) {
+		if !ok || len(parts) < 2 || len(parts) > 3 || len(parts) == 3 && !is(parts[1], asn1.TagBoolean) {
+			return false
+		}
+		o := oidOf(parts[0])
+		critical := len(parts) == 3 && !bytes.Equal(parts[1].Bytes, []byte{0})
+		if o == "" || !extensions[o] && critical {
 			return false
 		}
 		value := parts[len(parts)-1]
@@ -700,8 +864,45 @@ func knownExtensions(v asn1.RawValue) bool {
 		if _, ok := one(value.Bytes); !ok {
 			return false
 		}
+		most := maxSerial
+		if o == oidBasicConstraints || o == oidPolicyConstraints || o == oidInhibitAnyPolicy {
+			most = maxSmallInteger
+		}
+		holdLongIntegers(value.Bytes, most, p, 0)
 	}
 	return true
+}
+
+// oidCertExtensions is the certificate extensions' arc, 2.5.29, its object identifiers are built from it so none reads as an address
+const oidCertExtensions = "2.5.29."
+
+// the extensions whose INTEGERs are counts, a path length or a number of certificates, 19, 36 and 54 under the arc
+var (
+	oidBasicConstraints  = oidCertExtensions + strconv.Itoa(19)
+	oidPolicyConstraints = oidCertExtensions + strconv.Itoa(36)
+	oidInhibitAnyPolicy  = oidCertExtensions + strconv.Itoa(54)
+)
+
+// holdLongIntegers refuses the proof for an INTEGER in the DER values of b longer than most bytes, as holdLong does, at any depth holdStrings walks
+func holdLongIntegers(b []byte, most int, p *proof, depth int) {
+	for len(b) > 0 && depth <= maxStringDepth {
+		var v asn1.RawValue
+		rest, err := asn1.Unmarshal(b, &v)
+		if err != nil {
+			return
+		}
+		b = rest
+		switch {
+		case v.IsCompound:
+			holdLongIntegers(v.Bytes, most, p, depth+1)
+		case is(v, asn1.TagInteger):
+			holdLong(v, most, p)
+		case is(v, asn1.TagOctetString):
+			if w, ok := one(v.Bytes); ok && w.IsCompound {
+				holdLongIntegers(v.Bytes, most, p, depth+1)
+			}
+		}
+	}
 }
 
 // name tells if v is an X.509 name, a sequence of sets of a type and a string
@@ -843,7 +1044,7 @@ func probablePrime(n *big.Int) bool {
 
 // request tells if der is a certificate request proven from its structure: a signature that fits its known algorithm, then version 0, a name,
 // a public key proven by spki, and attributes that are only requested extensions of known kinds; a challenge password or any other attribute isnt proven
-func request(der []byte) bool {
+func request(der []byte, p *proof) bool {
 	info, _, ok := signed(der)
 	if !ok {
 		return false
@@ -865,15 +1066,16 @@ func request(der []byte) bool {
 			return false
 		}
 		values, ok := within(parts[1], asn1.ClassUniversal, asn1.TagSet)
-		if !ok || len(values) != 1 || !knownExtensions(values[0]) {
+		if !ok || len(values) != 1 || !knownExtensions(values[0], p) {
 			return false
 		}
 	}
 	return true
 }
 
-// revocationList tells if der is a CRL Go parses, signed with a signature that fits its known algorithm, and holding extensions of known kinds alone
-func revocationList(der []byte) bool {
+// revocationList tells if der is a CRL Go parses, signed with a signature that fits its known algorithm, with extensions knownExtensions proves,
+// an unknown one only when its not critical, and no entry's serial longer than RFC 5280's 20 octets
+func revocationList(der []byte, p *proof) bool {
 	if _, _, ok := signed(der); !ok {
 		return false
 	}
@@ -881,14 +1083,28 @@ func revocationList(der []byte) bool {
 	if err != nil {
 		return false
 	}
+	// ext tells if an extension Go parsed is proven, as knownExtensions proves one
+	ext := func(x pkix.Extension) bool {
+		if !extensions[x.Id.String()] && x.Critical {
+			return false
+		}
+		if _, ok := one(x.Value); !ok {
+			return false
+		}
+		holdLongIntegers(x.Value, maxSerial, p, 0)
+		return true
+	}
 	for _, x := range crl.Extensions {
-		if !extensions[x.Id.String()] {
+		if !ext(x) {
 			return false
 		}
 	}
 	for _, r := range crl.RevokedCertificateEntries {
+		if b := r.SerialNumber.Bytes(); len(b) > maxSerial {
+			p.refuse(b)
+		}
 		for _, x := range r.Extensions {
-			if !extensions[x.Id.String()] {
+			if !ext(x) {
 				return false
 			}
 		}
@@ -898,10 +1114,10 @@ func revocationList(der []byte) bool {
 
 // trustedCertificate tells if der is what openssl writes for a trusted certificate: a certificate, then the extended key usages its trusted and rejected for,
 // and an alias, which proven holds for the judge; a key id or other algorithms, which openssl can write too, arent proven
-func trustedCertificate(der []byte) bool {
+func trustedCertificate(der []byte, p *proof) bool {
 	var cert asn1.RawValue
 	rest, err := asn1.Unmarshal(der, &cert)
-	if err != nil || !certificate(cert.FullBytes) {
+	if err != nil || !certificate(cert.FullBytes, p) {
 		return false
 	}
 	if len(rest) == 0 {
@@ -987,7 +1203,7 @@ func x942Parameters(der []byte) bool {
 // signedData tells if der is PKCS7 or CMS signed data proven from its structure, as a .p7b bundle or a detached signature is: a small version, known digests,
 // the data content type with no content, certificates certificate proves, CRLs revocationList proves, then signers signerInfo proves
 // any other content type, enveloped data among them, holds what it carries, so it isnt proven
-func signedData(der []byte) bool {
+func signedData(der []byte, p *proof) bool {
 	ci := sequence(der)
 	if len(ci) != 2 || oidOf(ci[0]) != oidSigned {
 		return false
@@ -1021,7 +1237,7 @@ func signedData(der []byte) bool {
 			return false
 		}
 		for _, x := range in {
-			if v.Tag == 0 && !certificate(x.FullBytes) || v.Tag == 1 && !revocationList(x.FullBytes) {
+			if v.Tag == 0 && !certificate(x.FullBytes, p) || v.Tag == 1 && !revocationList(x.FullBytes, p) {
 				return false
 			}
 		}
@@ -1032,7 +1248,7 @@ func signedData(der []byte) bool {
 		return false
 	}
 	for _, s := range signers {
-		if !signerInfo(s) {
+		if !signerInfo(s, p) {
 			return false
 		}
 	}
@@ -1042,7 +1258,7 @@ func signedData(der []byte) bool {
 // signerInfo tells if v is a CMS signer proven from its structure: version 1 or 3, the signer's issuer and serial or key id, a known digest,
 // signed attributes that are only the content type, the digest of a length a digest has, and the signing time, then a signature that fits its algorithm,
 // and no unsigned attributes, which can carry anything
-func signerInfo(v asn1.RawValue) bool {
+func signerInfo(v asn1.RawValue, p *proof) bool {
 	e, ok := within(v, asn1.ClassUniversal, asn1.TagSequence)
 	if !ok || len(e) < 5 || len(e) > 6 || !is(e[0], asn1.TagInteger) || len(e[0].Bytes) != 1 || e[0].Bytes[0] != 1 && e[0].Bytes[0] != 3 {
 		return false
@@ -1053,6 +1269,7 @@ func signerInfo(v asn1.RawValue) bool {
 		if !ok || len(parts) != 2 || !name(parts[0]) || !is(parts[1], asn1.TagInteger) {
 			return false
 		}
+		holdLong(parts[1], maxSerial, p)
 	case sid.Class == asn1.ClassContextSpecific && sid.Tag == 0 && !sid.IsCompound && len(sid.Bytes) > 0 && len(sid.Bytes) <= 64:
 	default:
 		return false
@@ -1445,8 +1662,16 @@ func pgpSubpackets(b []byte, p *proof) bool {
 
 // pgpSubpacket tells if v is a subpacket of a known type, of the length that type has: times, flags, preferences, issuers and fingerprints,
 // an embedded signature pgpSignature proves, or text, a keyserver, a policy URL, a signer's user id or a revocation's reason, which is held for the judge
+// a subpacket of fixed form, a key id, a fingerprint or a list of preferences, holds no readable run longer than a key's bytes may, so a fingerprint that is text isnt proven
 // notation data, which can carry anything, isnt proven
 func pgpSubpacket(typ byte, v []byte, p *proof) bool {
+	switch typ {
+	case 24, 26, 28, 29, 32:
+	default:
+		if !noText(v) {
+			return false
+		}
+	}
 	switch typ {
 	case 2, 3, 9:
 		return len(v) == 4
@@ -1484,10 +1709,20 @@ func pgpSubpacket(typ byte, v []byte, p *proof) bool {
 // sshCurves are the curves an SSH ECDSA key names, and their object identifiers
 var sshCurves = map[string]string{"nistp256": oidP256, "nistp384": oidP384, "nistp521": oidP521}
 
-// sshKeyBytes tells if b is an SSH public key proven from its structure, as bare base64 of one is, with no type written before it:
+// sshKeyHeld tells if b is an SSH public key proven from its structure, as bare base64 of one is, with no type written before it:
 // a known type, then its fields, RSA's numbers of lengths an RSA key has, a DSA key in its group, an Ed25519 key of 32 bytes, an ECDSA point on the curve its type names,
-// and a security key's application; an OpenSSH private key, or a key of any other type or length, isnt proven
-func sshKeyBytes(b []byte) bool {
+// and a security key's application, ssh: and any name, which is given back for the judge, as text its grammar doesnt bound; an OpenSSH private key, or a key of any other type or length, isnt proven
+func sshKeyHeld(b []byte) (string, bool) {
+	ok := sshKeyFields(b)
+	f := sshStrings(b)
+	if !ok || !strings.HasPrefix(string(f[0]), "sk-") {
+		return "", ok
+	}
+	return strings.TrimPrefix(string(f[len(f)-1]), "ssh:"), true
+}
+
+// sshKeyFields is sshKeyHeld without the application given back
+func sshKeyFields(b []byte) bool {
 	f := sshStrings(b)
 	if len(f) == 0 || holdsPrivate(b) {
 		return false
@@ -1540,7 +1775,7 @@ func sshMPInt(b []byte) []byte {
 	return b
 }
 
-// sshSignature tells if b is an SSH signature proven from its structure, as ssh-keygen -Y sign writes: SSHSIG, version 1, a public key sshKeyBytes proves,
+// sshSignature tells if b is an SSH signature proven from its structure, as ssh-keygen -Y sign writes: SSHSIG, version 1, a public key sshKeyHeld proves, its application held,
 // a short namespace, which is held for the judge, nothing reserved, sha256 or sha512, and a signature of the algorithm and length the key makes
 func sshSignature(b []byte, p *proof) bool {
 	rest, ok := bytes.CutPrefix(b, []byte("SSHSIG"))
@@ -1548,10 +1783,12 @@ func sshSignature(b []byte, p *proof) bool {
 		return false
 	}
 	f := sshStrings(rest[4:])
-	if len(f) != 5 || !sshKeyBytes(f[0]) || len(f[1]) == 0 || len(f[1]) > 64 || !utf8.Valid(f[1]) || len(f[2]) != 0 || string(f[3]) != "sha256" && string(f[3]) != "sha512" {
+	app, ok := sshKeyHeld(f[0])
+	if len(f) != 5 || !ok || len(f[1]) == 0 || len(f[1]) > 64 || !utf8.Valid(f[1]) || len(f[2]) != 0 || string(f[3]) != "sha256" && string(f[3]) != "sha512" {
 		return false
 	}
 	p.hold(string(f[1]))
+	p.hold(app)
 	sig := sshStrings(f[4])
 	if len(sig) != 2 {
 		return false

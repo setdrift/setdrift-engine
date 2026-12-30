@@ -32,12 +32,17 @@ func (m material) token() string {
 
 // certificateWith makes a certificate Go parses, P-256 signed, with one extension of the id and value
 func (m material) certificateWith(id asn1.ObjectIdentifier, value []byte) []byte {
+	return m.certificateWithExtension(pkix.Extension{Id: id, Value: value})
+}
+
+// certificateWithExtension makes a certificate Go parses, P-256 signed, with the one extension given
+func (m material) certificateWithExtension(x pkix.Extension) []byte {
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		m.t.Fatal(err)
 	}
 	c := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "shop"}, NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1<<31, 0),
-		ExtraExtensions: []pkix.Extension{{Id: id, Value: value}}}
+		ExtraExtensions: []pkix.Extension{x}}
 	return m.must(x509.CreateCertificate(rand.Reader, c, c, &k.PublicKey, k))
 }
 
@@ -110,13 +115,13 @@ func TestCraftedPublicRedacted(t *testing.T) {
 	textModulus := modulus([]byte(strings.Repeat("password="+secret+" ", 4)))
 	nsSig := m.sshSignature()
 	nsSig = append(append(append([]byte{}, nsSig[:10+4+len(m.sshKeyBlob())]...), sshString([]byte("password="+secret))...), nsSig[10+4+len(m.sshKeyBlob())+4+4:]...)
-	// X.509: a certificate whose extension holds a private key as PEM text, as base64, as DER, or the secret as text, and an extension of no known kind holding raw bytes
+	// X.509: a certificate whose extension holds a private key as PEM text, as base64, as DER, or the secret as text, and a critical extension of no known kind holding raw bytes
 	pemText := m.must(asn1.Marshal(pemOf("PRIVATE KEY", pkcs8)))
 	b64Text := m.must(asn1.Marshal(base64.StdEncoding.EncodeToString(pkcs8)))
 	secretText := m.must(asn1.Marshal("password=" + secret))
 	private := asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 55555, 1}
 	withPEM, withB64, withDER, withText, withRaw := m.certificateWith(private, pemText), m.certificateWith(private, b64Text), m.certificateWith(private, sec1),
-		m.certificateWith(private, secretText), m.certificateWith(private, m.must(asn1.Marshal(raw)))
+		m.certificateWith(private, secretText), m.certificateWithExtension(pkix.Extension{Id: private, Critical: true, Value: m.must(asn1.Marshal(raw))})
 	// a known extension, Netscape's comment, holding the secret as text, and a certificate whose organization is the secret
 	withComment := m.certificateWith(asn1.ObjectIdentifier{2, 16, 840, 1, 113730, 1, 13}, secretText)
 	withName := m.signed(tbsNamed(m, "password="+secret))
@@ -175,7 +180,7 @@ func TestCraftedPublicRedacted(t *testing.T) {
 		{"a password in a bare certificate's extension", "ca: " + b64(withText), b64(withText)[:60]},
 		{"a password in a certificate's comment", pemOf("CERTIFICATE", withComment), secret},
 		{"a password in a certificate's name", pemOf("CERTIFICATE", withName), secret},
-		{"raw bytes in an extension of no known kind", pemOf("CERTIFICATE", withRaw), b64(withRaw)[:60]},
+		{"raw bytes in a critical extension of no known kind", pemOf("CERTIFICATE", withRaw), b64(withRaw)[:60]},
 		{"a request's challenge password", pemOf("CERTIFICATE REQUEST", request), b64(request)[:60]},
 		{"a trusted certificate's alias", pemOf("TRUSTED CERTIFICATE", trusted), b64(trusted)[:60]},
 		{"signed data with content", pemOf("PKCS7", withContent), b64(withContent)},
@@ -213,6 +218,8 @@ func TestCraftedPublicControls(t *testing.T) {
 		"an SSH2 key with a comment":   "---- BEGIN SSH2 PUBLIC KEY ----\nComment: \"deploy@shop\"\n" + base64.StdEncoding.EncodeToString(m.sshKeyBlob()) + "\n---- END SSH2 PUBLIC KEY ----\n",
 		"an SSH signature":             pemOf("SSH SIGNATURE", m.sshSignature()),
 		"a certificate with a URL":     pemOf("CERTIFICATE", m.certificateWith(asn1.ObjectIdentifier{2, 5, 29, 31}, m.must(asn1.Marshal("http://crl.shop.acme.example.com/root.crl")))),
+		// an extension of no known kind, not critical, is walked like any other, so a hash in one, as Chunghwa's hashed root is, is kept as a key id in a known one is
+		"a certificate with a hash in an extension of no known kind": pemOf("CERTIFICATE", m.certificateWith(asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 55555, 1}, m.must(asn1.Marshal(m.random(32))))),
 	}
 	for kind, v := range controls {
 		for _, name := range plainNames {

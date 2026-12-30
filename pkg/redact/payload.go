@@ -892,9 +892,9 @@ func (r *rejoiner) done() []piecesRun {
 var wordPiece = regexp.MustCompile(`^[A-Za-z][a-z]+(?:[A-Z][a-z]+)*[A-Z]?[0-9]{0,4}$`)
 
 // tokenPiece tells if a piece of text could be a piece of a cut token, not a UUID, hex, a dotted name or a key=value, and its longest part between - and _ mixes letters and digits, or both cases past the first letter
-// a word with a number after it, like Checkout2, a constant's name, like HEALTH_PORT, and a dashed name, like k8s-sidecar, arent
+// a word with a number after it, like Checkout2, a constant's name, like HEALTH_PORT, and a dashed name, like k8s-sidecar, arent, nor is a number in hex after 0x, as openssl writes a serial
 func tokenPiece(p string) bool {
-	if uuid.MatchString(p) || hexOnly.MatchString(p) || strings.ContainsAny(p, ".:/") || strings.Contains(strings.TrimRight(p, "="), "=") {
+	if uuid.MatchString(p) || hexOnly.MatchString(p) || len(p) > 2 && (p[:2] == "0x" || p[:2] == "0X") && hexOnly.MatchString(p[2:]) || strings.ContainsAny(p, ".:/") || strings.Contains(strings.TrimRight(p, "="), "=") {
 		return false
 	}
 	seg := ""
@@ -1156,9 +1156,17 @@ func cutPublicSSH(s string) string {
 		if err != nil {
 			return m
 		}
-		// invoking sshStrings for its fields, each with its length before it, and sshKeyBytes to prove it a key of its type, theyre defined in public.go
-		if fields := sshStrings(b); len(fields) == 0 || string(fields[0]) != g[1] || !sshKeyBytes(b) {
+		// invoking sshStrings for its fields, each with its length before it, and sshKeyHeld to prove it a key of its type, theyre defined in public.go
+		if fields := sshStrings(b); len(fields) == 0 || string(fields[0]) != g[1] {
 			return m
+		}
+		// a security key's application, held by sshKeyHeld, is judged as text after the type
+		held, ok := sshKeyHeld(b)
+		if !ok {
+			return m
+		}
+		if held != "" {
+			return g[1] + "\n" + held + "\n"
 		}
 		return g[1]
 	})

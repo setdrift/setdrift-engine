@@ -76,6 +76,13 @@ func (b *pieces) add(s string, src int) {
 			i++
 			continue
 		}
+		// a run of hex bytes joined by colons, as openssl writes a fingerprint, a serial or a key's numbers, is one number, a filler, never a spaced-out token
+		if k := colonHex(s, i); k > i {
+			b.endShorts()
+			b.gap++
+			i = k
+			continue
+		}
 		k := i
 		for k < len(s) && pieceByte(s[k]) {
 			k++
@@ -115,6 +122,25 @@ func (b *pieces) add(s string, src int) {
 			keepFillerPiece(p)
 		}
 	}
+}
+
+// colonHex gives back where a run of two or more hex bytes joined by colons that starts at i ends, like E7:93:C9 or 00:c4:1f:, or i when none starts there
+func colonHex(s string, i int) int {
+	hex := func(c byte) bool { return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F' }
+	n, k := 0, i
+	for k+1 < len(s) && hex(s[k]) && hex(s[k+1]) && (k+2 == len(s) || !pieceByte(s[k+2])) {
+		n++
+		k += 2
+		if k < len(s) && s[k] == ':' {
+			k++
+			continue
+		}
+		break
+	}
+	if n < 2 {
+		return i
+	}
+	return k
 }
 
 // upperOrDigit tells if p holds a capital or a digit
