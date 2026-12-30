@@ -1,5 +1,5 @@
 // tests the agent's guardrail files: rbac.yaml is the chart's rendered RBAC, a golden file that changes only with the chart,
-// and admission-policy.yaml parses and denies, the kind run in docs/agent/guardrails.md shows each policy refusing
+// and admission-policy.yaml parses and denies, the kind run in docs/agent/install.md shows each policy refusing
 
 package agent
 
