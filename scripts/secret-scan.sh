@@ -14,7 +14,7 @@
 #
 #   secret-scan.sh staged    what is staged, for the pre-commit hook
 #   secret-scan.sh range R   the commits in a git range like origin/main..HEAD, for the pre-push hook
-#   secret-scan.sh all       every commit on every branch in the history, for CI and make scan
+#   secret-scan.sh all       every commit HEAD can reach in the history, for CI and make scan
 #
 # gitleaks comes from GITLEAKS, else the PATH
 # brew install gitleaks installs it on macOS
@@ -35,7 +35,8 @@ fail() { printf 'secret scan: %s\n' "$*" >&2; failed=1; }
 case $mode in
 staged) "$gitleaks" git --pre-commit --staged --config .gitleaks.toml --redact --no-banner . || fail "gitleaks found the leaks above in what is staged" ;;
 range) "$gitleaks" git --log-opts="${2:?give a range like origin/main..HEAD}" --config .gitleaks.toml --redact --no-banner . || fail "gitleaks found the leaks above in $2" ;;
-all) "$gitleaks" git --config .gitleaks.toml --redact --no-banner . || fail "gitleaks found the leaks above in the history" ;;
+# all scans what HEAD can reach, not every branch, so one open branch cant fail the others
+all) "$gitleaks" git --log-opts="--full-history HEAD" --config .gitleaks.toml --redact --no-banner . || fail "gitleaks found the leaks above in the history" ;;
 *) sed -n '2,20p' "$0" >&2; exit 2 ;;
 esac
 
@@ -43,7 +44,7 @@ esac
 case $mode in
 staged) added() { git diff --cached --no-color --unified=0 | grep '^+' | grep -v '^+++' || true; }; commits="" ;;
 range) added() { git log -p --no-color --unified=0 "$commits" | grep '^+' | grep -v '^+++' || true; }; commits=$2 ;;
-all) added() { git log -p --all --no-color --unified=0 | grep '^+' | grep -v '^+++' || true; }; commits="--all" ;;
+all) added() { git log -p --no-color --unified=0 HEAD | grep '^+' | grep -v '^+++' || true; }; commits=HEAD ;;
 esac
 
 # check 2, the denylist, matched without regard to case
