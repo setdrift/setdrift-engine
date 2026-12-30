@@ -115,6 +115,8 @@ func TestLayersRead(t *testing.T) {
 	hexed := func(s string) string { return fmt.Sprintf("%x", s) }
 	b32 := func(s string) string { return base32.StdEncoding.EncodeToString([]byte(s)) }
 	gz := func(s string) string { raw, _ := base64.StdEncoding.DecodeString(gzipped(s)); return string(raw) }
+	df := func(s string) string { return string(deflated(s)) }
+	cutDf := func(s string) string { d := deflated(s + strings.Repeat("q", 50)); return string(d[:len(d)-2]) }
 	nest := func(s string, fs ...func(string) string) string {
 		for _, f := range fs {
 			s = f(s)
@@ -144,6 +146,12 @@ func TestLayersRead(t *testing.T) {
 		"wrapped at 76":              {wrap(b64(strings.Repeat("region: us-east-1\n", 3)+cred), 76), "aws-key"},
 		"wrapped at 76, gzipped":     {wrap(gzipped(strings.Repeat("region: us-east-1\n", 3)+cred), 76), "aws-key"},
 		"base64 four times, wrapped": {wrap(nest(cred, b64, b64, b64, b64), 64), "aws-key"},
+		"deflate twice under four":   {nest(cred, df, df, b64, b64, b64, b64), "aws-key"},
+		"deflate 3x under four":      {nest(cred, df, df, df, b64, b64, b64, b64), "aws-key"},
+		"cut deflate inside gzip":    {nest(cred, cutDf, gz, b64), "aws-key"},
+		"gzip of binary under five":  {nest(string(binaryBytes(r, 200)), gz, b64, b64, b64, b64, b64), ruleDeep},
+		"gzip inside gzip":           {nest(cred, gz, gz, b64), "aws-key"},
+		"deflate twelve times":       {nest(cred, df, df, df, df, df, df, df, df, df, df, df, df, b64), ruleDeep},
 	} {
 		if got := detect(c.value); got != c.want {
 			t.Errorf("%s: got %q, want %q", name, got, c.want)
@@ -152,10 +160,12 @@ func TestLayersRead(t *testing.T) {
 	// settings under as many layers pass
 	settings := strings.Repeat("region: us-east-1\n", 8)
 	for name, v := range map[string]string{
-		"base64 four times":     nest(settings, b64, b64, b64, b64),
-		"gzip four layers deep": nest(settings, gz, b64, gz, b64, gz, b64, gz, b64),
-		"wrapped at 64":         wrap(b64(settings), 64),
-		"a certificate":         "-----BEGIN CERTIFICATE-----\n" + wrap(b64(string(append([]byte{0x30, 0x82}, randomText(r, 900)...))), 64) + "-----END CERTIFICATE-----\n",
+		"base64 four times":        nest(settings, b64, b64, b64, b64),
+		"gzip four layers deep":    nest(settings, gz, b64, gz, b64, gz, b64, gz, b64),
+		"wrapped at 64":            wrap(b64(settings), 64),
+		"deflate twice, base64 x4": nest(settings, df, df, b64, b64, b64, b64),
+		"gzip of binary":           nest(string(binaryBytes(r, 4000)), gz, b64),
+		"a certificate":            "-----BEGIN CERTIFICATE-----\n" + wrap(b64(string(append([]byte{0x30, 0x82}, randomText(r, 900)...))), 64) + "-----END CERTIFICATE-----\n",
 	} {
 		if got := detect(v); got != "" {
 			t.Errorf("%s: got %q", name, got)
@@ -312,6 +322,15 @@ func TestSecretCopyForms(t *testing.T) {
 	}
 }
 
+// binaryBytes gives back n random bytes, like a tarball's inside
+func binaryBytes(r *rand.Rand, n int) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(r.Uint32())
+	}
+	return b
+}
+
 // deflated gives back s as raw deflate, with no header
 func deflated(s string) []byte {
 	var b bytes.Buffer
@@ -455,6 +474,19 @@ func TestRandomRunsDontStop(t *testing.T) {
 	}
 	if hits > 0 {
 		t.Fatalf("%d of 600,000 random runs stopped the check", hits)
+	}
+	// a random run whose raw deflate ends cleanly at its end, about once in 1.6 million, isnt taken for one still encoded, the run from seed 1 at 189,276
+	f := rand.New(rand.NewPCG(1, 5))
+	for range 189_277 {
+		for j := range raw {
+			raw[j] = byte(f.Uint32())
+		}
+	}
+	if s := newChecker().stream(raw); !s.whole || len(s.out) < 8 {
+		t.Fatalf("the run from seed 1 doesnt end cleanly, %d bytes out", len(s.out))
+	}
+	if got := newChecker().deep(raw); got != "" {
+		t.Fatalf("a run that ends cleanly: got %q", got)
 	}
 }
 

@@ -168,6 +168,23 @@ func wrap(s string, width int) string {
 	return "note: |\n" + strings.Join(append(lines, "  "+s), "\n") + "\n"
 }
 
+// binary gives back n bytes that arent text and barely compress, like a tarball's inside
+func binary(n int) []byte {
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(i*i*37 + i*11 + 0x80)
+	}
+	return b
+}
+
+// nestBytes applies f to b n times
+func nestBytes(b []byte, n int, f func([]byte) []byte) []byte {
+	for range n {
+		b = f(b)
+	}
+	return b
+}
+
 // encodedCases gives back a credential's text under each encoding the review found getting past both the collector and the gatekeeper, and whether its deeper than the gatekeeper reads
 func encodedCases(r *rand.Rand) map[string]struct {
 	value string
@@ -212,6 +229,12 @@ func encodedCases(r *rand.Rand) map[string]struct {
 	add("base64 wrapped at 64", wrap(b64([]byte(strings.Repeat("region: us-east-1\n", 3)+cred)), 64), false)
 	add("base64 wrapped at 76", wrap(b64([]byte(strings.Repeat("region: us-east-1\n", 3)+cred)), 76), false)
 	add("base64 wrapped at 20", wrap(b64([]byte(cred)), 20), false)
+	add("raw deflate twice under four base64", nest(string(df(df([]byte(cred), true), true)), 4, b64), false)
+	add("raw deflate three times under four base64", nest(string(df(df(df([]byte(cred), true), true), true)), 4, b64), false)
+	add("cut raw deflate inside gzip", b64(gz(func() []byte { d := df([]byte(cred+strings.Repeat("q", 50)), true); return d[:len(d)-2] }())), false)
+	add("gzip of binary under five base64", nest(string(gz(binary(200))), 5, b64), true)
+	add("gzip inside gzip", b64(gz(gz([]byte(cred)))), false)
+	add("raw deflate twelve times", b64(nestBytes([]byte(cred), 12, func(b []byte) []byte { return df(b, true) })), true)
 	add("the 301st run", strings.Join(harmless, " ")+" "+b64([]byte(cred)), false)
 	add("the 301st run, gzipped", strings.Join(harmless, " ")+" "+b64(gz([]byte(cred))), false)
 	return out
@@ -420,6 +443,31 @@ func TestOrdinaryLargeConfigMapsKept(t *testing.T) {
 		if len(res.GetRedactions()) > 0 {
 			t.Errorf("%s/%s was redacted: %v", res.GetNamespace(), res.GetName(), res.GetRedactions())
 		}
+	}
+}
+
+// check that the collector keeps what one object inflates under its own limit, 4 MiB, half the gatekeeper's for a manifest, so five zlib values of 900 KiB keep four and the fifth is replaced as not checked
+// zlib rather than gzip, as the gzip the collector judges has its own limit of the same size
+func TestFieldInflateLimited(t *testing.T) {
+	r := rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), 59))
+	now := time.Now()
+	data := map[string]any{}
+	for j := range 5 {
+		data[fmt.Sprintf("log-%d.z", j)] = b64(zl([]byte(settingsText(r, 900<<10))))
+	}
+	obj := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "logs", "namespace": "shop"}, "binaryData": data}
+	s := memSnapshot(t, now, obj)
+	if _, v := contract.Check(gapBody(t, s), now); v != nil {
+		t.Fatalf("the pipeline's snapshot broke the contract: %v", v)
+	}
+	kept := 0
+	for _, v := range data {
+		if strings.Contains(snapshotText(s), v.(string)) {
+			kept++
+		}
+	}
+	if kept != 4 || !codes(s)["VALUE_NOT_CHECKED"] {
+		t.Errorf("kept %d of 5, want 4, findings %v", kept, codes(s))
 	}
 }
 

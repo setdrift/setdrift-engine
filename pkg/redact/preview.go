@@ -387,9 +387,30 @@ func lookRaw(raw []byte, layers int, b *budget) string {
 	}
 	// invoking unpack to inflate them when theyre compressed, its defined in copies.go
 	if out, ok := unpack(raw, b); ok {
-		return lookString(string(out), layers-1, b)
+		// invoking lookInflated, its defined below
+		return lookInflated(out, layers-1, b)
 	}
 	return ""
+}
+
+// lookInflated reads what a stream inflated to with layers left, and when thats not text, what it inflates to in turn, as the gatekeeper's detectInflated does
+// with no layer left, bytes that arent text and still inflate are tooDeep, invoking deep, its defined below
+func lookInflated(out []byte, layers int, b *budget) string {
+	if why := lookString(string(out), layers, b); why != "" || b.refused > 0 || readable(out) {
+		return why
+	}
+	if layers <= 0 {
+		return deep(out, b)
+	}
+	// a weak stream thats cut short or holds a bad code has what came out read as text and is read no further, as the gatekeeper does
+	next := stream(out, b)
+	if len(next.out) == 0 {
+		return ""
+	}
+	if !next.strong && !next.whole {
+		return lookString(string(next.out), layers-1, b)
+	}
+	return lookInflated(next.out, layers-1, b)
 }
 
 // lookString reads decoded text as the gatekeeper's detectIn does, with layers left, and tells why it would stop on it
@@ -415,20 +436,30 @@ func lookPieces(s string, layers int, b *budget) string {
 }
 
 // deep tells if bytes decoded with no layer left are still encoded, as the gatekeeper's deep does, tooDeep, or why what they inflate to is a credential, empty when neither
-// still encoded is text, gzip or zstd, or zlib or raw deflate that ends cleanly at the bytes' end
+// still encoded is text, gzip or zstd, or zlib or raw deflate that ends cleanly at the bytes' end in text, or in bytes that inflate again
 func deep(raw []byte, b *budget) string {
 	if len(raw) >= 8 && readable(raw) {
 		return tooDeep
 	}
 	// invoking stream, its defined in copies.go
-	s := stream(raw, b)
-	if why := matchValue(string(s.out)); why != "" {
-		return why + encodedWhy
+	// a weak stream that ends cleanly in bytes that arent text is inflated again, up to previewLayers+1 rounds, as the gatekeeper's deep does
+	for range previewLayers + 1 {
+		s := stream(raw, b)
+		if why := matchValue(string(s.out)); why != "" {
+			return why + encodedWhy
+		}
+		if s.strong {
+			return tooDeep
+		}
+		if !s.whole || len(s.out) < 8 {
+			return ""
+		}
+		if readable(s.out) {
+			return tooDeep
+		}
+		raw = s.out
 	}
-	if s.strong || (s.whole && len(s.out) >= 8) {
-		return tooDeep
-	}
-	return ""
+	return tooDeep
 }
 
 // previewCopy reads an annotation's value as the gatekeeper's secretCopy does, JSON for the strings in it, or the whole value as hex or base64, inflated when its compressed, and read again, up to layers deep, taking what it inflates from b

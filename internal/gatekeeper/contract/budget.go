@@ -334,21 +334,32 @@ func decodings(t string) [][]byte {
 }
 
 // deep tells if bytes decoded with no layer left are still encoded, and gives back the rule, ruleDeep, a credential found in what they inflate to, or empty
-// still encoded is text, gzip or zstd, or zlib or raw deflate that ends cleanly at the bytes' end, which random bytes almost never do
+// still encoded is text, gzip or zstd, or zlib or raw deflate that ends cleanly at the bytes' end in text, or in bytes that inflate again, which random bytes almost never do
 // what they inflate to is looked at for a credential, whole or not, as it is in the layers before
 // the collector's rule is the same, see deep in pkg/redact/preview.go
 func (c *checker) deep(raw []byte) string {
 	if len(raw) >= 8 && readable(raw) {
 		return ruleDeep
 	}
-	s := c.stream(raw)
-	if rule := detectPlain(string(s.out)); rule != "" {
-		return rule
+	// a weak stream that ends cleanly in bytes that arent text is inflated again, as raw deflate of random bytes ends cleanly about once in 1.6 million, twice in a row almost never
+	// one that still does after maxPeel+1 rounds stops too
+	for range maxPeel + 1 {
+		s := c.stream(raw)
+		if rule := detectPlain(string(s.out)); rule != "" {
+			return rule
+		}
+		if s.strong {
+			return ruleDeep
+		}
+		if !s.whole || len(s.out) < 8 {
+			return ""
+		}
+		if readable(s.out) {
+			return ruleDeep
+		}
+		raw = s.out
 	}
-	if s.strong || (s.whole && len(s.out) >= 8) {
-		return ruleDeep
-	}
-	return ""
+	return ruleDeep
 }
 
 // secretCopy tells if an annotation's value is a copy of a Secret, as JSON or YAML, a list or a List holding one, JSON text of one, or base64 or hex of any of those, compressed or not, up to layers deep

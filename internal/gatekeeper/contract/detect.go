@@ -341,8 +341,9 @@ func (c *checker) detectIn(s string, layers int) string {
 					return rule
 				}
 				// checking if its compressed, if so whats inflated is looked at too, invoking unpack, its defined in budget.go
+				// invoking detectInflated, its defined below
 				if out, ok := c.unpack(raw); ok {
-					if rule := c.detectIn(string(out), layers-1); rule != "" {
+					if rule := c.detectInflated(out, layers-1); rule != "" {
 						return rule
 					}
 				}
@@ -354,6 +355,27 @@ func (c *checker) detectIn(s string, layers int) string {
 		}
 	}
 	return ""
+}
+
+// detectInflated looks at what a stream inflated to with layers left, and when thats not text, at what it inflates to in turn, so gzip inside gzip is read as deep as base64 is
+// with no layer left, bytes that arent text and still inflate stop the check, invoking deep, its defined in budget.go, the collector's lookInflated is the same
+// it reads on only through gzip, zstd and streams that end cleanly, so the bytes inside a tarball, which seldom read as deflate for long, cost little
+func (c *checker) detectInflated(out []byte, layers int) string {
+	if rule := c.detectIn(string(out), layers); rule != "" || readable(out) || c.stopped() != "" {
+		return rule
+	}
+	if layers <= 0 {
+		return c.deep(out)
+	}
+	// a weak stream thats cut short or holds a bad code, as random bytes do almost always, has what came out looked at as text and is read no further
+	next := c.stream(out)
+	if len(next.out) == 0 {
+		return ""
+	}
+	if !next.strong && !next.whole {
+		return c.detectIn(string(next.out), layers-1)
+	}
+	return c.detectInflated(next.out, layers-1)
 }
 
 // detectPlain is detect without the decoding
