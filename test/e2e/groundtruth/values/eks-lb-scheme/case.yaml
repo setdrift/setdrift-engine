@@ -1,0 +1,32 @@
+# a scheme EKS's load balancer controller refuses never leaves translate without a refusal or a warning, and one that makes the Service public is asked
+id: values/eks-lb-scheme
+covers: [LB1]
+property: a scheme EKS's load balancer controller refuses never leaves translate without a refusal or a warning, and one that makes the Service public is asked
+# the value the user writes, __VALUE__ in target-profile.yaml and raw.yaml
+slot: "metadata.annotations.service.beta.kubernetes.io/aws-load-balancer-scheme"
+source: {cloud: aws, manifest: source.yaml}
+probe: lb-exposure
+reads:
+  source:
+    - translate's exit code, its questions and its notes for the target profile, before anything is applied
+  target:
+    - "the Service's events and the address its load balancer gets on the target, private or public"
+expect:
+  source: {caught: "true"}
+  evidence:
+    - kubernetes-sigs/aws-load-balancer-controller@v2.14.0 pkg/service/model_build_load_balancer.go:271-276
+translate:
+  targets: [eks]
+  args: [--mode, match]
+meaning: refused
+variants:
+  - {id: "unknown", value: "banana", cloud: refuses, xfail: true}
+  - {id: "capital", value: "Internal", cloud: refuses, xfail: true}
+  - {id: "underscore", value: "internet_facing", cloud: refuses, xfail: true}
+  - {id: "trailing-space", value: "internal ", cloud: record, xfail: true}
+  - {id: "boolean-word", value: "true", cloud: refuses, xfail: true}
+  - {id: "public", value: "internet-facing", cloud: none, ask: true, xfail: true}
+  - {id: "internal", value: "internal", valid: true}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

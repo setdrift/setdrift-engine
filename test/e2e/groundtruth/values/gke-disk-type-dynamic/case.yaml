@@ -1,0 +1,28 @@
+# a disk type set over a class translate wrote as dynamic never leaves translate with keys GKE refuses beside it
+id: values/gke-disk-type-dynamic
+covers: [ST12]
+property: a disk type set over a class translate wrote as dynamic never leaves translate with keys GKE refuses beside it
+# the value the user writes, __VALUE__ in target-profile.yaml and raw.yaml
+slot: "parameters.type"
+source: {cloud: aws, manifest: source.yaml}
+probe: storage-claim-binding
+reads:
+  source:
+    - translate's exit code, its questions and its notes for the target profile, before anything is applied
+  target:
+    - "the claim's ProvisioningFailed event, or Bound, on the target"
+expect:
+  source: {caught: "true"}
+  evidence:
+    - kubernetes-sigs/gcp-compute-persistent-disk-csi-driver@v1.26.15 pkg/parameters/parameters.go:205-212 (pd-type and hyperdisk-type need type dynamic)
+translate:
+  targets: [gke]
+  args: [--mode, match]
+meaning: refused
+variants:
+  - {id: "pd-ssd", value: "pd-ssd", cloud: refuses, xfail: true}
+  - {id: "pd-balanced", value: "pd-balanced", cloud: refuses, xfail: true}
+  - {id: "dynamic", value: "dynamic", valid: true}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

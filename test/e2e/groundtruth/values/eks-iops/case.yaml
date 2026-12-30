@@ -1,0 +1,37 @@
+# gp3 IOPS that EKS refuses, or changes without saying, never leave translate without a refusal or a warning
+id: values/eks-iops
+covers: [ST1, ST3]
+property: gp3 IOPS that EKS refuses, or changes without saying, never leave translate without a refusal or a warning
+# the value the user writes, __VALUE__ in target-profile.yaml and raw.yaml
+slot: "parameters.iops"
+source: {cloud: aws, manifest: source.yaml}
+probe: storage-claim-binding
+reads:
+  source:
+    - translate's exit code, its questions and its notes for the target profile, before anything is applied
+  target:
+    - "the claim's ProvisioningFailed event, or Bound, on the target"
+expect:
+  source: {caught: "true"}
+  evidence:
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/driver/controller.go:173 (iops is read with strconv.ParseInt)
+    - kubernetes-sigs/aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:3216 (more than the type's maximum is capped, with only a log line)
+    - https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html read 2026-12-29 (gp3 takes at least 3000 IOPS)
+translate:
+  targets: [eks]
+  args: [--mode, match]
+meaning: refused
+variants:
+  - {id: "above-max", value: "999999", cloud: misreads, xfail: true}
+  - {id: "below-min", value: "100", cloud: refuses, xfail: true}
+  - {id: "zero", value: "0", cloud: record, xfail: true}
+  - {id: "negative", value: "-1", cloud: record, xfail: true}
+  - {id: "unit", value: "3k", cloud: refuses, xfail: true}
+  - {id: "decimal", value: "3000.5", cloud: refuses, xfail: true}
+  - {id: "space", value: " 3000", cloud: refuses, xfail: true}
+  - {id: "words", value: "fast", cloud: refuses, xfail: true}
+  - {id: "number", value: 3000, cloud: refuses, xfail: true}
+  - {id: "floor", value: "3000", valid: true}
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
