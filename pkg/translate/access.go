@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"setdrift.io/setdrift-engine/pkg/capability"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // the choices for the decisions here, besides internal, external and leave-out
@@ -76,7 +77,8 @@ func (t *translator) serviceAccess(p *Patch, ref string, o *unstructured.Unstruc
 			}
 			if h.IsRanges {
 				ranges = append(ranges, h.Ranges...)
-				from += ", " + h.Key
+				// invoking redact.Label to show a key that looks like a secret as its stand-in, as the diff shows annotation keys, its defined in pkg/redact/label.go
+				from += ", " + redact.Label(h.Key)
 				continue
 			}
 			blocked = append(blocked, h)
@@ -173,7 +175,8 @@ func (t *translator) sourceName() string {
 func (t *translator) askAccess(feature string, p *Patch, ref, kind, exp string, blocked []capability.AccessHit, basis any) (string, bool) {
 	var said []string
 	for _, h := range blocked {
-		said = append(said, h.Key+" "+h.What)
+		// invoking redact.Label to show a key that looks like a secret as its stand-in, as the diff shows annotation keys, its defined in pkg/redact/label.go
+		said = append(said, redact.Label(h.Key)+" "+h.What)
 	}
 	opts := []string{Internal, External}
 	what := fmt.Sprintf("%s's %s lets in only some clients on %s: %s. %s has no key for that. internal keeps it off the internet, so only the target's own network reaches it; external makes it public, so restrict who reaches it yourself first; leave-out leaves it out", ref, kind, t.sourceName(), strings.Join(said, "; "), t.tgt.Name)
@@ -275,7 +278,8 @@ func (t *translator) ingressAccess(p *Patch, ref string, o *unstructured.Unstruc
 		}
 		ma := t.memberAccess(mu, ms, true)
 		for _, h := range ma.blocked {
-			h.Key = "IngressGroup member " + qualified(mu) + "'s " + h.Key
+			// invoking redact.Label to show a key that looks like a secret as its stand-in, as the diff shows annotation keys, its defined in pkg/redact/label.go
+			h.Key = "IngressGroup member " + qualified(mu) + "'s " + redact.Label(h.Key)
 			blocked = append(blocked, h)
 		}
 		if len(ma.ranges) > 0 {
@@ -425,14 +429,16 @@ func (t *translator) serviceAuth(o *unstructured.Unstructured, r *capability.Ing
 					merged[k] = sv.GetAnnotations()[k]
 				}
 				if r.Unread(k) {
-					add(capability.AccessHit{Key: "Service " + n + "'s " + k, What: "is an annotation of " + r.Controller + " SetDrift doesn't know, so it may narrow who can connect"})
+					// invoking redact.Label for the key, as below
+					add(capability.AccessHit{Key: "Service " + n + "'s " + redact.Label(k), What: "is an annotation of " + r.Controller + " SetDrift doesn't know, so it may narrow who can connect"})
 				}
 			}
 		}
 		for _, h := range capability.ReadAccess(keys, merged) {
 			if svc != nil {
 				if v, ok := svc.GetAnnotations()[h.Key]; ok && v == merged[h.Key] {
-					h.Key = "Service " + name + "'s " + h.Key
+					// invoking redact.Label to show a key that looks like a secret as its stand-in, as the diff shows annotation keys, its defined in pkg/redact/label.go
+					h.Key = "Service " + name + "'s " + redact.Label(h.Key)
 				}
 			}
 			add(h)
@@ -921,7 +927,8 @@ func (t *translator) variantUnsupported(p *Patch, ref string, o *unstructured.Un
 	}
 	var said []string
 	for _, h := range hits {
-		said = append(said, h.Key+" "+h.What)
+		// invoking redact.Label to show a key that looks like a secret as its stand-in, as the diff shows annotation keys, its defined in pkg/redact/label.go
+		said = append(said, redact.Label(h.Key)+" "+h.What)
 	}
 	what := fmt.Sprintf("%s is served by %s on the source and sets what %s %s clusters' own controller (%s) doesn't read: %s. It keeps class %s, which only %s serves, so install that on the target or the settings are lost when you move it to %s's class. accept-unenforced keeps it as it is; leave-out leaves it out", ref, s.Reader.Controller, t.tgt.Name, variantTitle(v), v.IngressClass.Controller, strings.Join(said, "; "), s.Class, s.Reader.Controller, variantTitle(v))
 	if t.decide(Decision{Feature: "ingress-access/" + qualified(o), What: what, Options: []string{LeaveOut, AcceptUnenforced}, Default: LeaveOut, Basis: Fingerprint(o.Object)}) == LeaveOut {
@@ -989,7 +996,8 @@ func (t *translator) groupLoss(p *Patch, o *unstructured.Unstructured, s *capabi
 			}
 			scheme = fmt.Sprintf(". The group's scheme is %s (%s), so that's written on it, which it would lose alone", grp.Exposure, grp.By)
 		}
-		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s leaves IngressGroup %s on %s %s, whose controller doesn't read %s, so it gets a load balancer of its own. No other member sets anything for the whole group, so who can connect stays the same%s", qualified(o), group, t.tgt.Name, variantTitle(t.variant), h.Key, scheme))
+		// invoking redact.Label for the key, as above
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s leaves IngressGroup %s on %s %s, whose controller doesn't read %s, so it gets a load balancer of its own. No other member sets anything for the whole group, so who can connect stays the same%s", qualified(o), group, t.tgt.Name, variantTitle(t.variant), redact.Label(h.Key), scheme))
 	}
 	return out
 }
@@ -1004,7 +1012,8 @@ func (t *translator) groupShared(o *unstructured.Unstructured, s *capability.Ing
 		}
 		ma := t.memberAccess(mu, ms, true)
 		if len(ma.blocked) > 0 {
-			return "member " + qualified(mu) + "'s " + ma.blocked[0].Key
+			// invoking redact.Label to show a key that looks like a secret as its stand-in, as the diff shows annotation keys, its defined in pkg/redact/label.go
+			return "member " + qualified(mu) + "'s " + redact.Label(ma.blocked[0].Key)
 		}
 		if len(ma.ranges) > 0 {
 			return "member " + qualified(mu) + "'s source ranges"
