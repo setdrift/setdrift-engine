@@ -47,6 +47,8 @@ require (
 	// k8s client libraries
 	k8s.io/apimachinery v0.38.0
 	k8s.io/client-go v0.38.0
+	// shell parser for the e2e script checks, test/e2e/clicalls_test.go only, never in the binary
+	mvdan.cc/sh/v3 v3.15.0
 	sigs.k8s.io/kustomize/api v0.21.3
 	sigs.k8s.io/kustomize/kyaml v0.21.3
 	sigs.k8s.io/structured-merge-diff/v7 v7.0.1

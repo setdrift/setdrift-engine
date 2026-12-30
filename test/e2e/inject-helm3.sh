@@ -9,7 +9,7 @@ helm3=${HELM3:-}
 hows=(create apply helm)
 # checking if a Helm 3 was given, if so its version must be 3
 if [[ -n $helm3 ]]; then
-  if [[ $(HELM_DATA_HOME=$work/helm3/data "$helm3" version --short 2>/dev/null) != v3.* ]]; then
+  if [[ $(HELM_DATA_HOME=$work/helm3/data e2e_deadline "$helm3" version --short 2>/dev/null) != v3.* ]]; then
     echo "HELM3 must name a Helm 3 binary, $helm3 isnt one" >&2
     exit 1
   fi

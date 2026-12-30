@@ -238,15 +238,31 @@ gt_cleanup_cluster() {
 }
 
 # gt_locked takes a lock folder and a command, and runs the command only while it holds the lock, giving back 2 when another holds it
-# the command runs in a subshell, so however it ends, a failed read or an arithmetic error included, the lock is given back
 # the lock is taken with e2e_mkdir_once, since the mkdir of uutils coreutils, which Ubuntu 26.04 ships, can let two racers both take it
+# it is held in a subshell whose EXIT trap gives it back, so however that ends, a failed read, an arithmetic error, an exit, a ctrl-c, a TERM or a HUP, it is given back
+# a ctrl-c, TERM or HUP that comes while the lock is taken is kept until the trap is set, and the take itself ignores them,
+# so a take is never cut between the mkdir and the trap, which would leave the lock made and held by no one
+# the command runs in a subshell of its own, so a trap it sets never replaces the one that gives the lock back
 gt_locked() {
-  local lock=$1 rc=0
+  local lock=$1
   shift
-  e2e_mkdir_once "$lock" || return 2
-  ("$@") || rc=$?
-  rmdir "$lock" 2>/dev/null || { say "FAILED: couldnt give the lock $lock back"; return 1; }
-  return "$rc"
+  (
+    sig=0
+    trap 'sig=130' INT
+    trap 'sig=143' TERM
+    trap 'sig=129' HUP
+    (trap '' INT TERM HUP && e2e_mkdir_once "$lock") || exit "$((sig ? sig : 2))"
+    # the trap reads a global of the subshell, since bash drops the function's locals before an EXIT trap runs
+    gt_lock_held=$lock
+    trap 'rmdir "$gt_lock_held" 2>/dev/null || { say "FAILED: couldnt give the lock $gt_lock_held back"; exit 1; }' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    ((sig == 0)) || exit "$sig"
+    rc=0
+    ("$@") || rc=$?
+    exit "$rc"
+  )
 }
 
 # gt_count takes a folder and prints how many files it holds, one a slot or a vCPU, failing when the folder isnt there

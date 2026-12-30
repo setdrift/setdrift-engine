@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -66,16 +67,8 @@ func TestCleanupKeepsStatus(t *testing.T) {
 // TestTrapScriptsUseCleanupPattern checks every script here that sets an EXIT trap exits through e2e_rc and marks its end with e2e_done=1
 func TestTrapScriptsUseCleanupPattern(t *testing.T) {
 	trap := regexp.MustCompile(`(?m)^\s*(trap [^-].* EXIT|e2e_traps )`)
-	files, err := filepath.Glob("*.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	more, err := filepath.Glob("*/*.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range append(files, more...) {
-		if f == "e2e-lib.sh" {
+	for _, f := range scripts(t) {
+		if f == "e2e-lib.sh" || lockTraps[f] {
 			continue
 		}
 		b, err := os.ReadFile(f)
@@ -102,7 +95,7 @@ func TestTrapScriptsIgnoreSignalsInCleanup(t *testing.T) {
 	raw := regexp.MustCompile(`(?m)^\s*trap +[^-].* EXIT\b`)
 	reset := regexp.MustCompile(`(?m)^\s*trap +- +[^\n#]*\b(INT|TERM)\b`)
 	for _, f := range scripts(t) {
-		if f == "e2e-lib.sh" || strings.HasSuffix(f, "-test.sh") || ownTraps[f] {
+		if f == "e2e-lib.sh" || strings.HasSuffix(f, "-test.sh") || ownTraps[f] || lockTraps[f] {
 			continue
 		}
 		b, err := os.ReadFile(f)
@@ -160,7 +153,7 @@ func TestCloudRunsBoundTheirCalls(t *testing.T) {
 			t.Errorf("%s doesnt give its cloud calls a deadline with e2e_bound_clis", f)
 			continue
 		}
-		if c := callBefore(s[:b[0]]); c != "" {
+		if c := callBefore(f, s); c != "" {
 			t.Errorf("%s calls %q before e2e_bound_clis", f, c)
 		}
 	}
@@ -180,10 +173,19 @@ func TestCloudRunsBoundTheirCalls(t *testing.T) {
 	}
 }
 
+// lockTraps are the libraries whose only EXIT trap is a subshell's that gives a lock back, gt_locked's, not a run's cleanup
+var lockTraps = map[string]bool{"groundtruth/lib/kube.sh": true}
+
 // ownTraps are the run scripts that keep their own traps and deadlines, which these rules don't hold yet
-// groundtruth/run.sh stops its lanes by process group and bounds its kubectl calls with --request-timeout, a follow-up moves it to
-// e2e_traps and e2e_bound_clis
-var ownTraps = map[string]bool{"groundtruth/run.sh": true}
+// groundtruth/run.sh stops its lanes by process group and bounds its kubectl calls with --request-timeout, and groundtruth/catalog/catalog.sh,
+// its phase 0, reads catalogs through the same probes, a follow-up moves both to e2e_traps and e2e_bound_clis
+// the guardrails setup scripts are the owner's, run by hand to set up a cloud's cost guard, and source no e2e-lib.sh
+var ownTraps = map[string]bool{
+	"groundtruth/run.sh":             true,
+	"groundtruth/catalog/catalog.sh": true,
+	"guardrails/azure/setup.sh":      true,
+	"guardrails/gcp/setup.sh":        true,
+}
 
 // runScript finds a script that sets -e, in any of its spellings
 var runScript = regexp.MustCompile(`(?m)^set +(-[A-Za-z]*e|.*-o +errexit\b)`)
@@ -191,60 +193,28 @@ var runScript = regexp.MustCompile(`(?m)^set +(-[A-Za-z]*e|.*-o +errexit\b)`)
 // boundCall finds the e2e_bound_clis call of a run script
 var boundCall = regexp.MustCompile(`(?m)^[ \t]*e2e_bound_clis [0-9]+$`)
 
-// topCall finds a cloud CLI, kubectl or helm call on a line, alone, in a command substitution or after a bang or an if
-var topCall = regexp.MustCompile(`^\s*(if !? *|! *|[a-zA-Z_]+=|[A-Z_]+=\S* +)*(.*\$\()?(kubectl|helm|az|aws|gcloud|eksctl)( .*)?$`)
-
-// funcHead finds the first line of a function, at any indent, written name() or function name, with or without the parentheses,
-// its first group the indent, the last the rest of the line after the brace
-var funcHead = regexp.MustCompile(`^(\s*)(function +[A-Za-z_][A-Za-z_0-9-]*( *\(\))?|[A-Za-z_][A-Za-z_0-9-]*\(\)) *[{(](.*)$`)
-
-// hereDoc finds a heredoc's start, its delimiter quoted or not, and whether it is <<-, which lets the end be indented with tabs
-// a here-string, <<<, is no heredoc, nor is a shift in $(( )), which the first group's space or quote before the delimiter tells apart from a heredoc's
-var hereDoc = regexp.MustCompile(`(^|[^<])<<(-?) *['"]?([A-Za-z_][A-Za-z_0-9]*)['"]?`)
-
-// arith finds an arithmetic expansion or command, $(( )) or (( )), whose << is a shift
-var arith = regexp.MustCompile(`\(\([^)]*\)\)`)
-
-// funcEnd finds a function's closing brace or parenthesis at an indent, alone or with a redirect or a comment after it, the first group the indent
-var funcEnd = regexp.MustCompile(`^(\s*)[})]\s*([0-9]*[<>].*|#.*)?$`)
-
-// callBefore takes the part of a script before its e2e_bound_clis and returns its first call that runs there, outside any function body
-// and any heredoc, whose lines are text, not commands
-func callBefore(s string) string {
-	inFunc, end, doc, dash := false, "", "", false
-	for _, line := range strings.Split(s, "\n") {
-		switch {
-		case doc != "":
-			if line == doc || dash && strings.TrimLeft(line, "\t") == doc {
-				doc = ""
-			}
-			continue
-		case inFunc:
-			m := funcEnd.FindStringSubmatch(line)
-			inFunc = m == nil || m[1] != end
-			continue
-		case strings.HasPrefix(strings.TrimSpace(line), "#"):
-			continue
-		}
-		if m := funcHead.FindStringSubmatch(line); m != nil {
-			// a body on the same line is a function of one line, else the body runs to the brace at the same indent
-			if strings.TrimSpace(m[4]) == "" {
-				inFunc, end = true, m[1]
-			}
-			continue
-		}
-		if topCall.MatchString(line) || runnerCall.MatchString(code(line)) || pathCall.MatchString(code(line)) {
-			return strings.TrimSpace(line)
-		}
-		if m := hereDoc.FindStringSubmatch(arith.ReplaceAllString(line, "")); m != nil {
-			doc, dash = m[3], m[2] == "-"
+// callBefore takes a script and returns the first cloud CLI call it makes outside any function before its first e2e_bound_clis, in any form
+// and in any child shell, or the whole script's first when it makes none
+func callBefore(name, src string) string {
+	s, err := dirScan()
+	if err != nil {
+		return err.Error()
+	}
+	calls, _, err := s.src(name, src)
+	if err != nil {
+		return err.Error()
+	}
+	bounds, err := s.bounds(name, src)
+	if err != nil {
+		return err.Error()
+	}
+	for _, c := range calls {
+		if c.Func == "" && (len(bounds) == 0 || c.Offset < bounds[0]) {
+			return c.Word + " " + c.Src
 		}
 	}
 	return ""
 }
-
-// clis is a cloud CLI, kubectl or helm
-const clis = `\b(kubectl|helm|az|aws|gcloud|eksctl)\b`
 
 // TestRunRulesFindRunScripts checks the rules above on the shapes they must find and the ones they must let through
 func TestRunRulesFindRunScripts(t *testing.T) {
@@ -283,108 +253,139 @@ func TestRunRulesFindRunScripts(t *testing.T) {
 		{"k() {\n  kubectl get nodes\n} 2>&1\n", false, false},
 		{"time kubectl get ns", false, true},
 		{"/usr/local/bin/kubectl get ns", false, true},
+		{"x=1 kubectl get ns", false, true},
+		{"exec\tkubectl get ns", false, true},
+		{"sh -c 'kubectl get ns'", false, true},
+		{"echo \"kubectl get ns\" | bash", false, true},
 	} {
 		if got := runScript.MatchString(c.src); got != c.run {
 			t.Errorf("run script rule on %q: %v, want %v", c.src, got, c.run)
 		}
-		if got := callBefore(c.src) != ""; got != c.top {
+		if got := callBefore("row.sh", c.src) != ""; got != c.top {
 			t.Errorf("top-level call rule on %q: %v, want %v", c.src, got, c.top)
 		}
 	}
 }
 
-// TestNoCallGetsPastItsDeadline checks no script here makes a cloud call in a way the functions of e2e_bound_clis cant reach
+// TestNoCallGetsPastItsDeadline checks no script here makes a cloud call in a way the functions of e2e_bound_clis cant reach, by the calls
+// cliScan lists, see guarded, and uses no command -v of a CLI, which finds the function
 func TestNoCallGetsPastItsDeadline(t *testing.T) {
-	past := map[string]*regexp.Regexp{
-		"command -v passes on the function, use type -P":             regexp.MustCompile(`command -v (kubectl|helm|az|aws|gcloud|eksctl)\b`),
-		"command skips the function, use e2e_timed":                  regexp.MustCompile(cmdStart + `command( +-p)* +["']?` + cli + `[^&\n]*$`),
-		"a background function call hides the program's id":          regexp.MustCompile(`(?m)^\s*(kubectl|helm|az|aws|gcloud|eksctl)\b.*[^&]&$`),
-		"a binary run by its path has no deadline, use e2e_deadline": regexp.MustCompile(`(?m)^\s*(PATH=\S+ )?"\$(bin|helm3|helm4)" `),
-		"a child bash has no functions, use e2e_bash":                regexp.MustCompile(`\bbash -e "\$`),
-		"a program runner has no functions, use e2e_timed":           runnerCall,
-		"a program run by its path has no function, use e2e_timed":   pathCall,
-		"nohup's child has no functions, use e2e_bash":               regexp.MustCompile(`\bnohup +(ba)?sh\b`),
-		"a program found by its path has no deadline, use e2e_timed": regexp.MustCompile(`\$\((type -P|which) ` + clis + `\)`),
-	}
+	s := testScan(t)
+	total := 0
 	for _, f := range scripts(t) {
 		if strings.HasSuffix(f, "-test.sh") {
 			continue
 		}
-		s := code(read(t, f))
-		for why, re := range past {
-			if m := re.FindString(s); m != "" {
-				t.Errorf("%s: %q, %s", f, strings.TrimSpace(m), why)
+		calls, looks, err := s.file(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += len(calls)
+		for _, c := range calls {
+			if why := guarded(c); why != "" {
+				t.Errorf("%s:%d: %s, %s", f, c.Line, strings.TrimSpace(c.Word+" "+c.Src), why)
 			}
 		}
-		for _, m := range shellBodies(s) {
-			if unbounded(m) {
-				t.Errorf("%s: %q, sh -c has no functions, give its call a timeout of its own or use e2e_bash", f, strings.TrimSpace(m))
-			}
-		}
-	}
-}
-
-// cmdStart is where a command starts, with any variables set and redirects made before it:
-// a line's start, after a separator (| ; & && || |&), a subshell's ( or a case arm's ), a bang, a group's {, a $( or a backtick,
-// a keyword (then do else elif if while until), or find's -exec, -execdir, -ok or -okdir
-const cmdStart = `(?m)(^|[|;&()!{` + "`" + `]|\$\(|\b(then|do|else|elif|if|while|until)\b|` + findExec + `) *([A-Za-z_][A-Za-z_0-9]*=\S* +|[0-9]*[<>]+&?[^\s<>]+ +)*`
-
-// runners are the programs that run the command after them: env, exec, eval, xargs, nohup, setsid, time, watch, command, nice, ionice, stdbuf, sudo, doas,
-// chrt, taskset, flock, unbuffer, caffeinate and parallel, and timeout and gtimeout, which bound what they run
-const runners = `env|exec|eval|xargs|nohup|setsid|time|watch|command|nice|ionice|stdbuf|sudo|doas|chrt|taskset|flock|unbuffer|caffeinate|parallel|timeout|gtimeout`
-
-// runnerOf gives a runner of the names given, by its name or its path, with the flags, values, variables, numbers, paths and {} it takes before the command it runs
-func runnerOf(names string) string {
-	return `(\S*/)?(` + names + `)( +-\S+( +[^-\s]\S*)?| +[A-Za-z_][A-Za-z_0-9]*=\S*| +[0-9]\S*| +\{\}| +[./~$]\S*)* +["']?`
-}
-
-// runner is any of the runners
-var runner = runnerOf(runners)
-
-// findExec is find's -exec, -execdir, -ok or -okdir, which runs the command after it
-const findExec = `(^|\s)-(exec|execdir|ok|okdir) +["']?`
-
-// cli is a cloud CLI, kubectl or helm as a command runs it, by its name or its path, ending at a space, a quote, a separator or the line's end, so deploy/helm/values.yaml isn't one
-const cli = `(\S*/)?(kubectl|helm|az|aws|gcloud|eksctl)([\s"'` + "`" + `;|&)]|$)`
-
-// runnerCall finds a cloud CLI, kubectl or helm run by a runner, a chain of them or find's -exec, like sudo -E env kubectl or { time kubectl get ns; }, which skips the functions of e2e_bound_clis
-// command alone in front is left to its own rule, which lets a call in the background through, so $! is the program's id
-var runnerCall = regexp.MustCompile(cmdStart + `(command( +-p)* +)?` + runnerOf(strings.ReplaceAll(runners, "command|", "")) + `(` + runner + `)*` + cli +
-	`|` + findExec + `(` + runner + `)*` + cli)
-
-// pathCall finds a cloud CLI, kubectl or helm run by its path, like /usr/local/bin/kubectl or "$dir/helm", which skips the functions of e2e_bound_clis
-var pathCall = regexp.MustCompile(cmdStart + `["']?(\S*/)(kubectl|helm|az|aws|gcloud|eksctl)([\s"'` + "`" + `;|&)]|$)`)
-
-// code takes a script and returns it with its comments blanked, whole-line ones and those after code, so prose never trips a rule
-// a # starts a comment only at a line's start or after a space, outside quotes, as in bash, so $# and ${#a[@]} stay
-func code(s string) string {
-	lines := strings.Split(s, "\n")
-	for n, line := range lines {
-		var q byte
-		for i := 0; i < len(line); i++ {
-			c := line[i]
-			switch {
-			case q != 0:
-				if c == '\\' && q == '"' {
-					i++
-				} else if c == q {
-					q = 0
-				}
-			case c == '\\':
-				i++
-			case c == '\'' || c == '"':
-				q = c
-			case c == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t'):
-				lines[n] = line[:i]
-				i = len(line)
+		for _, l := range looks {
+			if why := lookupRule(l); why != "" {
+				t.Errorf("%s:%d: %s %s, %s", f, l.Line, l.How, l.Name, why)
 			}
 		}
 	}
-	return strings.Join(lines, "\n")
+	// the scan reads every script, so a scan that finds few calls has stopped reading them
+	if total < 300 {
+		t.Errorf("only %d cloud CLI calls found in the scripts", total)
+	}
+}
+
+// boundCLIs are the CLIs e2e_bound_clis gives a function of their name
+var boundCLIs = []string{"kubectl", "helm", "az", "aws", "gcloud", "eksctl"}
+
+// guarded takes a call and returns why it gets past the function e2e_bound_clis gave its CLI, empty when it doesnt:
+// in a child shell with none of the script's functions, unless timeout, gtimeout or its own flag bounds it, and in the script's shell,
+// run by its path, by a runner, by eval, by command outside the background, or a function call in the background, which hides the program's id,
+// unless e2e_timed or e2e_deadline runs it, and a command word that cant be read but could be a CLI
+func guarded(c cliCall) string {
+	if c.Name != "" && !slices.Contains(boundCLIs, c.Name) {
+		return ""
+	}
+	// what runs the call in the shell it runs in is what is after the last shell
+	in := c.Chain
+	for i := len(c.Chain) - 1; i >= 0; i-- {
+		if c.Chain[i].Kind == "shell" {
+			in = c.Chain[i+1:]
+			break
+		}
+	}
+	for _, l := range in {
+		if l.Kind == "guard" {
+			return ""
+		}
+	}
+	if c.Dynamic != "" {
+		return c.Dynamic + ", use e2e_timed"
+	}
+	if c.Child != "" {
+		for _, l := range in {
+			if l.Kind == "bound" {
+				return ""
+			}
+		}
+		if c.Bounded {
+			return ""
+		}
+		return c.Child + " has none of the script's functions, give its call a timeout of its own or use e2e_bash"
+	}
+	if c.ByPath {
+		return "a program run by its path has no function, use e2e_timed"
+	}
+	for _, l := range in {
+		switch l.Kind {
+		case "runner", "bound", "eval":
+			return l.Name + " runs the program, not its function, use e2e_timed"
+		case "command":
+			if c.Background && len(in) == 1 {
+				return ""
+			}
+			return "command skips the function, use e2e_timed"
+		}
+	}
+	if c.Background {
+		return "a background function call hides the program's id, use command in front"
+	}
+	return ""
+}
+
+// lookupRule takes a lookup and returns why it is refused: command -v of a CLI finds its function, not its program
+func lookupRule(l lookup) string {
+	if strings.HasPrefix(l.How, "command") && slices.Contains(boundCLIs, l.Name) {
+		return "command -v passes on the function, use type -P"
+	}
+	return ""
+}
+
+// flagged scans a script's text and returns the first reason guarded or lookupRule gives for it, empty when none does
+func flagged(t *testing.T, src string) string {
+	t.Helper()
+	calls, looks, err := testScan(t).src("row.sh", src)
+	if err != nil {
+		t.Fatalf("%q doesnt parse: %v", src, err)
+	}
+	for _, c := range calls {
+		if why := guarded(c); why != "" {
+			return why
+		}
+	}
+	for _, l := range looks {
+		if why := lookupRule(l); why != "" {
+			return why
+		}
+	}
+	return ""
 }
 
 // TestPastRulesSkipProse checks the rules of TestNoCallGetsPastItsDeadline on comments and words, which they must let through,
-// and on the calls they must still refuse
+// and on the calls they must still refuse, in the script's shell, by its path and in a sh -c
 func TestPastRulesSkipProse(t *testing.T) {
 	for _, c := range []struct {
 		src  string
@@ -404,7 +405,7 @@ func TestPastRulesSkipProse(t *testing.T) {
 		{"{ time kubectl get ns; } 2>&1", true},
 		{`find . -name '*.yaml' -exec kubectl apply -f {} \;`, true},
 		{`find . -execdir helm lint {} +`, true},
-		{"elif time aws s3 ls; then", true},
+		{"if false; then :; elif time aws s3 ls; then :; fi", true},
 		{"out=`env kubectl get ns`", true},
 		{"sudo -E env kubectl get ns", true},
 		{"command time kubectl get ns", true},
@@ -418,7 +419,7 @@ func TestPastRulesSkipProse(t *testing.T) {
 		{`eval "kubectl get ns"`, true},
 		{"doas setsid -f eksctl get clusters", true},
 		{"2>/dev/null nohup az account show", true},
-		{"shop) time kubectl get ns ;;", true},
+		{"case $x in shop) time kubectl get ns ;; esac", true},
 		{"diff <(sudo kubectl get ns) want", true},
 		{"names | parallel kubectl delete pod", true},
 		{"echo the first time kubectl ran", false},
@@ -426,98 +427,14 @@ func TestPastRulesSkipProse(t *testing.T) {
 		{"time make build", false},
 		{"nohup ./deploy/helm/install.sh", false},
 		{"env | grep KUBECONFIG", false},
-	} {
-		if got := runnerCall.MatchString(code(c.src)); got != c.want {
-			t.Errorf("runner rule on %q: %v, want %v", c.src, got, c.want)
-		}
-	}
-	for _, c := range []struct {
-		src  string
-		want bool
-	}{
 		{"/usr/local/bin/kubectl get ns", true},
 		{`"$dir/helm" list`, true},
 		{"x=$(./bin/aws s3 ls)", true},
-		{"if ~/google-cloud-sdk/bin/gcloud info; then", true},
+		{"if ~/google-cloud-sdk/bin/gcloud info; then :; fi", true},
 		{"cat deploy/helm/values.yaml", false},
 		{"./deploy/helm/install.sh", false},
 		{"kubectl get ns", false},
 		{"e2e_timed 30 /usr/local/bin/kubectl get ns", false},
-	} {
-		if got := pathCall.MatchString(code(c.src)); got != c.want {
-			t.Errorf("path rule on %q: %v, want %v", c.src, got, c.want)
-		}
-	}
-}
-
-// shellC finds sh -c or bash -c, with any flags before the -c
-var shellC = regexp.MustCompile(`\b(ba)?sh( +-[A-Za-z]+| +pipefail)* +-c +`)
-
-// shellBodies takes a script and returns the script each sh -c or bash -c runs, to its closing quote, which can span lines
-func shellBodies(s string) []string {
-	var out []string
-	for _, loc := range shellC.FindAllStringIndex(s, -1) {
-		rest := s[loc[1]:]
-		end := strings.IndexByte(rest, '\n')
-		if end < 0 {
-			end = len(rest)
-		}
-		if rest != "" && (rest[0] == '\'' || rest[0] == '"') {
-			if i := closing(rest); i > 0 {
-				end = i
-			}
-		}
-		out = append(out, rest[:end])
-	}
-	return out
-}
-
-// closing takes text that starts with a quote and returns the index of the quote that closes it, a double quote skipping escaped ones
-func closing(s string) int {
-	q := s[0]
-	for i := 1; i < len(s); i++ {
-		if q == '"' && s[i] == '\\' {
-			i++
-			continue
-		}
-		if s[i] == q {
-			return i
-		}
-	}
-	return -1
-}
-
-// shCall finds a cloud CLI, kubectl or helm where a command starts, after any chain of runners, by its name or its path,
-// so a path like deploy/helm/values.yaml or a word like aws in an echo isn't one
-// its group run is the runners in front, rest the call to the end of its command
-var shCall = regexp.MustCompile(cmdStart + `(?P<run>(` + runner + `)*)` + cli + `(?P<rest>[^|;&\n)]*)`)
-
-// bounding finds a runner that bounds what it runs, timeout or gtimeout, and a flag that bounds a call, kubectl's --request-timeout or aws's --cli-read-timeout
-var (
-	bounding    = regexp.MustCompile(`(^|[\s/])g?timeout\b`)
-	boundedFlag = regexp.MustCompile(`--request-timeout|--cli-read-timeout`)
-)
-
-// unbounded takes what a sh -c runs and succeeds when it calls a cloud CLI, kubectl or helm with no timeout of its own
-// a kubectl call is bounded by --request-timeout, an aws call by --cli-read-timeout, and anything by a timeout or gtimeout anywhere in the runners in front of it
-func unbounded(body string) bool {
-	body = strings.TrimLeft(body, `'"`)
-	run, rest := shCall.SubexpIndex("run"), shCall.SubexpIndex("rest")
-	for _, m := range shCall.FindAllStringSubmatch(code(body), -1) {
-		if bounding.MatchString(m[run]) || boundedFlag.MatchString(m[rest]) {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
-// TestShellCRuleFindsUnboundedCalls checks the sh -c rule on the shapes it must refuse and the ones it must let through
-func TestShellCRuleFindsUnboundedCalls(t *testing.T) {
-	for _, c := range []struct {
-		src  string
-		want bool
-	}{
 		{`until_ok 120 sh -c "kubectl get pod shop"`, true},
 		{`bash -euo pipefail -c "kubectl get pod shop"`, true},
 		{"nohup bash -c '\n  s=$(aws cloudformation describe-stacks)\n' _ x", true},
@@ -544,7 +461,9 @@ func TestShellCRuleFindsUnboundedCalls(t *testing.T) {
 		{`sh -c "command kubectl get ns"`, true},
 		{`sh -c "nice -n 5 helm list"`, true},
 		{`sh -c "{ kubectl get ns; }"`, true},
-		{"sh -c \"x=`gcloud info`\"", true},
+		// a backtick in the double quotes runs in the script's shell, with its function, before sh starts, an escaped one runs in sh
+		{"sh -c \"x=\\`gcloud info\\`\"", true},
+		{"sh -c \"x=`gcloud info`\"", false},
 		{`sh -c "if true; then :; elif kubectl get ns; then :; fi"`, true},
 		{`sh -c "find . -exec kubectl apply -f {} \\;"`, true},
 		{`sh -c "sudo -E env kubectl get ns"`, true},
@@ -556,12 +475,239 @@ func TestShellCRuleFindsUnboundedCalls(t *testing.T) {
 		{`sh -c "nohup kubectl --request-timeout=60s get ns"`, false},
 		{`sh -c "./deploy/helm/install.sh"`, false},
 	} {
-		got := false
-		for _, m := range shellBodies(c.src) {
-			got = got || unbounded(m)
+		if got := flagged(t, c.src) != ""; got != c.want {
+			t.Errorf("past rules on %q: %v, want %v", c.src, got, c.want)
 		}
-		if got != c.want {
-			t.Errorf("sh -c rule on %q: %v, want %v", c.src, got, c.want)
+	}
+}
+
+// reviewRows are the shapes the seventh review found the regex rules missed or refused wrongly, each one they got wrong
+var reviewRows = []struct {
+	src  string
+	want bool
+}{
+	// a shell's flags in any combination, long flags, other shells and $SHELL
+	{`bash -lc "kubectl get ns"`, true},
+	{`bash -ec 'aws s3 ls'`, true},
+	{`sh -xc "gcloud info"`, true},
+	{`bash --norc -c "helm list"`, true},
+	{`dash -c "az account show"`, true},
+	{`zsh -c "eksctl get clusters"`, true},
+	{`"$SHELL" -c "kubectl get ns"`, true},
+	// a shell that reads its script on stdin, or from a <(...)
+	{"bash <<EOF\nkubectl get ns\nEOF", true},
+	{"bash -s <<'EOF'\naws s3 ls\nEOF", true},
+	{`echo "kubectl get ns" | bash`, true},
+	{`printf '%s\n' "gcloud info" | bash -s`, true},
+	{`bash <(echo "helm list")`, true},
+	{"cat <<EOF | sh\naz account show\nEOF", true},
+	// a tab after exec
+	{"exec\tkubectl get ns", true},
+	// in a pod, not here
+	{`kubectl exec db-0 -- sh -c "aws s3 ls"`, false},
+	{`kubectl -n shop exec -it db-0 -- bash -c "kubectl get ns"`, false},
+	{`k -n shop exec db-0 -- sh -c "gcloud info"`, false},
+	{`docker exec kind-control-plane sh -c "kubectl get ns"`, false},
+	// a flag of xargs that takes no value, and a command after it that isnt a CLI
+	{"names | xargs -r echo kubectl", false},
+	{"names | xargs -I{} echo kubectl {}", false},
+	// prose in quotes after ; ( or do, and a quoted heredoc that only prints, the timeout, xargs -n, nice, $(command -v ...), \kubectl and
+	// x=1 kubectl forms are in launchCells
+	{`echo "wait; time kubectl is slow"`, false},
+	{`say "(env kubectl) runs later"`, false},
+	{`say "then do exec aws s3 ls by hand"`, false},
+	{`say "one; sh -c 'kubectl get ns' runs in sh"`, false},
+	{"cat <<'EOF'\nsh -c \"kubectl get ns\"\nEOF", false},
+}
+
+// TestScanFixesReviewRows checks the rules on reviewRows
+func TestScanFixesReviewRows(t *testing.T) {
+	for _, c := range reviewRows {
+		if got := flagged(t, c.src); (got != "") != c.want {
+			t.Errorf("rules on %q: %q, want refused %v", c.src, got, c.want)
+		}
+	}
+}
+
+// launchForms are the ways a script starts a command, the command at {}, and whether it runs in a child shell, which has no functions,
+// or through eval, which the rules refuse like a runner
+var launchForms = []struct {
+	form        string
+	child, eval bool
+}{
+	{"{}", false, false},
+	{"x=$({})", false, false},
+	{"x=`{}`", false, false},
+	{"if ! {}; then :; fi", false, false},
+	{"{ {}; }", false, false},
+	{"( {} )", false, false},
+	{"true && {}", false, false},
+	{"false || {}", false, false},
+	{"case a in a) {} ;; esac", false, false},
+	{"for i in 1; do {}; done", false, false},
+	{"while {}; do break; done", false, false},
+	{"diff <({}) want", false, false},
+	{"y=1; {}", false, false},
+	{"cat <<EOF\n$({})\nEOF", false, false},
+	{`echo "$({})"`, false, false},
+	{"[[ -n $({}) ]]", false, false},
+	{`source <(echo "{}")`, false, false},
+	{`eval "{}"`, false, true},
+	{`sh -c "{}"`, true, false},
+	{`bash -c '{}'`, true, false},
+	{`bash -lc "{}"`, true, false},
+	{`bash -ec "{}"`, true, false},
+	{`sh -xc "{}"`, true, false},
+	{`bash --norc -c "{}"`, true, false},
+	{`bash -euo pipefail -c "{}"`, true, false},
+	{`dash -c "{}"`, true, false},
+	{`zsh -c "{}"`, true, false},
+	{`ksh -c '{}'`, true, false},
+	{`"$SHELL" -c "{}"`, true, false},
+	{`/bin/bash -c "{}"`, true, false},
+	{"bash <<EOF\n{}\nEOF", true, false},
+	{"bash -s <<'EOF'\n{}\nEOF", true, false},
+	{`sh <<<"{}"`, true, false},
+	{`echo "{}" | bash`, true, false},
+	{`printf '%s\n' "{}" | bash -s`, true, false},
+	{"cat <<EOF | sh\n{}\nEOF", true, false},
+	{`bash <(echo "{}")`, true, false},
+	{`bash < <(echo "{}")`, true, false},
+	{`nohup bash -c "{}" &`, true, false},
+	{`until_ok 120 sh -c "{}"`, true, false},
+	{`sudo sh -c "{}"`, true, false},
+	{`env bash -c "{}"`, true, false},
+	{`x=$(sh -c "{}")`, true, false},
+	{`bash -c "bash -c '{}'"`, true, false},
+	{`flock /tmp/shop.lock -c "{}"`, true, false},
+}
+
+// wrapper is a way to put a CLI in a command, and its kind: bare keeps the function, bound gives it a deadline in a child shell,
+// flag bounds it with its own flag, and run skips the function
+type wrapper struct {
+	name, kind string
+	cmd        func(cli string) string
+}
+
+// wrappers are the ways a CLI goes in a command
+var wrappers = []wrapper{
+	{"bare", "bare", func(c string) string { return c + " get ns" }},
+	{"backslash", "bare", func(c string) string { return `\` + c + " get ns" }},
+	{"assignment", "bare", func(c string) string { return "x=1 " + c + " get ns" }},
+	{"env assignment", "bare", func(c string) string { return "KUBECONFIG=k " + c + " get ns" }},
+	{"redirect first", "bare", func(c string) string { return "2>/dev/null " + c + " get ns" }},
+	{"own flag", "flag", func(c string) string { return c + " " + ownFlag[c] + " get ns" }},
+	{"env", "run", func(c string) string { return "env " + c + " get ns" }},
+	{"env var", "run", func(c string) string { return "env KUBECONFIG=k " + c + " get ns" }},
+	{"exec", "run", func(c string) string { return "exec " + c + " get ns" }},
+	{"exec tab", "run", func(c string) string { return "exec\t" + c + " get ns" }},
+	{"command", "run", func(c string) string { return "command " + c + " get ns" }},
+	{"command -p", "run", func(c string) string { return "command -p " + c + " get ns" }},
+	{"builtin", "run", func(c string) string { return "builtin " + c + " get ns" }},
+	{"nohup", "run", func(c string) string { return "nohup " + c + " get ns" }},
+	{"time", "run", func(c string) string { return "time " + c + " get ns" }},
+	{"nice", "run", func(c string) string { return "nice " + c + " get ns" }},
+	{"nice -n", "run", func(c string) string { return "nice -n 5 " + c + " get ns" }},
+	{"sudo", "run", func(c string) string { return "sudo -E " + c + " get ns" }},
+	{"sudo env", "run", func(c string) string { return "sudo -u shop env " + c + " get ns" }},
+	{"stdbuf", "run", func(c string) string { return "stdbuf -oL " + c + " get ns" }},
+	{"watch", "run", func(c string) string { return "watch -n 5 " + c + " get ns" }},
+	{"setsid", "run", func(c string) string { return "setsid -f " + c + " get ns" }},
+	{"xargs", "run", func(c string) string { return "xargs " + c + " get ns" }},
+	{"xargs -n", "run", func(c string) string { return "xargs -n 1 " + c + " get ns" }},
+	{"xargs -I", "run", func(c string) string { return "xargs -I{} " + c + " get {}" }},
+	{"find -exec", "run", func(c string) string { return "find . -name x -exec " + c + ` get {} \;` }},
+	{"timeout", "bound", func(c string) string { return "timeout 60 " + c + " get ns" }},
+	{"timeout -s", "bound", func(c string) string { return "timeout -s KILL 60 " + c + " get ns" }},
+	{"gtimeout -k", "bound", func(c string) string { return "gtimeout -k 5 60 " + c + " get ns" }},
+	{"path", "run", func(c string) string { return "/usr/local/bin/" + c + " get ns" }},
+	{"relative path", "run", func(c string) string { return "./bin/" + c + " get ns" }},
+	{"command -v", "run", func(c string) string { return "$(command -v " + c + ") get ns" }},
+	{"type -P", "run", func(c string) string { return "$(type -P " + c + ") get ns" }},
+}
+
+// ownFlag is the flag that bounds a CLI's call by itself, only kubectl and aws have one
+var ownFlag = map[string]string{"kubectl": "--request-timeout=60s", "aws": "--cli-read-timeout 60"}
+
+// launchCell is one launch form with one wrapper of one CLI, and whether the rules must refuse it
+type launchCell struct {
+	src  string
+	cli  string
+	want bool
+}
+
+// launchCells crosses every launch form with every wrapper of every CLI e2e_bound_clis wraps
+func launchCells() []launchCell {
+	var out []launchCell
+	for _, f := range launchForms {
+		for _, w := range wrappers {
+			for _, c := range boundCLIs {
+				if w.kind == "flag" && ownFlag[c] == "" {
+					continue
+				}
+				want := w.kind == "run" || w.kind == "bound" || f.eval
+				if f.child {
+					want = w.kind != "bound" && w.kind != "flag"
+				}
+				out = append(out, launchCell{strings.ReplaceAll(f.form, "{}", w.cmd(c)), c, want})
+			}
+		}
+	}
+	return out
+}
+
+// TestScanCrossesLaunchForms checks the scan lists the CLI's call in every cell of launchCells, and the rules refuse the cells they must
+func TestScanCrossesLaunchForms(t *testing.T) {
+	cells := launchCells()
+	if len(cells) < 1000 {
+		t.Fatalf("only %d cells", len(cells))
+	}
+	for _, c := range cells {
+		calls, _, err := testScan(t).src("cell.sh", c.src)
+		if err != nil {
+			t.Errorf("%q doesnt parse: %v", c.src, err)
+			continue
+		}
+		listed := false
+		for _, k := range calls {
+			listed = listed || k.Name == c.cli
+		}
+		if !listed {
+			t.Errorf("scan of %q lists no %s call: %+v", c.src, c.cli, calls)
+		}
+		if got := flagged(t, c.src); (got != "") != c.want {
+			t.Errorf("rules on %q: %q, want refused %v", c.src, got, c.want)
+		}
+	}
+}
+
+// TestScanFollowsStderr checks where the scan says a call's stderr goes, for a rule on what a CLI's words can leak
+func TestScanFollowsStderr(t *testing.T) {
+	for _, c := range []struct{ src, want string }{
+		{"kubectl get ns", "tty"},
+		{"kubectl get ns 2>/dev/null", "/dev/null"},
+		{"kubectl get ns >/dev/null 2>&1", "/dev/null"},
+		{"kubectl get ns 2>&1 >/dev/null", "tty"},
+		{"kubectl get ns &>/dev/null", "/dev/null"},
+		{"{ kubectl get ns; } 2>/dev/null", "/dev/null"},
+		{"x=$(kubectl get ns 2>&1)", "capture"},
+		{"kubectl get ns |& grep shop", "pipe"},
+		{"kubectl get ns 2>&1 | grep shop", "pipe"},
+		{`sh -c "kubectl get ns" 2>"$log"`, "file"},
+		{"retry kube 300 -- kubectl get ns 2>/dev/null", "/dev/null"},
+		{"quiet() { local n=$1; shift; \"$@\"; }\nquiet ns kubectl get ns", "tty"},
+	} {
+		calls, _, err := testScan(t).src("row.sh", c.src)
+		if err != nil || len(calls) != 1 {
+			t.Errorf("scan of %q: %v, %+v", c.src, err, calls)
+			continue
+		}
+		if calls[0].Stderr != c.want {
+			t.Errorf("stderr of %q: %q, want %q", c.src, calls[0].Stderr, c.want)
+		}
+		// a function of the script that runs its arguments is in the chain, so a rule can ask for one, like e2e_quiet
+		if strings.HasPrefix(c.src, "quiet()") && !slices.Contains(calls[0].Chain, link{"wrap", "quiet"}) {
+			t.Errorf("chain of %q: %v, want the wrap quiet", c.src, calls[0].Chain)
 		}
 	}
 }
@@ -592,18 +738,14 @@ func read(t *testing.T, f string) string {
 	return string(b)
 }
 
-// scripts lists the shell scripts here and one folder down
+// scripts lists the shell scripts here, at any depth
 func scripts(t *testing.T) []string {
 	t.Helper()
-	files, err := filepath.Glob("*.sh")
+	files, err := shellScripts(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	more, err := filepath.Glob("*/*.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return append(files, more...)
+	return files
 }
 
 // Copyright The SetDrift Authors
