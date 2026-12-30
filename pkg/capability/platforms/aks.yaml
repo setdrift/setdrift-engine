@@ -104,6 +104,8 @@ translate:
       class: {provisioner: disk.csi.azure.com, parameters: {skuName: PremiumV2_LRS, cachingMode: None, DiskIOPSReadWrite: "3000", DiskMBpsReadWrite: "125"}}
       performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
       zoneRedundant: [StandardSSD_ZRS, Premium_ZRS]
+      # zone-redundant storage (ZRS) keeps a disk in three zones, which --mode source-floor writes for a source that kept its disks in several, AKS's own classes use Standard SSD ZRS on a zoned cluster, https://learn.microsoft.com/azure/aks/concepts-storage read 2026-12-29
+      redundant: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_ZRS}}
       shape: [cachingMode]
       # the node's cache for the disk, from the Azure Disk CSI driver's parameters (2026), None turns it off, Premium SSD v2 and Ultra Disk take only None
       hostCache: cachingMode
@@ -118,6 +120,8 @@ translate:
       performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
       promoteAbove: 80000
       promote: extreme
+      # Premium SSD v2 has no ZRS, "ZRS for managed disks isn't supported with Premium SSD v2 managed disks or Ultra Disks", https://learn.microsoft.com/azure/virtual-machines/disks-redundancy read 2026-12-29, so a premium source that kept its disks in several zones is written as Premium SSD ZRS, the class AKS's managed-csi-premium uses on a zoned cluster, https://learn.microsoft.com/azure/aks/concepts-storage read 2026-12-29
+      redundant: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_ZRS}}
     - tier: extreme
       provisioners: [disk.csi.azure.com]
       parameter: skuName
@@ -158,6 +162,7 @@ translate:
   # the Azure Files classes are file.csi.azure.com's, on HDD (azurefile-csi) and SSD (azurefile-csi-premium) storage, and expand, https://learn.microsoft.com/en-us/azure/aks/create-volume-azure-files read 2026-12-29
   # their SKU names and redundancy aren't documented, so they guard their names only, and a claim or class by them is asked about
   # storage/aks-builtin-class-fields in test/e2e/groundtruth reads them on the fixtures
+  # azureblob-nfs-premium and azureblob-fuse-premium aren't listed, AKS has them only with the Blob CSI driver on
   builtinClasses:
     - {name: managed-csi, onCluster: true, class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_LRS}}, zoned: {from: "1.29", class: {provisioner: disk.csi.azure.com, parameters: {skuName: StandardSSD_ZRS}}}, volumeBindingMode: WaitForFirstConsumer, allowVolumeExpansion: true}
     # other platforms name classes default too, so its only read as AKS's from an AKS source

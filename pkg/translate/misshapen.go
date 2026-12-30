@@ -127,11 +127,18 @@ func (t *translator) missingClasses(objs []*unstructured.Unstructured, claims []
 		cs := byClass[cls]
 		// checking if the profile's map names the class, if so it answers: keep has the claims keep it, a class name moves them to it
 		// invoking mapZones for a source built-in with a zoned form, whose zone redundancy is asked, its defined below, and one the source's snapshot records in another form is asked about below
-		if to, ok := t.mapClass(cls); ok && (to == targetprofile.Keep || t.mapZones(cls, to)) {
-			if to != targetprofile.Keep {
-				t.classTo[cls] = to
+		// a kept class is the target's own class by the name, which SetDrift can't see into either, so its zones are asked the same way
+		if to, ok := t.mapClass(cls); ok {
+			into := to
+			if to == targetprofile.Keep {
+				into = cls
 			}
-			continue
+			if t.mapZones(cls, into) {
+				if to != targetprofile.Keep {
+					t.classTo[cls] = to
+				}
+				continue
+			}
 		}
 		var names, ephemeral []string
 		var eph []claim
@@ -200,7 +207,7 @@ func (t *translator) mapClass(cls string) (string, bool) {
 	return to, ok
 }
 
-// mapZones takes a class the export doesn't hold and the target profile's class its map moves the claims to, and when its a source built-in with a zoned form, like AKS's managed-csi, has its zone redundancy kept or decided, telling if the claims move
+// mapZones takes a class the export doesn't hold and the target profile's class its map moves the claims to, the class itself for keep, and when its a source built-in with a zoned form, like AKS's managed-csi, has its zone redundancy kept or decided, telling if the claims move
 // the profile's class is one SetDrift can't see into, so a class that kept its disks in several zones, or may have, is asked about, and one the source's snapshot records in another form doesn't move, its claims are asked about as any other
 func (t *translator) mapZones(cls, to string) bool {
 	owner, b := t.m.BuiltinClass(cls, t.from)
@@ -214,8 +221,8 @@ func (t *translator) mapZones(cls, to string) bool {
 	}
 	if f.zoned {
 		zp := &Patch{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClass", Name: cls}
-		// invoking profileZones to decide what the profile's class keeps, its defined in mapping.go
-		t.profileZones(zp, "StorageClass "+cls, to, f.zone, map[string]any{"name": cls, "provisioner": b.Class.Provisioner, "parameters": f.params, "zone": f.zone, "to": to})
+		// invoking zonesInto to decide what the profile's class, or the target's own one it keeps, keeps, its defined in mapping.go
+		t.zonesInto(zp, "StorageClass "+cls, to, f.zone, map[string]any{"name": cls, "provisioner": b.Class.Provisioner, "parameters": f.params, "zone": f.zone, "to": to}, to == cls)
 		for _, w := range zp.Why {
 			t.r.Notes = append(t.r.Notes, "StorageClass "+cls+": "+w)
 		}
@@ -470,8 +477,11 @@ func (t *translator) defaultZones(objs []*unstructured.Unstructured, claims []cl
 	if slices.ContainsFunc(t.r.Decisions, func(d Decision) bool { return d.Feature == "zone-redundancy/"+name }) || t.lostZones(ref) {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s, and what's decided for %s's zone redundancy answers for them too", served, ref))
 		// checking if the claims naming the class move to the target profile's class, if so these follow them, else they name the class the translation adds
+		// a class the profile's map keeps is the target's own by the name, which the claims naming it bind to, so these name it too
 		if to := t.classTo[name]; to != "" {
 			t.nameClass(cs, to, "the target profile's class the claims naming "+name+" move to")
+		} else if t.profile != nil && t.profile.Map.StorageClasses[name] == targetprofile.Keep {
+			t.nameClass(cs, name, "the target's own class the target profile's map keeps")
 		} else if t.added(name) {
 			t.nameClass(cs, name, t.addedWhy(name))
 		}
@@ -680,9 +690,13 @@ func (t *translator) lostZones(ref string) bool {
 	return slices.ContainsFunc(t.r.Lost, func(l Lost) bool { return l.What == shellmd.TextCell(ref)+"'s zone redundancy" })
 }
 
-// targetOwn tells if the target has a class of its own by the name, one its clusters come with or one the target profile names, which the overlay mustn't write over
+// targetOwn tells if the target has a class of its own by the name, one its clusters come with, one the target profile names, or one its map keeps, which the overlay mustn't write over
 func (t *translator) targetOwn(name string) bool {
 	if t.profile != nil && slices.ContainsFunc(slices.Collect(maps.Values(t.profile.Target.Storage)), func(st targetprofile.StorageTier) bool { return st.Class == name }) {
+		return true
+	}
+	// checking if the profile's map keeps the class, if so the target has one by the name, and StorageClass parameters can't be changed once its made
+	if t.profile != nil && t.profile.Map.StorageClasses[name] == targetprofile.Keep {
 		return true
 	}
 	owner, b := t.m.BuiltinClass(name, t.to)

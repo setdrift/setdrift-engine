@@ -50,6 +50,11 @@ func paramKey(name string) string {
 	return k
 }
 
+// Conflicting tells if a StorageClass's parameters hold names that are the same without regard to case but hold different values, like skuName and skuname, so its kind of storage can't be read
+func Conflicting(params map[string]string) bool {
+	return conflicting(params)
+}
+
 // conflicting tells if parameters set one name twice, the same as Param reads names, with different values
 func conflicting(params map[string]string) bool {
 	seen := map[string]string{}
