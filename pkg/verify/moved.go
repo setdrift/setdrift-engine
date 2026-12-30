@@ -22,14 +22,8 @@ import (
 // containerLists are the lists of a Pod spec that hold containers with env vars
 var containerLists = []string{"containers", "initContainers", "ephemeralContainers"}
 
-// itemVarPattern is the name of an env var the export made for a moved command or args item, like SETDRIFT_ARGS_0
-const itemVarPattern = `SETDRIFT_(?:COMMAND|ARGS)_\d+`
-
 // movedItem matches a command or args item the export pointed at an env var read from its Secret, like $(SETDRIFT_ARGS_0)
-var movedItem = regexp.MustCompile(`^\$\((` + itemVarPattern + `)\)$`)
-
-// itemVar matches the name of an env var the export made for a moved item, a user's own like SETDRIFT_TOKEN isnt one
-var itemVar = regexp.MustCompile(`^` + itemVarPattern + `$`)
+var movedItem = regexp.MustCompile(`^\$\((SETDRIFT_(?:COMMAND|ARGS)_\d+)\)$`)
 
 // podSpec takes an object and gives back its Pod spec, not a copy, nil for a kind without one or an object without it
 func podSpec(o map[string]any, group, kind string) map[string]any {
@@ -131,10 +125,6 @@ func moved(obj *unstructured.Unstructured) (movedValues, string) {
 			}
 			n, _ := ev["name"].(string)
 			mv.env[k][n], _, _ = unstructured.NestedString(ev, "valueFrom", "secretKeyRef", "key")
-			// checking if its an env var for an item, those count with the item
-			if !itemVar.MatchString(n) {
-				mv.count++
-			}
 		}
 		// going through the command and args items, collecting the ones pointed at a moved env var
 		for _, field := range []string{"command", "args"} {
@@ -148,8 +138,25 @@ func moved(obj *unstructured.Unstructured) (movedValues, string) {
 				}
 			}
 		}
+		// counting the moved env vars no item points at, an item's env var counts with the item, whatever its name
+		for n := range mv.env[k] {
+			if !pointedAt(mv.items[k], n) {
+				mv.count++
+			}
+		}
 	})
 	return mv, secret
+}
+
+// pointedAt takes a container's moved items and an env var name, and tells if an item points at that env var
+// an env var is an item's only when an item points at it, never by its name, so a user's own named like SETDRIFT_ARGS_0 is a moved value
+func pointedAt(items map[string]string, n string) bool {
+	for _, v := range items {
+		if v == n {
+			return true
+		}
+	}
+	return false
 }
 
 // hasKey tells if m has the key k
@@ -202,7 +209,7 @@ func liveHoldsMoved(live map[string]any, group, kind string, mv movedValues, sec
 		}
 		// going through the moved env vars, those for an item are checked with the item
 		for n, sk := range env {
-			if !itemVar.MatchString(n) && !reads(c, n, sk, true) {
+			if !pointedAt(mv.items[k], n) && !reads(c, n, sk, true) {
 				return false
 			}
 		}
