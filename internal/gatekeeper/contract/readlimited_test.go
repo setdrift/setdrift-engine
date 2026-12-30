@@ -4,6 +4,7 @@ package contract
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"io"
 	"runtime"
@@ -79,7 +80,7 @@ func TestHugeFrameContentSize(t *testing.T) {
 			t.Fatalf("%d: hint %d", fcs, n)
 		}
 		var v *Violation
-		if got := allocated(func() { _, v = Check(body, now) }); got > 16<<20 {
+		if got := allocated(func() { _, v = Check(context.Background(), body, now) }); got > 16<<20 {
 			t.Fatalf("%d: a 13-byte body allocated %d MiB", fcs, got>>20)
 		}
 		if v == nil || v.Rule != "not-a-snapshot" {
