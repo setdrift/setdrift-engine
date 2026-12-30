@@ -215,16 +215,23 @@ func holdRecentEdit(o *resource.Object, p *snapshotv1alpha1.Provenance, now time
 // the manifest is read with a deduced schema, its maps by key and its lists whole, so a change inside a list it names counts as put back
 func manifestFields(o *resource.Object) (leaves, nodes *fieldpath.Set) {
 	leaves, nodes = fieldpath.NewSet(), fieldpath.NewSet()
-	// checking if its not a Reconcile object or has no record of the apply, if so no field is the manifest's
-	la := o.GetAnnotations()[lastAppliedAnnotation]
-	if o.GetLabels()[addonModeLabel] != "Reconcile" || la == "" {
+	// checking if its not a Reconcile object, if so no field is the manifest's
+	if o.GetLabels()[addonModeLabel] != "Reconcile" {
 		return leaves, nodes
 	}
-	var m map[string]any
+	// the manifest's shape the redactor kept, pkg/redact/redact.go takes the annotation out, or the copy a Service keeps, or the annotation when no redactor ran
+	m := o.AppliedShape
+	if m == nil {
+		m = o.LastApplied
+	}
+	// checking if theres neither, if so the annotation is read, and with no record of the apply no field is the manifest's
+	if m == nil && json.Unmarshal([]byte(o.GetAnnotations()[lastAppliedAnnotation]), &m) != nil {
+		return leaves, nodes
+	}
+	if m == nil {
+		return leaves, nodes
+	}
 	// invoking typed.DeducedParseableType to read the manifest's fields, checking if it cant be read, if so none are taken
-	if json.Unmarshal([]byte(la), &m) != nil {
-		return leaves, nodes
-	}
 	tv, err := typed.DeducedParseableType.FromUnstructured(m)
 	if err != nil {
 		return leaves, nodes

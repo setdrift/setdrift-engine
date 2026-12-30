@@ -110,6 +110,13 @@ func TestReconcileEdit(t *testing.T) {
 	if p := process(t, kubeadm, o, created.Add(4*time.Hour)); p.GetSource() != snapshotv1alpha1.Source_SOURCE_PLATFORM || len(o.Findings) != 0 {
 		t.Errorf("Reconcile add-on with its key edited: %v findings %v, want the platform's with none", p.GetSource(), codes(o))
 	}
+	// the redactor takes the annotation out and keeps its shape, which tells the same
+	o = rc(at("kubectl-edit", time.Hour, dataKFields))
+	o.SetAnnotations(nil)
+	o.AppliedShape = map[string]any{"apiVersion": true, "kind": true, "data": map[string]any{"k": true}, "metadata": map[string]any{"name": true}}
+	if p := process(t, kubeadm, o, created.Add(4*time.Hour)); p.GetSource() != snapshotv1alpha1.Source_SOURCE_PLATFORM || len(o.Findings) != 0 {
+		t.Errorf("Reconcile add-on with its key edited, shape kept: %v findings %v, want the platform's with none", p.GetSource(), codes(o))
+	}
 	// with no record of the manifest, the edit is a change like any
 	o = rc(at("kubectl-edit", time.Hour, dataKFields))
 	o.SetAnnotations(nil)
