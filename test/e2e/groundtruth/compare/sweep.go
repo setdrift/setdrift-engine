@@ -30,8 +30,9 @@ type SweepInput struct {
 	Cloud, Run string
 	// Listing is what the cloud's CLI printed, see SweepSelect
 	Listing []byte
-	// NodeRG is the Azure fixture's node resource group
-	NodeRG string
+	// NodeRG is the Azure fixture's node resource group, ClusterID the fixture's resource id as az aks show gives it,
+	// and NodeRGManagedBy the group's managedBy as az group show gives it, which must be that cluster
+	NodeRG, ClusterID, NodeRGManagedBy string
 	// UIDs are the uids of the run's load balancer Services, which Azure and GKE name the Service's resources by
 	UIDs []string
 	// Names are the GCP resource names the run's Ingresses recorded in their annotations, by kind, see RecordKinds,
@@ -288,12 +289,31 @@ func azureKind(t string) string {
 	return "other"
 }
 
-// inAzureGroup takes a resource id and a resource group and says whether the id is a resource of that group,
-// /subscriptions/<id>/resourceGroups/<group>/<more>, compared without case from the start of the id, so a group of that name further along never passes
-func inAzureGroup(id, group string) bool {
+// inAzureGroup takes a resource id, a subscription id and a resource group and says whether the id is a resource of that group in that subscription,
+// /subscriptions/<sub>/resourceGroups/<group>/<more>, compared without case from the start of the id, so a group of that name further along,
+// or in another subscription, never passes
+func inAzureGroup(id, sub, group string) bool {
 	p := strings.SplitN(strings.ToLower(id), "/", 6)
-	return group != "" && !strings.Contains(id, "..") && len(p) == 6 && p[0] == "" && p[1] == "subscriptions" && p[2] != "" &&
-		p[3] == "resourcegroups" && p[4] == strings.ToLower(group) && p[5] != ""
+	return sub != "" && group != "" && !strings.Contains(id, "..") && len(p) == 6 && p[0] == "" && p[1] == "subscriptions" &&
+		p[2] == strings.ToLower(sub) && p[3] == "resourcegroups" && p[4] == strings.ToLower(group) && p[5] != ""
+}
+
+// azureNodeRGOwned says whether the node resource group is the one AKS manages for the fixture, whatever its name, and gives the fixture's subscription:
+// its managedBy is the cluster's id, compared without case, and it isnt the cluster's own group or the group the e2e keeps
+func azureNodeRGOwned(in SweepInput) (string, error) {
+	// /subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.ContainerService/managedClusters/<name>
+	p := strings.Split(strings.ToLower(in.ClusterID), "/")
+	if len(p) != 9 || p[0] != "" || p[1] != "subscriptions" || p[2] == "" || p[3] != "resourcegroups" || p[4] == "" ||
+		p[5] != "providers" || p[6] != "microsoft.containerservice" || p[7] != "managedclusters" || p[8] == "" {
+		return "", Faultf("cluster id %s isnt an AKS cluster's", NameOf(in.ClusterID))
+	}
+	if in.NodeRG == "" || strings.ContainsAny(in.NodeRG, "/ ") || strings.EqualFold(in.NodeRG, p[4]) || strings.EqualFold(in.NodeRG, "setdrift-e2e-testing-rg") {
+		return "", Faultf("node resource group %s isnt a group of its own", NameOf(in.NodeRG))
+	}
+	if !strings.EqualFold(in.NodeRGManagedBy, in.ClusterID) {
+		return "", Faultf("node resource group %s is managed by %s, not the fixture %s", NameOf(in.NodeRG), NameOf(in.NodeRGManagedBy), NameOf(p[8]))
+	}
+	return p[2], nil
 }
 
 // azureLBPart is a named part of an Azure load balancer, a rule, probe or frontend
@@ -306,8 +326,9 @@ type azureLBPart struct {
 // load balancers named for a Service of the run, a<uid>, never the load balancers themselves, which other Services use
 // it refuses a resource outside the node resource group, which the azure guard would refuse to delete anyway
 func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
-	if in.NodeRG == "" || !strings.HasPrefix(strings.ToUpper(in.NodeRG), "MC_") {
-		return nil, Faultf("node resource group %s isnt an MC_ group", NameOf(in.NodeRG))
+	sub, err := azureNodeRGOwned(in)
+	if err != nil {
+		return nil, err
 	}
 	var listing struct {
 		Resources []struct {
@@ -336,7 +357,7 @@ func sweepAzure(prefix string, in SweepInput) ([]Leftover, error) {
 	if listing.Resources == nil || listing.LBs == nil || listing.NSGs == nil {
 		return nil, Faultf("azure listing needs resources, lbs and nsgs, a missing one would read as nothing left")
 	}
-	inGroup := func(id string) bool { return inAzureGroup(id, in.NodeRG) }
+	inGroup := func(id string) bool { return inAzureGroup(id, sub, in.NodeRG) }
 	var out []Leftover
 	for _, r := range listing.Resources {
 		mine := strings.HasPrefix(r.Tags["kubernetes.io-created-for-pvc-namespace"], prefix) || strings.HasPrefix(r.Tags["kubernetes.io-created-for-volumesnapshot-namespace"], prefix)

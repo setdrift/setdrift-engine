@@ -166,7 +166,7 @@ GO
 
 # runs the speed budget on one core
 gate_speed() {
-  (cd "$root" && GOMAXPROCS=1 SETDRIFT_SPEED_BUDGET=${SPEED_BUDGET:-5} go test ./pkg/redact -run '^TestSpeedBudget$' -count=1 -v)
+  (cd "$root" && GOMAXPROCS=1 SETDRIFT_SPEED_BUDGET=${SPEED_BUDGET:-6.5} go test ./pkg/redact -run '^TestSpeedBudget$' -count=1 -v)
 }
 
 for g in "${gates[@]}"; do

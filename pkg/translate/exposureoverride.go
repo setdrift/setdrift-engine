@@ -177,7 +177,7 @@ func (t *translator) overrideOne(w *writtenObj, facts, srcFacts *capability.Ingr
 	if !t.profileSets(w.o) {
 		cause = "The target profile sets nothing it's read from, so a value SetDrift wrote or an object of the export did this"
 	}
-	what := fmt.Sprintf("%s isn't proven internal or public on the source: %s, and only what %s's own controllers read counts. As written it may build public on %s: %s. %s", ref, srcBy, t.fromName(), t.tgt.Name, by, cause)
+	what := fmt.Sprintf("%s isn't proven internal or public on the source: %s, and only what %s's own controllers read counts. As written it may build public on %s: %s. %s", ref, srcBy, t.sourceName(), t.tgt.Name, by, cause)
 	// within one cloud keep-source writes back the source's own settings, which may be public, so its no secure default and the translation holds for the answer
 	asIs := t.from == t.to
 	def := KeepSource
@@ -198,14 +198,6 @@ func (t *translator) overrideOne(w *writtenObj, facts, srcFacts *capability.Ingr
 		p := t.patch(w)
 		p.Why = append(p.Why, "public on "+t.tgt.Name+", as decided, though the source didn't prove it public")
 	}
-}
-
-// fromName names the source platform for people, the source when it isn't known
-func (t *translator) fromName() string {
-	if pl := t.m.For(t.from); pl != nil {
-		return pl.Name
-	}
-	return "the source"
 }
 
 // keepInternal writes the target's internal setting on a written object kept off the internet, and leaves it out or stops if it still reads public

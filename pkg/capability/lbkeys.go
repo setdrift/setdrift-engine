@@ -23,6 +23,11 @@ func prefixKey(k string) bool {
 
 // RegistryKeys gives back every annotation the platform's load balancer registry names for a Service, its exposure keys, class keys, type, family, settings, held keys, access keys, source ranges switch, TLS, idle timeout, private link and the keys a translation writes, sorted
 func (lb *LoadBalancer) RegistryKeys() []RegistryKey {
+	return lb.registryKeys(true)
+}
+
+// registryKeys is RegistryKeys, without the family prefixes unless family is set
+func (lb *LoadBalancer) registryKeys(family bool) []RegistryKey {
 	set := map[RegistryKey]bool{}
 	add := func(k string, prefix bool) {
 		if k != "" {
@@ -41,7 +46,9 @@ func (lb *LoadBalancer) RegistryKeys() []RegistryKey {
 		add(lb.Types.Annotation, false)
 	}
 	for _, k := range lb.Family {
-		add(k, true)
+		if family {
+			add(k, true)
+		}
 	}
 	for _, k := range lb.Settings {
 		add(k, prefixKey(k))
@@ -122,6 +129,29 @@ func (m *Map) SourceIgnoredIngressKeys(ann map[string]string, from platform.Dist
 	var out []string
 	for _, k := range slices.Sorted(maps.Keys(ann)) {
 		if m.IgnoredBy(m.IngressKeyOwners(k), from) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// AccessKeysOf takes annotations and gives back, sorted, those that are platform d's own access keys, the ones its controllers read to narrow or widen who connects, a Service's by its load balancer registry, an Ingress's by each Ingress controller's
+// whatever their value, a key the source left open would still change what the target's controller lets in
+func (m *Map) AccessKeysOf(ann map[string]string, d platform.Distribution, ingress bool) []string {
+	pl := m.For(d)
+	if pl == nil {
+		return nil
+	}
+	keys := pl.Translate.LoadBalancer.Access
+	if ingress {
+		keys = nil
+		for _, c := range pl.Translate.Ingress.Controllers {
+			keys = append(keys, c.Access...)
+		}
+	}
+	var out []string
+	for _, k := range slices.Sorted(maps.Keys(ann)) {
+		if IsAccessKey(keys, k) {
 			out = append(out, k)
 		}
 	}

@@ -1,0 +1,29 @@
+# 610 seconds isn't a whole number of minutes, AKS takes whole minutes, so the target is rounded up to 11, no client the source kept connected is cut
+id: lb/eks-idle-rounds-up
+phase: "1"
+covers: [LB9, aks/translate/loadBalancer/idleTimeout/set]
+source:
+  cloud: aws
+  needs: [lbc]
+  manifest: source.yaml
+  object: service/shop
+probe: idle-timeout
+reads:
+  source:
+    - "the Service's NLB and its TCP listener's attributes, aws elbv2 describe-listener-attributes (the idle timeout)"
+  target:
+    - "the translated Service's load balancer on each target and its idle timeout, read the same way"
+expect:
+  source: {exposure: external, idle_timeout_seconds: "610"}
+  target: {exposure: external, idle_timeout_seconds: "660"}
+  evidence:
+    - "kubernetes-sigs/aws-load-balancer-controller@v3.8.0 docs/guide/service/annotations.md:408-416"
+    - "https://docs.aws.amazon.com/elasticloadbalancing/latest/network/update-idle-timeout.html read 2026-12-29"
+    - "kubernetes-sigs/cloud-provider-azure@v1.37.7 pkg/provider/azure_loadbalancer.go:3548-3561"
+translate:
+  targets: [aks]
+  args: ["--mode", match]
+meaning: expected
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

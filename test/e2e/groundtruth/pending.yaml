@@ -116,6 +116,8 @@ pending:
   - {name: "aks/translate/ingress/controllers/1", phase: "4"}
   - {name: "aks/translate/ingress/controllers/2", phase: "4"}
   - {name: "aks/translate/ingress/controllers/3", phase: "4"}
+# EKS Auto Mode's Ingress reader, named by its index once readers' families became lists, the case eks-alb-default runs the Load Balancer Controller, reader 0, alone
+  - {name: "eks/translate/ingress/controllers/1", phase: "4"}
   - {name: "aks/translate/ingress/default", phase: "4"}
   - {name: "aks/translate/ingress/exposureAnnotation", phase: "4"}
   - {name: "aks/translate/ingress/external", phase: "4"}
@@ -275,7 +277,6 @@ pending:
   - {name: "eks/translate/loadBalancer/family", phase: "1"}
   - {name: "eks/translate/loadBalancer/held/service.beta.kubernetes.io/aws-load-balancer-private-ipv4-addresses", phase: "1"}
   - {name: "eks/translate/loadBalancer/held/service.beta.kubernetes.io/aws-load-balancer-subnets", phase: "1"}
-  - {name: "eks/translate/loadBalancer/idleTimeout/keys/service.beta.kubernetes.io/aws-load-balancer-connection-idle-timeout", phase: "1"}
   - {name: "eks/translate/loadBalancer/mutators/eks.amazonaws.com/nlb", phase: "1"}
   - {name: "eks/translate/loadBalancer/providerKeys", phase: "4"}
   - {name: "eks/translate/loadBalancer/tls/certificate", phase: "1"}
@@ -1587,10 +1588,15 @@ pending:
   - {name: "eks/markers/ingressControllers", phase: "4"}
   - {name: "eks/translate/ingress/default", phase: "4"}
   - {name: "eks/translate/loadBalancer/default", phase: "1"}
+  - {name: "eks/translate/loadBalancer/idleTimeout/sourceDefault", phase: "1"}
+# asked only for an export that doesn't say its cloud, and every case's run exports a fixture cluster of a known cloud
+  - {name: "decision/target-access", phase: "1"}
+# asked only when a foreign controller's Ingress range key and the target's let in no address in common, and no catalog controller but EKS's own has one today
+  - {name: "decision/target-ranges", phase: "1"}
   - {name: "eks/translate/loadBalancer/older/service.beta.kubernetes.io/aws-load-balancer-internal", phase: "1"}
+  - {name: "eks/translate/loadBalancer/access/service.beta.kubernetes.io/aws-load-balancer-extra-security-groups", phase: "1"}
   - {name: "gke/translate/loadBalancer/externalValues", phase: "1"}
   - {name: "handler/networking.k8s.io/IngressClass", phase: "4"}
-  - {name: "keys/aks/annotation/service.beta.kubernetes.io/port_", phase: "1"}
 # the storage families PR #521 adds, phase 2 like the rest of storage, which the storage cases of 2026-12-30 dont read, each with why
 # no translation of a case reads AKS's default class's performance, a source-floor floor from AKS is AKS's target class, never its default class
   - {name: "aks/translate/defaultClass/performance/baseIOPS", phase: "2"}

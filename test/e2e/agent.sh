@@ -133,7 +133,7 @@ agent_down() {
   helm --kube-context "$context" -n "$agent_fns" uninstall setdrift-facade --wait >/dev/null 2>&1
   kubectl --context "$context" delete namespace "$agent_ans" "$agent_fns" --ignore-not-found --timeout 180s >/dev/null 2>&1
   check "agent: both uninstalled, their namespaces gone" \
-    test -z "$(kubectl --context "$context" get namespace "$agent_ans" "$agent_fns" --ignore-not-found -o name 2>/dev/null)"
+    e2e_none_left '' kubectl --context "$context" get namespace "$agent_ans" "$agent_fns" --ignore-not-found -o name
 }
 
 # agent_run takes the settings of the run, installs the stand-in and the agent, checks them and uninstalls both
@@ -253,10 +253,17 @@ agent_cleanup() {
   [[ -n $agent_repo ]] || return 0
   say "deleting Artifact Registry repository $agent_repo"
   gcloud artifacts repositories delete "$agent_repo" --project "$project" --location "${zone%-*}" --quiet >/dev/null 2>&1 || true
-  # checking if the repository still exists, if so the run warns with the command to delete it
-  if gcloud artifacts repositories describe "$agent_repo" --project "$project" --location "${zone%-*}" >/dev/null 2>&1; then
-    say "WARNING: $agent_repo still exists, delete it: gcloud artifacts repositories delete $agent_repo --location ${zone%-*} --project $project"
-  fi
+  # checking if the repository is still listed, if so the run warns with the command to delete it
+  # a list that works and leaves it out is gone, since Artifact Registry's not found doesnt name the repository, a list that fails isnt
+  local rc=0 repos
+  repos=$(e2e_read '' gcloud artifacts repositories list --project "$project" --location "${zone%-*}" --format='value(name)') || rc=1
+  if ((rc == 0)) && ! grep -qE "(^|/)$agent_repo\$" <<<"$repos"; then rc=3; fi
+  case $rc in
+    3) return 0 ;;
+    0) say "WARNING: $agent_repo still exists, delete it: gcloud artifacts repositories delete $agent_repo --location ${zone%-*} --project $project" ;;
+    *) say "WARNING: couldn't read $agent_repo, it may be left and billing: gcloud artifacts repositories describe $agent_repo --location ${zone%-*} --project $project" ;;
+  esac
+  return 1
 }
 
 # Copyright The SetDrift Authors

@@ -9,6 +9,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"setdrift.io/setdrift-engine/pkg/capability"
 	"setdrift.io/setdrift-engine/pkg/platform"
 )
 
@@ -87,8 +88,14 @@ func checkUndecided(t *testing.T, r *Result, p *Patch) {
 	if p == nil {
 		return
 	}
+	// an idle timeout says nothing of who can connect, so its carried whatever the exposure
+	m := load(t)
 	for _, op := range p.Ops {
-		if op.Op == "add" && strings.HasPrefix(op.Path, "/metadata/annotations/") {
+		k := strings.ReplaceAll(strings.ReplaceAll(strings.TrimPrefix(op.Path, "/metadata/annotations/"), "~1", "/"), "~0", "~")
+		if op.Op == "add" && strings.HasPrefix(op.Path, "/metadata/annotations/") && !slices.ContainsFunc(m.Platforms, func(pl capability.Platform) bool {
+			_, idle := pl.Translate.LoadBalancer.IdleTimeout.KeyOf(k)
+			return idle
+		}) {
 			t.Errorf("exposure written while undecided: %+v", op)
 		}
 	}

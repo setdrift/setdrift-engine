@@ -94,6 +94,7 @@ func TestManyKeysBudget(t *testing.T) {
 // check that a 1 MB object of 4 KB keys is scanned and redacted quickly, the cap on CPU time is loose, the work is bounded above
 // the cap is CPU time, so a busy machine doesnt stretch it
 func TestMegabyteOfLongKeys(t *testing.T) {
+	heavy(t)
 	const maxTook = 10 * time.Second
 	obj := manyKeys(256, 4096, "password=Hunter2Hunter2x")
 	took := cputime.Thread(func() {

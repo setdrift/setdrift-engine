@@ -374,14 +374,26 @@ func TestExposureOverrideText(t *testing.T) {
 	if d := r.Undecided(); len(d) != 1 || !strings.Contains(d[0].What, "The translation holds until you choose") {
 		t.Errorf("within EKS: %+v", d)
 	}
-	// a Service from an export that doesn't say its cloud is asked about, internal by default, whatever target keys it carries
+	// a Service from an export that doesn't say its cloud is asked about, internal by default, whatever target keys it carries, by the target-access decision when it carries the target's own keys
 	svc := u(t, "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop, annotations: {service.beta.kubernetes.io/aws-load-balancer-security-groups: sg-1}}\nspec: {type: LoadBalancer, ports: [{port: 80}]}")
 	r, err := Translate([]*unstructured.Unstructured{svc}, "", platform.EKS, load(t), nil, Source{ComponentsKnown: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if i := slices.IndexFunc(r.Decisions, func(d Decision) bool { return d.Feature == "exposure/shop/web" }); i < 0 || r.Decisions[i].Default != Internal || !strings.Contains(r.Decisions[i].What, "written internal on EKS by default") {
+	if i := slices.IndexFunc(r.Decisions, func(d Decision) bool { return d.Feature == TargetAccessFeature+"Service/shop/web" }); i < 0 || r.Decisions[i].Default != Internal {
 		t.Errorf("unknown source: %+v", r.Decisions)
+	}
+	// with none of the target's keys on it, the exposure decision asks it
+	bare := u(t, "apiVersion: v1\nkind: Service\nmetadata: {name: web, namespace: shop}\nspec: {type: LoadBalancer, ports: [{port: 80}]}")
+	rb, err := Translate([]*unstructured.Unstructured{bare}, "", platform.EKS, load(t), nil, Source{ComponentsKnown: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(rb.Decisions, func(d Decision) bool { return d.Feature == "exposure/shop/web" }); i < 0 || rb.Decisions[i].Default != Internal || !strings.Contains(rb.Decisions[i].What, "written internal on EKS by default") {
+		t.Errorf("unknown source, no keys: %+v", rb.Decisions)
+	}
+	if got := rendered(t, bare, rb).GetAnnotations()[awsScheme]; got != "internal" {
+		t.Errorf("unknown source, no keys: written %q", got)
 	}
 	if got := rendered(t, svc, r).GetAnnotations()[awsScheme]; got != "internal" {
 		t.Errorf("unknown source: written %q", got)

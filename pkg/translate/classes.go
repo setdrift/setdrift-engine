@@ -30,6 +30,8 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	var rd capability.IngressReading
 	// asked counts the decisions so far, so those this Ingress raises can be told apart
 	asked := len(t.r.Decisions)
+	// what the target-access decision did, the object already reads as it left it, unknownSourceKeys is in access.go
+	forced, tgtKeys := t.unknown.choice, t.unknown.gone
 	// checking if its served by a controller that runs as a cloud add-on, like GKE's Ingress controller, if so it serves it only while the add-on is on
 	// invoking IngressAddon for the add-on's state, its defined in pkg/capability/ingress.go
 	switch addon := t.m.IngressAddon(s, t.from, t.ingressFacts); {
@@ -43,7 +45,7 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	case addon == capability.AddonUnknown && t.foreign([]platform.Distribution{s.Platform}):
 		// invoking ReadIngressExposure for what it is while the add-on is on, its defined in pkg/capability/ingress.go
 		if on := t.m.ReadIngressExposure(s, o.Object, t.ingressFacts); on.Exposure == "external" {
-			what := fmt.Sprintf("%s is external (%s) only while the cluster's %s add-on runs %s's Ingress controller, and an export without --cloud doesn't show the add-on, so it isn't proven public. It's written internal on %s by default. Choose external if the add-on is on and it should be reachable from the internet", ref, on.By, s.Reader.Addon, t.m.For(t.from).Name, t.tgt.Name)
+			what := fmt.Sprintf("%s is external (%s) only while the cluster's %s add-on runs %s's Ingress controller, and an export without --cloud doesn't show the add-on, so it isn't proven public. It's written internal on %s by default. Choose external if the add-on is on and it should be reachable from the internet", ref, on.By, s.Reader.Addon, t.sourceName(), t.tgt.Name)
 			exp := t.decide(Decision{Feature: "ingress-exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Default: Internal, Basis: Fingerprint(o.Object)})
 			if exp == "" {
 				return
@@ -61,6 +63,9 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		cls = s.Class
 	}
 	switch {
+	// checking if the target-access decision keeps it internal, if so that's its exposure, whatever class or controller it names, so it moves to the target's class written internal
+	case forced == Internal:
+		rd = capability.IngressReading{Exposure: Internal}
 	// checking if it names no class, no source controller is shown to serve it, and the target serves such an Ingress as public, if so the user decides, never left to the target's default
 	case s == nil && clsName == "" && ann["kubernetes.io/ingress.class"] == "" && t.from != t.tgt.Distribution && t.classlessPublic():
 		// invoking classlessExposure for the decision, its defined below
@@ -82,6 +87,11 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 		rd = t.m.ReadIngressExposure(s, o.Object, t.ingressFacts)
 	}
 	exp, source := rd.Exposure, rd.By
+	// internal, the target-access default, keeps it internal whatever the keys say
+	kept := ann
+	if forced == Internal {
+		exp, source = Internal, "your decision on "+t.tgt.Name+"'s own keys, from an export that doesn't say its cloud"
+	}
 	// checking if it can't be read for certain, if so the user decides for its class, never by a guess
 	if exp == "" {
 		// invoking askExposure for the group's or the class's decision, its defined below
@@ -98,7 +108,7 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	tgt := t.tgt.Translate.Ingress
 	// checking if the mode takes the target's defaults, if so its controller's default exposure is written, targetExposure is in modes.go
-	if t.mode == ModeTargetDefaults {
+	if t.mode == ModeTargetDefaults && forced != Internal {
 		exp, source = t.targetExposure("ingress-exposure/"+qualified(o), ref, exp, tgt.Default, o.Object)
 		if exp == "" {
 			return
@@ -109,6 +119,22 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	exp, accessAnn, gone := t.ingressAccess(p, ref, o, s, exp)
 	if gone || exp == "" {
 		return
+	}
+	// checking if the decision dropped the target's own source ranges, if so their CIDRs are kept, as narrow as the source's own ranges allow, invoking intersectRanges, its defined in access.go
+	// ranges that let in no address in common carry nothing the source surely allowed, so the user picks, with no default, invoking disjointRanges, its defined in access.go
+	if k := tgt.SourceRanges; k != "" && tgtKeys[k] != "" {
+		r, _ := capability.SplitValid(capability.SplitRanges(tgtKeys[k]))
+		if cur, ok := accessAnn[k]; ok {
+			if both := intersectRanges(r, capability.SplitRanges(cur)); len(both) > 0 {
+				r = both
+			} else if !t.disjointRanges(p, ref, "Ingress", o, k, r, capability.SplitRanges(cur)) {
+				return
+			}
+		}
+		if accessAnn == nil {
+			accessAnn = map[string]string{}
+		}
+		accessAnn[k] = strings.Join(r, ",")
 	}
 	if exp != was {
 		source = "your decision, " + t.tgt.Name + " can't narrow who connects as the source did"
@@ -158,8 +184,22 @@ func (t *translator) ingress(p *Patch, ref string, o *unstructured.Unstructured)
 	}
 	backendAnn, httpsSvc := t.ingressBackend(o, s)
 	var dropped []string
+	// failing closed, on a known source only its own cloud's keys did anything, so every other cloud's Ingress key goes, the target's own included, and each is said as ignored
+	// the target then gets only the keys written below from what the source's own controller did, invoking SourceIgnoredIngressKeys, its defined in pkg/capability/lbkeys.go
+	ignored := t.m.SourceIgnoredIngressKeys(ann, t.from)
+	if len(ignored) > 0 {
+		what, them := "another cloud's Ingress annotation", "it"
+		if len(ignored) > 1 {
+			what, them = "other clouds' Ingress annotations", "them"
+		}
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s: %s (%s), which %s's own Ingress controllers ignored, so %s did nothing there and SetDrift didn't carry %s to %s", ref, what, strings.Join(ignored, ", "), t.sourceName(), them, them, t.tgt.Name))
+	}
 	// going through its annotations, sorted
-	for _, k := range slices.Sorted(maps.Keys(ann)) {
+	for _, k := range slices.Sorted(maps.Keys(kept)) {
+		if slices.Contains(ignored, k) {
+			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
+			continue
+		}
 		// checking if its the class annotation or another platform's, if so its removed
 		if k == "kubernetes.io/ingress.class" || t.foreign(t.m.IngressAnnotationOwners(k)) {
 			p.Ops = append(p.Ops, Op{Op: "remove", Path: "/metadata/annotations/" + escape(k)})
@@ -265,7 +305,7 @@ func (t *translator) classlessPublic() bool {
 // a source controller may still serve it by a setting the export can't show, like the AWS Load Balancer Controller's --ingress-class flag left empty, so its intent may be internal
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/ingress/group_loader.go#L265
 func (t *translator) classlessExposure(ref string, o *unstructured.Unstructured) string {
-	what := fmt.Sprintf("%s names no class, and no controller the export shows serves it on %s, though one may by a setting the export can't show. %s serves an Ingress with no class as external. Choose internal or external for it on %s. An internal Ingress must never become public by a guess", ref, t.fromName(), t.tgt.Name, t.tgt.Name)
+	what := fmt.Sprintf("%s names no class, and no controller the export shows serves it on %s, though one may by a setting the export can't show. %s serves an Ingress with no class as external. Choose internal or external for it on %s. An internal Ingress must never become public by a guess", ref, t.sourceName(), t.tgt.Name, t.tgt.Name)
 	return t.decide(Decision{Feature: "ingress-exposure/" + qualified(o), What: what, Options: []string{Internal, External}, Basis: Fingerprint(o.Object)})
 }
 

@@ -124,6 +124,9 @@ func answer(t *testing.T, cluster string, choose map[string]string) bool {
 // leave-out answers a class named like one the target comes with, and only the asks in knownBuiltinAsks may come up, any other fails the trip
 var personChoices = map[string]string{translate.LoadBalancerClassFeature: "auto-mode", "zone-redundancy/": translate.SingleZone, "builtin-class/": translate.LeaveOut}
 
+// publicChoices are what the trip back answers for a load balancer the source had public that an export with no platform can't prove public, as a person would
+var publicChoices = map[string]string{"exposure/": translate.External, translate.ExposureOverrideFeature: translate.AcceptPublic}
+
 // knownBuiltinAsks are the classes named like a target's own that each trip is known to ask about, by trip and leg, then feature, with the exact difference it names, any other trip asking fails
 // premium-rwo comes back to GKE with the WaitForFirstConsumer the away translation wrote, and GKE's docs don't say premium-rwo's binding mode, so its asked, not assumed,
 // storage/gke-builtin-class-fields in test/e2e/groundtruth reads it on the fixture. Through AKS it comes back as Premium SSD v2 instead, which AKS's table reads as general SSD, not premium
@@ -316,6 +319,11 @@ func cliRoundTrip(t *testing.T, set, away string) []string {
 	awayStart := builtObjects(t, awayCluster, awayCluster)
 	// translating it back with the source's target profile
 	translated(t, set+"-to-"+away+" back", awayRoot, awayCluster, "--target-profile", profile)
+	// an export of the away side whose manifests name more than one cloud says no platform, so nothing proves a load balancer public and its written internal by default, a profile never makes it public
+	// the person answers public for the ones the source had public, as only a person's answer can, and translates again
+	if answer(t, awayCluster, publicChoices) {
+		translated(t, set+"-to-"+away+" back", awayRoot, awayCluster, "--target-profile", profile)
+	}
 	back := builtObjects(t, awayCluster, translationOf(t, awayCluster))
 	out = append(out, unsaid(t, awayStart, back, translationOf(t, awayCluster), platform.Distribution(prof.Target.Platform), m)...)
 	out = append(out, stated(prof, start, back)...)

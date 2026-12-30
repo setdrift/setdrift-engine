@@ -453,14 +453,70 @@ func typedInternal(lb *LoadBalancer, ann map[string]string) bool {
 	return t != nil && t.Default == "internal"
 }
 
+// IdleSource is a load balancer a Service may have had on a platform, for its idle timeout
+type IdleSource struct {
+	Platform *Platform
+	IdleController
+}
+
+// IdleControllers takes a Service's class and annotations on platform from, and gives back the load balancers it may have had there, by the same class, type and class mutator reading as its exposure
+// more than one means the export can't tell which built it, none that SetDrift doesn't know the controller
+// with no source platform only a class or type that positively names one counts
+func (m *Map) IdleControllers(cls string, ann map[string]string, from platform.Distribution, comps Components) []IdleSource {
+	src := m.For(from)
+	var out []IdleSource
+	for i := range m.Platforms {
+		pl := &m.Platforms[i]
+		lb := &pl.Translate.LoadBalancer
+		if (src != nil && pl.Distribution != src.Distribution) || lb.IdleTimeout == nil {
+			continue
+		}
+		typ := ""
+		if lb.Types != nil {
+			typ = ann[lb.Types.Annotation]
+		}
+		// checking if no controller names the type, if so the platform's own provider takes it as it takes none, as EKS's builds a Classic Load Balancer
+		if !slices.ContainsFunc(lb.IdleTimeout.Controllers, func(c IdleController) bool { return slices.Contains(c.Types, typ) }) {
+			typ = ""
+		}
+		// classes are the ones a mutator's webhook may have given a Service naming none
+		var classes []string
+		if src != nil && cls == "" {
+			for _, mu := range lb.Mutators {
+				if !comps.Known || slices.Contains(comps.Names, mu.Component) {
+					classes = append(classes, mu.Class)
+				}
+			}
+		}
+		for _, c := range lb.IdleTimeout.Controllers {
+			var serves bool
+			switch {
+			case cls != "":
+				serves = slices.Contains(c.Classes, cls)
+			case src == nil:
+				serves = typ != "" && slices.Contains(c.Types, typ)
+			default:
+				serves = slices.Contains(c.Types, typ) || slices.ContainsFunc(classes, func(cl string) bool { return slices.Contains(c.Classes, cl) })
+			}
+			if serves {
+				out = append(out, IdleSource{Platform: pl, IdleController: c})
+			}
+		}
+	}
+	return out
+}
+
 // noClassExposure reads the exposure of a Service naming no class on source src, nil when theres no platform to go by, by the source's own keys and its default, and gives back the exposure, what it went by and, for a decision, why
-// on a known source only its own controller's keys count, another cloud's key, internal or external, is one the source ignored, ForeignExposureKeys names them
+// on a known source only its own controller's keys count, another cloud's key, internal or external, is one the source ignored, so it built the load balancer without it
+// making it private on the target would break the clients that reached it, so the source's behavior is kept, ForeignExposureKeys names the keys left out
 // with no platform to go by every cloud's keys count, an internal one from any cloud is the safe reading
+// https://github.com/kubernetes/cloud-provider-gcp/blob/v37.3.18/providers/gce/gce_annotations.go#L115-L139
+// https://github.com/kubernetes-sigs/cloud-provider-azure/blob/v1.37.7/pkg/provider/azure_loadbalancer.go#L4326-L4332
 func (m *Map) noClassExposure(ann map[string]string, src *Platform) (exposure, source, why string) {
 	var hs []keyHit
 	for i := range m.Platforms {
 		pl := &m.Platforms[i]
-		// checking if the platform is another cloud's on a known source, if so its keys are skipped, the source's controller never reads them, so they prove nothing either way
+		// checking if the platform is another cloud's on a known source, if so its keys are skipped, the source's controller never reads them
 		if src != nil && pl.Distribution != src.Distribution {
 			continue
 		}
@@ -527,7 +583,8 @@ func unknownSource(what string) string {
 
 // classExposure reads the exposure of a Service naming class cls on source src, nil when theres no platform to go by, by that class's controller alone, and gives back the exposure, what it went by and, for a decision, why
 // a class with keys in ClassKeys, like EKS's, reads those keys and no others, falling back to the class's default, any other known class takes its default and ignores annotations, and a class SetDrift doesn't know is a decision
-// an external reading counts only when the class is the source's own, another cloud's controller never builds the source's load balancer, and with no source no class is positively its own, an internal reading counts from any cloud, its the safe side
+// an external reading counts only when the class is the source's own, another cloud's controller never builds the source's load balancer, and with no source no class is positively its own
+// an internal reading of another cloud's class counts, nothing on the source built a load balancer for that class, so theres no public one to keep and the safe side stands
 func (m *Map) classExposure(cls string, ann map[string]string, src *Platform) (string, string, string) {
 	for i := range m.Platforms {
 		pl := &m.Platforms[i]
