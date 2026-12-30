@@ -414,5 +414,40 @@ func TestTypeControllerNotRunning(t *testing.T) {
 	}
 }
 
+// check that a written Service naming no class reads internal on EKS only when every controller that may serve it builds it internal, the legacy provider reading only aws-load-balancer-internal
+func TestWrittenExposureEKS(t *testing.T) {
+	t.Parallel()
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const scheme, legacy = "service.beta.kubernetes.io/aws-load-balancer-scheme", "service.beta.kubernetes.io/aws-load-balancer-internal"
+	cases := []struct {
+		name string
+		cls  string
+		ann  map[string]string
+		want string
+	}{
+		{"the scheme alone, public on the legacy provider", "", map[string]string{scheme: "internal"}, ""},
+		{"both keys", "", map[string]string{scheme: "internal", legacy: "true"}, "internal"},
+		{"public everywhere", "", map[string]string{scheme: "internet-facing"}, "external"},
+		{"type nlb with the legacy key false", "", map[string]string{lbcType: "nlb", scheme: "internal", legacy: "false"}, ""},
+		{"type external, the controller's", "", map[string]string{lbcType: "external"}, "internal"},
+		{"Auto Mode's class", "eks.amazonaws.com/nlb", map[string]string{scheme: "internal"}, "internal"},
+		{"a class SetDrift doesn't know", "acme.com/public-lb", nil, ""},
+	}
+	for _, c := range cases {
+		if got, by := m.WrittenExposure(c.cls, c.ann, platform.EKS); got != c.want {
+			t.Errorf("%s: %q (%s), want %q", c.name, got, by, c.want)
+		}
+	}
+	if got := m.GatewayExposure("gke-l7-rilb", platform.GKE); got != "internal" {
+		t.Errorf("gke-l7-rilb: %q", got)
+	}
+	if got := m.GatewayExposure("gke-l7-rilb", platform.EKS); got != "" {
+		t.Errorf("gke-l7-rilb on EKS: %q", got)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

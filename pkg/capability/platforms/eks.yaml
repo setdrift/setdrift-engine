@@ -227,6 +227,9 @@ translate:
     mutators:
       - {component: aws-load-balancer-controller, what: the AWS Load Balancer Controller, class: service.k8s.aws/nlb}
       - {component: eks-auto-mode-load-balancing, what: EKS Auto Mode, class: eks.amazonaws.com/nlb}
+    # the legacy cloud provider, which builds a Service no controller takes, reads only the legacy internal key, never the scheme, so a Service naming no class needs it to stay internal there
+    # https://github.com/kubernetes/cloud-provider-aws/blob/24d4e22227af/pkg/providers/v1/aws.go#L2473-L2480
+    providerKeys: [service.beta.kubernetes.io/aws-load-balancer-internal]
     # the load balancer annotations, and those known to leave the exposure alone, read 2026-12-29
     # https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/service/annotations/
     family: [service.beta.kubernetes.io/aws-load-balancer-]

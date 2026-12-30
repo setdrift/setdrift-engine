@@ -60,6 +60,86 @@ func (m *Map) ServiceExposure(cls string, ann map[string]string, from platform.D
 	return x, by
 }
 
+// WrittenExposure reads a load balancer Service's exposure as platform d builds it, by every controller there that may serve it, with d's components not known
+// a class goes to its controller alone, a Service naming none may get a class from any of d's class mutators or be built by d's own cloud provider, so its empty when any two of them may build it otherwise, or one can't be read
+// the legacy AWS provider reads only aws-load-balancer-internal, so a Service saying internal only by the scheme comes out public there
+func (m *Map) WrittenExposure(cls string, ann map[string]string, d platform.Distribution) (exposure, source string) {
+	pl := m.For(d)
+	if pl == nil {
+		return "", "no platform to go by"
+	}
+	if cls != "" {
+		// invoking classExposure, its defined below
+		x, by, why := m.classExposure(cls, ann, pl)
+		if why != "" {
+			by += ". " + why
+		}
+		return x, by
+	}
+	lb := &pl.Translate.LoadBalancer
+	var xs, bys []string
+	// going through the class mutators, each may give the Service its class when its created
+	for _, mu := range lb.Mutators {
+		x, by, _ := m.classExposure(mu.Class, ann, pl)
+		xs, bys = append(xs, x), append(bys, mu.What+", which may give it "+mu.Class+", builds it by "+by)
+	}
+	// invoking providerExposure for the platform's own cloud provider, its defined below
+	x, by := m.providerExposure(ann, pl)
+	xs, bys = append(xs, x), append(bys, by)
+	for _, x := range xs {
+		if x == "" || x != xs[0] {
+			return "", strings.Join(bys, "; ")
+		}
+	}
+	return xs[0], strings.Join(bys, "; ")
+}
+
+// providerExposure reads the exposure a platform's own cloud provider builds for a Service naming no class, a type handing it to a controller read by that controller's class, else by the keys the provider reads, else its type's or the platform's default
+func (m *Map) providerExposure(ann map[string]string, pl *Platform) (string, string) {
+	lb := &pl.Translate.LoadBalancer
+	def, by := lb.Default, pl.Name+"'s cloud provider's default"
+	if t, v, ok := lb.TypeOf(ann); ok {
+		// a type the rules don't know is the provider's to build, as the legacy AWS provider builds every type but the controller's
+		switch {
+		case t == nil:
+		case t.Controller != "":
+			i := slices.IndexFunc(lb.Mutators, func(mu ClassMutator) bool { return mu.Component == t.Controller })
+			if i < 0 {
+				return "", lb.Types.Annotation + ": " + v + ", which " + t.Controller + " serves, by rules SetDrift doesn't have"
+			}
+			x, cby, _ := m.classExposure(lb.Mutators[i].Class, ann, pl)
+			return x, lb.Types.Annotation + ": " + v + ", which " + t.Controller + " serves, by " + cby
+		}
+		if t != nil {
+			def, by = t.Default, "the default of "+pl.Name+"'s "+lb.Types.Annotation+": "+v
+		}
+	}
+	keys := lb.ExposureKeys()
+	if len(lb.ProviderKeys) > 0 {
+		keys = slices.DeleteFunc(keys, func(k ExposureKey) bool { return !slices.Contains(lb.ProviderKeys, k.Annotation) })
+	}
+	if hs := hits(pl, keys, ann); len(hs) > 0 {
+		x, why := agree(hs)
+		if why != "" {
+			return "", why
+		}
+		return x, went(hs) + ", which " + pl.Name + "'s cloud provider reads"
+	}
+	// checking if a public default would be taken with a family key the rules don't know, if so its never taken as safe
+	if k := lb.UnknownKey(ann); k != "" && def != "internal" {
+		return "", k + ", a load balancer annotation " + pl.Name + "'s cloud provider may read"
+	}
+	return def, by
+}
+
+// GatewayExposure reads the exposure a Gateway API class builds on platform d, internal or external, empty when SetDrift doesn't know the class there
+func (m *Map) GatewayExposure(cls string, d platform.Distribution) string {
+	if pl := m.For(d); pl != nil && pl.Translate.Gateway != nil {
+		return pl.Translate.Gateway.Classes[cls]
+	}
+	return ""
+}
+
 // keyHit is an exposure key a Service carries, with the platform it belongs to, its value and what the value reads
 type keyHit struct {
 	pl   *Platform

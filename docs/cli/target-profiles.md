@@ -52,7 +52,7 @@ The most specific answer wins, and nothing is guessed.
 
 A `target` value marked `required: true` stops the translation when a `map` or `objects` entry disagrees with it, naming both, instead of letting the more specific one win.
 
-No answer makes a Service or Ingress more public than the source without asking. After every patch, translate reads each one as the target builds it. When an `objects` set or an ingress class makes one public that wasn't, it's the `exposure-override` decision, with no default. An exposure value the target can't read, like a misspelled scheme, stops the translation. [Inputs that stop for a decision](commands/translate.md#inputs-that-stop-for-a-decision) has both.
+No answer makes a Service, Ingress or Gateway more public than the source without asking. After every patch, translate reads each one as the target builds it, by every controller there that may serve it. When an `objects` set or an ingress class makes one public that wasn't, or names a class that isn't the target's own, it's the `exposure-override` decision, with no default. An exposure value the target can't read, like a misspelled scheme, stops the translation. [Inputs that stop for a decision](commands/translate.md#inputs-that-stop-for-a-decision) has both.
 
 ## Modes
 

@@ -211,14 +211,26 @@ func legacyAWSBuilds(ann map[string]string, lbc bool) string {
 // https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/7dad58c169e1/webhooks/core/service_mutator.go
 // else the controller serves type external and nlb-ip itself and the legacy provider the rest, with the components unknown every one of these may be the one
 func eksBuilds(s lbService) string {
+	could := eksCould(s)
+	// checking if every controller that may serve it builds the same, if not the oracle can't tell
+	for _, c := range could {
+		if c != could[0] {
+			return builtNone
+		}
+	}
+	return could[0]
+}
+
+// eksCould is what each controller that may serve s on EKS builds, one for a class
+func eksCould(s lbService) []string {
 	switch s.class {
 	case "service.k8s.aws/nlb":
-		return lbcBuilds(s.ann, true)
+		return []string{lbcBuilds(s.ann, true)}
 	case "eks.amazonaws.com/nlb":
-		return autoModeBuilds(s.ann)
+		return []string{autoModeBuilds(s.ann)}
 	case "":
 	default:
-		return builtNone
+		return []string{builtNone}
 	}
 	lbc, auto := slices.Contains(s.comps.Names, lbcName), slices.Contains(s.comps.Names, autoModeName)
 	var could []string
@@ -232,13 +244,7 @@ func eksBuilds(s lbService) string {
 	if !auto {
 		could = append(could, legacyAWSBuilds(s.ann, lbc || !s.comps.Known))
 	}
-	// checking if every controller that may serve it builds the same, if not the oracle can't tell
-	for _, c := range could {
-		if c != could[0] {
-			return builtNone
-		}
-	}
-	return could[0]
+	return could
 }
 
 // aksBuilds is what AKS builds for s, nothing for a class, which cloud-provider-azure leaves alone, else internal only for azure-load-balancer-internal exactly true

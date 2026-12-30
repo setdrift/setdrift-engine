@@ -553,7 +553,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 		keyNotes = append(keyNotes, t.cloudKeys(&r.Patches[t.patchOf(o)], strings.TrimPrefix(o.GetKind()+" "+qualified(o), " "), o)...)
 	}
 	r.Notes = append(r.Notes, keyNotes...)
-	// invoking exposureOverrides last, once every patch is written, to read each Service and Ingress as the target gets it, its defined in exposureoverride.go
+	// invoking exposureOverrides last, once every patch is written, to read each Service, Ingress and Gateway as the target gets it, its defined in exposureoverride.go
 	t.exposureOverrides(objs)
 	if len(t.stops) > 0 {
 		return nil, fmt.Errorf("the target profile can't be applied as written:\n  - %s", strings.Join(t.stops, "\n  - "))
@@ -1692,10 +1692,8 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 	if exp == "" {
 		return
 	}
-	wantAnn := t.tgt.Translate.LoadBalancer.External
-	if exp == "internal" {
-		wantAnn = t.tgt.Translate.LoadBalancer.Internal
-	}
+	// invoking exposureAnnotations for what writes the exposure, its defined below
+	wantAnn := t.exposureAnnotations(exp, classAfter(p, cls))
 	// the target's own exposure keys the Service carries and the translation doesn't write go, so none of them can build another exposure than the one written
 	// like GKE's networking.gke.io/load-balancer-type: Internal on a Service the user chose external for, where external writes no key
 	for _, k := range t.tgt.Translate.LoadBalancer.ExposureKeys() {
@@ -1720,6 +1718,30 @@ func (t *translator) service(p *Patch, ref string, o *unstructured.Unstructured)
 		p.Why = append(p.Why, fmt.Sprintf("%s load balancer (%s), written explicitly for %s", exp, source, t.tgt.Name))
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s is an %s load balancer on %s; its address will be new, so point DNS and clients at it", ref, exp, t.tgt.Name))
 	}
+}
+
+// exposureAnnotations gives back the annotations that write exposure exp on the target, for a Service with class cls once patched
+// an internal one naming no class gets the internal value of each key the target's own cloud provider reads that the exposure doesn't write, so every controller that may serve it builds it internal
+// within EKS, the legacy provider reads only aws-load-balancer-internal, so a Service written with the scheme alone would come out public there
+func (t *translator) exposureAnnotations(exp, cls string) map[string]string {
+	lb := t.tgt.Translate.LoadBalancer
+	if exp != Internal {
+		return lb.External
+	}
+	out := maps.Clone(lb.Internal)
+	if out == nil {
+		out = map[string]string{}
+	}
+	if cls != "" {
+		return out
+	}
+	for _, k := range lb.ExposureKeys() {
+		if _, written := out[k.Annotation]; written || !slices.Contains(lb.ProviderKeys, k.Annotation) || len(k.InternalValues) == 0 {
+			continue
+		}
+		out[k.Annotation] = k.InternalValues[0]
+	}
+	return out
 }
 
 // matchClass takes a Service's patch, its class on the source, the exposure written and its annotations, and makes the class the target keeps build that exposure
