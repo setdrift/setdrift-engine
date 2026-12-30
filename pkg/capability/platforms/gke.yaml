@@ -228,6 +228,10 @@ translate:
       - networking.gke.io/load-balancer-subnet
       - kubernetes.io/ingress.allow-http
       - networking.gke.io/v1beta1.FrontendConfig
+      - networking.gke.io/managed-certificates
+      - ingress.gcp.kubernetes.io/pre-shared-cert
+      - kubernetes.io/ingress.global-static-ip-name
+      - kubernetes.io/ingress.regional-static-ip-name
   loadBalancer:
     annotation: networking.gke.io/load-balancer-type
     # GKE reads the first key set, this one before the older, Internal or internal as internal and any other value as external, so only those spellings and External match, as written
@@ -283,6 +287,11 @@ translate:
         externalClasses: [gce, gce-regional-external]
         flagged: {gce-regional-external: --enable-ingress-regional-external}
         classless: external
+        # every annotation ingress-gce reads begins so, one it doesn't list below may narrow who connects, so its asked about
+        # the certificates and static addresses only configure the load balancer
+        # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/ingress.go
+        family: [networking.gke.io/, ingress.gcp.kubernetes.io/, kubernetes.io/ingress.global-static-ip-name, kubernetes.io/ingress.regional-static-ip-name]
+        settings: [networking.gke.io/managed-certificates, ingress.gcp.kubernetes.io/pre-shared-cert, kubernetes.io/ingress.global-static-ip-name, kubernetes.io/ingress.regional-static-ip-name]
         # GKE runs ingress-gce only while the cluster's HttpLoadBalancing add-on is on, which users can turn off, the --cloud inventory reads it
         # https://cloud.google.com/kubernetes-engine/docs/how-to/load-balance-ingress read 2026-12-29
         addon: httpLoadBalancing

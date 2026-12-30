@@ -246,7 +246,8 @@ func (m *Map) AccessChangingKeysOf(ann map[string]string, d platform.Distributio
 		if !ingress {
 			return pl.Translate.LoadBalancer.InFamily(k)
 		}
-		return slices.ContainsFunc(pl.Translate.Ingress.Controllers, func(r IngressReader) bool { return r.Family != "" && strings.HasPrefix(k, r.Family) })
+		// a family another controller reads too, like nginx's, which application routing reads, isn't the target's own
+		return slices.Contains(m.IngressKeyOwners(k), d) && slices.ContainsFunc(pl.Translate.Ingress.Controllers, func(r IngressReader) bool { return r.InFamily(k) })
 	}
 	var out []string
 	for _, k := range slices.Sorted(maps.Keys(ann)) {

@@ -104,6 +104,8 @@ pending:
   - {name: "aks/translate/ingress/controllers/1", phase: "4"}
   - {name: "aks/translate/ingress/controllers/2", phase: "4"}
   - {name: "aks/translate/ingress/controllers/3", phase: "4"}
+# EKS Auto Mode's Ingress reader, named by its index once readers' families became lists, the case eks-alb-default runs the Load Balancer Controller, reader 0, alone
+  - {name: "eks/translate/ingress/controllers/1", phase: "4"}
   - {name: "aks/translate/ingress/default", phase: "4"}
   - {name: "aks/translate/ingress/exposureAnnotation", phase: "4"}
   - {name: "aks/translate/ingress/external", phase: "4"}

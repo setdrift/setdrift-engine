@@ -418,5 +418,23 @@ func TestSettingsMapEffects(t *testing.T) {
 	}
 }
 
+// check that an Application Gateway Ingress Controller annotation SetDrift doesn't list, moved off AKS, is asked about as one that may narrow who connects and never carried, as r7 found override-frontend-port, hostname-extension and rule-priority carried
+func TestAGICUnknownKeysAsked(t *testing.T) {
+	m := load(t)
+	for _, k := range []string{"appgw.ingress.kubernetes.io/override-frontend-port", "appgw.ingress.kubernetes.io/hostname-extension", "appgw.ingress.kubernetes.io/rule-priority"} {
+		o := u(t, "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: web\n  namespace: shop\n  annotations: {kubernetes.io/ingress.class: azure/application-gateway, \""+k+"\": \"8080\"}\nspec: {rules: [{http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: web, port: {number: 80}}}}]}}]}")
+		r, err := Translate([]*unstructured.Unstructured{o}, platform.AKS, platform.EKS, m, append(slices.Clone(autoMode), Decision{Feature: "ingress-class/azure/application-gateway", Choose: Internal}), Source{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(r.Decisions, func(d Decision) bool { return d.Feature == "ingress-access/shop/web" && strings.Contains(d.What, k) }) {
+			t.Errorf("%s: not asked about: %+v", k, r.Decisions)
+		}
+		if _, written, removed := annotationOp(patchFor(r, "Ingress", "web"), k); written || !removed {
+			t.Errorf("%s: carried", k)
+		}
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

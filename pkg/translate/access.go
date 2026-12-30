@@ -718,7 +718,8 @@ func forwardService(r *capability.IngressReader, ann map[string]string, b backen
 	if b.portName != "use-annotation" {
 		return b.service, []string{b.service}, nil
 	}
-	key := r.Family + "actions." + b.service
+	// the actions key is in the controller's first family, alb.ingress.kubernetes.io/
+	key := r.Family[0] + "actions." + b.service
 	v, ok := ann[key]
 	var action struct {
 		Type          string `json:"type"`

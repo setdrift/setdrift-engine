@@ -62,5 +62,25 @@ func accessOf(pl *Platform) []AccessKey {
 	return out
 }
 
+// check that every Ingress controller of every platform has a family, so an annotation of it SetDrift doesn't list is asked about, never carried
+func TestEveryIngressControllerHasAFamily(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, pl := range m.Platforms {
+		for _, r := range pl.Translate.Ingress.Controllers {
+			n++
+			if len(r.Family) == 0 {
+				t.Errorf("%s: Ingress controller %q (%s) has no family", pl.Distribution, r.Controller, r.Reads)
+			}
+		}
+	}
+	if n < 6 {
+		t.Errorf("only %d controllers", n)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

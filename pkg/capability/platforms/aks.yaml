@@ -335,6 +335,10 @@ translate:
         annotations: [azure/application-gateway]
         classes: [azure-application-gateway]
         onlyClasses: true
+        # every annotation it reads begins so, one it doesn't list here or below may narrow who connects, so its asked about, like override-frontend-port or rule-priority
+        # https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/annotations/ingress_annotations.go
+        family: [appgw.ingress.kubernetes.io/]
+        exposureKeys: [appgw.ingress.kubernetes.io/use-private-ip]
         # who it lets in, a WAF policy on its paths, https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/annotations/ingress_annotations.go#L91-L94
         # https://github.com/Azure/application-gateway-kubernetes-ingress/blob/1.9.18/pkg/appgw/requestroutingrules.go#L347
         access:
@@ -356,9 +360,13 @@ translate:
         reads: app-routing
         annotations: [webapprouting.kubernetes.azure.com]
         classes: [webapprouting.kubernetes.azure.com]
+        # its NGINX reads the ingress-nginx annotations, whitelist-source-range and auth-url among them, SetDrift lists none, so each is asked about
+        # https://learn.microsoft.com/azure/aks/app-routing-nginx-configuration
+        family: [nginx.ingress.kubernetes.io/]
       - controller: approuting.kubernetes.azure.com/
         prefix: true
         reads: app-routing
+        family: [nginx.ingress.kubernetes.io/]
       # Application Gateway for Containers' ALB Controller, azure-alb-external makes a public frontend and azure-alb-internal a private one, reached only by private endpoints
       # an Ingress names either with the kubernetes.io/ingress.class annotation, https://learn.microsoft.com/azure/application-gateway/for-containers/private-ingress#frontend-types read 2026-12-29
       - controller: alb.networking.azure.io/
@@ -368,6 +376,9 @@ translate:
         classes: [azure-alb-external, azure-alb-internal]
         internalClasses: [azure-alb-internal]
         externalClasses: [azure-alb-external]
+        # its Ingress annotations, which pick the frontend and the ALB, SetDrift lists none, so each is asked about
+        # https://learn.microsoft.com/azure/application-gateway/for-containers/how-to-multiple-site-hosting-ingress-api
+        family: [alb.networking.azure.io/]
   snapshotDriver: disk.csi.azure.com
   # the Pod label Azure CNI reads to put default-deny ingress and egress ACLs on a Windows Pod's NIC, with no NetworkPolicy object, read with strconv.ParseBool
   # only CNS's SwiftV2 middleware reads it, attached only on nodes labeled for SwiftV2, and only its Windows build applies it, so Linux Pods stay open

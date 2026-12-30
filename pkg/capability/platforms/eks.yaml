@@ -532,7 +532,7 @@ translate:
           - {key: alb.ingress.kubernetes.io/conditions., prefix: true, rule: true, what: "routes only requests matching its conditions, which can be the client's source IP"}
         # every annotation it reads begins so, one it doesn't list here or above may narrow who connects, so its asked about
         # https://github.com/kubernetes-sigs/aws-load-balancer-controller/blob/v3.8.0/pkg/annotations/constants.go#L13-L85
-        family: alb.ingress.kubernetes.io/
+        family: [alb.ingress.kubernetes.io/]
         exposureKeys: [alb.ingress.kubernetes.io/scheme, alb.ingress.kubernetes.io/group.name]
         # the ones that only configure the load balancer, its targets and health checks, a key ending in . is a prefix
         settings:
