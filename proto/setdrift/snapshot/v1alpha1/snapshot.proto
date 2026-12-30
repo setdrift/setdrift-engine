@@ -114,6 +114,10 @@ enum UnreadReason {
   // couldn't read its group, as with an aggregated API like metrics.k8s.io
   // whose server is down
   UNREAD_REASON_API_UNAVAILABLE = 6;
+  // the list wasn't tried there: a type the cluster refused across
+  // namespaces is tried namespace by namespace only up to a limit, so
+  // whether it's allowed there is unknown, never a refusal
+  UNREAD_REASON_NOT_TRIED = 7;
 }
 
 // A type a capture listed.
@@ -419,6 +423,20 @@ message SecretReference {
   // a reference takes every key (envFrom, a volume without items), so keys
   // may not be all of them
   bool all_keys = 5;
+  // the controller that writes it, like cert-manager for a Certificate's
+  // secretName, empty for one a person makes; an ExternalSecret with
+  // creationPolicy Merge or None doesn't make its Secret, so it's not set
+  string filled_by = 6;
+  // the keys the controller in filled_by or merged_by writes, sorted; empty
+  // with either set when it writes every key it's given, like an
+  // ExternalSecret with dataFrom. A key in keys but not here is one a
+  // person supplies
+  repeated string filled_keys = 7;
+  // the controller that writes keys into it but doesn't make it, like an
+  // ExternalSecret with creationPolicy Merge: a person makes the Secret,
+  // with the keys in keys but not in filled_keys, and the controller adds
+  // the rest
+  string merged_by = 8;
 }
 
 // Profile describes the cluster as infrastructure, what recreating it on

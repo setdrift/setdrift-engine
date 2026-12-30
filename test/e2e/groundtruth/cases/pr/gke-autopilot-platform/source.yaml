@@ -1,0 +1,16 @@
+# the manifest case pr/gke-autopilot-platform applies on the source, in its own namespace
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop
+spec:
+  type: LoadBalancer
+  selector:
+    app: shop
+  ports:
+    - port: 80
+      targetPort: 8080
+      protocol: TCP
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

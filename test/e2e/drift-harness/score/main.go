@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"setdrift.io/setdrift-engine/pkg/diff"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	"setdrift.io/setdrift-engine/pkg/snapshot"
 )
 
@@ -64,7 +65,7 @@ func main() {
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "score:", err)
+		fmt.Fprintln(os.Stderr, "score:", redact.Scrub(err))
 		os.Exit(1)
 	}
 }

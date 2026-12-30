@@ -25,6 +25,7 @@ import (
 	"setdrift.io/setdrift-engine/pkg/gcpinventory"
 	"setdrift.io/setdrift-engine/pkg/inventory"
 	"setdrift.io/setdrift-engine/pkg/platform"
+	"setdrift.io/setdrift-engine/pkg/redact"
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
@@ -180,7 +181,7 @@ func findAKS(ctx context.Context, arm azureinventory.ARM, cl cloudCluster, nodeG
 		// checking if Azure named the cluster, and whether it agrees with the flags
 		switch {
 		case err != nil:
-			hint = ", " + err.Error()
+			hint = ", " + redact.Scrub(err)
 		case cl.resourceGroup != "" && !strings.EqualFold(cl.resourceGroup, found.ResourceGroup), cl.name != "" && !strings.EqualFold(cl.name, found.Name):
 			return cl, fmt.Errorf("--cloud: the nodes are in resource group %s, which AKS cluster %s in resource group %s keeps, not the cluster --cloud-cluster and --cloud-resource-group name",
 				nodeGroup, found.Name, found.ResourceGroup)

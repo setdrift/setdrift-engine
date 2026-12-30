@@ -123,7 +123,7 @@ shown, but not counted as a difference.
 To compare two namespaces of one cluster, give the same context twice
 with --map-namespace: setdrift diff prod prod --map-namespace shop=shop-prod.`,
 		Example: `  setdrift diff staging prod
-  setdrift diff setdrift-export/snapshots/2026-11-16T090000Z-prod.pb prod   # what changed since
+  setdrift diff setdrift-export/snapshots/2026-11-16T090000Z-prod-000-7c1a.pb prod   # what changed since
   setdrift diff staging prod -n shop --map-namespace shop-staging=shop
   setdrift diff prod prod --map-namespace shop=shop-canary   # two namespaces of one cluster
   setdrift diff staging prod --format json > diff.json

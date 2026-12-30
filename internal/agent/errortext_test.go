@@ -81,14 +81,15 @@ func TestHeaderCredentialNotLogged(t *testing.T) {
 	if strings.Contains(logs.String(), fakeAWSKey) {
 		t.Fatalf("the credential was logged:\n%s", logs.String())
 	}
-	if n := strings.Count(logs.String(), "malformed MIME header: missing colon: (what the server sent, left out)"); n != 2 {
+	if n := strings.Count(logs.String(), "transport connection broken: error (textproto.ProtocolError)"); n != 2 {
 		t.Fatalf("want both warnings with the header line cut, got %d:\n%s", n, logs.String())
 	}
 }
 
-// check that a credential in an error with no server quote is still left out by the detector
+// check that a credential in an error with no server quote is still left out, by redact.Message on the words Scrub keeps, or the detector after
 func TestErrorTextDetector(t *testing.T) {
-	if got := errorText(errors.New("ingest answered: key " + fakeAWSKey + " is not allowed")); strings.Contains(got, fakeAWSKey) || !strings.Contains(got, "looked like it held a credential") {
+	if got := errorText(errors.New("ingest answered: key " + fakeAWSKey + " is not allowed")); strings.Contains(got, fakeAWSKey) ||
+		!(strings.Contains(got, "SETDRIFT_REDACTED") || strings.Contains(got, "looked like it held a credential")) {
 		t.Fatalf("errorText kept the credential: %q", got)
 	}
 }
@@ -106,7 +107,7 @@ func TestSentNoteCredentialNotLogged(t *testing.T) {
 	if len(dest.got) == 0 {
 		t.Fatal("nothing was sent")
 	}
-	if strings.Contains(logs.String(), fakeAWSKey) || !strings.Contains(logs.String(), "(what the server sent, left out)") {
+	if strings.Contains(logs.String(), fakeAWSKey) || !strings.Contains(logs.String(), "error (textproto.ProtocolError)") {
 		t.Fatalf("want the note left out:\n%s", logs.String())
 	}
 }

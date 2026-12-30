@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"setdrift.io/setdrift-engine/internal/version"
+	"setdrift.io/setdrift-engine/pkg/redact"
 )
 
 // main hands off to run and exits with whatever status it gives back, run is defined below
@@ -33,7 +35,12 @@ func run() int {
 	go func() { <-ctx.Done(); stop() }()
 
 	// invoking newRootCmd to build the commands and execute to run the one that was typed, both defined below
-	err := execute(ctx, newRootCmd(), os.Args[1:])
+	// invoking exit to print the error, if any, and pick the status, its defined below
+	return exit(os.Stderr, execute(ctx, newRootCmd(), os.Args[1:]))
+}
+
+// exit takes where errors go and the command's error, prints the error and gives back the exit status
+func exit(w io.Writer, err error) int {
 	// checking if the command finished without an error, if so we exit with 0
 	if err == nil {
 		return 0
@@ -43,13 +50,19 @@ func run() int {
 	if errors.As(err, &ee) {
 		// checking if theres also a message to print before exiting with that status
 		if ee.err != nil {
-			fmt.Fprintln(os.Stderr, "error:", ee.err)
+			printError(w, ee.err)
 		}
 		return ee.code
 	}
 	// anything else is a terminal error, print it and exit with 1
-	fmt.Fprintln(os.Stderr, "error:", err)
+	printError(w, err)
 	return 1
+}
+
+// printError writes a terminal error to w, each error in it an API server, a webhook or the network gave in its class and structure, never its text
+// invoking redact.Scrub, its defined in pkg/redact/errtext.go, SetDrift's own wording around them is kept
+func printError(w io.Writer, err error) {
+	fmt.Fprintln(w, "error:", redact.Scrub(err))
 }
 
 // execute takes a context, the command tree and the command line, runs the command and gives back its error

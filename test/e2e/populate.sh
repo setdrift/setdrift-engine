@@ -154,6 +154,10 @@ apply_fixture "$here/fixtures/10-cluster.yaml"
 # waiting for the CRDs from 10-cluster.yaml before the objects that use them
 e2e_wait_until 60 "the fixture CRDs established" crds_established widgets.example.com buckets.s3.services.k8s.aws
 apply_fixture "$here/fixtures/20-apps.yaml"
+# on an EKS fixture run, waiting for the run's claims to be bound, so their volumes are made and the cleanup's volume delete and sweep run on them
+if [[ $platform == eks && -n ${E2E_FIXTURE_RUN:-} ]]; then
+  e2e_wait_until 600 "the claims of run $E2E_FIXTURE_RUN bound" e2e_claims_bound "$context" "$(e2e_ns sd-apps)" scratch data-db-0
+fi
 # checking if the platform has its own objects, kind has none
 # on EKS the NLB's class is the one the cluster serves, see e2e_eks_nlb_class in e2e-lib.sh, so the cloud builds it and a fixture run's sweep has a load balancer to find
 if [[ $platform == eks ]]; then

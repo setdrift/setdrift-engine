@@ -22,7 +22,7 @@ setdrift diff A B [flags]
 | Argument | Read as | Example |
 |---|---|---|
 | `context:NAME` | Always the kubeconfig context `NAME`, read live, `context:arn:aws:eks:...` too | `setdrift diff context:east context:west` |
-| A path, one with `/` or `\`, or ending in `.pb`, `.json`, `.yaml` or `.yml` | Always that file or directory, and an error if it does not exist | `setdrift diff ./snapshots/2026-11-16T090000Z-prod.pb context:prod` |
+| A path, one with `/` or `\`, or ending in `.pb`, `.json`, `.yaml` or `.yml` | Always that file or directory, and an error if it does not exist | `setdrift diff ./snapshots/2026-11-16T090000Z-prod-000-7c1a.pb context:prod` |
 | A bare name that is a file or directory here | That file or directory | `setdrift diff prod-export staging-export` |
 | A bare name that is a kubeconfig context | The context, read live | `setdrift diff east west` |
 | A bare name that is **both** | An error that says to write `./prod` for the directory or `context:prod` for the cluster | `setdrift diff ./prod context:prod` |
@@ -230,7 +230,7 @@ Only in west (1):
 What changed in a cluster since an earlier export, and who changed it.
 
 ```sh
-setdrift diff setdrift-export/snapshots/2026-11-16T090000Z-prod.pb prod
+setdrift diff setdrift-export/snapshots/2026-11-16T090000Z-prod-000-7c1a.pb prod
 ```
 
 One namespace, named differently on each side.
@@ -272,7 +272,7 @@ setdrift diff eks-prod gke-prod --translation-dir ./prod-export/clusters/prod/tr
 The same once the EKS cluster is gone, from the snapshot the export took.
 
 ```sh
-setdrift diff ./prod-export/snapshots/2026-11-25T010605Z-prod.pb gke-prod --translation-dir ./prod-export/clusters/prod/translations/te2g
+setdrift diff ./prod-export/snapshots/2026-11-25T010605Z-prod-417-b03e.pb gke-prod --translation-dir ./prod-export/clusters/prod/translations/te2g
 ```
 
 ## Flags

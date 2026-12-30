@@ -41,7 +41,7 @@ They are in no kustomization.yaml: applying them would overwrite the real values
 
 To recreate this cluster elsewhere, follow prod-export/clusters/kind-prod/RESTORE.md: 1 resource to supply secret values for, 1 volume to bring over.
 Overview: prod-export/clusters/kind-prod/README.md (3 redactions, 22 findings; every finding is in the snapshot).
-Snapshot: prod-export/snapshots/2026-12-23T074045Z-kind-prod.pb, prod-export/snapshots/2026-12-23T074045Z-kind-prod.json
+Snapshot: prod-export/snapshots/2026-12-23T074045Z-kind-prod-218-9c41.pb, prod-export/snapshots/2026-12-23T074045Z-kind-prod-218-9c41.json
 ```
 
 | Line | What it tells you |
@@ -192,7 +192,7 @@ Differ (1):
 `diff` also compares a cluster with its own earlier snapshot, to show what changed since. This run is against the export's snapshot, after the two changes from the verify section.
 
 ```sh
-setdrift diff ./prod-export/snapshots/2026-12-23T074045Z-kind-prod.pb kind-prod
+setdrift diff ./prod-export/snapshots/2026-12-23T074045Z-kind-prod-218-9c41.pb kind-prod
 ```
 
 ```

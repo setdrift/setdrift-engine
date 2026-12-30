@@ -1,0 +1,10 @@
+# the manifest case lb/gke-backendconfig-kind applies on the source, in its own namespace
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: shop
+spec:
+  timeoutSec: 40
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0
