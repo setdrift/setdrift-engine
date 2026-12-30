@@ -252,6 +252,8 @@ type StorageTier struct {
 	// NonZonal is the class written instead when the target profile names no zones, for a class whose disks attach only to VMs in a zone, nil when any VM takes them
 	// its performance is the disk size's, so none carries
 	NonZonal *StorageClass `json:"nonZonal,omitempty"`
+	// TypeUnknown means the disk type a class of this entry provisions is picked when it's made, like GKE's dynamic by the node's machine, so what a source disk of it had isn't known, and a move from it asks
+	TypeUnknown bool `json:"typeUnknown,omitempty"`
 	// MayComeOutAs is a disk type the class may provision that takes no IOPS or throughput, like pd-balanced for GKE's dynamic class on a machine without Hyperdisk, empty when it always takes them
 	// a VolumeAttributesClass setting them on such a disk is refused, so its claim stays Pending
 	MayComeOutAs string `json:"mayComeOutAs,omitempty"`

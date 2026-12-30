@@ -147,8 +147,9 @@ translate:
       zoneRedundant: [multi-az-1]
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: gp3}}
       encryption: encrypted
-      # gp3a's least IOPS is 1000, not gp3's 3000, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:89, 3307-3309, its baseline throughput isn't in the driver, so none is claimed
-      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 1000}
+      # gp3a's least IOPS is 1000, not gp3's 3000, aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:89, 3307-3309, and AWS gives "a minimum of 1,000 provisioned IOPS and 125 MiB/s provisioned throughput"
+      # https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html#gp3a-ebs-volume-type read 2026-12-29
+      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 1000, baseThroughput: 125}
     - tier: general-ssd
       provisioners: [ebs.csi.eks.amazonaws.com, kubernetes.io/aws-ebs]
       parameter: type

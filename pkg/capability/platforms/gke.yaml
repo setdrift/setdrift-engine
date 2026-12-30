@@ -117,7 +117,7 @@ translate:
     - tier: general-ssd
       provisioners: [pd.csi.storage.gke.io, kubernetes.io/gce-pd]
       parameter: type
-      values: [pd-balanced, hyperdisk-balanced, hyperdisk-balanced-high-availability, dynamic]
+      values: [pd-balanced, hyperdisk-balanced]
       # a regional persistent disk keeps a copy in two zones, and so does Hyperdisk Balanced High Availability by its type
       zoneParameter: replication-type
       zoneValues: [none, regional-pd]
@@ -138,6 +138,31 @@ translate:
       # a regional persistent disk keeps a copy in two zones, which --mode source-floor writes for a source that kept its disks in several
       redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-balanced, replication-type: regional-pd}}
       shape: [hyperdisk-type, pd-type, use-allowed-disk-topology]
+    # Hyperdisk Balanced High Availability, read on the source only, takes 4 GiB to 64 TiB, MIN(500 x GiB, 100,000) IOPS, 2,000 at 4 GiB and 2,500 at 5 GiB, MAX(140, IOPS/256) to MIN(2,400, IOPS/4) MiB/s,
+    # and a class that sets none gets 6 x GiB + 3,000 IOPS, 100,000 at most, and MIN(2,400, 1.5 x GiB + 140) MiB/s above 6 GiB, https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced-ha read 2026-12-29
+    - tier: general-ssd
+      provisioners: [pd.csi.storage.gke.io, kubernetes.io/gce-pd]
+      parameter: type
+      values: [hyperdisk-balanced-high-availability]
+      zoneParameter: replication-type
+      zoneValues: [none, regional-pd]
+      zoneRedundant: [regional-pd, hyperdisk-balanced-high-availability]
+      class: {provisioner: pd.csi.storage.gke.io, parameters: {type: dynamic, hyperdisk-type: hyperdisk-balanced, pd-type: pd-balanced, use-allowed-disk-topology: "true"}}
+      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 100000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, maxIOPSPerGi: 500, baseIOPSByGi: true, maxThroughputPerIOPS: 0.25, minThroughputPerIOPS: 0.00390625, defaultIOPSPerGi: 6, defaultThroughputPerGi: 1.5, defaultAboveGi: 6, attributes: {iops: iops, throughput: throughput}}
+      minSizeGi: 4
+      shape: [hyperdisk-type, pd-type, use-allowed-disk-topology]
+    # a dynamic class, read on the source only, gives Hyperdisk Balanced or pd-balanced by the node's machine, and the snapshot doesn't say which, so what its disks had isn't known, typeUnknown
+    - tier: general-ssd
+      provisioners: [pd.csi.storage.gke.io, kubernetes.io/gce-pd]
+      parameter: type
+      values: [dynamic]
+      typeUnknown: true
+      zoneParameter: replication-type
+      zoneValues: [none, regional-pd]
+      zoneRedundant: [regional-pd, hyperdisk-balanced-high-availability]
+      class: {provisioner: pd.csi.storage.gke.io, parameters: {type: dynamic, hyperdisk-type: hyperdisk-balanced, pd-type: pd-balanced, use-allowed-disk-topology: "true"}}
+      performance: {iops: provisioned-iops-on-create, throughput: provisioned-throughput-on-create, throughputUnit: Mi, maxIOPS: 160000, maxThroughput: 2400, baseIOPS: 3000, baseThroughput: 140, maxIOPSPerGi: 500, baseIOPSByGi: true, maxThroughputPerIOPS: 0.25, minThroughputPerIOPS: 0.00390625, defaultIOPSPerGi: 6, defaultThroughputPerGi: 1.5, defaultAboveGi: 6, attributes: {iops: iops, throughput: throughput}}
+      shape: [hyperdisk-type, pd-type, use-allowed-disk-topology]
     - tier: premium-ssd
       provisioners: [pd.csi.storage.gke.io, kubernetes.io/gce-pd]
       parameter: type
@@ -151,15 +176,17 @@ translate:
       redundant: {provisioner: pd.csi.storage.gke.io, parameters: {type: pd-ssd, replication-type: regional-pd}}
     # Hyperdisk Extreme takes 64 GiB to 64 TiB, 2 to 1,200 IOPS a GiB, 128 to 350,000 in all, and gives 250 MiB/s a 1,000 IOPS, 5,000 at most, its throughput not set,
     # https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-extreme read 2026-12-29, so a claim under 64 GiB gets Hyperdisk Balanced
+    # a class that sets no IOPS gets MIN(350,000, 100 x GiB), same page
     - tier: extreme
       provisioners: [pd.csi.storage.gke.io]
       parameter: type
       values: [hyperdisk-extreme]
       class: {provisioner: pd.csi.storage.gke.io, parameters: {type: hyperdisk-extreme}}
-      performance: {iops: provisioned-iops-on-create, maxIOPS: 350000, maxIOPSPerGi: 1200, minIOPS: 128, minIOPSPerGi: 2, throughputByIOPS: [{upToIOPS: 350000, perIOPS: 0.25, max: 5000}], attributes: {iops: iops}}
+      performance: {iops: provisioned-iops-on-create, maxIOPS: 350000, maxIOPSPerGi: 1200, minIOPS: 128, minIOPSPerGi: 2, defaultIOPSPerGi: 100, throughputByIOPS: [{upToIOPS: 350000, perIOPS: 0.25, max: 5000}], attributes: {iops: iops}}
       minSizeGi: 64
       fallback: general-ssd
-    # pd-extreme's throughput isn't in the map, so none is read from its IOPS
+    # pd-extreme's throughput is 256 KB an I/O up to limits by the machine's vCPUs, and its IOPS when unset aren't given, so neither is known and a move from it asks
+    # https://docs.cloud.google.com/compute/docs/disks/extreme-persistent-disk read 2026-12-29
     - tier: extreme
       provisioners: [pd.csi.storage.gke.io]
       parameter: type

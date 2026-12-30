@@ -104,7 +104,7 @@ func TestModeZoneRedundancy(t *testing.T) {
 	if _, r := modeClass(t, zrs, platform.AKS, platform.EKS, ModeSourceFloor); decisionFor(r, "zone-redundancy/fast") == nil {
 		t.Errorf("to EKS: no decision")
 	}
-	if _, r := modeClass(t, zrs, platform.AKS, platform.EKS, ModeTargetDefaults); decisionFor(r, "zone-redundancy/fast") != nil || len(r.Lost) != 1 {
+	if _, r := modeClass(t, zrs, platform.AKS, platform.EKS, ModeTargetDefaults); decisionFor(r, "zone-redundancy/fast") != nil || !slices.ContainsFunc(r.Lost, func(l Lost) bool { return l.What == "StorageClass fast's zone redundancy" }) {
 		t.Errorf("target-defaults %+v %+v", r.Decisions, r.Lost)
 	}
 }

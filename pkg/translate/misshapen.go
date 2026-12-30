@@ -204,7 +204,7 @@ func (t *translator) builtinClass(cls string, names []string, cs []claim) bool {
 	}
 	src := t.m.For(owner)
 	// invoking tierOf to recognize the class's kind of storage, and targetTier for the target's class of it, theyre defined in translate.go
-	tier, _ := t.tierOf(b.Class.Provisioner, b.Class.Parameters)
+	tier, st := t.tierOf(b.Class.Provisioner, b.Class.Parameters)
 	tt := t.targetTier(tier)
 	if tt == nil {
 		return false
@@ -237,6 +237,17 @@ func (t *translator) builtinClass(cls string, names []string, cs []claim) bool {
 	for k, v := range tt.Class.Parameters {
 		params[k] = v
 	}
+	// invoking builtinPerf to carry the source class's IOPS and throughput and compare what each side gives at the claims' sizes, as a class in the export is, its defined below
+	why, out := t.builtinPerf(cls, st, tt, b.Class, &src.Translate, params)
+	if out {
+		for _, c := range cs {
+			t.leaveOutClaim(c, fmt.Sprintf("its StorageClass %s gives less on %s than the source's, or SetDrift can't say it doesn't, as decided", cls, t.tgt.Name))
+		}
+		// checking if ephemeral volumes name it, if so the class is still written, leaving them out would leave out their workloads
+		if !slices.ContainsFunc(cs, func(c claim) bool { return c.ephemeral }) {
+			return true
+		}
+	}
 	sc := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
 		"metadata":          map[string]any{"name": cls},
@@ -246,13 +257,39 @@ func (t *translator) builtinClass(cls string, names []string, cs []claim) bool {
 		"reclaimPolicy":     "Delete",
 	}}
 	t.r.Added = append(t.r.Added, sc)
+	shown := map[string]string{}
+	for k, v := range params {
+		shown[k] = fmt.Sprint(v)
+	}
 	t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s, so the translation adds a StorageClass %s for %s's class of that kind (%s, %s), and the claims bind. Leave it out if the cluster already has a class by that name",
-		claimed, known, cls, t.tgt.Name, prov, formatParams(tt.Class.Parameters)))
+		claimed, known, cls, t.tgt.Name, prov, formatParams(shown)))
+	if len(why) > 0 {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("StorageClass %s: %s", cls, strings.Join(why, "; ")))
+	}
 	// checking if the class has values to fill in, like EFS's file system ID, if so its said
 	if strings.Contains(fmt.Sprint(tt.Class.Parameters), "<") {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("StorageClass %s: fill in the values in angle brackets in the overlay's kustomization.yaml before applying", cls))
 	}
 	return true
+}
+
+// builtinPerf takes a built-in class claims name, its tier on the source and the target, its class, the source platform's map and the parameters the target class is written with,
+// and does what the class path does for a class in the export: carry sets the source class's IOPS and throughput, its own baseline where it sets none, and sizeFloor asks when the target gives less at a claim's size, or it can't say
+// under --mode target-defaults nothing carries, and what the target's default class may give less of is a Lost row
+// why gives the reasons, and out is true when leave-out was decided
+func (t *translator) builtinPerf(cls string, st, tt *capability.StorageTier, b capability.StorageClass, srcTr *capability.Translate, params map[string]any) (why []string, out bool) {
+	if st == nil {
+		return nil, false
+	}
+	ref := "StorageClass " + cls
+	var cut []string
+	// target-defaults carries nothing of the source's, so only sizeFloor's Lost row is left
+	if t.mode != ModeTargetDefaults {
+		iops, thr, _ := perfOf(st, b.Parameters)
+		why, cut = t.carry(ref, st, tt, b.Parameters, params, iops, thr, t.classClaims(t.claimGi[cls]), false, ownBaseline(st, gives(srcTr, st, b.Parameters, 0, false)))
+	}
+	why, out = t.sizeFloor(&Patch{Kind: "StorageClass", Name: cls}, ref, b, srcTr, st, tt, b.Parameters, params, why, cut)
+	return why, out
 }
 
 // minSizeClaims takes a class the translation writes for claims that name it, and when its smallest claim is under the target class's smallest size with no fallback, like Hyperdisk Balanced's 4 GiB,

@@ -147,7 +147,8 @@ translate:
       hostCacheOn: [ReadOnly, ReadWrite]
       # Ultra Disk takes 4 GiB to 64 TiB, 100 IOPS at least and 1,000 a GiB at most, 400,000 in all, and 0.25 MB/s a provisioned IOPS, 10,000 at most, so a claim under 4 GiB gets Premium SSD v2
       # https://learn.microsoft.com/azure/virtual-machines/disks-types#ultra-disks read 2026-12-29
-      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 400000, maxThroughput: 10000, maxIOPSPerGi: 1000, minIOPS: 100, maxThroughputPerIOPS: 0.25}
+      # a class that sets neither gets the driver's defaults, 500 IOPS and 100 MB/s, https://learn.microsoft.com/azure/aks/create-volume-azure-disk#storage-class-parameters-for-dynamic-pvs-with-azure-disks read 2026-12-29
+      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 400000, maxThroughput: 10000, baseIOPS: 500, baseThroughput: 100, maxIOPSPerGi: 1000, minIOPS: 100, maxThroughputPerIOPS: 0.25}
       minSizeGi: 4
       fallback: premium-ssd
     - tier: shared-file

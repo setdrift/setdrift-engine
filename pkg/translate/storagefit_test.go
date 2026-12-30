@@ -328,5 +328,124 @@ func TestOwnBaselineCarries(t *testing.T) {
 	}
 }
 
+// check that a source class whose IOPS or throughput the capability map doesn't know asks, and never passes: pd-extreme, whose throughput is 256 KB an I/O up to the VM's limits and whose unset IOPS isn't given,
+// and GKE's dynamic, whose type is picked by the node's machine, so neither its baseline nor Hyperdisk's is assumed. Under target-defaults it's a Lost row instead
+// https://docs.cloud.google.com/compute/docs/disks/extreme-persistent-disk read 2026-12-29
+func TestUnknownBaselineAsks(t *testing.T) {
+	pdx := "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-extreme}"
+	if _, r := fitCase(t, pdx, platform.GKE, platform.EKS, nil, "100Gi"); !askedWith(r, "storage-floor/fast", "where the source gives performance SetDrift doesn't know", "Check what the source's disks give in its cloud") {
+		t.Errorf("pd-extreme %+v", r.Decisions)
+	}
+	// its IOPS set and its throughput not known still asks, though the target sets both
+	if _, r := fitCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: pd-extreme, provisioned-iops-on-create: \"10000\"}", platform.GKE, platform.EKS, nil, "100Gi"); !askedWith(r, "storage-floor/fast", "where the source gives 10000 IOPS") {
+		t.Errorf("pd-extreme with IOPS %+v", r.Decisions)
+	}
+	dyn := "provisioner: pd.csi.storage.gke.io\nparameters: {type: dynamic}"
+	p, r := fitCase(t, dyn, platform.GKE, platform.EKS, nil, "100Gi")
+	if !askedWith(r, "storage-floor/fast", "where the source gives performance SetDrift doesn't know") || p["throughput"] != nil || strings.Contains(whys(r), "own") {
+		t.Errorf("dynamic %+v %+v %s", p, r.Decisions, whys(r))
+	}
+	_, r = modeClass(t, dyn, platform.GKE, platform.EKS, ModeTargetDefaults)
+	if decisionOf(r, "storage-floor/fast") != nil || len(r.Lost) != 1 || r.Lost[0].What != "StorageClass fast's disk performance" {
+		t.Errorf("dynamic target-defaults %+v %+v", r.Decisions, r.Lost)
+	}
+	// a source the target's default class holds at its claims' sizes has no Lost row, Standard SSD's 500 IOPS and 100 MB/s at 100 GiB on gp3's 3,000 and 125 MiB/s
+	// https://learn.microsoft.com/azure/virtual-machines/disks-scalability-targets#standard-ssd-managed-disks read 2026-12-29
+	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: StandardSSD_LRS}"), u(t, claimOf("fast", "100Gi"))}
+	if r, err := Translate(objs, platform.AKS, platform.EKS, load(t), nil, Source{Mode: ModeTargetDefaults}); err != nil || len(r.Lost) != 0 {
+		t.Errorf("Standard SSD target-defaults %v %+v", err, r.Lost)
+	}
+}
+
+// check that a class whose performance the target's default class may not give is never weakened without a word: under match it asks, under target-defaults it's a Lost row,
+// io2's 20,000 IOPS to pd-ssd, which sets its speed by size, and to Standard SSD, AKS's default
+func TestTargetDefaultsLosesPerformance(t *testing.T) {
+	io2 := "provisioner: ebs.csi.aws.com\nparameters: {type: io2, iops: \"20000\"}"
+	for _, to := range []platform.Distribution{platform.GKE, platform.AKS} {
+		objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\n"+io2), u(t, claimOf("fast", "100Gi"))}
+		r, err := Translate(objs, platform.EKS, to, load(t), nil, Source{Mode: ModeTargetDefaults})
+		if err != nil || decisionOf(r, "storage-floor/fast") != nil || len(r.Lost) != 1 || r.Lost[0].What != "StorageClass fast's disk performance" || !strings.Contains(r.Lost[0].Why, "where the source gives 20000 IOPS") {
+			t.Errorf("%s target-defaults %v %+v %+v", to, err, r.Decisions, r.Lost)
+		}
+		if r, err = Translate(objs, platform.EKS, to, load(t), nil, Source{}); err != nil || !askedWith(r, "storage-floor/fast", "where the source gives 20000 IOPS") {
+			t.Errorf("%s match %v %+v", to, err, r.Decisions)
+		}
+	}
+}
+
+// check that target-defaults writes the target's default class as it is, never raised to what the source gave, and lists what it may give less of:
+// a 1 TiB Premium SSD's 5,000 IOPS and 200 MB/s leave EKS's gp3 at its own 3,000 and 125 MiB/s, with a Lost row
+// https://learn.microsoft.com/azure/virtual-machines/disks-scalability-targets#premium-ssd-managed-disks-per-disk-limits read 2026-12-29
+func TestTargetDefaultsNoRaise(t *testing.T) {
+	objs := []*unstructured.Unstructured{u(t, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: disk.csi.azure.com\nparameters: {skuName: Premium_LRS}"), u(t, claimOf("fast", "1024Gi"))}
+	r, err := Translate(objs, platform.AKS, platform.EKS, load(t), nil, Source{Mode: ModeTargetDefaults})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := opAt(patchFor(r, "StorageClass", "fast"), "/parameters").Value.(map[string]any)
+	if p["iops"] != nil || p["throughput"] != nil || len(r.Lost) != 1 || !strings.Contains(r.Lost[0].Why, "where the source gives 5000 IOPS") {
+		t.Errorf("%+v %+v", p, r.Lost)
+	}
+}
+
+// check that the baselines AWS and Azure give for classes that set none are compared: gp3a's 125 MiB/s carries to Premium SSD v2 as 132 MB/s,
+// and Ultra Disk's driver default of 500 IOPS and 100 MB/s fits io2 at 500 IOPS
+// https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html#gp3a-ebs-volume-type, https://learn.microsoft.com/azure/aks/create-volume-azure-disk#storage-class-parameters-for-dynamic-pvs-with-azure-disks read 2026-12-29
+func TestKnownBaselines(t *testing.T) {
+	if p, r := fitCase(t, "provisioner: ebs.csi.aws.com\nparameters: {type: gp3a}", platform.EKS, platform.AKS, nil, "100Gi"); p["DiskMBpsReadWrite"] != "132" || decisionOf(r, "storage-floor/fast") != nil {
+		t.Errorf("gp3a %+v %+v", p, r.Decisions)
+	}
+	p, r := fitCase(t, "provisioner: disk.csi.azure.com\nparameters: {skuName: UltraSSD_LRS, cachingMode: None}", platform.AKS, platform.EKS, nil, "100Gi")
+	if p["iops"] != "500" || decisionOf(r, "storage-floor/fast") != nil || !strings.Contains(whys(r), "holding the source's 96 MiB/s") {
+		t.Errorf("Ultra %+v %+v %s", p, r.Decisions, whys(r))
+	}
+}
+
+// check that Hyperdisk Balanced High Availability is read by its own limits, 100,000 IOPS at most, not Hyperdisk Balanced's 160,000, and its default by size carries
+// https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced-ha read 2026-12-29
+func TestHyperdiskBalancedHA(t *testing.T) {
+	m := load(t)
+	_, st := m.TierOf("pd.csi.storage.gke.io", map[string]string{"type": "hyperdisk-balanced-high-availability"})
+	if st == nil || st.Performance.MaxIOPS != 100000 || st.MinSizeGi != 4 || st.TypeUnknown {
+		t.Fatalf("%+v", st)
+	}
+	if p, _ := fitCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: hyperdisk-balanced-high-availability}", platform.GKE, platform.EKS, nil, "100Gi"); p["iops"] != "3600" || p["throughput"] != "290" {
+		t.Errorf("%+v", p)
+	}
+}
+
+// check that a built-in class a claim names, written for the target, is compared as a class in the export is: gp3 to Premium SSD v2 carries its own 125 MiB/s as 132 MB/s,
+// to Premium SSD, with no zones, asks, and leave-out leaves the claims out with no class written, and target-defaults carries nothing
+func TestBuiltinPerf(t *testing.T) {
+	r := translateObjs(t, platform.EKS, platform.AKS, nil, Source{Profile: zonal(platform.AKS)}, claimOf("gp3", "100Gi"))
+	c := addedClass(r, "gp3")
+	if c == nil || c.Object["parameters"].(map[string]any)["DiskMBpsReadWrite"] != "132" || !strings.Contains(notes(r), "StorageClass gp3: the source class's own throughput 125 MiB/s becomes DiskMBpsReadWrite 132") {
+		t.Fatalf("%v %s", c, notes(r))
+	}
+	if r = translateObjs(t, platform.EKS, platform.AKS, nil, Source{}, claimOf("gp3", "100Gi")); !askedWith(r, "storage-floor/gp3", "where the source gives 3000 IOPS") {
+		t.Errorf("Premium SSD %+v", r.Decisions)
+	}
+	r = translateObjs(t, platform.EKS, platform.AKS, []Decision{{Feature: "storage-floor/gp3", Choose: LeaveOut}}, Source{}, claimOf("gp3", "100Gi"))
+	if c := patchFor(r, "PersistentVolumeClaim", "data"); c == nil || !c.Delete || addedClass(r, "gp3") != nil {
+		t.Errorf("left out %+v %+v", c, r.Added)
+	}
+	if r = translateObjs(t, platform.EKS, platform.AKS, nil, Source{Mode: ModeTargetDefaults}, claimOf("gp3", "100Gi")); decisionOf(r, "storage-floor/gp3") != nil {
+		t.Errorf("target-defaults %+v", r.Decisions)
+	}
+	// nor is gp3's own throughput written on GKE's default class, which takes one
+	r = translateObjs(t, platform.EKS, platform.GKE, nil, Source{Mode: ModeTargetDefaults}, claimOf("gp3", "100Gi"))
+	if c := addedClass(r, "gp3"); c == nil || c.Object["parameters"].(map[string]any)["provisioned-throughput-on-create"] != nil {
+		t.Errorf("target-defaults to GKE %v", c)
+	}
+}
+
+// check that the source's own baseline carry writes isn't said again when raise sets the values it holds, Hyperdisk Balanced's 140 MiB/s beside the 155 MiB/s its 10 GiB disk gives
+func TestRaiseDropsOwnLine(t *testing.T) {
+	p, r := fitCase(t, "provisioner: pd.csi.storage.gke.io\nparameters: {type: hyperdisk-balanced}", platform.GKE, platform.EKS, nil, "10Gi")
+	if p["throughput"] != "155" || strings.Contains(whys(r), "own throughput") || !strings.Contains(whys(r), "iops 3060 and throughput 155") {
+		t.Errorf("%+v %s", p, whys(r))
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -85,7 +85,7 @@ func TestEBSMultiAZ(t *testing.T) {
 	}
 }
 
-// check that gp3a, io2a and configurationType are read for the open-source driver only, the one whose source has them, and gp3a's least IOPS is its own
+// check that gp3a, io2a and configurationType are read for the open-source driver only, the one whose source has them, and gp3a's least IOPS is its own, with the 125 MiB/s AWS gives it
 // aws-ebs-csi-driver@v1.70.0 pkg/cloud/cloud.go:61-68 names gp3a and io2a, :89 and :3307-3309 give gp3a 1000 IOPS at least, gp3 3000, pkg/driver/controller.go:238-243 reads configurationType
 // EKS Auto Mode's ebs.csi.eks.amazonaws.com and the in-tree kubernetes.io/aws-ebs aren't that driver, so nothing is claimed for them
 func TestEBSOpenSourceOnly(t *testing.T) {
@@ -93,7 +93,7 @@ func TestEBSOpenSourceOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, st := m.TierOf("ebs.csi.aws.com", map[string]string{"type": "gp3a"}); st == nil || st.Performance == nil || st.Performance.BaseIOPS != 1000 || st.Performance.BaseThroughput != 0 {
+	if _, st := m.TierOf("ebs.csi.aws.com", map[string]string{"type": "gp3a"}); st == nil || st.Performance == nil || st.Performance.BaseIOPS != 1000 || st.Performance.BaseThroughput != 125 {
 		t.Errorf("gp3a: %+v", st)
 	}
 	if _, st := m.TierOf("ebs.csi.aws.com", map[string]string{"type": "gp3"}); st == nil || st.Performance.BaseIOPS != 3000 {

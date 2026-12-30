@@ -649,6 +649,9 @@ func isVAC(o *unstructured.Unstructured) bool {
 	return o.GetKind() == "VolumeAttributesClass" && o.GroupVersionKind().Group == "storage.k8s.io"
 }
 
+// ownPrefix begins the reason carry gives for the source class's own baseline, which raise takes out when it replaces the value
+const ownPrefix = "the source class's own"
+
 // vacSet is what a VolumeAttributesClass written for the target sets, iops and thr true for each it sets
 type vacSet struct{ iops, thr bool }
 
@@ -1239,14 +1242,12 @@ func (t *translator) storageClass(p *Patch, ref string, c map[string]any) {
 	if sp := t.m.For(t.from); sp != nil {
 		srcTr = &sp.Translate
 	}
-	own := t.mode != ModeTargetDefaults && !gives(srcTr, src, params, 0, false).sized
+	own := t.mode != ModeTargetDefaults && ownBaseline(src, gives(srcTr, src, params, 0, false))
 	carried, cut := t.carry(ref, src, tt, params, newParams, iops, thr, t.classClaims(t.claimGi[qualifiedName(p)]), false, own)
 	why = append(why, carried...)
 	// invoking sizeFloor for the choice a class that gives less than the source at its claims' sizes needs, like gp3's 3,000 IOPS on a small Premium SSD, or whose carried values its smallest claim can't take, its defined below
-	if t.mode != ModeTargetDefaults {
-		if why, stop = t.sizeFloor(p, ref, c, src, tt, params, newParams, why, cut); stop {
-			return
-		}
+	if why, stop = t.sizeFloor(p, ref, c, srcTr, src, tt, params, newParams, why, cut); stop {
+		return
 	}
 	// invoking hostCache and zoneSetting to say what the source's node cache and zone settings come to on the target, theyre defined below
 	why = append(why, t.hostCache(ref, src, params)...)
@@ -1388,6 +1389,12 @@ func (t *translator) defaultClassMark(p *Patch, ann map[string]any) {
 	}
 }
 
+// ownBaseline takes a source class's tier and what its disks give, and tells if its own baseline is what they had where it sets none, so carry writes it
+// a disk whose performance goes by its size is read at each claim by sizeFloor, and one whose type is picked when it's made, like GKE's dynamic, has no baseline of its own
+func ownBaseline(src *capability.StorageTier, s diskPerf) bool {
+	return !s.sized && !src.TypeUnknown
+}
+
 // zoneRedundancy takes a class whose source keeps its disks in several zones on a target that keeps each in one, and records what happens to its redundancy
 // target-defaults takes the target's one zone without asking, the others have the user choose
 func (t *translator) zoneRedundancy(p *Patch, ref string, c map[string]any, v string) {
@@ -1454,6 +1461,10 @@ func gives(tr *capability.Translate, tier *capability.StorageTier, params map[st
 	v, set := param(params, tier.Parameter)
 	if !set && tier.DriverDefault != "" {
 		v, set = tier.DriverDefault, true
+	}
+	// checking if the source's disk type is picked when it's made, like GKE's dynamic, if so the snapshot doesn't say what it had
+	if tier.TypeUnknown && !target {
+		return diskPerf{described: true}
 	}
 	if set {
 		if bs, found := tr.BySize(v); found {
@@ -1607,7 +1618,7 @@ func (t *translator) withAttributes(d diskPerf, vac string, gi int, target bool)
 // only two classes that both set their performance, neither going by size, aren't compared, unless the target's gives less at the claim's size than it sets, carry fits them and asks where it can't, and source-floor raises them
 // cut is what carry couldn't write of the source's values, at the class's smallest claim, each asked about as less
 // it's the below-source decision source-floor asks: below-source writes the class as it is and leaves the rest to set by hand, leave-out takes the class out, stop is true when it's left out
-func (t *translator) sizeFloor(p *Patch, ref string, c map[string]any, src, tt *capability.StorageTier, params map[string]string, newParams map[string]any, why, cut []string) ([]string, bool) {
+func (t *translator) sizeFloor(p *Patch, ref string, c any, srcTr *capability.Translate, src, tt *capability.StorageTier, params map[string]string, newParams map[string]any, why, cut []string) ([]string, bool) {
 	feature := "storage-floor/" + qualifiedName(p)
 	// checking if source-floor asked it already, storageFloor found no tier holding them
 	if slices.ContainsFunc(t.r.Decisions, func(d Decision) bool { return d.Feature == feature }) {
@@ -1619,10 +1630,6 @@ func (t *translator) sizeFloor(p *Patch, ref string, c map[string]any, src, tt *
 			return why, false
 		}
 	}
-	srcTr := &t.tgt.Translate
-	if sp := t.m.For(t.from); sp != nil {
-		srcTr = &sp.Translate
-	}
 	written := map[string]string{}
 	for k, v := range newParams {
 		written[k] = fmt.Sprint(v)
@@ -1633,9 +1640,14 @@ func (t *translator) sizeFloor(p *Patch, ref string, c map[string]any, src, tt *
 		claims = []claimAt{{}}
 	}
 	// invoking raise to set the target class's IOPS and throughput to what the source's disks give at its claims' sizes, where the target takes them, its defined below
-	why = t.raise(srcTr, src, tt, params, written, newParams, claims, why)
+	// target-defaults writes the target's default class as it is, so nothing's raised
+	if t.mode != ModeTargetDefaults {
+		why = t.raise(srcTr, src, tt, params, written, newParams, claims, why)
+	}
 	less, unknown := slices.Clone(cut), []string(nil)
 	var bursts []string
+	// bySize is true when a value isn't known for a disk whose performance goes by its size, or a claim whose size SetDrift can't read, which a claim's size answers
+	bySize := false
 	// checking if either side says nothing of its performance, a file share's, like Azure Files', EFS's or Filestore's, if so SetDrift can't say the target's share holds the source's, and it's asked
 	share := !gives(srcTr, src, params, 0, false).described || !gives(&t.tgt.Translate, tt, written, 0, true).described
 	if share {
@@ -1658,8 +1670,9 @@ func (t *translator) sizeFloor(p *Patch, ref string, c map[string]any, src, tt *
 			at += " with VolumeAttributesClass " + ca.vac
 		}
 		some := func(d diskPerf) bool { return d.iopsOK || d.thrOK }
-		// checking if neither goes by size, if so two classes that both set theirs are carry's, fitted and asked there, unless the target's gives less at this size than it sets
-		if !s.sized && !d.sized && !d.limited && ca.vac == "" && some(s) && some(d) {
+		// checking if neither goes by size, if so two classes that both set theirs are carry's, fitted and asked there, unless the target's gives less at this size than it sets,
+		// or the source's IOPS or throughput isn't known, which asks and never passes
+		if !s.sized && !d.sized && !d.limited && ca.vac == "" && s.iopsOK && s.thrOK && some(d) {
 			continue
 		}
 		short, gap := false, !some(s) || !some(d)
@@ -1668,9 +1681,9 @@ func (t *translator) sizeFloor(p *Patch, ref string, c map[string]any, src, tt *
 			sv, dv   int64
 		}{{s.iopsOK, d.iopsOK, int64(s.iops), int64(d.iops)}, {s.thrOK, d.thrOK, s.thr, d.thr}} {
 			switch {
-			// a source that sets its performance and doesn't set this one has none of it to keep, a source going by size whose table doesn't say isn't known
+			// a source whose value the map doesn't know, its class not setting it and its baseline not given, or its table not saying, isn't known, so it asks
 			case !m.sOK:
-				gap = gap || s.sized
+				gap = true
 			case !m.dOK:
 				gap = true
 			case m.dv < m.sv:
@@ -1681,10 +1694,20 @@ func (t *translator) sizeFloor(p *Patch, ref string, c map[string]any, src, tt *
 			less = append(less, fmt.Sprintf("%s it gives %s where the source gives %s", at, perfShown(d), perfShown(s)))
 		}
 		if gap && !short {
+			bySize = bySize || s.sized || d.sized || ca.gi == 0
 			unknown = append(unknown, fmt.Sprintf("%s it gives %s where the source gives %s", at, perfShown(d), perfShown(s)))
 		}
 	}
 	if len(less) == 0 && len(unknown) == 0 {
+		return why, false
+	}
+	// checking if the mode takes the target's defaults, if so nothing is asked, and what the source's disks had that the target's default class may not give is a Lost row, RESTORE.md's in bold
+	if t.mode == ModeTargetDefaults {
+		t.r.Lost = append(t.r.Lost, Lost{
+			What: shellmd.TextCell(ref) + "'s disk performance",
+			Why:  shellmd.TextCell(fmt.Sprintf("%s's default class, %s, may give less than the source's: %s", t.tgt.Name, tt.Class.Parameters[tt.Parameter], strings.Join(append(less, unknown...), "; "))),
+			ToDo: "Set the target class's IOPS and throughput to what the source's disks had, or translate with --mode match or source-floor, which carry them",
+		})
 		return why, false
 	}
 	class := fmt.Sprint(tt.Class.Parameters[tt.Parameter])
@@ -1698,8 +1721,12 @@ func (t *translator) sizeFloor(p *Patch, ref string, c map[string]any, src, tt *
 			also = " also"
 		}
 		what += fmt.Sprintf(". SetDrift%s can't say it holds the source's performance, %s", also, strings.Join(unknown, "; "))
-		if !share {
+		switch {
+		case bySize:
 			what += ". A disk whose performance goes by its size needs a claim of a size SetDrift can read, within its type's table"
+		// a source whose type is picked when a disk is made, or whose baseline the map doesn't give, is checked in its cloud
+		case !share:
+			what += ". Check what the source's disks give in its cloud"
 		}
 	}
 	// checking if either side's type bursts above its baseline, if so the decision says only the baselines are compared
@@ -1795,6 +1822,8 @@ func (t *translator) raise(srcTr *capability.Translate, src, tt *capability.Stor
 		newParams[pf.Throughput], written[pf.Throughput] = strconv.Itoa(newT)+pf.ThroughputUnit, strconv.Itoa(newT)+pf.ThroughputUnit
 		set = append(set, fmt.Sprintf("%s %s", pf.Throughput, written[pf.Throughput]))
 	}
+	// the source's own baseline carry wrote is said no more, the raised values replace it
+	why = slices.DeleteFunc(why, func(w string) bool { return strings.HasPrefix(w, ownPrefix) })
 	typ, ok := param(params, src.Parameter)
 	if !ok {
 		typ = src.DriverDefault
@@ -2041,10 +2070,10 @@ func (t *translator) carry(ref string, src, tt *capability.StorageTier, srcParam
 	// checking if the source's class sets neither value, if so its disks get its own baseline, which carries like a value it set, said as its own, like gp3's 3,000 IOPS and 125 MiB/s
 	ownI, ownT := false, false
 	if own && iops == 0 && spf.IOPS != "" && spf.BaseIOPS > 0 {
-		iops, ownI, iopsKey = spf.BaseIOPS, true, "the source class's own IOPS"
+		iops, ownI, iopsKey = spf.BaseIOPS, true, ownPrefix+" IOPS"
 	}
 	if own && thr == 0 && spf.Throughput != "" && spf.BaseThroughput > 0 {
-		thr, ownT, thrKey = spf.BaseThroughput, true, "the source class's own throughput"
+		thr, ownT, thrKey = spf.BaseThroughput, true, ownPrefix+" throughput"
 	}
 	// checking if the source's class takes no throughput and its disks get it from their IOPS, like io2's 0.256 MiB/s an IOPS, if so that throughput carries too
 	if v, ok := spf.ThroughputFor(iops, true); ok && thr == 0 && spf.Throughput == "" {
