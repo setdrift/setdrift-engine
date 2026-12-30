@@ -39,7 +39,7 @@ func TestRound9Payloads(t *testing.T) {
 // check that error text keeps a UUID only in an ARM ID, an ARN or an id field, and hides one anywhere else
 func TestRound9ErrorUUIDs(t *testing.T) {
 	u := "0f8e2c4a-1b3d-4e5f-8a9b-0c1d2e3f4a5b"
-	for _, in := range []string{"token (" + u + ")", "the token is " + u, "token--" + u, "secrets/prod/" + u, "reading\nsecretId: " + u, "secret\nrequestId: " + u, "boom " + u, "acme.com/" + u} {
+	for _, in := range []string{"token (" + u + ")", "the token is " + u, "token--" + u, "secrets/prod/" + u, "reading\nsecretId: " + u, "secret\nrequestId: " + u, "boom " + u, "acme.com/" + u, "secrets/pvc-" + u, "token is pvc-" + u, "the token in subscription " + u, "secret\nsnapcontent-" + u} {
 		if got := Scrub(fmt.Errorf("reading %s: %w", in, errors.New("boom"))); strings.Contains(got, u) {
 			t.Errorf("kept %q: %q", in, got)
 		}
@@ -86,7 +86,12 @@ func TestRound9BreakPass(t *testing.T) {
 // check that what the chart gate found public is kept, an SSH host key that parses as one and a list that isnt JSON, and a random token labeled an SSH key isnt
 func TestRound9PublicKept(t *testing.T) {
 	known := "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n[ssh.github.com]:443 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
-	for name, v := range map[string]string{"known hosts": known, "kyverno filters": "[*/*,kyverno,*][Event,*,*][*/*,kube-system,*][*/*,kube-public,*]"} {
+	for name, v := range map[string]string{"known hosts": known, "kyverno filters": "[*/*,kyverno,*][Event,*,*][*/*,kube-system,*][*/*,kube-public,*]",
+		"feature list":      "features: [Checkout2, Payments3, Shipping4, Invoices5]\n",
+		"feature yaml list": "features:\n  - Checkout2\n  - Payments3\n  - Shipping4\n  - Invoices5\n",
+		"feature json list": `{"features": ["Checkout2", "Payments3", "Shipping4", "Invoices5"]}`,
+		"feature env":       "FEATURES=CheckoutV2,PaymentsV3,ShippingV4,InvoicesV5\n",
+		"jsonc comments":    "{\n  // the shop's settings\n  \"name\": \"shop\", /* port below */\n  \"port\": 8080\n}\n"} {
 		if why := judge(v); why != "" {
 			t.Errorf("%s: judged %q", name, why)
 		}

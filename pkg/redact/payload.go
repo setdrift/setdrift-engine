@@ -9,11 +9,13 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	yaml "go.yaml.in/yaml/v3"
@@ -29,8 +31,8 @@ const (
 	maxPayloadDecodes = 256
 	// minRunPiece is the narrowest piece rejoined starts a run with, narrower ones are words
 	minRunPiece = 4
-	// narrowRunPiece is the widest piece of a run whose join is judged as a random token too, a list of wider whole tokens, like hashes, joined is only matched and decoded
-	narrowRunPiece = 15
+	// maxWrappedBinary is the most bytes of a decoded word thats binary once its padding or UTF-16 is taken out, and so is hidden, a larger one is a file
+	maxWrappedBinary = 4096
 	// cappedWhy is why a value past a cap is hidden, what the rest held cant be told
 	cappedWhy = "a value escaped or encoded past what is undone"
 	// unparsedWhy is why a JSON value that doesnt parse is hidden, what it holds cant be read so it fails closed
@@ -121,7 +123,9 @@ type payloadJudge struct {
 // a normalized form, decoded, unescaped or parsed, is judged by the credential patterns and the assignment check too, the value as written was judged by them before this
 func (j *payloadJudge) judge(s string, depth int, normalized bool) string {
 	// invoking cutPublicPEM and cutPublicSSH to leave out each certificate and public key that parses as one, theyre defined below
+	// and withoutExamples for the vendors' documented example keys, which grant nothing, its defined in examples.go
 	s = cutPublicSSH(cutPublicPEM(s))
+	s, _ = withoutExamples(s, s)
 	if normalized {
 		// invoking matchValue and assignedSecret, theyre defined in patterns.go and assign.go
 		if why := matchValue(s); why != "" {
@@ -134,6 +138,15 @@ func (j *payloadJudge) judge(s string, depth int, normalized bool) string {
 	// checking if its JSON that parses, if so its keys and strings are what it holds, each judged as it reads once parsed, invoking judgeJSON, its defined below
 	if t := strings.TrimSpace(s); t != "" && (t[0] == '{' || t[0] == '[') && len(t) <= maxJSON && json.Valid([]byte(t)) {
 		return j.judgeJSON(s, depth)
+	}
+	// checking if its JSON with comments, like a tsconfig or VS Code settings, if so the JSON without them is judged as JSON and the comments as text, invoking cutJSONComments, its defined below
+	if t := strings.TrimSpace(s); t != "" && (t[0] == '{' || t[0] == '[') && len(t) <= maxJSON && strings.Contains(t, "/") {
+		if code, notes, ok := cutJSONComments(t); ok && json.Valid([]byte(code)) {
+			if why := j.judgeLines(notes, depth); why != "" {
+				return why
+			}
+			return j.judgeJSON(code, depth)
+		}
 	}
 	// invoking judgeLines to judge each line and word, its defined below
 	if why := j.judgeLines(s, depth); why != "" {
@@ -169,6 +182,50 @@ func (j *payloadJudge) judge(s string, depth int, normalized bool) string {
 	}
 	// invoking judgeJSON for JSON in the text, or the text as a JSON string, its defined below
 	return j.judgeJSON(s, depth)
+}
+
+// cutJSONComments takes JSON with // and /* */ comments and gives it back without them, with the comments' text apart, and false if it holds none or one is never closed
+func cutJSONComments(t string) (code, notes string, ok bool) {
+	var c, n strings.Builder
+	inString := false
+	for i := 0; i < len(t); i++ {
+		b := t[i]
+		switch {
+		case inString:
+			c.WriteByte(b)
+			if b == '\\' && i+1 < len(t) {
+				i++
+				c.WriteByte(t[i])
+			} else if b == '"' {
+				inString = false
+			}
+		case b == '"':
+			inString = true
+			c.WriteByte(b)
+		case b == '/' && i+1 < len(t) && t[i+1] == '/':
+			end := strings.IndexAny(t[i:], "\n\r")
+			if end < 0 {
+				end = len(t) - i
+			}
+			n.WriteString(t[i+2 : i+end])
+			n.WriteByte('\n')
+			i += end - 1
+			ok = true
+		case b == '/' && i+1 < len(t) && t[i+1] == '*':
+			end := strings.Index(t[i+2:], "*/")
+			if end < 0 {
+				return "", "", false
+			}
+			n.WriteString(t[i+2 : i+2+end])
+			n.WriteByte('\n')
+			c.WriteByte(' ')
+			i += end + 3
+			ok = true
+		default:
+			c.WriteByte(b)
+		}
+	}
+	return c.String(), n.String(), ok
 }
 
 // judgeJSON takes text and judges what it holds as JSON, each string in it a file of its own, each key by itself and as the name of its value, and fails closed on JSON that doesnt parse
@@ -373,21 +430,21 @@ func splitLines(s string) []string {
 // minPayloadWord is the shortest word judgeWords judges, no random token or encoded credential is shorter
 const minPayloadWord = 16
 
-// wordByte tells if a byte is part of a word judgeWords judges, a letter, a digit, or one of _ + / = . ~ : -, the characters a token, base64, a JWT, a URL or a key=value holds, as tokenShape reads a token
+// payloadByte tells if a byte is part of a word judgeWords judges, a letter, a digit, or one of _ + / = . ~ : -, the characters a token, base64, a JWT, a URL or a key=value holds, as tokenShape reads a token
 // every other byte ends a word, a space, a backslash, a quote, a bracket, a ; a , a | a $ and a backtick among them
-func wordByte(c byte) bool {
+func payloadByte(c byte) bool {
 	return c < 0x80 && (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("_+/=.~:-", c) >= 0)
 }
 
 // judgeWords takes a line and judges each word of minPayloadWord or more, by itself and, when it decodes to text, the text as a file of its own
 func (j *payloadJudge) judgeWords(line string, depth int) string {
 	for i := 0; i < len(line); {
-		if !wordByte(line[i]) {
+		if !payloadByte(line[i]) {
 			i++
 			continue
 		}
 		k := i
-		for k < len(line) && wordByte(line[k]) {
+		for k < len(line) && payloadByte(line[k]) {
 			k++
 		}
 		w := line[i:k]
@@ -411,7 +468,11 @@ func (j *payloadJudge) judgeWord(w string, depth int) string {
 	}
 	// checking if it, or a flag's or a key's value after its =, decodes to text, if so the text is judged as a file, invoking decodedWord, its defined below
 	for _, x := range []string{w, w[strings.IndexByte(w, '=')+1:]} {
-		text, ok := decodedWord(x)
+		text, wrapped, ok := decodedWord(x)
+		// checking if it was wrapped, padded or UTF-16, and is still binary, if so it fails closed
+		if wrapped {
+			return "a value padded or in UTF-16 that isnt text once unwrapped"
+		}
 		if !ok {
 			continue
 		}
@@ -428,19 +489,128 @@ func (j *payloadJudge) judgeWord(w string, depth int) string {
 	return ""
 }
 
-// decodedWord takes a word and gives back the text its base64, base64url, base32 or hex of, when that text is mostly printable
-func decodedWord(w string) (string, bool) {
+// decodedWord takes a word and gives back the text its base64, base64url, base32 or hex of, when that text is mostly printable once its wrapping is taken out, NUL padding or UTF-16
+// wrapped is true when the decoded bytes had such wrapping and are still binary after it, under maxWrappedBinary and of no known binary format, a value that fails closed
+func decodedWord(w string) (text string, wrapped, ok bool) {
 	// invoking decodedText for the encodings the other judges read, its defined in decode.go
 	if text, _, ok := decodedText(w); ok {
-		return text, true
+		return text, false, true
+	}
+	var raws [][]byte
+	if hexShape.MatchString(w) {
+		if b, err := hex.DecodeString(w); err == nil {
+			raws = append(raws, b)
+		}
 	}
 	bare := strings.TrimRight(w, "=")
 	for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
-		if b, err := enc.DecodeString(bare); err == nil && mostlyPrintable(b) {
-			return string(b), true
+		if b, err := enc.DecodeString(bare); err == nil {
+			raws = append(raws, b)
+			break
 		}
 	}
-	return "", false
+	for _, b := range raws {
+		// invoking textForms, its defined below
+		forms, unwrapped := textForms(b)
+		if len(forms) > 0 {
+			return strings.Join(forms, "\n"), false, true
+		}
+		if unwrapped && len(b) <= maxWrappedBinary && !knownBinary(b) {
+			return "", true, false
+		}
+	}
+	return "", false, false
+}
+
+// textForms takes decoded bytes and gives back each form of them thats text, as they are, with NUL and padding runs taken out, and as UTF-16 when they read as it
+// unwrapped tells if a wrapping was found, NULs, a run of padding, a byte order mark or bytes that alternate with NULs
+func textForms(b []byte) (forms []string, unwrapped bool) {
+	if mostlyPrintable(b) {
+		return []string{string(b)}, false
+	}
+	// UTF-16, by its byte order mark or by every other byte being NUL
+	if le, be, ok := utf16Forms(b); ok {
+		unwrapped = true
+		for _, f := range []string{le, be} {
+			if f != "" && mostlyPrintable([]byte(f)) {
+				forms = append(forms, f)
+			}
+		}
+	}
+	// NULs and runs of padding taken out, its wrapped when a run of 4 NULs or of 8 of one byte was, a NUL or two is in any random bytes
+	if stripped, padded := stripPadding(b); len(stripped) != len(b) {
+		unwrapped = unwrapped || padded
+		if mostlyPrintable(stripped) {
+			forms = append(forms, string(stripped))
+		}
+	}
+	return forms, unwrapped
+}
+
+// utf16Forms decodes bytes as UTF-16 little and big endian, when they start with a byte order mark or a third or more of their bytes at even or odd places are NUL
+func utf16Forms(b []byte) (le, be string, ok bool) {
+	if len(b) < 8 || len(b)%2 == 1 && b[len(b)-1] != 0 {
+		return "", "", false
+	}
+	b = b[:len(b)/2*2]
+	even, odd := 0, 0
+	for i := 0; i+1 < len(b); i += 2 {
+		if b[i] == 0 {
+			even++
+		}
+		if b[i+1] == 0 {
+			odd++
+		}
+	}
+	bom := b[0] == 0xFF && b[1] == 0xFE || b[0] == 0xFE && b[1] == 0xFF
+	if !bom && even*3 < len(b)/2 && odd*3 < len(b)/2 {
+		return "", "", false
+	}
+	read := func(order func(lo, hi byte) uint16) string {
+		u := make([]uint16, 0, len(b)/2)
+		for i := 0; i+1 < len(b); i += 2 {
+			if c := order(b[i], b[i+1]); c != 0 && c != 0xFEFF && c != 0xFFFE {
+				u = append(u, c)
+			}
+		}
+		return string(utf16.Decode(u))
+	}
+	le = read(func(x, y byte) uint16 { return uint16(x) | uint16(y)<<8 })
+	be = read(func(x, y byte) uint16 { return uint16(x)<<8 | uint16(y) })
+	return le, be, true
+}
+
+// stripPadding gives back bytes without their NULs and without each run of 8 or more of one byte, the padding a block or a fixed-size field adds, and if a run of 4 NULs or 8 of one byte was there
+func stripPadding(b []byte) ([]byte, bool) {
+	out := make([]byte, 0, len(b))
+	padded := false
+	for i := 0; i < len(b); {
+		k := i
+		for k < len(b) && b[k] == b[i] {
+			k++
+		}
+		if b[i] != 0 && k-i < 8 {
+			out = append(out, b[i:k]...)
+		}
+		padded = padded || k-i >= 8 || b[i] == 0 && k-i >= 4
+		i = k
+	}
+	return out, padded
+}
+
+// knownBinary tells if bytes start as a known binary format does, gzip, zlib, zip, PNG, JPEG, GIF, PDF, or DER that parses as a certificate
+func knownBinary(b []byte) bool {
+	for _, magic := range []string{"\x1f\x8b", "PK\x03\x04", "\x89PNG", "\xff\xd8\xff", "GIF8", "%PDF", "\x78\x9c", "\x78\xda", "\x78\x01"} {
+		if strings.HasPrefix(string(b), magic) {
+			return true
+		}
+	}
+	if len(b) > 2 && b[0] == 0x30 {
+		if _, err := x509.ParseCertificate(b); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // mostlyPrintable tells if bytes are text, at least 8 of them, valid UTF-8 with nine in ten runes printable or white space
@@ -458,18 +628,18 @@ func mostlyPrintable(b []byte) bool {
 	return ok*10 >= n*9
 }
 
-// unescapeAll undoes every layer of escapes in s, to a fixed point or maxPayloadUnescapes layers, the backslash escapes JSON and a shell write and the ones unescaped undoes
+// unescapeAll undoes every layer of escapes in s, to a fixed point or maxPayloadUnescapes layers, the backslash escapes JSON and a shell write and the ones unescapedLayer undoes
 // it gives back false when a layer is left after maxPayloadUnescapes, so the value fails closed
 func unescapeAll(s string) (string, bool) {
 	for range maxPayloadUnescapes {
 		// invoking unescaped and backslashes, theyre defined in unescape.go and below
-		next := backslashes(unescaped(s))
+		next := backslashes(unescapedLayer(s))
 		if next == s {
 			return s, true
 		}
 		s = next
 	}
-	return s, backslashes(unescaped(s)) == s
+	return s, backslashes(unescapedLayer(s)) == s
 }
 
 // normalForm gives back s with every layer of escapes undone (unescapeAll), the runes that take no place taken out and compatibility forms made plain by NFKC, and false when a layer is left
@@ -503,16 +673,16 @@ func asciiOnly(s string) bool {
 }
 
 // rejoined takes text and gives back each run of two or more pieces of one width, and a narrower last one, of minRunPiece or more each and minPayloadWord or more joined, a token cut into pieces
-// a piece is a run of a token's characters (wordByte), what is between them, line endings, spaces, tabs, commas, quotes, a list's dashes or short keys, is left out
+// a piece is a run of a token's characters (payloadByte), what is between them, line endings, spaces, tabs, commas, quotes, a list's dashes or short keys, is left out
 func rejoined(s string) []piecesRun {
 	var pieces []string
 	for i := 0; i < len(s); {
-		if !wordByte(s[i]) {
+		if !payloadByte(s[i]) {
 			i++
 			continue
 		}
 		k := i
-		for k < len(s) && wordByte(s[k]) {
+		for k < len(s) && payloadByte(s[k]) {
 			k++
 		}
 		// a piece narrower than minRunPiece, like a list's dash or a short key, is between pieces
@@ -535,39 +705,140 @@ func rejoined(s string) []piecesRun {
 		}
 		// at least two pieces of the one width, a narrower piece alone after one isnt a run
 		if w >= minRunPiece && k-i >= 2 {
-			run := piecesRun{text: strings.Join(pieces[i:end], "")}
-			digits := 0
+			run := piecesRun{text: strings.Join(pieces[i:end], ""), pieces: pieces[i:end]}
+			tokens := 0
 			for _, p := range pieces[i:end] {
-				if strings.ContainsAny(p, "0123456789") {
-					digits++
+				if tokenPiece(p) {
+					tokens++
 				}
 			}
-			run.narrow = w <= narrowRunPiece && digits*2 >= end-i
+			// invoking tokenPiece, its defined below, the run is judged as a random token when two in three of its pieces are pieces of one
+			run.narrow = tokens*3 >= (end-i)*2
 			if len(run.text) >= minPayloadWord {
 				out = append(out, run)
 			}
 		}
 		i = k
 	}
+	// the runs of token pieces next to each other whatever their widths, a token cut 16 and 16 or 20 and 12 across keys or list items
+	for i := 0; i < len(pieces); {
+		k := i
+		for k < len(pieces) && tokenPiece(pieces[k]) {
+			k++
+		}
+		if k-i >= 2 {
+			if run := strings.Join(pieces[i:k], ""); len(run) >= minRandomLength {
+				out = append(out, piecesRun{text: run, narrow: true, pieces: pieces[i:k]})
+			}
+		}
+		i = max(k, i+1)
+	}
 	return out
 }
 
-// piecesRun is a run rejoined gave, its pieces joined, and whether theyre narrow and most hold a digit, as a token cut every few characters is
+// wordPiece matches a piece that is a word or words run together in camel case, with a small number after it, like Checkout2 or orderService12, a module's or a feature's name
+var wordPiece = regexp.MustCompile(`^[A-Za-z][a-z]+(?:[A-Z][a-z]*)*[0-9]{0,4}$`)
+
+// tokenPiece tells if a piece of text could be a piece of a cut token, not a UUID, hex, a dotted name or a key=value, and its longest part between - and _ mixes letters and digits, or both cases past the first letter
+// a word with a number after it, like Checkout2, a constant's name, like HEALTH_PORT, and a dashed name, like k8s-sidecar, arent
+func tokenPiece(p string) bool {
+	if uuid.MatchString(p) || hexOnly.MatchString(p) || strings.ContainsAny(p, ".:/") || strings.Contains(strings.TrimRight(p, "="), "=") {
+		return false
+	}
+	seg := ""
+	for _, x := range strings.FieldsFunc(strings.TrimRight(p, "="), func(r rune) bool { return r == '-' || r == '_' }) {
+		if len(x) > len(seg) {
+			seg = x
+		}
+	}
+	if len(seg) < minRunPiece || wordPiece.MatchString(seg) || capsWord.MatchString(seg) {
+		return false
+	}
+	letters, digits, upper := false, false, false
+	for i := 0; i < len(seg); i++ {
+		c := seg[i]
+		switch {
+		case c >= '0' && c <= '9':
+			digits = true
+		case c >= 'A' && c <= 'Z':
+			letters = true
+			upper = upper || i > 0
+		case c >= 'a' && c <= 'z':
+			letters = true
+		}
+	}
+	return letters && (digits || upper)
+}
+
+// capsWord matches a word in capitals, with a small number after it, like PORT or V2, a constant's part
+var capsWord = regexp.MustCompile(`^[A-Z]+[0-9]{0,4}$`)
+
+// piecesRun is a run rejoined gave, its pieces joined, and whether theyre pieces of a token, judged as a random token joined
 type piecesRun struct {
 	text   string
 	narrow bool
+	pieces []string
 }
 
-// judgeRun judges a run rejoined gave, by the credential patterns, decoded as a word is, and as a random token when its pieces are narrow and most hold a digit, as a token cut every few characters does
+// errorPayloads takes error text and hides each word in it that decodes to a secret, or is padded or UTF-16 and still binary, and each piece of a token cut into pieces, as a value's judge finds them
+// error text is never restored, so the words are hidden one by one, the rest of the text stays to tell what failed
+func errorPayloads(s string) string {
+	j := payloadJudge{}
+	for _, r := range rejoined(s) {
+		if j.judgeRun(r, 0) != "" {
+			for _, p := range r.pieces {
+				s = strings.ReplaceAll(s, p, Placeholder)
+			}
+		}
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		k := i
+		for k < len(s) && payloadByte(s[k]) {
+			k++
+		}
+		if k == i {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		w := s[i:k]
+		i = k
+		if len(w) >= minPayloadWord && !strings.Contains(w, Placeholder) {
+			// invoking decodedWord, its defined above, the word and a key's value after its = are each decoded
+			hidden := false
+			for _, x := range []string{w, w[strings.IndexByte(w, '=')+1:]} {
+				if text, wrapped, ok := decodedWord(x); wrapped || ok && j.judge(text, 1, true) != "" {
+					hidden = true
+					break
+				}
+			}
+			if hidden {
+				w = Placeholder
+			}
+		}
+		b.WriteString(w)
+	}
+	return b.String()
+}
+
+// judgeRun judges a run rejoined gave, decoded as a word is, and by the credential patterns and as a random token when its pieces are a token's
 func (j *payloadJudge) judgeRun(r piecesRun, depth int) string {
 	run := r.text
-	if why := matchValue(run); why != "" {
-		return why + " cut into pieces"
+	// checking if its pieces are a token's, if so the join is matched and judged as a random token, a join of other words could read as a setting or a token by chance
+	if r.narrow {
+		if why := matchValue(run); why != "" {
+			return why + " cut into pieces"
+		}
+		if randomLooking(run) {
+			return "a random-looking value cut into pieces"
+		}
 	}
-	if r.narrow && randomLooking(run) {
-		return "a random-looking value cut into pieces"
+	text, wrapped, ok := decodedWord(run)
+	if wrapped {
+		return "a value padded or in UTF-16 that isnt text once unwrapped"
 	}
-	if text, ok := decodedWord(run); ok {
+	if ok {
 		if depth >= maxPayloadDepth || j.decodes >= maxPayloadDecodes {
 			return cappedWhy
 		}

@@ -93,7 +93,7 @@ func TestVolumeIDKeys(t *testing.T) {
 		{"kubernetes.io/pvc-" + uid + "-k9Xq2mZ7vB4nL8wR", "pvc-" + uid + "-k9Xq2mZ7vB4nL8wR", true},
 		{"ebs.csi.aws.com/vol-0a1b2c3d4e5f607182", "vol-0a1b2c3d4e5f607182", true},
 		{"ebs.csi.aws.com/vol-k9Xq2mZ7vB4nL8wR", "vol-k9Xq2mZ7vB4nL8wR", true},
-		{"ebs.csi.aws.com/vol-AKIAIOSFODNN7EXAMPLE", "vol-AKIAIOSFODNN7EXAMPLE", true},
+		{"ebs.csi.aws.com/vol-AKIA" + "Q3XK7ZP2M4WD9TRB", "vol-AKIA" + "Q3XK7ZP2M4WD9TRB", true},
 		{"disk.csi.azure.com/ghp_16C7e42F292c6912E7710c838347Ae178B4a", "ghp_16C7e42F292c6912E7710c838347Ae178B4a", true},
 	} {
 		if got := secretKey(c.key); got != c.hidden {

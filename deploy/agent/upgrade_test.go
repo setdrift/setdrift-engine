@@ -1,4 +1,5 @@
 // tests the chart refuses a retired gatekeeper beside a newer collector, the pair helm upgrade --reuse-values leaves, since it keeps the old chart's defaults
+// and a gatekeeper beside a collector older than its contract needs, the pair an agent pinned by tag leaves when the chart's gatekeeper moves on
 
 package agent
 
@@ -75,6 +76,107 @@ func TestRetiredGatekeeper(t *testing.T) {
 				t.Fatalf("the failure doesn't say how to upgrade\n%s", out)
 			}
 		})
+	}
+}
+
+// check the chart fails on gatekeeper v0.2.1 or newer beside a collector older than v0.7.0, whose snapshots it would lock down on, comparing by semver with or without the v, and renders every other pair
+// a gatekeeper pinned by a digest the chart doesnt list is told by the tag beside it, as the default install pins both, and passes when that tag isnt a version, and a tag that isnt a version alone gets a plain message
+func TestGatekeeperNeedsNewerAgent(t *testing.T) {
+	gk := func(tag string) []string {
+		return []string{"--set", "gatekeeper.image.digest=", "--set", "gatekeeper.image.tag=" + tag}
+	}
+	needs := gk("v0.2.1")
+	agent := func(tag string, args []string) []string {
+		return append([]string{"--set", "image.tag=" + tag}, args...)
+	}
+	const tooOld, odd = "needs agent v0.7.0 or newer", "isn't a version"
+	for _, c := range []struct {
+		name, appVersion string
+		args             []string
+		want             string
+	}{
+		{"an older agent tag you set", "v0.7.0", agent("v0.6.2", needs), tooOld},
+		{"an older chart's own agent", "v0.6.1", needs, tooOld},
+		{"an older agent tag without the v", "v0.7.0", agent("0.6.2", needs), tooOld},
+		{"the gatekeeper tag without the v", "v0.6.1", gk("0.2.1"), tooOld},
+		{"a newer gatekeeper", "v0.6.1", gk("v0.3.0"), tooOld},
+		{"a gatekeeper prerelease", "v0.6.1", gk("v0.2.1-rc.1"), tooOld},
+		{"an older agent's prerelease", "v0.6.1-rc.2", needs, tooOld},
+		{"the first agent it fits", "v0.7.0", needs, ""},
+		{"the agent before it", "v0.6.2", needs, tooOld},
+		{"the first agent's prerelease", "v0.7.0-rc.1", needs, ""},
+		{"the first agent without the v", "v0.7.1", agent("0.7.0", needs), ""},
+		{"a newer agent", "v0.7.1", needs, ""},
+		{"a newer prerelease", "v0.8.0-rc.1", needs, ""},
+		{"a collector you pin by digest", "v0.6.1", append([]string{"--set", "image.digest=sha256:" + strings.Repeat("b", 64)}, needs...), ""},
+		{"an older gatekeeper", "v0.6.1", gk("v0.2.0"), ""},
+		{"a digest the chart doesnt list told by its tag", "v0.6.1", []string{"--set", "gatekeeper.image.digest=sha256:" + strings.Repeat("c", 64), "--set", "gatekeeper.image.tag=v0.2.1"}, tooOld},
+		{"a digest the chart doesnt list with an older tag", "v0.6.1", []string{"--set", "gatekeeper.image.digest=sha256:" + strings.Repeat("c", 64), "--set", "gatekeeper.image.tag=v0.2.0"}, ""},
+		{"a digest the chart doesnt list with no tag", "v0.6.1", []string{"--set", "gatekeeper.image.digest=sha256:" + strings.Repeat("c", 64), "--set", "gatekeeper.image.tag="}, ""},
+		{"a digest the chart doesnt list with a tag that isnt a version", "v0.6.1", []string{"--set", "gatekeeper.image.digest=sha256:" + strings.Repeat("c", 64), "--set", "gatekeeper.image.tag=latest"}, ""},
+		{"a gatekeeper tag that isnt a version", "v0.6.1", gk("latest"), odd},
+		{"an agent tag that isnt a version", "v0.7.0", agent("latest", needs), odd},
+		{"an appVersion that isnt a version", "main", needs, odd},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out := renderAt(t, c.appVersion, c.args...)
+			if (c.want != "") != (out != "") {
+				t.Fatalf("helm template failed %v, want %v\n%s", out != "", c.want != "", out)
+			}
+			if c.want != "" && (!strings.Contains(out, c.want) || strings.Contains(out, "Invalid Semantic Version") || !strings.Contains(out, "gatekeeper.image.digest")) {
+				t.Fatalf("the failure doesn't say %q and how to fix it\n%s", c.want, out)
+			}
+			if c.want == tooOld && !strings.Contains(out, "image.tag") {
+				t.Fatalf("the failure doesn't name image.tag\n%s", out)
+			}
+		})
+	}
+}
+
+// check the chart's default gatekeeper, once its tag is at or past a version in $needs, has its digest in $digests, so the guard knows the default install's gatekeeper by its digest
+// the guard falls back to the tag beside a digest it doesnt list, this keeps the two from drifting apart on a release
+func TestDefaultGatekeeperDigestListed(t *testing.T) {
+	values, err := os.ReadFile("../../charts/setdrift-agent/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	helpers, err := os.ReadFile("../../charts/setdrift-agent/templates/_helpers.tpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gk := regexp.MustCompile(`(?s)\ngatekeeper:\n  image:\n.*?\n    tag: (\S+)\n.*?\n    digest: (\S+)\n`).FindSubmatch(values)
+	if gk == nil {
+		t.Fatal("values.yaml has no gatekeeper.image.tag and digest")
+	}
+	tag, digest := string(gk[1]), string(gk[2])
+	define := regexp.MustCompile(`(?s)define "setdrift-agent.gatekeeperNeeds".*?\$digests := dict(.*?)\}\}`).FindSubmatch(helpers)
+	needs := regexp.MustCompile(`(?s)define "setdrift-agent.gatekeeperNeeds".*?\$needs := list (.*?)\}\}`).FindSubmatch(helpers)
+	if define == nil || needs == nil {
+		t.Fatal("_helpers.tpl has no $needs or $digests in gatekeeperNeeds")
+	}
+	core := func(v string) [3]int {
+		m := regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)`).FindStringSubmatch(v)
+		if m == nil {
+			t.Fatalf("%q isn't a version", v)
+		}
+		var out [3]int
+		for i := range out {
+			out[i], _ = strconv.Atoi(m[i+1])
+		}
+		return out
+	}
+	atOrPast := func(a, b [3]int) bool {
+		for i := range a {
+			if a[i] != b[i] {
+				return a[i] > b[i]
+			}
+		}
+		return true
+	}
+	for _, m := range regexp.MustCompile(`list "([^"]+)" "([^"]+)"`).FindAllStringSubmatch(string(needs[1]), -1) {
+		if atOrPast(core(tag), core(m[1])) && !strings.Contains(string(define[1]), `"`+digest+`"`) {
+			t.Errorf("the default gatekeeper %s is at or past %s in $needs, but its digest %s isn't in $digests", tag, m[1], digest)
+		}
 	}
 }
 

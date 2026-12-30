@@ -131,8 +131,10 @@ func Build(objs []*resource.Object) *snapshotv1alpha1.Inventory {
 	for _, h := range inv.HelmReleases {
 		h.Repository = repos[h.Namespace+"/"+h.Name]
 	}
-	// checking if no volume, load balancer or release was found, if so theres no inventory
-	if len(inv.Volumes)+len(inv.LoadBalancers)+len(inv.HelmReleases) == 0 {
+	// invoking RunningImages for the digests each workload's Pods run, from the Pods listed in full, its defined in images.go
+	inv.RunningImages = RunningImages(objs)
+	// checking if no volume, load balancer, release or running image was found, if so theres no inventory
+	if len(inv.Volumes)+len(inv.LoadBalancers)+len(inv.HelmReleases)+len(inv.RunningImages) == 0 {
 		return nil
 	}
 	// sorting each list so the inventory comes out the same every run

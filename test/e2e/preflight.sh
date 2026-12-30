@@ -13,6 +13,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 # sourcing cloud-run.sh for say and e2e_build, with e2e-lib.sh for e2e_fetch_inputs
 # shellcheck source=cloud-run.sh
 source "$here/cloud-run.sh"
+# every cloud CLI, kubectl and helm call gets a deadline, a child script sets its own, see e2e_bound_clis
+e2e_bound_clis 600
 which=${1:?say which cloud: aks, gke, eks or all}
 problems=0
 
@@ -33,7 +35,7 @@ wants aks && tools+=(az)
 wants gke && tools+=(gcloud)
 wants eks && tools+=(aws)
 for t in "${tools[@]}"; do
-  command -v "$t" >/dev/null || problem "$t is not installed"
+  type -P "$t" >/dev/null || problem "$t is not installed"
 done
 # checking helm is version 3 or later, the post-renderer flags need it
 [[ $(helm version --template '{{.Version}}' 2>/dev/null) =~ ^v[34]\. ]] || problem "helm is not version 3 or 4"
@@ -137,7 +139,7 @@ eks() {
   fi
   if [[ -n $expiry ]]; then
     local ends
-    ends=$(date -j -u -f %Y-%m-%dT%H:%M:%S "${expiry%%[+Z.]*}" +%s 2>/dev/null || date -u -d "$expiry" +%s)
+    ends=$(date -u -d "$expiry" +%s 2>/dev/null || date -j -u -f %Y-%m-%dT%H:%M:%S "${expiry%%[+Z.]*}" +%s)
     (( ends - $(date +%s) > 7200 )) || problem "the AWS session ends at $expiry, under 2 hours from now"
   fi
   [[ $(aws cloudformation describe-stacks --region "$region" --stack-name setdrift-reaper --query 'Stacks[0].StackStatus' --output text 2>/dev/null) == *COMPLETE ]] ||

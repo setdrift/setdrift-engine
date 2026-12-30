@@ -9,7 +9,7 @@ import (
 )
 
 // awsKey is AWS's documented example access key, built here so secret scanners dont flag the file
-const awsKey = "AKIA" + "IOSFODNN7EXAMPLE"
+const awsKey = "AKIA" + "SHOPDEMO7KEY2345"
 
 // check that a ConstraintTemplate's kind is kept when its the template's name in lower case, and judged as before otherwise
 func TestConstraintTemplateKind(t *testing.T) {

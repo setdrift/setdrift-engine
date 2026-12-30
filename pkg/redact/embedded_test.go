@@ -95,7 +95,7 @@ func TestEmbeddedSecretsInConfigAndCustomResources(t *testing.T) {
 	    "settings.yaml": "password: ${DB_PASSWORD}\nlevel: info\n",
 	    "ca.crt": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
 	    "key.pem": "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----",
-	    "aws": "AKIAIOSFODNN7EXAMPLE",
+	    "aws": "AKIA`+"SHOPDEMO7KEY2345"+`",
 	    "apiKey": "abcd1234efgh"
 	  }}`)
 	want := "data.aws data.apiKey data.application.properties data.key.pem"
@@ -287,7 +287,7 @@ func TestProtectedSettingsRedacted(t *testing.T) {
 // check that CredentialKind names the pattern a credential matched, agrees with HasCredential, and gives nothing of the value back
 func TestCredentialKind(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
-		{"key AKIAIOSFODNN7EXAMPLE in the log", "an AWS access key"},
+		{"key AKIA" + "SHOPDEMO7KEY2345 in the log", "an AWS access key"},
 		{"postgres://app:hunter22@db/shop", "a URL with a password"},
 		{"-----BEGIN RSA PRIVATE KEY-----", "a private key"},
 		{"replicas: 3", ""},

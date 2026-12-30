@@ -484,6 +484,7 @@ func applyOp(t *testing.T, o map[string]any, op Op) {
 
 // check that over many Services built at random, from every cloud and from one not known to every cloud, a translation writes a public load balancer only when the source is positively public
 func TestExposureNeverGuessedPublic(t *testing.T) {
+	heavy(t)
 	m := load(t)
 	r := rand.New(rand.NewPCG(2026, 1229))
 	settings := map[platform.Distribution][]string{}

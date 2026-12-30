@@ -198,7 +198,7 @@ func TestAddNodesPoolLabels(t *testing.T) {
 func TestAddNodesPoolSecretLooking(t *testing.T) {
 	token := "ghp_" + "0123456789abcdefghijklmnopqrstuvwxyz"
 	random := "Zq8xT2vLm9Rk4Wc7Np3Hb6Yd"
-	aws := "AKIAIOSFODNN7EXAMPLE"
+	aws := "AKIA" + "SHOPDEMO7KEY2345"
 	labels := map[string]any{"cloud.google.com/gke-nodepool": "shop", "workload": "web", "shop.acme.io/token": token, "api-key": random, aws: "true"}
 	n := unstructured.Unstructured{Object: map[string]any{
 		"metadata": map[string]any{"name": "n", "labels": labels},

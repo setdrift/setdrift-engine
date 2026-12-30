@@ -1,4 +1,4 @@
-// tests the record earlier versions kept on a translated class, setdrift.io/source-class: a translation removes it, and a target profile reads it once
+// tests the record earlier versions kept on a translated class, setdrift.io/source-class: a translation removes it unread, and a target profile never reads it
 
 package translate
 
@@ -28,7 +28,7 @@ func TestOldRecordRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := patchFor(r, "StorageClass", "tuned")
-	if p == nil || opAt(p, "/metadata/annotations/setdrift.io~1source-class") == nil || !strings.Contains(strings.Join(p.Why, " "), "setdrift target-profile reads the record") {
+	if p == nil || opAt(p, "/metadata/annotations/setdrift.io~1source-class") == nil || !strings.Contains(strings.Join(p.Why, " "), "is removed, unread") {
 		t.Fatalf("tuned: %+v", p)
 	}
 	// checking the class is GKE's pd-balanced translated, not the recorded gp3 at 6000 IOPS
@@ -37,19 +37,20 @@ func TestOldRecordRemoved(t *testing.T) {
 	}
 }
 
-// check that a profile for the recorded platform takes the class's driver and parameters from the record, and one for another platform doesnt
-func TestProfileFromRecords(t *testing.T) {
+// check that a profile never reads an earlier version's record, for the recorded platform or any other, and that RecordedClasses names the classes carrying one, for target-profile's note
+func TestProfileIgnoresRecords(t *testing.T) {
 	objs := []*unstructured.Unstructured{u(t, recorded)}
-	p, err := ProfileFor(objs, platform.GKE, platform.EKS, "home", "", load(t))
-	if err != nil {
-		t.Fatal(err)
+	for _, d := range []platform.Distribution{platform.EKS, platform.AKS} {
+		p, err := ProfileFor(objs, platform.GKE, d, "home", "", load(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Objects) != 0 {
+			t.Errorf("%s profile read the record: %+v", d, p.Objects)
+		}
 	}
-	set := p.Objects["StorageClass/tuned"].Set
-	if set["provisioner"] != "ebs.csi.eks.amazonaws.com" || set["parameters"].(map[string]any)["iops"] != "6000" {
-		t.Errorf("objects: %+v", p.Objects)
-	}
-	if p, _ := ProfileFor(objs, platform.GKE, platform.AKS, "home", "", load(t)); len(p.Objects) != 0 {
-		t.Errorf("AKS profile: %+v", p.Objects)
+	if got := RecordedClasses(objs); len(got) != 1 || got[0] != "StorageClass/tuned" {
+		t.Errorf("recorded: %v", got)
 	}
 }
 

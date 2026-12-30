@@ -122,7 +122,7 @@ func TestProfileReadmeNodePools(t *testing.T) {
 func TestProfileReadmePoolSecretLooking(t *testing.T) {
 	token := "ghp_" + "0123456789abcdefghijklmnopqrstuvwxyz"
 	random := "Zq8xT2vLm9Rk4Wc7Np3Hb6Yd"
-	aws := "AKIAIOSFODNN7EXAMPLE"
+	aws := "AKIA" + "SHOPDEMO7KEY2345"
 	n := unstructured.Unstructured{Object: map[string]any{
 		"metadata": map[string]any{"name": "n", "labels": map[string]any{"cloud.google.com/gke-nodepool": "shop", "workload": "web", "shop.acme.io/token": token, "api-key": random, aws: "true"}},
 		"spec":     map[string]any{"taints": []any{map[string]any{"key": "shop.acme.io/token", "value": token, "effect": "NoSchedule"}, map[string]any{"key": aws, "effect": "NoExecute"}}},

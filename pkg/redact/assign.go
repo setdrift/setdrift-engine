@@ -16,6 +16,19 @@ var (
 	flagName = regexp.MustCompile(`^--?([A-Za-z][A-Za-z0-9_.\-]*)$`)
 )
 
+// keyedRandom tells if a name, judged by its last word, says its value is a key, like STRIPE_KEY, OPENAI_KEY or HMAC, and the value looks random
+// a bare key is usually a lookup key, like CACHE_KEY=user-profile, so the name alone isnt enough, as it is for an env var whose value looks random
+// invoking segments and randomLooking, theyre defined in names.go and entropy.go
+func keyedRandom(name, v string) bool {
+	segs := segments(name)
+	// checking if theres a last word
+	if len(segs) == 0 {
+		return false
+	}
+	last := segs[len(segs)-1]
+	return (keyedWords[last] || strings.HasSuffix(last, "key")) && randomLooking(v)
+}
+
 // assignedSecret takes a string and tells if it assigns a plausible value to a secret-like name, on any of its lines or in a command line
 func assignedSecret(s string) bool {
 	// going through each line that sets a name, as a config file would
@@ -37,6 +50,10 @@ func assignedSecret(s string) bool {
 		}
 		// invoking namedSecret and plausibleAssigned to check if the name is secret-like and the value could be the secret, theyre defined in names.go and patterns.go
 		if namedSecret(m[1], v) && plausibleAssigned(v) {
+			return true
+		}
+		// invoking keyedRandom to check if its a key-like name holding a random value, like STRIPE_KEY=<token> in a .env file, its defined below
+		if keyedRandom(m[1], v) {
 			return true
 		}
 	}

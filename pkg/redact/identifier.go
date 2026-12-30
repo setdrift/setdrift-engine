@@ -80,7 +80,7 @@ func uuidKept(before string) bool {
 // errorUUIDs takes error text and gives it back with each UUID that isnt in a place that names a resource as Placeholder, failing closed
 // the places are an ARM ID's path, /subscriptions/<uuid> and every segment after it, an AWS ARN, an Azure subscription or tenant after those words, a volume or snapshot content Kubernetes names pvc-<uuid> or snapcontent-<uuid>, and a field whose name says its value is a request's,
 // a correlation's, a client's, a tenant's, a subscription's or an object's id, like requestId: <uuid> or Correlation ID: <uuid>
-// a UUID anywhere else is hidden, after the token is, in parentheses, in secrets/prod/<uuid>, and so is one in an id field after a secret-like word on its line or the line before
+// a UUID anywhere else is hidden, after the token is, in parentheses, in secrets/prod/<uuid>, and so is one outside an ARM ID or an ARN after a secret-like word on its line or the line before
 func errorUUIDs(s string) string {
 	if !strings.Contains(s, "-") {
 		return s
@@ -124,17 +124,7 @@ func errorUUIDKept(s string, i, j int) bool {
 	if strings.HasPrefix(word, "/subscriptions/") || strings.HasPrefix(word, "subscriptions/") || strings.HasPrefix(word, "arn:aws") {
 		return true
 	}
-	// checking if SetDrift's own words name it, a subscription <uuid> or a tenant <uuid>, the Azure subscription or Entra tenant ID
-	if before := strings.ToLower(strings.TrimRight(s[:i], " ")); ws == i && (strings.HasSuffix(before, " subscription") || strings.HasSuffix(before, " tenant")) && len(s[:i])-len(strings.TrimRight(s[:i], " ")) == 1 {
-		return true
-	}
-	// checking if its a name Kubernetes makes from an object's UID, a claim's volume pvc-<uuid> or a snapshot's content snapcontent-<uuid>, alone or under a domain or a namespace
-	for _, p := range []string{"pvc-", "snapcontent-"} {
-		if rest, ok := strings.CutSuffix(word, p); ok && (rest == "" || strings.HasSuffix(rest, "/")) {
-			return true
-		}
-	}
-	// the line before and this line, up to the UUID, a secret-like word in them means the field could be a secret, like secretId or a requestId after token:
+	// the line before and this line, up to the UUID, a secret-like word in them means what follows could be a secret, like secretId, a requestId after token:, secrets/pvc-<uuid> or the token in subscription <uuid>
 	start := strings.LastIndexAny(s[:i], "\n\r")
 	if start >= 0 {
 		start = strings.LastIndexAny(s[:start], "\n\r") + 1
@@ -143,8 +133,18 @@ func errorUUIDKept(s string, i, j int) bool {
 	}
 	// invoking secretName on each word, its defined in names.go
 	for _, w := range strings.FieldsFunc(s[start:i], func(r rune) bool { return !(r == '_' || r == '-' || r < 0x80 && alnum(byte(r))) }) {
-		if secretName(w) {
+		if secretName(w) || secretName(strings.TrimSuffix(w, "s")) {
 			return false
+		}
+	}
+	// checking if SetDrift's own words name it, a subscription <uuid> or a tenant <uuid>, the Azure subscription or Entra tenant ID
+	if before := strings.ToLower(strings.TrimRight(s[:i], " ")); ws == i && (strings.HasSuffix(before, " subscription") || strings.HasSuffix(before, " tenant")) && len(s[:i])-len(strings.TrimRight(s[:i], " ")) == 1 {
+		return true
+	}
+	// checking if its a name Kubernetes makes from an object's UID, a claim's volume pvc-<uuid> or a snapshot's content snapcontent-<uuid>, alone or under a domain or a namespace
+	for _, p := range []string{"pvc-", "snapcontent-"} {
+		if rest, ok := strings.CutSuffix(word, p); ok && (rest == "" || strings.HasSuffix(rest, "/")) {
+			return true
 		}
 	}
 	// checking if a field that names an id comes right before it

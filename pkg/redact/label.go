@@ -314,7 +314,7 @@ func keySpans(s string) [][2]int {
 	// going through each layer of its escapes undone, as Scrub reads a word (everyEncoding in unescape.go), a key that holds a secret once decoded is hidden whole
 	d := s
 	for range maxEscapeLayers {
-		next := unescaped(d)
+		next := unescapedLayer(d)
 		if next == d {
 			return nil
 		}
@@ -324,7 +324,7 @@ func keySpans(s string) [][2]int {
 		}
 	}
 	// checking if a layer is left, if so what it holds cant be judged and its hidden whole, failing closed
-	if unescaped(d) != d {
+	if unescapedLayer(d) != d {
 		return [][2]int{{0, len(s)}}
 	}
 	return nil

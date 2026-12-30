@@ -94,11 +94,15 @@ of these ways. In a Secret marked *merge*, a controller writes the other
 keys: only the keys listed are restored, and the controller's are left to
 it.
 
-**A. Copy them from the source cluster**, while it still exists. The values
-go straight from one cluster to the other and are never written to disk:
+**A. External Secrets Operator.** external-secrets/ has an ExternalSecret
+for each Secret (see its README); those marked *merge* add their keys to
+the Secret the controller creates (`creationPolicy: Merge`). Put the values
+in your secret manager (the remote secrets the README lists, with their
+keys; SetDrift never copies them for you), install the operator and its
+store, then apply the directory:
 
 ```sh
-kubectl --context "$SRC" -n shop get secret db-creds -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
+kubectl --context "$DST" apply -k external-secrets/
 ```
 
 **B. Fill in the files** from wherever the values are kept, then apply each
@@ -113,15 +117,13 @@ a controller writes are not in the files.
 kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f redacted/namespaces/shop/secret/db-creds.yaml.redacted
 ```
 
-**C. External Secrets Operator.** external-secrets/ has an ExternalSecret
-for each Secret (see its README); those marked *merge* add their keys to
-the Secret the controller creates (`creationPolicy: Merge`). Put the values
-in your secret manager (the remote secrets the README lists, with their
-keys; SetDrift never copies them for you), install the operator and its
-store, then apply the directory:
+**C. Copy them from the source cluster** (migration only, moves values
+through your shell). It needs the source cluster still running. You run
+these commands, and each value goes from the source cluster through your
+shell to the new one, never to disk:
 
 ```sh
-kubectl --context "$DST" apply -k external-secrets/
+kubectl --context "$SRC" -n shop get secret db-creds -o json | jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.managedFields, .metadata.ownerReferences, .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"], .status)' | kubectl --context "$DST" apply --server-side --field-manager=setdrift-restore -f -
 ```
 
 Workloads read these values when they start. Restart the workloads in

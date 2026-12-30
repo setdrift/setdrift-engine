@@ -37,18 +37,20 @@ func ReadTSV(r io.Reader) ([]Result, error) {
 	s := bufio.NewScanner(r)
 	s.Buffer(make([]byte, 1<<20), 1<<24)
 	first := true
+	n := 0
 	for s.Scan() {
+		n++
 		line := s.Text()
 		if first {
 			first = false
 			if line != TSVHeader {
-				return nil, fmt.Errorf("results.tsv starts %q, not its header", line)
+				return nil, Faultf("results.tsv doesnt start with its header")
 			}
 			continue
 		}
 		cols := strings.Split(line, "\t")
 		if len(cols) != 8 {
-			return nil, fmt.Errorf("results.tsv line %q has %d columns, not 8", line, len(cols))
+			return nil, Faultf("results.tsv line %d has %d columns, not 8", n, len(cols))
 		}
 		run := cols[1]
 		if run == "-" {
@@ -142,7 +144,7 @@ func ReleaseCheck(cases []*Case, rs []Result) error {
 		bad = append(bad, missing(c, rs)...)
 	}
 	if len(bad) > 0 {
-		return fmt.Errorf("the run cant gate a release:\n  %s", strings.Join(bad, "\n  "))
+		return Faultf("the run cant gate a release:\n  %s", strings.Join(bad, "\n  "))
 	}
 	return nil
 }

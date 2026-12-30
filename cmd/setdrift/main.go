@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -177,8 +178,123 @@ func newRootCmd() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "setdrift %s (%s)\n", version.Version, version.Commit)
 		},
 	})
+	// making help with an unknown command an error, as the command itself is, cobra's own prints the root's usage and exits 0
+	root.InitDefaultHelpCmd()
+	h, _, _ := root.Find([]string{"help"})
+	h.Args = func(c *cobra.Command, args []string) error {
+		_, _, err := c.Root().Find(args)
+		return err
+	}
+	// defining --version so setdrift --version prints the same line as setdrift version
+	// no cobra template is set, for the version, usage or help: running a text/template makes the linker keep every exported method, which about doubles the binary (make size)
+	// the root runs nothing, so cobra shows its help for --version, and the help hook prints the version line instead
+	root.Flags().Bool("version", false, "print the version, the same as setdrift version")
+	help := root.HelpFunc()
+	root.SetHelpFunc(func(c *cobra.Command, args []string) {
+		// checking if its the root with --version, if so its the version line, else the help
+		if v, _ := c.Flags().GetBool("version"); c == root && v {
+			fmt.Fprintf(c.OutOrStdout(), "setdrift %s (%s)\n", version.Version, version.Commit)
+			return
+		}
+		help(c, args)
+	})
+	// invoking usage for every command's usage text, cobra's own without a template, with the flags through plainFlagUsages, its defined below
+	root.SetUsageFunc(usage)
 	return root
 }
+
+// usage takes a command and writes its usage text as cobra's default does, with each flag set through plainFlagUsages, so a bool flag shows as --force and not --force[=true|false]
+// cobra 1.10's defaultUsageFunc, github.com/spf13/cobra@v1.10.2 command.go:1974-2040, written out so no template runs
+func usage(c *cobra.Command) error {
+	w := c.OutOrStderr()
+	// pad writes a name padded to the width cobra lines names up at
+	pad := func(s string, n int) string { return fmt.Sprintf("%-*s", n, s) }
+	// listed tells if a subcommand is shown in the list, help too
+	listed := func(sub *cobra.Command) bool { return sub.IsAvailableCommand() || sub.Name() == "help" }
+	fmt.Fprint(w, "Usage:")
+	if c.Runnable() {
+		fmt.Fprintf(w, "\n  %s", c.UseLine())
+	}
+	if c.HasAvailableSubCommands() {
+		fmt.Fprintf(w, "\n  %s [command]", c.CommandPath())
+	}
+	if len(c.Aliases) > 0 {
+		fmt.Fprintf(w, "\n\nAliases:\n  %s", c.NameAndAliases())
+	}
+	if c.HasExample() {
+		fmt.Fprintf(w, "\n\nExamples:\n%s", c.Example)
+	}
+	if c.HasAvailableSubCommands() {
+		// going through the groups, then the commands in none, as cobra lists them
+		if len(c.Groups()) == 0 {
+			fmt.Fprint(w, "\n\nAvailable Commands:")
+			for _, sub := range c.Commands() {
+				if listed(sub) {
+					fmt.Fprintf(w, "\n  %s %s", pad(sub.Name(), sub.NamePadding()), sub.Short)
+				}
+			}
+		} else {
+			for _, g := range c.Groups() {
+				fmt.Fprintf(w, "\n\n%s", g.Title)
+				for _, sub := range c.Commands() {
+					if sub.GroupID == g.ID && listed(sub) {
+						fmt.Fprintf(w, "\n  %s %s", pad(sub.Name(), sub.NamePadding()), sub.Short)
+					}
+				}
+			}
+			if !c.AllChildCommandsHaveGroup() {
+				fmt.Fprint(w, "\n\nAdditional Commands:")
+				for _, sub := range c.Commands() {
+					if sub.GroupID == "" && listed(sub) {
+						fmt.Fprintf(w, "\n  %s %s", pad(sub.Name(), sub.NamePadding()), sub.Short)
+					}
+				}
+			}
+		}
+	}
+	if c.HasAvailableLocalFlags() {
+		fmt.Fprintf(w, "\n\nFlags:\n%s", strings.TrimRightFunc(plainFlagUsages(c.LocalFlags()), unicode.IsSpace))
+	}
+	if c.HasAvailableInheritedFlags() {
+		fmt.Fprintf(w, "\n\nGlobal Flags:\n%s", strings.TrimRightFunc(plainFlagUsages(c.InheritedFlags()), unicode.IsSpace))
+	}
+	if c.HasHelpSubCommands() {
+		fmt.Fprint(w, "\n\nAdditional help topics:")
+		for _, sub := range c.Commands() {
+			if sub.IsAdditionalHelpTopicCommand() {
+				fmt.Fprintf(w, "\n  %s %s", pad(sub.CommandPath(), sub.CommandPathPadding()), sub.Short)
+			}
+		}
+	}
+	if c.HasAvailableSubCommands() {
+		fmt.Fprintf(w, "\n\nUse \"%s [command] --help\" for more information about a command.", c.CommandPath())
+	}
+	fmt.Fprintln(w)
+	return nil
+}
+
+// plainFlagUsages takes a command's flags and gives back their usage lines with no [=true|false] after a bool flag
+// pflag adds it for every bool, so the bools are shown through plainValue, which hides that the flag takes no value
+func plainFlagUsages(fs *pflag.FlagSet) string {
+	shown := pflag.NewFlagSet(fs.Name(), pflag.ContinueOnError)
+	shown.SortFlags = fs.SortFlags
+	fs.VisitAll(func(f *pflag.Flag) {
+		c := *f
+		// checking if its a bool, if so its value is wrapped so the line shows only its name
+		if f.Value.Type() == "bool" {
+			c.Value = plainValue{f.Value}
+		}
+		shown.AddFlag(&c)
+	})
+	return shown.FlagUsages()
+}
+
+// plainValue holds a flag's value for its usage line only, without the IsBoolFlag that makes pflag print [=true|false]
+type plainValue struct{ v pflag.Value }
+
+func (p plainValue) String() string     { return p.v.String() }
+func (p plainValue) Set(s string) error { return p.v.Set(s) }
+func (p plainValue) Type() string       { return p.v.Type() }
 
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

@@ -226,9 +226,7 @@ func TestHandEditWatch(t *testing.T) {
 	if _, err := md.Resource(gvr).Namespace("shop").(metadatafake.MetadataClient).UpdateFake(edited, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-w.Changes:
-	case <-time.After(5 * time.Second):
+	if !signalled(w, true) {
 		t.Fatal("the edit did not count as a change")
 	}
 	// checking if the edit was found as a hand edit

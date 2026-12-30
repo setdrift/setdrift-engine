@@ -17,8 +17,8 @@ type parityCase struct {
 	name, key, secret string
 }
 
-// parityCorpus are the keys each judge must agree on, secrets with slashes, base64, JWTs and keys glued to text, and the volume ids a cluster or a cloud makes, which are kept
-func parityCorpus() []parityCase {
+// keyParityCorpus are the keys each judge must agree on, secrets with slashes, base64, JWTs and keys glued to text, and the volume ids a cluster or a cloud makes, which are kept
+func keyParityCorpus() []parityCase {
 	const uid = "0f8e2c4a-1b3d-4e5f-8a9b-0c1d2e3f4a5b"
 	const aws1, aws2 = "je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 	const b64 = "q8Xv+Lm9/Rk4Wc7+Np3Hb6Yd/Zt2"
@@ -97,7 +97,7 @@ var parityJudges = map[string]func(k string) (shown string, flagged bool){
 
 // check that every judge hides a key that holds a secret, never showing the secret, and keeps a key that doesnt, so no output shows a key another hides
 func TestKeyJudgesAgree(t *testing.T) {
-	for _, c := range parityCorpus() {
+	for _, c := range keyParityCorpus() {
 		for judge, j := range parityJudges {
 			shown, flagged := j(c.key)
 			switch {

@@ -37,6 +37,24 @@ func truncate(s string, n int) string {
 	return s
 }
 
+// fitList takes a list, the way to join it and a line length, and gives back as many of the items as fit in n runes, then "and N more" for the rest
+// a list is never cut in the middle of a name, so the count of what was left out is always shown
+func fitList(items []string, join func([]string) string, n int) string {
+	// checking if the whole list fits, if so its given as is
+	if all := join(items); len([]rune(all)) <= n {
+		return all
+	}
+	// going from the longest prefix down, to keep as many items as fit beside the count of the rest
+	for k := len(items) - 1; k >= 1; k-- {
+		if line := join(items[:k]) + fmt.Sprintf(", and %d more", len(items)-k); len([]rune(line)) <= n {
+			return line
+		}
+	}
+	// the first item alone is too long, so its shortened and the count still follows
+	more := fmt.Sprintf(", and %d more", len(items)-1)
+	return truncate(join(items[:1]), max(n-len([]rune(more)), 2)) + more
+}
+
 // maxSuggestions caps how many cleanup suggestions and similar lists get printed, the snapshot has all of them
 const maxSuggestions = 10
 
@@ -228,8 +246,8 @@ func printFound(w io.Writer, ov kustomize.Overview) {
 				fmt.Fprintf(w, "  ... and %d more namespaces (see README.md)\n", len(ov.ByHand)-maxSuggestions)
 				break
 			}
-			// invoking kustomize.Grouped to join the resources by kind and truncate to fit the line, truncate is defined above
-			fmt.Fprintf(w, "  %-20s %3d  %s\n", cmp.Or(shellmd.Comment(ns), "(cluster-scoped)"), len(ov.ByHand[ns]), truncate(shellmd.Comment(kustomize.Grouped(ov.ByHand[ns])), 90))
+			// invoking kustomize.Grouped to join the resources by kind, through fitList to fit the line with a count of the rest, fitList is defined above
+			fmt.Fprintf(w, "  %-20s %3d  %s\n", cmp.Or(shellmd.Comment(ns), "(cluster-scoped)"), len(ov.ByHand[ns]), fitList(ov.ByHand[ns], func(e []string) string { return shellmd.Comment(kustomize.Grouped(e)) }, 90))
 		}
 	}
 	// checking if any resources were held back from the kustomization, if so each is listed with where its secret values are
@@ -328,9 +346,9 @@ func printAccess(w io.Writer, s *snapshotv1alpha1.Snapshot) {
 		fmt.Fprintf(w, "Read namespace %s only: %s may not list namespaces, so SetDrift read the kubeconfig context's namespace.%s\n"+
 			"Pass -n to export other namespaces you can read.\n\n", shellmd.Comment(strings.Join(sc.GetNamespaces(), ", ")), who, hint)
 	case snapshot.ScopeReadableNamespaces:
-		// invoking truncate to keep the unreadable namespaces to 200 characters, its defined above
+		// invoking fitList to keep the unreadable namespaces to 200 characters, with a count of the rest, its defined above
 		fmt.Fprintf(w, "Read namespaces %s only: %s can't read across the cluster, only in these, so cluster-scoped resources were not read either.\n"+
-			"Not readable with them (%d): %s\n\n", shellmd.Comment(strings.Join(sc.GetNamespaces(), ", ")), who, len(sc.GetUnreadable()), truncate(shellmd.Comment(strings.Join(sc.GetUnreadable(), ", ")), 200))
+			"Not readable with them (%d): %s\n\n", shellmd.Comment(strings.Join(sc.GetNamespaces(), ", ")), who, len(sc.GetUnreadable()), fitList(sc.GetUnreadable(), func(ns []string) string { return shellmd.Comment(strings.Join(ns, ", ")) }, 200))
 	}
 }
 

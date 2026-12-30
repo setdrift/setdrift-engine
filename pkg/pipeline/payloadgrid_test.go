@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -312,6 +313,38 @@ func wrappedShapes(t *testing.T) []gridCase {
 		return a
 	}()...))
 	add("ghp-list-with-int", `{"greeting": `+string(list)+`}`, ghp[4:20], ghp[20:36])
+	// UTF-16 with and without a byte order mark, and NUL padding, in base64 and hex
+	utf16 := func(s string, be, bom bool) []byte {
+		var b []byte
+		if bom {
+			b = []byte{0xFF, 0xFE}
+			if be {
+				b = []byte{0xFE, 0xFF}
+			}
+		}
+		for _, c := range []byte(s) {
+			if be {
+				b = append(b, 0, c)
+			} else {
+				b = append(b, c, 0)
+			}
+		}
+		return b
+	}
+	nuls := make([]byte, 64)
+	line := "password=" + pass + "\n"
+	for name, b := range map[string][]byte{
+		"utf16le": utf16(line, false, false), "utf16be": utf16(line, true, false), "utf16le-bom": utf16(line, false, true), "utf16be-bom": utf16(line, true, true),
+		"nul-before": append(append([]byte{}, nuls...), "greeting="+ghp...), "nul-after": append([]byte("greeting="+ghp), nuls...), "ghp-zero-padded": append([]byte(ghp), nuls...),
+	} {
+		e, h := base64.StdEncoding.EncodeToString(b), hex.EncodeToString(b)
+		add(name+"-base64", "conf: "+e+"\n", pass[2:], ghp[4:], e[:24])
+		add(name+"-hex", "conf: "+h+"\n", pass[2:], ghp[4:], h[:24])
+	}
+	// a random token cut once in the middle, across keys, list items and a YAML merge key
+	add("split-across-keys", "first = "+pass[:16]+"\nsecond = "+pass[16:]+"\n", pass[:16], pass[16:])
+	add("split-list-items", "parts:\n  - "+pass[:16]+"\n  - "+pass[16:]+"\n", pass[:16], pass[16:])
+	add("split-merge-key", "base: &base\n  first: "+pass[:16]+"\nshop:\n  <<: *base\n  second: "+pass[16:]+"\n", pass[:16], pass[16:])
 	return out
 }
 

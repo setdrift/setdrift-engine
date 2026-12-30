@@ -21,7 +21,8 @@ import (
 	snapshotv1alpha1 "setdrift.io/setdrift-engine/pkg/snapshot/v1alpha1"
 )
 
-// skipGroups are the API groups whose objects are left alone, their content is meant to be committed (sealed ciphertext) or names secrets rather than holding them
+// skipGroups are the API groups whose objects are left alone but for unmistakable credentials, their content is meant to be committed (sealed ciphertext) or names secrets rather than holding them
+// no key's name makes a value in them a secret, a CRD's schema has properties named password that only describe a field, but a real credential in one, like an AWS key in a description, is replaced, as the gatekeeper refuses one anywhere
 // External Secrets isnt one, an ExternalSecret's target template and a SecretStore's provider can hold literal values, its references are in referenceKeys instead
 var skipGroups = map[string]bool{
 	"bitnami.com":                true, // SealedSecrets, ciphertext thats safe in Git
@@ -54,26 +55,44 @@ type embeddedFinding struct{ path, why string }
 
 // redactEmbedded takes an object thats not a Secret and drops the secret values found in its fields, replacing each with Placeholder
 // it then adds a SECRET_IN_MANIFEST warning naming where, and how to move the value into a Secret
-func redactEmbedded(o *resource.Object, b *labelBudget) {
+// b is what its annotations may still decode, lb what its names may still have judged
+func redactEmbedded(o *resource.Object, b *budget, lb *labelBudget) {
 	// invoking embeddedSecrets to replace the secret values and record each, its defined below
-	found, forms := embeddedSecrets(o, b)
-	// checking if no value was dropped, if so the object gets no finding
+	all, forms := embeddedSecrets(o, b, lb)
+	// one Labeler for the object, so two secret-looking keys in the findings dont look the same, its defined in label.go
+	labels := Labeler{budget: lb}
+	// shown lists the first three paths of some found values with why, and how many more there are after that
+	shown := func(found []embeddedFinding) []string {
+		paths := make([]string, 0, min(len(found), 4))
+		for i, f := range found {
+			// checking if three are listed already, if so the rest is a count
+			if i == 3 {
+				paths = append(paths, fmt.Sprintf("and %d more", len(found)-3))
+				break
+			}
+			// invoking Path so a key that looks like a secret isnt shown
+			paths = append(paths, fmt.Sprintf("%s (%s)", labels.Path(f.path), f.why))
+		}
+		return paths
+	}
+	// splitting the values that couldnt be checked in full from those that looked like a secret, invoking notChecked, its defined in preview.go
+	var found, unchecked []embeddedFinding
+	for _, f := range all {
+		if notChecked(f.why) {
+			unchecked = append(unchecked, f)
+		} else {
+			found = append(found, f)
+		}
+	}
+	// checking if a value couldnt be checked in full, if so its own finding says so, as it wasnt found to be a secret, invoking notCheckedFinding, its defined below
+	if len(unchecked) > 0 {
+		notCheckedFinding(o, unchecked, "Keep compressed values under 1 MiB once inflated and no more than 4 layers deep, or move the value into a Secret")
+	}
+	// checking if no value looked like a secret, if so the object gets no other finding
 	if len(found) == 0 {
 		return
 	}
-	paths := make([]string, 0, len(found))
-	// one Labeler for the object, so two secret-looking keys in the finding dont look the same, its defined in label.go
-	labels := Labeler{budget: b}
-	// listing the first three paths with why, and how many more there are after that
-	for i, f := range found {
-		// checking if three are listed already, if so the rest is a count
-		if i == 3 {
-			paths = append(paths, fmt.Sprintf("and %d more", len(found)-3))
-			break
-		}
-		// invoking Path so a key that looks like a secret isnt shown
-		paths = append(paths, fmt.Sprintf("%s (%s)", labels.Path(f.path), f.why))
-	}
+	paths := shown(found)
 	gvk := o.GroupVersionKind()
 	// checking if a value uses $(VAR) or $$, which Kubernetes expands only in a literal value, so it cant move into a Secret
 	expands := slices.ContainsFunc(o.Redactions, func(r *snapshotv1alpha1.Redaction) bool { return r.Expands })
@@ -118,14 +137,56 @@ func redactEmbedded(o *resource.Object, b *labelBudget) {
 		strings.Join(paths, ", "))
 }
 
+// notCheckedFinding adds the VALUE_NOT_CHECKED warning for the values found that couldnt be checked in full, the first three paths with why and how many more, and hint, how to keep them in
+func notCheckedFinding(o *resource.Object, found []embeddedFinding, hint string) {
+	// one Labeler for the finding, so a key that looks like a secret isnt shown, its defined in label.go
+	var labels Labeler
+	paths := make([]string, 0, min(len(found), 4))
+	for i, f := range found {
+		// checking if three are listed already, if so the rest is a count
+		if i == 3 {
+			paths = append(paths, fmt.Sprintf("and %d more", len(found)-3))
+			break
+		}
+		paths = append(paths, fmt.Sprintf("%s (%s)", labels.Path(f.path), f.why))
+	}
+	o.AddFinding(snapshotv1alpha1.Severity_SEVERITY_WARNING, "VALUE_NOT_CHECKED",
+		"holds encoded text in %s that couldn't be checked in full; it was redacted, since what wasn't checked could hold a secret, so this resource is kept out of the applied manifests. %s",
+		strings.Join(paths, ", "), hint)
+}
+
 // embeddedSecrets takes an object thats not a Secret, replaces the secret values in its fields and records each as a SECRET_VALUE redaction
 // it gives back each value it replaced, its path and why, and nothing for an object thats dropped anyway or in a group in skipGroups
 // and which of $(VAR) and $$ the values it marked as unable to move used
-func embeddedSecrets(o *resource.Object, b *labelBudget) ([]embeddedFinding, expandForms) {
+// b is what its annotations may still decode, lb what its names may still have judged
+func embeddedSecrets(o *resource.Object, b *budget, lb *labelBudget) ([]embeddedFinding, expandForms) {
 	group := o.GroupVersionKind().Group
-	// checking if the object will be dropped anyway, or is in a group meant to hold references or ciphertext, if so its left alone
-	if o.Partial || skipGroups[group] {
+	// checking if the object will be dropped anyway, if so its left alone
+	if o.Partial {
 		return nil, expandForms{}
+	}
+	var found []embeddedFinding
+	// redact records one dropped value, for the finding and as a SECRET_VALUE redaction that keeps the resource out of the applied set
+	redact := func(path, why string) {
+		found = append(found, embeddedFinding{path, why})
+		o.Redactions = append(o.Redactions, &snapshotv1alpha1.Redaction{
+			Path:   path,
+			Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE,
+		})
+	}
+	// checking if its the object that goes into the snapshot, not a copy found inside one, if so each value the gatekeeper would stop on as it inflates is replaced first
+	// an object in a group left alone goes into the snapshot too, so it gets this one check, invoking previewInflate, its defined in preview.go
+	// a copy found inside an annotation has only its gzipped words counted, from what the object it was in may still decode, invoking judgeOnly, its defined in preview.go
+	if b.preview {
+		b.preview = false
+		o.Inflates = previewInflate(o.Object, maxFieldInflate, redact)
+	} else {
+		judgeOnly(o.Object, b, redact)
+	}
+	// checking if its in a group meant to hold references or ciphertext, if so only what is unmistakably a credential is replaced, invoking unmistakable, its defined below
+	if skipGroups[group] {
+		o.Object, _ = unmistakable(o.Object, "", redact).(map[string]any)
+		return found, expandForms{}
 	}
 	refs := referenceKeys[group]
 	// invoking holdName to keep a ConstraintTemplate's kind out of the walk, its put back when this returns, its defined in known.go
@@ -139,15 +200,8 @@ func embeddedSecrets(o *resource.Object, b *labelBudget) ([]embeddedFinding, exp
 		held, _ = deepCopy(o.Object).(map[string]any)
 	}
 	start := len(o.Redactions)
-	var found []embeddedFinding
-	// redact records one dropped value, for the finding and as a SECRET_VALUE redaction that keeps the resource out of the applied set
-	redact := func(path, why string) {
-		found = append(found, embeddedFinding{path, why})
-		o.Redactions = append(o.Redactions, &snapshotv1alpha1.Redaction{
-			Path:   path,
-			Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_SECRET_VALUE,
-		})
-	}
+	// invoking inlineStore to replace the values a SecretStore's fake provider holds inline, its defined below
+	inlineStore(o.Object, group, kind, redact)
 	// invoking blankPlainSecretFields to replace the fields the object's API defines to hold a secret, whatever the value looks like, its defined in fields.go
 	blankPlainSecretFields(o, redact)
 	// going through the top-level fields in a fixed order
@@ -164,13 +218,13 @@ func embeddedSecrets(o *resource.Object, b *labelBudget) ([]embeddedFinding, exp
 		case "metadata":
 			// names and labels are not secret, annotations rarely are, so only unmistakable values count there
 			// invoking redactAnnotations to drop those, its defined below
-			redactAnnotations(v, redact)
+			redactAnnotations(v, b, redact, dropLink(o))
 			continue
 		}
 		// checking if its a ConfigMap's binaryData, if so each value is decoded and judged as text
 		if key == "binaryData" {
 			// invoking walkBinary to judge each decoded value, its defined below
-			walkBinary(v, b, redact)
+			walkBinary(v, lb, redact)
 			continue
 		}
 		// invoking protected and checking if the field holds protected settings, if so every value under it is replaced, its defined below
@@ -179,7 +233,7 @@ func embeddedSecrets(o *resource.Object, b *labelBudget) ([]embeddedFinding, exp
 			continue
 		}
 		// invoking walk to replace secret values anywhere under this field, its defined below
-		o.Object[key] = walk(v, key, refs, b, redact)
+		o.Object[key] = walk(v, key, refs, lb, redact)
 	}
 	// checking if the values were kept, if so invoking markExpands to mark the ones that cant move for using $(VAR) or $$, its defined in moved.go
 	var forms expandForms
@@ -189,9 +243,94 @@ func embeddedSecrets(o *resource.Object, b *labelBudget) ([]embeddedFinding, exp
 	return found, forms
 }
 
+// shapeKinds are the kinds of credential the gatekeeper refuses as they are, by their fixed prefix or structure, the formats and URL rules of internal/gatekeeper/contract/detect.go
+// a group left alone is judged by these alone, so a setting a schema's description shows, like password: changeme, keeps its CRD in the applied set as the gatekeeper passes it
+var shapeKinds = map[string]bool{
+	"a private key": true, "an AWS access key": true, "a JSON web token": true, "a URL with a password": true, "a URL with a token as its user": true,
+	"a GitHub token": true, "a GitHub fine-grained token": true, "a Slack token": true, "a Stripe key": true, "a Google API key": true,
+	"a SetDrift API token": true, "an Azure storage account key": true,
+}
+
+// keyStart matches a private key as the gatekeeper does, its BEGIN line and the start of the key itself, base64 after any PEM header lines, raw or with JSON's escaped newlines
+// so a placeholder after the BEGIN line, like the <private-key> in a CRD description's example layout, isnt one, valuePatterns' private key takes the BEGIN line alone
+var keyStart = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:\s|\\[nr])*(?:[A-Za-z-]{2,20}: [^\n\\]{1,200}(?:\s|\\[nr])+)*[A-Za-z0-9+/]{32}`)
+
+// shapeSet is the patterns of shapeKinds, from valuePatterns, a private key by keyStart
+var shapeSet = func() *patternSet {
+	var ps []valuePattern
+	for _, p := range valuePatterns {
+		// checking if its a private key, if so its the gatekeeper's pattern
+		if p.what == "a private key" {
+			p = valuePattern{p.what, keyStart, nil}
+		}
+		if shapeKinds[p.what] {
+			ps = append(ps, p)
+		}
+	}
+	return newPatternSet(ps, locators, true)
+}()
+
+// unmistakable takes a value and its path and gives it back with each string holding a credential the gatekeeper refuses as it is replaced, by shapeSet alone, never by a key's name, calling redact for each
+// one encoded or escaped is replaced already, by previewInflate, which judges the shapes a string doesnt show as it is, see preview.go
+// the vendors' example keys are no credential's shape, so a CRD's description showing one is kept, matched exactly, see examples.go
+func unmistakable(v any, path string, redact func(path, why string)) any {
+	// checking what kind of value it is, maps and lists are gone through, strings are matched
+	switch n := v.(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(n)) {
+			n[k] = unmistakable(n[k], strings.TrimPrefix(path+"."+k, "."), redact)
+		}
+	case []any:
+		for i := range n {
+			n[i] = unmistakable(n[i], fmt.Sprintf("%s[%d]", path, i), redact)
+		}
+	case string:
+		// invoking matchValueIn and checking if it holds one of the shapes, if so only where it is is replaced, invoking scrub, its defined in patterns.go and scrub.go
+		if why := matchValueIn(shapeSet, n); why != "" {
+			redact(path, why)
+			return scrub(n)
+		}
+	}
+	return v
+}
+
+// inlineStore takes an object and, when its an External Secrets SecretStore or ClusterSecretStore, replaces each value its fake provider holds inline, data[].value and data[].valueMap, calling redact for each
+// the fake provider serves those values as if from a secret manager, so each is a secret value whatever its key is called
+func inlineStore(obj map[string]any, group, kind string, redact func(path, why string)) {
+	// checking if its a store
+	if group != "external-secrets.io" || (kind != "SecretStore" && kind != "ClusterSecretStore") {
+		return
+	}
+	data, _, _ := unstructured.NestedSlice(obj, "spec", "provider", "fake", "data")
+	// going through the items, replacing the value and every value in the valueMap of each
+	for i, item := range data {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		path := fmt.Sprintf("spec.provider.fake.data[%d]", i)
+		// checking if it has a value, if so its replaced
+		if v, ok := m["value"].(string); ok && v != "" && v != Placeholder {
+			m["value"] = Placeholder
+			redact(path+".value", "a value a fake secret store serves")
+		}
+		// checking if it has a valueMap, if so every value in it is replaced, invoking blankAll, its defined below
+		if vm, ok := m["valueMap"]; ok {
+			m["valueMap"] = blankAll(vm, path+".valueMap", func(p, _ string) { redact(p, "a value a fake secret store serves") })
+		}
+	}
+	// checking if there were items, if so theyre set back, NestedSlice gives a copy
+	if len(data) > 0 {
+		_ = unstructured.SetNestedSlice(obj, data, "spec", "provider", "fake", "data")
+	}
+}
+
 // redactAnnotations takes an object's metadata and replaces each annotation thats unmistakably a credential, calling redact with its path and why
 // a Secret's go through it too, after its data, so a credential in another annotation isnt left in an export
-func redactAnnotations(meta any, redact func(path, why string)) {
+// b is what they may still decode, an annotation the budget ran out on is replaced whole
+// an annotation that is only a link with a token in its path, like a shared document's or a dashboard's, is dropped and drop called with its path instead
+// the token opens what it links to, so it never leaves the cluster, but the link is no setting the object needs, so the object is still applied
+func redactAnnotations(meta any, b *budget, redact func(path, why string), drop func(path string)) {
 	// invoking annotations to read each that's a string, even when another isnt, its defined below
 	ann, raw := annotations(meta)
 	// going through the annotations in sorted order
@@ -202,10 +341,40 @@ func redactAnnotations(meta any, redact func(path, why string)) {
 		}
 		// invoking matchValue and checking if this annotation is unmistakably a credential, if so its value is dropped, its defined in patterns.go
 		if why := matchValue(ann[k]); why != "" {
+			// invoking linkOnly and checking if its only a link, if so its dropped, its defined below
+			if why == urlPathWhy && linkOnly(ann[k]) {
+				delete(raw, k)
+				drop("metadata.annotations." + k)
+				continue
+			}
 			// invoking scrub to replace only the secret lines of a longer annotation, its defined in scrub.go
 			raw[k] = scrub(ann[k])
 			redact("metadata.annotations."+k, why)
+			continue
 		}
+		// invoking decodedSecret and checking if it holds a secret once decoded, as JSON, base64, gzip or more than one of those, its defined in copies.go
+		if out, why, ok := decodedSecret(ann[k], maxLayers, b); ok {
+			raw[k] = out
+			redact("metadata.annotations."+k, why)
+		}
+	}
+}
+
+// urlPathWhy is why a token in a URL's path is redacted, the name of its pattern in patterns.go
+const urlPathWhy = "a token in a URL's path"
+
+// linkOnly tells if an annotation's value is one URL and nothing else, a link a person or tool put there
+func linkOnly(v string) bool {
+	return (strings.HasPrefix(v, "https://") || strings.HasPrefix(v, "http://")) && !strings.ContainsAny(v, " \t\r\n")
+}
+
+// dropLink gives back the drop redactAnnotations calls for an object, it records the dropped link as an annotation removed like last-applied, which doesnt keep the object out of the applied set
+func dropLink(o *resource.Object) func(path string) {
+	return func(path string) {
+		o.Redactions = append(o.Redactions, &snapshotv1alpha1.Redaction{
+			Path:   path,
+			Reason: snapshotv1alpha1.RedactionReason_REDACTION_REASON_LAST_APPLIED_CONFIGURATION,
+		})
 	}
 }
 
@@ -247,11 +416,19 @@ func Scan(obj map[string]any) []Hit {
 	}
 	o := resource.New(u)
 	var hits []Hit
-	// invoking embeddedSecrets on the copy, its defined above
-	found, _ := embeddedSecrets(o, labels.budget)
+	// invoking embeddedSecrets on the copy with a full budget, its defined above and newBudget in copies.go, reading its values as the gatekeeper inflates them as the redactor does
+	b := newBudget()
+	b.preview = true
+	found, _ := embeddedSecrets(o, b, labels.budget)
 	for _, f := range found {
 		// invoking PathIn so a key that looks like a secret, or holds one between its dots, isnt shown, its defined in label.go
 		hits = append(hits, Hit{Path: labels.PathIn(obj, f.path), Why: f.why})
+	}
+	// going through the links with a token that were dropped, each is a value the redactor takes out
+	for _, r := range o.Redactions {
+		if r.GetReason() == snapshotv1alpha1.RedactionReason_REDACTION_REASON_LAST_APPLIED_CONFIGURATION {
+			hits = append(hits, Hit{Path: labels.PathIn(obj, r.GetPath()), Why: urlPathWhy})
+		}
 	}
 	// checking the rest of metadata, the redactor reads only its annotations, so a value anywhere else in it, labels or a field of its own, is found too
 	// a name or label shaped like an ID isnt a credential to judge, so its the same judging as values outside an object
@@ -366,6 +543,10 @@ func FieldValue(path string, v any) any {
 		if judge(s) != "" {
 			return scrub(s)
 		}
+		// invoking decodedSecret and checking if it holds a secret once decoded, like a copy of an object in an annotation, its defined in copies.go
+		if out, _, ok := decodedSecret(s, maxLayers, newBudget()); ok {
+			return out
+		}
 		return s
 	}
 	// invoking deepCopy and Values to search a map or list without changing the caller's value, theyre defined below and above
@@ -475,6 +656,11 @@ func walk(v any, path string, refs map[string]bool, b *labelBudget, redact func(
 			// invoking scrub to replace only where the secret is, its defined in scrub.go
 			return scrub(n)
 		}
+		// invoking secretCopyText and checking if the string is a Secret's manifest, like a ConfigMap key holding one under any name, if so its replaced whole, its defined in copies.go
+		if secretCopyText(n) {
+			redact(path, secretCopyWhy)
+			return Placeholder
+		}
 	}
 	return v
 }
@@ -545,6 +731,12 @@ func walkMap(n map[string]any, path string, refs map[string]bool, b *labelBudget
 			if why, whole := namedWhy(k, "key", s, b); why != "" {
 				n[k] = replaced(s, whole)
 				redact(p, why)
+				continue
+			}
+			// invoking secretCopyText and checking if its a Secret's manifest, judged by what it holds and not by the key's name, if so its replaced whole, its defined in copies.go
+			if secretCopyText(s) {
+				n[k] = Placeholder
+				redact(p, secretCopyWhy)
 			}
 		}
 	}
@@ -666,6 +858,15 @@ func walkBinary(v any, budget *labelBudget, redact func(path, why string)) {
 		// checking if it decodes, a value that doesnt isnt judged
 		if err != nil {
 			continue
+		}
+		// invoking gunzip and checking if its gzipped, if so its inflated text is judged, and a value that couldnt be inflated in full is replaced, its defined in decode.go
+		if g, short, ok := gunzip(b); ok {
+			if short != "" {
+				m[k] = base64.StdEncoding.EncodeToString([]byte(Placeholder))
+				redact("binaryData."+k, short+" in binaryData")
+				continue
+			}
+			b = g
 		}
 		text := string(b)
 		// invoking matchValue on the decoded value, and on its text when its text, checking for a credential, its defined in patterns.go
