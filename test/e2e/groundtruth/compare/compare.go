@@ -3,8 +3,11 @@
 package compare
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -43,7 +46,7 @@ func JudgeSource(c *Case, src Fact) (map[string]string, error) {
 	if err != nil {
 		return nil, Within(err, "source")
 	}
-	if d := differ(c.Expect.Source, got); d != "" {
+	if d := differ(c, c.Expect.Source, got); d != "" {
 		return got, Faultf("our model of the cloud is wrong, the source %s built %s", NameOf(src.Cloud), d)
 	}
 	return got, nil
@@ -68,7 +71,7 @@ func Judge(c *Case, r Run, src, tgt Fact, readme string) Result {
 	// checking if the run answers a decision, if so each option must build what the case says that option builds
 	if r.Choice != "" {
 		want := c.Expect.Options[r.Choice]
-		if d := differ(want, t); d != "" {
+		if d := differ(c, want, t); d != "" {
 			return fail(res, fmt.Sprintf("choosing %s for %s built %s", r.Choice, r.Feature, d))
 		}
 		res.Status = StatusPass
@@ -76,12 +79,12 @@ func Judge(c *Case, r Run, src, tgt Fact, readme string) Result {
 	}
 	switch c.Meaning {
 	case MeaningSame:
-		if d := differ(pick(s, c.CompareFields()), t); d != "" {
+		if d := differ(c, pick(s, c.CompareFields()), t); d != "" {
 			return fail(res, "a silent difference, the target built "+d)
 		}
 		res.Status = StatusPass
 	case MeaningExpected:
-		if d := differ(c.Expect.Target, t); d != "" {
+		if d := differ(c, c.Expect.Target, t); d != "" {
 			return fail(res, "the target built "+d)
 		}
 		res.Status = StatusPass
@@ -98,11 +101,11 @@ func judgeLoss(c *Case, res Result, s, t map[string]string, readme string) Resul
 	f := c.Loss.Field
 	// checking if the declared field really differs, a loss that the target doesnt show is a wrong declaration
 	if s[f] == t[f] {
-		return fail(res, fmt.Sprintf("the loss of %s is declared but the target kept %s=%s", f, f, t[f]))
+		return fail(res, fmt.Sprintf("the loss of %s is declared but the target kept %s=%s", f, f, shown(c, t[f])))
 	}
 	// checking the target built what the case says it builds instead, a different value is a different difference
 	if t[f] != c.Loss.Target {
-		return fail(res, fmt.Sprintf("the target built %s=%s where the declared loss says %s", f, t[f], c.Loss.Target))
+		return fail(res, fmt.Sprintf("the target built %s=%s where the declared loss says %s", f, shown(c, t[f]), shown(c, c.Loss.Target)))
 	}
 	var others []string
 	for _, k := range c.CompareFields() {
@@ -110,7 +113,7 @@ func judgeLoss(c *Case, res Result, s, t map[string]string, readme string) Resul
 			others = append(others, k)
 		}
 	}
-	if d := differ(pick(s, others), t); d != "" {
+	if d := differ(c, pick(s, others), t); d != "" {
 		return fail(res, "a difference beyond the declared loss, the target built "+d)
 	}
 	if !strings.Contains(readme, c.Loss.Readme) {
@@ -153,15 +156,54 @@ func fail(r Result, why string) Result {
 }
 
 // differ takes the wanted fields and a fact and says which differ, empty when every wanted field matches
-func differ(want, got map[string]string) string {
+func differ(c *Case, want, got map[string]string) string {
 	keys := slices.Sorted(maps.Keys(want))
 	var out []string
 	for _, k := range keys {
 		if got[k] != want[k] {
-			out = append(out, fmt.Sprintf("%s=%s where %s was expected", k, orNone(got[k]), want[k]))
+			out = append(out, fmt.Sprintf("%s=%s where %s was expected", k, shown(c, orNone(got[k])), shown(c, want[k])))
 		}
 	}
 	return strings.Join(out, ", ")
+}
+
+// suiteWords are the values the normalizers write themselves, so a detail can print them as they are
+var suiteWords = []string{"nothing", "absent", "aks", "eks", "gke", "aws-load-balancer-controller", "classic", "cloud-provider-azure", "false", "true", "ingress-gce", "none", "standard", "untagged", "public", "private", "internal", "external", "present", "stuck"}
+
+// shortNumber is a count or a number of seconds, which can hold no name or value of a cluster
+var shortNumber = regexp.MustCompile(`^[0-9]{1,9}$`)
+
+// shown takes a case and a fact's value and gives it back when its the suite's own word, a short number,
+// a meaning or value of Rows or a value the case expects, and otherwise only a short hash of it, like "a value hashed 1a2b3c4d"
+// a fact's values come from a cloud's or kubectl's answer, like an image tag or an IngressClass's controller, so one the suite didnt write is never printed
+// the hash still tells two values apart, and the fact file in the run folder holds the value itself
+func shown(c *Case, v string) string {
+	if shortNumber.MatchString(v) || slices.Contains(suiteWords, v) {
+		return v
+	}
+	for _, r := range Rows {
+		if v == r.Meaning || v == r.Raw {
+			return v
+		}
+	}
+	if c != nil {
+		expected := []map[string]string{c.Expect.Source, c.Expect.Target}
+		for _, m := range c.Expect.Options {
+			expected = append(expected, m)
+		}
+		for _, m := range expected {
+			for _, w := range m {
+				if v == w {
+					return v
+				}
+			}
+		}
+		if c.Loss != nil && v == c.Loss.Target {
+			return v
+		}
+	}
+	h := sha256.Sum256([]byte(v))
+	return "a value hashed " + hex.EncodeToString(h[:4])
 }
 
 // pick takes a fact and fields and gives back only those fields

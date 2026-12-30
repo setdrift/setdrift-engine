@@ -14,6 +14,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../../.." && pwd)
 # shellcheck source=../../e2e-lib.sh
 source "$here/../../e2e-lib.sh"
+# kube.sh for gt_cli and gt_raw, which the clouds' wrappers below keep what a CLI said with
+# shellcheck source=../lib/kube.sh
+source "$here/../lib/kube.sh"
 # shellcheck source=../lib/probe-aws.sh
 source "$here/../lib/probe-aws.sh"
 # shellcheck source=../lib/probe-azure.sh
@@ -33,6 +36,9 @@ case $cloud in all | aws | azure | gcp) ;; *) say "the cloud is all, aws, azure 
 
 work=${GT_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/setdrift-e2e/groundtruth-catalog-$(date -u +%Y%m%dT%H%M%SZ)}
 mkdir -p "$work"
+# what a CLI says goes to raw/ of the run's folder, gt_raw's and e2e-lib.sh's alike
+# shellcheck disable=SC2034 # read by kube.sh and e2e-lib.sh
+gt_work=$work e2e_keep=$work
 gt=$work/gt
 (cd "$root" && go build -o "$gt" ./test/e2e/groundtruth/compare/cmd/gt)
 
@@ -90,7 +96,11 @@ say "reading the CLIs' help for the flags setdrift's READMEs name"
 while read -r command; do
   [[ -n $command ]] || continue
   # shellcheck disable=SC2086 # the command is its words
-  help=$($command --help 2>&1) || { say "FAILED: couldnt read $command --help: $(tail -1 <<<"$help")"; exit 1; }
+  help=$($command --help 2>&1) || {
+    keep=$(gt_raw help) && printf '%s\n' "$help" >"$keep"
+    say "FAILED: couldnt read $command --help, its output is in ${keep:-no file}"
+    exit 1
+  }
   answers=$(jq -c --arg c "$command" --arg h "$help" '.help[$c] = $h' <<<"$answers")
 done < <(jq -r '.flags[].command' "$claims" | sort -u)
 

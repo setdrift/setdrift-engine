@@ -76,20 +76,21 @@ cleanup() {
   if [[ -n $root && -f $root/RESTORE.md ]]; then
     # the source keeps its volumes as before
     for pv in $(grep -ho "patch pv [^ ]*" "$root/RESTORE.md" | awk '{print $3}'); do
-      kubectl --context "$SRC" --request-timeout=60s patch pv "$pv" -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}' >/dev/null ||
-        echo "WARNING: $pv kept its Retain policy" >&2
+      kubectl --context "$SRC" --request-timeout=60s patch pv "$pv" -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}' >/dev/null 2>>"$(e2e_raw_log)" ||
+        echo "WARNING: a volume kept its Retain policy, kubectl's output is in $(e2e_raw_log)" >&2
     done
     # the remote secrets the test wrote
     for key in $(cd "$root" && grep -ho "key: $target_cluster/[^ ]*" external-secrets/namespaces/*/*/*.yaml 2>/dev/null | awk '{print $2}' | sort -u); do
       aws secretsmanager delete-secret --region "$region" --secret-id "$key" --force-delete-without-recovery >/dev/null 2>&1 ||
-        echo "WARNING: remote secret $key was not deleted" >&2
+        echo "WARNING: a remote secret of $target_cluster was not deleted" >&2
     done
     # the snapshots, once each has finished, since a pending one cant be deleted
     for f in "$root"/restore/volumes/*/*.snapshot; do
       [[ -s $f ]] || continue
       id=$(cat "$f")
-      e2e_wait_until 900 "snapshot $id completing" snapshot_done "$id" || true
-      aws ec2 delete-snapshot --region "$region" --snapshot-id "$id" || echo "WARNING: snapshot $id was not deleted" >&2
+      e2e_wait_until 900 "the snapshot in $f completing" snapshot_done "$id" || true
+      aws ec2 delete-snapshot --region "$region" --snapshot-id "$id" 2>>"$(e2e_raw_log)" ||
+        echo "WARNING: the snapshot in $f was not deleted, aws's output is in $(e2e_raw_log)" >&2
     done
   fi
   # checking if the run failed with the target up, if so its diagnostics are written, Pods, events and Helm releases by name, never values
@@ -189,7 +190,7 @@ check_least_privilege() {
     action=${p%% *} resource=${p#* }
     decision=$(aws iam simulate-custom-policy --policy-input-list "$policy" --action-names "$action" --resource-arns "$resource" \
       --query 'EvaluationResults[0].EvalDecision' --output text)
-    [[ $decision == allowed ]] || fail "docs/cli/permissions/aws.md's policy does not allow $action on $resource ($decision)"
+    [[ $decision == allowed ]] || fail "docs/cli/permissions/aws.md's policy does not allow $action on $(mask <<<"$resource") ($decision)"
   done
   # and a role in another account stays out of reach, as the doc says
   decision=$(aws iam simulate-custom-policy --policy-input-list "$policy" --action-names iam:GetRole \
@@ -215,23 +216,28 @@ tolerated='already exists|AlreadyExists|ResourceInUseException|EntityAlreadyExis
 
 # run_line runs one playbook command in this shell (variables like SNAP and
 # NEW carry to the next line), tolerating "already exists".
+# the command comes from RESTORE.md, which names the cluster's objects, so it and its output go to a raw file the terminal only names
 run_line() {
-  local line=$1 rc=0
+  local line=$1 rc=0 log
   line=${line//<repo>\/chart/$work/chart}
   local placeholder='<[a-z-]+>'
   if [[ $line =~ $placeholder ]]; then
-    fail "placeholder left in a command: $line"
+    log=$(e2e_raw placeholder) && printf '%s\n' "$line" >"$log"
+    fail "placeholder left in a command, the command is in ${log:-no file}"
     return
   fi
-  printf '$ %s\n' "$line" >&2
+  log=$(e2e_raw "${line%% *}") || { fail "the raw folder for a playbook command couldnt be made"; return; }
+  printf '$ %s\n' "$line" >"$log"
   eval "$line" 2>"$work/err" </dev/null || rc=$?
+  cat "$work/err" >>"$log"
   if ((rc != 0)); then
     if grep -qE "$tolerated" "$work/err"; then
-      echo "   (already there)" >&2
+      echo "   ${line%% *} (already there), in $log" >&2
     else
-      cat "$work/err" >&2
-      fail "command failed ($rc): $line"
+      fail "${line%% *} exited $rc, the command and its output are in $log"
     fi
+  else
+    echo "   ${line%% *} ran, in $log" >&2
   fi
 }
 
@@ -241,23 +247,23 @@ run_line() {
 fill_remote_secret() {
   local line=$1 key ns name tpl value
   if [[ $line == *'put-parameter'* ]]; then
-    fail "Parameter Store remote secrets are not filled by this test: $line"
+    fail "Parameter Store remote secrets are not filled by this test, a put-parameter line of RESTORE.md"
     return
   fi
   local name_re="--name ('[^']*'|[^ ]+)" tpl_re="--secret-string '(\{[^']*\})'" src_re='# replaces ([^ /]+)/([^ ]+)$'
-  [[ $line =~ $name_re ]] || { fail "no --name in: $line"; return; }
+  [[ $line =~ $name_re ]] || { fail "no --name in a create-secret line of RESTORE.md"; return; }
   key=${BASH_REMATCH[1]}; key=${key#\'}; key=${key%\'}
-  [[ $line =~ $tpl_re ]] || { fail "no --secret-string in: $line"; return; }
+  [[ $line =~ $tpl_re ]] || { fail "no --secret-string in a create-secret line of RESTORE.md"; return; }
   tpl=${BASH_REMATCH[1]}
-  [[ $line =~ $src_re ]] || { fail "no '# replaces ns/name' in: $line"; return; }
+  [[ $line =~ $src_re ]] || { fail "no '# replaces ns/name' in a create-secret line of RESTORE.md"; return; }
   ns=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]}
   value=$(k_src -n "$ns" get secret "$name" -o json |
     jq -ce --argjson tpl "$tpl" '.data as $d | $tpl | with_entries(.value = ($d[.key] // error("no key \(.key)") | @base64d))') ||
     { fail "reading Secret $ns/$name for $key"; return; }
   echo "   remote secret $key (from $ns/$name)" >&2
   aws secretsmanager create-secret --region "$region" --name "$key" --secret-string "$value" >/dev/null 2>&1 ||
-    aws secretsmanager put-secret-value --region "$region" --secret-id "$key" --secret-string "$value" >/dev/null ||
-    fail "writing remote secret $key"
+    aws secretsmanager put-secret-value --region "$region" --secret-id "$key" --secret-string "$value" >/dev/null 2>>"$(e2e_raw_log)" ||
+    fail "writing remote secret $key, aws's output is in $(e2e_raw_log)"
 }
 skip() {
   local block=$1
@@ -297,7 +303,7 @@ say "follow RESTORE.md ($(elapsed))"
 cd "$root"
 while IFS= read -r -d '' block; do
   if why=$(skip "$block") && [[ -n $why ]]; then
-    printf '\n-- skipped (%s):\n%s\n' "$why" "$(head -1 <<<"$block")" >&2
+    printf '\n-- skipped a block (%s)\n' "$why" >&2
     continue
   fi
   echo >&2
@@ -319,9 +325,10 @@ while IFS= read -r -d '' block; do
   if [[ $block == *'apply --server-side -k '* ]]; then
     # The playbook: if a webhook is not up yet, wait and apply again.
     for attempt in 1 2 3 4 5; do
-      if kubectl --context "$DST" apply --server-side -k "$set" >"$work/apply.log" 2>&1; then break; fi
-      if ((attempt == 5)); then cat "$work/apply.log" >&2; fail "apply -k $set failed"; fi
-      echo "   apply attempt $attempt failed; again in 30s" >&2
+      apply_log=$(e2e_raw apply-k)
+      if kubectl --context "$DST" apply --server-side -k "$set" >"$apply_log" 2>&1; then break; fi
+      if ((attempt == 5)); then fail "apply -k $set failed, kubectl's output is in $apply_log"; fi
+      echo "   apply attempt $attempt failed, kubectl's output is in $apply_log; again in 30s" >&2
       sleep 30
     done
     continue
@@ -330,7 +337,7 @@ while IFS= read -r -d '' block; do
     [[ -z $line || $line == \#* ]] && continue
     # Option A for Secrets: External Secrets restores them here.
     if [[ $line == *' get secret '*'kubectl --context "$DST" apply'* ]]; then
-      printf -- '-- skipped (a Secret: External Secrets restores it): %s\n' "${line:0:90}" >&2
+      printf -- '-- skipped a line (a Secret: External Secrets restores it)\n' >&2
       continue
     fi
     run_line "$line"
@@ -372,14 +379,18 @@ while :; do
     not_ready | sed 's#^#sd-apps/pod/#')
   [[ -z $pending ]] && break
   if (( $(date +%s) > deadline )); then
-    fail "not ready in time: $(tr '\n' ' ' <<<"$pending")"
-    # What a person would look at: the Pods, their recent events, the Deployments' conditions.
-    for ns in argocd flux-system external-secrets sd-apps; do
-      echo "-- $ns" >&2
-      k_dst -n "$ns" get pods -o wide >&2 || true
-      k_dst -n "$ns" get events --sort-by=.lastTimestamp 2>/dev/null | tail -15 >&2 || true
-    done
-    k_dst -n argocd get deployments -o jsonpath='{range .items[*]}{.metadata.name}: {range .status.conditions[*]}{.type}={.status} {.message}; {end}{"\n"}{end}' >&2 || true
+    fail "not ready in time: $(e2e_raw_list "objects not ready" <<<"$pending")"
+    # What a person would look at: the Pods, their recent events, the Deployments' conditions, in a raw file the terminal only names
+    look=$(e2e_raw not-ready) || look=/dev/null
+    {
+      for ns in argocd flux-system external-secrets sd-apps; do
+        echo "-- $ns"
+        k_dst -n "$ns" get pods -o wide || true
+        k_dst -n "$ns" get events --sort-by=.lastTimestamp | tail -15 || true
+      done
+      k_dst -n argocd get deployments -o jsonpath='{range .items[*]}{.metadata.name}: {range .status.conditions[*]}{.type}={.status} {.message}; {end}{"\n"}{end}' || true
+    } >"$look" 2>&1
+    say "the Pods, events and Argo CD's conditions are in $look"
     break
   fi
   sleep 15
@@ -387,7 +398,7 @@ done
 [[ $(k_dst -n sd-apps exec db-0 -- cat /data/marker 2>/dev/null) == "$marker" ]] || fail "db-0's volume lost its data"
 [[ $(k_dst -n sd-apps exec scratch-user -- cat /s/marker 2>/dev/null) == "$marker" ]] || fail "scratch's volume lost its data"
 not_running=$(k_dst get pods -A --no-headers --field-selector=status.phase!=Running,status.phase!=Succeeded 2>/dev/null || true)
-[[ -z $not_running ]] || fail "pods not running: $not_running"
+[[ -z $not_running ]] || fail "pods not running: $(e2e_raw_list "Pods not running" <<<"$not_running")"
 # The Secrets External Secrets restored hold the source's values (compared by hash).
 k_dst wait --for=condition=Ready externalsecret --all -A --timeout=300s >/dev/null || fail "ExternalSecrets not ready"
 for f in external-secrets/namespaces/*/externalsecret.external-secrets.io/*.yaml; do
@@ -396,7 +407,10 @@ for f in external-secrets/namespaces/*/externalsecret.external-secrets.io/*.yaml
   b=$(k_dst -n "$ns" get secret "$name" -o jsonpath='{.data}' | shasum -a 256)
   [[ $a == "$b" ]] || fail "Secret $ns/$name restored with other values than the source's"
 done
-setdrift verify --context "$DST" . | tee "$work/verify.log" || fail "setdrift verify"
+# verify's report names the cluster's objects, so it goes to the run's raw folder, not the terminal
+verify_log=$(e2e_raw verify)
+setdrift verify --context "$DST" . >"$verify_log" 2>&1 || fail "setdrift verify, its report is in $verify_log"
+cp "$verify_log" "$work/verify.log"
 grep -q "this is a different cluster" "$work/verify.log" || fail "verify did not note the different cluster"
 [[ $set == . ]] || grep -q "the $set set" "$work/verify.log" || fail "verify did not check the $set set"
 

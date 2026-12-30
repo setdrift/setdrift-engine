@@ -112,14 +112,12 @@ cleanup() {
     # verifying, both lists again, each failing the run when anything of it is left
     if ! e2e_wait_until 600 "nothing of run $run left in $fx_cluster" fx_cluster_clean "$rec"; then
       left=$(fx_cluster_left "$rec" 2>&1 || true)
-      say "FAILED: LEFT in $fx_cluster by run $run:"
-      printf '%s\n' "$left" | sed 's/^/    /' >&2
+      say "FAILED: LEFT in $fx_cluster by run $run: $(e2e_raw_list "objects left" <<<"$left")"
       rc=1
     fi
     if ! e2e_wait_until 600 "no cloud resource of run $run left" fx_cloud_clean "$rec"; then
       left=$(fx_cloud_left "$rec" 2>&1 || true)
-      say "FAILED: LEFT in $cloud by run $run, still billing:"
-      printf '%s\n' "$left" | sed 's/^/    /' >&2
+      say "FAILED: LEFT in $cloud by run $run, still billing: $(e2e_raw_list "cloud resources left" <<<"$left")"
       rc=1
     fi
     # on Azure the fixture's node resource group must match what the run found, nothing of it gone or changed, nothing new left

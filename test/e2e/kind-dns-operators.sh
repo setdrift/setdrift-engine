@@ -66,7 +66,8 @@ k() { kubectl --context "$context" "$@"; }
 # hows lists the ways the objects are made, and helm3_install adds Helm 3 when HELM3 is set, its defined in inject-helm3.sh
 source "$here/inject-helm3.sh"
 
-mkdir -p "$out"
+# readable by the user alone, since its logs name the cluster's objects
+(umask 077 && mkdir -p "$out") && chmod 700 "$out"
 if [[ -n ${SETDRIFT:-} ]]; then
   setdrift=$SETDRIFT
 else
@@ -311,7 +312,7 @@ for f in shop dnsrecords kcc-install kcc-webhooks; do
        "status=\(items($f["f:status"]; "f:") | join(","))"] | join("\t")
   ' "$out/$f.json"
 done >"$out/managers.txt"
-sed 's/^/  /' "$out/managers.txt"
+echo "   in $out/managers.txt"
 
 # obj takes a kind/name and a jq filter and runs it on the live object
 obj() { jq -r --arg o "$1" ".items[] | select(\"\(.kind | ascii_downcase)/\(.metadata.name)\" == \$o) | $2" "$out/shop.json"; }
@@ -349,7 +350,7 @@ done
 say "exporting with $("$setdrift" version 2>/dev/null | head -1)"
 "$setdrift" export --context "$context" --cluster-name dnsops -o "$out/export" --force=true \
   --snapshot-json "$out/snapshot.json" --snapshot "$out/snapshot.pb" >"$out/export.log" 2>&1 || {
-  cat "$out/export.log" >&2
+  echo "the export failed, its log is in $out/export.log" >&2
   exit 1
 }
 dir=$out/export/clusters/dnsops
@@ -402,7 +403,7 @@ if [[ $edns == v* ]]; then ok "the profile finds ExternalDNS $edns"; else fail "
 # the provenance export gives the objects the controllers write themselves, recorded for the owner, not checked
 jq -r '.resources[] | select(.kind == "DNSRecord" or (.name | test("cnrm"))) | [.kind, (.namespace // ""), .name, .provenance.source] | join("\t")' "$out/snapshot.json" >"$out/provenance.txt"
 say "provenance of what the controllers wrote themselves"
-sed 's/^/  /' "$out/provenance.txt"
+echo "   in $out/provenance.txt"
 
 say "following RESTORE.md's cloud resources step, the cluster as source and target"
 # each object's block sets the retain annotation on the source, deletes it there and applies the export on the target
@@ -412,7 +413,7 @@ blocks=0
 while IFS= read -r -d '' block; do
   [[ $block == *cnrm.cloud.google.com/deletion-policy* ]] || continue
   blocks=$((blocks + 1))
-  (cd "$dir" && timeout 120 bash -euo pipefail -c "$block" >>"$out/restore.log" 2>&1) || fail "a RESTORE.md block failed: $(head -1 <<<"$block" | cut -c1-120)"
+  (cd "$dir" && timeout 120 bash -euo pipefail -c "$block" >>"$out/restore.log" 2>&1) || fail "a RESTORE.md block failed, its output is in $out/restore.log"
 done < <(awk '/^```sh$/ { inblock = 1; next } /^```$/ && inblock { inblock = 0; printf "%c", 0; next } inblock { print }' "$dir/RESTORE.md")
 [[ $blocks == "${#objs[@]}" ]] || fail "RESTORE.md moves $blocks Config Connector objects, want ${#objs[@]}"
 k -n shop get dnsmanagedzones,dnsrecordsets,artifactregistryrepositories -o json >"$out/again.json"

@@ -21,7 +21,8 @@ steps_run() {
   make -C "$e2e_root" build >/dev/null
   # copying the export into a folder of results for this run, so the original stays as it was
   out=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}/translate-to-$E2E_TO-$(date -u +%Y%m%dT%H%M%SZ)
-  mkdir -p "$out"
+  # readable by the user alone, since its logs name the cluster's objects
+  (umask 077 && mkdir -p "$out") && chmod 700 "$out"
   cp -R "$E2E_EXPORT" "$out/export"
   exp=$out/export
 
@@ -32,10 +33,9 @@ steps_run() {
   # checking if a mode is given, like source-floor, if so translate gets it
   [[ -n ${E2E_MODE:-} ]] && accept+=(--mode "$E2E_MODE")
   # invoking setdrift translate for the target with --unmatched keep-source
-  # checking if it failed, if so its log is printed and the steps stop
+  # checking if it failed, if so its log, which names the cluster's objects, is named and the steps stop
   if ! "$setdrift" translate "$exp" --to "$E2E_TO" --unmatched keep-source ${accept[@]+"${accept[@]}"} >"$out/translate.log" 2>&1; then
-    cat "$out/translate.log" >&2
-    say "FAILED: translate"
+    say "FAILED: translate, its log is in $out/translate.log"
     return 1
   fi
   root=$(ls -d "$exp"/clusters/*)
@@ -47,10 +47,9 @@ steps_run() {
     say "choosing $E2E_POLICY_KINDS for the other policy kinds"
     awk -v c="$E2E_POLICY_KINDS" '/feature: network-policy-enforcement\//{f=1} f && /^  choose:/{sub(/choose:.*/, "choose: " c); f=0} {print}' \
       "$tdir/translate-decisions.yaml" >"$out/decisions.yaml" && cp "$out/decisions.yaml" "$tdir/translate-decisions.yaml"
-    # checking if translate fails with the choices written in, if so its log is printed and the steps stop
+    # checking if translate fails with the choices written in, if so its log is named and the steps stop
     if ! "$setdrift" translate "$exp" --to "$E2E_TO" --unmatched keep-source ${accept[@]+"${accept[@]}"} >>"$out/translate.log" 2>&1; then
-      cat "$out/translate.log" >&2
-      say "FAILED: translate with the policy kinds chosen"
+      say "FAILED: translate with the policy kinds chosen, its log is in $out/translate.log"
       return 1
     fi
     check "the decisions chose $E2E_POLICY_KINDS" grep -q "choose: $E2E_POLICY_KINDS" "$tdir/translate-decisions.yaml"
@@ -67,10 +66,9 @@ steps_run() {
   awk '/^## [0-9]+\. /{f = /\. (CustomResourceDefinitions|Controllers to install first)$/} f' "$root/RESTORE.md" |
     awk '/^```sh$/{c=1;next} /^```$/{c=0} c' |
     sed -E "s#<repo>/chart#$out/chart#; /get values/{s/[[:space:]]+#.*\$//; s/\$/ || true/;}" >"$out/restore-steps.sh"
-  # checking if the script fails when run from the export with SRC and DST set, if so the end of its log is printed and the steps stop
+  # checking if the script fails when run from the export with SRC and DST set, if so its log is named and the steps stop
   if ! (cd "$root" && SRC=${E2E_SOURCE_CONTEXT:-gone} DST=$context bash -e "$out/restore-steps.sh") >"$out/restore.log" 2>&1; then
-    tail -20 "$out/restore.log" >&2
-    say "FAILED: the export's CRDs and controllers"
+    say "FAILED: the export's CRDs and controllers, the log is in $out/restore.log"
     return 1
   fi
 
@@ -86,15 +84,16 @@ steps_run() {
     sleep 20
   done
   check "the translation applies" test "$applied" = 1
+  ((applied)) || say "kubectl's last apply output is in $out/apply.log"
 
   say "verifying"
   check "verify passes on the target" "$setdrift" verify --context "$context" -o "$out/verify" "$exp"
 
   say "diffing through the translation, against the export's snapshot"
-  # diffing the target with the snapshot through the translation, printing the in both section and checking it found no real differences
+  # diffing the target with the snapshot through the translation and checking it found no real differences, the diff names the objects, so it stays in its file
   snap=$(ls "$exp"/snapshots/*.pb | head -1)
   "$setdrift" diff "$snap" "context:$context" --translation-dir "$tdir" >"$out/diff.txt" 2>&1 || true
-  sed -n '/in both/,/^$/p' "$out/diff.txt" >&2
+  say "the diff is in $out/diff.txt"
   check "diff finds no real differences" grep -q "No real differences" "$out/diff.txt"
 
   say "results in $out, $(( ($(date +%s) - started) / 60 )) minutes"

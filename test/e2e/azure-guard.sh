@@ -262,11 +262,10 @@ azure_leftovers_check() {
   orphans=$(azure_orphan_parts <(printf '%s\n' "$inv") "$2") || { say "FAILED: couldn't read the inventory $1 and the live Services for leftover parts"; return 1; }
   [[ -n $old || -n $orphans ]] || return 0
   if [[ ${E2E_FIXTURE_ACCEPT_LEFTOVERS:-} == 1 ]]; then
-    say "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1, keeping what looks like an earlier run left as found, the run leaves it as it is: $(printf '%s\n%s\n' "$old" "$orphans" | awk 'NF {print $1}' | tr '\n' ' ')"
+    say "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1, keeping what looks like an earlier run left as found, the run leaves it as it is: $(printf '%s\n%s\n' "$old" "$orphans" | sed '/^$/d' | e2e_raw_list "leftovers kept")"
     return 0
   fi
-  say "REFUSED: the node resource group holds what looks like an earlier run left, which this run would keep as the fixture's own:"
-  printf '%s\n%s\n' "$old" "$orphans" | sed '/^$/d; s/^/    /' >&2
+  say "REFUSED: the node resource group holds what looks like an earlier run left, which this run would keep as the fixture's own: $(printf '%s\n%s\n' "$old" "$orphans" | sed '/^$/d' | e2e_raw_list "leftovers")"
   keep=${E2E_KEEP_DIR:-$HOME/.cache/setdrift-e2e}
   for r in $(awk '{print $2}' <<<"$old" | sed -n 's|^sd-e2e-\([a-z0-9]*\)-.*|\1|p' | sort -u); do
     found=$(grep -lx "ns sd-e2e-$r-.*" "$keep"/fixture-azure-*/made.txt 2>/dev/null | head -1 || true)
@@ -721,7 +720,7 @@ guard_gt_resource() {
     if guard_gt_gone "$err"; then
       rm -f "$err"
       guard_gt_log GONE "$kind $id"
-      say "already gone: $id"
+      say "already gone: ${id##*/}"
       return 0
     fi
     rm -f "$err"
@@ -758,7 +757,7 @@ guard_gt_resource() {
     guard_gt_refuse "the Private Link service $id has a private endpoint connection, the owner removes it"
     return 1
   fi
-  say "deleting $kind $id"
+  say "deleting $kind ${id##*/}"
   az resource delete --subscription "$sub" --ids "$id" --output none || { guard_gt_refuse "deleting $id failed"; return 1; }
   guard_gt_log DELETED "$kind $id"
 }

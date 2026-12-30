@@ -182,7 +182,13 @@ made() {
   local obj=$1 out
   shift
   k -n "$ns" get "$obj" >/dev/null 2>&1 && return 0
-  out=$(k -n "$ns" "$@" 2>&1) || grep -q 'already exists' <<<"$out" || { echo "$out" >&2; return 1; }
+  out=$(k -n "$ns" "$@" 2>&1) || grep -q 'already exists' <<<"$out" || {
+    # kubectl's words can hold the object's values, so they go to a raw file the terminal only names
+    local f
+    f=$(e2e_raw made) && printf '%s\n' "$out" >"$f"
+    say "couldn't make $obj in $ns, kubectl's output is in ${f:-no file}"
+    return 1
+  }
 }
 # restarted takes a namespace and a Deployment and succeeds when it has been through kubectl rollout restart
 restarted() {

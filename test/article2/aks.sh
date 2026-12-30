@@ -94,7 +94,7 @@ preflight() {
   note "guard: the subscription is $want_sub and $rg exists tagged setdrift-e2e-rg=true, read from it: location, run $run"
   offered=$(xo versions az aks get-versions --subscription "$account" --location "$location" --query 'values[].version' -o tsv)
   if [[ $apply == 1 && $offered != *"$A2_MINOR"* ]]; then
-    say "AKS doesn't offer $A2_MINOR in $location: $(echo "$offered" | tr '\n' ' ')"
+    say "AKS doesn't offer $A2_MINOR in $location, it offers $(printf '%s\n' "$offered" | e2e_raw_list "AKS versions")"
     exit 1
   fi
 }
@@ -108,7 +108,8 @@ metrics_workspace() {
 }
 
 # list takes a JMESPath query and prints the ids of the resources in the group it selects, returning 1 when az fails, so a failed list never reads as an empty one
-list() { az resource list --subscription "$account" --resource-group "$rg" --query "$1" -o tsv 2> >(redact >&2); }
+# what az says on stderr goes to the raw folder's stderr.log, see e2e_raw_log in e2e-lib.sh
+list() { az resource list --subscription "$account" --resource-group "$rg" --query "$1" -o tsv 2>>"$(e2e_raw_log)"; }
 
 # claim tags with the run the data collection rules, endpoints and Prometheus rule groups Azure monitoring makes in the group for the cluster
 # Azure names them after the cluster and leaves them untagged, and they outlive it, so without the tag the cleanup, which deletes only tagged resources, would leave them
@@ -124,8 +125,8 @@ claim() {
     [[ -n $id ]] || continue
     in_group "$id" || { say "REFUSED: $id is not a resource in $rg"; rc=1; continue; }
     # the tags API, not az resource tag, since it works on every resource type
-    az tag update --resource-id "$id" --operation Merge --tags "${tags[@]}" --output none 2> >(redact >&2) ||
-      { say "WARNING: could not tag $id"; rc=1; }
+    az tag update --resource-id "$id" --operation Merge --tags "${tags[@]}" --output none 2>>"$(e2e_raw_log)" ||
+      { say "WARNING: could not tag $id, az's output is in $(e2e_raw_log)"; rc=1; }
   done <<<"$ids"
   return "$rc"
 }
@@ -158,20 +159,20 @@ create() {
     # checking no DefaultResourceGroup-<region> appeared, if one did az ignored a workspace, the run stops and the owner deletes it, since the run never deletes a group
     after=$(default_groups)
     if [[ $apply == 1 && $after != "$before" ]]; then
-      say "WARNING: the create made a default monitoring group, now: $(echo "$after" | tr '\n' ' '), delete it by hand once checked"
+      say "WARNING: the create made a default monitoring group, now $(printf '%s\n' "$after" | e2e_raw_list "DefaultResourceGroup groups"), delete it by hand once checked"
       exit 1
     fi
     # checking Container Insights writes to the logs workspace of the run, and managed Prometheus, through the data collection rule az made for it, to its metrics workspace
     ws=$(xo logs-id az aks show --subscription "$account" --resource-group "$rg" --name "$name" --query addonProfiles.omsagent.config.logAnalyticsWorkspaceResourceID -o tsv)
     if [[ $apply == 1 && $(lower "$ws") != $(lower "$(rid "Microsoft.OperationalInsights/workspaces/$logs")") ]]; then
-      say "AKS automatic sends logs to ${ws:-no workspace}, not $logs of the run"
+      say "AKS automatic sends logs to $(printf '%s\n' "${ws:-no workspace}" | e2e_raw_list "logs workspaces"), not $logs of the run"
       exit 1
     fi
     dcr=$(xo prom-rule az resource list --subscription "$account" --resource-group "$rg" --resource-type Microsoft.Insights/dataCollectionRules \
       --query "[?starts_with(name, 'MSProm-') && contains(name, 'a2-$run')].id | [0]" -o tsv)
     amw=$(xo prom-workspace az resource show --ids "$dcr" --query 'properties.destinations.monitoringAccounts[0].accountResourceId' -o tsv)
     if [[ $apply == 1 && $(lower "$amw") != $(lower "$(rid "Microsoft.Monitor/accounts/$metrics")") ]]; then
-      say "AKS automatic sends metrics to ${amw:-no workspace}, not $metrics of the run"
+      say "AKS automatic sends metrics to $(printf '%s\n' "${amw:-no workspace}" | e2e_raw_list "metrics workspaces"), not $metrics of the run"
       exit 1
     fi
   fi
@@ -180,7 +181,7 @@ create() {
   got=$(xo settings az aks show --subscription "$account" --resource-group "$rg" --name "$name" \
     --query '[sku.tier, networkProfile.networkPlugin, networkProfile.networkPluginMode, networkProfile.networkDataplane, networkProfile.outboundType]' -o tsv)
   if [[ $apply == 1 && $(echo "$got" | tr '\t\n' '  ' | xargs) != "$want" ]]; then
-    say "AKS $mode was created with $got, the plan needs $want"
+    say "AKS $mode was created with other settings, $(printf '%s\n' "$got" | e2e_raw_list "settings read"), the plan needs $want"
     exit 1
   fi
 }
@@ -307,12 +308,12 @@ autoscaler_setup() {
 owned() {
   local id=$1 tag err
   in_group "$id" || { say "REFUSED: $id is not a resource in $rg"; return 1; }
-  err=$(mktemp "$work/az.XXXXXX")
+  # what az says goes to a raw file of the run, which a refusal names, since it holds the cloud's values
+  err=$(e2e_raw az-resource-show) || { say "REFUSED: the raw folder for reading the tags of $id couldnt be made"; return 1; }
   # reading the run tag, a resource ARM doesnt find is gone, any other failure is refused
   if ! tag=$(az resource show --ids "$id" --query 'tags."setdrift-e2e-run"' -o tsv 2>"$err"); then
     if notfound "$err"; then rm -f "$err"; echo gone; return 0; fi
-    rm -f "$err"
-    say "REFUSED: could not read the tags of $id"
+    say "REFUSED: could not read the tags of $id, az's output is in $err"
     return 1
   fi
   rm -f "$err"
@@ -328,7 +329,7 @@ drop() {
   state=$(owned "$1") || return 1
   [[ $state == gone ]] && return 0
   say "deleting $1"
-  err=$(mktemp "$work/az.XXXXXX")
+  err=$(e2e_raw az-resource-delete) || { say "FAILED: the raw folder for the delete of $1 couldnt be made"; return 1; }
   for i in $(seq 10); do
     az resource delete --ids "$1" --output none 2>"$err" && { rm -f "$err"; return 0; }
     notfound "$err" && { rm -f "$err"; return 0; }
@@ -337,8 +338,7 @@ drop() {
     say "ARM is busy with $1, trying again in a minute"
     sleep 60
   done
-  redact <"$err" >&2
-  rm -f "$err"
+  say "FAILED: the delete of $1 after $i tries, az's output is in $err"
   return 1
 }
 
@@ -354,7 +354,7 @@ drop_assignment() {
   state=$(owned "$scope") || return 1
   [[ $state == gone ]] && { say "REFUSED: the scope of $1 is gone, so it cant be checked as this run's"; return 1; }
   say "deleting role assignment $1"
-  az role assignment delete --ids "$1" --output none 2> >(redact >&2)
+  az role assignment delete --ids "$1" --output none 2>>"$(e2e_raw_log)" || { say "role assignment delete exited $?, az's output is in $(e2e_raw_log)"; return 1; }
 }
 
 # gone_or_wait takes a resource group Azure made for a resource of the run and waits up to 10 minutes for Azure to delete it, the run never deletes a group itself
@@ -391,16 +391,17 @@ cleanup_cloud() {
     out=$(az aks show --subscription "$account" --resource-group "$rg" --name "$name" --query nodeResourceGroup -o tsv 2>/dev/null) && [[ -n $out ]] && node_rg=$out
     # finding the role assignments made right at the cluster, the recorded one and any a stop kept from being recorded, such as the cluster admin role az gives on Automatic
     # az lists only those at the scope, and the scope is checked again here, so one on the group or the subscription never reaches drop_assignment
-    err=$(mktemp "$work/az.XXXXXX")
+    err=$(e2e_raw az-role-assignment-list) || err=/dev/null
     if out=$(az role assignment list --subscription "$account" --scope "$cluster" --query '[].[id, scope]' -o tsv 2>"$err"); then
       while IFS=$'\t' read -r id scope; do
         [[ -n $id && $(lower "$scope") == $(lower "$cluster") ]] && ids="$ids $id"
       done <<<"$out"
     elif ! notfound "$err"; then
-      say "WARNING: couldn't list the role assignments on $name"
+      say "WARNING: couldn't list the role assignments on $name, az's output is in $err"
+      err=""
       failed=1
     fi
-    rm -f "$err"
+    [[ -z $err || $err == /dev/null ]] || rm -f "$err"
   fi
   # the ids hold no spaces, so splitting them on whitespace is safe
   # shellcheck disable=SC2086
@@ -447,9 +448,8 @@ cleanup_cloud() {
     [[ $out == false ]] || left="$left"$'\n'"$a"
   done
   if [[ -n ${left//[[:space:]]/} ]]; then
-    say "WARNING: still left from run $run, delete each by hand once checked, the run deletes nothing untagged and no group:"
-    # one id a line, some names Azure gives hold spaces
-    printf '%s\n' "$left" | sed -e '/^$/d' -e 's/^/    /' | redact >&2
+    # one id a line, some names Azure gives hold spaces, kept in a raw file the terminal only names
+    say "WARNING: still left from run $run, $(printf '%s\n' "$left" | sed '/^$/d' | e2e_raw_list "resources and groups"), delete each by hand once checked, the run deletes nothing untagged and no group"
     return 1
   fi
   if [[ $failed == 1 ]]; then

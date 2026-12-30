@@ -12,7 +12,7 @@ gt_gcp_zone=${FIXTURE_GCP_ZONE:-us-central1-a}
 # gt_gcloud takes gcloud arguments and runs them in the fixture's project, failing before any call when the project isnt set
 gt_gcloud() {
   [[ -n $gt_gcp_project ]] || { say "set FIXTURE_GCP_PROJECT to the exact project id of the GCP fixture"; return 1; }
-  e2e_deadline gcloud "$@" --project "$gt_gcp_project" --format=json
+  gt_cli e2e_deadline gcloud "$@" --project "$gt_gcp_project" --format=json
 }
 
 # gt_gcp_rules prints every forwarding rule of the project, gt picks the one for the Service or Ingress

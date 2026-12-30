@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tests e2e-lib.sh without a cluster or a cloud, with stand-in commands that fail on cue
 # it checks retry by class, its fast fail on errors no retry fixes, its deadline, the retried download of a pinned input, stdin kept for every try, the trap order and masking
+# and that no stderr a command writes through retry reaches the terminal, only the 0600 raw file that keeps it
 #
 #   e2e-lib-test.sh   prints ok or FAILED for each case, and exits 1 when any failed
 set -euo pipefail
@@ -11,6 +12,8 @@ say() { printf '==> %s\n' "$*" >&2; }
 source "$here/e2e-lib.sh"
 export E2E_RETRY_FIRST_PAUSE=0
 scratch=$(mktemp -d)
+# the raw folder of a run with no e2e_keep goes under TMPDIR, so the tests keep theirs in scratch
+export TMPDIR=$scratch
 # cleanup deletes the scratch folder however the test ends
 cleanup() {
   local rc=$?
@@ -86,6 +89,54 @@ expect "e2e_reads_stdin finds --filename=-" e2e_reads_stdin kubectl apply --file
 # not takes a command and succeeds when it fails
 not() { ! "$@"; }
 expect "e2e_reads_stdin skips a file" not e2e_reads_stdin kubectl apply -f x.yaml
+
+# what a failed command writes to stderr, here a fake secret, never reaches the terminal, retry prints the file that keeps it instead
+# leaky takes an exit code and writes a fake secret to stderr, then exits with it, its first try fails with a transient error when TRANSIENT is set
+leaky() {
+  local try
+  try=$(( $(cat "$scratch/tries" 2>/dev/null || echo 0) + 1 ))
+  echo "$try" >"$scratch/tries"
+  echo "Error from server: secret value sd-fake-secret-4f1c in the object" >&2
+  if [[ -n ${TRANSIENT:-} ]] && ((try == 1)); then echo 'TLS handshake timeout' >&2; return 1; fi
+  return "$1"
+}
+e2e_keep=$scratch/keep
+mkdir -p "$e2e_keep"
+leak_out=$scratch/leak.out
+# kept takes nothing and succeeds when the fake secret is in a raw file of the run, readable by the user alone
+kept() {
+  local f
+  f=$(grep -l sd-fake-secret-4f1c "$e2e_keep"/raw/* 2>/dev/null | head -1)
+  [[ -n $f ]] && test "$(stat -f %Lp "$f" 2>/dev/null || stat -c %a "$f")" = 600
+}
+# raw_private takes nothing and succeeds when the raw folder is readable by the user alone
+raw_private() { test "$(stat -f %Lp "$e2e_keep/raw" 2>/dev/null || stat -c %a "$e2e_keep/raw")" = 700; }
+rc=0
+retry kube 30 -- leaky 3 >"$leak_out" 2>&1 || rc=$?
+tries >/dev/null
+expect "retry fails with the command's exit code" test "$rc" = 3
+expect "the fake secret of a failed command isnt printed" not grep -q sd-fake-secret "$leak_out"
+expect "the failure names the command, its exit code and the raw file" grep -qE "leaky at e2e-lib-test.sh:[0-9]+ exited 3 on try 1, its output is in $e2e_keep/raw/leaky\." "$leak_out"
+expect "and the raw file keeps the secret for debugging, at 0600" kept
+expect "in a raw folder at 0700" raw_private
+rm -f "$e2e_keep"/raw/*
+rc=0
+TRANSIENT=1 retry kube 30 -- leaky 0 >"$leak_out" 2>&1 || rc=$?
+tries >/dev/null
+expect "a transient error then success passes" test "$rc" = 0
+expect "the fake secret of a retried command isnt printed" not grep -q sd-fake-secret "$leak_out"
+expect "the transient try names the raw file" grep -q "a transient kube error (try 1) from leaky" "$leak_out"
+expect "which keeps the secret" kept
+rm -f "$e2e_keep"/raw/*
+retry kube 30 -- leaky 0 >"$leak_out" 2>&1
+tries >/dev/null
+expect "the warnings of a command that worked arent printed" not grep -q sd-fake-secret "$leak_out"
+expect "and go to stderr.log" grep -q sd-fake-secret-4f1c "$e2e_keep/raw/stderr.log"
+rm -f "$e2e_keep"/raw/*
+retry az 30 -- leaky 1 AuthorizationFailed >"$leak_out" 2>&1 || true
+tries >/dev/null
+expect "the command's arguments arent printed either" not grep -q AuthorizationFailed "$leak_out"
+unset e2e_keep
 
 # a pinned input whose download meets a GitHub 503 is fetched again until it lands, and a 404 fails at once with nothing left behind
 # curl here is a stand-in that fails its first $FAILS tries with $ERR, then writes the file named after -o

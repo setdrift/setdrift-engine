@@ -209,14 +209,14 @@ fixture_checks() {
   check "kube-system and default are still there" kubectl --context "$context" get namespace kube-system default
 }
 cp -R "$work/export" "$e2e_keep/export"
-# verify is printed and not counted, a kind cluster has no platform rule pack
-"$setdrift" verify --context "$context" -o "$e2e_keep/verify" "$work/export" >&2 && say "ok: verify passes" || say "NOTE: verify did not pass (report in $e2e_keep/verify)"
+# verify is reported and not counted, a kind cluster has no platform rule pack, its output names the cluster's objects, so it goes to a raw file
+e2e_quiet verify "$setdrift" verify --context "$context" -o "$e2e_keep/verify" "$work/export" && say "ok: verify passes" || say "NOTE: verify did not pass (report in $e2e_keep/verify)"
 # checking if this is a fixture run, if so it cleans up as one, after verify read the cluster
 [[ -z ${E2E_FIXTURE_RUN:-} ]] || fixture_checks
 
 # restore_target waits for the background create of the target, loads the images into its nodes and gates it, its own phase
 restore_target() {
-  wait "$restore_pid" || { cat "$e2e_keep/create-restore.log" >&2; return 1; }
+  wait "$restore_pid" || { say "FAILED: the target's create, kind's log is in $e2e_keep/create-restore.log"; return 1; }
   restore_pid=""
   restore_up=1
   for file in "$work"/images/*.tar; do

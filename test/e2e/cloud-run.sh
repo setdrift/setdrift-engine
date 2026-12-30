@@ -15,16 +15,19 @@ checks_ok=0
 # check takes a description and a command, runs the command and prints ok or FAILED
 # a failure is counted instead of stopping the run, so every check reports
 check() { # description, then a command that must succeed
-  local what=$1
+  local what=$1 out
   shift
+  # the command's output, like verify's or diff's, names the cluster's objects, so it goes to a raw file the message names, kept when not empty
+  out=$(e2e_raw "check-${1##*/}") || out=/dev/null
   # checking if the command succeeds, if so ok is printed, otherwise FAILED is printed and counted
-  if "$@"; then
+  if "$@" >"$out" 2>&1; then
     say "ok: $what"
     checks_ok=$((checks_ok + 1))
   else
-    say "FAILED: $what"
+    say "FAILED: $what, ${1##*/}'s output is in $out"
     fails=$((fails + 1))
   fi
+  [[ $out == /dev/null || -s $out ]] || rm -f "$out"
 }
 
 # finding the root of the repository and the setdrift binary it builds
@@ -58,12 +61,12 @@ first_of() {
 e2e_export() {
   local out=$1
   rm -rf "$out"
-  # checking if the export worked, if so its done
-  "$setdrift" export --context "$context" -o "$out" ${export_flags[@]+"${export_flags[@]}"} >&2 && return 0
+  # checking if the export worked, if so its done, its output names the cluster's objects, so it goes to a raw file
+  e2e_quiet export "$setdrift" export --context "$context" -o "$out" ${export_flags[@]+"${export_flags[@]}"} && return 0
   say "export failed, gating the API and running it once more"
   gate_api "$context"
   rm -rf "$out"
-  "$setdrift" export --context "$context" -o "$out" ${export_flags[@]+"${export_flags[@]}"} >&2
+  e2e_quiet export "$setdrift" export --context "$context" -o "$out" ${export_flags[@]+"${export_flags[@]}"}
 }
 
 # cloud_run takes the settings above and runs the shared phases, returning 1 when a check failed so the run fails
@@ -113,7 +116,7 @@ cloud_run() {
   # verify is reported but not counted until the rule pack of the platform exists
   # without it the objects of the platform itself, refused by the platform or not patchable, count against the export
   # checking if verify passes, if so ok is printed, otherwise a note says where the report is
-  if "$setdrift" verify --context "$context" -o "$keep/verify" "$work/export" >&2; then
+  if e2e_quiet verify "$setdrift" verify --context "$context" -o "$keep/verify" "$work/export"; then
     say "ok: verify passes"
   else
     say "NOTE: verify did not pass, not counted until the $distribution platform rule pack exists (report in $keep/verify)"
@@ -125,12 +128,11 @@ cloud_run() {
   fi
 
   say "diffing the snapshot with the live cluster"
-  # invoking setdrift diff on the snapshot and the live cluster, printed for a person to read and not counted
-  "$setdrift" diff "$(first_of "$work/export/snapshots/*.pb")" "context:$context" >&2 || true
+  # invoking setdrift diff on the snapshot and the live cluster, kept for a person to read and not counted, it names the cluster's objects
+  e2e_quiet diff "$setdrift" diff "$(first_of "$work/export/snapshots/*.pb")" "context:$context" || true
 
-  say "the cluster profile:"
-  # printing the cloud through storage sections of the cluster profile
-  sed -n '/^## Cloud/,/^## Storage/p' "$(first_of "$work/export/clusters/*/cluster_profile")/README.md" >&2
+  # the cloud through storage sections of the cluster profile name the account and network, so the terminal only names the file
+  say "the cluster profile is in $(first_of "$work/export/clusters/*/cluster_profile")/README.md"
 
   say "kept the snapshots and verify report in $keep"
   # checking if any check failed, if so the count is printed and the run fails

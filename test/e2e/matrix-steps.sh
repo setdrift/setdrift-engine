@@ -61,7 +61,8 @@ matrix_export() {
   local flags=(--cloud)
   # shellcheck disable=SC2206
   [[ $cloud == aks ]] && flags=(${MATRIX_AKS_EXPORT_FLAGS:?aks.sh hands on its export flags})
-  "$setdrift" export --context "$ctx" "${flags[@]}" -o "$MATRIX_DIR/$cloud" >&2
+  # its output names the cluster's objects, so it goes to a raw file
+  e2e_quiet export "$setdrift" export --context "$ctx" "${flags[@]}" -o "$MATRIX_DIR/$cloud"
 }
 
 # ctx_of takes a cloud and prints its cluster's context, set by steps_run below

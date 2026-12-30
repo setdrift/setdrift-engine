@@ -570,17 +570,24 @@ mkdir -p "$tmp/keep/fixture-azure-20261228T000000Z"
 echo "ns sd-e2e-0099ffff-apps" >"$tmp/keep/fixture-azure-20261228T000000Z/made.txt"
 # the fixture's live Service shop/internal has the uid its frontend a1111... is named for, the rule a9999... is of a Service that is gone
 echo '{"items": [{"metadata": {"namespace": "shop", "name": "internal", "uid": "11112222-3333-4444-5555-666677778888"}}]}' >"$FAKE_DIR/services"
+# listed takes what a run said and a pattern, and succeeds when the first raw file it names, by e2e_raw_list's "listed in", holds the pattern
+listed() {
+  local f
+  f=$(grep -o "listed in [^ ]*" <<<"$1" | head -1 | cut -c11-)
+  [[ -n $f ]] && grep -q -- "$2" "$f"
+}
 expect "the run refuses to start on what looks like an earlier run left, naming the command that cleans it, and lists nothing" \
   sh_eval 'out=$(E2E_KEEP_DIR=$3/keep fx_azure_start "$1" 2>&1); rc=$?; ((rc != 0)) && [[ ! -e $2 ]] &&
-    grep -q "REFUSED: .* holds what looks like an earlier run left" <<<"$out" && grep -q "publicipaddresses/left sd-e2e-0101abcd-apps/web" <<<"$out" &&
+    grep -q "REFUSED: .* holds what looks like an earlier run left" <<<"$out" && listed "$out" "publicipaddresses/left sd-e2e-0101abcd-apps/web" && ! grep -q "publicipaddresses/left" <<<"$out" &&
     grep -q "E2E_FIXTURE_RUN=0099ffff E2E_FIXTURE_RECORD=$3/keep/fixture-azure-20261228T000000Z/made.txt test/e2e/testclusters.sh empty azure fixture" <<<"$out" &&
     grep -q "E2E_FIXTURE_RUN=0101abcd E2E_FIXTURE_RECORD=<the made.txt" <<<"$out" && grep -q "E2E_FIXTURE_ACCEPT_LEFTOVERS=1" <<<"$out" &&
     grep -q "ground-truth run abcd1234 left these, the owner deletes them" <<<"$out"' _ "$rec" "$fixture_start" "$tmp"
 expect "an untagged load balancer part named for a Service that is gone is a leftover, one of a live Service isnt" \
-  sh_eval 'out=$(fx_azure_start "$1" 2>&1); grep -q "rule|.*|a9999888877776666555544443333222-TCP-81 orphan" <<<"$out" && ! grep -q a1111 <<<"$out"' _ "$rec"
+  sh_eval 'out=$(fx_azure_start "$1" 2>&1); listed "$out" "rule|.*|a9999888877776666555544443333222-TCP-81 orphan" && ! grep -q a9999 <<<"$out" && ! grep -rq a1111 "$(grep -o "listed in [^ ]*" <<<"$out" | head -1 | cut -c11-)"' _ "$rec"
 expect "E2E_FIXTURE_ACCEPT_LEFTOVERS=1 keeps them as found, with a warning, and lists every resource, load balancer part and security rule" \
   sh_eval 'out=$(E2E_FIXTURE_ACCEPT_LEFTOVERS=1 fx_azure_start "$1" 2>&1) && [[ $(grep -c . "$2") == 16 ]] &&
-    grep -q "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1, keeping .*publicipaddresses/left.*publicipaddresses/older" <<<"$out"' _ "$rec" "$fixture_start"
+    grep -q "WARNING: E2E_FIXTURE_ACCEPT_LEFTOVERS=1, keeping .*leftovers kept, listed in" <<<"$out" &&
+    listed "$out" "publicipaddresses/left" && listed "$out" "publicipaddresses/older" && ! grep -q publicipaddresses <<<"$out"' _ "$rec" "$fixture_start"
 expect "the group matches its start inventory before the run makes anything" fx_azure_matches "$rec"
 rm -f "$FAKE_DIR/services"
 # the platformci pool autoscales, so AKS changes its node count by itself during a run, which isnt a change of the group

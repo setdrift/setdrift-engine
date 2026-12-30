@@ -184,8 +184,7 @@ fx_apply() {
   fi
   if [[ -n $foreign ]]; then
     rm -f "$rendered"
-    say "REFUSED: $(basename "$file") would change objects this run didn't make, nothing of it applied:"
-    printf '%s\n' "$foreign" | sed 's/^/    /' >&2
+    say "REFUSED: $(basename "$file") would change objects this run didn't make, nothing of it applied: $(e2e_raw_list "objects this run didn't make" <<<"$foreign")"
     return 1
   fi
   kc apply ${flags[@]+"${flags[@]}"} -f "$rendered"
@@ -234,14 +233,13 @@ fx_labeled() {
   local t out err types ns=()
   [[ $1 == namespaced ]] && ns=(-A)
   types=$(fx_types "$1") || return 1
-  err=$(mktemp)
+  err=$(e2e_raw labeled) || return 1
   for t in $types; do
     # stderr apart, since a deprecation warning there would break the json
     out=$(kubectl --context "$e2e_ctx" --request-timeout=60s get "$t" ${ns[@]+"${ns[@]}"} -l "$fx_label=$E2E_FIXTURE_RUN" -o json 2>"$err") || {
       # a type served by an API thats gone, like a removed aggregated API, has nothing of the run
       grep -qE 'the server could not find the requested resource|no matches for kind' "$err" && continue
-      say "couldn't read $t: $(head -1 "$err")"
-      rm -f "$err"
+      say "couldn't read $t, kubectl's output is in $err"
       return 1
     }
     jq -r --arg t "$t" '.items[] | "\($t) \(.metadata.namespace // "-")/\(.metadata.name)"' <<<"$out"
@@ -547,8 +545,11 @@ fx_findings_check() {
   until fx_findings_clean "$rec"; do
     if (( $(date +%s) >= end )); then
       left=$(fx_findings_open "$rec" 2>/dev/null || true)
-      say "FAILED: findings of run $E2E_FIXTURE_RUN still open in the fixture org after ${limit}s:"
-      printf '%s\n' "${left:-(the findings could not be read)}" | sed 's/^/    /' >&2
+      if [[ -n $left ]]; then
+        say "FAILED: findings of run $E2E_FIXTURE_RUN still open in the fixture org after ${limit}s: $(e2e_raw_list "open findings" <<<"$left")"
+      else
+        say "FAILED: findings of run $E2E_FIXTURE_RUN still open in the fixture org after ${limit}s, the findings could not be read"
+      fi
       return 1
     fi
     sleep "${E2E_FINDINGS_POLL:-60}"

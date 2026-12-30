@@ -59,7 +59,8 @@ k() { kubectl --context "$context" "$@"; }
 # hows lists the ways the Pods are made, and helm3_install adds Helm 3 when HELM3 is set, its defined in inject-helm3.sh
 source "$here/inject-helm3.sh"
 
-mkdir -p "$out"
+# readable by the user alone, since its logs name the cluster's objects
+(umask 077 && mkdir -p "$out") && chmod 700 "$out"
 if [[ -n ${SETDRIFT:-} ]]; then
   setdrift=$SETDRIFT
 else
@@ -326,7 +327,7 @@ jq -r '.items[] | select(.metadata.name | startswith("dd-")) | [.metadata.name,
   "env=\([(.spec.initContainers // [])[], .spec.containers[] | .name as $c | .env[]? | "\($c):\(.name)=\(.value // .valueFrom.fieldRef.fieldPath)"] | join(","))",
   "mounts=\([(.spec.initContainers // [])[], .spec.containers[] | .name as $c | .volumeMounts[]? | "\($c):\(.name)@\(.mountPath)"] | join(","))",
   "volumes=\([.spec.volumes[]?.name] | join(","))"] | join("\t")' "$out/pods.json" >"$out/live.txt"
-sed 's/^/  /' "$out/managers.txt"
+echo "   in $out/managers.txt"
 
 # checking each webhook injected, so the export check below means something
 inj() { jq -r --arg p "$1" ".items[] | select(.metadata.name==\$p) | $2" "$out/pods.json"; }
@@ -358,7 +359,10 @@ for how in create apply helm; do
     ([.spec.volumes[] | select(.name == "datadog-auto-instrumentation") | .image.reference | startswith("registry.datadoghq.com/apm-inject")] == [true]) and
     ([.spec.initContainers[].name] | index("datadog-apm-inject-preload") != null)'; then
     ok "$p was injected in image_volume mode"
-  else fail "$p wasnt injected in image_volume mode, the Cluster Agent may have seen Kubernetes older than 1.33: $(inj "$p" '.metadata.annotations["internal.apm.datadoghq.com/injection-error"] // ""')"; fi
+  else
+    inj "$p" '.metadata.annotations["internal.apm.datadoghq.com/injection-error"] // ""' >"$out/$p-injection-error.txt" || true
+    fail "$p wasnt injected in image_volume mode, the Cluster Agent may have seen Kubernetes older than 1.33, its injection error is in $out/$p-injection-error.txt"
+  fi
   p=dd-service-$how
   if has "$p" '[.spec.containers[0].env[] | select(.name == "DD_AGENT_HOST") | .value | endswith(".svc.cluster.local")] == [true]'; then
     ok "$p has DD_AGENT_HOST from service mode"
@@ -391,7 +395,7 @@ else fail "dd-sidecar-skipped-nolib wasnt skipped with its socket volume removed
 say "exporting with $("$setdrift" version 2>/dev/null | head -1)"
 "$setdrift" export --context "$context" -n shop --cluster-name inject -o "$out/export" --force=true \
   --snapshot-json "$out/snapshot.json" --snapshot "$out/snapshot.pb" >"$out/export.log" 2>&1 || {
-  cat "$out/export.log" >&2
+  echo "the export failed, its log is in $out/export.log" >&2
   exit 1
 }
 

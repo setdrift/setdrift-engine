@@ -139,7 +139,7 @@ wait_ready() {
       *)  # NONE, DELETE_COMPLETE, ROLLBACK_COMPLETE and *_FAILED are fine only while up is still working
         # checking if the background deploy has stopped, if so the cluster isnt coming and the end of its log is printed
         if ! kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null; then
-          say "$cluster is $status"; [[ -f $log ]] && tail -20 "$log" >&2; exit 1
+          say "$cluster is $status, the deploy's log is in $log"; exit 1
         fi ;;
     esac
     say "$(date +%H:%M:%S) $cluster: $status ($(((SECONDS - start) / 60)) min)"

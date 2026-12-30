@@ -81,7 +81,7 @@ gt_snapshot_after() {
   local since logs
   since=$(date -u -r "$2" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$2" +%Y-%m-%dT%H:%M:%SZ)
   logs=$(kubectl --kubeconfig "$1" --request-timeout=60s -n "${FIXTURE_AGENT_NAMESPACE:-setdrift}" logs -l app.kubernetes.io/name=setdrift-agent \
-    --since-time="$since" --tail=-1) || return 1
+    --since-time="$since" --tail=-1 2>>"$(e2e_raw_log)") || return 1
   awk '/"msg":"snapshot"/ { s = 1 } s && /"msg":"sent"/ { ok = 1 } END { exit !ok }' <<<"$logs"
 }
 
@@ -103,8 +103,12 @@ gt_findings_check() {
   until gt_findings_clean "$cloud"; do
     if (($(date +%s) >= end)); then
       left=$(gt_findings_open "$cloud" 2>/dev/null || true)
-      say "FAILED: findings of run $gt_run still open on the $cloud fixture after ${limit}s:"
-      printf '%s\n' "${left:-(the findings could not be read)}" | sed 's/^/    /' >&2
+      # the open findings name the fixture's objects and values, so they go to a raw file the terminal only names
+      if [[ -n $left ]]; then
+        say "FAILED: findings of run $gt_run still open on the $cloud fixture after ${limit}s: $(e2e_raw_list "open findings" <<<"$left")"
+      else
+        say "FAILED: findings of run $gt_run still open on the $cloud fixture after ${limit}s, the findings could not be read"
+      fi
       return 1
     fi
     sleep "${GT_FINDINGS_POLL:-60}"

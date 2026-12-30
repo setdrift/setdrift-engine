@@ -33,7 +33,7 @@ preflight() {
   local offered
   offered=$(xo versions aws eks describe-cluster-versions --region "$region" --query 'clusterVersions[].clusterVersion' --output text)
   if [[ $apply == 1 && $offered != *"$A2_MINOR"* ]]; then
-    say "EKS doesn't offer $A2_MINOR: $offered"
+    say "EKS doesn't offer $A2_MINOR, it offers $(printf '%s\n' "$offered" | tr '\t' '\n' | e2e_raw_list "EKS versions")"
     exit 1
   fi
 }
@@ -169,16 +169,16 @@ feature_prometheus() {
     --destination "ampConfiguration={workspaceArn=arn:aws:aps:$region:$account:workspace/$workspace}" \
     --scrape-configuration "configurationBlob=$scrape" --query scraperId --output text)
   # the CLI waiter gives up before a scraper is active, which takes 15 to 20 minutes, so the run polls for up to 30
-  note "wait up to 30 minutes for scraper $scraper to be active"
+  note "wait up to 30 minutes for the scraper of the run to be active"
   if [[ $apply == 1 ]]; then
     local state _
     for _ in $(seq 60); do
-      state=$(aws amp describe-scraper --scraper-id "$scraper" --query scraper.status.statusCode --output text)
+      state=$(aws amp describe-scraper --scraper-id "$scraper" --query scraper.status.statusCode --output text 2>>"$(e2e_raw_log)")
       [[ $state == ACTIVE ]] && break
-      [[ $state == CREATING ]] || { say "scraper $scraper is $state"; return 1; }
+      [[ $state == CREATING ]] || { say "the scraper of the run is neither CREATING nor ACTIVE, $(printf '%s\n' "${state:-unread}" | e2e_raw_list "scraper states")"; return 1; }
       sleep 30
     done
-    [[ $state == ACTIVE ]] || { say "scraper $scraper is not active after 30 minutes"; return 1; }
+    [[ $state == ACTIVE ]] || { say "the scraper of the run is not active after 30 minutes"; return 1; }
   fi
   # checking AMP made the access entry of the scraper role, with its full ARN, the run makes none itself
   role=$(xo scraper-role aws amp describe-scraper --scraper-id "$scraper" --query scraper.roleArn --output text)
@@ -233,7 +233,7 @@ cleanup_cloud() {
   if [[ -n $scraper ]]; then
     x aws amp delete-scraper --scraper-id "$scraper"
     # the CLI waiter gives up in minutes and the cluster's subnets cant go until the scraper is, so the run polls for up to 20
-    note "wait up to 20 minutes for scraper $scraper to be deleted"
+    note "wait up to 20 minutes for the scraper of the run to be deleted"
     if [[ $apply == 1 ]]; then
       local _
       for _ in $(seq 40); do

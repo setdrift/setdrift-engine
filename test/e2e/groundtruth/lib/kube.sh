@@ -12,11 +12,40 @@ gt_label=setdrift.io/e2e-run
 gt_read() {
   local what=$1 out
   shift
-  if ! out=$("$@") || ! jq -es 'length > 0 and .[0] != null' >/dev/null 2>&1 <<<"$out"; then
+  if ! out=$(gt_cli "$@") || ! jq -es 'length > 0 and .[0] != null' >/dev/null 2>&1 <<<"$out"; then
     say "couldnt read $what"
     return 1
   fi
   printf '%s\n' "$out"
+}
+
+# gt_cli takes a command, like kubectl or a cloud's CLI, and runs it with its stderr appended to raw/cli.log under a line naming it and its exit code
+# what a CLI says can hold a cluster's or a cloud's values, so a failure says on stderr only the command's name, its exit code and the log's path
+# a stderr that is already a file, like a probe's raw file or a case's apply.log, gets the CLI's words as they are, a terminal or a pipe never does
+# its stdout is the caller's, and a call cut by e2e_deadline still says it was stopped
+gt_cli() {
+  local what=${1##*/} tmp rc=0
+  [[ $what == e2e_deadline ]] && what=${2##*/}
+  if [[ -f /dev/fd/2 ]]; then "$@"; return; fi
+  tmp=$(gt_raw "$what") || return 1
+  "$@" 2>"$tmp" || rc=$?
+  (umask 077 && { echo "--- $what exited $rc"; cat "$tmp"; } >>"$gt_work/raw/cli.log")
+  rm -f "$tmp"
+  if ((rc == 124 || rc == 137)); then
+    say "FAILED: $what took over ${E2E_CLI_DEADLINE:-120}s and was stopped, its output is in $gt_work/raw/cli.log"
+  elif ((rc != 0)); then
+    say "$what exited $rc, its output is in $gt_work/raw/cli.log"
+  fi
+  return "$rc"
+}
+
+# gt_ref takes a cloud resource's id, adds it to raw/ids.log and prints words naming it there, for a message that cant show the id
+# an id like an ARN or an Azure resource id names the account or subscription
+gt_ref() {
+  local log=$gt_work/raw/ids.log n
+  (umask 077 && mkdir -p "$gt_work/raw" && chmod 700 "$gt_work/raw" && printf '%s\n' "$1" >>"$log") || { echo "an id the raw folder couldnt keep"; return 0; }
+  n=$(wc -l <"$log" | tr -d ' ')
+  echo "line $n of $log"
 }
 
 # gt_new_run prints a new run id, the time to the minute and 4 random hex digits, 12 characters,
@@ -60,7 +89,7 @@ gt_apply() {
 gt_apply_overlay() {
   local kubeconfig=$1 dir=$2 from=$3 to=$4 rendered
   rendered=$gt_work/$(basename "$to").overlay.yaml
-  kubectl kustomize "$dir" | "$gt" renamespace --from "$from" --to "$to" --run "$gt_run" >"$rendered" || return 1
+  kubectl kustomize "$dir" | "$gt" renamespace --from "$from" --to "$to" --run "$gt_run" --of "$dir" >"$rendered" || return 1
   gt_ns_make "$kubeconfig" "$to" || return 1
   gt_kc "$kubeconfig" apply --server-side -f "$rendered" >/dev/null
 }

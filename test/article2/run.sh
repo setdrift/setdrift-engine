@@ -46,6 +46,8 @@ root=${A2_KEEP_DIR:-$HOME/.cache/setdrift-e2e/article2}
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 keep=$root/$config-$stamp
 work=$(mktemp -d)
+# the raw folder of e2e-lib.sh, where what kubectl and the clouds' CLIs said is kept, is raw/ in keep, or in work for a print-only run, which keeps nothing
+if [[ $apply == 1 ]]; then e2e_keep=$keep; else e2e_keep=$work; fi
 setdrift=$repo/bin/setdrift
 tally=$work/tally
 export KUBECONFIG=$work/kubeconfig
@@ -73,7 +75,8 @@ estimate() {
 
 # checking if the run is real, if so the setdrift and tally binaries are built and the cloud credentials checked before anything is created
 if [[ $apply == 1 ]]; then
-  mkdir -p "$keep"
+  # readable by the user alone, since it holds what the cluster and the cloud said
+  (umask 077 && mkdir -p "$keep") && chmod 700 "$keep"
   make -C "$repo" build >/dev/null
   (cd "$repo" && go build -o "$tally" ./test/article2/tally)
   cloud_check

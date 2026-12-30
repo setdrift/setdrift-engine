@@ -86,7 +86,7 @@ fx_aws_start_file() { echo "${1%.txt}.aws-start.json"; }
 fx_aws_sgs() {
   local vpc groups rules
   vpc=$(fx_aws eks describe-cluster --name "$fx_cluster" --query cluster.resourcesVpcConfig.vpcId --output text) || return 1
-  [[ $vpc =~ ^vpc-[0-9a-f]+$ ]] || { say "the VPC of $fx_cluster came back as '$vpc'"; return 1; }
+  [[ $vpc =~ ^vpc-[0-9a-f]+$ ]] || { say "the VPC of $fx_cluster didn't read as a VPC id"; return 1; }
   groups=$(fx_aws ec2 describe-security-groups --filters "Name=vpc-id,Values=$vpc" --query 'SecurityGroups[].GroupId' --output json) || return 1
   [[ $(jq -r 'type' <<<"$groups" 2>/dev/null) == array ]] || { say "the security groups of $vpc didnt read as a list"; return 1; }
   rules=$(fx_aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$(jq -r 'join(",")' <<<"$groups")" \
@@ -145,7 +145,8 @@ fx_aws_enis() {
 # fx_aws_delete takes an ARN or volume id of the run and deletes it, network interfaces are left to their load balancer
 fx_aws_delete() {
   local id=$1
-  say "deleting $id"
+  # an ARN holds the account, so only its last part, the resource's name, is shown
+  say "deleting ${id##*/}"
   case $id in
     arn:*:loadbalancer/app/* | arn:*:loadbalancer/net/*) fx_aws elbv2 delete-load-balancer --load-balancer-arn "$id" ;;
     arn:*:elasticloadbalancing:*:loadbalancer/*) fx_aws elb delete-load-balancer --load-balancer-name "${id##*/}" ;;
@@ -296,8 +297,7 @@ fx_azure_verify() {
   local rec=$1 left
   e2e_wait_until "${FX_AZURE_VERIFY_SECONDS:-300}" "$fixture_node_rg as run ${E2E_FIXTURE_RUN:-} found it" fx_azure_matches "$rec" && return 0
   left=$(fx_azure_left "$rec" 2>&1 || true)
-  say "FAILED: $fixture_node_rg doesn't match what run ${E2E_FIXTURE_RUN:-} found at its start, $(fx_start_file "$rec"):"
-  printf '%s\n' "$left" | sed 's/^/    /' >&2
+  say "FAILED: $fixture_node_rg doesn't match what run ${E2E_FIXTURE_RUN:-} found at its start, $(fx_start_file "$rec"): $(e2e_raw_list "differences" <<<"$left")"
   return 1
 }
 
@@ -350,19 +350,19 @@ fx_cloud_sweep() {
             continue
           fi
           [[ $kind == security-group/ ]] && e2e_wait_until 300 "the network interfaces of $id gone" fx_aws_no_enis "$id"
-          fx_aws_delete "$id" >/dev/null || { say "WARNING: deleting $id failed"; fails=$((fails + 1)); }
+          fx_aws_delete "$id" >/dev/null || { say "WARNING: deleting ${id##*/} failed"; fails=$((fails + 1)); }
         done
       done
       # what the run added to a shared security group is never deleted, the security group was there before or isnt the run's alone
       for id in $(grep -E '^sg-(rule|new):' <<<"$left" || true); do
-        say "STOP: $id, the run added it to what it shares with the fixture, so the owner deletes it"
+        say "STOP: ${id##*/}, the run added it to what it shares with the fixture, so the owner deletes it"
         fails=$((fails + 1))
       done
       ;;
     gcp)
       for kind in forwardingRules targetPools backendServices networkEndpointGroups healthChecks firewalls addresses disks snapshots; do
         for id in $(grep "/$kind/" <<<"$left" || true); do
-          fx_gcp_delete "$id" || { say "WARNING: deleting $id failed"; fails=$((fails + 1)); }
+          fx_gcp_delete "$id" || { say "WARNING: deleting ${id##*/} failed"; fails=$((fails + 1)); }
         done
       done
       ;;

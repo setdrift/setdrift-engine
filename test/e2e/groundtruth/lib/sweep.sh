@@ -87,8 +87,7 @@ gt_az_verify() {
     sleep 30
   done
   printf '%s\n' "$left" >"$gt_work/azure-left.txt"
-  say "STOP: the node resource group of $gt_az_cluster doesnt match the start of run $gt_run, each difference is in $gt_work/azure-left.txt, for the owner:"
-  sed 's/^/    /' <<<"$left" >&2
+  say "STOP: the node resource group of $gt_az_cluster doesnt match the start of run $gt_run, $(grep -c . <<<"$left") differences, each in $gt_work/azure-left.txt, for the owner"
   return 1
 }
 
@@ -151,7 +150,7 @@ gt_sweep_list() {
 # gt_sweep_delete takes a cloud, a kind and an id, and deletes it, refusing a kind it doesnt know
 gt_sweep_delete() {
   local cloud=$1 kind=$2 id=$3 group end
-  say "deleting $kind $id"
+  say "deleting the $kind at $(gt_ref "$id")"
   case $cloud/$kind in
     aws/listener-rule) gt_aws elbv2 delete-rule --rule-arn "$id" >/dev/null ;;
     aws/listener) gt_aws elbv2 delete-listener --listener-arn "$id" >/dev/null ;;
@@ -166,12 +165,12 @@ gt_sweep_delete() {
       # a load balancer's network interfaces outlive it by minutes, so the group is tried again until they go
       end=$(($(date +%s) + 600))
       until gt_aws ec2 delete-security-group --group-id "${id##*/}" >/dev/null 2>&1; do
-        (($(date +%s) < end)) || { say "the security group ${id##*/} is still in use after 10 minutes"; return 1; }
+        (($(date +%s) < end)) || { say "the security group at $(gt_ref "$id") is still in use after 10 minutes"; return 1; }
         sleep 30
       done
       ;;
     aws/sg-rule)
-      say "STOP: security group ${id%%|*} still has a rule for ${id#*|} of run $gt_run, a group other Services share, so the owner deletes the rule"
+      say "STOP: a security group still has a rule for a group of run $gt_run, both at $(gt_ref "$id"), a group other Services share, so the owner deletes the rule"
       return 1
       ;;
     aws/disk) gt_aws ec2 delete-volume --volume-id "${id##*/}" >/dev/null ;;
@@ -191,14 +190,14 @@ gt_sweep_delete() {
         */addresses/*) group=addresses ;;
         */disks/*) group=disks ;;
         */snapshots/*) group=snapshots ;;
-        *) say "REFUSED: $id isnt a kind the sweep deletes"; return 1 ;;
+        *) say "REFUSED: the id at $(gt_ref "$id") isnt a kind the sweep deletes"; return 1 ;;
       esac
-      retry gcloud 300 -- gcloud compute "$group" delete "$id" --project "$gt_gcp_project" --quiet >/dev/null
+      retry gcloud 300 -- gcloud compute "$group" delete "$id" --project "$gt_gcp_project" --quiet >/dev/null 2>>"$(e2e_raw_log)"
       ;;
     azure/*)
       # the guard reads the fixture, the lock and the target again, and logs each delete and refusal in $gt_work/azure-guard.log
       gt_az_kubeconfig=${gt_az_kubeconfig:-$(gt_kubeconfig azure fixture)}
-      guard_gt_delete "$kind" "$id" || { say "STOP: the guard refused $kind $id, see $gt_work/azure-guard.log, the owner deletes it"; return 1; }
+      guard_gt_delete "$kind" "$id" || { say "STOP: the guard refused the $kind at $(gt_ref "$id"), see $gt_work/azure-guard.log, the owner deletes it"; return 1; }
       ;;
     *) say "REFUSED: $kind on $cloud isnt a kind the sweep deletes"; return 1 ;;
   esac
@@ -237,11 +236,11 @@ gt_sweep_cloud() {
     [[ -n $id ]] || continue
     # a group another group still has a rule for cant go until the owner deletes that rule, so its not tried
     if [[ $kind == security-group ]] && grep -q "^sg-rule [^|]*|${id##*/}\$" <<<"$left"; then
-      say "STOP: ${id##*/} waits on a rule the owner deletes first"
+      say "STOP: the security group at $(gt_ref "$id") waits on a rule the owner deletes first"
       fails=$((fails + 1))
       continue
     fi
-    gt_sweep_delete "$cloud" "$kind" "$id" || { say "WARNING: deleting $id failed"; fails=$((fails + 1)); }
+    gt_sweep_delete "$cloud" "$kind" "$id" || { say "WARNING: deleting the $kind at $(gt_ref "$id") failed"; fails=$((fails + 1)); }
   done <<<"$left"
   # a delete takes a minute to show in the listings
   sleep 60

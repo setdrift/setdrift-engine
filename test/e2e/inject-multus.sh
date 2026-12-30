@@ -60,7 +60,8 @@ k() { kubectl --context "$context" "$@"; }
 # hows lists the ways the Pods are made, and helm3_install adds Helm 3 when HELM3 is set, its defined in inject-helm3.sh
 source "$here/inject-helm3.sh"
 
-mkdir -p "$out"
+# readable by the user alone, since its logs name the cluster's objects
+(umask 077 && mkdir -p "$out") && chmod 700 "$out"
 if [[ -n ${SETDRIFT:-} ]]; then
   setdrift=$SETDRIFT
 else
@@ -194,7 +195,7 @@ jq -r '.items[] | [.metadata.name,
   "initContainers=\([.spec.initContainers[]?.name] | join(","))",
   "containers=\([.spec.containers[].name] | join(","))",
   "volumes=\([.spec.volumes[]?.name] | join(","))"] | join("\t")' "$out/pods.json" >"$out/live.txt"
-sed 's/^/  /' "$out/managers.txt"
+echo "   in $out/managers.txt"
 
 inj() { jq -r --arg p "$1" ".items[] | select(.metadata.name==\$p) | $2" "$out/pods.json"; }
 # owners gives the managers that own one of a Pod's annotations, with their subresource
@@ -231,7 +232,7 @@ done
 say "exporting with $("$setdrift" version 2>/dev/null | head -1)"
 "$setdrift" export --context "$context" -n shop --cluster-name inject -o "$out/export" --force=true \
   --snapshot-json "$out/snapshot.json" --snapshot "$out/snapshot.pb" >"$out/export.log" 2>&1 || {
-  cat "$out/export.log" >&2
+  echo "the export failed, its log is in $out/export.log" >&2
   exit 1
 }
 
