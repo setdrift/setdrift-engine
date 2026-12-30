@@ -160,5 +160,41 @@ func TestCopiedShareAttributes(t *testing.T) {
 	}
 }
 
+// check that a copied SMB share's settings that sign in as the source did, a managed identity, a workload identity's clientID or a key only from a Secret, and its key's Secret, are held,
+// so the copy mounts with the new account's key read by the kubelet identity, and RESTORE.md says so in bold, with Managed Identity for SMB and the role to mount without the key again
+// kubernetes-sigs/azurefile-csi-driver@v1.35.11 pkg/azurefile/azurefile.go:909-942, 978-981 and 1065, https://learn.microsoft.com/azure/aks/create-volume-azure-files#use-managed-identity-to-access-azure-files-storage
+func TestCopiedShareSignIn(t *testing.T) {
+	s := aksSnapshot(&snapshotv1alpha1.AzureInventory{ClusterName: "prod", ResourceGroup: "acme-prod", NodeResourceGroup: "MC_acme_prod_eastus2"})
+	s = withVolume(s, "azurefile-mi", "file.csi.azure.com",
+		`{"skuName":"Premium_LRS","mountWithManagedIdentity":"true","getAccountKeyFromSecret":"true","mountWithWorkloadIdentityToken":"true","clientID":"11111111-1111-1111-1111-111111111111","secretName":"shop-key","secretNamespace":"shop"}`,
+		"file.csi.azure.com", "MC_acme_prod_eastus2#f1234abcd#pvc-4###shop", "")
+	dir := t.TempDir()
+	if err := (Emitter{}).Emit(s, dir); err != nil {
+		t.Fatal(err)
+	}
+	vol := readFile(t, ClusterDir(dir, "prod"), "restore/volumes/shop/data-db-0.yaml")
+	for _, not := range []string{"mountWithManagedIdentity", "getAccountKeyFromSecret", "mountWithWorkloadIdentityToken", "clientID", "secretName", "secretNamespace"} {
+		if strings.Contains(vol, not) {
+			t.Errorf("volume file has %q:\n%s", not, vol)
+		}
+	}
+	got := readFile(t, ClusterDir(dir, "prod"), "platform/azure/aks/RESTORE.md")
+	for _, want := range []string{
+		"**The copies of `shop/data-db-0` (`getAccountKeyFromSecret`, `mountWithManagedIdentity`, `mountWithWorkloadIdentityToken`) mount with the new account's key",
+		"--enable-smb-oauth true",
+		"Storage File Data SMB MI Admin",
+		"(`clientID`, `getAccountKeyFromSecret`, `mountWithManagedIdentity`, `mountWithWorkloadIdentityToken`, `secretName`, `secretNamespace`) leave out",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("RESTORE.md lacks %q:\n%s", want, got)
+		}
+	}
+	// a share used in place keeps them
+	s.Inventory.Volumes[0].VolumeHandle = "acme-data#f1234abcd#pvc-4###shop"
+	if got := (&restoreData{s: s}).volumeAttributes(s.Inventory.Volumes[0]); got["mountWithManagedIdentity"] != "true" || got["clientID"] == "" {
+		t.Errorf("in place %v", got)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

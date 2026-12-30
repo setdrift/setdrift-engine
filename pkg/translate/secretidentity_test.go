@@ -334,7 +334,7 @@ spec:
 }
 
 // check that a generator kind the map doesn't list as running with no cloud identity, one a later release adds or Vault's, naming no credential is asked about, with no default
-// and that Vault's AWS IAM auth with no jwt and no secretRef, which signs as the controller pod's own identity, is asked about on a store too, a fake store and a Vault token aren't
+// and that Vault's AWS IAM auth with no jwt and no secretRef, which signs as the controller pod's own identity, is asked about on a store too, its TLS client certificate's Secrets no credential, a fake store and a Vault token aren't
 func TestUnlistedGeneratorAsked(t *testing.T) {
 	objs := []*unstructured.Unstructured{u(t, `
 apiVersion: generators.external-secrets.io/v1alpha1
@@ -362,6 +362,16 @@ spec:
       auth: {iam: {region: us-east-1, role: shop}}`), u(t, `
 apiVersion: external-secrets.io/v1
 kind: SecretStore
+metadata: {name: vault-tls, namespace: shop}
+spec:
+  provider:
+    vault:
+      server: https://vault.acme.example
+      auth: {iam: {region: us-east-1, role: shop}}
+      tls: {certSecretRef: {name: vault-client, key: tls.crt}, keySecretRef: {name: vault-client, key: tls.key}}
+      caProvider: {type: Secret, name: vault-ca, key: ca.crt}`), u(t, `
+apiVersion: external-secrets.io/v1
+kind: SecretStore
 metadata: {name: token, namespace: shop}
 spec:
   provider:
@@ -382,7 +392,7 @@ spec: {}`)}
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"secret-identity/ClusterGenerator/later", "secret-identity/VaultDynamicSecret/shop/db", "secret-identity/SecretStore/shop/vault"} {
+	for _, f := range []string{"secret-identity/ClusterGenerator/later", "secret-identity/VaultDynamicSecret/shop/db", "secret-identity/SecretStore/shop/vault", "secret-identity/SecretStore/shop/vault-tls"} {
 		if d := decisionOf(r, f); d == nil || d.Default != "" || !strings.Contains(d.What, "controller's cloud identity") {
 			t.Errorf("%s: decision %+v", f, d)
 		}

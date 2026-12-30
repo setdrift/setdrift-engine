@@ -4,6 +4,7 @@ package translate
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,6 +49,8 @@ func roundTrip(t *testing.T, home, away platform.Distribution) map[string][]stri
 				ds = append(ds, Decision{Feature: d.Feature, Choose: BelowSource})
 			}
 		}
+		// invoking floorAsks to report the asks and fail for one between two classes neither of which goes by size, its defined below
+		floorAsks(t, home, away, start, r)
 	}
 	there := translatedChoosing(t, start, home, away, nil, ds)
 	// the away cluster's export holds its own controller's IngressClasses, which its install made, so they come from its representative cluster
@@ -80,6 +83,52 @@ func roundTrip(t *testing.T, home, away platform.Distribution) map[string][]stri
 		}
 	}
 	return out
+}
+
+// floorAsks reports a translation's storage-floor asks, and fails for one where neither the source's class nor the target's goes by size, an ordinary same-shape translation, like gp3 to Premium SSD v2, which carry decides
+// a class whose disk goes by its size, with no claim of a size SetDrift can read, is the one ask the representative clusters are expected to make
+func floorAsks(t *testing.T, home, away platform.Distribution, start []*unstructured.Unstructured, r *Result) {
+	t.Helper()
+	m := load(t)
+	bySize := func(d platform.Distribution, params any) bool {
+		pm, _ := params.(map[string]any)
+		return slices.ContainsFunc(slices.Collect(maps.Values(pm)), func(v any) bool { _, ok := m.For(d).Translate.BySize(fmt.Sprint(v)); return ok })
+	}
+	n := 0
+	for _, d := range r.Undecided() {
+		if !strings.HasPrefix(d.Feature, "storage-floor/") {
+			continue
+		}
+		n++
+		name := strings.TrimPrefix(d.Feature, "storage-floor/")
+		src := find(start, "StorageClass", name)
+		var written any
+		if p := patchFor(r, "StorageClass", name); p != nil && opAt(p, "/parameters") != nil {
+			written = opAt(p, "/parameters").Value
+		}
+		// a class with no type set is the driver's default, which may go by size, so only one that names a type neither side has a table for fails
+		if src != nil && src.Object["parameters"] != nil && !bySize(home, src.Object["parameters"]) && !bySize(away, written) {
+			t.Errorf("%s to %s asks %s, a same-shape translation: %s", home, away, d.Feature, d.What)
+		}
+	}
+	t.Logf("%s to %s: %d storage-floor asks", home, away, n)
+}
+
+// check that a translation to a target whose zones the profile names, so Premium SSD v2 and Hyperdisk are written, asks storage-floor only where a class's disk goes by its size, reporting the count
+func TestRoundTripFloorAsksZonal(t *testing.T) {
+	for _, home := range []platform.Distribution{platform.AKS, platform.EKS, platform.GKE} {
+		for _, away := range []platform.Distribution{platform.AKS, platform.EKS, platform.GKE} {
+			if home == away {
+				continue
+			}
+			start := cluster(t, home)
+			r, err := Translate(start, home, away, load(t), nil, Source{Region: "us-east-2", Profile: zonal(away), Addons: []string{"httpLoadBalancing"}, AddonsRead: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			floorAsks(t, home, away, start, r)
+		}
+	}
 }
 
 // jsonOf takes an object's map and gives it back as JSON decodes it, so number types match on both sides

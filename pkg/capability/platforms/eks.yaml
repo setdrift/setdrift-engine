@@ -136,7 +136,8 @@ translate:
       zoneRedundant: [multi-az-1]
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: gp3}}
       encryption: encrypted
-      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
+      # gp3 takes 500 IOPS a GiB and 0.25 MiB/s a provisioned IOPS, https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html#gp3-performance read 2026-12-29
+      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25}
     - tier: general-ssd
       provisioners: [ebs.csi.aws.com]
       parameter: type
@@ -155,7 +156,7 @@ translate:
       default: true
       class: {provisioner: ebs.csi.eks.amazonaws.com, parameters: {encrypted: "true", type: gp3}}
       encryption: encrypted
-      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
+      performance: {iops: iops, throughput: throughput, iopsPerGi: iopsPerGB, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25}
     - tier: premium-ssd
       provisioners: [ebs.csi.aws.com]
       parameter: type
@@ -487,8 +488,6 @@ translate:
     sc1:
       sizes:
         - {upToGi: 16384, iops: 250, throughputPerGi: 0.01171875, maxThroughput: 192}
-    # previous-generation magnetic volumes, which SetDrift has no table for, so a class moved to or from one is asked about
-    standard: {}
   snapshotDriver: ebs.csi.eks.amazonaws.com
   nodes:
     pools: [eks.amazonaws.com/nodegroup, karpenter.sh/nodepool]

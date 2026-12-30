@@ -489,11 +489,14 @@ func (d *restoreData) azureFileSteps(p *playbook, shares []azureFileShare) {
 		"azcopy login",
 	}
 	var vols []*snapshotv1alpha1.Volume
-	var odd, nfs, held []string
+	var odd, nfs, held, signIn []string
 	for _, f := range shares {
 		// the class's settings naming the source's account, its key's Secret, endpoint or identity, which the copy's volume file leaves out
-		if _, h := d.fileAttributes(f.v); len(h) > 0 {
+		if _, h, id := d.fileAttributes(f.v); len(h) > 0 {
 			held = append(held, fmt.Sprintf("%s (%s)", inlineCode(f.v.Namespace+"/"+f.v.Claim), strings.Join(codeSpans(h), ", ")))
+			if len(id) > 0 {
+				signIn = append(signIn, fmt.Sprintf("%s (%s)", inlineCode(f.v.Namespace+"/"+f.v.Claim), strings.Join(codeSpans(id), ", ")))
+			}
 		}
 		// checking if the account and share are names Azure allows, which go on the command line as they are, if not the share is listed to copy by hand
 		if !accountName.MatchString(f.account) || !shareName.MatchString(f.share) {
@@ -530,6 +533,20 @@ func (d *restoreData) azureFileSteps(p *playbook, shares []azureFileShare) {
 			"source's account, its key's Secret, endpoint or managed identity, which the new\n"+
 			"account doesn't have. Set the target's own in the volume file's\n"+
 			"`volumeAttributes` where the share needs them, like a private endpoint's server.\n\n", strings.Join(held, ", "))
+	}
+	// the settings that sign in without the account's key, held, so the copy mounts with the key the kubelet identity reads, which is said in bold, a security property lost until it's set back
+	// a managed identity's or workload identity's SMB mount needs Managed Identity for SMB on the account and Storage File Data SMB MI Admin for the identity,
+	// https://learn.microsoft.com/azure/aks/create-volume-azure-files#use-managed-identity-to-access-azure-files-storage read 2026-12-29
+	if len(signIn) > 0 {
+		q.printf("**The copies of %s mount with the new account's key, not as the\n"+
+			"source's did.** Their volume files leave out how the source signed in, which\n"+
+			"the new account isn't set up for, so the driver reads its key with the kubelet\n"+
+			"identity. To mount without the key again, turn on Managed Identity for SMB on\n"+
+			"the new account (`az storage account update --resource-group \"$DST_ACCOUNT_RG\"\n"+
+			"--name \"$DST_ACCOUNT\" --enable-smb-oauth true`), give the identity that mounts it,\n"+
+			"the kubelet identity or the workload's, the role Storage File Data SMB MI Admin\n"+
+			"on the account, and set the setting back in the volume file's `volumeAttributes`.\n"+
+			"`getaccountkeyfromsecret` is left out so the kubelet identity can read the key.\n\n", strings.Join(signIn, ", "))
 	}
 	if len(nfs) > 0 {
 		q.printf("The shares of %s are NFS. AzCopy copies an NFS share only between\n"+

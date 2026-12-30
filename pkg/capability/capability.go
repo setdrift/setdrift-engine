@@ -310,6 +310,10 @@ type Performance struct {
 	// BaseIOPS and BaseThroughput are what a disk of the class gets without them set, a source value equal to them isn't carried, the target's class gives the same
 	BaseIOPS       int `json:"baseIOPS,omitempty"`
 	BaseThroughput int `json:"baseThroughput,omitempty"`
+	// MaxIOPSPerGi is the most IOPS a disk takes for each GiB of its size, its BaseIOPS taken at any size, and MaxThroughputPerIOPS the most throughput it takes for each IOPS set,
+	// in the class's unit, like gp3's and Premium SSD v2's 500 and 0.25, so a class raised to hold a source disk's performance is one every claim of it provisions with, zero when SetDrift doesn't raise the class
+	MaxIOPSPerGi         int     `json:"maxIOPSPerGi,omitempty"`
+	MaxThroughputPerIOPS float64 `json:"maxThroughputPerIOPS,omitempty"`
 	// Attributes are the names a VolumeAttributesClass gives the IOPS and throughput, as bare numbers, when the driver's differ from its StorageClass's, empty when theyre the same
 	Attributes *Attributes `json:"attributes,omitempty"`
 }
@@ -319,6 +323,8 @@ type Performance struct {
 type SizePerformance struct {
 	// ThroughputDecimal means the throughput is in MB/s of 10^6 bytes, like Azure's disks, otherwise its in MiB/s
 	ThroughputDecimal bool `json:"throughputDecimal,omitempty"`
+	// UpTo means the figures are the most a disk gives, not what it's guaranteed, like Azure's Standard SSD and HDD, so on the target SetDrift can't say it holds anything
+	UpTo bool `json:"upTo,omitempty"`
 	// Sizes are in order of size, a disk above the largest is one SetDrift doesn't know
 	Sizes []DiskSize `json:"sizes"`
 }
@@ -333,10 +339,15 @@ type DiskSize struct {
 	ThroughputPerGi float64 `json:"throughputPerGi,omitempty"`
 	MaxIOPS         int     `json:"maxIOPS,omitempty"`
 	MaxThroughput   int     `json:"maxThroughput,omitempty"`
+	// WriteIOPSPerGi and MaxWriteIOPS are the rate and most for writes, when the cloud gives writes more than reads, like pd-standard's,
+	// read on the source, where the workload may have used them, the target is read at the reads' lower rate
+	WriteIOPSPerGi float64 `json:"writeIOPSPerGi,omitempty"`
+	MaxWriteIOPS   int     `json:"maxWriteIOPS,omitempty"`
 }
 
 // Gives is what a disk of gi GiB of this size gives, its IOPS and throughput, each ok false when the cloud doesn't say
-func (d DiskSize) Gives(gi int) (iops, thr int, iopsOK, thrOK bool) {
+// source is true when it's the source's disk, whose writes count where they're higher than its reads
+func (d DiskSize) Gives(gi int, source bool) (iops, thr int, iopsOK, thrOK bool) {
 	at := func(base int, rate float64, most int) (int, bool) {
 		if base == 0 && rate == 0 {
 			return 0, false
@@ -348,6 +359,9 @@ func (d DiskSize) Gives(gi int) (iops, thr int, iopsOK, thrOK bool) {
 		return v, true
 	}
 	iops, iopsOK = at(d.IOPS, d.IOPSPerGi, d.MaxIOPS)
+	if w, ok := at(d.IOPS, d.WriteIOPSPerGi, d.MaxWriteIOPS); source && ok && w > iops {
+		iops, iopsOK = w, true
+	}
 	thr, thrOK = at(d.Throughput, d.ThroughputPerGi, d.MaxThroughput)
 	return iops, thr, iopsOK, thrOK
 }

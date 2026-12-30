@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -460,9 +461,17 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 			t.frontendConfigs[qualified(o)] = o.Object
 		}
 	}
-	for _, o := range objs {
-		// invoking object to work out one object's patch and decisions, its defined below
-		t.object(o)
+	// the VolumeAttributesClasses come first, so whether one is left out is known when a StorageClass whose claims name it is compared, whatever order the export lists them in
+	isVAC := func(o *unstructured.Unstructured) bool {
+		return o.GetKind() == "VolumeAttributesClass" && o.GroupVersionKind().Group == "storage.k8s.io"
+	}
+	for _, first := range []bool{true, false} {
+		for _, o := range objs {
+			if isVAC(o) == first {
+				// invoking object to work out one object's patch and decisions, its defined below
+				t.object(o)
+			}
+		}
 	}
 	// invoking providerClass and storeIdentities, now that every ServiceAccount's identity is decided, for a secret store whose ServiceAccount has another cloud's identity than it reads, theyre defined in secretidentity.go
 	for _, o := range t.spcs {
@@ -604,16 +613,18 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 // claimSizes gives back the smallest size each StorageClass's claims ask for, in GiB rounded up, from claims, StatefulSets' claim templates and ephemeral volumes
 func claimSizes(objs []*unstructured.Unstructured) map[string]int {
 	out := map[string]int{}
+	classes := claimClasses(objs)
 	note := func(spec map[string]any) {
-		cls, _ := spec["storageClassName"].(string)
 		size, _, _ := unstructured.NestedString(spec, "resources", "requests", "storage")
 		q, err := resource.ParseQuantity(size)
-		if cls == "" || err != nil {
+		if err != nil {
 			return
 		}
 		gi := int((q.Value() + (1 << 30) - 1) >> 30)
-		if cur, ok := out[cls]; !ok || gi < cur {
-			out[cls] = gi
+		for _, cls := range classes(spec) {
+			if cur, ok := out[cls]; !ok || gi < cur {
+				out[cls] = gi
+			}
 		}
 	}
 	// invoking claimsOf for every claim of the export, its defined in misshapen.go
@@ -644,11 +655,8 @@ type claimAt struct {
 // the claims are the PersistentVolumeClaims and the claim templates claimsOf reads, a StatefulSet's among them, a size SetDrift can't read is 0, which asks when the class goes by size
 func claimGiOf(objs []*unstructured.Unstructured) map[string][]claimAt {
 	out := map[string][]claimAt{}
+	classes := claimClasses(objs)
 	for _, c := range claimsOf(objs) {
-		cls, _ := c.spec["storageClassName"].(string)
-		if cls == "" {
-			continue
-		}
 		vac, _ := c.spec["volumeAttributesClassName"].(string)
 		size, _, _ := unstructured.NestedString(c.spec, "resources", "requests", "storage")
 		gi := 0
@@ -657,12 +665,36 @@ func claimGiOf(objs []*unstructured.Unstructured) map[string][]claimAt {
 			gi = int((q.Value() + (1 << 30) - 1) >> 30)
 		}
 		at := claimAt{gi: gi, vac: vac}
-		if !slices.Contains(out[cls], at) {
-			out[cls] = append(out[cls], at)
-			slices.SortFunc(out[cls], func(a, b claimAt) int { return cmp.Or(cmp.Compare(a.gi, b.gi), strings.Compare(a.vac, b.vac)) })
+		for _, cls := range classes(c.spec) {
+			if !slices.Contains(out[cls], at) {
+				out[cls] = append(out[cls], at)
+				slices.SortFunc(out[cls], func(a, b claimAt) int { return cmp.Or(cmp.Compare(a.gi, b.gi), strings.Compare(a.vac, b.vac)) })
+			}
 		}
 	}
 	return out
+}
+
+// claimClasses takes the objects and gives back what tells the StorageClasses a claim's spec provisions with, the one it names,
+// or with no storageClassName the source's default classes, those the export marks default, all of them when it marks several, as either may take it
+// a storageClassName of "" asks for no class, a volume bound by hand, so it's none
+func claimClasses(objs []*unstructured.Unstructured) func(spec map[string]any) []string {
+	var defaults []string
+	for _, o := range objs {
+		if o.GetKind() == "StorageClass" && o.GroupVersionKind().Group == "storage.k8s.io" && o.GetAnnotations()[defaultClassAnnotation] == "true" {
+			defaults = append(defaults, o.GetName())
+		}
+	}
+	return func(spec map[string]any) []string {
+		v, named := spec["storageClassName"]
+		if !named || v == nil {
+			return defaults
+		}
+		if cls, _ := v.(string); cls != "" {
+			return []string{cls}
+		}
+		return nil
+	}
 }
 
 // patchKey orders patches by kind, namespace and name
@@ -1356,7 +1388,8 @@ type diskPerf struct {
 
 // gives is what a class gives a disk of gi GiB, from the platform's size table for its type when its performance goes by its size, else what it sets, else its tier's baseline
 // a class that doesn't set its tier's parameter is read as the driver's default type, and when the map doesn't name one its type isn't known, so neither is what it gives
-func gives(tr *capability.Translate, tier *capability.StorageTier, params map[string]string, gi int) diskPerf {
+// target is true for the target's class, whose size table's "up to" figures aren't what a disk is sure of, so they aren't known, and whose writes don't count above its reads
+func gives(tr *capability.Translate, tier *capability.StorageTier, params map[string]string, gi int, target bool) diskPerf {
 	if tier == nil {
 		return diskPerf{}
 	}
@@ -1367,8 +1400,9 @@ func gives(tr *capability.Translate, tier *capability.StorageTier, params map[st
 	if set {
 		if bs, found := tr.BySize(v); found {
 			out := diskPerf{sized: true, described: true}
-			if d, in := bs.At(gi); in && gi > 0 {
-				iops, thr, iok, tok := d.Gives(gi)
+			// checking if the table says only what a disk gives at most, if so the target's disk isn't sure of any of it
+			if d, in := bs.At(gi); in && gi > 0 && !(target && bs.UpTo) {
+				iops, thr, iok, tok := d.Gives(gi, !target)
 				out.iops, out.thr, out.iopsOK, out.thrOK = iops, throughputBytes(thr, bs.ThroughputDecimal), iok, tok
 			}
 			return out
@@ -1495,20 +1529,24 @@ func (t *translator) sizeFloor(p *Patch, ref string, c map[string]any, src, tt *
 	if len(claims) == 0 {
 		claims = []claimAt{{}}
 	}
+	// invoking raise to set the target class's IOPS and throughput to what the source's disks give at its claims' sizes, where the target takes them, its defined below
+	why = t.raise(srcTr, src, tt, params, written, newParams, claims, why)
 	var less, unknown []string
+	// checking if either side says nothing of its performance, a file share's, like Azure Files', EFS's or Filestore's, if so SetDrift can't say the target's share holds the source's, and it's asked
+	share := !gives(srcTr, src, params, 0, false).described || !gives(&t.tgt.Translate, tt, written, 0, true).described
+	if share {
+		unknown = append(unknown, fmt.Sprintf("its file shares', which the capability map doesn't describe for %s's %s class or the source's", t.tgt.Name, tt.Tier))
+		claims = nil
+	}
 	for _, ca := range claims {
-		s := t.withAttributes(gives(srcTr, src, params, ca.gi), ca.vac, false)
-		d := t.withAttributes(gives(&t.tgt.Translate, tt, written, ca.gi), ca.vac, true)
+		s := t.withAttributes(gives(srcTr, src, params, ca.gi, false), ca.vac, false)
+		d := t.withAttributes(gives(&t.tgt.Translate, tt, written, ca.gi, true), ca.vac, true)
 		at := "with no size SetDrift can read"
 		if ca.gi > 0 {
 			at = fmt.Sprintf("at %d GiB", ca.gi)
 		}
 		if ca.vac != "" {
 			at += " with VolumeAttributesClass " + ca.vac
-		}
-		// checking if neither side says anything of its performance, like a file share's, if so there's nothing to compare
-		if !s.described && !d.described {
-			continue
 		}
 		some := func(d diskPerf) bool { return d.iopsOK || d.thrOK }
 		// checking if neither goes by size, if so two classes that both set theirs are carry's, capped with a note
@@ -1550,7 +1588,10 @@ func (t *translator) sizeFloor(p *Patch, ref string, c map[string]any, src, tt *
 		if len(less) > 0 {
 			also = " also"
 		}
-		what += fmt.Sprintf(". SetDrift%s can't say it holds the source's performance, %s. A disk whose performance goes by its size needs a claim of a size SetDrift can read, within its type's table", also, strings.Join(unknown, "; "))
+		what += fmt.Sprintf(". SetDrift%s can't say it holds the source's performance, %s", also, strings.Join(unknown, "; "))
+		if !share {
+			what += ". A disk whose performance goes by its size needs a claim of a size SetDrift can read, within its type's table"
+		}
 	}
 	what += fmt.Sprintf(". below-source writes %s and leaves the rest to set by hand, or a larger claim; leave-out takes the class out", class)
 	if zonal, ok := t.nonZonal[tt.Tier]; ok {
@@ -1565,6 +1606,71 @@ func (t *translator) sizeFloor(p *Patch, ref string, c map[string]any, src, tt *
 		why = append(why, "written below the source's performance, as decided")
 	}
 	return why, false
+}
+
+// raise takes a class moved from a disk type whose performance goes by its size to one whose IOPS and throughput are set, like pd-ssd to gp3, and sets them to the most the source gives at its claims' sizes,
+// so the class holds them and isn't asked about, only when the values fit every claim of it, within the target's MaxIOPSPerGi at the smallest and its MaxThroughputPerIOPS, else sizeFloor asks
+// a claim naming a VolumeAttributesClass is left to the class, which wins where it sets them, and a claim of a size SetDrift can't read, or a size the source's table doesn't say, raises nothing
+// written and newParams get the values, and why the reason
+func (t *translator) raise(srcTr *capability.Translate, src, tt *capability.StorageTier, params, written map[string]string, newParams map[string]any, claims []claimAt, why []string) []string {
+	pf := tt.Performance
+	if pf == nil || pf.IOPS == "" || pf.Throughput == "" || pf.MaxIOPSPerGi == 0 || pf.MaxThroughputPerIOPS == 0 {
+		return why
+	}
+	var iops int
+	var thr int64
+	smallest, at := 0, 0
+	for _, ca := range claims {
+		if ca.vac != "" {
+			continue
+		}
+		s := gives(srcTr, src, params, ca.gi, false)
+		// checking if the source's disk doesn't go by its size, or what it gives at this size isn't known, if so nothing is raised
+		if !s.sized || !s.iopsOK || !s.thrOK || ca.gi == 0 {
+			return why
+		}
+		if s.iops > iops || s.thr > thr {
+			at = ca.gi
+		}
+		iops, thr = max(iops, s.iops), max(thr, s.thr)
+		if smallest == 0 || ca.gi < smallest {
+			smallest = ca.gi
+		}
+	}
+	if smallest == 0 {
+		return why
+	}
+	d := gives(&t.tgt.Translate, tt, written, smallest, true)
+	if !d.iopsOK || !d.thrOK || iops <= d.iops && thr <= d.thr {
+		return why
+	}
+	unit := int64(1 << 20)
+	if pf.ThroughputDecimal {
+		unit = 1_000_000
+	}
+	newI, newT := max(iops, d.iops), int(max(thr, d.thr)+unit-1)/int(unit)
+	// the target takes a throughput only up to its ratio to the IOPS set, so the IOPS go up with it
+	if need := int(math.Ceil(float64(newT) / pf.MaxThroughputPerIOPS)); need > newI {
+		newI = need
+	}
+	// checking if the values are above what the target's class takes, or a claim's disk of the smallest size takes, if so sizeFloor asks
+	if pf.MaxIOPS > 0 && newI > pf.MaxIOPS || pf.MaxThroughput > 0 && newT > pf.MaxThroughput || newI > max(pf.BaseIOPS, pf.MaxIOPSPerGi*smallest) {
+		return why
+	}
+	var set []string
+	if newI > d.iops {
+		newParams[pf.IOPS], written[pf.IOPS] = strconv.Itoa(newI), strconv.Itoa(newI)
+		set = append(set, fmt.Sprintf("%s %s", pf.IOPS, written[pf.IOPS]))
+	}
+	if int64(newT)*unit > d.thr {
+		newParams[pf.Throughput], written[pf.Throughput] = strconv.Itoa(newT)+pf.ThroughputUnit, strconv.Itoa(newT)+pf.ThroughputUnit
+		set = append(set, fmt.Sprintf("%s %s", pf.Throughput, written[pf.Throughput]))
+	}
+	typ, ok := param(params, src.Parameter)
+	if !ok {
+		typ = src.DriverDefault
+	}
+	return append(why, fmt.Sprintf("%s, so it holds the %d IOPS and %d MB/s the source's %s disk gives at %d GiB, its claims' most, and fits its smallest, %d GiB", strings.Join(set, " and "), iops, thr/1_000_000, typ, at, smallest))
 }
 
 // zoneValue gives back the source class's parameter value when it keeps disks in several zones, read from its tier parameter or its zone parameter

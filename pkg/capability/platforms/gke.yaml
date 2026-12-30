@@ -257,20 +257,20 @@ translate:
         # https://github.com/kubernetes/ingress-gce/blob/v1.44.3/pkg/annotations/service.go#L28-L35
         backendProtocol: {servicePorts: [service.alpha.kubernetes.io/app-protocols, cloud.google.com/app-protocols]}
   # the Persistent Disk types whose performance goes by their size, compared at the claims' sizes, in MiB/s, up to 64 TiB
-  # a baseline plus a rate a GiB, capped at the most any machine reaches, a smaller machine gives less, https://cloud.google.com/compute/docs/disks/performance read 2026-12-29
-  # pd-standard reads at 0.75 IOPS a GiB and writes at 1.5, the lower is the one written, and writes at 400 MiB/s at most
+  # a rate a GiB, capped at the most any machine reaches, a smaller machine gives less, https://docs.cloud.google.com/compute/docs/disks/performance read 2026-12-29
+  # pd-balanced's and pd-ssd's baselines, 3,000 IOPS and 140 MiB/s and 6,000 and 240, aren't counted: Google says they don't scale with the number of disks of the type attached to an instance,
+  # two Balanced disks on one instance share 3,000 IOPS, so a disk is only sure of its size's rate
+  # pd-standard reads at 0.75 IOPS a GiB, 7,500 at most, and writes at 1.5, 15,000 at most, the writes counted on the source and the reads on the target, and writes at 400 MiB/s at most
   storageBySize:
     pd-standard:
       sizes:
-        - {upToGi: 65536, iopsPerGi: 0.75, throughputPerGi: 0.12, maxIOPS: 7500, maxThroughput: 400}
+        - {upToGi: 65536, iopsPerGi: 0.75, throughputPerGi: 0.12, maxIOPS: 7500, maxThroughput: 400, writeIOPSPerGi: 1.5, maxWriteIOPS: 15000}
     pd-balanced:
       sizes:
-        - {upToGi: 65536, iops: 3000, iopsPerGi: 6, maxIOPS: 80000, throughput: 140, throughputPerGi: 0.28, maxThroughput: 1200}
+        - {upToGi: 65536, iopsPerGi: 6, maxIOPS: 80000, throughputPerGi: 0.28, maxThroughput: 1200}
     pd-ssd:
       sizes:
-        - {upToGi: 65536, iops: 6000, iopsPerGi: 30, maxIOPS: 100000, throughput: 240, throughputPerGi: 0.48, maxThroughput: 1200}
-    # provisioned on the disk with defaults SetDrift has no table for, so a class moved to or from one is asked about
-    hyperdisk-throughput: {}
+        - {upToGi: 65536, iopsPerGi: 30, maxIOPS: 100000, throughputPerGi: 0.48, maxThroughput: 1200}
   snapshotDriver: pd.csi.storage.gke.io
   nodes:
     pools: [cloud.google.com/gke-nodepool]

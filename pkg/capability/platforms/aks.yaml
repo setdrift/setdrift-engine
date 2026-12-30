@@ -91,6 +91,7 @@ translate:
   dir: platform/azure/aks
   storage:
     # the limits are Azure's, from its disk types docs (2026), Premium SSD v2 is gp3's model (3000 IOPS and 125 MB/s free, up to 80,000 and 2,000), Ultra Disk goes to 400,000
+    # Premium SSD v2 takes 500 IOPS a GiB above 6 GiB, so 3,000 up to it, and 0.25 MB/s a set IOPS, https://learn.microsoft.com/azure/virtual-machines/disks-types#premium-ssd-v2 read 2026-12-29
     # Azure's disk throughput is in MB/s of 10^6 bytes, EBS's and GKE's in MiB/s, so a carried throughput is converted, throughputDecimal
     - tier: hdd
       provisioners: [disk.csi.azure.com, kubernetes.io/azure-disk]
@@ -109,7 +110,7 @@ translate:
       # in most regions with zones Premium SSD v2 attaches only to VMs in a zone, so without zones in the target profile it's Premium SSD, whose performance is its size's
       # https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#premium-ssd-v2-limitations read 2026-12-29
       nonZonal: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}
-      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
+      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25}
       zoneRedundant: [StandardSSD_ZRS, Premium_ZRS]
       shape: [cachingMode]
       # the node's cache for the disk, from the Azure Disk CSI driver's parameters (2026), None turns it off, Premium SSD v2 and Ultra Disk take only None
@@ -125,7 +126,7 @@ translate:
       # in most regions with zones Premium SSD v2 attaches only to VMs in a zone, so without zones in the target profile it's Premium SSD, whose performance is its size's
       # https://learn.microsoft.com/azure/virtual-machines/disks-deploy-premium-v2#premium-ssd-v2-limitations read 2026-12-29
       nonZonal: {provisioner: disk.csi.azure.com, parameters: {skuName: Premium_LRS}}
-      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125}
+      performance: {iops: DiskIOPSReadWrite, throughput: DiskMBpsReadWrite, throughputDecimal: true, maxIOPS: 80000, maxThroughput: 2000, baseIOPS: 3000, baseThroughput: 125, maxIOPSPerGi: 500, maxThroughputPerIOPS: 0.25}
       promoteAbove: 80000
       promote: extreme
     - tier: extreme
@@ -307,8 +308,10 @@ translate:
     # ZRS disks have the same scale targets as LRS ones, https://learn.microsoft.com/azure/virtual-machines/disks-redundancy#compare-zrs-and-lrs-disks read 2026-12-29
     Premium_ZRS: *premium
     # Standard SSD gives up to 500 IOPS and 100 MB/s through E50, then more by size, https://learn.microsoft.com/azure/virtual-machines/disks-types#standard-ssds read 2026-12-29
+    # Azure gives Standard SSD's and Standard HDD's figures as "up to", the most a disk gets, not what it's sure of, so on the target they're read as not known, upTo, and on the source as what the workload may have had
     StandardSSD_LRS: &standardssd
       throughputDecimal: true
+      upTo: true
       sizes:
         - {upToGi: 4096, iops: 500, throughput: 100}
         - {upToGi: 8192, iops: 2000, throughput: 400}
@@ -318,6 +321,7 @@ translate:
     # Standard HDD gives up to 500 IOPS and 60 MB/s through S50, then more by size, https://learn.microsoft.com/azure/virtual-machines/disks-types#standard-hdds read 2026-12-29
     Standard_LRS:
       throughputDecimal: true
+      upTo: true
       sizes:
         - {upToGi: 4096, iops: 500, throughput: 60}
         - {upToGi: 8192, iops: 1300, throughput: 300}
