@@ -145,6 +145,8 @@ var awsRunTags = map[string]bool{
 	"kubernetes.io/service-name":                         true,
 	"kubernetes.io/created-for/pvc/namespace":            true,
 	"kubernetes.io/created-for/volumesnapshot/namespace": true,
+	// the tag the ground-truth disk-baseline probe puts on the throwaway volume it makes, see lib/probe-aws.sh
+	"setdrift.io/e2e-namespace": true,
 }
 
 // awsAutoTag is the tag EKS Auto Mode puts on what it creates, with the cluster's name
@@ -214,7 +216,9 @@ func awsKind(arn string) string {
 
 // the description keys GKE and ingress-gce write the Service, Ingress or claim a resource was made for under, as JSON
 // kubernetes/ingress-gce@v1.44.3 pkg/loadbalancers/l7.go:495-504 for an Ingress's forwarding rules and target proxies, pkg/utils/description.go:27 for backend services
-var gcpRunKeys = []string{"kubernetes.io/service-name", "networking.gke.io/service-name", "kubernetes.io/ingress-name", "kubernetes.io/created-for/pvc/namespace", "kubernetes.io/created-for/volumesnapshot/namespace"}
+var gcpRunKeys = []string{"kubernetes.io/service-name", "networking.gke.io/service-name", "kubernetes.io/ingress-name", "kubernetes.io/created-for/pvc/namespace", "kubernetes.io/created-for/volumesnapshot/namespace",
+	// the key the ground-truth disk-baseline probe describes its throwaway disk with, see lib/probe-gcp.sh
+	"setdrift.io/e2e-namespace"}
 
 // sweepGCP takes the run's prefix and a list of compute resources and picks those whose description names a namespace of the run,
 // a NEG whose description names one, kubernetes/ingress-gce@v1.44.3 pkg/utils/negdescription.go:37-42, those named for a Service of the run,

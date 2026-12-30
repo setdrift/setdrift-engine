@@ -387,6 +387,7 @@ gt_case_end() {
     [[ -n $ns ]] || continue
     gt_record "$kc" "$ns" "$gt_work/record-$c" || fails=1
     gt_ns_delete "$kc" "$ns" || { say "FAILED: namespace $ns of $id didnt go, the cleanup tries again"; fails=1; }
+    gt_classes_delete "$kc" "$ns" || { say "FAILED: the StorageClasses of $ns didnt go, the cleanup tries again"; fails=1; }
   done <"$dir/namespaces"
   gt_slots_give "$id"
   gt_vcpu_give "$id"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # holds the read-only AWS probes of the ground-truth suite, each prints the cloud's answers as one JSON object, which gt normalizes
-# every call is a describe, list or get, in the fixture's region with the fixture's profile, nothing here writes to AWS
+# every call is a describe, list or get, in the fixture's region with the fixture's profile, but for probe_disk_baseline,
+# which makes one throwaway volume and deletes it at once through gt_aws_volumes_delete
 # a probe fails while what it reads isnt built yet, gt_probe in kube.sh calls it again until its deadline
 #
 # the FIXTURE_AWS_ variables of fixture-lib.sh name the fixture, its region us-east-2 and cluster sd-aws-fixture-eks by default
@@ -119,6 +120,66 @@ probe_cluster_platform() {
   local c
   c=$(gt_read "the EKS cluster" gt_aws eks describe-cluster --name "${GT_AWS_PROBE_CLUSTER:-$gt_aws_cluster}") || return 1
   jq -c '{cluster: .}' <<<"$c"
+}
+
+# gt_aws_volume_tag is the tag a volume the disk-baseline probe makes carries, the case's namespace, which the sweep lists by, see sweep.sh
+gt_aws_volume_tag=setdrift.io/e2e-namespace
+
+# probe_disk_baseline takes a kubeconfig, namespace and a claim, and makes the volume the claim's class would, at the claim's size, never attached,
+# reads the IOPS and throughput EBS gave it, and deletes it at once, it prints the claim, its class and the volume as EC2 described it
+# the volume is in the fixture's region, in its first Availability Zone, tagged with the case's namespace, so the sweep finds one a failed delete left,
+# a class that sets no type gets the driver's gp3, https://github.com/kubernetes-sigs/aws-ebs-csi-driver/blob/master/docs/parameters.md
+probe_disk_baseline() {
+  local kubeconfig=$1 ns=$2 object=$3 cc type gib az made vol rc=0 perf=() v
+  cc=$(gt_claim_class "$kubeconfig" "$ns" "$object") || return 1
+  case $(jq -r '.class.provisioner // ""' <<<"$cc") in
+    ebs.csi.aws.com | ebs.csi.eks.amazonaws.com) ;;
+    *) say "couldnt make a volume for $object, its class isnt an EBS class: $(jq -c .class <<<"$cc")"; return 1 ;;
+  esac
+  type=$(gt_class_param "$cc" type gp3) gib=$(jq -r .gib <<<"$cc")
+  [[ $type =~ ^[a-z0-9]+$ ]] || { say "couldnt make a volume of type $type"; return 1; }
+  v=$(gt_class_param "$cc" iops "") && [[ -n $v ]] && perf+=(--iops "$v")
+  v=$(gt_class_param "$cc" throughput "") && [[ -n $v ]] && perf+=(--throughput "$v")
+  az=$(gt_read "the region's Availability Zones" gt_aws ec2 describe-availability-zones --filters Name=state,Values=available) || return 1
+  az=$(jq -er '.AvailabilityZones[0].ZoneName' <<<"$az") || { say "couldnt read an Availability Zone of $gt_aws_region"; return 1; }
+  gt_disk_once "$gib" "$type" "$ns" "tagged $gt_aws_volume_tag=$ns in $az" || return 1
+  made=$(gt_read "the volume it made" gt_aws ec2 create-volume --availability-zone "$az" --size "$gib" --volume-type "$type" ${perf[@]+"${perf[@]}"} \
+    --tag-specifications "ResourceType=volume,Tags=[{Key=$gt_aws_volume_tag,Value=$ns},{Key=Name,Value=$ns}]") || { gt_aws_volumes_delete "$ns" || true; return 1; }
+  vol=$(jq -r '.VolumeId // ""' <<<"$made")
+  [[ $vol == vol-* ]] || { say "couldnt read the id of the volume it made"; gt_aws_volumes_delete "$ns" || true; return 1; }
+  made=$(gt_aws_volume_ready "$vol") || rc=1
+  gt_aws_volumes_delete "$ns" || { say "couldnt delete the volume $vol, the sweep tries again"; rc=1; }
+  ((rc == 0)) || return 1
+  jq -c --argjson d "$made" '{claim: .claim, class: .class, disk: $d}' <<<"$cc" || { say "couldnt read the volume $vol"; return 1; }
+}
+
+# gt_aws_volume_ready takes a volume id, waits up to two minutes for it to be available, and prints it as describe-volumes gave it
+gt_aws_volume_ready() {
+  local out end
+  end=$(($(date +%s) + 120))
+  while :; do
+    out=$(gt_read "the volume $1" gt_aws ec2 describe-volumes --volume-ids "$1") || return 1
+    out=$(jq -ce '.Volumes[0] | select(.VolumeId)' <<<"$out") || { say "couldnt read the volume $1, the answer holds none"; return 1; }
+    [[ $(jq -r .State <<<"$out") == available ]] && { printf '%s\n' "$out"; return 0; }
+    (($(date +%s) < end)) || { say "the volume $1 wasnt available after two minutes"; return 1; }
+    sleep 5
+  done
+}
+
+# gt_aws_volumes_delete takes a namespace of the run and deletes every volume tagged with it, each read again first,
+# refusing a namespace outside the run, and a volume attached to anything, so only what the probe made for this run goes
+gt_aws_volumes_delete() {
+  local ns=$1 out id
+  [[ -n ${gt_run:-} && $ns == "sd-gt-$gt_run-"?* ]] || { say "REFUSED: $ns isnt a namespace of run ${gt_run:-<none>}"; return 1; }
+  out=$(gt_read "the volumes tagged for $ns" gt_aws ec2 describe-volumes --filters "Name=tag:$gt_aws_volume_tag,Values=$ns") || return 1
+  jq -e '.Volumes | type == "array"' >/dev/null <<<"$out" || { say "couldnt read the volumes tagged for $ns"; return 1; }
+  for id in $(jq -r --arg k "$gt_aws_volume_tag" --arg ns "$ns" '.Volumes[] | select(any(.Tags[]?; .Key == $k and .Value == $ns)) | .VolumeId' <<<"$out"); do
+    if [[ $(jq -r --arg id "$id" '.Volumes[] | select(.VolumeId == $id) | (.Attachments // []) | length' <<<"$out") != 0 ]]; then
+      say "REFUSED: the volume $id is attached, the probe never attaches one"
+      return 1
+    fi
+    gt_aws ec2 delete-volume --volume-id "$id" >/dev/null || { say "couldnt delete the volume $id"; return 1; }
+  done
 }
 
 # gt_aws_caps takes a kubeconfig and prints the fixture's capabilities as a JSON list, read-only

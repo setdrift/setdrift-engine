@@ -1,0 +1,35 @@
+# the IOPS and throughput a disk of each side's default class gets with none set, read from one throwaway 4 GiB disk per side, never attached and deleted at once
+# a claim on AKS naming no class, moved to EKS with add-default in source-floor, whose floor is EKS's default class's baseline
+id: storage/aks-default-baseline-to-eks
+phase: "2"
+covers:
+  - decision/default-class
+  - decision/zone-redundancy
+  - aks/translate/builtinClasses/default
+  - aks/translate/defaultClass/marked
+  - aks/translate/storage/general-ssd
+  - eks/translate/defaultClass/performance/baseIOPS
+  - eks/translate/defaultClass/performance/baseThroughput
+source: {cloud: azure, manifest: source.yaml, object: persistentvolumeclaim/shop-data}
+probe: disk-baseline
+reads:
+  source:
+    - "the class admission gave the claim, kubectl get pvc and storageclass, and one disk of its skuName at 4 GiB in setdrift-e2e-testing-rg, az disk create, show and delete through the guard (its SKU, IOPS and MB/s)"
+  target:
+    - "the class add-default wrote, and one volume of its type at 4 GiB in the fixture's region, aws ec2 create-volume, describe-volumes and delete-volume (its type, IOPS and throughput)"
+expect:
+  source: {claim_class: default, disk_type: StandardSSD_ZRS, iops: "500", throughput: "100"}
+  target: {claim_class: general-ssd, disk_type: gp3, iops: "3000", throughput: "125"}
+  evidence:
+    - "https://learn.microsoft.com/en-us/azure/virtual-machines/disks-types read 2026-12-30 (a 4 GiB Standard SSD, E1, has 500 IOPS and 100 MB/s)"
+    - "https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html read 2026-12-30 (gp3 has a baseline of 3,000 IOPS and 125 MiB/s at any size)"
+translate:
+  targets: [eks/standard]
+  args: [--mode, source-floor]
+  answers:
+    default-class: add-default
+    zone-redundancy/default: single-zone
+meaning: expected
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

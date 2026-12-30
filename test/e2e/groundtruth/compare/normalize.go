@@ -138,6 +138,10 @@ func Normalize(f Fact) (map[string]string, error) {
 		return normalizePlatform(f)
 	case "components":
 		return normalizeComponents(f)
+	case "storage-class":
+		return normalizeStorageClass(f)
+	case "disk-baseline":
+		return normalizeDiskBaseline(f)
 	}
 	return nil, fmt.Errorf("probe %q has no normalizer", f.Probe)
 }
@@ -890,6 +894,168 @@ func splitImage(image string) (repo, tag string) {
 		return ref[:colon], ref[colon+1:]
 	}
 	return ref, "none"
+}
+
+// storageClass is the part of a StorageClass the storage normalizers read
+type storageClass struct {
+	Metadata struct {
+		Name        string            `json:"name"`
+		Annotations map[string]string `json:"annotations"`
+	} `json:"metadata"`
+	Provisioner       string            `json:"provisioner"`
+	Parameters        map[string]string `json:"parameters"`
+	VolumeBindingMode string            `json:"volumeBindingMode"`
+}
+
+// claim is the part of a PersistentVolumeClaim the storage normalizers read
+type claim struct {
+	Spec struct {
+		StorageClassName *string `json:"storageClassName"`
+	} `json:"spec"`
+	Status struct {
+		Phase string `json:"phase"`
+	} `json:"status"`
+}
+
+// className takes a claim and the classes read with it, and gives back the class it names, a class the run applied as RunClass by its own name,
+// so a source and a target fact name a class alike, none when it names none
+func className(c claim, classes ...storageClass) string {
+	if c.Spec.StorageClassName == nil || *c.Spec.StorageClassName == "" {
+		return "none"
+	}
+	for _, sc := range classes {
+		if n := sc.Metadata.Annotations[ClassNameKey]; sc.Metadata.Name == *c.Spec.StorageClassName && n != "" {
+			return n
+		}
+	}
+	return *c.Spec.StorageClassName
+}
+
+// normalizeStorageClass takes a fact about a claim and the cluster's classes and gives back the class the claim names and its fields,
+// the classes the cluster marks default, and the class a claim naming none is admitted with
+func normalizeStorageClass(f Fact) (map[string]string, error) {
+	var c, admitted claim
+	var classes struct {
+		Items []storageClass `json:"items"`
+	}
+	if err := decode(f, "claim", &c); err != nil {
+		return nil, err
+	}
+	if err := decode(f, "storageclasses", &classes); err != nil {
+		return nil, err
+	}
+	if err := decode(f, "admitted", &admitted); err != nil {
+		return nil, err
+	}
+	out := map[string]string{"claim_class": className(c, classes.Items...), "claim_phase": c.Status.Phase, "class_exists": "false",
+		"provisioner": "none", "parameters": "none", "disk_type": "none", "binding_mode": "none", "default_classes": "none", "admitted_class": "none"}
+	if out["claim_phase"] == "" {
+		return nil, errors.New("the claim has no phase")
+	}
+	var defaults []string
+	for _, sc := range classes.Items {
+		for _, k := range defaultClassKeys {
+			if sc.Metadata.Annotations[k] == "true" {
+				defaults = append(defaults, sc.Metadata.Name)
+				break
+			}
+		}
+		if c.Spec.StorageClassName == nil || sc.Metadata.Name != *c.Spec.StorageClassName {
+			continue
+		}
+		p, err := json.Marshal(sc.Parameters)
+		if err != nil {
+			return nil, err
+		}
+		out["class_exists"], out["provisioner"], out["parameters"], out["binding_mode"] = "true", sc.Provisioner, string(p), sc.VolumeBindingMode
+		if sc.Parameters == nil {
+			out["parameters"] = "{}"
+		}
+		// the disk type each disk driver reads, skuName on Azure Disk and type on EBS and the PD driver, matched without regard to case as the drivers do
+		for k, v := range sc.Parameters {
+			if lk := strings.ToLower(k); lk == "skuname" || lk == "type" {
+				out["disk_type"] = v
+			}
+		}
+	}
+	if len(defaults) > 0 {
+		slices.Sort(defaults)
+		out["default_classes"] = strings.Join(defaults, ",")
+	}
+	if admitted.Spec.StorageClassName != nil && *admitted.Spec.StorageClassName != "" {
+		out["admitted_class"] = *admitted.Spec.StorageClassName
+	}
+	return out, nil
+}
+
+// number takes a JSON value, a number or a string of one, as gcloud prints an int64, and gives it back as a string, none when its null or missing
+func number(b json.RawMessage) (string, error) {
+	if len(b) == 0 || string(b) == "null" {
+		return "none", nil
+	}
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		b = json.RawMessage(s)
+	}
+	var n json.Number
+	if err := json.Unmarshal(b, &n); err != nil {
+		return "", fmt.Errorf("%s isnt a number", b)
+	}
+	return n.String(), nil
+}
+
+// normalizeDiskBaseline takes a fact about a throwaway disk the claim's class would make and gives back the class, the disk's type,
+// and the IOPS and throughput, in MB/s, the cloud gave it, each as the cloud's API names it
+func normalizeDiskBaseline(f Fact) (map[string]string, error) {
+	var c claim
+	if err := decode(f, "claim", &c); err != nil {
+		return nil, err
+	}
+	var sc storageClass
+	if err := decode(f, "class", &sc); err != nil {
+		return nil, err
+	}
+	var d map[string]json.RawMessage
+	if err := decode(f, "disk", &d); err != nil {
+		return nil, err
+	}
+	var typ string
+	var iops, mbps json.RawMessage
+	switch f.Cloud {
+	case "aws":
+		if err := json.Unmarshal(d["VolumeType"], &typ); err != nil {
+			return nil, fmt.Errorf("VolumeType: %w", err)
+		}
+		iops, mbps = d["Iops"], d["Throughput"]
+	case "azure":
+		var sku struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(d["sku"], &sku); err != nil {
+			return nil, fmt.Errorf("sku: %w", err)
+		}
+		typ, iops, mbps = sku.Name, d["diskIopsReadWrite"], d["diskMBpsReadWrite"]
+	case "gcp":
+		if err := json.Unmarshal(d["type"], &typ); err != nil {
+			return nil, fmt.Errorf("type: %w", err)
+		}
+		typ = typ[strings.LastIndex(typ, "/")+1:]
+		iops, mbps = d["provisionedIops"], d["provisionedThroughput"]
+	default:
+		return nil, fmt.Errorf("cloud %q", f.Cloud)
+	}
+	if typ == "" {
+		return nil, errors.New("the disk has no type")
+	}
+	out := map[string]string{"claim_class": className(c, sc), "disk_type": typ}
+	var err error
+	if out["iops"], err = number(iops); err != nil {
+		return nil, fmt.Errorf("iops: %w", err)
+	}
+	if out["throughput"], err = number(mbps); err != nil {
+		return nil, fmt.Errorf("throughput: %w", err)
+	}
+	return out, nil
 }
 
 // Copyright The SetDrift Authors

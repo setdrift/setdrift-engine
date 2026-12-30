@@ -169,6 +169,23 @@ reads:
   - aks/variants/azure-cni
   - aks/variants/kubenet
   - gke/translate/loadBalancer/older/cloud.google.com/load-balancer-type
+  storage/aks-default-baseline-to-eks:
+  - aks/translate/builtinClasses/default
+  - aks/translate/defaultClass/marked
+  - aks/translate/storage/general-ssd
+  - decision/default-class
+  - decision/zone-redundancy
+  - eks/translate/defaultClass/performance/baseIOPS
+  - eks/translate/defaultClass/performance/baseThroughput
+  storage/aks-default-class-to-eks:
+  - aks/translate/builtinClasses/default
+  - aks/translate/defaultClass/marked
+  - aks/translate/storage/general-ssd
+  - decision/default-class
+  - decision/zone-redundancy
+  storage/aks-premium-v2-claim:
+  - aks/translate/builtinClasses/managed-csi-premium-v2
+  - aks/translate/storage/general-ssd
 
 # Copyright The SetDrift Authors
 # SPDX-License-Identifier: Apache-2.0

@@ -90,13 +90,11 @@ pending:
   - {name: "aks/readConfigMaps/coredns-custom", phase: "8"}
   - {name: "aks/translate/builtinClasses/azurefile-csi", phase: "2"}
   - {name: "aks/translate/builtinClasses/azurefile-csi-premium", phase: "2"}
-  - {name: "aks/translate/builtinClasses/default", phase: "2"}
   - {name: "aks/translate/builtinClasses/managed-csi", phase: "2"}
   - {name: "aks/translate/builtinClasses/managed-csi-premium", phase: "2"}
   - {name: "aks/translate/createCommand", phase: "8"}
   - {name: "aks/translate/defaultClass/class/parameters", phase: "2"}
   - {name: "aks/translate/defaultClass/class/provisioner", phase: "2"}
-  - {name: "aks/translate/defaultClass/marked", phase: "2"}
   - {name: "aks/translate/defaultClass/tier", phase: "2"}
   - {name: "aks/translate/defaultDeny/0", phase: "8"}
   - {name: "aks/translate/diskCache", phase: "2"}
@@ -140,7 +138,6 @@ pending:
   - {name: "aks/translate/oidcIssuerCommand", phase: "3"}
   - {name: "aks/translate/snapshotDriver", phase: "2"}
   - {name: "aks/translate/storage/extreme", phase: "2"}
-  - {name: "aks/translate/storage/general-ssd", phase: "2"}
   - {name: "aks/translate/storage/hdd", phase: "2"}
   - {name: "aks/translate/storage/premium-ssd", phase: "2"}
   - {name: "aks/translate/storage/shared-file", phase: "2"}
@@ -234,7 +231,6 @@ pending:
   - {name: "decision/storage-floor", phase: "2"}
   - {name: "decision/storage-per-gib", phase: "2"}
   - {name: "decision/storage-zones", phase: "2"}
-  - {name: "decision/zone-redundancy", phase: "2"}
   - {name: "eks/cloudResources/AWS Controllers for Kubernetes (ACK)", phase: "8"}
   - {name: "eks/cloudResources/Crossplane's AWS provider", phase: "8"}
   - {name: "eks/markers/apiGroupSuffixes", phase: "1"}
@@ -1582,16 +1578,18 @@ pending:
   - {name: "gke/translate/loadBalancer/externalValues", phase: "1"}
   - {name: "handler/networking.k8s.io/IngressClass", phase: "4"}
   - {name: "keys/aks/annotation/service.beta.kubernetes.io/port_", phase: "1"}
-# the storage families PR #521 adds, built-in and default classes, the default classes' performance and the disk type decision, phase 2 like the rest of storage, whose cases have no runner yet, they wait on the owner's OK
-  - {name: "aks/translate/builtinClasses/managed-csi-premium-v2", phase: "2"}
+# the storage families PR #521 adds, phase 2 like the rest of storage, which the storage cases of 2026-12-30 dont read, each with why
+# no translation of a case reads AKS's default class's performance, a source-floor floor from AKS is AKS's target class, never its default class
   - {name: "aks/translate/defaultClass/performance/baseIOPS", phase: "2"}
   - {name: "aks/translate/defaultClass/performance/baseThroughput", phase: "2"}
+# that AKS counts MB/s in powers of ten is a fact of the docs, a disk's answer names no unit, so no probe can read it
   - {name: "aks/translate/defaultClass/performance/throughputDecimal", phase: "2"}
+# asked only for a StorageClass in the export, and run.sh exports the case's namespace, which holds no cluster-scoped class
   - {name: "decision/builtin-class", phase: "2"}
-  - {name: "decision/default-class", phase: "2"}
+# attaches on qualifying nodes, a Premium SSD v2 or Hyperdisk disk that a Pod mounts needs a node of the right zone or machine series,
+# which bills dollars an hour per node, and the cases mount nothing, so it waits for the owner's OK on that cost
   - {name: "decision/storage-tier", phase: "2"}
-  - {name: "eks/translate/defaultClass/performance/baseIOPS", phase: "2"}
-  - {name: "eks/translate/defaultClass/performance/baseThroughput", phase: "2"}
+# pd-balanced, GKE's default class's disk, takes its IOPS and throughput from the VM it attaches to, a disk that isnt attached shows none
   - {name: "gke/translate/defaultClass/performance/baseIOPS", phase: "2"}
   - {name: "gke/translate/defaultClass/performance/baseThroughput", phase: "2"}
 

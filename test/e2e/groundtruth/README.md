@@ -20,6 +20,10 @@ A probe that can't read the cluster or the cloud fails the case and names what i
 
 A source manifest may hold only kinds the suite knows are namespaced, and names no namespace. A translated overlay is refused if it holds anything outside the case's namespace. An Ingress with `tls`, a pre-shared certificate or a managed certificate is refused too, since the sweep doesn't list SSL certificates, and a pre-shared one is the user's.
 
+A claim may be applied, but never mounted. A Pod, Deployment, DaemonSet or Job that mounts a claim is refused, so no claim makes a disk. Before any apply, a server-side dry-run gives each claim the class the cluster would, and the apply is refused when that class binds at once. A translated StorageClass is the one cluster-scoped kind an overlay may hold. It's applied as `<case namespace>-<name>`, never marked default, and must wait for a consumer. The case's cleanup deletes it by its `setdrift.io/e2e-namespace` label.
+
+The `storage-class` probe reads a claim and the cluster's classes with `kubectl get`, and dry-runs a claim naming no class to see what the DefaultStorageClass admission gives it. A class's server-side dry-run checks its schema only, never its parameters, so the `disk-baseline` probe checks those. It makes one disk of the claim's class at the claim's size and reads the IOPS and throughput the cloud gave it. It never attaches that disk and deletes it at once. It says what it makes and its estimated cost, under a cent, before it makes it, and it makes one disk per case at most. The disk goes in `setdrift-e2e-testing-rg` on Azure, tagged `setdrift.io-e2e-run`, and only `guard_gt_disk_delete` deletes it. On AWS it goes in the fixture's region, tagged `setdrift.io/e2e-namespace`, and on GCP in the fixture's zone, described with that key. Each delete refuses a disk that isn't the run's or that's attached, and the sweep finds a disk a failed delete left by the same tag.
+
 ## Commands
 
 | Command | What it does | Cost |

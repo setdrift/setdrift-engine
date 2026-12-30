@@ -123,9 +123,6 @@ func TestStorageLows(t *testing.T) {
 	}
 }
 
-// Copyright The SetDrift Authors
-// SPDX-License-Identifier: Apache-2.0
-
 // check that a class written as a tier whose disks need something of the node some clusters don't have says so, on every path that writes one, like Premium SSD v2's zonal nodes
 func TestAttachNote(t *testing.T) {
 	const zonal = "attach only to nodes in a zone"
@@ -160,3 +157,6 @@ func TestSizeFitSmallHyperdisk(t *testing.T) {
 		t.Errorf("no IOPS: %q", n)
 	}
 }
+
+// Copyright The SetDrift Authors
+// SPDX-License-Identifier: Apache-2.0

@@ -1,0 +1,37 @@
+# a claim naming no class on AKS, which the cluster's default class serves, moved to EKS, which has no default class for it, with add-default
+# both sides read the classes with kubectl get and the class a classless claim is admitted with by a server-side dry-run, nothing makes a disk
+id: storage/aks-default-class-to-eks
+phase: "2"
+covers:
+  - decision/default-class
+  - decision/zone-redundancy
+  - aks/translate/builtinClasses/default
+  - aks/translate/defaultClass/marked
+  - aks/translate/storage/general-ssd
+source: {cloud: azure, manifest: source.yaml, object: persistentvolumeclaim/shop-data}
+probe: storage-class
+reads:
+  source:
+    - "the claim and the cluster's StorageClasses, kubectl get pvc and kubectl get storageclass (the class admission gave it, its fields, and the classes marked default)"
+    - "a claim naming no class as a server-side dry-run gives it back, kubectl create --dry-run=server (the class the DefaultStorageClass admission names), nothing is stored"
+  target:
+    - "the same reads on the target, the translated claim and the class add-default wrote, which waits for a Pod, so no disk is made"
+expect:
+  # the fixture spans zones 1 to 3 on 1.37, so the default class is ZRS
+  source: {claim_class: default, claim_phase: Pending, class_exists: "true", provisioner: disk.csi.azure.com, disk_type: StandardSSD_ZRS, binding_mode: WaitForFirstConsumer, default_classes: default, admitted_class: default}
+  target: {claim_class: general-ssd, claim_phase: Pending, class_exists: "true", provisioner: ebs.csi.aws.com, disk_type: gp3, binding_mode: WaitForFirstConsumer}
+  evidence:
+    - "https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/ read 2026-12-30 (DefaultStorageClass gives a claim naming no class the default class)"
+    - "https://learn.microsoft.com/en-us/azure/aks/concepts-storage read 2026-12-30 (the default class is the same as managed-csi, ZRS on clusters in zones from 1.29)"
+    - "https://learn.microsoft.com/en-us/azure/aks/create-volume-azure-disk read 2026-12-30 (the default classes bind on WaitForFirstConsumer)"
+translate:
+  targets: [eks/standard]
+  args: [--mode, match]
+  # the case answers what translate asks, so no default decides for it
+  answers:
+    default-class: add-default
+    zone-redundancy/default: single-zone
+meaning: expected
+
+# Copyright The SetDrift Authors
+# SPDX-License-Identifier: Apache-2.0

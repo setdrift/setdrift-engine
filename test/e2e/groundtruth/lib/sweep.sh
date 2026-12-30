@@ -22,7 +22,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../azure-guard.sh"
 gt_sweep_kinds_gcp="service-attachments forwarding-rules target-http-proxies target-https-proxies url-maps target-pools backend-services network-endpoint-groups health-checks firewall-rules addresses disks snapshots"
 
 # gt_sweep_tags_aws are the AWS tag keys the sweep lists by, each one gt sweep-select reads
-gt_sweep_tags_aws="service.k8s.aws/stack ingress.k8s.aws/stack kubernetes.io/service-name kubernetes.io/created-for/pvc/namespace kubernetes.io/created-for/volumesnapshot/namespace"
+gt_sweep_tags_aws="service.k8s.aws/stack ingress.k8s.aws/stack kubernetes.io/service-name kubernetes.io/created-for/pvc/namespace kubernetes.io/created-for/volumesnapshot/namespace setdrift.io/e2e-namespace"
 
 # gt_az_inventory prints the inventory of the fixture's node resource group, see azure_inventory in azure-guard.sh, failing when any of it cant be read
 gt_az_inventory() {
@@ -209,8 +209,25 @@ gt_sweep_delete() {
 gt_sweep() {
   local rc=0
   gt_sweep_cloud "$1" || rc=1
-  if [[ $1 == azure ]] && guard_gt_locked 2>/dev/null; then gt_az_verify || rc=1; fi
+  # the throwaway disks in setdrift-e2e-testing-rg go only while the run holds the fixture's lock too, as every Azure delete of the run does
+  if [[ $1 == azure ]] && guard_gt_locked 2>/dev/null; then
+    gt_sweep_azure_disks || rc=1
+    gt_az_verify || rc=1
+  fi
   return "$rc"
+}
+
+# gt_sweep_azure_disks deletes every disk in setdrift-e2e-testing-rg tagged for the run, the throwaway disks the disk-baseline probe makes there,
+# each through guard_gt_disk_delete, which reads it again and refuses one that isnt the run's, it fails when a disk is left
+gt_sweep_azure_disks() {
+  local out name fails=0
+  out=$(gt_az disk list -g "$e2e_group" --query "[?tags.\"setdrift.io-e2e-run\" == '$gt_run'].name") ||
+    { say "FAILED: couldnt list the disks of $e2e_group, so the sweep cant say its clean"; return 1; }
+  for name in $(jq -r '.[]' <<<"$out"); do
+    say "deleting the throwaway disk $name in $e2e_group"
+    guard_gt_disk_delete "$name" || { say "STOP: the guard refused the disk $name, see $gt_work/azure-guard.log, the owner deletes it"; fails=$((fails + 1)); }
+  done
+  ((fails == 0))
 }
 
 # gt_sweep_cloud takes a cloud and deletes what the run left on it, see gt_sweep

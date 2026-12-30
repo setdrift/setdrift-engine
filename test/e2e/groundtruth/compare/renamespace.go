@@ -4,6 +4,7 @@ package compare
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -15,10 +16,11 @@ const RunLabel = "setdrift.io/e2e-run"
 
 // NamespacedKinds are the kinds a case may apply, each namespaced, so deleting the run's namespaces deletes everything a run made
 // a kind not listed is refused, a cluster-scoped object would outlive the run and could change what the fixture runs
-// a claim, or a StatefulSet with its claim templates, isnt listed, its volume outlives the namespace on a Retain class,
-// and gt has no fx_* volume record or sweep yet to delete it
+// a claim is listed, but only one nothing mounts, see checkUnmounted, so its class never makes a disk, which waits for a Pod, and run.sh refuses a claim whose class binds at once,
+// a StatefulSet isnt listed, its claim templates are mounted
 var NamespacedKinds = map[string]bool{
-	"Service": true, "Ingress": true, "ConfigMap": true, "Deployment": true, "Pod": true, "ServiceAccount": true,
+	"PersistentVolumeClaim": true,
+	"Service":               true, "Ingress": true, "ConfigMap": true, "Deployment": true, "Pod": true, "ServiceAccount": true,
 	"BackendConfig": true, "FrontendConfig": true, "ServiceAttachment": true, "ServiceNetworkEndpointGroup": true,
 	"TargetGroupBinding": true, "NetworkPolicy": true, "HorizontalPodAutoscaler": true,
 	"PodDisruptionBudget": true, "DaemonSet": true, "Job": true, "Role": true, "RoleBinding": true,
@@ -47,6 +49,43 @@ func checkSweepable(o map[string]any) error {
 	return nil
 }
 
+// podKinds are the kinds holding a Pod spec, where at spec or spec.template.spec
+var podKinds = map[string]bool{"Pod": true, "Deployment": true, "DaemonSet": true, "Job": true}
+
+// checkUnmounted takes an object and refuses a Pod spec mounting a claim, a mounted claim's class makes a disk the sweep would have to find
+func checkUnmounted(o map[string]any) error {
+	kind, _ := o["kind"].(string)
+	if !podKinds[kind] {
+		return nil
+	}
+	spec, _ := o["spec"].(map[string]any)
+	if kind != "Pod" {
+		tpl, _ := spec["template"].(map[string]any)
+		spec, _ = tpl["spec"].(map[string]any)
+	}
+	vols, _ := spec["volumes"].([]any)
+	for _, v := range vols {
+		if m, _ := v.(map[string]any); m["persistentVolumeClaim"] != nil || m["ephemeral"] != nil {
+			md, _ := o["metadata"].(map[string]any)
+			return fmt.Errorf("%s %v mounts a claim, whose class would make a disk, a case's claims are never mounted", kind, md["name"])
+		}
+	}
+	return nil
+}
+
+// RunClass takes the case's namespace for a run and a translated StorageClass's name, and gives back the name the class is applied as,
+// the namespace and its own name, so it never meets a class of the cluster, of another case or of another run
+func RunClass(ns, name string) string { return ns + "-" + name }
+
+// ClassNameKey is the annotation a class applied as RunClass keeps its own name under, which the storage normalizers read back
+const ClassNameKey = "setdrift.io/e2e-class"
+
+// NamespaceLabel is the label a class applied as RunClass carries, the case's namespace, which the case's cleanup deletes its classes by
+const NamespaceLabel = "setdrift.io/e2e-namespace"
+
+// defaultClassKeys are the annotations that mark a StorageClass the default, https://kubernetes.io/docs/tasks/administer-cluster/change-default-storage-class/ read 2026-12-30
+var defaultClassKeys = []string{"storageclass.kubernetes.io/is-default-class", "storageclass.beta.kubernetes.io/is-default-class"}
+
 // CheckSourceManifest takes a case's source manifest and refuses any object of a kind not known to be namespaced, or one that names a namespace
 // the runner puts every object in the case's own namespace, a namespace in the manifest would put it somewhere else
 func CheckSourceManifest(stream []byte) error {
@@ -71,6 +110,9 @@ func CheckSourceManifest(stream []byte) error {
 		if err := checkSweepable(o); err != nil {
 			return err
 		}
+		if err := checkUnmounted(o); err != nil {
+			return err
+		}
 	}
 	if n == 0 {
 		return fmt.Errorf("holds no object")
@@ -81,6 +123,8 @@ func CheckSourceManifest(stream []byte) error {
 // Renamespace takes a multi-document YAML stream, the source namespace, the run's namespace for it and the run's id
 // it moves every object of the source namespace into the run's, drops Namespace objects, which the runner makes itself with the run's label, and labels every object with the run
 // an object of another namespace, with no namespace, or of a kind not known to be namespaced is refused, since an overlay of a case should only hold the case's namespace
+// a StorageClass is the one cluster-scoped kind it takes, applied as RunClass, never marked default, so the cluster's own classes and its default stay as they were,
+// and the overlay's claims follow it: a claim naming it names the run's class, and a claim naming none names the class the overlay marked default, which would have served it
 func Renamespace(stream []byte, from, to, run string) ([]byte, error) {
 	if err := CheckRunID(run); err != nil {
 		return nil, err
@@ -88,43 +132,100 @@ func Renamespace(stream []byte, from, to, run string) ([]byte, error) {
 	if !strings.HasPrefix(to, Prefix(run)) {
 		return nil, fmt.Errorf("namespace %s isnt the run's, it must start %s", to, Prefix(run))
 	}
-	var out bytes.Buffer
+	var objs []map[string]any
 	for _, doc := range splitDocs(stream) {
 		var o map[string]any
 		if err := yaml.Unmarshal(doc, &o); err != nil {
 			return nil, err
 		}
-		if len(o) == 0 {
+		if len(o) == 0 || o["kind"] == "Namespace" {
 			continue
 		}
-		if o["kind"] == "Namespace" {
+		objs = append(objs, o)
+	}
+	// the overlay's classes first, renamed for the run, so its claims can follow them
+	classes := map[string]string{}
+	marked := ""
+	for _, o := range objs {
+		if o["kind"] != "StorageClass" {
 			continue
 		}
-		if kind, _ := o["kind"].(string); !NamespacedKinds[kind] {
+		md := meta(o)
+		name, _ := md["name"].(string)
+		if name == "" {
+			return nil, errors.New("a StorageClass of the overlay has no name")
+		}
+		if _, ok := md["namespace"]; ok {
+			return nil, fmt.Errorf("StorageClass %s names a namespace, which a cluster-scoped class has none of", name)
+		}
+		// a class that binds at once would make its claims' disks, a case's claims have no Pod, so only one that waits for a consumer makes none
+		if o["volumeBindingMode"] != "WaitForFirstConsumer" {
+			return nil, fmt.Errorf("StorageClass %s binds %v, not WaitForFirstConsumer, so its claims would make disks, which no case does", name, orImmediate(o["volumeBindingMode"]))
+		}
+		classes[name] = RunClass(to, name)
+		md["name"] = classes[name]
+		ann, _ := md["annotations"].(map[string]any)
+		if ann == nil {
+			ann = map[string]any{}
+			md["annotations"] = ann
+		}
+		ann[ClassNameKey] = name
+		for _, k := range defaultClassKeys {
+			if ann[k] == "true" {
+				if marked != "" && marked != classes[name] {
+					return nil, fmt.Errorf("the overlay marks two classes default, %s and %s", marked, classes[name])
+				}
+				marked = classes[name]
+			}
+			delete(ann, k)
+		}
+	}
+	var out bytes.Buffer
+	for _, o := range objs {
+		kind, _ := o["kind"].(string)
+		if kind != "StorageClass" && !NamespacedKinds[kind] {
 			return nil, fmt.Errorf("%s isnt a kind the suite knows is namespaced, so the overlay could change the cluster outside the run", kind)
 		}
 		if err := checkSweepable(o); err != nil {
 			return nil, err
 		}
-		md, _ := o["metadata"].(map[string]any)
-		if md == nil {
-			md = map[string]any{}
-			o["metadata"] = md
+		if err := checkUnmounted(o); err != nil {
+			return nil, err
 		}
-		switch ns, _ := md["namespace"].(string); ns {
-		case from:
-			md["namespace"] = to
-		case "":
-			// an object with no namespace is cluster-scoped, or namespaced and left to the default, either way it isnt the run's to apply
-			return nil, fmt.Errorf("%s %v has no namespace, a translated overlay of a case may only hold objects of the case's namespace", o["kind"], md["name"])
-		default:
-			return nil, fmt.Errorf("%s %v is in namespace %s, not the case's %s", o["kind"], md["name"], ns, from)
+		md := meta(o)
+		if kind != "StorageClass" {
+			switch ns, _ := md["namespace"].(string); ns {
+			case from:
+				md["namespace"] = to
+			case "":
+				// an object with no namespace is cluster-scoped, or namespaced and left to the default, either way it isnt the run's to apply
+				return nil, fmt.Errorf("%s %v has no namespace, a translated overlay of a case may only hold objects of the case's namespace", o["kind"], md["name"])
+			default:
+				return nil, fmt.Errorf("%s %v is in namespace %s, not the case's %s", o["kind"], md["name"], ns, from)
+			}
+		}
+		if kind == "PersistentVolumeClaim" {
+			spec, _ := o["spec"].(map[string]any)
+			if spec == nil {
+				spec = map[string]any{}
+				o["spec"] = spec
+			}
+			switch cls, set := spec["storageClassName"].(string); {
+			case set && classes[cls] != "":
+				spec["storageClassName"] = classes[cls]
+			case spec["storageClassName"] == nil && marked != "":
+				// a claim naming no class is served by the default class, and the overlay's would be the newest default
+				spec["storageClassName"] = marked
+			}
 		}
 		labels, _ := md["labels"].(map[string]any)
 		if labels == nil {
 			labels = map[string]any{}
 		}
 		labels[RunLabel] = run
+		if kind == "StorageClass" {
+			labels[NamespaceLabel] = to
+		}
 		md["labels"] = labels
 		b, err := yaml.Marshal(o)
 		if err != nil {
@@ -136,6 +237,24 @@ func Renamespace(stream []byte, from, to, run string) ([]byte, error) {
 		out.Write(b)
 	}
 	return out.Bytes(), nil
+}
+
+// orImmediate gives back a class's binding mode, Immediate, the API server's default, when it sets none
+func orImmediate(v any) any {
+	if v == nil {
+		return "Immediate"
+	}
+	return v
+}
+
+// meta gives back an object's metadata, made when it has none
+func meta(o map[string]any) map[string]any {
+	md, _ := o["metadata"].(map[string]any)
+	if md == nil {
+		md = map[string]any{}
+		o["metadata"] = md
+	}
+	return md
 }
 
 // splitDocs takes a YAML stream and gives back its documents

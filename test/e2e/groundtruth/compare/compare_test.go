@@ -1000,7 +1000,7 @@ func TestCheckSourceManifest(t *testing.T) {
 		"a namespace":           "kind: Service\nmetadata:\n  name: shop\n  namespace: default\n",
 		"a cluster-scoped kind": "kind: StorageClass\nmetadata:\n  name: shop\n",
 		"a Namespace":           "kind: Namespace\nmetadata:\n  name: shop\n",
-		"a claim":               "kind: PersistentVolumeClaim\nmetadata:\n  name: shop\n",
+		"a mounted claim":       "kind: Pod\nmetadata:\n  name: shop\nspec:\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: shop\n",
 		"a StatefulSet":         "kind: StatefulSet\nmetadata:\n  name: shop\n",
 		"nothing":               "# only a comment\n",
 		"an Ingress with tls":   "kind: Ingress\nmetadata:\n  name: shop\nspec:\n  tls:\n  - secretName: shop\n",

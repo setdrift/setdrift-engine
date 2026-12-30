@@ -26,6 +26,7 @@
 # it also holds guard_gt_delete, the only way the ground-truth sweep, test/e2e/groundtruth/lib/sweep.sh, deletes on Azure
 # that run works on the standing cluster setdrift-fixture, so guard_gt_delete reaches only into the node resource group the cluster names,
 # never the cluster, its own group or any other group, see the comment above guard_gt_delete
+# and guard_gt_disk_delete, the only way a throwaway disk the ground-truth disk-baseline probe made in setdrift-e2e-testing-rg goes, see the comment above it
 
 # the one group the Azure e2e works in
 e2e_group=setdrift-e2e-testing-rg
@@ -761,6 +762,45 @@ guard_gt_resource() {
   say "deleting $kind $id"
   az resource delete --subscription "$sub" --ids "$id" --output none || { guard_gt_refuse "deleting $id failed"; return 1; }
   guard_gt_log DELETED "$kind $id"
+}
+
+# guard_gt_disk_delete takes the name of a disk the ground-truth disk-baseline probe made in setdrift-e2e-testing-rg, and deletes it
+# it reads the disk again first, and refuses one outside that group, not named for a namespace of the run, sd-gt-<run>-, not tagged setdrift.io-e2e-run
+# with the run's id, or attached to anything, so a disk the probe didnt make for this run is never deleted, one already gone is fine
+guard_gt_disk_delete() {
+  local name=$1 out err id
+  if [[ -z ${gt_run:-} || $name != "sd-gt-$gt_run-"?* || $name == *[!a-z0-9-]* ]]; then
+    guard_gt_refuse "the disk ${name:-<none>} isnt named for a namespace of run ${gt_run:-<none>}"
+    return 1
+  fi
+  err=$(mktemp)
+  if ! out=$(az disk show --subscription "$gt_az_sub" -g "$e2e_group" -n "$name" -o json 2>"$err"); then
+    if guard_gt_gone "$err"; then
+      rm -f "$err"
+      guard_gt_log GONE "disk $name"
+      return 0
+    fi
+    rm -f "$err"
+    guard_gt_refuse "could not read the disk $name in $e2e_group"
+    return 1
+  fi
+  rm -f "$err"
+  id=$(jq -r '.id // ""' <<<"$out")
+  # the whole id is compared, so a disk of another group, or of a group whose name starts the same, is refused
+  if [[ ! $(lower "$id") =~ ^/subscriptions/[0-9a-f-]+/resourcegroups/$(lower "$e2e_group")/providers/microsoft\.compute/disks/$name$ ]]; then
+    guard_gt_refuse "the disk $name answered as ${id:-no id}, not a disk of $e2e_group"
+    return 1
+  fi
+  if [[ $(jq -r '(.tags // {})["setdrift.io-e2e-run"] // ""' <<<"$out") != "$gt_run" ]]; then
+    guard_gt_refuse "the disk $id isnt tagged setdrift.io-e2e-run=$gt_run, so it cant be shown to be the run's"
+    return 1
+  fi
+  if [[ -n $(jq -r '.managedBy // ""' <<<"$out") || $(jq -r '.diskState // ""' <<<"$out") != Unattached ]]; then
+    guard_gt_refuse "the disk $id is attached or in use, $(jq -r '.diskState // "of no state"' <<<"$out"), the probe never attaches one"
+    return 1
+  fi
+  az disk delete --subscription "$gt_az_sub" --ids "$id" --yes --output none || { guard_gt_refuse "deleting $id failed"; return 1; }
+  guard_gt_log DELETED "disk $id"
 }
 
 # guard_gt_lb_part takes a kind, lb-rule, lb-probe or lb-frontend, the id the sweep gives it, <load balancer id>|<rule, probe or frontend-ip>|<name>,

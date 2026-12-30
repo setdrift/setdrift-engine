@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # holds the read-only Azure probes of the ground-truth suite, each prints the cloud's answers as one JSON object, which gt normalizes
-# every call is a list or show, in the fixture's node resource group or of the fixture itself, nothing here writes to Azure
+# every call is a list or show, in the fixture's node resource group or of the fixture itself, but for probe_disk_baseline,
+# which makes one throwaway disk in setdrift-e2e-testing-rg and deletes it at once through guard_gt_disk_delete in azure-guard.sh
 # a probe fails while what it reads isnt built yet, gt_probe in kube.sh calls it again until its deadline
 #
 # the fixture is setdrift-fixture in setdrift-fixtures-rg, its subscription named by FIXTURE_AZURE_SUBSCRIPTION as fixture-lib.sh reads it
@@ -60,6 +61,37 @@ probe_cluster_platform() {
   local c
   c=$(gt_read "the AKS cluster" gt_az aks show -g "$gt_az_rg" -n "${GT_AZURE_PROBE_CLUSTER:-$gt_az_cluster}") || return 1
   jq -c '{cluster: .}' <<<"$c"
+}
+
+# azure-guard.sh sits two folders up, its guard_gt_disk_delete is the only way a disk the probe made goes, run.sh sources it already through sweep.sh
+if ! declare -F guard_gt_disk_delete >/dev/null; then
+  # shellcheck source-path=SCRIPTDIR source=../../azure-guard.sh
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../azure-guard.sh"
+fi
+
+# probe_disk_baseline takes a kubeconfig, namespace and a claim, and makes the disk the claim's class would, at the claim's size, never attached,
+# reads the IOPS and throughput Azure gave it, and deletes it at once, it prints the claim, its class and the disk as Azure showed it
+# the disk sits in setdrift-e2e-testing-rg, named for the case's namespace and tagged for the run, so the sweep finds one a failed delete left,
+# in the cluster's region, and in zone 1 for the SKUs that take a zone only, a class that sets no skuName gets the driver's StandardSSD_LRS
+probe_disk_baseline() {
+  local kubeconfig=$1 ns=$2 object=$3 cc sku gib loc disk rc=0 zone=() perf=()
+  cc=$(gt_claim_class "$kubeconfig" "$ns" "$object") || return 1
+  [[ $(jq -r '.class.provisioner // ""' <<<"$cc") == disk.csi.azure.com ]] || { say "couldnt make a disk for $object, its class isnt an Azure Disk class: $(jq -c .class <<<"$cc")"; return 1; }
+  sku=$(gt_class_param "$cc" skuName StandardSSD_LRS) gib=$(jq -r .gib <<<"$cc")
+  [[ $sku =~ ^[A-Za-z0-9_]+$ ]] || { say "couldnt make a disk of skuName $sku"; return 1; }
+  case $sku in PremiumV2_LRS | UltraSSD_LRS) zone=(--zone 1) ;; esac
+  local v
+  v=$(gt_class_param "$cc" DiskIOPSReadWrite "") && [[ -n $v ]] && perf+=(--disk-iops-read-write "$v")
+  v=$(gt_class_param "$cc" DiskMBpsReadWrite "") && [[ -n $v ]] && perf+=(--disk-mbps-read-write "$v")
+  loc=$(gt_read "the region of $gt_az_cluster" gt_az aks show -g "$gt_az_rg" -n "${GT_AZURE_PROBE_CLUSTER:-$gt_az_cluster}" --query location) || return 1
+  loc=$(jq -r . <<<"$loc")
+  gt_disk_once "$gib" "$sku" "$ns" "named for it in $e2e_group" || return 1
+  gt_az disk create -g "$e2e_group" -n "$ns" -l "$loc" --size-gb "$gib" --sku "$sku" ${zone[@]+"${zone[@]}"} ${perf[@]+"${perf[@]}"} \
+    --tags "setdrift.io-e2e-run=$gt_run" >/dev/null || { say "couldnt make the disk $ns in $e2e_group"; guard_gt_disk_delete "$ns" || true; return 1; }
+  disk=$(gt_read "the disk $ns" gt_az disk show -g "$e2e_group" -n "$ns") || rc=1
+  guard_gt_disk_delete "$ns" || { say "couldnt delete the disk $ns, the sweep tries again"; rc=1; }
+  ((rc == 0)) || return 1
+  jq -c --argjson d "$disk" '{claim: .claim, class: .class, disk: $d}' <<<"$cc" || { say "couldnt read the disk $ns"; return 1; }
 }
 
 # gt_azure_caps prints the fixture's capabilities as a JSON list, none of the cases on Azure need one yet

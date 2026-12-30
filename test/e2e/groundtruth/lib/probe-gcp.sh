@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # holds the read-only GCP probes of the ground-truth suite, each prints the cloud's answers as one JSON object, which gt normalizes
-# every call is a list or describe in the fixture's project, nothing here writes to GCP
+# every call is a list or describe in the fixture's project, but for probe_disk_baseline, which makes one throwaway disk and deletes it at once
 # a probe fails while what it reads isnt built yet, gt_probe in kube.sh calls it again until its deadline
 #
 # the fixture is sd-gcp-fixture-gke in us-central1-a, the project comes only from FIXTURE_GCP_PROJECT, as fixture-lib.sh reads it
@@ -76,6 +76,42 @@ gt_gcp_vcpus() {
       elif test("^(f1-micro|g1-small)$") then 1
       elif test("-(standard|highmem|highcpu|megamem|ultramem)-[0-9]+(-lssd)?$") then capture("-(?<n>[0-9]+)(-lssd)?$").n | tonumber
       else error("unknown machine type \(.)") end] | add // 0' <<<"$vms" || { say "couldnt read the vCPUs of the project's running VMs"; return 1; }
+}
+
+# probe_disk_baseline takes a kubeconfig, namespace and a claim, and makes the disk the claim's class would, at the claim's size, never attached,
+# reads the IOPS and throughput GCP gave it, and deletes it at once, it prints the claim, its class and the disk as GCP described it
+# only a Hyperdisk type has its own provisioned IOPS and throughput, a persistent disk's performance is the VM's, and dynamic picks its type by the node,
+# so a class of either is refused, the disk is in the fixture's zone, described with the case's namespace, which the sweep reads, see sweep.sh
+probe_disk_baseline() {
+  local kubeconfig=$1 ns=$2 object=$3 cc type gib disk rc=0 perf=() v
+  cc=$(gt_claim_class "$kubeconfig" "$ns" "$object") || return 1
+  [[ $(jq -r '.class.provisioner // ""' <<<"$cc") == pd.csi.storage.gke.io ]] || { say "couldnt make a disk for $object, its class isnt a persistent disk class: $(jq -c .class <<<"$cc")"; return 1; }
+  type=$(gt_class_param "$cc" type pd-standard) gib=$(jq -r .gib <<<"$cc")
+  [[ $type == hyperdisk-* && $type =~ ^[a-z-]+$ ]] || { say "couldnt read a baseline for type $type, only a Hyperdisk's IOPS and throughput are the disk's own"; return 1; }
+  v=$(gt_class_param "$cc" provisioned-iops-on-create "") && [[ -n $v ]] && perf+=(--provisioned-iops "$v")
+  v=$(gt_class_param "$cc" provisioned-throughput-on-create "") && [[ -n $v ]] && perf+=(--provisioned-throughput "${v%Mi}")
+  gt_disk_once "$gib" "$type" "$ns" "named for it in $gt_gcp_zone" || return 1
+  gt_gcloud compute disks create "$ns" --zone "$gt_gcp_zone" --type "$type" --size "${gib}GB" ${perf[@]+"${perf[@]}"} \
+    --description "{\"setdrift.io/e2e-namespace\":\"$ns\"}" >/dev/null || { say "couldnt make the disk $ns"; gt_gcp_disk_delete "$ns" || true; return 1; }
+  disk=$(gt_read "the disk $ns" gt_gcloud compute disks describe "$ns" --zone "$gt_gcp_zone") || rc=1
+  gt_gcp_disk_delete "$ns" || { say "couldnt delete the disk $ns, the sweep tries again"; rc=1; }
+  ((rc == 0)) || return 1
+  jq -c --argjson d "$disk" '{claim: .claim, class: .class, disk: $d}' <<<"$cc" || { say "couldnt read the disk $ns"; return 1; }
+}
+
+# gt_gcp_disk_delete takes a namespace of the run and deletes the disk the probe made for it, read again first,
+# refusing a namespace outside the run, a disk not described with it, and one a VM uses, a disk already gone is fine
+gt_gcp_disk_delete() {
+  local ns=$1 out
+  [[ -n ${gt_run:-} && $ns == "sd-gt-$gt_run-"?* ]] || { say "REFUSED: $ns isnt a namespace of run ${gt_run:-<none>}"; return 1; }
+  out=$(gt_read "the disks named $ns" gt_gcloud compute disks list --filter "name=$ns") || return 1
+  jq -e 'type == "array"' >/dev/null <<<"$out" || { say "couldnt read the disks named $ns"; return 1; }
+  [[ $(jq --arg n "$ns" '[.[] | select(.name == $n)] | length' <<<"$out") == 0 ]] && return 0
+  jq -e --arg n "$ns" '[.[] | select(.name == $n)][0] | ((.description // "") | fromjson? // {})["setdrift.io/e2e-namespace"] == $n' >/dev/null <<<"$out" ||
+    { say "REFUSED: the disk $ns isnt described with the run's namespace"; return 1; }
+  jq -e --arg n "$ns" '[.[] | select(.name == $n)][0] | (.users // []) | length == 0' >/dev/null <<<"$out" ||
+    { say "REFUSED: the disk $ns is used by a VM, the probe never attaches one"; return 1; }
+  gt_gcloud compute disks delete "$ns" --zone "$gt_gcp_zone" --quiet >/dev/null || { say "couldnt delete the disk $ns"; return 1; }
 }
 
 # gt_gcp_caps prints the fixture's capabilities as a JSON list, read-only
