@@ -661,6 +661,29 @@ expect "fixture.sh refuses a fixture run off the Studio before it takes the lock
 expect "fixture.sh aws --per-run points to cluster.sh" sh_eval 'out=$("$1" aws --per-run 2>&1 || true); grep -q "make e2e-populate" <<<"$out"' _ "$here/fixture.sh"
 expect "fixture.sh azure --per-run is aks.sh" grep -q 'azure) exec "$here/aks.sh"' "$here/fixture.sh"
 
+# the AWS SSO sign-in must outlast the run and its cleanup, else its deletes and the down would fail with the nodes billing
+# sso_cache takes the seconds until the token ends and whether it has a refresh token, and writes it into a fresh HOME's cache
+sso_cache() {
+  local h=$tmp/home-$RANDOM
+  mkdir -p "$h/.aws/sso/cache"
+  python3 -I -c 'import datetime,json,sys; t=datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(seconds=int(sys.argv[1])); d={"accessToken":"x","expiresAt":t.strftime("%Y-%m-%dT%H:%M:%SZ")}; d.update({"refreshToken":"r"} if sys.argv[2]=="1" else {}); json.dump(d,open(sys.argv[3],"w"))' "$1" "$2" "$h/.aws/sso/cache/shop.json"
+  echo "$h"
+}
+lasts() { (source "$here/fixture-aws.sh"; HOME=$1 fx_aws_login_lasts "$2"); }
+expect "an SSO sign-in ending in 10 minutes fails a 4-hour run before anything is made" sh_eval '! lasts "$(sso_cache 600 0)" 14400'
+expect "an SSO sign-in lasting 8 hours passes a 4-hour run" lasts "$(sso_cache 28800 0)" 14400
+expect "an SSO sign-in with a refresh token renews itself and passes" lasts "$(sso_cache 600 1)" 14400
+expect "a login that isn't SSO passes" sh_eval 'mkdir -p "$tmp/nosso" && lasts "$tmp/nosso" 14400'
+login_stops() {
+  (
+    source "$here/fixture-aws.sh"
+    retry() { echo 000000000000; }
+    HOME=$(sso_cache 600 0) fixture_login 2>"$tmp/login.err"
+  ) && return 1
+  grep -q "sign in again first" "$tmp/login.err"
+}
+expect "fixture_login on AWS stops a run whose sign-in ends before it could" login_stops
+
 [[ $fails == 0 ]] || { say "$fails cases failed"; exit 1; }
 say "all cases passed"
 e2e_done=1

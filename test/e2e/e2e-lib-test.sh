@@ -323,20 +323,20 @@ bound_cut() {
   local cli=$1 rc=0 start
   start=$(date +%s)
   (
-    e2e_bound_clis 2
+    E2E_KUBE_DEADLINE=2 e2e_bound_clis 2
     ln -sf "$scratch/bin/hungcloud" "$scratch/bin/$cli"
     PATH="$scratch/bin:$PATH" "$cli" list >/dev/null 2>&1
   ) || rc=$?
   rm -f "$scratch/bin/$cli"
   ((rc != 0 && $(date +%s) - start < 10))
 }
-for c in az aws gcloud eksctl; do expect "a hung $c call with no deadline of its own is cut by the one e2e_bound_clis set" bound_cut "$c"; done
+for c in az aws gcloud eksctl kubectl helm; do expect "a hung $c call with no deadline of its own is cut by the one e2e_bound_clis set" bound_cut "$c"; done
 # cluster.sh, the per-run EKS cluster, keeps its own aws, which runs under a deadline too
 cluster_aws_cut() {
   local rc=0 start
   start=$(date +%s)
   (
-    region=us-east-2
+    export region=us-east-2
     eval "$(grep '^aws()' "$here/cluster.sh")"
     ln -sf "$scratch/bin/hungcloud" "$scratch/bin/aws"
     PATH="$scratch/bin:$PATH" E2E_CLI_DEADLINE=2 aws cloudformation describe-stacks >/dev/null 2>&1
@@ -345,6 +345,17 @@ cluster_aws_cut() {
   ((rc != 0 && $(date +%s) - start < 10))
 }
 expect "a hung aws call of cluster.sh is cut by its deadline" cluster_aws_cut
+# the cleanup's teardown snapshot, a setdrift export, is cut by its deadline, so a hung export never holds the cleanup
+snapshot_cut() {
+  local rc=0 start
+  start=$(date +%s)
+  (
+    kubectl() { return 0; }
+    e2e_ctx=shop e2e_keep=$scratch/keep E2E_SETDRIFT_BIN=$scratch/bin/hungcloud E2E_SNAPSHOT_DEADLINE=2 e2e_snapshot 2>/dev/null
+  ) || rc=$?
+  ((rc == 0 && $(date +%s) - start < 10)) && grep -q "took over 2s" "$scratch/keep/teardown/export.log"
+}
+expect "a hung teardown snapshot is cut by its deadline, and the cleanup goes on" snapshot_cut
 # a call longer by design sets E2E_CLI_DEADLINE for itself and runs past the default
 printf '#!/usr/bin/env bash\nsleep 3\necho done\n' >"$scratch/bin/slowcloud"
 chmod +x "$scratch/bin/slowcloud"
@@ -359,6 +370,18 @@ long_call() {
   test "$out" = "done"
 }
 expect "a call that sets a longer deadline runs past the default" long_call
+# kubectl and helm get the longer of the cloud limit and E2E_KUBE_DEADLINE, so a helm --wait that fits in it isn't cut
+kube_floor() {
+  local out
+  out=$(
+    E2E_KUBE_DEADLINE=8 e2e_bound_clis 1
+    ln -sf "$scratch/bin/slowcloud" "$scratch/bin/helm"
+    PATH="$scratch/bin:$PATH" helm uninstall shop 2>/dev/null
+  )
+  rm -f "$scratch/bin/helm"
+  test "$out" = "done" && test "$(e2e_bound_clis 900; echo "$e2e_kube_limit")" = 900
+}
+expect "kubectl and helm get the longer of the two limits" kube_floor
 # a stand-in a test defined, or the region wrapper of cluster.sh, is never replaced
 keeps_function() { test "$(az() { echo stand-in; }; e2e_bound_clis 2; az)" = stand-in; }
 expect "e2e_bound_clis never replaces a function of the same name" keeps_function

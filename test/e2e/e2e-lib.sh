@@ -400,14 +400,21 @@ e2e_tools_ready() {
 }
 
 # e2e_bound_clis takes a limit in seconds and gives every az, aws, gcloud and eksctl call of the script from here on a deadline of it, see e2e_timed,
-# as a shell function of the same name, so no call is left out, a call longer by design sets E2E_CLI_DEADLINE for itself
+# and every kubectl and helm call one of at least E2E_KUBE_DEADLINE, 600 by default, which their own waits, like helm's --timeout 5m, fit in,
+# as shell functions of their names, so no call is left out, a call longer by design sets E2E_CLI_DEADLINE for itself
 # it never replaces a function of that name, like a test's stand-in or the region wrapper of cluster.sh
 e2e_bound_clis() {
   local c
   e2e_cli_limit=${1:-120}
+  e2e_kube_limit=${E2E_KUBE_DEADLINE:-600}
+  ((e2e_kube_limit >= e2e_cli_limit)) || e2e_kube_limit=$e2e_cli_limit
   for c in az aws gcloud eksctl; do
     [[ $(type -t "$c") == function ]] && continue
     eval "$c() { e2e_timed $c \"\$@\"; }"
+  done
+  for c in kubectl helm; do
+    [[ $(type -t "$c") == function ]] && continue
+    eval "$c() { E2E_CLI_DEADLINE=\${E2E_CLI_DEADLINE:-\$e2e_kube_limit} e2e_timed $c \"\$@\"; }"
   done
 }
 
@@ -682,8 +689,9 @@ e2e_snapshot() {
   # checking if the cluster answers, if not there is nothing to keep and the teardown goes on
   kubectl --context "$ctx" get --raw /readyz --request-timeout=10s >/dev/null 2>&1 || { say "the cluster doesnt answer, no teardown snapshot"; return 0; }
   say "teardown snapshot into $dir"
-  bin=$e2e_lib_dir/../../bin/setdrift
-  [[ -x $bin ]] && { "$bin" export --context "$ctx" -o "$dir/export" >"$dir/export.log" 2>&1 || true; }
+  bin=${E2E_SETDRIFT_BIN:-$e2e_lib_dir/../../bin/setdrift}
+  # with a deadline, E2E_SNAPSHOT_DEADLINE seconds, 900 by default, since it runs in the cleanup, which a hung export would hold
+  [[ -x $bin ]] && { E2E_CLI_DEADLINE=${E2E_SNAPSHOT_DEADLINE:-900} e2e_timed "$bin" export --context "$ctx" -o "$dir/export" >"$dir/export.log" 2>&1 || true; }
   kubectl --context "$ctx" --request-timeout=30s get nodes -o wide >"$dir/nodes.txt" 2>&1 || true
   kubectl --context "$ctx" --request-timeout=30s get pods -A -o wide >"$dir/pods.txt" 2>&1 || true
   kubectl --context "$ctx" --request-timeout=30s get events -A --sort-by=.lastTimestamp >"$dir/events.txt" 2>&1 || true
