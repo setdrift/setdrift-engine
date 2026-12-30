@@ -129,6 +129,8 @@ type Source struct {
 	Nodes *Nodes
 	// IngressesKnown tells if the export holds every Ingress the source ran, so an IngressGroup member it doesn't hold didn't exist, false when it can't be told
 	IngressesKnown bool
+	// backstopOff skips the last check of each Service's, Ingress's and cloud class Gateway's exposure as written, only for the tests that prove each layer before it alone
+	backstopOff bool
 }
 
 // Nodes are a source's node counts, Platforms by OS and architecture, like windows/amd64, Marked by a mark label and the node's OS, as "label os", for the labels inventory.MarkLabels lists
@@ -461,7 +463,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	for _, d := range earlier {
 		chosen[d.Feature] = d
 	}
-	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, lbServices: loadBalancerServices(objs), zones: src.Zones, zonesRead: src.ZonesRead, kubeVersion: src.KubernetesVersion, srcClasses: src.StorageClasses, profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, meant: map[string]string{}, chose: map[string]string{}, pending: map[string]bool{}}
+	t := &translator{m: m, from: from, to: to, tgt: tgt, chosen: chosen, r: r, region: src.Region, kept: map[string]Identity{}, lbServices: loadBalancerServices(objs), zones: src.Zones, zonesRead: src.ZonesRead, kubeVersion: src.KubernetesVersion, srcClasses: src.StorageClasses, profile: src.Profile, comps: capability.Components{Known: src.ComponentsKnown, Names: src.Components}, classTo: map[string]string{}, variant: variant, mode: mode, keepClass: map[string]bool{}, idTo: map[string]string{}, used: map[string]bool{}, required: map[string]string{}, requiredBy: map[string]string{}, cloudRead: src.CloudRead, saidEnv: map[string]bool{}, nodes: src.Nodes, ingressesKnown: src.IngressesKnown, backstopOff: src.backstopOff, meant: map[string]string{}, chose: map[string]string{}, pending: map[string]bool{}}
 	t.claimMin, t.claimMax = claimSizes(objs)
 	// invoking cloudIdentities for the identities --cloud read that no manifest shows, its defined in identity.go
 	t.podIdentity, t.awsRoles, t.direct = cloudIdentities(src.Identities)
@@ -497,6 +499,7 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 	// the cloud add-ons the export read, an add-on's controller serves nothing while its add-on is off
 	t.ingressFacts.Addons, t.ingressFacts.AddonsRead = src.Addons, src.AddonsRead
 	t.services, t.backendConfigs, t.frontendConfigs, t.runtimeClasses = map[string]*unstructured.Unstructured{}, map[string]map[string]any{}, map[string]map[string]any{}, map[string]map[string]any{}
+	t.gatewayClasses = map[string]string{}
 	for _, o := range objs {
 		switch gvk := o.GroupVersionKind(); {
 		case gvk.Group == "" && gvk.Kind == "Service":
@@ -505,6 +508,9 @@ func Translate(objs []*unstructured.Unstructured, from, to platform.Distribution
 			t.backendConfigs[qualified(o)] = o.Object
 		case gvk.Group == "node.k8s.io" && gvk.Kind == "RuntimeClass":
 			t.runtimeClasses[o.GetName()] = o.Object
+		case gvk.Group == "gateway.networking.k8s.io" && gvk.Kind == "GatewayClass":
+			ctl, _, _ := unstructured.NestedString(o.Object, "spec", "controllerName")
+			t.gatewayClasses[o.GetName()] = ctl
 		// a FrontendConfig an Ingress controller reads, by any platform's, like GKE's
 		case t.frontendConfigKind(gvk.Group, gvk.Kind):
 			t.frontendConfigs[qualified(o)] = o.Object
@@ -754,8 +760,12 @@ type translator struct {
 	nodes *Nodes
 	// ingressesKnown tells if the export holds every Ingress the source ran
 	ingressesKnown bool
+	// backstopOff is the Source's, for the tests that prove each layer before the written exposure's check alone
+	backstopOff bool
 	// runtimeClasses are the export's RuntimeClasses, by name, for the nodes a Pod naming one runs on
 	runtimeClasses map[string]map[string]any
+	// gatewayClasses are the export's GatewayClasses' controllerNames, by name, for how a Gateway's controller picks the annotations it copies
+	gatewayClasses map[string]string
 	// ingressMoved says an Ingress was moved to the target's class, so a variant needing its IngressClass written gets it
 	ingressMoved bool
 	// httpsSvc are the backend Services that speak HTTPS where only some of an Ingress's backends do, given the target's backend protocol after the objects

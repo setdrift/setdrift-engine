@@ -15,14 +15,103 @@ import (
 	"setdrift.io/setdrift-engine/pkg/capability"
 )
 
-// gatewayKeys are where a Gateway holds the annotations its controller may copy, its infrastructure's, and its own, which Istio copies when the infrastructure has none
-// https://github.com/istio/istio/blob/6b1e24220efb/pilot/pkg/config/kube/gatewaycommon/deploymentcontroller.go#L541-L575
+// gatewayKeys are where a Gateway holds the annotations its controller may copy, its own and its infrastructure's
+// each is its own map, a controller reads one of them by its own rule, never the two merged unless it's unknown
 var gatewayKeys = [][]string{{"metadata", "annotations"}, {"spec", "infrastructure", "annotations"}}
 
+// how a Gateway's controller picks the annotations it copies onto the Service it makes
+const (
+	// readsUnknown is a controller SetDrift doesn't know, it may read either map or both, so a key in either may count
+	readsUnknown = iota
+	// readsInfra copies only the infrastructure's, like Envoy Gateway, which never copies the Gateway's own
+	// https://github.com/envoyproxy/gateway/blob/v1.6.1/internal/gatewayapi/translator.go#L497-L506
+	readsInfra
+	// readsIstio copies the infrastructure's when it's set, even empty, else the Gateway's own
+	// https://github.com/istio/istio/blob/6b1e24220efb/pilot/pkg/config/kube/gatewaycommon/deploymentcontroller.go#L556-L575
+	readsIstio
+)
+
+// gatewayControllers are the GatewayClass controllers whose rule SetDrift knows, by controllerName
+var gatewayControllers = map[string]int{
+	"istio.io/gateway-controller":                   readsIstio,
+	"gateway.envoyproxy.io/gatewayclass-controller": readsInfra,
+}
+
+// gatewayReads gives back how a Gateway's controller picks its annotations, by its GatewayClass in the export, or Istio's own class istio when the export has none of that name
+func (t *translator) gatewayReads(obj map[string]any) int {
+	cls, _, _ := unstructured.NestedString(obj, "spec", "gatewayClassName")
+	if ctl, ok := t.gatewayClasses[cls]; ok {
+		return gatewayControllers[ctl]
+	}
+	if cls == "istio" {
+		return readsIstio
+	}
+	return readsUnknown
+}
+
+// gatewayReadings gives back each set of annotations a Gateway's controller may copy, one for a known controller, each map alone and the two merged either way for an unknown one
+func gatewayReadings(obj map[string]any, reads int) []map[string]string {
+	own, _ := at(obj, gatewayKeys[0]).(map[string]any)
+	infra, set := at(obj, gatewayKeys[1]).(map[string]any)
+	switch {
+	case reads == readsInfra, reads == readsIstio && set:
+		return []map[string]string{stringsOf(infra)}
+	case reads == readsIstio:
+		return []map[string]string{stringsOf(own)}
+	}
+	ownFirst, infraFirst := stringsOf(own), stringsOf(infra)
+	maps.Copy(ownFirst, stringsOf(infra))
+	maps.Copy(infraFirst, stringsOf(own))
+	return []map[string]string{stringsOf(infra), stringsOf(own), ownFirst, infraFirst}
+}
+
 // keySite is one set of annotations a controller may put on a Service, the maps it comes from by path, or the text it sits in, which can't be rewritten
+// a Gateway's site is its two maps, read by its controller's rule
 type keySite struct {
-	paths [][]string
-	text  string
+	paths   [][]string
+	text    string
+	gateway bool
+}
+
+// readings gives back each set of annotations a site's controller may copy from an object, with a Gateway's controller's rule
+func (t *translator) readings(obj map[string]any, s keySite) []map[string]string {
+	if s.gateway {
+		return gatewayReadings(obj, t.gatewayReads(obj))
+	}
+	ann, _ := annotationsIn(obj, s.paths)
+	return []map[string]string{ann}
+}
+
+// sourceReads reads the source's exposure of a site, empty unless every reading its controller may make proves the same one
+func (t *translator) sourceReads(obj map[string]any, s keySite) string {
+	src := ""
+	for i, ann := range t.readings(obj, s) {
+		// invoking GeneratedProof, the source's proof for keys a controller copies, its defined in pkg/capability/exposureproof.go
+		e, _ := t.m.GeneratedProof(ann, t.from, t.comps)
+		if i > 0 && e != src {
+			return ""
+		}
+		src = e
+	}
+	return src
+}
+
+// targetReads reads what a site builds on the target as written, agree false when the readings its controller may make don't build the same, bad for a value the target can't read
+func (t *translator) targetReads(obj map[string]any, s keySite) (got string, agree bool, bad string) {
+	agree = true
+	for i, ann := range t.readings(obj, s) {
+		e, _, b := t.generatedExposure(ann)
+		if b != "" {
+			return "", false, b
+		}
+		if i > 0 && e != got {
+			agree = false
+		}
+		if i == 0 || e != Internal {
+			got = e
+		}
+	}
+	return got, agree, ""
 }
 
 // selfManaged tells if a Gateway keeps a class of its own that no platform SetDrift knows has, so its controller makes what it makes
@@ -142,7 +231,7 @@ func (t *translator) copiedKeys(w *writtenObj) {
 		return
 	}
 	gw := isGateway(w.o)
-	sites := []keySite{{paths: gatewayKeys}}
+	sites := []keySite{{paths: gatewayKeys, gateway: true}}
 	if !gw {
 		sites = t.keySites(w.out)
 	}
@@ -156,20 +245,21 @@ func (t *translator) copiedKeys(w *writtenObj) {
 			continue
 		}
 		was, wasConflict := annotationsIn(w.o.Object, s.paths)
-		now, nowConflict := annotationsIn(w.out, s.paths)
+		now, _ := annotationsIn(w.out, s.paths)
 		// a Gateway with no keys on either side builds by each cloud's default for a new Service, which a webhook on either cloud may change, like EKS's Load Balancer Controller or Auto Mode giving it an internal class
 		// so its read on both like any other, within one cloud too, where a target profile may change the variant, and the target's components are never known, so the same keys may build otherwise there
 		if !gw && !t.readsKeys(was) && !t.readsKeys(now) {
 			continue
 		}
-		// invoking GeneratedProof, the source's proof for keys a controller copies, its defined in pkg/capability/exposureproof.go
-		src, _ := t.m.GeneratedProof(was, t.from, t.comps)
-		got, _, bad := t.generatedExposure(now)
+		// a Gateway's maps are read by its controller's rule, so a key in a map it may not read proves nothing
+		src := t.sourceReads(w.o.Object, s)
+		got, agree, bad := t.targetReads(w.out, s)
 		if bad != "" {
 			t.stop("%s: %s", refOf(w.o), bad)
 			return
 		}
-		if wasConflict || nowConflict {
+		nowConflict := !agree
+		if wasConflict {
 			src = ""
 		}
 		// unknown on the source, it's asked about only where the target may build it public
@@ -245,11 +335,13 @@ func (t *translator) writeKeys(w *writtenObj, s copiedSite) bool {
 		exp = Internal
 	}
 	want := t.exposureAnnotations(exp, "")
+	// a controller SetDrift doesn't know may read either map, so each gets the keys
+	unknown := s.gateway && t.gatewayReads(w.out) == readsUnknown
 	for i, path := range s.paths {
 		have, ok := at(w.out, path).(map[string]any)
-		// a Gateway's own annotations are written only where they held keys, its infrastructure's always
-		own := isGateway(w.o) && i == 0
-		if own && !t.readsKeys(stringsOf(have)) {
+		// a Gateway's own annotations are written only where they held keys or its controller may read them, its infrastructure's always
+		own := s.gateway && i == 0
+		if own && !unknown && !t.readsKeys(stringsOf(have)) {
 			continue
 		}
 		next := map[string]any{}
@@ -279,9 +371,11 @@ func (t *translator) writeKeys(w *writtenObj, s copiedSite) bool {
 		return false
 	}
 	w.out = out
-	now, conflict := annotationsIn(out, s.paths)
-	got, _, bad := t.generatedExposure(now)
-	return bad == "" && !conflict && got == exp
+	if _, conflict := annotationsIn(out, s.paths); conflict && !s.gateway {
+		return false
+	}
+	got, agree, bad := t.targetReads(out, s.keySite)
+	return bad == "" && agree && got == exp
 }
 
 // addKeys adds a value at a path to the patch and to the object as read so far

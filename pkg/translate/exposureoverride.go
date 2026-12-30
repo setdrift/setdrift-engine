@@ -122,6 +122,9 @@ func (t *translator) overrideOne(w *writtenObj, facts, srcFacts *capability.Ingr
 		t.copiedKeys(w)
 		return
 	}
+	if t.backstopOff {
+		return
+	}
 	// invoking sourceProof, the one reading of the source's exposure, its defined below
 	src, srcBy := t.sourceProof(w.o, srcFacts)
 	got, by, bad := t.writtenExposure(w.o, w.out, facts)
@@ -575,6 +578,10 @@ func (t *translator) writtenExposure(src *unstructured.Unstructured, out map[str
 			if by, public := t.unshownPublic(out, facts); public {
 				return "", by, ""
 			}
+			// invoking unshownMarked for an exposure key of any cloud's Ingress controller on one whose class the export can't show, its defined below
+			if by, marked := t.unshownMarked(src.Object, out, facts); marked {
+				return "", by, ""
+			}
 			return Internal, "served by none of " + t.tgt.Name + "'s controllers, the source's own class", ""
 		}
 		return "", "class " + ingressClassOf(out, facts) + ", which none of " + t.tgt.Name + "'s controllers SetDrift knows serves", ""
@@ -643,6 +650,45 @@ func (t *translator) unshownPublic(out map[string]any, facts *capability.Ingress
 	for _, k := range sortedKeys(in.External) {
 		if v, ok := ann[k]; ok && v == in.External[k] {
 			return fmt.Sprintf("class %s, which the export can't show is served by none of %s's controllers, %s, and %s: %s builds it public there", ingressClassOf(out, facts), t.tgt.Name, may, k, v), true
+		}
+	}
+	return "", false
+}
+
+// unshownMarked tells if a written Ingress, which none of the target's controllers serves by what the export shows, carries a key some cloud's Ingress controller decides exposure by, saying why
+// a value marking it internal or one SetDrift can't read, never a public one,
+// like alb.ingress.kubernetes.io/scheme: internal on a class whose IngressClass the export doesn't hold, which the AWS Load Balancer Controller may have served internal, while a class of that name on the target may build it public
+// only an IngressClass the export holds is certain, a class carried as it is with no such key on it builds as it did
+// the key is read on the source, a translation drops another cloud's keys, which doesn't make it read, and a known source's own controllers read only its own cloud's keys
+// the target's own internal setting written on such a class proves nothing either, an IngressClass of that name may be any controller's
+func (t *translator) unshownMarked(src, out map[string]any, facts *capability.IngressFacts) (string, bool) {
+	if facts == nil {
+		facts = &capability.IngressFacts{}
+	}
+	cls, named, _ := unstructured.NestedString(out, "spec", "ingressClassName")
+	if _, held := facts.Classes[cls]; (&unstructured.Unstructured{Object: out}).GetAnnotations()[ingressClassAnnotation] == "" && named && held {
+		return "", false
+	}
+	ann := (&unstructured.Unstructured{Object: src}).GetAnnotations()
+	for _, pl := range t.m.Platforms {
+		// on a known source only its own cloud's keys did anything
+		if t.m.For(t.from) != nil && pl.Distribution != t.from {
+			continue
+		}
+		in := pl.Translate.Ingress
+		for _, k := range append(sortedKeys(in.Internal), in.ExposureAnnotation) {
+			v, ok := ann[k]
+			if !ok || k == "" || k == ingressClassAnnotation {
+				continue
+			}
+			// a public value marks nothing internal, it's carried as the source had it
+			if ext, has := in.External[k]; has && strings.EqualFold(strings.TrimSpace(v), ext) {
+				continue
+			}
+			if b, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil && !b {
+				continue
+			}
+			return fmt.Sprintf("class %s, which the export can't show is served by none of %s's controllers, carrying %s: %s, %s's key for its exposure, so an IngressClass of that name the export doesn't hold may build it otherwise", ingressClassOf(out, facts), t.tgt.Name, k, v, pl.Name), true
 		}
 	}
 	return "", false
