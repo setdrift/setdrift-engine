@@ -293,12 +293,13 @@ func TestDefaultZonesSeveralMarked(t *testing.T) {
 	}
 }
 
-// check that a claim naming a built-in of another cloud never has it written over a class the target profile names by that name, for another tier or for shared files, and is asked about
+// check that a claim naming a built-in of another cloud never has it written over a class the target profile names by that name, for another tier or for shared files, and is asked about, and that the profile's class for its own tier by that name takes the claims
 func TestBuiltinClassProfileNamesIt(t *testing.T) {
-	for _, storage := range []string{"premium-ssd: {class: managed-csi}", "shared-file: {class: managed-csi}"} {
+	for storage, asks := range map[string]bool{"premium-ssd: {class: managed-csi}": true, "shared-file: {class: managed-csi}": true, "general-ssd: {class: managed-csi}": false} {
 		src := Source{Zones: 0, ZonesRead: true, KubernetesVersion: "v1.33.2", Profile: profile(t, "target:\n  platform: gke\n  storage:\n    "+storage+"\n")}
 		r := translateObjs(t, platform.AKS, platform.GKE, nil, src, claimOf("managed-csi", "10Gi"))
-		if addedClass(r, "managed-csi") != nil || decisionFor(r, "claim-class/managed-csi") == nil {
+		// the profile's class for the claim's own tier is where the claims move, by the same name, so nothing is written or asked
+		if addedClass(r, "managed-csi") != nil || (decisionFor(r, "claim-class/managed-csi") != nil) != asks {
 			t.Errorf("%s: %+v %+v", storage, r.Added, r.Decisions)
 		}
 	}
@@ -323,6 +324,39 @@ func TestBuiltinClassProfileZones(t *testing.T) {
 	}
 	if p := patchFor(r, "StatefulSet", "db"); n != 1 || p == nil || !strings.Contains(opsText(p), "/spec/volumeClaimTemplates/0/spec/storageClassName=balanced") {
 		t.Errorf("%d decisions %+v, template %+v", n, r.Decisions, p)
+	}
+}
+
+// check that a map.storageClasses entry for an AKS built-in the export doesn't hold still has its zone redundancy decided, the profile's class is one SetDrift can't see into, asked in match and source-floor and listed under target-defaults
+// and that under source-floor an entry for the source's default class takes the claims naming no class to its class, adding no class named default
+func TestDefaultZonesMapEntry(t *testing.T) {
+	prof := profile(t, "target:\n  platform: gke\nmap:\n  storageClasses:\n    managed-csi: fast\n    default: fast\n")
+	for _, mode := range []string{ModeMatch, ModeSourceFloor, ModeTargetDefaults} {
+		src := zoned(mode)
+		src.Profile = prof
+		r := translateObjs(t, platform.AKS, platform.GKE, nil, src, claimOf("managed-csi", "10Gi"))
+		d := decisionFor(r, "zone-redundancy/managed-csi")
+		lost := slices.ContainsFunc(r.Lost, func(l Lost) bool {
+			return strings.Contains(l.What, "managed-csi") && strings.Contains(l.Why, "may keep each disk in one zone")
+		})
+		if (mode == ModeTargetDefaults) != (d == nil) || (mode == ModeTargetDefaults) != lost || (d != nil && !strings.Contains(d.What, "which SetDrift can't see into")) || addedClass(r, "managed-csi") != nil {
+			t.Errorf("%s: %+v %+v", mode, r.Decisions, r.Lost)
+		}
+		if p := patchFor(r, "PersistentVolumeClaim", "data"); p == nil || !strings.Contains(opsText(p), "storageClassName=fast") {
+			t.Errorf("%s: the claim doesn't move to fast: %+v", mode, p)
+		}
+	}
+	src := zoned(ModeSourceFloor)
+	src.Profile = prof
+	r := translateObjs(t, platform.AKS, platform.GKE, nil, src, shopDB)
+	p := patchFor(r, "StatefulSet", "db")
+	if addedClass(r, "default") != nil || p == nil || !strings.Contains(opsText(p), "/spec/volumeClaimTemplates/0/spec/storageClassName=fast") || decisionFor(r, "zone-redundancy/default") == nil {
+		t.Errorf("%+v %+v %+v", r.Added, p, r.Decisions)
+	}
+	// a recorded form SetDrift can't read isn't moved, its asked about
+	src.StorageClasses = map[string]capability.StorageClass{"managed-csi": {Provisioner: "disk.csi.azure.com", Parameters: map[string]string{"skuName": "StandardSSD_LRS", "networkAccessPolicy": "DenyAll"}}}
+	if r := translateObjs(t, platform.AKS, platform.GKE, nil, src, claimOf("managed-csi", "10Gi")); decisionFor(r, "claim-class/managed-csi") == nil {
+		t.Errorf("recorded other: %+v", r.Decisions)
 	}
 }
 

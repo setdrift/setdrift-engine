@@ -414,22 +414,24 @@ func TestTypeControllerNotRunning(t *testing.T) {
 	}
 }
 
-// check that two classes' parameters are the same with their names in any case, AKS's skuname for skuName, and not with another value, another name or one more
+// check that two classes' parameters are the same either way round with their names in any case, AKS's skuname for skuName, Azure's storageaccounttype too, and not with another value, another name or one more
 func TestSameParams(t *testing.T) {
 	want := map[string]string{"skuName": "StandardSSD_LRS"}
 	for name, c := range map[string]struct {
 		got  map[string]string
 		same bool
 	}{
-		"as written":    {map[string]string{"skuName": "StandardSSD_LRS"}, true},
-		"lowercase":     {map[string]string{"skuname": "StandardSSD_LRS"}, true},
-		"another value": {map[string]string{"skuname": "StandardSSD_ZRS"}, false},
-		"one more":      {map[string]string{"skuname": "StandardSSD_LRS", "networkAccessPolicy": "DenyAll"}, false},
-		"another name":  {map[string]string{"kind": "StandardSSD_LRS"}, false},
-		"none":          {nil, false},
+		"as written":     {map[string]string{"skuName": "StandardSSD_LRS"}, true},
+		"lowercase":      {map[string]string{"skuname": "StandardSSD_LRS"}, true},
+		"another value":  {map[string]string{"skuname": "StandardSSD_ZRS"}, false},
+		"one more":       {map[string]string{"skuname": "StandardSSD_LRS", "networkAccessPolicy": "DenyAll"}, false},
+		"another name":   {map[string]string{"kind": "StandardSSD_LRS"}, false},
+		"none":           {nil, false},
+		"its other name": {map[string]string{"storageaccounttype": "StandardSSD_LRS"}, true},
 	} {
-		if got := SameParams(c.got, want); got != c.same {
-			t.Errorf("%s: %v", name, got)
+		// either way round
+		if got, back := SameParams(c.got, want), SameParams(want, c.got); got != c.same || back != c.same {
+			t.Errorf("%s: %v, %v the other way", name, got, back)
 		}
 	}
 }
@@ -451,6 +453,21 @@ func TestParamConflict(t *testing.T) {
 	}
 	if tier, st := m.TierOf("disk.csi.azure.com", params); tier != "" || st != nil {
 		t.Errorf("read as %s", tier)
+	}
+	// the zone parameter, and Azure's skuName under its other name, either way round
+	for _, p := range []map[string]string{
+		{"type": "pd-balanced", "replication-type": "regional-pd", "Replication-Type": "none"},
+		{"skuName": "Premium_ZRS", "storageaccounttype": "Premium_LRS"},
+	} {
+		if tier, _ := m.TierOf("pd.csi.storage.gke.io", p); tier != "" {
+			t.Errorf("%v read as %s", p, tier)
+		}
+		if tier, _ := m.TierOf("disk.csi.azure.com", p); tier != "" {
+			t.Errorf("%v read as %s", p, tier)
+		}
+	}
+	if v, ok := Param(map[string]string{"skuName": "Premium_ZRS"}, "storageaccounttype"); !ok || v != "Premium_ZRS" {
+		t.Errorf("skuName read as storageaccounttype: %q %v", v, ok)
 	}
 }
 

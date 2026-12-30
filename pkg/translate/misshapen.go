@@ -126,14 +126,12 @@ func (t *translator) missingClasses(objs []*unstructured.Unstructured, claims []
 	for _, cls := range slices.Sorted(maps.Keys(byClass)) {
 		cs := byClass[cls]
 		// checking if the profile's map names the class, if so it answers: keep has the claims keep it, a class name moves them to it
-		if t.profile != nil {
-			if to, ok := t.profile.Map.StorageClasses[cls]; ok {
-				t.used["storageClasses/"+cls] = true
-				if to != targetprofile.Keep {
-					t.classTo[cls] = to
-				}
-				continue
+		// invoking mapZones for a source built-in with a zoned form, whose zone redundancy is asked, its defined below, and one the source's snapshot records in another form is asked about below
+		if to, ok := t.mapClass(cls); ok && (to == targetprofile.Keep || t.mapZones(cls, to)) {
+			if to != targetprofile.Keep {
+				t.classTo[cls] = to
 			}
+			continue
 		}
 		var names, ephemeral []string
 		var eph []claim
@@ -188,6 +186,41 @@ func (t *translator) missingClasses(objs []*unstructured.Unstructured, claims []
 				strings.Join(names, ", "), text.Word(len(cs), "names", "name"), cls, t.tgt.Name, pending))
 		}
 	}
+}
+
+// mapClass takes a class and gives back where the target profile's map.storageClasses moves its claims, keep or a class name, telling if it names it, and marks the entry used
+func (t *translator) mapClass(cls string) (string, bool) {
+	if t.profile == nil {
+		return "", false
+	}
+	to, ok := t.profile.Map.StorageClasses[cls]
+	if ok {
+		t.used["storageClasses/"+cls] = true
+	}
+	return to, ok
+}
+
+// mapZones takes a class the export doesn't hold and the target profile's class its map moves the claims to, and when its a source built-in with a zoned form, like AKS's managed-csi, has its zone redundancy kept or decided, telling if the claims move
+// the profile's class is one SetDrift can't see into, so a class that kept its disks in several zones, or may have, is asked about, and one the source's snapshot records in another form doesn't move, its claims are asked about as any other
+func (t *translator) mapZones(cls, to string) bool {
+	owner, b := t.m.BuiltinClass(cls, t.from)
+	if b == nil || owner != t.from || b.Zoned == nil {
+		return true
+	}
+	// invoking builtinForm for the form of the class the source had, its defined below
+	f := t.builtinForm(cls, owner, b)
+	if f.other {
+		return false
+	}
+	if f.zoned {
+		zp := &Patch{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClass", Name: cls}
+		// invoking profileZones to decide what the profile's class keeps, its defined in mapping.go
+		t.profileZones(zp, "StorageClass "+cls, to, f.zone, map[string]any{"name": cls, "provisioner": b.Class.Provisioner, "parameters": f.params, "zone": f.zone, "to": to})
+		for _, w := range zp.Why {
+			t.r.Notes = append(t.r.Notes, "StorageClass "+cls+": "+w)
+		}
+	}
+	return true
 }
 
 // builtinClass takes a class claims name that the export doesn't hold, and the claims for people, and answers for it when a platform is known to have a class by that name, telling if it did
@@ -264,6 +297,7 @@ func (t *translator) builtinClass(cls string, names []string) bool {
 	// invoking profileClass for the class the profile names for the tier, which the claims move to, the target already has it, its defined in profile.go
 	pc := t.profileClass(tt.Tier)
 	// checking if the target has a class by the name, one the profile names for another tier, or the overlay adds one already, if so its never written over, the claims are asked about
+	// t.added guards against reordering: builtinClass runs once per class today, but a class something earlier writes must never be written twice
 	if pc == "" && (t.targetOwn(cls) || t.added(cls)) {
 		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s. %s, but the target already has a class named %s, one the target profile names, or the translation adds one, so it isn't written over and the claims are asked about", claimed, known, cls))
 		return false
@@ -441,6 +475,17 @@ func (t *translator) defaultZones(objs []*unstructured.Unstructured, claims []cl
 		} else if t.added(name) {
 			t.nameClass(cs, name, t.addedWhy(name))
 		}
+		return
+	}
+	// checking if the target profile moves the class's claims to its own class, by a claim naming it or its map, if so these follow them and its zones are decided, SetDrift can't see into it
+	to := t.classTo[name]
+	if m, ok := t.mapClass(name); to == "" && ok && m != targetprofile.Keep {
+		to = m
+	}
+	if to != "" {
+		t.r.Notes = append(t.r.Notes, fmt.Sprintf("%s, which kept its disks in several zones (%s), so the claims move to the target profile's class %s", served, f.zone, to))
+		t.nameClass(cs, to, "the target profile's class for "+name)
+		t.defaultProfileZones(cs, name, served, to, f)
 		return
 	}
 	zc := map[string]any{"name": name, "provisioner": prov, "parameters": f.params, "zone": f.zone, "claims": names}

@@ -12,7 +12,12 @@ import (
 )
 
 // TierOf takes a StorageClass's provisioner and parameters and gives back the storage tier its disks are, with the platform's entry for it, empty when no platform's tier matches
+// a class that sets a parameter twice, under names that are the same without regard to case, with different values, like replication-type and Replication-Type, can't be read, so its empty, and whats asked about isn't a guess
 func (m *Map) TierOf(prov string, params map[string]string) (string, *StorageTier) {
+	// invoking conflicting for a parameter set twice with different values, its defined below
+	if conflicting(params) {
+		return "", nil
+	}
 	// going through every platform's tiers, in the map's order
 	for i := range m.Platforms {
 		for j := range m.Platforms[i].Translate.Storage {
@@ -20,12 +25,9 @@ func (m *Map) TierOf(prov string, params map[string]string) (string, *StorageTie
 			if !slices.Contains(st.Provisioners, prov) {
 				continue
 			}
-			// invoking readParam to read the tier's parameter without regard to case, its defined below
-			v, ok, conflict := readParam(params, st.Parameter)
+			// invoking Param to read the tier's parameter without regard to case, its defined below
+			v, ok := Param(params, st.Parameter)
 			switch {
-			// checking if the parameter is set twice with different values, if so the tier can't be read, never taken to be the default
-			case conflict:
-				return "", nil
 			case st.Parameter == "":
 				return st.Tier, st
 			case ok && slices.ContainsFunc(st.Values, func(x string) bool { return strings.EqualFold(x, v) }):
@@ -38,30 +40,45 @@ func (m *Map) TierOf(prov string, params map[string]string) (string, *StorageTie
 	return "", nil
 }
 
-// Param reads a StorageClass parameter without regard to case, Azure's skuName is also written skuname and storageaccounttype
-// names that are the same this way but hold different values, like skuName and skuname, can't be read, so its not found, and whats asked about isn't a guess
-func Param(params map[string]string, name string) (string, bool) {
-	v, ok, _ := readParam(params, name)
-	return v, ok
+// paramKey gives back a parameter's name as Param compares it, lowercased, with Azure's storageaccounttype read as skuName, its other name
+func paramKey(name string) string {
+	k := strings.ToLower(name)
+	if k == "storageaccounttype" {
+		return "skuname"
+	}
+	return k
 }
 
-// readParam is Param, also telling if the parameter is set under names that hold different values, so it can't be read
-func readParam(params map[string]string, name string) (string, bool, bool) {
+// conflicting tells if parameters set one name twice, the same as Param reads names, with different values
+func conflicting(params map[string]string) bool {
+	seen := map[string]string{}
+	for k, v := range params {
+		if w, ok := seen[paramKey(k)]; ok && w != v {
+			return true
+		}
+		seen[paramKey(k)] = v
+	}
+	return false
+}
+
+// Param reads a StorageClass parameter without regard to case, Azure's skuName is also written skuname and storageaccounttype, either way round
+// names that are the same this way but hold different values, like skuName and skuname, can't be read, so its not found, and whats asked about isn't a guess
+func Param(params map[string]string, name string) (string, bool) {
 	var got string
 	found := false
 	for k, v := range params {
-		if strings.EqualFold(k, name) || (strings.EqualFold(name, "skuName") && strings.EqualFold(k, "storageaccounttype")) {
+		if paramKey(k) == paramKey(name) {
 			// checking if another name read this way holds another value, if so it can't be read
 			if found && v != got {
-				return "", false, true
+				return "", false
 			}
 			got, found = v, true
 		}
 	}
-	return got, found, false
+	return got, found
 }
 
-// SameParams tells if two StorageClasses' parameters are the same, the names without regard to case, like AKS's skuname for skuName, and the values exactly
+// SameParams tells if two StorageClasses' parameters are the same, the names as Param reads them, without regard to case and with storageaccounttype as skuName, and the values exactly
 func SameParams(a, b map[string]string) bool {
 	if len(a) != len(b) {
 		return false

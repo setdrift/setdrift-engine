@@ -318,5 +318,13 @@ func TestBuiltinClassAddonLabels(t *testing.T) {
 	}
 }
 
+// check that a class setting its zone parameter twice in different cases with different values, GKE's replication-type, is asked about, not read as either
+func TestClassConflictingZoneParameter(t *testing.T) {
+	r := translateObjs(t, platform.GKE, platform.EKS, nil, Source{}, "apiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata: {name: fast}\nprovisioner: pd.csi.storage.gke.io\nparameters: {type: pd-balanced, replication-type: regional-pd, Replication-Type: none}", claimOf("fast", "10Gi"))
+	if decisionFor(r, "storage/fast") == nil {
+		t.Errorf("%+v %+v", r.Decisions, r.Patches)
+	}
+}
+
 // Copyright The SetDrift Authors
 // SPDX-License-Identifier: Apache-2.0

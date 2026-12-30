@@ -473,8 +473,14 @@ func (t *translator) moveClass(p *Patch, ref, cls, why string, src *capability.S
 }
 
 // profileZones takes a class whose source kept its disks in several zones, or may have, its ref, the target profile's class its claims move to, the zone redundancy and the decision's basis, and has the user choose
-// SetDrift can't see into the profile's class, so whatever the mode it may keep each disk in one zone, and its asked, single-zone is said on the patch
+// SetDrift can't see into the profile's class, so it may keep each disk in one zone: target-defaults takes that and says what may be lost, the other modes ask, single-zone is said on the patch
 func (t *translator) profileZones(p *Patch, ref, cls, v string, basis any) {
+	// checking if the mode takes the target's defaults, if so its not asked, the loss is listed
+	if t.mode == ModeTargetDefaults {
+		p.Why = append(p.Why, fmt.Sprintf("its claims move to the target profile's class %s, as --mode target-defaults asks, which may keep each disk in one zone: the source kept them in several (%s)", cls, v))
+		t.r.Lost = append(t.r.Lost, Lost{What: shellmd.TextCell(ref) + "'s zone redundancy", Why: fmt.Sprintf("%s disks are kept in several zones, and the profile's class %s may keep each disk in one zone", shellmd.TextCell(v), shellmd.TextCell(cls)), ToDo: "Check the class, or replicate the data across zones"})
+		return
+	}
 	what := fmt.Sprintf("%s keeps its disks in several zones (%s), and its claims move to the target profile's class %s, which SetDrift can't see into: if %s keeps each disk in one zone, a zone outage takes its volumes down", ref, v, cls, cls)
 	switch t.decide(Decision{Feature: "zone-redundancy/" + qualifiedName(p), What: what, Options: []string{MultiAZ, SingleZone}, Basis: Fingerprint(basis)}) {
 	case MultiAZ:
