@@ -404,13 +404,14 @@ up_scaled() {
   s=$(show "$name")
   if ((${s#* } < std_nodes)); then
     say "scaling $np of $name to $std_nodes nodes, which takes about 3 to 5 minutes"
+    # stamped before it bills, so the backstop never reads a cluster coming up as up for a time not known
+    stamp "$mode"
     scale "$name" "$std_nodes"
   else
     say "$np of $name already has ${s#* } nodes"
   fi
   say "kubeconfig: $(kubeconfig "$mode")"
   e2e_wait_until 900 "$std_nodes nodes of $name Ready" nodes_ready "$std_nodes"
-  stamp "$mode"
   say "$name is up, $(kc get nodes --no-headers | wc -l | tr -d ' ') nodes Ready, KUBECONFIG=$(kubefile "$mode")"
 }
 
@@ -455,6 +456,8 @@ up() {
     # checking if its stopped, if so its started, AKS asks for 15 to 30 minutes between a stop and a start
     if [[ ${s%% *} == Stopped ]]; then
       say "starting $name, which takes about 5 to 10 minutes"
+      # stamped before it bills, so the backstop never reads a cluster coming up as up for a time not known
+      stamp "$mode"
       E2E_CLI_DEADLINE=2400 retry az 2400 -- az_aks start -n "$name" --output none
     else
       say "$name is already ${s%% *}"
@@ -464,6 +467,7 @@ up() {
   if [[ $mode == auto ]]; then
     # opening the NodePool, and capping the default one AKS makes at 0, so every node it adds is one of ours
     say "opening NodePool $pool on $name: $size only, capped at $cap_cpu vCPU"
+    stamp "$mode"
     auto_pool "$(date +%s)" "$cap_cpu" | retry kube 300 -- kc apply -f - >/dev/null
     if kc get nodepool default >/dev/null 2>&1; then
       retry kube 120 -- kc patch nodepool default --type merge -p '{"spec":{"limits":{"cpu":"0"}}}' >/dev/null
@@ -472,7 +476,6 @@ up() {
     e2e_wait_until 900 "every node of $name Ready" nodes_ready 1
   else
     e2e_wait_until 900 "3 nodes of $name Ready" nodes_ready 3
-    stamp "$mode"
   fi
   say "$name is up, $(kc get nodes --no-headers | wc -l | tr -d ' ') nodes Ready, KUBECONFIG=$(kubefile "$mode")"
 }
